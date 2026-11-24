@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"tosub2-go-port/internal/inventory"
+	remote "tosub2-go-port/internal/inventoryremote"
 )
 
 const MaxManualUpload = 100
@@ -33,13 +34,17 @@ func (s *Service) ManualUpload(ctx context.Context, target, id string, rev int64
 	return s.run(ctx, target, "manual-upload", id, rev, configRev, selected)
 }
 
-func (s *Service) uploadSelected(ctx context.Context, target string, p Policy, c Connection, r *Run, obs Summary) string {
+type manualCreator interface {
+	CreateManual(context.Context, remote.Dispatch) (string, error)
+}
+
+func (s *Service) uploadSelected(ctx context.Context, target string, p Policy, c Connection, r *Run, obs Summary, writer manualCreator) string {
 	partial := false
 	for n, selection := range r.Selections {
 		if err := s.current(ctx, target, p, c); err != nil {
 			return code(err)
 		}
-		if len(obs.Records) >= p.TotalLimit {
+		if writer == nil && len(obs.Records) >= p.TotalLimit {
 			return "total_limit"
 		}
 		row := &r.Results[n]
@@ -65,8 +70,8 @@ func (s *Service) uploadSelected(ctx context.Context, target string, p Policy, c
 		}
 
 		row.State, row.Code = item.State, item.Code
-		reason := s.dispatch(ctx, target, p, c, obs, r, item)
-		if reason == "" {
+		reason := s.dispatch(ctx, target, p, c, obs, r, item, writer)
+		if reason == "" && writer == nil {
 			var rows []inventory.Item
 			obs, rows, err = s.observe(ctx, target, p, c, r)
 			if err == nil {
@@ -96,6 +101,11 @@ func (s *Service) uploadSelected(ctx context.Context, target string, p Policy, c
 		}
 		if err != nil {
 			return code(err)
+		}
+		// A confirmed create receipt consumes this grant. Health and quota
+		// are independent from the storage result of this named submission.
+		if writer != nil {
+			continue
 		}
 		if current.State == "verified" {
 			r.Pending--

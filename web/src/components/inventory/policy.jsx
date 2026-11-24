@@ -2,8 +2,9 @@ import React, { useEffect, useLayoutEffect, useState } from "react";
 import { Check, ChevronDown, CircleHelp, Clock3, FileText, Network, RefreshCw, Send, ShieldCheck, Trash2 } from "lucide-react";
 import { useInventoryAction, useInventoryRead } from "../../hooks/inventory.js";
 import { actionNames, inventoryRequest, matchesRun, operationId, runFinished, safeFailure, sourceScopes, targetName } from "../../lib/inventory.js";
-import { CopyButton, Notice, RunDetail } from "./common.jsx";
+import { CopyButton, Notice } from "./common.jsx";
 import { Observation } from "./observation.jsx";
+import { RunDetail } from "./runDetail.jsx";
 import "./policy.css";
 
 const fields = {
@@ -219,7 +220,7 @@ export function InventoryPolicy({token,target,targetSelectRef,onTargetChange,onA
       {saved && <Observation policy={saved} observation={status.data?.observation} target={target} refreshButton={actionButton("observe",RefreshCw)}/>}
       <div className="inventory-remote-action">
         <div className="inventory-actions">{actionButton("preview",FileText)}{actionButton("execute",Send,"primary-button")}</div>
-        <p>{target === "sub2api" ? "凭证从本地库存派发，号池选项限定远端统计范围。派发前在 Sub2API 实例内查重。" : "按已保存策略逐条派发。"}启用模型质量探测时可能消耗额度。</p>
+        <p>{target === "sub2api" ? "按已保存策略观察 Sub2API 的 OAuth 账号。执行补充前核对远端范围与重复账号，所需凭证从本地库存领取。" : "按已保存策略逐条派发。"}启用模型质量探测时可能消耗额度。</p>
       </div>
       <div className="inventory-remote-action">
         <div className="inventory-actions">{actionButton("cleanup-preview",FileText)}{actionButton("cleanup",Trash2,"secondary-button inventory-cleanup-button")}</div>
@@ -235,7 +236,7 @@ export function InventoryPolicy({token,target,targetSelectRef,onTargetChange,onA
       {visibleReceipt && <section className="inventory-latest-run" aria-label="最近操作回执"><RunDetail run={visibleReceipt}/></section>}
       {receipt && !visibleReceipt && <Notice>本次回执属于此前的策略或连接版本，可在运行记录中查看。</Notice>}
       <details className="inventory-policy-disclosure inventory-protocol"><summary><CircleHelp size={15} aria-hidden="true"/><span>目标协议能力与限制</span><ChevronDown size={15} aria-hidden="true"/></summary>
-        <p>{target === "sub2api" ? "账号列表使用 accounts.read，实时监控使用 ops.read。选定号池可独立核对统计范围。受限接口隐藏 OAuth 身份和额度窗口，目标存在 OAuth 账号时，库存上传会暂停，已确认保存的凭证保留待核实状态。" :
+        <p>{target === "sub2api" ? "账号列表使用 accounts.read，实时监控使用 ops.read。监控总数涵盖各类 OpenAI 账号，补充策略只统计 OAuth 账号。受限接口隐藏 OAuth 身份和额度窗口时，自动补充等待核实。手动上传可在库存中选择凭证，保存回执与健康状态分别显示。" :
           "CPA 读取全部 Codex 授权文件，通过目标当前持有的授权向固定用量端点查询，同时核对管理转发与上游响应。管理列表不支持分组筛选。"}</p>
       </details>
     </section>

@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"tosub2-go-port/internal/inventory"
 	remote "tosub2-go-port/internal/inventoryremote"
 	"tosub2-go-port/internal/protocol"
 	"tosub2-go-port/internal/sub2api"
@@ -29,7 +28,7 @@ func (f *scopedGroupFixture) Observe(context.Context, int64) (remote.Observation
 
 func TestScopedGroupObservationDoesNotAuthorizeInventoryDispatch(t *testing.T) {
 	x := setup(t)
-	stock := x.add(t, 1, true)[0]
+	x.add(t, 1, true)
 	adapter := new(scopedGroupFixture)
 	x.c.Adapter = adapter
 	p := DefaultPolicy()
@@ -49,10 +48,6 @@ func TestScopedGroupObservationDoesNotAuthorizeInventoryDispatch(t *testing.T) {
 	o := status.Observation
 	if err != nil || o == nil || !o.Complete || !o.CountComplete || !o.CountLow || o.Normal != 0 || o.ScopeMismatch == nil || o.ScopeMismatch.RealtimeOnly != 3 {
 		t.Fatalf("selected group observation or coverage evidence lost: %+v, %v", o, err)
-	}
-	manual, err := x.svc.ManualUpload(t.Context(), "sub2api", newID(), p.Revision, x.c.Revision, []inventory.Selection{{ID: stock.ID, Revision: stock.Revision}})
-	if err != nil || manual.Code != "scoped_dispatch_scope_unconfirmed" || len(manual.Claims) != 0 || manual.Dispatched != 0 || adapter.creates != 0 {
-		t.Fatalf("instance-wide check did not block manual upload before claim: %+v, %v", manual, err)
 	}
 }
 

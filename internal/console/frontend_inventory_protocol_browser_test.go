@@ -49,26 +49,32 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 	app := NewServer(config.Config{Host: "127.0.0.1", OutputRoot: st.Root, StartupToken: "synthetic"}, jm, embed.FS{}, slog.Default(), vault)
 	t.Cleanup(app.Close)
 	var mutex sync.Mutex
-	var lists, creates, forwards, scopeChecks, bad, imports int
-	var scopedRows = []any{map[string]any{"id": 31, "name": "visible account", "platform": "openai", "type": "oauth", "status": "active", "schedulable": true, "group_ids": []int{7}, "credentials": map[string]any{"model_mapping": map[string]string{}}}}
+	var lists, creates, sub2Creates, forwards, scopeChecks, bad, imports int
+	scopedRows := []any{
+		map[string]any{"id": 31, "name": "visible account in group 7", "platform": "openai", "type": "oauth", "status": "active", "schedulable": true, "group_ids": []int{7}, "credentials": map[string]any{"model_mapping": map[string]string{}}},
+		map[string]any{"id": 32, "name": "visible account in group 8", "platform": "openai", "type": "oauth", "status": "active", "schedulable": true, "group_ids": []int{8}, "credentials": map[string]any{"model_mapping": map[string]string{}}},
+	}
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mutex.Lock()
 		defer mutex.Unlock()
-		if r.Header.Get("x-api-key") != fixtureScopedKey || r.Method != http.MethodGet {
+		if r.Header.Get("x-api-key") != fixtureScopedKey {
 			bad++
 			http.Error(w, "unexpected Sub2API request", 403)
 			return
 		}
-		switch r.URL.Path {
-		case "/api/v1/admin/accounts":
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v1/admin/accounts":
 			lists++
 			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"items": scopedRows, "total": len(scopedRows), "page": 1, "page_size": 100}})
-		case "/api/v1/admin/ops/account-availability":
+		case "GET /api/v1/admin/ops/account-availability":
 			scopeChecks++
 			ids := []int{31}
 			switch r.URL.Query().Get("group_id") {
 			case "":
-				ids = append(ids, 32, 33, 34)
+				// The operations list omits type on each row. The three extra
+				// IDs represent OpenAI key accounts excluded by this scoped key.
+				ids = append(ids, 32, 33, 34, 35)
 			case "7":
 			default:
 				bad++
@@ -80,6 +86,23 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 				accounts[strconv.Itoa(id)] = map[string]any{"account_id": id, "platform": "openai"}
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"enabled": true, "timestamp": time.Now().UTC(), "platform": map[string]any{"openai": map[string]any{"platform": "openai", "total_accounts": len(ids)}}, "account": accounts}})
+		case "POST /api/v1/admin/accounts/import/codex-session":
+			var request struct {
+				UpdateExisting *bool  `json:"update_existing"`
+				Notes          string `json:"notes"`
+				Content        string `json:"content"`
+			}
+			var material map[string]any
+			if sub2Creates != 0 || json.NewDecoder(io.LimitReader(r.Body, 128<<10)).Decode(&request) != nil ||
+				request.UpdateExisting == nil || *request.UpdateExisting || request.Notes == "" ||
+				json.Unmarshal([]byte(request.Content), &material) != nil || material["email"] != "browser-3@example.invalid" ||
+				material["chatgpt_user_id"] != "user-3" {
+				bad++
+				http.Error(w, "unexpected Sub2API credential", 400)
+				return
+			}
+			sub2Creates++
+			writeScopedReceipt(w, "created", 36)
 		default:
 			bad++
 			http.Error(w, "unexpected Sub2API route", 404)
@@ -193,8 +216,8 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 			mutex.Lock()
 			defer mutex.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]int{
-				"imports": imports, "targetRequests": lists + creates + forwards + scopeChecks + bad,
-				"lists": lists, "creates": creates,
+				"imports": imports, "targetRequests": lists + creates + sub2Creates + forwards + scopeChecks + bad,
+				"lists": lists, "creates": creates, "sub2Creates": sub2Creates,
 			})
 			return
 		}
@@ -229,7 +252,7 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 	}
 	mutex.Lock()
 	defer mutex.Unlock()
-	if imports != 1 || bad != 0 || lists < 4 || creates != 2 || forwards == 0 || scopeChecks == 0 {
-		t.Fatalf("inventory imports=%d, list=%d create=%d CPA usage=%d Sub2API scope=%d unexpected=%d", imports, lists, creates, forwards, scopeChecks, bad)
+	if imports != 2 || bad != 0 || lists < 4 || creates != 2 || sub2Creates != 1 || forwards == 0 || scopeChecks == 0 {
+		t.Fatalf("inventory imports=%d, list=%d CPA create=%d CPA usage=%d Sub2API create=%d scope=%d unexpected=%d", imports, lists, creates, forwards, sub2Creates, scopeChecks, bad)
 	}
 }

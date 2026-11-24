@@ -4,7 +4,8 @@ import { useConfirmation } from "../ui.jsx";
 import { useInventoryRead } from "../../hooks/inventory.js";
 import { InventoryWarehouse } from "./warehouse.jsx";
 import { InventoryPolicy } from "./policy.jsx";
-import { Notice, Pager, RunDetail } from "./common.jsx";
+import { Notice, Pager } from "./common.jsx";
+import { RunDetail } from "./runDetail.jsx";
 import "./inventory.css";
 
 const views = [["stock", "库存"], ["policies", "补充策略"], ["runs", "运行记录"]];

@@ -67,15 +67,20 @@ async function test() {
     find('[aria-label="Sub2API 补充策略设置"] .inventory-connection strong')?.textContent.includes("127.0.0.1"),"Sub2API policy or source did not load");
   const scopedDiagnostic = () => find(".inventory-scope-diagnostic")?.textContent || "";
   await click("刷新远端观察");
-  await until(()=>scopedDiagnostic().includes("Sub2API 实例读取范围待核实"),"instance scope mismatch was not shown");
-  check(["密钥可见 1 条","实时监控 4 条","仅实时监控有 3 条","accounts.read"].every(value=>scopedDiagnostic().includes(value)),"instance scope mismatch lacked evidence or permissions");
+  await until(()=>scopedDiagnostic().includes("自动补充暂停，等待远端范围核实"),"instance scope mismatch was not shown");
+  check(find(".inventory-observation-scope")?.textContent.includes("已读到 2 条") &&
+    find(".inventory-observation-scope")?.textContent.includes("OpenAI 监控总数 5 条 · 含其他类型"),"OAuth count was mixed with the monitor total");
+  const diagnosticDetails=find(".inventory-scope-diagnostic details");
+  check(diagnosticDetails && !diagnosticDetails.open,"instance details were not collapsed");
+  diagnosticDetails.querySelector("summary").click();
+  check(diagnosticDetails.open && scopedDiagnostic().includes("仅见于监控 3 条"),"instance scope mismatch lacked evidence");
   const group=[...section().querySelectorAll("label")].find(node=>node.textContent.includes("Sub2API 号池编号")).querySelector("input");
   group.closest("details").querySelector("summary").click();
   change(group,"7");
   await click("保存策略");
   await until(()=>section().textContent.includes("策略已保存并读回确认") && !scopedDiagnostic(),"previous instance observation persisted after switching to a group");
   await click("刷新远端观察");
-  await until(()=>scopedDiagnostic().includes("所选号池范围已核实，实例查重待核实"),"selected group could not be observed independently");
+  await until(()=>scopedDiagnostic().includes("号池范围已核实，自动补充查重待核实"),"selected group could not be observed independently");
   check(find(".inventory-observation-scope")?.textContent.includes("范围内 1 条"),"verified group record count was not shown separately");
   const scopedStats = [...find(".inventory-observation-metrics").querySelectorAll("dt")];
   check(scopedStats.find(n=>n.textContent==="未知")?.nextElementSibling.textContent==="1","selected group did not show its unknown account");
@@ -95,6 +100,9 @@ async function test() {
   await click("执行补充");await until(()=>!button("执行补充").disabled,"second complete observation missing");
   check((await counts()).creates===1,"satisfied target dispatched again");
   change(select("统计数据来源"),"project");
+  change(quantity,"4");
+  const threshold=[...section().querySelectorAll("label")].find(node=>node.textContent.includes("合计剩余额度阈值")).querySelector("input");
+  change(threshold,"29");
   await click("保存策略");
   await until(()=>section().textContent.includes("策略已保存并读回确认") && section().textContent.includes("尚无远端观察"),"new source scope displayed the previous all-source observation");
   await click("刷新远端观察"); await until(()=>observedPercent()==="7%","project-only observation did not isolate the uploaded account");
@@ -131,6 +139,34 @@ async function test() {
   const history=await until(()=>[...section().querySelectorAll(".inventory-run")].find(row=>row.textContent.includes(manualId) && row.querySelector("summary").textContent.includes("CPA · 手动上传")),"manual receipt not found in local history");
   history.querySelector("summary").click();
   check(history.textContent.includes("远端状态已核实") && (await counts()).creates===2,"history lost the per-item receipt or sent an additional credential");
+  check(!history.querySelector(".inventory-run-metrics"),"manual receipt displayed the automatic thresholds");
+  const dispatch = await until(()=>[...section().querySelectorAll(".inventory-run")].find(row =>
+    row.querySelector("summary").textContent.includes("CPA · 执行补充") && row.querySelector('[aria-label="派发后核实"]')
+  ),"history did not preserve the post-dispatch observation");
+  const metric = (row, label) => [...row.querySelectorAll(".inventory-run-metric")].find(node => node.querySelector(".inventory-run-label").textContent === label);
+  const value = (row, label) => metric(row, label)?.querySelector(".inventory-run-value")?.textContent;
+  const verdict = (row, label) => metric(row, label)?.querySelector("small")?.textContent;
+  const dispatchSummary = dispatch.querySelector("summary");
+  check(!dispatch.open && value(dispatchSummary,"起始 OAuth 凭证")==="3 条" &&
+    value(dispatchSummary,"起始正常数量")==="3 条" && verdict(dispatchSummary,"起始正常数量")==="目标 3 条 · 已达标" &&
+    value(dispatchSummary,"起始合计剩余额度")==="23%" && verdict(dispatchSummary,"起始合计剩余额度")==="阈值 30% · 未达标",
+    "run summary lost its starting data or compared against the current policy");
+  dispatchSummary.focus();
+  dispatchSummary.click();
+  const verified = dispatch.querySelector('[aria-label="派发后核实"]');
+  const fact = (parent, label) => [...parent.querySelectorAll("dt")].find(node=>node.textContent===label)?.nextElementSibling?.textContent;
+  check(dispatch.open && dispatch.querySelector('[aria-label="起始观察"]').textContent.includes("合计额度还差 7 个百分点") &&
+    fact(verified,"正常数量")==="4 条 · 已达标" && fact(verified,"合计剩余额度")==="30% · 已达标" &&
+    fact(dispatch.querySelector('[aria-label="执行结果"]'),"确认保存")==="1",
+    "expanded history did not explain the initial shortfall and the verified result");
+  const scopeRun = [...section().querySelectorAll(".inventory-run")].find(row =>
+    row.querySelector("summary").textContent.includes("Sub2API · 刷新远端观察") &&
+    row.querySelector(".inventory-run-context")?.textContent.includes("整个 Sub2API 实例"));
+  const scopeSummary = scopeRun?.querySelector("summary");
+  check(scopeSummary && scopeRun.textContent.includes("仅见于监控 3 条") && value(scopeSummary,"读到的 OAuth 凭证")==="2 条" &&
+    verdict(scopeSummary,"读到的 OAuth 凭证")==="范围待核实" &&
+    value(scopeSummary,"正常数量")==="待核实" && value(scopeSummary,"合计剩余额度")==="待核实",
+    "incomplete run claimed zero or substituted the monitor total for OAuth records");
   await click("库存");
   const stockRows = () => [...section().querySelectorAll("tbody tr")];
   const cell = (row,label) => row.querySelector('[data-label="'+label+'"]');
@@ -155,6 +191,29 @@ async function test() {
   await click("详情",inspected);
   await until(()=>find(".inventory-dialog")?.textContent.includes("已停用或不参与调度") && [...find(".inventory-dialog").querySelectorAll("time")].some(time=>time.dateTime===issue),"detail disagreed with the list inspection");
   await click("关闭",find(".inventory-dialog"));
+
+  const sub2Files = new DataTransfer();
+  sub2Files.items.add(new File([JSON.stringify({...part(3),rate_multiplier:1})],"manual-sub2.json",{type:"application/json"}));
+  section().querySelector('section[aria-label="库存"]').dispatchEvent(new DragEvent("drop",{bubbles:true,cancelable:true,dataTransfer:sub2Files}));
+  await click("导入 1 个账号");
+  await until(()=>find(".inventory-batch [data-status='saved']"),"new Sub2API sample was not saved");
+  await click("关闭",find(".inventory-dialog"));
+  const sub2Row = await until(()=>stockRows().find(row=>row.textContent.includes("browser-3@example.invalid")),"new sample not found in stock");
+  sub2Row.querySelector('input[type="checkbox"]').click();
+  const beforeSub2 = await counts();
+  await click("手动上传",section());
+  const sub2Dialog = await until(()=>find(".inventory-upload-dialog"),"Sub2API manual upload did not open");
+  change(sub2Dialog.querySelector("select"),"sub2api");
+  const uploadSub2 = "上传 1 条凭证";
+  await until(()=>sub2Dialog.textContent.includes("新增账号") && button(uploadSub2,sub2Dialog)?.disabled===false,"Sub2API create-only option unavailable");
+  check((await counts()).targetRequests===beforeSub2.targetRequests,"reviewing the destination contacted Sub2API");
+  await click(uploadSub2,sub2Dialog);
+  await until(()=>sub2Dialog.textContent.includes("确认保存 1 条") && sub2Dialog.textContent.includes("远端已接受"),"Sub2API did not show its acceptance receipt");
+  const afterSub2 = await counts();
+  check(afterSub2.sub2Creates===1 && afterSub2.targetRequests===beforeSub2.targetRequests+1 && !sub2Dialog.textContent.includes("远端状态已核实"),
+    "manual Sub2API create replayed, checked the wrong scope, or declared health verified");
+  await click("关闭",sub2Dialog);
+  await until(()=>stockRows().some(row=>row.textContent.includes("browser-3@example.invalid") && row.querySelector('input[type="checkbox"]')?.disabled),"accepted Sub2API selection remained available");
   check(!document.body.textContent.includes("synthetic-browser-") && !JSON.stringify({...localStorage,...sessionStorage}).includes("synthetic-browser-"),"browser disclosed material");
 }
 test().then(()=>fetch("/capture",{method:"POST",body:JSON.stringify({ok:true})}),error=>fetch("/capture",{method:"POST",body:JSON.stringify({ok:false,error:error.message.slice(0,120)})}));

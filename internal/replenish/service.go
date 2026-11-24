@@ -355,7 +355,9 @@ func (s *Service) run(parent context.Context, t, action, id string, rev int64, c
 	if !c.Configured || c.Adapter == nil {
 		return r, ErrConnection
 	}
-	if c.Revision != configRev || p.Revision != rev || p.ConfigRevision != "" && p.ConfigRevision != configRev && action != "observe" && action != "preview" && action != "cleanup-preview" {
+	manualSub2 := action == "manual-upload" && t == "sub2api"
+	usesCurrentConnection := manualSub2 || action == "observe" || action == "preview" || action == "cleanup-preview"
+	if c.Revision != configRev || p.Revision != rev || p.ConfigRevision != "" && p.ConfigRevision != configRev && !usesCurrentConnection {
 		return r, ErrRevision
 	}
 	if action == "automatic" && !p.Enabled || (action == "auto-cleanup" || action == "cleanup") && !p.CleanupEnabled {
@@ -375,6 +377,14 @@ func (s *Service) run(parent context.Context, t, action, id string, rev int64, c
 		r.Results = make([]UploadResult, len(selected))
 		for n, selection := range selected {
 			r.Results[n] = UploadResult{ID: selection.ID, State: "not_attempted", Code: "not_attempted"}
+		}
+	} else {
+		r.PolicySnapshot = &RunPolicy{
+			GroupID: p.GroupID, SourceScope: p.SourceScope,
+			CountEnabled: p.CountEnabled, TargetCount: p.TargetCount,
+			QuotaEnabled: p.QuotaEnabled, ThresholdPercent: p.ThresholdPercent,
+			RoundLimit: p.RoundLimit, TotalLimit: p.TotalLimit,
+			CooldownMinutes: p.CooldownMinutes, CleanupLimit: p.CleanupLimit,
 		}
 	}
 	if e = commit(ctx, s.runPath(t, id), r); e != nil {
@@ -397,7 +407,8 @@ func (s *Service) run(parent context.Context, t, action, id string, rev int64, c
 		r.Code = "local_commit_pending"
 	} else if denied != "" && !targetBlocked(fenceCode) {
 		r.Code = "local_commit_pending"
-	} else if fenceRevision == c.Revision && action != "observe" && !legacyScopeFence {
+	} else if fenceRevision == c.Revision && action != "observe" && !legacyScopeFence &&
+		!(manualSub2 && fenceCode == "scoped_ops_required") {
 		r.Code = fenceCode
 	} else {
 		r.Code = s.perform(ctx, t, p, c, &r)
@@ -527,6 +538,9 @@ func (s *Service) observe(ctx context.Context, t string, p Policy, c Connection,
 	}
 	compact := v
 	compact.Records = nil
+	if r.Observation == nil {
+		r.InitialObservation = &compact
+	}
 	r.Observation = &compact
 	if e == nil && inventoryErr != nil {
 		e = inventory.ErrUnavailable
@@ -541,6 +555,11 @@ func (s *Service) observe(ctx context.Context, t string, p Policy, c Connection,
 	return v, items, e
 }
 func (s *Service) perform(ctx context.Context, t string, p Policy, c Connection, r *Run) string {
+	if r.Action == "manual-upload" && t == "sub2api" {
+		if writer, ok := c.Adapter.(manualCreator); ok {
+			return s.uploadSelected(ctx, t, p, c, r, Summary{}, writer)
+		}
+	}
 	o, rows, e := s.observe(ctx, t, p, c, r)
 	if e != nil {
 		return code(e)
@@ -567,7 +586,7 @@ func (s *Service) perform(ctx context.Context, t string, p Policy, c Connection,
 		// Named uploads do not consume an estimated deficit. A pending item
 		// from another run is still globally fenced by the inventory journal.
 		r.Pending = 0
-		return s.uploadSelected(ctx, t, p, c, r, o)
+		return s.uploadSelected(ctx, t, p, c, r, o, nil)
 	}
 	if r.Action == "cleanup" || r.Action == "auto-cleanup" || r.Action == "cleanup-preview" {
 		return s.cleanup(ctx, t, p, c, rows, o, r, preview)
@@ -631,7 +650,7 @@ func (s *Service) perform(ctx context.Context, t string, p Policy, c Connection,
 		if err != nil {
 			return code(err)
 		}
-		result := s.dispatch(ctx, t, p, c, o, r, i)
+		result := s.dispatch(ctx, t, p, c, o, r, i, nil)
 		if result != "" {
 			return result
 		}

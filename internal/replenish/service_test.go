@@ -257,6 +257,22 @@ func TestDemandAndExplicitActivation(t *testing.T) {
 	if x.act(t, "automatic").Dispatched != 0 || x.calls != 1 {
 		t.Fatal("extra dispatch")
 	}
+	x.p.TargetCount, x.p.ThresholdPercent = 5, 80
+	if _, err := x.svc.Save(t.Context(), "cpa", x.p); err != nil {
+		t.Fatal(err)
+	}
+	runs, _, err := x.svc.Runs("cpa", r.OperationID, 1, 1)
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("read historical run: %v", err)
+	}
+	got := runs[0]
+	start, end := got.InitialObservation, got.Observation
+	if got.PolicySnapshot == nil || got.PolicySnapshot.TargetCount != 3 || got.PolicySnapshot.ThresholdPercent != 30 ||
+		start == nil || start.ObservedRecords == nil || *start.ObservedRecords != 3 || start.CountLow || !start.QuotaLow || start.Percent != 23 ||
+		end == nil || end.ObservedRecords == nil || *end.ObservedRecords != 4 || end.QuotaLow || end.Percent != 30 ||
+		len(start.Records) != 0 || len(end.Records) != 0 {
+		t.Fatalf("historical run lost its original policy or observation: %+v", got)
+	}
 }
 func TestUnresolvedDispatchSurvivesRestart(t *testing.T) {
 	x := setup(t)

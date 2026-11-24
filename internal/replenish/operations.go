@@ -144,7 +144,7 @@ func (s *Service) reconcile(ctx context.Context, t string, c Connection, items [
 	}
 	return pending, nil
 }
-func (s *Service) dispatch(ctx context.Context, t string, p Policy, c Connection, o Summary, r *Run, i inventory.Item) string {
+func (s *Service) dispatch(ctx context.Context, t string, p Policy, c Connection, o Summary, r *Run, i inventory.Item, writer manualCreator) string {
 	mark := func(state, reason string) string {
 		_, e := s.transition(i, inventory.Update{State: state, Code: reason})
 		if e != nil {
@@ -253,7 +253,13 @@ func (s *Service) dispatch(ctx context.Context, t string, p Policy, c Connection
 			return mark("quarantined", "material_invalid")
 		}
 	}
-	d, e := c.Adapter.Prepare(account, i.OperationID, p.GroupID)
+	groupID := p.GroupID
+	create := c.Adapter.Create
+	if writer != nil {
+		groupID = 0 // Use saved service upload groups, regardless of automatic policy scope.
+		create = writer.CreateManual
+	}
+	d, e := c.Adapter.Prepare(account, i.OperationID, groupID)
 	if e != nil {
 		return mark("quarantined", "incompatible_material")
 	}
@@ -296,7 +302,7 @@ func (s *Service) dispatch(ctx context.Context, t string, p Policy, c Connection
 		}
 		return nil
 	})
-	id, e := c.Adapter.Create(remote.WithBeforeSend(checkCtx, func() error {
+	id, e := create(remote.WithBeforeSend(checkCtx, func() error {
 		if err := validate(); err != nil {
 			return err
 		}

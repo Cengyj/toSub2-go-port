@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -29,11 +30,49 @@ func (s *Server) initializeInventory() {
 	}
 	deps := replenish.Dependencies{Connection: s.inventoryConnection, Origin: origin, Completed: func(run replenish.Run) {
 		if s.logger != nil {
-			s.logger.Info("凭证库存操作已记录", "operation", run.OperationID, "target", run.Target, "action", run.Action, "outcome", run.Code, "accepted", run.Accepted, "pending", run.Pending, "cleaned", run.Cleaned)
+			s.logInventoryRun(run)
 		}
 	}, Guard: s.inventoryGuard, Quality: s.quality.InventoryUploadCheck, Refresh: s.quality.RefreshInventory}
 	s.replenish, _ = replenish.New(s.cfg.OutputRoot, s.inventory, deps)
 }
+
+func (s *Server) logInventoryRun(run replenish.Run) {
+	fields := []any{"operation", run.OperationID, "target", run.Target, "action", run.Action,
+		"outcome", run.Code, "planned", run.Planned, "dispatched", run.Dispatched,
+		"accepted", run.Accepted, "pending", run.Pending, "remaining", run.Remaining,
+		"cleanup_dispatched", run.CleanupDispatched, "cleaned", run.Cleaned}
+	if run.Trigger != "" {
+		fields = append(fields, "trigger", run.Trigger)
+	}
+	if p := run.PolicySnapshot; p != nil {
+		fields = append(fields, slog.Group("policy", "source", p.SourceScope, "group_id", p.GroupID,
+			"count_enabled", p.CountEnabled, "target_count", p.TargetCount,
+			"quota_enabled", p.QuotaEnabled, "quota_threshold_percent", p.ThresholdPercent))
+	}
+	if run.InitialObservation != nil {
+		fields = append(fields, inventoryObservationLog("initial_observation", run.InitialObservation))
+	}
+	if run.Observation != nil && run.Observation != run.InitialObservation {
+		fields = append(fields, inventoryObservationLog("last_observation", run.Observation))
+	}
+	s.logger.Info("凭证库存操作已记录", fields...)
+}
+
+func inventoryObservationLog(name string, o *replenish.Summary) slog.Attr {
+	fields := []any{"at", o.At, "range_complete", o.Complete, "count_complete", o.CountComplete,
+		"quota_complete", o.QuotaComplete, "reason", o.Reason}
+	if o.ObservedRecords != nil {
+		fields = append(fields, "oauth_records_read", *o.ObservedRecords)
+	}
+	if o.Complete {
+		fields = append(fields, "confirmed_normal", o.Normal, "abnormal", o.Abnormal, "unknown", o.Unknown)
+	}
+	if o.QuotaComplete {
+		fields = append(fields, "quota_percent", o.Percent, "quota_basis", o.QuotaBasis)
+	}
+	return slog.Group(name, fields...)
+}
+
 func (s *Server) StartInventory(ctx context.Context) {
 	if s.replenish != nil {
 		s.replenish.Start(ctx)

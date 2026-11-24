@@ -37,7 +37,7 @@ export function ManualUploadDialog({token, selection, initialTarget, initialReco
     if (!record && validConnection && !binding) setBinding(currentBinding);
   }, [record, validConnection, connection?.revision, connection?.baseUrl, policy?.revision, binding]);
   const changed = binding && currentBinding && (binding.configRevision !== currentBinding.configRevision || binding.policyRevision !== currentBinding.policyRevision || binding.baseUrl !== currentBinding.baseUrl);
-  const stalePolicy = !!(policy?.configRevision && policy.configRevision !== connection?.revision);
+  const stalePolicy = target === "cpa" && !!(policy?.configRevision && policy.configRevision !== connection?.revision);
   const incompatible = selection.some(item => !item.compatible.includes(target));
   const needsMapping = selection.some(item => item.scoped);
   const selectedIds = new Set(selection.map(item => item.id));
@@ -112,7 +112,7 @@ export function ManualUploadDialog({token, selection, initialTarget, initialReco
           </details>
           {needsMapping && <label className="inventory-mapping"><input type="checkbox" checked={override} onChange={event => setOverride(event.target.checked)}/>本次上传使用目标服务已保存的分组和代理配置，忽略源文件中的引用。</label>}
           <p className="inventory-muted">确认后只上传所选凭证。已启用的模型质量探测可能消耗额度。</p>
-          {target === "sub2api" && <p className="inventory-muted">上传前使用 accounts.read 与 ops.read 在 Sub2API 实例内核对重复账号。已有 OAuth 身份无法区分时会暂停派发。</p>}
+          {target === "sub2api" && <p className="inventory-muted">Sub2API 将为所选凭证新增账号。请先在目标确认这些账号尚未存在，避免重复创建。</p>}
           {incompatible && <Notice warning>所选凭证中有材料与此目标不兼容，请更换目标或重新选择凭证。</Notice>}
           {status.fresh && !connection?.configured && <div className="inventory-upload-prompt"><span>请先在服务配置中保存目标连接。</span><button type="button" className="selection-text-button" onClick={() => { onClose(); onConfigure(target); }}>打开服务配置</button></div>}
           {changed && <div className="inventory-upload-prompt"><span>目标连接或策略已变更，请核对最新配置。</span><button type="button" className="selection-text-button" onClick={() => { setBinding(currentBinding); setOverride(false); }}>读取最新配置</button></div>}

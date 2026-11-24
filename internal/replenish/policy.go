@@ -73,6 +73,7 @@ type Summary struct {
 	Complete           bool                  `json:"complete"`
 	ScopeMismatch      *remote.ScopeMismatch `json:"scopeMismatch,omitempty"`
 	IdentitiesRedacted bool                  `json:"identitiesRedacted,omitempty"`
+	ObservedRecords    *int                  `json:"observedRecords,omitempty"`
 	CountComplete      bool                  `json:"countComplete"`
 	QuotaComplete      bool                  `json:"quotaComplete"`
 	Normal             int                   `json:"normal"`
@@ -104,6 +105,15 @@ func effective(r remote.Record, now time.Time) (int, bool) {
 }
 func Evaluate(p Policy, o remote.Observation, now time.Time) Summary {
 	s := Summary{SourceScope: sourceScope(p.SourceScope), QuotaBasis: sumQuotaBasis, At: o.ObservedAt, Complete: o.Complete, ScopeMismatch: o.ScopeMismatch, IdentitiesRedacted: o.IdentitiesRedacted, CountComplete: o.Complete, QuotaComplete: o.Complete, Plans: map[string]int{}, Records: o.Records}
+	if o.Complete || o.Records != nil {
+		count := 0
+		for _, row := range o.Records {
+			if row.InScope {
+				count++
+			}
+		}
+		s.ObservedRecords = &count
+	}
 	if !o.Complete || p.TargetCount <= 0 {
 		s.Reason = "range_incomplete"
 		return s

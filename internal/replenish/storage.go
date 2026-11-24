@@ -74,29 +74,46 @@ func commit(ctx context.Context, path string, v any) error {
 	return nil
 }
 
+// RunPolicy records the thresholds in force when the operation was admitted.
+// Old run files omit it. The current policy cannot explain a historical run.
+type RunPolicy struct {
+	GroupID          int64  `json:"groupId"`
+	SourceScope      string `json:"sourceScope"`
+	CountEnabled     bool   `json:"countEnabled"`
+	TargetCount      int    `json:"targetCount"`
+	QuotaEnabled     bool   `json:"quotaEnabled"`
+	ThresholdPercent int    `json:"thresholdPercent"`
+	RoundLimit       int    `json:"roundLimit"`
+	TotalLimit       int    `json:"totalLimit"`
+	CooldownMinutes  int    `json:"cooldownMinutes"`
+	CleanupLimit     int    `json:"cleanupLimit"`
+}
+
 type Run struct {
-	Schema            int                   `json:"schema"`
-	OperationID       string                `json:"operationId"`
-	Target            string                `json:"target"`
-	Action            string                `json:"action"`
-	At                time.Time             `json:"at"`
-	FinishedAt        time.Time             `json:"finishedAt,omitzero"`
-	PolicyRevision    int64                 `json:"policyRevision"`
-	ConfigRevision    string                `json:"configRevision"`
-	Code              string                `json:"code"`
-	InspectionCode    string                `json:"inspectionCode,omitempty"`
-	Planned           int                   `json:"planned"`
-	Dispatched        int                   `json:"dispatched"`
-	Accepted          int                   `json:"accepted"`
-	Pending           int                   `json:"pending"`
-	CleanupDispatched int                   `json:"cleanupDispatched"`
-	Cleaned           int                   `json:"cleaned"`
-	Remaining         int                   `json:"remaining"`
-	Claims            []ClaimRef            `json:"claims,omitempty"`
-	Trigger           string                `json:"trigger,omitempty"`
-	Observation       *Summary              `json:"observation,omitempty"`
-	Selections        []inventory.Selection `json:"selections,omitempty"`
-	Results           []UploadResult        `json:"results,omitempty"`
+	Schema             int                   `json:"schema"`
+	OperationID        string                `json:"operationId"`
+	Target             string                `json:"target"`
+	Action             string                `json:"action"`
+	At                 time.Time             `json:"at"`
+	FinishedAt         time.Time             `json:"finishedAt,omitzero"`
+	PolicyRevision     int64                 `json:"policyRevision"`
+	PolicySnapshot     *RunPolicy            `json:"policySnapshot,omitempty"`
+	ConfigRevision     string                `json:"configRevision"`
+	Code               string                `json:"code"`
+	InspectionCode     string                `json:"inspectionCode,omitempty"`
+	Planned            int                   `json:"planned"`
+	Dispatched         int                   `json:"dispatched"`
+	Accepted           int                   `json:"accepted"`
+	Pending            int                   `json:"pending"`
+	CleanupDispatched  int                   `json:"cleanupDispatched"`
+	Cleaned            int                   `json:"cleaned"`
+	Remaining          int                   `json:"remaining"`
+	Claims             []ClaimRef            `json:"claims,omitempty"`
+	Trigger            string                `json:"trigger,omitempty"`
+	InitialObservation *Summary              `json:"initialObservation,omitempty"`
+	Observation        *Summary              `json:"observation,omitempty"`
+	Selections         []inventory.Selection `json:"selections,omitempty"`
+	Results            []UploadResult        `json:"results,omitempty"`
 }
 
 // UploadResult reports the last locally confirmed step for one selected item.

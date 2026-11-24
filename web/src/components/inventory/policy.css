@@ -68,7 +68,7 @@
 .inventory-observation-header > div { display: grid; gap: 3px; }
 .inventory-observation-header > div > span { color: var(--text-secondary); font-size: 11px; }
 .inventory-observation-header strong { font-size: 13px; font-weight: 600; }
-.inventory-observation-scope { margin-top: 4px; }
+.inventory-observation-scope { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 4px; }
 .inventory-observation-asof { margin-top: 12px; color: var(--text-secondary); font-size: 11px; }
 .inventory-observation-metrics {
   margin: 12px 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -84,7 +84,9 @@
 .inventory-observation-result.is-warning { color: var(--amber); }
 .inventory-observation-result svg { flex: none; margin-top: 1px; }
 .inventory-scope-diagnostic { margin-block: 10px; padding-inline-start: 10px; border-inline-start: 2px solid var(--amber); }
-.inventory-scope-diagnostic p { margin: 3px 0 0; color: var(--text-secondary); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.inventory-scope-diagnostic > p { margin: 0; }
+.inventory-scope-diagnostic details { margin-top: 4px; color: var(--text-secondary); font-size: 12px; line-height: 1.55; }
+.inventory-scope-diagnostic details p { margin: 3px 0 0; overflow-wrap: anywhere; }
 .inventory-observation-plans { flex-wrap: wrap; margin-block: 10px; font-size: 11px; color: var(--text-secondary); }
 .inventory-observation-plans span + span { padding-inline: 6px; border-left: 1px solid var(--border-primary); color: var(--text-primary); }
 .inventory-observed-list { margin: 6px 0; border-block-start: 1px solid var(--border-color); }

@@ -282,6 +282,16 @@ func (s *subTarget) Create(ctx context.Context, d Dispatch) (string, error) {
 	if err = validateObservation(ctx, o); err != nil {
 		return "", err
 	}
+	return s.CreateManual(ctx, d)
+}
+
+// CreateManual sends one operator-selected create-only import. The scoped
+// endpoint can confirm storage, but does not establish grant health or dedupe
+// against OAuth credentials already present in the remote instance.
+func (s *subTarget) CreateManual(ctx context.Context, d Dispatch) (string, error) {
+	if !validateDispatch(d) || d.RemoteID != "" {
+		return "", errors.Join(ErrUnsent, ErrIncompatible)
+	}
 	body, status, err := s.request(ctx, http.MethodPost, "/api/v1/admin/accounts/import/codex-session", d.body, true, 1<<20)
 	if status == http.StatusConflict {
 		// The scoped importer may report a previous write still in progress.
