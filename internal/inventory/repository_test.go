@@ -352,6 +352,8 @@ func TestJournalReceiptQuarantineAndCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The remote receipt is durable, then the local projection write fails.
+	receivedAt := r.clock()
+	r.clock = func() time.Time { return receivedAt }
 	write := r.writeFile
 	r.writeFile = func(ctx context.Context, path string, data []byte) error {
 		if path == r.itemPath(i.ID) {
@@ -364,14 +366,18 @@ func TestJournalReceiptQuarantineAndCleanup(t *testing.T) {
 		t.Fatal("failed local commit accepted")
 	}
 	restart := New(filepath.Dir(filepath.Dir(r.root)), p)
+	restart.clock = func() time.Time { return receivedAt.Add(3 * time.Hour) }
 	i, e = restart.RecoverReceipt(ctx, i.ID, i.OperationID)
-	if e != nil || i.State != "accepted" || i.RemoteID != "42" {
+	if e != nil || i.State != "accepted" || i.RemoteID != "42" || !i.UploadedAt.Equal(receivedAt) || i.UploadTimeSource != "receipt" {
 		t.Fatal(i, e)
 	}
 	i = move(t, restart, i, Update{State: "quota_pending", Code: "quota_pending"})
 	i = move(t, restart, i, Update{State: "deleting", Code: "delete_intent", CleanupOperationID: "cleanup1", CleanupConfigVersion: 7, CleanupPolicyVersion: 9})
 	i = move(t, restart, i, Update{State: "delete_unknown", Code: "response_lost"})
 	i = move(t, restart, i, Update{State: "deleted", Code: "absence_confirmed"})
+	if !i.UploadedAt.Equal(receivedAt) || i.UploadTimeSource != "receipt" {
+		t.Fatal("cleanup changed the upload receipt time")
+	}
 	var deleted receipt
 	last := i.History[len(i.History)-1]
 	_, e = restart.readRecord(ctx, restart.receiptPath(i, "deleted"), &deleted)

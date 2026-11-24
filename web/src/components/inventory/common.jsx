@@ -61,6 +61,7 @@ export function RunDetail({run, showTarget = false}) {
       {run.observation && <div><dt>{run.observation.quotaBasis === "sum" ? "当时的合计剩余额度" : "当时的目标占比（旧规则）"}</dt>
         <dd>{run.observation.quotaComplete && Number.isFinite(run.observation.percent) ? run.observation.percent.toLocaleString("zh-CN", {maximumFractionDigits: 4}) + "%" : "待核实"}</dd></div>}
       <div><dt>结果码</dt><dd>{codeText(run.code) || "未取得"}</dd></div>
+      {run.inspectionCode && <div><dt>巡检状态记录</dt><dd>{reasonText(run.inspectionCode)}</dd></div>}
       {run.finishedAt && <div><dt>完成时间</dt><dd>{timeText(run.finishedAt)}</dd></div>}
     </dl>
     {run.action === "manual-upload" && run.results?.length > 0 && <UploadResults results={run.results}/>}

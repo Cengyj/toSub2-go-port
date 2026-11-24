@@ -170,9 +170,22 @@ func (s *Server) inventoryAPI(w http.ResponseWriter, r *http.Request) {
 			inventoryError(w, inventory.ErrInvalid)
 			return
 		}
-		result, e = s.inventory.List(ctx, inventory.Query{Search: q.Get("q"), State: q.Get("state"), Source: q.Get("source"), BatchID: q.Get("batchId"), Page: p, PageSize: size})
+		page, err := s.inventory.List(ctx, inventory.Query{Search: q.Get("q"), State: q.Get("state"), Source: q.Get("source"), BatchID: q.Get("batchId"), Page: p, PageSize: size})
+		if err != nil {
+			inventoryError(w, err)
+			return
+		}
+		e = s.replenish.AnnotateAutoInspections(ctx, page.Items)
+		result = page
 	case len(parts) == 2 && parts[0] == "items" && r.Method == http.MethodGet:
-		result, e = s.inventory.Get(ctx, parts[1])
+		item, err := s.inventory.Get(ctx, parts[1])
+		if err != nil {
+			inventoryError(w, err)
+			return
+		}
+		items := []inventory.Item{item}
+		e = s.replenish.AnnotateAutoInspections(ctx, items)
+		result = items[0]
 	case len(parts) == 3 && parts[0] == "items" && parts[2] == "download" && r.Method == http.MethodGet:
 		i, err := s.inventory.Get(ctx, parts[1])
 		if err != nil {

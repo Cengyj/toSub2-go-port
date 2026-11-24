@@ -53,39 +53,51 @@ type Batch struct {
 }
 
 type Item struct {
-	ID                   string    `json:"id"`
-	Email                string    `json:"email"`
-	UserID               string    `json:"userId,omitempty"`
-	Workspace            string    `json:"workspace"`
-	ClientID             string    `json:"clientId"`
-	Plan                 string    `json:"plan"`
-	Source               string    `json:"source"`
-	BatchID              string    `json:"batchId"`
-	FileIndex            int       `json:"fileIndex"`
-	ItemIndex            int       `json:"itemIndex"`
-	State                string    `json:"state"`
-	Code                 string    `json:"code"`
-	Compatible           []string  `json:"compatible"`
-	ScopedReferences     bool      `json:"scopedReferences"`
-	UseTargetSettings    bool      `json:"useTargetSettings"`
-	OperationID          string    `json:"operationId,omitempty"`
-	Target               string    `json:"target,omitempty"`
-	Instance             string    `json:"instance,omitempty"`
-	RemoteID             string    `json:"remoteId,omitempty"`
-	Binding              string    `json:"binding,omitempty"`
-	CleanupOperationID   string    `json:"cleanupOperationId,omitempty"`
-	CleanupConfigVersion int64     `json:"cleanupConfigVersion,omitempty"`
-	CleanupPolicyVersion int64     `json:"cleanupPolicyVersion,omitempty"`
-	Digest               string    `json:"digest,omitempty"`
-	Revision             int64     `json:"revision"`
-	Generation           int64     `json:"generation"`
-	ConfigVersion        int64     `json:"configVersion,omitempty"`
-	PolicyVersion        int64     `json:"policyVersion,omitempty"`
-	ExpiresAt            time.Time `json:"expiresAt,omitzero"`
-	ImportedAt           time.Time `json:"importedAt"`
-	EnabledAt            time.Time `json:"enabledAt,omitzero"`
-	LastClaimAt          time.Time `json:"lastClaimAt,omitzero"`
-	History              []Event   `json:"history,omitempty"`
+	ID                   string          `json:"id"`
+	Email                string          `json:"email"`
+	UserID               string          `json:"userId,omitempty"`
+	Workspace            string          `json:"workspace"`
+	ClientID             string          `json:"clientId"`
+	Plan                 string          `json:"plan"`
+	Source               string          `json:"source"`
+	BatchID              string          `json:"batchId"`
+	FileIndex            int             `json:"fileIndex"`
+	ItemIndex            int             `json:"itemIndex"`
+	State                string          `json:"state"`
+	Code                 string          `json:"code"`
+	Compatible           []string        `json:"compatible"`
+	ScopedReferences     bool            `json:"scopedReferences"`
+	UseTargetSettings    bool            `json:"useTargetSettings"`
+	OperationID          string          `json:"operationId,omitempty"`
+	Target               string          `json:"target,omitempty"`
+	Instance             string          `json:"instance,omitempty"`
+	RemoteID             string          `json:"remoteId,omitempty"`
+	Binding              string          `json:"binding,omitempty"`
+	CleanupOperationID   string          `json:"cleanupOperationId,omitempty"`
+	CleanupConfigVersion int64           `json:"cleanupConfigVersion,omitempty"`
+	CleanupPolicyVersion int64           `json:"cleanupPolicyVersion,omitempty"`
+	Digest               string          `json:"digest,omitempty"`
+	Revision             int64           `json:"revision"`
+	Generation           int64           `json:"generation"`
+	ConfigVersion        int64           `json:"configVersion,omitempty"`
+	PolicyVersion        int64           `json:"policyVersion,omitempty"`
+	ExpiresAt            time.Time       `json:"expiresAt,omitzero"`
+	ImportedAt           time.Time       `json:"importedAt"`
+	UploadedAt           time.Time       `json:"uploadedAt,omitzero"`
+	UploadTimeSource     string          `json:"uploadTimeSource,omitempty"`
+	EnabledAt            time.Time       `json:"enabledAt,omitzero"`
+	LastClaimAt          time.Time       `json:"lastClaimAt,omitzero"`
+	History              []Event         `json:"history,omitempty"`
+	AutoInspection       *AutoInspection `json:"autoInspection,omitempty"`
+}
+
+// AutoInspection is a read-only projection of a scheduled inventory inspection.
+// Its clock tracks discovery by this service, which may follow the source data.
+type AutoInspection struct {
+	State         string    `json:"state"`
+	Reason        string    `json:"reason,omitempty"`
+	ObservedAt    time.Time `json:"observedAt,omitzero"`
+	LastProblemAt time.Time `json:"lastProblemAt,omitzero"`
 }
 type Event struct {
 	At                   time.Time `json:"at"`

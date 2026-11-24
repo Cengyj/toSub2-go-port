@@ -195,20 +195,21 @@ func validReference(value string) bool {
 }
 
 type receipt struct {
-	Schema               int    `json:"schema"`
-	ID                   string `json:"id"`
-	Operation            string `json:"operation"`
-	MaterialVersion      int64  `json:"materialVersion"`
-	Target               string `json:"target"`
-	Instance             string `json:"instance"`
-	ConfigVersion        int64  `json:"configVersion"`
-	PolicyVersion        int64  `json:"policyVersion"`
-	Binding              string `json:"binding"`
-	Digest               string `json:"digest"`
-	CleanupOperation     string `json:"cleanupOperation,omitempty"`
-	CleanupConfigVersion int64  `json:"cleanupConfigVersion,omitempty"`
-	CleanupPolicyVersion int64  `json:"cleanupPolicyVersion,omitempty"`
-	Update               Update `json:"update"`
+	Schema               int       `json:"schema"`
+	ConfirmedAt          time.Time `json:"confirmedAt,omitzero"`
+	ID                   string    `json:"id"`
+	Operation            string    `json:"operation"`
+	MaterialVersion      int64     `json:"materialVersion"`
+	Target               string    `json:"target"`
+	Instance             string    `json:"instance"`
+	ConfigVersion        int64     `json:"configVersion"`
+	PolicyVersion        int64     `json:"policyVersion"`
+	Binding              string    `json:"binding"`
+	Digest               string    `json:"digest"`
+	CleanupOperation     string    `json:"cleanupOperation,omitempty"`
+	CleanupConfigVersion int64     `json:"cleanupConfigVersion,omitempty"`
+	CleanupPolicyVersion int64     `json:"cleanupPolicyVersion,omitempty"`
+	Update               Update    `json:"update"`
 }
 
 func (r *Repository) receiptPath(i Item, state string) string {
@@ -279,6 +280,11 @@ func (r *Repository) Transition(ctx context.Context, id, opID string, u Update) 
 			ConfigVersion: i.ConfigVersion, PolicyVersion: i.PolicyVersion, Binding: i.Binding, Digest: i.Digest,
 			CleanupOperation: i.CleanupOperationID, CleanupConfigVersion: i.CleanupConfigVersion, CleanupPolicyVersion: i.CleanupPolicyVersion, Update: u,
 		}
+		if u.State == "accepted" {
+			// Record the local confirmation before a projection write or restart
+			// can separate it from the original response or binding check.
+			ev.ConfirmedAt = r.clock()
+		}
 		var old receipt
 		_, err := r.readRecord(ctx, path, &old)
 		switch {
@@ -291,14 +297,30 @@ func (r *Repository) Transition(ctx context.Context, id, opID string, u Update) 
 		case !matchesReceipt(*i, old) || old.Update.State != u.State || old.Update.RemoteID != u.RemoteID:
 			return Item{}, ErrConflict
 		default:
-			u = old.Update
+			ev = old
 			if r.syncDirectory(filepath.Dir(path)) != nil {
 				return Item{}, ErrUncertain
 			}
 		}
+		return r.applyReceipt(ctx, rec, ev)
 	}
 	return r.apply(ctx, rec, u)
 }
+
+func (r *Repository) applyReceipt(ctx context.Context, rec record, ev receipt) (Item, error) {
+	if ev.Update.State == "accepted" {
+		rec.Item.UploadedAt = ev.ConfirmedAt
+		rec.Item.UploadTimeSource = "confirmation"
+		if ev.ConfirmedAt.IsZero() {
+			// A legacy receipt proves acceptance but has no response timestamp.
+			rec.Item.UploadedAt = r.clock()
+		} else if ev.Update.Code == "remote_accepted" {
+			rec.Item.UploadTimeSource = "receipt"
+		}
+	}
+	return r.apply(ctx, rec, ev.Update)
+}
+
 func (r *Repository) apply(ctx context.Context, rec record, u Update) (Item, error) {
 	i := &rec.Item
 	if u.RemoteID != "" {
@@ -352,7 +374,7 @@ func (r *Repository) RecoverReceipt(ctx context.Context, id, opID string) (Item,
 	if err = r.syncDirectory(filepath.Dir(path)); err != nil {
 		return Item{}, ErrUncertain
 	}
-	return r.apply(ctx, rec, ev.Update)
+	return r.applyReceipt(ctx, rec, ev)
 }
 
 // Owned checks local historical ownership before an older workflow mutates a

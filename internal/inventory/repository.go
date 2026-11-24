@@ -245,6 +245,18 @@ func (r *Repository) cachedRecord(ctx context.Context, id string) (record, error
 			}
 		}
 	}
+	if i.UploadedAt.IsZero() && i.OperationID != "" && i.Binding != "" {
+		// Schema-1 history records the committed local confirmation. A receipt
+		// could already have been saved before a restart delayed that event.
+		for _, event := range i.History {
+			if event.State == "accepted" && event.OperationID == i.OperationID && event.Binding == i.Binding &&
+				event.Target == i.Target && event.Instance == i.Instance && event.Generation == i.Generation && !event.At.IsZero() {
+				saved.Item.UploadedAt = event.At
+				saved.Item.UploadTimeSource = "confirmation"
+				break
+			}
+		}
+	}
 	r.cache.Store(id, cachedRecord{opened, saved})
 	return saved, nil
 }

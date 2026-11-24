@@ -99,10 +99,14 @@ function openFilePicker() {
 const calls = [], mutations = [];
 const items = Array.from({length:26},(_,n) => ({id:String(n+1).padStart(64,"0"),email:"identity-" + (n+1) + "@synthetic.invalid",state:"pending", source:"sub2api",batchId:"synthetic-initial",revision:1,scopedReferences:n === 0,compatible:["cpa","sub2api"], importedAt:fixedTime,userId:"user" + (n+1),workspace:"workspace",generation:1}));
 items[0].email = "x".repeat(230) + "@synthetic.invalid";
-Object.assign(items[1], {state:"deleted", configVersion:JSON.rawJSON("1152921504606846971"), policyVersion:7,
+const uploadAt = "2026-11-24T02:00:00Z", problemAt = "2026-11-24T03:00:00Z", inspectionAt = "2026-11-24T04:00:00Z";
+Object.assign(items[1], {state:"deleted", uploadedAt:uploadAt, uploadTimeSource:"confirmation",
+  autoInspection:{state:"irrecoverable",reason:"terminal_renewal_and_current_401",observedAt:inspectionAt,lastProblemAt:problemAt},
+  configVersion:JSON.rawJSON("1152921504606846971"), policyVersion:7,
   cleanupOperationId:"synthetic-cleanup", cleanupConfigVersion:JSON.rawJSON("1152921504606846973"), cleanupPolicyVersion:12});
 items[2].state = "needs_update";
-items[3].state = "accepted";
+Object.assign(items[3], {state:"accepted", uploadedAt:uploadAt, uploadTimeSource:"receipt",
+  autoInspection:{state:"unavailable",reason:"inspection_read_failed"}});
 items[4].scopedReferences = true;
 items[4].email = "manual-" + "x".repeat(200) + "@example.invalid";
 const defaultPolicy = {quotaBasis:"sum",revision:1,enabled:false,countEnabled:true,quotaEnabled:true,targetCount:10,thresholdPercent:30,intervalMinutes:5,roundLimit:5,totalLimit:100,cooldownMinutes:5,refreshEnabled:false,cleanupEnabled:false,cleanupLimit:5,groupId:0};
@@ -271,6 +275,20 @@ async function run() {
   releaseFirstList();
   await until(()=>stock()?.querySelector("tbody tr"),"inventory route not mounted");
   check(quantityValues() === "23,0,2,1", "incorrect full-inventory quantities or overlapping state groups");
+  const headers = [...stock().querySelectorAll("thead th")].map(cell=>cell.textContent);
+  check(headers.join("|")==="|凭证身份 / 来源|库存状态|导入时间|上传时间|最近发现问题时间|自动巡检状态|操作","incorrect inventory columns");
+  const cells = (row,label) => stock().querySelectorAll("tbody tr")[row].cells[headers.indexOf(label)];
+  const timestamp = (row,label) => cells(row,label).querySelector("time")?.dateTime;
+  check(!timestamp(0,"上传时间") && !timestamp(0,"最近发现问题时间") && cells(0,"自动巡检状态").textContent==="无巡检记录","unobserved item was given upload or health evidence");
+  check(timestamp(1,"导入时间")===fixedTime && timestamp(1,"上传时间")===uploadAt && timestamp(1,"最近发现问题时间")===problemAt &&
+    cells(1,"上传时间").textContent.includes("核实时间") && cells(1,"自动巡检状态").textContent==="已确认不可恢复","upload, problem discovery and inspection were mixed up");
+  check(timestamp(3,"上传时间")===uploadAt && !cells(3,"上传时间").textContent.includes("核实时间") &&
+    !timestamp(3,"最近发现问题时间") && cells(3,"自动巡检状态").textContent==="巡检记录不可读","unreadable inspection record fabricated a failure time");
+  const evidenceCells = ["上传时间","最近发现问题时间","自动巡检状态"].map(label=>cells(1,label));
+  const bounds = evidenceCells.map(cell=>cell.getBoundingClientRect());
+  check(bounds.every(box=>box.width>0 && box.height>0 && box.right<=innerWidth+1) &&
+    (innerWidth<600 ? bounds[0].bottom<=bounds[1].top && bounds[1].bottom<=bounds[2].top :
+      bounds[0].right<=bounds[1].left+1 && bounds[1].right<=bounds[2].left+1),"inspection cells overlap or spill outside the inventory");
   check(one('.nav-link[title="凭证管理"][aria-current="page"]'),"inventory navigation missing");
   const [stockTab, policyTab, runsTab] = checkTabs("库存");
   check(!targetSelect() && !scopeSelect(),"stock exposes target-specific policy controls");
@@ -425,6 +443,10 @@ async function run() {
   await until(()=>version("清理配置版本"),"cleanup versions missing");
   check(version("清理配置版本")==="1152921504606846973" && version("派发配置版本")==="1152921504606846971" &&
     version("清理策略版本")==="12" && version("派发策略版本")==="7","cleanup versions rounded or taken from upload");
+  check(version("兼容目标")==="CPA、Sub2API" && version("自动巡检状态")==="已确认不可恢复" &&
+    version("状态原因").includes("不可恢复") && version("上传时间").includes("核实时间") &&
+    dialog().querySelector('time[datetime="'+inspectionAt+'"]') && dialog().querySelector('time[datetime="'+problemAt+'"]'),
+    "detail omitted original target compatibility or automatic inspection evidence");
   downEscape(); await until(()=>!dialog(),"cleanup details did not close");
   first.querySelector('input[type=checkbox]').click();
   await until(()=>byLabel("派发时忽略"),"source mapping control missing");

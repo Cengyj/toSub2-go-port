@@ -18,10 +18,23 @@ export const inventoryGroups = [
 
 export const targetName = target => ({ cpa: "CPA", sub2api: "Sub2API" })[target] || "未知目标";
 export const sourceScopes = {all: "不限来源", project: "仅当前项目上传"};
+const remoteStates = {
+  normal: {label:"正常", tone:"good"},
+  authorization_rejected: {label:"上游拒绝授权", tone:"danger"},
+  irrecoverable: {label:"已确认不可恢复", tone:"danger"},
+  disabled: {label:"已停用或不参与调度", tone:"warning"},
+  quota_or_rate_limited: {label:"额度耗尽或临时限流", tone:"warning"},
+  query_failed: {label:"查询失败"}, stale: {label:"观察过期"},
+  identity_conflict: {label:"身份冲突"}, unknown: {label:"状态未知"},
+  unavailable: {label:"巡检记录不可读"},
+};
+export const remoteState = state => Object.hasOwn(remoteStates, state) ? remoteStates[state] : remoteStates.unknown;
 export const timeText = value => value && !String(value).startsWith("0001-") ? formatDateTime(value) : "—";
 export const actionNames = {observe: "刷新远端观察", preview: "预览补充计划", execute: "执行补充", "manual-upload": "手动上传", "cleanup-preview": "预览清理", cleanup: "执行清理", automatic: "自动补充巡检", "auto-cleanup": "自动清理巡检"};
 
 const reasons = {
+  inspection_read_failed: "本地巡检记录读取失败，请重新读取库存并检查数据目录。",
+  inspection_write_failed: "本轮逐条巡检状态未能确认保存，请检查数据目录。",
   manual_upload_complete: "所选凭证已完成上传核实", manual_upload_partial: "本次手动上传已结束，部分凭证未上传",
   not_attempted: "未执行", selection_check: "正在复核所选凭证", target_incompatible: "凭证与上传目标不兼容",
   project_uploads_unavailable: "本项目的上传归属记录无法读取，请检查本地运行记录后重新观察",

@@ -114,6 +114,30 @@ async function test() {
   const history=await until(()=>[...section().querySelectorAll(".inventory-run")].find(row=>row.textContent.includes(manualId) && row.querySelector("summary").textContent.includes("Sub2API · 手动上传")),"manual receipt not found in local history");
   history.querySelector("summary").click();
   check(history.textContent.includes("远端状态已核实") && (await counts()).creates===2,"history lost the per-item receipt or sent an additional credential");
+  await click("库存");
+  const stockRows = () => [...section().querySelectorAll("tbody tr")];
+  const cell = (row,label) => row.querySelector('[data-label="'+label+'"]');
+  await until(()=>stockRows().length===2 && stockRows().every(row=>cell(row,"上传时间")?.querySelector("time[datetime]")), "confirmed uploads missing their times");
+  check(stockRows().every(row=>!cell(row,"最近发现问题时间")?.querySelector("time") && cell(row,"自动巡检状态")?.textContent.includes("无巡检记录")),
+    "manual upload or observation created an automatic inspection");
+  await click("补充策略");
+  const enabled=await until(()=>section().querySelector('input[aria-label="启用自动补充"]'),"policy switch unavailable");
+  enabled.click();
+  await click("保存策略");
+  await until(()=>section().textContent.includes("已开启自动补充"),"automatic policy was not enabled");
+  await click("库存");
+  const inspected=await until(()=>{
+    const row=stockRows().find(row=>cell(row,"自动巡检状态")?.textContent.includes("已停用"));
+    if (row) return row;
+    section().querySelector('button[aria-label="读取本地状态"]')?.click();
+    return null;
+  },"automatic scheduler did not project the paused credential into inventory");
+  const issue=cell(inspected,"最近发现问题时间").querySelector("time")?.dateTime;
+  check(Date.parse(issue)>=Date.parse(cell(inspected,"上传时间").querySelector("time").dateTime),"first issue preceded the confirmed upload");
+  check(stockRows().some(row=>cell(row,"自动巡检状态").textContent.includes("正常") && !cell(row,"最近发现问题时间").querySelector("time")),"issue incorrectly assigned to another user sharing the workspace");
+  await click("详情",inspected);
+  await until(()=>find(".inventory-dialog")?.textContent.includes("已停用或不参与调度") && [...find(".inventory-dialog").querySelectorAll("time")].some(time=>time.dateTime===issue),"detail disagreed with the list inspection");
+  await click("关闭",find(".inventory-dialog"));
   check(!document.body.textContent.includes("synthetic-browser-") && !JSON.stringify({...localStorage,...sessionStorage}).includes("synthetic-browser-"),"browser disclosed material");
 }
 test().then(()=>fetch("/capture",{method:"POST",body:JSON.stringify({ok:true})}),error=>fetch("/capture",{method:"POST",body:JSON.stringify({ok:false,error:error.message.slice(0,120)})}));

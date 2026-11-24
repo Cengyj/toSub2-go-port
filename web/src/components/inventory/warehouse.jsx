@@ -1,10 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, CircleAlert, FileText, Filter, FolderInput, ListPlus, LoaderCircle, Pause, RefreshCw, Search, Send, X } from "lucide-react";
 import { useInventoryAction, useInventoryRead } from "../../hooks/inventory.js";
-import { inventoryGroups, inventoryRequest, inventoryStates, reasonText, safeFailure, targetName, timeText } from "../../lib/inventory.js";
+import { inventoryGroups, inventoryRequest, inventoryStates, reasonText, safeFailure, targetName } from "../../lib/inventory.js";
 import { CopyButton, Notice, Pager } from "./common.jsx";
 import { droppedFiles, ImportDialog, isFileDrag } from "./import.jsx";
-import { InventoryStateBadge, ItemDialog } from "./item.jsx";
+import { InspectionState, InventoryStateBadge, InventoryTime, ItemDialog } from "./item.jsx";
 import { ManualUploadDialog, maxManualUpload } from "./manualUpload.jsx";
 import "./warehouse.css";
 
@@ -289,7 +289,9 @@ export function InventoryWarehouse({token, onActivity, onConfigure, preferredTar
       </div>}
       {rows.length ? <div className="stock-table-wrap"><table className="stock-table" aria-label="凭证库存列表"><thead><tr>
         <th scope="col"><input ref={selectPage} type="checkbox" aria-label="选择本页可操作凭证" checked={allChecked} disabled={busy || !list.fresh || !checkable.length} onChange={e => toggle(checkable,e.target.checked)}/></th>
-        <th scope="col">凭证身份 / 来源</th><th scope="col">库存状态</th><th scope="col">兼容目标</th><th scope="col">导入时间</th><th scope="col">操作</th>
+        <th scope="col" className="stock-identity-col">凭证身份 / 来源</th><th scope="col" className="stock-state-col">库存状态</th>
+        <th scope="col">导入时间</th><th scope="col">上传时间</th><th scope="col">最近发现问题时间</th>
+        <th scope="col" className="stock-inspection-col">自动巡检状态</th><th scope="col">操作</th>
       </tr></thead><tbody>{rows.map(item => <tr key={item.id} className={selected.has(item.id) ? "is-selected" : undefined}>
         <td className="stock-select-cell"><input type="checkbox" checked={selected.has(item.id)} aria-label={"选择 " + (item.email || item.id)} disabled={busy || !list.fresh || !eligible(item.state)} onChange={e => toggle([item],e.target.checked)}/></td>
         <td className="stock-identity">
@@ -297,8 +299,10 @@ export function InventoryWarehouse({token, onActivity, onConfigure, preferredTar
           <div><span>{targetName(item.source)}</span>{item.batchId && <code title={item.batchId}>{item.batchId}</code>}</div>
         </td>
         <td className="stock-state"><InventoryStateBadge state={item.state}/>{item.target && <small>使用目标 · {targetName(item.target)}</small>}</td>
-        <td className="stock-targets" data-label="兼容目标"><span>{(item.compatible || []).map(targetName).join("、") || "待核实"}</span></td>
-        <td className="stock-time" data-label="导入时间"><time dateTime={item.importedAt}>{timeText(item.importedAt)}</time></td>
+        <td className="stock-time stock-imported" data-label="导入时间"><InventoryTime value={item.importedAt}/></td>
+        <td className="stock-time stock-uploaded" data-label="上传时间"><InventoryTime value={item.uploadedAt} source={item.uploadTimeSource}/></td>
+        <td className="stock-time stock-problem" data-label="最近发现问题时间"><InventoryTime value={item.autoInspection?.lastProblemAt}/></td>
+        <td className="stock-inspection" data-label="自动巡检状态"><InspectionState inspection={item.autoInspection}/></td>
         <td className="stock-row-action"><button type="button" className="secondary-button" aria-label={"查看凭证详情 " + (item.email || item.id)} disabled={busy} onClick={() => setItemId(item.id)}>详情<ChevronRight size={14} aria-hidden="true"/></button></td>
       </tr>)}</tbody></table></div> : <StockEmpty filtered={filtered} list={list}/>}
       {rows.length > 0 && (filtered || total > pageSize) && <div className="stock-pagination">

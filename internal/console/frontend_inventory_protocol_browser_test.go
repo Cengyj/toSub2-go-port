@@ -103,7 +103,9 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 			data := map[int]any{}
 			for _, row := range rows {
 				id := row["id"].(int)
-				data[id] = map[string]any{"account_id": id, "paused": false}
+				// Once the two uploads have finished, the first uploaded identity
+				// becomes paused before the scheduler's first automatic observation.
+				data[id] = map[string]any{"account_id": id, "paused": creates == 2 && id == 41}
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": data})
 		case "GET /api/v1/admin/accounts":
@@ -166,6 +168,14 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 			return
 		}
 		handler.ServeHTTP(w, r)
+		if r.Method == http.MethodPut && r.URL.Path == "/api/inventory/targets/sub2api/policy" {
+			// Start the production scheduler as soon as the scenario enables its
+			// first policy. This avoids synchronizing browser time with a Go ticker.
+			p, err := app.replenish.Status("sub2api")
+			if err == nil && p.Policy.Enabled {
+				app.StartInventory(t.Context())
+			}
+		}
 	}))
 	files, err := filepath.Glob(filepath.Join(downloadDir, "oauth-*.json"))
 	if err != nil || len(files) != 1 {

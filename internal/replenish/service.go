@@ -46,6 +46,7 @@ type Service struct {
 	stop                    context.CancelFunc
 	wg                      sync.WaitGroup
 	active                  map[string]string
+	inspections             sync.Map // target to immutable, file-versioned inspection index
 }
 
 func New(root string, r *inventory.Repository, d Dependencies) (*Service, error) {
@@ -511,6 +512,13 @@ func (s *Service) observe(ctx context.Context, t string, p Policy, c Connection,
 	r.Observation = &compact
 	if e == nil && inventoryErr != nil {
 		e = inventory.ErrUnavailable
+	}
+	if e == nil && (r.Action == "automatic" || r.Action == "auto-cleanup") {
+		if e = s.current(ctx, t, p, c); e == nil {
+			if err := s.recordAutoInspections(ctx, t, c, items, v); err != nil {
+				r.InspectionCode = "inspection_write_failed"
+			}
+		}
 	}
 	return v, items, e
 }

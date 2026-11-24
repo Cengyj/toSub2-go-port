@@ -26,27 +26,32 @@ func validTarget(s string) bool { return s == "cpa" || s == "sub2api" }
 const maxMetadataSize = 32 << 20
 
 func read(path string, v any) error {
+	_, err := readWithInfo(path, v)
+	return err
+}
+
+func readWithInfo(path string, v any) (os.FileInfo, error) {
 	info, e := os.Lstat(path)
 	if errors.Is(e, os.ErrNotExist) {
-		return os.ErrNotExist
+		return nil, os.ErrNotExist
 	}
 	if e != nil || !info.Mode().IsRegular() || info.Size() > maxMetadataSize {
-		return ErrStorage
+		return nil, ErrStorage
 	}
 	f, e := os.Open(path)
 	if e != nil {
-		return ErrStorage
+		return nil, ErrStorage
 	}
 	defer f.Close()
 	stat, e := f.Stat()
 	if e != nil || !os.SameFile(info, stat) || privatefile.Verify(f) != nil {
-		return ErrStorage
+		return nil, ErrStorage
 	}
 	b, e := io.ReadAll(io.LimitReader(f, maxMetadataSize+1))
 	if e != nil || len(b) > maxMetadataSize || authmaterial.ValidateUnambiguousJSON(b) != nil || json.Unmarshal(b, v) != nil {
-		return ErrStorage
+		return nil, ErrStorage
 	}
-	return nil
+	return stat, nil
 }
 func commit(ctx context.Context, path string, v any) error {
 	b, e := json.Marshal(v)
@@ -79,6 +84,7 @@ type Run struct {
 	PolicyRevision    int64                 `json:"policyRevision"`
 	ConfigRevision    string                `json:"configRevision"`
 	Code              string                `json:"code"`
+	InspectionCode    string                `json:"inspectionCode,omitempty"`
 	Planned           int                   `json:"planned"`
 	Dispatched        int                   `json:"dispatched"`
 	Accepted          int                   `json:"accepted"`

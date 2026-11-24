@@ -1,14 +1,9 @@
 import React, { useState } from "react";
 import { CheckCircle2, ChevronDown, CircleAlert, Clock3 } from "lucide-react";
-import { reasonText, sourceScopes, timeText } from "../../lib/inventory.js";
+import { reasonText, remoteState, sourceScopes, timeText } from "../../lib/inventory.js";
 import { Notice, Pager } from "./common.jsx";
 
 const metric = value => Number.isFinite(value) ? Number(value.toFixed(4)).toLocaleString("zh-CN", {maximumFractionDigits: 4}) : "待核实";
-const health = {
-  normal: "正常", authorization_rejected: "上游拒绝授权", irrecoverable: "已确认不可恢复",
-  disabled: "已停用或不参与调度", quota_or_rate_limited: "额度耗尽或临时限流",
-  query_failed: "查询失败", stale: "观察过期", identity_conflict: "身份冲突", unknown: "状态未知",
-};
 const windowStatus = {known:"已观察", missing:"缺失", failed:"查询失败", stale:"已过期", unknown:"未知", unsupported:"无适用百分比", not_applicable:"已确认不适用", unlimited:"无限额"};
 
 function QuotaWindow({title, window}) {
@@ -62,7 +57,7 @@ export function Observation({observation, policy, target, refreshButton}) {
       {plans.length > 0 && <div className="inventory-observation-plans"><span>套餐构成</span>{plans.map(([plan,count]) => <span key={plan}>{plan || "未知套餐"} × {count}</span>)}</div>}
       {rows.length > 0 && <details className="inventory-observed-list"><summary>查看范围内的 {rows.length} 条观察<ChevronDown size={15} aria-hidden="true"/></summary>
         {rows.slice((effectivePage-1)*25,effectivePage*25).map((row,i) => <details className="inventory-record" key={(row.remoteId || "") + ":" + i}>
-          <summary><span>{row.email || row.userId || row.remoteId || "身份待核实"}</span><span>{health[row.state] || "状态未知"}</span></summary>
+          <summary><span>{row.email || row.userId || row.remoteId || "身份待核实"}</span><span>{remoteState(row.state).label}</span></summary>
           <dl className="inventory-facts"><div><dt>远端编号</dt><dd>{row.remoteId || "待核实"}</dd></div>
             <div><dt>状态原因</dt><dd>{reasonText(row.reason)}</dd></div>
             <div><dt>证据来源</dt><dd>{row.source || "—"}</dd></div>

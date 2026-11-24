@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { Download, History, KeyRound, RefreshCw, RotateCcw, X } from "lucide-react";
 import { DialogFrame } from "../ui.jsx";
 import { useInventoryAction, useInventoryRead } from "../../hooks/inventory.js";
-import { codeText, inventoryRequest, inventoryStates, reasonText, safeFailure, targetName, timeText } from "../../lib/inventory.js";
+import { codeText, inventoryRequest, inventoryStates, reasonText, remoteState, safeFailure, targetName, timeText } from "../../lib/inventory.js";
 import { CopyButton, Notice } from "./common.jsx";
 
 const stateTone = {
@@ -14,6 +14,23 @@ const stateTone = {
 };
 export function InventoryStateBadge({state}) {
   return <span className={"stock-status tone-" + (stateTone[state] || "neutral")}>{inventoryStates[state] || "状态未知"}</span>;
+}
+
+const absoluteTime = new Intl.DateTimeFormat("zh-CN", {dateStyle:"medium", timeStyle:"long"});
+export function InventoryTime({value, source, full = false}) {
+  const display = timeText(value);
+  if (display === "—" || display === "-") return <span className="stock-no-record">—</span>;
+  const precise = absoluteTime.format(new Date(value));
+  return <><time dateTime={value} title={precise}>{full ? precise : display}</time>
+    {source === "confirmation" && <small className="stock-time-source">核实时间</small>}</>;
+}
+
+export function InspectionState({inspection}) {
+  if (!inspection) return <span className="stock-no-record">无巡检记录</span>;
+  const {label, tone} = remoteState(inspection.state);
+  return <span className={"stock-inspection-state tone-" + (tone || "neutral")} title={inspection.reason ? reasonText(inspection.reason) : undefined}>
+    {label}
+  </span>;
 }
 
 function Facts({rows}) {
@@ -87,7 +104,10 @@ export function ItemDialog({token, id, onClose, onActivity}) {
         </section>
         {hasBinding && <section className="stock-detail-section"><h3>派发与远端关联</h3>
           <Facts rows={[
-            ["使用目标", item.target ? targetName(item.target) : null], ["目标实例", item.instance], ["远端关联", item.remoteId], ["操作编号", item.operationId],
+            ["使用目标", item.target ? targetName(item.target) : null], ["上传时间", <InventoryTime value={item.uploadedAt} source={item.uploadTimeSource} full/>],
+            ["自动巡检状态", <InspectionState inspection={item.autoInspection}/>], ["最近发现问题时间", <InventoryTime value={item.autoInspection?.lastProblemAt} full/>],
+            ...(item.autoInspection ? [["巡检时间", <InventoryTime value={item.autoInspection.observedAt} full/>], ["状态原因", reasonText(item.autoInspection.reason)]] : []),
+            ["目标实例", item.instance], ["远端关联", item.remoteId], ["操作编号", item.operationId],
             ...(item.configVersion ? [["派发配置版本",item.configVersion],["派发策略版本",item.policyVersion ?? 0]] : []),
             ...(item.cleanupOperationId ? [["清理操作编号",item.cleanupOperationId],["清理配置版本",item.cleanupConfigVersion ?? "未记录"],["清理策略版本",item.cleanupPolicyVersion ?? "未记录"]] : []),
           ]}/>
