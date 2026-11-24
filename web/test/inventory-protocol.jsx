@@ -42,7 +42,7 @@ async function test() {
   const staged = await counts();
   check(staged.imports === 0 && staged.targetRequests === 0, "preview submitted credentials or contacted a target");
   check(!find(".inventory-dialog").textContent.includes("synthetic-browser-"), "preview exposed credential material");
-  await click("保存所选文件（1）");
+  await click("导入 2 个账号");
   const receipt=await until(()=>find(".inventory-batch"),"saved batch did not open its receipt");
   const details=receipt.querySelector("details");
   check(details && !details.open && !find('.inventory-dialog input[type="file"]'),"successful batch did not show a distinct, concise receipt");

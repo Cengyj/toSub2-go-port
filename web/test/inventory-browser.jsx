@@ -155,7 +155,7 @@ window.fetch = async (raw, options = {}) => {
   if (path==="imports" && method==="POST") {
     const form = options.body, id = form.get("operationId"), files = form.getAll("files");
     if (files.length===1) {
-      check(files[0].name==="fixture2.json" && (await files[0].text()).includes(secret),"resume lost the original file");
+      check(files[0].name==="fixture1.json" && (await files[0].text()).includes(secret),"resume lost the original file");
       if (!pendingImportId) {
         check(!batches.has(id),"explicit next batch reused a settled batch ID");
         pendingImportId=id;
@@ -164,7 +164,8 @@ window.fetch = async (raw, options = {}) => {
         return json(batch);
       }
       check(id===pendingImportId,"pending local save continued under a new batch ID");
-      const batch={id,status:"complete",results:[{fileIndex:1,itemIndex:1,id:items[0].id,status:"saved"}]};
+      const batch={id,status:"complete",results:[{fileIndex:1,itemIndex:1,id:items[0].id,status:"saved"},
+        {fileIndex:1,itemIndex:2,id:items[1].id,status:"saved"}]};
       batches.set(id,batch);
       return json(batch);
     }
@@ -301,6 +302,9 @@ async function run() {
   }
   check(queuedFile(arrayFile.name).textContent.includes("1 项格式未识别"), "mixed array hides unsupported items");
   check(queueSummary().includes("已识别 5 个账号") && queueSummary().includes("1 项格式未识别"), "partial estimate presented as complete");
+  check(button("导入凭证（已识别 5 个账号）",dialog())?.disabled === false, "partial-count action omitted the qualifying label or blocked submission");
+  for (const file of [firstFile,secondFile,arrayFile,emptyFile]) hit("移除 "+file.name,dialog());
+  await until(()=>button("导入凭证（数量待核实）",dialog())?.disabled === false,"unknown-only action presented an account count or blocked submission");
   check(calls.length===readsBeforeDrop,"preview issued an inventory request before saving");
   check(mutations.length===0 && !dialog().textContent.includes(secret),"drop submitted or exposed queued content");
   hit("关闭",dialog());
@@ -309,28 +313,40 @@ async function run() {
   await until(()=>dialog(),"import dialog missing");
   check(button("选择凭证文件",dialog()) && !button("追加文件",dialog()) &&
     !dialog().textContent.includes(firstFile.name),"empty import retained the abandoned queue");
-  dropFiles(dialog(), [secondFile]);
-  await until(()=>queuedFile(secondFile.name)?.textContent.includes("1 个账号"),"single-file preview missing");
-  hit("移除 "+secondFile.name,dialog());
-  await until(()=>document.activeElement===button("选择凭证文件",dialog()) && !queuedFile(secondFile.name),
+  dropFiles(dialog(), [emptyFile]);
+  await until(()=>button("导入 0 个账号",dialog())?.disabled === false && queueSummary().includes("共 0 个账号"),"known-empty batch did not preserve its zero count and server receipt action");
+  hit("移除 "+emptyFile.name,dialog());
+  await until(()=>document.activeElement===button("选择凭证文件",dialog()) && !queuedFile(emptyFile.name),
     "removing the last file did not restore the empty file picker and keyboard focus");
   const fileInput=dialog().querySelector('[type="file"]'), transfer=new DataTransfer();
   transfer.items.add(firstFile);
   transfer.items.add(jsonFile("remove.json", [cpa, syntheticAccount(4)]));
   fileInput.files=transfer.files; fileInput.dispatchEvent(new Event("change",{bubbles:true}));
-  await until(()=>button("保存所选文件（2）"),"native multi-file selection");
+  await until(()=>button("导入 4 个账号",dialog())?.disabled === false,"native selection did not total the accounts in both files");
   await until(()=>queueSummary().includes("共 4 个账号"),"file picker did not display batch account count");
   check(button("追加文件",dialog()) && !button("选择凭证文件",dialog()),"file list did not replace the empty drop area");
-  dropFiles(dialog(),[secondFile,new File(["text"],"invalid.txt",{type:"text/plain"})]);
-  await until(()=>button("保存所选文件（3）") && dialog().querySelector('[role=alert]')?.textContent.includes("invalid.txt"),"mixed drop did not append valid files and explain rejections");
+  // Pause this file read so both views can be checked before the preview finishes.
+  const readFile = FileReader.prototype.readAsArrayBuffer;
+  let finishRead;
+  FileReader.prototype.readAsArrayBuffer = function(file) {
+    finishRead = () => readFile.call(this,file);
+  };
+  try {
+    dropFiles(dialog(),[secondFile,new File(["text"],"invalid.txt",{type:"text/plain"})]);
+    await until(()=>finishRead && button("正在统计账号…",dialog())?.disabled && queueSummary().includes("1 个文件统计中"),"pending preview left a stale account total on the import button");
+  } finally {
+    FileReader.prototype.readAsArrayBuffer = readFile;
+    finishRead?.();
+  }
+  await until(()=>button("导入 5 个账号",dialog()) && dialog().querySelector('[role=alert]')?.textContent.includes("invalid.txt"),"mixed drop did not update the account count and explain the rejected file");
   await until(()=>queueSummary().includes("共 5 个账号"),"appending a file did not increase account count");
   hit("移除 remove.json",dialog());
-  await until(()=>button("保存所选文件（2）") && !dialog().querySelector('[aria-label="移除 remove.json"]'),"cannot remove one staged file");
+  await until(()=>button("导入 3 个账号",dialog()) && !dialog().querySelector('[aria-label="移除 remove.json"]'),"removing a file did not subtract its two accounts from the action");
   check(queueSummary().includes("共 3 个账号"),"removal did not update the batch account count");
   check(document.activeElement===button("移除 "+secondFile.name,dialog()),"removing a middle row lost keyboard focus");
   check(mutations.length===0 && !dialog().textContent.includes(secret),"editing queue submitted private data");
   check(dialog().scrollWidth<=dialog().clientWidth+1,"import dialog overflows viewport");
-  hit("保存所选文件（2）");
+  hit("导入 3 个账号",dialog());
   await until(()=>releaseLostImport && dialog()?.textContent.includes("正在保存凭证"),"save-in-progress state missing");
   check(button("关闭",dialog())?.disabled && !openFilePicker(),"in-flight save left an active file picker or dismiss action");
   downEscape();
@@ -359,20 +375,20 @@ async function run() {
   await until(()=>openFilePicker() && button("选择凭证文件",dialog()),"explicit next batch did not restore file selection");
   check(!dialog().querySelector(".inventory-batch") && !queuedFile(firstFile.name) &&
     mutations.join()==="POST imports","continuing retained old material or submitted a second import");
-  dropFiles(dialog(),[secondFile]);
-  await until(()=>queuedFile(secondFile.name)?.textContent.includes("1 个账号"),"could not preview the next batch");
-  hit("保存所选文件（1）",dialog());
+  dropFiles(dialog(),[firstFile]);
+  await until(()=>queuedFile(firstFile.name)?.textContent.includes("2 个账号"),"could not preview the next batch");
+  hit("导入 2 个账号",dialog());
   await until(()=>dialog()?.textContent.includes("批次待核实") && openFilePicker(),"pending local save did not offer original-file recovery");
-  check(!button("继续导入",dialog()) && !queuedFile(secondFile.name) && mutations.length===2,"pending batch was treated as final or replayed");
+  check(!button("继续导入",dialog()) && !queuedFile(firstFile.name) && mutations.length===2,"pending batch was treated as final or replayed");
   hit("读取批次回执",dialog());
   await until(()=>releasePendingRead && dialog()?.textContent.includes("正在核对批次回执"),"pending batch lookup did not use its original operation ID");
   check(!openFilePicker() && mutations.length===2,"receipt lookup allowed modifying the pending batch");
   releasePendingRead();
   await until(()=>dialog()?.textContent.includes("批次待核实") && openFilePicker(),"verified pending result did not re-enable original-file recovery");
-  dropFiles(dialog(),[secondFile]);
-  await until(()=>queuedFile(secondFile.name)?.textContent.includes("1 个账号"),"original file could not be reselected");
-  check(mutations.length===2 && !button("保存所选文件（1）",dialog()),"reselecting pending material silently started a new batch");
-  hit("继续保存原批次（1）",dialog());
+  dropFiles(dialog(),[firstFile]);
+  await until(()=>queuedFile(firstFile.name)?.textContent.includes("2 个账号"),"original file could not be reselected");
+  check(mutations.length===2 && !button("导入 2 个账号",dialog()),"reselecting pending material silently started a new batch");
+  hit("继续导入 2 个账号",dialog());
   await until(()=>dialog()?.textContent.includes("批次处理完成") && button("继续导入",dialog()),"explicit continuation did not settle the original batch");
   check(mutations.length===3 && !openFilePicker() && !dialog().textContent.includes(secret),"local continuation repeated a save or exposed material");
   downEscape(); await until(()=>!dialog(),"import did not close");

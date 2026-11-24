@@ -78,9 +78,9 @@ function useFilePreviews(selection, setSelection) {
   }, [next, setSelection]);
 }
 
-function FileQueue({selection, disabled, onRemove, addButton}) {
+function summarizeFiles(items) {
   let accounts = 0, counted = 0, pending = 0, unknown = 0, unrecognized = 0;
-  for (const {preview} of selection.items) {
+  for (const {preview} of items) {
     if (!preview) pending++;
     else {
       unrecognized += preview.unrecognized || 0;
@@ -88,7 +88,19 @@ function FileQueue({selection, disabled, onRemove, addButton}) {
       else unknown++;
     }
   }
-  const partial = pending || unknown || unrecognized;
+  return {accounts, counted, pending, unknown, unrecognized, partial: pending + unknown + unrecognized > 0};
+}
+
+function importLabel(summary, resuming) {
+  if (summary.pending) return "正在统计账号…";
+  const action = resuming ? "继续导入" : "导入";
+  const quantity = summary.accounts + " 个账号";
+  if (!summary.partial) return action + " " + quantity;
+  return action + "凭证（" + (summary.counted ? "已识别 " + quantity : "数量待核实") + "）";
+}
+
+function FileQueue({selection, summary, disabled, onRemove, addButton}) {
+  const {accounts, counted, pending, unknown, unrecognized, partial} = summary;
   const details = [];
   if (pending) details.push(pending + " 个文件统计中");
   if (unknown) details.push(unknown + " 个文件无法统计");
@@ -124,7 +136,7 @@ function FileQueue({selection, disabled, onRemove, addButton}) {
   </div>;
 }
 
-function FilePicker({selection, disabled, dragging, onAdd, onRemove}) {
+function FilePicker({selection, summary, disabled, dragging, onAdd, onRemove}) {
   const input = useRef(null);
   const picker = useRef(null);
   const queued = selection.items.length > 0;
@@ -142,7 +154,7 @@ function FilePicker({selection, disabled, dragging, onAdd, onRemove}) {
         event.target.value = "";
         if (files.length) onAdd(files);
       }}/>
-    {queued ? <FileQueue selection={selection} disabled={disabled} onRemove={remove}
+    {queued ? <FileQueue selection={selection} summary={summary} disabled={disabled} onRemove={remove}
       addButton={<button ref={picker} type="button" className="inventory-import-dropzone secondary-button import-append" disabled={disabled} onClick={choose}>
         <Plus size={15} aria-hidden="true"/>{dragging ? "松开以追加" : "追加文件"}</button>}/>
       : <button ref={picker} type="button" className="inventory-import-dropzone import-drop-empty" disabled={disabled} onClick={choose}
@@ -225,6 +237,7 @@ export function ImportDialog({token, lastId, initiallyUncertain, initialFiles = 
   const dragDepth = useRef(0);
   const action = useInventoryAction(token, onActivity);
   const count = selection.items.length;
+  const summary = summarizeFiles(selection.items);
   const settled = !!batch && !uncertain;
   const canChoose = !action.busy && !settled && (!uncertain || resumeAllowed);
   const stage = action.busy ? requestKind : uncertain ? "recovery" : settled ? "receipt" : count ? "review" : "choose";
@@ -304,7 +317,7 @@ export function ImportDialog({token, lastId, initiallyUncertain, initialFiles = 
   }
   function submit(event) {
     event.preventDefault();
-    if (!canChoose || !count) return;
+    if (!canChoose || !count || summary.pending) return;
     const resuming = uncertain && resumeAllowed;
     if (resuming && submittedFiles.current && submittedFiles.current !== count) {
       setError("原批次共有 " + submittedFiles.current + " 个文件，请按原顺序选择后继续保存。");
@@ -361,7 +374,7 @@ export function ImportDialog({token, lastId, initiallyUncertain, initialFiles = 
       </div>}
       {!action.busy && <Notice warning>{error}</Notice>}
       {uncertain && resumeAllowed && !action.busy && <p className="inventory-import-resume-hint">按原顺序选择原批次文件，可继续保存待核实的条目。</p>}
-      {canChoose && <FilePicker selection={selection} disabled={false} dragging={dragging} onAdd={add} onRemove={remove}/>}
+      {canChoose && <FilePicker selection={selection} summary={summary} disabled={false} dragging={dragging} onAdd={add} onRemove={remove}/>}
       {stage === "choose" && <div className="inventory-import-lookup" hidden={!lookupOpen}>
         <form id="inventory-import-lookup-form" onSubmit={verify}>
           <label className="inventory-field"><span>批次编号</span><input type="text" value={id} maxLength={96}
@@ -374,8 +387,8 @@ export function ImportDialog({token, lastId, initiallyUncertain, initialFiles = 
         {stage === "choose" && <button type="button" className="inventory-import-lookup-toggle" aria-expanded={lookupOpen} aria-controls="inventory-import-lookup-form"
           onClick={() => setLookupOpen(open => !open)}><History size={15} aria-hidden="true"/>核对导入批次<ChevronDown size={14} aria-hidden="true"/></button>}
         <button type="button" className="cancel-button" disabled={action.busy} onClick={onClose}>关闭</button>
-        {canChoose && count > 0 && <button type="button" className="primary-button" onClick={submit}><ListPlus size={16} aria-hidden="true"/>
-          {uncertain ? "继续保存原批次" : "保存所选文件"}{"（" + count + "）"}</button>}
+        {canChoose && count > 0 && <button type="button" className="primary-button" disabled={summary.pending > 0} onClick={submit}>
+          <ListPlus size={16} aria-hidden="true"/>{importLabel(summary, uncertain)}</button>}
         {stage === "recovery" && !count && <button type="button" className="primary-button" onClick={verify}><History size={15} aria-hidden="true"/>读取批次回执</button>}
         {settled && !action.busy && <button type="button" className="primary-button" onClick={startAnother}><Plus size={15} aria-hidden="true"/>继续导入</button>}
       </footer>
