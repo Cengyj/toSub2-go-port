@@ -1,6 +1,7 @@
 package replenish
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -9,10 +10,51 @@ import (
 	"testing"
 	"time"
 
+	"tosub2-go-port/internal/inventory"
 	remote "tosub2-go-port/internal/inventoryremote"
 	"tosub2-go-port/internal/protocol"
 	"tosub2-go-port/internal/sub2api"
 )
+
+type scopedGroupFixture struct {
+	fixtureRemote
+}
+
+func (f *scopedGroupFixture) Observe(context.Context, int64) (remote.Observation, error) {
+	o := observation(nil)
+	o.IdentitiesRedacted = true
+	o.ScopeMismatch = &remote.ScopeMismatch{Visible: 1, Realtime: 4, RealtimeOnly: 3}
+	return o, nil
+}
+
+func TestScopedGroupObservationDoesNotAuthorizeInventoryDispatch(t *testing.T) {
+	x := setup(t)
+	stock := x.add(t, 1, true)[0]
+	adapter := new(scopedGroupFixture)
+	x.c.Adapter = adapter
+	p := DefaultPolicy()
+	p.GroupID, p.TargetCount, p.ConfigRevision = 7, 1, x.c.Revision
+	p, err := x.svc.Save(t.Context(), "sub2api", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := commit(t.Context(), x.svc.path("sub2api", "management-denied"), "management_scope_unconfirmed/"+x.c.Revision); err != nil {
+		t.Fatal(err)
+	}
+	run, err := x.svc.Act(t.Context(), "sub2api", "execute", newID(), p.Revision, x.c.Revision)
+	if err != nil || run.Code != "scoped_dispatch_scope_unconfirmed" || len(run.Claims) != 0 || run.Dispatched != 0 || adapter.creates != 0 {
+		t.Fatalf("instance-wide check did not block execution before claim: %+v, %v", run, err)
+	}
+	status, err := x.svc.Status("sub2api")
+	o := status.Observation
+	if err != nil || o == nil || !o.Complete || !o.CountComplete || !o.CountLow || o.Normal != 0 || o.ScopeMismatch == nil || o.ScopeMismatch.RealtimeOnly != 3 {
+		t.Fatalf("selected group observation or coverage evidence lost: %+v, %v", o, err)
+	}
+	manual, err := x.svc.ManualUpload(t.Context(), "sub2api", newID(), p.Revision, x.c.Revision, []inventory.Selection{{ID: stock.ID, Revision: stock.Revision}})
+	if err != nil || manual.Code != "scoped_dispatch_scope_unconfirmed" || len(manual.Claims) != 0 || manual.Dispatched != 0 || adapter.creates != 0 {
+		t.Fatalf("instance-wide check did not block manual upload before claim: %+v, %v", manual, err)
+	}
+}
 
 func saveSource(t *testing.T, x *fixture, scope string) {
 	t.Helper()

@@ -65,9 +65,21 @@ async function test() {
   change(select("管理目标"),"sub2api");
   await until(()=>select("统计数据来源")?.value==="all" &&
     find('[aria-label="Sub2API 补充策略设置"] .inventory-connection strong')?.textContent.includes("127.0.0.1"),"Sub2API policy or source did not load");
+  const scopedDiagnostic = () => find(".inventory-scope-diagnostic")?.textContent || "";
   await click("刷新远端观察");
-  await until(()=>find('[aria-label="远端观察"]')?.textContent.includes("受限管理密钥只返回账号的调度状态"),"scoped identity limitation not shown");
-  check([...find('[aria-label="远端观察"]').querySelectorAll("dt")].filter(n=>["正常凭证","合计剩余额度"].includes(n.textContent)).every(n=>n.nextElementSibling.textContent==="待核实") && (await counts()).creates===0, "redacted account counted or uploaded");
+  await until(()=>scopedDiagnostic().includes("Sub2API 实例读取范围待核实"),"instance scope mismatch was not shown");
+  check(["密钥可见 1 条","实时监控 4 条","仅实时监控有 3 条","accounts.read"].every(value=>scopedDiagnostic().includes(value)),"instance scope mismatch lacked evidence or permissions");
+  const group=[...section().querySelectorAll("label")].find(node=>node.textContent.includes("Sub2API 号池编号")).querySelector("input");
+  group.closest("details").querySelector("summary").click();
+  change(group,"7");
+  await click("保存策略");
+  await until(()=>section().textContent.includes("策略已保存并读回确认") && !scopedDiagnostic(),"previous instance observation persisted after switching to a group");
+  await click("刷新远端观察");
+  await until(()=>scopedDiagnostic().includes("所选号池范围已核实，实例查重待核实"),"selected group could not be observed independently");
+  check(find(".inventory-observation-scope")?.textContent.includes("范围内 1 条"),"verified group record count was not shown separately");
+  const scopedStats = [...find(".inventory-observation-metrics").querySelectorAll("dt")];
+  check(scopedStats.find(n=>n.textContent==="未知")?.nextElementSibling.textContent==="1","selected group did not show its unknown account");
+  check(scopedStats.filter(n=>["正常凭证","合计剩余额度"].includes(n.textContent)).every(n=>n.nextElementSibling.textContent==="待核实") && (await counts()).creates===0, "redacted account counted or uploaded");
   change(select("管理目标"),"cpa");
   await until(()=>find('[aria-label="CPA 补充策略设置"] .inventory-connection strong')?.textContent.includes("127.0.0.1"),"CPA connection unavailable");
   const quantity=[...section().querySelectorAll("label")].find(node=>node.textContent.includes("目标正常数量")).querySelector("input");

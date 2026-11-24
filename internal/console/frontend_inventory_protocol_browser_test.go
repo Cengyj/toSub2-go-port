@@ -50,7 +50,7 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 	t.Cleanup(app.Close)
 	var mutex sync.Mutex
 	var lists, creates, forwards, scopeChecks, bad, imports int
-	var scopedRows = []any{map[string]any{"id": 31, "name": "visible account", "platform": "openai", "type": "oauth", "status": "active", "schedulable": true, "group_ids": []int{}, "credentials": map[string]any{"model_mapping": map[string]string{}}}}
+	var scopedRows = []any{map[string]any{"id": 31, "name": "visible account", "platform": "openai", "type": "oauth", "status": "active", "schedulable": true, "group_ids": []int{7}, "credentials": map[string]any{"model_mapping": map[string]string{}}}}
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mutex.Lock()
 		defer mutex.Unlock()
@@ -65,7 +65,21 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"items": scopedRows, "total": len(scopedRows), "page": 1, "page_size": 100}})
 		case "/api/v1/admin/ops/account-availability":
 			scopeChecks++
-			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"enabled": true, "timestamp": time.Now().UTC(), "platform": map[string]any{"openai": map[string]any{"platform": "openai", "total_accounts": 1}}, "account": map[string]any{"31": map[string]any{"account_id": 31, "platform": "openai"}}}})
+			ids := []int{31}
+			switch r.URL.Query().Get("group_id") {
+			case "":
+				ids = append(ids, 32, 33, 34)
+			case "7":
+			default:
+				bad++
+				http.Error(w, "unexpected scope", 400)
+				return
+			}
+			accounts := make(map[string]any, len(ids))
+			for _, id := range ids {
+				accounts[strconv.Itoa(id)] = map[string]any{"account_id": id, "platform": "openai"}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"enabled": true, "timestamp": time.Now().UTC(), "platform": map[string]any{"openai": map[string]any{"platform": "openai", "total_accounts": len(ids)}}, "account": accounts}})
 		default:
 			bad++
 			http.Error(w, "unexpected Sub2API route", 404)

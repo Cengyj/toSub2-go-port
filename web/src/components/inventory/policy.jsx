@@ -10,7 +10,7 @@ const fields = {
   targetCount: ["目标正常数量", "条", 1, 100000], thresholdPercent: ["合计剩余额度阈值", "%", 0, 1000000000],
   intervalMinutes: ["巡检间隔", "分钟", 1, 10080], cooldownMinutes: ["两轮补充间隔", "分钟", 0, 10080],
   roundLimit: ["单轮补充上限", "条", 1, 100], totalLimit: ["远端记录总量上限", "条", 1, 100000],
-  cleanupLimit: ["单轮清理上限", "条", 1, 100], groupId: ["目标分组编号（0 为全部）", "", 0, Number.MAX_SAFE_INTEGER],
+  cleanupLimit: ["Sub2API 号池编号（0 为整个实例）", "", 0, Number.MAX_SAFE_INTEGER],
 };
 const switches = ["enabled","countEnabled","quotaEnabled","refreshEnabled","cleanupEnabled"];
 
@@ -218,7 +218,7 @@ export function InventoryPolicy({token,target,targetSelectRef,onTargetChange,onA
       {saved && <Observation policy={saved} observation={status.data?.observation} target={target} refreshButton={actionButton("observe",RefreshCw)}/>}
       <div className="inventory-remote-action">
         <div className="inventory-actions">{actionButton("preview",FileText)}{actionButton("execute",Send,"primary-button")}</div>
-        <p>按已保存策略逐条派发。启用模型质量探测时可能消耗额度。</p>
+        <p>{target === "sub2api" ? "凭证从本地库存派发，号池选项限定远端统计范围。派发前在 Sub2API 实例内查重。" : "按已保存策略逐条派发。"}启用模型质量探测时可能消耗额度。</p>
       </div>
       <div className="inventory-remote-action">
         <div className="inventory-actions">{actionButton("cleanup-preview",FileText)}{actionButton("cleanup",Trash2,"secondary-button inventory-cleanup-button")}</div>
@@ -234,7 +234,7 @@ export function InventoryPolicy({token,target,targetSelectRef,onTargetChange,onA
       {visibleReceipt && <section className="inventory-latest-run" aria-label="最近操作回执"><RunDetail run={visibleReceipt}/></section>}
       {receipt && !visibleReceipt && <Notice>本次回执属于此前的策略或连接版本，可在运行记录中查看。</Notice>}
       <details className="inventory-policy-disclosure inventory-protocol"><summary><CircleHelp size={15} aria-hidden="true"/><span>目标协议能力与限制</span><ChevronDown size={15} aria-hidden="true"/></summary>
-        <p>{target === "sub2api" ? "新版 Sub2API 使用 accounts.read 分页读取账号，并通过 ops.read 与实时监控核对实例和分组范围。受限接口隐藏 OAuth 身份和额度窗口。存在无法辨认的 OAuth 记录时，库存会暂停上传；确认已保存的授权会继续保留待核实状态。" :
+        <p>{target === "sub2api" ? "账号列表使用 accounts.read，实时监控使用 ops.read。选定号池可独立核对统计范围。受限接口隐藏 OAuth 身份和额度窗口，目标存在 OAuth 账号时，库存上传会暂停，已确认保存的凭证保留待核实状态。" :
           "CPA 读取全部 Codex 授权文件，通过目标当前持有的授权向固定用量端点查询，同时核对管理转发与上游响应。管理列表不支持分组筛选。"}</p>
       </details>
     </section>

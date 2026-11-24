@@ -83,6 +83,8 @@
 .inventory-observation-result { color: var(--success); font-size: 12px; align-items: flex-start; line-height: 1.55; }
 .inventory-observation-result.is-warning { color: var(--amber); }
 .inventory-observation-result svg { flex: none; margin-top: 1px; }
+.inventory-scope-diagnostic { margin-block: 10px; padding-inline-start: 10px; border-inline-start: 2px solid var(--amber); }
+.inventory-scope-diagnostic p { margin: 3px 0 0; color: var(--text-secondary); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
 .inventory-observation-plans { flex-wrap: wrap; margin-block: 10px; font-size: 11px; color: var(--text-secondary); }
 .inventory-observation-plans span + span { padding-inline: 6px; border-left: 1px solid var(--border-primary); color: var(--text-primary); }
 .inventory-observed-list { margin: 6px 0; border-block-start: 1px solid var(--border-color); }

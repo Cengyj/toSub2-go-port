@@ -166,7 +166,9 @@ func TestScopedScopeRequiresIndependentEvidence(t *testing.T) {
 				gid, _ := strconv.Atoi(r.URL.Query().Get("group_id"))
 				proof := append([]map[string]any{}, rows...)
 				if tc.name == "hidden_row" || tc.name == "hidden_group" && gid > 0 {
-					proof = append(proof, subRow(2))
+					hidden := subRow(3)
+					hidden["group_ids"] = []int{1}
+					proof = append(proof, hidden)
 				}
 				env := subOps(proof, gid)
 				data := env["data"].(map[string]any)
@@ -198,6 +200,9 @@ func TestScopedScopeRequiresIndependentEvidence(t *testing.T) {
 			if o.Complete || len(o.Records) != 1 || !errors.Is(e, tc.want) {
 				t.Fatal("unproven range", o.Complete, e)
 			}
+			if tc.want == ErrScopeUnconfirmed && (o.ScopeMismatch == nil || o.ScopeMismatch.GroupID != 1 || o.ScopeMismatch.RealtimeOnly != 1) {
+				t.Fatalf("selected group mismatch: %+v", o.ScopeMismatch)
+			}
 			d, e := a.Prepare(syntheticAccount(3), "preflight", 1)
 			if e != nil {
 				t.Fatal(e)
@@ -206,6 +211,48 @@ func TestScopedScopeRequiresIndependentEvidence(t *testing.T) {
 				t.Fatal("preflight", e)
 			}
 		})
+	}
+}
+
+func TestScopedGroupCanBeObservedWithRestrictedInstanceCoverage(t *testing.T) {
+	selected, hidden, apiKey := subRow(2), subRow(1), subRow(4)
+	apiKey["type"] = "apikey"
+	visible := []map[string]any{selected, apiKey}
+	proof := []map[string]any{selected, hidden, apiKey}
+	a := subFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Error("incomplete instance coverage allowed a write")
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/v1/admin/accounts":
+			// The non-OAuth account is visible through another group, so the
+			// scoped DTO hides its association with the selected group.
+			filtered := subRow(4)
+			filtered["type"], filtered["group_ids"] = "apikey", []int{3}
+			subPage(t, w, r, []map[string]any{visible[0], filtered})
+		case "/api/v1/admin/ops/account-availability":
+			group, _ := strconv.Atoi(r.URL.Query().Get("group_id"))
+			sendJSON(w, subOps(proof, group))
+		}
+	})
+	for _, group := range []int64{0, 1} {
+		o, err := a.Observe(t.Context(), group)
+		want := ScopeMismatch{Visible: 2, Realtime: 3, RealtimeOnly: 1}
+		if len(o.Records) != 1 || !o.Records[0].InScope || o.ScopeMismatch == nil || *o.ScopeMismatch != want {
+			t.Fatalf("group %d: unexpected observation %+v", group, o)
+		}
+		if group == 0 && (o.Complete || !errors.Is(err, ErrScopeUnconfirmed)) || group == 1 && (!o.Complete || err != nil) {
+			t.Fatalf("group %d: complete=%t, err=%v", group, o.Complete, err)
+		}
+	}
+	d, err := a.Prepare(syntheticAccount(5), "selected-group", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.Create(t.Context(), d); !errors.Is(err, ErrScopedDispatchScope) || !errors.Is(err, ErrUnsent) {
+		t.Fatalf("expected a before-send coverage stop, got %v", err)
 	}
 }
 func TestSubQuotaOwnerDoesNotUseGenericOIDCSubject(t *testing.T) {

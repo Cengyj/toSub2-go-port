@@ -390,18 +390,23 @@ func (s *Service) run(parent context.Context, t, action, id string, rev int64, c
 		// The initial file format only stored the revision of a rejected key.
 		fenceCode, fenceRevision = "management_denied", denied
 	}
+	// Range mismatches describe a snapshot. Recheck them on the next run so
+	// that a narrower policy or repaired read scope can take effect.
+	legacyScopeFence := fenceCode == "management_scope_unconfirmed"
 	if denialErr != nil && !errors.Is(denialErr, os.ErrNotExist) {
 		r.Code = "local_commit_pending"
 	} else if denied != "" && !targetBlocked(fenceCode) {
 		r.Code = "local_commit_pending"
-	} else if fenceRevision == c.Revision && action != "observe" {
+	} else if fenceRevision == c.Revision && action != "observe" && !legacyScopeFence {
 		r.Code = fenceCode
 	} else {
 		r.Code = s.perform(ctx, t, p, c, &r)
-		clearFence := action == "observe" && denied != "" && r.Observation != nil && r.Observation.Complete && r.Code == r.Observation.Reason
-		if targetBlocked(r.Code) || clearFence {
+		deniedNow := targetBlocked(r.Code) && r.Code != "management_scope_unconfirmed"
+		clearFence := denied != "" && (legacyScopeFence || action == "observe" &&
+			r.Observation != nil && r.Observation.Complete && r.Code == r.Observation.Reason)
+		if deniedNow || clearFence {
 			next := ""
-			if targetBlocked(r.Code) {
+			if deniedNow {
 				next = r.Code + "/" + c.Revision
 			}
 			if err := commit(context.WithoutCancel(ctx), denialPath, next); err != nil {
@@ -435,6 +440,8 @@ func code(e error) string {
 		return "scoped_ops_required"
 	case errors.Is(e, remote.ErrScopedIdentity):
 		return "scoped_identity_unavailable"
+	case errors.Is(e, remote.ErrScopedDispatchScope):
+		return "scoped_dispatch_scope_unconfirmed"
 	case errors.Is(e, remote.ErrScopeUnconfirmed):
 		return "management_scope_unconfirmed"
 	case errors.Is(e, remote.ErrManagementLocked):
@@ -495,7 +502,7 @@ func (s *Service) observe(ctx context.Context, t string, p Policy, c Connection,
 		}
 	} else if p.SourceScope == SourceProject {
 		// An incomplete listing has no verified source membership.
-		obs = remote.Observation{ObservedAt: obs.ObservedAt}
+		obs = remote.Observation{ObservedAt: obs.ObservedAt, ScopeMismatch: obs.ScopeMismatch}
 	}
 	v := Evaluate(p, obs, time.Now())
 	if e != nil {
@@ -548,6 +555,12 @@ func (s *Service) perform(ctx context.Context, t string, p Policy, c Connection,
 		return o.Reason
 	}
 	if r.Action == "manual-upload" {
+		if r.Pending > 0 && o.IdentitiesRedacted {
+			return "verification_pending"
+		}
+		if o.ScopeMismatch != nil {
+			return "scoped_dispatch_scope_unconfirmed"
+		}
 		if o.IdentitiesRedacted && len(o.Records) != 0 {
 			return "scoped_identity_unavailable"
 		}
@@ -564,6 +577,9 @@ func (s *Service) perform(ctx context.Context, t string, p Policy, c Connection,
 		return "verification_pending"
 	}
 	for step := 0; o.CountLow || o.QuotaLow; step++ {
+		if o.ScopeMismatch != nil {
+			return "scoped_dispatch_scope_unconfirmed"
+		}
 		if o.IdentitiesRedacted && len(o.Records) != 0 {
 			return "scoped_identity_unavailable"
 		}
