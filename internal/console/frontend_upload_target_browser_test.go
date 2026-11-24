@@ -193,7 +193,7 @@ func verifyManualUploadBrowser(t *testing.T, assets map[string][]byte, width int
 
 const manualUploadBrowserDriver = `
 const params=new URLSearchParams(location.search);
-localStorage.setItem("chatgpt-onboarding.sub2api-upload-settings-v1",JSON.stringify({baseUrl:"https://sub2.example.invalid",adminApiKey:"synthetic-sub2-key"}));
+localStorage.setItem("chatgpt-onboarding.sub2api-upload-settings-v1",JSON.stringify({baseUrl:"https://sub2.example.invalid",adminApiKey:"` + fixtureScopedKey + `"}));
 localStorage.setItem("tosub2.console.theme",params.get("theme"));
 location.hash="accounts";
 const sleep=()=>new Promise(resolve=>setTimeout(resolve,25));

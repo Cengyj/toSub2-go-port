@@ -1,5 +1,5 @@
 // Entire inventory workflow uses native fetch, FormData, HTML controls, the
-// production Go API, encrypted test storage and an HTTP Sub2API fixture.
+// production Go API, encrypted test storage and HTTP CPA and scoped Sub2API fixtures.
 import "../src/main.jsx";
 
 const pause = () => new Promise(resolve=>setTimeout(resolve,20));
@@ -65,6 +65,11 @@ async function test() {
   change(select("管理目标"),"sub2api");
   await until(()=>select("统计数据来源")?.value==="all" &&
     find('[aria-label="Sub2API 补充策略设置"] .inventory-connection strong')?.textContent.includes("127.0.0.1"),"Sub2API policy or source did not load");
+  await click("刷新远端观察");
+  await until(()=>find('[aria-label="远端观察"]')?.textContent.includes("受限管理密钥只返回账号的调度状态"),"scoped identity limitation not shown");
+  check([...find('[aria-label="远端观察"]').querySelectorAll("dt")].filter(n=>["正常凭证","合计剩余额度"].includes(n.textContent)).every(n=>n.nextElementSibling.textContent==="待核实") && (await counts()).creates===0, "redacted account counted or uploaded");
+  change(select("管理目标"),"cpa");
+  await until(()=>find('[aria-label="CPA 补充策略设置"] .inventory-connection strong')?.textContent.includes("127.0.0.1"),"CPA connection unavailable");
   const quantity=[...section().querySelectorAll("label")].find(node=>node.textContent.includes("目标正常数量")).querySelector("input");
   change(quantity,"3");
   [...section().querySelectorAll("label")].find(node=>node.textContent.includes("按汇总剩余额度补充")).querySelector("input").click();
@@ -102,7 +107,7 @@ async function test() {
   await click("手动上传",section());
   const dialog=await until(()=>find(".inventory-upload-dialog"),"manual upload confirmation did not open");
   const destination=dialog.querySelector("select");
-  if (destination.value!=="sub2api") change(destination,"sub2api");
+  if (destination.value!=="cpa") change(destination,"cpa");
   await until(()=>dialog.textContent.includes("127.0.0.1") && !button("上传 1 条凭证",dialog)?.disabled,"saved destination unavailable");
   check((await counts()).targetRequests===beforeManual.targetRequests,"upload dialog contacted the remote before confirmation");
   await click("上传 1 条凭证",dialog);
@@ -111,7 +116,7 @@ async function test() {
   await click("关闭",dialog);
   await until(()=>[...section().querySelectorAll("tbody tr")].filter(row=>row.children[2].textContent.includes("已使用") && row.querySelector('input[type="checkbox"]')?.disabled).length===2,"uploaded inventory remained selectable");
   await click("运行记录");
-  const history=await until(()=>[...section().querySelectorAll(".inventory-run")].find(row=>row.textContent.includes(manualId) && row.querySelector("summary").textContent.includes("Sub2API · 手动上传")),"manual receipt not found in local history");
+  const history=await until(()=>[...section().querySelectorAll(".inventory-run")].find(row=>row.textContent.includes(manualId) && row.querySelector("summary").textContent.includes("CPA · 手动上传")),"manual receipt not found in local history");
   history.querySelector("summary").click();
   check(history.textContent.includes("远端状态已核实") && (await counts()).creates===2,"history lost the per-item receipt or sent an additional credential");
   await click("库存");

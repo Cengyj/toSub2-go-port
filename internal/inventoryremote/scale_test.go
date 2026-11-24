@@ -24,19 +24,12 @@ func BenchmarkInventoryObservation(b *testing.B) {
 	for _, target := range []string{"sub2api", "cpa"} {
 		for _, size := range []int{100, 1000} {
 			b.Run(fmt.Sprintf("%s/%d", target, size), func(b *testing.B) {
-				now := time.Now().UTC()
 				rows := make([]map[string]any, size)
 				for i := range rows {
 					if target == "cpa" {
 						rows[i] = cpaFile(i + 1)
 					} else {
-						rows[i] = subRow(i+1, now)
-						// Match the reviewed 2.24.1 DTO, including token presence
-						// flags and the distinct runtime admission records.
-						rows[i]["group_rate_multiplier"] = 1
-						rows[i]["credentials_status"] = map[string]bool{"has_access_token": true, "has_refresh_token": true}
-						delete(mapping(rows[i]["credentials"]), "access_token")
-						delete(mapping(rows[i]["credentials"]), "refresh_token")
+						rows[i] = subRow(i + 1)
 					}
 				}
 				type sample struct {
@@ -68,34 +61,17 @@ func BenchmarkInventoryObservation(b *testing.B) {
 								forward(w, 200, whamBody(i))
 								return
 							}
-							switch r.URL.Path {
-							case "/api/v1/admin/ops/ai/policy":
-								sendJSON(w, map[string]any{"code": 0, "data": map[string]any{"accounts": []any{}}})
-								return
-							case "/api/v1/admin/accounts/performance":
-								var req struct {
-									IDs []int64 `json:"account_ids"`
-								}
-								if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.IDs) < 1 || len(req.IDs) > 100 {
-									w.WriteHeader(http.StatusBadRequest)
-									return
-								}
-								data := make(map[int64]any, len(req.IDs))
-								for _, id := range req.IDs {
-									data[id] = map[string]any{"account_id": id, "paused": false}
-								}
-								sendJSON(w, map[string]any{"code": 0, "data": data})
+							if r.URL.Path == "/api/v1/admin/ops/account-availability" {
+								sendJSON(w, subOps(rows, 0))
 								return
 							}
-							p, _ := strconv.Atoi(r.URL.Query().Get("page"))
-							start, end := min(size, (p-1)*100), min(size, p*100)
-							sendJSON(w, map[string]any{"code": 0, "data": map[string]any{"page": p, "pages": (size + 99) / 100, "page_size": 100, "total": size, "items": rows[start:end]}})
+							subPage(b, w, r, rows)
 						}))
 						var a Adapter
 						if target == "cpa" {
 							a, _ = NewCPA(cpa.Config{BaseURL: s.URL, APIKey: "synthetic"})
 						} else {
-							a, _ = NewSub2API(sub2api.Config{BaseURL: s.URL, APIKey: "synthetic"}, sub2api.UploadOptions{})
+							a, _ = NewSub2API(sub2api.Config{BaseURL: s.URL, APIKey: scopedFixtureKey}, sub2api.UploadOptions{})
 						}
 						var before, after runtime.MemStats
 						runtime.ReadMemStats(&before)
@@ -110,7 +86,11 @@ func BenchmarkInventoryObservation(b *testing.B) {
 							b.Fatalf("%s size=%d err=%v", target, len(obs.Records), e)
 						}
 						for _, r := range obs.Records {
-							if r.State != Normal || r.Short.RemainingBP != 8000 || r.Week.RemainingBP != 2000 {
+							if target == "sub2api" {
+								if r.State != Unknown || r.Short.Status != "unknown" || r.Week.Status != "unknown" {
+									b.Fatal("scoped credential identity or quota reported as known")
+								}
+							} else if r.State != Normal || r.Short.RemainingBP != 8000 || r.Week.RemainingBP != 2000 {
 								b.Fatalf("bad observation %s/%s", r.State, r.Reason)
 							}
 						}

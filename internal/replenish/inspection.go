@@ -188,6 +188,16 @@ func (s *Service) recordAutoInspections(ctx context.Context, target string, c Co
 			continue
 		}
 		r := records.match(i)
+		if r == nil && o.IdentitiesRedacted && i.Binding != "" && i.RemoteID != "" {
+			// The receipt ID and unique operation note can identify the record
+			// we inspected, but cannot identify the OAuth grant currently in it.
+			row := records.byBinding[i.Binding]
+			if row != nil && row.RemoteID == i.RemoteID && records.byID[i.RemoteID] == row && row.InScope {
+				value := *row
+				value.State, value.Reason = remote.Unknown, "scoped_grant_redacted"
+				r = &value
+			}
+		}
 		if r == nil {
 			continue
 		}

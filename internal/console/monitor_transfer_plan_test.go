@@ -1,9 +1,6 @@
 package console
 
 import (
-	"bytes"
-	"context"
-	"embed"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -16,19 +13,17 @@ import (
 	"testing"
 	"time"
 
-	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/jobs"
 	"tosub2-go-port/internal/protocol"
-	"tosub2-go-port/internal/store"
 	"tosub2-go-port/internal/sub2api"
 )
 
 type transferPlanCalls struct {
-	lists, details, mutations atomic.Int32
+	mutations atomic.Int32
 }
 
 func (c *transferPlanCalls) total() int32 {
-	return c.lists.Load() + c.details.Load() + c.mutations.Load()
+	return c.mutations.Load()
 }
 
 func transferPlanAccount(method, plan string) map[string]any {
@@ -43,30 +38,20 @@ func transferPlanAccount(method, plan string) map[string]any {
 	}
 }
 
-func transferPlanRemote(t *testing.T, method string, mutationHook ...func(http.ResponseWriter, *http.Request) bool) (*httptest.Server, *transferPlanCalls) {
+func transferPlanRemote(t *testing.T, mutationHook ...func(http.ResponseWriter, *http.Request) bool) (*httptest.Server, *transferPlanCalls) {
 	t.Helper()
 	calls := &transferPlanCalls{}
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		account := transferPlanAccount(method, "free")
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/admin/accounts":
-			calls.lists.Add(1)
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"items": []any{account}, "pages": 1, "total": 1}})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/admin/accounts/61":
-			calls.details.Add(1)
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": account})
-		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/admin/accounts/61",
-			r.Method == http.MethodPost && (r.URL.Path == "/api/v1/admin/accounts/61/clear-error" || r.URL.Path == "/api/v1/admin/accounts/61/schedulable"):
-			calls.mutations.Add(1)
-			if len(mutationHook) > 0 && mutationHook[0](w, r) {
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
-		default:
-			t.Errorf("unexpected remote request: %s %s", r.Method, r.URL.Path)
-			w.WriteHeader(http.StatusBadRequest)
+		if r.Method != http.MethodPost || r.URL.Path != scopedImportEndpoint {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
 		}
+		calls.mutations.Add(1)
+		if len(mutationHook) > 0 && mutationHook[0](w, r) {
+			return
+		}
+		writeScopedReceipt(w, "updated", 61)
 	}))
 	t.Cleanup(remote.Close)
 	return remote, calls
@@ -100,135 +85,28 @@ func assertTransferPaused(t *testing.T, manager *jobs.Manager, job *jobs.Job, ba
 	return current
 }
 
-func TestMonitorTransferPlanExclusionPreventsAllRemoteRequests(t *testing.T) {
-	for _, method := range []string{"chatgpt", "bps"} {
-		for _, source := range []struct{ name, cached, exported string }{
-			{"cached-free", "free", "plus"},
-			{"fresh-export-free", "plus", "free"},
-		} {
-			t.Run(method+"/"+source.name, func(t *testing.T) {
-				srv, manager := newMonitorTestServer(t)
-				remote, calls := transferPlanRemote(t, method)
-				backend := sub2api.BackendIdentity(remote.URL)
-				job := transferPlanJob(t, srv, manager, backend, method, source.cached, source.exported)
-				cfg := sub2api.Config{BaseURL: remote.URL, APIKey: "synthetic-admin", ExcludedPlanTypes: []string{"free"}}
-				updated, err := srv.syncRepairOutput(t.Context(), cfg, job)
-				if err != nil || updated != 0 || calls.total() != 0 {
-					t.Fatalf("excluded transfer accessed the backend: updated=%d requests=%d err=%v", updated, calls.total(), err)
-				}
-				paused := assertTransferPaused(t, manager, job, backend)
-				if n, err := srv.monitorHooks(cfg).RetryPending(t.Context()); err != nil || n != 0 || calls.total() != 0 {
-					t.Fatalf("pending retry bypassed pause: updated=%d requests=%d err=%v", n, calls.total(), err)
-				}
-				if again := assertTransferPaused(t, manager, paused, backend); again.AutoRepairSkippedReason != paused.AutoRepairSkippedReason {
-					t.Fatal("repeated pause lost its recorded reason")
-				}
-			})
-		}
-	}
-}
-
-func TestMonitorTransferPlanPauseSurvivesRestartAndResumesWithoutLogin(t *testing.T) {
-	for _, method := range []string{"chatgpt", "bps"} {
-		t.Run(method, func(t *testing.T) {
-			srv, manager := newMonitorTestServer(t)
-			remote, calls := transferPlanRemote(t, method)
-			backend := sub2api.BackendIdentity(remote.URL)
-			job := transferPlanJob(t, srv, manager, backend, method, "free", "free")
-			cfg := sub2api.Config{BaseURL: remote.URL, APIKey: "synthetic-admin", ExcludedPlanTypes: []string{"free"}}
-			if n, err := srv.monitorHooks(cfg).RetryPending(t.Context()); err != nil || n != 0 || calls.total() != 0 {
-				t.Fatalf("initial pause failed: updated=%d requests=%d err=%v", n, calls.total(), err)
-			}
-			paused := assertTransferPaused(t, manager, job, backend)
-			path := filepath.Join(srv.cfg.OutputRoot, job.ID, "sub2api-import-oauth.json")
-			before, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			srv.Close()
-			if err := manager.Shutdown(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			st, err := store.New(srv.cfg.OutputRoot)
-			if err != nil {
-				t.Fatal(err)
-			}
-			vault := &monitorMemoryVault{values: map[string]credentials.Credentials{}}
-			restoredManager := jobs.NewManager(t.Context(), 1, st, nil)
-			restoredManager.SetCredentialStore(vault)
-			if err := restoredManager.Restore(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			restored := NewServer(srv.cfg, restoredManager, embed.FS{}, nil, vault)
-			t.Cleanup(func() { restored.Close(); _ = restoredManager.Shutdown(context.Background()) })
-			var logins atomic.Int32
-			restoredManager.SetRunner(func(context.Context, *jobs.Job, func(jobs.JobEvent)) error { logins.Add(1); return nil })
-			restoredManager.Start()
-			recovered := assertTransferPaused(t, restoredManager, job, backend)
-			if recovered.AutoRepairSkippedReason != paused.AutoRepairSkippedReason || recovered.AuthorizationMethod != method {
-				t.Fatal("restart lost pause reason or authorization identity")
-			}
-			if n, err := restored.monitorHooks(cfg).RetryPending(t.Context()); err != nil || n != 0 || calls.total() != 0 {
-				t.Fatalf("restart bypassed pause: updated=%d requests=%d err=%v", n, calls.total(), err)
-			}
-			cfg.ExcludedPlanTypes = nil
-			if n, err := restored.monitorHooks(cfg).RetryPending(t.Context()); err != nil || n != 1 {
-				t.Fatalf("removing the exclusion did not finish the saved transfer: updated=%d err=%v", n, err)
-			}
-			completed, _ := restoredManager.Get(job.ID)
-			if !completed.ResultSaved || completed.Status != jobs.StatusSucceeded || completed.AutoRepairSkippedReason != "" || len(completed.AutoRepairPendingAccountIDs) != 0 || completed.AutoRepairBackend != "" || completed.AutoRepairLastSuccessAt == nil || logins.Load() != 0 || calls.lists.Load() != 0 || calls.details.Load() != 1 || calls.mutations.Load() != 3 {
-				t.Fatalf("resume lost state or repeated authorization: logins=%d lists=%d details=%d mutations=%d", logins.Load(), calls.lists.Load(), calls.details.Load(), calls.mutations.Load())
-			}
-			if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
-				t.Fatal("pause/resume changed the durable authorization export")
-			}
-		})
-	}
-}
-
-func TestMonitorSummarySeparatesPausedTransferFromCompletedUpload(t *testing.T) {
-	srv, manager := newMonitorTestServer(t)
-	remote, calls := transferPlanRemote(t, "bps")
-	backend := sub2api.BackendIdentity(remote.URL)
-	job := transferPlanJob(t, srv, manager, backend, "bps", "free", "free")
-	cfg := sub2api.Config{BaseURL: remote.URL, APIKey: "synthetic-admin", ExcludedPlanTypes: []string{"free"}}
-	if err := srv.configureMonitor(cfg, true, false); err != nil {
-		t.Fatal(err)
-	}
-	summary, err := srv.monitorCheck(t.Context(), "manual")
-	if err != nil {
-		t.Fatal(err)
-	}
-	encoded, err := json.Marshal(summary)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var public map[string]any
-	if err := json.Unmarshal(encoded, &public); err != nil {
-		t.Fatal(err)
-	}
-	if public["autoUploadPaused"] != float64(1) || summary.Updated != 0 || summary.Started != 0 || calls.lists.Load() != 1 || calls.details.Load() != 0 || calls.mutations.Load() != 0 {
-		t.Fatalf("paused transfer was hidden or reported as success: summary=%s lists=%d details=%d mutations=%d", encoded, calls.lists.Load(), calls.details.Load(), calls.mutations.Load())
-	}
-	assertTransferPaused(t, manager, job, backend)
-}
-
 func TestManualUploadFreePlanRemainsAvailableWhileAutomaticTransferExcluded(t *testing.T) {
 	for _, method := range []string{"chatgpt", "bps"} {
 		t.Run(method, func(t *testing.T) {
 			srv, _ := newMonitorTestServer(t)
-			remote, calls := transferPlanRemote(t, method)
-			if err := srv.configureMonitor(sub2api.Config{BaseURL: remote.URL, APIKey: "synthetic-admin", ExcludedPlanTypes: []string{"free"}}, true, false); err != nil {
+			remote, calls := transferPlanRemote(t)
+			if err := srv.configureMonitor(sub2api.Config{BaseURL: remote.URL, APIKey: fixtureScopedKey, ExcludedPlanTypes: []string{"free"}}, true, false); err != nil {
 				t.Fatal(err)
 			}
 			response := frontendRequest(srv, http.MethodPost, "/api/sub2api/upload", map[string]any{
-				"config":  map[string]any{"baseUrl": remote.URL, "adminApiKey": "synthetic-admin", "excludedPlanTypes": []string{"free"}},
+				"config":  map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey, "excludedPlanTypes": []string{"free"}},
 				"payload": map[string]any{"accounts": []any{transferPlanAccount(method, "free")}},
 			}, "test")
-			if response.Code != http.StatusOK || calls.lists.Load() != 1 || calls.details.Load() != 1 || calls.mutations.Load() != 3 {
-				t.Fatalf("automatic exclusion blocked an explicit upload: HTTP=%d lists=%d details=%d mutations=%d", response.Code, calls.lists.Load(), calls.details.Load(), calls.mutations.Load())
+			if method == "bps" {
+				if response.Code < 400 || calls.total() != 0 || !strings.Contains(response.Body.String(), "BPS") {
+					t.Fatal("unsafe BPS import reached restricted endpoint", response.Code, response.Body.String())
+				}
+				return
 			}
-			if strings.Contains(response.Body.String(), "synthetic-transfer") || strings.Contains(response.Body.String(), "synthetic-admin") {
+			if response.Code != http.StatusOK || calls.mutations.Load() != 1 {
+				t.Fatalf("automatic exclusion blocked an explicit upload: HTTP=%d mutations=%d", response.Code, calls.mutations.Load())
+			}
+			if strings.Contains(response.Body.String(), "synthetic-transfer") || strings.Contains(response.Body.String(), fixtureScopedKey) {
 				t.Fatal("manual upload response leaked fixture credentials")
 			}
 		})
@@ -239,15 +117,15 @@ func TestPausedManualUploadAcknowledgesConfirmedTargetsAndPreservesManualActions
 	for _, method := range []string{"chatgpt", "bps"} {
 		t.Run(method, func(t *testing.T) {
 			srv, manager := newMonitorTestServer(t)
-			remote, calls := transferPlanRemote(t, method)
+			remote, calls := transferPlanRemote(t)
 			backend := sub2api.BackendIdentity(remote.URL)
 			job := transferPlanJob(t, srv, manager, backend, method, "free", "free")
-			cfg := sub2api.Config{BaseURL: remote.URL, APIKey: "synthetic-admin", ExcludedPlanTypes: []string{"free"}}
+			cfg := sub2api.Config{BaseURL: remote.URL, APIKey: fixtureScopedKey, ExcludedPlanTypes: []string{"free"}}
 			if err := srv.configureMonitor(cfg, true, false); err != nil {
 				t.Fatal(err)
 			}
-			if n, err := srv.monitorHooks(cfg).RetryPending(t.Context()); err != nil || n != 0 || calls.total() != 0 {
-				t.Fatalf("fixture did not pause automatic transfer: updated=%d requests=%d err=%v", n, calls.total(), err)
+			if _, err := manager.PauseAutoRepairTransfer(job, "historical plan pause"); err != nil {
+				t.Fatal(err)
 			}
 			paused := assertTransferPaused(t, manager, job, backend)
 			public := srv.publicJob(paused)
@@ -256,17 +134,24 @@ func TestPausedManualUploadAcknowledgesConfirmedTargetsAndPreservesManualActions
 				t.Fatal("plan exclusion hid manual actions or advertised automatic eligibility")
 			}
 			response := frontendRequest(srv, http.MethodPost, "/api/sub2api/upload", map[string]any{
-				"ids": []string{job.ID}, "config": map[string]any{"baseUrl": remote.URL, "adminApiKey": "synthetic-admin"},
+				"ids": []string{job.ID}, "config": map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey},
 			}, "test")
-			if response.Code != http.StatusOK || calls.lists.Load() != 1 || calls.details.Load() != 1 || calls.mutations.Load() != 3 {
-				t.Fatalf("manual sync did not finish the account lifecycle: HTTP=%d lists=%d details=%d mutations=%d", response.Code, calls.lists.Load(), calls.details.Load(), calls.mutations.Load())
+			if method == "bps" {
+				if response.Code < 400 || calls.total() != 0 {
+					t.Fatal("restricted import accepted BPS")
+				}
+				assertTransferPaused(t, manager, job, backend)
+				return
+			}
+			if response.Code != http.StatusOK || calls.mutations.Load() != 1 {
+				t.Fatalf("manual import did not finish: HTTP=%d mutations=%d", response.Code, calls.mutations.Load())
 			}
 			completed, _ := manager.Get(job.ID)
 			if !completed.ResultSaved || completed.Status != jobs.StatusSucceeded || completed.AuthorizationMethod != method || completed.AutoRepairSkippedReason != "" || len(completed.AutoRepairPendingAccountIDs) != 0 || completed.AutoRepairBackend != "" || completed.AutoRepairLastSuccessAt == nil {
 				t.Fatal("confirmed manual sync did not acknowledge the paused transfer")
 			}
-			if n, err := srv.monitorHooks(cfg).RetryPending(t.Context()); err != nil || n != 0 || calls.total() != 5 {
-				t.Fatalf("acknowledged transfer was retried: updated=%d requests=%d err=%v", n, calls.total(), err)
+			if count := srv.monitorHooks(cfg).PausedPending(t.Context()); count != 0 || calls.total() != 1 {
+				t.Fatal("confirmed ID still pending", count)
 			}
 		})
 	}
@@ -278,10 +163,7 @@ func TestManualUploadDoesNotClearUnconfirmedOrUnrelatedPausedTransfers(t *testin
 			srv, manager := newMonitorTestServer(t)
 			var job *jobs.Job
 			var backend string
-			remote, calls := transferPlanRemote(t, "bps", func(w http.ResponseWriter, r *http.Request) bool {
-				if !strings.HasSuffix(r.URL.Path, "/schedulable") {
-					return false
-				}
+			remote, calls := transferPlanRemote(t, func(w http.ResponseWriter, r *http.Request) bool {
 				switch scenario {
 				case "rejected":
 					w.WriteHeader(http.StatusBadRequest)
@@ -321,7 +203,7 @@ func TestManualUploadDoesNotClearUnconfirmedOrUnrelatedPausedTransfers(t *testin
 			if scenario == "other-backend" {
 				backend = sub2api.BackendIdentity("https://other-backend.example.test")
 			}
-			job = transferPlanJob(t, srv, manager, backend, "bps", "free", "free")
+			job = transferPlanJob(t, srv, manager, backend, "chatgpt", "free", "free")
 			pending := []int{61}
 			if scenario == "incomplete-ids" {
 				pending = []int{61, 62}
@@ -342,16 +224,16 @@ func TestManualUploadDoesNotClearUnconfirmedOrUnrelatedPausedTransfers(t *testin
 				}
 				return
 			}
-			body := map[string]any{"ids": []string{job.ID}, "config": map[string]any{"baseUrl": remote.URL, "adminApiKey": "synthetic-admin"}}
+			body := map[string]any{"ids": []string{job.ID}, "config": map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey}}
 			if scenario == "payload-only" {
-				body["payload"] = map[string]any{"accounts": []any{transferPlanAccount("bps", "free")}}
+				body["payload"] = map[string]any{"accounts": []any{transferPlanAccount("chatgpt", "free")}}
 			}
 			response := frontendRequest(srv, http.MethodPost, "/api/sub2api/upload", body, "test")
 			wantStatus := http.StatusOK
 			if scenario == "rejected" || scenario == "unknown" || scenario == "new-operation" {
 				wantStatus = http.StatusBadGateway
 			}
-			if response.Code != wantStatus || calls.mutations.Load() != 3 {
+			if response.Code != wantStatus || calls.mutations.Load() != 1 {
 				t.Fatalf("fixture did not reach expected manual result: HTTP=%d mutations=%d", response.Code, calls.mutations.Load())
 			}
 			wantReason := paused.AutoRepairSkippedReason
@@ -368,7 +250,7 @@ func TestManualUploadDoesNotClearUnconfirmedOrUnrelatedPausedTransfers(t *testin
 				if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 					t.Fatal(err)
 				}
-				if result.Outcome != "partial" || !result.Uncertain || result.Result.Updated != 1 || result.Result.Success != 0 || result.Result.Unknown != 1 {
+				if result.Outcome != "unknown" || !result.Uncertain || result.Result.Updated != 0 || result.Result.Success != 0 || result.Result.Unknown != 1 {
 					t.Fatal("canceled mutation lost confirmed progress or unconfirmed outcome", response.Body.String())
 				}
 				if current.Status != jobs.StatusQueued || current.Operation != "relogin" || current.AutoRepairLastSuccessAt != nil || !current.ResultSaved || manager.QueuePosition(job.ID) <= 0 {
@@ -388,8 +270,8 @@ func TestManualUploadAcknowledgementDiskFailureRetainsPauseAndReportsPartial(t *
 	metadata := filepath.Join(srv.cfg.OutputRoot, "job-meta.json")
 	backup := filepath.Join(srv.cfg.OutputRoot, "job-meta-before-upload.json")
 	var injected atomic.Bool
-	remote, calls := transferPlanRemote(t, "chatgpt", func(_ http.ResponseWriter, r *http.Request) bool {
-		if strings.HasSuffix(r.URL.Path, "/schedulable") && injected.CompareAndSwap(false, true) {
+	remote, calls := transferPlanRemote(t, func(_ http.ResponseWriter, r *http.Request) bool {
+		if injected.CompareAndSwap(false, true) {
 			if err := os.Rename(metadata, backup); err != nil {
 				t.Error(err)
 				return false
@@ -417,13 +299,13 @@ func TestManualUploadAcknowledgementDiskFailureRetainsPauseAndReportsPartial(t *
 		t.Fatal(err)
 	}
 	response := frontendRequest(srv, http.MethodPost, "/api/sub2api/upload", map[string]any{
-		"ids": []string{job.ID}, "config": map[string]any{"baseUrl": remote.URL, "adminApiKey": "synthetic-admin"},
+		"ids": []string{job.ID}, "config": map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey},
 	}, "test")
 	var result map[string]any
 	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
-	if !injected.Load() || response.Code != http.StatusBadGateway || result["outcome"] != "partial" || !strings.Contains(response.Body.String(), "无需重新授权") || calls.mutations.Load() != 3 {
+	if !injected.Load() || response.Code != http.StatusBadGateway || result["outcome"] != "partial" || !strings.Contains(response.Body.String(), "无需重新授权") || calls.mutations.Load() != 1 {
 		t.Fatalf("failed local acknowledgement misreported remote completion: HTTP=%d mutations=%d", response.Code, calls.mutations.Load())
 	}
 	current := assertTransferPaused(t, manager, job, backend)

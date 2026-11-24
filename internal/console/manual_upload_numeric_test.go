@@ -24,41 +24,29 @@ func TestManualUploadBrowserNumericOptions(t *testing.T) {
 			srv, manager, base := prepareSMSFlow(t, 2000)
 			var accepted atomic.Int32
 			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method == http.MethodGet && r.URL.Path == "/api/v1/admin/accounts" {
-					_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"items": []any{}, "total": 0}})
+				if r.Method != http.MethodPost || r.URL.Path != scopedImportEndpoint {
+					t.Error("unexpected management endpoint")
+					http.NotFound(w, r)
 					return
 				}
-				if r.Method != http.MethodPost || r.URL.Path != "/api/v1/admin/accounts/batch" {
-					t.Error("unexpected management route")
-					w.WriteHeader(http.StatusNotFound)
-					return
+				var a struct {
+					GroupIDs    []int `json:"group_ids"`
+					ProxyID     *int  `json:"proxy_id"`
+					Concurrency *int  `json:"concurrency"`
+					LoadFactor  *int  `json:"load_factor"`
+					Priority    *int  `json:"priority"`
 				}
-				var body struct {
-					Accounts []struct {
-						GroupIDs    []int `json:"group_ids"`
-						ProxyID     *int  `json:"proxy_id"`
-						Concurrency *int  `json:"concurrency"`
-						LoadFactor  *int  `json:"load_factor"`
-						Priority    *int  `json:"priority"`
-					} `json:"accounts"`
-				}
-				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				if err := json.NewDecoder(r.Body).Decode(&a); err != nil {
 					w.WriteHeader(http.StatusBadRequest)
 					return
 				}
-				if len(body.Accounts) != 1 {
-					t.Error("wrong account count")
-					w.WriteHeader(http.StatusBadRequest)
-					return
-				}
-				a := body.Accounts[0]
-				if populated && (!reflect.DeepEqual(a.GroupIDs, []int{7}) || a.ProxyID == nil || *a.ProxyID != 4 || a.Concurrency == nil || *a.Concurrency != 2 || a.LoadFactor == nil || *a.LoadFactor != 0 || a.Priority == nil || *a.Priority != 3) {
+				if populated && (!reflect.DeepEqual(a.GroupIDs, []int{7}) || a.ProxyID == nil || *a.ProxyID != 4 || a.Concurrency == nil || *a.Concurrency != 2 || a.LoadFactor == nil || *a.LoadFactor != 8 || a.Priority == nil || *a.Priority != 3) {
 					t.Error("browser numeric settings were lost")
 					w.WriteHeader(http.StatusBadRequest)
 					return
 				}
 				accepted.Add(1)
-				_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"created": 1}})
+				writeScopedReceipt(w, "created", 7)
 			}))
 			defer remote.Close()
 			manager.SetRunner(func(_ context.Context, job *jobs.Job, _ func(jobs.JobEvent)) error {
@@ -74,10 +62,10 @@ func TestManualUploadBrowserNumericOptions(t *testing.T) {
 				t.Fatal(err)
 			}
 			waitConsoleState(t, manager, job.ID, func(j *jobs.Job) bool { return j.Status == jobs.StatusSucceeded })
-			settings := map[string]any{"baseUrl": remote.URL, "adminApiKey": "fixture-admin-key", "groupIds": []string{}, "proxyId": "", "concurrency": "", "loadFactor": "", "priority": "", "modelWhitelist": "", "codexFingerprintMode": "session"}
+			settings := map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey, "groupIds": []string{}, "proxyId": "", "concurrency": "", "loadFactor": "", "priority": "", "modelWhitelist": "", "codexFingerprintMode": "session"}
 			if populated {
 				settings["groupIds"], settings["proxyId"] = []string{"7"}, "4"
-				settings["concurrency"], settings["loadFactor"], settings["priority"] = "2", "0", "3"
+				settings["concurrency"], settings["loadFactor"], settings["priority"] = "2", "8", "3"
 			}
 			status, response := consoleHTTPPost(t, base, "/api/sub2api/upload", map[string]any{"ids": []string{job.ID}, "config": settings})
 			if status != http.StatusOK || accepted.Load() != 1 || response["uploaded"] != float64(1) {

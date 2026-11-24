@@ -301,8 +301,8 @@ func seedIntegrityBackup(t *testing.T, root, keyPath, base string) *integrityVau
 		}
 	}
 	subRef := "sub2api-monitor-" + sub2api.BackendIdentity(base) + "-00112233445566778899aabbccddeeff"
-	for _, reference := range []string{integrityCPARef, subRef} {
-		if err := vault.Save(reference, credentials.Credentials{Password: "synthetic-integration-key"}); err != nil {
+	for reference, key := range map[string]string{integrityCPARef: "synthetic-integration-key", subRef: testSub2Key} {
+		if err := vault.Save(reference, credentials.Credentials{Password: key}); err != nil {
 			t.Fatal(err)
 		}
 	}

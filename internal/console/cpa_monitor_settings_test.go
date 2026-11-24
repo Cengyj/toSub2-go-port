@@ -116,7 +116,7 @@ func TestMonitorServiceConnectionSavePreservesRepairSwitchAndExclusions(t *testi
 		s, _ := newMonitorTestServer(t)
 		w := frontendRequest(s, http.MethodPost, "/api/sub2api/monitor", map[string]any{
 			"enabled": enabled, "excludedPlanTypes": []string{"free", "pro"},
-			"config": map[string]any{"baseUrl": "https://sub2.synthetic.invalid", "adminApiKey": "synthetic-key", "groupIds": []int{7}},
+			"config": map[string]any{"baseUrl": "https://sub2.synthetic.invalid", "adminApiKey": fixtureScopedKey, "groupIds": []int{7}},
 		}, "test")
 		if w.Code != http.StatusOK {
 			t.Fatal("Sub2 connection fixture failed", w.Code)

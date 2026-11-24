@@ -24,7 +24,7 @@ func TestIsolatedReleaseFixture(t *testing.T) {
 	case "cpa":
 		a, err = NewCPA(cpa.Config{BaseURL: "http://127.0.0.1:8317", APIKey: "disposable-inventory-fixture", Timeout: 3 * time.Second})
 	case "sub2api":
-		a, err = NewSub2API(sub2api.Config{BaseURL: "http://127.0.0.1:8080", APIKey: "disposable-inventory-fixture", Timeout: 3 * time.Second}, sub2api.UploadOptions{})
+		a, err = NewSub2API(sub2api.Config{BaseURL: "http://127.0.0.1:8080", APIKey: "adm_sc_aaaaaaaaaaaaaaaaaaaaaaaa_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", Timeout: 3 * time.Second}, sub2api.UploadOptions{})
 	case "":
 		t.Skip("optional release container fixture")
 	default:
@@ -61,16 +61,7 @@ func TestIsolatedReleaseFixture(t *testing.T) {
 			if decodeErr != nil || resp.StatusCode != http.StatusLocked || lock.Code != "ADMIN_COMPLIANCE_ACK_REQUIRED" || lock.Metadata.Version == "" {
 				t.Fatal("target returned a different lock contract")
 			}
-			d, prep := a.Prepare(syntheticAccount(35), "blocked-release-check", 0)
-			if prep != nil {
-				t.Fatal(prep)
-			}
-			sent := false
-			ctx := WithBeforeSend(t.Context(), func() error { sent = true; return nil })
-			if _, e := a.Create(ctx, d); !errors.Is(e, ErrManagementLocked) || !errors.Is(e, ErrUnsent) || sent {
-				t.Fatal("locked release attempted dispatch")
-			}
-			t.Logf("release returned HTTP 423 ADMIN_COMPLIANCE_ACK_REQUIRED version=%s on the list; dispatch preflight stopped before sending", lock.Metadata.Version)
+			t.Logf("scoped key authenticated, release requires administrator acknowledgement %s", lock.Metadata.Version)
 			return
 		}
 		t.Fatalf("expected new empty instance, found %d records: %v", len(o.Records), err)
@@ -88,8 +79,18 @@ func TestIsolatedReleaseFixture(t *testing.T) {
 		t.Fatalf("post-dispatch observation returned %d: %v", len(o.Records), err)
 	}
 	r := o.Records[0]
-	if r.RemoteID != id || r.Binding != d.Binding || r.Email != d.Email || r.UserID != d.UserID || r.AccountID != d.AccountID || r.State == Normal || r.CleanupProof != "" {
-		t.Fatalf("post-dispatch projection binding=%t identity=%t state=%s reason=%s", r.Binding == d.Binding, r.UserID == d.UserID && r.AccountID == d.AccountID, r.State, r.Reason)
+	if r.RemoteID != id || r.Binding != d.Binding || !r.InScope || r.State == Normal || r.CleanupProof != "" {
+		t.Fatalf("post-dispatch projection binding=%t in-scope=%t state=%s reason=%s", r.Binding == d.Binding, r.InScope, r.State, r.Reason)
+	}
+	if kind == "sub2api" {
+		if !o.IdentitiesRedacted || r.Email != "" || r.UserID != "" || r.AccountID != "" || r.QuotaID != "" || r.Generation != "" || r.Short.Status != "unknown" || r.Week.Status != "unknown" {
+			t.Fatal("scoped account projection claimed grant identity or measured quota")
+		}
+		if _, err := a.Create(t.Context(), d); !errors.Is(err, ErrUnsent) || !errors.Is(err, ErrScopedIdentity) {
+			t.Fatal("existing redacted OAuth did not prevent a second dispatch")
+		}
+	} else if r.Email != d.Email || r.UserID != d.UserID || r.AccountID != d.AccountID {
+		t.Fatal("CPA projection lost the synthetic OAuth identity")
 	}
 	t.Logf("empty complete listing, one synthetic creation, matching single remote binding, health=%s reason=%s", r.State, r.Reason)
 }

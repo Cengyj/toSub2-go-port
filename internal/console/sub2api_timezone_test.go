@@ -11,44 +11,35 @@ import (
 	"tosub2-go-port/internal/jobs"
 )
 
-func TestSub2APIUploadRequestTimezoneFromConsoleSettings(t *testing.T) {
+func TestScopedImportOmitsTimezoneAndUnlistedExtensions(t *testing.T) {
 	for _, source := range []string{"ids", "payload"} {
 		for _, timezone := range []string{"", "Asia/Shanghai"} {
 			t.Run(source+"/"+timezone, func(t *testing.T) {
 				s, m := newMonitorTestServer(t)
-				want := timezone
-				if want == "" {
-					want = "America/Los_Angeles"
-				}
 				var uploads atomic.Int32
 				remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if r.Method == http.MethodGet && r.URL.Path == "/api/v1/admin/accounts" {
-						_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"items": []any{}, "pages": 1}})
+					if r.Method != http.MethodPost || r.URL.Path != scopedImportEndpoint {
+						t.Error("unexpected upload route")
+						http.NotFound(w, r)
 						return
 					}
-					if r.Method != http.MethodPost || r.URL.Path != "/api/v1/admin/accounts/batch" {
-						t.Error("unexpected upload route", r.Method, r.URL.Path)
-					}
-					var body struct {
-						Accounts []map[string]any `json:"accounts"`
-					}
-					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Accounts) != 1 {
-						t.Error("unexpected upload payload", err)
-						w.WriteHeader(http.StatusBadRequest)
+					var body map[string]any
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["content"] == nil {
+						t.Error("missing scoped import content", err)
+						w.WriteHeader(400)
 						return
 					}
-					extra, _ := body.Accounts[0]["extra"].(map[string]any)
-					if extra["openai_request_timezone"] != want {
-						t.Error("upload omitted or ignored request timezone", extra["openai_request_timezone"])
-					}
-					if source == "payload" && extra["retain"] != true {
-						t.Error("upload replaced unrelated extra settings")
+					extra, _ := body["extra"].(map[string]any)
+					for _, restricted := range []string{"openai_request_timezone", "retain"} {
+						if _, present := extra[restricted]; present {
+							t.Error("sent unsupported import setting", restricted)
+						}
 					}
 					uploads.Add(1)
-					_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"created": 1}})
+					writeScopedReceipt(w, "created", 5)
 				}))
 				defer remote.Close()
-				config := map[string]any{"baseUrl": remote.URL, "adminApiKey": "fixture-key"}
+				config := map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey}
 				if timezone != "" {
 					config["openaiRequestTimezone"] = timezone
 				}
@@ -128,7 +119,7 @@ func TestSub2APIInvalidRequestTimezoneDoesNotSendHTTPOrChangeMonitor(t *testing.
 	defer remote.Close()
 	for _, path := range []string{"/api/sub2api/upload", "/api/sub2api/monitor"} {
 		for _, invalid := range []any{"Invalid/Zone", "Local", nil, 1, true, []any{"Asia/Shanghai"}, map[string]any{}} {
-			body := map[string]any{"enabled": false, "config": map[string]any{"baseUrl": remote.URL, "adminApiKey": "fixture-key", "openaiRequestTimezone": invalid}, "payload": map[string]any{"accounts": []any{}}}
+			body := map[string]any{"enabled": false, "config": map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey, "openaiRequestTimezone": invalid}, "payload": map[string]any{"accounts": []any{}}}
 			response := frontendRequest(s, http.MethodPost, path, body, "test")
 			if response.Code != http.StatusBadRequest || requests.Load() != 0 || s.monitorConfig.OpenAIRequestTimezone != "Asia/Shanghai" {
 				t.Fatal("invalid timezone made a request or changed settings", path, response.Code)

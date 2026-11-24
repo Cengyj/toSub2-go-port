@@ -23,14 +23,14 @@ func TestReloginUploadAPIValidatesBeforeMutationAndKeepsKeyPrivate(t *testing.T)
 				s, m := newMonitorTestServer(t)
 				m.SetCredentialStore(credentials.NewMemoryStore())
 				j := importTOTPActionFixture(t, m, "relogin-upload", true)
-				body := map[string]any{"uploadAfterRelogin": true, "sub2apiConfig": map[string]any{"baseUrl": "https://sub2api.example.test", "adminApiKey": "relogin-api-key-canary"}}
+				body := map[string]any{"uploadAfterRelogin": true, "sub2apiConfig": map[string]any{"baseUrl": "https://sub2api.example.test", "adminApiKey": fixtureScopedKey}}
 				switch scenario {
 				case "null":
 					body["uploadAfterRelogin"] = nil
 				case "string":
 					body["uploadAfterRelogin"] = "true"
 				case "bad-config":
-					body["sub2apiConfig"] = map[string]any{"baseUrl": "invalid", "adminApiKey": "relogin-api-key-canary"}
+					body["sub2apiConfig"] = map[string]any{"baseUrl": "invalid", "adminApiKey": fixtureScopedKey}
 				case "disabled":
 					body["uploadAfterRelogin"] = false
 				}
@@ -68,7 +68,7 @@ func TestReloginUploadAPIValidatesBeforeMutationAndKeepsKeyPrivate(t *testing.T)
 					t.Fatal("enabled upload lost config or disabled upload retained key")
 				}
 				meta, err := os.ReadFile(filepath.Join(s.cfg.OutputRoot, "job-meta.json"))
-				if err != nil || strings.Contains(string(meta), "relogin-api-key-canary") || strings.Contains(w.Body.String(), "relogin-api-key-canary") {
+				if err != nil || strings.Contains(string(meta), fixtureScopedKey) || strings.Contains(w.Body.String(), fixtureScopedKey) {
 					t.Fatal("integration key exposed in API or metadata", err)
 				}
 			})

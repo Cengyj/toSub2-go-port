@@ -35,6 +35,7 @@ func SensitiveKey(key string) bool {
 
 var urlPattern = regexp.MustCompile(`(?i)(?:https?|socks5h?|otpauth)://[^\s<>"'\x60]+`)
 var authPattern = regexp.MustCompile(`(?i)\b(?:bearer|basic)\s+[A-Za-z0-9_~+/=.-]+`)
+var scopedAdminKeyPattern = regexp.MustCompile(`adm_sc_[0-9a-f]{24}_[0-9a-f]{64}`)
 var jwtPattern = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{3,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`)
 var secretAssignment = regexp.MustCompile(`(?i)(["']?(?:[a-z0-9_-]*(?:password|secret|api[_-]?key|token|cookie)|credentials|authorization|proxy[_-]?authorization|set[_-]?cookie|headers|code[_-]?verifier|code[_-]?challenge|totp|auth[_-]?session[_-]?logging[_-]?id|(?:oai[_-]?)?client[_-]?auth[_-]?session|transport[_-]?session|(?:previous[_-]?)?session[_-]?ref|callback[_-]?url|authorization[_-]?code|oauth[_-]?state|login[_-]?checkpoint|login[_-]?session|cookie[_-]?(?:ref|state|snapshot)|session[_-]?cookies|web[_-]?session|(?:recovery|preparation)[_-]?checkpoint|reauthentication[_-]?previous[_-]?checkpoint|initial[_-]?login[_-]?progress|2fa[_-]?key|otp|email[_-]?otp|phone[_-]?otp|sms[_-]?otp|mfa[_-]?otp|code|csrf|nonce|state)["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&}\]]+)`)
 
@@ -123,6 +124,7 @@ func RedactText(text string) string {
 	text = urlPattern.ReplaceAllString(text, "[URL REDACTED]")
 	text = authPattern.ReplaceAllString(text, "[AUTH REDACTED]")
 	text = jwtPattern.ReplaceAllString(text, Redacted)
+	text = scopedAdminKeyPattern.ReplaceAllString(text, Redacted)
 	// Every secretAssignment match requires a literal ':' or '=' separator.
 	// Most ordinary event lines have neither character;
 	// avoid the large alternation only when a match is impossible. Independent

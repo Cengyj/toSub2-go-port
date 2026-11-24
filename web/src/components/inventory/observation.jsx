@@ -53,7 +53,7 @@ export function Observation({observation, policy, target, refreshButton}) {
       {reason && <div className={"inventory-observation-result" + (reasonWarning ? " is-warning" : "")}>
         {reasonWarning ? <CircleAlert size={15} aria-hidden="true"/> : <CheckCircle2 size={15} aria-hidden="true"/>}<span>{reasonText(reason)}</span>
       </div>}
-      <Notice warning>{incomplete ? "目标范围未完整核实，自动修改已暂停。" : quotaIncomplete && reason !== "quota_incomplete" ? "本轮汇总额度无法确认。可展开各项查看额度窗口。" : ""}</Notice>
+      <Notice warning>{incomplete ? "目标范围未完整核实，自动修改已暂停。" : observation.identitiesRedacted ? "受限密钥可读取调度状态。实例已有 OAuth 账号时，因身份和额度无法核实，库存派发会暂停。" : quotaIncomplete && reason !== "quota_incomplete" ? "本轮汇总额度无法确认。可展开各项查看额度窗口。" : ""}</Notice>
       {plans.length > 0 && <div className="inventory-observation-plans"><span>套餐构成</span>{plans.map(([plan,count]) => <span key={plan}>{plan || "未知套餐"} × {count}</span>)}</div>}
       {rows.length > 0 && <details className="inventory-observed-list"><summary>查看范围内的 {rows.length} 条观察<ChevronDown size={15} aria-hidden="true"/></summary>
         {rows.slice((effectivePage-1)*25,effectivePage*25).map((row,i) => <details className="inventory-record" key={(row.remoteId || "") + ":" + i}>

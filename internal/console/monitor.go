@@ -1,13 +1,10 @@
 package console
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -16,9 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"tosub2-go-port/internal/accountplan"
-	"tosub2-go-port/internal/application"
-	"tosub2-go-port/internal/authmaterial"
 	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/jobs"
 	"tosub2-go-port/internal/privatefile"
@@ -64,6 +58,7 @@ func (s *Server) initializeMonitor() {
 	defer func() { s.updateAutoRepairPolicy() }()
 	s.monitorWake = make(chan struct{}, 1)
 	s.monitorKeyPersistent, s.monitorUncertain = false, false
+	s.monitorKeyError = ""
 	s.inventorySub2Ref = ""
 	if s.cfg.OutputRoot != "" && s.monitorVault == nil {
 		if vault, err := credentials.NewSecureFileStore(filepath.Join(s.cfg.OutputRoot, "credentials")); err == nil {
@@ -114,11 +109,21 @@ func (s *Server) initializeMonitor() {
 		s.monitorKeyPersistent = true
 	}
 	legacyKey := s.monitor.TakeLegacyAPIKey()
+	if cfg.APIKey == "" {
+		cfg.APIKey = legacyKey
+	}
+	if cfg.APIKey != "" && sub2api.ValidateScopedAdminKey(cfg.APIKey) != nil {
+		// Keep the saved policy and its original protected reference for review.
+		// An obsolete environment override also takes precedence at startup.
+		cfg.APIKey = ""
+		s.monitorConfig, s.monitorKeyPersistent, s.inventorySub2Ref = cfg, false, ""
+		s.monitorKeyError = sub2api.ErrScopedAdminKey.Error()
+		saved.Enabled = false
+		_ = s.monitor.ConfigureRuntime(nil, saved, sub2api.MonitorHooks{})
+		return
+	}
 	migrationWarning := ""
 	if legacyKey != "" {
-		if cfg.APIKey == "" {
-			cfg.APIKey = legacyKey
-		}
 		if reference, err := s.saveMonitorKey(context.Background(), cfg.BaseURL, cfg.APIKey); err == nil {
 			saved.Version, saved.CredentialRef = 2, reference
 			s.monitorKeyPersistent = true
@@ -236,6 +241,11 @@ func (s *Server) configureMonitorContext(ctx context.Context, cfg sub2api.Config
 	if enabled && (cfg.BaseURL == "" || cfg.APIKey == "") {
 		return errors.New("Sub2API URL and API key are required")
 	}
+	if cfg.APIKey != "" {
+		if err := sub2api.ValidateScopedAdminKey(cfg.APIKey); err != nil {
+			return err
+		}
+	}
 	s.monitorMu.Lock()
 	defer s.monitorMu.Unlock()
 	if s.monitor.Running() || s.monitorCheckActive {
@@ -285,6 +295,9 @@ func (s *Server) configureMonitorContext(ctx context.Context, cfg sub2api.Config
 		return configureErr
 	}
 	s.monitorConfig, s.monitorKeyPersistent = cfg, persistent
+	if cfg.APIKey != "" {
+		s.monitorKeyError = ""
+	}
 	s.inventorySub2Ref = verifiedRef
 	if configureErr != nil {
 		s.inventorySub2Ref = ""
@@ -317,16 +330,13 @@ func (s *Server) updateAutoRepairPolicy() {
 	if s.monitor == nil || s.jobs == nil {
 		return
 	}
-	cfg := s.monitor.Configuration()
-	s.jobs.SetAutoRepairPolicy(jobs.AutoRepairPolicy{
-		Enabled:           cfg.Enabled && !s.monitorClosed && !s.monitorUncertain && s.monitorConfig.APIKey != "" && s.poolMonitorAllows("sub2api"),
-		Backend:           sub2api.BackendIdentity(cfg.BaseURL),
-		ExcludedPlanTypes: cfg.ExcludedPlanTypes,
-	})
+	// Restored automatic Sub2API relogins also need a confirmed remote identity.
+	s.jobs.SetAutoRepairPolicy(jobs.AutoRepairPolicy{})
 }
 func (s *Server) publicMonitorState() map[string]any {
 	s.monitorMu.Lock()
 	cfg, persistent, active, uncertain := s.monitorConfig, s.monitorKeyPersistent, s.monitorCheckActive, s.monitorUncertain
+	configurationError := s.monitorKeyError
 	var next *time.Time
 	if s.monitorDone != nil && s.monitorNextCheckAt != nil {
 		value := *s.monitorNextCheckAt
@@ -338,7 +348,6 @@ func (s *Server) publicMonitorState() map[string]any {
 	if persistent {
 		persistence = "secure_or_environment"
 	}
-	configurationError := ""
 	if uncertain {
 		configurationError = "Sub2API 连接配置未确认，自动巡检已暂停；请核对存储后重新保存 Sub2API 服务配置"
 	}
@@ -472,305 +481,20 @@ func (s *Server) monitorCheck(ctx context.Context, trigger string) (sub2api.Moni
 	}
 	return s.monitor.Check(ctx, trigger)
 }
+
+// Scoped account lists expose no verified OAuth identity. Historical transfers
+// are visible to the operator; only an explicit import receipt can settle them.
 func (s *Server) monitorHooks(cfg sub2api.Config) sub2api.MonitorHooks {
-	checkOwnership := func(ctx context.Context, email string, accounts []sub2api.RemoteAccount) error {
-		ids := make([]string, 0, len(accounts))
-		for _, row := range accounts {
-			ids = append(ids, strconv.FormatInt(row.ID, 10))
-		}
-		return application.CheckInventoryOwnership(ctx, s.inventory, "sub2api", cfg.BaseURL, email, ids...)
-	}
 	backend := sub2api.BackendIdentity(cfg.BaseURL)
 	return sub2api.MonitorHooks{
-		LocalPlanType: func(_ context.Context, email string) string {
-			if job, ok := s.jobs.FindByEmail(email); ok {
-				return accountplan.Normalize(job.PlanType)
-			}
-			return "unknown"
-		},
-		Evaluate: func(ctx context.Context, email string, accounts []sub2api.RemoteAccount) (sub2api.RepairDecision, error) {
-			if err := checkOwnership(ctx, email, accounts); err != nil {
-				return sub2api.RepairDecision{Action: sub2api.ActionIneligible, Reason: err.Error()}, nil
-			}
-			job, ok := s.jobs.FindByEmail(email)
-			if !ok {
-				return sub2api.RepairDecision{Action: sub2api.ActionMissing}, nil
-			}
-			if autoRepairPlanExcluded(job, accounts, cfg.ExcludedPlanTypes) {
-				return sub2api.RepairDecision{Action: sub2api.ActionExcluded}, nil
-			}
-			if err := autoRepairAuthorizationCompatible(job, accounts); err != nil {
-				return sub2api.RepairDecision{Action: sub2api.ActionIneligible, Reason: err.Error()}, nil
-			}
-			decision := func(action sub2api.RepairAction) sub2api.RepairDecision {
-				return sub2api.RepairDecision{Action: action, ClearPermanent: !job.AutoRepairBlocked && job.Status == jobs.StatusSucceeded && job.ResultSaved}
-			}
-			if job.AutoRepairBlocked {
-				return decision(sub2api.ActionBlocked), nil
-			}
-			if job.AutoRepairSyncPaused || job.RecoveryPaused {
-				return decision(sub2api.ActionIneligible), nil
-			}
-			if job.Status == jobs.StatusQueued || isActiveStatus(job.Status) {
-				return decision(sub2api.ActionBusy), nil
-			}
-			if len(job.AutoRepairPendingAccountIDs) > 0 && job.ResultSaved && job.Status == jobs.StatusSucceeded {
-				return decision(sub2api.ActionBusy), nil
-			}
-			if cooldown := s.monitor.Configuration().Cooldown; cooldown > 0 && job.AutoRepairLastAttemptAt != nil && time.Since(*job.AutoRepairLastAttemptAt) < cooldown {
-				return decision(sub2api.ActionCooldown), nil
-			}
-			if !job.LastAuthAutomated {
-				return decision(sub2api.ActionIneligible), nil
-			}
-			input, _ := s.jobs.InputCopy(job.ID)
-			password, _ := input["password"].(string)
-			mail, _ := input["mailApiUrl"].(string)
-			totp, _ := input["totpSecret"].(string)
-			if saved, err := s.jobs.LoadCredentialsContext(ctx, job.ID); err == nil {
-				if password == "" {
-					password = saved.Password
-				}
-				if mail == "" {
-					mail = saved.MailAPIURL
-				}
-				if totp == "" {
-					totp = saved.TOTPSecret
-				}
-			}
-			if eligible, _ := repairEligibility(job, password != "", mail != "", totp != ""); !eligible {
-				return decision(sub2api.ActionIneligible), nil
-			}
-			if (job.TOTPKnownEnabled && totp == "") || job.SecurityCheckRequired {
-				return decision(sub2api.ActionIneligible), nil
-			}
-			return decision(sub2api.ActionStart), nil
-		},
-		StartRepair: func(ctx context.Context, email string, accounts []sub2api.RemoteAccount) error {
-			if err := checkOwnership(ctx, email, accounts); err != nil {
-				return err
-			}
-			job, ok := s.jobs.FindByEmail(email)
-			if !ok {
-				return errors.New("local task not found")
-			}
-			// Recheck immediately before queueing, including updated local plan
-			// metadata since Evaluate. Manual relogin never calls this hook.
-			if autoRepairPlanExcluded(job, accounts, cfg.ExcludedPlanTypes) {
-				return sub2api.ErrPlanExcluded
-			}
-			if err := autoRepairAuthorizationCompatible(job, accounts); err != nil {
-				return err
-			}
-			ids := []int{}
-			plans := []string{}
-			seen := map[int]bool{}
-			for _, account := range accounts {
-				plans = append(plans, account.PlanType)
-				id := int(account.ID)
-				if id > 0 && !seen[id] {
-					seen[id] = true
-					ids = append(ids, id)
-				}
-			}
-			_, err := s.jobs.QueueAutoRepair(job.ID, ids, backend, plans...)
-			return err
-		},
-		RetryPending: func(ctx context.Context) (int, error) {
-			updated := 0
-			var lastErr error
-			for _, job := range consoleJobs(s.jobs.List()) {
-				if ctx.Err() != nil {
-					return updated, ctx.Err()
-				}
-				if job.AutoRepairBlocked || job.AutoRepairSyncPaused {
-					continue
-				}
-				if job.Status != jobs.StatusSucceeded || !job.ResultSaved || len(job.AutoRepairPendingAccountIDs) == 0 || (job.AutoRepairBackend != backend && job.AutoRepairBackend != cfg.BaseURL) {
-					continue
-				}
-				if accountplan.Normalize(job.PlanType) != "unknown" && sub2api.PlanExcluded(job.PlanType, cfg.ExcludedPlanTypes) {
-					if _, err := s.jobs.PauseAutoRepairTransfer(job, excludedAutoRepairTransferReason); err != nil {
-						lastErr = err
-					}
-					continue
-				}
-				// Failed transfers respect the cooldown; freshly completed authorization
-				// is sent immediately, including after a process restart.
-				if cooldown := s.monitor.Configuration().Cooldown; cooldown > 0 && job.AutoRepairLastError != "" && job.AutoRepairLastAttemptAt != nil && time.Since(*job.AutoRepairLastAttemptAt) < cooldown {
-					continue
-				}
-				n, err := s.syncRepairOutput(ctx, cfg, job)
-				updated += n
-				if err != nil {
-					lastErr = err
-				}
-			}
-			return updated, lastErr
-		},
 		PausedPending: func(_ context.Context) int {
 			n := 0
 			for _, job := range consoleJobs(s.jobs.List()) {
-				if job.Status == jobs.StatusSucceeded && job.ResultSaved && len(job.AutoRepairPendingAccountIDs) > 0 && job.AutoRepairSkippedReason != "" && (job.AutoRepairBackend == backend || job.AutoRepairBackend == cfg.BaseURL) {
+				if job.Status == jobs.StatusSucceeded && job.ResultSaved && len(job.AutoRepairPendingAccountIDs) > 0 && (job.AutoRepairBackend == backend || job.AutoRepairBackend == cfg.BaseURL) {
 					n++
 				}
 			}
 			return n
 		},
 	}
-}
-
-func autoRepairAuthorizationCompatible(job *jobs.Job, accounts []sub2api.RemoteAccount) error {
-	localMethod, err := jobs.NormalizeAuthorizationMethod(job.AuthorizationMethod)
-	if err != nil {
-		return err
-	}
-	for _, account := range accounts {
-		remoteMethod, err := jobs.AuthorizationMethodForClientIdentity(account.Credentials, account.Extra)
-		if err != nil {
-			return err
-		}
-		if remoteMethod != "" && remoteMethod != localMethod {
-			return errors.New("本地与 Sub2API 账号的授权方式不一致，请手动选择授权方式后同步")
-		}
-	}
-	return nil
-}
-
-func autoRepairPlanExcluded(job *jobs.Job, accounts []sub2api.RemoteAccount, excluded []string) bool {
-	plans := make([]string, 0, len(accounts))
-	for _, account := range accounts {
-		plans = append(plans, account.PlanType)
-	}
-	return sub2api.AutomaticRepairPlanExcluded(job.PlanType, plans, excluded)
-}
-
-const excludedAutoRepairTransferReason = "账号套餐命中排除规则，自动回传已暂停；授权已保存，可手动同步或取消套餐排除后恢复"
-
-func (s *Server) syncRepairOutput(ctx context.Context, cfg sub2api.Config, job *jobs.Job) (int, error) {
-	if err := s.jobs.CheckAutoRepair(job); err != nil {
-		return 0, err
-	}
-	if job.AutoRepairSyncPaused || job.RecoveryPaused {
-		return 0, jobs.ErrAutoRepairSuperseded
-	}
-	if accountplan.Normalize(job.PlanType) != "unknown" && sub2api.PlanExcluded(job.PlanType, cfg.ExcludedPlanTypes) {
-		_, err := s.jobs.PauseAutoRepairTransfer(job, excludedAutoRepairTransferReason)
-		return 0, err
-	}
-	var doc struct {
-		Accounts []map[string]any `json:"accounts"`
-	}
-	data, err := application.ReadCommittedAuthorization(ctx, s.cfg.OutputRoot, job.ID, 16<<20)
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-	if err != nil || decoder.Decode(&doc) != nil || decoder.Decode(new(any)) != io.EOF || len(doc.Accounts) == 0 {
-		return 0, errors.New("auto-repair output is unavailable")
-	}
-	if authmaterial.ContainsLoginSessionJSON(data) {
-		return 0, errors.New("授权文件含已移除的登录会话材料，已停止自动上传")
-	}
-	var selected map[string]any
-	for _, account := range doc.Accounts {
-		if strings.EqualFold(sub2api.AccountEmail(account), strings.TrimSpace(job.Email)) {
-			selected = account
-			break
-		}
-	}
-	// Legacy single-account exports may omit identity fields. Do not apply that
-	// fallback to a mixed-account file or to an explicitly different account.
-	if selected == nil && len(doc.Accounts) == 1 && sub2api.AccountEmail(doc.Accounts[0]) == "" {
-		selected = doc.Accounts[0]
-	}
-	local, _ := selected["credentials"].(map[string]any)
-	if len(local) == 0 {
-		return 0, errors.New("auto-repair output has no credentials for the task account")
-	}
-	// Newly saved authorization can reveal Free after the relogin was admitted
-	// with paid or unknown metadata. Preserve the one-time result before pausing
-	// its automatic transfer; never repeat login to resolve a plan exclusion.
-	if sub2api.AutomaticRepairPlanExcluded(job.PlanType, []string{accountplan.FromAccount(selected)}, cfg.ExcludedPlanTypes) {
-		_, err := s.jobs.PauseAutoRepairTransfer(job, excludedAutoRepairTransferReason)
-		return 0, err
-	}
-	// Carry the validated task identity into the remote identity check even
-	// when the legacy export stores its email only in name or extra.
-	local["email"] = strings.ToLower(strings.TrimSpace(job.Email))
-	cfg.OnRetry = s.sub2APIRetryLogger(job.ID)
-	pending := append([]int(nil), job.AutoRepairPendingAccountIDs...)
-	updated := 0
-	var lastErr error
-	current := job
-	for _, id := range job.AutoRepairPendingAccountIDs {
-		var beginErr error
-		err = func() error {
-			checkCtx, check, release := s.quality.NewUploadSession(ctx, []string{job.ID})
-			defer release()
-			guard := func() error {
-				if err := application.CheckInventoryOwnership(checkCtx, s.inventory, "sub2api", cfg.BaseURL, job.Email, strconv.Itoa(id)); err != nil {
-					return err
-				}
-				if err := s.jobs.CheckAutoRepair(current); err != nil {
-					return err
-				}
-				return s.checkPreparedSub2APIUploads(checkCtx, []preparedSub2APIUpload{{id: job.ID, data: data}})
-			}
-			checkedConfig := cfg
-			application.TrackSub2GrantTransfers(s.inventory, &checkedConfig)
-			checkedConfig.BeforeAuthorizationSync = func(ctx context.Context, account map[string]any) error {
-				if err := s.inventory.CheckLegacyUpload(ctx, account); err != nil {
-					return err
-				}
-				if err := check(ctx, account); err != nil {
-					return err
-				}
-				return guard()
-			}
-			checkedConfig.BeforeRepairMutation = func(context.Context) error {
-				// Query/OS locks, quality checks and remote reads can fail before
-				// any write. Keep those attempts retryable under the existing
-				// cooldown; only a mutation needs the durable no-replay fence.
-				if current.AutoRepairSyncPaused {
-					return nil
-				}
-				next, err := s.jobs.BeginAutoRepairTransfer(current)
-				if err == nil {
-					current = next
-				}
-				beginErr = err
-				return err
-			}
-			return sub2api.New(checkedConfig).SyncAccountCredentialsGuarded(checkCtx, id, local, cfg.CodexFingerprintMode, guard)
-		}()
-		if beginErr != nil {
-			return updated, beginErr
-		}
-		if errors.Is(err, jobs.ErrAutoRepairSuperseded) {
-			return updated, err
-		}
-		if err != nil && !errors.Is(err, sub2api.ErrAccountMissing) {
-			lastErr = err
-			break
-		}
-		if err == nil {
-			updated++
-		}
-		left := []int{}
-		for _, n := range pending {
-			if n != id {
-				left = append(left, n)
-			}
-		}
-		pending = left
-		current, err = s.jobs.CommitAutoRepair(current, pending, sub2api.SafeError(lastErr), len(pending) == 0)
-		if err != nil {
-			return updated, err
-		}
-	}
-	if len(pending) > 0 {
-		if _, err := s.jobs.CommitAutoRepair(current, pending, sub2api.SafeError(lastErr), false); err != nil {
-			return updated, err
-		}
-	}
-	return updated, lastErr
 }

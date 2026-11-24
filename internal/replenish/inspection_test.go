@@ -158,6 +158,27 @@ func TestCachedEvidenceCannotRestartOrCloseAnInspectionProblem(t *testing.T) {
 	}
 }
 
+func TestRedactedInspectionNeedsReceiptAndRecordsOnlyUncertainty(t *testing.T) {
+	x := setup(t)
+	item := inventory.Item{ID: "fixture", OperationID: "created", Target: "sub2api", Instance: x.c.BaseURL, Binding: "fixture-note", RemoteID: "8", Generation: 1, State: "accepted"}
+	now := time.Now().UTC()
+	row := remote.Record{RemoteID: "8", Binding: item.Binding, InScope: true, State: remote.Disabled, Reason: "manager_disabled", ObservedAt: now}
+	obs := Summary{Complete: true, At: now, IdentitiesRedacted: true}
+	for _, broken := range [][]remote.Record{{}, {row, row}, {{RemoteID: "8", Binding: "another", InScope: true}}, {{RemoteID: "9", Binding: item.Binding, InScope: true}}} {
+		obs.Records = broken
+		if err := x.svc.recordAutoInspections(t.Context(), "sub2api", x.c, []inventory.Item{item}, obs); err != nil || readInspection(t, x.svc, item) != nil {
+			t.Fatal("ambiguous record acquired a scheduled inspection", err)
+		}
+	}
+	obs.Records = []remote.Record{row}
+	if err := x.svc.recordAutoInspections(t.Context(), "sub2api", x.c, []inventory.Item{item}, obs); err != nil {
+		t.Fatal(err)
+	}
+	if got := readInspection(t, x.svc, item); got == nil || !got.ObservedAt.Equal(now) || got.Reason != "scoped_grant_redacted" || got.State != remote.Unknown || !got.LastProblemAt.IsZero() {
+		t.Fatal("redacted current grant inherited status or issue time", got)
+	}
+}
+
 func TestUnreadableInspectionPreservesInventoryAndReceipts(t *testing.T) {
 	x := setup(t)
 	items := x.add(t, 2, false)

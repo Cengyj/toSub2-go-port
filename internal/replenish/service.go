@@ -68,6 +68,13 @@ func New(root string, r *inventory.Repository, d Dependencies) (*Service, error)
 func newID() string                           { var b [16]byte; rand.Read(b[:]); return hex.EncodeToString(b[:]) }
 func (s *Service) path(t, name string) string { return filepath.Join(s.root, t, name+".json") }
 func (s *Service) lock(t, kind string) (func() error, error) {
+	if t == "sub2api" && kind == "run" && s.repo != nil {
+		release, err := s.repo.LockSub2Target()
+		if errors.Is(err, inventory.ErrConflict) {
+			return nil, ErrBusy
+		}
+		return release, err
+	}
 	id, e := accountlock.DirectoryIdentity(s.root)
 	if e != nil {
 		return nil, ErrStorage
@@ -420,10 +427,14 @@ func (s *Service) run(parent context.Context, t, action, id string, rev int64, c
 }
 
 func targetBlocked(code string) bool {
-	return code == "management_denied" || code == "management_locked" || code == "management_scope_unconfirmed"
+	return code == "management_denied" || code == "management_locked" || code == "management_scope_unconfirmed" || code == "scoped_ops_required"
 }
 func code(e error) string {
 	switch {
+	case errors.Is(e, remote.ErrScopedOpsRequired):
+		return "scoped_ops_required"
+	case errors.Is(e, remote.ErrScopedIdentity):
+		return "scoped_identity_unavailable"
 	case errors.Is(e, remote.ErrScopeUnconfirmed):
 		return "management_scope_unconfirmed"
 	case errors.Is(e, remote.ErrManagementLocked):
@@ -537,6 +548,9 @@ func (s *Service) perform(ctx context.Context, t string, p Policy, c Connection,
 		return o.Reason
 	}
 	if r.Action == "manual-upload" {
+		if o.IdentitiesRedacted && len(o.Records) != 0 {
+			return "scoped_identity_unavailable"
+		}
 		// Named uploads do not consume an estimated deficit. A pending item
 		// from another run is still globally fenced by the inventory journal.
 		r.Pending = 0
@@ -550,6 +564,9 @@ func (s *Service) perform(ctx context.Context, t string, p Policy, c Connection,
 		return "verification_pending"
 	}
 	for step := 0; o.CountLow || o.QuotaLow; step++ {
+		if o.IdentitiesRedacted && len(o.Records) != 0 {
+			return "scoped_identity_unavailable"
+		}
 		if step >= p.RoundLimit {
 			return "round_limit"
 		}
@@ -571,6 +588,11 @@ func (s *Service) perform(ctx context.Context, t string, p Policy, c Connection,
 			need = max(need, p.TargetCount-o.Normal)
 		}
 		limit := min(need, p.RoundLimit-step, p.TotalLimit-len(o.Records))
+		// The scoped projection cannot check independence after the first
+		// saved OAuth account appears. Preview only the observable next step.
+		if o.IdentitiesRedacted {
+			limit = 1
+		}
 		if preview {
 			if !s.repo.Available() {
 				return "inventory_unavailable"

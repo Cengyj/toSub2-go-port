@@ -124,7 +124,7 @@ func TestTOTPResetProductionRunner(t *testing.T) {
 			input := map[string]any{"resetTotp": true, "logoutAllDevicesAfterTotp": logout}
 			if continueWorkflow {
 				input["reloginAfterTotp"], input["uploadAfterTotp"] = true, true
-				input["sub2apiConfig"] = map[string]any{"baseUrl": "https://sub2api.example.test", "adminApiKey": "fixture-upload-key", "groupIds": []string{"11"}}
+				input["sub2apiConfig"] = map[string]any{"baseUrl": "https://sub2api.example.test", "adminApiKey": testSub2Key, "groupIds": []string{"11"}}
 			}
 			job, err = manager.QueueOperation(job.ID, "reset-2fa", input)
 			if err != nil {
@@ -351,7 +351,7 @@ func TestTOTPResetProductionRunner(t *testing.T) {
 				t.Fatal("unattempted logout produced an observation", logoutOutcomes)
 			}
 			meta, _ := os.ReadFile(filepath.Join(cfg.OutputRoot, "job-meta.json"))
-			for _, secret := range []string{oldSeed, newSeed, "fixture-password", "fixture-upload-key", "otpauth://", logoutCanary} {
+			for _, secret := range []string{oldSeed, newSeed, "fixture-password", testSub2Key, "otpauth://", logoutCanary} {
 				if strings.Contains(string(meta), secret) {
 					t.Fatal("plaintext secret in metadata")
 				}

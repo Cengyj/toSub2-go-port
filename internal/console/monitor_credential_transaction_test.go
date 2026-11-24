@@ -18,7 +18,7 @@ func TestMonitorStartupPreservesV2FileAndAppliesRuntimeDefaults(t *testing.T) {
 	s, _ := newMonitorTestServer(t)
 	base := "https://monitor.synthetic.invalid"
 	reference := monitorCredentialID(base) + "-00112233445566778899aabbccddeeff"
-	s.monitorVault.(*monitorMemoryVault).values[reference] = credentials.Credentials{Password: "synthetic-protected-key"}
+	s.monitorVault.(*monitorMemoryVault).values[reference] = credentials.Credentials{Password: fixtureScopedKey}
 	// Missing optional fingerprint mode is normalized in memory. Historical
 	// values, exact numeric extensions and the original timestamp stay on disk
 	// until an explicit configuration change or a new monitor result commits.
@@ -30,7 +30,7 @@ func TestMonitorStartupPreservesV2FileAndAppliesRuntimeDefaults(t *testing.T) {
 		s.initializeMonitor()
 		after, err := os.ReadFile(s.monitorFile())
 		cfg := s.monitor.Configuration()
-		if err != nil || !bytes.Equal(before, after) || cfg.CredentialRef != reference || cfg.CodexFingerprintMode != "session" || cfg.OpenAIRequestTimezone != "Asia/Shanghai" || !cfg.Enabled || s.monitorConfig.APIKey != "synthetic-protected-key" {
+		if err != nil || !bytes.Equal(before, after) || cfg.CredentialRef != reference || cfg.CodexFingerprintMode != "session" || cfg.OpenAIRequestTimezone != "Asia/Shanghai" || !cfg.Enabled || s.monitorConfig.APIKey != fixtureScopedKey {
 			t.Fatal("startup rewrote confirmed state or lost normalized runtime configuration", err)
 		}
 	}
@@ -39,23 +39,23 @@ func TestMonitorStartupPreservesV2FileAndAppliesRuntimeDefaults(t *testing.T) {
 func TestMonitorStartupStillCommitsVerifiedLegacyMigration(t *testing.T) {
 	s, _ := newMonitorTestServer(t)
 	s.monitorVault = &monitorMemoryVault{values: map[string]credentials.Credentials{}}
-	before := []byte(`{"version":1,"enabled":true,"config":{"baseUrl":"https://legacy.synthetic.invalid","adminApiKey":"legacy-synthetic-key","groupIds":[7]}}`)
+	before := []byte(`{"version":1,"enabled":true,"config":{"baseUrl":"https://legacy.synthetic.invalid","adminApiKey":"` + fixtureScopedKey + `","groupIds":[7]}}`)
 	if err := privatefile.Write(t.Context(), s.monitorFile(), before); err != nil {
 		t.Fatal(err)
 	}
 	s.initializeMonitor()
 	after, err := os.ReadFile(s.monitorFile())
 	var saved sub2api.MonitorState
-	if err != nil || json.Unmarshal(after, &saved) != nil || saved.Version != 2 || !sub2api.ValidMonitorCredentialReference(saved.BaseURL, saved.CredentialRef) || bytes.Contains(after, []byte("legacy-synthetic-key")) || s.monitorUncertain || !s.monitorKeyPersistent {
+	if err != nil || json.Unmarshal(after, &saved) != nil || saved.Version != 2 || !sub2api.ValidMonitorCredentialReference(saved.BaseURL, saved.CredentialRef) || bytes.Contains(after, []byte(fixtureScopedKey)) || s.monitorUncertain || !s.monitorKeyPersistent {
 		t.Fatal("verified legacy migration was not durably committed", err)
 	}
 	value, err := s.monitorVault.Load(saved.CredentialRef)
-	if err != nil || value.Password != "legacy-synthetic-key" {
+	if err != nil || value.Password != fixtureScopedKey {
 		t.Fatal("migration policy does not reference the verified protected key", err)
 	}
 	s.initializeMonitor()
 	restarted, err := os.ReadFile(s.monitorFile())
-	if err != nil || !bytes.Equal(after, restarted) || s.monitorConfig.APIKey != "legacy-synthetic-key" {
+	if err != nil || !bytes.Equal(after, restarted) || s.monitorConfig.APIKey != fixtureScopedKey {
 		t.Fatal("migrated v2 settings changed on the following restart", err)
 	}
 }
@@ -68,7 +68,7 @@ type monitorFaultVault struct {
 
 func TestInventoryConnectionRequiresConfirmedActiveCredential(t *testing.T) {
 	s, _ := newMonitorTestServer(t)
-	cfg := sub2api.Config{BaseURL: "https://private-target.invalid", APIKey: "synthetic-saved-key"}
+	cfg := sub2api.Config{BaseURL: "https://private-target.invalid", APIKey: fixtureScopedKey}
 	if err := s.configureMonitor(cfg, false, true); err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestInventoryConnectionRequiresConfirmedActiveCredential(t *testing.T) {
 	if !original.Configured {
 		t.Fatal("verified saved key did not allow observation")
 	}
-	t.Setenv("SUB2API_ADMIN_API_KEY", "synthetic-override-key")
+	t.Setenv("SUB2API_ADMIN_API_KEY", rotatedScopedKey)
 	s.initializeMonitor()
 	if s.monitorConfig.APIKey == cfg.APIKey || s.inventoryConnection("sub2api").Configured {
 		t.Fatal("runtime override was represented as the saved inventory key")
@@ -122,7 +122,7 @@ func TestMonitorKeyAndPolicyCommitRetainMatchingGeneration(t *testing.T) {
 	for _, uncertain := range []bool{false, true} {
 		t.Run(map[bool]string{false: "before-replacement", true: "after-replacement"}[uncertain], func(t *testing.T) {
 			s, _ := newMonitorTestServer(t)
-			old := sub2api.Config{BaseURL: "https://monitor.synthetic.invalid", APIKey: "old-synthetic-key", GroupIDs: []int{7}}
+			old := sub2api.Config{BaseURL: "https://monitor.synthetic.invalid", APIKey: fixtureScopedKey, GroupIDs: []int{7}}
 			if err := s.configureMonitor(old, true, true); err != nil {
 				t.Fatal(err)
 			}
@@ -141,7 +141,7 @@ func TestMonitorKeyAndPolicyCommitRetainMatchingGeneration(t *testing.T) {
 				return errors.New("synthetic replacement failure")
 			}
 			next := old
-			next.APIKey, next.GroupIDs = "new-synthetic-key", []int{9}
+			next.APIKey, next.GroupIDs = rotatedScopedKey, []int{9}
 			if err := s.configureMonitor(next, true, true); err == nil || errors.Is(err, privatefile.ErrDurabilityUncertain) != uncertain {
 				t.Fatal("configuration lost persistence outcome", err)
 			}
@@ -168,14 +168,14 @@ func TestMonitorKeyAndPolicyCommitRetainMatchingGeneration(t *testing.T) {
 
 func TestMonitorKeyReadbackFailureDoesNotPublishPolicy(t *testing.T) {
 	s, _ := newMonitorTestServer(t)
-	old := sub2api.Config{BaseURL: "https://monitor.synthetic.invalid", APIKey: "old-synthetic-key"}
+	old := sub2api.Config{BaseURL: "https://monitor.synthetic.invalid", APIKey: fixtureScopedKey}
 	if err := s.configureMonitor(old, true, true); err != nil {
 		t.Fatal(err)
 	}
 	before, _ := os.ReadFile(s.monitorFile())
 	s.monitorVault = &monitorFaultVault{monitorMemoryVault: s.monitorVault.(*monitorMemoryVault), wrongRead: true}
 	next := old
-	next.APIKey = "new-synthetic-key"
+	next.APIKey = rotatedScopedKey
 	if err := s.configureMonitor(next, true, true); err == nil {
 		t.Fatal("unverified protected write was published")
 	}
@@ -187,7 +187,7 @@ func TestMonitorKeyReadbackFailureDoesNotPublishPolicy(t *testing.T) {
 
 func TestMonitorLegacyMigrationPreservesSourceUntilSecureReadback(t *testing.T) {
 	s, _ := newMonitorTestServer(t)
-	fixture := `{"version":1,"enabled":true,"config":{"baseUrl":"https://legacy.synthetic.invalid","adminApiKey":"legacy-synthetic-key","groupIds":[7]}}`
+	fixture := `{"version":1,"enabled":true,"config":{"baseUrl":"https://legacy.synthetic.invalid","adminApiKey":"` + fixtureScopedKey + `","groupIds":[7]}}`
 	if err := os.WriteFile(s.monitorFile(), []byte(fixture), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -208,11 +208,11 @@ func TestMonitorLegacyMigrationPreservesSourceUntilSecureReadback(t *testing.T) 
 		t.Fatal(err)
 	}
 	after, _ := os.ReadFile(s.monitorFile())
-	if strings.Contains(string(after), "legacy-synthetic-key") || s.monitorUncertain || !s.monitorKeyPersistent {
+	if strings.Contains(string(after), fixtureScopedKey) || s.monitorUncertain || !s.monitorKeyPersistent {
 		t.Fatal("confirmed migration retained plaintext or failed to restore policy")
 	}
 	s.initializeMonitor()
-	if s.monitorConfig.APIKey != "legacy-synthetic-key" {
+	if s.monitorConfig.APIKey != fixtureScopedKey {
 		t.Fatal("confirmed migration did not survive restart")
 	}
 }
@@ -246,9 +246,9 @@ func TestMonitorLegacyProtectedKeyRemainsReadable(t *testing.T) {
 	if err := os.WriteFile(s.monitorFile(), data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	s.monitorVault.(*monitorMemoryVault).values[monitorCredentialID(base)] = credentials.Credentials{Password: "legacy-protected-key"}
+	s.monitorVault.(*monitorMemoryVault).values[monitorCredentialID(base)] = credentials.Credentials{Password: fixtureScopedKey}
 	s.initializeMonitor()
-	if s.monitorConfig.APIKey != "legacy-protected-key" || !s.monitorKeyPersistent {
+	if s.monitorConfig.APIKey != fixtureScopedKey || !s.monitorKeyPersistent {
 		t.Fatal("legacy protected configuration lost its compatible key binding")
 	}
 }
@@ -256,7 +256,7 @@ func TestMonitorLegacyProtectedKeyRemainsReadable(t *testing.T) {
 func TestMonitorUnreadableSourceCannotBeOverwrittenByEnvironmentOrBackgroundSave(t *testing.T) {
 	s, _ := newMonitorTestServer(t)
 	t.Setenv("SUB2API_BASE_URL", "https://environment.synthetic.invalid")
-	t.Setenv("SUB2API_ADMIN_API_KEY", "synthetic-environment-key")
+	t.Setenv("SUB2API_ADMIN_API_KEY", fixtureScopedKey)
 	for _, invalid := range []string{
 		`{broken`,
 		`{"version":999,"baseUrl":"https://monitor.synthetic.invalid"}`,

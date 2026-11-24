@@ -40,6 +40,23 @@ func InventoryInstance(target, base string) (string, error) {
 func TrackSub2GrantTransfers(repo *inventory.Repository, cfg *sub2api.Config) {
 	cfg.BeforeGrantTransfer = repo.BeginLegacyUpload
 	base := cfg.BaseURL
+	if repo != nil {
+		cfg.LockScopedImport = repo.LockSub2Target
+	}
+	cfg.BeforeScopedImport = func(ctx context.Context, _ map[string]any) error {
+		instance, err := InventoryInstance("sub2api", base)
+		if err != nil {
+			return err
+		}
+		owned, err := repo.HasScopedImportConflict(ctx, instance)
+		if err != nil {
+			return errors.New("库存归属记录不可读取，请核实后再同步")
+		}
+		if owned {
+			return &sub2api.AuthorizationGateError{Reason: "inventory_binding"}
+		}
+		return nil
+	}
 	cfg.ProjectUploadMarker = func(ctx context.Context, account map[string]any, remoteID string) (string, error) {
 		instance, err := InventoryInstance("sub2api", base)
 		if err != nil {

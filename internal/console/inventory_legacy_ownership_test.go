@@ -15,7 +15,6 @@ import (
 	"tosub2-go-port/internal/inventory"
 	"tosub2-go-port/internal/jobs"
 	"tosub2-go-port/internal/protocol"
-	"tosub2-go-port/internal/sub2api"
 )
 
 func seedLegacyInventoryBinding(t *testing.T, s *Server, account map[string]any, target, instance, remoteID string) inventory.Item {
@@ -92,18 +91,12 @@ func TestLegacyUploadAndRepairGuardInventoryBindingAfterRemoteRename(t *testing.
 		t.Fatal(err)
 	}
 	waitConsoleState(t, jm, j.ID, func(j *jobs.Job) bool { return j.Status == jobs.StatusSucceeded })
-	status, _ := consoleHTTPPost(t, base, "/api/sub2api/upload", map[string]any{"ids": []string{j.ID}, "config": map[string]any{"baseUrl": target.URL, "adminApiKey": "fixture-admin-key"}})
-	if status < 400 || reads.Load() < 2 || writes.Load() != 0 {
+	status, _ := consoleHTTPPost(t, base, "/api/sub2api/upload", map[string]any{"ids": []string{j.ID}, "config": map[string]any{"baseUrl": target.URL, "adminApiKey": fixtureScopedKey}})
+	if status < 400 || reads.Load() != 0 || writes.Load() != 0 {
 		t.Fatalf("manual upload status=%d remote reads=%d writes=%d", status, reads.Load(), writes.Load())
 	}
-	hooks := s.monitorHooks(sub2api.Config{BaseURL: target.URL, APIKey: "fixture-admin-key"})
-	renamed := []sub2api.RemoteAccount{{ID: 41, Email: email, Status: "error"}}
-	decision, err := hooks.Evaluate(t.Context(), email, renamed)
-	if err != nil || decision.Action != sub2api.ActionIneligible || decision.Reason != application.ErrInventoryOwned.Error() {
-		t.Fatal("monitor admitted bound account", decision.Action, err)
-	}
-	if err := hooks.StartRepair(t.Context(), email, renamed); !errors.Is(err, application.ErrInventoryOwned) {
-		t.Fatal("repair did not recheck resolved id", err)
+	if check := application.CheckInventoryOwnership(t.Context(), s.inventory, "sub2api", target.URL, email, "41"); !errors.Is(check, application.ErrInventoryOwned) {
+		t.Fatal("remote binding lost after account rename", check)
 	}
 }
 

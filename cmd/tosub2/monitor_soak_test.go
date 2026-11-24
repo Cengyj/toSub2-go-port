@@ -29,7 +29,7 @@ func TestConsoleDefaultFiveMinuteMonitorAndInflightShutdown(t *testing.T) {
 	canceled := make(chan struct{}, 1)
 	var count atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/admin/accounts" || r.Header.Get("x-api-key") != "synthetic-soak-admin-key" || r.URL.Query().Get("status") != "error" {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/admin/accounts" || r.Header.Get("x-api-key") != testSub2Key || r.URL.Query().Get("status") != "error" {
 			t.Error("monitor request did not match the authenticated error-account contract")
 			http.Error(w, "unexpected request", http.StatusBadRequest)
 			return
@@ -41,7 +41,7 @@ func TestConsoleDefaultFiveMinuteMonitorAndInflightShutdown(t *testing.T) {
 		}
 		if n == 1 {
 			w.Header().Set("Content-Type", "application/json")
-			io.WriteString(w, "{\"data\":{\"items\":[],\"pages\":1}}")
+			io.WriteString(w, scopedEmptyAccounts)
 			return
 		}
 		<-r.Context().Done()
@@ -52,7 +52,7 @@ func TestConsoleDefaultFiveMinuteMonitorAndInflightShutdown(t *testing.T) {
 	}))
 	defer remote.Close()
 	t.Setenv("SUB2API_BASE_URL", remote.URL)
-	t.Setenv("SUB2API_ADMIN_API_KEY", "synthetic-soak-admin-key")
+	t.Setenv("SUB2API_ADMIN_API_KEY", testSub2Key)
 	cfg := lifecycleConfig(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()

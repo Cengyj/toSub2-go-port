@@ -7,7 +7,7 @@ import {
 } from "lucide-react";
 import {
   ACCOUNT_PLAN_OPTIONS, formatDateTime, formatMailRequestSummary,
-  normalizeExcludedPlanTypes,
+  hasSub2ApiConnection, normalizeExcludedPlanTypes,
   readLocalTextSetting, writeLocalTextSetting, THEME_STORAGE_KEY,
 } from "../lib/console.js";
 import { StatCard } from "./ui.jsx";
@@ -358,7 +358,7 @@ export function ConfigurationPage({
               title="Sub2API"
               description="上传授权结果，设置目标号池与账号参数。"
               summary={sub2api.baseUrl || "尚未配置上传目标"}
-              ready={Boolean(sub2api.baseUrl && sub2api.adminApiKey)}
+              ready={hasSub2ApiConnection(sub2api)}
               onOpen={() => onSectionChange("sub2api")}
             />
             {cpaAvailable && <ConfigurationCard icon={Send} tone="sub2api" title="CPA" description="推送 ChatGPT / Codex 授权到 CLIProxyAPI。" summary={cpa?.loaded ? cpa.settings?.baseUrl || "尚未配置推送目标" : "请读取服务端配置"} ready={Boolean(cpa?.configured)} onOpen={() => onSectionChange("cpa")} />}
@@ -506,8 +506,7 @@ export function MonitorPage({ target = "sub2api", onTargetChange, status, onConf
     ["checked", "已检查授权文件"], ["started", "已排队自动重登"], ["excludedPlan", "按套餐跳过"], ["cooldown", "冷却中"],
     ["busy", "正在处理"], ["ineligible", "不符合重登条件"], ["missing", "未匹配本地账号"], ["failed", "入队失败"],
   ] : [
-    ["checked", "已检查异常记录"], ["started", "已排队自动重登"], ["updated", "已更新账号"],
-    ["excludedPlan", "按套餐跳过"], ["autoUploadPaused", "自动回传暂停"],
+    ["checked", "已检查异常记录"], ["ineligible", "身份待核实"], ["outsideGroups", "号池范围外"], ["autoUploadPaused", "历史回传暂停"],
   ];
   return (
     <section className="monitor-page" aria-label="号池监控">
@@ -538,7 +537,7 @@ export function MonitorPage({ target = "sub2api", onTargetChange, status, onConf
       <div className="monitor-workspace">
         <form className="section-card monitor-policy" onSubmit={policy.save} aria-labelledby="monitor-policy-title">
           <div className="card-header">
-            <div><h2 id="monitor-policy-title"><SlidersHorizontal size={16} aria-hidden="true" />巡检配置</h2><p>选择巡检对象，统一设置异常账号的自动恢复规则。</p></div>
+            <div><h2 id="monitor-policy-title"><SlidersHorizontal size={16} aria-hidden="true" />巡检配置</h2><p>选择服务并设置巡检间隔。</p></div>
             <span className={`monitor-save-state ${policy.dirty || policy.repairRequired ? "unsaved" : ""}`}>{policy.saving ? "正在保存" : policy.uncertain ? "结果待核实" : policy.conflict ? "配置已变更" : policy.dirty ? "未保存" : policy.repairRequired ? "待重新保存" : policy.loaded ? "已保存" : "待读取"}</span>
           </div>
           <div className="card-body monitor-policy-body">
@@ -556,10 +555,10 @@ export function MonitorPage({ target = "sub2api", onTargetChange, status, onConf
                 <span className={targetConfigured ? "configured" : ""}><Globe2 size={13} aria-hidden="true" />{targetConfigured ? "连接已配置" : "尚未配置连接"}</span>
                 <button type="button" className="text-action" onClick={onConfigure} disabled={policy.saving}><Settings2 size={13} />服务配置<ChevronRight size={13} /></button>
               </div>
-              <p className="monitor-field-help" id="monitor-target-help">{targetChanged ? `保存后切换至 ${targetLabel}，下方规则保持不变。` : "仅巡检所选服务，重登成功后回传至该服务。"}</p>
+              <p className="monitor-field-help" id="monitor-target-help">{targetChanged ? `保存后切换至 ${targetLabel}，下方规则保持不变。` : target === "cpa" ? "检查本工具上传的 Codex 授权，符合条件时自动重登。" : "仅查看管理密钥可见的异常 OAuth 记录。受限账号列表隐藏授权身份。"}</p>
             </div>
             <label className="monitor-auto-toggle">
-              <span className="monitor-toggle-copy"><strong>自动巡检与重登</strong><small>定时检查异常账号，重登成功后同步到 {targetLabel}。</small></span>
+              <span className="monitor-toggle-copy"><strong>{target === "cpa" ? "自动巡检与重登" : "自动巡检"}</strong><small>{target === "cpa" ? "定时检查异常账号，重登成功后同步到 CPA。" : "定时统计授权范围内的异常账号，供管理员核实。"}</small></span>
               <input type="checkbox" role="switch" aria-label="自动巡检" name="pool-monitor-enabled" checked={Boolean(draft.enabled)} disabled={policyDisabled || !targetConfigured && !draft.enabled}
                 onChange={event => policy.setDraft?.(current => ({ ...current, enabled: event.target.checked }))} />
               <span className="monitor-switch" aria-hidden="true" />
@@ -569,12 +568,12 @@ export function MonitorPage({ target = "sub2api", onTargetChange, status, onConf
                   <input type="number" name="pool-monitor-interval" aria-label="巡检间隔（分钟）" min="1" max="1440" step="1" value={draft.intervalMinutes ?? "5"} disabled={policyDisabled}
                     onChange={event => policy.setDraft?.(current => ({ ...current, intervalMinutes: event.target.value }))} /><span>分钟</span>
                 </span></label>
-                <label className="settings-field"><span>重登冷却</span><span className="monitor-number-input">
+                {target === "cpa" && <label className="settings-field"><span>重登冷却</span><span className="monitor-number-input">
                   <input type="number" name="pool-monitor-cooldown" aria-label="重登冷却（分钟）" min="0" max="1440" step="1" value={draft.cooldownMinutes ?? "5"} disabled={policyDisabled}
                     onChange={event => policy.setDraft?.(current => ({ ...current, cooldownMinutes: event.target.value }))} /><span>分钟</span>
-                </span></label>
+                </span></label>}
             </div>
-            <p className="monitor-field-help">巡检间隔为 1–1440 分钟；重登冷却为 0–1440 分钟，0 表示不限制同一账号再次自动重登的冷却时间。</p>
+            {target === "cpa" && <><p className="monitor-field-help">巡检间隔为 1–1440 分钟；重登冷却为 0–1440 分钟，0 表示不限制同一账号再次自动重登的冷却时间。</p>
             <fieldset className="monitor-plan-picker" disabled={policyDisabled} aria-labelledby="monitor-plan-title" aria-describedby="monitor-plan-help">
               <legend><span id="monitor-plan-title">自动重登排除套餐</span></legend>
               <div className="monitor-plan-toolbar"><span>{excludedPlans.length ? `已排除 ${excludedPlans.length} 类套餐` : "未选择，不排除任何套餐"}</span><button type="button" disabled={policyDisabled || !excludedPlans.length} onClick={() => policy.setDraft?.(current => ({ ...current, excludedPlanTypes: [] }))}>清空</button></div>
@@ -586,7 +585,7 @@ export function MonitorPage({ target = "sub2api", onTargetChange, status, onConf
                 </label>)}
               </div>
               <p className="monitor-field-help" id="monitor-plan-help">本地、远端或新授权中任一已知套餐命中即跳过。未知不等于 Free；不限制手动重登或手动上传。</p>
-            </fieldset>
+            </fieldset></>}
           </div>
           <div className="monitor-policy-footer">
             <span>{targetChanged ? `保存后切换至 ${targetLabel}` : policy.repairRequired ? "核对后重新保存以恢复巡检" : policy.dirty ? "保存后生效" : "切换目标保留全部规则"}</span>
@@ -598,9 +597,8 @@ export function MonitorPage({ target = "sub2api", onTargetChange, status, onConf
         </form>
           <section className="monitor-scope-note">
             <span><ShieldCheck size={16} aria-hidden="true" />处理范围</span>
-            <p>{isCPA ? "仅处理本工具上传、与本地账号身份匹配的 Codex 授权文件。" : snapshot.groupIds?.length ? `检查已配置的 ${snapshot.groupIds.length} 个号池中的 OpenAI 账号。` : "未限定号池时，检查全部 OpenAI 账号。"}</p>
-            <p>仅自动处理上次完整登录无需人工输入的账号。新授权命中排除或上传待核实时，保留授权并暂停回传。</p>
-            <p>巡检排队不代表重登或上传完成，执行结果请在账号列表查看。</p>
+            <p>{isCPA ? "仅处理本工具上传、与本地账号身份匹配的 Codex 授权文件。" : snapshot.groupIds?.length ? `检查当前管理密钥可见、属于所选 ${snapshot.groupIds.length} 个号池的 OpenAI 账号。` : "检查当前管理密钥可见的 OpenAI 账号。"}</p>
+            {isCPA ? <p>仅自动处理上次完整登录无需人工输入的账号。请在账号列表查看重登或回传结果。</p> : <p>受限密钥隐藏 OAuth 身份。请在 Sub2API 控制台核实并修复异常记录。</p>}
           </section>
       </div>
       </div>

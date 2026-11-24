@@ -33,14 +33,14 @@ func TestMonitorNextCheckTracksActualTimerReconfigurationDisableAndClose(t *test
 				return
 			}
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"items": []any{}}})
+		writeScopedList(w)
 	}))
 	defer remote.Close()
 	defer releaseInitial()
 	if state := monitorScheduleState(t, srv, ""); state.Next != nil || state.Enabled {
 		t.Fatal("unconfigured monitor exposed an active timer")
 	}
-	if err := srv.configureMonitor(sub2api.Config{BaseURL: remote.URL, APIKey: "fixture-key"}, true, false); err != nil {
+	if err := srv.configureMonitor(sub2api.Config{BaseURL: remote.URL, APIKey: fixtureScopedKey}, true, false); err != nil {
 		t.Fatal(err)
 	}
 	if state := monitorScheduleState(t, srv, ""); state.Next != nil || !state.Enabled {
@@ -123,10 +123,10 @@ func TestMonitorNextCheckClearsOnParentCancellationAndSchedulerRestart(t *testin
 	var calls atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"items": []any{}}})
+		writeScopedList(w)
 	}))
 	defer remote.Close()
-	if err := srv.configureMonitor(sub2api.Config{BaseURL: remote.URL, APIKey: "fixture-key"}, true, false); err != nil {
+	if err := srv.configureMonitor(sub2api.Config{BaseURL: remote.URL, APIKey: fixtureScopedKey}, true, false); err != nil {
 		t.Fatal(err)
 	}
 	drainMonitorConfigurationWake(srv)

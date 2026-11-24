@@ -8,6 +8,7 @@ import (
 
 	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/settings"
+	"tosub2-go-port/internal/sub2api"
 )
 
 func (s *Server) initializeIntegrationSettings() {
@@ -47,6 +48,15 @@ func (s *Server) integrationSettingsAPI(w http.ResponseWriter, r *http.Request) 
 		if confirm {
 			snapshot, err = s.integrationSettings.Confirm(r.Context(), scope, *req.Revision)
 		} else {
+			if scope == settings.Sub2API {
+				var cfg struct {
+					Key string `json:"adminApiKey"`
+				}
+				if json.Unmarshal(req.Config, &cfg) != nil || sub2api.ValidateScopedAdminKey(cfg.Key) != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"code": "SUB2API_SCOPED_KEY_REQUIRED", "error": sub2api.ErrScopedAdminKey.Error(), "uncertain": false})
+					return
+				}
+			}
 			snapshot, err = s.integrationSettings.Save(r.Context(), scope, *req.Revision, req.Config)
 		}
 		verified = err == nil

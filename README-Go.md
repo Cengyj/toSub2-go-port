@@ -4,7 +4,7 @@
 
 [Linux / Docker 2FA 持久化修复](docs/pure-go-runtime/linux-credential-persistence-2026-11-17.md)：支持独立主密钥加密保存凭据和 2FA 恢复记录，Compose 自动初始化密钥卷。
 
-支持 [Sub2API / CLIProxyAPI（CPA）推送目标选择](docs/pure-go-runtime/cpa-upload.md)。在服务配置中保存 CPA 管理地址和管理密钥后，可手动单条／批量推送，或在重登、2FA 弹窗中选择授权后推送目标。CPA 接收 ChatGPT/Codex 授权；BPS 授权使用 Sub2API。CPA 密钥由服务端保护，不保存在浏览器中。
+支持 [Sub2API / CLIProxyAPI（CPA）推送目标选择](docs/pure-go-runtime/cpa-upload.md)。在服务配置中保存 CPA 管理地址和管理密钥后，可手动单条／批量推送，或在重登、2FA 弹窗中选择授权后推送目标。两端的自动推送支持 ChatGPT/Codex 授权。BPS 授权在目标管理界面处理。CPA 密钥由服务端保护，不保存在浏览器中。
 
 新增 [账号用量与状态查询](docs/pure-go-runtime/account-insights.md)，支持服务端定时采集、单账号/所选账号/全部账号手动查询与独立状态展示；总开关默认关闭。启用后可在“账号状态与用量”栏刷新全部账号用量。具体支持范围、失败恢复和存储边界见功能指南。
 
@@ -111,9 +111,9 @@ OAuth code 换取 token 后先保存不含 Cookie、回调码及 PKCE 的纯 tok
 | `CHATGPT_PROXY_URL` / `CHATGPT_PROXY_URLS` | 固定代理或代理池 |
 | `TOSUB2_REQUEST_TIMEOUT_MS` | 默认 30000 |
 | `TOSUB2_SHUTDOWN_TIMEOUT_MS` | 默认 10000 |
-| `SUB2API_BASE_URL` / `SUB2API_ADMIN_API_KEY` | Sub2API 后端地址及管理员 key |
+| `SUB2API_BASE_URL` / `SUB2API_ADMIN_API_KEY` | Sub2API 后端地址及完整受限管理密钥 |
 
-服务配置 → Sub2API 可设置“请求时区”，默认 `America/Los_Angeles`，支持有效的 IANA 时区名称（如 `Asia/Shanghai`、`UTC`）。手动上传、重登/重置 2FA 后自动上传及号池自动重登同步均携带 `extra.openai_request_timezone`；更新已有账号时合并该字段，保留其他号池配置。设置保存后，刷新页面和重启服务仍会保留。
+Sub2API 对接 Cengyj 2.24.3 的受限管理密钥。在目标的「系统设置 → 安全」创建密钥，然后在「服务配置 → Sub2API」保存完整的 `adm_sc_` 密钥。分组、代理和模型配置分别验权。受限导入支持指纹模式，目标默认处理请求时区。[权限与巡检范围](docs/inventory-protocol.md)
 
 认证 HTTP、动态 SDK 请求与 `document.cookie` 使用同一 Go transport 和权威 CookieJar；JS 无法读取 HttpOnly cookie 或响应中的 Set-Cookie。支持 HTTP、HTTPS、SOCKS5、SOCKS5h 代理。已有认证会话不得任意更换代理或 TLS 身份；修改代理后需显式重新登录。
 

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { UploadTargetPicker } from "./upload-target.jsx";
-import { uploadTargetLabel, uploadTargetConflict, CPA_AUTHORIZATION_HELP } from "../lib/uploadTarget.js";
+import { uploadTargetLabel, uploadTargetConflict, uploadAuthorizationHelp } from "../lib/uploadTarget.js";
 import { PlanBadge } from "./PlanBadge.jsx";
 import { AccountExpiration } from "./account-expiration.jsx";
 import { AccountInsightSummary } from "./account-insights.jsx";
@@ -153,7 +153,7 @@ export function TotpActionDialog({ action, logoutAvailable, reloginAvailable, up
               {uploadAvailable && !uploadConfigured && <button type="button" className="totp-configure-link" disabled={busy} onClick={() => onConfigureUpload(uploadTarget)}><Settings2 size={13} />配置 {targetName}<ChevronRight size={13} /></button>}
             </div>
           </div>}
-          {incompatible && <p className="dialog-error" role="alert">{CPA_AUTHORIZATION_HELP}</p>}
+          {incompatible && <p className="dialog-error" role="alert">{uploadAuthorizationHelp(uploadTarget)}</p>}
           <div className="totp-flow-preview" aria-label="执行流程">
             <div className="totp-flow-preview-heading"><span>执行顺序</span><small>{steps.length} 个步骤</small></div>
             <ol className={`totp-flow-preview-steps ${steps.length === 1 ? "is-single" : ""}`} style={{ "--totp-step-count": steps.length }}>

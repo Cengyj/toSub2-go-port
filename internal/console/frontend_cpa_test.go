@@ -19,7 +19,7 @@ assert(Browser.readUploadTargetPreference()==="sub2api","legacy default changed"
 Browser.saveUploadTargetPreference("cpa");assert(Browser.readUploadTargetPreference()==="cpa","CPA choice did not persist");
 Browser.saveUploadTargetPreference({adminApiKey:"private"});assert(Browser.readUploadTargetPreference()==="sub2api"&&!JSON.stringify([...storage]).includes("private"),"preference stored non-target data");
 fail=true;assert(!Browser.saveUploadTargetPreference("cpa"),"storage failure was hidden");
-assert(Browser.uploadTargetConflict("cpa","bps")&&!Browser.uploadTargetConflict("sub2api","bps"),"authorization compatibility incorrect");
+assert(Browser.uploadTargetConflict("cpa","bps")&&Browser.uploadTargetConflict("sub2api","bps")&&!Browser.uploadTargetConflict("sub2api","chatgpt"),"authorization compatibility incorrect");
 `)
 }
 

@@ -45,7 +45,7 @@ func TestFrontendMonitorAutoUploadPauseKeepsProgressAndRecoveryInstructions(t *t
 for (const data of [{checked:0,autoUploadPaused:1}, {checked:3,autoUploadPaused:1,excludedPlan:2}, {checked:4,started:1,updated:2,autoUploadPaused:1}]) {
   const result = Browser.describeMonitorResult(data);
   assert(result.code === "upload_paused" && result.tone === "warning" && !result.spinning, "pending saved authorization was presented as success or running");
-  for (const text of ["自动回传暂停 1 条", "新授权与待处理记录已保留", "手动同步", "取消排除", "下次巡检"]) assert(result.text.includes(text), "pause lost recovery instruction: " + text);
+  for (const text of ["自动回传暂停 1 条", "新授权与待处理记录已保留", "手动同步", "目标控制台核实"]) assert(result.text.includes(text), "pause lost recovery instruction: " + text);
   assert(!result.text.includes("未启动自动重登"), "saved authorization was described as never started");
   if (data.updated) assert(result.text.includes("已更新账号 2 条"), "pause hid completed update count");
   if (data.started) assert(result.text.includes("已排队自动重登 1 条"), "pause hid queued count");
@@ -53,6 +53,7 @@ for (const data of [{checked:0,autoUploadPaused:1}, {checked:3,autoUploadPaused:
   assert(JSON.stringify(monitor.resultPresentation) === JSON.stringify(result), "refresh changed persisted result presentation");
 }
 const failure = Browser.describeMonitorResult({autoUploadPaused:2,error:"合成后续巡检失败"});
+const limited=Browser.describeMonitor({configured:true,enabled:true,lastResult:{checked:1,ineligible:1,repairLimitation:"受限密钥隐藏 OAuth 身份，请在目标控制台核对"}});assert(limited.status.code==="enabled"&&limited.resultPresentation.code==="attention"&&limited.resultPresentation.text.includes("请在目标控制台核对"),"complete scoped inspection was presented as a connection failure or hid its limitation");
 assert(failure.code === "error" && failure.text.includes("自动回传暂停 2 条") && failure.text.includes("合成后续巡检失败"), "pause hid a separate inspection error");
 const free = Browser.describeJob({status:"completed",lastOperationType:"automatic_relogin",operationStatus:"succeeded",planType:"free",canDownload:true});
 assert(free.status.code === "operation_succeeded", "display inferred an exclusion without server evidence");
@@ -110,11 +111,11 @@ func TestFrontendMonitorPageDisplaysPausedCountAndConfigurationEntry(t *testing.
 var configureCalls=0;
 const draft={enabled:true,excludedPlanTypes:["free"],intervalMinutes:"5",cooldownMinutes:"5"};
 const tree=RepairUI.MonitorPage({status:{configured:true,enabled:true,excludedPlanTypes:["free"],lastResult:{checked:3,excludedPlan:1,autoUploadPaused:2}},policy:{loaded:true,draft,setDraft(){},save(){},reload(){}},onConfigure(){configureCalls++},onCheck(){},checking:false,available:true});
-const metric=findMatching(tree,node=>node.type==="div"&&content(node)==="2自动回传暂停");
+const metric=findMatching(tree,node=>node.type==="div"&&content(node)==="2历史回传暂停");
 assert(metric,"paused pending count was absent from monitor metrics");
 const notice=findMatching(tree,node=>typeof node.type==="function"&&node.type.name==="MonitorResultNotice");
 assert(notice.props.presentation.code==="upload_paused","monitor notice and pending metric disagree");
-assert(content(tree).includes("未知不等于 Free")&&content(tree).includes("自动重登排除套餐"),"unified monitor lost exclusion policy explanation");
+assert(content(tree).includes("受限密钥隐藏 OAuth 身份")&&!content(tree).includes("自动重登排除套餐"),"restricted monitor exposed unavailable repair settings");
 findButton(tree,"服务配置").props.onClick();assert(configureCalls===1,"monitor lost connection configuration entry");
 `)
 }
@@ -123,7 +124,7 @@ func TestFrontendPlanExclusionSettingsDistinguishUnknownFromEmptySelection(t *te
 	vm := frontendAutoRepairComponentVM(t, "shell")
 	frontendPollingRun(t, vm, `
 var draft={enabled:true,excludedPlanTypes:["free"],intervalMinutes:"5",cooldownMinutes:"5"};
-const props={target:"sub2api",status:{configured:true,enabled:true},available:true,policy:{loaded:true,setDraft(update){draft=typeof update==="function"?update(draft):update;},save(){},reload(){}}};
+const props={target:"cpa",status:{configured:true,enabled:true},available:true,policy:{loaded:true,setDraft(update){draft=typeof update==="function"?update(draft):update;},save(){},reload(){}}};
 function renderSettings(){return RepairUI.MonitorPage({...props,policy:{...props.policy,draft}});}
 var tree=renderSettings();
 assert(content(tree).includes("未知不等于 Free"),"unified monitor conflated unknown and Free");
@@ -139,7 +140,7 @@ assert(draft.excludedPlanTypes.length===0&&requests.length===0,"clearing draft p
 func TestFrontendSub2ServiceFormRemovesMonitorPoliciesAndStatus(t *testing.T) {
 	vm := frontendAutoRepairComponentVM(t, "SettingsDialogs")
 	frontendPollingRun(t, vm, `
-const draft={baseUrl:"https://synthetic.invalid",adminApiKey:"synthetic-key",excludedPlanTypes:["free"],groupIds:[],monitorEnabled:true};
+const draft={baseUrl:"https://synthetic.invalid",adminApiKey:"`+fixtureScopedKey+`",excludedPlanTypes:["free"],groupIds:[],monitorEnabled:true};
 const tree=RepairUI.Sub2ApiSettingsDialog({inline:true,features:{sub2apiMonitor:true},sub2apiSettingsDraft:draft,sub2apiGroups:[],sub2apiProxies:[],sub2apiMonitorStatus:{configured:true,enabled:true,lastResult:{checked:5}},setSub2apiSettingsDraft(){}});
 for(const text of ["Sub2API 后端地址","管理员 API Key","目标号池","优先级","允许使用的模型"]) assert(content(tree).includes(text),"Sub2 service editor lost connection or upload setting: "+text);
 for(const text of ["自动重登排除套餐","每 5 分钟监控异常账号","监控状态","立即检查"]) assert(!content(tree).includes(text),"Sub2 service editor retained monitoring UI: "+text);
@@ -154,7 +155,7 @@ const job = {status:"completed",lastOperationType:"automatic_relogin",operationS
 const result = Browser.describeJob(job);
 assert(result.terminal && result.status.code === "automatic_upload_paused", "saved authorization pause lost its distinct outcome");
 assert(result.status.label === "授权已保存 · 自动回传暂停" && result.status.tone === "warning", "paused automatic upload became full success");
-for (const part of ["新授权已保存", "手动同步", "取消排除", "下次巡检"]) assert(result.summary.includes(part), "pause lost recovery instruction: " + part);
+for (const part of ["新授权已保存", "手动同步", "目标控制台核实"]) assert(result.summary.includes(part), "pause lost recovery instruction: " + part);
 assert(result.notices.some(notice => notice.text.includes("新授权套餐 Free")), "pause lost its reason");
 assert(result.authorization.available && !Browser.uploadBlockedJob(job), "pause disabled safely saved authorization or manual upload");
 const manual = Browser.describeJob({...job,lastOperationType:"relogin"});

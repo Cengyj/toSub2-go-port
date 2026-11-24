@@ -8,7 +8,7 @@ import (
 
 func TestParseTOTPSub2APIConfigMatchesConsoleSettings(t *testing.T) {
 	cfg, opts, err := ParseTOTPSub2APIConfig(map[string]any{
-		"baseUrl": " https://sub2.example.test/prefix/ ", "adminApiKey": "private-admin-key",
+		"baseUrl": " https://sub2.example.test/prefix/ ", "adminApiKey": fixtureScopedKey,
 		"groupIds": []any{"110001", float64(7), "110001"}, "proxyId": "",
 		"concurrency": "", "loadFactor": "", "priority": "0",
 		"modelWhitelist": "model-one, model-two\nmodel-one", "codexFingerprintMode": " SESSION ",
@@ -17,7 +17,7 @@ func TestParseTOTPSub2APIConfigMatchesConsoleSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.BaseURL != "https://sub2.example.test/prefix" || cfg.APIKey != "private-admin-key" || !reflect.DeepEqual(opts.GroupIDs, []int{110001, 7}) || opts.Priority == nil || *opts.Priority != 0 || opts.Concurrency != nil || opts.LoadFactor != nil || opts.ProxyID != 0 || opts.CodexFingerprintMode != "session" || !reflect.DeepEqual(opts.ModelWhitelist, []string{"model-one", "model-two"}) {
+	if cfg.BaseURL != "https://sub2.example.test/prefix" || cfg.APIKey != fixtureScopedKey || !reflect.DeepEqual(opts.GroupIDs, []int{110001, 7}) || opts.Priority == nil || *opts.Priority != 0 || opts.Concurrency != nil || opts.LoadFactor != nil || opts.ProxyID != 0 || opts.CodexFingerprintMode != "session" || !reflect.DeepEqual(opts.ModelWhitelist, []string{"model-one", "model-two"}) {
 		t.Fatal("console settings changed during validation", cfg, opts)
 	}
 	if cfg.OpenAIRequestTimezone != "Asia/Shanghai" || opts.OpenAIRequestTimezone != "Asia/Shanghai" {
@@ -41,7 +41,7 @@ func TestParseTOTPSub2APIConfigRejectsInvalidValues(t *testing.T) {
 		"timezone-null": {"openaiRequestTimezone": nil}, "timezone-invalid": {"openaiRequestTimezone": "Asia/Invalid"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			input := map[string]any{"baseUrl": "https://sub2.example.test", "adminApiKey": "private-admin-key"}
+			input := map[string]any{"baseUrl": "https://sub2.example.test", "adminApiKey": fixtureScopedKey}
 			for key, value := range changed {
 				input[key] = value
 			}
@@ -54,8 +54,8 @@ func TestParseTOTPSub2APIConfigRejectsInvalidValues(t *testing.T) {
 
 func TestParseTOTPSub2APIConfigDefaultsRequestTimezone(t *testing.T) {
 	for _, input := range []map[string]any{
-		{"baseUrl": "https://sub2.example.test", "adminApiKey": "fixture-key"},
-		{"baseUrl": "https://sub2.example.test", "adminApiKey": "fixture-key", "openaiRequestTimezone": "  "},
+		{"baseUrl": "https://sub2.example.test", "adminApiKey": fixtureScopedKey},
+		{"baseUrl": "https://sub2.example.test", "adminApiKey": fixtureScopedKey, "openaiRequestTimezone": "  "},
 	} {
 		cfg, opts, err := ParseTOTPSub2APIConfig(input)
 		if err != nil || cfg.OpenAIRequestTimezone != "America/Los_Angeles" || opts.OpenAIRequestTimezone != "America/Los_Angeles" {

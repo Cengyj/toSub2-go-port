@@ -22,17 +22,19 @@ const (
 )
 
 var (
-	ErrScopeUnconfirmed = errors.New("目标密钥的可见范围无法覆盖全实例，请核对管理权限")
-	ErrManagementLocked = errors.New("目标管理端已锁定，请在目标控制台核实管理准入")
-	ErrManagementDenied = errors.New("目标管理密钥被拒绝，自动操作已暂停")
-	ErrIncomplete       = errors.New("目标列表、分页或范围无法完整核实")
-	ErrGroupUnsupported = errors.New("此目标不支持分组范围")
-	ErrConflict         = errors.New("远端已有相同或无法区分的身份，请核对绑定")
-	ErrIncompatible     = errors.New("派发材料或目标映射不兼容")
-	ErrNotOwned         = errors.New("当前身份、清理范围或失效证据不符合删除条件")
-	ErrUnsent           = errors.New("远端修改尚未发送")
-	ErrRejected         = errors.New("目标拒绝修改")
-	ErrOutcomeUnknown   = errors.New("远端修改结果待核实")
+	ErrScopeUnconfirmed  = errors.New("目标密钥的可见范围无法覆盖全实例，请核对管理权限")
+	ErrScopedOpsRequired = errors.New("核实 Sub2API 账号范围需要 ops.read 权限和已启用的实时监控")
+	ErrScopedIdentity    = errors.New("受限接口隐藏现有 OAuth 身份，无法核实重复授权")
+	ErrManagementLocked  = errors.New("目标管理端已锁定，请在目标控制台核实管理准入")
+	ErrManagementDenied  = errors.New("目标管理密钥被拒绝，自动操作已暂停")
+	ErrIncomplete        = errors.New("目标列表、分页或范围无法完整核实")
+	ErrGroupUnsupported  = errors.New("此目标不支持分组范围")
+	ErrConflict          = errors.New("远端已有相同或无法区分的身份，请核对绑定")
+	ErrIncompatible      = errors.New("派发材料或目标映射不兼容")
+	ErrNotOwned          = errors.New("当前身份、清理范围或失效证据不符合删除条件")
+	ErrUnsent            = errors.New("远端修改尚未发送")
+	ErrRejected          = errors.New("目标拒绝修改")
+	ErrOutcomeUnknown    = errors.New("远端修改结果待核实")
 )
 
 // RemainingBP is meaningful only when Status is known. A zero is a measured
@@ -85,6 +87,9 @@ type Record struct {
 type Observation struct {
 	ObservedAt time.Time `json:"observedAt"`
 	Complete   bool      `json:"complete"`
+	// Scoped Sub2API responses cannot distinguish an existing OAuth grant
+	// from a new candidate when any OAuth resource is already present.
+	IdentitiesRedacted bool `json:"identitiesRedacted,omitempty"`
 	// All eligible remote records, including outside the selected group, so
 	// duplicate prevention covers the whole instance. Only InScope enters totals.
 	Records []Record `json:"records"`

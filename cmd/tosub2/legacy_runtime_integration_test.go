@@ -290,8 +290,8 @@ func TestLegacyRuntimeProductionLoginAndResume(t *testing.T) {
 				mu.Lock()
 				defer mu.Unlock()
 				for _, path := range []string{"/api/auth/signin/openai", "/api/accounts/password/verify", "/oauth/authorize", "/oauth/token"} {
-					if counts[path] != 2 {
-						t.Errorf("monitor chain must perform one initial login and one automatic relogin: %s=%d", path, counts[path])
+					if counts[path] != 1 {
+						t.Errorf("redacted monitor row triggered additional authentication: %s=%d", path, counts[path])
 					}
 				}
 				if counts["/api/accounts/email-otp/validate"] != 0 || counts["/api/accounts/mfa/verify"] != 0 {

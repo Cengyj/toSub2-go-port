@@ -76,23 +76,22 @@ func TestCompletedActiveResetQualityUploadBorrowsOwnership(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/admin/accounts":
 			reads.Add(1)
 			record("discover")
-			_, _ = io.WriteString(w, `{"data":{"items":[],"pages":1,"total":0}}`)
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/admin/accounts/batch":
+			_, _ = io.WriteString(w, scopedEmptyAccounts)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/admin/accounts/import/codex-session":
 			writes.Add(1)
 			record("upload")
 			var payload struct {
-				Accounts []struct {
-					Credentials map[string]any `json:"credentials"`
-				} `json:"accounts"`
+				Content string `json:"content"`
 			}
-			if json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&payload) != nil || len(payload.Accounts) != 1 ||
-				payload.Accounts[0].Credentials["email"] != f.job.Email || payload.Accounts[0].Credentials["access_token"] != newAccess ||
-				payload.Accounts[0].Credentials["chatgpt_account_id"] != "synthetic-workspace" || payload.Accounts[0].Credentials["client_id"] != protocol.DefaultCodexClientID {
+			var credentials map[string]any
+			if json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&payload) != nil || json.Unmarshal([]byte(payload.Content), &credentials) != nil ||
+				credentials["email"] != f.job.Email || credentials["access_token"] != newAccess ||
+				credentials["chatgpt_account_id"] != "synthetic-workspace" || credentials["client_id"] != protocol.DefaultCodexClientID {
 				t.Error("upload did not use the fresh account-bound authorization")
 				http.Error(w, "invalid authorization", http.StatusBadRequest)
 				return
 			}
-			_, _ = io.WriteString(w, `{"created":1}`)
+			_, _ = io.WriteString(w, scopedImportCreated)
 		default:
 			t.Error("unexpected upload method or route", r.Method, r.URL.Path)
 			http.Error(w, "unexpected request", http.StatusNotFound)
@@ -240,7 +239,7 @@ func TestCompletedActiveResetQualityUploadBorrowsOwnership(t *testing.T) {
 	f.manager.Start()
 	if _, err := f.manager.QueueOperation(f.job.ID, "reset-2fa", map[string]any{
 		"proxyUrl": "", "reloginAfterTotp": true, "uploadAfterTotp": true,
-		"sub2apiConfig": map[string]any{"baseUrl": remote.URL, "adminApiKey": "synthetic-admin"},
+		"sub2apiConfig": map[string]any{"baseUrl": remote.URL, "adminApiKey": testSub2Key},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -264,11 +263,11 @@ func TestCompletedActiveResetQualityUploadBorrowsOwnership(t *testing.T) {
 	sequenceMu.Lock()
 	gotSequence := append([]string(nil), sequence...)
 	sequenceMu.Unlock()
-	wantSequence := []string{"reset-committed", "reauthorized", "quality", "probe", "discover", "quality", "upload"}
+	wantSequence := []string{"reset-committed", "reauthorized", "quality", "probe", "quality", "upload"}
 	if admissionLeases.Load() != 1 || admissionReleases.Load() != 1 {
 		t.Fatalf("credential edit admission ownership changed: leases=%d releases=%d", admissionLeases.Load(), admissionReleases.Load())
 	}
-	if !reflect.DeepEqual(gotSequence, wantSequence) || operations.Load() != 2 || operationReleases.Load() != 2 || gates.Load() != 2 || probes.Load() != 1 || reads.Load() != 1 || writes.Load() != 1 || reentries.Load() != 0 || openedTransports.Load() != closedTransports.Load() {
+	if !reflect.DeepEqual(gotSequence, wantSequence) || operations.Load() != 2 || operationReleases.Load() != 2 || gates.Load() != 2 || probes.Load() != 1 || reads.Load() != 0 || writes.Load() != 1 || reentries.Load() != 0 || openedTransports.Load() != closedTransports.Load() {
 		t.Fatalf("workflow order, request count or lease lifetime changed: sequence=%v operations=%d releases=%d gates=%d probes=%d reads=%d writes=%d reentries=%d transports=%d/%d", gotSequence, operations.Load(), operationReleases.Load(), gates.Load(), probes.Load(), reads.Load(), writes.Load(), reentries.Load(), openedTransports.Load(), closedTransports.Load())
 	}
 	current, _ := f.manager.Get(f.job.ID)

@@ -112,7 +112,7 @@ function prepareBatch() {
   confirmAccepted = true;
   return render();
 }
-storage.set("chatgpt-onboarding.sub2api-upload-settings-v1", JSON.stringify({baseUrl: "https://synthetic.invalid", adminApiKey: "synthetic-test-key"}));
+storage.set("chatgpt-onboarding.sub2api-upload-settings-v1", JSON.stringify({baseUrl: "https://synthetic.invalid", adminApiKey: "`+fixtureScopedKey+`"}));
 `)
 	frontendPollingRun(t, vm, string(built.OutputFiles[0].Contents))
 	return vm

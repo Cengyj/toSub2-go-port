@@ -33,8 +33,10 @@ type Config struct {
 	// an upload or repair can write credentials. The application owns policy;
 	// this client owns enforcing the same boundary for both mutation paths.
 	BeforeAuthorizationSync func(context.Context, map[string]any) error `json:"-"`
-	// BeforeGrantTransfer records ownership only after lookup and all batch
-	// preflights, immediately before the credential-bearing request.
+	LockScopedImport        func() (func() error, error)                `json:"-"`
+	// BeforeScopedImport checks local ownership before a remote server-selected
+	// upsert. The server does not expose the candidate ID before this call.
+	BeforeScopedImport  func(context.Context, map[string]any) error                   `json:"-"`
 	BeforeGrantTransfer func(context.Context, map[string]any) error                   `json:"-"`
 	ProjectUploadMarker func(context.Context, map[string]any, string) (string, error) `json:"-"`
 	// BeforeExistingAccountMutation checks the resolved remote resource, whose
@@ -46,13 +48,11 @@ type Config struct {
 	BeforeRepairMutation func(context.Context) error `json:"-"`
 }
 type Client struct {
-	cfg                Config
-	http               *http.Client
-	timezoneConfigured bool
+	cfg  Config
+	http *http.Client
 }
 
 func New(cfg Config) *Client {
-	timezoneConfigured := strings.TrimSpace(cfg.OpenAIRequestTimezone) != ""
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 30 * time.Second
 	}
@@ -63,7 +63,7 @@ func New(cfg Config) *Client {
 	if cfg.OpenAIRequestTimezone == "" {
 		cfg.OpenAIRequestTimezone = DefaultOpenAIRequestTimezone
 	}
-	return &Client{cfg: cfg, timezoneConfigured: timezoneConfigured, http: &http.Client{Timeout: cfg.Timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	return &Client{cfg: cfg, http: &http.Client{Timeout: cfg.Timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
 // RemoteError contains status only: response bodies and URLs can contain tokens.
@@ -82,9 +82,23 @@ func SafeError(err error) string {
 	if errors.As(err, &gate) {
 		return gate.Error()
 	}
-	var recovery *uploadRecoveryError
-	if errors.As(err, &recovery) {
-		return recovery.Error()
+	if errors.Is(err, ErrScopedBPS) {
+		return ErrScopedBPS.Error()
+	}
+	if errors.Is(err, errScopedLoadFactor) {
+		return errScopedLoadFactor.Error()
+	}
+	if errors.Is(err, errScopedBillingRate) {
+		return errScopedBillingRate.Error()
+	}
+	if errors.Is(err, errScopedConflictingGrants) {
+		return errScopedConflictingGrants.Error()
+	}
+	if errors.Is(err, ErrScopedRepairIdentity) {
+		return ErrScopedRepairIdentity.Error()
+	}
+	if errors.Is(err, ErrScopedAdminKey) {
+		return ErrScopedAdminKey.Error()
 	}
 	if errors.Is(err, ErrInvalidOpenAIRequestTimezone) {
 		return ErrInvalidOpenAIRequestTimezone.Error()
@@ -132,15 +146,12 @@ func (c *Client) request(ctx context.Context, method, path string, body any, out
 	return c.requestWithOptions(ctx, method, path, body, out, requestOptions{})
 }
 func (c *Client) requestWithOptions(ctx context.Context, method, path string, body any, out any, options requestOptions) error {
-	if strings.TrimSpace(c.cfg.BaseURL) == "" || strings.TrimSpace(c.cfg.APIKey) == "" {
-		return errors.New("Sub2API URL and API key are required")
-	}
 	base, err := normalizeBaseURL(c.cfg.BaseURL)
 	if err != nil {
 		return err
 	}
-	if len(c.cfg.APIKey) > 512 || strings.ContainsAny(c.cfg.APIKey, "\r\n") {
-		return errors.New("invalid Sub2API API key")
+	if err := ValidateScopedAdminKey(c.cfg.APIKey); err != nil {
+		return err
 	}
 	u, err := url.Parse(base + "/" + strings.TrimLeft(path, "/"))
 	if err != nil {
@@ -224,23 +235,33 @@ func decodeJSONNumbers(data []byte, out any) error {
 	}
 	return nil
 }
-func unwrapDataList(v any) any {
-	if m, ok := v.(map[string]any); ok {
-		if x, ok := m["data"].([]any); ok {
-			return x
-		}
-	}
-	return v
-}
 func (c *Client) Groups(ctx context.Context) (any, error) {
 	var v any
-	e := c.request(ctx, http.MethodGet, "api/v1/admin/groups/all?platform=openai", nil, &v)
-	return sanitizeGroups(unwrapDataList(v)), e
+	if err := c.request(ctx, http.MethodGet, "api/v1/admin/groups/all?platform=openai", nil, &v); err != nil {
+		return nil, err
+	}
+	env, _ := v.(map[string]any)
+	items, ok := env["data"].([]any)
+	if env["code"] != json.Number("0") || !ok {
+		return nil, errors.New("Sub2API 受限分组列表无效")
+	}
+	rows := sanitizeGroups(items)
+	if len(rows) != len(items) {
+		return nil, errors.New("Sub2API 受限分组列表包含无效资源")
+	}
+	return rows, nil
 }
+
 func (c *Client) Proxies(ctx context.Context) (any, error) {
-	var v any
-	e := c.request(ctx, http.MethodGet, "api/v1/admin/proxies/all", nil, &v)
-	return sanitizeProxies(unwrapDataList(v)), e
+	rows, err := c.scopedPages(ctx, "proxies", "")
+	if err != nil {
+		return nil, err
+	}
+	items := make([]any, len(rows))
+	for i, row := range rows {
+		items[i] = row
+	}
+	return sanitizeProxies(items), nil
 }
 
 func sanitizeGroups(v any) []map[string]any {
@@ -303,9 +324,8 @@ func (c *Client) Upload(ctx context.Context, payload any) (any, error) {
 	return c.UploadWithOptions(ctx, payload, NewIdempotencyKey())
 }
 
-// UploadWithOptions updates existing OpenAI OAuth authorizations and imports
-// only accounts that are absent after a complete remote lookup. The key is
-// copied only to the new-account batch request, never from arbitrary headers.
+// UploadWithOptions uses one scoped Codex import request per grant and
+// verifies the action and remote ID from each individual receipt.
 func (c *Client) UploadWithOptions(ctx context.Context, payload any, idempotencyKey string) (any, error) {
 	return c.upsertOAuthAccounts(ctx, payload, idempotencyKey)
 }
@@ -313,41 +333,45 @@ func (c *Client) UploadWithOptions(ctx context.Context, payload any, idempotency
 func validHeaderToken(value string) bool {
 	return value != "" && len(value) <= 256 && !strings.ContainsAny(value, "\r\n")
 }
-func (c *Client) Account(ctx context.Context, id string) (any, error) {
-	var v any
-	e := c.request(ctx, http.MethodGet, "api/v1/admin/accounts/"+url.PathEscape(id), nil, &v)
-	return v, e
+
+// scopedAccountData is shared by the scoped detail and update endpoints. Only
+// the requested resource's own receipt may confirm a write.
+func scopedAccountData(v any, id string) (map[string]any, bool) {
+	env, _ := v.(map[string]any)
+	data, _ := env["data"].(map[string]any)
+	remoteID, ok := data["id"].(json.Number)
+	n, valid := exactJSONInteger(remoteID)
+	return data, ok && valid && n > 0 && env["code"] == json.Number("0") &&
+		remoteID.String() == id && stringValue(data["status"]) != ""
 }
 
-// AccountPublic is safe for UI responses and logs. Use Account only inside the
-// repair hook when the private credentials are actually needed for an update.
+// AccountPublic omits free-form notes and model mappings. The scoped DTO
+// does not expose grant email or plan, even if its display name is an email.
 func (c *Client) AccountPublic(ctx context.Context, id string) (map[string]any, error) {
-	v, e := c.Account(ctx, id)
-	if e != nil {
-		return nil, e
+	var raw any
+	if err := c.request(ctx, http.MethodGet, "api/v1/admin/accounts/"+url.PathEscape(id), nil, &raw); err != nil {
+		return nil, err
 	}
-	decoded := DecodeRemoteAccounts(v)
-	if len(decoded) == 0 {
-		return nil, errors.New("Sub2API account response missing id")
+	row, ok := scopedAccountData(raw, id)
+	if !ok {
+		return nil, errors.New("Sub2API 受限账户查询返回的身份或状态无效")
 	}
-	return decoded[0].Public(), nil
+	return map[string]any{"id": intValue(row["id"]), "groupIds": readGroupIDs(row), "status": row["status"]}, nil
 }
+
 func (c *Client) Update(ctx context.Context, id string, payload any) (any, error) {
-	return c.requestMutation(ctx, http.MethodPut, "api/v1/admin/accounts/"+url.PathEscape(id), payload)
-}
-
-func (c *Client) requestMutation(ctx context.Context, method, path string, payload any) (any, error) {
-	var v any
-	e := c.request(ctx, method, path, payload, &v)
-	if e == nil {
-		e = mutationRejection(v)
+	var raw any
+	if err := c.request(ctx, http.MethodPut, "api/v1/admin/accounts/"+url.PathEscape(id), payload, &raw); err != nil {
+		return nil, classifyMutationError(err)
 	}
-	return v, classifyMutationError(e)
+	row, ok := scopedAccountData(raw, id)
+	if !ok {
+		return nil, ErrMutationOutcomeUnknown
+	}
+	return map[string]any{"id": intValue(row["id"]), "status": row["status"]}, nil
 }
 
-// ErrorAccounts reads all pages of OpenAI accounts currently marked error.
-// The response is normalized so old and new Sub2API deployments are both
-// accepted.
+// ErrorAccounts reads all visible pages before exposing a filtered result.
 func (c *Client) ErrorAccounts(ctx context.Context, groupIDs []int) ([]map[string]any, error) {
 	return c.openAIAccounts(ctx, groupIDs, true)
 }
@@ -411,19 +435,8 @@ func AccountEmail(account map[string]any) string {
 	}
 	return ""
 }
-func (c *Client) ClearError(ctx context.Context, id string) error {
-	_, err := c.requestMutation(ctx, http.MethodPost, "api/v1/admin/accounts/"+url.PathEscape(id)+"/clear-error", map[string]any{})
-	return err
-}
-func (c *Client) SetSchedulable(ctx context.Context, id string, value bool) error {
-	_, err := c.requestMutation(ctx, http.MethodPost, "api/v1/admin/accounts/"+url.PathEscape(id)+"/schedulable", map[string]any{"schedulable": value})
-	return err
-}
-
 func (c *Client) Accounts(ctx context.Context) (any, error) {
-	var v any
-	e := c.request(ctx, http.MethodGet, "api/v1/admin/accounts", nil, &v)
-	return v, e
+	return c.InventoryAccountList(ctx)
 }
 
 // ValidateBaseURL exposes the same validation used before every admin request.

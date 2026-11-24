@@ -25,7 +25,11 @@ func TestIntegrationSettingsPrivateScopeAndExplicitCommit(t *testing.T) {
 			t.Fatal("private read was not protected", w.Code)
 		}
 	}
-	request := map[string]any{"revision": 0, "config": map[string]any{"adminApiKey": "synthetic-private", "empty": []string{}, "enabled": false, "zero": 0}}
+	obsolete := frontendRequest(s, http.MethodPut, path, map[string]any{"revision": 0, "config": map[string]any{"adminApiKey": "old-private-canary"}}, "test")
+	if obsolete.Code != http.StatusBadRequest || !strings.Contains(obsolete.Body.String(), "SUB2API_SCOPED_KEY_REQUIRED") || strings.Contains(obsolete.Body.String(), "old-private-canary") {
+		t.Fatal("obsolete protected key saved or exposed", obsolete.Code)
+	}
+	request := map[string]any{"revision": 0, "config": map[string]any{"adminApiKey": fixtureScopedKey, "empty": []string{}, "enabled": false, "zero": 0}}
 	w := frontendRequest(s, http.MethodPut, path, request, "test")
 	if w.Code != http.StatusOK {
 		t.Fatal(w.Code, w.Body.String())
@@ -38,7 +42,7 @@ func TestIntegrationSettingsPrivateScopeAndExplicitCommit(t *testing.T) {
 		t.Fatal("incorrect persistence/application receipt", w.Body.String())
 	}
 	w = frontendRequest(s, http.MethodPut, path, request, "test")
-	if w.Code != http.StatusConflict || strings.Contains(w.Body.String(), "synthetic-private") {
+	if w.Code != http.StatusConflict || strings.Contains(w.Body.String(), fixtureScopedKey) {
 		t.Fatal("stale browser overwrite or secret in error", w.Body.String())
 	}
 	w = frontendRequest(s, http.MethodPost, path+"/confirm", map[string]any{"revision": 1}, "test")
@@ -82,14 +86,14 @@ func TestProtectedSettingsStaleApplicationCannotOverwriteProcess(t *testing.T) {
 	if w.Code != http.StatusConflict || s.mail.URL != "https://mail.example.test/current" || s.mail.Method != "POST" {
 		t.Fatal("stale mail configuration applied", w.Code)
 	}
-	monitor := map[string]any{"protectedRevision": 2, "baseUrl": "https://sub.example.test", "adminApiKey": "synthetic-current", "enabled": false}
+	monitor := map[string]any{"protectedRevision": 2, "baseUrl": "https://sub.example.test", "adminApiKey": fixtureScopedKey, "enabled": false}
 	w = frontendRequest(s, http.MethodPost, "/api/sub2api/monitor", monitor, "test")
 	if w.Code != http.StatusOK {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	monitor["protectedRevision"], monitor["adminApiKey"] = 1, "synthetic-stale"
+	monitor["protectedRevision"], monitor["adminApiKey"] = 1, rotatedScopedKey
 	w = frontendRequest(s, http.MethodPost, "/api/sub2api/monitor", monitor, "test")
-	if w.Code != http.StatusConflict || s.monitorConfig.APIKey != "synthetic-current" || strings.Contains(w.Body.String(), "synthetic-") {
+	if w.Code != http.StatusConflict || s.monitorConfig.APIKey != fixtureScopedKey || strings.Contains(w.Body.String(), "synthetic-") {
 		t.Fatal("stale Sub2API configuration applied", w.Code)
 	}
 }

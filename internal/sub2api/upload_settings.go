@@ -26,8 +26,8 @@ func ParseUploadSettings(value any) (Config, UploadOptions, error) {
 	if err != nil {
 		return cfg, opts, errors.New("上传需要有效的 Sub2API 地址")
 	}
-	if strings.TrimSpace(key) == "" || len(key) > 512 || strings.ContainsAny(key, "\r\n") {
-		return cfg, opts, errors.New("上传需要有效的 Sub2API 管理密钥")
+	if err := ValidateScopedAdminKey(key); err != nil {
+		return cfg, opts, err
 	}
 	cfg.BaseURL, cfg.APIKey = base, key
 	integer := func(v any, blank bool) (*int, error) {

@@ -353,6 +353,14 @@ export function withMonitorSettings(settings, monitor) {
   };
 }
 
+export const sub2ApiKeyHelp = "请到 Sub2API「系统设置 → 安全 → 管理员访问密钥」创建并复制完整的受限管理密钥（adm_sc_）。";
+export function isScopedSub2ApiKey(key) {
+  return typeof key === "string" && /^adm_sc_[0-9a-f]{24}_[0-9a-f]{64}$/.test(key);
+}
+export function hasSub2ApiConnection(settings) {
+  return Boolean(settings?.baseUrl?.trim() && isScopedSub2ApiKey(settings.adminApiKey));
+}
+
 export function normalizeSub2ApiSettings(value) {
   const stored = value && typeof value === "object" && !Array.isArray(value) ? value : {};
   const rawGroupIds = Array.isArray(stored.groupIds)

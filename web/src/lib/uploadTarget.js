@@ -11,6 +11,10 @@ export function saveUploadTargetPreference(value) {
   catch { return false; }
 }
 export function uploadTargetConflict(target, authorizationMethod) {
-  return normalizeUploadTarget(target) === "cpa" && authorizationMethod === "bps";
+  return (target === "cpa" || target === "sub2api") && authorizationMethod === "bps";
 }
-export const CPA_AUTHORIZATION_HELP = "CPA 仅支持 ChatGPT / Codex 授权。请选择 ChatGPT 授权方式，或关闭自动上传。";
+export function uploadAuthorizationHelp(target) {
+  return target === "cpa"
+    ? "CPA 仅支持 ChatGPT / Codex 授权。请选择 ChatGPT 授权方式，或关闭自动上传。"
+    : "Sub2API 受限导入无法设置 BPS 路由。请选择 ChatGPT 授权方式，或关闭自动上传以保存本地 BPS 授权。";
+}

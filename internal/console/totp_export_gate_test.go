@@ -26,7 +26,12 @@ func assertTOTPAuthorizationExportsBlocked(t *testing.T, s *Server, m *jobs.Mana
 	var calls atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"items": []any{}, "pages": 1, "created": 1}})
+		if r.Method != http.MethodPost || r.URL.Path != scopedImportEndpoint {
+			t.Error("unexpected scoped endpoint")
+			http.NotFound(w, r)
+			return
+		}
+		writeScopedReceipt(w, "created", 2)
 	}))
 	t.Cleanup(remote.Close)
 	requests := []struct {
@@ -36,7 +41,7 @@ func assertTOTPAuthorizationExportsBlocked(t *testing.T, s *Server, m *jobs.Mana
 		{http.MethodGet, "/api/jobs/" + job.ID + "/download", nil},
 		{http.MethodPost, "/api/jobs/download-batch", map[string]any{"ids": []string{job.ID}}},
 		{http.MethodPost, "/api/jobs/export-source", map[string]any{"ids": []string{job.ID}}},
-		{http.MethodPost, "/api/sub2api/upload", map[string]any{"ids": []string{job.ID}, "config": map[string]any{"baseUrl": remote.URL, "adminApiKey": "fixture-admin-key"}}},
+		{http.MethodPost, "/api/sub2api/upload", map[string]any{"ids": []string{job.ID}, "config": map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey}}},
 	}
 	for _, req := range requests {
 		response := frontendRequest(s, req.method, req.path, req.body, "test")
@@ -119,7 +124,12 @@ func TestTOTPManualPayloadUploadChecksKnownAccountRecovery(t *testing.T) {
 			var calls atomic.Int32
 			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
-				_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"items": []any{}, "pages": 1, "created": 1}})
+				if r.Method != http.MethodPost || r.URL.Path != scopedImportEndpoint {
+					t.Error("unexpected scoped endpoint")
+					http.NotFound(w, r)
+					return
+				}
+				writeScopedReceipt(w, "created", 2)
 			}))
 			defer remote.Close()
 			email := job.Email
@@ -127,9 +137,9 @@ func TestTOTPManualPayloadUploadChecksKnownAccountRecovery(t *testing.T) {
 				email = "external@example.test"
 			}
 			payload := map[string]any{"accounts": []any{map[string]any{"name": email, "platform": "openai", "type": "oauth", "credentials": map[string]any{"email": email, "access_token": "synthetic-access", "refresh_token": "synthetic-refresh"}}}}
-			response := frontendRequest(s, http.MethodPost, "/api/sub2api/upload", map[string]any{"payload": payload, "baseUrl": remote.URL, "adminApiKey": "fixture-admin-key"}, "test")
+			response := frontendRequest(s, http.MethodPost, "/api/sub2api/upload", map[string]any{"payload": payload, "baseUrl": remote.URL, "adminApiKey": fixtureScopedKey}, "test")
 			if !known {
-				if response.Code != http.StatusOK || calls.Load() == 0 {
+				if response.Code != http.StatusOK || calls.Load() != 1 {
 					t.Fatal("external account upload required a local account", response.Code, response.Body.String())
 				}
 				return

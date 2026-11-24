@@ -3,14 +3,11 @@ package sub2api
 import (
 	"context"
 	"errors"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
-
 	"tosub2-go-port/internal/privatefile"
 )
 
@@ -60,43 +57,5 @@ func TestMonitorConfigurePublishesOnlyMatchingPersistedPolicy(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
-	}
-}
-
-func TestSyncAccountCredentialsReusesOnlyExactGrantAndPreservesDisabled(t *testing.T) {
-	for _, changed := range []bool{false, true} {
-		for _, status := range []string{"error", "disabled"} {
-			t.Run(status+map[bool]string{false: "_same", true: "_changed"}[changed], func(t *testing.T) {
-				var steps []string
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					steps = append(steps, r.Method+" "+r.URL.Path)
-					if r.Method == http.MethodGet {
-						w.Header().Set("Content-Type", "application/json")
-						_, _ = w.Write([]byte(`{"data":{"id":12,"status":"` + status + `","credentials":{"email":"owner@example.test","access_token":"access","refresh_token":"old","upstream_specific":true},"extra":{"codex_fingerprint_mode":"default","openai_request_timezone":"Asia/Shanghai"}}}`))
-						return
-					}
-					_, _ = w.Write([]byte(`{}`))
-				}))
-				defer server.Close()
-				refresh := "old"
-				if changed {
-					refresh = "new"
-				}
-				err := New(Config{BaseURL: server.URL, APIKey: "fixture", OpenAIRequestTimezone: "Asia/Shanghai"}).SyncAccountCredentials(t.Context(), 12, map[string]any{"email": "owner@example.test", "access_token": "access", "refresh_token": refresh}, "default")
-				if err != nil {
-					t.Fatal(err)
-				}
-				expected := []string{"GET /api/v1/admin/accounts/12"}
-				if changed {
-					expected = append(expected, "PUT /api/v1/admin/accounts/12")
-				}
-				if status == "error" {
-					expected = append(expected, "POST /api/v1/admin/accounts/12/clear-error", "POST /api/v1/admin/accounts/12/schedulable")
-				}
-				if !reflect.DeepEqual(steps, expected) {
-					t.Fatalf("requests %v, want %v", steps, expected)
-				}
-			})
-		}
 	}
 }

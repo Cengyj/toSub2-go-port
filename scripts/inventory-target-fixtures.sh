@@ -21,7 +21,7 @@ cd "$root"
 if [ "$target" = cpa ]; then
   image=${CPA_FIXTURE_IMAGE:-cliproxyapi:8.0.76-local}
 else
-  image=${SUB2API_FIXTURE_IMAGE:-sub2api-official-local:0.2.24}
+  image=${SUB2API_FIXTURE_IMAGE:-sub2api-cengyj:6b27cec}
 fi
 arch=$(docker image inspect "$image" --format '{{.Architecture}}')
 CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -c -o "$fixture_dir/probe" ./internal/inventoryremote
@@ -63,9 +63,13 @@ fi
 docker exec -e TOSUB2_ISOLATED_INVENTORY_TARGET="$target" "$app" /tmp/inventory-probe \
   -test.run '^TestIsolatedReleaseReady$' -test.timeout 65s
 if [ "$target" = sub2api ]; then
-  # Fresh fixture DB only. No JWT login or password recovery path needed.
+  # Fresh fixture database. The 2.24.3 key store contains only the hash.
   docker exec "$db" psql -v ON_ERROR_STOP=1 -U fixture -d fixture -qc \
-    "INSERT INTO settings (key,value) VALUES ('admin_api_key','disposable-inventory-fixture')"
+    "INSERT INTO scoped_admin_api_keys (id, name, key_prefix, key_hash, policy, created_by)
+     SELECT repeat('a',24), 'loopback fixture', 'adm_sc_' || repeat('a',24),
+            encode(sha256(convert_to('adm_sc_' || repeat('a',24) || '_' || repeat('b',64), 'UTF8')), 'hex'),
+            '{\"global_permissions\":[\"ops.read\"],\"rules\":[{\"permissions\":[\"accounts.read\",\"accounts.create\",\"accounts.credentials\",\"accounts.schedule\",\"accounts.network\"],\"all_groups\":true,\"include_ungrouped\":true,\"account_types\":[\"oauth\"],\"platforms\":[\"openai\"]}]}'::jsonb, id
+     FROM users WHERE email='admin@example.test' AND role='admin'"
 fi
 docker exec -e TOSUB2_ISOLATED_INVENTORY_TARGET="$target" "$app" /tmp/inventory-probe \
   -test.v -test.run '^TestIsolatedReleaseFixture$' -test.timeout 90s

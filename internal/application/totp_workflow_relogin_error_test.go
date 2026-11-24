@@ -48,7 +48,7 @@ func TestTOTPWorkflowReloginErrorPreservesCompletedReset(t *testing.T) {
 	}
 	job, err := manager.QueueOperation(initial.ID, "reset-2fa", map[string]any{
 		"logoutAllDevicesAfterTotp": true, "reloginAfterTotp": true, "uploadAfterTotp": true,
-		"sub2apiConfig": map[string]any{"baseUrl": "https://sub2api.example.test", "adminApiKey": "synthetic-admin-key"},
+		"sub2apiConfig": map[string]any{"baseUrl": "https://sub2api.example.test", "adminApiKey": testSub2Key},
 	})
 	if err != nil {
 		t.Fatal(err)

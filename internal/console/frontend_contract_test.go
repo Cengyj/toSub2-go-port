@@ -12,6 +12,7 @@ import (
 
 	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/jobs"
+	"tosub2-go-port/internal/sub2api"
 )
 
 func frontendRequest(s *Server, method, path string, body any, token string) *httptest.ResponseRecorder {
@@ -224,26 +225,26 @@ func TestFrontendReauthorizeRejectsMixedBusySelectionBeforeQueueing(t *testing.T
 func TestFrontendMonitorConfigurationAndResultFields(t *testing.T) {
 	s, _ := newMonitorTestServer(t)
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-API-Key") != "fixture-admin-key" {
+		if r.Header.Get("X-API-Key") != fixtureScopedKey {
 			t.Error("monitor did not use configured admin key")
 		}
-		_, _ = w.Write([]byte(`{"data":{"items":[{"id":1,"email":"absent@example.com","group_ids":[7],"credentials":{"refresh_token":"fixture-remote-secret"}}]}}`))
+		writeScopedList(w, scopedErrorAccount(1, "absent@example.com"))
 	}))
 	defer remote.Close()
 	w := frontendRequest(s, "POST", "/api/sub2api/monitor", map[string]any{"enabled": true, "config": map[string]any{
-		"baseUrl": remote.URL, "adminApiKey": "fixture-admin-key", "groupIds": []string{"7"}, "codexFingerprintMode": "full",
+		"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey, "groupIds": []string{"7"}, "codexFingerprintMode": "full",
 	}}, "test")
 	var state map[string]any
 	if err := json.Unmarshal(w.Body.Bytes(), &state); err != nil || w.Code != 200 || state["enabled"] != true || state["configured"] != true || state["intervalMinutes"] != float64(5) {
 		t.Fatal("React monitor settings response incompatible", w.Code)
 	}
 	w = frontendRequest(s, "POST", "/api/sub2api/monitor/check", nil, "test")
-	if err := json.Unmarshal(w.Body.Bytes(), &state); err != nil || w.Code != 200 {
-		t.Fatal("manual check response incompatible", w.Code)
+	if err := json.Unmarshal(w.Body.Bytes(), &state); err != nil || w.Code != http.StatusOK {
+		t.Fatal("complete scoped inspection failed", w.Code, err)
 	}
 	for _, key := range []string{"result", "lastResult"} {
 		summary, ok := state[key].(map[string]any)
-		if !ok || summary["checked"] != float64(1) || summary["missingTask"] != float64(1) {
+		if !ok || summary["checked"] != float64(1) || summary["ineligible"] != float64(1) || summary["started"] != float64(0) || summary["repairLimitation"] != sub2api.ErrScopedRepairIdentity.Error() || summary["error"] != nil && summary["error"] != "" {
 			t.Fatalf("missing React %s count fields", key)
 		}
 		for _, count := range []string{"started", "updated", "blocked", "ineligible", "busy", "cooldown"} {
@@ -252,7 +253,7 @@ func TestFrontendMonitorConfigurationAndResultFields(t *testing.T) {
 			}
 		}
 	}
-	if state["lastCheckAt"] == nil || state["running"] != false || strings.Contains(w.Body.String(), "fixture-admin-key") || strings.Contains(w.Body.String(), "fixture-remote-secret") {
+	if state["lastCheckAt"] == nil || state["running"] != false || strings.Contains(w.Body.String(), fixtureScopedKey) || strings.Contains(w.Body.String(), "fixture-remote-secret") {
 		t.Fatal("monitor response leaked credentials or lost status")
 	}
 	if got := s.monitor.Configuration(); got.CodexFingerprintMode != "full" || len(got.GroupIDs) != 1 || got.GroupIDs[0] != 7 {

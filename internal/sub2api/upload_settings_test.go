@@ -8,13 +8,13 @@ import (
 )
 
 func TestUploadSettingsDoNotMutateInputsOrAliasCallerSlices(t *testing.T) {
-	input := map[string]any{"baseUrl": "https://sub2.example.test/", "apiKey": "synthetic-key", "groupIds": []int{7, 3, 7}, "modelWhitelist": []string{"model-one", "model-two"}}
+	input := map[string]any{"baseUrl": "https://sub2.example.test/", "apiKey": testScopedKey, "groupIds": []int{7, 3, 7}, "modelWhitelist": []string{"model-one", "model-two"}}
 	before, _ := json.Marshal(input)
 	cfg, opts, err := ParseUploadSettings(input)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.OpenAIRequestTimezone != DefaultOpenAIRequestTimezone || !reflect.DeepEqual(opts.GroupIDs, []int{7, 3}) || cfg.APIKey != "synthetic-key" {
+	if cfg.OpenAIRequestTimezone != DefaultOpenAIRequestTimezone || !reflect.DeepEqual(opts.GroupIDs, []int{7, 3}) || cfg.APIKey != testScopedKey {
 		t.Fatal("shared settings changed a supported contract")
 	}
 	opts.GroupIDs[0] = 99
@@ -31,12 +31,12 @@ func TestUploadSettingsAcceptBrowserAndExactJSONNumbers(t *testing.T) {
 		populated    bool
 	}{
 		{"browser-defaults", `"groupIds":[],"proxyId":"","concurrency":"","loadFactor":"","priority":""`, false},
-		{"browser-text", `"groupIds":["7","7"],"proxyId":"4","concurrency":"2","loadFactor":"0","priority":"3"`, true},
-		{"exact-json", `"groupIds":[7.0,7e0],"proxyId":4e0,"concurrency":2.0,"loadFactor":0,"priority":3e0`, true},
+		{"browser-text", `"groupIds":["7","7"],"proxyId":"4","concurrency":"2","loadFactor":"1","priority":"3"`, true},
+		{"exact-json", `"groupIds":[7.0,7e0],"proxyId":4e0,"concurrency":2.0,"loadFactor":1.0,"priority":3e0`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var input map[string]any
-			decoder := json.NewDecoder(strings.NewReader(`{"baseUrl":"https://sub2.example.test/prefix/","adminApiKey":"synthetic-key",` + tc.values + `}`))
+			decoder := json.NewDecoder(strings.NewReader(`{"baseUrl":"https://sub2.example.test/prefix/","adminApiKey":"` + testScopedKey + `",` + tc.values + `}`))
 			decoder.UseNumber()
 			if err := decoder.Decode(&input); err != nil {
 				t.Fatal(err)
@@ -51,7 +51,7 @@ func TestUploadSettingsAcceptBrowserAndExactJSONNumbers(t *testing.T) {
 				}
 				return
 			}
-			if !reflect.DeepEqual(opts.GroupIDs, []int{7}) || opts.ProxyID != 4 || opts.Concurrency == nil || *opts.Concurrency != 2 || opts.LoadFactor == nil || *opts.LoadFactor != 0 || opts.Priority == nil || *opts.Priority != 3 {
+			if !reflect.DeepEqual(opts.GroupIDs, []int{7}) || opts.ProxyID != 4 || opts.Concurrency == nil || *opts.Concurrency != 2 || opts.LoadFactor == nil || *opts.LoadFactor != 1 || opts.Priority == nil || *opts.Priority != 3 {
 				t.Fatal("supported numeric options lost their exact values")
 			}
 		})
@@ -68,14 +68,14 @@ func TestUploadSettingsRejectFractionalOverflowAndInvalidNumericOptions(t *testi
 		"text-overflow": "9223372036854775808", "boolean": true,
 	} {
 		t.Run(name, func(t *testing.T) {
-			input := map[string]any{"baseUrl": "https://sub2.example.test", "adminApiKey": "synthetic-key", "concurrency": value}
+			input := map[string]any{"baseUrl": "https://sub2.example.test", "adminApiKey": testScopedKey, "concurrency": value}
 			if _, _, err := ParseUploadSettings(input); err == nil {
 				t.Fatal("invalid numeric upload option accepted")
 			}
 		})
 	}
 	for _, value := range []any{json.Number("0"), json.Number("7.0000000000000000001"), "9007199254740992"} {
-		input := map[string]any{"baseUrl": "https://sub2.example.test", "adminApiKey": "synthetic-key", "groupIds": []any{value}}
+		input := map[string]any{"baseUrl": "https://sub2.example.test", "adminApiKey": testScopedKey, "groupIds": []any{value}}
 		if _, _, err := ParseUploadSettings(input); err == nil {
 			t.Fatal("invalid group identity accepted")
 		}
@@ -83,7 +83,7 @@ func TestUploadSettingsRejectFractionalOverflowAndInvalidNumericOptions(t *testi
 }
 
 func TestUploadSettingsRejectBareQueryDestination(t *testing.T) {
-	if _, _, err := ParseUploadSettings(map[string]any{"baseUrl": "https://sub2.example.test?", "adminApiKey": "synthetic-key"}); err == nil {
+	if _, _, err := ParseUploadSettings(map[string]any{"baseUrl": "https://sub2.example.test?", "adminApiKey": testScopedKey}); err == nil {
 		t.Fatal("bare query destination accepted")
 	}
 }

@@ -2,7 +2,6 @@ package console
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -25,15 +24,15 @@ func TestMonitorUncertainEnableWakesExistingSchedule(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if r.URL.Path != "/api/v1/admin/accounts" || r.Header.Get("x-api-key") != "fixture-key" {
+		if r.URL.Path != "/api/v1/admin/accounts" || r.Header.Get("x-api-key") != fixtureScopedKey {
 			t.Error("unexpected monitor request")
 		}
 		reads.Add(1)
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"items": []any{}}})
+		writeScopedList(w)
 		checked <- struct{}{}
 	}))
 	defer remote.Close()
-	cfg := sub2api.Config{BaseURL: remote.URL, APIKey: "fixture-key"}
+	cfg := sub2api.Config{BaseURL: remote.URL, APIKey: fixtureScopedKey}
 	if err := srv.configureMonitor(cfg, true, false); err != nil {
 		t.Fatal(err)
 	}

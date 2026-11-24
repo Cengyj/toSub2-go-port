@@ -90,6 +90,14 @@ func (r *Repository) lock(key string) (func() error, error) {
 	}
 	return release, nil
 }
+
+// LockSub2Target serializes inventory runs with the account-management import
+// that cannot specify an expected remote ID. The lease is per data directory
+// and target, and never holds the global inventory lock during a request.
+func (r *Repository) LockSub2Target() (func() error, error) {
+	return r.lock("target/sub2api/run")
+}
+
 func (r *Repository) itemPath(id string) string { return filepath.Join(r.root, "items", id+".json") }
 func (r *Repository) materialPath(id string, generation int64) string {
 	return filepath.Join(r.root, "materials", id, fmt.Sprintf("%d.json", generation))

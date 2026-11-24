@@ -3,17 +3,13 @@ package console
 import (
 	"context"
 	"embed"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -69,14 +65,13 @@ func newMonitorTestServer(t *testing.T) (*Server, *jobs.Manager) {
 }
 
 func TestManualAuthorizationExplicitlyClearsPermanentMonitorFailure(t *testing.T) {
-	srv, jm := newMonitorTestServer(t)
+	_, jm := newMonitorTestServer(t)
 	j, _ := jm.Submit(jobs.Spec{ID: "recovered", Email: "recover@example.com"})
 	jm.Cancel(j.ID)
 	jm.UpdateAutoRepair(j.ID, nil, "https://remote.example", "account_disabled", true)
-	hooks := srv.monitorHooks(sub2api.Config{BaseURL: "https://remote.example"})
-	decision, err := hooks.Evaluate(context.Background(), j.Email, nil)
-	if err != nil || decision.Action != sub2api.ActionBlocked || decision.ClearPermanent {
-		t.Fatal("blocked job unexpectedly clears permanent state")
+	before, _ := jm.Get(j.ID)
+	if !before.AutoRepairBlocked {
+		t.Fatal("missing fixture block")
 	}
 	jm.RecordAuthorization(j.ID, false, "manual authorization succeeded", nil)
 	jm.UpdateResult(j.ID, true, "")
@@ -85,10 +80,7 @@ func TestManualAuthorizationExplicitlyClearsPermanentMonitorFailure(t *testing.T
 	if current.AutoRepairBlocked || current.AutoRepairBlockedReason != "" {
 		t.Fatal("successful authorization retained local permanent failure")
 	}
-	decision, err = hooks.Evaluate(context.Background(), j.Email, nil)
-	if err != nil || !decision.ClearPermanent || decision.Action == sub2api.ActionBlocked {
-		t.Fatal("successful manual recovery did not explicitly clear persisted monitor block")
-	}
+
 }
 func TestMonitorAPIConfigSecretsAndDisableRestore(t *testing.T) {
 	srv, _ := newMonitorTestServer(t)
@@ -100,23 +92,23 @@ func TestMonitorAPIConfigSecretsAndDisableRestore(t *testing.T) {
 		srv.Handler().ServeHTTP(w, r)
 		return w
 	}
-	w := post(`{"enabled":true,"config":{"baseUrl":"https://example.com","adminApiKey":"ULTRA_SECRET","groupIds":[7]}}`)
+	w := post(`{"enabled":true,"config":{"baseUrl":"https://example.com","adminApiKey":"` + fixtureScopedKey + `","groupIds":[7]}}`)
 	if w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	if strings.Contains(w.Body.String(), "ULTRA_SECRET") {
+	if strings.Contains(w.Body.String(), fixtureScopedKey) {
 		t.Fatal("secret response")
 	}
 	b, err := os.ReadFile(srv.monitorFile())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(b), "ULTRA_SECRET") {
+	if strings.Contains(string(b), fixtureScopedKey) {
 		t.Fatal("plaintext monitor key")
 	}
 	vault := srv.monitorVault.(*monitorMemoryVault)
 	reference := srv.monitor.Configuration().CredentialRef
-	if !sub2api.ValidMonitorCredentialReference("https://example.com", reference) || vault.values[reference].Password != "ULTRA_SECRET" {
+	if !sub2api.ValidMonitorCredentialReference("https://example.com", reference) || vault.values[reference].Password != fixtureScopedKey {
 		t.Fatal("key not in secure store")
 	}
 	w = post(`{"enabled":false}`)
@@ -131,85 +123,13 @@ func TestMonitorAPIConfigSecretsAndDisableRestore(t *testing.T) {
 		t.Fatal("invalid JSON accepted", w.Code)
 	}
 }
-func TestMonitorPendingPartialUploadPausesUnconfirmedTransfer(t *testing.T) {
-	srv, jm := newMonitorTestServer(t)
-	var mu sync.Mutex
-	gets := map[string]int{}
-	fail := true
-	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		if r.Method == "GET" {
-			gets[r.URL.Path]++
-		}
-		if r.URL.Path == "/api/v1/admin/accounts/3" {
-			w.WriteHeader(404)
-			return
-		}
-		if r.URL.Path == "/api/v1/admin/accounts/2/schedulable" && fail {
-			w.WriteHeader(503)
-			return
-		}
-		if r.Method == "GET" {
-			_, _ = fmt.Fprintf(w, `{"data":{"id":%s,"platform":"openai","type":"oauth","credentials":{"email":"test@example.com","specific":"keep"},"extra":{"keep":true}}}`, filepath.Base(r.URL.Path))
-			return
-		}
-		_, _ = w.Write([]byte(`{}`))
-	}))
-	defer remote.Close()
-	j, err := jm.Submit(jobs.Spec{ID: "repair", Email: "test@example.com"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// This fixture installs an already-completed authorization without running
-	// the scheduler. Remove the synthetic pending work before publishing it.
-	if !jm.Cancel(j.ID) {
-		t.Fatal("fixture did not remove its queued authorization")
-	}
-	jm.Emit(jobs.JobEvent{JobID: j.ID, Status: jobs.StatusSucceeded})
-	jm.UpdateResult(j.ID, true, "")
-	jm.UpdateAutoRepair(j.ID, []int{1, 2, 3}, sub2api.BackendIdentity(remote.URL), "", false)
-	dir := filepath.Join(srv.cfg.OutputRoot, j.ID)
-	_ = os.MkdirAll(dir, 0700)
-	_ = os.WriteFile(filepath.Join(dir, "sub2api-import-oauth.json"), []byte(`{"accounts":[{"credentials":{"email":"test@example.com","access_token":"NEW_SECRET"}}]}`), 0600)
-	cfg := sub2api.Config{BaseURL: remote.URL, APIKey: "ADMIN_SECRET"}
-	current, _ := jm.Get(j.ID)
-	n, err := srv.syncRepairOutput(context.Background(), cfg, current)
-	if n != 1 || err == nil {
-		t.Fatalf("partial=%d err=%v", n, err)
-	}
-	current, _ = jm.Get(j.ID)
-	if !reflect.DeepEqual(current.AutoRepairPendingAccountIDs, []int{2, 3}) || !current.AutoRepairSyncPaused {
-		t.Fatal(current.AutoRepairPendingAccountIDs)
-	}
-	mu.Lock()
-	fail = false
-	mu.Unlock()
-	n, err = srv.syncRepairOutput(context.Background(), cfg, current)
-	if !errors.Is(err, jobs.ErrAutoRepairSuperseded) || n != 0 {
-		t.Fatal(n, err)
-	}
-	current, _ = jm.Get(j.ID)
-	if !reflect.DeepEqual(current.AutoRepairPendingAccountIDs, []int{2, 3}) || current.AutoRepairLastSuccessAt != nil || current.Operation != "" {
-		t.Fatalf("pending=%v operation=%s", current.AutoRepairPendingAccountIDs, current.Operation)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if gets["/api/v1/admin/accounts/1"] != 1 || gets["/api/v1/admin/accounts/2"] != 1 || gets["/api/v1/admin/accounts/3"] != 0 {
-		t.Fatal(gets)
-	}
-	b, _ := json.Marshal(current)
-	if strings.Contains(string(b), "SECRET") {
-		t.Fatal("secret metadata")
-	}
-}
 func TestMonitorShutdownCancelsRequest(t *testing.T) {
 	srv, _ := newMonitorTestServer(t)
 	started := make(chan struct{})
 	canceled := make(chan struct{})
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { close(started); <-r.Context().Done(); close(canceled) }))
 	defer remote.Close()
-	if err := srv.configureMonitor(sub2api.Config{BaseURL: remote.URL, APIKey: "key"}, true, false); err != nil {
+	if err := srv.configureMonitor(sub2api.Config{BaseURL: remote.URL, APIKey: fixtureScopedKey}, true, false); err != nil {
 		t.Fatal(err)
 	}
 	srv.StartMonitor(context.Background())
@@ -228,10 +148,10 @@ func TestMonitorShutdownCancelsRequest(t *testing.T) {
 	}
 }
 
-func TestMonitorQueuesDuplicateRemoteIDsOnlyForAutomatedAuthorization(t *testing.T) {
+func TestScopedMonitorDoesNotQueueReloginFromAccountNames(t *testing.T) {
 	srv, jm := newMonitorTestServer(t)
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"data":{"items":[{"id":1,"email":"auto@example.com","group_ids":[7],"credentials":{"refresh_token":"REMOTE_SECRET"}},{"id":2,"email":"auto@example.com","group_ids":[7]},{"id":3,"email":"manual@example.com","group_ids":[7]}]}}`))
+		writeScopedList(w, scopedErrorAccount(1, "auto@example.com"), scopedErrorAccount(2, "auto@example.com"), scopedErrorAccount(3, "manual@example.com"))
 	}))
 	defer remote.Close()
 	auto, _ := jm.Submit(jobs.Spec{ID: "auto", Email: "auto@example.com", Input: map[string]any{"password": "PASSWORD"}})
@@ -239,25 +159,22 @@ func TestMonitorQueuesDuplicateRemoteIDsOnlyForAutomatedAuthorization(t *testing
 	jm.RecordAuthorization(auto.ID, true, "", map[string]bool{"password": true})
 	manual, _ := jm.Submit(jobs.Spec{ID: "manual", Email: "manual@example.com", Input: map[string]any{"password": "PASSWORD"}})
 	jm.Cancel(manual.ID)
-	if err := srv.configureMonitor(sub2api.Config{BaseURL: remote.URL, APIKey: "ADMIN_KEY", GroupIDs: []int{7}}, true, false); err != nil {
+	if err := srv.configureMonitor(sub2api.Config{BaseURL: remote.URL, APIKey: fixtureScopedKey, GroupIDs: []int{7}}, true, false); err != nil {
 		t.Fatal(err)
 	}
 	sum, err := srv.monitorCheck(context.Background(), "manual")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if sum.Started != 2 || sum.Ineligible != 1 {
+	if err != nil || sum.Error != "" || sum.RepairLimitation != sub2api.ErrScopedRepairIdentity.Error() || sum.Started != 0 || sum.Ineligible != 3 {
 		t.Fatalf("%+v", sum)
 	}
 	job, _ := jm.Get(auto.ID)
-	if len(job.AutoRepairPendingAccountIDs) != 2 || job.Operation != "relogin" || job.Status != jobs.StatusQueued {
+	if len(job.AutoRepairPendingAccountIDs) != 0 || job.Status == jobs.StatusQueued {
 		t.Fatalf("%+v", job)
 	}
 	b, err := os.ReadFile(filepath.Join(srv.cfg.OutputRoot, "job-meta.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(b), "ADMIN_KEY") || strings.Contains(string(b), "REMOTE_SECRET") || strings.Contains(string(b), "PASSWORD") {
+	if strings.Contains(string(b), fixtureScopedKey) || strings.Contains(string(b), "REMOTE_SECRET") || strings.Contains(string(b), "PASSWORD") {
 		t.Fatal("monitor leaked credentials into metadata")
 	}
 }

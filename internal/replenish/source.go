@@ -19,6 +19,7 @@ func (s *Service) scopeObservation(ctx context.Context, target string, p Policy,
 	}
 	inventoryByBinding := make(map[string]inventory.Item)
 	inventoryByRemoteID := make(map[string]bool)
+	unboundProjectItem := false
 	for _, item := range items {
 		if item.Target != target || item.Instance != c.BaseURL || item.Binding == "" {
 			continue
@@ -28,6 +29,8 @@ func (s *Service) scopeObservation(ctx context.Context, target string, p Policy,
 			inventoryByBinding[item.Binding] = item
 			if item.RemoteID != "" {
 				inventoryByRemoteID[item.RemoteID] = true
+			} else {
+				unboundProjectItem = true
 			}
 		}
 	}
@@ -38,6 +41,11 @@ func (s *Service) scopeObservation(ctx context.Context, target string, p Policy,
 	manualByMarker := make(map[string]inventory.ProjectUpload, len(uploads))
 	for _, ref := range uploads {
 		manualByMarker[ref.Marker] = ref
+		if ref.RemoteID != "" {
+			inventoryByRemoteID[ref.RemoteID] = true
+		} else {
+			unboundProjectItem = true
+		}
 	}
 	// Keep the whole listing for duplicate/limit checks and reconciliation.
 	// Adapters may share the observation slice with another preflight.
@@ -45,6 +53,11 @@ func (s *Service) scopeObservation(ctx context.Context, target string, p Policy,
 	seenMarker := make(map[string]bool)
 	for n := range obs.Records {
 		row := &obs.Records[n]
+		// Older Sub2API uploads placed their marker in extra. A scoped key
+		// cannot read that field or the current identity of a historical ID.
+		if row.InScope && obs.IdentitiesRedacted && (inventoryByRemoteID[row.RemoteID] || unboundProjectItem) {
+			return remote.Observation{ObservedAt: obs.ObservedAt}, ErrProjectIdentity
+		}
 		if row.InScope && inventoryByRemoteID[row.RemoteID] && row.Reason == "file_identity_unconfirmed" {
 			return remote.Observation{ObservedAt: obs.ObservedAt}, ErrProjectIdentity
 		}

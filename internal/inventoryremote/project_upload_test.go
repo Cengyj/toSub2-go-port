@@ -4,15 +4,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"tosub2-go-port/internal/application"
 	"tosub2-go-port/internal/cpa"
 	"tosub2-go-port/internal/inventory"
-	"tosub2-go-port/internal/sub2api"
 )
 
 func TestCPAProjectMarkerSurvivesOrdinaryUploadAndReading(t *testing.T) {
@@ -71,74 +68,28 @@ func TestCPAProjectMarkerSurvivesOrdinaryUploadAndReading(t *testing.T) {
 	}
 }
 
-func TestSubProjectMarkersFollowPerAccountWrites(t *testing.T) {
+func TestScopedSubProjectMarkerDoesNotRevealCurrentIdentity(t *testing.T) {
 	ctx := t.Context()
 	repo := inventory.New(t.TempDir(), nil)
-	rows := []map[string]any{subRow(1, time.Now())}
-	rows[0]["extra"].(map[string]any)[sub2api.ProjectMarkerField] = "foreign-marker"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/admin/accounts":
-			subPage(t, w, r, rows)
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/admin/accounts/1":
-			sendJSON(w, map[string]any{"data": rows[0]})
-		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/admin/accounts/1":
-			var body map[string]any
-			if json.NewDecoder(r.Body).Decode(&body) != nil {
-				t.Error("invalid account update")
-			}
-			rows[0]["extra"], rows[0]["credentials"] = body["extra"], body["credentials"]
-			sendJSON(w, map[string]any{"ok": true})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/admin/accounts/batch":
-			var body struct {
-				Accounts []map[string]any `json:"accounts"`
-			}
-			if json.NewDecoder(r.Body).Decode(&body) != nil || len(body.Accounts) != 1 {
-				t.Error("invalid batch")
-				return
-			}
-			newRow := body.Accounts[0]
-			newRow["id"], newRow["schedulable"], newRow["status"], newRow["last_used_at"] = 2, true, "active", time.Now().UTC()
-			rows = append(rows, newRow)
-			sendJSON(w, map[string]any{"created": 1, "failed": 0})
-		default:
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+	rows := []map[string]any{subRow(1)}
+	adapter := subFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/admin/ops/account-availability" {
+			sendJSON(w, subOps(rows, 0))
+			return
 		}
-	}))
-	defer server.Close()
-	cfg := sub2api.Config{BaseURL: server.URL, APIKey: "fixture-admin"}
-	application.TrackSub2GrantTransfers(repo, &cfg)
-	accounts := []map[string]any{syntheticAccount(1), syntheticAccount(2)}
-	for _, a := range accounts {
-		a["credentials"].(map[string]any)["expires_at"] = time.Now().Add(time.Hour).Unix()
-		a["extra"] = map[string]any{sub2api.ProjectMarkerField: "tosub2-upload-v1-" + strings.Repeat("0", 64)}
+		subPage(t, w, r, rows)
+	})
+	marker, err := repo.ProjectUploadMarker(ctx, "sub2api", adapter.(*subTarget).base, syntheticAccount(1), "1")
+	if err != nil || marker == "" {
+		t.Fatal("missing local upload proof", err)
 	}
-	payload, err := sub2api.BuildUploadPayload(accounts, sub2api.UploadOptions{})
-	if err != nil {
-		t.Fatal(err)
+	rows[0]["notes"] = marker
+	o, err := adapter.Observe(WithProjectSources(ctx), 0)
+	if err != nil || !o.Complete || len(o.Records) != 1 {
+		t.Fatal("scoped project read", err)
 	}
-	if _, err = sub2api.New(cfg).Upload(ctx, payload); err != nil {
-		t.Fatal(err)
-	}
-	adapter, _ := NewSub2API(cfg, sub2api.UploadOptions{})
-	o, err := adapter.Observe(ctx, 0)
-	if err != nil || len(o.Records) != 2 {
-		t.Fatalf("readback: %v", err)
-	}
-	proofs, err := repo.ProjectUploads(ctx, "sub2api", server.URL)
-	if err != nil || len(proofs) != 2 {
-		t.Fatalf("marker count %d %v", len(proofs), err)
-	}
-	for _, ref := range proofs {
-		matched := false
-		for _, r := range o.Records {
-			if r.ProjectMarker == ref.Marker {
-				matched = r.Email == ref.Email && r.UserID == ref.UserID && r.AccountID == ref.AccountID && r.Binding == "" && r.State == Normal &&
-					(r.RemoteID == "1" && ref.RemoteID == "1" || r.RemoteID == "2" && ref.RemoteID == "")
-			}
-		}
-		if !matched {
-			t.Fatal("local and remote account did not match their per-item marker")
-		}
+	r := o.Records[0]
+	if r.ProjectMarker != marker || r.Binding != "" || r.UserID != "" || r.AccountID != "" || r.State != Unknown || r.CleanupProof != "" {
+		t.Fatal("remote notes authorized an unverified grant")
 	}
 }

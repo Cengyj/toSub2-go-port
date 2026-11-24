@@ -30,6 +30,13 @@ func TestRedactTextJSONHeadersURLsAndOTP(t *testing.T) {
 		}
 	}
 }
+func TestScopedAdminKeyRedactedWithoutHeader(t *testing.T) {
+	key := "adm_sc_" + strings.Repeat("a", 24) + "_" + strings.Repeat("b", 64)
+	if got := SafeError(errors.New("rejected " + key)); got != "rejected "+Redacted {
+		t.Fatal("scoped admin key was not fully redacted")
+	}
+}
+
 func TestNestedSlogAndMessageRedaction(t *testing.T) {
 	var b bytes.Buffer
 	l := NewWithWriter(&b)

@@ -17,24 +17,25 @@ import (
 	"tosub2-go-port/internal/sub2api"
 )
 
+const testSub2Key = "adm_sc_aaaaaaaaaaaaaaaaaaaaaaaa_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+const scopedEmptyAccounts = `{"code":0,"data":{"items":[],"total":0,"page":1,"page_size":100}}`
+const scopedImportCreated = `{"code":0,"data":{"total":1,"created":1,"updated":0,"skipped":0,"failed":0,"items":[{"index":1,"action":"created","account_id":9}]}}`
+
 func TestUploadApplicationRetainsMutationEvidence(t *testing.T) {
-	for _, scenario := range []string{"identity-mismatch", "lookup-failed", "rejected", "unknown"} {
+	for _, scenario := range []string{"identity-mismatch", "rejected", "unknown"} {
 		t.Run(scenario, func(t *testing.T) {
 			var reads, writes atomic.Int32
 			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
-				if r.Method == http.MethodGet {
+				if r.Method != http.MethodPost || r.URL.Path != "/api/v1/admin/accounts/import/codex-session" {
 					reads.Add(1)
-					if scenario == "lookup-failed" {
-						_, _ = w.Write([]byte(`{}`))
-						return
-					}
-					_, _ = w.Write([]byte(`{"data":{"items":[],"pages":1,"total":0}}`))
+					t.Error("unexpected management request", r.Method, r.URL.Path)
+					w.WriteHeader(404)
 					return
 				}
 				writes.Add(1)
 				if scenario == "rejected" {
-					_, _ = w.Write([]byte(`{"success":false,"message":"remote-private-canary"}`))
+					_, _ = w.Write([]byte(`{"code":0,"data":{"total":1,"created":0,"updated":0,"failed":1,"skipped":0,"items":[{"index":1,"action":"failed","message":"操作未授权"}]}}`))
 					return
 				}
 				_, _ = w.Write([]byte(`null`))
@@ -51,7 +52,7 @@ func TestUploadApplicationRetainsMutationEvidence(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			job, err = manager.QueueOperation(job.ID, "relogin", map[string]any{"uploadAfterRelogin": true, "sub2apiConfig": map[string]any{"baseUrl": remote.URL, "adminApiKey": "admin-private-canary"}})
+			job, err = manager.QueueOperation(job.ID, "relogin", map[string]any{"uploadAfterRelogin": true, "sub2apiConfig": map[string]any{"baseUrl": remote.URL, "adminApiKey": testSub2Key}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -70,7 +71,7 @@ func TestUploadApplicationRetainsMutationEvidence(t *testing.T) {
 				t.Fatalf("incorrect application outcome: %v", err)
 			}
 			wantWrites := int32(1)
-			if scenario == "identity-mismatch" || scenario == "lookup-failed" {
+			if scenario == "identity-mismatch" {
 				wantWrites = 0
 			}
 			if writes.Load() != wantWrites || (scenario == "identity-mismatch" && reads.Load() != 0) {

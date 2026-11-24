@@ -16,7 +16,7 @@ import (
 	"tosub2-go-port/internal/store"
 )
 
-func TestSavedAuthorizationUploadPreservesNumbersAndRejectsTrailingData(t *testing.T) {
+func TestScopedUploadKeepsVendorNumbersLocalAndRejectsTrailingData(t *testing.T) {
 	for _, trailing := range []string{"", " \n\t", " {}", " null", " trailing"} {
 		t.Run(trailing, func(t *testing.T) {
 			valid := strings.TrimSpace(trailing) == ""
@@ -26,7 +26,7 @@ func TestSavedAuthorizationUploadPreservesNumbersAndRejectsTrailingData(t *testi
 				w.Header().Set("Content-Type", "application/json")
 				if r.Method == http.MethodGet {
 					reads.Add(1)
-					_, _ = io.WriteString(w, `{"data":{"items":[],"pages":1,"total":0}}`)
+					_, _ = io.WriteString(w, scopedEmptyAccounts)
 					return
 				}
 				data, err := io.ReadAll(r.Body)
@@ -35,7 +35,7 @@ func TestSavedAuthorizationUploadPreservesNumbersAndRejectsTrailingData(t *testi
 				}
 				body = string(data)
 				writes.Add(1)
-				_, _ = io.WriteString(w, `{"created":1}`)
+				_, _ = io.WriteString(w, scopedImportCreated)
 			}))
 			defer remote.Close()
 			st, err := store.New(t.TempDir())
@@ -49,7 +49,7 @@ func TestSavedAuthorizationUploadPreservesNumbersAndRejectsTrailingData(t *testi
 			if err != nil {
 				t.Fatal(err)
 			}
-			job, err = manager.QueueOperation(job.ID, "relogin", map[string]any{"uploadAfterRelogin": true, "sub2apiConfig": map[string]any{"baseUrl": remote.URL, "adminApiKey": "synthetic-admin-key"}})
+			job, err = manager.QueueOperation(job.ID, "relogin", map[string]any{"uploadAfterRelogin": true, "sub2apiConfig": map[string]any{"baseUrl": remote.URL, "adminApiKey": testSub2Key}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -69,9 +69,13 @@ func TestSavedAuthorizationUploadPreservesNumbersAndRejectsTrailingData(t *testi
 			if err != nil || writes.Load() != 1 {
 				t.Fatalf("upload failed: err=%v writes=%d", err, writes.Load())
 			}
+			saved, err := ReadCommittedAuthorization(t.Context(), st.Root, job.ID, 16<<20)
+			if err != nil {
+				t.Fatal(err)
+			}
 			for _, number := range []string{"9007199254740993", "9223372036854775807", "1.0000000000000001"} {
-				if !strings.Contains(body, number) {
-					t.Errorf("saved authorization upload changed JSON number %s", number)
+				if !strings.Contains(string(saved), number) || strings.Contains(body, number) {
+					t.Errorf("vendor number %s must be preserved only in the private source", number)
 				}
 			}
 		})

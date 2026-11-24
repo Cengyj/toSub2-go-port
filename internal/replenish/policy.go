@@ -67,22 +67,23 @@ func (p Policy) valid(target string) bool {
 }
 
 type Summary struct {
-	SourceScope   string          `json:"sourceScope,omitempty"`
-	QuotaBasis    string          `json:"quotaBasis,omitempty"`
-	At            time.Time       `json:"at"`
-	Complete      bool            `json:"complete"`
-	CountComplete bool            `json:"countComplete"`
-	QuotaComplete bool            `json:"quotaComplete"`
-	Normal        int             `json:"normal"`
-	Abnormal      int             `json:"abnormal"`
-	Unknown       int             `json:"unknown"`
-	Capacity      float64         `json:"capacity"`
-	Percent       float64         `json:"percent"`
-	CountLow      bool            `json:"countLow"`
-	QuotaLow      bool            `json:"quotaLow"`
-	Reason        string          `json:"reason"`
-	Plans         map[string]int  `json:"plans"`
-	Records       []remote.Record `json:"records,omitempty"`
+	SourceScope        string          `json:"sourceScope,omitempty"`
+	QuotaBasis         string          `json:"quotaBasis,omitempty"`
+	At                 time.Time       `json:"at"`
+	Complete           bool            `json:"complete"`
+	IdentitiesRedacted bool            `json:"identitiesRedacted,omitempty"`
+	CountComplete      bool            `json:"countComplete"`
+	QuotaComplete      bool            `json:"quotaComplete"`
+	Normal             int             `json:"normal"`
+	Abnormal           int             `json:"abnormal"`
+	Unknown            int             `json:"unknown"`
+	Capacity           float64         `json:"capacity"`
+	Percent            float64         `json:"percent"`
+	CountLow           bool            `json:"countLow"`
+	QuotaLow           bool            `json:"quotaLow"`
+	Reason             string          `json:"reason"`
+	Plans              map[string]int  `json:"plans"`
+	Records            []remote.Record `json:"records,omitempty"`
 }
 
 func known(w remote.Window, now time.Time) bool {
@@ -101,7 +102,7 @@ func effective(r remote.Record, now time.Time) (int, bool) {
 	return 0, false
 }
 func Evaluate(p Policy, o remote.Observation, now time.Time) Summary {
-	s := Summary{SourceScope: sourceScope(p.SourceScope), QuotaBasis: sumQuotaBasis, At: o.ObservedAt, Complete: o.Complete, CountComplete: o.Complete, QuotaComplete: o.Complete, Plans: map[string]int{}, Records: o.Records}
+	s := Summary{SourceScope: sourceScope(p.SourceScope), QuotaBasis: sumQuotaBasis, At: o.ObservedAt, Complete: o.Complete, IdentitiesRedacted: o.IdentitiesRedacted, CountComplete: o.Complete, QuotaComplete: o.Complete, Plans: map[string]int{}, Records: o.Records}
 	if !o.Complete || p.TargetCount <= 0 {
 		s.Reason = "range_incomplete"
 		return s
@@ -196,7 +197,7 @@ func displaySummary(p Policy, prior Summary, now time.Time) *Summary {
 	if !prior.Complete {
 		return &prior
 	}
-	o := remote.Observation{ObservedAt: prior.At, Complete: true, Records: prior.Records}
+	o := remote.Observation{ObservedAt: prior.At, Complete: true, IdentitiesRedacted: prior.IdentitiesRedacted, Records: prior.Records}
 	v := Evaluate(p, o, now)
 	return &v
 }

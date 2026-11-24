@@ -19,7 +19,6 @@ import (
 	"tosub2-go-port/internal/config"
 	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/jobs"
-	"tosub2-go-port/internal/protocol"
 	"tosub2-go-port/internal/store"
 	"tosub2-go-port/internal/sub2api"
 )
@@ -29,7 +28,7 @@ type inventoryBrowserVault struct {
 	*credentials.MemoryStateProtector
 }
 
-// The only external participant is a loopback Sub2API protocol fixture.
+// Both management services are isolated loopback protocol fixtures.
 // Requests from React pass through the production Host/origin/auth checks,
 // inventory API, protected material store, application gate and scheduler.
 func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
@@ -50,106 +49,124 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 	app := NewServer(config.Config{Host: "127.0.0.1", OutputRoot: st.Root, StartupToken: "synthetic"}, jm, embed.FS{}, slog.Default(), vault)
 	t.Cleanup(app.Close)
 	var mutex sync.Mutex
-	var lists, creates, schedules, performance, bad, imports int
-	setObservedQuota := func(row map[string]any, id, remaining int) {
-		now := time.Now().UTC()
-		stamp := strconv.FormatInt(now.UnixNano(), 10)
-		row["id"], row["status"], row["schedulable"], row["last_used_at"] = id, "active", true, now
-		row["group_rate_multiplier"] = 1
-		extra, _ := row["extra"].(map[string]any)
-		if extra == nil {
-			extra = map[string]any{}
-			row["extra"] = extra
-		}
-		extra["codex_5h_used_percent"], extra["codex_7d_used_percent"] = 100-remaining, 100-remaining
-		extra["codex_5h_window_minutes"], extra["codex_7d_window_minutes"] = 300, 10080
-		extra["codex_usage_field_versions"] = map[string]string{
-			"codex_5h_used_percent": stamp, "codex_7d_used_percent": stamp,
-			"codex_5h_window_minutes": stamp, "codex_7d_window_minutes": stamp,
-		}
-	}
-	var rows []map[string]any
-	for index, remaining := range []int{5, 10, 8} {
-		number := strconv.Itoa(index)
-		row := map[string]any{"name": "external-" + number, "platform": "openai", "type": "oauth",
-			"credentials": map[string]any{"email": "external-" + number + "@example.invalid", "client_id": protocol.DefaultCodexClientID,
-				"chatgpt_account_id": "shared-workspace", "chatgpt_user_id": "external-" + number, "access_token": "test-access-" + number}}
-		setObservedQuota(row, 31+index, remaining)
-		rows = append(rows, row)
-	}
+	var lists, creates, forwards, scopeChecks, bad, imports int
+	var scopedRows = []any{map[string]any{"id": 31, "name": "visible account", "platform": "openai", "type": "oauth", "status": "active", "schedulable": true, "group_ids": []int{}, "credentials": map[string]any{"model_mapping": map[string]string{}}}}
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mutex.Lock()
 		defer mutex.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		if r.Header.Get("x-api-key") != "fixture-key" {
+		if r.Header.Get("x-api-key") != fixtureScopedKey || r.Method != http.MethodGet {
 			bad++
-			http.Error(w, "denied", 403)
+			http.Error(w, "unexpected Sub2API request", 403)
 			return
 		}
-		switch r.Method + " " + r.URL.Path {
-		case "GET /api/v1/admin/ops/ai/policy":
-			schedules++
-			io.WriteString(w, `{"code":0,"data":{"accounts":[]}}`)
-		case "POST /api/v1/admin/accounts/performance":
-			var request struct {
-				AccountIDs []int `json:"account_ids"`
-			}
-			if json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&request) != nil || len(request.AccountIDs) != len(rows) {
-				bad++
-				http.Error(w, "unexpected performance scope", 400)
-				return
-			}
-			performance++
-			data := map[int]any{}
-			for _, row := range rows {
-				id := row["id"].(int)
-				// Once the two uploads have finished, the first uploaded identity
-				// becomes paused before the scheduler's first automatic observation.
-				data[id] = map[string]any{"account_id": id, "paused": creates == 2 && id == 41}
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": data})
-		case "GET /api/v1/admin/accounts":
-			if r.URL.Query().Get("page") != "1" || r.URL.Query().Get("page_size") != "100" || r.URL.Query().Get("platform") != "openai" {
-				bad++
-				http.Error(w, "invalid list", 400)
-				return
-			}
+		switch r.URL.Path {
+		case "/api/v1/admin/accounts":
 			lists++
-			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"items": rows, "page": 1, "pages": 1, "page_size": 100, "total": len(rows)}})
-		case "POST /api/v1/admin/accounts":
-			creates++
-			var row map[string]any
-			if json.NewDecoder(io.LimitReader(r.Body, 128<<10)).Decode(&row) != nil || row["notes"] == nil || row["upstream_billing_probe_enabled"] != false || creates > 2 {
-				bad++
-				http.Error(w, "invalid create", 400)
-				return
-			}
-			grant, _ := row["credentials"].(map[string]any)
-			email, _ := grant["email"].(string)
-			if grant["chatgpt_account_id"] != "shared-workspace" || grant["refresh_token"] == "" || !strings.HasPrefix(email, "browser-") {
-				bad++
-				http.Error(w, "incorrect item", 400)
-				return
-			}
-			for _, existing := range rows {
-				creds, _ := existing["credentials"].(map[string]any)
-				if creds["email"] == email {
-					bad++
-					http.Error(w, "duplicate credential", http.StatusConflict)
-					return
-				}
-			}
-			setObservedQuota(row, 40+creates, 7)
-			rows = append(rows, row)
-			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": row})
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"items": scopedRows, "total": len(scopedRows), "page": 1, "page_size": 100}})
+		case "/api/v1/admin/ops/account-availability":
+			scopeChecks++
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"enabled": true, "timestamp": time.Now().UTC(), "platform": map[string]any{"openai": map[string]any{"platform": "openai", "total_accounts": 1}}, "account": map[string]any{"31": map[string]any{"account_id": 31, "platform": "openai"}}}})
 		default:
 			bad++
-			http.Error(w, "unsupported operation", 405)
+			http.Error(w, "unexpected Sub2API route", 404)
 		}
 	}))
 	defer api.Close()
-	if err := app.configureMonitor(sub2api.Config{BaseURL: api.URL, APIKey: "fixture-key"}, false, true); err != nil {
+	if err := app.configureMonitor(sub2api.Config{BaseURL: api.URL, APIKey: fixtureScopedKey}, false, true); err != nil {
 		t.Fatal(err)
+	}
+	type cpaAccount struct {
+		email, user string
+		file        map[string]any
+		remaining   int
+	}
+	rows := map[string]cpaAccount{}
+	for i, amount := range []int{5, 10, 8} {
+		id := strconv.Itoa(i)
+		rows["external-"+id+".json"] = cpaAccount{email: "ext-" + id + "@example.invalid", user: "ext-" + id, remaining: amount}
+	}
+	const credentialsPath = "/v8/management/credentials"
+	var firstUpload string
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mutex.Lock()
+		defer mutex.Unlock()
+		if r.Header.Get("Authorization") != "Bearer synthetic-cpa" {
+			bad++
+			http.Error(w, "bad key", 403)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method + " " + r.URL.Path {
+		case "GET " + credentialsPath:
+			lists++
+			files := []any{}
+			for name, row := range rows {
+				disabled := creates == 2 && name == firstUpload
+				item := map[string]any{"name": name, "auth_index": strings.TrimSuffix(name, ".json"), "type": "codex", "provider": "codex", "account_type": "oauth", "updated_at": time.Now().UTC(), "source": "file", "runtime_only": false, "status": "active", "disabled": disabled, "unavailable": false, "email": row.email, "id_token": map[string]any{"chatgpt_account_id": "shared-workspace", "plan_type": "plus"}}
+				if row.file != nil {
+					item["note"] = row.file["note"]
+				}
+				files = append(files, item)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"files": files, "total": len(files), "page": 1, "page_size": 100, "has_more": false, "observed_at": time.Now().UTC()})
+		case "GET " + credentialsPath + "/download":
+			row, ok := rows[r.URL.Query().Get("name")]
+			if !ok {
+				w.WriteHeader(404)
+				io.WriteString(w, `{"error":"file not found"}`)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(row.file)
+		case "POST " + credentialsPath:
+			name := r.URL.Query().Get("name")
+			var data map[string]any
+			if json.NewDecoder(io.LimitReader(r.Body, 128<<10)).Decode(&data) != nil || name == "" || data["note"] != strings.TrimSuffix(name, ".json") {
+				bad++
+				http.Error(w, "bad binding", 400)
+				return
+			}
+			email, _ := data["email"].(string)
+			user, _ := data["chatgpt_user_id"].(string)
+			if _, exists := rows[name]; exists || email == "" || user == "" {
+				bad++
+				http.Error(w, "duplicate or invalid account", 409)
+				return
+			}
+			rows[name] = cpaAccount{email: email, user: user, remaining: 7, file: data}
+			creates++
+			if firstUpload == "" {
+				firstUpload = name
+			}
+			io.WriteString(w, `{"status":"ok"}`)
+		case "POST /v8/management/requests/api-call":
+			forwards++
+			var q map[string]any
+			if json.NewDecoder(r.Body).Decode(&q) != nil || q["method"] != "GET" || q["url"] != "https://chatgpt.com/backend-api/wham/usage" {
+				bad++
+				http.Error(w, "bad usage request", 400)
+				return
+			}
+			index, _ := q["auth_index"].(string)
+			row, ok := rows[index+".json"]
+			if !ok {
+				bad++
+				http.Error(w, "unknown", 400)
+				return
+			}
+			window := func(seconds int) map[string]any {
+				return map[string]any{"limit_window_seconds": seconds, "used_percent": 100 - row.remaining}
+			}
+			upstream, _ := json.Marshal(map[string]any{"user_id": row.user, "account_id": "shared-workspace", "email": row.email, "plan_type": "plus", "rate_limit": map[string]any{"allowed": true, "limit_reached": false, "primary_window": window(18000), "secondary_window": window(604800)}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"status_code": 200, "body": string(upstream), "header": map[string][]string{"Date": {time.Now().UTC().Format(http.TimeFormat)}}})
+		default:
+			bad++
+			http.Error(w, "unexpected CPA route", 404)
+		}
+	}))
+	defer target.Close()
+	w := frontendRequest(app, http.MethodPost, "/api/cpa/settings", map[string]any{"baseUrl": target.URL, "adminApiKey": "synthetic-cpa", "revision": 0}, "synthetic")
+	if w.Code != 200 {
+		t.Fatalf("CPA fixture %d", w.Code)
 	}
 	handler := app.Handler()
 	downloadDir := inventoryBrowserScenario(t, assets, 1280, "light", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -162,16 +179,16 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 			mutex.Lock()
 			defer mutex.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]int{
-				"imports": imports, "targetRequests": lists + creates + schedules + performance + bad,
+				"imports": imports, "targetRequests": lists + creates + forwards + scopeChecks + bad,
 				"lists": lists, "creates": creates,
 			})
 			return
 		}
 		handler.ServeHTTP(w, r)
-		if r.Method == http.MethodPut && r.URL.Path == "/api/inventory/targets/sub2api/policy" {
+		if r.Method == http.MethodPut && r.URL.Path == "/api/inventory/targets/cpa/policy" {
 			// Start the production scheduler as soon as the scenario enables its
 			// first policy. This avoids synchronizing browser time with a Go ticker.
-			p, err := app.replenish.Status("sub2api")
+			p, err := app.replenish.Status("cpa")
 			if err == nil && p.Policy.Enabled {
 				app.StartInventory(t.Context())
 			}
@@ -198,7 +215,7 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 	}
 	mutex.Lock()
 	defer mutex.Unlock()
-	if imports != 1 || bad != 0 || lists < 4 || creates != 2 || schedules == 0 || performance == 0 {
-		t.Fatalf("inventory imports=%d, Sub2API list=%d create=%d schedule=%d performance=%d unexpected=%d", imports, lists, creates, schedules, performance, bad)
+	if imports != 1 || bad != 0 || lists < 4 || creates != 2 || forwards == 0 || scopeChecks == 0 {
+		t.Fatalf("inventory imports=%d, list=%d create=%d CPA usage=%d Sub2API scope=%d unexpected=%d", imports, lists, creates, forwards, scopeChecks, bad)
 	}
 }

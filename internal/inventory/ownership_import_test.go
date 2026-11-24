@@ -13,6 +13,60 @@ import (
 	"tosub2-go-port/internal/protocol"
 )
 
+func TestScopedImportUsesTargetLeaseAndOnlyBlocksLiveOrUncertainBindings(t *testing.T) {
+	r, protector := setup(t)
+	ctx := t.Context()
+	reopened := New(filepath.Dir(filepath.Dir(r.root)), protector)
+	release, err := r.LockSub2Target()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other, err := reopened.LockSub2Target(); !errors.Is(err, ErrConflict) {
+		if other != nil {
+			_ = other()
+		}
+		t.Fatalf("separate repository acquired occupied target: %v", err)
+	}
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+	assertConflict := func(instance string, want bool) {
+		t.Helper()
+		got, err := reopened.HasScopedImportConflict(ctx, instance)
+		if got != want || err != nil {
+			t.Fatalf("import conflict = %v, want %v: %v", got, want, err)
+		}
+	}
+	for _, rejected := range []bool{true, false} {
+		n := 1
+		if !rejected {
+			n = 2
+		}
+		i := importItem(t, r, n)
+		enableItem(t, r, i)
+		i, err = r.Claim(ctx, "sub2api", instance, 1, 1, "scoped-test-upload")
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertConflict(instance, false)
+		i = move(t, r, i, Update{State: "dispatching", Code: "upload_intent", Binding: "bound", Digest: hashParts("body")})
+		assertConflict(instance, true)
+		assertConflict("https://other.example.invalid", false)
+		if rejected {
+			move(t, r, i, Update{State: "quarantined", Code: "upload_rejected"})
+			assertConflict(instance, false)
+			continue
+		}
+		i = move(t, r, i, Update{State: "upload_unknown", Code: "response_lost"})
+		assertConflict(instance, true)
+		i = move(t, r, i, Update{State: "accepted", Code: "remote_accepted", RemoteID: "42"})
+		assertConflict(instance, true)
+		i = move(t, r, i, Update{State: "deleting", Code: "delete_intent", CleanupOperationID: "cleanup", CleanupConfigVersion: 1, CleanupPolicyVersion: 1})
+		move(t, r, i, Update{State: "deleted", Code: "absence_confirmed"})
+		assertConflict(instance, false)
+	}
+}
+
 func TestImportChecksEarlierTransfersAndConsumedRefresh(t *testing.T) {
 	r, p := setup(t)
 	ctx := t.Context()

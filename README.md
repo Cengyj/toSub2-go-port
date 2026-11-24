@@ -21,7 +21,7 @@ make build
 
 批量导入只保存账号；选择账号并点击“开始授权”才启动认证。
 
-支持选择推送到 **Sub2API 或 CLIProxyAPI（CPA）**：在“服务配置 → CPA”保存管理地址与管理密钥，在账号页或重登／2FA 弹窗选择推送目标。CPA 支持 ChatGPT/Codex 授权，BPS 授权仍使用 Sub2API。单条、批量及授权后自动推送使用相同目标规则，详见 [CPA 推送配置](docs/pure-go-runtime/cpa-upload.md)。
+支持选择推送到 **Sub2API 或 CLIProxyAPI（CPA）**：在“服务配置 → CPA”保存管理地址与管理密钥，在账号页或重登／2FA 弹窗选择推送目标。Sub2API 使用 Cengyj 2.24.3 的受限管理密钥，支持推送 ChatGPT/Codex 授权。BPS 授权需在目标服务处理。单条、批量及授权后自动推送使用相同目标规则，详见 [CPA 推送配置](docs/pure-go-runtime/cpa-upload.md)。
 
 控制台提供账号管理、回收站、服务配置和号池监控页面，支持暖灰、纯白、深色及跟随系统的主题。接码平台、邮件 API、Sub2API、CPA 和代理在服务配置中编辑；账号行直接提供重登授权、重置 2FA、移入回收站、上传和日志按钮，账号资料卡、下载等操作位于“更多”中，批量操作位于顶部工具栏。账号套餐以徽章展示，号池监控共用巡检开关、时间和套餐排除规则，选择 Sub2API 或 CPA 后保存生效；重登授权支持成功后自动上传，重置 2FA 可选择退出所有设备后重登并自动上传。组件结构与验证记录见 [前端重构](docs/pure-go-runtime/frontend-refactor.md)。
 

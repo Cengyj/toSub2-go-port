@@ -222,7 +222,7 @@ export function InventoryPolicy({token,target,targetSelectRef,onTargetChange,onA
       </div>
       <div className="inventory-remote-action">
         <div className="inventory-actions">{actionButton("cleanup-preview",FileText)}{actionButton("cleanup",Trash2,"secondary-button inventory-cleanup-button")}</div>
-        <p>{target === "cpa" ? "仅清理匹配上传绑定、当前授权被拒绝，且目标最近 10 分钟内确认无法刷新的凭证。" : "已核实的 Sub2API 版本缺少永久失效证据。可预览清理范围，删除请在目标控制台处理。"}</p>
+        <p>{target === "cpa" ? "仅清理匹配上传绑定、当前授权被拒绝，且目标最近 10 分钟内确认无法刷新的凭证。" : "受限管理接口没有永久失效证明。请在 Sub2API 管理台核对需要清理的账号。"}</p>
       </div>
       {!connection?.configured && status.fresh && <Notice>请先保存目标连接，再刷新观察或执行远端操作。</Notice>}
       {dirty && !pending && <Notice>远端操作等待策略草稿保存或放弃。</Notice>}
@@ -234,7 +234,7 @@ export function InventoryPolicy({token,target,targetSelectRef,onTargetChange,onA
       {visibleReceipt && <section className="inventory-latest-run" aria-label="最近操作回执"><RunDetail run={visibleReceipt}/></section>}
       {receipt && !visibleReceipt && <Notice>本次回执属于此前的策略或连接版本，可在运行记录中查看。</Notice>}
       <details className="inventory-policy-disclosure inventory-protocol"><summary><CircleHelp size={15} aria-hidden="true"/><span>目标协议能力与限制</span><ChevronDown size={15} aria-hidden="true"/></summary>
-        <p>{target === "sub2api" ? "Sub2API 分页读取 OpenAI 账号与已保存的用量窗口，支持分组。2.24.1 还读取 AI 调度范围及 performance 暂停状态，目标可能填充展示缓存。每个窗口需有独立的剩余百分比、匹配的时长与更新时间。已核实的清理限制适用于 2.24.1 和 0.2.24。" :
+        <p>{target === "sub2api" ? "新版 Sub2API 使用 accounts.read 分页读取账号，并通过 ops.read 与实时监控核对实例和分组范围。受限接口隐藏 OAuth 身份和额度窗口。存在无法辨认的 OAuth 记录时，库存会暂停上传；确认已保存的授权会继续保留待核实状态。" :
           "CPA 读取全部 Codex 授权文件，通过目标当前持有的授权向固定用量端点查询，同时核对管理转发与上游响应。管理列表不支持分组筛选。"}</p>
       </details>
     </section>

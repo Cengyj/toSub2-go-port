@@ -128,31 +128,26 @@ func runConsoleLoginUploadFixture(t *testing.T, cfg config.Config, manager *jobs
 		w.Header().Set("Content-Type", "application/json")
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/v1/admin/accounts":
-			io.WriteString(w, `{"data":{"items":[],"pages":1,"total":0}}`)
-		case "POST /api/v1/admin/accounts/batch":
+			io.WriteString(w, scopedEmptyAccounts)
+		case "POST /api/v1/admin/accounts/import/codex-session":
 			var payload struct {
-				Accounts []struct {
-					GroupIDs    []int `json:"group_ids"`
-					ProxyID     *int  `json:"proxy_id"`
-					Concurrency *int  `json:"concurrency"`
-					LoadFactor  *int  `json:"load_factor"`
-					Priority    *int  `json:"priority"`
-				} `json:"accounts"`
+				GroupIDs    []int  `json:"group_ids"`
+				Concurrency *int   `json:"concurrency"`
+				Content     string `json:"content"`
 			}
 			encoded, err := io.ReadAll(r.Body)
-			if err != nil || json.Unmarshal(encoded, &payload) != nil || len(payload.Accounts) != 1 {
-				t.Error("invalid numeric upload fields")
+			if err != nil || json.Unmarshal(encoded, &payload) != nil || payload.Content == "" {
+				t.Error("invalid scoped Codex session import")
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			account := payload.Accounts[0]
-			if !reflect.DeepEqual(account.GroupIDs, []int{7}) || account.Concurrency == nil || *account.Concurrency != 2 {
+			if !reflect.DeepEqual(payload.GroupIDs, []int{7}) || payload.Concurrency == nil || *payload.Concurrency != 2 {
 				t.Error("browser upload options were not preserved")
 			}
 			if !bytes.Contains(encoded, []byte("fixture-refresh")) || bytes.Contains(encoded, []byte("fixture-session")) {
 				t.Error("upload changed committed grant boundary")
 			}
-			io.WriteString(w, `{"created":1}`)
+			io.WriteString(w, scopedImportCreated)
 		default:
 			t.Errorf("unexpected downstream mutation: %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(400)
@@ -161,7 +156,7 @@ func runConsoleLoginUploadFixture(t *testing.T, cfg config.Config, manager *jobs
 	defer remote.Close()
 	// Match the browser's saved text options, including its blank defaults.
 	result := request("POST", "/api/sub2api/upload", map[string]any{"ids": []string{id}, "config": map[string]any{
-		"baseUrl": remote.URL, "adminApiKey": "synthetic-admin", "groupIds": []string{"7"},
+		"baseUrl": remote.URL, "adminApiKey": testSub2Key, "groupIds": []string{"7"},
 		"proxyId": "", "concurrency": "2", "loadFactor": "", "priority": "",
 	}}, 200)
 	var receipt struct {
@@ -173,7 +168,7 @@ func runConsoleLoginUploadFixture(t *testing.T, cfg config.Config, manager *jobs
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if !reflect.DeepEqual(calls, []string{"GET /api/v1/admin/accounts", "POST /api/v1/admin/accounts/batch"}) {
+	if !reflect.DeepEqual(calls, []string{"POST /api/v1/admin/accounts/import/codex-session"}) {
 		t.Fatalf("remote actions repeated: %v", calls)
 	}
 }

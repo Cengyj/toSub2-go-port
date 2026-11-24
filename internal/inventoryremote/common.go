@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/mail"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -311,20 +310,4 @@ func subReadError(err error) error {
 		return ErrManagementDenied
 	}
 	return ErrIncomplete
-}
-func versionTime(x any) time.Time {
-	var value string
-	switch v := x.(type) {
-	case string:
-		value = v
-	case json.Number:
-		value = v.String()
-	default:
-		return time.Time{}
-	}
-	ns, err := strconv.ParseInt(value, 10, 64)
-	if err != nil || ns <= 0 {
-		return time.Time{}
-	}
-	return time.Unix(0, ns).UTC()
 }

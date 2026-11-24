@@ -42,7 +42,7 @@ func savePoolPolicy(t *testing.T, s *Server, target string, enabled bool) {
 func connectSharedMonitors(t *testing.T, s *Server, sub2URL, cpaURL string) {
 	t.Helper()
 	for path, body := range map[string]map[string]any{
-		"/api/sub2api/monitor": {"config": map[string]any{"baseUrl": sub2URL, "adminApiKey": "shared-sub2-test-key", "groupIds": []int{7}}},
+		"/api/sub2api/monitor": {"config": map[string]any{"baseUrl": sub2URL, "adminApiKey": fixtureScopedKey, "groupIds": []int{7}}},
 		"/api/cpa/settings":    {"baseUrl": cpaURL, "adminApiKey": "shared-cpa-test-key", "revision": s.publicCPASettings()["revision"], "priority": 11, "weight": 0},
 	} {
 		w := frontendRequest(s, http.MethodPost, path, body, "test")
@@ -105,7 +105,7 @@ func TestPoolMonitorSchedulesOnlySelectedService(t *testing.T) {
 	var subReads, cpaReads atomic.Int32
 	sub2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		subReads.Add(1)
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"items": []any{}}})
+		writeScopedList(w)
 	}))
 	defer sub2.Close()
 	cpa := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -148,7 +148,7 @@ func TestPoolMonitorSchedulesOnlySelectedService(t *testing.T) {
 func TestPoolMonitorMigrationAndMalformedSharedFileFailClosed(t *testing.T) {
 	s, _ := newMonitorTestServer(t)
 	t.Setenv("SUB2API_MONITOR_INTERVAL_MS", "500")
-	if err := s.configureMonitor(sub2api.Config{BaseURL: "https://sub2.synthetic.invalid", APIKey: "migration-key", ExcludedPlanTypes: []string{"team"}}, true, false); err != nil {
+	if err := s.configureMonitor(sub2api.Config{BaseURL: "https://sub2.synthetic.invalid", APIKey: fixtureScopedKey, ExcludedPlanTypes: []string{"team"}}, true, false); err != nil {
 		t.Fatal(err)
 	}
 	configureCPAMonitorFixture(t, s, "https://cpa.synthetic.invalid", true, []string{"free"})
@@ -290,7 +290,7 @@ func TestPoolMonitorSwitchInvalidatesQueuedOldTarget(t *testing.T) {
 	}
 }
 func bytesContainSecret(data []byte) bool {
-	return strings.Contains(string(data), "shared-sub2-test-key") || strings.Contains(string(data), "shared-cpa-test-key")
+	return strings.Contains(string(data), fixtureScopedKey) || strings.Contains(string(data), "shared-cpa-test-key")
 }
 
 func TestPoolMonitorMigratesSoleCPAPolicyAndRejectsInvalidWrites(t *testing.T) {

@@ -27,6 +27,7 @@ import {
   BROWSER_SECRET_SETTINGS_KEYS,
   INVENTORY_TARGET_PREFERENCE_KEY,
   countBatchLines,
+  hasSub2ApiConnection,
   parseEmailFilter,
   readLocalSetting,
   writeLocalTextSetting,
@@ -210,8 +211,9 @@ export function App() {
     } catch (requestError) { setError(requestError.message); }
   }
 
-  const uploadConfigured = uploadTarget === "cpa" ? cpa.configured : Boolean(sub2api.settings.baseUrl.trim() && sub2api.settings.adminApiKey.trim());
-  const uploadTargets = { sub2api: { available: Boolean(features.sub2apiUpload), configured: Boolean(sub2api.settings.baseUrl.trim() && sub2api.settings.adminApiKey.trim()) }, cpa: { available: features.cpaUpload === true, configured: cpa.configured } };
+  const sub2Configured = hasSub2ApiConnection(sub2api.settings);
+  const uploadConfigured = uploadTarget === "cpa" ? cpa.configured : sub2Configured;
+  const uploadTargets = { sub2api: { available: Boolean(features.sub2apiUpload), configured: sub2Configured }, cpa: { available: features.cpaUpload === true, configured: cpa.configured } };
   uploadTargets.sub2api.ready = uploadTargets.sub2api.configured && sub2api.ready && !sub2api.saving;
   uploadTargets.sub2api.status = sub2api.saving ? "正在保存配置" : !sub2api.ready ? "配置待核实" : uploadTargets.sub2api.configured ? "已配置" : "未配置";
   uploadTargets.cpa.ready = cpa.configured && !cpa.loading && !cpa.saving && !cpa.error;

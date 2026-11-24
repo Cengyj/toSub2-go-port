@@ -10,6 +10,8 @@ type AuthorizationGateError struct {
 
 func (e *AuthorizationGateError) Error() string {
 	switch e.Reason {
+	case "inventory_binding":
+		return "目标已有库存绑定或待核实派发。受限导入由服务端选择更新对象，请在目标服务核对后处理"
 	case "degraded":
 		return "模型检测未达到配置阈值，已按策略停止上传；已保存授权仍保留"
 	case "failed":
@@ -41,16 +43,6 @@ func (c *Client) checkAuthorizationSync(ctx context.Context, account map[string]
 		}
 	}
 	return ctx.Err()
-}
-
-func (c *Client) checkExistingAccountMutation(ctx context.Context, id string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if c.cfg.BeforeExistingAccountMutation != nil {
-		return c.cfg.BeforeExistingAccountMutation(ctx, id)
-	}
-	return nil
 }
 
 const ProjectMarkerField = "tosub2_upload_marker"

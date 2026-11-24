@@ -93,7 +93,7 @@ func TestUploadIdentityValidationDoesNotDependOnQualityPolicy(t *testing.T) {
 			if err != nil || settings.Enabled {
 				t.Fatal("fixture must use disabled optional scoring")
 			}
-			w := frontendRequest(s, http.MethodPost, "/api/sub2api/upload", map[string]any{"ids": []string{job.ID}, "config": map[string]any{"baseUrl": remote.URL, "adminApiKey": "synthetic-key"}}, "test")
+			w := frontendRequest(s, http.MethodPost, "/api/sub2api/upload", map[string]any{"ids": []string{job.ID}, "config": map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey}}, "test")
 			if w.Code < 400 || calls.Load() != 0 || strings.Contains(w.Body.String(), c["access_token"].(string)) {
 				t.Fatal("contradictory identity reached remote or leaked", w.Code, calls.Load())
 			}

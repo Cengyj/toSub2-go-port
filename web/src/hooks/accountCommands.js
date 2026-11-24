@@ -3,7 +3,7 @@ import { apiFetch, countBatchLines, localTimestamp, mergeJobs, saveDownloadRespo
 import { browserTimeZone } from "../lib/accountExpiration.js";
 import { authorizationMethodLabel, normalizeAuthorizationMethod } from "../lib/authorizationMethod.js";
 import { pendingTotpIntent, acknowledgeTotpIntent } from "../lib/totpIntent.js";
-import { CPA_AUTHORIZATION_HELP, normalizeUploadTarget, uploadTargetConflict, uploadTargetLabel } from "../lib/uploadTarget.js";
+import { uploadAuthorizationHelp, normalizeUploadTarget, uploadTargetConflict, uploadTargetLabel } from "../lib/uploadTarget.js";
 import { describeBatchSubmission, describeUpload, uploadBlockedJob } from "../lib/jobPresentation.js";
 import { decodeBatchSubmission, decodeCancellationReceipt, decodeImportReceipt, decodeSingleSubmission, decodeUploadReceipt } from "../lib/accountCommandOutcome.js";
 import { useRemovedRowFocus } from "./removalFocus.js";
@@ -106,7 +106,7 @@ export function useAccountCommands({ token, features, accounts, settings, feedba
   }
   function validateUploadWorkflow(target, method) {
     const { uploadTargets, cpa } = latest.current.settings;
-    if (uploadTargetConflict(target, method)) throw new Error(CPA_AUTHORIZATION_HELP);
+    if (uploadTargetConflict(target, method)) throw new Error(uploadAuthorizationHelp(target));
     if (target === "cpa" && (!latest.current.features.cpaUpload || !cpa.configured)) throw new Error("请先读取并保存 CPA 配置，再提交自动上传。");
     if (!uploadTargets[target]?.ready) throw new Error("上传配置尚未核实，请先在配置页确认保存结果。");
   }
@@ -117,7 +117,7 @@ export function useAccountCommands({ token, features, accounts, settings, feedba
     if (selected.some(uploadBlockedJob)) return "请等待选中账号的当前流程结束或完成本地保存；2FA 结果未确认时需人工处理。";
     if (!selected.some(job => job.canDownload)) return "选中账号暂无可上传的授权，请先完成授权后重新选择。";
     if (!uploadTargets[target]?.available) return "当前服务不支持该上传目标，请重新选择。";
-    if (target === "cpa" && selected.some(job => uploadTargetConflict(target, job.authorizationMethod))) return "CPA 仅支持 ChatGPT / Codex 授权，请取消选择 BPS 账号，或切换至 Sub2API。";
+    if (selected.some(job => uploadTargetConflict(target, job.authorizationMethod))) return target === "cpa" ? "CPA 仅支持 ChatGPT / Codex 授权，请取消选择 BPS 账号。" : "Sub2API 受限导入无法设置 BPS 路由，请取消选择 BPS 账号。";
     if (target === "cpa" && selected.some(job => !job.canDownload)) return "CPA 需要每个选中账号都有已保存的授权，请取消选择尚无授权的账号。";
     if (!uploadTargets[target].ready) {
       if (target === "cpa") return cpa.loading || cpa.saving ? "CPA 配置正在读取或保存，请稍候。" : !cpa.loaded || cpa.error || cpa.uncertain ? "CPA 配置尚未核实，请读取当前配置后再上传。" : "请先配置 CPA 管理地址和管理密钥。";

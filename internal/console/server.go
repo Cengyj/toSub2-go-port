@@ -83,6 +83,7 @@ type Server struct {
 	monitorWake          chan struct{}
 	monitorVault         credentials.Store
 	monitorKeyPersistent bool
+	monitorKeyError      string
 	inventorySub2Ref     string // protected reference verified against the active key
 	cpaMu                sync.Mutex
 	cpa                  cpaSettingsState
@@ -1271,6 +1272,12 @@ func (s *Server) sub2API(w http.ResponseWriter, r *http.Request) {
 	if key == "" {
 		key = req.APIKey
 	}
+	if key != "" {
+		if err := sub2api.ValidateScopedAdminKey(key); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 	openaiRequestTimezone := ""
 	if len(req.OpenAIRequestTimezone) != 0 {
 		var value any
@@ -1334,9 +1341,6 @@ func (s *Server) sub2API(w http.ResponseWriter, r *http.Request) {
 		defer release()
 		r = r.WithContext(ctx)
 		application.TrackSub2GrantTransfers(s.inventory, &clientConfig)
-		clientConfig.BeforeExistingAccountMutation = func(ctx context.Context, id string) error {
-			return application.CheckInventoryOwnership(ctx, s.inventory, "sub2api", req.BaseURL, "", id)
-		}
 		clientConfig.BeforeAuthorizationSync = func(ctx context.Context, account map[string]any) error {
 			if err := s.inventory.CheckLegacyUpload(ctx, account); err != nil {
 				return err
@@ -1462,17 +1466,23 @@ func (s *Server) sub2API(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, 200, map[string]any{"groups": v})
 	case "/api/sub2api/options":
+		result := map[string]any{}
 		g, e := client.Groups(r.Context())
-		if e != nil {
+		if sub2api.IsRemoteStatus(e, http.StatusForbidden) {
+			result["groupWarning"] = "未获准读号池，请为目标分组授予 groups.models.read 或使用 groups.read。"
+		} else if e != nil {
 			writeError(w, 400, e.Error())
 			return
 		}
 		p, e := client.Proxies(r.Context())
-		if e != nil {
+		if sub2api.IsRemoteStatus(e, http.StatusForbidden) {
+			result["proxyWarning"] = "未获准读代理，可继续使用已选号池。如需选择代理，请授予 proxies.read。"
+		} else if e != nil {
 			writeError(w, 400, e.Error())
 			return
 		}
-		writeJSON(w, 200, map[string]any{"groups": g, "proxies": p})
+		result["groups"], result["proxies"] = g, p
+		writeJSON(w, 200, result)
 	case "/api/sub2api/upload":
 		payload := submittedPayload
 		var repairUploads []*jobs.Job
@@ -1566,9 +1576,8 @@ func (s *Server) sub2API(w http.ResponseWriter, r *http.Request) {
 			if sub2api.IsMutationOutcomeUnknown(e) {
 				outcome = "unknown"
 			}
-			// Updated credentials remain committed even when clearing a prior
-			// error or restoring scheduling fails. Complete success stays zero
-			// in that case, but the browser must still show partial progress.
+			// Earlier single-account receipts remain valid if a later import
+			// fails or its outcome can no longer be confirmed.
 			for _, key := range []string{"success", "updated", "created"} {
 				if confirmed, _ := result[key].(float64); confirmed > 0 {
 					outcome = "partial"

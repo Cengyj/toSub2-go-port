@@ -145,6 +145,11 @@ func TestSourceScopeManualProofAndGroup(t *testing.T) {
 	check("sub2api", []remote.Record{changed}, 0, ErrProjectIdentity)
 	manual.ProjectMarker = ""
 	check("sub2api", []remote.Record{manual}, 0, nil)
+	raw := observation([]remote.Record{{RemoteID: "42", InScope: true, State: remote.Unknown}})
+	raw.IdentitiesRedacted = true
+	if scoped, err := x.svc.scopeObservation(t.Context(), "sub2api", p, x.c, raw, nil); !errors.Is(err, ErrProjectIdentity) || scoped.Complete {
+		t.Fatal("historical project upload disappeared from a redacted scope")
+	}
 }
 
 func TestSourceScopeExcludesExistingLinkFromProject(t *testing.T) {
@@ -170,63 +175,55 @@ func TestSourceScopeExcludesExistingLinkFromProject(t *testing.T) {
 	}
 }
 
-func TestSourceScopeAtSub2CreatePreflight(t *testing.T) {
-	for _, project := range []bool{false, true} {
-		name := "external row does not close gap"
-		if project {
-			name = "confirmed project row closes gap"
+func TestScopedSub2IdentityChangeStopsInventoryBeforeSend(t *testing.T) {
+	x := setup(t)
+	stock := x.add(t, 1, true)
+	var reads, writes atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var data map[string]any
+		switch r.URL.Path {
+		case "/api/v1/admin/accounts":
+			rows := []any{}
+			if reads.Add(1) > 1 {
+				rows = append(rows, map[string]any{"id": 13, "name": "someone", "platform": "openai", "type": "oauth", "group_ids": []int{}, "notes": nil, "status": "active", "schedulable": true, "credentials": map[string]any{"model_mapping": map[string]any{}}})
+			}
+			data = map[string]any{"items": rows, "total": len(rows), "page": 1, "page_size": 100}
+		case "/api/v1/admin/ops/account-availability":
+			accounts, platforms := map[string]any{}, map[string]any{}
+			if reads.Load() > 1 {
+				accounts["13"] = map[string]any{"account_id": 13, "platform": "openai", "is_available": true}
+				platforms["openai"] = map[string]any{"platform": "openai", "total_accounts": 1}
+			}
+			data = map[string]any{"enabled": true, "timestamp": time.Now().UTC(), "account": accounts, "platform": platforms}
+		default:
+			writes.Add(1)
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(400)
+			return
 		}
-		t.Run(name, func(t *testing.T) {
-			x := setup(t)
-			x.add(t, 1, true)
-			newRow := map[string]any{"platform": "openai", "type": "oauth", "id": 13, "name": "other", "status": "active", "schedulable": true,
-				"last_used_at": time.Now().UTC(),
-				"credentials": map[string]any{"client_id": protocol.DefaultCodexClientID, "email": "other@example.invalid", "chatgpt_user_id": "other",
-					"chatgpt_account_id": "workspace", "access_token": "fixture-access", "refresh_token": "fixture-refresh", "expires_at": "2099-01-01T00:00:00Z"}}
-			var reads, writes atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/api/v1/admin/accounts" {
-					t.Errorf("unexpected preflight URL %s", r.URL.Path)
-					w.WriteHeader(404)
-					return
-				}
-				if r.Method == http.MethodPost {
-					writes.Add(1)
-					w.WriteHeader(400) // Assert the send boundary, without accepting an account.
-					return
-				}
-				rows := []map[string]any{}
-				if reads.Add(1) > 1 {
-					rows = append(rows, newRow)
-				}
-				_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{
-					"items": rows, "total": len(rows), "pages": 1, "page": 1, "page_size": 100}})
-			}))
-			defer server.Close()
-			x.c.BaseURL = server.URL
-			var err error
-			x.c.Adapter, err = remote.NewSub2API(sub2api.Config{BaseURL: server.URL, APIKey: "fixture"}, sub2api.UploadOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if project {
-				marker, err := x.repo.ProjectUploadMarker(t.Context(), "sub2api", server.URL, newRow, "13")
-				if err != nil || marker == "" {
-					t.Fatal("missing manual project receipt", err)
-				}
-				newRow["extra"] = map[string]any{sub2api.ProjectMarkerField: marker}
-			}
-			p := DefaultPolicy()
-			p.SourceScope, p.TargetCount, p.ConfigRevision = SourceProject, 1, x.c.Revision
-			p, err = x.svc.Save(t.Context(), "sub2api", p)
-			if err != nil {
-				t.Fatal(err)
-			}
-			run, err := x.svc.Act(t.Context(), "sub2api", "execute", newID(), p.Revision, x.c.Revision)
-			if err != nil || project && (writes.Load() != 0 || run.Code != "gap_rechecked") ||
-				!project && (writes.Load() != 1 || run.Code != "upload_rejected") {
-				t.Fatal("create preflight", run.Code, writes.Load(), err)
-			}
-		})
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": data})
+	}))
+	defer server.Close()
+	x.c.BaseURL = server.URL
+	var err error
+	x.c.Adapter, err = remote.NewSub2API(sub2api.Config{BaseURL: server.URL, APIKey: "adm_sc_aaaaaaaaaaaaaaaaaaaaaaaa_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}, sub2api.UploadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := DefaultPolicy()
+	p.SourceScope, p.TargetCount, p.ConfigRevision = SourceProject, 1, x.c.Revision
+	p, err = x.svc.Save(t.Context(), "sub2api", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := x.svc.Act(t.Context(), "sub2api", "execute", newID(), p.Revision, x.c.Revision)
+	if err != nil || writes.Load() != 0 || run.Code != "scoped_identity_unavailable" || run.Dispatched != 0 {
+		t.Fatal("scope changed at send boundary", run.Code, writes.Load(), err)
+	}
+	for _, item := range stock {
+		after, err := x.repo.Get(t.Context(), item.ID)
+		if err != nil || after.State != "available" {
+			t.Fatal("before-send scope rejection consumed item", err, after.State)
+		}
 	}
 }

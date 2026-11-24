@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
 	"tosub2-go-port/internal/transport"
 )
 
@@ -20,7 +19,7 @@ func TestSub2APIReadsRecoverButReachedWritesAreNeverReplayed(t *testing.T) {
 		t.Run(method, func(t *testing.T) {
 			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != method || r.Header.Get("x-api-key") != "fixture-secret" {
+				if r.Method != method || r.Header.Get("x-api-key") != testScopedKey {
 					t.Error("request method or authentication changed")
 				}
 				if calls.Add(1) <= 2 {
@@ -32,10 +31,10 @@ func TestSub2APIReadsRecoverButReachedWritesAreNeverReplayed(t *testing.T) {
 					_ = conn.Close()
 					return
 				}
-				_, _ = fmt.Fprint(w, `{"data":[]}`)
+				_, _ = fmt.Fprint(w, `{"code":0,"data":[]}`)
 			}))
 			defer server.Close()
-			client := New(Config{BaseURL: server.URL, APIKey: "fixture-secret"})
+			client := New(Config{BaseURL: server.URL, APIKey: testScopedKey})
 			var out any
 			err := client.request(t.Context(), method, "api/v1/admin/accounts", map[string]any{"credentials": "fixture"}, &out)
 			if method == http.MethodGet {
@@ -51,10 +50,13 @@ func TestSub2APIReadsRecoverButReachedWritesAreNeverReplayed(t *testing.T) {
 
 func TestSub2APIMutationRetriesOnlyProvenUnsentConnectionFailure(t *testing.T) {
 	var received atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { received.Add(1); _, _ = fmt.Fprint(w, `{"ok":true}`) }))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		received.Add(1)
+		_, _ = fmt.Fprint(w, `{"code":0,"data":{"id":1,"status":"active"}}`)
+	}))
 	defer server.Close()
 	var dials atomic.Int32
-	client := New(Config{BaseURL: server.URL, APIKey: "fixture-secret"})
+	client := New(Config{BaseURL: server.URL, APIKey: testScopedKey})
 	client.http.Transport = &http.Transport{DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 		if dials.Add(1) <= 2 {
 			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: transportFixtureTimeout{}}
@@ -76,7 +78,7 @@ func TestSub2APIPermanentHTTPRejectionIsNotRetried(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); w.WriteHeader(http.StatusUnauthorized) }))
 	defer server.Close()
-	client := New(Config{BaseURL: server.URL, APIKey: "fixture-secret", OnRetry: func(transport.ReadRetryEvent) { t.Error("HTTP rejection triggered network retry") }})
+	client := New(Config{BaseURL: server.URL, APIKey: testScopedKey, OnRetry: func(transport.ReadRetryEvent) { t.Error("HTTP rejection triggered network retry") }})
 	_, err := client.Groups(t.Context())
 	if !IsRemoteStatus(err, http.StatusUnauthorized) || calls.Load() != 1 {
 		t.Fatal("HTTP rejection was replayed", err)
@@ -96,7 +98,7 @@ func TestSub2APINetworkExhaustionPreservesSafeCount(t *testing.T) {
 	}))
 	defer server.Close()
 	var events []transport.ReadRetryEvent
-	client := New(Config{BaseURL: server.URL, APIKey: "fixture-secret", OnRetry: func(event transport.ReadRetryEvent) { events = append(events, event) }})
+	client := New(Config{BaseURL: server.URL, APIKey: testScopedKey, OnRetry: func(event transport.ReadRetryEvent) { events = append(events, event) }})
 	_, err := client.Groups(t.Context())
 	if err == nil || calls.Load() != 3 || len(events) != 3 || !events[2].Exhausted || !strings.Contains(SafeError(err), "共 3 次请求") || strings.Contains(err.Error(), "fixture-secret") {
 		t.Fatalf("incorrect safe network exhaustion: requests=%d events=%d error=%v", calls.Load(), len(events), err)
@@ -112,11 +114,11 @@ func TestSub2APIConfiguredTimeoutHasIndependentRetryBudget(t *testing.T) {
 	var received atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		received.Add(1)
-		_, _ = fmt.Fprint(w, `{"data":[]}`)
+		_, _ = fmt.Fprint(w, `{"code":0,"data":[]}`)
 	}))
 	defer server.Close()
 	var dials, retries atomic.Int32
-	client := New(Config{BaseURL: server.URL, APIKey: "fixture-secret", Timeout: 20 * time.Millisecond, OnRetry: func(event transport.ReadRetryEvent) {
+	client := New(Config{BaseURL: server.URL, APIKey: testScopedKey, Timeout: 20 * time.Millisecond, OnRetry: func(event transport.ReadRetryEvent) {
 		if !event.Exhausted {
 			retries.Add(1)
 		}
@@ -147,7 +149,7 @@ func TestSub2APICallerCancellationPreservesUnsentEvidence(t *testing.T) {
 			}
 			defer cancel()
 			dialStarted := make(chan struct{})
-			client := New(Config{BaseURL: "http://fixture.invalid", APIKey: "fixture-secret", OnRetry: func(transport.ReadRetryEvent) {
+			client := New(Config{BaseURL: "http://fixture.invalid", APIKey: testScopedKey, OnRetry: func(transport.ReadRetryEvent) {
 				t.Error("caller cancellation triggered a retry")
 			}})
 			client.http.Transport = &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {

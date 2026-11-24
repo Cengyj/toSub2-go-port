@@ -163,7 +163,7 @@ func TestFrontendProtectedSub2ApplySavedBindsRevisionAndRejectsConflict(t *testi
 	vm := frontendInsightsVM(t, "hooks/sub2apiSettings.js")
 	frontendPollingRun(t, vm, `
 function renderSub2(){hookCursor=0;const value=Insights.useSub2ApiSettings({token:"A",enabled:false,activePage:"settings",settingsTab:"sub2api",protectedStorage:true});for(const run of effectQueue.splice(0))run();return value;}
-var config={baseUrl:"https://synthetic.invalid",adminApiKey:"synthetic-key",groupIds:[]};
+var config={baseUrl:"https://synthetic.invalid",adminApiKey:"`+fixtureScopedKey+`",groupIds:[]};
 storage.delete("chatgpt-onboarding.sub2api-upload-settings-v1");
 renderSub2();ok(requests[0],{version:1,scope:"sub2api",revision:7,config,credentialPersistence:"secure",verified:false,applied:false});
 `)

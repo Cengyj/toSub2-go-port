@@ -80,8 +80,8 @@ respondCPA(1,{...cpaReady,revision:2,priority:7,intervalMinutes:5,cooldownMinute
 func TestFrontendMonitorZeroCooldownFormPreservesIntervalMinimum(t *testing.T) {
 	vm := frontendAutoRepairComponentVM(t, "shell")
 	frontendPollingRun(t, vm, `
-var draft={target:"sub2api",enabled:true,excludedPlanTypes:[],intervalMinutes:"5",cooldownMinutes:"5"},saves=0;
-const props={target:"sub2api",status:{configured:true,enabled:true},available:true,policy:{loaded:true,setDraft(update){draft=typeof update==="function"?update(draft):update;},save(){saves++;},reload(){}}};
+var draft={target:"cpa",enabled:true,excludedPlanTypes:[],intervalMinutes:"5",cooldownMinutes:"5"},saves=0;
+const props={target:"cpa",status:{configured:true,enabled:true},available:true,policy:{loaded:true,setDraft(update){draft=typeof update==="function"?update(draft):update;},save(){saves++;},reload(){}}};
 function renderTiming(){hookCursor=0;return RepairUI.MonitorPage({...props,policy:{...props.policy,draft}});}
 var tree=renderTiming();
 const interval=findMatching(tree,node=>node.type==="input"&&node.props.name==="pool-monitor-interval");

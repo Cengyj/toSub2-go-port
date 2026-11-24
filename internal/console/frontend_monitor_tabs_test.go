@@ -28,7 +28,7 @@ tab(tree,"config").props.onClick();tree=renderMonitor();
 const target=findMatching(panel(tree,"config"),node=>node.type==="select"&&node.props["aria-label"]==="巡检对象");
 assert(target.props.value==="cpa"&&findMatching(panel(tree,"config"),node=>node.props?.["aria-label"]==="巡检间隔（分钟）").props.value==="17","record navigation replaced the unsaved target or time rule");
 assert(JSON.stringify(draft)===before&&saves===0&&checks===0&&configures===0&&requests.length===0,"switching monitor tabs saved rules, checked accounts, or discarded the draft");
-assert(content(panel(tree,"records")).includes("已更新账号")&&!content(panel(tree,"records")).includes("已检查授权文件"),"record tab relabeled the saved Sub2 results as the pending CPA target");
+assert(content(panel(tree,"records")).includes("身份待核实")&&!content(panel(tree,"records")).includes("已检查授权文件"),"record tab relabeled the saved Sub2 results as the pending CPA target");
 `)
 }
 

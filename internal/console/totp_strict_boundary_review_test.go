@@ -28,6 +28,7 @@ func TestStrictTOTPManualUploadStopsWhenResetStartsAfterPreflight(t *testing.T) 
 		t.Run(map[bool]string{false: "selected-ids", true: "raw-without-ids"}[raw], func(t *testing.T) {
 			s, m := newMonitorTestServer(t)
 			m.SetCredentialStore(&monitorMemoryVault{values: map[string]credentials.Credentials{}})
+			first := savedManualUploadFixture(t, s, m, "strict-upload-first")
 			job := importTOTPActionFixture(t, m, "strict-upload-race", true)
 			if err := writeFlowExport(s.cfg.OutputRoot, job.ID, job.Email); err != nil {
 				t.Fatal(err)
@@ -39,18 +40,26 @@ func TestStrictTOTPManualUploadStopsWhenResetStartsAfterPreflight(t *testing.T) 
 			t.Cleanup(unblock)
 			var writes atomic.Int32
 			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method == http.MethodGet {
-					lookupOnce.Do(func() { close(lookup) })
-					select {
-					case <-release:
-					case <-r.Context().Done():
-						return
-					}
-					_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"items": []any{}, "pages": 1}})
+				if r.Method != http.MethodPost || r.URL.Path != scopedImportEndpoint {
+					t.Error("unexpected management request")
+					http.NotFound(w, r)
+					return
+				}
+				var body struct{ Content string }
+				var grant struct{ Email string }
+				if json.NewDecoder(r.Body).Decode(&body) != nil || json.Unmarshal([]byte(body.Content), &grant) != nil || grant.Email != first.Email {
+					t.Error("reset account grant reached the remote importer")
+					w.WriteHeader(400)
 					return
 				}
 				writes.Add(1)
-				_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"created": 1}})
+				lookupOnce.Do(func() { close(lookup) })
+				select {
+				case <-release:
+					writeScopedReceipt(w, "created", 9)
+				case <-r.Context().Done():
+				}
+
 			}))
 			t.Cleanup(func() { unblock(); remote.Close() })
 			m.SetRunner(func(ctx context.Context, active *jobs.Job, _ func(jobs.JobEvent)) error {
@@ -62,18 +71,18 @@ func TestStrictTOTPManualUploadStopsWhenResetStartsAfterPreflight(t *testing.T) 
 			})
 			m.Start()
 			t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
-			body := map[string]any{"baseUrl": remote.URL, "adminApiKey": "synthetic-admin-key"}
+			body := map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey}
 			if raw {
-				body["payload"] = strictReviewUploadPayload(job.Email)
+				body["payload"] = map[string]any{"accounts": append(strictReviewUploadPayload(first.Email)["accounts"].([]any), strictReviewUploadPayload(job.Email)["accounts"].([]any)...)}
 			} else {
-				body["ids"] = []string{job.ID}
+				body["ids"] = []string{first.ID, job.ID}
 			}
 			completed := make(chan *httptest.ResponseRecorder, 1)
 			go func() { completed <- frontendRequest(s, http.MethodPost, "/api/sub2api/upload", body, "test") }()
 			select {
 			case <-lookup:
 			case <-time.After(5 * time.Second):
-				t.Fatal("upload never reached the read-only lookup after preflight")
+				t.Fatal("first scoped import was not sent after full preflight")
 			}
 			if _, err := m.QueueOperation(job.ID, "reset-2fa", nil); err != nil {
 				t.Fatal(err)
@@ -95,7 +104,7 @@ func TestStrictTOTPManualUploadStopsWhenResetStartsAfterPreflight(t *testing.T) 
 			case <-time.After(5 * time.Second):
 				t.Fatal("neither reset admission canceled upload nor reset acquired the account")
 			}
-			if writes.Load() != 0 || response.Code < 400 {
+			if writes.Load() != 1 || response.Code < 400 {
 				t.Fatalf("preflight released account before upload mutation: writes=%d status=%d body=%s", writes.Load(), response.Code, response.Body.String())
 			}
 		})

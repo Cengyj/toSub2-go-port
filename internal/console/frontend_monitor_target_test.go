@@ -138,7 +138,7 @@ var tree=RepairUI.MonitorPage(props);
 const liveSummary=findMatching(tree,node=>node.type==="aside"&&node.props.className==="monitor-live-summary"&&node.props["aria-label"]==="当前巡检状态");
 const activeTarget=liveSummary&&findMatching(liveSummary,node=>node.props.className==="monitor-active-target");
 assert(content(tree).includes("保存后切换至 CPA")&&activeTarget&&content(activeTarget)==="Sub2API","draft target mislabeled the currently active monitor");
-assert(content(tree).includes("已更新账号")&&!content(tree).includes("已检查授权文件"),"pending CPA target relabeled actual Sub2 result counters");
+assert(content(tree).includes("身份待核实")&&!content(tree).includes("已检查授权文件"),"pending CPA target relabeled actual Sub2 result counters");
 for(const [label,value] of [["巡检间隔（分钟）","19"],["重登冷却（分钟）","27"]]) {
  const field=findMatching(tree,node=>node.type==="input"&&node.props["aria-label"]===label);
  assert(field&&field.props.value===value&&!field.props.disabled,"shared editable timing control missing for draft CPA target: "+label);

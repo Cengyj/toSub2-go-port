@@ -377,6 +377,29 @@ func (r *Repository) RecoverReceipt(ctx context.Context, id, opID string) (Item,
 	return r.applyReceipt(ctx, rec, ev)
 }
 
+// Scoped Codex import chooses its update target inside Sub2API. A previously
+// bound ID may have been renamed or rebound since the last local observation.
+// The scoped API has no candidate-only endpoint or expected-ID precondition.
+func (r *Repository) HasScopedImportConflict(ctx context.Context, instance string) (bool, error) {
+	if r == nil {
+		return false, nil
+	}
+	rows, err := r.scan(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, item := range rows {
+		if item.Target != "sub2api" || item.Instance != instance || item.State == "deleted" {
+			continue
+		}
+		// A local claim or an explicitly refused upload creates no remote binding.
+		if item.RemoteID != "" || item.State == "dispatching" || item.State == "upload_unknown" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // Owned checks local historical ownership before an older workflow mutates a
 // target resource. Claims that may have reached the wire and ambiguous bindings
 // block same-email actions as well. Merely importing a grant adds no ownership.

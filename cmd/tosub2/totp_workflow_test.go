@@ -20,7 +20,7 @@ import (
 )
 
 func TestTOTPWorkflowOrderAndFailureBoundaries(t *testing.T) {
-	for _, scenario := range []string{"success", "logout-unknown", "logout-http400", "logout-english", "logout-secret", "factor-failed", "factor-timeout", "factor-child-canceled", "canceled-after-logout", "canceled-during-logout", "timeout-during-logout", "relogin-failed", "missing-fresh-result", "upload-failed", "upload-rejected", "lookup-not-attempted", "pending-factor", "bad-config"} {
+	for _, scenario := range []string{"success", "logout-unknown", "logout-http400", "logout-english", "logout-secret", "factor-failed", "factor-timeout", "factor-child-canceled", "canceled-after-logout", "canceled-during-logout", "timeout-during-logout", "relogin-failed", "missing-fresh-result", "upload-failed", "upload-rejected", "grant-preflight-rejected", "pending-factor", "bad-config"} {
 		t.Run(scenario, func(t *testing.T) {
 			st, err := store.New(t.TempDir())
 			if err != nil {
@@ -35,23 +35,19 @@ func TestTOTPWorkflowOrderAndFailureBoundaries(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			cfg := map[string]any{"baseUrl": "https://sub2api.example.test", "adminApiKey": "nested-canary-admin-key", "groupIds": []string{"11"}, "priority": "0"}
+			cfg := map[string]any{"baseUrl": "https://sub2api.example.test", "adminApiKey": testSub2Key, "groupIds": []string{"11"}, "priority": "0"}
 			uploadOrigin := ""
 			var uploadReads, uploadWrites atomic.Int32
-			if scenario == "upload-rejected" || scenario == "lookup-not-attempted" {
+			if scenario == "upload-rejected" || scenario == "grant-preflight-rejected" {
 				remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Content-Type", "application/json")
 					if r.Method == http.MethodGet {
 						uploadReads.Add(1)
-						if scenario == "lookup-not-attempted" {
-							_, _ = w.Write([]byte(`{}`))
-							return
-						}
-						_, _ = w.Write([]byte(`{"data":{"items":[],"pages":1,"total":0}}`))
+						_, _ = w.Write([]byte(scopedEmptyAccounts))
 						return
 					}
 					uploadWrites.Add(1)
-					_, _ = w.Write([]byte(`{"success":false}`))
+					w.WriteHeader(http.StatusForbidden)
 				}))
 				defer remote.Close()
 				cfg["baseUrl"] = remote.URL
@@ -115,7 +111,7 @@ func TestTOTPWorkflowOrderAndFailureBoundaries(t *testing.T) {
 					reason := map[string]string{
 						"logout-http400": "退出所有设备请求被拒绝（HTTP 400；错误标识 invalid_request）",
 						"logout-english": "Logout request returned HTTP 400; it will not be retried.",
-						"logout-secret":  "退出所有设备请求被拒绝（HTTP 400） fixture-password JBSWY3DPEHPK3PXP nested-canary-admin-key",
+						"logout-secret":  "退出所有设备请求被拒绝（HTTP 400） fixture-password JBSWY3DPEHPK3PXP " + testSub2Key,
 					}[scenario]
 					if reason != "" {
 						status = "failed"
@@ -157,12 +153,16 @@ func TestTOTPWorkflowOrderAndFailureBoundaries(t *testing.T) {
 					return errors.New("fixture authorization failed")
 				}
 				if scenario != "missing-fresh-result" {
-					if scenario == "upload-rejected" || scenario == "lookup-not-attempted" {
+					if scenario == "upload-rejected" || scenario == "grant-preflight-rejected" {
 						private, err := store.New(filepath.Join(st.Root, active.ID))
 						if err != nil {
 							return err
 						}
-						if err := private.WriteJSON(ctx, "sub2api-import-oauth.json", map[string]any{"type": "sub2api-data", "accounts": []any{map[string]any{"platform": "openai", "type": "oauth", "credentials": map[string]any{"email": active.Email, "access_token": "synthetic-fresh-grant"}}}}); err != nil {
+						grantEmail := active.Email
+						if scenario == "grant-preflight-rejected" {
+							grantEmail = "other@example.test"
+						}
+						if err := private.WriteJSON(ctx, "sub2api-import-oauth.json", map[string]any{"type": "sub2api-data", "accounts": []any{map[string]any{"platform": "openai", "type": "oauth", "credentials": map[string]any{"email": grantEmail, "access_token": "synthetic-fresh-grant"}}}}); err != nil {
 							return err
 						}
 					}
@@ -177,9 +177,9 @@ func TestTOTPWorkflowOrderAndFailureBoundaries(t *testing.T) {
 					t.Error("upload before new authorization persisted")
 				}
 				if scenario == "upload-failed" {
-					return errors.New("remote failure nested-canary-admin-key")
+					return errors.New("remote failure " + testSub2Key)
 				}
-				if scenario == "upload-rejected" || scenario == "lookup-not-attempted" {
+				if scenario == "upload-rejected" || scenario == "grant-preflight-rejected" {
 					if !m.ActiveAccountOperation(active.ID) {
 						return errors.New("upload fixture did not acquire scheduler ownership")
 					}
@@ -188,7 +188,7 @@ func TestTOTPWorkflowOrderAndFailureBoundaries(t *testing.T) {
 				return nil
 			}
 			runner := makeTOTPWorkflowRunner(m, vault, operation, upload)
-			if scenario == "upload-rejected" || scenario == "lookup-not-attempted" {
+			if scenario == "upload-rejected" || scenario == "grant-preflight-rejected" {
 				// The real upload gate permits only the completed reset's own
 				// active scheduler lease; a directly called queued runner has none.
 				finished := make(chan error, 1)
@@ -215,7 +215,7 @@ func TestTOTPWorkflowOrderAndFailureBoundaries(t *testing.T) {
 				want = []string{"reset-2fa"}
 			case "relogin-failed", "missing-fresh-result":
 				want = append(want, "relogin")
-			case "success", "upload-failed", "upload-rejected", "lookup-not-attempted":
+			case "success", "upload-failed", "upload-rejected", "grant-preflight-rejected":
 				want = append(want, "relogin", "upload")
 			}
 			if !reflect.DeepEqual(calls, want) {
@@ -230,12 +230,12 @@ func TestTOTPWorkflowOrderAndFailureBoundaries(t *testing.T) {
 			if scenario == "upload-failed" && state.TOTPUploadStatus != "unknown" {
 				t.Fatal("uncertain upload treated as safely replayable")
 			}
-			if scenario == "upload-rejected" || scenario == "lookup-not-attempted" {
+			if scenario == "upload-rejected" || scenario == "grant-preflight-rejected" {
 				wantWrites := int32(1)
-				if scenario == "lookup-not-attempted" {
+				if scenario == "grant-preflight-rejected" {
 					wantWrites = 0
 				}
-				if state.TOTPUploadStatus != "failed" || state.TOTPWorkflowStatus != "failed" || uploadReads.Load() != 1 || uploadWrites.Load() != wantWrites {
+				if state.TOTPUploadStatus != "failed" || state.TOTPWorkflowStatus != "failed" || uploadReads.Load() != 0 || uploadWrites.Load() != wantWrites {
 					t.Fatalf("known upload failure became %s: reads=%d writes=%d", state.TOTPUploadStatus, uploadReads.Load(), uploadWrites.Load())
 				}
 				saved, loadErr := vault.Load(job.Email)
@@ -280,7 +280,7 @@ func TestTOTPWorkflowOrderAndFailureBoundaries(t *testing.T) {
 				t.Fatal("integration key retained after workflow")
 			}
 			meta, _ := os.ReadFile(filepath.Join(st.Root, "job-meta.json"))
-			for _, secret := range []string{"nested-canary-admin-key", "OLDFACTOREVIDENCE", "JBSWY3DPEHPK3PXP", "fixture-password"} {
+			for _, secret := range []string{testSub2Key, "OLDFACTOREVIDENCE", "JBSWY3DPEHPK3PXP", "fixture-password"} {
 				if strings.Contains(string(meta), secret) || (err != nil && strings.Contains(err.Error(), secret)) {
 					t.Fatal("secret disclosed in workflow metadata/error")
 				}

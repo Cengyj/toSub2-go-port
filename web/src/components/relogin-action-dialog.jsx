@@ -4,7 +4,7 @@ import { DialogFrame } from "./ui.jsx";
 import { AuthorizationMethodPicker, useAuthorizationMethodPreference } from "./authorization-method.jsx";
 import "./account-actions.css";
 import { UploadTargetPicker } from "./upload-target.jsx";
-import { uploadTargetLabel, uploadTargetConflict, CPA_AUTHORIZATION_HELP } from "../lib/uploadTarget.js";
+import { uploadTargetLabel, uploadTargetConflict, uploadAuthorizationHelp } from "../lib/uploadTarget.js";
 
 export const RELOGIN_WORKFLOW_PREFERENCES_KEY = "tosub2.relogin-workflow-preferences-v1";
 
@@ -81,7 +81,7 @@ export function ReloginActionDialog({ action, uploadAvailable, uploadConfigured,
           </label>
           {uploadAvailable && !uploadConfigured && <button type="button" className="totp-configure-link" disabled={busy} onClick={() => onConfigureUpload(uploadTarget)}><Settings2 size={13} />配置 {targetName}<ChevronRight size={13} /></button>}
         </div>}
-        {incompatible && <p className="dialog-error" role="alert">{CPA_AUTHORIZATION_HELP}</p>}
+        {incompatible && <p className="dialog-error" role="alert">{uploadAuthorizationHelp(uploadTarget)}</p>}
         {isRelogin && <div className="relogin-flow-preview" aria-label="重登授权执行流程">
           <span className="relogin-flow-step"><LogIn size={15} aria-hidden="true" /><strong>重新登录</strong></span><ChevronRight size={13} aria-hidden="true" />
           <span className="relogin-flow-step"><Check size={15} aria-hidden="true" /><strong>保存新授权</strong></span>

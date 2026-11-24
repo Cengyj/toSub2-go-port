@@ -96,7 +96,7 @@ func assertCompactAccountSelection(t *testing.T, full, compact map[string]any) m
 func TestAccountSelectionCompactPreservesDefaultContractAndCompleteRows(t *testing.T) {
 	s, m := newMonitorTestServer(t)
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
-	privateValues := []string{"Selection-password9!", resetAPISeed, "selection-proxy-password", "selection-mail-token", "selection-admin-key"}
+	privateValues := []string{"Selection-password9!", resetAPISeed, "selection-proxy-password", "selection-mail-token", fixtureScopedKey}
 	for _, spec := range []jobs.Spec{
 		{ID: "plain", Email: "plain@example.test", ImportOnly: true},
 		{ID: "private", Email: "private@example.test", ImportOnly: true, Input: map[string]any{

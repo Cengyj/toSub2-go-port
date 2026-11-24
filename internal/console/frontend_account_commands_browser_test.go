@@ -226,7 +226,7 @@ func verifyAccountCommandsBrowser(t *testing.T, assets map[string][]byte, width 
 
 const accountCommandBrowserDriver = `
 const params=new URLSearchParams(location.search);
-localStorage.setItem("chatgpt-onboarding.sub2api-upload-settings-v1",JSON.stringify({baseUrl:"https://sub2.example.invalid",adminApiKey:"synthetic-sub2-key"}));
+localStorage.setItem("chatgpt-onboarding.sub2api-upload-settings-v1",JSON.stringify({baseUrl:"https://sub2.example.invalid",adminApiKey:"` + fixtureScopedKey + `"}));
 localStorage.setItem("tosub2.console.theme",params.get("theme"));location.hash="accounts";
 // Delay receipt delivery after draining the real loopback response. Holding an
 // open network request stalls Chromium's virtual clock, preventing UI timers.

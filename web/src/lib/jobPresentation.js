@@ -404,7 +404,7 @@ export function describeJob(job = {}) {
     summary = `自动重登未执行${autoRepairSkippedReason ? `：${autoRepairSkippedReason}` : ""}${job.canDownload || job.resultSaved ? "；已有授权文件仍可下载或手动同步" : "；可核实原因后手动授权"}`;
   } else if (!blocked && automaticUploadPaused) {
     status = { code: "automatic_upload_paused", label: "授权已保存 · 自动回传暂停", tone: "warning", icon: "CircleAlert", spinning: false };
-    summary = "新授权已保存；按套餐暂停自动回传，待处理记录保留。可手动同步，或取消排除后等待下次巡检";
+    summary = "新授权已保存，历史回传暂停，待处理记录保留。请在目标控制台核实，或在账号列表手动同步";
   } else if (!blocked && cpaAutomaticUploadPaused && operationStatus === "succeeded" && !["succeeded", "failed", "unknown", "skipped"].includes(reloginUpload)) {
     status = { code: "automatic_upload_paused", label: "授权已保存 · CPA 回传暂停", tone: "warning", icon: "CircleAlert", spinning: false };
     summary = "新授权已保存；CPA 自动修复暂停，请核实远端授权后手动上传";
@@ -525,8 +525,9 @@ export function describeMonitorResult(result = null, error = "") {
     if (count(key)) parts.push(`${label} ${count(key)} 条`);
   }
   if (excluded && !started && !updated && !autoUploadPaused) parts.push("未启动自动重登");
-  if (autoUploadPaused) parts.push("新授权与待处理记录已保留，可在账号列表手动同步，或取消排除后等待下次巡检");
+  if (autoUploadPaused) parts.push("新授权与待处理记录已保留，请在目标控制台核实，或在账号列表手动同步");
   if (started) parts.push("授权和上传结果请在账号列表查看");
+  if (message(data?.repairLimitation)) parts.push(message(data.repairLimitation));
   if (failure) parts.push(failure);
   const outcome = (code, label, tone, icon) => ({
     code, label, tone, icon, spinning: false, text: parts.join("，") || label,

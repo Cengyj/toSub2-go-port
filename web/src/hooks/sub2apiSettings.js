@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { SUB2API_UPLOAD_SETTINGS_KEY, apiFetch, normalizeSub2ApiSettings, readSub2ApiSettings, withMonitorSettings, writeLocalJson } from "../lib/console.js";
+import { SUB2API_UPLOAD_SETTINGS_KEY, apiFetch, isScopedSub2ApiKey, normalizeSub2ApiSettings, readSub2ApiSettings, sub2ApiKeyHelp, withMonitorSettings, writeLocalJson } from "../lib/console.js";
 import { SUB2_OPTIONS_TIMEOUT_MS } from "../lib/latestRead.js";
 import { useLatestRead, useMonitorPolling } from "./serverState.js";
 import { useProtectedIntegrationSettings } from "./protectedIntegrationSettings.js";
@@ -19,12 +19,18 @@ export function useSub2ApiSettings({ token, enabled, activePage, settingsTab, pr
   function setSub2apiSettingsDraft(value) {
     if (!current()) return;
     const next = typeof value === "function" ? value(sub2apiDraft.current) : value;
+    if (next.baseUrl !== sub2apiDraft.current.baseUrl || next.adminApiKey !== sub2apiDraft.current.adminApiKey) {
+      setSub2apiGroups([]);
+      setSub2apiProxies([]);
+      setSub2apiOptionsWarning("");
+    }
     sub2apiDraft.current = next;
     updateSub2apiSettingsDraft(next);
   }
   const previousSub2apiSettings = useRef(sub2apiSettings);
   const [sub2apiGroups, setSub2apiGroups] = useState([]);
   const [sub2apiProxies, setSub2apiProxies] = useState([]);
+  const [sub2apiOptionsWarning, setSub2apiOptionsWarning] = useState("");
   const [sub2apiSettingsOpen, setSub2apiSettingsOpen] = useState(false);
   const [sub2apiSettingsError, setSub2apiSettingsError] = useState("");
   const [sub2apiGroupsLoading, setSub2apiGroupsLoading] = useState(false);
@@ -76,15 +82,19 @@ export function useSub2ApiSettings({ token, enabled, activePage, settingsTab, pr
 
   async function loadSub2ApiOptions(settings = sub2apiSettingsDraft) {
     setSub2apiSettingsError("");
+    setSub2apiOptionsWarning("");
+    const key = String(settings.adminApiKey || "").trim();
+    if (!isScopedSub2ApiKey(key)) { setSub2apiSettingsError(sub2ApiKeyHelp); return; }
     try {
       const data = await readSub2Options((signal) => apiFetch(token, "/api/sub2api/options", {
         signal,
         readOnly: true,
         method: "POST",
-        body: JSON.stringify({ config: settings }),
+        body: JSON.stringify({ config: {baseUrl: settings.baseUrl.trim(), adminApiKey: key} }),
       }));
       setSub2apiGroups(Array.isArray(data.groups) ? data.groups : []);
       setSub2apiProxies(Array.isArray(data.proxies) ? data.proxies : []);
+      setSub2apiOptionsWarning([data.groupWarning, data.proxyWarning].filter(Boolean).join(" "));
     } catch (requestError) {
       if (requestError.name === "AbortError") return;
       setSub2apiGroups([]);
@@ -102,8 +112,8 @@ export function useSub2ApiSettings({ token, enabled, activePage, settingsTab, pr
       setSub2apiSettingsError("请输入 http:// 或 https:// 开头的 Sub2API 后端地址");
       return;
     }
-    if (!adminApiKey) {
-      setSub2apiSettingsError("请输入 Sub2API 管理员 API Key");
+    if (!isScopedSub2ApiKey(adminApiKey)) {
+      setSub2apiSettingsError(sub2ApiKeyHelp);
       return;
     }
     const nextSettings = {
@@ -132,7 +142,7 @@ export function useSub2ApiSettings({ token, enabled, activePage, settingsTab, pr
       requireSub2ApiVerification(false);
       setAppliedCommit({ session, revision: protectedRevision });
       const savedSettings = withMonitorSettings(nextSettings, monitor);
-      const persisted = protection.enabled || writeLocalJson(SUB2API_UPLOAD_SETTINGS_KEY, savedSettings);
+      const persisted = protection.enabled || writeLocalJson(SUB2API_UPLOAD_SETTINGS_KEY, { ...savedSettings, adminApiKey: "" });
       const draftUnchanged = JSON.stringify(sub2apiDraft.current) === JSON.stringify(sub2apiSettingsDraft);
       // This explicit save settles its draft below. Do not let passive sync
       // mistake a later edit back to the previous settings for a pristine draft.
@@ -189,6 +199,7 @@ export function useSub2ApiSettings({ token, enabled, activePage, settingsTab, pr
     sub2apiSettingsWrite.current = true; setSub2apiSettingsSaving(true); sub2apiMonitorConfigVersion.current += 1;
     try {
       const next = normalizeSub2ApiSettings(protection.snapshot.config);
+      if (!isScopedSub2ApiKey(next.adminApiKey)) { setSub2apiSettingsError(sub2ApiKeyHelp); return; }
       const protectedRevision = protection.snapshot.revision;
       const { monitorEnabled, excludedPlanTypes, ...config } = next;
       const monitor = await apiFetch(token, "/api/sub2api/monitor", { method: "POST", body: JSON.stringify({ config, protectedRevision }) });
@@ -225,6 +236,6 @@ export function useSub2ApiSettings({ token, enabled, activePage, settingsTab, pr
     dirty: JSON.stringify(sub2apiSettingsDraft) !== JSON.stringify(sub2apiSettings) && JSON.stringify(sub2apiSettingsDraft) !== JSON.stringify(previousSub2apiSettings.current),
     saving: sub2apiSettingsSaving || protection.saving, isSaving: () => sub2apiSettingsWrite.current || protection.isWriting(), protection, applied,
     ready: protection.ready && !sub2apiSettingsVerificationRequired, verificationRequired: sub2apiSettingsVerificationRequired, monitorConnectionError,
-    editor: { saveSub2ApiSettings, sub2apiSettingsDraft, setSub2apiSettingsDraft, sub2apiGroups, setSub2ApiGroupChecked, sub2apiProxies, sub2apiSettingsError, loadSub2ApiOptions, sub2apiGroupsLoading, token, sub2apiSettingsSaving, sub2apiSettingsVerificationRequired, sub2apiSettingsVerifying, verifySub2ApiSettings, protection, applied, applySaved },
+    editor: { saveSub2ApiSettings, sub2apiSettingsDraft, setSub2apiSettingsDraft, sub2apiGroups, setSub2ApiGroupChecked, sub2apiProxies, sub2apiSettingsError, sub2apiOptionsWarning, loadSub2ApiOptions, sub2apiGroupsLoading, token, sub2apiSettingsSaving, sub2apiSettingsVerificationRequired, sub2apiSettingsVerifying, verifySub2ApiSettings, protection, applied, applySaved },
   };
 }

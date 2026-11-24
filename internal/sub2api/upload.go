@@ -64,7 +64,10 @@ func (o UploadOptions) Validate() error {
 	if o.ProxyID < 0 {
 		return errors.New("invalid Sub2API proxy ID")
 	}
-	for _, v := range []*int{o.Concurrency, o.LoadFactor, o.Priority} {
+	if v := o.LoadFactor; v != nil && (*v < 1 || *v > 10000) {
+		return errScopedLoadFactor
+	}
+	for _, v := range []*int{o.Concurrency, o.Priority} {
 		if v != nil && (*v < 0 || *v > 10000) {
 			return errors.New("Sub2API numeric option must be between 0 and 10000")
 		}
