@@ -1,6 +1,9 @@
 package jobs
 
-import "context"
+import (
+	"context"
+	"strings"
+)
 
 // SetAuthorizationSyncCheck installs an application-owned preflight boundary.
 // It runs outside the manager lock and inside the caller's workflow ownership.
@@ -18,6 +21,38 @@ func (m *Manager) CheckAuthorizationSync(ctx context.Context, id string, account
 		return false, nil
 	}
 	return true, check(ctx, id, account)
+}
+
+// FindUploadAccount returns the oldest eligible job ID and reports whether
+// this email has any retained jobs or multiple eligible jobs. An empty
+// selection includes all jobs. Only scalar identity fields are examined.
+func (m *Manager) FindUploadAccount(email string, selected map[string]struct{}) (id string, known, ambiguous bool) {
+	email = strings.TrimSpace(email)
+	if email == "" {
+		return "", false, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var oldest *Job
+	for _, job := range m.jobs {
+		if !strings.EqualFold(strings.TrimSpace(job.Email), email) {
+			continue
+		}
+		known = true
+		if _, included := selected[job.ID]; len(selected) > 0 && !included {
+			continue
+		}
+		if oldest != nil {
+			ambiguous = true
+		}
+		if oldest == nil || job.CreatedAt.Before(oldest.CreatedAt) || job.CreatedAt.Equal(oldest.CreatedAt) && job.ID < oldest.ID {
+			oldest = job
+		}
+	}
+	if oldest != nil {
+		id = oldest.ID
+	}
+	return id, known, ambiguous
 }
 
 // ActiveAccountOperation is a read-only ownership check for application code

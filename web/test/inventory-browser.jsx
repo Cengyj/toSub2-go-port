@@ -463,6 +463,13 @@ async function run() {
   const writesBeforeManual = mutations.length;
   stock().querySelector("tbody input").click();
   hit("上一页",stock());
+  const staleRow = await until(()=>[...stock().querySelectorAll("tbody tr")].find(tr=>tr.textContent.includes(items[5].email)),"first page did not return");
+  staleRow.querySelector("input").click();
+  await until(()=>stock().textContent.includes("跨页已选 2 条"),"selection was not recorded before the change");
+  Object.assign(items[5], {revision:items[5].revision+1, state:"accepted", target:"cpa"});
+  hit("读取本地状态",stock());
+  await until(()=>staleRow.querySelector("input").disabled && !staleRow.querySelector("input").checked &&
+    stock().textContent.includes("跨页已选 1 条"),"a changed credential stayed selected or the other page lost its selection");
   const namedRow = await until(()=>[...stock().querySelectorAll("tbody tr")].find(tr=>tr.textContent.includes(items[4].email)),"manual selection did not change pages");
   namedRow.querySelector("input").click();
   await until(()=>stock().textContent.includes("跨页已选 2 条"),"manual batch lost off-page selection");
@@ -472,6 +479,17 @@ async function run() {
   const mapping = () => dialog().querySelector(".inventory-mapping input");
   await until(()=>dialog()?.textContent.includes("cpa.synthetic.invalid") && mapping(),"saved target address or mapping missing");
   check(uploadButton().disabled && !mapping().checked, "unconfirmed source mapping enabled a manual send");
+  delayedTarget="sub2api";
+  inputValue(destination(),"sub2api");
+  const releaseOtherTarget = await until(()=>releaseRead,"other target read was not held");
+  releaseRead=null;
+  delayedTarget="cpa";
+  inputValue(destination(),"cpa");
+  const releaseReturnedTarget = await until(()=>releaseRead,"returned target did not re-read its configuration");
+  mapping().click();
+  check(uploadButton().disabled && !dialog().textContent.includes("cpa.synthetic.invalid"),"switching back used the former address while the current read was pending");
+  releaseReturnedTarget(); releaseOtherTarget(); releaseRead=null;
+  await until(()=>!uploadButton().disabled,"fresh returned target did not enable upload");
   downEscape();
   await until(()=>!dialog() && document.activeElement === manualTrigger,"manual cancellation lost selection focus");
   delayedTarget="cpa";

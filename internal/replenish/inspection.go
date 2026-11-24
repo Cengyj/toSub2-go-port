@@ -97,13 +97,13 @@ func (s *Service) AnnotateAutoInspections(ctx context.Context, items []inventory
 
 // The adapters validate pagination and remote IDs. Also reject ambiguous
 // marker copies, including a copy outside the policy's selected group.
-type inspectionRecords struct {
+type remoteRecordIndex struct {
 	byBinding map[string]*remote.Record
 	byID      map[string]*remote.Record
 }
 
-func indexInspectionRecords(records []remote.Record) inspectionRecords {
-	idx := inspectionRecords{map[string]*remote.Record{}, map[string]*remote.Record{}}
+func indexRemoteRecords(records []remote.Record) remoteRecordIndex {
+	idx := remoteRecordIndex{make(map[string]*remote.Record, len(records)), make(map[string]*remote.Record, len(records))}
 	put := func(index map[string]*remote.Record, key string, r *remote.Record) {
 		if key == "" {
 			return
@@ -122,13 +122,18 @@ func indexInspectionRecords(records []remote.Record) inspectionRecords {
 	return idx
 }
 
-func (idx inspectionRecords) match(i inventory.Item) *remote.Record {
+func (idx remoteRecordIndex) matchBinding(i inventory.Item) *remote.Record {
+	row := idx.byBinding[i.Binding]
+	if row == nil || !bound(i, *row) || idx.byID[row.RemoteID] != row {
+		return nil
+	}
+	return row
+}
+
+func (idx remoteRecordIndex) matchInspection(i inventory.Item) *remote.Record {
 	var row *remote.Record
 	if i.Binding != "" {
-		row = idx.byBinding[i.Binding]
-		if row == nil || !bound(i, *row) || idx.byID[row.RemoteID] != row {
-			return nil
-		}
+		row = idx.matchBinding(i)
 	} else if i.State == "existing" {
 		// A pre-existing identity has no upload marker. Its known remote ID
 		// and full identity can support a read-only inspection.
@@ -177,7 +182,7 @@ func (s *Service) recordAutoInspections(ctx context.Context, target string, c Co
 	if !o.Complete || !freshHealth(o.At, now) || len(items) == 0 {
 		return nil
 	}
-	records := indexInspectionRecords(o.Records)
+	records := indexRemoteRecords(o.Records)
 	var index inspectionIndex
 	var updated map[string]inspectionEntry
 	for _, i := range items {
@@ -187,7 +192,7 @@ func (s *Service) recordAutoInspections(ctx context.Context, target string, c Co
 		if i.Target != target || i.Instance != c.BaseURL || i.OperationID == "" || i.State == "deleted" {
 			continue
 		}
-		r := records.match(i)
+		r := records.matchInspection(i)
 		if r == nil && o.IdentitiesRedacted && i.Binding != "" && i.RemoteID != "" {
 			// The receipt ID and unique operation note can identify the record
 			// we inspected, but cannot identify the OAuth grant currently in it.

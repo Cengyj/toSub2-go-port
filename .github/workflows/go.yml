@@ -28,6 +28,14 @@ jobs:
             printf '%s\n' "$generated_status"
             exit 1
           fi
+      - name: Exercise inventory, saved settings, and manual upload in Chrome
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          browser='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+          go test -count=1 ./internal/console \
+            -run '^TestFrontend(Inventory(Protocol)?|ManualUpload|ProtectedSettings)InBrowser$' \
+            -upload-browser "$browser"
       - run: go test ./...
       - run: go test -race ./...
       - run: go vet ./...

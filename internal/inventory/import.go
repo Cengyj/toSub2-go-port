@@ -29,6 +29,14 @@ func (r *Repository) readBatch(ctx context.Context, id string) (batchRecord, err
 	if saved.Schema != 1 || saved.Batch.ID != id || !validID(saved.Hash) || len(saved.Batch.Results) > MaxItems {
 		return batchRecord{}, ErrUnavailable
 	}
+	// Older versions used the same receipt code for lease contention and
+	// conflicting aliases. Recheck those rows when the original bytes return.
+	for n := range saved.Batch.Results {
+		result := &saved.Batch.Results[n]
+		if result.Status == "conflict" && result.Code == "CONCURRENT_OPERATION" {
+			result.Status = "save_pending"
+		}
+	}
 	return saved, nil
 }
 func (r *Repository) Batch(ctx context.Context, id string) (Batch, error) {
@@ -148,7 +156,7 @@ func resultError(result ImportResult, err error) ImportResult {
 	result.Status, result.Code = "save_pending", "SAVE_UNCONFIRMED"
 	switch {
 	case errors.Is(err, ErrConflict):
-		result.Status, result.Code = "conflict", "CONCURRENT_OPERATION"
+		result.Status, result.Code = "conflict", "IDENTITY_OR_GENERATION_CONFLICT"
 	case errors.Is(err, ErrUnavailable):
 		result.Code = "STORAGE_UNAVAILABLE"
 	case errors.Is(err, ErrMaterialMissing):
@@ -159,6 +167,14 @@ func resultError(result ImportResult, err error) ImportResult {
 		result.Code = "COMMIT_UNCERTAIN"
 	}
 	return result
+}
+
+func importLockError(result ImportResult, err error) ImportResult {
+	if errors.Is(err, ErrConflict) {
+		result.Status, result.Code = "save_pending", "CONCURRENT_OPERATION"
+		return result
+	}
+	return resultError(result, err)
 }
 func (r *Repository) aliasLocks(hashes []string) (func(), error) {
 	keys := slices.Clone(hashes)
@@ -219,7 +235,7 @@ func (r *Repository) importOne(ctx context.Context, batchID string, p planned) I
 	c, result := p.candidate, p.ImportResult
 	unlock, err := r.aliasLocks(c.aliases)
 	if err != nil {
-		return resultError(result, err)
+		return importLockError(result, err)
 	}
 	defer unlock()
 	id, fresh, err := r.resolveAliases(ctx, c)
@@ -228,7 +244,7 @@ func (r *Repository) importOne(ctx context.Context, batchID string, p planned) I
 	}
 	lock, err := r.lock("item/" + id)
 	if err != nil {
-		return resultError(result, err)
+		return importLockError(result, err)
 	}
 	defer lock()
 	rec, err := r.load(ctx, id)
@@ -262,8 +278,7 @@ func (r *Repository) importOne(ctx context.Context, batchID string, p planned) I
 		samePerson := rec.Item.Workspace == c.item.Workspace &&
 			(rec.Item.UserID == c.item.UserID && c.item.UserID != "" || rec.Item.Email == c.item.Email && (rec.Item.UserID == "" || c.item.UserID == ""))
 		if rec.Fingerprint != c.fingerprint || !samePerson {
-			result.Status, result.Code = "conflict", "IDENTITY_OR_GENERATION_CONFLICT"
-			return result
+			return resultError(result, ErrConflict)
 		}
 		if rec.Item.State != "save_pending" {
 			if err := r.syncDirectory(filepath.Dir(r.itemPath(id))); err != nil {

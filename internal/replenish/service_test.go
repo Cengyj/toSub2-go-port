@@ -347,6 +347,30 @@ func TestCleanupRequiresBindingAndFreshProof(t *testing.T) {
 	}
 }
 
+func TestCleanupRejectsAmbiguousBindingAndExpiredProof(t *testing.T) {
+	x, _, remoteTarget := prepareCleanup(t)
+	original := remoteTarget.rows[0]
+	copy := original
+	copy.RemoteID = "copied-binding"
+	copy.InScope = false
+	remoteTarget.rows = append(remoteTarget.rows, copy)
+	if preview := x.act(t, "cleanup-preview"); preview.Planned != 0 {
+		t.Fatal("preview accepted a duplicated binding", preview)
+	}
+	if run := x.act(t, "cleanup"); run.CleanupDispatched != 0 || remoteTarget.deletes != 0 {
+		t.Fatal("cleanup sent a delete for a duplicated binding", run)
+	}
+	remoteTarget.rows = []remote.Record{original}
+	remoteTarget.rows[0].ProofAt = time.Now().Add(-11 * time.Minute)
+	if preview := x.act(t, "cleanup-preview"); preview.Planned != 0 {
+		t.Fatal("preview accepted expired evidence", preview)
+	}
+	remoteTarget.rows[0] = original
+	if run := x.act(t, "cleanup"); run.Cleaned != 1 || remoteTarget.deletes != 1 {
+		t.Fatal("cleanup did not accept a unique binding with fresh evidence", run)
+	}
+}
+
 type cleanupFixture struct {
 	*fixtureRemote
 	preflight, receipt, absenceErr error

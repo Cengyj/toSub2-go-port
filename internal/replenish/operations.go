@@ -30,6 +30,7 @@ func bound(i inventory.Item, r remote.Record) bool {
 
 func (s *Service) reconcile(ctx context.Context, t string, c Connection, items []inventory.Item, o Summary, preview bool) (int, error) {
 	pending := 0
+	var records remoteRecordIndex
 	for _, i := range items {
 		if i.Target != t || i.Instance != c.BaseURL {
 			continue
@@ -66,21 +67,11 @@ func (s *Service) reconcile(ctx context.Context, t string, c Connection, items [
 		default:
 			continue
 		}
-		var match *remote.Record
-		seenID := false
-		for j := range o.Records {
-			rr := &o.Records[j]
-			if rr.RemoteID == i.RemoteID {
-				seenID = true
-			}
-			if bound(i, *rr) {
-				if match != nil {
-					match = nil
-					break
-				}
-				match = rr
-			}
+		if records.byID == nil {
+			records = indexRemoteRecords(o.Records)
 		}
+		match := records.matchBinding(i)
+		_, seenID := records.byID[i.RemoteID]
 		deleting := i.State == "deleting" || i.State == "delete_unknown"
 		if match == nil {
 			cleanupVersion := i.CleanupConfigVersion
@@ -112,8 +103,9 @@ func (s *Service) reconcile(ctx context.Context, t string, c Connection, items [
 			pending++
 			continue
 		}
+		healthy := match.InScope && match.State == remote.Normal && freshHealth(match.ObservedAt, time.Now())
 		if preview {
-			if !match.InScope || match.State != remote.Normal {
+			if !healthy || match.QuotaID == "" {
 				pending++
 			} else if _, ok := effective(*match, time.Now()); !ok {
 				pending++
@@ -126,7 +118,7 @@ func (s *Service) reconcile(ctx context.Context, t string, c Connection, items [
 					return pending, e
 				}
 			}
-			if match.State != remote.Normal || !match.InScope {
+			if !healthy {
 				pending++
 				continue
 			}
@@ -355,6 +347,7 @@ var ErrGapClosed = errors.New("远端最新观察已不具备已确认的缺口"
 var errTotalLimit = errors.New("已达到目标总量上限")
 
 func (s *Service) cleanup(ctx context.Context, t string, p Policy, c Connection, items []inventory.Item, o Summary, r *Run, preview bool) string {
+	var records remoteRecordIndex
 	for _, i := range items {
 		if i.Target != t || i.Instance != c.BaseURL || i.RemoteID == "" || i.Binding == "" {
 			continue
@@ -364,26 +357,27 @@ func (s *Service) cleanup(ctx context.Context, t string, p Policy, c Connection,
 		default:
 			continue
 		}
-		for _, rr := range o.Records {
-			if !rr.InScope || !bound(i, rr) || rr.State != remote.Invalid || rr.CleanupProof == "" || rr.ProofAt.IsZero() {
-				continue
-			}
-			if r.Planned >= p.CleanupLimit {
-				return "cleanup_limit"
-			}
-			r.Planned++
-			if preview {
-				continue
-			}
-			if e := s.current(ctx, t, p, c); e != nil {
-				return code(e)
-			}
-			outcome := s.deleteOne(ctx, t, p, c, i, rr, r)
-			if outcome != "" {
-				return outcome
-			}
-			r.Cleaned++
+		if records.byID == nil {
+			records = indexRemoteRecords(o.Records)
 		}
+		rr := records.matchBinding(i)
+		if rr == nil || !rr.InScope || rr.State != remote.Invalid || rr.CleanupProof == "" || !freshHealth(rr.ProofAt, time.Now()) {
+			continue
+		}
+		if r.Planned >= p.CleanupLimit {
+			return "cleanup_limit"
+		}
+		r.Planned++
+		if preview {
+			continue
+		}
+		if e := s.current(ctx, t, p, c); e != nil {
+			return code(e)
+		}
+		if outcome := s.deleteOne(ctx, t, p, c, i, *rr, r); outcome != "" {
+			return outcome
+		}
+		r.Cleaned++
 	}
 	if preview {
 		return "cleanup_plan_ready"

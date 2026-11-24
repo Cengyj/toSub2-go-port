@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, CircleAlert, FileText, Filter, FolderInput, ListPlus, LoaderCircle, Pause, RefreshCw, Search, Send, X } from "lucide-react";
 import { useInventoryAction, useInventoryRead } from "../../hooks/inventory.js";
 import { inventoryGroups, inventoryRequest, inventoryStates, reasonText, safeFailure, targetName } from "../../lib/inventory.js";
@@ -39,6 +39,7 @@ export function InventoryWarehouse({token, onActivity, onConfigure, preferredTar
   const filtersButton = useRef(null);
   const [selected, setSelected] = useState(new Map());
   const [mapSettings, setMapSettings] = useState(false);
+  const [changedSelections, setChangedSelections] = useState(0);
   const [notice, setNotice] = useState("");
   const [warning, setWarning] = useState(false);
   const [results, setResults] = useState(null);
@@ -78,10 +79,24 @@ export function InventoryWarehouse({token, onActivity, onConfigure, preferredTar
   useEffect(() => {
     if (list.fresh && Number.isInteger(total)) setPage(value => Math.min(value, Math.max(1, Math.ceil(total / pageSize))));
   }, [total, list.fresh]);
+  useLayoutEffect(() => {
+    if (!list.fresh || !selected.size || !list.data?.items) return;
+    // Invalidate only the selections the latest page can disprove before showing its controls.
+    const changed = list.data.items.filter(item => {
+      const pick = selected.get(item.id);
+      return pick && (pick.revision !== item.revision || !eligible(item.state));
+    });
+    if (!changed.length) return;
+    const next = new Map(selected);
+    for (const item of changed) next.delete(item.id);
+    setSelected(next);
+    setMapSettings(false);
+    setChangedSelections(count => count + changed.length);
+  }, [list.data, list.fresh, selected]);
   function changeFilter(key, value) { setDraft(current => ({...current, [key]: value})); }
   function replaceFilter(next) {
     setFilter(next); setDraft(next);
-    setPage(1); setSelected(new Map()); setMapSettings(false); setResults(null);
+    setPage(1); setSelected(new Map()); setMapSettings(false); setChangedSelections(0); setResults(null);
   }
   function applyFilter(event) {
     event.preventDefault();
@@ -136,6 +151,7 @@ export function InventoryWarehouse({token, onActivity, onConfigure, preferredTar
   }
   function toggle(items, check) {
     setMapSettings(false);
+    setChangedSelections(0);
     setSelected(previous => {
       const next = new Map(previous);
       for (const item of items) {
@@ -261,7 +277,7 @@ export function InventoryWarehouse({token, onActivity, onConfigure, preferredTar
       {selected.size > 0 && <div className="stock-selection">
         <div className="stock-selection-head">
           <strong aria-live="polite">跨页已选 {selected.size} 条</strong>
-          <button type="button" className="selection-text-button" disabled={busy} onClick={() => {setSelected(new Map()); setMapSettings(false);}}>清除选择</button>
+          <button type="button" className="selection-text-button" disabled={busy} onClick={() => {setSelected(new Map()); setMapSettings(false); setChangedSelections(0);}}>清除选择</button>
           <div className="stock-tools">
             <button type="button" className="secondary-button" disabled={busy || !list.fresh || !!unverified || uploadLimitReached || requiresUpdate} onClick={event => openUpload(event)}><Send size={14} aria-hidden="true"/>手动上传</button>
             <button type="button" className={canEnable ? "primary-button" : "secondary-button"} disabled={busy || !list.fresh || !canEnable || !!unverified} onClick={() => activate(true)}><ListPlus size={14} aria-hidden="true"/>加入自动补充库存</button>
@@ -272,6 +288,7 @@ export function InventoryWarehouse({token, onActivity, onConfigure, preferredTar
         {(uploadLimitReached || requiresUpdate) && <p className="stock-selection-note">{uploadLimitReached ? "手动上传每次最多选择 " + maxManualUpload + " 条。" : "所选凭证中有授权需要更新，请先取消选择该项再手动上传。"}</p>}
         {needsMapping && <label className="inventory-mapping"><input type="checkbox" checked={mapSettings} disabled={busy} onChange={event => setMapSettings(event.target.checked)}/>派发时忽略源文件的分组和代理引用，使用目标服务已保存的配置。</label>}
       </div>}
+      <Notice warning>{changedSelections > 0 && "有 " + changedSelections + " 条凭证状态或版本已变化，已取消勾选。"}</Notice>
       <Notice warning>{list.error}</Notice>
       <Notice warning={warning}>{busy ? "正在处理所选凭证…" : notice}</Notice>
       {unverified && <button type="button" className="secondary-button stock-verify" disabled={busy} onClick={verifySelection}><RefreshCw size={14} aria-hidden="true"/>核对所选凭证状态</button>}

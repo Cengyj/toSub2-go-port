@@ -234,6 +234,10 @@ func (c *AccountQualityController) NewUploadSession(parent context.Context, ids 
 		parent = context.Background()
 	}
 	ctx, cancel := context.WithCancel(parent)
+	selected := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		selected[id] = struct{}{}
+	}
 	grants := map[string]*AccountInsightGrant{}
 	leases := map[string]*jobs.AccountQueryLease{}
 	externalLocks := map[string]func() error{}
@@ -266,25 +270,9 @@ func (c *AccountQualityController) NewUploadSession(parent context.Context, ids 
 			return err
 		}
 		email := sub2api.AccountEmail(account)
-		selected := map[string]bool{}
-		for _, id := range ids {
-			selected[id] = true
-		}
-		id, known := "", false
-		for _, job := range c.manager.List() {
-			if email == "" || !strings.EqualFold(strings.TrimSpace(job.Email), email) {
-				continue
-			}
-			known = true
-			if len(selected) > 0 && !selected[job.ID] {
-				continue
-			}
-			if id != "" && id != job.ID && enabled {
-				return &sub2api.AuthorizationGateError{Reason: "identity"}
-			}
-			if id == "" {
-				id = job.ID
-			}
+		id, known, ambiguous := c.manager.FindUploadAccount(email, selected)
+		if ambiguous && enabled {
+			return &sub2api.AuthorizationGateError{Reason: "identity"}
 		}
 		if id == "" {
 			if !enabled && !known {

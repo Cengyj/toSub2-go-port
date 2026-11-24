@@ -196,6 +196,78 @@ func TestRenamedReplayCompletesProtectedReadback(t *testing.T) {
 	}
 }
 
+func TestImportResumesItemsWithBusyLeases(t *testing.T) {
+	for _, lease := range []string{"alias", "item", "legacy"} {
+		t.Run(lease, func(t *testing.T) {
+			r, protector := setup(t)
+			ctx := t.Context()
+			files := []File{wrapped(account(11), account(12))}
+			plan, err := parseFiles(files)
+			if err != nil || len(plan) != 2 || plan[1].candidate == nil {
+				t.Fatalf("invalid fixture: %v", err)
+			}
+			c := plan[1].candidate
+			key := "item/" + c.item.ID
+			if lease == "alias" {
+				key = "alias/" + c.aliases[0]
+			}
+			other := New(filepath.Dir(filepath.Dir(r.root)), protector)
+			release, err := other.lock(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = release() })
+			id := "retry-busy-" + lease
+			b, err := r.Import(ctx, id, files)
+			if err != nil || b.Status != "partial" || b.Results[0].Status != "saved" ||
+				b.Results[1].Status != "save_pending" || b.Results[1].Code != "CONCURRENT_OPERATION" {
+				t.Fatalf("a busy lease must leave a retryable receipt: %+v, %v", b, err)
+			}
+			if err := release(); err != nil {
+				t.Fatal(err)
+			}
+			if lease == "legacy" {
+				// Previous binaries recorded ordinary lease contention as a conflict.
+				stored, err := r.readBatch(ctx, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				stored.Batch.Results[1].Status = "conflict"
+				if err := r.writeRecord(ctx, r.batchPath(id), stored); err != nil {
+					t.Fatal(err)
+				}
+			}
+			readback, err := other.Batch(ctx, id)
+			if err != nil || readback.Status != "partial" || readback.Results[1].Status != "save_pending" {
+				t.Fatalf("batch lookup lost the retryable item: %+v, %v", readback, err)
+			}
+			b, err = other.Import(ctx, id, files)
+			if err != nil || b.Status != "complete" || b.Results[0] != readback.Results[0] ||
+				b.Results[1].Status != "saved" || b.Results[1].ID != c.item.ID || protector.sealCalls.Load() != 2 {
+				t.Fatalf("retry did not resume only the unfinished item: %+v, %v", b, err)
+			}
+		})
+	}
+}
+
+func TestImportConflictingTokenAliasesStayRejected(t *testing.T) {
+	r, protector := setup(t)
+	ctx := t.Context()
+	importItem(t, r, 21)
+	importItem(t, r, 22)
+	mixed := account(21)
+	mixed["credentials"].(map[string]any)["refresh_token"] = account(22)["credentials"].(map[string]any)["refresh_token"]
+	files := []File{wrapped(mixed)}
+	id := "alias-collision"
+	for attempt := 0; attempt < 2; attempt++ {
+		b, err := r.Import(ctx, id, files)
+		if err != nil || b.Status != "rejected" || b.Results[0].Status != "conflict" ||
+			b.Results[0].Code != "IDENTITY_OR_GENERATION_CONFLICT" || protector.sealCalls.Load() != 2 {
+			t.Fatalf("conflicting aliases reached protected storage: %+v, %v", b, err)
+		}
+	}
+}
+
 func TestImportRejectsConflictingNativeDeclarationsAndBatchOverflow(t *testing.T) {
 	otherProvider := native(1)
 	otherProvider["platform"] = "other"

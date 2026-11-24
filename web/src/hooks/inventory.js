@@ -1,35 +1,36 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { inventoryRequest, safeFailure } from "../lib/inventory.js";
 import { createPollingTask } from "../lib/polling.js";
 
-// This scheduler can only issue local GETs. The key prevents a late read for
-// an old page, token or target from becoming current between render and cleanup.
+// Only local GETs are scheduled. Each visit to a path gets a new scope, even
+// when the user returns to it before the previous read finished.
 export function useInventoryRead(token, path) {
   const [snapshot, setSnapshot] = useState(null);
   const [serial, setSerial] = useState(0);
-  const scope = useRef(null);
+  const readScope = useMemo(() => ({token, path}), [token, path]);
+  const currentScope = useRef(null);
   const generation = useRef(0);
-  const current = {token, path, serial};
-  scope.current = current;
+  useLayoutEffect(() => {
+    currentScope.current = readScope;
+    return () => { currentScope.current = null; };
+  }, [readScope]);
   useEffect(() => {
+    const {token, path} = readScope;
     if (!token || !path) return;
     const version = generation.current;
-    const matches = () => {
-      const now = scope.current;
-      return now && now.token === token && now.path === path && now.serial === serial && generation.current === version;
-    };
+    const matches = () => currentScope.current === readScope && generation.current === version;
     const task = createPollingTask({
       intervalMs: 10000,
       request: signal => inventoryRequest(token, path, {signal}),
-      onData: data => { if (matches()) setSnapshot({token, path, serial, data, error: ""}); },
+      onData: data => { if (matches()) setSnapshot({scope:readScope, serial, data, error: ""}); },
       onError: error => {
         if (!matches()) return;
-        setSnapshot(previous => ({token, path, serial, data: previous?.token === token && previous.path === path ? previous.data : null, error: safeFailure(error)}));
+        setSnapshot(previous => ({scope:readScope, serial, data: previous?.scope === readScope ? previous.data : null, error: safeFailure(error)}));
       },
     });
     return task.stop;
-  }, [token, path, serial]);
-  const same = snapshot?.token === token && snapshot.path === path;
+  }, [readScope, serial]);
+  const same = snapshot?.scope === readScope;
   return {
     data: same ? snapshot.data : null,
     error: same ? snapshot.error : "",

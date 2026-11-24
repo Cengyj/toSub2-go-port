@@ -241,26 +241,49 @@ func (s *Service) loop(parent context.Context, t string) {
 	stop := context.AfterFunc(s.life, cancel)
 	defer stop()
 	defer cancel()
-	var due time.Time
+	due := make(map[string]time.Time, 2)
+	var revision int64 = -1
 	timer := time.NewTicker(5 * time.Second)
 	defer timer.Stop()
-	for {
-		if p, e := s.policy(t); e == nil && (p.Enabled || p.CleanupEnabled) && !time.Now().Before(due) {
-			c := s.deps.Connection(t)
-			if c.Configured && c.Revision == p.ConfigRevision {
-				for _, action := range []string{"automatic", "auto-cleanup"} {
-					if action == "automatic" && !p.Enabled || action == "auto-cleanup" && !p.CleanupEnabled {
-						continue
-					}
-					_, _ = s.Act(ctx, t, action, newID(), p.Revision, c.Revision)
-				}
+	for ctx.Err() == nil {
+		if p, e := s.policy(t); e == nil {
+			if revision != p.Revision {
+				clear(due)
+				revision = p.Revision
 			}
-			due = time.Now().Add(time.Duration(p.IntervalMinutes) * time.Minute)
+			s.runScheduled(ctx, t, p, due)
 		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
+		}
+	}
+}
+
+func (s *Service) runScheduled(ctx context.Context, target string, p Policy, due map[string]time.Time) {
+	now := time.Now()
+	autoDue := p.Enabled && !now.Before(due["automatic"])
+	cleanupDue := p.CleanupEnabled && !now.Before(due["auto-cleanup"])
+	if !autoDue && !cleanupDue {
+		return
+	}
+	c := s.deps.Connection(target)
+	if !c.Configured || c.Revision != p.ConfigRevision {
+		return
+	}
+	for _, action := range []struct {
+		name string
+		due  bool
+	}{{"automatic", autoDue}, {"auto-cleanup", cleanupDue}} {
+		if ctx.Err() != nil || !action.due {
+			continue
+		}
+		_, err := s.Act(ctx, target, action.name, newID(), p.Revision, c.Revision)
+		// A skipped admission leaves this check due. A busy target or
+		// maintenance can then clear before the next scheduler tick.
+		if !errors.Is(err, ErrBusy) && !errors.Is(err, ErrPaused) && !errors.Is(err, ErrRevision) && !errors.Is(err, ErrConnection) {
+			due[action.name] = time.Now().Add(time.Duration(p.IntervalMinutes) * time.Minute)
 		}
 	}
 }
