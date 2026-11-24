@@ -45,6 +45,12 @@ function checkTabs(current) {
   }
   return tabs;
 }
+function quantityCards() {
+  return [...stock().querySelectorAll('dl[aria-label="库存数量"] > div')];
+}
+function quantityValues() {
+  return quantityCards().map(card => card.querySelector("dd")?.textContent).join(",");
+}
 function moveFocus(key, expected) {
   const event = new KeyboardEvent("keydown", {key,bubbles:true,cancelable:true});
   document.activeElement.dispatchEvent(event);
@@ -65,11 +71,14 @@ items[0].email = "x".repeat(230) + "@synthetic.invalid";
 Object.assign(items[1], {state:"deleted", configVersion:JSON.rawJSON("1152921504606846971"), policyVersion:7,
   cleanupOperationId:"synthetic-cleanup", cleanupConfigVersion:JSON.rawJSON("1152921504606846973"), cleanupPolicyVersion:12});
 items[2].state = "needs_update";
+items[3].state = "accepted";
 const defaultPolicy = {quotaBasis:"sum",revision:1,enabled:false,countEnabled:true,quotaEnabled:true,targetCount:10,thresholdPercent:30,intervalMinutes:5,roundLimit:5,totalLimit:100,cooldownMinutes:5,refreshEnabled:false,cleanupEnabled:false,cleanupLimit:5,groupId:0};
 const policies = {cpa:{...defaultPolicy}, sub2api:{...defaultPolicy}};
 const connection = target => ({configured:true, baseUrl:"https://" + target + ".synthetic.invalid",revision:"saved-"+target});
 const runs = [], batches = new Map();
 let downloaded = "", copied = "", delayedTarget = "", releaseRead = null, showStarted = true;
+let releaseFirstList;
+const firstListRead = new Promise(resolve => { releaseFirstList = resolve; });
 let partialReadback = true, brokenReconciliation = false;
 let hidden = false, online = true;
 Object.defineProperty(document,"hidden",{configurable:true,get:()=>hidden});
@@ -98,6 +107,7 @@ window.fetch = async (raw, options = {}) => {
   calls.push(method + " " + path);
   if (method !== "GET") mutations.push(method + " " + path);
   if (path === "items") {
+    await firstListRead;
     const page=Number(u.searchParams.get("page")), state=u.searchParams.get("state");
     const filtered=items.filter(item => item.email.includes(u.searchParams.get("q") || "") && (!state || item.state===state));
     const counts = {}; items.forEach(item=>{counts[item.state]=(counts[item.state]||0)+1;});
@@ -159,7 +169,19 @@ window.fetch = async (raw, options = {}) => {
 
 async function run() {
   createRoot(one("#root")).render(<ConfirmationProvider><App/></ConfirmationProvider>);
+  await until(()=>stock()?.querySelector('dl[aria-label="库存数量"]'),"quantity cards missing");
+  const cards = quantityCards();
+  check(cards.map(card => card.querySelector("dt")?.textContent).join(",") === "待启用,可领取,已使用,待核实",
+    "quantity card labels missing or reordered");
+  check(quantityValues() === "—,—,—,—", "unread inventory reported known quantities");
+  const cardBounds = cards.map(card => card.getBoundingClientRect());
+  const columns = new Set(cardBounds.map(rect => rect.left)).size;
+  const rows = new Set(cardBounds.map(rect => rect.top)).size;
+  check(cardBounds.every(rect => rect.width > 0 && rect.height > 0) &&
+    (innerWidth < 600 ? columns === 2 && rows === 2 : columns === 4 && rows === 1), "quantity card arrangement");
+  releaseFirstList();
   await until(()=>stock()?.querySelector("tbody tr"),"inventory route not mounted");
+  check(quantityValues() === "23,0,2,1", "incorrect full-inventory quantities or overlapping state groups");
   check(one('.nav-link[title="凭证管理"][aria-current="page"]'),"inventory navigation missing");
   const [stockTab, policyTab, runsTab] = checkTabs("库存");
   check(![...one(".inventory-page").querySelectorAll("h1,h2,h3,dt")].some(node => ["凭证管理","需要更新"].includes(node.textContent.trim())),
@@ -179,7 +201,7 @@ async function run() {
   more.click();
   await until(()=>byLabel("库存状态")?.offsetWidth,"advanced filters did not open");
   const states=byLabel("库存状态");
-  for (const [state,count] of [["",26],["pending",24],["needs_update",1],["available",0]]) {
+  for (const [state,count] of [["",26],["pending",23],["needs_update",1],["available",0]]) {
     const option=[...states.options].find(item => item.value===state);
     check(option?.textContent.endsWith("（"+count+"）"),"inaccurate full-inventory count for "+state);
   }
@@ -188,6 +210,7 @@ async function run() {
   await until(()=>more.textContent.includes("（1）") && stock().querySelectorAll("tbody tr").length===1,"advanced filter not applied");
   check(more.getAttribute("aria-expanded")==="false" && document.activeElement===more,"applying filters did not collapse or return focus");
   check(stock().querySelector("tbody tr").textContent.includes(items[2].email) && stock().querySelector("tbody tr").textContent.includes("需要更新授权"),"filtered item or its actual state missing");
+  check(quantityValues() === "23,0,2,1", "quantity cards followed list filtering");
   hit("重置",stock()); await until(()=>stock().querySelectorAll("tbody tr").length===25,"filter reset did not restore the inventory");
 
   const firstFile = new File(['{"number":9007199254740993}'],"fixture1.json",{type:"application/json"});
@@ -250,6 +273,7 @@ async function run() {
   await until(()=>!button("加入自动补充库存").disabled,"explicit mapping did not enable");
   hit("加入自动补充库存");
   await until(()=>stock().textContent.includes("已读取 2 条回执"),"activation receipt missing");
+  await until(()=>quantityValues() === "21,2,2,1", "quantity cards did not reflect cross-page activation");
 
   delayedTarget="cpa";
   hit("补充策略"); await until(()=>releaseRead,"first target read was not issued");

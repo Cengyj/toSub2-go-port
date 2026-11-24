@@ -10,6 +10,8 @@ import "./warehouse.css";
 const initialFilter = {q: "", source: "", state: "", batchId: ""};
 const pageSize = 25;
 const eligible = state => ["pending", "paused", "available", "needs_update"].includes(state);
+const cardGroups = inventoryGroups.filter(([label]) => ["待启用", "可领取", "已使用", "待核实"].includes(label));
+const groupCount = (counts, states) => counts ? states.reduce((sum, state) => sum + (counts[state] ?? 0), 0) : "—";
 
 function StockEmpty({filtered, list}) {
   if (!list.data || list.error) {
@@ -194,6 +196,9 @@ export function InventoryWarehouse({token, onActivity, recovery}) {
     }, problem => { setWarning(true); setNotice(safeFailure(problem)); });
   }
   return <section className="stock-view" aria-label="库存" onDragEnter={dragEnter} onDragLeave={dragLeave} onDragOver={dragOver} onDrop={drop}>
+    <dl className="stock-quantity-cards" aria-label="库存数量">
+      {cardGroups.map(([label, states]) => <div key={label}><dt>{label}</dt><dd>{groupCount(counts, states)}</dd></div>)}
+    </dl>
     <div className="section-card stock-collection">
       <header className="card-header stock-header">
         <div className="stock-heading"><h2>凭证列表</h2>
@@ -222,7 +227,7 @@ export function InventoryWarehouse({token, onActivity, recovery}) {
           <label>导入批次<input value={draft.batchId} onChange={e => changeFilter("batchId", e.target.value)} placeholder="批次编号" autoComplete="off" spellCheck={false} maxLength={96}/></label>
           <button disabled={busy} className="secondary-button" type="submit"><Filter size={14} aria-hidden="true"/>筛选</button>
           {filtersOpen && counts && <details className="stock-counts"><summary>查看全库状态汇总</summary>
-            <dl>{inventoryGroups.map(([label, states]) => <div key={label}><dt>{label}</dt><dd>{states.reduce((sum, state) => sum + (counts[state] ?? 0), 0)}</dd></div>)}</dl>
+            <dl>{inventoryGroups.map(([label, states]) => <div key={label}><dt>{label}</dt><dd>{groupCount(counts, states)}</dd></div>)}</dl>
             <p>同一凭证可同时计入已使用和待核实等分组。</p>
           </details>}
         </div>

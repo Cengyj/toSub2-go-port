@@ -1,4 +1,13 @@
 .stock-view { position: relative; min-width: 0; }
+.stock-quantity-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 0 0 16px; }
+.stock-quantity-cards > div { padding: 10px 14px; border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-primary); }
+.stock-quantity-cards dt { color: var(--text-secondary); font-size: 12px; }
+.stock-quantity-cards dd { margin: 3px 0 0; color: var(--text-primary); font-size: 22px; font-weight: 650; line-height: 1.2; font-variant-numeric: tabular-nums; }
+@media (max-width: 650px) {
+  .stock-quantity-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-bottom: 10px; }
+  .stock-quantity-cards > div { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 8px 12px; }
+  .stock-quantity-cards dd { margin: 0; font-size: 19px; }
+}
 .stock-collection { --stock-gutter: 20px; }
 .stock-collection .stock-header { padding: 16px var(--stock-gutter) 0; border: 0; }
 .stock-heading, .stock-tools, .stock-selection-head, .stock-recent { display: flex; gap: 8px; align-items: center; }
