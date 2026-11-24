@@ -22,16 +22,18 @@ function change(node, value) {
   node.dispatchEvent(new Event(select?"change":"input",{bubbles:true}));
 }
 async function test() {
-  await until(()=>section()?.textContent.includes("当前筛选下没有凭证"),"empty inventory not loaded");
-  await click("导入凭证");
-  const chooser=await until(()=>find(".inventory-dialog input[type=file]"),"file picker missing");
+  await until(()=>section()?.textContent.includes("还没有导入凭证"),"empty inventory not loaded");
   const part=n=>({type:"oauth",platform:"openai",concurrency:1,priority:0,rate_multiplier:0,auto_pause_on_expired:false,credentials:{
     access_token:"synthetic-browser-access-"+n,refresh_token:"synthetic-browser-refresh-"+n,
     client_id:"app_EMoamEEZ73f0CkXaXp7hrann",email:"browser-"+n+"@example.invalid",chatgpt_user_id:"user-"+n,
     chatgpt_account_id:"shared-workspace",expires_at:"2099-01-01T00:00:00Z"},extra:{openai_long_context_billing_enabled:false}});
   const transfer=new DataTransfer();
   transfer.items.add(new File([JSON.stringify({type:"sub2api-data",version:1,accounts:[part(1),part(2)]})],"synth.json",{type:"application/json"}));
-  chooser.files=transfer.files;chooser.dispatchEvent(new Event("change",{bubbles:true}));
+  const drop = new DragEvent("drop",{bubbles:true,cancelable:true,dataTransfer:transfer});
+  section().querySelector('section[aria-label="库存"]').dispatchEvent(drop);
+  check(drop.defaultPrevented,"file drop would open a local document");
+  await until(()=>find(".inventory-dialog")?.textContent.includes("synth.json"),"dropped file was not staged");
+  check((await counts()).creates === 0, "dropping a file contacted target");
   await click("保存所选文件（1）");
   await until(()=>find(".inventory-batch ol")?.children.length===2,"did not import two item receipts");
   check([...find(".inventory-batch ol").children].every(li=>li.textContent.includes("已保存，待加入自动补充库存")),"import status incorrect");

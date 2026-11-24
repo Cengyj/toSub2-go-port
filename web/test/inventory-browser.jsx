@@ -31,6 +31,15 @@ function hit(label, parent = document) {
   return node;
 }
 function downEscape() { document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true})); }
+function dropFiles(target, files) {
+  const transfer = new DataTransfer();
+  files.forEach(file => transfer.items.add(file));
+  for (const type of ["dragenter", "dragover", "drop"]) {
+    const event = new DragEvent(type, {bubbles:true, cancelable:true, dataTransfer:transfer});
+    target.dispatchEvent(event);
+    if (type === "drop") check(event.defaultPrevented, "file drop would navigate the browser");
+  }
+}
 const calls = [], mutations = [];
 const items = Array.from({length:26},(_,n) => ({id:String(n+1).padStart(64,"0"),email:"identity-" + (n+1) + "@synthetic.invalid",state:"pending", source:"sub2api",batchId:"synthetic-initial",revision:1,scopedReferences:n === 0,compatible:["cpa","sub2api"], importedAt:fixedTime,userId:"user" + (n+1),workspace:"workspace",generation:1}));
 items[0].email = "x".repeat(230) + "@synthetic.invalid";
@@ -69,7 +78,8 @@ window.fetch = async (raw, options = {}) => {
   calls.push(method + " " + path);
   if (method !== "GET") mutations.push(method + " " + path);
   if (path === "items") {
-    const page=Number(u.searchParams.get("page")), filtered=items.filter(item => item.email.includes(u.searchParams.get("q") || ""));
+    const page=Number(u.searchParams.get("page")), state=u.searchParams.get("state");
+    const filtered=items.filter(item => item.email.includes(u.searchParams.get("q") || "") && (!state || item.state===state));
     const counts = {}; items.forEach(item=>{counts[item.state]=(counts[item.state]||0)+1;});
     return json({items:filtered.slice((page-1)*25,page*25),total:filtered.length,counts,page,pageSize:25});
   }
@@ -133,17 +143,46 @@ async function run() {
   check(one('.nav-link[title="凭证管理"][aria-current="page"]'),"inventory navigation missing");
   check(document.documentElement.dataset.theme===theme && document.documentElement.scrollWidth<=innerWidth+1,"initial theme or width");
   check(mutations.length===0,"opening inventory mutated state");
+  if (innerWidth < 650) {
+    const more=stock().querySelector('[aria-controls="stock-filter-options"]');
+    check(more.offsetWidth && !byLabel("库存状态").offsetWidth,"mobile starts with advanced filters open");
+    more.click();
+    await until(()=>byLabel("库存状态")?.offsetWidth,"advanced filters did not open");
+    inputValue(byLabel("库存状态"),"deleted");
+    hit("筛选",stock());
+    await until(()=>more.textContent.includes("（1）") && stock().querySelectorAll("tbody tr").length===1,"advanced filter not applied");
+    check(more.getAttribute("aria-expanded")==="false","mobile advanced filters remained open");
+    hit("重置",stock()); await until(()=>stock().querySelectorAll("tbody tr").length===25,"filter reset did not restore the inventory");
+  }
 
+  const firstFile = new File(['{"number":9007199254740993}'],"fixture1.json",{type:"application/json"});
+  const secondFile = new File([JSON.stringify({refresh_token:secret})],"fixture2.json",{type:"application/json"});
+  dropFiles(stock(), [firstFile,secondFile]);
+  await until(()=>dialog()?.querySelectorAll('[aria-label="待导入文件"] li').length===2,"warehouse drop did not stage files");
+  check(mutations.length===0 && !dialog().textContent.includes(secret),"drop submitted or exposed queued content");
+  hit("关闭",dialog());
+  await until(()=>!dialog(),"discard dropped files");
   const importTrigger=hit("导入凭证");
   await until(()=>dialog(),"import dialog missing");
+  check(!dialog().textContent.includes(firstFile.name),"abandoned queue survived close");
   const fileInput=dialog().querySelector('[type="file"]'), transfer=new DataTransfer();
-  transfer.items.add(new File(['{"number":9007199254740993}'],"fixture1.json",{type:"application/json"}));
-  transfer.items.add(new File([JSON.stringify({refresh_token:secret})],"fixture2.json",{type:"application/json"}));
+  transfer.items.add(firstFile);
+  transfer.items.add(new File(["{}"],"remove.json",{type:"application/json"}));
   fileInput.files=transfer.files; fileInput.dispatchEvent(new Event("change",{bubbles:true}));
   await until(()=>button("保存所选文件（2）"),"native multi-file selection");
+  const zone=dialog().querySelector(".inventory-import-dropzone");
+  dropFiles(zone,[secondFile,new File(["text"],"invalid.txt",{type:"text/plain"})]);
+  await until(()=>button("保存所选文件（3）") && dialog().querySelector('[role=alert]')?.textContent.includes("invalid.txt"),"mixed drop did not append valid files and explain rejections");
+  dialog().querySelector('[aria-label="移除 remove.json"]').click();
+  await until(()=>button("保存所选文件（2）") && !dialog().querySelector('[aria-label="移除 remove.json"]'),"cannot remove one staged file");
+  check(mutations.length===0 && !dialog().textContent.includes(secret),"editing queue submitted private data");
+  check(dialog().scrollWidth<=dialog().clientWidth+1,"import dialog overflows viewport");
   hit("保存所选文件（2）");
   await until(()=>dialog()?.textContent.includes("提交结果待核实"),"lost import response was not quarantined");
   check(!document.body.textContent.includes(secret) && fileInput.files.length===0,"import secret retained after submit");
+  dropFiles(dialog().querySelector(".inventory-import-picker"), [secondFile]);
+  check(!dialog().querySelector('[aria-label="待导入文件"]') && mutations.join()==="POST imports",
+    "a drop during receipt recovery staged another import");
   hit("读取批次回执");
   await until(()=>dialog()?.textContent.includes("逐项回执不完整"),"partial JSON reply marked the import complete");
   check(fileInput.disabled && !dialog()?.querySelector(".inventory-batch"),"incomplete read unlocked a fresh import");

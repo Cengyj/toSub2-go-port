@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { Activity, CheckCircle2, ChevronDown, CircleAlert, Clock3 } from "lucide-react";
 import { reasonText, timeText } from "../../lib/inventory.js";
 import { Notice, Pager } from "./common.jsx";
 
@@ -20,30 +21,46 @@ function QuotaWindow({title, window}) {
   </dd></div>;
 }
 
-export function Observation({observation, policy, target}) {
+function ObservationMetric({title,value,detail,tone}) {
+  return <div className={tone ? "metric-" + tone : undefined}><dt>{title}</dt><dd>{value}</dd>{detail && <dd className="inventory-metric-detail">{detail}</dd>}</div>;
+}
+
+export function Observation({observation, policy, target, refreshButton}) {
   const [page,setPage] = useState(1);
   const rows = (observation?.records || []).filter(row => row.inScope !== false);
   const effectivePage = Math.min(page, Math.max(1, Math.ceil(rows.length/25)));
   const asOf = observation?.at || observation?.observedAt;
+  const observed = Boolean(asOf && !String(asOf).startsWith("0001-"));
   const plans = Object.entries(observation?.plans || {});
-  return <section className="section-card inventory-panel" aria-label="远端观察">
-    <div className="inventory-title"><h2>远端观察</h2><time>{timeText(asOf)}</time></div>
-    <p className="inventory-muted">范围为目标中的 OpenAI / Codex OAuth 凭证，含其他工具上传的记录。{target === "cpa" ? "CPA 管理列表不提供分组筛选。" : (policy.groupId ? "已选分组 " + policy.groupId + "。" : "当前包含全部分组。")}</p>
-    {!observation || !asOf || String(asOf).startsWith("0001-") ? <p className="inventory-empty">尚无可用观察，请刷新远端观察。</p> : <>
-      <Notice warning>{!observation.complete ? "目标范围未完整核实，自动修改已暂停。" : !observation.quotaComplete ? "本轮汇总额度无法确认，各窗口详情可在记录中查看。" : ""}</Notice>
-      {observation.reason && <Notice warning>{reasonText(observation.reason)}</Notice>}
-      <dl className="inventory-compact-facts">
-        <div><dt>正常凭证</dt><dd>{observation.countComplete ? metric(observation.normal) : "待核实"} / {policy.targetCount}</dd></div>
-        <div><dt>异常</dt><dd>{observation.complete ? metric(observation.abnormal) : "待核实"}</dd></div>
-        <div><dt>未知</dt><dd>{observation.complete ? metric(observation.unknown) : "待核实"}</dd></div>
-        <div><dt>合计剩余额度</dt><dd>{observation.quotaComplete && Number.isFinite(observation.percent) ? metric(observation.percent) + "%" : "待核实"}</dd></div>
-        <div><dt>合计阈值</dt><dd>{policy.quotaEnabled ? policy.thresholdPercent + "%" : "未启用"}</dd></div>
+  const scope = target === "cpa" ? "全部授权文件 · CPA 不支持分组" : policy.groupId ? "分组 " + policy.groupId : "全部分组";
+  const incomplete = observed && !observation.complete;
+  const quotaIncomplete = observed && !observation.quotaComplete;
+  const reason = observed && observation.reason;
+  const reasonWarning = reason !== "satisfied";
+  const countMeasured = observed && observation.countComplete && Number.isFinite(observation.normal);
+  const quotaMeasured = observed && observation.quotaComplete && Number.isFinite(observation.percent);
+  return <section className="inventory-observation" aria-label="远端观察">
+    <header className="inventory-observation-header"><div><h3>远端观察</h3>
+      <p>{scope} · OpenAI / Codex OAuth，含其他来源</p></div>{refreshButton}</header>
+    {observed ? <>
+      <div className="inventory-observation-asof"><Clock3 size={13} aria-hidden="true"/>观察时间 <time dateTime={asOf}>{timeText(asOf)}</time></div>
+      <dl className="inventory-observation-metrics">
+        <ObservationMetric title="正常凭证" value={countMeasured ? metric(observation.normal) : "待核实"}
+          detail={policy.countEnabled ? "数量目标 " + policy.targetCount + " 条" : "数量条件已关闭"} tone={observation.countLow ? "low" : null}/>
+        <ObservationMetric title="合计剩余额度" value={quotaMeasured ? metric(observation.percent) + "%" : "待核实"}
+          detail={policy.quotaEnabled ? "合计阈值 " + policy.thresholdPercent + "%" : "额度条件已关闭"} tone={observation.quotaLow ? "low" : null}/>
+        <ObservationMetric title="异常" value={observation.complete ? metric(observation.abnormal) : "待核实"} tone={observation.complete && observation.abnormal > 0 ? "low" : null}/>
+        <ObservationMetric title="未知" value={observation.complete ? metric(observation.unknown) : "待核实"}/>
       </dl>
-      {plans.length > 0 && <p className="inventory-muted">套餐构成 · {plans.map(([plan,count]) => plan + " × " + count).join(" / ")}</p>}
-      <p className="inventory-muted">每个账号取短周期与周窗口中较低的剩余百分比，按独立身份相加。5% + 10% + 8% = 23%。合计可以超过 100%。</p>
-      {rows.length > 0 && <details><summary>查看范围内的 {rows.length} 条观察</summary>
-        {rows.slice((effectivePage-1)*25,effectivePage*25).map((row,i) => <details className="inventory-record" key={row.remoteId || i}><summary>{row.email || row.userId || row.remoteId || "身份待核实"} · {health[row.state] || "状态未知"}</summary>
-          <dl className="inventory-facts"><div><dt>远端编号</dt><dd>{row.remoteId}</dd></div>
+      {reason && <div className={"inventory-observation-result" + (reasonWarning ? " is-warning" : "")}>
+        {reasonWarning ? <CircleAlert size={15} aria-hidden="true"/> : <CheckCircle2 size={15} aria-hidden="true"/>}<span>{reasonText(reason)}</span>
+      </div>}
+      <Notice warning>{incomplete ? "目标范围未完整核实，自动修改已暂停。" : quotaIncomplete && reason !== "quota_incomplete" ? "本轮汇总额度无法确认。可展开各项查看额度窗口。" : ""}</Notice>
+      {plans.length > 0 && <div className="inventory-observation-plans"><span>套餐构成</span>{plans.map(([plan,count]) => <span key={plan}>{plan || "未知套餐"} × {count}</span>)}</div>}
+      {rows.length > 0 && <details className="inventory-observed-list"><summary>查看范围内的 {rows.length} 条观察<ChevronDown size={15} aria-hidden="true"/></summary>
+        {rows.slice((effectivePage-1)*25,effectivePage*25).map((row,i) => <details className="inventory-record" key={(row.remoteId || "") + ":" + i}>
+          <summary><span>{row.email || row.userId || row.remoteId || "身份待核实"}</span><span>{health[row.state] || "状态未知"}</span></summary>
+          <dl className="inventory-facts"><div><dt>远端编号</dt><dd>{row.remoteId || "待核实"}</dd></div>
             <div><dt>状态原因</dt><dd>{reasonText(row.reason)}</dd></div>
             <div><dt>证据来源</dt><dd>{row.source || "—"}</dd></div>
             <div><dt>授权代际</dt><dd>{row.generation || "待核实"}</dd></div>
@@ -51,8 +68,11 @@ export function Observation({observation, policy, target}) {
             <QuotaWindow title="短周期" window={row.short}/><QuotaWindow title="周窗口" window={row.week}/>
           </dl>
         </details>)}
-        <Pager page={effectivePage} pageSize={25} total={rows.length} onPage={setPage}/>
+        {rows.length > 25 && <Pager page={effectivePage} pageSize={25} total={rows.length} onPage={setPage}/>}
       </details>}
-    </>}
+    </> : <div className="inventory-observation-empty"><Activity size={19} aria-hidden="true"/>
+      <div><strong>尚无远端观察</strong><p>刷新后可查看正常数量、汇总额度和各条授权的状态。</p></div>
+    </div>}
+    <details className="inventory-quota-help"><summary>额度计算方式</summary><p>每个独立额度身份取短周期与周额度中较低的剩余百分比，再直接相加。5% + 10% + 8% = 23%，合计可超过 100%。</p></details>
   </section>;
 }

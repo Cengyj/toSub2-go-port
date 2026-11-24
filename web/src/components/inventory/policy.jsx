@@ -1,24 +1,39 @@
 import React, { useEffect, useState } from "react";
+import { Activity, Check, ChevronDown, CircleHelp, Clock3, FileText, ListPlus, Network, RefreshCw, Send, Settings2, ShieldCheck, Trash2 } from "lucide-react";
 import { useInventoryAction, useInventoryRead } from "../../hooks/inventory.js";
 import { actionNames, inventoryRequest, operationId, safeFailure, targetName } from "../../lib/inventory.js";
 import { CopyButton, Notice, RunDetail } from "./common.jsx";
 import { Observation } from "./observation.jsx";
+import "./policy.css";
 
-const numbers = [
-  ["targetCount", "目标正常数量 N", 1], ["thresholdPercent", "合计剩余额度阈值（%）", 0],
-  ["intervalMinutes", "巡检间隔（分钟）", 1], ["roundLimit", "单轮补充上限", 1],
-  ["totalLimit", "远端记录总量上限", 1], ["cooldownMinutes", "两轮补充间隔（分钟）", 0],
-  ["cleanupLimit", "单轮清理上限", 1],
-];
-const switches = [
-  ["enabled", "启用自动补充"], ["countEnabled", "按正常凭证数量补充"], ["quotaEnabled", "按汇总剩余额度补充"],
-  ["refreshEnabled", "允许补充所需的本地库存 token 刷新"], ["cleanupEnabled", "启用本目标的远端自动清理"],
-];
+const fields = {
+  targetCount: ["目标正常数量", "条", 1, 100000], thresholdPercent: ["合计剩余额度阈值", "%", 0, 1000000000],
+  intervalMinutes: ["巡检间隔", "分钟", 1, 10080], cooldownMinutes: ["两轮补充间隔", "分钟", 0, 10080],
+  roundLimit: ["单轮补充上限", "条", 1, 100], totalLimit: ["远端记录总量上限", "条", 1, 100000],
+  cleanupLimit: ["单轮清理上限", "条", 1, 100], groupId: ["目标分组编号（0 为全部）", "", 0, Number.MAX_SAFE_INTEGER],
+};
+const switches = ["enabled","countEnabled","quotaEnabled","refreshEnabled","cleanupEnabled"];
+
+function NumberField({name,policy,onChange}) {
+  const [label,unit,min,max] = fields[name];
+  return <label className="inventory-policy-number"><span>{label}</span>
+    <span className="inventory-policy-input"><input type="number" required min={min} max={max} step="1" value={policy[name] ?? (name === "groupId" ? 0 : "")} onChange={event => onChange(name,event.target.value)}/>
+      {unit && <span>{unit}</span>}
+    </span>
+  </label>;
+}
+
+function PolicyToggle({name,title,hint,policy,onChange}) {
+  return <label className="inventory-policy-toggle">
+    <span><strong>{title}</strong>{hint && <small>{hint}</small>}</span>
+    <span className="totp-option-switch"><input type="checkbox" role="switch" checked={policy[name] === true} aria-label={title} onChange={event => onChange(name,event.target.checked)}/><span aria-hidden="true"/></span>
+  </label>;
+}
+
 function policyBody(draft) {
   const result = {revision:draft.revision, configRevision:draft.configRevision, quotaBasis:"sum"};
-  for (const [key] of switches) result[key] = draft[key] === true;
-  for (const [key] of numbers) result[key] = Number(draft[key]);
-  result.groupId = Number(draft.groupId || 0);
+  for (const key of switches) result[key] = draft[key] === true;
+  for (const key of Object.keys(fields)) result[key] = Number(draft[key] ?? 0);
   return result;
 }
 function matchesReceipt(run, expected) {
@@ -30,7 +45,7 @@ function finished(run) {
     run.code !== "started" && run.code !== "interrupted_check_receipts";
 }
 function matchesPolicy(policy, desired) {
-  return policy?.quotaBasis === desired.quotaBasis && policy.revision > desired.revision && policy.configRevision === desired.configRevision && [...switches, ...numbers, ["groupId"]].every(([key]) => (policy[key] ?? 0) === desired[key]);
+  return policy?.quotaBasis === desired.quotaBasis && policy.revision > desired.revision && policy.configRevision === desired.configRevision && [...switches, ...Object.keys(fields)].every(key => (policy[key] ?? 0) === desired[key]);
 }
 
 export function InventoryPolicy({token,target,onActivity,onDirty,onConfigure,recovery}) {
@@ -39,6 +54,7 @@ export function InventoryPolicy({token,target,onActivity,onDirty,onConfigure,rec
   const action = useInventoryAction(token, onActivity);
   const [draft,setDraft] = useState(null);
   const [message,setMessage] = useState("");
+  const [feedbackArea,setFeedbackArea] = useState("policy");
   const [problem,setProblem] = useState(false);
   const [pending,updatePending] = useState(recovery.runs[target] || null);
   function setPending(value) { recovery.runs[target] = value; updatePending(value); }
@@ -54,7 +70,8 @@ export function InventoryPolicy({token,target,onActivity,onDirty,onConfigure,rec
     setDraft(current => ({...(current || saved), configRevision:current?.configRevision ?? connection?.revision, [name]:value}));
     setMessage("");
   }
-  function error(problem, candidate) {
+  function error(problem, candidate, area) {
+    setFeedbackArea(area);
     setProblem(true); setMessage(safeFailure(problem));
     if (problem.uncertain) setPending(candidate);
     status.reload();
@@ -62,6 +79,7 @@ export function InventoryPolicy({token,target,onActivity,onDirty,onConfigure,rec
   function save(event) {
     event.preventDefault();
     if (!dirty || conflict || pending || !status.fresh) return;
+    setFeedbackArea("policy");
     const body = policyBody(draft);
     if ((body.enabled && !body.countEnabled && !body.quotaEnabled) || !Number.isSafeInteger(body.groupId)) {
       setProblem(true); setMessage("请核对补充条件与分组编号。"); return;
@@ -69,7 +87,7 @@ export function InventoryPolicy({token,target,onActivity,onDirty,onConfigure,rec
     setMessage("");
     void action.perform(() => inventoryRequest(token,path + "/policy",{method:"PUT",body}), () => {
       setPending({kind:"policy",body}); setProblem(false); setMessage("正在读回已保存的策略。"); status.reload();
-    }, e => error(e,{kind:"policy",body}));
+    }, e => error(e,{kind:"policy",body},"policy"));
   }
   useEffect(() => {
     if (pending?.kind === "policy" && status.fresh && matchesPolicy(saved,pending.body)) {
@@ -83,7 +101,7 @@ export function InventoryPolicy({token,target,onActivity,onDirty,onConfigure,rec
     const id = operationId();
     const request = {operationId:id, policyRevision:saved.revision, configRevision:connection.revision};
     const expected = {kind:"run", id, target, action:kind, policyRevision:saved.revision, configRevision:connection.revision};
-    setMessage(""); setReceipt(null);
+    setFeedbackArea("run"); setMessage(""); setReceipt(null);
     void action.perform(() => inventoryRequest(token,path + "/" + kind,{method:"POST",body:request}), value => {
       if (!matchesReceipt(value,expected)) {
         setPending(verifying ? pending : expected);
@@ -106,10 +124,11 @@ export function InventoryPolicy({token,target,onActivity,onDirty,onConfigure,rec
         setProblem(false); setMessage("已收到本次操作记录。");
       }
       status.reload();
-    }, e => error(e,verifying ? pending : expected));
+    }, e => error(e,verifying ? pending : expected,"run"));
   }
   function verifyPending() {
     if (pending?.kind !== "run") { status.reload(); return; }
+    setFeedbackArea("run");
     const id = pending.id;
     void action.perform(() => inventoryRequest(token,"runs?" + new URLSearchParams({target,operationId:id,page:1,pageSize:1})), result => {
       const verified = result.items?.find(item => matchesReceipt(item,pending));
@@ -124,49 +143,100 @@ export function InventoryPolicy({token,target,onActivity,onDirty,onConfigure,rec
         setMessage("尚未找到原操作编号。可再次读取回执，或刷新远端观察核实本目标有无未决操作。");
       }
       status.reload();
-    }, e => error(e,pending));
+    }, e => error(e,pending,"run"));
   }
   const visibleReceipt = [receipt, status.data?.lastRun].find(run => run && run.target === target && run.configRevision === connection?.revision && run.policyRevision === saved?.revision);
   const blocked = action.busy || !status.fresh || !connection?.configured || dirty || status.data?.running;
-  return <div className="inventory-stack">
-    <section className="section-card inventory-panel">
-      <div className="inventory-title"><h2>{targetName(target)} 补充策略</h2><button type="button" className="secondary-button" onClick={status.reload}>读取本地状态</button></div>
-      <div className="inventory-connection"><span>已保存目标 <strong>{connection?.baseUrl || (connection ? "未配置" : "正在读取")}</strong></span><button type="button" className="selection-text-button" onClick={() => onConfigure(target)}>服务配置</button></div>
+  const noConditions = policy?.enabled && !policy.countEnabled && !policy.quotaEnabled;
+  const needsConnection = connection && !connection.configured && (policy?.enabled || policy?.cleanupEnabled);
+  function actionButton(kind, Icon, style = "secondary-button") {
+    const locked = blocked || (pending && (kind !== "observe" || pending.kind !== "run")) ||
+      (bindingChanged && requiresBinding(kind)) || (kind === "cleanup" && !saved?.cleanupEnabled);
+    return <button type="button" className={style} disabled={!!locked} onClick={() => run(kind)}><Icon size={15} aria-hidden="true"/>{actionNames[kind]}</button>;
+  }
+  const verifyButton = <button type="button" className="secondary-button" disabled={action.busy} onClick={verifyPending}><FileText size={15} aria-hidden="true"/>核对本地回执</button>;
+  return <div className="inventory-stack inventory-policy-workspace">
+    <section className="section-card inventory-panel inventory-policy-card" aria-label="补充策略设置">
+      <header className="inventory-title inventory-policy-header">
+        <h2><Settings2 size={18} aria-hidden="true"/>{targetName(target)} 补充策略</h2>
+        <button type="button" className="secondary-button" onClick={status.reload} disabled={!status.fresh && !status.error}><RefreshCw size={14} aria-hidden="true"/>读取本地状态</button>
+      </header>
+      <div className="inventory-connection inventory-policy-connection">
+        <Network size={16} aria-hidden="true"/>
+        <span>已保存目标<strong>{connection?.baseUrl || (connection ? "未配置" : status.error ? "读取失败" : "正在读取…")}</strong></span>
+        <button type="button" className="selection-text-button" onClick={() => onConfigure(target)}>服务配置</button>
+      </div>
       <Notice warning>{status.error}</Notice>
       {bindingChanged && <div className="inventory-actions"><Notice warning>连接已变更。确认当前目标并保存策略后，自动补充与清理才能恢复。</Notice>
         {!dirty && <button type="button" className="secondary-button" disabled={action.busy || !!pending || !status.fresh} onClick={() => setDraft({...saved,configRevision:connection.revision})}>使用当前目标连接</button>}</div>}
-      {policy && <form onSubmit={save}>
-        <fieldset disabled={action.busy || !!pending}><legend>触发规则与运行限制</legend>
-          <div className="inventory-switches">{switches.map(([key,label]) => <label key={key}><input type="checkbox" checked={policy[key] === true} onChange={e => edit(key,e.target.checked)}/>{label}</label>)}</div>
-          <div className="inventory-fields">{numbers.map(([name,label,min]) => <label key={name}>{label}<input type="number" required min={min} step="1" value={policy[name] ?? ""} onChange={e => edit(name,e.target.value)}/></label>)}
-            {target === "sub2api" && <label>目标分组（0 为全部）<input type="number" required min="0" step="1" value={policy.groupId ?? 0} onChange={e => edit("groupId",e.target.value)}/></label>}
+      {policy && <form onSubmit={save} className="inventory-policy-form">
+        <fieldset disabled={action.busy || !!pending} className="inventory-policy-fields">
+          <legend className="sr-only">触发规则与运行限制</legend>
+          <PolicyToggle name="enabled" title="启用自动补充" hint="定时检查此目标，任一已启用的条件低于目标值时补充。" policy={policy} onChange={edit}/>
+          <div className="inventory-trigger-rules">
+            <div className="inventory-trigger-rule">
+              <PolicyToggle name="countEnabled" title="按正常凭证数量补充" policy={policy} onChange={edit}/>
+              <NumberField name="targetCount" policy={policy} onChange={edit}/>
+            </div>
+            <div className="inventory-trigger-rule">
+              <PolicyToggle name="quotaEnabled" title="按汇总剩余额度补充" policy={policy} onChange={edit}/>
+              <NumberField name="thresholdPercent" policy={policy} onChange={edit}/>
+            </div>
           </div>
+          <details className="inventory-policy-disclosure">
+            <summary><Clock3 size={15} aria-hidden="true"/><span>巡检间隔与运行限制</span><small>{policy.intervalMinutes} 分钟 / 轮</small><ChevronDown size={15} aria-hidden="true"/></summary>
+            <div className="inventory-policy-numbers">{["intervalMinutes","cooldownMinutes","roundLimit","totalLimit"].map(name =>
+              <NumberField key={name} name={name} policy={policy} onChange={edit}/>)}
+              {target === "sub2api" && <NumberField name="groupId" policy={policy} onChange={edit}/>}
+            </div>
+          </details>
+          <details className="inventory-policy-disclosure">
+            <summary><ShieldCheck size={15} aria-hidden="true"/><span>授权刷新与远端清理</span><small>刷新{policy.refreshEnabled ? "开" : "关"} · 清理{policy.cleanupEnabled ? "开" : "关"}</small><ChevronDown size={15} aria-hidden="true"/></summary>
+            <div className="inventory-permission-options">
+              <PolicyToggle name="refreshEnabled" title="允许刷新库存授权" hint="有补充需求时，可刷新本地仍持有的库存授权。" policy={policy} onChange={edit}/>
+              <PolicyToggle name="cleanupEnabled" title="启用本目标的远端自动清理" hint="仅清理本功能上传、身份匹配且已确认不可恢复的凭证。" policy={policy} onChange={edit}/>
+              <NumberField name="cleanupLimit" policy={policy} onChange={edit}/>
+            </div>
+          </details>
         </fieldset>
         <Notice warning>{conflict && "已保存策略或目标连接发生变化。草稿已保留，请放弃草稿后读取最新版本。"}</Notice>
-        <div className="inventory-actions"><button className="primary-button" disabled={!dirty || !status.fresh || conflict || action.busy || !!pending}>保存策略</button>
-          {dirty && !pending && <button type="button" className="secondary-button" disabled={action.busy} onClick={() => setDraft(null)}>放弃草稿</button>}
-          <span className="inventory-muted">{saved?.enabled ? "已开启自动补充" : "自动补充已关闭"} · 策略版本 {saved?.revision ?? "—"}</span>
+        <Notice warning>{needsConnection && "请先在服务配置中保存目标地址和管理密钥。"}</Notice>
+        <Notice warning>{noConditions && "请至少启用一个补充条件。"}</Notice>
+        {feedbackArea === "policy" && <Notice warning={problem}>{message}</Notice>}
+        {pending?.kind === "policy" && <div className="inventory-actions">{verifyButton}
+          {status.fresh && !matchesPolicy(saved,pending.body) && <button type="button" className="secondary-button" disabled={action.busy} onClick={() => { setPending(null); setDraft(null); setProblem(false); setMessage("已采用服务端当前保存的策略版本，请核对设置。"); }}>采用当前保存版本 {saved?.revision}</button>}</div>}
+        <div className="inventory-policy-footer">
+          <span className={dirty ? "is-dirty" : ""}>{dirty ? "有未保存的修改" : saved?.enabled ? "已开启自动补充" : "自动补充已关闭"} · 策略版本 {saved?.revision ?? "—"}</span>
+          <div className="inventory-actions">{dirty && !pending && <button type="button" className="secondary-button" disabled={action.busy} onClick={() => { setDraft(null); setMessage(""); }}>放弃草稿</button>}
+            <button className="primary-button" disabled={!dirty || !status.fresh || conflict || action.busy || !!pending || noConditions || needsConnection}><Check size={15} aria-hidden="true"/>保存策略</button>
+          </div>
         </div>
       </form>}
     </section>
-    <section className="section-card inventory-panel"><h2>检查与执行</h2>
-      <p className="inventory-muted">{target === "cpa" ? "观察通过管理端读取目标当前授权的用量。" : "观察读取目标已有的调度状态和短周期、周额度快照。"} 补充时若配置了模型质量门禁，探测可能消耗模型额度。</p>
-      <details><summary>目标协议能力与限制</summary>{target === "sub2api" ?
-        <p>Sub2API 分页读取 OpenAI 账号与已保存的用量窗口，支持分组。2.24.1 还读取 AI 调度范围及 performance 暂停状态，目标可能填充展示缓存。每个额度窗口需要独立的百分比、匹配的时长和更新时间。</p> :
-        <p>CPA 读取全部 Codex 授权文件，通过目标持有的授权向固定用量端点查询。管理转发需要单独核对上游状态。分组筛选不可用。删除还需近期不可恢复的刷新证据、当前授权拒绝与匹配的上传绑定。</p>}
-      </details>
-      <div className="inventory-actions">{["observe","preview","execute","cleanup-preview","cleanup"].map(kind => <button key={kind} type="button" className="secondary-button" disabled={blocked || Boolean(pending && (kind !== "observe" || pending.kind !== "run")) || (bindingChanged && requiresBinding(kind)) || (kind === "cleanup" && !saved?.cleanupEnabled)} onClick={() => run(kind)}>{actionNames[kind]}</button>)}</div>
-      <p className="inventory-muted">{target === "cpa"
-        ? "CPA 清理前重新核实本功能的文件绑定、当前授权拒绝和目标最近 10 分钟内记录的不可恢复刷新失败。其他来源需在目标中手动处理。"
-        : "已核对的 Sub2API 2.24.1 与 0.2.24 缺少绑定当前授权的独立永久失效证据。清理预览会列出可核实的数量，账号删除请在目标控制台处理。"}</p>
-      <Notice>{(action.busy || status.data?.running) && "本目标操作正在运行…"}</Notice>
-      <Notice warning={problem}>{message}</Notice>
-      {pending && <div className="inventory-actions">{pending.id && <><code>{pending.id}</code><CopyButton value={pending.id}/></>}
-        <button type="button" className="secondary-button" disabled={action.busy} onClick={verifyPending}>核对本地回执</button>
-        {pending.kind === "policy" && status.fresh && !matchesPolicy(saved,pending.body) && <button type="button" className="secondary-button" disabled={action.busy} onClick={() => { setPending(null); setDraft(null); setMessage("已采用服务端当前保存的策略版本，请核对设置。"); }}>采用当前保存版本 {saved?.revision}</button>}</div>}
-      {visibleReceipt && <RunDetail run={visibleReceipt}/>}
+    <section className="section-card inventory-panel inventory-operations-card" aria-label="远端操作">
+      <header className="inventory-policy-header"><h2><Activity size={18} aria-hidden="true"/>检查与执行</h2></header>
+      {saved && <Observation policy={saved} observation={status.data?.observation} target={target} refreshButton={actionButton("observe",RefreshCw)}/>}
+      <div className="inventory-remote-action">
+        <div><h3>库存补充</h3><p>执行时按已保存的规则逐条派发。已启用的模型质量探测可能消耗额度。</p></div>
+        <div className="inventory-actions">{actionButton("preview",FileText)}{actionButton("execute",Send,"primary-button")}</div>
+      </div>
+      <div className="inventory-remote-action">
+        <div><h3>远端清理</h3><p>{target === "cpa" ? "仅清理匹配上传绑定、当前授权被拒绝，且目标最近 10 分钟内确认无法刷新的凭证。" : "已核实的 Sub2API 版本缺少永久失效证据。可预览清理范围，删除请在目标控制台处理。"}</p></div>
+        <div className="inventory-actions">{actionButton("cleanup-preview",FileText)}{actionButton("cleanup",Trash2,"secondary-button inventory-cleanup-button")}</div>
+      </div>
+      {!connection?.configured && status.fresh && <Notice>请先保存目标连接，再刷新观察或执行远端操作。</Notice>}
+      {dirty && !pending && <Notice>远端操作等待策略草稿保存或放弃。</Notice>}
+      <Notice>{(status.data?.running || action.busy && feedbackArea === "run") && "本目标操作正在运行…"}</Notice>
+      {feedbackArea === "run" && <Notice warning={problem}>{message}</Notice>}
+      {pending?.kind === "run" && <div className="inventory-pending-receipt">
+        <span>待核实的操作编号</span><div className="inventory-actions"><code>{pending.id}</code><CopyButton value={pending.id}/>{verifyButton}</div>
+      </div>}
+      {visibleReceipt && <div className="inventory-latest-run"><h3><ListPlus size={16} aria-hidden="true"/>最近操作回执</h3><RunDetail run={visibleReceipt}/></div>}
       {receipt && !visibleReceipt && <Notice>本次回执属于此前的策略或连接版本，可在运行记录中查看。</Notice>}
+      <details className="inventory-policy-disclosure inventory-protocol"><summary><CircleHelp size={15} aria-hidden="true"/><span>目标协议能力与限制</span><ChevronDown size={15} aria-hidden="true"/></summary>
+        <p>{target === "sub2api" ? "Sub2API 分页读取 OpenAI 账号与已保存的用量窗口，支持分组。2.24.1 还读取 AI 调度范围及 performance 暂停状态，目标可能填充展示缓存。每个窗口需有独立的剩余百分比、匹配的时长与更新时间。已核实的清理限制适用于 2.24.1 和 0.2.24。" :
+          "CPA 读取全部 Codex 授权文件，通过目标当前持有的授权向固定用量端点查询，同时核对管理转发与上游响应。管理列表不支持分组筛选。"}</p>
+      </details>
     </section>
-    {saved && <Observation key={status.data?.observation?.at || "observation"} policy={saved} observation={status.data?.observation} target={target}/>}
   </div>;
 }

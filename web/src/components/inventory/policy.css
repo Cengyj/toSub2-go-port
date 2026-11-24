@@ -1,0 +1,119 @@
+.inventory-policy-workspace { align-items: start; }
+.inventory-policy-workspace .inventory-policy-header {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+  padding-bottom: 14px; border-bottom: 1px solid var(--border-color);
+}
+.inventory-policy-header h2, .inventory-latest-run > h3 {
+  display: inline-flex; align-items: center; gap: 8px;
+}
+.inventory-policy-header h2 svg, .inventory-latest-run > h3 svg { color: var(--text-secondary); }
+.inventory-policy-workspace .primary-button, .inventory-policy-workspace .secondary-button {
+  min-height: 34px; padding: 7px 10px; font-size: 12px;
+}
+.inventory-policy-workspace .inventory-policy-connection {
+  display: flex; gap: 9px; align-items: center; flex-wrap: nowrap;
+  margin: 16px 0; padding: 10px 12px; border-left: 2px solid var(--border-primary); background: var(--bg-secondary);
+}
+.inventory-policy-connection > svg { flex: none; color: var(--text-secondary); }
+.inventory-policy-connection > span { display: grid; flex: 1; min-width: 0; gap: 3px; color: var(--text-secondary); font-size: 11px; }
+.inventory-policy-connection strong { color: var(--text-primary); font-size: 13px; font-weight: 550; overflow-wrap: anywhere; }
+.inventory-policy-connection > button { flex: none; }
+.inventory-policy-workspace .inventory-policy-fields { min-width: 0; padding: 0; border: 0; margin: 0; }
+.inventory-policy-toggle {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 36px;
+  color: var(--text-primary); cursor: pointer;
+}
+.inventory-policy-toggle > span:first-child { display: grid; gap: 4px; min-width: 0; }
+.inventory-policy-toggle strong { font-size: 13px; font-weight: 600; line-height: 1.5; }
+.inventory-policy-toggle small, .inventory-observation-header p, .inventory-remote-action p,
+.inventory-observation-empty p, .inventory-policy-disclosure p, .inventory-quota-help p {
+  color: var(--text-secondary); font-size: 12px; line-height: 1.65; margin: 0;
+}
+.inventory-policy-toggle input:focus-visible + span { outline: 2px solid var(--primary-color); outline-offset: 3px; }
+.inventory-policy-toggle:has(input:disabled) { cursor: default; }
+.inventory-trigger-rules {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px;
+  margin: 14px 0 16px; border-block: 1px solid var(--border-color); padding-block: 14px;
+}
+.inventory-trigger-rule { display: grid; align-content: start; gap: 10px; min-width: 0; }
+.inventory-trigger-rule + .inventory-trigger-rule { border-left: 1px solid var(--border-color); padding-left: 16px; }
+.inventory-trigger-rule .inventory-policy-toggle { min-height: 28px; }
+.inventory-policy-number { display: grid; gap: 5px; font-size: 12px; color: var(--text-secondary); min-width: 0; }
+.inventory-policy-input { display: flex; align-items: center; position: relative; }
+.inventory-policy-input > span { font-size: 11px; padding-inline: 8px; flex: none; }
+.inventory-policy-input {
+  overflow: hidden; border: 1px solid var(--border-primary); border-radius: var(--radius-md); background: var(--bg-input);
+}
+.inventory-policy-workspace .inventory-policy-input input[type=number] { border: 0; border-radius: 0; min-width: 0; min-height: 34px; font-variant-numeric: tabular-nums; }
+.inventory-policy-input input:focus { box-shadow: none; outline: none; }
+.inventory-policy-input:focus-within { border-color: var(--primary-color); outline: 2px solid var(--primary-color); outline-offset: 1px; }
+.inventory-policy-disclosure { border-bottom: 1px solid var(--border-color); }
+.inventory-policy-disclosure > summary, .inventory-observed-list > summary {
+  display: flex; align-items: center; gap: 8px; min-height: 40px; padding-block: 6px;
+  color: var(--text-secondary); font-size: 12px; font-weight: 550; list-style: none;
+}
+.inventory-policy-disclosure > summary::-webkit-details-marker, .inventory-observed-list > summary::-webkit-details-marker { display: none; }
+.inventory-policy-disclosure > summary span, .inventory-observed-list > summary svg { margin-inline-end: auto; }
+.inventory-policy-disclosure > summary svg, .inventory-observed-list > summary svg { flex: none; }
+.inventory-policy-disclosure > summary small { font-size: 11px; font-weight: 400; }
+.inventory-policy-disclosure[open] > summary svg:last-child, .inventory-observed-list[open] > summary svg { transform: rotate(180deg); }
+.inventory-policy-numbers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 6px 0 16px; }
+.inventory-permission-options { display: grid; gap: 14px; padding: 6px 0 16px; }
+.inventory-permission-options .inventory-policy-number { max-width: 200px; }
+.inventory-policy-footer {
+  display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;
+  padding-top: 16px; font-size: 11px; color: var(--text-secondary);
+}
+.inventory-policy-footer > .is-dirty { color: var(--amber); }
+.inventory-observation { padding-block: 16px 12px; min-width: 0; }
+.inventory-observation-header, .inventory-observation-asof, .inventory-observation-result,
+.inventory-observation-plans, .inventory-observation-empty { display: flex; align-items: center; gap: 8px; }
+.inventory-observation-header { flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.inventory-observation-header p, .inventory-remote-action p { margin-top: 4px; }
+.inventory-observation-asof { margin-top: 12px; color: var(--text-secondary); font-size: 11px; }
+.inventory-observation-metrics {
+  margin: 12px 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+  background: var(--bg-secondary); border-block: 1px solid var(--border-color);
+}
+.inventory-observation-metrics > div { padding: 10px 8px; min-width: 0; }
+.inventory-observation-metrics dd {
+  font-size: 20px; font-weight: 600; line-height: 1.35; padding: 3px 0; font-variant-numeric: tabular-nums;
+}
+.inventory-observation-metrics .inventory-metric-detail { padding: 0; color: var(--text-secondary); font-size: 11px; font-weight: 400; }
+.inventory-observation-metrics .metric-low dt + dd { color: var(--amber); }
+.inventory-observation-result { color: var(--success); font-size: 12px; align-items: flex-start; line-height: 1.55; }
+.inventory-observation-result.is-warning { color: var(--amber); }
+.inventory-observation-result svg { flex: none; margin-top: 1px; }
+.inventory-observation-plans { flex-wrap: wrap; margin-block: 10px; font-size: 11px; color: var(--text-secondary); }
+.inventory-observation-plans span + span { padding-inline: 6px; border-left: 1px solid var(--border-primary); color: var(--text-primary); }
+.inventory-observed-list { margin: 6px 0; border-block-start: 1px solid var(--border-color); }
+.inventory-observed-list > summary { justify-content: space-between; }
+.inventory-observed-list > summary svg { margin: 0; }
+.inventory-observed-list .inventory-record { margin: 0; font-size: 12px; }
+.inventory-record > summary > span + span { color: var(--text-secondary); margin-left: 8px; }
+.inventory-observation-empty { margin-block: 16px; padding: 12px; background: var(--bg-secondary); color: var(--text-secondary); }
+.inventory-observation-empty > svg { flex: none; }
+.inventory-observation-empty strong { font-size: 13px; color: var(--text-primary); }
+.inventory-observation-empty p { margin-top: 2px; }
+.inventory-quota-help { margin-top: 6px; }
+.inventory-quota-help summary { font-size: 11px; color: var(--text-secondary); }
+.inventory-quota-help p { margin-top: 6px; }
+.inventory-remote-action { padding-block: 14px; border-top: 1px solid var(--border-color); }
+.inventory-remote-action .inventory-actions { margin-top: 9px; }
+.inventory-policy-workspace .inventory-cleanup-button:enabled { color: var(--danger); }
+.inventory-pending-receipt { padding: 12px; background: var(--amber-soft); font-size: 12px; }
+.inventory-pending-receipt > span { display: block; color: var(--amber); margin-bottom: 6px; }
+.inventory-latest-run { border-top: 1px solid var(--border-color); padding-top: 14px; }
+.inventory-latest-run > h3 { margin-bottom: 8px; }
+.inventory-latest-run > .inventory-run { border: 0; }
+.inventory-policy-workspace .inventory-protocol { margin: 0; border-bottom: 0; border-top: 1px solid var(--border-color); }
+.inventory-protocol p { margin: 3px 0 8px; }
+@media (min-width: 1150px) {
+  .inventory-policy-workspace { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+}
+@media (max-width: 560px) {
+  .inventory-trigger-rules { grid-template-columns: 1fr; gap: 12px; }
+  .inventory-trigger-rule + .inventory-trigger-rule { border-left: 0; padding: 0; }
+  .inventory-observation-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .inventory-observation-metrics > div:nth-child(n+3) { border-top: 1px solid var(--border-color); }
+}

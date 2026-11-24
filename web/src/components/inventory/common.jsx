@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronLeft, ChevronRight, Clock3, Copy } from "lucide-react";
 import { actionNames, codeText, reasonText, targetName, timeText } from "../../lib/inventory.js";
 
 export function Notice({ children, warning = false }) {
@@ -21,7 +21,7 @@ export function CopyButton({value, children = "复制操作编号"}) {
     try { await navigator.clipboard.writeText(value); setNotice("已复制"); }
     catch { setNotice("剪贴板不可用，请选择文本复制"); }
   }
-  return <span className="inventory-copy"><button className="selection-text-button" type="button" disabled={!value} onClick={copy}>{children}</button>{notice && <span role="status">{notice}</span>}</span>;
+  return <span className="inventory-copy"><button className="selection-text-button" type="button" disabled={!value} onClick={copy}><Copy size={13} aria-hidden="true"/>{children}</button>{notice && <span role="status">{notice}</span>}</span>;
 }
 
 export function RunDetail({run}) {
@@ -33,9 +33,9 @@ export function RunDetail({run}) {
     ["待核实", run.pending],["未执行", run.remaining],
   ];
   return <article className="inventory-run">
-    <div className="inventory-title"><h3>{targetName(run.target)} · {actionNames[run.action] || "巡检"}</h3><time>{timeText(run.at)}</time></div>
-    <p>{reasonText(run.code)}{run.trigger && run.trigger !== run.code && " · " + reasonText(run.trigger)}</p>
-    <dl className="inventory-compact-facts">{counts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value ?? "—"}</dd></div>)}</dl>
+    <div className="inventory-title"><h3>{targetName(run.target)} · {actionNames[run.action] || "巡检"}</h3><time dateTime={run.at}><Clock3 size={13} aria-hidden="true"/>{timeText(run.at)}</time></div>
+    <p className="inventory-run-result">{reasonText(run.code)}{run.trigger && run.trigger !== run.code && " · " + reasonText(run.trigger)}</p>
+    <dl className="inventory-compact-facts">{counts.map(([label, value]) => <div key={label} className={label === "待核实" && value > 0 ? "inventory-run-pending" : undefined}><dt>{label}</dt><dd>{value ?? "—"}</dd></div>)}</dl>
     <details><summary>操作详情</summary><dl className="inventory-facts">
       <div><dt>操作编号</dt><dd>{run.operationId} <CopyButton value={run.operationId}/></dd></div>
       <div><dt>策略 / 配置版本</dt><dd>{run.policyRevision ?? "—"} / {run.configRevision || "—"}</dd></div>
