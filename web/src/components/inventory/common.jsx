@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { ChevronDown, ChevronLeft, ChevronRight, Copy } from "lucide-react";
-import { actionNames, codeText, reasonText, timeText } from "../../lib/inventory.js";
+import { actionNames, codeText, reasonText, sourceScopes, targetName, timeText } from "../../lib/inventory.js";
 
 export function Notice({ children, warning = false }) {
   return children ? <p role={warning ? "alert" : "status"} className={"inventory-notice" + (warning ? " warning" : "")}>{children}</p> : null;
@@ -24,7 +24,7 @@ export function CopyButton({value, children = "复制操作编号"}) {
   return <span className="inventory-copy"><button className="selection-text-button" type="button" disabled={!value} onClick={copy}><Copy size={13} aria-hidden="true"/>{children}</button>{notice && <span role="status">{notice}</span>}</span>;
 }
 
-export function RunDetail({run}) {
+export function RunDetail({run, showTarget = false}) {
   if (!run?.operationId) return <p className="inventory-muted">尚无运行记录</p>;
   const cleanup = ["cleanup","cleanup-preview","auto-cleanup"].includes(run.action);
   const counts = [
@@ -34,7 +34,7 @@ export function RunDetail({run}) {
   ];
   return <details className="inventory-run">
     <summary className="inventory-run-summary">
-      <span className="inventory-run-description"><strong>{actionNames[run.action] || "巡检"}</strong>
+      <span className="inventory-run-description"><strong>{showTarget && targetName(run.target) + " · "}{actionNames[run.action] || "巡检"}</strong>
         <span className="inventory-run-result">{reasonText(run.code)}{run.trigger && run.trigger !== run.code && " · " + reasonText(run.trigger)}</span></span>
       <time dateTime={run.at}>{timeText(run.at)}</time><ChevronDown size={16} aria-hidden="true"/>
     </summary>
@@ -42,6 +42,7 @@ export function RunDetail({run}) {
     <dl className="inventory-facts">
       <div><dt>操作编号</dt><dd>{run.operationId} <CopyButton value={run.operationId}/></dd></div>
       <div><dt>策略 / 配置版本</dt><dd>{run.policyRevision ?? "—"} / {run.configRevision || "—"}</dd></div>
+      {run.observation && <div><dt>统计数据来源</dt><dd>{sourceScopes[run.observation.sourceScope || "all"] || "来源待核实"}</dd></div>}
       {run.observation && <div><dt>{run.observation.quotaBasis === "sum" ? "当时的合计剩余额度" : "当时的目标占比（旧规则）"}</dt>
         <dd>{run.observation.quotaComplete && Number.isFinite(run.observation.percent) ? run.observation.percent.toLocaleString("zh-CN", {maximumFractionDigits: 4}) + "%" : "待核实"}</dd></div>}
       <div><dt>结果码</dt><dd>{codeText(run.code) || "未取得"}</dd></div>

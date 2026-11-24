@@ -91,6 +91,7 @@ func (s *Service) policy(t string) (Policy, error) {
 	if errors.Is(e, os.ErrNotExist) {
 		return DefaultPolicy(), nil
 	}
+	envelope.Policy.SourceScope = sourceScope(envelope.Policy.SourceScope)
 	if e != nil || !envelope.Policy.valid(t) {
 		return Policy{}, ErrStorage
 	}
@@ -98,13 +99,17 @@ func (s *Service) policy(t string) (Policy, error) {
 	case 1:
 		// Keep the same trigger until the user edits this policy. Reads never
 		// rewrite the policy or its revision, even across multiple restarts.
-		if envelope.Policy.QuotaBasis != "" || envelope.Policy.ThresholdPercent > legacyMaxThreshold {
+		if envelope.Policy.SourceScope != SourceAll || envelope.Policy.QuotaBasis != "" || envelope.Policy.ThresholdPercent > legacyMaxThreshold {
 			return Policy{}, ErrStorage
 		}
 		envelope.Policy.ThresholdPercent *= envelope.Policy.TargetCount
 		envelope.Policy.QuotaBasis = sumQuotaBasis
 	case 2:
-		if envelope.Policy.QuotaBasis != sumQuotaBasis {
+		if envelope.Policy.SourceScope != SourceAll || envelope.Policy.QuotaBasis != sumQuotaBasis {
+			return Policy{}, ErrStorage
+		}
+	case 3:
+		if envelope.Policy.SourceScope != SourceProject || envelope.Policy.QuotaBasis != sumQuotaBasis {
 			return Policy{}, ErrStorage
 		}
 	default:
@@ -119,6 +124,8 @@ func (s *Service) Save(ctx context.Context, t string, p Policy) (Policy, error) 
 	if p.QuotaBasis != sumQuotaBasis {
 		return Policy{}, ErrQuotaBasis
 	}
+	missingScope := p.SourceScope == ""
+	p.SourceScope = sourceScope(p.SourceScope)
 	if !validTarget(t) || !p.valid(t) {
 		return Policy{}, ErrPolicy
 	}
@@ -134,6 +141,10 @@ func (s *Service) Save(ctx context.Context, t string, p Policy) (Policy, error) 
 	if old.Revision != p.Revision {
 		return Policy{}, ErrRevision
 	}
+	// A client predating the scope selector must preserve the saved choice.
+	if missingScope {
+		p.SourceScope = old.SourceScope
+	}
 	c := s.deps.Connection(t)
 	if p.ConfigRevision != c.Revision {
 		return Policy{}, ErrRevision
@@ -143,7 +154,12 @@ func (s *Service) Save(ctx context.Context, t string, p Policy) (Policy, error) 
 	}
 	p.Revision++
 	p.ConfigRevision = c.Revision
-	e = commit(ctx, s.path(t, "policy"), storedPolicy{Schema: 2, Policy: p})
+	schema := 2
+	if p.SourceScope == SourceProject {
+		// Older binaries must reject a policy they would otherwise run unscoped.
+		schema = 3
+	}
+	e = commit(ctx, s.path(t, "policy"), storedPolicy{Schema: schema, Policy: p})
 	return p, e
 }
 
@@ -176,7 +192,7 @@ func (s *Service) Status(t string) (Status, error) {
 		Summary  Summary
 	}
 	if e = read(s.path(t, "observation"), &obs); e == nil {
-		if obs.Revision == state.Connection.Revision && obs.GroupID == p.GroupID {
+		if obs.Revision == state.Connection.Revision && obs.GroupID == p.GroupID && sourceScope(obs.Summary.SourceScope) == p.SourceScope {
 			state.Observation = displaySummary(p, obs.Summary, time.Now())
 		}
 	} else if !errors.Is(e, os.ErrNotExist) {
@@ -416,6 +432,10 @@ func code(e error) string {
 		return "inventory_conflict"
 	case errors.Is(e, ErrWrite):
 		return "local_write_failed"
+	case errors.Is(e, ErrProjectUploads):
+		return "project_uploads_unavailable"
+	case errors.Is(e, ErrProjectIdentity):
+		return "project_upload_scope_unconfirmed"
 	case errors.Is(e, remote.ErrIncomplete):
 		return "range_incomplete"
 	case errors.Is(e, remote.ErrConflict):
@@ -428,13 +448,32 @@ func code(e error) string {
 		return "observation_failed"
 	}
 }
-func (s *Service) observe(ctx context.Context, t string, p Policy, c Connection, r *Run) (Summary, error) {
+func (s *Service) observe(ctx context.Context, t string, p Policy, c Connection, r *Run) (Summary, []inventory.Item, error) {
+	if p.SourceScope == SourceProject {
+		ctx = remote.WithProjectSources(ctx)
+	}
 	obs, e := c.Adapter.Observe(ctx, p.GroupID)
+	var items []inventory.Item
+	var inventoryErr error
+	if e == nil && obs.Complete {
+		items, inventoryErr = s.repo.Snapshot(ctx)
+		if p.SourceScope == SourceProject {
+			if inventoryErr != nil {
+				obs, e = remote.Observation{ObservedAt: obs.ObservedAt}, ErrProjectUploads
+			} else {
+				obs, e = s.scopeObservation(ctx, t, p, c, obs, items)
+			}
+		}
+	} else if p.SourceScope == SourceProject {
+		// An incomplete listing has no verified source membership.
+		obs = remote.Observation{ObservedAt: obs.ObservedAt}
+	}
 	v := Evaluate(p, obs, time.Now())
 	if e != nil {
 		v.Complete = false
 		v.CountComplete = false
 		v.QuotaComplete = false
+		v.CountLow, v.QuotaLow = false, false
 		v.Reason = code(e)
 	}
 	if !v.Complete && e == nil {
@@ -448,21 +487,20 @@ func (s *Service) observe(ctx context.Context, t string, p Policy, c Connection,
 		GroupID  int64
 		Summary  Summary
 	}{c.Revision, p.GroupID, v}); err != nil {
-		return v, err
+		return v, nil, err
 	}
 	compact := v
 	compact.Records = nil
 	r.Observation = &compact
-	return v, e
+	if e == nil && inventoryErr != nil {
+		e = inventory.ErrUnavailable
+	}
+	return v, items, e
 }
 func (s *Service) perform(ctx context.Context, t string, p Policy, c Connection, r *Run) string {
-	o, e := s.observe(ctx, t, p, c, r)
+	o, rows, e := s.observe(ctx, t, p, c, r)
 	if e != nil {
 		return code(e)
-	}
-	rows, e := s.repo.Snapshot(ctx)
-	if e != nil {
-		return "inventory_unavailable"
 	}
 	preview := r.Action == "preview" || r.Action == "cleanup-preview"
 	pending, e := s.reconcile(ctx, t, c, rows, o, preview)
@@ -524,13 +562,9 @@ func (s *Service) perform(ctx context.Context, t string, p Policy, c Connection,
 		if result != "" {
 			return result
 		}
-		o, e = s.observe(ctx, t, p, c, r)
+		o, rows, e = s.observe(ctx, t, p, c, r)
 		if e != nil {
 			return code(e)
-		}
-		rows, e = s.repo.Snapshot(ctx)
-		if e != nil {
-			return "inventory_unavailable"
 		}
 		r.Pending, e = s.reconcile(ctx, t, c, rows, o, false)
 		if e != nil {

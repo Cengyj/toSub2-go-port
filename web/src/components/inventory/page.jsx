@@ -1,8 +1,7 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Check, FileText, Filter, RefreshCw, X } from "lucide-react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { FileText, Filter, RefreshCw, X } from "lucide-react";
 import { useConfirmation } from "../ui.jsx";
 import { useInventoryRead } from "../../hooks/inventory.js";
-import { targetName } from "../../lib/inventory.js";
 import { InventoryWarehouse } from "./warehouse.jsx";
 import { InventoryPolicy } from "./policy.jsx";
 import { Notice, Pager, RunDetail } from "./common.jsx";
@@ -26,19 +25,19 @@ function moveTabFocus(event) {
   tabs[next].focus();
 }
 
-function Runs({token,target}) {
+function Runs({token}) {
   const [page,setPage] = useState(1);
   const [draft,setDraft] = useState("");
   const [operationId,setOperationId] = useState("");
   const pageSize = 15;
-  const runs = useInventoryRead(token,"runs?" + new URLSearchParams({target,operationId,page,pageSize}));
+  const runs = useInventoryRead(token,"runs?" + new URLSearchParams({operationId,page,pageSize}));
   function filter(event) {
     event.preventDefault();
     setPage(1);
     if (operationId === draft.trim()) runs.reload();
     else setOperationId(draft.trim());
   }
-  return <section className="inventory-panel inventory-runs" aria-label={targetName(target) + " 运行记录"}>
+  return <section className="inventory-panel inventory-runs" aria-label="全部目标运行记录">
     <form className="inventory-run-filter" onSubmit={filter} role="search" aria-label="查找运行记录">
       <label className="inventory-field">按巡检操作编号查找<input type="text" value={draft} maxLength={96} pattern="[A-Za-z0-9_\-]{8,96}" placeholder="输入操作编号" autoComplete="off" spellCheck={false} onChange={event => setDraft(event.target.value)}/></label>
       <button type="submit" className="secondary-button"><Filter size={15} aria-hidden="true"/>查找记录</button>
@@ -49,8 +48,8 @@ function Runs({token,target}) {
       </div>
     </form>
     <Notice warning>{runs.error}</Notice>
-    {runs.data?.items?.map(run => <RunDetail key={run.operationId} run={run}/>)}
-    {!runs.data?.items?.length && <div className="inventory-runs-empty" role="status"><FileText size={23} aria-hidden="true"/>{runs.data ? operationId ? "该目标未找到此操作编号的记录" : "当前目标尚无运行记录" : runs.error ? "运行记录待核实" : "正在读取记录…"}</div>}
+    {runs.data?.items?.map(run => <RunDetail key={run.target + "/" + run.operationId} run={run} showTarget/>)}
+    {!runs.data?.items?.length && <div className="inventory-runs-empty" role="status"><FileText size={23} aria-hidden="true"/>{runs.data ? operationId ? "未找到此操作编号的记录" : "尚无运行记录" : runs.error ? "运行记录待核实" : "正在读取记录…"}</div>}
     {runs.data?.total > pageSize && <Pager page={page} total={runs.data.total} pageSize={pageSize} onPage={setPage}/>}
   </section>;
 }
@@ -61,6 +60,12 @@ export function InventoryPage({token, active = true, available, target, onTarget
   const [dirty,setDirty] = useState(false);
   const confirm = useConfirmation();
   const tabList = useRef(null);
+  const targetSelect = useRef(null);
+  const previousTarget = useRef(target);
+  useLayoutEffect(() => {
+    if (previousTarget.current !== target) targetSelect.current?.focus();
+    previousTarget.current = target;
+  },[target]);
   const recovery = useRef({runs: {}, activation: null, lastBatch: "", importPending: ""});
   const updateBusy = useCallback(value => {setBusy(value); onGuardChange({busy:value});},[onGuardChange]);
   useEffect(() => {
@@ -86,21 +91,12 @@ export function InventoryPage({token, active = true, available, target, onTarget
       <div className="inventory-navigation"><div className="inventory-tabs" role="tablist" aria-label="凭证管理视图" ref={tabList} onKeyDown={moveTabFocus}>
         {views.map(([id,label]) => <button type="button" key={id} role="tab" id={"inventory-tab-"+id} aria-selected={view===id}
           tabIndex={view===id ? 0 : -1} aria-controls={"inventory-panel-"+id} disabled={busy} onClick={() => void selectView(id)}>{label}</button>)}
-      </div>
-        <div className="inventory-target">
-          <span>管理目标</span>
-          <div className="inventory-target-options" role="group" aria-label="管理目标">
-            {["cpa", "sub2api"].map(id => <button key={id} type="button" aria-pressed={target === id} disabled={busy}
-              onClick={() => { if (id !== target) void leave(() => onTargetChange(id)); }}>
-              <Check size={13} aria-hidden="true"/>{targetName(id)}
-            </button>)}
-          </div>
-        </div>
-      </div>
+      </div></div>
       {views.map(([id]) => <div key={id} role="tabpanel" id={"inventory-panel-"+id} aria-labelledby={"inventory-tab-"+id} hidden={view!==id}>
         {view === id && (id === "stock" ? <InventoryWarehouse recovery={recovery.current} token={token} onActivity={updateBusy}/>
-          : id === "policies" ? <InventoryPolicy recovery={recovery.current} key={target} token={token} target={target} onActivity={updateBusy} onDirty={setDirty} onConfigure={onConfigure}/>
-          : <Runs key={target} token={token} target={target}/>)}
+          : id === "policies" ? <InventoryPolicy recovery={recovery.current} key={target} token={token} target={target}
+            targetSelectRef={targetSelect} onTargetChange={next => leave(() => onTargetChange(next))} onActivity={updateBusy} onDirty={setDirty} onConfigure={onConfigure}/>
+          : <Runs token={token}/>)}
       </div>)}
     </>}
   </div>;

@@ -143,7 +143,7 @@ func (s *Server) uploadCPA(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if err == nil {
-			err = s.inventory.BeginLegacyUpload(ctx, item.account)
+			err = application.BeginCPAUpload(ctx, s.inventory, cfg.BaseURL, item.account, &item.file)
 		}
 		message = logging.SafeError(err)
 		if err == nil {

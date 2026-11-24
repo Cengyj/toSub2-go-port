@@ -1333,7 +1333,7 @@ func (s *Server) sub2API(w http.ResponseWriter, r *http.Request) {
 		ctx, check, release := s.quality.NewUploadSession(r.Context(), req.IDs)
 		defer release()
 		r = r.WithContext(ctx)
-		clientConfig.BeforeGrantTransfer = s.inventory.BeginLegacyUpload
+		application.TrackSub2GrantTransfers(s.inventory, &clientConfig)
 		clientConfig.BeforeExistingAccountMutation = func(ctx context.Context, id string) error {
 			return application.CheckInventoryOwnership(ctx, s.inventory, "sub2api", req.BaseURL, "", id)
 		}

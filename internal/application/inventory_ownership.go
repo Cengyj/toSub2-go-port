@@ -6,7 +6,9 @@ import (
 	"net"
 	"net/url"
 	"strings"
+	"tosub2-go-port/internal/cpa"
 	"tosub2-go-port/internal/inventory"
+	"tosub2-go-port/internal/sub2api"
 )
 
 var ErrInventoryOwned = errors.New("远端资源已由凭证库存管理或有未决派发，请查看凭证管理的关联记录")
@@ -33,6 +35,30 @@ func InventoryInstance(target, base string) (string, error) {
 		u.Path = strings.TrimSuffix(strings.TrimSuffix(u.Path, "/v0/management"), "/v8/management")
 	}
 	return u.String(), nil
+}
+
+func TrackSub2GrantTransfers(repo *inventory.Repository, cfg *sub2api.Config) {
+	cfg.BeforeGrantTransfer = repo.BeginLegacyUpload
+	base := cfg.BaseURL
+	cfg.ProjectUploadMarker = func(ctx context.Context, account map[string]any, remoteID string) (string, error) {
+		instance, err := InventoryInstance("sub2api", base)
+		if err != nil {
+			return "", err
+		}
+		return repo.ProjectUploadMarker(ctx, "sub2api", instance, account, remoteID)
+	}
+}
+
+func BeginCPAUpload(ctx context.Context, repo *inventory.Repository, base string, account map[string]any, file *cpa.AuthFile) error {
+	if err := repo.BeginLegacyUpload(ctx, account); err != nil {
+		return err
+	}
+	instance, err := InventoryInstance("cpa", base)
+	if err != nil {
+		return err
+	}
+	file.ProjectMarker, err = repo.ProjectUploadMarker(ctx, "cpa", instance, account, file.Filename)
+	return err
 }
 
 func CheckInventoryOwnership(ctx context.Context, repo *inventory.Repository, target, base, email string, remoteIDs ...string) error {

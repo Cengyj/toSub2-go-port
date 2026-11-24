@@ -24,8 +24,10 @@ var (
 )
 
 type AuthFile struct {
-	Filename string
-	Data     []byte
+	Filename      string
+	Data          []byte
+	ProjectMarker string
+	userID        string
 }
 
 // These are the ordinary Codex credential fields accepted by CPA. Do not copy
@@ -42,6 +44,9 @@ type codexAuth struct {
 	PlanType     string `json:"plan_type,omitempty"`
 	Priority     int    `json:"priority"`
 	Weight       int    `json:"weight"`
+	Note         string `json:"note,omitempty"`
+	UserID       string `json:"chatgpt_user_id,omitempty"`
+	ClientID     string `json:"client_id,omitempty"`
 }
 
 // BuildAuthFile converts one saved Sub2API-format account without mutating it.
@@ -115,7 +120,11 @@ func BuildAuthFile(account map[string]any) (AuthFile, error) {
 	if err != nil || len(data) > maxAuthFileBytes {
 		return AuthFile{}, ErrInvalidAuthorization
 	}
-	return AuthFile{Filename: authFilename(doc.Email, doc.AccountID), Data: data}, nil
+	userID := textValue(creds["chatgpt_user_id"])
+	if userID == "" {
+		userID = textValue(extra["chatgpt_user_id"])
+	}
+	return AuthFile{Filename: authFilename(doc.Email, doc.AccountID), Data: data, userID: userID}, nil
 }
 
 func validateClientIdentity(creds, extra, access, id map[string]any) error {
@@ -195,6 +204,11 @@ func withUploadOptions(file AuthFile, options UploadOptions) (AuthFile, error) {
 		return AuthFile{}, ErrInvalidAuthorization
 	}
 	doc.Priority, doc.Weight = options.Priority, options.EffectiveWeight()
+	doc.Note = file.ProjectMarker
+	doc.UserID, doc.ClientID = "", ""
+	if file.ProjectMarker != "" {
+		doc.UserID, doc.ClientID = file.userID, protocol.DefaultCodexClientID
+	}
 	data, err := json.Marshal(doc)
 	if err != nil || len(data) > maxAuthFileBytes {
 		return AuthFile{}, ErrInvalidAuthorization

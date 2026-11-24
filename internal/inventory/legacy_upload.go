@@ -19,18 +19,24 @@ func legacyUploadAliases(account map[string]any) (keys []string, id string) {
 	if refresh := textField(credentials, "refresh_token"); refresh != "" {
 		keys = append(keys, hashParts("refresh", refresh))
 	}
+	if c, _ := legacyUploadCandidate(account); c != nil && c.item.UserID != "" {
+		return keys, c.item.ID
+	}
+	return keys, ""
+}
+
+func legacyUploadCandidate(account map[string]any) (*candidate, string) {
+	credentials, _ := account["credentials"].(map[string]any)
 	extra, _ := account["extra"].(map[string]any)
 	projected := map[string]any{"platform": "openai", "type": "oauth", "credentials": credentials}
 	if extra != nil {
 		projected["extra"] = extra
 	}
 	raw, err := json.Marshal(projected)
-	if err == nil {
-		if c, _ := parseEntry(raw, nil); c != nil && c.item.UserID != "" {
-			return keys, c.item.ID
-		}
+	if err != nil {
+		return nil, "INVALID_ITEM"
 	}
-	return keys, ""
+	return parseEntry(raw, nil)
 }
 
 type legacyUploadIntent struct {

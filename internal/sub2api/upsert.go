@@ -358,7 +358,7 @@ func (c *Client) upsertOAuthAccounts(ctx context.Context, payload any, key strin
 			err = c.checkExistingAccountMutation(ctx, remoteID)
 		}
 		if err == nil {
-			err = c.beginGrantTransfer(ctx, update.account)
+			err = c.beginGrantTransfer(ctx, update.account, update.extra, remoteID)
 		}
 		if err != nil {
 			result["ok"] = false
@@ -403,7 +403,7 @@ func (c *Client) upsertOAuthAccounts(ctx context.Context, payload any, key strin
 			}
 		}
 		for _, account := range newAccounts {
-			if err := c.beginGrantTransfer(ctx, account); err != nil {
+			if err := c.beginGrantTransfer(ctx, account, account["extra"].(map[string]any), ""); err != nil {
 				result["ok"] = false
 				result["not_attempted"] = float64(len(newAccounts))
 				return result, &uploadPreparationError{cause: err, stage: "authorization"}

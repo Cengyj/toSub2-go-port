@@ -23,10 +23,8 @@ function change(node, value) {
 }
 async function test() {
   await until(()=>section()?.textContent.includes("还没有导入凭证"),"empty inventory not loaded");
-  const targets = () => section().querySelector('[role="group"][aria-label="管理目标"]');
-  check(button("CPA",targets())?.getAttribute("aria-pressed")==="true","default management target missing");
-  await click("Sub2API",targets());
-  await until(()=>button("Sub2API",targets())?.getAttribute("aria-pressed")==="true","could not select target from stock");
+  const select = name => [...section().querySelectorAll("label")].find(label => label.textContent.startsWith(name))?.querySelector("select");
+  check(!select("管理目标") && !select("统计数据来源"),"shared stock exposed policy-specific settings");
   const part=n=>({type:"oauth",platform:"openai",concurrency:1,priority:0,rate_multiplier:0,auto_pause_on_expired:false,credentials:{
     access_token:"synthetic-browser-access-"+n,refresh_token:"synthetic-browser-refresh-"+n,
     client_id:"app_EMoamEEZ73f0CkXaXp7hrann",email:"browser-"+n+"@example.invalid",chatgpt_user_id:"user-"+n,
@@ -63,8 +61,10 @@ async function test() {
   await click("加入自动补充库存");await until(()=>section().textContent.includes("已读取 1 条回执"),"activation failed");
   const untouched=await counts();check(untouched.imports===1 && untouched.targetRequests===0,"activation contacted the service");
   await click("补充策略");
-  await until(()=>button("Sub2API",targets())?.getAttribute("aria-pressed")==="true" &&
-    find('[aria-label="Sub2API 补充策略设置"] .inventory-connection strong')?.textContent.includes("127.0.0.1"),"policy did not use the target selected in stock");
+  await until(()=>select("管理目标")?.value==="cpa","default policy target missing");
+  change(select("管理目标"),"sub2api");
+  await until(()=>select("统计数据来源")?.value==="all" &&
+    find('[aria-label="Sub2API 补充策略设置"] .inventory-connection strong')?.textContent.includes("127.0.0.1"),"Sub2API policy or source did not load");
   const quantity=[...section().querySelectorAll("label")].find(node=>node.textContent.includes("目标正常数量")).querySelector("input");
   change(quantity,"3");
   [...section().querySelectorAll("label")].find(node=>node.textContent.includes("按汇总剩余额度补充")).querySelector("input").click();
@@ -77,6 +77,12 @@ async function test() {
   check((await counts()).creates===1 && observedPercent()==="30%","accepted credential not counted");
   await click("执行补充");await until(()=>!button("执行补充").disabled,"second complete observation missing");
   check((await counts()).creates===1,"satisfied target dispatched again");
+  change(select("统计数据来源"),"project");
+  await click("保存策略");
+  await until(()=>section().textContent.includes("策略已保存并读回确认") && section().textContent.includes("尚无远端观察"),"new source scope displayed the previous all-source observation");
+  await click("刷新远端观察"); await until(()=>observedPercent()==="7%","project-only observation did not isolate the uploaded account");
+  const normal = [...find('[aria-label="远端观察"]').querySelectorAll("dt")].find(node=>node.textContent==="正常凭证")?.nextElementSibling?.textContent;
+  check(normal === "1" && (await counts()).creates===1,"project-only observation miscounted independent credentials or issued another create");
   await click("库存");await until(()=>[...section().querySelectorAll("tbody tr")].some(row=>row.children[2]?.textContent.includes("远端状态已核实")),"dispatch did not close ownership in inventory");
   const states=[...section().querySelectorAll("tbody tr")].map(tr=>tr.children[2].textContent);
   check(states.some(value=>value.includes("待加入")) && states.some(value=>value.includes("已使用")),"pending item was consumed");

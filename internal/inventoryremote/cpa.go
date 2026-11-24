@@ -15,6 +15,7 @@ import (
 
 	"tosub2-go-port/internal/accountplan"
 	"tosub2-go-port/internal/cpa"
+	"tosub2-go-port/internal/inventory"
 )
 
 type cpaTarget struct {
@@ -165,6 +166,12 @@ func (s *cpaTarget) probe(ctx context.Context, row cpaRow, strategy string) (Rec
 	}
 	claims := mapping(f["id_token"])
 	r := Record{RemoteID: ref, InScope: true, Email: safeEmail(str(f["email"])), AccountID: safeID(str(claims["chatgpt_account_id"])), Plan: accountplan.Normalize(str(claims["plan_type"])), Source: "cpa_codex_wham", ObservedAt: now, State: Unknown, Reason: "scheduler_state_unconfirmed", Binding: bound}
+	projectMarker := str(f["note"])
+	if ctx.Value(projectSourcesKey{}) != true || !inventory.ValidProjectMarker(projectMarker) || !cpa.OwnedAuthFilename(row.name) {
+		projectMarker = ""
+	} else {
+		r.RemoteID, r.ProjectMarker = row.name, projectMarker
+	}
 	r.Short, r.Week = emptyWindows("missing", r.Source)
 	refresh := instant(f["last_refresh"])
 	updated := instant(f["updated_at"])
@@ -179,12 +186,12 @@ func (s *cpaTarget) probe(ctx context.Context, row cpaRow, strategy string) (Rec
 		r.Reason = "remote_refresh_in_progress"
 		return r, nil
 	}
-	if bound != "" {
+	if bound != "" || projectMarker != "" {
 		body, status, err := s.request(ctx, http.MethodGet, credentialsPath+"/download?"+url.Values{"name": {row.name}}.Encode(), nil, false, 1<<20)
 		if managementUnavailable(err) {
 			return Record{}, err
 		}
-		if err != nil || status != 200 || !cpaFileIdentity(&r, body) {
+		if err != nil || status != 200 || !cpaFileIdentity(&r, body, first(bound, projectMarker)) {
 			r.State, r.Reason = Conflict, "file_identity_unconfirmed"
 			r.Binding = ""
 			return r, nil
@@ -318,9 +325,9 @@ func forwardTime(fields map[string]any, received time.Time) (time.Time, bool) {
 	return stamp, date != "" && seconds == 0 && !stamp.Before(received.Add(-time.Minute))
 }
 
-func cpaFileIdentity(r *Record, data []byte) bool {
+func cpaFileIdentity(r *Record, data []byte, marker string) bool {
 	m, err := object(data)
-	if err != nil || m["type"] != "codex" || m["note"] != r.Binding || m["use_siwc"] == true || m["siwc"] != nil {
+	if err != nil || m["type"] != "codex" || m["note"] != marker || m["use_siwc"] == true || m["siwc"] != nil {
 		return false
 	}
 	creds := copyFields(m, "access_token", "refresh_token", "id_token", "chatgpt_user_id", "chatgpt_account_id", "account_id", "email", "client_id")

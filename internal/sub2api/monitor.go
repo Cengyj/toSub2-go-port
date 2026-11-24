@@ -994,7 +994,7 @@ func (c *Client) SyncAccountCredentialsGuarded(ctx context.Context, id int, loca
 		if err := beforeMutation(); err != nil {
 			return err
 		}
-		if err := c.beginGrantTransfer(ctx, map[string]any{"credentials": local}); err != nil {
+		if err := c.beginGrantTransfer(ctx, map[string]any{"credentials": local}, extra, sid); err != nil {
 			return &uploadPreparationError{cause: err, stage: "authorization"}
 		}
 		if _, err = c.Update(ctx, sid, map[string]any{"credentials": merged, "extra": extra}); err != nil {

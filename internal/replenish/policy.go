@@ -10,6 +10,8 @@ import (
 )
 
 const (
+	SourceAll          = "all"
+	SourceProject      = "project"
 	sumQuotaBasis      = "sum"
 	legacyMaxThreshold = 10000
 	maxTargetCount     = 100000
@@ -18,6 +20,7 @@ const (
 )
 
 type Policy struct {
+	SourceScope      string `json:"sourceScope"`
 	QuotaBasis       string `json:"quotaBasis"`
 	Revision         int64  `json:"revision"`
 	ConfigRevision   string `json:"configRevision,omitempty"`
@@ -37,7 +40,14 @@ type Policy struct {
 }
 
 func DefaultPolicy() Policy {
-	return Policy{QuotaBasis: sumQuotaBasis, TargetCount: 10, CountEnabled: true, ThresholdPercent: 30, IntervalMinutes: 5, RoundLimit: 5, TotalLimit: 100, CooldownMinutes: 5, CleanupLimit: 5}
+	return Policy{SourceScope: SourceAll, QuotaBasis: sumQuotaBasis, TargetCount: 10, CountEnabled: true, ThresholdPercent: 30, IntervalMinutes: 5, RoundLimit: 5, TotalLimit: 100, CooldownMinutes: 5, CleanupLimit: 5}
+}
+
+func sourceScope(value string) string {
+	if value == "" {
+		return SourceAll
+	}
+	return value
 }
 
 var ErrQuotaBasis = errors.New("额度计算方式已更新，请重新加载控制台")
@@ -50,10 +60,14 @@ var ErrPaused = errors.New("新操作已暂停")
 var ErrConnection = errors.New("请在服务配置中确认并保存目标连接")
 
 func (p Policy) valid(target string) bool {
+	if p.SourceScope != SourceAll && p.SourceScope != SourceProject {
+		return false
+	}
 	return p.Revision >= 0 && p.TargetCount > 0 && p.TargetCount <= maxTargetCount && p.ThresholdPercent >= 0 && p.ThresholdPercent <= maxSumThreshold && p.IntervalMinutes >= 1 && p.IntervalMinutes <= 10080 && p.RoundLimit >= 1 && p.RoundLimit <= 100 && p.TotalLimit >= 1 && p.TotalLimit <= 100000 && p.CooldownMinutes >= 0 && p.CooldownMinutes <= 10080 && p.CleanupLimit >= 1 && p.CleanupLimit <= 100 && p.GroupID >= 0 && (target == "sub2api" || p.GroupID == 0) && (!p.Enabled || p.CountEnabled || p.QuotaEnabled)
 }
 
 type Summary struct {
+	SourceScope   string          `json:"sourceScope,omitempty"`
 	QuotaBasis    string          `json:"quotaBasis,omitempty"`
 	At            time.Time       `json:"at"`
 	Complete      bool            `json:"complete"`
@@ -87,7 +101,7 @@ func effective(r remote.Record, now time.Time) (int, bool) {
 	return 0, false
 }
 func Evaluate(p Policy, o remote.Observation, now time.Time) Summary {
-	s := Summary{QuotaBasis: sumQuotaBasis, At: o.ObservedAt, Complete: o.Complete, CountComplete: o.Complete, QuotaComplete: o.Complete, Plans: map[string]int{}, Records: o.Records}
+	s := Summary{SourceScope: sourceScope(p.SourceScope), QuotaBasis: sumQuotaBasis, At: o.ObservedAt, Complete: o.Complete, CountComplete: o.Complete, QuotaComplete: o.Complete, Plans: map[string]int{}, Records: o.Records}
 	if !o.Complete || p.TargetCount <= 0 {
 		s.Reason = "range_incomplete"
 		return s

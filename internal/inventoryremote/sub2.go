@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"tosub2-go-port/internal/accountplan"
+	"tosub2-go-port/internal/inventory"
 	"tosub2-go-port/internal/protocol"
 	"tosub2-go-port/internal/sub2api"
 )
@@ -171,6 +172,9 @@ func subRecord(a map[string]any, now time.Time) Record {
 	id, _ := positiveInt(a["id"])
 	r := Record{RemoteID: strconv.FormatInt(id, 10), Source: "sub2_account", ObservedAt: now, Plan: accountplan.FromAccount(a)}
 	extra := mapping(a["extra"])
+	if marker := str(extra[sub2api.ProjectMarkerField]); inventory.ValidProjectMarker(marker) {
+		r.ProjectMarker = marker
+	}
 	if b := str(a["notes"]); bindingPattern.MatchString(b) {
 		r.Binding = b
 	}

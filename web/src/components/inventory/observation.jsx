@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { CheckCircle2, ChevronDown, CircleAlert, Clock3 } from "lucide-react";
-import { reasonText, timeText } from "../../lib/inventory.js";
+import { reasonText, sourceScopes, timeText } from "../../lib/inventory.js";
 import { Notice, Pager } from "./common.jsx";
 
 const metric = value => Number.isFinite(value) ? Number(value.toFixed(4)).toLocaleString("zh-CN", {maximumFractionDigits: 4}) : "待核实";
@@ -32,7 +32,8 @@ export function Observation({observation, policy, target, refreshButton}) {
   const asOf = observation?.at || observation?.observedAt;
   const observed = Boolean(asOf && !String(asOf).startsWith("0001-"));
   const plans = Object.entries(observation?.plans || {});
-  const scope = target === "cpa" ? "全部授权文件 · CPA 不支持分组" : policy.groupId ? "分组 " + policy.groupId : "全部分组";
+  const scope = target === "cpa" ? "CPA 不支持分组" : policy.groupId ? "分组 " + policy.groupId : "全部分组";
+  const source = sourceScopes[(observed ? observation.sourceScope : policy.sourceScope) || "all"];
   const incomplete = observed && !observation.complete;
   const quotaIncomplete = observed && !observation.quotaComplete;
   const reason = observed && observation.reason;
@@ -41,9 +42,9 @@ export function Observation({observation, policy, target, refreshButton}) {
   const quotaMeasured = observed && observation.quotaComplete && Number.isFinite(observation.percent);
   return <section className="inventory-observation" aria-label="远端观察">
     <header className="inventory-observation-header">
-      <div><span>统计范围</span><strong>{scope}</strong></div>{refreshButton}
+      <div><span>统计范围</span><strong>{source || "来源待核实"} · {scope}</strong></div>{refreshButton}
     </header>
-    <p className="inventory-observation-scope">OpenAI / Codex OAuth，含其他来源</p>
+    <p className="inventory-observation-scope">OpenAI / Codex OAuth</p>
     {observed ? <>
       <div className="inventory-observation-asof"><Clock3 size={13} aria-hidden="true"/>观察时间 <time dateTime={asOf}>{timeText(asOf)}</time></div>
       <dl className="inventory-observation-metrics">

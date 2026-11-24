@@ -163,7 +163,7 @@ func UploadSavedAuthorizationAtOrigin(ctx context.Context, root, origin string, 
 		if err := manager.CheckCPAAutoRepairUpload(job.ID, accountplan.FromAccount(document.Accounts[0]), identity.AccountID, currentRemotePlans...); err != nil {
 			return err
 		}
-		if err := repo.BeginLegacyUpload(ctx, document.Accounts[0]); err != nil {
+		if err := BeginCPAUpload(ctx, repo, base, document.Accounts[0], &file); err != nil {
 			return err
 		}
 		if err := client.Upload(ctx, file); err != nil {
@@ -173,7 +173,7 @@ func UploadSavedAuthorizationAtOrigin(ctx context.Context, root, origin string, 
 	}
 	cfg := settings.sub2
 	cfg.OnRetry, cfg.BeforeAuthorizationSync = onRetry, checkAuthorization
-	cfg.BeforeGrantTransfer = repo.BeginLegacyUpload
+	TrackSub2GrantTransfers(repo, &cfg)
 	cfg.BeforeExistingAccountMutation = func(ctx context.Context, id string) error {
 		return CheckInventoryOwnership(ctx, repo, jobs.UploadTargetSub2API, base, "", id)
 	}

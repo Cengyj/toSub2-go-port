@@ -716,7 +716,7 @@ func (s *Server) syncRepairOutput(ctx context.Context, cfg sub2api.Config, job *
 				return s.checkPreparedSub2APIUploads(checkCtx, []preparedSub2APIUpload{{id: job.ID, data: data}})
 			}
 			checkedConfig := cfg
-			checkedConfig.BeforeGrantTransfer = s.inventory.BeginLegacyUpload
+			application.TrackSub2GrantTransfers(s.inventory, &checkedConfig)
 			checkedConfig.BeforeAuthorizationSync = func(ctx context.Context, account map[string]any) error {
 				if err := s.inventory.CheckLegacyUpload(ctx, account); err != nil {
 					return err

@@ -275,9 +275,22 @@ func (s *Service) dispatch(ctx context.Context, t string, p Policy, c Connection
 		return mark("available", "revision_changed")
 	}
 	noDemand := false
+	if p.SourceScope == SourceProject {
+		ctx = remote.WithProjectSources(ctx)
+	}
 	checkCtx := remote.WithObservationCheck(ctx, func(live remote.Observation) error {
 		if !live.Complete {
 			return remote.ErrIncomplete
+		}
+		if p.SourceScope == SourceProject {
+			currentItems, err := s.repo.Snapshot(ctx)
+			if err != nil {
+				return ErrProjectUploads
+			}
+			live, err = s.scopeObservation(ctx, t, p, c, live, currentItems)
+			if err != nil {
+				return err
+			}
 		}
 		v := Evaluate(p, live, time.Now())
 		if !(v.CountLow || v.QuotaLow) || len(live.Records) >= p.TotalLimit {

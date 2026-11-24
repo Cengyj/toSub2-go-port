@@ -35,7 +35,8 @@ type Config struct {
 	BeforeAuthorizationSync func(context.Context, map[string]any) error `json:"-"`
 	// BeforeGrantTransfer records ownership only after lookup and all batch
 	// preflights, immediately before the credential-bearing request.
-	BeforeGrantTransfer func(context.Context, map[string]any) error `json:"-"`
+	BeforeGrantTransfer func(context.Context, map[string]any) error                   `json:"-"`
+	ProjectUploadMarker func(context.Context, map[string]any, string) (string, error) `json:"-"`
 	// BeforeExistingAccountMutation checks the resolved remote resource, whose
 	// current email can differ from the identity bound by an earlier upload.
 	BeforeExistingAccountMutation func(context.Context, string) error `json:"-"`

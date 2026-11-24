@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useState } from "react";
 import { Check, ChevronDown, CircleHelp, Clock3, FileText, Network, RefreshCw, Send, ShieldCheck, Trash2 } from "lucide-react";
 import { useInventoryAction, useInventoryRead } from "../../hooks/inventory.js";
-import { actionNames, inventoryRequest, operationId, safeFailure, targetName } from "../../lib/inventory.js";
+import { actionNames, inventoryRequest, operationId, safeFailure, sourceScopes, targetName } from "../../lib/inventory.js";
 import { CopyButton, Notice, RunDetail } from "./common.jsx";
 import { Observation } from "./observation.jsx";
 import "./policy.css";
@@ -31,7 +31,7 @@ function PolicyToggle({name,title,hint,policy,onChange}) {
 }
 
 function policyBody(draft) {
-  const result = {revision:draft.revision, configRevision:draft.configRevision, quotaBasis:"sum"};
+  const result = {revision:draft.revision, configRevision:draft.configRevision, quotaBasis:"sum", sourceScope:draft.sourceScope || "all"};
   for (const key of switches) result[key] = draft[key] === true;
   for (const key of Object.keys(fields)) result[key] = Number(draft[key] ?? 0);
   return result;
@@ -45,10 +45,11 @@ function finished(run) {
     run.code !== "started" && run.code !== "interrupted_check_receipts";
 }
 function matchesPolicy(policy, desired) {
-  return policy?.quotaBasis === desired.quotaBasis && policy.revision > desired.revision && policy.configRevision === desired.configRevision && [...switches, ...Object.keys(fields)].every(key => (policy[key] ?? 0) === desired[key]);
+  return policy?.quotaBasis === desired.quotaBasis && policy.revision > desired.revision && policy.configRevision === desired.configRevision &&
+    (policy.sourceScope || "all") === desired.sourceScope && [...switches, ...Object.keys(fields)].every(key => (policy[key] ?? 0) === desired[key]);
 }
 
-export function InventoryPolicy({token,target,onActivity,onDirty,onConfigure,recovery}) {
+export function InventoryPolicy({token,target,targetSelectRef,onTargetChange,onActivity,onDirty,onConfigure,recovery}) {
   const path = "targets/" + target;
   const status = useInventoryRead(token, path);
   const action = useInventoryAction(token, onActivity);
@@ -157,6 +158,17 @@ export function InventoryPolicy({token,target,onActivity,onDirty,onConfigure,rec
   const verifyButton = <button type="button" className="secondary-button" disabled={action.busy} onClick={verifyPending}><FileText size={15} aria-hidden="true"/>核对本地回执</button>;
   return <div className="inventory-stack inventory-policy-workspace">
     <section className="inventory-panel inventory-policy-card" aria-label={targetName(target) + " 补充策略设置"}>
+      <div className="inventory-policy-selects">
+        <label className="inventory-field">管理目标<select ref={targetSelectRef} value={target} disabled={action.busy}
+          onChange={event => { void onTargetChange(event.target.value); }}>
+          <option value="cpa">CPA</option><option value="sub2api">Sub2API</option>
+        </select></label>
+        <label className="inventory-field">统计数据来源<select value={policy ? policy.sourceScope || "all" : ""}
+          disabled={!policy || action.busy || !!pending} onChange={event => edit("sourceScope", event.target.value)}>
+          {!policy && <option value="">{status.error ? "读取失败" : "正在读取…"}</option>}
+          {Object.entries(sourceScopes).map(([value,label]) => <option key={value} value={value}>{label}</option>)}
+        </select></label>
+      </div>
       <header className="inventory-connection inventory-policy-connection">
         <Network size={16} aria-hidden="true"/>
         <span>已保存目标<strong>{connection?.baseUrl || (connection ? "未配置" : status.error ? "读取失败" : "正在读取…")}</strong></span>

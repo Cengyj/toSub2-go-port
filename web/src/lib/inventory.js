@@ -17,10 +17,13 @@ export const inventoryGroups = [
 ];
 
 export const targetName = target => ({ cpa: "CPA", sub2api: "Sub2API" })[target] || "未知目标";
+export const sourceScopes = {all: "不限来源", project: "仅当前项目上传"};
 export const timeText = value => value && !String(value).startsWith("0001-") ? formatDateTime(value) : "—";
 export const actionNames = {observe: "刷新远端观察", preview: "预览补充计划", execute: "执行补充", "cleanup-preview": "预览清理", cleanup: "执行清理", automatic: "自动补充巡检", "auto-cleanup": "自动清理巡检"};
 
 const reasons = {
+  project_uploads_unavailable: "本项目的上传归属记录无法读取，请检查本地运行记录后重新观察",
+  project_upload_scope_unconfirmed: "远端身份与项目上传记录无法唯一匹配，请核对目标账号后重新观察",
   management_scope_unconfirmed: "目标密钥的完整统计范围无法核实，请检查连接权限",
   management_locked: "目标管理服务要求管理员先在目标实例完成确认",
   remote_grant_version_unconfirmed: "远端授权代际时间不明确，请在目标实例核对授权记录后重新观察",

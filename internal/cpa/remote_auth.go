@@ -156,7 +156,7 @@ func parseAuthList(data []byte) ([]RemoteAuthFile, error) {
 		if json.Unmarshal(entry, &header) != nil {
 			return nil, ErrInvalidAuthList
 		}
-		if !ownedAuthFilename(header.Name) {
+		if !OwnedAuthFilename(header.Name) {
 			continue
 		}
 		if seen[header.Name] {
@@ -209,7 +209,9 @@ func uniqueFoldedKeys(fields map[string]json.RawMessage) bool {
 	return true
 }
 
-func ownedAuthFilename(name string) bool {
+// OwnedAuthFilename checks only the legacy application's filename format.
+// An identity and local upload record are required to establish provenance.
+func OwnedAuthFilename(name string) bool {
 	const prefix = "tosub2-codex-"
 	if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ".json") || len(name) != len(prefix)+64+len(".json") {
 		return false

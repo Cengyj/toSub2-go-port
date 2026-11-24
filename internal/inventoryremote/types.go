@@ -76,9 +76,10 @@ type Record struct {
 	Source         string    `json:"source"`
 	ObservedAt     time.Time `json:"observedAt"`
 	// Binding is the inventory upload's unguessable operation marker.
-	Binding      string    `json:"binding,omitempty"`
-	CleanupProof string    `json:"cleanupProof,omitempty"`
-	ProofAt      time.Time `json:"proofAt,omitzero"`
+	Binding       string    `json:"binding,omitempty"`
+	ProjectMarker string    `json:"-"`
+	CleanupProof  string    `json:"cleanupProof,omitempty"`
+	ProofAt       time.Time `json:"proofAt,omitzero"`
 }
 
 type Observation struct {
@@ -87,6 +88,13 @@ type Observation struct {
 	// All eligible remote records, including outside the selected group, so
 	// duplicate prevention covers the whole instance. Only InScope enters totals.
 	Records []Record `json:"records"`
+}
+
+type projectSourcesKey struct{}
+
+// WithProjectSources requests additional identity evidence for account-management uploads.
+func WithProjectSources(ctx context.Context) context.Context {
+	return context.WithValue(ctx, projectSourcesKey{}, true)
 }
 
 type Dispatch struct {
