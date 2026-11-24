@@ -1,0 +1,59 @@
+// Count declared account shapes only. The protected importer validates each original file.
+function accountFormat(entry, inSub2Envelope) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return "";
+  for (const field of ["platform", "provider"]) {
+    if (Object.hasOwn(entry, field) && !["openai", "codex"].includes(entry[field])) return "";
+  }
+  if (entry.type === "codex" && !inSub2Envelope) return "CPA Codex";
+  if (entry.type === "oauth" && entry.platform === "openai") return "Sub2API";
+  return "";
+}
+
+function summarizeDocument(doc) {
+  let entries, format;
+  let inSub2Envelope = false;
+  if (Array.isArray(doc)) {
+    entries = doc;
+    format = "JSON 数组";
+  } else if (doc && typeof doc === "object" && Object.hasOwn(doc, "accounts")) {
+    if (doc.type !== "sub2api-data" || doc.version !== 1 || !Array.isArray(doc.accounts)) {
+      return {reason: "账号文档格式或版本不受支持"};
+    }
+    entries = doc.accounts;
+    format = "Sub2API";
+    inSub2Envelope = true;
+  } else {
+    format = accountFormat(doc, false);
+    return format ? {format, count: 1} : {reason: "未识别到支持的账号格式"};
+  }
+  let count = 0;
+  for (const entry of entries) {
+    if (accountFormat(entry, inSub2Envelope)) count++;
+  }
+  const unrecognized = entries.length - count;
+  return {format, count: count || !unrecognized ? count : null, unrecognized};
+}
+
+export function readImportPreview(file, onResult) {
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      // Preserve a leading BOM, which the Go importer's strict JSON reader also rejects.
+      const text = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true}).decode(reader.result);
+      onResult(summarizeDocument(JSON.parse(text)));
+    } catch {
+      // A parser error can quote a token from the file. Only fixed messages leave this scope.
+      onResult({reason: "无效的 UTF-8 JSON"});
+    }
+  };
+  reader.onerror = () => onResult({reason: "无法读取文件内容"});
+  try {
+    reader.readAsArrayBuffer(file);
+  } catch {
+    onResult({reason: "无法读取文件内容"});
+  }
+  return () => {
+    reader.onload = reader.onerror = null;
+    if (reader.readyState === FileReader.LOADING) reader.abort();
+  };
+}

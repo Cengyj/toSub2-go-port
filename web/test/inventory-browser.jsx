@@ -3,6 +3,7 @@ import React from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "../src/app.jsx";
 import { ConfirmationProvider } from "../src/components/ui.jsx";
+import { INVENTORY_TARGET_PREFERENCE_KEY } from "../src/lib/console.js";
 
 const secret = "SYNTHETIC-PRIVATE-MATERIAL";
 const fixedTime = "2026-11-24T01:00:00Z";
@@ -56,6 +57,19 @@ function moveFocus(key, expected) {
   document.activeElement.dispatchEvent(event);
   check(event.defaultPrevented && document.activeElement === expected, "tab keyboard focus did not move with " + key);
 }
+const targetGroup = () => one('.inventory-page [role="group"][aria-label="管理目标"]');
+function checkTarget(label) {
+  const group = targetGroup();
+  check(group && group.getBoundingClientRect().width > 0, "management target control missing");
+  for (const name of ["CPA", "Sub2API"]) {
+    const choice = button(name, group);
+    check(choice?.getAttribute("aria-pressed") === String(name === label) && choice.offsetHeight > 0,
+      "wrong management target selection: " + name);
+  }
+}
+function targetChoice(name) {
+  return hit(name, targetGroup());
+}
 function dropFiles(target, files) {
   const transfer = new DataTransfer();
   files.forEach(file => transfer.items.add(file));
@@ -65,6 +79,20 @@ function dropFiles(target, files) {
     if (type === "drop") check(event.defaultPrevented, "file drop would navigate the browser");
   }
 }
+function syntheticAccount(n) {
+  return {type:"oauth",platform:"openai",credentials:{
+    email:"preview-" + n + "@example.invalid",chatgpt_user_id:"preview-" + n,chatgpt_account_id:"shared-workspace",
+    client_id:"app_EMoamEEZ73f0CkXaXp7hrann",access_token:secret + "-access-" + n,refresh_token:secret + "-refresh-" + n,
+  }};
+}
+function jsonFile(name, doc) {
+  return new File([JSON.stringify(doc)], name, {type:"application/json"});
+}
+function queuedFile(name) {
+  return [...(dialog()?.querySelectorAll('[aria-label="待导入文件"] li') || [])]
+    .find(row => [...row.querySelectorAll("bdi")].some(node => node.textContent === name));
+}
+const queueSummary = () => dialog()?.querySelector('.inventory-import-queue [role="status"]')?.textContent || "";
 const calls = [], mutations = [];
 const items = Array.from({length:26},(_,n) => ({id:String(n+1).padStart(64,"0"),email:"identity-" + (n+1) + "@synthetic.invalid",state:"pending", source:"sub2api",batchId:"synthetic-initial",revision:1,scopedReferences:n === 0,compatible:["cpa","sub2api"], importedAt:fixedTime,userId:"user" + (n+1),workspace:"workspace",generation:1}));
 items[0].email = "x".repeat(230) + "@synthetic.invalid";
@@ -77,6 +105,7 @@ const policies = {cpa:{...defaultPolicy}, sub2api:{...defaultPolicy}};
 const connection = target => ({configured:true, baseUrl:"https://" + target + ".synthetic.invalid",revision:"saved-"+target});
 const runs = [], batches = new Map();
 let downloaded = "", copied = "", delayedTarget = "", releaseRead = null, showStarted = true;
+let holdExecute = false, releaseExecute;
 let releaseFirstList;
 const firstListRead = new Promise(resolve => { releaseFirstList = resolve; });
 let partialReadback = true, brokenReconciliation = false;
@@ -120,7 +149,9 @@ window.fetch = async (raw, options = {}) => {
   if (path==="imports" && method==="POST") {
     const form = options.body, id = form.get("operationId"), files = form.getAll("files");
     check(files.length===2 && (await files[0].text()).includes("9007199254740993") && (await files[1].text()).includes(secret),"import changed original file bytes");
-    batches.set(id,{id,status:"partial",results:[{fileIndex:1,itemIndex:1,id:items[0].id,status:"duplicate",code:"duplicate"},{fileIndex:2,itemIndex:1,status:"rejected",code:"invalid_client"}]});
+    batches.set(id,{id,status:"partial",results:[{fileIndex:1,itemIndex:1,id:items[0].id,status:"duplicate",code:"duplicate"},
+      {fileIndex:1,itemIndex:2,id:items[1].id,status:"duplicate",code:"duplicate"},
+      {fileIndex:2,itemIndex:1,status:"rejected",code:"invalid_client"}]});
     throw new DOMException(secret, "AbortError");
   }
   if (path.startsWith("imports/")) {
@@ -156,7 +187,10 @@ window.fetch = async (raw, options = {}) => {
       brokenReconciliation = false;
     }
     runs.push(receipt);
-    if (action==="execute") throw new Error(secret);
+    if (action==="execute") {
+      if (holdExecute) { holdExecute=false; await new Promise(resolve=>{releaseExecute=resolve;}); }
+      throw new Error(secret);
+    }
     return json(receipt);
   }
   if (path==="runs") {
@@ -168,7 +202,12 @@ window.fetch = async (raw, options = {}) => {
 };
 
 async function run() {
-  createRoot(one("#root")).render(<ConfirmationProvider><App/></ConfirmationProvider>);
+  const renderApp = () => {
+    const root = createRoot(one("#root"));
+    root.render(<ConfirmationProvider><App/></ConfirmationProvider>);
+    return root;
+  };
+  const root = renderApp();
   await until(()=>stock()?.querySelector('dl[aria-label="库存数量"]'),"quantity cards missing");
   const cards = quantityCards();
   check(cards.map(card => card.querySelector("dt")?.textContent).join(",") === "待启用,可领取,已使用,待核实",
@@ -184,6 +223,7 @@ async function run() {
   check(quantityValues() === "23,0,2,1", "incorrect full-inventory quantities or overlapping state groups");
   check(one('.nav-link[title="凭证管理"][aria-current="page"]'),"inventory navigation missing");
   const [stockTab, policyTab, runsTab] = checkTabs("库存");
+  checkTarget("CPA");
   check(![...one(".inventory-page").querySelectorAll("h1,h2,h3,dt")].some(node => ["凭证管理","需要更新"].includes(node.textContent.trim())),
     "duplicate heading or static status heading still displayed");
   check(document.documentElement.dataset.theme===theme && document.documentElement.scrollWidth<=innerWidth+1,"initial theme or width");
@@ -195,7 +235,7 @@ async function run() {
   moveFocus("End",runsTab);
   moveFocus("Home",stockTab);
   checkTabs("库存");
-  check(!calls.some(call => call.includes("targets/") || call.includes("runs?")), "moving tab focus read another view");
+  check(!calls.some(call => call.includes("targets/") || call === "GET runs"), "moving tab focus read another view");
   const more=stock().querySelector('[aria-controls="stock-filter-options"]');
   check(more.offsetWidth && !byLabel("库存状态").offsetWidth,"advanced filters should start collapsed");
   more.click();
@@ -211,12 +251,35 @@ async function run() {
   check(more.getAttribute("aria-expanded")==="false" && document.activeElement===more,"applying filters did not collapse or return focus");
   check(stock().querySelector("tbody tr").textContent.includes(items[2].email) && stock().querySelector("tbody tr").textContent.includes("需要更新授权"),"filtered item or its actual state missing");
   check(quantityValues() === "23,0,2,1", "quantity cards followed list filtering");
+  targetChoice("Sub2API");
+  await until(()=>button("Sub2API",targetGroup())?.getAttribute("aria-pressed")==="true","target unavailable in stock");
+  checkTarget("Sub2API");
+  check(stock().querySelectorAll("tbody tr").length===1 && stock().querySelector("tbody tr").textContent.includes(items[2].email)
+    && quantityValues()==="23,0,2,1", "switching target reset or narrowed the shared inventory");
+  targetChoice("CPA");
+  await until(()=>button("CPA",targetGroup())?.getAttribute("aria-pressed")==="true","could not return to CPA");
+  check(!calls.some(call=>call.includes("targets/")) && mutations.length===0,"setting the stock management context touched a target");
   hit("重置",stock()); await until(()=>stock().querySelectorAll("tbody tr").length===25,"filter reset did not restore the inventory");
 
-  const firstFile = new File(['{"number":9007199254740993}'],"fixture1.json",{type:"application/json"});
-  const secondFile = new File([JSON.stringify({refresh_token:secret})],"fixture2.json",{type:"application/json"});
-  dropFiles(stock(), [firstFile,secondFile]);
-  await until(()=>dialog()?.querySelectorAll('[aria-label="待导入文件"] li').length===2,"warehouse drop did not stage files");
+  const cpa = {type:"codex", ...syntheticAccount(3).credentials};
+  const firstFile = jsonFile("fixture1.json", {type:"sub2api-data",version:1,accounts:[
+    {...syntheticAccount(1), extra:{number:JSON.rawJSON("9007199254740993")}}, syntheticAccount(2),
+  ]});
+  const secondFile = jsonFile("fixture2.json", cpa);
+  const arrayFile = jsonFile("mixed.json", [cpa, syntheticAccount(4), {type:"oauth",platform:"other",credentials:{access_token:secret}}]);
+  const otherFile = new File(["invalid " + secret], "unreadable.json", {type:"application/json"});
+  const emptyFile = jsonFile("empty.json", []);
+  const unknownFile = jsonFile("version.json", {type:"sub2api-data",version:2,accounts:[syntheticAccount(1)]});
+  const readsBeforeDrop = calls.length;
+  dropFiles(stock(), [firstFile, secondFile, arrayFile, otherFile, emptyFile, unknownFile]);
+  await until(()=>queueSummary().includes("2 个文件无法统计"),"dropped files did not finish counting");
+  for (const [file,expected] of [[firstFile,"2 个账号"],[secondFile,"1 个账号"],[arrayFile,"2 个账号"],
+    [emptyFile,"0 个账号"],[otherFile,"无法统计"],[unknownFile,"无法统计"]]) {
+    check(queuedFile(file.name)?.textContent.includes(expected),"wrong preview for " + file.name);
+  }
+  check(queuedFile(arrayFile.name).textContent.includes("1 项格式未识别"), "mixed array hides unsupported items");
+  check(queueSummary().includes("已识别 5 个账号") && queueSummary().includes("1 项格式未识别"), "partial estimate presented as complete");
+  check(calls.length===readsBeforeDrop,"preview issued an inventory request before saving");
   check(mutations.length===0 && !dialog().textContent.includes(secret),"drop submitted or exposed queued content");
   hit("关闭",dialog());
   await until(()=>!dialog(),"discard dropped files");
@@ -225,14 +288,17 @@ async function run() {
   check(!dialog().textContent.includes(firstFile.name),"abandoned queue survived close");
   const fileInput=dialog().querySelector('[type="file"]'), transfer=new DataTransfer();
   transfer.items.add(firstFile);
-  transfer.items.add(new File(["{}"],"remove.json",{type:"application/json"}));
+  transfer.items.add(jsonFile("remove.json", [cpa, syntheticAccount(4)]));
   fileInput.files=transfer.files; fileInput.dispatchEvent(new Event("change",{bubbles:true}));
   await until(()=>button("保存所选文件（2）"),"native multi-file selection");
+  await until(()=>queueSummary().includes("共 4 个账号"),"file picker did not display batch account count");
   const zone=dialog().querySelector(".inventory-import-dropzone");
   dropFiles(zone,[secondFile,new File(["text"],"invalid.txt",{type:"text/plain"})]);
   await until(()=>button("保存所选文件（3）") && dialog().querySelector('[role=alert]')?.textContent.includes("invalid.txt"),"mixed drop did not append valid files and explain rejections");
+  await until(()=>queueSummary().includes("共 5 个账号"),"appending a file did not increase account count");
   dialog().querySelector('[aria-label="移除 remove.json"]').click();
   await until(()=>button("保存所选文件（2）") && !dialog().querySelector('[aria-label="移除 remove.json"]'),"cannot remove one staged file");
+  check(queueSummary().includes("共 3 个账号"),"removal did not update the batch account count");
   check(mutations.length===0 && !dialog().textContent.includes(secret),"editing queue submitted private data");
   check(dialog().scrollWidth<=dialog().clientWidth+1,"import dialog overflows viewport");
   hit("保存所选文件（2）");
@@ -277,13 +343,22 @@ async function run() {
 
   delayedTarget="cpa";
   hit("补充策略"); await until(()=>releaseRead,"first target read was not issued");
-  inputValue(one(".inventory-target-select select"),"sub2api");
+  checkTarget("CPA");
+  targetChoice("Sub2API");
   await until(()=>one(".inventory-connection")?.textContent.includes("sub2api.synthetic"),"new target missing");
+  checkTarget("Sub2API");
   releaseRead(); await delay(); check(!one(".inventory-connection").textContent.includes("cpa.synthetic"),"old target read overwrote new");
   check(one(".inventory-page").textContent.includes("110%"),"capacity incorrectly clamped");
   const quantity = () => byLabel("目标正常数量");
   inputValue(quantity(),"15"); await until(()=>!button("保存策略").disabled,"policy remains pristine");
   checkTabs("补充策略");
+  targetChoice("CPA");
+  await until(()=>dialog()?.textContent.includes("放弃并切换"),"target change discarded a draft without confirming");
+  hit("取消",dialog());
+  await until(()=>!dialog(),"cancelled target change left a dialog open");
+  checkTarget("Sub2API");
+  check(localStorage.getItem(INVENTORY_TARGET_PREFERENCE_KEY)==="sub2api","cancelled change persisted a different management target");
+  check(quantity().value === "15" && !button("保存策略").disabled, "cancelled target change discarded its draft");
   policyTab.focus();
   moveFocus("ArrowRight",runsTab);
   check(!dialog() && quantity().value === "15", "focus navigation interrupted the policy draft");
@@ -303,9 +378,15 @@ async function run() {
 
   hit("预览补充计划"); await until(()=>one(".inventory-run")?.textContent.includes("预览已生成"),"preview result missing");
   check(!mutations.some(path=>path.endsWith("/execute")),"preview dispatched");
-  hit("执行补充"); await until(()=>button("核对本地回执"),"run response loss not isolated");
+  holdExecute=true; hit("执行补充"); await until(()=>releaseExecute,"execution did not start");
+  check([...targetGroup().querySelectorAll("button")].every(node=>node.disabled), "could change targets during dispatch");
+  releaseExecute(); await until(()=>button("核对本地回执"),"run response loss not isolated");
   check(button("执行补充").disabled && !document.body.textContent.includes(secret),"run replay or transport diagnostic");
   hit("运行记录"); await until(()=>one(".inventory-run"),"record missing");
+  checkTarget("Sub2API");
+  targetChoice("CPA"); await until(()=>one('[aria-label="CPA 运行记录"]')?.textContent.includes("当前目标尚无运行记录"), "CPA showed another target's records");
+  checkTarget("CPA");
+  targetChoice("Sub2API"); await until(()=>one('[aria-label="Sub2API 运行记录"] .inventory-run'), "Sub2API records lost after target change");
   hit("补充策略"); await until(()=>button("核对本地回执"),"unverified run forgotten across views");
   hit("核对本地回执"); await until(()=>one(".inventory-page").textContent.includes("操作已受理，等待最终回执"),"ongoing receipt treated as final");
   check(button("执行补充").disabled,"ongoing receipt released mutation");
@@ -343,5 +424,11 @@ async function run() {
   check(mutations.filter(path=>path.endsWith("/execute")).length===2,"polling performed a remote operation");
   check(!JSON.stringify({...localStorage,...sessionStorage}).includes(secret) && !document.body.textContent.includes(secret),"secret disclosed in DOM or browser storage");
   check(document.documentElement.scrollWidth<=innerWidth+1,"policy page overflows mobile viewport");
+  const writes = mutations.length;
+  root.unmount();
+  renderApp();
+  await until(()=>stock()?.querySelector("tbody tr"), "shared inventory did not remount");
+  checkTarget("Sub2API");
+  check(mutations.length===writes, "restoring the selected management target wrote to the server");
 }
 run().then(()=>originalFetch("/capture",{method:"POST",body:JSON.stringify({ok:true})}),error=>originalFetch("/capture",{method:"POST",body:JSON.stringify({ok:false,error:String(error.message).slice(0,120)})}));

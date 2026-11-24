@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { FileText, Filter, RefreshCw, X } from "lucide-react";
+import { Check, FileText, Filter, RefreshCw, X } from "lucide-react";
 import { useConfirmation } from "../ui.jsx";
 import { useInventoryRead } from "../../hooks/inventory.js";
 import { targetName } from "../../lib/inventory.js";
@@ -55,9 +55,8 @@ function Runs({token,target}) {
   </section>;
 }
 
-export function InventoryPage({token, active = true, available, onGuardChange, onConfigure}) {
+export function InventoryPage({token, active = true, available, target, onTargetChange, onGuardChange, onConfigure}) {
   const [view,setView] = useState("stock");
-  const [target,setTarget] = useState("cpa");
   const [busy,setBusy] = useState(false);
   const [dirty,setDirty] = useState(false);
   const confirm = useConfirmation();
@@ -88,9 +87,15 @@ export function InventoryPage({token, active = true, available, onGuardChange, o
         {views.map(([id,label]) => <button type="button" key={id} role="tab" id={"inventory-tab-"+id} aria-selected={view===id}
           tabIndex={view===id ? 0 : -1} aria-controls={"inventory-panel-"+id} disabled={busy} onClick={() => void selectView(id)}>{label}</button>)}
       </div>
-        {view !== "stock" && <label className="inventory-target-select"><span>目标服务</span><select aria-label="目标服务" value={target} disabled={busy} onChange={event => {const value=event.target.value; void leave(() => setTarget(value));}}>
-          <option value="cpa">CPA</option><option value="sub2api">Sub2API</option>
-        </select></label>}
+        <div className="inventory-target">
+          <span>管理目标</span>
+          <div className="inventory-target-options" role="group" aria-label="管理目标">
+            {["cpa", "sub2api"].map(id => <button key={id} type="button" aria-pressed={target === id} disabled={busy}
+              onClick={() => { if (id !== target) void leave(() => onTargetChange(id)); }}>
+              <Check size={13} aria-hidden="true"/>{targetName(id)}
+            </button>)}
+          </div>
+        </div>
       </div>
       {views.map(([id]) => <div key={id} role="tabpanel" id={"inventory-panel-"+id} aria-labelledby={"inventory-tab-"+id} hidden={view!==id}>
         {view === id && (id === "stock" ? <InventoryWarehouse recovery={recovery.current} token={token} onActivity={updateBusy}/>

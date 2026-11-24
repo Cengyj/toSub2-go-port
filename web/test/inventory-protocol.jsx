@@ -23,6 +23,10 @@ function change(node, value) {
 }
 async function test() {
   await until(()=>section()?.textContent.includes("还没有导入凭证"),"empty inventory not loaded");
+  const targets = () => section().querySelector('[role="group"][aria-label="管理目标"]');
+  check(button("CPA",targets())?.getAttribute("aria-pressed")==="true","default management target missing");
+  await click("Sub2API",targets());
+  await until(()=>button("Sub2API",targets())?.getAttribute("aria-pressed")==="true","could not select target from stock");
   const part=n=>({type:"oauth",platform:"openai",concurrency:1,priority:0,rate_multiplier:0,auto_pause_on_expired:false,credentials:{
     access_token:"synthetic-browser-access-"+n,refresh_token:"synthetic-browser-refresh-"+n,
     client_id:"app_EMoamEEZ73f0CkXaXp7hrann",email:"browser-"+n+"@example.invalid",chatgpt_user_id:"user-"+n,
@@ -32,23 +36,28 @@ async function test() {
   const drop = new DragEvent("drop",{bubbles:true,cancelable:true,dataTransfer:transfer});
   section().querySelector('section[aria-label="库存"]').dispatchEvent(drop);
   check(drop.defaultPrevented,"file drop would open a local document");
-  await until(()=>find(".inventory-dialog")?.textContent.includes("synth.json"),"dropped file was not staged");
-  check((await counts()).creates === 0, "dropping a file contacted target");
+  await until(()=>find('[aria-label="待导入文件"] li')?.textContent.includes("synth.json") &&
+    find('[aria-label="待导入文件"] li')?.textContent.includes("2 个账号") &&
+    find(".inventory-import-queue-heading")?.textContent.includes("2 个账号"),"dropped file and total did not preview its two accounts");
+  const staged = await counts();
+  check(staged.imports === 0 && staged.targetRequests === 0, "preview submitted credentials or contacted a target");
+  check(!find(".inventory-dialog").textContent.includes("synthetic-browser-"), "preview exposed credential material");
   await click("保存所选文件（1）");
   await until(()=>find(".inventory-batch ol")?.children.length===2,"did not import two item receipts");
   check([...find(".inventory-batch ol").children].every(li=>li.textContent.includes("已保存，待加入自动补充库存")),"import status incorrect");
   await click("关闭",find(".inventory-dialog"));
   await until(()=>section()?.querySelectorAll("tbody tr").length===2,"list not updated");
-  const noNetwork=await counts();check(noNetwork.lists===0 && noNetwork.creates===0,"import contacted service");
+  const noNetwork=await counts();check(noNetwork.imports===1 && noNetwork.targetRequests===0,"explicit save did not perform one local import");
   await click("详情", section().querySelector("tbody tr"));
   await click("私密下载授权文件",find(".inventory-dialog"));
   await until(()=>find(".inventory-dialog")?.textContent.includes("已交给浏览器下载"),"source export not delivered to browser");
   await click("关闭",find(".inventory-dialog"));
   section().querySelector("tbody input").click();
   await click("加入自动补充库存");await until(()=>section().textContent.includes("已读取 1 条回执"),"activation failed");
-  const untouched=await counts();check(untouched.lists===0 && untouched.creates===0,"activation contacted the service");
-  await click("补充策略");const target=await until(()=>find(".inventory-target-select select"),"target selector missing");
-  change(target,"sub2api");await until(()=>target.value==="sub2api" && find('[aria-label="Sub2API 补充策略设置"] .inventory-connection strong')?.textContent.includes("127.0.0.1"),"saved sub2 connection missing");
+  const untouched=await counts();check(untouched.imports===1 && untouched.targetRequests===0,"activation contacted the service");
+  await click("补充策略");
+  await until(()=>button("Sub2API",targets())?.getAttribute("aria-pressed")==="true" &&
+    find('[aria-label="Sub2API 补充策略设置"] .inventory-connection strong')?.textContent.includes("127.0.0.1"),"policy did not use the target selected in stock");
   const quantity=[...section().querySelectorAll("label")].find(node=>node.textContent.includes("目标正常数量")).querySelector("input");
   change(quantity,"3");
   [...section().querySelectorAll("label")].find(node=>node.textContent.includes("按汇总剩余额度补充")).querySelector("input").click();

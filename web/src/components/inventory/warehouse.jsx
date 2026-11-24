@@ -201,7 +201,7 @@ export function InventoryWarehouse({token, onActivity, recovery}) {
     </dl>
     <div className="section-card stock-collection">
       <header className="card-header stock-header">
-        <div className="stock-heading"><h2>凭证列表</h2>
+        <div className="stock-heading"><h2>共享凭证库存</h2>
           {inventoryTotal !== null && <span className="stock-total" aria-label={"库存总数 " + inventoryTotal}>{inventoryTotal} 条</span>}
         </div>
         <div className="stock-tools">

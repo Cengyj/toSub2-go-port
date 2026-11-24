@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
-import { BadgeCheck, ChevronDown, CircleAlert, FileText, History, ListPlus, Plus, ShieldCheck, X } from "lucide-react";
+import { BadgeCheck, ChevronDown, CircleAlert, FileText, FolderInput, History, Plus, ShieldCheck, X } from "lucide-react";
 import { DialogFrame } from "../ui.jsx";
 import { useInventoryAction } from "../../hooks/inventory.js";
 import { inventoryRequest, operationId, reasonText, safeFailure } from "../../lib/inventory.js";
+import { readImportPreview } from "../../lib/inventoryImportPreview.js";
 import { CopyButton, Notice } from "./common.jsx";
 import "./import.css";
 
@@ -63,6 +64,62 @@ function SelectionIssues({selection}) {
   </div>;
 }
 
+function useFilePreviews(selection, setSelection) {
+  // Read one file at a time. Appending more files keeps the active read alive.
+  const next = selection.items.find(item => !item.preview);
+  useEffect(() => {
+    if (!next) return;
+    return readImportPreview(next.file, preview => {
+      setSelection(current => {
+        if (!current.items.includes(next)) return current;
+        return {...current, items: current.items.map(item => item === next ? {...item, preview} : item)};
+      });
+    });
+  }, [next, setSelection]);
+}
+
+function FileQueue({selection, disabled, onRemove}) {
+  let accounts = 0, counted = 0, pending = 0, unknown = 0, unrecognized = 0;
+  for (const {preview} of selection.items) {
+    if (!preview) pending++;
+    else {
+      unrecognized += preview.unrecognized || 0;
+      if (Number.isInteger(preview.count)) { accounts += preview.count; counted++; }
+      else unknown++;
+    }
+  }
+  const partial = pending || unknown || unrecognized;
+  const details = [];
+  if (pending) details.push(pending + " 个文件统计中");
+  if (unknown) details.push(unknown + " 个文件无法统计");
+  if (unrecognized) details.push(unrecognized + " 项格式未识别");
+  return <div className="inventory-import-queue">
+    <div className="inventory-import-queue-heading"><strong>待导入文件</strong>
+      <span className="inventory-import-queue-summary" role="status" aria-atomic="true">
+        {selection.items.length} 个文件 · {displayBytes(selection.bytes)}
+        {!!counted && <> · <strong>{partial ? "已识别 " : "共 "}{accounts} 个账号</strong></>}
+        {details.length > 0 && " · " + details.join(" · ")}
+      </span>
+    </div>
+    <ul aria-label="待导入文件">{selection.items.map(({key, file, preview}) => {
+      const known = Number.isInteger(preview?.count);
+      const meta = [preview?.format, displayBytes(file.size), preview?.reason];
+      if (preview?.unrecognized) meta.push(preview.unrecognized + " 项格式未识别");
+      return <li key={key}>
+        <span className="inventory-import-file-icon"><FileText size={16} aria-hidden="true"/></span>
+        <span className="inventory-import-file-info"><bdi className="inventory-import-file-name" title={file.name}>{file.name}</bdi>
+          <span className="inventory-import-file-size">{meta.filter(Boolean).join(" · ")}</span>
+        </span>
+        <span className="inventory-import-file-count" data-tone={!preview ? "pending" : known ? "ready" : "warning"}>
+          {!preview ? "统计中…" : known ? preview.count + " 个账号" : "无法统计"}
+        </span>
+        <button type="button" className="icon-button" aria-label={"移除 " + file.name} title={"移除 " + file.name}
+          disabled={disabled} onClick={event => onRemove(event, key)}><X size={14} aria-hidden="true"/></button>
+      </li>;
+    })}</ul>
+  </div>;
+}
+
 function FilePicker({selection, disabled, dragging, onAdd, onRemove}) {
   const input = useRef(null);
   const picker = useRef(null);
@@ -81,22 +138,17 @@ function FilePicker({selection, disabled, dragging, onAdd, onRemove}) {
       }}/>
     <button ref={picker} type="button" className={"inventory-import-dropzone" + (dragging ? " is-dragging" : "")}
       disabled={disabled} onClick={() => input.current?.click()} aria-label="选择凭证文件" aria-describedby="inventory-import-formats">
-      <span className="inventory-import-drop-icon"><ListPlus size={24} aria-hidden="true"/></span>
-      <span className="inventory-import-drop-prompt"><strong>{dragging ? "松开以加入待导入清单" : "拖入 JSON 文件"}</strong>
+      <span className="inventory-import-drop-icon"><FolderInput size={24} aria-hidden="true"/></span>
+      <span className="inventory-import-drop-prompt"><strong>{dragging ? "松开以预览账号数量" : "拖入 JSON 文件"}</strong>
         <span id="inventory-import-formats">CPA Codex 或 Sub2API，支持多文件和 JSON 数组</span>
       </span>
       <span className="inventory-import-browse"><Plus size={14} aria-hidden="true"/>选择文件</span>
     </button>
-    <p className="inventory-import-limits">单个文件 ≤ 8 MiB · 每批最多 64 个文件，共 24 MiB</p>
-    {!!selection.items.length && <div className="inventory-import-queue">
-      <div className="inventory-import-queue-heading"><strong>待导入文件</strong><span role="status">{selection.items.length} 个 · {displayBytes(selection.bytes)}</span></div>
-      <ul aria-label="待导入文件">{selection.items.map(({key, file}) => <li key={key}>
-        <FileText size={16} aria-hidden="true"/><bdi className="inventory-import-file-name" title={file.name}>{file.name}</bdi>
-        <span className="inventory-import-file-size">{displayBytes(file.size)}</span>
-        <button type="button" className="icon-button" aria-label={"移除 " + file.name} title={"移除 " + file.name}
-          disabled={disabled} onClick={event => remove(event, key)}><X size={14} aria-hidden="true"/></button>
-      </li>)}</ul>
-    </div>}
+    <p className="inventory-import-limits">单文件最多 8 MiB · 每批最多 64 个文件、24 MiB、2,000 条记录</p>
+    {!!selection.items.length && <>
+      <FileQueue selection={selection} disabled={disabled} onRemove={remove}/>
+      <p className="inventory-import-limits">账号数按文件结构预估，实际入库数量见保存回执。</p>
+    </>}
     <SelectionIssues selection={selection}/>
   </div>;
 }
@@ -144,6 +196,7 @@ export function BatchReceipt({batch}) {
 export function ImportDialog({token, lastId, initiallyUncertain, initialFiles = [], onSettlement, onBatch, onReceipt, onClose, onActivity}) {
   const submittedFiles = useRef(0);
   const [selection, setSelection] = useState(() => initiallyUncertain ? emptySelection : appendFiles(emptySelection, initialFiles));
+  useFilePreviews(selection, setSelection);
   const [id, setId] = useState(lastId || "");
   const [batch, setBatch] = useState(null);
   const [error, setError] = useState("");
@@ -247,7 +300,7 @@ export function ImportDialog({token, lastId, initiallyUncertain, initialFiles = 
       onDragEnter={handleDrag} onDragOver={handleDrag} onDragLeave={handleDrag} onDrop={handleDrag}>
       <div className="dialog-header"><h2 id="inventory-import-title">导入 OAuth 凭证</h2></div>
       <div className="inventory-import-body">
-      <p id="inventory-import-hint" className="inventory-import-hint"><ShieldCheck size={17} aria-hidden="true"/>文件仅保存到当前控制台。导入后默认待启用。</p>
+      <p id="inventory-import-hint" className="inventory-import-hint"><ShieldCheck size={17} aria-hidden="true"/>保存到 CPA 和 Sub2API 共用的本地库存，导入后待启用。</p>
       {uncertain && <Notice>{resumeAllowed
         ? "可按原顺序重新选择原批次文件，继续本地保存。服务器按批次编号与原文件内容核对。"
         : "上次导入的结果待核实，请先读取原批次回执。"}</Notice>}

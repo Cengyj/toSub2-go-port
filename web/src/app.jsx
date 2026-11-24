@@ -25,8 +25,11 @@ import "./styles.css";
 import {
   BROWSER_SETTINGS_KEYS,
   BROWSER_SECRET_SETTINGS_KEYS,
+  INVENTORY_TARGET_PREFERENCE_KEY,
   countBatchLines,
   parseEmailFilter,
+  readLocalSetting,
+  writeLocalTextSetting,
 } from "./lib/console.js";
 import { browserTimeZone } from "./lib/accountExpiration.js";
 import { uploadTargetLabel } from "./lib/uploadTarget.js";
@@ -94,6 +97,13 @@ export function App() {
   const [activePage, setActivePage] = useState(() => ["accounts", "trash", "settings", "monitor", "inventory"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "accounts");
   const [settingsTab, setSettingsTab] = useState("overview");
   const inventoryGuardRef = useRef({busy: false, dirty: false});
+  const [inventoryTarget, setInventoryTarget] = useState(() => readLocalSetting(INVENTORY_TARGET_PREFERENCE_KEY) === "sub2api" ? "sub2api" : "cpa");
+  function selectInventoryTarget(value) {
+    setInventoryTarget(value);
+    if (!writeLocalTextSetting(INVENTORY_TARGET_PREFERENCE_KEY, value)) {
+      showNotice("已切换管理目标。浏览器未能记住本次选择。", "warning");
+    }
+  }
   const [inventoryGuard, setInventoryGuard] = useState(inventoryGuardRef.current);
   const updateInventoryGuard = useCallback(change => {
     const next = {...inventoryGuardRef.current, ...change};
@@ -147,6 +157,7 @@ export function App() {
     }
     if (!protectedStorage) { sms.clear(); mail.clear(); sub2api.clear(); proxy.clear(); }
     setUploadTarget("sub2api");
+    setInventoryTarget("cpa");
     setUploadTargetSaved(true);
     setTheme("light", false);
     commands.clearDrafts();
@@ -590,7 +601,7 @@ export function App() {
         )}
         </div>
       </section>
-      {(activePage === "inventory" || features.credentialInventory === true) && <InventoryPage active={activePage === "inventory"} key={token} token={token} available={features.credentialInventory === true} onGuardChange={updateInventoryGuard} onConfigure={configureTargetService}/>}
+      {(activePage === "inventory" || features.credentialInventory === true) && <InventoryPage active={activePage === "inventory"} key={token} token={token} target={inventoryTarget} onTargetChange={selectInventoryTarget} available={features.credentialInventory === true} onGuardChange={updateInventoryGuard} onConfigure={configureTargetService}/>}
       {activePage === "trash" && <AccountTrashPage token={token} trash={trash} available={features.accountTrash === true} />}
       {pendingNavigation && (
         <DialogFrame onClose={() => setPendingNavigation(null)}>

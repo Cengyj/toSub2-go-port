@@ -50,7 +50,7 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 	app := NewServer(config.Config{Host: "127.0.0.1", OutputRoot: st.Root, StartupToken: "synthetic"}, jm, embed.FS{}, slog.Default(), vault)
 	t.Cleanup(app.Close)
 	var mutex sync.Mutex
-	var lists, creates, schedules, performance, bad int
+	var lists, creates, schedules, performance, bad, imports int
 	setObservedQuota := func(row map[string]any, id, remaining int) {
 		now := time.Now().UTC()
 		stamp := strconv.FormatInt(now.UnixNano(), 10)
@@ -143,10 +143,18 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 	}
 	handler := app.Handler()
 	downloadDir := inventoryBrowserScenario(t, assets, 1280, "light", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/inventory/imports" {
+			mutex.Lock()
+			imports++
+			mutex.Unlock()
+		}
 		if r.URL.Path == "/fixture/counts" {
 			mutex.Lock()
 			defer mutex.Unlock()
-			_ = json.NewEncoder(w).Encode(map[string]int{"lists": lists, "creates": creates})
+			_ = json.NewEncoder(w).Encode(map[string]int{
+				"imports": imports, "targetRequests": lists + creates + schedules + performance + bad,
+				"lists": lists, "creates": creates,
+			})
 			return
 		}
 		handler.ServeHTTP(w, r)
@@ -172,7 +180,7 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 	}
 	mutex.Lock()
 	defer mutex.Unlock()
-	if bad != 0 || lists < 4 || creates != 1 || schedules == 0 || performance == 0 {
-		t.Fatalf("Sub2API fixture list=%d create=%d schedule=%d performance=%d unexpected=%d", lists, creates, schedules, performance, bad)
+	if imports != 1 || bad != 0 || lists < 4 || creates != 1 || schedules == 0 || performance == 0 {
+		t.Fatalf("inventory imports=%d, Sub2API list=%d create=%d schedule=%d performance=%d unexpected=%d", imports, lists, creates, schedules, performance, bad)
 	}
 }
