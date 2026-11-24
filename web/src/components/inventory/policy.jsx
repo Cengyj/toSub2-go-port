@@ -10,7 +10,8 @@ const fields = {
   targetCount: ["目标正常数量", "条", 1, 100000], thresholdPercent: ["合计剩余额度阈值", "%", 0, 1000000000],
   intervalMinutes: ["巡检间隔", "分钟", 1, 10080], cooldownMinutes: ["两轮补充间隔", "分钟", 0, 10080],
   roundLimit: ["单轮补充上限", "条", 1, 100], totalLimit: ["远端记录总量上限", "条", 1, 100000],
-  cleanupLimit: ["Sub2API 号池编号（0 为整个实例）", "", 0, Number.MAX_SAFE_INTEGER],
+  cleanupLimit: ["单轮清理上限", "条", 1, 100],
+  groupId: ["Sub2API 号池编号（0 为整个实例）", "", 0, Number.MAX_SAFE_INTEGER],
 };
 const switches = ["enabled","countEnabled","quotaEnabled","refreshEnabled","cleanupEnabled"];
 
