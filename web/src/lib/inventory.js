@@ -19,9 +19,11 @@ export const inventoryGroups = [
 export const targetName = target => ({ cpa: "CPA", sub2api: "Sub2API" })[target] || "未知目标";
 export const sourceScopes = {all: "不限来源", project: "仅当前项目上传"};
 export const timeText = value => value && !String(value).startsWith("0001-") ? formatDateTime(value) : "—";
-export const actionNames = {observe: "刷新远端观察", preview: "预览补充计划", execute: "执行补充", "cleanup-preview": "预览清理", cleanup: "执行清理", automatic: "自动补充巡检", "auto-cleanup": "自动清理巡检"};
+export const actionNames = {observe: "刷新远端观察", preview: "预览补充计划", execute: "执行补充", "manual-upload": "手动上传", "cleanup-preview": "预览清理", cleanup: "执行清理", automatic: "自动补充巡检", "auto-cleanup": "自动清理巡检"};
 
 const reasons = {
+  manual_upload_complete: "所选凭证已完成上传核实", manual_upload_partial: "本次手动上传已结束，部分凭证未上传",
+  not_attempted: "未执行", selection_check: "正在复核所选凭证", target_incompatible: "凭证与上传目标不兼容",
   project_uploads_unavailable: "本项目的上传归属记录无法读取，请检查本地运行记录后重新观察",
   project_upload_scope_unconfirmed: "远端身份与项目上传记录无法唯一匹配，请核对目标账号后重新观察",
   management_scope_unconfirmed: "目标密钥的完整统计范围无法核实，请检查连接权限",
@@ -131,6 +133,17 @@ export const codeText = code => typeof code === "string" && Object.hasOwn(reason
 export function reasonText(code) {
   const key = codeText(code);
   return key ? reasons[key.toLowerCase()] : "原因待核实，请核对对应操作记录";
+}
+
+export function matchesRun(run, expected) {
+  return run?.operationId === expected.id && run.target === expected.target && run.action === expected.action &&
+    run.policyRevision === expected.policyRevision && run.configRevision === expected.configRevision;
+}
+
+export function runFinished(run) {
+  return typeof run?.finishedAt === "string" && Number.isFinite(Date.parse(run.finishedAt)) &&
+    !run.finishedAt.startsWith("0001-") && typeof run.code === "string" && run.code.length > 0 &&
+    run.code !== "started" && run.code !== "interrupted_check_receipts";
 }
 
 export function operationId() {

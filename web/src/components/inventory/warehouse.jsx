@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, CircleAlert, FileText, Filter, FolderInput, ListPlus, LoaderCircle, Pause, RefreshCw, Search, X } from "lucide-react";
+import { ChevronDown, ChevronRight, CircleAlert, FileText, Filter, FolderInput, ListPlus, LoaderCircle, Pause, RefreshCw, Search, Send, X } from "lucide-react";
 import { useInventoryAction, useInventoryRead } from "../../hooks/inventory.js";
 import { inventoryGroups, inventoryRequest, inventoryStates, reasonText, safeFailure, targetName, timeText } from "../../lib/inventory.js";
 import { CopyButton, Notice, Pager } from "./common.jsx";
 import { droppedFiles, ImportDialog, isFileDrag } from "./import.jsx";
 import { InventoryStateBadge, ItemDialog } from "./item.jsx";
+import { ManualUploadDialog, maxManualUpload } from "./manualUpload.jsx";
 import "./warehouse.css";
 
 const initialFilter = {q: "", source: "", state: "", batchId: ""};
@@ -30,7 +31,7 @@ function StockEmpty({filtered, list}) {
   </div>;
 }
 
-export function InventoryWarehouse({token, onActivity, recovery}) {
+export function InventoryWarehouse({token, onActivity, onConfigure, preferredTarget, recovery}) {
   const [page, setPage] = useState(1);
   const [filter, setFilter] = useState(initialFilter);
   const [draft, setDraft] = useState(initialFilter);
@@ -44,6 +45,9 @@ export function InventoryWarehouse({token, onActivity, recovery}) {
   const [unverified, updateUnverified] = useState(recovery.activation);
   function setUnverified(value) { recovery.activation = value; updateUnverified(value); }
   const [itemId, setItemId] = useState("");
+  const [upload, setUpload] = useState(null);
+  const [pendingUploads, setPendingUploads] = useState(recovery.uploads);
+  const uploadReturnFocus = useRef(null);
   const [importOpen, setImportOpen] = useState(false);
   const initialFiles = useRef([]);
   const [dragging, setDragging] = useState(false);
@@ -94,7 +98,7 @@ export function InventoryWarehouse({token, onActivity, recovery}) {
     initialFiles.current = []; setImportOpen(false);
   }
   function fileDrag(event) {
-    return !importOpen && !itemId && isFileDrag(event);
+    return !importOpen && !itemId && !upload && isFileDrag(event);
   }
   function dragEnter(event) {
     if (!fileDrag(event)) return;
@@ -136,7 +140,8 @@ export function InventoryWarehouse({token, onActivity, recovery}) {
       const next = new Map(previous);
       for (const item of items) {
         if (!eligible(item.state)) continue;
-        if (check) next.set(item.id, {id:item.id, revision:item.revision, state:item.state, scoped:item.scopedReferences === true && !item.useTargetSettings});
+        if (check) next.set(item.id, {id:item.id, revision:item.revision, state:item.state, label:item.email || item.userId || item.id,
+          compatible:item.compatible || [], scoped:item.scopedReferences === true && !item.useTargetSettings});
         else next.delete(item.id);
       }
       return next;
@@ -153,6 +158,27 @@ export function InventoryWarehouse({token, onActivity, recovery}) {
   const canEnable = (!needsMapping || mapSettings) && selectedItems.length > 0 && selectedItems.every(item => ["pending","paused"].includes(item.state));
   const canPause = selectedItems.length > 0 && selectedItems.every(item => ["available","needs_update"].includes(item.state));
   const mixedSelection = selectedItems.some(item => ["pending","paused"].includes(item.state)) && selectedItems.some(item => ["available","needs_update"].includes(item.state));
+  const uploadLimitReached = selected.size > maxManualUpload;
+  const requiresUpdate = selectedItems.some(item => item.state === "needs_update");
+  function openUpload(event, previous) {
+    uploadReturnFocus.current = event.currentTarget;
+    setUpload({selection:previous?.items || selectedItems, target:previous?.target || preferredTarget, previous});
+  }
+  function rememberUpload(id, record) {
+    const next = {...recovery.uploads};
+    if (record) next[id] = record;
+    else delete next[id];
+    recovery.uploads = next;
+    setPendingUploads(next);
+  }
+  function closeUpload() {
+    setUpload(null);
+    const trigger = uploadReturnFocus.current;
+    requestAnimationFrame(() => {
+      if (trigger?.isConnected && !trigger.disabled) trigger.focus({preventScroll:true});
+      else importButton.current?.focus({preventScroll:true});
+    });
+  }
   function activate(enabled) {
     const ids = selectedItems.map(({id,revision,scoped}) => ({id,revision,useTargetSettings:enabled && scoped && mapSettings}));
     const state = enabled ? "available" : "paused";
@@ -237,16 +263,22 @@ export function InventoryWarehouse({token, onActivity, recovery}) {
           <strong aria-live="polite">跨页已选 {selected.size} 条</strong>
           <button type="button" className="selection-text-button" disabled={busy} onClick={() => {setSelected(new Map()); setMapSettings(false);}}>清除选择</button>
           <div className="stock-tools">
+            <button type="button" className="secondary-button" disabled={busy || !list.fresh || !!unverified || uploadLimitReached || requiresUpdate} onClick={event => openUpload(event)}><Send size={14} aria-hidden="true"/>手动上传</button>
             <button type="button" className={canEnable ? "primary-button" : "secondary-button"} disabled={busy || !list.fresh || !canEnable || !!unverified} onClick={() => activate(true)}><ListPlus size={14} aria-hidden="true"/>加入自动补充库存</button>
             <button type="button" className="secondary-button" disabled={busy || !list.fresh || !canPause || !!unverified} onClick={() => activate(false)}><Pause size={14} aria-hidden="true"/>暂停所选</button>
           </div>
         </div>
-        {mixedSelection && <p className="stock-selection-note">所选凭证的可用操作不同，请分别选择要加入或暂停的凭证。</p>}
+        {mixedSelection && <p className="stock-selection-note">要加入或暂停自动补充，请分别选择相应状态的凭证。</p>}
+        {(uploadLimitReached || requiresUpdate) && <p className="stock-selection-note">{uploadLimitReached ? "手动上传每次最多选择 " + maxManualUpload + " 条。" : "所选凭证中有授权需要更新，请先取消选择该项再手动上传。"}</p>}
         {needsMapping && <label className="inventory-mapping"><input type="checkbox" checked={mapSettings} disabled={busy} onChange={event => setMapSettings(event.target.checked)}/>派发时忽略源文件的分组和代理引用，使用目标服务已保存的配置。</label>}
       </div>}
       <Notice warning>{list.error}</Notice>
       <Notice warning={warning}>{busy ? "正在处理所选凭证…" : notice}</Notice>
       {unverified && <button type="button" className="secondary-button stock-verify" disabled={busy} onClick={verifySelection}><RefreshCw size={14} aria-hidden="true"/>核对所选凭证状态</button>}
+      {Object.values(pendingUploads).map(record => <div key={record.id} className="stock-recent">
+        <FileText size={14} aria-hidden="true"/><span>{targetName(record.target)} 手动上传回执待核实</span>
+        <button type="button" className="selection-text-button" disabled={busy} onClick={event => openUpload(event,record)}>查看上传回执</button>
+      </div>)}
       {results && <details className="inventory-receipt stock-feedback"><summary>查看逐项状态</summary><ul>{results.map(row => <li key={row.id}><code>{row.id}</code> · {inventoryStates[row.state] || "待核实"}{row.code && " · " + reasonText(row.code)}</li>)}</ul></details>}
       {batchId && <div className="stock-recent">
         <FileText size={14} aria-hidden="true"/><span>{pendingBatch ? "待核实批次" : "最近导入批次"}</span>
@@ -275,6 +307,9 @@ export function InventoryWarehouse({token, onActivity, recovery}) {
       </div>}
     </div>
     {dragging && <div className="stock-drop-overlay" role="status"><span><ListPlus size={24} aria-hidden="true"/>松开文件，查看待导入清单</span></div>}
+    {upload && <ManualUploadDialog token={token} selection={upload.selection} initialTarget={upload.target} initialRecord={upload.previous}
+      pendingUploads={pendingUploads} onPending={rememberUpload} onActivity={onActivity} onClose={closeUpload} onConfigure={onConfigure}
+      onReceipt={() => { setSelected(new Map()); setMapSettings(false); list.reload(); }}/>}
     {itemId && <ItemDialog key={itemId} token={token} id={itemId} onClose={() => setItemId("")} onActivity={onActivity}/>}
     {importOpen && <ImportDialog token={token} initialFiles={initialFiles.current} lastId={pendingBatch || batchId} initiallyUncertain={!!pendingBatch} onSettlement={setPendingBatch} onBatch={id => {setPendingBatch(id); setBatchId(id);}} onReceipt={batch => {
       setBatchId(batch.id); list.reload();

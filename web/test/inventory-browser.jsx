@@ -10,7 +10,7 @@ const fixedTime = "2026-11-24T01:00:00Z";
 const json = value => new Response(JSON.stringify(value), {headers:{"Content-Type":"application/json","Cache-Control":"no-store"}});
 const originalFetch = window.fetch.bind(window);
 const one = selector => document.querySelector(selector);
-const button = (label, parent = document) => [...parent.querySelectorAll("button")].find(node =>
+const button = (label, parent = document) => [...(parent?.querySelectorAll("button") || [])].find(node =>
   node.textContent.trim() === label || node.getAttribute("aria-label") === label);
 const byLabel = text => [...document.querySelectorAll("label")].find(node => node.textContent.startsWith(text))?.querySelector("input,select");
 const stock = () => one('.inventory-page section[aria-label="库存"]');
@@ -103,12 +103,19 @@ Object.assign(items[1], {state:"deleted", configVersion:JSON.rawJSON("1152921504
   cleanupOperationId:"synthetic-cleanup", cleanupConfigVersion:JSON.rawJSON("1152921504606846973"), cleanupPolicyVersion:12});
 items[2].state = "needs_update";
 items[3].state = "accepted";
+items[4].scopedReferences = true;
+items[4].email = "manual-" + "x".repeat(200) + "@example.invalid";
 const defaultPolicy = {quotaBasis:"sum",revision:1,enabled:false,countEnabled:true,quotaEnabled:true,targetCount:10,thresholdPercent:30,intervalMinutes:5,roundLimit:5,totalLimit:100,cooldownMinutes:5,refreshEnabled:false,cleanupEnabled:false,cleanupLimit:5,groupId:0};
 const policies = {cpa:{...defaultPolicy}, sub2api:{...defaultPolicy}};
-const connection = target => ({configured:true, baseUrl:"https://" + target + ".synthetic.invalid",revision:"saved-"+target});
+let cpaAddressGeneration = 1;
+const connection = target => {
+  const suffix = target === "cpa" && cpaAddressGeneration > 1 ? "-v" + cpaAddressGeneration : "";
+  return {configured:true, baseUrl:"https://" + target + suffix + ".synthetic.invalid",revision:"saved-"+target+suffix};
+};
 const runs = [], batches = new Map();
 let downloaded = "", copied = "", delayedTarget = "", releaseRead = null, showStarted = true;
 let holdExecute = false, releaseExecute;
+let releaseManual, manualReads = 0;
 let releaseFirstList;
 const firstListRead = new Promise(resolve => { releaseFirstList = resolve; });
 let releaseLostImport;
@@ -204,6 +211,21 @@ window.fetch = async (raw, options = {}) => {
     }
     check(payload.policyRevision===policies[target].revision && !!payload.operationId,"operation not bound to versions");
     const receipt={operationId:payload.operationId,target,action,policyRevision:payload.policyRevision,configRevision:payload.configRevision,at:fixedTime,finishedAt:fixedTime,code:action==="execute"?"verification_pending":"plan_ready",planned:1,dispatched:action==="execute"?1:0,accepted:0,pending:action==="execute"?1:0,cleaned:0,remaining:0};
+    if (action === "manual-upload") {
+      const selected = [items.at(-1),items[4]];
+      check(target === "cpa" && cpaAddressGeneration === 2 && payload.ids.length === selected.length &&
+        payload.ids.every((pick,index) => pick.id === selected[index].id && pick.revision === selected[index].revision &&
+          pick.useTargetSettings === (index === 1) && Object.keys(pick).sort().join() === "id,revision,useTargetSettings"),
+        "manual request lost selection order, revisions, reviewed connection or mapping");
+      Object.assign(receipt,{code:"manual_upload_partial",planned:2,dispatched:1,accepted:1,pending:1,remaining:1,results:[
+        {id:selected[0].id,state:"quota_pending",code:"remote_quota_pending"},
+        {id:selected[1].id,state:"not_attempted",code:"revision_conflict"},
+      ]});
+      Object.assign(selected[0],{state:"quota_pending", target, revision:selected[0].revision+1});
+      runs.push(receipt);
+      await new Promise(resolve => { releaseManual=resolve; });
+      throw new Error(secret);
+    }
     if (action === "observe") {
       receipt.observation = {complete:true,reason:"satisfied"};
       receipt.code = brokenReconciliation ? "inventory_unavailable" : "satisfied";
@@ -219,7 +241,11 @@ window.fetch = async (raw, options = {}) => {
   if (path==="runs") {
     const target = u.searchParams.get("target");
     let values=runs.filter(row=>(!target || row.target===target) && (!u.searchParams.get("operationId") || row.operationId===u.searchParams.get("operationId")));
-    if (showStarted && u.searchParams.get("operationId")) { showStarted=false; values=values.map(row=>({...row,finishedAt:undefined,code:"started"})); }
+    if (values[0]?.action==="manual-upload" && u.searchParams.get("operationId")) {
+      manualReads++;
+      if (manualReads === 1) values=values.map(row => ({...row,finishedAt:undefined,code:"started"}));
+      if (manualReads === 2) values=values.map(row => ({...row,results:row.results.slice(0,1)}));
+    } else if (showStarted && u.searchParams.get("operationId")) { showStarted=false; values=values.map(row=>({...row,finishedAt:undefined,code:"started"})); }
     return json({items:values,total:values.length});
   }
   throw new Error("unknown inventory path");
@@ -412,6 +438,67 @@ async function run() {
   await until(()=>stock().textContent.includes("已读取 2 条回执"),"activation receipt missing");
   await until(()=>quantityValues() === "21,2,2,1", "quantity cards did not reflect cross-page activation");
 
+  const writesBeforeManual = mutations.length;
+  stock().querySelector("tbody input").click();
+  hit("上一页",stock());
+  const namedRow = await until(()=>[...stock().querySelectorAll("tbody tr")].find(tr=>tr.textContent.includes(items[4].email)),"manual selection did not change pages");
+  namedRow.querySelector("input").click();
+  await until(()=>stock().textContent.includes("跨页已选 2 条"),"manual batch lost off-page selection");
+  const manualTrigger = hit("手动上传",stock());
+  const uploadButton = () => button("上传 2 条凭证",dialog());
+  const destination = () => dialog().querySelector("select");
+  const mapping = () => dialog().querySelector(".inventory-mapping input");
+  await until(()=>dialog()?.textContent.includes("cpa.synthetic.invalid") && mapping(),"saved target address or mapping missing");
+  check(uploadButton().disabled && !mapping().checked, "unconfirmed source mapping enabled a manual send");
+  downEscape();
+  await until(()=>!dialog() && document.activeElement === manualTrigger,"manual cancellation lost selection focus");
+  delayedTarget="cpa";
+  hit("手动上传",stock());
+  await until(()=>releaseRead && destination(),"manual target status request was not held");
+  inputValue(destination(),"sub2api");
+  await until(()=>dialog().textContent.includes("sub2api.synthetic.invalid"),"manual destination did not switch");
+  releaseRead(); releaseRead=null;
+  await delay();
+  check(!dialog().textContent.includes("cpa.synthetic.invalid") && destination().value === "sub2api","late saved CPA address replaced selected target");
+  mapping().click(); await until(()=>!uploadButton().disabled,"explicit source mapping did not enable upload");
+  inputValue(destination(),"cpa");
+  await until(()=>dialog().textContent.includes("cpa.synthetic.invalid") && !mapping().checked,"mapping consent leaked into another destination");
+  mapping().click();
+  await until(()=>!uploadButton().disabled,"current CPA binding unavailable");
+  cpaAddressGeneration++;
+  window.dispatchEvent(new Event("online"));
+  await until(()=>button("读取最新配置",dialog()) && uploadButton().disabled,"reconfigured target enabled an unreviewed destination");
+  check(dialog().querySelector(".inventory-upload-address").textContent.includes("cpa.synthetic.invalid"),"displayed target silently replaced");
+  hit("读取最新配置",dialog());
+  await until(()=>dialog().textContent.includes("cpa-v2.synthetic.invalid") && !mapping().checked && uploadButton().disabled,"new target address did not reset source mapping");
+  mapping().click(); await until(()=>!uploadButton().disabled,"reviewed address unavailable");
+  dialog().querySelector(".inventory-upload-selection summary").click();
+  check(dialog().textContent.includes(items.at(-1).email) && dialog().textContent.includes(items[4].email) &&
+    dialog().scrollWidth === dialog().clientWidth && document.documentElement.scrollWidth <= innerWidth+1, "selected identities missing or manual dialog overflows");
+  check(mutations.length === writesBeforeManual, "reviewing upload target performed a mutation");
+  hit("上传 2 条凭证",dialog());
+  await until(()=>releaseManual && button("关闭",dialog())?.disabled, "manual dispatch did not lock during the request");
+  downEscape(); check(!!dialog() && !button("核对上传回执",dialog()), "active dispatch was misreported or dismissed");
+  releaseManual(); await until(()=>button("核对上传回执",dialog()),"lost manual response did not offer read-only settlement");
+  const manualId=dialog().querySelector(".inventory-upload-operation code").textContent;
+  hit("复制操作编号",dialog()); await until(()=>copied===manualId,"manual operation ID copy failed");
+  hit("关闭",dialog()); await until(()=>!dialog() && button("查看上传回执",stock()),"manual recovery entry missing");
+  hit("运行记录"); await until(()=>one('[aria-label="全部目标运行记录"] .inventory-run'),"missing manual run history");
+  hit("库存"); await until(()=>button("查看上传回执",stock()),"manual recovery lost across tabs");
+  hit("查看上传回执",stock());
+  await until(()=>button("核对上传回执",dialog()),"returned to send instead of receipt");
+  hit("核对上传回执",dialog());
+  await until(()=>dialog().textContent.includes("正在等待逐条回执") && button("核对上传回执",dialog()),"running manual receipt finalized");
+  hit("核对上传回执",dialog());
+  await until(()=>dialog().textContent.includes("逐条回执尚不完整") && button("核对上传回执",dialog()),"partial manual receipt finalized");
+  hit("核对上传回执",dialog());
+  const manualResults=await until(()=>dialog()?.querySelector('[aria-label="逐条上传结果"]'),"could not recover all named upload results");
+  check(manualResults.children.length === 2 && manualResults.children[0].textContent.includes(items.at(-1).email) &&
+    manualResults.children[0].textContent.includes("远端额度待更新") && manualResults.children[1].textContent.includes("未执行") &&
+    manualResults.children[1].textContent.includes("库存版本已变化") && !button("核对上传回执",dialog()), "manual outcomes not presented per selected identity");
+  hit("关闭",dialog()); await until(()=>!dialog() && document.activeElement===button("导入凭证",stock()),"settled upload lost keyboard focus");
+  check(mutations.length === writesBeforeManual + 1 && !button("查看上传回执",stock()), "manual recovery replayed the POST or retained unresolved state");
+
   delayedTarget="cpa";
   hit("补充策略"); await until(()=>releaseRead,"first target read was not issued");
   checkTarget("CPA");
@@ -419,7 +506,7 @@ async function run() {
   await until(()=>one(".inventory-connection")?.textContent.includes("sub2api.synthetic"),"new target missing");
   checkTarget("Sub2API");
   check(document.activeElement === targetSelect(), "policy target switch lost keyboard focus");
-  releaseRead(); await delay(); check(!one(".inventory-connection").textContent.includes("cpa.synthetic"),"old target read overwrote new");
+  releaseRead(); await delay(); check(!one(".inventory-connection").textContent.includes(connection("cpa").baseUrl),"old target read overwrote new");
   check(one(".inventory-page").textContent.includes("110%"),"capacity incorrectly clamped");
   const quantity = () => byLabel("目标正常数量");
   check(scopeSelect()?.value === "all" && one(".inventory-observation-header").textContent.includes("不限来源"),"legacy policy or observation did not default to all sources");
@@ -453,7 +540,7 @@ async function run() {
   await until(()=>one(".inventory-page").textContent.includes("策略已保存并读回确认"),"save not read back");
   check(policies.sub2api.sourceScope === "project" && one(".inventory-observation-header").textContent.includes("仅当前项目上传"),"source scope was not committed or labeled");
   targetChoice("CPA");
-  await until(()=>one(".inventory-connection")?.textContent.includes("cpa.synthetic") && scopeSelect()?.value === "all","Sub2API scope leaked into CPA");
+  await until(()=>one(".inventory-connection")?.textContent.includes(connection("cpa").baseUrl) && scopeSelect()?.value === "all","Sub2API scope leaked into CPA");
   hit("预览补充计划"); await until(()=>one(".inventory-run")?.textContent.includes("预览已生成"),"CPA preview missing");
   targetChoice("Sub2API");
   await until(()=>one(".inventory-connection")?.textContent.includes("sub2api.synthetic") && scopeSelect()?.value === "project","Sub2API scope lost on target switch");

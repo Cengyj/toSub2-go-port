@@ -497,6 +497,18 @@ func TestClaimProcessHelper(t *testing.T) {
 		t.Fatal(e)
 	}
 	r := New(root, new(fixtureProtector))
+	if id := os.Getenv("TOSUB2_INVENTORY_TEST_SELECTION"); id != "" {
+		i, err := r.Get(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = r.ClaimSelected(t.Context(), "sub2api", instance, 1, 1, "child", Selection{ID: id, Revision: i.Revision})
+		if !errors.Is(err, ErrConflict) {
+			t.Fatalf("unexpected result while another process holds the item: %v", err)
+		}
+		fmt.Println("CHILD_BUSY")
+		return
+	}
 	_, e := r.Claim(t.Context(), "sub2api", instance, 1, 1, "child")
 	if e == nil {
 		fmt.Println("CHILD_CLAIMED")

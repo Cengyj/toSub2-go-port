@@ -17,6 +17,9 @@ func validTarget(target, instance string) bool {
 	return (target == "sub2api" || target == "cpa") && err == nil && u.Hostname() != "" &&
 		(u.Scheme == "http" || u.Scheme == "https") && u.User == nil && u.RawQuery == "" && u.Fragment == ""
 }
+func validClaim(target, instance string, version, policy int64, opID string) bool {
+	return validTarget(target, instance) && version >= 1 && policy >= 0 && operationPattern.MatchString(opID)
+}
 func eligible(i Item, target string, allowRefresh bool) bool {
 	return (i.State == "available" || allowRefresh && i.State == "needs_update" && i.Code != "refresh_rejected") &&
 		(!i.ScopedReferences || i.UseTargetSettings) && slices.Contains(i.Compatible, target)
@@ -40,7 +43,7 @@ func (i Item) queueTime() time.Time {
 // can win a second claim. Scanning and keychain access run outside shared
 // inventory locks. Other accounts may proceed while a keychain is busy.
 func (r *Repository) Claim(ctx context.Context, target, instance string, version, policy int64, opID string, allowRefresh ...bool) (Item, error) {
-	if !validTarget(target, instance) || version < 1 || policy < 0 || !operationPattern.MatchString(opID) {
+	if !validClaim(target, instance, version, policy, opID) {
 		return Item{}, ErrInvalid
 	}
 	if !r.Available() {
@@ -67,7 +70,7 @@ func (r *Repository) Claim(ctx context.Context, target, instance string, version
 		if !eligible(i, target, refresh) {
 			continue
 		}
-		item, err := r.claimOne(ctx, i.ID, target, instance, version, policy, opID, refresh)
+		item, err := r.claimOne(ctx, Selection{ID: i.ID}, target, instance, version, policy, opID, refresh)
 		if errors.Is(err, ErrConflict) {
 			busy = true
 			continue
@@ -82,35 +85,76 @@ func (r *Repository) Claim(ctx context.Context, target, instance string, version
 	}
 	return Item{}, ErrEmpty
 }
-func (r *Repository) claimOne(ctx context.Context, id, target, instance string, version, policy int64, opID string, refresh bool) (Item, error) {
-	release, err := r.lock("item/" + id)
+
+// SelectionError is a public, token-free reason a particular selection cannot
+// be claimed. A stale selection must be reviewed against the new revision.
+type SelectionError string
+
+func (e SelectionError) Error() string { return string(e) }
+
+func manualClaimable(state string) bool {
+	return state == "pending" || state == "paused" || state == "available"
+}
+
+// ClaimSelected checks exactly one user-selected revision. Permission to use
+// target settings for this upload does not activate the automatic queue.
+func (r *Repository) ClaimSelected(ctx context.Context, target, instance string, version, policy int64, opID string, selection Selection) (Item, error) {
+	if !validClaim(target, instance, version, policy, opID) || !validID(selection.ID) || selection.Revision < 1 {
+		return Item{}, ErrInvalid
+	}
+	if !r.Available() {
+		return Item{}, ErrUnavailable
+	}
+	return r.claimOne(ctx, selection, target, instance, version, policy, opID, false)
+}
+
+func (r *Repository) claimOne(ctx context.Context, selection Selection, target, instance string, version, policy int64, opID string, refresh bool) (Item, error) {
+	release, err := r.lock("item/" + selection.ID)
 	if err != nil {
 		return Item{}, err
 	}
 	defer release()
-	rec, err := r.load(ctx, id)
+	rec, err := r.load(ctx, selection.ID)
 	if err != nil {
 		return Item{}, err
 	}
 	i := &rec.Item
-	if !eligible(*i, target, refresh) {
+	manual := selection.Revision > 0
+	if manual {
+		switch {
+		case i.Revision != selection.Revision:
+			return *i, SelectionError("revision_conflict")
+		case !manualClaimable(i.State):
+			return *i, SelectionError("state_conflict")
+		case !slices.Contains(i.Compatible, target):
+			return *i, SelectionError("target_incompatible")
+		case i.ScopedReferences && !i.UseTargetSettings && !selection.UseTargetSettings:
+			return *i, SelectionError("source_mapping_required")
+		}
+	} else if !eligible(*i, target, refresh) {
+		return Item{}, ErrEmpty
+	}
+	reject := func(state, code string, reason error) (Item, error) {
+		saved, err := r.save(ctx, rec, state, code)
+		if err != nil {
+			return Item{}, err
+		}
+		if manual {
+			return saved, reason
+		}
 		return Item{}, ErrEmpty
 	}
 	if !refresh && !i.ExpiresAt.IsZero() && !r.clock().Before(i.ExpiresAt) {
-		_, err = r.save(ctx, rec, "needs_update", "authorization_expired")
-		if err != nil {
-			return Item{}, err
+		// needs_update belongs to the enabled automatic refresh queue.
+		if manual && i.State != "available" {
+			return *i, SelectionError("authorization_expired")
 		}
-		return Item{}, ErrEmpty
+		return reject("needs_update", "authorization_expired", SelectionError("authorization_expired"))
 	}
 	if i.UserID == "" {
-		_, err = r.save(ctx, rec, "quarantined", "USER_IDENTITY_UNKNOWN")
-		if err != nil {
-			return Item{}, err
-		}
-		return Item{}, ErrEmpty
+		return reject("quarantined", "USER_IDENTITY_UNKNOWN", SelectionError("user_identity_unknown"))
 	}
-	material, err := r.readMaterial(ctx, id, i.Generation, rec.MaterialOp)
+	material, err := r.readMaterial(ctx, i.ID, i.Generation, rec.MaterialOp)
 	var blocked string
 	if err == nil {
 		blocked, err = r.priorMaterialUse(ctx, *i, material)
@@ -119,14 +163,16 @@ func (r *Repository) claimOne(ctx context.Context, id, target, instance string, 
 		if errors.Is(err, ErrUnavailable) || ctx.Err() != nil {
 			return Item{}, err
 		}
-		blocked = err.Error()
+		return reject("quarantined", err.Error(), err)
 	}
 	if blocked != "" {
-		_, err = r.save(ctx, rec, "quarantined", blocked)
-		if err != nil {
-			return Item{}, err
-		}
-		return Item{}, ErrEmpty
+		return reject("quarantined", blocked, SelectionError(strings.ToLower(blocked)))
+	}
+	if manual {
+		// Older binaries must not recover an unfinished manual claim to
+		// their automatic queue. Only this intermediate state needs schema 2.
+		rec.Schema = 2
+		rec.ManualClaimFrom = i.State
 	}
 	i.Target, i.Instance, i.OperationID, i.ConfigVersion, i.PolicyVersion = target, instance, opID, version, policy
 	return r.save(ctx, rec, "claimed", "CLAIMED")
@@ -192,6 +238,23 @@ func (r *Repository) Transition(ctx context.Context, id, opID string, u Update) 
 	qualityEvent := i.State == "claimed" && u.State == "claimed" && slices.Contains([]string{"quality_probe_started", "quality_probe_blocked", "quality_probe_passed", "quality_probe_failed_allowed", "quality_probe_degraded_allowed"}, u.Code) && u.Digest == "" && u.Binding == "" && u.RemoteID == "" && u.CleanupOperationID == ""
 	if i.OperationID != opID || !qualityEvent && !slices.Contains(transitions[i.State], u.State) {
 		return Item{}, ErrConflict
+	}
+	if rec.ManualClaimFrom != "" && u.State != "claimed" {
+		switch u.State {
+		case "refreshing":
+			return Item{}, ErrConflict
+		case "available":
+			// Unsent work (including a restart) releases the original queue state.
+			u.State = rec.ManualClaimFrom
+		case "paused", "needs_update":
+			// The automatic refresh worker can claim needs_update. Only a
+			// previously enabled selection may enter that state.
+			if rec.ManualClaimFrom != "available" {
+				u.State = rec.ManualClaimFrom
+			}
+		}
+		rec.ManualClaimFrom = ""
+		rec.Schema = 1
 	}
 	if u.Binding != "" && i.Binding != "" && u.Binding != i.Binding || u.RemoteID != "" && i.RemoteID != "" && u.RemoteID != i.RemoteID || u.Digest != "" && i.Digest != "" && u.Digest != i.Digest {
 		return Item{}, ErrConflict

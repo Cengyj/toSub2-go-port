@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { ChevronDown, ChevronLeft, ChevronRight, Copy } from "lucide-react";
-import { actionNames, codeText, reasonText, sourceScopes, targetName, timeText } from "../../lib/inventory.js";
+import { actionNames, codeText, inventoryStates, reasonText, sourceScopes, targetName, timeText } from "../../lib/inventory.js";
 
 export function Notice({ children, warning = false }) {
   return children ? <p role={warning ? "alert" : "status"} className={"inventory-notice" + (warning ? " warning" : "")}>{children}</p> : null;
@@ -22,6 +22,21 @@ export function CopyButton({value, children = "复制操作编号"}) {
     catch { setNotice("剪贴板不可用，请选择文本复制"); }
   }
   return <span className="inventory-copy"><button className="selection-text-button" type="button" disabled={!value} onClick={copy}><Copy size={13} aria-hidden="true"/>{children}</button>{notice && <span role="status">{notice}</span>}</span>;
+}
+
+export function UploadResults({results, items = []}) {
+  const labels = new Map(items.map(item => [item.id, item.label]));
+  const runStates = {not_attempted:"未执行", checking:"正在复核", unconfirmed:"上传结果待核实"};
+  return <ul className="inventory-upload-results" aria-label="逐条上传结果">
+    {results.map(row => {
+      const state = runStates[row.state] || inventoryStates[row.state] || "状态待核实";
+      const reason = reasonText(row.code);
+      return <li key={row.id}>
+        <div><bdi title={row.id}>{labels.get(row.id) || row.id}</bdi><strong>{state}</strong></div>
+        {reason !== state && <span>{reason}</span>}
+      </li>;
+    })}
+  </ul>;
 }
 
 export function RunDetail({run, showTarget = false}) {
@@ -48,6 +63,7 @@ export function RunDetail({run, showTarget = false}) {
       <div><dt>结果码</dt><dd>{codeText(run.code) || "未取得"}</dd></div>
       {run.finishedAt && <div><dt>完成时间</dt><dd>{timeText(run.finishedAt)}</dd></div>}
     </dl>
+    {run.action === "manual-upload" && run.results?.length > 0 && <UploadResults results={run.results}/>}
     {run.claims?.length > 0 && <><h4>本轮领取</h4><ul>{run.claims.map(claim => <li key={claim.operationId}>
       库存 <code>{claim.id}</code> · 授权代际 {claim.generation}<br/>操作 <code>{claim.operationId}</code> <CopyButton value={claim.operationId}/>
     </li>)}</ul></>}

@@ -35,10 +35,11 @@ type Repository struct {
 	clock             func() time.Time
 }
 type record struct {
-	Schema      int    `json:"schema"`
-	Item        Item   `json:"item"`
-	Fingerprint string `json:"fingerprint"`
-	MaterialOp  string `json:"materialOperation"`
+	Schema          int    `json:"schema"`
+	Item            Item   `json:"item"`
+	Fingerprint     string `json:"fingerprint"`
+	MaterialOp      string `json:"materialOperation"`
+	ManualClaimFrom string `json:"manualClaimFrom,omitempty"`
 }
 type cachedRecord struct {
 	info   os.FileInfo
@@ -220,7 +221,19 @@ func (r *Repository) cachedRecord(ctx context.Context, id string) (record, error
 		return record{}, err
 	}
 	i := saved.Item
-	if saved.Schema != 1 || i.ID != id || i.Revision < 1 || i.Generation < 1 || !validID(saved.Fingerprint) || i.State == "" || i.Email == "" || !operationPattern.MatchString(saved.MaterialOp) {
+	if i.ID != id || i.Revision < 1 || i.Generation < 1 || !validID(saved.Fingerprint) || i.State == "" || i.Email == "" || !operationPattern.MatchString(saved.MaterialOp) {
+		return record{}, ErrUnavailable
+	}
+	switch saved.Schema {
+	case 1:
+		if saved.ManualClaimFrom != "" {
+			return record{}, ErrUnavailable
+		}
+	case 2:
+		if i.State != "claimed" || !manualClaimable(saved.ManualClaimFrom) {
+			return record{}, ErrUnavailable
+		}
+	default:
 		return record{}, ErrUnavailable
 	}
 	if i.LastClaimAt.IsZero() {

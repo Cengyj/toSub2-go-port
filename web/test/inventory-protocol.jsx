@@ -83,6 +83,11 @@ async function test() {
   await click("刷新远端观察"); await until(()=>observedPercent()==="7%","project-only observation did not isolate the uploaded account");
   const normal = [...find('[aria-label="远端观察"]').querySelectorAll("dt")].find(node=>node.textContent==="正常凭证")?.nextElementSibling?.textContent;
   check(normal === "1" && (await counts()).creates===1,"project-only observation miscounted independent credentials or issued another create");
+  change(select("统计数据来源"),"all");
+  await click("保存策略");
+  await until(()=>section().textContent.includes("尚无远端观察"),"all-source policy was not committed");
+  await click("刷新远端观察");
+  await until(()=>observedPercent()==="30%","target was not at the saved quota threshold");
   await click("库存");await until(()=>[...section().querySelectorAll("tbody tr")].some(row=>row.children[2]?.textContent.includes("远端状态已核实")),"dispatch did not close ownership in inventory");
   const states=[...section().querySelectorAll("tbody tr")].map(tr=>tr.children[2].textContent);
   check(states.some(value=>value.includes("待加入")) && states.some(value=>value.includes("已使用")),"pending item was consumed");
@@ -91,6 +96,24 @@ async function test() {
   await until(()=>find(".inventory-dialog")?.textContent.includes("已使用，远端状态已核实"),"used item not updated");
   check(!button("私密下载授权文件",find(".inventory-dialog")),"used grant remained exportable");
   await click("关闭",find(".inventory-dialog"));
+  const beforeManual=await counts();
+  const pending=[...section().querySelectorAll("tbody tr")].find(row=>row.children[2].textContent.includes("待加入"));
+  pending.querySelector('input[type="checkbox"]').click();
+  await click("手动上传",section());
+  const dialog=await until(()=>find(".inventory-upload-dialog"),"manual upload confirmation did not open");
+  const destination=dialog.querySelector("select");
+  if (destination.value!=="sub2api") change(destination,"sub2api");
+  await until(()=>dialog.textContent.includes("127.0.0.1") && !button("上传 1 条凭证",dialog)?.disabled,"saved destination unavailable");
+  check((await counts()).targetRequests===beforeManual.targetRequests,"upload dialog contacted the remote before confirmation");
+  await click("上传 1 条凭证",dialog);
+  await until(()=>dialog.textContent.includes("确认保存 1 条") && dialog.textContent.includes("远端状态已核实"),"selected pending identity did not receive a verified receipt");
+  const manualId=dialog.querySelector(".inventory-upload-operation code").textContent;
+  await click("关闭",dialog);
+  await until(()=>[...section().querySelectorAll("tbody tr")].filter(row=>row.children[2].textContent.includes("已使用") && row.querySelector('input[type="checkbox"]')?.disabled).length===2,"uploaded inventory remained selectable");
+  await click("运行记录");
+  const history=await until(()=>[...section().querySelectorAll(".inventory-run")].find(row=>row.textContent.includes(manualId) && row.querySelector("summary").textContent.includes("Sub2API · 手动上传")),"manual receipt not found in local history");
+  history.querySelector("summary").click();
+  check(history.textContent.includes("远端状态已核实") && (await counts()).creates===2,"history lost the per-item receipt or sent an additional credential");
   check(!document.body.textContent.includes("synthetic-browser-") && !JSON.stringify({...localStorage,...sessionStorage}).includes("synthetic-browser-"),"browser disclosed material");
 }
 test().then(()=>fetch("/capture",{method:"POST",body:JSON.stringify({ok:true})}),error=>fetch("/capture",{method:"POST",body:JSON.stringify({ok:false,error:error.message.slice(0,120)})}));

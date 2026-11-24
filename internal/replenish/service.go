@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -292,12 +293,16 @@ func (s *Service) current(ctx context.Context, t string, p Policy, c Connection)
 	return nil
 }
 func (s *Service) Act(parent context.Context, t, action, id string, rev int64, configRev string) (Run, error) {
-	if !validTarget(t) || !ValidID(id) {
-		return Run{}, ErrPolicy
-	}
 	switch action {
 	case "execute", "preview", "observe", "cleanup", "cleanup-preview", "automatic", "auto-cleanup":
 	default:
+		return Run{}, ErrPolicy
+	}
+	return s.run(parent, t, action, id, rev, configRev, nil)
+}
+
+func (s *Service) run(parent context.Context, t, action, id string, rev int64, configRev string, selected []inventory.Selection) (Run, error) {
+	if !validTarget(t) || !ValidID(id) {
 		return Run{}, ErrPolicy
 	}
 	done, e := s.admit(t, id)
@@ -324,11 +329,11 @@ func (s *Service) Act(parent context.Context, t, action, id string, rev int64, c
 		if r.Schema != 1 || r.OperationID != id || r.Target != t {
 			return Run{}, ErrStorage
 		}
-		if r.Action != action || r.ConfigRevision != configRev || r.PolicyRevision != rev {
+		if r.Action != action || r.ConfigRevision != configRev || r.PolicyRevision != rev || !slices.Equal(r.Selections, selected) {
 			return Run{}, ErrRevision
 		}
 		if r.Code == "started" {
-			r.Code = "interrupted_check_receipts"
+			r = s.interrupted(r)
 		}
 		return r, nil
 	} else if !errors.Is(e, os.ErrNotExist) {
@@ -356,6 +361,14 @@ func (s *Service) Act(parent context.Context, t, action, id string, rev int64, c
 	}
 	defer releaseOperation()
 	r = Run{Schema: 1, OperationID: id, Target: t, Action: action, At: time.Now().UTC(), PolicyRevision: rev, ConfigRevision: c.Revision, Code: "started"}
+	if action == "manual-upload" {
+		r.Selections = slices.Clone(selected)
+		r.Planned = len(selected)
+		r.Results = make([]UploadResult, len(selected))
+		for n, selection := range selected {
+			r.Results[n] = UploadResult{ID: selection.ID, State: "not_attempted", Code: "not_attempted"}
+		}
+	}
 	if e = commit(ctx, s.runPath(t, id), r); e != nil {
 		return r, e
 	}
@@ -420,6 +433,10 @@ func code(e error) string {
 		return "paused"
 	case errors.Is(e, ErrRevision):
 		return "revision_changed"
+	case errors.Is(e, errTotalLimit):
+		return "total_limit"
+	case errors.Is(e, inventory.ErrNotFound):
+		return "inventory_not_found"
 	case errors.Is(e, inventory.ErrEmpty):
 		return "inventory_empty"
 	case errors.Is(e, inventory.ErrUnavailable):
@@ -511,6 +528,12 @@ func (s *Service) perform(ctx context.Context, t string, p Policy, c Connection,
 	if r.Action == "observe" {
 		return o.Reason
 	}
+	if r.Action == "manual-upload" {
+		// Named uploads do not consume an estimated deficit. A pending item
+		// from another run is still globally fenced by the inventory journal.
+		r.Pending = 0
+		return s.uploadSelected(ctx, t, p, c, r, o)
+	}
 	if r.Action == "cleanup" || r.Action == "auto-cleanup" || r.Action == "cleanup-preview" {
 		return s.cleanup(ctx, t, p, c, rows, o, r, preview)
 	}
@@ -558,7 +581,11 @@ func (s *Service) perform(ctx context.Context, t string, p Policy, c Connection,
 		if e := s.current(ctx, t, p, c); e != nil {
 			return code(e)
 		}
-		result := s.dispatch(ctx, t, p, c, o, r)
+		i, err := s.repo.Claim(ctx, t, c.BaseURL, c.Version, p.Revision, newID(), p.RefreshEnabled)
+		if err != nil {
+			return code(err)
+		}
+		result := s.dispatch(ctx, t, p, c, o, r, i)
 		if result != "" {
 			return result
 		}

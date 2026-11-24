@@ -256,6 +256,21 @@ func (s *Server) inventoryAPI(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			result, e = s.replenish.Save(ctx, t, p)
+		case len(parts) == 3 && parts[2] == "manual-upload" && r.Method == http.MethodPost:
+			var request struct {
+				OperationID    string                `json:"operationId"`
+				PolicyRevision *int64                `json:"policyRevision"`
+				ConfigRevision string                `json:"configRevision"`
+				IDs            []inventory.Selection `json:"ids"`
+			}
+			if !decodeJSON(w, r, &request) {
+				return
+			}
+			if request.PolicyRevision == nil || request.ConfigRevision == "" {
+				inventoryError(w, inventory.ErrInvalid)
+				return
+			}
+			result, e = s.replenish.ManualUpload(ctx, t, request.OperationID, *request.PolicyRevision, request.ConfigRevision, request.IDs)
 		case len(parts) == 3 && r.Method == http.MethodPost:
 			switch parts[2] {
 			case "observe", "preview", "execute", "cleanup-preview", "cleanup":

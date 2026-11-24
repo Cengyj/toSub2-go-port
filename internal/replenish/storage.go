@@ -12,7 +12,9 @@ import (
 	"sort"
 	"strings"
 	"time"
+
 	"tosub2-go-port/internal/authmaterial"
+	"tosub2-go-port/internal/inventory"
 	"tosub2-go-port/internal/privatefile"
 )
 
@@ -68,25 +70,36 @@ func commit(ctx context.Context, path string, v any) error {
 }
 
 type Run struct {
-	Schema            int        `json:"schema"`
-	OperationID       string     `json:"operationId"`
-	Target            string     `json:"target"`
-	Action            string     `json:"action"`
-	At                time.Time  `json:"at"`
-	FinishedAt        time.Time  `json:"finishedAt,omitzero"`
-	PolicyRevision    int64      `json:"policyRevision"`
-	ConfigRevision    string     `json:"configRevision"`
-	Code              string     `json:"code"`
-	Planned           int        `json:"planned"`
-	Dispatched        int        `json:"dispatched"`
-	Accepted          int        `json:"accepted"`
-	Pending           int        `json:"pending"`
-	CleanupDispatched int        `json:"cleanupDispatched"`
-	Cleaned           int        `json:"cleaned"`
-	Remaining         int        `json:"remaining"`
-	Claims            []ClaimRef `json:"claims,omitempty"`
-	Trigger           string     `json:"trigger,omitempty"`
-	Observation       *Summary   `json:"observation,omitempty"`
+	Schema            int                   `json:"schema"`
+	OperationID       string                `json:"operationId"`
+	Target            string                `json:"target"`
+	Action            string                `json:"action"`
+	At                time.Time             `json:"at"`
+	FinishedAt        time.Time             `json:"finishedAt,omitzero"`
+	PolicyRevision    int64                 `json:"policyRevision"`
+	ConfigRevision    string                `json:"configRevision"`
+	Code              string                `json:"code"`
+	Planned           int                   `json:"planned"`
+	Dispatched        int                   `json:"dispatched"`
+	Accepted          int                   `json:"accepted"`
+	Pending           int                   `json:"pending"`
+	CleanupDispatched int                   `json:"cleanupDispatched"`
+	Cleaned           int                   `json:"cleaned"`
+	Remaining         int                   `json:"remaining"`
+	Claims            []ClaimRef            `json:"claims,omitempty"`
+	Trigger           string                `json:"trigger,omitempty"`
+	Observation       *Summary              `json:"observation,omitempty"`
+	Selections        []inventory.Selection `json:"selections,omitempty"`
+	Results           []UploadResult        `json:"results,omitempty"`
+}
+
+// UploadResult reports the last locally confirmed step for one selected item.
+// Its operation ID is only set when this run starts processing the selection.
+type UploadResult struct {
+	ID          string `json:"id"`
+	OperationID string `json:"operationId,omitempty"`
+	State       string `json:"state"`
+	Code        string `json:"code"`
 }
 
 func (s *Service) runDir(t string) string      { return filepath.Join(s.root, t, "runs") }
@@ -115,7 +128,7 @@ func (s *Service) readRun(target, id string) (Run, error) {
 	// A writer may have finished between the first read and the lock.
 	r, err = load()
 	if err == nil && r.Code == "started" {
-		r.Code = "interrupted_check_receipts"
+		r = s.interrupted(r)
 	}
 	return r, err
 }

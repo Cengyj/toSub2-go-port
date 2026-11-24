@@ -66,7 +66,7 @@ export function InventoryPage({token, active = true, available, target, onTarget
     if (previousTarget.current !== target) targetSelect.current?.focus();
     previousTarget.current = target;
   },[target]);
-  const recovery = useRef({runs: {}, activation: null, lastBatch: "", importPending: ""});
+  const recovery = useRef({runs: {}, uploads: {}, activation: null, lastBatch: "", importPending: ""});
   const updateBusy = useCallback(value => {setBusy(value); onGuardChange({busy:value});},[onGuardChange]);
   useEffect(() => {
     if (!active) return;
@@ -93,7 +93,7 @@ export function InventoryPage({token, active = true, available, target, onTarget
           tabIndex={view===id ? 0 : -1} aria-controls={"inventory-panel-"+id} disabled={busy} onClick={() => void selectView(id)}>{label}</button>)}
       </div></div>
       {views.map(([id]) => <div key={id} role="tabpanel" id={"inventory-panel-"+id} aria-labelledby={"inventory-tab-"+id} hidden={view!==id}>
-        {view === id && (id === "stock" ? <InventoryWarehouse recovery={recovery.current} token={token} onActivity={updateBusy}/>
+        {view === id && (id === "stock" ? <InventoryWarehouse recovery={recovery.current} token={token} preferredTarget={target} onActivity={updateBusy} onConfigure={onConfigure}/>
           : id === "policies" ? <InventoryPolicy recovery={recovery.current} key={target} token={token} target={target}
             targetSelectRef={targetSelect} onTargetChange={next => leave(() => onTargetChange(next))} onActivity={updateBusy} onDirty={setDirty} onConfigure={onConfigure}/>
           : <Runs token={token}/>)}

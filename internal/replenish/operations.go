@@ -144,11 +144,7 @@ func (s *Service) reconcile(ctx context.Context, t string, c Connection, items [
 	}
 	return pending, nil
 }
-func (s *Service) dispatch(ctx context.Context, t string, p Policy, c Connection, o Summary, r *Run) string {
-	i, e := s.repo.Claim(ctx, t, c.BaseURL, c.Version, p.Revision, newID(), p.RefreshEnabled)
-	if e != nil {
-		return code(e)
-	}
+func (s *Service) dispatch(ctx context.Context, t string, p Policy, c Connection, o Summary, r *Run, i inventory.Item) string {
 	mark := func(state, reason string) string {
 		_, e := s.transition(i, inventory.Update{State: state, Code: reason})
 		if e != nil {
@@ -211,7 +207,7 @@ func (s *Service) dispatch(ctx context.Context, t string, p Policy, c Connection
 		return mark("quarantined", "material_invalid")
 	}
 	if !i.ExpiresAt.IsZero() && !time.Now().Before(i.ExpiresAt) {
-		if !p.RefreshEnabled {
+		if !p.RefreshEnabled || r.Action == "manual-upload" {
 			return mark("needs_update", "authorization_expired")
 		}
 		if e = validate(); e != nil {
@@ -274,12 +270,11 @@ func (s *Service) dispatch(ctx context.Context, t string, p Policy, c Connection
 	if e = validate(); e != nil {
 		return mark("available", "revision_changed")
 	}
-	noDemand := false
 	if p.SourceScope == SourceProject {
 		ctx = remote.WithProjectSources(ctx)
 	}
 	checkCtx := remote.WithObservationCheck(ctx, func(live remote.Observation) error {
-		if !live.Complete {
+		if !live.Complete || !freshHealth(live.ObservedAt, time.Now()) {
 			return remote.ErrIncomplete
 		}
 		if p.SourceScope == SourceProject {
@@ -293,8 +288,10 @@ func (s *Service) dispatch(ctx context.Context, t string, p Policy, c Connection
 			}
 		}
 		v := Evaluate(p, live, time.Now())
-		if !(v.CountLow || v.QuotaLow) || len(live.Records) >= p.TotalLimit {
-			noDemand = true
+		if len(live.Records) >= p.TotalLimit {
+			return errTotalLimit
+		}
+		if r.Action != "manual-upload" && !(v.CountLow || v.QuotaLow) {
 			return ErrGapClosed
 		}
 		return nil
@@ -320,7 +317,7 @@ func (s *Service) dispatch(ctx context.Context, t string, p Policy, c Connection
 		// Policy may be disabled while the durable intent is being committed.
 		return s.current(ctx, t, p, c)
 	}), d)
-	if i.State == "claimed" && noDemand && errors.Is(e, remote.ErrUnsent) {
+	if i.State == "claimed" && errors.Is(e, ErrGapClosed) && errors.Is(e, remote.ErrUnsent) {
 		return mark("available", "gap_rechecked")
 	}
 	if i.State == "claimed" && errors.Is(e, remote.ErrUnsent) && !errors.Is(e, ErrStorage) {
@@ -349,6 +346,7 @@ func (s *Service) dispatch(ctx context.Context, t string, p Policy, c Connection
 }
 
 var ErrGapClosed = errors.New("远端最新观察已不具备已确认的缺口")
+var errTotalLimit = errors.New("已达到目标总量上限")
 
 func (s *Service) cleanup(ctx context.Context, t string, p Policy, c Connection, items []inventory.Item, o Summary, r *Run, preview bool) string {
 	for _, i := range items {

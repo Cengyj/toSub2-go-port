@@ -117,7 +117,7 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 		case "POST /api/v1/admin/accounts":
 			creates++
 			var row map[string]any
-			if json.NewDecoder(io.LimitReader(r.Body, 128<<10)).Decode(&row) != nil || row["notes"] == nil || row["upstream_billing_probe_enabled"] != false || creates != 1 {
+			if json.NewDecoder(io.LimitReader(r.Body, 128<<10)).Decode(&row) != nil || row["notes"] == nil || row["upstream_billing_probe_enabled"] != false || creates > 2 {
 				bad++
 				http.Error(w, "invalid create", 400)
 				return
@@ -129,7 +129,15 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 				http.Error(w, "incorrect item", 400)
 				return
 			}
-			setObservedQuota(row, 41, 7)
+			for _, existing := range rows {
+				creds, _ := existing["credentials"].(map[string]any)
+				if creds["email"] == email {
+					bad++
+					http.Error(w, "duplicate credential", http.StatusConflict)
+					return
+				}
+			}
+			setObservedQuota(row, 40+creates, 7)
 			rows = append(rows, row)
 			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": row})
 		default:
@@ -180,7 +188,7 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 	}
 	mutex.Lock()
 	defer mutex.Unlock()
-	if imports != 1 || bad != 0 || lists < 4 || creates != 1 || schedules == 0 || performance == 0 {
+	if imports != 1 || bad != 0 || lists < 4 || creates != 2 || schedules == 0 || performance == 0 {
 		t.Fatalf("inventory imports=%d, Sub2API list=%d create=%d schedule=%d performance=%d unexpected=%d", imports, lists, creates, schedules, performance, bad)
 	}
 }

@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useState } from "react";
 import { Check, ChevronDown, CircleHelp, Clock3, FileText, Network, RefreshCw, Send, ShieldCheck, Trash2 } from "lucide-react";
 import { useInventoryAction, useInventoryRead } from "../../hooks/inventory.js";
-import { actionNames, inventoryRequest, operationId, safeFailure, sourceScopes, targetName } from "../../lib/inventory.js";
+import { actionNames, inventoryRequest, matchesRun, operationId, runFinished, safeFailure, sourceScopes, targetName } from "../../lib/inventory.js";
 import { CopyButton, Notice, RunDetail } from "./common.jsx";
 import { Observation } from "./observation.jsx";
 import "./policy.css";
@@ -35,14 +35,6 @@ function policyBody(draft) {
   for (const key of switches) result[key] = draft[key] === true;
   for (const key of Object.keys(fields)) result[key] = Number(draft[key] ?? 0);
   return result;
-}
-function matchesReceipt(run, expected) {
-  return run?.operationId === expected.id && run.target === expected.target && run.action === expected.action && run.policyRevision === expected.policyRevision && run.configRevision === expected.configRevision;
-}
-function finished(run) {
-  return typeof run?.finishedAt === "string" && Number.isFinite(Date.parse(run.finishedAt)) &&
-    !run.finishedAt.startsWith("0001-") && typeof run.code === "string" && run.code.length > 0 &&
-    run.code !== "started" && run.code !== "interrupted_check_receipts";
 }
 function matchesPolicy(policy, desired) {
   return policy?.quotaBasis === desired.quotaBasis && policy.revision > desired.revision && policy.configRevision === desired.configRevision &&
@@ -104,14 +96,14 @@ export function InventoryPolicy({token,target,targetSelectRef,onTargetChange,onA
     const expected = {kind:"run", id, target, action:kind, policyRevision:saved.revision, configRevision:connection.revision};
     setFeedbackArea("run"); setMessage(""); setReceipt(null);
     void action.perform(() => inventoryRequest(token,path + "/" + kind,{method:"POST",body:request}), value => {
-      if (!matchesReceipt(value,expected)) {
+      if (!matchesRun(value,expected)) {
         setPending(verifying ? pending : expected);
         setProblem(true); setMessage("回执与本次操作的编号或版本不符，请读取本地回执。");
         status.reload();
         return;
       }
       setReceipt(value);
-      if (!finished(value)) {
+      if (!runFinished(value)) {
         setPending(verifying ? pending : expected); setProblem(false); setMessage("已提交操作，正在等候对应的最终回执。");
       } else if (verifying) {
         // A completed, bound observation can settle an interrupted run after
@@ -132,8 +124,8 @@ export function InventoryPolicy({token,target,targetSelectRef,onTargetChange,onA
     setFeedbackArea("run");
     const id = pending.id;
     void action.perform(() => inventoryRequest(token,"runs?" + new URLSearchParams({target,operationId:id,page:1,pageSize:1})), result => {
-      const verified = result.items?.find(item => matchesReceipt(item,pending));
-      if (finished(verified)) {
+      const verified = result.items?.find(item => matchesRun(item,pending));
+      if (runFinished(verified)) {
         setPending(null); setReceipt(verified); setMessage("已核对本次操作回执。"); setProblem(false);
       } else if (verified) {
         const interrupted = verified.code === "interrupted_check_receipts";
