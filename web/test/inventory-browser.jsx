@@ -93,6 +93,9 @@ function queuedFile(name) {
     .find(row => [...row.querySelectorAll("bdi")].some(node => node.textContent === name));
 }
 const queueSummary = () => dialog()?.querySelector('.inventory-import-queue [role="status"]')?.textContent || "";
+function openFilePicker() {
+  return dialog()?.querySelector('input[type="file"]:enabled');
+}
 const calls = [], mutations = [];
 const items = Array.from({length:26},(_,n) => ({id:String(n+1).padStart(64,"0"),email:"identity-" + (n+1) + "@synthetic.invalid",state:"pending", source:"sub2api",batchId:"synthetic-initial",revision:1,scopedReferences:n === 0,compatible:["cpa","sub2api"], importedAt:fixedTime,userId:"user" + (n+1),workspace:"workspace",generation:1}));
 items[0].email = "x".repeat(230) + "@synthetic.invalid";
@@ -108,6 +111,9 @@ let downloaded = "", copied = "", delayedTarget = "", releaseRead = null, showSt
 let holdExecute = false, releaseExecute;
 let releaseFirstList;
 const firstListRead = new Promise(resolve => { releaseFirstList = resolve; });
+let releaseLostImport;
+let pendingImportId;
+let releasePendingRead;
 let partialReadback = true, brokenReconciliation = false;
 let hidden = false, online = true;
 Object.defineProperty(document,"hidden",{configurable:true,get:()=>hidden});
@@ -148,15 +154,31 @@ window.fetch = async (raw, options = {}) => {
   }
   if (path==="imports" && method==="POST") {
     const form = options.body, id = form.get("operationId"), files = form.getAll("files");
+    if (files.length===1) {
+      check(files[0].name==="fixture2.json" && (await files[0].text()).includes(secret),"resume lost the original file");
+      if (!pendingImportId) {
+        check(!batches.has(id),"explicit next batch reused a settled batch ID");
+        pendingImportId=id;
+        const batch={id,status:"pending",results:[{fileIndex:1,itemIndex:0,status:"save_pending",code:"inventory_commit_uncertain"}]};
+        batches.set(id,batch);
+        return json(batch);
+      }
+      check(id===pendingImportId,"pending local save continued under a new batch ID");
+      const batch={id,status:"complete",results:[{fileIndex:1,itemIndex:1,id:items[0].id,status:"saved"}]};
+      batches.set(id,batch);
+      return json(batch);
+    }
     check(files.length===2 && (await files[0].text()).includes("9007199254740993") && (await files[1].text()).includes(secret),"import changed original file bytes");
     batches.set(id,{id,status:"partial",results:[{fileIndex:1,itemIndex:1,id:items[0].id,status:"duplicate",code:"duplicate"},
       {fileIndex:1,itemIndex:2,id:items[1].id,status:"duplicate",code:"duplicate"},
       {fileIndex:2,itemIndex:1,status:"rejected",code:"invalid_client"}]});
+    await new Promise(resolve=>{releaseLostImport=resolve;});
     throw new DOMException(secret, "AbortError");
   }
   if (path.startsWith("imports/")) {
     const batch = batches.get(path.split("/")[1]);
     if (partialReadback) { partialReadback = false; return json({...batch, results:batch.results.slice(0,1)}); }
+    if (batch?.id===pendingImportId) await new Promise(resolve=>{releasePendingRead=resolve;});
     return json(batch);
   }
   if (path==="activation" && method==="POST") {
@@ -285,35 +307,74 @@ async function run() {
   await until(()=>!dialog(),"discard dropped files");
   const importTrigger=hit("导入凭证");
   await until(()=>dialog(),"import dialog missing");
-  check(!dialog().textContent.includes(firstFile.name),"abandoned queue survived close");
+  check(button("选择凭证文件",dialog()) && !button("追加文件",dialog()) &&
+    !dialog().textContent.includes(firstFile.name),"empty import retained the abandoned queue");
+  dropFiles(dialog(), [secondFile]);
+  await until(()=>queuedFile(secondFile.name)?.textContent.includes("1 个账号"),"single-file preview missing");
+  hit("移除 "+secondFile.name,dialog());
+  await until(()=>document.activeElement===button("选择凭证文件",dialog()) && !queuedFile(secondFile.name),
+    "removing the last file did not restore the empty file picker and keyboard focus");
   const fileInput=dialog().querySelector('[type="file"]'), transfer=new DataTransfer();
   transfer.items.add(firstFile);
   transfer.items.add(jsonFile("remove.json", [cpa, syntheticAccount(4)]));
   fileInput.files=transfer.files; fileInput.dispatchEvent(new Event("change",{bubbles:true}));
   await until(()=>button("保存所选文件（2）"),"native multi-file selection");
   await until(()=>queueSummary().includes("共 4 个账号"),"file picker did not display batch account count");
-  const zone=dialog().querySelector(".inventory-import-dropzone");
-  dropFiles(zone,[secondFile,new File(["text"],"invalid.txt",{type:"text/plain"})]);
+  check(button("追加文件",dialog()) && !button("选择凭证文件",dialog()),"file list did not replace the empty drop area");
+  dropFiles(dialog(),[secondFile,new File(["text"],"invalid.txt",{type:"text/plain"})]);
   await until(()=>button("保存所选文件（3）") && dialog().querySelector('[role=alert]')?.textContent.includes("invalid.txt"),"mixed drop did not append valid files and explain rejections");
   await until(()=>queueSummary().includes("共 5 个账号"),"appending a file did not increase account count");
-  dialog().querySelector('[aria-label="移除 remove.json"]').click();
+  hit("移除 remove.json",dialog());
   await until(()=>button("保存所选文件（2）") && !dialog().querySelector('[aria-label="移除 remove.json"]'),"cannot remove one staged file");
   check(queueSummary().includes("共 3 个账号"),"removal did not update the batch account count");
+  check(document.activeElement===button("移除 "+secondFile.name,dialog()),"removing a middle row lost keyboard focus");
   check(mutations.length===0 && !dialog().textContent.includes(secret),"editing queue submitted private data");
   check(dialog().scrollWidth<=dialog().clientWidth+1,"import dialog overflows viewport");
   hit("保存所选文件（2）");
+  await until(()=>releaseLostImport && dialog()?.textContent.includes("正在保存凭证"),"save-in-progress state missing");
+  check(button("关闭",dialog())?.disabled && !openFilePicker(),"in-flight save left an active file picker or dismiss action");
+  downEscape();
+  dropFiles(dialog(),[secondFile]);
+  check(dialog() && !queuedFile(secondFile.name) && mutations.join()==="POST imports","saving allowed dismissal, extra files or a second request");
+  releaseLostImport();
   await until(()=>dialog()?.textContent.includes("提交结果待核实"),"lost import response was not quarantined");
   check(!document.body.textContent.includes(secret) && fileInput.files.length===0,"import secret retained after submit");
-  dropFiles(dialog().querySelector(".inventory-import-picker"), [secondFile]);
-  check(!dialog().querySelector('[aria-label="待导入文件"]') && mutations.join()==="POST imports",
+  dropFiles(dialog(), [secondFile]);
+  check(!openFilePicker() && !button("继续导入",dialog()) && !queuedFile(secondFile.name) && mutations.join()==="POST imports",
     "a drop during receipt recovery staged another import");
   hit("读取批次回执");
   await until(()=>dialog()?.textContent.includes("逐项回执不完整"),"partial JSON reply marked the import complete");
-  check(fileInput.disabled && !dialog()?.querySelector(".inventory-batch"),"incomplete read unlocked a fresh import");
+  check(!openFilePicker() && !dialog()?.querySelector(".inventory-batch"),"incomplete read unlocked a fresh import");
   hit("读取批次回执");
-  await until(()=>dialog()?.textContent.includes("批次部分保存"),"import readback missing");
+  await until(()=>dialog()?.textContent.includes("本批没有新增凭证"),"readback counted duplicates as new material");
+  const resultList=dialog().querySelector('[aria-label="逐项导入回执"]');
+  check(resultList?.closest("details")?.open && resultList.children.length===3 &&
+    [...resultList.children].map(row=>row.querySelector("div")?.textContent || "").join(",").startsWith("重复导入,重复导入,已拒绝"),
+    "mixed receipt did not show its two duplicates and one rejection");
   check(mutations.join()==="POST imports","import replay or remote action");
   hit("复制批次编号",dialog()); await until(()=>batches.has(copied),"batch copy");
+  dropFiles(dialog(), [secondFile]);
+  check(!openFilePicker() && !queuedFile(secondFile.name),"an incidental drop replaced a completed receipt");
+  hit("继续导入",dialog());
+  await until(()=>openFilePicker() && button("选择凭证文件",dialog()),"explicit next batch did not restore file selection");
+  check(!dialog().querySelector(".inventory-batch") && !queuedFile(firstFile.name) &&
+    mutations.join()==="POST imports","continuing retained old material or submitted a second import");
+  dropFiles(dialog(),[secondFile]);
+  await until(()=>queuedFile(secondFile.name)?.textContent.includes("1 个账号"),"could not preview the next batch");
+  hit("保存所选文件（1）",dialog());
+  await until(()=>dialog()?.textContent.includes("批次待核实") && openFilePicker(),"pending local save did not offer original-file recovery");
+  check(!button("继续导入",dialog()) && !queuedFile(secondFile.name) && mutations.length===2,"pending batch was treated as final or replayed");
+  hit("读取批次回执",dialog());
+  await until(()=>releasePendingRead && dialog()?.textContent.includes("正在核对批次回执"),"pending batch lookup did not use its original operation ID");
+  check(!openFilePicker() && mutations.length===2,"receipt lookup allowed modifying the pending batch");
+  releasePendingRead();
+  await until(()=>dialog()?.textContent.includes("批次待核实") && openFilePicker(),"verified pending result did not re-enable original-file recovery");
+  dropFiles(dialog(),[secondFile]);
+  await until(()=>queuedFile(secondFile.name)?.textContent.includes("1 个账号"),"original file could not be reselected");
+  check(mutations.length===2 && !button("保存所选文件（1）",dialog()),"reselecting pending material silently started a new batch");
+  hit("继续保存原批次（1）",dialog());
+  await until(()=>dialog()?.textContent.includes("批次处理完成") && button("继续导入",dialog()),"explicit continuation did not settle the original batch");
+  check(mutations.length===3 && !openFilePicker() && !dialog().textContent.includes(secret),"local continuation repeated a save or exposed material");
   downEscape(); await until(()=>!dialog(),"import did not close");
   check(document.activeElement===importTrigger && !one('input[type=file]'),"closed dialog retained material or lost focus");
 

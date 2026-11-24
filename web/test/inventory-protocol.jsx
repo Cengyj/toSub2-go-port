@@ -43,8 +43,15 @@ async function test() {
   check(staged.imports === 0 && staged.targetRequests === 0, "preview submitted credentials or contacted a target");
   check(!find(".inventory-dialog").textContent.includes("synthetic-browser-"), "preview exposed credential material");
   await click("保存所选文件（1）");
-  await until(()=>find(".inventory-batch ol")?.children.length===2,"did not import two item receipts");
-  check([...find(".inventory-batch ol").children].every(li=>li.textContent.includes("已保存，待加入自动补充库存")),"import status incorrect");
+  const receipt=await until(()=>find(".inventory-batch"),"saved batch did not open its receipt");
+  const details=receipt.querySelector("details");
+  check(details && !details.open && !find('.inventory-dialog input[type="file"]'),"successful batch did not show a distinct, concise receipt");
+  check(receipt.querySelector('[aria-label="批次处理摘要"]')?.textContent.includes("已保存") &&
+    receipt.querySelector('[aria-label="批次处理摘要"]')?.textContent.includes("2"),"saved total missing from receipt");
+  details.querySelector("summary").click();
+  const rows=receipt.querySelector('[aria-label="逐项导入回执"]');
+  check(details.open && rows?.children.length===2 && [...rows.children].every(li=>
+    li.getClientRects().length && li.textContent.includes("已保存，待加入自动补充库存")),"two visible, pending-activation item receipts expected");
   await click("关闭",find(".inventory-dialog"));
   await until(()=>section()?.querySelectorAll("tbody tr").length===2,"list not updated");
   const noNetwork=await counts();check(noNetwork.imports===1 && noNetwork.targetRequests===0,"explicit save did not perform one local import");
