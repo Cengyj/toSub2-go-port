@@ -16,6 +16,9 @@ func (s *Server) initializeMaintenance() {
 func (s *Server) applyMaintenance() {
 	paused := s.maintenance.Status().Enabled
 	s.jobs.SetAdmissionPaused(paused)
+	if s.replenish != nil {
+		s.replenish.Pause(paused)
+	}
 	if s.insights != nil {
 		s.insights.PauseAutomatic(paused)
 	}
@@ -57,6 +60,7 @@ type maintenanceStatus struct {
 	Probes         int                   `json:"probes"`
 	SMS            int                   `json:"sms"`
 	RecycleRunning bool                  `json:"recycleRunning"`
+	Inventory      int                   `json:"inventory"`
 	Drained        bool                  `json:"drained"`
 }
 
@@ -80,7 +84,10 @@ func (s *Server) maintenanceStatus() maintenanceStatus {
 		}
 	}
 	s.smsMu.Unlock()
-	idle := state.Jobs.Drained && state.Insights == 0 && state.Probes == 0 && state.SMS == 0 && !state.RecycleRunning
+	if s.replenish != nil {
+		state.Inventory = s.replenish.Activity()
+	}
+	idle := state.Inventory == 0 && state.Jobs.Drained && state.Insights == 0 && state.Probes == 0 && state.SMS == 0 && !state.RecycleRunning
 	state.Drained, _ = s.maintenance.HoldDrained(idle)
 	return state
 }

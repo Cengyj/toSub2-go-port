@@ -36,3 +36,14 @@ func (m *Manager) pendingRefreshOperation(job *Job) string {
 	}
 	return pendingRefreshOperation(m.store.Root, job.ID, job.Operation)
 }
+
+// CheckRefreshRecovery checks every retained same-email job. Unreadable
+// recovery evidence blocks another owner from dispatching or rotating a grant.
+func (m *Manager) CheckRefreshRecovery(email string) error {
+	for _, j := range m.List() {
+		if strings.EqualFold(j.Email, email) && m.pendingRefreshOperation(j) != "" {
+			return errors.New("授权刷新有未完成的恢复记录")
+		}
+	}
+	return nil
+}

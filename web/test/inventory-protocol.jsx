@@ -1,0 +1,72 @@
+// Entire inventory workflow uses native fetch, FormData, HTML controls, the
+// production Go API, encrypted test storage and an HTTP Sub2API fixture.
+import "../src/main.jsx";
+
+const pause = () => new Promise(resolve=>setTimeout(resolve,20));
+const find = selector => document.querySelector(selector);
+const button = (label, parent=document) => [...parent.querySelectorAll("button")].find(node=>node.textContent.trim()===label);
+const counts = () => fetch("/fixture/counts",{cache:"no-store"}).then(r=>r.json());
+const section = () => find(".inventory-page");
+function check(value, message) { if (!value) throw new Error(message); }
+async function until(predicate, message) {
+  for (let n=0;n<250;n++) { const value=predicate(); if(value) return value; await pause(); }
+  throw new Error(message);
+}
+async function click(label, parent=document) {
+  const node=await until(()=>{const element=button(label,parent);return element&&!element.disabled&&element;},"missing control "+label);
+  node.focus();node.click();
+}
+function change(node, value) {
+  const select=node instanceof HTMLSelectElement;
+  Object.getOwnPropertyDescriptor(select?HTMLSelectElement.prototype:HTMLInputElement.prototype,"value").set.call(node,value);
+  node.dispatchEvent(new Event(select?"change":"input",{bubbles:true}));
+}
+async function test() {
+  await until(()=>section()?.textContent.includes("当前筛选下没有凭证"),"empty inventory not loaded");
+  await click("导入凭证");
+  const chooser=await until(()=>find(".inventory-dialog input[type=file]"),"file picker missing");
+  const part=n=>({type:"oauth",platform:"openai",concurrency:1,priority:0,rate_multiplier:0,auto_pause_on_expired:false,credentials:{
+    access_token:"synthetic-browser-access-"+n,refresh_token:"synthetic-browser-refresh-"+n,
+    client_id:"app_EMoamEEZ73f0CkXaXp7hrann",email:"browser-"+n+"@example.invalid",chatgpt_user_id:"user-"+n,
+    chatgpt_account_id:"shared-workspace",expires_at:"2099-01-01T00:00:00Z"},extra:{openai_long_context_billing_enabled:false}});
+  const transfer=new DataTransfer();
+  transfer.items.add(new File([JSON.stringify({type:"sub2api-data",version:1,accounts:[part(1),part(2)]})],"synth.json",{type:"application/json"}));
+  chooser.files=transfer.files;chooser.dispatchEvent(new Event("change",{bubbles:true}));
+  await click("保存所选文件（1）");
+  await until(()=>find(".inventory-batch ol")?.children.length===2,"did not import two item receipts");
+  check([...find(".inventory-batch ol").children].every(li=>li.textContent.includes("已保存，待加入自动补充库存")),"import status incorrect");
+  await click("关闭",find(".inventory-dialog"));
+  await until(()=>section()?.querySelectorAll("tbody tr").length===2,"list not updated");
+  const noNetwork=await counts();check(noNetwork.lists===0 && noNetwork.creates===0,"import contacted service");
+  await click("详情", section().querySelector("tbody tr"));
+  await click("私密下载授权文件",find(".inventory-dialog"));
+  await until(()=>find(".inventory-dialog")?.textContent.includes("已交给浏览器下载"),"source export not delivered to browser");
+  await click("关闭",find(".inventory-dialog"));
+  section().querySelector("tbody input").click();
+  await click("加入自动补充库存");await until(()=>section().textContent.includes("已读取 1 条回执"),"activation failed");
+  const untouched=await counts();check(untouched.lists===0 && untouched.creates===0,"activation contacted the service");
+  await click("补充策略");const target=await until(()=>find(".inventory-target-select select"),"target selector missing");
+  change(target,"sub2api");await until(()=>section().textContent.includes("Sub2API 补充策略") && find(".inventory-connection strong")?.textContent.includes("127.0.0.1"),"saved sub2 connection missing");
+  const quantity=[...section().querySelectorAll("label")].find(node=>node.textContent.includes("目标正常数量")).querySelector("input");
+  change(quantity,"3");
+  [...section().querySelectorAll("label")].find(node=>node.textContent.includes("按汇总剩余额度补充")).querySelector("input").click();
+  await click("保存策略");await until(()=>section().textContent.includes("策略已保存并读回确认"),"policy commit missing");
+  await click("预览补充计划");await until(()=>find(".inventory-run")?.textContent.includes("预览已生成"),"fresh preview did not plan");
+  const observedPercent = () => [...find('[aria-label="远端观察"]').querySelectorAll("dt")].find(node => node.textContent === "合计剩余额度")?.nextElementSibling?.textContent;
+  await until(()=>observedPercent()==="23%","three independent accounts did not display 23%");
+  const preview=await counts();check(preview.lists>0 && preview.creates===0,"preview created an account");
+  await click("执行补充");await until(()=>find(".inventory-run")?.textContent.includes("已启用的条件均已达标"),"could not verify new remote identity and capacity");
+  check((await counts()).creates===1 && observedPercent()==="30%","accepted credential not counted");
+  await click("执行补充");await until(()=>!button("执行补充").disabled,"second complete observation missing");
+  check((await counts()).creates===1,"satisfied target dispatched again");
+  await click("库存");await until(()=>[...section().querySelectorAll("tbody tr")].some(row=>row.children[2]?.textContent.includes("远端状态已核实")),"dispatch did not close ownership in inventory");
+  const states=[...section().querySelectorAll("tbody tr")].map(tr=>tr.children[2].textContent);
+  check(states.some(value=>value.includes("待加入")) && states.some(value=>value.includes("已使用")),"pending item was consumed");
+  const used = [...section().querySelectorAll("tbody tr")].find(tr=>tr.children[2].textContent.includes("已使用"));
+  await click("详情",used);
+  await until(()=>find(".inventory-dialog")?.textContent.includes("已使用，远端状态已核实"),"used item not updated");
+  check(!button("私密下载授权文件",find(".inventory-dialog")),"used grant remained exportable");
+  await click("关闭",find(".inventory-dialog"));
+  check(!document.body.textContent.includes("synthetic-browser-") && !JSON.stringify({...localStorage,...sessionStorage}).includes("synthetic-browser-"),"browser disclosed material");
+}
+test().then(()=>fetch("/capture",{method:"POST",body:JSON.stringify({ok:true})}),error=>fetch("/capture",{method:"POST",body:JSON.stringify({ok:false,error:error.message.slice(0,120)})}));

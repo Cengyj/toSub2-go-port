@@ -22,13 +22,13 @@ func (e *uploadRecoveryError) Unwrap() error { return e.cause }
 // healthy-but-paused accounts. Each mutation retains the transport's bounded
 // before-send retry policy; a sent request is never replayed here.
 func (c *Client) recoverUploadedAccount(ctx context.Context, id string) error {
-	if err := ctx.Err(); err != nil {
+	if err := c.checkExistingAccountMutation(ctx, id); err != nil {
 		return &uploadRecoveryError{step: "清除错误状态", cause: err}
 	}
 	if err := c.ClearError(ctx, id); err != nil {
 		return &uploadRecoveryError{step: "清除错误状态", started: true, cause: err}
 	}
-	if err := ctx.Err(); err != nil {
+	if err := c.checkExistingAccountMutation(ctx, id); err != nil {
 		return &uploadRecoveryError{step: "恢复调度", cause: err}
 	}
 	if err := c.SetSchedulable(ctx, id, true); err != nil {

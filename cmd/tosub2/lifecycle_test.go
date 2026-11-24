@@ -34,7 +34,7 @@ func lifecycleConfig(t *testing.T) config.Config {
 }
 
 func TestConsoleComponentInitializationFailureDoesNotServeOrKeepLease(t *testing.T) {
-	for _, component := range []string{"account-insights", "account-quality", "recycle-bin-settings.json"} {
+	for _, component := range []string{"account-insights", "account-quality", "recycle-bin-settings.json", "inventory-control-v1"} {
 		t.Run(component, func(t *testing.T) {
 			cfg := lifecycleConfig(t)
 			file := filepath.Join(cfg.OutputRoot, component)

@@ -1,0 +1,238 @@
+// Opt-in browser acceptance. Only /capture reaches this loopback test server.
+import React from "react";
+import { createRoot } from "react-dom/client";
+import { App } from "../src/app.jsx";
+import { ConfirmationProvider } from "../src/components/ui.jsx";
+
+const secret = "SYNTHETIC-PRIVATE-MATERIAL";
+const fixedTime = "2026-11-24T01:00:00Z";
+const json = value => new Response(JSON.stringify(value), {headers:{"Content-Type":"application/json","Cache-Control":"no-store"}});
+const originalFetch = window.fetch.bind(window);
+const one = selector => document.querySelector(selector);
+const button = (label, parent = document) => [...parent.querySelectorAll("button")].find(node => node.textContent.trim() === label);
+const byLabel = text => [...document.querySelectorAll("label")].find(node => node.textContent.startsWith(text))?.querySelector("input,select");
+const stock = () => one('.inventory-page section[aria-label="库存"]');
+const dialog = () => one('[role="dialog"]');
+const delay = (ms = 20) => new Promise(resolve => setTimeout(resolve, ms));
+function check(value, message) { if (!value) throw new Error(message); }
+async function until(predicate, message) {
+  for (let i = 0; i < 300; i++) { const value = predicate(); if (value) return value; await delay(); }
+  throw new Error(message);
+}
+function inputValue(node, value) {
+  const proto = node instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(proto,"value").set.call(node,value);
+  node.dispatchEvent(new Event(node instanceof HTMLSelectElement ? "change" : "input",{bubbles:true}));
+}
+function hit(label, parent = document) {
+  const node = button(label,parent);
+  check(node && !node.disabled, "control unavailable: " + label);
+  node.focus(); node.click();
+  return node;
+}
+function downEscape() { document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true})); }
+const calls = [], mutations = [];
+const items = Array.from({length:26},(_,n) => ({id:String(n+1).padStart(64,"0"),email:"identity-" + (n+1) + "@synthetic.invalid",state:"pending", source:"sub2api",batchId:"synthetic-initial",revision:1,scopedReferences:n === 0,compatible:["cpa","sub2api"], importedAt:fixedTime,userId:"user" + (n+1),workspace:"workspace",generation:1}));
+items[0].email = "x".repeat(230) + "@synthetic.invalid";
+Object.assign(items[1], {state:"deleted", configVersion:JSON.rawJSON("1152921504606846971"), policyVersion:7,
+  cleanupOperationId:"synthetic-cleanup", cleanupConfigVersion:JSON.rawJSON("1152921504606846973"), cleanupPolicyVersion:12});
+const defaultPolicy = {quotaBasis:"sum",revision:1,enabled:false,countEnabled:true,quotaEnabled:true,targetCount:10,thresholdPercent:30,intervalMinutes:5,roundLimit:5,totalLimit:100,cooldownMinutes:5,refreshEnabled:false,cleanupEnabled:false,cleanupLimit:5,groupId:0};
+const policies = {cpa:{...defaultPolicy}, sub2api:{...defaultPolicy}};
+const connection = target => ({configured:true, baseUrl:"https://" + target + ".synthetic.invalid",revision:"saved-"+target});
+const runs = [], batches = new Map();
+let downloaded = "", copied = "", delayedTarget = "", releaseRead = null, showStarted = true;
+let partialReadback = true, brokenReconciliation = false;
+let hidden = false, online = true;
+Object.defineProperty(document,"hidden",{configurable:true,get:()=>hidden});
+Object.defineProperty(navigator,"onLine",{configurable:true,get:()=>online});
+Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async text=>{copied=text;}}});
+const nativeClick = HTMLAnchorElement.prototype.click;
+HTMLAnchorElement.prototype.click = function() {
+  if (this.download) { check(this.href.startsWith("blob:"),"download lacked private blob"); downloaded = this.download; return; }
+  return nativeClick.call(this);
+};
+const theme = new URL(location.href).searchParams.get("theme");
+localStorage.setItem("tosub2.console.theme",theme);
+
+// For GETs that ignore cancellation, releaseRead simulates a cached/late
+// completion. All uploaded JSON is synthetic and preserves its integer spelling.
+window.fetch = async (raw, options = {}) => {
+  const u = new URL(raw,location.href), method = options.method || "GET";
+  if (u.pathname === "/api/bootstrap") return json({token:"synthetic",features:{credentialInventory:true}});
+  if (u.pathname === "/api/jobs") return json({jobs:[],pagination:{total:0,page:1},selection:[]});
+  if (!u.pathname.startsWith("/api/inventory/")) {
+    check(u.origin === location.origin && u.pathname.startsWith("/api/") && method === "GET","unexpected system request");
+    return json({});
+  }
+  const path = u.pathname.slice("/api/inventory/".length);
+  check(options.headers["X-Console-Token"] === "synthetic" && options.cache === "no-store","missing private request boundary");
+  calls.push(method + " " + path);
+  if (method !== "GET") mutations.push(method + " " + path);
+  if (path === "items") {
+    const page=Number(u.searchParams.get("page")), filtered=items.filter(item => item.email.includes(u.searchParams.get("q") || ""));
+    const counts = {}; items.forEach(item=>{counts[item.state]=(counts[item.state]||0)+1;});
+    return json({items:filtered.slice((page-1)*25,page*25),total:filtered.length,counts,page,pageSize:25});
+  }
+  if (path.startsWith("items/")) {
+    const item=items.find(item => item.id===path.split("/")[1]);
+    return path.endsWith("/download") ? json({access_token:secret}) : json({...item, history:[{at:fixedTime,state:"pending",operationId:"synthetic-operation",code:secret}]});
+  }
+  if (path==="imports" && method==="POST") {
+    const form = options.body, id = form.get("operationId"), files = form.getAll("files");
+    check(files.length===2 && (await files[0].text()).includes("9007199254740993") && (await files[1].text()).includes(secret),"import changed original file bytes");
+    batches.set(id,{id,status:"partial",results:[{fileIndex:1,itemIndex:1,id:items[0].id,status:"duplicate",code:"duplicate"},{fileIndex:2,itemIndex:1,status:"rejected",code:"invalid_client"}]});
+    throw new DOMException(secret, "AbortError");
+  }
+  if (path.startsWith("imports/")) {
+    const batch = batches.get(path.split("/")[1]);
+    if (partialReadback) { partialReadback = false; return json({...batch, results:batch.results.slice(0,1)}); }
+    return json(batch);
+  }
+  if (path==="activation" && method==="POST") {
+    const {ids,enabled}=JSON.parse(options.body);
+    check(enabled && ids.length===2 && ids[0].useTargetSettings && !ids[1].useTargetSettings && ids[1].id===items.at(-1).id,"cross-page selection/mapping not bound");
+    const results=ids.map(pick=>{const item=items.find(item=>item.id===pick.id);check(pick.revision===item.revision,"selection lacked revision");item.revision++;item.state="available";return item;});
+    return json({results});
+  }
+  if (path.startsWith("targets/")) {
+    const [,target,action]=path.split("/"), config=connection(target);
+    if (method==="GET") {
+      const response=json({policy:policies[target],connection:config,observation:{at:fixedTime,complete:true,countComplete:true,quotaComplete:true,quotaBasis:"sum",normal:11,percent:110,capacity:1.1,abnormal:0,unknown:0,plans:{plus:11},reason:"satisfied",records:[]},lastRun:runs.findLast(row=>row.target===target)});
+      if (delayedTarget===target) {delayedTarget=""; await new Promise(resolve=>{releaseRead=resolve;});}
+      return response;
+    }
+    const payload=JSON.parse(options.body);
+    check(payload.configRevision===config.revision,"old target configuration");
+    if (action==="policy") {
+      check(payload.revision===policies[target].revision,"stale policy save");
+      policies[target]={...payload,revision:payload.revision+1};
+      return json(policies[target]);
+    }
+    check(payload.policyRevision===policies[target].revision && !!payload.operationId,"operation not bound to versions");
+    const receipt={operationId:payload.operationId,target,action,policyRevision:payload.policyRevision,configRevision:payload.configRevision,at:fixedTime,finishedAt:fixedTime,code:action==="execute"?"verification_pending":"plan_ready",planned:1,dispatched:action==="execute"?1:0,accepted:0,pending:action==="execute"?1:0,cleaned:0,remaining:0};
+    if (action === "observe") {
+      receipt.observation = {complete:true,reason:"satisfied"};
+      receipt.code = brokenReconciliation ? "inventory_unavailable" : "satisfied";
+      brokenReconciliation = false;
+    }
+    runs.push(receipt);
+    if (action==="execute") throw new Error(secret);
+    return json(receipt);
+  }
+  if (path==="runs") {
+    let values=runs.filter(row=>row.target===u.searchParams.get("target") && (!u.searchParams.get("operationId") || row.operationId===u.searchParams.get("operationId")));
+    if (showStarted && u.searchParams.get("operationId")) { showStarted=false; values=values.map(row=>({...row,finishedAt:undefined,code:"started"})); }
+    return json({items:values,total:values.length});
+  }
+  throw new Error("unknown inventory path");
+};
+
+async function run() {
+  createRoot(one("#root")).render(<ConfirmationProvider><App/></ConfirmationProvider>);
+  await until(()=>stock()?.querySelector("tbody tr"),"inventory route not mounted");
+  check(one('.nav-link[title="凭证管理"][aria-current="page"]'),"inventory navigation missing");
+  check(document.documentElement.dataset.theme===theme && document.documentElement.scrollWidth<=innerWidth+1,"initial theme or width");
+  check(mutations.length===0,"opening inventory mutated state");
+
+  const importTrigger=hit("导入凭证");
+  await until(()=>dialog(),"import dialog missing");
+  const fileInput=dialog().querySelector('[type="file"]'), transfer=new DataTransfer();
+  transfer.items.add(new File(['{"number":9007199254740993}'],"fixture1.json",{type:"application/json"}));
+  transfer.items.add(new File([JSON.stringify({refresh_token:secret})],"fixture2.json",{type:"application/json"}));
+  fileInput.files=transfer.files; fileInput.dispatchEvent(new Event("change",{bubbles:true}));
+  await until(()=>button("保存所选文件（2）"),"native multi-file selection");
+  hit("保存所选文件（2）");
+  await until(()=>dialog()?.textContent.includes("提交结果待核实"),"lost import response was not quarantined");
+  check(!document.body.textContent.includes(secret) && fileInput.files.length===0,"import secret retained after submit");
+  hit("读取批次回执");
+  await until(()=>dialog()?.textContent.includes("逐项回执不完整"),"partial JSON reply marked the import complete");
+  check(fileInput.disabled && !dialog()?.querySelector(".inventory-batch"),"incomplete read unlocked a fresh import");
+  hit("读取批次回执");
+  await until(()=>dialog()?.textContent.includes("批次部分保存"),"import readback missing");
+  check(mutations.join()==="POST imports","import replay or remote action");
+  hit("复制批次编号",dialog()); await until(()=>batches.has(copied),"batch copy");
+  downEscape(); await until(()=>!dialog(),"import did not close");
+  check(document.activeElement===importTrigger && !one('input[type=file]'),"closed dialog retained material or lost focus");
+
+  const first=stock().querySelector("tbody tr"), detail=hit("详情",first);
+  await until(()=>dialog()?.textContent.includes("synthetic-operation"),"item history missing");
+  check(!dialog().textContent.includes(secret),"unrecognized error code leaked into history");
+  hit("私密下载授权文件",dialog()); await until(()=>downloaded.endsWith(".json"),"private download failed");
+  await until(()=>!button("关闭",dialog()).disabled,"download remained busy");
+  downEscape(); await until(()=>!dialog(),"details did not close"); check(document.activeElement===detail,"detail focus lost");
+  hit("详情",stock().querySelectorAll("tbody tr")[1]);
+  const version = label => [...(dialog()?.querySelectorAll("dt") || [])].find(node => node.textContent===label)?.nextElementSibling?.textContent;
+  await until(()=>version("清理配置版本"),"cleanup versions missing");
+  check(version("清理配置版本")==="1152921504606846973" && version("派发配置版本")==="1152921504606846971" &&
+    version("清理策略版本")==="12" && version("派发策略版本")==="7","cleanup versions rounded or taken from upload");
+  downEscape(); await until(()=>!dialog(),"cleanup details did not close");
+  first.querySelector('input[type=checkbox]').click();
+  await until(()=>byLabel("派发时忽略"),"source mapping control missing");
+  check(button("加入自动补充库存").disabled,"unresolved mapping could activate");
+  stock().querySelector('[aria-label="下一页"]').click();
+  await until(()=>stock().textContent.includes(items.at(-1).email),"second page not current");
+  stock().querySelector('tbody input').click();
+  await until(()=>stock().textContent.includes("跨页已选 2 条"),"selection lost between pages"); byLabel("派发时忽略").click();
+  await until(()=>!button("加入自动补充库存").disabled,"explicit mapping did not enable");
+  hit("加入自动补充库存");
+  await until(()=>stock().textContent.includes("已读取 2 条回执"),"activation receipt missing");
+
+  delayedTarget="cpa";
+  hit("补充策略"); await until(()=>releaseRead,"first target read was not issued");
+  inputValue(one(".inventory-target-select select"),"sub2api");
+  await until(()=>one(".inventory-connection")?.textContent.includes("sub2api.synthetic"),"new target missing");
+  releaseRead(); await delay(); check(!one(".inventory-connection").textContent.includes("cpa.synthetic"),"old target read overwrote new");
+  check(one(".inventory-page").textContent.includes("110%"),"capacity incorrectly clamped");
+  const quantity = () => byLabel("目标正常数量");
+  inputValue(quantity(),"15"); await until(()=>!button("保存策略").disabled,"policy remains pristine");
+  policies.sub2api.revision++; policies.sub2api.targetCount=12;
+  hit("读取本地状态"); await until(()=>one(".inventory-page").textContent.includes("草稿已保留"),"stale draft conflict lost");
+  check(quantity().value==="15" && button("保存策略").disabled,"polling overwrote draft or allowed stale save");
+  hit("放弃草稿"); await until(()=>quantity().value==="12","discard did not adopt durable version");
+  inputValue(quantity(),"14"); await until(()=>!button("保存策略").disabled,"save not available"); hit("保存策略");
+  await until(()=>one(".inventory-page").textContent.includes("策略已保存并读回确认"),"save not read back");
+
+  hit("预览补充计划"); await until(()=>one(".inventory-run")?.textContent.includes("预览已生成"),"preview result missing");
+  check(!mutations.some(path=>path.endsWith("/execute")),"preview dispatched");
+  hit("执行补充"); await until(()=>button("核对本地回执"),"run response loss not isolated");
+  check(button("执行补充").disabled && !document.body.textContent.includes(secret),"run replay or transport diagnostic");
+  hit("运行记录"); await until(()=>one(".inventory-run"),"record missing");
+  hit("补充策略"); await until(()=>button("核对本地回执"),"unverified run forgotten across views");
+  hit("核对本地回执"); await until(()=>one(".inventory-page").textContent.includes("操作已受理，等待最终回执"),"ongoing receipt treated as final");
+  check(button("执行补充").disabled,"ongoing receipt released mutation");
+  await until(()=>!button("核对本地回执").disabled,"receipt read stuck"); hit("核对本地回执");
+  await until(()=>one(".inventory-page").textContent.includes("已核对本次操作回执"),"run verification failed");
+  check(mutations.filter(path=>path.endsWith("/execute")).length===1,"unconfirmed execution was retried");
+
+  // A durable start survived, but after restart only observation finished. A
+  // zero in the unfilled counter is not a proof of successful reconciliation.
+  await until(()=>!button("执行补充").disabled,"new explicit run unavailable");
+  hit("执行补充"); await until(()=>button("核对本地回执"),"interrupted run not pending");
+  Object.assign(runs.at(-1), {code:"interrupted_check_receipts",finishedAt:undefined});
+  hit("核对本地回执"); await until(()=>one(".inventory-page").textContent.includes("运行中断，请刷新远端观察"),"interrupt not recognized");
+  brokenReconciliation=true;
+  await until(()=>!button("刷新远端观察").disabled,"observation unavailable");
+  hit("刷新远端观察"); await until(()=>one(".inventory-page").textContent.includes("请继续按原编号核对回执"),"failed reconciliation unlocked execution");
+  check(button("执行补充").disabled,"local reconciliation failure treated as recovered");
+  await until(()=>!button("刷新远端观察").disabled,"read-only retry unavailable");
+  hit("刷新远端观察"); await until(()=>one(".inventory-page").textContent.includes("当前目标没有待核实的远端派发。原操作结果以逐项回执为准"),"successful observation did not settle");
+  check(mutations.filter(path=>path.endsWith("/execute")).length===2,"an interrupted write was retried");
+  hit("运行记录"); await until(()=>one(".inventory-run"),"run search not mounted");
+  inputValue(byLabel("按巡检操作编号查找"),"missing-fixture-receipt");
+  hit("查找记录"); await until(()=>one(".inventory-page").textContent.includes("未找到此操作编号"),"receipt lookup did not scope to ID");
+  const runID = runs.at(-1).operationId;
+  inputValue(byLabel("按巡检操作编号查找"),runID);
+  hit("查找记录"); await until(()=>one(".inventory-run")?.textContent.includes(runID),"saved operation ID not searchable");
+  check(document.querySelectorAll(".inventory-run").length===1,"operation search returned unrelated runs");
+  hit("补充策略"); await until(()=>one('[aria-label="远端观察"] dl') && button("刷新远端观察") && !button("刷新远端观察").disabled,"policy page did not remount");
+
+  if (theme==="dark") { online=false; window.dispatchEvent(new Event("offline")); }
+  else { hidden=true; document.dispatchEvent(new Event("visibilitychange")); }
+  const total=calls.length;
+  await delay(10100); check(calls.length===total, "unavailable tab kept inventory polling");
+  online=true; hidden=false; document.dispatchEvent(new Event("visibilitychange")); window.dispatchEvent(new Event("online")); await until(()=>calls.length>total,"availability failed to resume reads");
+  check(mutations.filter(path=>path.endsWith("/execute")).length===2,"polling performed a remote operation");
+  check(!JSON.stringify({...localStorage,...sessionStorage}).includes(secret) && !document.body.textContent.includes(secret),"secret disclosed in DOM or browser storage");
+  check(document.documentElement.scrollWidth<=innerWidth+1,"policy page overflows mobile viewport");
+}
+run().then(()=>originalFetch("/capture",{method:"POST",body:JSON.stringify({ok:true})}),error=>originalFetch("/capture",{method:"POST",body:JSON.stringify({ok:false,error:String(error.message).slice(0,120)})}));

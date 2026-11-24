@@ -64,6 +64,7 @@ func (s *Server) initializeMonitor() {
 	defer func() { s.updateAutoRepairPolicy() }()
 	s.monitorWake = make(chan struct{}, 1)
 	s.monitorKeyPersistent, s.monitorUncertain = false, false
+	s.inventorySub2Ref = ""
 	if s.cfg.OutputRoot != "" && s.monitorVault == nil {
 		if vault, err := credentials.NewSecureFileStore(filepath.Join(s.cfg.OutputRoot, "credentials")); err == nil {
 			s.monitorVault = vault
@@ -97,6 +98,7 @@ func (s *Server) initializeMonitor() {
 			if err == nil && secret.Password != "" {
 				cfg.APIKey = secret.Password
 				s.monitorKeyPersistent = true
+				s.inventorySub2Ref = saved.CredentialRef
 			} else if saved.CredentialRef != "" {
 				loadWarning = "Sub2API 管理密钥无法读取，原配置引用保留；请恢复安全存储或重新保存连接配置"
 			}
@@ -105,6 +107,9 @@ func (s *Server) initializeMonitor() {
 		loadWarning = "Sub2API 管理密钥的安全存储不可用，原配置引用保留"
 	}
 	if key := strings.TrimSpace(os.Getenv("SUB2API_ADMIN_API_KEY")); key != "" {
+		if cfg.APIKey != key {
+			s.inventorySub2Ref = ""
+		}
 		cfg.APIKey = key
 		s.monitorKeyPersistent = true
 	}
@@ -117,6 +122,7 @@ func (s *Server) initializeMonitor() {
 		if reference, err := s.saveMonitorKey(context.Background(), cfg.BaseURL, cfg.APIKey); err == nil {
 			saved.Version, saved.CredentialRef = 2, reference
 			s.monitorKeyPersistent = true
+			s.inventorySub2Ref = reference
 		} else {
 			migrationWarning = "旧监控 API Key 尚未确认迁入安全存储，原文件已保留；自动巡检暂停，请恢复安全存储后重新保存连接配置"
 			s.monitorUncertain = true
@@ -146,6 +152,7 @@ func (s *Server) initializeMonitor() {
 		configure = s.monitor.ConfigureRuntime
 	}
 	if err := configure(sub2api.New(cfg), mc, s.monitorHooks(cfg)); err != nil {
+		s.inventorySub2Ref = ""
 		if legacyKey != "" {
 			s.monitorUncertain = true
 		}
@@ -211,7 +218,7 @@ func (s *Server) configureMonitor(cfg sub2api.Config, enabled, saveKey bool) err
 	return s.configureMonitorContext(context.Background(), cfg, enabled, saveKey)
 }
 
-func (s *Server) configureMonitorContext(ctx context.Context, cfg sub2api.Config, enabled, saveKey bool) error {
+func (s *Server) configureMonitorContext(ctx context.Context, cfg sub2api.Config, enabled, saveKey bool, inventoryOptions ...*sub2api.UploadOptions) error {
 	cfg.GroupIDs = append([]int(nil), cfg.GroupIDs...)
 	cfg.ExcludedPlanTypes = sub2api.NormalizeExcludedPlanTypes(cfg.ExcludedPlanTypes)
 	timezone, err := sub2api.NormalizeOpenAIRequestTimezone(cfg.OpenAIRequestTimezone)
@@ -236,7 +243,15 @@ func (s *Server) configureMonitorContext(ctx context.Context, cfg sub2api.Config
 	}
 	persistent := s.monitorKeyPersistent && cfg.BaseURL == s.monitorConfig.BaseURL && cfg.APIKey == s.monitorConfig.APIKey
 	mc := s.monitor.Configuration()
+	verifiedRef := s.inventorySub2Ref
+	if cfg.BaseURL != s.monitorConfig.BaseURL {
+		mc.InventoryUploadOptions = nil
+	}
+	if len(inventoryOptions) > 0 {
+		mc.InventoryUploadOptions = inventoryOptions[0].Clone()
+	}
 	if cfg.BaseURL != s.monitorConfig.BaseURL || cfg.APIKey != s.monitorConfig.APIKey {
+		verifiedRef = ""
 		mc.Version, mc.CredentialRef = 2, ""
 	}
 	if (saveKey || s.monitor.NeedsCredentialMigration()) && cfg.APIKey != "" {
@@ -245,7 +260,17 @@ func (s *Server) configureMonitorContext(ctx context.Context, cfg sub2api.Config
 			return err
 		}
 		mc.Version, mc.CredentialRef = 2, reference
+		verifiedRef = reference
 		persistent = true
+	} else if verifiedRef == "" && mc.CredentialRef != "" && s.monitorVault != nil {
+		// A previous policy write may have reached disk without a confirmed
+		// flush. Rebind only if this explicit save uses that exact stored key.
+		readCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		secret, err := credentials.LoadContext(readCtx, s.monitorVault, mc.CredentialRef)
+		cancel()
+		if err == nil && secret.Password != "" && cfg.APIKey == secret.Password {
+			verifiedRef = mc.CredentialRef
+		}
 	}
 	mc.CodexFingerprintMode = cfg.CodexFingerprintMode
 	mc.OpenAIRequestTimezone = cfg.OpenAIRequestTimezone
@@ -260,6 +285,10 @@ func (s *Server) configureMonitorContext(ctx context.Context, cfg sub2api.Config
 		return configureErr
 	}
 	s.monitorConfig, s.monitorKeyPersistent = cfg, persistent
+	s.inventorySub2Ref = verifiedRef
+	if configureErr != nil {
+		s.inventorySub2Ref = ""
+	}
 	// A visible but unconfirmed connection replacement must not keep using
 	// automatic repair in shared mode. A successful connection save clears it.
 	s.monitorUncertain = s.poolMonitorGate.Load() != nil && errors.Is(configureErr, privatefile.ErrDurabilityUncertain)
@@ -444,6 +473,13 @@ func (s *Server) monitorCheck(ctx context.Context, trigger string) (sub2api.Moni
 	return s.monitor.Check(ctx, trigger)
 }
 func (s *Server) monitorHooks(cfg sub2api.Config) sub2api.MonitorHooks {
+	checkOwnership := func(ctx context.Context, email string, accounts []sub2api.RemoteAccount) error {
+		ids := make([]string, 0, len(accounts))
+		for _, row := range accounts {
+			ids = append(ids, strconv.FormatInt(row.ID, 10))
+		}
+		return application.CheckInventoryOwnership(ctx, s.inventory, "sub2api", cfg.BaseURL, email, ids...)
+	}
 	backend := sub2api.BackendIdentity(cfg.BaseURL)
 	return sub2api.MonitorHooks{
 		LocalPlanType: func(_ context.Context, email string) string {
@@ -453,6 +489,9 @@ func (s *Server) monitorHooks(cfg sub2api.Config) sub2api.MonitorHooks {
 			return "unknown"
 		},
 		Evaluate: func(ctx context.Context, email string, accounts []sub2api.RemoteAccount) (sub2api.RepairDecision, error) {
+			if err := checkOwnership(ctx, email, accounts); err != nil {
+				return sub2api.RepairDecision{Action: sub2api.ActionIneligible, Reason: err.Error()}, nil
+			}
 			job, ok := s.jobs.FindByEmail(email)
 			if !ok {
 				return sub2api.RepairDecision{Action: sub2api.ActionMissing}, nil
@@ -508,6 +547,9 @@ func (s *Server) monitorHooks(cfg sub2api.Config) sub2api.MonitorHooks {
 			return decision(sub2api.ActionStart), nil
 		},
 		StartRepair: func(ctx context.Context, email string, accounts []sub2api.RemoteAccount) error {
+			if err := checkOwnership(ctx, email, accounts); err != nil {
+				return err
+			}
 			job, ok := s.jobs.FindByEmail(email)
 			if !ok {
 				return errors.New("local task not found")
@@ -665,13 +707,20 @@ func (s *Server) syncRepairOutput(ctx context.Context, cfg sub2api.Config, job *
 			checkCtx, check, release := s.quality.NewUploadSession(ctx, []string{job.ID})
 			defer release()
 			guard := func() error {
+				if err := application.CheckInventoryOwnership(checkCtx, s.inventory, "sub2api", cfg.BaseURL, job.Email, strconv.Itoa(id)); err != nil {
+					return err
+				}
 				if err := s.jobs.CheckAutoRepair(current); err != nil {
 					return err
 				}
 				return s.checkPreparedSub2APIUploads(checkCtx, []preparedSub2APIUpload{{id: job.ID, data: data}})
 			}
 			checkedConfig := cfg
+			checkedConfig.BeforeGrantTransfer = s.inventory.BeginLegacyUpload
 			checkedConfig.BeforeAuthorizationSync = func(ctx context.Context, account map[string]any) error {
+				if err := s.inventory.CheckLegacyUpload(ctx, account); err != nil {
+					return err
+				}
 				if err := check(ctx, account); err != nil {
 					return err
 				}

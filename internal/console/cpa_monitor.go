@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"tosub2-go-port/internal/accountplan"
+	"tosub2-go-port/internal/application"
 	"tosub2-go-port/internal/cpa"
 	"tosub2-go-port/internal/jobs"
 )
@@ -232,6 +233,10 @@ func (s *Server) cpaMonitorCheck(parent context.Context) (summary cpaMonitorSumm
 		job, ok := s.findCPAMonitorJob(ctx, remote)
 		if !ok {
 			summary.Missing++
+			continue
+		}
+		if application.CheckInventoryOwnership(ctx, s.inventory, "cpa", cfg.BaseURL, job.Email, remote.Filename) != nil {
+			summary.Ineligible++
 			continue
 		}
 		if seen[job.ID] {

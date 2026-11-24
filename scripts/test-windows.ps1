@@ -6,6 +6,21 @@ Push-Location (Join-Path $PSScriptRoot '..')
 try {
     & go test -count=1 -v ./internal/credentials -run 'TestDPAPI|TestNativeCredentialStoreSurvivesProcessRestart'
     if ($LASTEXITCODE -ne 0) { throw 'Native DPAPI tests failed.' }
+    $PreviousInventoryNative = $env:TOSUB2_INVENTORY_NATIVE
+    try {
+        $env:TOSUB2_INVENTORY_NATIVE = '1'
+        $InventoryNativePassed = $false
+        & go test -count=1 -json -timeout=2m -run '^TestInventoryNativeStoreRestart$' ./internal/inventory | ForEach-Object {
+            $InventoryEvent = ConvertFrom-Json -InputObject $_
+            if ($InventoryEvent.Action -eq 'output') { [Console]::Write($InventoryEvent.Output) }
+            if ($InventoryEvent.Test -eq 'TestInventoryNativeStoreRestart' -and $InventoryEvent.Action -eq 'pass') {
+                $InventoryNativePassed = $true
+            }
+        }
+        if ($LASTEXITCODE -ne 0 -or -not $InventoryNativePassed) { throw 'Native DPAPI inventory restart test did not pass.' }
+    } finally {
+        $env:TOSUB2_INVENTORY_NATIVE = $PreviousInventoryNative
+    }
     & go test -count=1 -v ./internal/privatefile ./internal/store -run 'TestWindows|TestPrivate|TestAtomic'
     if ($LASTEXITCODE -ne 0) { throw 'Native private-file ACL tests failed.' }
     & go test -count=1 -v ./cmd/tosub2 -run 'TestWindowsService'

@@ -200,6 +200,7 @@ type MonitorHooks struct {
 }
 
 type MonitorConfig struct {
+	InventoryUploadOptions *UploadOptions
 	// Version 1 uses the historical backend-derived credential ID. Version 2
 	// binds a separately stored key by reference; an empty reference means no
 	// persisted key and must never fall back to the historical ID.
@@ -234,20 +235,21 @@ type MonitorSummary struct {
 	Error            string `json:"error,omitempty"`
 }
 type MonitorState struct {
-	CredentialRef         string                   `json:"credentialRef,omitempty"`
-	CodexFingerprintMode  string                   `json:"codexFingerprintMode,omitempty"`
-	OpenAIRequestTimezone string                   `json:"openaiRequestTimezone"`
-	Version               int                      `json:"version"`
-	Enabled               bool                     `json:"enabled"`
-	BaseURL               string                   `json:"baseUrl,omitempty"`
-	GroupIDs              []int                    `json:"groupIds,omitempty"`
-	ExcludedPlanTypes     []string                 `json:"excludedPlanTypes"`
-	LastCheckAt           *time.Time               `json:"lastCheckAt,omitempty"`
-	LastError             string                   `json:"lastError,omitempty"`
-	LastResult            *MonitorSummary          `json:"lastResult,omitempty"`
-	Cooldowns             map[string]CooldownEntry `json:"cooldowns,omitempty"`
-	Permanent             map[string]string        `json:"permanent,omitempty"`
-	UpdatedAt             time.Time                `json:"updatedAt"`
+	InventoryUploadOptions *UploadOptions           `json:"inventoryUploadOptions,omitempty"`
+	CredentialRef          string                   `json:"credentialRef,omitempty"`
+	CodexFingerprintMode   string                   `json:"codexFingerprintMode,omitempty"`
+	OpenAIRequestTimezone  string                   `json:"openaiRequestTimezone"`
+	Version                int                      `json:"version"`
+	Enabled                bool                     `json:"enabled"`
+	BaseURL                string                   `json:"baseUrl,omitempty"`
+	GroupIDs               []int                    `json:"groupIds,omitempty"`
+	ExcludedPlanTypes      []string                 `json:"excludedPlanTypes"`
+	LastCheckAt            *time.Time               `json:"lastCheckAt,omitempty"`
+	LastError              string                   `json:"lastError,omitempty"`
+	LastResult             *MonitorSummary          `json:"lastResult,omitempty"`
+	Cooldowns              map[string]CooldownEntry `json:"cooldowns,omitempty"`
+	Permanent              map[string]string        `json:"permanent,omitempty"`
+	UpdatedAt              time.Time                `json:"updatedAt"`
 }
 type CooldownEntry struct {
 	Until  time.Time `json:"until"`
@@ -371,6 +373,9 @@ func (s *MonitorService) Load() error {
 		}
 		st.BaseURL = base
 	}
+	if st.InventoryUploadOptions != nil && st.InventoryUploadOptions.Validate() != nil {
+		return errors.New("invalid persisted inventory upload options")
+	}
 	if st.CredentialRef != "" && (st.Version != 2 || !ValidMonitorCredentialReference(st.BaseURL, st.CredentialRef)) {
 		return errors.New("invalid persisted Sub2API credential reference")
 	}
@@ -405,6 +410,7 @@ func (s *MonitorService) Load() error {
 	s.legacyMigrationPending = legacyKey != ""
 	if s.Config.BaseURL == "" {
 		s.Config.Version = st.Version
+		s.Config.InventoryUploadOptions = st.InventoryUploadOptions.Clone()
 		s.Config.CredentialRef = st.CredentialRef
 		s.Config.BaseURL = st.BaseURL
 		s.Config.CodexFingerprintMode = st.CodexFingerprintMode
@@ -444,6 +450,7 @@ func (s *MonitorService) saveLocked() error {
 	}
 	st := s.cloneStateLocked()
 	st.Version = s.Config.Version
+	st.InventoryUploadOptions = s.Config.InventoryUploadOptions.Clone()
 	st.CredentialRef = s.Config.CredentialRef
 	st.BaseURL = s.Config.BaseURL
 	st.CodexFingerprintMode = s.Config.CodexFingerprintMode
@@ -749,6 +756,7 @@ func (s *MonitorService) PublicState() MonitorState {
 	defer s.mu.Unlock()
 	st := s.cloneStateLocked()
 	st.CredentialRef = ""
+	st.InventoryUploadOptions = nil
 	st.Enabled = s.Config.Enabled
 	st.BaseURL = s.Config.BaseURL
 	st.CodexFingerprintMode = s.Config.CodexFingerprintMode
@@ -795,6 +803,10 @@ func (s *MonitorService) configure(client *Client, cfg MonitorConfig, hooks Moni
 		return errors.New("Sub2API URL and API key are required")
 	}
 	cfg = normalizeMonitorDurations(cfg)
+	if cfg.InventoryUploadOptions != nil && cfg.InventoryUploadOptions.Validate() != nil {
+		return errors.New("invalid inventory dispatch settings")
+	}
+	cfg.InventoryUploadOptions = cfg.InventoryUploadOptions.Clone()
 	if cfg.Version != 1 && cfg.Version != 2 || cfg.CredentialRef != "" && (cfg.Version != 2 || !ValidMonitorCredentialReference(cfg.BaseURL, cfg.CredentialRef)) {
 		return errors.New("invalid Sub2API monitor credential binding")
 	}
@@ -819,6 +831,7 @@ func (s *MonitorService) configure(client *Client, cfg MonitorConfig, hooks Moni
 	if cfg.CodexFingerprintMode == "" {
 		cfg.CodexFingerprintMode = "session"
 	}
+	s.State.InventoryUploadOptions = cfg.InventoryUploadOptions.Clone()
 	s.State.CodexFingerprintMode = cfg.CodexFingerprintMode
 	s.State.OpenAIRequestTimezone = cfg.OpenAIRequestTimezone
 	s.Config, s.Client, s.Hooks = cfg, client, hooks
@@ -843,6 +856,7 @@ func (s *MonitorService) Configuration() MonitorConfig {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c := s.Config
+	c.InventoryUploadOptions = c.InventoryUploadOptions.Clone()
 	c.GroupIDs = append([]int(nil), c.GroupIDs...)
 	c.ExcludedPlanTypes = append([]string{}, c.ExcludedPlanTypes...)
 	return c
@@ -979,6 +993,9 @@ func (c *Client) SyncAccountCredentialsGuarded(ctx context.Context, id int, loca
 	if !reflect.DeepEqual(remoteCredentials, merged) || !reflect.DeepEqual(rm["extra"], extra) {
 		if err := beforeMutation(); err != nil {
 			return err
+		}
+		if err := c.beginGrantTransfer(ctx, map[string]any{"credentials": local}); err != nil {
+			return &uploadPreparationError{cause: err, stage: "authorization"}
 		}
 		if _, err = c.Update(ctx, sid, map[string]any{"credentials": merged, "extra": extra}); err != nil {
 			return err

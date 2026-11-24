@@ -1,0 +1,168 @@
+package inventory
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"tosub2-go-port/internal/privatefile"
+	"tosub2-go-port/internal/protocol"
+)
+
+func TestImportChecksEarlierTransfersAndConsumedRefresh(t *testing.T) {
+	r, p := setup(t)
+	ctx := t.Context()
+	a := account(1)
+	if err := r.BeginLegacyUpload(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	historical := account(2)
+	access := historical["credentials"].(map[string]any)["access_token"]
+	if err := r.BeginLegacyUpload(ctx, map[string]any{"credentials": map[string]any{"access_token": access}}); err != nil {
+		t.Fatal(err)
+	}
+	rotated := account(1)
+	c := rotated["credentials"].(map[string]any)
+	c["access_token"], c["refresh_token"] = "rotated-access", "rotated-refresh"
+	refreshed := account(3)
+	c = refreshed["credentials"].(map[string]any)
+	release, err := r.HoldLegacyRefresh(ctx, c["email"].(string), c["refresh_token"].(string), refreshed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	newer := account(3)
+	newer["credentials"].(map[string]any)["refresh_token"] = "new-generation"
+	if err := r.CheckLegacyUpload(ctx, account(4)); err != nil {
+		t.Fatal(err)
+	}
+	otherProcess := New(filepath.Dir(filepath.Dir(r.root)), p)
+	b, err := otherProcess.Import(ctx, "after-transfer", []File{wrapped(rotated, historical, refreshed, newer, account(4)), {Data: raw(native(1))}})
+	if err != nil || b.Status != "partial" || len(b.Results) != 6 {
+		t.Fatal(b, err)
+	}
+	for i, want := range []string{"LEGACY_UPLOAD_INTENT", "LEGACY_UPLOAD_INTENT", "LEGACY_REFRESH_INTENT", "SAVED_PENDING_ACTIVATION", "SAVED_PENDING_ACTIVATION", "LEGACY_UPLOAD_INTENT"} {
+		if b.Results[i].Code != want {
+			t.Fatal(i, b.Results[i], want)
+		}
+	}
+	page, err := otherProcess.List(ctx, Query{})
+	if err != nil || page.Total != 2 || page.Counts["pending"] != 2 {
+		t.Fatal(page.Counts, err)
+	}
+}
+
+func TestLegacyIntentStillFencesActivationAfterProjectionWriteFailure(t *testing.T) {
+	r, p := setup(t)
+	ctx := t.Context()
+	item := importItem(t, r, 1)
+	write := r.writeFile
+	r.writeFile = func(ctx context.Context, path string, data []byte) error {
+		if path == r.itemPath(item.ID) {
+			return io.ErrShortWrite
+		}
+		return write(ctx, path, data)
+	}
+	if err := r.BeginLegacyUpload(ctx, account(1)); !errors.Is(err, ErrUnavailable) {
+		t.Fatal(err)
+	}
+	otherProcess := New(filepath.Dir(filepath.Dir(r.root)), p)
+	ch, err := otherProcess.Activate(ctx, []Selection{{ID: item.ID, Revision: item.Revision}}, true)
+	if err != nil || len(ch) != 1 || ch[0].State != "quarantined" || ch[0].Code != "LEGACY_UPLOAD_INTENT" {
+		t.Fatal(ch, err)
+	}
+	if _, err := otherProcess.Claim(ctx, "sub2api", instance, 1, 1, "later-claim"); !errors.Is(err, ErrEmpty) {
+		t.Fatal(err)
+	}
+}
+
+func TestBatchReceiptRequiresDurableItemAndBatchDirectories(t *testing.T) {
+	r, _ := setup(t)
+	ctx := t.Context()
+	write := r.writeFile
+	r.writeFile = func(ctx context.Context, path string, data []byte) error {
+		if err := write(ctx, path, data); err != nil {
+			return err
+		}
+		var rec record
+		if filepath.Dir(path) == filepath.Join(r.root, "items") && json.Unmarshal(data, &rec) == nil && rec.Item.State == "pending" {
+			return privatefile.ErrDurabilityUncertain
+		}
+		return nil
+	}
+	b, err := r.Import(ctx, "uncertain-item", []File{wrapped(account(1))})
+	if err != nil || len(b.Results) != 1 || b.Results[0].Status != "save_pending" {
+		t.Fatal(b, err)
+	}
+	syncDir := r.syncDirectory
+	r.syncDirectory = func(path string) error {
+		if path == filepath.Join(r.root, "items") {
+			return io.ErrShortWrite
+		}
+		return syncDir(path)
+	}
+	b, err = r.Batch(ctx, "uncertain-item")
+	if err != nil || b.Results[0].Code != "COMMIT_UNCERTAIN" || b.Status != "pending" {
+		t.Fatal(b, err)
+	}
+	r.syncDirectory = func(string) error { return io.ErrShortWrite }
+	if _, err := r.Batch(ctx, "uncertain-item"); !errors.Is(err, ErrUncertain) {
+		t.Fatal(err)
+	}
+	r.syncDirectory = syncDir
+	b, err = r.Batch(ctx, "uncertain-item")
+	if err != nil || b.Results[0].Status != "saved" {
+		t.Fatal(b, err)
+	}
+}
+
+func TestRenamedReplayCompletesProtectedReadback(t *testing.T) {
+	r, p := setup(t)
+	ctx := t.Context()
+	f := wrapped(account(15))
+	p.failOpen.Store(true)
+	b, err := r.Import(ctx, "same-bytes", []File{f})
+	if err != nil || b.Results[0].Status != "save_pending" {
+		t.Fatal(b, err)
+	}
+	original := f.Name
+	f.Name = "renamed.json"
+	p.failOpen.Store(false)
+	b, err = r.Import(ctx, "same-bytes", []File{f})
+	if err != nil || b.Results[0].Status != "saved" {
+		t.Fatal(b, err)
+	}
+	m, err := r.Material(ctx, b.Results[0].ID, 1)
+	if err != nil || m.Name != original {
+		t.Fatal("lost immutable import source", err)
+	}
+}
+
+func TestImportRejectsConflictingNativeDeclarationsAndBatchOverflow(t *testing.T) {
+	otherProvider := native(1)
+	otherProvider["platform"] = "other"
+	bpsFlag := native(2)
+	bpsFlag["openai_excel_bps"] = true
+	extraClient := native(3)
+	extraClient["extra"] = map[string]any{"client_id": protocol.DefaultBPSClientID}
+	badToken := native(4)
+	badToken["refresh_token"] = "synthetic " + "\t"
+	files := []File{{Data: raw([]any{otherProvider, bpsFlag, extraClient, badToken, native(5)})}}
+	plan, err := parseFiles(files)
+	if err != nil || len(plan) != 5 {
+		t.Fatal(err)
+	}
+	for i, entry := range plan {
+		if (entry.candidate != nil) != (i == len(plan)-1) {
+			t.Fatal(i, entry.Code)
+		}
+	}
+	files = []File{{Data: json.RawMessage("[" + strings.Repeat("0,", MaxItems-1) + "0]")}, {Data: json.RawMessage("invalid")}}
+	if _, err := parseFiles(files); !errors.Is(err, ErrInvalid) {
+		t.Fatal(err)
+	}
+}

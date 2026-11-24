@@ -14,6 +14,9 @@ import (
 // remove a feature from an otherwise healthy console.
 func (s *Server) InitializationError() error {
 	var failures []error
+	if s.replenish == nil {
+		failures = append(failures, errors.New("credential inventory initialization failed"))
+	}
 	if s.insights == nil {
 		failures = append(failures, errors.New("account query component initialization failed"))
 	}
@@ -70,6 +73,9 @@ func (s *Server) CloseContext(ctx context.Context) error {
 				return ctx.Err()
 			}
 		}},
+	}
+	if s.replenish != nil {
+		components = append(components, component{"credential inventory", s.replenish.Close})
 	}
 	if s.recycleBin != nil {
 		components = append(components, component{"recycle bin", s.recycleBin.Close})

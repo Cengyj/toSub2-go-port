@@ -12,6 +12,7 @@ import (
 	"tosub2-go-port/internal/accountquality"
 	"tosub2-go-port/internal/authmaterial"
 	"tosub2-go-port/internal/cpa"
+	"tosub2-go-port/internal/inventory"
 	"tosub2-go-port/internal/jobs"
 	"tosub2-go-port/internal/sub2api"
 	"tosub2-go-port/internal/transport"
@@ -63,7 +64,18 @@ func UploadSavedAuthorizationAtOrigin(ctx context.Context, root, origin string, 
 	if err != nil {
 		return err
 	}
+	base := settings.sub2.BaseURL
+	if settings.target == jobs.UploadTargetCPA {
+		base = settings.cpa.BaseURL
+	}
+	repo := inventory.New(root, nil)
 	checkAuthorization := func(ctx context.Context, account map[string]any) error {
+		if err := repo.CheckLegacyUpload(ctx, account); err != nil {
+			return err
+		}
+		if err := CheckInventoryOwnership(ctx, repo, settings.target, base, job.Email, ""); err != nil {
+			return err
+		}
 		if err := manager.CheckTOTPWorkflowExportContext(ctx, job.ID); err != nil {
 			return err
 		}
@@ -151,6 +163,9 @@ func UploadSavedAuthorizationAtOrigin(ctx context.Context, root, origin string, 
 		if err := manager.CheckCPAAutoRepairUpload(job.ID, accountplan.FromAccount(document.Accounts[0]), identity.AccountID, currentRemotePlans...); err != nil {
 			return err
 		}
+		if err := repo.BeginLegacyUpload(ctx, document.Accounts[0]); err != nil {
+			return err
+		}
 		if err := client.Upload(ctx, file); err != nil {
 			return &workflowUploadError{message: cpa.SafeError(err), cause: err, uncertain: cpa.IsMutationOutcomeUnknown(err)}
 		}
@@ -158,6 +173,10 @@ func UploadSavedAuthorizationAtOrigin(ctx context.Context, root, origin string, 
 	}
 	cfg := settings.sub2
 	cfg.OnRetry, cfg.BeforeAuthorizationSync = onRetry, checkAuthorization
+	cfg.BeforeGrantTransfer = repo.BeginLegacyUpload
+	cfg.BeforeExistingAccountMutation = func(ctx context.Context, id string) error {
+		return CheckInventoryOwnership(ctx, repo, jobs.UploadTargetSub2API, base, "", id)
+	}
 	payload, err := sub2api.BuildUploadPayload(document.Accounts, settings.options)
 	if err != nil {
 		return err

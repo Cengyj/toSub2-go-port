@@ -1,0 +1,196 @@
+// Package inventory owns imported, explicitly activated OAuth grants and their
+// local operation journal. It has no login, refresh or management HTTP client.
+package inventory
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"regexp"
+	"strings"
+	"time"
+)
+
+const (
+	MaxFileBytes  = 8 << 20
+	MaxBatchBytes = 24 << 20
+	MaxItemBytes  = 128 << 10
+	MaxItems      = 2000
+	MaxFiles      = 64
+)
+
+var (
+	ErrInvalid         = errors.New("INVENTORY_INVALID")
+	ErrNotFound        = errors.New("INVENTORY_NOT_FOUND")
+	ErrEmpty           = errors.New("INVENTORY_EMPTY")
+	ErrConflict        = errors.New("INVENTORY_CONFLICT")
+	ErrUnavailable     = errors.New("INVENTORY_STORAGE_UNAVAILABLE")
+	ErrDecrypt         = errors.New("INVENTORY_MATERIAL_UNREADABLE")
+	ErrMaterialMissing = errors.New("INVENTORY_MATERIAL_MISSING")
+	ErrUncertain       = errors.New("INVENTORY_COMMIT_UNCERTAIN")
+	ErrRefreshUnsent   = errors.New("INVENTORY_REFRESH_UNSENT")
+)
+
+type File struct {
+	Name string          `json:"name"`
+	Data json.RawMessage `json:"data"`
+}
+
+type ImportResult struct {
+	FileIndex int    `json:"fileIndex"`
+	ItemIndex int    `json:"itemIndex"`
+	ID        string `json:"id,omitempty"`
+	Status    string `json:"status"`
+	Code      string `json:"code"`
+}
+
+type Batch struct {
+	ID        string         `json:"id"`
+	Status    string         `json:"status"`
+	CreatedAt time.Time      `json:"createdAt"`
+	Results   []ImportResult `json:"results"`
+}
+
+type Item struct {
+	ID                   string    `json:"id"`
+	Email                string    `json:"email"`
+	UserID               string    `json:"userId,omitempty"`
+	Workspace            string    `json:"workspace"`
+	ClientID             string    `json:"clientId"`
+	Plan                 string    `json:"plan"`
+	Source               string    `json:"source"`
+	BatchID              string    `json:"batchId"`
+	FileIndex            int       `json:"fileIndex"`
+	ItemIndex            int       `json:"itemIndex"`
+	State                string    `json:"state"`
+	Code                 string    `json:"code"`
+	Compatible           []string  `json:"compatible"`
+	ScopedReferences     bool      `json:"scopedReferences"`
+	UseTargetSettings    bool      `json:"useTargetSettings"`
+	OperationID          string    `json:"operationId,omitempty"`
+	Target               string    `json:"target,omitempty"`
+	Instance             string    `json:"instance,omitempty"`
+	RemoteID             string    `json:"remoteId,omitempty"`
+	Binding              string    `json:"binding,omitempty"`
+	CleanupOperationID   string    `json:"cleanupOperationId,omitempty"`
+	CleanupConfigVersion int64     `json:"cleanupConfigVersion,omitempty"`
+	CleanupPolicyVersion int64     `json:"cleanupPolicyVersion,omitempty"`
+	Digest               string    `json:"digest,omitempty"`
+	Revision             int64     `json:"revision"`
+	Generation           int64     `json:"generation"`
+	ConfigVersion        int64     `json:"configVersion,omitempty"`
+	PolicyVersion        int64     `json:"policyVersion,omitempty"`
+	ExpiresAt            time.Time `json:"expiresAt,omitzero"`
+	ImportedAt           time.Time `json:"importedAt"`
+	EnabledAt            time.Time `json:"enabledAt,omitzero"`
+	LastClaimAt          time.Time `json:"lastClaimAt,omitzero"`
+	History              []Event   `json:"history,omitempty"`
+}
+type Event struct {
+	At                   time.Time `json:"at"`
+	State                string    `json:"state"`
+	Code                 string    `json:"code"`
+	OperationID          string    `json:"operationId,omitempty"`
+	Target               string    `json:"target,omitempty"`
+	Instance             string    `json:"instance,omitempty"`
+	RemoteID             string    `json:"remoteId,omitempty"`
+	Binding              string    `json:"binding,omitempty"`
+	CleanupOperationID   string    `json:"cleanupOperationId,omitempty"`
+	CleanupConfigVersion int64     `json:"cleanupConfigVersion,omitempty"`
+	CleanupPolicyVersion int64     `json:"cleanupPolicyVersion,omitempty"`
+	Digest               string    `json:"digest,omitempty"`
+	Generation           int64     `json:"generation"`
+	ConfigVersion        int64     `json:"configVersion,omitempty"`
+	PolicyVersion        int64     `json:"policyVersion,omitempty"`
+}
+type Query struct {
+	Search, State, Source, BatchID string
+	Page, PageSize                 int
+}
+type Page struct {
+	Items    []Item         `json:"items"`
+	Total    int            `json:"total"`
+	Page     int            `json:"page"`
+	PageSize int            `json:"pageSize"`
+	Counts   map[string]int `json:"counts"`
+}
+type Selection struct {
+	ID                string `json:"id"`
+	Revision          int64  `json:"revision"`
+	UseTargetSettings bool   `json:"useTargetSettings"`
+}
+type Change struct {
+	ID       string `json:"id"`
+	State    string `json:"state,omitempty"`
+	Revision int64  `json:"revision,omitempty"`
+	Code     string `json:"code"`
+}
+type Update struct {
+	State, Code, RemoteID, Digest, Binding, CleanupOperationID string
+	CleanupConfigVersion, CleanupPolicyVersion                 int64
+}
+
+// Material is private. It must never enter ordinary APIs, errors, or logs.
+// Source and Container retain source-only fields. Current holds only the
+// dispatch account and changes on a confirmed refresh of this generation.
+type Material struct {
+	Schema      int             `json:"schema"`
+	ID          string          `json:"id"`
+	Generation  int64           `json:"generation"`
+	OperationID string          `json:"operationId"`
+	Format      string          `json:"format"`
+	Name        string          `json:"name,omitempty"`
+	Source      json.RawMessage `json:"source"`
+	Container   json.RawMessage `json:"container,omitempty"`
+	Current     json.RawMessage `json:"current"`
+}
+
+func (m Material) Account() (map[string]any, error) { return object(m.Current) }
+
+// Export returns a single native source record, including wrapper metadata
+// when available. This is the original import, independent of later rotation.
+func (m Material) Export() ([]byte, error) {
+	if m.Format == "cpa" {
+		return append([]byte(nil), m.Source...), nil
+	}
+	doc := map[string]json.RawMessage{}
+	if len(m.Container) > 0 && json.Unmarshal(m.Container, &doc) != nil {
+		return nil, ErrDecrypt
+	}
+	if len(doc) == 0 {
+		doc["type"] = json.RawMessage(`"sub2api-data"`)
+		doc["version"] = json.RawMessage("1")
+	}
+	accounts, err := json.Marshal([]json.RawMessage{m.Source})
+	if err != nil {
+		return nil, ErrDecrypt
+	}
+	doc["accounts"] = accounts
+	return json.Marshal(doc)
+}
+
+var operationPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$`)
+
+func validID(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil && s == strings.ToLower(s)
+}
+func hashParts(parts ...string) string {
+	data, _ := json.Marshal(parts)
+	h := sha256.Sum256(data)
+	return hex.EncodeToString(h[:])
+}
+
+// IdentityID binds a provider/client, person and workspace. An email fallback
+// has a separate namespace from a known user. Independent remote evidence is
+// required for capacity counting and destructive operations.
+func IdentityID(client, user, workspace, email string) string {
+	if user != "" {
+		return hashParts("identity-v1", "openai", client, "user", user, workspace)
+	}
+	return hashParts("identity-v1", "openai", client, "email", strings.ToLower(strings.TrimSpace(email)), workspace)
+}

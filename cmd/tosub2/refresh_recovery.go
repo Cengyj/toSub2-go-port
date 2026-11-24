@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"tosub2-go-port/internal/authmaterial"
+	"tosub2-go-port/internal/inventory"
 	"tosub2-go-port/internal/privatefile"
 	"tosub2-go-port/internal/protocol"
 )
@@ -157,6 +158,44 @@ func refreshSourceIdentity(raw map[string]any, fallbackClient string) (clientID,
 	return clientID, strings.ToLower(strings.TrimSpace(email)), refreshToken, nil
 }
 
+type refreshSource struct {
+	raw                  map[string]any
+	account              map[string]any
+	client, email, token string
+}
+
+func readRefreshSource(path, clientID, expectedEmail string) (refreshSource, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return refreshSource{}, refreshLocal("REFRESH_SOURCE_INVALID", "cannot read refresh source; authentication was not started", err)
+	}
+	raw, err := decodeRefreshDocument(b)
+	if err != nil {
+		return refreshSource{}, refreshLocal("REFRESH_SOURCE_INVALID", "cannot parse refresh source; authentication was not started", err)
+	}
+	client, email, token, err := refreshSourceIdentity(raw, clientID)
+	if err != nil {
+		return refreshSource{}, refreshLocal("REFRESH_SOURCE_INVALID", "cannot validate refresh source; authentication was not started", err)
+	}
+	if expectedEmail != "" && !strings.EqualFold(strings.TrimSpace(expectedEmail), email) {
+		return refreshSource{}, refreshLocal("REFRESH_SOURCE_INVALID", "refresh source identity differs from the requested account", nil)
+	}
+	return refreshSource{raw: raw, account: raw["accounts"].([]any)[0].(map[string]any), client: client, email: email, token: token}, nil
+}
+func checkRefreshInventory(ctx context.Context, repo *inventory.Repository, path, clientID, email string) error {
+	if repo == nil {
+		return nil
+	}
+	source, err := readRefreshSource(path, clientID, email)
+	if err != nil {
+		return err
+	}
+	if err := repo.CheckLegacyRefresh(ctx, source.email, source.token, source.account); err != nil {
+		return refreshLocal("REFRESH_INVENTORY_CONFLICT", "库存归属或恢复状态阻止此次刷新", err)
+	}
+	return nil
+}
+
 func refreshExistingFile(ctx context.Context, doer protocol.Doer, authBase, clientID, path, expectedEmail string) error {
 	return refreshExistingExportAt(ctx, doer, authBase, clientID, path, path, expectedEmail)
 }
@@ -165,27 +204,21 @@ func refreshExistingFile(ctx context.Context, doer protocol.Doer, authBase, clie
 // when its destination differs. Recovery is attached to the stable destination,
 // never the CLI's random temporary job directory.
 func refreshExistingExportAt(ctx context.Context, doer protocol.Doer, authBase, clientID, sourcePath, targetPath, expectedEmail string) error {
+	return refreshExistingExportWithInventory(ctx, doer, authBase, clientID, sourcePath, targetPath, expectedEmail, nil)
+}
+
+func refreshExistingExportWithInventory(ctx context.Context, doer protocol.Doer, authBase, clientID, sourcePath, targetPath, expectedEmail string, repo *inventory.Repository) error {
 	if handled, err := finishPendingRefreshAt(ctx, authBase, clientID, sourcePath, targetPath, expectedEmail); handled || err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	b, err := os.ReadFile(sourcePath)
+	source, err := readRefreshSource(sourcePath, clientID, expectedEmail)
 	if err != nil {
-		return refreshLocal("REFRESH_SOURCE_INVALID", "cannot read refresh source; authentication was not started", err)
+		return err
 	}
-	raw, err := decodeRefreshDocument(b)
-	if err != nil {
-		return refreshLocal("REFRESH_SOURCE_INVALID", "cannot parse refresh source; authentication was not started", err)
-	}
-	effectiveClient, sourceEmail, oldRefresh, err := refreshSourceIdentity(raw, clientID)
-	if err != nil {
-		return refreshLocal("REFRESH_SOURCE_INVALID", "cannot validate refresh source; authentication was not started", err)
-	}
-	if expectedEmail != "" && !strings.EqualFold(strings.TrimSpace(expectedEmail), sourceEmail) {
-		return refreshLocal("REFRESH_SOURCE_INVALID", "refresh source identity differs from the requested account", nil)
-	}
+	raw, effectiveClient, sourceEmail, oldRefresh := source.raw, source.client, source.email, source.token
 	absolute, err := filepath.Abs(targetPath)
 	if err != nil {
 		return refreshLocal("REFRESH_SOURCE_INVALID", "refresh target path is invalid", err)
@@ -206,6 +239,13 @@ func refreshExistingExportAt(ctx context.Context, doer protocol.Doer, authBase, 
 	targetDigest := ""
 	if !targetAbsent {
 		targetDigest = refreshBytesHash(before)
+	}
+	if repo != nil {
+		release, err := repo.HoldLegacyRefresh(ctx, sourceEmail, oldRefresh, source.account)
+		if err != nil {
+			return refreshLocal("REFRESH_INVENTORY_CONFLICT", "库存归属或恢复状态阻止此次刷新", err)
+		}
+		defer release()
 	}
 	tokens, err := protocol.RefreshOAuthToken(ctx, doer, authBase, effectiveClient, oldRefresh)
 	if err != nil {

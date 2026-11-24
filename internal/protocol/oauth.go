@@ -42,10 +42,31 @@ func (t TokenSet) Validate() error {
 }
 
 func ExchangeOAuthCode(ctx context.Context, client Doer, authBase, clientID, code, verifier, redirectURI string) (TokenSet, error) {
-	return oauthTokenRequest(ctx, client, authBase, url.Values{"grant_type": {"authorization_code"}, "client_id": {clientID}, "code": {code}, "redirect_uri": {redirectURI}, "code_verifier": {verifier}}, clientID != DefaultBPSClientID)
+	return oauthTokenRequest(ctx, client, authBase, url.Values{"grant_type": {"authorization_code"}, "client_id": {clientID}, "code": {code}, "redirect_uri": {redirectURI}, "code_verifier": {verifier}}, clientID != DefaultBPSClientID, false)
 }
+
+// TokenEndpointError contains only the HTTP status and an allowlisted OAuth code.
+type TokenEndpointError struct {
+	Status int
+	Code   string
+}
+
+func (e *TokenEndpointError) Error() string {
+	return fmt.Sprintf("token request failed with HTTP %d (%s)", e.Status, e.Code)
+}
+
 func RefreshOAuthToken(ctx context.Context, client Doer, authBase, clientID, refreshToken string) (TokenSet, error) {
-	return oauthTokenRequest(ctx, client, authBase, url.Values{"grant_type": {"refresh_token"}, "client_id": {clientID}, "refresh_token": {refreshToken}}, false)
+	return refreshOAuthToken(ctx, client, authBase, clientID, refreshToken, false)
+}
+
+// RefreshOAuthTokenOnce reserves a single transport attempt for a journaled
+// inventory rotation. Any ambiguous outcome must be reconciled locally.
+func RefreshOAuthTokenOnce(ctx context.Context, client Doer, authBase, clientID, refreshToken string) (TokenSet, error) {
+	return refreshOAuthToken(ctx, client, authBase, clientID, refreshToken, true)
+}
+
+func refreshOAuthToken(ctx context.Context, client Doer, authBase, clientID, refreshToken string, singleAttempt bool) (TokenSet, error) {
+	return oauthTokenRequest(ctx, client, authBase, url.Values{"grant_type": {"refresh_token"}, "client_id": {clientID}, "refresh_token": {refreshToken}}, false, singleAttempt)
 }
 
 // AuthorizationURL builds the Codex OAuth URL without hiding any parameters
@@ -112,7 +133,7 @@ func ParseOAuthCallback(raw string, expectedState string) (OAuthCallback, error)
 	}
 	return cb, nil
 }
-func oauthTokenRequest(ctx context.Context, client Doer, authBase string, form url.Values, requireAll bool) (_ TokenSet, taskErr error) {
+func oauthTokenRequest(ctx context.Context, client Doer, authBase string, form url.Values, requireAll, singleAttempt bool) (_ TokenSet, taskErr error) {
 	if client == nil {
 		client = transport.NewClient(nil)
 	}
@@ -120,7 +141,7 @@ func oauthTokenRequest(ctx context.Context, client Doer, authBase string, form u
 	if form.Get("client_id") == DefaultBPSClientID {
 		endpoint += "?unified=true"
 	}
-	req := transport.Request{Method: http.MethodPost, URL: endpoint, Headers: make(http.Header), Body: []byte(form.Encode()), MaxResponseBytes: maxOAuthTokenResponseBytes, CaptureResponse: true}
+	req := transport.Request{SingleAttempt: singleAttempt, Method: http.MethodPost, URL: endpoint, Headers: make(http.Header), Body: []byte(form.Encode()), MaxResponseBytes: maxOAuthTokenResponseBytes, CaptureResponse: true}
 	req.Headers.Set("Accept", "application/json")
 	req.Headers.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, e := client.Do(ctx, req)
@@ -149,7 +170,7 @@ func oauthTokenRequest(ctx context.Context, client Doer, authBase string, form u
 				code = v
 			}
 		}
-		return TokenSet{}, fmt.Errorf("token request failed with HTTP %d (%s)", resp.StatusCode, code)
+		return TokenSet{}, &TokenEndpointError{Status: resp.StatusCode, Code: code}
 	}
 	if failure, present := raw["error"]; present && failure != nil && failure != "" {
 		return TokenSet{}, errors.New("token response contains contradictory success and error fields")

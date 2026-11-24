@@ -33,17 +33,21 @@ import (
 	"tosub2-go-port/internal/authmaterial"
 	"tosub2-go-port/internal/config"
 	"tosub2-go-port/internal/credentials"
+	"tosub2-go-port/internal/inventory"
 	"tosub2-go-port/internal/jobs"
 	"tosub2-go-port/internal/maintenance"
 	"tosub2-go-port/internal/privatefile"
 	"tosub2-go-port/internal/providers"
 	"tosub2-go-port/internal/recyclebin"
+	"tosub2-go-port/internal/replenish"
 	"tosub2-go-port/internal/settings"
 	"tosub2-go-port/internal/sub2api"
 	"tosub2-go-port/internal/transport"
 )
 
 type Server struct {
+	inventory            *inventory.Repository
+	replenish            *replenish.Service
 	maintenance          *maintenance.Coordinator
 	maintenanceMu        sync.Mutex
 	integrationSettings  *settings.Repository
@@ -79,6 +83,7 @@ type Server struct {
 	monitorWake          chan struct{}
 	monitorVault         credentials.Store
 	monitorKeyPersistent bool
+	inventorySub2Ref     string // protected reference verified against the active key
 	cpaMu                sync.Mutex
 	cpa                  cpaSettingsState
 	cpaMonitor           cpaMonitorRuntime
@@ -128,6 +133,7 @@ func NewServer(cfg config.Config, jm *jobs.Manager, static embed.FS, logger *slo
 	s.initializeAccountInsights()
 	s.initializeAccountQuality()
 	s.initializeRecycleBin()
+	s.initializeInventory()
 	s.initializeMaintenance()
 	return s
 }
@@ -213,6 +219,10 @@ func (s *Server) staticFile(w http.ResponseWriter, r *http.Request) {
 	io.Copy(w, file)
 }
 func (s *Server) api(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/api/inventory/") {
+		s.inventoryAPI(w, r)
+		return
+	}
 	if strings.HasPrefix(r.URL.Path, "/api/integration-settings/") {
 		s.integrationSettingsAPI(w, r)
 		return
@@ -252,7 +262,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true})
 	case r.Method == http.MethodGet && r.URL.Path == "/api/bootstrap":
 		writeJSON(w, 200, map[string]any{"ok": true, "token": s.token, "host": s.cfg.Host, "port": s.cfg.Port, "maxActiveJobs": s.cfg.MaxActiveJobs, "tlsProfile": s.cfg.TLSProfile,
-			"features": map[string]any{"maintenance": true, "protectedIntegrationSettings": s.integrationSettings.Available(), "accountSubscription": true, "accountQuality": s.quality != nil, "accountInsights": s.insights != nil, "accountTrash": s.recycleBin != nil, "retry": true, "regenerate": true, "phoneContext": true, "batchDownload": true, "bulkActions": true, "batchImportOnly": true, "pagination": true, "uniqueEmail": true, "queue": true, "sourceExport": true, "cancelAll": true, "sub2apiUpload": true, "cpaUpload": true, "sub2apiMonitor": true, "tlsFingerprint": true, "totpSetup": true, "totpReset": true, "logoutAllDevicesAfterTotp": true, "passwordAdd": true, "forceRelogin": true, "reloginAutoUpload": true, "accountInfo": true, "smsProviders": publicSMSProviderDefinitions()}})
+			"features": map[string]any{"credentialInventory": s.replenish != nil, "maintenance": true, "protectedIntegrationSettings": s.integrationSettings.Available(), "accountSubscription": true, "accountQuality": s.quality != nil, "accountInsights": s.insights != nil, "accountTrash": s.recycleBin != nil, "retry": true, "regenerate": true, "phoneContext": true, "batchDownload": true, "bulkActions": true, "batchImportOnly": true, "pagination": true, "uniqueEmail": true, "queue": true, "sourceExport": true, "cancelAll": true, "sub2apiUpload": true, "cpaUpload": true, "sub2apiMonitor": true, "tlsFingerprint": true, "totpSetup": true, "totpReset": true, "logoutAllDevicesAfterTotp": true, "passwordAdd": true, "forceRelogin": true, "reloginAutoUpload": true, "accountInfo": true, "smsProviders": publicSMSProviderDefinitions()}})
 	case r.Method == http.MethodGet && r.URL.Path == "/api/jobs":
 		s.sendJobsPage(w, r)
 	case r.Method == http.MethodPost && (r.URL.Path == "/api/jobs" || r.URL.Path == "/api/jobs/query"):
@@ -1323,8 +1333,18 @@ func (s *Server) sub2API(w http.ResponseWriter, r *http.Request) {
 		ctx, check, release := s.quality.NewUploadSession(r.Context(), req.IDs)
 		defer release()
 		r = r.WithContext(ctx)
+		clientConfig.BeforeGrantTransfer = s.inventory.BeginLegacyUpload
+		clientConfig.BeforeExistingAccountMutation = func(ctx context.Context, id string) error {
+			return application.CheckInventoryOwnership(ctx, s.inventory, "sub2api", req.BaseURL, "", id)
+		}
 		clientConfig.BeforeAuthorizationSync = func(ctx context.Context, account map[string]any) error {
+			if err := s.inventory.CheckLegacyUpload(ctx, account); err != nil {
+				return err
+			}
 			checkRecovery := func() error {
+				if err := application.CheckInventoryOwnership(ctx, s.inventory, "sub2api", req.BaseURL, sub2api.AccountEmail(account), ""); err != nil {
+					return err
+				}
 				for _, id := range req.IDs {
 					if err := s.jobs.CheckTOTPExportContext(ctx, id); err != nil {
 						return err
@@ -1408,7 +1428,18 @@ func (s *Server) sub2API(w http.ResponseWriter, r *http.Request) {
 		if req.Enabled != nil {
 			enabled = *req.Enabled
 		}
-		if e := s.configureMonitorContext(r.Context(), cfg, enabled, key != ""); e != nil {
+		var inventoryOptions []*sub2api.UploadOptions
+		if req.Config != nil && cfg.BaseURL != "" && cfg.APIKey != "" {
+			_, options, err := sub2api.ParseUploadSettings(map[string]any{"baseUrl": cfg.BaseURL, "adminApiKey": cfg.APIKey, "groupIds": cfg.GroupIDs,
+				"proxyId": req.Config.ProxyID, "concurrency": req.Config.Concurrency, "priority": req.Config.Priority, "loadFactor": req.Config.LoadFactor,
+				"modelWhitelist": req.Config.ModelWhitelist, "codexFingerprintMode": cfg.CodexFingerprintMode, "openaiRequestTimezone": cfg.OpenAIRequestTimezone})
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "目标派发设置无效")
+				return
+			}
+			inventoryOptions = append(inventoryOptions, &options)
+		}
+		if e := s.configureMonitorContext(r.Context(), cfg, enabled, key != "", inventoryOptions...); e != nil {
 			writeMonitorConfigurationError(w, e)
 			return
 		}

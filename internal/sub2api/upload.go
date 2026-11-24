@@ -153,3 +153,24 @@ func cloneMap(value any) map[string]any {
 	}
 	return out
 }
+
+// Clone separates mutable configuration fields from an in-flight operation.
+func (o *UploadOptions) Clone() *UploadOptions {
+	if o == nil {
+		return nil
+	}
+	v := *o
+	v.GroupIDs = append([]int(nil), o.GroupIDs...)
+	v.ModelWhitelist = append([]string(nil), o.ModelWhitelist...)
+	cloneInt := func(p *int) *int {
+		if p == nil {
+			return nil
+		}
+		copy := *p
+		return &copy
+	}
+	v.Concurrency = cloneInt(o.Concurrency)
+	v.Priority = cloneInt(o.Priority)
+	v.LoadFactor = cloneInt(o.LoadFactor)
+	return &v
+}

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Ban,
   Check,
@@ -82,6 +82,7 @@ import { useUploadPreference } from "./hooks/uploadPreference.js";
 import { useProxySettings } from "./hooks/proxySettings.js";
 import { useMaintenance } from "./hooks/maintenance.js";
 import { MaintenanceSettings } from "./components/maintenance.jsx";
+import { InventoryPage } from "./components/inventory/page.jsx";
 
 export function App() {
   const confirm = useConfirmation();
@@ -90,8 +91,16 @@ export function App() {
   const { jobs, setJobs, expandedJobId, setExpandedJobId, selectedJobIds, setSelectedJobIds, setJobSelectionIndex, page, setPage, pagination, setPagination, stats, setStats,
     pageJobIds, downloadableSelectedCount, allPageSelected, canDownloadSelected, canReauthorizeSelected, hasImportedSelected, forceReloginSelectedCount, canForceReloginSelected, uploadBlockedSelected, canUploadSelected, totpSetupSelectedCount, canSetupTotpSelected, totpResetSelectedCount, canResetTotpSelected, canAddPasswordSelected, toggleJobSelection, toggleAllOnPage } = accounts;
   const { uploadTarget, setUploadTarget, uploadTargetSaved, setUploadTargetSaved, selectUploadTarget } = useUploadPreference();
-  const [activePage, setActivePage] = useState(() => ["accounts", "trash", "settings", "monitor"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "accounts");
+  const [activePage, setActivePage] = useState(() => ["accounts", "trash", "settings", "monitor", "inventory"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "accounts");
   const [settingsTab, setSettingsTab] = useState("overview");
+  const inventoryGuardRef = useRef({busy: false, dirty: false});
+  const [inventoryGuard, setInventoryGuard] = useState(inventoryGuardRef.current);
+  const updateInventoryGuard = useCallback(change => {
+    const next = {...inventoryGuardRef.current, ...change};
+    if (next.busy === inventoryGuardRef.current.busy && next.dirty === inventoryGuardRef.current.dirty) return;
+    inventoryGuardRef.current = next;
+    setInventoryGuard(next);
+  }, []);
   const [pendingNavigation, setPendingNavigation] = useState(null);
   const [theme, setTheme, themeStorageError] = useTheme();
   function selectMonitorTarget(value) {
@@ -211,8 +220,8 @@ export function App() {
   const settingsSection = sms.isOpen ? "sms" : mail.isOpen ? "mail" : sub2api.isOpen ? "sub2api" : settingsTab;
   const maintenance = useMaintenance({ token, enabled: features.maintenance === true, active: activePage === "settings" && settingsSection === "overview" });
   // Only writes block navigation. Leaving a read-only editor cancels its scoped read.
-  const settingsSaving = sms.saving || proxy.saving || mail.saving || sub2api.saving || maintenance.saving || insights.saving || trash.saving || quality.saving || cpa.saving || poolMonitor.saving || poolMonitor.checking;
-  const settingsDirty = sms.isOpen && sms.dirty || mail.isOpen && mail.dirty || sub2api.isOpen && sub2api.dirty
+  const settingsSaving = inventoryGuard.busy || sms.saving || proxy.saving || mail.saving || sub2api.saving || maintenance.saving || insights.saving || trash.saving || quality.saving || cpa.saving || poolMonitor.saving || poolMonitor.checking;
+  const settingsDirty = inventoryGuard.dirty || sms.isOpen && sms.dirty || mail.isOpen && mail.dirty || sub2api.isOpen && sub2api.dirty
     || (activePage === "settings" && settingsTab === "network" && proxyDraft !== accountProxyUrl)
     || (activePage === "settings" && settingsTab === "insights" && insights.dirty)
     || (activePage === "settings" && settingsTab === "trash" && trash.dirty)
@@ -221,8 +230,8 @@ export function App() {
     || (activePage === "monitor" && poolMonitor.dirty);
 
   function leaveSettings(action) {
-    if (settingsSaving || sms.isSaving() || proxy.isSaving() || mail.isSaving() || sub2api.isSaving() || maintenance.isSaving() || cpa.isSaving() || poolMonitor.isSaving()) return false;
-    if (settingsDirty) {
+    if (inventoryGuardRef.current.busy || settingsSaving || sms.isSaving() || proxy.isSaving() || mail.isSaving() || sub2api.isSaving() || maintenance.isSaving() || cpa.isSaving() || poolMonitor.isSaving()) return false;
+    if (inventoryGuardRef.current.dirty || settingsDirty) {
       setPendingNavigation(() => action);
       return false;
     }
@@ -266,12 +275,12 @@ export function App() {
   function closeSmsSettings() { leaveSettings(resetSettingsEditors); }
   function closeMailSettings() { leaveSettings(resetSettingsEditors); }
   function closeSub2ApiSettings() { leaveSettings(resetSettingsEditors); }
-  function configureMonitorService() {
+  function configureTargetService(target) {
     leaveSettings(() => {
       resetSettingsEditors();
       setActivePage("settings");
       location.hash = "settings";
-      if (monitorTarget === "sub2api") sub2api.open();
+      if (target === "sub2api") sub2api.open();
       else { setSettingsTab("cpa"); if (!cpa.loading) void cpa.reload(); }
       window.scrollTo({ top: 0 });
     });
@@ -279,7 +288,7 @@ export function App() {
   useEffect(() => {
     const onHash = () => {
       const requested = location.hash.slice(1);
-      navigatePage(["accounts", "trash", "settings", "monitor"].includes(requested) ? requested : "accounts", true);
+      navigatePage(["accounts", "trash", "settings", "monitor", "inventory"].includes(requested) ? requested : "accounts", true);
     };
     const onUnload = (event) => { if (settingsDirty || settingsSaving) { event.preventDefault(); event.returnValue = ""; } };
     window.addEventListener("hashchange", onHash);
@@ -312,7 +321,7 @@ export function App() {
   }
 
   return (
-    <AppShell page={activePage} trashAvailable={features.accountTrash === true} onNavigate={navigatePage} theme={theme} onThemeChange={setTheme} connected={connected} total={pagination.totalAll ?? pagination.total}>
+    <AppShell page={activePage} inventoryAvailable={features.credentialInventory === true} trashAvailable={features.accountTrash === true} onNavigate={navigatePage} theme={theme} onThemeChange={setTheme} connected={connected} total={pagination.totalAll ?? pagination.total}>
         {themeStorageError && (
           <div className="global-notice warning" role="status"><CircleAlert size={17} /><span>{themeStorageError}</span></div>
         )}
@@ -581,6 +590,7 @@ export function App() {
         )}
         </div>
       </section>
+      {(activePage === "inventory" || features.credentialInventory === true) && <InventoryPage active={activePage === "inventory"} key={token} token={token} available={features.credentialInventory === true} onGuardChange={updateInventoryGuard} onConfigure={configureTargetService}/>}
       {activePage === "trash" && <AccountTrashPage token={token} trash={trash} available={features.accountTrash === true} />}
       {pendingNavigation && (
         <DialogFrame onClose={() => setPendingNavigation(null)}>
@@ -622,7 +632,7 @@ export function App() {
         {sub2api.isOpen && <Sub2ApiSettingsDialog inline {...sub2api.editor} features={features} setSub2apiSettingsOpen={closeSub2ApiSettings} onOpenQuality={() => selectSettingsSection("quality")} />}
       </ConfigurationPage>}
       {activePage === "monitor" && <MonitorPage target={monitorTarget} onTargetChange={selectMonitorTarget}
-        policy={poolMonitor} status={poolMonitor.status} onConfigure={configureMonitorService}
+        policy={poolMonitor} status={poolMonitor.status} onConfigure={() => configureTargetService(monitorTarget)}
         onCheck={poolMonitor.check} onRefresh={poolMonitor.refresh} checking={poolMonitor.checking}
         loading={poolMonitor.loading || monitorAvailable && !poolMonitor.loaded && !poolMonitor.error}
         available={monitorAvailable} targetAvailability={{ sub2api: features.sub2apiMonitor === true, cpa: features.cpaUpload === true }}

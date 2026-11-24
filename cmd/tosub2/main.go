@@ -126,6 +126,7 @@ func runConsole(parent context.Context, cfg config.Config, logger *slog.Logger, 
 	consoleServer.StartMonitor(monitorCtx)
 	consoleServer.StartAccountInsights(rootCtx)
 	consoleServer.StartAccountQuality(rootCtx)
+	consoleServer.StartInventory(rootCtx)
 	consoleServer.StartRecycleBin(rootCtx)
 	// Foreground metadata reads allow 120 seconds per upstream request, and
 	// uploads may process a batch sequentially. A global 60-second write deadline discarded valid

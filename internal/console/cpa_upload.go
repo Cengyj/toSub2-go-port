@@ -101,6 +101,10 @@ func (s *Server) uploadCPA(w http.ResponseWriter, r *http.Request) {
 	ctx, check, release := s.quality.NewUploadSession(r.Context(), req.IDs)
 	defer release()
 	for _, item := range prepared {
+		if err := s.inventory.CheckLegacyUpload(ctx, item.account); err != nil {
+			blocked(err)
+			return
+		}
 		if err := check(ctx, item.account); err != nil {
 			blocked(err)
 			return
@@ -126,7 +130,10 @@ func (s *Server) uploadCPA(w http.ResponseWriter, r *http.Request) {
 		// must not send a stale grant that the preflight did not authorize.
 		// Recheck policy before each mutation as it may change during an
 		// earlier account's request. The session retains its acquired leases.
-		err = check(ctx, item.account)
+		err = application.CheckInventoryOwnership(ctx, s.inventory, "cpa", cfg.BaseURL, sub2api.AccountEmail(item.account), item.file.Filename)
+		if err == nil {
+			err = check(ctx, item.account)
+		}
 		if err == nil {
 			current, readErr := application.ReadCommittedAuthorization(ctx, s.cfg.OutputRoot, item.id, 16<<20)
 			if readErr != nil || !bytes.Equal(current, item.data) {
@@ -134,6 +141,9 @@ func (s *Server) uploadCPA(w http.ResponseWriter, r *http.Request) {
 			} else {
 				err = s.jobs.CheckTOTPExportContext(ctx, item.id)
 			}
+		}
+		if err == nil {
+			err = s.inventory.BeginLegacyUpload(ctx, item.account)
 		}
 		message = logging.SafeError(err)
 		if err == nil {

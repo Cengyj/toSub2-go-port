@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"tosub2-go-port/internal/accountlock"
 	"tosub2-go-port/internal/accountquality"
 	"tosub2-go-port/internal/config"
 	"tosub2-go-port/internal/jobs"
@@ -235,6 +236,7 @@ func (c *AccountQualityController) NewUploadSession(parent context.Context, ids 
 	ctx, cancel := context.WithCancel(parent)
 	grants := map[string]*AccountInsightGrant{}
 	leases := map[string]*jobs.AccountQueryLease{}
+	externalLocks := map[string]func() error{}
 	stops := []func() bool{}
 	gate := make(chan struct{}, 1)
 	var closeOnce sync.Once
@@ -287,6 +289,19 @@ func (c *AccountQualityController) NewUploadSession(parent context.Context, ids 
 		if id == "" {
 			if !enabled && !known {
 				if email != "" {
+					// Raw payload uploads can have no matching Job. Retain the
+					// same OS ownership as an inventory upload until dispatch ends.
+					if externalLocks[email] == nil {
+						origin := c.cfg.ChatGPTBase
+						if origin == "" {
+							origin = "https://chatgpt.com"
+						}
+						release, e := accountlock.Acquire(origin, email)
+						if e != nil {
+							return qualityUploadError(qualityGrantError(e))
+						}
+						externalLocks[email] = release
+					}
 					return c.manager.CheckTOTPExportEmailContext(checkCtx, email)
 				}
 				return nil
@@ -329,6 +344,9 @@ func (c *AccountQualityController) NewUploadSession(parent context.Context, ids 
 			cancel()
 			gate <- struct{}{}
 			defer func() { <-gate }()
+			for _, release := range externalLocks {
+				_ = release()
+			}
 			for _, stop := range stops {
 				stop()
 			}

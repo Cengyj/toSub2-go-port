@@ -325,6 +325,9 @@ func (c *Client) upsertOAuthAccounts(ctx context.Context, payload any, key strin
 		if stringValue(detail["platform"]) != "openai" || stringValue(detail["type"]) != "oauth" || AccountEmail(detail) != local.email {
 			return nil, errors.New("Sub2API account identity changed; upload stopped")
 		}
+		if err := c.checkExistingAccountMutation(ctx, strconv.FormatInt(id, 10)); err != nil {
+			return nil, &uploadPreparationError{cause: err, stage: "authorization"}
+		}
 		remoteCredentials, ok := detail["credentials"].(map[string]any)
 		if !ok {
 			return nil, errors.New("Sub2API account credentials are unavailable; upload stopped")
@@ -349,13 +352,21 @@ func (c *Client) upsertOAuthAccounts(ctx context.Context, payload any, key strin
 	for index, update := range updates {
 		// Lookup and the backend lock may outlive the original preflight.
 		// Revalidate the incoming grant immediately before its credential write.
-		if err := c.checkAuthorizationSync(ctx, update.account); err != nil {
+		remoteID := strconv.FormatInt(update.id, 10)
+		err := c.checkAuthorizationSync(ctx, update.account)
+		if err == nil {
+			err = c.checkExistingAccountMutation(ctx, remoteID)
+		}
+		if err == nil {
+			err = c.beginGrantTransfer(ctx, update.account)
+		}
+		if err != nil {
 			result["ok"] = false
 			result["not_attempted"] = float64(len(updates) - index + len(newAccounts))
 			return result, &uploadPreparationError{cause: err, stage: "authorization"}
 		}
 		mutationStarted = true
-		if _, err := c.Update(ctx, strconv.FormatInt(update.id, 10), map[string]any{"credentials": update.credentials, "extra": update.extra}); err != nil {
+		if _, err := c.Update(ctx, remoteID, map[string]any{"credentials": update.credentials, "extra": update.extra}); err != nil {
 			result["ok"] = false
 			if IsMutationOutcomeUnknown(err) {
 				result["unknown"] = float64(1)
@@ -368,7 +379,7 @@ func (c *Client) upsertOAuthAccounts(ctx context.Context, payload any, key strin
 		result["updated"] = result["updated"].(float64) + 1
 		result["account_ids"] = append(result["account_ids"].([]any), update.id)
 		if update.recoverError {
-			if err := c.recoverUploadedAccount(ctx, strconv.FormatInt(update.id, 10)); err != nil {
+			if err := c.recoverUploadedAccount(ctx, remoteID); err != nil {
 				result["ok"] = false
 				if IsMutationOutcomeUnknown(err) {
 					result["unknown"] = float64(1)
@@ -386,6 +397,13 @@ func (c *Client) upsertOAuthAccounts(ctx context.Context, payload any, key strin
 		// still pass before any member of that batch is sent.
 		for _, account := range newAccounts {
 			if err := c.checkAuthorizationSync(ctx, account); err != nil {
+				result["ok"] = false
+				result["not_attempted"] = float64(len(newAccounts))
+				return result, &uploadPreparationError{cause: err, stage: "authorization"}
+			}
+		}
+		for _, account := range newAccounts {
+			if err := c.beginGrantTransfer(ctx, account); err != nil {
 				result["ok"] = false
 				result["not_attempted"] = float64(len(newAccounts))
 				return result, &uploadPreparationError{cause: err, stage: "authorization"}
@@ -443,6 +461,16 @@ func (c *Client) uploadAccountDetail(ctx context.Context, id int64) (map[string]
 // hide an excluded subscription just as a missing match can cause duplication.
 // additionalFilter is an internal query fragment, never user-supplied input.
 func (c *Client) completeOpenAIAccountList(ctx context.Context, additionalFilter string) ([]map[string]any, error) {
+	return c.completeAccountPages(ctx, additionalFilter, false)
+}
+
+// InventoryAccountList requires the paginated admin contract on every page.
+// The legacy upsert also accepts older array-only responses.
+func (c *Client) InventoryAccountList(ctx context.Context) ([]map[string]any, error) {
+	return c.completeAccountPages(ctx, "&sort_by=id&sort_order=asc", true)
+}
+
+func (c *Client) completeAccountPages(ctx context.Context, additionalFilter string, strict bool) ([]map[string]any, error) {
 	accounts := []map[string]any{}
 	seenIDs := map[int64]bool{}
 	expectedTotal, expectedPages := int64(-1), int64(-1)
@@ -454,6 +482,18 @@ func (c *Client) completeOpenAIAccountList(ctx context.Context, additionalFilter
 		items, metadata, err := accountListPage(value)
 		if err != nil {
 			return nil, err
+		}
+		if strict {
+			envelope, ok := value.(map[string]any)
+			total, hasTotal := metadata["total"]
+			nPages, hasPages := metadata["pages"]
+			data, _ := envelope["data"].(map[string]any)
+			if !ok || envelope["code"] != json.Number("0") || data["page_size"] != json.Number("100") || metadata["page"] != page ||
+				!hasTotal || total < 0 || total > 100000 || !hasPages ||
+				(nPages != (total+99)/100 && !(total == 0 && nPages == 1)) ||
+				int64(len(items)) != min(int64(100), total-(page-1)*100) {
+				return nil, errors.New("Sub2API inventory pagination is incomplete")
+			}
 		}
 		if reportedPage, exists := metadata["page"]; exists && reportedPage != page {
 			return nil, errors.New("Sub2API account pagination is inconsistent; upload stopped")

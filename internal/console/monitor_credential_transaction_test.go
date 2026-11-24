@@ -66,6 +66,45 @@ type monitorFaultVault struct {
 	wrongRead bool
 }
 
+func TestInventoryConnectionRequiresConfirmedActiveCredential(t *testing.T) {
+	s, _ := newMonitorTestServer(t)
+	cfg := sub2api.Config{BaseURL: "https://private-target.invalid", APIKey: "synthetic-saved-key"}
+	if err := s.configureMonitor(cfg, false, true); err != nil {
+		t.Fatal(err)
+	}
+	original := s.inventoryConnection("sub2api")
+	if !original.Configured {
+		t.Fatal("verified saved key did not allow observation")
+	}
+	t.Setenv("SUB2API_ADMIN_API_KEY", "synthetic-override-key")
+	s.initializeMonitor()
+	if s.monitorConfig.APIKey == cfg.APIKey || s.inventoryConnection("sub2api").Configured {
+		t.Fatal("runtime override was represented as the saved inventory key")
+	}
+	t.Setenv("SUB2API_ADMIN_API_KEY", "")
+	s.initializeMonitor()
+	if restored := s.inventoryConnection("sub2api"); !restored.Configured || restored.Revision != original.Revision {
+		t.Fatal("verified key was not restored")
+	}
+	s.monitorConfigure = func(client *sub2api.Client, saved sub2api.MonitorConfig, hooks sub2api.MonitorHooks) error {
+		if err := s.monitor.Configure(client, saved, hooks); err != nil {
+			return err
+		}
+		return privatefile.ErrDurabilityUncertain
+	}
+	cfg.GroupIDs = []int{18}
+	if err := s.configureMonitor(cfg, false, false); !errors.Is(err, privatefile.ErrDurabilityUncertain) || s.inventoryConnection("sub2api").Configured {
+		t.Fatal("unconfirmed connection admitted an inventory operation", err)
+	}
+	s.monitorConfigure = nil
+	if err := s.configureMonitor(cfg, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if repaired := s.inventoryConnection("sub2api"); !repaired.Configured || repaired.Revision == original.Revision {
+		t.Fatal("confirmed replacement did not establish a new connection generation")
+	}
+}
+
 func (v *monitorFaultVault) Save(id string, value credentials.Credentials) error {
 	if v.saveError != nil {
 		return v.saveError

@@ -70,7 +70,7 @@ function memo(factory, deps) {
   if (!slot || deps.some((value, index) => !Object.is(value, slot.deps[index]))) hookSlots[id] = {value: factory(), deps};
   return hookSlots[id].value;
 }
-var React = {useState: state, useRef: value => memo(() => ({current: value}), []), useMemo: memo, useEffect() {},
+var React = {useState: state, useRef: value => memo(() => ({current: value}), []), useMemo: memo, useCallback: (fn, deps) => memo(() => fn, deps), useEffect() {},
   Fragment: "Fragment", createElement(type, props, ...children) {return {type, props: {...props, children}};}};
 var TrashReact = {...React};
 function require(name) {

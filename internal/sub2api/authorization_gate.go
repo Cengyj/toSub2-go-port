@@ -42,3 +42,23 @@ func (c *Client) checkAuthorizationSync(ctx context.Context, account map[string]
 	}
 	return ctx.Err()
 }
+
+func (c *Client) checkExistingAccountMutation(ctx context.Context, id string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if c.cfg.BeforeExistingAccountMutation != nil {
+		return c.cfg.BeforeExistingAccountMutation(ctx, id)
+	}
+	return nil
+}
+
+func (c *Client) beginGrantTransfer(ctx context.Context, account map[string]any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if c.cfg.BeforeGrantTransfer != nil {
+		return c.cfg.BeforeGrantTransfer(ctx, account)
+	}
+	return nil
+}

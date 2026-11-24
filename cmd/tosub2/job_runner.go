@@ -14,6 +14,7 @@ import (
 	"tosub2-go-port/internal/accountlock"
 	"tosub2-go-port/internal/config"
 	"tosub2-go-port/internal/credentials"
+	"tosub2-go-port/internal/inventory"
 	"tosub2-go-port/internal/jobs"
 	"tosub2-go-port/internal/legacyruntime"
 	"tosub2-go-port/internal/mail"
@@ -49,7 +50,8 @@ func makeJobRunnerWithCredentials(cfg config.Config, manager *jobs.Manager, logg
 			return func(context.Context, *jobs.Job, func(jobs.JobEvent)) error { return err }
 		}
 	}
-	runner := jobOperationRunner{cfg: cfg, manager: manager, logger: logger, credStore: credStore, durableCredentials: durableCredentials}
+	inventoryRepo := inventory.New(cfg.OutputRoot, nil) // Ownership checks read public identity references only.
+	runner := jobOperationRunner{inventory: inventoryRepo, cfg: cfg, manager: manager, logger: logger, credStore: credStore, durableCredentials: durableCredentials}
 
 	upload := func(ctx context.Context, job *jobs.Job, emit func(jobs.JobEvent)) error {
 		return uploadTOTPWorkflowAtOrigin(ctx, cfg.OutputRoot, cfg.ChatGPTBase, manager, job, emit)
@@ -58,6 +60,7 @@ func makeJobRunnerWithCredentials(cfg config.Config, manager *jobs.Manager, logg
 }
 
 type jobOperationRunner struct {
+	inventory          *inventory.Repository
 	cfg                config.Config
 	manager            *jobs.Manager
 	logger             *slog.Logger
@@ -118,7 +121,8 @@ func (r jobOperationRunner) run(ctx context.Context, job *jobs.Job, emit func(jo
 	if methodErr != nil {
 		return methodErr
 	}
-	if resetTOTP || setupTOTP || durableCredentials {
+	refreshRequested := op == "refresh" || op == "regenerate" || op == "reauthorize"
+	if resetTOTP || setupTOTP || durableCredentials || refreshRequested {
 		release, err := acquireOperationAccountLock(cfg.ChatGPTBase, job.Email)
 		if err != nil {
 			return err
@@ -146,7 +150,6 @@ func (r jobOperationRunner) run(ctx context.Context, job *jobs.Job, emit func(jo
 			outputPath = v
 		}
 	}
-	refreshRequested := op == "refresh" || op == "regenerate" || op == "reauthorize"
 	refreshSource, refreshTarget := outputPath, outputPath
 	if refreshRequested && cfg.CLI.Enabled() && cfg.CLI.RefreshSub2API != "" {
 		var err error
@@ -178,6 +181,10 @@ func (r jobOperationRunner) run(ctx context.Context, job *jobs.Job, emit func(jo
 			}
 			return err
 		}
+		if err := checkRefreshInventory(ctx, r.inventory, refreshSource, cfg.CodexClientID, job.Email); err != nil {
+			return err
+		}
+
 	}
 	if op == "complete-oauth-grant" || op == "resume" {
 		grant, err := protocol.ReadSavedOAuthGrant(grantPath)
@@ -321,7 +328,7 @@ func (r jobOperationRunner) run(ctx context.Context, job *jobs.Job, emit func(jo
 		pc.Timeout = time.Duration(cfg.RequestTimeoutMS) * time.Millisecond
 	}
 	if refreshRequested {
-		if e := refreshExistingExportAt(ctx, pc, cfg.AuthBase, cfg.CodexClientID, refreshSource, refreshTarget, job.Email); e == nil {
+		if e := refreshExistingExportWithInventory(ctx, pc, cfg.AuthBase, cfg.CodexClientID, refreshSource, refreshTarget, job.Email, r.inventory); e == nil {
 			completeRefresh("OAuth 导入文件已刷新")
 			return nil
 		} else if op == "refresh" || ctx.Err() != nil || isLocalRefreshFailure(e) {

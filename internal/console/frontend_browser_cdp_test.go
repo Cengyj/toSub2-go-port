@@ -333,6 +333,9 @@ type frontendBrowserPacedOptions struct {
 	Terminal   <-chan struct{}
 	Stdout     io.Writer
 	Stderr     io.Writer
+	// When requested, all browser downloads are confined to a fresh directory
+	// inside this test's private profile.
+	AllowProfileDownloads bool
 }
 
 type frontendBrowserPacedResult struct {
@@ -398,6 +401,15 @@ func runFrontendBrowserPaced(ctx context.Context, options frontendBrowserPacedOp
 		return result, err
 	}
 	defer client.close()
+	if options.AllowProfileDownloads {
+		dir := filepath.Join(options.Profile, "fixture-downloads")
+		if err := os.Mkdir(dir, 0700); err != nil {
+			return result, err
+		}
+		if err := client.call(ctx, "", "Browser.setDownloadBehavior", map[string]any{"behavior": "allow", "downloadPath": dir}, nil); err != nil {
+			return result, err
+		}
+	}
 	// A newly created target has a specific identity. Endpoint availability is
 	// not page readiness, and the first page in Target.getTargets is not trusted.
 	var created struct {

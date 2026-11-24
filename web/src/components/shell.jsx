@@ -25,6 +25,7 @@ const themes = [
 ];
 const pages = [
   { id: "accounts", label: "账号管理", icon: UsersRound },
+  { id: "inventory", label: "凭证管理", icon: ShieldCheck },
   { id: "trash", label: "回收站", icon: Trash2 },
   { id: "settings", label: "服务配置", icon: SlidersHorizontal },
   { id: "monitor", label: "号池监控", icon: Activity },
@@ -47,7 +48,7 @@ export function useTheme() {
   return [theme, selectTheme, error];
 }
 
-export function AppShell({ page, onNavigate, theme, onThemeChange, connected, total, children, trashAvailable = false }) {
+export function AppShell({ page, onNavigate, theme, onThemeChange, connected, total, children, trashAvailable = false, inventoryAvailable = false }) {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const mobileTrigger = useRef(null);
@@ -142,7 +143,7 @@ export function AppShell({ page, onNavigate, theme, onThemeChange, connected, to
         </div>
         <span className="sidebar-label">工作空间</span>
         <nav className="sidebar-nav">
-          {pages.filter(item => item.id !== "trash" || trashAvailable).map(({ id, label, icon: Icon }) => (
+          {pages.filter(item => (item.id !== "trash" || trashAvailable) && (item.id !== "inventory" || inventoryAvailable)).map(({ id, label, icon: Icon }) => (
             <button
               key={id}
               type="button"
