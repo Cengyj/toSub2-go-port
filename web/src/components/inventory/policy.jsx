@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from "react";
-import { Activity, Check, ChevronDown, CircleHelp, Clock3, FileText, ListPlus, Network, RefreshCw, Send, Settings2, ShieldCheck, Trash2 } from "lucide-react";
+import React, { useEffect, useLayoutEffect, useState } from "react";
+import { Check, ChevronDown, CircleHelp, Clock3, FileText, Network, RefreshCw, Send, ShieldCheck, Trash2 } from "lucide-react";
 import { useInventoryAction, useInventoryRead } from "../../hooks/inventory.js";
 import { actionNames, inventoryRequest, operationId, safeFailure, targetName } from "../../lib/inventory.js";
 import { CopyButton, Notice, RunDetail } from "./common.jsx";
@@ -65,7 +65,7 @@ export function InventoryPolicy({token,target,onActivity,onDirty,onConfigure,rec
   const conflict = !!(draft && saved && (draft.revision !== saved.revision || draft.configRevision !== connection?.revision));
   const dirty = Boolean(draft);
   const policy = draft || saved;
-  useEffect(() => { onDirty(dirty); return () => onDirty(false); },[onDirty,dirty]);
+  useLayoutEffect(() => { onDirty(dirty); return () => onDirty(false); },[onDirty,dirty]);
   function edit(name, value) {
     setDraft(current => ({...(current || saved), configRevision:current?.configRevision ?? connection?.revision, [name]:value}));
     setMessage("");
@@ -156,23 +156,20 @@ export function InventoryPolicy({token,target,onActivity,onDirty,onConfigure,rec
   }
   const verifyButton = <button type="button" className="secondary-button" disabled={action.busy} onClick={verifyPending}><FileText size={15} aria-hidden="true"/>核对本地回执</button>;
   return <div className="inventory-stack inventory-policy-workspace">
-    <section className="section-card inventory-panel inventory-policy-card" aria-label="补充策略设置">
-      <header className="inventory-title inventory-policy-header">
-        <h2><Settings2 size={18} aria-hidden="true"/>{targetName(target)} 补充策略</h2>
-        <button type="button" className="secondary-button" onClick={status.reload} disabled={!status.fresh && !status.error}><RefreshCw size={14} aria-hidden="true"/>读取本地状态</button>
-      </header>
-      <div className="inventory-connection inventory-policy-connection">
+    <section className="inventory-panel inventory-policy-card" aria-label={targetName(target) + " 补充策略设置"}>
+      <header className="inventory-connection inventory-policy-connection">
         <Network size={16} aria-hidden="true"/>
         <span>已保存目标<strong>{connection?.baseUrl || (connection ? "未配置" : status.error ? "读取失败" : "正在读取…")}</strong></span>
         <button type="button" className="selection-text-button" onClick={() => onConfigure(target)}>服务配置</button>
-      </div>
+        <button type="button" className="icon-button inventory-local-reload" title="读取本地状态" aria-label="读取本地状态" onClick={status.reload} disabled={!status.fresh && !status.error}><RefreshCw size={15} aria-hidden="true"/></button>
+      </header>
       <Notice warning>{status.error}</Notice>
       {bindingChanged && <div className="inventory-actions"><Notice warning>连接已变更。确认当前目标并保存策略后，自动补充与清理才能恢复。</Notice>
         {!dirty && <button type="button" className="secondary-button" disabled={action.busy || !!pending || !status.fresh} onClick={() => setDraft({...saved,configRevision:connection.revision})}>使用当前目标连接</button>}</div>}
       {policy && <form onSubmit={save} className="inventory-policy-form">
         <fieldset disabled={action.busy || !!pending} className="inventory-policy-fields">
           <legend className="sr-only">触发规则与运行限制</legend>
-          <PolicyToggle name="enabled" title="启用自动补充" hint="定时检查此目标，任一已启用的条件低于目标值时补充。" policy={policy} onChange={edit}/>
+          <PolicyToggle name="enabled" title="启用自动补充" hint="任一已启用的条件低于设定值时，按规则补充。" policy={policy} onChange={edit}/>
           <div className="inventory-trigger-rules">
             <div className="inventory-trigger-rule">
               <PolicyToggle name="countEnabled" title="按正常凭证数量补充" policy={policy} onChange={edit}/>
@@ -213,16 +210,15 @@ export function InventoryPolicy({token,target,onActivity,onDirty,onConfigure,rec
         </div>
       </form>}
     </section>
-    <section className="section-card inventory-panel inventory-operations-card" aria-label="远端操作">
-      <header className="inventory-policy-header"><h2><Activity size={18} aria-hidden="true"/>检查与执行</h2></header>
+    <section className="inventory-panel inventory-operations-card" aria-label="远端操作">
       {saved && <Observation policy={saved} observation={status.data?.observation} target={target} refreshButton={actionButton("observe",RefreshCw)}/>}
       <div className="inventory-remote-action">
-        <div><h3>库存补充</h3><p>执行时按已保存的规则逐条派发。已启用的模型质量探测可能消耗额度。</p></div>
         <div className="inventory-actions">{actionButton("preview",FileText)}{actionButton("execute",Send,"primary-button")}</div>
+        <p>按已保存策略逐条派发。启用模型质量探测时可能消耗额度。</p>
       </div>
       <div className="inventory-remote-action">
-        <div><h3>远端清理</h3><p>{target === "cpa" ? "仅清理匹配上传绑定、当前授权被拒绝，且目标最近 10 分钟内确认无法刷新的凭证。" : "已核实的 Sub2API 版本缺少永久失效证据。可预览清理范围，删除请在目标控制台处理。"}</p></div>
         <div className="inventory-actions">{actionButton("cleanup-preview",FileText)}{actionButton("cleanup",Trash2,"secondary-button inventory-cleanup-button")}</div>
+        <p>{target === "cpa" ? "仅清理匹配上传绑定、当前授权被拒绝，且目标最近 10 分钟内确认无法刷新的凭证。" : "已核实的 Sub2API 版本缺少永久失效证据。可预览清理范围，删除请在目标控制台处理。"}</p>
       </div>
       {!connection?.configured && status.fresh && <Notice>请先保存目标连接，再刷新观察或执行远端操作。</Notice>}
       {dirty && !pending && <Notice>远端操作等待策略草稿保存或放弃。</Notice>}
@@ -231,7 +227,7 @@ export function InventoryPolicy({token,target,onActivity,onDirty,onConfigure,rec
       {pending?.kind === "run" && <div className="inventory-pending-receipt">
         <span>待核实的操作编号</span><div className="inventory-actions"><code>{pending.id}</code><CopyButton value={pending.id}/>{verifyButton}</div>
       </div>}
-      {visibleReceipt && <div className="inventory-latest-run"><h3><ListPlus size={16} aria-hidden="true"/>最近操作回执</h3><RunDetail run={visibleReceipt}/></div>}
+      {visibleReceipt && <section className="inventory-latest-run" aria-label="最近操作回执"><RunDetail run={visibleReceipt}/></section>}
       {receipt && !visibleReceipt && <Notice>本次回执属于此前的策略或连接版本，可在运行记录中查看。</Notice>}
       <details className="inventory-policy-disclosure inventory-protocol"><summary><CircleHelp size={15} aria-hidden="true"/><span>目标协议能力与限制</span><ChevronDown size={15} aria-hidden="true"/></summary>
         <p>{target === "sub2api" ? "Sub2API 分页读取 OpenAI 账号与已保存的用量窗口，支持分组。2.24.1 还读取 AI 调度范围及 performance 暂停状态，目标可能填充展示缓存。每个窗口需有独立的剩余百分比、匹配的时长与更新时间。已核实的清理限制适用于 2.24.1 和 0.2.24。" :

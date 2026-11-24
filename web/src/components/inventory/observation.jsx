@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Activity, CheckCircle2, ChevronDown, CircleAlert, Clock3 } from "lucide-react";
+import { CheckCircle2, ChevronDown, CircleAlert, Clock3 } from "lucide-react";
 import { reasonText, timeText } from "../../lib/inventory.js";
 import { Notice, Pager } from "./common.jsx";
 
@@ -40,8 +40,10 @@ export function Observation({observation, policy, target, refreshButton}) {
   const countMeasured = observed && observation.countComplete && Number.isFinite(observation.normal);
   const quotaMeasured = observed && observation.quotaComplete && Number.isFinite(observation.percent);
   return <section className="inventory-observation" aria-label="远端观察">
-    <header className="inventory-observation-header"><div><h3>远端观察</h3>
-      <p>{scope} · OpenAI / Codex OAuth，含其他来源</p></div>{refreshButton}</header>
+    <header className="inventory-observation-header">
+      <div><span>统计范围</span><strong>{scope}</strong></div>{refreshButton}
+    </header>
+    <p className="inventory-observation-scope">OpenAI / Codex OAuth，含其他来源</p>
     {observed ? <>
       <div className="inventory-observation-asof"><Clock3 size={13} aria-hidden="true"/>观察时间 <time dateTime={asOf}>{timeText(asOf)}</time></div>
       <dl className="inventory-observation-metrics">
@@ -70,9 +72,7 @@ export function Observation({observation, policy, target, refreshButton}) {
         </details>)}
         {rows.length > 25 && <Pager page={effectivePage} pageSize={25} total={rows.length} onPage={setPage}/>}
       </details>}
-    </> : <div className="inventory-observation-empty"><Activity size={19} aria-hidden="true"/>
-      <div><strong>尚无远端观察</strong><p>刷新后可查看正常数量、汇总额度和各条授权的状态。</p></div>
-    </div>}
+    </> : <p className="inventory-observation-empty">尚无远端观察</p>}
     <details className="inventory-quota-help"><summary>额度计算方式</summary><p>每个独立额度身份取短周期与周额度中较低的剩余百分比，再直接相加。5% + 10% + 8% = 23%，合计可超过 100%。</p></details>
   </section>;
 }

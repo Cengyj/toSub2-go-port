@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { BadgeCheck, CheckCircle2, ChevronRight, CircleAlert, FileText, Filter, HardDrive, Hourglass, KeyRound, Layers3, ListPlus, LoaderCircle, Pause, RefreshCw, X } from "lucide-react";
+import { ChevronDown, ChevronRight, CircleAlert, FileText, Filter, FolderInput, ListPlus, LoaderCircle, Pause, RefreshCw, Search, X } from "lucide-react";
 import { useInventoryAction, useInventoryRead } from "../../hooks/inventory.js";
 import { inventoryGroups, inventoryRequest, inventoryStates, reasonText, safeFailure, targetName, timeText } from "../../lib/inventory.js";
 import { CopyButton, Notice, Pager } from "./common.jsx";
@@ -11,49 +11,20 @@ const initialFilter = {q: "", source: "", state: "", batchId: ""};
 const pageSize = 25;
 const eligible = state => ["pending", "paused", "available", "needs_update"].includes(state);
 
-const primaryStates = [
-  ["待启用", Hourglass, "pending"],
-  ["可领取", CheckCircle2, "available"],
-  ["已使用", BadgeCheck, "used"],
-  ["待核实", CircleAlert, "attention"],
-];
-const secondaryStates = ["处理中", "需要更新", "已隔离", "已暂停"];
-
-function WarehouseSummary({counts}) {
-  // Some states (such as an accepted upload awaiting verification) belong to more than one metric.
-  const values = Object.fromEntries(inventoryGroups.map(([label, states]) => [
-    label, counts ? states.reduce((sum, state) => sum + (counts[state] || 0), 0) : "—",
-  ]));
-  return <div className="stock-overview" role="group" aria-label="库存状态汇总">
-    <div className="stock-overview-primary">{primaryStates.map(([label, Icon, tone]) =>
-      <div className={"stock-metric stock-metric-" + tone} key={label}>
-        <div className="stock-metric-copy"><span>{label}</span><strong>{values[label]}</strong></div>
-        <Icon size={18} aria-hidden="true"/>
-      </div>
-    )}</div>
-    <dl className="stock-other-metrics">{secondaryStates.map(label =>
-      <div key={label}><dt>{label}</dt><dd>{values[label]}</dd></div>
-    )}</dl>
-  </div>;
-}
-
-function StockEmpty({filtered, list, onClear, onImport, onRetry}) {
+function StockEmpty({filtered, list}) {
   if (!list.data || list.error) {
     const Icon = list.error ? CircleAlert : LoaderCircle;
     return <div className="stock-empty" role="status">
       <Icon size={22} className={list.error ? "" : "spin"} aria-hidden="true"/>
       <strong>{list.error ? "库存列表待核实" : "正在读取库存…"}</strong>
-      {list.error && <button type="button" className="selection-text-button" onClick={onRetry}>重新读取</button>}
+      {list.error && <button type="button" className="selection-text-button" onClick={list.reload}>重新读取</button>}
     </div>;
   }
-  const Icon = filtered ? Filter : KeyRound;
-  return <div className="stock-empty">
+  const Icon = filtered ? Search : FolderInput;
+  return <div className={"stock-empty" + (filtered ? "" : " stock-empty-drop")} role="status">
     <span className="stock-empty-icon"><Icon size={24} aria-hidden="true"/></span>
     <h3>{filtered ? "当前筛选下没有凭证" : "还没有导入凭证"}</h3>
-    <p>{filtered ? "调整搜索词、来源或库存状态后重新筛选。" : "拖入 CPA 或 Sub2API 的 JSON 文件，或从本机选择文件。"}</p>
-    <button type="button" className="secondary-button" onClick={filtered ? onClear : onImport}>
-      {filtered ? <X size={15} aria-hidden="true"/> : <ListPlus size={15} aria-hidden="true"/>}{filtered ? "清除筛选" : "选择文件导入"}
-    </button>
+    <p>{filtered ? "试试其他搜索词，或重置筛选。" : "将 CPA 或 Sub2API 的 JSON 文件拖到这里。"}</p>
   </div>;
 }
 
@@ -62,6 +33,7 @@ export function InventoryWarehouse({token, onActivity, recovery}) {
   const [filter, setFilter] = useState(initialFilter);
   const [draft, setDraft] = useState(initialFilter);
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const filtersButton = useRef(null);
   const [selected, setSelected] = useState(new Map());
   const [mapSettings, setMapSettings] = useState(false);
   const [notice, setNotice] = useState("");
@@ -89,7 +61,8 @@ export function InventoryWarehouse({token, onActivity, recovery}) {
   const advancedCount = [filter.source, filter.state, filter.batchId].filter(Boolean).length;
   const draftChanged = Object.keys(draft).some(key => draft[key].trim() !== filter[key]);
   const total = list.data?.total;
-  const inventoryTotal = list.data?.counts ? Object.values(list.data.counts).reduce((sum, count) => sum + count, 0) : null;
+  const counts = list.data?.counts;
+  const inventoryTotal = counts ? Object.values(counts).reduce((sum, count) => sum + count, 0) : null;
   const firstResult = (page - 1) * pageSize + 1;
   const resultRange = rows.length ? `显示 ${firstResult}–${firstResult + rows.length - 1} 条，` : "";
   useEffect(() => {
@@ -109,6 +82,7 @@ export function InventoryWarehouse({token, onActivity, recovery}) {
     if (busy) return;
     if (draftChanged) replaceFilter({...draft, q: draft.q.trim(), batchId: draft.batchId.trim()});
     else list.reload();
+    if (event.currentTarget.querySelector("#stock-filter-options")?.contains(document.activeElement)) filtersButton.current?.focus();
     setFiltersOpen(false);
   }
   function openImport(files = []) {
@@ -220,28 +194,37 @@ export function InventoryWarehouse({token, onActivity, recovery}) {
     }, problem => { setWarning(true); setNotice(safeFailure(problem)); });
   }
   return <section className="stock-view" aria-label="库存" onDragEnter={dragEnter} onDragLeave={dragLeave} onDragOver={dragOver} onDrop={drop}>
-    <WarehouseSummary counts={list.data?.counts}/>
     <div className="section-card stock-collection">
       <header className="card-header stock-header">
-        <div className="stock-heading"><HardDrive size={18} aria-hidden="true"/><h2>凭证库存</h2>
-          {inventoryTotal !== null && <span className="stock-total" aria-label={"库存总数 " + inventoryTotal}>{inventoryTotal}</span>}
+        <div className="stock-heading"><h2>凭证列表</h2>
+          {inventoryTotal !== null && <span className="stock-total" aria-label={"库存总数 " + inventoryTotal}>{inventoryTotal} 条</span>}
         </div>
         <div className="stock-tools">
-          <button type="button" className="secondary-button" disabled={busy} onClick={list.reload}><RefreshCw size={15} aria-hidden="true"/>读取本地状态</button>
+          <button type="button" className="icon-button stock-reload" title="读取本地状态" aria-label="读取本地状态" disabled={busy} onClick={list.reload}><RefreshCw size={16} aria-hidden="true"/></button>
           <button ref={importButton} type="button" className="primary-button" disabled={busy} onClick={() => openImport()}><ListPlus size={16} aria-hidden="true"/>导入凭证</button>
         </div>
       </header>
       <form className="stock-filter" role="search" aria-label="筛选凭证" onSubmit={applyFilter}>
-        <label className="stock-query">搜索<input type="search" value={draft.q} onChange={e => changeFilter("q",e.target.value)} placeholder="邮箱、用户或库存编号" autoComplete="off" maxLength={256}/></label>
-        <button type="button" className="secondary-button stock-more-filters" aria-expanded={filtersOpen} aria-controls="stock-filter-options" onClick={() => setFiltersOpen(open => !open)}><Filter size={15} aria-hidden="true"/>筛选条件{advancedCount > 0 && `（${advancedCount}）`}</button>
-        <div id="stock-filter-options" className={"stock-filter-options" + (filtersOpen ? " open" : "")}>
-        <label>来源<select value={draft.source} onChange={e => changeFilter("source",e.target.value)}><option value="">全部来源</option><option value="cpa">CPA</option><option value="sub2api">Sub2API</option></select></label>
-        <label>库存状态<select value={draft.state} onChange={e => changeFilter("state",e.target.value)}><option value="">全部状态</option>{Object.entries(inventoryStates).map(([key,title]) => <option value={key} key={key}>{title}</option>)}</select></label>
-        <label>导入批次<input value={draft.batchId} onChange={e => changeFilter("batchId", e.target.value)} placeholder="批次编号" autoComplete="off" spellCheck={false} maxLength={96}/></label>
+        <div className="stock-filter-bar">
+          <div className="stock-query">
+            <input type="search" aria-label="搜索凭证" value={draft.q} onChange={e => changeFilter("q",e.target.value)} placeholder="搜索邮箱、用户或库存编号" autoComplete="off" maxLength={256}/>
+            <button type="submit" disabled={busy} aria-label="搜索凭证" title="搜索凭证"><Search size={16} aria-hidden="true"/></button>
+          </div>
+          <button ref={filtersButton} type="button" className={"secondary-button stock-more-filters" + (advancedCount ? " filter-active" : "")} aria-expanded={filtersOpen} aria-controls="stock-filter-options" onClick={() => setFiltersOpen(open => !open)}><Filter size={15} aria-hidden="true"/>筛选条件{advancedCount > 0 && `（${advancedCount}）`}<ChevronDown size={13} aria-hidden="true"/></button>
+          {(filtered || draftChanged) && <button type="button" disabled={busy} className="selection-text-button stock-reset" onClick={() => replaceFilter(initialFilter)}><X size={14} aria-hidden="true"/>重置</button>}
         </div>
-        <div className={"stock-filter-actions" + (filtersOpen || filtered || draftChanged ? " active" : "")}>
+        <div id="stock-filter-options" className="stock-filter-options" hidden={!filtersOpen}>
+          <label>来源<select value={draft.source} onChange={e => changeFilter("source",e.target.value)}><option value="">全部来源</option><option value="cpa">CPA</option><option value="sub2api">Sub2API</option></select></label>
+          <label>库存状态<span className="stock-filter-caption">全库计数</span><select value={draft.state} onChange={e => changeFilter("state",e.target.value)}>
+            <option value="">全部状态{inventoryTotal !== null && `（${inventoryTotal}）`}</option>
+            {Object.entries(inventoryStates).map(([key,title]) => <option value={key} key={key}>{title}{counts && `（${counts[key] ?? 0}）`}</option>)}
+          </select></label>
+          <label>导入批次<input value={draft.batchId} onChange={e => changeFilter("batchId", e.target.value)} placeholder="批次编号" autoComplete="off" spellCheck={false} maxLength={96}/></label>
           <button disabled={busy} className="secondary-button" type="submit"><Filter size={14} aria-hidden="true"/>筛选</button>
-          {(filtered || draftChanged) && <button type="button" disabled={busy} className="selection-text-button" onClick={() => replaceFilter(initialFilter)}>重置</button>}
+          {filtersOpen && counts && <details className="stock-counts"><summary>查看全库状态汇总</summary>
+            <dl>{inventoryGroups.map(([label, states]) => <div key={label}><dt>{label}</dt><dd>{states.reduce((sum, state) => sum + (counts[state] ?? 0), 0)}</dd></div>)}</dl>
+            <p>同一凭证可同时计入已使用和待核实等分组。</p>
+          </details>}
         </div>
       </form>
       {selected.size > 0 && <div className="stock-selection">
@@ -280,11 +263,11 @@ export function InventoryWarehouse({token, onActivity, recovery}) {
         <td className="stock-targets" data-label="兼容目标"><span>{(item.compatible || []).map(targetName).join("、") || "待核实"}</span></td>
         <td className="stock-time" data-label="导入时间"><time dateTime={item.importedAt}>{timeText(item.importedAt)}</time></td>
         <td className="stock-row-action"><button type="button" className="secondary-button" aria-label={"查看凭证详情 " + (item.email || item.id)} disabled={busy} onClick={() => setItemId(item.id)}>详情<ChevronRight size={14} aria-hidden="true"/></button></td>
-      </tr>)}</tbody></table></div> : <StockEmpty filtered={filtered} list={list} onClear={() => replaceFilter(initialFilter)} onImport={() => openImport()} onRetry={list.reload}/>}
-      <div className="stock-pagination">
+      </tr>)}</tbody></table></div> : <StockEmpty filtered={filtered} list={list}/>}
+      {rows.length > 0 && (filtered || total > pageSize) && <div className="stock-pagination">
         <span aria-live="polite">{Number.isInteger(total) ? resultRange + "共 " + total + " 条" : "正在核对条数"}</span>
-        <Pager page={page} total={total} pageSize={pageSize} onPage={setPage} disabled={busy || !list.fresh}/>
-      </div>
+        {total > pageSize && <Pager page={page} total={total} pageSize={pageSize} onPage={setPage} disabled={busy || !list.fresh}/>}
+      </div>}
     </div>
     {dragging && <div className="stock-drop-overlay" role="status"><span><ListPlus size={24} aria-hidden="true"/>松开文件，查看待导入清单</span></div>}
     {itemId && <ItemDialog key={itemId} token={token} id={itemId} onClose={() => setItemId("")} onActivity={onActivity}/>}

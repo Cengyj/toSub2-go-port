@@ -48,7 +48,7 @@ async function test() {
   await click("加入自动补充库存");await until(()=>section().textContent.includes("已读取 1 条回执"),"activation failed");
   const untouched=await counts();check(untouched.lists===0 && untouched.creates===0,"activation contacted the service");
   await click("补充策略");const target=await until(()=>find(".inventory-target-select select"),"target selector missing");
-  change(target,"sub2api");await until(()=>section().textContent.includes("Sub2API 补充策略") && find(".inventory-connection strong")?.textContent.includes("127.0.0.1"),"saved sub2 connection missing");
+  change(target,"sub2api");await until(()=>target.value==="sub2api" && find('[aria-label="Sub2API 补充策略设置"] .inventory-connection strong')?.textContent.includes("127.0.0.1"),"saved sub2 connection missing");
   const quantity=[...section().querySelectorAll("label")].find(node=>node.textContent.includes("目标正常数量")).querySelector("input");
   change(quantity,"3");
   [...section().querySelectorAll("label")].find(node=>node.textContent.includes("按汇总剩余额度补充")).querySelector("input").click();

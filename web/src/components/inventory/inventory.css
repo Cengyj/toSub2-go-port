@@ -1,11 +1,17 @@
 .inventory-page { min-width: 0; }
-.inventory-workspace-head { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 24px; padding-bottom: 16px; margin-bottom: 18px; border-bottom: 1px solid var(--border-color); }
-.inventory-workspace-head h1 { margin: 0; font-size: 24px; font-weight: 650; line-height: 1.35; }
 .inventory-navigation, .inventory-title, .inventory-actions, .inventory-connection, .inventory-pager, .inventory-copy { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
 .inventory-navigation, .inventory-title { justify-content: space-between; }
-.inventory-navigation { flex: 1 1 auto; gap: 10px; }
-.inventory-navigation .settings-tabs { margin: 0; }
-.inventory-target-select { display: inline-flex; align-items: center; gap: .6rem; }
+.inventory-navigation { gap: 8px 20px; margin-bottom: 16px; border-bottom: 1px solid var(--border-primary); }
+.inventory-tabs { display: flex; align-self: stretch; gap: 6px; }
+.inventory-tabs button { position: relative; padding: 9px 14px 12px; min-height: 42px; border: 0; background: transparent; color: var(--text-secondary); font-size: 14px; font-weight: 550; cursor: pointer; }
+.inventory-tabs button:first-child { padding-left: 4px; }
+.inventory-tabs button:hover, .inventory-tabs button[aria-selected="true"] { color: var(--text-primary); }
+.inventory-tabs button::after { content: ""; position: absolute; bottom: -1px; left: 12px; right: 12px; height: 3px; border-radius: 2px 2px 0 0; }
+.inventory-tabs button:first-child::after { left: 3px; }
+.inventory-tabs button:hover::after { background: var(--border-primary); }
+.inventory-tabs button[aria-selected="true"]::after { background: var(--text-primary); }
+.inventory-tabs button:focus-visible { outline-offset: -3px; border-radius: 4px; }
+.inventory-target-select { display: inline-flex; align-items: center; gap: .6rem; padding-bottom: 5px; }
 .inventory-page .inventory-target-select { color: var(--text-secondary); font-size: 12px; white-space: nowrap; }
 .inventory-page .inventory-target-select select { width: auto; font-weight: 600; }
 .inventory-page select, .inventory-page input:not([type="checkbox"]), .inventory-dialog input { font: inherit; width: 100%; min-width: 0; min-height: 36px; color: var(--text-primary); background: var(--bg-input); border: 1px solid var(--border-primary); border-radius: var(--radius-md); padding: 6px 9px; }
@@ -59,17 +65,24 @@
 .inventory-history, .inventory-receipt ul, .inventory-batch ol { max-height: 15rem; padding-left: 1.35rem; overflow: auto; }
 .inventory-batch code, .inventory-page code, .inventory-dialog code { font-family: var(--mono); user-select: all; overflow-wrap: anywhere; }
 .inventory-dialog .dialog-footer { flex-wrap: wrap; }
-.inventory-run { padding-block: 16px; }
-.inventory-run time { display: inline-flex; align-items: center; gap: 5px; font-variant-numeric: tabular-nums; }
-.inventory-run-result, .inventory-run-count { margin: 5px 0; color: var(--text-secondary); font-size: 13px; }
+.inventory-panel .inventory-run { margin: 0; padding: 0; }
+.inventory-run-summary { display: grid; grid-template-columns: minmax(0,1fr) auto 16px; align-items: center; gap: 10px; min-height: 52px; list-style: none; padding: 8px 3px; }
+.inventory-run-summary::-webkit-details-marker { display: none; }
+.inventory-run-summary:hover { background: var(--bg-hover); }
+.inventory-run-summary strong { font-size: 13px; font-weight: 600; }
+.inventory-run-description { display: grid; gap: 3px; }
+.inventory-run-result, .inventory-run-count { color: var(--text-secondary); font-size: 12px; }
+.inventory-run-summary time { font-variant-numeric: tabular-nums; }
+.inventory-run-summary > svg { color: var(--text-secondary); }
+.inventory-run[open] > .inventory-run-summary > svg { transform: rotate(180deg); }
 .inventory-run .inventory-compact-facts { display: flex; flex-wrap: wrap; gap: 12px 0; margin: 12px 0; }
 .inventory-run .inventory-compact-facts > div { min-width: 76px; padding: 0 16px; border-inline-start: 1px solid var(--border-color); }
 .inventory-run .inventory-compact-facts > div:first-child { padding-inline-start: 0; border: 0; }
 .inventory-run .inventory-compact-facts dd { font-size: 17px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .inventory-run-pending dd { color: var(--amber); }
-.inventory-run > details > summary { width: fit-content; color: var(--text-secondary); font-size: 12px; }
-.inventory-run > details[open] { padding-bottom: 3px; }
-.inventory-run-filter { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; padding-block: 6px 18px; }
+.inventory-runs.inventory-panel { padding: 0; }
+.inventory-runs > form.inventory-run-filter { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; margin: 0; padding: 3px 0 16px; }
+.inventory-run-tools { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; min-height: 36px; }
 .inventory-run-filter label { flex: 0 1 320px; }
 .inventory-run-filter .selection-text-button { min-height: 36px; }
 .inventory-runs-empty { display: grid; justify-items: center; gap: 10px; padding: 36px 12px; color: var(--text-secondary); border-top: 1px solid var(--border-color); }
@@ -80,11 +93,13 @@
 }
 @media (max-width: 540px) {
   .inventory-summary > div { padding: .55rem; font-size: 12px; }
-  .inventory-navigation { align-items: flex-start; }
-  .inventory-workspace-head { gap: 9px; padding-bottom: 10px; margin-bottom: 12px; }
-  .inventory-navigation { flex-basis: 100%; }
-  .inventory-navigation .settings-tabs { width: 100%; }
-  .inventory-navigation .settings-tabs button { flex: 1 1 auto; justify-content: center; padding-inline: 5px; }
+  .inventory-navigation { gap: 6px 8px; margin-bottom: 12px; }
+  .inventory-tabs { flex: 1 1 auto; gap: 1px; }
+  .inventory-tabs button { padding-inline: 8px; font-size: 13px; white-space: nowrap; }
+  .inventory-tabs button::after { left: 6px; right: 6px; }
+  .inventory-target-select > span { display: none; }
+  .inventory-page .inventory-target-select select { font-size: 12px; }
+  .inventory-run-filter label { flex: 1 1 100%; }
   .inventory-run .inventory-compact-facts { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); }
   .inventory-run .inventory-compact-facts > div { min-width: 0; padding-inline: 8px; }
   .inventory-run .inventory-compact-facts > div:nth-child(3n+1) { padding-inline-start: 0; border: 0; }

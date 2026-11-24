@@ -9,7 +9,8 @@ const fixedTime = "2026-11-24T01:00:00Z";
 const json = value => new Response(JSON.stringify(value), {headers:{"Content-Type":"application/json","Cache-Control":"no-store"}});
 const originalFetch = window.fetch.bind(window);
 const one = selector => document.querySelector(selector);
-const button = (label, parent = document) => [...parent.querySelectorAll("button")].find(node => node.textContent.trim() === label);
+const button = (label, parent = document) => [...parent.querySelectorAll("button")].find(node =>
+  node.textContent.trim() === label || node.getAttribute("aria-label") === label);
 const byLabel = text => [...document.querySelectorAll("label")].find(node => node.textContent.startsWith(text))?.querySelector("input,select");
 const stock = () => one('.inventory-page section[aria-label="库存"]');
 const dialog = () => one('[role="dialog"]');
@@ -31,6 +32,24 @@ function hit(label, parent = document) {
   return node;
 }
 function downEscape() { document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true})); }
+function checkTabs(current) {
+  const tabs = [...one('.inventory-page [role="tablist"]').querySelectorAll('[role="tab"]')];
+  check(tabs.map(tab => tab.textContent.trim()).join() === "库存,补充策略,运行记录", "inventory views missing or reordered");
+  for (const tab of tabs) {
+    const active = tab.textContent.trim() === current;
+    const panel = document.getElementById(tab.getAttribute("aria-controls"));
+    check(panel?.getAttribute("role") === "tabpanel" && panel.getAttribute("aria-labelledby") === tab.id,
+      "tab does not name and control its panel");
+    check(tab.getAttribute("aria-selected") === String(active) && tab.tabIndex === (active ? 0 : -1) &&
+      !!panel.getClientRects().length === active, "tab selection, focus entry or panel visibility disagrees");
+  }
+  return tabs;
+}
+function moveFocus(key, expected) {
+  const event = new KeyboardEvent("keydown", {key,bubbles:true,cancelable:true});
+  document.activeElement.dispatchEvent(event);
+  check(event.defaultPrevented && document.activeElement === expected, "tab keyboard focus did not move with " + key);
+}
 function dropFiles(target, files) {
   const transfer = new DataTransfer();
   files.forEach(file => transfer.items.add(file));
@@ -45,6 +64,7 @@ const items = Array.from({length:26},(_,n) => ({id:String(n+1).padStart(64,"0"),
 items[0].email = "x".repeat(230) + "@synthetic.invalid";
 Object.assign(items[1], {state:"deleted", configVersion:JSON.rawJSON("1152921504606846971"), policyVersion:7,
   cleanupOperationId:"synthetic-cleanup", cleanupConfigVersion:JSON.rawJSON("1152921504606846973"), cleanupPolicyVersion:12});
+items[2].state = "needs_update";
 const defaultPolicy = {quotaBasis:"sum",revision:1,enabled:false,countEnabled:true,quotaEnabled:true,targetCount:10,thresholdPercent:30,intervalMinutes:5,roundLimit:5,totalLimit:100,cooldownMinutes:5,refreshEnabled:false,cleanupEnabled:false,cleanupLimit:5,groupId:0};
 const policies = {cpa:{...defaultPolicy}, sub2api:{...defaultPolicy}};
 const connection = target => ({configured:true, baseUrl:"https://" + target + ".synthetic.invalid",revision:"saved-"+target});
@@ -141,19 +161,34 @@ async function run() {
   createRoot(one("#root")).render(<ConfirmationProvider><App/></ConfirmationProvider>);
   await until(()=>stock()?.querySelector("tbody tr"),"inventory route not mounted");
   check(one('.nav-link[title="凭证管理"][aria-current="page"]'),"inventory navigation missing");
+  const [stockTab, policyTab, runsTab] = checkTabs("库存");
+  check(![...one(".inventory-page").querySelectorAll("h1,h2,h3,dt")].some(node => ["凭证管理","需要更新"].includes(node.textContent.trim())),
+    "duplicate heading or static status heading still displayed");
   check(document.documentElement.dataset.theme===theme && document.documentElement.scrollWidth<=innerWidth+1,"initial theme or width");
   check(mutations.length===0,"opening inventory mutated state");
-  if (innerWidth < 650) {
-    const more=stock().querySelector('[aria-controls="stock-filter-options"]');
-    check(more.offsetWidth && !byLabel("库存状态").offsetWidth,"mobile starts with advanced filters open");
-    more.click();
-    await until(()=>byLabel("库存状态")?.offsetWidth,"advanced filters did not open");
-    inputValue(byLabel("库存状态"),"deleted");
-    hit("筛选",stock());
-    await until(()=>more.textContent.includes("（1）") && stock().querySelectorAll("tbody tr").length===1,"advanced filter not applied");
-    check(more.getAttribute("aria-expanded")==="false","mobile advanced filters remained open");
-    hit("重置",stock()); await until(()=>stock().querySelectorAll("tbody tr").length===25,"filter reset did not restore the inventory");
+  stockTab.focus();
+  moveFocus("ArrowLeft",runsTab);
+  moveFocus("ArrowRight",stockTab);
+  moveFocus("ArrowRight",policyTab);
+  moveFocus("End",runsTab);
+  moveFocus("Home",stockTab);
+  checkTabs("库存");
+  check(!calls.some(call => call.includes("targets/") || call.includes("runs?")), "moving tab focus read another view");
+  const more=stock().querySelector('[aria-controls="stock-filter-options"]');
+  check(more.offsetWidth && !byLabel("库存状态").offsetWidth,"advanced filters should start collapsed");
+  more.click();
+  await until(()=>byLabel("库存状态")?.offsetWidth,"advanced filters did not open");
+  const states=byLabel("库存状态");
+  for (const [state,count] of [["",26],["pending",24],["needs_update",1],["available",0]]) {
+    const option=[...states.options].find(item => item.value===state);
+    check(option?.textContent.endsWith("（"+count+"）"),"inaccurate full-inventory count for "+state);
   }
+  inputValue(states,"needs_update");
+  hit("筛选",stock());
+  await until(()=>more.textContent.includes("（1）") && stock().querySelectorAll("tbody tr").length===1,"advanced filter not applied");
+  check(more.getAttribute("aria-expanded")==="false" && document.activeElement===more,"applying filters did not collapse or return focus");
+  check(stock().querySelector("tbody tr").textContent.includes(items[2].email) && stock().querySelector("tbody tr").textContent.includes("需要更新授权"),"filtered item or its actual state missing");
+  hit("重置",stock()); await until(()=>stock().querySelectorAll("tbody tr").length===25,"filter reset did not restore the inventory");
 
   const firstFile = new File(['{"number":9007199254740993}'],"fixture1.json",{type:"application/json"});
   const secondFile = new File([JSON.stringify({refresh_token:secret})],"fixture2.json",{type:"application/json"});
@@ -224,6 +259,17 @@ async function run() {
   check(one(".inventory-page").textContent.includes("110%"),"capacity incorrectly clamped");
   const quantity = () => byLabel("目标正常数量");
   inputValue(quantity(),"15"); await until(()=>!button("保存策略").disabled,"policy remains pristine");
+  checkTabs("补充策略");
+  policyTab.focus();
+  moveFocus("ArrowRight",runsTab);
+  check(!dialog() && quantity().value === "15", "focus navigation interrupted the policy draft");
+  runsTab.click();
+  await until(()=>dialog() || runsTab.getAttribute("aria-selected") === "true","tab switch produced neither dialog nor view");
+  check(dialog()?.textContent.includes("放弃并切换"),"tab switched before dirty draft confirmation");
+  hit("取消", dialog());
+  await until(()=>!dialog() && document.activeElement === policyTab, "cancelled tab switch lost active-tab focus");
+  checkTabs("补充策略");
+  check(quantity().value === "15" && !button("保存策略").disabled, "cancelled tab switch lost the edited value");
   policies.sub2api.revision++; policies.sub2api.targetCount=12;
   hit("读取本地状态"); await until(()=>one(".inventory-page").textContent.includes("草稿已保留"),"stale draft conflict lost");
   check(quantity().value==="15" && button("保存策略").disabled,"polling overwrote draft or allowed stale save");
