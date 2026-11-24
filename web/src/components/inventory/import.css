@@ -1,10 +1,14 @@
 .batch-dialog.inventory-import-dialog {
-  width: min(640px, 100%);
-  min-width: 0;
+  display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto;
+  width: min(640px, 100%); min-width: 0; max-height: calc(100dvh - 48px); overflow: hidden;
 }
-.inventory-import-dialog .dialog-header { align-items: center; }
+.inventory-import-dialog .dialog-header { position: static; margin: 0; padding-top: 0; align-items: center; }
 .inventory-import-dialog .dialog-header h2 { letter-spacing: 0; }
-.inventory-import-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; padding-block: 16px 0; }
+.inventory-import-body {
+  display: grid; align-content: start; grid-template-columns: minmax(0, 1fr); gap: 16px; min-height: 0;
+  margin-inline: calc(0px - var(--dialog-padding)); padding: 16px var(--dialog-padding) 0;
+  overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
+}
 .inventory-import-hint, .inventory-import-limits { margin: 0; color: var(--text-secondary); font-size: 12px; }
 .inventory-import-hint { display: flex; gap: 8px; align-items: flex-start; line-height: 1.6; }
 .inventory-import-hint svg { flex: none; margin-top: 1px; }
@@ -95,11 +99,16 @@
 .inventory-import-lookup-toggle[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
 .inventory-import-lookup form:not([hidden]) { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; padding-block: 3px 6px; }
 .inventory-import-lookup .inventory-field { margin: 0; flex: 1 1 11rem; }
-.inventory-import-dialog .dialog-footer { margin-top: 4px; }
+.inventory-import-dialog .dialog-footer { position: static; margin: 0; padding-block: 14px 0; }
+@media (max-width: 760px) {
+  .batch-dialog.inventory-import-dialog { max-height: calc(100dvh - 24px); }
+}
 @media (max-width: 540px) {
-  .inventory-import-dropzone { grid-template-columns: auto minmax(0, 1fr); grid-template-areas: "icon prompt" ". browse"; gap: 7px 11px; padding: 12px; }
-  .inventory-import-drop-icon { width: 36px; height: 40px; }
-  .inventory-import-browse { justify-self: start; }
+  .inventory-import-body { gap: 12px; padding-top: 12px; }
+  .inventory-import-dropzone { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "prompt browse"; gap: 8px; padding: 12px; min-height: 82px; }
+  .inventory-import-drop-icon { display: none; }
+  .inventory-import-browse { min-height: 34px; padding: 5px 7px; }
+  .inventory-import-queue { margin-top: 12px; }
   .inventory-import-queue-heading { padding: 8px 10px; }
   .inventory-import-queue li { grid-template-columns: auto minmax(0, 1fr) auto; gap: 3px 8px; padding: 8px 7px 8px 10px; }
   .inventory-import-file-icon { grid-column: 1; grid-row: 1 / 3; }
