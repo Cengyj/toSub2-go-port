@@ -50,16 +50,16 @@ func TestFrontendManualUploadInBrowser(t *testing.T) {
 		t.Fatal("production UI bundle is incomplete")
 	}
 	for _, test := range []struct {
-		width int
-		theme string
-	}{{1440, "light"}, {390, "light"}, {390, "dark"}} {
-		t.Run(fmt.Sprintf("%d/%s", test.width, test.theme), func(t *testing.T) {
-			verifyManualUploadBrowser(t, assets, test.width, test.theme)
+		width, height int
+		theme         string
+	}{{1440, 844, "light"}, {1140, 623, "light"}, {390, 844, "light"}, {390, 844, "dark"}, {320, 568, "dark"}} {
+		t.Run(fmt.Sprintf("%dx%d/%s", test.width, test.height, test.theme), func(t *testing.T) {
+			verifyManualUploadBrowser(t, assets, test.width, test.height, test.theme)
 		})
 	}
 }
 
-func verifyManualUploadBrowser(t *testing.T, assets map[string][]byte, width int, theme string) {
+func verifyManualUploadBrowser(t *testing.T, assets map[string][]byte, width, height int, theme string) {
 	t.Helper()
 	type uploadRecord struct {
 		Target string
@@ -82,7 +82,7 @@ func verifyManualUploadBrowser(t *testing.T, assets map[string][]byte, width int
 			switch r.URL.Path {
 			case "/":
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
-				fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><iframe title="Synthetic console" style="border:0;width:%dpx;height:844px" src="/app?width=%d&amp;theme=%s"></iframe>`, width, width, theme)
+				fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><iframe title="Synthetic console" style="border:0;width:%dpx;height:%dpx" src="/app?width=%d&amp;height=%d&amp;theme=%s"></iframe>`, width, height, width, height, theme)
 				return
 			case "/app":
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -203,7 +203,32 @@ const button=label=>[...document.querySelectorAll("button")].find(node=>node.tex
 async function waitFor(test,message){for(let i=0;i<200;i++){const value=test();if(value)return value;await sleep();}throw new Error(message);}
 async function ledger(expected){const value=await fetch("/ledger").then(response=>response.json());require(value.uploads===expected,"upload count changed before confirmation or repeated after completion");}
 function dialog(){return one('[role="dialog"][aria-labelledby="manual-upload-title"]');}
-function checkLayout(){const panel=dialog(),rect=panel.getBoundingClientRect();require(window.innerWidth===Number(params.get("width")),"fixture viewport width differs");require(rect.left>=0&&rect.right<=innerWidth+1&&panel.scrollWidth<=panel.clientWidth+1,"upload dialog overflows viewport");require(document.documentElement.dataset.theme===params.get("theme"),"requested theme was not applied");}
+function checkLayout() {
+ const panel = dialog(), rect = panel.getBoundingClientRect();
+ require(innerWidth === Number(params.get("width")) && innerHeight === Number(params.get("height")), "fixture viewport size differs");
+ require(document.documentElement.dataset.theme === params.get("theme"), "requested theme was not applied");
+ require(rect.left >= 0 && rect.right <= innerWidth + 1 && rect.top >= 0 && rect.bottom <= innerHeight + 1, "upload panel overflows viewport");
+ require(panel.scrollWidth <= panel.clientWidth + 1, "upload panel scrolls horizontally");
+ // Sample the panel's own computed color. Opaque header and footer strips
+ // alone used to leave the account table visible through the entire form.
+ const context = document.createElement("canvas").getContext("2d");
+ context.fillStyle = getComputedStyle(panel).backgroundColor;
+ context.fillRect(0, 0, 1, 1);
+ require(context.getImageData(0, 0, 1, 1).data[3] === 255, "upload panel has a transparent background");
+ const title = document.getElementById(panel.getAttribute("aria-labelledby"));
+ const summary = document.getElementById(panel.getAttribute("aria-describedby"));
+ const choices = [...panel.querySelectorAll('input[type="radio"]')].map(radio => radio.labels[0]);
+ const submit = panel.querySelector('button[type="submit"]');
+ require(title && summary && choices.length === 2 && choices.every(Boolean) && submit, "dialog is missing its title, summary, destinations or submit button");
+ const top = title.getBoundingClientRect(), footer = submit.getBoundingClientRect();
+ require(top.top > rect.top && top.left > rect.left && footer.bottom < rect.bottom && footer.right < rect.right, "header or footer touches the outside of the panel");
+ require(top.bottom <= choices[0].getBoundingClientRect().top && choices.every(choice => choice.getBoundingClientRect().bottom <= footer.top), "header, choices and footer overlap");
+ for (const control of [...choices, submit]) {
+   const box = control.getBoundingClientRect();
+   const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+   require(box.width > 0 && box.height > 0 && control.contains(hit), "a destination or the confirm button is covered or out of view");
+ }
+}
 async function openRow(){const trigger=await waitFor(()=>one('button[aria-label="选择上传目标 first@example.invalid"]'),"row upload entry missing");trigger.focus();trigger.click();await waitFor(dialog,"row did not open target dialog");checkLayout();return trigger;}
 (async()=>{
  await import("./src/main.jsx");
@@ -218,7 +243,7 @@ async function openRow(){const trigger=await waitFor(()=>one('button[aria-label=
  await openRow();one('input[name="manual-upload-target"][value="cpa"]').click();await waitFor(()=>button("上传到 CPA"),"CPA selection did not change confirmation");button("取消").click();await waitFor(()=>!dialog(),"cancel did not close dialog");await ledger(0);require(!localStorage.getItem("tosub2.upload-target-v1"),"cancel saved an unconfirmed preference");
  await openRow();one('input[name="manual-upload-target"][value="cpa"]').click();const cpa=await waitFor(()=>button("上传到 CPA"),"CPA confirmation unavailable");await ledger(0);cpa.click();cpa.click();await waitFor(()=>!dialog()&&document.body.textContent.includes("CPA · 同步已完成"),"CPA upload did not complete");await ledger(1);
  one('input[aria-label="选择当前页全部任务"]').click();await sleep();
- const batch=one('button[aria-label="选择上传目标"]');require(batch&&!batch.disabled,"batch upload entry unavailable");batch.click();await waitFor(dialog,"batch did not open target dialog");checkLayout();require(dialog().textContent.includes("本次选择 2 个账号"),"batch account count missing");await ledger(1);
+ const batch=one('button[aria-label="选择上传目标"]');require(batch&&!batch.disabled,"batch upload entry unavailable");batch.click();await waitFor(dialog,"batch did not open target dialog");checkLayout();require(/2\s*个账号/.test(dialog().textContent),"batch account count missing");await ledger(1);
  one('input[name="manual-upload-target"][value="sub2api"]').click();const sub2=await waitFor(()=>button("上传到 Sub2API"),"Sub2 confirmation unavailable");await ledger(1);sub2.click();sub2.click();await waitFor(()=>!dialog()&&document.body.textContent.includes("Sub2API · 同步已完成"),"Sub2 upload did not complete");await ledger(2);
  await fetch("/capture",{method:"POST",body:JSON.stringify({ok:true})});
 })().catch(async error=>{await fetch("/capture",{method:"POST",body:JSON.stringify({ok:false,error:error.message})});});

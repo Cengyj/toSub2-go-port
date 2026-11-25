@@ -12,6 +12,57 @@
 .row-action-stack .row-delete-button { color: var(--danger); }
 .row-action-stack .row-delete-button:hover:not(:disabled) { color: var(--danger); background: var(--danger-soft); border-color: var(--danger-border); }
 .batch-dialog.relogin-action-dialog { width: min(540px, 100%); }
+.batch-dialog.account-upload-dialog {
+  width: min(480px, 100%);
+  padding: 0;
+  display: grid;
+  grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
+  overflow: hidden;
+}
+.account-upload-dialog .dialog-header, .account-upload-dialog .dialog-footer {
+  position: static;
+  margin: 0;
+  padding: 16px var(--dialog-padding);
+}
+.account-upload-dialog .dialog-header { align-items: center; }
+.account-upload-dialog .dialog-header > button { flex-shrink: 0; }
+.account-upload-body {
+  display: grid;
+  align-content: start;
+  gap: 14px;
+  min-height: 0;
+  padding: 20px var(--dialog-padding);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.account-upload-body .upload-target-picker { margin: 0; }
+.account-upload-body .upload-target-choice {
+  min-height: 64px;
+  padding: 11px 14px;
+  flex-direction: row-reverse;
+  justify-content: space-between;
+  background: var(--floating-surface);
+}
+.account-upload-body .upload-target-choice:hover:not(.is-disabled) { border-color: var(--border-hover); }
+.account-upload-body .upload-target-choice.is-selected { background: var(--accent-soft); border-color: var(--accent-text); }
+.account-upload-body .upload-target-choice.is-selected:hover { border-color: var(--accent-text); }
+.account-upload-body .upload-target-copy > span { font-size: 11px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.account-upload-effect, .account-upload-problem {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.account-upload-effect { color: var(--text-secondary); }
+.account-upload-problem { padding: 10px 12px; color: var(--amber); background: var(--amber-soft); border-radius: var(--radius-md); }
+.account-upload-effect svg, .account-upload-problem svg { flex: 0 0 15px; margin-top: 2px; }
+.account-upload-settings { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+@media (max-width: 360px) {
+  .account-upload-body .upload-target-options { grid-template-columns: 1fr; }
+}
 .authorization-method-picker { min-width: 0; margin: 16px 0; padding: 0; border: 0; }
 .authorization-method-picker legend { margin-bottom: 9px; padding: 0; color: var(--text-primary); font-size: 12px; font-weight: 600; }
 .authorization-method-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
