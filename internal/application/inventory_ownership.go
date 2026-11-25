@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"tosub2-go-port/internal/cpa"
@@ -110,6 +111,42 @@ func sub2InventoryError(err error) error {
 	default:
 		return &sub2api.AuthorizationGateError{Reason: "inventory_storage"}
 	}
+}
+
+// The scoped importer identifies the updated resource only after committing.
+// A different remote client may have rebound a stock row since its upload.
+// Report that concrete overlap without changing the confirmed upload outcome.
+func Sub2UploadReceiptNotice(ctx context.Context, repo *inventory.Repository, base string, result any) string {
+	ids, _ := sub2api.PublicUploadResult(result)["updated_account_ids"].([]int64)
+	if repo == nil || len(ids) == 0 {
+		return ""
+	}
+	instance, err := InventoryInstance("sub2api", base)
+	if err != nil {
+		return "Sub2API 已确认更新，本地未能核对目标绑定"
+	}
+	items, err := repo.Snapshot(ctx)
+	if err != nil {
+		return "Sub2API 已确认更新，本地库存绑定暂不可读取"
+	}
+	bound := make(map[string]bool)
+	for _, i := range items {
+		if i.Target == "sub2api" && i.Instance == instance && i.RemoteID != "" && i.State != "deleted" {
+			bound[i.RemoteID] = true
+		}
+	}
+	var matches []string
+	for _, id := range ids {
+		key := strconv.FormatInt(id, 10)
+		if bound[key] {
+			matches = append(matches, "#"+key)
+			delete(bound, key)
+		}
+	}
+	if len(matches) == 0 {
+		return ""
+	}
+	return "Sub2API 已更新账号 " + strings.Join(matches, "、") + "。本地库存也关联该编号，请核对远端账号归属。"
 }
 
 func BeginCPAUpload(ctx context.Context, repo *inventory.Repository, base string, account map[string]any, file *cpa.AuthFile) error {

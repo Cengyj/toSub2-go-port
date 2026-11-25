@@ -885,7 +885,9 @@ func (s *Server) createBatch(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	if req.ImportFormat != "" && req.ImportFormat != "auto" && req.ImportFormat != "mail-post" {
+	switch req.ImportFormat {
+	case "", "auto", "account", "mail-post":
+	default:
 		writeError(w, http.StatusBadRequest, "不支持的导入文本格式")
 		return
 	}
@@ -1529,6 +1531,7 @@ func (s *Server) sub2API(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		v, e := client.Upload(r.Context(), payload)
+		notice := application.Sub2UploadReceiptNotice(r.Context(), s.inventory, req.BaseURL, v)
 		if e != nil {
 			result := sub2api.PublicUploadResult(v)
 			confirmedWrites := false
@@ -1569,17 +1572,17 @@ func (s *Server) sub2API(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			writeJSON(w, http.StatusBadGateway, map[string]any{
-				"ok": false, "error": sub2api.SafeError(e), "outcome": outcome,
+				"ok": false, "error": sub2api.SafeError(e), "outcome": outcome, "inventoryNotice": notice,
 				"uncertain": sub2api.IsMutationOutcomeUnknown(e), "result": result,
 				"selected": selectedCount, "uploaded": uploadedCount, "skipped": selectedCount - uploadedCount,
 			})
 			return
 		}
 		if err := s.finishManualRepairTransfers(repairUploads, v); err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "outcome": "partial", "error": "远端同步已完成，但本地待回传状态未能保存；请刷新核实，无需重新授权", "result": sub2api.PublicUploadResult(v)})
+			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "outcome": "partial", "error": "远端同步已完成，但本地待回传状态未能保存；请刷新核实，无需重新授权", "result": sub2api.PublicUploadResult(v), "inventoryNotice": notice})
 			return
 		}
-		writeJSON(w, 200, map[string]any{"ok": true, "selected": selectedCount, "uploaded": uploadedCount, "skipped": selectedCount - uploadedCount, "groupIds": groupIDsToInts(req.GroupIDs), "result": v})
+		writeJSON(w, 200, map[string]any{"ok": true, "selected": selectedCount, "uploaded": uploadedCount, "skipped": selectedCount - uploadedCount, "groupIds": groupIDsToInts(req.GroupIDs), "result": v, "inventoryNotice": notice})
 	case "/api/sub2api/monitor/check":
 		if !s.monitor.Configuration().Enabled {
 			writeError(w, 409, "请先启用 Sub2API 号池监控")

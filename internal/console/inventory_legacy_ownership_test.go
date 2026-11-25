@@ -54,6 +54,7 @@ func seedLegacyInventoryBinding(t *testing.T, s *Server, account map[string]any,
 func TestSub2AccountSyncWithBoundInventory(t *testing.T) {
 	s, manager := newMonitorTestServer(t)
 	var writes atomic.Int32
+	var rebound atomic.Bool
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != scopedImportEndpoint {
 			t.Error("unexpected management request", r.Method, r.URL.Path)
@@ -65,6 +66,9 @@ func TestSub2AccountSyncWithBoundInventory(t *testing.T) {
 			t.Error("unexpected upload settings", err)
 		}
 		id := 42 + int(writes.Add(1))
+		if rebound.Load() {
+			id = 41
+		}
 		writeScopedReceipt(w, "updated", id)
 	}))
 	defer target.Close()
@@ -113,14 +117,31 @@ func TestSub2AccountSyncWithBoundInventory(t *testing.T) {
 		t.Fatal("remote binding lost after account rename", check)
 	}
 
+	// Another client rebound an existing numbered row to the outgoing
+	// identity. Only the committed receipt reveals what the server updated.
+	rebound.Store(true)
+	before := writes.Load()
+	w = frontendRequest(s, http.MethodPost, "/api/sub2api/upload", map[string]any{"ids": []string{job.ID}, "config": cfg}, "test")
+	var result struct {
+		OK              bool
+		InventoryNotice string
+		Result          struct{ Updated int }
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != http.StatusOK || !result.OK || result.Result.Updated != 1 || writes.Load() != before+1 || !strings.Contains(result.InventoryNotice, "#41") {
+		t.Fatalf("post-write binding notice lost confirmed receipt: %+v, %v", result, err)
+	}
 	workflow := savedManualUploadFixture(t, s, manager, "after-authorization")
 	workflow, err := manager.QueueOperation(workflow.ID, "relogin", map[string]any{"uploadAfterRelogin": true, "sub2apiConfig": cfg})
 	if err != nil {
 		t.Fatal(err)
 	}
-	before := writes.Load()
+	before = writes.Load()
 	if err := application.UploadSavedAuthorizationAtOrigin(t.Context(), s.cfg.OutputRoot, target.URL, manager, workflow, nil); err != nil || writes.Load() != before+1 {
 		t.Fatalf("sync after authorization was blocked by unrelated inventory: writes=%d error=%v", writes.Load()-before, err)
+	}
+	saved, _ := manager.Get(workflow.ID)
+	if !strings.Contains(saved.Prompt, "#41") {
+		t.Fatal("post-authorization sync lost the overlapping remote ID")
 	}
 }
 

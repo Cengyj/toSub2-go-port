@@ -239,6 +239,10 @@ func (c *Client) upsertOAuthAccounts(ctx context.Context, payload any, key strin
 		result[action] = result[action].(float64) + 1
 		result["success"] = result["success"].(float64) + 1
 		result["account_ids"] = append(result["account_ids"].([]any), id)
+		if action == "updated" {
+			ids, _ := result["updated_account_ids"].([]any)
+			result["updated_account_ids"] = append(ids, id)
+		}
 	}
 	return result, nil
 }

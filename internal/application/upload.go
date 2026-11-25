@@ -180,7 +180,10 @@ func UploadSavedAuthorizationAtOrigin(ctx context.Context, root, origin string, 
 	if err != nil {
 		return err
 	}
-	_, err = sub2api.New(cfg).Upload(ctx, payload)
+	result, err := sub2api.New(cfg).Upload(ctx, payload)
+	if notice := Sub2UploadReceiptNotice(ctx, repo, base, result); notice != "" {
+		manager.Emit(jobs.JobEvent{JobID: job.ID, Stage: "relogin_upload", Prompt: notice})
+	}
 	if err != nil {
 		return &workflowUploadError{message: sub2api.SafeError(err), cause: err, uncertain: sub2api.IsMutationOutcomeUnknown(err)}
 	}

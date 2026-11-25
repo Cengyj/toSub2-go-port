@@ -139,6 +139,7 @@ func TestLocalBatchImportIgnoresBrokenMailAndProxyDocuments(t *testing.T) {
 	for _, fixture := range []struct{ text, format, email string }{
 		{"text@example.invalid----Fixture-Password9!----JBSWY3DPEHPK3PXP", "", "text@example.invalid"},
 		{"body@example.invalid----opaque-fixture-body", "mail-post", "body@example.invalid"},
+		{"password@example.invalid----key=value", "account", "password@example.invalid"},
 	} {
 		w := frontendRequest(s, http.MethodPost, "/api/jobs/batch", map[string]any{"text": fixture.text, "importFormat": fixture.format}, "test")
 		j, ok := m.FindByEmail(fixture.email)
@@ -146,6 +147,9 @@ func TestLocalBatchImportIgnoresBrokenMailAndProxyDocuments(t *testing.T) {
 			t.Fatalf("local import depended on connection settings or enqueued account, HTTP %d", w.Code)
 		}
 		input, _ := m.InputCopy(j.ID)
+		if fixture.format == "account" && (input["password"] != "key=value" || input["mailRequestBody"] != "") {
+			t.Fatal("explicit password format reinterpreted the password as a mailbox body")
+		}
 		if fixture.format == "mail-post" && input["mailRequestBody"] != "opaque-fixture-body" {
 			t.Fatal("explicit mailbox request was lost")
 		}

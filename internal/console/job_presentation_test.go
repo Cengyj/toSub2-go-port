@@ -347,6 +347,8 @@ func TestMonitorAndUploadPresentationDoNotPaintPartialResultsGreen(t *testing.T)
 		if (partial.tone !== "warning" || !partial.text.includes("新增 1 条") || !partial.text.includes("更新 2 条") || !partial.text.includes("失败 1 条")) throw new Error("partial upload appears successful");
 		const failedUpload = Presentation.describeUpload({}, {error:"synthetic upload timeout"});
 		if (failedUpload.tone !== "warning") throw new Error("uncertain upload appears complete");
+		const rebound = Presentation.describeUpload({ok:true,result:{success:1,updated:1},inventoryNotice:"请核对库存绑定 #41"});
+		if (rebound.tone !== "warning" || rebound.label !== "同步已完成" || !rebound.text.includes("#41")) throw new Error("upload receipt lost confirmed result or binding notice");
 		const skipped = Presentation.describeUpload({skipped:2,result:{created:1,updated:0,failed:0,skipped:1}});
 		if (skipped.tone !== "warning" || !skipped.text.includes("跳过 3 条")) throw new Error("skipped upload appears fully successful or loses skipped count");
 		const directSkipped = Presentation.describeUpload({created:1,updated:0,skipped:1});

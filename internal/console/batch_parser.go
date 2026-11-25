@@ -467,7 +467,7 @@ func parseBatchEntriesAt(raw, operation string, common map[string]any, format st
 		}
 		var entry createRequest
 		var err error
-		postBody := format == "mail-post" || hasEncodedMailboxBody(line)
+		postBody := format == "mail-post" || format != "account" && hasEncodedMailboxBody(line)
 		line, expiry, err := accountExpirySuffix(line, postBody, zone, now)
 		if err != nil {
 			return nil, fmt.Errorf("第%d行%s", index+1, err.Error())

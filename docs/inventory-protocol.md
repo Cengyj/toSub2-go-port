@@ -34,6 +34,8 @@
 
 账号管理的手动上传和授权后的 Sub2API 同步使用受限导入，逐账号返回新增或更新。同一实例已有库存上传记录时，其他账号仍可正常同步。发送前会检查本地 token 指纹和授权身份。可刷新授权还要核对目标工作区与成员，同一工作区中的不同已知成员分别处理；缺少成员身份时，上游可能按工作区更新已有记录，因此仅暂停与该工作区库存绑定或待核实派发重合的同步。仅含 access token 的导入由上游按该 token 匹配。服务端在事务中选择并复核更新对象，受限协议无法预先指定候选账号 ID。若其他客户端改变远端记录的授权归属，本地只能根据已知绑定检查。号池巡检可列出错误记录，字段不足以核对授权身份时在目标服务核对。[上游候选匹配](https://github.com/Cengyj/sub2api/blob/d2b22bc5520388ee435278f08d634ed0c878f75e/backend/internal/repository/custom_admin_key_scope.go#L165-L251) · [事务内身份复核](https://github.com/Cengyj/sub2api/blob/d2b22bc5520388ee435278f08d634ed0c878f75e/backend/internal/handler/admin/custom_admin_key_codex_import.go#L132-L164)
 
+如果更新回执中的远端编号已关联本地库存，账号管理会照实显示已更新的数量和需核对的编号。授权后同步也会把这个编号写入任务日志。核对使用同一次上传的回执和本地记录。
+
 ## 观察、派发与清理
 
 | 能力 | CPA 8.0.76 | Sub2API 2.25.0 |

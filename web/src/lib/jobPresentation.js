@@ -619,12 +619,13 @@ export function describeUpload(result = {}, { running = false, error = "", targe
   if (unknown) parts.push(`结果未知 ${unknown} 条`);
   if (notAttempted) parts.push(`未执行 ${notAttempted} 条`);
   if (failure) parts.push(failure);
+  if (result.inventoryNotice) parts.push(message(result.inventoryNotice));
   if (uncertain) parts.push(target === "cpa" ? "请先核实 CPA 授权文件，避免重复推送" : "请先核实远端账号状态，避免重复创建");
   const incomplete = Boolean(failed || notAttempted || failure || result.ok === false || recoveryIncomplete);
   const label = uncertain ? (completed ? "部分同步 · 结果待核实" : recoveryIncomplete ? "授权已更新 · 状态恢复待核实" : "同步结果待核实")
     : incomplete ? (completed ? "部分同步未完成" : recoveryIncomplete ? "授权已更新 · 状态恢复未完成" : "同步未完成")
     : completed ? (skipped ? "同步完成 · 有跳过" : "同步已完成")
     : skipped ? "已跳过 · 未执行同步" : "同步结果待确认";
-  const tone = uncertain || incomplete || !completed && !skipped ? "warning" : skipped ? (completed ? "warning" : "neutral") : "success";
+  const tone = uncertain || incomplete || result.inventoryNotice || !completed && !skipped ? "warning" : skipped ? (completed ? "warning" : "neutral") : "success";
   return { label, tone, icon: tone === "success" ? "CheckCircle2" : "CircleAlert", spinning: false, text: parts.join("，") };
 }

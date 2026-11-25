@@ -198,7 +198,7 @@ export function useAccountCommands({ token, features, accounts, settings, feedba
     }
     try {
       sending();
-      const data = await apiFetch(token, "/api/jobs/batch", { method: "POST", body: JSON.stringify({ text, timeZone: browserTimeZone(), ...(batchFormat === "mail-post" ? { importFormat: "mail-post" } : {}) }) });
+      const data = await apiFetch(token, "/api/jobs/batch", { method: "POST", body: JSON.stringify({ text, timeZone: browserTimeZone(), ...(batchFormat !== "auto" ? { importFormat: batchFormat } : {}) }) });
       if (!owns(attempt)) return;
       const receipt = decodeImportReceipt(data, countBatchLines(text));
       adopt(receipt);
@@ -400,7 +400,7 @@ export function useAccountCommands({ token, features, accounts, settings, feedba
 
   return { ...view,
     setEmail: email => publish({ email }), setBatchText: batchText => { if (view.batchScope === session.view.batchScope) publish({ batchText }); }, setBatchError: batchError => publish({ batchError }),
-    setBatchFormat: value => { if (!session.pending && view.batchScope === session.view.batchScope) publish({ batchFormat: value === "mail-post" ? value : "auto" }); },
+    setBatchFormat: value => { if (!session.pending && view.batchScope === session.view.batchScope) publish({ batchFormat: ["account", "mail-post"].includes(value) ? value : "auto" }); },
     setBatchOpen: batchOpen => { if (batchOpen ? canOpen() : current() && !session.pending && view.batchScope === session.view.batchScope) publish({ batchOpen, batchScope: batchOpen ? {} : null, batchFormat: "auto" }); },
     clearDrafts: () => { if (current() && !session.pending) publish(emptyView()); },
     setTotpAction: () => closeDialog("totpAction"), setReloginAction: () => closeDialog("reloginAction"), setManualUploadAction: () => closeDialog("manualUploadAction"),

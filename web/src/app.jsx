@@ -666,6 +666,7 @@ export function App() {
               <span>文本格式</span>
               <select value={batchFormat} onChange={event => setBatchFormat(event.target.value)} disabled={batchBusy}>
                 <option value="auto">自动识别</option>
+                <option value="account">账号密码格式</option>
                 <option value="mail-post">指定 POST 收码请求体</option>
               </select>
             </label>

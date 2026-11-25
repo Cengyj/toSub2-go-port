@@ -24,7 +24,7 @@ func PublicUploadResult(raw any) map[string]any {
 			out[k] = v
 		}
 	}
-	for _, k := range []string{"ids", "account_ids"} {
+	for _, k := range []string{"ids", "account_ids", "updated_account_ids"} {
 		if a, ok := m[k].([]any); ok {
 			ids := []int64{}
 			for _, v := range a {
