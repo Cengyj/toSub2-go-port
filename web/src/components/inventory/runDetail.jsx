@@ -64,43 +64,45 @@ function quotaLabel(observation, policy) {
 function CheckSummary({observation, policy, waiting, showRules, rechecked}) {
   const count = comparison(observation, policy, "count", waiting);
   const quota = comparison(observation, policy, "quota", waiting);
-  const prefix = rechecked ? "起始" : "";
   return <span className="inventory-run-metrics" aria-label={rechecked ? "起始观察指标" : "本轮观察指标"}>
-    <span className="inventory-run-metric">
-      <span className="inventory-run-label">{rechecked ? "起始 OAuth 记录" : "远端 OAuth 记录"}</span>
-      <span className="inventory-run-value">{observedValue(observation, waiting)}</span>
-      {observation && !observation.complete && <small>范围待核实</small>}
-    </span>
-    {[["正常数量", count], [quotaLabel(observation, policy), quota]].map(([label, metric]) =>
-      <span className="inventory-run-metric" key={label}>
-        <span className="inventory-run-label">{prefix}{label}</span>
-        <span className="inventory-run-value" data-tone={showRules ? metric.tone : undefined}>{metric.value}</span>
-        {showRules && <small>{metric.target}{metric.verdict && <> · <span data-tone={metric.tone}>{metric.verdict}</span></>}</small>}
-      </span>)}
+    {rechecked && <span className="inventory-run-start-label">起始</span>}
+    <span>OAuth <b>{observedValue(observation, waiting)}</b>{observation && !observation.complete && " · 范围待核实"}</span>
+    {[["正常", count], [quotaLabel(observation, policy) === "合计剩余额度" ? "额度" : "额度（旧规则）", quota]].map(([label, metric]) =>
+      <span key={label} title={showRules ? metric.verdict : undefined}>{label} <b>{metric.value}</b>{showRules && <> / {metric.target}{metric.verdict === "已关闭" && " · 已关闭"}</>}</span>)}
   </span>;
 }
 
-function RunObservation({title, observation, policy, showRules}) {
-  if (!observation) return null;
-  const count = comparison(observation, policy, "count", false);
-  const quota = comparison(observation, policy, "quota", false);
+function ObservationNotes({observation, title}) {
   const plans = Object.entries(observation.plans || {});
-  return <section className="inventory-run-observation" aria-label={title}>
-    <div className="inventory-run-subheading"><h4>{title}</h4><time dateTime={observation.at}>{timeText(observation.at)}</time></div>
-    <dl className="inventory-run-observation-values">
-      <div><dt>远端 OAuth 记录</dt><dd>{observedValue(observation, false)}</dd></div>
-      {[["正常数量", count], [quotaLabel(observation, policy), quota]].map(([label, metric]) => <div key={label}>
-        <dt>{label}</dt><dd>{metric.value}{showRules && metric.verdict && <span data-tone={metric.tone}> · {metric.verdict}</span>}</dd>
-      </div>)}
-    </dl>
-    <p className="inventory-run-evidence">
-      {showRules && count.deficit && <span>正常数量还差 {count.deficit}</span>}
-      {showRules && quota.deficit && <span>合计额度还差 {quota.deficit}</span>}
-      {observation.complete && !observation.countComplete && Number.isInteger(observation.normal) && <span>已确认正常 {amount(observation.normal, "条")}</span>}
-      {observation.complete && Number.isInteger(observation.abnormal) && <span>异常 {amount(observation.abnormal, "条")}</span>}
-      {observation.complete && Number.isInteger(observation.unknown) && <span>未知 {amount(observation.unknown, "条")}</span>}
-    </p>
-    {plans.length > 0 && <p className="inventory-run-plans">套餐 {plans.map(([plan, count]) => (plan || "未知套餐") + " × " + numberText.format(count)).join(" · ")}</p>}
+  return <p className="inventory-run-evidence">
+    <span>{title}</span>
+    {!observation.complete && <span>范围待核实</span>}
+    {observation.complete && !observation.countComplete && Number.isInteger(observation.normal) && <span>已确认正常 {amount(observation.normal, "条")}</span>}
+    {observation.complete && Number.isInteger(observation.abnormal) && <span>异常 {amount(observation.abnormal, "条")}</span>}
+    {observation.complete && Number.isInteger(observation.unknown) && <span>未知 {amount(observation.unknown, "条")}</span>}
+    {plans.length > 0 && <span>套餐 {plans.map(([plan,count]) => (plan || "未知套餐") + " × " + numberText.format(count)).join(" · ")}</span>}
+  </p>;
+}
+
+function ObservationComparison({first, last, rechecked, policy, showRules}) {
+  if (!first) return null;
+  const samples = rechecked ? [first,last] : [first];
+  const titles = rechecked ? ["起始观察","派发后核实"] : ["本轮观察"];
+  const rows = [["records","OAuth 记录"],["count","正常数量"],["quota",quotaLabel(first, policy)]];
+  return <section className="inventory-run-observations">
+    <table className="inventory-run-comparison" aria-label="数量与额度对照">
+      <caption>{samples.map((obs,index) => <span key={titles[index]}>{titles[index]} <time dateTime={obs.at}>{timeText(obs.at)}</time></span>)}</caption>
+      <thead><tr><th scope="col">观察项</th>{titles.map(title => <th key={title} scope="col">{title}</th>)}{showRules && <th scope="col">设定</th>}</tr></thead>
+      <tbody>{rows.map(([kind,label]) => <tr key={kind} data-metric={kind}>
+        <th scope="row">{label}</th>
+        {samples.map((obs,index) => {
+          const metric = kind === "records" ? null : comparison(obs,policy,kind,false);
+          return <td key={titles[index]}><span>{metric ? metric.value : observedValue(obs,false)}</span>{showRules && metric?.verdict && <small>{metric.verdict}{metric.deficit && " · 还差 " + metric.deficit}</small>}</td>;
+        })}
+        {showRules && <td>{kind === "records" ? "—" : comparison(first,policy,kind,false).target}</td>}
+      </tr>)}</tbody>
+    </table>
+    {samples.map((obs,index) => <ObservationNotes key={titles[index]} title={titles[index]} observation={obs}/>)}
   </section>;
 }
 
@@ -164,15 +166,18 @@ function outcome(run) {
   return {label, tone};
 }
 
-function RunOutcome({run, cleanup, observeOnly}) {
+function RunOutcome({run}) {
   const status = outcome(run);
-  let detail = observeOnly ? "仅观察" : run.action?.includes("preview") ? "计划 " + amount(run.planned, "条")
-    : cleanup ? "清理 " + amount(run.cleaned, "条") : "保存 " + amount(run.accepted, "条");
-  if (run.pending > 0) detail += " · 待核实 " + amount(run.pending, "条");
-  return <span className="inventory-run-outcome">
-    <span className="inventory-run-status" data-tone={status.tone} title={reasonText(run.code)}><i aria-hidden="true"/>{status.label}</span>
-    <small>{detail}</small>
-  </span>;
+  return <span className="inventory-run-status" data-tone={status.tone} title={reasonText(run.code)}><i aria-hidden="true"/>{status.label}</span>;
+}
+
+function DispatchSummary({run, cleanup, observeOnly}) {
+  if (observeOnly) return run.pending > 0 ? <span className="inventory-run-dispatch">待核实操作 {amount(run.pending,"条")}</span> : null;
+  const preview = run.action?.includes("preview");
+  const parts = preview ? [["计划",run.planned]] : cleanup ? [["已清理",run.cleaned]] : [["已保存",run.accepted]];
+  if (run.pending > 0) parts.push(["待核实操作",run.pending]);
+  if (run.remaining > 0 && !preview) parts.push(["未执行",run.remaining]);
+  return <span className="inventory-run-dispatch">{parts.map(([label,n])=>label + " " + amount(n,"条")).join(" · ")}</span>;
 }
 
 export function RunDetail({run, showTarget = false}) {
@@ -189,24 +194,24 @@ export function RunDetail({run, showTarget = false}) {
   const trigger = deficitReasons.has(run.trigger) && run.trigger !== run.code ? run.trigger : "";
   return <details className="inventory-run" data-action={run.action}>
     <summary className="inventory-run-summary">
+      <time className="inventory-run-time" dateTime={run.at}>{timeText(run.at)}</time>
       <span className="inventory-run-description">
-        <strong>{showTarget && targetName(run.target) + " · "}{actionNames[run.action] || "巡检"}</strong>
-        <time dateTime={run.at}>{timeText(run.at)}</time>
+        <strong>{actionNames[run.action] || "巡检"}</strong>
+        {showTarget && <span className="inventory-run-target-label">{targetName(run.target)}</span>}
+        <RunOutcome run={run}/>
       </span>
-      {manual
-        ? <span className="inventory-run-manual-summary">{[["选中凭证",run.planned],["实际派发",run.dispatched],["确认保存",run.accepted]].map(([label,value]) => <span key={label}><span>{label}</span><b>{amount(value,"条")}</b></span>)}</span>
-        : <CheckSummary observation={first} policy={policy} waiting={waiting} showRules={!cleanup} rechecked={rechecked}/>}
-      <RunOutcome run={run} cleanup={cleanup} observeOnly={observeOnly}/>
+      <span className="inventory-run-brief">
+        {manual ? <span className="inventory-run-manual-summary">选中 <b>{amount(run.planned,"条")}</b><span>派发 <b>{amount(run.dispatched,"条")}</b></span></span>
+          : <CheckSummary observation={first} policy={policy} waiting={waiting} showRules={!cleanup} rechecked={rechecked}/>}
+        <DispatchSummary run={run} cleanup={cleanup} observeOnly={observeOnly}/>
+      </span>
       <ChevronDown className="inventory-run-chevron" size={16} aria-hidden="true"/>
     </summary>
     <div className="inventory-run-body">
       <p className="inventory-run-result">{waiting ? "本轮正在运行。" : reasonText(run.code)}{trigger && <span>触发原因：{reasonText(trigger)}</span>}</p>
       {!manual && <>
         <div className="inventory-run-context"><span>{scopeText(run.target, policy)} · {scopeSource}</span></div>
-        <div className="inventory-run-observations">
-          <RunObservation title={rechecked ? "起始观察" : "本轮观察"} observation={first} policy={policy} showRules={!cleanup}/>
-          {rechecked && <RunObservation title="派发后核实" observation={last} policy={policy} showRules={!cleanup}/>}
-        </div>
+        <ObservationComparison first={first} last={last} rechecked={rechecked} policy={policy} showRules={!cleanup}/>
       </>}
       {!observeOnly && <RunExecution run={run} cleanup={cleanup} manual={manual}/>}
       {manual && run.results?.length > 0 && <details className="inventory-run-diagnostics inventory-run-upload-details">

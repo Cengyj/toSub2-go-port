@@ -663,8 +663,8 @@ async function run() {
   check(button("执行补充").disabled && !document.body.textContent.includes(secret),"run replay or transport diagnostic");
   hit("运行记录"); await until(()=>one('[aria-label="全部目标运行记录"] .inventory-run'),"record missing");
   check(!targetSelect() && !scopeSelect(),"run history exposes target-specific policy controls");
-  const titles = [...document.querySelectorAll(".inventory-run-summary strong")].map(node=>node.textContent);
-  check(titles.some(title=>title.startsWith("CPA · ")) && titles.some(title=>title.startsWith("Sub2API · ")), "combined run history did not identify both targets");
+  const targets = [...document.querySelectorAll(".inventory-run-target-label")].map(node=>node.textContent);
+  check(targets.includes("CPA") && targets.includes("Sub2API"), "combined run history did not identify both targets");
   hit("补充策略"); await until(()=>button("核对本地回执"),"unverified run forgotten across views");
   hit("核对本地回执"); await until(()=>one(".inventory-page").textContent.includes("操作已受理，等待最终回执"),"ongoing receipt treated as final");
   check(button("执行补充").disabled,"ongoing receipt released mutation");
@@ -705,7 +705,7 @@ async function run() {
   inputValue(runTarget,"sub2api");
   await until(()=>historyRows().length===runs.filter(row=>row.target==="sub2api").length,"history target did not filter on server");
   releaseHistory(); await delay();
-  check(historyRows().every(row=>row.querySelector("strong").textContent.startsWith("Sub2API · ")),"late history reply replaced selected target");
+  check(historyRows().every(row=>row.querySelector(".inventory-run-target-label")?.textContent==="Sub2API"),"late history reply replaced selected target");
   const originalRunCount=runs.length;
   const firstHistory={...runs.at(-1),target:"sub2api",action:"automatic",code:"running",finishedAt:undefined,operationId:"fixture-history-running"};
   runs.unshift(firstHistory, ...Array.from({length:18},(_,index)=>({...firstHistory,operationId:"fixture-history-page-"+index,code:"satisfied",finishedAt:fixedTime})));
@@ -728,7 +728,7 @@ async function run() {
   await until(()=>historyRows().length===runs.length-15 && !button("上一页").disabled,"second history page missing");
   inputValue(runTarget,"cpa");
   await until(()=>historyRows().length===runs.filter(row=>row.target==="cpa").length,"target change did not reset page");
-  check(button("上一页").disabled && historyRows().every(row=>row.querySelector("strong").textContent.startsWith("CPA · ")),"target filter kept old pagination");
+  check(button("上一页").disabled && historyRows().every(row=>row.querySelector(".inventory-run-target-label")?.textContent==="CPA"),"target filter kept old pagination");
   runs.splice(0,runs.length-originalRunCount);
   inputValue(runTarget,"");
   await until(()=>historyRows().length===originalRunCount,"history did not restore after paging");
