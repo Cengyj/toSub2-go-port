@@ -65,11 +65,11 @@ function CheckSummary({observation, policy, waiting, showRules, rechecked}) {
   const count = comparison(observation, policy, "count", waiting);
   const quota = comparison(observation, policy, "quota", waiting);
   const prefix = rechecked ? "起始" : "";
-  return <span className="inventory-run-metrics">
+  return <span className="inventory-run-metrics" aria-label={rechecked ? "起始观察指标" : "本轮观察指标"}>
     <span className="inventory-run-metric">
       <span className="inventory-run-label">{rechecked ? "起始 OAuth 记录" : "远端 OAuth 记录"}</span>
       <span className="inventory-run-value">{observedValue(observation, waiting)}</span>
-      {observation && !observation.complete && Number.isInteger(observation.observedRecords) && <small>范围待核实</small>}
+      {observation && !observation.complete && <small>范围待核实</small>}
     </span>
     {[["正常数量", count], [quotaLabel(observation, policy), quota]].map(([label, metric]) =>
       <span className="inventory-run-metric" key={label}>
@@ -80,19 +80,19 @@ function CheckSummary({observation, policy, waiting, showRules, rechecked}) {
   </span>;
 }
 
-function RunObservation({title, observation, policy, showRules, recheck = false}) {
+function RunObservation({title, observation, policy, showRules}) {
   if (!observation) return null;
   const count = comparison(observation, policy, "count", false);
   const quota = comparison(observation, policy, "quota", false);
   const plans = Object.entries(observation.plans || {});
   return <section className="inventory-run-observation" aria-label={title}>
     <div className="inventory-run-subheading"><h4>{title}</h4><time dateTime={observation.at}>{timeText(observation.at)}</time></div>
-    {recheck && <dl className="inventory-run-observation-values">
+    <dl className="inventory-run-observation-values">
       <div><dt>远端 OAuth 记录</dt><dd>{observedValue(observation, false)}</dd></div>
       {[["正常数量", count], [quotaLabel(observation, policy), quota]].map(([label, metric]) => <div key={label}>
         <dt>{label}</dt><dd>{metric.value}{showRules && metric.verdict && <span data-tone={metric.tone}> · {metric.verdict}</span>}</dd>
       </div>)}
-    </dl>}
+    </dl>
     <p className="inventory-run-evidence">
       {showRules && count.deficit && <span>正常数量还差 {count.deficit}</span>}
       {showRules && quota.deficit && <span>合计额度还差 {quota.deficit}</span>}
@@ -100,7 +100,7 @@ function RunObservation({title, observation, policy, showRules, recheck = false}
       {observation.complete && Number.isInteger(observation.abnormal) && <span>异常 {amount(observation.abnormal, "条")}</span>}
       {observation.complete && Number.isInteger(observation.unknown) && <span>未知 {amount(observation.unknown, "条")}</span>}
     </p>
-    {plans.length > 0 && <p className="inventory-run-plans">套餐构成 {plans.map(([plan, count]) => (plan || "未知套餐") + " × " + numberText.format(count)).join(" · ")}</p>}
+    {plans.length > 0 && <p className="inventory-run-plans">套餐 {plans.map(([plan, count]) => (plan || "未知套餐") + " × " + numberText.format(count)).join(" · ")}</p>}
   </section>;
 }
 
@@ -128,6 +128,53 @@ function RunExecution({run, cleanup, manual}) {
   </dl>;
 }
 
+// These labels describe the recorded operation, never the health of every
+// remote credential. Unknown receipts and ongoing work stay distinct.
+function outcome(run) {
+  if (run.code === "started" || run.code === "running") return {label:"运行中", tone:"running"};
+  if (run.pending > 0 && ["cleanup_complete", "satisfied", "manual_upload_complete"].includes(run.code)) {
+    return {label:"部分完成，待核实", tone:"low"};
+  }
+  const labels = {
+    satisfied:["条件已达标", "good"], gap_rechecked:["已无缺口", "good"],
+    manual_upload_complete:["上传已核实", "good"], manual_upload_partial:["部分完成", "low"],
+    plan_ready:["预览已生成", "neutral"], cleanup_plan_ready:["预览已生成", "neutral"],
+    cleanup_complete:["清理巡检完成", "neutral"], cleanup_limit:["达到清理上限", "low"],
+    count_low:["数量不足", "low"], quota_low:["额度不足", "low"], count_and_quota_low:["数量与额度不足", "low"],
+    inventory_empty:["库存不足", "low"], inventory_limited:["库存不足", "low"],
+    round_limit:["达到单轮上限", "low"], total_limit:["达到总量上限", "low"],
+    cooldown:["冷却中", "neutral"], disabled:["策略已关闭", "neutral"], maintenance:["维护中", "neutral"], paused:["已暂停", "neutral"],
+    management_denied:["管理连接被拒绝", "danger"], observation_failed:["观察失败", "danger"],
+    upload_rejected:["上传被拒绝", "danger"], cleanup_blocked:["清理未执行", "low"],
+    verification_pending:["等待核实", "low"], upload_result_unknown:["上传待核实", "low"],
+    quota_incomplete:["额度待核实", "low"], count_incomplete:["数量待核实", "low"], incomplete:["范围待核实", "low"],
+    interrupted_check_receipts:["运行已中断", "low"], local_commit_pending:["本地记录待恢复", "low"],
+    revision_changed:["配置已变化", "neutral"], connection_required:["待配置连接", "neutral"],
+    upload_unsent:["尚未上传", "low"], remote_exists:["远端已存在", "neutral"],
+    authorization_expired:["授权已过期", "low"], quality_gate_blocked:["质量检查未通过", "low"],
+    refresh_rejected:["刷新被拒绝", "danger"], refresh_result_unknown:["刷新待核实", "low"], refresh_save_pending:["新授权待保存", "low"],
+    material_unreadable:["材料无法读取", "danger"], material_missing:["材料缺失", "danger"],
+    inventory_unavailable:["库存无法读取", "danger"], inventory_conflict:["库存状态已变化", "low"],
+    account_busy:["账号正在处理", "neutral"], account_guard_blocked:["账号操作冲突", "low"],
+    delete_result_unknown:["清理待核实", "low"], local_write_failed:["本地写入失败", "danger"],
+    range_incomplete:["范围待核实", "low"], identity_conflict:["身份冲突", "low"],
+  };
+  if (run.code === "satisfied" && run.accepted > 0) return {label:"补充后达标", tone:"good"};
+  const [label, tone] = Object.hasOwn(labels, run.code) ? labels[run.code] : codeText(run.code) ? ["未完成", "low"] : ["结果待核实", "unknown"];
+  return {label, tone};
+}
+
+function RunOutcome({run, cleanup, observeOnly}) {
+  const status = outcome(run);
+  let detail = observeOnly ? "仅观察" : run.action?.includes("preview") ? "计划 " + amount(run.planned, "条")
+    : cleanup ? "清理 " + amount(run.cleaned, "条") : "保存 " + amount(run.accepted, "条");
+  if (run.pending > 0) detail += " · 待核实 " + amount(run.pending, "条");
+  return <span className="inventory-run-outcome">
+    <span className="inventory-run-status" data-tone={status.tone} title={reasonText(run.code)}><i aria-hidden="true"/>{status.label}</span>
+    <small>{detail}</small>
+  </span>;
+}
+
 export function RunDetail({run, showTarget = false}) {
   if (!run?.operationId) return <p className="inventory-muted">尚无运行记录</p>;
   const manual = run.action === "manual-upload";
@@ -140,32 +187,34 @@ export function RunDetail({run, showTarget = false}) {
   const rechecked = first && last && observationValues.some(key => first[key] !== last[key]);
   const scopeSource = sourceScopes[policy?.sourceScope || first?.sourceScope] || "统计来源未记录";
   const trigger = deficitReasons.has(run.trigger) && run.trigger !== run.code ? run.trigger : "";
-  return <details className="inventory-run">
+  return <details className="inventory-run" data-action={run.action}>
     <summary className="inventory-run-summary">
       <span className="inventory-run-description">
         <strong>{showTarget && targetName(run.target) + " · "}{actionNames[run.action] || "巡检"}</strong>
-        <span className="inventory-run-result">{waiting ? "本轮正在运行" : reasonText(run.code)}</span>
+        <time dateTime={run.at}>{timeText(run.at)}</time>
       </span>
-      <time dateTime={run.at}>{timeText(run.at)}</time><ChevronDown size={16} aria-hidden="true"/>
       {manual
-        ? <span className="inventory-run-manual-summary">选中 {amount(run.planned, "条")} · 确认保存 {amount(run.accepted, "条")}{run.pending > 0 && " · 待核实 " + amount(run.pending, "条")}</span>
+        ? <span className="inventory-run-manual-summary">{[["选中凭证",run.planned],["实际派发",run.dispatched],["确认保存",run.accepted]].map(([label,value]) => <span key={label}><span>{label}</span><b>{amount(value,"条")}</b></span>)}</span>
         : <CheckSummary observation={first} policy={policy} waiting={waiting} showRules={!cleanup} rechecked={rechecked}/>}
+      <RunOutcome run={run} cleanup={cleanup} observeOnly={observeOnly}/>
+      <ChevronDown className="inventory-run-chevron" size={16} aria-hidden="true"/>
     </summary>
     <div className="inventory-run-body">
+      <p className="inventory-run-result">{waiting ? "本轮正在运行。" : reasonText(run.code)}{trigger && <span>触发原因：{reasonText(trigger)}</span>}</p>
       {!manual && <>
-        <div className="inventory-run-context"><span>{scopeText(run.target, policy)} · {scopeSource}</span>
-          {trigger && <span>触发原因 · {reasonText(trigger)}</span>}
+        <div className="inventory-run-context"><span>{scopeText(run.target, policy)} · {scopeSource}</span></div>
+        <div className="inventory-run-observations">
+          <RunObservation title={rechecked ? "起始观察" : "本轮观察"} observation={first} policy={policy} showRules={!cleanup}/>
+          {rechecked && <RunObservation title="派发后核实" observation={last} policy={policy} showRules={!cleanup}/>}
         </div>
-        <RunObservation title={rechecked ? "起始观察" : "本轮观察"} observation={first} policy={policy} showRules={!cleanup}/>
-        {rechecked && <RunObservation title="派发后核实" observation={last} policy={policy} showRules={!cleanup} recheck/>}
       </>}
       {!observeOnly && <RunExecution run={run} cleanup={cleanup} manual={manual}/>}
-      {manual && run.results?.length > 0 && <UploadResults results={run.results}/>}
-      {run.claims?.length > 0 && <><h4>本轮领取</h4><ul className="inventory-run-claims">{run.claims.map(claim => <li key={claim.operationId}>
-        库存 <code>{claim.id}</code> · 授权代际 {claim.generation}<br/>操作 <code>{claim.operationId}</code> <CopyButton value={claim.operationId}/>
-      </li>)}</ul></>}
+      {manual && run.results?.length > 0 && <details className="inventory-run-diagnostics inventory-run-upload-details">
+        <summary>逐条上传结果 · {run.results.length} 条<ChevronDown size={13} aria-hidden="true"/></summary>
+        <UploadResults results={run.results}/>
+      </details>}
       <details className="inventory-run-diagnostics">
-        <summary>操作详情</summary>
+        <summary>操作与凭证明细<ChevronDown size={13} aria-hidden="true"/></summary>
         <dl className="inventory-facts">
           <div><dt>操作编号</dt><dd><code>{run.operationId}</code> <CopyButton value={run.operationId}/></dd></div>
           <div><dt>策略 / 配置版本</dt><dd>{run.policyRevision ?? "—"} / {run.configRevision || "—"}</dd></div>
@@ -176,6 +225,9 @@ export function RunDetail({run, showTarget = false}) {
           {run.inspectionCode && <div><dt>巡检状态记录</dt><dd>{reasonText(run.inspectionCode)}</dd></div>}
           {run.finishedAt && <div><dt>完成时间</dt><dd><time dateTime={run.finishedAt}>{timeText(run.finishedAt)}</time></dd></div>}
         </dl>
+        {run.claims?.length > 0 && <><h4>本轮领取 · {run.claims.length} 条</h4><ul className="inventory-run-claims">{run.claims.map(claim => <li key={claim.operationId}>
+          库存 <code>{claim.id}</code> · 授权代际 {claim.generation}<br/>操作 <code>{claim.operationId}</code> <CopyButton value={claim.operationId}/>
+        </li>)}</ul></>}
       </details>
     </div>
   </details>;

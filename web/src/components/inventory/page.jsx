@@ -1,11 +1,9 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { FileText, Filter, RefreshCw, X } from "lucide-react";
 import { useConfirmation } from "../ui.jsx";
-import { useInventoryRead } from "../../hooks/inventory.js";
 import { InventoryWarehouse } from "./warehouse.jsx";
 import { InventoryPolicy } from "./policy.jsx";
-import { Notice, Pager } from "./common.jsx";
-import { RunDetail } from "./runDetail.jsx";
+import { Notice } from "./common.jsx";
+import { InventoryRuns } from "./runs.jsx";
 import "./inventory.css";
 
 const views = [["stock", "库存"], ["policies", "补充策略"], ["runs", "运行记录"]];
@@ -24,35 +22,6 @@ function moveTabFocus(event) {
   }
   event.preventDefault();
   tabs[next].focus();
-}
-
-function Runs({token}) {
-  const [page,setPage] = useState(1);
-  const [draft,setDraft] = useState("");
-  const [operationId,setOperationId] = useState("");
-  const pageSize = 15;
-  const runs = useInventoryRead(token,"runs?" + new URLSearchParams({operationId,page,pageSize}));
-  function filter(event) {
-    event.preventDefault();
-    setPage(1);
-    if (operationId === draft.trim()) runs.reload();
-    else setOperationId(draft.trim());
-  }
-  return <section className="inventory-panel inventory-runs" aria-label="全部目标运行记录">
-    <form className="inventory-run-filter" onSubmit={filter} role="search" aria-label="查找运行记录">
-      <label className="inventory-field">按巡检操作编号查找<input type="text" value={draft} maxLength={96} pattern="[A-Za-z0-9_\-]{8,96}" placeholder="输入操作编号" autoComplete="off" spellCheck={false} onChange={event => setDraft(event.target.value)}/></label>
-      <button type="submit" className="secondary-button"><Filter size={15} aria-hidden="true"/>查找记录</button>
-      {(operationId || draft) && <button type="button" className="selection-text-button" onClick={() => { setPage(1); setDraft(""); setOperationId(""); }}><X size={14} aria-hidden="true"/>清除筛选</button>}
-      <div className="inventory-run-tools">
-        {Number.isInteger(runs.data?.total) && runs.data.total > 0 && <span className="inventory-run-count">{operationId ? "匹配" : "共"} {runs.data.total} 条记录</span>}
-        <button type="button" className="icon-button" aria-label="读取本地记录" title="读取本地记录" onClick={runs.reload}><RefreshCw size={16} aria-hidden="true"/></button>
-      </div>
-    </form>
-    <Notice warning>{runs.error}</Notice>
-    {runs.data?.items?.map(run => <RunDetail key={run.target + "/" + run.operationId} run={run} showTarget/>)}
-    {!runs.data?.items?.length && <div className="inventory-runs-empty" role="status"><FileText size={23} aria-hidden="true"/>{runs.data ? operationId ? "未找到此操作编号的记录" : "尚无运行记录" : runs.error ? "运行记录待核实" : "正在读取记录…"}</div>}
-    {runs.data?.total > pageSize && <Pager page={page} total={runs.data.total} pageSize={pageSize} onPage={setPage}/>}
-  </section>;
 }
 
 export function InventoryPage({token, active = true, available, target, onTargetChange, onGuardChange, onConfigure}) {
@@ -97,7 +66,7 @@ export function InventoryPage({token, active = true, available, target, onTarget
         {view === id && (id === "stock" ? <InventoryWarehouse recovery={recovery.current} token={token} preferredTarget={target} onActivity={updateBusy} onConfigure={onConfigure}/>
           : id === "policies" ? <InventoryPolicy recovery={recovery.current} key={target} token={token} target={target}
             targetSelectRef={targetSelect} onTargetChange={next => leave(() => onTargetChange(next))} onActivity={updateBusy} onDirty={setDirty} onConfigure={onConfigure}/>
-          : <Runs token={token}/>)}
+          : <InventoryRuns token={token}/>)}
       </div>)}
     </>}
   </div>;

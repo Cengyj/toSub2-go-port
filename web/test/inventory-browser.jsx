@@ -131,6 +131,7 @@ let releaseLostImport;
 let pendingImportId;
 let releasePendingRead;
 let partialReadback = true, brokenReconciliation = false;
+let delayHistoryTarget = "", releaseHistory, failHistory = false;
 let hidden = false, online = true;
 Object.defineProperty(document,"hidden",{configurable:true,get:()=>hidden});
 Object.defineProperty(navigator,"onLine",{configurable:true,get:()=>online});
@@ -266,7 +267,14 @@ window.fetch = async (raw, options = {}) => {
       if (manualReads === 1) values=values.map(row => ({...row,finishedAt:undefined,code:"started"}));
       if (manualReads === 2) values=values.map(row => ({...row,results:row.results.slice(0,1)}));
     } else if (showStarted && u.searchParams.get("operationId")) { showStarted=false; values=values.map(row=>({...row,finishedAt:undefined,code:"started"})); }
-    return json({items:values,total:values.length});
+    const page=Number(u.searchParams.get("page") || 1), size=Number(u.searchParams.get("pageSize") || 15);
+    const response = json({items:values.slice((page-1)*size,page*size),total:values.length});
+    if (delayHistoryTarget && delayHistoryTarget === target) {
+      delayHistoryTarget = "";
+      await new Promise(resolve => { releaseHistory=resolve; });
+    }
+    if (failHistory) { failHistory=false; throw new Error(secret); }
+    return response;
   }
   throw new Error("unknown inventory path");
 };
@@ -684,6 +692,48 @@ async function run() {
   inputValue(byLabel("按巡检操作编号查找"),runID);
   hit("查找记录"); await until(()=>one(".inventory-run")?.textContent.includes(runID),"saved operation ID not searchable");
   check(document.querySelectorAll(".inventory-run").length===1,"operation search returned unrelated runs");
+  const historyWrites=mutations.length;
+  const historyRows=()=>[...document.querySelectorAll(".inventory-runs .inventory-run")];
+  hit("清除筛选");
+  await until(()=>historyRows().length===runs.length,"clearing receipt lookup did not restore history");
+  check(document.activeElement===byLabel("按巡检操作编号查找"),"clearing receipt lookup lost input focus");
+  const runTarget=byLabel("记录目标");
+  check(runTarget && runTarget.value==="","record target filter unavailable");
+  delayHistoryTarget="cpa";
+  inputValue(runTarget,"cpa");
+  await until(()=>releaseHistory,"history reply was not delayed");
+  inputValue(runTarget,"sub2api");
+  await until(()=>historyRows().length===runs.filter(row=>row.target==="sub2api").length,"history target did not filter on server");
+  releaseHistory(); await delay();
+  check(historyRows().every(row=>row.querySelector("strong").textContent.startsWith("Sub2API · ")),"late history reply replaced selected target");
+  const originalRunCount=runs.length;
+  const firstHistory={...runs.at(-1),target:"sub2api",action:"automatic",code:"running",finishedAt:undefined,operationId:"fixture-history-running"};
+  runs.unshift(firstHistory, ...Array.from({length:18},(_,index)=>({...firstHistory,operationId:"fixture-history-page-"+index,code:"satisfied",finishedAt:fixedTime})));
+  inputValue(runTarget,"");
+  await until(()=>historyRows().length===15 && !button("下一页").disabled,"run pagination missing");
+  check(historyRows()[0].querySelector(".inventory-run-status").textContent==="运行中","active run marked as needing verification");
+  historyRows()[0].querySelector("summary").click();
+  firstHistory.code="satisfied"; firstHistory.finishedAt=fixedTime;
+  hit("读取本地记录");
+  await until(()=>historyRows()[0].querySelector(".inventory-run-status").textContent==="条件已达标","running receipt did not update");
+  check(historyRows()[0].open,"record refresh closed expanded details");
+  historyRows()[0].querySelector(".inventory-run-diagnostics summary").click();
+  hit("复制操作编号",historyRows()[0]);
+  await until(()=>copied===firstHistory.operationId,"history copy did not use operation ID");
+  failHistory=true; hit("下一页");
+  await until(()=>one('.inventory-runs [role="alert"]'),"failed history page did not show error");
+  check(!button("上一页").disabled,"failed history page trapped navigation");
+  hit("上一页"); await until(()=>historyRows().length===15 && !button("下一页").disabled,"could not leave failed page");
+  hit("下一页");
+  await until(()=>historyRows().length===runs.length-15 && !button("上一页").disabled,"second history page missing");
+  inputValue(runTarget,"cpa");
+  await until(()=>historyRows().length===runs.filter(row=>row.target==="cpa").length,"target change did not reset page");
+  check(button("上一页").disabled && historyRows().every(row=>row.querySelector("strong").textContent.startsWith("CPA · ")),"target filter kept old pagination");
+  runs.splice(0,runs.length-originalRunCount);
+  inputValue(runTarget,"");
+  await until(()=>historyRows().length===originalRunCount,"history did not restore after paging");
+  check(document.documentElement.scrollWidth<=innerWidth+1,"run history overflows viewport");
+  check(mutations.length===historyWrites,"history reads repeated a remote operation");
   hit("补充策略"); await until(()=>one('[aria-label="远端观察"] dl') && button("刷新远端观察") && !button("刷新远端观察").disabled,"policy page did not remount");
 
   if (theme==="dark") { online=false; window.dispatchEvent(new Event("offline")); }
