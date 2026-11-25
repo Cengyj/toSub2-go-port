@@ -5,7 +5,7 @@ import { normalizeUploadTarget, sub2UploadEffect, uploadTargetLabel } from "../l
 import "./account-upload.css";
 
 export function UploadTargetPicker({ value = "sub2api", onChange, disabled = false, sub2apiAvailable = true, cpaAvailable = false,
-  name = "workflow-upload-target", saved = true, descriptions = {}, connections, legend = <>推送目标 <span>二选一</span></> }) {
+  name = "workflow-upload-target", saved = true }) {
   const selected = normalizeUploadTarget(value);
   const choices = [
     { value: "sub2api", label: "Sub2API", available: sub2apiAvailable },
@@ -13,12 +13,11 @@ export function UploadTargetPicker({ value = "sub2api", onChange, disabled = fal
   ];
   return <div className="upload-target-picker">
     <fieldset className="upload-target-fieldset" disabled={disabled}>
-      <legend>{legend}</legend>
+      <legend>推送目标 <span>二选一</span></legend>
       <div className="upload-target-options">
         {choices.map(choice => <label key={choice.value} className={`upload-target-choice${selected === choice.value ? " is-selected" : ""}${!choice.available || disabled ? " is-disabled" : ""}`}>
           <input type="radio" name={name} value={choice.value} checked={selected === choice.value} disabled={disabled || !choice.available} onChange={event => { if (event.target.checked) onChange(choice.value); }} />
-          <span className="upload-target-copy"><strong>{choice.label}{!choice.available ? "（不可用）" : ""}</strong>{descriptions[choice.value] && <span>{descriptions[choice.value]}</span>}</span>
-          {connections && <span className="account-upload-status" data-ready={connections[choice.value].ready}>{connections[choice.value].status}</span>}
+          <span className="upload-target-copy"><strong>{choice.label}{!choice.available ? "（不可用）" : ""}</strong></span>
         </label>)}
       </div>
     </fieldset>
@@ -45,9 +44,12 @@ export function ManualUploadDialog({ action, targets, problem, onTargetChange, o
           </details> : <bdi id="manual-upload-summary">{selection}</bdi>}
         </header>
         <div className="account-upload-body">
-          <UploadTargetPicker legend="上传至" value={action.target} onChange={onTargetChange} name="manual-upload-target"
-            connections={targets} descriptions={{ sub2api: targets.sub2api.detail, cpa: targets.cpa.detail }}
+          <UploadTargetPicker value={action.target} onChange={onTargetChange} name="manual-upload-target"
             sub2apiAvailable={targets.sub2api.available} cpaAvailable={targets.cpa.available} />
+          <div className="account-upload-config" aria-live="polite">
+            <span className="account-upload-status" data-ready={destination.ready}>{destination.status}</span>
+            {destination.detail && <span>{destination.detail}</span>}
+          </div>
           {problem ? <div className="account-upload-feedback">
             <p className="account-upload-problem" role="alert"><CircleAlert size={15} aria-hidden="true" />{problem}</p>
             {!destination.ready && <div className="account-upload-settings">

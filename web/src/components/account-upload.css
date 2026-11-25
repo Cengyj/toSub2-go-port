@@ -1,5 +1,5 @@
 .batch-dialog.account-upload-dialog {
-  width: min(464px, 100%);
+  width: min(540px, 100%);
   padding: 0;
   display: grid;
   grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
@@ -46,33 +46,7 @@
 }
 .account-upload-selection li + li { margin-top: 3px; }
 .account-upload-body { display: grid; gap: 13px; padding: 16px var(--dialog-padding) 18px; }
-.account-upload-body .upload-target-picker { margin: 0; }
-.account-upload-body .upload-target-fieldset legend { margin-bottom: 9px; }
-.account-upload-body .upload-target-options {
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0;
-  border: 1px solid var(--border-primary);
-  border-radius: var(--radius-md);
-}
-.account-upload-body .upload-target-choice {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  gap: 12px;
-  min-height: 57px;
-  padding: 10px 13px;
-  border: 0;
-  border-radius: 0;
-  color: var(--text-primary);
-  background: var(--floating-surface);
-}
-.account-upload-body .upload-target-choice:first-child { border-radius: var(--radius-md) var(--radius-md) 0 0; }
-.account-upload-body .upload-target-choice:last-child { border-radius: 0 0 var(--radius-md) var(--radius-md); }
-.account-upload-body .upload-target-choice + .upload-target-choice { border-top: 1px solid var(--border-color); }
-.account-upload-body .upload-target-choice:hover:not(.is-disabled) { background: var(--bg-hover); }
-.account-upload-body .upload-target-choice.is-selected { background: var(--bg-primary); }
-.account-upload-body .upload-target-choice:focus-within { z-index: 1; outline-offset: -2px; }
-.account-upload-body .upload-target-copy { gap: 2px; overflow-wrap: anywhere; }
-.account-upload-body .upload-target-copy > span { color: var(--text-secondary); font-size: 11px; line-height: 1.55; }
+.account-upload-config { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; color: var(--text-secondary); font-size: 12px; overflow-wrap: anywhere; }
 .account-upload-status { display: inline-flex; align-items: center; gap: 5px; color: var(--text-secondary); font-size: 11px; }
 .account-upload-status::before { content: ""; flex: 0 0 5px; width: 5px; height: 5px; border-radius: 50%; background: var(--text-tertiary); }
 .account-upload-status[data-ready="true"]::before { background: var(--success); }

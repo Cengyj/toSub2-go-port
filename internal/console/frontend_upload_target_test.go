@@ -172,10 +172,12 @@ assert(closes===1&&reads===1&&configured==="cpa","dialog recovery actions are no
 const picker=findMatching(tree,node=>typeof node.type==="function"&&node.type.name==="UploadTargetPicker");
 const choices=RepairUI.UploadTargetPicker(picker.props);
 const destinationRow=value=>findMatching(choices,node=>node.type==="label"&&findMatching(node,child=>child.type==="input"&&child.props.value===value));
-assert(content(destinationRow("sub2api")).includes("测试号池 #17") && content(destinationRow("cpa")).includes("配置待核实"),"target metadata is missing from its own row");
+assert(content(destinationRow("sub2api")).trim()==="Sub2API" && content(destinationRow("cpa")).trim()==="CPA","destination labels must contain only their service names");
+assert(content(tree).includes("配置待核实") && !content(tree).includes("测试号池 #17"),"unverified CPA selection shows the wrong configuration");
 findMatching(choices,node=>node.type==="input"&&node.props.value==="sub2api").props.onChange({target:{checked:true}});assert(changed==="sub2api","radio does not change destination");
 tree=RepairUI.ManualUploadDialog({...props,action:{...props.action,target:"sub2api"},problem:""});
 const sub2Hint=content(tree);
+assert(sub2Hint.includes("已配置") && sub2Hint.includes("测试号池 #17") && !sub2Hint.includes("配置待核实"),"selected Sub2API configuration is missing or stale");
 assert(sub2Hint.includes("授权")&&sub2Hint.includes("号池")&&sub2Hint.includes("可管理")&&sub2Hint.includes("更新")&&!findButton(tree,"上传到 Sub2API").props.disabled,"Sub2 destination must explain the grant and scoped group update");
 find(tree,"form").props.onSubmit({preventDefault(){}});assert(sends===1,"valid form did not submit");
 tree=RepairUI.ManualUploadDialog({...props,targets:{...targets,cpa:{...targets.cpa,ready:true,status:"已配置"}},problem:""});
