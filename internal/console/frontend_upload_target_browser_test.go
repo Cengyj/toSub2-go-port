@@ -54,7 +54,7 @@ func TestFrontendManualUploadInBrowser(t *testing.T) {
 	for _, test := range []struct {
 		width, height int
 		theme         string
-	}{{1440, 844, "light"}, {1140, 623, "light"}, {390, 844, "light"}, {390, 844, "dark"}, {320, 568, "dark"}} {
+	}{{1440, 844, "light"}, {1140, 623, "light"}, {1140, 623, "white"}, {390, 844, "light"}, {390, 844, "dark"}, {320, 568, "dark"}} {
 		t.Run(fmt.Sprintf("%dx%d/%s", test.width, test.height, test.theme), func(t *testing.T) {
 			verifyManualUploadBrowser(t, assets, test.width, test.height, test.theme)
 		})
@@ -70,6 +70,7 @@ func verifyManualUploadBrowser(t *testing.T, assets map[string][]byte, width, he
 	var mu sync.Mutex
 	var uploads []uploadRecord
 	var unexpected []string
+	var cpaReads int
 	result := make(chan struct {
 		OK    bool   `json:"ok"`
 		Error string `json:"error"`
@@ -111,6 +112,14 @@ func verifyManualUploadBrowser(t *testing.T, assets map[string][]byte, width, he
 		case "GET /api/jobs":
 			write(map[string]any{"jobs": jobs, "selection": jobs})
 		case "GET /api/cpa/settings":
+			mu.Lock()
+			cpaReads++
+			firstRead := cpaReads == 1
+			mu.Unlock()
+			if firstRead {
+				write(map[string]any{"baseUrl": "", "configured": false, "hasApiKey": false, "credentialPersistence": "secure", "revision": 0})
+				return
+			}
 			write(map[string]any{"baseUrl": "https://cpa.example.invalid", "configured": true, "hasApiKey": true, "priority": 13, "weight": 27, "credentialPersistence": "secure", "revision": 1})
 		case "GET /api/pool-monitor":
 			write(map[string]any{"target": "sub2api", "enabled": false, "configured": true, "running": false, "intervalMinutes": 5, "cooldownMinutes": 5, "revision": 1})
@@ -210,46 +219,39 @@ const button=label=>[...document.querySelectorAll("button")].find(node=>node.tex
 async function waitFor(test,message){for(let i=0;i<200;i++){const value=test();if(value)return value;await sleep();}throw new Error(message);}
 async function ledger(expected){const value=await fetch("/ledger").then(response=>response.json());require(value.uploads===expected,"upload count changed before confirmation or repeated after completion");}
 function dialog(){return one('[role="dialog"][aria-labelledby="manual-upload-title"]');}
+function rowText(target) {
+ return dialog().querySelector('input[name="manual-upload-target"][value="' + target + '"]').labels[0].innerText;
+}
 function checkLayout() {
  const panel = dialog(), rect = panel.getBoundingClientRect();
  require(innerWidth === Number(params.get("width")) && innerHeight === Number(params.get("height")), "fixture viewport size differs");
  require(document.documentElement.dataset.theme === params.get("theme"), "requested theme was not applied");
  require(rect.left >= 0 && rect.right <= innerWidth + 1 && rect.top >= 0 && rect.bottom <= innerHeight + 1, "upload panel overflows viewport");
  require(panel.scrollWidth <= panel.clientWidth + 1, "upload panel scrolls horizontally");
- // Sample the panel's own computed color. Opaque header and footer strips
- // alone used to leave the account table visible through the entire form.
- const context = document.createElement("canvas").getContext("2d");
- context.fillStyle = getComputedStyle(panel).backgroundColor;
- context.fillRect(0, 0, 1, 1);
- require(context.getImageData(0, 0, 1, 1).data[3] === 255, "upload panel has a transparent background");
  const title = document.getElementById(panel.getAttribute("aria-labelledby"));
  const summary = document.getElementById(panel.getAttribute("aria-describedby"));
  const radios = [...panel.querySelectorAll('input[type="radio"]')];
  const choices = radios.map(radio => radio.labels[0]);
  const submit = panel.querySelector('button[type="submit"]');
  require(title && summary && choices.length === 2 && choices.every(Boolean) && submit, "dialog is missing its title, summary, destinations or submit button");
+ // Resolve the theme on real console controls outside the dialog so a local
+ // gradient or self-consistent, separately themed palette cannot mask a regression.
+ const reference = document.createElement("div");
+ reference.className = "batch-dialog";
+ reference.style.display = "none";
+ const primary = document.createElement("button");
+ primary.className = "primary-button";
+ reference.append(primary);
+ document.body.append(reference);
+ require(getComputedStyle(panel).backgroundColor === getComputedStyle(reference).backgroundColor, "upload panel differs from the active console dialog surface");
+ require(getComputedStyle(submit).backgroundColor === getComputedStyle(primary).backgroundColor &&
+   getComputedStyle(submit).backgroundImage === getComputedStyle(primary).backgroundImage, "upload button differs from the active console primary action");
+ reference.remove();
  const top = title.getBoundingClientRect(), footer = submit.getBoundingClientRect();
  require(top.top > rect.top && top.left > rect.left && footer.bottom < rect.bottom && footer.right < rect.right, "header or footer touches the outside of the panel");
  require(top.bottom <= choices[0].getBoundingClientRect().top && choices.every(choice => choice.getBoundingClientRect().bottom <= footer.top), "header, choices and footer overlap");
- const indicators = radios.map(radio => {
-   const label = radio.labels[0];
-   const walker = document.createTreeWalker(label, NodeFilter.SHOW_TEXT);
-   let name;
-   while (walker.nextNode()) {
-     if (walker.currentNode.textContent.toLowerCase().includes(radio.value)) { name = walker.currentNode; break; }
-   }
-   require(name, "upload destination has no visible name");
-   const range = document.createRange();
-   range.selectNodeContents(name);
-   const text = range.getBoundingClientRect(), indicator = radio.getBoundingClientRect();
-   require(indicator.width > 0 && indicator.right <= text.left + 1 && indicator.top < text.bottom && indicator.bottom > text.top,
-     "the destination radio must lead its name on the same line");
-   return indicator;
- });
- if (innerWidth >= 640) {
-   require(indicators[0].right < indicators[1].left && indicators[0].bottom > indicators[1].top && indicators[1].bottom > indicators[0].top,
-     "desktop upload destinations should share one line");
- }
+ const [first, second] = choices.map(choice => choice.getBoundingClientRect());
+ require(first.bottom <= second.top + 1 && Math.abs(first.left - second.left) < 2, "destination settings are not in two aligned rows");
  for (const control of [...choices, submit]) {
    const box = control.getBoundingClientRect();
    const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
@@ -279,8 +281,16 @@ async function selectTarget(target) {
 (async()=>{
  await import("./src/main.jsx");
  const firstTrigger=await openRow();
- await waitFor(()=>dialog().innerText.includes("已配置") && dialog().innerText.includes("17"),"selected Sub2API configuration or saved group missing");
- require(!dialog().innerText.includes("27") && !dialog().innerText.includes("` + fixtureScopedKey + `"), "unselected CPA configuration or a management key is visible");
+ await waitFor(()=>rowText("sub2api").includes("已配置") && rowText("sub2api").includes("#17") && rowText("cpa").includes("未配置"),"destination rows do not identify the configured pool and unconfigured CPA");
+ require(!dialog().innerText.includes("27") && !dialog().innerText.includes("` + fixtureScopedKey + `"), "a stale parameter or a management key is visible");
+ await selectTarget("cpa");
+ await waitFor(()=>button("上传到 CPA")?.disabled && dialog().querySelector('[role="alert"]')?.innerText && button("配置 CPA"), "unconfigured CPA does not explain how to continue");
+ button("上传到 CPA").click();
+ await ledger(0);
+ button("读取 CPA 配置").click();
+ await waitFor(()=>button("上传到 CPA") && !button("上传到 CPA").disabled && rowText("cpa").includes("13") && rowText("cpa").includes("27"),"a fresh settings read did not populate the CPA row");
+ require(rowText("sub2api").includes("#17") && !rowText("sub2api").includes("27") && !rowText("cpa").includes("#17"), "configuration summaries have crossed destination rows");
+ await selectTarget("sub2api");
  await ledger(0);
  const close=one('button[aria-label="关闭上传目标选择"]');
  const submit=dialog().querySelector('button[type="submit"]');
@@ -289,8 +299,8 @@ async function selectTarget(target) {
  document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));await waitFor(()=>!dialog(),"Escape did not close dialog");require(document.activeElement===firstTrigger,"closing dialog lost trigger focus");await ledger(0);
  await openRow();
  await selectTarget("cpa");
- await waitFor(()=>button("上传到 CPA") && dialog().innerText.includes("已配置") && dialog().innerText.includes("13") && dialog().innerText.includes("27"),"CPA selection did not show its saved priority, weight and confirmation");
- require(!dialog().innerText.includes("17"), "the previous target's group is still visible");
+ await waitFor(()=>button("上传到 CPA") && rowText("cpa").includes("已配置") && dialog().innerText.includes("同名授权文件"),"CPA selection did not show its confirmation and effect");
+ require(!dialog().innerText.includes("密钥可管理的号池"), "the previous destination's action is still announced");
  button("取消").click();await waitFor(()=>!dialog(),"cancel did not close dialog");await ledger(0);require(!localStorage.getItem("tosub2.upload-target-v1"),"cancel saved an unconfirmed preference");
  await openRow();one('input[name="manual-upload-target"][value="cpa"]').click();const cpa=await waitFor(()=>button("上传到 CPA"),"CPA confirmation unavailable");await ledger(0);cpa.click();cpa.click();await waitFor(()=>!dialog()&&document.body.textContent.includes("CPA · 同步已完成"),"CPA upload did not complete");await ledger(1);
  one('input[aria-label="选择当前页全部任务"]').click();await sleep();

@@ -164,20 +164,22 @@ var sends=0,closes=0,changed="",configured="",reads=0;
 const targets={sub2api:{available:true,ready:true,status:"已配置",detail:"测试号池 #17"},cpa:{available:true,ready:false,status:"配置待核实",detail:""}};
 const props={action:{ids:["one","two"],emails:["one@example.invalid","two@example.invalid"],target:"cpa"},targets,problem:"CPA 配置尚未核实，请读取当前配置后再上传。",onTargetChange:target=>changed=target,onSubmit:()=>sends++,onClose:()=>closes++,onConfigure:target=>configured=target,onReloadCPA:()=>reads++};
 let tree=RepairUI.ManualUploadDialog(props);
-assert(content(tree).includes("配置待核实")&&!content(tree).includes("测试号池 #17"),"unverified CPA selection showed another target's configuration");
-assert(content(tree).includes("2 个账号")&&content(tree).includes("同名授权文件将替换")&&content(tree).includes("优先级和权重")&&!content(tree).includes("保留配置"),"CPA dialog lost scope or promised Sub2 semantics");
+assert(content(tree).includes("2 个账号") && content(tree).includes(props.problem),"unverified CPA selection lost the selected account count or actionable cause");
 assert(findButton(tree,"上传到 CPA").props.disabled,"unverified configuration left submit enabled");
 find(tree,"form").props.onSubmit({preventDefault(){}});assert(sends===0,"form bypassed its configuration gate");
 findButton(tree,"取消").props.onClick();findButton(tree,"读取 CPA 配置").props.onClick();findButton(tree,"配置 CPA").props.onClick();
 assert(closes===1&&reads===1&&configured==="cpa","dialog recovery actions are not wired");
 const picker=findMatching(tree,node=>typeof node.type==="function"&&node.type.name==="UploadTargetPicker");
 const choices=RepairUI.UploadTargetPicker(picker.props);
+const destinationRow=value=>findMatching(choices,node=>node.type==="label"&&findMatching(node,child=>child.type==="input"&&child.props.value===value));
+assert(content(destinationRow("sub2api")).includes("测试号池 #17") && content(destinationRow("cpa")).includes("配置待核实"),"target metadata is missing from its own row");
 findMatching(choices,node=>node.type==="input"&&node.props.value==="sub2api").props.onChange({target:{checked:true}});assert(changed==="sub2api","radio does not change destination");
 tree=RepairUI.ManualUploadDialog({...props,action:{...props.action,target:"sub2api"},problem:""});
 const sub2Hint=content(tree);
-assert(sub2Hint.includes("已配置")&&sub2Hint.includes("测试号池 #17")&&!sub2Hint.includes("配置待核实"),"changing destination lost its status or saved settings");
 assert(sub2Hint.includes("授权")&&sub2Hint.includes("号池")&&sub2Hint.includes("可管理")&&sub2Hint.includes("更新")&&!findButton(tree,"上传到 Sub2API").props.disabled,"Sub2 destination must explain the grant and scoped group update");
 find(tree,"form").props.onSubmit({preventDefault(){}});assert(sends===1,"valid form did not submit");
+tree=RepairUI.ManualUploadDialog({...props,targets:{...targets,cpa:{...targets.cpa,ready:true,status:"已配置"}},problem:""});
+assert(content(tree).includes("同名授权文件将替换")&&content(tree).includes("优先级和权重")&&!content(tree).includes("保留配置"),"configured CPA dialog lost the replacement effect");
 `)
 }
 
