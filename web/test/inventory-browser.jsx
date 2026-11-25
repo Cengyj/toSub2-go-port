@@ -549,7 +549,7 @@ async function run() {
   const manualId=dialog().querySelector(".inventory-upload-operation code").textContent;
   hit("复制操作编号",dialog()); await until(()=>copied===manualId,"manual operation ID copy failed");
   hit("关闭",dialog()); await until(()=>!dialog() && button("查看上传回执",stock()),"manual recovery entry missing");
-  hit("运行记录"); await until(()=>one('[aria-label="全部目标运行记录"] .inventory-run'),"missing manual run history");
+  hit("运行记录"); await until(()=>one('[aria-label="全部目标运行记录"] .inventory-run-entry'),"missing manual run history");
   hit("库存"); await until(()=>button("查看上传回执",stock()),"manual recovery lost across tabs");
   hit("查看上传回执",stock());
   await until(()=>button("核对上传回执",dialog()),"returned to send instead of receipt");
@@ -661,9 +661,9 @@ async function run() {
   check(targetSelect().matches(":disabled") && scopeSelect().matches(":disabled"), "could change targets or scope during dispatch");
   releaseExecute(); await until(()=>button("核对本地回执"),"run response loss not isolated");
   check(button("执行补充").disabled && !document.body.textContent.includes(secret),"run replay or transport diagnostic");
-  hit("运行记录"); await until(()=>one('[aria-label="全部目标运行记录"] .inventory-run'),"record missing");
+  hit("运行记录"); await until(()=>one('[aria-label="全部目标运行记录"] .inventory-run-entry'),"record missing");
   check(!targetSelect() && !scopeSelect(),"run history exposes target-specific policy controls");
-  const targets = [...document.querySelectorAll(".inventory-run-target-label")].map(node=>node.textContent);
+  const targets = [...document.querySelectorAll(".inventory-run-entry .inventory-run-target-label")].map(node=>node.textContent);
   check(targets.includes("CPA") && targets.includes("Sub2API"), "combined run history did not identify both targets");
   hit("补充策略"); await until(()=>button("核对本地回执"),"unverified run forgotten across views");
   hit("核对本地回执"); await until(()=>one(".inventory-page").textContent.includes("操作已受理，等待最终回执"),"ongoing receipt treated as final");
@@ -685,15 +685,28 @@ async function run() {
   await until(()=>!button("刷新远端观察").disabled,"read-only retry unavailable");
   hit("刷新远端观察"); await until(()=>one(".inventory-page").textContent.includes("当前目标没有待核实的远端派发。原操作结果以逐项回执为准"),"successful observation did not settle");
   check(mutations.filter(path=>path.endsWith("/execute")).length===2,"an interrupted write was retried");
-  hit("运行记录"); await until(()=>one('[aria-label="全部目标运行记录"] .inventory-run'),"run search not mounted");
+  hit("运行记录"); await until(()=>one('[aria-label="全部目标运行记录"] .inventory-run-entry'),"run search not mounted");
   inputValue(byLabel("按巡检操作编号查找"),"missing-fixture-receipt");
   hit("查找记录"); await until(()=>one(".inventory-page").textContent.includes("未找到此操作编号"),"receipt lookup did not scope to ID");
   const runID = runs.at(-1).operationId;
   inputValue(byLabel("按巡检操作编号查找"),runID);
-  hit("查找记录"); await until(()=>one(".inventory-run")?.textContent.includes(runID),"saved operation ID not searchable");
-  check(document.querySelectorAll(".inventory-run").length===1,"operation search returned unrelated runs");
+  hit("查找记录"); await until(()=>one(".inventory-run-entry")?.dataset.operationId===runID,"saved operation ID not searchable");
+  check(document.querySelectorAll(".inventory-run-entry").length===1,"operation search returned unrelated runs");
   const historyWrites=mutations.length;
-  const historyRows=()=>[...document.querySelectorAll(".inventory-runs .inventory-run")];
+  const historyRows=()=>[...document.querySelectorAll(".inventory-runs .inventory-run-entry")];
+  const historyDetail=()=>one(".inventory-run-inspector");
+  const selectedEntry=()=>historyRows().find(entry=>entry.getAttribute("aria-pressed")==="true");
+  async function openHistory(entry) {
+    if (!entry.getClientRects().length) {
+      hit("返回运行列表",historyDetail());
+      await until(()=>entry.getClientRects().length,"mobile list did not reopen");
+    }
+    entry.focus();entry.click();
+    await until(()=>historyDetail()?.dataset.operationId===entry.dataset.operationId && historyDetail().getClientRects().length,"history detail not visible after selection");
+    check(entry instanceof HTMLButtonElement && entry.type==="button" && selectedEntry()===entry &&
+      document.getElementById(entry.getAttribute("aria-controls"))===historyDetail(),"history entry does not control the selected detail");
+    return historyDetail();
+  }
   hit("清除筛选");
   await until(()=>historyRows().length===runs.length,"clearing receipt lookup did not restore history");
   check(document.activeElement===byLabel("按巡检操作编号查找"),"clearing receipt lookup lost input focus");
@@ -702,13 +715,17 @@ async function run() {
   delayHistoryTarget="cpa";
   inputValue(runTarget,"cpa");
   await until(()=>releaseHistory,"history reply was not delayed");
+  check(!historyDetail(),"previous filter detail remained while a new scope was loading");
   inputValue(runTarget,"sub2api");
   await until(()=>historyRows().length===runs.filter(row=>row.target==="sub2api").length,"history target did not filter on server");
   releaseHistory(); await delay();
-  check(historyRows().every(row=>row.querySelector(".inventory-run-target-label")?.textContent==="Sub2API"),"late history reply replaced selected target");
+  check(historyRows().every(row=>row.querySelector(".inventory-run-target-label")?.textContent==="Sub2API") &&
+    selectedEntry()?.dataset.operationId===historyDetail()?.dataset.operationId && historyDetail()?.querySelector(".inventory-run-heading")?.textContent.includes("Sub2API"),
+    "late history reply replaced selected target or its detail");
   const originalRunCount=runs.length;
   const firstHistory={...runs.at(-1),target:"sub2api",action:"automatic",code:"running",at:new Date(2026,10,24,12,30,0).toISOString(),dispatched:0,accepted:0,pending:0,remaining:0,finishedAt:undefined,operationId:"fixture-history-running"};
   runs.unshift(firstHistory, ...Array.from({length:18},(_,index)=>({...firstHistory,operationId:"fixture-history-page-"+index,code:"satisfied",finishedAt:fixedTime})));
+  Object.assign(runs[1], {action:"observe",code:"verification_pending",pending:2});
   inputValue(runTarget,"");
   await until(()=>historyRows().length===15 && !button("下一页").disabled,"run pagination missing");
   check(historyRows()[0].querySelector(".inventory-run-status").textContent==="运行中","active run marked as needing verification");
@@ -716,25 +733,57 @@ async function run() {
   check(/^\d{2}:\d{2}:\d{2}$/.test(historyTime.textContent) && historyTime.getAttribute("datetime")===firstHistory.at &&
     one(".inventory-run-day")?.textContent.includes("2026年11月24日"),"grouped history lost its date or repeated it in every timestamp");
   check(!historyRows()[0].querySelector(".inventory-run-dispatch"),"unstarted dispatch displayed a misleading saved-zero outcome");
-  historyRows()[0].querySelector("summary").click();
+  check(selectedEntry()?.dataset.operationId===firstHistory.operationId && historyDetail()?.dataset.operationId===firstHistory.operationId,
+    "first history record was not selected by default");
+  const insertedHistory={...firstHistory,operationId:"fixture-history-newest",code:"satisfied",finishedAt:fixedTime};
+  runs.unshift(insertedHistory);
+  hit("读取本地记录");
+  await until(()=>historyRows()[0]?.dataset.operationId===insertedHistory.operationId,"new history entry did not arrive");
+  check(selectedEntry()?.dataset.operationId===firstHistory.operationId && historyDetail()?.dataset.operationId===firstHistory.operationId,
+    "a newer record replaced the default selected detail during refresh");
+  runs.shift();hit("读取本地记录");
+  await until(()=>historyRows()[0]?.dataset.operationId===firstHistory.operationId,"fixture history order did not restore");
+  await openHistory(historyRows()[0]);
+  if (innerWidth<=980) {
+    check(!one('.inventory-run-list').getClientRects().length && document.activeElement===historyDetail().querySelector("h2"),
+      "mobile selection did not hide the list and focus the detail heading");
+    hit("返回运行列表",historyDetail());
+    await until(()=>historyRows()[0].getClientRects().length && document.activeElement===historyRows()[0],"mobile back did not restore focus to the selected entry");
+    check(!historyDetail().getClientRects().length,"mobile back kept the detail visible");
+    await openHistory(historyRows()[0]);
+  }
+  historyDetail().querySelector(".inventory-run-diagnostics summary").click();
   firstHistory.code="satisfied"; firstHistory.finishedAt=fixedTime;
   hit("读取本地记录");
   await until(()=>historyRows()[0].querySelector(".inventory-run-status").textContent==="条件已达标","running receipt did not update");
-  check(historyRows()[0].open,"record refresh closed expanded details");
-  check(!historyRows()[0].querySelector(".inventory-run-dispatch") && historyRows()[0].querySelector('[aria-label="执行结果"]').textContent.includes("确认保存0"),
-    "no-dispatch completion lost its detailed zero count or restored summary noise");
-  historyRows()[0].querySelector(".inventory-run-diagnostics summary").click();
-  hit("复制操作编号",historyRows()[0]);
+  check(selectedEntry()?.dataset.operationId===firstHistory.operationId && historyDetail()?.dataset.operationId===firstHistory.operationId &&
+    historyDetail().querySelector(".inventory-run-diagnostics").open,"record refresh changed selection or closed the diagnostics");
+  check(!historyRows()[0].querySelector(".inventory-run-dispatch") && historyDetail().querySelector('[aria-label="执行结果"]').textContent.includes("确认保存0"),
+    "no-dispatch completion lost its detailed zero count or restored list noise");
+  hit("复制操作编号",historyDetail());
   await until(()=>copied===firstHistory.operationId,"history copy did not use operation ID");
+  const anotherEntry=historyRows()[1], anotherID=anotherEntry.dataset.operationId;
+  await openHistory(anotherEntry);
+  check(historyDetail().querySelector(".inventory-run-pending-count")?.textContent==="待核实操作 2 条" &&
+    !historyDetail().querySelector('[aria-label="执行结果"]'),"read-only observation hid pending operations or invented dispatch counts");
+  historyDetail().querySelector(".inventory-run-diagnostics summary").click();
+  const callsBeforeSelectionReload=calls.length;
+  hit("读取本地记录");
+  await until(()=>calls.length>callsBeforeSelectionReload && !one('.inventory-run-workspace').matches('[aria-busy="true"]') && !button("下一页").disabled,"history refresh did not finish");
+  check(selectedEntry()?.dataset.operationId===anotherID && historyDetail()?.dataset.operationId===anotherID &&
+    historyDetail().querySelector(".inventory-run-diagnostics").open,"refresh reset a non-first selection or its expanded diagnostics");
   failHistory=true; hit("下一页");
   await until(()=>one('.inventory-runs [role="alert"]'),"failed history page did not show error");
-  check(!button("上一页").disabled,"failed history page trapped navigation");
+  check(!button("上一页").disabled && !historyDetail(),"failed history page trapped navigation or retained the previous page detail");
   hit("上一页"); await until(()=>historyRows().length===15 && !button("下一页").disabled,"could not leave failed page");
   hit("下一页");
   await until(()=>historyRows().length===runs.length-15 && !button("上一页").disabled,"second history page missing");
   inputValue(runTarget,"cpa");
   await until(()=>historyRows().length===runs.filter(row=>row.target==="cpa").length,"target change did not reset page");
-  check(button("上一页").disabled && historyRows().every(row=>row.querySelector(".inventory-run-target-label")?.textContent==="CPA"),"target filter kept old pagination");
+  check(button("上一页").disabled && historyRows().every(row=>row.querySelector(".inventory-run-target-label")?.textContent==="CPA") &&
+    selectedEntry()===historyRows()[0] && historyDetail()?.dataset.operationId===historyRows()[0]?.dataset.operationId &&
+    historyDetail()?.querySelector(".inventory-run-heading")?.textContent.includes("CPA") &&
+    one('.inventory-run-workspace')?.dataset.detailOpen==="false","target filter kept old pagination, selection, or mobile detail state");
   runs.splice(0,runs.length-originalRunCount);
   inputValue(runTarget,"");
   await until(()=>historyRows().length===originalRunCount,"history did not restore after paging");

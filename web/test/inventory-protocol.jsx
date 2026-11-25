@@ -23,6 +23,7 @@ function change(node, value) {
 }
 async function test() {
   await until(()=>section()?.textContent.includes("还没有导入凭证"),"empty inventory not loaded");
+  const recordedOperation = () => section().querySelector(".inventory-run-diagnostics .inventory-facts code")?.textContent;
   const select = name => [...section().querySelectorAll("label")].find(label => label.textContent.startsWith(name))?.querySelector("select");
   check(!select("管理目标") && !select("统计数据来源"),"shared stock exposed policy-specific settings");
   const part=n=>({type:"oauth",platform:"openai",concurrency:1,priority:0,rate_multiplier:0,auto_pause_on_expired:false,credentials:{
@@ -75,6 +76,7 @@ async function test() {
   await click("刷新远端观察");
   await until(()=>observationFact("远端 OAuth 记录")==="1 条","empty saved group selection should count only the ungrouped OAuth record");
   check(visibleOAuthIDs().join(",")==="账号 #41", "grouped OAuth or API Key counted in ungrouped scope");
+  const ungroupedRunId=await until(()=>section().querySelector(".inventory-run-context")?.textContent.includes("未分组") && recordedOperation(),"ungrouped observation receipt missing");
   await click("服务配置",section());
   const editor=await until(()=>find(".sub2api-settings-dialog"),"policy service link did not open Sub2API settings");
   await until(()=>editor.querySelector('input[type="url"]')?.value.includes("127.0.0.1"),"stored service did not load");
@@ -134,6 +136,7 @@ async function test() {
   check(observationFact("状态未知")==="2" && observationFact("正常凭证")==="待核实" && observationFact("合计剩余额度")==="待核实",
     "a complete list of two OAuth accounts was presented as proof of health or quota");
   check((await counts()).sub2Creates===0,"reviewing the saved group scope sent a credential");
+  const scopeRunId=await until(()=>section().querySelector(".inventory-run-context")?.textContent.includes("#7、#8") && recordedOperation(),"grouped observation receipt missing");
   change(select("管理目标"),"cpa");
   await until(()=>find('[aria-label="CPA 补充策略设置"] .inventory-connection strong')?.textContent.includes("127.0.0.1"),"CPA connection unavailable");
   await click("编辑策略",section());
@@ -148,6 +151,8 @@ async function test() {
   const preview=await counts();check(preview.lists>0 && preview.creates===0,"preview created an account");
   await click("执行补充");await until(()=>find(".inventory-run")?.textContent.includes("已启用的条件均已达标"),"could not verify new remote identity and capacity");
   check((await counts()).creates===1 && observedPercent()==="30%","accepted credential not counted");
+  const dispatchRunId=recordedOperation();
+  check(dispatchRunId,"verified dispatch receipt missing");
   await click("执行补充");await until(()=>!button("执行补充").disabled,"second complete observation missing");
   check((await counts()).creates===1,"satisfied target dispatched again");
   change(select("统计数据来源"),"project");
@@ -187,31 +192,31 @@ async function test() {
   await click("关闭",dialog);
   await until(()=>[...section().querySelectorAll("tbody tr")].filter(row=>row.children[2].textContent.includes("已使用")).length===2,"uploaded inventory did not retain its used state");
   await click("运行记录");
-  const runMatches = (row, target, action) => row.querySelector(".inventory-run-target-label")?.textContent===target &&
-    row.querySelector(".inventory-run-description > strong")?.textContent===action;
-  const history=await until(()=>[...section().querySelectorAll(".inventory-run")].find(row=>row.textContent.includes(manualId) && runMatches(row,"CPA","手动上传")),"manual receipt not found in local history");
-  history.querySelector("summary").click();
-  check(history.textContent.includes("远端状态已核实") && (await counts()).creates===2,"history lost the per-item receipt or sent an additional credential");
-  check(!history.querySelector(".inventory-run-metrics"),"manual receipt displayed the automatic thresholds");
-  const dispatch = await until(()=>[...section().querySelectorAll(".inventory-run")].find(row =>
-    runMatches(row,"CPA","执行补充") && row.querySelector('[aria-label="数量与额度对照"] caption')?.textContent.includes("派发后核实")
-  ),"history did not preserve the post-dispatch observation");
-  const metric = (row, label) => [...row.querySelectorAll(".inventory-run-metrics > span")]
-    .find(node => node.textContent.startsWith(label+" "));
-  const value = (row, label) => metric(row, label)?.querySelector("b")?.textContent;
-  const dispatchSummary = dispatch.querySelector("summary");
-  check(!dispatch.open && dispatchSummary.querySelector(".inventory-run-start-label")?.textContent==="起始" &&
-    value(dispatchSummary,"OAuth")==="3 条" && value(dispatchSummary,"正常")==="3 条" &&
-    metric(dispatchSummary,"正常")?.textContent.includes("目标 3 条") && metric(dispatchSummary,"正常")?.title==="已达标" &&
-    value(dispatchSummary,"额度")==="23%" && metric(dispatchSummary,"额度")?.textContent.includes("阈值 30%") &&
-    metric(dispatchSummary,"额度")?.title==="未达标",
-    "run summary lost its starting data or compared against the current policy");
-  dispatchSummary.focus();
-  dispatchSummary.click();
+  const historyEntries = () => [...section().querySelectorAll(".inventory-run-entry")];
+  const selectedDetail = () => section().querySelector(".inventory-run-inspector");
+  async function selectRun(id) {
+    const entry=await until(()=>historyEntries().find(row=>row.dataset.operationId===id),"history entry not found: "+id);
+    if (!entry.getClientRects().length) {
+      await click("返回运行列表",selectedDetail());
+      await until(()=>entry.getClientRects().length,"mobile history list did not return");
+    }
+    entry.focus();entry.click();
+    const detail=await until(()=>selectedDetail()?.dataset.operationId===id && selectedDetail().getClientRects().length && selectedDetail(),"selected history detail did not appear");
+    check(entry instanceof HTMLButtonElement && entry.type==="button" && entry.getAttribute("aria-pressed")==="true" &&
+      document.getElementById(entry.getAttribute("aria-controls"))===detail,"history selection is not an accessible control for its detail");
+    return detail;
+  }
+  const history=await selectRun(manualId);
+  check(history.querySelector("h2")?.textContent==="手动上传" && history.textContent.includes("CPA") &&
+    history.textContent.includes("远端状态已核实") && (await counts()).creates===2,"history lost the per-item receipt or sent an additional credential");
+  check(history.querySelector('[aria-label="逐条上传结果"]').getBoundingClientRect().height > 0,
+    "manual receipt required another disclosure before per-item results were visible");
+  check(!history.querySelector(".inventory-run-metrics, .inventory-run-comparison"),"manual receipt displayed the automatic thresholds");
+  const dispatch = await selectRun(dispatchRunId);
   const comparison = dispatch.querySelector('[aria-label="数量与额度对照"]');
   const cells = kind => [...comparison.querySelectorAll('tr[data-metric="'+kind+'"] td')];
   const fact = (parent, label) => [...parent.querySelectorAll("dt")].find(node=>node.textContent===label)?.nextElementSibling?.textContent;
-  check(dispatch.open && [...comparison.querySelectorAll("thead th")].map(node=>node.textContent).join(",")==="观察项,起始观察,派发后核实,设定" &&
+  check(comparison?.getBoundingClientRect().height>0 && [...comparison.querySelectorAll("thead th")].map(node=>node.textContent).join(",")==="观察项,起始观察,派发后核实,设定" &&
     cells("records")[0]?.textContent==="3 条" && cells("records")[1]?.textContent==="4 条" &&
     cells("count")[0]?.querySelector("span")?.textContent==="3 条" && cells("count")[0]?.querySelector("small")?.textContent==="已达标" &&
     cells("count")[1]?.querySelector("span")?.textContent==="4 条" && cells("count")[1]?.querySelector("small")?.textContent==="已达标" &&
@@ -220,19 +225,18 @@ async function test() {
     cells("quota")[1]?.querySelector("span")?.textContent==="30%" && cells("quota")[1]?.querySelector("small")?.textContent==="已达标" &&
     cells("quota")[2]?.textContent==="阈值 30%" &&
     fact(dispatch.querySelector('[aria-label="执行结果"]'),"确认保存")==="1",
-    "expanded history did not explain the initial shortfall and the verified result");
-  const scopeRun = [...section().querySelectorAll(".inventory-run")].find(row =>
-    runMatches(row,"Sub2API","刷新远端观察") &&
-    row.querySelector(".inventory-run-context")?.textContent.includes("#7、#8"));
-  const ungroupedRun = [...section().querySelectorAll(".inventory-run")].find(row =>
-    runMatches(row,"Sub2API","刷新远端观察") &&
-    row.querySelector(".inventory-run-context")?.textContent.includes("未分组"));
-  check(ungroupedRun && value(ungroupedRun.querySelector("summary"),"OAuth")==="1 条",
+    "selected history did not explain its starting shortfall, historical rules, and verified result");
+  check(cells("count")[0]?.querySelector("small")?.getBoundingClientRect().height>0 &&
+    cells("quota")[0]?.querySelector("small")?.getBoundingClientRect().height>0,"rule verdicts were not visible in selected detail");
+  const ungroupedRun=await selectRun(ungroupedRunId);
+  check(ungroupedRun.querySelector(".inventory-run-context")?.textContent.includes("未分组") &&
+    ungroupedRun.querySelector('[data-metric="records"] td > span')?.textContent==="1 条",
     "changing current groups relabeled the earlier ungrouped run");
-  const scopeSummary = scopeRun?.querySelector("summary");
-  check(scopeSummary && scopeRun.textContent.includes("未知 2 条") && value(scopeSummary,"OAuth")==="2 条" &&
-    !metric(scopeSummary,"OAuth")?.title &&
-    value(scopeSummary,"正常")==="待核实" && value(scopeSummary,"额度")==="待核实",
+  const scopeRun=await selectRun(scopeRunId);
+  check(scopeRun.querySelector(".inventory-run-context")?.textContent.includes("#7、#8") && scopeRun.textContent.includes("未知 2 条") &&
+    scopeRun.querySelector('[data-metric="records"] td > span')?.textContent==="2 条" &&
+    scopeRun.querySelector('[data-metric="count"] td > span')?.textContent==="待核实" &&
+    scopeRun.querySelector('[data-metric="quota"] td > span')?.textContent==="待核实",
     "incomplete run claimed zero or substituted the monitor total for OAuth records");
   await click("库存");
   const stockRows = () => [...section().querySelectorAll("tbody tr")];
