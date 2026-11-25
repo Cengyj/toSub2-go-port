@@ -33,7 +33,7 @@ import {
   writeLocalTextSetting,
 } from "./lib/console.js";
 import { browserTimeZone } from "./lib/accountExpiration.js";
-import { sub2UploadEffect, uploadTargetLabel } from "./lib/uploadTarget.js";
+import { sub2UploadEffect, sub2UploadGroupDetail, uploadTargetLabel } from "./lib/uploadTarget.js";
 import { CPASettings } from "./components/cpa-settings.jsx";
 import { ManualUploadDialog } from "./components/upload-target.jsx";
 import { useCPASettings } from "./hooks/cpaSettings.js";
@@ -215,8 +215,10 @@ export function App() {
   const uploadConfigured = uploadTarget === "cpa" ? cpa.configured : sub2Configured;
   const uploadTargets = { sub2api: { available: Boolean(features.sub2apiUpload), configured: sub2Configured }, cpa: { available: features.cpaUpload === true, configured: cpa.configured } };
   uploadTargets.sub2api.ready = uploadTargets.sub2api.configured && sub2api.ready && !sub2api.saving;
+  uploadTargets.sub2api.detail = uploadTargets.sub2api.ready ? sub2UploadGroupDetail(sub2api.settings.groupIds) : "";
   uploadTargets.sub2api.status = sub2api.saving ? "正在保存配置" : !sub2api.ready ? "配置待核实" : uploadTargets.sub2api.configured ? "已配置" : "未配置";
   uploadTargets.cpa.ready = cpa.configured && !cpa.loading && !cpa.saving && !cpa.error;
+  uploadTargets.cpa.detail = uploadTargets.cpa.ready ? `优先级 ${cpa.settings.priority} · 权重 ${cpa.settings.weight}` : "";
   uploadTargets.cpa.status = cpa.loading ? "正在读取配置" : cpa.saving ? "正在保存配置" : cpa.uncertain || cpa.error ? "配置待核实" : !cpa.loaded ? "尚未读取配置" : cpa.configured ? "已配置" : "未配置";
 
   const commands = useAccountCommands({ token, features, accounts: { ...accounts, refresh: refreshAccounts },

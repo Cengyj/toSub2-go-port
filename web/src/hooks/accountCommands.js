@@ -131,8 +131,10 @@ export function useAccountCommands({ token, features, accounts, settings, feedba
     if (!selected.length) return;
     const { uploadTarget } = latest.current.settings, flags = latest.current.features;
     const target = flags.sub2apiUpload && flags.cpaUpload ? uploadTarget : flags.cpaUpload ? "cpa" : "sub2api";
-    if (flags.sub2apiUpload && flags.cpaUpload) publish({ manualUploadAction: { ids: selected, target } });
-    else void uploadSelected(selected, target);
+    if (flags.sub2apiUpload && flags.cpaUpload) {
+      const emails = lookup(selected).map(job => job?.email || "");
+      publish({ manualUploadAction: { ids: selected, emails, target } });
+    } else void uploadSelected(selected, target);
   }
   function setManualUploadTarget(target) {
     if (current() && !session.pending && view.manualUploadAction && session.view.manualUploadAction === view.manualUploadAction && latest.current.settings.uploadTargets[target]?.available) publish({ manualUploadAction: { ...view.manualUploadAction, target } });

@@ -9,17 +9,20 @@ func TestFrontendManualUploadChoosesDestinationBeforeSending(t *testing.T) {
 				vm := frontendAppVM(t)
 				vm.Set("entry", entry)
 				vm.Set("destination", target)
+				frontendPollingRun(t, vm, `const key="chatgpt-onboarding.sub2api-upload-settings-v1";storage.set(key,JSON.stringify({...JSON.parse(storage.get(key)),groupIds:["7","19"]}));`)
 				frontendPollingRun(t, vm, frontendCPASetup)
-				frontendPollingRun(t, vm, `cpaState().reload();respondCPA(0,cpaReady);`)
+				frontendPollingRun(t, vm, `cpaState().reload();respondCPA(0,{...cpaReady,priority:-3,weight:0});`)
 				frontendPollingRun(t, vm, `
 find(render(),"AppShell").props.onNavigate("accounts");
 const jobs=["first","second"].map(id=>({id,email:id+"@example.invalid",status:"completed",canDownload:true,authorizationMethod:"chatgpt"}));
-appState.setJobs(jobs);appState.setJobSelectionIndex(jobs);appState.setSelectedJobIds(new Set(jobs.map(job=>job.id)));
+appState.setJobs(entry==="batch"?jobs.slice(0,1):jobs);appState.setJobSelectionIndex(jobs);appState.setSelectedJobIds(new Set(jobs.map(job=>job.id)));
 const open=entry==="row"?find(render(),"JobRow").props.onUpload:findMatching(render(),node=>node.type==="button"&&node.props["aria-label"]==="选择上传目标").props.onClick;
 open();open();
 let dialog=find(render(),"ManualUploadDialog");
 assert(dialog&&requests.length===1,"manual upload sent before choosing a destination");
 assert(JSON.stringify(dialog.props.action.ids)===JSON.stringify(entry==="row"?["first"]:["first","second"]),"dialog lost its original account scope");
+assert(JSON.stringify(dialog.props.action.emails)===JSON.stringify(dialog.props.action.ids.map(id=>id+"@example.invalid")),"dialog lost selected emails across pages");
+assert(dialog.props.targets.sub2api.detail==="号池 #7、#19"&&dialog.props.targets.cpa.detail==="优先级 -3 · 权重 0","target details differ from saved settings");
 dialog.props.onTargetChange(destination);
 appState.setSelectedJobIds(new Set(["second"]));appState.setUploadTarget(destination==="cpa"?"sub2api":"cpa");
 dialog=find(render(),"ManualUploadDialog");
@@ -29,6 +32,7 @@ assert(requests.length===2&&requests[1].url==="/api/"+destination+"/upload","con
 const body=JSON.parse(requests[1].options.body);
 assert(JSON.stringify(body.ids)===JSON.stringify(entry==="row"?["first"]:["first","second"]),"selection changes retargeted the open upload");
 assert(destination!=="cpa"||Object.keys(body).join() === "ids","CPA upload received another provider's credentials");
+assert(destination!=="sub2api"||body.config.groupIds.join()==="7,19","displayed group IDs differ from the dispatched settings");
 assert(!find(render(),"ManualUploadDialog"),"submitted dialog remained actionable");
 respondCPA(1,{ok:true,outcome:"completed",result:{created:destination==="cpa"?0:body.ids.length,updated:0,success:body.ids.length},results:body.ids.map(id=>({id,outcome:"succeeded"}))});
 `)
@@ -157,9 +161,10 @@ func TestFrontendManualUploadDialogShowsActionAndBlocksInvalidSubmission(t *test
 	vm := frontendAutoRepairComponentVM(t, "upload-target")
 	frontendPollingRun(t, vm, `
 var sends=0,closes=0,changed="",configured="",reads=0;
-const targets={sub2api:{available:true,ready:true,status:"已配置"},cpa:{available:true,ready:false,status:"配置待核实"}};
-const props={action:{ids:["one","two"],target:"cpa"},targets,problem:"CPA 配置尚未核实，请读取当前配置后再上传。",onTargetChange:target=>changed=target,onSubmit:()=>sends++,onClose:()=>closes++,onConfigure:target=>configured=target,onReloadCPA:()=>reads++};
+const targets={sub2api:{available:true,ready:true,status:"已配置",detail:"测试号池 #17"},cpa:{available:true,ready:false,status:"配置待核实",detail:""}};
+const props={action:{ids:["one","two"],emails:["one@example.invalid","two@example.invalid"],target:"cpa"},targets,problem:"CPA 配置尚未核实，请读取当前配置后再上传。",onTargetChange:target=>changed=target,onSubmit:()=>sends++,onClose:()=>closes++,onConfigure:target=>configured=target,onReloadCPA:()=>reads++};
 let tree=RepairUI.ManualUploadDialog(props);
+assert(content(tree).includes("配置待核实")&&!content(tree).includes("测试号池 #17"),"unverified CPA selection showed another target's configuration");
 assert(content(tree).includes("2 个账号")&&content(tree).includes("同名授权文件将替换")&&content(tree).includes("优先级和权重")&&!content(tree).includes("保留配置"),"CPA dialog lost scope or promised Sub2 semantics");
 assert(findButton(tree,"上传到 CPA").props.disabled,"unverified configuration left submit enabled");
 find(tree,"form").props.onSubmit({preventDefault(){}});assert(sends===0,"form bypassed its configuration gate");
@@ -167,10 +172,10 @@ findButton(tree,"取消").props.onClick();findButton(tree,"读取 CPA 配置").p
 assert(closes===1&&reads===1&&configured==="cpa","dialog recovery actions are not wired");
 const picker=findMatching(tree,node=>typeof node.type==="function"&&node.type.name==="UploadTargetPicker");
 const choices=RepairUI.UploadTargetPicker(picker.props);
-assert(content(choices).includes("已配置")&&content(choices).includes("配置待核实"),"destination options hide configuration state");
 findMatching(choices,node=>node.type==="input"&&node.props.value==="sub2api").props.onChange({target:{checked:true}});assert(changed==="sub2api","radio does not change destination");
 tree=RepairUI.ManualUploadDialog({...props,action:{...props.action,target:"sub2api"},problem:""});
 const sub2Hint=content(tree);
+assert(sub2Hint.includes("已配置")&&sub2Hint.includes("测试号池 #17")&&!sub2Hint.includes("配置待核实"),"changing destination lost its status or saved settings");
 assert(sub2Hint.includes("授权")&&sub2Hint.includes("号池")&&sub2Hint.includes("可管理")&&sub2Hint.includes("更新")&&!findButton(tree,"上传到 Sub2API").props.disabled,"Sub2 destination must explain the grant and scoped group update");
 find(tree,"form").props.onSubmit({preventDefault(){}});assert(sends===1,"valid form did not submit");
 `)

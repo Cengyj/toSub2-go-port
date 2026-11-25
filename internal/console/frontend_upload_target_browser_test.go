@@ -21,6 +21,8 @@ import (
 
 var uploadBrowser = flag.String("upload-browser", "", "opt-in: absolute Chromium path for synthetic manual-upload UI tests with a temporary profile")
 
+const manualUploadLongEmail = "very-long-mailbox-for-the-selected-account-on-a-narrow-viewport@synthetic-domain.example.invalid"
+
 // This test mounts the production App and drives its DOM. Only the loopback
 // console API is synthetic; no fixture callback performs an upload for the App.
 func TestFrontendManualUploadInBrowser(t *testing.T) {
@@ -74,7 +76,11 @@ func verifyManualUploadBrowser(t *testing.T, assets map[string][]byte, width, he
 	}, 1)
 	jobs := []map[string]any{}
 	for _, id := range []string{"first", "second"} {
-		jobs = append(jobs, map[string]any{"id": id, "email": id + "@example.invalid", "status": "completed", "canDownload": true, "authorizationMethod": "chatgpt"})
+		email := id + "@example.invalid"
+		if id == "first" {
+			email = manualUploadLongEmail
+		}
+		jobs = append(jobs, map[string]any{"id": id, "email": email, "status": "completed", "canDownload": true, "authorizationMethod": "chatgpt"})
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'")
@@ -105,7 +111,7 @@ func verifyManualUploadBrowser(t *testing.T, assets map[string][]byte, width, he
 		case "GET /api/jobs":
 			write(map[string]any{"jobs": jobs, "selection": jobs})
 		case "GET /api/cpa/settings":
-			write(map[string]any{"baseUrl": "https://cpa.example.invalid", "configured": true, "hasApiKey": true, "credentialPersistence": "secure", "revision": 1})
+			write(map[string]any{"baseUrl": "https://cpa.example.invalid", "configured": true, "hasApiKey": true, "priority": 13, "weight": 27, "credentialPersistence": "secure", "revision": 1})
 		case "GET /api/pool-monitor":
 			write(map[string]any{"target": "sub2api", "enabled": false, "configured": true, "running": false, "intervalMinutes": 5, "cooldownMinutes": 5, "revision": 1})
 		case "GET /api/account-insights/settings":
@@ -193,7 +199,8 @@ func verifyManualUploadBrowser(t *testing.T, assets map[string][]byte, width, he
 
 const manualUploadBrowserDriver = `
 const params=new URLSearchParams(location.search);
-localStorage.setItem("chatgpt-onboarding.sub2api-upload-settings-v1",JSON.stringify({baseUrl:"https://sub2.example.invalid",adminApiKey:"` + fixtureScopedKey + `"}));
+const firstEmail="` + manualUploadLongEmail + `";
+localStorage.setItem("chatgpt-onboarding.sub2api-upload-settings-v1",JSON.stringify({baseUrl:"https://sub2.example.invalid",adminApiKey:"` + fixtureScopedKey + `",groupIds:["17"]}));
 localStorage.setItem("tosub2.console.theme",params.get("theme"));
 location.hash="accounts";
 const sleep=()=>new Promise(resolve=>setTimeout(resolve,25));
@@ -249,21 +256,52 @@ function checkLayout() {
    require(box.width > 0 && box.height > 0 && control.contains(hit), "a destination or the confirm button is covered or out of view");
  }
 }
-async function openRow(){const trigger=await waitFor(()=>one('button[aria-label="选择上传目标 first@example.invalid"]'),"row upload entry missing");trigger.focus();trigger.click();await waitFor(dialog,"row did not open target dialog");checkLayout();return trigger;}
+async function openRow() {
+ const trigger = await waitFor(() => one('button[aria-label="选择上传目标 ' + firstEmail + '"]'), "row upload entry missing");
+ trigger.focus();
+ trigger.click();
+ await waitFor(dialog, "row did not open target dialog");
+ require(dialog().innerText.includes(firstEmail), "the single-account dialog did not identify the selected account");
+ const identity = document.getElementById(dialog().getAttribute("aria-describedby")), bounds = identity.getBoundingClientRect();
+ const emailText = document.createRange();
+ emailText.selectNodeContents(identity);
+ require([...emailText.getClientRects()].every(part => part.left >= bounds.left - 1 && part.right <= bounds.right + 1),
+   "the long address is clipped inside the single-account identity");
+ checkLayout();
+ return trigger;
+}
+async function selectTarget(target) {
+ const radio = dialog().querySelector('input[name="manual-upload-target"][value="' + target + '"]');
+ radio.focus();
+ radio.click();
+ await waitFor(() => radio.checked && document.activeElement === radio, "changing destination lost the selected radio or keyboard focus");
+}
 (async()=>{
  await import("./src/main.jsx");
  const firstTrigger=await openRow();
- await waitFor(()=>dialog().textContent.match(/已配置/g)?.length===2,"both saved targets not visible");
+ await waitFor(()=>dialog().innerText.includes("已配置") && dialog().innerText.includes("17"),"selected Sub2API configuration or saved group missing");
+ require(!dialog().innerText.includes("27") && !dialog().innerText.includes("` + fixtureScopedKey + `"), "unselected CPA configuration or a management key is visible");
  await ledger(0);
  const close=one('button[aria-label="关闭上传目标选择"]');
  const submit=dialog().querySelector('button[type="submit"]');
  close.focus();document.dispatchEvent(new KeyboardEvent("keydown",{key:"Tab",shiftKey:true,bubbles:true}));require(document.activeElement===submit,"Shift+Tab escaped modal focus");
  submit.focus();document.dispatchEvent(new KeyboardEvent("keydown",{key:"Tab",bubbles:true}));require(document.activeElement===close,"Tab escaped modal focus");
  document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));await waitFor(()=>!dialog(),"Escape did not close dialog");require(document.activeElement===firstTrigger,"closing dialog lost trigger focus");await ledger(0);
- await openRow();one('input[name="manual-upload-target"][value="cpa"]').click();await waitFor(()=>button("上传到 CPA"),"CPA selection did not change confirmation");button("取消").click();await waitFor(()=>!dialog(),"cancel did not close dialog");await ledger(0);require(!localStorage.getItem("tosub2.upload-target-v1"),"cancel saved an unconfirmed preference");
+ await openRow();
+ await selectTarget("cpa");
+ await waitFor(()=>button("上传到 CPA") && dialog().innerText.includes("已配置") && dialog().innerText.includes("13") && dialog().innerText.includes("27"),"CPA selection did not show its saved priority, weight and confirmation");
+ require(!dialog().innerText.includes("17"), "the previous target's group is still visible");
+ button("取消").click();await waitFor(()=>!dialog(),"cancel did not close dialog");await ledger(0);require(!localStorage.getItem("tosub2.upload-target-v1"),"cancel saved an unconfirmed preference");
  await openRow();one('input[name="manual-upload-target"][value="cpa"]').click();const cpa=await waitFor(()=>button("上传到 CPA"),"CPA confirmation unavailable");await ledger(0);cpa.click();cpa.click();await waitFor(()=>!dialog()&&document.body.textContent.includes("CPA · 同步已完成"),"CPA upload did not complete");await ledger(1);
  one('input[aria-label="选择当前页全部任务"]').click();await sleep();
  const batch=one('button[aria-label="选择上传目标"]');require(batch&&!batch.disabled,"batch upload entry unavailable");batch.click();await waitFor(dialog,"batch did not open target dialog");checkLayout();require(/2\s*个账号/.test(dialog().textContent),"batch account count missing");await ledger(1);
+ const selection = dialog().querySelector("details"), disclosure = selection?.querySelector("summary");
+ require(disclosure && !selection.open, "bulk account selection must start with a collapsed disclosure");
+ disclosure.click();
+ await waitFor(() => selection.open && selection.innerText.includes(firstEmail) && selection.innerText.includes("second@example.invalid"), "the expanded list is missing selected addresses");
+ require(dialog().scrollWidth <= dialog().clientWidth + 1 && selection.scrollWidth <= selection.clientWidth + 1, "long addresses overflow the expanded selection");
+ await ledger(1);
+ disclosure.click();
  one('input[name="manual-upload-target"][value="sub2api"]').click();const sub2=await waitFor(()=>button("上传到 Sub2API"),"Sub2 confirmation unavailable");await ledger(1);sub2.click();sub2.click();await waitFor(()=>!dialog()&&document.body.textContent.includes("Sub2API · 同步已完成"),"Sub2 upload did not complete");await ledger(2);
  await fetch("/capture",{method:"POST",body:JSON.stringify({ok:true})});
 })().catch(async error=>{await fetch("/capture",{method:"POST",body:JSON.stringify({ok:false,error:error.message})});});
