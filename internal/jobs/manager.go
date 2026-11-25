@@ -416,6 +416,16 @@ func (m *Manager) updateLocked(id string, values map[string]any) (result *Job, e
 	}
 	m.cancelAccountQueryLocked(j.Email)
 	before := cloneJob(j)
+	if url, supplied := values["mailApiUrl"].(string); supplied && url != j.MailAPIURL {
+		// Each endpoint owns its request credentials. Only explicitly supplied
+		// headers, body and method may accompany a replacement mailbox URL.
+		values = cloneMap(values)
+		for key, clear := range map[string]any{"mailRequestHeaders": nil, "mailRequestBody": "", "mailRequestMethod": ""} {
+			if _, supplied := values[key]; !supplied {
+				values[key] = clear
+			}
+		}
+	}
 	if j.Input == nil {
 		j.Input = map[string]any{}
 	}

@@ -92,3 +92,53 @@ func TestAccountSettingsDistinguishMissingAndUnreadablePreferences(t *testing.T)
 		t.Fatal("unreadable service mail silently used browser fallback")
 	}
 }
+
+func TestReplacingAccountMailboxScopesSharedPOSTConfiguration(t *testing.T) {
+	for _, route := range []string{"/api/jobs", "/api/jobs/batch"} {
+		t.Run(route, func(t *testing.T) {
+			s, manager := newMonitorTestServer(t)
+			const shared = "https://shared.example.invalid/messages"
+			const personal = "https://personal.example.invalid/messages"
+			const email = "mailbox@example.invalid"
+			key, err := credentials.NewMemoryStateProtector()
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.integrationSettings = settings.New(t.TempDir(), key)
+			stored := json.RawMessage(`{"method":"POST","url":"` + shared + `","body":"shared-body","headersText":"{\"Provider-Key\":\"shared-key\"}"}`)
+			if _, err := s.integrationSettings.Save(t.Context(), settings.Mail, 0, stored); err != nil {
+				t.Fatal(err)
+			}
+			if route == "/api/jobs/batch" {
+				// Batch imports cannot replace the inputs of a queued account.
+				w := frontendRequest(s, http.MethodPost, route, map[string]any{"email": email, "input": map[string]any{"mailApiUrl": shared, "mailRequestMethod": "POST", "mailRequestBody": "shared-body", "mailRequestHeaders": map[string]string{"Provider-Key": "shared-key"}}}, "test")
+				if w.Code != http.StatusCreated {
+					t.Fatal("shared mailbox import failed", w.Code)
+				}
+			} else {
+				w := frontendRequest(s, http.MethodPost, route, map[string]any{"email": email, "mailApiUrl": shared}, "test")
+				if w.Code != http.StatusCreated {
+					t.Fatal("shared mailbox create failed", w.Code)
+				}
+			}
+			id := manager.List()[0].ID
+			previous, err := manager.LoadCredentials(id)
+			if err != nil || previous.MailHeaders["Provider-Key"] != "shared-key" || previous.MailBody != "shared-body" || previous.MailMethod != "POST" {
+				t.Fatal("configured mailbox did not receive its own settings", err)
+			}
+			replacement := map[string]any{"email": email, "mailApiUrl": personal}
+			if route == "/api/jobs/batch" {
+				replacement = map[string]any{"text": email + "----" + personal}
+			}
+			w := frontendRequest(s, http.MethodPost, route, replacement, "test")
+			if w.Code < 200 || w.Code >= 300 || len(manager.List()) != 1 {
+				t.Fatal("mailbox replacement failed", w.Code)
+			}
+			current, err := manager.LoadCredentials(id)
+			input, _ := manager.InputCopy(id)
+			if err != nil || current.MailAPIURL != personal || current.MailMethod == "POST" || current.MailBody != "" || len(current.MailHeaders) != 0 || input["mailRequestHeaders"] != nil || input["mailRequestBody"] != "" {
+				t.Fatal("replacement mailbox inherited settings for another endpoint", err)
+			}
+		})
+	}
+}

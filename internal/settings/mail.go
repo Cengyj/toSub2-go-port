@@ -16,6 +16,15 @@ type MailRequest struct {
 	Headers map[string]string
 }
 
+// A GET preference supplies headers for account URLs. POST preferences
+// include a single endpoint and its request body and credentials.
+func (cfg MailRequest) MatchesAccount(url, method string) bool {
+	if method != "" && !strings.EqualFold(strings.TrimSpace(method), cfg.Method) {
+		return false
+	}
+	return cfg.Method != http.MethodPost || url == "" || strings.TrimSpace(url) == strings.TrimSpace(cfg.URL)
+}
+
 func (cfg MailRequest) Normalize() (MailRequest, error) {
 	cfg.Method = strings.ToUpper(strings.TrimSpace(cfg.Method))
 	if cfg.Method == "" {

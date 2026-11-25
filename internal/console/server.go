@@ -808,7 +808,9 @@ func validateAccountInput(values map[string]any) error {
 }
 
 func applyMailConfig(cfg mailRequestConfig, values map[string]any) map[string]any {
-	if cfg.URL == "" && len(cfg.Headers) == 0 && cfg.Body == "" {
+	url, provided := values["mailApiUrl"].(string)
+	method, _ := values["mailRequestMethod"].(string)
+	if provided && strings.TrimSpace(url) == "" || !cfg.MatchesAccount(url, method) || cfg.URL == "" && len(cfg.Headers) == 0 && cfg.Body == "" {
 		return values
 	}
 	if values == nil {
@@ -823,7 +825,9 @@ func applyMailConfig(cfg mailRequestConfig, values map[string]any) map[string]an
 			values["mailRequestBody"] = cfg.Body
 		}
 	}
-	values["mailRequestHeaders"] = cfg.Headers
+	if _, exists := values["mailRequestHeaders"]; !exists {
+		values["mailRequestHeaders"] = cfg.Headers
+	}
 	return values
 }
 
@@ -855,12 +859,16 @@ func (s *Server) createOrQuery(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "Please enter a valid email address")
 		return
 	}
-	mail, err := s.accountMailConfig(r.Context(), req.LegacyMailConfig)
-	if err != nil {
-		writeError(w, http.StatusServiceUnavailable, err.Error())
-		return
+	vals := req.inputValues()
+	mailURL, _ := vals["mailApiUrl"].(string)
+	if _, hasHeaders := vals["mailRequestHeaders"]; strings.TrimSpace(mailURL) == "" || !hasHeaders {
+		mail, err := s.accountMailConfig(r.Context(), req.LegacyMailConfig)
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, err.Error())
+			return
+		}
+		vals = applyMailConfig(mail, vals)
 	}
-	vals := applyMailConfig(mail, req.inputValues())
 	if err := s.applyAccountProxy(r.Context(), vals, req.UseSavedProxy); err != nil {
 		writeError(w, http.StatusServiceUnavailable, err.Error())
 		return

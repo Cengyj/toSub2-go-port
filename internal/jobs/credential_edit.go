@@ -286,13 +286,14 @@ func (m *Manager) writeCredentialDeltaLocked(j *Job, delta map[string]any) error
 		if _, present := delta["mailApiUrl"]; !present {
 			c.MailAPIURL = old.MailAPIURL
 		}
-		if _, present := delta["mailRequestMethod"]; !present {
+		sameMailbox := c.MailAPIURL == old.MailAPIURL
+		if _, present := delta["mailRequestMethod"]; !present && sameMailbox {
 			c.MailMethod = old.MailMethod
 		}
-		if _, present := delta["mailRequestBody"]; !present {
+		if _, present := delta["mailRequestBody"]; !present && sameMailbox {
 			c.MailBody = old.MailBody
 		}
-		if _, present := delta["mailRequestHeaders"]; !present {
+		if _, present := delta["mailRequestHeaders"]; !present && sameMailbox {
 			c.MailHeaders = old.MailHeaders
 		}
 	}

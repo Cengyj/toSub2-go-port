@@ -57,12 +57,13 @@ func (s *operationInput) resolveMailbox(ctx context.Context) {
 	if err == nil && len(raw) > 0 {
 		var cfg settings.MailRequest
 		cfg, err = settings.ParseMailRequest(raw)
-		if err == nil {
+		if err == nil && cfg.MatchesAccount(s.mailURL, s.mailRequest.Method) {
 			switch {
 			case s.mailURL == "" && cfg.Method == http.MethodPost:
 				s.mailURL, s.mailRequest.Method, s.mailRequest.Headers = cfg.URL, cfg.Method, cfg.Headers
-			case s.mailURL != "" && (cfg.Method == http.MethodGet && !strings.EqualFold(s.mailRequest.Method, http.MethodPost) || cfg.Method == http.MethodPost && cfg.URL == s.mailURL):
+			case s.mailURL != "":
 				s.mailRequest.Headers = cfg.Headers
+				s.mailRequest.Method = cfg.Method
 			}
 		}
 	}
