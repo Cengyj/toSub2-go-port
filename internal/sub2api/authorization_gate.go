@@ -11,7 +11,13 @@ type AuthorizationGateError struct {
 func (e *AuthorizationGateError) Error() string {
 	switch e.Reason {
 	case "inventory_binding":
-		return "目标已有库存绑定或待核实派发。受限导入由服务端选择更新对象，请在目标服务核对后处理"
+		return "本条授权可能更新同工作区内的库存账号，请在凭证管理中查看该账号的上传记录"
+	case "inventory_grant":
+		return "本条授权已由凭证库存管理，请在凭证管理中查看该凭证的状态和上传记录"
+	case "inventory_busy":
+		return "凭证库存正在处理相关操作，请稍后再同步"
+	case "inventory_storage":
+		return "无法读取或保存本条授权的库存记录，请检查本地数据目录后再同步"
 	case "degraded":
 		return "模型检测未达到配置阈值，已按策略停止上传；已保存授权仍保留"
 	case "failed":

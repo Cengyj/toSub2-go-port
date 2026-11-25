@@ -1,13 +1,16 @@
 package application
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net"
 	"net/url"
 	"strings"
+
 	"tosub2-go-port/internal/cpa"
 	"tosub2-go-port/internal/inventory"
+	"tosub2-go-port/internal/protocol"
 	"tosub2-go-port/internal/sub2api"
 )
 
@@ -38,19 +41,49 @@ func InventoryInstance(target, base string) (string, error) {
 }
 
 func TrackSub2GrantTransfers(repo *inventory.Repository, cfg *sub2api.Config) {
-	cfg.BeforeGrantTransfer = repo.BeginLegacyUpload
-	base := cfg.BaseURL
-	if repo != nil {
-		cfg.LockScopedImport = repo.LockSub2Target
+	if repo == nil {
+		return
 	}
-	cfg.BeforeScopedImport = func(ctx context.Context, _ map[string]any) error {
+	// Reject an already-owned grant before running an optional model probe.
+	// Repeat the ownership check atomically with the local intent at dispatch.
+	before := cfg.BeforeAuthorizationSync
+	cfg.BeforeAuthorizationSync = func(ctx context.Context, account map[string]any) error {
+		if err := repo.CheckLegacyUpload(ctx, account); err != nil {
+			return sub2InventoryError(err)
+		}
+		if before != nil {
+			return before(ctx, account)
+		}
+		return nil
+	}
+	cfg.BeforeGrantTransfer = func(ctx context.Context, account map[string]any) error {
+		return sub2InventoryError(repo.BeginLegacyUpload(ctx, account))
+	}
+	base := cfg.BaseURL
+	cfg.LockScopedImport = func() (func() error, error) {
+		unlock, err := repo.LockSub2Target()
+		return unlock, sub2InventoryError(err)
+	}
+	cfg.BeforeScopedImport = func(ctx context.Context, account map[string]any) error {
+		// These are the normalized credential fields sent by BuildScopedCodexImport.
+		// Access-only grants match by exact token, even with a workspace in the DTO.
+		creds, _ := account["credentials"].(map[string]any)
+		field := func(key string) string {
+			value, _ := creds[key].(string)
+			return strings.TrimSpace(value)
+		}
+		if field("refresh_token") == "" || cmp.Or(field("client_id"), protocol.DefaultCodexClientID) != protocol.DefaultCodexClientID {
+			return nil
+		}
 		instance, err := InventoryInstance("sub2api", base)
 		if err != nil {
 			return err
 		}
-		owned, err := repo.HasScopedImportConflict(ctx, instance)
+		workspace := cmp.Or(field("chatgpt_account_id"), field("account_id"))
+		user := cmp.Or(field("chatgpt_user_id"), field("user_id"))
+		owned, err := repo.HasScopedImportConflict(ctx, instance, workspace, user)
 		if err != nil {
-			return errors.New("库存归属记录不可读取，请核实后再同步")
+			return sub2InventoryError(err)
 		}
 		if owned {
 			return &sub2api.AuthorizationGateError{Reason: "inventory_binding"}
@@ -63,6 +96,19 @@ func TrackSub2GrantTransfers(repo *inventory.Repository, cfg *sub2api.Config) {
 			return "", err
 		}
 		return repo.ProjectUploadMarker(ctx, "sub2api", instance, account, remoteID)
+	}
+}
+
+func sub2InventoryError(err error) error {
+	switch {
+	case err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
+		return err
+	case errors.Is(err, inventory.ErrGrantOwned):
+		return &sub2api.AuthorizationGateError{Reason: "inventory_grant"}
+	case errors.Is(err, inventory.ErrConflict):
+		return &sub2api.AuthorizationGateError{Reason: "inventory_busy"}
+	default:
+		return &sub2api.AuthorizationGateError{Reason: "inventory_storage"}
 	}
 }
 

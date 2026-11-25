@@ -114,26 +114,12 @@ func (s *Server) inventoryConnection(t string) replenish.Connection {
 		c.Adapter, e = remote.NewCPA(s.cpaConfigLocked())
 		stamp = []any{t, c.BaseURL, s.cpa.Revision, s.cpa.CredentialRef}
 	case "sub2api":
-		s.monitorMu.Lock()
-		cfg := s.monitorConfig
+		cfg, saved, ok := s.confirmedSub2Settings()
 		c.BaseURL = cfg.BaseURL
-		if s.monitor == nil || s.monitorUncertain || !s.monitorKeyPersistent || cfg.APIKey == "" || cfg.BaseURL == "" {
-			s.monitorMu.Unlock()
+		if !ok {
 			return c
 		}
-		saved := s.monitor.Configuration()
-		// Only confirmed persistent connections have a stable reference across
-		// process restarts. An environment-only key has no saved generation.
-		if saved.CredentialRef == "" || saved.CredentialRef != s.inventorySub2Ref {
-			s.monitorMu.Unlock()
-			return c
-		}
-		s.monitorMu.Unlock()
-		opts := sub2api.UploadOptions{GroupIDs: saved.GroupIDs, CodexFingerprintMode: saved.CodexFingerprintMode, OpenAIRequestTimezone: saved.OpenAIRequestTimezone}
-		if saved.InventoryUploadOptions != nil {
-			opts = *saved.InventoryUploadOptions
-			opts.GroupIDs = saved.GroupIDs
-		}
+		opts := monitorUploadOptions(saved)
 		if issue := s.inventoryUploadSettingsIssue(cfg, opts); issue != "" {
 			return replenish.Connection{Issue: issue}
 		}
@@ -159,6 +145,41 @@ func (s *Server) inventoryConnection(t string) replenish.Connection {
 	c.Version = replenish.Version(c.Revision)
 	c.Configured = true
 	return c
+}
+
+// Return the monitor's applied connection and options together, including its
+// durable key reference. Settings status and inventory dispatch use the same view.
+func (s *Server) confirmedSub2Settings() (sub2api.Config, sub2api.MonitorConfig, bool) {
+	s.monitorMu.Lock()
+	defer s.monitorMu.Unlock()
+	cfg := s.monitorConfig
+	if s.monitor == nil || s.monitorUncertain || !s.monitorKeyPersistent || cfg.APIKey == "" || cfg.BaseURL == "" {
+		return cfg, sub2api.MonitorConfig{}, false
+	}
+	saved := s.monitor.Configuration()
+	return cfg, saved, saved.CredentialRef != "" && saved.CredentialRef == s.inventorySub2Ref
+}
+
+func monitorUploadOptions(saved sub2api.MonitorConfig) sub2api.UploadOptions {
+	if saved.InventoryUploadOptions != nil {
+		opts := *saved.InventoryUploadOptions
+		opts.GroupIDs = saved.GroupIDs
+		return opts
+	}
+	return sub2api.UploadOptions{GroupIDs: saved.GroupIDs, CodexFingerprintMode: saved.CodexFingerprintMode, OpenAIRequestTimezone: saved.OpenAIRequestTimezone}
+}
+
+func (s *Server) sub2SettingsApplied(snapshot settings.Snapshot) bool {
+	active, saved, ok := s.confirmedSub2Settings()
+	if !ok || snapshot.Revision == 0 {
+		return false
+	}
+	var doc map[string]any
+	if json.Unmarshal(snapshot.Config, &doc) != nil {
+		return false
+	}
+	cfg, opts, err := sub2api.ParseUploadSettings(doc)
+	return err == nil && uploadSettingsDigest(cfg, opts) == uploadSettingsDigest(active, monitorUploadOptions(saved))
 }
 
 type savedUploadBinding struct {

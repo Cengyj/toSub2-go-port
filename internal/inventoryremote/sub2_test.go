@@ -88,6 +88,10 @@ func TestScopedAccountObservation(t *testing.T) {
 	rows[4]["schedulable"] = false
 	rows[5]["status"] = "error"
 	rows[6]["notes"] = "opaque-secret"
+	rows[1]["name"], rows[1]["priority"] = "组员 123456 · member2@example.test", 0
+	rows[8]["status"], rows[8]["schedulable"] = "disabled", true
+	rows[9]["name"] = "Bearer private-account-token"
+	rows[10]["name"] = scopedFixtureKey
 	// An unexpected full DTO must never enter the public projection or
 	// establish health / independent identity through legacy response fields.
 	rows[7]["credentials"] = syntheticAccount(8)["credentials"]
@@ -108,11 +112,16 @@ func TestScopedAccountObservation(t *testing.T) {
 			t.Fatal("redacted fields credited")
 		}
 	}
-	if recs["1"].InScope || !recs["2"].InScope || recs["2"].State != Unknown || recs["5"].State != Disabled || recs["6"].State != Unknown || recs["7"].State != Unknown {
+	if recs["1"].InScope || !recs["2"].InScope || recs["2"].State != Unknown || recs["5"].State != Disabled || recs["6"].State != Unknown || recs["7"].State != Unknown || recs["9"].State != Disabled {
 		t.Fatal("scope or scheduling classification")
 	}
+	if got := recs["2"].Account; got == nil || got.Name != rows[1]["name"] || !slices.Equal(got.GroupIDs, []int64{1}) ||
+		got.Status != "active" || got.Schedulable == nil || !*got.Schedulable || got.Priority == nil || *got.Priority != 0 ||
+		got.Concurrency == nil || *got.Concurrency != 3 || got.LoadFactor != nil {
+		t.Fatal("account configuration did not preserve the manager's display name, group, or scheduling settings")
+	}
 	b, _ := json.Marshal(o)
-	for _, secret := range []string{"synthetic-access", "opaque-secret", "member2@", "remainingBP", scopedFixtureKey} {
+	for _, secret := range []string{"synthetic-access", "opaque-secret", "private-account-token", "remainingBP", scopedFixtureKey} {
 		if strings.Contains(string(b), secret) {
 			t.Fatal("sensitive or unknown data projected")
 		}

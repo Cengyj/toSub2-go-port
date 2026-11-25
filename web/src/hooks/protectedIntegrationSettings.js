@@ -9,15 +9,15 @@ function canonical(value) {
 const equal = (left, right) => JSON.stringify(canonical(left)) === JSON.stringify(canonical(right));
 
 function readLegacyKeys(keys) {
-  try { return keys.some(key => window.localStorage.getItem(key) !== null); }
-  catch { return true; } // Unreadable storage is never evidence that it is empty.
+  try { return keys.some(key => Boolean(window.localStorage.getItem(key)?.trim())); }
+  catch { return false; }
 }
 
 export function validateProtectedSettings(value, scope) {
   if (!value || value.version !== 1 || value.scope !== scope || !Number.isSafeInteger(value.revision) || value.revision < 0
     || value.config !== null && (typeof value.config !== "object" || Array.isArray(value.config))
     || value.credentialPersistence !== "secure" || typeof value.verified !== "boolean" || typeof value.applied !== "boolean") {
-    throw new Error("安全配置响应不完整，请重新读取核实。");
+    throw new Error("配置响应不完整，请重新读取。");
   }
   return value;
 }
@@ -39,7 +39,7 @@ export function useProtectedIntegrationSettings({ token, enabled, scope, legacyK
     if (Object.prototype.hasOwnProperty.call(update, "conflict")) session.conflict = update.conflict;
     setView(old => ({ ...(old.session === session ? old : {}), session, ...update }));
   } };
-  const isReady = () => alive() && (!enabled || Boolean(session.snapshot && !session.error && !session.conflict && !session.uncertain && !session.migrationRequired && !session.busy));
+  const isReady = () => alive() && (!enabled || Boolean(session.snapshot && !session.error && !session.conflict && !session.uncertain && !session.busy));
   const path = `/api/integration-settings/${scope}`;
 
   async function request(suffix = "", options = {}) {
@@ -48,7 +48,7 @@ export function useProtectedIntegrationSettings({ token, enabled, scope, legacyK
     const deadline = new Promise((_, reject) => {
       timer = window.setTimeout(() => {
         controller.abort();
-        const error = new Error("安全配置请求超时，请读取并核实结果；不会自动重试。");
+        const error = new Error("配置请求超时，请重新读取以核对结果。");
         error.outcome = "unknown"; reject(error);
       }, 15000);
     });
@@ -57,7 +57,7 @@ export function useProtectedIntegrationSettings({ token, enabled, scope, legacyK
     finally { window.clearTimeout(timer); pending.current.delete(controller); }
   }
   function accept(snapshot) {
-    if (session.snapshot && snapshot.revision < session.snapshot.revision) throw new Error("安全配置版本已过期，请重新读取。");
+    if (session.snapshot && snapshot.revision < session.snapshot.revision) throw new Error("配置版本已变化，请重新读取。");
     session.snapshot = snapshot;
     publish({ loaded: true, snapshot, error: "" });
     return snapshot;
@@ -69,7 +69,7 @@ export function useProtectedIntegrationSettings({ token, enabled, scope, legacyK
       return "";
     } catch {
       session.migrationRequired = true;
-      return "服务端已确认安全保存，但浏览器旧配置未能全部清除，请检查站点存储权限后再次清理。";
+      return "配置已保存。浏览器旧副本仍在，可在浏览器中清理本站存储。";
     }
   }
   function adoptConfirmed(snapshot, publishAdoption = true, explicit = false) {
@@ -78,7 +78,7 @@ export function useProtectedIntegrationSettings({ token, enabled, scope, legacyK
     const warning = cleanupLegacy();
     session.uncertain = false; session.submitted = null;
     if (publishAdoption) session.adopted = { config: snapshot.config, generation: ++session.generation, applied: snapshot.applied, explicit };
-    publish({ adopted: session.adopted, conflict: false, error: warning, notice: warning ? "" : "配置已安全保存并读回确认；浏览器旧秘密已清除。" });
+    publish({ adopted: session.adopted, conflict: false, error: "", notice: warning || "配置已保存。" });
     return snapshot;
   }
   async function reload() {
@@ -87,10 +87,11 @@ export function useProtectedIntegrationSettings({ token, enabled, scope, legacyK
     try {
       const data = await request();
       if (!alive()) return null;
+      const previous = session.snapshot;
       accept(data);
-      // Fresh browsers can use the current server configuration without
-      // modifying it. A browser with an older secret must choose explicitly.
-      if (!session.migrationRequired && !session.uncertain && !session.adopted && data.config) {
+      // Use the saved service configuration even on browsers with an older copy.
+      // Explicit saves own the removal of the old copy.
+      if (data.config && !session.uncertain && !session.conflict && (!previous || previous.revision !== data.revision || !session.adopted)) {
         session.adopted = { config: data.config, generation: ++session.generation, applied: data.applied, explicit: false };
         publish({ adopted: session.adopted });
       }
@@ -118,7 +119,7 @@ export function useProtectedIntegrationSettings({ token, enabled, scope, legacyK
     if (!alive()) return;
     session.uncertain = true;
     session.submitted = session.snapshot?.config || null;
-    publish({ conflict: true, error: "服务端保护配置已被其他操作更新，本次进程应用已拒绝。请读取核实后明确选择配置；不会自动覆盖或重新应用。" });
+    publish({ conflict: true, error: "配置已被其他操作更新，请读取最新版本后再保存。" });
   }
   async function confirmStored(adoptServer = false) {
     if (!alive() || !enabled || !token || session.busy) return null;

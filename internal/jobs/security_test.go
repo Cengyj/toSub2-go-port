@@ -78,14 +78,17 @@ func TestPublicJobRedactsCredentialURLComponentsAndRepeatedQueryValues(t *testin
 
 func TestPublicJobProjectionRetainsEveryNonemptyDiagnosticProtection(t *testing.T) {
 	const secret = "unlabelled-public-canary"
-	job := &Job{Email: "owner@example.test", Input: map[string]any{"headers": map[string]string{"X-Fixture": secret}}}
-	text := secret + " owner@example.test Bearer upstream-token https://private.example.test/path verification code ABCD"
+	job := &Job{Email: "owner-123456@example.test", Input: map[string]any{"headers": map[string]string{"X-Fixture": secret}}}
+	text := secret + " email " + job.Email + " Bearer upstream-token https://private.example.test/path verification code ABCD"
 	fields := []*string{&job.Error, &job.LastError, &job.OperationError, &job.Prompt, &job.MailAPIError, &job.PhoneError, &job.TOTPSetupError, &job.TOTPResetError, &job.LogoutAllDevicesError, &job.TOTPWorkflowError, &job.ReloginUploadError, &job.PasswordAddError, &job.SMSError, &job.AutoRepairBlockedReason, &job.AutoRepairLastError, &job.LastAuthAutomationReason, &job.AutoRepairSkippedReason, &job.SMSServiceLabel}
 	for _, field := range fields {
 		*field = text
 	}
 	got := SanitizeJobForPublic(job)
-	want := logging.RedactKnown(text, secret, job.Email)
+	want := logging.RedactKnown(text, secret)
+	if !strings.Contains(want, job.Email) {
+		t.Fatal("public account address should remain identifiable in diagnostics")
+	}
 	for _, field := range []string{got.Error, got.LastError, got.OperationError, got.Prompt, got.MailAPIError, got.PhoneError, got.TOTPSetupError, got.TOTPResetError, got.LogoutAllDevicesError, got.TOTPWorkflowError, got.ReloginUploadError, got.PasswordAddError, got.SMSError, got.AutoRepairBlockedReason, got.AutoRepairLastError, got.LastAuthAutomationReason, got.AutoRepairSkippedReason, got.SMSServiceLabel} {
 		if field != want || strings.Contains(field, "canary") || strings.Contains(field, "upstream-token") || strings.Contains(field, "ABCD") {
 			t.Fatal("public projection skipped a nonempty diagnostic protection")

@@ -109,6 +109,28 @@ func (r *Repository) Load(ctx context.Context, scope Scope) (Snapshot, error) {
 	return r.load(ctx, scope)
 }
 
+// An absent preference uses the local defaults. An existing document that the
+// server cannot read is a configuration error, not a request to use defaults.
+func (repo *Repository) LoadOptional(ctx context.Context, scope Scope) (json.RawMessage, error) {
+	if !validScope(scope) {
+		return nil, ErrInvalid
+	}
+	if repo == nil || repo.root == "" {
+		return nil, nil
+	}
+	if !repo.Available() {
+		if _, err := repo.FileInfo(scope); errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, ErrUnavailable
+	}
+	snapshot, err := repo.Load(ctx, scope)
+	if err != nil || snapshot.Revision == 0 {
+		return nil, err
+	}
+	return snapshot.Config, nil
+}
+
 // HoldRevision binds an explicit process application to the saved generation.
 // The caller keeps this scope's same OS lease used by Save/Confirm until its
 // local configuration update finishes; checking then releasing before applying

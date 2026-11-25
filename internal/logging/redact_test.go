@@ -37,6 +37,23 @@ func TestScopedAdminKeyRedactedWithoutHeader(t *testing.T) {
 	}
 }
 
+func TestPublicIdentifiersAndCredentialFieldsInDiagnostics(t *testing.T) {
+	const address = "owner-123456@example.test"
+	const key = "sk-synthetic-account-key-material"
+	const refresh = "rt_synthetic_refresh_token_material"
+	text := "email " + address + " verification failed; code=654321; " + key + " " + refresh
+	want := "email " + address + " verification failed; code=" + Redacted + "; " + Redacted + " " + Redacted
+	if got := RedactText(text); got != want {
+		t.Fatal("public address, status or credential handling was incorrect", got)
+	}
+	if got := RedactKnown("Account "+address, address); strings.Contains(got, address) {
+		t.Fatal("a value explicitly known to be a credential was disclosed")
+	}
+	if got := RedactText("OTP 987654 for " + address + ", received 123456"); got != "OTP "+Redacted+" for "+address+", received "+Redacted {
+		t.Fatal("OTP in the same message was not isolated from the account identifier")
+	}
+}
+
 func TestNestedSlogAndMessageRedaction(t *testing.T) {
 	var b bytes.Buffer
 	l := NewWithWriter(&b)

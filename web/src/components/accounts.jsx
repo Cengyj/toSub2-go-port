@@ -196,7 +196,7 @@ function JobNotice({ notice }) {
   return <div className={`job-notice tone-${notice.tone}`}><Icon size={13} aria-hidden="true" /><span><strong>{notice.title}</strong>{notice.text}</span></div>;
 }
 
-export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, onToggleSelected, selectionSupported, smsProviderAvailable, smsProvider, onUpload, onRelogin, onAuthorize, onDelete, onViewAccount, deleteSupported = true, accountInfoAvailable = true, sub2apiUploadAvailable, uploadTarget = "sub2api", chooseUploadTarget = false, totpSetupAvailable, totpResetAvailable, onSetupTotp, passwordAddAvailable, forceReloginAvailable, accountActionsBusy, accountProxyUrl, accountProxyReady = true, insightSnapshot, onViewInsights, onRefreshInsights, insightEnabled = false, insightBusy = false, subscriptionAvailable = false, subscriptionRefreshState = {}, onRefreshSubscription, qualityAvailable = false, qualitySnapshot, qualityStateUncertain = false, onViewQuality, onCheckQuality, qualityCanCheck = false }) {
+export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, onToggleSelected, selectionSupported, smsProviderAvailable, smsProvider, onUpload, onRelogin, onAuthorize, onDelete, onViewAccount, deleteSupported = true, accountInfoAvailable = true, sub2apiUploadAvailable, uploadTarget = "sub2api", chooseUploadTarget = false, totpSetupAvailable, totpResetAvailable, onSetupTotp, passwordAddAvailable, forceReloginAvailable, accountActionsBusy, accountProxyOptions, insightSnapshot, onViewInsights, onRefreshInsights, insightEnabled = false, insightBusy = false, subscriptionAvailable = false, subscriptionRefreshState = {}, onRefreshSubscription, qualityAvailable = false, qualitySnapshot, qualityStateUncertain = false, onViewQuality, onCheckQuality, qualityCanCheck = false }) {
   const confirm = useConfirmation();
   const [input, setInput] = useState(null);
   const [submission, setSubmission] = useState(null);
@@ -257,12 +257,11 @@ export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, 
 
   async function retry() {
     if (onAuthorize) { if (isCurrent() && !scope.pending && !accountActionsBusy) onAuthorize("retry"); return; }
-    if (!accountProxyReady) { onError("代理配置尚未核实，请先在配置页确认安全迁移与保存结果。"); return; }
     if (!beginSubmission()) return;
     try {
       await apiFetch(token, `/api/jobs/${job.id}/retry`, {
         method: "POST",
-        body: JSON.stringify({ proxyUrl: accountProxyUrl.trim() }),
+        body: JSON.stringify(accountProxyOptions || {}),
       });
       if (isCurrent()) onError("");
     } catch (requestError) {
@@ -274,12 +273,11 @@ export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, 
 
   async function regenerate() {
     if (onAuthorize) { if (isCurrent() && !scope.pending && !accountActionsBusy) onAuthorize("regenerate"); return; }
-    if (!accountProxyReady) { onError("代理配置尚未核实，请先在配置页确认安全迁移与保存结果。"); return; }
     if (!beginSubmission()) return;
     try {
       await apiFetch(token, `/api/jobs/${job.id}/regenerate`, {
         method: "POST",
-        body: JSON.stringify({ proxyUrl: accountProxyUrl.trim() }),
+        body: JSON.stringify(accountProxyOptions || {}),
       });
       if (isCurrent()) onError("");
     } catch (requestError) {
@@ -290,13 +288,12 @@ export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, 
   }
 
   async function addPassword() {
-    if (!accountProxyReady) { onError("代理配置尚未核实，请先在配置页确认安全迁移与保存结果。"); return; }
     if (!beginSubmission()) return;
     try {
       if (!await confirm("确定为该账号生成并添加随机强密码吗？成功后会自动更新账号原始信息。") || !isCurrent()) return;
       await apiFetch(token, `/api/jobs/${job.id}/add-password`, {
         method: "POST",
-        body: JSON.stringify({ proxyUrl: accountProxyUrl.trim() }),
+        body: JSON.stringify(accountProxyOptions || {}),
       });
       if (isCurrent()) onError("");
     } catch (requestError) {

@@ -203,7 +203,6 @@ func verifyProtectedSettingsBrowser(t *testing.T, assets map[string][]byte, widt
 				Config   json.RawMessage `json:"config"`
 			}
 			if json.NewDecoder(r.Body).Decode(&body) != nil || body.Revision != revision {
-				unexpected = append(unexpected, "invalid mail revision")
 				w.WriteHeader(409)
 				write(map[string]string{"error": "conflict"})
 				return
@@ -218,25 +217,7 @@ func verifyProtectedSettingsBrowser(t *testing.T, assets map[string][]byte, widt
 			mail = json.RawMessage(`{"method":"GET","url":"","headersText":"{\"Other\":\"saved\"}"}`)
 			revision++
 			write(map[string]bool{"ok": true})
-		case "POST /api/mail-request-config":
-			var body struct {
-				ProtectedRevision int `json:"protectedRevision"`
-				Config            struct {
-					Headers map[string]string `json:"headers"`
-				} `json:"config"`
-			}
-			if json.NewDecoder(r.Body).Decode(&body) != nil {
-				unexpected = append(unexpected, "invalid mail application body")
-			}
-			if body.ProtectedRevision != revision {
-				w.WriteHeader(409)
-				write(map[string]string{"code": "SETTINGS_CONFLICT", "error": "synthetic other browser changed config"})
-				return
-			}
-			if body.Config.Headers["Other"] != "saved" {
-				unexpected = append(unexpected, "applied later unsaved mail draft")
-			}
-			write(map[string]bool{"ok": true})
+
 		case "GET /api/maintenance", "POST /api/maintenance":
 			if r.Method == "POST" {
 				var body struct {
@@ -312,7 +293,7 @@ func verifyProtectedSettingsBrowser(t *testing.T, assets map[string][]byte, widt
 	if len(unexpected) > 0 {
 		t.Fatalf("unexpected fixture calls: %v", unexpected)
 	}
-	for key, count := range map[string]int{"PUT /api/integration-settings/mail": 1, "POST /api/integration-settings/mail/confirm": 2, "POST /api/mail-request-config": 2, "POST /api/maintenance": 2, "POST /api/account-trash/restore": 1, "POST /api/account-trash/purge": 1, "POST /api/pool-monitor": 1, "POST /api/pool-monitor/check": 1} {
+	for key, count := range map[string]int{"PUT /api/integration-settings/mail": 2, "POST /api/integration-settings/mail/confirm": 2, "POST /api/mail-request-config": 0, "POST /api/maintenance": 2, "POST /api/account-trash/restore": 1, "POST /api/account-trash/purge": 1, "POST /api/pool-monitor": 1, "POST /api/pool-monitor/check": 1} {
 		if calls[key] != count {
 			t.Errorf("%s = %d, want %d", key, calls[key], count)
 		}
@@ -340,25 +321,25 @@ function select(node,value){Object.getOwnPropertyDescriptor(HTMLSelectElement.pr
 function layout(node){const rect=node.getBoundingClientRect();require(innerWidth===Number(params.get("width"))&&rect.left>=0&&rect.right<=innerWidth+1&&node.scrollWidth<=node.clientWidth+1,"settings overflow viewport");require(document.documentElement.dataset.theme===params.get("theme"),"theme missing");}
 (async()=>{
  await import("./src/main.jsx");await waitFor(()=>tab("Sub2API"),"sub2 tab missing");tab("Sub2API").click();
- await waitFor(()=>document.body.textContent.includes("默认值也尚未应用到当前进程"),"missing protected config falsely claimed default application");
+ await waitFor(()=>one(".sub2api-settings-dialog"),"Sub2API editor missing");
  require(!button("应用已保存配置"),"missing config offered unsaved process apply");tab("邮件 API").click();
  const editor=await waitFor(()=>one(".mail-request-settings-dialog"),"mail editor missing");
- await waitFor(()=>editor.textContent.includes("当前浏览器仍有旧配置"),"legacy migration explanation missing");layout(editor);
- require(one(".settings-textarea").value.includes("Browser"),"initial GET overwrote legacy draft");
+ await waitFor(()=>one(".settings-textarea").value.includes("Server"),"saved service settings did not load");layout(editor);
+ require(localStorage.getItem(legacy),"initial GET deleted browser copy");
  let counts=await ledger();require(!counts["POST /api/mail-request-config"]&&!counts["PUT /api/integration-settings/mail"],"initial settings read applied or wrote config");
  input(one(".settings-textarea"),'{"Saved":"candidate"}');await pause();
  const save=editor.querySelector('button[type="submit"]');await waitFor(()=>!save.disabled,"secure read did not allow explicit save");save.click();save.click();
- await waitFor(()=>button("核实安全保存结果"),"unknown result lost verification barrier");require(localStorage.getItem(legacy),"unknown result cleared browser source");
- input(one(".settings-textarea"),'{"Draft":"later"}');await pause();button("核实安全保存结果").click();
+ await waitFor(()=>button("核对保存结果"),"unknown result lost verification barrier");require(localStorage.getItem(legacy),"unknown result cleared browser source");
+ input(one(".settings-textarea"),'{"Draft":"later"}');await pause();button("核对保存结果").click();
  await waitFor(()=>!localStorage.getItem(legacy),"verified migration did not clean browser source");
  require(one(".settings-textarea").value.includes("later"),"confirm overwrote later draft");
- const apply=await waitFor(()=>button("应用已保存配置"),"separate process apply missing");await waitFor(()=>!apply.disabled,"apply stayed disabled");await fetch("/fixture/mail-advance",{method:"POST"});apply.click();
- await waitFor(()=>button("核实安全保存结果"),"cross-browser apply conflict missing");require(one(".settings-textarea").value.includes("later"),"apply conflict erased unsaved draft");
- button("核实安全保存结果").click();await waitFor(()=>document.body.textContent.includes("服务端当前配置与上次提交不同"),"conflict did not require an explicit config choice");
- counts=await ledger();require(counts["POST /api/mail-request-config"]===1&&counts["PUT /api/integration-settings/mail"]===1,"conflict automatically repeated application or protected save");
- button("采用服务端配置并清理浏览器副本").click();await waitFor(()=>one(".settings-textarea").value.includes("Other"),"explicit server config choice not adopted");
- input(one(".settings-textarea"),'{"Draft":"later"}');await pause();const chosenApply=button("应用已保存配置");await waitFor(()=>!chosenApply.disabled,"chosen config stayed blocked");chosenApply.click();
- await waitFor(()=>!button("应用已保存配置"),"process apply did not settle");require(one(".settings-textarea").value.includes("later"),"apply overwrote later draft");
+ require(!button("应用已保存配置"),"mail asked for a second application");
+ await fetch("/fixture/mail-advance",{method:"POST"});save.click();
+ await waitFor(()=>button("核对保存结果"),"cross-browser conflict missing");require(one(".settings-textarea").value.includes("later"),"conflict erased unsaved draft");
+ button("核对保存结果").click();await waitFor(()=>document.body.textContent.includes("服务端当前配置与上次提交不同"),"conflict did not allow choosing a version");
+ button("使用服务端版本").click();await waitFor(()=>one(".settings-textarea").value.includes("Other"),"server version not adopted");
+ counts=await ledger();require(!counts["POST /api/mail-request-config"]&&counts["PUT /api/integration-settings/mail"]===2,"recovery performed another write");
+ input(one(".settings-textarea"),'{"Draft":"later"}');await pause();
  const network=tab("代理网络");network.focus();network.click();const dialog=await waitFor(()=>one('[aria-labelledby="unsaved-title"]'),"dirty navigation guard missing");layout(dialog);
  require(dialog.contains(document.activeElement),"navigation dialog did not claim focus");document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));await waitFor(()=>!one('[aria-labelledby="unsaved-title"]'),"Escape did not cancel navigation");require(document.activeElement===network,"cancel did not restore navigation focus");require(one(".settings-textarea").value.includes("later"),"cancel lost draft");
  network.click();await waitFor(()=>button("放弃更改并离开"),"repeat navigation missing");button("放弃更改并离开").click();await waitFor(()=>one('input[aria-label="代理 IP 地址"]'),"network page missing");
@@ -399,7 +380,7 @@ function layout(node){const rect=node.getBoundingClientRect();require(innerWidth
  URL.createObjectURL=blob=>{const url=create(blob);urls.set(url,blob);return url;};HTMLAnchorElement.prototype.click=function(){download={name:this.download,blob:urls.get(this.href)};};
  button("下载原始 SVG",holder).click();require(download?.name.endsWith(".svg")&&await download.blob.text()===original,"download changed original SVG bytes");HTMLAnchorElement.prototype.click=click;URL.createObjectURL=create;for(const url of urls.keys())URL.revokeObjectURL(url);artworkRoot.unmount();holder.remove();
  diagnostics.record("download_checked");
- counts=await ledger();require(counts["PUT /api/integration-settings/mail"]===1&&counts["POST /api/mail-request-config"]===2&&counts["POST /api/maintenance"]===2,"write replay or unintended automatic apply");
+ counts=await ledger();require(counts["PUT /api/integration-settings/mail"]===2&&!counts["POST /api/mail-request-config"]&&counts["POST /api/maintenance"]===2,"write replay or unintended automatic apply");
  diagnostics.finish("passed");await fetch("/capture",{method:"POST",body:JSON.stringify({ok:true,diagnostics:diagnostics.snapshot()})});diagnostics.dispose();
 })().catch(async error=>{const failure=protectedBrowserFailure(error);diagnostics.finish("failed",failure.failure);try{await fetch("/capture",{method:"POST",body:JSON.stringify({ok:false,error:failure.label,diagnostics:diagnostics.snapshot()})});}finally{diagnostics.dispose();}});
 `

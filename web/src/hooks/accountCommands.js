@@ -8,7 +8,7 @@ import { describeBatchSubmission, describeUpload, uploadBlockedJob } from "../li
 import { decodeBatchSubmission, decodeCancellationReceipt, decodeImportReceipt, decodeSingleSubmission, decodeUploadReceipt } from "../lib/accountCommandOutcome.js";
 import { useRemovedRowFocus } from "./removalFocus.js";
 
-const emptyView = () => ({ email: "", batchOpen: false, batchScope: null, batchText: "", batchError: "", batchBusy: false, batchAction: "", totpAction: null, reloginAction: null, manualUploadAction: null });
+const emptyView = () => ({ email: "", batchOpen: false, batchScope: null, batchText: "", batchFormat: "auto", batchError: "", batchBusy: false, batchAction: "", totpAction: null, reloginAction: null, manualUploadAction: null });
 const accountIdentity = job => JSON.stringify([job.id, job.email, job.createdAt, job.lastOperationAt, job.attempt, job.authorizationMethod, job.status, job.canResume]);
 const changedAccount = () => new Error("账号状态或操作资格已变化，请关闭弹窗并重新选择账号后确认。");
 
@@ -121,7 +121,7 @@ export function useAccountCommands({ token, features, accounts, settings, feedba
     if (target === "cpa" && selected.some(job => !job.canDownload)) return "CPA 需要每个选中账号都有已保存的授权，请取消选择尚无授权的账号。";
     if (!uploadTargets[target].ready) {
       if (target === "cpa") return cpa.loading || cpa.saving ? "CPA 配置正在读取或保存，请稍候。" : !cpa.loaded || cpa.error || cpa.uncertain ? "CPA 配置尚未核实，请读取当前配置后再上传。" : "请先配置 CPA 管理地址和管理密钥。";
-      return sub2api.saving ? "Sub2API 配置正在保存，请稍候。" : !sub2api.ready ? "Sub2API 配置待核实，请在配置页确认安全迁移及保存结果后再上传。" : "请先配置 Sub2API 后端地址、管理员 API Key 和目标号池。";
+      return sub2api.saving ? "Sub2API 配置正在保存，请稍候。" : !sub2api.ready ? "暂时无法使用 Sub2API 连接，请在服务配置中查看读取或保存结果。" : "请先配置 Sub2API 后端地址、管理员 API Key 和目标号池。";
     }
     return "";
   }
@@ -185,11 +185,9 @@ export function useAccountCommands({ token, features, accounts, settings, feedba
   async function createBatch(event) {
     event.preventDefault();
     if (!current() || !view.batchScope || session.view.batchScope !== view.batchScope || !session.view.batchText.trim()) return;
-    const { proxy, mail } = latest.current.settings;
-    if (!proxy.ready || !mail.ready) { publish({ batchError: "请先在配置页确认代理及邮件配置的安全迁移；已保存的邮件配置还需明确应用到当前进程。" }); return; }
     const attempt = begin("import");
     if (!attempt) return;
-    const text = session.view.batchText;
+    const { batchText: text, batchFormat } = session.view;
     function adopt(receipt) {
       if (receipt.jobs.length) {
         const currentAccounts = latest.current.accounts;
@@ -200,7 +198,7 @@ export function useAccountCommands({ token, features, accounts, settings, feedba
     }
     try {
       sending();
-      const data = await apiFetch(token, "/api/jobs/batch", { method: "POST", body: JSON.stringify({ text, timeZone: browserTimeZone(), ...(proxy.value.trim() ? { proxyUrl: proxy.value.trim() } : {}) }) });
+      const data = await apiFetch(token, "/api/jobs/batch", { method: "POST", body: JSON.stringify({ text, timeZone: browserTimeZone(), ...(batchFormat === "mail-post" ? { importFormat: "mail-post" } : {}) }) });
       if (!owns(attempt)) return;
       const receipt = decodeImportReceipt(data, countBatchLines(text));
       adopt(receipt);
@@ -250,9 +248,8 @@ export function useAccountCommands({ token, features, accounts, settings, feedba
     if (!current() || !action || session.view.reloginAction !== action || session.pending) return;
     const { ids, batch, kind = "relogin" } = action;
     if (kind !== "create") verify(action, job => canAuthorize(job, kind));
-    const { proxy, uploadTarget, uploadTargets, sub2api } = latest.current.settings;
+    const { proxy, mail, uploadTarget, uploadTargets, sub2api } = latest.current.settings;
     const localCompletion = kind === "retry" && action.lockedMethod;
-    if (!localCompletion && !proxy.ready) throw new Error("代理配置尚未核实，请先在配置页确认安全迁移与保存结果。");
     const method = normalizeAuthorizationMethod(localCompletion ? action.authorizationMethod : options.authorizationMethod), target = normalizeUploadTarget(options.uploadTarget ?? uploadTarget);
     if (kind === "relogin" && options.uploadAfterRelogin) validateUploadWorkflow(target, method);
     const uploadAfterRelogin = Boolean(kind === "relogin" && latest.current.features.reloginAutoUpload && uploadTargets[target].available && options.uploadAfterRelogin && uploadTargets[target].configured);
@@ -262,7 +259,7 @@ export function useAccountCommands({ token, features, accounts, settings, feedba
     try {
       sending();
       const path = kind === "create" ? "/api/jobs" : batch ? `/api/jobs/${kind}-batch` : `/api/jobs/${ids[0]}/${kind}`;
-      const data = await apiFetch(token, path, { method: "POST", body: JSON.stringify(localCompletion ? { authorizationMethod: method } : { ...(kind === "create" ? { email: action.email } : batch ? { ids } : {}), proxyUrl: proxy.value.trim(), authorizationMethod: method, ...(kind === "relogin" ? { uploadAfterRelogin } : {}), ...(uploadAfterRelogin ? target === "cpa" ? { uploadTarget: "cpa" } : { sub2apiConfig: sub2api.settings } : {}) }) });
+      const data = await apiFetch(token, path, { method: "POST", body: JSON.stringify(localCompletion ? { authorizationMethod: method } : { ...(kind === "create" ? { email: action.email, legacyMailConfig: mail.legacyConfig } : batch ? { ids } : {}), ...proxy.commandOptions, authorizationMethod: method, ...(kind === "relogin" ? { uploadAfterRelogin } : {}), ...(uploadAfterRelogin ? target === "cpa" ? { uploadTarget: "cpa" } : { sub2apiConfig: sub2api.settings } : {}) }) });
       if (!owns(attempt)) return;
       if (batch) consumeBatch(data, action, label, attempt);
       else {
@@ -301,7 +298,6 @@ export function useAccountCommands({ token, features, accounts, settings, feedba
     const { ids, resetTotp, completeTotp, batch, totpIntentId } = action;
     verify(action, job => canTotp(job, resetTotp, completeTotp));
     const { proxy, uploadTarget, uploadTargets, sub2api } = latest.current.settings, flags = latest.current.features;
-    if (!completeTotp && !proxy.ready) throw new Error("代理配置尚未核实，请先在配置页确认安全迁移与保存结果。");
     const target = normalizeUploadTarget(options.uploadTarget ?? uploadTarget);
     const reloginAfterTotp = Boolean(!completeTotp && flags.forceRelogin && options.reloginAfterTotp);
     if (reloginAfterTotp && options.uploadAfterTotp) validateUploadWorkflow(target, options.authorizationMethod);
@@ -318,7 +314,7 @@ export function useAccountCommands({ token, features, accounts, settings, feedba
     try {
       sending();
       const data = await apiFetch(token, completeTotp ? `/api/jobs/${ids[0]}/complete-2fa` : batch ? "/api/jobs/setup-2fa-batch" : `/api/jobs/${ids[0]}/setup-2fa`, { method: "POST", body: JSON.stringify(completeTotp ? {} : {
-        ...(resetTotp ? { totpIntentId } : {}), ...(batch ? { ids } : {}), proxyUrl: proxy.value.trim(), resetTotp,
+        ...(resetTotp ? { totpIntentId } : {}), ...(batch ? { ids } : {}), ...proxy.commandOptions, resetTotp,
         logoutAllDevicesAfterTotp: Boolean(resetTotp && flags.logoutAllDevicesAfterTotp && options.logoutAllDevicesAfterTotp), reloginAfterTotp,
         ...(reloginAfterTotp ? { authorizationMethod: options.authorizationMethod } : {}), uploadAfterTotp,
         ...(uploadAfterTotp ? target === "cpa" ? { uploadTarget: "cpa" } : { sub2apiConfig: sub2api.settings } : {}),
@@ -333,8 +329,7 @@ export function useAccountCommands({ token, features, accounts, settings, feedba
 
   async function addPasswordSelected() {
     if (!canOpen() || !latest.current.accounts.canAddPasswordSelected) return;
-    const { accounts, settings, feedback, confirm } = latest.current;
-    if (!settings.proxy.ready) { feedback.setError("代理配置尚未核实，请先在配置页确认安全迁移与保存结果。"); return; }
+    const { accounts, feedback, confirm } = latest.current;
     const ids = [...accounts.selectedJobIds], snapshot = capture(ids, job => job.canAddPassword);
     const eligibleCount = snapshot.filter(job => job.eligible).length, skipped = ids.length - eligibleCount;
     const attempt = begin("add-password");
@@ -342,9 +337,8 @@ export function useAccountCommands({ token, features, accounts, settings, feedba
     try {
       if (!await confirm(`确定为选中的 ${eligibleCount} 个无密码账号生成并添加随机强密码吗？${skipped ? `另有 ${skipped} 个账号已有密码或不符合条件，将自动跳过。` : ""}`) || !owns(attempt)) return;
       verify({ ids, snapshot }, job => job.canAddPassword);
-      if (!latest.current.settings.proxy.ready) throw new Error("代理配置尚未核实，请先确认保存结果。");
       sending();
-      const data = await apiFetch(token, "/api/jobs/add-password-batch", { method: "POST", body: JSON.stringify({ ids, proxyUrl: latest.current.settings.proxy.value.trim() }) });
+      const data = await apiFetch(token, "/api/jobs/add-password-batch", { method: "POST", body: JSON.stringify({ ids, ...latest.current.settings.proxy.commandOptions }) });
       if (owns(attempt)) consumeBatch(data, { ids }, "添加密码", attempt);
     } catch (error) {
       if (!owns(attempt)) return;
@@ -406,7 +400,8 @@ export function useAccountCommands({ token, features, accounts, settings, feedba
 
   return { ...view,
     setEmail: email => publish({ email }), setBatchText: batchText => { if (view.batchScope === session.view.batchScope) publish({ batchText }); }, setBatchError: batchError => publish({ batchError }),
-    setBatchOpen: batchOpen => { if (batchOpen ? canOpen() : current() && !session.pending && view.batchScope === session.view.batchScope) publish({ batchOpen, batchScope: batchOpen ? {} : null }); },
+    setBatchFormat: value => { if (!session.pending && view.batchScope === session.view.batchScope) publish({ batchFormat: value === "mail-post" ? value : "auto" }); },
+    setBatchOpen: batchOpen => { if (batchOpen ? canOpen() : current() && !session.pending && view.batchScope === session.view.batchScope) publish({ batchOpen, batchScope: batchOpen ? {} : null, batchFormat: "auto" }); },
     clearDrafts: () => { if (current() && !session.pending) publish(emptyView()); },
     setTotpAction: () => closeDialog("totpAction"), setReloginAction: () => closeDialog("reloginAction"), setManualUploadAction: () => closeDialog("manualUploadAction"),
     createJob, createBatch, manualUploadProblem, requestManualUpload, submitManualUpload, setManualUploadTarget,

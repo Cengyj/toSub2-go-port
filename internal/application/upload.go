@@ -70,11 +70,13 @@ func UploadSavedAuthorizationAtOrigin(ctx context.Context, root, origin string, 
 	}
 	repo := inventory.New(root, nil)
 	checkAuthorization := func(ctx context.Context, account map[string]any) error {
-		if err := repo.CheckLegacyUpload(ctx, account); err != nil {
-			return err
-		}
-		if err := CheckInventoryOwnership(ctx, repo, settings.target, base, job.Email, ""); err != nil {
-			return err
+		if settings.target == jobs.UploadTargetCPA {
+			if err := repo.CheckLegacyUpload(ctx, account); err != nil {
+				return err
+			}
+			if err := CheckInventoryOwnership(ctx, repo, settings.target, base, job.Email); err != nil {
+				return err
+			}
 		}
 		if err := manager.CheckTOTPWorkflowExportContext(ctx, job.ID); err != nil {
 			return err
@@ -174,9 +176,6 @@ func UploadSavedAuthorizationAtOrigin(ctx context.Context, root, origin string, 
 	cfg := settings.sub2
 	cfg.OnRetry, cfg.BeforeAuthorizationSync = onRetry, checkAuthorization
 	TrackSub2GrantTransfers(repo, &cfg)
-	cfg.BeforeExistingAccountMutation = func(ctx context.Context, id string) error {
-		return CheckInventoryOwnership(ctx, repo, jobs.UploadTargetSub2API, base, "", id)
-	}
 	payload, err := sub2api.BuildUploadPayload(document.Accounts, settings.options)
 	if err != nil {
 		return err

@@ -326,7 +326,7 @@ func (m *Manager) writeCredentialDeltaLocked(j *Job, delta map[string]any) error
 		}
 		// Do not downgrade to plaintext or put the credential material in the
 		// job response. The failure is observable only as a safe operational log.
-		m.logger.Error("secure credential save failed", "email", redactEmail(email), "error", safeError(err))
+		m.logger.Error("secure credential save failed", "email", email, "error", safeError(err))
 		return errors.New(warning)
 	}
 	readback, readErr := credentials.LoadContext(m.rootCtx, m.vault, email)

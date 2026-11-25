@@ -25,7 +25,6 @@ export function InsightErrors({ errors }) {
   }
   return <section className="insight-errors" data-tone={errors.every(error => error.tone === "warning") ? "warning" : "danger"} aria-labelledby="account-insight-errors-title">
     <div className="insight-errors-heading"><h3 id="account-insight-errors-title"><CircleAlert size={15} aria-hidden="true" />查询错误详情</h3><span className="insight-section-count">{errors.length} 项</span></div>
-    <p className="insight-errors-intro">显示最新请求的错误；已有用量和授权仍保留，仅展示已脱敏的信息。</p>
     <div className="insight-error-grid">{groups.map(group => <section className="insight-error-source" key={group.component}>
       <h4>{group.label}</h4>
       <div className="insight-error-items">{group.errors.map((error, index) => <article className="insight-error-card" data-tone={error.tone} key={index}>

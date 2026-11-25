@@ -248,6 +248,9 @@ func TestFrontendExpirationBatchImportSendsTimezoneWithoutStartingLogin(t *testi
 	frontendPollingRun(t, vm, `
 Intl.DateTimeFormat = function() {return {resolvedOptions() {return {timeZone:"Asia/Shanghai"};}};};
 location.hash = "#accounts";
+render();appState.setFeatures({protectedIntegrationSettings:true});
+storage.set("chatgpt-onboarding.account-proxy-v1","https://proxy.synthetic.invalid");
+storage.set("chatgpt-onboarding.mail-request-settings-v1",JSON.stringify({method:"POST",url:"https://mail.synthetic.invalid",headersText:"{}"}));
 findButton(render(), "批量导入").props.onClick();
 var tree = render();
 const help = content(tree);
@@ -258,6 +261,20 @@ tree = render();
 findMatching(tree, node => node.type === "form" && node.props["aria-labelledby"] === "batch-title").props.onSubmit({preventDefault() {}});
 assert(requests.length === 1 && requests[0].url === "/api/jobs/batch", "import triggered an authorization side effect");
 const body = JSON.parse(requests[0].options.body);
-assert(body.timeZone === "Asia/Shanghai" && body.text === raw, "import guessed expiry or changed raw source before backend parsing");
+assert(Object.keys(body).length === 2 && body.timeZone === "Asia/Shanghai" && body.text === raw, "import guessed expiry or changed raw source before backend parsing");
+`)
+}
+
+func TestFrontendExplicitPostMailboxFormatIsLocalToBatch(t *testing.T) {
+	vm := frontendAppVM(t)
+	frontendPollingRun(t, vm, `
+location.hash="#accounts";findButton(render(),"批量导入").props.onClick();
+var form=()=>findMatching(render(),node=>node.type==="form"&&node.props["aria-labelledby"]==="batch-title");
+var picker=find(form(),"select");assert(picker.props.value==="auto","format inherited a service setting");
+picker.props.onChange({target:{value:"mail-post"}});
+find(form(),"textarea").props.onChange({target:{value:"fixture@example.invalid----opaque-body"}});
+form().props.onSubmit({preventDefault(){}});
+var body=JSON.parse(requests[0].options.body);
+assert(requests.length===1&&body.importFormat==="mail-post"&&!("proxyUrl" in body)&&!("legacyMailConfig" in body),"explicit format contacted provider or attached service settings");
 `)
 }

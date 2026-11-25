@@ -1,7 +1,6 @@
 package console
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -13,7 +12,6 @@ import (
 	"tosub2-go-port/internal/application"
 	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/inventory"
-	"tosub2-go-port/internal/jobs"
 	"tosub2-go-port/internal/protocol"
 )
 
@@ -53,50 +51,76 @@ func seedLegacyInventoryBinding(t *testing.T, s *Server, account map[string]any,
 	return i
 }
 
-func TestLegacyUploadAndRepairGuardInventoryBindingAfterRemoteRename(t *testing.T) {
-	s, jm, base := prepareSMSFlow(t, 2000)
-	var reads, writes atomic.Int32
-	email := "current@example.test"
-	row := map[string]any{"id": 41, "platform": "openai", "type": "oauth", "name": email, "status": "error", "credentials": map[string]any{"email": email}}
+func TestSub2AccountSyncWithBoundInventory(t *testing.T) {
+	s, manager := newMonitorTestServer(t)
+	var writes atomic.Int32
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "GET" {
-			writes.Add(1)
-			w.WriteHeader(409)
+		if r.Method != http.MethodPost || r.URL.Path != scopedImportEndpoint {
+			t.Error("unexpected management request", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		reads.Add(1)
-		switch r.URL.Path {
-		case "/api/v1/admin/accounts":
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"items": []any{row}, "pages": 1, "total": 1}})
-		case "/api/v1/admin/accounts/41":
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": row})
-		default:
-			t.Errorf("unexpected lookup %s", r.URL.Path)
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["update_existing"] != true || r.Header.Get("x-api-key") != fixtureScopedKey {
+			t.Error("unexpected upload settings", err)
 		}
+		id := 42 + int(writes.Add(1))
+		writeScopedReceipt(w, "updated", id)
 	}))
 	defer target.Close()
 	account := map[string]any{"type": "codex", "email": "former@example.test", "client_id": protocol.DefaultCodexClientID,
 		"access_token": "synthetic-old-access", "refresh_token": "synthetic-old-refresh", "chatgpt_user_id": "old-user", "account_id": "shared-workspace", "expired": "2099-01-01T00:00:00Z"}
 	seedLegacyInventoryBinding(t, s, account, "sub2api", target.URL, "41")
-	jm.SetRunner(func(ctx context.Context, j *jobs.Job, _ func(jobs.JobEvent)) error {
-		if err := writeFlowExport(s.cfg.OutputRoot, j.ID, j.Email); err != nil {
-			return err
-		}
-		jm.UpdateResult(j.ID, true, "")
-		return nil
-	})
-	jm.Start()
-	j, err := jm.Submit(jobs.Spec{ID: "new-email-job", Email: email})
+
+	// The ordinary account-management selection reads the job's committed
+	// export and retains upsert behavior even after this target owns stock.
+	cfg := map[string]any{"baseUrl": target.URL, "adminApiKey": fixtureScopedKey}
+	job := savedManualUploadFixture(t, s, manager, "new-email-job")
+	w := frontendRequest(s, http.MethodPost, "/api/sub2api/upload", map[string]any{"ids": []string{job.ID}, "config": cfg}, "test")
+	if w.Code != http.StatusOK || writes.Load() != 1 {
+		t.Fatalf("unrelated selected account: status=%d writes=%d response=%s", w.Code, writes.Load(), w.Body.String())
+	}
+	for _, test := range []struct {
+		name, workspace, user, email string
+		access, refresh              string
+		blocked                      bool
+	}{
+		{"shared workspace different user", "shared-workspace", "another-user", "other@example.test", "second-access", "second-refresh", false},
+		{"same email different workspace", "other-workspace", "old-user", "former@example.test", "third-access", "third-refresh", false},
+		{"same member renamed and rotated", "shared-workspace", "old-user", "renamed@example.test", "new-access", "new-refresh", true},
+		{"workspace-only fallback", "shared-workspace", "", "unrelated@example.test", "fourth-access", "fourth-refresh", true},
+		{"different access-only grant", "shared-workspace", "", "unrelated@example.test", "fifth-access", "", false},
+		{"same access-only grant", "", "", "unrelated@example.test", "synthetic-old-access", "", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			creds := map[string]any{"access_token": test.access, "refresh_token": test.refresh, "email": test.email, "account_id": test.workspace, "user_id": test.user}
+			row := map[string]any{"platform": "openai", "type": "oauth", "credentials": creds}
+			before := writes.Load()
+			w := frontendRequest(s, http.MethodPost, "/api/sub2api/upload", map[string]any{"config": cfg, "payload": map[string]any{"accounts": []any{row}}}, "test")
+			if !test.blocked {
+				if w.Code != http.StatusOK || writes.Load() != before+1 {
+					t.Fatalf("allowed account: status=%d writes=%d response=%s", w.Code, writes.Load()-before, w.Body.String())
+				}
+				return
+			}
+			var out map[string]any
+			if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != http.StatusConflict || writes.Load() != before || out["outcome"] != "blocked" || out["qualityBlocked"] != false {
+				t.Fatalf("conflicting account: status=%d writes=%d response=%s", w.Code, writes.Load()-before, w.Body.String())
+			}
+		})
+	}
+	if check := application.CheckInventoryOwnership(t.Context(), s.inventory, "sub2api", target.URL, "renamed@example.test", "41"); !errors.Is(check, application.ErrInventoryOwned) {
+		t.Fatal("remote binding lost after account rename", check)
+	}
+
+	workflow := savedManualUploadFixture(t, s, manager, "after-authorization")
+	workflow, err := manager.QueueOperation(workflow.ID, "relogin", map[string]any{"uploadAfterRelogin": true, "sub2apiConfig": cfg})
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitConsoleState(t, jm, j.ID, func(j *jobs.Job) bool { return j.Status == jobs.StatusSucceeded })
-	status, _ := consoleHTTPPost(t, base, "/api/sub2api/upload", map[string]any{"ids": []string{j.ID}, "config": map[string]any{"baseUrl": target.URL, "adminApiKey": fixtureScopedKey}})
-	if status < 400 || reads.Load() != 0 || writes.Load() != 0 {
-		t.Fatalf("manual upload status=%d remote reads=%d writes=%d", status, reads.Load(), writes.Load())
-	}
-	if check := application.CheckInventoryOwnership(t.Context(), s.inventory, "sub2api", target.URL, email, "41"); !errors.Is(check, application.ErrInventoryOwned) {
-		t.Fatal("remote binding lost after account rename", check)
+	before := writes.Load()
+	if err := application.UploadSavedAuthorizationAtOrigin(t.Context(), s.cfg.OutputRoot, target.URL, manager, workflow, nil); err != nil || writes.Load() != before+1 {
+		t.Fatalf("sync after authorization was blocked by unrelated inventory: writes=%d error=%v", writes.Load()-before, err)
 	}
 }
 

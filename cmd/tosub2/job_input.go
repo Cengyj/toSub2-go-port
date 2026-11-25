@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"time"
 
 	"tosub2-go-port/internal/config"
 	"tosub2-go-port/internal/jobs"
 	"tosub2-go-port/internal/mail"
+	"tosub2-go-port/internal/settings"
 )
 
 // operationInput is confined to one protocol flow. Mail polling and manual
@@ -21,6 +23,7 @@ type operationInput struct {
 	passwordAccepted func(string)
 	mailURL          string
 	mailRequest      mail.RequestConfig
+	mailSettings     *settings.Repository
 	mailState        *mailInputState
 	mailCutoff       int64
 	requirements     map[string]bool
@@ -41,7 +44,38 @@ func (s *operationInput) mailEvent(status, message string) {
 	s.emit(jobs.JobEvent{JobID: s.jobID, Data: map[string]any{"mailStatus": status, "mailApiError": message}, At: time.Now().UTC()})
 }
 
+// Resolve the shared preference once, when this flow first needs a mailbox.
+// A complete account-specific mailbox remains usable on its own. Configured
+// POST credentials belong only to the configured POST endpoint.
+func (s *operationInput) resolveMailbox(ctx context.Context) {
+	repo := s.mailSettings
+	s.mailSettings = nil
+	if repo == nil || s.mailURL == "" && s.mailRequest.Body == "" || s.mailURL != "" && len(s.mailRequest.Headers) > 0 {
+		return
+	}
+	raw, err := repo.LoadOptional(ctx, settings.Mail)
+	if err == nil && len(raw) > 0 {
+		var cfg settings.MailRequest
+		cfg, err = settings.ParseMailRequest(raw)
+		if err == nil {
+			switch {
+			case s.mailURL == "" && cfg.Method == http.MethodPost:
+				s.mailURL, s.mailRequest.Method, s.mailRequest.Headers = cfg.URL, cfg.Method, cfg.Headers
+			case s.mailURL != "" && (cfg.Method == http.MethodGet && !strings.EqualFold(s.mailRequest.Method, http.MethodPost) || cfg.Method == http.MethodPost && cfg.URL == s.mailURL):
+				s.mailRequest.Headers = cfg.Headers
+			}
+		}
+	}
+	if err != nil || s.mailURL == "" {
+		s.mailURL = ""
+		s.mailEvent("error", "无法使用邮件配置，请手动输入验证码或检查邮件 API 配置")
+	}
+}
+
 func (s *operationInput) read(ctx context.Context, stage, prompt string) (string, error) {
+	if stage == "email_otp" {
+		s.resolveMailbox(ctx)
+	}
 	if stage == "email_otp" && s.mailURL != "" {
 		s.requirements["emailOtp"] = true
 		if !s.mailState.paused {
@@ -105,6 +139,7 @@ func (s *operationInput) read(ctx context.Context, stage, prompt string) (string
 }
 
 func (s *operationInput) beforeEmailOTP(ctx context.Context) error {
+	s.resolveMailbox(ctx)
 	if s.mailURL == "" {
 		return nil
 	}

@@ -22,18 +22,18 @@ func TestBatchPasswordsRetainExactWhitespaceAcrossParsersAndVault(t *testing.T) 
 		{name: "post-password-last", line: email + "----mailbox=synthetic----  Synthetic-password9!  ", password: "  Synthetic-password9!  ", body: "mailbox=synthetic", post: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := mailRequestConfig{}
+			format := ""
 			if tc.post {
-				cfg.Method, cfg.URL = http.MethodPost, "https://mail.synthetic.invalid/messages"
+				format = "mail-post"
 			}
-			entries, err := parseBatchEntriesAt(tc.line, "", nil, cfg, "Asia/Shanghai", time.Date(2026, 11, 23, 0, 0, 0, 0, time.UTC))
+			entries, err := parseBatchEntriesAt(tc.line, "", nil, format, "Asia/Shanghai", time.Date(2026, 11, 23, 0, 0, 0, 0, time.UTC))
 			if err != nil || len(entries) != 1 || entries[0].Input["password"] != tc.password {
 				t.Fatal("batch parser changed password whitespace", err)
 			}
 			s, manager := newMonitorTestServer(t)
 			vault := credentials.NewMemoryStore()
 			manager.SetCredentialStore(vault)
-			s.mail = cfg
+			s.mail = mailRequestConfig{Method: http.MethodGet}
 			response := frontendRequest(s, http.MethodPost, "/api/jobs/batch", map[string]any{"text": tc.line, "timeZone": "Asia/Shanghai"}, "test")
 			if response.Code != http.StatusCreated {
 				t.Fatal(response.Code, response.Body.String())
@@ -50,8 +50,8 @@ func TestBatchPasswordsRetainExactWhitespaceAcrossParsersAndVault(t *testing.T) 
 }
 
 func TestBatchBareEmailWhitespaceStillDeduplicatesAndPreservesCredentials(t *testing.T) {
-	entries, err := parseBatchEntries("  Same@example.test  \nSAME@example.test\n  ", "", nil, mailRequestConfig{})
-	if err != nil || len(entries) != 1 || !entries[0].preserveExistingCredentials || len(entries[0].Input) != 0 {
+	entries, err := parseBatchEntries("  Same@example.test  \nSAME@example.test\n  ", "", nil, "")
+	if err != nil || len(entries) != 1 || len(entries[0].Input) != 0 {
 		t.Fatal("email normalization changed bare-email credential semantics", err)
 	}
 }

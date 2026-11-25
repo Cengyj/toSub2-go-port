@@ -127,7 +127,7 @@ func TestFrontendAccountRowMutationSingleFlightBeforeRender(t *testing.T) {
 			}
 			frontendPollingRun(t, vm, `
 confirmAccepted=true;
-var props={job:{id:"one",email:"synthetic@example.invalid",status:action==="resend"?"email_otp":action==="sms"?"phone":"completed",canAddPassword:true},token:"synthetic",onError(){},passwordAddAvailable:true,accountProxyUrl:"",smsProviderAvailable:true,smsProvider:{ready:true,id:"synthetic",name:"测试",config:{}}};
+var props={job:{id:"one",email:"synthetic@example.invalid",status:action==="resend"?"email_otp":action==="sms"?"phone":"completed",canAddPassword:true},token:"synthetic",onError(){},passwordAddAvailable:true,accountProxyOptions:{proxyUrl:""},smsProviderAvailable:true,smsProvider:{ready:true,id:"synthetic",name:"测试",config:{}}};
 var row=renderComponent("JobRow",props),button=action==="resend"?findButton(row,"重发"):action==="sms"?findButton(row,"测试取号"):findMatching(row,node=>node.type==="button"&&node.props.title==="添加密码");
 assert(button,"fixture action missing");button.props.onClick();button.props.onClick();
 `)

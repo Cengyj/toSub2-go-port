@@ -102,12 +102,7 @@ type Server struct {
 	smsWG                sync.WaitGroup
 }
 
-type mailRequestConfig struct {
-	Method  string
-	URL     string
-	Body    string
-	Headers map[string]string
-}
+type mailRequestConfig = settings.MailRequest
 
 func NewServer(cfg config.Config, jm *jobs.Manager, static embed.FS, logger *slog.Logger, vaults ...credentials.Store) *Server {
 	sub, err := fs.Sub(static, "web/dist")
@@ -341,37 +336,16 @@ func publicSMSProviderDefinitions() []map[string]any {
 
 func (s *Server) mailRequestConfig(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ProtectedRevision *int64 `json:"protectedRevision"`
-		Config            struct {
-			Method, URL, Body string
-			Headers           map[string]string
-		} `json:"config"`
+		ProtectedRevision *int64            `json:"protectedRevision"`
+		Config            mailRequestConfig `json:"config"`
 	}
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	method := strings.ToUpper(strings.TrimSpace(body.Config.Method))
-	if method == "" {
-		method = http.MethodGet
-	}
-	if method != http.MethodGet && method != http.MethodPost {
-		writeError(w, 400, "邮件请求方式只能是 GET 或 POST")
+	cfg, err := body.Config.Normalize()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
-	}
-	if method == http.MethodPost && !isHTTPURL(body.Config.URL) {
-		writeError(w, 400, "POST 模式必须填写有效的 HTTP 或 HTTPS 请求 URL")
-		return
-	}
-	if len(body.Config.Headers) > 64 {
-		writeError(w, 400, "请求头不能超过 64 个")
-		return
-	}
-	for key := range body.Config.Headers {
-		switch strings.ToLower(strings.TrimSpace(key)) {
-		case "connection", "content-length", "host", "keep-alive", "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade":
-			writeError(w, 400, "请求头包含禁止覆盖的传输字段")
-			return
-		}
 	}
 	if body.ProtectedRevision != nil {
 		release, err := s.integrationSettings.HoldRevision(r.Context(), settings.Mail, *body.ProtectedRevision)
@@ -382,14 +356,7 @@ func (s *Server) mailRequestConfig(w http.ResponseWriter, r *http.Request) {
 		defer release()
 	}
 	s.mu.Lock()
-	s.mail.Method = method
-	s.mail.URL = body.Config.URL
-	s.mail.Body = body.Config.Body
-	s.mail.Headers = body.Config.Headers
-	if s.mail.Headers == nil {
-		s.mail.Headers = map[string]string{}
-	}
-	cfg := s.mail
+	s.mail = cfg
 	s.mu.Unlock()
 	writeJSON(w, 200, map[string]any{"config": map[string]any{"method": cfg.Method, "urlConfigured": cfg.URL != "", "headerCount": len(cfg.Headers)}})
 }
@@ -502,6 +469,7 @@ type batchActionRequest struct {
 	TOTPIntentID            json.RawMessage `json:"totpIntentId"`
 	JobIDs                  []string        `json:"jobIds"`
 	ProxyURL                *string         `json:"proxyUrl"`
+	UseSavedProxy           bool            `json:"useSavedProxy"`
 	ResetTOTP               json.RawMessage `json:"resetTotp"`
 	LogoutAllDevices        json.RawMessage `json:"logoutAllDevicesAfterTotp"`
 	ReloginAfterTOTP        json.RawMessage `json:"reloginAfterTotp"`
@@ -591,11 +559,17 @@ func (s *Server) batchAction(w http.ResponseWriter, r *http.Request, action stri
 		}
 	}
 	if req.ProxyURL != nil {
-		if _, err := transport.ParseProxy(*req.ProxyURL); err != nil {
+		values["proxyUrl"] = strings.TrimSpace(*req.ProxyURL)
+	}
+	if err := s.applyAccountProxy(r.Context(), values, req.UseSavedProxy); err != nil {
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	if proxy, ok := values["proxyUrl"].(string); ok {
+		if _, err := transport.ParseProxy(proxy); err != nil {
 			writeError(w, 400, "invalid proxy URL")
 			return
 		}
-		values["proxyUrl"] = strings.TrimSpace(*req.ProxyURL)
 	}
 	if action == "reauthorize" {
 		for _, job := range selectedJobs {
@@ -693,25 +667,27 @@ func (s *Server) resolveSelectedJobs(w http.ResponseWriter, ids []string) ([]*jo
 }
 
 type createRequest struct {
-	preserveExistingCredentials bool
-	ID                          string          `json:"id"`
-	Email                       string          `json:"email"`
-	Emails                      []string        `json:"emails"`
-	Operation                   string          `json:"operation"`
-	Input                       map[string]any  `json:"input"`
-	Jobs                        []createRequest `json:"jobs"`
-	Text                        string          `json:"text,omitempty"`
-	TimeZone                    string          `json:"timeZone,omitempty"`
-	Password                    string          `json:"password,omitempty"`
-	TOTPSecret                  string          `json:"totpSecret,omitempty"`
-	Phone                       string          `json:"phone,omitempty"`
-	MailAPIURL                  string          `json:"mailApiUrl,omitempty"`
-	MailRequestBody             string          `json:"mailRequestBody,omitempty"`
-	ProxyURL                    string          `json:"proxyUrl,omitempty"`
-	AuthorizationMethod         json.RawMessage `json:"authorizationMethod,omitempty"`
-	Page                        int             `json:"page,omitempty"`
-	PageSize                    int             `json:"pageSize,omitempty"`
-	provided                    map[string]bool
+	ImportFormat        string          `json:"importFormat,omitempty"`
+	ID                  string          `json:"id"`
+	Email               string          `json:"email"`
+	Emails              []string        `json:"emails"`
+	Operation           string          `json:"operation"`
+	Input               map[string]any  `json:"input"`
+	Jobs                []createRequest `json:"jobs"`
+	Text                string          `json:"text,omitempty"`
+	TimeZone            string          `json:"timeZone,omitempty"`
+	Password            string          `json:"password,omitempty"`
+	TOTPSecret          string          `json:"totpSecret,omitempty"`
+	Phone               string          `json:"phone,omitempty"`
+	MailAPIURL          string          `json:"mailApiUrl,omitempty"`
+	MailRequestBody     string          `json:"mailRequestBody,omitempty"`
+	LegacyMailConfig    json.RawMessage `json:"legacyMailConfig,omitempty"`
+	ProxyURL            string          `json:"proxyUrl,omitempty"`
+	UseSavedProxy       bool            `json:"useSavedProxy,omitempty"`
+	AuthorizationMethod json.RawMessage `json:"authorizationMethod,omitempty"`
+	Page                int             `json:"page,omitempty"`
+	PageSize            int             `json:"pageSize,omitempty"`
+	provided            map[string]bool
 }
 
 // Keep absent fields distinct from explicit empty strings so changing a job
@@ -831,10 +807,7 @@ func validateAccountInput(values map[string]any) error {
 	return nil
 }
 
-func (s *Server) applyMailConfig(values map[string]any) map[string]any {
-	s.mu.RLock()
-	cfg := s.mail
-	s.mu.RUnlock()
+func applyMailConfig(cfg mailRequestConfig, values map[string]any) map[string]any {
 	if cfg.URL == "" && len(cfg.Headers) == 0 && cfg.Body == "" {
 		return values
 	}
@@ -882,7 +855,16 @@ func (s *Server) createOrQuery(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "Please enter a valid email address")
 		return
 	}
-	vals := s.applyMailConfig(req.inputValues())
+	mail, err := s.accountMailConfig(r.Context(), req.LegacyMailConfig)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	vals := applyMailConfig(mail, req.inputValues())
+	if err := s.applyAccountProxy(r.Context(), vals, req.UseSavedProxy); err != nil {
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
 	if err := validateAccountInput(vals); err != nil {
 		writeError(w, 400, err.Error())
 		return
@@ -903,13 +885,14 @@ func (s *Server) createBatch(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	if req.ImportFormat != "" && req.ImportFormat != "auto" && req.ImportFormat != "mail-post" {
+		writeError(w, http.StatusBadRequest, "不支持的导入文本格式")
+		return
+	}
 	specs := req.Jobs
 	if len(specs) == 0 && strings.TrimSpace(req.Text) != "" {
-		s.mu.RLock()
-		mailConfig := s.mail
-		s.mu.RUnlock()
 		var err error
-		specs, err = parseBatchEntriesAt(req.Text, req.Operation, req.inputValues(), mailConfig, req.TimeZone, time.Now())
+		specs, err = parseBatchEntriesAt(req.Text, req.Operation, req.inputValues(), req.ImportFormat, req.TimeZone, time.Now())
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return
@@ -940,9 +923,6 @@ func (s *Server) createBatch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		inputs[index] = item.inputValues()
-		if !item.preserveExistingCredentials {
-			inputs[index] = s.applyMailConfig(inputs[index])
-		}
 		if err := validateAccountInput(inputs[index]); err != nil {
 			writeError(w, 400, err.Error())
 			return
@@ -1032,6 +1012,10 @@ func (s *Server) jobAction(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if err := s.resolveActionProxy(r.Context(), body); err != nil {
+			writeError(w, http.StatusServiceUnavailable, err.Error())
+			return
+		}
 		if err := validateAccountInput(body); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
@@ -1083,6 +1067,10 @@ func (s *Server) jobAction(w http.ResponseWriter, r *http.Request) {
 		}
 		if flags[key] != true {
 			writeError(w, 409, "任务当前无法执行该操作")
+			return
+		}
+		if err := s.resolveActionProxy(r.Context(), body); err != nil {
+			writeError(w, http.StatusServiceUnavailable, err.Error())
 			return
 		}
 		if proxy, exists := body["proxyUrl"]; exists {
@@ -1341,15 +1329,8 @@ func (s *Server) sub2API(w http.ResponseWriter, r *http.Request) {
 		ctx, check, release := s.quality.NewUploadSession(r.Context(), req.IDs)
 		defer release()
 		r = r.WithContext(ctx)
-		application.TrackSub2GrantTransfers(s.inventory, &clientConfig)
 		clientConfig.BeforeAuthorizationSync = func(ctx context.Context, account map[string]any) error {
-			if err := s.inventory.CheckLegacyUpload(ctx, account); err != nil {
-				return err
-			}
 			checkRecovery := func() error {
-				if err := application.CheckInventoryOwnership(ctx, s.inventory, "sub2api", req.BaseURL, sub2api.AccountEmail(account), ""); err != nil {
-					return err
-				}
 				for _, id := range req.IDs {
 					if err := s.jobs.CheckTOTPExportContext(ctx, id); err != nil {
 						return err
@@ -1371,6 +1352,7 @@ func (s *Server) sub2API(w http.ResponseWriter, r *http.Request) {
 			}
 			return checkRecovery()
 		}
+		application.TrackSub2GrantTransfers(s.inventory, &clientConfig)
 	}
 	client := sub2api.New(clientConfig)
 	switch r.URL.Path {
@@ -1567,7 +1549,8 @@ func (s *Server) sub2API(w http.ResponseWriter, r *http.Request) {
 			if !confirmedWrites && errors.As(e, &qualityGate) {
 				// Preflight checks the whole selected batch before any Sub2 write.
 				// Do not present eligible-file counts as attempted uploads.
-				writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": sub2api.SafeError(e), "outcome": "blocked", "qualityBlocked": qualityGate.Reason != "authorization_changed", "uncertain": false, "selected": selectedCount, "uploaded": 0, "skipped": selectedCount, "result": map[string]any{"success": 0, "created": 0, "updated": 0}})
+				qualityBlocked := qualityGate.Reason != "authorization_changed" && !strings.HasPrefix(qualityGate.Reason, "inventory_")
+				writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": sub2api.SafeError(e), "outcome": "blocked", "qualityBlocked": qualityBlocked, "uncertain": false, "selected": selectedCount, "uploaded": 0, "skipped": selectedCount, "result": map[string]any{"success": 0, "created": 0, "updated": 0}})
 				return
 			}
 			// HTTP success from the upstream does not prove that a mutation

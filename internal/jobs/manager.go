@@ -1883,16 +1883,6 @@ func newID() string {
 }
 func safeError(err error) string { return SafeJobError(err) }
 
-func redactEmail(email string) string {
-	email = strings.TrimSpace(email)
-	if at := strings.LastIndexByte(email, '@'); at > 1 {
-		return email[:1] + "***" + email[at:]
-	}
-	if len(email) > 2 {
-		return email[:1] + "***"
-	}
-	return "***"
-}
 func osErrNotFound(id string) error { return fmt.Errorf("job %s not found", id) }
 
 // One-time codes belong to the live operation that requested them. Starting a

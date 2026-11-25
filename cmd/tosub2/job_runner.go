@@ -20,6 +20,7 @@ import (
 	"tosub2-go-port/internal/mail"
 	"tosub2-go-port/internal/privatestate"
 	"tosub2-go-port/internal/protocol"
+	"tosub2-go-port/internal/settings"
 	"tosub2-go-port/internal/transport"
 )
 
@@ -45,13 +46,17 @@ func makeJobRunner(cfg config.Config, manager *jobs.Manager, logger *slog.Logger
 
 func makeJobRunnerWithCredentials(cfg config.Config, manager *jobs.Manager, logger *slog.Logger, credStore credentials.Store, durableCredentials bool) jobs.Runner {
 	manager.SetCredentialStore(credStore)
-	if protector, ok := credStore.(credentials.StateProtector); ok {
+	protector, _ := credStore.(credentials.StateProtector)
+	if protector != nil {
 		if err := privatestate.Register(cfg.OutputRoot, protector); err != nil {
 			return func(context.Context, *jobs.Job, func(jobs.JobEvent)) error { return err }
 		}
 	}
 	inventoryRepo := inventory.New(cfg.OutputRoot, nil) // Ownership checks read public identity references only.
 	runner := jobOperationRunner{inventory: inventoryRepo, cfg: cfg, manager: manager, logger: logger, credStore: credStore, durableCredentials: durableCredentials}
+	if !cfg.CLI.Enabled() {
+		runner.mailSettings = settings.New(cfg.OutputRoot, protector)
+	}
 
 	upload := func(ctx context.Context, job *jobs.Job, emit func(jobs.JobEvent)) error {
 		return uploadTOTPWorkflowAtOrigin(ctx, cfg.OutputRoot, cfg.ChatGPTBase, manager, job, emit)
@@ -61,6 +66,7 @@ func makeJobRunnerWithCredentials(cfg config.Config, manager *jobs.Manager, logg
 
 type jobOperationRunner struct {
 	inventory          *inventory.Repository
+	mailSettings       *settings.Repository
 	cfg                config.Config
 	manager            *jobs.Manager
 	logger             *slog.Logger
@@ -280,6 +286,7 @@ func (r jobOperationRunner) run(ctx context.Context, job *jobs.Job, emit func(jo
 	interaction := newOperationInput(cfg, manager, job.ID, emit, mailURL, mail.RequestConfig{
 		Method: mailMethod, Body: mailBody, Headers: mailHeaders, OnRetry: reportNetworkRetry,
 	}, func(value string) { password = value })
+	interaction.mailSettings = r.mailSettings
 	if resetTOTP {
 		if err := preserveAccountCredentialBaseline(ctx, credStore, job.Email, proxyURL); err != nil {
 			return err
@@ -555,7 +562,7 @@ func (r jobOperationRunner) run(ctx context.Context, job *jobs.Job, emit func(jo
 				return fmt.Errorf("OAuth output saved but secure credential save failed: %w", e)
 			}
 		}
-		automated := !interaction.manualAuth && len(interaction.requirements) > 0 && (password != "" || mailURL != "")
+		automated := !interaction.manualAuth && len(interaction.requirements) > 0 && (password != "" || interaction.mailURL != "")
 		reason := "上次完整登录使用可恢复资料自动完成"
 		if !automated {
 			reason = "上次授权需要人工输入或没有可恢复登录资料"

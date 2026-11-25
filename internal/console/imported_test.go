@@ -3,11 +3,14 @@ package console
 import (
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/jobs"
+	"tosub2-go-port/internal/settings"
 )
 
 func TestBatchAPIImportsWithoutStartingAndRequiresExplicitSelection(t *testing.T) {
@@ -113,5 +116,41 @@ func TestBatchReimportRetainsProxyAndCountsUnchangedAccounts(t *testing.T) {
 	}
 	if strings.Contains(w.Body.String(), "Replacement-password9!") {
 		t.Fatal("conflict response revealed supplied password")
+	}
+}
+
+func TestLocalBatchImportIgnoresBrokenMailAndProxyDocuments(t *testing.T) {
+	s, m := newMonitorTestServer(t)
+	m.SetCredentialStore(credentials.NewMemoryStore())
+	protector, err := credentials.NewMemoryStateProtector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	s.integrationSettings = settings.New(root, protector)
+	for _, scope := range []settings.Scope{settings.Mail, settings.Proxy} {
+		if _, err := s.integrationSettings.Save(t.Context(), scope, 0, json.RawMessage(`{}`)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "console-settings", string(scope)+".json"), []byte("broken-synthetic-config"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, fixture := range []struct{ text, format, email string }{
+		{"text@example.invalid----Fixture-Password9!----JBSWY3DPEHPK3PXP", "", "text@example.invalid"},
+		{"body@example.invalid----opaque-fixture-body", "mail-post", "body@example.invalid"},
+	} {
+		w := frontendRequest(s, http.MethodPost, "/api/jobs/batch", map[string]any{"text": fixture.text, "importFormat": fixture.format}, "test")
+		j, ok := m.FindByEmail(fixture.email)
+		if w.Code != http.StatusCreated || !ok || j.Status != jobs.StatusImported || j.Attempts != 0 || m.QueuePosition(j.ID) != 0 {
+			t.Fatalf("local import depended on connection settings or enqueued account, HTTP %d", w.Code)
+		}
+		input, _ := m.InputCopy(j.ID)
+		if fixture.format == "mail-post" && input["mailRequestBody"] != "opaque-fixture-body" {
+			t.Fatal("explicit mailbox request was lost")
+		}
+		if input["proxyUrl"] != nil || input["mailRequestHeaders"] != nil || input["mailApiUrl"] != nil && input["mailApiUrl"] != "" {
+			t.Fatal("account inherited global connection settings during import")
+		}
 	}
 }

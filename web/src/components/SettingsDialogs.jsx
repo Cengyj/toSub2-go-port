@@ -163,7 +163,7 @@ export function MailSettingsDialog({
   setMailRequestSettingsDraft,
   mailRequestSettingsError,
   token,
-  protection, applied = true, applySaved,
+  protection,
 }) {
   return (
     <DialogFrame inline={inline} onClose={() => setMailRequestSettingsOpen(false)} busy={mailRequestSettingsSaving}>
@@ -171,7 +171,7 @@ export function MailSettingsDialog({
         <div className="dialog-header">
           <div>
             <h2 id="mail-request-settings-title">邮件 API 请求配置</h2>
-            <span>{protection?.enabled ? "邮件配置加密保存，当前进程应用单独确认" : "配置保存在当前浏览器，请求内容不会写入任务日志"}</span>
+            <span>{protection?.enabled ? "用于账号操作中的邮件收码请求" : "配置保存在当前浏览器，请求内容不会写入任务日志"}</span>
           </div>
           <button type="button" className="icon-button" onClick={() => setMailRequestSettingsOpen(false)} disabled={mailRequestSettingsSaving} title="关闭">
             <X size={18} />
@@ -226,7 +226,7 @@ export function MailSettingsDialog({
           </label>
         </div>
 
-        <ProtectedSettingsNotice state={protection} applied={applied} onApply={applySaved} applyPending={mailRequestSettingsSaving} />
+        <ProtectedSettingsNotice state={protection} />
         {mailRequestSettingsError && <div className="dialog-error" role="alert"><CircleAlert size={15} />{mailRequestSettingsError}</div>}
         <div className="dialog-footer">
           <button type="button" className="cancel-button" onClick={() => setMailRequestSettingsOpen(false)} disabled={mailRequestSettingsSaving}>取消</button>

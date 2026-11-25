@@ -51,7 +51,7 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 	var mutex sync.Mutex
 	var lists, creates, sub2Creates, forwards, scopeChecks, optionReads, groupReads, bad, imports int
 	scopedRows := []map[string]any{
-		{"id": 31, "platform": "openai", "type": "oauth", "status": "active", "schedulable": true, "group_ids": []int{7, 8}},
+		{"id": 31, "name": "codex-123456@example.invalid", "platform": "openai", "type": "oauth", "status": "active", "schedulable": true, "group_ids": []int{7, 8}, "priority": 0, "concurrency": 3},
 		{"id": 32, "platform": "openai", "type": "oauth", "status": "active", "schedulable": true, "group_ids": []int{8}},
 		{"id": 40, "platform": "openai", "type": "oauth", "status": "active", "schedulable": true, "group_ids": []int{9}},
 		{"id": 41, "platform": "openai", "type": "oauth", "status": "active", "schedulable": true, "group_ids": []int{}},

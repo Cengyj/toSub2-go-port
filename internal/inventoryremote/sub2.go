@@ -6,9 +6,11 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"tosub2-go-port/internal/inventory"
+	"tosub2-go-port/internal/logging"
 	"tosub2-go-port/internal/sub2api"
 )
 
@@ -31,8 +33,8 @@ func NewSub2API(cfg sub2api.Config, options sub2api.UploadOptions) (Adapter, err
 	return &subTarget{manager: newManager(base, "x-api-key", cfg.APIKey, cfg.Timeout), reader: sub2api.New(cfg), options: *options.Clone()}, nil
 }
 
-// The scoped DTO redacts grant identity, window measurements and generations.
-// Names, notes, scheduler flags and operational error messages cannot prove them.
+// The manager supplies the account's label, group membership and scheduling
+// settings. It omits the underlying grant, live health and quota measurements.
 func (s *subTarget) Observe(ctx context.Context) (Observation, error) {
 	items, err := s.reader.InventoryOAuthAccounts(ctx)
 	if err != nil {
@@ -55,17 +57,30 @@ func (s *subTarget) Observe(ctx context.Context) (Observation, error) {
 		}
 		inScope := len(selected) == 0 && len(groups) == 0
 		seen := make(map[int64]bool, len(groups))
+		groupIDs := make([]int64, 0, len(groups))
 		for _, raw := range groups {
 			gid, ok := positiveInt(raw)
 			if !ok || seen[gid] {
 				return Observation{}, ErrIncomplete
 			}
 			seen[gid] = true
+			groupIDs = append(groupIDs, gid)
 			if selected[gid] {
 				inScope = true
 			}
 		}
-		r := Record{RemoteID: strconv.FormatInt(id, 10), InScope: inScope, State: Unknown, Reason: "scoped_grant_redacted", Source: scopedAccountSource, ObservedAt: now}
+		account := &AccountSettings{
+			Name: logging.RedactLabel(strings.TrimSpace(str(a["name"]))), GroupIDs: groupIDs,
+			Priority: optionalInt(a["priority"]), Concurrency: optionalInt(a["concurrency"]), LoadFactor: optionalInt(a["load_factor"]),
+		}
+		switch status := str(a["status"]); status {
+		case "active", "inactive", "disabled", "error", "expired":
+			account.Status = status
+		}
+		if schedulable, ok := a["schedulable"].(bool); ok {
+			account.Schedulable = &schedulable
+		}
+		r := Record{RemoteID: strconv.FormatInt(id, 10), InScope: inScope, Account: account, State: Unknown, Reason: "scoped_grant_redacted", Source: scopedAccountSource, ObservedAt: now}
 		r.Short, r.Week = emptyWindows("unknown", scopedAccountSource)
 		notes := str(a["notes"])
 		if bindingPattern.MatchString(notes) {
@@ -73,7 +88,7 @@ func (s *subTarget) Observe(ctx context.Context) (Observation, error) {
 		} else if inventory.ValidProjectMarker(notes) {
 			r.ProjectMarker = notes
 		}
-		if a["status"] == "inactive" || a["schedulable"] == false {
+		if account.Status == "disabled" || account.Status == "inactive" || a["schedulable"] == false {
 			r.State, r.Reason = Disabled, "manager_disabled"
 		} else if a["status"] == "error" {
 			r.Reason = "remote_error_without_current_grant_proof"
@@ -82,6 +97,18 @@ func (s *subTarget) Observe(ctx context.Context) (Observation, error) {
 	}
 	o.Complete = true
 	return o, nil
+}
+
+func optionalInt(value any) *int64 {
+	n, ok := value.(json.Number)
+	if !ok {
+		return nil
+	}
+	i, err := n.Int64()
+	if err != nil {
+		return nil
+	}
+	return &i
 }
 
 func (s *subTarget) Prepare(account map[string]any, op string) (Dispatch, error) {

@@ -48,6 +48,16 @@ func (s *Server) integrationSettingsAPI(w http.ResponseWriter, r *http.Request) 
 		if confirm {
 			snapshot, err = s.integrationSettings.Confirm(r.Context(), scope, *req.Revision)
 		} else {
+			switch scope {
+			case settings.Mail:
+				_, err = settings.ParseMailRequest(req.Config)
+			case settings.Proxy:
+				_, err = storedProxyURL(req.Config)
+			}
+			if err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
 			if scope == settings.Sub2API {
 				var cfg struct {
 					Key string `json:"adminApiKey"`
@@ -77,7 +87,7 @@ func (s *Server) integrationSettingsAPI(w http.ResponseWriter, r *http.Request) 
 		Persistence string `json:"credentialPersistence"`
 		Verified    bool   `json:"verified"`
 		Applied     bool   `json:"applied"`
-	}{snapshot, "secure", verified, false})
+	}{snapshot, "secure", verified, scope == settings.Mail || scope == settings.Sub2API && s.sub2SettingsApplied(snapshot)})
 }
 
 func writeIntegrationSettingsError(w http.ResponseWriter, err error) {

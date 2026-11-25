@@ -129,7 +129,7 @@ func TestMetadataLogProjectionReusesOnlyCurrentIdentityAndSecretContext(t *testi
 	job.UpdatedAt = at.Add(time.Second)
 	check()
 	// A newly learned secret must rescan all old raw text, including both log
-	// representations. A changed email is also part of the redaction context.
+	// representations. Changing the public account address invalidates its snapshot.
 	job.Input["password"] = "later-canary"
 	check()
 	job.Email = "next@example.test"

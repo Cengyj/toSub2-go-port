@@ -106,7 +106,7 @@ func candidateSignature(c parseCandidate) string {
 }
 func smartAccount(line string) (createRequest, error) {
 	if isEmail(line) {
-		return createRequest{Email: strings.TrimSpace(line), Input: map[string]any{}, preserveExistingCredentials: true}, nil
+		return createRequest{Email: strings.TrimSpace(line), Input: map[string]any{}}, nil
 	}
 	candidates := []parseCandidate{}
 	consider := func(s accountSplit, name string, priority int) error {
@@ -359,6 +359,32 @@ func encodedMailBody(v string) bool {
 	}
 	return false
 }
+
+// Plain opaque text can also be a password. Automatically recognize structured
+// mailbox payloads, and allow the user to select POST for ambiguous text.
+func hasEncodedMailboxBody(line string) bool {
+	fields := strings.Split(line, "----")
+	if len(fields) < 2 {
+		return false
+	}
+	found := false
+	for _, field := range fields {
+		value := strings.TrimSpace(field)
+		if isHTTPURL(value) {
+			return false
+		}
+		// A padded Base32 TOTP seed may also look like a form assignment.
+		if !isEmail(value) && !mailboxTOTPField(value) && encodedMailBody(value) {
+			found = true
+		}
+	}
+	return found
+}
+
+func mailboxTOTPField(value string) bool {
+	return isTOTPSecret(value) && !strings.Contains(strings.TrimRight(strings.TrimSpace(value), "="), "=")
+}
+
 func postMailAccount(line string) (createRequest, error) {
 	fields := strings.Split(line, "----")
 	email := ""
@@ -383,7 +409,7 @@ func postMailAccount(line string) (createRequest, error) {
 			// A form body such as mailbox=synthetic can contain only Base32
 			// letters after '=' removal. Padding is valid only at the end;
 			// an embedded '=' belongs to the opaque POST body.
-			if isTOTPSecret(v) && !strings.Contains(strings.TrimRight(strings.TrimSpace(v), "="), "=") {
+			if mailboxTOTPField(v) {
 				matches = append(matches, i)
 			}
 		}
@@ -418,12 +444,12 @@ func postMailAccount(line string) (createRequest, error) {
 	}
 	return createRequest{Email: email, Input: in}, nil
 }
-func parseBatchEntries(raw, operation string, common map[string]any, cfg mailRequestConfig) ([]createRequest, error) {
-	return parseBatchEntriesAt(raw, operation, common, cfg, "", time.Now())
+func parseBatchEntries(raw, operation string, common map[string]any, format string) ([]createRequest, error) {
+	return parseBatchEntriesAt(raw, operation, common, format, "", time.Now())
 }
 
 // Keep one import date for the complete batch, including imports across midnight.
-func parseBatchEntriesAt(raw, operation string, common map[string]any, cfg mailRequestConfig, zone string, now time.Time) ([]createRequest, error) {
+func parseBatchEntriesAt(raw, operation string, common map[string]any, format string, zone string, now time.Time) ([]createRequest, error) {
 	if _, err := accountexpiry.Location(zone); err != nil {
 		return nil, err
 	}
@@ -441,14 +467,16 @@ func parseBatchEntriesAt(raw, operation string, common map[string]any, cfg mailR
 		}
 		var entry createRequest
 		var err error
-		line, expiry, err := accountExpirySuffix(line, cfg, zone, now)
+		postBody := format == "mail-post" || hasEncodedMailboxBody(line)
+		line, expiry, err := accountExpirySuffix(line, postBody, zone, now)
 		if err != nil {
 			return nil, fmt.Errorf("第%d行%s", index+1, err.Error())
 		}
-		if cfg.Method == http.MethodPost && !isEmail(line) {
+		if postBody && !isEmail(strings.TrimSpace(line)) {
 			entry, err = postMailAccount(line)
 			if err == nil {
-				entry.Input["mailApiUrl"] = cfg.URL
+				entry.Input["mailApiUrl"] = ""
+				entry.Input["mailRequestMethod"] = http.MethodPost
 			}
 		} else {
 			entry, err = smartAccount(line)
@@ -487,15 +515,15 @@ var expirySuffixShape = regexp.MustCompile(`^(?:[0-9]{1,2}[.:/-]|[0-9]{4}[-/])`)
 // The new field is explicitly appended after TOTP using ----. Preserve the
 // existing flexible credential grammar and never consume a two-field password
 // that happens to look like a time. POST mail imports still require their body.
-func accountExpirySuffix(line string, cfg mailRequestConfig, zone string, now time.Time) (string, string, error) {
+func accountExpirySuffix(line string, postBody bool, zone string, now time.Time) (string, string, error) {
 	fields := strings.Split(line, "----")
-	if len(fields) < 4 || (cfg.Method == http.MethodPost && len(fields) < 5) {
+	if len(fields) < 4 || (postBody && len(fields) < 5) {
 		return line, "", nil
 	}
 	last := strings.TrimSpace(fields[len(fields)-1])
 	prior := strings.TrimSpace(fields[len(fields)-2])
 	emptyTOTP := len(fields) == 4 && prior == "" && isEmail(strings.TrimSpace(fields[0]))
-	if cfg.Method != http.MethodPost && len(fields) == 4 && isEmail(strings.TrimSpace(fields[0])) && expirySuffixShape.MatchString(last) && !isTOTPSecret(prior) && !emptyTOTP {
+	if !postBody && len(fields) == 4 && isEmail(strings.TrimSpace(fields[0])) && expirySuffixShape.MatchString(last) && !isTOTPSecret(prior) && !emptyTOTP {
 		return "", "", fmt.Errorf("到期时间前的 2FA 密钥无效；无密钥时请保留空字段")
 	}
 	if (!isTOTPSecret(prior) && !emptyTOTP) || !expirySuffixShape.MatchString(last) {

@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useState } from "react";
+import React, { useLayoutEffect, useState } from "react";
 import { Check, ChevronDown, FileText, Layers3, RefreshCw, Send, Settings2, SlidersHorizontal, Trash2 } from "lucide-react";
 import { useInventoryAction, useInventoryRead } from "../../hooks/inventory.js";
 import { actionNames, inventoryRequest, matchesRun, operationId, reasonText, runFinished, safeFailure, sourceScopes, targetName } from "../../lib/inventory.js";
@@ -63,7 +63,7 @@ export function InventoryPolicy({token,target,targetSelectRef,onTargetChange,onA
       setPending({kind:"policy",body}); setProblem(false); setMessage("正在读回已保存的策略。"); status.reload();
     }, e => error(e,{kind:"policy",body},"policy"));
   }
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (pending?.kind === "policy" && status.fresh && matchesPolicy(saved,pending.body)) {
       setDraft(null); setPending(null); setMessage("策略已保存并读回确认。"); setProblem(false);
     }

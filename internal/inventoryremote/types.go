@@ -59,26 +59,39 @@ func (w Window) MarshalJSON() ([]byte, error) {
 }
 
 type Record struct {
-	RemoteID       string    `json:"remoteId"`
-	InScope        bool      `json:"inScope"`
-	Email          string    `json:"email,omitempty"`
-	UserID         string    `json:"userId,omitempty"`
-	AccountID      string    `json:"accountId,omitempty"`
-	QuotaID        string    `json:"quotaId,omitempty"`
-	Generation     string    `json:"generation,omitempty"`
-	Plan           string    `json:"plan,omitempty"`
-	State          string    `json:"state"`
-	Reason         string    `json:"reason"`
-	UpstreamStatus int       `json:"upstreamStatus,omitempty"`
-	Short          Window    `json:"short"`
-	Week           Window    `json:"week"`
-	Source         string    `json:"source"`
-	ObservedAt     time.Time `json:"observedAt"`
+	RemoteID       string           `json:"remoteId"`
+	InScope        bool             `json:"inScope"`
+	Account        *AccountSettings `json:"account,omitempty"`
+	Email          string           `json:"email,omitempty"`
+	UserID         string           `json:"userId,omitempty"`
+	AccountID      string           `json:"accountId,omitempty"`
+	QuotaID        string           `json:"quotaId,omitempty"`
+	Generation     string           `json:"generation,omitempty"`
+	Plan           string           `json:"plan,omitempty"`
+	State          string           `json:"state"`
+	Reason         string           `json:"reason"`
+	UpstreamStatus int              `json:"upstreamStatus,omitempty"`
+	Short          Window           `json:"short"`
+	Week           Window           `json:"week"`
+	Source         string           `json:"source"`
+	ObservedAt     time.Time        `json:"observedAt"`
 	// Binding is the inventory upload's unguessable operation marker.
 	Binding       string    `json:"binding,omitempty"`
 	ProjectMarker string    `json:"-"`
 	CleanupProof  string    `json:"cleanupProof,omitempty"`
 	ProofAt       time.Time `json:"proofAt,omitzero"`
+}
+
+// AccountSettings describes the account row provided by the target manager.
+// Operators can edit the name and scheduling settings independently of the grant.
+type AccountSettings struct {
+	Name        string  `json:"name,omitempty"`
+	GroupIDs    []int64 `json:"groupIds"`
+	Status      string  `json:"status,omitempty"`
+	Schedulable *bool   `json:"schedulable,omitempty"`
+	Concurrency *int64  `json:"concurrency,omitempty"`
+	Priority    *int64  `json:"priority,omitempty"`
+	LoadFactor  *int64  `json:"loadFactor,omitempty"`
 }
 
 type Observation struct {

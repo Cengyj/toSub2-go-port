@@ -138,7 +138,7 @@ func TestConsoleBatchTextAndMailConfig(t *testing.T) {
 	if w := post("/api/mail-request-config", `{"config":{"method":"POST","url":"https://mail.example/messages"}}`); w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	w := post("/api/jobs/batch", `{"text":"body-token----a@example.com----GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ","proxyUrl":"http://127.0.0.1:1234"}`)
+	w := post("/api/jobs/batch", `{"importFormat":"mail-post","text":"body-token----a@example.com----GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ","proxyUrl":"http://127.0.0.1:1234"}`)
 	if w.Code != 201 {
 		t.Fatal(w.Code, w.Body.String())
 	}

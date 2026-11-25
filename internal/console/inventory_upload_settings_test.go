@@ -180,6 +180,14 @@ func TestProtectedSub2SettingsFenceStaleMonitorBeforeAndAfterRestart(t *testing.
 			t.Fatalf("settings disagreement reached the target, status %d", resp.Code)
 		}
 	}
+	checkApplied := func(server *Server, expected bool) {
+		t.Helper()
+		resp := frontendRequest(server, http.MethodGet, "/api/integration-settings/sub2api", nil, "test")
+		var status struct{ Applied *bool }
+		if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &status) != nil || status.Applied == nil || *status.Applied != expected {
+			t.Fatalf("expected applied=%t on read, HTTP %d", expected, resp.Code)
+		}
+	}
 	// The service address is unchanged. The newer concurrency alone must fence
 	// the previous write settings even if the browser lost its apply request.
 	config["concurrency"] = "100"
@@ -188,7 +196,9 @@ func TestProtectedSub2SettingsFenceStaleMonitorBeforeAndAfterRestart(t *testing.
 	restarted := NewServer(s.cfg, s.jobs, embed.FS{}, slog.Default(), s.monitorVault)
 	t.Cleanup(restarted.Close)
 	expectBlocked(restarted, "upload_settings_changed")
+	checkApplied(restarted, false)
 	apply(restarted, 1)
+	checkApplied(restarted, true)
 	if current := restarted.inventoryConnection("sub2api"); !current.Configured || current.Sub2APIUpload == nil || *current.Sub2APIUpload.Concurrency != 100 {
 		t.Fatal("explicit apply did not restore the matching options")
 	}
@@ -197,7 +207,9 @@ func TestProtectedSub2SettingsFenceStaleMonitorBeforeAndAfterRestart(t *testing.
 	config["baseUrl"], config["adminApiKey"] = newTarget.URL, rotatedScopedKey
 	save(1)
 	expectBlocked(restarted, "upload_settings_changed")
+	checkApplied(restarted, false)
 	apply(restarted, 2)
+	checkApplied(restarted, true)
 	now := restarted.inventoryConnection("sub2api")
 	if !now.Configured || now.BaseURL != newTarget.URL || now.Revision == old.Revision {
 		t.Fatal("new target did not acquire a distinct configured revision")

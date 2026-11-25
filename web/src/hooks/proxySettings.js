@@ -32,5 +32,8 @@ export function useProxySettings({ token, protectedStorage = false }) {
     return protection.save({ ...(protection.snapshot?.config || {}), url: next }).then(result => Boolean(result) && apply(next, submitted));
   }
   function clear() { if (current()) { setValue(""); setDraft(""); } }
-  return { value, draft, setDraft, save, clear, ready: protection.ready, protection, saving: protection.saving, isSaving: protection.isWriting };
+  const commandOptions = protectedStorage
+    ? { useSavedProxy: true, ...(!protection.snapshot?.config && protection.migrationRequired ? { proxyUrl: readLocalTextSetting(ACCOUNT_PROXY_STORAGE_KEY).trim() } : {}) }
+    : { proxyUrl: value.trim() };
+  return { value, draft, setDraft, save, clear, commandOptions, protection, saving: protection.saving, isSaving: protection.isWriting };
 }

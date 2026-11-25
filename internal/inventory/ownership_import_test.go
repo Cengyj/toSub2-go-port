@@ -30,11 +30,11 @@ func TestScopedImportUsesTargetLeaseAndOnlyBlocksLiveOrUncertainBindings(t *test
 	if err := release(); err != nil {
 		t.Fatal(err)
 	}
-	assertConflict := func(instance string, want bool) {
+	assertConflict := func(instance, workspace, user string, want bool) {
 		t.Helper()
-		got, err := reopened.HasScopedImportConflict(ctx, instance)
+		got, err := reopened.HasScopedImportConflict(ctx, instance, workspace, user)
 		if got != want || err != nil {
-			t.Fatalf("import conflict = %v, want %v: %v", got, want, err)
+			t.Fatalf("import conflict for %q/%q = %v, want %v: %v", workspace, user, got, want, err)
 		}
 	}
 	for _, rejected := range []bool{true, false} {
@@ -48,22 +48,26 @@ func TestScopedImportUsesTargetLeaseAndOnlyBlocksLiveOrUncertainBindings(t *test
 		if err != nil {
 			t.Fatal(err)
 		}
-		assertConflict(instance, false)
+		assertConflict(instance, i.Workspace, i.UserID, false)
 		i = move(t, r, i, Update{State: "dispatching", Code: "upload_intent", Binding: "bound", Digest: hashParts("body")})
-		assertConflict(instance, true)
-		assertConflict("https://other.example.invalid", false)
+		assertConflict(instance, i.Workspace, i.UserID, true)
+		assertConflict(instance, i.Workspace, "", true)
+		assertConflict(instance, i.Workspace, "another-member", false)
+		assertConflict(instance, "another-workspace", i.UserID, false)
+		assertConflict("https://other.example.invalid", i.Workspace, i.UserID, false)
 		if rejected {
 			move(t, r, i, Update{State: "quarantined", Code: "upload_rejected"})
-			assertConflict(instance, false)
+			assertConflict(instance, i.Workspace, i.UserID, false)
 			continue
 		}
 		i = move(t, r, i, Update{State: "upload_unknown", Code: "response_lost"})
-		assertConflict(instance, true)
+		assertConflict(instance, i.Workspace, i.UserID, true)
+		assertConflict(instance, i.Workspace, "another-member", false)
 		i = move(t, r, i, Update{State: "accepted", Code: "remote_accepted", RemoteID: "42"})
-		assertConflict(instance, true)
+		assertConflict(instance, i.Workspace, i.UserID, true)
 		i = move(t, r, i, Update{State: "deleting", Code: "delete_intent", CleanupOperationID: "cleanup", CleanupConfigVersion: 1, CleanupPolicyVersion: 1})
 		move(t, r, i, Update{State: "deleted", Code: "absence_confirmed"})
-		assertConflict(instance, false)
+		assertConflict(instance, i.Workspace, i.UserID, false)
 	}
 }
 

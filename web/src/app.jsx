@@ -149,7 +149,7 @@ export function App() {
   const { value: accountProxyUrl, draft: proxyDraft, setDraft: setProxyDraft, save: saveAccountProxy } = proxy;
   const [browserSettingsError, setBrowserSettingsError] = useState("");
   async function clearBrowserSettings() {
-    if (!await confirm(protectedStorage ? "确定清除当前浏览器保存的主题和账号操作偏好吗？服务端安全配置、账号及后台功能保持不变；尚未完成安全迁移的浏览器旧秘密也会保留。" : "请先备份需要保留的配置。确定清除当前浏览器保存的接码平台、邮件 API、Sub2API、代理、主题和账号操作偏好吗？服务端任务及号池监控配置需通过本地服务清理操作删除。")) return;
+    if (!await confirm(protectedStorage ? "确定清除当前浏览器的主题和账号操作偏好吗？" : "请先备份需要保留的配置。确定清除当前浏览器保存的接码平台、邮件 API、Sub2API、代理、主题和账号操作偏好吗？服务端任务及号池监控配置需通过本地服务清理操作删除。")) return;
     try {
       for (const key of BROWSER_SETTINGS_KEYS) if (!protectedStorage || !BROWSER_SECRET_SETTINGS_KEYS.includes(key)) window.localStorage.removeItem(key);
     } catch {
@@ -224,7 +224,7 @@ export function App() {
     feedback: { setError, showNotice }, confirm, trash, headingRef: accountsHeadingRef,
     navigation: { imported() { setEmailFilter([]); setFilterText(""); }, configure(target) { if (navigatePage("settings") !== false) selectSettingsSection(target); } },
   });
-  const { email, setEmail, batchOpen, setBatchOpen, batchText, setBatchText, batchBusy, batchError, setBatchError, batchAction,
+  const { email, setEmail, batchOpen, setBatchOpen, batchText, setBatchText, batchFormat, setBatchFormat, batchBusy, batchError, setBatchError, batchAction,
     totpAction, setTotpAction, reloginAction, setReloginAction, manualUploadAction, setManualUploadAction, setManualUploadTarget,
     createJob, createBatch, manualUploadProblem, requestManualUpload, submitManualUpload, downloadSelected, reauthorizeSelected,
     setupTotpSelected, setupTotpAccount, submitTotpAction, addPasswordSelected, forceReloginSelected, forceReloginAccount,
@@ -563,8 +563,7 @@ export function App() {
                     deleteSupported={features.accountTrash === true}
                     accountInfoAvailable={Boolean(features.accountInfo)}
                     accountActionsBusy={Boolean(batchAction) || Boolean(trash.actionBusy) || trash.verificationRequired}
-                    accountProxyUrl={accountProxyUrl}
-                    accountProxyReady={proxy.ready}
+                    accountProxyOptions={proxy.commandOptions}
                     insightSnapshot={insightSnapshotForJob(job, insights.snapshots[job.id])}
                     onViewInsights={() => setInsightJob(job)}
                     onRefreshInsights={() => refreshInsights([job.id])}
@@ -663,10 +662,15 @@ export function App() {
                 <X size={18} />
               </button>
             </div>
+            <label className="settings-field">
+              <span>文本格式</span>
+              <select value={batchFormat} onChange={event => setBatchFormat(event.target.value)} disabled={batchBusy}>
+                <option value="auto">自动识别</option>
+                <option value="mail-post">指定 POST 收码请求体</option>
+              </select>
+            </label>
             <label className="batch-label" htmlFor="batch-input">
-              {mail.settings.method === "POST"
-                ? "每行：邮箱----编码请求体，或 邮箱----密码----编码请求体；邮箱及可识别字段顺序不限"
-                : "每行一个账号：邮箱----密码----2FA----到期时间"}
+              {batchFormat === "mail-post" ? "每行填写邮箱和请求体，可附带密码" : "每行一个账号，可填写邮箱、密码、2FA 和到期时间"}
             </label>
             <p className="batch-expiration-help" id="batch-expiration-help">
               <span><code>16.30</code> 或 <code>16:30</code> 表示导入当天 16:30；<code>7-18 08:00</code> 或 <code>7-18 8:00</code> 表示导入当年 7 月 18 日 08:00。已过则显示已到期，不顺延到明天或明年。也支持 <code>2026-12-31 16:30</code> 等完整日期时间。</span>
@@ -677,7 +681,7 @@ export function App() {
               id="batch-input"
               value={batchText}
               onChange={(event) => setBatchText(event.target.value)}
-              placeholder={mail.settings.method === "POST"
+              placeholder={batchFormat === "mail-post"
                 ? "a@example.com----eyJtYWlsYm94X2lkIjoiaWQtYSJ9\nb@example.com----账号密码----mailbox_id%3Did-b"
                 : "name@example.com----账号密码----BASE32二步验证密钥----16.30\nname2@example.com----账号密码----BASE32二步验证密钥----2026-12-31 16:30\nname3@example.com----https://mail.example/messages/name3----账号密码----BASE32二步验证密钥----2026-12-31T16:30"}
               aria-describedby="batch-expiration-help"

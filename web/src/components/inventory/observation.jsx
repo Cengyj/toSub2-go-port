@@ -7,6 +7,8 @@ import "./observation.css";
 const formatter = new Intl.NumberFormat("zh-CN", {maximumFractionDigits: 4});
 const metric = value => Number.isFinite(value) ? formatter.format(value) : "待核实";
 const windowStatus = {known:"已观察", missing:"缺失", failed:"查询失败", stale:"已过期", unknown:"未知", unsupported:"无适用百分比", not_applicable:"已确认不适用", unlimited:"无限额"};
+const accountStatuses = {active:"已启用", inactive:"已停用", disabled:"已停用", error:"异常", expired:"已到期"};
+const sourceLabel = source => ({sub2_scoped_account:"Sub2API 账号列表", cpa_codex_wham:"CPA · Codex 额度接口"})[source] || source;
 
 function QuotaWindow({title, window, previous}) {
   const state = windowStatus[window?.status] || "未知";
@@ -18,7 +20,7 @@ function QuotaWindow({title, window, previous}) {
     reading = "已过期（上次 " + metric(window.remainingBP / 100) + "%）";
   }
   return <div><dt>{title}</dt><dd>{reading}
-    {window?.source && <small>{window.source}</small>}
+    {window?.source && <small>{sourceLabel(window.source)}</small>}
     {window?.updatedAt && !window.updatedAt.startsWith("0001-") && <small>更新于 {timeText(window.updatedAt)}</small>}
     {window?.validUntil && !window.validUntil.startsWith("0001-") && <small>有效至 {timeText(window.validUntil)}</small>}
   </dd></div>;
@@ -42,7 +44,7 @@ function ObservationResult({observation, policy}) {
   if (reason === "management_denied") {
     detail = "请在服务配置中核对管理密钥，再刷新观察。";
   } else if (identitiesRedacted && unknown > 0) {
-    detail = "Sub2API 列表提供调度状态，当前授权健康和剩余额度待核实。";
+    detail = "Sub2API 账号列表未提供授权健康和额度读数。";
   } else if (complete && !quotaComplete && reason !== "quota_incomplete") {
     detail = "本轮汇总额度无法确认。可在账号明细中核对额度窗口。";
   }
@@ -68,15 +70,26 @@ function AccountReadings({rows, target, previous}) {
     <div className="observation-column-labels" aria-hidden="true"><span>凭证</span><span>巡检状态</span><span>观察时间</span></div>
     {rows.slice((effectivePage - 1) * pageSize, effectivePage * pageSize).map((row, i) => {
       const state = remoteState(row.state);
-      const label = target === "sub2api" && row.remoteId ? "账号 #" + row.remoteId : row.email || row.userId || row.remoteId || "身份待核实";
+      const account = row.account;
+      const label = target === "sub2api"
+        ? account?.name || (row.remoteId && "账号 #" + row.remoteId) || "未命名账号"
+        : row.email || row.userId || row.remoteId || "身份待核实";
       return <details className="inventory-record observation-account" key={row.remoteId || i}>
         <summary><span><bdi>{label}</bdi></span><span className="observation-account-state" data-tone={previous ? undefined : state.tone}>{previous && "上次观察 · "}{state.label}</span>
           <span className="observation-row-time">{timeText(row.observedAt)}</span><ChevronDown className="observation-chevron" size={13} aria-hidden="true"/></summary>
         <dl className="inventory-facts">
           <div><dt>远端编号</dt><dd>{row.remoteId || "待核实"}</dd></div>
+          {account && <>
+            <div><dt>号池</dt><dd>{account.groupIds?.length ? account.groupIds.map(id => "#" + id).join("、") : "未分组"}</dd></div>
+            <div><dt>账号状态</dt><dd>{accountStatuses[account.status] || "未提供"}</dd></div>
+            <div><dt>调度开关</dt><dd>{account.schedulable === true ? "开启" : account.schedulable === false ? "关闭" : "未提供"}</dd></div>
+            {Number.isInteger(account.concurrency) && <div><dt>并发数</dt><dd>{account.concurrency}</dd></div>}
+            {Number.isInteger(account.priority) && <div><dt>优先级</dt><dd>{account.priority}</dd></div>}
+            {Number.isInteger(account.loadFactor) && <div><dt>负载因子</dt><dd>{account.loadFactor}</dd></div>}
+          </>}
           <div><dt>{previous ? "上次状态原因" : "状态原因"}</dt><dd>{reasonText(row.reason)}</dd></div>
-          <div><dt>证据来源</dt><dd>{row.source || "—"}</dd></div>
-          <div><dt>授权代际</dt><dd>{row.generation || "待核实"}</dd></div>
+          <div><dt>证据来源</dt><dd>{sourceLabel(row.source) || "—"}</dd></div>
+          {(row.generation || target !== "sub2api") && <div><dt>授权代际</dt><dd>{row.generation || "待核实"}</dd></div>}
           <div><dt>观察时间</dt><dd>{timeText(row.observedAt)}</dd></div>
           <QuotaWindow title="短周期" window={row.short} previous={previous}/><QuotaWindow title="周窗口" window={row.week} previous={previous}/>
         </dl>

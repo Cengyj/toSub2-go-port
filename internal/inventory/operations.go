@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"tosub2-go-port/internal/protocol"
 )
 
 func validTarget(target, instance string) bool {
@@ -379,23 +381,34 @@ func (r *Repository) RecoverReceipt(ctx context.Context, id, opID string) (Item,
 	return r.applyReceipt(ctx, rec, ev)
 }
 
-// Scoped Codex import chooses its update target inside Sub2API. A previously
-// bound ID may have been renamed or rebound since the last local observation.
-// The scoped API has no candidate-only endpoint or expected-ID precondition.
-func (r *Repository) HasScopedImportConflict(ctx context.Context, instance string) (bool, error) {
-	if r == nil {
+// Sub2API's Codex importer can fall back to the workspace for a refreshable
+// grant. Two known, different members of a shared workspace never match at
+// that step. Exact token aliases are checked separately by BeginLegacyUpload.
+func (r *Repository) HasScopedImportConflict(ctx context.Context, instance, workspace, user string) (bool, error) {
+	if r == nil || workspace == "" {
 		return false, nil
 	}
+	hasBinding := func(i Item) bool {
+		return i.Target == "sub2api" && i.Instance == instance && i.State != "deleted" &&
+			(i.RemoteID != "" || i.State == "dispatching" || i.State == "upload_unknown")
+	}
+	if user != "" {
+		// Claim requires a known user and workspace. Every live inventory
+		// binding for this member therefore has this stable ID.
+		record, err := r.load(ctx, IdentityID(protocol.DefaultCodexClientID, user, workspace, ""))
+		if errors.Is(err, ErrNotFound) {
+			return false, nil
+		}
+		return hasBinding(record.Item), err
+	}
+	// Without a member ID the upstream importer may update any member in the
+	// same workspace. Only this fallback needs to visit other projections.
 	rows, err := r.scan(ctx)
 	if err != nil {
 		return false, err
 	}
 	for _, item := range rows {
-		if item.Target != "sub2api" || item.Instance != instance || item.State == "deleted" {
-			continue
-		}
-		// A local claim or an explicitly refused upload creates no remote binding.
-		if item.RemoteID != "" || item.State == "dispatching" || item.State == "upload_unknown" {
+		if item.Workspace == workspace && hasBinding(item) {
 			return true, nil
 		}
 	}

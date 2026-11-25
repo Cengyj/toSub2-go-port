@@ -12,7 +12,7 @@ export function useSub2ApiSettings({ token, enabled, activePage, settingsTab, pr
   if (!identity.current || identity.current.token !== token || identity.current.protectedStorage !== protectedStorage) identity.current = { token, protectedStorage, active: true, write: { current: false }, read: { current: false }, verify: { current: false } };
   const session = identity.current, current = () => identity.current === session && session.active;
   const [appliedCommit, setAppliedCommit] = useState(null);
-  const applied = !protectedStorage || appliedCommit?.session === session && appliedCommit.revision === protection.snapshot?.revision && Boolean(protection.snapshot?.config);
+  const applied = !protectedStorage || Boolean(protection.snapshot?.config && !protection.conflict && (protection.snapshot.applied || appliedCommit?.session === session && appliedCommit.revision === protection.snapshot.revision));
   const [sub2apiSettings, setSub2apiSettings] = useState(readSub2ApiSettings);
   const [sub2apiSettingsDraft, updateSub2apiSettingsDraft] = useState(readSub2ApiSettings);
   const sub2apiDraft = useRef(sub2apiSettingsDraft);

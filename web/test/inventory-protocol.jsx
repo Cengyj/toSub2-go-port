@@ -86,7 +86,7 @@ async function test() {
   check(choices.every(input=>!input.checked),"service editor invented a selected group");
   choices.forEach(input=>input.click());
   await click("保存配置",editor);
-  await until(()=>editor.textContent.includes("配置已安全保存并读回确认") && find(".configuration-state")?.textContent.includes("无待保存更改"),"service group settings did not commit");
+  await until(()=>editor.textContent.includes("配置已保存。") && find(".configuration-state")?.textContent.includes("无待保存更改"),"service group settings did not commit");
   // A saved group can disappear from a later authorized options response. It
   // must remain visible and selectable until the user explicitly removes it.
   await click("读取配置",editor);
@@ -123,11 +123,14 @@ async function test() {
   check(!observationFact("远端 OAuth 记录") && visibleOAuthIDs().length===0,"observation for the old ungrouped scope remained after saving groups");
   await click("刷新远端观察");
   await until(()=>observationFact("远端 OAuth 记录")==="2 条","saved group union did not yield exactly two OAuth records");
-  check(visibleOAuthIDs().join(",")==="账号 #31,账号 #32","the two counted OAuth records were not immediately visible");
+  check(visibleOAuthIDs().join(",")==="codex-123456@example.invalid,账号 #32","remote account names and the unnamed account's ID were not immediately visible");
   const firstRecord = find(".inventory-observed-list .inventory-record");
   firstRecord.querySelector("summary").click();
-  check(firstRecord.open && firstRecord.querySelector("dl")?.offsetHeight>0 && firstRecord.textContent.includes("证据来源"),
-    "an observed OAuth account did not reveal its evidence");
+  const accountFact = label => [...firstRecord.querySelectorAll("dt")].find(node => node.textContent === label)?.nextElementSibling?.textContent;
+  check(firstRecord.open && firstRecord.querySelector("dl")?.offsetHeight>0 && accountFact("远端编号")==="31" &&
+    accountFact("号池")==="#7、#8" && accountFact("账号状态")==="已启用" && accountFact("调度开关")==="开启" &&
+    accountFact("并发数")==="3" && accountFact("优先级")==="0" && accountFact("证据来源")==="Sub2API 账号列表",
+    "an observed OAuth account did not show the settings returned by its manager");
   check(observationFact("状态未知")==="2" && observationFact("正常凭证")==="待核实" && observationFact("合计剩余额度")==="待核实",
     "a complete list of two OAuth accounts was presented as proof of health or quota");
   check((await counts()).sub2Creates===0,"reviewing the saved group scope sent a credential");
@@ -234,6 +237,7 @@ async function test() {
   await until(()=>policySummary()?.querySelector('[data-enabled="true"]'),"automatic policy was not enabled");
   await click("库存");
   const inspected=await until(()=>{
+    if (button("放弃并切换")) throw new Error("confirmed policy was treated as an unsaved draft");
     const row=stockRows().find(row=>cell(row,"自动巡检状态")?.textContent.includes("已停用"));
     if (row) return row;
     section().querySelector('button[aria-label="读取本地状态"]')?.click();

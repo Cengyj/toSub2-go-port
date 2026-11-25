@@ -169,7 +169,7 @@ func sanitizePublicJobSnapshot(out *Job, known []string, projectLog func(string)
 }
 
 func jobKnownSecrets(job *Job) []string {
-	known := []string{job.TOTPSetupSecret, job.TOTPSetupURI, job.Email, job.MailAPIURL}
+	known := []string{job.TOTPSetupSecret, job.TOTPSetupURI, job.MailAPIURL}
 	known = credentialURLSecrets(known, job.MailAPIURL)
 	var collect func(map[string]any, int)
 	collect = func(values map[string]any, depth int) {

@@ -39,9 +39,6 @@ type Config struct {
 	BeforeScopedImport  func(context.Context, map[string]any) error                   `json:"-"`
 	BeforeGrantTransfer func(context.Context, map[string]any) error                   `json:"-"`
 	ProjectUploadMarker func(context.Context, map[string]any, string) (string, error) `json:"-"`
-	// BeforeExistingAccountMutation checks the resolved remote resource, whose
-	// current email can differ from the identity bound by an earlier upload.
-	BeforeExistingAccountMutation func(context.Context, string) error `json:"-"`
 	// BeforeRepairMutation lets the monitor persist its restart fence only
 	// after read-only preparation has passed. It runs before each actual repair
 	// write, including lifecycle requests when credentials already match.
