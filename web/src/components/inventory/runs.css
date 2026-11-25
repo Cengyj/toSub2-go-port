@@ -8,8 +8,9 @@
 .inventory-page .inventory-run-search input:not([type="checkbox"]) { padding-inline: 32px; font-size: 12px; }
 .inventory-run-search > button { position: absolute; right: 3px; width: 29px; height: 29px; min-height: 29px; border: 0; background: transparent; }
 .inventory-run-filter > button { min-height: 36px; flex-shrink: 0; }
-.inventory-run-list { --run-columns: minmax(190px, 1.45fr) minmax(330px, 2.2fr) minmax(105px, .8fr) 16px; background: var(--floating-surface); border: 1px solid var(--border-color); border-radius: var(--radius-lg); }
-.inventory-run-columns { display: grid; grid-template-columns: var(--run-columns); align-items: center; gap: 16px; padding: 11px 18px; color: var(--text-secondary); font-size: 11px; background: var(--bg-primary); border-radius: var(--radius-lg) var(--radius-lg) 0 0; }
+.inventory-run-filter > .secondary-button { color: var(--text-secondary); background: transparent; font-weight: 400; }
+.inventory-run-list { --run-columns: minmax(190px, 1.45fr) minmax(330px, 2.2fr) minmax(105px, .8fr) 16px; background: var(--bg-secondary); border: 1px solid color-mix(in srgb, var(--border-color) 70%, transparent); border-radius: var(--radius-lg); }
+.inventory-run-columns { display: grid; grid-template-columns: var(--run-columns); align-items: center; gap: 16px; padding: 11px 18px; color: var(--text-secondary); font-size: 11px; border-radius: var(--radius-lg) var(--radius-lg) 0 0; }
 .inventory-runs-empty { display: grid; justify-items: center; gap: 8px; padding: 64px 18px; color: var(--text-secondary); text-align: center; }
 .inventory-runs-empty > svg { margin-bottom: 5px; color: var(--text-tertiary); }
 .inventory-runs-empty small { font-size: 12px; color: var(--text-tertiary); }
