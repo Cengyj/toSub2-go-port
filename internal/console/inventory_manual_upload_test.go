@@ -161,13 +161,13 @@ func TestManualSub2UploadUsesSavedTargetDespiteAutomaticScope(t *testing.T) {
 		}
 	}))
 	defer target.Close()
-	cfg := sub2api.Config{BaseURL: target.URL, APIKey: fixtureScopedKey, GroupIDs: []int{17}}
+	cfg := sub2api.Config{BaseURL: target.URL, APIKey: fixtureScopedKey, GroupIDs: []int{7}}
 	if err := s.configureMonitor(cfg, false, true); err != nil {
 		t.Fatal(err)
 	}
 	const path = "/api/inventory/targets/sub2api/"
 	policy := replenish.DefaultPolicy()
-	policy.Enabled, policy.GroupID, policy.TargetCount, policy.TotalLimit = true, 7, 1, 1
+	policy.Enabled, policy.TargetCount, policy.TotalLimit = true, 1, 1
 	policy.ConfigRevision = s.inventoryConnection("sub2api").Revision
 	resp := frontendRequest(s, http.MethodPut, path+"policy", policy, "test")
 	if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &policy) != nil {

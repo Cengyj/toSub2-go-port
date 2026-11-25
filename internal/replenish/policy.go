@@ -36,7 +36,7 @@ type Policy struct {
 	RefreshEnabled   bool   `json:"refreshEnabled"`
 	CleanupEnabled   bool   `json:"cleanupEnabled"`
 	CleanupLimit     int    `json:"cleanupLimit"`
-	GroupID          int64  `json:"groupId"`
+	GroupID          int64  `json:"groupId,omitempty"` // historical Sub2API policy files
 }
 
 func DefaultPolicy() Policy {

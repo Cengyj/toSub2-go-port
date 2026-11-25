@@ -26,7 +26,6 @@ var (
 	ErrManagementLocked = errors.New("目标管理端已锁定，请在目标控制台核实管理准入")
 	ErrManagementDenied = errors.New("目标管理密钥被拒绝，自动操作已暂停")
 	ErrIncomplete       = errors.New("目标列表、分页或范围无法完整核实")
-	ErrGroupUnsupported = errors.New("此目标不支持分组范围")
 	ErrConflict         = errors.New("远端已有相同或无法区分的身份，请核对绑定")
 	ErrIncompatible     = errors.New("派发材料或目标映射不兼容")
 	ErrNotOwned         = errors.New("当前身份、清理范围或失效证据不符合删除条件")
@@ -108,12 +107,11 @@ type Dispatch struct {
 	UserID    string `json:"userId"`
 	AccountID string `json:"accountId"`
 	body      []byte
-	groupID   int64
 }
 
 type Adapter interface {
-	Observe(ctx context.Context, groupID int64) (Observation, error)
-	Prepare(account map[string]any, operationID string, groupID int64) (Dispatch, error)
+	Observe(ctx context.Context) (Observation, error)
+	Prepare(account map[string]any, operationID string) (Dispatch, error)
 	Create(ctx context.Context, dispatch Dispatch) (string, error)
 	Delete(ctx context.Context, record Record) error
 }

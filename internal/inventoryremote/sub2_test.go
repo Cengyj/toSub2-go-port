@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -62,7 +63,7 @@ func subPage(t testing.TB, w http.ResponseWriter, r *http.Request, rows []map[st
 	items := eligible[start:end]
 	sendJSON(w, map[string]any{"code": 0, "data": map[string]any{"items": items, "total": len(eligible), "page": p, "page_size": 100}})
 }
-func subFixture(t *testing.T, h http.HandlerFunc) Adapter {
+func subFixture(t *testing.T, h http.HandlerFunc, groups ...int) Adapter {
 	t.Helper()
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("x-api-key") != scopedFixtureKey || r.Header.Get("Authorization") != "" {
@@ -71,7 +72,7 @@ func subFixture(t *testing.T, h http.HandlerFunc) Adapter {
 		h(w, r)
 	}))
 	t.Cleanup(s.Close)
-	a, e := NewSub2API(sub2api.Config{BaseURL: s.URL, APIKey: scopedFixtureKey}, sub2api.UploadOptions{})
+	a, e := NewSub2API(sub2api.Config{BaseURL: s.URL, APIKey: scopedFixtureKey}, sub2api.UploadOptions{GroupIDs: groups})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -95,8 +96,8 @@ func TestScopedAccountObservation(t *testing.T) {
 	a := subFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		subPage(t, w, r, rows)
-	})
-	o, e := a.Observe(t.Context(), 1)
+	}, 1)
+	o, e := a.Observe(t.Context())
 	if e != nil || !o.Complete || !o.IdentitiesRedacted || len(o.Records) != 102 || calls.Load() != 2 {
 		t.Fatal("observation", e, o.Complete, len(o.Records), calls.Load())
 	}
@@ -119,36 +120,42 @@ func TestScopedAccountObservation(t *testing.T) {
 }
 
 func TestScopedInventoryCountsVisibleOAuthAcrossGroups(t *testing.T) {
-	rows := []map[string]any{subRow(1), subRow(2), subRow(3), subRow(4), subRow(5)}
-	rows[0]["group_ids"], rows[1]["group_ids"] = []int{7, 11}, []int{}
-	for _, key := range rows[2:] {
-		key["type"] = "apikey"
-		key["group_ids"] = []int{7}
-	}
+	rows := []map[string]any{subRow(1), subRow(2), subRow(3), subRow(4), subRow(5), subRow(6)}
+	rows[0]["group_ids"], rows[1]["group_ids"], rows[2]["group_ids"] = []int{7, 11}, []int{}, []int{11}
+	rows[3]["group_ids"], rows[4]["group_ids"], rows[5]["group_ids"] = []int{7}, []int{9}, []int{7}
+	rows[5]["type"] = "apikey"
+
 	for _, tc := range []struct {
-		name    string
-		visible []map[string]any
+		name   string
+		groups []int
+		want   []string
 	}{
-		{"all_types_visible", rows},
-		{"only_oauth_visible", rows[:2]},
+		{"ungrouped", nil, []string{"2"}},
+		{"two_groups", []int{7, 11}, []string{"1", "3", "4"}},
+		{"one_group", []int{11}, []string{"1", "3"}},
+		{"empty_group", []int{42}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var reads atomic.Int32
 			a := subFixture(t, func(w http.ResponseWriter, r *http.Request) {
 				reads.Add(1)
-				subPage(t, w, r, tc.visible)
-			})
-			for i, group := range []int64{0, 7, 11, 9} {
-				o, err := a.Observe(t.Context(), group)
-				if err != nil || !o.Complete || len(o.Records) != 2 || int(reads.Load()) != i+1 {
-					t.Fatalf("group %d: records=%d complete=%v reads=%d err=%v", group, len(o.Records), o.Complete, reads.Load(), err)
+				subPage(t, w, r, rows)
+			}, tc.groups...)
+			o, err := a.Observe(t.Context())
+			if err != nil || !o.Complete || len(o.Records) != 5 || reads.Load() != 1 {
+				t.Fatalf("records=%d complete=%v reads=%d err=%v", len(o.Records), o.Complete, reads.Load(), err)
+			}
+			var matched []string
+			for _, row := range o.Records {
+				if row.RemoteID == "6" || row.State != Unknown || row.Short.Status != "unknown" || row.Week.Status != "unknown" {
+					t.Fatalf("remote ID %s: selection or health was misreported", row.RemoteID)
 				}
-				for _, row := range o.Records {
-					inGroup := group == 0 || row.RemoteID == "1" && (group == 7 || group == 11)
-					if (row.RemoteID != "1" && row.RemoteID != "2") || row.InScope != inGroup || row.State != Unknown || row.Short.Status != "unknown" || row.Week.Status != "unknown" {
-						t.Fatalf("group %d remote ID %s: selection or health was misreported", group, row.RemoteID)
-					}
+				if row.InScope {
+					matched = append(matched, row.RemoteID)
 				}
+			}
+			if !slices.Equal(matched, tc.want) {
+				t.Fatalf("saved groups %v: got %v, want %v", tc.groups, matched, tc.want)
 			}
 		})
 	}
@@ -170,8 +177,8 @@ func TestScopedInventoryIgnoresForeignRowsInMixedResponse(t *testing.T) {
 		sendJSON(w, map[string]any{"code": 0, "data": map[string]any{
 			"items": []any{apiKey, oauth, otherProvider}, "total": 3, "page": 1, "page_size": 100,
 		}})
-	})
-	o, err := a.Observe(t.Context(), 7)
+	}, 7)
+	o, err := a.Observe(t.Context())
 	if err != nil || !o.Complete || len(o.Records) != 1 || o.Records[0].RemoteID != "7" || !o.Records[0].InScope {
 		t.Fatalf("mixed response: count=%d complete=%v err=%v", len(o.Records), o.Complete, err)
 	}
@@ -241,7 +248,7 @@ func TestSubPaginationAndManagerErrorsFenceCreation(t *testing.T) {
 				}
 				sendJSON(w, map[string]any{"code": 0, "data": payload})
 			})
-			d, e := a.Prepare(syntheticAccount(500), "test-operation", 0)
+			d, e := a.Prepare(syntheticAccount(500), "test-operation")
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -316,7 +323,7 @@ func TestScopedSingleImportReceipt(t *testing.T) {
 					t.Errorf("unregistered route %s", r.URL.Path)
 				}
 			})
-			d, e := a.Prepare(syntheticAccount(17), "scope-test", 0)
+			d, e := a.Prepare(syntheticAccount(17), "scope-test")
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -347,7 +354,7 @@ func TestScopedKeyAndMappingBoundaries(t *testing.T) {
 		} else {
 			item[field] = []any{json.Number("2")}
 		}
-		if _, e := a.Prepare(item, "unmapped", 0); !errors.Is(e, ErrIncompatible) {
+		if _, e := a.Prepare(item, "unmapped"); !errors.Is(e, ErrIncompatible) {
 			t.Fatal("unresolved source mapping")
 		}
 	}

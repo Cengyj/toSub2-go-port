@@ -33,7 +33,7 @@ func TestIsolatedReleaseFixture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o, err := a.Observe(t.Context(), 0)
+	o, err := a.Observe(t.Context())
 	if err != nil || !o.Complete || len(o.Records) != 0 {
 		if kind == "sub2api" && errors.Is(err, ErrManagementLocked) && !o.Complete {
 			// Distinguish the release's operator acknowledgement from an
@@ -66,7 +66,7 @@ func TestIsolatedReleaseFixture(t *testing.T) {
 		}
 		t.Fatalf("expected new empty instance, found %d records: %v", len(o.Records), err)
 	}
-	d, err := a.Prepare(syntheticAccount(35), "isolated-container-acceptance", 0)
+	d, err := a.Prepare(syntheticAccount(35), "isolated-container-acceptance")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestIsolatedReleaseFixture(t *testing.T) {
 	if err != nil || id == "" {
 		t.Fatalf("synthetic create receipt unavailable: %v", err)
 	}
-	o, err = a.Observe(t.Context(), 0)
+	o, err = a.Observe(t.Context())
 	if err != nil || !o.Complete || len(o.Records) != 1 {
 		t.Fatalf("post-dispatch observation returned %d: %v", len(o.Records), err)
 	}

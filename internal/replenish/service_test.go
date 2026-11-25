@@ -15,6 +15,7 @@ import (
 	"tosub2-go-port/internal/inventory"
 	remote "tosub2-go-port/internal/inventoryremote"
 	"tosub2-go-port/internal/protocol"
+	"tosub2-go-port/internal/sub2api"
 	"tosub2-go-port/internal/testsupport"
 )
 
@@ -94,7 +95,7 @@ type fixtureRemote struct {
 	err                  error
 }
 
-func (f *fixtureRemote) Observe(ctx context.Context, group int64) (remote.Observation, error) {
+func (f *fixtureRemote) Observe(ctx context.Context) (remote.Observation, error) {
 	if f.started != nil {
 		close(f.started)
 		ch := f.release
@@ -107,7 +108,7 @@ func (f *fixtureRemote) Observe(ctx context.Context, group int64) (remote.Observ
 	}
 	return observation(f.rows), f.err
 }
-func (f *fixtureRemote) Prepare(a map[string]any, op string, group int64) (remote.Dispatch, error) {
+func (f *fixtureRemote) Prepare(a map[string]any, op string) (remote.Dispatch, error) {
 	c := a["credentials"].(map[string]any)
 	return remote.Dispatch{Digest: strings.Repeat("b", 64), Binding: op, RemoteID: op, Email: c["email"].(string), UserID: c["chatgpt_user_id"].(string), AccountID: c["chatgpt_account_id"].(string)}, nil
 }
@@ -166,7 +167,13 @@ func setupWithProtector(t *testing.T, prot credentials.StateProtector) *fixture 
 	x := &fixture{f: &fixtureRemote{}, repo: inventory.New(root, prot)}
 	x.c = Connection{Configured: true, BaseURL: "https://target.invalid", Revision: "abc001", Version: Version("abc001"), Adapter: x.f}
 	var e error
-	x.svc, e = New(root, x.repo, Dependencies{Origin: "https://isolated.invalid", Connection: func(t string) Connection { return x.c }, Guard: func(context.Context, inventory.Item) error { return nil }, Quality: func(ctx context.Context, i inventory.Item, a map[string]any, check func() error, record func(string) error) (func() error, error) {
+	x.svc, e = New(root, x.repo, Dependencies{Origin: "https://isolated.invalid", Connection: func(target string) Connection {
+		c := x.c
+		if target == "sub2api" && c.Sub2APIUpload == nil {
+			c.Sub2APIUpload = &sub2api.UploadOptions{}
+		}
+		return c
+	}, Guard: func(context.Context, inventory.Item) error { return nil }, Quality: func(ctx context.Context, i inventory.Item, a map[string]any, check func() error, record func(string) error) (func() error, error) {
 		x.calls++
 		return check, check()
 	}, Refresh: func(context.Context, inventory.Item, map[string]any) (protocol.TokenSet, error) {
@@ -377,9 +384,9 @@ type cleanupFixture struct {
 	reads, lookups                 int
 }
 
-func (f *cleanupFixture) Observe(ctx context.Context, group int64) (remote.Observation, error) {
+func (f *cleanupFixture) Observe(ctx context.Context) (remote.Observation, error) {
 	f.reads++
-	return f.fixtureRemote.Observe(ctx, group)
+	return f.fixtureRemote.Observe(ctx)
 }
 
 func (f *cleanupFixture) Delete(ctx context.Context, record remote.Record) error {

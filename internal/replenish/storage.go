@@ -77,7 +77,8 @@ func commit(ctx context.Context, path string, v any) error {
 // RunPolicy records the thresholds in force when the operation was admitted.
 // Old run files omit it. The current policy cannot explain a historical run.
 type RunPolicy struct {
-	GroupID          int64  `json:"groupId"`
+	GroupID          *int64 `json:"groupId,omitempty"` // pre-service-group history; zero meant all
+	GroupIDs         []int  `json:"groupIds,omitzero"` // saved groups; a non-nil empty list means ungrouped
 	SourceScope      string `json:"sourceScope"`
 	CountEnabled     bool   `json:"countEnabled"`
 	TargetCount      int    `json:"targetCount"`

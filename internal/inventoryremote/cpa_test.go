@@ -103,7 +103,7 @@ func TestCPAClassifiesNestedStatusesAndAllSources(t *testing.T) {
 			w.WriteHeader(404)
 		}
 	})
-	o, e := a.Observe(t.Context(), 0)
+	o, e := a.Observe(t.Context())
 	if e != nil || !o.Complete || len(o.Records) != 8 {
 		t.Fatalf("observation %d %v", len(o.Records), e)
 	}
@@ -117,9 +117,6 @@ func TestCPAClassifiesNestedStatusesAndAllSources(t *testing.T) {
 	}
 	if o.Records[6].Week.Status != "missing" {
 		t.Fatal("missing window defaulted")
-	}
-	if _, e := a.Observe(t.Context(), 4); !errors.Is(e, ErrGroupUnsupported) {
-		t.Fatal(e)
 	}
 	b, _ := json.Marshal(o)
 	for _, secret := range []string{"fixture-cpa-admin", "fixture-sensitive", "private-id", "synthetic-private", "private-header", "attacker.invalid"} {
@@ -148,7 +145,7 @@ func TestCPAOuterRejectionStopsWholeObservation(t *testing.T) {
 					}
 					cpaPage(w, r, []map[string]any{row})
 				})
-				o, e := a.Observe(t.Context(), 0)
+				o, e := a.Observe(t.Context())
 				want := ErrManagementDenied
 				if status == 423 {
 					want = ErrManagementLocked
@@ -210,7 +207,7 @@ func TestCPACreateRechecksDiskAndSendsOnce(t *testing.T) {
 					t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 				}
 			})
-			d, e := a.Prepare(syntheticAccount(1), "operation-A", 0)
+			d, e := a.Prepare(syntheticAccount(1), "operation-A")
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -297,7 +294,7 @@ func TestCPACleanupRequiresCurrentFileGenerationAndRenewalProof(t *testing.T) {
 					t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 				}
 			})
-			d, e := a.Prepare(syntheticAccount(1), "bound-op", 0)
+			d, e := a.Prepare(syntheticAccount(1), "bound-op")
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -328,7 +325,7 @@ func TestCPACleanupRequiresCurrentFileGenerationAndRenewalProof(t *testing.T) {
 			case "in_progress":
 				row["status"] = "refreshing"
 			}
-			o, e := a.Observe(t.Context(), 0)
+			o, e := a.Observe(t.Context())
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -422,7 +419,7 @@ func TestCPARejectsIncompletePageAndDuplicateAuthIndex(t *testing.T) {
 				}
 				sendJSON(w, m)
 			})
-			if o, e := a.Observe(t.Context(), 0); !errors.Is(e, ErrIncomplete) || o.Complete {
+			if o, e := a.Observe(t.Context()); !errors.Is(e, ErrIncomplete) || o.Complete {
 				t.Fatal("incomplete observation accepted")
 			}
 		})
@@ -516,7 +513,7 @@ func TestForwardAgeCannotRefreshHealthOrAuthoriseDelete(t *testing.T) {
 					value, _ := json.Marshal(whamBody(1))
 					sendJSON(w, map[string]any{"header": inner, "body": string(value), "status_code": 200})
 				})
-				o, e := a.Observe(t.Context(), 0)
+				o, e := a.Observe(t.Context())
 				if e != nil || len(o.Records) != 1 || o.Records[0].State != Stale {
 					t.Fatal("old response labelled healthy")
 				}

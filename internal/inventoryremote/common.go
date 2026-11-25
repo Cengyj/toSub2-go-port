@@ -273,8 +273,8 @@ func first(values ...string) string {
 	}
 	return ""
 }
-func dispatchIdentity(account map[string]any, op string, groupID int64) (Dispatch, error) {
-	if !operationPattern.MatchString(op) || groupID < 0 {
+func dispatchIdentity(account map[string]any, op string) (Dispatch, error) {
+	if !operationPattern.MatchString(op) {
 		return Dispatch{}, ErrIncompatible
 	}
 	// BuildAuthFile verifies the Codex client, grant structure and account
@@ -286,7 +286,7 @@ func dispatchIdentity(account map[string]any, op string, groupID int64) (Dispatc
 	if !ok || user == "" {
 		return Dispatch{}, ErrIncompatible
 	}
-	return Dispatch{Email: email, UserID: user, AccountID: workspace, Binding: bindingPrefix + hash("stock-dispatch-v1", op), groupID: groupID}, nil
+	return Dispatch{Email: email, UserID: user, AccountID: workspace, Binding: bindingPrefix + hash("stock-dispatch-v1", op)}, nil
 }
 func validateDispatch(d Dispatch) bool {
 	return bindingPattern.MatchString(d.Binding) && d.Digest != "" && d.Digest == digest(d.body) && safeEmail(d.Email) != "" && safeID(d.UserID) != "" && safeID(d.AccountID) != ""

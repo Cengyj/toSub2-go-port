@@ -9,7 +9,6 @@ import (
 	"os"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,17 +18,8 @@ import (
 )
 
 func TestInventoryUsesSavedSub2UploadSettingsAfterRestart(t *testing.T) {
-	for _, tc := range []struct {
-		action string
-		group  int64
-		post   bool
-	}{
-		{"execute", 7, true},
-		{"execute", 23, false},
-		{"preview", 23, false},
-		{"manual-upload", 23, true},
-	} {
-		t.Run(tc.action+"_group_"+strconv.FormatInt(tc.group, 10), func(t *testing.T) {
+	for _, action := range []string{"execute", "preview", "manual-upload"} {
+		t.Run(action, func(t *testing.T) {
 			var writes atomic.Int32
 			target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("x-api-key") != fixtureScopedKey {
@@ -99,14 +89,14 @@ func TestInventoryUsesSavedSub2UploadSettingsAfterRestart(t *testing.T) {
 				t.Fatal("upload confirmation data differs from stored settings")
 			}
 			p := status.Policy
-			p.GroupID, p.Enabled, p.ConfigRevision = tc.group, true, status.Connection.Revision
+			p.Enabled, p.ConfigRevision = true, status.Connection.Revision
 			resp = frontendRequest(restarted, http.MethodPut, path+"/policy", p, "test")
 			if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &p) != nil {
 				t.Fatalf("policy save status %d", resp.Code)
 			}
 			selected := []inventory.Selection{{ID: item.ID, Revision: item.Revision}}
-			input := map[string]any{"operationId": "service-options-" + tc.action, "policyRevision": p.Revision, "configRevision": p.ConfigRevision}
-			if tc.action == "manual-upload" {
+			input := map[string]any{"operationId": "service-options-" + action, "policyRevision": p.Revision, "configRevision": p.ConfigRevision}
+			if action == "manual-upload" {
 				input["ids"] = selected
 			} else {
 				resp = frontendRequest(restarted, http.MethodPost, "/api/inventory/activation", map[string]any{"enabled": true, "ids": selected}, "test")
@@ -114,17 +104,17 @@ func TestInventoryUsesSavedSub2UploadSettingsAfterRestart(t *testing.T) {
 					t.Fatalf("activation status %d", resp.Code)
 				}
 			}
-			resp = frontendRequest(restarted, http.MethodPost, path+"/"+tc.action, input, "test")
+			resp = frontendRequest(restarted, http.MethodPost, path+"/"+action, input, "test")
 			var run replenish.Run
 			if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &run) != nil {
 				t.Fatalf("inventory action status %d", resp.Code)
 			}
-			if tc.post {
+			if action != "preview" {
 				if writes.Load() != 1 || run.Accepted != 1 || run.Code != "verification_pending" {
 					t.Fatalf("receipts %d, writes %d, outcome %s", run.Accepted, writes.Load(), run.Code)
 				}
-			} else if writes.Load() != 0 || len(run.Claims) != 0 || run.Planned != 0 || run.Code != "upload_group_outside_scope" {
-				t.Fatalf("outside-group action claimed or sent inventory, writes %d, outcome %s", writes.Load(), run.Code)
+			} else if writes.Load() != 0 || len(run.Claims) != 0 || run.Planned != 1 || run.Code != "plan_ready" {
+				t.Fatalf("preview did not leave one unsent planned credential, writes %d, outcome %s", writes.Load(), run.Code)
 			}
 		})
 	}

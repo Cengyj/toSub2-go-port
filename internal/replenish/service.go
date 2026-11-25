@@ -124,9 +124,16 @@ func (s *Service) policy(t string) (Policy, error) {
 		if envelope.Policy.SourceScope != SourceProject || envelope.Policy.QuotaBasis != sumQuotaBasis {
 			return Policy{}, ErrStorage
 		}
+	case 4:
+		if t != "sub2api" || envelope.Policy.GroupID != 0 || envelope.Policy.QuotaBasis != sumQuotaBasis {
+			return Policy{}, ErrStorage
+		}
 	default:
 		return Policy{}, ErrStorage
 	}
+	// Current Sub2API groups come from the bound service configuration.
+	// Preserve old on-disk evidence until the next explicit policy save.
+	envelope.Policy.GroupID = 0
 	if privatefile.SyncDirectory(filepath.Dir(s.path(t, "policy"))) != nil {
 		return Policy{}, ErrStorage
 	}
@@ -138,7 +145,7 @@ func (s *Service) Save(ctx context.Context, t string, p Policy) (Policy, error) 
 	}
 	missingScope := p.SourceScope == ""
 	p.SourceScope = sourceScope(p.SourceScope)
-	if !validTarget(t) || !p.valid(t) {
+	if !validTarget(t) || p.GroupID != 0 || !p.valid(t) {
 		return Policy{}, ErrPolicy
 	}
 	unlock, e := s.lock(t, "policy")
@@ -167,7 +174,10 @@ func (s *Service) Save(ctx context.Context, t string, p Policy) (Policy, error) 
 	p.Revision++
 	p.ConfigRevision = c.Revision
 	schema := 2
-	if p.SourceScope == SourceProject {
+	if t == "sub2api" {
+		// Older clients cannot execute a saved service-group policy correctly.
+		schema = 4
+	} else if p.SourceScope == SourceProject {
 		// Older binaries must reject a policy they would otherwise run unscoped.
 		schema = 3
 	}
@@ -186,7 +196,6 @@ type Status struct {
 type storedObservation struct {
 	Schema   int
 	Revision string
-	GroupID  int64
 	Summary  Summary
 }
 
@@ -203,7 +212,8 @@ func (s *Service) Status(t string) (Status, error) {
 	if e = read(s.path(t, "last"), &last); e == nil {
 		// A previous mixed-type comparison is available in run history. Its
 		// scope warning does not describe the current OAuth-only policy.
-		if t != "sub2api" || !obsoleteSub2Scope(last.Code) && (last.Observation == nil || last.Observation.ScopeMismatch == nil) {
+		if t != "sub2api" || !obsoleteSub2Scope(last.Code) && (last.Observation == nil ||
+			last.Observation.ScopeMismatch == nil && last.PolicySnapshot != nil && last.PolicySnapshot.GroupIDs != nil) {
 			state.LastRun = &last
 		}
 	} else if !errors.Is(e, os.ErrNotExist) {
@@ -211,8 +221,9 @@ func (s *Service) Status(t string) (Status, error) {
 	}
 	var obs storedObservation
 	if e = read(s.path(t, "observation"), &obs); e == nil {
-		// The unversioned Sub2API cache used whole-instance operations data.
-		if (t != "sub2api" || obs.Schema == 1) && obs.Revision == state.Connection.Revision && obs.GroupID == p.GroupID && sourceScope(obs.Summary.SourceScope) == p.SourceScope {
+		// Sub2API schema 2 observes the groups covered by the connection
+		// revision. Earlier caches used a separate policy or instance scope.
+		if (t != "sub2api" || obs.Schema == 2) && obs.Revision == state.Connection.Revision && sourceScope(obs.Summary.SourceScope) == p.SourceScope {
 			state.Observation = displaySummary(p, obs.Summary, time.Now())
 		}
 	} else if !errors.Is(e, os.ErrNotExist) {
@@ -386,7 +397,7 @@ func (s *Service) run(parent context.Context, t, action, id string, rev int64, c
 		return r, e
 	}
 	c := s.deps.Connection(t)
-	if !c.Configured || c.Adapter == nil {
+	if !c.Configured || c.Adapter == nil || t == "sub2api" && c.Sub2APIUpload == nil {
 		return r, ErrConnection
 	}
 	manualSub2 := action == "manual-upload" && t == "sub2api"
@@ -414,11 +425,14 @@ func (s *Service) run(parent context.Context, t, action, id string, rev int64, c
 		}
 	} else {
 		r.PolicySnapshot = &RunPolicy{
-			GroupID: p.GroupID, SourceScope: p.SourceScope,
+			SourceScope:  p.SourceScope,
 			CountEnabled: p.CountEnabled, TargetCount: p.TargetCount,
 			QuotaEnabled: p.QuotaEnabled, ThresholdPercent: p.ThresholdPercent,
 			RoundLimit: p.RoundLimit, TotalLimit: p.TotalLimit,
 			CooldownMinutes: p.CooldownMinutes, CleanupLimit: p.CleanupLimit,
+		}
+		if t == "sub2api" {
+			r.PolicySnapshot.GroupIDs = append([]int{}, c.Sub2APIUpload.GroupIDs...)
 		}
 	}
 	if e = commit(ctx, s.runPath(t, id), r); e != nil {
@@ -528,7 +542,7 @@ func (s *Service) observe(ctx context.Context, t string, p Policy, c Connection,
 	if p.SourceScope == SourceProject {
 		ctx = remote.WithProjectSources(ctx)
 	}
-	obs, e := c.Adapter.Observe(ctx, p.GroupID)
+	obs, e := c.Adapter.Observe(ctx)
 	var items []inventory.Item
 	var inventoryErr error
 	if e == nil && obs.Complete {
@@ -558,7 +572,11 @@ func (s *Service) observe(ctx context.Context, t string, p Policy, c Connection,
 	if v.At.IsZero() {
 		v.At = time.Now().UTC()
 	}
-	if err := commit(ctx, s.path(t, "observation"), storedObservation{Schema: 1, Revision: c.Revision, GroupID: p.GroupID, Summary: v}); err != nil {
+	schema := 1
+	if t == "sub2api" {
+		schema = 2
+	}
+	if err := commit(ctx, s.path(t, "observation"), storedObservation{Schema: schema, Revision: c.Revision, Summary: v}); err != nil {
 		return v, nil, err
 	}
 	compact := v
@@ -623,11 +641,6 @@ func (s *Service) perform(ctx context.Context, t string, p Policy, c Connection,
 		}
 		if step >= p.RoundLimit {
 			return "round_limit"
-		}
-		// An upload can only replenish the selected group if the saved target
-		// configuration assigns new accounts to that group.
-		if p.GroupID > 0 && c.Sub2APIUpload != nil && !slices.Contains(c.Sub2APIUpload.GroupIDs, int(p.GroupID)) {
-			return "upload_group_outside_scope"
 		}
 		if len(o.Records) >= p.TotalLimit {
 			return "total_limit"

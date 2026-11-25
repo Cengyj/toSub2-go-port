@@ -72,7 +72,7 @@ func BenchmarkInventoryObservation(b *testing.B) {
 						var before, after runtime.MemStats
 						runtime.ReadMemStats(&before)
 						start := time.Now()
-						obs, e := a.Observe(b.Context(), 0)
+						obs, e := a.Observe(b.Context())
 						elapsed := time.Since(start)
 						runtime.ReadMemStats(&after)
 						closeAt := time.Now()

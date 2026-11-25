@@ -33,23 +33,27 @@ func NewSub2API(cfg sub2api.Config, options sub2api.UploadOptions) (Adapter, err
 
 // The scoped DTO redacts grant identity, window measurements and generations.
 // Names, notes, scheduler flags and operational error messages cannot prove them.
-func (s *subTarget) Observe(ctx context.Context, groupID int64) (Observation, error) {
-	if groupID < 0 {
-		return Observation{}, ErrGroupUnsupported
-	}
+func (s *subTarget) Observe(ctx context.Context) (Observation, error) {
 	items, err := s.reader.InventoryOAuthAccounts(ctx)
 	if err != nil {
 		return Observation{}, subReadError(err)
 	}
 	now := time.Now().UTC()
 	o := Observation{ObservedAt: now, IdentitiesRedacted: true, Records: make([]Record, 0, len(items))}
+	// The scoped list includes a grouped row only when at least one of its
+	// groups matches accounts.read. The same rule exposes that group in the
+	// DTO. A visible row with an explicit empty group_ids is ungrouped.
+	selected := make(map[int64]bool, len(s.options.GroupIDs))
+	for _, group := range s.options.GroupIDs {
+		selected[int64(group)] = true
+	}
 	for _, a := range items {
 		id, ok := positiveInt(a["id"])
 		groups, valid := a["group_ids"].([]any)
 		if !ok || a["type"] != "oauth" || !valid {
 			return Observation{}, ErrIncomplete
 		}
-		inScope := groupID == 0
+		inScope := len(selected) == 0 && len(groups) == 0
 		seen := make(map[int64]bool, len(groups))
 		for _, raw := range groups {
 			gid, ok := positiveInt(raw)
@@ -57,7 +61,7 @@ func (s *subTarget) Observe(ctx context.Context, groupID int64) (Observation, er
 				return Observation{}, ErrIncomplete
 			}
 			seen[gid] = true
-			if gid == groupID {
+			if selected[gid] {
 				inScope = true
 			}
 		}
@@ -80,8 +84,8 @@ func (s *subTarget) Observe(ctx context.Context, groupID int64) (Observation, er
 	return o, nil
 }
 
-func (s *subTarget) Prepare(account map[string]any, op string, observationGroup int64) (Dispatch, error) {
-	d, err := dispatchIdentity(account, op, observationGroup)
+func (s *subTarget) Prepare(account map[string]any, op string) (Dispatch, error) {
+	d, err := dispatchIdentity(account, op)
 	if err != nil {
 		return Dispatch{}, err
 	}
@@ -155,7 +159,7 @@ func (s *subTarget) Create(ctx context.Context, d Dispatch) (string, error) {
 	if !validateDispatch(d) || d.RemoteID != "" {
 		return "", ErrIncompatible
 	}
-	o, err := s.Observe(ctx, d.groupID)
+	o, err := s.Observe(ctx)
 	if err != nil {
 		return "", errors.Join(ErrUnsent, err)
 	}

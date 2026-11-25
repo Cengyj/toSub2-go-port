@@ -106,6 +106,10 @@ function RunObservation({title, observation, policy, showRules, recheck = false}
 
 function scopeText(target, policy) {
   if (target === "cpa") return "整个 CPA 实例";
+  if (target === "sub2api" && Array.isArray(policy?.groupIds)) {
+    return policy.groupIds.length ? "Sub2API 号池 " + policy.groupIds.map(id => "#" + id).join("、") : "Sub2API 未分组账号";
+  }
+  // Older runs recorded the separate policy filter. Keep its original meaning.
   if (target !== "sub2api" || !Number.isInteger(policy?.groupId)) return "目标范围未记录";
   return policy.groupId > 0 ? "Sub2API 号池 " + policy.groupId : "Sub2API 密钥可见的全部号池及未分组账号";
 }

@@ -49,10 +49,12 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 	app := NewServer(config.Config{Host: "127.0.0.1", OutputRoot: st.Root, StartupToken: "synthetic"}, jm, embed.FS{}, slog.Default(), vault)
 	t.Cleanup(app.Close)
 	var mutex sync.Mutex
-	var lists, creates, sub2Creates, forwards, scopeChecks, bad, imports int
+	var lists, creates, sub2Creates, forwards, scopeChecks, optionReads, bad, imports int
 	scopedRows := []map[string]any{
-		map[string]any{"id": 31, "name": "visible account in group 7", "platform": "openai", "type": "oauth", "status": "active", "schedulable": true, "group_ids": []int{7}, "credentials": map[string]any{"model_mapping": map[string]string{}}},
-		map[string]any{"id": 32, "name": "visible account in group 8", "platform": "openai", "type": "oauth", "status": "active", "schedulable": true, "group_ids": []int{8}, "credentials": map[string]any{"model_mapping": map[string]string{}}},
+		{"id": 31, "platform": "openai", "type": "oauth", "status": "active", "schedulable": true, "group_ids": []int{7, 8}},
+		{"id": 32, "platform": "openai", "type": "oauth", "status": "active", "schedulable": true, "group_ids": []int{8}},
+		{"id": 40, "platform": "openai", "type": "oauth", "status": "active", "schedulable": true, "group_ids": []int{9}},
+		{"id": 41, "platform": "openai", "type": "oauth", "status": "active", "schedulable": true, "group_ids": []int{}},
 	}
 	for id := 33; id <= 35; id++ {
 		scopedRows = append(scopedRows, map[string]any{"id": id, "platform": "openai", "type": "apikey", "status": "active", "schedulable": true, "group_ids": []int{7}})
@@ -71,7 +73,7 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 		case "GET /api/v1/admin/accounts":
 			lists++
 			query := r.URL.Query()
-			if query.Get("platform") != "openai" || query.Get("type") != "oauth" {
+			if query.Get("platform") != "openai" || query.Get("type") != "oauth" || query.Has("group_id") || query.Has("group_ids") {
 				bad++
 			}
 			var visible []map[string]any
@@ -84,6 +86,16 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 		case "GET /api/v1/admin/ops/account-availability":
 			scopeChecks++
 			http.Error(w, "scope excludes operations", http.StatusForbidden)
+		case "GET /api/v1/admin/groups/all":
+			optionReads++
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": []any{
+				map[string]any{"id": 7, "name": "Pool A"}, map[string]any{"id": 8, "name": "Pool B"},
+			}})
+		case "GET /api/v1/admin/proxies":
+			optionReads++
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{
+				"items": []any{}, "page": 1, "page_size": 100, "total": 0,
+			}})
 		case "POST /api/v1/admin/accounts/import/codex-session":
 			var request struct {
 				UpdateExisting *bool  `json:"update_existing"`
@@ -112,7 +124,7 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 	}))
 	defer api.Close()
 	app.initializeIntegrationSettings()
-	configBody := map[string]any{"baseUrl": api.URL, "adminApiKey": fixtureScopedKey, "groupIds": []string{"7", "8"}, "concurrency": "6", "priority": "0"}
+	configBody := map[string]any{"baseUrl": api.URL, "adminApiKey": fixtureScopedKey, "groupIds": []string{}, "concurrency": "6", "priority": "0"}
 	if response := frontendRequest(app, http.MethodPut, "/api/integration-settings/sub2api", map[string]any{"revision": 0, "config": configBody}, "synthetic"); response.Code != http.StatusOK {
 		t.Fatalf("Sub2API settings save returned HTTP %d", response.Code)
 	}
@@ -223,7 +235,7 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 			mutex.Lock()
 			defer mutex.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]int{
-				"imports": imports, "targetRequests": lists + creates + sub2Creates + forwards + scopeChecks + bad,
+				"imports": imports, "targetRequests": lists + creates + sub2Creates + forwards + scopeChecks + optionReads + bad,
 				"lists": lists, "creates": creates, "sub2Creates": sub2Creates,
 			})
 			return
@@ -260,7 +272,7 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 	}
 	mutex.Lock()
 	defer mutex.Unlock()
-	if imports != 2 || bad != 0 || lists < 4 || creates != 2 || sub2Creates != 1 || forwards == 0 || scopeChecks != 0 {
-		t.Fatalf("inventory imports=%d, list=%d CPA create=%d CPA usage=%d Sub2API create=%d scope=%d unexpected=%d", imports, lists, creates, forwards, sub2Creates, scopeChecks, bad)
+	if imports != 2 || bad != 0 || lists < 4 || creates != 2 || sub2Creates != 1 || forwards == 0 || scopeChecks != 0 || optionReads != 2 {
+		t.Fatalf("inventory imports=%d, list=%d CPA create=%d CPA usage=%d Sub2API create=%d scope=%d options=%d unexpected=%d", imports, lists, creates, forwards, sub2Creates, scopeChecks, optionReads, bad)
 	}
 }

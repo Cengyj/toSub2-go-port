@@ -89,10 +89,7 @@ func (s *cpaTarget) list(ctx context.Context) (*cpaListing, error) {
 	return nil, ErrIncomplete
 }
 
-func (s *cpaTarget) Observe(ctx context.Context, groupID int64) (Observation, error) {
-	if groupID != 0 {
-		return Observation{}, ErrGroupUnsupported
-	}
+func (s *cpaTarget) Observe(ctx context.Context) (Observation, error) {
 	listing, err := s.list(ctx)
 	if err != nil {
 		return Observation{}, err
@@ -473,11 +470,8 @@ func applyWham(r *Record, body []byte, now time.Time) {
 	r.State, r.Reason = Unknown, "unknown_quota_contract"
 }
 
-func (s *cpaTarget) Prepare(account map[string]any, op string, groupID int64) (Dispatch, error) {
-	if groupID != 0 {
-		return Dispatch{}, ErrGroupUnsupported
-	}
-	d, err := dispatchIdentity(account, op, groupID)
+func (s *cpaTarget) Prepare(account map[string]any, op string) (Dispatch, error) {
+	d, err := dispatchIdentity(account, op)
 	if err != nil {
 		return Dispatch{}, err
 	}
@@ -504,7 +498,7 @@ func (s *cpaTarget) Create(ctx context.Context, d Dispatch) (string, error) {
 	if !validateDispatch(d) || d.RemoteID != d.Binding+".json" {
 		return "", ErrIncompatible
 	}
-	o, err := s.Observe(ctx, 0)
+	o, err := s.Observe(ctx)
 	if err != nil {
 		return "", errors.Join(ErrUnsent, err)
 	}
@@ -537,7 +531,7 @@ func (s *cpaTarget) Delete(ctx context.Context, expected Record) error {
 	if !expected.InScope || expected.State != Invalid || expected.CleanupProof == "" || expected.Generation == "" || expected.UserID == "" || expected.AccountID == "" || !bindingPattern.MatchString(expected.Binding) || expected.RemoteID != expected.Binding+".json" || path.Base(expected.RemoteID) != expected.RemoteID {
 		return ErrNotOwned
 	}
-	o, err := s.Observe(ctx, 0)
+	o, err := s.Observe(ctx)
 	if err != nil {
 		return errors.Join(ErrUnsent, err)
 	}

@@ -48,9 +48,13 @@ func (s *Server) logInventoryRun(run replenish.Run) {
 		fields = append(fields, "trigger", run.Trigger)
 	}
 	if p := run.PolicySnapshot; p != nil {
-		fields = append(fields, slog.Group("policy", "source", p.SourceScope, "group_id", p.GroupID,
+		policyFields := []any{"source", p.SourceScope,
 			"count_enabled", p.CountEnabled, "target_count", p.TargetCount,
-			"quota_enabled", p.QuotaEnabled, "quota_threshold_percent", p.ThresholdPercent))
+			"quota_enabled", p.QuotaEnabled, "quota_threshold_percent", p.ThresholdPercent}
+		if p.GroupIDs != nil {
+			policyFields = append(policyFields, "group_ids", p.GroupIDs)
+		}
+		fields = append(fields, slog.Group("policy", policyFields...))
 	}
 	if run.InitialObservation != nil {
 		fields = append(fields, inventoryObservationLog("initial_observation", run.InitialObservation))

@@ -18,7 +18,7 @@
 | 导入 Codex OAuth | `accounts.create`、`accounts.credentials`、`accounts.schedule`。本控制台默认提交会话指纹，需 `accounts.network`，代理和 WebSocket 选项也使用该权限。模型白名单还需 `accounts.models.write`，更新时显式指定分组还需 `accounts.groups`。 |
 | 读取分组或代理选项 | 对应的 `groups.models.read` 或全站 `groups.read`，以及 `proxies.read`。每项查询独立鉴权。 |
 
-补充策略统计管理密钥可见、由 Sub2API 标为 OpenAI OAuth 的账号记录。号池编号为 0 时包含所有可见号池和其中的未分组账号。两条 OAuth 与三条 API Key 共存时，“远端 OAuth 记录”显示 2 条。如果只有一条 OAuth 属于号池 7，选中该号池显示 1 条。管理密钥无法读取的 OAuth 位于本轮统计与查重范围之外。
+补充策略统计管理密钥可见、由 Sub2API 标为 OpenAI OAuth 且属于已保存号池范围的账号记录。服务配置选中多个号池时取并集，按远端账号 ID 计一次。服务配置未选号池时只统计可见的未分组 OAuth。在 2.25.0 中，有分组的账号必须至少命中一个授权分组才对密钥可见，响应中会带上命中的分组。未分组账号只有在密钥获准读取时才会出现在列表中。[上游分组授权](https://github.com/Cengyj/sub2api/blob/d2b22bc5520388ee435278f08d634ed0c878f75e/backend/internal/pkg/adminaccess/policy.go#L55-L99)
 
 普通账号列表、库存巡检与自动派发前复核在每页请求中传入 `platform=openai&type=oauth`。号池错误检查另传 `status=error`。数据库先应用这两个类型条件和 `accounts.read` 可见范围，再对同一查询计数并按 ID 升序分页。受限列表接口只返回可见的 `group_ids`，库存取齐各页后按所选号池筛选。巡检只使用这个账号列表接口。[受限列表处理器](https://github.com/Cengyj/sub2api/blob/d2b22bc5520388ee435278f08d634ed0c878f75e/backend/internal/handler/admin/custom_admin_key_accounts.go#L79-L101) · [平台与类型条件](https://github.com/Cengyj/sub2api/blob/d2b22bc5520388ee435278f08d634ed0c878f75e/backend/internal/repository/account_repo.go#L1509-L1517) · [可见范围、计数与分页](https://github.com/Cengyj/sub2api/blob/d2b22bc5520388ee435278f08d634ed0c878f75e/backend/internal/repository/custom_admin_key_scope.go#L20-L51)
 
@@ -59,7 +59,7 @@ CPA 采用内层 HTTP Date 和 Age 计算观察年龄。缺少有效 Date 时保
 
 导入支持两种 Sub2API 导出头：`type=sub2api-data, version=1, accounts`，以及当前 2.25.0 导出的 `exported_at, proxies, accounts`（省略 type/version）。后一种要求有效的 RFC3339 导出时间和显式代理数组；显式声明了未知格式或版本时仍拒绝，不能借缺少标记绕过逐条 OAuth client 和身份校验。[导出结构与生成代码](https://github.com/Cengyj/sub2api/blob/d2b22bc5520388ee435278f08d634ed0c878f75e/backend/internal/handler/admin/account_data.go)。账号里的 Unix 秒数到期时间与时间字符串均可解析。原文、未知扩展、大整数和显式零值保留在受保护源材料中，浏览器预览只统计可识别条目，正式导入逐条给出回执。
 
-库存保护原始 CPA 原生文档或 Sub2API 源配置。CPA 使用保存的优先级和权重。Sub2API 手动上传和自动补充都使用“服务配置 → Sub2API”保存的全部目标号池、代理、并发、负载因子、优先级、模型和指纹设置。统计分组仅决定巡检范围。例如服务配置选中 7、19 两个号池，巡检第 7 号池发现缺口时，上传请求包含 7、19。若改为巡检第 23 号池，本轮自动补充显示号池不匹配，库存保持可领取。手动上传所选凭证仍使用 7、19。目标支持自动暂停，受限新建允许默认计费倍率 1。请求时区和 BPS 扩展需按目标服务能力设置。来源 URL、issuer、代理地址、模型路由、旧额度缓存与未知扩展只保留在受保护副本中。
+库存保护原始 CPA 原生文档或 Sub2API 源配置。CPA 使用保存的优先级和权重。Sub2API 手动上传和自动补充都使用“服务配置 → Sub2API”保存的全部目标号池、代理、并发、负载因子、优先级、模型和指纹设置。例如服务配置选中 7、19 两个号池，巡检读取两个号池内的可见 OAuth，上传请求带上 7、19。全实例查重和远端记录总量上限仍检查密钥可见的完整 OAuth 列表。目标支持自动暂停，受限新建允许默认计费倍率 1。请求时区和 BPS 扩展需按目标服务能力设置。来源 URL、issuer、代理地址、模型路由、旧额度缓存与未知扩展只保留在受保护副本中。
 
 Sub2API 2.25.0 在创建时还会应用目标实例自己的 OAuth 初始化策略。该策略启用且匹配 OpenAI 时，可以覆盖请求中的号池、并发、优先级、负载因子与初始模型。创建回执只含动作与账号 ID。排查实存值时可用回执中的 ID 在目标账号详情核对，并查看该实例的 OAuth 初始化策略。[目标创建入口](https://github.com/Cengyj/sub2api/blob/d2b22bc5520388ee435278f08d634ed0c878f75e/backend/internal/service/admin_account.go#L555) · [上游初始化字段](https://github.com/Cengyj/sub2api/blob/d2b22bc5520388ee435278f08d634ed0c878f75e/backend/internal/service/oauth_auto_config.go#L229-L236)
 

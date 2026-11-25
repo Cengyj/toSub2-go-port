@@ -1,10 +1,13 @@
 package replenish
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,12 +17,87 @@ import (
 	"tosub2-go-port/internal/sub2api"
 )
 
+func TestSub2PolicyInheritsSavedGroupsAndRetainsHistoricalScope(t *testing.T) {
+	x := setup(t)
+	ctx := t.Context()
+	const target = "sub2api"
+	x.c.Sub2APIUpload = &sub2api.UploadOptions{GroupIDs: []int{7, 19}}
+	legacy := DefaultPolicy()
+	legacy.GroupID, legacy.Revision, legacy.ConfigRevision = 23, 6, x.c.Revision
+	path := x.svc.path(target, "policy")
+	if err := commit(ctx, path, storedPolicy{Schema: 2, Policy: legacy}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := Summary{At: time.Now().UTC(), Complete: true, SourceScope: SourceAll, Reason: "count_low"}
+	last := Run{Schema: 1, OperationID: newID(), Target: target, Action: "observe", Code: old.Reason,
+		PolicyRevision: legacy.Revision, ConfigRevision: x.c.Revision, PolicySnapshot: &RunPolicy{GroupID: &legacy.GroupID}, Observation: &old}
+	for path, value := range map[string]any{
+		x.svc.path(target, "observation"): map[string]any{"Schema": 1, "GroupID": 23, "Revision": x.c.Revision, "Summary": old},
+		x.svc.path(target, "last"):        last, x.svc.runPath(target, last.OperationID): last,
+	} {
+		if err := commit(ctx, path, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state, err := x.svc.Status(target)
+	if err != nil || state.Policy.GroupID != 0 || state.Policy.Revision != 6 || state.Observation != nil || state.LastRun != nil {
+		t.Fatal("旧策略读取或旧范围隔离失败", err)
+	}
+	if _, err = x.svc.Save(ctx, target, legacy); !errors.Is(err, ErrPolicy) {
+		t.Fatal("旧客户端可设置独立号池", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("读取或拒绝过时请求改变了旧策略", err)
+	}
+	run, err := x.svc.Act(ctx, target, "observe", newID(), state.Policy.Revision, x.c.Revision)
+	if err != nil || run.PolicySnapshot == nil || !slices.Equal(run.PolicySnapshot.GroupIDs, []int{7, 19}) {
+		t.Fatal("新巡检遗漏当时保存的多个号池", err)
+	}
+	history, _, err := x.svc.Runs(target, last.OperationID, 1, 1)
+	if err != nil || len(history) != 1 || history[0].PolicySnapshot == nil ||
+		history[0].PolicySnapshot.GroupID == nil || *history[0].PolicySnapshot.GroupID != 23 || history[0].PolicySnapshot.GroupIDs != nil {
+		t.Fatal("旧回执的号池范围丢失", err)
+	}
+	previous := x.c.Revision
+	x.c.Revision, x.c.Sub2APIUpload.GroupIDs = "fed234", nil
+	state, err = x.svc.Status(target)
+	if err != nil || state.Observation != nil {
+		t.Fatal("新服务配置沿用了旧观察", err)
+	}
+	if _, err := x.svc.Act(ctx, target, "execute", newID(), state.Policy.Revision, previous); !errors.Is(err, ErrRevision) {
+		t.Fatal("过时配置可以执行", err)
+	}
+	state.Policy.ConfigRevision = x.c.Revision
+	saved, err := x.svc.Save(ctx, target, state.Policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var disk storedPolicy
+	if err := read(path, &disk); err != nil || disk.Schema != 4 || saved.Revision != 7 || disk.Policy != saved {
+		t.Fatal("保存的新版策略无法读回", err)
+	}
+	run, err = x.svc.Act(ctx, target, "observe", newID(), saved.Revision, x.c.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, _, err = x.svc.Runs(target, run.OperationID, 1, 1)
+	if err != nil || len(history) != 1 || history[0].PolicySnapshot == nil ||
+		history[0].PolicySnapshot.GroupIDs == nil || len(history[0].PolicySnapshot.GroupIDs) != 0 || history[0].PolicySnapshot.GroupID != nil {
+		t.Fatal("未分组被误存为旧版全实例", err)
+	}
+}
+
 func TestSub2OAuthScopeReplacesCachedOperationsComparison(t *testing.T) {
 	for _, oldCode := range []string{"management_scope_unconfirmed", "scoped_ops_required"} {
 		t.Run(oldCode, func(t *testing.T) {
 			x := setup(t)
 			p := DefaultPolicy()
-			p.GroupID, p.TargetCount, p.ConfigRevision = 7, 1, x.c.Revision
+			p.TargetCount, p.ConfigRevision = 1, x.c.Revision
 			p, err := x.svc.Save(t.Context(), "sub2api", p)
 			if err != nil {
 				t.Fatal(err)

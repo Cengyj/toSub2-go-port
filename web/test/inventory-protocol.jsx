@@ -63,30 +63,50 @@ async function test() {
   await click("补充策略");
   await until(()=>select("管理目标")?.value==="cpa","default policy target missing");
   change(select("管理目标"),"sub2api");
-  await until(()=>select("统计数据来源")?.value==="all" &&
+  const policySummary = () => section().querySelector('[aria-label="已保存的补充策略"]');
+  await until(()=>policySummary()?.textContent.includes("不限来源") &&
     find('[aria-label="Sub2API 补充策略设置"] .inventory-connection strong')?.textContent.includes("127.0.0.1"),"Sub2API policy or source did not load");
   const observationFact = label => [...section().querySelectorAll('[aria-label="远端观察"] dt')]
     .find(node => node.textContent === label)?.nextElementSibling?.textContent;
   const visibleOAuthIDs = () => [...section().querySelectorAll(".inventory-observed-list .inventory-record > summary")]
-    .map(node => node.firstElementChild.textContent).sort();
+    .filter(node => node.getClientRects().length).map(node => node.firstElementChild.textContent).sort();
+  const savedPools = () => section().querySelector('[aria-label="服务配置号池"]')?.textContent;
+  check(savedPools()?.includes("未分组") && !section().querySelector('[aria-label="服务配置号池"] input'), "saved empty group selection was not shown as read-only ungrouped scope");
   await click("刷新远端观察");
-  await until(()=>observationFact("远端 OAuth 记录")==="2 条","expected two OAuth credentials out of five OpenAI accounts");
-  find(".inventory-observed-list > summary").click();
-  check(find(".inventory-observed-list").open && visibleOAuthIDs().join(",")==="账号 #31,账号 #32","OAuth detail rows differ from the counted accounts");
+  await until(()=>observationFact("远端 OAuth 记录")==="1 条","empty saved group selection should count only the ungrouped OAuth record");
+  check(visibleOAuthIDs().join(",")==="账号 #41", "grouped OAuth or API Key counted in ungrouped scope");
+  await click("服务配置",section());
+  const editor=await until(()=>find(".sub2api-settings-dialog"),"policy service link did not open Sub2API settings");
+  await until(()=>editor.querySelector('input[type="url"]')?.value.includes("127.0.0.1"),"stored service did not load");
+  await click("读取配置",editor);
+  const choices=await until(()=>{
+    const nodes=[...editor.querySelectorAll('[aria-label="目标号池"] input[type="checkbox"]')];
+    return nodes.length===2 && nodes;
+  },"saved connection could not read group options");
+  check(choices.every(input=>!input.checked),"service editor invented a selected group");
+  choices.forEach(input=>input.click());
+  await click("保存配置",editor);
+  await until(()=>editor.textContent.includes("配置已安全保存并读回确认") && find(".configuration-state")?.textContent.includes("无待保存更改"),"service group settings did not commit");
+  await click("凭证管理",find(".sidebar-nav"));
+  await until(()=>section(),"inventory did not reopen after group save");
+  if (!select("管理目标")) await click("补充策略",section());
+  await until(()=>savedPools()?.includes("#7") && savedPools()?.includes("#8"),"policy did not inherit both saved group IDs");
+  check(!observationFact("远端 OAuth 记录") && visibleOAuthIDs().length===0,"observation for the old ungrouped scope remained after saving groups");
+  await click("刷新远端观察");
+  await until(()=>observationFact("远端 OAuth 记录")==="2 条","saved group union did not yield exactly two OAuth records");
+  check(visibleOAuthIDs().join(",")==="账号 #31,账号 #32","the two counted OAuth records were not immediately visible");
+  const firstRecord = find(".inventory-observed-list .inventory-record");
+  firstRecord.querySelector("summary").click();
+  check(firstRecord.open && firstRecord.querySelector("dl")?.offsetHeight>0 && firstRecord.textContent.includes("证据来源"),
+    "an observed OAuth account did not reveal its evidence");
   check(observationFact("状态未知")==="2" && observationFact("正常凭证")==="待核实" && observationFact("合计剩余额度")==="待核实",
     "a complete list of two OAuth accounts was presented as proof of health or quota");
-  const group=[...section().querySelectorAll("label")].find(node=>node.textContent.includes("Sub2API 号池编号")).querySelector("input");
-  group.closest("details").querySelector("summary").click();
-  change(group,"7");
-  await click("保存策略");
-  await until(()=>section().textContent.includes("策略已保存并读回确认") && !observationFact("远端 OAuth 记录"),"previous instance observation persisted after switching to a group");
-  await click("刷新远端观察");
-  await until(()=>observationFact("远端 OAuth 记录")==="1 条","selected group could not be observed independently");
-  check(visibleOAuthIDs().join(",")==="账号 #31" && observationFact("状态未知")==="1" && (await counts()).sub2Creates===0,
-    "group-specific record, health state or write count incorrect");
+  check((await counts()).sub2Creates===0,"reviewing the saved group scope sent a credential");
   change(select("管理目标"),"cpa");
   await until(()=>find('[aria-label="CPA 补充策略设置"] .inventory-connection strong')?.textContent.includes("127.0.0.1"),"CPA connection unavailable");
+  await click("编辑策略",section());
   const quantity=[...section().querySelectorAll("label")].find(node=>node.textContent.includes("目标正常数量")).querySelector("input");
+  await until(()=>quantity.offsetWidth>0 && select("统计数据来源")?.offsetWidth>0,"policy editor did not open its controls");
   change(quantity,"3");
   [...section().querySelectorAll("label")].find(node=>node.textContent.includes("按汇总剩余额度补充")).querySelector("input").click();
   await click("保存策略");await until(()=>section().textContent.includes("策略已保存并读回确认"),"policy commit missing");
@@ -160,7 +180,12 @@ async function test() {
     "expanded history did not explain the initial shortfall and the verified result");
   const scopeRun = [...section().querySelectorAll(".inventory-run")].find(row =>
     row.querySelector("summary").textContent.includes("Sub2API · 刷新远端观察") &&
-    row.querySelector(".inventory-run-context")?.textContent.includes("Sub2API 密钥可见的全部号池及未分组账号"));
+    row.querySelector(".inventory-run-context")?.textContent.includes("#7、#8"));
+  const ungroupedRun = [...section().querySelectorAll(".inventory-run")].find(row =>
+    row.querySelector("summary").textContent.includes("Sub2API · 刷新远端观察") &&
+    row.querySelector(".inventory-run-context")?.textContent.includes("未分组"));
+  check(ungroupedRun && value(ungroupedRun.querySelector("summary"),"远端 OAuth 记录")==="1 条",
+    "changing current groups relabeled the earlier ungrouped run");
   const scopeSummary = scopeRun?.querySelector("summary");
   check(scopeSummary && scopeRun.textContent.includes("未知 2 条") && value(scopeSummary,"远端 OAuth 记录")==="2 条" &&
     !verdict(scopeSummary,"远端 OAuth 记录") &&
@@ -173,10 +198,11 @@ async function test() {
   check(stockRows().every(row=>!cell(row,"最近发现问题时间")?.querySelector("time") && cell(row,"自动巡检状态")?.textContent.includes("无巡检记录")),
     "manual upload or observation created an automatic inspection");
   await click("补充策略");
+  await click("编辑策略",section());
   const enabled=await until(()=>section().querySelector('input[aria-label="启用自动补充"]'),"policy switch unavailable");
   enabled.click();
   await click("保存策略");
-  await until(()=>section().textContent.includes("已开启自动补充"),"automatic policy was not enabled");
+  await until(()=>policySummary()?.querySelector('[data-enabled="true"]'),"automatic policy was not enabled");
   await click("库存");
   const inspected=await until(()=>{
     const row=stockRows().find(row=>cell(row,"自动巡检状态")?.textContent.includes("已停用"));
@@ -223,6 +249,7 @@ async function test() {
   // Stop the synthetic scheduler before asserting that local removal sends no
   // target requests. The remote fixture remains populated after local purge.
   await click("补充策略");
+  await click("编辑策略",section());
   const autoSwitch = await until(()=>section().querySelector('input[aria-label="启用自动补充"]'),"automatic policy unavailable");
   if (autoSwitch.checked) { autoSwitch.click(); await click("保存策略"); await until(()=>section().textContent.includes("策略已保存并读回确认"),"automatic policy did not stop"); }
   await click("库存");

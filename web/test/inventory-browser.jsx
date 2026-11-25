@@ -59,6 +59,8 @@ function moveFocus(key, expected) {
 }
 const targetSelect = () => byLabel("管理目标");
 const scopeSelect = () => byLabel("统计数据来源");
+const policySummary = () => one('[aria-label="已保存的补充策略"]');
+const policyEditor = () => one('[aria-label="补充规则"]');
 function checkTarget(label) {
   const select = targetSelect();
   check(select instanceof HTMLSelectElement && select.offsetWidth > 0 && select.closest(".inventory-policy-card"), "management target dropdown missing in policy");
@@ -115,7 +117,8 @@ const policies = {cpa:{...defaultPolicy}, sub2api:{...defaultPolicy}};
 let cpaAddressGeneration = 1;
 const connection = target => {
   const suffix = target === "cpa" && cpaAddressGeneration > 1 ? "-v" + cpaAddressGeneration : "";
-  return {configured:true, baseUrl:"https://" + target + suffix + ".synthetic.invalid",revision:"saved-"+target+suffix};
+  return {configured:true, baseUrl:"https://" + target + suffix + ".synthetic.invalid",revision:"saved-"+target+suffix,
+    ...(target === "sub2api" ? {sub2apiUpload:{groupIds:[7,8]}} : {})};
 };
 const runs = [], batches = new Map();
 let sub2ObservationOverride = null;
@@ -213,6 +216,7 @@ window.fetch = async (raw, options = {}) => {
     check(payload.configRevision===config.revision,"old target configuration");
     if (action==="policy") {
       check(payload.revision===policies[target].revision,"stale policy save");
+      check(!Object.hasOwn(payload,"groupId") && !Object.hasOwn(payload,"groupIds"),"saving a policy resubmitted service-owned groups");
       policies[target]={...payload,revision:payload.revision+1};
       return json(policies[target]);
     }
@@ -559,7 +563,11 @@ async function run() {
   targetChoice("Sub2API");
   await until(()=>one(".inventory-connection")?.textContent.includes("sub2api.synthetic"),"new target missing");
   checkTarget("Sub2API");
+  const pools = one('[aria-label="服务配置号池"]');
+  check(pools?.textContent.includes("#7") && pools.textContent.includes("#8") && !pools.querySelector("input,select"),"saved groups were editable or missing from policy");
   check(document.activeElement === targetSelect(), "policy target switch lost keyboard focus");
+  check(button("编辑策略")?.getAttribute("aria-expanded")==="false" && policyEditor()?.id===button("编辑策略")?.getAttribute("aria-controls") && !policyEditor().getClientRects().length &&
+    policySummary()?.textContent.includes("不限来源"), "saved strategy should be readable before entering edit mode");
   releaseRead(); await delay(); check(!one(".inventory-connection").textContent.includes(connection("cpa").baseUrl),"old target read overwrote new");
   check(one(".inventory-page").textContent.includes("110%"),"capacity incorrectly clamped");
   const readCount = () => one('[aria-label="OAuth 凭证统计"] dt')?.nextElementSibling?.textContent;
@@ -574,10 +582,21 @@ async function run() {
   sub2ObservationOverride = null;
   hit("读取本地状态"); await until(()=>readCount()==="11 条","fresh OAuth count did not replace previous snapshot");
   const quantity = () => byLabel("目标正常数量");
+  const beforeEditing=mutations.length;
+  hit("编辑策略");
+  await until(()=>button("收起编辑")?.getAttribute("aria-expanded")==="true" && scopeSelect()?.offsetWidth>0 && quantity()?.offsetWidth>0,
+    "opening the strategy editor did not reveal its source and threshold controls");
   check(scopeSelect()?.value === "all" && one(".inventory-observation-header").textContent.includes("不限来源"),"legacy policy or observation did not default to all sources");
   inputValue(scopeSelect(),"project");
   inputValue(quantity(),"15"); await until(()=>!button("保存策略").disabled,"policy remains pristine");
   check(one(".inventory-observation-header").textContent.includes("不限来源"),"unsaved source draft relabeled historical data");
+  hit("收起编辑");
+  await until(()=>!policyEditor()?.getClientRects().length && policySummary()?.textContent.includes("有未保存的修改"),"collapsed editor lost its unsaved feedback");
+  check(policySummary().textContent.includes("不限来源") && !policySummary().textContent.includes("仅当前项目上传") && button("执行补充").disabled,
+    "closing a draft changed the saved scope or allowed dispatch");
+  hit("编辑策略");
+  await until(()=>quantity()?.offsetWidth>0 && quantity().value==="15" && scopeSelect().value==="project","reopening did not restore the draft");
+  check(mutations.length===beforeEditing,"opening, editing or closing a draft sent a mutation");
   checkTabs("补充策略");
   targetChoice("CPA");
   await until(()=>dialog()?.textContent.includes("放弃并切换"),"target change discarded a draft without confirming");
@@ -605,15 +624,17 @@ async function run() {
   await until(()=>one(".inventory-page").textContent.includes("策略已保存并读回确认"),"save not read back");
   check(policies.sub2api.sourceScope === "project" && one(".inventory-observation-header").textContent.includes("仅当前项目上传"),"source scope was not committed or labeled");
   targetChoice("CPA");
-  await until(()=>one(".inventory-connection")?.textContent.includes(connection("cpa").baseUrl) && scopeSelect()?.value === "all","Sub2API scope leaked into CPA");
+  await until(()=>one(".inventory-connection")?.textContent.includes(connection("cpa").baseUrl) && policySummary()?.textContent.includes("不限来源"),"Sub2API scope leaked into CPA");
   hit("预览补充计划"); await until(()=>one(".inventory-run")?.textContent.includes("预览已生成"),"CPA preview missing");
   targetChoice("Sub2API");
-  await until(()=>one(".inventory-connection")?.textContent.includes("sub2api.synthetic") && scopeSelect()?.value === "project","Sub2API scope lost on target switch");
+  await until(()=>one(".inventory-connection")?.textContent.includes("sub2api.synthetic") && policySummary()?.textContent.includes("仅当前项目上传"),"Sub2API scope lost on target switch");
 
   hit("预览补充计划"); await until(()=>one(".inventory-run")?.textContent.includes("预览已生成"),"preview result missing");
   check(!mutations.some(path=>path.endsWith("/execute")),"preview dispatched");
+  hit("编辑策略");
+  await until(()=>scopeSelect()?.offsetWidth>0,"cannot check scope during dispatch");
   holdExecute=true; hit("执行补充"); await until(()=>releaseExecute,"execution did not start");
-  check(targetSelect().disabled && scopeSelect().disabled, "could change targets or scope during dispatch");
+  check(targetSelect().matches(":disabled") && scopeSelect().matches(":disabled"), "could change targets or scope during dispatch");
   releaseExecute(); await until(()=>button("核对本地回执"),"run response loss not isolated");
   check(button("执行补充").disabled && !document.body.textContent.includes(secret),"run replay or transport diagnostic");
   hit("运行记录"); await until(()=>one('[aria-label="全部目标运行记录"] .inventory-run'),"record missing");
@@ -662,7 +683,7 @@ async function run() {
   renderApp();
   await until(()=>stock()?.querySelector("tbody tr"), "shared inventory did not remount");
   check(!targetSelect(),"restoring inventory shows a policy selector");
-  hit("补充策略"); await until(()=>scopeSelect()?.value==="project","saved target source lost after reload");
+  hit("补充策略"); await until(()=>policySummary()?.textContent.includes("仅当前项目上传"),"saved target source lost after reload");
   checkTarget("Sub2API");
   check(mutations.length===writes, "restoring the selected management target wrote to the server");
 

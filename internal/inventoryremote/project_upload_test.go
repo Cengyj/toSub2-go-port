@@ -54,10 +54,10 @@ func TestCPAProjectMarkerSurvivesOrdinaryUploadAndReading(t *testing.T) {
 		t.Fatal(err)
 	}
 	adapter, _ := NewCPA(cfg)
-	if _, err = adapter.Observe(ctx, 0); err != nil || downloads.Load() != 0 {
+	if _, err = adapter.Observe(ctx); err != nil || downloads.Load() != 0 {
 		t.Fatal("unrestricted statistics downloaded an ordinary account file")
 	}
-	o, err := adapter.Observe(WithProjectSources(ctx), 0)
+	o, err := adapter.Observe(WithProjectSources(ctx))
 	if err != nil || len(o.Records) != 1 {
 		t.Fatalf("readback: %v", err)
 	}
@@ -80,7 +80,7 @@ func TestScopedSubProjectMarkerDoesNotRevealCurrentIdentity(t *testing.T) {
 		t.Fatal("missing local upload proof", err)
 	}
 	rows[0]["notes"] = marker
-	o, err := adapter.Observe(WithProjectSources(ctx), 0)
+	o, err := adapter.Observe(WithProjectSources(ctx))
 	if err != nil || !o.Complete || len(o.Records) != 1 {
 		t.Fatal("scoped project read", err)
 	}

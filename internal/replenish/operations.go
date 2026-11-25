@@ -249,7 +249,7 @@ func (s *Service) dispatch(ctx context.Context, t string, p Policy, c Connection
 	if writer != nil {
 		create = writer.CreateManual
 	}
-	d, e := c.Adapter.Prepare(account, i.OperationID, p.GroupID)
+	d, e := c.Adapter.Prepare(account, i.OperationID)
 	if e != nil {
 		return mark("quarantined", "incompatible_material")
 	}
