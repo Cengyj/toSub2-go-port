@@ -49,7 +49,7 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 	app := NewServer(config.Config{Host: "127.0.0.1", OutputRoot: st.Root, StartupToken: "synthetic"}, jm, embed.FS{}, slog.Default(), vault)
 	t.Cleanup(app.Close)
 	var mutex sync.Mutex
-	var lists, creates, sub2Creates, forwards, scopeChecks, optionReads, bad, imports int
+	var lists, creates, sub2Creates, forwards, scopeChecks, optionReads, groupReads, bad, imports int
 	scopedRows := []map[string]any{
 		{"id": 31, "platform": "openai", "type": "oauth", "status": "active", "schedulable": true, "group_ids": []int{7, 8}},
 		{"id": 32, "platform": "openai", "type": "oauth", "status": "active", "schedulable": true, "group_ids": []int{8}},
@@ -88,9 +88,12 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 			http.Error(w, "scope excludes operations", http.StatusForbidden)
 		case "GET /api/v1/admin/groups/all":
 			optionReads++
-			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": []any{
-				map[string]any{"id": 7, "name": "Pool A"}, map[string]any{"id": 8, "name": "Pool B"},
-			}})
+			groupReads++
+			groups := []any{map[string]any{"id": 7, "name": "Pool A"}}
+			if groupReads != 2 {
+				groups = append(groups, map[string]any{"id": 8, "name": "Pool B"})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": groups})
 		case "GET /api/v1/admin/proxies":
 			optionReads++
 			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{
@@ -272,7 +275,7 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 	}
 	mutex.Lock()
 	defer mutex.Unlock()
-	if imports != 2 || bad != 0 || lists < 4 || creates != 2 || sub2Creates != 1 || forwards == 0 || scopeChecks != 0 || optionReads != 2 {
+	if imports != 2 || bad != 0 || lists < 4 || creates != 2 || sub2Creates != 1 || forwards == 0 || scopeChecks != 0 || optionReads != 6 {
 		t.Fatalf("inventory imports=%d, list=%d CPA create=%d CPA usage=%d Sub2API create=%d scope=%d options=%d unexpected=%d", imports, lists, creates, forwards, sub2Creates, scopeChecks, optionReads, bad)
 	}
 }

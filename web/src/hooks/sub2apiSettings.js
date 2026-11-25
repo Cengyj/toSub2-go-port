@@ -21,6 +21,7 @@ export function useSub2ApiSettings({ token, enabled, activePage, settingsTab, pr
     const next = typeof value === "function" ? value(sub2apiDraft.current) : value;
     if (next.baseUrl !== sub2apiDraft.current.baseUrl || next.adminApiKey !== sub2apiDraft.current.adminApiKey) {
       setSub2apiGroups([]);
+      setSub2apiGroupsLoaded(false);
       setSub2apiProxies([]);
       setSub2apiOptionsWarning("");
     }
@@ -29,6 +30,7 @@ export function useSub2ApiSettings({ token, enabled, activePage, settingsTab, pr
   }
   const previousSub2apiSettings = useRef(sub2apiSettings);
   const [sub2apiGroups, setSub2apiGroups] = useState([]);
+  const [sub2apiGroupsLoaded, setSub2apiGroupsLoaded] = useState(false);
   const [sub2apiProxies, setSub2apiProxies] = useState([]);
   const [sub2apiOptionsWarning, setSub2apiOptionsWarning] = useState("");
   const [sub2apiSettingsOpen, setSub2apiSettingsOpen] = useState(false);
@@ -51,7 +53,7 @@ export function useSub2ApiSettings({ token, enabled, activePage, settingsTab, pr
     lastResult: null,
     intervalMinutes: 5,
   });
-  const readSub2Options = useLatestRead(JSON.stringify([token, sub2apiSettingsDraft, sub2apiSettingsOpen, activePage, settingsTab]), setSub2apiGroupsLoading, SUB2_OPTIONS_TIMEOUT_MS);
+  const readSub2Options = useLatestRead(JSON.stringify([token, sub2apiSettingsDraft.baseUrl, sub2apiSettingsDraft.adminApiKey, sub2apiSettingsOpen, activePage, settingsTab]), setSub2apiGroupsLoading, SUB2_OPTIONS_TIMEOUT_MS);
   const readMonitorSettings = useLatestRead(JSON.stringify([token, sub2apiSettingsDraft, sub2apiSettingsOpen, activePage, settingsTab]), setSub2apiSettingsVerifying);
   const monitorConnectionError = useMonitorPolling({ token, enabled, version: sub2apiMonitorConfigVersion, setStatus: setSub2apiMonitorStatus, setSettings: setSub2apiSettings });
   useEffect(() => { session.active = true; setSub2apiSettingsSaving(false); setSub2apiSettingsVerificationRequired(false); return () => { session.active = false; }; }, [session]);
@@ -93,11 +95,13 @@ export function useSub2ApiSettings({ token, enabled, activePage, settingsTab, pr
         body: JSON.stringify({ config: {baseUrl: settings.baseUrl.trim(), adminApiKey: key} }),
       }));
       setSub2apiGroups(Array.isArray(data.groups) ? data.groups : []);
+      setSub2apiGroupsLoaded(Array.isArray(data.groups) && !data.groupWarning);
       setSub2apiProxies(Array.isArray(data.proxies) ? data.proxies : []);
       setSub2apiOptionsWarning([data.groupWarning, data.proxyWarning].filter(Boolean).join(" "));
     } catch (requestError) {
       if (requestError.name === "AbortError") return;
       setSub2apiGroups([]);
+      setSub2apiGroupsLoaded(false);
       setSub2apiProxies([]);
       setSub2apiSettingsError(requestError.message);
     }
@@ -228,6 +232,7 @@ export function useSub2ApiSettings({ token, enabled, activePage, settingsTab, pr
   function clear() {
     const next = normalizeSub2ApiSettings({});
     setSub2apiSettings(next); setSub2apiSettingsDraft(next); setSub2apiSettingsOpen(false); setSub2apiSettingsError(""); setSub2apiGroups([]); setSub2apiProxies([]);
+    setSub2apiGroupsLoaded(false);
   }
   return {
     settings: sub2apiSettings, isOpen: sub2apiSettingsOpen, open: openSub2ApiSettings, close: () => setSub2apiSettingsOpen(false), clear,
@@ -236,6 +241,6 @@ export function useSub2ApiSettings({ token, enabled, activePage, settingsTab, pr
     dirty: JSON.stringify(sub2apiSettingsDraft) !== JSON.stringify(sub2apiSettings) && JSON.stringify(sub2apiSettingsDraft) !== JSON.stringify(previousSub2apiSettings.current),
     saving: sub2apiSettingsSaving || protection.saving, isSaving: () => sub2apiSettingsWrite.current || protection.isWriting(), protection, applied,
     ready: protection.ready && !sub2apiSettingsVerificationRequired, verificationRequired: sub2apiSettingsVerificationRequired, monitorConnectionError,
-    editor: { saveSub2ApiSettings, sub2apiSettingsDraft, setSub2apiSettingsDraft, sub2apiGroups, setSub2ApiGroupChecked, sub2apiProxies, sub2apiSettingsError, sub2apiOptionsWarning, loadSub2ApiOptions, sub2apiGroupsLoading, token, sub2apiSettingsSaving, sub2apiSettingsVerificationRequired, sub2apiSettingsVerifying, verifySub2ApiSettings, protection, applied, applySaved },
+    editor: { saveSub2ApiSettings, sub2apiSettingsDraft, setSub2apiSettingsDraft, sub2apiGroups, sub2apiGroupsLoaded, setSub2ApiGroupChecked, sub2apiProxies, sub2apiSettingsError, sub2apiOptionsWarning, loadSub2ApiOptions, sub2apiGroupsLoading, token, sub2apiSettingsSaving, sub2apiSettingsVerificationRequired, sub2apiSettingsVerifying, verifySub2ApiSettings, protection, applied, applySaved },
   };
 }

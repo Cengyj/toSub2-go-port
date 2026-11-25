@@ -892,6 +892,9 @@ tbody tr:last-child td { border-bottom: 0; }
 .settings-field .sub2api-group-option input[type="checkbox"] { width: 15px; height: 15px; margin: 0; }
 .sub2api-group-option span { min-width: 0; overflow-wrap: anywhere; }
 .sub2api-group-option small { color: var(--text-tertiary); font-size: 10px; white-space: nowrap; }
+.sub2api-group-option > span > small { display: block; margin-top: 2px; color: var(--text-secondary); font-size: 11px; white-space: normal; }
+.sub2api-group-option[data-unlisted] > span > small { color: var(--amber); }
+.sub2api-group-unlisted-note { margin: 0; color: var(--text-secondary); font-size: 12px; font-weight: 400; line-height: 1.6; }
 .sub2api-group-empty { padding: 24px 12px; color: var(--text-tertiary); text-align: center; font-size: 11px; font-weight: 400; }
 .sub2api-group-selection { display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
 .sub2api-group-selection span { margin-right: auto; color: var(--text-tertiary); font-size: 10px; font-weight: 400; }

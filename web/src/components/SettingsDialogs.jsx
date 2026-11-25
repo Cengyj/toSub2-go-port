@@ -1,6 +1,7 @@
 import React from "react";
 import { Check, CircleAlert, ExternalLink, KeyRound, LoaderCircle, RefreshCw, RotateCcw, Settings2, X } from "lucide-react";
 import { DialogFrame } from "./ui.jsx";
+import { Sub2ApiGroupPicker } from "./sub2api-group-picker.jsx";
 import { ProtectedSettingsNotice } from "./protected-settings.jsx";
 import { SMS_PROVIDER_EXTERNAL_LINKS, withSmsProviderDefaults, formatSmsCountryName, formatSmsPriceOption, formatSub2ApiProxy, sub2ApiKeyHelp } from "../lib/console.js";
 
@@ -247,6 +248,7 @@ export function Sub2ApiSettingsDialog({
   setSub2apiSettingsDraft,
   features,
   sub2apiGroups,
+  sub2apiGroupsLoaded = false,
   setSub2ApiGroupChecked,
   sub2apiProxies,
   sub2apiSettingsError,
@@ -295,42 +297,8 @@ export function Sub2ApiSettingsDialog({
             />
             <small id="sub2api-key-help" className="settings-field-help">{sub2ApiKeyHelp}{!protection?.enabled && " 当前会话使用此密钥，刷新页面后请重新输入。"}</small>
           </label>
-          <fieldset className="settings-field wide-settings-field sub2api-group-field">
-            <legend>目标号池（可多选）</legend>
-            <section className="sub2api-group-picker" aria-label="目标号池">
-              {sub2apiGroups.length ? sub2apiGroups.map((group) => {
-                const groupId = String(group.id);
-                return (
-                  <label key={group.id} className="sub2api-group-option">
-                    <input
-                      type="checkbox"
-                      checked={sub2apiSettingsDraft.groupIds.includes(groupId)}
-                      onChange={(event) => setSub2ApiGroupChecked(groupId, event.target.checked)}
-                    />
-                    <span>{group.name}</span>
-                    <small>ID: {group.id}</small>
-                  </label>
-                );
-              }) : <div className="sub2api-group-empty">{sub2apiSettingsDraft.groupIds.length ? "已选 " + sub2apiSettingsDraft.groupIds.map(id => "#" + id).join("、") : "读取配置后可选择授权范围内的号池"}</div>}
-            </section>
-            <section className="sub2api-group-selection" aria-label="号池选择操作">
-              <span>已选 {sub2apiSettingsDraft.groupIds.length} 个</span>
-              <button
-                type="button"
-                onClick={() => setSub2apiSettingsDraft((current) => ({ ...current, groupIds: sub2apiGroups.map((group) => String(group.id)) }))}
-                disabled={!sub2apiGroups.length || sub2apiGroups.every((group) => sub2apiSettingsDraft.groupIds.includes(String(group.id)))}
-              >
-                全选
-              </button>
-              <button
-                type="button"
-                onClick={() => setSub2apiSettingsDraft((current) => ({ ...current, groupIds: [] }))}
-                disabled={!sub2apiSettingsDraft.groupIds.length}
-              >
-                清空
-              </button>
-            </section>
-          </fieldset>
+          <Sub2ApiGroupPicker groups={sub2apiGroups} selected={sub2apiSettingsDraft.groupIds} loaded={sub2apiGroupsLoaded}
+            onToggle={setSub2ApiGroupChecked} onChange={groupIds => setSub2apiSettingsDraft(current => ({...current, groupIds}))}/>
           <label className="settings-field wide-settings-field">
             <span>代理 IP</span>
             <select

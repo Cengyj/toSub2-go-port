@@ -87,6 +87,35 @@ async function test() {
   choices.forEach(input=>input.click());
   await click("保存配置",editor);
   await until(()=>editor.textContent.includes("配置已安全保存并读回确认") && find(".configuration-state")?.textContent.includes("无待保存更改"),"service group settings did not commit");
+  // A saved group can disappear from a later authorized options response. It
+  // must remain visible and selectable until the user explicitly removes it.
+  await click("读取配置",editor);
+  const unlisted = await until(()=>editor.querySelector('[data-unlisted] input[aria-label="号池 #8"]'),"saved group missing from current options disappeared from the picker");
+  check(unlisted.checked && unlisted.closest("label").textContent.includes("当前列表未返回") &&
+    editor.querySelectorAll('[aria-label="目标号池"] input:checked').length===2 &&
+    editor.querySelector('[aria-label="号池选择操作"]').textContent.includes("已选 2 个") &&
+    find(".configuration-state")?.textContent.includes("无待保存更改"),
+    "options read concealed a selection, changed the draft, or disagreed with the count");
+  unlisted.focus();unlisted.click();
+  await until(()=>editor.querySelectorAll('[aria-label="目标号池"] input:checked').length===1 &&
+    editor.querySelector('[aria-label="号池选择操作"]').textContent.includes("已选 1 个"),"missing group could not be explicitly unchecked");
+  await click("保存配置",editor);
+  await until(()=>find(".configuration-state")?.textContent.includes("无待保存更改"),"explicit removal did not commit");
+  await click("凭证管理",find(".sidebar-nav"));
+  await until(()=>section(),"inventory did not reopen after group removal");
+  if (!select("管理目标")) await click("补充策略",section());
+  await until(()=>savedPools()?.includes("#7") && !savedPools()?.includes("#8"),"removed hidden group remained in the applied service scope");
+  await click("服务配置",section());
+  const restoredEditor=await until(()=>find(".sub2api-settings-dialog"),"service editor did not reopen");
+  await click("读取配置",restoredEditor);
+  const returned=await until(()=>{
+    const node=restoredEditor.querySelector('input[aria-label="号池 #8"]');
+    return node && !node.closest("label").hasAttribute("data-unlisted") && node;
+  },"available group did not return with the new options response");
+  check(!returned.checked && restoredEditor.querySelector('[aria-label="号池选择操作"]').textContent.includes("已选 1 个"),"options response silently reselected the removed group");
+  returned.focus();returned.click();
+  await click("保存配置",restoredEditor);
+  await until(()=>find(".configuration-state")?.textContent.includes("无待保存更改"),"explicit reselection did not commit");
   await click("凭证管理",find(".sidebar-nav"));
   await until(()=>section(),"inventory did not reopen after group save");
   if (!select("管理目标")) await click("补充策略",section());
