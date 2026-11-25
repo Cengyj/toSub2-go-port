@@ -9,6 +9,17 @@ function accountFormat(entry, inSub2Envelope) {
   return "";
 }
 
+function supportedSub2Envelope(doc) {
+  if (Object.hasOwn(doc, "type") || Object.hasOwn(doc, "version")) {
+    return doc.type === "sub2api-data" && doc.version === 1;
+  }
+  // Sub2API's current export omits type/version. This is a shape preview;
+  // the server checks timestamps, unique fields and each grant before saving.
+  return typeof doc.exported_at === "string" &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(doc.exported_at) &&
+    Number.isFinite(Date.parse(doc.exported_at)) && Array.isArray(doc.proxies);
+}
+
 function summarizeDocument(doc) {
   let entries, format;
   let inSub2Envelope = false;
@@ -16,7 +27,7 @@ function summarizeDocument(doc) {
     entries = doc;
     format = "JSON 数组";
   } else if (doc && typeof doc === "object" && Object.hasOwn(doc, "accounts")) {
-    if (doc.type !== "sub2api-data" || doc.version !== 1 || !Array.isArray(doc.accounts)) {
+    if (!supportedSub2Envelope(doc) || !Array.isArray(doc.accounts)) {
       return {reason: "账号文档格式或版本不受支持"};
     }
     entries = doc.accounts;

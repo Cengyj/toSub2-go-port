@@ -1,16 +1,21 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, CircleAlert, FileText, Filter, FolderInput, ListPlus, LoaderCircle, Pause, RefreshCw, Search, Send, X } from "lucide-react";
+import { ChevronDown, ChevronRight, CircleAlert, FileText, Filter, FolderInput, ListPlus, LoaderCircle, Pause, RefreshCw, Search, Send, Trash2, X } from "lucide-react";
 import { useInventoryAction, useInventoryRead } from "../../hooks/inventory.js";
-import { inventoryGroups, inventoryRequest, inventoryStates, reasonText, safeFailure, targetName } from "../../lib/inventory.js";
+import { inventoryGroups, inventoryRemovalBlocked, inventoryRequest, inventoryStates, reasonText, safeFailure, targetName } from "../../lib/inventory.js";
 import { CopyButton, Notice, Pager } from "./common.jsx";
 import { droppedFiles, ImportDialog, isFileDrag } from "./import.jsx";
 import { InspectionState, InventoryStateBadge, InventoryTime, ItemDialog } from "./item.jsx";
 import { ManualUploadDialog, maxManualUpload } from "./manualUpload.jsx";
+import { InventoryRemovalDialog } from "./removal.jsx";
 import "./warehouse.css";
 
 const initialFilter = {q: "", source: "", state: "", batchId: ""};
 const pageSize = 25;
 const eligible = state => ["pending", "paused", "available", "needs_update"].includes(state);
+const selectable = item => !item.removedAt && (eligible(item.state) || !inventoryRemovalBlocked(item));
+const selectionItem = item => ({id:item.id, revision:item.revision, state:item.state, label:item.email || item.userId || item.id,
+  compatible:item.compatible || [], removalRequestedAt:item.removalRequestedAt,
+  scoped:item.scopedReferences === true && !item.useTargetSettings});
 const cardGroups = inventoryGroups.filter(([label]) => ["待启用", "可领取", "已使用", "待核实"].includes(label));
 const groupCount = (counts, states) => counts ? states.reduce((sum, state) => sum + (counts[state] ?? 0), 0) : "—";
 
@@ -47,6 +52,9 @@ export function InventoryWarehouse({token, onActivity, onConfigure, preferredTar
   function setUnverified(value) { recovery.activation = value; updateUnverified(value); }
   const [itemId, setItemId] = useState("");
   const [upload, setUpload] = useState(null);
+  const [removal, setRemoval] = useState(null);
+  const [pendingRemovals, setPendingRemovals] = useState(recovery.removals || {});
+  const removalReturnFocus = useRef(null);
   const [pendingUploads, setPendingUploads] = useState(recovery.uploads);
   const uploadReturnFocus = useRef(null);
   const [importOpen, setImportOpen] = useState(false);
@@ -84,7 +92,7 @@ export function InventoryWarehouse({token, onActivity, onConfigure, preferredTar
     // Invalidate only the selections the latest page can disprove before showing its controls.
     const changed = list.data.items.filter(item => {
       const pick = selected.get(item.id);
-      return pick && (pick.revision !== item.revision || !eligible(item.state));
+      return pick && (pick.revision !== item.revision || !selectable(item));
     });
     if (!changed.length) return;
     const next = new Map(selected);
@@ -113,7 +121,7 @@ export function InventoryWarehouse({token, onActivity, onConfigure, preferredTar
     initialFiles.current = []; setImportOpen(false);
   }
   function fileDrag(event) {
-    return !importOpen && !itemId && !upload && isFileDrag(event);
+    return !importOpen && !itemId && !upload && !removal && isFileDrag(event);
   }
   function dragEnter(event) {
     if (!fileDrag(event)) return;
@@ -155,24 +163,27 @@ export function InventoryWarehouse({token, onActivity, onConfigure, preferredTar
     setSelected(previous => {
       const next = new Map(previous);
       for (const item of items) {
-        if (!eligible(item.state)) continue;
-        if (check) next.set(item.id, {id:item.id, revision:item.revision, state:item.state, label:item.email || item.userId || item.id,
-          compatible:item.compatible || [], scoped:item.scopedReferences === true && !item.useTargetSettings});
+        if (!selectable(item)) continue;
+        if (check) next.set(item.id, selectionItem(item));
         else next.delete(item.id);
       }
       return next;
     });
   }
-  const checkable = rows.filter(item => eligible(item.state));
+  const checkable = rows.filter(selectable);
   const allChecked = checkable.length > 0 && checkable.every(item => selected.has(item.id));
   const partialChecked = !allChecked && checkable.some(item => selected.has(item.id));
   useEffect(() => {
     if (selectPage.current) selectPage.current.indeterminate = partialChecked;
   }, [partialChecked, rows.length]);
   const selectedItems = [...selected.values()];
+  const removalRecords = Object.values(pendingRemovals);
+  const pendingRemovalIds = new Set(removalRecords.flatMap(record => record.items.filter(item => !record.outcomes?.[item.id]).map(item => item.id)));
   const needsMapping = selectedItems.some(item => item.scoped && ["pending","paused"].includes(item.state));
-  const canEnable = (!needsMapping || mapSettings) && selectedItems.length > 0 && selectedItems.every(item => ["pending","paused"].includes(item.state));
-  const canPause = selectedItems.length > 0 && selectedItems.every(item => ["available","needs_update"].includes(item.state));
+  const canEnable = (!needsMapping || mapSettings) && selectedItems.length > 0 && selectedItems.every(item => !pendingRemovalIds.has(item.id) && !item.removalRequestedAt && ["pending","paused"].includes(item.state));
+  const canPause = selectedItems.length > 0 && selectedItems.every(item => !pendingRemovalIds.has(item.id) && !item.removalRequestedAt && ["available","needs_update"].includes(item.state));
+  const canRemove = selectedItems.length > 0 && selectedItems.every(item => !inventoryRemovalBlocked(item) && !pendingRemovalIds.has(item.id));
+  const uploadIneligible = selectedItems.some(item => pendingRemovalIds.has(item.id) || item.removalRequestedAt || !eligible(item.state));
   const mixedSelection = selectedItems.some(item => ["pending","paused"].includes(item.state)) && selectedItems.some(item => ["available","needs_update"].includes(item.state));
   const uploadLimitReached = selected.size > maxManualUpload;
   const requiresUpdate = selectedItems.some(item => item.state === "needs_update");
@@ -191,6 +202,24 @@ export function InventoryWarehouse({token, onActivity, onConfigure, preferredTar
     setUpload(null);
     const trigger = uploadReturnFocus.current;
     requestAnimationFrame(() => {
+      if (trigger?.isConnected && !trigger.disabled) trigger.focus({preventScroll:true});
+      else importButton.current?.focus({preventScroll:true});
+    });
+  }
+  function openRemoval(event, items = selectedItems, previous = null) {
+    removalReturnFocus.current = event?.currentTarget || null;
+    setRemoval({selection:items, previous});
+  }
+  function rememberRemoval(id, record) {
+    const next = {...recovery.removals};
+    if (record) next[id] = record;
+    else delete next[id];
+    recovery.removals = next; setPendingRemovals(next);
+  }
+  function closeRemoval() {
+    setRemoval(null);
+    requestAnimationFrame(() => {
+      const trigger = removalReturnFocus.current;
       if (trigger?.isConnected && !trigger.disabled) trigger.focus({preventScroll:true});
       else importButton.current?.focus({preventScroll:true});
     });
@@ -279,19 +308,23 @@ export function InventoryWarehouse({token, onActivity, onConfigure, preferredTar
           <strong aria-live="polite">跨页已选 {selected.size} 条</strong>
           <button type="button" className="selection-text-button" disabled={busy} onClick={() => {setSelected(new Map()); setMapSettings(false); setChangedSelections(0);}}>清除选择</button>
           <div className="stock-tools">
-            <button type="button" className="secondary-button" disabled={busy || !list.fresh || !!unverified || uploadLimitReached || requiresUpdate} onClick={event => openUpload(event)}><Send size={14} aria-hidden="true"/>手动上传</button>
+            <button type="button" className="secondary-button" disabled={busy || !list.fresh || !!unverified || uploadLimitReached || requiresUpdate || uploadIneligible} onClick={event => openUpload(event)}><Send size={14} aria-hidden="true"/>手动上传</button>
             <button type="button" className={canEnable ? "primary-button" : "secondary-button"} disabled={busy || !list.fresh || !canEnable || !!unverified} onClick={() => activate(true)}><ListPlus size={14} aria-hidden="true"/>加入自动补充库存</button>
             <button type="button" className="secondary-button" disabled={busy || !list.fresh || !canPause || !!unverified} onClick={() => activate(false)}><Pause size={14} aria-hidden="true"/>暂停所选</button>
+            <button type="button" className="secondary-button stock-remove" disabled={busy || !list.fresh || !canRemove || !!unverified} onClick={event => openRemoval(event)}><Trash2 size={14} aria-hidden="true"/>删除所选</button>
           </div>
         </div>
         {mixedSelection && <p className="stock-selection-note">要加入或暂停自动补充，请分别选择相应状态的凭证。</p>}
         {(uploadLimitReached || requiresUpdate) && <p className="stock-selection-note">{uploadLimitReached ? "手动上传每次最多选择 " + maxManualUpload + " 条。" : "所选凭证中有授权需要更新，请先取消选择该项再手动上传。"}</p>}
+        {uploadIneligible && <p className="stock-selection-note">所选凭证包含已使用或等待本地删除的记录，只能执行符合资格的本地删除。</p>}
         {needsMapping && <label className="inventory-mapping"><input type="checkbox" checked={mapSettings} disabled={busy} onChange={event => setMapSettings(event.target.checked)}/>派发时忽略源文件的分组和代理引用，使用目标服务已保存的配置。</label>}
       </div>}
       <Notice warning>{changedSelections > 0 && "有 " + changedSelections + " 条凭证状态或版本已变化，已取消勾选。"}</Notice>
       <Notice warning>{list.error}</Notice>
       <Notice warning={warning}>{busy ? "正在处理所选凭证…" : notice}</Notice>
       {unverified && <button type="button" className="secondary-button stock-verify" disabled={busy} onClick={verifySelection}><RefreshCw size={14} aria-hidden="true"/>核对所选凭证状态</button>}
+      {removalRecords.map(record => <div key={record.id} className="stock-recent"><Trash2 size={14} aria-hidden="true"/><span>{record.items.length} 条本地删除结果待核实</span>
+        <button type="button" className="selection-text-button" disabled={busy} onClick={event => openRemoval(event,record.items,record)}>查看删除结果</button></div>)}
       {Object.values(pendingUploads).map(record => <div key={record.id} className="stock-recent">
         <FileText size={14} aria-hidden="true"/><span>{targetName(record.target)} 手动上传回执待核实</span>
         <button type="button" className="selection-text-button" disabled={busy} onClick={event => openUpload(event,record)}>查看上传回执</button>
@@ -310,17 +343,17 @@ export function InventoryWarehouse({token, onActivity, onConfigure, preferredTar
         <th scope="col">导入时间</th><th scope="col">上传时间</th><th scope="col">最近发现问题时间</th>
         <th scope="col" className="stock-inspection-col">自动巡检状态</th><th scope="col">操作</th>
       </tr></thead><tbody>{rows.map(item => <tr key={item.id} className={selected.has(item.id) ? "is-selected" : undefined}>
-        <td className="stock-select-cell"><input type="checkbox" checked={selected.has(item.id)} aria-label={"选择 " + (item.email || item.id)} disabled={busy || !list.fresh || !eligible(item.state)} onChange={e => toggle([item],e.target.checked)}/></td>
+        <td className="stock-select-cell"><input type="checkbox" checked={selected.has(item.id)} aria-label={"选择 " + (item.email || item.id)} disabled={busy || !list.fresh || !selectable(item)} onChange={e => toggle([item],e.target.checked)}/></td>
         <td className="stock-identity">
           <strong title={item.email || item.userId || item.id}>{item.email || item.userId || item.id}</strong>
           <div><span>{targetName(item.source)}</span>{item.batchId && <code title={item.batchId}>{item.batchId}</code>}</div>
         </td>
-        <td className="stock-state"><InventoryStateBadge state={item.state}/>{item.target && <small>使用目标 · {targetName(item.target)}</small>}</td>
+        <td className="stock-state"><InventoryStateBadge state={item.state} item={item}/>{item.target && <small>使用目标 · {targetName(item.target)}</small>}</td>
         <td className="stock-time stock-imported" data-label="导入时间"><InventoryTime value={item.importedAt}/></td>
         <td className="stock-time stock-uploaded" data-label="上传时间"><InventoryTime value={item.uploadedAt} source={item.uploadTimeSource}/></td>
         <td className="stock-time stock-problem" data-label="最近发现问题时间"><InventoryTime value={item.autoInspection?.lastProblemAt}/></td>
         <td className="stock-inspection" data-label="自动巡检状态"><InspectionState inspection={item.autoInspection}/></td>
-        <td className="stock-row-action"><button type="button" className="secondary-button" aria-label={"查看凭证详情 " + (item.email || item.id)} disabled={busy} onClick={() => setItemId(item.id)}>详情<ChevronRight size={14} aria-hidden="true"/></button></td>
+        <td className="stock-row-action"><button type="button" className="secondary-button" aria-label={"查看凭证详情 " + (item.email || item.id)} disabled={busy} onClick={event => {removalReturnFocus.current = event.currentTarget; setItemId(item.id);}}>详情<ChevronRight size={14} aria-hidden="true"/></button></td>
       </tr>)}</tbody></table></div> : <StockEmpty filtered={filtered} list={list}/>}
       {rows.length > 0 && (filtered || total > pageSize) && <div className="stock-pagination">
         <span aria-live="polite">{Number.isInteger(total) ? resultRange + "共 " + total + " 条" : "正在核对条数"}</span>
@@ -331,7 +364,10 @@ export function InventoryWarehouse({token, onActivity, onConfigure, preferredTar
     {upload && <ManualUploadDialog token={token} selection={upload.selection} initialTarget={upload.target} initialRecord={upload.previous}
       pendingUploads={pendingUploads} onPending={rememberUpload} onActivity={onActivity} onClose={closeUpload} onConfigure={onConfigure}
       onReceipt={() => { setSelected(new Map()); setMapSettings(false); list.reload(); }}/>}
-    {itemId && <ItemDialog key={itemId} token={token} id={itemId} onClose={() => setItemId("")} onActivity={onActivity}/>}
+    {itemId && <ItemDialog key={itemId} token={token} id={itemId} onClose={() => setItemId("")} onActivity={onActivity}
+      removalPending={pendingRemovalIds.has(itemId)} onRemove={item => { setItemId(""); setRemoval({selection:[selectionItem(item)]}); }}/>}
+    {removal && <InventoryRemovalDialog token={token} selection={removal.selection} previous={removal.previous} onPending={rememberRemoval}
+      onActivity={onActivity} onClose={closeRemoval} onReceipt={() => { setSelected(new Map()); setMapSettings(false); list.reload(); }}/>}
     {importOpen && <ImportDialog token={token} initialFiles={initialFiles.current} lastId={pendingBatch || batchId} initiallyUncertain={!!pendingBatch} onSettlement={setPendingBatch} onBatch={id => {setPendingBatch(id); setBatchId(id);}} onReceipt={batch => {
       setBatchId(batch.id); list.reload();
     }} onClose={closeImport} onActivity={onActivity}/>}

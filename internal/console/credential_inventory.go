@@ -288,6 +288,16 @@ func (s *Server) inventoryAPI(w http.ResponseWriter, r *http.Request) {
 		changes, err := s.inventory.Activate(ctx, input.IDs, *input.Enabled)
 		e = err
 		result = map[string]any{"results": changes}
+	case path == "removal" && r.Method == http.MethodPost:
+		var input struct {
+			IDs []inventory.Selection `json:"ids"`
+		}
+		if !decodeJSON(w, r, &input) {
+			return
+		}
+		changes, err := s.inventory.Remove(ctx, input.IDs)
+		e = err
+		result = map[string]any{"results": changes}
 	case path == "runs" && r.Method == http.MethodGet:
 		page, size, ok := inventoryPage(r)
 		if !ok {

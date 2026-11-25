@@ -87,9 +87,7 @@ func parseFiles(files []File) ([]planned, error) {
 			list := envelope["accounts"]
 			delete(envelope, "accounts")
 			container, _ = json.Marshal(envelope)
-			var version int
-			var typ string
-			if json.Unmarshal(envelope["type"], &typ) != nil || typ != "sub2api-data" || json.Unmarshal(envelope["version"], &version) != nil || version != 1 ||
+			if !supportedSub2Envelope(envelope) ||
 				len(container) > MaxItemBytes || authmaterial.ContainsLoginSessionJSON(container) || !validProxies(envelope["proxies"]) || len(list) == 0 || list[0] != '[' {
 				result = append(result, rejected(i+1, 0, "UNSUPPORTED_WRAPPER"))
 				continue
@@ -129,6 +127,27 @@ func parseFiles(files []File) ([]planned, error) {
 	}
 	return result, nil
 }
+
+// Sub2API 2.24.3 ExportData emits exported_at/proxies/accounts, omitting its
+// optional type/version fields. Recognize that exact header independently of
+// the versioned format; unknown explicit versions must never fall through.
+func supportedSub2Envelope(envelope map[string]json.RawMessage) bool {
+	_, hasType := envelope["type"]
+	_, hasVersion := envelope["version"]
+	if hasType || hasVersion {
+		var typ string
+		var version int
+		return hasType && hasVersion && json.Unmarshal(envelope["type"], &typ) == nil && typ == "sub2api-data" &&
+			json.Unmarshal(envelope["version"], &version) == nil && version == 1
+	}
+	var exportedAt string
+	if json.Unmarshal(envelope["exported_at"], &exportedAt) != nil || envelope["proxies"] == nil {
+		return false
+	}
+	_, err := time.Parse(time.RFC3339Nano, exportedAt)
+	return err == nil
+}
+
 func entryList(raw []byte, maximum int) ([]json.RawMessage, error) {
 	d := json.NewDecoder(bytes.NewReader(raw))
 	if _, err := d.Token(); err != nil {
@@ -204,7 +223,7 @@ var separators = strings.NewReplacer("_", "", "-", "")
 func semanticKey(key string) string {
 	fold := strings.ToLower(separators.Replace(key))
 	switch fold {
-	case "type", "version", "platform", "provider", "accounts", "proxies", "credentials", "extra", "clientid", "email", "accountid", "chatgptaccountid", "chatgptuserid", "accesstoken", "refreshtoken", "idtoken", "expiresat", "priority", "concurrency", "ratemultiplier", "autopauseonexpired", "proxykey", "proxyid", "proxyurl", "groupid", "groupids", "groupnames":
+	case "type", "version", "exportedat", "platform", "provider", "accounts", "proxies", "credentials", "extra", "clientid", "email", "accountid", "chatgptaccountid", "chatgptuserid", "accesstoken", "refreshtoken", "idtoken", "expiresat", "priority", "concurrency", "ratemultiplier", "autopauseonexpired", "proxykey", "proxyid", "proxyurl", "groupid", "groupids", "groupnames":
 		return fold
 	}
 	return key

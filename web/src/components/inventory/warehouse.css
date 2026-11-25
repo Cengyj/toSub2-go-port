@@ -51,6 +51,7 @@
 .stock-selection-note, .stock-selection .inventory-mapping { margin: 8px 0 0; font-size: 12px; }
 .stock-selection-note { color: var(--amber); }
 .stock-selection .inventory-mapping { line-height: 1.65; }
+.stock-remove:not(:disabled) { color: var(--danger); }
 .stock-collection > .inventory-notice, .stock-feedback, .stock-verify, .stock-recent { margin: 0 var(--stock-gutter) 12px; font-size: 12px; }
 .stock-feedback { overflow-wrap: anywhere; }
 .stock-recent { min-width: 0; color: var(--text-secondary); flex-wrap: wrap; gap: 6px 9px; }

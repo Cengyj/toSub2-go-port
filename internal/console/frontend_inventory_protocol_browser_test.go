@@ -237,15 +237,16 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 	}
 	download, err := os.ReadFile(files[0])
 	var source struct {
-		Type     string `json:"type"`
-		Accounts []struct {
+		Type       string `json:"type"`
+		ExportedAt string `json:"exported_at"`
+		Accounts   []struct {
 			Credentials struct {
 				RefreshToken string `json:"refresh_token"`
 			} `json:"credentials"`
 			AutoPause *bool `json:"auto_pause_on_expired"`
 		} `json:"accounts"`
 	}
-	if err != nil || json.Unmarshal(download, &source) != nil || source.Type != "sub2api-data" || len(source.Accounts) != 1 ||
+	if err != nil || json.Unmarshal(download, &source) != nil || source.Type != "" || source.ExportedAt != "2026-11-25T02:22:00Z" || len(source.Accounts) != 1 ||
 		!strings.HasPrefix(source.Accounts[0].Credentials.RefreshToken, "synthetic-browser-refresh-") ||
 		source.Accounts[0].AutoPause == nil || *source.Accounts[0].AutoPause {
 		t.Fatal("downloaded source did not preserve the selected protected account")

@@ -30,7 +30,7 @@ async function test() {
     client_id:"app_EMoamEEZ73f0CkXaXp7hrann",email:"browser-"+n+"@example.invalid",chatgpt_user_id:"user-"+n,
     chatgpt_account_id:"shared-workspace",expires_at:"2099-01-01T00:00:00Z"},extra:{openai_long_context_billing_enabled:false}});
   const transfer=new DataTransfer();
-  transfer.items.add(new File([JSON.stringify({type:"sub2api-data",version:1,accounts:[part(1),part(2)]})],"synth.json",{type:"application/json"}));
+  transfer.items.add(new File([JSON.stringify({exported_at:"2026-11-25T02:22:00Z",proxies:[],accounts:[part(1),part(2)]})],"synth.json",{type:"application/json"}));
   const drop = new DragEvent("drop",{bubbles:true,cancelable:true,dataTransfer:transfer});
   section().querySelector('section[aria-label="库存"]').dispatchEvent(drop);
   check(drop.defaultPrevented,"file drop would open a local document");
@@ -134,7 +134,7 @@ async function test() {
   await until(()=>dialog.textContent.includes("确认保存 1 条") && dialog.textContent.includes("远端状态已核实"),"selected pending identity did not receive a verified receipt");
   const manualId=dialog.querySelector(".inventory-upload-operation code").textContent;
   await click("关闭",dialog);
-  await until(()=>[...section().querySelectorAll("tbody tr")].filter(row=>row.children[2].textContent.includes("已使用") && row.querySelector('input[type="checkbox"]')?.disabled).length===2,"uploaded inventory remained selectable");
+  await until(()=>[...section().querySelectorAll("tbody tr")].filter(row=>row.children[2].textContent.includes("已使用")).length===2,"uploaded inventory did not retain its used state");
   await click("运行记录");
   const history=await until(()=>[...section().querySelectorAll(".inventory-run")].find(row=>row.textContent.includes(manualId) && row.querySelector("summary").textContent.includes("CPA · 手动上传")),"manual receipt not found in local history");
   history.querySelector("summary").click();
@@ -213,7 +213,27 @@ async function test() {
   check(afterSub2.sub2Creates===1 && afterSub2.targetRequests===beforeSub2.targetRequests+1 && !sub2Dialog.textContent.includes("远端状态已核实"),
     "manual Sub2API create replayed, checked the wrong scope, or declared health verified");
   await click("关闭",sub2Dialog);
-  await until(()=>stockRows().some(row=>row.textContent.includes("browser-3@example.invalid") && row.querySelector('input[type="checkbox"]')?.disabled),"accepted Sub2API selection remained available");
+  const savedSub2 = await until(()=>stockRows().find(row=>row.textContent.includes("browser-3@example.invalid") && row.textContent.includes("远端已接受")),"accepted Sub2API state missing");
+  savedSub2.querySelector('input[type="checkbox"]').click();
+  await until(()=>button("手动上传",section())?.disabled && button("加入自动补充库存",section())?.disabled && button("删除所选",section())?.disabled===false,
+    "used selection was not restricted to local deletion");
+  await click("清除选择",section());
+  // Stop the synthetic scheduler before asserting that local removal sends no
+  // target requests. The remote fixture remains populated after local purge.
+  await click("补充策略");
+  const autoSwitch = await until(()=>section().querySelector('input[aria-label="启用自动补充"]'),"automatic policy unavailable");
+  if (autoSwitch.checked) { autoSwitch.click(); await click("保存策略"); await until(()=>section().textContent.includes("策略已保存并读回确认"),"automatic policy did not stop"); }
+  await click("库存");
+  const beforeRemoval=await counts();
+  const removable=await until(()=>stockRows().find(row=>row.textContent.includes("browser-3@example.invalid")),"accepted inventory missing");
+  await click("详情",removable);
+  await click("删除本地凭证",find(".inventory-dialog"));
+  const removalDialog=await until(()=>find(".inventory-removal-dialog"),"single removal dialog unavailable");
+  await click("删除 1 条本地凭证",removalDialog);
+  await until(()=>removalDialog.textContent.includes("已删除 1 条本地凭证"),"local deletion was not confirmed");
+  await click("关闭",removalDialog);
+  await until(()=>stockRows().length===2 && !stockRows().some(row=>row.textContent.includes("browser-3@example.invalid")),"deleted material remained in stock list");
+  check((await counts()).targetRequests===beforeRemoval.targetRequests,"local removal modified or queried a remote target");
   check(!document.body.textContent.includes("synthetic-browser-") && !JSON.stringify({...localStorage,...sessionStorage}).includes("synthetic-browser-"),"browser disclosed material");
 }
 test().then(()=>fetch("/capture",{method:"POST",body:JSON.stringify({ok:true})}),error=>fetch("/capture",{method:"POST",body:JSON.stringify({ok:false,error:error.message.slice(0,120)})}));

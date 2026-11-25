@@ -32,7 +32,7 @@ func (s *Service) reconcile(ctx context.Context, t string, c Connection, items [
 	pending := 0
 	var records remoteRecordIndex
 	for _, i := range items {
-		if i.Target != t || i.Instance != c.BaseURL {
+		if !i.RemovalRequestedAt.IsZero() || i.Target != t || i.Instance != c.BaseURL {
 			continue
 		}
 		if !preview && (i.State == "dispatching" || i.State == "upload_unknown" || i.State == "deleting" || i.State == "delete_unknown") {
@@ -349,7 +349,7 @@ var errTotalLimit = errors.New("已达到目标总量上限")
 func (s *Service) cleanup(ctx context.Context, t string, p Policy, c Connection, items []inventory.Item, o Summary, r *Run, preview bool) string {
 	var records remoteRecordIndex
 	for _, i := range items {
-		if i.Target != t || i.Instance != c.BaseURL || i.RemoteID == "" || i.Binding == "" {
+		if !i.RemovalRequestedAt.IsZero() || i.Target != t || i.Instance != c.BaseURL || i.RemoteID == "" || i.Binding == "" {
 			continue
 		}
 		switch i.State {

@@ -323,7 +323,7 @@ async function run() {
   hit("重置",stock()); await until(()=>stock().querySelectorAll("tbody tr").length===25,"filter reset did not restore the inventory");
 
   const cpa = {type:"codex", ...syntheticAccount(3).credentials};
-  const firstFile = jsonFile("fixture1.json", {type:"sub2api-data",version:1,accounts:[
+  const firstFile = jsonFile("fixture1.json", {exported_at:"2026-11-25T02:22:00Z",proxies:[],accounts:[
     {...syntheticAccount(1), extra:{number:JSON.rawJSON("9007199254740993")}}, syntheticAccount(2),
   ]});
   const secondFile = jsonFile("fixture2.json", cpa);
@@ -468,7 +468,7 @@ async function run() {
   await until(()=>stock().textContent.includes("跨页已选 2 条"),"selection was not recorded before the change");
   Object.assign(items[5], {revision:items[5].revision+1, state:"accepted", target:"cpa"});
   hit("读取本地状态",stock());
-  await until(()=>staleRow.querySelector("input").disabled && !staleRow.querySelector("input").checked &&
+  await until(()=>!staleRow.querySelector("input").checked &&
     stock().textContent.includes("跨页已选 1 条"),"a changed credential stayed selected or the other page lost its selection");
   const namedRow = await until(()=>[...stock().querySelectorAll("tbody tr")].find(tr=>tr.textContent.includes(items[4].email)),"manual selection did not change pages");
   namedRow.querySelector("input").click();

@@ -31,6 +31,7 @@ type Repository struct {
 	rotationCache     sync.Map // operation-specific encrypted response until sealed on disk
 	rotationProtector credentials.StateProtector
 	writeFile         func(context.Context, string, []byte) error
+	removeFile        func(context.Context, string) error
 	syncDirectory     func(string) error
 	clock             func() time.Time
 }
@@ -52,7 +53,7 @@ type batchRecord struct {
 }
 
 func New(root string, protector credentials.StateProtector) *Repository {
-	r := &Repository{registry: privatestate.NewRegistry(), writeFile: privatefile.Write, syncDirectory: privatefile.SyncDirectory, clock: func() time.Time { return time.Now().UTC() }}
+	r := &Repository{registry: privatestate.NewRegistry(), writeFile: privatefile.Write, removeFile: privatefile.Remove, syncDirectory: privatefile.SyncDirectory, clock: func() time.Time { return time.Now().UTC() }}
 	if root == "" {
 		return r
 	}
@@ -232,6 +233,10 @@ func (r *Repository) cachedRecord(ctx context.Context, id string) (record, error
 	if i.ID != id || i.Revision < 1 || i.Generation < 1 || !validID(saved.Fingerprint) || i.State == "" || i.Email == "" || !operationPattern.MatchString(saved.MaterialOp) {
 		return record{}, ErrUnavailable
 	}
+	if saved.Schema != 3 && (!i.RemovalRequestedAt.IsZero() || !i.RemovedAt.IsZero()) ||
+		!i.RemovedAt.IsZero() && i.RemovedAt.Before(i.RemovalRequestedAt) {
+		return record{}, ErrUnavailable
+	}
 	switch saved.Schema {
 	case 1:
 		if saved.ManualClaimFrom != "" {
@@ -239,6 +244,10 @@ func (r *Repository) cachedRecord(ctx context.Context, id string) (record, error
 		}
 	case 2:
 		if i.State != "claimed" || !manualClaimable(saved.ManualClaimFrom) {
+			return record{}, ErrUnavailable
+		}
+	case 3:
+		if saved.ManualClaimFrom != "" || i.RemovalRequestedAt.IsZero() {
 			return record{}, ErrUnavailable
 		}
 	default:
@@ -270,6 +279,13 @@ func (r *Repository) cachedRecord(ctx context.Context, id string) (record, error
 }
 func (r *Repository) Get(ctx context.Context, id string) (Item, error) {
 	saved, err := r.load(ctx, id)
+	if err == nil && !saved.Item.RemovalRequestedAt.IsZero() {
+		// A visible final rename can precede a failed directory flush. Readback
+		// must confirm that entry before reporting deletion as settled to the UI.
+		if err := r.syncDirectory(filepath.Dir(r.itemPath(id))); err != nil {
+			return Item{}, ErrUncertain
+		}
+	}
 	return saved.Item, err
 }
 func (r *Repository) save(ctx context.Context, saved record, state, code string) (Item, error) {
@@ -349,6 +365,9 @@ func (r *Repository) List(ctx context.Context, q Query) (Page, error) {
 	match := strings.ToLower(strings.TrimSpace(q.Search))
 	var filtered []Item
 	for _, i := range all {
+		if !i.RemovedAt.IsZero() {
+			continue
+		}
 		out.Counts[i.State]++
 		if q.State != "" && i.State != q.State || q.Source != "" && i.Source != q.Source || q.BatchID != "" && i.BatchID != q.BatchID {
 			continue
@@ -408,6 +427,9 @@ func (r *Repository) Material(ctx context.Context, id string, generation int64) 
 	}
 	if generation != rec.Item.Generation {
 		return Material{}, ErrConflict
+	}
+	if !rec.Item.RemovalRequestedAt.IsZero() {
+		return Material{}, ErrNotFound
 	}
 	return r.readMaterial(ctx, id, generation, rec.MaterialOp)
 }

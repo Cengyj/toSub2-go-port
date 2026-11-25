@@ -1,5 +1,9 @@
 # 凭证库存验收记录
 
+2026-11-25 修复新版 Sub2API 无 type/version 导出头的导入，并加入本地凭证删除。使用用户报告的文件在临时目录和内存随机密钥下完成离线保护保存与读回：3 条均待启用，联网调用 0 次；原文件和生产库存未修改。仓库只提交同结构合成夹具，覆盖时间戳、大整数、显式 false/0、同工作区不同用户、跨格式重复和错误包装。
+
+本地删除回归覆盖跨进程领取竞争、未决操作拦截、上传归属保留、写入及删除中断恢复，以及未使用凭证重新导入后仍需手动启用。Chrome 场景覆盖单条与跨页多选、取消和焦点、丢失回执后的只读核对、部分删除、明确继续本地清理、已使用条目只能删除而不能上传。生产 React → Go API 场景从新版无标记文件拖放导入，最后删除一条已确认保存到合成目标的本地材料，目标请求计数保持不变。
+
 2026-11-25 增加了手动上传的隔离验收。Chrome 在桌面浅色和 390 像素宽深色视口验证了跨页勾选、切换目标、分组和代理映射确认、取消返回焦点，以及丢失响应后按编号读取逐条回执。生产 Go 接口搭配回环 Sub2API 夹具时，自动补充关闭、目标合计已达 30%，仍可手动上传一条待启用凭证。弹窗确认之前，目标收到的请求数为零。上传后库存和运行记录均显示已核实。
 
 CPA 回环夹具接收第一条文件后返回缺少业务回执的 HTTP 200。服务将该条记为上传结果待核实，第二条仍然待启用。同一批次使用原操作编号再次提交时，远端写入总数仍为一次。该场景可用 `go test -race -count=1 ./internal/console -run '^TestManualCPAUploadLostReceiptStopsNamedBatch$'` 复现。
@@ -12,7 +16,7 @@ CPA 回环夹具接收第一条文件后返回缺少业务回执的 HTTP 200。�
 
 ```sh
 inventory_browser='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
-go test -race -count=1 -v -run '^TestFrontendInventory(InBrowser|ProtocolInBrowser)$' \
+go test -race -count=1 -v -run '^TestFrontendInventory(Protocol|Removal)?InBrowser$' \
   ./internal/console -args -upload-browser "$inventory_browser"
 ```
 

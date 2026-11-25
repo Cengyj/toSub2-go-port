@@ -21,7 +21,7 @@ func validClaim(target, instance string, version, policy int64, opID string) boo
 	return validTarget(target, instance) && version >= 1 && policy >= 0 && operationPattern.MatchString(opID)
 }
 func eligible(i Item, target string, allowRefresh bool) bool {
-	return (i.State == "available" || allowRefresh && i.State == "needs_update" && i.Code != "refresh_rejected") &&
+	return i.RemovalRequestedAt.IsZero() && (i.State == "available" || allowRefresh && i.State == "needs_update" && i.Code != "refresh_rejected") &&
 		(!i.ScopedReferences || i.UseTargetSettings) && slices.Contains(i.Compatible, target)
 }
 
@@ -124,6 +124,8 @@ func (r *Repository) claimOne(ctx context.Context, selection Selection, target, 
 		switch {
 		case i.Revision != selection.Revision:
 			return *i, SelectionError("revision_conflict")
+		case !i.RemovalRequestedAt.IsZero():
+			return *i, SelectionError("state_conflict")
 		case !manualClaimable(i.State):
 			return *i, SelectionError("state_conflict")
 		case !slices.Contains(i.Compatible, target):
@@ -237,7 +239,7 @@ func (r *Repository) Transition(ctx context.Context, id, opID string, u Update) 
 	}
 	i := &rec.Item
 	qualityEvent := i.State == "claimed" && u.State == "claimed" && slices.Contains([]string{"quality_probe_started", "quality_probe_blocked", "quality_probe_passed", "quality_probe_failed_allowed", "quality_probe_degraded_allowed"}, u.Code) && u.Digest == "" && u.Binding == "" && u.RemoteID == "" && u.CleanupOperationID == ""
-	if i.OperationID != opID || !qualityEvent && !slices.Contains(transitions[i.State], u.State) {
+	if !i.RemovalRequestedAt.IsZero() || i.OperationID != opID || !qualityEvent && !slices.Contains(transitions[i.State], u.State) {
 		return Item{}, ErrConflict
 	}
 	if rec.ManualClaimFrom != "" && u.State != "claimed" {

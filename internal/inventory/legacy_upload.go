@@ -165,7 +165,7 @@ func (r *Repository) fenceLegacyUpload(ctx context.Context, account map[string]a
 			return ErrUnavailable
 		}
 	}
-	if existing.Item.ID != "" && (existing.Item.Generation != 1 || existing.Item.State != "pending" && existing.Item.State != "paused") {
+	if existing.Item.ID != "" && (!existing.Item.RemovalRequestedAt.IsZero() || existing.Item.Generation != 1 || existing.Item.State != "pending" && existing.Item.State != "paused") {
 		return ErrGrantOwned
 	}
 	if !sending {

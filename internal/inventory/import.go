@@ -280,6 +280,29 @@ func (r *Repository) importOne(ctx context.Context, batchID string, p planned) I
 		if rec.Fingerprint != c.fingerprint || !samePerson {
 			return resultError(result, ErrConflict)
 		}
+		if !rec.Item.RemovalRequestedAt.IsZero() {
+			if rec.Item.RemovedAt.IsZero() {
+				result.Status, result.Code = "conflict", "LOCAL_REMOVAL_PENDING"
+				return result
+			}
+			if !canRestoreRemoved(rec.Item) {
+				result.Status, result.Code = "duplicate", "REMOVED_GRANT_RETAINED"
+				return result
+			}
+			// Only a never-claimed exact grant can be imported again. This is
+			// a new dormant local reservation, not a reset of remote ownership.
+			rec.Schema, rec.MaterialOp = 1, batchID
+			rec.Item.RemovalRequestedAt, rec.Item.RemovedAt = c.item.RemovalRequestedAt, c.item.RemovedAt
+			rec.Item.BatchID, rec.Item.FileIndex, rec.Item.ItemIndex = batchID, result.FileIndex, result.ItemIndex
+			rec.Item.Source, rec.Item.ScopedReferences = c.item.Source, c.item.ScopedReferences
+			rec.Item.Compatible, rec.Item.ExpiresAt, rec.Item.Plan = c.item.Compatible, c.item.ExpiresAt, c.item.Plan
+			rec.Item.UseTargetSettings, rec.Item.EnabledAt = false, c.item.EnabledAt
+			saved, err := r.save(ctx, rec, "save_pending", "IMPORT_RESERVED")
+			if err != nil {
+				return resultError(result, err)
+			}
+			rec.Item = saved
+		}
 		if rec.Item.State != "save_pending" {
 			if err := r.syncDirectory(filepath.Dir(r.itemPath(id))); err != nil {
 				return resultError(result, ErrUncertain)
@@ -376,6 +399,9 @@ func (r *Repository) activateOne(ctx context.Context, s Selection, enabled bool)
 	i := &rec.Item
 	if i.Revision != s.Revision {
 		return *i, "REVISION_CONFLICT"
+	}
+	if !i.RemovalRequestedAt.IsZero() {
+		return *i, "STATE_CONFLICT"
 	}
 	valid := slices.Contains([]string{"pending", "paused", "available", "needs_update"}, i.State)
 	if !valid {

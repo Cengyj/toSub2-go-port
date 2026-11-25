@@ -1,8 +1,8 @@
 import React, { useState } from "react";
-import { Download, History, KeyRound, RefreshCw, RotateCcw, X } from "lucide-react";
+import { Download, History, KeyRound, RefreshCw, RotateCcw, Trash2, X } from "lucide-react";
 import { DialogFrame } from "../ui.jsx";
 import { useInventoryAction, useInventoryRead } from "../../hooks/inventory.js";
-import { codeText, inventoryRequest, inventoryStates, reasonText, remoteState, safeFailure, targetName, timeText } from "../../lib/inventory.js";
+import { codeText, inventoryItemState, inventoryRemovalBlocked, inventoryRequest, inventoryStates, reasonText, remoteState, safeFailure, targetName, timeText } from "../../lib/inventory.js";
 import { CopyButton, Notice } from "./common.jsx";
 
 const stateTone = {
@@ -12,8 +12,8 @@ const stateTone = {
   upload_unknown:"warning", accepted:"warning", quota_pending:"warning", delete_unknown:"warning",
   needs_update:"warning", quarantined:"danger",
 };
-export function InventoryStateBadge({state}) {
-  return <span className={"stock-status tone-" + (stateTone[state] || "neutral")}>{inventoryStates[state] || "状态未知"}</span>;
+export function InventoryStateBadge({state, item}) {
+  return <span className={"stock-status tone-" + (item?.removalRequestedAt ? "warning" : stateTone[state] || "neutral")}>{item ? inventoryItemState(item) : inventoryStates[state] || "状态未知"}</span>;
 }
 
 const absoluteTime = new Intl.DateTimeFormat("zh-CN", {dateStyle:"medium", timeStyle:"long"});
@@ -39,7 +39,7 @@ function Facts({rows}) {
   </dl>;
 }
 
-export function ItemDialog({token, id, onClose, onActivity}) {
+export function ItemDialog({token, id, onClose, onActivity, onRemove, removalPending = false}) {
   const path = "items/" + encodeURIComponent(id);
   const details = useInventoryRead(token, path);
   const action = useInventoryAction(token, onActivity);
@@ -59,7 +59,8 @@ export function ItemDialog({token, id, onClose, onActivity}) {
       } finally { link.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 1000); }
     }, error => { setFailed(true); setMessage(safeFailure(error)); });
   }
-  const downloadable = item && ["pending","paused","available","needs_update"].includes(item.state);
+  const downloadable = item && !item.removalRequestedAt && ["pending","paused","available","needs_update"].includes(item.state);
+  const removalBlock = inventoryRemovalBlocked(item);
   const recoverable = item && ["save_pending","refreshing","refresh_unknown","refresh_save_pending","dispatching","upload_unknown","deleting","delete_unknown"].includes(item.state);
   function recover() {
     if (!recoverable || !details.fresh || verifyAfterRecovery) return;
@@ -90,7 +91,7 @@ export function ItemDialog({token, id, onClose, onActivity}) {
       </div>
       <Notice warning>{details.error}</Notice>
       {item ? <>
-        <div className="stock-detail-state"><InventoryStateBadge state={item.state}/><span>{targetName(item.source)} 导入</span></div>
+        <div className="stock-detail-state"><InventoryStateBadge state={item.state} item={item}/><span>{targetName(item.source)} 导入</span></div>
         <section className="stock-detail-section"><h3>授权与来源</h3>
           <Facts rows={[
             ["兼容目标", (item.compatible || []).map(targetName).join("、") || "待核实"], ["到期时间", timeText(item.expiresAt)],
@@ -125,9 +126,11 @@ export function ItemDialog({token, id, onClose, onActivity}) {
         </section>
       </> : <p>{details.error ? "详情待核实" : "正在读取库存详情…"}</p>}
       <Notice warning={failed}>{message}</Notice>
+      {item && onRemove && removalBlock && !item.removedAt && <p className="inventory-muted">{reasonText(removalBlock)}</p>}
       <div className="dialog-footer">
         <button type="button" className="cancel-button" disabled={action.busy} onClick={onClose}>关闭</button>
         <button type="button" className="secondary-button" disabled={action.busy} onClick={details.reload}><RefreshCw size={14} aria-hidden="true"/>读取本地状态</button>
+        {item && onRemove && !item.removedAt && <button type="button" className="secondary-button stock-remove" disabled={action.busy || !details.fresh || !!removalBlock || removalPending} onClick={() => onRemove(item)}><Trash2 size={14} aria-hidden="true"/>删除本地凭证</button>}
         {recoverable && <button type="button" className="secondary-button" disabled={action.busy || !details.fresh || verifyAfterRecovery} onClick={recover}><RotateCcw size={14} aria-hidden="true"/>恢复本地记录</button>}
         {verifyAfterRecovery && <button type="button" className="secondary-button" disabled={action.busy} onClick={confirmReadback}>核对本地恢复结果</button>}
         {downloadable && <button type="button" className="primary-button" disabled={action.busy || !details.fresh} onClick={download}><Download size={15} aria-hidden="true"/>私密下载授权文件</button>}

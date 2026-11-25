@@ -34,7 +34,7 @@ jobs:
         run: |
           browser='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
           go test -count=1 ./internal/console \
-            -run '^TestFrontend(Inventory(Protocol)?|ManualUpload|ProtectedSettings)InBrowser$' \
+            -run '^TestFrontend(Inventory(Protocol|Removal)?|ManualUpload|ProtectedSettings)InBrowser$' \
             -upload-browser "$browser"
       - run: go test ./...
       - run: go test -race ./...

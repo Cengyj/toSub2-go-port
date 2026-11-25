@@ -90,7 +90,7 @@ func (r *Repository) legacyRefreshFence(ctx context.Context, email, token string
 		release()
 		return nil, ErrUnavailable
 	}
-	if !strings.EqualFold(email, rec.Item.Email) || rec.Item.Generation != 1 ||
+	if !rec.Item.RemovalRequestedAt.IsZero() || !strings.EqualFold(email, rec.Item.Email) || rec.Item.Generation != 1 ||
 		(rec.Item.State != "pending" && rec.Item.State != "paused") {
 		release()
 		return nil, ErrGrantOwned

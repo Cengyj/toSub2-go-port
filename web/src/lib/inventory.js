@@ -16,6 +16,19 @@ export const inventoryGroups = [
   ["需要更新", ["needs_update"]], ["已隔离", ["quarantined"]], ["已暂停", ["paused"]],
 ];
 
+export function inventoryRemovalBlocked(item) {
+  if (!item || item.removedAt) return "local_removed";
+  if (["claimed", "refreshing", "dispatching", "deleting"].includes(item.state)) return "removal_busy";
+  if (["save_pending", "refresh_unknown", "refresh_save_pending", "upload_unknown", "delete_unknown"].includes(item.state)) return "removal_recovery_required";
+  if (item.state === "quarantined" && (item.code?.startsWith("LEGACY_") || item.cleanupOperationId || item.history?.some(event =>
+    event.generation >= item.generation && event.state === "refreshing" ||
+    event.operationId === item.operationId && event.state === "dispatching" && item.code !== "upload_rejected"))) return "removal_recovery_required";
+  if (!["pending", "paused", "available", "needs_update", "accepted", "quota_pending", "verified", "existing", "deleted", "quarantined"].includes(item.state)) return "removal_recovery_required";
+  return "";
+}
+
+export const inventoryItemState = item => item?.removedAt ? "本地凭证已删除" : item?.removalRequestedAt ? "本地删除待完成" : inventoryStates[item?.state] || "状态未知";
+
 export const targetName = target => ({ cpa: "CPA", sub2api: "Sub2API" })[target] || "未知目标";
 export const sourceScopes = {all: "不限来源", project: "仅当前项目上传"};
 const remoteStates = {
@@ -77,6 +90,9 @@ const reasons = {
   user_identity_unknown: "无法确认用户身份，请核对来源", concurrent_operation: "相关记录正在处理，请读取回执",
   revision_conflict: "库存版本已变化，请重新选择", state_conflict: "当前库存状态不允许此操作",
   saved_pending_activation: "已保护保存并读回", enabled_by_user: "已由用户加入库存", paused_by_user: "已由用户暂停",
+  local_removed: "本地授权材料已删除，使用历史已保留", local_removal_pending: "本地删除待完成，凭证已停止派发",
+  removed_grant_retained: "本地材料已删除，使用或派发历史仍保留，不能重新领取",
+  removal_busy: "凭证正在处理，请等待操作结束后再删除", removal_recovery_required: "仍有未决操作，请先核对恢复记录再删除",
   already_in_state: "已经处于目标状态", account_busy: "其他账号操作正在运行，等待收尾", claimed: "已领取",
   account_guard_blocked: "已有账号操作或恢复记录阻止派发，请检查账号历史", remote_exists: "远端已有相同身份",
   authorization_expired: "本地授权已过期，请更新库存材料", refresh_rejected: "刷新被明确拒绝，请核对授权",

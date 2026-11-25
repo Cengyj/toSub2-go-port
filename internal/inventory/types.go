@@ -87,6 +87,8 @@ type Item struct {
 	UploadTimeSource     string          `json:"uploadTimeSource,omitempty"`
 	EnabledAt            time.Time       `json:"enabledAt,omitzero"`
 	LastClaimAt          time.Time       `json:"lastClaimAt,omitzero"`
+	RemovalRequestedAt   time.Time       `json:"removalRequestedAt,omitzero"`
+	RemovedAt            time.Time       `json:"removedAt,omitzero"`
 	History              []Event         `json:"history,omitempty"`
 	AutoInspection       *AutoInspection `json:"autoInspection,omitempty"`
 }
