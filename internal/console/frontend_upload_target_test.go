@@ -169,13 +169,13 @@ assert(findButton(tree,"上传到 CPA").props.disabled,"unverified configuration
 find(tree,"form").props.onSubmit({preventDefault(){}});assert(sends===0,"form bypassed its configuration gate");
 findButton(tree,"取消").props.onClick();findButton(tree,"读取 CPA 配置").props.onClick();findButton(tree,"配置 CPA").props.onClick();
 assert(closes===1&&reads===1&&configured==="cpa","dialog recovery actions are not wired");
-const picker=findMatching(tree,node=>typeof node.type==="function"&&node.type.name==="UploadTargetPicker");
-const choices=RepairUI.UploadTargetPicker(picker.props);
-const destinationRow=value=>findMatching(choices,node=>node.type==="label"&&findMatching(node,child=>child.type==="input"&&child.props.value===value));
-assert(content(destinationRow("sub2api")).includes("测试号池 #17") && content(destinationRow("cpa")).includes("配置待核实"),"target metadata is missing from its own row");
-findMatching(choices,node=>node.type==="input"&&node.props.value==="sub2api").props.onChange({target:{checked:true}});assert(changed==="sub2api","radio does not change destination");
+const picker=findMatching(tree,node=>node.type==="select"&&node.props.name==="manual-upload-target");
+assert(picker.props.value==="cpa"&&findMatching(picker,node=>node.type==="option"&&node.props.value==="sub2api"),"destination select is missing the saved choice or alternate service");
+assert(!content(tree).includes("测试号池 #17"),"inactive service settings leaked into the selected service details");
+picker.props.onChange({target:{value:"sub2api"}});assert(changed==="sub2api","changing the selector did not update the target");
 tree=RepairUI.ManualUploadDialog({...props,action:{...props.action,target:"sub2api"},problem:""});
 const sub2Hint=content(tree);
+assert(sub2Hint.includes("测试号池 #17")&&sub2Hint.includes("已配置"),"selected Sub2API settings are missing");
 assert(sub2Hint.includes("授权")&&sub2Hint.includes("号池")&&sub2Hint.includes("可管理")&&sub2Hint.includes("更新")&&!findButton(tree,"上传到 Sub2API").props.disabled,"Sub2 destination must explain the grant and scoped group update");
 find(tree,"form").props.onSubmit({preventDefault(){}});assert(sends===1,"valid form did not submit");
 tree=RepairUI.ManualUploadDialog({...props,targets:{...targets,cpa:{...targets.cpa,ready:true,status:"已配置"}},problem:""});

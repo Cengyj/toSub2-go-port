@@ -219,9 +219,7 @@ const button=label=>[...document.querySelectorAll("button")].find(node=>node.tex
 async function waitFor(test,message){for(let i=0;i<200;i++){const value=test();if(value)return value;await sleep();}throw new Error(message);}
 async function ledger(expected){const value=await fetch("/ledger").then(response=>response.json());require(value.uploads===expected,"upload count changed before confirmation or repeated after completion");}
 function dialog(){return one('[role="dialog"][aria-labelledby="manual-upload-title"]');}
-function rowText(target) {
- return dialog().querySelector('input[name="manual-upload-target"][value="' + target + '"]').labels[0].innerText;
-}
+function destinationSelect() { return dialog().querySelector('select[name="manual-upload-target"]'); }
 function checkLayout() {
  const panel = dialog(), rect = panel.getBoundingClientRect();
  require(innerWidth === Number(params.get("width")) && innerHeight === Number(params.get("height")), "fixture viewport size differs");
@@ -230,10 +228,11 @@ function checkLayout() {
  require(panel.scrollWidth <= panel.clientWidth + 1, "upload panel scrolls horizontally");
  const title = document.getElementById(panel.getAttribute("aria-labelledby"));
  const summary = document.getElementById(panel.getAttribute("aria-describedby"));
- const radios = [...panel.querySelectorAll('input[type="radio"]')];
- const choices = radios.map(radio => radio.labels[0]);
+ const picker = destinationSelect();
  const submit = panel.querySelector('button[type="submit"]');
- require(title && summary && choices.length === 2 && choices.every(Boolean) && submit, "dialog is missing its title, summary, destinations or submit button");
+ require(title && summary && picker && submit, "dialog is missing its title, summary, destination selector or submit button");
+ require([...picker.labels].some(label => label.innerText.includes("目标服务") && label.getBoundingClientRect().height > 0), "destination selector has no visible label");
+ require([...picker.options].map(option => option.value).join() === "sub2api,cpa", "destination selector does not offer both upload targets");
  // Resolve the theme on real console controls outside the dialog so a local
  // gradient or self-consistent, separately themed palette cannot mask a regression.
  const reference = document.createElement("div");
@@ -249,10 +248,9 @@ function checkLayout() {
  reference.remove();
  const top = title.getBoundingClientRect(), footer = submit.getBoundingClientRect();
  require(top.top > rect.top && top.left > rect.left && footer.bottom < rect.bottom && footer.right < rect.right, "header or footer touches the outside of the panel");
- require(top.bottom <= choices[0].getBoundingClientRect().top && choices.every(choice => choice.getBoundingClientRect().bottom <= footer.top), "header, choices and footer overlap");
- const [first, second] = choices.map(choice => choice.getBoundingClientRect());
- require(first.bottom <= second.top + 1 && Math.abs(first.left - second.left) < 2, "destination settings are not in two aligned rows");
- for (const control of [...choices, submit]) {
+ const field = picker.getBoundingClientRect();
+ require(top.bottom <= field.top && field.bottom <= footer.top, "header, destination selector and footer overlap");
+ for (const control of [picker, submit]) {
    const box = control.getBoundingClientRect();
    const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
    require(box.width > 0 && box.height > 0 && control.contains(hit), "a destination or the confirm button is covered or out of view");
@@ -273,24 +271,26 @@ async function openRow() {
  return trigger;
 }
 async function selectTarget(target) {
- const radio = dialog().querySelector('input[name="manual-upload-target"][value="' + target + '"]');
- radio.focus();
- radio.click();
- await waitFor(() => radio.checked && document.activeElement === radio, "changing destination lost the selected radio or keyboard focus");
+ const picker = destinationSelect();
+ picker.focus();
+ picker.value = target;
+ picker.dispatchEvent(new Event("change", {bubbles:true}));
+ await waitFor(() => picker.value === target && document.activeElement === picker && button(target === "cpa" ? "上传到 CPA" : "上传到 Sub2API"), "changing destination lost the selected option, confirmation or keyboard focus");
 }
 (async()=>{
  await import("./src/main.jsx");
  const firstTrigger=await openRow();
- await waitFor(()=>rowText("sub2api").includes("已配置") && rowText("sub2api").includes("#17") && rowText("cpa").includes("未配置"),"destination rows do not identify the configured pool and unconfigured CPA");
+ await waitFor(()=>dialog().innerText.includes("已配置") && dialog().innerText.includes("#17"),"configured Sub2API pool is missing");
  require(!dialog().innerText.includes("27") && !dialog().innerText.includes("` + fixtureScopedKey + `"), "a stale parameter or a management key is visible");
  await selectTarget("cpa");
- await waitFor(()=>button("上传到 CPA")?.disabled && dialog().querySelector('[role="alert"]')?.innerText && button("配置 CPA"), "unconfigured CPA does not explain how to continue");
+ await waitFor(()=>button("上传到 CPA")?.disabled && !dialog().innerText.includes("#17") && dialog().querySelector('[role="alert"]')?.innerText && button("配置 CPA"), "unconfigured CPA does not replace the previous target details and explain how to continue");
  button("上传到 CPA").click();
  await ledger(0);
  button("读取 CPA 配置").click();
- await waitFor(()=>button("上传到 CPA") && !button("上传到 CPA").disabled && rowText("cpa").includes("13") && rowText("cpa").includes("27"),"a fresh settings read did not populate the CPA row");
- require(rowText("sub2api").includes("#17") && !rowText("sub2api").includes("27") && !rowText("cpa").includes("#17"), "configuration summaries have crossed destination rows");
+ await waitFor(()=>button("上传到 CPA") && !button("上传到 CPA").disabled && dialog().innerText.includes("13") && dialog().innerText.includes("27"),"a fresh settings read did not populate the CPA settings");
+ require(!dialog().innerText.includes("#17"), "inactive Sub2API settings are still visible");
  await selectTarget("sub2api");
+ await waitFor(()=>dialog().innerText.includes("#17") && !dialog().innerText.includes("27"), "switching back did not restore the saved pool");
  await ledger(0);
  const close=one('button[aria-label="关闭上传目标选择"]');
  const submit=dialog().querySelector('button[type="submit"]');
@@ -299,10 +299,10 @@ async function selectTarget(target) {
  document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));await waitFor(()=>!dialog(),"Escape did not close dialog");require(document.activeElement===firstTrigger,"closing dialog lost trigger focus");await ledger(0);
  await openRow();
  await selectTarget("cpa");
- await waitFor(()=>button("上传到 CPA") && rowText("cpa").includes("已配置") && dialog().innerText.includes("同名授权文件"),"CPA selection did not show its confirmation and effect");
+ await waitFor(()=>button("上传到 CPA") && dialog().innerText.includes("已配置") && dialog().innerText.includes("同名授权文件"),"CPA selection did not show its confirmation and effect");
  require(!dialog().innerText.includes("密钥可管理的号池"), "the previous destination's action is still announced");
  button("取消").click();await waitFor(()=>!dialog(),"cancel did not close dialog");await ledger(0);require(!localStorage.getItem("tosub2.upload-target-v1"),"cancel saved an unconfirmed preference");
- await openRow();one('input[name="manual-upload-target"][value="cpa"]').click();const cpa=await waitFor(()=>button("上传到 CPA"),"CPA confirmation unavailable");await ledger(0);cpa.click();cpa.click();await waitFor(()=>!dialog()&&document.body.textContent.includes("CPA · 同步已完成"),"CPA upload did not complete");await ledger(1);
+ await openRow();await selectTarget("cpa");const cpa=await waitFor(()=>button("上传到 CPA"),"CPA confirmation unavailable");await ledger(0);cpa.click();cpa.click();await waitFor(()=>!dialog()&&document.body.textContent.includes("CPA · 同步已完成"),"CPA upload did not complete");await ledger(1);
  one('input[aria-label="选择当前页全部任务"]').click();await sleep();
  const batch=one('button[aria-label="选择上传目标"]');require(batch&&!batch.disabled,"batch upload entry unavailable");batch.click();await waitFor(dialog,"batch did not open target dialog");checkLayout();require(/2\s*个账号/.test(dialog().textContent),"batch account count missing");await ledger(1);
  const selection = dialog().querySelector("details"), disclosure = selection?.querySelector("summary");
@@ -312,7 +312,7 @@ async function selectTarget(target) {
  require(dialog().scrollWidth <= dialog().clientWidth + 1 && selection.scrollWidth <= selection.clientWidth + 1, "long addresses overflow the expanded selection");
  await ledger(1);
  disclosure.click();
- one('input[name="manual-upload-target"][value="sub2api"]').click();const sub2=await waitFor(()=>button("上传到 Sub2API"),"Sub2 confirmation unavailable");await ledger(1);sub2.click();sub2.click();await waitFor(()=>!dialog()&&document.body.textContent.includes("Sub2API · 同步已完成"),"Sub2 upload did not complete");await ledger(2);
+ await selectTarget("sub2api");const sub2=await waitFor(()=>button("上传到 Sub2API"),"Sub2 confirmation unavailable");await ledger(1);sub2.click();sub2.click();await waitFor(()=>!dialog()&&document.body.textContent.includes("Sub2API · 同步已完成"),"Sub2 upload did not complete");await ledger(2);
  await fetch("/capture",{method:"POST",body:JSON.stringify({ok:true})});
 })().catch(async error=>{await fetch("/capture",{method:"POST",body:JSON.stringify({ok:false,error:error.message})});});
 `
