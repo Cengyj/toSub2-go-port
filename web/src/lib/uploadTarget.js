@@ -1,12 +1,6 @@
 export const UPLOAD_TARGET_PREFERENCE_KEY = "tosub2.upload-target-v1";
 export const sub2UploadEffect = "已有账号将更新授权，并按服务配置调整密钥可管理的号池。";
 
-export function sub2UploadGroupDetail(groupIds) {
-  if (!Array.isArray(groupIds) || !groupIds.every(id => /^\d+$/.test(id) && Number.isSafeInteger(Number(id)) && Number(id) > 0)) return "";
-  const groups = [...new Set(groupIds.map(Number))];
-  return groups.length ? "号池 " + groups.map(id => "#" + id).join("、") : "服务配置未指定号池";
-}
-
 export function normalizeUploadTarget(value) { return value === "cpa" ? "cpa" : "sub2api"; }
 export function uploadTargetLabel(value) { return normalizeUploadTarget(value) === "cpa" ? "CPA" : "Sub2API"; }
 export function readUploadTargetPreference() {

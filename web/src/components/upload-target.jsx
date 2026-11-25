@@ -28,6 +28,7 @@ export function UploadTargetPicker({ value = "sub2api", onChange, disabled = fal
 export function ManualUploadDialog({ action, targets, problem, onTargetChange, onSubmit, onClose, onConfigure, onReloadCPA, cpaLoading }) {
   const targetName = uploadTargetLabel(action.target);
   const destination = targets[action.target];
+  const configNote = destination.ready ? destination.detail : destination.status;
   const batch = action.ids.length > 1;
   const selection = batch ? `已选 ${action.ids.length} 个账号` : action.emails?.[0] || "已选 1 个账号";
   return <DialogFrame onClose={onClose}>
@@ -46,10 +47,7 @@ export function ManualUploadDialog({ action, targets, problem, onTargetChange, o
         <div className="account-upload-body">
           <UploadTargetPicker value={action.target} onChange={onTargetChange} name="manual-upload-target"
             sub2apiAvailable={targets.sub2api.available} cpaAvailable={targets.cpa.available} />
-          <div className="account-upload-config" aria-live="polite">
-            <span className="account-upload-status" data-ready={destination.ready}>{destination.status}</span>
-            {destination.detail && <span>{destination.detail}</span>}
-          </div>
+          {configNote && <p className="account-upload-config" aria-live="polite">{configNote}</p>}
           {problem ? <div className="account-upload-feedback">
             <p className="account-upload-problem" role="alert"><CircleAlert size={15} aria-hidden="true" />{problem}</p>
             {!destination.ready && <div className="account-upload-settings">
@@ -58,7 +56,7 @@ export function ManualUploadDialog({ action, targets, problem, onTargetChange, o
             </div>}
           </div> : <p className="account-upload-effect" aria-live="polite">
             <FileText size={14} aria-hidden="true" />
-            {action.target === "cpa" ? "同名授权文件将替换，使用已配置的优先级和权重。" : sub2UploadEffect}
+            {action.target === "cpa" ? "同名授权文件将替换，使用当前优先级和权重。" : sub2UploadEffect}
           </p>}
         </div>
       </div>

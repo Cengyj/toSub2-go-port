@@ -46,10 +46,7 @@
 }
 .account-upload-selection li + li { margin-top: 3px; }
 .account-upload-body { display: grid; gap: 13px; padding: 16px var(--dialog-padding) 18px; }
-.account-upload-config { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; color: var(--text-secondary); font-size: 12px; overflow-wrap: anywhere; }
-.account-upload-status { display: inline-flex; align-items: center; gap: 5px; color: var(--text-secondary); font-size: 11px; }
-.account-upload-status::before { content: ""; flex: 0 0 5px; width: 5px; height: 5px; border-radius: 50%; background: var(--text-tertiary); }
-.account-upload-status[data-ready="true"]::before { background: var(--success); }
+.account-upload-config { margin: 0; color: var(--text-secondary); font-size: 12px; overflow-wrap: anywhere; }
 .account-upload-effect, .account-upload-problem {
   display: flex;
   gap: 7px;

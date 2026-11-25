@@ -281,7 +281,8 @@ async function selectTarget(target) {
 (async()=>{
  await import("./src/main.jsx");
  const firstTrigger=await openRow();
- await waitFor(()=>dialog().innerText.includes("已配置") && dialog().innerText.includes("#17") && !dialog().innerText.includes("未配置"),"Sub2API selection does not show its configured pool");
+ await waitFor(()=>button("上传到 Sub2API") && !button("上传到 Sub2API").disabled,"saved Sub2API configuration did not enable upload");
+ require(!dialog().innerText.includes("已配置") && !dialog().innerText.includes("#17"), "Sub2API still shows the configured badge or saved pool number");
  require(!dialog().innerText.includes("27") && !dialog().innerText.includes("` + fixtureScopedKey + `"), "a stale parameter or a management key is visible");
  await selectTarget("cpa");
  await waitFor(()=>button("上传到 CPA")?.disabled && dialog().innerText.includes("未配置") && !dialog().innerText.includes("#17") && dialog().querySelector('[role="alert"]')?.innerText && button("配置 CPA"), "unconfigured CPA does not explain how to continue");
@@ -289,9 +290,9 @@ async function selectTarget(target) {
  await ledger(0);
  button("读取 CPA 配置").click();
  await waitFor(()=>button("上传到 CPA") && !button("上传到 CPA").disabled && dialog().innerText.includes("优先级 13") && dialog().innerText.includes("权重 27"),"a fresh settings read did not populate the CPA parameters");
- require(!dialog().innerText.includes("#17"), "CPA selection also displays the unselected Sub2API pool");
+ require(!dialog().innerText.includes("#17") && !dialog().innerText.split(/\s+/).includes("已配置"), "CPA selection shows a redundant badge or unselected pool");
  await selectTarget("sub2api");
- await waitFor(()=>dialog().innerText.includes("#17") && !dialog().innerText.includes("权重 27"),"switching back to Sub2API kept the previous target's settings");
+ await waitFor(()=>button("上传到 Sub2API") && !dialog().innerText.includes("权重 27") && !dialog().innerText.includes("#17"),"switching back to Sub2API left stale or redundant configuration visible");
  await ledger(0);
  const close=one('button[aria-label="关闭上传目标选择"]');
  const submit=dialog().querySelector('button[type="submit"]');
@@ -300,7 +301,7 @@ async function selectTarget(target) {
  document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));await waitFor(()=>!dialog(),"Escape did not close dialog");require(document.activeElement===firstTrigger,"closing dialog lost trigger focus");await ledger(0);
  await openRow();
  await selectTarget("cpa");
- await waitFor(()=>button("上传到 CPA") && dialog().innerText.includes("已配置") && dialog().innerText.includes("同名授权文件"),"CPA selection did not show its confirmation and effect");
+ await waitFor(()=>button("上传到 CPA") && !button("上传到 CPA").disabled && dialog().innerText.includes("同名授权文件"),"CPA selection did not show its confirmation and effect");
  require(!dialog().innerText.includes("密钥可管理的号池"), "the previous destination's action is still announced");
  button("取消").click();await waitFor(()=>!dialog(),"cancel did not close dialog");await ledger(0);require(!localStorage.getItem("tosub2.upload-target-v1"),"cancel saved an unconfirmed preference");
  await openRow();one('input[name="manual-upload-target"][value="cpa"]').click();const cpa=await waitFor(()=>button("上传到 CPA"),"CPA confirmation unavailable");await ledger(0);cpa.click();cpa.click();await waitFor(()=>!dialog()&&document.body.textContent.includes("CPA · 同步已完成"),"CPA upload did not complete");await ledger(1);

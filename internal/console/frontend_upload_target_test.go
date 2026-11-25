@@ -22,7 +22,7 @@ let dialog=find(render(),"ManualUploadDialog");
 assert(dialog&&requests.length===1,"manual upload sent before choosing a destination");
 assert(JSON.stringify(dialog.props.action.ids)===JSON.stringify(entry==="row"?["first"]:["first","second"]),"dialog lost its original account scope");
 assert(JSON.stringify(dialog.props.action.emails)===JSON.stringify(dialog.props.action.ids.map(id=>id+"@example.invalid")),"dialog lost selected emails across pages");
-assert(dialog.props.targets.sub2api.detail==="号池 #7、#19"&&dialog.props.targets.cpa.detail==="优先级 -3 · 权重 0","target details differ from saved settings");
+assert(dialog.props.targets.cpa.detail==="优先级 -3 · 权重 0","CPA scheduling details differ from saved settings");
 dialog.props.onTargetChange(destination);
 appState.setSelectedJobIds(new Set(["second"]));appState.setUploadTarget(destination==="cpa"?"sub2api":"cpa");
 dialog=find(render(),"ManualUploadDialog");
@@ -32,7 +32,7 @@ assert(requests.length===2&&requests[1].url==="/api/"+destination+"/upload","con
 const body=JSON.parse(requests[1].options.body);
 assert(JSON.stringify(body.ids)===JSON.stringify(entry==="row"?["first"]:["first","second"]),"selection changes retargeted the open upload");
 assert(destination!=="cpa"||Object.keys(body).join() === "ids","CPA upload received another provider's credentials");
-assert(destination!=="sub2api"||body.config.groupIds.join()==="7,19","displayed group IDs differ from the dispatched settings");
+assert(destination!=="sub2api"||body.config.groupIds.join()==="7,19","Sub2API upload lost the saved group IDs");
 assert(!find(render(),"ManualUploadDialog"),"submitted dialog remained actionable");
 respondCPA(1,{ok:true,outcome:"completed",result:{created:destination==="cpa"?0:body.ids.length,updated:0,success:body.ids.length},results:body.ids.map(id=>({id,outcome:"succeeded"}))});
 `)
@@ -161,7 +161,7 @@ func TestFrontendManualUploadDialogShowsActionAndBlocksInvalidSubmission(t *test
 	vm := frontendAutoRepairComponentVM(t, "upload-target")
 	frontendPollingRun(t, vm, `
 var sends=0,closes=0,changed="",configured="",reads=0;
-const targets={sub2api:{available:true,ready:true,status:"已配置",detail:"测试号池 #17"},cpa:{available:true,ready:false,status:"配置待核实",detail:""}};
+const targets={sub2api:{available:true,ready:true},cpa:{available:true,ready:false,status:"配置待核实",detail:""}};
 const props={action:{ids:["one","two"],emails:["one@example.invalid","two@example.invalid"],target:"cpa"},targets,problem:"CPA 配置尚未核实，请读取当前配置后再上传。",onTargetChange:target=>changed=target,onSubmit:()=>sends++,onClose:()=>closes++,onConfigure:target=>configured=target,onReloadCPA:()=>reads++};
 let tree=RepairUI.ManualUploadDialog(props);
 assert(content(tree).includes("2 个账号") && content(tree).includes(props.problem),"unverified CPA selection lost the selected account count or actionable cause");
@@ -177,7 +177,7 @@ assert(content(tree).includes("配置待核实") && !content(tree).includes("测
 findMatching(choices,node=>node.type==="input"&&node.props.value==="sub2api").props.onChange({target:{checked:true}});assert(changed==="sub2api","radio does not change destination");
 tree=RepairUI.ManualUploadDialog({...props,action:{...props.action,target:"sub2api"},problem:""});
 const sub2Hint=content(tree);
-assert(sub2Hint.includes("已配置") && sub2Hint.includes("测试号池 #17") && !sub2Hint.includes("配置待核实"),"selected Sub2API configuration is missing or stale");
+assert(!sub2Hint.includes("已配置") && !sub2Hint.includes("配置待核实"),"ready Sub2API retained a redundant or stale status");
 assert(sub2Hint.includes("授权")&&sub2Hint.includes("号池")&&sub2Hint.includes("可管理")&&sub2Hint.includes("更新")&&!findButton(tree,"上传到 Sub2API").props.disabled,"Sub2 destination must explain the grant and scoped group update");
 find(tree,"form").props.onSubmit({preventDefault(){}});assert(sends===1,"valid form did not submit");
 tree=RepairUI.ManualUploadDialog({...props,targets:{...targets,cpa:{...targets.cpa,ready:true,status:"已配置"}},problem:""});
