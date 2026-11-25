@@ -21,7 +21,7 @@
 }
 .inventory-policy-toggle > span:first-child { display: grid; gap: 4px; min-width: 0; }
 .inventory-policy-toggle strong { font-size: 13px; font-weight: 600; line-height: 1.5; }
-.inventory-policy-toggle small, .inventory-observation-scope, .inventory-remote-action p,
+.inventory-policy-toggle small, .inventory-remote-action p,
 .inventory-policy-disclosure p, .inventory-quota-help p {
   color: var(--text-secondary); font-size: 12px; line-height: 1.65; margin: 0;
 }
@@ -68,11 +68,10 @@
 .inventory-observation-header > div { display: grid; gap: 3px; }
 .inventory-observation-header > div > span { color: var(--text-secondary); font-size: 11px; }
 .inventory-observation-header strong { font-size: 13px; font-weight: 600; }
-.inventory-observation-scope { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 4px; }
 .inventory-observation-asof { margin-top: 12px; color: var(--text-secondary); font-size: 11px; }
 .inventory-observation-metrics {
-  margin: 12px 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
-  border-block: 1px solid var(--border-color);
+  margin: 12px 0 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-top: 1px solid var(--border-color);
 }
 .inventory-observation-metrics > div { padding: 10px 6px; min-width: 0; }
 .inventory-observation-metrics dd {
@@ -80,6 +79,9 @@
 }
 .inventory-observation-metrics .inventory-metric-detail { padding: 0; color: var(--text-secondary); font-size: 11px; font-weight: 400; }
 .inventory-observation-metrics .metric-low dt + dd { color: var(--amber); }
+.inventory-observation-health { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0 0 12px; padding: 0 6px 9px; border-bottom: 1px solid var(--border-color); }
+.inventory-observation-health > div { display: flex; align-items: baseline; gap: 5px; }
+.inventory-observation-health dd { font-size: 12px; font-variant-numeric: tabular-nums; }
 .inventory-observation-result { color: var(--success); font-size: 12px; align-items: flex-start; line-height: 1.55; }
 .inventory-observation-result.is-warning { color: var(--amber); }
 .inventory-observation-result svg { flex: none; margin-top: 1px; }
@@ -110,6 +112,4 @@
 @media (max-width: 560px) {
   .inventory-trigger-rules { grid-template-columns: 1fr; gap: 12px; }
   .inventory-trigger-rule + .inventory-trigger-rule { border-left: 0; padding: 0; }
-  .inventory-observation-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .inventory-observation-metrics > div:nth-child(n+3) { border-top: 1px solid var(--border-color); }
 }

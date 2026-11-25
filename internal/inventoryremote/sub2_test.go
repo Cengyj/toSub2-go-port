@@ -153,6 +153,30 @@ func TestScopedInventoryCountsVisibleOAuthAcrossGroups(t *testing.T) {
 		})
 	}
 }
+
+func TestScopedInventoryIgnoresForeignRowsInMixedResponse(t *testing.T) {
+	oauth := subRow(7)
+	oauth["group_ids"] = []int{7}
+	apiKey := subRow(8)
+	apiKey["type"] = "apikey"
+	delete(apiKey, "group_ids")
+	otherProvider := subRow(9)
+	otherProvider["platform"] = "anthropic"
+	a := subFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/admin/accounts" || q.Get("type") != "oauth" || q.Get("platform") != "openai" {
+			t.Errorf("unexpected inventory request: %s %s", r.Method, r.URL.RequestURI())
+		}
+		sendJSON(w, map[string]any{"code": 0, "data": map[string]any{
+			"items": []any{apiKey, oauth, otherProvider}, "total": 3, "page": 1, "page_size": 100,
+		}})
+	})
+	o, err := a.Observe(t.Context(), 7)
+	if err != nil || !o.Complete || len(o.Records) != 1 || o.Records[0].RemoteID != "7" || !o.Records[0].InScope {
+		t.Fatalf("mixed response: count=%d complete=%v err=%v", len(o.Records), o.Complete, err)
+	}
+}
+
 func TestSubQuotaOwnerDoesNotUseGenericOIDCSubject(t *testing.T) {
 	a := syntheticAccount(3)
 	c := mapping(a["credentials"])
@@ -170,7 +194,7 @@ func TestSubQuotaOwnerDoesNotUseGenericOIDCSubject(t *testing.T) {
 }
 
 func TestSubPaginationAndManagerErrorsFenceCreation(t *testing.T) {
-	for _, bad := range []string{"duplicate", "missing", "changed", "page", "no_evidence", "out_of_type", "out_of_platform", "group_missing", "group_invalid", "group_duplicate", "manager_401", "manager_403", "manager_423"} {
+	for _, bad := range []string{"duplicate", "missing", "changed", "page", "no_evidence", "missing_type", "missing_platform", "group_missing", "group_invalid", "group_duplicate", "manager_401", "manager_403", "manager_423"} {
 		t.Run(bad, func(t *testing.T) {
 			var mutations atomic.Int32
 			a := subFixture(t, func(w http.ResponseWriter, r *http.Request) {
@@ -199,10 +223,10 @@ func TestSubPaginationAndManagerErrorsFenceCreation(t *testing.T) {
 						total++
 					case "page":
 						page = 1
-					case "out_of_type":
-						items[0]["type"] = "apikey"
-					case "out_of_platform":
-						items[0]["platform"] = "anthropic"
+					case "missing_type":
+						delete(items[0], "type")
+					case "missing_platform":
+						delete(items[0], "platform")
 					case "group_missing":
 						delete(items[0], "group_ids")
 					case "group_invalid":

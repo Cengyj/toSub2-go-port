@@ -243,10 +243,9 @@ func (c *Client) upsertOAuthAccounts(ctx context.Context, payload any, key strin
 	return result, nil
 }
 
-// The scoped account endpoint paginates only the resources visible to the
-// current key. It reports total rather than a page count.
-// scopedPages validates each response while walking the visible resource set.
-func (c *Client) scopedPages(ctx context.Context, endpoint, filter string) ([]map[string]any, error) {
+// scopedPages validates total, page sizes and ID uniqueness against every
+// received row, retaining only the requested population across pages.
+func (c *Client) scopedPages(ctx context.Context, endpoint, filter string, include func(map[string]any) (bool, error)) ([]map[string]any, error) {
 	const size = 100
 	const limit = 100000
 	rows := []map[string]any{}
@@ -265,7 +264,7 @@ func (c *Client) scopedPages(ctx context.Context, endpoint, filter string) ([]ma
 		items, ok := data["items"].([]any)
 		if !ok || env["code"] != json.Number("0") || !isNumber || !validTotal || total > limit ||
 			data["page_size"] != json.Number("100") || data["page"] != json.Number(strconv.Itoa(page)) ||
-			(expectedTotal >= 0 && total != expectedTotal) || int64(len(items)) != min(int64(size), total-int64(len(rows))) {
+			(expectedTotal >= 0 && total != expectedTotal) || int64(len(items)) != min(int64(size), total-int64(len(seen))) {
 			return nil, errors.New("Sub2API 受限密钥列表分页不完整")
 		}
 		expectedTotal = total
@@ -277,29 +276,22 @@ func (c *Client) scopedPages(ctx context.Context, endpoint, filter string) ([]ma
 				return nil, errors.New("Sub2API 受限列表包含重复或无效的 ID")
 			}
 			seen[id] = true
+			if include != nil {
+				keep, err := include(row)
+				if err != nil {
+					return nil, err
+				}
+				if !keep {
+					continue
+				}
+			}
 			rows = append(rows, row)
 		}
-		if int64(len(rows)) == total {
+		if int64(len(seen)) == total {
 			return rows, nil
 		}
 	}
 	return nil, errors.New("Sub2API 分页超过上限")
-}
-
-func (c *Client) completeOpenAIAccountList(ctx context.Context, filter string) ([]map[string]any, error) {
-	rows, err := c.scopedPages(ctx, "accounts", "&platform=openai"+filter)
-	for _, row := range rows {
-		if row["platform"] != "openai" || stringValue(row["type"]) == "" {
-			return nil, errors.New("Sub2API 受限账户列表返回范围外记录")
-		}
-	}
-	return rows, err
-}
-
-// InventoryOAuthAccounts uses the same authorized, type-filtered population for
-// the page totals and the records. The scoped endpoint ignores group_id.
-func (c *Client) InventoryOAuthAccounts(ctx context.Context) ([]map[string]any, error) {
-	return c.completeOpenAIAccountList(ctx, "&type=oauth")
 }
 
 func nonnegativeInteger(value any) (int64, bool) {

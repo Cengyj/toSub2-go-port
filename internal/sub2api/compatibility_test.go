@@ -112,6 +112,8 @@ func TestScopedAccountPublicRequiresMatchingReceiptAndHidesPrivateFields(t *test
 		{"bare-account", row, false},
 		{"missing-code", `{"data":` + row + `}`, false},
 		{"different-id", `{"code":0,"data":` + strings.Replace(row, `"id":7`, `"id":8`, 1) + `}`, false},
+		{"different-type", `{"code":0,"data":` + strings.Replace(row, `"oauth"`, `"apikey"`, 1) + `}`, false},
+		{"different-platform", `{"code":0,"data":` + strings.Replace(row, `"openai"`, `"anthropic"`, 1) + `}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, tc.body) }))

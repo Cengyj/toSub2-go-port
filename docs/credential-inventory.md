@@ -16,7 +16,7 @@
 
 CPA 与 Sub2API 格式、源版本、调度和额度证据、管理调用的副作用以及隔离实测范围见[目标协议](inventory-protocol.md)。平台密钥、导入格式、冲突处理和性能数据见[库存存储](inventory-storage.md)。
 
-Sub2API 2.25.0 的巡检统计管理密钥可见的 OpenAI OAuth。两条 OAuth 加三条 API Key 时，读到的凭证数为 2。接口缺少当前授权身份或额度窗口时，相应指标显示“待核实”。[新版密钥设置与权限表](inventory-protocol.md)
+在“补充策略”刷新远端观察，可以查看当前号池与来源范围下的“远端 OAuth 记录”，并展开明细核对 Sub2API 账号编号。两条 OpenAI OAuth 加三条 API Key 时，页面显示 2 条。普通账号列表、库存巡检和派发前复核在服务端按 OAuth 类型筛选。页内另列正常凭证数和合计剩余额度，受限接口未提供当前授权健康或额度证据时显示“待核实”。[目标协议与密钥设置](inventory-protocol.md)
 
 ## 库存列表中的时间和巡检状态
 

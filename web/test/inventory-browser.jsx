@@ -118,6 +118,7 @@ const connection = target => {
   return {configured:true, baseUrl:"https://" + target + suffix + ".synthetic.invalid",revision:"saved-"+target+suffix};
 };
 const runs = [], batches = new Map();
+let sub2ObservationOverride = null;
 let downloaded = "", copied = "", delayedTarget = "", releaseRead = null, showStarted = true;
 let holdExecute = false, releaseExecute;
 let releaseManual, manualReads = 0;
@@ -203,7 +204,8 @@ window.fetch = async (raw, options = {}) => {
   if (path.startsWith("targets/")) {
     const [,target,action]=path.split("/"), config=connection(target);
     if (method==="GET") {
-      const response=json({policy:policies[target],connection:config,observation:{at:fixedTime,sourceScope:policies[target].sourceScope,complete:true,countComplete:true,quotaComplete:true,quotaBasis:"sum",normal:11,percent:110,capacity:1.1,abnormal:0,unknown:0,plans:{plus:11},reason:"satisfied",records:[]},lastRun:runs.findLast(row=>row.target===target)});
+      const observation = {at:fixedTime,sourceScope:policies[target].sourceScope,complete:true,observedRecords:11,countComplete:true,quotaComplete:true,quotaBasis:"sum",normal:11,percent:110,capacity:1.1,abnormal:0,unknown:0,plans:{plus:11},reason:"satisfied",records:[]};
+      const response=json({policy:policies[target],connection:config,observation:target==="sub2api" ? sub2ObservationOverride ?? observation : observation,lastRun:runs.findLast(row=>row.target===target)});
       if (delayedTarget===target) {delayedTarget=""; await new Promise(resolve=>{releaseRead=resolve;});}
       return response;
     }
@@ -337,21 +339,23 @@ async function run() {
     {...syntheticAccount(1), extra:{number:JSON.rawJSON("9007199254740993")}}, syntheticAccount(2),
   ]});
   const secondFile = jsonFile("fixture2.json", cpa);
-  const arrayFile = jsonFile("mixed.json", [cpa, syntheticAccount(4), {type:"oauth",platform:"other",credentials:{access_token:secret}}]);
+  const foreign = [{type:"apikey",platform:"openai"}, {type:"apikey",platform:"openai"}, {type:"oauth",platform:"anthropic"}];
+  const arrayFile = jsonFile("mixed.json", [cpa, syntheticAccount(4), ...foreign, {unsupported:{access_token:secret}}]);
+  const foreignFile = jsonFile("other-accounts.json", {type:"sub2api-data",version:1,accounts:foreign});
   const otherFile = new File(["invalid " + secret], "unreadable.json", {type:"application/json"});
   const emptyFile = jsonFile("empty.json", []);
   const unknownFile = jsonFile("version.json", {type:"sub2api-data",version:2,accounts:[syntheticAccount(1)]});
   const readsBeforeDrop = calls.length;
-  dropFiles(stock(), [firstFile, secondFile, arrayFile, otherFile, emptyFile, unknownFile]);
+  dropFiles(stock(), [firstFile, secondFile, arrayFile, otherFile, emptyFile, foreignFile, unknownFile]);
   await until(()=>queueSummary().includes("2 个文件无法统计"),"dropped files did not finish counting");
   for (const [file,expected] of [[firstFile,"2 个账号"],[secondFile,"1 个账号"],[arrayFile,"2 个账号"],
-    [emptyFile,"0 个账号"],[otherFile,"无法统计"],[unknownFile,"无法统计"]]) {
+    [emptyFile,"0 个账号"],[foreignFile,"0 个账号"],[otherFile,"无法统计"],[unknownFile,"无法统计"]]) {
     check(queuedFile(file.name)?.textContent.includes(expected),"wrong preview for " + file.name);
   }
   check(queuedFile(arrayFile.name).textContent.includes("1 项格式未识别"), "mixed array hides unsupported items");
   check(queueSummary().includes("已识别 5 个账号") && queueSummary().includes("1 项格式未识别"), "partial estimate presented as complete");
   check(button("导入凭证（已识别 5 个账号）",dialog())?.disabled === false, "partial-count action omitted the qualifying label or blocked submission");
-  for (const file of [firstFile,secondFile,arrayFile,emptyFile]) hit("移除 "+file.name,dialog());
+  for (const file of [firstFile,secondFile,arrayFile,emptyFile,foreignFile]) hit("移除 "+file.name,dialog());
   await until(()=>button("导入凭证（数量待核实）",dialog())?.disabled === false,"unknown-only action presented an account count or blocked submission");
   check(calls.length===readsBeforeDrop,"preview issued an inventory request before saving");
   check(mutations.length===0 && !dialog().textContent.includes(secret),"drop submitted or exposed queued content");
@@ -558,6 +562,17 @@ async function run() {
   check(document.activeElement === targetSelect(), "policy target switch lost keyboard focus");
   releaseRead(); await delay(); check(!one(".inventory-connection").textContent.includes(connection("cpa").baseUrl),"old target read overwrote new");
   check(one(".inventory-page").textContent.includes("110%"),"capacity incorrectly clamped");
+  const readCount = () => one('[aria-label="OAuth 凭证统计"] dt')?.nextElementSibling?.textContent;
+  sub2ObservationOverride = {at:fixedTime,complete:false,reason:"management_denied"};
+  hit("读取本地状态");
+  await until(()=>readCount()==="待核实" && one(".inventory-observation")?.textContent.includes("目标管理密钥被拒绝"),"denied account list appeared empty");
+  sub2ObservationOverride = {at:fixedTime,complete:false,observedRecords:2,reason:"observation_stale"};
+  hit("读取本地状态");
+  await until(()=>readCount()==="2 条" && one('[aria-label="OAuth 凭证统计"]').textContent.includes("上次观察值"),"expired observation appeared fresh");
+  sub2ObservationOverride = {at:fixedTime,complete:true,observedRecords:0,normal:0,abnormal:0,unknown:0,percent:0,countComplete:true,quotaComplete:true,reason:"count_low"};
+  hit("读取本地状态"); await until(()=>readCount()==="0 条","empty scoped OAuth list was presented as unreadable");
+  sub2ObservationOverride = null;
+  hit("读取本地状态"); await until(()=>readCount()==="11 条","fresh OAuth count did not replace previous snapshot");
   const quantity = () => byLabel("目标正常数量");
   check(scopeSelect()?.value === "all" && one(".inventory-observation-header").textContent.includes("不限来源"),"legacy policy or observation did not default to all sources");
   inputValue(scopeSelect(),"project");

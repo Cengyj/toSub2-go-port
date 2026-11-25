@@ -13,6 +13,12 @@ import (
 func TestScopedMonitorCannotReloginFromDisplayName(t *testing.T) {
 	for _, excluded := range [][]string{nil, {"unknown"}, {"pro"}} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			q := r.URL.Query()
+			if r.Method != http.MethodGet || r.URL.Path != "/api/v1/admin/accounts" || q.Get("platform") != "openai" || q.Get("type") != "oauth" || q.Get("status") != "error" {
+				t.Errorf("unexpected monitor query with exclusions %v: %s %s", excluded, r.Method, r.URL.RequestURI())
+				http.Error(w, "unexpected request", http.StatusBadRequest)
+				return
+			}
 			writeUploadFixture(t, w, map[string]any{"code": 0, "data": map[string]any{"items": []any{
 				map[string]any{"id": 1, "name": "owner@example.test", "status": "error", "platform": "openai", "type": "oauth", "group_ids": []int{2}, "credentials": map[string]any{"model_mapping": map[string]any{}}},
 				map[string]any{"id": 2, "name": "owner@example.test", "status": "error", "platform": "openai", "type": "oauth", "group_ids": []int{5}},

@@ -253,7 +253,7 @@ func (c *Client) Groups(ctx context.Context) (any, error) {
 }
 
 func (c *Client) Proxies(ctx context.Context) (any, error) {
-	rows, err := c.scopedPages(ctx, "proxies", "")
+	rows, err := c.scopedPages(ctx, "proxies", "", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -353,8 +353,8 @@ func (c *Client) AccountPublic(ctx context.Context, id string) (map[string]any, 
 		return nil, err
 	}
 	row, ok := scopedAccountData(raw, id)
-	if !ok {
-		return nil, errors.New("Sub2API 受限账户查询返回的身份或状态无效")
+	if !ok || row["platform"] != "openai" || row["type"] != "oauth" {
+		return nil, errors.New("Sub2API 查询未返回对应的 OpenAI OAuth 账号")
 	}
 	return map[string]any{"id": intValue(row["id"]), "groupIds": readGroupIDs(row), "status": row["status"]}, nil
 }
@@ -371,42 +371,41 @@ func (c *Client) Update(ctx context.Context, id string, payload any) (any, error
 	return map[string]any{"id": intValue(row["id"]), "status": row["status"]}, nil
 }
 
-// ErrorAccounts reads all visible pages before exposing a filtered result.
+// ErrorAccounts reads OpenAI OAuth errors in the visible groups.
 func (c *Client) ErrorAccounts(ctx context.Context, groupIDs []int) ([]map[string]any, error) {
-	return c.openAIAccounts(ctx, groupIDs, true)
+	return c.openAIOAuthAccounts(ctx, groupIDs, true)
 }
 
-// OpenAIAccounts includes healthy records so subscription exclusions also
-// protect another record sharing an email with an error record.
+// OpenAIAccounts includes every visible OpenAI OAuth account status.
 func (c *Client) OpenAIAccounts(ctx context.Context) ([]map[string]any, error) {
-	return c.openAIAccounts(ctx, nil, false)
+	return c.openAIOAuthAccounts(ctx, nil, false)
 }
 
-func (c *Client) openAIAccounts(ctx context.Context, groupIDs []int, errorsOnly bool) ([]map[string]any, error) {
-	filter := ""
+func (c *Client) openAIOAuthAccounts(ctx context.Context, groupIDs []int, errorsOnly bool) ([]map[string]any, error) {
+	filter := "&platform=openai&type=oauth"
 	if errorsOnly {
-		filter = "&status=error"
+		filter += "&status=error"
 	}
-	accounts, err := c.completeOpenAIAccountList(ctx, filter)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]map[string]any, 0, len(accounts))
-	for _, account := range accounts {
-		// Some deployments ignore query filters. Preserve local filtering
-		// after the full list has passed the shared completeness checks.
-		if platform := stringValue(account["platform"]); platform != "" && platform != "openai" {
-			continue
+	return c.scopedPages(ctx, "accounts", filter, func(account map[string]any) (bool, error) {
+		platform := stringValue(account["platform"])
+		kind := stringValue(account["type"])
+		if platform == "" || kind == "" || strings.TrimSpace(platform) != platform || strings.TrimSpace(kind) != kind {
+			return false, errors.New("Sub2API 账号列表缺少可识别的平台或账号类型")
 		}
-		if status := stringValue(account["status"]); errorsOnly && status != "" && status != "error" {
-			continue
+		if platform != "openai" || kind != "oauth" {
+			return false, nil
 		}
-		if len(groupIDs) > 0 && !inGroups(account, groupIDs) {
-			continue
+		if errorsOnly {
+			status := stringValue(account["status"])
+			if strings.TrimSpace(status) == "" {
+				return false, errors.New("Sub2API 未返回 OAuth 账号状态")
+			}
+			if status != "error" {
+				return false, nil
+			}
 		}
-		out = append(out, account)
-	}
-	return out, nil
+		return len(groupIDs) == 0 || inGroups(account, groupIDs), nil
+	})
 }
 func inGroups(account map[string]any, wanted []int) bool {
 	return groupsContain(readGroupIDs(account), wanted)
@@ -436,7 +435,13 @@ func AccountEmail(account map[string]any) string {
 	return ""
 }
 func (c *Client) Accounts(ctx context.Context) (any, error) {
-	return c.completeOpenAIAccountList(ctx, "")
+	return c.OpenAIAccounts(ctx)
+}
+
+// InventoryOAuthAccounts uses the same OAuth-only population as the account
+// reader. The scoped endpoint exposes group membership in each returned row.
+func (c *Client) InventoryOAuthAccounts(ctx context.Context) ([]map[string]any, error) {
+	return c.OpenAIAccounts(ctx)
 }
 
 // ValidateBaseURL exposes the same validation used before every admin request.

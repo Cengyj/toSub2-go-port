@@ -18,9 +18,13 @@
 | 导入 Codex OAuth | `accounts.create`、`accounts.credentials`、`accounts.schedule`。本控制台默认提交会话指纹，需 `accounts.network`，代理和 WebSocket 选项也使用该权限。模型白名单还需 `accounts.models.write`，更新时显式指定分组还需 `accounts.groups`。 |
 | 读取分组或代理选项 | 对应的 `groups.models.read` 或全站 `groups.read`，以及 `proxies.read`。每项查询独立鉴权。 |
 
-补充策略使用该密钥授权范围内的 OpenAI OAuth 账号。号池编号为 0 时包含所有可见 OAuth 和其中的未分组账号。例如，两条可见 OAuth 与三条 API Key 共存时，“已发现”显示 2 条，其中只有一条属于号池 7 时，选中该号池显示 1 条。管理密钥无法读取的 OAuth 位于本轮统计与查重范围之外。
+补充策略统计管理密钥可见、由 Sub2API 标为 OpenAI OAuth 的账号记录。号池编号为 0 时包含所有可见号池和其中的未分组账号。两条 OAuth 与三条 API Key 共存时，“远端 OAuth 记录”显示 2 条。如果只有一条 OAuth 属于号池 7，选中该号池显示 1 条。管理密钥无法读取的 OAuth 位于本轮统计与查重范围之外。
 
-Sub2API 先按 `accounts.read`、平台和账号类型筛选，再统计 `total`，按账号 ID 升序返回每页记录。受限列表处理器忽略请求中的 `group_id`，库存取齐全部页后，再按返回的可见 `group_ids` 筛选号池。页码、页大小、总数、每页条数、账号类型、ID 唯一性或分组数据核对失败时，本轮报告范围待核实并暂停自动修改。密钥只需要相应的账号读取权限即可完成巡检。[受限列表处理器](https://github.com/Cengyj/sub2api/blob/d2b22bc5520388ee435278f08d634ed0c878f75e/backend/internal/handler/admin/custom_admin_key_accounts.go#L79-L101) · [筛选、计数与分页](https://github.com/Cengyj/sub2api/blob/d2b22bc5520388ee435278f08d634ed0c878f75e/backend/internal/repository/custom_admin_key_scope.go#L20-L51)
+普通账号列表、库存巡检与自动派发前复核在每页请求中传入 `platform=openai&type=oauth`。号池错误检查另传 `status=error`。数据库先应用这两个类型条件和 `accounts.read` 可见范围，再对同一查询计数并按 ID 升序分页。受限列表接口只返回可见的 `group_ids`，库存取齐各页后按所选号池筛选。巡检只使用这个账号列表接口。[受限列表处理器](https://github.com/Cengyj/sub2api/blob/d2b22bc5520388ee435278f08d634ed0c878f75e/backend/internal/handler/admin/custom_admin_key_accounts.go#L79-L101) · [平台与类型条件](https://github.com/Cengyj/sub2api/blob/d2b22bc5520388ee435278f08d634ed0c878f75e/backend/internal/repository/account_repo.go#L1509-L1517) · [可见范围、计数与分页](https://github.com/Cengyj/sub2api/blob/d2b22bc5520388ee435278f08d634ed0c878f75e/backend/internal/repository/custom_admin_key_scope.go#L20-L51)
+
+若响应意外包含其他类型，客户端按原始响应核对页码、页大小、总数、条数和 ID 唯一性，只保留明确匹配的 OAuth。整页都是其他类型时继续读取下一页。平台或类型缺失、分页矛盾、OAuth 分组数据无效时，巡检报告范围待核实并暂停自动修改。
+
+每个远端编号对应一条数据库账号记录。上游支持与父账号共用授权的 Spark 影子账号，两者都可以标为 OAuth。受限列表隐藏父子关联与授权身份，因此本控制台分别展示远端记录数、已证实的正常凭证数和独立额度。名称或账号编号无法证明独立额度。[Spark 账号与授权归属](https://github.com/Cengyj/sub2api/blob/d2b22bc5520388ee435278f08d634ed0c878f75e/backend/internal/service/openai_quota_service.go#L20) · [受限响应字段](https://github.com/Cengyj/sub2api/blob/d2b22bc5520388ee435278f08d634ed0c878f75e/backend/internal/handler/admin/custom_admin_key_accounts.go#L18-L50)
 
 升级后的当前策略页等待按 OAuth 范围取得新观察。过去用 OpenAI 全站监控与账号列表比对的记录保存在运行历史。旧版因监控权限或范围差异产生的暂停会在下次操作时重新判断。管理连接实际返回的 401、403 或 423 仍需按提示核对。
 
@@ -67,8 +71,8 @@ Sub2API 的 2026-11-25 测量使用按 OAuth 类型过滤的分页接口，CPA �
 
 | 目标与记录数 | HTTP 请求 / 轮 | 最大并行请求 | 观察 p50 / p95（ms） | 累计分配 p50 / p95（MiB） | 轮末堆内存 p50 / p95（MiB） | 夹具关闭 p50 / p95（ms） |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Sub2API 100 | 1 | 1 | 0.776 / 1.081 | 0.673 / 0.708 | 2.313 / 3.183 | 0.010 / 0.021 |
-| Sub2API 1000 | 10 | 1 | 7.997 / 11.93 | 6.527 / 6.782 | 4.667 / 5.123 | 0.010 / 0.022 |
+| Sub2API 100 | 1 | 1 | 1.059 / 1.561 | 0.588 / 0.698 | 2.485 / 3.162 | 0.009 / 0.018 |
+| Sub2API 1000 | 10 | 1 | 7.081 / 8.120 | 6.290 / 6.523 | 4.802 / 5.496 | 0.008 / 0.009 |
 | CPA 100 | 101 | 4 | 7.343 / 7.681 | 7.819 / 8.088 | 2.118 / 2.550 | 0.006 / 0.008 |
 | CPA 1000 | 1010 | 4 | 47.91 / 50.61 | 54.87 / 55.75 | 6.294 / 7.578 | 0.007 / 0.009 |
 

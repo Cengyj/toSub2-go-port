@@ -67,7 +67,7 @@ function CheckSummary({observation, policy, waiting, showRules, rechecked}) {
   const prefix = rechecked ? "起始" : "";
   return <span className="inventory-run-metrics">
     <span className="inventory-run-metric">
-      <span className="inventory-run-label">{rechecked ? "起始 OAuth 凭证" : "读到的 OAuth 凭证"}</span>
+      <span className="inventory-run-label">{rechecked ? "起始 OAuth 记录" : "远端 OAuth 记录"}</span>
       <span className="inventory-run-value">{observedValue(observation, waiting)}</span>
       {observation && !observation.complete && Number.isInteger(observation.observedRecords) && <small>范围待核实</small>}
     </span>
@@ -88,7 +88,7 @@ function RunObservation({title, observation, policy, showRules, recheck = false}
   return <section className="inventory-run-observation" aria-label={title}>
     <div className="inventory-run-subheading"><h4>{title}</h4><time dateTime={observation.at}>{timeText(observation.at)}</time></div>
     {recheck && <dl className="inventory-run-observation-values">
-      <div><dt>读到的 OAuth 凭证</dt><dd>{observedValue(observation, false)}</dd></div>
+      <div><dt>远端 OAuth 记录</dt><dd>{observedValue(observation, false)}</dd></div>
       {[["正常数量", count], [quotaLabel(observation, policy), quota]].map(([label, metric]) => <div key={label}>
         <dt>{label}</dt><dd>{metric.value}{showRules && metric.verdict && <span data-tone={metric.tone}> · {metric.verdict}</span>}</dd>
       </div>)}
@@ -101,7 +101,6 @@ function RunObservation({title, observation, policy, showRules, recheck = false}
       {observation.complete && Number.isInteger(observation.unknown) && <span>未知 {amount(observation.unknown, "条")}</span>}
     </p>
     {plans.length > 0 && <p className="inventory-run-plans">套餐构成 {plans.map(([plan, count]) => (plan || "未知套餐") + " × " + numberText.format(count)).join(" · ")}</p>}
-    {observation.scopeMismatch && <p className="inventory-run-evidence">此历史记录使用旧版全站监控核对方式。</p>}
   </section>;
 }
 

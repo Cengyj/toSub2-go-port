@@ -1,4 +1,11 @@
 // Count declared account shapes only. The protected importer validates each original file.
+const otherSub2Types = new Set(["apikey", "setup-token", "upstream", "gateway", "bedrock", "service_account"]);
+
+function excludedAccount(entry) {
+  if (typeof entry?.platform !== "string" || !entry.platform.trim()) return false;
+  return otherSub2Types.has(entry.type) || (entry.type === "oauth" && entry.platform !== "openai");
+}
+
 function accountFormat(entry, inSub2Envelope) {
   if (!entry || typeof entry !== "object" || Array.isArray(entry)) return "";
   for (const field of ["platform", "provider"]) {
@@ -34,14 +41,15 @@ function summarizeDocument(doc) {
     format = "Sub2API";
     inSub2Envelope = true;
   } else {
+    if (excludedAccount(doc)) return {format: "Sub2API", count: 0};
     format = accountFormat(doc, false);
     return format ? {format, count: 1} : {reason: "未识别到支持的账号格式"};
   }
-  let count = 0;
+  let count = 0, unrecognized = 0;
   for (const entry of entries) {
     if (accountFormat(entry, inSub2Envelope)) count++;
+    else if (!excludedAccount(entry)) unrecognized++;
   }
-  const unrecognized = entries.length - count;
   return {format, count: count || !unrecognized ? count : null, unrecognized};
 }
 

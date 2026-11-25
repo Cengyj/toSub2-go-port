@@ -65,21 +65,25 @@ async function test() {
   change(select("管理目标"),"sub2api");
   await until(()=>select("统计数据来源")?.value==="all" &&
     find('[aria-label="Sub2API 补充策略设置"] .inventory-connection strong')?.textContent.includes("127.0.0.1"),"Sub2API policy or source did not load");
-  const seenScope = () => find(".inventory-observation-scope")?.textContent || "";
+  const observationFact = label => [...section().querySelectorAll('[aria-label="远端观察"] dt')]
+    .find(node => node.textContent === label)?.nextElementSibling?.textContent;
+  const visibleOAuthIDs = () => [...section().querySelectorAll(".inventory-observed-list .inventory-record > summary")]
+    .map(node => node.firstElementChild.textContent).sort();
   await click("刷新远端观察");
-  await until(()=>seenScope().includes("范围内 2 条"),"expected two OAuth credentials out of five OpenAI accounts");
-  check(!section().textContent.includes("仅见于监控") && !section().textContent.includes("监控总数"),"API keys appeared in the OAuth observation");
+  await until(()=>observationFact("远端 OAuth 记录")==="2 条","expected two OAuth credentials out of five OpenAI accounts");
+  find(".inventory-observed-list > summary").click();
+  check(find(".inventory-observed-list").open && visibleOAuthIDs().join(",")==="账号 #31,账号 #32","OAuth detail rows differ from the counted accounts");
+  check(observationFact("状态未知")==="2" && observationFact("正常凭证")==="待核实" && observationFact("合计剩余额度")==="待核实",
+    "a complete list of two OAuth accounts was presented as proof of health or quota");
   const group=[...section().querySelectorAll("label")].find(node=>node.textContent.includes("Sub2API 号池编号")).querySelector("input");
   group.closest("details").querySelector("summary").click();
   change(group,"7");
   await click("保存策略");
-  await until(()=>section().textContent.includes("策略已保存并读回确认") && !seenScope().includes("范围内 2 条"),"previous instance observation persisted after switching to a group");
+  await until(()=>section().textContent.includes("策略已保存并读回确认") && !observationFact("远端 OAuth 记录"),"previous instance observation persisted after switching to a group");
   await click("刷新远端观察");
-  await until(()=>seenScope().includes("范围内 1 条"),"selected group could not be observed independently");
-  check(find(".inventory-observation-scope")?.textContent.includes("范围内 1 条"),"verified group record count was not shown separately");
-  const scopedStats = [...find(".inventory-observation-metrics").querySelectorAll("dt")];
-  check(scopedStats.find(n=>n.textContent==="未知")?.nextElementSibling.textContent==="1","selected group did not show its unknown account");
-  check(scopedStats.filter(n=>["正常凭证","合计剩余额度"].includes(n.textContent)).every(n=>n.nextElementSibling.textContent==="待核实") && (await counts()).creates===0, "redacted account counted or uploaded");
+  await until(()=>observationFact("远端 OAuth 记录")==="1 条","selected group could not be observed independently");
+  check(visibleOAuthIDs().join(",")==="账号 #31" && observationFact("状态未知")==="1" && (await counts()).sub2Creates===0,
+    "group-specific record, health state or write count incorrect");
   change(select("管理目标"),"cpa");
   await until(()=>find('[aria-label="CPA 补充策略设置"] .inventory-connection strong')?.textContent.includes("127.0.0.1"),"CPA connection unavailable");
   const quantity=[...section().querySelectorAll("label")].find(node=>node.textContent.includes("目标正常数量")).querySelector("input");
@@ -142,7 +146,7 @@ async function test() {
   const value = (row, label) => metric(row, label)?.querySelector(".inventory-run-value")?.textContent;
   const verdict = (row, label) => metric(row, label)?.querySelector("small")?.textContent;
   const dispatchSummary = dispatch.querySelector("summary");
-  check(!dispatch.open && value(dispatchSummary,"起始 OAuth 凭证")==="3 条" &&
+  check(!dispatch.open && value(dispatchSummary,"起始 OAuth 记录")==="3 条" &&
     value(dispatchSummary,"起始正常数量")==="3 条" && verdict(dispatchSummary,"起始正常数量")==="目标 3 条 · 已达标" &&
     value(dispatchSummary,"起始合计剩余额度")==="23%" && verdict(dispatchSummary,"起始合计剩余额度")==="阈值 30% · 未达标",
     "run summary lost its starting data or compared against the current policy");
@@ -158,8 +162,8 @@ async function test() {
     row.querySelector("summary").textContent.includes("Sub2API · 刷新远端观察") &&
     row.querySelector(".inventory-run-context")?.textContent.includes("Sub2API 密钥可见的全部号池及未分组账号"));
   const scopeSummary = scopeRun?.querySelector("summary");
-  check(scopeSummary && scopeRun.textContent.includes("未知 2 条") && value(scopeSummary,"读到的 OAuth 凭证")==="2 条" &&
-    !verdict(scopeSummary,"读到的 OAuth 凭证") &&
+  check(scopeSummary && scopeRun.textContent.includes("未知 2 条") && value(scopeSummary,"远端 OAuth 记录")==="2 条" &&
+    !verdict(scopeSummary,"远端 OAuth 记录") &&
     value(scopeSummary,"正常数量")==="待核实" && value(scopeSummary,"合计剩余额度")==="待核实",
     "incomplete run claimed zero or substituted the monitor total for OAuth records");
   await click("库存");

@@ -35,34 +35,35 @@ export function Observation({observation, policy, target, refreshButton}) {
   const reasonWarning = reason !== "satisfied";
   const countMeasured = observed && observation.countComplete && Number.isFinite(observation.normal);
   const quotaMeasured = observed && observation.quotaComplete && Number.isFinite(observation.percent);
-  const showSub2Accounts = target === "sub2api" && observed && Number.isInteger(observation.observedRecords);
+  const hasReadCount = Number.isInteger(observation?.observedRecords) && observation.observedRecords >= 0;
+  const readCountDetail = reason === "observation_stale" ? "上次观察值" : incomplete && hasReadCount ? "已读条目，范围待核实" : "";
   return <section className="inventory-observation" aria-label="远端观察">
     <header className="inventory-observation-header">
-      <div><span>远端统计范围</span><strong>{source || "来源待核实"} · {scope}</strong></div>{refreshButton}
+      <div><span>{target === "sub2api" ? "OpenAI OAuth" : "Codex OAuth"} 统计范围</span><strong>{source || "来源待核实"} · {scope}</strong></div>{refreshButton}
     </header>
-    <div className="inventory-observation-scope">
-      <span>OpenAI / Codex OAuth{showSub2Accounts && " · " + (observation.complete ? "范围内 " : "已读到 ") + metric(observation.observedRecords) + " 条"}</span>
-    </div>
     {observed ? <>
       <div className="inventory-observation-asof"><Clock3 size={13} aria-hidden="true"/>观察时间 <time dateTime={asOf}>{timeText(asOf)}</time></div>
-      <dl className="inventory-observation-metrics">
+      <dl className="inventory-observation-metrics" aria-label="OAuth 凭证统计">
+        <ObservationMetric title="远端 OAuth 记录" value={hasReadCount ? metric(observation.observedRecords) + " 条" : "待核实"} detail={readCountDetail}/>
         <ObservationMetric title="正常凭证" value={countMeasured ? metric(observation.normal) : "待核实"}
           detail={policy.countEnabled ? "数量目标 " + policy.targetCount + " 条" : "数量条件已关闭"} tone={observation.countLow ? "low" : null}/>
         <ObservationMetric title="合计剩余额度" value={quotaMeasured ? metric(observation.percent) + "%" : "待核实"}
           detail={policy.quotaEnabled ? "合计阈值 " + policy.thresholdPercent + "%" : "额度条件已关闭"} tone={observation.quotaLow ? "low" : null}/>
-        <ObservationMetric title="异常" value={observation.complete ? metric(observation.abnormal) : "待核实"} tone={observation.complete && observation.abnormal > 0 ? "low" : null}/>
-        <ObservationMetric title="未知" value={observation.complete ? metric(observation.unknown) : "待核实"}/>
+      </dl>
+      <dl className="inventory-observation-health" aria-label="OAuth 状态分布">
+        <div><dt>异常</dt><dd>{observation.complete ? metric(observation.abnormal) : "待核实"}</dd></div>
+        <div><dt>状态未知</dt><dd>{observation.complete ? metric(observation.unknown) : "待核实"}</dd></div>
       </dl>
       {reason && <div className={"inventory-observation-result" + (reasonWarning ? " is-warning" : "")}>
         {reasonWarning ? <CircleAlert size={15} aria-hidden="true"/> : <CheckCircle2 size={15} aria-hidden="true"/>}<span>{reasonText(reason)}</span>
       </div>}
-      <Notice warning>{incomplete ? "本轮远端观察未完成，自动补充和清理已暂停。" : observation.identitiesRedacted
-        ? rows.length > 0 && "Sub2API 提供了调度状态，未提供授权身份和额度窗口。凭证健康与剩余额度待核实。"
+      <Notice warning>{incomplete ? reason !== "observation_stale" && reason !== "management_denied" && "本轮远端观察未完成，请重新刷新观察。"
+        : observation.identitiesRedacted ? observation.unknown > 0 && "Sub2API 列表仅提供调度状态，授权健康和剩余额度待核实。"
         : quotaIncomplete && reason !== "quota_incomplete" ? "本轮汇总额度无法确认。可展开各项查看额度窗口。" : ""}</Notice>
       {plans.length > 0 && <div className="inventory-observation-plans"><span>套餐构成</span>{plans.map(([plan,count]) => <span key={plan}>{plan || "未知套餐"} × {count}</span>)}</div>}
-      {rows.length > 0 && <details className="inventory-observed-list"><summary>查看范围内的 {rows.length} 条观察<ChevronDown size={15} aria-hidden="true"/></summary>
-        {rows.slice((effectivePage-1)*25,effectivePage*25).map((row,i) => <details className="inventory-record" key={(row.remoteId || "") + ":" + i}>
-          <summary><span>{row.email || row.userId || row.remoteId || "身份待核实"}</span><span>{remoteState(row.state).label}</span></summary>
+      {rows.length > 0 && <details className="inventory-observed-list"><summary>查看 OAuth 账号明细（{rows.length} 条）<ChevronDown size={15} aria-hidden="true"/></summary>
+        {rows.slice((effectivePage-1)*25,effectivePage*25).map((row,i) => <details className="inventory-record" key={row.remoteId || i}>
+          <summary><span>{target === "sub2api" && row.remoteId ? "账号 #" + row.remoteId : row.email || row.userId || row.remoteId || "身份待核实"}</span><span>{remoteState(row.state).label}</span></summary>
           <dl className="inventory-facts"><div><dt>远端编号</dt><dd>{row.remoteId || "待核实"}</dd></div>
             <div><dt>状态原因</dt><dd>{reasonText(row.reason)}</dd></div>
             <div><dt>证据来源</dt><dd>{row.source || "—"}</dd></div>

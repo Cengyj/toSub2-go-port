@@ -511,13 +511,9 @@ func (s *MonitorService) Check(ctx context.Context, trigger string) (MonitorSumm
 	if hooks.PausedPending != nil {
 		sum.AutoUploadPaused = hooks.PausedPending(ctx)
 	}
-	var accounts []map[string]any
-	var e error
-	if len(cfg.ExcludedPlanTypes) > 0 {
-		accounts, e = client.OpenAIAccounts(ctx)
-	} else {
-		accounts, e = client.ErrorAccounts(ctx, nil)
-	}
+	// The scoped DTO exposes scheduling errors but no grant or plan identity.
+	// Plan exclusions apply to recovery, and do not require reading healthy rows.
+	accounts, e := client.ErrorAccounts(ctx, nil)
 	if e != nil {
 		sum.Error = SafeError(e)
 		s.recordResult(sum, e)
