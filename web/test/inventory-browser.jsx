@@ -579,6 +579,22 @@ async function run() {
   await until(()=>readCount()==="2 条" && one('[aria-label="OAuth 凭证统计"]').textContent.includes("上次观察值"),"expired observation appeared fresh");
   sub2ObservationOverride = {at:fixedTime,complete:true,observedRecords:0,normal:0,abnormal:0,unknown:0,percent:0,countComplete:true,quotaComplete:true,reason:"count_low"};
   hit("读取本地状态"); await until(()=>readCount()==="0 条","empty scoped OAuth list was presented as unreadable");
+  const observedRows = Array.from({length:27},(_,i)=>({remoteId:String(i+1),state:"unknown",inScope:true,observedAt:fixedTime}));
+  sub2ObservationOverride = {at:fixedTime,complete:true,observedRecords:27,countComplete:false,quotaComplete:false,
+    normal:0,abnormal:0,unknown:27,reason:"count_incomplete",records:observedRows};
+  hit("读取本地状态");
+  const accounts=await until(()=>one('[aria-label="OAuth 账号明细"]'),"observation did not show the account list");
+  const accountLabels=()=>[...accounts.querySelectorAll("details > summary")].filter(node=>node.offsetWidth>0).map(node=>node.querySelector("bdi").textContent);
+  await until(()=>accountLabels().length===5,"initial observation did not show the first five accounts");
+  check(accountLabels()[0]==="账号 #1" && accountLabels()[4]==="账号 #5","initial account range was incorrect");
+  const beforeBrowsing=mutations.length;
+  hit("查看全部",accounts);
+  await until(()=>accountLabels().length===25,"expanded observation did not show its full first page");
+  hit("下一页",accounts);
+  await until(()=>accountLabels().join(",")==="账号 #26,账号 #27","observed accounts on the second page were incorrect");
+  hit("只看前 5 条",accounts);
+  await until(()=>accountLabels().length===5 && accountLabels()[0]==="账号 #1","collapse retained a later page");
+  check(mutations.length===beforeBrowsing,"expanding or paging the observation contacted the remote");
   sub2ObservationOverride = null;
   hit("读取本地状态"); await until(()=>readCount()==="11 条","fresh OAuth count did not replace previous snapshot");
   const quantity = () => byLabel("目标正常数量");
