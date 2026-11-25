@@ -12,41 +12,83 @@
 .row-action-stack .row-delete-button { color: var(--danger); }
 .row-action-stack .row-delete-button:hover:not(:disabled) { color: var(--danger); background: var(--danger-soft); border-color: var(--danger-border); }
 .batch-dialog.relogin-action-dialog { width: min(540px, 100%); }
+.modal-backdrop:has(> .account-upload-dialog) {
+  padding: 8px;
+  background: rgb(0 0 0 / 50%);
+  backdrop-filter: blur(4px);
+}
 .batch-dialog.account-upload-dialog {
-  width: min(480px, 100%);
+  --upload-surface: light-dark(#fff, #1e293b);
+  --upload-line: light-dark(#e5e7eb, #334155);
+  --upload-title: light-dark(#111827, #fff);
+  --upload-ink: light-dark(#374151, #e2e8f0);
+  --upload-muted: light-dark(#4b5563, #cbd5e1);
+  --upload-hover: light-dark(#f3f4f6, #334155);
+  --upload-inset: 16px;
+  --upload-block: 12px;
+  width: min(512px, 100%);
+  max-height: 95dvh;
   padding: 0;
   display: grid;
   grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
   overflow: hidden;
+  color: var(--upload-ink);
+  background: var(--upload-surface);
+  border: 1px solid var(--upload-line);
+  border-radius: 16px;
+  box-shadow: 0 25px 50px -12px rgb(0 0 0 / 25%);
 }
 .account-upload-dialog .dialog-header, .account-upload-dialog .dialog-footer {
   position: static;
   margin: 0;
-  padding: 16px var(--dialog-padding);
+  padding: var(--upload-block) var(--upload-inset);
+  background: var(--upload-surface);
+  border-color: var(--upload-line);
 }
 .account-upload-dialog .dialog-header { align-items: center; }
-.account-upload-dialog .dialog-header > button { flex-shrink: 0; }
+.account-upload-dialog .dialog-header h2 { color: var(--upload-title); font-size: 18px; letter-spacing: 0; }
+.account-upload-dialog .dialog-header .icon-button { flex-shrink: 0; border: 0; color: var(--upload-muted); background: transparent; }
+.account-upload-dialog .dialog-header .icon-button:hover { background: var(--upload-hover); }
+.account-upload-dialog .dialog-footer { gap: 12px; }
+.account-upload-dialog .primary-button, .account-upload-dialog .secondary-button {
+  padding: 9px 16px;
+  border-radius: 12px;
+  font-size: 14px;
+  font-weight: 500;
+}
+.account-upload-dialog .primary-button { color: #fff; background: linear-gradient(to right, #0d9488, #0f766e); border-color: transparent; box-shadow: 0 3px 7px rgb(13 148 136 / 24%); }
+.account-upload-dialog .primary-button:hover:not(:disabled) { background: linear-gradient(to right, #0f8177, #115e59); }
+.account-upload-dialog .secondary-button { color: var(--upload-ink); background: var(--upload-surface); border-color: var(--upload-line); }
+.account-upload-dialog .secondary-button:hover:not(:disabled) { background: var(--upload-hover); }
+.account-upload-dialog :is(button, input):focus-visible { outline: 2px solid #0d9488; outline-offset: 2px; }
 .account-upload-body {
   display: grid;
   align-content: start;
-  gap: 14px;
+  gap: 16px;
   min-height: 0;
-  padding: 20px var(--dialog-padding);
+  padding: var(--upload-block) var(--upload-inset);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+.account-upload-body > p { margin: 0; }
+.account-upload-body > #manual-upload-summary { color: var(--upload-muted); font-size: 14px; }
 .account-upload-body .upload-target-picker { margin: 0; }
+.account-upload-body .upload-target-fieldset legend { color: var(--upload-ink); font-size: 14px; font-weight: 500; }
+.account-upload-body .upload-target-options { display: flex; flex-wrap: wrap; gap: 4px 24px; }
 .account-upload-body .upload-target-choice {
-  min-height: 64px;
-  padding: 11px 14px;
-  flex-direction: row-reverse;
-  justify-content: space-between;
-  background: var(--floating-surface);
+  min-height: 30px;
+  padding: 2px 0;
+  gap: 8px;
+  color: var(--upload-ink);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
-.account-upload-body .upload-target-choice:hover:not(.is-disabled) { border-color: var(--border-hover); }
-.account-upload-body .upload-target-choice.is-selected { background: var(--accent-soft); border-color: var(--accent-text); }
-.account-upload-body .upload-target-choice.is-selected:hover { border-color: var(--accent-text); }
-.account-upload-body .upload-target-copy > span { font-size: 11px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.account-upload-body .upload-target-choice:focus-within { outline: none; }
+.account-upload-body .upload-target-choice input { accent-color: #0d9488; }
+.account-upload-body .upload-target-copy { flex-direction: row; flex-wrap: wrap; align-items: baseline; gap: 5px; }
+.account-upload-body .upload-target-copy strong { font-size: 14px; font-weight: 500; }
+.account-upload-body .upload-target-copy > span { font-size: 12px; color: var(--upload-muted); overflow-wrap: anywhere; }
 .account-upload-effect, .account-upload-problem {
   display: flex;
   align-items: flex-start;
@@ -56,12 +98,12 @@
   line-height: 1.65;
   overflow-wrap: anywhere;
 }
-.account-upload-effect { color: var(--text-secondary); }
+.account-upload-effect { color: var(--upload-muted); }
 .account-upload-problem { padding: 10px 12px; color: var(--amber); background: var(--amber-soft); border-radius: var(--radius-md); }
 .account-upload-effect svg, .account-upload-problem svg { flex: 0 0 15px; margin-top: 2px; }
 .account-upload-settings { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-@media (max-width: 360px) {
-  .account-upload-body .upload-target-options { grid-template-columns: 1fr; }
+@media (min-width: 640px) {
+  .batch-dialog.account-upload-dialog { --upload-inset: 24px; --upload-block: 16px; max-height: 90dvh; }
 }
 .authorization-method-picker { min-width: 0; margin: 16px 0; padding: 0; border: 0; }
 .authorization-method-picker legend { margin-bottom: 9px; padding: 0; color: var(--text-primary); font-size: 12px; font-weight: 600; }

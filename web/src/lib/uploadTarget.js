@@ -1,4 +1,5 @@
 export const UPLOAD_TARGET_PREFERENCE_KEY = "tosub2.upload-target-v1";
+export const sub2UploadEffect = "已有账号将更新授权，并按服务配置调整密钥可管理的号池。";
 
 export function normalizeUploadTarget(value) { return value === "cpa" ? "cpa" : "sub2api"; }
 export function uploadTargetLabel(value) { return normalizeUploadTarget(value) === "cpa" ? "CPA" : "Sub2API"; }

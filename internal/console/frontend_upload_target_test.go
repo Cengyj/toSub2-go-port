@@ -170,7 +170,8 @@ const choices=RepairUI.UploadTargetPicker(picker.props);
 assert(content(choices).includes("已配置")&&content(choices).includes("配置待核实"),"destination options hide configuration state");
 findMatching(choices,node=>node.type==="input"&&node.props.value==="sub2api").props.onChange({target:{checked:true}});assert(changed==="sub2api","radio does not change destination");
 tree=RepairUI.ManualUploadDialog({...props,action:{...props.action,target:"sub2api"},problem:""});
-assert(content(tree).includes("保留原有号池配置")&&!findButton(tree,"上传到 Sub2API").props.disabled,"Sub2 destination lost its operation semantics");
+const sub2Hint=content(tree);
+assert(sub2Hint.includes("授权")&&sub2Hint.includes("号池")&&sub2Hint.includes("可管理")&&sub2Hint.includes("更新")&&!findButton(tree,"上传到 Sub2API").props.disabled,"Sub2 destination must explain the grant and scoped group update");
 find(tree,"form").props.onSubmit({preventDefault(){}});assert(sends===1,"valid form did not submit");
 `)
 }

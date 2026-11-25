@@ -33,7 +33,7 @@ import {
   writeLocalTextSetting,
 } from "./lib/console.js";
 import { browserTimeZone } from "./lib/accountExpiration.js";
-import { uploadTargetLabel } from "./lib/uploadTarget.js";
+import { sub2UploadEffect, uploadTargetLabel } from "./lib/uploadTarget.js";
 import { CPASettings } from "./components/cpa-settings.jsx";
 import { ManualUploadDialog } from "./components/upload-target.jsx";
 import { useCPASettings } from "./hooks/cpaSettings.js";
@@ -448,7 +448,7 @@ export function App() {
                 </button>
               )}
               {anyUploadAvailable && (
-                <button type="button" className="secondary-button bulk-button" aria-label={chooseManualUploadTarget ? "选择上传目标" : `上传 ${uploadTargetLabel(manualUploadTarget)}`} onClick={() => requestManualUpload([...selectedJobIds])} disabled={!canUploadSelected || Boolean(batchAction)} title={uploadBlockedSelected ? "请等待选中账号的当前流程结束或完成本地保存" : chooseManualUploadTarget ? "选择 Sub2API 或 CPA 后上传选中账号" : manualUploadTarget === "cpa" ? "推送选中账号到 CPA；同名授权文件将替换，使用当前优先级和权重" : "上传选中账号；已有账号更新授权并保留配置"}>
+                <button type="button" className="secondary-button bulk-button" aria-label={chooseManualUploadTarget ? "选择上传目标" : `上传 ${uploadTargetLabel(manualUploadTarget)}`} onClick={() => requestManualUpload([...selectedJobIds])} disabled={!canUploadSelected || Boolean(batchAction)} title={uploadBlockedSelected ? "请等待选中账号的当前流程结束或完成本地保存" : chooseManualUploadTarget ? "选择 Sub2API 或 CPA 后上传选中账号" : manualUploadTarget === "cpa" ? "推送选中账号到 CPA；同名授权文件将替换，使用当前优先级和权重" : sub2UploadEffect}>
                   {batchAction === "upload" ? <LoaderCircle className="spin" size={15} /> : <Send size={15} />}
                   上传
                 </button>

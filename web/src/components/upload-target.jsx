@@ -1,7 +1,7 @@
 import React from "react";
-import { CircleAlert, FileText, Send, X } from "lucide-react";
+import { CircleAlert, Send, X } from "lucide-react";
 import { DialogFrame } from "./ui.jsx";
-import { normalizeUploadTarget, uploadTargetLabel } from "../lib/uploadTarget.js";
+import { normalizeUploadTarget, sub2UploadEffect, uploadTargetLabel } from "../lib/uploadTarget.js";
 
 export function UploadTargetPicker({ value = "sub2api", onChange, disabled = false, sub2apiAvailable = true, cpaAvailable = false,
   name = "workflow-upload-target", saved = true, descriptions = {}, legend = <>推送目标 <span>二选一</span></> }) {
@@ -31,19 +31,16 @@ export function ManualUploadDialog({ action, targets, problem, onTargetChange, o
       aria-labelledby="manual-upload-title" aria-describedby="manual-upload-summary"
       onSubmit={event => { event.preventDefault(); if (!problem) onSubmit(); }}>
       <div className="dialog-header">
-        <div className="account-dialog-heading">
-          <span className="account-dialog-icon" aria-hidden="true"><Send size={20} /></span>
-          <div><h2 id="manual-upload-title">选择上传目标</h2><p id="manual-upload-summary">本次选择 {action.ids.length} 个账号</p></div>
-        </div>
+        <h2 id="manual-upload-title">选择上传目标</h2>
         <button type="button" className="icon-button" aria-label="关闭上传目标选择" onClick={onClose}><X size={18} /></button>
       </div>
       <div className="account-upload-body">
+        <p id="manual-upload-summary">本次选择 {action.ids.length} 个账号</p>
         <UploadTargetPicker legend="目标服务" value={action.target} onChange={onTargetChange} name="manual-upload-target"
           sub2apiAvailable={targets.sub2api.available} cpaAvailable={targets.cpa.available}
           descriptions={{ sub2api: targets.sub2api.status, cpa: targets.cpa.status }} />
         <p className="account-upload-effect" aria-live="polite">
-          <FileText size={15} aria-hidden="true" />
-          {action.target === "cpa" ? "同名授权文件将替换，使用已配置的优先级和权重。" : "已有账号将更新授权，并保留原有号池配置。"}
+          {action.target === "cpa" ? "同名授权文件将替换，使用已配置的优先级和权重。" : sub2UploadEffect}
         </p>
         {problem && <p className="account-upload-problem" role="alert"><CircleAlert size={15} aria-hidden="true" />{problem}</p>}
         {!targets[action.target].ready && <div className="account-upload-settings">

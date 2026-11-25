@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { UploadTargetPicker } from "./upload-target.jsx";
-import { uploadTargetLabel, uploadTargetConflict, uploadAuthorizationHelp } from "../lib/uploadTarget.js";
+import { sub2UploadEffect, uploadTargetLabel, uploadTargetConflict, uploadAuthorizationHelp } from "../lib/uploadTarget.js";
 import { PlanBadge } from "./PlanBadge.jsx";
 import { AccountExpiration } from "./account-expiration.jsx";
 import { AccountInsightSummary } from "./account-insights.jsx";
@@ -149,7 +149,7 @@ export function TotpActionDialog({ action, logoutAvailable, reloginAvailable, up
             {relogin && <AuthorizationMethodPicker value={authorizationMethod} onChange={setAuthorizationMethod} disabled={busy} />}
             <div>
               {onUploadTargetChange && <UploadTargetPicker value={uploadTarget} onChange={onUploadTargetChange} disabled={busy} sub2apiAvailable={uploadTargets?.sub2api?.available} cpaAvailable={uploadTargets?.cpa?.available} />}
-              <TotpWorkflowOption icon={Send} title={`授权后自动上传 ${targetName}`} description={!uploadAvailable ? `当前服务暂不支持 ${targetName} 上传。` : !uploadConfigured ? uploadTarget === "cpa" ? "请先读取并保存 CPA 管理地址和管理密钥。" : "请先配置 Sub2API 地址和管理员 API Key。" : !relogin ? "开启重登授权后，可自动同步新授权。" : uploadTarget === "cpa" ? "将新授权推送到 CPA，更新同名授权文件。" : "已有账号更新授权并保留原有号池配置。"} checked={upload} disabled={busy || !uploadAvailable || !uploadConfigured || !relogin} onChange={(checked) => updatePreference("uploadAfterTotp", checked)} />
+              <TotpWorkflowOption icon={Send} title={`授权后自动上传 ${targetName}`} description={!uploadAvailable ? `当前服务暂不支持 ${targetName} 上传。` : !uploadConfigured ? uploadTarget === "cpa" ? "请先读取并保存 CPA 管理地址和管理密钥。" : "请先配置 Sub2API 地址和管理员 API Key。" : !relogin ? "开启重登授权后，可自动同步新授权。" : uploadTarget === "cpa" ? "将新授权推送到 CPA，更新同名授权文件。" : sub2UploadEffect} checked={upload} disabled={busy || !uploadAvailable || !uploadConfigured || !relogin} onChange={(checked) => updatePreference("uploadAfterTotp", checked)} />
               {uploadAvailable && !uploadConfigured && <button type="button" className="totp-configure-link" disabled={busy} onClick={() => onConfigureUpload(uploadTarget)}><Settings2 size={13} />配置 {targetName}<ChevronRight size={13} /></button>}
             </div>
           </div>}

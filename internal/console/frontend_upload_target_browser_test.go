@@ -217,12 +217,32 @@ function checkLayout() {
  require(context.getImageData(0, 0, 1, 1).data[3] === 255, "upload panel has a transparent background");
  const title = document.getElementById(panel.getAttribute("aria-labelledby"));
  const summary = document.getElementById(panel.getAttribute("aria-describedby"));
- const choices = [...panel.querySelectorAll('input[type="radio"]')].map(radio => radio.labels[0]);
+ const radios = [...panel.querySelectorAll('input[type="radio"]')];
+ const choices = radios.map(radio => radio.labels[0]);
  const submit = panel.querySelector('button[type="submit"]');
  require(title && summary && choices.length === 2 && choices.every(Boolean) && submit, "dialog is missing its title, summary, destinations or submit button");
  const top = title.getBoundingClientRect(), footer = submit.getBoundingClientRect();
  require(top.top > rect.top && top.left > rect.left && footer.bottom < rect.bottom && footer.right < rect.right, "header or footer touches the outside of the panel");
  require(top.bottom <= choices[0].getBoundingClientRect().top && choices.every(choice => choice.getBoundingClientRect().bottom <= footer.top), "header, choices and footer overlap");
+ const indicators = radios.map(radio => {
+   const label = radio.labels[0];
+   const walker = document.createTreeWalker(label, NodeFilter.SHOW_TEXT);
+   let name;
+   while (walker.nextNode()) {
+     if (walker.currentNode.textContent.toLowerCase().includes(radio.value)) { name = walker.currentNode; break; }
+   }
+   require(name, "upload destination has no visible name");
+   const range = document.createRange();
+   range.selectNodeContents(name);
+   const text = range.getBoundingClientRect(), indicator = radio.getBoundingClientRect();
+   require(indicator.width > 0 && indicator.right <= text.left + 1 && indicator.top < text.bottom && indicator.bottom > text.top,
+     "the destination radio must lead its name on the same line");
+   return indicator;
+ });
+ if (innerWidth >= 640) {
+   require(indicators[0].right < indicators[1].left && indicators[0].bottom > indicators[1].top && indicators[1].bottom > indicators[0].top,
+     "desktop upload destinations should share one line");
+ }
  for (const control of [...choices, submit]) {
    const box = control.getBoundingClientRect();
    const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
