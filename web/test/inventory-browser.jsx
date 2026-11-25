@@ -109,6 +109,7 @@ Object.assign(items[3], {state:"accepted", uploadedAt:uploadAt, uploadTimeSource
   autoInspection:{state:"unavailable",reason:"inspection_read_failed"}});
 items[4].scopedReferences = true;
 items[4].email = "manual-" + "x".repeat(200) + "@example.invalid";
+const rowUploadItem = items[7];
 const defaultPolicy = {quotaBasis:"sum",revision:1,enabled:false,countEnabled:true,quotaEnabled:true,targetCount:10,thresholdPercent:30,intervalMinutes:5,roundLimit:5,totalLimit:100,cooldownMinutes:5,refreshEnabled:false,cleanupEnabled:false,cleanupLimit:5,groupId:0};
 const policies = {cpa:{...defaultPolicy}, sub2api:{...defaultPolicy}};
 let cpaAddressGeneration = 1;
@@ -216,6 +217,15 @@ window.fetch = async (raw, options = {}) => {
     check(payload.policyRevision===policies[target].revision && !!payload.operationId,"operation not bound to versions");
     const receipt={operationId:payload.operationId,target,action,policyRevision:payload.policyRevision,configRevision:payload.configRevision,at:fixedTime,finishedAt:fixedTime,code:action==="execute"?"verification_pending":"plan_ready",planned:1,dispatched:action==="execute"?1:0,accepted:0,pending:action==="execute"?1:0,cleaned:0,remaining:0};
     if (action === "manual-upload") {
+      if (target === "sub2api") {
+        const [pick] = payload.ids;
+        check(payload.ids.length === 1 && pick.id === rowUploadItem.id && pick.revision === rowUploadItem.revision &&
+          pick.useTargetSettings === false, "row upload included other selections or sent a stale revision");
+        Object.assign(rowUploadItem, {state:"verified",target,revision:rowUploadItem.revision+1});
+        Object.assign(receipt, {code:"manual_upload_complete",dispatched:1,accepted:1,results:[{id:pick.id,state:"verified",code:"remote_verified"}]});
+        runs.push(receipt);
+        return json(receipt);
+      }
       const selected = [items.at(-1),items[4]];
       check(target === "cpa" && cpaAddressGeneration === 2 && payload.ids.length === selected.length &&
         payload.ids.every((pick,index) => pick.id === selected[index].id && pick.revision === selected[index].revision &&
@@ -640,5 +650,27 @@ async function run() {
   hit("补充策略"); await until(()=>scopeSelect()?.value==="project","saved target source lost after reload");
   checkTarget("Sub2API");
   check(mutations.length===writes, "restoring the selected management target wrote to the server");
+
+  hit("库存");
+  const unrelated = await until(()=>button("上传凭证 " + items[6].email,stock())?.closest("tr"), "row actions missing after returning to stock");
+  unrelated.querySelector("input").click();
+  const trigger = hit("上传凭证 " + rowUploadItem.email,stock());
+  const singleSend = () => button("上传 1 条凭证",dialog());
+  await until(()=>singleSend() && !singleSend().disabled, "direct upload unavailable for pending row");
+  const identities = [...dialog().querySelectorAll(".inventory-upload-selection li bdi")].map(node=>node.textContent);
+  check(identities.length === 1 && identities[0] === rowUploadItem.email && destination().value === "sub2api" &&
+    dialog().querySelector(".inventory-upload-address strong").textContent === connection("sub2api").baseUrl,
+    "direct upload did not isolate the row or show its saved destination");
+  downEscape();
+  await until(()=>!dialog() && document.activeElement===trigger, "cancelling direct upload lost row focus");
+  check(mutations.length === writes && unrelated.querySelector("input").checked, "cancelled row upload wrote data or cleared another selection");
+  hit("上传凭证 " + rowUploadItem.email,stock());
+  await until(()=>singleSend() && !singleSend().disabled, "direct upload failed to reopen");
+  hit("上传 1 条凭证",dialog());
+  await until(()=>dialog()?.querySelector(".inventory-upload-summary")?.textContent.includes("确认保存 1 条"), "named single upload receipt missing");
+  hit("关闭",dialog());
+  await until(()=>!dialog() && document.activeElement === button("查看凭证详情 " + rowUploadItem.email,stock()), "completed direct upload lost row focus");
+  check(mutations.slice(writes).join() === "POST targets/sub2api/manual-upload" && trigger.disabled && unrelated.querySelector("input").checked &&
+    stock().textContent.includes("跨页已选 1 条"), "row upload affected a different selection, repeated a write or could resend");
 }
 run().then(()=>originalFetch("/capture",{method:"POST",body:JSON.stringify({ok:true})}),error=>originalFetch("/capture",{method:"POST",body:JSON.stringify({ok:false,error:String(error.message).slice(0,120)})}));

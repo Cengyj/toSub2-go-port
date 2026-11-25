@@ -79,6 +79,17 @@ window.fetch = async (raw, options = {}) => {
 async function run() {
   createRoot(one("#root")).render(<ConfirmationProvider><App/></ConfirmationProvider>);
   await until(()=>row(items[0]),"inventory did not load");
+  const controls = [...row(items[0]).lastElementChild.querySelectorAll("button")];
+  const boxes = controls.map(node=>node.getBoundingClientRect());
+  check(controls.map(node=>node.textContent.trim()).join() === "上传,详情,删除" &&
+    controls.every(node=>node.getAttribute("aria-label").includes(items[0].email) && node.getAttribute("aria-haspopup")==="dialog") &&
+    boxes.every(box=>box.width>=40 && box.height>=(innerWidth<600 ? 36 : 28) && box.right<=innerWidth+1) &&
+    boxes.every((box,index)=>!index || box.left>=boxes[index-1].right && Math.abs(box.top-boxes[0].top)<1),
+    "labelled row controls overlap, overflow or are too small");
+  for (const item of [items[2],items[3]]) {
+    check(button("上传凭证 " + item.email, row(item)).disabled && button("删除本地凭证 " + item.email,row(item)).disabled &&
+      !button("查看凭证详情 " + item.email,row(item)).disabled, "unresolved or active row permits a mutation or hides details");
+  }
   check(row(items[2]).querySelector("input").disabled && row(items[3]).querySelector("input").disabled,"unresolved or active item is selectable");
   hit("查看凭证详情 " + items[2].email,stock());
   await until(()=>button("删除本地凭证",dialog()),"item delete action missing");
@@ -138,11 +149,21 @@ async function run() {
   mode="success"; hit("完成本地清理（1 条）",dialog());
   await until(()=>dialog()?.textContent.includes("已删除 1 条") && !button("核对删除结果",dialog()),"explicit local cleanup did not settle");
   hit("关闭",dialog()); await until(()=>!dialog(),"final close failed");
-  hit("查看凭证详情 " + items[1].email,stock());
-  await until(()=>button("删除本地凭证",dialog()) && !button("删除本地凭证",dialog()).disabled,"single deletion unavailable");
-  hit("删除本地凭证",dialog()); await until(()=>button("删除 1 条本地凭证",dialog()),"single confirmation unavailable");
+  const unrelated = row(items[9]).querySelector("input");
+  unrelated.click();
+  const rowDelete = hit("删除本地凭证 " + items[1].email,row(items[1]));
+  await until(()=>button("删除 1 条本地凭证",dialog()),"direct delete confirmation unavailable");
+  check(dialog().querySelectorAll(".inventory-removal-items li").length===1 &&
+    dialog().querySelector(".inventory-removal-items bdi").textContent===items[1].email, "direct delete included another selection");
+  escape(); await until(()=>!dialog() && document.activeElement===rowDelete,"cancelling direct delete lost row focus");
+  check(unrelated.checked && mutations.length===4,"cancelling direct delete changed inventory or selection");
+  hit("删除本地凭证 " + items[1].email,row(items[1]));
+  await until(()=>button("删除 1 条本地凭证",dialog()),"single confirmation unavailable");
   hit("删除 1 条本地凭证",dialog()); await until(()=>dialog()?.textContent.includes("已删除 1 条"),"single local delete did not finish");
   hit("关闭",dialog()); await until(()=>!dialog() && !row(items[1]),"single used item not removed");
+  await until(()=>document.activeElement===button("导入凭证",stock()),"removed trigger lost focus without a fallback");
+  check(unrelated.checked && !items[9].removedAt && mutations.length===5,"single deletion changed a different checked item");
+  unrelated.click();
   mode="lost-partial"; releaseRemoval=null;
   row(items[7]).querySelector("input").click(); row(items[8]).querySelector("input").click();
   await until(()=>stock().textContent.includes("跨页已选 2 条"),"lost partial selection missing");
@@ -167,6 +188,8 @@ async function run() {
   check(!button("删除所选",stock()).disabled,"unknown delete globally locks unrelated items");
   hit("清除选择",stock()); row(items[10]).querySelector("input").click(); await until(()=>button("删除所选",stock()),"pending selection missing");
   check(button("删除所选",stock()).disabled && button("手动上传",stock()).disabled,"unknown item permits duplicate deletion or upload");
+  check(button("删除本地凭证 " + items[10].email,row(items[10])).disabled && button("上传凭证 " + items[10].email,row(items[10])).disabled &&
+    !button("删除本地凭证 " + items[11].email,row(items[11])).disabled, "pending removal did not isolate its own row actions");
   hit("清除选择",stock());
   check(mutations.length===7 && mutations.every(path=>path==="removal") && remoteCalls===0,"local deletion performed remote work");
   check(!document.body.textContent.includes("SYNTHETIC-SECRET") && !JSON.stringify({...localStorage,...sessionStorage}).includes("SYNTHETIC-SECRET"),"error body leaked");

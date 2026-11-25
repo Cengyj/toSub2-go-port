@@ -245,13 +245,11 @@ func (s *Service) dispatch(ctx context.Context, t string, p Policy, c Connection
 			return mark("quarantined", "material_invalid")
 		}
 	}
-	groupID := p.GroupID
 	create := c.Adapter.Create
 	if writer != nil {
-		groupID = 0 // Use saved service upload groups, regardless of automatic policy scope.
 		create = writer.CreateManual
 	}
-	d, e := c.Adapter.Prepare(account, i.OperationID, groupID)
+	d, e := c.Adapter.Prepare(account, i.OperationID, p.GroupID)
 	if e != nil {
 		return mark("quarantined", "incompatible_material")
 	}

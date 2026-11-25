@@ -65,7 +65,7 @@ func newManualInventoryTestServer(t *testing.T) *Server {
 func importManualSub2Credential(t *testing.T, s *Server, name string) inventory.Item {
 	t.Helper()
 	material, err := json.Marshal(map[string]any{
-		"platform": "openai", "type": "oauth", "credentials": map[string]any{
+		"platform": "openai", "type": "oauth", "concurrency": 10, "priority": 50, "credentials": map[string]any{
 			"client_id": protocol.DefaultCodexClientID, "email": name + "@example.test",
 			"access_token": "synthetic-access-" + name, "refresh_token": "synthetic-refresh-" + name,
 			"chatgpt_account_id": "manual-shared", "chatgpt_user_id": name, "expires_at": "2099-01-01T00:00:00Z",
@@ -105,6 +105,11 @@ func TestManualSub2UploadUsesSavedTargetDespiteAutomaticScope(t *testing.T) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/v1/admin/accounts":
 			lists.Add(1)
+			if r.URL.Query().Get("platform") != "openai" || r.URL.Query().Get("type") != "oauth" {
+				t.Error("inventory did not request OpenAI OAuth accounts")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
 			rows := make([]map[string]any, 0, 2)
 			for _, id := range []int{11, 12} {
 				row := scopedErrorAccount(id, "visible OAuth")
@@ -173,12 +178,12 @@ func TestManualSub2UploadUsesSavedTargetDespiteAutomaticScope(t *testing.T) {
 	resp = frontendRequest(s, http.MethodPost, path+"execute", request, "test")
 	var automatic replenish.Run
 	if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &automatic) != nil ||
-		automatic.Code != "scoped_dispatch_scope_unconfirmed" || automatic.Dispatched != 0 || len(automatic.Claims) != 0 || writes.Load() != 0 {
-		t.Fatalf("automatic execution ignored its range check, status=%d code=%s", resp.Code, automatic.Code)
+		automatic.Code != "scoped_identity_unavailable" || automatic.Dispatched != 0 || len(automatic.Claims) != 0 || writes.Load() != 0 {
+		t.Fatalf("automatic execution did not preserve its identity check, status=%d code=%s", resp.Code, automatic.Code)
 	}
-	if automatic.Observation == nil || automatic.Observation.ScopeMismatch == nil || automatic.Observation.ScopeMismatch.Visible != 2 ||
-		automatic.Observation.ScopeMismatch.Realtime != 5 || automatic.Observation.ScopeMismatch.RealtimeOnly != 3 {
-		t.Fatal("automatic observation lost the two different account counts")
+	if o := automatic.Observation; o == nil || !o.Complete || o.ObservedRecords == nil || *o.ObservedRecords != 2 ||
+		o.Abnormal != 2 || !o.CountLow || o.ScopeMismatch != nil || scopes.Load() != 0 {
+		t.Fatal("expected two disabled OAuth records in the selected group, independent of platform-wide monitoring")
 	}
 	listCount, scopeCount := lists.Load(), scopes.Load()
 	request["operationId"] = "mixed-sub2-explicit-upload"

@@ -10,14 +10,17 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"tosub2-go-port/internal/application"
 	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/inventory"
 	remote "tosub2-go-port/internal/inventoryremote"
 	"tosub2-go-port/internal/replenish"
+	"tosub2-go-port/internal/settings"
 	"tosub2-go-port/internal/sub2api"
 )
 
@@ -108,24 +111,32 @@ func (s *Server) inventoryConnection(t string) replenish.Connection {
 		stamp = []any{t, c.BaseURL, s.cpa.Revision, s.cpa.CredentialRef}
 	case "sub2api":
 		s.monitorMu.Lock()
-		defer s.monitorMu.Unlock()
 		cfg := s.monitorConfig
 		c.BaseURL = cfg.BaseURL
 		if s.monitor == nil || s.monitorUncertain || !s.monitorKeyPersistent || cfg.APIKey == "" || cfg.BaseURL == "" {
+			s.monitorMu.Unlock()
 			return c
 		}
 		saved := s.monitor.Configuration()
 		// Only confirmed persistent connections have a stable reference across
 		// process restarts. An environment-only key has no saved generation.
 		if saved.CredentialRef == "" || saved.CredentialRef != s.inventorySub2Ref {
+			s.monitorMu.Unlock()
 			return c
 		}
+		s.monitorMu.Unlock()
 		opts := sub2api.UploadOptions{GroupIDs: saved.GroupIDs, CodexFingerprintMode: saved.CodexFingerprintMode, OpenAIRequestTimezone: saved.OpenAIRequestTimezone}
 		if saved.InventoryUploadOptions != nil {
 			opts = *saved.InventoryUploadOptions
 			opts.GroupIDs = saved.GroupIDs
 		}
+		if issue := s.inventoryUploadSettingsIssue(cfg, opts); issue != "" {
+			return replenish.Connection{Issue: issue}
+		}
 		c.Adapter, e = remote.NewSub2API(cfg, opts)
+		if e == nil {
+			c.Sub2APIUpload = &opts
+		}
 		stamp = []any{t, c.BaseURL, saved.CredentialRef, opts}
 	default:
 		return c
@@ -144,6 +155,64 @@ func (s *Server) inventoryConnection(t string) replenish.Connection {
 	c.Version = replenish.Version(c.Revision)
 	c.Configured = true
 	return c
+}
+
+type savedUploadBinding struct {
+	file   os.FileInfo
+	digest [sha256.Size]byte
+}
+
+func uploadSettingsDigest(cfg sub2api.Config, options sub2api.UploadOptions) [sha256.Size]byte {
+	data, _ := json.Marshal([]any{cfg.BaseURL, cfg.APIKey, options})
+	return sha256.Sum256(data)
+}
+
+func sameSavedUploadFile(a, b os.FileInfo) bool {
+	return a != nil && b != nil && os.SameFile(a, b) && a.Mode() == b.Mode() && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+}
+
+// A browser saves its protected document before applying it to the monitor.
+// Recheck this binding at admission and before dispatch, including after a
+// restart or an atomic settings replacement by another local process.
+func (s *Server) inventoryUploadSettingsIssue(active sub2api.Config, options sub2api.UploadOptions) string {
+	repo := s.integrationSettings
+	if repo == nil {
+		return ""
+	}
+	info, err := repo.FileInfo(settings.Sub2API)
+	if errors.Is(err, os.ErrNotExist) {
+		return "" // Installations with only the confirmed monitor configuration.
+	}
+	if err != nil {
+		return "upload_settings_unreadable"
+	}
+	binding := s.inventorySub2Binding.Load()
+	if binding == nil || !sameSavedUploadFile(info, binding.file) {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		snapshot, err := repo.Load(ctx, settings.Sub2API)
+		if err != nil || snapshot.Revision < 1 {
+			return "upload_settings_unreadable"
+		}
+		var doc map[string]any
+		if json.Unmarshal(snapshot.Config, &doc) != nil {
+			return "upload_settings_unreadable"
+		}
+		cfg, opts, err := sub2api.ParseUploadSettings(doc)
+		if err != nil {
+			return "upload_settings_invalid"
+		}
+		current, err := repo.FileInfo(settings.Sub2API)
+		if err != nil || !sameSavedUploadFile(info, current) {
+			return "upload_settings_changed"
+		}
+		binding = &savedUploadBinding{file: current, digest: uploadSettingsDigest(cfg, opts)}
+		s.inventorySub2Binding.Store(binding)
+	}
+	if binding.digest != uploadSettingsDigest(active, options) {
+		return "upload_settings_changed"
+	}
+	return ""
 }
 
 func inventoryError(w http.ResponseWriter, e error) {

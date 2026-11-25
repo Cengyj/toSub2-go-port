@@ -19,14 +19,17 @@ import (
 	"tosub2-go-port/internal/maintenance"
 	"tosub2-go-port/internal/privatefile"
 	"tosub2-go-port/internal/protocol"
+	"tosub2-go-port/internal/sub2api"
 )
 
 type Connection struct {
-	Configured bool           `json:"configured"`
-	BaseURL    string         `json:"baseUrl"`
-	Revision   string         `json:"revision"`
-	Version    int64          `json:"-"`
-	Adapter    remote.Adapter `json:"-"`
+	Configured    bool                   `json:"configured"`
+	BaseURL       string                 `json:"baseUrl"`
+	Revision      string                 `json:"revision"`
+	Version       int64                  `json:"-"`
+	Adapter       remote.Adapter         `json:"-"`
+	Sub2APIUpload *sub2api.UploadOptions `json:"sub2apiUpload,omitempty"`
+	Issue         string                 `json:"issue,omitempty"`
 }
 type Dependencies struct {
 	Connection func(string) Connection
@@ -180,6 +183,13 @@ type Status struct {
 	Running     bool       `json:"running"`
 }
 
+type storedObservation struct {
+	Schema   int
+	Revision string
+	GroupID  int64
+	Summary  Summary
+}
+
 func (s *Service) Status(t string) (Status, error) {
 	p, e := s.policy(t)
 	if e != nil {
@@ -191,17 +201,18 @@ func (s *Service) Status(t string) (Status, error) {
 	state := Status{Policy: p, Connection: s.deps.Connection(t), Running: active != ""}
 	var last Run
 	if e = read(s.path(t, "last"), &last); e == nil {
-		state.LastRun = &last
+		// A previous mixed-type comparison is available in run history. Its
+		// scope warning does not describe the current OAuth-only policy.
+		if t != "sub2api" || !obsoleteSub2Scope(last.Code) && (last.Observation == nil || last.Observation.ScopeMismatch == nil) {
+			state.LastRun = &last
+		}
 	} else if !errors.Is(e, os.ErrNotExist) {
 		return state, e
 	}
-	var obs struct {
-		Revision string
-		GroupID  int64
-		Summary  Summary
-	}
+	var obs storedObservation
 	if e = read(s.path(t, "observation"), &obs); e == nil {
-		if obs.Revision == state.Connection.Revision && obs.GroupID == p.GroupID && sourceScope(obs.Summary.SourceScope) == p.SourceScope {
+		// The unversioned Sub2API cache used whole-instance operations data.
+		if (t != "sub2api" || obs.Schema == 1) && obs.Revision == state.Connection.Revision && obs.GroupID == p.GroupID && sourceScope(obs.Summary.SourceScope) == p.SourceScope {
 			state.Observation = displaySummary(p, obs.Summary, time.Now())
 		}
 	} else if !errors.Is(e, os.ErrNotExist) {
@@ -423,19 +434,16 @@ func (s *Service) run(parent context.Context, t, action, id string, rev int64, c
 		// The initial file format only stored the revision of a rejected key.
 		fenceCode, fenceRevision = "management_denied", denied
 	}
-	// Range mismatches describe a snapshot. Recheck them on the next run so
-	// that a narrower policy or repaired read scope can take effect.
-	legacyScopeFence := fenceCode == "management_scope_unconfirmed"
+	legacyScopeFence := t == "sub2api" && obsoleteSub2Scope(fenceCode)
 	if denialErr != nil && !errors.Is(denialErr, os.ErrNotExist) {
 		r.Code = "local_commit_pending"
-	} else if denied != "" && !targetBlocked(fenceCode) {
+	} else if denied != "" && !targetBlocked(fenceCode) && !legacyScopeFence {
 		r.Code = "local_commit_pending"
-	} else if fenceRevision == c.Revision && action != "observe" && !legacyScopeFence &&
-		!(manualSub2 && fenceCode == "scoped_ops_required") {
+	} else if fenceRevision == c.Revision && action != "observe" && !legacyScopeFence {
 		r.Code = fenceCode
 	} else {
 		r.Code = s.perform(ctx, t, p, c, &r)
-		deniedNow := targetBlocked(r.Code) && r.Code != "management_scope_unconfirmed"
+		deniedNow := targetBlocked(r.Code)
 		clearFence := denied != "" && (legacyScopeFence || action == "observe" &&
 			r.Observation != nil && r.Observation.Complete && r.Code == r.Observation.Reason)
 		if deniedNow || clearFence {
@@ -466,18 +474,16 @@ func (s *Service) run(parent context.Context, t, action, id string, rev int64, c
 }
 
 func targetBlocked(code string) bool {
-	return code == "management_denied" || code == "management_locked" || code == "management_scope_unconfirmed" || code == "scoped_ops_required"
+	return code == "management_denied" || code == "management_locked"
+}
+
+func obsoleteSub2Scope(code string) bool {
+	return code == "management_scope_unconfirmed" || code == "scoped_ops_required" || code == "scoped_dispatch_scope_unconfirmed"
 }
 func code(e error) string {
 	switch {
-	case errors.Is(e, remote.ErrScopedOpsRequired):
-		return "scoped_ops_required"
 	case errors.Is(e, remote.ErrScopedIdentity):
 		return "scoped_identity_unavailable"
-	case errors.Is(e, remote.ErrScopedDispatchScope):
-		return "scoped_dispatch_scope_unconfirmed"
-	case errors.Is(e, remote.ErrScopeUnconfirmed):
-		return "management_scope_unconfirmed"
 	case errors.Is(e, remote.ErrManagementLocked):
 		return "management_locked"
 	case errors.Is(e, remote.ErrManagementDenied):
@@ -536,7 +542,7 @@ func (s *Service) observe(ctx context.Context, t string, p Policy, c Connection,
 		}
 	} else if p.SourceScope == SourceProject {
 		// An incomplete listing has no verified source membership.
-		obs = remote.Observation{ObservedAt: obs.ObservedAt, ScopeMismatch: obs.ScopeMismatch}
+		obs = remote.Observation{ObservedAt: obs.ObservedAt}
 	}
 	v := Evaluate(p, obs, time.Now())
 	if e != nil {
@@ -552,11 +558,7 @@ func (s *Service) observe(ctx context.Context, t string, p Policy, c Connection,
 	if v.At.IsZero() {
 		v.At = time.Now().UTC()
 	}
-	if err := commit(ctx, s.path(t, "observation"), struct {
-		Revision string
-		GroupID  int64
-		Summary  Summary
-	}{c.Revision, p.GroupID, v}); err != nil {
+	if err := commit(ctx, s.path(t, "observation"), storedObservation{Schema: 1, Revision: c.Revision, GroupID: p.GroupID, Summary: v}); err != nil {
 		return v, nil, err
 	}
 	compact := v
@@ -600,9 +602,6 @@ func (s *Service) perform(ctx context.Context, t string, p Policy, c Connection,
 		if r.Pending > 0 && o.IdentitiesRedacted {
 			return "verification_pending"
 		}
-		if o.ScopeMismatch != nil {
-			return "scoped_dispatch_scope_unconfirmed"
-		}
 		if o.IdentitiesRedacted && len(o.Records) != 0 {
 			return "scoped_identity_unavailable"
 		}
@@ -619,14 +618,16 @@ func (s *Service) perform(ctx context.Context, t string, p Policy, c Connection,
 		return "verification_pending"
 	}
 	for step := 0; o.CountLow || o.QuotaLow; step++ {
-		if o.ScopeMismatch != nil {
-			return "scoped_dispatch_scope_unconfirmed"
-		}
 		if o.IdentitiesRedacted && len(o.Records) != 0 {
 			return "scoped_identity_unavailable"
 		}
 		if step >= p.RoundLimit {
 			return "round_limit"
+		}
+		// An upload can only replenish the selected group if the saved target
+		// configuration assigns new accounts to that group.
+		if p.GroupID > 0 && c.Sub2APIUpload != nil && !slices.Contains(c.Sub2APIUpload.GroupIDs, int(p.GroupID)) {
+			return "upload_group_outside_scope"
 		}
 		if len(o.Records) >= p.TotalLimit {
 			return "total_limit"

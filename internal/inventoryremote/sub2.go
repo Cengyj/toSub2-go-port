@@ -13,7 +13,6 @@ import (
 )
 
 const scopedAccountSource = "sub2_scoped_account"
-const scopedAvailabilityPath = "/api/v1/admin/ops/account-availability?platform=openai"
 
 type subTarget struct {
 	manager
@@ -38,23 +37,18 @@ func (s *subTarget) Observe(ctx context.Context, groupID int64) (Observation, er
 	if groupID < 0 {
 		return Observation{}, ErrGroupUnsupported
 	}
-	items, err := s.reader.InventoryAccountList(ctx)
+	items, err := s.reader.InventoryOAuthAccounts(ctx)
 	if err != nil {
 		return Observation{}, subReadError(err)
 	}
 	now := time.Now().UTC()
 	o := Observation{ObservedAt: now, IdentitiesRedacted: true, Records: make([]Record, 0, len(items))}
-	types := make(map[string]string, len(items))
-	groupOAuthIDs := make(map[string]struct{})
 	for _, a := range items {
 		id, ok := positiveInt(a["id"])
-		key := strconv.FormatInt(id, 10)
-		kind := str(a["type"])
 		groups, valid := a["group_ids"].([]any)
-		if !ok || types[key] != "" || str(a["platform"]) != "openai" || kind == "" || !valid {
+		if !ok || a["type"] != "oauth" || !valid {
 			return Observation{}, ErrIncomplete
 		}
-		types[key] = kind
 		inScope := groupID == 0
 		seen := make(map[int64]bool, len(groups))
 		for _, raw := range groups {
@@ -67,13 +61,7 @@ func (s *subTarget) Observe(ctx context.Context, groupID int64) (Observation, er
 				inScope = true
 			}
 		}
-		if kind != "oauth" {
-			continue
-		}
-		if groupID > 0 && inScope {
-			groupOAuthIDs[key] = struct{}{}
-		}
-		r := Record{RemoteID: key, InScope: inScope, State: Unknown, Reason: "scoped_grant_redacted", Source: scopedAccountSource, ObservedAt: now}
+		r := Record{RemoteID: strconv.FormatInt(id, 10), InScope: inScope, State: Unknown, Reason: "scoped_grant_redacted", Source: scopedAccountSource, ObservedAt: now}
 		r.Short, r.Week = emptyWindows("unknown", scopedAccountSource)
 		notes := str(a["notes"])
 		if bindingPattern.MatchString(notes) {
@@ -88,118 +76,16 @@ func (s *subTarget) Observe(ctx context.Context, groupID int64) (Observation, er
 		}
 		o.Records = append(o.Records, r)
 	}
-
-	// accounts.read silently filters both total and group memberships. ops.read
-	// independently enumerates OpenAI IDs across the instance. A second global
-	// query for a selected group detects memberships hidden on shared accounts.
-	all, err := s.availability(ctx, 0)
-	if err != nil {
-		return o, err
-	}
-	o.ScopeMismatch = compareSub2Scope(0, types, all)
-	if groupID == 0 && o.ScopeMismatch != nil {
-		return o, ErrScopeUnconfirmed
-	}
-	if groupID > 0 {
-		group, err := s.availability(ctx, groupID)
-		if err != nil {
-			return o, err
-		}
-		// Exclude only IDs whose non-OAuth type was confirmed in both
-		// instance-wide reads. Unclassified IDs may be hidden OAuth accounts.
-		for key := range group {
-			if kind := types[key]; kind != "" && kind != "oauth" && all[key] != nil {
-				delete(group, key)
-			}
-		}
-		if mismatch := compareSub2Scope(groupID, groupOAuthIDs, group); mismatch != nil {
-			o.ScopeMismatch = mismatch
-			return o, ErrScopeUnconfirmed
-		}
-	}
-	for i := range o.Records {
-		r := &o.Records[i]
-		ops := mapping(all[r.RemoteID])
-		if r.State == Unknown && (ops["is_rate_limited"] == true || ops["is_overloaded"] == true) {
-			r.State, r.Reason = Limited, "remote_cooldown"
-		}
-	}
 	o.Complete = true
 	return o, nil
 }
 
-func compareSub2Scope[T any](groupID int64, visible map[string]T, realtime map[string]any) *ScopeMismatch {
-	matched := 0
-	for key := range visible {
-		if _, ok := realtime[key]; ok {
-			matched++
-		}
-	}
-	if matched == len(visible) && matched == len(realtime) {
-		return nil
-	}
-	return &ScopeMismatch{
-		GroupID: groupID, Visible: len(visible), Realtime: len(realtime),
-		RealtimeOnly: len(realtime) - matched, VisibleOnly: len(visible) - matched,
-	}
-}
-
-func (s *subTarget) availability(ctx context.Context, groupID int64) (map[string]any, error) {
-	path := scopedAvailabilityPath
-	if groupID > 0 {
-		path += "&group_id=" + strconv.FormatInt(groupID, 10)
-	}
-	body, status, err := s.request(ctx, http.MethodGet, path, nil, false, 32<<20)
-	if status == http.StatusForbidden {
-		return nil, ErrScopedOpsRequired
-	}
-	if err != nil {
-		return nil, err
-	}
-	env, err := object(body)
-	data := mapping(env["data"])
-	accounts := mapping(data["account"])
-	if err != nil || status != http.StatusOK || env["code"] != json.Number("0") {
-		return nil, ErrIncomplete
-	}
-	if data["enabled"] == false {
-		return nil, ErrScopedOpsRequired
-	}
-	if data["enabled"] != true || accounts == nil || !provedTime(instant(data["timestamp"]), time.Now()) {
-		return nil, ErrIncomplete
-	}
-	platform := mapping(data["platform"])
-	total := int64(0)
-	if info, exists := platform["openai"]; exists {
-		row := mapping(info)
-		count, valid := positiveInt(row["total_accounts"])
-		if !valid || row["platform"] != "openai" {
-			return nil, ErrIncomplete
-		}
-		total = count
-	}
-	if platform == nil || len(platform) > 1 || total == 0 && len(platform) != 0 || int64(len(accounts)) != total {
-		return nil, ErrIncomplete
-	}
-	for key, value := range accounts {
-		row := mapping(value)
-		id, ok := positiveInt(row["account_id"])
-		if !ok || strconv.FormatInt(id, 10) != key || row["platform"] != "openai" {
-			return nil, ErrIncomplete
-		}
-	}
-	return accounts, nil
-}
-
-func (s *subTarget) Prepare(account map[string]any, op string, groupID int64) (Dispatch, error) {
-	d, err := dispatchIdentity(account, op, groupID)
+func (s *subTarget) Prepare(account map[string]any, op string, observationGroup int64) (Dispatch, error) {
+	d, err := dispatchIdentity(account, op, observationGroup)
 	if err != nil {
 		return Dispatch{}, err
 	}
 	opts := s.options
-	if groupID > 0 {
-		opts.GroupIDs = []int{int(groupID)}
-	}
 	if hasSourceProxy(account) && opts.ProxyID == 0 || hasSourceGroups(account) && len(opts.GroupIDs) == 0 {
 		return Dispatch{}, ErrIncompatible
 	}
@@ -272,9 +158,6 @@ func (s *subTarget) Create(ctx context.Context, d Dispatch) (string, error) {
 	o, err := s.Observe(ctx, d.groupID)
 	if err != nil {
 		return "", errors.Join(ErrUnsent, err)
-	}
-	if o.ScopeMismatch != nil {
-		return "", errors.Join(ErrUnsent, ErrScopedDispatchScope)
 	}
 	if len(o.Records) > 0 {
 		return "", errors.Join(ErrUnsent, ErrScopedIdentity)

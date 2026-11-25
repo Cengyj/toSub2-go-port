@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -41,7 +40,7 @@ func sendJSON(w http.ResponseWriter, v any) {
 
 func subPage(t testing.TB, w http.ResponseWriter, r *http.Request, rows []map[string]any) {
 	t.Helper()
-	if r.URL.Path != "/api/v1/admin/accounts" || r.Method != "GET" || r.URL.Query().Get("platform") != "openai" || r.URL.Query().Get("type") != "" || r.URL.Query().Get("page_size") != "100" {
+	if r.URL.Path != "/api/v1/admin/accounts" || r.Method != "GET" || r.URL.Query().Get("platform") != "openai" || r.URL.Query().Get("type") != "oauth" || r.URL.Query().Has("group_id") || r.URL.Query().Get("page_size") != "100" {
 		t.Errorf("unexpected list contract %s %s", r.Method, r.URL.RequestURI())
 		w.WriteHeader(400)
 		return
@@ -51,23 +50,17 @@ func subPage(t testing.TB, w http.ResponseWriter, r *http.Request, rows []map[st
 		w.WriteHeader(400)
 		return
 	}
-	start, end := min(100*(p-1), len(rows)), min(100*p, len(rows))
-	items := append([]map[string]any{}, rows[start:end]...)
-	sendJSON(w, map[string]any{"code": 0, "data": map[string]any{"items": items, "total": len(rows), "page": p, "page_size": 100}})
-}
-func subOps(rows []map[string]any, group int) map[string]any {
-	accounts, platforms := map[string]any{}, map[string]any{}
+	// The scoped handler applies platform, type and key permissions before Count
+	// and pagination. It does not accept a group filter.
+	eligible := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
-		if group > 0 && !slices.Contains(row["group_ids"].([]int), group) {
-			continue
+		if row["type"] == "oauth" && row["platform"] == "openai" {
+			eligible = append(eligible, row)
 		}
-		id := row["id"].(int)
-		accounts[strconv.Itoa(id)] = map[string]any{"account_id": id, "platform": "openai", "status": row["status"], "account_name": row["name"], "is_rate_limited": false, "is_overloaded": false, "has_error": false, "is_available": true}
 	}
-	if len(accounts) > 0 {
-		platforms["openai"] = map[string]any{"platform": "openai", "total_accounts": len(accounts)}
-	}
-	return map[string]any{"code": 0, "data": map[string]any{"enabled": true, "timestamp": time.Now().UTC(), "platform": platforms, "account": accounts, "group": map[string]any{}}}
+	start, end := min(100*(p-1), len(eligible)), min(100*p, len(eligible))
+	items := eligible[start:end]
+	sendJSON(w, map[string]any{"code": 0, "data": map[string]any{"items": items, "total": len(eligible), "page": p, "page_size": 100}})
 }
 func subFixture(t *testing.T, h http.HandlerFunc) Adapter {
 	t.Helper()
@@ -101,23 +94,10 @@ func TestScopedAccountObservation(t *testing.T) {
 	var calls atomic.Int32
 	a := subFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		switch r.URL.Path {
-		case "/api/v1/admin/accounts":
-			subPage(t, w, r, rows)
-		case "/api/v1/admin/ops/account-availability":
-			gid, _ := strconv.Atoi(r.URL.Query().Get("group_id"))
-			ops := subOps(rows, gid)
-			if gid == 0 {
-				ops["data"].(map[string]any)["account"].(map[string]any)["7"].(map[string]any)["is_rate_limited"] = true
-			}
-			sendJSON(w, ops)
-		default:
-			t.Errorf("unexpected operation %s", r.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
-		}
+		subPage(t, w, r, rows)
 	})
 	o, e := a.Observe(t.Context(), 1)
-	if e != nil || !o.Complete || !o.IdentitiesRedacted || len(o.Records) != 102 || calls.Load() != 4 {
+	if e != nil || !o.Complete || !o.IdentitiesRedacted || len(o.Records) != 102 || calls.Load() != 2 {
 		t.Fatal("observation", e, o.Complete, len(o.Records), calls.Load())
 	}
 	recs := map[string]Record{}
@@ -127,7 +107,7 @@ func TestScopedAccountObservation(t *testing.T) {
 			t.Fatal("redacted fields credited")
 		}
 	}
-	if recs["1"].InScope || !recs["2"].InScope || recs["2"].State != Unknown || recs["5"].State != Disabled || recs["6"].State != Unknown || recs["7"].State != Limited {
+	if recs["1"].InScope || !recs["2"].InScope || recs["2"].State != Unknown || recs["5"].State != Disabled || recs["6"].State != Unknown || recs["7"].State != Unknown {
 		t.Fatal("scope or scheduling classification")
 	}
 	b, _ := json.Marshal(o)
@@ -138,121 +118,39 @@ func TestScopedAccountObservation(t *testing.T) {
 	}
 }
 
-func TestScopedScopeRequiresIndependentEvidence(t *testing.T) {
+func TestScopedInventoryCountsVisibleOAuthAcrossGroups(t *testing.T) {
+	rows := []map[string]any{subRow(1), subRow(2), subRow(3), subRow(4), subRow(5)}
+	rows[0]["group_ids"], rows[1]["group_ids"] = []int{7, 11}, []int{}
+	for _, key := range rows[2:] {
+		key["type"] = "apikey"
+		key["group_ids"] = []int{7}
+	}
 	for _, tc := range []struct {
-		name string
-		want error
+		name    string
+		visible []map[string]any
 	}{
-		{"denied", ErrScopedOpsRequired}, {"locked", ErrManagementLocked}, {"disabled", ErrScopedOpsRequired}, {"no_snapshot", ErrIncomplete}, {"stale", ErrIncomplete},
-		{"hidden_row", ErrScopeUnconfirmed}, {"hidden_group", ErrScopeUnconfirmed}, {"id_mismatch", ErrIncomplete}, {"wrong_total", ErrIncomplete},
+		{"all_types_visible", rows},
+		{"only_oauth_visible", rows[:2]},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rows := []map[string]any{subRow(1)}
+			var reads atomic.Int32
 			a := subFixture(t, func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet {
-					t.Error("attempted modification")
-					w.WriteHeader(http.StatusMethodNotAllowed)
-					return
-				}
-				if r.URL.Path == "/api/v1/admin/accounts" {
-					subPage(t, w, r, rows)
-					return
-				}
-				if r.URL.Path != "/api/v1/admin/ops/account-availability" {
-					t.Error("unexpected read")
-					w.WriteHeader(http.StatusNotFound)
-					return
-				}
-				gid, _ := strconv.Atoi(r.URL.Query().Get("group_id"))
-				proof := append([]map[string]any{}, rows...)
-				if tc.name == "hidden_row" || tc.name == "hidden_group" && gid > 0 {
-					hidden := subRow(3)
-					hidden["group_ids"] = []int{1}
-					proof = append(proof, hidden)
-				}
-				env := subOps(proof, gid)
-				data := env["data"].(map[string]any)
-				switch tc.name {
-				case "denied":
-					w.WriteHeader(403)
-					return
-				case "locked":
-					w.WriteHeader(423)
-					return
-				case "disabled":
-					data["enabled"] = false
-				case "no_snapshot":
-					delete(data, "account")
-				case "stale":
-					data["timestamp"] = time.Now().Add(-time.Hour)
-				case "id_mismatch":
-					if gid == 0 {
-						data["account"].(map[string]any)["1"].(map[string]any)["account_id"] = 77
-					}
-				case "wrong_total":
-					if gid == 0 {
-						data["platform"].(map[string]any)["openai"].(map[string]any)["total_accounts"] = 200
-					}
-				}
-				sendJSON(w, env)
+				reads.Add(1)
+				subPage(t, w, r, tc.visible)
 			})
-			o, e := a.Observe(t.Context(), 1)
-			if o.Complete || len(o.Records) != 1 || !errors.Is(e, tc.want) {
-				t.Fatal("unproven range", o.Complete, e)
-			}
-			if tc.want == ErrScopeUnconfirmed && (o.ScopeMismatch == nil || o.ScopeMismatch.GroupID != 1 || o.ScopeMismatch.RealtimeOnly != 1) {
-				t.Fatalf("selected group mismatch: %+v", o.ScopeMismatch)
-			}
-			d, e := a.Prepare(syntheticAccount(3), "preflight", 1)
-			if e != nil {
-				t.Fatal(e)
-			}
-			if _, e = a.Create(t.Context(), d); !errors.Is(e, tc.want) || !errors.Is(e, ErrUnsent) {
-				t.Fatal("preflight", e)
+			for i, group := range []int64{0, 7, 11, 9} {
+				o, err := a.Observe(t.Context(), group)
+				if err != nil || !o.Complete || len(o.Records) != 2 || int(reads.Load()) != i+1 {
+					t.Fatalf("group %d: records=%d complete=%v reads=%d err=%v", group, len(o.Records), o.Complete, reads.Load(), err)
+				}
+				for _, row := range o.Records {
+					inGroup := group == 0 || row.RemoteID == "1" && (group == 7 || group == 11)
+					if (row.RemoteID != "1" && row.RemoteID != "2") || row.InScope != inGroup || row.State != Unknown || row.Short.Status != "unknown" || row.Week.Status != "unknown" {
+						t.Fatalf("group %d remote ID %s: selection or health was misreported", group, row.RemoteID)
+					}
+				}
 			}
 		})
-	}
-}
-
-func TestScopedGroupCanBeObservedWithRestrictedInstanceCoverage(t *testing.T) {
-	selected, hidden, apiKey := subRow(2), subRow(1), subRow(4)
-	apiKey["type"] = "apikey"
-	visible := []map[string]any{selected, apiKey}
-	proof := []map[string]any{selected, hidden, apiKey}
-	a := subFixture(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			t.Error("incomplete instance coverage allowed a write")
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
-		switch r.URL.Path {
-		case "/api/v1/admin/accounts":
-			// The non-OAuth account is visible through another group, so the
-			// scoped DTO hides its association with the selected group.
-			filtered := subRow(4)
-			filtered["type"], filtered["group_ids"] = "apikey", []int{3}
-			subPage(t, w, r, []map[string]any{visible[0], filtered})
-		case "/api/v1/admin/ops/account-availability":
-			group, _ := strconv.Atoi(r.URL.Query().Get("group_id"))
-			sendJSON(w, subOps(proof, group))
-		}
-	})
-	for _, group := range []int64{0, 1} {
-		o, err := a.Observe(t.Context(), group)
-		want := ScopeMismatch{Visible: 2, Realtime: 3, RealtimeOnly: 1}
-		if len(o.Records) != 1 || !o.Records[0].InScope || o.ScopeMismatch == nil || *o.ScopeMismatch != want {
-			t.Fatalf("group %d: unexpected observation %+v", group, o)
-		}
-		if group == 0 && (o.Complete || !errors.Is(err, ErrScopeUnconfirmed)) || group == 1 && (!o.Complete || err != nil) {
-			t.Fatalf("group %d: complete=%t, err=%v", group, o.Complete, err)
-		}
-	}
-	d, err := a.Prepare(syntheticAccount(5), "selected-group", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = a.Create(t.Context(), d); !errors.Is(err, ErrScopedDispatchScope) || !errors.Is(err, ErrUnsent) {
-		t.Fatalf("expected a before-send coverage stop, got %v", err)
 	}
 }
 func TestSubQuotaOwnerDoesNotUseGenericOIDCSubject(t *testing.T) {
@@ -272,7 +170,7 @@ func TestSubQuotaOwnerDoesNotUseGenericOIDCSubject(t *testing.T) {
 }
 
 func TestSubPaginationAndManagerErrorsFenceCreation(t *testing.T) {
-	for _, bad := range []string{"duplicate", "missing", "changed", "page", "no_evidence", "manager_401", "manager_403"} {
+	for _, bad := range []string{"duplicate", "missing", "changed", "page", "no_evidence", "out_of_type", "out_of_platform", "group_missing", "group_invalid", "group_duplicate", "manager_401", "manager_403", "manager_423"} {
 		t.Run(bad, func(t *testing.T) {
 			var mutations atomic.Int32
 			a := subFixture(t, func(w http.ResponseWriter, r *http.Request) {
@@ -280,7 +178,7 @@ func TestSubPaginationAndManagerErrorsFenceCreation(t *testing.T) {
 					mutations.Add(1)
 					return
 				}
-				if bad == "manager_401" || bad == "manager_403" {
+				if strings.HasPrefix(bad, "manager_") {
 					code, _ := strconv.Atoi(strings.TrimPrefix(bad, "manager_"))
 					w.WriteHeader(code)
 					return
@@ -301,6 +199,16 @@ func TestSubPaginationAndManagerErrorsFenceCreation(t *testing.T) {
 						total++
 					case "page":
 						page = 1
+					case "out_of_type":
+						items[0]["type"] = "apikey"
+					case "out_of_platform":
+						items[0]["platform"] = "anthropic"
+					case "group_missing":
+						delete(items[0], "group_ids")
+					case "group_invalid":
+						items[0]["group_ids"] = []any{0}
+					case "group_duplicate":
+						items[0]["group_ids"] = []int{7, 7}
 					}
 				}
 				payload := map[string]any{"page": page, "page_size": 100, "total": total, "items": items}
@@ -315,10 +223,12 @@ func TestSubPaginationAndManagerErrorsFenceCreation(t *testing.T) {
 			}
 			_, e = a.Create(t.Context(), d)
 			want := ErrIncomplete
-			if strings.HasPrefix(bad, "manager") {
+			if bad == "manager_423" {
+				want = ErrManagementLocked
+			} else if strings.HasPrefix(bad, "manager_") {
 				want = ErrManagementDenied
 			}
-			if !errors.Is(e, want) || mutations.Load() != 0 {
+			if !errors.Is(e, ErrUnsent) || !errors.Is(e, want) || mutations.Load() != 0 {
 				t.Fatalf("calls %d error %v", mutations.Load(), e)
 			}
 		})
@@ -346,8 +256,6 @@ func TestScopedSingleImportReceipt(t *testing.T) {
 				switch r.URL.Path {
 				case "/api/v1/admin/accounts":
 					subPage(t, w, r, rows)
-				case "/api/v1/admin/ops/account-availability":
-					sendJSON(w, subOps(rows, 0))
 				case "/api/v1/admin/accounts/import/codex-session":
 					posts.Add(1)
 					var body map[string]any

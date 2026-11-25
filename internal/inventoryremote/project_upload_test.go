@@ -73,10 +73,6 @@ func TestScopedSubProjectMarkerDoesNotRevealCurrentIdentity(t *testing.T) {
 	repo := inventory.New(t.TempDir(), nil)
 	rows := []map[string]any{subRow(1)}
 	adapter := subFixture(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/admin/ops/account-availability" {
-			sendJSON(w, subOps(rows, 0))
-			return
-		}
 		subPage(t, w, r, rows)
 	})
 	marker, err := repo.ProjectUploadMarker(ctx, "sub2api", adapter.(*subTarget).base, syntheticAccount(1), "1")

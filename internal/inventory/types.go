@@ -160,7 +160,26 @@ type Material struct {
 	Current     json.RawMessage `json:"current"`
 }
 
-func (m Material) Account() (map[string]any, error) { return object(m.Current) }
+func (m Material) Account() (map[string]any, error) {
+	account, err := object(m.Current)
+	if err != nil || m.Format != "sub2api" || len(m.Source) == 0 {
+		return account, err
+	}
+	if _, known := account["load_factor"]; !known {
+		// Early inventory versions kept the optional load factor only in the
+		// protected original. Read just this option, never an older grant.
+		var original struct {
+			LoadFactor json.RawMessage `json:"load_factor"`
+		}
+		if err := json.Unmarshal(m.Source, &original); err != nil {
+			return nil, ErrDecrypt
+		}
+		if number := json.Number(original.LoadFactor); validLoadFactor(number) {
+			account["load_factor"] = number
+		}
+	}
+	return account, nil
+}
 
 // Export returns a single native source record, including wrapper metadata
 // when available. This is the original import, independent of later rotation.

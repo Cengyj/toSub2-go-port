@@ -66,26 +66,36 @@ func (p Policy) valid(target string) bool {
 	return p.Revision >= 0 && p.TargetCount > 0 && p.TargetCount <= maxTargetCount && p.ThresholdPercent >= 0 && p.ThresholdPercent <= maxSumThreshold && p.IntervalMinutes >= 1 && p.IntervalMinutes <= 10080 && p.RoundLimit >= 1 && p.RoundLimit <= 100 && p.TotalLimit >= 1 && p.TotalLimit <= 100000 && p.CooldownMinutes >= 0 && p.CooldownMinutes <= 10080 && p.CleanupLimit >= 1 && p.CleanupLimit <= 100 && p.GroupID >= 0 && (target == "sub2api" || p.GroupID == 0) && (!p.Enabled || p.CountEnabled || p.QuotaEnabled)
 }
 
+// Previous Sub2API receipts compared a heterogeneous operations feed to the
+// account listing. Keep the original counts when reading historical runs.
+type legacyScopeMismatch struct {
+	GroupID      int64 `json:"groupId,omitempty"`
+	Visible      int   `json:"visible"`
+	Realtime     int   `json:"realtime"`
+	RealtimeOnly int   `json:"realtimeOnly"`
+	VisibleOnly  int   `json:"visibleOnly"`
+}
+
 type Summary struct {
-	SourceScope        string                `json:"sourceScope,omitempty"`
-	QuotaBasis         string                `json:"quotaBasis,omitempty"`
-	At                 time.Time             `json:"at"`
-	Complete           bool                  `json:"complete"`
-	ScopeMismatch      *remote.ScopeMismatch `json:"scopeMismatch,omitempty"`
-	IdentitiesRedacted bool                  `json:"identitiesRedacted,omitempty"`
-	ObservedRecords    *int                  `json:"observedRecords,omitempty"`
-	CountComplete      bool                  `json:"countComplete"`
-	QuotaComplete      bool                  `json:"quotaComplete"`
-	Normal             int                   `json:"normal"`
-	Abnormal           int                   `json:"abnormal"`
-	Unknown            int                   `json:"unknown"`
-	Capacity           float64               `json:"capacity"`
-	Percent            float64               `json:"percent"`
-	CountLow           bool                  `json:"countLow"`
-	QuotaLow           bool                  `json:"quotaLow"`
-	Reason             string                `json:"reason"`
-	Plans              map[string]int        `json:"plans"`
-	Records            []remote.Record       `json:"records,omitempty"`
+	SourceScope        string               `json:"sourceScope,omitempty"`
+	QuotaBasis         string               `json:"quotaBasis,omitempty"`
+	At                 time.Time            `json:"at"`
+	Complete           bool                 `json:"complete"`
+	ScopeMismatch      *legacyScopeMismatch `json:"scopeMismatch,omitempty"`
+	IdentitiesRedacted bool                 `json:"identitiesRedacted,omitempty"`
+	ObservedRecords    *int                 `json:"observedRecords,omitempty"`
+	CountComplete      bool                 `json:"countComplete"`
+	QuotaComplete      bool                 `json:"quotaComplete"`
+	Normal             int                  `json:"normal"`
+	Abnormal           int                  `json:"abnormal"`
+	Unknown            int                  `json:"unknown"`
+	Capacity           float64              `json:"capacity"`
+	Percent            float64              `json:"percent"`
+	CountLow           bool                 `json:"countLow"`
+	QuotaLow           bool                 `json:"quotaLow"`
+	Reason             string               `json:"reason"`
+	Plans              map[string]int       `json:"plans"`
+	Records            []remote.Record      `json:"records,omitempty"`
 }
 
 func known(w remote.Window, now time.Time) bool {
@@ -104,7 +114,7 @@ func effective(r remote.Record, now time.Time) (int, bool) {
 	return 0, false
 }
 func Evaluate(p Policy, o remote.Observation, now time.Time) Summary {
-	s := Summary{SourceScope: sourceScope(p.SourceScope), QuotaBasis: sumQuotaBasis, At: o.ObservedAt, Complete: o.Complete, ScopeMismatch: o.ScopeMismatch, IdentitiesRedacted: o.IdentitiesRedacted, CountComplete: o.Complete, QuotaComplete: o.Complete, Plans: map[string]int{}, Records: o.Records}
+	s := Summary{SourceScope: sourceScope(p.SourceScope), QuotaBasis: sumQuotaBasis, At: o.ObservedAt, Complete: o.Complete, IdentitiesRedacted: o.IdentitiesRedacted, CountComplete: o.Complete, QuotaComplete: o.Complete, Plans: map[string]int{}, Records: o.Records}
 	if o.Complete || o.Records != nil {
 		count := 0
 		for _, row := range o.Records {
@@ -208,7 +218,7 @@ func displaySummary(p Policy, prior Summary, now time.Time) *Summary {
 	if !prior.Complete {
 		return &prior
 	}
-	o := remote.Observation{ObservedAt: prior.At, Complete: true, ScopeMismatch: prior.ScopeMismatch, IdentitiesRedacted: prior.IdentitiesRedacted, Records: prior.Records}
+	o := remote.Observation{ObservedAt: prior.At, Complete: true, IdentitiesRedacted: prior.IdentitiesRedacted, Records: prior.Records}
 	v := Evaluate(p, o, now)
 	return &v
 }

@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useState } from "react";
 import { Check, ChevronDown, CircleHelp, Clock3, FileText, Network, RefreshCw, Send, ShieldCheck, Trash2 } from "lucide-react";
 import { useInventoryAction, useInventoryRead } from "../../hooks/inventory.js";
-import { actionNames, inventoryRequest, matchesRun, operationId, runFinished, safeFailure, sourceScopes, targetName } from "../../lib/inventory.js";
+import { actionNames, inventoryRequest, matchesRun, operationId, reasonText, runFinished, safeFailure, sourceScopes, targetName } from "../../lib/inventory.js";
 import { CopyButton, Notice } from "./common.jsx";
 import { Observation } from "./observation.jsx";
 import { RunDetail } from "./runDetail.jsx";
@@ -12,7 +12,7 @@ const fields = {
   intervalMinutes: ["巡检间隔", "分钟", 1, 10080], cooldownMinutes: ["两轮补充间隔", "分钟", 0, 10080],
   roundLimit: ["单轮补充上限", "条", 1, 100], totalLimit: ["远端记录总量上限", "条", 1, 100000],
   cleanupLimit: ["单轮清理上限", "条", 1, 100],
-  groupId: ["Sub2API 号池编号（0 为整个实例）", "", 0, Number.MAX_SAFE_INTEGER],
+  groupId: ["Sub2API 号池编号（0 为全部可见 OAuth）", "", 0, Number.MAX_SAFE_INTEGER],
 };
 const switches = ["enabled","countEnabled","quotaEnabled","refreshEnabled","cleanupEnabled"];
 
@@ -226,7 +226,7 @@ export function InventoryPolicy({token,target,targetSelectRef,onTargetChange,onA
         <div className="inventory-actions">{actionButton("cleanup-preview",FileText)}{actionButton("cleanup",Trash2,"secondary-button inventory-cleanup-button")}</div>
         <p>{target === "cpa" ? "仅清理匹配上传绑定、当前授权被拒绝，且目标最近 10 分钟内确认无法刷新的凭证。" : "受限管理接口没有永久失效证明。请在 Sub2API 管理台核对需要清理的账号。"}</p>
       </div>
-      {!connection?.configured && status.fresh && <Notice>请先保存目标连接，再刷新观察或执行远端操作。</Notice>}
+      {!connection?.configured && status.fresh && <Notice>{connection?.issue ? reasonText(connection.issue) : "请先保存目标连接，再刷新观察或执行远端操作。"}</Notice>}
       {dirty && !pending && <Notice>远端操作等待策略草稿保存或放弃。</Notice>}
       <Notice>{(status.data?.running || action.busy && feedbackArea === "run") && "本目标操作正在运行…"}</Notice>
       {feedbackArea === "run" && <Notice warning={problem}>{message}</Notice>}
@@ -236,7 +236,7 @@ export function InventoryPolicy({token,target,targetSelectRef,onTargetChange,onA
       {visibleReceipt && <section className="inventory-latest-run" aria-label="最近操作回执"><RunDetail run={visibleReceipt}/></section>}
       {receipt && !visibleReceipt && <Notice>本次回执属于此前的策略或连接版本，可在运行记录中查看。</Notice>}
       <details className="inventory-policy-disclosure inventory-protocol"><summary><CircleHelp size={15} aria-hidden="true"/><span>目标协议能力与限制</span><ChevronDown size={15} aria-hidden="true"/></summary>
-        <p>{target === "sub2api" ? "账号列表使用 accounts.read，实时监控使用 ops.read。监控总数涵盖各类 OpenAI 账号，补充策略只统计 OAuth 账号。受限接口隐藏 OAuth 身份和额度窗口时，自动补充等待核实。手动上传可在库存中选择凭证，保存回执与健康状态分别显示。" :
+        <p>{target === "sub2api" ? "按管理密钥的 accounts.read 权限统计可见的 OpenAI OAuth 凭证。号池编号只决定巡检范围。上传使用「服务配置 → Sub2API」中保存的号池与上传选项。" :
           "CPA 读取全部 Codex 授权文件，通过目标当前持有的授权向固定用量端点查询，同时核对管理转发与上游响应。管理列表不支持分组筛选。"}</p>
       </details>
     </section>

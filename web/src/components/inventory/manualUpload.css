@@ -31,3 +31,5 @@
 .inventory-upload-results li > div > bdi { min-width: 0; overflow-wrap: anywhere; }
 .inventory-upload-results strong { color: var(--text-primary); font-weight: 550; }
 .inventory-upload-results li > span { display: block; margin-top: 3px; }
+.inventory-upload-settings { display: grid; gap: 8px; min-width: 0; }
+.inventory-upload-settings summary { font-size: 12px; color: var(--text-secondary); }

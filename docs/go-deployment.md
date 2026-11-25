@@ -21,6 +21,14 @@ make build
 
 ## 可重复验证与安全升级
 
+本地 Compose 更新只构建正在运行的控制台镜像所用的平台。当前实例为 `linux/arm64`。以下命令读取实际平台并生成带提交号的候选镜像。替换容器前进入维护、等待排空并备份数据卷及密钥卷。
+
+```sh
+console_image=$(docker inspect -f '{{.Image}}' "$(docker compose ps -q console)")
+console_platform=$(docker image inspect -f '{{.Os}}/{{.Architecture}}' "$console_image")
+docker build --platform "$console_platform" -t "tosub2-go:git-$(git rev-parse --short HEAD)" .
+```
+
 ```sh
 ./scripts/verify.sh
 ./scripts/build-cross.sh

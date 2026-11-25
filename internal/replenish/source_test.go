@@ -1,7 +1,6 @@
 package replenish
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -15,39 +14,75 @@ import (
 	"tosub2-go-port/internal/sub2api"
 )
 
-type scopedGroupFixture struct {
-	fixtureRemote
+func TestSub2OAuthScopeReplacesCachedOperationsComparison(t *testing.T) {
+	for _, oldCode := range []string{"management_scope_unconfirmed", "scoped_ops_required"} {
+		t.Run(oldCode, func(t *testing.T) {
+			x := setup(t)
+			p := DefaultPolicy()
+			p.GroupID, p.TargetCount, p.ConfigRevision = 7, 1, x.c.Revision
+			p, err := x.svc.Save(t.Context(), "sub2api", p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			oldSummary := Summary{At: time.Now().UTC(), Reason: oldCode}
+			if oldCode == "management_scope_unconfirmed" {
+				oldSummary.ScopeMismatch = &legacyScopeMismatch{Visible: 2, Realtime: 5, RealtimeOnly: 3}
+			}
+			oldRun := Run{Schema: 1, OperationID: newID(), Target: "sub2api", Code: oldCode, Observation: &oldSummary}
+			for path, data := range map[string]any{
+				x.svc.path("sub2api", "management-denied"):   oldCode + "/" + x.c.Revision,
+				x.svc.path("sub2api", "observation"):         map[string]any{"Revision": x.c.Revision, "GroupID": 7, "Summary": oldSummary},
+				x.svc.path("sub2api", "last"):                oldRun,
+				x.svc.runPath("sub2api", oldRun.OperationID): oldRun,
+			} {
+				if err := commit(t.Context(), path, data); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, err := x.svc.Status("sub2api")
+			if err != nil || before.Observation != nil || before.LastRun != nil {
+				t.Fatal("obsolete operations snapshot still visible on policy page", err)
+			}
+			x.f.rows = []remote.Record{{RemoteID: "1", InScope: true, State: remote.Unknown, Reason: "scoped_grant_redacted"}}
+			run, err := x.svc.Act(t.Context(), "sub2api", "execute", newID(), p.Revision, x.c.Revision)
+			if err != nil || run.Code != "count_incomplete" || run.Dispatched != 0 || run.Observation == nil || !run.Observation.Complete {
+				t.Fatalf("new OAuth scope not observed, run=%+v err=%v", run, err)
+			}
+			after, err := x.svc.Status("sub2api")
+			if err != nil || after.Observation == nil || after.Observation.Unknown != 1 || after.Observation.CountComplete || after.LastRun == nil || after.LastRun.OperationID != run.OperationID {
+				t.Fatal("fresh result not published", err)
+			}
+			var fence string
+			if err := read(x.svc.path("sub2api", "management-denied"), &fence); err != nil || fence != "" {
+				t.Fatal("obsolete comparison still blocks the next run", err)
+			}
+			history, _, err := x.svc.Runs("sub2api", oldRun.OperationID, 1, 1)
+			if err != nil || len(history) != 1 || history[0].Code != oldCode || history[0].Observation == nil {
+				t.Fatal("historical receipt lost", err)
+			}
+			if oldSummary.ScopeMismatch != nil && (history[0].Observation.ScopeMismatch == nil || *history[0].Observation.ScopeMismatch != *oldSummary.ScopeMismatch) {
+				t.Fatal("historical comparison counts changed")
+			}
+		})
+	}
 }
 
-func (f *scopedGroupFixture) Observe(context.Context, int64) (remote.Observation, error) {
-	o := observation(nil)
-	o.IdentitiesRedacted = true
-	o.ScopeMismatch = &remote.ScopeMismatch{Visible: 1, Realtime: 4, RealtimeOnly: 3}
-	return o, nil
-}
-
-func TestScopedGroupObservationDoesNotAuthorizeInventoryDispatch(t *testing.T) {
-	x := setup(t)
-	x.add(t, 1, true)
-	adapter := new(scopedGroupFixture)
-	x.c.Adapter = adapter
-	p := DefaultPolicy()
-	p.GroupID, p.TargetCount, p.ConfigRevision = 7, 1, x.c.Revision
-	p, err := x.svc.Save(t.Context(), "sub2api", p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := commit(t.Context(), x.svc.path("sub2api", "management-denied"), "management_scope_unconfirmed/"+x.c.Revision); err != nil {
-		t.Fatal(err)
-	}
-	run, err := x.svc.Act(t.Context(), "sub2api", "execute", newID(), p.Revision, x.c.Revision)
-	if err != nil || run.Code != "scoped_dispatch_scope_unconfirmed" || len(run.Claims) != 0 || run.Dispatched != 0 || adapter.creates != 0 {
-		t.Fatalf("instance-wide check did not block execution before claim: %+v, %v", run, err)
-	}
-	status, err := x.svc.Status("sub2api")
-	o := status.Observation
-	if err != nil || o == nil || !o.Complete || !o.CountComplete || !o.CountLow || o.Normal != 0 || o.ScopeMismatch == nil || o.ScopeMismatch.RealtimeOnly != 3 {
-		t.Fatalf("selected group observation or coverage evidence lost: %+v, %v", o, err)
+func TestSub2ManagementRejectionStillRequiresNewObservation(t *testing.T) {
+	for _, code := range []string{"management_denied", "management_locked"} {
+		t.Run(code, func(t *testing.T) {
+			x := setup(t)
+			if err := commit(t.Context(), x.svc.path("sub2api", "management-denied"), code+"/"+x.c.Revision); err != nil {
+				t.Fatal(err)
+			}
+			blocked, err := x.svc.Act(t.Context(), "sub2api", "execute", newID(), 0, x.c.Revision)
+			if err != nil || blocked.Code != code || blocked.Observation != nil || x.f.creates > 0 {
+				t.Fatal("management rejection ignored", blocked.Code, err)
+			}
+			read, err := x.svc.Act(t.Context(), "sub2api", "observe", newID(), 0, x.c.Revision)
+			if err != nil || read.Code != "count_low" || read.Observation == nil || !read.Observation.Complete {
+				t.Fatal("fresh explicit observation unavailable", read.Code, err)
+			}
+		})
 	}
 }
 
@@ -225,13 +260,6 @@ func TestScopedSub2IdentityChangeStopsInventoryBeforeSend(t *testing.T) {
 				rows = append(rows, map[string]any{"id": 13, "name": "someone", "platform": "openai", "type": "oauth", "group_ids": []int{}, "notes": nil, "status": "active", "schedulable": true, "credentials": map[string]any{"model_mapping": map[string]any{}}})
 			}
 			data = map[string]any{"items": rows, "total": len(rows), "page": 1, "page_size": 100}
-		case "/api/v1/admin/ops/account-availability":
-			accounts, platforms := map[string]any{}, map[string]any{}
-			if reads.Load() > 1 {
-				accounts["13"] = map[string]any{"account_id": 13, "platform": "openai", "is_available": true}
-				platforms["openai"] = map[string]any{"platform": "openai", "total_accounts": 1}
-			}
-			data = map[string]any{"enabled": true, "timestamp": time.Now().UTC(), "account": accounts, "platform": platforms}
 		default:
 			writes.Add(1)
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)

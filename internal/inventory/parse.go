@@ -223,7 +223,7 @@ var separators = strings.NewReplacer("_", "", "-", "")
 func semanticKey(key string) string {
 	fold := strings.ToLower(separators.Replace(key))
 	switch fold {
-	case "type", "version", "exportedat", "platform", "provider", "accounts", "proxies", "credentials", "extra", "clientid", "email", "accountid", "chatgptaccountid", "chatgptuserid", "accesstoken", "refreshtoken", "idtoken", "expiresat", "priority", "concurrency", "ratemultiplier", "autopauseonexpired", "proxykey", "proxyid", "proxyurl", "groupid", "groupids", "groupnames":
+	case "type", "version", "exportedat", "platform", "provider", "accounts", "proxies", "credentials", "extra", "clientid", "email", "accountid", "chatgptaccountid", "chatgptuserid", "accesstoken", "refreshtoken", "idtoken", "expiresat", "priority", "concurrency", "loadfactor", "ratemultiplier", "autopauseonexpired", "proxykey", "proxyid", "proxyurl", "groupid", "groupids", "groupnames":
 		return fold
 	}
 	return key
@@ -305,6 +305,11 @@ func identifiers(fold bool, values ...any) (string, bool) {
 	return out, true
 }
 func textField(m map[string]any, k string) string { v, _ := m[k].(string); return v }
+func validLoadFactor(n json.Number) bool {
+	value, err := n.Int64()
+	return err == nil && value >= 1 && value <= 10000
+}
+
 func validateTypes(doc map[string]any, text, numbers, booleans []string) bool {
 	for _, k := range text {
 		if v, ok := doc[k]; ok {
@@ -399,6 +404,12 @@ func parseEntry(raw, container json.RawMessage) (*candidate, string) {
 		!validateTypes(extra, []string{"chatgpt_user_id", "organization_id", "plan_type", "openai_oauth_responses_websockets_v2_mode", "privacy_mode"}, nil, []string{"openai_long_context_billing_enabled", "openai_oauth_responses_websockets_v2_enabled", "openai_excel_bps"}) {
 		return nil, "INVALID_FIELD_TYPE"
 	}
+	if value := account["load_factor"]; value != nil {
+		number, ok := value.(json.Number)
+		if !ok || !validLoadFactor(number) {
+			return nil, "INVALID_FIELD_TYPE"
+		}
+	}
 	for _, key := range []string{"access_token", "refresh_token", "id_token"} {
 		if strings.IndexFunc(textField(cred, key), func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
 			return nil, "INVALID_GRANT_OR_IDENTITY"
@@ -484,7 +495,7 @@ func parseEntry(raw, container json.RawMessage) (*candidate, string) {
 	if user != "" {
 		safeExtra["chatgpt_user_id"] = user
 	}
-	safeAccount := pick(account, "concurrency", "priority", "rate_multiplier", "auto_pause_on_expired")
+	safeAccount := pick(account, "concurrency", "priority", "load_factor", "rate_multiplier", "auto_pause_on_expired")
 	safeAccount["name"], safeAccount["platform"], safeAccount["type"] = "oauth---"+email, "openai", "oauth"
 	safeAccount["credentials"], safeAccount["extra"] = safeCred, safeExtra
 	current, err := json.Marshal(safeAccount)

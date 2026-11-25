@@ -61,10 +61,6 @@ func BenchmarkInventoryObservation(b *testing.B) {
 								forward(w, 200, whamBody(i))
 								return
 							}
-							if r.URL.Path == "/api/v1/admin/ops/account-availability" {
-								sendJSON(w, subOps(rows, 0))
-								return
-							}
 							subPage(b, w, r, rows)
 						}))
 						var a Adapter

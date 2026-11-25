@@ -80,17 +80,6 @@ function CheckSummary({observation, policy, waiting, showRules, rechecked}) {
   </span>;
 }
 
-function ScopeDiagnostic({mismatch}) {
-  const group = mismatch.groupId > 0;
-  return <div className="inventory-run-scope-note">
-    <span>{group
-      ? "号池 " + mismatch.groupId + " 列表可见 OAuth " + amount(mismatch.visible, "条") + " · 监控待比对 " + amount(mismatch.realtime, "条")
-      : "列表可见 OpenAI 账号 " + amount(mismatch.visible, "条") + " · 实时监控 " + amount(mismatch.realtime, "条") + "（含其他账号类型）"}</span>
-    {mismatch.realtimeOnly > 0 && <span>仅见于监控 {amount(mismatch.realtimeOnly, "条")}</span>}
-    {mismatch.visibleOnly > 0 && <span>仅见于账号列表 {amount(mismatch.visibleOnly, "条")}</span>}
-  </div>;
-}
-
 function RunObservation({title, observation, policy, showRules, recheck = false}) {
   if (!observation) return null;
   const count = comparison(observation, policy, "count", false);
@@ -112,14 +101,14 @@ function RunObservation({title, observation, policy, showRules, recheck = false}
       {observation.complete && Number.isInteger(observation.unknown) && <span>未知 {amount(observation.unknown, "条")}</span>}
     </p>
     {plans.length > 0 && <p className="inventory-run-plans">套餐构成 {plans.map(([plan, count]) => (plan || "未知套餐") + " × " + numberText.format(count)).join(" · ")}</p>}
-    {observation.scopeMismatch && <ScopeDiagnostic mismatch={observation.scopeMismatch}/>}
+    {observation.scopeMismatch && <p className="inventory-run-evidence">此历史记录使用旧版全站监控核对方式。</p>}
   </section>;
 }
 
 function scopeText(target, policy) {
   if (target === "cpa") return "整个 CPA 实例";
   if (target !== "sub2api" || !Number.isInteger(policy?.groupId)) return "目标范围未记录";
-  return policy.groupId > 0 ? "Sub2API 号池 " + policy.groupId : "整个 Sub2API 实例";
+  return policy.groupId > 0 ? "Sub2API 号池 " + policy.groupId : "Sub2API 密钥可见的全部号池及未分组账号";
 }
 
 function RunExecution({run, cleanup, manual}) {

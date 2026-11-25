@@ -370,7 +370,7 @@ export function Sub2ApiSettingsDialog({
             <span>负载因子</span>
             <input
               type="number"
-              min="0"
+              min="1"
               max="10000"
               step="1"
               value={sub2apiSettingsDraft.loadFactor}

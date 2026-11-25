@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,7 +21,6 @@ import (
 	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/jobs"
 	"tosub2-go-port/internal/store"
-	"tosub2-go-port/internal/sub2api"
 )
 
 type inventoryBrowserVault struct {
@@ -50,10 +50,14 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 	t.Cleanup(app.Close)
 	var mutex sync.Mutex
 	var lists, creates, sub2Creates, forwards, scopeChecks, bad, imports int
-	scopedRows := []any{
+	scopedRows := []map[string]any{
 		map[string]any{"id": 31, "name": "visible account in group 7", "platform": "openai", "type": "oauth", "status": "active", "schedulable": true, "group_ids": []int{7}, "credentials": map[string]any{"model_mapping": map[string]string{}}},
 		map[string]any{"id": 32, "name": "visible account in group 8", "platform": "openai", "type": "oauth", "status": "active", "schedulable": true, "group_ids": []int{8}, "credentials": map[string]any{"model_mapping": map[string]string{}}},
 	}
+	for id := 33; id <= 35; id++ {
+		scopedRows = append(scopedRows, map[string]any{"id": id, "platform": "openai", "type": "apikey", "status": "active", "schedulable": true, "group_ids": []int{7}})
+	}
+
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mutex.Lock()
 		defer mutex.Unlock()
@@ -66,34 +70,32 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/v1/admin/accounts":
 			lists++
-			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"items": scopedRows, "total": len(scopedRows), "page": 1, "page_size": 100}})
+			query := r.URL.Query()
+			if query.Get("platform") != "openai" || query.Get("type") != "oauth" {
+				bad++
+			}
+			var visible []map[string]any
+			for _, row := range scopedRows {
+				if (query.Get("type") == "" || row["type"] == query.Get("type")) && row["platform"] == query.Get("platform") {
+					visible = append(visible, row)
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"items": visible, "total": len(visible), "page": 1, "page_size": 100}})
 		case "GET /api/v1/admin/ops/account-availability":
 			scopeChecks++
-			ids := []int{31}
-			switch r.URL.Query().Get("group_id") {
-			case "":
-				// The operations list omits type on each row. The three extra
-				// IDs represent OpenAI key accounts excluded by this scoped key.
-				ids = append(ids, 32, 33, 34, 35)
-			case "7":
-			default:
-				bad++
-				http.Error(w, "unexpected scope", 400)
-				return
-			}
-			accounts := make(map[string]any, len(ids))
-			for _, id := range ids {
-				accounts[strconv.Itoa(id)] = map[string]any{"account_id": id, "platform": "openai"}
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"enabled": true, "timestamp": time.Now().UTC(), "platform": map[string]any{"openai": map[string]any{"platform": "openai", "total_accounts": len(ids)}}, "account": accounts}})
+			http.Error(w, "scope excludes operations", http.StatusForbidden)
 		case "POST /api/v1/admin/accounts/import/codex-session":
 			var request struct {
 				UpdateExisting *bool  `json:"update_existing"`
 				Notes          string `json:"notes"`
 				Content        string `json:"content"`
+				GroupIDs       []int  `json:"group_ids"`
+				Priority       *int   `json:"priority"`
+				Concurrency    int    `json:"concurrency"`
 			}
 			var material map[string]any
 			if sub2Creates != 0 || json.NewDecoder(io.LimitReader(r.Body, 128<<10)).Decode(&request) != nil ||
+				!slices.Equal(request.GroupIDs, []int{7, 8}) || request.Priority == nil || *request.Priority != 0 || request.Concurrency != 6 ||
 				request.UpdateExisting == nil || *request.UpdateExisting || request.Notes == "" ||
 				json.Unmarshal([]byte(request.Content), &material) != nil || material["email"] != "browser-3@example.invalid" ||
 				material["chatgpt_user_id"] != "user-3" {
@@ -109,8 +111,13 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 		}
 	}))
 	defer api.Close()
-	if err := app.configureMonitor(sub2api.Config{BaseURL: api.URL, APIKey: fixtureScopedKey}, false, true); err != nil {
-		t.Fatal(err)
+	app.initializeIntegrationSettings()
+	configBody := map[string]any{"baseUrl": api.URL, "adminApiKey": fixtureScopedKey, "groupIds": []string{"7", "8"}, "concurrency": "6", "priority": "0"}
+	if response := frontendRequest(app, http.MethodPut, "/api/integration-settings/sub2api", map[string]any{"revision": 0, "config": configBody}, "synthetic"); response.Code != http.StatusOK {
+		t.Fatalf("Sub2API settings save returned HTTP %d", response.Code)
+	}
+	if response := frontendRequest(app, http.MethodPost, "/api/sub2api/monitor", map[string]any{"protectedRevision": 1, "config": configBody}, "synthetic"); response.Code != http.StatusOK {
+		t.Fatalf("Sub2API settings apply returned HTTP %d", response.Code)
 	}
 	type cpaAccount struct {
 		email, user string
@@ -253,7 +260,7 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 	}
 	mutex.Lock()
 	defer mutex.Unlock()
-	if imports != 2 || bad != 0 || lists < 4 || creates != 2 || sub2Creates != 1 || forwards == 0 || scopeChecks == 0 {
+	if imports != 2 || bad != 0 || lists < 4 || creates != 2 || sub2Creates != 1 || forwards == 0 || scopeChecks != 0 {
 		t.Fatalf("inventory imports=%d, list=%d CPA create=%d CPA usage=%d Sub2API create=%d scope=%d unexpected=%d", imports, lists, creates, forwards, sub2Creates, scopeChecks, bad)
 	}
 }

@@ -26,6 +26,38 @@ func sub2ExportFixture(accounts ...map[string]any) File {
 	})}
 }
 
+func TestSub2LoadFactorSurvivesDispatchAndExistingInventory(t *testing.T) {
+	row := account(42)
+	row["load_factor"] = 300
+	item, code := parseEntry(raw(row), nil)
+	if item == nil {
+		t.Fatal("valid load factor rejected", code)
+	}
+	current, err := item.material.Account()
+	if err != nil || current["load_factor"] != json.Number("300") {
+		t.Fatal("source load factor lost from dispatch material", err)
+	}
+	// Inventory created by earlier releases only retained the source option
+	// in the protected original. Never recover credentials from that copy.
+	delete(current, "load_factor")
+	current["credentials"].(map[string]any)["access_token"] = "new-synthetic-grant"
+	item.material.Current = raw(current)
+	current, err = item.material.Account()
+	if err != nil || current["load_factor"] != json.Number("300") || current["credentials"].(map[string]any)["access_token"] != "new-synthetic-grant" {
+		t.Fatal("legacy load factor read changed the current grant", err)
+	}
+	for _, invalid := range []any{0, 10001, "123", 3.5} {
+		row["load_factor"] = invalid
+		if parsed, code := parseEntry(raw(row), nil); parsed != nil || code != "INVALID_FIELD_TYPE" {
+			t.Fatal("invalid load factor passed static validation", invalid)
+		}
+	}
+	row["load_factor"] = nil
+	if parsed, code := parseEntry(raw(row), nil); parsed == nil {
+		t.Fatal("optional null load factor rejected", code)
+	}
+}
+
 func TestSub2APIExportImportPreservesAccountsAndRequiresActivation(t *testing.T) {
 	r, _ := setup(t)
 	network := new(mockNetwork)

@@ -39,7 +39,7 @@ function Facts({rows}) {
   </dl>;
 }
 
-export function ItemDialog({token, id, onClose, onActivity, onRemove, removalPending = false}) {
+export function ItemDialog({token, id, onClose, onActivity, onRemove, pendingReason = ""}) {
   const path = "items/" + encodeURIComponent(id);
   const details = useInventoryRead(token, path);
   const action = useInventoryAction(token, onActivity);
@@ -126,11 +126,11 @@ export function ItemDialog({token, id, onClose, onActivity, onRemove, removalPen
         </section>
       </> : <p>{details.error ? "详情待核实" : "正在读取库存详情…"}</p>}
       <Notice warning={failed}>{message}</Notice>
-      {item && onRemove && removalBlock && !item.removedAt && <p className="inventory-muted">{reasonText(removalBlock)}</p>}
+      {item && onRemove && !item.removedAt && (pendingReason || removalBlock) && <p className="inventory-muted">{pendingReason || reasonText(removalBlock)}</p>}
       <div className="dialog-footer">
         <button type="button" className="cancel-button" disabled={action.busy} onClick={onClose}>关闭</button>
         <button type="button" className="secondary-button" disabled={action.busy} onClick={details.reload}><RefreshCw size={14} aria-hidden="true"/>读取本地状态</button>
-        {item && onRemove && !item.removedAt && <button type="button" className="secondary-button stock-remove" disabled={action.busy || !details.fresh || !!removalBlock || removalPending} onClick={() => onRemove(item)}><Trash2 size={14} aria-hidden="true"/>删除本地凭证</button>}
+        {item && onRemove && !item.removedAt && <button type="button" className="secondary-button stock-remove" disabled={action.busy || !details.fresh || !!removalBlock || !!pendingReason} onClick={() => onRemove(item)}><Trash2 size={14} aria-hidden="true"/>删除本地凭证</button>}
         {recoverable && <button type="button" className="secondary-button" disabled={action.busy || !details.fresh || verifyAfterRecovery} onClick={recover}><RotateCcw size={14} aria-hidden="true"/>恢复本地记录</button>}
         {verifyAfterRecovery && <button type="button" className="secondary-button" disabled={action.busy} onClick={confirmReadback}>核对本地恢复结果</button>}
         {downloadable && <button type="button" className="primary-button" disabled={action.busy || !details.fresh} onClick={download}><Download size={15} aria-hidden="true"/>私密下载授权文件</button>}

@@ -83,6 +83,20 @@ func validScope(scope Scope) bool {
 func (r *Repository) path(scope Scope) string {
 	return filepath.Join(r.root, "console-settings", string(scope)+".json")
 }
+
+// FileInfo identifies a protected snapshot without opening its contents.
+// Even a process lacking the platform key can distinguish legacy installations
+// without a saved document from an existing document it cannot decrypt.
+func (r *Repository) FileInfo(scope Scope) (os.FileInfo, error) {
+	if !validScope(scope) || r == nil || r.root == "" {
+		return nil, ErrUnavailable
+	}
+	info, err := os.Lstat(r.path(scope))
+	if err == nil && !info.Mode().IsRegular() {
+		return nil, ErrUnavailable
+	}
+	return info, err
+}
 func identity(scope Scope) string { return "console-settings/" + string(scope) }
 
 func (r *Repository) Load(ctx context.Context, scope Scope) (Snapshot, error) {

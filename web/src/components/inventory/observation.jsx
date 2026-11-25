@@ -20,24 +20,6 @@ function ObservationMetric({title,value,detail,tone}) {
   return <div className={tone ? "metric-" + tone : undefined}><dt>{title}</dt><dd>{value}</dd>{detail && <dd className="inventory-metric-detail">{detail}</dd>}</div>;
 }
 
-function ScopeMismatchNotice({mismatch, complete}) {
-  const group = mismatch.groupId > 0;
-  const title = complete ? "号池范围已核实，自动补充查重待核实" : "自动补充暂停，等待远端范围核实";
-  const difference = [
-    mismatch.realtimeOnly > 0 && "仅见于监控 " + metric(mismatch.realtimeOnly) + " 条",
-    mismatch.visibleOnly > 0 && "仅见于账号列表 " + metric(mismatch.visibleOnly) + " 条",
-  ].filter(Boolean).join(" · ");
-  return <div className="inventory-scope-diagnostic">
-    <p className="inventory-observation-result is-warning" role="status"><CircleAlert size={15} aria-hidden="true"/><strong>{title}</strong></p>
-    <details>
-      <summary>{group ? "查看号池核对详情" : "查看实例核对详情"}</summary>
-      <p>{group ? "号池 " + mismatch.groupId + " 可见 OAuth " : "账号列表可见 OpenAI "}{metric(mismatch.visible)} 条 · {group ? "号池监控 " : "OpenAI 监控总数 "}{metric(mismatch.realtime)} 条</p>
-      {difference && <p>{difference}</p>}
-      <p>实时监控包含各类 OpenAI 账号。仅见于监控的记录需要在 Sub2API 核对账号类型及号池归属。</p>
-    </details>
-  </div>;
-}
-
 export function Observation({observation, policy, target, refreshButton}) {
   const [page,setPage] = useState(1);
   const rows = (observation?.records || []).filter(row => row.inScope !== false);
@@ -45,24 +27,21 @@ export function Observation({observation, policy, target, refreshButton}) {
   const asOf = observation?.at || observation?.observedAt;
   const observed = Boolean(asOf && !String(asOf).startsWith("0001-"));
   const plans = Object.entries(observation?.plans || {});
-  const scope = target === "cpa" ? "CPA 不支持分组" : policy.groupId ? "号池 " + policy.groupId : "整个 Sub2API 实例";
+  const scope = target === "cpa" ? "CPA 不支持分组" : policy.groupId ? "号池 " + policy.groupId : "密钥可见的全部号池及未分组账号";
   const source = sourceScopes[(observed ? observation.sourceScope : policy.sourceScope) || "all"];
   const incomplete = observed && !observation.complete;
   const quotaIncomplete = observed && !observation.quotaComplete;
   const reason = observed && observation.reason;
-  const mismatch = target === "sub2api" && observation?.scopeMismatch;
-  const showReason = reason && !(mismatch && reason === "management_scope_unconfirmed");
   const reasonWarning = reason !== "satisfied";
   const countMeasured = observed && observation.countComplete && Number.isFinite(observation.normal);
   const quotaMeasured = observed && observation.quotaComplete && Number.isFinite(observation.percent);
-  const showSub2Accounts = target === "sub2api" && observed && observation.identitiesRedacted;
+  const showSub2Accounts = target === "sub2api" && observed && Number.isInteger(observation.observedRecords);
   return <section className="inventory-observation" aria-label="远端观察">
     <header className="inventory-observation-header">
       <div><span>远端统计范围</span><strong>{source || "来源待核实"} · {scope}</strong></div>{refreshButton}
     </header>
     <div className="inventory-observation-scope">
-      <span>OpenAI / Codex OAuth{showSub2Accounts && " · " + (observation.complete ? "范围内 " : "已读到 ") + metric(rows.length) + " 条"}</span>
-      {mismatch && !mismatch.groupId && <span>OpenAI 监控总数 {metric(mismatch.realtime)} 条 · 含其他类型</span>}
+      <span>OpenAI / Codex OAuth{showSub2Accounts && " · " + (observation.complete ? "范围内 " : "已读到 ") + metric(observation.observedRecords) + " 条"}</span>
     </div>
     {observed ? <>
       <div className="inventory-observation-asof"><Clock3 size={13} aria-hidden="true"/>观察时间 <time dateTime={asOf}>{timeText(asOf)}</time></div>
@@ -74,12 +53,11 @@ export function Observation({observation, policy, target, refreshButton}) {
         <ObservationMetric title="异常" value={observation.complete ? metric(observation.abnormal) : "待核实"} tone={observation.complete && observation.abnormal > 0 ? "low" : null}/>
         <ObservationMetric title="未知" value={observation.complete ? metric(observation.unknown) : "待核实"}/>
       </dl>
-      {showReason && <div className={"inventory-observation-result" + (reasonWarning ? " is-warning" : "")}>
+      {reason && <div className={"inventory-observation-result" + (reasonWarning ? " is-warning" : "")}>
         {reasonWarning ? <CircleAlert size={15} aria-hidden="true"/> : <CheckCircle2 size={15} aria-hidden="true"/>}<span>{reasonText(reason)}</span>
       </div>}
-      {mismatch && <ScopeMismatchNotice mismatch={mismatch} complete={observation.complete}/>}
-      <Notice warning>{incomplete ? !mismatch && "本轮远端观察未完成，自动补充和清理已暂停。" : observation.identitiesRedacted
-        ? !mismatch && rows.length > 0 && "受限管理接口只提供账号和调度信息。OAuth 健康、额度与自动补充查重待核实。"
+      <Notice warning>{incomplete ? "本轮远端观察未完成，自动补充和清理已暂停。" : observation.identitiesRedacted
+        ? rows.length > 0 && "Sub2API 提供了调度状态，未提供授权身份和额度窗口。凭证健康与剩余额度待核实。"
         : quotaIncomplete && reason !== "quota_incomplete" ? "本轮汇总额度无法确认。可展开各项查看额度窗口。" : ""}</Notice>
       {plans.length > 0 && <div className="inventory-observation-plans"><span>套餐构成</span>{plans.map(([plan,count]) => <span key={plan}>{plan || "未知套餐"} × {count}</span>)}</div>}
       {rows.length > 0 && <details className="inventory-observed-list"><summary>查看范围内的 {rows.length} 条观察<ChevronDown size={15} aria-hidden="true"/></summary>

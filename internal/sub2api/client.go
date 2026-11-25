@@ -436,7 +436,7 @@ func AccountEmail(account map[string]any) string {
 	return ""
 }
 func (c *Client) Accounts(ctx context.Context) (any, error) {
-	return c.InventoryAccountList(ctx)
+	return c.completeOpenAIAccountList(ctx, "")
 }
 
 // ValidateBaseURL exposes the same validation used before every admin request.

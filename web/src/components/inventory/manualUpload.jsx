@@ -15,6 +15,27 @@ function completeResults(run, selected) {
   });
 }
 
+function Sub2UploadSettings({options}) {
+  const groups = options.groupIds || [];
+  const mode = {off:"关闭", device:"仅设备", session:"设备与会话", full:"完全收敛"};
+  const fields = [
+    ["代理", options.proxyId ? "#" + options.proxyId : "未指定"],
+    ["并发数", options.concurrency ?? "沿用凭证或服务默认值"],
+    ["负载因子", options.loadFactor ?? "沿用凭证或服务默认值"],
+    ["优先级", options.priority ?? "沿用凭证或服务默认值"],
+    ["Codex 指纹", mode[options.codexFingerprintMode || "session"]],
+    ["模型白名单", options.modelWhitelist?.join("、") || "未指定"],
+  ];
+  return <div className="inventory-upload-settings">
+    <div className="inventory-upload-address"><span>上传号池</span><strong>{groups.length ? groups.map(id => "#" + id).join("、") : "未分组"}</strong></div>
+    <details><summary>查看服务配置中的上传选项</summary>
+      <dl className="inventory-facts">{fields.map(([label, value]) =>
+        <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
+      )}</dl>
+    </details>
+  </div>;
+}
+
 export function ManualUploadDialog({token, selection, initialTarget, initialRecord, pendingUploads, onPending, onActivity, onConfigure, onClose, onReceipt}) {
   const [target, setTarget] = useState(initialTarget || "cpa");
   const [binding, setBinding] = useState(null);
@@ -107,6 +128,7 @@ export function ManualUploadDialog({token, selection, initialTarget, initialReco
             <option value="cpa">CPA</option><option value="sub2api">Sub2API</option>
           </select></label>
           <div className="inventory-upload-address"><span>服务地址</span><strong>{binding?.baseUrl || connection?.baseUrl || (status.fresh ? "尚未保存" : "等待读取")}</strong></div>
+          {target === "sub2api" && connection?.configured && connection.sub2apiUpload && <Sub2UploadSettings options={connection.sub2apiUpload}/>}
           <details className="inventory-upload-selection"><summary>查看所选凭证（{selection.length}）</summary>
             <ul>{selection.map(item => <li key={item.id}><bdi>{item.label}</bdi><span>{inventoryStates[item.state]}</span></li>)}</ul>
           </details>
@@ -114,7 +136,7 @@ export function ManualUploadDialog({token, selection, initialTarget, initialReco
           <p className="inventory-muted">确认后只上传所选凭证。已启用的模型质量探测可能消耗额度。</p>
           {target === "sub2api" && <p className="inventory-muted">Sub2API 将为所选凭证新增账号。请先在目标确认这些账号尚未存在，避免重复创建。</p>}
           {incompatible && <Notice warning>所选凭证中有材料与此目标不兼容，请更换目标或重新选择凭证。</Notice>}
-          {status.fresh && !connection?.configured && <div className="inventory-upload-prompt"><span>请先在服务配置中保存目标连接。</span><button type="button" className="selection-text-button" onClick={() => { onClose(); onConfigure(target); }}>打开服务配置</button></div>}
+          {status.fresh && !connection?.configured && <div className="inventory-upload-prompt"><span>{connection?.issue ? reasonText(connection.issue) : "请先在服务配置中保存目标连接。"}</span><button type="button" className="selection-text-button" onClick={() => { onClose(); onConfigure(target); }}>打开服务配置</button></div>}
           {changed && <div className="inventory-upload-prompt"><span>目标连接或策略已变更，请核对最新配置。</span><button type="button" className="selection-text-button" onClick={() => { setBinding(currentBinding); setOverride(false); }}>读取最新配置</button></div>}
           {stalePolicy && <Notice warning>目标连接已更换，请在补充策略中保存当前连接。</Notice>}
           {status.data?.running && <Notice>该目标正在执行操作，请等待本轮结束。</Notice>}

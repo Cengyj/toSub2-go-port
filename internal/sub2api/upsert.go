@@ -296,8 +296,10 @@ func (c *Client) completeOpenAIAccountList(ctx context.Context, filter string) (
 	return rows, err
 }
 
-func (c *Client) InventoryAccountList(ctx context.Context) ([]map[string]any, error) {
-	return c.completeOpenAIAccountList(ctx, "")
+// InventoryOAuthAccounts uses the same authorized, type-filtered population for
+// the page totals and the records. The scoped endpoint ignores group_id.
+func (c *Client) InventoryOAuthAccounts(ctx context.Context) ([]map[string]any, error) {
+	return c.completeOpenAIAccountList(ctx, "&type=oauth")
 }
 
 func nonnegativeInteger(value any) (int64, bool) {

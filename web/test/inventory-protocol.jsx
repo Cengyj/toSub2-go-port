@@ -65,22 +65,17 @@ async function test() {
   change(select("管理目标"),"sub2api");
   await until(()=>select("统计数据来源")?.value==="all" &&
     find('[aria-label="Sub2API 补充策略设置"] .inventory-connection strong')?.textContent.includes("127.0.0.1"),"Sub2API policy or source did not load");
-  const scopedDiagnostic = () => find(".inventory-scope-diagnostic")?.textContent || "";
+  const seenScope = () => find(".inventory-observation-scope")?.textContent || "";
   await click("刷新远端观察");
-  await until(()=>scopedDiagnostic().includes("自动补充暂停，等待远端范围核实"),"instance scope mismatch was not shown");
-  check(find(".inventory-observation-scope")?.textContent.includes("已读到 2 条") &&
-    find(".inventory-observation-scope")?.textContent.includes("OpenAI 监控总数 5 条 · 含其他类型"),"OAuth count was mixed with the monitor total");
-  const diagnosticDetails=find(".inventory-scope-diagnostic details");
-  check(diagnosticDetails && !diagnosticDetails.open,"instance details were not collapsed");
-  diagnosticDetails.querySelector("summary").click();
-  check(diagnosticDetails.open && scopedDiagnostic().includes("仅见于监控 3 条"),"instance scope mismatch lacked evidence");
+  await until(()=>seenScope().includes("范围内 2 条"),"expected two OAuth credentials out of five OpenAI accounts");
+  check(!section().textContent.includes("仅见于监控") && !section().textContent.includes("监控总数"),"API keys appeared in the OAuth observation");
   const group=[...section().querySelectorAll("label")].find(node=>node.textContent.includes("Sub2API 号池编号")).querySelector("input");
   group.closest("details").querySelector("summary").click();
   change(group,"7");
   await click("保存策略");
-  await until(()=>section().textContent.includes("策略已保存并读回确认") && !scopedDiagnostic(),"previous instance observation persisted after switching to a group");
+  await until(()=>section().textContent.includes("策略已保存并读回确认") && !seenScope().includes("范围内 2 条"),"previous instance observation persisted after switching to a group");
   await click("刷新远端观察");
-  await until(()=>scopedDiagnostic().includes("号池范围已核实，自动补充查重待核实"),"selected group could not be observed independently");
+  await until(()=>seenScope().includes("范围内 1 条"),"selected group could not be observed independently");
   check(find(".inventory-observation-scope")?.textContent.includes("范围内 1 条"),"verified group record count was not shown separately");
   const scopedStats = [...find(".inventory-observation-metrics").querySelectorAll("dt")];
   check(scopedStats.find(n=>n.textContent==="未知")?.nextElementSibling.textContent==="1","selected group did not show its unknown account");
@@ -161,10 +156,10 @@ async function test() {
     "expanded history did not explain the initial shortfall and the verified result");
   const scopeRun = [...section().querySelectorAll(".inventory-run")].find(row =>
     row.querySelector("summary").textContent.includes("Sub2API · 刷新远端观察") &&
-    row.querySelector(".inventory-run-context")?.textContent.includes("整个 Sub2API 实例"));
+    row.querySelector(".inventory-run-context")?.textContent.includes("Sub2API 密钥可见的全部号池及未分组账号"));
   const scopeSummary = scopeRun?.querySelector("summary");
-  check(scopeSummary && scopeRun.textContent.includes("仅见于监控 3 条") && value(scopeSummary,"读到的 OAuth 凭证")==="2 条" &&
-    verdict(scopeSummary,"读到的 OAuth 凭证")==="范围待核实" &&
+  check(scopeSummary && scopeRun.textContent.includes("未知 2 条") && value(scopeSummary,"读到的 OAuth 凭证")==="2 条" &&
+    !verdict(scopeSummary,"读到的 OAuth 凭证") &&
     value(scopeSummary,"正常数量")==="待核实" && value(scopeSummary,"合计剩余额度")==="待核实",
     "incomplete run claimed zero or substituted the monitor total for OAuth records");
   await click("库存");
@@ -199,13 +194,16 @@ async function test() {
   await until(()=>find(".inventory-batch [data-status='saved']"),"new Sub2API sample was not saved");
   await click("关闭",find(".inventory-dialog"));
   const sub2Row = await until(()=>stockRows().find(row=>row.textContent.includes("browser-3@example.invalid")),"new sample not found in stock");
-  sub2Row.querySelector('input[type="checkbox"]').click();
   const beforeSub2 = await counts();
-  await click("手动上传",section());
+  await click("上传",sub2Row);
   const sub2Dialog = await until(()=>find(".inventory-upload-dialog"),"Sub2API manual upload did not open");
   change(sub2Dialog.querySelector("select"),"sub2api");
   const uploadSub2 = "上传 1 条凭证";
   await until(()=>sub2Dialog.textContent.includes("新增账号") && button(uploadSub2,sub2Dialog)?.disabled===false,"Sub2API create-only option unavailable");
+  const settings = sub2Dialog.querySelector(".inventory-upload-settings");
+  check(settings?.textContent.includes("#7、#8"),"review missing both saved upload groups");
+  settings.querySelector("summary").click();
+  check(fact(settings, "并发数")==="6" && fact(settings, "优先级")==="0","review lost the configured concurrency or explicit zero priority");
   check((await counts()).targetRequests===beforeSub2.targetRequests,"reviewing the destination contacted Sub2API");
   await click(uploadSub2,sub2Dialog);
   await until(()=>sub2Dialog.textContent.includes("确认保存 1 条") && sub2Dialog.textContent.includes("远端已接受"),"Sub2API did not show its acceptance receipt");
@@ -226,8 +224,7 @@ async function test() {
   await click("库存");
   const beforeRemoval=await counts();
   const removable=await until(()=>stockRows().find(row=>row.textContent.includes("browser-3@example.invalid")),"accepted inventory missing");
-  await click("详情",removable);
-  await click("删除本地凭证",find(".inventory-dialog"));
+  await click("删除",removable);
   const removalDialog=await until(()=>find(".inventory-removal-dialog"),"single removal dialog unavailable");
   await click("删除 1 条本地凭证",removalDialog);
   await until(()=>removalDialog.textContent.includes("已删除 1 条本地凭证"),"local deletion was not confirmed");
