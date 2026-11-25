@@ -707,16 +707,22 @@ async function run() {
   releaseHistory(); await delay();
   check(historyRows().every(row=>row.querySelector(".inventory-run-target-label")?.textContent==="Sub2API"),"late history reply replaced selected target");
   const originalRunCount=runs.length;
-  const firstHistory={...runs.at(-1),target:"sub2api",action:"automatic",code:"running",finishedAt:undefined,operationId:"fixture-history-running"};
+  const firstHistory={...runs.at(-1),target:"sub2api",action:"automatic",code:"running",at:new Date(2026,10,24,12,30,0).toISOString(),dispatched:0,accepted:0,pending:0,remaining:0,finishedAt:undefined,operationId:"fixture-history-running"};
   runs.unshift(firstHistory, ...Array.from({length:18},(_,index)=>({...firstHistory,operationId:"fixture-history-page-"+index,code:"satisfied",finishedAt:fixedTime})));
   inputValue(runTarget,"");
   await until(()=>historyRows().length===15 && !button("下一页").disabled,"run pagination missing");
   check(historyRows()[0].querySelector(".inventory-run-status").textContent==="运行中","active run marked as needing verification");
+  const historyTime=historyRows()[0].querySelector(".inventory-run-time");
+  check(/^\d{2}:\d{2}:\d{2}$/.test(historyTime.textContent) && historyTime.getAttribute("datetime")===firstHistory.at &&
+    one(".inventory-run-day")?.textContent.includes("2026年11月24日"),"grouped history lost its date or repeated it in every timestamp");
+  check(!historyRows()[0].querySelector(".inventory-run-dispatch"),"unstarted dispatch displayed a misleading saved-zero outcome");
   historyRows()[0].querySelector("summary").click();
   firstHistory.code="satisfied"; firstHistory.finishedAt=fixedTime;
   hit("读取本地记录");
   await until(()=>historyRows()[0].querySelector(".inventory-run-status").textContent==="条件已达标","running receipt did not update");
   check(historyRows()[0].open,"record refresh closed expanded details");
+  check(!historyRows()[0].querySelector(".inventory-run-dispatch") && historyRows()[0].querySelector('[aria-label="执行结果"]').textContent.includes("确认保存0"),
+    "no-dispatch completion lost its detailed zero count or restored summary noise");
   historyRows()[0].querySelector(".inventory-run-diagnostics summary").click();
   hit("复制操作编号",historyRows()[0]);
   await until(()=>copied===firstHistory.operationId,"history copy did not use operation ID");

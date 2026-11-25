@@ -52,7 +52,7 @@ export function InventoryRuns({token}) {
     <div className="inventory-run-list" aria-busy={!runs.fresh && !runs.error}>
       {items.map((run,index) => <React.Fragment key={run.target + "/" + run.operationId}>
         {(index === 0 || dayText(items[index - 1].at) !== dayText(run.at)) && <p className="inventory-run-day">{dayText(run.at)}</p>}
-        <RunDetail run={run} showTarget/>
+        <RunDetail run={run} showTarget grouped/>
       </React.Fragment>)}
       {!items.length && <div className="inventory-runs-empty" role="status"><FileText size={25} aria-hidden="true"/>
         <span>{runs.data ? operationId ? "未找到此操作编号的记录" : target ? "此目标尚无运行记录" : "尚无运行记录" : runs.error ? "暂时无法读取运行记录" : "正在读取记录…"}</span>

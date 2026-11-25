@@ -1,10 +1,15 @@
 import React from "react";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, FileText, RefreshCw, Search, Trash2, Send } from "lucide-react";
 import { actionNames, codeText, reasonText, sourceScopes, targetName, timeText } from "../../lib/inventory.js";
 import { CopyButton, UploadResults } from "./common.jsx";
 import "./runDetail.css";
 
 const numberText = new Intl.NumberFormat("zh-CN", {maximumFractionDigits: 4});
+const clockFormat = new Intl.DateTimeFormat("zh-CN", {hour:"2-digit", minute:"2-digit", second:"2-digit", hourCycle:"h23"});
+function clockText(at) {
+  const date = new Date(at);
+  return !at || String(at).startsWith("0001-") || !Number.isFinite(date.getTime()) ? "—" : clockFormat.format(date);
+}
 const cleanupActions = new Set(["cleanup", "cleanup-preview", "auto-cleanup"]);
 const deficitReasons = new Set(["count_low", "quota_low", "count_and_quota_low"]);
 const observationValues = [
@@ -174,13 +179,14 @@ function RunOutcome({run}) {
 function DispatchSummary({run, cleanup, observeOnly}) {
   if (observeOnly) return run.pending > 0 ? <span className="inventory-run-dispatch">待核实操作 {amount(run.pending,"条")}</span> : null;
   const preview = run.action?.includes("preview");
-  const parts = preview ? [["计划",run.planned]] : cleanup ? [["已清理",run.cleaned]] : [["已保存",run.accepted]];
+  const parts = preview ? [["计划",run.planned]] : cleanup ? [["已清理",run.cleaned]]
+    : run.action === "manual-upload" || run.dispatched > 0 || run.accepted > 0 ? [["已保存",run.accepted]] : [];
   if (run.pending > 0) parts.push(["待核实操作",run.pending]);
   if (run.remaining > 0 && !preview) parts.push(["未执行",run.remaining]);
-  return <span className="inventory-run-dispatch">{parts.map(([label,n])=>label + " " + amount(n,"条")).join(" · ")}</span>;
+  return parts.length ? <span className="inventory-run-dispatch">{parts.map(([label,n])=>label + " " + amount(n,"条")).join(" · ")}</span> : null;
 }
 
-export function RunDetail({run, showTarget = false}) {
+export function RunDetail({run, showTarget = false, grouped = false}) {
   if (!run?.operationId) return <p className="inventory-muted">尚无运行记录</p>;
   const manual = run.action === "manual-upload";
   const cleanup = cleanupActions.has(run.action);
@@ -192,14 +198,16 @@ export function RunDetail({run, showTarget = false}) {
   const rechecked = first && last && observationValues.some(key => first[key] !== last[key]);
   const scopeSource = sourceScopes[policy?.sourceScope || first?.sourceScope] || "统计来源未记录";
   const trigger = deficitReasons.has(run.trigger) && run.trigger !== run.code ? run.trigger : "";
+  const ActionIcon = manual ? Send : cleanup ? Trash2 : observeOnly ? Search : run.action?.includes("preview") ? FileText : RefreshCw;
   return <details className="inventory-run" data-action={run.action}>
     <summary className="inventory-run-summary">
-      <time className="inventory-run-time" dateTime={run.at}>{timeText(run.at)}</time>
+      <span className="inventory-run-icon" aria-hidden="true"><ActionIcon size={16} strokeWidth={1.6}/></span>
+      <time className="inventory-run-time" dateTime={run.at} title={timeText(run.at)}>{grouped ? clockText(run.at) : timeText(run.at)}</time>
       <span className="inventory-run-description">
         <strong>{actionNames[run.action] || "巡检"}</strong>
         {showTarget && <span className="inventory-run-target-label">{targetName(run.target)}</span>}
-        <RunOutcome run={run}/>
       </span>
+      <RunOutcome run={run}/>
       <span className="inventory-run-brief">
         {manual ? <span className="inventory-run-manual-summary">选中 <b>{amount(run.planned,"条")}</b><span>派发 <b>{amount(run.dispatched,"条")}</b></span></span>
           : <CheckSummary observation={first} policy={policy} waiting={waiting} showRules={!cleanup} rechecked={rechecked}/>}
