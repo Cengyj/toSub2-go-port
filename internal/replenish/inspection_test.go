@@ -72,7 +72,7 @@ func TestScheduledInspectionsTrackTheLastProblemEpisode(t *testing.T) {
 	if !second.LastProblemAt.After(first.LastProblemAt) || !second.LastProblemAt.Equal(second.ObservedAt) {
 		t.Fatal("new problem after recovery was not timestamped", second)
 	}
-	x.f.err = remote.ErrManagementDenied
+	x.f.err = remote.ErrManagementForbidden
 	x.act(t, "automatic")
 	if got := readInspection(t, reader, item); got == nil || *got != second {
 		t.Fatal("management rejection replaced individual evidence", got)

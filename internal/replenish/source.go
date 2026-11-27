@@ -19,18 +19,28 @@ func (s *Service) scopeObservation(ctx context.Context, target string, p Policy,
 	}
 	inventoryByBinding := make(map[string]inventory.Item)
 	inventoryByRemoteID := make(map[string]bool)
-	unboundProjectItem := false
+
 	for _, item := range items {
-		if item.Target != target || item.Instance != c.BaseURL || item.Binding == "" {
-			continue
+		// A second explicit upload can leave more than one recorded account.
+		// Each accepted operation still belongs to the project after the user
+		// switches targets or removes the local material.
+		for _, event := range item.History {
+			if event.State == "accepted" && event.Target == target && event.Instance == c.BaseURL && event.Binding != "" {
+				previous := item
+				previous.Binding, previous.RemoteID = event.Binding, event.RemoteID
+				inventoryByBinding[event.Binding] = previous
+				if event.RemoteID != "" {
+					inventoryByRemoteID[event.RemoteID] = true
+				}
+			}
 		}
-		switch item.State {
-		case "dispatching", "upload_unknown", "accepted", "quota_pending", "verified", "deleting", "delete_unknown":
-			inventoryByBinding[item.Binding] = item
-			if item.RemoteID != "" {
-				inventoryByRemoteID[item.RemoteID] = true
-			} else {
-				unboundProjectItem = true
+		if item.Target == target && item.Instance == c.BaseURL && item.Binding != "" {
+			switch item.State {
+			case "dispatching", "upload_unknown", "accepted", "quota_pending", "verified", "deleting", "delete_unknown":
+				inventoryByBinding[item.Binding] = item
+				if item.RemoteID != "" {
+					inventoryByRemoteID[item.RemoteID] = true
+				}
 			}
 		}
 	}
@@ -43,8 +53,6 @@ func (s *Service) scopeObservation(ctx context.Context, target string, p Policy,
 		manualByMarker[ref.Marker] = ref
 		if ref.RemoteID != "" {
 			inventoryByRemoteID[ref.RemoteID] = true
-		} else {
-			unboundProjectItem = true
 		}
 	}
 	// Keep the whole listing for duplicate/limit checks and reconciliation.
@@ -53,11 +61,6 @@ func (s *Service) scopeObservation(ctx context.Context, target string, p Policy,
 	seenMarker := make(map[string]bool)
 	for n := range obs.Records {
 		row := &obs.Records[n]
-		// Older Sub2API uploads placed their marker in extra. A scoped key
-		// cannot read that field or the current identity of a historical ID.
-		if row.InScope && obs.IdentitiesRedacted && (inventoryByRemoteID[row.RemoteID] || unboundProjectItem) {
-			return remote.Observation{ObservedAt: obs.ObservedAt}, ErrProjectIdentity
-		}
 		if row.InScope && inventoryByRemoteID[row.RemoteID] && row.Reason == "file_identity_unconfirmed" {
 			return remote.Observation{ObservedAt: obs.ObservedAt}, ErrProjectIdentity
 		}
@@ -66,15 +69,19 @@ func (s *Service) scopeObservation(ctx context.Context, target string, p Policy,
 		var marker string
 		switch {
 		case exists && (item.RemoteID == "" || item.RemoteID == row.RemoteID):
-			if row.InScope && !bound(item, *row) {
+			if row.InScope && !obs.IdentitiesRedacted && !bound(item, *row) {
 				return remote.Observation{ObservedAt: obs.ObservedAt}, ErrProjectIdentity
 			}
 			marker = row.Binding
 		case found && (manual.RemoteID == "" || manual.RemoteID == row.RemoteID):
-			if row.InScope && (!strings.EqualFold(manual.Email, row.Email) || manual.UserID != row.UserID || manual.AccountID != row.AccountID) {
+			if row.InScope && !obs.IdentitiesRedacted && (!strings.EqualFold(manual.Email, row.Email) || manual.UserID != row.UserID || manual.AccountID != row.AccountID) {
 				return remote.Observation{ObservedAt: obs.ObservedAt}, ErrProjectIdentity
 			}
 			marker = row.ProjectMarker
+		case row.InScope && obs.IdentitiesRedacted && inventoryByRemoteID[row.RemoteID]:
+			// Some earlier versions kept the marker in a hidden field. An
+			// exact receipt ID still identifies a visible project record.
+			marker = row.RemoteID
 		}
 		row.InScope = row.InScope && marker != ""
 		if marker != "" {

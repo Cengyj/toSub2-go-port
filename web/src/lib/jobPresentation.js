@@ -381,6 +381,9 @@ export function describeJob(job = {}) {
     if (reloginUpload === "succeeded") {
       status = { code: "relogin_upload_succeeded", label: "授权并同步成功", tone: "success", icon: "CheckCircle2", spinning: false };
       summary = `新授权已保存并同步至 ${targetName}`;
+    } else if (reloginUpload === "recovery_unconfirmed") {
+      status = { code: "relogin_upload_recovery_unconfirmed", label: "凭证已更新 · 状态待核实", tone: "warning", icon: "CircleAlert", spinning: false };
+      summary = "Sub2API 已更新凭证，账号状态恢复待核实。新授权文件可下载";
     } else if (["failed", "unknown", "skipped"].includes(reloginUpload)) {
       status = { code: `relogin_upload_${reloginUpload}`, label: reloginUpload === "unknown" ? "授权成功 · 同步待核实" : reloginUpload === "skipped" ? "授权成功 · 同步未执行" : "授权成功 · 同步失败", tone: "warning", icon: "CircleAlert", spinning: false };
       summary = `重登授权已完成，${targetName} ${reloginUpload === "unknown" ? "同步结果待核实" : reloginUpload === "skipped" ? "同步未执行" : "同步未完成"}；新授权文件可下载`;
@@ -448,6 +451,7 @@ export function describeJob(job = {}) {
   }
   add("credential", "凭据保存", credentialWarning, "warning", "account", "KeyRound");
   if (legacyReminder) add("legacy-reminder", terminal ? "操作提醒" : "当前提醒", legacyReminder);
+  if (reloginUpload === "recovery_unconfirmed") add("relogin-upload", "Sub2API 账号状态", job.reloginUploadError || "请在 Sub2API 核实账号状态，无需重新上传凭证。", "warning", "current", "Send");
   if (["failed", "unknown", "skipped"].includes(reloginUpload)) add("relogin-upload", reloginUpload === "unknown" ? "同步待核实" : `${targetName} 同步`, message(job.reloginUploadError) || (reloginUpload === "skipped" ? job.reloginAuthorizationSaved ? "新授权已保存，自动上传未执行，可手动上传新授权。" : "本次授权未完成，未执行上传。请先完成重新授权。" : job.uploadTarget === "cpa" ? "请查看日志并核实 CPA 授权文件，避免重复推送。" : "请查看日志并手动确认 Sub2API 中的账号授权。"), "warning", "current", "Send");
   if (cpaAutomaticUploadPaused) add("cpa-auto-upload-paused", "CPA 自动修复暂停", "新授权已保留，自动重登和回传已暂停；请先核实 CPA 授权文件，再手动上传。", "warning", "monitor", "Send");
   if (totpAction && operationStatus !== "succeeded" && !workflowDetails) {
@@ -610,19 +614,26 @@ export function describeUpload(result = {}, { running = false, error = "", targe
   // Older responses omit success, so retain their completed-count convention.
   const hasSuccessCount = Object.prototype.hasOwnProperty.call(counts, "success");
   const completed = receipts ? receiptCount("succeeded") : hasSuccessCount ? count(counts.success) : created + updated;
-  const recoveryIncomplete = target !== "cpa" && hasSuccessCount && updated > 0 && completed < created + updated;
+  const restored = target === "cpa" ? 0 : count(counts.restored);
+  const unconfirmed = target === "cpa" ? 0 : count(counts.recovery_unconfirmed);
+  const hasRecoveryCount = target !== "cpa" && Object.prototype.hasOwnProperty.call(counts, "recovery_unconfirmed");
+  const recoveryIncomplete = hasRecoveryCount ? unconfirmed > 0 : target !== "cpa" && hasSuccessCount && updated > 0 && completed < created + updated;
   const parts = target === "cpa" ? [`确认推送 ${completed} 条`] : [`新增 ${created} 条`, `更新 ${updated} 条`];
-  if (target !== "cpa" && (hasSuccessCount && completed !== created + updated || completed && !created && !updated)) parts.push(`确认完成 ${completed} 条`);
-  if (recoveryIncomplete) parts.push("授权已更新，状态恢复未完成");
+  if (restored) parts.push(`已恢复 ${restored} 个账号的状态`);
+  if (target !== "cpa" && !unconfirmed && (hasSuccessCount && completed !== created + updated || completed && !created && !updated)) parts.push(`确认完成 ${completed} 条`);
+  if (unconfirmed) parts.push(`${unconfirmed} 个账号的状态待核实`);
+  else if (recoveryIncomplete) parts.push("授权已更新，状态恢复未完成");
   if (skipped) parts.push(`跳过 ${skipped} 条`);
   if (failed) parts.push(`失败 ${failed} 条`);
   if (unknown) parts.push(`结果未知 ${unknown} 条`);
   if (notAttempted) parts.push(`未执行 ${notAttempted} 条`);
   if (failure) parts.push(failure);
   if (result.inventoryNotice) parts.push(message(result.inventoryNotice));
-  if (uncertain) parts.push(target === "cpa" ? "请先核实 CPA 授权文件，避免重复推送" : "请先核实远端账号状态，避免重复创建");
+  if (unconfirmed) parts.push("无需重新上传这些凭证");
+  else if (uncertain) parts.push(target === "cpa" ? "请先核实 CPA 授权文件，避免重复推送" : "请先核实远端账号状态，避免重复创建");
   const incomplete = Boolean(failed || notAttempted || failure || result.ok === false || recoveryIncomplete);
-  const label = uncertain ? (completed ? "部分同步 · 结果待核实" : recoveryIncomplete ? "授权已更新 · 状态恢复待核实" : "同步结果待核实")
+  const label = unconfirmed ? (completed ? "部分同步 · 状态恢复待核实" : "凭证已更新 · 状态待核实")
+    : uncertain ? (completed ? "部分同步 · 结果待核实" : recoveryIncomplete ? "授权已更新 · 状态恢复待核实" : "同步结果待核实")
     : incomplete ? (completed ? "部分同步未完成" : recoveryIncomplete ? "授权已更新 · 状态恢复未完成" : "同步未完成")
     : completed ? (skipped ? "同步完成 · 有跳过" : "同步已完成")
     : skipped ? "已跳过 · 未执行同步" : "同步结果待确认";

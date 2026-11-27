@@ -165,13 +165,16 @@ func UploadSavedAuthorizationAtOrigin(ctx context.Context, root, origin string, 
 		if err := manager.CheckCPAAutoRepairUpload(job.ID, accountplan.FromAccount(document.Accounts[0]), identity.AccountID, currentRemotePlans...); err != nil {
 			return err
 		}
-		if err := BeginCPAUpload(ctx, repo, base, document.Accounts[0], &file); err != nil {
+		finish, err := BeginCPAUpload(ctx, repo, base, document.Accounts[0], &file)
+		if err != nil {
 			return err
 		}
-		if err := client.Upload(ctx, file); err != nil {
-			return &workflowUploadError{message: cpa.SafeError(err), cause: err, uncertain: cpa.IsMutationOutcomeUnknown(err)}
+		err = client.Upload(ctx, file)
+		finishErr := finish(err)
+		if err != nil {
+			return errors.Join(&workflowUploadError{message: cpa.SafeError(err), cause: err, uncertain: cpa.IsMutationOutcomeUnknown(err)}, finishErr)
 		}
-		return nil
+		return finishErr
 	}
 	cfg := settings.sub2
 	cfg.OnRetry, cfg.BeforeAuthorizationSync = onRetry, checkAuthorization
@@ -181,6 +184,10 @@ func UploadSavedAuthorizationAtOrigin(ctx context.Context, root, origin string, 
 		return err
 	}
 	result, err := sub2api.New(cfg).Upload(ctx, payload)
+	receipt := sub2api.PublicUploadResult(result)
+	if restored, _ := receipt["restored"].(float64); restored > 0 {
+		manager.Emit(jobs.JobEvent{JobID: job.ID, Stage: "relogin_upload", Prompt: "Sub2API 已更新凭证并确认账号状态已恢复"})
+	}
 	if notice := Sub2UploadReceiptNotice(ctx, repo, base, result); notice != "" {
 		manager.Emit(jobs.JobEvent{JobID: job.ID, Stage: "relogin_upload", Prompt: notice})
 	}

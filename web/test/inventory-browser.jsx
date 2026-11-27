@@ -35,7 +35,7 @@ function hit(label, parent = document) {
 function downEscape() { document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true})); }
 function checkTabs(current) {
   const tabs = [...one('.inventory-page [role="tablist"]').querySelectorAll('[role="tab"]')];
-  check(tabs.map(tab => tab.textContent.trim()).join() === "库存,补充策略,运行记录", "inventory views missing or reordered");
+  check(tabs.map(tab => tab.textContent.trim()).join() === "库存,策略设置,运行记录", "inventory views missing or reordered");
   for (const tab of tabs) {
     const active = tab.textContent.trim() === current;
     const panel = document.getElementById(tab.getAttribute("aria-controls"));
@@ -51,6 +51,81 @@ function quantityCards() {
 }
 function quantityValues() {
   return quantityCards().map(card => card.querySelector("dd")?.textContent).join(",");
+}
+function checkStockToolbar() {
+  const search = stock().querySelector('input[type="search"][aria-label="搜索凭证"]');
+  const submit = button("搜索凭证",stock());
+  const field = search?.parentElement;
+  const icon = submit?.querySelector("svg");
+  check(field?.contains(submit) && icon && parseFloat(getComputedStyle(field).borderTopWidth) > 0 &&
+    [submit,search].every(node => getComputedStyle(node).borderTopWidth === "0px"),
+    "search icon and input should share one field border");
+  const inputBounds = search.getBoundingClientRect();
+  const iconBounds = icon.getBoundingClientRect();
+  check(iconBounds.width > 0 && iconBounds.right <= inputBounds.left + 1, "search icon is not at the start of the field");
+  return search;
+}
+function checkStockBatch(...enabled) {
+  const group = stock().querySelector('[role="group"][aria-label="凭证批量操作"]');
+  const labels = ["手动上传", "加入自动补充库存", "暂停所选", "删除所选"];
+  const controls = labels.map(label => button(label, group));
+  const boxes = separateVisibleBoxes([
+    stock().querySelector(".stock-heading h2"), stock().querySelector('input[type="search"]').parentElement,
+    stock().querySelector('[aria-controls="stock-filter-options"]'), button("读取本地状态",stock()), button("导入凭证",stock()),
+    ...controls
+  ], "inventory toolbar items are missing, overlapping or outside the viewport");
+  if (innerWidth >= 1000) check(shareLine(boxes), "desktop inventory tools and batch actions should share one row");
+  controls.forEach((control, index) => {
+    check(control.disabled === !enabled.includes(labels[index]), "incorrect batch availability for " + labels[index]);
+  });
+}
+function separateVisibleBoxes(nodes, message) {
+  const boxes = nodes.map(node => node?.getBoundingClientRect());
+  check(boxes.every((box, index) => box && box.width > 0 && box.height > 0 &&
+    box.left >= -1 && box.right <= innerWidth + 1 &&
+    boxes.slice(0, index).every(other => box.right <= other.left + 1 || box.left >= other.right - 1 ||
+      box.bottom <= other.top + 1 || box.top >= other.bottom - 1)), message);
+  return boxes;
+}
+function shareLine(boxes) {
+  return Math.max(...boxes.map(box => box.top)) < Math.min(...boxes.map(box => box.bottom));
+}
+function checkHistoryToolbar() {
+  const form = one('.rf-page [role="search"]');
+  const search = byLabel("按操作编号查找");
+  const submit = button("查找记录", form);
+  const clear = button("清除筛选", form);
+  const refresh = button("读取本地记录", form);
+  check(search?.form === form && submit?.type === "submit" && submit.form === form && submit.querySelector("svg"),
+    "history search icon does not submit its operation ID");
+  const boxes = separateVisibleBoxes([byLabel("记录目标"), submit, search, clear, refresh],
+    "history filters, search or refresh overlap or overflow");
+  check(boxes[1].right <= boxes[2].left + 1 && (innerWidth < 1000 || shareLine(boxes)),
+    "history toolbar lost its leading search icon or desktop alignment");
+}
+function checkHistoryRow(entry) {
+  const row = entry.querySelector(".rf-row");
+  const columns = [".rf-time", ".rf-target", ".rf-metrics", ".rf-status", ".rf-action", ".rf-chevron"];
+  const cells = [...row.querySelectorAll(columns.join(","))];
+  check(cells.length === columns.length && cells.every((cell, i) => cell.matches(columns[i])),
+    "history reading order should be time, target, summary, result, action and disclosure");
+  const boxes = separateVisibleBoxes(cells, "history timestamp, target, summary, result, action or disclosure overlaps");
+  const bounds = row.getBoundingClientRect();
+  check(boxes.every(box => box.top >= bounds.top - 1 && box.bottom <= bounds.bottom + 1) &&
+    cells.slice(0, 5).every(cell => cell.scrollWidth <= cell.clientWidth + 1), "history row clipped its content");
+  const metrics = cells[2];
+  check(metrics.textContent.includes("4 条") && metrics.textContent.includes("72.5%"),
+    "history row lost its measured count or final quota");
+  separateVisibleBoxes([...metrics.querySelectorAll(".rf-metric")], "history summary values overlap or overflow");
+  if (innerWidth < 1000) return;
+  const headings = [...entry.closest("section").querySelector(".rf-columns").children];
+  check(headings.slice(1).map(node => node.textContent).join(",") === "目标,运行摘要,结果,操作",
+    "history column headings do not describe the row");
+  const headingBoxes = headings.map(node => node.getBoundingClientRect());
+  check(shareLine(boxes) && boxes.every((box, i) => i === 0 || boxes[i - 1].right <= box.left + 1) &&
+    headingBoxes.every((box, i) => box.width > 0 && box.height > 0 &&
+    boxes[i].left >= box.left - 1 && boxes[i].right <= (headingBoxes[i + 1]?.left ?? bounds.right) + 1),
+    "desktop history values no longer line up beneath their column headings");
 }
 function moveFocus(key, expected) {
   const event = new KeyboardEvent("keydown", {key,bubbles:true,cancelable:true});
@@ -99,21 +174,28 @@ function openFilePicker() {
   return dialog()?.querySelector('input[type="file"]:enabled');
 }
 const calls = [], mutations = [];
-const items = Array.from({length:26},(_,n) => ({id:String(n+1).padStart(64,"0"),email:"identity-" + (n+1) + "@synthetic.invalid",state:"pending", source:"sub2api",batchId:"synthetic-initial",revision:1,scopedReferences:n === 0,compatible:["cpa","sub2api"], importedAt:fixedTime,userId:"user" + (n+1),workspace:"workspace",generation:1}));
+const availableActions = {upload:true, remove:true, download:true, activate:true};
+const usedActions = {...availableActions, repeatUpload:true, activate:false};
+const items = Array.from({length:26},(_,n) => ({id:String(n+1).padStart(64,"0"),email:"identity-" + (n+1) + "@synthetic.invalid",state:"pending",actions:availableActions, source:"sub2api",batchId:"synthetic-initial",revision:1,scopedReferences:n === 0,compatible:["cpa","sub2api"], importedAt:fixedTime,userId:"user" + (n+1),workspace:"workspace",generation:1}));
 items[0].email = "x".repeat(230) + "@synthetic.invalid";
+const detailHistory = Array.from({length:32}, (_, n) => ({
+  at: new Date(Date.parse(fixedTime) + n * 1000).toISOString(),
+  state:"pending", operationId:"synthetic-operation-" + n, code:"PROVIDER_STATUS_123456",
+}));
 const uploadAt = "2026-11-24T02:00:00Z", problemAt = "2026-11-24T03:00:00Z", inspectionAt = "2026-11-24T04:00:00Z";
-Object.assign(items[1], {state:"deleted", uploadedAt:uploadAt, uploadTimeSource:"confirmation",
+Object.assign(items[1], {state:"deleted", actions:usedActions, uploadedAt:uploadAt, uploadTimeSource:"confirmation",
   autoInspection:{state:"irrecoverable",reason:"terminal_renewal_and_current_401",observedAt:inspectionAt,lastProblemAt:problemAt},
   configVersion:JSON.rawJSON("1152921504606846971"), policyVersion:7,
   cleanupOperationId:"synthetic-cleanup", cleanupConfigVersion:JSON.rawJSON("1152921504606846973"), cleanupPolicyVersion:12});
-items[2].state = "needs_update";
-Object.assign(items[3], {state:"accepted", uploadedAt:uploadAt, uploadTimeSource:"receipt",
+Object.assign(items[2], {state:"needs_update", actions:{...availableActions, upload:false}});
+Object.assign(items[3], {state:"accepted", actions:usedActions, uploadedAt:uploadAt, uploadTimeSource:"receipt",
   autoInspection:{state:"unavailable",reason:"inspection_read_failed"}});
 items[4].scopedReferences = true;
+items[24].email = "";
 items[4].email = "manual-" + "x".repeat(200) + "@example.invalid";
 const rowUploadItem = items[7];
 const defaultPolicy = {quotaBasis:"sum",revision:1,enabled:false,countEnabled:true,quotaEnabled:true,targetCount:10,thresholdPercent:30,intervalMinutes:5,roundLimit:5,totalLimit:100,cooldownMinutes:5,refreshEnabled:false,cleanupEnabled:false,cleanupLimit:5,groupId:0};
-const policies = {cpa:{...defaultPolicy}, sub2api:{...defaultPolicy}};
+const policies = {cpa:{...defaultPolicy,configRevision:"saved-cpa-old"}, sub2api:{...defaultPolicy,configRevision:"saved-sub2api-old"}};
 let cpaAddressGeneration = 1;
 const connection = target => {
   const suffix = target === "cpa" && cpaAddressGeneration > 1 ? "-v" + cpaAddressGeneration : "";
@@ -167,7 +249,7 @@ window.fetch = async (raw, options = {}) => {
   }
   if (path.startsWith("items/")) {
     const item=items.find(item => item.id===path.split("/")[1]);
-    return path.endsWith("/download") ? json({access_token:secret}) : json({...item, history:[{at:fixedTime,state:"pending",operationId:"synthetic-operation",code:secret}]});
+    return path.endsWith("/download") ? json({access_token:secret}) : json({...item, history:item.id === items[0].id ? detailHistory : []});
   }
   if (path==="imports" && method==="POST") {
     const form = options.body, id = form.get("operationId"), files = form.getAll("files");
@@ -182,7 +264,7 @@ window.fetch = async (raw, options = {}) => {
       }
       check(id===pendingImportId,"pending local save continued under a new batch ID");
       const batch={id,status:"complete",results:[{fileIndex:1,itemIndex:1,id:items[0].id,status:"saved"},
-        {fileIndex:1,itemIndex:2,id:items[1].id,status:"saved"}]};
+        {fileIndex:1,itemIndex:2,id:items[1].id,status:"duplicate",code:"duplicate"}]};
       batches.set(id,batch);
       return json(batch);
     }
@@ -221,14 +303,15 @@ window.fetch = async (raw, options = {}) => {
       policies[target]={...payload,revision:payload.revision+1};
       return json(policies[target]);
     }
-    check(payload.policyRevision===policies[target].revision && !!payload.operationId,"operation not bound to versions");
-    const receipt={operationId:payload.operationId,target,action,policyRevision:payload.policyRevision,configRevision:payload.configRevision,at:fixedTime,finishedAt:fixedTime,code:action==="execute"?"verification_pending":"plan_ready",planned:1,dispatched:action==="execute"?1:0,accepted:0,pending:action==="execute"?1:0,cleaned:0,remaining:0};
+    check((action==="manual-upload" || payload.policyRevision===policies[target].revision) && !!payload.operationId,"operation not bound to versions");
+    // A policy edit can land after a manual selection was confirmed.
+    const receipt={operationId:payload.operationId,target,action,policyRevision:action==="manual-upload" ? ++policies[target].revision : payload.policyRevision,configRevision:payload.configRevision,at:fixedTime,finishedAt:fixedTime,code:action==="execute"?"verification_pending":"plan_ready",planned:1,dispatched:action==="execute"?1:0,accepted:0,pending:action==="execute"?1:0,cleaned:0,remaining:0};
     if (action === "manual-upload") {
       if (target === "sub2api") {
         const [pick] = payload.ids;
         check(payload.ids.length === 1 && pick.id === rowUploadItem.id && pick.revision === rowUploadItem.revision &&
           pick.useTargetSettings === false, "row upload included other selections or sent a stale revision");
-        Object.assign(rowUploadItem, {state:"verified",target,revision:rowUploadItem.revision+1});
+        Object.assign(rowUploadItem, {state:"verified",actions:usedActions,target,revision:rowUploadItem.revision+1});
         Object.assign(receipt, {code:"manual_upload_complete",dispatched:1,accepted:1,results:[{id:pick.id,state:"verified",code:"remote_verified"}]});
         runs.push(receipt);
         return json(receipt);
@@ -242,7 +325,7 @@ window.fetch = async (raw, options = {}) => {
         {id:selected[0].id,state:"quota_pending",code:"remote_quota_pending"},
         {id:selected[1].id,state:"not_attempted",code:"revision_conflict"},
       ]});
-      Object.assign(selected[0],{state:"quota_pending", target, revision:selected[0].revision+1});
+      Object.assign(selected[0],{state:"quota_pending", actions:usedActions, target, revision:selected[0].revision+1});
       runs.push(receipt);
       await new Promise(resolve => { releaseManual=resolve; });
       throw new Error(secret);
@@ -299,9 +382,15 @@ async function run() {
   releaseFirstList();
   await until(()=>stock()?.querySelector("tbody tr"),"inventory route not mounted");
   check(quantityValues() === "23,0,2,1", "incorrect full-inventory quantities or overlapping state groups");
+  const search = checkStockToolbar();
+  checkStockBatch();
   const headers = [...stock().querySelectorAll("thead th")].map(cell=>cell.textContent);
-  check(headers.join("|")==="|凭证身份 / 来源|库存状态|导入时间|上传时间|最近发现问题时间|自动巡检状态|操作","incorrect inventory columns");
+  check(headers.join("|")==="|邮箱|导入时间|上传时间|最近发现问题时间|自动巡检状态|库存状态|操作","incorrect inventory columns");
   const cells = (row,label) => stock().querySelectorAll("tbody tr")[row].cells[headers.indexOf(label)];
+  check(cells(0,"邮箱").textContent === items[0].email && cells(24,"邮箱").textContent === "—",
+    "email column must show only the address or an empty-value marker");
+  check(cells(0,"库存状态").classList.contains("stock-state") && cells(0,"操作").querySelector("button"),
+    "inventory status and row actions do not match their column headings");
   const timestamp = (row,label) => cells(row,label).querySelector("time")?.dateTime;
   check(!timestamp(0,"上传时间") && !timestamp(0,"最近发现问题时间") && cells(0,"自动巡检状态").textContent==="无巡检记录","unobserved item was given upload or health evidence");
   check(timestamp(1,"导入时间")===fixedTime && timestamp(1,"上传时间")===uploadAt && timestamp(1,"最近发现问题时间")===problemAt &&
@@ -328,6 +417,31 @@ async function run() {
   moveFocus("Home",stockTab);
   checkTabs("库存");
   check(!calls.some(call => call.includes("targets/") || call === "GET runs"), "moving tab focus read another view");
+  inputValue(search,items[6].email);
+  hit("搜索凭证",stock());
+  await until(()=>stock().querySelectorAll("tbody tr").length === 1 && stock().querySelector("tbody tr").textContent.includes(items[6].email),
+    "submitting the search icon did not filter the inventory");
+  hit("重置",stock());
+  await until(()=>stock().querySelectorAll("tbody tr").length === 25,"clearing the search did not restore the inventory");
+  const selectPending = stock().querySelectorAll("tbody input")[6];
+  const selectNeedsUpdate = stock().querySelectorAll("tbody input")[2];
+  selectPending.click();
+  await until(()=>stock().textContent.includes("跨页已选 1 条"),"single credential selection missing");
+  checkStockBatch("手动上传","加入自动补充库存","删除所选");
+  selectNeedsUpdate.click();
+  await until(()=>stock().textContent.includes("跨页已选 2 条"),"mixed credential selection missing");
+  checkStockBatch("删除所选");
+  hit("清除选择",stock());
+  await until(()=>!selectPending.checked && !selectNeedsUpdate.checked,"clear did not remove both selections");
+  checkStockBatch();
+  // Applying a new scope with a cross-page selection must not carry hidden
+  // credentials into the next batch dialog. A cancelled dialog writes nothing.
+  stock().querySelector("tbody input").click();
+  hit("下一页",stock());
+  await until(()=>stock().textContent.includes(items.at(-1).email),"last item missing before filtering");
+  stock().querySelector("tbody input").click();
+  await until(()=>stock().textContent.includes("跨页已选 2 条"),"cross-page picks missing before filtering");
+  checkStockBatch("手动上传","删除所选");
   const more=stock().querySelector('[aria-controls="stock-filter-options"]');
   check(more.offsetWidth && !byLabel("库存状态").offsetWidth,"advanced filters should start collapsed");
   more.click();
@@ -342,6 +456,13 @@ async function run() {
   await until(()=>more.textContent.includes("（1）") && stock().querySelectorAll("tbody tr").length===1,"advanced filter not applied");
   check(more.getAttribute("aria-expanded")==="false" && document.activeElement===more,"applying filters did not collapse or return focus");
   check(stock().querySelector("tbody tr").textContent.includes(items[2].email) && stock().querySelector("tbody tr").textContent.includes("需要更新授权"),"filtered item or its actual state missing");
+  check(!stock().querySelector("tbody input").checked, "filtered result inherited earlier picks");
+  checkStockBatch();
+  stock().querySelector("tbody input").click();
+  hit("删除所选",stock());
+  await until(()=>dialog()?.querySelector(".inventory-removal-items bdi")?.textContent === items[2].email,"filtered selection named the wrong credential");
+  check(dialog().querySelectorAll(".inventory-removal-items li").length === 1,"filtered batch retained hidden picks");
+  downEscape(); await until(()=>!dialog(),"filtered removal preview did not close");
   check(quantityValues() === "23,0,2,1", "quantity cards followed list filtering");
   check(!calls.some(call=>call.includes("targets/")) && mutations.length===0,"filtering the shared inventory touched a target");
   hit("重置",stock()); await until(()=>stock().querySelectorAll("tbody tr").length===25,"filter reset did not restore the inventory");
@@ -453,20 +574,59 @@ async function run() {
   await until(()=>queuedFile(firstFile.name)?.textContent.includes("2 个账号"),"original file could not be reselected");
   check(mutations.length===2 && !button("导入 2 个账号",dialog()),"reselecting pending material silently started a new batch");
   hit("继续导入 2 个账号",dialog());
-  await until(()=>dialog()?.textContent.includes("批次处理完成") && button("继续导入",dialog()),"explicit continuation did not settle the original batch");
-  check(mutations.length===3 && !openFilePicker() && !dialog().textContent.includes(secret),"local continuation repeated a save or exposed material");
-  downEscape(); await until(()=>!dialog(),"import did not close");
-  check(document.activeElement===importTrigger && !one('input[type=file]'),"closed dialog retained material or lost focus");
+  await until(()=>!dialog(),"successful import continuation did not close automatically");
+  check(stock().textContent.includes("新增 1 条，1 条已在库存中"),"completed import did not distinguish new and duplicate credentials");
+  check(mutations.length===3 && !stock().textContent.includes(pendingImportId) && !stock().textContent.includes("最近导入批次") &&
+    !document.body.textContent.includes(secret),"local continuation repeated a save or exposed material or its batch ID");
+  await until(()=>document.activeElement===importTrigger && !one('input[type=file]'),"closed dialog retained material or lost focus");
 
   const first=stock().querySelector("tbody tr"), detail=hit("详情",first);
-  await until(()=>dialog()?.textContent.includes("synthetic-operation"),"item history missing");
-  check(!dialog().textContent.includes(secret),"unrecognized error code leaked into history");
-  hit("私密下载授权文件",dialog()); await until(()=>downloaded.endsWith(".json"),"private download failed");
+  const historySelector = "details.stock-history-disclosure";
+  const history = await until(()=>dialog()?.querySelector(historySelector),"history control missing");
+  const historyToggle = history.querySelector(":scope > summary");
+  check(!history.open && historyToggle?.innerText.includes("操作历史") &&
+    historyToggle.innerText.includes(String(detailHistory.length)) && !history.innerText.includes("PROVIDER_STATUS_123456"),
+    "detail did not open with a collapsed history count");
+  const detailBody = dialog().querySelector(".stock-detail-body");
+  const metadata = detailBody.querySelector(".stock-identifiers");
+  metadata.querySelector("summary").click();
+  check(metadata.open && metadata.textContent.includes(items[0].id), "full inventory ID missing from detail disclosure");
+  historyToggle.click();
+  const eventRows = [...history.querySelectorAll(".stock-history li")];
+  check(history.open && eventRows.length === detailHistory.length && eventRows.every((row, index) =>
+    row.querySelector("time")?.dateTime === detailHistory[detailHistory.length - 1 - index].at),
+    "expanded history missed records or displayed them out of order");
+  const eventDetails = eventRows[0].querySelector("details");
+  check(eventDetails && !eventDetails.open, "operation identifiers should start collapsed");
+  eventDetails.querySelector("summary").click();
+  check(eventDetails.open && eventDetails.innerText.includes(detailHistory.at(-1).operationId) &&
+    eventDetails.innerText.includes("PROVIDER_STATUS_123456") && !dialog().textContent.includes(secret),
+    "event readout omitted the operation ID or result code, or exposed material");
+  const footer = dialog().querySelector(".stock-detail-footer");
+  const footerTop = footer.getBoundingClientRect().top;
+  detailBody.scrollTop = detailBody.scrollHeight;
+  check(detailBody.scrollTop > 0 && Math.abs(footer.getBoundingClientRect().top - footerTop) < 1 &&
+    detailBody.scrollWidth <= detailBody.clientWidth + 1, "long detail overflowed or moved the footer");
+  for (const name of ["删除本地凭证", "下载原始导入材料", "下载本地当前授权"]) {
+    const control = button(name, footer);
+    const box = control?.getBoundingClientRect();
+    check(box && !control.disabled && box.bottom <= innerHeight && box.left >= 0 && box.right <= innerWidth &&
+      control.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)), "detail action unreachable: " + name);
+  }
+  historyToggle.click();
+  check(!history.open && !history.innerText.includes(detailHistory.at(-1).operationId), "collapsing history left event data visible");
+  historyToggle.click();
+  hit("下载原始导入材料",dialog()); await until(()=>downloaded.endsWith(".json"),"private download failed");
   await until(()=>!button("关闭",dialog()).disabled,"download remained busy");
   downEscape(); await until(()=>!dialog(),"details did not close"); check(document.activeElement===detail,"detail focus lost");
+  hit("详情",first);
+  const reopenedHistory = await until(()=>dialog()?.querySelector(historySelector),"history missing on reopening the item");
+  check(!reopenedHistory.open, "reopening the item left the previous history expanded");
+  downEscape(); await until(()=>!dialog(),"reopened item did not close");
   hit("详情",stock().querySelectorAll("tbody tr")[1]);
   const version = label => [...(dialog()?.querySelectorAll("dt") || [])].find(node => node.textContent===label)?.nextElementSibling?.textContent;
   await until(()=>version("清理配置版本"),"cleanup versions missing");
+  check(!dialog().querySelector(historySelector) && !dialog().querySelector(".stock-history li"), "empty history offered an expansion");
   check(version("清理配置版本")==="1152921504606846973" && version("派发配置版本")==="1152921504606846971" &&
     version("清理策略版本")==="12" && version("派发策略版本")==="7","cleanup versions rounded or taken from upload");
   check(version("兼容目标")==="CPA、Sub2API" && version("自动巡检状态")==="已确认不可恢复" &&
@@ -549,7 +709,7 @@ async function run() {
   const manualId=dialog().querySelector(".inventory-upload-operation code").textContent;
   hit("复制操作编号",dialog()); await until(()=>copied===manualId,"manual operation ID copy failed");
   hit("关闭",dialog()); await until(()=>!dialog() && button("查看上传回执",stock()),"manual recovery entry missing");
-  hit("运行记录"); await until(()=>one('[aria-label="全部目标运行记录"] .inventory-run-entry'),"missing manual run history");
+  hit("运行记录"); await until(()=>one('[aria-label="全部目标运行记录"] .rf-item'),"missing manual run history");
   hit("库存"); await until(()=>button("查看上传回执",stock()),"manual recovery lost across tabs");
   hit("查看上传回执",stock());
   await until(()=>button("核对上传回执",dialog()),"returned to send instead of receipt");
@@ -566,7 +726,7 @@ async function run() {
   check(mutations.length === writesBeforeManual + 1 && !button("查看上传回执",stock()), "manual recovery replayed the POST or retained unresolved state");
 
   delayedTarget="cpa";
-  hit("补充策略"); await until(()=>releaseRead,"first target read was not issued");
+  hit("策略设置"); await until(()=>releaseRead,"first target read was not issued");
   checkTarget("CPA");
   targetChoice("Sub2API");
   await until(()=>one(".inventory-connection")?.textContent.includes("sub2api.synthetic"),"new target missing");
@@ -581,13 +741,27 @@ async function run() {
   const readCount = () => one('[aria-label="OAuth 凭证统计"] dt')?.nextElementSibling?.textContent;
   sub2ObservationOverride = {at:fixedTime,complete:false,reason:"management_denied"};
   hit("读取本地状态");
-  await until(()=>readCount()==="待核实" && one(".inventory-observation")?.textContent.includes("目标管理密钥被拒绝"),"denied account list appeared empty");
-  sub2ObservationOverride = {at:fixedTime,complete:false,observedRecords:2,reason:"observation_stale"};
+  await until(()=>readCount()==="待核实" && one(".inventory-observation")?.textContent.includes("目标拒绝管理请求"),"denied account list appeared empty");
+  const observedRows = Array.from({length:27},(_,i)=>({remoteId:String(i+1),state:"unknown",inScope:true,observedAt:fixedTime}));
+  sub2ObservationOverride = {at:fixedTime,complete:false,countBasis:"visible_oauth_records",observedRecords:2,
+    reason:"observation_stale",records:observedRows.slice(0,2)};
   hit("读取本地状态");
   await until(()=>readCount()==="2 条" && one('[aria-label="OAuth 凭证统计"]').textContent.includes("上次观察值"),"expired observation appeared fresh");
+  const staleMessage = "观察已过期，请重新刷新远端观察";
+  const observationCard = one(".inventory-observation");
+  const context = observationCard.querySelector("header .observation-context");
+  const warning = context.querySelector(".observation-stale");
+  check(warning?.textContent===staleMessage && observationCard.innerText.split(staleMessage).length===2 && warning.getBoundingClientRect().width>0,
+    "stale observation warning should appear once beside the timestamp in the observation header");
+  if (innerWidth>=1200) check(shareLine([context.querySelector("time").getBoundingClientRect(),warning.getBoundingClientRect()]),
+    "desktop observation timestamp and stale warning are on different lines");
+  const staleAccounts = observationCard.querySelector('[aria-label="OAuth 账号明细"]');
+  check(staleAccounts?.querySelectorAll("details > summary").length===2 && !staleAccounts.innerText.includes("OAuth 账号明细") &&
+    !/共\s*2\s*条/.test(staleAccounts.innerText) && !button("查看全部",staleAccounts),
+    "two observed accounts should follow the column labels without a repeated heading, count or expand-all button");
   sub2ObservationOverride = {at:fixedTime,complete:true,observedRecords:0,normal:0,abnormal:0,unknown:0,percent:0,countComplete:true,quotaComplete:true,reason:"count_low"};
   hit("读取本地状态"); await until(()=>readCount()==="0 条","empty scoped OAuth list was presented as unreadable");
-  const observedRows = Array.from({length:27},(_,i)=>({remoteId:String(i+1),state:"unknown",inScope:true,observedAt:fixedTime}));
+  check(!observationCard.innerText.includes(staleMessage),"fresh observation retained a stale warning");
   sub2ObservationOverride = {at:fixedTime,complete:true,observedRecords:27,countComplete:false,quotaComplete:false,
     normal:0,abnormal:0,unknown:27,reason:"count_incomplete",records:observedRows};
   hit("读取本地状态");
@@ -595,6 +769,13 @@ async function run() {
   const accountLabels=()=>[...accounts.querySelectorAll("details > summary")].filter(node=>node.offsetWidth>0).map(node=>node.querySelector("bdi").textContent);
   await until(()=>accountLabels().length===5,"initial observation did not show the first five accounts");
   check(accountLabels()[0]==="账号 #1" && accountLabels()[4]==="账号 #5","initial account range was incorrect");
+  const historical=accounts.querySelector("details");
+  check(historical.querySelector("summary").innerText.includes("未记录") && !historical.querySelector("summary").innerText.includes("已启用"),
+    "a historical Sub2API record without account settings was shown as enabled");
+  historical.querySelector("summary").click();
+  const oldFact=label=>[...historical.querySelectorAll("dt")].find(node=>node.textContent===label)?.nextElementSibling?.textContent;
+  check(oldFact("授权健康")==="未核实" && !historical.innerText.includes("未分组"),"missing historical grant or group information was inferred");
+  historical.querySelector("summary").click();
   const beforeBrowsing=mutations.length;
   hit("查看全部",accounts);
   await until(()=>accountLabels().length===25,"expanded observation did not show its full first page");
@@ -605,7 +786,7 @@ async function run() {
   check(mutations.length===beforeBrowsing,"expanding or paging the observation contacted the remote");
   sub2ObservationOverride = null;
   hit("读取本地状态"); await until(()=>readCount()==="11 条","fresh OAuth count did not replace previous snapshot");
-  const quantity = () => byLabel("目标正常数量");
+  const quantity = () => document.querySelector('input[name="targetCount"]');
   const beforeEditing=mutations.length;
   hit("编辑策略");
   await until(()=>button("收起编辑")?.getAttribute("aria-expanded")==="true" && scopeSelect()?.offsetWidth>0 && quantity()?.offsetWidth>0,
@@ -621,7 +802,7 @@ async function run() {
   hit("编辑策略");
   await until(()=>quantity()?.offsetWidth>0 && quantity().value==="15" && scopeSelect().value==="project","reopening did not restore the draft");
   check(mutations.length===beforeEditing,"opening, editing or closing a draft sent a mutation");
-  checkTabs("补充策略");
+  checkTabs("策略设置");
   targetChoice("CPA");
   await until(()=>dialog()?.textContent.includes("放弃并切换"),"target change discarded a draft without confirming");
   hit("取消",dialog());
@@ -637,7 +818,7 @@ async function run() {
   check(dialog()?.textContent.includes("放弃并切换"),"tab switched before dirty draft confirmation");
   hit("取消", dialog());
   await until(()=>!dialog() && document.activeElement === policyTab, "cancelled tab switch lost active-tab focus");
-  checkTabs("补充策略");
+  checkTabs("策略设置");
   check(quantity().value === "15" && !button("保存策略").disabled, "cancelled tab switch lost the edited value");
   policies.sub2api.revision++; policies.sub2api.targetCount=12;
   hit("读取本地状态"); await until(()=>one(".inventory-page").textContent.includes("草稿已保留"),"stale draft conflict lost");
@@ -649,11 +830,12 @@ async function run() {
   check(policies.sub2api.sourceScope === "project" && one(".inventory-observation-header").textContent.includes("仅当前项目上传"),"source scope was not committed or labeled");
   targetChoice("CPA");
   await until(()=>one(".inventory-connection")?.textContent.includes(connection("cpa").baseUrl) && policySummary()?.textContent.includes("不限来源"),"Sub2API scope leaked into CPA");
-  hit("预览补充计划"); await until(()=>one(".inventory-run")?.textContent.includes("预览已生成"),"CPA preview missing");
+  hit("预览补充计划"); await until(()=>button("查看本次记录") && runs.at(-1)?.target==="cpa","CPA preview did not offer its history");
   targetChoice("Sub2API");
   await until(()=>one(".inventory-connection")?.textContent.includes("sub2api.synthetic") && policySummary()?.textContent.includes("仅当前项目上传"),"Sub2API scope lost on target switch");
+  check(!byLabel("本次补充预览") && !button("查看本次记录"),"switching to Sub2API carried over the CPA preview");
 
-  hit("预览补充计划"); await until(()=>one(".inventory-run")?.textContent.includes("预览已生成"),"preview result missing");
+  hit("预览补充计划"); await until(()=>button("查看本次记录") && runs.at(-1)?.target==="sub2api","preview did not offer its history");
   check(!mutations.some(path=>path.endsWith("/execute")),"preview dispatched");
   hit("编辑策略");
   await until(()=>scopeSelect()?.offsetWidth>0,"cannot check scope during dispatch");
@@ -661,11 +843,11 @@ async function run() {
   check(targetSelect().matches(":disabled") && scopeSelect().matches(":disabled"), "could change targets or scope during dispatch");
   releaseExecute(); await until(()=>button("核对本地回执"),"run response loss not isolated");
   check(button("执行补充").disabled && !document.body.textContent.includes(secret),"run replay or transport diagnostic");
-  hit("运行记录"); await until(()=>one('[aria-label="全部目标运行记录"] .inventory-run-entry'),"record missing");
+  hit("运行记录"); await until(()=>one('[aria-label="全部目标运行记录"] .rf-item'),"record missing");
   check(!targetSelect() && !scopeSelect(),"run history exposes target-specific policy controls");
-  const targets = [...document.querySelectorAll(".inventory-run-entry .inventory-run-target-label")].map(node=>node.textContent);
+  const targets = [...document.querySelectorAll(".rf-item .rf-target")].map(node=>node.textContent);
   check(targets.includes("CPA") && targets.includes("Sub2API"), "combined run history did not identify both targets");
-  hit("补充策略"); await until(()=>button("核对本地回执"),"unverified run forgotten across views");
+  hit("策略设置"); await until(()=>button("核对本地回执"),"unverified run forgotten across views");
   hit("核对本地回执"); await until(()=>one(".inventory-page").textContent.includes("操作已受理，等待最终回执"),"ongoing receipt treated as final");
   check(button("执行补充").disabled,"ongoing receipt released mutation");
   await until(()=>!button("核对本地回执").disabled,"receipt read stuck"); hit("核对本地回执");
@@ -676,120 +858,181 @@ async function run() {
   // zero in the unfilled counter is not a proof of successful reconciliation.
   await until(()=>!button("执行补充").disabled,"new explicit run unavailable");
   hit("执行补充"); await until(()=>button("核对本地回执"),"interrupted run not pending");
+  const interruptedId=runs.at(-1).operationId;
   Object.assign(runs.at(-1), {code:"interrupted_check_receipts",finishedAt:undefined});
   hit("核对本地回执"); await until(()=>one(".inventory-page").textContent.includes("运行中断，请刷新远端观察"),"interrupt not recognized");
   brokenReconciliation=true;
   await until(()=>!button("刷新远端观察").disabled,"observation unavailable");
-  hit("刷新远端观察"); await until(()=>one(".inventory-page").textContent.includes("请继续按原编号核对回执"),"failed reconciliation unlocked execution");
+  hit("刷新远端观察"); await until(()=>one(".inventory-page").textContent.includes("观察未完成。当前库存不可读取"),"failed reconciliation did not explain the unreadable inventory");
   check(button("执行补充").disabled,"local reconciliation failure treated as recovered");
+  hit("查看本次记录"); await until(()=>one(".rf-body")?.dataset.operationId===interruptedId,"unresolved operation did not open its original receipt");
+  check(one(".rf-item")?.dataset.action==="execute","the original receipt is not the interrupted execution");
+  hit("策略设置"); await until(()=>button("核对本地回执"),"viewing the interrupted execution lost its recovery state");
   await until(()=>!button("刷新远端观察").disabled,"read-only retry unavailable");
-  hit("刷新远端观察"); await until(()=>one(".inventory-page").textContent.includes("当前目标没有待核实的远端派发。原操作结果以逐项回执为准"),"successful observation did not settle");
+  hit("刷新远端观察"); await until(()=>one(".inventory-page").textContent.includes("当前目标没有待核实的派发。原操作结果仍按原编号核对"),"successful observation did not settle");
   check(mutations.filter(path=>path.endsWith("/execute")).length===2,"an interrupted write was retried");
-  hit("运行记录"); await until(()=>one('[aria-label="全部目标运行记录"] .inventory-run-entry'),"run search not mounted");
-  inputValue(byLabel("按巡检操作编号查找"),"missing-fixture-receipt");
+  hit("查看本次记录"); await until(()=>one(".rf-body")?.dataset.operationId===interruptedId,"reconciliation did not retain its originating operation");
+  check(one(".rf-item")?.dataset.action==="execute" && document.querySelectorAll(".rf-item").length===1,
+    "settled reconciliation opened unrelated history");
+  hit("策略设置"); await until(()=>policySummary(),"return to policy from history failed");
+  check(!button("查看本次记录") && !byLabel("本次补充预览") && !one('[aria-label="最近操作回执"]'),"returning to settings resurrected an old receipt");
+  hit("运行记录"); await until(()=>one('[aria-label="全部目标运行记录"] .rf-item'),"run search not mounted");
+  check(byLabel("按操作编号查找").value==="" && byLabel("记录目标").value==="","ordinary history navigation retained the shortcut's filters");
+  const overviewCounts = () => [...one('[aria-label="记录概览"]').querySelectorAll("dd strong")].map(node => node.textContent);
+  inputValue(byLabel("按操作编号查找"),"missing-fixture-receipt");
   hit("查找记录"); await until(()=>one(".inventory-page").textContent.includes("未找到此操作编号"),"receipt lookup did not scope to ID");
+  check(overviewCounts().join(",")==="0,0,0","completed empty history lookup did not report three known zero counts");
   const runID = runs.at(-1).operationId;
-  inputValue(byLabel("按巡检操作编号查找"),runID);
-  hit("查找记录"); await until(()=>one(".inventory-run-entry")?.dataset.operationId===runID,"saved operation ID not searchable");
-  check(document.querySelectorAll(".inventory-run-entry").length===1,"operation search returned unrelated runs");
+  inputValue(byLabel("按操作编号查找"),runID);
+  hit("查找记录"); await until(()=>one(".rf-item")?.dataset.operationId===runID,"saved operation ID not searchable");
+  check(document.querySelectorAll(".rf-item").length===1,"operation search returned unrelated runs");
+  checkHistoryToolbar();
   const historyWrites=mutations.length;
-  const historyRows=()=>[...document.querySelectorAll(".inventory-runs .inventory-run-entry")];
-  const historyDetail=()=>one(".inventory-run-inspector");
-  const selectedEntry=()=>historyRows().find(entry=>entry.getAttribute("aria-pressed")==="true");
+  const historyRows=()=>[...document.querySelectorAll(".rf-page .rf-item")];
+  const historyDetail=()=>one(".rf-body");
+  const selectedEntry=()=>historyRows().find(entry=>entry.querySelector(".rf-row").getAttribute("aria-expanded")==="true");
   async function openHistory(entry) {
-    if (!entry.getClientRects().length) {
-      hit("返回运行列表",historyDetail());
-      await until(()=>entry.getClientRects().length,"mobile list did not reopen");
-    }
-    entry.focus();entry.click();
-    await until(()=>historyDetail()?.dataset.operationId===entry.dataset.operationId && historyDetail().getClientRects().length,"history detail not visible after selection");
-    check(entry instanceof HTMLButtonElement && entry.type==="button" && selectedEntry()===entry &&
-      document.getElementById(entry.getAttribute("aria-controls"))===historyDetail(),"history entry does not control the selected detail");
-    return historyDetail();
+    const toggle=entry.querySelector(".rf-row");
+    toggle.focus(); if (toggle.getAttribute("aria-expanded")!=="true") toggle.click();
+    await until(()=>historyDetail()?.dataset.operationId===entry.dataset.operationId && historyDetail().getClientRects().length,"history detail not visible after expansion");
+    const detail = historyDetail();
+    check(toggle instanceof HTMLButtonElement && toggle.type==="button" && selectedEntry()===entry &&
+      document.getElementById(toggle.getAttribute("aria-controls"))===detail && detail.getAttribute("role")==="region" &&
+      detail.getAttribute("aria-labelledby")===toggle.id && document.querySelectorAll(".rf-body").length===1,
+      "history accordion does not control one accessible detail");
+    return detail;
   }
   hit("清除筛选");
   await until(()=>historyRows().length===runs.length,"clearing receipt lookup did not restore history");
-  check(document.activeElement===byLabel("按巡检操作编号查找"),"clearing receipt lookup lost input focus");
+  check(document.activeElement===byLabel("按操作编号查找"),"clearing receipt lookup lost input focus");
   const runTarget=byLabel("记录目标");
   check(runTarget && runTarget.value==="","record target filter unavailable");
   delayHistoryTarget="cpa";
   inputValue(runTarget,"cpa");
   await until(()=>releaseHistory,"history reply was not delayed");
   check(!historyDetail(),"previous filter detail remained while a new scope was loading");
+  check(overviewCounts().join(",")==="—,—,—","loading overview omitted a quantity or invented zero counts");
   inputValue(runTarget,"sub2api");
   await until(()=>historyRows().length===runs.filter(row=>row.target==="sub2api").length,"history target did not filter on server");
   releaseHistory(); await delay();
-  check(historyRows().every(row=>row.querySelector(".inventory-run-target-label")?.textContent==="Sub2API") &&
-    selectedEntry()?.dataset.operationId===historyDetail()?.dataset.operationId && historyDetail()?.querySelector(".inventory-run-heading")?.textContent.includes("Sub2API"),
+  check(historyRows().every(row=>row.querySelector(".rf-target")?.textContent==="Sub2API") &&
+    !selectedEntry() && !historyDetail(),
     "late history reply replaced selected target or its detail");
   const originalRunCount=runs.length;
-  const firstHistory={...runs.at(-1),target:"sub2api",action:"automatic",code:"running",at:new Date(2026,10,24,12,30,0).toISOString(),dispatched:0,accepted:0,pending:0,remaining:0,finishedAt:undefined,operationId:"fixture-history-running"};
+  const firstHistory={...runs.at(-1),target:"sub2api",action:"automatic",code:"running",at:new Date(2026,10,24,12,30,0).toISOString(),
+    dispatched:0,accepted:0,pending:0,remaining:0,finishedAt:undefined,observation:undefined,claims:[],
+    operationId:"ab19".repeat(8),configRevision:"9a8b7c6d".repeat(8),policyRevision:23,
+    policySnapshot:{...defaultPolicy,roundLimit:1,totalLimit:100,cooldownMinutes:1}};
   runs.unshift(firstHistory, ...Array.from({length:18},(_,index)=>({...firstHistory,operationId:"fixture-history-page-"+index,code:"satisfied",finishedAt:fixedTime})));
-  Object.assign(runs[1], {action:"observe",code:"verification_pending",pending:2});
+  const observation = {at:fixedTime, complete:true, countBasis:"visible_oauth_records", observedRecords:4,
+    countComplete:true, quotaComplete:true, quotaBasis:"sum", percent:72.5};
+  Object.assign(runs[1], {action:"observe",code:"verification_pending",pending:2,
+    observation:{...observation, complete:false, countComplete:false, quotaComplete:false, observedRecords:2}});
+  const claims = [1, 2].map(n => ({id:String(n).repeat(64),operationId:("de" + n).repeat(12),generation:n}));
+  Object.assign(runs[2], {action:"execute", planned:2, dispatched:2, accepted:2, claims, observation});
+  Object.assign(runs[17], {code:"running", finishedAt:undefined});
   inputValue(runTarget,"");
   await until(()=>historyRows().length===15 && !button("下一页").disabled,"run pagination missing");
-  check(historyRows()[0].querySelector(".inventory-run-status").textContent==="运行中","active run marked as needing verification");
-  const historyTime=historyRows()[0].querySelector(".inventory-run-time");
+  check(overviewCounts().join(",")===[String(runs.length),"1","1"].join(","),
+    "history overview mixed the server total with page-scoped status counts");
+  checkHistoryRow(historyRows()[2]);
+  check(historyRows()[0].querySelector(".rf-status").textContent==="运行中","active run marked as needing verification");
+  const historyTime=historyRows()[0].querySelector(".rf-time");
   check(/^\d{2}:\d{2}:\d{2}$/.test(historyTime.textContent) && historyTime.getAttribute("datetime")===firstHistory.at &&
-    one(".inventory-run-day")?.textContent.includes("2026年11月24日"),"grouped history lost its date or repeated it in every timestamp");
-  check(!historyRows()[0].querySelector(".inventory-run-dispatch"),"unstarted dispatch displayed a misleading saved-zero outcome");
-  check(selectedEntry()?.dataset.operationId===firstHistory.operationId && historyDetail()?.dataset.operationId===firstHistory.operationId,
-    "first history record was not selected by default");
-  const insertedHistory={...firstHistory,operationId:"fixture-history-newest",code:"satisfied",finishedAt:fixedTime};
+    one(".rf-day")?.textContent.includes("2026年11月24日"),"grouped history lost its date or repeated it in every timestamp");
+  check(!historyRows()[0].querySelector(".rf-metrics").textContent.includes("保存"),"unstarted dispatch displayed a misleading saved-zero outcome");
+  check(!selectedEntry() && !historyDetail(),"history expanded a record without an explicit selection");
+  await openHistory(historyRows()[0]);
+  historyDetail().querySelector(".rf-diagnostics summary").click();
+  const insertedHistory={...firstHistory,at:new Date(2026,10,25,0,1,0).toISOString(),operationId:"fixture-history-newest",code:"satisfied",finishedAt:fixedTime};
   runs.unshift(insertedHistory);
   hit("读取本地记录");
   await until(()=>historyRows()[0]?.dataset.operationId===insertedHistory.operationId,"new history entry did not arrive");
   check(selectedEntry()?.dataset.operationId===firstHistory.operationId && historyDetail()?.dataset.operationId===firstHistory.operationId,
-    "a newer record replaced the default selected detail during refresh");
+    "a newer record replaced the expanded detail during refresh");
+  check(historyDetail().querySelector(".rf-diagnostics").open,"a new day group reset expanded diagnostics");
   runs.shift();hit("读取本地记录");
   await until(()=>historyRows()[0]?.dataset.operationId===firstHistory.operationId,"fixture history order did not restore");
   await openHistory(historyRows()[0]);
-  if (innerWidth<=980) {
-    check(!one('.inventory-run-list').getClientRects().length && document.activeElement===historyDetail().querySelector("h2"),
-      "mobile selection did not hide the list and focus the detail heading");
-    hit("返回运行列表",historyDetail());
-    await until(()=>historyRows()[0].getClientRects().length && document.activeElement===historyRows()[0],"mobile back did not restore focus to the selected entry");
-    check(!historyDetail().getClientRects().length,"mobile back kept the detail visible");
-    await openHistory(historyRows()[0]);
-  }
-  historyDetail().querySelector(".inventory-run-diagnostics summary").click();
+  const collapse=historyRows()[0].querySelector(".rf-row");
+  collapse.click(); await until(()=>!historyDetail(),"history row did not collapse");
+  check(document.activeElement===collapse && historyRows()[0].getClientRects().length,"collapse lost focus or hid the list");
+  await openHistory(historyRows()[0]);
+  historyDetail().querySelector(".rf-diagnostics summary").click();
   firstHistory.code="satisfied"; firstHistory.finishedAt=fixedTime;
   hit("读取本地记录");
-  await until(()=>historyRows()[0].querySelector(".inventory-run-status").textContent==="条件已达标","running receipt did not update");
+  await until(()=>historyRows()[0].querySelector(".rf-status").textContent==="条件已达标","running receipt did not update");
   check(selectedEntry()?.dataset.operationId===firstHistory.operationId && historyDetail()?.dataset.operationId===firstHistory.operationId &&
-    historyDetail().querySelector(".inventory-run-diagnostics").open,"record refresh changed selection or closed the diagnostics");
-  check(!historyRows()[0].querySelector(".inventory-run-dispatch") && historyDetail().querySelector('[aria-label="执行结果"]').textContent.includes("确认保存0"),
+    historyDetail().querySelector(".rf-diagnostics").open,"record refresh changed selection or closed the diagnostics");
+  check(!historyRows()[0].querySelector(".rf-metrics").textContent.includes("保存") && historyDetail().querySelector('[aria-label="执行结果"]').textContent.includes("确认保存0"),
     "no-dispatch completion lost its detailed zero count or restored list noise");
-  hit("复制操作编号",historyDetail());
+  const diagnostics = historyDetail().querySelector(".rf-diagnostics");
+  const diagnosticField = label => [...diagnostics.querySelectorAll("dt")].find(term => term.textContent === label)?.nextElementSibling;
+  const groups = [...diagnostics.querySelectorAll("section")];
+  check(groups.map(section => section.querySelector("h4")?.textContent).join(",") === "运行信息,策略配置",
+    "run metadata and applied settings are missing their groups");
+  const groupBounds = separateVisibleBoxes(groups,"run information and configuration overlap");
+  check(innerWidth >= 1000 ? shareLine(groupBounds) : groupBounds[0].bottom <= groupBounds[1].top + 1,
+    "diagnostic groups do not reflow with the available width");
+  check(diagnosticField("策略版本")?.textContent === "23" && diagnosticField("配置版本")?.querySelector("code")?.textContent === firstHistory.configRevision &&
+    diagnosticField("单轮派发上限")?.textContent === "1 条" && diagnosticField("远端总量上限")?.textContent === "100 条" &&
+    diagnosticField("冷却时间")?.textContent === "1 分钟" && !diagnostics.querySelector('[aria-label="领取凭证明细"]'),
+    "run details mixed configuration fields or showed an empty claim list");
+  separateVisibleBoxes([...diagnostics.querySelectorAll("dt, dd")],"diagnostic labels and values overlap or overflow");
+  hit("复制操作编号",diagnostics);
   await until(()=>copied===firstHistory.operationId,"history copy did not use operation ID");
+  hit("复制配置版本",diagnostics);
+  await until(()=>copied===firstHistory.configRevision,"copy did not preserve the complete configuration digest");
+
+  await openHistory(historyRows()[2]);
+  const claimDetails = historyDetail().querySelector(".rf-diagnostics");
+  check(!claimDetails.open,"opening a different run left its diagnostics expanded");
+  claimDetails.querySelector("summary").click();
+  const claimList = claimDetails.querySelector('[aria-label="领取凭证明细"]');
+  const claimRows = [...claimList.querySelectorAll("tbody tr")];
+  check(claimRows.length===claims.length && claimRows.every((row,index) => {
+    const claim = claims[index];
+    return row.cells[0].querySelector("code")?.textContent===claim.id && row.cells[1].querySelector("code")?.textContent===claim.operationId &&
+      row.cells[2].textContent===String(claim.generation);
+  }),"claimed credential rows do not match the original IDs and generations");
+  for (const row of claimRows) separateVisibleBoxes([...row.cells],"claimed credential fields overlap or overflow");
+  check(claimList.scrollWidth <= claimList.clientWidth+1 &&
+    claimRows.every(row => [...row.cells].every(cell => cell.getBoundingClientRect().height < 60)),
+    "claim list inherited the full account table's width or row height");
+  hit("复制库存编号",claimRows[1]);
+  await until(()=>copied===claims[1].id,"claim copy did not preserve the selected inventory ID");
+  hit("复制操作编号",claimRows[1]);
+  await until(()=>copied===claims[1].operationId,"claim copy used the run or another credential's operation ID");
+  check(document.documentElement.scrollWidth<=innerWidth+1,"expanded claim details overflow the viewport");
   const anotherEntry=historyRows()[1], anotherID=anotherEntry.dataset.operationId;
   await openHistory(anotherEntry);
-  check(historyDetail().querySelector(".inventory-run-pending-count")?.textContent==="待核实操作 2 条" &&
+  check(historyDetail().querySelector(".rf-pending-count")?.textContent==="待核实操作 2 条" &&
     !historyDetail().querySelector('[aria-label="执行结果"]'),"read-only observation hid pending operations or invented dispatch counts");
-  historyDetail().querySelector(".inventory-run-diagnostics summary").click();
+  const partialCount = historyDetail().querySelector('[data-metric="count"] td');
+  check(partialCount?.querySelector("span")?.textContent==="已读 2 条" && partialCount.textContent.includes("范围待核实") &&
+    !historyDetail().querySelector('[data-metric="records"]'), "partial OAuth history duplicated or confirmed an incomplete count");
+  historyDetail().querySelector(".rf-diagnostics summary").click();
   const callsBeforeSelectionReload=calls.length;
   hit("读取本地记录");
-  await until(()=>calls.length>callsBeforeSelectionReload && !one('.inventory-run-workspace').matches('[aria-busy="true"]') && !button("下一页").disabled,"history refresh did not finish");
+  await until(()=>calls.length>callsBeforeSelectionReload && !one('.rf-list').matches('[aria-busy="true"]') && !button("下一页").disabled,"history refresh did not finish");
   check(selectedEntry()?.dataset.operationId===anotherID && historyDetail()?.dataset.operationId===anotherID &&
-    historyDetail().querySelector(".inventory-run-diagnostics").open,"refresh reset a non-first selection or its expanded diagnostics");
+    historyDetail().querySelector(".rf-diagnostics").open,"refresh reset a non-first selection or its expanded diagnostics");
   failHistory=true; hit("下一页");
-  await until(()=>one('.inventory-runs [role="alert"]'),"failed history page did not show error");
+  await until(()=>one('.rf-page [role="alert"]'),"failed history page did not show error");
   check(!button("上一页").disabled && !historyDetail(),"failed history page trapped navigation or retained the previous page detail");
   hit("上一页"); await until(()=>historyRows().length===15 && !button("下一页").disabled,"could not leave failed page");
   hit("下一页");
   await until(()=>historyRows().length===runs.length-15 && !button("上一页").disabled,"second history page missing");
   inputValue(runTarget,"cpa");
   await until(()=>historyRows().length===runs.filter(row=>row.target==="cpa").length,"target change did not reset page");
-  check(button("上一页").disabled && historyRows().every(row=>row.querySelector(".inventory-run-target-label")?.textContent==="CPA") &&
-    selectedEntry()===historyRows()[0] && historyDetail()?.dataset.operationId===historyRows()[0]?.dataset.operationId &&
-    historyDetail()?.querySelector(".inventory-run-heading")?.textContent.includes("CPA") &&
-    one('.inventory-run-workspace')?.dataset.detailOpen==="false","target filter kept old pagination, selection, or mobile detail state");
+  check(button("上一页").disabled && historyRows().every(row=>row.querySelector(".rf-target")?.textContent==="CPA") &&
+    !selectedEntry() && !historyDetail(),"target filter kept old pagination, selection, or mobile detail state");
   runs.splice(0,runs.length-originalRunCount);
   inputValue(runTarget,"");
   await until(()=>historyRows().length===originalRunCount,"history did not restore after paging");
   check(document.documentElement.scrollWidth<=innerWidth+1,"run history overflows viewport");
   check(mutations.length===historyWrites,"history reads repeated a remote operation");
-  hit("补充策略"); await until(()=>one('[aria-label="远端观察"] dl') && button("刷新远端观察") && !button("刷新远端观察").disabled,"policy page did not remount");
+  hit("策略设置"); await until(()=>one('[aria-label="远端观察"] dl') && button("刷新远端观察") && !button("刷新远端观察").disabled,"policy page did not remount");
 
   if (theme==="dark") { online=false; window.dispatchEvent(new Event("offline")); }
   else { hidden=true; document.dispatchEvent(new Event("visibilitychange")); }
@@ -804,7 +1047,7 @@ async function run() {
   renderApp();
   await until(()=>stock()?.querySelector("tbody tr"), "shared inventory did not remount");
   check(!targetSelect(),"restoring inventory shows a policy selector");
-  hit("补充策略"); await until(()=>policySummary()?.textContent.includes("仅当前项目上传"),"saved target source lost after reload");
+  hit("策略设置"); await until(()=>policySummary()?.textContent.includes("仅当前项目上传"),"saved target source lost after reload");
   checkTarget("Sub2API");
   check(mutations.length===writes, "restoring the selected management target wrote to the server");
 
@@ -826,8 +1069,8 @@ async function run() {
   hit("上传 1 条凭证",dialog());
   await until(()=>dialog()?.querySelector(".inventory-upload-summary")?.textContent.includes("确认保存 1 条"), "named single upload receipt missing");
   hit("关闭",dialog());
-  await until(()=>!dialog() && document.activeElement === button("查看凭证详情 " + rowUploadItem.email,stock()), "completed direct upload lost row focus");
-  check(mutations.slice(writes).join() === "POST targets/sub2api/manual-upload" && trigger.disabled && unrelated.querySelector("input").checked &&
-    stock().textContent.includes("跨页已选 1 条"), "row upload affected a different selection, repeated a write or could resend");
+  await until(()=>!dialog() && document.activeElement === button("上传凭证 " + rowUploadItem.email,stock()), "completed direct upload lost row focus");
+  check(mutations.slice(writes).join() === "POST targets/sub2api/manual-upload" && !trigger.disabled && unrelated.querySelector("input").checked &&
+    stock().textContent.includes("跨页已选 1 条"), "row upload lost deliberate retry, affected a different selection or repeated a write");
 }
 run().then(()=>originalFetch("/capture",{method:"POST",body:JSON.stringify({ok:true})}),error=>originalFetch("/capture",{method:"POST",body:JSON.stringify({ok:false,error:String(error.message).slice(0,120)})}));

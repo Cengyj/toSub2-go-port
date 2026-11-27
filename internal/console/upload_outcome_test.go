@@ -25,8 +25,11 @@ func TestManualUploadPreservesConfirmedAndUnknownOutcomes(t *testing.T) {
 		{"confirmed-before-refusal", "updated", "refused", "partial", 502, 0, 1, 1, 0, 0, []int{11}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var writes atomic.Int32
+			var writes, updatedID atomic.Int32
 			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if serveActiveScopedAccount(w, r, int(updatedID.Load())) {
+					return
+				}
 				if r.Method != http.MethodPost || r.URL.Path != scopedImportEndpoint {
 					t.Error("unexpected upload request", r.Method, r.URL.Path)
 					http.NotFound(w, r)
@@ -39,6 +42,9 @@ func TestManualUploadPreservesConfirmedAndUnknownOutcomes(t *testing.T) {
 				}
 				switch action {
 				case "created", "updated":
+					if action == "updated" {
+						updatedID.Store(10 + n)
+					}
 					writeScopedReceipt(w, action, 10+int(n))
 				case "aggregate":
 					_, _ = w.Write([]byte(`{"code":0,"data":{"created":1,"message":"response-private-canary"}}`))

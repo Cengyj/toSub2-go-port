@@ -85,7 +85,6 @@ type Server struct {
 	monitorKeyPersistent bool
 	monitorKeyError      string
 	inventorySub2Ref     string // protected reference verified against the active key
-	inventorySub2Binding atomic.Pointer[savedUploadBinding]
 	cpaMu                sync.Mutex
 	cpa                  cpaSettingsState
 	cpaMonitor           cpaMonitorRuntime

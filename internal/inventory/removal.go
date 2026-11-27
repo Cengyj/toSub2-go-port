@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"tosub2-go-port/internal/privatefile"
@@ -36,49 +37,6 @@ func (r *Repository) Remove(ctx context.Context, selections []Selection) ([]Chan
 	return out, nil
 }
 
-func removalBlocked(i Item) string {
-	switch i.State {
-	case "claimed", "refreshing", "dispatching", "deleting":
-		return "REMOVAL_BUSY"
-	case "save_pending", "refresh_unknown", "refresh_save_pending", "upload_unknown", "delete_unknown":
-		return "REMOVAL_RECOVERY_REQUIRED"
-	case "pending", "paused", "available", "needs_update", "accepted", "quota_pending", "verified", "existing", "deleted":
-		return ""
-	case "quarantined":
-		// A quarantined identity can still hold an unresolved rotation response.
-		// Do not remove such evidence simply because the visible state is final.
-		if strings.HasPrefix(i.Code, "LEGACY_") || i.CleanupOperationID != "" {
-			return "REMOVAL_RECOVERY_REQUIRED"
-		}
-		for _, event := range i.History {
-			if event.Generation >= i.Generation && event.State == "refreshing" ||
-				event.OperationID == i.OperationID && event.State == "dispatching" && i.Code != "upload_rejected" {
-				return "REMOVAL_RECOVERY_REQUIRED"
-			}
-		}
-		return ""
-	default:
-		return "REMOVAL_RECOVERY_REQUIRED"
-	}
-}
-
-func canRestoreRemoved(i Item) bool {
-	if i.Generation != 1 || i.OperationID != "" || i.Target != "" || i.Binding != "" || i.RemoteID != "" {
-		return false
-	}
-	for _, event := range i.History {
-		switch event.State {
-		case "pending", "paused", "available", "needs_update", "save_pending":
-		default:
-			return false
-		}
-		if event.OperationID != "" {
-			return false
-		}
-	}
-	return true
-}
-
 func (r *Repository) removeOne(ctx context.Context, selection Selection) (Item, string) {
 	unlock, err := r.lock("item/" + selection.ID)
 	if err != nil {
@@ -100,8 +58,8 @@ func (r *Repository) removeOne(ctx context.Context, selection Selection) (Item, 
 		return *i, "REVISION_CONFLICT"
 	}
 	if i.RemovalRequestedAt.IsZero() {
-		if reason := removalBlocked(*i); reason != "" {
-			return *i, reason
+		if actions := i.ActionsForLocalMaterial(); !actions.Remove {
+			return *i, actions.RemoveReason
 		}
 		// Older executables reject schema 3 instead of accidentally using an
 		// archived available grant after a binary-only rollback.
@@ -118,8 +76,21 @@ func (r *Repository) removeOne(ctx context.Context, selection Selection) (Item, 
 	if err := r.purgeLocalMaterial(ctx, i.ID); err != nil {
 		return *i, err.Error()
 	}
+	// Drop an in-memory refresh receipt as well as the sealed files.
+	r.rotationCache.Delete(r.rotationPath(*i))
 	i.RemovedAt = r.clock()
-	next, err := r.save(ctx, rec, i.State, "LOCAL_REMOVED")
+	state := i.State
+	if state == "save_pending" {
+		// An interrupted reimport kept the prior remote state on its previous
+		// tombstone. Removing that reservation must keep the same ownership.
+		for _, e := range slices.Backward(i.History) {
+			if e.Code == "LOCAL_REMOVED" {
+				state = e.State
+				break
+			}
+		}
+	}
+	next, err := r.save(ctx, rec, state, "LOCAL_REMOVED")
 	if err != nil {
 		return *i, err.Error()
 	}

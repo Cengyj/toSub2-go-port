@@ -71,7 +71,7 @@ export function EmptyState({ filtered = false, columnCount = 8 }) {
   );
 }
 
-export function TotpActionDialog({ action, logoutAvailable, reloginAvailable, uploadAvailable, uploadConfigured, uploadTarget = "sub2api", onUploadTargetChange, uploadTargets, uploadTargetSaved = true, onConfigureUpload, onSubmit, onClose }) {
+export function TotpActionDialog({ action, visible = true, logoutAvailable, reloginAvailable, uploadAvailable, uploadConfigured, uploadTarget = "sub2api", onUploadTargetChange, uploadTargets, uploadTargetSaved = true, onConfigureUpload, onSubmit, onClose }) {
   const [authorizationMethod, setAuthorizationMethod, authorizationMethodSaved] = useAuthorizationMethodPreference(action);
   const [preferences, setPreferences] = useState(readTotpWorkflowPreferences);
   const [preferencesSaved, setPreferencesSaved] = useState(true);
@@ -125,6 +125,7 @@ export function TotpActionDialog({ action, logoutAvailable, reloginAvailable, up
     }
   }
 
+  if (!visible) return null;
   return (
     <DialogFrame onClose={close} busy={busy}>
       <section className="batch-dialog totp-action-dialog" role="dialog" aria-modal="true" aria-labelledby="totp-action-title">

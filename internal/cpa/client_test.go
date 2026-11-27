@@ -61,6 +61,8 @@ func TestUploadNeverReplaysAndRequiresConfirmedReceipt(t *testing.T) {
 		{"redirect", 307, "management-secret", true},
 		{"unauthorized", 401, "access-secret", false},
 		{"forbidden", 403, "refresh-secret", false},
+		{"timeout", 408, "refresh-secret", true},
+		{"unknown-status", 499, "refresh-secret", true},
 		{"validation", 400, "refresh-secret", false},
 		{"server-error", 500, "refresh-secret", true},
 		{"empty", 200, "", true},

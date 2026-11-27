@@ -16,7 +16,7 @@ function readUploadPreference() {
   }
 }
 
-export function ReloginActionDialog({ action, uploadAvailable, uploadConfigured, uploadTarget = "sub2api", onUploadTargetChange, uploadTargets, uploadTargetSaved = true, onConfigureUpload, onSubmit, onClose }) {
+export function ReloginActionDialog({ action, visible = true, uploadAvailable, uploadConfigured, uploadTarget = "sub2api", onUploadTargetChange, uploadTargets, uploadTargetSaved = true, onConfigureUpload, onSubmit, onClose }) {
   const kind = action.kind || "relogin";
   const isRelogin = kind === "relogin";
   const title = kind === "create" || action.initial ? "开始登录授权" : action.lockedMethod ? "完成本地授权保存" : isRelogin ? "重新登录并授权" : "重新授权";
@@ -62,6 +62,7 @@ export function ReloginActionDialog({ action, uploadAvailable, uploadConfigured,
     }
   }
 
+  if (!visible) return null;
   return <DialogFrame onClose={onClose} busy={busy}>
     <section className="batch-dialog relogin-action-dialog" role="dialog" aria-modal="true" aria-labelledby="relogin-action-title">
       <div className="dialog-header">

@@ -31,21 +31,18 @@ func (s *Service) ManualUpload(ctx context.Context, target, id string, rev int64
 		}
 		seen[id] = true
 	}
-	return s.run(ctx, target, "manual-upload", id, rev, configRev, selected)
+	return s.run(ctx, Run{Target: target, Action: "manual-upload", OperationID: id, PolicyRevision: rev, ConfigRevision: configRev, Selections: selected})
 }
 
 type manualCreator interface {
 	CreateManual(context.Context, remote.Dispatch) (string, error)
 }
 
-func (s *Service) uploadSelected(ctx context.Context, target string, p Policy, c Connection, r *Run, obs Summary, writer manualCreator) string {
+func (s *Service) uploadSelected(ctx context.Context, target string, p Policy, c Connection, r *Run) string {
 	partial := false
 	for n, selection := range r.Selections {
-		if err := s.current(ctx, target, p, c); err != nil {
+		if err := s.current(ctx, r, c); err != nil {
 			return code(err)
-		}
-		if writer == nil && len(obs.Records) >= p.TotalLimit {
-			return "total_limit"
 		}
 		row := &r.Results[n]
 		row.OperationID = newID()
@@ -70,23 +67,32 @@ func (s *Service) uploadSelected(ctx context.Context, target string, p Policy, c
 		}
 
 		row.State, row.Code = item.State, item.Code
-		reason := s.dispatch(ctx, target, p, c, obs, r, item, writer)
-		if reason == "" && writer == nil {
-			var rows []inventory.Item
-			obs, rows, err = s.observe(ctx, target, p, c, r)
-			if err == nil {
-				_, err = s.reconcile(ctx, target, c, rows, obs, false)
-			}
+		sent, accepted := r.Dispatched, r.Accepted
+		r.HTTPStatus = 0
+		reason := s.dispatch(ctx, target, p, c, Summary{}, r, item)
+		row.HTTPStatus = r.HTTPStatus
+		switch {
+		case r.Accepted > accepted:
+			row.Outcome = "saved"
+		case r.Dispatched > sent && uploadRefused(reason):
+			row.Outcome = "rejected"
+		case r.Dispatched > sent || reason == "local_commit_pending":
+			row.Outcome = "unknown"
 		}
-		// A disconnected browser or service drain cannot discard a receipt.
+		// A refused retry can restore an earlier successful projection. Match
+		// this operation's own journal entry, independent of the current owner.
 		finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		current, readErr := s.repo.Get(finish, item.ID)
 		cancel()
-		if readErr != nil || current.OperationID != row.OperationID {
+		event, _ := uploadEvent(current, row.OperationID)
+		if readErr != nil || event.State == "" {
 			row.State, row.Code = "unconfirmed", "local_commit_pending"
 			return row.Code
 		}
-		row.State, row.Code = current.State, current.Code
+		row.State, row.Code = event.State, event.Code
+		if row.Outcome == "saved" {
+			row.RemoteID = event.RemoteID
+		}
 		if reason != "" {
 			row.Code = reason
 			// These outcomes conclusively concern a single selected identity.
@@ -99,121 +105,163 @@ func (s *Service) uploadSelected(ctx context.Context, target string, p Policy, c
 			}
 			return reason
 		}
-		if err != nil {
-			return code(err)
-		}
-		// A confirmed create receipt consumes this grant. Health and quota
-		// are independent from the storage result of this named submission.
-		if writer != nil {
-			continue
-		}
-		if current.State == "verified" {
-			r.Pending--
-			continue
-		}
-		// A receipt proves acceptance. Read back the exact new binding before
-		// sending the next named selection, even if its health is still pending.
-		matches := 0
-		for _, record := range obs.Records {
-			if record.InScope && bound(current, record) {
-				matches++
-			}
-		}
-		if matches != 1 {
-			return "verification_pending"
-		}
 	}
-	// A later full observation can also verify a previous member of the batch.
-	// Read its committed projection before reporting the final pending count.
-	for n := range r.Results {
-		row := &r.Results[n]
-		if row.State != "accepted" && row.State != "quota_pending" {
-			continue
-		}
-		item, err := s.repo.Get(ctx, row.ID)
-		if err != nil || item.OperationID != row.OperationID {
-			row.State, row.Code = "unconfirmed", "local_commit_pending"
-			return row.Code
-		}
-		row.State, row.Code = item.State, item.Code
-		if item.State == "verified" {
-			r.Pending--
-		}
+	// One observation after the CPA batch can add health and quota to an
+	// already saved grant. Failure to read it does not revoke its receipt.
+	if target == "cpa" && r.Accepted > 0 {
+		s.observeManualReceipts(ctx, target, p, c, r)
 	}
 	if partial {
 		return "manual_upload_partial"
 	}
-	if r.Pending > 0 {
-		return "verification_pending"
-	}
 	return "manual_upload_complete"
+}
+
+// An item keeps its operation ID while it is paused, removed or cleaned up.
+// Only upload transitions can supply the receipt for that operation. A later
+// binding check can still settle an uncertain send and verify its health.
+func uploadEvent(item inventory.Item, op string) (result inventory.Event, intent bool) {
+	for _, event := range item.History {
+		if event.OperationID != op {
+			continue
+		}
+		switch result.State {
+		case "", "claimed", "dispatching":
+		case "upload_unknown", "quarantined":
+			if event.State != "accepted" {
+				continue
+			}
+		case "accepted", "quota_pending", "verified":
+			if event.State == result.State || event.State != "verified" && event.State != "quota_pending" {
+				continue
+			}
+		default:
+			return result, intent
+		}
+		result = event
+		intent = intent || event.State == "dispatching"
+	}
+	return result, intent
+}
+
+func (s *Service) observeManualReceipts(ctx context.Context, target string, p Policy, c Connection, r *Run) {
+	observation, rows, err := s.observe(ctx, target, p, c, r)
+	if err != nil {
+		r.InspectionCode = code(err)
+		return
+	}
+	if _, err = s.reconcile(ctx, target, c, rows, observation, false); err != nil {
+		r.InspectionCode = code(err)
+		return
+	}
+	for index := range r.Results {
+		row := &r.Results[index]
+		if row.State != "accepted" {
+			continue
+		}
+		item, err := s.repo.Get(ctx, row.ID)
+		if err != nil {
+			r.InspectionCode = code(err)
+			continue
+		}
+		if event, _ := uploadEvent(item, row.OperationID); event.State != "" {
+			row.State, row.Code = event.State, event.Code
+			if event.State == "verified" {
+				r.Pending--
+			}
+		}
+	}
 }
 
 // The run file and each item's history have separate commit boundaries. After
 // a crash, only read the history for the interrupted selection. A later claim
 // of the same item must never supply the receipt for this operation.
 func (s *Service) interrupted(r Run) Run {
+	if r.Action == "delete-account" {
+		if r.Pending != 0 {
+			r.Code = "delete_unknown"
+		} else {
+			r.Code, r.Remaining = "delete_unsent", r.Planned
+		}
+		return r
+	}
 	r.Code = "interrupted_check_receipts"
 	if r.Action != "manual-upload" {
 		return r
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	// The journal can already include earlier selections. Recompute the
+	// totals from all receipts, including completed rows, exactly once.
+	r.Dispatched, r.Accepted, r.Pending = 0, 0, 0
 	unconfirmedIntents := 0
 	for n := range r.Results {
 		row := &r.Results[n]
-		if row.State != "checking" && row.State != "claimed" {
-			continue
-		}
-		row.State, row.Code = "unconfirmed", "local_commit_pending"
-		if s.repo == nil {
-			continue
-		}
-		item, err := s.repo.Get(ctx, row.ID)
-		if err != nil {
-			continue
-		}
-		row.State, row.Code = "not_attempted", "not_attempted"
-		intent, accepted := false, false
-		for _, event := range item.History {
-			if event.OperationID != row.OperationID {
-				continue
-			}
-			intent = intent || event.State == "dispatching"
-			accepted = accepted || event.State == "accepted"
-			row.State, row.Code = event.State, event.Code
-			if event.State == "verified" {
-				break
+		if row.State == "checking" || row.State == "claimed" {
+			row.Outcome, row.State, row.Code = "unknown", "unconfirmed", "local_commit_pending"
+			if s.repo != nil {
+				if item, err := s.repo.Get(ctx, row.ID); err == nil {
+					*row = interruptedUpload(*row, item)
+				}
 			}
 		}
-		if !intent {
-			if row.State == "claimed" {
-				row.Code = "interrupted_check_receipts"
-			}
-			continue
+		// Older in-progress journals predate the separate delivery outcome.
+		if row.Outcome == "" {
+			row.Outcome = deliveryOutcome(row.State, row.Code)
 		}
-		// A prepared intent alone cannot prove that bytes reached the target.
-		switch row.State {
-		case "dispatching":
-			row.State, row.Code = "upload_unknown", "upload_result_unknown"
-			unconfirmedIntents++
-			r.Pending++
-		case "upload_unknown":
-			r.Dispatched++
-			r.Pending++
-		case "accepted", "quota_pending":
+		switch row.Outcome {
+		case "saved":
 			r.Dispatched++
 			r.Accepted++
-			r.Pending++
-		default:
-			if accepted || row.Code == "upload_rejected" || targetBlocked(row.Code) {
-				r.Dispatched++
+			if row.State != "verified" {
+				r.Pending++
 			}
-			if accepted {
-				r.Accepted++
+		case "rejected":
+			r.Dispatched++
+		case "unknown":
+			r.Pending++
+			if row.Code == "interrupted_check_receipts" || row.Code == "local_commit_pending" {
+				unconfirmedIntents++
+			} else {
+				r.Dispatched++
 			}
 		}
 	}
 	r.Remaining = max(0, r.Planned-r.Dispatched-unconfirmedIntents)
 	return r
+}
+
+func deliveryOutcome(state, code string) string {
+	switch state {
+	case "accepted", "verified", "quota_pending":
+		return "saved"
+	case "upload_unknown", "dispatching", "unconfirmed":
+		return "unknown"
+	}
+	if uploadRefused(code) {
+		return "rejected"
+	}
+	return "not_sent"
+}
+
+func interruptedUpload(row UploadResult, item inventory.Item) UploadResult {
+	row.State, row.Code, row.Outcome = "not_attempted", "not_attempted", "not_sent"
+	event, sawIntent := uploadEvent(item, row.OperationID)
+	if event.State == "" {
+		return row
+	}
+	row.State, row.Code = event.State, event.Code
+	if sawIntent {
+		row.Outcome = deliveryOutcome(event.State, event.Code)
+		if row.Outcome == "saved" {
+			row.RemoteID = event.RemoteID
+		}
+	}
+	if row.State == "claimed" || row.State == "dispatching" {
+		row.Code = "interrupted_check_receipts"
+		if sawIntent {
+			row.State = "upload_unknown"
+		}
+	}
+	return row
 }

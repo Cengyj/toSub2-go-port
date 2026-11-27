@@ -51,28 +51,21 @@ func (c *Client) checkAuthorizationSync(ctx context.Context, account map[string]
 	return ctx.Err()
 }
 
-const ProjectMarkerField = "tosub2_upload_marker"
-
-func (c *Client) beginGrantTransfer(ctx context.Context, account, outgoingExtra map[string]any, remoteID string) error {
+func (c *Client) beginGrantTransfer(ctx context.Context, account map[string]any, body map[string]any) (func(error) error, error) {
 	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if c.cfg.BeforeGrantTransfer != nil {
-		if err := c.cfg.BeforeGrantTransfer(ctx, account); err != nil {
-			return err
-		}
+		return nil, err
 	}
 	if c.cfg.ProjectUploadMarker != nil {
-		marker, err := c.cfg.ProjectUploadMarker(ctx, account, remoteID)
+		marker, err := c.cfg.ProjectUploadMarker(ctx, account, "")
 		if err != nil {
-			return err
+			return nil, err
 		}
-		// Source files and remote extras can carry fields copied from another
-		// installation. Only the marker issued for this transfer may survive.
-		delete(outgoingExtra, ProjectMarkerField)
 		if marker != "" {
-			outgoingExtra[ProjectMarkerField] = marker
+			body["notes"] = marker
 		}
 	}
-	return nil
+	if c.cfg.StartGrantTransfer != nil {
+		return c.cfg.StartGrantTransfer(ctx, account)
+	}
+	return nil, nil
 }

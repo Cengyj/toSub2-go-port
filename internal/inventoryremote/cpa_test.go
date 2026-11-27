@@ -146,7 +146,10 @@ func TestCPAOuterRejectionStopsWholeObservation(t *testing.T) {
 					cpaPage(w, r, []map[string]any{row})
 				})
 				o, e := a.Observe(t.Context())
-				want := ErrManagementDenied
+				want := ErrManagementUnauthorized
+				if status == 403 {
+					want = ErrManagementForbidden
+				}
 				if status == 423 {
 					want = ErrManagementLocked
 				}
@@ -351,7 +354,7 @@ func TestCPACleanupRequiresCurrentFileGenerationAndRenewalProof(t *testing.T) {
 			case "delete_5xx", "delete_404", "lost_receipt":
 				want = ErrOutcomeUnknown
 			case "manager_denied", "delete_denied":
-				want = ErrManagementDenied
+				want = ErrManagementForbidden
 			case "delete_locked":
 				want = ErrManagementLocked
 			case "fence":

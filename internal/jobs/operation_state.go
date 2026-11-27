@@ -102,7 +102,7 @@ func restoreOperationOutcome(j *Job, savedStatus, savedOperationStatus string, r
 		j.OperationStatus, j.OperationError = "canceled", ""
 		return
 	}
-	if j.Operation == "relogin" && j.UploadAfterRelogin && j.ReloginAuthorizationSaved && j.ResultSaved && (j.ReloginUploadStatus == "succeeded" || j.ReloginUploadStatus == "failed" || j.ReloginUploadStatus == "unknown" || j.ReloginUploadStatus == "skipped") {
+	if j.Operation == "relogin" && j.UploadAfterRelogin && j.ReloginAuthorizationSaved && j.ResultSaved && (j.ReloginUploadStatus == "succeeded" || j.ReloginUploadStatus == "failed" || j.ReloginUploadStatus == "unknown" || j.ReloginUploadStatus == "recovery_unconfirmed" || j.ReloginUploadStatus == "skipped") {
 		// The durable new grant confirms authorization independently of a
 		// server interruption while optional synchronization was in progress.
 		j.Status, j.OperationStatus, j.OperationError, j.Error = StatusSucceeded, "succeeded", "", ""
@@ -182,6 +182,8 @@ func operationCompletionPrompt(j *Job) string {
 				return "新授权已保存，" + uploadTargetLabel(j) + " 同步失败"
 			case "unknown":
 				return "新授权已保存，" + uploadTargetLabel(j) + " 同步结果待核实"
+			case "recovery_unconfirmed":
+				return "Sub2API 已更新凭证，账号状态恢复待核实"
 			case "skipped":
 				return "新授权已保存，" + uploadTargetLabel(j) + " 同步未执行"
 			}

@@ -1,12 +1,14 @@
 package console
 
 import (
+	"bytes"
 	"embed"
 	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -110,17 +112,21 @@ func TestInventoryUsesSavedSub2UploadSettingsAfterRestart(t *testing.T) {
 				t.Fatalf("inventory action status %d", resp.Code)
 			}
 			if action != "preview" {
-				if writes.Load() != 1 || run.Accepted != 1 || run.Code != "verification_pending" {
+				wantCode := "verification_pending"
+				if action == "manual-upload" {
+					wantCode = "manual_upload_complete"
+				}
+				if writes.Load() != 1 || run.Accepted != 1 || run.Code != wantCode {
 					t.Fatalf("receipts %d, writes %d, outcome %s", run.Accepted, writes.Load(), run.Code)
 				}
-			} else if writes.Load() != 0 || len(run.Claims) != 0 || run.Planned != 1 || run.Code != "plan_ready" {
+			} else if writes.Load() != 0 || len(run.Claims) != 0 || run.Planned != 1 || run.Code != "inventory_limited" {
 				t.Fatalf("preview did not leave one unsent planned credential, writes %d, outcome %s", writes.Load(), run.Code)
 			}
 		})
 	}
 }
 
-func TestProtectedSub2SettingsFenceStaleMonitorBeforeAndAfterRestart(t *testing.T) {
+func TestInventoryReadsSavedSub2SettingsIndependentlyOfMonitor(t *testing.T) {
 	s := newManualInventoryTestServer(t)
 	s.initializeIntegrationSettings()
 	var oldWrites, newWrites atomic.Int32
@@ -169,11 +175,12 @@ func TestProtectedSub2SettingsFenceStaleMonitorBeforeAndAfterRestart(t *testing.
 	target := "/api/inventory/targets/sub2api"
 	request := map[string]any{"operationId": "upload-fenced-options", "policyRevision": 0, "configRevision": old.Revision,
 		"ids": []inventory.Selection{{ID: item.ID, Revision: item.Revision}}}
-	expectBlocked := func(server *Server, issue string) {
+	expectSavedOptions := func(server *Server) {
 		t.Helper()
 		current := server.inventoryConnection("sub2api")
-		if current.Configured || current.Adapter != nil || current.Issue != issue {
-			t.Fatalf("unapplied settings allowed stale dispatch or lost reason %q", current.Issue)
+		if !current.Configured || current.Adapter == nil || current.BaseURL != config["baseUrl"] || current.Sub2APIUpload == nil ||
+			current.Sub2APIUpload.Concurrency == nil || *current.Sub2APIUpload.Concurrency != 100 {
+			t.Fatalf("saved settings unavailable to inventory, issue %q", current.Issue)
 		}
 		resp := frontendRequest(server, http.MethodPost, target+"/manual-upload", request, "test")
 		if resp.Code != http.StatusConflict || oldWrites.Load() != 0 || newWrites.Load() != 0 {
@@ -192,10 +199,10 @@ func TestProtectedSub2SettingsFenceStaleMonitorBeforeAndAfterRestart(t *testing.
 	// the previous write settings even if the browser lost its apply request.
 	config["concurrency"] = "100"
 	save(0)
-	expectBlocked(s, "upload_settings_changed")
+	expectSavedOptions(s)
 	restarted := NewServer(s.cfg, s.jobs, embed.FS{}, slog.Default(), s.monitorVault)
 	t.Cleanup(restarted.Close)
-	expectBlocked(restarted, "upload_settings_changed")
+	expectSavedOptions(restarted)
 	checkApplied(restarted, false)
 	apply(restarted, 1)
 	checkApplied(restarted, true)
@@ -206,10 +213,8 @@ func TestProtectedSub2SettingsFenceStaleMonitorBeforeAndAfterRestart(t *testing.
 	// running server may already have cached the previous confirmed match.
 	config["baseUrl"], config["adminApiKey"] = newTarget.URL, rotatedScopedKey
 	save(1)
-	expectBlocked(restarted, "upload_settings_changed")
+	expectSavedOptions(restarted)
 	checkApplied(restarted, false)
-	apply(restarted, 2)
-	checkApplied(restarted, true)
 	now := restarted.inventoryConnection("sub2api")
 	if !now.Configured || now.BaseURL != newTarget.URL || now.Revision == old.Revision {
 		t.Fatal("new target did not acquire a distinct configured revision")
@@ -233,7 +238,142 @@ func TestProtectedSub2SettingsFenceStaleMonitorBeforeAndAfterRestart(t *testing.
 		t.Fatal("could not reproduce missing dispatch settings")
 	}
 	restarted.initializeMonitor()
-	if current := restarted.inventoryConnection("sub2api"); current.Configured || current.Issue != "upload_settings_changed" {
-		t.Fatal("active monitor with missing saved upload options enabled dispatch")
+	if current := restarted.inventoryConnection("sub2api"); !current.Configured || current.Revision != now.Revision || current.Sub2APIUpload == nil || current.Sub2APIUpload.Concurrency == nil || *current.Sub2APIUpload.Concurrency != 100 {
+		t.Fatal("older monitor configuration replaced saved inventory options")
+	}
+}
+
+// Saving the service connection is sufficient for future inventory operations.
+// The policy's older config revision remains historical evidence, while each
+// request must still name the current connection version it intends to use.
+func TestInventoryFollowsSavedSub2ConnectionWithoutPolicyRebind(t *testing.T) {
+	for _, action := range []string{"execute", "preview", "manual-upload"} {
+		t.Run(action, func(t *testing.T) {
+			var requests, writes atomic.Int32
+			target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				if r.Header.Get("x-api-key") != rotatedScopedKey {
+					t.Error("inventory used the superseded service management key")
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				switch r.Method + " " + r.URL.Path {
+				case "GET /api/v1/admin/accounts":
+					writeScopedList(w)
+				case "POST " + scopedImportEndpoint:
+					writes.Add(1)
+					var payload struct {
+						GroupIDs       []int `json:"group_ids"`
+						Concurrency    int
+						UpdateExisting *bool `json:"update_existing"`
+					}
+					if json.NewDecoder(r.Body).Decode(&payload) != nil || !slices.Equal(payload.GroupIDs, []int{7, 19}) ||
+						payload.Concurrency != 100 || payload.UpdateExisting == nil || *payload.UpdateExisting {
+						t.Error("dispatch did not follow current service upload settings")
+					}
+					writeScopedReceipt(w, "created", 83)
+				default:
+					t.Errorf("unexpected synthetic target request %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer target.Close()
+			s := newManualInventoryTestServer(t)
+			s.initializeIntegrationSettings()
+			config := map[string]any{"baseUrl": target.URL, "adminApiKey": fixtureScopedKey, "groupIds": []string{"2"}, "concurrency": "10"}
+			saveService := func(revision int) {
+				t.Helper()
+				resp := frontendRequest(s, http.MethodPut, "/api/integration-settings/sub2api", map[string]any{"revision": revision, "config": config}, "test")
+				if resp.Code != http.StatusOK {
+					t.Fatalf("service settings save returned %d", resp.Code)
+				}
+				resp = frontendRequest(s, http.MethodPost, "/api/sub2api/monitor", map[string]any{"protectedRevision": revision + 1, "config": config}, "test")
+				if resp.Code != http.StatusOK {
+					t.Fatalf("saved service settings apply returned %d", resp.Code)
+				}
+			}
+			saveService(0)
+			const endpoint = "/api/inventory/targets/sub2api"
+			old := s.inventoryConnection("sub2api")
+			policy := replenish.DefaultPolicy()
+			policy.Enabled, policy.TargetCount, policy.RoundLimit, policy.ConfigRevision = true, 1, 1, old.Revision
+			resp := frontendRequest(s, http.MethodPut, endpoint+"/policy", policy, "test")
+			if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &policy) != nil {
+				t.Fatalf("initial policy save returned %d", resp.Code)
+			}
+			policyPath := filepath.Join(s.cfg.OutputRoot, "inventory-control-v1", "sub2api", "policy.json")
+			policyBefore, err := os.ReadFile(policyPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			item := importManualSub2Credential(t, s, "follow-service-"+action)
+			selected := []inventory.Selection{{ID: item.ID, Revision: item.Revision}}
+			if action != "manual-upload" {
+				resp = frontendRequest(s, http.MethodPost, "/api/inventory/activation", map[string]any{"enabled": true, "ids": selected}, "test")
+				if resp.Code != http.StatusOK {
+					t.Fatalf("inventory activation returned %d", resp.Code)
+				}
+			}
+			config["adminApiKey"], config["groupIds"], config["concurrency"] = rotatedScopedKey, []string{"7", "19"}, "100"
+			saveService(1)
+			current := s.inventoryConnection("sub2api")
+			if !current.Configured || old.Revision == current.Revision {
+				t.Fatal("service changes did not produce a current confirmed connection")
+			}
+			readStatus := func(server *Server) {
+				t.Helper()
+				for range 3 {
+					var status replenish.Status
+					resp := frontendRequest(server, http.MethodGet, endpoint, nil, "test")
+					if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &status) != nil ||
+						!status.Connection.Configured || status.Connection.Revision != current.Revision || !reflect.DeepEqual(status.Policy, policy) {
+						t.Fatalf("read or restart changed the policy or lost current configuration, HTTP %d", resp.Code)
+					}
+					options := status.Connection.Sub2APIUpload
+					if options == nil || !slices.Equal(options.GroupIDs, []int{7, 19}) || options.Concurrency == nil || *options.Concurrency != 100 {
+						t.Fatal("status did not use service page groups and options")
+					}
+					if strings.Contains(resp.Body.String(), fixtureScopedKey) || strings.Contains(resp.Body.String(), rotatedScopedKey) {
+						t.Fatal("status exposed management credentials")
+					}
+				}
+				actual, err := os.ReadFile(policyPath)
+				if err != nil || !bytes.Equal(actual, policyBefore) {
+					t.Fatal("local status read rewrote the saved policy", err)
+				}
+			}
+			readStatus(s)
+			restarted := NewServer(s.cfg, s.jobs, embed.FS{}, slog.Default(), s.monitorVault)
+			t.Cleanup(restarted.Close)
+			readStatus(restarted)
+			if requests.Load() != 0 {
+				t.Fatal("service save, status read or restart contacted the remote target")
+			}
+			input := map[string]any{"operationId": "service-follows-" + action, "policyRevision": policy.Revision, "configRevision": old.Revision}
+			if action == "manual-upload" {
+				input["ids"] = selected
+			}
+			resp = frontendRequest(restarted, http.MethodPost, endpoint+"/"+action, input, "test")
+			if resp.Code != http.StatusConflict || requests.Load() != 0 {
+				t.Fatalf("old request revision was not fenced before network access, HTTP %d", resp.Code)
+			}
+			input["configRevision"] = current.Revision
+			resp = frontendRequest(restarted, http.MethodPost, endpoint+"/"+action, input, "test")
+			var run replenish.Run
+			if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &run) != nil || run.ConfigRevision != current.Revision || run.PolicyRevision != policy.Revision {
+				t.Fatalf("current connection required a redundant policy save, HTTP %d", resp.Code)
+			}
+			if action == "preview" {
+				if writes.Load() != 0 || run.Planned != 1 || run.Code != "plan_ready" || len(run.Claims) != 0 {
+					t.Fatalf("preview changed inventory or lost its plan: code %s, writes %d", run.Code, writes.Load())
+				}
+			} else if writes.Load() != 1 || run.Accepted != 1 || (action == "execute" && run.Code != "verification_pending") || (action == "manual-upload" && run.Code != "manual_upload_complete") {
+				t.Fatalf("current service connection did not receive one upload: code %s, writes %d", run.Code, writes.Load())
+			}
+			if action != "manual-upload" && (run.PolicySnapshot == nil || !slices.Equal(run.PolicySnapshot.GroupIDs, []int{7, 19})) {
+				t.Fatal("operation snapshot did not capture current service groups")
+			}
+			readStatus(restarted)
+		})
 	}
 }

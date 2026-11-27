@@ -193,22 +193,20 @@ func (c *Client) upsertOAuthAccounts(ctx context.Context, payload any, key strin
 		defer release()
 	}
 	result := map[string]any{"ok": true, "created": float64(0), "updated": float64(0), "success": float64(0),
+		"restored": float64(0), "recovery_unconfirmed": float64(0),
 		"failed": float64(0), "unknown": float64(0), "not_attempted": float64(len(accounts)),
 		"skipped": float64(skipped), "total": float64(len(accounts) + skipped), "account_ids": []any{}}
 	for i, local := range accounts {
 		if err = c.checkAuthorizationSync(ctx, local.account); err == nil && c.cfg.BeforeScopedImport != nil {
 			err = c.cfg.BeforeScopedImport(ctx, local.account)
 		}
-		marker := map[string]any{}
+		var finish func(error) error
 		if err == nil {
-			err = c.beginGrantTransfer(ctx, local.account, marker, "")
+			finish, err = c.beginGrantTransfer(ctx, local.account, bodies[i])
 		}
 		if err != nil {
 			result["ok"] = false
 			return result, &uploadPreparationError{cause: err, stage: "authorization"}
-		}
-		if proof := stringValue(marker[ProjectMarkerField]); proof != "" {
-			bodies[i]["notes"] = proof
 		}
 		headers := make(http.Header)
 		if validHeaderToken(key) {
@@ -226,6 +224,10 @@ func (c *Client) upsertOAuthAccounts(ctx context.Context, payload any, key strin
 		if err == nil {
 			action, id, err = ParseScopedImportReceipt(raw)
 		}
+		var finishErr error
+		if finish != nil {
+			finishErr = finish(err)
+		}
 		result["not_attempted"] = float64(len(accounts) - i - 1)
 		if err != nil {
 			result["ok"] = false
@@ -234,15 +236,30 @@ func (c *Client) upsertOAuthAccounts(ctx context.Context, payload any, key strin
 			} else {
 				result["failed"] = float64(1)
 			}
-			return result, classifyMutationError(err)
+			return result, errors.Join(classifyMutationError(err), finishErr)
 		}
 		result[action] = result[action].(float64) + 1
-		result["success"] = result["success"].(float64) + 1
 		result["account_ids"] = append(result["account_ids"].([]any), id)
 		if action == "updated" {
 			ids, _ := result["updated_account_ids"].([]any)
 			result["updated_account_ids"] = append(ids, id)
 		}
+		if finishErr != nil {
+			result["ok"] = false
+			return result, finishErr
+		}
+		if action == "updated" {
+			restored, recoveryErr := c.recoverUpdatedAccount(ctx, strconv.FormatInt(id, 10))
+			if recoveryErr != nil {
+				result["recovery_unconfirmed"] = float64(1)
+				result["ok"] = false
+				return result, recoveryErr
+			}
+			if restored {
+				result["restored"] = result["restored"].(float64) + 1
+			}
+		}
+		result["success"] = result["success"].(float64) + 1
 	}
 	return result, nil
 }

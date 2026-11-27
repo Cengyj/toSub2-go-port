@@ -49,10 +49,10 @@ find(render(),"MonitorPage").props.policy.reload();replyPool(0,sub2PoolReady);
 	frontendPollingRun(t, vm, `
 var monitor=find(render(),"MonitorPage");monitor.props.onTargetChange("cpa");monitor=find(render(),"MonitorPage");monitor.props.onTargetChange("sub2api");
 monitor=find(render(),"MonitorPage");assert(monitor.props.target==="sub2api"&&!monitor.props.policy.dirty&&requests.length===1,"switching back did not restore the one unchanged policy");
-find(render(),"JobRow").props.onUpload();
+find(render(),"AppShell").props.onNavigate("accounts");find(render(),"JobRow").props.onUpload();
 assert(find(render(),"ManualUploadDialog").props.action.target==="cpa","monitor switch changed independent upload target");
 find(render(),"ManualUploadDialog").props.onClose();
-monitor.props.onCheck();assert(requests[1].url==="/api/pool-monitor/check"&&JSON.parse(requests[1].options.body).revision===1,"switching draft back broke shared check");replyPool(1,sub2PoolReady);
+find(render(),"AppShell").props.onNavigate("monitor");find(render(),"MonitorPage").props.onCheck();assert(requests[1].url==="/api/pool-monitor/check"&&JSON.parse(requests[1].options.body).revision===1,"switching draft back broke shared check");replyPool(1,sub2PoolReady);
 `)
 	frontendPollingRun(t, vm, `
 find(render(),"MonitorPage").props.onConfigure();assert(find(render(),"Sub2ApiSettingsDialog"),"Sub2 service link retained CPA editor");

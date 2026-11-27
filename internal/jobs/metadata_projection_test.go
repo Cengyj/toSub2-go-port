@@ -169,7 +169,7 @@ func TestMetadataLogProjectionOverlappingSecretsMatchPublicAndEvents(t *testing.
 			row := cache.job(job)
 			cache.previous = nil
 			public := SanitizeJobForPublic(job)
-			event := sanitizeEventForJob(JobEvent{Prompt: job.Logs[0]}, job)
+			event := sanitizeJobEvent(JobEvent{Prompt: job.Logs[0]}, jobKnownSecrets(job))
 			if row["logs"].([]string)[0] != want || row["log_entries"].([]LogEntry)[0].Message != want || public.Logs[0] != want || event.Prompt != want {
 				t.Fatal("overlapping secret left a suffix or differed across projections")
 			}

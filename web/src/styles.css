@@ -604,8 +604,8 @@ td { height: 88px; padding: 14px 12px; border-bottom: 1px solid var(--border-col
 .accounts-table .job-row > td { height: 64px; padding-top: 8px; padding-bottom: 8px; }
 .accounts-table .job-row > .operation-type-cell, .accounts-table .job-row > .usage-cell, .accounts-table .job-row > .quality-cell { vertical-align: middle; }
 tbody tr:last-child td { border-bottom: 0; }
-.job-row:hover td { background: color-mix(in srgb, var(--bg-tertiary) 45%, var(--surface)); }
-.job-row:has(.select-cell input:checked) td { background: color-mix(in srgb, var(--primary-color) 8%, var(--surface)); }
+.job-row:hover td, .stock-table tbody tr:hover { background: color-mix(in srgb, var(--bg-tertiary) 45%, var(--surface)); }
+.job-row:has(.select-cell input:checked) td, .stock-table tbody tr.is-selected { background: color-mix(in srgb, var(--primary-color) 8%, var(--surface)); }
 .select-heading, .select-cell { text-align: center; }
 .select-heading input, .select-cell input { vertical-align: middle; }
 .actions-heading { text-align: right; }

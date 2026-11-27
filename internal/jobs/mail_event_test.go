@@ -16,7 +16,7 @@ func TestStructuredMailEventsAllowOnlyPublicTypedValues(t *testing.T) {
 	events, unsubscribe := m.Subscribe(10)
 	defer unsubscribe()
 	for _, status := range []string{"ready", "polling", "found", "error", "timeout"} {
-		input := map[string]any{"mailStatus": status, "mailApiError": "api_key=fixture-mail-key code 123456 https://mail.example/private", "providerBody": "unlabelled-private-value", "Cookie": "fixture-cookie"}
+		input := map[string]any{"mailStatus": status, "mailApiError": "api_key=fixture-mail-key verification code 123456 https://mail.example/private", "providerBody": "unlabelled-private-value", "Cookie": "fixture-cookie"}
 		m.Emit(JobEvent{JobID: j.ID, Stage: "email_otp", Status: StatusWaitingInput, Data: input})
 		current, _ := m.Get(j.ID)
 		if current.MailStatus != status || current.MailAPIError == "" || current.Status != "email_otp" {
@@ -24,7 +24,7 @@ func TestStructuredMailEventsAllowOnlyPublicTypedValues(t *testing.T) {
 		}
 		event := <-events
 		b, _ := json.Marshal(event)
-		for _, secret := range []string{"fixture-mail-key", "123456", "mail.example", "unlabelled-private-value", "fixture-cookie"} {
+		for _, secret := range []string{"fixture-mail-key", "123456", "unlabelled-private-value", "fixture-cookie"} {
 			if strings.Contains(string(b), secret) || strings.Contains(current.MailAPIError, secret) {
 				t.Fatal("mail event leaked provider material")
 			}

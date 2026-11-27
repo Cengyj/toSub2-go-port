@@ -15,25 +15,29 @@ export function Pager({page, pageSize, total, onPage, disabled = false}) {
   </div>;
 }
 
-export function CopyButton({value, children = "复制操作编号"}) {
+export function CopyButton({value, children = "复制操作编号", iconOnly = false}) {
   const [notice, setNotice] = useState("");
   async function copy() {
     try { await navigator.clipboard.writeText(value); setNotice("已复制"); }
     catch { setNotice("剪贴板不可用，请选择文本复制"); }
   }
-  return <span className="inventory-copy"><button className="selection-text-button" type="button" disabled={!value} onClick={copy}><Copy size={13} aria-hidden="true"/>{children}</button>{notice && <span role="status">{notice}</span>}</span>;
+  return <span className="inventory-copy"><button className="selection-text-button" type="button" disabled={!value} onClick={copy} title={iconOnly ? children : undefined}>
+    <Copy size={13} aria-hidden="true"/><span className={iconOnly ? "sr-only" : undefined}>{children}</span>
+  </button>{notice && <span role="status">{notice}</span>}</span>;
 }
 
-export function UploadResults({results, items = []}) {
+export function UploadResults({results, items = [], target}) {
   const labels = new Map(items.map(item => [item.id, item.label]));
-  const runStates = {not_attempted:"未执行", checking:"正在复核", unconfirmed:"上传结果待核实"};
+  const runStates = {not_attempted:"未执行", checking:"正在复核", unconfirmed:"上传结果待核实", failed:"上传失败", rejected:"上传被拒绝", unsent:"尚未发送"};
+  const outcomes = {saved:"上传成功", rejected:"上传被拒绝", not_sent:"尚未发送", unknown:"上传结果待核实"};
   return <ul className="inventory-upload-results" aria-label="逐条上传结果">
     {results.map(row => {
-      const state = runStates[row.state] || inventoryStates[row.state] || "状态待核实";
-      const reason = reasonText(row.code);
+      const state = outcomes[row.outcome] || runStates[row.state] || inventoryStates[row.state] || "状态待核实";
+      const reason = reasonText(row.code,target);
       return <li key={row.id}>
         <div><bdi title={row.id}>{labels.get(row.id) || row.id}</bdi><strong>{state}</strong></div>
         {reason !== state && <span>{reason}</span>}
+        {row.httpStatus > 0 && !reason.includes("HTTP " + row.httpStatus) && <span>HTTP {row.httpStatus}</span>}
       </li>;
     })}
   </ul>;

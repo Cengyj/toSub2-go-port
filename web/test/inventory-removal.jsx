@@ -7,13 +7,18 @@ import { ConfirmationProvider } from "../src/components/ui.jsx";
 const originalFetch = window.fetch.bind(window);
 const fixedTime = "2026-11-25T02:22:00Z";
 const items = Array.from({length:26}, (_, n) => ({id:String(n+1).padStart(64,"0"), email:`remove-${n+1}@example.invalid`,
-  source:"sub2api", state:"pending", revision:1, generation:1, importedAt:fixedTime, compatible:["cpa","sub2api"]}));
+  source:"sub2api", state:"pending", revision:1, generation:1, importedAt:fixedTime, compatible:["cpa","sub2api"],
+  actions:{upload:true,remove:true,download:true,activate:true}}));
 items[0].email = "long-" + "a".repeat(200) + "@example.invalid";
-items[1].state = "verified";
-items[2].state = "upload_unknown";
-items[3].state = "claimed";
+const previouslySent = {upload:true,repeatUpload:true,remove:true,download:true};
+const active = {download:true,removeReason:"REMOVAL_BUSY"};
+Object.assign(items[1], {state:"verified",actions:previouslySent});
+Object.assign(items[2], {state:"upload_unknown",actions:previouslySent});
+Object.assign(items[3], {state:"claimed",actions:active});
 let mode = "success", releaseRemoval, remoteCalls = 0;
+let unreadableItem = "";
 const mutations = [];
+const itemReads = [];
 const json = value => new Response(JSON.stringify(value), {headers:{"Content-Type":"application/json","Cache-Control":"no-store"}});
 const delay = (ms = 10) => new Promise(resolve => setTimeout(resolve, ms));
 const one = selector => document.querySelector(selector);
@@ -52,6 +57,8 @@ window.fetch = async (raw, options = {}) => {
   }
   if (/^items\/[a-f0-9]{64}$/.test(path)) {
     const item=items.find(item=>item.id===path.split("/")[1]);
+    itemReads.push(item.id);
+    if (item.id === unreadableItem) return new Response(JSON.stringify({code:"inventory_unavailable"}), {status:503});
     return json({...item,history:[{state:item.state,at:fixedTime,code:item.removedAt ? "LOCAL_REMOVED" : "SAVED_PENDING_ACTIVATION"}]});
   }
   if (path === "removal") {
@@ -62,12 +69,13 @@ window.fetch = async (raw, options = {}) => {
       check(item && pick.revision===item.revision,"removal lost revision");
       if (mode === "lost-unstarted") return {id:item.id,state:item.state,revision:item.revision,code:"INVENTORY_STORAGE_UNAVAILABLE"};
       if (mode === "partial" && item === items[5] || mode === "lost-partial" && item === items[8]) {
-        item.revision++; item.state="claimed";
+        item.revision++; item.state="claimed"; item.actions=active;
         return {id:item.id,state:item.state,revision:item.revision,code:"REVISION_CONFLICT"};
       }
       item.revision++; item.removalRequestedAt=fixedTime;
-      if (mode !== "pending") item.removedAt=fixedTime;
-      return {id:item.id,state:item.state,revision:item.revision,code:mode === "pending" ? "INVENTORY_COMMIT_UNCERTAIN" : "LOCAL_REMOVED"};
+      const pending = mode === "pending" || (mode === "one-pending" && item === items[13]);
+      if (!pending) item.removedAt=fixedTime;
+      return {id:item.id,state:item.state,revision:item.revision,code:pending ? "INVENTORY_COMMIT_UNCERTAIN" : "LOCAL_REMOVED"};
     });
     if (mode.startsWith("lost")) { await new Promise(resolve=>{releaseRemoval=resolve;}); throw new Error("SYNTHETIC-SECRET-NETWORK-BODY"); }
     return json({results});
@@ -86,19 +94,18 @@ async function run() {
     boxes.every(box=>box.width>=40 && box.height>=(innerWidth<600 ? 36 : 28) && box.right<=innerWidth+1) &&
     boxes.every((box,index)=>!index || box.left>=boxes[index-1].right && Math.abs(box.top-boxes[0].top)<1),
     "labelled row controls overlap, overflow or are too small");
-  for (const item of [items[2],items[3]]) {
-    check(button("上传凭证 " + item.email, row(item)).disabled && button("删除本地凭证 " + item.email,row(item)).disabled &&
-      !button("查看凭证详情 " + item.email,row(item)).disabled, "unresolved or active row permits a mutation or hides details");
-  }
-  check(row(items[2]).querySelector("input").disabled && row(items[3]).querySelector("input").disabled,"unresolved or active item is selectable");
+  check(!button("上传凭证 " + items[2].email,row(items[2])).disabled && !button("删除本地凭证 " + items[2].email,row(items[2])).disabled,
+    "lost remote receipt blocked deliberate retry or local removal");
+  check(button("上传凭证 " + items[3].email,row(items[3])).disabled && button("删除本地凭证 " + items[3].email,row(items[3])).disabled &&
+    !button("查看凭证详情 " + items[3].email,row(items[3])).disabled && row(items[3]).querySelector("input").disabled, "active row permits a mutation or hides details");
   hit("查看凭证详情 " + items[2].email,stock());
   await until(()=>button("删除本地凭证",dialog()),"item delete action missing");
-  check(button("删除本地凭证",dialog()).disabled && dialog().textContent.includes("未决操作"),"unresolved item has no actionable explanation");
+  check(!button("删除本地凭证",dialog()).disabled && button("下载原始导入材料",dialog()),"unresolved remote result prevented local management");
   hit("关闭",dialog()); await until(()=>!dialog(),"detail did not close");
 
   row(items[1]).querySelector("input").click();
-  await until(()=>button("删除所选",stock()),"used item is not deletable");
-  check(button("手动上传",stock()).disabled && button("加入自动补充库存",stock()).disabled && button("暂停所选",stock()).disabled,"deletion selection enabled a send or reactivation");
+  await until(()=>button("删除所选",stock())?.disabled === false,"used item is not deletable");
+  check(!button("手动上传",stock()).disabled && button("加入自动补充库存",stock()).disabled && button("暂停所选",stock()).disabled,"used credentials should permit a manual upload independently of activation");
   hit("清除选择",stock());
   hit("查看凭证详情 " + items[1].email,stock());
   await until(()=>button("删除本地凭证",dialog()) && !button("删除本地凭证",dialog()).disabled,"used detail cannot delete local material");
@@ -128,9 +135,23 @@ async function run() {
   hit("运行记录"); await until(()=>one('[aria-label="全部目标运行记录"]'),"history failed");
   hit("库存"); await until(()=>button("查看删除结果",stock()),"pending removal lost across tabs");
   hit("查看删除结果",stock()); await until(()=>button("核对删除结果",dialog()),"pending delete reopen failed");
-  hit("核对删除结果",dialog()); await until(()=>dialog()?.textContent.includes("均已删除"),"readback did not confirm removed identities");
-  hit("关闭",dialog()); await until(()=>!dialog() && !button("查看删除结果",stock()),"completed removal still pending");
-  check(mutations.length===1 && !row(items[0]) && !row(items.at(-1)),"readback replayed deletion or retained removed items");
+  unreadableItem=items.at(-1).id;
+  const firstLookup=itemReads.length;
+  hit("核对删除结果",dialog());
+  await until(()=>dialog()?.textContent.includes("HTTP 503"), "missing individual receipt read error");
+  const outcomes=dialog().querySelector('[aria-label="本地删除凭证清单"]').children;
+  check(outcomes[0].textContent.includes("本地授权材料已删除") && outcomes[1].textContent.includes("HTTP 503") &&
+    !button("重试本地删除（1 条）",dialog()), "one failed read discarded the confirmed deletion or permitted a new delete");
+  hit("关闭",dialog());
+  await until(()=>stock().textContent.includes("1 条本地删除结果待核实"),"completed deletion stayed pending after a sibling read failed");
+  unreadableItem="";
+  hit("查看删除结果",stock()); await until(()=>button("核对删除结果",dialog()),"remaining delete receipt missing");
+  hit("核对删除结果",dialog()); await until(()=>!dialog() && !button("查看删除结果",stock()),"confirmed removal did not close after readback");
+  check(itemReads.slice(firstLookup).join() === [items[0].id,items.at(-1).id,items.at(-1).id].join(),
+    "verification re-read an already confirmed deletion");
+  await until(()=>row(items[4]) && !row(items[4]).querySelector("input").disabled && !row(items[0]) && !row(items.at(-1)),
+    "stock did not finish refreshing after deletion readback");
+  check(mutations.length===1,"readback replayed deletion");
 
   mode="partial";
   row(items[4]).querySelector("input").click(); row(items[5]).querySelector("input").click();
@@ -141,14 +162,13 @@ async function run() {
   check(!row(items[4]) && row(items[5]).querySelector("input").disabled,"partial deletion hid an undeleted item");
 
   mode="pending";
-  row(items[6]).querySelector("input").click(); await until(()=>button("删除所选",stock()),"pending item selection missing");
+  row(items[6]).querySelector("input").click(); await until(()=>button("删除所选",stock())?.disabled === false,"pending item selection missing");
   hit("删除所选",stock()); await until(()=>dialog(),"pending dialog missing"); hit("删除 1 条本地凭证",dialog());
   await until(()=>button("核对删除结果",dialog()) && !button("核对删除结果",dialog()).disabled,"pending local commit missing");
   hit("核对删除结果",dialog()); await until(()=>button("完成本地清理（1 条）",dialog()),"readback cannot resume committed local deletion");
   check(mutations.length===3,"readback retried local cleanup automatically");
   mode="success"; hit("完成本地清理（1 条）",dialog());
-  await until(()=>dialog()?.textContent.includes("已删除 1 条") && !button("核对删除结果",dialog()),"explicit local cleanup did not settle");
-  hit("关闭",dialog()); await until(()=>!dialog(),"final close failed");
+  await until(()=>!dialog() && !row(items[6]),"explicit local cleanup did not close and remove the credential");
   const unrelated = row(items[9]).querySelector("input");
   unrelated.click();
   const rowDelete = hit("删除本地凭证 " + items[1].email,row(items[1]));
@@ -159,8 +179,7 @@ async function run() {
   check(unrelated.checked && mutations.length===4,"cancelling direct delete changed inventory or selection");
   hit("删除本地凭证 " + items[1].email,row(items[1]));
   await until(()=>button("删除 1 条本地凭证",dialog()),"single confirmation unavailable");
-  hit("删除 1 条本地凭证",dialog()); await until(()=>dialog()?.textContent.includes("已删除 1 条"),"single local delete did not finish");
-  hit("关闭",dialog()); await until(()=>!dialog() && !row(items[1]),"single used item not removed");
+  hit("删除 1 条本地凭证",dialog()); await until(()=>!dialog() && !row(items[1]),"single successful removal did not close");
   await until(()=>document.activeElement===button("导入凭证",stock()),"removed trigger lost focus without a fallback");
   check(unrelated.checked && !items[9].removedAt && mutations.length===5,"single deletion changed a different checked item");
   unrelated.click();
@@ -178,20 +197,42 @@ async function run() {
   await until(()=>button("删除所选",stock()) && !button("删除所选",stock()).disabled,"settled conflict prevented unrelated deletion");
   hit("清除选择",stock());
   mode="lost-unstarted"; releaseRemoval=null;
-  row(items[10]).querySelector("input").click(); await until(()=>button("删除所选",stock()),"unstarted selection missing");
+  row(items[10]).querySelector("input").click(); await until(()=>button("删除所选",stock())?.disabled === false,"unstarted selection missing");
   hit("删除所选",stock()); await until(()=>dialog(),"unstarted dialog missing"); hit("删除 1 条本地凭证",dialog());
   await until(()=>releaseRemoval,"unstarted request missing"); releaseRemoval();
   await until(()=>button("核对删除结果",dialog()) && !button("核对删除结果",dialog()).disabled,"unstarted cannot read");
   hit("核对删除结果",dialog()); await until(()=>dialog()?.textContent.includes("原请求仍可能迟到"),"same revision silently treated as a failed delete");
   hit("关闭",dialog()); await until(()=>!dialog() && button("查看删除结果",stock()),"unstarted recovery lost");
-  row(items[11]).querySelector("input").click(); await until(()=>button("删除所选",stock()),"unrelated selection missing");
-  check(!button("删除所选",stock()).disabled,"unknown delete globally locks unrelated items");
-  hit("清除选择",stock()); row(items[10]).querySelector("input").click(); await until(()=>button("删除所选",stock()),"pending selection missing");
+  row(items[11]).querySelector("input").click(); await until(()=>button("删除所选",stock())?.disabled === false,"unknown delete globally locks unrelated items");
+  hit("清除选择",stock()); row(items[10]).querySelector("input").click();
+  await until(()=>row(items[10]).querySelector("input").checked && stock().textContent.includes("跨页已选 1 条"),"pending selection missing");
   check(button("删除所选",stock()).disabled && button("手动上传",stock()).disabled,"unknown item permits duplicate deletion or upload");
   check(button("删除本地凭证 " + items[10].email,row(items[10])).disabled && button("上传凭证 " + items[10].email,row(items[10])).disabled &&
     !button("删除本地凭证 " + items[11].email,row(items[11])).disabled, "pending removal did not isolate its own row actions");
   hit("清除选择",stock());
-  check(mutations.length===7 && mutations.every(path=>path==="removal") && remoteCalls===0,"local deletion performed remote work");
+  hit("查看删除结果",stock()); await until(()=>button("核对删除结果",dialog()),"unstarted removal receipt missing");
+  hit("核对删除结果",dialog()); await until(()=>button("重试本地删除（1 条）",dialog()),"no retry for an unchanged local item");
+  mode="success"; hit("重试本地删除（1 条）",dialog());
+  await until(()=>!dialog() && !row(items[10]),"retried removal did not close and remove the credential");
+  check(mutations.length===8 && mutations.every(path=>path==="removal") && remoteCalls===0,"local deletion performed remote work");
+  mode="one-pending";
+  row(items[12]).querySelector("input").click(); row(items[13]).querySelector("input").click();
+  hit("删除所选",stock()); await until(()=>dialog(),"mixed receipt confirmation missing");
+  hit("删除 2 条本地凭证",dialog());
+  await until(()=>dialog()?.textContent.includes("已确认删除 1 条"),"confirmed deletion missing from the mixed receipt");
+  const results = () => dialog().querySelector('[aria-label="本地删除凭证清单"]').children;
+  check(results()[0].textContent.includes("本地授权材料已删除"), "mixed receipt hid the confirmed outcome");
+  hit("关闭",dialog()); await until(()=>!dialog(),"mixed receipt did not close");
+  await until(()=>stock().textContent.includes("1 条本地删除结果待核实"),"unresolved count includes a completed deletion");
+  // The same material can be imported again using a new batch and revision.
+  delete items[12].removalRequestedAt; delete items[12].removedAt; items[12].revision+=2;
+  items[13].removedAt=fixedTime; items[13].revision++;
+  hit("查看删除结果",stock()); await until(()=>button("核对删除结果",dialog()),"mixed receipt could not reopen");
+  const readsBefore=itemReads.length;
+  hit("核对删除结果",dialog()); await until(()=>!dialog() && !button("查看删除结果",stock()),"completed mixed receipt did not close");
+  check(itemReads.slice(readsBefore).join()===items[13].id, "checking an unresolved deletion re-read the confirmed outcome");
+  await until(()=>row(items[12]) && !row(items[13]), "reimported material was not retained");
+  check(mutations.length===9 && mutations.every(path=>path==="removal") && remoteCalls===0, "settling the mixed result issued a write");
   check(!document.body.textContent.includes("SYNTHETIC-SECRET") && !JSON.stringify({...localStorage,...sessionStorage}).includes("SYNTHETIC-SECRET"),"error body leaked");
   check(document.documentElement.scrollWidth<=innerWidth+1,"inventory overflows");
 }

@@ -31,6 +31,7 @@ func bound(i inventory.Item, r remote.Record) bool {
 func (s *Service) reconcile(ctx context.Context, t string, c Connection, items []inventory.Item, o Summary, preview bool) (int, error) {
 	pending := 0
 	var records remoteRecordIndex
+	var inspections inspectionIndex
 	for _, i := range items {
 		if !i.RemovalRequestedAt.IsZero() || i.Target != t || i.Instance != c.BaseURL {
 			continue
@@ -71,9 +72,44 @@ func (s *Service) reconcile(ctx context.Context, t string, c Connection, items [
 			records = indexRemoteRecords(o.Records)
 		}
 		match := records.matchBinding(i)
+		if o.IdentitiesRedacted {
+			// A unique operation note ties the stored row to our write. A
+			// scoped list cannot subsequently verify token health or quota.
+			row := records.byBinding[i.Binding]
+			if row != nil && records.byID[row.RemoteID] == row && (i.RemoteID == "" || i.RemoteID == row.RemoteID) {
+				match = row
+			}
+		}
 		_, seenID := records.byID[i.RemoteID]
 		deleting := i.State == "deleting" || i.State == "delete_unknown"
 		if match == nil {
+			if o.IdentitiesRedacted && i.State == "accepted" && i.RemoteID != "" {
+				// The receipt ID in the list confirms this record's presence
+				// even if its group or operation note has since changed.
+				if records.byID[i.RemoteID] != nil {
+					continue
+				}
+				// A prior inspection of this exact upload proves it had reached
+				// the remote listing. Its later absence cannot be a create still
+				// arriving. Preserve the receipt and use the current scope for demand.
+				if inspections.Items == nil {
+					var err error
+					inspections, err = s.inspectionIndex(t)
+					if err != nil {
+						return pending + 1, err
+					}
+				}
+				if entry, ok := inspections.Items[i.ID]; ok && entry.matches(i) && !entry.ObservedAt.IsZero() && entry.ObservedAt.Before(o.At) {
+					continue
+				}
+				deleted, err := s.selectedDeletionConfirmed(c.BaseURL, i)
+				if err != nil {
+					return pending + 1, err
+				}
+				if deleted {
+					continue
+				}
+			}
 			cleanupVersion := i.CleanupConfigVersion
 			if cleanupVersion == 0 { // v1 intents predating a separate cleanup generation
 				cleanupVersion = i.ConfigVersion
@@ -103,11 +139,18 @@ func (s *Service) reconcile(ctx context.Context, t string, c Connection, items [
 			pending++
 			continue
 		}
+		if o.IdentitiesRedacted {
+			if !preview && (i.State == "dispatching" || i.State == "upload_unknown") {
+				if _, err := s.transition(i, inventory.Update{State: "accepted", Code: "remote_binding_confirmed", RemoteID: match.RemoteID}); err != nil {
+					return pending, err
+				}
+			}
+			// Only an unobserved creation can change the counted gap.
+			continue
+		}
 		healthy := match.InScope && match.State == remote.Normal && freshHealth(match.ObservedAt, time.Now())
 		if preview {
 			if !healthy || match.QuotaID == "" {
-				pending++
-			} else if _, ok := effective(*match, time.Now()); !ok {
 				pending++
 			}
 		} else {
@@ -125,7 +168,6 @@ func (s *Service) reconcile(ctx context.Context, t string, c Connection, items [
 			state, reason := "verified", "remote_verified"
 			if _, ok := effective(*match, time.Now()); !ok || match.QuotaID == "" {
 				state, reason = "quota_pending", "remote_quota_pending"
-				pending++
 			}
 			if i.State != state {
 				if _, e := s.transition(i, inventory.Update{State: state, Code: reason, RemoteID: match.RemoteID}); e != nil {
@@ -136,7 +178,7 @@ func (s *Service) reconcile(ctx context.Context, t string, c Connection, items [
 	}
 	return pending, nil
 }
-func (s *Service) dispatch(ctx context.Context, t string, p Policy, c Connection, o Summary, r *Run, i inventory.Item, writer manualCreator) string {
+func (s *Service) dispatch(ctx context.Context, t string, p Policy, c Connection, o Summary, r *Run, i inventory.Item) string {
 	mark := func(state, reason string) string {
 		_, e := s.transition(i, inventory.Update{State: state, Code: reason})
 		if e != nil {
@@ -163,7 +205,7 @@ func (s *Service) dispatch(ctx context.Context, t string, p Policy, c Connection
 	}
 	defer unlock()
 	validate := func() error {
-		if e := s.current(ctx, t, p, c); e != nil {
+		if e := s.current(ctx, r, c); e != nil {
 			return e
 		}
 		now, e := s.repo.Get(ctx, i.ID)
@@ -176,7 +218,7 @@ func (s *Service) dispatch(ctx context.Context, t string, p Policy, c Connection
 		if errors.Is(e, ErrRevision) || errors.Is(e, ErrPaused) || ctx.Err() != nil {
 			return mark("available", code(e))
 		}
-		return mark("paused", "account_guard_blocked")
+		return mark("available", "account_guard_blocked")
 	}
 	for _, rr := range o.Records {
 		if identity(i, rr) {
@@ -187,7 +229,7 @@ func (s *Service) dispatch(ctx context.Context, t string, p Policy, c Connection
 			return "remote_exists"
 		}
 		if strings.EqualFold(i.Email, rr.Email) || i.UserID != "" && i.UserID == rr.UserID && i.Workspace == rr.AccountID {
-			return mark("quarantined", "identity_conflict")
+			return mark("available", "identity_conflict")
 		}
 	}
 	material, e := s.repo.Material(ctx, i.ID, i.Generation)
@@ -233,7 +275,7 @@ func (s *Service) dispatch(ctx context.Context, t string, p Policy, c Connection
 		if e != nil || i.State != "claimed" {
 			return "refresh_save_pending"
 		}
-		if e = s.current(ctx, t, p, c); e != nil {
+		if e = s.current(ctx, r, c); e != nil {
 			return mark("available", code(e))
 		}
 		material, e = s.repo.Material(ctx, i.ID, i.Generation)
@@ -246,12 +288,14 @@ func (s *Service) dispatch(ctx context.Context, t string, p Policy, c Connection
 		}
 	}
 	create := c.Adapter.Create
-	if writer != nil {
-		create = writer.CreateManual
+	if r.Action == "manual-upload" {
+		if writer, ok := c.Adapter.(manualCreator); ok {
+			create = writer.CreateManual
+		}
 	}
 	d, e := c.Adapter.Prepare(account, i.OperationID)
 	if e != nil {
-		return mark("quarantined", "incompatible_material")
+		return mark("available", "incompatible_material")
 	}
 	if !strings.EqualFold(d.Email, i.Email) || d.UserID != i.UserID || d.AccountID != i.Workspace {
 		return mark("quarantined", "dispatch_identity_mismatch")
@@ -261,37 +305,40 @@ func (s *Service) dispatch(ctx context.Context, t string, p Policy, c Connection
 		return err
 	})
 	if e != nil {
-		return mark("paused", "quality_gate_blocked")
+		return mark("available", "quality_gate_blocked")
 	}
 	if e = validate(); e != nil {
 		return mark("available", "revision_changed")
 	}
-	if p.SourceScope == SourceProject {
+	if r.Action != "manual-upload" && p.SourceScope == SourceProject {
 		ctx = remote.WithProjectSources(ctx)
 	}
-	checkCtx := remote.WithObservationCheck(ctx, func(live remote.Observation) error {
-		if !live.Complete || !freshHealth(live.ObservedAt, time.Now()) {
-			return remote.ErrIncomplete
-		}
-		if p.SourceScope == SourceProject {
-			currentItems, err := s.repo.Snapshot(ctx)
-			if err != nil {
-				return ErrProjectUploads
+	checkCtx := ctx
+	if r.Action != "manual-upload" {
+		checkCtx = remote.WithObservationCheck(ctx, func(live remote.Observation) error {
+			if !live.Complete || !freshHealth(live.ObservedAt, time.Now()) {
+				return remote.ErrIncomplete
 			}
-			live, err = s.scopeObservation(ctx, t, p, c, live, currentItems)
-			if err != nil {
-				return err
+			if p.SourceScope == SourceProject {
+				currentItems, err := s.repo.Snapshot(ctx)
+				if err != nil {
+					return ErrProjectUploads
+				}
+				live, err = s.scopeObservation(ctx, t, p, c, live, currentItems)
+				if err != nil {
+					return err
+				}
 			}
-		}
-		v := Evaluate(p, live, time.Now())
-		if len(live.Records) >= p.TotalLimit {
-			return errTotalLimit
-		}
-		if r.Action != "manual-upload" && !(v.CountLow || v.QuotaLow) {
-			return ErrGapClosed
-		}
-		return nil
-	})
+			v := Evaluate(p, live, time.Now())
+			if len(live.Records) >= p.TotalLimit {
+				return errTotalLimit
+			}
+			if !(v.CountLow || v.QuotaLow) {
+				return ErrGapClosed
+			}
+			return nil
+		})
+	}
 	id, e := create(remote.WithBeforeSend(checkCtx, func() error {
 		if err := validate(); err != nil {
 			return err
@@ -302,33 +349,27 @@ func (s *Service) dispatch(ctx context.Context, t string, p Policy, c Connection
 		if err := qualityGuard(); err != nil {
 			return err
 		}
-		if err := commit(ctx, s.path(t, "dispatch-time"), time.Now().UTC()); err != nil {
-			return err
-		}
+
 		next, err := s.transition(i, inventory.Update{State: "dispatching", Code: "upload_intent", Digest: d.Digest, RemoteID: d.RemoteID, Binding: d.Binding})
 		if err != nil {
 			return err
 		}
 		i = next
 		// Policy may be disabled while the durable intent is being committed.
-		return s.current(ctx, t, p, c)
+		return s.current(ctx, r, c)
 	}), d)
-	if i.State == "claimed" && errors.Is(e, ErrGapClosed) && errors.Is(e, remote.ErrUnsent) {
-		return mark("available", "gap_rechecked")
-	}
-	if i.State == "claimed" && errors.Is(e, remote.ErrUnsent) && !errors.Is(e, ErrStorage) {
-		return mark("available", code(e))
-	}
+	r.HTTPStatus = httpStatus(e)
 	if errors.Is(e, remote.ErrUnsent) || errors.Is(e, remote.ErrConflict) {
-		return mark("quarantined", code(e))
+		if errors.Is(e, ErrGapClosed) {
+			return mark("available", "gap_rechecked")
+		}
+		return mark("available", code(e))
 	}
 	r.Dispatched++
 	if e != nil {
-		if targetBlocked(code(e)) {
-			return mark("quarantined", code(e))
-		}
-		if errors.Is(e, remote.ErrRejected) {
-			return mark("quarantined", "upload_rejected")
+		reason := code(e)
+		if managementRefused(reason) || errors.Is(e, remote.ErrRejected) {
+			return mark("available", reason)
 		}
 		r.Pending++
 		return mark("upload_unknown", "upload_result_unknown")
@@ -337,6 +378,12 @@ func (s *Service) dispatch(ctx context.Context, t string, p Policy, c Connection
 	r.Pending++
 	if _, e = s.transition(i, inventory.Update{State: "accepted", Code: "remote_accepted", RemoteID: id}); e != nil {
 		return "local_commit_pending"
+	}
+	if r.Action != "manual-upload" {
+		// A refused request cannot start cooldown on a repaired connection.
+		if err := commit(context.WithoutCancel(ctx), s.path(t, "dispatch-time"), time.Now().UTC()); err != nil {
+			return code(err)
+		}
 	}
 	return ""
 }
@@ -369,7 +416,7 @@ func (s *Service) cleanup(ctx context.Context, t string, p Policy, c Connection,
 		if preview {
 			continue
 		}
-		if e := s.current(ctx, t, p, c); e != nil {
+		if e := s.current(ctx, r, c); e != nil {
 			return code(e)
 		}
 		if outcome := s.deleteOne(ctx, t, p, c, i, *rr, r); outcome != "" {
@@ -391,8 +438,9 @@ func (s *Service) deleteOne(ctx context.Context, t string, p Policy, c Connectio
 	if e = s.deps.Guard(ctx, i); e != nil {
 		return "account_guard_blocked"
 	}
+	priorState := i.State
 	guard := func() error {
-		if e := s.current(ctx, t, p, c); e != nil {
+		if e := s.current(ctx, run, c); e != nil {
 			return e
 		}
 		if e := s.deps.Guard(ctx, i); e != nil {
@@ -406,16 +454,17 @@ func (s *Service) deleteOne(ctx context.Context, t string, p Policy, c Connectio
 			return e
 		}
 		i = next
-		return s.current(ctx, t, p, c)
+		return s.current(ctx, run, c)
 	}
 	e = c.Adapter.Delete(remote.WithBeforeSend(ctx, guard), rr)
+	run.HTTPStatus = httpStatus(e)
 	if i.State != "deleting" {
 		// A prepared intent may have become durable despite its failed readback.
 		// Recovery resolves it before another deletion can be sent.
 		if errors.Is(e, inventory.ErrUncertain) || e == nil {
 			return "local_commit_pending"
 		}
-		if targetBlocked(code(e)) || errors.Is(e, ErrRevision) || errors.Is(e, ErrPaused) {
+		if managementRefused(code(e)) || errors.Is(e, ErrRevision) || errors.Is(e, ErrPaused) {
 			return code(e)
 		}
 		return "cleanup_blocked"
@@ -428,10 +477,10 @@ func (s *Service) deleteOne(ctx context.Context, t string, p Policy, c Connectio
 	if e != nil {
 		state, reason = "delete_unknown", "delete_result_unknown"
 		if errors.Is(e, remote.ErrUnsent) || errors.Is(e, remote.ErrNotOwned) || errors.Is(e, remote.ErrRejected) {
-			state, reason = "quarantined", "cleanup_blocked"
+			state, reason = priorState, "cleanup_blocked"
 		}
-		if targetBlocked(code(e)) {
-			state, reason = "quarantined", code(e)
+		if managementRefused(code(e)) {
+			state, reason = priorState, code(e)
 		}
 	}
 	_, saveErr := s.transition(i, inventory.Update{State: state, Code: reason})

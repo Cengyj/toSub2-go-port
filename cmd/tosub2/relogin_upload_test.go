@@ -129,6 +129,10 @@ func TestReloginAutoUploadReadsNewGrantAndUpdatesExistingSub2APIAccount(t *testi
 	calls := []string{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls = append(calls, r.Method+" "+r.URL.Path)
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/admin/accounts/9" {
+			writeReloginAccountState(w, "active", true)
+			return
+		}
 		var body struct {
 			Content        string
 			UpdateExisting bool `json:"update_existing"`
@@ -166,7 +170,8 @@ func TestReloginAutoUploadReadsNewGrantAndUpdatesExistingSub2APIAccount(t *testi
 		t.Fatal(err)
 	}
 	state, _ := m.Get(job.ID)
-	if state.ReloginUploadStatus != "succeeded" || !reflect.DeepEqual(calls, []string{"POST /api/v1/admin/accounts/import/codex-session"}) {
+	wantCalls := []string{"POST /api/v1/admin/accounts/import/codex-session", "GET /api/v1/admin/accounts/9"}
+	if state.ReloginUploadStatus != "succeeded" || !reflect.DeepEqual(calls, wantCalls) {
 		t.Fatal("automatic sync did not finish by updating the existing account", calls)
 	}
 }

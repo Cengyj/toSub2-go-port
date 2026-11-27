@@ -103,6 +103,7 @@ func TestFrontendCPAManualUploadRoutesWithoutSub2Secrets(t *testing.T) {
 	frontendPollingRun(t, vm, frontendCPASetup)
 	frontendPollingRun(t, vm, `cpaState().reload();respondCPA(0,cpaReady);`)
 	frontendPollingRun(t, vm, `
+find(render(),"AppShell").props.onNavigate("accounts");
 const job={id:"cpa-job",email:"cpa@example.invalid",status:"completed",canDownload:true,authorizationMethod:"chatgpt"};
 appState.setJobs([job]);appState.setJobSelectionIndex([job]);appState.setSelectedJobIds(new Set([job.id]));
 appState.setUploadTarget("cpa");
@@ -129,6 +130,7 @@ func TestFrontendCPAPartialReceiptRetainsOnlyUnconfirmedSelections(t *testing.T)
 			t.Fatal(err)
 		}
 		frontendPollingRun(t, vm, `
+find(render(),"AppShell").props.onNavigate("accounts");
 const outcomes=["succeeded","failed","unknown","skipped"];
 const jobs=outcomes.map(id=>({id,email:id+"@example.invalid",status:"completed",canDownload:true,authorizationMethod:"chatgpt"}));
 appState.setJobs(jobs);appState.setJobSelectionIndex(jobs);appState.setSelectedJobIds(new Set(outcomes));

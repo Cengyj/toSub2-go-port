@@ -46,11 +46,15 @@ func TestCPAProjectMarkerSurvivesOrdinaryUploadAndReading(t *testing.T) {
 	}))
 	defer server.Close()
 	ctx := t.Context()
-	if err = application.BeginCPAUpload(ctx, repo, server.URL+"/v0/management", account, &file); err != nil {
+	finish, err := application.BeginCPAUpload(ctx, repo, server.URL+"/v0/management", account, &file)
+	if err != nil {
 		t.Fatal(err)
 	}
 	cfg := cpa.Config{BaseURL: server.URL, APIKey: "fixture-admin"}
 	if err = cpa.New(cfg).Upload(ctx, file); err != nil {
+		t.Fatal(err)
+	}
+	if err := finish(nil); err != nil {
 		t.Fatal(err)
 	}
 	adapter, _ := NewCPA(cfg)

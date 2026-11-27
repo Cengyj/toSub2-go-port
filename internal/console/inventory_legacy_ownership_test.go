@@ -53,9 +53,12 @@ func seedLegacyInventoryBinding(t *testing.T, s *Server, account map[string]any,
 
 func TestSub2AccountSyncWithBoundInventory(t *testing.T) {
 	s, manager := newMonitorTestServer(t)
-	var writes atomic.Int32
+	var writes, updatedID atomic.Int32
 	var rebound atomic.Bool
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveActiveScopedAccount(w, r, int(updatedID.Load())) {
+			return
+		}
 		if r.Method != http.MethodPost || r.URL.Path != scopedImportEndpoint {
 			t.Error("unexpected management request", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -65,11 +68,12 @@ func TestSub2AccountSyncWithBoundInventory(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["update_existing"] != true || r.Header.Get("x-api-key") != fixtureScopedKey {
 			t.Error("unexpected upload settings", err)
 		}
-		id := 42 + int(writes.Add(1))
+		id := 42 + writes.Add(1)
 		if rebound.Load() {
 			id = 41
 		}
-		writeScopedReceipt(w, "updated", id)
+		updatedID.Store(id)
+		writeScopedReceipt(w, "updated", int(id))
 	}))
 	defer target.Close()
 	account := map[string]any{"type": "codex", "email": "former@example.test", "client_id": protocol.DefaultCodexClientID,
@@ -161,5 +165,48 @@ func TestLegacyCPAUploadCannotRedispatchInventoryGrantAcrossTargets(t *testing.T
 	w := frontendRequest(s, http.MethodPost, "/api/cpa/upload", map[string]any{"ids": []string{j.ID}}, "test")
 	if w.Code < 400 || writes.Load() != 0 {
 		t.Fatalf("cross-target inventory grant was dispatched: status=%d writes=%d", w.Code, writes.Load())
+	}
+}
+
+func TestLegacySub2RefusalLeavesInventoryAvailableForRetry(t *testing.T) {
+	s := newManualInventoryTestServer(t)
+	item := importManualSub2Credential(t, s, "legacy-refusal")
+	var requests atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != scopedImportEndpoint {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		if requests.Add(1) == 1 {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		writeScopedReceipt(w, "created", 42)
+	}))
+	defer target.Close()
+	material, err := s.inventory.Material(t.Context(), item.ID, item.Generation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	account, err := material.Account()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := map[string]any{"baseUrl": target.URL, "adminApiKey": fixtureScopedKey}
+	req := map[string]any{"config": cfg, "payload": map[string]any{"accounts": []any{account}}}
+	post := func() int { return frontendRequest(s, http.MethodPost, "/api/sub2api/upload", req, "test").Code }
+	if status := post(); status != http.StatusBadGateway || requests.Load() != 1 {
+		t.Fatal("refusal", status, requests.Load())
+	}
+	got, err := s.inventory.Get(t.Context(), item.ID)
+	if err != nil || got.State != "available" || !got.Actions.Upload || !got.Actions.Download {
+		t.Fatal("inventory after refusal", got.State, err)
+	}
+	cfg["adminApiKey"] = rotatedScopedKey
+	if status := post(); status != http.StatusOK || requests.Load() != 2 {
+		t.Fatal("corrected configuration", status, requests.Load())
+	}
+	got, err = s.inventory.Get(t.Context(), item.ID)
+	if err != nil || got.Code != "LEGACY_UPLOAD_SAVED" || !got.Actions.Upload || got.Actions.Activate {
+		t.Fatal("confirmed legacy grant", got.State, got.Code, err)
 	}
 }

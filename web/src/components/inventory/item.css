@@ -1,0 +1,89 @@
+.batch-dialog.stock-detail {
+  --detail-heading: color-mix(in srgb, var(--text-primary) 48%, var(--text-secondary));
+  --detail-value: color-mix(in srgb, var(--text-primary) 22%, var(--text-secondary));
+  --detail-caption: color-mix(in srgb, var(--text-secondary) 95%, var(--floating-surface));
+  --detail-rule: color-mix(in srgb, var(--border-color) 65%, var(--floating-surface));
+  color: var(--detail-value);
+  display: grid;
+  grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
+  width: min(640px, 100%);
+  max-height: calc(100dvh - 48px);
+  overflow: hidden;
+}
+.stock-detail .dialog-header { position: static; border-color: var(--detail-rule); }
+.stock-detail-header > .stock-detail-heading { display: grid; min-width: 0; gap: 4px; }
+.stock-detail .stock-detail-header h2 { color: var(--detail-heading); font-size: 16px; font-weight: 500; letter-spacing: 0; }
+#stock-account-name {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+  margin: 0; color: var(--detail-caption); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere;
+}
+.stock-detail-header > .stock-detail-tools { flex: none; flex-wrap: nowrap; gap: 6px; }
+.stock-detail-state { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding-top: 16px; }
+.stock-detail-state .stock-status, .stock-detail-actions button { font-weight: 500; }
+.stock-detail-source { color: var(--detail-caption); font-size: 12px; }
+.stock-detail-body {
+  min-height: 0; margin-inline: -4px; padding-inline: 4px; overflow: auto;
+  overscroll-behavior: contain; scrollbar-width: thin;
+}
+.stock-detail-section { padding: 13px 0 6px; }
+.stock-detail-section + .stock-detail-section { border-top: 1px solid var(--detail-rule); }
+.stock-detail .stock-detail-section h3 { display: flex; align-items: baseline; gap: 8px; margin: 0 0 8px; color: var(--detail-heading); font-size: 13px; line-height: 1.5; font-weight: 500; }
+.stock-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px 20px; margin: 0; }
+.stock-facts > div { min-width: 0; }
+.stock-detail .stock-facts dt { color: var(--detail-caption); font-size: 12px; line-height: 1.45; }
+.stock-detail .stock-facts dd { margin: 3px 0 0; font-size: 13px; font-weight: 400; line-height: 1.5; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.stock-detail .stock-time-source { display: inline; margin-inline-start: 5px; font-size: 12px; }
+.stock-overview > .stock-facts { padding: 12px 14px; background: color-mix(in srgb, var(--bg-secondary) 40%, var(--floating-surface)); border: 1px solid var(--detail-rule); border-radius: var(--radius-md); }
+.stock-identifiers { margin-top: 2px; }
+.stock-identifiers > summary, .stock-history-disclosure > summary, .stock-history-empty {
+  display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 6px 0;
+  color: var(--detail-caption); font-size: 12px; font-weight: 400;
+}
+.stock-detail-body summary { list-style: none; cursor: pointer; }
+.stock-detail-body summary::-webkit-details-marker { display: none; }
+.stock-detail-body summary svg { flex: none; }
+.stock-detail-body summary > svg:last-child { margin-left: auto; }
+.stock-detail-body details[open] > summary > svg:last-child { transform: rotate(180deg); }
+.stock-detail-body summary:hover { color: var(--text-primary); }
+.stock-identifiers .stock-facts { padding: 7px 0 12px; }
+.stock-history-disclosure, .stock-history-empty { margin: 0; border-top: 1px solid var(--detail-rule); }
+.stock-history-disclosure > summary, .stock-history-empty { min-height: 44px; color: var(--detail-heading); font-size: 13px; font-weight: 500; }
+.stock-history-count, .stock-history-empty span { font-size: 12px; font-weight: 400; color: var(--detail-caption); }
+.stock-history { list-style: none; margin: 0 0 8px; padding: 0 0 0 10px; border-inline-start: 2px solid var(--detail-rule); }
+.stock-history li + li { border-top: 1px solid var(--detail-rule); }
+.stock-history-line { display: grid; grid-template-columns: minmax(0,1fr) auto 14px; align-items: center; gap: 3px 8px; padding: 8px 0; }
+.stock-history-line strong { font-size: 13px; font-weight: 400; }
+.stock-history-line time { color: var(--detail-caption); font-size: 12px; font-variant-numeric: tabular-nums; }
+.stock-event-info { padding-bottom: 8px; font-size: 13px; }
+.stock-event-info p { margin: 2px 0; color: var(--text-secondary); overflow-wrap: anywhere; }
+.stock-detail-recovery { margin-top: 15px; padding: 10px 13px; border: 1px solid var(--amber-border); border-radius: 8px; background: var(--amber-soft); }
+.stock-detail-recovery p { display: flex; align-items: flex-start; gap: 8px; margin: 0; color: var(--amber); font-size: 13px; line-height: 1.6; }
+.stock-detail-recovery p svg { flex: none; margin-top: 2px; }
+.stock-detail-recovery p + button { margin-top: 8px; }
+.stock-detail-empty { font-size: 13px; color: var(--text-secondary); }
+.stock-detail-footer { min-width: 0; padding-top: 16px; border-top: 1px solid var(--detail-rule); }
+.stock-detail-footer:has(.stock-detail-actions:empty):not(:has(p)) { display: none; }
+.stock-detail-actions, .stock-detail-downloads { display: flex; align-items: center; gap: 8px; }
+.stock-detail-downloads { margin-inline-start: auto; }
+.stock-detail-actions svg { flex: none; }
+.stock-detail-footer .inventory-notice, .stock-detail-hint { margin: 0 0 8px; font-size: 13px; line-height: 1.5; }
+.stock-detail-hint { color: var(--text-secondary); }
+@media (max-width: 600px) {
+  .batch-dialog.stock-detail { max-height: calc(100dvh - 24px); }
+}
+@media (max-width: 520px) {
+  .stock-detail-actions { flex-wrap: wrap; }
+  .stock-detail-downloads { display: grid; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stock-detail-downloads button { height: 100%; padding-inline: 6px; white-space: normal; }
+  .stock-history-line { grid-template-columns: minmax(0,1fr) 14px; }
+  .stock-history-line time { grid-column: 1; grid-row: 2; }
+  .stock-history-line > svg { grid-column: 2; grid-row: 1 / 3; }
+  .stock-detail-footer { padding-top: 12px; }
+}
+@media (max-width: 360px) {
+  .stock-identifiers .stock-facts { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-height: 500px) {
+  #stock-account-name { -webkit-line-clamp: 1; }
+  .stock-detail-footer { max-height: 38dvh; overflow-y: auto; padding-block: 7px; }
+}

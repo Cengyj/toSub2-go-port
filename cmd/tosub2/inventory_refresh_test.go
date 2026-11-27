@@ -14,6 +14,7 @@ import (
 	"tosub2-go-port/internal/inventory"
 	"tosub2-go-port/internal/jobs"
 	"tosub2-go-port/internal/protocol"
+	"tosub2-go-port/internal/testsupport"
 	"tosub2-go-port/internal/transport"
 )
 
@@ -37,6 +38,17 @@ func inventoryFixture(t *testing.T, root string, stage string) (*inventory.Repos
 		t.Fatal(e)
 	}
 	if stage == "pending" {
+		testsupport.LegacyPendingStock(t, root, i.ID)
+		i, e = r.Get(t.Context(), i.ID)
+		if e != nil || i.State != "pending" {
+			t.Fatal("legacy pending fixture", e)
+		}
+		return r, i
+	}
+	if i.State != "available" {
+		t.Fatal("new credential was not available", i.State)
+	}
+	if stage == "available" {
 		return r, i
 	}
 	cs, e := r.Activate(t.Context(), []inventory.Selection{{ID: i.ID, Revision: i.Revision}}, true)
@@ -78,6 +90,7 @@ func TestInventoryOwnedGrantBlocksAccountAndCLIRefresh(t *testing.T) {
 		{"cli_rotated_alias", "dispatching", "first", "private-another-generation", true, false},
 		{"cli_refresh_unknown", "refresh_unknown", "first", "private-refresh-source", true, false},
 		{"unrelated_workspace", "accepted", "second", "independent-grant", false, true},
+		{"newly_imported", "available", "first", "private-refresh-source", false, false},
 		{"pending_source", "pending", "first", "private-refresh-source", false, true},
 	} {
 		t.Run(tc.label, func(t *testing.T) {

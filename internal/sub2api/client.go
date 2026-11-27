@@ -36,9 +36,9 @@ type Config struct {
 	LockScopedImport        func() (func() error, error)                `json:"-"`
 	// BeforeScopedImport checks local ownership before a remote server-selected
 	// upsert. The server does not expose the candidate ID before this call.
-	BeforeScopedImport  func(context.Context, map[string]any) error                   `json:"-"`
-	BeforeGrantTransfer func(context.Context, map[string]any) error                   `json:"-"`
-	ProjectUploadMarker func(context.Context, map[string]any, string) (string, error) `json:"-"`
+	BeforeScopedImport  func(context.Context, map[string]any) error                                `json:"-"`
+	StartGrantTransfer  func(context.Context, map[string]any) (func(uploadErr error) error, error) `json:"-"`
+	ProjectUploadMarker func(context.Context, map[string]any, string) (string, error)              `json:"-"`
 	// BeforeRepairMutation lets the monitor persist its restart fence only
 	// after read-only preparation has passed. It runs before each actual repair
 	// write, including lifecycle requests when credentials already match.
@@ -74,6 +74,10 @@ func IsRemoteStatus(err error, code int) bool {
 func SafeError(err error) string {
 	if err == nil {
 		return ""
+	}
+	var recovery *UploadRecoveryError
+	if errors.As(err, &recovery) {
+		return recovery.Error()
 	}
 	var gate *AuthorizationGateError
 	if errors.As(err, &gate) {
@@ -114,6 +118,14 @@ func SafeError(err error) string {
 	}
 	var remote *RemoteError
 	if errors.As(err, &remote) {
+		switch remote.StatusCode {
+		case http.StatusUnauthorized:
+			return "Sub2API 管理密钥无效或已失效 (HTTP 401)"
+		case http.StatusForbidden:
+			return "Sub2API 管理密钥权限不足 (HTTP 403)"
+		case http.StatusLocked:
+			return "Sub2API 目标管理服务已锁定 (HTTP 423)"
+		}
 		return remote.Error()
 	}
 	if errors.Is(err, context.Canceled) {
@@ -331,9 +343,9 @@ func validHeaderToken(value string) bool {
 	return value != "" && len(value) <= 256 && !strings.ContainsAny(value, "\r\n")
 }
 
-// scopedAccountData is shared by the scoped detail and update endpoints. Only
-// the requested resource's own receipt may confirm a write.
-func scopedAccountData(v any, id string) (map[string]any, bool) {
+// ScopedAccountData validates the account detail or mutation receipt for the
+// requested ID. The status in a deletion receipt belongs to the former account.
+func ScopedAccountData(v any, id string) (map[string]any, bool) {
 	env, _ := v.(map[string]any)
 	data, _ := env["data"].(map[string]any)
 	remoteID, ok := data["id"].(json.Number)
@@ -345,15 +357,23 @@ func scopedAccountData(v any, id string) (map[string]any, bool) {
 // AccountPublic omits free-form notes and model mappings. The scoped DTO
 // does not expose grant email or plan, even if its display name is an email.
 func (c *Client) AccountPublic(ctx context.Context, id string) (map[string]any, error) {
+	row, err := c.openAIOAuthDetail(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"id": intValue(row["id"]), "groupIds": readGroupIDs(row), "status": row["status"]}, nil
+}
+
+func (c *Client) openAIOAuthDetail(ctx context.Context, id string) (map[string]any, error) {
 	var raw any
 	if err := c.request(ctx, http.MethodGet, "api/v1/admin/accounts/"+url.PathEscape(id), nil, &raw); err != nil {
 		return nil, err
 	}
-	row, ok := scopedAccountData(raw, id)
+	row, ok := ScopedAccountData(raw, id)
 	if !ok || row["platform"] != "openai" || row["type"] != "oauth" {
 		return nil, errors.New("Sub2API 查询未返回对应的 OpenAI OAuth 账号")
 	}
-	return map[string]any{"id": intValue(row["id"]), "groupIds": readGroupIDs(row), "status": row["status"]}, nil
+	return row, nil
 }
 
 func (c *Client) Update(ctx context.Context, id string, payload any) (any, error) {
@@ -361,7 +381,7 @@ func (c *Client) Update(ctx context.Context, id string, payload any) (any, error
 	if err := c.request(ctx, http.MethodPut, "api/v1/admin/accounts/"+url.PathEscape(id), payload, &raw); err != nil {
 		return nil, classifyMutationError(err)
 	}
-	row, ok := scopedAccountData(raw, id)
+	row, ok := ScopedAccountData(raw, id)
 	if !ok {
 		return nil, ErrMutationOutcomeUnknown
 	}

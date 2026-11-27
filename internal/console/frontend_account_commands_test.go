@@ -28,6 +28,10 @@ for(const patch of [{ok:true},{outcome:"completed"},{uncertain:false},{uploaded:
 assert(Browser.decodeUploadReceipt({ok:true,result:{success:2},uploaded:2},ids,"cpa").confirmedIds.length===0,"old aggregate CPA receipt fabricated per-ID proof");
 for(const outcome of ["partial","unknown"]){const result=Browser.decodeUploadReceipt({ok:false,outcome,uncertain:outcome==="unknown",selected:2,uploaded:2,skipped:0,result:{created:1,updated:0,success:1,failed:outcome==="partial"?1:0,unknown:outcome==="unknown"?1:0}},ids,"sub2api");assert(result.confirmedIds.length===0,"Sub2 aggregate receipt invented local success IDs");}
 assert(Browser.decodeUploadReceipt({ok:true,selected:2,uploaded:2,skipped:0,result:{created:1,updated:1,success:2}},ids,"sub2api").confirmedIds.join()==="one,two","complete Sub2 receipt did not confirm the batch");
+const counts={created:0,updated:2,success:1,restored:1,recovery_unconfirmed:1,unknown:0};
+const partialRepair={ok:false,outcome:"partial",uncertain:false,selected:2,result:counts};
+assert(Browser.decodeUploadReceipt(partialRepair,ids,"sub2api").receipt.result.restored===1,"partial recovery receipt was discarded");
+for (const patch of [{restored:"1"},{restored:2},{recovery_unconfirmed:2},{updated:1},{success:2},{failed:1}]) unverified(()=>Browser.decodeUploadReceipt({...partialRepair,result:{...counts,...patch}},ids,"sub2api"),"contradictory recovery totals");
 for(const receipt of [
  {ok:true,outcome:"partial",result:{created:2,success:2}},
  {ok:true,result:{created:1,success:1}},

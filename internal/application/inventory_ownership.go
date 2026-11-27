@@ -57,8 +57,14 @@ func TrackSub2GrantTransfers(repo *inventory.Repository, cfg *sub2api.Config) {
 		}
 		return nil
 	}
-	cfg.BeforeGrantTransfer = func(ctx context.Context, account map[string]any) error {
-		return sub2InventoryError(repo.BeginLegacyUpload(ctx, account))
+	cfg.StartGrantTransfer = func(ctx context.Context, account map[string]any) (func(error) error, error) {
+		finish, err := repo.StartLegacyUpload(ctx, account)
+		if err != nil {
+			return nil, sub2InventoryError(err)
+		}
+		return func(uploadErr error) error {
+			return sub2InventoryError(finish(legacyUploadOutcome(uploadErr, sub2api.IsMutationOutcomeUnknown)))
+		}, nil
 	}
 	base := cfg.BaseURL
 	cfg.LockScopedImport = func() (func() error, error) {
@@ -149,16 +155,22 @@ func Sub2UploadReceiptNotice(ctx context.Context, repo *inventory.Repository, ba
 	return "Sub2API 已更新账号 " + strings.Join(matches, "、") + "。本地库存也关联该编号，请核对远端账号归属。"
 }
 
-func BeginCPAUpload(ctx context.Context, repo *inventory.Repository, base string, account map[string]any, file *cpa.AuthFile) error {
-	if err := repo.BeginLegacyUpload(ctx, account); err != nil {
-		return err
-	}
+func BeginCPAUpload(ctx context.Context, repo *inventory.Repository, base string, account map[string]any, file *cpa.AuthFile) (func(error) error, error) {
 	instance, err := InventoryInstance("cpa", base)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	file.ProjectMarker, err = repo.ProjectUploadMarker(ctx, "cpa", instance, account, file.Filename)
-	return err
+	if err != nil {
+		return nil, err
+	}
+	finish, err := repo.StartLegacyUpload(ctx, account)
+	if err != nil {
+		return nil, err
+	}
+	return func(uploadErr error) error {
+		return finish(legacyUploadOutcome(uploadErr, cpa.IsMutationOutcomeUnknown))
+	}, nil
 }
 
 func CheckInventoryOwnership(ctx context.Context, repo *inventory.Repository, target, base, email string, remoteIDs ...string) error {
@@ -177,4 +189,14 @@ func CheckInventoryOwnership(ctx context.Context, repo *inventory.Repository, ta
 		return ErrInventoryOwned
 	}
 	return nil
+}
+
+func legacyUploadOutcome(err error, unknown func(error) bool) inventory.LegacyUploadOutcome {
+	if err == nil {
+		return inventory.LegacyUploadSaved
+	}
+	if unknown(err) {
+		return inventory.LegacyUploadUnknown
+	}
+	return inventory.LegacyUploadRejected
 }

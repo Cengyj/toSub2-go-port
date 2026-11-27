@@ -141,11 +141,14 @@ export function decodeUploadReceipt(value, requestedIds, target) {
     }
     return { receipt: { ...value, outcome, uncertain: byOutcome.unknown.length > 0 }, confirmedIds: byOutcome.succeeded };
   }
+  const restored = optionalCount(counts, "restored");
+  const unconfirmed = optionalCount(counts, "recovery_unconfirmed");
   requireReceipt(success <= created + updated && created + updated <= selected);
+  requireReceipt(restored + unconfirmed <= updated && restored <= success && success + unconfirmed <= created + updated);
   const uploaded = optionalCount(value, "uploaded", selected - skipped);
   requireReceipt(uploaded + skipped === selected);
   if (own(counts, "total")) requireReceipt(count(counts.total) && counts.total === uploaded);
-  requireReceipt(success + failed + unknown + notAttempted + innerSkipped <= uploaded);
+  requireReceipt(success + unconfirmed + failed + unknown + notAttempted + innerSkipped <= uploaded);
   if (own(value, "outcome")) requireReceipt(["completed", "succeeded", "partial", "failed", "unknown", "blocked", "skipped"].includes(value.outcome));
   if (value.ok === true) requireReceipt(!["partial", "failed", "unknown", "blocked"].includes(value.outcome)
     && value.uncertain !== true && counts.ok !== false && !failed && !unknown && !notAttempted

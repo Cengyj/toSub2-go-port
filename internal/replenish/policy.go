@@ -23,7 +23,7 @@ type Policy struct {
 	SourceScope      string `json:"sourceScope"`
 	QuotaBasis       string `json:"quotaBasis"`
 	Revision         int64  `json:"revision"`
-	ConfigRevision   string `json:"configRevision,omitempty"`
+	ConfigRevision   string `json:"configRevision,omitempty"` // connection at last policy save; not an execution binding
 	Enabled          bool   `json:"enabled"`
 	CountEnabled     bool   `json:"countEnabled"`
 	QuotaEnabled     bool   `json:"quotaEnabled"`
@@ -52,7 +52,7 @@ func sourceScope(value string) string {
 
 var ErrQuotaBasis = errors.New("额度计算方式已更新，请重新加载控制台")
 var ErrPolicy = errors.New("策略参数或目标范围无效")
-var ErrRevision = errors.New("目标连接或策略已变化，请重新读取并保存")
+var ErrRevision = errors.New("目标连接或策略已变化，请重新读取当前状态后操作")
 var ErrWrite = errors.New("写入未提交，已停止操作")
 var ErrStorage = errors.New("本地持久化或读回未确认，请核对操作记录")
 var ErrBusy = errors.New("该目标已有操作正在进行")
@@ -84,8 +84,11 @@ type Summary struct {
 	ScopeMismatch      *legacyScopeMismatch `json:"scopeMismatch,omitempty"`
 	IdentitiesRedacted bool                 `json:"identitiesRedacted,omitempty"`
 	ObservedRecords    *int                 `json:"observedRecords,omitempty"`
+	AccountStatuses    map[string]int       `json:"accountStatuses,omitempty"`
+	CountBasis         string               `json:"countBasis,omitempty"`
 	CountComplete      bool                 `json:"countComplete"`
 	QuotaComplete      bool                 `json:"quotaComplete"`
+	QuotaAvailability  string               `json:"quotaAvailability,omitempty"`
 	Normal             int                  `json:"normal"`
 	Abnormal           int                  `json:"abnormal"`
 	Unknown            int                  `json:"unknown"`
@@ -96,6 +99,13 @@ type Summary struct {
 	Reason             string               `json:"reason"`
 	Plans              map[string]int       `json:"plans"`
 	Records            []remote.Record      `json:"records,omitempty"`
+}
+
+func (s Summary) policyCount() int {
+	if s.CountBasis == "visible_oauth_records" && s.ObservedRecords != nil {
+		return *s.ObservedRecords
+	}
+	return s.Normal
 }
 
 func known(w remote.Window, now time.Time) bool {
@@ -113,13 +123,69 @@ func effective(r remote.Record, now time.Time) (int, bool) {
 	}
 	return 0, false
 }
+
+// Sub2API may include cached quota windows in a full account response. The
+// quota owner can be shared by multiple account rows. A snapshot says nothing
+// about the current grant's health, which is accounted for separately.
+func sub2Quota(records []remote.Record, now time.Time) (int64, string) {
+	owners := make(map[string]int)
+	var sum int64
+	var hasSnapshots, missing bool
+	for _, row := range records {
+		if !row.InScope {
+			continue
+		}
+		snapshot := row.Short.Source == remote.Sub2QuotaSnapshotSource || row.Week.Source == remote.Sub2QuotaSnapshotSource
+		hasSnapshots = hasSnapshots || snapshot
+		if row.State == remote.Disabled {
+			continue
+		}
+		if !snapshot || row.QuotaID == "" || row.Account == nil || row.Account.Status != "active" || row.Account.Schedulable == nil || !*row.Account.Schedulable {
+			missing = true
+			continue
+		}
+		value, ok := effective(row, now)
+		if !ok {
+			missing = true
+			continue
+		}
+		if prior, found := owners[row.QuotaID]; found {
+			if prior != value {
+				missing = true
+			}
+			continue
+		}
+		owners[row.QuotaID] = value
+		sum += int64(value)
+	}
+	switch {
+	case !hasSnapshots:
+		return 0, "unsupported"
+	case missing:
+		return 0, "incomplete"
+	default:
+		return sum, "available"
+	}
+}
+
 func Evaluate(p Policy, o remote.Observation, now time.Time) Summary {
 	s := Summary{SourceScope: sourceScope(p.SourceScope), QuotaBasis: sumQuotaBasis, At: o.ObservedAt, Complete: o.Complete, IdentitiesRedacted: o.IdentitiesRedacted, CountComplete: o.Complete, QuotaComplete: o.Complete, Plans: map[string]int{}, Records: o.Records}
+	s.CountBasis = "verified_identities"
+	if o.IdentitiesRedacted {
+		s.CountBasis = "visible_oauth_records"
+	}
 	if o.Complete || o.Records != nil {
 		count := 0
 		for _, row := range o.Records {
-			if row.InScope {
-				count++
+			if !row.InScope {
+				continue
+			}
+			count++
+			if row.Account != nil && row.Account.Status != "" {
+				if s.AccountStatuses == nil {
+					s.AccountStatuses = make(map[string]int)
+				}
+				s.AccountStatuses[row.Account.Status]++
 			}
 		}
 		s.ObservedRecords = &count
@@ -187,9 +253,14 @@ func Evaluate(p Policy, o remote.Observation, now time.Time) Summary {
 			s.QuotaComplete = false
 		}
 	}
+	if o.IdentitiesRedacted {
+		s.CountComplete = true
+		sum, s.QuotaAvailability = sub2Quota(s.Records, now)
+		s.QuotaComplete = s.QuotaAvailability == "available"
+	}
 	s.Capacity = float64(sum) / 10000
 	s.Percent = float64(sum) / 100
-	s.CountLow = p.CountEnabled && s.CountComplete && s.Normal < p.TargetCount
+	s.CountLow = p.CountEnabled && s.CountComplete && s.policyCount() < p.TargetCount
 	s.QuotaLow = p.QuotaEnabled && s.QuotaComplete && sum < int64(p.ThresholdPercent)*100
 	switch {
 	case s.CountLow && s.QuotaLow:
@@ -200,6 +271,12 @@ func Evaluate(p Policy, o remote.Observation, now time.Time) Summary {
 		s.Reason = "quota_low"
 	case p.CountEnabled && !s.CountComplete:
 		s.Reason = "count_incomplete"
+	case p.QuotaEnabled && s.QuotaAvailability == "unsupported":
+		if p.CountEnabled {
+			s.Reason = "count_satisfied_quota_unsupported"
+		} else {
+			s.Reason = "quota_unsupported"
+		}
 	case p.QuotaEnabled && !s.QuotaComplete:
 		s.Reason = "quota_incomplete"
 	default:

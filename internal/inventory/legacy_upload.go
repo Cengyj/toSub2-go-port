@@ -43,26 +43,28 @@ type legacyUploadIntent struct {
 	Schema    int       `json:"schema"`
 	Reference string    `json:"reference"`
 	At        time.Time `json:"at"`
+	Confirmed bool      `json:"confirmed,omitempty"`
 }
 
 func (r *Repository) legacyUploadPath(key string) string {
 	return filepath.Join(r.root, "legacy-uploads", key+".json")
 }
 
-func (r *Repository) hasLegacyUpload(ctx context.Context, key string) (bool, error) {
-	return r.hasLegacyIntent(ctx, r.legacyUploadPath(key), key)
-}
-
-func (r *Repository) hasLegacyIntent(ctx context.Context, path, key string) (bool, error) {
+func (r *Repository) readLegacyIntent(ctx context.Context, path, key string) (legacyUploadIntent, error) {
 	var saved legacyUploadIntent
 	_, err := r.readRecord(ctx, path, &saved)
 	if errors.Is(err, ErrNotFound) {
-		return false, nil
+		return saved, nil
 	}
 	if err != nil || saved.Schema != 1 || saved.Reference != key || saved.At.IsZero() {
-		return false, ErrUnavailable
+		return legacyUploadIntent{}, ErrUnavailable
 	}
-	return true, nil
+	return saved, nil
+}
+
+func (r *Repository) hasLegacyIntent(ctx context.Context, path, key string) (bool, error) {
+	intent, err := r.readLegacyIntent(ctx, path, key)
+	return intent.Schema != 0, err
 }
 
 func (r *Repository) recordLegacyIntent(ctx context.Context, path, key string) error {
@@ -96,48 +98,81 @@ func (r *Repository) priorMaterialUse(ctx context.Context, item Item, material M
 	if item.UserID != "" {
 		keys = append(keys, hashParts("legacy-identity", item.ID))
 	}
+	refreshUsed, err := r.hasLegacyIntent(ctx, r.legacyRefreshPath(refresh), refresh)
+	if err != nil {
+		return "", err
+	}
+	if refreshUsed {
+		return "LEGACY_REFRESH_INTENT", nil
+	}
+	var prior string
 	for _, key := range keys {
-		used, err := r.hasLegacyUpload(ctx, key)
+		intent, err := r.readLegacyIntent(ctx, r.legacyUploadPath(key), key)
 		if err != nil {
 			return "", err
 		}
-		if used {
-			return "LEGACY_UPLOAD_INTENT", nil
+		if intent.Confirmed {
+			return "LEGACY_UPLOAD_SAVED", nil
+		}
+		if intent.Schema != 0 {
+			prior = "LEGACY_UPLOAD_INTENT"
 		}
 	}
-	used, err := r.hasLegacyIntent(ctx, r.legacyRefreshPath(refresh), refresh)
-	if used {
-		return "LEGACY_REFRESH_INTENT", nil
-	}
-	return "", err
+	return prior, nil
 }
 
-// CheckLegacyUpload checks material as well as target-specific resource checks.
-// Only BeginLegacyUpload, after read-only preparation, records a possible send.
+type LegacyUploadOutcome int
+
+const (
+	LegacyUploadUnknown LegacyUploadOutcome = iota
+	LegacyUploadSaved
+	LegacyUploadRejected
+)
+
+// CheckLegacyUpload is a read-only preflight. The sender obtains the live
+// identity and alias leases again immediately before the request.
 func (r *Repository) CheckLegacyUpload(ctx context.Context, account map[string]any) error {
-	return r.fenceLegacyUpload(ctx, account, false)
+	_, err := r.legacyUpload(ctx, account, false)
+	return err
 }
 
-func (r *Repository) BeginLegacyUpload(ctx context.Context, account map[string]any) error {
-	return r.fenceLegacyUpload(ctx, account, true)
+// StartLegacyUpload holds the identity and alias leases until the upload has
+// a result. A definite rejection releases only this attempt's markers. Markers
+// from previous successful or uncertain operations continue to fence auto use.
+func (r *Repository) StartLegacyUpload(ctx context.Context, account map[string]any) (func(LegacyUploadOutcome) error, error) {
+	return r.legacyUpload(ctx, account, true)
 }
 
-func (r *Repository) fenceLegacyUpload(ctx context.Context, account map[string]any, sending bool) error {
+func (r *Repository) legacyUpload(ctx context.Context, account map[string]any, sending bool) (func(LegacyUploadOutcome) error, error) {
 	if r == nil {
-		return nil
+		return func(LegacyUploadOutcome) error { return nil }, nil
 	}
 	keys, id := legacyUploadAliases(account)
 	if len(keys) == 0 {
-		return nil
+		return func(LegacyUploadOutcome) error { return nil }, nil
 	}
 	if id != "" {
 		keys = append(keys, hashParts("legacy-identity", id))
 	}
 	unlock, err := r.aliasLocks(keys)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer unlock()
+	// Ownership of these leases transfers to finish only after the intent is
+	// durable. Failing to prepare the request always releases both leases.
+	var releaseItem func() error
+	release := func() {
+		if releaseItem != nil {
+			_ = releaseItem()
+		}
+		unlock()
+	}
+	held := false
+	defer func() {
+		if !held {
+			release()
+		}
+	}()
 	exact := false
 	for _, key := range keys {
 		var a alias
@@ -146,41 +181,101 @@ func (r *Repository) fenceLegacyUpload(ctx context.Context, account map[string]a
 			continue
 		}
 		if err != nil || a.Schema != 1 || !validID(a.ID) {
-			return ErrUnavailable
+			return nil, ErrUnavailable
 		}
 		if id != "" && id != a.ID {
-			return ErrGrantOwned
+			return nil, ErrGrantOwned
 		}
 		id, exact = a.ID, true
 	}
-	var existing record
+	var rec record
 	if id != "" {
-		release, err := r.lock("item/" + id)
+		releaseItem, err = r.lock("item/" + id)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		defer release()
-		existing, err = r.load(ctx, id)
+		rec, err = r.load(ctx, id)
 		if err != nil && (exact || !errors.Is(err, ErrNotFound)) {
-			return ErrUnavailable
+			return nil, ErrUnavailable
 		}
 	}
-	if existing.Item.ID != "" && (!existing.Item.RemovalRequestedAt.IsZero() || existing.Item.Generation != 1 || existing.Item.State != "pending" && existing.Item.State != "paused") {
-		return ErrGrantOwned
+	if i := rec.Item; i.ID != "" {
+		if !i.RemovalRequestedAt.IsZero() || i.Generation != 1 {
+			return nil, ErrGrantOwned
+		}
+		switch i.State {
+		case "claimed", "dispatching", "refreshing", "deleting":
+			return nil, ErrConflict
+		case "pending", "paused", "available":
+		default:
+			if i.Code != "LEGACY_UPLOAD_INTENT" && i.Code != "LEGACY_UPLOAD_SAVED" {
+				return nil, ErrGrantOwned
+			}
+		}
 	}
+
 	if !sending {
+		return func(LegacyUploadOutcome) error { return nil }, nil
+	}
+	// Use a marker even when this grant hasn't been imported yet. After a
+	// process exit the released OS lease permits manual recovery/redispatch.
+	var created []string
+	var unconfirmed []legacyUploadIntent
+	removeCreated := func() error {
+		cleanCtx := context.WithoutCancel(ctx)
+		for _, path := range created {
+			if err := r.removeFile(cleanCtx, path); err != nil {
+				return ErrUncertain
+			}
+		}
 		return nil
 	}
-	// The markers predate the network call. They also fence a first import
-	// after a legacy upload, a lost response or a process exit. Legacy-only
-	// accounts retain their normal manual synchronization workflow.
 	for _, key := range keys {
-		if err := r.recordLegacyIntent(ctx, r.legacyUploadPath(key), key); err != nil {
-			return err
+		path := r.legacyUploadPath(key)
+		intent, err := r.readLegacyIntent(ctx, path, key)
+		if err != nil {
+			return nil, errors.Join(err, removeCreated())
+		}
+		if intent.Schema == 0 {
+			intent = legacyUploadIntent{Schema: 1, Reference: key, At: r.clock()}
+			created = append(created, path)
+			if err = r.writeRecord(ctx, path, intent); err != nil {
+				return nil, errors.Join(err, removeCreated())
+			}
+		}
+		if !intent.Confirmed {
+			unconfirmed = append(unconfirmed, intent)
 		}
 	}
-	if existing.Item.ID != "" {
-		_, err = r.save(ctx, existing, "quarantined", "LEGACY_UPLOAD_INTENT")
-	}
-	return err
+	held = true
+	return func(outcome LegacyUploadOutcome) error {
+		defer release()
+		if outcome == LegacyUploadRejected {
+			return removeCreated()
+		}
+		finishCtx := context.WithoutCancel(ctx)
+		state, code := "upload_unknown", "LEGACY_UPLOAD_INTENT"
+		if outcome == LegacyUploadSaved {
+			state, code = "accepted", "LEGACY_UPLOAD_SAVED"
+			rec.Item.UploadedAt, rec.Item.UploadTimeSource = r.clock(), "receipt"
+			for _, intent := range unconfirmed {
+				intent.Confirmed = true
+				if err := r.writeRecord(finishCtx, r.legacyUploadPath(intent.Reference), intent); err != nil {
+					return err
+				}
+			}
+		}
+		if rec.Item.ID == "" {
+			return nil
+		}
+		// A previous inventory rejection may have left a target and operation
+		// number for its run receipt. This legacy transfer has its own journal.
+		i := &rec.Item
+		i.OperationID, i.Target, i.Instance = "", "", ""
+		i.ConfigVersion, i.PolicyVersion = 0, 0
+		i.CleanupOperationID, i.CleanupConfigVersion, i.CleanupPolicyVersion = "", 0, 0
+		i.Digest, i.Binding, i.RemoteID = "", "", ""
+		_, err := r.save(finishCtx, rec, state, code)
+		return err
+	}, nil
 }

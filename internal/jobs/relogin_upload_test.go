@@ -59,7 +59,7 @@ func TestReloginUploadRequiresFreshAuthorizationAndErasesPrivateConfig(t *testin
 }
 
 func TestReloginUploadRestartNeverReplaysQueuedOrUncertainSync(t *testing.T) {
-	for _, step := range []string{"queued", "authorized", "upload"} {
+	for _, step := range []string{"queued", "authorized", "upload", "recovery"} {
 		t.Run(step, func(t *testing.T) {
 			m, vault, job, _ := resetManagerFixture(t)
 			job = queueReloginUploadFixture(t, m, job)
@@ -74,8 +74,13 @@ func TestReloginUploadRestartNeverReplaysQueuedOrUncertainSync(t *testing.T) {
 				m.Emit(JobEvent{JobID: job.ID, Stage: "authorization", Status: StatusRunning})
 				m.UpdateResult(job.ID, true, "new authorization saved")
 			}
-			if step == "upload" {
+			if step == "upload" || step == "recovery" {
 				if err := m.StartReloginUpload(t.Context(), job.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if step == "recovery" {
+				if err := m.FinishReloginUpload(job.ID, unconfirmedRecoveryFixture{}, true); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -88,6 +93,11 @@ func TestReloginUploadRestartNeverReplaysQueuedOrUncertainSync(t *testing.T) {
 			want := "skipped"
 			if step == "upload" {
 				want = "unknown"
+			} else if step == "recovery" {
+				want = "recovery_unconfirmed"
+				if !strings.Contains(state.Prompt, "已更新凭证") || !strings.Contains(state.ReloginUploadError, "状态恢复待核实") {
+					t.Fatal("restart discarded the confirmed credential write and subsequent recovery outcome")
+				}
 			}
 			if state.ReloginUploadStatus != want || state.Status == StatusQueued || len(restored.pending) != 0 || state.Input["sub2apiConfig"] != nil {
 				t.Fatal("restart allowed replay or retained integration key", state)
@@ -101,6 +111,13 @@ func TestReloginUploadRestartNeverReplaysQueuedOrUncertainSync(t *testing.T) {
 		})
 	}
 }
+
+type unconfirmedRecoveryFixture struct{}
+
+func (unconfirmedRecoveryFixture) Error() string {
+	return "远端凭证已更新，账号状态恢复待核实"
+}
+func (unconfirmedRecoveryFixture) UploadRecoveryUnconfirmed() bool { return true }
 
 func TestQueuedReloginUploadCancellationDoesNotResumeAfterRestart(t *testing.T) {
 	m, vault, job, _ := resetManagerFixture(t)

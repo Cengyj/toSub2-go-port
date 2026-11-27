@@ -129,7 +129,7 @@ func TestPublicAccountsConcurrentSnapshotsKeepCapturedSecretsAndMutableFields(t 
 	job := &Job{ID: "concurrent", Email: "concurrent@example.test", CreatedAt: at, Status: StatusQueued,
 		AutoRepairPendingAccountIDs: []int{1}, AutoRepairQueuedRemotePlanTypes: []string{"team"},
 		LastAuthRequirements: map[string]bool{"password": true}, StartedAt: &at,
-		Input:  map[string]any{"headers": map[string]string{"X-Fixture": "snapshot-canary-initial"}},
+		Input:  map[string]any{"headers": map[string]string{"X-Api-Key": "snapshot-canary-initial"}},
 		Prompt: "snapshot-canary-initial", AccountRequestObservations: []AccountRequestObservation{{Source: "usage", Status: "failed", ErrorCode: "upstream_error", FinishedAt: at, StartedAt: at}},
 	}
 	m.jobs[job.ID], m.pending = job, []*Job{job}
@@ -149,7 +149,7 @@ func TestPublicAccountsConcurrentSnapshotsKeepCapturedSecretsAndMutableFields(t 
 			proxySecret := fmt.Sprintf("proxy-canary-%d/password", n)
 			mailSecret := fmt.Sprintf("mail-canary-%d+token", n)
 			m.mu.Lock()
-			job.Input["headers"].(map[string]string)["X-Fixture"] = secret
+			job.Input["headers"].(map[string]string)["X-Api-Key"] = secret
 			job.Input["proxyUrl"] = "https://" + url.UserPassword("fixture", proxySecret).String() + "@proxy.example.test"
 			job.Input["mailApiUrl"] = "https://mail.example.test/?token=" + url.QueryEscape(mailSecret)
 			job.Prompt = secret + " " + proxySecret + " " + mailSecret

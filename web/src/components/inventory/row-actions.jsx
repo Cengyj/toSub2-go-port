@@ -3,12 +3,12 @@ import { FileText, Send, Trash2 } from "lucide-react";
 import { inventoryRemovalBlocked, inventoryStates, reasonText } from "../../lib/inventory.js";
 import "../account-actions.css";
 
-export function StockRowActions({item, busy, fresh, pendingReason, canUpload, onUpload, onRemove, onDetails}) {
+export function StockRowActions({item, busy, fresh, pendingReason, onUpload, onRemove, onDetails}) {
   const label = item.email || item.userId || item.id;
   const blocked = busy ? "请等待当前操作完成" : !fresh ? "请先读取最新库存状态" : pendingReason;
   let uploadReason = blocked;
   if (!uploadReason && item.removalRequestedAt) uploadReason = "本地删除待完成";
-  if (!uploadReason && !canUpload) uploadReason = inventoryStates[item.state] || "请先核对凭证状态";
+  if (!uploadReason && !item.actions?.upload) uploadReason = inventoryStates[item.state] || "请先核对凭证状态";
   const removalBlock = inventoryRemovalBlocked(item);
   const removeReason = blocked || (removalBlock && reasonText(removalBlock));
   return <div className="row-action-stack stock-row-tools" role="group" aria-label={"凭证操作 " + label}>

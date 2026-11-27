@@ -11,7 +11,7 @@ import (
 )
 
 func TestSanitizeEventAndPublicJob(t *testing.T) {
-	e := JobEvent{Stage: "email_otp", Status: "running", Prompt: "received code 123456", Data: map[string]any{"nested": map[string]any{"REFRESH_TOKEN": "refresh-secret"}, "Cookie": "cookie-secret"}}
+	e := JobEvent{Stage: "email_otp", Status: "running", Prompt: "received verification code 123456", Data: map[string]any{"nested": map[string]any{"REFRESH_TOKEN": "refresh-secret"}, "Cookie": "cookie-secret"}}
 	safe := SanitizeJobEvent(e)
 	b, _ := json.Marshal(safe)
 	for _, secret := range []string{"123456", "refresh-secret", "cookie-secret"} {
@@ -70,7 +70,7 @@ func TestPublicJobRedactsCredentialURLComponentsAndRepeatedQueryValues(t *testin
 				}
 			}
 			if !strings.Contains(view.Prompt, "visible-label") || !strings.Contains(view.Prompt, ordinaryPassword) {
-				t.Error("secret extraction reinterpreted an unrelated field or non-sensitive query value")
+				t.Errorf("secret extraction lost public context: %q", view.Prompt)
 			}
 		})
 	}
@@ -78,7 +78,7 @@ func TestPublicJobRedactsCredentialURLComponentsAndRepeatedQueryValues(t *testin
 
 func TestPublicJobProjectionRetainsEveryNonemptyDiagnosticProtection(t *testing.T) {
 	const secret = "unlabelled-public-canary"
-	job := &Job{Email: "owner-123456@example.test", Input: map[string]any{"headers": map[string]string{"X-Fixture": secret}}}
+	job := &Job{Email: "owner-123456@example.test", Input: map[string]any{"headers": map[string]string{"X-API-Key": secret}}}
 	text := secret + " email " + job.Email + " Bearer upstream-token https://private.example.test/path verification code ABCD"
 	fields := []*string{&job.Error, &job.LastError, &job.OperationError, &job.Prompt, &job.MailAPIError, &job.PhoneError, &job.TOTPSetupError, &job.TOTPResetError, &job.LogoutAllDevicesError, &job.TOTPWorkflowError, &job.ReloginUploadError, &job.PasswordAddError, &job.SMSError, &job.AutoRepairBlockedReason, &job.AutoRepairLastError, &job.LastAuthAutomationReason, &job.AutoRepairSkippedReason, &job.SMSServiceLabel}
 	for _, field := range fields {
@@ -94,7 +94,7 @@ func TestPublicJobProjectionRetainsEveryNonemptyDiagnosticProtection(t *testing.
 			t.Fatal("public projection skipped a nonempty diagnostic protection")
 		}
 	}
-	if job.Prompt != text || job.Input["headers"].(map[string]string)["X-Fixture"] != secret {
+	if job.Prompt != text || job.Input["headers"].(map[string]string)["X-API-Key"] != secret {
 		t.Fatal("public sanitization changed its input")
 	}
 	empty := SanitizeJobForPublic(&Job{})

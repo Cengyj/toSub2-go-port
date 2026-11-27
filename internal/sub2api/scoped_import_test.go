@@ -42,6 +42,10 @@ func TestScopedDispatchSendsOneGrantAndConfirmsEachAction(t *testing.T) {
 	first["credentials"].(map[string]any)["model_mapping"] = map[string]string{"a": "b"}
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/admin/accounts/21" {
+			writeUploadFixture(t, w, map[string]any{"code": 0, "data": map[string]any{"id": 21, "platform": "openai", "type": "oauth", "status": "active", "schedulable": true}})
+			return
+		}
 		i := int(calls.Add(1))
 		if r.Method != "POST" || r.URL.Path != "/"+scopedImportPath || r.Header.Get("x-api-key") != testScopedKey || r.Header.Get("Authorization") != "" || r.URL.RawQuery != "" || r.Header.Get("Idempotency-Key") != "operation-"+strconv.Itoa(i) {
 			t.Errorf("unexpected scoped request %s %s", r.Method, r.URL.Path)
@@ -83,7 +87,15 @@ func TestScopedDispatchSendsOneGrantAndConfirmsEachAction(t *testing.T) {
 	defer server.Close()
 	gates, transfers := 0, 0
 	cfg := Config{BaseURL: server.URL, APIKey: testScopedKey, BeforeAuthorizationSync: func(context.Context, map[string]any) error { gates++; return nil },
-		BeforeGrantTransfer: func(context.Context, map[string]any) error { transfers++; return nil },
+		StartGrantTransfer: func(context.Context, map[string]any) (func(error) error, error) {
+			transfers++
+			return func(uploadErr error) error {
+				if uploadErr != nil {
+					t.Error("accepted item marked as rejected")
+				}
+				return nil
+			}, nil
+		},
 		ProjectUploadMarker: func(context.Context, map[string]any, string) (string, error) { return "local-marker", nil }}
 	raw, err := New(cfg).UploadWithOptions(t.Context(), uploadFixturePayload(first, second), "operation")
 	res := PublicUploadResult(raw)
@@ -107,6 +119,7 @@ func TestScopedImportUnknownOrRejectedStopsSequence(t *testing.T) {
 		{"http-403", 403, map[string]any{"message": "secret echo"}, false},
 		{"request-timeout", 408, map[string]any{"message": "request timed out"}, true},
 		{"idempotency-busy", 409, map[string]any{"reason": "IDEMPOTENCY_IN_PROGRESS"}, true},
+		{"unknown-status", 499, map[string]any{"message": "closed"}, true},
 		{"http-503", 503, map[string]any{"message": "secret echo"}, true},
 		{"item-forbidden", 200, scopedResult("failed", 0, "操作未授权"), false},
 		{"commit-unknown", 200, scopedResult("failed", 0, "账户服务暂不可用"), true},
@@ -130,7 +143,17 @@ func TestScopedImportUnknownOrRejectedStopsSequence(t *testing.T) {
 			}))
 			defer s.Close()
 			payload := uploadFixturePayload(uploadFixtureAccount("one@example.test", "one"), uploadFixtureAccount("two@example.test", "two"), uploadFixtureAccount("three@example.test", "three"))
-			raw, err := New(Config{BaseURL: s.URL, APIKey: testScopedKey}).Upload(t.Context(), payload)
+			var rejected []bool
+			cfg := Config{BaseURL: s.URL, APIKey: testScopedKey, StartGrantTransfer: func(context.Context, map[string]any) (func(error) error, error) {
+				return func(uploadErr error) error {
+					rejected = append(rejected, uploadErr != nil && !IsMutationOutcomeUnknown(uploadErr))
+					return nil
+				}, nil
+			}}
+			raw, err := New(cfg).Upload(t.Context(), payload)
+			if !reflect.DeepEqual(rejected, []bool{false, !tc.unknown}) {
+				t.Errorf("item completion receipts %v", rejected)
+			}
 			pub := PublicUploadResult(raw)
 			if err == nil || IsMutationOutcomeUnknown(err) != tc.unknown || pub["created"] != float64(1) || pub["success"] != float64(1) || pub["not_attempted"] != float64(1) || calls.Load() != 2 {
 				t.Fatal("lost per-item outcome", pub, err)

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -34,6 +35,16 @@ func writeScopedReceipt(w http.ResponseWriter, action string, id int) {
 	data := map[string]any{"total": 1, "created": 0, "updated": 0, "skipped": 0, "failed": 0, "items": []any{entry}}
 	data[action] = 1
 	_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": data})
+}
+
+func serveActiveScopedAccount(w http.ResponseWriter, r *http.Request, id int) bool {
+	if r.Method != http.MethodGet || id <= 0 || r.URL.Path != "/api/v1/admin/accounts/"+strconv.Itoa(id) {
+		return false
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{
+		"id": id, "platform": "openai", "type": "oauth", "status": "active", "schedulable": true,
+	}})
+	return true
 }
 
 func TestConsoleScopedKeyRejectsObsoleteFormatAndRecovers(t *testing.T) {

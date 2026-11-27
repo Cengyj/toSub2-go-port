@@ -6,7 +6,7 @@ import (
 )
 
 func TestScheduledChecksRemainDueWhenAdmissionIsSkipped(t *testing.T) {
-	for _, reason := range []string{"busy target", "maintenance", "connection revision changed"} {
+	for _, reason := range []string{"busy target", "maintenance", "connection changes during admission"} {
 		t.Run(reason, func(t *testing.T) {
 			x := setup(t)
 			x.p.CleanupEnabled = true
@@ -25,10 +25,18 @@ func TestScheduledChecksRemainDueWhenAdmissionIsSkipped(t *testing.T) {
 			case "maintenance":
 				x.svc.Pause(true)
 				release = func() { x.svc.Pause(false) }
-			case "connection revision changed":
-				previous := x.c.Revision
-				x.c.Revision = "other-revision"
-				release = func() { x.c.Revision = previous }
+			case "connection changes during admission":
+				connection := x.svc.deps.Connection
+				calls := 0
+				x.svc.deps.Connection = func(target string) Connection {
+					calls++
+					current := connection(target)
+					if calls > 1 {
+						current.Revision = "other-revision"
+					}
+					return current
+				}
+				release = func() { x.svc.deps.Connection = connection }
 			}
 
 			due := make(map[string]time.Time)

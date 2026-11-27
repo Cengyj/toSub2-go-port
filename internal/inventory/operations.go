@@ -52,7 +52,7 @@ func (r *Repository) Claim(ctx context.Context, target, instance string, version
 		return Item{}, ErrUnavailable
 	}
 	refresh := len(allowRefresh) > 0 && allowRefresh[0]
-	all, err := r.scan(ctx)
+	all, err := r.scan(ctx, false)
 	if err != nil {
 		return Item{}, err
 	}
@@ -94,8 +94,53 @@ type SelectionError string
 
 func (e SelectionError) Error() string { return string(e) }
 
+func queueState(state string) bool {
+	switch state {
+	case "pending", "paused", "available", "needs_update":
+		return true
+	}
+	return false
+}
+
 func manualClaimable(state string) bool {
-	return state == "pending" || state == "paused" || state == "available"
+	switch state {
+	case "pending", "paused", "available", "accepted", "verified", "quota_pending", "existing", "deleted", "upload_unknown", "delete_unknown", "quarantined":
+		return true
+	}
+	return false
+}
+
+// ActionsForLocalMaterial describes local commands without opening the protected
+// file. Each command still checks the selected revision and the material it uses.
+func (i Item) ActionsForLocalMaterial() LocalActions {
+	if !i.RemovedAt.IsZero() {
+		return LocalActions{}
+	}
+	if !i.RemovalRequestedAt.IsZero() {
+		return LocalActions{Remove: true}
+	}
+	a := LocalActions{Download: true, Remove: true, Activate: queueState(i.State), Upload: manualClaimable(i.State)}
+	switch i.State {
+	case "refreshing":
+		a.CurrentUnconfirmed = true
+		fallthrough
+	case "claimed", "dispatching", "deleting":
+		a.Remove, a.RemoveReason = false, "REMOVAL_BUSY"
+	case "accepted", "verified", "quota_pending", "existing", "deleted", "upload_unknown", "delete_unknown":
+		a.RepeatUpload = true
+	case "refresh_unknown", "refresh_save_pending":
+		a.CurrentUnconfirmed = true
+	case "quarantined":
+		a.CurrentUnconfirmed = i.Code == "LEGACY_REFRESH_INTENT" || i.Code == "IDENTITY_CONFLICT"
+		a.RepeatUpload = i.Code == "LEGACY_UPLOAD_INTENT" || i.Binding != "" || i.RemoteID != ""
+	}
+	switch i.State {
+	case "save_pending":
+		a.Recover = true
+	case "claimed", "refreshing", "refresh_unknown", "refresh_save_pending", "dispatching", "upload_unknown", "deleting", "delete_unknown":
+		a.Recover = i.OperationID != "" && (i.Target == "cpa" || i.Target == "sub2api")
+	}
+	return a
 }
 
 // ClaimSelected checks exactly one user-selected revision. Permission to use
@@ -126,9 +171,7 @@ func (r *Repository) claimOne(ctx context.Context, selection Selection, target, 
 		switch {
 		case i.Revision != selection.Revision:
 			return *i, SelectionError("revision_conflict")
-		case !i.RemovalRequestedAt.IsZero():
-			return *i, SelectionError("state_conflict")
-		case !manualClaimable(i.State):
+		case !i.ActionsForLocalMaterial().Upload:
 			return *i, SelectionError("state_conflict")
 		case !slices.Contains(i.Compatible, target):
 			return *i, SelectionError("target_incompatible")
@@ -169,7 +212,7 @@ func (r *Repository) claimOne(ctx context.Context, selection Selection, target, 
 		}
 		return reject("quarantined", err.Error(), err)
 	}
-	if blocked != "" {
+	if blocked != "" && !(manual && (blocked == "LEGACY_UPLOAD_INTENT" || blocked == "LEGACY_UPLOAD_SAVED")) {
 		return reject("quarantined", blocked, SelectionError(strings.ToLower(blocked)))
 	}
 	if manual {
@@ -178,6 +221,14 @@ func (r *Repository) claimOne(ctx context.Context, selection Selection, target, 
 		rec.Schema = 2
 		rec.ManualClaimFrom = i.State
 	}
+	// Binding and digest identify a single request. The previous operation
+	// remains in History and its receipt file throughout a manual resubmission.
+	if n := len(i.History); n > 0 && !i.UploadedAt.IsZero() {
+		i.History[n-1].UploadedAt, i.History[n-1].UploadTimeSource = i.UploadedAt, i.UploadTimeSource
+	}
+	i.UploadedAt, i.UploadTimeSource = time.Time{}, ""
+	i.Binding, i.Digest, i.RemoteID = "", "", ""
+	i.CleanupOperationID, i.CleanupConfigVersion, i.CleanupPolicyVersion = "", 0, 0
 	i.Target, i.Instance, i.OperationID, i.ConfigVersion, i.PolicyVersion = target, instance, opID, version, policy
 	return r.save(ctx, rec, "claimed", "CLAIMED")
 }
@@ -185,12 +236,12 @@ func (r *Repository) claimOne(ctx context.Context, selection Selection, target, 
 var transitions = map[string][]string{
 	"claimed":        {"available", "paused", "quarantined", "existing", "needs_update", "refreshing", "dispatching"},
 	"refreshing":     {"refresh_unknown", "needs_update", "quarantined"},
-	"dispatching":    {"accepted", "upload_unknown", "quarantined"},
+	"dispatching":    {"available", "accepted", "upload_unknown", "quarantined"},
 	"upload_unknown": {"accepted", "quarantined"},
 	"accepted":       {"verified", "quota_pending", "deleting", "quarantined"},
 	"quota_pending":  {"verified", "deleting", "quarantined"},
 	"verified":       {"quota_pending", "deleting", "quarantined"},
-	"deleting":       {"delete_unknown", "deleted", "quarantined"},
+	"deleting":       {"accepted", "quota_pending", "verified", "delete_unknown", "deleted", "quarantined"},
 	"delete_unknown": {"deleted", "quarantined"},
 }
 
@@ -244,22 +295,32 @@ func (r *Repository) Transition(ctx context.Context, id, opID string, u Update) 
 	if !i.RemovalRequestedAt.IsZero() || i.OperationID != opID || !qualityEvent && !slices.Contains(transitions[i.State], u.State) {
 		return Item{}, ErrConflict
 	}
-	if rec.ManualClaimFrom != "" && u.State != "claimed" {
-		switch u.State {
-		case "refreshing":
+	if i.State == "deleting" && (u.State == "accepted" || u.State == "quota_pending" || u.State == "verified") {
+		// A negative cleanup acknowledgement restores the earlier upload.
+		// Its accepted receipt and confirmation date belong to the upload.
+		if len(i.History) < 2 {
 			return Item{}, ErrConflict
-		case "available":
-			// Unsent work (including a restart) releases the original queue state.
-			u.State = rec.ManualClaimFrom
-		case "paused", "needs_update":
-			// The automatic refresh worker can claim needs_update. Only a
-			// previously enabled selection may enter that state.
-			if rec.ManualClaimFrom != "available" {
-				u.State = rec.ManualClaimFrom
-			}
 		}
-		rec.ManualClaimFrom = ""
-		rec.Schema = 1
+		prior := i.History[len(i.History)-2]
+		if prior.State != u.State || prior.OperationID != opID || prior.Binding != i.Binding || prior.RemoteID != i.RemoteID {
+			return Item{}, ErrConflict
+		}
+		i.CleanupOperationID, i.CleanupConfigVersion, i.CleanupPolicyVersion = prior.CleanupOperationID, prior.CleanupConfigVersion, prior.CleanupPolicyVersion
+		return r.save(ctx, rec, u.State, u.Code)
+	}
+	if rec.ManualClaimFrom != "" && u.State == "refreshing" {
+		return Item{}, ErrConflict
+	}
+	if u.State == "available" || rec.ManualClaimFrom != "" && (u.State == "paused" || u.State == "needs_update") {
+		if origin, ok := i.claimOrigin(); ok {
+			return r.releaseClaim(ctx, rec, origin, u)
+		}
+		return Item{}, ErrConflict
+	}
+	if rec.ManualClaimFrom != "" && u.State != "claimed" {
+		// A dispatching operation can recover its origin from the immutable
+		// claim event. Its binding belongs exclusively to this operation.
+		rec.ManualClaimFrom, rec.Schema = "", 1
 	}
 	if u.Binding != "" && i.Binding != "" && u.Binding != i.Binding || u.RemoteID != "" && i.RemoteID != "" && u.RemoteID != i.RemoteID || u.Digest != "" && i.Digest != "" && u.Digest != i.Digest {
 		return Item{}, ErrConflict
@@ -355,7 +416,7 @@ func (r *Repository) RecoverReceipt(ctx context.Context, id, opID string) (Item,
 		return Item{}, err
 	}
 	i := rec.Item
-	if i.OperationID != opID {
+	if i.OperationID != opID || !i.RemovalRequestedAt.IsZero() {
 		return Item{}, ErrConflict
 	}
 	state := ""
@@ -383,15 +444,15 @@ func (r *Repository) RecoverReceipt(ctx context.Context, id, opID string) (Item,
 
 // Sub2API's Codex importer can fall back to the workspace for a refreshable
 // grant. Two known, different members of a shared workspace never match at
-// that step. Exact token aliases are checked separately by BeginLegacyUpload.
+// that step. Exact token aliases are checked separately by StartLegacyUpload.
 func (r *Repository) HasScopedImportConflict(ctx context.Context, instance, workspace, user string) (bool, error) {
 	if r == nil || workspace == "" {
 		return false, nil
 	}
 	hasBinding := func(i Item) bool {
-		return i.Target == "sub2api" && i.Instance == instance && i.State != "deleted" &&
-			(i.RemoteID != "" || i.State == "dispatching" || i.State == "upload_unknown")
+		return i.hasTargetUse("sub2api", instance, false, func(string) bool { return true })
 	}
+
 	if user != "" {
 		// Claim requires a known user and workspace. Every live inventory
 		// binding for this member therefore has this stable ID.
@@ -403,7 +464,7 @@ func (r *Repository) HasScopedImportConflict(ctx context.Context, instance, work
 	}
 	// Without a member ID the upstream importer may update any member in the
 	// same workspace. Only this fallback needs to visit other projections.
-	rows, err := r.scan(ctx)
+	rows, err := r.scan(ctx, true)
 	if err != nil {
 		return false, err
 	}
@@ -419,20 +480,134 @@ func (r *Repository) HasScopedImportConflict(ctx context.Context, instance, work
 // target resource. Claims that may have reached the wire and ambiguous bindings
 // block same-email actions as well. Merely importing a grant adds no ownership.
 func (r *Repository) Owned(ctx context.Context, email, target, instance string, remoteIDs ...string) (bool, error) {
-	rows, err := r.scan(ctx)
+	rows, err := r.scan(ctx, true)
 	if err != nil {
 		return false, err
 	}
 	for _, i := range rows {
-		if i.Target != target || instance != "" && i.Instance != instance {
-			continue
-		}
-		if i.State == "pending" || i.State == "available" || i.State == "paused" || i.State == "needs_update" || i.State == "save_pending" {
-			continue
-		}
-		if strings.EqualFold(email, i.Email) && email != "" || i.RemoteID != "" && slices.Contains(remoteIDs, i.RemoteID) {
+		sameEmail := email != "" && strings.EqualFold(email, i.Email)
+		if i.hasTargetUse(target, instance, true, func(remoteID string) bool { return sameEmail || remoteID != "" && slices.Contains(remoteIDs, remoteID) }) {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// Check the final evidence for each upload operation. A later explicit upload
+// has a separate binding; a refusal or confirmed deletion settles only its own.
+func (i Item) hasTargetUse(target, instance string, includeDeleted bool, match func(string) bool) bool {
+	seen := make(map[string]bool)
+	for _, event := range slices.Backward(i.History) {
+		if event.Target != target || instance != "" && event.Instance != instance || event.OperationID == "" || seen[event.OperationID] {
+			continue
+		}
+		seen[event.OperationID] = true
+		switch event.State {
+		case "deleted":
+			if !includeDeleted {
+				continue
+			}
+		case "claimed":
+			if !includeDeleted {
+				continue
+			}
+		case "quarantined":
+			if event.RemoteID == "" {
+				continue
+			}
+		case "dispatching", "upload_unknown", "accepted", "verified", "quota_pending", "existing", "deleting", "delete_unknown":
+		default:
+			continue
+		}
+		if match(event.RemoteID) {
+			return true
+		}
+	}
+	return false
+}
+
+// The history captures the most recent state and remote association before the
+// named claim. This also works for schema-1 files that discarded manualClaimFrom
+// when the upload intent was written.
+func (i Item) claimOrigin() (Event, bool) {
+	for n := len(i.History) - 1; n > 0; n-- {
+		e := i.History[n]
+		if e.State == "claimed" && e.Code == "CLAIMED" && e.OperationID == i.OperationID {
+			return i.History[n-1], true
+		}
+	}
+	return Event{}, false
+}
+
+func (r *Repository) releaseClaim(ctx context.Context, rec record, origin Event, u Update) (Item, error) {
+	i := &rec.Item
+	rec.ManualClaimFrom, rec.Schema = "", 1
+	state := u.State
+	if u.State == "available" || origin.State != "available" {
+		state = origin.State
+		// A refresh may have replaced an expired grant during this claim.
+		if state == "needs_update" && origin.Generation < i.Generation {
+			state = "available"
+		}
+	}
+	if !queueState(origin.State) {
+		// Record the failed attempt under its own operation, then restore the
+		// prior binding for observations and remote cleanup.
+		i.History = append(i.History, i.event(r.clock(), "upload_failed", u.Code))
+		i.Target, i.Instance, i.OperationID = origin.Target, origin.Instance, origin.OperationID
+		i.UploadedAt, i.UploadTimeSource = origin.UploadedAt, origin.UploadTimeSource
+		i.ConfigVersion, i.PolicyVersion = origin.ConfigVersion, origin.PolicyVersion
+		i.CleanupOperationID, i.CleanupConfigVersion, i.CleanupPolicyVersion = origin.CleanupOperationID, origin.CleanupConfigVersion, origin.CleanupPolicyVersion
+	}
+	i.Binding, i.Digest, i.RemoteID = origin.Binding, origin.Digest, origin.RemoteID
+	if !queueState(origin.State) {
+		return r.save(ctx, rec, state, origin.Code)
+	}
+	return r.save(ctx, rec, state, u.Code)
+}
+
+// Earlier releases used the same quarantine codes for upload and cleanup.
+// Restore only an identified upload, and give a matching success receipt
+// precedence over the legacy error. Ambiguous events keep their original state.
+func (r *Repository) restoreRejectedUpload(ctx context.Context, rec *record) {
+	i := &rec.Item
+	if !validClaim(i.Target, i.Instance, i.ConfigVersion, i.PolicyVersion, i.OperationID) || i.CleanupOperationID != "" {
+		return
+	}
+	origin, ok := i.claimOrigin()
+	if !ok || !queueState(origin.State) || origin.Generation != i.Generation || origin.Binding != "" || origin.RemoteID != "" {
+		return
+	}
+	events := i.History
+	if len(events) < 2 {
+		return
+	}
+	last, previous := events[len(events)-1], events[len(events)-2]
+	if last.Code != i.Code || last.State != "quarantined" || last.OperationID != i.OperationID ||
+		previous.OperationID != i.OperationID || previous.State != "dispatching" || previous.Code != "upload_intent" ||
+		previous.Generation != i.Generation || previous.Target != i.Target || previous.Instance != i.Instance ||
+		previous.ConfigVersion != i.ConfigVersion || previous.PolicyVersion != i.PolicyVersion ||
+		previous.Binding != i.Binding || previous.Digest != i.Digest || i.Binding == "" || i.Digest == "" {
+		return
+	}
+	var ev receipt
+	path := r.receiptPath(*i, "accepted")
+	_, err := r.readRecord(ctx, path, &ev)
+	switch {
+	case err == nil:
+		if !matchesReceipt(*i, ev) || ev.Update.State != "accepted" || ev.Update.RemoteID == "" || r.syncDirectory(filepath.Dir(path)) != nil {
+			return
+		}
+		i.State, i.Code, i.RemoteID = "accepted", ev.Update.Code, ev.Update.RemoteID
+		i.UploadedAt, i.UploadTimeSource = ev.ConfirmedAt, "receipt"
+		if i.UploadedAt.IsZero() {
+			i.UploadedAt, i.UploadTimeSource = last.At, "confirmation"
+		}
+	case errors.Is(err, ErrNotFound):
+		i.State = origin.State
+		i.Binding, i.Digest, i.RemoteID = "", "", ""
+	default:
+		return
+	}
+	i.History = append(i.History, i.event(last.At, i.State, i.Code))
 }

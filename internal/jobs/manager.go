@@ -1628,11 +1628,11 @@ func (m *Manager) emitLocked(e JobEvent) {
 // applyEventLocked updates the account without notifying subscribers, allowing
 // operation admission to persist the staged state before publishing it.
 func (m *Manager) applyEventLocked(e JobEvent) JobEvent {
-	e = SanitizeJobEvent(e)
-	if job, ok := m.jobs[e.JobID]; ok {
+	job := m.jobs[e.JobID]
+	e = sanitizeJobEvent(e, jobKnownSecrets(job))
+	if job != nil {
 		wasWaiting := operationStatusForEvent(job.Status) == "waiting"
 		preserveSubmittedPrompt := job.Stage == "working" && e.Status == StatusRunning
-		e = sanitizeEventForJob(e, job)
 		if d, ok := e.Data[resetlog.DataKey].(*resetlog.Detail); ok {
 			// Display events must not cancel an input wait, change the terminal
 			// result, or authorize a recovery. Ignore accompanying free-form data.

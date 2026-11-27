@@ -3,6 +3,7 @@ package logging
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"reflect"
 	"regexp"
 	"strings"
@@ -22,7 +23,7 @@ func SensitiveKey(key string) bool {
 	}
 	k := b.String()
 	switch k {
-	case "password", "newpassword", "oldpassword", "passwd", "totp", "totpsecret", "totpsetupsecret", "totpsetupuri", "2fakey", "secret", "apikey", "adminapikey", "sub2apiadminapikey", "authorization", "proxyauthorization", "cookie", "cookies", "setcookie", "access_token", "code", "otp", "emailotp", "phoneotp", "smsotp", "mfaotp", "codeverifier", "codechallenge", "csrf", "nonce", "state", "credentials", "headers", "mailheaders", "mailrequestheaders", "mailrequestbody", "mailbody", "mailapiurl", "proxyurl", "passwordaddresult", "authsessionloggingid", "clientauthsession", "oaiclientauthsession", "transportsession", "sessionref", "previoussessionref", "callbackurl", "authorizationcode", "oauthstate", "logincheckpoint", "loginsession", "cookieref", "cookiestate", "cookiesnapshot", "sessioncookies", "websession", "recoverycheckpoint", "preparationcheckpoint", "reauthenticationpreviouscheckpoint", "initialloginprogress":
+	case "password", "newpassword", "oldpassword", "passwd", "totp", "totpsecret", "totpsetupsecret", "totpsetupuri", "2fakey", "secret", "apikey", "adminapikey", "sub2apiadminapikey", "authorization", "proxyauthorization", "cookie", "cookies", "setcookie", "otp", "emailotp", "phoneotp", "smsotp", "mfaotp", "verificationcode", "securitycode", "emailcode", "smscode", "phonecode", "mfacode", "codeverifier", "codechallenge", "csrf", "nonce", "credentials", "mailheaders", "mailrequestheaders", "mailrequestbody", "mailbody", "passwordaddresult", "authsessionloggingid", "clientauthsession", "oaiclientauthsession", "transportsession", "sessionref", "previoussessionref", "callbackurl", "authorizationcode", "oauthstate", "logincheckpoint", "loginsession", "cookieref", "cookiestate", "cookiesnapshot", "sessioncookies", "websession", "recoverycheckpoint", "preparationcheckpoint", "reauthenticationpreviouscheckpoint", "initialloginprogress":
 		return true
 	}
 	for _, suffix := range []string{"password", "secret", "apikey", "token", "cookie"} {
@@ -38,16 +39,15 @@ var authPattern = regexp.MustCompile(`(?i)\b(?:bearer|basic)\s+[A-Za-z0-9_~+/=.-
 var scopedAdminKeyPattern = regexp.MustCompile(`adm_sc_[0-9a-f]{24}_[0-9a-f]{64}`)
 var openAICredentialPattern = regexp.MustCompile(`\b(?:sk-|rt_)[A-Za-z0-9_-]{16,}`)
 var jwtPattern = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{3,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`)
-var secretAssignment = regexp.MustCompile(`(?i)(["']?(?:[a-z0-9_-]*(?:password|secret|api[_-]?key|token|cookie)|credentials|authorization|proxy[_-]?authorization|set[_-]?cookie|headers|code[_-]?verifier|code[_-]?challenge|totp|auth[_-]?session[_-]?logging[_-]?id|(?:oai[_-]?)?client[_-]?auth[_-]?session|transport[_-]?session|(?:previous[_-]?)?session[_-]?ref|callback[_-]?url|authorization[_-]?code|oauth[_-]?state|login[_-]?checkpoint|login[_-]?session|cookie[_-]?(?:ref|state|snapshot)|session[_-]?cookies|web[_-]?session|(?:recovery|preparation)[_-]?checkpoint|reauthentication[_-]?previous[_-]?checkpoint|initial[_-]?login[_-]?progress|2fa[_-]?key|otp|email[_-]?otp|phone[_-]?otp|sms[_-]?otp|mfa[_-]?otp|code|csrf|nonce|state)["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&}\]]+)`)
+var secretAssignment = regexp.MustCompile(`(?i)(["']?(?:[a-z0-9_-]*(?:password|secret|api[_-]?key|token|cookie)|credentials|authorization|proxy[_-]?authorization|set[_-]?cookie|code[_-]?verifier|code[_-]?challenge|totp|auth[_-]?session[_-]?logging[_-]?id|(?:oai[_-]?)?client[_-]?auth[_-]?session|transport[_-]?session|(?:previous[_-]?)?session[_-]?ref|callback[_-]?url|authorization[_-]?code|oauth[_-]?state|login[_-]?checkpoint|login[_-]?session|cookie[_-]?(?:ref|state|snapshot)|session[_-]?cookies|web[_-]?session|(?:recovery|preparation)[_-]?checkpoint|reauthentication[_-]?previous[_-]?checkpoint|initial[_-]?login[_-]?progress|2fa[_-]?key|otp|email[_-]?otp|phone[_-]?otp|sms[_-]?otp|mfa[_-]?otp|(?:verification|email|sms|security|phone|mfa)[_-]?code|csrf|nonce)["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&}\]]+)`)
 
 // Unquoted and single-quoted container assignments also appear in transport
 // diagnostics. Consume their whole JSON value, including subsequent lines.
 var authenticationContainer = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_])["']?([a-z0-9_-]+)["']?\s*[:=]\s*[\[{]`)
 
 var headerLines = regexp.MustCompile(`(?im)((?:^|\n)\s*(?:set-cookie|cookie|authorization|proxy-authorization|x-api-key)\s*:\s*)[^\r\n]+`)
-var sixDigits = regexp.MustCompile(`[0-9]{6}`)
-var emailAddress = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]*[A-Za-z0-9]`)
-var contextualCode = regexp.MustCompile(`(?i)((?:(?:verification|security|email|phone|sms|mfa|2fa|one[- ]time)[ _-]*(?:code|otp)|\botp|\btotp|验证码|校验码)\s+(?:is\s+)?)[A-Za-z0-9]{4,10}\b`)
+var contextualCode = regexp.MustCompile(`(?i)((?:(?:verification|security|email|phone|sms|mfa|2fa|one[- ]time)[ _-]*(?:code|otp)|\botp|\btotp|验证码|校验码)\s*(?:(?:is\s+)|[:=：为是]\s*|\s+))[A-Za-z0-9]{4,10}\b`)
+var verificationSuffix = regexp.MustCompile(`(?i)\b[0-9]{6}(\s+for\s+verification\b)`)
 var jsonAssignment = regexp.MustCompile(`"(?:\\.|[^"\\])*"\s*:\s*`)
 
 // Decode the key and consume the whole JSON value. Regex replacement of the
@@ -98,6 +98,9 @@ func redactAuthenticationContainers(text string) string {
 			continue
 		}
 		valueStart := match[1] - 1
+		if strings.HasPrefix(text[valueStart:], Redacted) {
+			continue
+		}
 		decoder := json.NewDecoder(strings.NewReader(text[valueStart:]))
 		var raw json.RawMessage
 		if err := decoder.Decode(&raw); err != nil {
@@ -116,13 +119,56 @@ func redactAuthenticationContainers(text string) string {
 	return out.String()
 }
 
-// RedactLabel handles credentials in a display label. Numeric identifiers in
-// a label are ordinary metadata. Explicit OTP fields still carry secrets.
-func RedactLabel(text string) string {
+// URL credentials include userinfo, API-key parameters and OAuth callback
+// values. Keep the original spelling of service addresses and public options.
+func SensitiveURLParameter(key string) bool {
+	switch strings.ToLower(key) {
+	case "key", "code", "state", "sig", "signature", "x-amz-signature":
+		return true
+	}
+	return SensitiveKey(key)
+}
+
+func redactURL(raw string) string {
+	// Text in JSON diagnostics may have a JSON-escaped ampersand. Split
+	// parameters on the decoded separator even when their keys are escaped.
+	raw = strings.ReplaceAll(raw, `\u0026`, "&")
+	u, err := url.Parse(strings.ReplaceAll(raw, Redacted, url.QueryEscape(Redacted)))
+	if err != nil {
+		return Redacted
+	}
+	modified := false
+	if _, present := u.User.Password(); present {
+		u.User = url.UserPassword(u.User.Username(), Redacted)
+		modified = true
+	}
+	redactParams := func(parameters string) string {
+		pairs := strings.Split(parameters, "&")
+		for i, pair := range pairs {
+			k, v, ok := strings.Cut(pair, "=")
+			key, err := url.QueryUnescape(k)
+			if ok && v != "" && err == nil && SensitiveURLParameter(key) {
+				pairs[i] = k + "=" + url.QueryEscape(Redacted)
+				modified = true
+			}
+		}
+		return strings.Join(pairs, "&")
+	}
+	u.RawQuery = redactParams(u.RawQuery)
+	if strings.Contains(u.Fragment, "=") {
+		u.Fragment = redactParams(u.Fragment)
+	}
+	if modified {
+		return u.String()
+	}
+	return raw
+}
+
+func RedactText(text string) string {
 	text = redactJSONAssignments(text)
 	text = redactAuthenticationContainers(text)
 	text = headerLines.ReplaceAllString(text, "${1}"+Redacted)
-	text = urlPattern.ReplaceAllString(text, "[URL REDACTED]")
+	text = urlPattern.ReplaceAllStringFunc(text, redactURL)
 	text = authPattern.ReplaceAllString(text, "[AUTH REDACTED]")
 	text = jwtPattern.ReplaceAllString(text, Redacted)
 	text = openAICredentialPattern.ReplaceAllString(text, Redacted)
@@ -134,43 +180,10 @@ func RedactLabel(text string) string {
 	if strings.ContainsAny(text, ":=") {
 		text = secretAssignment.ReplaceAllString(text, "${1}"+Redacted)
 	}
-	return contextualCode.ReplaceAllString(text, "${1}"+Redacted)
+	text = contextualCode.ReplaceAllString(text, "${1}"+Redacted)
+	return verificationSuffix.ReplaceAllString(text, Redacted+"${1}")
 }
 
-// RedactText also protects unlabelled six-digit one-time codes in diagnostic
-// messages. Run before truncation to cover complete credential assignments.
-func RedactText(text string) string {
-	text = RedactLabel(text)
-	indices := sixDigits.FindAllStringIndex(text, -1)
-	if len(indices) == 0 {
-		return text
-	}
-	var addresses [][]int
-	if strings.Contains(text, "@") {
-		addresses = emailAddress.FindAllStringIndex(text, -1)
-	}
-	var b strings.Builder
-	last := 0
-	for _, idx := range indices {
-		for len(addresses) > 0 && addresses[0][1] <= idx[0] {
-			addresses = addresses[1:]
-		}
-		if len(addresses) > 0 && addresses[0][0] <= idx[0] && idx[1] <= addresses[0][1] {
-			continue
-		}
-		if idx[0] > 0 && text[idx[0]-1] >= '0' && text[idx[0]-1] <= '9' {
-			continue
-		}
-		if idx[1] < len(text) && text[idx[1]] >= '0' && text[idx[1]] <= '9' {
-			continue
-		}
-		b.WriteString(text[last:idx[0]])
-		b.WriteString(Redacted)
-		last = idx[1]
-	}
-	b.WriteString(text[last:])
-	return b.String()
-}
 func RedactKnown(text string, secrets ...string) string {
 	for _, secret := range secrets {
 		if secret != "" {

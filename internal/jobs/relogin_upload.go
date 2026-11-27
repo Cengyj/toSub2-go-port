@@ -88,8 +88,11 @@ func (m *Manager) FinishReloginUpload(id string, uploadErr error, uncertain bool
 		j.ReloginUploadError = safeError(uploadErr)
 		j.ReloginUploadError = SanitizeJobForPublic(j).ReloginUploadError
 		status, prompt = "failed", "新授权已保存，"+uploadTargetLabel(j)+" 同步失败"
+		var recovery interface{ UploadRecoveryUnconfirmed() bool }
 		if j.ReloginUploadStatus == "pending" || errors.Is(uploadErr, ErrAutoRepairUploadPaused) {
 			status, prompt = "skipped", uploadTargetLabel(j)+" 同步未执行"
+		} else if j.UploadTarget != UploadTargetCPA && errors.As(uploadErr, &recovery) && recovery.UploadRecoveryUnconfirmed() {
+			status, prompt = "recovery_unconfirmed", "Sub2API 已更新凭证，账号状态恢复待核实"
 		} else if uncertain {
 			status, prompt = "unknown", "新授权已保存，"+uploadTargetLabel(j)+" 同步结果待核实"
 		}

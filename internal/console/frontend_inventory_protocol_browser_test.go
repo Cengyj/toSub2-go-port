@@ -14,13 +14,16 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"tosub2-go-port/internal/config"
 	"tosub2-go-port/internal/credentials"
+	"tosub2-go-port/internal/inventory"
 	"tosub2-go-port/internal/jobs"
 	"tosub2-go-port/internal/store"
+	"tosub2-go-port/internal/testsupport"
 )
 
 type inventoryBrowserVault struct {
@@ -32,6 +35,13 @@ type inventoryBrowserVault struct {
 // Requests from React pass through the production Host/origin/auth checks,
 // inventory API, protected material store, application gate and scheduler.
 func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
+	t.Run("import-reload", func(t *testing.T) { testInventoryImportReloadBrowser(t, true) })
+	t.Run("import-reload-missing", func(t *testing.T) { testInventoryImportReloadBrowser(t, false) })
+	t.Run("management-key-retry", testInventoryManagementKeyRetryBrowser)
+	t.Run("inventory-workflow", testInventoryProtocolBrowser)
+}
+
+func testInventoryProtocolBrowser(t *testing.T) {
 	assets := inventoryBrowserAssets(t, "inventory-protocol.jsx")
 	t.Setenv("SUB2API_BASE_URL", "")
 	t.Setenv("SUB2API_ADMIN_API_KEY", "")
@@ -49,10 +59,10 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 	app := NewServer(config.Config{Host: "127.0.0.1", OutputRoot: st.Root, StartupToken: "synthetic"}, jm, embed.FS{}, slog.Default(), vault)
 	t.Cleanup(app.Close)
 	var mutex sync.Mutex
-	var lists, creates, sub2Creates, forwards, scopeChecks, optionReads, groupReads, bad, imports int
+	var lists, creates, sub2Creates, sub2Deletes, forwards, scopeChecks, optionReads, groupReads, bad, imports int
 	scopedRows := []map[string]any{
 		{"id": 31, "name": "codex-123456@example.invalid", "platform": "openai", "type": "oauth", "status": "active", "schedulable": true, "group_ids": []int{7, 8}, "priority": 0, "concurrency": 3},
-		{"id": 32, "platform": "openai", "type": "oauth", "status": "active", "schedulable": true, "group_ids": []int{8}},
+		{"id": 32, "platform": "openai", "type": "oauth", "status": "inactive", "schedulable": false, "group_ids": []int{8}},
 		{"id": 40, "platform": "openai", "type": "oauth", "status": "active", "schedulable": true, "group_ids": []int{9}},
 		{"id": 41, "platform": "openai", "type": "oauth", "status": "active", "schedulable": true, "group_ids": []int{}},
 	}
@@ -119,7 +129,20 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 				return
 			}
 			sub2Creates++
+			scopedRows = append(scopedRows, map[string]any{
+				"id": 36, "name": material["email"], "platform": "openai", "type": "oauth", "status": "active", "schedulable": true,
+				"group_ids": request.GroupIDs, "notes": request.Notes,
+			})
 			writeScopedReceipt(w, "created", 36)
+		case "DELETE /api/v1/admin/accounts/36":
+			if r.ContentLength != 0 || r.URL.RawQuery != "" || sub2Creates != 1 || sub2Deletes != 0 {
+				bad++
+				http.Error(w, "unexpected Sub2API deletion", http.StatusBadRequest)
+				return
+			}
+			sub2Deletes++
+			scopedRows = slices.DeleteFunc(scopedRows, func(row map[string]any) bool { return row["id"] == 36 })
+			_, _ = io.WriteString(w, `{"code":0,"data":{"id":36,"status":"active"}}`)
 		default:
 			bad++
 			http.Error(w, "unexpected Sub2API route", 404)
@@ -238,8 +261,8 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 			mutex.Lock()
 			defer mutex.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]int{
-				"imports": imports, "targetRequests": lists + creates + sub2Creates + forwards + scopeChecks + optionReads + bad,
-				"lists": lists, "creates": creates, "sub2Creates": sub2Creates,
+				"imports": imports, "targetRequests": lists + creates + sub2Creates + sub2Deletes + forwards + scopeChecks + optionReads + bad,
+				"lists": lists, "creates": creates, "sub2Creates": sub2Creates, "sub2Deletes": sub2Deletes,
 			})
 			return
 		}
@@ -275,7 +298,128 @@ func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
 	}
 	mutex.Lock()
 	defer mutex.Unlock()
-	if imports != 2 || bad != 0 || lists < 4 || creates != 2 || sub2Creates != 1 || forwards == 0 || scopeChecks != 0 || optionReads != 6 {
-		t.Fatalf("inventory imports=%d, list=%d CPA create=%d CPA usage=%d Sub2API create=%d scope=%d options=%d unexpected=%d", imports, lists, creates, forwards, sub2Creates, scopeChecks, optionReads, bad)
+	if imports != 2 || bad != 0 || lists < 4 || creates != 2 || sub2Creates != 1 || sub2Deletes != 1 || forwards == 0 || scopeChecks != 0 || optionReads != 6 {
+		t.Fatalf("inventory imports=%d, list=%d CPA create=%d CPA usage=%d Sub2API create=%d delete=%d scope=%d options=%d unexpected=%d", imports, lists, creates, forwards, sub2Creates, sub2Deletes, scopeChecks, optionReads, bad)
+	}
+}
+
+func testInventoryManagementKeyRetryBrowser(t *testing.T) {
+	assets := inventoryBrowserAssets(t, "inventory-key-retry.jsx")
+	app := newManualInventoryTestServer(t)
+	app.initializeIntegrationSettings()
+	var rejected, saved, unexpected atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != scopedImportEndpoint {
+			unexpected.Add(1)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		switch r.Header.Get("x-api-key") {
+		case fixtureScopedKey:
+			rejected.Add(1)
+			w.WriteHeader(http.StatusUnauthorized)
+		case rotatedScopedKey:
+			var request struct{ Content string }
+			var grant map[string]any
+			if json.NewDecoder(r.Body).Decode(&request) != nil || json.Unmarshal([]byte(request.Content), &grant) != nil ||
+				grant["refresh_token"] != "synthetic-refresh-key-retry" {
+				t.Error("retry uploaded a different grant")
+			}
+			writeScopedReceipt(w, "created", int(saved.Add(1)))
+		default:
+			unexpected.Add(1)
+			w.WriteHeader(http.StatusForbidden)
+		}
+	}))
+	defer target.Close()
+	service := map[string]any{"baseUrl": target.URL, "adminApiKey": fixtureScopedKey}
+	for _, call := range []struct {
+		method, path string
+		input        map[string]any
+	}{
+		{http.MethodPut, "/api/integration-settings/sub2api", map[string]any{"revision": 0, "config": service}},
+		{http.MethodPost, "/api/sub2api/monitor", map[string]any{"protectedRevision": 1, "config": service}},
+	} {
+		if response := frontendRequest(app, call.method, call.path, call.input, "test"); response.Code != http.StatusOK {
+			t.Fatal("fixture configuration", response.Code)
+		}
+	}
+	retry := importManualSub2Credential(t, app, "key-retry")
+	remove := importManualSub2Credential(t, app, "key-remove")
+	testsupport.LegacyPendingStock(t, app.cfg.OutputRoot, retry.ID)
+	testsupport.LegacyPendingStock(t, app.cfg.OutputRoot, remove.ID)
+	// Reproduce a row left on disk by the old management-denial path.
+	// The browser's first upload must start from the recovered pending row.
+	const oldOp = "old-sub2api-denial"
+	if _, err := app.inventory.ClaimSelected(t.Context(), "sub2api", target.URL, 1, 1, oldOp, inventory.Selection{ID: remove.ID, Revision: remove.Revision}); err != nil {
+		t.Fatal(err)
+	}
+	for _, update := range []inventory.Update{
+		{State: "dispatching", Code: "upload_intent", Binding: "old-upload", Digest: strings.Repeat("1", 64)},
+		{State: "quarantined", Code: "management_denied"},
+	} {
+		if _, err := app.inventory.Transition(t.Context(), remove.ID, oldOp, update); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The previous process stopped after claiming this pending item, before
+	// writing any send intent. Its original queue choice is recoverable.
+	if _, err := app.inventory.ClaimSelected(t.Context(), "sub2api", target.URL, 1, 1, "interrupted-before-send", inventory.Selection{ID: retry.ID, Revision: retry.Revision}); err != nil {
+		t.Fatal("interrupted claim", err)
+	}
+	dir := inventoryBrowserScenario(t, assets, 390, "dark", app.Handler())
+	files, err := filepath.Glob(filepath.Join(dir, "oauth-*.json"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("expected one downloaded authorization, got %d: %v", len(files), err)
+	}
+	data, err := os.ReadFile(files[0])
+	if err != nil || !strings.Contains(string(data), "synthetic-refresh-key-retry") {
+		t.Fatal("download lost original credential", err)
+	}
+	result, err := app.inventory.Get(t.Context(), retry.ID)
+	if err != nil || result.State != "accepted" || result.RemoteID == "" {
+		t.Fatalf("missing save receipt: state %s, err %v", result.State, err)
+	}
+	deleted, err := app.inventory.Get(t.Context(), remove.ID)
+	if err != nil || deleted.RemovedAt.IsZero() || rejected.Load() != 2 || saved.Load() != 1 || unexpected.Load() != 0 {
+		t.Fatalf("wrong local or remote result: removed=%v denied=%d saved=%d unexpected=%d err=%v", !deleted.RemovedAt.IsZero(), rejected.Load(), saved.Load(), unexpected.Load(), err)
+	}
+}
+
+func testInventoryImportReloadBrowser(t *testing.T, committed bool) {
+	assets := inventoryBrowserAssets(t, "inventory-import-reload.jsx")
+	app := newManualInventoryTestServer(t)
+	var imports, reads atomic.Int32
+	handler := app.Handler()
+	inventoryBrowserScenario(t, assets, 390, "dark", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/inventory/imports" {
+			if imports.Add(1) > 1 {
+				handler.ServeHTTP(w, r)
+				return
+			}
+			if !committed {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			// Commit through the production handler, then lose the reply.
+			reply := httptest.NewRecorder()
+			handler.ServeHTTP(reply, r)
+			if reply.Code != http.StatusOK {
+				t.Errorf("import status %d", reply.Code)
+			}
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/inventory/imports/") {
+			reads.Add(1)
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	wantImports := int32(1)
+	if !committed {
+		wantImports++ // The operator explicitly starts a fresh batch after the 404.
+	}
+	if imports.Load() != wantImports || reads.Load() != 1 {
+		t.Fatalf("import writes %d, receipt reads %d", imports.Load(), reads.Load())
 	}
 }

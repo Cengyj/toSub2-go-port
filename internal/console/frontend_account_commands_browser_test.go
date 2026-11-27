@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
@@ -15,6 +16,8 @@ import (
 	"time"
 
 	"github.com/evanw/esbuild/pkg/api"
+
+	"tosub2-go-port/internal/replenish"
 )
 
 // Actual App/React lifecycles and DOM interactions, with loopback-only API
@@ -62,12 +65,16 @@ export function useConsoleConnection(){const state=actual();useEffect(()=>{const
 		theme string
 	}{{1440, "light"}, {390, "dark"}} {
 		t.Run(fmt.Sprintf("%d/%s", test.width, test.theme), func(t *testing.T) {
-			verifyAccountCommandsBrowser(t, assets, test.width, test.theme)
+			for _, scenario := range []string{"commands", "navigation"} {
+				t.Run(scenario, func(t *testing.T) {
+					verifyAccountCommandsBrowser(t, assets, test.width, test.theme, scenario)
+				})
+			}
 		})
 	}
 }
 
-func verifyAccountCommandsBrowser(t *testing.T, assets map[string][]byte, width int, theme string) {
+func verifyAccountCommandsBrowser(t *testing.T, assets map[string][]byte, width int, theme, scenario string) {
 	t.Helper()
 	var mu sync.Mutex
 	counts := map[string]int{}
@@ -86,7 +93,7 @@ func verifyAccountCommandsBrowser(t *testing.T, assets map[string][]byte, width 
 			switch r.URL.Path {
 			case "/":
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
-				fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><iframe title="Synthetic console" style="border:0;width:%dpx;height:844px" src="/app?width=%d&amp;theme=%s"></iframe>`, width, width, theme)
+				fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><iframe title="Synthetic console" style="border:0;width:%dpx;height:844px" src="/app?width=%d&amp;theme=%s&amp;scenario=%s"></iframe>`, width, width, theme, scenario)
 				return
 			case "/app":
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -105,7 +112,11 @@ func verifyAccountCommandsBrowser(t *testing.T, assets map[string][]byte, width 
 		write := func(value any) { _ = json.NewEncoder(w).Encode(value) }
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/bootstrap":
-			write(map[string]any{"token": "A", "features": map[string]bool{"sub2apiUpload": true, "bulkActions": true, "forceRelogin": true, "totpReset": true, "cancelAll": true}})
+			write(map[string]any{"token": "A", "features": map[string]bool{"sub2apiUpload": true, "bulkActions": true, "forceRelogin": true, "totpReset": true, "cancelAll": true, "credentialInventory": true}})
+		case "GET /api/inventory/items":
+			write(map[string]any{"items": []any{}, "total": 0, "counts": map[string]int{}})
+		case "GET /api/inventory/targets/cpa", "GET /api/inventory/targets/sub2api":
+			write(replenish.Status{Policy: replenish.DefaultPolicy()})
 		case "GET /api/jobs":
 			// A synthetic queued history entry outside the visible account rows
 			// enables the independent global cancellation command.
@@ -118,6 +129,11 @@ func verifyAccountCommandsBrowser(t *testing.T, assets map[string][]byte, width 
 			aggregate := map[string]int{"total": 0, "eligible": 0, "queued": 0, "active": 0, "coolingDown": 0, "unavailable": 0, "retryAfterSeconds": 0}
 			write(map[string]any{"enabled": false, "automatic": false, "refresh": aggregate, "selection": aggregate})
 		case "POST /api/mail-request-config":
+			if scenario == "navigation" {
+				w.WriteHeader(http.StatusBadRequest)
+				write(map[string]string{"error": "合成邮件配置未保存"})
+				return
+			}
 			write(map[string]bool{"ok": true})
 		case "POST /api/jobs/first/setup-2fa":
 			var body struct {
@@ -126,11 +142,21 @@ func verifyAccountCommandsBrowser(t *testing.T, assets map[string][]byte, width 
 			}
 			mu.Lock()
 			counts["totp"]++
+			number := counts["totp"]
 			if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&body) != nil || !body.Reset || body.Intent == "" || r.Header.Get("x-console-token") != "A" {
 				unexpected = append(unexpected, "invalid single TOTP request")
 			}
 			mu.Unlock()
-			write(map[string]any{"job": jobs[0], "outcome": "unknown"})
+			outcome := "unknown"
+			if scenario == "navigation" {
+				if number == 3 {
+					w.WriteHeader(http.StatusConflict)
+					write(map[string]string{"error": "合成账号已有进行中的 2FA 操作"})
+					return
+				}
+				outcome = "queued"
+			}
+			write(map[string]any{"job": jobs[0], "outcome": outcome})
 		case "POST /api/jobs/cancel-all":
 			mu.Lock()
 			counts["cancel"]++
@@ -219,7 +245,11 @@ func verifyAccountCommandsBrowser(t *testing.T, assets map[string][]byte, width 
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(unexpected) > 0 || counts["relogin"] != 3 || counts["upload"] != 2 || counts["import"] != 1 || counts["totp"] != 1 || counts["cancel"] != 1 {
+	expected := map[string]int{"relogin": 3, "upload": 2, "import": 1, "totp": 1, "cancel": 1}
+	if scenario == "navigation" {
+		expected = map[string]int{"totp": 3, "cancel": 1}
+	}
+	if len(unexpected) > 0 || !maps.Equal(counts, expected) {
 		t.Fatalf("unexpected requests or mutation replay: counts=%v, unexpected=%v", counts, unexpected)
 	}
 }
@@ -231,9 +261,21 @@ localStorage.setItem("tosub2.console.theme",params.get("theme"));location.hash="
 // Delay receipt delivery after draining the real loopback response. Holding an
 // open network request stalls Chromium's virtual clock, preventing UI timers.
 const rawFetch=window.fetch.bind(window),responseCounts={},held=new Map();
+const delayedReceipts = new Map([["/api/jobs/relogin-batch", ["relogin", 2]], ["/api/sub2api/upload", ["upload", 1]]]);
+if (params.get("scenario") === "navigation") {
+ delayedReceipts.set("/api/jobs/first/setup-2fa", ["totp", 2, 3]);
+ delayedReceipts.set("/api/jobs/cancel-all", ["cancel", 1]);
+}
 window.fetch=async (url,options)=>{
- const response=await rawFetch(url,options),kind=url==="/api/jobs/relogin-batch"?"relogin":url==="/api/sub2api/upload"?"upload":"";
- if(kind){const number=responseCounts[kind]=(responseCounts[kind]||0)+1;if(kind==="relogin"&&number===2||kind==="upload"&&number===1){const body=await response.json();Object.defineProperty(response,"json",{value:()=>new Promise(resolve=>held.set(kind,()=>resolve(body)))})}}
+ const response=await rawFetch(url,options),delay=delayedReceipts.get(url);
+ if (delay) {
+   const [kind, ...occurrences] = delay;
+   responseCounts[kind] = (responseCounts[kind] || 0) + 1;
+   if (occurrences.includes(responseCounts[kind])) {
+     const body = await response.json();
+     Object.defineProperty(response, "json", {value: () => new Promise(resolve => held.set(kind, () => resolve(body)))});
+   }
+ }
  return response;
 };
 async function release(kind){await waitFor(()=>held.get(kind),"delayed receipt missing: "+kind);held.get(kind)();held.delete(kind)}
@@ -247,8 +289,117 @@ async function ledger(kind,count){await waitFor(async()=>{const value=await fetc
 async function openRelogin(){const trigger=button("重登授权");trigger.focus();trigger.click();await waitFor(dialog,"relogin dialog missing");const rect=dialog().getBoundingClientRect();require(rect.left>=0&&rect.right<=innerWidth+1,"relogin dialog overflows viewport");require(document.documentElement.dataset.theme===params.get("theme"),"theme lost");return trigger}
 async function submitRelogin(){const submit=dialog().querySelector('button[type="submit"]');submit.click();submit.click();await sleep()}
 async function setToken(token){window.dispatchEvent(new CustomEvent("synthetic-console-token",{detail:token}));await waitFor(()=>document.documentElement.dataset.connectionGeneration===token,"token generation did not render")}
+const totpDialog=()=>one('[role="dialog"][aria-labelledby="totp-action-title"]');
+async function submitTotp() {
+ one('button[aria-label="重置 2FA first@example.invalid"]').click();
+ const modal = await waitFor(totpDialog, "single TOTP dialog missing");
+ const submit = modal.querySelector('button[type="submit"]');
+ submit.click();
+ submit.click();
+}
+async function submitCancelAll() {
+ one('button[aria-label="打开其他批量操作菜单"]').click();
+ (await waitFor(()=>button("停止全部"), "global cancellation entry missing")).click();
+ await waitFor(()=>one('[aria-labelledby="confirmation-title"]'), "cancel confirmation missing");
+ button("确认执行").click();
+}
+const visible = element => element?.checkVisibility();
+const feedback = (role, message) => [...document.querySelectorAll('[role="'+role+'"]')].find(node=>visible(node) && node.innerText.includes(message));
+async function openPage(label) {
+ if (innerWidth <= 768) {
+   one('button[aria-label="切换导航菜单"]').click();
+   await waitFor(()=>one('#main-navigation[aria-modal="true"]'), "mobile navigation did not open");
+ }
+ one('#main-navigation button[title="'+label+'"]').click();
+ await waitFor(()=>one('.topbar h1').innerText === label, "failed to switch to " + label);
+}
+async function checkNavigationFeedback() {
+ const receipt = "已加入 1 个账号的 2FA 流程";
+ const preferenceWarning = "浏览器未能记住本次选择";
+ const mailError = "合成邮件配置未保存";
+ const themeWarning = "主题已在本页生效，但浏览器未能保存";
+ const commandError = "操作回执不完整";
+
+ await submitTotp();
+ await waitFor(()=>feedback("status", receipt), "accepted TOTP not acknowledged on accounts");
+ require(!feedback("alert", mailError), "background mail error leaked into accounts");
+ await openPage("凭证管理");
+ await waitFor(()=>one('#inventory-panel-stock .stock-empty h3'), "inventory did not load");
+ require(!feedback("status", receipt), "completed TOTP receipt leaked into inventory");
+ await openPage("账号管理");
+ require(feedback("status", receipt), "original TOTP receipt missing when returning to accounts");
+ feedback("status", receipt).querySelector('button').click();
+ await waitFor(()=>!feedback("status", receipt), "TOTP receipt was not dismissed");
+
+ await submitTotp();
+ await waitFor(()=>held.has("totp"), "second TOTP response was not held");
+ // During modal submission a browser history/address change can still switch routes.
+ location.hash = "inventory";
+ await waitFor(()=>one('#inventory-panel-stock .stock-empty h3'), "inventory stock did not load during TOTP submission");
+ require(!visible(totpDialog()), "pending account dialog covers inventory");
+ one("#inventory-tab-policies").click();
+ const target = await waitFor(()=>one('select[aria-label="管理目标"]'), "inventory target selector missing");
+ target.focus();
+ require(document.activeElement === target, "hidden account dialog retained keyboard focus on inventory");
+ const save = Storage.prototype.setItem;
+ Storage.prototype.setItem = function(key, value) {
+   if (key === "tosub2.inventory-target-v1" || key === "tosub2.console.theme") throw new DOMException("Synthetic storage failure", "QuotaExceededError");
+   return save.call(this, key, value);
+ };
+ try {
+   target.value = "sub2api";
+   target.dispatchEvent(new Event("change", {bubbles:true}));
+   await waitFor(()=>feedback("status", preferenceWarning), "inventory preference warning missing");
+   const theme = one('select[aria-label="外观主题"]');
+   theme.value = "auto";
+   theme.dispatchEvent(new Event("change", {bubbles:true}));
+   await waitFor(()=>feedback("status", themeWarning), "global theme warning missing on inventory");
+ } finally { Storage.prototype.setItem = save; }
+ await release("totp");
+ await waitFor(()=>!sessionStorage.getItem("tosub2.totp-intent.first"), "late TOTP receipt was not consumed");
+ require(feedback("status", preferenceWarning) && !feedback("status", receipt), "late TOTP receipt replaced inventory feedback");
+ await openPage("账号管理");
+ await waitFor(()=>feedback("status", receipt), "late TOTP receipt missing on accounts");
+ require(!feedback("status", preferenceWarning), "inventory warning leaked into accounts");
+ require(feedback("status", themeWarning), "global theme warning missing on accounts");
+ await openPage("服务配置");
+ await waitFor(()=>feedback("alert", mailError), "background mail error missing on settings");
+ require(!feedback("status", receipt) && !feedback("status", preferenceWarning) && feedback("status", themeWarning), "settings displayed another page's receipt or hid global feedback");
+ await openPage("账号管理");
+ require(feedback("status", receipt) && !feedback("alert", mailError), "return from settings lost account receipt or leaked mail error");
+
+ one('input[aria-label="选择当前页全部任务"]').click();
+ await waitFor(()=>selected("first").checked && selected("second").checked, "account selection missing");
+ await submitCancelAll();
+ await waitFor(()=>held.has("cancel"), "cancellation response was not held");
+ await openPage("凭证管理");
+ await release("cancel");
+ // The originating account section stays mounted while hidden. Its toolbar becomes
+ // available again when the pending cancellation has processed its invalid response.
+ await waitFor(()=>!button("重登授权").disabled, "late cancellation error was not consumed");
+ require(!feedback("alert", commandError) && feedback("status", preferenceWarning), "delayed account error leaked into inventory or cleared its warning");
+ await openPage("账号管理");
+ await waitFor(()=>feedback("alert", commandError), "late cancellation error missing on accounts");
+ require(selected("first").checked && selected("second").checked, "navigation cleared original selection");
+
+ await submitTotp();
+ await waitFor(()=>held.has("totp"), "failed TOTP response was not held");
+ location.hash = "inventory";
+ await waitFor(()=>one("#inventory-tab-policies"), "inventory did not open during rejected TOTP submission");
+ await release("totp");
+ await waitFor(()=>!button("重登授权").disabled, "failed TOTP response was not consumed");
+ const rejection = "合成账号已有进行中的 2FA 操作";
+ require(!feedback("alert", rejection), "late TOTP rejection leaked into inventory");
+ await openPage("账号管理");
+ await waitFor(()=>feedback("alert", rejection), "late TOTP rejection missing on accounts");
+}
 (async()=>{
  await import("./src/main.jsx");await waitFor(()=>selected("first"),"accounts missing");require(innerWidth===Number(params.get("width")),"wrong viewport");
+ if (params.get("scenario") === "navigation") {
+   await checkNavigationFeedback();
+   await fetch("/capture",{method:"POST",body:JSON.stringify({ok:true})});
+   return;
+ }
  one('input[aria-label="选择当前页全部任务"]').click();await sleep();await openRelogin();await submitRelogin();
  await waitFor(()=>!dialog()&&document.body.textContent.includes("结果待核实"),"partial batch result not presented");require(!selected("first").checked&&selected("second").checked,"partial receipt lost an unconfirmed selection");await ledger("relogin",1);
  selected("first").click();await sleep();one('button[aria-label="上传 Sub2API"]').click();await ledger("upload",1);
@@ -262,9 +413,9 @@ async function setToken(token){window.dispatchEvent(new CustomEvent("synthetic-c
  await openRelogin();await submitRelogin();await waitFor(()=>dialog()?.textContent.includes("操作回执不完整"),"foreign-ID receipt was accepted");require(selected("first").checked&&selected("second").checked,"malformed receipt cleared account selection");await ledger("relogin",3);
  dialog().querySelector('button[aria-label="关闭重登授权窗口"]').click();await waitFor(()=>!dialog(),"malformed result dialog could not close");
  one('button[aria-label="上传 Sub2API"]').click();await waitFor(()=>document.body.textContent.includes("Sub2API · 部分同步 · 结果待核实"),"HTTP200 unknown upload not visible");require(selected("first").checked&&selected("second").checked,"aggregate partial upload invented success IDs");await ledger("upload",2);
- const totpDialog=()=>one('[role="dialog"][aria-labelledby="totp-action-title"]');one('button[aria-label="重置 2FA first@example.invalid"]').click();await waitFor(totpDialog,"single TOTP dialog missing");const intent=sessionStorage.getItem("tosub2.totp-intent.first");require(intent,"TOTP intent missing");const totpSubmit=totpDialog().querySelector('button[type="submit"]');totpSubmit.click();totpSubmit.click();
+ await submitTotp();const intent=sessionStorage.getItem("tosub2.totp-intent.first");require(intent,"TOTP intent missing");
  await waitFor(()=>totpDialog()?.textContent.includes("操作回执不完整"),"explicit unknown single TOTP receipt was acknowledged");require(sessionStorage.getItem("tosub2.totp-intent.first")===intent&&selected("first").checked&&selected("second").checked,"unknown single TOTP result cleared intent or selection");await ledger("totp",1);totpDialog().querySelector('button[aria-label="关闭窗口"]').click();await waitFor(()=>!totpDialog(),"TOTP error dialog did not close");
- one('button[aria-label="打开其他批量操作菜单"]').click();const stop=await waitFor(()=>button("停止全部"),"global cancellation entry missing");stop.click();await waitFor(()=>one('[aria-labelledby="confirmation-title"]'),"cancel confirmation missing");button("确认执行").click();
+ await submitCancelAll();
  await waitFor(()=>one('.global-error')?.textContent.includes("操作回执不完整"),"explicit unknown cancellation receipt was accepted");require(selected("first").checked&&selected("second").checked,"unknown cancellation cleared original selection");await ledger("cancel",1);
  button("批量导入").click();await waitFor(()=>one("#batch-input"),"import dialog missing");const input=one("#batch-input"),draft="new@example.invalid----  private password  \nnext@example.invalid";Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(input,draft);input.dispatchEvent(new Event("input",{bubbles:true}));await sleep();const submit=input.closest("form").querySelector('button[type="submit"]');submit.click();submit.click();
  await waitFor(()=>one('[aria-labelledby="batch-title"]')?.textContent.includes("避免重复导入"),"partial import did not retain recovery instructions");require(one("#batch-input").value===draft,"partial import lost private whitespace or draft");await ledger("import",1);

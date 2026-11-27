@@ -215,10 +215,14 @@ func (x *fixture) addWithExpiry(t *testing.T, n int, activate bool, expiry strin
 		if e != nil {
 			t.Fatal(e)
 		}
-		if activate {
-			out, e := x.repo.Activate(t.Context(), []inventory.Selection{{ID: i.ID, Revision: i.Revision}}, true)
-			if e != nil || out[0].State != "available" {
-				t.Fatalf("activate %v %v", out, e)
+		if r.Status == "saved" && (r.Code != "SAVED_AVAILABLE" || i.State != "available") {
+			t.Fatalf("new stock was not available: %s / %s", r.Code, i.State)
+		}
+		if !activate && r.Status == "saved" {
+			testsupport.LegacyPendingStock(t, x.svc.dataRoot, i.ID)
+			i, e = x.repo.Get(t.Context(), i.ID)
+			if e != nil || i.State != "pending" {
+				t.Fatal("legacy pending fixture", e)
 			}
 		}
 		items = append(items, i)
@@ -245,7 +249,7 @@ func TestDemandAndExplicitActivation(t *testing.T) {
 	remaining := 700
 	x.f.createdRemainingBP = &remaining
 	x.f.rows = []remote.Record{record("one", 500), record("two", 1000), record("three", 800)}
-	if r := x.act(t, "automatic"); r.Code != "inventory_empty" || x.f.creates != 0 || r.Observation == nil || r.Observation.Percent != 23 || r.Observation.CountLow || !r.Observation.QuotaLow {
+	if r := x.act(t, "automatic"); r.Code != "inventory_empty" || r.StockShortfall == nil || *r.StockShortfall != (StockShortfall{Total: 2, Pending: 2}) || x.f.creates != 0 || r.Observation == nil || r.Observation.Percent != 23 || r.Observation.CountLow || !r.Observation.QuotaLow {
 		t.Fatal(r)
 	}
 	for _, i := range items {
@@ -306,8 +310,10 @@ func TestUnresolvedDispatchSurvivesRestart(t *testing.T) {
 	}
 	x.f.rows[0].State = remote.Normal
 	x.f.rows[0].Week.Status = "missing"
+	// The known independent identity enters the count even though one
+	// quota window is missing. A separate available item can fill the gap.
 	r = x.act(t, "execute")
-	if r.Code != "verification_pending" || x.f.creates != 1 {
+	if r.Code != "upload_result_unknown" || x.f.creates != 2 || r.InitialObservation == nil || r.InitialObservation.Normal != 1 || r.InitialObservation.QuotaComplete {
 		t.Fatal(r)
 	}
 }
@@ -424,13 +430,13 @@ func prepareCleanup(t *testing.T) (*fixture, inventory.Item, *cleanupFixture) {
 }
 
 func TestCleanupManagementStageAndFence(t *testing.T) {
-	for _, rejected := range []error{remote.ErrManagementDenied, remote.ErrManagementLocked} {
+	for _, rejected := range []error{remote.ErrManagementForbidden, remote.ErrManagementLocked} {
 		for _, sent := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/sent=%t", code(rejected), sent), func(t *testing.T) {
 				x, item, f := prepareCleanup(t)
 				wantState, wantSends := "verified", 0
 				if sent {
-					f.receipt, wantState, wantSends = rejected, "quarantined", 1
+					f.receipt, wantSends = rejected, 1
 				} else {
 					f.preflight = rejected
 				}
@@ -441,13 +447,13 @@ func TestCleanupManagementStageAndFence(t *testing.T) {
 				}
 				reads := f.reads
 				f.preflight, f.receipt = nil, nil
-				if next := x.act(t, "automatic"); next.Code != r.Code || reads != f.reads {
-					t.Fatal("scheduled mutation crossed the saved management fence", next.Code)
+				if next := x.act(t, "automatic"); next.Code == r.Code || reads >= f.reads {
+					t.Fatal("scheduled check did not recover on the same connection", next.Code)
 				}
 				if observed := x.act(t, "observe"); observed.Observation == nil || !observed.Observation.Complete {
 					t.Fatal("explicit observation did not recheck target", observed.Code)
 				}
-				if next := x.act(t, "auto-cleanup"); next.Code != "cleanup_complete" || next.Cleaned != 1-wantSends {
+				if next := x.act(t, "auto-cleanup"); next.Code != "cleanup_complete" || next.Cleaned != 1 {
 					t.Fatal("target did not honor the ownership state after manual reconciliation", next)
 				}
 			})
@@ -480,8 +486,8 @@ func TestUncertainCleanupRecoversViaSingleResourceWithoutRepeatingDelete(t *test
 		t.Fatal(e)
 	}
 	f.rows = nil
-	f.absenceErr = remote.ErrManagementDenied
-	if checked := x.act(t, "observe"); checked.Code != "management_denied" || f.deletes != 1 || f.lookups != 1 {
+	f.absenceErr = remote.ErrManagementForbidden
+	if checked := x.act(t, "observe"); checked.Code != "management_forbidden" || f.deletes != 1 || f.lookups != 1 {
 		t.Fatal(checked, f.deletes, f.lookups)
 	}
 	got, e := x.repo.Get(t.Context(), item.ID)
@@ -489,8 +495,8 @@ func TestUncertainCleanupRecoversViaSingleResourceWithoutRepeatingDelete(t *test
 		t.Fatal("absence check failure erased recovery evidence", got.State, e)
 	}
 	f.absenceErr = nil
-	if again := x.act(t, "auto-cleanup"); again.Code != "management_denied" || f.lookups != 1 {
-		t.Fatal("automatic job crossed the management fence", again.Code)
+	if again := x.act(t, "auto-cleanup"); again.Code != "cleanup_complete" || f.lookups != 2 {
+		t.Fatal("automatic job did not retry the read-only absence check", again.Code)
 	}
 	x.act(t, "observe")
 	got, e = x.repo.Get(t.Context(), item.ID)
@@ -561,9 +567,9 @@ func TestConcurrentAdmissionAndPolicyChanges(t *testing.T) {
 func TestIncompleteManagementNeverMutates(t *testing.T) {
 	x := setup(t)
 	x.add(t, 1, true)
-	x.f.err = remote.ErrManagementDenied
+	x.f.err = remote.ErrManagementForbidden
 	r := x.act(t, "automatic")
-	if r.Code != "management_denied" || r.Observation.CountComplete || x.f.creates != 0 {
+	if r.Code != "management_forbidden" || r.Observation.CountComplete || x.f.creates != 0 {
 		t.Fatal(r)
 	}
 }

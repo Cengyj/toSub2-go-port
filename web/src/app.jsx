@@ -96,13 +96,18 @@ export function App() {
     pageJobIds, downloadableSelectedCount, allPageSelected, canDownloadSelected, canReauthorizeSelected, hasImportedSelected, forceReloginSelectedCount, canForceReloginSelected, uploadBlockedSelected, canUploadSelected, totpSetupSelectedCount, canSetupTotpSelected, totpResetSelectedCount, canResetTotpSelected, canAddPasswordSelected, toggleJobSelection, toggleAllOnPage } = accounts;
   const { uploadTarget, setUploadTarget, uploadTargetSaved, setUploadTargetSaved, selectUploadTarget } = useUploadPreference();
   const [activePage, setActivePage] = useState(() => ["accounts", "trash", "settings", "monitor", "inventory"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "accounts");
+  const accountFeedback = useNotice();
+  const inventoryFeedback = useNotice();
+  const settingsFeedback = useNotice();
+  const pageFeedback = { accounts: accountFeedback, inventory: inventoryFeedback, settings: settingsFeedback }[activePage];
+  const accountsActive = activePage === "accounts";
   const [settingsTab, setSettingsTab] = useState("overview");
   const inventoryGuardRef = useRef({busy: false, dirty: false});
   const [inventoryTarget, setInventoryTarget] = useState(() => readLocalSetting(INVENTORY_TARGET_PREFERENCE_KEY) === "sub2api" ? "sub2api" : "cpa");
   function selectInventoryTarget(value) {
     setInventoryTarget(value);
     if (!writeLocalTextSetting(INVENTORY_TARGET_PREFERENCE_KEY, value)) {
-      showNotice("已切换管理目标。浏览器未能记住本次选择。", "warning");
+      inventoryFeedback.showNotice("已切换管理目标。浏览器未能记住本次选择。", "warning");
     }
   }
   const [inventoryGuard, setInventoryGuard] = useState(inventoryGuardRef.current);
@@ -132,18 +137,12 @@ export function App() {
   const [filterText, setFilterText] = useState("");
   const [filterError, setFilterError] = useState("");
   const [emailFilter, setEmailFilter] = useState([]);
-  const [error, setActionError] = useState("");
-  function setError(message) {
-    setActionError(message);
-    if (message) clearNotice();
-  }
   const [accountInfoJob, setAccountInfoJob] = useState(null);
   const [insightJob, setInsightJob] = useState(null);
   const [qualityJob, setQualityJob] = useState(null);
-  const { message: uploadNotice, tone: noticeTone, showNotice, clearNotice } = useNotice();
   const sms = useSmsSettings({ token, features, activePage, settingsTab });
   const protectedStorage = features.protectedIntegrationSettings === true;
-  const mail = useMailSettings({ token, onError: setError, protectedStorage });
+  const mail = useMailSettings({ token, onError: settingsFeedback.setError, protectedStorage });
   const sub2api = useSub2ApiSettings({ token, enabled: features.sub2apiMonitor, activePage, settingsTab, protectedStorage });
   const proxy = useProxySettings({ token, protectedStorage });
   const { value: accountProxyUrl, draft: proxyDraft, setDraft: setProxyDraft, save: saveAccountProxy } = proxy;
@@ -165,7 +164,7 @@ export function App() {
     setAccountInfoJob(null);
     setExpandedJobId(null);
     setBrowserSettingsError("");
-    showNotice(protectedStorage ? "已清除当前浏览器的主题和操作偏好；服务端安全配置、账号与后台功能保持不变。" : "已清除当前浏览器保存的网页配置及账号操作偏好。服务端数据请通过本地服务清理操作删除。", "success");
+    settingsFeedback.showNotice(protectedStorage ? "已清除当前浏览器的主题和操作偏好；服务端安全配置、账号与后台功能保持不变。" : "已清除当前浏览器保存的网页配置及账号操作偏好。服务端数据请通过本地服务清理操作删除。", "success");
   }
 
   const refreshAccounts = useAccountPolling({ token, page, emailFilter, setJobs, setJobSelectionIndex, setPagination, setStats, setConnected, setPage, setConnectionError });
@@ -197,18 +196,18 @@ export function App() {
   } });
   const quality = useAccountQuality({ token, enabled: features.accountQuality === true, ids: jobs.map(job => job.id), selectedIds: [...selectedJobIds], detailId: qualityJob?.id, active: activePage === "accounts", context: activePage });
   async function checkQuality(ids = null, options) {
-    setError("");
+    accountFeedback.setError("");
     try {
       const data = ids === null ? await quality.submitAll() : await quality.submit(ids, options);
-      if (data) { const notice = describeQualityReceipt(data); showNotice(notice.text, notice.tone, notice); }
-    } catch (requestError) { setError(requestError.message); }
+      if (data) { const notice = describeQualityReceipt(data); accountFeedback.showNotice(notice.text, notice.tone, notice); }
+    } catch (requestError) { accountFeedback.setError(requestError.message); }
   }
   async function refreshInsights(ids) {
-    setError("");
+    accountFeedback.setError("");
     try {
       const data = await insights.submit(ids);
-      if (data) { const notice = describeInsightSubmission(data); showNotice(notice.text, notice.tone, notice); }
-    } catch (requestError) { setError(requestError.message); }
+      if (data) { const notice = describeInsightSubmission(data); accountFeedback.showNotice(notice.text, notice.tone, notice); }
+    } catch (requestError) { accountFeedback.setError(requestError.message); }
   }
 
   const sub2Configured = hasSub2ApiConnection(sub2api.settings);
@@ -222,7 +221,7 @@ export function App() {
 
   const commands = useAccountCommands({ token, features, accounts: { ...accounts, refresh: refreshAccounts },
     settings: { proxy, mail, sub2api, cpa, uploadTargets, uploadTarget, selectUploadTarget },
-    feedback: { setError, showNotice }, confirm, trash, headingRef: accountsHeadingRef,
+    feedback: accountFeedback, confirm, trash, headingRef: accountsHeadingRef,
     navigation: { imported() { setEmailFilter([]); setFilterText(""); }, configure(target) { if (navigatePage("settings") !== false) selectSettingsSection(target); } },
   });
   const { email, setEmail, batchOpen, setBatchOpen, batchText, setBatchText, batchFormat, setBatchFormat, batchBusy, batchError, setBatchError, batchAction,
@@ -342,28 +341,20 @@ export function App() {
         {connectionError && (
           <div className="global-notice warning" role="status"><CircleAlert size={17} /><span>状态同步暂时中断：{connectionError}。页面保留最近一次数据。</span></div>
         )}
-        {sub2api.monitorConnectionError && !connectionError && !(activePage === "monitor" && monitorTarget === "cpa") && (
+        {sub2api.monitorConnectionError && !connectionError && (activePage === "monitor" && monitorTarget === "sub2api" || activePage === "settings" && settingsSection === "sub2api") && (
           <div className="global-notice warning" role="status"><CircleAlert size={17} /><span>Sub2API 监控状态暂未更新：{sub2api.monitorConnectionError}。页面保留最近一次巡检结果。</span></div>
         )}
         {activePage === "accounts" && insights.summaryError && !connectionError && <div className="global-notice warning" role="status"><CircleAlert size={17} /><span>账号查询摘要暂未更新：{insights.summaryError}。页面保留最近一次结果。</span></div>}
-        {error && (
-          <div className="global-error" role="alert">
-            <CircleAlert size={17} />
-            <span>{error}</span>
-            <button type="button" onClick={() => setError("")} title="关闭"><X size={16} /></button>
+        {pageFeedback?.message && (
+          <div className={pageFeedback.tone === "error" ? "global-error" : `global-notice ${pageFeedback.tone}`} role={pageFeedback.tone === "error" ? "alert" : "status"}>
+            {pageFeedback.tone === "success" ? <Check size={17} /> : ["error", "warning"].includes(pageFeedback.tone) ? <CircleAlert size={17} /> : pageFeedback.tone === "active" ? <LoaderCircle className="spin" size={17} /> : <FileText size={17} />}
+            <span>{pageFeedback.message}</span>
+            <button type="button" onClick={pageFeedback.clearNotice} title="关闭"><X size={16} /></button>
           </div>
         )}
-        {uploadNotice && (
-          <div className={`global-notice ${noticeTone}`} role="status">
-            {noticeTone === "success" ? <Check size={17} /> : noticeTone === "warning" ? <CircleAlert size={17} /> : noticeTone === "active" ? <LoaderCircle className="spin" size={17} /> : <FileText size={17} />}
-            <span>{uploadNotice}</span>
-            <button type="button" onClick={clearNotice} title="关闭"><X size={16} /></button>
-          </div>
-        )}
-
 
       {trash.notice && ["accounts", "trash"].includes(activePage) && <div className={"global-notice " + trash.notice.tone} role="status"><span>{trash.notice.message}</span><button type="button" onClick={trash.clearNotice} title="关闭"><X size={16} /></button></div>}
-      <section className="accounts-section" aria-label="账号管理" hidden={activePage !== "accounts"}>
+      <section className="accounts-section" aria-label="账号管理" hidden={!accountsActive}>
         <AccountsOverview stats={stats} total={pagination.totalAll ?? pagination.total}
           insightsEnabled={features.accountInsights === true && insights.settingsLoaded && insights.settings.enabled}
           refreshSummary={insights.refreshSummary}
@@ -542,7 +533,7 @@ export function App() {
                     token={token}
                     expanded={expandedJobId === job.id}
                     onToggleLogs={() => setExpandedJobId((current) => current === job.id ? null : job.id)}
-                    onError={setError}
+                    onError={accountFeedback.setError}
                     selected={selectedJobIds.has(job.id)}
                     onToggleSelected={() => toggleJobSelection(job.id)}
                     selectionSupported={Boolean(features.bulkActions)}
@@ -621,10 +612,10 @@ export function App() {
           </section>
         </DialogFrame>
       )}
-      {totpAction && <TotpActionDialog uploadTarget={uploadTarget} onUploadTargetChange={selectUploadTarget} uploadTargets={uploadTargets} uploadTargetSaved={uploadTargetSaved} action={totpAction} logoutAvailable={Boolean(features.logoutAllDevicesAfterTotp)} reloginAvailable={Boolean(features.forceRelogin)} uploadAvailable={uploadAvailable} uploadConfigured={uploadConfigured} onConfigureUpload={(target = uploadTarget) => { setTotpAction(null); if (navigatePage("settings") !== false) selectSettingsSection(target); }} onSubmit={submitTotpAction} onClose={() => setTotpAction(null)} />}
-      {manualUploadAction && <ManualUploadDialog action={manualUploadAction} targets={uploadTargets} problem={manualUploadProblem(manualUploadAction.ids, manualUploadAction.target)} onTargetChange={setManualUploadTarget} onSubmit={submitManualUpload} onClose={() => setManualUploadAction(null)} onConfigure={target => { setManualUploadAction(null); if (navigatePage("settings") !== false) selectSettingsSection(target); }} onReloadCPA={cpa.reload} cpaLoading={cpa.loading || cpa.saving} />}
-      {reloginAction && <ReloginActionDialog uploadTarget={uploadTarget} onUploadTargetChange={selectUploadTarget} uploadTargets={uploadTargets} uploadTargetSaved={uploadTargetSaved} action={reloginAction} uploadAvailable={Boolean(features.reloginAutoUpload && uploadAvailable)} uploadConfigured={uploadConfigured} onConfigureUpload={(target = uploadTarget) => { setReloginAction(null); if (navigatePage("settings") !== false) selectSettingsSection(target); }} onSubmit={submitReloginAction} onClose={() => setReloginAction(null)} />}
-      {accountInfoJob && <AccountInfoDialog key={JSON.stringify([token, accountInfoJob.id])} job={accountInfoJob} token={token} insightSnapshot={insights.snapshots[accountInfoJob.id]} onExpirationSaved={(updatedJob) => {
+      {totpAction && <TotpActionDialog visible={accountsActive} uploadTarget={uploadTarget} onUploadTargetChange={selectUploadTarget} uploadTargets={uploadTargets} uploadTargetSaved={uploadTargetSaved} action={totpAction} logoutAvailable={Boolean(features.logoutAllDevicesAfterTotp)} reloginAvailable={Boolean(features.forceRelogin)} uploadAvailable={uploadAvailable} uploadConfigured={uploadConfigured} onConfigureUpload={(target = uploadTarget) => { setTotpAction(null); if (navigatePage("settings") !== false) selectSettingsSection(target); }} onSubmit={submitTotpAction} onClose={() => setTotpAction(null)} />}
+      {accountsActive && manualUploadAction && <ManualUploadDialog action={manualUploadAction} targets={uploadTargets} problem={manualUploadProblem(manualUploadAction.ids, manualUploadAction.target)} onTargetChange={setManualUploadTarget} onSubmit={submitManualUpload} onClose={() => setManualUploadAction(null)} onConfigure={target => { setManualUploadAction(null); if (navigatePage("settings") !== false) selectSettingsSection(target); }} onReloadCPA={cpa.reload} cpaLoading={cpa.loading || cpa.saving} />}
+      {reloginAction && <ReloginActionDialog visible={accountsActive} uploadTarget={uploadTarget} onUploadTargetChange={selectUploadTarget} uploadTargets={uploadTargets} uploadTargetSaved={uploadTargetSaved} action={reloginAction} uploadAvailable={Boolean(features.reloginAutoUpload && uploadAvailable)} uploadConfigured={uploadConfigured} onConfigureUpload={(target = uploadTarget) => { setReloginAction(null); if (navigatePage("settings") !== false) selectSettingsSection(target); }} onSubmit={submitReloginAction} onClose={() => setReloginAction(null)} />}
+      {accountsActive && accountInfoJob && <AccountInfoDialog key={JSON.stringify([token, accountInfoJob.id])} job={accountInfoJob} token={token} insightSnapshot={insights.snapshots[accountInfoJob.id]} onExpirationSaved={(updatedJob) => {
         refreshAccounts.invalidate?.();
         const adopt = current => current?.id === updatedJob.id && subscriptionResponseIsCurrent(updatedJob, accountInfoJob, current) ? { ...current, ...updatedJob } : current;
         setJobs(current => current.map(adopt));
@@ -632,8 +623,8 @@ export function App() {
         setAccountInfoJob(adopt);
         refreshAccounts();
       }} onClose={() => setAccountInfoJob(null)} />}
-      {insightJob && <AccountInsightsDialog key={insightJob.id} job={jobs.find(job => job.id === insightJob.id) || insightJob} token={token} initialSnapshot={insights.snapshots[insightJob.id]} qualitySnapshot={features.accountQuality === true ? quality.snapshots[insightJob.id] : undefined} insights={insights} subscriptionAvailable={features.accountSubscription === true} subscriptionRefreshState={subscriptions.states[insightJob.id]} onRefreshSubscription={() => subscriptions.refresh(insightJob)} onClose={() => setInsightJob(null)} />}
-      {qualityJob && features.accountQuality === true && <AccountQualityDialog key={qualityJob.id} job={jobs.find(job => job.id === qualityJob.id) || qualityJob} quality={quality} onClose={() => setQualityJob(null)} onCheck={options => checkQuality([qualityJob.id], options)} />}
+      {accountsActive && insightJob && <AccountInsightsDialog key={insightJob.id} job={jobs.find(job => job.id === insightJob.id) || insightJob} token={token} initialSnapshot={insights.snapshots[insightJob.id]} qualitySnapshot={features.accountQuality === true ? quality.snapshots[insightJob.id] : undefined} insights={insights} subscriptionAvailable={features.accountSubscription === true} subscriptionRefreshState={subscriptions.states[insightJob.id]} onRefreshSubscription={() => subscriptions.refresh(insightJob)} onClose={() => setInsightJob(null)} />}
+      {accountsActive && qualityJob && features.accountQuality === true && <AccountQualityDialog key={qualityJob.id} job={jobs.find(job => job.id === qualityJob.id) || qualityJob} quality={quality} onClose={() => setQualityJob(null)} onCheck={options => checkQuality([qualityJob.id], options)} />}
       {activePage === "settings" && <ConfigurationPage cpaAvailable={features.cpaUpload === true} cpa={cpa} qualityAvailable={features.accountQuality === true} quality={quality} trashAvailable={features.accountTrash === true} trashSettings={trash.settings} section={settingsSection} onSectionChange={selectSettingsSection} dirty={settingsDirty} saving={settingsSaving} sms={sms.provider} mail={mail.settings} sub2api={sub2api.settings} proxy={accountProxyUrl} proxyDraft={proxyDraft} onProxyDraftChange={setProxyDraft} onProxySave={saveAccountProxy} proxyProtection={proxy.protection} theme={theme} onThemeChange={setTheme} onClear={clearBrowserSettings} clearDisabled={batchBusy || Boolean(batchAction) || settingsSaving} clearError={browserSettingsError} insightSettings={insights.settings} insightSettingsLoaded={insights.settingsLoaded} insightSettingsError={insights.settingsError} unconfirmed={settingsSection === "insights" && insights.uncertain || settingsSection === "trash" && (trash.uncertain || trash.persistenceUnconfirmed) || settingsSection === "quality" && quality.uncertain || settingsSection === "cpa" && cpa.uncertain}>
         {settingsSection === "overview" && <MaintenanceSettings maintenance={maintenance} />}
         {settingsSection === "cpa" && features.cpaUpload === true && <CPASettings cpa={cpa} />}
@@ -651,7 +642,7 @@ export function App() {
         available={monitorAvailable} targetAvailability={{ sub2api: features.sub2apiMonitor === true, cpa: features.cpaUpload === true }}
         checkDisabled={poolMonitor.dirty || poolMonitor.uncertain || poolMonitor.conflict || poolMonitor.saving || !poolMonitor.loaded}
         queryOverview={<AccountInsightsMonitor embedded insights={insights} onConfigure={() => { if (navigatePage("settings") !== false) selectSettingsSection("insights"); }} />} />}
-      {batchOpen && (
+      {accountsActive && batchOpen && (
         <DialogFrame onClose={() => setBatchOpen(false)} busy={batchBusy}>
           <form className="batch-dialog" onSubmit={createBatch} role="dialog" aria-modal="true" aria-labelledby="batch-title">
             <div className="dialog-header">
@@ -701,7 +692,7 @@ export function App() {
           </form>
         </DialogFrame>
       )}
-      {filterOpen && (
+      {accountsActive && filterOpen && (
         <DialogFrame onClose={() => setFilterOpen(false)}>
           <form className="batch-dialog filter-dialog" onSubmit={applyEmailFilter} role="dialog" aria-modal="true" aria-labelledby="filter-title">
             <div className="dialog-header">

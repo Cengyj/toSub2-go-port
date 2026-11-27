@@ -191,7 +191,7 @@ func (r *Repository) RecoverRotation(ctx context.Context, id, opID string) (Item
 		return Item{}, err
 	}
 	i := rec.Item
-	if (i.State != "refreshing" && i.State != "refresh_unknown" && i.State != "refresh_save_pending") || i.OperationID != opID {
+	if !i.RemovalRequestedAt.IsZero() || (i.State != "refreshing" && i.State != "refresh_unknown" && i.State != "refresh_save_pending") || i.OperationID != opID {
 		return Item{}, ErrConflict
 	}
 	return r.finishRotation(ctx, rec)

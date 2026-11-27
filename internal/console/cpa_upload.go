@@ -142,14 +142,24 @@ func (s *Server) uploadCPA(w http.ResponseWriter, r *http.Request) {
 				err = s.jobs.CheckTOTPExportContext(ctx, item.id)
 			}
 		}
+		var finish func(error) error
 		if err == nil {
-			err = application.BeginCPAUpload(ctx, s.inventory, cfg.BaseURL, item.account, &item.file)
+			finish, err = application.BeginCPAUpload(ctx, s.inventory, cfg.BaseURL, item.account, &item.file)
 		}
 		message = logging.SafeError(err)
 		if err == nil {
 			attempted++
 			err = client.Upload(ctx, item.file)
 			message = cpa.SafeError(err)
+			if finishErr := finish(err); finishErr != nil {
+				if err == nil {
+					confirmed++
+					results = append(results, map[string]any{"id": item.id, "outcome": "succeeded"})
+					failed, message = true, "CPA 已确认保存，本地使用记录未能更新"
+					continue
+				}
+				message += "，本地使用记录未能更新"
+			}
 		}
 		if err != nil {
 			failed, uncertain = true, cpa.IsMutationOutcomeUnknown(err)

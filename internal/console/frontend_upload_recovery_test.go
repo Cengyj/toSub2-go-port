@@ -27,6 +27,22 @@ assert(!result.text.includes("自动重试"), "unknown recovery invited replay")
 `)
 }
 
+func TestFrontendUploadShowsVerifiedRecoveryAndConfirmedWrites(t *testing.T) {
+	vm := frontendBrowserVM(t, "jobPresentation")
+	frontendPollingRun(t, vm, `
+const recovered = Browser.describeUpload({ok:true,result:{created:0,updated:2,success:2,restored:1,recovery_unconfirmed:0}});
+assert(recovered.tone==="success" && recovered.text.includes("更新 2 条") && recovered.text.includes("已恢复 1 个账号"),"verified recovery count missing");
+const cpa = Browser.describeUpload({ok:true,result:{success:2,updated:2,restored:1}},{target:"cpa"});
+assert(cpa.text==="确认推送 2 条","CPA push acquired a Sub2API repair outcome");
+const receipt = {created:0,updated:1,success:0,recovery_unconfirmed:1,failed:0,unknown:0};
+const result = Browser.describeUpload({ok:false,outcome:"partial",uncertain:false,result:receipt});
+assert(result.label==="凭证已更新 · 状态待核实" && result.tone==="warning","lost confirmed credential overwrite");
+assert(result.text.includes("更新 1 条") && result.text.includes("1 个账号的状态待核实") && result.text.includes("无需重新上传") && !result.text.includes("重复创建") && !result.text.includes("失败 1 条") && !result.text.includes("结果未知 1 条"),"recovery uncertainty became a failed or unknown credential write");
+const mixed = Browser.describeUpload({ok:false,result:{created:1,updated:2,success:2,restored:1,recovery_unconfirmed:1}});
+assert(mixed.label==="部分同步 · 状态恢复待核实" && mixed.text.includes("新增 1 条") && mixed.text.includes("更新 2 条") && mixed.text.includes("已恢复 1 个账号") && mixed.text.includes("1 个账号的状态待核实"),"mixed result lost individual recovery outcomes");
+`)
+}
+
 func TestFrontendUploadCompletedAndLegacyResultsRemainCompatible(t *testing.T) {
 	vm := frontendBrowserVM(t, "jobPresentation")
 	frontendPollingRun(t, vm, `

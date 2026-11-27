@@ -16,6 +16,7 @@ import (
 	"tosub2-go-port/internal/protocol"
 	"tosub2-go-port/internal/replenish"
 	"tosub2-go-port/internal/sub2api"
+	"tosub2-go-port/internal/testsupport"
 )
 
 func TestInventoryManualUploadAdmission(t *testing.T) {
@@ -79,8 +80,8 @@ func importManualSub2Credential(t *testing.T, s *Server, name string) inventory.
 		t.Fatal("synthetic import failed", err)
 	}
 	item, err := s.inventory.Get(t.Context(), batch.Results[0].ID)
-	if err != nil || item.State != "pending" {
-		t.Fatal("selected credential was not awaiting activation", err)
+	if err != nil || item.State != "available" {
+		t.Fatal("new credential was not available", err)
 	}
 	return item
 }
@@ -178,11 +179,11 @@ func TestManualSub2UploadUsesSavedTargetDespiteAutomaticScope(t *testing.T) {
 	resp = frontendRequest(s, http.MethodPost, path+"execute", request, "test")
 	var automatic replenish.Run
 	if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &automatic) != nil ||
-		automatic.Code != "scoped_identity_unavailable" || automatic.Dispatched != 0 || len(automatic.Claims) != 0 || writes.Load() != 0 {
-		t.Fatalf("automatic execution did not preserve its identity check, status=%d code=%s", resp.Code, automatic.Code)
+		automatic.Code != "satisfied" || automatic.Dispatched != 0 || len(automatic.Claims) != 0 || writes.Load() != 0 {
+		t.Fatalf("automatic count rule acted despite two visible records, status=%d code=%s", resp.Code, automatic.Code)
 	}
 	if o := automatic.Observation; o == nil || !o.Complete || o.ObservedRecords == nil || *o.ObservedRecords != 2 ||
-		o.Abnormal != 2 || !o.CountLow || o.ScopeMismatch != nil || scopes.Load() != 0 {
+		o.Abnormal != 2 || o.Normal != 0 || o.CountLow || !o.CountComplete || o.CountBasis != "visible_oauth_records" || o.QuotaComplete || o.ScopeMismatch != nil || scopes.Load() != 0 {
 		t.Fatal("expected two disabled OAuth records in the selected group, independent of platform-wide monitoring")
 	}
 	listCount, scopeCount := lists.Load(), scopes.Load()
@@ -202,7 +203,7 @@ func TestManualSub2UploadUsesSavedTargetDespiteAutomaticScope(t *testing.T) {
 		resp = frontendRequest(s, http.MethodPost, path+"manual-upload", request, "test")
 		var manual replenish.Run
 		if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &manual) != nil ||
-			manual.Code != "verification_pending" || manual.Dispatched != 1 || manual.Accepted != 1 || manual.Pending != 1 ||
+			manual.Code != "manual_upload_complete" || manual.Dispatched != 1 || manual.Accepted != 1 || manual.Pending != 1 ||
 			len(manual.Results) != 1 || manual.Results[0].ID != item.ID || manual.Results[0].State != "accepted" ||
 			lists.Load() != listCount || scopes.Load() != scopeCount || writes.Load() != 1 {
 			t.Fatalf("manual receipt status=%d code=%s lists=%d scopes=%d writes=%d", resp.Code, manual.Code, lists.Load(), scopes.Load(), writes.Load())
@@ -223,8 +224,8 @@ func TestManualSub2UploadUsesSavedTargetDespiteAutomaticScope(t *testing.T) {
 	resp = frontendRequest(s, http.MethodPost, path+"manual-upload", request, "test")
 	var repeated replenish.Run
 	if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &repeated) != nil ||
-		len(repeated.Results) != 1 || repeated.Results[0].Code != "state_conflict" || writes.Load() != 1 {
-		t.Fatalf("accepted credential could be used again, status=%d code=%s writes=%d", resp.Code, repeated.Code, writes.Load())
+		len(repeated.Results) != 1 || repeated.Accepted != 1 || repeated.Results[0].State != "accepted" || writes.Load() != 2 {
+		t.Fatalf("explicit new upload did not receive a second receipt, status=%d code=%s writes=%d", resp.Code, repeated.Code, writes.Load())
 	}
 }
 
@@ -265,8 +266,99 @@ func TestManualSub2UploadAmbiguousReceiptStopsNamedBatch(t *testing.T) {
 		t.Fatal("ambiguous creation did not preserve the unresolved intent", err)
 	}
 	current, err = s.inventory.Get(t.Context(), second.ID)
-	if err != nil || current.State != "pending" || current.Revision != second.Revision {
+	if err != nil || current.State != "available" || current.Revision != second.Revision {
 		t.Fatal("second selected credential was touched", err)
+	}
+}
+
+func TestManualSub2ManagementFailureAllowsLocalManagementAndRetry(t *testing.T) {
+	s := newManualInventoryTestServer(t)
+	var attempts, saved, deletes atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			deletes.Add(1)
+		}
+		if r.Method != http.MethodPost || r.URL.Path != scopedImportEndpoint {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		attempts.Add(1)
+		if r.Header.Get("x-api-key") != rotatedScopedKey {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		writeScopedReceipt(w, "created", int(saved.Add(1)))
+	}))
+	defer target.Close()
+	configure := func(key string) {
+		t.Helper()
+		if err := s.configureMonitor(sub2api.Config{BaseURL: target.URL, APIKey: key}, false, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	upload := func(op string, picks []inventory.Selection) replenish.Run {
+		t.Helper()
+		input := map[string]any{"operationId": op, "configRevision": s.inventoryConnection("sub2api").Revision, "policyRevision": 0, "ids": picks}
+		resp := frontendRequest(s, http.MethodPost, "/api/inventory/targets/sub2api/manual-upload", input, "test")
+		var run replenish.Run
+		if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &run) != nil {
+			t.Fatalf("upload receipt HTTP %d", resp.Code)
+		}
+		return run
+	}
+	for _, state := range []string{"pending", "available", "paused"} {
+		t.Run(state, func(t *testing.T) {
+			configure(fixtureScopedKey)
+			item := importManualSub2Credential(t, s, "wrong-key-"+state)
+			if state == "pending" {
+				testsupport.LegacyPendingStock(t, s.cfg.OutputRoot, item.ID)
+			}
+			pick := []inventory.Selection{{ID: item.ID, Revision: item.Revision}}
+			if state != "pending" {
+				changes, err := s.inventory.Activate(t.Context(), pick, true)
+				if err != nil || changes[0].State != "available" {
+					t.Fatal("fixture activation", err)
+				}
+				pick[0].Revision = changes[0].Revision
+				if state == "paused" {
+					changes, err = s.inventory.Activate(t.Context(), pick, false)
+					if err != nil || changes[0].State != "paused" {
+						t.Fatal("fixture pause", err)
+					}
+					pick[0].Revision = changes[0].Revision
+				}
+			}
+			before := attempts.Load()
+			failed := upload("bad-"+state, pick)
+			item, err := s.inventory.Get(t.Context(), item.ID)
+			if err != nil || item.State != state || len(failed.Results) != 1 || failed.Accepted != 0 || attempts.Load() != before+1 {
+				t.Fatalf("401 lost initial state %s or sent incorrect requests: state %s, code %s, requests %d, err %v", state, item.State, failed.Code, attempts.Load()-before, err)
+			}
+			pick[0].Revision = item.Revision
+			response := frontendRequest(s, http.MethodGet, "/api/inventory/items/"+item.ID+"/download", nil, "test")
+			if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "synthetic-refresh-wrong-key-"+state) {
+				t.Fatal("local material unavailable after rejected upload", response.Code)
+			}
+			if state == "paused" {
+				response = frontendRequest(s, http.MethodPost, "/api/inventory/removal", map[string]any{"ids": pick}, "test")
+				if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "LOCAL_REMOVED") || attempts.Load() != before+1 || deletes.Load() != 0 {
+					t.Fatal("local deletion did not complete independently", response.Code)
+				}
+				return
+			}
+			configure(rotatedScopedKey)
+			for range 2 {
+				run := upload("retry-"+state, pick)
+				if run.Accepted != 1 || len(run.Results) != 1 || run.Results[0].ID != item.ID || attempts.Load() != before+2 {
+					t.Fatalf("corrected key or replay error: code %s, attempts %d", run.Code, attempts.Load()-before)
+				}
+			}
+			response = frontendRequest(s, http.MethodGet, "/api/inventory/items/"+item.ID+"/download", nil, "test")
+			if response.Code != http.StatusOK {
+				t.Fatal("local material unavailable after remote save", response.Code)
+			}
+		})
 	}
 }
 
@@ -333,7 +425,7 @@ func TestManualCPAUploadLostReceiptStopsNamedBatch(t *testing.T) {
 		}
 	}
 	item, err := s.inventory.Get(t.Context(), selected[1].ID)
-	if err != nil || item.State != "pending" || item.Revision != selected[1].Revision {
-		t.Fatal("second pending credential was touched", err)
+	if err != nil || item.State != "available" || item.Revision != selected[1].Revision {
+		t.Fatal("second available credential was touched", err)
 	}
 }

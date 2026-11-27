@@ -253,6 +253,12 @@ func (r *Repository) cachedRecord(ctx context.Context, id string) (record, error
 	default:
 		return record{}, ErrUnavailable
 	}
+	// Upgrade the read projection without a separate migration write. The next
+	// ordinary item commit persists it under the same revision check and lease.
+	if saved.Item.State == "quarantined" && (saved.Item.Code == "management_denied" || saved.Item.Code == "management_locked") && saved.Item.RemovalRequestedAt.IsZero() {
+		r.restoreRejectedUpload(ctx, &saved)
+		i = saved.Item
+	}
 	if i.LastClaimAt.IsZero() {
 		// Earlier schema-1 files only recorded claim time in the event list.
 		for _, event := range slices.Backward(i.History) {
@@ -286,6 +292,7 @@ func (r *Repository) Get(ctx context.Context, id string) (Item, error) {
 			return Item{}, ErrUncertain
 		}
 	}
+	saved.Item.Actions = saved.Item.ActionsForLocalMaterial()
 	return saved.Item, err
 }
 func (r *Repository) save(ctx context.Context, saved record, state, code string) (Item, error) {
@@ -295,18 +302,23 @@ func (r *Repository) save(ctx context.Context, saved record, state, code string)
 	if state == "claimed" && code == "CLAIMED" {
 		item.LastClaimAt = at
 	}
-	item.History = append(item.History, Event{
+	item.Actions = LocalActions{}
+	item.History = append(item.History, item.event(at, state, code))
+	if err := r.writeRecord(ctx, r.itemPath(item.ID), saved); err != nil {
+		return Item{}, err
+	}
+	item.Actions = item.ActionsForLocalMaterial()
+	return *item, nil
+}
+func (item Item) event(at time.Time, state, code string) Event {
+	return Event{
 		At: at, State: state, Code: code, OperationID: item.OperationID, Target: item.Target, Instance: item.Instance,
 		RemoteID: item.RemoteID, Binding: item.Binding, Digest: item.Digest, Generation: item.Generation,
 		ConfigVersion: item.ConfigVersion, PolicyVersion: item.PolicyVersion, CleanupOperationID: item.CleanupOperationID,
 		CleanupConfigVersion: item.CleanupConfigVersion, CleanupPolicyVersion: item.CleanupPolicyVersion,
-	})
-	if err := r.writeRecord(ctx, r.itemPath(item.ID), saved); err != nil {
-		return Item{}, err
 	}
-	return *item, nil
 }
-func (r *Repository) scan(ctx context.Context) ([]Item, error) {
+func (r *Repository) scan(ctx context.Context, history bool) ([]Item, error) {
 	if r == nil || r.root == "" {
 		return nil, ErrUnavailable
 	}
@@ -336,7 +348,12 @@ func (r *Repository) scan(ctx context.Context) ([]Item, error) {
 		if err != nil {
 			return nil, err
 		}
-		saved.Item.History = nil
+		saved.Item.Actions = saved.Item.ActionsForLocalMaterial()
+		if history {
+			saved.Item.History = slices.Clone(saved.Item.History)
+		} else {
+			saved.Item.History = nil
+		}
 		saved.Item.Compatible = slices.Clone(saved.Item.Compatible)
 		result = append(result, saved.Item)
 	}
@@ -345,7 +362,7 @@ func (r *Repository) scan(ctx context.Context) ([]Item, error) {
 
 // Snapshot reads every public projection once. No protected material is opened.
 // Any later mutation must still compare the live item's revision or operation.
-func (r *Repository) Snapshot(ctx context.Context) ([]Item, error) { return r.scan(ctx) }
+func (r *Repository) Snapshot(ctx context.Context) ([]Item, error) { return r.scan(ctx, true) }
 
 func (r *Repository) List(ctx context.Context, q Query) (Page, error) {
 	if q.Page < 0 || q.PageSize < 0 || q.PageSize > 200 || q.Page > 10000000 {
@@ -357,7 +374,7 @@ func (r *Repository) List(ctx context.Context, q Query) (Page, error) {
 	if q.PageSize == 0 {
 		q.PageSize = 25
 	}
-	all, err := r.scan(ctx)
+	all, err := r.scan(ctx, false)
 	if err != nil {
 		return Page{}, err
 	}

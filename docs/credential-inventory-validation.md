@@ -1,5 +1,7 @@
 # 凭证库存验收记录
 
+2026-11-26 的行为变化、当前验收和导入测量见[本轮优化记录](inventory-optimization-progress.md)。下列有日期的结果保留当时的行为与限制。
+
 2026-11-25 在 Chrome 中通过服务配置切换 Sub2API 号池。服务配置未选号池时，巡检只返回未分组的 OAuth 账号。保存号池 7、8 并重新巡检后，同时属于两个号池的账号只计一次，范围外的账号和 API Key 均被排除。合成手动上传使用同一组已保存号池，每轮运行记录保留当时的号池范围。
 
 2026-11-25 的库存回归使用 Sub2API 2.25.0 受限协议夹具。两条 OAuth 与三条 API Key 同处 OpenAI 平台时，完整观察返回两条凭证，选中号池 7 后返回一条。管理密钥仅有账号读取权限也可完成观察。Chrome 通过行内“上传”提交合成凭证，目标收到服务配置中的两个号池、并发 6 和显式优先级 0。行内“删除”仅移除本地材料。受限创建回执确认保存，额度与授权状态另行核实。下文较早的记录保留当时的目标协议与验收范围。
@@ -16,11 +18,11 @@ CPA 回环夹具接收第一条文件后返回缺少业务回执的 HTTP 200。�
 
 ## 复现浏览器验收
 
-在仓库根目录运行以下命令。其他安装位置使用对应 Chromium 可执行文件的绝对路径。省略 `-upload-browser` 时 Go 会报告跳过这两个测试。
+在仓库根目录运行以下命令。其他安装位置使用对应 Chromium 可执行文件的绝对路径。省略 `-upload-browser` 时 Go 会跳过这四组浏览器测试。
 
 ```sh
 inventory_browser='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
-go test -race -count=1 -v -run '^TestFrontendInventory(Protocol|Removal)?InBrowser$' \
+go test -race -count=1 -v -run '^TestFrontendInventory(Protocol|Removal|Policy)?InBrowser$' \
   ./internal/console -args -upload-browser "$inventory_browser"
 ```
 

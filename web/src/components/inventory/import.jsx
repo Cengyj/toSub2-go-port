@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { CheckCircle2, ChevronDown, CircleAlert, FileText, FolderInput, History, ListPlus, LoaderCircle, Plus, X } from "lucide-react";
 import { DialogFrame } from "../ui.jsx";
 import { useInventoryAction } from "../../hooks/inventory.js";
@@ -7,7 +7,7 @@ import { readImportPreview } from "../../lib/inventoryImportPreview.js";
 import { CopyButton, Notice } from "./common.jsx";
 import "./import.css";
 
-const rowStatus = {saved: "已保存，待加入自动补充库存", duplicate: "重复导入", rejected: "已拒绝", conflict: "授权冲突", save_pending: "保存结果待核实"};
+const rowStatus = {saved: "已保存到本地", duplicate: "重复导入", rejected: "已拒绝", conflict: "授权冲突", save_pending: "保存结果待核实"};
 const batchStatus = {complete: "批次处理完成", partial: "批次部分保存", pending: "批次待核实", rejected: "批次已拒绝"};
 const limitFiles = 64;
 const limitBytes = 8 * 1024 * 1024;
@@ -139,11 +139,18 @@ function FileQueue({selection, summary, disabled, onRemove, addButton}) {
 function FilePicker({selection, summary, disabled, dragging, onAdd, onRemove}) {
   const input = useRef(null);
   const picker = useRef(null);
+  const returnFocus = useRef(null);
+  useLayoutEffect(() => {
+    if (returnFocus.current) {
+      (returnFocus.current.isConnected ? returnFocus.current : picker.current)?.focus();
+      returnFocus.current = null;
+    }
+  }, [selection.items]);
   const queued = selection.items.length > 0;
   function remove(event, key) {
     const row = event.currentTarget.closest("li");
     const other = row.nextElementSibling || row.previousElementSibling;
-    (other?.querySelector("button") || picker.current)?.focus();
+    returnFocus.current = other?.querySelector("button") || picker.current;
     onRemove(key);
   }
   const choose = () => input.current?.click();
@@ -194,6 +201,7 @@ export function BatchReceipt({batch}) {
   if (!batch) return null;
   const counts = new Map();
   for (const row of batch.results) counts.set(row.status, (counts.get(row.status) || 0) + 1);
+  const joined = batch.results.filter(row => row.status === "saved" && row.code === "SAVED_AVAILABLE").length;
   const complete = batch.status === "complete";
   const ResultIcon = complete ? CheckCircle2 : CircleAlert;
   const labels = {saved: "已保存", duplicate: "重复", rejected: "已拒绝", conflict: "授权冲突", save_pending: "待核实"};
@@ -206,14 +214,22 @@ export function BatchReceipt({batch}) {
     </div>
     <ul className="inventory-import-result-counts" aria-label="批次处理摘要">
       {Object.entries(labels).filter(([status]) => counts.has(status)).map(([status, label]) =>
-        <li key={status} data-status={status}><span>{label}</span><strong>{counts.get(status)}</strong></li>)}
+        <li key={status} data-status={status}><span>{status === "saved" && joined === counts.get(status) ? "已加入自动补充" : label}</span><strong>{counts.get(status)}</strong></li>)}
     </ul>
     <details className="inventory-import-receipt-rows" open={!complete || undefined}>
       <summary>逐项回执（{batch.results.length}）<ChevronDown size={15} aria-hidden="true"/></summary>
-      <ol aria-label="逐项导入回执">{batch.results.map(result => <li key={result.fileIndex + "/" + result.itemIndex} data-status={result.status}>
-        <span>文件 {result.fileIndex}{result.itemIndex > 0 ? " · 第 " + result.itemIndex + " 项" : " · 文件结构"}</span>
-        <div>{rowStatus[result.status]}{["save_pending", "rejected", "conflict"].includes(result.status) && result.code && <small>{reasonText(result.code)}</small>}</div>
-      </li>)}</ol>
+      <ol aria-label="逐项导入回执">{batch.results.map(result => {
+        const savedLabel = result.status === "saved" && ({
+          SAVED_AVAILABLE: "已加入自动补充库存",
+          SAVED_PENDING_ACTIVATION: "已保存，待加入自动补充库存",
+        })[result.code];
+        return <li key={result.fileIndex + "/" + result.itemIndex} data-status={result.status}>
+          <span>文件 {result.fileIndex}{result.itemIndex > 0 ? " · 第 " + result.itemIndex + " 项" : " · 文件结构"}</span>
+          <div>{savedLabel || rowStatus[result.status]}
+            {result.code && !savedLabel && result.status !== "duplicate" && <small>{reasonText(result.code)}</small>}
+          </div>
+        </li>;
+      })}</ol>
     </details>
     <div className="inventory-import-batch-id">
       <span>批次编号</span><code>{batch.id}</code><CopyButton value={batch.id}>复制批次编号</CopyButton>
@@ -221,15 +237,15 @@ export function BatchReceipt({batch}) {
   </div>;
 }
 
-export function ImportDialog({token, lastId, initiallyUncertain, initialFiles = [], onSettlement, onBatch, onReceipt, onClose, onActivity}) {
+export function ImportDialog({token, pendingId, expectedFiles = 0, initialFiles = [], onPending, onReceipt, onClose, onActivity}) {
   const dialog = useRef(null);
-  const submittedFiles = useRef(0);
-  const [selection, setSelection] = useState(() => initiallyUncertain ? emptySelection : appendFiles(emptySelection, initialFiles));
+  const submittedFiles = useRef(expectedFiles);
+  const [selection, setSelection] = useState(() => pendingId ? emptySelection : appendFiles(emptySelection, initialFiles));
   useFilePreviews(selection, setSelection);
-  const [id, setId] = useState(lastId || "");
+  const [id, setId] = useState(pendingId || "");
   const [batch, setBatch] = useState(null);
   const [error, setError] = useState("");
-  const [uncertain, setUncertain] = useState(initiallyUncertain);
+  const [uncertain, setUncertain] = useState(!!pendingId);
   const [resumeAllowed, setResumeAllowed] = useState(false);
   const [lookupOpen, setLookupOpen] = useState(false);
   const [requestKind, setRequestKind] = useState("saving");
@@ -303,17 +319,18 @@ export function ImportDialog({token, lastId, initiallyUncertain, initialFiles = 
   }
   function received(value, expected) {
     if (!matchesBatch(value, expected, submittedFiles.current)) {
-      setUncertain(true); onSettlement(expected);
+      setUncertain(true); onPending(expected, submittedFiles.current);
       setBatch(null); setResumeAllowed(false); setSelection(emptySelection); setLookupOpen(false);
       setError("批次编号或逐项回执不完整，请按原批次编号重新读取。");
       return;
     }
     setBatch(value);
     const waiting = value.status === "pending" || value.results?.some(row => row.status === "save_pending");
-    setUncertain(!!waiting); onSettlement(waiting ? value.id : "");
+    setUncertain(!!waiting); onPending(waiting ? value.id : "", submittedFiles.current);
     setResumeAllowed(!!waiting);
     setSelection(emptySelection); setLookupOpen(false);
-    onReceipt(value);
+    // A manual lookup stays open so the user can read the historical receipt.
+    onReceipt(value, value.status === "complete" && submittedFiles.current > 0);
   }
   function submit(event) {
     event.preventDefault();
@@ -331,10 +348,10 @@ export function ImportDialog({token, lastId, initiallyUncertain, initialFiles = 
     setRequestKind("saving");
     setSelection(emptySelection);
     setId(batchId); setBatch(null); setError(""); setResumeAllowed(false);
-    onBatch(batchId);
+    onPending(batchId, count);
     void action.perform(() => inventoryRequest(token, "imports", {method: "POST", body: form}), value => received(value, batchId), problem => {
       const waiting = resuming || problem.uncertain;
-      setUncertain(waiting); onSettlement(waiting ? batchId : "");
+      setUncertain(waiting); onPending(waiting ? batchId : "", count);
       setError(safeFailure(problem));
     });
   }
@@ -348,8 +365,13 @@ export function ImportDialog({token, lastId, initiallyUncertain, initialFiles = 
       setError(safeFailure(problem));
     });
   }
+  const canStartAnother = settled || (uncertain && resumeAllowed && !count);
   function startAnother() {
-    if (!settled || action.busy) return;
+    if (!canStartAnother || action.busy) return;
+    if (uncertain) {
+      onPending("");
+      setUncertain(false);
+    }
     submittedFiles.current = 0;
     setSelection(emptySelection); setBatch(null); setLookupOpen(false); setError("");
     setResumeAllowed(false); setDragging(false); dragDepth.current = 0;
@@ -359,7 +381,7 @@ export function ImportDialog({token, lastId, initiallyUncertain, initialFiles = 
       onDragEnter={handleDrag} onDragOver={handleDrag} onDragLeave={handleDrag} onDrop={handleDrag}>
       <header className="dialog-header">
         <div><h2 id="inventory-import-title">导入 OAuth 凭证</h2>
-          <span id="inventory-import-hint">存入 CPA 与 Sub2API 共享库存，保存后待启用</span>
+          <span id="inventory-import-hint">新凭证默认加入自动补充，派发时使用目标服务的分组和代理配置。</span>
         </div>
         <button type="button" className="icon-button" disabled={action.busy} onClick={onClose} aria-label="关闭导入弹窗" title="关闭"><X size={18} aria-hidden="true"/></button>
       </header>
@@ -373,7 +395,7 @@ export function ImportDialog({token, lastId, initiallyUncertain, initialFiles = 
         <div className="inventory-import-batch-id"><span>批次编号</span><code>{id}</code></div>
       </div>}
       {!action.busy && <Notice warning>{error}</Notice>}
-      {uncertain && resumeAllowed && !action.busy && <p className="inventory-import-resume-hint">按原顺序选择原批次文件，可继续保存待核实的条目。</p>}
+      {uncertain && resumeAllowed && !action.busy && <p className="inventory-import-resume-hint">按原顺序选择原文件可继续此批次。也可开始新批次，原批次仍可按编号核对。</p>}
       {canChoose && <FilePicker selection={selection} summary={summary} disabled={false} dragging={dragging} onAdd={add} onRemove={remove}/>}
       {stage === "choose" && <div className="inventory-import-lookup" hidden={!lookupOpen}>
         <form id="inventory-import-lookup-form" onSubmit={verify}>
@@ -390,7 +412,7 @@ export function ImportDialog({token, lastId, initiallyUncertain, initialFiles = 
         {canChoose && count > 0 && <button type="button" className="primary-button" disabled={summary.pending > 0} onClick={submit}>
           <ListPlus size={16} aria-hidden="true"/>{importLabel(summary, uncertain)}</button>}
         {stage === "recovery" && !count && <button type="button" className="primary-button" onClick={verify}><History size={15} aria-hidden="true"/>读取批次回执</button>}
-        {settled && !action.busy && <button type="button" className="primary-button" onClick={startAnother}><Plus size={15} aria-hidden="true"/>继续导入</button>}
+        {canStartAnother && !action.busy && <button type="button" className={settled ? "primary-button" : "secondary-button"} onClick={startAnother}><Plus size={15} aria-hidden="true"/>{settled ? "继续导入" : "开始新批次"}</button>}
       </footer>
     </section>
   </DialogFrame>;

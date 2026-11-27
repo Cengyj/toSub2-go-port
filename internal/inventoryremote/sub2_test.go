@@ -265,8 +265,10 @@ func TestSubPaginationAndManagerErrorsFenceCreation(t *testing.T) {
 			want := ErrIncomplete
 			if bad == "manager_423" {
 				want = ErrManagementLocked
-			} else if strings.HasPrefix(bad, "manager_") {
-				want = ErrManagementDenied
+			} else if bad == "manager_401" {
+				want = ErrManagementUnauthorized
+			} else if bad == "manager_403" {
+				want = ErrManagementForbidden
 			}
 			if !errors.Is(e, ErrUnsent) || !errors.Is(e, want) || mutations.Load() != 0 {
 				t.Fatalf("calls %d error %v", mutations.Load(), e)
@@ -283,7 +285,7 @@ func TestScopedSingleImportReceipt(t *testing.T) {
 	}{
 		{"created", nil, 1}, {"unknown", ErrOutcomeUnknown, 1}, {"updated", ErrOutcomeUnknown, 1}, {"wrong_account", ErrOutcomeUnknown, 1},
 		{"rejected", ErrRejected, 1}, {"item_rejected", ErrRejected, 1}, {"commit_uncertain", ErrOutcomeUnknown, 1},
-		{"opaque_oauth", ErrScopedIdentity, 0}, {"changed", ErrUnsent, 0},
+		{"opaque_oauth", nil, 1}, {"changed", ErrUnsent, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var posts atomic.Int32

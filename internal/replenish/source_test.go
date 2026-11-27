@@ -130,10 +130,6 @@ func TestSub2OAuthScopeReplacesCachedOperationsComparison(t *testing.T) {
 			if err != nil || after.Observation == nil || after.Observation.Unknown != 1 || after.Observation.CountComplete || after.LastRun == nil || after.LastRun.OperationID != run.OperationID {
 				t.Fatal("fresh result not published", err)
 			}
-			var fence string
-			if err := read(x.svc.path("sub2api", "management-denied"), &fence); err != nil || fence != "" {
-				t.Fatal("obsolete comparison still blocks the next run", err)
-			}
 			history, _, err := x.svc.Runs("sub2api", oldRun.OperationID, 1, 1)
 			if err != nil || len(history) != 1 || history[0].Code != oldCode || history[0].Observation == nil {
 				t.Fatal("historical receipt lost", err)
@@ -145,7 +141,7 @@ func TestSub2OAuthScopeReplacesCachedOperationsComparison(t *testing.T) {
 	}
 }
 
-func TestSub2ManagementRejectionStillRequiresNewObservation(t *testing.T) {
+func TestSub2OldManagementRejectionDoesNotFenceNextRun(t *testing.T) {
 	for _, code := range []string{"management_denied", "management_locked"} {
 		t.Run(code, func(t *testing.T) {
 			x := setup(t)
@@ -153,8 +149,8 @@ func TestSub2ManagementRejectionStillRequiresNewObservation(t *testing.T) {
 				t.Fatal(err)
 			}
 			blocked, err := x.svc.Act(t.Context(), "sub2api", "execute", newID(), 0, x.c.Revision)
-			if err != nil || blocked.Code != code || blocked.Observation != nil || x.f.creates > 0 {
-				t.Fatal("management rejection ignored", blocked.Code, err)
+			if err != nil || blocked.Code != "inventory_empty" || blocked.Observation == nil || x.f.creates > 0 {
+				t.Fatal("legacy rejection blocked the next check", blocked.Code, err)
 			}
 			read, err := x.svc.Act(t.Context(), "sub2api", "observe", newID(), 0, x.c.Revision)
 			if err != nil || read.Code != "count_low" || read.Observation == nil || !read.Observation.Complete {
@@ -297,8 +293,8 @@ func TestSourceScopeManualProofAndGroup(t *testing.T) {
 	check("sub2api", []remote.Record{manual}, 0, nil)
 	raw := observation([]remote.Record{{RemoteID: "42", InScope: true, State: remote.Unknown}})
 	raw.IdentitiesRedacted = true
-	if scoped, err := x.svc.scopeObservation(t.Context(), "sub2api", p, x.c, raw, nil); !errors.Is(err, ErrProjectIdentity) || scoped.Complete {
-		t.Fatal("historical project upload disappeared from a redacted scope")
+	if scoped, err := x.svc.scopeObservation(t.Context(), "sub2api", p, x.c, raw, nil); err != nil || !scoped.Complete || scoped.Records[0].InScope {
+		t.Fatal("a missing marker and unknown remote ID were treated as project evidence")
 	}
 }
 
@@ -325,7 +321,7 @@ func TestSourceScopeExcludesExistingLinkFromProject(t *testing.T) {
 	}
 }
 
-func TestScopedSub2IdentityChangeStopsInventoryBeforeSend(t *testing.T) {
+func TestScopedSub2CountGapClosingStopsInventoryBeforeSend(t *testing.T) {
 	x := setup(t)
 	stock := x.add(t, 1, true)
 	var reads, writes atomic.Int32
@@ -354,13 +350,13 @@ func TestScopedSub2IdentityChangeStopsInventoryBeforeSend(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := DefaultPolicy()
-	p.SourceScope, p.TargetCount, p.ConfigRevision = SourceProject, 1, x.c.Revision
+	p.SourceScope, p.TargetCount, p.ConfigRevision = SourceAll, 1, x.c.Revision
 	p, err = x.svc.Save(t.Context(), "sub2api", p)
 	if err != nil {
 		t.Fatal(err)
 	}
 	run, err := x.svc.Act(t.Context(), "sub2api", "execute", newID(), p.Revision, x.c.Revision)
-	if err != nil || writes.Load() != 0 || run.Code != "scoped_identity_unavailable" || run.Dispatched != 0 {
+	if err != nil || writes.Load() != 0 || run.Code != "gap_rechecked" || run.Dispatched != 0 {
 		t.Fatal("scope changed at send boundary", run.Code, writes.Load(), err)
 	}
 	for _, item := range stock {

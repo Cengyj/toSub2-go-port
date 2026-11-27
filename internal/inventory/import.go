@@ -56,18 +56,54 @@ func (r *Repository) Batch(ctx context.Context, id string) (Batch, error) {
 			continue
 		}
 		rec, err := r.load(ctx, x.ID)
-		if err == nil && rec.Item.BatchID == id && rec.Item.FileIndex == x.FileIndex && rec.Item.ItemIndex == x.ItemIndex && rec.Item.State != "save_pending" {
-			if err := r.syncDirectory(filepath.Dir(r.itemPath(x.ID))); err != nil {
-				saved.Batch.Results[k].Code = "COMMIT_UNCERTAIN"
-				continue
+		if err == nil {
+			if recovered, ok := r.settledImport(rec.Item, id, x); ok {
+				saved.Batch.Results[k] = recovered
 			}
-			saved.Batch.Results[k].Status = "saved"
-			saved.Batch.Results[k].Code = "SAVED_PENDING_ACTIVATION"
 		}
 	}
 	saved.Batch.Status = batchStatus(saved.Batch.Results)
 	return saved.Batch, nil
 }
+
+// After a lost batch commit, recover the outcome of this reservation. A
+// subsequent activation, upload or removal may already have changed the item.
+func (r *Repository) settledImport(i Item, batch string, x ImportResult) (ImportResult, bool) {
+	if i.BatchID != batch || i.FileIndex != x.FileIndex || i.ItemIndex != x.ItemIndex {
+		return x, false
+	}
+	for n := len(i.History) - 1; n >= 0; n-- {
+		e := i.History[n]
+		if e.State != "save_pending" {
+			continue
+		}
+		switch e.Code {
+		case "IMPORT_RESERVED", "LOCAL_RESTORE_PENDING", "LEGACY_UPLOAD_INTENT", "LEGACY_UPLOAD_SAVED":
+		default:
+			continue
+		}
+		for _, entry := range i.History[n+1:] {
+			switch entry.Code {
+			case "SAVED_AVAILABLE", "SAVED_PENDING_ACTIVATION", "LOCAL_MATERIAL_RESTORED", "refresh_rejected", "LEGACY_UPLOAD_INTENT", "LEGACY_UPLOAD_SAVED":
+				x.Status, x.Code = "saved", entry.Code
+			case "LOCAL_REMOVAL_PENDING", "LOCAL_REMOVED":
+				x.Status, x.Code = "rejected", entry.Code
+			default:
+				continue
+			}
+			if x.Code == "LOCAL_REMOVAL_PENDING" && !i.RemovedAt.IsZero() {
+				x.Code = "LOCAL_REMOVED"
+			}
+			if err := r.syncDirectory(filepath.Dir(r.itemPath(i.ID))); err != nil {
+				x.Status, x.Code = "save_pending", "COMMIT_UNCERTAIN"
+			}
+			return x, true
+		}
+		return x, false
+	}
+	return x, false
+}
+
 func batchStatus(xs []ImportResult) string {
 	var good, bad, pending int
 	for _, x := range xs {
@@ -228,7 +264,11 @@ func (r *Repository) recordAliases(ctx context.Context, id string, keys []string
 			return err
 		}
 	}
-	// A previous call might have failed to flush its last visible alias.
+	// writeRecord flushes the common alias directory after each new file.
+	// A replay with only existing aliases still has to confirm that directory.
+	if len(keys) > 0 {
+		return nil
+	}
 	return r.syncDirectory(filepath.Dir(r.aliasPath("x")))
 }
 func (r *Repository) importOne(ctx context.Context, batchID string, p planned) ImportResult {
@@ -253,20 +293,25 @@ func (r *Repository) importOne(ctx context.Context, batchID string, p planned) I
 		if id != c.item.ID || len(fresh) != len(c.aliases) {
 			return resultError(result, ErrConflict)
 		}
-		priorUse, err := r.priorMaterialUse(ctx, c.item, c.material)
+		prior, err := r.priorMaterialUse(ctx, c.item, c.material)
 		if err != nil {
 			return resultError(result, err)
 		}
-		if priorUse != "" {
-			result.Status, result.Code = "conflict", priorUse
-			result.ID = ""
+		if prior == "LEGACY_REFRESH_INTENT" {
+			// The exact refresh token has already been exchanged. A subsequent
+			// import of the new token may still establish this identity.
+			result.ID, result.Status, result.Code = "", "conflict", prior
 			return result
+		}
+		reservation := "IMPORT_RESERVED"
+		if prior != "" {
+			reservation = prior
 		}
 		i := c.item
 		i.BatchID, i.ImportedAt, i.Generation = batchID, r.clock(), 1
 		rec = record{Schema: 1, Item: i, Fingerprint: c.fingerprint, MaterialOp: batchID}
 		// The dormant reservation precedes aliases and protected material.
-		saved, e := r.save(ctx, rec, "save_pending", "IMPORT_RESERVED")
+		saved, e := r.save(ctx, rec, "save_pending", reservation)
 		if e != nil {
 			return resultError(result, e)
 		}
@@ -275,6 +320,9 @@ func (r *Repository) importOne(ctx context.Context, batchID string, p planned) I
 		return resultError(result, err)
 	default:
 		result.ID = id
+		if recovered, settled := r.settledImport(rec.Item, batchID, result); settled {
+			return recovered
+		}
 		samePerson := rec.Item.Workspace == c.item.Workspace &&
 			(rec.Item.UserID == c.item.UserID && c.item.UserID != "" || rec.Item.Email == c.item.Email && (rec.Item.UserID == "" || c.item.UserID == ""))
 		if rec.Fingerprint != c.fingerprint || !samePerson {
@@ -285,19 +333,16 @@ func (r *Repository) importOne(ctx context.Context, batchID string, p planned) I
 				result.Status, result.Code = "conflict", "LOCAL_REMOVAL_PENDING"
 				return result
 			}
-			if !canRestoreRemoved(rec.Item) {
-				result.Status, result.Code = "duplicate", "REMOVED_GRANT_RETAINED"
-				return result
-			}
-			// Only a never-claimed exact grant can be imported again. This is
-			// a new dormant local reservation, not a reset of remote ownership.
+			// Reserve the visible row before sealing the replacement, so an
+			// interrupted restore can be completed or removed after a restart.
 			rec.Schema, rec.MaterialOp = 1, batchID
-			rec.Item.RemovalRequestedAt, rec.Item.RemovedAt = c.item.RemovalRequestedAt, c.item.RemovedAt
-			rec.Item.BatchID, rec.Item.FileIndex, rec.Item.ItemIndex = batchID, result.FileIndex, result.ItemIndex
-			rec.Item.Source, rec.Item.ScopedReferences = c.item.Source, c.item.ScopedReferences
-			rec.Item.Compatible, rec.Item.ExpiresAt, rec.Item.Plan = c.item.Compatible, c.item.ExpiresAt, c.item.Plan
-			rec.Item.UseTargetSettings, rec.Item.EnabledAt = false, c.item.EnabledAt
-			saved, err := r.save(ctx, rec, "save_pending", "IMPORT_RESERVED")
+			i := &rec.Item
+			i.RemovalRequestedAt, i.RemovedAt = c.item.RemovalRequestedAt, c.item.RemovedAt
+			i.BatchID, i.FileIndex, i.ItemIndex = batchID, result.FileIndex, result.ItemIndex
+			i.Source, i.ScopedReferences = c.item.Source, c.item.ScopedReferences
+			i.Compatible, i.ExpiresAt, i.Plan = c.item.Compatible, c.item.ExpiresAt, c.item.Plan
+			i.UseTargetSettings = i.ScopedReferences && i.UseTargetSettings
+			saved, err := r.save(ctx, rec, "save_pending", "LOCAL_RESTORE_PENDING")
 			if err != nil {
 				return resultError(result, err)
 			}
@@ -307,11 +352,7 @@ func (r *Repository) importOne(ctx context.Context, batchID string, p planned) I
 			if err := r.syncDirectory(filepath.Dir(r.itemPath(id))); err != nil {
 				return resultError(result, ErrUncertain)
 			}
-			if rec.Item.BatchID == batchID && rec.Item.FileIndex == result.FileIndex && rec.Item.ItemIndex == result.ItemIndex {
-				result.Status, result.Code = "saved", "SAVED_PENDING_ACTIVATION"
-			} else {
-				result.Status, result.Code = "duplicate", "DUPLICATE_GRANT"
-			}
+			result.Status, result.Code = "duplicate", "DUPLICATE_GRANT"
 			return result
 		}
 		if rec.Item.BatchID != batchID || rec.Item.ItemIndex != result.ItemIndex || rec.Item.FileIndex != result.FileIndex {
@@ -323,14 +364,15 @@ func (r *Repository) importOne(ctx context.Context, batchID string, p planned) I
 		return resultError(result, err)
 	}
 	m := c.material
-	m.ID, m.OperationID = id, batchID
+	m.ID, m.Generation, m.OperationID = id, rec.Item.Generation, batchID
 	if err = r.seal(ctx, m); err != nil {
 		return resultError(result, err)
 	}
-	if _, err = r.save(ctx, rec, "pending", "SAVED_PENDING_ACTIVATION"); err != nil {
+	item, err := r.finishImport(ctx, rec)
+	if err != nil {
 		return resultError(result, err)
 	}
-	result.Status, result.Code = "saved", "SAVED_PENDING_ACTIVATION"
+	result.Status, result.Code = "saved", item.Code
 	return result
 }
 
@@ -349,20 +391,20 @@ func (r *Repository) ConfirmImport(ctx context.Context, id string) (Item, error)
 	if err != nil {
 		return Item{}, err
 	}
-	if rec.Item.State != "save_pending" {
+	if rec.Item.State != "save_pending" || !rec.Item.RemovalRequestedAt.IsZero() {
 		return Item{}, ErrConflict
 	}
 	m, err := r.readMaterial(ctx, id, rec.Item.Generation, rec.MaterialOp)
 	if err != nil {
 		return Item{}, err
 	}
-	if m.Generation != 1 || m.OperationID != rec.Item.BatchID {
+	if m.OperationID != rec.Item.BatchID {
 		return Item{}, ErrConflict
 	}
-	if err = r.syncDirectory(filepath.Dir(r.materialPath(id, 1))); err != nil {
+	if err = r.syncDirectory(filepath.Dir(r.materialPath(id, m.Generation))); err != nil {
 		return Item{}, ErrUncertain
 	}
-	return r.save(ctx, rec, "pending", "SAVED_PENDING_ACTIVATION")
+	return r.finishImport(ctx, rec)
 }
 
 func (r *Repository) Activate(ctx context.Context, selections []Selection, enabled bool) ([]Change, error) {
@@ -403,8 +445,7 @@ func (r *Repository) activateOne(ctx context.Context, s Selection, enabled bool)
 	if !i.RemovalRequestedAt.IsZero() {
 		return *i, "STATE_CONFLICT"
 	}
-	valid := slices.Contains([]string{"pending", "paused", "available", "needs_update"}, i.State)
-	if !valid {
+	if !i.ActionsForLocalMaterial().Activate {
 		return *i, "STATE_CONFLICT"
 	}
 	next, code := "paused", "PAUSED_BY_USER"
@@ -424,6 +465,11 @@ func (r *Repository) activateOne(ctx context.Context, s Selection, enabled bool)
 		}
 		if priorUse != "" {
 			next, code = "quarantined", priorUse
+			if priorUse == "LEGACY_UPLOAD_INTENT" {
+				next = "upload_unknown"
+			} else if priorUse == "LEGACY_UPLOAD_SAVED" {
+				next = "accepted"
+			}
 		} else {
 			next, code = "available", "ENABLED_BY_USER"
 			i.UseTargetSettings = i.UseTargetSettings || s.UseTargetSettings
@@ -448,4 +494,69 @@ func (r *Repository) Export(ctx context.Context, id string, generation int64) (j
 		return nil, err
 	}
 	return m.Export()
+}
+
+// Download reads one local generation under the item lease so a concurrent
+// removal or rotation cannot invalidate the exported bytes. Current is the
+// normalized dispatch account. Source retains the exact imported grant.
+func (r *Repository) Download(ctx context.Context, id string, current bool) (json.RawMessage, error) {
+	if !validID(id) {
+		return nil, ErrInvalid
+	}
+	release, err := r.lock("item/" + id)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	rec, err := r.load(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if !rec.Item.RemovalRequestedAt.IsZero() {
+		return nil, ErrNotFound
+	}
+	m, err := r.readMaterial(ctx, id, rec.Item.Generation, rec.MaterialOp)
+	if err != nil {
+		return nil, err
+	}
+	if current {
+		return m.Current, nil
+	}
+	return m.Export()
+}
+
+func (r *Repository) finishImport(ctx context.Context, rec record) (Item, error) {
+	switch rec.Item.Code {
+	case "LOCAL_RESTORE_PENDING":
+		events := rec.Item.History
+		if len(events) < 2 {
+			return Item{}, ErrConflict
+		}
+		prior := events[len(events)-2]
+		if prior.Code != "LOCAL_REMOVED" {
+			return Item{}, ErrConflict
+		}
+		if prior.State == "needs_update" {
+			// Reimport restores the exact same grant, including a known rejection
+			// of its refresh token. The planner reads this reason without history.
+			for _, event := range events {
+				if event.Generation == rec.Item.Generation && event.Code == "refresh_rejected" {
+					return r.save(ctx, rec, prior.State, event.Code)
+				}
+			}
+		}
+		if prior.State != "available" && prior.State != "save_pending" {
+			return r.save(ctx, rec, prior.State, "LOCAL_MATERIAL_RESTORED")
+		}
+	case "LEGACY_UPLOAD_INTENT":
+		return r.save(ctx, rec, "upload_unknown", rec.Item.Code)
+	case "LEGACY_UPLOAD_SAVED":
+		return r.save(ctx, rec, "accepted", rec.Item.Code)
+	case "IMPORT_RESERVED":
+	default:
+		return Item{}, ErrConflict
+	}
+	rec.Item.EnabledAt = r.clock()
+	rec.Item.UseTargetSettings = rec.Item.ScopedReferences
+	return r.save(ctx, rec, "available", "SAVED_AVAILABLE")
 }

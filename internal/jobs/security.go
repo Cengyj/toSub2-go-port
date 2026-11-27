@@ -16,6 +16,10 @@ var eventIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]{0,63}$`)
 // SanitizeJobEvent must be applied at the beginning of emitLocked, before both
 // state mutation and subscriber delivery. It does not mutate caller-owned Data.
 func SanitizeJobEvent(event JobEvent) JobEvent {
+	return sanitizeJobEvent(event, nil)
+}
+
+func sanitizeJobEvent(event JobEvent, known []string) JobEvent {
 	if raw, present := event.Data[resetlog.DataKey]; present {
 		// A diagnostic has one typed payload. Neither its prompt nor arbitrary
 		// sibling keys are public, even when the payload itself is malformed.
@@ -28,7 +32,7 @@ func SanitizeJobEvent(event JobEvent) JobEvent {
 		}
 		return event
 	}
-	event.Prompt = logging.RedactText(event.Prompt)
+	event.Prompt = logging.RedactKnown(event.Prompt, known...)
 	if event.Stage != "" && !eventIdentifier.MatchString(event.Stage) {
 		event.Stage = "event"
 	}
@@ -41,7 +45,7 @@ func SanitizeJobEvent(event JobEvent) JobEvent {
 		data := make(map[string]any)
 		for _, key := range []string{"error", "phoneError", "mailApiError", "networkRetry"} {
 			if value, ok := event.Data[key].(string); ok {
-				safe := []rune(logging.RedactText(value))
+				safe := []rune(logging.RedactKnown(value, known...))
 				if len(safe) > 512 {
 					safe = safe[:512]
 				}
@@ -49,7 +53,7 @@ func SanitizeJobEvent(event JobEvent) JobEvent {
 			}
 		}
 		if phone, ok := event.Data["currentPhone"].(string); ok {
-			data["currentPhone"] = logging.RedactText(phone)
+			data["currentPhone"] = logging.RedactKnown(phone, known...)
 		}
 		if required, ok := event.Data["securityCheckRequired"].(bool); ok {
 			data["securityCheckRequired"] = required
@@ -169,7 +173,10 @@ func sanitizePublicJobSnapshot(out *Job, known []string, projectLog func(string)
 }
 
 func jobKnownSecrets(job *Job) []string {
-	known := []string{job.TOTPSetupSecret, job.TOTPSetupURI, job.MailAPIURL}
+	if job == nil {
+		return nil
+	}
+	known := []string{job.TOTPSetupSecret, job.TOTPSetupURI}
 	known = credentialURLSecrets(known, job.MailAPIURL)
 	var collect func(map[string]any, int)
 	collect = func(values map[string]any, depth int) {
@@ -177,22 +184,20 @@ func jobKnownSecrets(job *Job) []string {
 			return
 		}
 		for key, value := range values {
-			if logging.SensitiveKey(key) {
+			if strings.EqualFold(key, "proxyUrl") || strings.EqualFold(key, "mailApiUrl") {
+				raw, _ := value.(string)
+				known = credentialURLSecrets(known, raw)
+			} else if logging.SensitiveKey(key) {
 				if secret, ok := value.(string); ok && secret != "" {
 					known = append(known, secret)
-					// URL credentials may be reported separately by a transport.
-					// Only these defined configuration fields have URL semantics.
-					if strings.EqualFold(key, "proxyUrl") || strings.EqualFold(key, "mailApiUrl") {
-						known = credentialURLSecrets(known, secret)
-					}
 				}
 			}
 			switch nested := value.(type) {
 			case map[string]any:
 				collect(nested, depth+1)
 			case map[string]string:
-				for _, secret := range nested {
-					if secret != "" && logging.SensitiveKey(key) {
+				for field, secret := range nested {
+					if secret != "" && (logging.SensitiveKey(key) || logging.SensitiveKey(field)) {
 						known = append(known, secret)
 					}
 				}
@@ -222,8 +227,7 @@ func jobKnownSecrets(job *Job) []string {
 	return known
 }
 
-// credentialURLSecrets preserves the complete URL elsewhere in the known set
-// and also hides separately rendered passwords and sensitive query values.
+// credentialURLSecrets finds passwords and query credentials also rendered outside a URL.
 // Parse only explicit credential URL fields; arbitrary text and ordinary query
 // values must not silently acquire a different meaning at this boundary.
 func credentialURLSecrets(known []string, raw string) []string {
@@ -264,7 +268,7 @@ func credentialURLSecrets(known []string, raw string) []string {
 			continue
 		}
 		key, err := url.QueryUnescape(rawKey)
-		if err != nil || !logging.SensitiveKey(key) {
+		if err != nil || !logging.SensitiveURLParameter(key) {
 			continue
 		}
 		known = append(known, rawValue)
@@ -273,17 +277,6 @@ func credentialURLSecrets(known []string, raw string) []string {
 		}
 	}
 	return known
-}
-
-func sanitizeEventForJob(event JobEvent, job *Job) JobEvent {
-	known := jobKnownSecrets(job)
-	event.Prompt = logging.RedactKnown(event.Prompt, known...)
-	for _, key := range []string{"error", "phoneError", "mailApiError", "networkRetry"} {
-		if value, ok := event.Data[key].(string); ok {
-			event.Data[key] = logging.RedactKnown(value, known...)
-		}
-	}
-	return event
 }
 
 // SafeJobError is a central helper for all externally sourced error text.

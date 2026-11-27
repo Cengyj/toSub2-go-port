@@ -10,7 +10,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -47,6 +46,9 @@ func (s *Server) logInventoryRun(run replenish.Run) {
 	if run.Trigger != "" {
 		fields = append(fields, "trigger", run.Trigger)
 	}
+	if run.HTTPStatus > 0 {
+		fields = append(fields, "http_status", run.HTTPStatus)
+	}
 	if p := run.PolicySnapshot; p != nil {
 		policyFields := []any{"source", p.SourceScope,
 			"count_enabled", p.CountEnabled, "target_count", p.TargetCount,
@@ -68,6 +70,9 @@ func (s *Server) logInventoryRun(run replenish.Run) {
 func inventoryObservationLog(name string, o *replenish.Summary) slog.Attr {
 	fields := []any{"at", o.At, "range_complete", o.Complete, "count_complete", o.CountComplete,
 		"quota_complete", o.QuotaComplete, "reason", o.Reason}
+	if o.CountBasis != "" {
+		fields = append(fields, "count_basis", o.CountBasis)
+	}
 	if o.ObservedRecords != nil {
 		fields = append(fields, "oauth_records_read", *o.ObservedRecords)
 	}
@@ -114,20 +119,34 @@ func (s *Server) inventoryConnection(t string) replenish.Connection {
 		c.Adapter, e = remote.NewCPA(s.cpaConfigLocked())
 		stamp = []any{t, c.BaseURL, s.cpa.Revision, s.cpa.CredentialRef}
 	case "sub2api":
-		cfg, saved, ok := s.confirmedSub2Settings()
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		raw, err := s.integrationSettings.LoadOptional(ctx, settings.Sub2API)
+		cancel()
+		if err != nil {
+			return replenish.Connection{Issue: "upload_settings_unreadable"}
+		}
+		var cfg sub2api.Config
+		var opts sub2api.UploadOptions
+		if raw != nil {
+			cfg, opts, err = parseSavedUploadSettings(raw)
+			if err != nil {
+				return replenish.Connection{Issue: "upload_settings_invalid"}
+			}
+			stamp = []any{t, cfg.BaseURL, cfg.APIKey, opts}
+		} else {
+			// Older installations may only have the monitor's persisted connection.
+			var saved sub2api.MonitorConfig
+			var ok bool
+			cfg, saved, ok = s.confirmedSub2Settings()
+			if !ok {
+				return replenish.Connection{BaseURL: cfg.BaseURL}
+			}
+			opts = monitorUploadOptions(saved)
+			stamp = []any{t, cfg.BaseURL, saved.CredentialRef, opts}
+		}
 		c.BaseURL = cfg.BaseURL
-		if !ok {
-			return c
-		}
-		opts := monitorUploadOptions(saved)
-		if issue := s.inventoryUploadSettingsIssue(cfg, opts); issue != "" {
-			return replenish.Connection{Issue: issue}
-		}
 		c.Adapter, e = remote.NewSub2API(cfg, opts)
-		if e == nil {
-			c.Sub2APIUpload = &opts
-		}
-		stamp = []any{t, c.BaseURL, saved.CredentialRef, opts}
+		c.Sub2APIUpload = &opts
 	default:
 		return c
 	}
@@ -147,8 +166,7 @@ func (s *Server) inventoryConnection(t string) replenish.Connection {
 	return c
 }
 
-// Return the monitor's applied connection and options together, including its
-// durable key reference. Settings status and inventory dispatch use the same view.
+// Return the applied legacy monitor connection and its durable key reference.
 func (s *Server) confirmedSub2Settings() (sub2api.Config, sub2api.MonitorConfig, bool) {
 	s.monitorMu.Lock()
 	defer s.monitorMu.Unlock()
@@ -169,75 +187,26 @@ func monitorUploadOptions(saved sub2api.MonitorConfig) sub2api.UploadOptions {
 	return sub2api.UploadOptions{GroupIDs: saved.GroupIDs, CodexFingerprintMode: saved.CodexFingerprintMode, OpenAIRequestTimezone: saved.OpenAIRequestTimezone}
 }
 
+func parseSavedUploadSettings(raw json.RawMessage) (sub2api.Config, sub2api.UploadOptions, error) {
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return sub2api.Config{}, sub2api.UploadOptions{}, err
+	}
+	return sub2api.ParseUploadSettings(doc)
+}
+
 func (s *Server) sub2SettingsApplied(snapshot settings.Snapshot) bool {
 	active, saved, ok := s.confirmedSub2Settings()
 	if !ok || snapshot.Revision == 0 {
 		return false
 	}
-	var doc map[string]any
-	if json.Unmarshal(snapshot.Config, &doc) != nil {
+	cfg, opts, err := parseSavedUploadSettings(snapshot.Config)
+	if err != nil || cfg.BaseURL != active.BaseURL || cfg.APIKey != active.APIKey {
 		return false
 	}
-	cfg, opts, err := sub2api.ParseUploadSettings(doc)
-	return err == nil && uploadSettingsDigest(cfg, opts) == uploadSettingsDigest(active, monitorUploadOptions(saved))
-}
-
-type savedUploadBinding struct {
-	file   os.FileInfo
-	digest [sha256.Size]byte
-}
-
-func uploadSettingsDigest(cfg sub2api.Config, options sub2api.UploadOptions) [sha256.Size]byte {
-	data, _ := json.Marshal([]any{cfg.BaseURL, cfg.APIKey, options})
-	return sha256.Sum256(data)
-}
-
-func sameSavedUploadFile(a, b os.FileInfo) bool {
-	return a != nil && b != nil && os.SameFile(a, b) && a.Mode() == b.Mode() && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
-}
-
-// A browser saves its protected document before applying it to the monitor.
-// Recheck this binding at admission and before dispatch, including after a
-// restart or an atomic settings replacement by another local process.
-func (s *Server) inventoryUploadSettingsIssue(active sub2api.Config, options sub2api.UploadOptions) string {
-	repo := s.integrationSettings
-	if repo == nil {
-		return ""
-	}
-	info, err := repo.FileInfo(settings.Sub2API)
-	if errors.Is(err, os.ErrNotExist) {
-		return "" // Installations with only the confirmed monitor configuration.
-	}
-	if err != nil {
-		return "upload_settings_unreadable"
-	}
-	binding := s.inventorySub2Binding.Load()
-	if binding == nil || !sameSavedUploadFile(info, binding.file) {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		snapshot, err := repo.Load(ctx, settings.Sub2API)
-		if err != nil || snapshot.Revision < 1 {
-			return "upload_settings_unreadable"
-		}
-		var doc map[string]any
-		if json.Unmarshal(snapshot.Config, &doc) != nil {
-			return "upload_settings_unreadable"
-		}
-		cfg, opts, err := sub2api.ParseUploadSettings(doc)
-		if err != nil {
-			return "upload_settings_invalid"
-		}
-		current, err := repo.FileInfo(settings.Sub2API)
-		if err != nil || !sameSavedUploadFile(info, current) {
-			return "upload_settings_changed"
-		}
-		binding = &savedUploadBinding{file: current, digest: uploadSettingsDigest(cfg, opts)}
-		s.inventorySub2Binding.Store(binding)
-	}
-	if binding.digest != uploadSettingsDigest(active, options) {
-		return "upload_settings_changed"
-	}
-	return ""
+	expected, _ := json.Marshal(opts)
+	applied, _ := json.Marshal(monitorUploadOptions(saved))
+	return string(expected) == string(applied)
 }
 
 func inventoryError(w http.ResponseWriter, e error) {
@@ -320,33 +289,20 @@ func (s *Server) inventoryAPI(w http.ResponseWriter, r *http.Request) {
 		e = s.replenish.AnnotateAutoInspections(ctx, items)
 		result = items[0]
 	case len(parts) == 3 && parts[0] == "items" && parts[2] == "download" && r.Method == http.MethodGet:
-		i, err := s.inventory.Get(ctx, parts[1])
+		version := q.Get("version")
+		if version == "" {
+			version = "source"
+		}
+		if version != "source" && version != "current" {
+			inventoryError(w, inventory.ErrInvalid)
+			return
+		}
+		b, err := s.inventory.Download(ctx, parts[1], version == "current")
 		if err != nil {
 			inventoryError(w, err)
 			return
 		}
-		switch i.State {
-		case "pending", "paused", "available", "needs_update":
-		default:
-			inventoryError(w, inventory.ErrConflict)
-			return
-		}
-		m, err := s.inventory.Material(ctx, i.ID, i.Generation)
-		if err != nil {
-			inventoryError(w, err)
-			return
-		}
-		b, err := m.Export()
-		if err != nil {
-			inventoryError(w, err)
-			return
-		}
-		checked, err := s.inventory.Get(ctx, i.ID)
-		if err != nil || checked.Revision != i.Revision {
-			inventoryError(w, inventory.ErrConflict)
-			return
-		}
-		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"inventory-source-%s.json\"", i.ID[:12]))
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"oauth-%s-%s.json\"", version, parts[1]))
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(b)
 		return
@@ -430,14 +386,21 @@ func (s *Server) inventoryAPI(w http.ResponseWriter, r *http.Request) {
 		case len(parts) == 3 && r.Method == http.MethodPost:
 			switch parts[2] {
 			case "observe", "preview", "execute", "cleanup-preview", "cleanup":
+			case "delete-account":
+				if t != "sub2api" {
+					writeError(w, 404, "unknown inventory action")
+					return
+				}
 			default:
 				writeError(w, 404, "unknown inventory action")
 				return
 			}
 			var a struct {
-				PolicyRevision *int64 `json:"policyRevision"`
-				ConfigRevision string `json:"configRevision"`
-				OperationID    string `json:"operationId"`
+				PolicyRevision *int64    `json:"policyRevision"`
+				ConfigRevision string    `json:"configRevision"`
+				OperationID    string    `json:"operationId"`
+				RemoteID       string    `json:"remoteId"`
+				ObservedAt     time.Time `json:"observedAt"`
 			}
 			if !decodeJSON(w, r, &a) {
 				return
@@ -446,7 +409,11 @@ func (s *Server) inventoryAPI(w http.ResponseWriter, r *http.Request) {
 				inventoryError(w, inventory.ErrInvalid)
 				return
 			}
-			result, e = s.replenish.Act(ctx, t, parts[2], a.OperationID, *a.PolicyRevision, a.ConfigRevision)
+			if parts[2] == "delete-account" {
+				result, e = s.replenish.DeleteSub2Account(ctx, a.OperationID, *a.PolicyRevision, a.ConfigRevision, a.RemoteID, a.ObservedAt)
+			} else {
+				result, e = s.replenish.Act(ctx, t, parts[2], a.OperationID, *a.PolicyRevision, a.ConfigRevision)
+			}
 		default:
 			writeError(w, 404, "unknown inventory route")
 			return

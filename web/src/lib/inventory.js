@@ -17,14 +17,7 @@ export const inventoryGroups = [
 ];
 
 export function inventoryRemovalBlocked(item) {
-  if (!item || item.removedAt) return "local_removed";
-  if (["claimed", "refreshing", "dispatching", "deleting"].includes(item.state)) return "removal_busy";
-  if (["save_pending", "refresh_unknown", "refresh_save_pending", "upload_unknown", "delete_unknown"].includes(item.state)) return "removal_recovery_required";
-  if (item.state === "quarantined" && (item.code?.startsWith("LEGACY_") || item.cleanupOperationId || item.history?.some(event =>
-    event.generation >= item.generation && event.state === "refreshing" ||
-    event.operationId === item.operationId && event.state === "dispatching" && item.code !== "upload_rejected"))) return "removal_recovery_required";
-  if (!["pending", "paused", "available", "needs_update", "accepted", "quota_pending", "verified", "existing", "deleted", "quarantined"].includes(item.state)) return "removal_recovery_required";
-  return "";
+  return item?.actions?.remove ? "" : item?.actions?.removeReason || "local_removed";
 }
 
 export const inventoryItemState = item => item?.removedAt ? "本地凭证已删除" : item?.removalRequestedAt ? "本地删除待完成" : inventoryStates[item?.state] || "状态未知";
@@ -38,17 +31,24 @@ const remoteStates = {
   disabled: {label:"已停用或不参与调度", tone:"warning"},
   quota_or_rate_limited: {label:"额度耗尽或临时限流", tone:"warning"},
   query_failed: {label:"查询失败"}, stale: {label:"观察过期"},
-  identity_conflict: {label:"身份冲突"}, unknown: {label:"状态未知"},
+  identity_conflict: {label:"身份冲突"}, unknown: {label:"巡检待核实"},
   unavailable: {label:"巡检记录不可读"},
 };
-export const remoteState = state => Object.hasOwn(remoteStates, state) ? remoteStates[state] : remoteStates.unknown;
+export const remoteState = (state,reason) => state === "unknown" && reason === "scoped_grant_redacted"
+  ? {label:"授权健康未核实"} : Object.hasOwn(remoteStates, state) ? remoteStates[state] : remoteStates.unknown;
 export const timeText = value => value && !String(value).startsWith("0001-") ? formatDateTime(value) : "—";
-export const actionNames = {observe: "刷新远端观察", preview: "预览补充计划", execute: "执行补充", "manual-upload": "手动上传", "cleanup-preview": "预览清理", cleanup: "执行清理", automatic: "自动补充巡检", "auto-cleanup": "自动清理巡检"};
+export const actionNames = {observe: "刷新远端观察", preview: "预览补充计划", execute: "执行补充", "manual-upload": "手动上传", "cleanup-preview": "预览清理", cleanup: "执行清理", "delete-account": "删除远端账号", automatic: "自动补充巡检", "auto-cleanup": "自动清理巡检"};
 
 const reasons = {
+  delete_confirmed: "所选远端账号已删除。",
+  delete_account_unavailable: "所选账号或观察范围已变化。请刷新远端观察，再选择账号。",
+  delete_account_not_found_or_forbidden: "Sub2API 返回 HTTP 404。请核对账号是否仍存在，以及密钥对该账号的删除权限。",
+  delete_rejected: "Sub2API 拒绝删除所选账号。请核对目标返回的 HTTP 状态。",
+  delete_unsent: "本次删除请求尚未发送。请重新读取目标状态。",
+  delete_unknown: "删除结果待核实。请在 Sub2API 核对所选远端账号，或刷新远端观察。",
   inspection_read_failed: "本地巡检记录读取失败，请重新读取库存并检查数据目录。",
   inspection_write_failed: "本轮逐条巡检状态未能确认保存，请检查数据目录。",
-  manual_upload_complete: "所选凭证已完成上传核实", manual_upload_partial: "本次手动上传已结束，部分凭证未上传",
+  manual_upload_complete: "所选凭证已上传", manual_upload_partial: "本次手动上传已结束，部分凭证未上传",
   not_attempted: "未执行", selection_check: "正在复核所选凭证", target_incompatible: "凭证与上传目标不兼容",
   project_uploads_unavailable: "本项目的上传归属记录无法读取，请检查本地运行记录后重新观察",
   project_upload_scope_unconfirmed: "远端身份与项目上传记录无法唯一匹配，请核对目标账号后重新观察",
@@ -57,25 +57,32 @@ const reasons = {
   scoped_ops_required: "此次旧版巡检缺少所需读取权限",
   scoped_identity_unavailable: "Sub2API 账号列表未返回 OAuth 用户和工作区，自动补充无法核对重复凭证",
   scoped_grant_redacted: "Sub2API 已返回账号设置，当前授权健康和剩余额度待核实",
-  management_locked: "目标管理服务要求管理员先在目标实例完成确认",
+  management_unauthorized: "管理密钥无效或已失效（HTTP 401），请在服务配置中更正密钥。",
+  management_forbidden: "管理密钥权限不足（HTTP 403），请核对该密钥的操作权限。",
+  management_locked: "目标管理服务已锁定（HTTP 423），请在目标实例恢复管理服务。",
+  upload_bad_request: "目标拒绝了上传参数（HTTP 400），请核对服务配置和材料。",
+  upload_unprocessable: "目标无法处理本次上传内容（HTTP 422），请核对材料和上传选项。",
+  upload_rate_limited: "目标暂时限制上传频率（HTTP 429），请稍后重试。",
   remote_grant_version_unconfirmed: "远端授权代际时间不明确，请在目标实例核对授权记录后重新观察",
   gap_rechecked: "最新远端观察已无可确认缺口，停止派发",
   upload_group_outside_scope: "服务配置的上传号池未包含当前巡检号池。请将该号池加入上传目标，或调整补充策略的统计范围。",
-  upload_settings_changed: "Sub2API 已保存的服务配置尚未应用。请打开服务配置，点击「应用已保存配置」。",
+  upload_settings_changed: "此次操作使用的服务配置已变更。",
   upload_settings_invalid: "Sub2API 已保存的上传选项无效，请在服务配置核对后保存。",
   upload_settings_unreadable: "无法读取 Sub2API 已保存的服务配置，请核对保护存储后重新读取。",
   ok: "已核实", saved: "已保护保存并读回", duplicate: "相同材料已导入", rejected: "静态校验未通过",
   conflict: "身份或授权代际冲突", save_pending: "需要核对保护保存结果",
-  satisfied: "已启用的条件均已达标", quota_low: "汇总额度低于阈值", count_low: "正常凭证数量不足",
-  inventory_empty: "兼容库存已耗尽", inventory_limited: "当前可领取的兼容库存只能补足部分缺口",
+  satisfied: "已启用的条件均已达标", quota_low: "汇总额度低于阈值", count_low: "凭证数量低于目标",
+  inventory_empty: "本轮没有可用于此目标的自动补充凭证。可在库存查看启用状态、授权有效期和已使用记录。", inventory_limited: "本轮可领取的凭证只能补足部分缺口。",
   round_limit: "已达到单轮上限", total_limit: "已达到总量上限",
   cooldown: "等待冷却结束", disabled: "该目标策略已关闭", maintenance: "服务处于维护状态",
-  running: "本轮正在运行", quota_incomplete: "本轮汇总额度无法确认", incomplete: "统计范围未完整读取",
-  management_denied: "目标管理密钥被拒绝，自动操作已暂停", unauthorized: "授权被拒绝",
+  running: "本轮正在运行", quota_incomplete: "本轮额度读数不完整", incomplete: "统计范围未完整读取",
+  count_satisfied_quota_unsupported: "可见账号数量已达标，本轮按数量无需补充",
+  quota_unsupported: "当前账号接口未提供剩余额度，无法按额度生成补充计划",
+  management_denied: "目标拒绝管理请求，请核对管理密钥及其权限。", unauthorized: "授权被拒绝",
   rate_limited: "临时限流", depleted: "额度已耗尽", expired: "观察已过期", unknown: "待核实",
   quota_or_rate_limited: "额度耗尽或临时限流", authorization_rejected: "目标当前授权被拒绝",
   irrecoverable: "授权已确认不可恢复", query_failed: "查询失败，请刷新观察", range_incomplete: "统计范围未完整读取",
-  count_and_quota_low: "正常数量与汇总额度均低于阈值", count_incomplete: "正常数量尚未核实",
+  count_and_quota_low: "数量与汇总额度均低于阈值", count_incomplete: "凭证数量尚未核实",
   verification_pending: "等待远端核实", plan_ready: "预览已生成", started: "操作已受理，等待最终回执",
   revision_changed: "目标配置或策略已更新，请重新核对", local_commit_pending: "远端操作之后的本地记录待恢复",
   observation_failed: "远端观察失败，请核对目标连接", inventory_unavailable: "当前库存不可读取", paused: "新操作已暂停",
@@ -93,7 +100,7 @@ const reasons = {
   invalid_email: "邮箱声明无效", duplicate_grant: "相同授权已存在", identity_or_generation_conflict: "身份或授权代际冲突",
   user_identity_unknown: "无法确认用户身份，请核对来源", concurrent_operation: "相关记录正在处理，请读取回执",
   revision_conflict: "库存版本已变化，请重新选择", state_conflict: "当前库存状态不允许此操作",
-  saved_pending_activation: "已保护保存并读回", enabled_by_user: "已由用户加入库存", paused_by_user: "已由用户暂停",
+  local_material_restored: "已恢复本地材料，保留此前的使用记录", saved_available: "导入时已加入自动补充库存", saved_pending_activation: "导入时已保存为待启用", enabled_by_user: "已由用户加入库存", paused_by_user: "已由用户暂停",
   local_removed: "本地授权材料已删除，使用历史已保留", local_removal_pending: "本地删除待完成，凭证已停止派发",
   removed_grant_retained: "本地材料已删除，使用或派发历史仍保留，不能重新领取",
   removal_busy: "凭证正在处理，请等待操作结束后再删除", removal_recovery_required: "仍有未决操作，请先核对恢复记录再删除",
@@ -103,7 +110,7 @@ const reasons = {
   refresh_unsent: "刷新请求尚未发送，请核对策略、授权及有效代理", refresh_result_unknown: "刷新结果未知，请核对本地恢复记录", refresh_save_pending: "新授权待本地补保存",
   material_invalid: "派发材料无效", incompatible_material: "派发目标与材料不兼容",
   quality_gate_blocked: "上传前质量门禁未通过，请核对质量策略", upload_result_unknown: "上传结果待远端观察核实",
-  upload_rejected: "目标拒绝本次上传", remote_accepted: "远端已接受保存", upload_intent: "派发意图已保存",
+  upload_rejected: "目标拒绝本次上传", remote_accepted: "远端已接受保存，授权健康和额度暂未核实", upload_intent: "派发意图已保存",
   refresh_intent: "库存刷新意图已保存", delete_intent: "清理意图已保存", cleanup_plan_ready: "清理预览已生成",
   cleanup_complete: "清理巡检完成", cleanup_limit: "已达单轮清理上限", absence_confirmed: "已核实远端记录不存在",
   rotation_confirmed: "新授权代际已保护保存", rotation_recovered: "授权轮换的本地记录已恢复",
@@ -129,7 +136,7 @@ const reasons = {
   target_access_token_unconfirmed: "目标未提供可核实的当前访问凭证，请核对远端授权状态后重新观察",
   remote_performance_paused: "目标的运行状态已暂停此账号的调度，请在目标恢复后重新观察",
   ai_scheduling_pause_unconfirmed: "目标的自动调度暂停状态无法核实，请核对目标管理权限与版本",
-  legacy_upload_intent: "已有账号上传记录占用此授权，请核对该账号的上传结果与恢复记录",
+  legacy_upload_intent: "账号流程已尝试上传，远端结果待核实", legacy_upload_saved: "账号流程已确认远端保存",
   legacy_refresh_intent: "原账号流程已尝试轮换此授权，请核对最新授权及刷新恢复记录",
   managed_connections_unconfirmed: "由目标托管多个连接，当前记录的独立额度归属待核实",
   remote_refresh_in_progress: "目标正在刷新该授权，等待刷新完成后重新观察",
@@ -166,18 +173,25 @@ const reasons = {
   inventory_material_missing: "受保护的材料文件缺失，请核对备份", inventory_material_unreadable: "材料解密失败，请检查平台密钥与文件",
   inventory_commit_uncertain: "库存写入的持久性待核实，请重新读取", inventory_refresh_unsent: "尚未发送库存刷新请求",
 };
-export const codeText = code => typeof code === "string" && Object.hasOwn(reasons, code.toLowerCase()) ? code : "";
-export function reasonText(code) {
+export const codeText = code => typeof code === "string" ? code : "";
+export function reasonText(code, target) {
   const key = codeText(code);
-  return key ? reasons[key.toLowerCase()] : "原因待核实，请核对对应操作记录";
+  if (!key) return "未记录原因";
+  const value = key.toLowerCase();
+  const reason = Object.hasOwn(reasons, value) ? reasons[value] : key;
+  return target && ["management_unauthorized", "management_forbidden"].includes(value) ? targetName(target) + " " + reason : reason;
 }
 
 export function matchesRun(run, expected) {
   return run?.operationId === expected.id && run.target === expected.target && run.action === expected.action &&
-    run.policyRevision === expected.policyRevision && run.configRevision === expected.configRevision;
+    (expected.action !== "delete-account" || run.remoteId === expected.remoteId) &&
+    (expected.action === "manual-upload" || run.policyRevision === expected.policyRevision) && run.configRevision === expected.configRevision;
 }
 
 export function runFinished(run) {
+  // An interrupted selected deletion is terminal when its local operation
+  // lease has ended. Its exact finish time is unavailable after a restart.
+  if (run?.action === "delete-account" && (run.code === "delete_unknown" || run.code === "delete_unsent")) return true;
   return typeof run?.finishedAt === "string" && Number.isFinite(Date.parse(run.finishedAt)) &&
     !run.finishedAt.startsWith("0001-") && typeof run.code === "string" && run.code.length > 0 &&
     run.code !== "started" && run.code !== "interrupted_check_receipts";

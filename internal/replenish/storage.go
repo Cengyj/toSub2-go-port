@@ -1,7 +1,6 @@
 package replenish
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -67,10 +66,6 @@ func commit(ctx context.Context, path string, v any) error {
 		}
 		return ErrWrite
 	}
-	var got json.RawMessage
-	if read(path, &got) != nil || !bytes.Equal(got, b) {
-		return ErrStorage
-	}
 	return nil
 }
 
@@ -90,18 +85,29 @@ type RunPolicy struct {
 	CleanupLimit     int    `json:"cleanupLimit"`
 }
 
+// StockShortfall records the local inventory at the time this run looked for candidates.
+type StockShortfall struct {
+	Total   int `json:"total"`
+	Pending int `json:"pending"`
+	Paused  int `json:"paused"`
+}
+
 type Run struct {
 	Schema             int                   `json:"schema"`
 	OperationID        string                `json:"operationId"`
 	Target             string                `json:"target"`
 	Action             string                `json:"action"`
+	RemoteID           string                `json:"remoteId,omitempty"`
+	SelectedAt         time.Time             `json:"selectedAt,omitzero"`
 	At                 time.Time             `json:"at"`
 	FinishedAt         time.Time             `json:"finishedAt,omitzero"`
 	PolicyRevision     int64                 `json:"policyRevision"`
 	PolicySnapshot     *RunPolicy            `json:"policySnapshot,omitempty"`
 	ConfigRevision     string                `json:"configRevision"`
 	Code               string                `json:"code"`
+	HTTPStatus         int                   `json:"httpStatus,omitempty"`
 	InspectionCode     string                `json:"inspectionCode,omitempty"`
+	StockShortfall     *StockShortfall       `json:"stockShortfall,omitempty"`
 	Planned            int                   `json:"planned"`
 	Dispatched         int                   `json:"dispatched"`
 	Accepted           int                   `json:"accepted"`
@@ -120,6 +126,9 @@ type Run struct {
 // UploadResult reports the last locally confirmed step for one selected item.
 // Its operation ID is only set when this run starts processing the selection.
 type UploadResult struct {
+	Outcome     string `json:"outcome,omitempty"`
+	RemoteID    string `json:"remoteId,omitempty"`
+	HTTPStatus  int    `json:"httpStatus,omitempty"`
 	ID          string `json:"id"`
 	OperationID string `json:"operationId,omitempty"`
 	State       string `json:"state"`

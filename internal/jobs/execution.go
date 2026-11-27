@@ -351,7 +351,7 @@ func (m *Manager) run(ctx context.Context, cancel context.CancelFunc, job *Job) 
 // already ran. This closed display projection grants no input/state authority
 // and is accepted only while the original runner still owns its callback.
 func finalProfileObservation(e JobEvent, job *Job) (JobEvent, bool) {
-	e = sanitizeEventForJob(SanitizeJobEvent(e), job)
+	e = sanitizeJobEvent(e, jobKnownSecrets(job))
 	profile, ok := e.Data["profileCompletion"].(map[string]any)
 	if !ok {
 		return JobEvent{}, false

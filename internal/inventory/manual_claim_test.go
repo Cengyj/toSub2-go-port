@@ -26,6 +26,7 @@ func TestManualSelectionChecksRevisionAndScopedReferences(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	i = writeLegacyPendingItem(t, r, i)
 	selection := Selection{ID: i.ID, Revision: i.Revision - 1}
 	claim := func() (Item, error) { return r.ClaimSelected(ctx, "sub2api", instance, 21, 3, "send-one", selection) }
 	reads := protector.openCalls.Load()
@@ -69,7 +70,9 @@ func TestManualClaimRestoresOriginalQueueAfterRestart(t *testing.T) {
 			r, p := setup(t)
 			ctx := t.Context()
 			item := importItem(t, r, 11)
-			if tc.origin != "pending" {
+			if tc.origin == "pending" {
+				item = writeLegacyPendingItem(t, r, item)
+			} else {
 				c, err := r.Activate(ctx, []Selection{{ID: item.ID, Revision: item.Revision}}, tc.origin == "available")
 				if err != nil || c[0].State != tc.origin {
 					t.Fatal(c, err)
@@ -108,7 +111,7 @@ func TestManualClaimRestoresOriginalQueueAfterRestart(t *testing.T) {
 func TestManualSelectionExpiredAndUnreadable(t *testing.T) {
 	r, p := setup(t)
 	ctx := t.Context()
-	i := importItem(t, r, 21)
+	i := writeLegacyPendingItem(t, r, importItem(t, r, 21))
 	sel := Selection{ID: i.ID, Revision: i.Revision}
 	r.clock = func() time.Time { return i.ExpiresAt }
 	if got, err := r.ClaimSelected(ctx, "cpa", instance, 1, 1, "expired", sel); !errors.Is(err, SelectionError("authorization_expired")) || got.State != "pending" {
@@ -124,25 +127,96 @@ func TestManualSelectionExpiredAndUnreadable(t *testing.T) {
 	}
 }
 
-func TestManualSelectionCannotReusePossibleOrConfirmedSend(t *testing.T) {
-	r, p := setup(t)
-	ctx := t.Context()
-	i := importItem(t, r, 31)
-	i, err := r.ClaimSelected(ctx, "cpa", instance, 1, 1, "handoff", Selection{ID: i.ID, Revision: i.Revision})
-	if err != nil {
-		t.Fatal(err)
+func TestRejectedManualUploadRestoresChoiceAndCanRetryAfterRestart(t *testing.T) {
+	for _, origin := range []string{"pending", "paused", "available"} {
+		t.Run(origin, func(t *testing.T) {
+			r, protector := setup(t)
+			ctx := t.Context()
+			i := importItem(t, r, 31)
+			if origin == "pending" {
+				i = writeLegacyPendingItem(t, r, i)
+			} else {
+				changes, err := r.Activate(ctx, []Selection{{ID: i.ID, Revision: i.Revision}}, origin == "available")
+				if err != nil || changes[0].State != origin {
+					t.Fatal(changes, err)
+				}
+				i.Revision = changes[0].Revision
+			}
+			material, err := r.Export(ctx, i.ID, i.Generation)
+			if err != nil {
+				t.Fatal(err)
+			}
+			claim := func(repo *Repository, item Item, op string) Item {
+				t.Helper()
+				got, err := repo.ClaimSelected(ctx, "sub2api", instance, 1, 0, op, Selection{ID: item.ID, Revision: item.Revision})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return got
+			}
+			i = claim(r, i, "failed")
+			i = move(t, r, i, Update{State: "dispatching", Code: "upload_intent", Binding: "first", Digest: hashParts("first"), RemoteID: "prepared-name"})
+			r = New(filepath.Dir(filepath.Dir(r.root)), protector)
+			i = move(t, r, i, Update{State: "available", Code: "management_unauthorized"})
+			if i.State != origin || i.Code != "management_unauthorized" || i.RemoteID != "" || i.Binding != "" || i.Digest != "" {
+				t.Fatalf("rejected upload changed prior choice or retained attempt binding: %+v", i)
+			}
+			download, err := r.Export(ctx, i.ID, i.Generation)
+			if err != nil || !bytes.Equal(download, material) {
+				t.Fatal("download after rejection", err)
+			}
+			i = claim(r, i, "corrected")
+			i = move(t, r, i, Update{State: "dispatching", Code: "upload_intent", Binding: "second", Digest: hashParts("second")})
+			i = move(t, r, i, Update{State: "accepted", Code: "remote_accepted", RemoteID: "43"})
+			if i.Binding != "second" || i.RemoteID != "43" {
+				t.Fatal(i)
+			}
+		})
 	}
-	for _, update := range []Update{
-		{State: "dispatching", Code: "upload_intent", Digest: hashParts("body"), Binding: "record"},
-		{State: "upload_unknown", Code: "upload_result_unknown"},
-		{State: "accepted", Code: "remote_accepted", RemoteID: "42"},
-		{State: "verified", Code: "remote_verified"},
-	} {
-		i = move(t, r, i, update)
-		restart := New(filepath.Dir(filepath.Dir(r.root)), p)
-		if got, err := restart.ClaimSelected(ctx, "sub2api", instance, 4, 3, "other", Selection{ID: i.ID, Revision: i.Revision}); !errors.Is(err, SelectionError("state_conflict")) || got.State != update.State {
-			t.Fatal("ownership lost on restart", update.State, got.State, err)
-		}
+}
+
+func TestManualRetryUsesNewBindingAndRetainsPriorEvidenceOnFailure(t *testing.T) {
+	for _, origin := range []string{"accepted", "upload_unknown", "verified", "quota_pending"} {
+		t.Run(origin, func(t *testing.T) {
+			r, protector := setup(t)
+			ctx := t.Context()
+			i := importItem(t, r, 32)
+			first, err := r.ClaimSelected(ctx, "cpa", instance, 1, 0, "first", Selection{ID: i.ID, Revision: i.Revision})
+			if err != nil {
+				t.Fatal(err)
+			}
+			first = move(t, r, first, Update{State: "dispatching", Code: "upload_intent", Binding: "first", Digest: hashParts("first")})
+			if origin == "upload_unknown" {
+				first = move(t, r, first, Update{State: origin, Code: "upload_result_unknown"})
+			} else {
+				first = move(t, r, first, Update{State: "accepted", Code: "remote_accepted", RemoteID: "42"})
+				if origin != "accepted" {
+					first = move(t, r, first, Update{State: origin, Code: "observation"})
+				}
+			}
+			r = New(filepath.Dir(filepath.Dir(r.root)), protector)
+			if _, err := r.Claim(ctx, "sub2api", instance, 2, 0, "auto"); !errors.Is(err, ErrEmpty) {
+				t.Fatal("automatic repeat", err)
+			}
+			next, err := r.ClaimSelected(ctx, "sub2api", instance, 2, 0, "new", Selection{ID: i.ID, Revision: first.Revision})
+			if err != nil || next.Target != "sub2api" || next.Binding != "" || next.Digest != "" || next.RemoteID != "" || !next.UploadedAt.IsZero() {
+				t.Fatal(next, err)
+			}
+			next = move(t, r, next, Update{State: "dispatching", Code: "upload_intent", Binding: "second", Digest: hashParts("other")})
+			next = move(t, r, next, Update{State: "available", Code: "management_unauthorized"})
+			if next.State != origin || next.Binding != first.Binding || next.Target != first.Target || next.OperationID != first.OperationID || next.RemoteID != first.RemoteID || !next.UploadedAt.Equal(first.UploadedAt) {
+				t.Fatal("lost previous remote binding", next)
+			}
+			var failed bool
+			for _, e := range next.History {
+				if e.OperationID == "new" && e.Code == "management_unauthorized" {
+					failed = true
+				}
+			}
+			if !failed {
+				t.Fatal("lost failed attempt")
+			}
+		})
 	}
 }
 
@@ -178,5 +252,93 @@ func TestManualSelectionCompetesWithAutomaticClaimInAnotherProcess(t *testing.T)
 	parentErr := <-done
 	if err != nil || parentErr != nil || !bytes.Contains(output, []byte("CHILD_BUSY")) {
 		t.Fatalf("cross-process manual claim: %s %v, automatic claim: %v", output, err, parentErr)
+	}
+}
+
+func TestLegacyDeniedUploadRecoversOnlyItsMatchingOperation(t *testing.T) {
+	for _, tc := range []struct{ name, origin, code, extra, want string }{
+		{"denied", "pending", "management_denied", "", "pending"},
+		{"locked", "available", "management_locked", "", "available"},
+		{"paused", "paused", "management_denied", "", "paused"},
+		{"unknown", "available", "management_denied", "upload_unknown", "quarantined"},
+		{"other_reason", "available", "identity_conflict", "", "quarantined"},
+		{"missing_claim", "available", "management_denied", "missing_claim", "quarantined"},
+		{"receipt", "pending", "management_denied", "receipt", "accepted"},
+		{"mismatched_receipt", "available", "management_denied", "other_receipt", "quarantined"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, p := setup(t)
+			ctx := t.Context()
+			i := importItem(t, r, 31)
+			if tc.origin == "pending" {
+				i = writeLegacyPendingItem(t, r, i)
+			} else {
+				ch, err := r.Activate(ctx, []Selection{{ID: i.ID, Revision: i.Revision}}, tc.origin == "available")
+				if err != nil || ch[0].State != tc.origin {
+					t.Fatal(ch, err)
+				}
+				i.Revision = ch[0].Revision
+			}
+			i, err := r.ClaimSelected(ctx, "sub2api", instance, 1, 0, "old-attempt", Selection{ID: i.ID, Revision: i.Revision})
+			if err != nil {
+				t.Fatal(err)
+			}
+			i = move(t, r, i, Update{State: "dispatching", Code: "upload_intent", Binding: "old", Digest: hashParts("old")})
+			if tc.extra == "receipt" || tc.extra == "other_receipt" {
+				ev := receipt{Schema: 1, ID: i.ID, Operation: i.OperationID, Target: i.Target, Instance: i.Instance, MaterialVersion: i.Generation, ConfigVersion: i.ConfigVersion, PolicyVersion: i.PolicyVersion, Binding: i.Binding, Digest: i.Digest, ConfirmedAt: i.ImportedAt, Update: Update{State: "accepted", Code: "remote_accepted", RemoteID: "42"}}
+				if tc.extra == "other_receipt" {
+					ev.Operation = "other"
+				}
+				if err := r.writeRecord(ctx, r.receiptPath(i, "accepted"), ev); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.extra == "upload_unknown" {
+				i = move(t, r, i, Update{State: "upload_unknown", Code: "response_lost"})
+			}
+			i = move(t, r, i, Update{State: "quarantined", Code: tc.code})
+			if tc.extra == "missing_claim" {
+				var rec record
+				_, err := r.readRecord(ctx, r.itemPath(i.ID), &rec)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rec.Item.History = rec.Item.History[len(rec.Item.History)-2:]
+				if err := r.writeRecord(ctx, r.itemPath(i.ID), rec); err != nil {
+					t.Fatal(err)
+				}
+			}
+			restart := New(filepath.Dir(filepath.Dir(r.root)), p)
+			page, err := restart.List(ctx, Query{})
+			if err != nil || len(page.Items) != 1 || page.Items[0].State != tc.want {
+				t.Fatal("list after upgrade", page, err)
+			}
+			item, err := restart.Get(ctx, i.ID)
+			if err != nil || item.State != tc.want || item.Revision != page.Items[0].Revision {
+				t.Fatal("detail", item, err)
+			}
+			restart = New(filepath.Dir(filepath.Dir(r.root)), p)
+			item2, err := restart.Get(ctx, i.ID)
+			if err != nil || item2.State != item.State || item2.Revision != item.Revision || len(item2.History) != len(item.History) {
+				t.Fatal("repeated recovery", item2, err)
+			}
+			switch tc.want {
+			case "quarantined":
+				if item.Revision != i.Revision {
+					t.Fatal("uncertain history was reclassified")
+				}
+			case "accepted":
+				if item.RemoteID != "42" || item.UploadedAt.IsZero() {
+					t.Fatal("lost saved receipt")
+				}
+			default:
+				if item.Binding != "" || item.Digest != "" {
+					t.Fatal("obsolete upload intent remains")
+				}
+				if _, err = restart.ClaimSelected(ctx, "cpa", instance, 2, 0, "corrected", Selection{ID: i.ID, Revision: item.Revision}); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
 	}
 }

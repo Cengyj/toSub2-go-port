@@ -52,7 +52,19 @@ type Batch struct {
 	Results   []ImportResult `json:"results"`
 }
 
+type LocalActions struct {
+	Upload             bool   `json:"upload"`
+	RepeatUpload       bool   `json:"repeatUpload"`
+	CurrentUnconfirmed bool   `json:"currentUnconfirmed,omitempty"`
+	Download           bool   `json:"download"`
+	Remove             bool   `json:"remove"`
+	Activate           bool   `json:"activate"`
+	Recover            bool   `json:"recover,omitempty"`
+	RemoveReason       string `json:"removeReason,omitempty"`
+}
+
 type Item struct {
+	Actions              LocalActions    `json:"actions,omitzero"`
 	ID                   string          `json:"id"`
 	Email                string          `json:"email"`
 	UserID               string          `json:"userId,omitempty"`
@@ -102,6 +114,8 @@ type AutoInspection struct {
 	LastProblemAt time.Time `json:"lastProblemAt,omitzero"`
 }
 type Event struct {
+	UploadedAt           time.Time `json:"uploadedAt,omitzero"`
+	UploadTimeSource     string    `json:"uploadTimeSource,omitempty"`
 	At                   time.Time `json:"at"`
 	State                string    `json:"state"`
 	Code                 string    `json:"code"`

@@ -57,13 +57,13 @@ export function ManualUploadDialog({token, selection, initialTarget, initialReco
   useEffect(() => {
     if (!record && validConnection && !binding) setBinding(currentBinding);
   }, [record, validConnection, connection?.revision, connection?.baseUrl, policy?.revision, binding]);
-  const changed = binding && currentBinding && (binding.configRevision !== currentBinding.configRevision || binding.policyRevision !== currentBinding.policyRevision || binding.baseUrl !== currentBinding.baseUrl);
-  const stalePolicy = target === "cpa" && !!(policy?.configRevision && policy.configRevision !== connection?.revision);
+  const changed = binding && currentBinding && (binding.configRevision !== currentBinding.configRevision || binding.baseUrl !== currentBinding.baseUrl);
   const incompatible = selection.some(item => !item.compatible.includes(target));
   const needsMapping = selection.some(item => item.scoped);
   const selectedIds = new Set(selection.map(item => item.id));
   const earlier = Object.values(pendingUploads).find(pending => pending.items.some(item => selectedIds.has(item.id)));
-  const canSend = !record && !action.busy && validConnection && binding && !changed && !stalePolicy && !status.data?.running && !incompatible && !earlier && (!needsMapping || override) && selection.length > 0 && selection.length <= maxManualUpload;
+  const repeated = selection.some(item => item.actions?.repeatUpload);
+  const canSend = !record && !action.busy && validConnection && binding && !changed && !status.data?.running && !incompatible && (!needsMapping || override) && selection.length > 0 && selection.length <= maxManualUpload;
 
   function chooseTarget(value) {
     setTarget(value); setBinding(null); setOverride(false); setMessage("");
@@ -77,14 +77,11 @@ export function ManualUploadDialog({token, selection, initialTarget, initialReco
       // journal. A confirmed stop may still have unresolved individual sends.
       setReceipt(value);
       const uncertain = value.results.some(item => ["checking","claimed","dispatching","unconfirmed","upload_unknown"].includes(item.state));
-      if (uncertain) {
-        setMessage("上传已中断。请在补充策略中刷新远端观察，然后核对本次回执。");
-      } else {
-        setMessage("上传已中断，已从本地操作历史核对逐条结果。"); onPending(expected.id,null); onReceipt();
-      }
+      setMessage(uncertain ? "上传已中断，部分请求结果未知。可在目标服务核对，再决定是否重新上传。" : "上传已中断，已从本地操作历史核对逐条结果。");
+      onPending(expected.id,null); onReceipt();
     } else if (!runFinished(value)) {
       setWarn(value.code === "interrupted_check_receipts");
-      setMessage(value.code === "interrupted_check_receipts" ? "上传中断，请在补充策略中刷新该目标的远端观察，并核对凭证详情。" : "目标已受理本次上传，正在等待逐条回执。");
+      setMessage(value.code === "interrupted_check_receipts" ? "上传中断，请在策略设置中刷新该目标的远端观察，并核对凭证详情。" : "目标已受理本次上传，正在等待逐条回执。");
     } else if (!completeResults(value,expected.items)) {
       setMessage("逐条回执尚不完整，请按原操作编号核对。");
     } else {
@@ -94,7 +91,7 @@ export function ManualUploadDialog({token, selection, initialTarget, initialReco
   function submit(event) {
     event.preventDefault();
     if (!canSend) return;
-    const expected = {...binding, id:operationId(), action:"manual-upload", target, items:selection};
+    const expected = {...currentBinding, id:operationId(), action:"manual-upload", target, items:selection};
     const body = {operationId:expected.id, configRevision:expected.configRevision, policyRevision:expected.policyRevision,
       ids:selection.map(({id,revision,scoped}) => ({id,revision,useTargetSettings:scoped && override}))};
     setChecking(false); setMessage("");
@@ -134,21 +131,23 @@ export function ManualUploadDialog({token, selection, initialTarget, initialReco
           </details>
           {needsMapping && <label className="inventory-mapping"><input type="checkbox" checked={override} onChange={event => setOverride(event.target.checked)}/>本次上传使用目标服务已保存的分组和代理配置，忽略源文件中的引用。</label>}
           <p className="inventory-muted">确认后只上传所选凭证。已启用的模型质量探测可能消耗额度。</p>
-          {target === "sub2api" && <p className="inventory-muted">Sub2API 将为所选凭证新增账号。请先在目标确认这些账号尚未存在，避免重复创建。</p>}
+          {target === "sub2api" && <p className="inventory-muted">Sub2API 将为所选凭证新增账号。已有相同账号时，重新上传可能创建重复记录。</p>}
+          {repeated && target !== "sub2api" && <p className="inventory-muted">所选凭证已有上传记录。此次确认将发起新的上传操作。</p>}
           {incompatible && <Notice warning>所选凭证中有材料与此目标不兼容，请更换目标或重新选择凭证。</Notice>}
           {status.fresh && !connection?.configured && <div className="inventory-upload-prompt"><span>{connection?.issue ? reasonText(connection.issue) : "请先在服务配置中保存目标连接。"}</span><button type="button" className="selection-text-button" onClick={() => { onClose(); onConfigure(target); }}>打开服务配置</button></div>}
-          {changed && <div className="inventory-upload-prompt"><span>目标连接或策略已变更，请核对最新配置。</span><button type="button" className="selection-text-button" onClick={() => { setBinding(currentBinding); setOverride(false); }}>读取最新配置</button></div>}
-          {stalePolicy && <Notice warning>目标连接已更换，请在补充策略中保存当前连接。</Notice>}
+          {changed && <div className="inventory-upload-prompt"><span>目标连接已变更，请核对最新配置。</span><button type="button" className="selection-text-button" onClick={() => { setBinding(currentBinding); setOverride(false); }}>读取最新配置</button></div>}
           {status.data?.running && <Notice>该目标正在执行操作，请等待本轮结束。</Notice>}
-          {earlier && <div className="inventory-upload-prompt"><span>所选凭证有一笔发往 {targetName(earlier.target)} 的上传回执待核实。</span><button type="button" className="selection-text-button" onClick={() => {setMessage(""); setRecord(earlier);}}>查看上传回执</button></div>}
+          {earlier && <div className="inventory-upload-prompt"><span>上次发往 {targetName(earlier.target)} 的上传结果未知。可以先核对回执，或确认发起另一次上传。</span><button type="button" className="selection-text-button" onClick={() => {setMessage(""); setRecord(earlier);}}>查看上传回执</button></div>}
           {status.error && <div className="inventory-upload-prompt"><span>{status.error}</span><button type="button" className="selection-text-button" onClick={status.reload}>重新读取</button></div>}
         </> : <>
           <div className="inventory-upload-address"><span>上传地址</span><strong>{record.baseUrl}</strong></div>
           <div className="inventory-upload-operation"><span>操作编号</span><code>{record.id}</code><CopyButton value={record.id}/></div>
           {action.busy ? <Notice>{checking ? "正在读取上传回执…" : "正在逐条核对并上传所选凭证…"}</Notice>
             : !receipt && !message && <Notice>本次上传回执待核实，可按操作编号读取。</Notice>}
-          {receipt && <><p className="inventory-upload-summary" role="status">{reasonText(receipt.code)} · 实际派发 {receipt.dispatched} 条，确认保存 {receipt.accepted} 条。</p>
-            <UploadResults results={receipt.results} items={items}/></>}
+          {receipt && <><p className="inventory-upload-summary" role="status">{reasonText(receipt.code,record.target)} · 实际派发 {receipt.dispatched} 条，确认保存 {receipt.accepted} 条。</p>
+            <UploadResults results={receipt.results} items={items} target={record.target}/>
+            {["management_unauthorized", "management_forbidden", "management_locked", "management_denied"].includes(receipt.code) &&
+              <button type="button" className="selection-text-button" onClick={() => { onClose(); onConfigure(record.target); }}>打开服务配置</button>}</>}
         </>}
         <Notice warning={warn}>{message}</Notice>
       </div>

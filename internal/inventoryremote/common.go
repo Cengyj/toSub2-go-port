@@ -85,7 +85,19 @@ func newManager(base, authHeader, authValue string, timeout time.Duration) manag
 }
 
 func managementUnavailable(err error) bool {
-	return errors.Is(err, ErrManagementDenied) || errors.Is(err, ErrManagementLocked)
+	return errors.Is(err, ErrManagementUnauthorized) || errors.Is(err, ErrManagementForbidden) || errors.Is(err, ErrManagementLocked)
+}
+
+func managementStatus(status int) error {
+	switch status {
+	case http.StatusUnauthorized:
+		return &HTTPError{status, ErrManagementUnauthorized}
+	case http.StatusForbidden:
+		return &HTTPError{status, ErrManagementForbidden}
+	case http.StatusLocked:
+		return &HTTPError{status, ErrManagementLocked}
+	}
+	return nil
 }
 
 // request is a single physical attempt. Transport errors and malformed receipts
@@ -108,11 +120,8 @@ func (m manager) request(ctx context.Context, method, path string, body []byte, 
 	if r != nil {
 		status = r.StatusCode
 	}
-	if status == http.StatusLocked {
-		return nil, status, ErrManagementLocked
-	}
-	if status == 401 || status == 403 {
-		return nil, status, ErrManagementDenied
+	if refused := managementStatus(status); refused != nil {
+		return nil, status, refused
 	}
 	if err != nil {
 		if !mutation {
@@ -125,12 +134,9 @@ func (m manager) request(ctx context.Context, method, path string, body []byte, 
 	}
 	if status < 200 || status >= 300 {
 		if !mutation {
-			return r.Body, status, ErrIncomplete
+			return nil, status, &HTTPError{status, ErrIncomplete}
 		}
-		if status >= 400 && status < 500 && status != 408 {
-			return nil, status, ErrRejected
-		}
-		return nil, status, ErrOutcomeUnknown
+		return nil, status, &HTTPError{status, ErrOutcomeUnknown}
 	}
 	return r.Body, status, nil
 }
@@ -303,11 +309,12 @@ func checkCollision(records []Record, d Dispatch) error {
 	return nil
 }
 func subReadError(err error) error {
-	if sub2api.IsRemoteStatus(err, http.StatusLocked) {
-		return ErrManagementLocked
-	}
-	if sub2api.IsRemoteStatus(err, 401) || sub2api.IsRemoteStatus(err, 403) {
-		return ErrManagementDenied
+	var response *sub2api.RemoteError
+	if errors.As(err, &response) {
+		if admission := managementStatus(response.StatusCode); admission != nil {
+			return admission
+		}
+		return &HTTPError{response.StatusCode, ErrIncomplete}
 	}
 	return ErrIncomplete
 }

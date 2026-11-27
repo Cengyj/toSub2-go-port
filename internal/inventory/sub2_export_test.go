@@ -58,7 +58,7 @@ func TestSub2LoadFactorSurvivesDispatchAndExistingInventory(t *testing.T) {
 	}
 }
 
-func TestSub2APIExportImportPreservesAccountsAndRequiresActivation(t *testing.T) {
+func TestSub2APIExportImportPreservesAccountsAndEnablesReplenishment(t *testing.T) {
 	r, _ := setup(t)
 	network := new(mockNetwork)
 	previous := http.DefaultTransport
@@ -81,12 +81,12 @@ func TestSub2APIExportImportPreservesAccountsAndRequiresActivation(t *testing.T)
 	}
 	seen := map[string]bool{}
 	for n, result := range b.Results {
-		if result.Status != "saved" || seen[result.ID] {
+		if result.Status != "saved" || result.Code != "SAVED_AVAILABLE" || seen[result.ID] {
 			t.Fatalf("account %d was rejected or merged with another workspace user: %s / %s", n, result.Status, result.Code)
 		}
 		seen[result.ID] = true
 		i, err := r.Get(t.Context(), result.ID)
-		if err != nil || i.State != "pending" || i.ScopedReferences || !i.ExpiresAt.Equal(time.Unix(4070908800, 0)) {
+		if err != nil || i.State != "available" || i.ScopedReferences || !i.ExpiresAt.Equal(time.Unix(4070908800, 0)) {
 			t.Fatalf("unexpected static import state at account %d", n)
 		}
 		m, err := r.Material(t.Context(), i.ID, i.Generation)
@@ -112,8 +112,8 @@ func TestSub2APIExportImportPreservesAccountsAndRequiresActivation(t *testing.T)
 			t.Fatal("source-only fields leaked to dispatch material")
 		}
 	}
-	if _, err := r.Claim(t.Context(), "sub2api", instance, 1, 1, "rule-already-enabled"); !errors.Is(err, ErrEmpty) {
-		t.Fatal("new export entered automatic stock before explicit activation")
+	if claimed, err := r.Claim(t.Context(), "sub2api", instance, 1, 1, "rule-already-enabled"); err != nil || !seen[claimed.ID] {
+		t.Fatal("newly imported stock was unavailable for replenishment", err)
 	}
 	// A lost response is read back or replayed with the original batch ID.
 	readback, err := r.Batch(t.Context(), b.ID)
@@ -231,8 +231,8 @@ func TestInventoryImportLocalFile(t *testing.T) {
 	}
 	for n, result := range b.Results {
 		i, err := r.Get(t.Context(), result.ID)
-		if err != nil || i.State != "pending" {
-			t.Fatalf("item %d did not remain pending activation", n+1)
+		if err != nil || i.State != "available" {
+			t.Fatalf("item %d was not available for replenishment", n+1)
 		}
 		m, err := r.Material(t.Context(), i.ID, i.Generation)
 		if err != nil {
@@ -245,7 +245,7 @@ func TestInventoryImportLocalFile(t *testing.T) {
 	if network.calls.Load() != 0 {
 		t.Fatal("local import attempted network access")
 	}
-	t.Logf("confirmed %d local pending accounts; outbound requests=%d", len(b.Results), network.calls.Load())
+	t.Logf("confirmed %d local available accounts; outbound requests=%d", len(b.Results), network.calls.Load())
 }
 
 type localImportProtector struct{ aead cipher.AEAD }

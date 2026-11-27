@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -33,8 +34,8 @@ func NewSub2API(cfg sub2api.Config, options sub2api.UploadOptions) (Adapter, err
 	return &subTarget{manager: newManager(base, "x-api-key", cfg.APIKey, cfg.Timeout), reader: sub2api.New(cfg), options: *options.Clone()}, nil
 }
 
-// The manager supplies the account's label, group membership and scheduling
-// settings. It omits the underlying grant, live health and quota measurements.
+// The restricted list provides account settings. A full-access list can also
+// carry cached Codex usage in the same response.
 func (s *subTarget) Observe(ctx context.Context) (Observation, error) {
 	items, err := s.reader.InventoryOAuthAccounts(ctx)
 	if err != nil {
@@ -51,8 +52,11 @@ func (s *subTarget) Observe(ctx context.Context) (Observation, error) {
 	}
 	for _, a := range items {
 		id, ok := positiveInt(a["id"])
-		groups, valid := a["group_ids"].([]any)
-		if !ok || a["type"] != "oauth" || !valid {
+		rawGroups, hasGroups := a["group_ids"]
+		groups, valid := rawGroups.([]any)
+		fullList := fullSub2Account(a)
+		// The full account DTO uses omitempty for ungrouped rows.
+		if !ok || a["type"] != "oauth" || !valid && (hasGroups || !fullList) {
 			return Observation{}, ErrIncomplete
 		}
 		inScope := len(selected) == 0 && len(groups) == 0
@@ -69,8 +73,9 @@ func (s *subTarget) Observe(ctx context.Context) (Observation, error) {
 				inScope = true
 			}
 		}
+		slices.Sort(groupIDs)
 		account := &AccountSettings{
-			Name: logging.RedactLabel(strings.TrimSpace(str(a["name"]))), GroupIDs: groupIDs,
+			Name: logging.RedactText(strings.TrimSpace(str(a["name"]))), GroupIDs: groupIDs,
 			Priority: optionalInt(a["priority"]), Concurrency: optionalInt(a["concurrency"]), LoadFactor: optionalInt(a["load_factor"]),
 		}
 		switch status := str(a["status"]); status {
@@ -82,6 +87,7 @@ func (s *subTarget) Observe(ctx context.Context) (Observation, error) {
 		}
 		r := Record{RemoteID: strconv.FormatInt(id, 10), InScope: inScope, Account: account, State: Unknown, Reason: "scoped_grant_redacted", Source: scopedAccountSource, ObservedAt: now}
 		r.Short, r.Week = emptyWindows("unknown", scopedAccountSource)
+		readSub2QuotaSnapshot(&r, a, fullList, now)
 		notes := str(a["notes"])
 		if bindingPattern.MatchString(notes) {
 			r.Binding = notes
@@ -184,14 +190,18 @@ func hasSourceGroups(a map[string]any) bool {
 
 func (s *subTarget) Create(ctx context.Context, d Dispatch) (string, error) {
 	if !validateDispatch(d) || d.RemoteID != "" {
-		return "", ErrIncompatible
+		return "", errors.Join(ErrUnsent, ErrIncompatible)
 	}
 	o, err := s.Observe(ctx)
 	if err != nil {
 		return "", errors.Join(ErrUnsent, err)
 	}
-	if len(o.Records) > 0 {
-		return "", errors.Join(ErrUnsent, ErrScopedIdentity)
+	// Scoped reads expose unique record IDs and the operation note. They
+	// cannot detect a grant placed there independently by another client.
+	for _, row := range o.Records {
+		if row.Binding == d.Binding {
+			return "", errors.Join(ErrUnsent, ErrConflict)
+		}
 	}
 	if err = validateObservation(ctx, o); err != nil {
 		return "", err
@@ -207,9 +217,11 @@ func (s *subTarget) CreateManual(ctx context.Context, d Dispatch) (string, error
 		return "", errors.Join(ErrUnsent, ErrIncompatible)
 	}
 	body, status, err := s.request(ctx, http.MethodPost, "/api/v1/admin/accounts/import/codex-session", d.body, true, 1<<20)
-	if status == http.StatusConflict {
-		// The scoped importer may report a previous write still in progress.
-		return "", ErrOutcomeUnknown
+	// The single-entry importer validates its input and rate limit before
+	// creating the account. A 409 can be an earlier transaction in progress.
+	switch status {
+	case http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusTooManyRequests:
+		return "", &HTTPError{status, ErrRejected}
 	}
 	if err != nil {
 		return "", err
@@ -229,6 +241,35 @@ func (s *subTarget) CreateManual(ctx context.Context, d Dispatch) (string, error
 }
 
 func (s *subTarget) Delete(context.Context, Record) error {
-	// Scoped reads expose neither the current grant nor terminal evidence.
+	// Automatic cleanup needs terminal evidence for the current grant.
 	return ErrNotOwned
+}
+
+// ValidSub2AccountID accepts the canonical decimal ID used in scoped lists.
+func ValidSub2AccountID(id string) bool {
+	n, err := strconv.ParseInt(id, 10, 64)
+	return err == nil && n > 0 && strconv.FormatInt(n, 10) == id
+}
+
+// DeleteAccount sends one explicit operator-selected deletion. The controller
+// resolves the ID against a fresh scoped observation before calling this method.
+func (s *subTarget) DeleteAccount(ctx context.Context, id string) error {
+	if !ValidSub2AccountID(id) {
+		return ErrUnsent
+	}
+	body, status, err := s.request(ctx, http.MethodDelete, "/api/v1/admin/accounts/"+id, nil, true, 1<<20)
+	switch status {
+	case http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusTooManyRequests:
+		// The scoped service hides missing accounts, out-of-scope accounts
+		// and accounts.delete denial behind the same negative acknowledgement.
+		return &HTTPError{status, ErrRejected}
+	}
+	if err != nil {
+		return err
+	}
+	env, err := object(body)
+	if _, ok := sub2api.ScopedAccountData(env, id); err != nil || status != http.StatusOK || !ok {
+		return &HTTPError{status, ErrOutcomeUnknown}
+	}
+	return nil
 }

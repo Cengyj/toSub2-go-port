@@ -128,6 +128,29 @@ func importItem(t *testing.T, r *Repository, n int) Item {
 	}
 	return i
 }
+
+// writeLegacyPendingItem recreates the pre-enrollment default on disk so that
+// recovery and manual actions are also exercised against existing inventories.
+func writeLegacyPendingItem(t *testing.T, r *Repository, item Item) Item {
+	t.Helper()
+	rec, err := r.load(t.Context(), item.ID)
+	if err != nil || rec.Item.Code != "SAVED_AVAILABLE" {
+		t.Fatalf("newly imported fixture expected: %s %v", rec.Item.Code, err)
+	}
+	rec.Item.State, rec.Item.Code = "pending", "SAVED_PENDING_ACTIVATION"
+	rec.Item.EnabledAt, rec.Item.UseTargetSettings = time.Time{}, false
+	last := &rec.Item.History[len(rec.Item.History)-1]
+	last.State, last.Code = rec.Item.State, rec.Item.Code
+	if err := r.writeRecord(t.Context(), r.itemPath(item.ID), rec); err != nil {
+		t.Fatal(err)
+	}
+	item, err = r.Get(t.Context(), item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return item
+}
+
 func enableItem(t *testing.T, r *Repository, i Item) {
 	t.Helper()
 	cs, e := r.Activate(t.Context(), []Selection{{ID: i.ID, Revision: i.Revision}}, true)
@@ -168,7 +191,7 @@ func TestImportRoundTripAndProjection(t *testing.T) {
 	}
 	want := []string{"saved", "saved", "saved", "duplicate", "rejected"}
 	for k, x := range b.Results {
-		if x.Status != want[k] {
+		if x.Status != want[k] || x.Status == "saved" && x.Code != "SAVED_AVAILABLE" {
 			t.Fatalf("item %d %v", k, x)
 		}
 	}
@@ -176,7 +199,7 @@ func TestImportRoundTripAndProjection(t *testing.T) {
 		t.Fatal("workspace/format alias")
 	}
 	i, e := r.Get(ctx, b.Results[0].ID)
-	if e != nil || i.State != "pending" || i.ExpiresAt.Year() != 2099 {
+	if e != nil || i.State != "available" || i.EnabledAt.IsZero() || i.ExpiresAt.Year() != 2099 {
 		t.Fatal(i, e)
 	}
 	m, e := r.Material(ctx, i.ID, 1)
@@ -204,14 +227,14 @@ func TestImportRoundTripAndProjection(t *testing.T) {
 	}
 	reads := p.openCalls.Load()
 	page, e := r.List(ctx, Query{Search: "fixture-", Page: 2, PageSize: 2})
-	if e != nil || len(page.Items) != 1 || page.Total != 3 || page.Counts["pending"] != 3 {
+	if e != nil || len(page.Items) != 1 || page.Total != 3 || page.Counts["available"] != 3 {
 		t.Fatal(page, e)
 	}
 	if p.openCalls.Load() != reads {
 		t.Fatal("list decrypted material")
 	}
-	if _, e := r.Claim(ctx, "cpa", instance, 1, 1, "already-enabled-rule"); !errors.Is(e, ErrEmpty) {
-		t.Fatal("pending entered automation")
+	if claimed, err := r.Claim(ctx, "cpa", instance, 1, 1, "already-enabled-rule"); err != nil || claimed.State != "claimed" {
+		t.Fatal("could not claim the imported credential", err)
 	}
 	receipt, e := r.Batch(ctx, b.ID)
 	if e != nil || receipt.Results[0] != b.Results[0] {
@@ -237,6 +260,34 @@ func TestImportRoundTripAndProjection(t *testing.T) {
 		t.Fatal("import contacted a service")
 	}
 }
+func TestDuplicateImportPreservesPausedChoiceAndOriginalReceipt(t *testing.T) {
+	r, protector := setup(t)
+	ctx := t.Context()
+	first := importItem(t, r, 17)
+	paused, err := r.Activate(ctx, []Selection{{ID: first.ID, Revision: first.Revision}}, false)
+	if err != nil || len(paused) != 1 || paused[0].State != "paused" {
+		t.Fatal(paused, err)
+	}
+
+	restart := New(filepath.Dir(filepath.Dir(r.root)), protector)
+	files := []File{wrapped(account(17))}
+	duplicate, err := restart.Import(ctx, "duplicate-paused", files)
+	if err != nil || len(duplicate.Results) != 1 || duplicate.Results[0].Status != "duplicate" || duplicate.Results[0].ID != first.ID {
+		t.Fatal(duplicate, err)
+	}
+	replay, err := restart.Import(ctx, first.BatchID, files)
+	if err != nil || len(replay.Results) != 1 || replay.Results[0].Code != "SAVED_AVAILABLE" {
+		t.Fatal("original import receipt changed", replay, err)
+	}
+	item, err := restart.Get(ctx, first.ID)
+	if err != nil || item.State != "paused" || item.Revision != paused[0].Revision {
+		t.Fatal("reimport changed the user's pause", item.State, err)
+	}
+	if _, err := restart.Claim(ctx, "cpa", instance, 1, 1, "after-duplicate"); !errors.Is(err, ErrEmpty) {
+		t.Fatal("paused material was claimable after a duplicate import", err)
+	}
+}
+
 func TestInvalidFormatsAndItemBoundaries(t *testing.T) {
 	r, _ := setup(t)
 	bad := account(1)
@@ -273,7 +324,11 @@ func TestSourceScopedOverrideAndReadback(t *testing.T) {
 	if e != nil || b.Status != "complete" {
 		t.Fatal(e, b)
 	}
-	i, _ := r.Get(ctx, b.Results[0].ID)
+	i, err := r.Get(ctx, b.Results[0].ID)
+	if err != nil || i.State != "available" || !i.ScopedReferences || !i.UseTargetSettings || !i.CanPlan("sub2api", false, r.clock()) {
+		t.Fatal("imported references did not use saved target settings", i.State, err)
+	}
+	i = writeLegacyPendingItem(t, r, i)
 	for k, s := range []Selection{{ID: i.ID, Revision: i.Revision}, {ID: i.ID, Revision: i.Revision, UseTargetSettings: true}, {ID: i.ID, Revision: i.Revision, UseTargetSettings: true}} {
 		cs, e := r.Activate(ctx, []Selection{s}, true)
 		if e != nil {
@@ -332,7 +387,7 @@ func TestImportReadbackFailurePartialAndReplay(t *testing.T) {
 	}
 	p.failOpen.Store(false)
 	i, e := r.ConfirmImport(ctx, b.Results[0].ID)
-	if e != nil || i.State != "pending" {
+	if e != nil || i.State != "available" || i.Code != "SAVED_AVAILABLE" || i.EnabledAt.IsZero() {
 		t.Fatal(e, i)
 	}
 	b, e = r.Batch(ctx, "confirm")
@@ -348,7 +403,7 @@ func TestJournalReceiptQuarantineAndCleanup(t *testing.T) {
 	i = take(t, r, "op")
 	i = move(t, r, i, Update{State: "claimed", Code: "quality_probe_passed"})
 	i = move(t, r, i, Update{State: "dispatching", Code: "upload_intent", Digest: hashParts("body"), Binding: "bound"})
-	if _, err := r.Transition(ctx, i.ID, "op", Update{State: "available", Code: "cancel"}); !errors.Is(err, ErrConflict) {
+	if _, err := r.Transition(ctx, i.ID, "other-op", Update{State: "available", Code: "upload_unsent"}); !errors.Is(err, ErrConflict) {
 		t.Fatal(err)
 	}
 	// The remote receipt is durable, then the local projection write fails.
@@ -432,6 +487,14 @@ func TestRotateUsesOnlyLocalRecovery(t *testing.T) {
 	x, _ := m.Account()
 	if x["credentials"].(map[string]any)["access_token"] != newToken {
 		t.Fatal("rotation lost")
+	}
+	source, err := restart.Download(ctx, i.ID, false)
+	if err != nil || bytes.Contains(source, []byte(newToken)) || !bytes.Contains(source, []byte("fixture")) {
+		t.Fatal("source export lost imported authorization", err)
+	}
+	current, err := restart.Download(ctx, i.ID, true)
+	if err != nil || !bytes.Contains(current, []byte(newToken)) {
+		t.Fatal("current export lost rotated authorization", err)
 	}
 	b, e := restart.Import(ctx, "old", []File{wrapped(account(1))})
 	if e != nil || b.Results[0].Status != "conflict" {

@@ -60,7 +60,7 @@ func TestManualUploadsOnlyNamedRevisionsAndReplaysReceipt(t *testing.T) {
 	if untouched, err := x.repo.Get(t.Context(), items[1].ID); err != nil || untouched.State != "pending" || untouched.Revision != items[1].Revision {
 		t.Fatal("unselected item changed", untouched.State, err)
 	}
-	x.f.err = remote.ErrManagementDenied
+	x.f.err = remote.ErrManagementForbidden
 	if again := x.manual(t, "cpa", id, sel); again.Code != r.Code || !slices.Equal(r.Results, again.Results) || x.f.creates != 2 {
 		t.Fatal("replay did not return the original local receipt", again)
 	}
@@ -74,9 +74,9 @@ func TestManualUploadsOnlyNamedRevisionsAndReplaysReceipt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	blocked := x.manual(t, "sub2api", newID(), selections(current))
-	if blocked.Dispatched != 0 || blocked.Results[0].Code != "state_conflict" || x.f.creates != 2 {
-		t.Fatal("grant was used on another target", blocked)
+	repeated := x.manual(t, "sub2api", newID(), selections(current))
+	if repeated.Dispatched != 1 || repeated.Accepted != 1 || repeated.Results[0].OperationID == r.Results[0].OperationID || x.f.creates != 3 {
+		t.Fatal("explicit new operation could not select a second target", repeated)
 	}
 }
 
@@ -100,8 +100,8 @@ func TestManualUploadItemRejectionsAndNoRefresh(t *testing.T) {
 		return quality(ctx, i, a, validate, event)
 	}
 	r := x.manual(t, "cpa", newID(), oldSelection)
-	if r.Code != "manual_upload_partial" || r.Accepted != 1 || r.Remaining != 3 || r.Results[0].Code != "revision_conflict" ||
-		r.Results[1].State != "existing" || r.Results[2].Code != "quality_gate_blocked" || r.Results[2].State != "pending" || r.Results[3].State != "verified" || x.f.creates != 1 {
+	if r.Code != "manual_upload_partial" || r.Accepted != 2 || r.Remaining != 2 || r.Results[0].Code != "revision_conflict" ||
+		r.Results[1].State != "verified" || r.Results[2].Code != "quality_gate_blocked" || r.Results[2].State != "pending" || r.Results[3].State != "verified" || x.f.creates != 2 {
 		t.Fatal(r)
 	}
 	expired := setup(t)
@@ -189,16 +189,16 @@ func TestManualUploadValidationAndControl(t *testing.T) {
 	}
 }
 
-func TestManualUploadRechecksTargetIdentityAndLimit(t *testing.T) {
+func TestManualUploadIndependentOfAutomaticLimitsAndHealth(t *testing.T) {
 	for _, test := range []struct {
 		name         string
 		limit        int
 		wantAccepted int
 		wantCode     string
 	}{
-		{"pending health with unique binding", 5, 2, "verification_pending"},
-		{"one slot remains", 2, 1, "total_limit"},
-		{"already at limit", 1, 0, "total_limit"},
+		{"pending health with unique binding", 5, 2, "manual_upload_complete"},
+		{"one automatic slot remains", 2, 2, "manual_upload_complete"},
+		{"automatic limit reached", 1, 2, "manual_upload_complete"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			x := setup(t)
@@ -234,5 +234,26 @@ func TestManualReceiptsUseFinalBatchObservation(t *testing.T) {
 	r := x.manual(t, "cpa", newID(), selected)
 	if r.Pending != 0 || r.Code != "manual_upload_complete" || r.Results[0].State != "verified" || r.Observation.Normal != 2 || x.f.creates != 2 {
 		t.Fatal("later evidence was missing from the batch receipt", r)
+	}
+}
+
+func TestManualSubmitSurvivesUnrelatedPolicyEdit(t *testing.T) {
+	x := setup(t)
+	items := selections(x.add(t, 2, false)...)
+	revisionShownInDialog := x.p.Revision
+	saveSource(t, x, SourceProject)
+	x.f.beforeCreate = func() {
+		// A second tab changes the automatic rules between batch members.
+		saveSource(t, x, SourceAll)
+		x.f.beforeCreate = nil
+	}
+	op := newID()
+	first, err := x.svc.ManualUpload(t.Context(), "cpa", op, revisionShownInDialog, x.c.Revision, items)
+	if err != nil || first.Accepted != 2 || x.f.creates != 2 {
+		t.Fatal("automatic policy edit blocked user-selected items", first, err)
+	}
+	replay, err := x.svc.ManualUpload(t.Context(), "cpa", op, x.p.Revision, x.c.Revision, items)
+	if err != nil || replay.OperationID != first.OperationID || !slices.Equal(first.Results, replay.Results) || x.f.creates != 2 {
+		t.Fatal("reloading the latest policy prevented replay of the original operation", replay, err)
 	}
 }

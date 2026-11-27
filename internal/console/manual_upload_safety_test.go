@@ -104,8 +104,19 @@ func TestManualSub2APIUploadKeepsProgressWhenLaterGrantChanges(t *testing.T) {
 	s, manager := newMonitorTestServer(t)
 	first := savedManualUploadFixture(t, s, manager, "upload-first")
 	second := savedManualUploadFixture(t, s, manager, "upload-second")
-	var writes atomic.Int32
+	var writes, clears atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/admin/accounts/1" {
+			account := scopedErrorAccount(1, first.Email)
+			account["schedulable"] = true
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": account})
+			return
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/admin/accounts/1/clear-error" {
+			clears.Add(1)
+			_, _ = w.Write([]byte(`{"code":0,"data":{"id":1,"status":"active"}}`))
+			return
+		}
 		if r.Method != http.MethodPost || r.URL.Path != scopedImportEndpoint {
 			t.Error("unexpected upload route")
 			http.NotFound(w, r)
@@ -123,11 +134,12 @@ func TestManualSub2APIUploadKeepsProgressWhenLaterGrantChanges(t *testing.T) {
 		Outcome string `json:"outcome"`
 		Result  struct {
 			Updated      int `json:"updated"`
+			Restored     int `json:"restored"`
 			Success      int `json:"success"`
 			NotAttempted int `json:"not_attempted"`
 		} `json:"result"`
 	}
-	if json.Unmarshal(w.Body.Bytes(), &receipt) != nil || w.Code != http.StatusBadGateway || writes.Load() != 1 || receipt.Outcome != "partial" || receipt.Result.Updated != 1 || receipt.Result.Success != 1 || receipt.Result.NotAttempted != 1 {
+	if json.Unmarshal(w.Body.Bytes(), &receipt) != nil || w.Code != http.StatusBadGateway || writes.Load() != 1 || clears.Load() != 1 || receipt.Outcome != "partial" || receipt.Result.Updated != 1 || receipt.Result.Restored != 1 || receipt.Result.Success != 1 || receipt.Result.NotAttempted != 1 {
 		t.Fatalf("later block lost known progress: status=%d writes=%d receipt=%s", w.Code, writes.Load(), w.Body.String())
 	}
 }

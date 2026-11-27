@@ -57,10 +57,10 @@ func TestChallengeFailureRedactionStillHidesAuthenticationMaterial(t *testing.T)
 	} {
 		t.Run(redact.name, func(t *testing.T) {
 			got := redact.run(base + private)
-			if !strings.Contains(got, "challenge execution failed") {
+			if !strings.Contains(got, "challenge execution failed") || !strings.Contains(got, "fixture.invalid/path") {
 				t.Fatal("fixed challenge diagnosis disappeared beside sensitive material")
 			}
-			for _, secret := range []string{"654321", "A1B2C3", "synthetic-cookie-value", "synthetic-auth-value", "synthetic-password-value", "fixture.invalid", "synthetic-url-value", "synthetic-private-known"} {
+			for _, secret := range []string{"654321", "A1B2C3", "synthetic-cookie-value", "synthetic-auth-value", "synthetic-password-value", "synthetic-url-value", "synthetic-private-known"} {
 				if strings.Contains(got, secret) {
 					t.Fatal("authentication material survived challenge diagnostic redaction")
 				}

@@ -134,9 +134,6 @@ func (s *Service) policy(t string) (Policy, error) {
 	// Current Sub2API groups come from the bound service configuration.
 	// Preserve old on-disk evidence until the next explicit policy save.
 	envelope.Policy.GroupID = 0
-	if privatefile.SyncDirectory(filepath.Dir(s.path(t, "policy"))) != nil {
-		return Policy{}, ErrStorage
-	}
 	return envelope.Policy, nil
 }
 func (s *Service) Save(ctx context.Context, t string, p Policy) (Policy, error) {
@@ -291,7 +288,7 @@ func (s *Service) runScheduled(ctx context.Context, target string, p Policy, due
 		return
 	}
 	c := s.deps.Connection(target)
-	if !c.Configured || c.Revision != p.ConfigRevision {
+	if !c.Configured {
 		return
 	}
 	for _, action := range []struct {
@@ -322,7 +319,7 @@ func (s *Service) admit(t, id string) (func(), error) {
 	s.wg.Add(1)
 	return func() { s.mu.Lock(); delete(s.active, t); s.mu.Unlock(); s.wg.Done() }, nil
 }
-func (s *Service) current(ctx context.Context, t string, p Policy, c Connection) error {
+func (s *Service) current(ctx context.Context, run *Run, c Connection) error {
 	if e := ctx.Err(); e != nil {
 		return e
 	}
@@ -332,14 +329,16 @@ func (s *Service) current(ctx context.Context, t string, p Policy, c Connection)
 	if paused {
 		return ErrPaused
 	}
-	latest, e := s.policy(t)
-	if e != nil {
-		return e
+	if run.Action != "manual-upload" {
+		latest, err := s.policy(run.Target)
+		if err != nil {
+			return err
+		}
+		if latest.Revision != run.PolicyRevision {
+			return ErrRevision
+		}
 	}
-	if latest.Revision != p.Revision {
-		return ErrRevision
-	}
-	cfg := s.deps.Connection(t)
+	cfg := s.deps.Connection(run.Target)
 	if !cfg.Configured || cfg.Revision != c.Revision {
 		return ErrRevision
 	}
@@ -351,10 +350,11 @@ func (s *Service) Act(parent context.Context, t, action, id string, rev int64, c
 	default:
 		return Run{}, ErrPolicy
 	}
-	return s.run(parent, t, action, id, rev, configRev, nil)
+	return s.run(parent, Run{Target: t, Action: action, OperationID: id, PolicyRevision: rev, ConfigRevision: configRev})
 }
 
-func (s *Service) run(parent context.Context, t, action, id string, rev int64, configRev string, selected []inventory.Selection) (Run, error) {
+func (s *Service) run(parent context.Context, request Run) (Run, error) {
+	t, action, id := request.Target, request.Action, request.OperationID
 	if !validTarget(t) || !ValidID(id) {
 		return Run{}, ErrPolicy
 	}
@@ -382,7 +382,8 @@ func (s *Service) run(parent context.Context, t, action, id string, rev int64, c
 		if r.Schema != 1 || r.OperationID != id || r.Target != t {
 			return Run{}, ErrStorage
 		}
-		if r.Action != action || r.ConfigRevision != configRev || r.PolicyRevision != rev || !slices.Equal(r.Selections, selected) {
+		if r.Action != action || r.ConfigRevision != request.ConfigRevision || action != "manual-upload" && r.PolicyRevision != request.PolicyRevision ||
+			r.RemoteID != request.RemoteID || !r.SelectedAt.Equal(request.SelectedAt) || !slices.Equal(r.Selections, request.Selections) {
 			return Run{}, ErrRevision
 		}
 		if r.Code == "started" {
@@ -400,9 +401,11 @@ func (s *Service) run(parent context.Context, t, action, id string, rev int64, c
 	if !c.Configured || c.Adapter == nil || t == "sub2api" && c.Sub2APIUpload == nil {
 		return r, ErrConnection
 	}
-	manualSub2 := action == "manual-upload" && t == "sub2api"
-	usesCurrentConnection := manualSub2 || action == "observe" || action == "preview" || action == "cleanup-preview"
-	if c.Revision != configRev || p.Revision != rev || p.ConfigRevision != "" && p.ConfigRevision != configRev && !usesCurrentConnection {
+	// The service configuration is the only connection authority. A policy
+	// records the connection used at its last save, but does not require a
+	// second binding step when service settings are changed or reloaded. Each
+	// operation still pins the current configuration and policy revisions.
+	if c.Revision != request.ConfigRevision || action != "manual-upload" && p.Revision != request.PolicyRevision {
 		return r, ErrRevision
 	}
 	if action == "automatic" && !p.Enabled || (action == "auto-cleanup" || action == "cleanup") && !p.CleanupEnabled {
@@ -415,13 +418,13 @@ func (s *Service) run(parent context.Context, t, action, id string, rev int64, c
 		return r, e
 	}
 	defer releaseOperation()
-	r = Run{Schema: 1, OperationID: id, Target: t, Action: action, At: time.Now().UTC(), PolicyRevision: rev, ConfigRevision: c.Revision, Code: "started"}
+	r = Run{Schema: 1, OperationID: id, Target: t, Action: action, RemoteID: request.RemoteID, SelectedAt: request.SelectedAt, At: time.Now().UTC(), PolicyRevision: p.Revision, ConfigRevision: c.Revision, Code: "started"}
 	if action == "manual-upload" {
-		r.Selections = slices.Clone(selected)
-		r.Planned = len(selected)
-		r.Results = make([]UploadResult, len(selected))
-		for n, selection := range selected {
-			r.Results[n] = UploadResult{ID: selection.ID, State: "not_attempted", Code: "not_attempted"}
+		r.Selections = slices.Clone(request.Selections)
+		r.Planned = len(r.Selections)
+		r.Results = make([]UploadResult, r.Planned)
+		for n, selection := range r.Selections {
+			r.Results[n] = UploadResult{ID: selection.ID, State: "not_attempted", Code: "not_attempted", Outcome: "not_sent"}
 		}
 	} else {
 		r.PolicySnapshot = &RunPolicy{
@@ -434,42 +437,14 @@ func (s *Service) run(parent context.Context, t, action, id string, rev int64, c
 		if t == "sub2api" {
 			r.PolicySnapshot.GroupIDs = append([]int{}, c.Sub2APIUpload.GroupIDs...)
 		}
+		if action == "delete-account" {
+			r.Planned = 1
+		}
 	}
 	if e = commit(ctx, s.runPath(t, id), r); e != nil {
 		return r, e
 	}
-	// A management rejection fences every subsequent scheduled mutation.
-	// A successful explicit observation or a new saved connection clears it.
-	var denied string
-	denialPath := s.path(t, "management-denied")
-	denialErr := read(denialPath, &denied)
-	fenceCode, fenceRevision, _ := strings.Cut(denied, "/")
-	if fenceRevision == "" {
-		// The initial file format only stored the revision of a rejected key.
-		fenceCode, fenceRevision = "management_denied", denied
-	}
-	legacyScopeFence := t == "sub2api" && obsoleteSub2Scope(fenceCode)
-	if denialErr != nil && !errors.Is(denialErr, os.ErrNotExist) {
-		r.Code = "local_commit_pending"
-	} else if denied != "" && !targetBlocked(fenceCode) && !legacyScopeFence {
-		r.Code = "local_commit_pending"
-	} else if fenceRevision == c.Revision && action != "observe" && !legacyScopeFence {
-		r.Code = fenceCode
-	} else {
-		r.Code = s.perform(ctx, t, p, c, &r)
-		deniedNow := targetBlocked(r.Code)
-		clearFence := denied != "" && (legacyScopeFence || action == "observe" &&
-			r.Observation != nil && r.Observation.Complete && r.Code == r.Observation.Reason)
-		if deniedNow || clearFence {
-			next := ""
-			if deniedNow {
-				next = r.Code + "/" + c.Revision
-			}
-			if err := commit(context.WithoutCancel(ctx), denialPath, next); err != nil {
-				return r, err
-			}
-		}
-	}
+	r.Code = s.perform(ctx, t, p, c, &r)
 	r.FinishedAt = time.Now().UTC()
 	r.Remaining = max(0, r.Planned-r.Dispatched-r.CleanupDispatched)
 	// Completing an already sent operation is local work even after cancellation.
@@ -487,21 +462,44 @@ func (s *Service) run(parent context.Context, t, action, id string, rev int64, c
 	return r, nil
 }
 
-func targetBlocked(code string) bool {
-	return code == "management_denied" || code == "management_locked"
+func managementRefused(code string) bool {
+	return code == "management_unauthorized" || code == "management_forbidden" || code == "management_locked" || code == "management_denied"
+}
+
+func uploadRefused(code string) bool {
+	return managementRefused(code) || code == "upload_bad_request" || code == "upload_unprocessable" || code == "upload_rate_limited" || code == "upload_rejected"
 }
 
 func obsoleteSub2Scope(code string) bool {
 	return code == "management_scope_unconfirmed" || code == "scoped_ops_required" || code == "scoped_dispatch_scope_unconfirmed"
 }
+func httpStatus(err error) int {
+	var response *remote.HTTPError
+	if errors.As(err, &response) {
+		return response.Status
+	}
+	return 0
+}
 func code(e error) string {
 	switch {
-	case errors.Is(e, remote.ErrScopedIdentity):
-		return "scoped_identity_unavailable"
 	case errors.Is(e, remote.ErrManagementLocked):
 		return "management_locked"
-	case errors.Is(e, remote.ErrManagementDenied):
-		return "management_denied"
+	case errors.Is(e, remote.ErrManagementUnauthorized):
+		return "management_unauthorized"
+	case errors.Is(e, remote.ErrManagementForbidden):
+		return "management_forbidden"
+	case errors.Is(e, remote.ErrRejected):
+		switch httpStatus(e) {
+		case 400:
+			return "upload_bad_request"
+		case 422:
+			return "upload_unprocessable"
+		case 429:
+			return "upload_rate_limited"
+		}
+		return "upload_rejected"
+	case errors.Is(e, remote.ErrIncompatible):
+		return "incompatible_material"
 	case errors.Is(e, ErrPaused), errors.Is(e, context.Canceled):
 		return "paused"
 	case errors.Is(e, ErrRevision):
@@ -546,7 +544,11 @@ func (s *Service) observe(ctx context.Context, t string, p Policy, c Connection,
 	var items []inventory.Item
 	var inventoryErr error
 	if e == nil && obs.Complete {
-		items, inventoryErr = s.repo.Snapshot(ctx)
+		// A selected remote account needs local evidence only when the
+		// operator limits membership to this project's uploads.
+		if r.Action != "delete-account" || p.SourceScope == SourceProject {
+			items, inventoryErr = s.repo.Snapshot(ctx)
+		}
 		if p.SourceScope == SourceProject {
 			if inventoryErr != nil {
 				obs, e = remote.Observation{ObservedAt: obs.ObservedAt}, ErrProjectUploads
@@ -560,6 +562,7 @@ func (s *Service) observe(ctx context.Context, t string, p Policy, c Connection,
 	}
 	v := Evaluate(p, obs, time.Now())
 	if e != nil {
+		r.HTTPStatus = httpStatus(e)
 		v.Complete = false
 		v.CountComplete = false
 		v.QuotaComplete = false
@@ -589,7 +592,7 @@ func (s *Service) observe(ctx context.Context, t string, p Policy, c Connection,
 		e = inventory.ErrUnavailable
 	}
 	if e == nil && (r.Action == "automatic" || r.Action == "auto-cleanup") {
-		if e = s.current(ctx, t, p, c); e == nil {
+		if e = s.current(ctx, r, c); e == nil {
 			if err := s.recordAutoInspections(ctx, t, c, items, v); err != nil {
 				r.InspectionCode = "inspection_write_failed"
 			}
@@ -598,10 +601,11 @@ func (s *Service) observe(ctx context.Context, t string, p Policy, c Connection,
 	return v, items, e
 }
 func (s *Service) perform(ctx context.Context, t string, p Policy, c Connection, r *Run) string {
-	if r.Action == "manual-upload" && t == "sub2api" {
-		if writer, ok := c.Adapter.(manualCreator); ok {
-			return s.uploadSelected(ctx, t, p, c, r, Summary{}, writer)
-		}
+	if r.Action == "manual-upload" {
+		return s.uploadSelected(ctx, t, p, c, r)
+	}
+	if r.Action == "delete-account" {
+		return s.deleteSelectedAccount(ctx, p, c, r)
 	}
 	o, rows, e := s.observe(ctx, t, p, c, r)
 	if e != nil {
@@ -616,18 +620,6 @@ func (s *Service) perform(ctx context.Context, t string, p Policy, c Connection,
 	if r.Action == "observe" {
 		return o.Reason
 	}
-	if r.Action == "manual-upload" {
-		if r.Pending > 0 && o.IdentitiesRedacted {
-			return "verification_pending"
-		}
-		if o.IdentitiesRedacted && len(o.Records) != 0 {
-			return "scoped_identity_unavailable"
-		}
-		// Named uploads do not consume an estimated deficit. A pending item
-		// from another run is still globally fenced by the inventory journal.
-		r.Pending = 0
-		return s.uploadSelected(ctx, t, p, c, r, o, nil)
-	}
 	if r.Action == "cleanup" || r.Action == "auto-cleanup" || r.Action == "cleanup-preview" {
 		return s.cleanup(ctx, t, p, c, rows, o, r, preview)
 	}
@@ -636,9 +628,6 @@ func (s *Service) perform(ctx context.Context, t string, p Policy, c Connection,
 		return "verification_pending"
 	}
 	for step := 0; o.CountLow || o.QuotaLow; step++ {
-		if o.IdentitiesRedacted && len(o.Records) != 0 {
-			return "scoped_identity_unavailable"
-		}
 		if step >= p.RoundLimit {
 			return "round_limit"
 		}
@@ -657,19 +646,17 @@ func (s *Service) perform(ctx context.Context, t string, p Policy, c Connection,
 		}
 		need := 1
 		if o.CountLow {
-			need = max(need, p.TargetCount-o.Normal)
+			need = max(need, p.TargetCount-o.policyCount())
 		}
 		limit := min(need, p.RoundLimit-step, p.TotalLimit-len(o.Records))
-		// The scoped projection cannot check independence after the first
-		// saved OAuth account appears. Preview only the observable next step.
-		if o.IdentitiesRedacted {
-			limit = 1
-		}
 		if preview {
 			if !s.repo.Available() {
 				return "inventory_unavailable"
 			}
 			r.Planned = previewCount(t, p, rows, o, limit)
+			if r.Planned < limit {
+				r.StockShortfall = summarizeStock(rows)
+			}
 			switch {
 			case r.Planned == 0:
 				return "inventory_empty"
@@ -680,14 +667,17 @@ func (s *Service) perform(ctx context.Context, t string, p Policy, c Connection,
 			}
 		}
 		r.Planned = max(r.Planned, r.Dispatched+limit)
-		if e := s.current(ctx, t, p, c); e != nil {
+		if e := s.current(ctx, r, c); e != nil {
 			return code(e)
 		}
 		i, err := s.repo.Claim(ctx, t, c.BaseURL, c.Version, p.Revision, newID(), p.RefreshEnabled)
 		if err != nil {
+			if errors.Is(err, inventory.ErrEmpty) {
+				r.StockShortfall = summarizeStock(rows)
+			}
 			return code(err)
 		}
-		result := s.dispatch(ctx, t, p, c, o, r, i, nil)
+		result := s.dispatch(ctx, t, p, c, o, r, i)
 		if result != "" {
 			return result
 		}
@@ -704,6 +694,23 @@ func (s *Service) perform(ctx context.Context, t string, p Policy, c Connection,
 		}
 	}
 	return o.Reason
+}
+
+func summarizeStock(items []inventory.Item) *StockShortfall {
+	stock := &StockShortfall{}
+	for _, item := range items {
+		if !item.RemovedAt.IsZero() {
+			continue
+		}
+		stock.Total++
+		switch item.State {
+		case "pending":
+			stock.Pending++
+		case "paused":
+			stock.Paused++
+		}
+	}
+	return stock
 }
 
 func previewCount(t string, p Policy, items []inventory.Item, o Summary, limit int) int {
@@ -755,21 +762,34 @@ func (s *Service) Recover(ctx context.Context, i inventory.Item) (inventory.Item
 		return inventory.Item{}, inventory.ErrConflict
 	}
 	switch i.State {
+	case "claimed":
+		return s.transition(i, inventory.Update{State: "available", Code: "claim_recovered"})
 	case "dispatching", "upload_unknown", "deleting", "delete_unknown":
-		next, e := s.repo.RecoverReceipt(ctx, i.ID, i.OperationID)
-		if errors.Is(e, inventory.ErrNotFound) {
-			e = inventory.ErrConflict
+		next, err := s.repo.RecoverReceipt(ctx, i.ID, i.OperationID)
+		if !errors.Is(err, inventory.ErrNotFound) {
+			return next, err
 		}
-		return next, e
+		// Holding the original target lease proves the writer has stopped.
+		// Without a durable receipt, retain the intent as an unknown result.
+		switch i.State {
+		case "dispatching":
+			return s.transition(i, inventory.Update{State: "upload_unknown", Code: "upload_result_unknown"})
+		case "deleting":
+			return s.transition(i, inventory.Update{State: "delete_unknown", Code: "delete_result_unknown"})
+		}
+		return checked, nil
 	case "refreshing", "refresh_unknown", "refresh_save_pending":
-		next, e := s.repo.RecoverRotation(ctx, i.ID, i.OperationID)
-		if errors.Is(e, inventory.ErrMaterialMissing) {
+		next, err := s.repo.RecoverRotation(ctx, i.ID, i.OperationID)
+		if errors.Is(err, inventory.ErrMaterialMissing) {
+			if i.State == "refreshing" {
+				return s.transition(i, inventory.Update{State: "refresh_unknown", Code: "refresh_result_unknown"})
+			}
 			return next, inventory.ErrConflict
 		}
-		if e == nil && next.State == "claimed" {
+		if err == nil && next.State == "claimed" {
 			return s.transition(next, inventory.Update{State: "available", Code: "rotation_recovered"})
 		}
-		return next, e
+		return next, err
 	}
 	return inventory.Item{}, inventory.ErrConflict
 }

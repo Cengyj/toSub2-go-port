@@ -13,5 +13,5 @@ func SanitizeSMSServiceLabel(label string, known ...string) string {
 			label = strings.ReplaceAll(label, secret, logging.Redacted)
 		}
 	}
-	return logging.RedactLabel(label)
+	return logging.RedactText(label)
 }

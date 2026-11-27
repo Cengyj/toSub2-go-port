@@ -1,87 +1,102 @@
-.inventory-policy-workspace {
-  --policy-pad: clamp(15px, 2vw, 24px);
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  align-items: start;
-  gap: 15px;
+.policy-command {
+  --action-bg: color-mix(in srgb, var(--primary-color) 83%, black);
+  --action-hover: color-mix(in srgb, var(--primary-color) 74%, black);
+  --policy-pad: clamp(14px, 1.7vw, 22px);
+  --policy-heading: light-dark(#505760, #d0d3d7);
+  --policy-ink: light-dark(#59616a, #c3c8ce);
+  --policy-muted: light-dark(#686e74, #b0b6bc);
+  --policy-rule: color-mix(in srgb, var(--border-color) 72%, var(--floating-surface));
+  min-width: 0; color: var(--policy-ink); container: policy / inline-size;
+  background: var(--floating-surface); border: 1px solid var(--border-color); border-radius: var(--radius-md);
 }
-.inventory-policy-workspace .inventory-panel { min-width: 0; padding: 0; }
-.inventory-policy-workspace .inventory-notice { font-size: 12px; line-height: 1.6; }
-.inventory-policy-scope, .inventory-target-identity, .inventory-target-label,
-.inventory-policy-pools, .inventory-target-tools, .inventory-rule-summary, .inventory-rule-edit {
-  display: flex; align-items: center; flex-wrap: wrap; min-width: 0;
+.policy-target-bar {
+  display: grid; grid-template-columns: auto minmax(0,1fr) auto;
+  grid-template-areas: "target connection actions"; gap: 8px 16px; align-items: center;
+  padding: 12px var(--policy-pad); border-bottom: 1px solid var(--policy-rule);
 }
-.inventory-policy-scope { justify-content: space-between; gap: 8px 18px; }
-.inventory-target-identity { gap: 7px 11px; flex: 1 1 260px; }
-.inventory-target-label { flex-wrap: nowrap; gap: 8px; color: var(--text-secondary); font-size: 13px; }
-.inventory-policy-card .inventory-target-label select { width: auto; min-height: 36px; padding: 5px 9px; font-size: 14px; font-weight: 600; cursor: pointer; }
-.inventory-policy-scope .inventory-connection { min-width: 0; font: 12px/1.5 var(--mono); color: var(--text-secondary); }
-.inventory-policy-scope .inventory-connection strong { font-weight: 400; overflow-wrap: anywhere; }
-.inventory-policy-pools { gap: 5px; padding-inline-start: 11px; border-inline-start: 1px solid var(--border-primary); font-size: 12px; color: var(--text-secondary); }
-.inventory-policy-pools strong { font-weight: 550; }
-.inventory-policy-pools bdi { color: var(--text-primary); font: 550 12px/1.4 var(--mono); }
-.inventory-target-tools { gap: 6px; }
-.inventory-target-tools .selection-text-button { display: inline-flex; align-items: center; gap: 5px; min-height: 34px; }
-.inventory-target-tools .icon-button { width: 32px; height: 32px; }
-.inventory-connection-change { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
-
-.inventory-policy-sheet.section-card { background: var(--floating-surface); }
-.inventory-rule-summary {
-  justify-content: space-between; gap: 10px 18px; padding: 16px var(--policy-pad);
-  border-block-end: 1px solid var(--border-color); border-radius: var(--radius-lg) var(--radius-lg) 0 0; background: var(--bg-primary);
+.policy-target-line, .policy-target-actions, .policy-section-heading {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
 }
-.inventory-automation-state { display: inline-flex; align-items: center; gap: 7px; color: var(--text-primary); font-size: 15px; font-weight: 650; }
-.inventory-automation-state::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--text-tertiary); }
-.inventory-automation-state[data-enabled="true"]::before { background: var(--success); }
-.inventory-rule-schedule { display: inline-block; margin-inline-start: 13px; color: var(--text-secondary); font-size: 12px; }
-.inventory-rule-summary p { margin: 5px 0 0 14px; font-size: 13px; line-height: 1.5; }
-.inventory-summary-source { display: inline-block; margin-inline-start: 10px; padding-inline-start: 10px; border-inline-start: 1px solid var(--border-primary); color: var(--text-secondary); font-size: 12px; }
-.inventory-rule-edit { gap: 8px; color: var(--amber); font-size: 12px; }
-.inventory-rule-edit button[aria-expanded=true] { background: var(--bg-tertiary); border-color: var(--border-hover); }
-.inventory-rule-card.inventory-panel > .inventory-policy-form { margin: 0; }
-.inventory-rule-card { background: var(--bg-secondary); border-bottom: 1px solid var(--border-primary); }
-.inventory-policy-form > .inventory-notice, .inventory-policy-form > .inventory-actions,
-.inventory-operations-card > .inventory-notice { margin: 8px var(--policy-pad) 12px; }
-.inventory-policy-footer {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
-  padding: 10px var(--policy-pad); border-top: 1px solid var(--border-color); color: var(--text-secondary); font-size: 12px;
+.policy-target-line { grid-area: target; flex-wrap: nowrap; }
+.policy-target-line h2 { margin: 0; font-size: 16px; font-weight: 500; line-height: 1.4; color: var(--policy-heading); }
+.policy-command .policy-target-picker select { width: 104px; min-height: 32px; padding: 4px 8px; font-size: 13px; font-weight: 400; color: var(--policy-ink); }
+.policy-target-picker { margin-inline-start: 4px; }
+.policy-target-actions { grid-area: actions; flex-wrap: nowrap; margin-inline-start: auto; }
+.policy-target-actions .secondary-button { min-height: 32px; padding: 5px 10px; }
+.policy-target-actions .secondary-button { color: var(--policy-heading); font-weight: 500; }
+.policy-connection.inventory-connection {
+  grid-area: connection; display: flex; justify-content: flex-start; align-items: center;
+  flex-wrap: wrap; gap: 4px 10px; min-width: 0; color: var(--policy-muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere;
 }
-.inventory-policy-footer > .is-dirty { color: var(--amber); }
-.inventory-operation-tools.inventory-actions { gap: 7px; }
-.inventory-operation-tools button { min-height: 36px; }
-.inventory-operation-tools .inventory-execute-button:enabled { color: var(--floating-surface); background: var(--text-primary); border-color: var(--text-primary); }
-.inventory-operation-tools .inventory-execute-button:enabled:hover { background: var(--text-secondary); border-color: var(--text-secondary); }
-.inventory-operation-tools button:focus-visible, .inventory-policy-card select:focus-visible { outline: 2px solid var(--text-secondary); outline-offset: 2px; }
-.inventory-cleanup-actions { border-top: 1px solid var(--border-color); }
-.inventory-operations-card.inventory-panel > .inventory-cleanup-actions { margin: 0; padding-inline: var(--policy-pad); }
-.inventory-cleanup-actions > summary {
-  display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 8px 0; list-style: none;
-  color: var(--text-secondary); font-size: 12px; font-weight: 550;
+.policy-connection-status { display: inline-flex; align-items: center; gap: 6px; }
+.policy-connection-status::before { content: ""; width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--text-tertiary); }
+.policy-connection-status[data-configured=true]::before { background: var(--success); }
+.policy-target-url { font: inherit; font-size: 13px; color: var(--policy-ink); min-width: 0; user-select: all; }
+.policy-target-scope { padding-inline-start: 10px; border-inline-start: 1px solid var(--border-primary); }
+.policy-loading, .policy-sheet > .inventory-notice { margin: 0; padding: var(--policy-pad); font-size: 13px; }
+.policy-section-heading h2, .policy-operation-row h2, .policy-cleanup-section > summary > span {
+  margin: 0; color: var(--policy-heading); font-size: 15px; font-weight: 500; line-height: 1.5;
 }
-.inventory-cleanup-actions > summary::-webkit-details-marker { display: none; }
-.inventory-cleanup-actions > summary > span { margin-inline-end: auto; }
-.inventory-cleanup-actions > summary:hover { color: var(--text-primary); }
-.inventory-cleanup-actions[open] > summary svg:last-child { transform: rotate(180deg); }
-.inventory-cleanup-actions p { margin: 0 0 8px; color: var(--text-secondary); font-size: 12px; line-height: 1.6; }
-.inventory-cleanup-actions > .inventory-actions { padding-bottom: 15px; }
-.inventory-cleanup-button:enabled { color: var(--danger); }
-.inventory-pending-receipt { margin: 10px var(--policy-pad) 14px; padding: 10px; background: var(--amber-soft); border-radius: var(--radius-md); font-size: 12px; }
-.inventory-pending-receipt > span { display: block; color: var(--amber); margin-bottom: 5px; }
-.inventory-latest-run { padding: 0 var(--policy-pad); border-top: 1px solid var(--border-color); }
-.inventory-latest-run > .inventory-run { border: 0; }
-@media (max-width: 620px) {
-  .inventory-policy-workspace { --policy-pad: 14px; gap: 12px; }
-  .inventory-policy-scope { position: relative; display: block; }
-  .inventory-target-tools { position: absolute; inset: 0 0 auto auto; }
-  .inventory-target-identity { gap: 6px 9px; }
-  .inventory-target-label { flex-basis: 100%; padding-inline-end: 115px; }
-  .inventory-policy-pools { padding-inline-start: 8px; }
-  .inventory-rule-summary { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: start; gap: 8px; padding: 12px var(--policy-pad); }
-  .inventory-rule-summary > div:first-child { display: contents; }
-  .inventory-automation-state { grid-area: 1 / 1; }
-  .inventory-rule-schedule { grid-area: 2 / 1; margin: 0; }
-  .inventory-rule-summary p { grid-column: 1 / -1; margin: 0; }
-  .inventory-rule-edit { grid-area: 1 / 2 / 3 / 3; align-self: center; max-width: 95px; justify-content: flex-end; }
-  .inventory-operation-tools.inventory-actions { gap: 5px; width: 100%; }
-  .inventory-operation-tools button { flex: 1 1 auto; padding-inline: 6px; }
+.policy-section-heading > span { color: var(--policy-muted); font-size: 12px; }
+.policy-editor-footer .is-dirty { color: var(--amber); font-size: 12px; }
+.policy-editor-section { padding: var(--policy-pad); border-top: 1px solid var(--policy-rule); }
+.policy-editor-section[hidden] { display: none; }
+.policy-section-heading { justify-content: space-between; }
+.policy-editor-section > .policy-section-heading { padding-bottom: 14px; border-bottom: 1px solid var(--policy-rule); }
+.policy-editor-form { margin: 0; }
+.policy-editor-footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; border-top: 1px solid var(--policy-rule); padding-top: 12px; color: var(--text-secondary); font-size: 12px; }
+.policy-workspace { border-top: 1px solid var(--policy-rule); }
+.policy-command .observation-account > summary, .policy-command .observation-condition { overflow-wrap: anywhere; }
+.policy-command .inventory-observation dd { margin-inline-start: 0; }
+.policy-operations, .policy-cleanup-section, .policy-help { border-top: 1px solid var(--policy-rule); padding-inline: var(--policy-pad); }
+.policy-operations { padding-block: 15px; }
+.policy-operation-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 18px; }
+.policy-operation-row p, .policy-guide p { margin: 4px 0 0; color: var(--policy-muted); font-size: 12px; line-height: 1.65; }
+.policy-op-buttons { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.policy-op-buttons button, .policy-workspace .inventory-observation-header button { min-height: 32px; padding: 5px 10px; font-size: 12px; }
+.policy-cleanup-section > summary { display: flex; align-items: center; gap: 10px; padding-block: 13px; cursor: pointer; list-style: none; }
+.policy-cleanup-section > summary small { color: var(--policy-muted); font-size: 12px; font-weight: 400; }
+.policy-cleanup-section > summary svg { margin-inline-start: auto; color: var(--policy-muted); }
+.policy-cleanup-section[open] > summary svg { transform: rotate(180deg); }
+.policy-cleanup-section .policy-operation-row { padding-bottom: 14px; }
+.policy-cleanup-section .policy-operation-row p:first-child { margin-top: 0; }
+.policy-cleanup-btn:enabled { color: var(--danger); }
+.policy-delete-controls { min-width: 0; max-width: 100%; }
+.policy-command .policy-delete-controls select { width: 14rem; max-width: 100%; min-height: 32px; font-size: 13px; }
+.policy-command .inventory-notice { font-size: 13px; }
+.policy-pending-id { display: grid; gap: 6px; margin-top: 12px; padding: 10px; background: var(--amber-soft); border: 1px solid var(--amber-border); border-radius: var(--radius-md); font-size: 12px; overflow-wrap: anywhere; }
+.policy-help { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 0 24px; }
+.policy-help details { max-width: 100%; border: 0; }
+.policy-help details[open] { padding-bottom: 12px; }
+.policy-help summary { display: flex; align-items: center; gap: 6px; min-height: 38px; width: fit-content; padding: 0; color: var(--policy-muted); font-size: 12px; list-style: none; cursor: pointer; }
+.policy-help summary::-webkit-details-marker, .policy-cleanup-section > summary::-webkit-details-marker { display: none; }
+.policy-help details[open] > summary svg:last-child { transform: rotate(180deg); }
+.policy-help summary:hover, .policy-cleanup-section > summary:hover > span { color: var(--text-primary); }
+.policy-record-link { margin-inline-start: 6px; }
+.policy-preview-panel {
+  margin-top: 12px; padding: 10px 12px; background: var(--bg-secondary); border: 1px solid var(--policy-rule);
+  border-radius: var(--radius-md); scroll-margin-block: calc(var(--header-height) + 12px) 12px;
+}
+.policy-preview-panel:focus-visible { outline: 2px solid var(--border-primary); outline-offset: 2px; }
+.policy-preview-panel h4 { margin: 0 0 4px; font-size: 12px; font-weight: 500; color: var(--policy-muted); }
+.policy-preview-panel .inventory-notice { margin: 0; }
+.policy-preview-result {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; color: var(--policy-muted);
+  font-size: 12px; line-height: 1.6; overflow-wrap: anywhere;
+}
+.policy-preview-result strong { color: var(--policy-heading); font-size: 14px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.policy-preview-result .policy-record-link { margin-inline-start: auto; }
+@container policy (max-width: 760px) {
+  .policy-target-bar { grid-template-columns: minmax(0,1fr) auto; grid-template-areas: "target actions" "connection connection"; }
+}
+@container policy (max-width: 530px) {
+  .policy-target-bar { padding-block: 12px; }
+  .policy-target-line { gap: 7px; }
+  .policy-command .policy-target-picker select { width: 92px; }
+  .policy-target-picker { margin-inline-start: 0; }
+  .policy-editor-footer .inventory-actions { margin-inline-start: auto; }
+}
+@container policy (max-width: 340px) {
+  .policy-target-actions .secondary-button { width: 32px; padding-inline: 0; }
+  .policy-target-actions .secondary-button span { display: none; }
 }

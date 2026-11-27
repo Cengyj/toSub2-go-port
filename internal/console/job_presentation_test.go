@@ -117,6 +117,7 @@ func TestReloginUploadPresentationSeparatesAuthorizationAndSynchronization(t *te
 		{"complete", "succeeded", "succeeded", "relogin_upload_succeeded", "同步至 Sub2API", false},
 		{"upload failed", "succeeded", "failed", "relogin_upload_failed", "新授权文件可下载", true},
 		{"upload result unknown", "succeeded", "unknown", "relogin_upload_unknown", "同步结果待核实", true},
+		{"updated with unverified recovery", "succeeded", "recovery_unconfirmed", "relogin_upload_recovery_unconfirmed", "Sub2API 已更新凭证，账号状态恢复待核实", true},
 		{"restart before upload", "succeeded", "skipped", "relogin_upload_skipped", "同步未执行", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

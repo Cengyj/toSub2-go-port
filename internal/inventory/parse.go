@@ -64,6 +64,7 @@ func parseFiles(files []File) ([]planned, error) {
 		var entries []json.RawMessage
 		var err error
 		var container json.RawMessage
+		var wrapperScoped bool
 		switch raw[0] {
 		case '[':
 			if entries, err = entryList(raw, MaxItems-len(result)); err != nil {
@@ -97,6 +98,7 @@ func parseFiles(files []File) ([]planned, error) {
 				result = append(result, rejected(i+1, 0, "AMBIGUOUS_WRAPPER"))
 				continue
 			}
+			wrapperScoped = sourceRefs(wrapperFields)
 			if entries, err = entryList(list, MaxItems-len(result)); err != nil {
 				return nil, err
 			}
@@ -117,6 +119,7 @@ func parseFiles(files []File) ([]planned, error) {
 				value, code := parseEntry(entry, container)
 				p.Code = code
 				if value != nil {
+					value.item.ScopedReferences = value.item.ScopedReferences || wrapperScoped
 					value.material.Name = file.Name
 					value.item.FileIndex, value.item.ItemIndex = i+1, j+1
 					p.ID, p.Status, p.candidate = value.item.ID, "save_pending", value
@@ -503,10 +506,6 @@ func parseEntry(raw, container json.RawMessage) (*candidate, string) {
 		return nil, "INVALID_ITEM"
 	}
 	scoped := sourceRefs(doc)
-	if !scoped && len(container) > 0 {
-		wrapper, _ := object(container)
-		scoped = sourceRefs(wrapper)
-	}
 	i := Item{ID: id, ClientID: client, Email: email, UserID: user, Workspace: workspace, Plan: accountplan.FromAccount(account), Source: source, Compatible: []string{"cpa", "sub2api"}, ScopedReferences: scoped, ExpiresAt: expires}
 	return &candidate{item: i, material: Material{Schema: 1, ID: id, Generation: 1, Format: source, Source: raw, Container: container, Current: current}, fingerprint: fingerprint, aliases: []string{
 		hashParts("email", client, workspace, email),

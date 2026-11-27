@@ -3,6 +3,7 @@ package inventory
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -128,15 +129,15 @@ func TestLocalRemovalPurgesMaterialPreservesReceiptAndAllowsExplicitUnusedReimpo
 		t.Fatal("unused grant could not be explicitly reimported", batch, err)
 	}
 	restored, err := restarted.Get(t.Context(), i.ID)
-	if err != nil || restored.State != "pending" || !restored.RemovedAt.IsZero() || !restored.RemovalRequestedAt.IsZero() || !restored.EnabledAt.IsZero() {
-		t.Fatal("reimport resumed automatic eligibility", err, restored.State)
+	if err != nil || restored.State != "available" || !restored.RemovedAt.IsZero() || !restored.RemovalRequestedAt.IsZero() || restored.EnabledAt.IsZero() {
+		t.Fatal("reimport did not restore automatic eligibility", err, restored.State)
 	}
-	if _, err = restarted.Claim(t.Context(), "cpa", instance, 1, 1, "after-reimport"); !errors.Is(err, ErrEmpty) {
-		t.Fatal("reimport silently activated", err)
+	if claimed, err := restarted.Claim(t.Context(), "cpa", instance, 1, 1, "after-reimport"); err != nil || claimed.ID != i.ID {
+		t.Fatal("reimport could not be claimed", err)
 	}
 }
 
-func TestLocalRemovalPreservesUsedOwnershipAndNeverRevivesGrant(t *testing.T) {
+func TestLocalRemovalAndReimportPreserveRemoteEvidence(t *testing.T) {
 	r, _ := setup(t)
 	i := importItem(t, r, 2)
 	enableItem(t, r, i)
@@ -160,17 +161,46 @@ func TestLocalRemovalPreservesUsedOwnershipAndNeverRevivesGrant(t *testing.T) {
 	if err != nil || len(batch.Results) != 2 {
 		t.Fatal(err)
 	}
-	for _, result := range batch.Results {
-		if result.Status != "duplicate" || result.Code != "REMOVED_GRANT_RETAINED" {
-			t.Fatal("used identity revived", result)
-		}
+	if batch.Results[0].Status != "saved" || batch.Results[1].Status != "duplicate" {
+		t.Fatal(batch.Results)
 	}
-	if _, err = r.Transition(t.Context(), i.ID, i.OperationID, Update{State: "deleting", Code: "delete_intent", CleanupOperationID: "removed-cleanup", CleanupConfigVersion: 1, CleanupPolicyVersion: 1}); !errors.Is(err, ErrConflict) {
-		t.Fatal("removed resource entered a new remote operation", err)
+	restored, err := r.Get(t.Context(), i.ID)
+	if err != nil || restored.State != "accepted" || restored.Binding != i.Binding || restored.RemoteID != "42" || !restored.Actions.RepeatUpload || !restored.RemovedAt.IsZero() {
+		t.Fatal("lost binding after restoring material", restored, err)
+	}
+	if _, err = r.Download(t.Context(), i.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = r.Claim(t.Context(), "cpa", instance, 1, 1, "auto"); !errors.Is(err, ErrEmpty) {
+		t.Fatal("reimport enabled automatic upload", err)
 	}
 }
 
-func TestLocalRemovalRejectsUnresolvedOperationsAndStaleSelection(t *testing.T) {
+func TestReimportKeepsRejectedRefreshOutOfReplenishment(t *testing.T) {
+	r, protector := setup(t)
+	ctx := t.Context()
+	item := importItem(t, r, 15)
+	item = take(t, r, "expired-refresh")
+	item = move(t, r, item, Update{State: "refreshing", Code: "refresh_intent"})
+	item = move(t, r, item, Update{State: "needs_update", Code: "refresh_rejected"})
+	if removed := removeItem(t, r, item); removed.Code != "LOCAL_REMOVED" {
+		t.Fatal(removed)
+	}
+	r = New(filepath.Dir(filepath.Dir(r.root)), protector)
+	batch, err := r.Import(ctx, "restore-rejected-refresh", []File{wrapped(account(15))})
+	if err != nil || len(batch.Results) != 1 || batch.Results[0].Status != "saved" || batch.Results[0].Code != "refresh_rejected" {
+		t.Fatal(batch, err)
+	}
+	item, err = r.Get(ctx, item.ID)
+	if err != nil || item.CanPlan("cpa", true, r.clock()) {
+		t.Fatal("reimport made the same rejected refresh token eligible", item.Code, err)
+	}
+	if _, err = r.Claim(ctx, "cpa", instance, 1, 1, "next-refresh", true); !errors.Is(err, ErrEmpty) {
+		t.Fatal("a rejected refresh token was reissued", err)
+	}
+}
+
+func TestLocalRemovalDistinguishesLiveTasksFromSettledUnknownAndStaleSelection(t *testing.T) {
 	for _, state := range []string{"claimed", "save_pending", "refreshing", "refresh_unknown", "refresh_save_pending", "dispatching", "upload_unknown", "deleting", "delete_unknown"} {
 		t.Run(state, func(t *testing.T) {
 			r, _ := setup(t)
@@ -181,17 +211,30 @@ func TestLocalRemovalRejectsUnresolvedOperationsAndStaleSelection(t *testing.T) 
 				t.Fatal(err)
 			}
 			change := removeItem(t, r, i)
-			if change.Code != "REMOVAL_BUSY" && change.Code != "REMOVAL_RECOVERY_REQUIRED" {
-				t.Fatal("unresolved operation removed", change)
-			}
-			if _, err = os.Stat(r.materialPath(i.ID, 1)); err != nil {
-				t.Fatal("recovery material removed", err)
+			switch state {
+			case "claimed", "refreshing", "dispatching", "deleting":
+				if change.Code != "REMOVAL_BUSY" {
+					t.Fatal("live task removed", change)
+				}
+				if _, err = os.Stat(r.materialPath(i.ID, 1)); err != nil {
+					t.Fatal("live material removed", err)
+				}
+			default:
+				if change.Code != "LOCAL_REMOVED" {
+					t.Fatal("inactive local material could not be removed", change)
+				}
+				if _, err = os.Stat(r.materialPath(i.ID, 1)); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("removed material still present", err)
+				}
 			}
 		})
 	}
 	r, _ := setup(t)
 	i := importItem(t, r, 1)
-	enableItem(t, r, i)
+	changed, err := r.Activate(t.Context(), []Selection{{ID: i.ID, Revision: i.Revision}}, false)
+	if err != nil || changed[0].State != "paused" {
+		t.Fatal(changed, err)
+	}
 	if got := removeItem(t, r, i); got.Code != "REVISION_CONFLICT" {
 		t.Fatal("stale selection removed", got)
 	}
@@ -249,6 +292,66 @@ func TestLocalRemovalResumesDurabilityFailuresWithoutRevivingMaterial(t *testing
 			}
 			if change := removeItem(t, restarted, current); change.Code != "LOCAL_REMOVED" {
 				t.Fatal("local removal did not recover", change)
+			}
+		})
+	}
+}
+
+func TestInterruptedReimportKeepsRestoredMaterialVisibleForRemoval(t *testing.T) {
+	for _, state := range []string{"available", "pending", "paused", "accepted"} {
+		t.Run(state, func(t *testing.T) {
+			r, p := setup(t)
+			ctx := t.Context()
+			i := importItem(t, r, 16)
+			switch state {
+			case "pending":
+				i = writeLegacyPendingItem(t, r, i)
+			case "paused":
+				changes, err := r.Activate(ctx, []Selection{{ID: i.ID, Revision: i.Revision}}, false)
+				if err != nil || changes[0].State != "paused" {
+					t.Fatal(changes, err)
+				}
+				i.Revision = changes[0].Revision
+			case "accepted":
+				i, _ = r.ClaimSelected(ctx, "sub2api", instance, 1, 0, "submitted", Selection{ID: i.ID, Revision: i.Revision})
+				i = move(t, r, i, Update{State: "dispatching", Code: "upload_intent", Binding: "first", Digest: hashParts("first")})
+				i = move(t, r, i, Update{State: "accepted", Code: "remote_accepted", RemoteID: "42"})
+			}
+			if c := removeItem(t, r, i); c.Code != "LOCAL_REMOVED" {
+				t.Fatal(c)
+			}
+			write := r.writeFile
+			r.writeFile = func(ctx context.Context, path string, data []byte) error {
+				if path == r.itemPath(i.ID) {
+					var rec record
+					if json.Unmarshal(data, &rec) == nil && rec.Item.State == state {
+						return io.ErrShortWrite
+					}
+				}
+				return write(ctx, path, data)
+			}
+			b, err := r.Import(ctx, "restore", []File{wrapped(account(16))})
+			if err != nil || b.Results[0].Status != "save_pending" {
+				t.Fatal(b, err)
+			}
+			restart := New(filepath.Dir(filepath.Dir(r.root)), p)
+			page, err := restart.List(ctx, Query{})
+			if err != nil || len(page.Items) != 1 || page.Items[0].State != "save_pending" {
+				t.Fatal("unpublished restored material is hidden from deletion", page, err)
+			}
+			if c := removeItem(t, restart, page.Items[0]); c.Code != "LOCAL_REMOVED" {
+				t.Fatal(c)
+			}
+			if _, err = os.Stat(r.materialPath(i.ID, 1)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("restored private material remains after deletion", err)
+			}
+			b, err = restart.Import(ctx, "restore-again", []File{wrapped(account(16))})
+			if err != nil || b.Results[0].Status != "saved" {
+				t.Fatal(b, err)
+			}
+			restored, err := restart.Get(ctx, i.ID)
+			if err != nil || restored.State != state || restored.RemoteID != i.RemoteID {
+				t.Fatal("interrupted reimport lost original remote state", restored, err)
 			}
 		})
 	}

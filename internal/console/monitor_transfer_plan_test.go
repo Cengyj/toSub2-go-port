@@ -19,11 +19,12 @@ import (
 )
 
 type transferPlanCalls struct {
+	reads     atomic.Int32
 	mutations atomic.Int32
 }
 
 func (c *transferPlanCalls) total() int32 {
-	return c.mutations.Load()
+	return c.reads.Load() + c.mutations.Load()
 }
 
 func transferPlanAccount(method, plan string) map[string]any {
@@ -42,6 +43,10 @@ func transferPlanRemote(t *testing.T, mutationHook ...func(http.ResponseWriter, 
 	t.Helper()
 	calls := &transferPlanCalls{}
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveActiveScopedAccount(w, r, 61) {
+			calls.reads.Add(1)
+			return
+		}
 		if r.Method != http.MethodPost || r.URL.Path != scopedImportEndpoint {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)
@@ -150,7 +155,7 @@ func TestPausedManualUploadAcknowledgesConfirmedTargetsAndPreservesManualActions
 			if !completed.ResultSaved || completed.Status != jobs.StatusSucceeded || completed.AuthorizationMethod != method || completed.AutoRepairSkippedReason != "" || len(completed.AutoRepairPendingAccountIDs) != 0 || completed.AutoRepairBackend != "" || completed.AutoRepairLastSuccessAt == nil {
 				t.Fatal("confirmed manual sync did not acknowledge the paused transfer")
 			}
-			if count := srv.monitorHooks(cfg).PausedPending(t.Context()); count != 0 || calls.total() != 1 {
+			if count := srv.monitorHooks(cfg).PausedPending(t.Context()); count != 0 || calls.total() != 2 {
 				t.Fatal("confirmed ID still pending", count)
 			}
 		})

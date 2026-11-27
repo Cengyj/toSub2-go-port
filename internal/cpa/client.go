@@ -74,7 +74,14 @@ func (c *Client) Upload(ctx context.Context, file AuthFile) error {
 		return &uploadError{cause: err, unknown: !transport.IsRequestDefinitelyUnsent(err)}
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return &uploadError{cause: &RemoteError{StatusCode: response.StatusCode}, unknown: response.StatusCode < 400 || response.StatusCode >= 500}
+		// Only known routing, admission and input failures confirm refusal.
+		unknown := true
+		switch response.StatusCode {
+		case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
+			http.StatusMethodNotAllowed, http.StatusLocked, http.StatusTooManyRequests:
+			unknown = false
+		}
+		return &uploadError{cause: &RemoteError{StatusCode: response.StatusCode}, unknown: unknown}
 	}
 	var receipt struct {
 		Status string `json:"status"`

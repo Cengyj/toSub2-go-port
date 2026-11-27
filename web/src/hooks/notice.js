@@ -30,6 +30,11 @@ export function useNotice() {
     }
   }
 
+  function setError(message) {
+    if (message) showNotice(message, "error");
+    else setNotice(current => current.tone === "error" ? { message: "", tone: "info" } : current);
+  }
+
   useEffect(() => cancelDismissal, []);
-  return { ...notice, showNotice, clearNotice };
+  return { ...notice, showNotice, clearNotice, setError };
 }

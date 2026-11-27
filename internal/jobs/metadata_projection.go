@@ -38,10 +38,7 @@ func (c metadataProjectionCache) job(job *Job) map[string]any {
 	source.Input = nil
 	source.recoveryCleanup = nil
 	source.MailAPIURL, source.TOTPSetupSecret, source.TOTPSetupURI = "", "", ""
-	redactionSecrets := jobKnownSecrets(job)
-	known := slices.Clone(redactionSecrets)
-	slices.Sort(known)
-	known = slices.Compact(known)
+	known := jobKnownSecrets(job)
 	prior, exists := c.previous[job.ID]
 	if exists && slices.Equal(prior.secrets, known) && reflect.DeepEqual(prior.source, &source) {
 		c.current[job.ID] = prior
@@ -61,7 +58,7 @@ func (c metadataProjectionCache) job(job *Job) map[string]any {
 	// same account identity and complete secret set. This bounded memo exists
 	// only for this call; it cannot retain removed historical lines or secrets.
 	reuseLogs := exists && prior.source != nil && prior.source.ID == job.ID && prior.source.Email == job.Email && slices.Equal(prior.secrets, known)
-	logs := newMetadataLogProjection(prior, reuseLogs, redactionSecrets)
+	logs := newMetadataLogProjection(prior, reuseLogs, known)
 	value := jobMetadataWithLogProjection(job, logs.project)
 	// jobMetadata preserves the private operation receipt binding outside its
 	// public projection. Do not let future in-place receipt changes mutate the

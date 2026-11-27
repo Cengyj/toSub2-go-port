@@ -17,7 +17,7 @@ func TestRedactTextJSONHeadersURLsAndOTP(t *testing.T) {
 		{`{"PASSWORD":"spaced pass value","totp_secret":"ABCDSECRET","Access_Token":"token-value"}`, []string{"spaced pass value", "ABCDSECRET", "token-value"}},
 		{"Cookie: first=one-secret; second=another-secret\nAuthorization: Bearer opaque-token", []string{"one-secret", "another-secret", "opaque-token"}},
 		{"request https://user:proxy-pass@proxy.invalid/path?key=api-secret failed", []string{"proxy-pass", "api-secret"}},
-		{"POST failed Bearer plain-bearer-token code=123456 api_key='key value'", []string{"plain-bearer-token", "123456", "key value"}},
+		{"POST failed Bearer plain-bearer-token otp=123456 api_key='key value'", []string{"plain-bearer-token", "123456", "key value"}},
 		{"email verification code is 654321", []string{"654321"}},
 		{"failed eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.signature", []string{"eyJhbGciOiJIUzI1NiJ9"}},
 	}
@@ -41,15 +41,15 @@ func TestPublicIdentifiersAndCredentialFieldsInDiagnostics(t *testing.T) {
 	const address = "owner-123456@example.test"
 	const key = "sk-synthetic-account-key-material"
 	const refresh = "rt_synthetic_refresh_token_material"
-	text := "email " + address + " verification failed; code=654321; " + key + " " + refresh
-	want := "email " + address + " verification failed; code=" + Redacted + "; " + Redacted + " " + Redacted
+	text := "email " + address + " verification failed; verification_code=654321; " + key + " " + refresh
+	want := "email " + address + " verification failed; verification_code=" + Redacted + "; " + Redacted + " " + Redacted
 	if got := RedactText(text); got != want {
 		t.Fatal("public address, status or credential handling was incorrect", got)
 	}
 	if got := RedactKnown("Account "+address, address); strings.Contains(got, address) {
 		t.Fatal("a value explicitly known to be a credential was disclosed")
 	}
-	if got := RedactText("OTP 987654 for " + address + ", received 123456"); got != "OTP "+Redacted+" for "+address+", received "+Redacted {
+	if got := RedactText("OTP 987654 for " + address + ", received 123456"); got != "OTP "+Redacted+" for "+address+", received 123456" {
 		t.Fatal("OTP in the same message was not isolated from the account identifier")
 	}
 }
@@ -84,5 +84,25 @@ func TestSafeErrorRedactsBeforeTruncating(t *testing.T) {
 	out := SafeError(errors.New(`error: {"password":"` + secret + `"}`))
 	if strings.Contains(out, "secret") {
 		t.Fatal("secret leaked through truncation")
+	}
+}
+
+func TestServiceDiagnosticsPreservePublicContext(t *testing.T) {
+	const public = "row 123456 https://service.test/api/jobs?page=2"
+	const urlWithKey = "https://user:password-canary@service.test/api/jobs?label=inventory&api%5Fkey=key-canary"
+	input := map[string]any{"state": "paused", "code": "UPSTREAM_LIMIT", "headers": map[string]string{"X-Request-ID": "876543", "Authorization": "Bearer bearer-canary"}, "message": public + " " + urlWithKey + " 验证码：765432"}
+	raw, _ := json.Marshal(input)
+	b, _ := json.Marshal(RedactValue(input))
+	for _, got := range []string{RedactText(string(raw)), string(b)} {
+		for _, want := range []string{"123456", "https://service.test/api/jobs?page=2", "service.test/api/jobs?label=inventory", "UPSTREAM_LIMIT", "paused", "876543"} {
+			if !strings.Contains(strings.ReplaceAll(got, `\u0026`, "&"), want) {
+				t.Errorf("missing %q in %s", want, got)
+			}
+		}
+		for _, secret := range []string{"password-canary", "key-canary", "bearer-canary", "765432"} {
+			if strings.Contains(got, secret) {
+				t.Errorf("diagnostic disclosed %s", secret)
+			}
+		}
 	}
 }

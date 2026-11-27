@@ -86,8 +86,8 @@ func TestIsolatedReleaseFixture(t *testing.T) {
 		if !o.IdentitiesRedacted || r.Email != "" || r.UserID != "" || r.AccountID != "" || r.QuotaID != "" || r.Generation != "" || r.Short.Status != "unknown" || r.Week.Status != "unknown" {
 			t.Fatal("scoped account projection claimed grant identity or measured quota")
 		}
-		if _, err := a.Create(t.Context(), d); !errors.Is(err, ErrUnsent) || !errors.Is(err, ErrScopedIdentity) {
-			t.Fatal("existing redacted OAuth did not prevent a second dispatch")
+		if _, err := a.Create(t.Context(), d); !errors.Is(err, ErrUnsent) || !errors.Is(err, ErrConflict) {
+			t.Fatal("existing operation binding did not prevent replay")
 		}
 	} else if r.Email != d.Email || r.UserID != d.UserID || r.AccountID != d.AccountID {
 		t.Fatal("CPA projection lost the synthetic OAuth identity")

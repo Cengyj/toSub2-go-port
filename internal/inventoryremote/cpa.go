@@ -496,17 +496,26 @@ func (s *cpaTarget) Prepare(account map[string]any, op string) (Dispatch, error)
 
 func (s *cpaTarget) Create(ctx context.Context, d Dispatch) (string, error) {
 	if !validateDispatch(d) || d.RemoteID != d.Binding+".json" {
-		return "", ErrIncompatible
+		return "", errors.Join(ErrUnsent, ErrIncompatible)
 	}
 	o, err := s.Observe(ctx)
 	if err != nil {
 		return "", errors.Join(ErrUnsent, err)
 	}
 	if err = checkCollision(o.Records, d); err != nil {
-		return "", err
+		return "", errors.Join(ErrUnsent, err)
 	}
 	if err = validateObservation(ctx, o); err != nil {
 		return "", err
+	}
+	return s.CreateManual(ctx, d)
+}
+
+// A new manual operation has its own filename. Only a collision at that exact
+// file could replace an existing grant, so no pool or usage query is required.
+func (s *cpaTarget) CreateManual(ctx context.Context, d Dispatch) (string, error) {
+	if !validateDispatch(d) || d.RemoteID != d.Binding+".json" {
+		return "", errors.Join(ErrUnsent, ErrIncompatible)
 	}
 	q := url.Values{"name": {d.RemoteID}}.Encode()
 	absent, readErr := s.diskAbsent(ctx, d.RemoteID)
@@ -514,7 +523,7 @@ func (s *cpaTarget) Create(ctx context.Context, d Dispatch) (string, error) {
 		return "", errors.Join(ErrUnsent, readErr)
 	}
 	if !absent {
-		return "", ErrConflict
+		return "", errors.Join(ErrUnsent, ErrConflict)
 	}
 	b, status, err := s.request(ctx, http.MethodPost, credentialsPath+"?"+q, d.body, true, 64<<10)
 	if err != nil {
@@ -592,10 +601,8 @@ func (s *cpaTarget) diskAbsent(ctx context.Context, remoteID string) (bool, erro
 	switch resp.StatusCode {
 	case http.StatusOK:
 		return false, nil
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return false, ErrManagementDenied
-	case http.StatusLocked:
-		return false, ErrManagementLocked
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusLocked:
+		return false, managementStatus(resp.StatusCode)
 	case http.StatusNotFound:
 		// The regular transport deliberately ignores all error bodies. For this
 		// single read, distinguish the documented business result from a proxy

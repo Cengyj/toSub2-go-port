@@ -1,0 +1,26 @@
+.stock-batch-actions.bulk-actions { flex-wrap: nowrap; gap: 4px; }
+.stock-command-tools .bulk-button { min-height: 36px; padding: 5px 7px; gap: 5px; }
+.stock-batch-notes { margin: 0 var(--stock-gutter) 12px; }
+.stock-batch-notes:empty { display: none; }
+.stock-batch-note, .stock-batch-notes .inventory-mapping { margin: 4px 0; font-size: 12px; line-height: 1.65; }
+.stock-batch-note { color: var(--text-secondary); }
+
+@container stock (max-width: 915px) {
+  .stock-more-filters > span, .stock-long-label { display: none; }
+}
+@container stock (max-width: 350px) {
+  .stock-heading h2 > span { display: none; }
+}
+@container stock (max-width: 800px) {
+  .stock-command-tools .bulk-button > span { display: none; }
+  .stock-command-tools .bulk-button, .stock-filter .stock-more-filters { min-width: 34px; padding-inline: 7px; }
+}
+@container stock (max-width: 620px) {
+  .stock-toolbar { flex-wrap: wrap; }
+  .stock-find-tools, .stock-command-tools { flex: 1 1 100%; justify-content: space-between; }
+  .stock-heading { gap: 5px; }
+  .stock-heading h2 { font-size: 14px; }
+  .stock-total { padding-inline-start: 5px; }
+  .stock-find-tools .stock-total:has(.selection-count) { font-size: 11px; }
+  .stock-filter-bar, .stock-command-tools, .stock-main-tools { gap: 4px; }
+}

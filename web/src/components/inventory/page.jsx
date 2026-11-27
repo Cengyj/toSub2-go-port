@@ -6,7 +6,7 @@ import { Notice } from "./common.jsx";
 import { InventoryRuns } from "./runs.jsx";
 import "./inventory.css";
 
-const views = [["stock", "库存"], ["policies", "补充策略"], ["runs", "运行记录"]];
+const views = [["stock", "库存"], ["policies", "策略设置"], ["runs", "运行记录"]];
 
 function moveTabFocus(event) {
   const tabs = [...event.currentTarget.querySelectorAll('[role="tab"]')];
@@ -26,6 +26,7 @@ function moveTabFocus(event) {
 
 export function InventoryPage({token, active = true, available, target, onTargetChange, onGuardChange, onConfigure}) {
   const [view,setView] = useState("stock");
+  const [selectedRun,setSelectedRun] = useState(null);
   const [busy,setBusy] = useState(false);
   const [dirty,setDirty] = useState(false);
   const confirm = useConfirmation();
@@ -36,7 +37,7 @@ export function InventoryPage({token, active = true, available, target, onTarget
     if (previousTarget.current !== target) targetSelect.current?.focus();
     previousTarget.current = target;
   },[target]);
-  const recovery = useRef({runs: {}, uploads: {}, activation: null, lastBatch: "", importPending: ""});
+  const recovery = useRef({runs: {}, uploads: {}, activation: null, importPending: null});
   const updateBusy = useCallback(value => {setBusy(value); onGuardChange({busy:value});},[onGuardChange]);
   useEffect(() => {
     if (!active) return;
@@ -49,9 +50,13 @@ export function InventoryPage({token, active = true, available, target, onTarget
     setDirty(false); action();
     return true;
   }
-  async function selectView(id) {
+  async function selectView(id, run = null) {
     if (id === view) return;
-    if (!await leave(() => setView(id))) {
+    if (!await leave(() => {
+      setSelectedRun(run);
+      setView(id);
+      if (run) tabList.current?.querySelector("#inventory-tab-runs")?.focus();
+    })) {
       tabList.current?.querySelector('[aria-selected="true"]')?.focus();
     }
   }
@@ -65,8 +70,9 @@ export function InventoryPage({token, active = true, available, target, onTarget
       {views.map(([id]) => <div key={id} role="tabpanel" id={"inventory-panel-"+id} aria-labelledby={"inventory-tab-"+id} hidden={view!==id}>
         {view === id && (id === "stock" ? <InventoryWarehouse recovery={recovery.current} token={token} preferredTarget={target} onActivity={updateBusy} onConfigure={onConfigure}/>
           : id === "policies" ? <InventoryPolicy recovery={recovery.current} key={target} token={token} target={target}
-            targetSelectRef={targetSelect} onTargetChange={next => leave(() => onTargetChange(next))} onActivity={updateBusy} onDirty={setDirty} onConfigure={onConfigure}/>
-          : <InventoryRuns token={token}/>)}
+            targetSelectRef={targetSelect} onTargetChange={next => leave(() => onTargetChange(next))} onActivity={updateBusy} onDirty={setDirty} onConfigure={onConfigure}
+            onViewStock={() => selectView("stock")} onViewRun={operationId => selectView("runs", {target,operationId})}/>
+          : <InventoryRuns token={token} initialRun={selectedRun}/>)}
       </div>)}
     </>}
   </div>;

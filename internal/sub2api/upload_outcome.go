@@ -24,6 +24,9 @@ func IsMutationOutcomeUnknown(err error) bool {
 		return false
 	}
 	switch failure := err.(type) {
+	case *UploadRecoveryError:
+		// The grant transfer was confirmed before this separate status operation.
+		return false
 	case *AuthorizationGateError:
 		return false
 	case *uploadPreparationError:
@@ -31,8 +34,12 @@ func IsMutationOutcomeUnknown(err error) bool {
 	case *RemoteError:
 		// Redirects can follow a commit. An outer 409 can be the scoped
 		// idempotency store reporting an earlier request still in progress.
-		return failure.StatusCode < 400 || failure.StatusCode >= 500 ||
-			failure.StatusCode == http.StatusRequestTimeout || failure.StatusCode == http.StatusConflict
+		switch failure.StatusCode {
+		case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
+			http.StatusMethodNotAllowed, http.StatusLocked, http.StatusUnprocessableEntity, http.StatusTooManyRequests:
+			return false
+		}
+		return true
 	}
 	if joined, ok := err.(interface{ Unwrap() []error }); ok {
 		children := joined.Unwrap()

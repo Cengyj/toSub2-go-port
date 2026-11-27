@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -22,17 +23,27 @@ const (
 )
 
 var (
-	ErrScopedIdentity   = errors.New("受限接口隐藏现有 OAuth 身份，无法核实重复授权")
-	ErrManagementLocked = errors.New("目标管理端已锁定，请在目标控制台核实管理准入")
-	ErrManagementDenied = errors.New("目标管理密钥被拒绝，自动操作已暂停")
-	ErrIncomplete       = errors.New("目标列表、分页或范围无法完整核实")
-	ErrConflict         = errors.New("远端已有相同或无法区分的身份，请核对绑定")
-	ErrIncompatible     = errors.New("派发材料或目标映射不兼容")
-	ErrNotOwned         = errors.New("当前身份、清理范围或失效证据不符合删除条件")
-	ErrUnsent           = errors.New("远端修改尚未发送")
-	ErrRejected         = errors.New("目标拒绝修改")
-	ErrOutcomeUnknown   = errors.New("远端修改结果待核实")
+	ErrManagementLocked       = errors.New("目标管理端已锁定，请在目标控制台核实管理准入")
+	ErrManagementUnauthorized = errors.New("目标管理密钥无效或已失效")
+	ErrManagementForbidden    = errors.New("目标管理密钥权限不足")
+	ErrIncomplete             = errors.New("目标列表、分页或范围无法完整核实")
+	ErrConflict               = errors.New("远端已有相同或无法区分的身份，请核对绑定")
+	ErrIncompatible           = errors.New("派发材料或目标映射不兼容")
+	ErrNotOwned               = errors.New("当前身份、清理范围或失效证据不符合删除条件")
+	ErrUnsent                 = errors.New("远端修改尚未发送")
+	ErrRejected               = errors.New("目标拒绝修改")
+	ErrOutcomeUnknown         = errors.New("远端修改结果待核实")
 )
+
+// HTTPError carries the manager's status and the adapter's interpretation of
+// this endpoint. It never includes a response body containing grant material.
+type HTTPError struct {
+	Status int
+	Cause  error
+}
+
+func (e *HTTPError) Error() string { return fmt.Sprintf("HTTP %d: %v", e.Status, e.Cause) }
+func (e *HTTPError) Unwrap() error { return e.Cause }
 
 // RemainingBP is meaningful only when Status is known. A zero is a measured
 // empty window. Missing, failed, stale and unsupported remain distinct.
