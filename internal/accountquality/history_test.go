@@ -235,6 +235,9 @@ func TestProbeHistoryPostWriteSupersessionRollsBackBeforeRestart(t *testing.T) {
 			write := s.persist
 			writes := 0
 			s.persist = func(ctx context.Context, name string, value any) error {
+				if _, checkpoint := value.(pendingSnapshot); checkpoint {
+					return write(ctx, name, value)
+				}
 				writes++
 				if writes == 2 && scenario == "rollback-fails" {
 					return errors.New("synthetic rollback failure")

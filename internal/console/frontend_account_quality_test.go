@@ -49,7 +49,17 @@ for(const patch of [{model:""},{minimumScore:0},{minimumScore:2},{minimumScore:7
 const context={settings:valid,settingsLoaded:true,settingsLoading:false,verificationRequired:false,uncertain:false,saving:false,actionBusy:"",status:{settingsAvailable:true,enabled:true,running:true},error:""};
 const snapshots={one:{state:"eligible",canCheck:true},two:{state:"active",canCheck:false}};
 assert(Browser.qualityCanSubmit(context,snapshots,["one"])&&!Browser.qualityCanSubmit(context,snapshots,["missing"]),"eligibility guessed before server projection");
-for(const patch of [{settingsLoaded:false},{settingsLoading:true},{verificationRequired:true},{uncertain:true},{saving:true},{actionBusy:"refresh"},{status:{settingsAvailable:false}},{status:{settingsAvailable:true,enabled:true,running:false}},{status:{settingsAvailable:true,enabled:false,running:true}},{error:"unavailable"}]) assert(!Browser.qualityCanSubmit({...context,...patch},snapshots,["one"]),"unconfirmed state admitted work");
+for(const patch of [{settingsLoaded:false},{settingsLoading:true},{verificationRequired:true},{settingsVerificationRequired:true},{uncertain:true},{saving:true},{actionBusy:"refresh"},{status:{...context.status,settingsAvailable:false}},{status:{...context.status,running:false}},{status:{...context.status,enabled:null}},{settings:{...valid,enabled:null}},{error:"unavailable"}]) assert(!Browser.qualityCanSubmit({...context,...patch},snapshots,["one"]),"unconfirmed state admitted work");
+for(const enabled of [false,true])for(const beforeUpload of [false,true]){
+ const state={...context,settings:{...valid,enabled,beforeUpload},status:{...context.status,enabled,beforeUpload}};
+ for(const ids of [["one"],["one","two"],null])assert(Browser.qualityCanSubmit(state,snapshots,ids),"upload policy blocked a manual probe");
+ for(const ids of [[],["two"],["missing"]])assert(!Browser.qualityCanSubmit(state,snapshots,ids),"manual probe bypassed eligibility");
+}
+const blank={...context,settings:defaults,status:{...context.status,enabled:false}},once={model:"one-off",reasoningEffort:"low"};
+for(const ids of [["one"],["one","two"],null])assert(!Browser.qualityCanSubmit(blank,snapshots,ids),"missing default model silently admitted work");
+assert(Browser.qualityCanSubmit(blank,snapshots,["one"],once),"single-account model did not override the empty default");
+for(const options of [null,{}, {...once,model:""}, {...once,model:"invalid model"}, {...once,reasoningEffort:"invented"}])assert(!Browser.qualityCanSubmit(context,snapshots,["one"],options),"invalid explicit options fell back to the default");
+assert(!Browser.qualityCanSubmit(blank,{one:{state:"coolingDown",canCheck:false}},["one"],once),"explicit model bypassed cooldown");
 assert(Browser.qualityCanSubmit(context,snapshots,null),"whole-inventory scope was reduced to selected rows");
 `)
 }
@@ -110,6 +120,47 @@ quality=renderQuality(qualityOptions);assert(!quality.snapshots.stale,"late view
 assert(requests.every(request=>!request.options.method||request.options.method==="GET"),"cache read triggered active model content");unmount();
 assert(timers.size===0&&[...events.values()].every(value=>value.size===0),"unmount leaked timers or listeners");
 `)
+}
+
+func TestFrontendAccountQualityManualScopesDoNotRequireAutomaticChecks(t *testing.T) {
+	for _, scope := range []string{"single", "selected", "all"} {
+		t.Run(scope, func(t *testing.T) {
+			vm := frontendInsightsVM(t, "hooks/accountQuality.js")
+			_ = vm.Set("manualScope", scope)
+			frontendPollingRun(t, vm, qualityHookSetup)
+			frontendPollingRun(t, vm, `
+qualityConfig.enabled=qualityStatus.enabled=false;
+if(manualScope==="single")qualityConfig.model="";
+qualityOptions.ids=["one","two"];
+var quality=renderQuality(qualityOptions);
+`)
+			frontendPollingRun(t, vm, `ok(requests[0],qualityConfig);ok(requests[1],qualityList(qualityOptions.ids));`)
+			frontendPollingRun(t, vm, `
+quality=renderQuality(qualityOptions);
+var options={model:"selected",reasoningEffort:"max"},expected;
+assert(requests.length===2&&!requests.some(call=>call.url.includes("models")),"opening accounts started a model request");
+if(manualScope==="single"){
+ assert(!quality.canSubmit(["one"])&&!quality.canSubmit(null)&&!quality.canSubmit(qualityOptions.ids),"empty default allowed a probe without choosing a model");
+ assert(quality.canChooseModel("one")&&!quality.canChooseModel("missing")&&quality.canSubmit(["one"],options),"model selection unavailable for an eligible account without defaults");
+ quality.submitAll();quality.submit(qualityOptions.ids);quality.submit(["one"],null);
+ assert(requests.length===2,"invalid or missing options still dispatched");
+ expected={ids:["one"],options};quality.submit(expected.ids,options);quality.submit(expected.ids,options);
+}else if(manualScope==="selected"){
+ expected={ids:["one","two"]};quality.submit(expected.ids);quality.submit(expected.ids);
+}else{
+ expected={all:true};quality.submitAll();quality.submitAll();
+}
+assert(requests.length===3&&requests[2].url==="/api/account-quality/refresh"&&requests[2].options.method==="POST","manual "+manualScope+" did not dispatch exactly once");
+assert(JSON.stringify(JSON.parse(requests[2].options.body))===JSON.stringify(expected),"manual scope or one-off model changed");
+ok(requests[2],{checkId:"manual",accepted:expected.ids||qualityOptions.ids,merged:[],skipped:[]});
+`)
+			frontendPollingRun(t, vm, `
+quality=renderQuality(qualityOptions);
+assert(requests.length===4&&!requests[3].options.method&&!quality.dirty&&!quality.settings.enabled,"manual check rewrote or retried policy");
+unmount();
+`)
+		})
+	}
 }
 
 func TestFrontendAccountQualityMutationSingleFlightUnknownAndAllScope(t *testing.T) {
@@ -211,19 +262,71 @@ unmount();assert(timers.size===0,"settings model directory timer survived close"
 `)
 }
 
+func TestFrontendAccountQualitySettingsPreserveLegacyFlagsUntilExplicitToggle(t *testing.T) {
+	vm := frontendInsightsVM(t, "components/account-quality.jsx")
+	frontendPollingRun(t, vm, qualityHookSetup)
+	frontendPollingRun(t, vm, frontendUsageTreeQueries)
+	frontendPollingRun(t, vm, `
+for(const [enabled,beforeUpload,checked] of [[false,false,false],[false,true,false],[true,false,false],[true,true,true]]){
+ const settings={...qualityConfig,enabled,beforeUpload,blockFailed:false};
+ const quality={draft:settings,settings,settingsLoaded:true,setDraft(update){quality.draft=update(quality.draft);}};
+ const tree=renderComponent("AccountQualitySettings",{quality});
+ const checks=usageNodes(tree,"input").filter(input=>input.props.type==="checkbox");
+ assert(checks.length===3&&!checks[0].props.disabled&&checks[0].props.checked===checked,"ambiguous or incorrect effective upload policy");
+ assert(checks.slice(1).every(input=>input.props.disabled===!checked),"failure switches did not follow upload policy");
+ assert(!content(tree).includes("启用推理探针")&&content(tree).includes("手动检测")&&content(tree).includes("默认模型"),"upload switch still claims control over manual checks");
+ findMatching(tree,node=>typeof node.type==="function"&&node.type.name==="ProbeModelSelect").props.onChange("edited-model");
+ assert(quality.draft.enabled===enabled&&quality.draft.beforeUpload===beforeUpload,"unrelated edit normalized legacy switches");
+ checks[0].props.onChange({target:{checked:!checked}});
+ assert(quality.draft.enabled===!checked&&quality.draft.beforeUpload===!checked&&quality.draft.blockDegraded&&!quality.draft.blockFailed&&quality.draft.model==="edited-model","explicit toggle lost an independent setting");
+ assert(settings.enabled===enabled&&settings.beforeUpload===beforeUpload&&requests.length===0,"draft editing altered the applied policy or contacted a service");
+}
+unmount();
+`)
+}
+
+func TestFrontendAccountQualityDialogAllowsExplicitModelWithChecksOff(t *testing.T) {
+	vm := frontendInsightsVM(t, "components/account-quality.jsx")
+	frontendPollingRun(t, vm, qualityHookSetup)
+	frontendPollingRun(t, vm, `
+var checks=[],catalogReads=0,job={id:"one",authorizationMethod:"chatgpt"};
+var quality={manualSession:{},settings:{...qualityConfig,model:"",enabled:false},settingsLoaded:true,snapshots:qualityList().snapshots,
+ canSubmit(ids,options){return ids.join()==="one"&&options?.model==="chosen"&&options.reasoningEffort==="high";},
+ modelsAPI:async()=>{catalogReads++;return {models:[]};}};
+var props={job,quality,onClose(){},onCheck(options){checks.push(options);}},tree=renderComponent("AccountQualityDialog",props);
+`)
+	frontendPollingRun(t, vm, `
+tree=renderComponent("AccountQualityDialog",props);
+assert(catalogReads===1&&!checks.length&&findButton(tree,"开始检测").props.disabled&&!content(tree).includes("推理探针已关闭"),"empty default either started work or blocked the picker");
+const picker=findMatching(tree,node=>typeof node.type==="function"&&node.type.name==="ProbeModelSelect");
+assert(!picker.props.disabled,"temporary model selection was disabled");picker.props.onChange("chosen");
+tree=renderComponent("AccountQualityDialog",props);const run=findButton(tree,"开始检测");assert(!run.props.disabled,"temporary model did not admit manual candy check");
+run.props.onClick();assert(checks.length===1&&checks[0].model==="chosen"&&catalogReads===1&&!quality.settings.model,"one-off invocation changed policy or refetched the catalog");unmount();
+`)
+}
+
 func TestFrontendAccountQualityAppRemovesHeaderAndSharesAllRowSelectionActions(t *testing.T) {
 	vm := frontendAppVM(t, api.Plugin{Name: "synthetic-quality-app", Setup: func(build api.PluginBuild) {
 		build.OnResolve(api.OnResolveOptions{Filter: `/hooks/(accountQuality|accountInsights|serverState)\.js$`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 			return api.OnResolveResult{Path: args.Path, Namespace: "quality-app"}, nil
 		})
 		build.OnLoad(api.OnLoadOptions{Filter: ".*", Namespace: "quality-app"}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
-			source := `export function useAccountQuality(){return globalThis.qualityApp;} export function useAccountInsights(){return globalThis.insightApp;} export function useAccountPolling({setConnected,setPagination}){setConnected(true);setPagination({total:1,totalAll:4,totalPages:1,page:1,pageSize:20});return ()=>{};} export function useMonitorPolling(){return "";} export function useLatestRead(){return ()=>{};}`
+			source := `export function useAccountQuality(){return globalThis.qualityApp;} export function useAccountInsights(){return globalThis.insightApp;} export function useAccountPolling({setConnected,setPagination,setTotal}){setConnected(true);setPagination({total:1,totalAll:4,totalPages:1,page:1,pageSize:20});setTotal(4);return Object.assign(()=>{},{loaded:true,verified:globalThis.qualityListVerified!==false});} export function useMonitorPolling(){return "";} export function useLatestRead(){return ()=>{};}`
 			return api.OnLoadResult{Contents: &source, Loader: api.LoaderJS}, nil
 		})
 	}})
 	frontendPollingRun(t, vm, qualityHookSetup)
 	frontendPollingRun(t, vm, `
-var qualityCalls=[],qualityApp={settings:qualityConfig,draft:qualityConfig,settingsLoaded:true,snapshots:{one:qualitySnapshot("one")},status:qualityStatus,canSubmit:ids=>ids===null||ids.length>0,submit:async ids=>{qualityCalls.push({scope:"selected",ids});return {checkId:"fixture",accepted:ids,merged:[],skipped:[]};},submitAll:async()=>{qualityCalls.push({scope:"all"});return {checkId:"fixture-all",accepted:["one"],merged:[],skipped:[]};},resetDraft(){}};
+var qualityCalls=[],qualityIgnored=0,pendingQuality=null,qualityListVerified=true;
+// Model the quality hook's shared in-flight admission at this App boundary.
+// Its production mutation/ref guard has a separate real-hook regression test.
+function submitQualityScope(scope,ids){
+ if(pendingQuality){qualityIgnored++;return Promise.resolve(null);}
+ qualityCalls.push({scope,ids});qualityApp.actionBusy="refresh";
+ return new Promise(resolve=>{pendingQuality={finish:()=>resolve({checkId:"fixture-"+qualityCalls.length,accepted:ids||["one"],merged:[],skipped:[]})};})
+   .finally(()=>{pendingQuality=null;qualityApp.actionBusy="";});
+}
+var qualityApp={settings:qualityConfig,draft:qualityConfig,settingsLoaded:true,snapshots:{one:qualitySnapshot("one")},status:qualityStatus,canSubmit:ids=>!pendingQuality&&(ids===null||ids.length>0),submit:ids=>submitQualityScope("selected",ids),submitAll:()=>submitQualityScope("all",null),resetDraft(){}};
 var insightApp={settings:{enabled:true},settingsLoaded:true,snapshots:{},resetDraft(){},refreshSummary:{disabled:false,busy:false,label:"用量查询状态"},selectedRefreshControl:{disabled:false,busy:false,label:"刷新所选用量"}};
 location.hash="#accounts";var tree=render();appState.setToken("synthetic");appState.setFeatures({accountQuality:true,accountInsights:true,accountTrash:true,bulkActions:true});appState.setJobs([{id:"one",email:"synthetic@example.invalid",status:"completed",authorizationMethod:"chatgpt"}]);appState.setSelectedJobIds(new Set(["one"]));tree=render();tree=render();
 const header=findMatching(tree,node=>node.type==="PageHeader"&&node.props.title==="账号管理");assert(!header&&!find(tree,"AccountsPageActions"),"quality actions recreated the removed page heading or header actions");
@@ -232,10 +335,45 @@ appState.setFeatures({accountInsights:true,accountTrash:true,bulkActions:true});
 appState.setFeatures({bulkActions:true});tree=render();assert(findMatching(tree,node=>node.type==="h2"&&content(node)==="账号列表"),"ordinary account-list title changed");
 appState.setFeatures({accountQuality:true,accountInsights:true,accountTrash:true,bulkActions:true});tree=render();
 const table=findMatching(tree,node=>node.type==="table"&&node.props.className==="accounts-table");assert(table&&table.props["data-quality"]===true&&content(find(table,"thead")).includes("推理探针"),"enabled quality feature lost its retained list column");
-const all=findButton(tree,"全部账号探针"),selected=findButton(tree,"所选账号探针"),row=find(tree,"JobRow");assert(all&&!all.props.disabled&&selected&&!selected.props.disabled&&row.props.qualityCanCheck,"independent scopes not actionable");
+const toolbar=findMatching(tree,node=>node.props?.["aria-label"]==="账号批量操作"),more=findMatching(toolbar,node=>node.type==="ActionMenu"&&node.props.ariaLabel==="打开其他批量操作菜单");
+assert(toolbar&&more&&!findMatching(tree,node=>node.props?.className?.split(" ").includes("quality-toolbar")),"quality controls recreated a separate toolbar");
+const all=findButton(more,"全部账号探针"),selected=findButton(more,"所选账号探针"),row=find(tree,"JobRow");assert(all&&!all.props.disabled&&selected&&!selected.props.disabled&&row.props.qualityCanCheck,"independent scopes not actionable in the shared More menu");
+assert(findButton(more,"探针设置")&&findButton(tree,"全部账号探针")===all&&findButton(tree,"所选账号探针")===selected,"probe controls escaped the shared More menu or duplicated an earlier entry");
 all.props.onClick();selected.props.onClick();row.props.onCheckQuality();
+assert(qualityCalls.length===1&&qualityCalls[0].scope==="all"&&qualityCalls[0].ids===null&&qualityIgnored===2,"same-turn App scopes bypassed the quality hook's shared admission");
+pendingQuality.finish();
 `)
-	frontendPollingRun(t, vm, `assert(qualityCalls.length===3&&qualityCalls[0].scope==="all"&&qualityCalls[1].ids.join()==="one"&&qualityCalls[2].ids.join()==="one","App changed all or selected scope");tree=render();findButton(tree,"探针设置").props.onClick();tree=render();const configuration=find(tree,"ConfigurationPage");assert(configuration.props.section==="quality"&&find(tree,"AccountQualitySettings"),"settings entry did not open server policy");assert(requests.length===0,"navigation invoked upstream work");`)
+	frontendPollingRun(t, vm, `
+assert(!pendingQuality,"completed all-account probe did not release its shared admission");
+tree=render();findButton(tree,"所选账号探针").props.onClick();
+assert(qualityCalls.length===2&&qualityCalls[1].scope==="selected"&&qualityCalls[1].ids.join()==="one","App changed the selected-account scope after the earlier request settled");
+pendingQuality.finish();
+`)
+	frontendPollingRun(t, vm, `
+assert(!pendingQuality,"completed selected-account probe did not release its shared admission");
+tree=render();find(tree,"JobRow").props.onCheckQuality();
+assert(qualityCalls.length===3&&qualityCalls[2].scope==="selected"&&qualityCalls[2].ids.join()==="one","App changed the row-account scope after the earlier request settled");
+pendingQuality.finish();
+`)
+	frontendPollingRun(t, vm, `
+qualityListVerified=false;tree=render();findButton(tree,"全部账号探针").props.onClick();findButton(tree,"所选账号探针").props.onClick();find(tree,"JobRow").props.onCheckQuality();
+assert(qualityCalls.length===3&&!pendingQuality&&qualityIgnored===2,"unverified account list dispatched a probe through a retained App callback");
+qualityListVerified=true;
+qualityApp.settings={...qualityConfig,enabled:false,model:""};
+qualityApp.canSubmit=()=>false;
+qualityApp.canChooseModel=id=>id==="one";
+tree=render();
+assert(findButton(tree,"全部账号探针").props.disabled&&findButton(tree,"所选账号探针").props.disabled&&content(tree).includes("选择默认模型"),"batch missing-model explanation lost");
+const chooseRow=find(tree,"JobRow");
+assert(chooseRow.props.qualityCanCheck,"missing default model blocked single-account selection");
+chooseRow.props.onCheckQuality();tree=render();
+const picker=find(tree,"AccountQualityDialog");
+assert(picker&&qualityCalls.length===3&&requests.length===0,"choosing a model submitted work or failed to open details");
+picker.props.onClose();
+qualityListVerified=true;tree=render();findButton(tree,"探针设置").props.onClick();tree=render();
+const configuration=find(tree,"ConfigurationPage");assert(configuration.props.section==="quality"&&find(tree,"AccountQualitySettings"),"settings entry did not open server policy");
+assert(requests.length===0,"navigation invoked upstream work");
+`)
 }
 
 func TestFrontendAccountQualityHookSendsOneOffOptionsWithoutSavingGlobalPolicy(t *testing.T) {

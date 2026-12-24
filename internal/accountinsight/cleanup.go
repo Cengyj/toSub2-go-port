@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"runtime"
 	"strings"
 
 	"tosub2-go-port/internal/privatefile"
@@ -48,8 +47,15 @@ func (s *Service) pruneDeleted(ctx context.Context, remove func(string) error) (
 	if err := ctx.Err(); err != nil {
 		return errors.Join(ErrCacheCleanup, err)
 	}
-	current := accountMap(s.provider.Accounts())
-	retained := s.retainedAccountIDs(current)
+	accounts, listErr := s.listAccounts()
+	if listErr != nil {
+		return errors.Join(ErrCacheCleanup, listErr)
+	}
+	current := accountMap(accounts)
+	retained, retentionErr := s.retainedAccountIDs(current)
+	if retentionErr != nil {
+		return errors.Join(ErrCacheCleanup, retentionErr)
+	}
 	currentFiles := make(map[string]bool, len(retained))
 	for id := range retained {
 		currentFiles[snapshotFile(id)] = true
@@ -79,12 +85,6 @@ func (s *Service) pruneDeleted(ctx context.Context, remove func(string) error) (
 	}
 	clear(s.pending[len(pending):])
 	s.pending = pending
-	for id := range s.snapshots {
-		if !retained[id] {
-			delete(s.snapshots, id)
-			changed = true
-		}
-	}
 	if changed {
 		s.version++
 	}
@@ -134,7 +134,11 @@ func (s *Service) pruneDeleted(ctx context.Context, remove func(string) error) (
 		if row.SchemaVersion != 1 || row.Snapshot.ID == "" || snapshotFile(row.Snapshot.ID) != name {
 			continue
 		}
-		if s.retainedAccountIDs(accountMap(s.provider.Accounts()))[row.Snapshot.ID] {
+		keep, retentionErr := s.retainedAccountID(row.Snapshot.ID)
+		if retentionErr != nil {
+			return errors.Join(ErrCacheCleanup, retentionErr)
+		}
+		if keep {
 			continue
 		}
 		latestRoot, rootErr := os.Lstat(s.disk.Root)
@@ -153,39 +157,101 @@ func (s *Service) pruneDeleted(ctx context.Context, remove func(string) error) (
 			incomplete = true
 		} else {
 			removed = true
-		}
-	}
-	if removed && runtime.GOOS != "windows" {
-		dir, openErr := os.Open(s.disk.Root)
-		if openErr != nil {
-			incomplete = true
-		} else {
-			syncErr := dir.Sync()
-			closeErr := dir.Close()
-			if syncErr != nil || closeErr != nil {
+			if _, removeErr := s.removeSnapshotPending(ctx, row.Snapshot.ID, root, remove, true); removeErr != nil {
 				incomplete = true
 			}
 		}
 	}
+	// Retry verified journals left by a previous partial cleanup. A journal
+	// without a main result is never restored, but still contains private history.
+	for _, entry := range entries {
+		name := entry.Name()
+		if len(name) != 77 || !strings.HasSuffix(name, ".json.pending") || currentFiles[strings.TrimSuffix(name, ".pending")] {
+			continue
+		}
+		var pending snapshotPending
+		if readErr := s.read(name, &pending); errors.Is(readErr, os.ErrNotExist) {
+			continue
+		} else if readErr != nil || !validSnapshotPending(pending, pending.ID) || pendingSnapshotFile(pending.ID) != name {
+			incomplete = true
+			continue
+		}
+		keep, retentionErr := s.retainedAccountID(pending.ID)
+		if retentionErr != nil {
+			return errors.Join(ErrCacheCleanup, retentionErr)
+		}
+		if keep {
+			continue
+		}
+		if _, statErr := os.Lstat(s.disk.Path(snapshotFile(pending.ID))); !errors.Is(statErr, os.ErrNotExist) {
+			// A main result that failed removal or could not be identified stays
+			// protected by its journal until a later successful cleanup.
+			incomplete = true
+			continue
+		}
+		journalRemoved, removeErr := s.removeSnapshotPending(ctx, pending.ID, root, remove, true)
+		removed = removed || journalRemoved
+		if removeErr != nil {
+			incomplete = true
+		}
+	}
+	if removed && s.syncSnapshotDirectory(root) != nil {
+		incomplete = true
+	}
 	if incomplete {
 		return ErrCacheCleanup
 	}
+	// Remove memory-only orphans only after every inventory read succeeded.
+	// A transient outage during the file pass must preserve cached history.
+	accounts, listErr = s.listAccounts()
+	if listErr != nil {
+		return errors.Join(ErrCacheCleanup, listErr)
+	}
+	retained, retentionErr = s.retainedAccountIDs(accountMap(accounts))
+	if retentionErr != nil {
+		return errors.Join(ErrCacheCleanup, retentionErr)
+	}
+	s.mu.Lock()
+	for id := range s.snapshots {
+		if !retained[id] {
+			delete(s.snapshots, id)
+			s.version++
+		}
+	}
+	s.mu.Unlock()
 	return nil
 }
 
 // A missing retention provider preserves the previous active-inventory policy.
 // Always include active accounts even if the optional retention inventory lags.
-func (s *Service) retainedAccountIDs(active map[string]Account) map[string]bool {
+func (s *Service) retainedAccountIDs(active map[string]Account) (map[string]bool, error) {
 	ids := make(map[string]bool, len(active))
 	for id := range active {
 		ids[id] = true
 	}
-	if s.provider.RetainedIDs != nil {
-		for _, id := range s.provider.RetainedIDs() {
-			if id != "" {
-				ids[id] = true
-			}
+	var retained []string
+	if s.provider.ListRetainedIDs != nil {
+		var err error
+		retained, err = s.provider.ListRetainedIDs()
+		if err != nil {
+			return nil, ErrAccountsUnavailable
+		}
+	} else if s.provider.RetainedIDs != nil {
+		retained = s.provider.RetainedIDs()
+	}
+	for _, id := range retained {
+		if id != "" {
+			ids[id] = true
 		}
 	}
-	return ids
+	return ids, nil
+}
+
+func (s *Service) retainedAccountID(id string) (bool, error) {
+	_, active, err := s.lookupAccount(id)
+	if err != nil || active {
+		return active, err
+	}
+	retained, err := s.retainedAccountIDs(map[string]Account{})
+	return retained[id], err
 }

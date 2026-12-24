@@ -37,6 +37,14 @@ export function expirationInputValue(value) {
   return formatExpirationInput(date);
 }
 
+// Only explicit account metadata can be the basis for a manual edit. A
+// legacy creation time may be the Go zero time, so preserve its wire value.
+export function hasAccountExpirationMetadata(job) {
+  return typeof job?.id === "string" && !!job.id && typeof job.email === "string" && !!job.email.trim() &&
+    typeof job.createdAt === "string" && Number.isFinite(Date.parse(job.createdAt)) &&
+    (job.manualExpiresAt === "" || !!expirationDate(job.manualExpiresAt));
+}
+
 function formatExpirationInput(date) {
   const pad = (part) => String(part).padStart(2, "0");
   return `${String(date.getFullYear()).padStart(4, "0")}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;

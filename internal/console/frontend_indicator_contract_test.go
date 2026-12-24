@@ -38,8 +38,8 @@ func TestFrontendIndicatorsUseReadableFlatHierarchy(t *testing.T) {
 		{"components/account-usage.css", ".account-usage.insight-summary", ".account-usage.insight-summary"},
 	} {
 		target, layout := readStyle(item.path, item.target), readStyle(item.path, item.layout)
-		if target["min-height"] != "68px" || target["padding"] != "0" || layout["align-content"] != "start" {
-			t.Fatalf("%s lost the shared first-row baseline or accessible hit area", item.target)
+		if target["min-height"] != "68px" || target["padding"] != "0" || layout["align-content"] != "center" {
+			t.Fatalf("%s lost the shared vertical centering or accessible hit area", item.target)
 		}
 	}
 	for _, item := range []struct {

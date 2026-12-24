@@ -22,7 +22,7 @@ import (
 
 // The authentication side is the real HTTP/Sentinel/OAuth fixture. This adds
 // the actual console import/input/download/upload consumers around its runner.
-func runConsoleLoginUploadFixture(t *testing.T, cfg config.Config, manager *jobs.Manager, runner jobs.Runner, vault credentials.Store, email string) {
+func runConsoleLoginUploadFixture(t *testing.T, cfg config.Config, manager *jobs.Manager, runner jobs.Runner, vault credentials.Store, email string, cancelAtEmail bool) {
 	t.Helper()
 	t.Setenv("SUB2API_BASE_URL", "")
 	t.Setenv("SUB2API_ADMIN_API_KEY", "")
@@ -65,7 +65,12 @@ func runConsoleLoginUploadFixture(t *testing.T, cfg config.Config, manager *jobs
 		}
 		return data
 	}
-	request("POST", "/api/jobs/batch", map[string]any{"text": email}, 201)
+	const fixturePassword, fixtureSeed = "Fixture!ee37807713575c5eaaa6fe152ee3376c", "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+	line := email
+	if cancelAtEmail {
+		line += "----" + fixturePassword + "----" + fixtureSeed
+	}
+	request("POST", "/api/jobs/batch", map[string]any{"text": line}, 201)
 	list := manager.List()
 	if len(list) != 1 || list[0].Status != "imported" {
 		t.Fatal("HTTP import started authentication")
@@ -82,6 +87,36 @@ func runConsoleLoginUploadFixture(t *testing.T, cfg config.Config, manager *jobs
 			t.Fatalf("fresh login did not request input: %s %s", job.Status, job.Error)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+	if cancelAtEmail {
+		public := request("GET", "/api/jobs/"+id, nil, 200)
+		history := request("GET", "/api/jobs/"+id+"/logs", nil, 200)
+		var current struct {
+			Status, LoginMode, OperationStatus string
+			HasTotpKey, AutoEmailOtp           bool
+		}
+		if json.Unmarshal(public, &current) != nil || current.LoginMode != "password" || !current.HasTotpKey || current.AutoEmailOtp || current.Status != "email_otp" || current.OperationStatus != "waiting" {
+			t.Fatal("saved credentials and the current login step were conflated")
+		}
+		for _, body := range [][]byte{public, history} {
+			if !bytes.Contains(body, []byte("尚未提交密码")) || bytes.Contains(body, []byte(fixturePassword)) || bytes.Contains(body, []byte(fixtureSeed)) || bytes.Contains(body, []byte("r=resend")) {
+				t.Fatal("missing direct email reason or private/CLI material in console response")
+			}
+		}
+		request("POST", "/api/jobs/"+id+"/cancel", map[string]any{}, 200)
+		for {
+			job, _ := manager.Get(id)
+			if job.FinishedAt != nil {
+				if job.OperationStatus != "canceled" || job.ResultSaved || job.Stage != "email_otp" {
+					t.Fatal("canceled email wait lost its stage or reported authorization")
+				}
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("email wait did not cancel")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 	}
 	request("POST", "/api/jobs/"+id+"/input", map[string]any{"action": "email_otp", "value": "123456"}, 200)
 	request("POST", "/api/jobs/"+id+"/input", map[string]any{"action": "email_otp", "value": "123456"}, 409)
@@ -128,31 +163,26 @@ func runConsoleLoginUploadFixture(t *testing.T, cfg config.Config, manager *jobs
 		w.Header().Set("Content-Type", "application/json")
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/v1/admin/accounts":
-			io.WriteString(w, `{"data":{"items":[],"pages":1,"total":0}}`)
-		case "POST /api/v1/admin/accounts/batch":
+			io.WriteString(w, scopedEmptyAccounts)
+		case "POST /api/v1/admin/accounts/import/codex-session":
 			var payload struct {
-				Accounts []struct {
-					GroupIDs    []int `json:"group_ids"`
-					ProxyID     *int  `json:"proxy_id"`
-					Concurrency *int  `json:"concurrency"`
-					LoadFactor  *int  `json:"load_factor"`
-					Priority    *int  `json:"priority"`
-				} `json:"accounts"`
+				GroupIDs    []int  `json:"group_ids"`
+				Concurrency *int   `json:"concurrency"`
+				Content     string `json:"content"`
 			}
 			encoded, err := io.ReadAll(r.Body)
-			if err != nil || json.Unmarshal(encoded, &payload) != nil || len(payload.Accounts) != 1 {
-				t.Error("invalid numeric upload fields")
+			if err != nil || json.Unmarshal(encoded, &payload) != nil || payload.Content == "" {
+				t.Error("invalid scoped Codex session import")
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			account := payload.Accounts[0]
-			if !reflect.DeepEqual(account.GroupIDs, []int{7}) || account.Concurrency == nil || *account.Concurrency != 2 {
+			if !reflect.DeepEqual(payload.GroupIDs, []int{7}) || payload.Concurrency == nil || *payload.Concurrency != 2 {
 				t.Error("browser upload options were not preserved")
 			}
 			if !bytes.Contains(encoded, []byte("fixture-refresh")) || bytes.Contains(encoded, []byte("fixture-session")) {
 				t.Error("upload changed committed grant boundary")
 			}
-			io.WriteString(w, `{"created":1}`)
+			io.WriteString(w, scopedImportCreated)
 		default:
 			t.Errorf("unexpected downstream mutation: %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(400)
@@ -161,7 +191,7 @@ func runConsoleLoginUploadFixture(t *testing.T, cfg config.Config, manager *jobs
 	defer remote.Close()
 	// Match the browser's saved text options, including its blank defaults.
 	result := request("POST", "/api/sub2api/upload", map[string]any{"ids": []string{id}, "config": map[string]any{
-		"baseUrl": remote.URL, "adminApiKey": "synthetic-admin", "groupIds": []string{"7"},
+		"baseUrl": remote.URL, "adminApiKey": testSub2Key, "groupIds": []string{"7"},
 		"proxyId": "", "concurrency": "2", "loadFactor": "", "priority": "",
 	}}, 200)
 	var receipt struct {
@@ -173,7 +203,7 @@ func runConsoleLoginUploadFixture(t *testing.T, cfg config.Config, manager *jobs
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if !reflect.DeepEqual(calls, []string{"GET /api/v1/admin/accounts", "POST /api/v1/admin/accounts/batch"}) {
+	if !reflect.DeepEqual(calls, []string{"POST /api/v1/admin/accounts/import/codex-session"}) {
 		t.Fatalf("remote actions repeated: %v", calls)
 	}
 }

@@ -15,26 +15,55 @@ type QueryError struct{ Code, Message string }
 func (e *QueryError) Error() string { return e.Message }
 func (s *Service) dispatch() {
 	s.mu.Lock()
-	if s.closed || s.ctx == nil || s.ctx.Err() != nil || !s.settings.Enabled || !s.settings.Automatic && len(s.pending) == 0 {
+	automatic := s.automaticEnabledLocked()
+	if s.closed || s.ctx == nil || s.ctx.Err() != nil || !automatic && len(s.pending) == 0 {
 		s.mu.Unlock()
 		return
 	}
-	automatic := s.settings.Automatic
+	pendingIDs := make([]string, 0, len(s.pending))
+	for _, queued := range s.pending {
+		if queued.automatic {
+			pendingIDs = append(pendingIDs, queued.id)
+		}
+	}
 	s.mu.Unlock()
 	var accounts []Account
 	if automatic {
-		accounts = s.provider.Accounts()
+		accounts, _ = s.listAccounts()
+	}
+	allowed := make(map[string]bool, len(accounts)+len(pendingIDs))
+	for _, a := range accounts {
+		allowed[a.ID] = s.automaticAllowed(a.ID)
+	}
+	for _, id := range pendingIDs {
+		if _, checked := allowed[id]; !checked {
+			allowed[id] = s.automaticAllowed(id)
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || s.ctx.Err() != nil || !s.settings.Enabled {
+	if s.closed || s.ctx.Err() != nil {
 		return
 	}
+	automatic = s.automaticEnabledLocked()
 	now := s.now().UTC()
-	if s.settings.Automatic {
+	// A mode change can veto work after enqueue. Remove those automatic
+	// tickets without spending an execution slot or delaying manual requests.
+	pending := s.pending[:0]
+	for _, queued := range s.pending {
+		if queued.automatic && (!automatic || !allowed[queued.id]) {
+			s.finishQueuedLocked(queued, ErrAutomaticAdmissionDenied.Error())
+			s.version++
+			continue
+		}
+		pending = append(pending, queued)
+	}
+	clear(s.pending[len(pending):])
+	s.pending = pending
+	if automatic {
 		due := make([]Account, 0, len(accounts))
 		for _, a := range accounts {
-			if !a.CanQuery || excluded(s.settings, a.ID) || s.flights[a.ID] != nil {
+			if !a.CanQuery || !allowed[a.ID] || excluded(s.settings, a.ID) || s.flights[a.ID] != nil {
 				continue
 			}
 			row, exists := s.snapshots[a.ID]
@@ -95,7 +124,7 @@ func (s *Service) dispatch() {
 	row.Snapshot.LastAttempt.Status = "running"
 	row.Snapshot.LastAttempt.StartedAt = &now
 	s.snapshots[t.id] = row
-	cfg := clone(s.settings)
+	cfg := s.settings.detached()
 	s.version++
 	s.wg.Add(1)
 	go s.run(ctx, t, cfg, row.AccountRevision)
@@ -103,14 +132,21 @@ func (s *Service) dispatch() {
 func (s *Service) run(ctx context.Context, t *ticket, cfg Settings, accountRevision string) {
 	defer s.wg.Done()
 	defer t.cancel()
+	requeued := false
 	defer func() {
 		s.mu.Lock()
-		if s.flights[t.id] == t {
+		if !requeued && s.flights[t.id] == t {
 			delete(s.flights, t.id)
 		}
 		s.active--
 		s.version++
 		s.mu.Unlock()
+	}()
+	var automaticRelease func()
+	defer func() {
+		if automaticRelease != nil {
+			automaticRelease()
+		}
 	}()
 	var lease *Lease
 	released := false
@@ -130,6 +166,47 @@ func (s *Service) run(ctx context.Context, t *ticket, cfg Settings, accountRevis
 		}
 	}()
 	var err error
+	if current, ok, lookupErr := s.lookupAccount(t.id); lookupErr != nil || !ok || current.Revision != accountRevision {
+		code, message := "superseded", "账号或授权已改变，本次查询未执行"
+		if lookupErr != nil {
+			code, message = "accounts_unavailable", ErrAccountsUnavailable.Error()
+		}
+		s.complete(ctx, t, cfg, accountRevision, protocol.InsightResult{}, code, message, nil)
+		finished = true
+		return
+	}
+	if t.automatic {
+		if !s.automaticAllowed(t.id) {
+			err = ErrAutomaticAdmissionDenied
+		} else if s.provider.AcquireAutomatic != nil {
+			automaticRelease, err = s.provider.AcquireAutomatic(ctx, t.id)
+			if err == nil && automaticRelease == nil {
+				err = ErrAutomaticAdmissionDenied
+			}
+		}
+		if err != nil {
+			allowed := s.automaticAllowed(t.id)
+			s.mu.Lock()
+			if s.flights[t.id] == t && !s.closed && s.settings.Revision == t.revision && ctx.Err() == nil &&
+				(t.manualRequested || errors.Is(err, ErrAutomaticAdmissionBusy) && allowed && s.automaticEnabledLocked()) {
+				t.automatic = !t.manualRequested
+				t.manualRequested = false
+				t.cancel = nil
+				s.pending = append(s.pending, t)
+				row := s.snapshots[t.id]
+				row.Snapshot.LastAttempt.Status = "queued"
+				row.Snapshot.LastAttempt.StartedAt = nil
+				s.snapshots[t.id] = row
+				requeued = true
+			}
+			s.mu.Unlock()
+			if !requeued {
+				s.complete(ctx, t, cfg, accountRevision, protocol.InsightResult{}, "automatic_paused", ErrAutomaticAdmissionDenied.Error(), nil)
+			}
+			finished = true
+			return
+		}
+	}
 	lease, err = s.provider.Acquire(ctx, t.id)
 	if err != nil {
 		code, message := "query_unavailable", "当前授权或账号操作暂不允许查询"
@@ -150,6 +227,16 @@ func (s *Service) run(ctx context.Context, t *ticket, cfg Settings, accountRevis
 		return
 	}
 	commitCtx, validate = lease.Context, lease.Validate
+	if lease.AuthorizationRevision != "" && lease.AuthorizationRevision != accountRevision {
+		s.complete(commitCtx, t, cfg, accountRevision, protocol.InsightResult{}, "superseded", ErrAuthorizationChanged.Error(), validate)
+		finished = true
+		return
+	}
+	if lease.Context.Err() != nil || lease.Validate() != nil {
+		s.complete(commitCtx, t, cfg, accountRevision, protocol.InsightResult{}, "superseded", ErrAuthorizationChanged.Error(), validate)
+		finished = true
+		return
+	}
 	zone := "America/Los_Angeles"
 	if s.provider.Timezone != nil {
 		if z := s.provider.Timezone(); z != "" {
@@ -165,9 +252,12 @@ func (s *Service) run(ctx context.Context, t *ticket, cfg Settings, accountRevis
 		result = protocol.InsightResult{}
 		code, message = "cancelled", "账号操作或授权已改变，本次查询结果已丢弃"
 	}
-	if current, ok := accountMap(s.provider.Accounts())[t.id]; !ok || current.Revision != accountRevision {
+	if current, ok, lookupErr := s.lookupAccount(t.id); lookupErr != nil || !ok || current.Revision != accountRevision {
 		result = protocol.InsightResult{}
 		code, message = "superseded", "账号或授权已改变，本次查询结果已丢弃"
+		if lookupErr != nil {
+			code, message = "accounts_unavailable", ErrAccountsUnavailable.Error()
+		}
 	}
 	s.complete(commitCtx, t, cfg, accountRevision, result, code, message, validate)
 	finished = true
@@ -175,24 +265,29 @@ func (s *Service) run(ctx context.Context, t *ticket, cfg Settings, accountRevis
 func (s *Service) complete(ctx context.Context, t *ticket, cfg Settings, accountRevision string, result protocol.InsightResult, code, message string, validate func() error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	var lookupErr error
 	valid := func() bool {
 		if ctx.Err() != nil || validate != nil && validate() != nil {
 			return false
 		}
-		a, ok := accountMap(s.provider.Accounts())[t.id]
-		return ok && a.Revision == accountRevision
+		a, ok, err := s.lookupAccount(t.id)
+		lookupErr = err
+		return err == nil && ok && a.Revision == accountRevision
 	}
 	if !valid() {
 		code, message = "superseded", "账号操作或授权已改变，本次查询结果已丢弃"
 		result = protocol.InsightResult{}
+		if lookupErr != nil {
+			code, message = "accounts_unavailable", ErrAccountsUnavailable.Error()
+		}
 	}
 	s.mu.Lock()
 	row := clone(s.snapshots[t.id])
 	now := s.now().UTC()
-	if s.closed || ctx.Err() != nil || s.settings.Revision != t.revision || !s.settings.Enabled {
+	if s.closed || ctx.Err() != nil || s.settings.Revision != t.revision {
 		code, message = "cancelled", "查询已取消或配置已变更"
 		result = protocol.InsightResult{}
-		if !s.closed && s.settings.Revision == t.revision && s.settings.Enabled && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if !s.closed && s.settings.Revision == t.revision && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			code, message = "query_timeout", "本次查询超时，历史结果保留，请稍后重试"
 		}
 	}
@@ -214,7 +309,7 @@ func (s *Service) complete(ctx context.Context, t *ticket, cfg Settings, account
 	switch {
 	case code == "cancelled" || code == "superseded":
 		snap.LastAttempt.Status = "cancelled"
-	case code == "query_timeout" || code == "query_internal":
+	case code == "query_timeout" || code == "query_internal" || code == "accounts_unavailable":
 		snap.LastAttempt.Status = "failed"
 	case code != "":
 		snap.LastAttempt.Status = "skipped"
@@ -298,12 +393,18 @@ func (s *Service) complete(ctx context.Context, t *ticket, cfg Settings, account
 	s.mu.Unlock()
 	// Canceled reads never replace an already saved observation on disk.
 	var err error
-	if code == "cancelled" || code == "superseded" || !valid() {
+	if code == "cancelled" || code == "superseded" || code == "accounts_unavailable" || !valid() {
 		snap.Persisted = false
 	} else {
-		err = s.persist(ctx, snapshotFile(t.id), row)
+		err = s.beginSnapshotCommit(ctx, t.id, t.queryID)
+		if err == nil {
+			err = s.persist(ctx, snapshotFile(t.id), row)
+		}
 	}
 	stillValid := valid()
+	if snap.Persisted && err == nil && stillValid {
+		err = s.finishSnapshotCommit(ctx, t.id)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.snapshots[t.id].Snapshot.LastAttempt.QueryID != t.queryID {
@@ -313,13 +414,19 @@ func (s *Service) complete(ctx context.Context, t *ticket, cfg Settings, account
 		snap.Persisted = false
 		s.lastError = "查询已完成，但结果未可靠保存"
 	}
-	if s.closed || !stillValid || s.settings.Revision != t.revision || code == "cancelled" || code == "superseded" {
+	if s.closed || !stillValid || s.settings.Revision != t.revision || code == "cancelled" || code == "superseded" || code == "accounts_unavailable" {
 		old := s.snapshots[t.id]
 		old.Snapshot.LastAttempt.Status = "cancelled"
 		old.Snapshot.LastAttempt.FinishedAt = &now
 		old.Snapshot.LastAttempt.Message = "查询已取消，未发布新结果"
 		old.Snapshot.LastAttempt.ErrorCode = "cancelled"
-		if !s.closed && s.settings.Revision == t.revision && s.settings.Enabled && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if lookupErr != nil || code == "accounts_unavailable" {
+			old.Snapshot.LastAttempt.Status = "failed"
+			old.Snapshot.LastAttempt.ErrorCode = "accounts_unavailable"
+			old.Snapshot.LastAttempt.Message = ErrAccountsUnavailable.Error()
+			old.Snapshot.Stale = true
+		}
+		if !s.closed && s.settings.Revision == t.revision && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			old.Snapshot.LastAttempt.Status = "failed"
 			old.Snapshot.LastAttempt.ErrorCode = "query_timeout"
 			old.Snapshot.LastAttempt.Message = "本次查询超时，历史结果保留，请稍后重试"

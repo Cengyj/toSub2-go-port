@@ -12,7 +12,6 @@ import (
 
 	"tosub2-go-port/internal/authmaterial"
 	"tosub2-go-port/internal/jobs"
-	"tosub2-go-port/internal/sub2api"
 )
 
 func TestAuthorizationExportRejectsEmbeddedAuthenticationSessions(t *testing.T) {
@@ -58,18 +57,13 @@ func TestAuthorizationExportRejectsEmbeddedAuthenticationSessions(t *testing.T) 
 			}{
 				{http.MethodGet, "/api/jobs/" + job.ID + "/download", nil, http.StatusConflict},
 				{http.MethodPost, "/api/jobs/download-batch", map[string]any{"ids": []string{job.ID}}, http.StatusConflict},
-				{http.MethodPost, "/api/sub2api/upload", map[string]any{"ids": []string{job.ID}, "config": map[string]any{"baseUrl": remote.URL, "adminApiKey": "fixture-admin-key"}}, http.StatusConflict},
-				{http.MethodPost, "/api/sub2api/upload", map[string]any{"payload": doc, "baseUrl": remote.URL, "adminApiKey": "fixture-admin-key"}, http.StatusBadRequest},
+				{http.MethodPost, "/api/sub2api/upload", map[string]any{"ids": []string{job.ID}, "config": map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey}}, http.StatusConflict},
+				{http.MethodPost, "/api/sub2api/upload", map[string]any{"payload": doc, "baseUrl": remote.URL, "adminApiKey": fixtureScopedKey}, http.StatusBadRequest},
 			} {
 				response := frontendRequest(s, req.method, req.path, req.body, "test")
 				if response.Code != req.status || strings.Contains(response.Body.String(), "synthetic-session-canary") || strings.Contains(response.Body.String(), "legitimate-token") || response.Header().Get("Content-Disposition") != "" {
 					t.Fatalf("session escaped export boundary: route=%s status=%d", req.path, response.Code)
 				}
-			}
-			m.UpdateAutoRepair(job.ID, []int{61}, sub2api.BackendIdentity(remote.URL), "", false)
-			current, _ := m.Get(job.ID)
-			if _, err := s.syncRepairOutput(t.Context(), sub2api.Config{BaseURL: remote.URL, APIKey: "fixture-admin-key"}, current); err == nil || !strings.Contains(err.Error(), "已移除的登录会话材料") {
-				t.Fatalf("automatic upload did not enforce the export boundary: %v", err)
 			}
 			after, err := os.ReadFile(path)
 			if err != nil || string(after) != string(data) || calls.Load() != 0 {

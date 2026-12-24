@@ -40,7 +40,7 @@ for(const operationStatus of ["canceled","interrupted","failed"]) for(const uplo
 const skipped=Browser.describeJob({...base,reloginAuthorizationSaved:false,operationStatus:"skipped",reloginUploadStatus:"skipped",autoRepairSkippedReason:"CPA 自动巡检已关闭"});
 assert(skipped.status.code==="automatic_relogin_skipped"&&!skipped.summary.includes("新授权")&&!skipped.notices.some(note=>note.key==="relogin-upload"||note.key==="cpa-auto-upload-paused"),"unexecuted relogin invented a new authorization");
 const sub2=Browser.describeJob({...base,uploadTarget:"sub2api",operationStatus:"succeeded",reloginUploadStatus:"unknown",autoRepairPendingAccountIds:[7],autoRepairSkippedReason:"套餐排除"});
-assert(sub2.status.code==="automatic_upload_paused"&&sub2.summary.includes("取消排除后等待下次巡检"),"CPA-specific repair changed Sub2 recovery semantics");
+assert(sub2.status.code==="automatic_upload_paused"&&sub2.summary.includes("目标控制台核实"),"CPA-specific repair changed Sub2 recovery semantics");
 const manual=Browser.describeJob({...base,lastOperationType:"relogin",operationStatus:"succeeded",reloginUploadStatus:"unknown"});
 assert(manual.status.code==="relogin_upload_unknown"&&!manual.notices.some(note=>note.key==="cpa-auto-upload-paused"),"automatic repair pause leaked into manual relogin");
 `)

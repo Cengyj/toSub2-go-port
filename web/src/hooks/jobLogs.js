@@ -11,7 +11,7 @@ export function validateLogPage(data) {
 }
 const emptyPage = key => ({ key, logs: "", entries: [], loaded: false, loading: true, loadingEarlier: false, error: "", warning: "", hasMore: null, nextBefore: "", historyLoaded: false, pollingPaused: false, updatedAt: null });
 
-export function useJobLogPages({ token, jobId, archiveId = "", job }) {
+export function useJobLogPages({ token, jobId, archiveId = "", job, active = true }) {
   const key = JSON.stringify([token, archiveId, jobId]);
   const [state, setState] = useState(() => emptyPage(key)), [revision, setRevision] = useState(0);
   const current = state.key === key ? state : emptyPage(key);
@@ -21,8 +21,12 @@ export function useJobLogPages({ token, jobId, archiveId = "", job }) {
   useEffect(() => {
     const version = ++generation.current;
     olderPending.current = false;
+    if (!active) return;
     if (stateRef.current.key !== key) stateRef.current = emptyPage(key);
-    setState(old => old.key === key ? { ...old, loading: true, loadingEarlier: false, pollingPaused: false } : emptyPage(key));
+    // Earlier pages deliberately pause the live tail. Navigation must keep
+    // those rows and their cursor until the reader explicitly returns to live.
+    const paused = stateRef.current.pollingPaused;
+    setState(old => old.key === key ? { ...old, loading: !paused, loadingEarlier: false } : emptyPage(key));
     const gate = createLatestRead({ onLoading: value => { if (version === generation.current) setState(old => old.key === key ? { ...old, loadingEarlier: value } : old); } });
     earlier.current = gate;
     const onData = data => {
@@ -33,7 +37,9 @@ export function useJobLogPages({ token, jobId, archiveId = "", job }) {
     };
     const onError = failure => { if (version === generation.current) setState(old => old.key === key ? { ...old, loading: false, error: failure.message || "日志读取失败" } : old); };
     let stop;
-    if (archiveId) {
+    if (paused) {
+      stop = () => {};
+    } else if (archiveId) {
       const first = createLatestRead({ onLoading: value => { if (version === generation.current) setState(old => old.key === key ? { ...old, loading: value } : old); } });
       first.run(signal => apiFetch(token, path, { signal }), () => version === generation.current).then(onData).catch(failure => { if (failure.name !== "AbortError") onError(failure); });
       stop = first.cancel;
@@ -44,10 +50,10 @@ export function useJobLogPages({ token, jobId, archiveId = "", job }) {
       poll.current = task; stop = task.stop;
     }
     return () => { generation.current += 1; stop(); gate.cancel(); if (earlier.current === gate) earlier.current = null; poll.current = null; };
-  }, [token, jobId, archiveId, revision]);
+  }, [token, jobId, archiveId, revision, active]);
   async function loadEarlier() {
     const saved = stateRef.current, version = generation.current;
-    if (saved.key !== key || !saved.hasMore || !saved.nextBefore || olderPending.current || saved.loading) return;
+    if (!active || !earlier.current || saved.key !== key || !saved.hasMore || !saved.nextBefore || olderPending.current || saved.loading) return;
     olderPending.current = true;
     const pollingPaused = Boolean(poll.current) || saved.pollingPaused;
     poll.current?.stop(); poll.current = null;
@@ -63,6 +69,13 @@ export function useJobLogPages({ token, jobId, archiveId = "", job }) {
     } catch (failure) { if (generation.current === version && failure.name !== "AbortError") setState(old => ({ ...old, loadingEarlier: false, error: failure.message || "更早日志读取失败" })); }
     finally { if (generation.current === version) olderPending.current = false; }
   }
-  function refresh() { generation.current += 1; poll.current?.stop(); earlier.current?.cancel(); setRevision(value => value + 1); }
+  function refresh() {
+    if (!active) return;
+    generation.current += 1;
+    poll.current?.stop();
+    earlier.current?.cancel();
+    setState(old => ({ ...old, pollingPaused: false }));
+    setRevision(value => value + 1);
+  }
   return { ...current, loadEarlier, refresh };
 }

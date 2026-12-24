@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"io"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -25,7 +24,8 @@ func TestCLIInputPreservesPasswordAndWaitsForManualPrompt(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	const password = " \tSynthetic-Password9! "
-	_, err = runCLIWithRunnerFactory(ctx, cfg, nil, strings.NewReader(password+"\n \t123456 \n"), io.Discard, func(cfg config.Config, m *jobs.Manager, _ *slog.Logger) jobs.Runner {
+	var terminal strings.Builder
+	_, err = runCLIWithRunnerFactory(ctx, cfg, nil, strings.NewReader(password+"\n \t123456 \n"), &terminal, func(cfg config.Config, m *jobs.Manager, _ *slog.Logger) jobs.Runner {
 		return func(ctx context.Context, job *jobs.Job, emit func(jobs.JobEvent)) error {
 			emit(jobs.JobEvent{JobID: job.ID, Stage: "email_otp", Status: jobs.StatusWaitingInput, Prompt: "Automatic mailbox", Data: map[string]any{"mailStatus": "polling"}})
 			// Leave the CLI event loop time to process the automatic event. No
@@ -59,5 +59,8 @@ func TestCLIInputPreservesPasswordAndWaitsForManualPrompt(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if strings.Count(terminal.String(), "（r 重发，q 退出）") != 1 || strings.Contains(terminal.String(), "123456") || strings.Contains(terminal.String(), password) {
+		t.Fatal("CLI must show email controls only on the manual prompt and never echo credentials")
 	}
 }

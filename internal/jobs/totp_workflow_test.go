@@ -410,9 +410,14 @@ func TestTOTPWorkflowRequiresAcknowledgedPreviousStages(t *testing.T) {
 func TestTOTPWorkflowClearedAtEveryIndependentOperationBoundary(t *testing.T) {
 	for _, boundary := range []string{"retry", "requeue", "repair", "update", "credential-edit-restart"} {
 		t.Run(boundary, func(t *testing.T) {
-			m, _, job, _ := resetManagerFixture(t)
+			m, _, job, peer := resetManagerFixture(t)
 			m.mu.Lock()
 			j := m.jobs[job.ID]
+			if boundary == "repair" {
+				// The fixture adds the peer last. Only the current directory
+				// owner can reach the automatic workflow reset boundary.
+				m.jobs[peer.ID].CreatedAt = j.CreatedAt.Add(-time.Second)
+			}
 			j.Status, j.Operation, j.ResultSaved = StatusFailed, "relogin", true
 			j.ReloginAfterTOTP, j.UploadAfterTOTP, j.LogoutAllDevicesAfterTOTP = true, true, true
 			j.TOTPWorkflowStatus, j.TOTPReloginStatus, j.TOTPUploadStatus = "succeeded", "succeeded", "succeeded"
@@ -432,7 +437,7 @@ func TestTOTPWorkflowClearedAtEveryIndependentOperationBoundary(t *testing.T) {
 				m.mu.Lock()
 				m.jobs[job.ID].Status = StatusRunning
 				m.jobs[job.ID].CreatedAt = time.Now().UTC()
-				m.active[job.ID] = func() {}
+				m.active[job.ID] = &executionAttempt{cancel: func() {}}
 				m.mu.Unlock()
 				_, _, err = m.SubmitUniqueEmail(Spec{Email: job.Email, Input: map[string]any{"password": "edited-password"}})
 				m.SetRunner(func(context.Context, *Job, func(JobEvent)) error { return context.Canceled })

@@ -54,3 +54,5 @@ export { default as BriefcaseBusiness } from './icons/briefcase-business.js';
 export { default as Building2 } from './icons/building-2.js';
 export { default as GraduationCap } from './icons/graduation-cap.js';
 export { default as CircleHelp } from './icons/circle-help.js';
+export { default as FolderInput } from './icons/folder-input.js';
+export { default as Search } from './icons/search.js';

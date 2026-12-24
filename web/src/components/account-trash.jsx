@@ -38,14 +38,14 @@ export function AccountTrashSettings({ trash }) {
     <div className="card-header"><h2>回收站保留策略</h2><p>配置保存在本机服务，所有浏览器共用。</p></div>
     <div className="card-body">
       <p className="dialog-hint">删除账号时先移入回收站，保留账号资料、历史日志与授权文件，恢复后仍由你决定后续操作。</p>
-      <div className="trash-policy-current"><strong>当前生效策略</strong><span>{!trash.settings ? trash.settingsLoading ? "正在读取…" : "尚未读取" : trash.persistenceUnconfirmed || trash.uncertain ? "自动清理暂停 · 需核实并确认" : trash.settings.retentionDays === 0 ? "持续保留 · 自动清理关闭" : "移入后保留 " + trash.settings.retentionDays + " 天"}</span></div>
+      <div className="trash-policy-current"><strong>当前生效策略</strong><span>{!trash.settings ? trash.settingsLoading ? "正在读取…" : "尚未读取" : trash.persistenceUnconfirmed ? "自动清理暂停 · 需核实并确认" : trash.uncertain ? "保留策略待核实，自动清理可能仍会执行" : trash.settings.retentionDays === 0 ? "持续保留 · 自动清理关闭" : "移入后保留 " + trash.settings.retentionDays + " 天"}</span></div>
       <label className="settings-field"><span>自动清理保留天数</span><input className="input trash-retention-input" type="number" min="0" max="3650" step="1" value={trash.retentionDraft} disabled={blocked} aria-describedby="trash-retention-help trash-retention-preview" onChange={event => { trash.setRetentionDraft(event.target.value); setSaved(false); }} /></label>
       <p id="trash-retention-help" className="dialog-hint">0 表示关闭自动清理，持续保留。1–3650 天按移入时间计算，到期后永久删除；修改策略也适用于已有回收记录。关闭自动清理不会撤销已经开始的永久清理。</p>
       <p id="trash-retention-preview" className="trash-retention-preview" role="status">{!trash.settings ? "读取服务端策略后可编辑。" : trash.dirty ? !validDraft ? "请输入 0–3650 之间的整数。" : draftDays === 0 ? "待保存：关闭后，尚未开始清理的账号将持续保留。" : "待保存：按原移入时间保留 " + draftDays + " 天，已到期的记录可能立即清理。" : "修改后点击保存才会生效。"}</p>
       {trash.verificationRequired && <div><p className="dialog-hint" role="status">上次回收站操作尚待核实，完成前暂停修改清理策略。可在这里重新读取状态，不会重放操作。</p><button type="button" className="secondary-button" disabled={checking || Boolean(trash.actionBusy)} onClick={verifyRecords}><RefreshCw size={14} className={checking ? "spin" : undefined} />核实回收站状态</button>{trash.error && <p className="dialog-error" role="status">核实未完成：{trash.error}</p>}</div>}
       {trash.actionBusy && <p className="dialog-hint" role="status">回收站操作进行中，完成后可修改保留策略。</p>}
-      {trash.uncertain && <p className="dialog-error" role="status">上次保存结果尚未确认，请先重新读取配置，不会自动重试保存。</p>}
-      {trash.persistenceUnconfirmed && <p className="dialog-error" role="status">自动清理暂停，需明确重新保存。{trash.settings?.persistenceWarning}</p>}
+      {trash.uncertain && <p className="dialog-error" role="status">请先重新读取配置再操作，页面不会自动重试保存。</p>}
+      {trash.persistenceUnconfirmed && <p className="dialog-error" role="status">{trash.settings?.persistenceWarning}</p>}
       {trash.settingsError && <p className="dialog-error" role="alert">{trash.settingsError}</p>}
       {saved && !trash.dirty && !trash.uncertain && !trash.persistenceUnconfirmed && <p className="provider-ready" role="status">保留策略已保存。</p>}
     </div>

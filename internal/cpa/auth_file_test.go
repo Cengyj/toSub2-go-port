@@ -41,8 +41,8 @@ func TestBuildAuthFileCPAContractAndStableIdentity(t *testing.T) {
 			t.Errorf("unexpected field %s", name)
 		}
 	}
-	if strings.Contains(file.Filename, "person") || strings.Contains(file.Filename, "workspace") || !strings.HasSuffix(file.Filename, ".json") {
-		t.Fatal("filename exposes account identity")
+	if file.Filename != "person@example.com.json" {
+		t.Fatalf("upload filename = %q", file.Filename)
 	}
 	after, _ := json.Marshal(account)
 	if string(before) != string(after) {
@@ -56,8 +56,8 @@ func TestBuildAuthFileCPAContractAndStableIdentity(t *testing.T) {
 	}
 	creds["chatgpt_account_id"] = "workspace-456"
 	other, err := BuildAuthFile(account)
-	if err != nil || other.Filename == file.Filename {
-		t.Fatal("different workspace would overwrite first workspace")
+	if err != nil || other.Filename != file.Filename {
+		t.Fatal("workspace changed the email-based filename")
 	}
 }
 
@@ -82,6 +82,10 @@ func TestBuildAuthFileRejectsIncompatibleAndConflictingGrants(t *testing.T) {
 		{"wrong-provider", func(a, c, e map[string]any) { a["platform"] = "anthropic" }, ErrInvalidAuthorization},
 		{"no-refresh", func(a, c, e map[string]any) { delete(c, "refresh_token") }, ErrInvalidAuthorization},
 		{"email-conflict", func(a, c, e map[string]any) { e["email"] = "other@example.com" }, ErrInvalidAuthorization},
+		{"member-conflict", func(a, c, e map[string]any) {
+			c["chatgpt_user_id"] = "expected-member"
+			c["access_token"] = testJWT(map[string]any{"auth": map[string]any{"chatgpt_user_id": "other-member"}})
+		}, ErrInvalidAuthorization},
 		{"account-conflict", func(a, c, e map[string]any) { e["account_id"] = "other-workspace" }, ErrInvalidAuthorization},
 		{"token-identity-conflict", func(a, c, e map[string]any) {
 			c["access_token"] = testJWT(map[string]any{"https://api.openai.com/auth": map[string]any{"chatgpt_account_id": "other-workspace"}})
@@ -118,5 +122,31 @@ func TestBuildAuthFileLegacyClaimsAndAuthoritativeExpiry(t *testing.T) {
 	_ = json.Unmarshal(file.Data, &doc)
 	if doc.Expired != time.Unix(1924992000, 0).UTC().Format(time.RFC3339) || doc.PlanType != "pro" || doc.LastRefresh != "2026-11-13T04:00:00Z" {
 		t.Fatal("current token metadata or actual refresh time was lost")
+	}
+}
+
+func TestBuildAuthFileMultipleAudiencesRequireCodexAuthorizedParty(t *testing.T) {
+	for _, scenario := range []string{"valid", "wrong-party", "no-party", "missing-client"} {
+		t.Run(scenario, func(t *testing.T) {
+			account := testAccount()
+			creds := account["credentials"].(map[string]any)
+			claims := map[string]any{"aud": []any{protocol.DefaultCodexClientID, "https://resource.example.test"}, "azp": protocol.DefaultCodexClientID}
+			switch scenario {
+			case "wrong-party":
+				claims["azp"] = protocol.DefaultBPSClientID
+			case "no-party":
+				delete(claims, "azp")
+			case "missing-client":
+				claims["aud"] = []any{"https://resource.example.test", protocol.DefaultBPSClientID}
+			}
+			creds["id_token"] = testJWT(claims)
+			_, err := BuildAuthFile(account)
+			if scenario == "valid" && err != nil {
+				t.Fatal(err)
+			}
+			if scenario != "valid" && !errors.Is(err, ErrUnsupportedAuthorization) {
+				t.Fatal("ambiguous client accepted", err)
+			}
+		})
 	}
 }

@@ -131,12 +131,6 @@ func TestAccountInsightsAPIReadsAreLocalAndDisabledByDefault(t *testing.T) {
 		if settings.Enabled != enabled {
 			t.Fatal("read unexpectedly changed enabled state")
 		}
-		if !enabled {
-			w := accountInsightAPIRequest(f.server, http.MethodPost, "/api/account-insights/refresh", `{"ids":["synthetic-first"]}`)
-			if w.Code != http.StatusConflict {
-				t.Fatal("disabled service admitted query", w.Code)
-			}
-		}
 		if f.calls.Load() != 0 || f.server.insights.Status().Active != 0 || f.server.insights.Status().Queued != 0 {
 			t.Fatal("GET or manual-mode settings update queried upstream")
 		}

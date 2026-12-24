@@ -66,7 +66,7 @@ func enableQualityAPI(t *testing.T, s *Server) accountquality.Settings {
 	return settings
 }
 
-func TestAccountQualityAPIDisabledAndReadsNeverGenerateModelContent(t *testing.T) {
+func TestAccountQualityAPIManualNeedsModelAndReadsNeverGenerateContent(t *testing.T) {
 	s, calls := qualityAPIFixture(t, nil)
 	for _, path := range []string{"/api/account-quality/settings", "/api/account-quality/status", "/api/account-quality?ids=normal-10,second-20"} {
 		w := accountInsightAPIRequest(s, http.MethodGet, path, "")
@@ -74,12 +74,20 @@ func TestAccountQualityAPIDisabledAndReadsNeverGenerateModelContent(t *testing.T
 			t.Fatalf("read %s: %d", path, w.Code)
 		}
 	}
-	w := accountInsightAPIRequest(s, http.MethodPost, "/api/account-quality/refresh", `{"ids":["normal-10"]}`)
-	if w.Code != http.StatusConflict || calls.Load() != 0 {
-		t.Fatalf("disabled check: status=%d calls=%d", w.Code, calls.Load())
+	if calls.Load() != 0 {
+		t.Fatal("read triggered inference")
 	}
+	w := accountInsightAPIRequest(s, http.MethodPost, "/api/account-quality/refresh", `{"ids":["normal-10"]}`)
+	if w.Code != http.StatusBadRequest || calls.Load() != 0 {
+		t.Fatal("empty model admitted", w.Code)
+	}
+	w = accountInsightAPIRequest(s, http.MethodPost, "/api/account-quality/refresh", `{"ids":["normal-10"],"options":{"model":"synthetic-selected","reasoningEffort":"low"}}`)
+	if w.Code != http.StatusAccepted {
+		t.Fatal("one-off selection refused", w.Code, w.Body.String())
+	}
+	waitAccountInsightAPI(t, func() bool { return calls.Load() == 1 && s.quality.Service.Status().Active == 0 })
 	settings, _ := s.quality.Service.Settings()
-	if settings.Enabled || settings.BeforeUpload || !settings.BlockDegraded || !settings.BlockFailed {
+	if settings.Model != "" || settings.Enabled || settings.BeforeUpload || !settings.BlockDegraded || !settings.BlockFailed {
 		t.Fatal("unsafe default policy")
 	}
 }

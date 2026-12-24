@@ -10,86 +10,33 @@ import (
 	"testing"
 )
 
-func TestMonitorExcludedPlansApplyBeforeEvaluationAndCoverDuplicateRecords(t *testing.T) {
-	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("status") != "" {
-			t.Error("exclusion scan must include healthy duplicate records")
+func TestScopedMonitorCannotReloginFromDisplayName(t *testing.T) {
+	for _, excluded := range [][]string{nil, {"unknown"}, {"pro"}} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			q := r.URL.Query()
+			if r.Method != http.MethodGet || r.URL.Path != "/api/v1/admin/accounts" || q.Get("platform") != "openai" || q.Get("type") != "oauth" || q.Get("status") != "error" {
+				t.Errorf("unexpected monitor query with exclusions %v: %s %s", excluded, r.Method, r.URL.RequestURI())
+				http.Error(w, "unexpected request", http.StatusBadRequest)
+				return
+			}
+			writeUploadFixture(t, w, map[string]any{"code": 0, "data": map[string]any{"items": []any{
+				map[string]any{"id": 1, "name": "owner@example.test", "status": "error", "platform": "openai", "type": "oauth", "group_ids": []int{2}, "credentials": map[string]any{"model_mapping": map[string]any{}}},
+				map[string]any{"id": 2, "name": "owner@example.test", "status": "error", "platform": "openai", "type": "oauth", "group_ids": []int{5}},
+			}, "page": 1, "page_size": 100, "total": 2}})
+		}))
+		cfg := MonitorConfig{BaseURL: server.URL, Enabled: true, GroupIDs: []int{2}, ExcludedPlanTypes: excluded}
+		s := NewMonitorService(New(Config{BaseURL: server.URL, APIKey: testScopedKey}), cfg, MonitorHooks{
+			Evaluate: func(context.Context, string, []RemoteAccount) (RepairDecision, error) {
+				t.Fatal("redacted name authorized repair evaluation")
+				return RepairDecision{}, nil
+			},
+			StartRepair: func(context.Context, string, []RemoteAccount) error { t.Fatal("started a relogin"); return nil },
+		}, "")
+		sum, err := s.Check(t.Context(), "timer")
+		server.Close()
+		if err != nil || sum.Ineligible != 1 || sum.Checked != 2 || sum.OutsideGroups != 1 || sum.Started != 0 || sum.Error != "" || sum.RepairLimitation != ErrScopedRepairIdentity.Error() {
+			t.Fatal("redacted scoped state", sum, err)
 		}
-		_, _ = w.Write([]byte(`{"data":{"items":[
-			{"id":1,"email":"duplicate@example.test","status":"error","group_ids":[7],"credentials":{"plan_type":"free"}},
-			{"id":2,"email":"DUPLICATE@example.test","status":"active","group_ids":[8],"extra":{"plan_type":"Plus"}},
-			{"id":3,"email":"local@example.test","status":"error","group_ids":[7]},
-			{"id":4,"email":"unknown@example.test","status":"error","group_ids":[7]},
-			{"id":5,"email":"allowed@example.test","status":"error","group_ids":[7],"plan_type":"free"},
-			{"id":6,"email":"business@example.test","status":"error","group_ids":[7],"plan_type":"business"},
-			{"id":7,"email":"outside@example.test","status":"error","group_ids":[8],"plan_type":"pro"},
-			{"id":8,"email":"precedence@example.test","status":"error","group_ids":[7],"plan_type":"free"}
-		],"pages":1}}`))
-	}))
-	defer remote.Close()
-	evaluated, started := []string{}, []string{}
-	s := NewMonitorService(New(Config{BaseURL: remote.URL, APIKey: "fixture"}), MonitorConfig{
-		BaseURL: remote.URL, Enabled: true, GroupIDs: []int{7}, ExcludedPlanTypes: []string{"plus", "pro", "business", "unknown"},
-	}, MonitorHooks{
-		LocalPlanType: func(_ context.Context, email string) string {
-			if email == "local@example.test" || email == "precedence@example.test" {
-				return "pro"
-			}
-			return "unknown"
-		},
-		Evaluate: func(_ context.Context, email string, _ []RemoteAccount) (RepairDecision, error) {
-			evaluated = append(evaluated, email)
-			return RepairDecision{Action: ActionStart}, nil
-		},
-		StartRepair: func(_ context.Context, email string, _ []RemoteAccount) error {
-			started = append(started, email)
-			return nil
-		},
-	}, "")
-	sum, err := s.Check(context.Background(), "manual")
-	if err != nil || sum.Checked != 7 || sum.ExcludedPlan != 5 || sum.OutsideGroups != 1 || sum.Started != 1 {
-		t.Fatalf("incorrect exclusion summary: %+v, %v", sum, err)
-	}
-	want := []string{"allowed@example.test"}
-	if !reflect.DeepEqual(evaluated, want) || !reflect.DeepEqual(started, want) {
-		t.Fatalf("excluded account reached hooks: evaluated=%v started=%v", evaluated, started)
-	}
-	if len(s.State.Cooldowns) != 1 || s.State.Permanent["duplicate@example.test"] != "" {
-		t.Fatal("excluded plans changed repair cooldown or permanent state")
-	}
-}
-
-func TestMonitorPlanFilterDefaultsAndPreQueueGuard(t *testing.T) {
-	for _, tc := range []struct {
-		name                      string
-		excluded                  []string
-		startError                error
-		wantStarted, wantExcluded int
-	}{
-		{"default-allows-unknown", nil, nil, 1, 0},
-		{"free-does-not-mean-unknown", []string{"free"}, nil, 1, 0},
-		{"explicit-unknown", []string{"unknown"}, nil, 0, 1},
-		{"changed-before-queue", []string{"pro"}, ErrPlanExcluded, 0, 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_, _ = w.Write([]byte(`{"data":{"items":[{"id":1,"email":"unknown@example.test","status":"error"}]}}`))
-			}))
-			defer remote.Close()
-			s := NewMonitorService(New(Config{BaseURL: remote.URL, APIKey: "fixture"}), MonitorConfig{BaseURL: remote.URL, Enabled: true, ExcludedPlanTypes: tc.excluded}, MonitorHooks{
-				Evaluate: func(context.Context, string, []RemoteAccount) (RepairDecision, error) {
-					return RepairDecision{Action: ActionStart}, nil
-				},
-				StartRepair: func(context.Context, string, []RemoteAccount) error { return tc.startError },
-			}, "")
-			sum, err := s.Check(context.Background(), "timer")
-			if err != nil || sum.Error != "" || sum.Started != tc.wantStarted || sum.ExcludedPlan != tc.wantExcluded {
-				t.Fatalf("summary=%+v err=%v", sum, err)
-			}
-			if tc.wantExcluded > 0 && len(s.State.Cooldowns) != 0 {
-				t.Fatal("exclusion incorrectly created a cooldown")
-			}
-		})
 	}
 }
 

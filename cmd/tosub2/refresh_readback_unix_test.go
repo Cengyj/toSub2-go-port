@@ -15,7 +15,7 @@ import (
 )
 
 func TestRefreshRecoveryRetainsGrantUntilPrivateOutputReadback(t *testing.T) {
-	_, source, target := pendingRotationFixture(t)
+	root, source, target := pendingRotationFixture(t)
 	pending := refreshRecoveryPath(target)
 	data, err := os.ReadFile(pending)
 	if err != nil {
@@ -49,6 +49,21 @@ func TestRefreshRecoveryRetainsGrantUntilPrivateOutputReadback(t *testing.T) {
 	}
 	if err := os.Chmod(target, 0600); err != nil {
 		t.Fatal(err)
+	}
+	if os.Geteuid() != 0 {
+		// Exact file reads and unlink still work with owner write/search.
+		// Opening the directory for the outstanding fsync requires read access.
+		if err := os.Chmod(root, 0300); err != nil {
+			t.Fatal(err)
+		}
+		recoveryErr := refreshExistingExportAt(t.Context(), doer, receipt.AuthBase, "fallback-client", source, target, "first@example.test")
+		if err := os.Chmod(root, 0700); err != nil {
+			t.Fatal(err)
+		}
+		retained, readErr := os.ReadFile(pending)
+		if !isLocalRefreshFailure(recoveryErr) || readErr != nil || !bytes.Equal(retained, data) || calls != 0 {
+			t.Fatal("unconfirmed destination directory lost the accepted refresh receipt", recoveryErr, readErr)
+		}
 	}
 	if err := refreshExistingExportAt(t.Context(), doer, receipt.AuthBase, "fallback-client", source, target, "first@example.test"); err != nil {
 		t.Fatal("corrected private output could not complete locally", err)

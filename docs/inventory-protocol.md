@@ -1,0 +1,164 @@
+# 凭证库存的目标协议与验收范围
+
+库存读取已保存服务配置中的管理地址及密钥。CPA 使用 Bearer 管理鉴权，Sub2API 使用 x-api-key。库存观察、上传准备、上传回执、核实结果与清理回执分别记录。浏览器读取库存状态时只访问本地数据。
+
+## 控制台本地读取协议
+
+控制台通过 `GET /api/pool-monitor` 读取当前策略和巡检状态。v3 由 `target` 选择已应用的服务，`enabled` 控制定时巡检，账号与纯凭证共用一套策略。旧版的 `mode` 和库存目标字段仅用于兼容。`targets` 提供分目标公开统计，`safety.inventory` 提供选择、开关、间隔、版本和本实例活动标记，`safety.reason` 给出阻止新自动任务的原因。切换服务只改变页面草稿，点击“保存并应用”才通过单次 `POST /api/pool-monitor` 提交目标、总开关及该服务的策略。旧库存策略和目标写接口返回迁移提示，读取及手动操作继续使用原接口。字段说明、核实方法和兼容范围见[统一监控](unified-monitor/README.md)。
+
+监控编辑器使用 `editorVersion: 3`，实际运行格式见 `version`。升级前顶层 `configured` 表示旧运行路径可用，`targets[目标].configured` 表示编辑器所用连接可用，两者可能不同。v3 保存须带 `version`、`revision`、`target`、`enabled` 和所选目标完整的 `automationPolicy`、`inventoryPolicy`。CPA 编辑器还回传读取时的 `cpaRevision`，用于区分服务配置变更和策略变更。兼容旧调用方省略此字段，显式空值不视为省略。库存操作仍核对自己的 `policyRevision` 和 `configRevision`。
+
+结束等待有两个入口。统一父轮次使用 `POST /api/pool-monitor/resolve`，传原 `cycleId`、轮次 `revision` 和 `action: "finish-waiting"`。独立补充使用 `POST /api/inventory/targets/{target}/finish-waiting`，传原 `operationId`、`policyRevision`、`configRevision`。省略 `expectedAction` 仅对应手动 `execute`。旧自动操作还须带原动作，只有符合条件的独立历史行会返回 `legacyWait: true`。提示不授予写权限，服务端在锁内复核原归属和执行退出。冲突后应先读取同一编号，不得自动重放提交。
+
+父轮次结束等待成功时返回 `outcome: "waiting_ended"`，`pipeline` 为原轮次的归档。若仍有独立的手动等待或排程无法核实，`pipeline.saveBlocked` 会继续为 `true`，`pipeline.reason` 为 `recovery_unconfirmed`。确认这类归档时，页面要求目标和轮次号相同、版本递增、记录可读且无活动，`phase` 为 `settled`、`state` 为 `attention`，并且 `finishedAt` 与 `resolvedAt` 均有效且相同。响应丢失后读回也按同一规则处理。该结果只确认原等待已结束，不保证原发送成功，也不解除其他工作的保护。
+
+以下读取接口均在 `/api/inventory/` 下，使用原控制台的会话、来源与维护检查。管理连接信息仅返回公开字段。接口访问本机保存的数据，不会发起目标巡检、上传、刷新授权或删除。
+
+| 读取 | 用途 | 约束 |
+| --- | --- | --- |
+| `GET items`、`GET items/{id}` | 库存分页与单条详情 | 列表按导入时间降序、编号升序。默认 25 条，最多 100 条。详情另含操作历史 |
+| `GET item-states?ids=…` | 批量核对选择、启停和本地删除 | 逗号分隔 1–100 个互异的 64 位小写十六进制编号。返回 `items`，按提交顺序逐项读取，每行返回选择所需字段或 `id` 与 `readError`。没有跨条目事务快照，不包含材料、历史、目标绑定或巡检明细 |
+| `GET targets/{target}?view=manual` | 显示手动上传前的目标信息 | 只含 `policy.revision`、`connection` 和 `running`。检查同一策略、连接、活动及调度记录。不含观察和最近完成记录。提交时重新判断准入 |
+| `GET targets/{target}` | 策略和最新本地状态 | 保留完整表示。目标为 `cpa` 或 `sub2api`。当前观察与运行回执分别解释 |
+| `GET runs` | 跨目标或单目标历史、主编号与子编号查询 | 每页最多 100 条。操作历史按开始时间排序，最近完成按结案时间判断 |
+| `GET run-summary?target=cpa&page=1&pageSize=15` | 号池监控的本地历史摘要 | 三个必填参数各一次，可另传一次 `activity`，目标限 `cpa` 或 `sub2api`，页码 1–1000000，每页 1–100 条。返回时间、类别和待核实数，省略操作编号、身份、连接和自由文本 |
+| `GET automatic-target` | 当前库存巡检目标与版本 | 可选的 `pauseReason` 表示新自动任务被阻止。浏览选择不会写入。目标读取失败仍返回原有错误 |
+
+`GET /api/pool-monitor/runs`、`GET /api/inventory/runs` 和 `GET /api/inventory/run-summary` 支持相同的操作筛选。省略 `activity` 或传空值显示全部记录，`any` 表示有操作，`cleanup`、`replenish`、`relogin` 和 `other` 分别选择清理、补充、重登和其他操作。重复或不支持的值返回 HTTP 400。非空筛选值在响应顶层回显。按已执行的操作筛选后再计算 `total` 和分页。号池列表把子任务和内部维护归入所属轮次，同一轮只展示一次。筛选不改变归档可见性和精确编号查询的规则。
+
+页面核对 8 条以内的选择时逐项读取。更多条目按每组最多 100 条顺序读取。仅首组路由不存在且返回 HTTP 404 时回到旧的逐项读取方式。取消、读取错误、缺行、重复编号、错序和结构矛盾均不能用来确认相应条目。启停、本地移除及手动上传的选择增加可选 `expectedState`。旧请求仍可省略。浏览器与后端请从同一构建部署。
+
+`running` 反映本实例受理的操作以及能够通过调度记录识别的活动巡检。另一个进程发起的非调度操作可能尚未出现在这个读数中。提交时仍须取得目标独占锁，遇到冲突返回 HTTP 409。`scheduleRecoveryOperationId` 表示有中断巡检待核对，仅凭这个编号不能断言正在执行。`activeInspection` 也可能指向本实例内正在进行的手动操作，须结合 `action` 区分。
+
+活动写入期间，`lastRun` 优先展示已通过原日志复核的上次完成记录。若上一轮已结案但最近记录索引未发布，这时返回的记录可能更早。空闲时重新检查各份日志的版本。核对本次结果请使用原操作编号和目标，不能用活动标志、最近记录或后来取得的健康读数代替该操作的回执。
+
+监视型 GET 可以带 `X-Inventory-Validate: 1` 请求带强 `ETag` 的表示。标签为带双引号的小写 SHA-256 十六进制值，覆盖 JSON 正文，不计传输时追加的换行。下一次对同一路径的请求可通过 `If-None-Match` 原样携带单个标签。仅完全一致时返回无正文的 HTTP 304。弱标签、多个标签或通配符不会被当作本次确认。普通请求仍返回原有完整表示。下载、批量状态和写操作不走此复用路径。
+
+条件读取始终要求认证，响应使用 `Cache-Control: no-store`。浏览器仅在当前视图和同一会话内保留上次已核实的对象。无先前正文、标签不符或指令缺失的 304 不能确认成功。目标状态仍核对策略、连接、调度、活动、最近运行和观察文件的可信版本及权限。时间越界、回拨、版本不可信或启用了依赖本地库存的提前补充时，重新读取和计算。条件读取不会延长观察的有效期。
+
+操作历史和运行明细仍可在页面内检索。读取到相同数据时保留已展开内容。日期分组和时间按浏览器本地时区显示，跨日或更改时区后在下一次刷新时更新。目标观察与自动巡检的压缩存储只影响[本地文件兼容性](inventory-storage.md)，控制台与目标的请求格式保持不变。
+
+## 删除与回执的证据边界
+
+Sub2API 手动删除需要原观察的范围、时间、目标版本、唯一账号编号和本地选择证据。重新读取目标后再比对账号、绑定和已观察到的创建及备注证据。自动清理依据本轮账号级错误和已保存的清理规则，再次读取清单核对。两种操作都受号池和来源范围限制。选择“不限来源”时，范围内由其他工具创建的账号也可能被删除。管理接口自身的错误不能充当账号失效证据。缺少证据时重新观察，不用同名账号或历史成功代替。目标若只支持按编号删除，最后一次核对与删除之间仍可能发生第三方替换。客户端无法把这两次请求合成目标端的原子条件删除。
+
+收到 HTTP 成功只代表传输成功。服务分别记录已确认、明确拒绝、未发送、待核实和本地提交待完成。原始回执与后续只读核实结果分开保存。按原号读取或恢复不会重新执行已发出但结果未知的写操作。本地删除只移除本地材料。
+
+## 依据的源码
+
+- Sub2API 对接 Cengyj 的 `production` 分支，版本 2.25.0，提交 `d2b22bc5`。受限管理密钥由 12 字节随机标识和 32 字节随机秘密生成，均使用小写十六进制。请求使用 `x-api-key`。[密钥生成](https://github.com/Cengyj/sub2api/blob/d2b22bc5520388ee435278f08d634ed0c878f75e/backend/internal/service/custom_admin_keys.go) · [权限说明](https://github.com/Cengyj/sub2api/blob/d2b22bc5520388ee435278f08d634ed0c878f75e/docs/admin-api-keys.md)
+- CPA 核对版本为 8.0.76，源码包 SHA-256 为 `a5df3ea46a239893930f78c6f98cc1ab04fdfbdf2fcc534fa31cad1557c4189a`。[源码](https://github.com/router-for-me/CLIProxyAPI/tree/7df56074b252384d878ec4fca840552c6fb5236e)
+
+## Sub2API 密钥配置
+
+在 Sub2API 的「系统设置 → 安全 → 管理员访问密钥」创建受限密钥。将写入规则限制在 OpenAI、OAuth 和实际要管理的分组。未分组账号需要单独勾选。创建或轮换后复制一次性显示的完整密钥，到本控制台「服务配置 → Sub2API」输入并保存。使用环境配置的部署同步更新 `SUB2API_ADMIN_API_KEY`。保护存储保存的旧密钥需要替换。
+
+| 操作 | 上游权限与范围 |
+| --- | --- |
+| 查询账户 | 资源规则 `accounts.read`。列表总数仅包含允许读取的记录。 |
+| 库存巡检 | 使用同一项 `accounts.read` 权限，在可见范围内按 OpenAI 平台和 OAuth 类型分页读取。指定号池时按响应中的可见 `group_ids` 筛选。 |
+| 手动删除远端账号 | 读取候选需要 `accounts.read`，删除需要对该账号授予 `accounts.delete`。共享账号的删除会影响它所属的全部号池。 |
+| 导入 Codex OAuth | `accounts.create`、`accounts.credentials`、`accounts.schedule`。本控制台默认提交会话指纹，需 `accounts.network`，代理和 WebSocket 选项也使用该权限。模型白名单还需 `accounts.models.write`，更新时显式指定分组还需 `accounts.groups`。 |
+| 账号管理中更新已有授权 | 通过回执中的账号 ID 读取详情，需要该账号的 `accounts.read`。确认错误后调用 Sub2API 的清除错误操作，需要 `accounts.recover`。 |
+| 读取分组或代理选项 | 对应的 `groups.models.read` 或全站 `groups.read`，以及 `proxies.read`。每项查询独立鉴权。 |
+
+补充策略统计管理密钥可见、由 Sub2API 标为 OpenAI OAuth 且属于已保存号池和来源范围的可用账号记录。只有 active 且调度未明确关闭的账号才可能计入数量。error、inactive、disabled、expired、明确关闭调度或具有已确认账号级 HTTP 401、402、403、429 错误证据的账号不计入数量或额度。无法判断可用性时，数量仍待核实。全部可见 OAuth 仍用于远端总量上限。服务配置选中多个号池时取并集，按远端账号 ID 计一次。服务配置未选号池时只统计可见的未分组 OAuth。在 2.25.0 中，有分组的账号必须至少命中一个授权分组才对密钥可见，响应中会带上命中的分组。未分组账号只有在密钥获准读取时才会出现在列表中。[上游分组授权](https://github.com/Cengyj/sub2api/blob/d2b22bc5520388ee435278f08d634ed0c878f75e/backend/internal/pkg/adminaccess/policy.go#L55-L99)
+
+普通账号列表、库存巡检与自动派发前复核在每页请求中传入 `platform=openai&type=oauth`。号池错误检查另传 `status=error`。数据库先应用这两个类型条件和 `accounts.read` 可见范围，再对同一查询计数并按 ID 升序分页。受限列表接口只返回可见的 `group_ids`，库存取齐各页后按所选号池筛选。数量与额度巡检使用这个账号列表接口。[受限列表处理器](https://github.com/Cengyj/sub2api/blob/d2b22bc5520388ee435278f08d634ed0c878f75e/backend/internal/handler/admin/custom_admin_key_accounts.go#L79-L101) · [平台与类型条件](https://github.com/Cengyj/sub2api/blob/d2b22bc5520388ee435278f08d634ed0c878f75e/backend/internal/repository/account_repo.go#L1509-L1517) · [可见范围、计数与分页](https://github.com/Cengyj/sub2api/blob/d2b22bc5520388ee435278f08d634ed0c878f75e/backend/internal/repository/custom_admin_key_scope.go#L20-L51)
+
+若响应意外包含其他类型，客户端按原始响应核对页码、页大小、总数、条数和 ID 唯一性，只保留明确匹配的 OAuth。整页都是其他类型时继续读取下一页。平台或类型缺失、分页矛盾、OAuth 分组数据无效时，巡检报告范围待核实并暂停自动修改。
+
+每个远端编号对应一条数据库账号记录。上游支持与父账号共用授权的 Spark 影子账号，两者都可以标为 OAuth。受限列表隐藏父子关联与授权身份，策略按满足可用条件的账号逐条计数，原始可见数量单独保留。该列表未提供额度时，额度条件本轮不参与计算。名称或账号编号无法证明独立额度。[Spark 账号与授权归属](https://github.com/Cengyj/sub2api/blob/d2b22bc5520388ee435278f08d634ed0c878f75e/backend/internal/service/openai_quota_service.go#L20) · [受限响应字段](https://github.com/Cengyj/sub2api/blob/d2b22bc5520388ee435278f08d634ed0c878f75e/backend/internal/handler/admin/custom_admin_key_accounts.go#L18-L50)
+
+若同一账号列表返回 Sub2API 完整响应，库存直接读取其中已有的 5 小时与 7 天用量快照。每个窗口使用远端测量时间，存在字段版本时核对用量与重置时间属于同一版本。窗口重置或测量满 10 分钟即过期。上游将零秒倒计时写为采样时刻的整秒；当该次实测用量也恰为零时，这条重置后的读数自采样时起有效 10 分钟。可调度账号按用户与工作区归并，取两窗口中较低的剩余百分比。缺少身份、窗口或重复身份读数冲突时保留逐项数据，合计待核实。此读取复用账号列表请求。[上游快照字段](https://github.com/Cengyj/sub2api/blob/d2b22bc5520388ee435278f08d634ed0c878f75e/backend/internal/service/openai_quota_service.go#L780-L814)
+
+升级后的当前策略页等待按 OAuth 范围取得新观察。过去用 OpenAI 全站监控与账号列表比对的记录保存在运行历史。旧版因监控权限或范围差异产生的暂停会在下次操作时重新判断。管理连接实际返回的 401、403 或 423 仍需按提示核对。当前回执的 `countBasis` 为 `eligible_oauth_records`。`observedRecords` 统计号池与来源范围内的全部可见 OAuth 记录，`eligibleRecords` 统计其中可用的记录。历史 `visible_oauth_records` 回执保留当时的统计口径，无需迁移。
+
+库存中的 Sub2API 手动上传使用服务配置保存的号池，通过逐条创建接口上传用户所选凭证。成功回执确认账号保存及远端 ID，健康与额度仍待核实。该版本的创建模式缺少实例级查重，上传前可在 Sub2API 核对账号是否已存在。库存记录保留本项目已派发凭证的使用状态。
+
+按策略运行的操作保存策略快照。有观察时，运行记录保留首次及末次摘要，可回看读到的凭证数、确认正常数和合计剩余额度。手动上传要求提交非负的 `policyRevision`，策略变更不会单独阻止上传。回执记录受理时的策略版本、有序选择及逐项结果，不含策略快照。连接版本仍须匹配。旧记录缺失的读数或阈值标记为未记录。
+
+账号管理的手动上传和授权后的 Sub2API 同步使用受限导入，逐账号返回新增或更新。同一实例已有库存上传记录时，其他账号仍可正常同步。发送前会检查本地 token 指纹和授权身份。可刷新授权还要核对目标工作区与成员，同一工作区中的不同已知成员分别处理；缺少成员身份时，上游可能按工作区更新已有记录，因此仅暂停与该工作区库存绑定或待核实派发重合的同步。仅含 access token 的导入由上游按该 token 匹配。服务端在事务中选择并复核更新对象，受限协议无法预先指定候选账号 ID。若其他客户端改变远端记录的授权归属，本地只能根据已知绑定检查。号池巡检可列出错误记录，字段不足以核对授权身份时在目标服务核对。[上游候选匹配](https://github.com/Cengyj/sub2api/blob/d2b22bc5520388ee435278f08d634ed0c878f75e/backend/internal/repository/custom_admin_key_scope.go#L165-L251) · [事务内身份复核](https://github.com/Cengyj/sub2api/blob/d2b22bc5520388ee435278f08d634ed0c878f75e/backend/internal/handler/admin/custom_admin_key_codex_import.go#L132-L164)
+
+账号管理的手动上传与授权后上传共用同一流程。收到 `updated` 后按远端 ID 检查账号，状态为 `error` 时调用 Sub2API 的 `clear-error`。完整账号详情能识别仍生效的 OAuth 401 临时冷却。受限详情隐藏冷却原因，显示 `active` 时只能确认账号的公开状态。停用或过期的账号保留现状。恢复接口会一并清除该账号当前的临时限流，持久调度开关由 Sub2API 保留。恢复回执不明确时只读复核，仍无法确认时显示“凭证已更新，状态待核实”。[Sub2API 恢复实现](https://github.com/Cengyj/sub2api/blob/d2b22bc5520388ee435278f08d634ed0c878f75e/backend/internal/service/admin_account.go)
+
+### 401 清除后账号仍未参与调度
+
+在账号管理中查看重登后的任务日志或手动上传结果，再到“号池监控 → Sub2API → 策略配置”刷新远端观察，展开账号核对调度开关。账号可以同时显示“已启用”和“调度关闭”。此时账号仍在可见总数内，可用数量和额度均不包含它。调度开关开启也无法单独证明授权有效。
+
+`/api/sub2api/upload` 的 `result` 分开记录凭证更新、清除错误和调度开关。三个指标可重叠，不应相加。
+
+| 字段 | 对已有账号的含义 |
+| --- | --- |
+| `updated` | 上游确认更新的条数 |
+| `restored` | 已确认清除错误或临时 401 限制的条数 |
+| `scheduling_on`、`scheduling_off` | 同一条更新的最终有效响应中，`schedulable` 明确为布尔值 `true`、`false` 的条数 |
+| `recovery_unconfirmed` | 更新已确认，账号状态仍待核实的条数 |
+
+清错前的开关值可能已过时。执行清错后，只采信对应账号的清错回执或已有的只读复核结果。未执行清错时使用更新后的账号详情。开关字段缺失或类型异常时显示未核实，旧回执缺少这两个计数时也不推断开关值。新增账号不参与这两个开关计数。整个判断不额外请求远端，不改动开关，也不推定关闭原因。仅因调度关闭，无需重复上传。
+
+如果更新回执中的远端编号已关联本地库存，账号管理会照实显示已更新的数量和需核对的编号。授权后同步也会把这个编号写入任务日志。核对使用同一次上传的回执和本地记录。
+
+## 观察、派发与清理
+
+| 能力 | CPA 8.0.76 | Sub2API 2.25.0 |
+| --- | --- | --- |
+| 列表与范围 | `GET /v8/management/credentials?page=…&page_size=100`。核对时间、页码、页大小、总数、has_more、每页实收条数及全程唯一文件名、auth_index。统计所有来源的 Codex OAuth。无分组参数。 | `GET /api/v1/admin/accounts?platform=openai&type=oauth&page=…&page_size=100`。逐页核对平台、类型、页码、条数、总数和唯一 ID。 |
+| 可调度与健康 | 要求 account_type=oauth、status=active、disabled=false、unavailable=false，以及该授权的当前 WHAM 成功证据。遇 weight=0 时读取管理端 routing/strategy。加权轮询排除，普通轮询与 fill-first 继续核实。SIWC 多层授权保持未知。 | 预览按 `status` 展示已启用、已停用、异常或已到期，按 `schedulable` 单列调度开关。账号列表未提供 OAuth 授权健康、实时限流和过载的实测结果。 |
+| 额度来源和副作用 | `POST /v8/management/requests/api-call`，转发固定的 `GET https://chatgpt.com/backend-api/wham/usage`，管理端用 auth_index 解析当前 Codex token，按当前目标代理设置出站。该版本对普通 Codex 取现有 token。接受外层管理状态、内层上游状态和 JSON 窗口三层校验。管理服务器的 HTTP 客户端有自己的重定向策略，操作者须信任该实例及其代理。 | 受限响应隐藏 extra 和窗口用量。可能参与调度的 OAuth 条目在身份、健康和期限内的窗口数据取得前保持未知。该巡检只读账号列表，额度查询、授权刷新和生成式探测的调用次数为零。 |
+| 单项身份与状态 | 完整列表接收目标 auth_index 与 workspace，当次 WHAM 的 user_id、account_id 确定独立容量。自有记录同时从 `/credentials/download?name=…` 读回最新源文件，在内存中核对 note、身份、client 和当前材料代际。外部文件名只投影摘要。 | 可读取脱敏账号和可见分组，账户名称和上传备注无法单独证明当前 OAuth 身份。 |
+| 创建 | 以 `邮箱.json` 为文件名，note 保存独立的操作绑定。首次写入前确认同名文件的下载接口返回业务 404。自动补充另做全表查重。手动重传同名文件时须核对原操作绑定和凭证身份。旧版以操作摘要命名的文件仍可核对。单条 `POST /v8/management/credentials?name=…` 只接受精确 200 和单项 `{"status":"ok"}` 保存回执。 | 使用单项 POST /api/v1/admin/accounts/import/codex-session，显式传 group_ids。库存设置 update_existing=false，自动派发前复核所有可见 OAuth，按可用记录数量判断缺口并检查操作绑定。逐项动作和远端 ID 用于确认保存。 |
+| 删除与恢复 | 限本库存的上传绑定、当前文件身份和授权代际。默认要求当次上游 401、最近十分钟内的独立 renewal_event、requires_sign_in 与终态刷新错误一致。可选异常清理规则接受连续两次对同一代际的直接上游响应，HTTP 401、402、403、429 须两次相同。429 另须两次匹配账号额度耗尽证据，普通限流保留。发送前再查整表、单项文件及 WHAM。仅对精确文件名发送一次 DELETE。收据不明时，以新鲜完整列表和下载端点的单项业务 404 核实消失。 | 手动选择并确认一个账号后，控制台按当前号池与来源重新观察，向 `DELETE /api/v1/admin/accounts/:id` 提交一次请求。自动清理开关启用时，按当前号池、来源及上限，删除账号级 HTTP 401、402、403 及有独立额度耗尽证据的 429。读取 error_message 的上游固定格式、仍生效的 temp_unschedulable_reason 账号规则或 rate_limited_at/rate_limit_reset_at；普通 error 状态或管理 HTTP 错误不足以推导状态码。仅有限流起止时间不能证明账号额度耗尽，详见[429 复核](unified-monitor/automatic-repair.md#429-额度耗尽与普通限流)。受限 DTO 隐藏依据时返回 cleanup_evidence_unavailable。发送前重新读取并比对编号、分组、账号设置、绑定及错误指纹。指纹保留创建时间和实际错误依据，401 不依赖也会因普通探测或额度更新而变化的通用 updated_at。429 另绑定额度证据和可见的账号版本。每项先关联目标索引，再记录发送意图，最后发 DELETE；结果未知不重复发送。 |
+
+Sub2API v3 远端自动清理与重登同时开启时，本轮发现过账号级 401 的编号受保护，包括当时有效的临时 401 和未获重登资格的记录。临时限制本身不触发重登。已有关联账号时，清理要求本轮已结案的明确登录拒绝。另一种情形是本轮已确认本地账号与纯凭证均不存在，交付和归属证据无冲突。该项跳过重登，仍要复核本地证据。两者的重新观察和删除前复查均须匹配原账号、分组范围和版本摘要，包含 OAuth 身份与 `updated_at`。原 401 改为 402、403、429 或移出范围也不会解除保护。重登证据不足时保留并记录 `cleanup_relogin_not_failed`。在“不限来源”下，本机查无引用的合法外部标记可以进入复核。仅当前项目上传仍须正面证明归属。前后两次完整清单都须确认显式标记唯一，签发关系与首次核对相同。检测到本机关联、冲突或资料不可读时，逐项结果按[保留原因表](unified-monitor/absence-review-2026-12-24.md#回执与恢复)分类。无法细分时使用 `cleanup_local_unconfirmed`。删除前单项本地归属变化或远端账号变化分别记录 `cleanup_local_changed` 和 `cleanup_account_changed`。发送前无法读取本地证据时记录 `cleanup_local_unavailable` 并停止后续操作。逐条回执可选的 `repairDecision=local_absence` 只描述筛选时确认缺失，删除仍须单独核对 `outcome`、`code` 和管理响应。独立的 429 仍按清理策略判断。详见[自动重登边界](unified-monitor/automatic-repair.md)。
+
+上传后连接中断时，账号与纯凭证按原操作、目标实例和配置版本只读核实，读取前后均检查当前版本。Sub2API 的完整、新鲜列表中，远端编号和原操作标记都必须唯一，且命中同一条范围内记录。账号标记与库存绑定不能混用。组外、重复、无法识别的备注和已过期观察均不能确认交付。以后主动观察库存未决记录也遵守相同的范围要求。已获保存回执的记录另按可见性计算预占，不能把“暂未列出”解释为未发送并重传。
+
+Sub2API 受限删除成功时返回 HTTP 200、`code=0`、匹配的 `data.id` 和删除前的 `data.status`；完整权限处理器返回相同 HTTP 与业务码，以及 `data.message="Account deleted successfully"`。两种回执分别严格校验，错误编号或模糊消息不能确认删除。控制台保存回执并刷新远端观察。403 表示删除未获准。404 可能表示账号已不存在或超出密钥的删除权限。请求发送后连接中断、返回 5xx 或成功回执与所选账号不符时，操作记为待核实。再次查询同一操作编号只读回已记录的结果。[上游受限删除处理器](https://github.com/Cengyj/sub2api/blob/d2b22bc5520388ee435278f08d634ed0c878f75e/backend/internal/handler/admin/custom_admin_key_accounts.go#L137-L183) · [事务内的账号权限检查](https://github.com/Cengyj/sub2api/blob/d2b22bc5520388ee435278f08d634ed0c878f75e/backend/internal/service/custom_admin_key_accounts.go#L175-L218)
+
+管理 HTTP 401 表示密钥无效或已失效，403 表示权限不足，423 表示目标管理服务锁定。该轮停止后续请求，新操作使用当前服务配置。CPA 完整列表、路由策略、逐条文件下载和 WHAM 转发的外层管理拒绝均中止整轮观察。CPA 内层 401/403 表示该授权被拒绝，402 是计费或订阅响应，429 表示限流。5xx、超时、管理端失败及一次授权拒绝均保留诊断。CPA 默认清理规则接受的明确终态代码包括 `refresh_token_invalidated`、`refresh_token_expired`、`refresh_token_reused`、`token_revoked`。每轮重新检查该事件时间。普通 Codex 的结构化 invalid_grant 还须有刷新端点的 HTTP 400 或 401 及相同的独立失效证据。重复读取旧缓存不会延长其期限。
+
+CPA 删除前复核遇管理拒绝时，尚未发送 DELETE。实际 DELETE 的 401/403 或 423 是已发送后收到的管理拒绝。DELETE 的 404、5xx、取消或缺少规定的单项成功回执进入待核实状态，后续以完整名录和单项文件查询核对。CPA 8.0.76 会在文件已被移除但登记表更新失败时返回 500，单次错误回执无法单独决定远端状态。
+
+CPA 删除接口按文件名执行，不支持指定预期授权代际。控制台在提交前复核身份、授权和策略。最后一次读取与 DELETE 之间，外部程序仍有可能替换同名文件。
+
+CPA 采用内层 HTTP Date 和 Age 计算观察年龄。缺少有效 Date 时保留上游状态码与接收时间，健康及窗口时效待核实。两种 CPA 清理规则均要求内层 Date 在一分钟内且无正数 Age。独立续期事件必须覆盖目标实际文件的修改时间，以及已知的创建、采纳、最近刷新和续期成功时间。缺少文件修改时间或文件替换晚于该事件时，保留远端文件并等待当代证据。
+
+受限列表返回的账号 ID 稳定，但用户、workspace、OAuth client、授权代际与各窗口额度在该响应中不可见。保存回执可以确认一次导入的动作与目标账号 ID，后续健康和额度等待独立证据。当前补充策略直接使用本轮完整清单，不为缺席的历史已保存账号逐一请求详情。本轮刚保存但仍未列出的账号会预留名额。结果未知的上传保留原操作凭据。账号缺席不能单独证明删除成功。[受限账户投影](https://github.com/Cengyj/sub2api/blob/d2b22bc5520388ee435278f08d634ed0c878f75e/backend/internal/handler/admin/custom_admin_key_accounts.go) · [Codex 导入](https://github.com/Cengyj/sub2api/blob/d2b22bc5520388ee435278f08d634ed0c878f75e/backend/internal/handler/admin/custom_admin_key_codex_import.go)
+
+窗口剩余百分比用十进制有理数换算为万分位，四舍五入一次。各独立身份取适用窗口中的较低值，合计直接相加。例如 5%、10%、8% 合计为 23%。观察有效十分钟，窗口自身的更早重置时间提前结束有效期。CPA 按 18000 秒和 604800 秒窗口分别归类。一个窗口缺失时保留已观察的另一个。仅额度归属和两个计量窗口均可核实的正常独立身份进入完整总量。来源未声明的单窗口例外保持未知。credits、消耗金额、token 数和额外功能窗口另有计量单位。
+
+## 格式转换与其他客户端
+
+导入支持两种 Sub2API 导出头：`type=sub2api-data, version=1, accounts`，以及当前 2.25.0 导出的 `exported_at, proxies, accounts`（省略 type/version）。后一种要求有效的 RFC3339 导出时间和显式代理数组；显式声明了未知格式或版本时仍拒绝，不能借缺少标记绕过逐条 OAuth client 和身份校验。[导出结构与生成代码](https://github.com/Cengyj/sub2api/blob/d2b22bc5520388ee435278f08d634ed0c878f75e/backend/internal/handler/admin/account_data.go)。账号里的 Unix 秒数到期时间与时间字符串均可解析。原文、未知扩展、大整数和显式零值保留在受保护源材料中，浏览器预览只统计可识别条目，正式导入逐条给出回执。
+
+库存保护原始 CPA 原生文档或 Sub2API 源配置。CPA 使用保存的优先级和权重。Sub2API 手动上传和自动补充都使用“服务配置 → Sub2API”保存的全部目标号池、代理、并发、负载因子、优先级、模型和指纹设置。例如服务配置选中 7、19 两个号池，巡检读取两个号池内的可见 OAuth，上传请求带上 7、19。自动补充按密钥可见的完整 OAuth 列表检查远端总量上限。受限接口无法判断外部导入的两个账号是否共用一个 grant。目标支持自动暂停，受限新建允许默认计费倍率 1。请求时区和 BPS 扩展需按目标服务能力设置。来源 URL、issuer、代理地址、模型路由、旧额度缓存与未知扩展只保留在受保护副本中。
+
+Sub2API 2.25.0 在创建时还会应用目标实例自己的 OAuth 初始化策略。该策略启用且匹配 OpenAI 时，可以覆盖请求中的号池、并发、优先级、负载因子与初始模型。创建回执只含动作与账号 ID。排查实存值时可用回执中的 ID 在目标账号详情核对，并查看该实例的 OAuth 初始化策略。[目标创建入口](https://github.com/Cengyj/sub2api/blob/d2b22bc5520388ee435278f08d634ed0c878f75e/backend/internal/service/admin_account.go#L555) · [上游初始化字段](https://github.com/Cengyj/sub2api/blob/d2b22bc5520388ee435278f08d634ed0c878f75e/backend/internal/service/oauth_auto_config.go#L229-L236)
+
+CPA 目标以文件名替换，Sub2API 创建缺少跨客户端强制唯一身份约束。操作绑定及发送前、发送后核对覆盖本程序的领取、投递与恢复。不同客户端在最后核对与请求落地之间仍可能修改远端，同主机租约不能约束这些客户端。每次派发独立保存实际请求材料摘要。授权刷新、远端已保存、健康状态、额度和删除分别核实。
+
+## 隔离验收与规模
+
+Sub2API 的 2026-11-25 测量使用按 OAuth 类型过滤的分页接口，CPA 沿用 2026-11-24 的测量。在 Darwin 27.2.0 arm64、Apple M6、16 GiB、Go 1.27.4 下测量。每组 20 次完整观察，使用新建的 loopback HTTP 监听器、真实分页和投影代码、纯合成账户。累计分配与观察结束时的 Go 堆内存包含目标适配器和合成服务端。关闭耗时是观察结束后关闭本地夹具的时间。
+
+| 目标与记录数 | HTTP 请求 / 轮 | 最大并行请求 | 观察 p50 / p95（ms） | 累计分配 p50 / p95（MiB） | 轮末堆内存 p50 / p95（MiB） | 夹具关闭 p50 / p95（ms） |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sub2API 100 | 1 | 1 | 1.059 / 1.561 | 0.588 / 0.698 | 2.485 / 3.162 | 0.009 / 0.018 |
+| Sub2API 1000 | 10 | 1 | 7.081 / 8.120 | 6.290 / 6.523 | 4.802 / 5.496 | 0.008 / 0.009 |
+| CPA 100 | 101 | 4 | 7.343 / 7.681 | 7.819 / 8.088 | 2.118 / 2.550 | 0.006 / 0.008 |
+| CPA 1000 | 1010 | 4 | 47.91 / 50.61 | 54.87 / 55.75 | 6.294 / 7.578 | 0.007 / 0.009 |
+
+```sh
+go test -count=1 -race ./internal/inventoryremote
+go test -count=1 -run '^$' -bench BenchmarkInventoryObservation -benchtime=1x ./internal/inventoryremote
+scripts/inventory-target-fixtures.sh cpa
+```
+
+Sub2API 2.25.0 的上传验收使用上述固定提交的源码和回环 HTTP 合成夹具。更新本地容器后，已在已配置目标只读核对 OAuth 分页、可见记录数量和本地观察读回。真实账号上传、目标对写入字段的最终处理、授权健康与剩余额度尚待外部验收。
+
+早期发布版夹具使用临时配置和临时管理密钥。CPA 8.0.76 镜像前缀 `f6b9ed3d94b0` 在隔离网络内完成空库读取、单条合成授权提交和绑定读回。WHAM 转发因隔离网络不可达，窗口状态为查询失败。早期 Sub2API 发布版演练使用镜像 `sub2api-cengyj:6b27cec`、临时数据库及受限测试密钥，验证了管理端 423 的准入回执。
+
+提前补充沿用相同的创建接口和发送前完整列表复核，不增加独立巡检循环。预测时钟仅来自匹配当前远端资源的本地成功上传记录；CPA 按当前正常独立身份合并重复文件，Sub2API 受限协议按可用 OAuth 账号记录处理。派发前重新检查批次名额、临近时间和目标数量加提前名额的上限。若此时实际出现普通数量或额度缺口，按原条件处理，不占提前名额；外部账号已补满时确认未发送并释放本地领取。
+
+对账号来源，当前清单的项目标记必须能唯一归属到原操作，不能和独立上传共用同一标记。Sub2API 受限清单允许按已确认的远端编号识别隐藏备注，其他组上的同一标记、当前已有的其他备注或绑定都会阻止该回退。CPA 在全部来源视图中可用既有列表的标记摘要、精确文件引用和本次 WHAM 身份核对上传时间，不为确认时间额外下载文件。该摘要不参与授权、删除和写入回执确认。已打开的提前批次仍按当前可核实的身份与原预留管理，切换范围或更换显示名不等于释放名额。缓存证据及旧文件处理见[观察存储](inventory-storage.md#运行记录和大规模观察)。

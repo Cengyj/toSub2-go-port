@@ -69,7 +69,7 @@ func TestCandyBusyQueryReportsAdmissionFailureWithoutInferenceOrLosingHistory(t 
 			if !reflect.DeepEqual(previous.LastResult, blocked.LastResult) || !reflect.DeepEqual(previous.ProbeHistory, blocked.ProbeHistory) || !reflect.DeepEqual(previous.HTTPObservation, blocked.HTTPObservation) || calls.Load() != 1 || builds.Load() != 1 {
 				t.Fatal("busy admission inferred a low score, replaced history, or contacted upstream")
 			}
-			restored, err := accountquality.New(f.store.Root, accountquality.Provider{Accounts: c.accounts, Acquire: c.acquire})
+			restored, err := accountquality.New(f.store.Root, accountquality.Provider{ListAccounts: c.listAccounts, LookupAccount: c.lookupAccount, ListRetainedIDs: c.retainedIDs, Acquire: c.acquire})
 			if err != nil {
 				t.Fatal(err)
 			}

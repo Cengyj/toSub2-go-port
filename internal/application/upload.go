@@ -12,6 +12,7 @@ import (
 	"tosub2-go-port/internal/accountquality"
 	"tosub2-go-port/internal/authmaterial"
 	"tosub2-go-port/internal/cpa"
+	"tosub2-go-port/internal/inventory"
 	"tosub2-go-port/internal/jobs"
 	"tosub2-go-port/internal/sub2api"
 	"tosub2-go-port/internal/transport"
@@ -52,7 +53,7 @@ func UploadSavedAuthorizationAtOrigin(ctx context.Context, root, origin string, 
 	}()
 	// Another instance may have changed recovery state after authentication
 	// released its lock. Re-read it only after this upload owns the OS lease.
-	if err := manager.CheckTOTPWorkflowExport(job.ID); err != nil {
+	if err := manager.CheckTOTPWorkflowExportContext(ctx, job.ID); err != nil {
 		return err
 	}
 	values, ok := manager.InputCopy(job.ID)
@@ -63,8 +64,16 @@ func UploadSavedAuthorizationAtOrigin(ctx context.Context, root, origin string, 
 	if err != nil {
 		return err
 	}
+	if job.Automation != (jobs.AutomationRef{}) && job.Automation.Target != settings.target {
+		return jobs.ErrAutoRepairSuperseded
+	}
+	base := settings.sub2.BaseURL
+	if settings.target == jobs.UploadTargetCPA {
+		base = settings.cpa.BaseURL
+	}
+	repo := inventory.NewMetadata(root)
 	checkAuthorization := func(ctx context.Context, account map[string]any) error {
-		if err := manager.CheckTOTPWorkflowExport(job.ID); err != nil {
+		if err := manager.CheckTOTPWorkflowExportContext(ctx, job.ID); err != nil {
 			return err
 		}
 		configured, err := manager.CheckAuthorizationSync(ctx, job.ID, account)
@@ -72,15 +81,15 @@ func UploadSavedAuthorizationAtOrigin(ctx context.Context, root, origin string, 
 			if err != nil {
 				return err
 			}
-			return manager.CheckTOTPWorkflowExport(job.ID)
+			return manager.CheckTOTPWorkflowExportContext(ctx, job.ID)
 		}
 		// Standalone callers must not silently bypass a policy saved by the
 		// console. They may keep the legacy path only when gating is disabled.
 		settings, err := accountquality.ReadSettings(root)
-		if err != nil || settings.Enabled && settings.BeforeUpload {
+		if err != nil || settings.ChecksBeforeUpload() {
 			return &sub2api.AuthorizationGateError{Reason: "settings"}
 		}
-		return manager.CheckTOTPWorkflowExport(job.ID)
+		return manager.CheckTOTPWorkflowExportContext(ctx, job.ID)
 	}
 	data, err := ReadCommittedAuthorization(ctx, root, job.ID, 16<<20)
 	if err != nil {
@@ -116,27 +125,32 @@ func UploadSavedAuthorizationAtOrigin(ctx context.Context, root, origin string, 
 		if err != nil {
 			return err
 		}
-		var identity struct {
-			AccountID string `json:"account_id"`
-		}
-		if err := json.Unmarshal(file.Data, &identity); err != nil {
-			return errors.New("CPA 授权身份不可读取，已停止上传")
-		}
-		if err := manager.CheckCPAAutoRepairUpload(job.ID, accountplan.FromAccount(document.Accounts[0]), identity.AccountID); err != nil {
+		if err := manager.CheckCPAAutoRepairUpload(job.ID, accountplan.FromAccount(document.Accounts[0]), file.AccountID); err != nil {
 			return err
 		}
 		client := cpa.New(settings.cpa)
 		var currentRemotePlans []string
 		if job.Operation == "relogin" && job.LastOperationType == "automatic_relogin" {
+			filename, _ := values["cpaRepairFilename"].(string)
+			if filename == "" {
+				// Repairs queued before email filenames always addressed the old file.
+				filename = cpa.LegacyAuthFilename(job.Email, file.AccountID)
+			}
 			files, err := client.ListAuthFiles(ctx)
 			if err != nil {
 				return manager.PauseCPAAutoRepairUpload(job.ID, "上传前无法确认 CPA 远端状态，已保留新授权："+cpa.SafeListError(err))
 			}
 			matched := false
 			for _, remote := range files {
-				if remote.Filename != file.Filename || !remote.MatchesIdentity(job.Email, identity.AccountID) || !remote.NeedsRelogin {
+				if remote.Filename != filename || !remote.NeedsRelogin {
 					continue
 				}
+				matches, err := MatchCPARepair(ctx, repo, base, document.Accounts[0], remote, job.Email, file.AccountID)
+				if err != nil || !matches {
+					continue
+				}
+				file.Filename = remote.Filename
+				file.RequireExisting = true
 				currentRemotePlans = []string{remote.PlanType}
 				matched = true
 				break
@@ -145,24 +159,63 @@ func UploadSavedAuthorizationAtOrigin(ctx context.Context, root, origin string, 
 				return manager.PauseCPAAutoRepairUpload(job.ID, "CPA 原授权文件已不存在、身份不符或不再需要重登，已保留新授权并停止自动覆盖")
 			}
 		}
-		if err := checkAuthorization(ctx, document.Accounts[0]); err != nil {
+		account := document.Accounts[0]
+		if err := repo.CheckLegacyUpload(ctx, account); err != nil {
 			return err
 		}
-		if err := manager.CheckCPAAutoRepairUpload(job.ID, accountplan.FromAccount(document.Accounts[0]), identity.AccountID, currentRemotePlans...); err != nil {
+		if err := CheckInventoryOwnership(ctx, repo, settings.target, base, job.Email, file.Filename); err != nil {
 			return err
 		}
-		if err := client.Upload(ctx, file); err != nil {
-			return &workflowUploadError{message: cpa.SafeError(err), cause: err, uncertain: cpa.IsMutationOutcomeUnknown(err)}
+		if err := checkAuthorization(ctx, account); err != nil {
+			return err
 		}
-		return nil
+		attempted, err, finishErr := UploadCPAAccount(ctx, repo, settings.cpa, account, file, func() error {
+			if err := manager.CheckTOTPWorkflowExportContext(ctx, job.ID); err != nil {
+				return err
+			}
+			return manager.CheckCPAAutoRepairUpload(job.ID, accountplan.FromAccount(account), file.AccountID, currentRemotePlans...)
+		})
+		if err != nil {
+			if !attempted {
+				return errors.Join(err, finishErr)
+			}
+			return errors.Join(&workflowUploadError{message: cpa.SafeError(err), cause: err, uncertain: cpa.IsMutationOutcomeUnknown(err)}, finishErr)
+		}
+		return finishErr
 	}
 	cfg := settings.sub2
 	cfg.OnRetry, cfg.BeforeAuthorizationSync = onRetry, checkAuthorization
+	// A repair is never an import, even if its binding is stale or incomplete.
+	if job.Automation != (jobs.AutomationRef{}) || job.LastOperationType == "automatic_relogin" || values["sub2RepairID"] != nil {
+		return uploadSub2AutoRepair(ctx, manager, job, repo, cfg, values, document.Accounts[0])
+	}
+	TrackSub2GrantTransfers(repo, &cfg)
 	payload, err := sub2api.BuildUploadPayload(document.Accounts, settings.options)
 	if err != nil {
 		return err
 	}
-	_, err = sub2api.New(cfg).Upload(ctx, payload)
+	result, err := sub2api.New(cfg).Upload(ctx, payload)
+	receipt := sub2api.PublicUploadResult(result)
+	// A workflow sync has exactly one account. Never infer scheduling from
+	// the import's success or the result of clearing an error.
+	if receipt["updated"] == float64(1) && receipt["success"] == float64(1) {
+		prompt := "Sub2API 凭证已更新"
+		if receipt["restored"] == float64(1) {
+			prompt += "，错误已清除"
+		}
+		switch {
+		case receipt["scheduling_off"] == float64(1):
+			prompt += "，调度开关处于关闭状态"
+		case receipt["scheduling_on"] == float64(1):
+			prompt += "，调度开关处于开启状态"
+		default:
+			prompt += "，调度开关状态未核实"
+		}
+		manager.Emit(jobs.JobEvent{JobID: job.ID, Stage: "relogin_upload", Prompt: prompt})
+	}
+	if notice := Sub2UploadReceiptNotice(ctx, repo, base, result); notice != "" {
+		manager.Emit(jobs.JobEvent{JobID: job.ID, Stage: "relogin_upload", Prompt: notice})
+	}
 	if err != nil {
 		return &workflowUploadError{message: sub2api.SafeError(err), cause: err, uncertain: sub2api.IsMutationOutcomeUnknown(err)}
 	}

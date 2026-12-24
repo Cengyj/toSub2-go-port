@@ -2,7 +2,6 @@ package console
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +16,13 @@ import (
 func TestMonitorUncertainEnableWakesExistingSchedule(t *testing.T) {
 	t.Setenv("SUB2API_MONITOR_INTERVAL_MS", "3600000")
 	srv, _ := newMonitorTestServer(t)
+	// This test isolates the historical nil-gate engine's visible-but-
+	// uncertain read-only configuration behavior. The unified authority
+	// deliberately pauses an uncertain connection and is tested separately.
+	if err := srv.poolPipeline.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	srv.poolPipeline = nil
 	var reads, writes atomic.Int32
 	checked := make(chan struct{}, 8)
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -25,15 +31,15 @@ func TestMonitorUncertainEnableWakesExistingSchedule(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if r.URL.Path != "/api/v1/admin/accounts" || r.Header.Get("x-api-key") != "fixture-key" {
+		if r.URL.Path != "/api/v1/admin/accounts" || r.Header.Get("x-api-key") != fixtureScopedKey {
 			t.Error("unexpected monitor request")
 		}
 		reads.Add(1)
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"items": []any{}}})
+		writeScopedList(w)
 		checked <- struct{}{}
 	}))
 	defer remote.Close()
-	cfg := sub2api.Config{BaseURL: remote.URL, APIKey: "fixture-key"}
+	cfg := sub2api.Config{BaseURL: remote.URL, APIKey: fixtureScopedKey}
 	if err := srv.configureMonitor(cfg, true, false); err != nil {
 		t.Fatal(err)
 	}

@@ -3,7 +3,6 @@ package console
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -53,53 +52,10 @@ func TestMonitorPlanSettingsRoundTripPreserveAndClear(t *testing.T) {
 	}
 }
 
-func TestMonitorPlanHookExcludesEitherKnownSource(t *testing.T) {
-	for _, tc := range []struct {
-		name, local, remote string
-		excluded            []string
-		want                bool
-	}{
-		{"local-fallback", "plus", "unknown", []string{"plus"}, true},
-		{"local-exclusion-veto", "plus", "free", []string{"plus"}, true},
-		{"local-free-remote-paid", "free", "plus", []string{"free"}, true},
-		{"local-unknown-remote-known", "unknown", "plus", []string{"unknown"}, false},
-		{"remote-excluded", "free", "pro", []string{"pro"}, true},
-		{"unknown-default", "unknown", "unknown", []string{"free"}, false},
-		{"unknown-selected", "unknown", "unknown", []string{"unknown"}, true},
-		{"business-alias", "business", "unknown", []string{"team"}, true},
-		{"business-internal-plan", "free", "self_serve_business_prolite", []string{"business_premium"}, true},
-		{"business-premium-distinct-from-team", "free", "self_serve_business_prolite", []string{"team"}, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			srv, manager := newMonitorTestServer(t)
-			job, _ := manager.Submit(jobs.Spec{ID: "plan", Email: "plan@example.test", Input: map[string]any{"password": "fixture-password"}})
-			manager.Cancel(job.ID)
-			manager.RecordAuthorization(job.ID, true, "", map[string]bool{"password": true})
-			writeMonitorOutputFixture(t, srv.cfg.OutputRoot, job.ID, []map[string]any{{"credentials": map[string]any{"email": job.Email, "plan_type": tc.local}}})
-			manager.UpdateResult(job.ID, true, "")
-			hooks := srv.monitorHooks(sub2api.Config{BaseURL: "https://example.test", ExcludedPlanTypes: tc.excluded})
-			accounts := []sub2api.RemoteAccount{{ID: 8, Email: job.Email, PlanType: tc.remote}}
-			decision, err := hooks.Evaluate(context.Background(), job.Email, accounts)
-			if err != nil || (decision.Action == sub2api.ActionExcluded) != tc.want {
-				t.Fatalf("decision=%+v err=%v", decision, err)
-			}
-			if tc.want {
-				if err := hooks.StartRepair(context.Background(), job.Email, accounts); !errors.Is(err, sub2api.ErrPlanExcluded) {
-					t.Fatalf("direct queue hook bypassed exclusion: %v", err)
-				}
-				current, _ := manager.Get(job.ID)
-				if current.Status == jobs.StatusQueued || len(current.AutoRepairPendingAccountIDs) != 0 {
-					t.Fatal("excluded account changed repair state")
-				}
-			}
-		})
-	}
-}
-
 func TestMonitorPlanFallbackExcludesWithoutBlockingManualRelogin(t *testing.T) {
 	srv, manager := newMonitorTestServer(t)
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"data":{"items":[{"id":1,"email":"plan@example.test","status":"error"}]}}`))
+		writeScopedList(w, scopedErrorAccount(1, "plan@example.test"))
 	}))
 	defer remote.Close()
 	job, _ := manager.Submit(jobs.Spec{ID: "plan", Email: "plan@example.test", Input: map[string]any{"password": "fixture-password"}})
@@ -107,11 +63,11 @@ func TestMonitorPlanFallbackExcludesWithoutBlockingManualRelogin(t *testing.T) {
 	manager.RecordAuthorization(job.ID, true, "", map[string]bool{"password": true})
 	writeMonitorOutputFixture(t, srv.cfg.OutputRoot, job.ID, []map[string]any{{"credentials": map[string]any{"email": job.Email, "plan_type": "plus"}}})
 	manager.UpdateResult(job.ID, true, "")
-	if err := srv.configureMonitor(sub2api.Config{BaseURL: remote.URL, APIKey: "fixture-admin", ExcludedPlanTypes: []string{"plus"}}, true, false); err != nil {
+	if err := srv.configureMonitor(sub2api.Config{BaseURL: remote.URL, APIKey: fixtureScopedKey, ExcludedPlanTypes: []string{"plus"}}, true, false); err != nil {
 		t.Fatal(err)
 	}
 	result, err := srv.monitorCheck(context.Background(), "timer")
-	if err != nil || result.ExcludedPlan != 1 || result.Started != 0 || result.Error != "" {
+	if err != nil || result.Ineligible != 1 || result.ExcludedPlan != 0 || result.Started != 0 || result.Error != "" || result.RepairLimitation != sub2api.ErrScopedRepairIdentity.Error() {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
 	request := httptest.NewRequest(http.MethodPost, "/api/jobs/"+job.ID+"/relogin", strings.NewReader(`{}`))

@@ -26,7 +26,7 @@ func TestLegacyConsoleSmokeAccountFormats(t *testing.T) {
 		"biers.ellipse.case@icloud.com----aBCD2345eFGH6723----JBSWY3DPEHPK3PXPNB2W45DFOIZAQWER",
 		"dot-password@example.com----r7.UjRUWVVS----JBSWY3DPEHPK3PXP",
 	}
-	entries, err := parseBatchEntries(strings.Join(lines, "\n"), "", nil, mailRequestConfig{})
+	entries, err := parseBatchEntries(strings.Join(lines, "\n"), "", nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,14 +55,14 @@ func TestLegacyConsoleSmokeAccountFormats(t *testing.T) {
 		t.Fatal("manual TOTP inferred password")
 	}
 	for _, line := range []string{"two-emails@example.com----second@example.net----" + mail, "comma-url@example.com," + mail + "?a=1,b=2", "odd-hyphen@example.com-----JBSWY3DPEHPK3PXP", "mixed-delimiter@example.com----password|" + mail + "|JBSWY3DPEHPK3PXP", "broken input"} {
-		if _, err := parseBatchEntries(line, "", nil, mailRequestConfig{}); err == nil {
+		if _, err := parseBatchEntries(line, "", nil, ""); err == nil {
 			t.Error("ambiguous line accepted", line)
 		}
 	}
 }
 func TestLegacyPOSTMailboxBatchFormats(t *testing.T) {
 	text := "post-body@example.com----eyJtYWlsYm94X2lkIjoiaWQtYSJ9\npost-password@example.com----test-password----opaque-account-body\n" + `{"mailbox_id":"id-c"}----post-unordered@example.com----test-password-c`
-	entries, err := parseBatchEntries(text, "", nil, mailRequestConfig{Method: http.MethodPost, URL: "https://example.com/mail"})
+	entries, err := parseBatchEntries(text, "", nil, "mail-post")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,14 +80,14 @@ func TestLegacyPOSTMailboxBatchFormats(t *testing.T) {
 	}
 }
 func TestBatchDuplicateUsesLastCredentialsAndRejectsBeforeCreation(t *testing.T) {
-	entries, err := parseBatchEntries("a@example.com----old\nA@example.com----new", "", nil, mailRequestConfig{})
+	entries, err := parseBatchEntries("a@example.com----old\nA@example.com----new", "", nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(entries) != 1 || entries[0].Input["password"] != "new" {
 		t.Fatal(entries)
 	}
-	if _, err := parseBatchEntries("a@example.com----password\ninvalid", "", nil, mailRequestConfig{}); err == nil {
+	if _, err := parseBatchEntries("a@example.com----password\ninvalid", "", nil, ""); err == nil {
 		t.Fatal("invalid line silently dropped")
 	}
 }
@@ -102,7 +102,7 @@ func TestBatchStructuredReimportReplacesCredentials(t *testing.T) {
 		{name: "email_api_without_password", line: email + "----https://new-mail.example/messages", mailURL: "https://new-mail.example/messages"},
 		{name: "manual_totp_without_password", line: email + "--------GEZDGNBVGY3TQOJQ", totp: "GEZDGNBVGY3TQOJQ"},
 		{name: "password_without_mail_or_totp", line: email + "----New-fixture-password9!", password: "New-fixture-password9!"},
-		{name: "post_body_without_password", line: email + "----mailbox=synthetic-new-body", mailURL: "https://post-mail.example/messages", mailBody: "mailbox=synthetic-new-body", postURL: "https://post-mail.example/messages"},
+		{name: "post_body_without_password", line: email + "----mailbox=synthetic-new-body", mailBody: "mailbox=synthetic-new-body", postURL: "https://post-mail.example/messages"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, m := newMonitorTestServer(t)

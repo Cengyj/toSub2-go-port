@@ -20,7 +20,7 @@ func TestConsoleMailboxStatusEventsRemainPublicAndSanitized(t *testing.T) {
 	for _, status := range []string{"ready", "polling", "found", "error", "timeout"} {
 		message := ""
 		if status == "error" || status == "timeout" {
-			message = "mailbox unavailable api_key=fixture-mail-key code 123456"
+			message = "mailbox unavailable api_key=fixture-mail-key verification code 123456"
 		}
 		manager.Emit(jobs.JobEvent{JobID: job.ID, Stage: "email_otp", Status: jobs.StatusWaitingInput, Data: map[string]any{"mailStatus": status, "mailApiError": message, "providerResponse": "unlabelled-provider-token"}})
 		for _, method := range []string{"GET", "POST"} {

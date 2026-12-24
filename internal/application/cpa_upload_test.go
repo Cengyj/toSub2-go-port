@@ -23,6 +23,11 @@ func TestCPAWorkflowUploadUsesSavedGrantAndPreservesGateAndOutcome(t *testing.T)
 		t.Run(scenario, func(t *testing.T) {
 			var requests, gateCalls atomic.Int32
 			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/v0/management/auth-files/download") {
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = w.Write([]byte(`{"error":"file not found"}`))
+					return
+				}
 				requests.Add(1)
 				if r.Method != http.MethodPost || r.URL.Path != "/v0/management/auth-files" || r.Header.Get("Authorization") != "Bearer cpa-key-canary" || !strings.HasSuffix(r.URL.Query().Get("name"), ".json") {
 					t.Error("CPA upload used the wrong management request")
@@ -160,6 +165,11 @@ func TestCPAOptionalUploadCompletesReloginAndTOTPWorkflows(t *testing.T) {
 		t.Run(operationName, func(t *testing.T) {
 			var writes atomic.Int32
 			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/v0/management/auth-files/download") {
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = w.Write([]byte(`{"error":"file not found"}`))
+					return
+				}
 				writes.Add(1)
 				if r.Method != http.MethodPost || r.URL.Path != "/v0/management/auth-files" {
 					t.Error("workflow used a non-CPA upload endpoint")

@@ -45,8 +45,11 @@ func validateWorkflowUploadSettings(values map[string]any, method string) error 
 	if err != nil {
 		return err
 	}
-	if settings.target == jobs.UploadTargetCPA && method == jobs.AuthorizationMethodBPS {
-		return errors.New("CPA 仅支持 ChatGPT / Codex 授权，不能推送 BPS 授权")
+	if method == jobs.AuthorizationMethodBPS {
+		if settings.target == jobs.UploadTargetCPA {
+			return errors.New("CPA 仅支持 ChatGPT / Codex 授权，不能推送 BPS 授权")
+		}
+		return sub2api.ErrScopedBPS
 	}
 	return nil
 }

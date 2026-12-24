@@ -1,7 +1,6 @@
 package console
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -75,7 +74,7 @@ func TestMonitorZeroCooldownBypassesJobCooldownAndPendingRetry(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 	}))
 	defer remote.Close()
-	cfg := sub2api.Config{BaseURL: remote.URL, APIKey: "fixture-admin-key"}
+	cfg := sub2api.Config{BaseURL: remote.URL, APIKey: fixtureScopedKey}
 	if err := s.configureMonitor(cfg, true, false); err != nil {
 		t.Fatal(err)
 	}
@@ -92,22 +91,18 @@ func TestMonitorZeroCooldownBypassesJobCooldownAndPendingRetry(t *testing.T) {
 	manager.Cancel(job.ID)
 	manager.RecordAuthorization(job.ID, true, "", map[string]bool{"password": true})
 	manager.UpdateAutoRepair(job.ID, nil, sub2api.BackendIdentity(remote.URL), "previous attempt failed", false)
-	hooks := s.monitorHooks(cfg)
-	if d, err := hooks.Evaluate(context.Background(), job.Email, nil); err != nil || d.Action != sub2api.ActionStart {
-		t.Fatalf("recent job timestamp retained disabled cooldown: %v %v", d, err)
-	}
 	manager.Emit(jobs.JobEvent{JobID: job.ID, Status: jobs.StatusSucceeded})
 	manager.UpdateResult(job.ID, true, "")
 	manager.UpdateAutoRepair(job.ID, []int{7}, sub2api.BackendIdentity(remote.URL), "previous transfer failed", false)
 	if err := writeFlowExport(s.cfg.OutputRoot, job.ID, job.Email); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := hooks.RetryPending(context.Background()); err != nil || n != 1 {
-		t.Fatalf("disabled cooldown blocked pending transfer: %d %v", n, err)
+	if s.monitorHooks(cfg).PausedPending(t.Context()) != 1 {
+		t.Fatal("disabled cooldown released a historical transfer")
 	}
 	current, _ := manager.Get(job.ID)
-	if len(current.AutoRepairPendingAccountIDs) != 0 || current.AutoRepairLastSuccessAt == nil {
-		t.Fatal("pending transfer was not completed")
+	if len(current.AutoRepairPendingAccountIDs) != 1 || current.AutoRepairLastSuccessAt != nil {
+		t.Fatal("historical transfer evidence changed")
 	}
 }
 

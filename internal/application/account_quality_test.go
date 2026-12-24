@@ -523,13 +523,17 @@ func TestAccountQualityFailedAndDegradedProbesNeverReachSub2(t *testing.T) {
 			defer remote.Close()
 			ctx, gate, cleanup := c.NewUploadSession(t.Context(), []string{f.job.ID})
 			defer cleanup()
-			client := sub2api.New(sub2api.Config{BaseURL: remote.URL, APIKey: "synthetic-admin", BeforeAuthorizationSync: gate})
+			client := sub2api.New(sub2api.Config{BaseURL: remote.URL, APIKey: testSub2Key, BeforeAuthorizationSync: gate})
 			payload := map[string]any{"accounts": []any{f.account}}
 			_, err := client.Upload(ctx, payload)
 			if err == nil || remoteCalls.Load() != 0 || sub2api.IsMutationOutcomeUnknown(err) {
 				t.Fatal("failed preflight reached Sub2 or lost known non-mutation outcome", err)
 			}
-			if probes.Load() != 1 {
+			wantProbes := int32(1)
+			if method == jobs.AuthorizationMethodBPS {
+				wantProbes = 0
+			}
+			if probes.Load() != wantProbes {
 				t.Fatal("probe request was repeated or skipped")
 			}
 			after, _ := os.ReadFile(f.path)
@@ -558,14 +562,14 @@ func TestSavedAuthorizationUploadRequiresConfiguredGateWhenPolicyIsEnabled(t *te
 				w.Header().Set("Content-Type", "application/json")
 				if r.Method == http.MethodGet {
 					reads.Add(1)
-					_, _ = io.WriteString(w, `{"data":{"items":[],"pages":1,"total":0}}`)
+					_, _ = io.WriteString(w, scopedEmptyAccounts)
 				} else {
 					writes.Add(1)
-					_, _ = io.WriteString(w, `{"created":1}`)
+					_, _ = io.WriteString(w, scopedImportCreated)
 				}
 			}))
 			defer remote.Close()
-			job, err := f.manager.QueueOperation(f.job.ID, "relogin", map[string]any{"uploadAfterRelogin": true, "sub2apiConfig": map[string]any{"baseUrl": remote.URL, "adminApiKey": "synthetic-admin"}})
+			job, err := f.manager.QueueOperation(f.job.ID, "relogin", map[string]any{"uploadAfterRelogin": true, "sub2apiConfig": map[string]any{"baseUrl": remote.URL, "adminApiKey": testSub2Key}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -593,7 +597,7 @@ func TestSavedAuthorizationUploadRequiresConfiguredGateWhenPolicyIsEnabled(t *te
 			before, _ := os.ReadFile(f.path)
 			err = UploadSavedAuthorizationAtOrigin(t.Context(), f.store.Root, "https://chatgpt.com", f.manager, job, nil)
 			if scenario == "missing-disabled" {
-				if err != nil || writes.Load() != 1 || reads.Load() == 0 {
+				if err != nil || writes.Load() != 1 || reads.Load() != 0 {
 					t.Fatal("missing disabled policy broke existing upload", err)
 				}
 			} else {

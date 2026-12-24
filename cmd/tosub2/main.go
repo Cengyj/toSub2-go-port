@@ -23,6 +23,7 @@ import (
 	"tosub2-go-port/internal/jobs"
 	"tosub2-go-port/internal/jshost"
 	"tosub2-go-port/internal/logging"
+	"tosub2-go-port/internal/maintenance"
 	"tosub2-go-port/internal/protocol"
 	"tosub2-go-port/internal/store"
 )
@@ -45,13 +46,6 @@ func main() {
 	logger := logging.New()
 	rootCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
-	if handled, err := runCredentialImport(rootCtx, cfg, os.Stdout); handled {
-		if err != nil {
-			logger.Error("offline credential import failed", "error", err)
-			os.Exit(1)
-		}
-		return
-	}
 	if handled, err := runPlatformService(cfg, logger); handled {
 		if err != nil {
 			logger.Error("service operation failed", "error", err)
@@ -72,32 +66,99 @@ func main() {
 	}
 }
 
+// Both service and foreground entry points may log the returned error.
+// Retain causes (including joined shutdown failures) for errors.Is, but
+// never format an OS path or a component's untrusted diagnostic as a stage.
+type consoleStageError struct {
+	stage string
+	cause error
+}
+
+func (e *consoleStageError) Error() string {
+	switch {
+	case errors.Is(e.cause, context.DeadlineExceeded):
+		return e.stage + " (deadline exceeded)"
+	case errors.Is(e.cause, context.Canceled):
+		return e.stage + " (canceled)"
+	case errors.Is(e.cause, os.ErrPermission):
+		return e.stage + " (permission denied)"
+	case errors.Is(e.cause, os.ErrNotExist):
+		return e.stage + " (missing file)"
+	case errors.Is(e.cause, syscall.ENOSPC):
+		return e.stage + " (no space left)"
+	}
+	return e.stage
+}
+
+func (e *consoleStageError) Unwrap() error { return e.cause }
+
 // runConsole shares cancellation between signals and Windows Service Control.
 // ready is called only after bind, restore and startup.
-func runConsole(parent context.Context, cfg config.Config, logger *slog.Logger, ready func()) error {
+func runConsole(parent context.Context, cfg config.Config, logger *slog.Logger, ready func()) (resultErr error) {
 	rootCtx, cancelRoot := context.WithCancel(parent)
 	defer cancelRoot()
 	st, err := store.New(cfg.OutputRoot)
 	if err != nil {
-		return fmt.Errorf("store initialization failed: %w", err)
+		return &consoleStageError{"store initialization failed", err}
 	}
+	releaseInstance, err := maintenance.AcquireInstance(cfg.OutputRoot)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := releaseInstance(); err != nil {
+			resultErr = errors.Join(resultErr, &consoleStageError{"console instance lock release failed", err})
+		}
+	}()
 	listener, err := net.Listen("tcp", cfg.Addr())
 	if err != nil {
-		return fmt.Errorf("HTTP listener initialization failed: %w", err)
+		return &consoleStageError{"HTTP listener initialization failed", err}
 	}
 	defer listener.Close()
 	manager := jobs.NewManager(rootCtx, cfg.MaxActiveJobs, st, logger)
 	configureAccountOperationLease(cfg, manager)
 	runner, err := makeJobRunner(cfg, manager, logger)
 	if err != nil {
-		return err
+		return &consoleStageError{"job runner initialization failed", err}
 	}
 	manager.SetRunner(runner)
 	if err := manager.Restore(rootCtx); err != nil {
 		// Failed recovery must not replace original metadata with a partial snapshot.
-		return fmt.Errorf("job metadata restore failed: %w", err)
+		return &consoleStageError{"job metadata restore failed", err}
 	}
 	consoleServer := console.NewServer(cfg, manager, staticFiles, logger)
+	// Both exits own the same resources. A failed construction has no HTTP
+	// server or workers to stop, but may already have opened components.
+	shutdown := func(server *http.Server) error {
+		timeout := time.Duration(cfg.ShutdownTimeoutMS) * time.Millisecond
+		if timeout <= 0 {
+			timeout = 10 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		var failures []error
+		// Stop HTTP producers before closing the components they use. Keep
+		// the manager available until their final durable updates finish.
+		if server != nil {
+			if err := server.Shutdown(ctx); err != nil {
+				failures = append(failures, &consoleStageError{"HTTP shutdown failed", err})
+				if err := server.Close(); err != nil {
+					failures = append(failures, &consoleStageError{"HTTP close failed", err})
+				}
+			}
+		}
+		if err := consoleServer.CloseContext(ctx); err != nil {
+			failures = append(failures, &consoleStageError{"console resource shutdown failed", err})
+		}
+		if err := manager.Shutdown(ctx); err != nil {
+			failures = append(failures, &consoleStageError{"job manager shutdown failed", err})
+		}
+		return errors.Join(failures...)
+	}
+	if err := consoleServer.InitializationError(); err != nil {
+		cancelRoot()
+		return errors.Join(&consoleStageError{"console component initialization failed", err}, shutdown(nil))
+	}
 	// Install the persisted automatic-repair policy before admitting new work.
 	// Restored account records never resume an old authentication operation.
 	manager.Start()
@@ -106,6 +167,7 @@ func runConsole(parent context.Context, cfg config.Config, logger *slog.Logger, 
 	consoleServer.StartMonitor(monitorCtx)
 	consoleServer.StartAccountInsights(rootCtx)
 	consoleServer.StartAccountQuality(rootCtx)
+	consoleServer.StartInventory(rootCtx)
 	consoleServer.StartRecycleBin(rootCtx)
 	// Foreground metadata reads allow 120 seconds per upstream request, and
 	// uploads may process a batch sequentially. A global 60-second write deadline discarded valid
@@ -118,7 +180,7 @@ func runConsole(parent context.Context, cfg config.Config, logger *slog.Logger, 
 	}
 	serveDone := make(chan error, 1)
 	go func() { serveDone <- server.Serve(listener) }()
-	logger.Info("toSub2 Go console listening", "addr", cfg.Addr(), "outputRoot", cfg.OutputRoot)
+	logger.Info("toSub2 Go console listening", "addr", cfg.Addr())
 	if cfg.Host != "localhost" && (net.ParseIP(cfg.Host) == nil || !net.ParseIP(cfg.Host).IsLoopback()) {
 		logger.Warn("console is listening on a non-loopback interface; use a trusted LAN and never expose it directly to the public Internet")
 	}
@@ -132,28 +194,12 @@ func runConsole(parent context.Context, cfg config.Config, logger *slog.Logger, 
 		cancelRoot()
 	}
 	stopMonitor()
-	timeout := time.Duration(cfg.ShutdownTimeoutMS) * time.Millisecond
-	if timeout <= 0 {
-		timeout = 10 * time.Second
-	}
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	var closeErrors []error
-	if err := server.Shutdown(shutdownCtx); err != nil {
-		_ = server.Close()
-		closeErrors = append(closeErrors, fmt.Errorf("HTTP shutdown: %w", err))
-	}
-	if err := consoleServer.CloseContext(shutdownCtx); err != nil {
-		closeErrors = append(closeErrors, fmt.Errorf("console resource shutdown: %w", err))
-	}
-	if err := manager.Shutdown(shutdownCtx); err != nil {
-		closeErrors = append(closeErrors, fmt.Errorf("job manager shutdown: %w", err))
-	}
+	closeErr := shutdown(server)
 	if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
-		closeErrors = append(closeErrors, fmt.Errorf("HTTP server stopped: %w", serveErr))
+		closeErr = errors.Join(closeErr, &consoleStageError{"HTTP server stopped", serveErr})
 	}
 	logger.Info("toSub2 stopped")
-	return errors.Join(closeErrors...)
+	return closeErr
 }
 
 func randomStrongPassword() (string, error) {

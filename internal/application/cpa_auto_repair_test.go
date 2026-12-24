@@ -19,17 +19,16 @@ import (
 )
 
 func TestCPAAutomaticReloginRetainsGrantAndRechecksUploadPolicy(t *testing.T) {
-	for _, scenario := range []string{"success", "disabled", "new-plan", "gate-policy-change", "identity", "unknown", "permanent-auth", "remote-disabled", "remote-missing", "remote-recovered", "remote-plan", "remote-identity", "remote-read-failed", "read-policy-change", "read-quality-change"} {
+	for _, scenario := range []string{"success", "disabled", "new-plan", "gate-policy-change", "identity", "unknown", "permanent-auth", "remote-disabled", "remote-missing", "remote-removed-during-gate", "remote-recovered", "remote-plan", "remote-identity", "remote-read-failed", "read-policy-change", "read-quality-change"} {
 		t.Run(scenario, func(t *testing.T) {
 			manager, _, initial, root := workflowPanicFixture(t)
-			stableFile, err := cpa.BuildAuthFile(map[string]any{"platform": "openai", "type": "oauth", "credentials": map[string]any{
-				"email": initial.Email, "client_id": protocol.DefaultCodexClientID, "access_token": "old-access", "refresh_token": "old-refresh", "chatgpt_account_id": "workspace-cpa",
-			}})
-			if err != nil {
-				t.Fatal(err)
+			legacy := cpa.LegacyAuthFilename(initial.Email, "workspace-cpa")
+			filename := legacy
+			if scenario == "success" {
+				filename = initial.Email + ".json"
 			}
 			var writes, reads atomic.Int32
-			var qualityRequired atomic.Bool
+			var qualityRequired, removed atomic.Bool
 			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodGet && r.URL.Path == "/v0/management/auth-files" {
 					reads.Add(1)
@@ -39,7 +38,7 @@ func TestCPAAutomaticReloginRetainsGrantAndRechecksUploadPolicy(t *testing.T) {
 						_, _ = w.Write([]byte(`{"error":"private-remote-status-canary"}`))
 						return
 					}
-					entry := map[string]any{"name": stableFile.Filename, "type": "codex", "status": "error", "status_message": "invalid_grant", "email": initial.Email, "account_id": "workspace-cpa", "plan_type": "plus"}
+					entry := map[string]any{"name": filename, "note": legacy, "type": "codex", "status": "error", "status_message": "invalid_grant", "email": initial.Email, "account_id": "workspace-cpa", "plan_type": "plus"}
 					switch scenario {
 					case "remote-disabled":
 						entry["disabled"] = true
@@ -61,8 +60,17 @@ func TestCPAAutomaticReloginRetainsGrantAndRechecksUploadPolicy(t *testing.T) {
 					_ = json.NewEncoder(w).Encode(map[string]any{"files": files})
 					return
 				}
+				if r.Method == http.MethodGet && r.URL.Path == "/v0/management/auth-files/download" {
+					if removed.Load() {
+						w.WriteHeader(http.StatusNotFound)
+						_, _ = w.Write([]byte(`{"error":"file not found"}`))
+						return
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"type": "codex", "note": legacy, "email": initial.Email, "account_id": "workspace-cpa"})
+					return
+				}
 				writes.Add(1)
-				if r.Method != http.MethodPost || r.URL.Path != "/v0/management/auth-files" {
+				if r.Method != http.MethodPost || r.URL.Path != "/v0/management/auth-files" || r.URL.Query().Get("name") != filename {
 					t.Error("automatic CPA repair used a non-CPA endpoint")
 				}
 				w.Header().Set("Content-Type", "application/json")
@@ -76,6 +84,9 @@ func TestCPAAutomaticReloginRetainsGrantAndRechecksUploadPolicy(t *testing.T) {
 			policy := jobs.AutoRepairPolicy{Enabled: true, Backend: "cpa-backend", ExcludedPlanTypes: []string{"free"}}
 			manager.SetCPAAutoRepairPolicy(policy)
 			manager.SetAuthorizationSyncCheck(func(context.Context, string, map[string]any) error {
+				if scenario == "remote-removed-during-gate" {
+					removed.Store(true)
+				}
 				if qualityRequired.Load() {
 					return &sub2api.AuthorizationGateError{Reason: "settings"}
 				}
@@ -113,10 +124,14 @@ func TestCPAAutomaticReloginRetainsGrantAndRechecksUploadPolicy(t *testing.T) {
 				return UploadSavedAuthorizationAtOrigin(ctx, root, "https://chatgpt.com", manager, active, nil)
 			}
 			manager.SetRunner(ReloginUploadRunner(manager, operation, upload))
-			_, err = manager.QueueCPAAutoRepair(initial.ID, "cpa-backend", map[string]any{
+			input := map[string]any{
 				"cpaRepairAccountId": "workspace-cpa",
 				"cpaConfig":          map[string]any{"baseUrl": remote.URL, "adminApiKey": "synthetic-cpa-key"},
-			}, "plus")
+			}
+			if filename != legacy {
+				input["cpaRepairFilename"] = filename
+			}
+			_, err := manager.QueueCPAAutoRepair(initial.ID, "cpa-backend", input, "plus")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -146,7 +161,7 @@ func TestCPAAutomaticReloginRetainsGrantAndRechecksUploadPolicy(t *testing.T) {
 			if scenario == "unknown" {
 				wantWrites, wantUpload = 1, "unknown"
 			}
-			if scenario == "read-quality-change" {
+			if scenario == "read-quality-change" || scenario == "remote-removed-during-gate" {
 				wantUpload = "failed"
 			}
 			if writes.Load() != wantWrites || current.ReloginUploadStatus != wantUpload || current.AutoRepairSyncPaused != (scenario != "success") || (current.AutoRepairLastSuccessAt != nil) != (scenario == "success") {
@@ -159,8 +174,8 @@ func TestCPAAutomaticReloginRetainsGrantAndRechecksUploadPolicy(t *testing.T) {
 			if reads.Load() != wantReads || strings.Contains(current.ReloginUploadError, "private-remote-status-canary") {
 				t.Fatal("automatic upload did not recheck remote state or exposed remote diagnostics")
 			}
-			input, _ := manager.InputCopy(initial.ID)
-			if input["cpaConfig"] != nil || input["cpaRepairAccountId"] != nil {
+			input, _ = manager.InputCopy(initial.ID)
+			if input["cpaConfig"] != nil || input["cpaRepairAccountId"] != nil || input["cpaRepairFilename"] != nil {
 				t.Fatal("completed repair retained private upload inputs")
 			}
 		})

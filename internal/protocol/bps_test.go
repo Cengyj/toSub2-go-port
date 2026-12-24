@@ -60,6 +60,8 @@ func (b *bpsFixture) request(_ context.Context, r transport.Request) (*transport
 			b.t.Fatal("BPS password lost Sentinel context")
 		}
 		return result(map[string]any{"continue_url": "https://auth.example.test/mfa-challenge/fixture", "page": map[string]any{"type": "mfa_challenge"}, "oai-client-auth-session": map[string]any{"mfa_factors": []any{map[string]any{"id": "fixture", "factor_type": "totp"}}}})
+	case "/api/accounts/client_auth_session_dump":
+		return result(emailOnlySessionFixture("owner@example.test"))
 	case "/api/accounts/mfa/issue_challenge":
 		return result(map[string]any{})
 	case "/api/accounts/mfa/verify":

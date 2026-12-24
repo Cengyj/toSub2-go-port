@@ -118,7 +118,8 @@ for(const job of jobs){
  assert(row&&typeof row.props.onViewQuality==="function"&&!find(tree,"AccountQualityDialog"),"row detail entry or initial dialog state missing");
  const before=requests.length;row.props.onViewQuality();tree=render();
  const dialog=find(tree,"AccountQualityDialog");
- assert(dialog&&dialog.props.job.id===job.id&&dialog.props.job.email===job.email,"detail opened a different account or stale identity");
+ assert(dialog&&dialog.props.subject.id===job.id&&dialog.props.subject.email===job.email&&dialog.props.subject.authorizationMethod===job.authorizationMethod&&!dialog.props.subject.id.includes(":"),"detail opened a different account, typed inventory ID, or stale authorization identity");
+ assert(dialog.props.subject===job&&dialog.props.quality&&typeof dialog.props.quality.reload==="function","read-only detail lost its original account or query history provider");
  assert(typeof dialog.props.onCheck==="function"&&requests.length===before,"opening App details submitted a probe");
  dialog.props.onClose();tree=render();
  assert(!find(tree,"AccountQualityDialog")&&requests.length===before,"closing App details submitted work or retained the dialog");

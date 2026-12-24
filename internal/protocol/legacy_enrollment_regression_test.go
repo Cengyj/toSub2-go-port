@@ -171,6 +171,9 @@ func TestLegacyAddPasswordReauthenticationEmailOTP(t *testing.T) {
 		if stage != "email_otp" || index >= len(stages) {
 			return "", errors.New("unexpected input")
 		}
+		if !strings.Contains(prompt, []string{"添加密码前", "已请求重发", "邮箱验证码未通过"}[index]) {
+			t.Fatalf("email prompt lost enrollment, explicit resend or rejection context: %q", prompt)
+		}
 		v := stages[index]
 		index++
 		return v, nil
@@ -182,7 +185,7 @@ func TestLegacyAddPasswordReauthenticationEmailOTP(t *testing.T) {
 	}, BeforeEmailOTP: func(context.Context) error { baselines++; return nil }, EmailOTPRequested: func(time.Time) { requested++ }})
 	f.checkpoint.Stage = "phone_required"
 	f.checkpoint.OAuth = map[string]any{"state": "stale", "codeVerifier": "stale"}
-	if err := f.AddPassword(context.Background(), password, resultPath); err != nil {
+	if _, err := f.AddPassword(context.Background(), password, resultPath); err != nil {
 		t.Fatal(err)
 	}
 	if index != 3 || proofs != 3 || requested != 2 || calls["/api/accounts/password/add"] != 1 || calls["/reset-password/new-password"] != 1 {

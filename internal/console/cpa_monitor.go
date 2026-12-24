@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"tosub2-go-port/internal/accountplan"
+	"tosub2-go-port/internal/application"
 	"tosub2-go-port/internal/cpa"
 	"tosub2-go-port/internal/jobs"
 )
@@ -101,9 +102,16 @@ func (s *Server) updateCPAAutoRepairPolicyLocked() {
 	if s.jobs == nil {
 		return
 	}
+	enabled, excluded := s.cpa.MonitorEnabled && s.poolMonitorAllows("cpa"), s.cpa.ExcludedPlanTypes
+	if snapshot := s.poolSnapshot.Load(); snapshot != nil && snapshot.settings.Version == 3 {
+		gate := s.poolMonitorGate.Load()
+		policy := snapshot.settings.AutomationPolicies["cpa"]
+		enabled = snapshot.valid && gate != nil && gate.Pipeline && gate.Enabled && gate.Target == "cpa" && policy.AutoReloginEnabled
+		excluded = policy.ExcludedPlanTypes
+	}
 	s.jobs.SetCPAAutoRepairPolicy(jobs.AutoRepairPolicy{
-		Enabled: s.cpa.MonitorEnabled && s.cpaConfiguredLocked() && !s.cpaMonitor.closed && s.poolMonitorAllows("cpa"),
-		Backend: cpaAutoRepairBackend(s.cpaConfigLocked()), ExcludedPlanTypes: s.cpa.ExcludedPlanTypes,
+		Enabled: enabled && s.cpaConfiguredLocked() && !s.cpaMonitor.closed,
+		Backend: cpaAutoRepairBackend(s.cpaConfigLocked()), ExcludedPlanTypes: excluded,
 	})
 }
 
@@ -111,7 +119,8 @@ func (s *Server) publicCPAMonitorState() map[string]any {
 	s.cpaMu.Lock()
 	defer s.cpaMu.Unlock()
 	var next, last *time.Time
-	if s.cpaMonitor.nextCheckAt != nil && s.cpa.MonitorEnabled && s.cpaConfiguredLocked() && !s.cpaMonitor.closed {
+	scheduled := s.poolPipeline == nil || s.poolPipeline.SchedulerRunning()
+	if scheduled && s.cpaMonitor.nextCheckAt != nil && s.cpa.MonitorEnabled && s.cpaConfiguredLocked() && !s.cpaMonitor.closed {
 		value := *s.cpaMonitor.nextCheckAt
 		next = &value
 	}
@@ -121,7 +130,7 @@ func (s *Server) publicCPAMonitorState() map[string]any {
 	}
 	persistence, configurationError := "memory_only", s.cpa.loadError
 	if s.cpa.persistent {
-		persistence = "secure"
+		persistence = "plaintext"
 	}
 	if s.cpaMonitor.uncertain {
 		configurationError = "CPA 配置持久化未确认，自动修复已暂停；请核对后重新保存"
@@ -155,28 +164,53 @@ func (s *Server) cpaMonitorAPI(w http.ResponseWriter, r *http.Request) {
 		_, err := s.cpaMonitorCheck(r.Context())
 		if err != nil {
 			status, message := http.StatusBadGateway, cpa.SafeListError(err)
-			for _, known := range []error{errCPAMonitorDisabled, errCPAMonitorBusy, errCPAMonitorChanged} {
+			outcome, uncertain := "unknown", true
+			for _, known := range []error{errCPAMonitorDisabled, errCPAMonitorBusy, errCPAMonitorChanged, errMonitorInterlock} {
 				if errors.Is(err, known) {
 					status, message = http.StatusConflict, known.Error()
+					if known != errCPAMonitorChanged {
+						outcome, uncertain = "failed", false
+					}
 					break
 				}
 			}
-			state := s.publicCPAMonitorState()
+			state := s.legacyMonitorView(r.Context(), s.publicCPAMonitorState())
 			state["error"] = message
 			// Queue admission may have completed before a later read/cancel fails.
 			// The UI must refresh state instead of automatically repeating this POST.
-			state["outcome"], state["uncertain"] = "unknown", true
+			state["outcome"], state["uncertain"] = outcome, uncertain
 			writeJSON(w, status, state)
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, s.publicCPAMonitorState())
+	writeJSON(w, http.StatusOK, s.legacyMonitorView(r.Context(), s.publicCPAMonitorState()))
 }
 
 func (s *Server) cpaMonitorCheck(parent context.Context) (summary cpaMonitorSummary, err error) {
+	release, err := s.maintenance.Enter()
+	if err != nil {
+		// StopAdmission also rejects reads after shutdown. Preserve the
+		// monitor's terminal result without admitting any more work.
+		s.cpaMu.Lock()
+		closed := s.cpaMonitor.closed
+		s.cpaMu.Unlock()
+		if closed {
+			return summary, errCPAMonitorDisabled
+		}
+		return summary, err
+	}
+	defer release()
 	if parent == nil {
 		parent = context.Background()
 	}
+	if !s.poolMonitorAllows("cpa") {
+		return summary, errCPAMonitorDisabled
+	}
+	end, err := s.guardAccountMonitor(parent, "cpa")
+	if err != nil {
+		return summary, err
+	}
+	defer end()
 	s.cpaMu.Lock()
 	if s.cpaMonitor.closed || !s.cpa.MonitorEnabled || !s.cpaConfiguredLocked() || !s.poolMonitorAllows("cpa") {
 		s.cpaMu.Unlock()
@@ -225,6 +259,10 @@ func (s *Server) cpaMonitorCheck(parent context.Context) (summary cpaMonitorSumm
 			summary.Missing++
 			continue
 		}
+		if application.CheckInventoryOwnership(ctx, s.inventory, "cpa", cfg.BaseURL, job.Email, remote.Filename) != nil {
+			summary.Ineligible++
+			continue
+		}
 		if seen[job.ID] {
 			summary.Busy++
 			continue
@@ -245,7 +283,7 @@ func (s *Server) cpaMonitorCheck(parent context.Context) (summary cpaMonitorSumm
 			summary.Cooldown++
 			continue
 		}
-		if !s.cpaRepairEligible(ctx, job) {
+		if !s.accountAutoRepairEligible(ctx, job) {
 			summary.Ineligible++
 			continue
 		}
@@ -254,10 +292,8 @@ func (s *Server) cpaMonitorCheck(parent context.Context) (summary cpaMonitorSumm
 			summary.Ineligible++
 			continue
 		}
-		var identity struct {
-			AccountID string `json:"account_id"`
-		}
-		if json.Unmarshal(prepared.file.Data, &identity) != nil || !remote.MatchesIdentity(job.Email, identity.AccountID) || remote.Filename != prepared.file.Filename {
+		matches, err := application.MatchCPARepair(ctx, s.inventory, cfg.BaseURL, prepared.account, remote, job.Email, prepared.file.AccountID)
+		if err != nil || !matches {
 			summary.Ineligible++
 			continue
 		}
@@ -268,7 +304,7 @@ func (s *Server) cpaMonitorCheck(parent context.Context) (summary cpaMonitorSumm
 		}
 		seen[job.ID] = true
 		values := map[string]any{"uploadTarget": jobs.UploadTargetCPA, "uploadAfterRelogin": true,
-			"authorizationMethod": jobs.AuthorizationMethodChatGPT, "cpaRepairAccountId": identity.AccountID,
+			"authorizationMethod": jobs.AuthorizationMethodChatGPT, "cpaRepairAccountId": prepared.file.AccountID, "cpaRepairFilename": remote.Filename,
 			"cpaConfig": map[string]any{"baseUrl": cfg.BaseURL, "adminApiKey": cfg.APIKey, "priority": cfg.Priority, "weight": cfg.EffectiveWeight()}}
 		s.cpaMu.Lock()
 		if s.cpaMonitor.closed || !s.cpa.MonitorEnabled || !s.cpaConfiguredLocked() || !s.poolMonitorAllows("cpa") || s.cpa.Revision != revision || ctx.Err() != nil {
@@ -297,35 +333,14 @@ func (s *Server) findCPAMonitorJob(ctx context.Context, remote cpa.RemoteAuthFil
 			break
 		}
 		prepared, err := s.prepareCPAAccount(ctx, job)
-		if err == nil && prepared.file.Filename == remote.Filename {
+		if err != nil {
+			continue
+		}
+		if prepared.file.Filename == remote.Filename || remote.MatchesIdentity(job.Email, prepared.file.AccountID, "") {
 			return job, true
 		}
 	}
 	return nil, false
-}
-
-func (s *Server) cpaRepairEligible(ctx context.Context, job *jobs.Job) bool {
-	method, err := jobs.NormalizeAuthorizationMethod(job.AuthorizationMethod)
-	if err != nil || method != jobs.AuthorizationMethodChatGPT {
-		return false
-	}
-	input, _ := s.jobs.InputCopy(job.ID)
-	password, _ := input["password"].(string)
-	mail, _ := input["mailApiUrl"].(string)
-	totp, _ := input["totpSecret"].(string)
-	if saved, err := s.jobs.LoadCredentialsContext(ctx, job.ID); err == nil {
-		if password == "" {
-			password = saved.Password
-		}
-		if mail == "" {
-			mail = saved.MailAPIURL
-		}
-		if totp == "" {
-			totp = saved.TOTPSecret
-		}
-	}
-	eligible, _ := repairEligibility(job, password != "", mail != "", totp != "")
-	return eligible && (!job.TOTPKnownEnabled || totp != "")
 }
 
 func (s *Server) startCPAMonitor(parent context.Context) {

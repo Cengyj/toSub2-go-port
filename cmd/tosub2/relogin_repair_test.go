@@ -16,10 +16,20 @@ import (
 	"tosub2-go-port/internal/store"
 )
 
+func writeReloginAccountState(w http.ResponseWriter, status string, schedulable bool) {
+	account := map[string]any{"id": 9, "platform": "openai", "type": "oauth", "status": status, "schedulable": schedulable}
+	_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": account})
+}
+
 // Exercise the actual uploader through the manual reauthorization workflow.
 // The remote service and grant are synthetic; no authentication is performed.
 func TestReloginUploadRepairsRemoteErrorWithoutDiscardingSavedGrant(t *testing.T) {
-	for _, scenario := range []string{"success", "clear-rejected", "clear-unknown", "schedule-rejected", "schedule-unknown"} {
+	const (
+		importCall = "POST /api/v1/admin/accounts/import/codex-session"
+		detailCall = "GET /api/v1/admin/accounts/9"
+		clearCall  = "POST /api/v1/admin/accounts/9/clear-error"
+	)
+	for _, scenario := range []string{"success", "paused", "import-rejected", "import-unknown", "clear-rejected", "clear-committed-response-lost", "clear-unconfirmed"} {
 		t.Run(scenario, func(t *testing.T) {
 			st, err := store.New(t.TempDir())
 			if err != nil {
@@ -33,48 +43,66 @@ func TestReloginUploadRepairsRemoteErrorWithoutDiscardingSavedGrant(t *testing.T
 				t.Fatal(err)
 			}
 			calls := []string{}
-			remote := map[string]any{"id": 9, "platform": "openai", "type": "oauth", "status": "error", "schedulable": false,
-				"error_message": "upstream returned 401",
-				"extra":         map[string]any{"custom": "preserved"},
-				"credentials":   map[string]any{"email": job.Email, "access_token": "old-fixture-grant"}}
+			remoteStatus := "error"
+			if scenario == "paused" {
+				remoteStatus = "active"
+			}
+			remoteGrant := "old-fixture-grant"
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				calls = append(calls, r.Method+" "+r.URL.Path)
-				w.Header().Set("Content-Type", "application/json")
-				switch r.Method + " " + r.URL.Path {
-				case "GET /api/v1/admin/accounts":
-					_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"items": []any{remote}, "pages": 1, "total": 1}})
-				case "GET /api/v1/admin/accounts/9":
-					_ = json.NewEncoder(w).Encode(map[string]any{"data": remote})
-				case "PUT /api/v1/admin/accounts/9":
-					var body map[string]any
-					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-						t.Error(err)
-					}
-					creds, _ := body["credentials"].(map[string]any)
-					if len(body) != 2 || creds["access_token"] != "new-fixture-grant" {
-						t.Error("did not update fresh authorization with configuration-preserving payload")
-					}
-					_ = json.NewEncoder(w).Encode(map[string]any{"data": remote})
-				case "POST /api/v1/admin/accounts/9/clear-error", "POST /api/v1/admin/accounts/9/schedulable":
-					failing := (strings.HasPrefix(scenario, "clear-") && strings.HasSuffix(r.URL.Path, "clear-error")) ||
-						(strings.HasPrefix(scenario, "schedule-") && strings.HasSuffix(r.URL.Path, "schedulable"))
-					if failing {
-						if strings.HasSuffix(scenario, "unknown") {
-							w.WriteHeader(http.StatusBadGateway)
-						} else {
-							w.WriteHeader(http.StatusForbidden)
-						}
-						_, _ = w.Write([]byte(`{"message":"remote-private-canary"}`))
+				call := r.Method + " " + r.URL.Path
+				calls = append(calls, call)
+				if r.Header.Get("x-api-key") != testSub2Key {
+					t.Error("missing scoped management key")
+				}
+				switch call {
+				case detailCall:
+					writeReloginAccountState(w, remoteStatus, false)
+					return
+				case clearCall:
+					switch scenario {
+					case "clear-rejected":
+						http.Error(w, "response-private-canary", http.StatusForbidden)
+						return
+					case "clear-unconfirmed":
+						http.Error(w, "response-private-canary", http.StatusBadGateway)
 						return
 					}
-					_, _ = w.Write([]byte(`{"success":true}`))
+					remoteStatus = "active"
+					if scenario == "clear-committed-response-lost" {
+						http.Error(w, "response-private-canary", http.StatusBadGateway)
+						return
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"id": 9, "status": remoteStatus}})
+					return
+				case importCall:
 				default:
-					t.Error("unexpected mutation or creation", r.Method, r.URL.Path)
+					t.Error("unexpected management request", call)
+					http.NotFound(w, r)
+					return
+				}
+				var body struct {
+					Content        string
+					UpdateExisting bool `json:"update_existing"`
+				}
+				var creds map[string]any
+				if json.NewDecoder(r.Body).Decode(&body) != nil || json.Unmarshal([]byte(body.Content), &creds) != nil ||
+					!body.UpdateExisting || creds["email"] != job.Email || creds["access_token"] != "new-fixture-grant" || creds["refresh_token"] != "new-fixture-refresh" {
+					t.Error("missing fresh authorization or server-side identity check")
 					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				switch scenario {
+				case "import-rejected":
+					w.WriteHeader(http.StatusForbidden)
+				case "import-unknown":
+					w.WriteHeader(http.StatusBadGateway)
+				default:
+					remoteGrant = creds["access_token"].(string)
+					_, _ = w.Write([]byte(scopedImportUpdated))
 				}
 			}))
 			defer server.Close()
-			job, err = m.QueueOperation(job.ID, "relogin", map[string]any{"uploadAfterRelogin": true, "sub2apiConfig": map[string]any{"baseUrl": server.URL, "adminApiKey": "fixture-key"}})
+			job, err = m.QueueOperation(job.ID, "relogin", map[string]any{"uploadAfterRelogin": true, "sub2apiConfig": map[string]any{"baseUrl": server.URL, "adminApiKey": testSub2Key}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -85,7 +113,7 @@ func TestReloginUploadRepairsRemoteErrorWithoutDiscardingSavedGrant(t *testing.T
 				if err != nil {
 					return err
 				}
-				err = dir.WriteJSON(ctx, "sub2api-import-oauth.json", map[string]any{"type": "sub2api-data", "accounts": []any{map[string]any{"platform": "openai", "type": "oauth", "credentials": map[string]any{"email": active.Email, "access_token": "new-fixture-grant"}}}})
+				err = dir.WriteJSON(ctx, "sub2api-import-oauth.json", map[string]any{"type": "sub2api-data", "accounts": []any{map[string]any{"platform": "openai", "type": "oauth", "credentials": map[string]any{"email": active.Email, "access_token": "new-fixture-grant", "refresh_token": "new-fixture-refresh"}}}})
 				if err == nil {
 					m.UpdateResult(active.ID, true, "fresh authorization saved")
 				}
@@ -99,18 +127,30 @@ func TestReloginUploadRepairsRemoteErrorWithoutDiscardingSavedGrant(t *testing.T
 				t.Fatal(err)
 			}
 			state, _ := m.Get(job.ID)
-			wantStatus := "succeeded"
-			if strings.HasSuffix(scenario, "rejected") {
-				wantStatus = "failed"
-			} else if strings.HasSuffix(scenario, "unknown") {
-				wantStatus = "unknown"
-			}
-			wantCalls := []string{"GET /api/v1/admin/accounts", "GET /api/v1/admin/accounts/9", "PUT /api/v1/admin/accounts/9", "POST /api/v1/admin/accounts/9/clear-error"}
-			if !strings.HasPrefix(scenario, "clear-") {
-				wantCalls = append(wantCalls, "POST /api/v1/admin/accounts/9/schedulable")
+			wantStatus, wantRemoteStatus, wantGrant := "succeeded", "active", "new-fixture-grant"
+			wantCalls := []string{importCall, detailCall, clearCall}
+			switch scenario {
+			case "paused":
+				wantCalls = []string{importCall, detailCall}
+			case "import-rejected", "import-unknown":
+				wantCalls = []string{importCall}
+				wantStatus, wantRemoteStatus, wantGrant = "failed", "error", "old-fixture-grant"
+				if scenario == "import-unknown" {
+					wantStatus = "unknown"
+				}
+			case "clear-rejected":
+				wantStatus, wantRemoteStatus = "recovery_unconfirmed", "error"
+			case "clear-unconfirmed":
+				wantStatus, wantRemoteStatus = "recovery_unconfirmed", "error"
+				wantCalls = append(wantCalls, detailCall)
+			case "clear-committed-response-lost":
+				wantCalls = append(wantCalls, detailCall)
 			}
 			if state.ReloginUploadStatus != wantStatus || !state.ResultSaved || !state.ReloginAuthorizationSaved || !reflect.DeepEqual(calls, wantCalls) {
 				t.Fatalf("sync=%s want=%s grantSaved=%t freshGrant=%t calls=%v", state.ReloginUploadStatus, wantStatus, state.ResultSaved, state.ReloginAuthorizationSaved, calls)
+			}
+			if remoteStatus != wantRemoteStatus || remoteGrant != wantGrant {
+				t.Fatalf("unexpected remote state after sync: status=%s freshGrant=%t", remoteStatus, remoteGrant == "new-fixture-grant")
 			}
 			if strings.Contains(state.ReloginUploadError, "private-canary") {
 				t.Fatal("remote response exposed")

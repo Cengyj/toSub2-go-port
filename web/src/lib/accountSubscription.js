@@ -1,6 +1,7 @@
 import { normalizeAccountPlan } from "./console.js";
 import { formatInsightDate } from "./accountInsights.js";
 import { compareRequestTime, describeAccountRequestStatuses } from "./accountHTTP.js";
+import { credentialResponseIsCurrent, inventorySubject, isCredentialSubject, sameAccountOperation } from "./accountSubject.js";
 
 // Query failures affect presentation only. The saved plan remains available to
 // workflows that require the last verified authorization or subscription.
@@ -30,11 +31,18 @@ export function describeSubscriptionObservation(job) {
 
 export function subscriptionJobMatches(job, expected) {
   const sameEmail = typeof job?.email === "string" && job.email.trim().toLowerCase() === String(expected.email || "").trim().toLowerCase();
-  return Boolean(job && job.id === expected.id && sameEmail && job.authorizationMethod === expected.authorizationMethod);
+  return Boolean(job && job.id === expected.id && sameEmail && job.authorizationMethod === expected.authorizationMethod
+    && (!isCredentialSubject(expected) || isCredentialSubject(job) && job.generation === expected.generation
+      && job.workspace === expected.workspace && job.userId === expected.userId
+      && typeof expected.authorizationRevision === "string" && Boolean(expected.authorizationRevision) && job.authorizationRevision === expected.authorizationRevision));
 }
 
 export function subscriptionResponseIsCurrent(job, submitted, latest) {
   if (!latest || !subscriptionJobMatches(job, latest)) return false;
+  if (isCredentialSubject(submitted)) return isCredentialSubject(job) && job.generation === submitted.generation
+    && job.authorizationRevision === submitted.authorizationRevision
+    && Number.isSafeInteger(job.revision) && job.revision > submitted.revision && job.revision >= latest.revision;
+  if (!sameAccountOperation(job, latest) || !sameAccountOperation(submitted, latest)) return false;
   const latestAt = Date.parse(latest.updatedAt), responseAt = Date.parse(job.updatedAt);
   if (Number.isFinite(latestAt)) return Number.isFinite(responseAt) && compareRequestTime(job.updatedAt, latest.updatedAt) >= 0;
   // Older servers may omit version times. Never overwrite a changed row when
@@ -52,6 +60,19 @@ export function subscriptionWarnings(values) {
 }
 
 export function validateSubscriptionRefresh(data, expected) {
+  if (isCredentialSubject(expected)) {
+    const item = data?.item, subscription = data?.subscription;
+    const plan = normalizeAccountPlan(subscription?.planType);
+    if (!credentialResponseIsCurrent(item, expected) || subscription?.identityVerified !== true || !expected.workspace || subscription.accountId !== expected.workspace
+      || plan === "unknown" || normalizeAccountPlan(item.plan) !== plan
+      || !subscription.observedAt || !Number.isFinite(Date.parse(subscription.observedAt))
+      || Date.parse(item.subscriptionPlanCheckedAt) !== Date.parse(subscription.observedAt)
+      || typeof subscription.source !== "string" || !subscription.source.trim()
+      || item.subscriptionPlanSource !== subscription.source || !Array.isArray(data.warnings)) {
+      throw new Error("套餐刷新响应未能核实凭证身份、授权代际或查询时间，已保留上次结果。");
+    }
+    return { ...data, subject: inventorySubject(item) };
+  }
   const job = data?.job, subscription = data?.subscription;
   const plan = normalizeAccountPlan(subscription?.planType);
   if (!subscriptionJobMatches(job, expected)

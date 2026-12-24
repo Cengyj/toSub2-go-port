@@ -41,7 +41,7 @@ func TestTOTPActionAPIRejectsNonBooleanOptionsBeforeMutation(t *testing.T) {
 		if batch {
 			mode = "batch"
 		}
-		for _, field := range []string{"resetTotp", "logoutAllDevicesAfterTotp", "reloginAfterTotp", "uploadAfterTotp"} {
+		for _, field := range []string{"resetTotp", "logoutAllDevicesAfterTotp", "reloginAfterTotp", "uploadAfterTotp", "requirePasswordLogin"} {
 			for _, value := range invalid {
 				t.Run(mode+"/"+field+"/"+value.name, func(t *testing.T) {
 					s, m := newMonitorTestServer(t)
@@ -74,7 +74,7 @@ func TestTOTPWorkflowAPIValidatesDependenciesBeforeQueueing(t *testing.T) {
 				m.SetCredentialStore(credentials.NewMemoryStore())
 				j := importTOTPActionFixture(t, m, "workflow-options", true)
 				body := map[string]any{"resetTotp": true, "logoutAllDevicesAfterTotp": true, "reloginAfterTotp": true, "uploadAfterTotp": true}
-				cfg := map[string]any{"baseUrl": "https://workflow-sub2.example.test", "adminApiKey": "workflow-API-key-canary", "groupIds": []string{"11"}, "priority": "0"}
+				cfg := map[string]any{"baseUrl": "https://workflow-sub2.example.test", "adminApiKey": fixtureScopedKey, "groupIds": []string{"11"}, "priority": "0"}
 				body["sub2apiConfig"] = cfg
 				switch scenario {
 				case "upload-without-relogin":
@@ -107,11 +107,11 @@ func TestTOTPWorkflowAPIValidatesDependenciesBeforeQueueing(t *testing.T) {
 							t.Fatal("workflow selection not persisted", required)
 						}
 					}
-					if strings.Contains(string(metadata), "workflow-API-key-canary") || strings.Contains(string(metadata), "workflow-sub2.example.test") {
+					if strings.Contains(string(metadata), fixtureScopedKey) || strings.Contains(string(metadata), "workflow-sub2.example.test") {
 						t.Fatal("private upload config persisted")
 					}
 				}
-				if strings.Contains(w.Body.String(), "workflow-API-key-canary") || strings.Contains(w.Body.String(), resetAPISeed) {
+				if strings.Contains(w.Body.String(), fixtureScopedKey) || strings.Contains(w.Body.String(), resetAPISeed) {
 					t.Fatal("workflow response exposed credentials")
 				}
 			})

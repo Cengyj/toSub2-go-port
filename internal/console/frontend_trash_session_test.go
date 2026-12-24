@@ -38,7 +38,7 @@ func TestFrontendTrashBackgroundPolicyReadPreservesUnsubmittedDraft(t *testing.T
 // synthetic server data; mutation requests and business assertions are intact.
 func frontendAppTrashLifecycleVM(t *testing.T) *sobek.Runtime {
 	t.Helper()
-	vm := frontendAppVM(t, api.Plugin{Name: "trash-lifecycle-react", Setup: func(build api.PluginBuild) {
+	vm := frontendAppCommandVM(t, api.Plugin{Name: "trash-lifecycle-react", Setup: func(build api.PluginBuild) {
 		build.OnResolve(api.OnResolveOptions{Filter: `^react$`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 			if strings.HasSuffix(args.Importer, "accountTrash.js") {
 				return api.OnResolveResult{Path: "synthetic-trash-react", External: true}, nil

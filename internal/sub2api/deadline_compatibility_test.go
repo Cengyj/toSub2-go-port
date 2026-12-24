@@ -22,7 +22,7 @@ func (p deadlineProbeTransport) RoundTrip(req *http.Request) (*http.Response, er
 	if !ok || remaining > p.want || remaining < p.want-time.Second {
 		p.t.Errorf("Sub2API request budget = %s, want %s", remaining, p.want)
 	}
-	return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"data":[]}`))}, nil
+	return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"code":0,"data":[]}`))}, nil
 }
 
 func TestLegacySub2APIRequestDeadlineAndCallerCancellation(t *testing.T) {
@@ -40,7 +40,7 @@ func TestLegacySub2APIRequestDeadlineAndCallerCancellation(t *testing.T) {
 		{"configured-long-earlier-parent", 3 * time.Minute, 2 * time.Second, 2 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			client := New(Config{BaseURL: "https://fixture.invalid", APIKey: "synthetic-admin-key", Timeout: tc.configuredLimit})
+			client := New(Config{BaseURL: "https://fixture.invalid", APIKey: testScopedKey, Timeout: tc.configuredLimit})
 			client.http.Transport = deadlineProbeTransport{t: t, want: tc.want}
 			ctx := context.Background()
 			if tc.parentLimit > 0 {
@@ -81,7 +81,7 @@ func TestSub2APIWholeRequestBudgetIsFinite(t *testing.T) {
 			// This checks the actual retry loop with a synthetic clock and no
 			// sockets. The separate 65-second console test retains its real wait.
 			synctest.Test(t, func(t *testing.T) {
-				client := New(Config{BaseURL: "https://fixture.invalid", APIKey: "synthetic-admin-key", Timeout: tc.configuredLimit})
+				client := New(Config{BaseURL: "https://fixture.invalid", APIKey: testScopedKey, Timeout: tc.configuredLimit})
 				probe := &deadlineWaitTransport{}
 				client.http.Transport = probe
 				ctx := context.Background()

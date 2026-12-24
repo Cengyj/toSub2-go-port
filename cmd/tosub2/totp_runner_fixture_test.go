@@ -327,7 +327,9 @@ func sessionAuditWait(t *testing.T, m *jobs.Manager) error {
 	defer deadline.Stop()
 	for {
 		j, ok := m.Get(sessionAuditJobID)
-		if ok && j.FinishedAt != nil {
+		// The result is visible before the scheduler releases the account.
+		// A subsequent independent operation still needs that release.
+		if ok && j.FinishedAt != nil && !m.ActiveAccountOperation(sessionAuditJobID) {
 			if j.OperationStatus == "succeeded" {
 				return nil
 			}

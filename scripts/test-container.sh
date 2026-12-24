@@ -128,7 +128,7 @@ run_suite() {
         --mount "type=bind,source=$tmp_dir/bin,target=/checks,readonly" \
         --no-healthcheck --workdir /data \
         --env TOSUB2_LEGACY_RUNTIME_TEST=1 \
-        --env TOSUB2_KEYCHAIN_TEST=0 --env TOSUB2_LONG_MONITOR_TEST=0 \
+        --env TOSUB2_LONG_MONITOR_TEST=0 \
         --env TOSUB2_LONG_TRANSPORT_TEST=0 \
         --entrypoint "/checks/$suite.test" "$image" \
         -test.v -test.count=1 -test.timeout=4m -test.run "$test_regex" \
@@ -160,7 +160,7 @@ run_suite() {
 # tests with explicit synthetic environment, never selected on their own.
 run_suite jshost 'TestDOMEventPropagationAndTrust TestWorkerScriptExceptionsAndRejectionsNeverPrintSecrets TestWorkerOwnDeadlineAndParentCancellationRecover'
 run_suite legacyruntime 'TestGoSentinelPureGoSharesCookiesAndBrowserIdentity TestGoSentinelInvalidSDKAndTokensFailClosed TestGoCloudflarePureGoParentChildBinaryAndClearance TestGoCloudflareRejectsStaleClearanceAndFailedVerification TestGoSentinelPureGoCancellationTimeoutAndSessionReuse TestGoCloudflarePureGoCancellationTimeoutAndSessionReuse'
-run_suite cmd 'TestLegacyRuntimeProductionLoginAndResume TestLinuxPersistenceProductionTOTP TestLinuxPersistenceSetupAlreadyEnabledPreservesFactor TestLinuxPersistenceLocalCompletionAfterProcessRestart TestLinuxPersistenceMissingKeyFailsBeforeNetwork TestLinuxPersistenceConsoleRejectsInvalidKey TestLinuxPersistenceCLIConfiguredKeyValidatesBeforeNetwork'
+run_suite cmd 'TestLegacyRuntimeProductionLoginAndResume TestLinuxPersistenceProductionTOTP TestLinuxPersistenceSetupAlreadyEnabledPreservesFactor TestLinuxPersistenceLocalCompletionAfterProcessRestart TestLinuxPersistenceStoresCredentialsInIsolatedFiles TestLinuxPersistenceConsoleStartsWithIsolatedFiles TestCLICredentialDeliveryPersistsInLocalFiles'
 run_suite accountlock 'TestContainerDefaultAccountLock'
-run_suite credentials 'TestFileKeyCredentialsAndRecoverySurviveReopen TestFileKeyRejectsCiphertextSubstitutionAndTamper TestFileKeyMissingOrChangedRefusesReadWriteDeleteAndReinitialize TestFileKeyConfigurationBoundaries TestFileKeyReadOnlyKeyAndCanceledOperations TestFileKeyConcurrentInitializationPreservesOneKey TestFileKeySurvivesProcessRestart'
+run_suite credentials 'TestPlaintextCredentialsSurviveRestartWithoutSystemKeys TestPlaintextStateBindingAndRestart TestPlaintextStorePreservesUnreadableAndMismatchedRecords TestPlaintextStorePreservesMissingOrInvalidCredentialPayload TestPlaintextStoreRejectsCiphertextFormats TestNativeCredentialStoreSurvivesProcessRestart TestCredentialStoreDefaultsToPersistentPlaintext TestCredentialLookupRejectsLinkedAndNonregularFiles TestCredentialRootRejectsSymlink TestCredentialContextCancellationPreservesRecord TestCredentialPrivatePermissionsRequired TestCredentialConcurrentWritesRetainCompletePrivateJSON'
 printf '%s\n' 'All selected production-image fixtures ran and passed without skips (static binaries; no race/live validation).'

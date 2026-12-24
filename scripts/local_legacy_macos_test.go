@@ -131,7 +131,7 @@ func TestLocalGoMacOSCleanupWaitsForGoWorkerExit(t *testing.T) {
 		t.Fatal("cleanup removed the live worker's executable", err)
 	}
 	if _, err := os.Stat(filepath.Join(f.state, "security-calls")); !os.IsNotExist(err) {
-		t.Fatal("cleanup reached Keychain while a Go worker remained alive")
+		t.Fatal("cleanup accessed system credentials while a Go worker remained alive")
 	}
 	_ = os.Remove(filepath.Join(f.state, "go-worker-running"))
 	_ = os.Remove(filepath.Join(f.state, "fast-clock"))
@@ -162,8 +162,14 @@ func TestLocalGoMacOSCleanupPreservesSiblingVariant(t *testing.T) {
 	f.ok("start")
 	p := localPlist(t, filepath.Join(f.runtime(), "launchd", f.label+".plist"))
 	env := p["EnvironmentVariables"].(map[string]any)
-	if env["TOSUB2_MAC_KEYCHAIN_SERVICE"] != f.namespace {
-		t.Fatal("Go service lost credential isolation", env)
+	for _, removed := range []string{"TOSUB2_MAC_CREDENTIAL_ROOT", "TOSUB2_MAC_KEYCHAIN_SERVICE"} {
+		if _, ok := env[removed]; ok {
+			t.Fatal("Go service retained removed credential environment", removed)
+		}
+	}
+	args := p["ProgramArguments"].([]any)
+	if args[len(args)-1] != "--output-root="+filepath.Join(f.runtime(), "data") {
+		t.Fatal("Go service lost runtime data isolation", args)
 	}
 	if _, ok := env["CHROME_PATH"]; ok {
 		t.Fatal("Go service configured Chrome")
@@ -175,9 +181,8 @@ func TestLocalGoMacOSCleanupPreservesSiblingVariant(t *testing.T) {
 	if f.content(canary) != "sibling variant stays" {
 		t.Fatal("Go cleanup modified sibling variant")
 	}
-	want := "delete-generic-password -s " + f.namespace + "\n"
-	if got := f.content(filepath.Join(f.state, "security-calls")); got != want {
-		t.Fatalf("cleanup reached another Keychain namespace: %q", got)
+	if _, err := os.Stat(filepath.Join(f.state, "security-calls")); !os.IsNotExist(err) {
+		t.Fatal("cleanup accessed the system credential service", err)
 	}
 }
 
@@ -196,7 +201,7 @@ func TestLocalGoMacOSMigrationWaitsForObsoleteHelperExit(t *testing.T) {
 				t.Fatal("cleanup removed files before obsolete worker exited", err)
 			}
 			if _, err := os.Stat(filepath.Join(f.state, "security-calls")); !os.IsNotExist(err) {
-				t.Fatal("cleanup reached Keychain while obsolete helper remains alive")
+				t.Fatal("cleanup accessed system credentials while obsolete helper remains alive")
 			}
 			_ = os.Remove(filepath.Join(f.state, runningMarker))
 			_ = os.Remove(filepath.Join(f.state, "fast-clock"))

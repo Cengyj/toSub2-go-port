@@ -8,11 +8,15 @@ import (
 	"tosub2-go-port/internal/protocol"
 )
 
-var ErrDisabled = errors.New("账号查询功能未启用")
+var ErrDisabled = errors.New("账号查询设置尚未确认，请核对后重新保存")
 var ErrConflict = errors.New("查询设置已被其他页面修改，请重新读取")
 var ErrClosed = errors.New("账号查询服务尚未启动或已关闭")
 var ErrPersistence = errors.New("查询设置未保存，请检查存储后重试")
 var ErrPersistenceUncertain = errors.New("查询设置持久性未确认，本次已停止；请重新读取并明确保存")
+var ErrAccountsUnavailable = errors.New("账号或凭证清单暂不可读取，历史查询结果已保留")
+var ErrAuthorizationChanged = errors.New("账号或凭证授权已变化，请刷新并重新选择")
+var ErrAutomaticAdmissionBusy = errors.New("自动查询正在等待其他自动任务结束")
+var ErrAutomaticAdmissionDenied = errors.New("当前监控模式已暂停此自动查询")
 
 type Settings struct {
 	SchemaVersion       int      `json:"schemaVersion"`
@@ -38,19 +42,30 @@ type Account struct {
 // Lease retains the manager-owned reservation until the safe result commit.
 // Identity is private and never included in public JSON or logs.
 type Lease struct {
-	Context  context.Context
-	Identity string
-	Validate func() error
-	Release  func()
-	Query    func(context.Context, protocol.InsightsOptions) protocol.InsightResult
+	Context               context.Context
+	Identity              string
+	AuthorizationRevision string
+	Validate              func() error
+	Release               func()
+	Query                 func(context.Context, protocol.InsightsOptions) protocol.InsightResult
 }
 type Provider struct {
 	// Accounts contains active accounts only. RetainedIDs additionally protects
 	// recoverable accounts from orphan-cache cleanup; it never grants admission.
-	Accounts    func() []Account
-	RetainedIDs func() []string
-	Acquire     func(context.Context, string) (*Lease, error)
-	Timezone    func() string
+	Accounts func() []Account
+	// ListAccounts takes precedence over Accounts. A failed inventory is not
+	// an empty one and must never authorize orphan cleanup or query admission.
+	ListAccounts    func() ([]Account, error)
+	LookupAccount   func(string) (Account, bool, error)
+	RetainedIDs     func() []string
+	ListRetainedIDs func() ([]string, error)
+	Acquire         func(context.Context, string) (*Lease, error)
+	// AutomaticAllowed is a cheap, subject-specific veto. AcquireAutomatic
+	// repeats durable admission and retains its lease through the result commit.
+	// Explicit manual queries use neither hook.
+	AutomaticAllowed func(string) bool
+	AcquireAutomatic func(context.Context, string) (func(), error)
+	Timezone         func() string
 }
 type Attempt struct {
 	QueryID    string     `json:"queryId"`
@@ -62,12 +77,16 @@ type Attempt struct {
 }
 type Snapshot struct {
 	protocol.InsightResult
-	ID                  string     `json:"id"`
-	AuthorizationMethod string     `json:"authorizationMethod"`
-	LastAttempt         Attempt    `json:"lastAttempt"`
-	LastSuccessAt       *time.Time `json:"lastSuccessAt,omitempty"`
-	NextCheckAt         *time.Time `json:"nextCheckAt,omitempty"`
-	NextAllowedAt       *time.Time `json:"nextAllowedAt,omitempty"`
+	ID                    string `json:"id"`
+	AuthorizationMethod   string `json:"authorizationMethod"`
+	AuthorizationRevision string `json:"authorizationRevision"`
+	// FlightAuthorizationRevision identifies reserved work, which can belong to
+	// an older grant than the current account projection.
+	FlightAuthorizationRevision string     `json:"flightAuthorizationRevision,omitempty"`
+	LastAttempt                 Attempt    `json:"lastAttempt"`
+	LastSuccessAt               *time.Time `json:"lastSuccessAt,omitempty"`
+	NextCheckAt                 *time.Time `json:"nextCheckAt,omitempty"`
+	NextAllowedAt               *time.Time `json:"nextAllowedAt,omitempty"`
 	// RefreshState is derived on read from live flights and current eligibility.
 	// It is distinct from LastAttempt, which records an observation's outcome.
 	RefreshState      string                    `json:"refreshState,omitempty"`
@@ -125,15 +144,16 @@ type RefreshAvailability struct {
 	RetryAfterSeconds int        `json:"retryAfterSeconds"`
 }
 type Status struct {
-	Enabled     bool                 `json:"enabled"`
-	Automatic   bool                 `json:"automatic"`
-	Running     bool                 `json:"running"`
-	Queued      int                  `json:"queued"`
-	Active      int                  `json:"active"`
-	NextCheckAt *time.Time           `json:"nextCheckAt,omitempty"`
-	LastError   string               `json:"lastError,omitempty"`
-	Counts      Counts               `json:"counts"`
-	Revision    uint64               `json:"revision"`
-	Refresh     RefreshAvailability  `json:"refresh"`
-	Selection   *RefreshAvailability `json:"selection,omitempty"`
+	Enabled          bool                 `json:"enabled"`
+	Automatic        bool                 `json:"automatic"`
+	Running          bool                 `json:"running"`
+	Queued           int                  `json:"queued"`
+	Active           int                  `json:"active"`
+	NextCheckAt      *time.Time           `json:"nextCheckAt,omitempty"`
+	LastError        string               `json:"lastError,omitempty"`
+	Counts           Counts               `json:"counts"`
+	Revision         uint64               `json:"revision"`
+	Refresh          RefreshAvailability  `json:"refresh"`
+	RefreshAvailable bool                 `json:"refreshAvailable"`
+	Selection        *RefreshAvailability `json:"selection,omitempty"`
 }

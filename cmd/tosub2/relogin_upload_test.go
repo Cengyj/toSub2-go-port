@@ -33,7 +33,7 @@ func TestReloginAutoUploadSeparatesAuthorizationAndSyncOutcomes(t *testing.T) {
 				t.Fatal(err)
 			}
 			m.UpdateResult(job.ID, true, "old grant")
-			cfg := map[string]any{"baseUrl": "https://sub2api.example.test", "adminApiKey": "auto-upload-private-canary"}
+			cfg := map[string]any{"baseUrl": "https://sub2api.example.test", "adminApiKey": testSub2Key}
 			if scenario == "bad-config" {
 				cfg["baseUrl"] = "invalid"
 			}
@@ -63,9 +63,9 @@ func TestReloginAutoUploadSeparatesAuthorizationAndSyncOutcomes(t *testing.T) {
 				}
 				switch scenario {
 				case "upload-rejected":
-					return &rejectedUpload{message: "Sub2API rejected auto-upload-private-canary"}
+					return &rejectedUpload{message: "Sub2API rejected " + testSub2Key}
 				case "upload-unknown":
-					return errors.New("remote response lost auto-upload-private-canary")
+					return errors.New("remote response lost " + testSub2Key)
 				}
 				return nil
 			}
@@ -104,7 +104,7 @@ func TestReloginAutoUploadSeparatesAuthorizationAndSyncOutcomes(t *testing.T) {
 			}
 			values, _ := m.InputCopy(job.ID)
 			meta, err := os.ReadFile(filepath.Join(st.Root, "job-meta.json"))
-			if err != nil || values["sub2apiConfig"] != nil || strings.Contains(string(meta), "auto-upload-private-canary") || strings.Contains(state.ReloginUploadError+state.OperationError+state.Error, "auto-upload-private-canary") {
+			if err != nil || values["sub2apiConfig"] != nil || strings.Contains(string(meta), testSub2Key) || strings.Contains(state.ReloginUploadError+state.OperationError+state.Error, testSub2Key) {
 				t.Fatal("private key retained or exposed after operation", err)
 			}
 			count := len(calls)
@@ -127,37 +127,28 @@ func TestReloginAutoUploadReadsNewGrantAndUpdatesExistingSub2APIAccount(t *testi
 		t.Fatal(err)
 	}
 	calls := []string{}
-	remote := map[string]any{"id": 9, "platform": "openai", "type": "oauth", "name": "custom name", "priority": 17,
-		"extra":       map[string]any{"openai_request_timezone": "UTC", "codex_fingerprint_mode": "off", "custom": "keep-extra-config"},
-		"credentials": map[string]any{"email": job.Email, "access_token": "old-token", "refresh_token": "old-refresh", "custom": "keep-existing-config"}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls = append(calls, r.Method+" "+r.URL.Path)
-		w.Header().Set("Content-Type", "application/json")
-		switch r.Method + " " + r.URL.Path {
-		case "GET /api/v1/admin/accounts":
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"items": []any{remote}, "pages": 1, "total": 1}})
-		case "GET /api/v1/admin/accounts/9":
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": remote})
-		case "PUT /api/v1/admin/accounts/9":
-			var body map[string]any
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-				t.Error(err)
-			}
-			creds, _ := body["credentials"].(map[string]any)
-			if len(body) != 2 || creds["access_token"] != "new-access" || creds["refresh_token"] != "new-refresh" || creds["custom"] != "keep-existing-config" {
-				t.Error("sync submitted stale grant or replaced existing Sub2API configuration")
-			}
-			if !reflect.DeepEqual(body["extra"], map[string]any{"openai_request_timezone": "Asia/Shanghai", "codex_fingerprint_mode": "off", "custom": "keep-extra-config"}) {
-				t.Error("sync must apply the configured timezone and preserve all other extra settings")
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": remote})
-		default:
-			t.Error("existing account was created or changed via unexpected operation")
-			w.WriteHeader(http.StatusBadRequest)
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/admin/accounts/9" {
+			writeReloginAccountState(w, "active", true)
+			return
 		}
+		var body struct {
+			Content        string
+			UpdateExisting bool `json:"update_existing"`
+		}
+		var creds map[string]any
+		if r.Method != "POST" || r.URL.Path != "/api/v1/admin/accounts/import/codex-session" ||
+			json.NewDecoder(r.Body).Decode(&body) != nil || json.Unmarshal([]byte(body.Content), &creds) != nil ||
+			!body.UpdateExisting || creds["access_token"] != "new-access" || creds["refresh_token"] != "new-refresh" || creds["email"] != job.Email {
+			t.Error("scoped importer did not receive the account's new grant")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write([]byte(scopedImportUpdated))
 	}))
 	defer server.Close()
-	job, err = m.QueueOperation(job.ID, "relogin", map[string]any{"uploadAfterRelogin": true, "sub2apiConfig": map[string]any{"baseUrl": server.URL, "adminApiKey": "fixture-key", "priority": "2", "openaiRequestTimezone": "Asia/Shanghai"}})
+	job, err = m.QueueOperation(job.ID, "relogin", map[string]any{"uploadAfterRelogin": true, "sub2apiConfig": map[string]any{"baseUrl": server.URL, "adminApiKey": testSub2Key, "priority": "2", "openaiRequestTimezone": "Asia/Shanghai"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +170,8 @@ func TestReloginAutoUploadReadsNewGrantAndUpdatesExistingSub2APIAccount(t *testi
 		t.Fatal(err)
 	}
 	state, _ := m.Get(job.ID)
-	if state.ReloginUploadStatus != "succeeded" || !reflect.DeepEqual(calls, []string{"GET /api/v1/admin/accounts", "GET /api/v1/admin/accounts/9", "PUT /api/v1/admin/accounts/9"}) {
+	wantCalls := []string{"POST /api/v1/admin/accounts/import/codex-session", "GET /api/v1/admin/accounts/9"}
+	if state.ReloginUploadStatus != "succeeded" || !reflect.DeepEqual(calls, wantCalls) {
 		t.Fatal("automatic sync did not finish by updating the existing account", calls)
 	}
 }

@@ -31,7 +31,22 @@ func admissionPersistenceError(err error) error {
 // executable or observable to subscribers. Callers must hold m.mu, capture
 // before before changing the account, and leave pending untouched. A nil
 // before denotes a new account that must disappear when its commit fails.
-func (m *Manager) commitAdmissionLocked(job, before *Job, event JobEvent) error {
+func (m *Manager) commitAdmissionLocked(job, before *Job, event JobEvent, automatic ...*AutomationRef) error {
+	continuation := before != nil && before.Automation.ChildID != "" && job.LastOperationAt.Equal(before.LastOperationAt) && job.OAuthResultID == before.OAuthResultID && (len(automatic) == 0 || automatic[0] == nil)
+	if !continuation {
+		if err := m.archiveAutomaticChildLocked(before); err != nil {
+			if before != nil {
+				*job = *before
+			}
+			return err
+		}
+		job.Automation = AutomationRef{}
+		job.automaticReceiptFinal = false
+		job.AutomationResultSaved = false
+		if len(automatic) > 0 && automatic[0] != nil {
+			job.Automation = *automatic[0]
+		}
+	}
 	if job.Status == StatusQueued {
 		job.RecoveryPaused, job.AutoRepairSyncPaused = false, false
 	}

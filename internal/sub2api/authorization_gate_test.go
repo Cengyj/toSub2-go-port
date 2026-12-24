@@ -18,7 +18,7 @@ func TestUploadGateChecksWholeBatchBeforeAnyRemoteRequest(t *testing.T) {
 	}))
 	defer server.Close()
 	checks := 0
-	client := New(Config{BaseURL: server.URL, APIKey: "synthetic-admin", BeforeAuthorizationSync: func(ctx context.Context, account map[string]any) error {
+	client := New(Config{BaseURL: server.URL, APIKey: testScopedKey, BeforeAuthorizationSync: func(ctx context.Context, account map[string]any) error {
 		checks++
 		if account["credentials"].(map[string]any)["email"] == "blocked@example.test" {
 			return &AuthorizationGateError{Reason: "degraded"}
@@ -35,32 +35,11 @@ func TestUploadGateChecksWholeBatchBeforeAnyRemoteRequest(t *testing.T) {
 	}
 }
 
-func TestMonitorCredentialSyncUsesTheSameGateBeforeAnyRemoteRequest(t *testing.T) {
-	var requests atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		http.Error(w, "unexpected remote request", 500)
-	}))
-	defer server.Close()
-	checks := 0
-	client := New(Config{BaseURL: server.URL, APIKey: "synthetic-admin", BeforeAuthorizationSync: func(ctx context.Context, account map[string]any) error {
-		checks++
-		if account["credentials"].(map[string]any)["access_token"] != "synthetic-access" {
-			t.Fatal("gate did not receive incoming authorization")
-		}
-		return &AuthorizationGateError{Reason: "failed"}
-	}})
-	err := client.SyncAccountCredentialsGuarded(t.Context(), 12, map[string]any{"email": "owner@example.test", "access_token": "synthetic-access"}, "session", nil)
-	if err == nil || checks != 1 || requests.Load() != 0 || IsMutationOutcomeUnknown(err) {
-		t.Fatalf("repair preflight=%v checks=%d requests=%d", err, checks, requests.Load())
-	}
-}
-
 func TestAuthorizationGateCancellationNeverStartsProbeOrRemoteMutation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	checks := 0
-	client := New(Config{BaseURL: "http://127.0.0.1:1", APIKey: "synthetic-admin", BeforeAuthorizationSync: func(context.Context, map[string]any) error { checks++; return nil }})
+	client := New(Config{BaseURL: "http://127.0.0.1:1", APIKey: testScopedKey, BeforeAuthorizationSync: func(context.Context, map[string]any) error { checks++; return nil }})
 	_, err := client.Upload(ctx, uploadFixturePayload(uploadFixtureAccount("owner@example.test", "synthetic-access")))
 	if !errors.Is(err, context.Canceled) || IsMutationOutcomeUnknown(err) || checks != 0 {
 		t.Fatalf("canceled preflight=%v checks=%d", err, checks)

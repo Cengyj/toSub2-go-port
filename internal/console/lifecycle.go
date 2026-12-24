@@ -8,6 +8,30 @@ import (
 	"time"
 )
 
+// InitializationError separates failed component construction from a loaded
+// service's recoverable policy warning. Production checks this before starting
+// any scheduler or serving HTTP, so a broken storage directory cannot silently
+// remove a feature from an otherwise healthy console.
+func (s *Server) InitializationError() error {
+	var failures []error
+	if s.poolPipelineInitErr != nil {
+		failures = append(failures, fmt.Errorf("pool pipeline initialization failed: %w", s.poolPipelineInitErr))
+	}
+	if s.inventoryInitErr != nil {
+		failures = append(failures, fmt.Errorf("credential inventory initialization failed: %w", s.inventoryInitErr))
+	}
+	if s.insights == nil {
+		failures = append(failures, errors.New("account query component initialization failed"))
+	}
+	if s.quality == nil {
+		failures = append(failures, errors.New("model quality component initialization failed"))
+	}
+	if s.recycleBin == nil {
+		failures = append(failures, errors.New("recycle bin component initialization failed"))
+	}
+	return errors.Join(failures...)
+}
+
 func (s *Server) Close() {
 	timeout := time.Duration(s.cfg.ShutdownTimeoutMS) * time.Millisecond
 	if timeout <= 0 {
@@ -22,6 +46,7 @@ func (s *Server) CloseContext(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	s.maintenance.StopAdmission()
 	s.monitorMu.Lock()
 	s.monitorClosed = true
 	s.updateAutoRepairPolicy()
@@ -53,6 +78,12 @@ func (s *Server) CloseContext(ctx context.Context) error {
 			}
 		}},
 	}
+	if s.replenish != nil {
+		components = append(components, component{"credential inventory", s.replenish.Close})
+	}
+	if s.poolPipeline != nil {
+		components = append(components, component{"pool pipeline", s.poolPipeline.Close})
+	}
 	if s.recycleBin != nil {
 		components = append(components, component{"recycle bin", s.recycleBin.Close})
 	}
@@ -77,5 +108,6 @@ func (s *Server) CloseContext(ctx context.Context) error {
 		})
 	}
 	wg.Wait()
+	closeErrors = append(closeErrors, s.maintenance.Close())
 	return errors.Join(closeErrors...)
 }

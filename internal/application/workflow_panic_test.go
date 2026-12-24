@@ -58,7 +58,7 @@ func TestReloginWorkflowPanicNeverConfirmsOptionalUpload(t *testing.T) {
 	for _, stage := range []string{"authorization", "upload"} {
 		t.Run(stage, func(t *testing.T) {
 			manager, _, initial, root := workflowPanicFixture(t)
-			job, err := manager.QueueOperation(initial.ID, "relogin", map[string]any{"uploadAfterRelogin": true, "sub2apiConfig": map[string]any{"baseUrl": "https://sub2api.example.test", "adminApiKey": "synthetic-admin-key"}})
+			job, err := manager.QueueOperation(initial.ID, "relogin", map[string]any{"uploadAfterRelogin": true, "sub2apiConfig": map[string]any{"baseUrl": "https://sub2api.example.test", "adminApiKey": testSub2Key}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -90,7 +90,7 @@ func TestTOTPWorkflowPanicNeverConfirmsSelectedSteps(t *testing.T) {
 	for _, stage := range []string{"totp", "relogin", "upload"} {
 		t.Run(stage, func(t *testing.T) {
 			manager, vault, initial, root := workflowPanicFixture(t)
-			job, err := manager.QueueOperation(initial.ID, "setup-2fa", map[string]any{"reloginAfterTotp": stage != "totp", "uploadAfterTotp": stage == "upload", "sub2apiConfig": map[string]any{"baseUrl": "https://sub2api.example.test", "adminApiKey": "synthetic-admin-key"}})
+			job, err := manager.QueueOperation(initial.ID, "setup-2fa", map[string]any{"reloginAfterTotp": stage != "totp", "uploadAfterTotp": stage == "upload", "sub2apiConfig": map[string]any{"baseUrl": "https://sub2api.example.test", "adminApiKey": testSub2Key}})
 			if err != nil {
 				t.Fatal(err)
 			}

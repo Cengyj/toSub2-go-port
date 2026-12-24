@@ -81,7 +81,7 @@ func TestStateRejectsTamperingWrongPurposeAndPathSwap(t *testing.T) {
 	if _, err := r.ReadJSON(ctx, other, "totp", 4096); err == nil {
 		t.Fatal("state accepted a different relative path")
 	}
-	for _, field := range []string{"schema", "purpose", "identity", "operation", "ciphertext", "private_state"} {
+	for _, field := range []string{"schema", "purpose", "identity", "operation", "payload", "private_state"} {
 		t.Run(field, func(t *testing.T) {
 			var fields map[string]any
 			if err := json.Unmarshal(original, &fields); err != nil {
@@ -92,7 +92,7 @@ func TestStateRejectsTamperingWrongPurposeAndPathSwap(t *testing.T) {
 				fields[field] = float64(2)
 			case "identity":
 				fields[field] = Identity("other")
-			case "ciphertext":
+			case "payload":
 				fields[field] = "AAAA"
 			case "private_state":
 				delete(fields, field)

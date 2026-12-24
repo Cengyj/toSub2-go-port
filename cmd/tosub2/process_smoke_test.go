@@ -38,8 +38,8 @@ func TestConsoleProcessBindFailureIsNonzero(t *testing.T) {
 	}
 }
 
-// A test-only subprocess calls the same production main entry point with only
-// system utilities on PATH, without the bundled Node/Vite/Go build runtime.
+// A test-only subprocess calls the production main entry point without
+// access to the bundled Node/Vite/Go build runtime.
 func TestConsoleProcessHelper(t *testing.T) {
 	if os.Getenv("TOSUB2_PROCESS_FIXTURE") != "1" {
 		t.Skip("test-only subprocess entry")
@@ -110,6 +110,15 @@ func startConsoleProcess(t *testing.T, root string) *consoleProcess {
 
 func (p *consoleProcess) request(t *testing.T, method, path string, body any, authorized bool) (int, http.Header, []byte) {
 	t.Helper()
+	token := ""
+	if authorized {
+		token = p.token
+	}
+	return requestConsoleHTTP(t, p.base, token, method, path, body)
+}
+
+func requestConsoleHTTP(t *testing.T, base, token, method, path string, body any) (int, http.Header, []byte) {
+	t.Helper()
 	var content []byte
 	if body != nil {
 		var err error
@@ -118,12 +127,12 @@ func (p *consoleProcess) request(t *testing.T, method, path string, body any, au
 			t.Fatal(err)
 		}
 	}
-	request, err := http.NewRequest(method, p.base+path, bytes.NewReader(content))
+	request, err := http.NewRequestWithContext(t.Context(), method, base+path, bytes.NewReader(content))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if authorized {
-		request.Header.Set("X-Console-Token", p.token)
+	if token != "" {
+		request.Header.Set("X-Console-Token", token)
 	}
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")

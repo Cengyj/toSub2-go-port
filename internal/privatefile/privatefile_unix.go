@@ -59,7 +59,11 @@ func verifyPrivate(file *os.File) error {
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
+	return verifyUnixFile(info.Mode().IsRegular(), info.Mode().Perm())
+}
+
+func verifyUnixFile(regular bool, perm os.FileMode) error {
+	if !regular || perm != 0600 {
 		return errors.New("private file must be regular with mode 0600")
 	}
 	return nil

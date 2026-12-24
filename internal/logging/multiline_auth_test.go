@@ -12,7 +12,7 @@ func TestMultilineAndEscapedAuthenticationContainersAreFullyRedacted(t *testing.
 		"response={\n  \"cookies\": [\n    {\"name\":\"sid\", \"value\":\"raw-session-canary\"}\n  ]\n}",
 		"response={\n  \"cookies\":\n  [\n    {\"value\":\"raw-session-canary\"}\n  ]\n}",
 		`response={"c\u006fokies":[{"name":"sid","value":"raw-session-canary"}]}`,
-		"response={\n  \"headers\": {\n    \"X-Custom\":\"raw-session-canary\"\n  }\n}",
+		"response={\n  \"headers\": {\n    \"X-Api-Key\":\"raw-session-canary\"\n  }\n}",
 		"response={\n  \"cookies\": [\n    {\"value\":\"raw-session-canary\"",
 	} {
 		if got := RedactText("request failed\n" + sample + "\nretry exhausted"); strings.Contains(got, "raw-session-canary") {

@@ -1,7 +1,9 @@
 package console
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"sort"
@@ -112,6 +114,43 @@ func (s *Server) StartRecycleBin(ctx context.Context) {
 	}
 }
 
+// Only omission selects the legacy ID-only contract. In particular, null
+// must not silently discard the identity check on a destructive request.
+type trashAccountIdentities []jobs.TrashAccountIdentity
+
+func (accounts *trashAccountIdentities) UnmarshalJSON(data []byte) error {
+	var rows []accountIdentityRequest
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&rows); err != nil {
+		return err
+	}
+	if len(rows) == 0 || len(rows) > 1000 {
+		return errors.New("账号确认范围无效")
+	}
+	*accounts = make(trashAccountIdentities, len(rows))
+	for i, row := range rows {
+		if row.CreatedAt == nil {
+			return errors.New("缺少账号创建时间")
+		}
+		(*accounts)[i] = jobs.TrashAccountIdentity{ID: row.ID, Email: row.Email, CreatedAt: *row.CreatedAt}
+	}
+	return nil
+}
+
+type trashActionRequest struct {
+	IDs              []string               `json:"ids"`
+	Accounts         trashAccountIdentities `json:"accounts"`
+	ConfirmPermanent bool                   `json:"confirmPermanent"`
+}
+
+func (req *trashActionRequest) UnmarshalJSON(data []byte) error {
+	type plain trashActionRequest
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode((*plain)(req))
+}
+
 func (s *Server) accountTrashAPI(w http.ResponseWriter, r *http.Request) {
 	if s.recycleBin == nil {
 		writeError(w, http.StatusServiceUnavailable, "回收站存储不可用，删除已暂停；请检查本地存储后重启")
@@ -125,7 +164,11 @@ func (s *Server) accountTrashAPI(w http.ResponseWriter, r *http.Request) {
 		for _, entry := range s.jobs.ListTrash() {
 			history := []map[string]any{}
 			for _, j := range entry.Jobs {
-				history = append(history, map[string]any{"id": j.ID, "status": j.Status, "operation": j.Operation, "lastOperationType": j.LastOperationType, "createdAt": j.CreatedAt, "updatedAt": j.UpdatedAt, "hasLogs": len(j.Logs)+len(j.LogEntries) > 0})
+				history = append(history, map[string]any{
+					"id": j.ID, "status": j.Status, "operation": j.Operation, "operationStatus": j.OperationStatus,
+					"lastOperationType": j.LastOperationType, "lastOperationAt": j.LastOperationAt,
+					"createdAt": j.CreatedAt, "updatedAt": j.UpdatedAt, "hasLogs": len(j.Logs)+len(j.LogEntries) > 0,
+				})
 			}
 			dto := map[string]any{"id": entry.ID, "email": entry.Email, "deletedAt": entry.DeletedAt, "state": entry.State, "recordCount": len(history), "jobs": history, "canRestore": entry.State == jobs.TrashStateTrashed}
 			if entry.PurgeStartedAt != nil {
@@ -144,7 +187,7 @@ func (s *Server) accountTrashAPI(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, s.recycleBin.Settings())
 	case path == "/settings" && r.Method == http.MethodPut:
 		var req recyclebin.Settings
-		if !decodeJSON(w, r, &req) {
+		if !decodeSettingsReplacement(w, r, &req) {
 			return
 		}
 		value, err := s.recycleBin.Update(r.Context(), req)
@@ -166,15 +209,20 @@ func (s *Server) accountTrashAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, 200, value)
 	case (path == "/move" || path == "/restore" || path == "/purge") && r.Method == http.MethodPost:
-		var req struct {
-			IDs              []string
-			ConfirmPermanent bool
-		}
+		var req trashActionRequest
 		if !decodeJSON(w, r, &req) {
 			return
 		}
 		if len(req.IDs) == 0 || len(req.IDs) > 1000 {
 			writeError(w, 400, "请选择 1–1000 个账号")
+			return
+		}
+		if req.Accounts != nil {
+			if path != "/move" {
+				writeError(w, 400, "恢复或彻底删除须使用回收记录编号")
+				return
+			}
+			s.moveAccountsToTrashChecked(w, r, req.IDs, req.Accounts)
 			return
 		}
 		seen := map[string]bool{}
@@ -193,49 +241,31 @@ func (s *Server) accountTrashAPI(w http.ResponseWriter, r *http.Request) {
 			s.moveAccountsToTrash(w, r, ids)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-		defer cancel()
-		if !s.acquireTrashAction(w, ctx) {
-			return
-		}
-		defer func() { <-s.trashActionGate }()
 		if path == "/purge" && !req.ConfirmPermanent {
 			writeError(w, 400, "彻底删除必须明确确认，无法撤销")
 			return
 		}
-		before := map[string][]string{}
-		for _, id := range ids {
-			entry, ok := s.jobs.GetTrash(id)
-			if !ok {
-				writeError(w, 404, "回收记录已变化，请刷新后核对")
-				return
-			}
-			for _, j := range entry.Jobs {
-				before[id] = append(before[id], j.ID)
-			}
-		}
-		var count int
-		var err error
 		key := "restored"
-		if path == "/restore" {
-			count, err = s.jobs.RestoreTrash(ctx, ids)
-		} else {
-			key = "purged"
-			count, err = s.jobs.PurgeTrash(ctx, ids)
-		}
-		affected := []string{}
-		purgePending := false
-		for id, jobIDs := range before {
-			if entry, ok := s.jobs.GetTrash(id); !ok {
-				affected = append(affected, jobIDs...)
-			} else if path == "/purge" && entry.State == jobs.TrashStatePurging {
-				purgePending = true
+		var result jobs.TrashActionResult
+		var err error
+		if !s.runTrashAction(w, r, func(ctx context.Context) {
+			if path == "/restore" {
+				result, err = s.jobs.RestoreTrashWithResult(ctx, ids)
+				if len(result.AffectedIDs) > 0 {
+					s.resumeTrashSMS(result.AffectedIDs)
+				}
+			} else {
+				key = "purged"
+				result, err = s.jobs.PurgeTrashWithResult(ctx, ids)
 			}
+		}) {
+			return
 		}
-		if path == "/restore" {
-			s.resumeTrashSMS(affected)
+		if err == jobs.ErrTrashNotFound {
+			writeError(w, 404, "回收记录已变化，请刷新后核对")
+			return
 		}
-		s.writeTrashOutcome(w, key, count, affected, err, purgePending)
+		s.writeTrashOutcome(w, key, result.Count, result.AffectedIDs, err, result.PurgePending)
 	case strings.HasSuffix(path, "/logs") && r.Method == http.MethodGet:
 		id := strings.TrimSuffix(strings.TrimPrefix(path, "/"), "/logs")
 		entry, ok := s.jobs.GetTrash(id)
@@ -257,72 +287,62 @@ func (s *Server) accountTrashAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) moveAccountsToTrash(w http.ResponseWriter, r *http.Request, ids []string) {
+	s.moveAccountsToTrashChecked(w, r, ids, nil)
+}
+
+func (s *Server) moveAccountsToTrashChecked(w http.ResponseWriter, r *http.Request, ids []string, accounts trashAccountIdentities) {
 	if s.recycleBin == nil {
 		writeError(w, 503, "回收站存储不可用，未删除任何账号")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-	defer cancel()
-	if !s.acquireTrashAction(w, ctx) {
+	var move jobs.TrashMoveResult
+	var affected []string
+	var err error
+	if !s.runTrashAction(w, r, func(ctx context.Context) {
+		if accounts == nil {
+			// Keep the historical missing-ID response for ID-only clients.
+			for _, id := range ids {
+				if _, ok := s.jobs.Get(id); !ok {
+					err = jobs.ErrTrashNotFound
+					return
+				}
+			}
+		}
+		move, err = s.jobs.TrashAccountsChecked(ctx, ids, accounts)
+		// Only the manager knows which histories passed the pause hook. Release
+		// their SMS gates after the attempt, including post-pause failures.
+		if len(move.TargetIDs) > 0 {
+			defer s.resumeTrashSMS(move.TargetIDs)
+		}
+		if move.Moved > 0 {
+			affected = move.TargetIDs
+			if s.insights != nil {
+				for _, id := range affected {
+					s.insights.Cancel(id)
+				}
+			}
+		}
+	}) {
 		return
 	}
-	defer func() { <-s.trashActionGate }()
-	emails := map[string]bool{}
-	for _, id := range ids {
-		job, ok := s.jobs.Get(id)
-		if !ok {
-			writeError(w, 404, "账号状态已变化，请刷新后核对")
-			return
-		}
-		emails[strings.ToLower(strings.TrimSpace(job.Email))] = true
+	if err == jobs.ErrTrashNotFound {
+		writeError(w, 404, "账号状态已变化，请刷新后核对")
+		return
 	}
-	targetIDs := []string{}
-	for _, job := range s.jobs.List() {
-		if emails[strings.ToLower(strings.TrimSpace(job.Email))] {
-			targetIDs = append(targetIDs, job.ID)
-		}
-	}
-	// Keep the SMS admission gate until the jobs transaction has completed,
-	// including failure paths. This only unlocks, never resumes remote work.
-	defer func() {
-		// A same-email record may have been imported between the initial
-		// snapshot and acquiring the manager's account gate. Include it too.
-		all := append([]string(nil), targetIDs...)
-		for _, j := range s.jobs.List() {
-			if emails[strings.ToLower(strings.TrimSpace(j.Email))] {
-				all = append(all, j.ID)
-			}
-		}
-		for _, entry := range s.jobs.ListTrash() {
-			if emails[strings.ToLower(strings.TrimSpace(entry.Email))] {
-				for _, j := range entry.Jobs {
-					all = append(all, j.ID)
-				}
-			}
-		}
-		s.resumeTrashSMS(all)
-	}()
-	count, err := s.jobs.TrashAccounts(ctx, ids)
-	affected := []string{}
-	for _, entry := range s.jobs.ListTrash() {
-		if emails[strings.ToLower(strings.TrimSpace(entry.Email))] {
-			for _, job := range entry.Jobs {
-				affected = append(affected, job.ID)
-				if s.insights != nil {
-					s.insights.Cancel(job.ID)
-				}
-			}
-		}
-	}
-	s.writeTrashOutcome(w, "moved", count, affected, err)
+	s.writeTrashOutcome(w, "moved", move.Moved, affected, err)
 }
 
-// Serialize only explicit console recycle actions, including SMS admission
-// fence release. Background cleanup retains the jobs-level account gate.
-func (s *Server) acquireTrashAction(w http.ResponseWriter, ctx context.Context) bool {
+// Serialize only explicit console recycle actions and SMS fence release.
+// The operation captures its own result before a slow response can block
+// admission. Background cleanup retains the jobs-level account gate.
+func (s *Server) runTrashAction(w http.ResponseWriter, r *http.Request, operation func(context.Context)) bool {
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
 	select {
 	case s.trashActionGate <- struct{}{}:
 		if ctx.Err() == nil {
+			defer func() { <-s.trashActionGate }()
+			operation(ctx)
 			return true
 		}
 		<-s.trashActionGate
@@ -331,7 +351,11 @@ func (s *Server) acquireTrashAction(w http.ResponseWriter, ctx context.Context) 
 	writeJSON(w, 503, map[string]any{"outcome": "failed", "error": "等待回收站操作结束超时，本次请求尚未执行"})
 	return false
 }
+
 func (s *Server) writeTrashOutcome(w http.ResponseWriter, key string, count int, ids []string, err error, pending ...bool) {
+	if ids == nil {
+		ids = []string{}
+	}
 	sort.Strings(ids)
 	out := map[string]any{key: count, "affectedIds": ids, "outcome": "completed"}
 	// Keep the old delete-batch receipt usable by already-open console pages.
@@ -348,10 +372,13 @@ func (s *Server) writeTrashOutcome(w http.ResponseWriter, key string, count int,
 		out["outcome"] = "partial"
 	}
 	message := "回收站操作未完成，数据仍有保留；请刷新核对状态后处理"
+	// A selection can include both an earlier tombstone and a restorable
+	// group whose lease was refused before this request could commit.
+	const pendingHint = "仅已开始永久清理的记录不可恢复，请按列表逐项核对"
 	if key == "purged" && len(pending) > 0 && pending[0] {
 		out["outcome"] = "partial"
 		out["purgePending"] = true
-		message = "永久清理已开始但尚未完成，相关账号不可恢复；请检查存储和凭据服务后重试完成清理"
+		message = "所选记录中有清理未完成项。" + pendingHint
 	}
 	switch {
 	case errors.Is(err, jobs.ErrCancellationPersistence):
@@ -369,20 +396,20 @@ func (s *Server) writeTrashOutcome(w http.ResponseWriter, key string, count int,
 		message = jobs.ErrTrashPersistence.Error()
 	case errors.Is(err, jobs.ErrTrashPurging):
 		message = jobs.ErrTrashPurging.Error()
+	case errors.Is(err, jobs.ErrTrashAccountScope):
+		code = http.StatusBadRequest
+		message = jobs.ErrTrashAccountScope.Error()
+	case errors.Is(err, jobs.ErrTrashAccountChanged):
+		message = jobs.ErrTrashAccountChanged.Error()
 	case errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled):
 		code = 503
 		out["outcome"] = "unknown"
 		message = "操作响应已中断，请刷新核对；不要自动重复提交"
 	default:
-		for _, stage := range []error{jobs.ErrTrashBusy, jobs.ErrTrashNotFound, jobs.ErrTrashConflict,
-			jobs.ErrTrashInsightCleanup, jobs.ErrTrashQualityCleanup, jobs.ErrTrashSMSCleanup,
-			jobs.ErrTrashInspection, jobs.ErrTrashDirectoryCleanup, jobs.ErrTrashCredentialCleanup, jobs.ErrTrashLocalCleanup} {
-			if errors.Is(err, stage) {
-				message = stage.Error()
-				if out["purgePending"] == true {
-					message += "；永久清理已开始，相关账号不可恢复"
-				}
-				break
+		if stage := jobs.TrashCleanupStage(err); stage != nil {
+			message = stage.Error()
+			if out["purgePending"] == true {
+				message += "。" + pendingHint
 			}
 		}
 	}

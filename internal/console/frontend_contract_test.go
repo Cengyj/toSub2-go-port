@@ -12,6 +12,7 @@ import (
 
 	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/jobs"
+	"tosub2-go-port/internal/sub2api"
 )
 
 func frontendRequest(s *Server, method, path string, body any, token string) *httptest.ResponseRecorder {
@@ -60,7 +61,7 @@ func TestFrontendBatchDownloadSelectionAndFileIntegrity(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &doc); err != nil || len(doc.Accounts) != 1 || len(doc.Proxies) != 1 {
 		t.Fatalf("download duplicates or invalid JSON: %v", err)
 	}
-	if !strings.Contains(w.Header().Get("Content-Disposition"), "1-accounts-") || w.Header().Get("Cache-Control") != "no-store" {
+	if !strings.Contains(w.Header().Get("Content-Disposition"), "ready@example.com.json") || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal("missing private download headers")
 	}
 	for _, tc := range []struct {
@@ -97,7 +98,9 @@ func TestFrontendSourceExportUsesSecureCredentialsAndRejectsMissingSecrets(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := vault.Save(j.Email, credentials.Credentials{Password: "New-password9!", TOTPSecret: "GEZDGNBVGY3TQOJQ"}); err != nil {
+	// Source export describes the current saved profile, including its mail
+	// configuration. Running Input is deliberately stale and is not a fallback.
+	if err := vault.Save(j.Email, credentials.Credentials{Password: "New-password9!", TOTPSecret: "GEZDGNBVGY3TQOJQ", MailAPIURL: "https://mail.example/messages", MailMethod: "POST", MailBody: "fixture-mail-body"}); err != nil {
 		t.Fatal(err)
 	}
 	post := func(ids []string) *httptest.ResponseRecorder {
@@ -139,12 +142,17 @@ func TestFrontendSourceExportPreservesLegacyMailBodyWithoutPostMethod(t *testing
 			}
 			t.Run(name, func(t *testing.T) {
 				s, m := newMonitorTestServer(t)
+				vault := credentials.NewMemoryStore()
+				m.SetCredentialStore(vault)
 				input := map[string]any{"mailApiUrl": "https://mail.example/messages", "mailRequestBody": "synthetic-original-mail-body", "totpSecret": "JBSWY3DPEHPK3PXP", "password": password}
 				if method != "" {
 					input["mailRequestMethod"] = method
 				}
 				j, err := m.Submit(jobs.Spec{ID: "legacy-source", Email: "source@example.com", Input: input})
 				if err != nil {
+					t.Fatal(err)
+				}
+				if err := vault.Save(j.Email, credentials.Credentials{Password: password, TOTPSecret: "JBSWY3DPEHPK3PXP", MailAPIURL: "https://mail.example/messages", MailMethod: method, MailBody: "synthetic-original-mail-body"}); err != nil {
 					t.Fatal(err)
 				}
 				w := frontendRequest(s, "POST", "/api/jobs/export-source", map[string]any{"ids": []string{j.ID}}, "test")
@@ -217,26 +225,26 @@ func TestFrontendReauthorizeRejectsMixedBusySelectionBeforeQueueing(t *testing.T
 func TestFrontendMonitorConfigurationAndResultFields(t *testing.T) {
 	s, _ := newMonitorTestServer(t)
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-API-Key") != "fixture-admin-key" {
+		if r.Header.Get("X-API-Key") != fixtureScopedKey {
 			t.Error("monitor did not use configured admin key")
 		}
-		_, _ = w.Write([]byte(`{"data":{"items":[{"id":1,"email":"absent@example.com","group_ids":[7],"credentials":{"refresh_token":"fixture-remote-secret"}}]}}`))
+		writeScopedList(w, scopedErrorAccount(1, "absent@example.com"))
 	}))
 	defer remote.Close()
 	w := frontendRequest(s, "POST", "/api/sub2api/monitor", map[string]any{"enabled": true, "config": map[string]any{
-		"baseUrl": remote.URL, "adminApiKey": "fixture-admin-key", "groupIds": []string{"7"}, "codexFingerprintMode": "full",
+		"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey, "groupIds": []string{"7"}, "codexFingerprintMode": "full",
 	}}, "test")
 	var state map[string]any
 	if err := json.Unmarshal(w.Body.Bytes(), &state); err != nil || w.Code != 200 || state["enabled"] != true || state["configured"] != true || state["intervalMinutes"] != float64(5) {
 		t.Fatal("React monitor settings response incompatible", w.Code)
 	}
 	w = frontendRequest(s, "POST", "/api/sub2api/monitor/check", nil, "test")
-	if err := json.Unmarshal(w.Body.Bytes(), &state); err != nil || w.Code != 200 {
-		t.Fatal("manual check response incompatible", w.Code)
+	if err := json.Unmarshal(w.Body.Bytes(), &state); err != nil || w.Code != http.StatusOK {
+		t.Fatal("complete scoped inspection failed", w.Code, err)
 	}
 	for _, key := range []string{"result", "lastResult"} {
 		summary, ok := state[key].(map[string]any)
-		if !ok || summary["checked"] != float64(1) || summary["missingTask"] != float64(1) {
+		if !ok || summary["checked"] != float64(1) || summary["ineligible"] != float64(1) || summary["started"] != float64(0) || summary["repairLimitation"] != sub2api.ErrScopedRepairIdentity.Error() || summary["error"] != nil && summary["error"] != "" {
 			t.Fatalf("missing React %s count fields", key)
 		}
 		for _, count := range []string{"started", "updated", "blocked", "ineligible", "busy", "cooldown"} {
@@ -245,7 +253,7 @@ func TestFrontendMonitorConfigurationAndResultFields(t *testing.T) {
 			}
 		}
 	}
-	if state["lastCheckAt"] == nil || state["running"] != false || strings.Contains(w.Body.String(), "fixture-admin-key") || strings.Contains(w.Body.String(), "fixture-remote-secret") {
+	if state["lastCheckAt"] == nil || state["running"] != false || strings.Contains(w.Body.String(), fixtureScopedKey) || strings.Contains(w.Body.String(), "fixture-remote-secret") {
 		t.Fatal("monitor response leaked credentials or lost status")
 	}
 	if got := s.monitor.Configuration(); got.CodexFingerprintMode != "full" || len(got.GroupIDs) != 1 || got.GroupIDs[0] != 7 {

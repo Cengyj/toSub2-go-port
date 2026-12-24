@@ -93,17 +93,26 @@ func (c *Client) inferTextWithResponseLimit(ctx context.Context, creds protocol.
 		return "", &Error{Code: "invalid_options"}
 	}
 	deadline, _ := ctx.Deadline()
+	var paymentRequired *transport.Response
 	response, err := c.Transport.Do(ctx, transport.Request{
 		Method: http.MethodPost, URL: endpoint, Body: body, Headers: headers,
 		SingleAttempt: true, CaptureResponse: true, Timeout: time.Until(deadline), MaxResponseBytes: int64(responseLimit),
+		OnResponseHeaders: func(r *transport.Response) error {
+			if r.Status() == http.StatusPaymentRequired && ctx.Err() == nil {
+				// The refusal is complete at headers. Keep the URL for redirect
+				// validation and cancel this request to release a stalled body.
+				paymentRequired = &transport.Response{StatusCode: r.StatusCode, URL: r.URL}
+				cancel()
+			}
+			return nil
+		},
 	})
-	status := 0
-	if response != nil {
-		status = response.StatusCode
+	if paymentRequired != nil {
+		response, err = paymentRequired, nil
+	} else if cause := ctx.Err(); cause != nil {
+		return "", withHTTPStatus(contextFailure(cause), response.Status())
 	}
-	if ctx.Err() != nil {
-		return "", withHTTPStatus(contextFailure(ctx.Err()), status)
-	}
+	status := response.Status()
 	if response != nil {
 		if response.URL != nil && response.URL.String() != endpoint {
 			return "", &Error{Code: "redirect_blocked", HTTPStatus: status}

@@ -74,11 +74,12 @@ func validateRunOptions(selected RunOptions) error {
 	}
 }
 
-// ApplyRunOptions returns an execution-only copy. Existing callers can omit
-// selected and retain every behavior of the globally configured probe.
+// ApplyRunOptions resolves the effective model before either kind of manual
+// probe can reserve an account or start a cooldown. A disabled upload policy
+// may legitimately have no default model.
 func ApplyRunOptions(settings Settings, selected *RunOptions) (Settings, error) {
 	if selected == nil {
-		return settings, nil
+		selected = &RunOptions{Model: strings.TrimSpace(settings.Model), ReasoningEffort: settings.ReasoningEffort}
 	}
 	if err := validateRunOptions(*selected); err != nil {
 		return Settings{}, err

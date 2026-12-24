@@ -16,21 +16,23 @@ import (
 // ManualProbeRecord is a volatile visual sample. It is deliberately separate
 // from the scored quality snapshots used by the authorization upload gate.
 type ManualProbeRecord struct {
-	ID              string     `json:"id"`
-	RequestID       string     `json:"requestId,omitempty"`
-	Task            string     `json:"task"`
-	State           string     `json:"state"`
-	Model           string     `json:"model,omitempty"`
-	ReasoningEffort string     `json:"reasoningEffort,omitempty"`
-	StartedAt       *time.Time `json:"startedAt,omitempty"`
-	FinishedAt      *time.Time `json:"finishedAt,omitempty"`
-	NextAllowedAt   *time.Time `json:"nextAllowedAt,omitempty"`
-	HTML            string     `json:"html,omitempty"`
-	SVG             string     `json:"svg,omitempty"`
-	ErrorCode       string     `json:"errorCode,omitempty"`
-	HTTPStatus      int        `json:"httpStatus,omitempty"`
-	Message         string     `json:"message,omitempty"`
-	DurationMS      int64      `json:"durationMs,omitempty"`
+	ID                    string     `json:"id"`
+	AuthorizationRevision string     `json:"authorizationRevision,omitempty"`
+	Stale                 bool       `json:"stale,omitempty"`
+	RequestID             string     `json:"requestId,omitempty"`
+	Task                  string     `json:"task"`
+	State                 string     `json:"state"`
+	Model                 string     `json:"model,omitempty"`
+	ReasoningEffort       string     `json:"reasoningEffort,omitempty"`
+	StartedAt             *time.Time `json:"startedAt,omitempty"`
+	FinishedAt            *time.Time `json:"finishedAt,omitempty"`
+	NextAllowedAt         *time.Time `json:"nextAllowedAt,omitempty"`
+	HTML                  string     `json:"html,omitempty"`
+	SVG                   string     `json:"svg,omitempty"`
+	ErrorCode             string     `json:"errorCode,omitempty"`
+	HTTPStatus            int        `json:"httpStatus,omitempty"`
+	Message               string     `json:"message,omitempty"`
+	DurationMS            int64      `json:"durationMs,omitempty"`
 }
 type manualProbeAttempt struct {
 	record          ManualProbeRecord
@@ -94,6 +96,13 @@ func (c *AccountQualityController) Status() accountquality.Status {
 	m.mu.Unlock()
 	return status
 }
+
+func (c *AccountQualityController) Activity() int {
+	queued, active := c.Service.Activity()
+	c.manual.mu.Lock()
+	defer c.manual.mu.Unlock()
+	return queued + active + c.manual.active
+}
 func validManualRequestID(value string) bool {
 	if len(value) < 8 || len(value) > 128 {
 		return false
@@ -106,46 +115,111 @@ func validManualRequestID(value string) bool {
 	return true
 }
 func (c *AccountQualityController) ManualProbe(id string) ManualProbeRecord {
+	record, _ := c.ManualProbeChecked(id)
+	return record
+}
+
+// ManualProbeChecked is a read-only projection. An unavailable inventory is
+// distinct from an absent subject, and cannot promote an older drawing into
+// the current authorization generation.
+func (c *AccountQualityController) ManualProbeChecked(id string) (ManualProbeRecord, error) {
+	return c.manualProbeChecked(id, "", "")
+}
+
+func (c *AccountQualityController) ManualProbeWithAuthorization(id, requestID, authorizationRevision string) (ManualProbeRecord, error) {
+	if !ValidObservationSubject(id) || requestID != "" && !validManualRequestID(requestID) {
+		return ManualProbeRecord{}, &modelprobe.Error{Code: "invalid_options"}
+	}
+	if _, credential := ParseCredentialSubject(id); credential && authorizationRevision == "" {
+		return ManualProbeRecord{}, accountquality.ErrSuperseded
+	}
+	return c.manualProbeChecked(id, requestID, authorizationRevision)
+}
+
+func (c *AccountQualityController) manualProbeChecked(id, requestID, authorizationRevision string) (ManualProbeRecord, error) {
+	subject, exists, err := c.subjects.Lookup(id)
 	m := c.manual
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, ok := c.manager.Get(id); ok {
-		if attempt := m.records[id]; attempt != nil {
-			return attempt.record
-		}
+	attempt := m.records[id]
+	if requestID != "" {
+		attempt = m.seen[id+"|"+requestID]
 	}
-	return ManualProbeRecord{ID: id, Task: modelprobe.PelicanTask, State: "idle"}
+	if attempt != nil && authorizationRevision != "" && authorizationRevision != attempt.accountRevision {
+		return staleManualRecord(manualVisibleRecord(attempt)), accountquality.ErrSuperseded
+	}
+	if err != nil {
+		record := ManualProbeRecord{ID: id, Task: modelprobe.PelicanTask, State: "idle", Stale: true}
+		if attempt != nil {
+			record = staleManualRecord(manualVisibleRecord(attempt))
+		}
+		return record, accountquality.ErrAccountsUnavailable
+	}
+	if exists {
+		if attempt != nil {
+			if attempt.accountRevision != subject.Revision || !subject.CanQuery {
+				return staleManualRecord(manualVisibleRecord(attempt)), nil
+			}
+			return manualVisibleRecord(attempt), nil
+		}
+		if authorizationRevision != "" && authorizationRevision != subject.Revision {
+			return ManualProbeRecord{ID: id, AuthorizationRevision: authorizationRevision, Task: modelprobe.PelicanTask, State: "idle", Stale: true}, accountquality.ErrSuperseded
+		}
+		return ManualProbeRecord{ID: id, AuthorizationRevision: subject.Revision, Task: modelprobe.PelicanTask, State: "idle"}, nil
+	}
+	if _, credential := ParseCredentialSubject(id); credential && attempt != nil {
+		return staleManualRecord(manualVisibleRecord(attempt)), nil
+	}
+	return ManualProbeRecord{ID: id, Task: modelprobe.PelicanTask, State: "idle"}, nil
+}
+
+func staleManualRecord(record ManualProbeRecord) ManualProbeRecord {
+	if record.State != "running" {
+		record.State = "failed"
+	}
+	record.Stale = true
+	record.HTML, record.SVG = "", ""
+	record.ErrorCode, record.Message = "superseded", "授权已改变或暂不可确认，本次画面未采用；原请求记录保留。"
+	return record
+}
+
+// The response may be complete while its history and ownership are still
+// being finalized. Keep that receipt running until every cleanup has ended.
+func manualVisibleRecord(attempt *manualProbeAttempt) ManualProbeRecord {
+	record := attempt.record
+	if attempt.cancel != nil && record.FinishedAt != nil {
+		record.State, record.HTML, record.SVG = "running", "", ""
+		record.FinishedAt, record.NextAllowedAt = nil, nil
+	}
+	return record
 }
 func (c *AccountQualityController) StartManualProbe(ctx context.Context, id, requestID, task string) (ManualProbeRecord, error) {
 	return c.StartManualProbeWithOptions(ctx, id, requestID, task, nil)
 }
 
 func (c *AccountQualityController) StartManualProbeWithOptions(ctx context.Context, id, requestID, task string, selected *accountquality.RunOptions) (ManualProbeRecord, error) {
+	return c.StartManualProbeWithAuthorization(ctx, id, requestID, task, selected, "")
+}
+
+func (c *AccountQualityController) StartManualProbeWithAuthorization(ctx context.Context, id, requestID, task string, selected *accountquality.RunOptions, authorizationRevision string) (ManualProbeRecord, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
 		return ManualProbeRecord{}, err
 	}
-	if !validManualRequestID(requestID) || task != modelprobe.PelicanTask {
+	if !ValidObservationSubject(id) || !validManualRequestID(requestID) || task != modelprobe.PelicanTask {
 		return ManualProbeRecord{}, &modelprobe.Error{Code: "invalid_options"}
 	}
 	settings, err := c.Service.SettingsContext(ctx)
 	if err != nil {
 		return ManualProbeRecord{}, err
 	}
-	if !settings.Enabled {
-		return ManualProbeRecord{}, accountquality.ErrDisabled
-	}
 	selection := ""
 	if selected != nil {
 		copy := *selected
 		selected = &copy
 		selection = "selected|" + copy.Model + "|" + copy.ReasoningEffort
-	}
-	settings, err = accountquality.ApplyRunOptions(settings, selected)
-	if err != nil {
-		return ManualProbeRecord{}, err
 	}
 	if !c.Service.Status().Running {
 		return ManualProbeRecord{}, accountquality.ErrClosed
@@ -164,11 +238,34 @@ func (c *AccountQualityController) StartManualProbeWithOptions(ctx context.Conte
 		}
 	}
 	key := id + "|" + requestID
+	subject, exists, err := c.subjects.Lookup(id)
+	if err != nil {
+		return ManualProbeRecord{}, accountquality.ErrAccountsUnavailable
+	}
+	if !exists {
+		return ManualProbeRecord{}, &modelprobe.Error{Code: "authorization_unavailable"}
+	}
+	_, credential := ParseCredentialSubject(id)
+	if credential && authorizationRevision == "" || authorizationRevision != "" && authorizationRevision != subject.Revision {
+		return ManualProbeRecord{}, accountquality.ErrSuperseded
+	}
 	if prior := m.seen[key]; prior != nil {
 		if prior.selection != selection {
 			return ManualProbeRecord{}, accountquality.ErrConflict
 		}
-		return prior.record, nil
+		if prior.accountRevision != subject.Revision {
+			return staleManualRecord(prior.record), accountquality.ErrSuperseded
+		}
+		if !subject.CanQuery {
+			return staleManualRecord(manualVisibleRecord(prior)), nil
+		}
+		return manualVisibleRecord(prior), nil
+	}
+	// A receipt replay uses the original model even when the saved
+	// default has since been cleared. Only a new request needs a choice.
+	settings, err = accountquality.ApplyRunOptions(settings, selected)
+	if err != nil {
+		return ManualProbeRecord{}, err
 	}
 	if m.active != 0 {
 		return ManualProbeRecord{}, accountquality.ErrBusy
@@ -176,21 +273,17 @@ func (c *AccountQualityController) StartManualProbeWithOptions(ctx context.Conte
 	if prior := m.records[id]; prior != nil && prior.record.NextAllowedAt != nil && time.Now().Before(*prior.record.NextAllowedAt) {
 		return ManualProbeRecord{}, &accountquality.GateError{Code: "cooldown"}
 	}
-	eligible := false
-	accountRevision := ""
-	for _, account := range c.accounts() {
-		if account.ID == id && account.CanCheck {
-			eligible = true
-			accountRevision = account.Revision
-			break
-		}
-	}
-	if !eligible {
+	if !subject.CanQuery {
 		return ManualProbeRecord{}, &modelprobe.Error{Code: "authorization_unavailable"}
 	}
-	grant, err := LoadAccountInsightGrant(m.ctx, c.cfg.OutputRoot, c.manager, id)
+	accountRevision := subject.Revision
+	grant, err := c.subjects.Acquire(m.ctx, id)
 	if err != nil {
 		return ManualProbeRecord{}, qualityGrantError(err)
+	}
+	if grant.AuthorizationRevision != "" && grant.AuthorizationRevision != accountRevision {
+		grant.Release()
+		return ManualProbeRecord{}, accountquality.ErrSuperseded
 	}
 	recorder := beginGrantRequest(grant, "pelican")
 	client, closeTransport, err := c.newProbeClient(grant)
@@ -202,7 +295,7 @@ func (c *AccountQualityController) StartManualProbeWithOptions(ctx context.Conte
 	runCtx, cancel := context.WithCancel(m.ctx)
 	stopGrant := context.AfterFunc(grant.Context(), cancel)
 	now := time.Now().UTC()
-	attempt := &manualProbeAttempt{record: ManualProbeRecord{ID: id, RequestID: requestID, Task: task, State: "running", Model: settings.Model, ReasoningEffort: settings.ReasoningEffort, StartedAt: &now}, cancel: cancel, selection: selection, accountRevision: accountRevision}
+	attempt := &manualProbeAttempt{record: ManualProbeRecord{ID: id, AuthorizationRevision: accountRevision, RequestID: requestID, Task: task, State: "running", Model: settings.Model, ReasoningEffort: settings.ReasoningEffort, StartedAt: &now}, cancel: cancel, selection: selection, accountRevision: accountRevision}
 	if previous := m.records[id]; previous != nil && (previous.record.HTML != "" || previous.record.SVG != "") {
 		previous.record.HTML, previous.record.SVG = "", ""
 		previous.record.State, previous.record.ErrorCode, previous.record.Message = "failed", "result_replaced", "画面已被后一次手动检测替代；本请求未重复调用模型。"
@@ -211,8 +304,17 @@ func (c *AccountQualityController) StartManualProbeWithOptions(ctx context.Conte
 	done := m.done
 	opts := modelprobe.Options{Model: settings.Model, ReasoningEffort: settings.ReasoningEffort, MinimumScore: settings.MinimumScore, TimeoutSeconds: settings.TimeoutSeconds}
 	go func() {
-		defer close(done)
-		defer func() { cancel(); stopGrant(); closeTransport(); grant.Release() }()
+		defer func() {
+			cancel()
+			stopGrant()
+			closeTransport()
+			grant.Release()
+			m.mu.Lock()
+			m.active = 0
+			attempt.cancel = nil
+			close(done)
+			m.mu.Unlock()
+		}()
 		var result modelprobe.ManualResult
 		probed := false
 		// Match scored-probe isolation: an unexpected transport/parser panic
@@ -230,8 +332,8 @@ func (c *AccountQualityController) StartManualProbeWithOptions(ctx context.Conte
 			result, failure = client.Pelican(runCtx, grant.Credentials, opts)
 			return failure
 		}()
-		if err == nil {
-			err = grant.Validate()
+		if validationErr := c.validateSubjectGrant(id, accountRevision, grant); validationErr != nil {
+			err = validationErr
 		}
 		if err == nil && grant.ExpiresAt != nil && !time.Now().Before(*grant.ExpiresAt) {
 			err = &modelprobe.Error{Code: "authorization_expired"}
@@ -239,6 +341,12 @@ func (c *AccountQualityController) StartManualProbeWithOptions(ctx context.Conte
 		finished := time.Now().UTC()
 		next := finished.Add(time.Duration(settings.CooldownSeconds) * time.Second)
 		m.mu.Lock()
+		// Keep ownership through the final validation and local observation
+		// commit. A transport that ignores cancellation cannot publish a late
+		// result for a replacement credential generation.
+		if validationErr := c.validateSubjectGrant(id, accountRevision, grant); validationErr != nil {
+			err = validationErr
+		}
 		attempt.record.FinishedAt, attempt.record.NextAllowedAt = &finished, &next
 		attempt.record.DurationMS = finished.Sub(now).Milliseconds()
 		if attempt.cancelled || errors.Is(err, context.Canceled) || runCtx.Err() != nil {
@@ -252,9 +360,12 @@ func (c *AccountQualityController) StartManualProbeWithOptions(ctx context.Conte
 			attempt.record.State, attempt.record.ErrorCode, attempt.record.Message = "failed", diagnostic.Code, diagnostic.Message
 			attempt.record.HTTPStatus = diagnostic.HTTPStatus
 			var gate *accountquality.GateError
-			if errors.As(qualityGrantError(err), &gate) && gate.Code == "superseded" {
+			if errors.Is(err, accountquality.ErrSuperseded) || errors.As(qualityGrantError(err), &gate) && gate.Code == "superseded" {
 				attempt.record.ErrorCode = "superseded"
 				attempt.record.Message = "账号授权已改变，本次画面未采用。"
+			}
+			if errors.Is(err, accountquality.ErrAccountsUnavailable) {
+				attempt.record.ErrorCode, attempt.record.Message = "accounts_unavailable", accountquality.ErrAccountsUnavailable.Error()
 			}
 			if diagnostic.Code == "timeout" {
 				attempt.record.Message = "绘图等待超时，未取得完整 HTML 作品；可手动重试。"
@@ -263,9 +374,7 @@ func (c *AccountQualityController) StartManualProbeWithOptions(ctx context.Conte
 			attempt.record.State, attempt.record.HTML, attempt.record.SVG, attempt.record.Message = "success", result.HTML, result.SVG, "生成完成，请人工查看作品；该结果不计入自动探针或上传策略。"
 		}
 		m.observeHTTP(attempt)
-		m.active = 0
-		attempt.cancel = nil
-		recordRequest := attempt.record.State != "cancelled" && attempt.record.ErrorCode != "superseded"
+		recordRequest := attempt.record.State != "cancelled" && attempt.record.ErrorCode != "superseded" && attempt.record.ErrorCode != "accounts_unavailable"
 		historyID := sha256.Sum256([]byte(requestID + "|" + now.Format(time.RFC3339Nano)))
 		history := accountquality.ProbeHistoryEntry{ID: "pelican-" + hex.EncodeToString(historyID[:]), Kind: "pelican", Status: attempt.record.State, Model: attempt.record.Model, FinishedAt: finished, ErrorCode: attempt.record.ErrorCode, HTTPStatus: attempt.record.HTTPStatus}
 		m.mu.Unlock()
@@ -281,8 +390,8 @@ func (c *AccountQualityController) StartManualProbeWithOptions(ctx context.Conte
 	return attempt.record, nil
 }
 
-// CancelActiveManualProbe stops a visual request when the probe feature is
-// explicitly disabled, without closing the lifecycle used after re-enabling.
+// CancelActiveManualProbe cancels the current visual request without closing
+// the service or affecting eligibility for future requests.
 func (c *AccountQualityController) CancelActiveManualProbe() {
 	m := c.manual
 	m.mu.Lock()
@@ -296,10 +405,17 @@ func (c *AccountQualityController) CancelActiveManualProbe() {
 }
 
 func (c *AccountQualityController) CancelManualProbe(ctx context.Context, id, requestID string) (ManualProbeRecord, error) {
+	return c.CancelManualProbeWithAuthorization(ctx, id, requestID, "")
+}
+
+func (c *AccountQualityController) CancelManualProbeWithAuthorization(ctx context.Context, id, requestID, authorizationRevision string) (ManualProbeRecord, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := ctx.Err(); err != nil {
 		return ManualProbeRecord{}, err
 	}
-	if strings.TrimSpace(requestID) == "" {
+	if !ValidObservationSubject(id) || strings.TrimSpace(requestID) == "" || !validManualRequestID(requestID) {
 		return ManualProbeRecord{}, &modelprobe.Error{Code: "invalid_options"}
 	}
 	m := c.manual
@@ -309,9 +425,22 @@ func (c *AccountQualityController) CancelManualProbe(ctx context.Context, id, re
 	if attempt == nil {
 		return ManualProbeRecord{}, accountquality.ErrSuperseded
 	}
+	_, credential := ParseCredentialSubject(id)
+	if credential && authorizationRevision == "" || authorizationRevision != "" && authorizationRevision != attempt.accountRevision {
+		return ManualProbeRecord{}, accountquality.ErrSuperseded
+	}
 	if attempt.cancel != nil {
 		attempt.cancelled = true
 		attempt.cancel()
 	}
-	return attempt.record, nil
+	// Cancellation is scoped to the exact typed subject and request receipt.
+	// It remains available while the inventory is unreadable, without ever
+	// selecting a newer request by email or by the untyped inventory ID.
+	if credential {
+		current, exists, err := c.subjects.Lookup(id)
+		if err != nil || !exists || !current.CanQuery || current.Revision != attempt.accountRevision {
+			return staleManualRecord(manualVisibleRecord(attempt)), nil
+		}
+	}
+	return manualVisibleRecord(attempt), nil
 }

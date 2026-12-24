@@ -21,9 +21,8 @@ import (
 	"tosub2-go-port/internal/sub2api"
 )
 
-// Both authorizations run through the production runner and the local
-// HTTP/Sentinel/OAuth fixture. The console must obtain automation evidence from
-// the first login and later transfer the second grant to the original account.
+// The initial authorization runs through the production runner. A scoped error
+// row exposes an editable name but no grant identity or upstream 401 evidence.
 func runConsoleMonitorUploadFixture(t *testing.T, cfg config.Config, manager *jobs.Manager, runner jobs.Runner, vault credentials.Store, email, password string) {
 	t.Helper()
 	t.Setenv("SUB2API_BASE_URL", "")
@@ -117,63 +116,24 @@ func runConsoleMonitorUploadFixture(t *testing.T, cfg config.Config, manager *jo
 	var mu sync.Mutex
 	var calls []string
 	account := map[string]any{
-		"id": 61, "name": "preserved-remote-name", "platform": "openai", "type": "oauth",
-		"status": "error", "schedulable": false, "error_message": "upstream returned 401",
-		"group_ids": []int{7}, "proxy_id": 3, "concurrency": 9, "priority": 0,
-		"credentials": map[string]any{"email": email, "access_token": "expired-fixture-access", "refresh_token": "expired-fixture-refresh", "model_mapping": "preserved-routing"},
-		"extra":       map[string]any{"custom_setting": "preserved"},
+		"id": 61, "name": email, "platform": "openai", "type": "oauth", "status": "error", "schedulable": false,
+		"group_ids": []int{7}, "credentials": map[string]any{"model_mapping": map[string]string{}},
 	}
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
 		calls = append(calls, r.Method+" "+r.URL.Path)
-		w.Header().Set("Content-Type", "application/json")
-		if r.Header.Get("x-api-key") != "synthetic-monitor-admin" {
-			t.Error("monitor lost its selected service credential")
-			w.WriteHeader(http.StatusUnauthorized)
+		if r.Header.Get("x-api-key") != testSub2Key || r.Method != http.MethodGet || r.URL.Path != "/api/v1/admin/accounts" {
+			t.Error("monitor used an unexpected route or credential")
+			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		switch r.Method + " " + r.URL.Path {
-		case "GET /api/v1/admin/accounts":
-			items := []any{}
-			if account["status"] == "error" {
-				items = append(items, account)
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"items": items, "pages": 1, "total": len(items)}})
-		case "GET /api/v1/admin/accounts/61":
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": account})
-		case "PUT /api/v1/admin/accounts/61":
-			var body map[string]any
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-				t.Error("monitor sent malformed authorization update")
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			creds, _ := body["credentials"].(map[string]any)
-			extra, _ := body["extra"].(map[string]any)
-			if len(body) != 2 || creds["email"] != email || creds["access_token"] != "fixture-access-repaired" || creds["refresh_token"] != "fixture-refresh-repaired" || creds["model_mapping"] != "preserved-routing" || extra["custom_setting"] != "preserved" {
-				t.Error("monitor changed remote configuration or uploaded an obsolete/foreign grant")
-			}
-			account["credentials"], account["extra"] = creds, extra
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": account})
-		case "POST /api/v1/admin/accounts/61/clear-error":
-			account["status"], account["error_message"] = "active", ""
-			_, _ = io.WriteString(w, `{"ok":true}`)
-		case "POST /api/v1/admin/accounts/61/schedulable":
-			var body map[string]any
-			if json.NewDecoder(r.Body).Decode(&body) != nil || body["schedulable"] != true {
-				t.Error("monitor did not restore scheduling after the confirmed credential update")
-			}
-			account["schedulable"] = true
-			_, _ = io.WriteString(w, `{"ok":true}`)
-		default:
-			t.Errorf("unexpected monitor request: %s %s", r.Method, r.URL.Path)
-			w.WriteHeader(http.StatusBadRequest)
-		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"items": []any{account}, "page": 1, "page_size": 100, "total": 1}})
 	}))
 	defer remote.Close()
 	request("POST", "/api/sub2api/monitor", map[string]any{"config": map[string]any{
-		"baseUrl": remote.URL, "adminApiKey": "synthetic-monitor-admin", "groupIds": []int{7},
+		"baseUrl": remote.URL, "adminApiKey": testSub2Key, "groupIds": []int{7},
 	}}, http.StatusOK)
 	var state struct {
 		Revision   int64                  `json:"revision"`
@@ -195,40 +155,23 @@ func runConsoleMonitorUploadFixture(t *testing.T, cfg config.Config, manager *jo
 		decodeState(request("POST", "/api/pool-monitor/check", map[string]any{"revision": state.Revision}, http.StatusOK))
 	}
 	check()
-	if state.LastResult.Started != 1 || state.LastResult.Updated != 0 {
-		t.Fatalf("first monitor pass did not queue the expired account: %+v", state.LastResult)
+	if state.LastResult.Started != 0 || state.LastResult.Updated != 0 || state.LastResult.Checked != 1 || state.LastResult.Ineligible != 1 {
+		t.Fatalf("monitor did not preserve the scoped evidence boundary: %+v", state.LastResult)
 	}
-	repaired := waitSaved(2)
-	if repaired.Attempts != 2 || repaired.LastOperationType != "automatic_relogin" || !reflect.DeepEqual(repaired.AutoRepairPendingAccountIDs, []int{61}) || repaired.AutoRepairBackend != sub2api.BackendIdentity(remote.URL) || repaired.AutoRepairSyncPaused {
-		t.Fatal("automatic relogin did not retain the original remote transfer intent")
-	}
-	readGrant("fixture-access-repaired", "fixture-refresh-repaired")
-	assertNoTaskCheckpoint(t, filepath.Join(cfg.OutputRoot, id, "login-checkpoint.json"))
-	check()
-	completed, _ := manager.Get(id)
-	if state.LastResult.Updated != 1 || state.LastResult.Started != 0 || len(completed.AutoRepairPendingAccountIDs) != 0 || completed.AutoRepairLastSuccessAt == nil || completed.AutoRepairSyncPaused || !completed.ResultSaved {
-		t.Fatalf("next monitor pass did not commit the saved grant transfer: updated=%d started=%d pending=%d paused=%t", state.LastResult.Updated, state.LastResult.Started, len(completed.AutoRepairPendingAccountIDs), completed.AutoRepairSyncPaused)
-	}
-	check()
 	after, _ := manager.Get(id)
-	if state.LastResult.Started != 0 || state.LastResult.Updated != 0 || after.Attempts != 2 {
-		t.Fatal("completed monitor repair repeated authorization or transfer")
+	if after.Attempts != 1 || !after.ResultSaved || len(after.AutoRepairPendingAccountIDs) != 0 {
+		t.Fatal("an editable display name triggered reauthorization")
 	}
+	readGrant("fixture-access", "fixture-refresh")
 	public := request("GET", "/api/jobs/"+id, nil, http.StatusOK)
-	for _, secret := range []string{password, "fixture-access", "fixture-refresh", "fixture-session"} {
+	for _, secret := range []string{password, "fixture-access", "fixture-refresh", "fixture-session", testSub2Key} {
 		if bytes.Contains(public, []byte(secret)) {
-			t.Fatal("monitor completion exposed authentication material in the public account")
+			t.Fatal("monitor exposed private material")
 		}
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	wantCalls := []string{
-		"GET /api/v1/admin/accounts", "GET /api/v1/admin/accounts/61", "PUT /api/v1/admin/accounts/61",
-		"POST /api/v1/admin/accounts/61/clear-error", "POST /api/v1/admin/accounts/61/schedulable",
-		"GET /api/v1/admin/accounts", "GET /api/v1/admin/accounts",
+	if !reflect.DeepEqual(calls, []string{"GET /api/v1/admin/accounts"}) {
+		t.Fatal("a redacted scoped account triggered additional remote calls", calls)
 	}
-	if !reflect.DeepEqual(calls, wantCalls) || account["name"] != "preserved-remote-name" || account["concurrency"] != 9 || account["priority"] != 0 || account["proxy_id"] != 3 || !reflect.DeepEqual(account["group_ids"], []int{7}) || account["status"] != "active" || account["schedulable"] != true {
-		t.Fatalf("monitor repeated remote work or changed the original account configuration: calls=%v", calls)
-	}
-	t.Log("observed one initial password login, one automatic relogin, and one update/clear-error/schedulable sequence for the original remote account")
 }

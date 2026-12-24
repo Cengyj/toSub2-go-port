@@ -6,20 +6,23 @@ func TestFrontendManualUploadChoosesDestinationBeforeSending(t *testing.T) {
 	for _, entry := range []string{"row", "batch"} {
 		for _, target := range []string{"sub2api", "cpa"} {
 			t.Run(entry+"/"+target, func(t *testing.T) {
-				vm := frontendAppVM(t)
+				vm := frontendAppCommandVM(t)
 				vm.Set("entry", entry)
 				vm.Set("destination", target)
+				frontendPollingRun(t, vm, `const key="chatgpt-onboarding.sub2api-upload-settings-v1";storage.set(key,JSON.stringify({...JSON.parse(storage.get(key)),groupIds:["7","19"]}));`)
 				frontendPollingRun(t, vm, frontendCPASetup)
-				frontendPollingRun(t, vm, `cpaState().reload();respondCPA(0,cpaReady);`)
+				frontendPollingRun(t, vm, `cpaState().reload();respondCPA(0,{...cpaReady,priority:-3,weight:0});`)
 				frontendPollingRun(t, vm, `
 find(render(),"AppShell").props.onNavigate("accounts");
-const jobs=["first","second"].map(id=>({id,email:id+"@example.invalid",status:"completed",canDownload:true,authorizationMethod:"chatgpt"}));
-appState.setJobs(jobs);appState.setJobSelectionIndex(jobs);appState.setSelectedJobIds(new Set(jobs.map(job=>job.id)));
+const jobs=["first","second"].map(id=>({id,email:id+"@example.invalid",status:"completed",createdAt:"2026-12-18T10:00:00.123456789Z",lastOperationAt:"2026-12-19T10:00:00.123456789Z",canDownload:true,authorizationMethod:"chatgpt"}));
+appState.setJobs(entry==="batch"?jobs.slice(0,1):jobs);appState.setJobSelectionIndex(jobs);appState.setSelectedJobIds(new Set(jobs.map(job=>job.id)));
 const open=entry==="row"?find(render(),"JobRow").props.onUpload:findMatching(render(),node=>node.type==="button"&&node.props["aria-label"]==="选择上传目标").props.onClick;
 open();open();
 let dialog=find(render(),"ManualUploadDialog");
 assert(dialog&&requests.length===1,"manual upload sent before choosing a destination");
 assert(JSON.stringify(dialog.props.action.ids)===JSON.stringify(entry==="row"?["first"]:["first","second"]),"dialog lost its original account scope");
+assert(JSON.stringify(dialog.props.action.emails)===JSON.stringify(dialog.props.action.ids.map(id=>id+"@example.invalid")),"dialog lost selected emails across pages");
+assert(dialog.props.targets.cpa.detail==="优先级 -3 · 权重 0","CPA scheduling details differ from saved settings");
 dialog.props.onTargetChange(destination);
 appState.setSelectedJobIds(new Set(["second"]));appState.setUploadTarget(destination==="cpa"?"sub2api":"cpa");
 dialog=find(render(),"ManualUploadDialog");
@@ -28,9 +31,10 @@ const submit=dialog.props.onSubmit;submit();submit();
 assert(requests.length===2&&requests[1].url==="/api/"+destination+"/upload","confirmation sent a duplicate or wrong-destination request");
 const body=JSON.parse(requests[1].options.body);
 assert(JSON.stringify(body.ids)===JSON.stringify(entry==="row"?["first"]:["first","second"]),"selection changes retargeted the open upload");
-assert(destination!=="cpa"||Object.keys(body).join() === "ids","CPA upload received another provider's credentials");
+assert(destination!=="cpa"||Object.keys(body).join() === "ids,accounts"&&body.accounts.every((entry,i)=>entry.id===body.ids[i]&&Object.keys(entry).sort().join()==="canDownload,createdAt,email,id,lastOperationAt"),"CPA upload received another provider's credentials or an unbound selection");
+assert(destination!=="sub2api"||body.config.groupIds.join()==="7,19","Sub2API upload lost the saved group IDs");
 assert(!find(render(),"ManualUploadDialog"),"submitted dialog remained actionable");
-respondCPA(1,{ok:true,outcome:"completed",result:{created:1,updated:0,success:1},results:body.ids.map(id=>({id,outcome:"succeeded"}))});
+respondCPA(1,{ok:true,outcome:"completed",result:{created:destination==="cpa"?0:body.ids.length,updated:0,success:body.ids.length},results:body.ids.map(id=>({id,outcome:"succeeded"}))});
 `)
 				frontendPollingRun(t, vm, `
 submit();assert(requests.length===2,"stale dialog callback replayed a completed upload");
@@ -45,13 +49,13 @@ if(entry==="row")assert(findMatching(render(),node=>node.type==="JobRow"&&node.p
 func TestFrontendManualUploadRechecksPendingAccount(t *testing.T) {
 	for _, change := range []string{"missing", "recovery", "unavailable", "bps"} {
 		t.Run(change, func(t *testing.T) {
-			vm := frontendAppVM(t)
+			vm := frontendAppCommandVM(t)
 			vm.Set("accountChange", change)
 			frontendPollingRun(t, vm, frontendCPASetup)
 			frontendPollingRun(t, vm, `cpaState().reload();respondCPA(0,cpaReady);`)
 			frontendPollingRun(t, vm, `
 find(render(),"AppShell").props.onNavigate("accounts");
-const job={id:"first",email:"first@example.invalid",status:"completed",canDownload:true,authorizationMethod:"chatgpt"};
+const job={id:"first",email:"first@example.invalid",status:"completed",createdAt:"2026-12-18T10:00:00.123456789Z",lastOperationAt:"2026-12-19T10:00:00.123456789Z",canDownload:true,authorizationMethod:"chatgpt"};
 appState.setJobs([job]);appState.setJobSelectionIndex([job]);appState.setUploadTarget("cpa");
 find(render(),"JobRow").props.onUpload();
 const changed=accountChange==="missing"?[]:[{...job,...(accountChange==="recovery"?{totpRecoveryPending:true}:accountChange==="unavailable"?{canDownload:false}:{authorizationMethod:"bps"})}];
@@ -64,11 +68,11 @@ dialog.props.onSubmit();assert(requests.length===1,"confirmation bypassed curren
 }
 
 func TestFrontendManualUploadCancelPreservesSelectionAndPreference(t *testing.T) {
-	vm := frontendAppVM(t)
+	vm := frontendAppCommandVM(t)
 	frontendPollingRun(t, vm, frontendCPASetup)
 	frontendPollingRun(t, vm, `
 find(render(),"AppShell").props.onNavigate("accounts");
-const jobs=["first","second"].map(id=>({id,email:id+"@example.invalid",status:"completed",canDownload:true}));
+const jobs=["first","second"].map(id=>({id,email:id+"@example.invalid",status:"completed",createdAt:"2026-12-18T10:00:00.123456789Z",lastOperationAt:"2026-12-19T10:00:00.123456789Z",canDownload:true}));
 appState.setJobs(jobs);appState.setJobSelectionIndex(jobs);appState.setSelectedJobIds(new Set(["second"]));
 find(render(),"JobRow").props.onUpload();
 let dialog=find(render(),"ManualUploadDialog");assert(dialog,"row upload has no destination dialog");
@@ -85,7 +89,7 @@ assert(find(render(),"ManualUploadDialog").props.action.ids.join()==="second","n
 func TestFrontendManualUploadCPARequiresKnownConfiguration(t *testing.T) {
 	for _, state := range []string{"unread", "loading", "failed-read", "unconfigured", "uncertain-save"} {
 		t.Run(state, func(t *testing.T) {
-			vm := frontendAppVM(t)
+			vm := frontendAppCommandVM(t)
 			vm.Set("configurationState", state)
 			frontendPollingRun(t, vm, frontendCPASetup)
 			frontendPollingRun(t, vm, `
@@ -97,7 +101,7 @@ if(configurationState==="uncertain-save") {cpaState().setDraft({baseUrl:cpaReady
 `)
 			frontendPollingRun(t, vm, `
 find(render(),"AppShell").props.onNavigate("accounts");
-const job={id:"first",email:"first@example.invalid",status:"completed",canDownload:true};
+const job={id:"first",email:"first@example.invalid",status:"completed",createdAt:"2026-12-18T10:00:00.123456789Z",lastOperationAt:"2026-12-19T10:00:00.123456789Z",canDownload:true};
 appState.setJobs([job]);appState.setJobSelectionIndex([job]);appState.setUploadTarget("cpa");
 find(render(),"JobRow").props.onUpload();
 let dialog=find(render(),"ManualUploadDialog");
@@ -118,13 +122,13 @@ assert(!JSON.stringify([...storage]).includes("synthetic-private-repair"),"desti
 }
 
 func TestFrontendManualUploadMissingConfigurationOffersCorrectSettings(t *testing.T) {
-	vm := frontendAppVM(t)
+	vm := frontendAppCommandVM(t)
 	frontendPollingRun(t, vm, `storage.delete("chatgpt-onboarding.sub2api-upload-settings-v1");`)
 	frontendPollingRun(t, vm, frontendCPASetup)
 	frontendPollingRun(t, vm, `cpaState().reload();respondCPA(0,{...cpaReady,configured:false,hasApiKey:false,baseUrl:""});`)
 	frontendPollingRun(t, vm, `
 find(render(),"AppShell").props.onNavigate("accounts");
-const job={id:"first",email:"first@example.invalid",status:"completed",canDownload:true};
+const job={id:"first",email:"first@example.invalid",status:"completed",createdAt:"2026-12-18T10:00:00.123456789Z",lastOperationAt:"2026-12-19T10:00:00.123456789Z",canDownload:true};
 appState.setJobs([job]);appState.setJobSelectionIndex([job]);
 find(render(),"JobRow").props.onUpload();
 let dialog=find(render(),"ManualUploadDialog");assert(dialog.props.problem&&!dialog.props.targets.sub2api.ready&&!dialog.props.targets.cpa.ready,"empty configuration looked ready");
@@ -137,13 +141,13 @@ dialog.props.onConfigure("cpa");assert(!find(render(),"ManualUploadDialog")&&fin
 func TestFrontendManualUploadSingleProviderIgnoresUnavailablePreference(t *testing.T) {
 	for _, target := range []string{"sub2api", "cpa"} {
 		t.Run(target, func(t *testing.T) {
-			vm := frontendAppVM(t)
+			vm := frontendAppCommandVM(t)
 			vm.Set("destination", target)
 			frontendPollingRun(t, vm, frontendCPASetup)
 			frontendPollingRun(t, vm, `appState.setFeatures({cpaUpload:destination==="cpa",sub2apiUpload:destination==="sub2api"});if(destination==="cpa"){cpaState().reload();respondCPA(0,cpaReady);}`)
 			frontendPollingRun(t, vm, `
 find(render(),"AppShell").props.onNavigate("accounts");
-const job={id:"first",email:"first@example.invalid",status:"completed",canDownload:true};
+const job={id:"first",email:"first@example.invalid",status:"completed",createdAt:"2026-12-18T10:00:00.123456789Z",lastOperationAt:"2026-12-19T10:00:00.123456789Z",canDownload:true};
 appState.setJobs([job]);appState.setJobSelectionIndex([job]);appState.setUploadTarget(destination==="cpa"?"sub2api":"cpa");
 const row=find(render(),"JobRow");row.props.onUpload();row.props.onUpload();
 assert(!find(render(),"ManualUploadDialog"),"single provider added a redundant selection");
@@ -157,21 +161,27 @@ func TestFrontendManualUploadDialogShowsActionAndBlocksInvalidSubmission(t *test
 	vm := frontendAutoRepairComponentVM(t, "upload-target")
 	frontendPollingRun(t, vm, `
 var sends=0,closes=0,changed="",configured="",reads=0;
-const targets={sub2api:{available:true,ready:true,status:"已配置"},cpa:{available:true,ready:false,status:"配置待核实"}};
-const props={action:{ids:["one","two"],target:"cpa"},targets,problem:"CPA 配置尚未核实，请读取当前配置后再上传。",onTargetChange:target=>changed=target,onSubmit:()=>sends++,onClose:()=>closes++,onConfigure:target=>configured=target,onReloadCPA:()=>reads++};
+const targets={sub2api:{available:true,ready:true},cpa:{available:true,ready:false,status:"配置待核实",detail:""}};
+const props={action:{ids:["one","two"],emails:["one@example.invalid","two@example.invalid"],target:"cpa"},targets,problem:"CPA 配置尚未核实，请读取当前配置后再上传。",onTargetChange:target=>changed=target,onSubmit:()=>sends++,onClose:()=>closes++,onConfigure:target=>configured=target,onReloadCPA:()=>reads++};
 let tree=RepairUI.ManualUploadDialog(props);
-assert(content(tree).includes("2 个账号")&&content(tree).includes("同名授权文件将替换")&&content(tree).includes("优先级和权重")&&!content(tree).includes("保留配置"),"CPA dialog lost scope or promised Sub2 semantics");
+assert(content(tree).includes("2 个账号") && content(tree).includes(props.problem),"unverified CPA selection lost the selected account count or actionable cause");
 assert(findButton(tree,"上传到 CPA").props.disabled,"unverified configuration left submit enabled");
 find(tree,"form").props.onSubmit({preventDefault(){}});assert(sends===0,"form bypassed its configuration gate");
 findButton(tree,"取消").props.onClick();findButton(tree,"读取 CPA 配置").props.onClick();findButton(tree,"配置 CPA").props.onClick();
 assert(closes===1&&reads===1&&configured==="cpa","dialog recovery actions are not wired");
 const picker=findMatching(tree,node=>typeof node.type==="function"&&node.type.name==="UploadTargetPicker");
 const choices=RepairUI.UploadTargetPicker(picker.props);
-assert(content(choices).includes("已配置")&&content(choices).includes("配置待核实"),"destination options hide configuration state");
+const destinationRow=value=>findMatching(choices,node=>node.type==="label"&&findMatching(node,child=>child.type==="input"&&child.props.value===value));
+assert(content(destinationRow("sub2api")).trim()==="Sub2API" && content(destinationRow("cpa")).trim()==="CPA","destination labels must contain only their service names");
+assert(content(tree).includes("配置待核实") && !content(tree).includes("测试号池 #17"),"unverified CPA selection shows the wrong configuration");
 findMatching(choices,node=>node.type==="input"&&node.props.value==="sub2api").props.onChange({target:{checked:true}});assert(changed==="sub2api","radio does not change destination");
 tree=RepairUI.ManualUploadDialog({...props,action:{...props.action,target:"sub2api"},problem:""});
-assert(content(tree).includes("保留原有号池配置")&&!findButton(tree,"上传到 Sub2API").props.disabled,"Sub2 destination lost its operation semantics");
+const sub2Hint=content(tree);
+assert(!sub2Hint.includes("已配置") && !sub2Hint.includes("配置待核实"),"ready Sub2API retained a redundant or stale status");
+assert(sub2Hint.includes("授权")&&sub2Hint.includes("号池")&&sub2Hint.includes("可管理")&&sub2Hint.includes("更新")&&!findButton(tree,"上传到 Sub2API").props.disabled,"Sub2 destination must explain the grant and scoped group update");
 find(tree,"form").props.onSubmit({preventDefault(){}});assert(sends===1,"valid form did not submit");
+tree=RepairUI.ManualUploadDialog({...props,targets:{...targets,cpa:{...targets.cpa,ready:true,status:"已配置"}},problem:""});
+assert(content(tree).includes("本工具上传且账号身份匹配")&&content(tree).includes("优先级和权重"),"configured CPA dialog lost the ownership and identity check on replacement");
 `)
 }
 
@@ -193,7 +203,7 @@ assert(requests.length===0,"removing the panels introduced requests");
 }
 
 func TestFrontendProviderConfigurationDoesNotChangeUploadPreference(t *testing.T) {
-	vm := frontendAppVM(t)
+	vm := frontendAppCommandVM(t)
 	frontendPollingRun(t, vm, `
 location.hash="#settings";render();appState.setFeatures({sub2apiUpload:true,cpaUpload:true});
 appState.setUploadTarget("cpa");
@@ -201,7 +211,7 @@ const before=JSON.stringify([...storage]);
 find(render(),"ConfigurationPage").props.onSectionChange("sub2api");
 assert(find(render(),"Sub2ApiSettingsDialog")&&!find(render(),"Sub2ApiSettingsDialog").props.targetPicker,"Sub2 settings was merged with a global choice");
 find(render(),"AppShell").props.onNavigate("accounts");
-const job={id:"unchanged-target",email:"synthetic@example.invalid",status:"completed",canDownload:true};
+const job={id:"unchanged-target",email:"synthetic@example.invalid",status:"completed",createdAt:"2026-12-18T10:00:00.123456789Z",lastOperationAt:"2026-12-19T10:00:00.123456789Z",canDownload:true};
 appState.setJobs([job]);appState.setJobSelectionIndex([job]);appState.setFeatures({sub2apiUpload:true,cpaUpload:true,bulkActions:true});
 find(render(),"JobRow").props.onUpload();
 assert(find(render(),"ManualUploadDialog").props.action.target==="cpa","viewing Sub2 settings changed the upload preference");
@@ -211,14 +221,14 @@ assert(JSON.stringify([...storage])===before,"viewing provider configuration cha
 
 func TestFrontendWorkflowDestinationChoiceStillUpdatesPreference(t *testing.T) {
 	for _, workflow := range []string{"relogin", "totp"} {
-		vm := frontendAppVM(t)
+		vm := frontendAppCommandVM(t)
 		if err := vm.Set("workflow", workflow); err != nil {
 			t.Fatal(err)
 		}
 		frontendPollingRun(t, vm, `
 location.hash="#accounts";render();
 appState.setFeatures({sub2apiUpload:true,cpaUpload:true,reloginAutoUpload:true,forceRelogin:true,totpReset:true,totpSetup:true});
-const job={id:"workflow-target",email:"synthetic@example.invalid",status:"completed",canDownload:true,canForceRelogin:true,canResetTotp:true};
+const job={id:"workflow-target",email:"synthetic@example.invalid",status:"completed",createdAt:"2026-12-18T10:00:00.123456789Z",lastOperationAt:"2026-12-19T10:00:00.123456789Z",canDownload:true,canForceRelogin:true,canResetTotp:true};
 appState.setJobs([job]);appState.setJobSelectionIndex([job]);
 const row=find(render(),"JobRow");
 if(workflow==="relogin")row.props.onRelogin();else row.props.onSetupTotp(true,false);

@@ -29,7 +29,8 @@ export function selectTrashPage(entries, { query = "", filter = "all", order = "
 export function describeTrashDeadline(entry, settings, { uncertain = false, now = Date.now() } = {}) {
   if (entry.state === "purging") return { label: "清理未完成", detail: "剩余资料保留供重试，已不能恢复", tone: "danger", at: null };
   if (!settings) return { label: "等待保留策略", detail: "读取后确认清理时间", tone: "muted", at: null };
-  if (uncertain || settings.persistenceWarning) return { label: "自动清理暂停", detail: "需在保留策略中重新确认保存", tone: "warning", at: null };
+  if (settings.persistenceWarning) return { label: "自动清理暂停", detail: "需在保留策略中重新确认保存", tone: "warning", at: null };
+  if (uncertain) return { label: "清理时间待核实", detail: "请重新读取保留策略，自动清理可能仍会执行", tone: "warning", at: null };
   if (settings.retentionDays === 0) return { label: "持续保留", detail: "自动清理未启用", tone: "muted", at: null };
   const expiry = timestamp(entry.expiresAt);
   if (!Number.isFinite(expiry)) return { label: "清理时间待确认", detail: "尚未获得有效到期时间", tone: "warning", at: null };

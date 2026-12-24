@@ -1,14 +1,10 @@
 package sub2api
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"sync/atomic"
 	"testing"
 )
 
@@ -54,79 +50,6 @@ func TestBuildUploadTimezoneDefaultsAndPreservesSource(t *testing.T) {
 	}
 	if _, err := BuildUploadPayload([]map[string]any{uploadFixtureAccount("owner@example.test", "synthetic-access-token")}, UploadOptions{OpenAIRequestTimezone: "Local"}); !errors.Is(err, ErrInvalidOpenAIRequestTimezone) {
 		t.Fatal("invalid upload option timezone accepted")
-	}
-}
-
-func TestUploadTimezoneOnEveryNewAccount(t *testing.T) {
-	for _, tc := range []struct{ name, config, incoming, want string }{
-		{"default", "", "", DefaultOpenAIRequestTimezone},
-		{"client-config", " Asia/Shanghai ", "", "Asia/Shanghai"},
-		{"payload-option", "", "Europe/Paris", "Europe/Paris"},
-		{"configured-overrides-old-payload", "Asia/Shanghai", "UTC", "Asia/Shanghai"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method == http.MethodGet && r.URL.Path == "/api/v1/admin/accounts" {
-					writeUploadFixture(t, w, map[string]any{"data": map[string]any{"items": []any{}, "pages": 0, "total": 0}})
-					return
-				}
-				if r.Method != http.MethodPost || r.URL.Path != "/api/v1/admin/accounts/batch" {
-					t.Error("unexpected upload request")
-					w.WriteHeader(http.StatusBadRequest)
-					return
-				}
-				var body struct{ Accounts []map[string]any }
-				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-					t.Fatal(err)
-				}
-				if len(body.Accounts) != 2 {
-					t.Error("missing accounts")
-				}
-				for _, account := range body.Accounts {
-					extra, _ := account["extra"].(map[string]any)
-					if extra["openai_request_timezone"] != tc.want || extra["plan_type"] != "pro" {
-						t.Error("new account request timezone or existing metadata missing")
-					}
-				}
-				writeUploadFixture(t, w, map[string]any{"data": map[string]any{"created": 2, "failed": 0}})
-			}))
-			defer server.Close()
-			first := uploadFixtureAccount("one@example.test", "synthetic-access-one")
-			second := uploadFixtureAccount("two@example.test", "synthetic-access-two")
-			if tc.incoming != "" {
-				first["extra"].(map[string]any)["openai_request_timezone"] = tc.incoming
-				second["extra"].(map[string]any)["openai_request_timezone"] = tc.incoming
-			}
-			if _, err := New(Config{BaseURL: server.URL, APIKey: "test", OpenAIRequestTimezone: tc.config}).Upload(context.Background(), uploadFixturePayload(first, second)); err != nil {
-				t.Fatal(err)
-			}
-		})
-	}
-}
-
-func TestInvalidTimezoneStopsBeforeRemoteRequests(t *testing.T) {
-	var requests atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer server.Close()
-	account := uploadFixtureAccount("owner@example.test", "synthetic-access-token")
-	client := New(Config{BaseURL: server.URL, APIKey: "test", OpenAIRequestTimezone: "America/Invalid"})
-	if _, err := client.Upload(context.Background(), uploadFixturePayload(account)); !errors.Is(err, ErrInvalidOpenAIRequestTimezone) {
-		t.Fatalf("invalid client timezone accepted: %v", err)
-	}
-	if err := client.SyncAccountCredentials(context.Background(), 1, map[string]any{"access_token": "synthetic"}, ""); !errors.Is(err, ErrInvalidOpenAIRequestTimezone) {
-		t.Fatalf("invalid repair timezone accepted: %v", err)
-	}
-	for _, invalid := range []any{"Local", "America/Invalid", nil, float64(1)} {
-		account["extra"].(map[string]any)["openai_request_timezone"] = invalid
-		if _, err := New(Config{BaseURL: server.URL, APIKey: "test", OpenAIRequestTimezone: "UTC"}).Upload(context.Background(), uploadFixturePayload(account)); !errors.Is(err, ErrInvalidOpenAIRequestTimezone) {
-			t.Fatalf("invalid payload timezone accepted: %v", err)
-		}
-	}
-	if requests.Load() != 0 {
-		t.Fatal("invalid timezone triggered remote requests")
 	}
 }
 

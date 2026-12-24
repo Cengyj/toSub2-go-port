@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { apiFetch } from "../lib/console.js";
 import { createPollingTask } from "../lib/polling.js";
+import { assertSettingsReceipt, revisionedSettingsFailure } from "../lib/settingsOutcome.js";
 
 export function validateTrashSettings(data) {
+  assertSettingsReceipt(data);
   const value = data?.settings || data;
   if (!value || value.schemaVersion !== 1 || !Number.isSafeInteger(value.revision) || value.revision < 1
     || !Number.isInteger(value.retentionDays) || value.retentionDays < 0 || value.retentionDays > 3650) throw new Error("回收站配置响应不完整，请重新读取核实。");
@@ -10,26 +12,80 @@ export function validateTrashSettings(data) {
   return { schemaVersion: 1, revision: value.revision, retentionDays: value.retentionDays, persistenceWarning };
 }
 export function validateTrashList(data) {
+  assertSettingsReceipt(data);
   const object = value => value && typeof value === "object" && !Array.isArray(value);
+  const jobIds = new Set();
+  function invalidJob(job) {
+    if (!object(job) || typeof job.id !== "string" || !job.id.trim() || jobIds.has(job.id)) return true;
+    jobIds.add(job.id);
+    return false;
+  }
   if (!object(data) || !Array.isArray(data.entries) || !object(data.status) || typeof data.status.running !== "boolean"
     || data.entries.some(entry => !object(entry) || typeof entry.id !== "string" || !entry.id || typeof entry.email !== "string"
       || !["trashed", "purging"].includes(entry.state) || typeof entry.deletedAt !== "string" || !Number.isFinite(Date.parse(entry.deletedAt))
-      || !Number.isSafeInteger(entry.recordCount) || entry.recordCount < 0 || typeof entry.canRestore !== "boolean"
-      || !Array.isArray(entry.jobs) || entry.jobs.some(job => !object(job) || typeof job.id !== "string" || !job.id))
+      || !Number.isSafeInteger(entry.recordCount) || entry.recordCount < 1 || typeof entry.canRestore !== "boolean"
+      || !Array.isArray(entry.jobs) || entry.jobs.length !== entry.recordCount || entry.jobs.some(invalidJob))
     || new Set(data.entries.map(entry => entry.id)).size !== data.entries.length) throw new Error("回收站列表响应不完整，保留上次读取内容。");
   return { entries: data.entries, status: data.status, settings: validateTrashSettings(data.settings) };
 }
-export function describeTrashReceipt(action, data, error) {
+// Counts refer to email groups. Affected IDs refer to every historical job
+// in those groups, so their number can exceed both the count and selection.
+function confirmedTrashIds(action, count, affectedIds, completed, selected, entries, checkedMove) {
+  if (!Number.isSafeInteger(count) || count < 0 || count > selected.length || completed && !count
+    || !Array.isArray(affectedIds) || count > affectedIds.length || affectedIds.some(id => typeof id !== "string" || !id.trim())) return null;
+  const remaining = new Set(affectedIds);
+  if (remaining.size !== affectedIds.length) return null;
+  if (!count) return remaining.size ? null : [];
+  if (action === "move") {
+    // A selected job brings its whole email history with it. Only remove
+    // selected rows immediately. Directory readback reconciles the rest.
+    const matched = selected.filter(id => remaining.has(id));
+    // Checked selections carry exactly one representative per email. Only
+    // legacy ID-only requests can select several jobs from a single group.
+    if (checkedMove && matched.length !== count) return null;
+    return matched.length >= (completed ? selected.length : count) ? matched : null;
+  }
+  if (completed && count !== selected.length) return null;
+  const pending = new Set(selected);
+  let groups = 0;
+  for (const group of entries) {
+    if (!pending.delete(group.id)) continue;
+    if (!group.jobs.some(job => remaining.has(job.id))) continue;
+    if (!group.jobs.every(job => remaining.delete(job.id))) return null;
+    groups++;
+  }
+  return !pending.size && groups === count && !remaining.size ? affectedIds : null;
+}
+
+export function describeTrashReceipt(action, data, error, selected = [], entries = [], checkedMove = false) {
   const key = { move: "moved", restore: "restored", purge: "purged" }[action];
   const label = { move: "移入回收站", restore: "恢复", purge: "彻底删除" }[action];
-  const valid = data && Number.isSafeInteger(data[key]) && data[key] >= 0 && Array.isArray(data.affectedIds)
-    && data.affectedIds.every(id => typeof id === "string" && id) && ["completed", "failed", "partial", "unknown"].includes(data.outcome);
-  const outcome = valid ? data.outcome : "unknown", count = valid ? data[key] : 0;
+  const completed = data?.outcome === "completed";
+  // A pending purge is meaningful only for unfinished groups in this request.
+  // An uncertain write still requires a read before claiming a state change.
+  const pending = action === "purge" && data?.purgePending === true
+    && (data.outcome === "partial" || data.outcome === "unknown") && data.purged < selected.length;
+  const valid = data && ["completed", "failed", "partial", "unknown"].includes(data.outcome)
+    && ["moved", "restored", "purged"].every(field => field === key || data[field] === undefined)
+    && (data.deleted === undefined || action === "move" && data.deleted === data.moved)
+    && (data.ok === undefined || data.ok === completed)
+    && (data.purgePending === undefined || data.purgePending === false || pending)
+    && (!completed || !error && (data.error === undefined || data.error === ""))
+    && (data.uncertain === undefined || typeof data.uncertain === "boolean");
+  const ids = valid && confirmedTrashIds(action, data[key], data.affectedIds, completed, selected, entries, checkedMove);
+  const refused = data?.outcome === "not_accepted" && data.uncertain !== true;
+  const outcome = refused ? "failed" : ids && data.uncertain !== true ? data.outcome : "unknown";
+  // Move/restore replace all groups together. If that write is uncertain
+  // the visible count and IDs are provisional until the lists are re-read.
+  // Purge counts only groups whose final removal already committed.
+  const confirmed = outcome === "completed" || outcome === "partial" || action === "purge" && data?.outcome === "unknown";
+  const count = ids && confirmed ? data[key] : 0;
   const detail = typeof data?.error === "string" ? data.error : error?.message || "";
   const message = outcome === "completed" ? "已" + label + " " + count + " 个账号。"
-    : (count ? "已确认" + label + " " + count + " 个账号。" : "") + (outcome === "unknown" ? "其余操作结果尚未确认" : outcome === "partial" ? "其余账号未全部完成" : "本次操作未完成") + "，请核对当前列表，勿重复提交。" + (detail ? " " + detail : "");
-  const purgePending = data?.purgePending === true;
-  return { action, outcome, count, affectedIds: valid ? [...new Set(data.affectedIds)] : [], purgePending, message: message + (purgePending ? " 部分回收记录已开始永久清理，暂不可恢复，请核对回收站中的清理状态。" : ""), tone: outcome === "completed" && !purgePending ? "success" : "warning" };
+    : (count ? "已确认" + label + " " + count + " 个账号。其余" : "本次") + (outcome === "unknown" ? "操作结果尚未确认" : outcome === "partial" ? "操作未全部完成" : refused ? "操作未受理" : "操作未完成") + "，请核对当前列表，勿重复提交。" + (detail ? " " + detail : "");
+  const purgePending = Boolean(ids && pending);
+  const reminder = purgePending && !detail.includes("不可恢复") ? " 请核对回收站状态。已开始永久清理的记录不可恢复。" : "";
+  return { action, outcome, count, affectedIds: count ? ids : [], purgePending, message: message + reminder, tone: outcome === "completed" ? "success" : "warning" };
 }
 
 export function useAccountTrash({ token, enabled = false, active = false, onMutationStart, onMutation }) {
@@ -43,7 +99,7 @@ export function useAccountTrash({ token, enabled = false, active = false, onMuta
   const [settings, setSettings] = useState(null), [retentionDraft, setRetentionDraft] = useState("0");
   const [settingsLoading, setSettingsLoading] = useState(false), [settingsError, setSettingsError] = useState("");
   const [saving, setSaving] = useState(false), [uncertain, setUncertain] = useState(false);
-  const [persistenceUnconfirmed, setPersistenceUnconfirmed] = useState(false);
+  const persistenceUnconfirmed = Boolean(settings?.persistenceWarning);
   const authority = useRef(null), draftRef = useRef(retentionDraft), mounted = useRef(true), calls = useRef(new Set()), listPoll = useRef(null);
   const mutation = useRef(false), settingsWrite = useRef(false), settingsRead = useRef(false), verify = useRef(false);
   const settingsUncertain = useRef(false);
@@ -68,16 +124,18 @@ export function useAccountTrash({ token, enabled = false, active = false, onMuta
     try { return await Promise.race([apiFetch(token, path, { ...options, signal: controller.signal }), timeout]); }
     finally { window.clearTimeout(timer); calls.current.delete(cancel); }
   }
-  function adoptSettings(data, reset = false) {
+  function adoptSettings(data, reset) {
     const next = validateTrashSettings(data), previous = authority.current;
     if (previous && next.revision < previous.revision) return false;
-    authority.current = next; setSettings(next); setPersistenceUnconfirmed(Boolean(next.persistenceWarning));
-    if (reset || !previous || draftRef.current === String(previous.retentionDays)) { draftRef.current = String(next.retentionDays); setRetentionDraft(draftRef.current); }
+    authority.current = next; setSettings(next);
+    // Passive reads refresh a pristine draft. A save response can only
+    // replace its submitted draft, even if the user typed the old value.
+    if (reset ?? (!previous || draftRef.current === String(previous.retentionDays))) { draftRef.current = String(next.retentionDays); setRetentionDraft(draftRef.current); }
     return true;
   }
   function adoptList(data) {
     const next = validateTrashList(data);
-    if (!settingsWrite.current) adoptSettings(next.settings);
+    if (!settingsWrite.current) adoptSettings(next.settings, settingsUncertain.current ? false : undefined);
     setEntries(next.entries); setStatus(next.status); setLoaded(true); setLoading(false); setError(""); requireVerification(false);
   }
   async function reloadList() {
@@ -106,37 +164,46 @@ export function useAccountTrash({ token, enabled = false, active = false, onMuta
   async function saveSettings(expected = {}) {
     if (!alive() || published.current !== session || !token || !authority.current || settingsWrite.current || settingsRead.current || settingsUncertain.current || mutation.current || verify.current) return false;
     if (expected.revision !== undefined && (expected.revision !== authority.current.revision || expected.draft !== draftRef.current)) { setSettingsError("配置或草稿已变化，请核对后重新保存。"); return false; }
-    const days = Number(draftRef.current);
+    const submitted = draftRef.current, days = Number(submitted), previous = authority.current;
     if (!/^[0-9]+$/.test(draftRef.current) || !Number.isInteger(days) || days < 0 || days > 3650) { setSettingsError("保留天数须为 0–3650 的整数；0 表示关闭自动清理。"); return false; }
     settingsWrite.current = true; settingsVersion.current += 1; listVersion.current += 1;
     setSaving(true); setSettingsError("");
     try {
-      const data = await request("/api/account-trash/settings", { method: "PUT", body: JSON.stringify({ schemaVersion: 1, revision: authority.current.revision, retentionDays: days }) });
+      const data = await request("/api/account-trash/settings", { method: "PUT", body: JSON.stringify({ schemaVersion: 1, revision: previous.revision, retentionDays: days }) });
       if (!alive()) return false;
-      if (!adoptSettings(data, true)) throw new Error("配置响应已过期，请重新读取核实。");
+      // An unchanged, confirmed policy is a no-op. A re-confirmation after
+      // a durability warning always writes a new generation.
+      const expectedRevision = previous.revision + (days === previous.retentionDays && !previous.persistenceWarning ? 0 : 1);
+      const saved = validateTrashSettings(data);
+      if (saved.revision !== expectedRevision || saved.retentionDays !== days
+        || !adoptSettings(saved, !saved.persistenceWarning && draftRef.current === submitted)) throw new Error("保存响应与提交的保留策略不一致，请重新读取核实。");
+      if (saved.persistenceWarning) { requireSettingsVerification(true); return false; }
       requireSettingsVerification(false); return true;
     } catch (failure) {
       if (alive()) {
-        const reportedFailure = failure.data?.outcome === "failed";
-        const unknown = failure.outcome === "unknown" || failure.data?.uncertain === true || failure.data?.outcome === "unknown" || !reportedFailure && (!failure.status || failure.status >= 500);
-        if (failure.data?.settings) { try { adoptSettings(failure.data.settings); } catch { /* Keep the last validated settings; the error stays visible. */ } }
-        requireSettingsVerification(unknown || failure.status === 409);
-        setSettingsError(failure.status === 409 ? "配置已被其他页面修改，请重新读取后确认更改。" : unknown ? "保存结果尚未确认，请重新读取配置核实，再明确保存。" : failure.message);
+        const result = revisionedSettingsFailure(failure);
+        // A lost response can follow a successful repair. Only the current
+        // response or a fresh read can establish that cleanup remains paused.
+        if (result !== "refused" && previous.persistenceWarning) setSettings({ ...previous, persistenceWarning: "" });
+        if (failure.data?.settings) { try { adoptSettings(failure.data.settings, false); } catch { /* Retain the previously validated policy. */ } }
+        requireSettingsVerification(result !== "refused");
+        setSettingsError(result === "conflict" ? "配置已被其他页面修改，请重新读取后确认更改。" : result === "unknown" ? "保存结果尚未确认，请重新读取配置核实，再明确保存。" : failure.message);
       }
       return false;
     } finally { if (alive()) { settingsWrite.current = false; setSaving(false); void reloadList(); } }
   }
-  async function mutate(action, ids) {
+  async function mutate(action, ids, accounts) {
     if (!alive() || published.current !== session || !token || mutation.current || settingsWrite.current || verify.current || !["move", "restore", "purge"].includes(action)) return null;
     const selected = [...new Set(ids.filter(id => typeof id === "string" && id))];
     if (!selected.length) return null;
     mutation.current = true; listVersion.current += 1; setActionBusy(action); setNotice(null); setError("");
     latest.current.onMutationStart?.();
+    const checkedMove = action === "move" && accounts !== undefined;
     let receipt;
     try {
-      const data = await request("/api/account-trash/" + action, { method: "POST", body: JSON.stringify({ ids: selected, ...(action === "purge" ? { confirmPermanent: true } : {}) }) });
-      receipt = describeTrashReceipt(action, data);
-    } catch (failure) { receipt = describeTrashReceipt(action, failure.data, failure); }
+      const data = await request("/api/account-trash/" + action, { method: "POST", body: JSON.stringify({ ids: selected, ...(action === "move" ? { accounts } : {}), ...(action === "purge" ? { confirmPermanent: true } : {}) }) });
+      receipt = describeTrashReceipt(action, data, null, selected, entries, checkedMove);
+    } catch (failure) { receipt = describeTrashReceipt(action, failure.data, failure, selected, entries, checkedMove); }
     finally {
       if (alive()) {
         mutation.current = false;
@@ -156,7 +223,7 @@ export function useAccountTrash({ token, enabled = false, active = false, onMuta
       setEntries([]); setStatus(null); setLoaded(false); setLoading(false); setError("");
       setNotice(null); setActionBusy(""); setVerificationRequired(false);
       setSettings(null); setRetentionDraft("0"); setSettingsLoading(false); setSettingsError("");
-      setSaving(false); requireSettingsVerification(false); setPersistenceUnconfirmed(false);
+      setSaving(false); requireSettingsVerification(false);
     }
     if (token && enabled) void reloadSettings();
     return () => { for (const cancel of calls.current) cancel(); };

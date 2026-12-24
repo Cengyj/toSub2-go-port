@@ -15,11 +15,18 @@ func (s *Server) accountQualityModelsAPI(w http.ResponseWriter, r *http.Request)
 	}
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	ids, valid := qualityRequestIDs([]string{query.Get("id")})
-	if err != nil || len(query) != 1 || len(query["id"]) != 1 || !valid || len(ids) != 1 {
+	revision := query.Get("authorizationRevision")
+	if err != nil || len(query) < 1 || len(query) > 2 || len(query["id"]) != 1 || !valid || len(ids) != 1 || len(query["authorizationRevision"]) > 1 || !qualityAuthorizationRevisionValid(query.Get("id"), revision) {
 		writeError(w, http.StatusBadRequest, "请选择一个模型目录来源账号")
 		return
 	}
-	catalog, err := s.quality.AccountModels(r.Context(), ids[0])
+	for key := range query {
+		if key != "id" && key != "authorizationRevision" {
+			writeError(w, http.StatusBadRequest, "模型目录查询字段无效")
+			return
+		}
+	}
+	catalog, err := s.quality.AccountModelsWithAuthorization(r.Context(), ids[0], revision)
 	if err == nil {
 		writeJSON(w, http.StatusOK, catalog)
 		return
@@ -45,7 +52,7 @@ func (s *Server) accountQualityModelsAPI(w http.ResponseWriter, r *http.Request)
 		status = http.StatusGatewayTimeout
 	case "canceled":
 		status = http.StatusRequestTimeout
-	case "transport_unavailable", "unsafe_transport":
+	case "transport_unavailable", "unsafe_transport", "credentials_unavailable":
 		status = http.StatusServiceUnavailable
 	}
 	out := map[string]any{"error": failure.Error(), "code": failure.Code}

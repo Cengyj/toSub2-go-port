@@ -28,7 +28,7 @@ func frontendExpirationComponentVM(t *testing.T, component string) *sobek.Runtim
 	if len(built.Errors) != 0 || len(built.OutputFiles) != 1 {
 		t.Fatalf("expiration component bundle: %v", built.Errors)
 	}
-	frontendPollingRun(t, vm, `
+	frontendPollingRun(t, vm, frontendPrivateInfoFixture+`
 hookSlots = []; hookCursor = 0; var effectQueue = [], busyChanges = [], dirtyChanges = [], saved = [], closeCalls = 0;
 Intl.DateTimeFormat = function() {return {resolvedOptions() {return {timeZone:"Asia/Shanghai"};}};};
 var setTimeout = window.setTimeout, clearTimeout = window.clearTimeout, setInterval = window.setTimeout, clearInterval = window.clearTimeout;
@@ -39,7 +39,7 @@ React.useEffect = (run, deps) => {
     effectQueue.push(() => {hookSlots[id].cleanup?.(); hookSlots[id].cleanup = run();});
   }
 };
-var editorJob = {id:"synthetic/expiration",email:"long-synthetic-account@example.invalid",manualExpiresAt:"2026-10-18T08:30:00Z",subscriptionExpiresAt:"2026-12-01T00:00:00Z",expiresAt:"2026-10-18T08:30:00Z",expiresAtSource:"manual"};
+var editorJob = {id:"synthetic/expiration",createdAt:"2026-10-01T00:00:00.000000001Z",email:"long-synthetic-account@example.invalid",manualExpiresAt:"2026-10-18T08:30:00Z",subscriptionExpiresAt:"2026-12-01T00:00:00Z",expiresAt:"2026-10-18T08:30:00Z",expiresAtSource:"manual"};
 var refreshCalls = 0;
 const editorCallbacks = {token:"synthetic-token",onSaved(job) {saved.push(job); editorJob = job;},onBusyChange(value) {busyChanges.push(value);},onDirtyChange(value) {dirtyChanges.push(value);},onRefresh() {refreshCalls++;}};
 function renderComponent(name, props) {
@@ -69,7 +69,10 @@ assert(requests[0].url === "/api/jobs/synthetic%2Fexpiration/expiration", "job i
 const body = JSON.parse(requests[0].options.body);
 assert(body.expiresAt === "2026-10-19T16:30" && body.timeZone === "Asia/Shanghai", "local datetime or timezone changed in transit");
 assert(busyChanges.at(-1) === true && findButton(renderEditor(), "保存到期时间").props.disabled, "pending write stayed enabled");
-requests[0].resolve({ok:true,status:200,json:async () => ({job:{...editorJob,manualExpiresAt:"2026-10-19T08:30:00Z",expiresAt:"2026-10-19T08:30:00Z",expiresAtSource:"manual"}})});
+// A browser displays the response in its local time. Sobek uses the host
+// timezone independently of the mock Intl used to inspect the wire payload.
+const savedTime = new Date(2026, 9, 19, 16, 30).toISOString();
+requests[0].resolve({ok:true,status:200,json:async () => ({job:{...editorJob,manualExpiresAt:savedTime,expiresAt:savedTime,expiresAtSource:"manual"}})});
 `)
 	frontendPollingRun(t, vm, `
 tree = renderEditor();
@@ -128,7 +131,7 @@ requests[0].resolve({ok:true,status:200,json:async () => editorJob});
 `)
 	frontendPollingRun(t, vm, `
 assert(requests.length === 2 && requests[1].url.endsWith("/account-info"), "private info did not retain its separate endpoint");
-requests[1].resolve({ok:true,status:200,json:async () => ({...editorJob,password:"synthetic-only",totpSecret:"synthetic-only"})});
+requests[1].resolve({ok:true,status:200,json:async () => privateInfo(editorJob,{password:"synthetic-only",totpSecret:"synthetic-only",credentialSource:"local-store",totpStatus:"saved"})});
 `)
 	frontendPollingRun(t, vm, `
 var tree = renderInfo();
@@ -156,7 +159,7 @@ renderInfo();
 requests[0].resolve({ok:true,status:200,json:async () => editorJob});
 `)
 	frontendPollingRun(t, vm, `
-requests[1].resolve({ok:true,status:200,json:async () => ({...editorJob,email:"synthetic@example.invalid",password:"synthetic-password",totpSecret:"SYNTHETICTOTP"})});
+requests[1].resolve({ok:true,status:200,json:async () => privateInfo(editorJob,{password:"synthetic-password",totpSecret:"SYNTHETICTOTP",credentialSource:"local-store",totpStatus:"saved"})});
 `)
 	frontendPollingRun(t, vm, `
 navigator = {clipboard:{writeText(value){copied = value; return Promise.resolve();}}};
@@ -168,7 +171,7 @@ assert(copy && copy.props.title.includes("邮箱----密码----2FA"), "account cr
 copy.props.onClick();
 `)
 	frontendPollingRun(t, vm, `
-assert(copied === "synthetic@example.invalid----synthetic-password----SYNTHETICTOTP", "account credential copy changed the canonical import format");
+assert(copied === editorJob.email+"----synthetic-password----SYNTHETICTOTP", "account credential copy changed the canonical import format");
 unmount(); assert(timers.size === 0, "credential copy test leaked read deadline");
 `)
 }
@@ -248,16 +251,37 @@ func TestFrontendExpirationBatchImportSendsTimezoneWithoutStartingLogin(t *testi
 	frontendPollingRun(t, vm, `
 Intl.DateTimeFormat = function() {return {resolvedOptions() {return {timeZone:"Asia/Shanghai"};}};};
 location.hash = "#accounts";
+render();appState.setFeatures({protectedIntegrationSettings:true});
+storage.set("chatgpt-onboarding.account-proxy-v1","https://proxy.synthetic.invalid");
+storage.set("chatgpt-onboarding.mail-request-settings-v1",JSON.stringify({method:"POST",url:"https://mail.synthetic.invalid",headersText:"{}"}));
 findButton(render(), "批量导入").props.onClick();
 var tree = render();
 const help = content(tree);
 for (const text of ["16.30", "7-18 08:00", "7-18 8:00", "导入当年", "不顺延到明天或明年", "完整日期时间", "真实套餐到期时间", "邮箱收码 API", "保留原手动值"]) assert(help.includes(text), "import help lost contract: " + text);
 const raw = "synthetic@example.invalid----synthetic-password----JBSWY3DPEHPK3PXP----16.30";
-find(tree, "textarea").props.onChange({target:{value:raw}});
+const form = findMatching(tree, node => node.type === "form" && node.props["aria-label"] === "账号资料导入");
+assert(form && !form.props.hidden, "account import pane was not visible inside the shared shell");
+find(form, "textarea").props.onChange({target:{value:raw}});
 tree = render();
-findMatching(tree, node => node.type === "form" && node.props["aria-labelledby"] === "batch-title").props.onSubmit({preventDefault() {}});
+findMatching(tree, node => node.type === "form" && node.props["aria-label"] === "账号资料导入").props.onSubmit({preventDefault() {}});
 assert(requests.length === 1 && requests[0].url === "/api/jobs/batch", "import triggered an authorization side effect");
 const body = JSON.parse(requests[0].options.body);
-assert(body.timeZone === "Asia/Shanghai" && body.text === raw, "import guessed expiry or changed raw source before backend parsing");
+assert(Object.keys(body).length === 2 && body.timeZone === "Asia/Shanghai" && body.text === raw, "import guessed expiry or changed raw source before backend parsing");
+`)
+}
+
+func TestFrontendExplicitPostMailboxFormatIsLocalToBatch(t *testing.T) {
+	vm := frontendAppVM(t)
+	frontendPollingRun(t, vm, `
+location.hash="#accounts";findButton(render(),"批量导入").props.onClick();
+var shell=()=>findMatching(render(),node=>node.type==="section"&&node.props.role==="dialog"&&node.props["aria-labelledby"]==="batch-title");
+var form=()=>findMatching(shell(),node=>node.type==="form"&&node.props["aria-label"]==="账号资料导入");
+var picker=findMatching(shell(),node=>node.type==="select"&&node.props["aria-label"]==="导入格式");
+assert(picker.props.value==="auto"&&!form().props.hidden,"format inherited a service setting or hid the account import pane");
+picker.props.onChange({target:{value:"mail-post"}});
+find(form(),"textarea").props.onChange({target:{value:"fixture@example.invalid----opaque-body"}});
+form().props.onSubmit({preventDefault(){}});
+var body=JSON.parse(requests[0].options.body);
+assert(requests.length===1&&body.importFormat==="mail-post"&&!("proxyUrl" in body)&&!("legacyMailConfig" in body),"explicit format contacted provider or attached service settings");
 `)
 }

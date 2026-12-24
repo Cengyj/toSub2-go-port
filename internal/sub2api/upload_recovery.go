@@ -1,38 +1,117 @@
 package sub2api
 
-import "context"
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+)
 
-// uploadRecoveryError preserves the successful credential update while naming
-// the later lifecycle step that still needs reconciliation. A canceled step
-// that was never invoked is a known failure, not an unknown remote mutation.
-type uploadRecoveryError struct {
-	step    string
-	started bool
-	cause   error
+// UploadRecoveryError follows a confirmed credential update. The import
+// receipt remains authoritative even when the status operation fails.
+type UploadRecoveryError struct {
+	stage string
+	cause error
 }
 
-func (e *uploadRecoveryError) Error() string {
-	return "Sub2API 授权已更新，但" + e.step + "未完成；请先在 Sub2API 核对账号状态：" + SafeError(e.cause)
+func (e *UploadRecoveryError) Error() string {
+	const saved = "凭证已更新，"
+	switch e.stage {
+	case "lookup":
+		return saved + "未能核实原账号状态，请检查该账号的 accounts.read 权限。" + SafeError(e.cause)
+	case "status":
+		return saved + "原账号状态无法识别，请在 Sub2API 核实"
+	case "clear":
+		return saved + "原账号错误状态未恢复，请检查该账号的 accounts.recover 权限。" + SafeError(e.cause)
+	case "still_error":
+		return saved + "Sub2API 复查时原账号仍为错误状态"
+	default:
+		return saved + "原账号的恢复结果待核实，请在 Sub2API 查看当前状态"
+	}
 }
 
-func (e *uploadRecoveryError) Unwrap() error { return e.cause }
+func (e *UploadRecoveryError) Unwrap() error { return e.cause }
 
-// recoverUploadedAccount runs only after a confirmed credential write to an
-// account whose detail was in error. It must not be used to enable disabled or
-// healthy-but-paused accounts. Each mutation retains the transport's bounded
-// before-send retry policy; a sent request is never replayed here.
-func (c *Client) recoverUploadedAccount(ctx context.Context, id string) error {
-	if err := ctx.Err(); err != nil {
-		return &uploadRecoveryError{step: "清除错误状态", cause: err}
+// TemporaryOAuth401 recognizes a full-access account's temporary OAuth 401 cooldown while
+// status is active. Restricted keys omit these fields. Inspect only the
+// server's recognized reason formats; unrelated cooldowns should expire normally.
+func TemporaryOAuth401(account map[string]any, now time.Time) bool {
+	until, err := time.Parse(time.RFC3339, stringValue(account["temp_unschedulable_until"]))
+	if err != nil || !until.After(now) {
+		return false
 	}
-	if err := c.ClearError(ctx, id); err != nil {
-		return &uploadRecoveryError{step: "清除错误状态", started: true, cause: err}
+	reason, _ := account["temp_unschedulable_reason"].(string)
+	if strings.HasPrefix(reason, "OAuth 401:") || strings.HasPrefix(reason, "Authentication failed (401):") {
+		return true
 	}
-	if err := ctx.Err(); err != nil {
-		return &uploadRecoveryError{step: "恢复调度", cause: err}
+	var rule struct {
+		StatusCode int    `json:"status_code"`
+		Scope      string `json:"scope"`
 	}
-	if err := c.SetSchedulable(ctx, id, true); err != nil {
-		return &uploadRecoveryError{step: "恢复调度", started: true, cause: err}
+	return strings.HasPrefix(reason, "{") && decodeJSONNumbers([]byte(reason), &rule) == nil &&
+		rule.StatusCode == http.StatusUnauthorized && (rule.Scope == "" || rule.Scope == "account")
+}
+
+// Error clearance and the persistent scheduling switch are independent.
+// Only the last confirmed response describes the switch after a clear. An
+// omitted or malformed field must not inherit the earlier detail's value.
+type accountRecovery struct {
+	cleared     bool
+	schedulable *bool
+}
+
+func observedRecovery(row map[string]any, cleared bool) accountRecovery {
+	result := accountRecovery{cleared: cleared}
+	if on, ok := row["schedulable"].(bool); ok {
+		result.schedulable = &on
 	}
-	return nil
+	return result
+}
+
+// Only the validated updated receipt identifies the account. A normal scoped
+// clear-error receipt is returned after commit. If it is lost or malformed,
+// reconcile the status by ID without sending the import or clear again.
+func (c *Client) recoverUpdatedAccount(ctx context.Context, id string) (accountRecovery, error) {
+	account, err := c.openAIOAuthDetail(ctx, id)
+	if err != nil {
+		return accountRecovery{}, &UploadRecoveryError{stage: "lookup", cause: err}
+	}
+	switch account["status"] {
+	case "active":
+		if !TemporaryOAuth401(account, time.Now()) {
+			return observedRecovery(account, false), nil
+		}
+	case "inactive", "disabled", "expired":
+		return observedRecovery(account, false), nil
+	case "error":
+	default:
+		return accountRecovery{}, &UploadRecoveryError{stage: "status"}
+	}
+
+	wasTemporary := account["status"] == "active"
+	var raw any
+	err = c.request(ctx, http.MethodPost, "api/v1/admin/accounts/"+id+"/clear-error", nil, &raw)
+	if err == nil {
+		if row, ok := ScopedAccountData(raw, id); ok && row["status"] == "active" && !TemporaryOAuth401(row, time.Now()) {
+			return observedRecovery(row, true), nil
+		}
+		err = ErrMutationOutcomeUnknown
+	}
+	if !IsMutationOutcomeUnknown(err) {
+		return accountRecovery{}, &UploadRecoveryError{stage: "clear", cause: err}
+	}
+	account, readErr := c.openAIOAuthDetail(ctx, id)
+	if readErr == nil {
+		switch account["status"] {
+		case "active":
+			until, visible := account["temp_unschedulable_until"]
+			if !TemporaryOAuth401(account, time.Now()) && (!wasTemporary || visible && until == nil) {
+				return observedRecovery(account, true), nil
+			}
+		case "error":
+			return accountRecovery{}, &UploadRecoveryError{stage: "still_error", cause: err}
+		}
+	}
+	return accountRecovery{}, &UploadRecoveryError{stage: "verify", cause: errors.Join(err, readErr)}
 }

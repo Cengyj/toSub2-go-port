@@ -3,20 +3,24 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"tosub2-go-port/internal/authmaterial"
+	"tosub2-go-port/internal/inventory"
 	"tosub2-go-port/internal/privatefile"
 	"tosub2-go-port/internal/protocol"
+	"tosub2-go-port/internal/transport"
 )
 
 // This file never shares a name with an unrelated browser login checkpoint.
@@ -24,7 +28,7 @@ const refreshRecoverySuffix = ".refresh-grant-recovery.json"
 
 var errRefreshLocal = errors.New("local refresh recovery failure")
 
-// refreshLocalError separates local persistence/identity failures from an
+// refreshLocalError separates unresolved refresh/persistence/identity failures from an
 // authentication rejection. Reauthorization must not react by logging in again.
 type refreshLocalError struct {
 	Code string
@@ -46,18 +50,19 @@ func refreshLocal(code, message string, cause error) error {
 }
 
 type refreshGrantRecovery struct {
-	Version      int               `json:"version"`
-	Type         string            `json:"type"`
-	AcceptedAt   string            `json:"accepted_at"`
-	AuthBase     string            `json:"auth_base"`
-	ClientID     string            `json:"client_id"`
-	SourcePath   string            `json:"source_path"`
-	TargetPath   string            `json:"target_path"`
-	TargetSHA256 string            `json:"target_sha256,omitempty"`
-	TargetAbsent bool              `json:"target_absent"`
-	SourceSHA256 string            `json:"source_sha256"`
-	Source       map[string]any    `json:"source"`
-	Tokens       protocol.TokenSet `json:"tokens"`
+	Version            int               `json:"version"`
+	Type               string            `json:"type"`
+	AcceptedAt         string            `json:"accepted_at"`
+	AuthBase           string            `json:"auth_base"`
+	ClientID           string            `json:"client_id"`
+	SourcePath         string            `json:"source_path"`
+	TargetPath         string            `json:"target_path"`
+	TargetSHA256       string            `json:"target_sha256,omitempty"`
+	TargetAbsent       bool              `json:"target_absent"`
+	SourceSHA256       string            `json:"source_sha256"`
+	Source             map[string]any    `json:"source"`
+	Tokens             protocol.TokenSet `json:"tokens"`
+	InventoryOperation string            `json:"inventory_operation,omitempty"`
 }
 
 func refreshRecoveryPath(path string) string {
@@ -154,7 +159,48 @@ func refreshSourceIdentity(raw map[string]any, fallbackClient string) (clientID,
 			}
 		}
 	}
+	if err := validateRefreshIdentity(creds, extra, clientID, email); err != nil {
+		return "", "", "", err
+	}
 	return clientID, strings.ToLower(strings.TrimSpace(email)), refreshToken, nil
+}
+
+type refreshSource struct {
+	raw                  map[string]any
+	account              map[string]any
+	client, email, token string
+}
+
+func readRefreshSource(path, clientID, expectedEmail string) (refreshSource, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return refreshSource{}, refreshLocal("REFRESH_SOURCE_INVALID", "cannot read refresh source; authentication was not started", err)
+	}
+	raw, err := decodeRefreshDocument(b)
+	if err != nil {
+		return refreshSource{}, refreshLocal("REFRESH_SOURCE_INVALID", "cannot parse refresh source; authentication was not started", err)
+	}
+	client, email, token, err := refreshSourceIdentity(raw, clientID)
+	if err != nil {
+		return refreshSource{}, refreshLocal("REFRESH_SOURCE_INVALID", "cannot validate refresh source; authentication was not started", err)
+	}
+	if expectedEmail != "" && !strings.EqualFold(strings.TrimSpace(expectedEmail), email) {
+		return refreshSource{}, refreshLocal("REFRESH_SOURCE_INVALID", "refresh source identity differs from the requested account", nil)
+	}
+	return refreshSource{raw: raw, account: raw["accounts"].([]any)[0].(map[string]any), client: client, email: email, token: token}, nil
+}
+func checkRefreshInventory(ctx context.Context, repo *inventory.Repository, path, clientID, email string) error {
+	if repo == nil {
+		return nil
+	}
+	source, err := readRefreshSource(path, clientID, email)
+	if err != nil {
+		return err
+	}
+	if err := repo.CheckLegacyRefresh(ctx, source.email, source.token, source.account); err != nil {
+		return refreshLocal("REFRESH_INVENTORY_CONFLICT", "库存归属或恢复状态阻止此次刷新", err)
+	}
+	return nil
 }
 
 func refreshExistingFile(ctx context.Context, doer protocol.Doer, authBase, clientID, path, expectedEmail string) error {
@@ -165,27 +211,21 @@ func refreshExistingFile(ctx context.Context, doer protocol.Doer, authBase, clie
 // when its destination differs. Recovery is attached to the stable destination,
 // never the CLI's random temporary job directory.
 func refreshExistingExportAt(ctx context.Context, doer protocol.Doer, authBase, clientID, sourcePath, targetPath, expectedEmail string) error {
-	if handled, err := finishPendingRefreshAt(ctx, authBase, clientID, sourcePath, targetPath, expectedEmail); handled || err != nil {
+	return refreshExistingExportWithInventory(ctx, doer, authBase, clientID, sourcePath, targetPath, expectedEmail, nil)
+}
+
+func refreshExistingExportWithInventory(ctx context.Context, doer protocol.Doer, authBase, clientID, sourcePath, targetPath, expectedEmail string, repo *inventory.Repository) error {
+	if handled, err := finishPendingRefreshAt(ctx, authBase, clientID, sourcePath, targetPath, expectedEmail, repo); handled || err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	b, err := os.ReadFile(sourcePath)
+	source, err := readRefreshSource(sourcePath, clientID, expectedEmail)
 	if err != nil {
-		return refreshLocal("REFRESH_SOURCE_INVALID", "cannot read refresh source; authentication was not started", err)
+		return err
 	}
-	raw, err := decodeRefreshDocument(b)
-	if err != nil {
-		return refreshLocal("REFRESH_SOURCE_INVALID", "cannot parse refresh source; authentication was not started", err)
-	}
-	effectiveClient, sourceEmail, oldRefresh, err := refreshSourceIdentity(raw, clientID)
-	if err != nil {
-		return refreshLocal("REFRESH_SOURCE_INVALID", "cannot validate refresh source; authentication was not started", err)
-	}
-	if expectedEmail != "" && !strings.EqualFold(strings.TrimSpace(expectedEmail), sourceEmail) {
-		return refreshLocal("REFRESH_SOURCE_INVALID", "refresh source identity differs from the requested account", nil)
-	}
+	raw, effectiveClient, sourceEmail, oldRefresh := source.raw, source.client, source.email, source.token
 	absolute, err := filepath.Abs(targetPath)
 	if err != nil {
 		return refreshLocal("REFRESH_SOURCE_INVALID", "refresh target path is invalid", err)
@@ -207,19 +247,55 @@ func refreshExistingExportAt(ctx context.Context, doer protocol.Doer, authBase, 
 	if !targetAbsent {
 		targetDigest = refreshBytesHash(before)
 	}
-	tokens, err := protocol.RefreshOAuthToken(ctx, doer, authBase, effectiveClient, oldRefresh)
+	var finishRefresh func(inventory.LegacyRefreshOutcome) error
+	operation := ""
+	if repo != nil {
+		operation = rand.Text()
+		finish, err := repo.StartLegacyRefresh(ctx, sourceEmail, oldRefresh, source.account, operation)
+		if err != nil {
+			return refreshLocal("REFRESH_INVENTORY_CONFLICT", "库存归属或恢复状态阻止此次刷新", err)
+		}
+		finishRefresh = finish
+		defer finish(inventory.LegacyRefreshUnknown)
+	}
+	tokens, err := protocol.RefreshOAuthTokenOnce(ctx, doer, authBase, effectiveClient, oldRefresh)
 	if err != nil {
-		return err
+		var rejection *protocol.TokenEndpointError
+		rejected := false
+		if errors.As(err, &rejection) && (rejection.Status == 400 || rejection.Status == 401 || rejection.Status == 403) {
+			switch rejection.Code {
+			case "invalid_grant", "invalid_client", "invalid_request", "unauthorized_client", "unsupported_grant_type", "invalid_scope", "access_denied":
+				rejected = true
+			}
+		}
+		if transport.IsRequestDefinitelyUnsent(err) || rejected {
+			if finishRefresh != nil {
+				if cleanupErr := finishRefresh(inventory.LegacyRefreshRejected); cleanupErr != nil {
+					return refreshLocal("REFRESH_INTENT_PENDING", "刷新未成功，提交记录清理待核实；请恢复本地存储后核对", errors.Join(err, cleanupErr))
+				}
+			}
+			return err
+		}
+		return refreshLocal("REFRESH_RESULT_UNKNOWN", "刷新结果待核实；请保留原材料并核对授权状态，勿重发旧 refresh token 或自动转入登录", err)
 	}
 	// Do not consult ctx before this durable write: cancellation may race
 	// with a successful remote rotation of a one-use refresh token.
 	recovery := refreshGrantRecovery{Version: 1, Type: "tosub2-refresh-grant", AcceptedAt: time.Now().UTC().Format(time.RFC3339Nano),
 		AuthBase: strings.TrimRight(authBase, "/"), ClientID: effectiveClient, SourcePath: absoluteSource, TargetPath: absolute,
-		TargetSHA256: targetDigest, TargetAbsent: targetAbsent, SourceSHA256: digest, Source: raw, Tokens: tokens}
+		TargetSHA256: targetDigest, TargetAbsent: targetAbsent, SourceSHA256: digest, Source: raw, Tokens: tokens, InventoryOperation: operation}
 	if err := protocol.WritePrivateJSON(refreshRecoveryPath(targetPath), recovery); err != nil {
 		return refreshLocal("REFRESH_GRANT_UNSAVED", "server accepted refresh but its new tokens could not be saved; do not automatically retry or log in", err)
 	}
-	_, err = finishPendingRefreshAt(ctx, authBase, clientID, sourcePath, targetPath, expectedEmail)
+	if finishRefresh != nil {
+		// Keep the token fenced until identity validation and durable output
+		// readback finish. Another output path has no access to this pending
+		// receipt and must not infer that an unchanged token is reusable yet.
+		// finishPendingRefreshAt confirms reuse only after local completion.
+		if err := finishRefresh(inventory.LegacyRefreshUnknown); err != nil {
+			return refreshLocal("REFRESH_OUTPUT_PENDING", "新授权已保存，刷新提交记录待核实；请先完成本地恢复", err)
+		}
+	}
+	_, err = finishPendingRefreshAt(ctx, authBase, clientID, sourcePath, targetPath, expectedEmail, repo)
 	return err
 }
 
@@ -235,7 +311,7 @@ func refreshBytesHash(value []byte) string {
 	return hex.EncodeToString(digest[:])
 }
 
-func finishPendingRefreshAt(ctx context.Context, authBase, clientID, sourcePath, targetPath, expectedEmail string) (bool, error) {
+func finishPendingRefreshAt(ctx context.Context, authBase, clientID, sourcePath, targetPath, expectedEmail string, repositories ...*inventory.Repository) (bool, error) {
 	pendingPath := refreshRecoveryPath(targetPath)
 	f, err := os.Open(pendingPath)
 	if errors.Is(err, os.ErrNotExist) {
@@ -285,11 +361,11 @@ func finishPendingRefreshAt(ctx context.Context, authBase, clientID, sourcePath,
 	if _, err := time.Parse(time.RFC3339Nano, recovery.AcceptedAt); err != nil {
 		return true, refreshLocal("REFRESH_RECOVERY_INVALID", "private refresh recovery has an invalid acceptance time", nil)
 	}
-	effectiveClient, sourceEmail, _, err := refreshSourceIdentity(recovery.Source, clientID)
+	effectiveClient, sourceEmail, sourceToken, err := refreshSourceIdentity(recovery.Source, clientID)
 	if err != nil || effectiveClient != recovery.ClientID || (expectedEmail != "" && !strings.EqualFold(strings.TrimSpace(expectedEmail), sourceEmail)) {
 		return true, refreshLocal("REFRESH_RECOVERY_INVALID", "private refresh recovery has a different account or OAuth client", nil)
 	}
-	if !refreshTokenIdentityMatches(recovery.Tokens, sourceEmail) {
+	if validateRefreshIdentity(map[string]any{"access_token": recovery.Tokens.AccessToken, "id_token": recovery.Tokens.IDToken}, nil, effectiveClient, sourceEmail) != nil {
 		return true, refreshLocal("REFRESH_RECOVERY_INVALID", "accepted refresh tokens have conflicting account identities; grant retained privately", nil)
 	}
 	// Work on a copy: retaining the original source is essential for safely
@@ -380,6 +456,16 @@ func finishPendingRefreshAt(ctx context.Context, authBase, clientID, sourcePath,
 	if err := verifyRefreshedOutput(targetPath, confirmedDigest); err != nil {
 		return true, refreshLocal("REFRESH_OUTPUT_PENDING", "accepted grant is saved but output readback failed; retry locally", err)
 	}
+	// The bytes can already match after a failed rename-directory sync.
+	// Keep the accepted grant until the destination entry is durable too.
+	if err := privatefile.SyncDirectory(filepath.Dir(targetPath)); err != nil {
+		return true, refreshLocal("REFRESH_OUTPUT_PENDING", "accepted grant is saved; restore directory access and retry locally", err)
+	}
+	if len(repositories) > 0 && repositories[0] != nil && recovery.InventoryOperation != "" && (recovery.Tokens.RefreshToken == "" || recovery.Tokens.RefreshToken == sourceToken) {
+		if err := repositories[0].ConfirmReusableLegacyRefresh(ctx, sourceToken, recovery.InventoryOperation); err != nil {
+			return true, refreshLocal("REFRESH_OUTPUT_PENDING", "output is saved but refresh receipt confirmation is pending; retry locally", err)
+		}
+	}
 	if err := os.Remove(pendingPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return true, refreshLocal("REFRESH_OUTPUT_PENDING", "output is saved but private recovery cleanup failed; retry locally", err)
 	}
@@ -410,20 +496,19 @@ func verifyRefreshedOutput(path, expectedDigest string) error {
 	return nil
 }
 
-func refreshTokenIdentityMatches(tokens protocol.TokenSet, expectedEmail string) bool {
-	identity := strings.TrimSpace(expectedEmail)
-	// Providers may omit or issue opaque tokens. Compare each decoded token's
-	// explicit identity independently so metadata precedence cannot mask a
-	// contradictory ID token behind a matching access token.
-	for _, token := range []string{tokens.AccessToken, tokens.IDToken} {
-		email := strings.TrimSpace(protocol.ExtractOAuthTokenMetadata(protocol.TokenSet{AccessToken: token}).Email)
-		if email == "" {
-			continue
+func validateRefreshIdentity(creds, extra map[string]any, clientID, expectedEmail string) error {
+	checked := maps.Clone(creds)
+	checked["client_id"] = clientID
+	// Refresh supports legacy opaque/malformed ID tokens, including preserving
+	// an omitted old token after rotation. Unreadable claims provide no identity
+	// evidence; readable claims must agree without metadata precedence masking
+	// a contradictory email, OAuth client or audience. Never alter saved tokens.
+	for _, field := range []string{"access_token", "id_token"} {
+		if token, ok := checked[field].(string); ok {
+			if _, err := protocol.DecodeJWTClaims(token); err != nil {
+				delete(checked, field)
+			}
 		}
-		if identity != "" && !strings.EqualFold(email, identity) {
-			return false
-		}
-		identity = email
 	}
-	return true
+	return protocol.ValidateOAuthExportIdentity(checked, extra, expectedEmail)
 }

@@ -10,7 +10,6 @@ import (
 
 	"tosub2-go-port/internal/accountplan"
 	"tosub2-go-port/internal/protocol"
-	"tosub2-go-port/internal/store"
 )
 
 // NormalizeExpiry accepts an absolute RFC3339 timestamp. Human date formats
@@ -59,11 +58,27 @@ func onlyManualExpiryValues(values map[string]any) bool {
 	return present && len(values) == 1
 }
 
+var ErrManualExpiryChanged = errors.New("账号或手动到期时间已变化，请刷新后重新确认")
+
+// ManualExpirySelection captures the identity and editable override shown to
+// the user. Subscription observations can change independently of this field.
+type ManualExpirySelection struct {
+	ID, Email       string
+	CreatedAt       time.Time
+	ManualExpiresAt string
+}
+
 // SetManualExpiryContext edits local metadata only. A nil value explicitly
 // clears the override. Running/queued authentication and credentials are not
 // touched. A definite write failure restores the prior value; uncertainty
 // after replacement keeps the visible new value and reports uncertain storage.
 func (m *Manager) SetManualExpiryContext(ctx context.Context, id string, value *time.Time) (*Job, error) {
+	return m.SetManualExpiryChecked(ctx, id, value, nil)
+}
+
+// SetManualExpiryChecked compares the original selection under the same lock
+// as publication. A rejected stale request cannot acknowledge even a no-op.
+func (m *Manager) SetManualExpiryChecked(ctx context.Context, id string, value *time.Time, expected *ManualExpirySelection) (*Job, error) {
 	expires := ""
 	if value != nil {
 		var err error
@@ -74,6 +89,12 @@ func (m *Manager) SetManualExpiryContext(ctx context.Context, id string, value *
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if expected != nil {
+		current := m.jobs[id]
+		if !current.MatchesAccountIdentity(expected.ID, expected.Email, expected.CreatedAt) || current.ManualExpiresAt != expected.ManualExpiresAt {
+			return nil, ErrManualExpiryChanged
+		}
+	}
 	return m.setManualExpiryLocked(ctx, id, expires)
 }
 
@@ -97,8 +118,7 @@ func (m *Manager) setManualExpiryLocked(ctx context.Context, id, expires string)
 	}
 	before := cloneJob(job)
 	job.ManualExpiresAt, job.UpdatedAt = expires, time.Now().UTC()
-	m.persistLocked()
-	if err := applyManualExpiryCommitResult(job, before, m.lastPersistError); err != nil {
+	if err := applyManualExpiryCommitResult(job, before, m.persistLocked()); err != nil {
 		return nil, err
 	}
 	return cloneJob(job), nil
@@ -111,10 +131,11 @@ func applyManualExpiryCommitResult(job, before *Job, err error) error {
 	if err == nil {
 		return nil
 	}
-	if !errors.Is(err, store.ErrDurabilityUncertain) {
-		*job = *before
+	if metadataReplaced(err) {
+		return &jobStageError{stage: ErrAdmissionUncertain, cause: err}
 	}
-	return admissionPersistenceError(err)
+	*job = *before
+	return &jobStageError{stage: ErrAdmissionPersistence, cause: err}
 }
 
 // outputSubscriptionExpiry reads provider subscription metadata from the

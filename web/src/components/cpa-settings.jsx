@@ -42,9 +42,11 @@ export function CPASettings({ cpa }) {
       {cpa.settings?.hasApiKey && cpa.settings.credentialPersistence === "memory_only" && <p className="dialog-error" role="status"><CircleAlert size={16} />当前系统无法持久保存管理密钥，仅本次服务运行有效；服务重启后请重新填写。</p>}
       {cpa.error && <p className="dialog-error" role="alert"><CircleAlert size={16} />{cpa.error}</p>}
       {cpa.notice && <p className="dialog-hint" role="status">{cpa.notice}</p>}
+      {cpa.review && cpa.dirty && <p className="dialog-hint">服务端当前配置为 {cpa.settings.baseUrl || "未配置"}，优先级 {cpa.settings.priority}，权重 {cpa.settings.weight}。</p>}
       <div className="dialog-actions">
+        {cpa.review && cpa.dirty && <button type="button" className="secondary-button" disabled={busy || cpa.uncertain || cpa.conflict || cpa.readFailed} onClick={cpa.resetDraft}>使用服务端版本</button>}
         <button type="button" className="secondary-button" disabled={busy} onClick={() => void cpa.reload()}><RefreshCw size={16} />{cpa.loading ? "正在读取…" : "读取当前配置"}</button>
-        <button type="submit" className="primary-button" disabled={busy || !cpa.loaded || cpa.uncertain}>{cpa.saving ? <LoaderCircle className="spin" size={16} /> : <Check size={16} />}保存配置</button>
+        <button type="submit" className="primary-button" disabled={busy || !cpa.loaded || cpa.uncertain || cpa.conflict || cpa.readFailed}>{cpa.saving ? <LoaderCircle className="spin" size={16} /> : <Check size={16} />}保存配置</button>
       </div>
     </form>
   </div>;

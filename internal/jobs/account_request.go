@@ -65,7 +65,7 @@ func (m *Manager) BeginAccountRequest(id, source string) *AccountRequestRecorder
 	}
 	m.accountRequestClock = startedAt
 	r := &AccountRequestRecorder{manager: m, job: j, source: source, authorizationMethod: j.AuthorizationMethod, createdAt: j.CreatedAt, operationAt: j.LastOperationAt, attempts: j.Attempts, startedAt: startedAt}
-	if lease := m.accountQueries[emailKey(j.Email)]; lease != nil && lease.job.ID == id {
+	if lease, ok := m.accountQueries[emailKey(j.Email)].(*AccountQueryLease); ok && lease.job.ID == id {
 		r.queryLease = lease
 	}
 	return r
@@ -120,8 +120,7 @@ func (r *AccountRequestRecorder) Complete(observations ...AccountRequestObservat
 	j.AccountRequestObservations = sanitizeAccountRequestObservations(append(next, batch...))
 	// UpdatedAt participates in query authorization identity. Diagnostics must
 	// never change it, task status, logs, credentials, or an active lease.
-	m.persistLocked()
-	return m.lastPersistError
+	return m.persistLocked()
 }
 
 func accountRequestError(code string) (string, string) {
@@ -140,6 +139,10 @@ func accountRequestError(code string) (string, string) {
 		return code, "账号授权身份校验失败"
 	case "authorization_unavailable", "authorization_expired", "recovery_pending":
 		return code, "已保存的账号授权暂不可用"
+	case "ownership_unavailable":
+		return code, "本机账号互斥保护不可用，未发送请求"
+	case "credentials_unavailable":
+		return code, "安全存储暂不可读取，无法确认账号状态，未发送请求"
 	case "proxy_selection_required", "proxy_unavailable", "transport_unavailable", "unsafe_transport":
 		return code, "账号请求通道暂不可用"
 	case "redirect_blocked":

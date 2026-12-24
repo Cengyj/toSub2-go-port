@@ -117,6 +117,7 @@ func TestReloginUploadPresentationSeparatesAuthorizationAndSynchronization(t *te
 		{"complete", "succeeded", "succeeded", "relogin_upload_succeeded", "同步至 Sub2API", false},
 		{"upload failed", "succeeded", "failed", "relogin_upload_failed", "新授权文件可下载", true},
 		{"upload result unknown", "succeeded", "unknown", "relogin_upload_unknown", "同步结果待核实", true},
+		{"updated with unverified recovery", "succeeded", "recovery_unconfirmed", "relogin_upload_recovery_unconfirmed", "Sub2API 已更新凭证，账号状态恢复待核实", true},
 		{"restart before upload", "succeeded", "skipped", "relogin_upload_skipped", "同步未执行", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -347,10 +348,17 @@ func TestMonitorAndUploadPresentationDoNotPaintPartialResultsGreen(t *testing.T)
 		if (partial.tone !== "warning" || !partial.text.includes("新增 1 条") || !partial.text.includes("更新 2 条") || !partial.text.includes("失败 1 条")) throw new Error("partial upload appears successful");
 		const failedUpload = Presentation.describeUpload({}, {error:"synthetic upload timeout"});
 		if (failedUpload.tone !== "warning") throw new Error("uncertain upload appears complete");
+		const rebound = Presentation.describeUpload({ok:true,result:{success:1,updated:1},inventoryNotice:"请核对库存绑定 #41"});
+		if (rebound.tone !== "warning" || rebound.label !== "同步已完成" || !rebound.text.includes("#41")) throw new Error("upload receipt lost confirmed result or binding notice");
 		const skipped = Presentation.describeUpload({skipped:2,result:{created:1,updated:0,failed:0,skipped:1}});
 		if (skipped.tone !== "warning" || !skipped.text.includes("跳过 3 条")) throw new Error("skipped upload appears fully successful or loses skipped count");
 		const directSkipped = Presentation.describeUpload({created:1,updated:0,skipped:1});
 		if (directSkipped.tone !== "warning" || !directSkipped.text.includes("跳过 1 条")) throw new Error("direct upload counts duplicated");
+		const cpa = Presentation.describeUpload({ok:false,selected:4,skipped:2,result:{success:1},
+		  results:[{outcome:"succeeded"},{outcome:"failed"},{outcome:"unknown"},{outcome:"skipped"}]}, {target:"cpa"});
+		for (const evidence of ["确认推送 1 条","失败 1 条","结果未知 1 条","未执行 1 条"]) {
+		  if (!cpa.text.includes(evidence) || cpa.tone !== "warning" || cpa.text.includes("跳过 2 条")) throw new Error("CPA receipt counts masked or double counted an outcome");
+		}
 	`); err != nil {
 		t.Fatal(err)
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"tosub2-go-port/internal/jobs"
+	"tosub2-go-port/internal/sub2api"
 )
 
 // Optional sync runs inside the same scheduler lease as authorization. Its
@@ -76,3 +77,7 @@ type workflowUploadError struct {
 func (e *workflowUploadError) Error() string                { return e.message }
 func (e *workflowUploadError) Unwrap() error                { return e.cause }
 func (e *workflowUploadError) UploadOutcomeUncertain() bool { return e.uncertain }
+func (e *workflowUploadError) UploadRecoveryUnconfirmed() bool {
+	var recovery *sub2api.UploadRecoveryError
+	return errors.As(e.cause, &recovery)
+}

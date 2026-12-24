@@ -33,24 +33,31 @@ func (s *Service) purgeAccountIDs(ctx context.Context, ids []string, remove func
 		return err
 	}
 	defer s.unlockWrite()
-	busy := func() bool {
-		active := accountMap(s.provider.Accounts())
+	// A lazy startup recovery must not republish a row read just before its
+	// explicit purge removed the durable file.
+	s.loadMu.Lock()
+	defer s.loadMu.Unlock()
+	busy := func() error {
+		active, err := s.accounts()
+		if err != nil {
+			return err
+		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		for id := range targets {
 			if _, ok := active[id]; ok {
-				return true
+				return ErrCacheBusy
 			}
 			for _, f := range s.flights {
 				if f.id == id {
-					return true
+					return ErrCacheBusy
 				}
 			}
 		}
-		return false
+		return nil
 	}
-	if busy() {
-		return ErrCacheBusy
+	if err := busy(); err != nil {
+		return err
 	}
 	root, err := os.Lstat(s.disk.Root)
 	if err != nil || !root.IsDir() {
@@ -60,28 +67,45 @@ func (s *Service) purgeAccountIDs(ctx context.Context, ids []string, remove func
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if busy() {
-			return ErrCacheBusy
+		if err := busy(); err != nil {
+			return err
 		}
-		path := s.disk.Path(snapshotFile(id))
-		before, err := os.Lstat(path)
-		if err != nil && !errors.Is(err, os.ErrNotExist) || err == nil && !before.Mode().IsRegular() {
-			return ErrCacheCleanup
-		}
-		latest, rootErr := os.Lstat(s.disk.Root)
-		if rootErr != nil || !latest.IsDir() || !os.SameFile(root, latest) {
-			return ErrCacheCleanup
-		}
-		if err == nil {
-			if err = remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		// Remove the result first: an interrupted purge with only its pending
+		// checkpoint left cannot resurrect the prior history on restart.
+		for _, name := range []string{snapshotFile(id), pendingSnapshotFile(id)} {
+			path := s.disk.Path(name)
+			before, err := os.Lstat(path)
+			if err != nil && !errors.Is(err, os.ErrNotExist) || err == nil && !before.Mode().IsRegular() {
 				return ErrCacheCleanup
+			}
+			latest, rootErr := os.Lstat(s.disk.Root)
+			if rootErr != nil || !latest.IsDir() || !os.SameFile(root, latest) {
+				return ErrCacheCleanup
+			}
+			if err == nil {
+				if err = remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return ErrCacheCleanup
+				}
+			}
+			if name == snapshotFile(id) {
+				// Confirm result absence before removing its recovery evidence.
+				// A later failed directory sync must not let crash recovery see
+				// the candidate resurrected while its checkpoint disappeared.
+				if err := s.syncCacheDirectory(root); err != nil {
+					return err
+				}
 			}
 		}
 		s.mu.Lock()
 		delete(s.rows, id)
+		delete(s.loaded, id)
 		s.version++
 		s.mu.Unlock()
 	}
+	return s.syncCacheDirectory(root)
+}
+
+func (s *Service) syncCacheDirectory(root os.FileInfo) error {
 	if runtime.GOOS != "windows" {
 		dir, err := os.Open(s.disk.Root)
 		if err != nil {

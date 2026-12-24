@@ -33,16 +33,17 @@ func TestMonitorNextCheckTracksActualTimerReconfigurationDisableAndClose(t *test
 				return
 			}
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"items": []any{}}})
+		writeScopedList(w)
 	}))
 	defer remote.Close()
 	defer releaseInitial()
 	if state := monitorScheduleState(t, srv, ""); state.Next != nil || state.Enabled {
 		t.Fatal("unconfigured monitor exposed an active timer")
 	}
-	if err := srv.configureMonitor(sub2api.Config{BaseURL: remote.URL, APIKey: "fixture-key"}, true, false); err != nil {
+	if err := srv.configureMonitor(sub2api.Config{BaseURL: remote.URL, APIKey: fixtureScopedKey}, true, false); err != nil {
 		t.Fatal(err)
 	}
+	srv.initializePoolMonitor()
 	if state := monitorScheduleState(t, srv, ""); state.Next != nil || !state.Enabled {
 		t.Fatal("configuration without a running scheduler invented a deadline")
 	}
@@ -123,12 +124,13 @@ func TestMonitorNextCheckClearsOnParentCancellationAndSchedulerRestart(t *testin
 	var calls atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"items": []any{}}})
+		writeScopedList(w)
 	}))
 	defer remote.Close()
-	if err := srv.configureMonitor(sub2api.Config{BaseURL: remote.URL, APIKey: "fixture-key"}, true, false); err != nil {
+	if err := srv.configureMonitor(sub2api.Config{BaseURL: remote.URL, APIKey: fixtureScopedKey}, true, false); err != nil {
 		t.Fatal(err)
 	}
+	srv.initializePoolMonitor()
 	drainMonitorConfigurationWake(srv)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -159,6 +161,35 @@ type monitorScheduleSnapshot struct {
 
 func monitorScheduleState(t *testing.T, srv *Server, body string) monitorScheduleSnapshot {
 	t.Helper()
+	if body != "" && srv.poolMonitorGate.Load() != nil {
+		// Policy edits now use the unified authority. Keep exercising the
+		// same enable/disable and connection changes against real handlers;
+		// the removed legacy policy-write alias must not be reintroduced.
+		var update struct {
+			Enabled  *bool `json:"enabled"`
+			GroupIDs []int `json:"groupIds"`
+		}
+		if err := json.Unmarshal([]byte(body), &update); err != nil {
+			t.Fatal(err)
+		}
+		if update.Enabled != nil && *update.Enabled != srv.poolMonitor.Enabled {
+			p := srv.poolMonitor
+			reply := frontendRequest(srv, http.MethodPost, "/api/pool-monitor", map[string]any{
+				"revision": p.Revision, "target": p.Target, "enabled": *update.Enabled,
+				"excludedPlanTypes": p.ExcludedPlanTypes, "intervalMinutes": p.IntervalMinutes, "cooldownMinutes": p.CooldownMinutes,
+			}, "test")
+			if reply.Code != http.StatusOK {
+				t.Fatalf("monitor policy update returned %d: %s", reply.Code, reply.Body)
+			}
+		}
+		if update.GroupIDs != nil {
+			reply := frontendRequest(srv, http.MethodPost, "/api/sub2api/monitor", map[string]any{"groupIds": update.GroupIDs}, "test")
+			if reply.Code != http.StatusOK {
+				t.Fatalf("monitor connection update returned %d: %s", reply.Code, reply.Body)
+			}
+		}
+		body = ""
+	}
 	method := http.MethodGet
 	if body != "" {
 		method = http.MethodPost

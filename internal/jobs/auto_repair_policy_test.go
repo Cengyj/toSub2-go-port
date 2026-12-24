@@ -52,7 +52,9 @@ func waitAutoRepairOutcome(t *testing.T, m *Manager, id, status string) *Job {
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		job, _ := m.Get(id)
-		if job != nil && job.OperationStatus == status {
+		// Transfer and restart checks need the worker's ownership to end.
+		// The visible result can precede release of the execution guard.
+		if job != nil && job.OperationStatus == status && !m.ActiveAccountOperation(id) {
 			return job
 		}
 		time.Sleep(time.Millisecond)
@@ -217,7 +219,7 @@ func TestAutoRepairPolicySecondCheckAndCanceledStartAvoidRunner(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			m.mu.Lock()
 			m.removePendingLocked(job.ID)
-			m.active[job.ID], m.emailUse[emailKey(job.Email)] = cancel, job.ID
+			m.active[job.ID], m.emailUse[emailKey(job.Email)] = &executionAttempt{ctx: ctx, cancel: cancel}, job.ID
 			m.jobs[job.ID].Status = StatusRunning
 			m.jobs[job.ID].Attempts++
 			m.mu.Unlock()
@@ -328,10 +330,30 @@ func TestAutoRepairTransferPauseAndPlanEvidenceSurviveRestore(t *testing.T) {
 	if _, err := m.QueueAutoRepair(job.ID, []int{11, 12}, "fixture-backend", "PLUS", "plus", "business", "untrusted-plan-value"); err != nil {
 		t.Fatal(err)
 	}
+	const reason = "当前套餐已排除，暂不回传"
+	// Force the interval between a successful local commit and release of
+	// the account. A transfer pause must not take effect in that interval.
+	var checked atomic.Bool
+	m.SetAutoRepairGuard(func(context.Context, string) (func(), error) {
+		return func() {
+			visible, ok := m.Get(job.ID)
+			if !ok || visible.OperationStatus != "succeeded" || !m.ActiveAccountOperation(job.ID) {
+				t.Error("did not observe the successful operation during cleanup")
+				return
+			}
+			if _, err := m.PauseAutoRepairTransfer(visible, reason); !errors.Is(err, ErrAutoRepairSuperseded) {
+				t.Error("pause reached a still-owned account", err)
+			}
+			checked.Store(true)
+		}, nil
+	})
 	m.SetRunner(func(context.Context, *Job, func(JobEvent)) error { return nil })
 	m.Start()
 	current := waitAutoRepairOutcome(t, m, job.ID, "succeeded")
-	paused, err := m.PauseAutoRepairTransfer(current, "当前套餐已排除，暂不回传")
+	if !checked.Load() || current.AutoRepairSkippedReason != "" {
+		t.Fatal("account was not released with its original transfer state")
+	}
+	paused, err := m.PauseAutoRepairTransfer(current, reason)
 	if err != nil {
 		t.Fatal(err)
 	}

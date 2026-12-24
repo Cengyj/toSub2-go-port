@@ -483,6 +483,20 @@
       "version": "0.468.0",
       "upstream": "dist/esm/icons/circle-help.js",
       "sha256": "fc0afa1bdd8a60afe6f0179355ee54e8cd13ab4400dae82cfc88a24cf7eae429"
+    },
+    {
+      "path": "web/vendor/lucide-react/icons/folder-input.js",
+      "package": "lucide-react",
+      "version": "0.468.0",
+      "upstream": "dist/esm/icons/folder-input.js",
+      "sha256": "824459b8eba6c3cae9e679e39dbadf97db3e2c91725b59f9cdfaaaac712eb61b"
+    },
+    {
+      "path": "web/vendor/lucide-react/icons/search.js",
+      "package": "lucide-react",
+      "version": "0.468.0",
+      "upstream": "dist/esm/icons/search.js",
+      "sha256": "396bb76f9187a26eb72f612f45f9c29673839e92b6e734c0f80191ae1ab77941"
     }
   ]
 }

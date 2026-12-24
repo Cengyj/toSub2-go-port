@@ -361,7 +361,9 @@ const logRow = findMatching(tree,node => node.type === "tr" && node.props.classN
 assert(logRow && Number(find(logRow,"td").props.colSpan) === 8 && find(logRow,"JobLogs").props.jobId === job.id, "expanded logs no longer span all eight account columns");
 find(tree,"JobRow").props.onViewInsights();
 tree = render();
-assert(find(tree,"AccountInsightsDialog").props.job.id === job.id && requests.length === 0, "row details callback did not preserve the selected identity or triggered a request before the dialog mounted");
+const details=find(tree,"AccountInsightsDialog");
+assert(details?.props.subject===job&&details.props.subject.id===job.id&&!details.props.subject.id.includes(":")&&details.props.subject.authorizationMethod===job.authorizationMethod&&requests.length===0,"row details callback did not preserve the original raw account and authorization identity or triggered a request before the dialog mounted");
+assert(Number(find(findMatching(tree,node=>node.type==="tr"&&node.props.className==="log-row"),"td").props.colSpan)===headers.length,"opening usage details changed expanded-log column alignment");
 `)
 }
 
@@ -383,7 +385,7 @@ func TestFrontendUsageColumnMonitorDistinguishesServiceLifecycleFromQueries(t *t
 	vm := frontendUsageColumnVM(t)
 	frontendPollingRun(t, vm, `
 for (const [state,expected] of [
-  [{running:true,enabled:false,automatic:true,active:0,queued:0},"账号查询已关闭"],
+  [{running:true,enabled:false,automatic:true,active:0,queued:0},"仅手动查询"],
   [{running:true,enabled:true,automatic:true,active:0,queued:0},"自动查询已开启"],
   [{running:true,enabled:true,automatic:false,active:0,queued:0},"仅手动查询"],
   [{running:true,enabled:true,automatic:true,active:2,queued:0},"正在查询"],

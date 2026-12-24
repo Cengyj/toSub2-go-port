@@ -35,6 +35,13 @@ func UploadTargetForValues(values map[string]any) (string, error) {
 }
 
 func validateUploadTargetForOperation(values map[string]any, method string) error {
+	if hasSub2RepairInput(values) {
+		return ErrAutomaticChildInvalid
+	}
+	return validateUploadTarget(values, method)
+}
+
+func validateUploadTarget(values map[string]any, method string) error {
 	target, err := UploadTargetForValues(values)
 	if err != nil {
 		return err
@@ -56,9 +63,13 @@ func uploadTargetLabel(j *Job) string {
 
 func clearUploadConfiguration(j *Job) {
 	delete(j.Input, "sub2apiConfig")
+	delete(j.Input, "sub2RepairID")
+	delete(j.Input, "sub2RepairIdentity")
+	delete(j.Input, "sub2RepairRevision")
 	delete(j.Input, "cpaConfig")
 	delete(j.Input, "uploadTarget")
 	delete(j.Input, "cpaRepairAccountId")
+	delete(j.Input, "cpaRepairFilename")
 }
 
 func initializeUploadTarget(j *Job, values map[string]any) {
@@ -77,6 +88,7 @@ func initializeUploadTarget(j *Job, values map[string]any) {
 	} else {
 		delete(j.Input, "cpaConfig")
 		delete(j.Input, "cpaRepairAccountId")
+		delete(j.Input, "cpaRepairFilename")
 	}
 }
 
@@ -86,9 +98,12 @@ func initializeUploadTarget(j *Job, values map[string]any) {
 // alternate way to change a running workflow.
 func hasWorkflowControlInput(values map[string]any, includeAuthorization bool) bool {
 	for key := range values {
-		key = strings.ToLower(strings.NewReplacer("_", "", "-", "").Replace(key))
+		key = normalizedWorkflowKey(key)
+		if sub2RepairKey(key) {
+			return true
+		}
 		switch key {
-		case "uploadtarget", "cpaconfig", "cparepairaccountid", "sub2apiconfig", "uploadafterrelogin", "uploadaftertotp", "reloginaftertotp", "logoutalldevicesaftertotp", "resettotp", "totpintentid", "operation":
+		case "uploadtarget", "cpaconfig", "cparepairaccountid", "cparepairfilename", "sub2apiconfig", "uploadafterrelogin", "uploadaftertotp", "reloginaftertotp", "logoutalldevicesaftertotp", "resettotp", "totpintentid", "operation":
 			return true
 		case "authorizationmethod":
 			if includeAuthorization {
@@ -97,4 +112,21 @@ func hasWorkflowControlInput(values map[string]any, includeAuthorization bool) b
 		}
 	}
 	return false
+}
+
+func normalizedWorkflowKey(key string) string {
+	return strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(key, "_", ""), "-", ""))
+}
+
+func hasSub2RepairInput(values map[string]any) bool {
+	for key := range values {
+		if sub2RepairKey(normalizedWorkflowKey(key)) {
+			return true
+		}
+	}
+	return false
+}
+
+func sub2RepairKey(key string) bool {
+	return key == "sub2repairid" || key == "sub2repairidentity" || key == "sub2repairrevision"
 }

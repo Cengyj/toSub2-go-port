@@ -12,15 +12,20 @@ export const DEFAULT_OPENAI_REQUEST_TIMEZONE = "America/Los_Angeles";
 export const ACCOUNT_PROXY_STORAGE_KEY = "chatgpt-onboarding.account-proxy-v1";
 export const TOTP_WORKFLOW_PREFERENCES_KEY = "tosub2.totp-workflow-preferences-v1";
 export const THEME_STORAGE_KEY = "tosub2.console.theme";
-export const BROWSER_SETTINGS_KEYS = [
+export const INVENTORY_TARGET_PREFERENCE_KEY = "tosub2.inventory-target-v1";
+export const BROWSER_SECRET_SETTINGS_KEYS = [
   LUBAN_API_KEY_STORAGE_KEY,
   LUBAN_SERVICE_ID_STORAGE_KEY,
   SMS_PROVIDER_SETTINGS_KEY,
   MAIL_REQUEST_SETTINGS_KEY,
   SUB2API_UPLOAD_SETTINGS_KEY,
+  ACCOUNT_PROXY_STORAGE_KEY,
+];
+export const BROWSER_SETTINGS_KEYS = [
+  ...BROWSER_SECRET_SETTINGS_KEYS,
   UPLOAD_TARGET_PREFERENCE_KEY,
   MONITOR_TARGET_PREFERENCE_KEY,
-  ACCOUNT_PROXY_STORAGE_KEY,
+  INVENTORY_TARGET_PREFERENCE_KEY,
   TOTP_WORKFLOW_PREFERENCES_KEY,
   AUTHORIZATION_METHOD_PREFERENCE_KEY,
   THEME_STORAGE_KEY,
@@ -40,28 +45,41 @@ export const REGION_NAMES = typeof Intl.DisplayNames === "function"
   ? new Intl.DisplayNames(["zh-CN"], { type: "region" })
   : null;
 
-export async function saveDownloadResponse(response, fallbackName) {
+export async function saveDownloadResponse(response, fallbackName, isCurrent = () => true) {
   const blob = await response.blob();
+  if (!isCurrent()) return;
+  saveDownloadBlob(blob, downloadFilename(response.headers.get("content-disposition")) || fallbackName);
+}
+
+export function saveDownloadBlob(blob, filename) {
   const objectUrl = URL.createObjectURL(blob);
   const link = document.createElement("a");
-  link.href = objectUrl;
-  link.download = downloadFilename(response.headers.get("content-disposition")) || fallbackName;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1_000);
+  try {
+    link.href = objectUrl;
+    link.download = filename;
+    link.rel = "noreferrer";
+    document.body.append(link);
+    link.click();
+  } finally {
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1_000);
+  }
 }
 
 export function downloadFilename(contentDisposition) {
   if (!contentDisposition) return "";
   const encodedMatch = /filename\*\s*=\s*(?:UTF-8'')?([^;]+)/i.exec(contentDisposition);
   const plainMatch = /filename\s*=\s*(?:"([^"]+)"|([^;]+))/i.exec(contentDisposition);
-  const rawName = encodedMatch?.[1] || plainMatch?.[1] || plainMatch?.[2] || "";
-  try {
-    return decodeURIComponent(rawName.trim().replace(/^"|"$/g, "")).replace(/[\\/]/g, "_");
-  } catch {
-    return rawName.trim().replace(/^"|"$/g, "").replace(/[\\/]/g, "_");
+  if (encodedMatch) {
+    const raw = encodedMatch[1].trim().replace(/^"|"$/g, "");
+    try { return decodeURIComponent(raw).replace(/[\\/]/g, "_"); } catch {}
   }
+  return (plainMatch?.[1] || plainMatch?.[2] || "").trim().replace(/[\\/]/g, "_");
+}
+
+export function credentialFilename(email) {
+  const name = (email || "").trim().toLowerCase().replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_");
+  return (name || "credentials") + ".json";
 }
 
 export function localTimestamp(date = new Date()) {
@@ -128,19 +146,33 @@ export function shortId(id) {
 }
 
 export function formatDateTime(value) {
+  return localDateTime(value);
+}
+
+// An Intl formatter captures the default time zone. Share the two possible
+// formats within one render only, never across polls or a viewer zone change.
+export function createDateTimeFormatter() {
+  const formats = Object.create(null);
+  return value => localDateTime(value, formats);
+}
+
+function localDateTime(value, formats) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "-";
   const now = new Date();
   const isToday = date.getFullYear() === now.getFullYear()
     && date.getMonth() === now.getMonth()
     && date.getDate() === now.getDate();
-  return new Intl.DateTimeFormat("zh-CN", {
+  if (formats?.[isToday]) return formats[isToday].format(date);
+  const formatter = new Intl.DateTimeFormat("zh-CN", {
     ...(isToday ? {} : { month: "2-digit", day: "2-digit" }),
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
     hour12: false,
-  }).format(date);
+  });
+  if (formats) formats[isToday] = formatter;
+  return formatter.format(date);
 }
 
 export function operationLabel(type) {
@@ -241,12 +273,13 @@ export function readSmsProviderSettings() {
 }
 
 export function normalizeMailRequestSettings(value) {
-  const stored = value && typeof value === "object" ? value : {};
+  const stored = value && typeof value === "object" && !Array.isArray(value) ? value : {};
   let headersText = typeof stored.headersText === "string" ? stored.headersText : "";
   if (!headersText && stored.headers && typeof stored.headers === "object" && !Array.isArray(stored.headers)) {
     headersText = JSON.stringify(stored.headers, null, 2);
   }
   return {
+    ...stored,
     method: String(stored.method || "GET").toUpperCase() === "POST" ? "POST" : "GET",
     url: typeof stored.url === "string" ? stored.url.trim() : "",
     headersText: headersText.trim() || "{}",
@@ -346,14 +379,23 @@ export function withMonitorSettings(settings, monitor) {
   };
 }
 
+export const sub2ApiKeyHelp = "请到 Sub2API「系统设置 → 安全 → 管理员访问密钥」创建并复制完整的受限管理密钥（adm_sc_）。";
+export function isScopedSub2ApiKey(key) {
+  return typeof key === "string" && /^adm_sc_[0-9a-f]{24}_[0-9a-f]{64}$/.test(key);
+}
+export function hasSub2ApiConnection(settings) {
+  return Boolean(settings?.baseUrl?.trim() && isScopedSub2ApiKey(settings.adminApiKey));
+}
+
 export function normalizeSub2ApiSettings(value) {
-  const stored = value && typeof value === "object" ? value : {};
+  const stored = value && typeof value === "object" && !Array.isArray(value) ? value : {};
   const rawGroupIds = Array.isArray(stored.groupIds)
     ? stored.groupIds
     : String(stored.groupId || "").trim()
       ? [stored.groupId]
       : [];
   return {
+    ...stored,
     baseUrl: String(stored.baseUrl || ""),
     adminApiKey: String(stored.adminApiKey || ""),
     groupIds: [...new Set(rawGroupIds.map((id) => String(id).trim()).filter(Boolean))],
@@ -419,14 +461,14 @@ export function withSmsProviderDefaults(definitions, settings) {
   definitions.forEach((provider) => {
     const current = { ...(configs[provider.id] || {}) };
     provider.fields.forEach((field) => {
-      if (!String(current[field.key] || "").trim() && field.defaultValue) current[field.key] = field.defaultValue;
+      if ((current[field.key] == null || typeof current[field.key] === "string" && !current[field.key].trim()) && field.defaultValue) current[field.key] = field.defaultValue;
     });
     configs[provider.id] = current;
   });
   const selectedProviderId = definitions.some((provider) => provider.id === settings?.selectedProviderId)
     ? settings.selectedProviderId
     : definitions[0]?.id || settings?.selectedProviderId || "luban";
-  return { selectedProviderId, configs };
+  return { ...settings, selectedProviderId, configs };
 }
 
 export function resolveSmsProvider(definitions, settings) {

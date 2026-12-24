@@ -29,62 +29,45 @@ type flight struct {
 }
 
 type Service struct {
-	mu                           sync.Mutex
-	writeGate, runGate           chan struct{}
-	provider                     Provider
-	disk                         *store.Store
-	persist                      func(context.Context, string, any) error
-	settings                     Settings
-	settingsErr                  error
-	hasSettingsFile, writeFailed bool
-	rows                         map[string]storedRow
-	flights                      map[string]*flight
-	pending                      []*flight
-	active                       int
-	version, sequence            uint64
-	ctx                          context.Context
-	cancel                       context.CancelFunc
-	closed                       bool
-	wake                         chan struct{}
-	wg                           sync.WaitGroup
-	now                          func() time.Time
-	lastError                    string
+	removePending      func(context.Context, string) error
+	loadMu             sync.Mutex
+	loaded             map[string]bool
+	accountsErr        error
+	mu                 sync.Mutex
+	writeGate, runGate chan struct{}
+	provider           Provider
+	disk               *store.Store
+	persist            func(context.Context, string, any) error
+	settings           Settings
+	settingsErr        error
+	hasSettingsFile    bool
+	writeErr           error // Retained independently of transient policy read failures.
+	rows               map[string]storedRow
+	flights            map[string]*flight
+	pending            []*flight
+	active             int
+	version, sequence  uint64
+	ctx                context.Context
+	cancel             context.CancelFunc
+	closed             bool
+	wake               chan struct{}
+	wg                 sync.WaitGroup
+	now                func() time.Time
+	lastError          string
 }
 
 func New(root string, p Provider) (*Service, error) {
-	if root == "" || p.Accounts == nil || p.Acquire == nil {
+	if root == "" || (p.ListAccounts == nil && p.Accounts == nil) || p.Acquire == nil {
 		return nil, errors.New("模型质量检测服务配置不完整")
 	}
 	disk, err := store.New(filepath.Join(root, directoryName))
 	if err != nil {
 		return nil, ErrSettingsUnavailable
 	}
-	s := &Service{provider: p, disk: disk, persist: disk.WriteJSON, settings: DefaultSettings(), rows: map[string]storedRow{}, flights: map[string]*flight{}, writeGate: make(chan struct{}, 1), runGate: make(chan struct{}, 1), wake: make(chan struct{}, 1), now: time.Now, version: 1}
+	s := &Service{provider: p, disk: disk, persist: disk.WriteJSON, settings: DefaultSettings(), rows: map[string]storedRow{}, loaded: map[string]bool{}, flights: map[string]*flight{}, writeGate: make(chan struct{}, 1), runGate: make(chan struct{}, 1), wake: make(chan struct{}, 1), now: time.Now, version: 1}
 	s.reloadPolicyLocked()
-	accounts := accountMap(p.Accounts())
-	retained := s.retained(accounts)
-	for id := range retained {
-		var row storedRow
-		err := readPrivateJSON(disk.Root, snapshotFile(id), &row)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil || row.SchemaVersion != 1 || row.Snapshot.ID != id {
-			row = storedRow{SchemaVersion: 1, Snapshot: Snapshot{ID: id, Stale: true, LastAttempt: Attempt{Status: "failed", ErrorCode: "cache_unavailable", Message: "历史检测结果无法读取，原文件保留"}}}
-		} else {
-			backfillHTTPObservation(&row, accounts[id], accounts[id].ID != "", s.now().UTC())
-			row.Snapshot.ProbeHistory = normalizeProbeHistory(row.Snapshot.ProbeHistory)
-			backfillProbeHistory(&row.Snapshot, s.now().UTC())
-			row.Snapshot.HTTPObservation = nil
-			row.Snapshot.Persisted = true
-			if row.Snapshot.LastAttempt.Status == "queued" || row.Snapshot.LastAttempt.Status == "running" {
-				row.Snapshot.LastAttempt.Status = "cancelled"
-				row.Snapshot.LastAttempt.ErrorCode = "interrupted"
-				row.Snapshot.LastAttempt.Message = "上次检测已随服务停止中断，不会自动重放"
-				row.Snapshot.Persisted = false
-			}
-		}
-		s.rows[id] = row
+	if accounts, retained, listErr := s.accountView(); listErr == nil {
+		s.loadRows(accounts, retained)
 	}
 	return s, nil
 }
@@ -101,27 +84,18 @@ func accountMap(list []Account) map[string]Account {
 	}
 	return out
 }
-func (s *Service) retained(active map[string]Account) map[string]bool {
-	out := map[string]bool{}
-	for id := range active {
-		out[id] = true
-	}
-	if s.provider.RetainedIDs != nil {
-		for _, id := range s.provider.RetainedIDs() {
-			if id != "" {
-				out[id] = true
-			}
-		}
-	}
-	return out
-}
 
 // Caller owns writeGate; no Provider callback is made while mu is held.
 func (s *Service) reloadPolicyLocked() {
 	c, err := readSettingsFile(s.disk.Root)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if errors.Is(err, os.ErrNotExist) && !s.hasSettingsFile && !s.writeFailed {
+	if errors.Is(err, os.ErrNotExist) && !s.hasSettingsFile {
+		// A failed first write leaves the known default generation in place.
+		// Keep work blocked until the user explicitly saves a valid policy.
+		if s.writeErr != nil {
+			s.settingsErr = s.writeErr
+		}
 		return
 	}
 	if err != nil || validateSettings(c) != nil {
@@ -141,9 +115,7 @@ func (s *Service) reloadPolicyLocked() {
 	}
 	s.settings = c
 	s.hasSettingsFile = true
-	if !s.writeFailed {
-		s.settingsErr = nil
-	}
+	s.settingsErr = s.writeErr
 }
 
 func (s *Service) Settings() (Settings, error) {
@@ -202,6 +174,12 @@ func (s *Service) Update(ctx context.Context, c Settings) (Settings, error) {
 		s.mu.Unlock()
 		return c, ErrClosed
 	}
+	if errors.Is(s.settingsErr, ErrSettingsUnavailable) {
+		// The editor's last known revision cannot authorize replacement of
+		// an unreadable, rolled back or contradictory document.
+		s.mu.Unlock()
+		return Settings{}, ErrSettingsUnavailable
+	}
 	if c.Revision != s.settings.Revision {
 		s.mu.Unlock()
 		return c, ErrConflict
@@ -213,16 +191,21 @@ func (s *Service) Update(ctx context.Context, c Settings) (Settings, error) {
 	c.Revision++
 	s.mu.Unlock()
 	err := s.persist(ctx, settingsName, c)
+	if err == nil {
+		if disk, readErr := readSettingsFile(s.disk.Root); readErr != nil || disk != c {
+			err = store.ErrDurabilityUncertain
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err != nil {
-		s.writeFailed = true
 		s.settingsErr = ErrPersistence
 		if errors.Is(err, store.ErrDurabilityUncertain) {
 			s.settings = c
 			s.hasSettingsFile = true
 			s.settingsErr = ErrPersistenceUncertain
 		}
+		s.writeErr = s.settingsErr
 		s.cancelAllLocked("检测设置保存未确认，检测已停止")
 		s.version++
 		out := s.settings
@@ -231,7 +214,7 @@ func (s *Service) Update(ctx context.Context, c Settings) (Settings, error) {
 	}
 	s.settings = c
 	s.hasSettingsFile = true
-	s.writeFailed = false
+	s.writeErr = nil
 	s.settingsErr = nil
 	s.version++
 	s.cancelAllLocked("检测设置已改变，请按新设置检测")
@@ -282,6 +265,17 @@ func (s *Service) notify() {
 	default:
 	}
 }
+
+func (s *Service) Activity() (queued, active int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, f := range s.flights {
+		if !f.running {
+			queued++
+		}
+	}
+	return queued, s.active
+}
 func (s *Service) Close(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -313,12 +307,14 @@ func (s *Service) newFlightLocked(a Account, c Settings, source string) *flight 
 	f := &flight{id: a.ID, key: a.Key, accountRevision: a.Revision, checkID: fmt.Sprintf("quality-%d-%d", s.now().UnixNano(), s.sequence), source: source, executor: source, settings: c, ctx: ctx, cancel: cancel, done: make(chan struct{})}
 	s.flights[a.Key] = f
 	row := s.rows[a.ID]
+	backfillResultRevision(&row)
 	row.SchemaVersion = 1
 	row.AccountRevision = a.Revision
 	row.Snapshot.ID = a.ID
 	row.Snapshot.LastAttempt = Attempt{CheckID: f.checkID, Source: source, Status: "queued"}
 	row.Snapshot.Persisted = false
 	s.rows[a.ID] = row
+	s.loaded[a.ID] = true
 	s.version++
 	return f
 }
@@ -328,6 +324,12 @@ func (s *Service) Refresh(ctx context.Context, ids []string, all bool) (Receipt,
 }
 
 func (s *Service) RefreshWithOptions(ctx context.Context, ids []string, all bool, selected *RunOptions) (Receipt, error) {
+	return s.RefreshWithAuthorizations(ctx, ids, all, selected, nil)
+}
+
+// Every supplied revision binds the selection to the grant shown by the
+// caller. Credential selections always require one, legacy accounts may omit it.
+func (s *Service) RefreshWithAuthorizations(ctx context.Context, ids []string, all bool, selected *RunOptions, revisions map[string]string) (Receipt, error) {
 	out := Receipt{Accepted: []string{}, Merged: []string{}, Skipped: []Skip{}}
 	if ctx == nil {
 		ctx = context.Background()
@@ -341,7 +343,11 @@ func (s *Service) RefreshWithOptions(ctx context.Context, ids []string, all bool
 	if _, err := s.settingsContext(ctx); err != nil {
 		return out, err
 	}
-	accounts := accountMap(s.provider.Accounts())
+	accounts, retained, err := s.selectionView(ids, all)
+	if err != nil {
+		return out, err
+	}
+	s.loadRows(accounts, retained)
 	if all {
 		ids = nil
 		for id := range accounts {
@@ -357,8 +363,13 @@ func (s *Service) RefreshWithOptions(ctx context.Context, ids []string, all bool
 	if s.settingsErr != nil {
 		return out, s.settingsErr
 	}
-	if !s.settings.Enabled {
-		return out, ErrDisabled
+	if !all {
+		for _, id := range ids {
+			revision, supplied := revisions[id]
+			if (supplied || strings.HasPrefix(id, "credential:")) && (revision == "" || accounts[id].Revision != revision) {
+				return out, ErrSuperseded
+			}
+		}
 	}
 	runSettings, err := ApplyRunOptions(s.settings, selected)
 	if err != nil {
@@ -377,6 +388,10 @@ func (s *Service) RefreshWithOptions(ctx context.Context, ids []string, all bool
 			continue
 		}
 		if f := s.flights[a.Key]; f != nil {
+			if (revisions[id] != "" || strings.HasPrefix(id, "credential:")) && (f.id != id || f.accountRevision != a.Revision) {
+				out.Skipped = append(out.Skipped, Skip{id, ErrSuperseded.Error()})
+				continue
+			}
 			if optionsHash(f.settings) != optionsHash(runSettings) {
 				out.Skipped = append(out.Skipped, Skip{id, "账号已有其他模型或推理强度的检测，请等待结束"})
 				continue
@@ -445,6 +460,32 @@ func (s *Service) cancelAllLocked(message string) {
 	s.pending = nil
 }
 func (s *Service) Cancel(ctx context.Context, ids []string) (CancelReceipt, error) {
+	return s.CancelWithAuthorizations(ctx, ids, nil)
+}
+
+// Historical account rows can share a slot. Project and cancel the same
+// live owner, independently of the row's own last completed observation.
+func (s *Service) observedFlightLocked(id string, account Account) *flight {
+	if account.Key != "" {
+		// A known account key outranks any old row that reused its ID.
+		f := s.flights[account.Key]
+		if f != nil && f.id != id && (strings.HasPrefix(id, "credential:") || strings.HasPrefix(f.id, "credential:")) {
+			return nil
+		}
+		return f
+	}
+	// During a directory outage only an exact admitted ID is authoritative.
+	for _, f := range s.flights {
+		if f.id == id {
+			return f
+		}
+	}
+	return nil
+}
+
+// CancelWithAuthorizations matches the admitted flight, so an old page can
+// cancel its own request without cancelling a replacement grant's request.
+func (s *Service) CancelWithAuthorizations(ctx context.Context, ids []string, revisions map[string]string, expectedCheckIDs ...map[string]string) (CancelReceipt, error) {
 	out := CancelReceipt{Cancelled: []string{}, Unchanged: []string{}}
 	if ctx == nil {
 		ctx = context.Background()
@@ -455,34 +496,43 @@ func (s *Service) Cancel(ctx context.Context, ids []string) (CancelReceipt, erro
 	if len(ids) == 0 || len(ids) > 1000 {
 		return out, errors.New("请选择1–1000个账号")
 	}
-	accounts := accountMap(s.provider.Accounts())
+	accounts, listErr := s.selectedAccounts(ids)
+	var checkIDs map[string]string
+	if len(expectedCheckIDs) != 0 {
+		checkIDs = expectedCheckIDs[0]
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	seen := map[string]bool{}
+	// Resolve and verify the full selection before touching a single flight.
+	// Several historical IDs can refer to one account and one cancellation.
+	seen := make(map[string]bool, len(ids))
+	targets := make(map[*flight]bool, len(ids))
+	planned := CancelReceipt{Cancelled: []string{}, Unchanged: []string{}}
 	for _, id := range ids {
 		if seen[id] {
 			continue
 		}
 		seen[id] = true
-		a := accounts[id]
-		if a.Key == "" {
-			a.Key = id
+		f := s.observedFlightLocked(id, accounts[id])
+		if f == nil && listErr != nil {
+			return out, listErr
 		}
-		f := s.flights[a.Key]
-		if f == nil {
-			for _, candidate := range s.flights {
-				if candidate.id == id {
-					f = candidate
-					break
-				}
-			}
+		revision, hasRevision := revisions[id]
+		checkID, hasCheckID := checkIDs[id]
+		if strings.HasPrefix(id, "credential:") && (!hasRevision || !hasCheckID) ||
+			hasRevision && (revision == "" || f == nil || f.accountRevision != revision) ||
+			hasCheckID && (checkID == "" || f == nil || f.checkID != checkID) {
+			return out, ErrSuperseded
 		}
-		if f != nil {
-			s.cancelFlightLocked(f, "检测已取消")
-			out.Cancelled = append(out.Cancelled, id)
-		} else {
-			out.Unchanged = append(out.Unchanged, id)
+		if f == nil || targets[f] {
+			planned.Unchanged = append(planned.Unchanged, id)
+			continue
 		}
+		targets[f] = true
+		planned.Cancelled = append(planned.Cancelled, id)
+	}
+	for f := range targets {
+		s.cancelFlightLocked(f, "检测已取消")
 	}
 	kept := s.pending[:0]
 	for _, f := range s.pending {
@@ -490,8 +540,9 @@ func (s *Service) Cancel(ctx context.Context, ids []string) (CancelReceipt, erro
 			kept = append(kept, f)
 		}
 	}
+	clear(s.pending[len(kept):])
 	s.pending = kept
-	return out, nil
+	return planned, nil
 }
 
 func (s *Service) Status() Status {
@@ -503,7 +554,10 @@ func (s *Service) Status() Status {
 			queued++
 		}
 	}
-	out := Status{Enabled: s.settings.Enabled, BeforeUpload: s.settings.BeforeUpload, Running: s.ctx != nil && !s.closed && s.ctx.Err() == nil, Queued: queued, Active: s.active, SettingsAvailable: s.settingsErr == nil, SettingsRevision: s.settings.Revision, LastError: s.lastError, Revision: s.version}
+	out := Status{Enabled: s.settings.Enabled, BeforeUpload: s.settings.BeforeUpload, Running: s.ctx != nil && !s.closed && s.ctx.Err() == nil, Queued: queued, Active: s.active, SettingsAvailable: s.settingsErr == nil, AccountsAvailable: s.accountsErr == nil, SettingsRevision: s.settings.Revision, LastError: s.lastError, Revision: s.version}
+	if s.accountsErr != nil {
+		out.LastError = ErrAccountsUnavailable.Error()
+	}
 	if s.settingsErr != nil {
 		out.LastError = s.settingsErr.Error()
 	}
@@ -511,8 +565,17 @@ func (s *Service) Status() Status {
 }
 
 func (s *Service) Snapshots(ids []string) (map[string]Snapshot, uint64) {
-	accounts := accountMap(s.provider.Accounts())
-	retained := s.retained(accounts)
+	rows, revision, _ := s.SnapshotsChecked(ids)
+	return rows, revision
+}
+
+// SnapshotsChecked distinguishes an unavailable directory from missing
+// subjects. Returned cached rows are display-only when err is non-nil.
+func (s *Service) SnapshotsChecked(ids []string) (map[string]Snapshot, uint64, error) {
+	accounts, retained, listErr := s.selectionView(ids, false)
+	if listErr == nil {
+		s.loadRows(accounts, retained)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := map[string]Snapshot{}
@@ -520,13 +583,23 @@ func (s *Service) Snapshots(ids []string) (map[string]Snapshot, uint64) {
 	policyOptionsHash := optionsHash(s.settings)
 	for _, id := range ids {
 		a, active := accounts[id]
-		if !active && !retained[id] {
+		_, cached := s.rows[id]
+		if !active && !retained[id] && !(listErr != nil && cached) {
 			continue
 		}
 		row := s.rows[id]
+		backfillResultRevision(&row)
 		snap := cloneSnapshot(row.Snapshot)
 		snap.ID = id
 		snap.Revision = s.version
+		snap.AuthorizationRevision = a.Revision
+		flight := s.observedFlightLocked(id, a)
+		snap.FlightAuthorizationRevision, snap.FlightCheckID = "", ""
+		if flight != nil {
+			snap.FlightAuthorizationRevision, snap.FlightCheckID = flight.accountRevision, flight.checkID
+		}
+		snap.ResultAuthorizationRevision = row.ResultRevision
+		snap.AuthorizationAvailable = active && a.CanCheck
 		snap.HTTPObservation = nil
 		if active && a.CanCheck && row.HTTPObservationRevision == a.Revision {
 			snap.HTTPObservation = cloneHTTPObservation(row.HTTPObservation)
@@ -535,18 +608,20 @@ func (s *Service) Snapshots(ids []string) (map[string]Snapshot, uint64) {
 			snap.LastAttempt.Status = "never"
 		}
 		expired := snap.LastResult != nil && now.Sub(snap.LastResult.CheckedAt) > time.Duration(s.settings.ResultTTLSeconds)*time.Second
-		snap.Stale = snap.LastResult == nil || expired || row.OptionsHash != policyOptionsHash || !active || row.AccountRevision != a.Revision
+		snap.Stale = snap.LastResult == nil || row.Unconfirmed || expired || row.OptionsHash != policyOptionsHash || !active || row.ResultRevision == "" || row.ResultRevision != a.Revision
 		// A one-off model selection is independent of the default upload policy;
 		// it must not be described as time-expired immediately after completion.
 		// Recompute this projection rather than trusting any stored reason.
 		snap.StaleReason = ""
 		if snap.Stale && snap.LastResult != nil {
 			switch {
+			case row.Unconfirmed:
+				snap.StaleReason = "persistence_unconfirmed"
 			case expired:
 				snap.StaleReason = "expired"
 			case !active:
 				snap.StaleReason = "account_unavailable"
-			case row.AccountRevision != a.Revision:
+			case row.ResultRevision == "" || row.ResultRevision != a.Revision:
 				snap.StaleReason = "authorization_changed"
 			case snap.LastResult.RuleVersion != modelprobe.RuleVersion:
 				snap.StaleReason = "rule_changed"
@@ -557,10 +632,15 @@ func (s *Service) Snapshots(ids []string) (map[string]Snapshot, uint64) {
 		snap.State = "unavailable"
 		snap.CanCheck = false
 		snap.UnavailableReason = "当前账号暂不可检测"
+		if listErr != nil {
+			snap.Stale = true
+			snap.StaleReason = "accounts_unavailable"
+			snap.UnavailableReason = ErrAccountsUnavailable.Error()
+		}
 		if active {
 			switch {
-			case s.flights[a.Key] != nil:
-				if s.flights[a.Key].running {
+			case flight != nil:
+				if flight.running {
 					snap.State = "active"
 				} else {
 					snap.State = "queued"
@@ -570,8 +650,6 @@ func (s *Service) Snapshots(ids []string) (map[string]Snapshot, uint64) {
 				snap.UnavailableReason = ErrClosed.Error()
 			case s.settingsErr != nil:
 				snap.UnavailableReason = ErrSettingsUnavailable.Error()
-			case !s.settings.Enabled:
-				snap.UnavailableReason = ErrDisabled.Error()
 			case !a.CanCheck:
 				if a.Reason != "" {
 					snap.UnavailableReason = a.Reason
@@ -587,5 +665,5 @@ func (s *Service) Snapshots(ids []string) (map[string]Snapshot, uint64) {
 		}
 		out[id] = snap
 	}
-	return out, s.version
+	return out, s.version, listErr
 }

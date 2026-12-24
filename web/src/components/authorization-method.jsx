@@ -32,7 +32,7 @@ export function AuthorizationMethodPicker({ value, onChange, disabled = false, l
         <span className="authorization-method-check" aria-hidden="true">{current === method && <Check size={13} />}</span>
       </label>)}
     </div>
-    <p>{locked ? "已取得的授权沿用原方式完成本地保存；新登录可以重新选择方式。" : "登录方式自动记住；确认后保存到当前账号，重试与自动重登沿用账号方式。"}</p>
+    <p>{locked ? "已取得的授权沿用原方式完成本地保存；新登录可以重新选择方式。" : "确认后，账号会记住所选的授权应用。重试与自动重登沿用该应用。"}</p>
   </fieldset>;
 }
 

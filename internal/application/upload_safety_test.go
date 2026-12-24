@@ -37,10 +37,10 @@ func TestSavedAuthorizationUploadRejectsUnsafeOrPendingGrant(t *testing.T) {
 				requests.Add(1)
 				w.Header().Set("Content-Type", "application/json")
 				if r.Method == http.MethodGet {
-					_, _ = w.Write([]byte(`{"data":{"items":[],"pages":1,"total":0}}`))
+					_, _ = w.Write([]byte(scopedEmptyAccounts))
 					return
 				}
-				_, _ = w.Write([]byte(`{"created":1}`))
+				_, _ = w.Write([]byte(scopedImportCreated))
 			}))
 			defer remote.Close()
 			disk, err := store.New(t.TempDir())
@@ -54,7 +54,7 @@ func TestSavedAuthorizationUploadRejectsUnsafeOrPendingGrant(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			job, err = manager.QueueOperation(job.ID, "relogin", map[string]any{"uploadAfterRelogin": true, "sub2apiConfig": map[string]any{"baseUrl": remote.URL, "adminApiKey": "synthetic-admin"}})
+			job, err = manager.QueueOperation(job.ID, "relogin", map[string]any{"uploadAfterRelogin": true, "sub2apiConfig": map[string]any{"baseUrl": remote.URL, "adminApiKey": testSub2Key}})
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -24,6 +24,7 @@ var (
 	ErrCacheBusy            = errors.New("账号仍在活动列表或检测尚未结束，结果暂不可清理")
 	ErrCachePersistence     = errors.New("检测结果未能可靠保存")
 	ErrCacheCleanup         = errors.New("模型检测结果未完全清理，请检查存储后重试")
+	ErrAccountsUnavailable  = errors.New("账号与凭证清单无法可靠读取，检测已暂停，历史结果保留")
 )
 
 type Settings struct {
@@ -40,6 +41,12 @@ type Settings struct {
 	CooldownSeconds    int    `json:"cooldownSeconds"`
 	ResultTTLSeconds   int    `json:"resultTTLSeconds"`
 	PersistenceWarning string `json:"persistenceWarning,omitempty"`
+}
+
+// ChecksBeforeUpload governs automatic probes only. Explicit observations
+// can use a saved or one-off model without enabling an upload policy.
+func (s Settings) ChecksBeforeUpload() bool {
+	return s.Enabled && s.BeforeUpload
 }
 
 // DecodeSettingsJSON applies the same complete, explicit policy contract to
@@ -70,17 +77,25 @@ type Account struct {
 }
 
 type Lease struct {
-	Context  context.Context
-	Identity string
-	Validate func() error
-	Release  func()
-	Probe    func(context.Context, modelprobe.Options) (modelprobe.Result, error)
+	Context               context.Context
+	Identity              string
+	AuthorizationRevision string
+	Validate              func() error
+	Release               func()
+	Probe                 func(context.Context, modelprobe.Options) (modelprobe.Result, error)
 }
 
 type Provider struct {
-	Accounts    func() []Account
-	RetainedIDs func() []string
-	Acquire     func(context.Context, string) (*Lease, error)
+	// ListAccounts and ListRetainedIDs take precedence over the legacy
+	// callbacks. An incomplete directory must return an error, never a partial
+	// slice that could be mistaken for deletion or a different authorization.
+	ListAccounts    func() ([]Account, error)
+	ListRetainedIDs func() ([]string, error)
+	LookupAccount   func(string) (Account, bool, error)
+	IsRetained      func(string) (bool, error)
+	Accounts        func() []Account
+	RetainedIDs     func() []string
+	Acquire         func(context.Context, string) (*Lease, error)
 }
 
 // UploadProbe borrows the caller's existing account ownership. CheckForUpload
@@ -118,19 +133,24 @@ type HTTPObservation struct {
 // LastResult is the last valid observation, including a degraded verdict.
 // A failed or cancelled latest attempt never silently becomes a passing result.
 type Snapshot struct {
-	ID                string             `json:"id"`
-	LastAttempt       Attempt            `json:"lastAttempt"`
-	LastResult        *modelprobe.Result `json:"lastResult,omitempty"`
-	HTTPObservation   *HTTPObservation   `json:"httpObservation,omitempty"`
-	ProbeHistory      ProbeHistory       `json:"probeHistory,omitempty"`
-	NextAllowedAt     *time.Time         `json:"nextAllowedAt,omitempty"`
-	State             string             `json:"state"`
-	CanCheck          bool               `json:"canCheck"`
-	UnavailableReason string             `json:"unavailableReason,omitempty"`
-	Stale             bool               `json:"stale"`
-	StaleReason       string             `json:"staleReason,omitempty"`
-	Persisted         bool               `json:"persisted"`
-	Revision          uint64             `json:"revision"`
+	ID                          string             `json:"id"`
+	AuthorizationRevision       string             `json:"authorizationRevision,omitempty"`
+	FlightAuthorizationRevision string             `json:"flightAuthorizationRevision,omitempty"`
+	FlightCheckID               string             `json:"flightCheckId,omitempty"`
+	ResultAuthorizationRevision string             `json:"resultAuthorizationRevision,omitempty"`
+	AuthorizationAvailable      bool               `json:"authorizationAvailable"`
+	LastAttempt                 Attempt            `json:"lastAttempt"`
+	LastResult                  *modelprobe.Result `json:"lastResult,omitempty"`
+	HTTPObservation             *HTTPObservation   `json:"httpObservation,omitempty"`
+	ProbeHistory                ProbeHistory       `json:"probeHistory,omitempty"`
+	NextAllowedAt               *time.Time         `json:"nextAllowedAt,omitempty"`
+	State                       string             `json:"state"`
+	CanCheck                    bool               `json:"canCheck"`
+	UnavailableReason           string             `json:"unavailableReason,omitempty"`
+	Stale                       bool               `json:"stale"`
+	StaleReason                 string             `json:"staleReason,omitempty"`
+	Persisted                   bool               `json:"persisted"`
+	Revision                    uint64             `json:"revision"`
 }
 
 type Skip struct {
@@ -157,6 +177,7 @@ type Status struct {
 	Queued            int    `json:"queued"`
 	Active            int    `json:"active"`
 	SettingsAvailable bool   `json:"settingsAvailable"`
+	AccountsAvailable bool   `json:"accountsAvailable"`
 	SettingsRevision  uint64 `json:"settingsRevision"`
 	LastError         string `json:"lastError,omitempty"`
 	Revision          uint64 `json:"revision"`
@@ -186,6 +207,8 @@ func gateMessage(code string) string {
 	switch code {
 	case "settings_unavailable":
 		return ErrSettingsUnavailable.Error()
+	case "accounts_unavailable":
+		return ErrAccountsUnavailable.Error()
 	case "persistence_failed":
 		return "检测结果未能可靠保存，未开始上传"
 	case "closed":
@@ -196,6 +219,8 @@ func gateMessage(code string) string {
 		return "账号授权或检测设置已改变，未开始上传"
 	case "degraded":
 		return "糖果题未答对，未开始上传"
+	case "payment_required":
+		return ErrInventoryProbePaymentRequired.Error() + "，未开始上传"
 	case "cooldown":
 		return "模型质量检测仍在冷却，请稍后重试上传"
 	case "busy":

@@ -16,6 +16,8 @@ func (f *Flow) RunBPSOAuth(ctx context.Context) (map[string]any, error) {
 	var o map[string]any
 	var current authPayload
 	var pageURL string
+	var emailRequestedAt time.Time
+	passwordChoiceChecked := false
 	f.emit("bps_login", "running", "正在使用 BPS 登录授权")
 	p, err := newPKCE(64, 32)
 	if err != nil {
@@ -27,6 +29,12 @@ func (f *Flow) RunBPSOAuth(ctx context.Context) (map[string]any, error) {
 		return nil, err
 	}
 	o = map[string]any{"codeVerifier": p.CodeVerifier, "state": p.State}
+	// The first authorization navigation can issue an email code before the
+	// username step, so capture the mailbox baseline before either route.
+	if err := f.beforeEmailOTP(ctx); err != nil {
+		return nil, err
+	}
+	authRequestedAt := time.Now().UTC()
 	page, err := f.follow(ctx, raw, "")
 	if err != nil {
 		return nil, err
@@ -49,7 +57,14 @@ func (f *Flow) RunBPSOAuth(ctx context.Context) (map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
-	} else if pathOf(pageURL) != "/log-in" && pathOf(pageURL) != "/log-in-or-create-account" && pathOf(pageURL) != "/log-in/password" && pathOf(pageURL) != "/email-verification" {
+	} else if pathOf(pageURL) == emailVerificationPath {
+		if err := f.checkEmailPage(page); err != nil {
+			return nil, err
+		}
+		emailRequestedAt = authRequestedAt
+	} else if pathOf(pageURL) == "/log-in/password" && !f.confirmedPasswordPage(page) {
+		return nil, passwordLoginUnavailable(false)
+	} else if pathOf(pageURL) != "/log-in" && pathOf(pageURL) != "/log-in-or-create-account" && pathOf(pageURL) != "/log-in/password" {
 		return nil, errors.New("BPS_LOGIN_PAGE_INVALID: unsupported login page")
 	}
 	o["pageURL"], o["current"] = pageURL, current
@@ -60,29 +75,43 @@ func (f *Flow) RunBPSOAuth(ctx context.Context) (map[string]any, error) {
 		}
 		var next authPayload
 		var err error
+		if err := f.checkEmailStep(current); err != nil {
+			return nil, err
+		}
 		ref := continuation(current)
-		if ref == "" {
+		if ref == "" && isEmailVerification(current) {
+			// A type-only response must not reuse a previous password page.
+			ref = f.Options.AuthBase + emailVerificationPath
+		} else if ref == "" {
 			ref = pageURL
 		}
 		if f.isCallback(ref) {
 			return f.finishCallback(ref, o)
 		}
+		requestedAt := time.Now().UTC()
 		if current == nil && (pathOf(pageURL) == "/log-in" || pathOf(pageURL) == "/log-in-or-create-account") {
-			if err = f.beforeEmailOTP(ctx); err != nil {
-				return nil, err
-			}
-			requestedAt := time.Now().UTC()
 			next, err = f.auth(ctx, "/api/accounts/authorize/continue", map[string]any{"username": map[string]any{"kind": "email", "value": f.Options.Email}}, pageURL, "authorize_continue")
-			if err == nil && (pageType(next) == "email_verification" || pathOf(continuation(next)) == "/email-verification") {
-				f.emailOTPRequested(requestedAt)
-			}
 		} else {
 			switch {
 			case pageType(current) == "login_password" || pathOf(ref) == "/log-in/password":
 				next, err = f.verifyPassword(ctx, ref)
-			case pageType(current) == "email_verification" || pathOf(ref) == "/email-verification":
-				if stamp, parseErr := time.Parse(time.RFC3339Nano, str(f.web["emailOtpRequestedAt"])); parseErr == nil && f.Options.EmailOTPRequested != nil {
-					f.Options.EmailOTPRequested(stamp)
+			case isEmailVerification(current) || steps == 0 && pathOf(ref) == emailVerificationPath:
+				if f.Options.Password != "" && f.verifiedPassword == "" && !passwordChoiceChecked {
+					passwordChoiceChecked = true
+					passwordPage, choiceErr := f.selectPasswordLogin(ctx, ref)
+					if choiceErr != nil {
+						return nil, choiceErr
+					}
+					if passwordPage != "" {
+						emailRequestedAt = time.Time{}
+						ref = passwordPage
+						next, err = f.verifyPassword(ctx, ref)
+						break
+					}
+				}
+				if !emailRequestedAt.IsZero() {
+					f.emailOTPRequested(emailRequestedAt, f.emailLoginPrompt())
+					emailRequestedAt = time.Time{}
 				}
 				next, err = f.verifyEmail(ctx, ref)
 			case pageType(current) == "mfa_challenge" || strings.HasPrefix(pathOf(ref), "/mfa-challenge/"):
@@ -101,6 +130,9 @@ func (f *Flow) RunBPSOAuth(ctx context.Context) (map[string]any, error) {
 		}
 		if err != nil {
 			return nil, err
+		}
+		if isEmailVerification(next) && emailRequestedAt.IsZero() {
+			emailRequestedAt = requestedAt
 		}
 		current = next
 		o["current"], o["pageURL"] = current, ref

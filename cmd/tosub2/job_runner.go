@@ -14,11 +14,13 @@ import (
 	"tosub2-go-port/internal/accountlock"
 	"tosub2-go-port/internal/config"
 	"tosub2-go-port/internal/credentials"
+	"tosub2-go-port/internal/inventory"
 	"tosub2-go-port/internal/jobs"
 	"tosub2-go-port/internal/legacyruntime"
 	"tosub2-go-port/internal/mail"
 	"tosub2-go-port/internal/privatestate"
 	"tosub2-go-port/internal/protocol"
+	"tosub2-go-port/internal/settings"
 	"tosub2-go-port/internal/transport"
 )
 
@@ -26,30 +28,26 @@ func makeJobRunner(cfg config.Config, manager *jobs.Manager, logger *slog.Logger
 	if err := privatestate.Require(cfg.OutputRoot); err != nil {
 		return nil, err
 	}
-	secureStore, storeErr := credentials.NewSecureFileStore(filepath.Join(cfg.OutputRoot, "credentials"))
-	var credStore credentials.Store = secureStore
-	durableCredentials := storeErr == nil
-	if storeErr != nil {
-		// Only an unconfigured, unsupported platform may run ephemerally.
-		// An explicitly configured or previously bound vault must fail closed:
-		// losing its key must never silently start a second, in-memory vault.
-		if storeErr != credentials.ErrUnavailable {
-			return nil, fmt.Errorf("secure credential store initialization failed: %w", storeErr)
-		}
-		credStore = credentials.NewMemoryStore()
-		logger.Warn("credentials remain in memory; OS protected storage unavailable")
+	credStore, err := credentials.NewSecureFileStore(filepath.Join(cfg.OutputRoot, "credentials"))
+	if err != nil {
+		return nil, fmt.Errorf("credential file store initialization failed: %w", err)
 	}
-	return makeJobRunnerWithCredentials(cfg, manager, logger, credStore, durableCredentials), nil
+	return makeJobRunnerWithCredentials(cfg, manager, logger, credStore, true), nil
 }
 
 func makeJobRunnerWithCredentials(cfg config.Config, manager *jobs.Manager, logger *slog.Logger, credStore credentials.Store, durableCredentials bool) jobs.Runner {
 	manager.SetCredentialStore(credStore)
-	if protector, ok := credStore.(credentials.StateProtector); ok {
+	protector, _ := credStore.(credentials.StateProtector)
+	if protector != nil {
 		if err := privatestate.Register(cfg.OutputRoot, protector); err != nil {
 			return func(context.Context, *jobs.Job, func(jobs.JobEvent)) error { return err }
 		}
 	}
-	runner := jobOperationRunner{cfg: cfg, manager: manager, logger: logger, credStore: credStore, durableCredentials: durableCredentials}
+	inventoryRepo := inventory.NewMetadata(cfg.OutputRoot)
+	runner := jobOperationRunner{inventory: inventoryRepo, cfg: cfg, manager: manager, logger: logger, credStore: credStore, durableCredentials: durableCredentials}
+	if !cfg.CLI.Enabled() {
+		runner.mailSettings = settings.New(cfg.OutputRoot, protector)
+	}
 
 	upload := func(ctx context.Context, job *jobs.Job, emit func(jobs.JobEvent)) error {
 		return uploadTOTPWorkflowAtOrigin(ctx, cfg.OutputRoot, cfg.ChatGPTBase, manager, job, emit)
@@ -58,6 +56,8 @@ func makeJobRunnerWithCredentials(cfg config.Config, manager *jobs.Manager, logg
 }
 
 type jobOperationRunner struct {
+	inventory          *inventory.Repository
+	mailSettings       *settings.Repository
 	cfg                config.Config
 	manager            *jobs.Manager
 	logger             *slog.Logger
@@ -89,7 +89,7 @@ func (r jobOperationRunner) run(ctx context.Context, job *jobs.Job, emit func(jo
 	}
 	if op == "complete-2fa" {
 		if !durableCredentials || credStore == nil {
-			return errors.New("TOTP_RESET_PERSISTENCE_REQUIRED: 本地完成需要可用的持久安全凭据存储")
+			return errors.New("TOTP_RESET_PERSISTENCE_REQUIRED: 本地完成需要可用的持久凭据存储")
 		}
 		release, err := acquireOperationAccountLock(cfg.ChatGPTBase, job.Email)
 		if err != nil {
@@ -118,12 +118,23 @@ func (r jobOperationRunner) run(ctx context.Context, job *jobs.Job, emit func(jo
 	if methodErr != nil {
 		return methodErr
 	}
-	if resetTOTP || setupTOTP || durableCredentials {
+	refreshRequested := op == "refresh" || op == "regenerate" || op == "reauthorize"
+	poolAccountLogin := job.Automation.Purpose == jobs.AutomaticPurposeReplenishAccount ||
+		job.Automation.Purpose == jobs.AutomaticPurposeRepair401 && job.Automation.Target == jobs.UploadTargetSub2API
+	if resetTOTP || setupTOTP || durableCredentials || refreshRequested || poolAccountLogin {
 		release, err := acquireOperationAccountLock(cfg.ChatGPTBase, job.Email)
 		if err != nil {
 			return err
 		}
 		defer func() { taskErr = errors.Join(taskErr, release()) }()
+	}
+	if poolAccountLogin {
+		// Admission can wait while an explicit upload changes the old grant's
+		// outcome. Check again inside the actual account lease, even for an
+		// ephemeral credential store, before any authentication transport.
+		if err := r.checkPoolAccountLogin(ctx, job, op, authorizationMethod); err != nil {
+			return err
+		}
 	}
 	if resetTOTP {
 		if err := validateTOTPResetStart(cfg.OutputRoot, job.ID, job.Email, durableCredentials); err != nil {
@@ -131,7 +142,7 @@ func (r jobOperationRunner) run(ctx context.Context, job *jobs.Job, emit func(jo
 		}
 	}
 	if setupTOTP && (credStore == nil || !durableCredentials) {
-		return errors.New("TOTP_SETUP_PERSISTENCE_REQUIRED: 设置 2FA 需要可用的持久安全凭据存储")
+		return errors.New("TOTP_SETUP_PERSISTENCE_REQUIRED: 设置 2FA 需要可用的持久凭据存储")
 	}
 	grantPath := jobs.OAuthGrantPath(cfg.OutputRoot, job)
 	if grantPath == "" {
@@ -146,7 +157,6 @@ func (r jobOperationRunner) run(ctx context.Context, job *jobs.Job, emit func(jo
 			outputPath = v
 		}
 	}
-	refreshRequested := op == "refresh" || op == "regenerate" || op == "reauthorize"
 	refreshSource, refreshTarget := outputPath, outputPath
 	if refreshRequested && cfg.CLI.Enabled() && cfg.CLI.RefreshSub2API != "" {
 		var err error
@@ -154,10 +164,6 @@ func (r jobOperationRunner) run(ctx context.Context, job *jobs.Job, emit func(jo
 		if err != nil {
 			return err
 		}
-	}
-	if refreshRequested && op != "refresh" && refreshUsesDifferentMethod(refreshSource, authorizationMethod, cfg.CodexClientID) {
-		refreshRequested, op = false, "relogin"
-		observations.Switch(ctx, "authentication", nil)
 	}
 	completeRefresh := func(message string) {
 		// The stable CLI destination owns the accepted grant. A failed job
@@ -172,10 +178,21 @@ func (r jobOperationRunner) run(ctx context.Context, job *jobs.Job, emit func(jo
 		manager.UpdateResult(job.ID, saved, message)
 	}
 	if refreshRequested {
-		if handled, err := finishPendingRefreshAt(ctx, cfg.AuthBase, cfg.CodexClientID, refreshSource, refreshTarget, job.Email); handled || err != nil {
+		if handled, err := finishPendingRefreshAt(ctx, cfg.AuthBase, cfg.CodexClientID, refreshSource, refreshTarget, job.Email, r.inventory); handled || err != nil {
 			if err == nil {
 				completeRefresh("已从保存的刷新授权恢复输出文件")
+				if op != "refresh" && refreshUsesDifferentMethod(refreshTarget, authorizationMethod, cfg.CodexClientID) {
+					return refreshLocal("REFRESH_METHOD_CHANGED", "原授权的刷新结果已恢复保存；本次未切换授权方式，请重新发起授权", nil)
+				}
 			}
+			return err
+		}
+		// Accepted rotation always takes the local recovery route first. A
+		// changed method must not bypass its receipt and start another login.
+		if op != "refresh" && refreshUsesDifferentMethod(refreshSource, authorizationMethod, cfg.CodexClientID) {
+			refreshRequested, op = false, "relogin"
+			observations.Switch(ctx, "authentication", nil)
+		} else if err := checkRefreshInventory(ctx, r.inventory, refreshSource, cfg.CodexClientID, job.Email); err != nil {
 			return err
 		}
 	}
@@ -216,6 +233,11 @@ func (r jobOperationRunner) run(ctx context.Context, job *jobs.Job, emit func(jo
 	if setupTOTP && cfg.CLI.Enabled() {
 		setupResultPath = cliOperationResultPath(cfg.CLI, true)
 	}
+	if setupTOTP {
+		if err := protocol.ValidateTOTPSetupStart(setupResultPath, job.Email); err != nil {
+			return err
+		}
+	}
 	phone, _ := vals["phone"].(string)
 	mailURL, _ := vals["mailApiUrl"].(string)
 	mailMethod, _ := vals["mailRequestMethod"].(string)
@@ -233,10 +255,42 @@ func (r jobOperationRunner) run(ctx context.Context, job *jobs.Job, emit func(jo
 	protectCredentials := operationCredentialProtector(ctx, credStore, job.Email, setupTOTP || durableCredentials, func(value credentials.Credentials) {
 		manager.UpdateStoredCredentials(job.ID, value)
 	})
+	if strings.Contains(op, "password") && durableCredentials {
+		resultPath := passwordOperationResultPath(cfg, job.ID)
+		recovery, readErr := protocol.ReadPasswordAddRecovery(resultPath, job.Email)
+		if readErr != nil {
+			return readErr
+		}
+		if recovery != nil {
+			requested, _ := vals["newPassword"].(string)
+			if requested == "" {
+				requested = os.Getenv("CHATGPT_NEW_PASSWORD")
+			}
+			if requested != "" && requested != recovery.Password || savedCredentials.PendingPassword != recovery.Password && savedCredentials.Password != recovery.Password {
+				return errors.New("PASSWORD_ADD_RECOVERY_CONFLICT: 添加密码恢复材料与当前凭据或输入不一致，未登录或修改远端")
+			}
+			value := savedCredentials
+			value.Password, value.PendingPassword = recovery.Password, ""
+			if err := protectCredentials(value, false, true); err != nil {
+				return err
+			}
+			if err := manager.UpdatePasswordAdded(job.ID, true, ""); err != nil {
+				return err
+			}
+			if !cfg.CLI.Enabled() {
+				if err := protocol.RemovePasswordAddEvidence(resultPath); err != nil {
+					return err
+				}
+			}
+			emit(jobs.JobEvent{JobID: job.ID, Stage: "password_recovered", Status: jobs.StatusRunning, Prompt: "已从保存的成功回执完成密码本地保存；未登录或修改远端"})
+			return nil
+		}
+	}
 	reportNetworkRetry := networkRetryReporter(ctx, job.ID, "", emit)
 	interaction := newOperationInput(cfg, manager, job.ID, emit, mailURL, mail.RequestConfig{
 		Method: mailMethod, Body: mailBody, Headers: mailHeaders, OnRetry: reportNetworkRetry,
 	}, func(value string) { password = value })
+	interaction.mailSettings = r.mailSettings
 	if resetTOTP {
 		if err := preserveAccountCredentialBaseline(ctx, credStore, job.Email, proxyURL); err != nil {
 			return err
@@ -285,7 +339,7 @@ func (r jobOperationRunner) run(ctx context.Context, job *jobs.Job, emit func(jo
 		pc.Timeout = time.Duration(cfg.RequestTimeoutMS) * time.Millisecond
 	}
 	if refreshRequested {
-		if e := refreshExistingExportAt(ctx, pc, cfg.AuthBase, cfg.CodexClientID, refreshSource, refreshTarget, job.Email); e == nil {
+		if e := refreshExistingExportWithInventory(ctx, pc, cfg.AuthBase, cfg.CodexClientID, refreshSource, refreshTarget, job.Email, r.inventory); e == nil {
 			completeRefresh("OAuth 导入文件已刷新")
 			return nil
 		} else if op == "refresh" || ctx.Err() != nil || isLocalRefreshFailure(e) {
@@ -427,6 +481,10 @@ func (r jobOperationRunner) run(ctx context.Context, job *jobs.Job, emit func(jo
 			}
 			return nil
 		}
+		if !protocol.SetupTOTPSeedVerified(result) {
+			message := "TOTP_SETUP_SEED_UNVERIFIED: 官方已确认人工验证码激活成功，但保存的候选密钥尚未验证；保留待验证材料，不重复登记或激活"
+			return errors.Join(errors.New(message), manager.MarkTOTPSetupUnverified(job.ID, message))
+		}
 		secret, _ := result["secret"].(string)
 		if secret == "" {
 			return errors.New("TOTP setup result missing secret")
@@ -447,7 +505,7 @@ func (r jobOperationRunner) run(ctx context.Context, job *jobs.Job, emit func(jo
 	}
 	if strings.Contains(strings.ToLower(job.Operation), "password") {
 		if credStore == nil {
-			return errors.New("secure credential store unavailable; refusing to add password")
+			return errors.New("credential file store unavailable; refusing to add password")
 		}
 		vals, _ := manager.InputCopy(job.ID)
 		pw, _ := vals["newPassword"].(string)
@@ -464,31 +522,40 @@ func (r jobOperationRunner) run(ctx context.Context, job *jobs.Job, emit func(jo
 				return e
 			}
 		}
-		resultPath := filepath.Join(cfg.OutputRoot, job.ID, "password-add-result.json")
-		if cfg.CLI.Enabled() {
-			resultPath = cliOperationResultPath(cfg.CLI, false)
-		}
+		resultPath := passwordOperationResultPath(cfg, job.ID)
 		if !durableCredentials {
 			resultPath = ""
 		}
 		// Keep a newly chosen password in the protected store before the
-		// remote mutation. If the response is lost, recovery can retry with
-		// the exact same value without putting it in job metadata.
+		// remote mutation. An unknown result retains this candidate without
+		// replaying the write; confirmed receipts permit local completion.
 		if e := protectCredentials(credentials.Credentials{Password: password, PendingPassword: pw, TOTPSecret: totpSecret, ProxyURL: proxyURL, MailAPIURL: mailURL, MailMethod: mailMethod, MailBody: mailBody, MailHeaders: mailHeaders}, false, true); e != nil {
 			return fmt.Errorf("credential preflight failed: %w", e)
 		}
-		if e := flow.AddPassword(ctx, pw, resultPath); e != nil {
-			manager.UpdatePasswordAdded(job.ID, false, e.Error())
-			return e
+		passwordResult, e := flow.AddPassword(ctx, pw, resultPath)
+		if e != nil {
+			return errors.Join(e, manager.UpdatePasswordAdded(job.ID, false, e.Error()))
+		}
+		if passwordResult.Outcome == protocol.PasswordAlreadyExists {
+			// PasswordVerified already saved the actual existing password. The
+			// unused candidate must not become a successful password or result.
+			if e := protectCredentials(credentials.Credentials{Password: password, TOTPSecret: totpSecret, ProxyURL: proxyURL, MailAPIURL: mailURL, MailMethod: mailMethod, MailBody: mailBody, MailHeaders: mailHeaders}, false, true); e != nil {
+				return fmt.Errorf("cannot finish existing-password confirmation: %w", e)
+			}
+			return manager.MarkPasswordExisting(job.ID)
 		}
 		if credStore != nil {
 			if e := protectCredentials(credentials.Credentials{Password: pw, TOTPSecret: totpSecret, ProxyURL: proxyURL, MailAPIURL: mailURL, MailMethod: mailMethod, MailBody: mailBody, MailHeaders: mailHeaders}, false, true); e != nil {
 				return fmt.Errorf("credential save failed after password add: %w", e)
 			}
 		}
-		manager.UpdatePasswordAdded(job.ID, true, "")
+		if e := manager.UpdatePasswordAdded(job.ID, true, ""); e != nil {
+			return e
+		}
 		if !cfg.CLI.Enabled() {
-			_ = os.Remove(resultPath)
+			if e := protocol.RemovePasswordAddEvidence(resultPath); e != nil {
+				return e
+			}
 		}
 		return nil
 	}
@@ -496,10 +563,10 @@ func (r jobOperationRunner) run(ctx context.Context, job *jobs.Job, emit func(jo
 	if err == nil {
 		if credStore != nil {
 			if e := protectCredentials(credentials.Credentials{Password: password, TOTPSecret: totpSecret, ProxyURL: proxyURL, MailAPIURL: mailURL, MailMethod: mailMethod, MailBody: mailBody, MailHeaders: mailHeaders}, false, false); e != nil {
-				return fmt.Errorf("OAuth output saved but secure credential save failed: %w", e)
+				return fmt.Errorf("OAuth output saved but credential file save failed: %w", e)
 			}
 		}
-		automated := !interaction.manualAuth && len(interaction.requirements) > 0 && (password != "" || mailURL != "")
+		automated := !interaction.manualAuth && len(interaction.requirements) > 0 && (password != "" || interaction.mailURL != "")
 		reason := "上次完整登录使用可恢复资料自动完成"
 		if !automated {
 			reason = "上次授权需要人工输入或没有可恢复登录资料"
@@ -515,6 +582,13 @@ func (r jobOperationRunner) run(ctx context.Context, job *jobs.Job, emit func(jo
 		}
 	}
 	return err
+}
+
+func passwordOperationResultPath(cfg config.Config, id string) string {
+	if cfg.CLI.Enabled() {
+		return cliOperationResultPath(cfg.CLI, false)
+	}
+	return filepath.Join(cfg.OutputRoot, id, "password-add-result.json")
 }
 
 func acquireOperationAccountLock(origin, email string) (func() error, error) {

@@ -49,7 +49,7 @@ func main() {
 			cpaMonitor["nextCheckAt"] = time.Now().Add(time.Duration(cpaSettings["intervalMinutes"].(int)) * time.Minute).UTC().Format(time.RFC3339)
 		}
 	}
-	monitor := map[string]any{"configured": false, "enabled": false, "running": false, "baseUrl": "", "groupIds": []any{}, "excludedPlanTypes": []string{}, "openaiRequestTimezone": "America/Los_Angeles", "credentialPersistence": "secure_or_environment", "intervalMinutes": 5, "cooldownMinutes": 5, "lastResult": map[string]any{"checked": 5, "started": 1, "excludedPlan": 2, "ineligible": 1}}
+	monitor := map[string]any{"configured": false, "enabled": false, "running": false, "baseUrl": "", "groupIds": []any{}, "excludedPlanTypes": []string{}, "openaiRequestTimezone": "America/Los_Angeles", "credentialPersistence": "plaintext_or_environment", "intervalMinutes": 5, "cooldownMinutes": 5, "lastResult": map[string]any{"checked": 5, "started": 1, "excludedPlan": 2, "ineligible": 1}}
 	poolMonitor := map[string]any{"target": "sub2api", "revision": 0, "enabled": false, "excludedPlanTypes": []string{}, "intervalMinutes": 5, "cooldownMinutes": 5}
 	applyPoolMonitor := func() {
 		isCPA := poolMonitor["target"] == "cpa"

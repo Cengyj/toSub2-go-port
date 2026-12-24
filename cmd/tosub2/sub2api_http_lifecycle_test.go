@@ -15,6 +15,11 @@ import (
 	"tosub2-go-port/internal/config"
 )
 
+const testSub2Key = "adm_sc_aaaaaaaaaaaaaaaaaaaaaaaa_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+const scopedImportUpdated = `{"code":0,"data":{"total":1,"created":0,"updated":1,"skipped":0,"failed":0,"items":[{"index":1,"action":"updated","account_id":9}]}}`
+const scopedEmptyAccounts = `{"code":0,"data":{"items":[],"total":0,"page":1,"page_size":100}}`
+const scopedImportCreated = `{"code":0,"data":{"total":1,"created":1,"updated":0,"skipped":0,"failed":0,"items":[{"index":1,"action":"created","account_id":9}]}}`
+
 type sub2APILifecycleConsole struct {
 	cfg    config.Config
 	cancel context.CancelFunc
@@ -26,9 +31,13 @@ func startSub2APILifecycleConsole(t *testing.T) *sub2APILifecycleConsole {
 	t.Helper()
 	t.Setenv("SUB2API_BASE_URL", "")
 	t.Setenv("SUB2API_ADMIN_API_KEY", "")
-	t.Setenv("TOSUB2_MAC_CREDENTIAL_ROOT", t.TempDir())
+	return startLifecycleConsole(t, lifecycleConfig(t))
+}
+
+func startLifecycleConsole(t *testing.T, cfg config.Config) *sub2APILifecycleConsole {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	p := &sub2APILifecycleConsole{cfg: lifecycleConfig(t), cancel: cancel, done: make(chan struct{})}
+	p := &sub2APILifecycleConsole{cfg: cfg, cancel: cancel, done: make(chan struct{})}
 	ready := make(chan struct{})
 	go func() {
 		p.err = runConsole(ctx, p.cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), func() { close(ready) })
@@ -56,7 +65,7 @@ func startSub2APILifecycleConsole(t *testing.T) *sub2APILifecycleConsole {
 }
 
 func (p *sub2APILifecycleConsole) groups(ctx context.Context, remote string) (*http.Response, error) {
-	body, _ := json.Marshal(map[string]any{"config": map[string]any{"baseUrl": remote, "adminApiKey": "synthetic-lifecycle-admin-key"}})
+	body, _ := json.Marshal(map[string]any{"config": map[string]any{"baseUrl": remote, "adminApiKey": testSub2Key}})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+p.cfg.Addr()+"/api/sub2api/groups", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -117,7 +126,7 @@ func TestConsoleLongSub2APIResponseKeepsLegacyTimeout(t *testing.T) {
 		t.Skip("set TOSUB2_SLOW_HTTP_TEST=1 for a real 65-second Sub2API response")
 	}
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/admin/groups/all" || r.Header.Get("X-API-Key") != "synthetic-lifecycle-admin-key" {
+		if r.URL.Path != "/api/v1/admin/groups/all" || r.Header.Get("X-API-Key") != testSub2Key {
 			t.Error("Sub2API group request did not preserve its contract")
 			http.Error(w, "unexpected request", http.StatusBadRequest)
 			return
@@ -128,7 +137,7 @@ func TestConsoleLongSub2APIResponseKeepsLegacyTimeout(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, "{\"data\":[{\"id\":7,\"name\":\"fixture group\",\"status\":\"active\"}]}")
+		_, _ = io.WriteString(w, `{"code":0,"data":[{"id":7,"name":"fixture group","status":"active"}]}`)
 	}))
 	defer remote.Close()
 	p := startSub2APILifecycleConsole(t)

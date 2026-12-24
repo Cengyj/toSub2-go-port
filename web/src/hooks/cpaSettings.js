@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { ACCOUNT_PLAN_OPTIONS, apiFetch, normalizeExcludedPlanTypes } from "../lib/console.js";
+import { assertSettingsReceipt, requestConnectionSettings, settingsFailure } from "../lib/settingsOutcome.js";
+import { ACCOUNT_PLAN_OPTIONS, normalizeExcludedPlanTypes } from "../lib/console.js";
 
 const validMinutes = (value, minimum = 1) => Number.isInteger(value) && value >= minimum && value <= 1440;
 const validPlans = value => Array.isArray(value) && value.every(plan => ACCOUNT_PLAN_OPTIONS.some(option => option.value === plan));
@@ -14,7 +15,7 @@ export function validateCPASettings(data) {
     || !Number.isInteger(priority) || priority < -2147483648 || priority > 2147483647
     || !Number.isInteger(weight) || weight < 0 || weight > 1000000
     || typeof monitorEnabled !== "boolean" || !validPlans(excludedPlanTypes) || !validMinutes(intervalMinutes) || !validMinutes(cooldownMinutes, 0)
-    || !["secure", "memory_only"].includes(data.credentialPersistence) || !Number.isSafeInteger(data.revision) || data.revision < 0) throw new Error("CPA 配置响应不完整，请重新读取核实。");
+    || !["plaintext", "memory_only"].includes(data.credentialPersistence) || !Number.isSafeInteger(data.revision) || data.revision < 0) throw new Error("CPA 配置响应不完整，请重新读取核实。");
   // Copy only public fields: a server regression must never put a returned key
   // into browser state, a form, or browser storage.
   return { baseUrl: data.baseUrl, priority, weight, monitorEnabled, excludedPlanTypes: normalizeExcludedPlanTypes(excludedPlanTypes), intervalMinutes, cooldownMinutes, configured: data.configured, hasApiKey: data.hasApiKey, credentialPersistence: data.credentialPersistence, revision: data.revision, error: typeof data.error === "string" ? data.error : "" };
@@ -26,28 +27,38 @@ function settingsDraft(settings) {
 
 export function useCPASettings({ token, enabled }) {
   const identity = useRef(null), mounted = useRef(true);
-  if (!identity.current || identity.current.token !== token || identity.current.enabled !== enabled) identity.current = { token, enabled, settings: null, draft: settingsDraft(), busy: false, uncertain: false };
+  if (!identity.current || identity.current.token !== token || identity.current.enabled !== enabled) identity.current = { token, enabled, settings: null, draft: settingsDraft(), busy: false, uncertain: false, conflict: false, readFailed: false };
   const session = identity.current;
   const [view, setView] = useState({});
   const current = view.session === session ? view : {};
   const alive = () => mounted.current && identity.current === session;
   function publish(values) { if (alive()) setView(previous => ({ ...(previous.session === session ? previous : {}), session, ...values })); }
-  async function request(options = {}, path = "/api/cpa/settings") {
-    const controller = new AbortController();
-    let timer;
-    const deadline = new Promise((_, reject) => { timer = window.setTimeout(() => { controller.abort(); const error = new Error("CPA 请求超时，请重新读取核实。"); error.outcome = "unknown"; reject(error); }, 15000); });
-    try { return await Promise.race([apiFetch(token, path, { ...options, signal: controller.signal }), deadline]); }
-    finally { window.clearTimeout(timer); }
-  }
-  function adopt(data) {
+  const request = options => requestConnectionSettings(token, "/api/cpa/settings", options);
+  function adopt(data, submitted) {
     const settings = validateCPASettings(data);
     if (session.settings && settings.revision < session.settings.revision) throw new Error("CPA 配置响应已过期，请重新读取核实。");
+    if (submitted) {
+      assertSettingsReceipt(data);
+      // Match the server’s accepted management-root shorthand. A public
+      // receipt can attest to the saved generation, never to the key value.
+      const expectedBase = submitted.baseUrl.replace(/\/v0\/management$/, "").replace(/\/+$/, "");
+      if (settings.revision !== submitted.revision + 1 || settings.baseUrl !== expectedBase
+        || settings.priority !== submitted.priority || settings.weight !== submitted.weight || data.persistenceWarning
+        || settings.configured !== Boolean(expectedBase) || settings.hasApiKey !== Boolean(expectedBase)) {
+        throw new Error("CPA 保存回执与提交不符，请读取当前配置。");
+      }
+    }
+    const preserveDraft = !submitted && session.settings && draftChanged(session.draft, session.settings);
+    const afterUnknown = session.uncertain;
     session.settings = settings;
-    session.draft = settingsDraft(settings);
+    if (!preserveDraft) session.draft = settingsDraft(settings);
     // A validated read establishes the current revision even when startup
     // could not restore a key. Keep the diagnostic, but allow explicit repair.
-    session.uncertain = false;
-    publish({ settings, draft: session.draft, loaded: true, uncertain: session.uncertain, error: settings.error });
+    session.uncertain = false; session.conflict = false; session.readFailed = false;
+    const review = preserveDraft && draftChanged(session.draft, settings);
+    const notice = afterUnknown ? "已读取当前配置。管理密钥不会回显，无法据此确认具体密钥。"
+      : review ? "已读取新版本，保留了当前草稿。请核对后再保存。" : "";
+    publish({ settings, draft: session.draft, loaded: true, uncertain: false, conflict: false, readFailed: false, review, notice, error: settings.error });
   }
   async function reload() {
     if (!alive() || !token || !enabled || session.busy) return false;
@@ -56,7 +67,7 @@ export function useCPASettings({ token, enabled }) {
       const data = await request({ cache: "no-store" });
       if (!alive()) return false;
       adopt(data); return true;
-    } catch (error) { publish({ error: error.message }); return false; }
+    } catch (error) { session.readFailed = true; publish({ readFailed: true, error: error.message }); return false; }
     finally { session.busy = false; publish({ loading: false }); }
   }
   function setDraft(update) {
@@ -66,12 +77,18 @@ export function useCPASettings({ token, enabled }) {
     publish({ draft: session.draft, notice: "" });
   }
   function resetDraft() {
+    if (!alive() || session.busy) return;
     session.draft = settingsDraft(session.settings);
-    publish({ draft: session.draft, notice: "" });
+    publish({ draft: session.draft, notice: "", review: false });
+  }
+  function invalidateRevision(revision) {
+    if (!alive() || session.settings?.revision !== revision || session.saving || session.uncertain) return;
+    session.conflict = true;
+    publish({ conflict: true, notice: "", error: "CPA 连接配置已变化或无法核实，请读取当前配置后核对。" });
   }
   async function save(event) {
     event?.preventDefault();
-    if (!alive() || !token || !enabled || !session.settings || session.busy || session.uncertain) return false;
+    if (!alive() || !token || !enabled || !session.settings || current.settings !== session.settings || session.busy || session.uncertain || session.conflict || session.readFailed) return false;
     const baseUrl = session.draft.baseUrl.trim().replace(/\/+$/, ""), adminApiKey = session.draft.adminApiKey.trim();
     if (baseUrl && (!/^https?:\/\/[^\s]+$/i.test(baseUrl) || /[?#]/.test(baseUrl))) { publish({ error: "请输入 http:// 或 https:// 开头的 CPA 管理地址，不含查询参数或片段。" }); return false; }
     if (baseUrl && !adminApiKey && (!session.settings.hasApiKey || baseUrl !== session.settings.baseUrl.replace(/\/+$/, ""))) { publish({ error: "首次配置或更换 CPA 地址时，请填写管理密钥。" }); return false; }
@@ -81,17 +98,21 @@ export function useCPASettings({ token, enabled }) {
     if (baseUrl && (!/^\d+$/.test(weightText) || !Number.isInteger(weight) || weight < 0 || weight > 1000000)) { publish({ error: "CPA 权重必须为 0 至 1000000 的整数。" }); return false; }
     session.busy = true; session.saving = true; publish({ saving: true, error: "", notice: "" });
     try {
-      const data = await request({ method: "POST", body: JSON.stringify({ baseUrl, adminApiKey: baseUrl ? adminApiKey : "", priority, weight, revision: session.settings.revision }) });
+      const submitted = { baseUrl, priority, weight, revision: session.settings.revision };
+      const data = await request({ method: "POST", body: JSON.stringify({ ...submitted, adminApiKey: baseUrl ? adminApiKey : "" }) });
       if (!alive()) return false;
-      adopt(data); publish({ notice: baseUrl ? "CPA 配置已保存。" : "CPA 配置已清除。" }); return true;
+      adopt(data, submitted); publish({ notice: baseUrl ? "CPA 配置已保存。" : "CPA 配置已清除。" }); return true;
     } catch (error) {
       if (alive()) {
-        const confirmedFailure = error.data?.outcome === "failed" && error.data?.uncertain === false;
-        session.uncertain = error.status === 409 || error.outcome === "unknown" || error.data?.uncertain === true || !confirmedFailure && (!error.status || error.status >= 500);
-        // Do not retain a submitted secret after an uncertain write. Reading
-        // back reports only whether the service has a key, never its value.
+        const failure = settingsFailure(error);
+        session.uncertain = failure === "unknown";
+        session.conflict = failure === "conflict";
+        // A refused write retains the in-memory draft. Once a write may
+        // have committed, never retain or automatically re-submit its key.
         if (session.uncertain) session.draft = { ...session.draft, adminApiKey: "" };
-        publish({ draft: session.draft, uncertain: session.uncertain, error: session.uncertain ? "CPA 保存结果待核实，请点击“读取当前配置”核对后再保存；不会自动重试。" : error.message });
+        const message = session.uncertain ? "CPA 保存结果待核实，请点击“读取当前配置”核对后再保存，不会自动重试。"
+          : session.conflict ? "CPA 配置版本已变化，本次未保存。请读取当前配置后核对草稿。" : error.message;
+        publish({ draft: session.draft, uncertain: session.uncertain, conflict: session.conflict, error: message });
       }
       return false;
     } finally { session.busy = false; session.saving = false; publish({ saving: false }); }
@@ -100,11 +121,11 @@ export function useCPASettings({ token, enabled }) {
   useEffect(() => { if (token && enabled) void reload(); }, [token, enabled]);
   const draft = current.draft || session.draft, settings = current.settings;
   return { ...current, draft, settings, loaded: Boolean(current.loaded), loading: Boolean(current.loading), saving: Boolean(current.saving), uncertain: Boolean(current.uncertain),
-    configured: Boolean(current.loaded && settings?.configured && !settings.error && !current.uncertain), dirty: draftChanged(draft, settings),
-    setDraft, resetDraft, reload, save, isSaving: () => Boolean(session.saving) };
+    configured: Boolean(current.loaded && settings?.configured && !settings.error && !current.uncertain && !current.conflict && !current.readFailed), dirty: draftChanged(draft, settings),
+    setDraft, resetDraft, reload, save, invalidateRevision, isSaving: () => Boolean(session.saving) };
 }
 
 function draftChanged(draft, settings) {
   const saved = settingsDraft(settings);
-  return Object.keys(saved).some(key => key === "excludedPlanTypes" ? JSON.stringify(draft[key]) !== JSON.stringify(saved[key]) : draft[key] !== saved[key]);
+  return Object.keys(saved).some(key => draft[key] !== saved[key]);
 }

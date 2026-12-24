@@ -1,5 +1,6 @@
 import { describeExpiration } from "./accountExpiration.js";
 import { httpStatusTone } from "./accountHTTP.js";
+import { subjectSnapshot } from "./accountSubject.js";
 
 export function normalizeInsightSettings(value = {}) {
   if (!value || typeof value !== "object") value = {};
@@ -187,7 +188,7 @@ export function describeInsightSubmission(data = {}) {
 
 export function getInsightExpirationJob(job, snapshot) {
   const subscription = snapshot?.subscription;
-  if (!job || snapshot?.id !== job.id || snapshot.authorizationMethod !== job.authorizationMethod
+  if (!job || !insightSnapshotForJob(job, snapshot)
     || subscription?.identityVerified !== true || subscription.reported !== true) return job;
   const planCheckedAt = Date.parse(job.subscriptionPlanCheckedAt);
   const subscriptionObservedAt = Date.parse(subscription.observedAt);
@@ -206,7 +207,7 @@ export function getInsightExpirationJob(job, snapshot) {
 }
 
 export function insightSnapshotForJob(job, snapshot) {
-  return snapshot?.id === job?.id && snapshot.authorizationMethod === job.authorizationMethod ? snapshot : undefined;
+  return snapshot?.authorizationMethod === job?.authorizationMethod ? subjectSnapshot(job, snapshot) : undefined;
 }
 
 const insightErrorText = value => typeof value === "string" ? value.trim() : "";

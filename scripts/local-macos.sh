@@ -4,7 +4,6 @@ set -eu
 umask 077
 fail() { printf 'toSub2 local: %s\n' "$*" >&2; exit 1; }
 usage() {
-  printf '%s\n' 'Offline import: scripts/local-macos.sh import-credentials <legacy-directory> <job-meta.json-or-email-list>'
   printf '%s\n' 'Usage: scripts/local-macos.sh start|stop|status|restart|clean --yes' \
     'TOSUB2_LOCAL_PORT sets the local HTTP port on start/restart (default 4400).' \
     'TOSUB2_LOCAL_REBUILD=1 rebuilds on start/restart; an existing binary otherwise needs no Go.' \
@@ -18,7 +17,6 @@ command_name=${1:-}
 case "$command_name" in
   start|stop|status|restart) [ "$#" -eq 1 ] || { usage; exit 2; } ;;
   clean) [ "$#" -eq 2 ] && [ "$2" = --yes ] || { usage; exit 2; } ;;
-  import-credentials) [ "$#" -eq 3 ] || { usage; exit 2; } ;;
   *) usage; exit 2 ;;
 esac
 [ "$(uname -s)" = Darwin ] || fail 'This command requires a logged-in macOS desktop session.'
@@ -36,11 +34,13 @@ case "$HOME" in /*) : ;; *) fail 'HOME must be an absolute macOS home directory.
 [ "$HOME" != / ] || fail 'The filesystem root cannot be a macOS home directory.'
 runtime_parent="$HOME/Library/Application Support/toSub2-local"
 runtime_root="$runtime_parent/$project_hash"
-namespace="com.local.chatgpt-onboarding.credentials.local.$project_hash"
+# This immutable owner-marker field identifies an existing runtime directory.
+# It is never passed to a credential service.
+owner_namespace="com.local.chatgpt-onboarding.credentials.local.$project_hash"
 label="com.tosub2.local.$project_hash"
 if [ "$local_instance" = test ]; then
   runtime_root="$runtime_parent/$project_hash-legacy"
-  namespace="$namespace.legacy"
+  owner_namespace="$owner_namespace.legacy"
   label="$label.legacy"
 fi
 domain="gui/$user_id"
@@ -56,7 +56,7 @@ legacy_node="$runtime_root/bin/node"
 js_runtime_file="$runtime_root/js-runtime"
 lock_active=0
 stop_deadline=0
-expected_marker=$(printf 'tosub2-local-runtime-v1\nproject=%s\nnamespace=%s\nlabel=%s\n' "$project_dir" "$namespace" "$label")
+expected_marker=$(printf 'tosub2-local-runtime-v1\nproject=%s\nnamespace=%s\nlabel=%s\n' "$project_dir" "$owner_namespace" "$label")
 assert_directory() {
   [ ! -L "$1" ] || fail "Refusing symlinked directory: $1"
   [ -d "$1" ] || fail "Expected a directory: $1"
@@ -275,8 +275,6 @@ write_plist() {
 <key>HOME</key><string>$(xml_escape "$HOME")</string>
 <key>TMPDIR</key><string>$(xml_escape "$runtime_root/tmp/")</string>
 
-<key>TOSUB2_MAC_KEYCHAIN_SERVICE</key><string>$namespace</string>
-<key>TOSUB2_MAC_CREDENTIAL_ROOT</key><string>$(xml_escape "$runtime_root/data/credentials")</string>
 </dict>
 <key>StandardOutPath</key><string>$(xml_escape "$runtime_root/logs/stdout.log")</string>
 <key>StandardErrorPath</key><string>$(xml_escape "$runtime_root/logs/stderr.log")</string>
@@ -291,11 +289,19 @@ PLIST
   chmod 600 "$staged_plist"
   mv -f -- "$staged_plist" "$plist"
 }
-show_running() {
+read_display_port() {
   display_port=4400
   if [ -f "$port_file" ]; then display_port=$(cat "$port_file"); fi
   case "$display_port" in ''|*[!0-9]*) fail 'Invalid saved local port.' ;; esac
+}
+show_running() {
+  read_display_port
   printf 'Running: http://127.0.0.1:%s (PID %s)\nRuntime: %s\n' "$display_port" "$service_pid" "$runtime_root"
+}
+service_is_healthy() {
+  listener_pid=$(lsof -nP -a -p "$service_pid" -iTCP@"127.0.0.1:$1" -sTCP:LISTEN -t 2>/dev/null || :)
+  [ "$listener_pid" = "$service_pid" ] &&
+    curl --noproxy '*' --fail --silent --max-time 1 "http://127.0.0.1:$1/api/health" >/dev/null 2>&1
 }
 build_binary() {
   case "${TOSUB2_LOCAL_REBUILD:-0}" in 0|1) : ;; *) fail 'TOSUB2_LOCAL_REBUILD must be 0 or 1.' ;; esac
@@ -335,23 +341,11 @@ retire_legacy_helpers() {
   if [ -e "$helpers" ]; then rm -rf -- "$helpers"; fi
   rm -f -- "$legacy_node" "$js_runtime_file"
 }
-import_credentials() {
-  read_service
-  [ "$service_loaded" = 0 ] || fail 'Stop this local service before importing credentials; no running task was stopped.'
-  read_saved_pid
-  if owned_pid_alive "$saved_pid"; then
-    fail 'The local service is still exiting; wait for stop to finish before importing credentials.'
-  fi
-  build_binary
-  # Explicit offline import only; service credential lookup stays isolated.
-  TOSUB2_MAC_KEYCHAIN_SERVICE="$namespace" \
-  TOSUB2_MAC_CREDENTIAL_ROOT="$runtime_root/data/credentials" \
-  TMPDIR="$runtime_root/tmp/" \
-    "$binary" "--import-legacy-credentials=$1" "--credential-emails-file=$2" "--output-root=$runtime_root/data"
-}
 start_service() {
   read_service
   if [ "$service_loaded" = 1 ] && owned_pid_alive "$service_pid"; then
+    read_display_port
+    service_is_healthy "$display_port" || fail "Service process is running but HTTP readiness is not confirmed. Inspect $runtime_root/logs."
     show_running
     return 0
   fi
@@ -385,8 +379,7 @@ start_service() {
     read_service
     if [ "$service_loaded" = 1 ] && owned_pid_alive "$service_pid"; then
       save_service_pid
-      listener_pid=$(lsof -nP -a -p "$service_pid" -iTCP@"127.0.0.1:$port" -sTCP:LISTEN -t 2>/dev/null || :)
-      if [ "$listener_pid" = "$service_pid" ] && curl --noproxy '*' --fail --silent --max-time 1 "http://127.0.0.1:$port/api/health" >/dev/null 2>&1; then
+      if service_is_healthy "$port"; then
         show_running
         return 0
       fi
@@ -399,19 +392,25 @@ start_service() {
 
 validate_runtime_parent
 [ ! -L "$runtime_root" ] || fail "Refusing symlinked runtime: $runtime_root"
-if [ ! -e "$runtime_root" ] && [ "$command_name" != start ] && [ "$command_name" != restart ] && [ "$command_name" != import-credentials ]; then
+if [ ! -e "$runtime_root" ] && [ "$command_name" != start ] && [ "$command_name" != restart ]; then
   printf '%s\n' 'No owned local runtime exists; nothing changed.'
   exit 0
 fi
 ensure_runtime
 case "$command_name" in
   start) start_service ;;
-  import-credentials) import_credentials "$2" "$3" ;;
   restart) stop_service; start_service ;;
   stop) stop_service; printf '%s\n' 'Stopped this project local service.' ;;
   status)
     read_service
-    if [ "$service_loaded" = 1 ] && owned_pid_alive "$service_pid"; then show_running; else
+    if [ "$service_loaded" = 1 ] && owned_pid_alive "$service_pid"; then
+      read_display_port
+      if service_is_healthy "$display_port"; then
+        show_running
+      else
+        printf 'Process running, HTTP readiness not confirmed (PID %s). Runtime: %s\n' "$service_pid" "$runtime_root"
+      fi
+    else
       read_saved_pid
       if owned_pid_alive "$saved_pid"; then
         printf 'Stopping: PID %s has not exited. Runtime: %s\n' "$saved_pid" "$runtime_root"
@@ -422,17 +421,6 @@ case "$command_name" in
     ;;
   clean)
     stop_service
-    validate_runtime
-    command -v security >/dev/null 2>&1 || fail 'macOS security is unavailable; runtime files were retained.'
-    while :; do
-      if security delete-generic-password -s "$namespace" >/dev/null 2>&1; then
-        :
-      else
-        result=$?
-        [ "$result" -eq 44 ] && break
-        fail 'Keychain cleanup failed; the local runtime was retained. Unlock Keychain and retry clean --yes.'
-      fi
-    done
     validate_runtime
     # Keep the lock until deletion finishes. Invalidate the marker first so a
     # concurrently paused start cannot claim the directory while rm removes it.
@@ -448,6 +436,6 @@ case "$command_name" in
     validate_runtime_parent
     # Remove only our dedicated parent when empty. A sibling runtime keeps it.
     rmdir -- "$runtime_parent" 2>/dev/null || :
-    printf 'Removed this project runtime and Keychain namespace: %s\n' "$runtime_root"
+    printf 'Removed this project runtime: %s\n' "$runtime_root"
     ;;
 esac

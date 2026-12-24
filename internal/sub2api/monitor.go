@@ -11,7 +11,6 @@ import (
 	"math"
 	"math/big"
 	"os"
-	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
@@ -19,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"tosub2-go-port/internal/authmaterial"
 	"tosub2-go-port/internal/privatefile"
 )
 
@@ -200,6 +200,12 @@ type MonitorHooks struct {
 }
 
 type MonitorConfig struct {
+	InventoryUploadOptions *UploadOptions
+	// Version 1 uses the historical backend-derived credential ID. Version 2
+	// binds a separately stored key by reference; an empty reference means no
+	// persisted key and must never fall back to the historical ID.
+	Version               int
+	CredentialRef         string
 	CodexFingerprintMode  string
 	OpenAIRequestTimezone string
 	BaseURL               string
@@ -226,41 +232,49 @@ type MonitorSummary struct {
 	OutsideGroups    int    `json:"outsideGroups"`
 	ExcludedPlan     int    `json:"excludedPlan"`
 	MissingEmail     int    `json:"missingEmail"`
+	RepairLimitation string `json:"repairLimitation,omitempty"`
 	Error            string `json:"error,omitempty"`
 }
 type MonitorState struct {
-	CodexFingerprintMode  string                   `json:"codexFingerprintMode,omitempty"`
-	OpenAIRequestTimezone string                   `json:"openaiRequestTimezone"`
-	Version               int                      `json:"version"`
-	Enabled               bool                     `json:"enabled"`
-	BaseURL               string                   `json:"baseUrl,omitempty"`
-	GroupIDs              []int                    `json:"groupIds,omitempty"`
-	ExcludedPlanTypes     []string                 `json:"excludedPlanTypes"`
-	LastCheckAt           *time.Time               `json:"lastCheckAt,omitempty"`
-	LastError             string                   `json:"lastError,omitempty"`
-	LastResult            *MonitorSummary          `json:"lastResult,omitempty"`
-	Cooldowns             map[string]CooldownEntry `json:"cooldowns,omitempty"`
-	Permanent             map[string]string        `json:"permanent,omitempty"`
-	UpdatedAt             time.Time                `json:"updatedAt"`
+	InventoryUploadOptions *UploadOptions           `json:"inventoryUploadOptions,omitempty"`
+	CredentialRef          string                   `json:"credentialRef,omitempty"`
+	CodexFingerprintMode   string                   `json:"codexFingerprintMode,omitempty"`
+	OpenAIRequestTimezone  string                   `json:"openaiRequestTimezone"`
+	Version                int                      `json:"version"`
+	Enabled                bool                     `json:"enabled"`
+	BaseURL                string                   `json:"baseUrl,omitempty"`
+	GroupIDs               []int                    `json:"groupIds,omitempty"`
+	ExcludedPlanTypes      []string                 `json:"excludedPlanTypes"`
+	LastCheckAt            *time.Time               `json:"lastCheckAt,omitempty"`
+	LastError              string                   `json:"lastError,omitempty"`
+	LastResult             *MonitorSummary          `json:"lastResult,omitempty"`
+	Cooldowns              map[string]CooldownEntry `json:"cooldowns,omitempty"`
+	Permanent              map[string]string        `json:"permanent,omitempty"`
+	UpdatedAt              time.Time                `json:"updatedAt"`
 }
 type CooldownEntry struct {
 	Until  time.Time `json:"until"`
 	Reason string    `json:"reason,omitempty"`
 }
 type MonitorService struct {
-	Client       *Client
-	Config       MonitorConfig
-	Hooks        MonitorHooks
-	StatePath    string
-	mu           sync.Mutex
-	State        MonitorState
-	running      bool
-	legacyAPIKey string
-	saveMu       sync.Mutex
-	stateWriter  func(context.Context, string, []byte) error
+	Client                 *Client
+	Config                 MonitorConfig
+	Hooks                  MonitorHooks
+	StatePath              string
+	mu                     sync.Mutex
+	State                  MonitorState
+	running                bool
+	legacyAPIKey           string
+	legacyMigrationPending bool
+	loadFailed             bool
+	saveMu                 sync.Mutex
+	stateWriter            func(context.Context, string, []byte) error
 }
 
 func normalizeMonitorDurations(cfg MonitorConfig) MonitorConfig {
+	if cfg.Version == 0 {
+		cfg.Version = 2
+	}
 	cfg.ExcludedPlanTypes = NormalizeExcludedPlanTypes(cfg.ExcludedPlanTypes)
 	cfg.OpenAIRequestTimezone = strings.TrimSpace(cfg.OpenAIRequestTimezone)
 	if cfg.OpenAIRequestTimezone == "" {
@@ -285,9 +299,10 @@ func NewMonitorService(client *Client, cfg MonitorConfig, hooks MonitorHooks, st
 	if cfg.BaseURL == "" && client != nil {
 		cfg.BaseURL = client.cfg.BaseURL
 	}
-	s := &MonitorService{Client: client, Config: cfg, Hooks: hooks, StatePath: statePath, State: MonitorState{Version: 1, Enabled: cfg.Enabled, BaseURL: cfg.BaseURL, OpenAIRequestTimezone: cfg.OpenAIRequestTimezone, GroupIDs: append([]int(nil), cfg.GroupIDs...), ExcludedPlanTypes: append([]string{}, cfg.ExcludedPlanTypes...), Cooldowns: map[string]CooldownEntry{}, Permanent: map[string]string{}}}
+	s := &MonitorService{Client: client, Config: cfg, Hooks: hooks, StatePath: statePath, State: MonitorState{Version: cfg.Version, CredentialRef: cfg.CredentialRef, Enabled: cfg.Enabled, BaseURL: cfg.BaseURL, OpenAIRequestTimezone: cfg.OpenAIRequestTimezone, GroupIDs: append([]int(nil), cfg.GroupIDs...), ExcludedPlanTypes: append([]string{}, cfg.ExcludedPlanTypes...), Cooldowns: map[string]CooldownEntry{}, Permanent: map[string]string{}}}
 	if e := s.Load(); e != nil {
 		s.State.LastError = "monitor state could not be loaded"
+		s.loadFailed = true
 	}
 	return s
 }
@@ -303,11 +318,11 @@ func (s *MonitorService) Load() error {
 	if e != nil {
 		return e
 	}
-	var st MonitorState
-	if e = json.Unmarshal(b, &st); e != nil {
-		return e
-	}
+	// Decode both layouts together. A nested legacy configuration takes
+	// precedence, but ambiguous field aliases must not choose a destination
+	// or trigger an automatic migration of a plaintext credential.
 	var legacy struct {
+		MonitorState
 		Config *struct {
 			BaseURL               string `json:"baseUrl"`
 			CodexFingerprintMode  string `json:"codexFingerprintMode"`
@@ -322,9 +337,10 @@ func (s *MonitorService) Load() error {
 			LastResult  *MonitorSummary `json:"lastResult"`
 		} `json:"state"`
 	}
-	if err := json.Unmarshal(b, &legacy); err != nil {
+	if err := authmaterial.DecodeInventoryMetadata(b, &legacy); err != nil {
 		return err
 	}
+	st := legacy.MonitorState
 	legacyKey := ""
 	if legacy.Config != nil {
 		st.BaseURL = legacy.Config.BaseURL
@@ -345,6 +361,9 @@ func (s *MonitorService) Load() error {
 	if st.Version == 0 {
 		st.Version = 1
 	}
+	if st.Version != 1 && st.Version != 2 {
+		return errors.New("unsupported Sub2API monitor state version")
+	}
 	st.OpenAIRequestTimezone, e = NormalizeOpenAIRequestTimezone(st.OpenAIRequestTimezone)
 	if e != nil {
 		return e
@@ -355,6 +374,12 @@ func (s *MonitorService) Load() error {
 			return errors.New("invalid persisted Sub2API URL")
 		}
 		st.BaseURL = base
+	}
+	if st.InventoryUploadOptions != nil && st.InventoryUploadOptions.Validate() != nil {
+		return errors.New("invalid persisted inventory upload options")
+	}
+	if st.CredentialRef != "" && (st.Version != 2 || !ValidMonitorCredentialReference(st.BaseURL, st.CredentialRef)) {
+		return errors.New("invalid persisted Sub2API credential reference")
 	}
 	if st.LastError != "" {
 		st.LastError = "Previous Sub2API monitor operation failed"
@@ -384,7 +409,11 @@ func (s *MonitorService) Load() error {
 		s.State.Cooldowns = map[string]CooldownEntry{}
 	}
 	s.legacyAPIKey = legacyKey
+	s.legacyMigrationPending = legacyKey != ""
 	if s.Config.BaseURL == "" {
+		s.Config.Version = st.Version
+		s.Config.InventoryUploadOptions = st.InventoryUploadOptions.Clone()
+		s.Config.CredentialRef = st.CredentialRef
 		s.Config.BaseURL = st.BaseURL
 		s.Config.CodexFingerprintMode = st.CodexFingerprintMode
 		s.Config.OpenAIRequestTimezone = st.OpenAIRequestTimezone
@@ -409,14 +438,22 @@ func (s *MonitorService) saveLocked() error {
 	if s.StatePath == "" {
 		return nil
 	}
+	if s.loadFailed {
+		return ErrMonitorStateUnavailable
+	}
+	// A failed credential migration must leave its sole recoverable source
+	// intact, including when a later check attempts to save diagnostics.
+	if s.legacyMigrationPending && s.Config.CredentialRef == "" {
+		return ErrLegacyMonitorCredentialPending
+	}
 	timezone, err := NormalizeOpenAIRequestTimezone(s.Config.OpenAIRequestTimezone)
 	if err != nil {
 		return err
 	}
 	st := s.cloneStateLocked()
-	if st.Version == 0 {
-		st.Version = 1
-	}
+	st.Version = s.Config.Version
+	st.InventoryUploadOptions = s.Config.InventoryUploadOptions.Clone()
+	st.CredentialRef = s.Config.CredentialRef
 	st.BaseURL = s.Config.BaseURL
 	st.CodexFingerprintMode = s.Config.CodexFingerprintMode
 	st.OpenAIRequestTimezone = timezone
@@ -434,7 +471,10 @@ func (s *MonitorService) saveLocked() error {
 	}
 	err = write(context.Background(), s.StatePath, append(b, '\n'))
 	if err == nil || errors.Is(err, privatefile.ErrDurabilityUncertain) {
+		s.State.Version = st.Version
+		s.State.CredentialRef = st.CredentialRef
 		s.State.UpdatedAt = st.UpdatedAt
+		s.legacyMigrationPending = false
 	}
 	return err
 }
@@ -473,113 +513,27 @@ func (s *MonitorService) Check(ctx context.Context, trigger string) (MonitorSumm
 	if hooks.PausedPending != nil {
 		sum.AutoUploadPaused = hooks.PausedPending(ctx)
 	}
-	var accounts []map[string]any
-	var e error
-	if len(cfg.ExcludedPlanTypes) > 0 {
-		accounts, e = client.OpenAIAccounts(ctx)
-	} else {
-		accounts, e = client.ErrorAccounts(ctx, nil)
-	}
+	// The scoped DTO exposes scheduling errors but no grant or plan identity.
+	// Plan exclusions apply to recovery, and do not require reading healthy rows.
+	accounts, e := client.ErrorAccounts(ctx, nil)
 	if e != nil {
 		sum.Error = SafeError(e)
 		s.recordResult(sum, e)
 		return sum, e
 	}
-	grouped := map[string][]RemoteAccount{}
-	excludedEmails := map[string]bool{}
-	localPlans := map[string]string{}
-	for _, raw := range accounts {
-		decoded := DecodeRemoteAccounts([]any{raw})
-		if len(decoded) == 0 {
-			if status := stringValue(raw["status"]); status == "" || status == "error" {
-				sum.Checked++
-			}
-			continue
-		}
-		a := decoded[0]
-		key := strings.ToLower(a.Email)
-		if len(cfg.ExcludedPlanTypes) > 0 && a.Email != "" {
-			localPlan := "unknown"
-			if hooks.LocalPlanType != nil {
-				var exists bool
-				localPlan, exists = localPlans[key]
-				if !exists {
-					localPlan = hooks.LocalPlanType(ctx, key)
-					localPlans[key] = localPlan
-				}
-			}
-			// Include duplicate records outside selected groups in this guard:
-			// relogging the email would also affect those subscriptions.
-			if AutomaticRepairPlanExcluded(localPlan, []string{a.PlanType}, cfg.ExcludedPlanTypes) {
-				excludedEmails[key] = true
-			}
-		}
-		if a.Status != "" && a.Status != "error" {
+	for _, row := range accounts {
+		if row["status"] != "error" || row["type"] != "oauth" {
 			continue
 		}
 		sum.Checked++
-		if len(cfg.GroupIDs) > 0 && !groupsContain(a.GroupIDs, cfg.GroupIDs) {
+		if len(cfg.GroupIDs) > 0 && !inGroups(row, cfg.GroupIDs) {
 			sum.OutsideGroups++
 			continue
 		}
-		if a.Email == "" {
-			sum.MissingEmail++
-			continue
-		}
-		grouped[key] = append(grouped[key], a)
+		sum.Ineligible++
 	}
-	emails := make([]string, 0, len(grouped))
-	for email := range grouped {
-		emails = append(emails, email)
-	}
-	sort.Strings(emails)
-	for _, email := range emails {
-		if err := ctx.Err(); err != nil {
-			sum.Error = SafeError(err)
-			break
-		}
-		as := grouped[email]
-		// All remote records for one email share one authorization. Excluding
-		// any record must therefore suppress that email's entire relogin.
-		if excludedEmails[email] {
-			sum.ExcludedPlan += len(as)
-			continue
-		}
-		decision := s.decision(ctx, email, as)
-		if decision.Action != ActionMissing {
-			sum.Matched += len(as)
-		}
-		switch decision.Action {
-		case ActionMissing:
-			sum.MissingTask += len(as)
-		case ActionBlocked:
-			sum.Blocked += len(as)
-			s.markPermanent(email, decision.Reason)
-		case ActionBusy:
-			sum.Busy += len(as)
-		case ActionCooldown:
-			sum.Cooldown += len(as)
-		case ActionIneligible:
-			sum.Ineligible += len(as)
-		case ActionExcluded:
-			sum.ExcludedPlan += len(as)
-		case ActionStart:
-			if hooks.StartRepair == nil {
-				sum.Ineligible += len(as)
-				continue
-			}
-			if e := hooks.StartRepair(ctx, email, as); e != nil {
-				if errors.Is(e, ErrPlanExcluded) {
-					sum.ExcludedPlan += len(as)
-					continue
-				}
-				sum.Error = SafeError(e)
-				s.markCooldown(email, sum.Error)
-			} else {
-				sum.Started += len(as)
-				s.markCooldown(email, "repair started")
-			}
-		}
+	if sum.Ineligible > 0 {
+		sum.RepairLimitation = ErrScopedRepairIdentity.Error()
 	}
 	var resultErr error
 	if err := ctx.Err(); err != nil {
@@ -716,15 +670,33 @@ func GroupRemoteAccounts(accounts []RemoteAccount) map[string][]RemoteAccount {
 func (s *MonitorService) PublicState() MonitorState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st := s.cloneStateLocked()
-	st.Enabled = s.Config.Enabled
-	st.BaseURL = s.Config.BaseURL
-	st.CodexFingerprintMode = s.Config.CodexFingerprintMode
-	st.OpenAIRequestTimezone = s.Config.OpenAIRequestTimezone
-	st.GroupIDs = append([]int(nil), s.Config.GroupIDs...)
-	st.ExcludedPlanTypes = append([]string{}, s.Config.ExcludedPlanTypes...)
-	st.Cooldowns = nil
-	st.Permanent = nil
+	// Copy only public fields. The private per-account maps are never part
+	// of a console response, regardless of the size of the saved history.
+	st := MonitorState{
+		Version: s.State.Version, UpdatedAt: s.State.UpdatedAt,
+		Enabled: s.Config.Enabled, BaseURL: s.Config.BaseURL,
+		CodexFingerprintMode:  s.Config.CodexFingerprintMode,
+		OpenAIRequestTimezone: s.Config.OpenAIRequestTimezone,
+		GroupIDs:              append([]int(nil), s.Config.GroupIDs...),
+		ExcludedPlanTypes:     append([]string{}, s.Config.ExcludedPlanTypes...),
+		LastError:             s.State.LastError,
+	}
+	if s.State.LastResult != nil {
+		v := *s.State.LastResult
+		// Earlier versions persisted these strings without an allowlist.
+		// Unknown labels are not needed to display the public counters.
+		if v.Trigger != "timer" && v.Trigger != "manual" {
+			v.Trigger = ""
+		}
+		if v.RepairLimitation != ErrScopedRepairIdentity.Error() {
+			v.RepairLimitation = ""
+		}
+		st.LastResult = &v
+	}
+	if s.State.LastCheckAt != nil {
+		v := *s.State.LastCheckAt
+		st.LastCheckAt = &v
+	}
 	return st
 }
 
@@ -763,6 +735,13 @@ func (s *MonitorService) configure(client *Client, cfg MonitorConfig, hooks Moni
 		return errors.New("Sub2API URL and API key are required")
 	}
 	cfg = normalizeMonitorDurations(cfg)
+	if cfg.InventoryUploadOptions != nil && cfg.InventoryUploadOptions.Validate() != nil {
+		return errors.New("invalid inventory dispatch settings")
+	}
+	cfg.InventoryUploadOptions = cfg.InventoryUploadOptions.Clone()
+	if cfg.Version != 1 && cfg.Version != 2 || cfg.CredentialRef != "" && (cfg.Version != 2 || !ValidMonitorCredentialReference(cfg.BaseURL, cfg.CredentialRef)) {
+		return errors.New("invalid Sub2API monitor credential binding")
+	}
 	cfg.GroupIDs = append([]int(nil), cfg.GroupIDs...)
 	s.saveMu.Lock()
 	defer s.saveMu.Unlock()
@@ -772,6 +751,7 @@ func (s *MonitorService) configure(client *Client, cfg MonitorConfig, hooks Moni
 		return errors.New("Sub2API monitor check already running")
 	}
 	previousConfig, previousClient, previousHooks := s.Config, s.Client, s.Hooks
+	previousLoadFailed := s.loadFailed
 	previousState := s.cloneStateLocked()
 	if s.Config.BaseURL != cfg.BaseURL {
 		s.State.Cooldowns = map[string]CooldownEntry{}
@@ -783,16 +763,22 @@ func (s *MonitorService) configure(client *Client, cfg MonitorConfig, hooks Moni
 	if cfg.CodexFingerprintMode == "" {
 		cfg.CodexFingerprintMode = "session"
 	}
+	s.State.InventoryUploadOptions = cfg.InventoryUploadOptions.Clone()
 	s.State.CodexFingerprintMode = cfg.CodexFingerprintMode
 	s.State.OpenAIRequestTimezone = cfg.OpenAIRequestTimezone
 	s.Config, s.Client, s.Hooks = cfg, client, hooks
+	s.State.Version, s.State.CredentialRef = cfg.Version, cfg.CredentialRef
 	s.State.Enabled, s.State.BaseURL, s.State.GroupIDs = cfg.Enabled, cfg.BaseURL, append([]int(nil), cfg.GroupIDs...)
 	s.State.ExcludedPlanTypes = append([]string{}, cfg.ExcludedPlanTypes...)
 	if persist {
+		// Only an explicit valid configuration can replace an unreadable file.
+		// Runtime policy application and background diagnostic saves cannot.
+		s.loadFailed = false
 		err = s.saveLocked()
 	}
 	if err != nil && !errors.Is(err, privatefile.ErrDurabilityUncertain) {
 		s.Config, s.Client, s.Hooks, s.State = previousConfig, previousClient, previousHooks, previousState
+		s.loadFailed = previousLoadFailed
 	}
 	// A durability error means replacement is already visible. Keep the
 	// matching live policy and report uncertainty; never claim it was saved.
@@ -802,6 +788,7 @@ func (s *MonitorService) Configuration() MonitorConfig {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c := s.Config
+	c.InventoryUploadOptions = c.InventoryUploadOptions.Clone()
 	c.GroupIDs = append([]int(nil), c.GroupIDs...)
 	c.ExcludedPlanTypes = append([]string{}, c.ExcludedPlanTypes...)
 	return c
@@ -845,118 +832,64 @@ func (c *Client) SyncAccountCredentials(ctx context.Context, id int, local map[s
 	return c.SyncAccountCredentialsGuarded(ctx, id, local, mode, nil)
 }
 
-// SyncAccountCredentialsGuarded checks whether the authorization is still
-// current before each remote lifecycle step. A request already accepted by the
-// server cannot be undone; the guard prevents later steps from continuing when
-// a user has started a newer operation or permanently disabled the account.
+// A scoped account read omits the OAuth client, user and workspace.
+var ErrScopedRepairIdentity = errors.New("尚未取得可核实的 Sub2API 原账号身份或版本，自动回传暂停，请在目标控制台核对")
+
 func (c *Client) SyncAccountCredentialsGuarded(ctx context.Context, id int, local map[string]any, mode string, guard func() error) error {
-	if ctx == nil {
-		ctx = context.Background()
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
 	}
-	timezone, err := NormalizeOpenAIRequestTimezone(c.cfg.OpenAIRequestTimezone)
-	if err != nil {
-		return err
-	}
-	if id <= 0 || intValue(id) == 0 {
-		return errors.New("invalid Sub2API account ID")
-	}
-	local = cloneMap(local)
-	if err := normalizeOAuthAuthorization(local, map[string]any{}); err != nil {
-		return err
-	}
-	check := func() error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if guard != nil {
-			return guard()
-		}
-		return nil
-	}
-	beforeMutation := func() error {
-		if err := check(); err != nil {
-			return err
-		}
-		if c.cfg.BeforeRepairMutation != nil {
-			if err := c.cfg.BeforeRepairMutation(ctx); err != nil {
-				return err
-			}
-		}
-		return check()
-	}
-	if err := check(); err != nil {
-		return err
-	}
-	if err := c.checkAuthorizationSync(ctx, map[string]any{"credentials": local}); err != nil {
-		return &uploadPreparationError{cause: err}
-	}
-	if err := check(); err != nil {
-		return err
-	}
-	sid := fmt.Sprint(id)
-	rm, err := c.uploadAccountDetail(ctx, int64(id))
-	if IsRemoteStatus(err, 404) {
-		return ErrAccountMissing
-	}
-	if err != nil {
-		return err
-	}
-	if localEmail := stringValue(local["email"]); localEmail != "" {
-		if remoteEmail := AccountEmail(rm); remoteEmail != "" && !strings.EqualFold(localEmail, remoteEmail) {
-			return errors.New("Sub2API account email changed; refusing unrelated credential update")
+	if guard != nil {
+		if err := guard(); err != nil {
+			return &uploadPreparationError{cause: err, stage: "authorization"}
 		}
 	}
-	remoteCredentials, ok := rm["credentials"].(map[string]any)
-	if !ok {
-		return errors.New("Sub2API account credentials are unavailable; sync stopped")
-	}
-	extra := map[string]any{}
-	if existing, ok := rm["extra"].(map[string]any); ok {
-		for k, v := range existing {
-			extra[k] = v
-		}
-	}
-	merged := mergeOAuthCredentials(remoteCredentials, extra, local)
-	extra = mergeOAuthExtra(remoteCredentials, extra, local)
-	if mode != "" {
-		extra["codex_fingerprint_mode"] = mode
-	}
-	extra["openai_request_timezone"] = timezone
-	if err := check(); err != nil {
-		return err
-	}
-	// A prior transfer may have confirmed its grant before a later lifecycle
-	// step failed. Reuse only an exact authoritative detail match of the full
-	// merged authorization/settings; partial token matches are insufficient.
-	if !reflect.DeepEqual(remoteCredentials, merged) || !reflect.DeepEqual(rm["extra"], extra) {
-		if err := beforeMutation(); err != nil {
-			return err
-		}
-		if _, err = c.Update(ctx, sid, map[string]any{"credentials": merged, "extra": extra}); err != nil {
-			return err
-		}
-	}
-	// A pending repair can outlive an administrator disabling or pausing the
-	// remote account. Update its authorization without reversing that choice.
-	// Missing status keeps compatibility with older detail responses; an
-	// explicit non-error status never authorizes recovery lifecycle requests.
-	if status := stringValue(rm["status"]); status != "" && status != "error" {
-		return nil
-	}
-	if err := beforeMutation(); err != nil {
-		return err
-	}
-	if err = c.ClearError(ctx, sid); err != nil {
-		return err
-	}
-	if err := beforeMutation(); err != nil {
-		return err
-	}
-	return c.SetSchedulable(ctx, sid, true)
+	// A scoped 404 may indicate a lost read permission. Neither it nor a
+	// matching display name establishes ownership of the original grant.
+	return &uploadPreparationError{cause: ErrScopedRepairIdentity, stage: "identity"}
 }
 
-// TakeLegacyAPIKey transfers a legacy plaintext configuration key exactly once
-// to the caller responsible for OS credential migration. Save never writes it.
+var (
+	ErrLegacyMonitorCredentialPending = errors.New("Sub2API legacy credential migration is not confirmed")
+	ErrMonitorStateUnavailable        = errors.New("Sub2API monitor state could not be loaded")
+)
+
+func (s *MonitorService) LoadError() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.loadFailed {
+		return ErrMonitorStateUnavailable
+	}
+	return nil
+}
+
+func (s *MonitorService) NeedsCredentialMigration() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.legacyMigrationPending
+}
+
+// ValidMonitorCredentialReference keeps opaque references inside the monitor
+// namespace and binds them to the configured backend before any vault lookup.
+func ValidMonitorCredentialReference(base, reference string) bool {
+	if base == "" {
+		return false
+	}
+	prefix := "sub2api-monitor-" + BackendIdentity(base) + "-"
+	if !strings.HasPrefix(reference, prefix) {
+		return false
+	}
+	suffix := strings.TrimPrefix(reference, prefix)
+	if len(suffix) != 32 || suffix != strings.ToLower(suffix) {
+		return false
+	}
+	_, err := hex.DecodeString(suffix)
+	return err == nil
+}
+
+// TakeLegacyAPIKey transfers a legacy plaintext key exactly once. Its source
+// file remains protected from replacement until Configure receives a verified
+// protected credential reference. Save never writes the plaintext key.
 func (s *MonitorService) TakeLegacyAPIKey() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()

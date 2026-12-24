@@ -6,8 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -15,31 +13,32 @@ import (
 	"tosub2-go-port/internal/accountlock"
 	"tosub2-go-port/internal/accountquality"
 	"tosub2-go-port/internal/config"
+	"tosub2-go-port/internal/inventory"
 	"tosub2-go-port/internal/jobs"
 	"tosub2-go-port/internal/modelprobe"
 	"tosub2-go-port/internal/protocol"
 	"tosub2-go-port/internal/sub2api"
-	"tosub2-go-port/internal/transport"
 )
 
 // AccountQualityController connects explicit model generation to committed
 // authorization and account ownership. It never logs in or rotates tokens.
 type AccountQualityController struct {
-	Service *accountquality.Service
-	manual  *manualProbeState
-	cfg     config.Config
-	manager *jobs.Manager
+	Service  *accountquality.Service
+	manual   *manualProbeState
+	cfg      config.Config
+	manager  *jobs.Manager
+	subjects *ObservationSubjects
 	// A narrow transport seam allows deterministic protocol fault tests without
 	// sending any request using real account data. Nil uses the configured TLS path.
 	transportFactory func(string) (protocol.Doer, func(), error)
-	// Tests can keep OS lock files in a synthetic directory. Production uses the
-	// same user-wide account lock as authentication and TOTP reset operations.
-	acquireAccountLock func(string, string) (func() error, error)
 }
 
-func NewAccountQualityController(cfg config.Config, manager *jobs.Manager) (*AccountQualityController, error) {
-	c := &AccountQualityController{cfg: cfg, manager: manager, manual: newManualProbeState(), acquireAccountLock: accountlock.Acquire}
-	service, err := accountquality.New(cfg.OutputRoot, accountquality.Provider{Accounts: c.accounts, RetainedIDs: manager.RetainedAccountIDs, Acquire: c.acquire})
+func NewAccountQualityController(cfg config.Config, manager *jobs.Manager, subjects ...*ObservationSubjects) (*AccountQualityController, error) {
+	c := &AccountQualityController{cfg: cfg, manager: manager, manual: newManualProbeState(), subjects: NewObservationSubjects(cfg, manager, nil)}
+	if len(subjects) != 0 && subjects[0] != nil {
+		c.subjects = subjects[0]
+	}
+	service, err := accountquality.New(cfg.OutputRoot, accountquality.Provider{ListAccounts: c.listAccounts, LookupAccount: c.lookupAccount, ListRetainedIDs: c.retainedIDs, Acquire: c.acquire})
 	if err != nil {
 		return nil, err
 	}
@@ -47,33 +46,43 @@ func NewAccountQualityController(cfg config.Config, manager *jobs.Manager) (*Acc
 	return c, nil
 }
 
-func (c *AccountQualityController) accounts() []accountquality.Account {
-	out := []accountquality.Account{}
-	for _, j := range c.manager.List() {
-		revision := fmt.Sprintf("%s|%s|%d|%s|%s|%t|%t", j.CreatedAt.UTC().Format(time.RFC3339Nano), j.AuthorizationMethod, j.Attempts, j.LastOperationAt.UTC().Format(time.RFC3339Nano), j.UpdatedAt.UTC().Format(time.RFC3339Nano), j.ResultSaved, j.ProxyConfigured)
-		st, err := os.Lstat(filepath.Join(c.cfg.OutputRoot, j.ID, "sub2api-import-oauth.json"))
-		if err == nil {
-			revision += fmt.Sprintf("|%d|%d", st.Size(), st.ModTime().UnixNano())
-		}
-		sum := sha256.Sum256([]byte(revision))
-		a := accountquality.Account{ID: j.ID, Key: strings.ToLower(strings.TrimSpace(j.Email)), Revision: hex.EncodeToString(sum[:]), CanCheck: true}
-		switch {
-		case !j.ResultSaved:
-			a.CanCheck = false
-			a.Reason = "尚无已保存授权，检测不会自动登录"
-		case j.TOTPRecoveryPending || j.TOTPCredentialInvalidated:
-			a.CanCheck = false
-			a.Reason = "安全操作待处理，暂不可检测"
-		case j.Status == jobs.StatusQueued || c.manager.ActiveAccountOperation(j.ID):
-			a.CanCheck = false
-			a.Reason = "账号操作进行中，检测暂缓"
-		case err != nil || !st.Mode().IsRegular():
-			a.CanCheck = false
-			a.Reason = "已保存授权暂不可读取"
-		}
-		out = append(out, a)
+func (c *AccountQualityController) listAccounts() ([]accountquality.Account, error) {
+	subjects, err := c.subjects.List()
+	if err != nil {
+		return nil, err
 	}
-	return out
+	out := make([]accountquality.Account, 0, len(subjects))
+	for _, subject := range subjects {
+		// Inventory identity includes the complete workspace-specific typed ID.
+		// Reusing an email key would merge independent grants and cooldowns.
+		out = append(out, accountquality.Account{ID: subject.ID, Key: subject.Key, Revision: subject.Revision, CanCheck: subject.CanQuery, Reason: subject.Reason})
+	}
+	return out, nil
+}
+
+func (c *AccountQualityController) retainedIDs() ([]string, error) {
+	return c.subjects.RetainedIDs()
+}
+
+func (c *AccountQualityController) lookupAccount(id string) (accountquality.Account, bool, error) {
+	subject, exists, err := c.subjects.Lookup(id)
+	if err != nil || !exists {
+		return accountquality.Account{}, exists, err
+	}
+	return accountquality.Account{ID: subject.ID, Key: subject.Key, Revision: subject.Revision, CanCheck: subject.CanQuery, Reason: subject.Reason}, true, nil
+}
+
+// SetInventoryProvider installs the inventory lookup before the controller is
+// started. The callback follows repository replacement without keeping a stale
+// vault or repository pointer in an in-flight controller.
+func (c *AccountQualityController) SetInventoryProvider(repository func() *inventory.Repository) {
+	c.subjects = NewObservationSubjects(c.cfg, c.manager, repository)
+}
+
+// SetReadOnlyTransportFactory selects an isolated read-only transport before
+// starting requests. Nil restores the production transport configuration.
+func (c *AccountQualityController) SetReadOnlyTransportFactory(factory ReadOnlyTransportFactory) {
+	c.transportFactory = factory
 }
 
 func qualityGrantError(err error) error {
@@ -84,6 +93,18 @@ func qualityGrantError(err error) error {
 		return &accountquality.GateError{Code: "busy", Cause: accountquality.ErrBusy}
 	case errors.Is(err, jobs.ErrAccountQuerySuperseded):
 		return &accountquality.GateError{Code: "superseded", Cause: accountquality.ErrSuperseded}
+	case errors.Is(err, jobs.ErrAccountQueryLockUnavailable):
+		return &modelprobe.Error{Code: "ownership_unavailable"}
+	case errors.Is(err, jobs.ErrTOTPRecoveryPending), errors.Is(err, jobs.ErrTOTPSetupVerificationPending), errors.Is(err, jobs.ErrTOTPRecoveryRequired), errors.Is(err, ErrInsightRecoveryPending):
+		return &modelprobe.Error{Code: "recovery_pending"}
+	case errors.Is(err, ErrInsightCredentialsUnavailable):
+		return &modelprobe.Error{Code: "credentials_unavailable"}
+	case errors.Is(err, ErrInsightAuthorizationExpired):
+		return &modelprobe.Error{Code: "authorization_expired"}
+	case errors.Is(err, inventory.ErrUnavailable), errors.Is(err, inventory.ErrDecrypt):
+		return accountquality.ErrAccountsUnavailable
+	case errors.Is(err, inventory.ErrConflict):
+		return &accountquality.GateError{Code: "superseded", Cause: accountquality.ErrSuperseded}
 	case errors.Is(err, ErrInsightGrantIdentity):
 		return &modelprobe.Error{Code: "invalid_credentials"}
 	default:
@@ -92,7 +113,7 @@ func qualityGrantError(err error) error {
 }
 
 func (c *AccountQualityController) acquire(ctx context.Context, id string) (*accountquality.Lease, error) {
-	g, err := LoadAccountInsightGrant(ctx, c.cfg.OutputRoot, c.manager, id)
+	g, err := c.subjects.Acquire(ctx, id)
 	if err != nil {
 		return nil, qualityGrantError(err)
 	}
@@ -101,23 +122,31 @@ func (c *AccountQualityController) acquire(ctx context.Context, id string) (*acc
 		g.Release()
 		return nil, err
 	}
-	return &accountquality.Lease{Context: g.Context(), Identity: c.qualityIdentity(g), Validate: g.Validate, Release: func() { closeTransport(); g.Release() }, Probe: run}, nil
+	return &accountquality.Lease{Context: g.Context(), Identity: c.qualityIdentity(g), AuthorizationRevision: g.AuthorizationRevision, Validate: g.Validate, Release: func() { closeTransport(); g.Release() }, Probe: run}, nil
+}
+
+func (c *AccountQualityController) validateSubjectGrant(id, revision string, grant *AccountInsightGrant) error {
+	if err := grant.Validate(); err != nil {
+		return err
+	}
+	if _, credential := ParseCredentialSubject(id); !credential {
+		return nil
+	}
+	current, exists, err := c.subjects.Lookup(id)
+	if err != nil {
+		return accountquality.ErrAccountsUnavailable
+	}
+	if !exists || !current.CanQuery || current.Revision != revision || grant.AuthorizationRevision != revision {
+		return accountquality.ErrSuperseded
+	}
+	return nil
 }
 
 // Include effective transport identity so restarting with another proxy or TLS
 // configuration cannot reuse a measurement from a different network identity.
 func (c *AccountQualityController) qualityIdentity(g *AccountInsightGrant) string {
-	proxy := g.ProxyURL
-	if !g.ProxyOverride {
-		proxy = c.cfg.ProxyURL
-	}
-	profile := c.cfg.AuthTLSProfile
-	if profile == "" {
-		profile = "chrome146"
-	}
-	if c.cfg.CLI.NativeHTTP || c.cfg.TLSProfile == transport.NativeProfile {
-		profile = transport.NativeProfile
-	}
+	proxy := readOnlyProxy(c.cfg, g)
+	profile := readOnlyTLSProfile(c.cfg)
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%s", g.IdentityKey, proxy, profile)))
 	return hex.EncodeToString(sum[:])
 }
@@ -142,43 +171,9 @@ func (c *AccountQualityController) probe(g *AccountInsightGrant) (func(context.C
 }
 
 func (c *AccountQualityController) newProbeClient(g *AccountInsightGrant) (*modelprobe.Client, func(), error) {
-	if g.ExpiresAt != nil && !time.Now().Before(*g.ExpiresAt) {
-		return nil, nil, &modelprobe.Error{Code: "authorization_expired"}
-	}
-	proxy := g.ProxyURL
-	if !g.ProxyOverride {
-		proxy = c.cfg.ProxyURL
-		if proxy == "" && len(c.cfg.ProxyURLs) > 0 {
-			return nil, nil, &modelprobe.Error{Code: "proxy_selection_required"}
-		}
-	}
-	if strings.Contains(proxy, "{session}") || strings.Contains(proxy, "{sid}") || strings.Contains(proxy, "{random}") {
-		return nil, nil, &modelprobe.Error{Code: "proxy_selection_required"}
-	}
-	var doer protocol.Doer
-	var closeTransport func()
-	if c.transportFactory != nil {
-		var err error
-		doer, closeTransport, err = c.transportFactory(proxy)
-		if err != nil || doer == nil || closeTransport == nil {
-			return nil, nil, &modelprobe.Error{Code: "transport_unavailable"}
-		}
-	} else if c.cfg.CLI.NativeHTTP || c.cfg.TLSProfile == transport.NativeProfile {
-		client, err := transport.NewNativeClient(proxy, transport.NewCookieJar())
-		if err != nil {
-			return nil, nil, &modelprobe.Error{Code: "transport_unavailable"}
-		}
-		doer, closeTransport = client, client.Close
-	} else {
-		profile := c.cfg.AuthTLSProfile
-		if profile == "" {
-			profile = "chrome146"
-		}
-		client, err := transport.NewCurlCompatibleFingerprintClientExact(profile, proxy, transport.NewCookieJar())
-		if err != nil {
-			return nil, nil, &modelprobe.Error{Code: "transport_unavailable"}
-		}
-		doer, closeTransport = client, client.Close
+	doer, closeTransport, err := openReadOnlyTransport(c.cfg, g, c.transportFactory)
+	if err != nil {
+		return nil, nil, &modelprobe.Error{Code: string(err.Code)}
 	}
 	return &modelprobe.Client{Transport: doer}, closeTransport, nil
 }
@@ -241,7 +236,7 @@ func (c *AccountQualityController) enabledForUpload(ctx context.Context) (bool, 
 		}
 		return false, &sub2api.AuthorizationGateError{Reason: "settings"}
 	}
-	return settings.Enabled && settings.BeforeUpload, nil
+	return settings.ChecksBeforeUpload(), nil
 }
 
 func (c *AccountQualityController) checkGrant(ctx context.Context, id string, g *AccountInsightGrant, account map[string]any) error {
@@ -283,18 +278,14 @@ func (c *AccountQualityController) NewUploadSession(parent context.Context, ids 
 		parent = context.Background()
 	}
 	ctx, cancel := context.WithCancel(parent)
+	selected := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		selected[id] = struct{}{}
+	}
 	grants := map[string]*AccountInsightGrant{}
 	leases := map[string]*jobs.AccountQueryLease{}
-	lockReleases := map[string]func() error{}
+	externalLocks := map[string]func() error{}
 	stops := []func() bool{}
-	origin := c.cfg.ChatGPTBase
-	if origin == "" {
-		origin = "https://chatgpt.com"
-	}
-	acquireLock := c.acquireAccountLock
-	if acquireLock == nil {
-		acquireLock = accountlock.Acquire
-	}
 	gate := make(chan struct{}, 1)
 	var closeOnce sync.Once
 	check := func(callCtx context.Context, account map[string]any) error {
@@ -323,30 +314,27 @@ func (c *AccountQualityController) NewUploadSession(parent context.Context, ids 
 			return err
 		}
 		email := sub2api.AccountEmail(account)
-		selected := map[string]bool{}
-		for _, id := range ids {
-			selected[id] = true
-		}
-		id, known := "", false
-		for _, job := range c.manager.List() {
-			if email == "" || !strings.EqualFold(strings.TrimSpace(job.Email), email) {
-				continue
-			}
-			known = true
-			if len(selected) > 0 && !selected[job.ID] {
-				continue
-			}
-			if id != "" && id != job.ID && enabled {
-				return &sub2api.AuthorizationGateError{Reason: "identity"}
-			}
-			if id == "" {
-				id = job.ID
-			}
+		id, known, ambiguous := c.manager.FindUploadAccount(email, selected)
+		if ambiguous && enabled {
+			return &sub2api.AuthorizationGateError{Reason: "identity"}
 		}
 		if id == "" {
 			if !enabled && !known {
 				if email != "" {
-					return c.manager.CheckTOTPExportEmail(email)
+					// Raw payload uploads can have no matching Job. Retain the
+					// same OS ownership as an inventory upload until dispatch ends.
+					if externalLocks[email] == nil {
+						origin := c.cfg.ChatGPTBase
+						if origin == "" {
+							origin = "https://chatgpt.com"
+						}
+						release, e := accountlock.Acquire(origin, email)
+						if e != nil {
+							return qualityUploadError(qualityGrantError(e))
+						}
+						externalLocks[email] = release
+					}
+					return c.manager.CheckTOTPExportEmailContext(checkCtx, email)
 				}
 				return nil
 			}
@@ -358,22 +346,13 @@ func (c *AccountQualityController) NewUploadSession(parent context.Context, ids 
 			if err != nil {
 				return qualityUploadError(qualityGrantError(err))
 			}
-			releaseLock, lockErr := acquireLock(origin, email)
-			if lockErr != nil || releaseLock == nil {
-				if releaseLock != nil {
-					_ = releaseLock()
-				}
-				lease.Release()
-				return &sub2api.AuthorizationGateError{Reason: "busy"}
-			}
 			leases[email] = lease
-			lockReleases[email] = releaseLock
 			stops = append(stops, context.AfterFunc(lease.Context(), cancel))
 		}
 		if !lease.Valid() {
 			return jobs.ErrAccountQuerySuperseded
 		}
-		if err := c.manager.CheckTOTPExport(id); err != nil {
+		if err := c.manager.CheckTOTPExportContext(checkCtx, id); err != nil {
 			return err
 		}
 		if !enabled {
@@ -390,21 +369,20 @@ func (c *AccountQualityController) NewUploadSession(parent context.Context, ids 
 		if err := c.checkGrant(checkCtx, id, g, account); err != nil {
 			return err
 		}
-		return c.manager.CheckTOTPExport(id)
+		return c.manager.CheckTOTPExportContext(checkCtx, id)
 	}
 	closeSession := func() {
 		closeOnce.Do(func() {
 			cancel()
 			gate <- struct{}{}
 			defer func() { <-gate }()
+			for _, release := range externalLocks {
+				_ = release()
+			}
 			for _, stop := range stops {
 				stop()
 			}
-			// Releasing a query lease wakes the scheduler, so OS ownership must
-			// end first even when validation or the downstream consumer failed.
-			for _, releaseLock := range lockReleases {
-				_ = releaseLock()
-			}
+			// Query ownership closes its OS lock before waking the scheduler.
 			for _, lease := range leases {
 				lease.Release()
 			}

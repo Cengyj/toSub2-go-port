@@ -6,6 +6,7 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -14,7 +15,7 @@ import (
 
 // The deterministic key is deliberately test-only and protects exclusively
 // temporary synthetic fixtures. It lets the abrupt-exit helper and its parent
-// read the same encrypted journal without accessing any real OS keychain.
+// read the same synthetic journal in a separate test process.
 type runnerSyntheticStateProtector struct{ key [32]byte }
 
 func registerRunnerSyntheticProtection(t *testing.T, root string) {
@@ -45,7 +46,7 @@ func (p *runnerSyntheticStateProtector) SealContext(ctx context.Context, identit
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, err
 	}
-	return aead.Seal(nonce, nonce, plaintext, append([]byte(identity+"\x00"), aad...)), nil
+	return json.Marshal(aead.Seal(nonce, nonce, plaintext, append([]byte(identity+"\x00"), aad...)))
 }
 
 func (p *runnerSyntheticStateProtector) OpenContext(ctx context.Context, identity string, ciphertext, aad []byte) ([]byte, error) {
@@ -56,8 +57,9 @@ func (p *runnerSyntheticStateProtector) OpenContext(ctx context.Context, identit
 	if err != nil {
 		return nil, err
 	}
-	if len(ciphertext) < aead.NonceSize() {
+	var data []byte
+	if json.Unmarshal(ciphertext, &data) != nil || len(data) < aead.NonceSize() {
 		return nil, errors.New("invalid synthetic ciphertext")
 	}
-	return aead.Open(nil, ciphertext[:aead.NonceSize()], ciphertext[aead.NonceSize():], append([]byte(identity+"\x00"), aad...))
+	return aead.Open(nil, data[:aead.NonceSize()], data[aead.NonceSize():], append([]byte(identity+"\x00"), aad...))
 }

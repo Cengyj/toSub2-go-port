@@ -56,7 +56,7 @@ export function useConfirmation() {
   return useContext(ConfirmationContext);
 }
 
-export function ActionMenu({ label = "更多操作", ariaLabel, compact = false, children }) {
+export function ActionMenu({ label = "更多操作", ariaLabel, compact = false, children, triggerRef, disabled = false }) {
   const trigger = useRef(null);
   const menu = useRef(null);
   const [position, setPosition] = useState(null);
@@ -86,8 +86,9 @@ export function ActionMenu({ label = "更多操作", ariaLabel, compact = false,
   return (
     <>
       <button
-        ref={trigger}
+        ref={node => { trigger.current = node; if (typeof triggerRef === "function") triggerRef(node); else if (triggerRef) triggerRef.current = node; }}
         type="button"
+        disabled={disabled}
         className={compact ? "icon-button action-menu-trigger compact" : "secondary-button action-menu-trigger"}
         aria-label={ariaLabel || label}
         title={compact ? label : undefined}

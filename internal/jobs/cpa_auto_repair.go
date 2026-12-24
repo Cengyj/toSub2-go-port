@@ -26,6 +26,14 @@ func isCPAAutomaticRepair(job *Job) bool {
 // configuration for a relogin/upload workflow under the scheduler lock. The
 // console must verify the remote file, recoverable login and current settings.
 func (m *Manager) QueueCPAAutoRepair(id, backend string, values map[string]any, remotePlans ...string) (*Job, error) {
+	frozen, err := freezeCPAAutoRepairValues(values)
+	if err != nil {
+		return nil, err
+	}
+	return m.queueAutoRepair(id, nil, backend, frozen, remotePlans...)
+}
+
+func freezeCPAAutoRepairValues(values map[string]any) (map[string]any, error) {
 	accountID, _ := values["cpaRepairAccountId"].(string)
 	if accountID == "" || accountID != strings.TrimSpace(accountID) || len(accountID) > 512 {
 		return nil, errors.New("CPA 自动修复缺少已核对的远端账号身份")
@@ -39,7 +47,10 @@ func (m *Manager) QueueCPAAutoRepair(id, backend string, values map[string]any, 
 		"cpaConfig":          cloneValue(values["cpaConfig"]),
 		"cpaRepairAccountId": accountID,
 	}
-	return m.queueAutoRepair(id, nil, backend, frozen, remotePlans...)
+	if filename, ok := values["cpaRepairFilename"].(string); ok {
+		frozen["cpaRepairFilename"] = filename
+	}
+	return frozen, nil
 }
 
 func (m *Manager) cpaAutoRepairPolicyReasonLocked(job *Job, grantPlan string, uploading bool) string {
@@ -48,6 +59,9 @@ func (m *Manager) cpaAutoRepairPolicyReasonLocked(job *Job, grantPlan string, up
 	}
 	action := "排队的自动重登"
 	if uploading {
+		if m.findByEmailLocked(job.Email) != job {
+			return automaticUploadOwnerChanged
+		}
 		action = "新授权的自动上传"
 	}
 	policy := m.cpaAutoRepairPolicy
@@ -68,7 +82,7 @@ func (m *Manager) cpaAutoRepairPolicyReasonLocked(job *Job, grantPlan string, up
 // current policy or the frozen remote identity prevented its optional upload.
 var ErrAutoRepairUploadPaused = errors.New("自动修复上传已暂停")
 
-func (m *Manager) pauseCPAAutoRepairUploadLocked(job *Job, reason string) error {
+func (m *Manager) pauseAutoRepairUploadLocked(job *Job, reason string) error {
 	job.AutoRepairSkippedReason = reason
 	job.AutoRepairSyncPaused = true
 	m.persistLocked()
@@ -91,14 +105,14 @@ func (m *Manager) CheckCPAAutoRepairUpload(id, grantPlan, accountID string, curr
 		return nil
 	}
 	if reason := m.cpaAutoRepairPolicyReasonLocked(job, grantPlan, true); reason != "" {
-		return m.pauseCPAAutoRepairUploadLocked(job, reason)
+		return m.pauseAutoRepairUploadLocked(job, reason)
 	}
 	if len(currentRemotePlans) > 0 && (accountplan.AutomaticRepairExcluded(job.PlanType, currentRemotePlans, m.cpaAutoRepairPolicy.ExcludedPlanTypes) || accountplan.AutomaticRepairExcluded(grantPlan, currentRemotePlans, m.cpaAutoRepairPolicy.ExcludedPlanTypes)) {
-		return m.pauseCPAAutoRepairUploadLocked(job, "CPA 当前远端套餐已列入排除范围，已保留新授权并跳过自动上传")
+		return m.pauseAutoRepairUploadLocked(job, "CPA 当前远端套餐已列入排除范围，已保留新授权并跳过自动上传")
 	}
 	expected, _ := job.Input["cpaRepairAccountId"].(string)
 	if expected == "" || accountID != expected {
-		return m.pauseCPAAutoRepairUploadLocked(job, "新授权的账号身份与原 CPA 文件不一致，已保留新授权，请手动核实")
+		return m.pauseAutoRepairUploadLocked(job, "新授权的账号身份与原 CPA 文件不一致，已保留新授权，请手动核实")
 	}
 	return nil
 }
@@ -115,5 +129,5 @@ func (m *Manager) PauseCPAAutoRepairUpload(id, reason string) error {
 	if !isCPAAutomaticRepair(job) {
 		return ErrAutoRepairSuperseded
 	}
-	return m.pauseCPAAutoRepairUploadLocked(job, safeError(errors.New(reason)))
+	return m.pauseAutoRepairUploadLocked(job, safeError(errors.New(reason)))
 }

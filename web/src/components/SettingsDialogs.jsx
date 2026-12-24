@@ -1,7 +1,9 @@
 import React from "react";
 import { Check, CircleAlert, ExternalLink, KeyRound, LoaderCircle, RefreshCw, RotateCcw, Settings2, X } from "lucide-react";
 import { DialogFrame } from "./ui.jsx";
-import { SMS_PROVIDER_EXTERNAL_LINKS, withSmsProviderDefaults, formatSmsCountryName, formatSmsPriceOption, formatSub2ApiProxy } from "../lib/console.js";
+import { Sub2ApiGroupPicker } from "./sub2api-group-picker.jsx";
+import { ProtectedSettingsNotice } from "./protected-settings.jsx";
+import { SMS_PROVIDER_EXTERNAL_LINKS, withSmsProviderDefaults, formatSmsCountryName, formatSmsPriceOption, formatSub2ApiProxy, sub2ApiKeyHelp } from "../lib/console.js";
 
 export function SmsSettingsDialog({
   inline = false,
@@ -16,16 +18,17 @@ export function SmsSettingsDialog({
   updateSmsProviderConfig,
   loadSmsNumberOptions,
   smsSettingsError,
+  protection,
 }) {
   return (
-    <DialogFrame inline={inline} onClose={() => setSmsSettingsOpen(false)} busy={false}>
+    <DialogFrame inline={inline} onClose={() => setSmsSettingsOpen(false)} busy={protection?.saving}>
       <form className="batch-dialog sms-settings-dialog" onSubmit={saveSmsSettings} role={inline ? undefined : "dialog"} aria-modal={inline ? undefined : true} aria-labelledby="sms-settings-title">
         <div className="dialog-header">
           <div>
             <h2 id="sms-settings-title">接码平台配置</h2>
-            <span>配置保存在当前浏览器</span>
+            <span>{protection?.enabled ? "接码配置保存在本机服务" : "配置保存在当前浏览器"}</span>
           </div>
-          <button type="button" className="icon-button" onClick={() => setSmsSettingsOpen(false)} title="关闭">
+          <button type="button" className="icon-button" onClick={() => setSmsSettingsOpen(false)} title="关闭" disabled={protection?.saving}>
             <X size={18} />
           </button>
         </div>
@@ -138,10 +141,11 @@ export function SmsSettingsDialog({
           </div>
         )}
 
+        <ProtectedSettingsNotice state={protection} />
         {smsSettingsError && <div className="dialog-error" role="alert"><CircleAlert size={15} />{smsSettingsError}</div>}
         <div className="dialog-footer">
-          <button type="button" className="cancel-button" onClick={() => setSmsSettingsOpen(false)}>取消</button>
-          <button type="submit" className="primary-button" disabled={!draftSmsProvider.definition}>
+          <button type="button" className="cancel-button" onClick={() => setSmsSettingsOpen(false)} disabled={protection?.saving}>取消</button>
+          <button type="submit" className="primary-button" disabled={!draftSmsProvider.definition || protection?.enabled && !protection.canSave}>
             <Check size={17} />保存配置
           </button>
         </div>
@@ -159,6 +163,7 @@ export function MailSettingsDialog({
   setMailRequestSettingsDraft,
   mailRequestSettingsError,
   token,
+  protection,
 }) {
   return (
     <DialogFrame inline={inline} onClose={() => setMailRequestSettingsOpen(false)} busy={mailRequestSettingsSaving}>
@@ -166,7 +171,7 @@ export function MailSettingsDialog({
         <div className="dialog-header">
           <div>
             <h2 id="mail-request-settings-title">邮件 API 请求配置</h2>
-            <span>配置保存在当前浏览器，请求内容不会写入任务日志</span>
+            <span>{protection?.enabled ? "用于账号操作中的邮件收码请求" : "配置保存在当前浏览器，请求内容不会写入任务日志"}</span>
           </div>
           <button type="button" className="icon-button" onClick={() => setMailRequestSettingsOpen(false)} disabled={mailRequestSettingsSaving} title="关闭">
             <X size={18} />
@@ -221,10 +226,11 @@ export function MailSettingsDialog({
           </label>
         </div>
 
+        <ProtectedSettingsNotice state={protection} />
         {mailRequestSettingsError && <div className="dialog-error" role="alert"><CircleAlert size={15} />{mailRequestSettingsError}</div>}
         <div className="dialog-footer">
           <button type="button" className="cancel-button" onClick={() => setMailRequestSettingsOpen(false)} disabled={mailRequestSettingsSaving}>取消</button>
-          <button type="submit" className="primary-button" disabled={mailRequestSettingsSaving || !token}>
+          <button type="submit" className="primary-button" disabled={mailRequestSettingsSaving || !token || protection?.enabled && !protection.canSave}>
             {mailRequestSettingsSaving ? <LoaderCircle className="spin" size={17} /> : <Check size={17} />}
             保存配置
           </button>
@@ -242,9 +248,11 @@ export function Sub2ApiSettingsDialog({
   setSub2apiSettingsDraft,
   features,
   sub2apiGroups,
+  sub2apiGroupsLoaded = false,
   setSub2ApiGroupChecked,
   sub2apiProxies,
   sub2apiSettingsError,
+  sub2apiOptionsWarning,
   loadSub2ApiOptions,
   sub2apiGroupsLoading,
   token,
@@ -253,6 +261,7 @@ export function Sub2ApiSettingsDialog({
   sub2apiSettingsVerifying = false,
   verifySub2ApiSettings,
   onOpenQuality,
+  protection, applied = true, applySaved,
 }) {
   return (
     <DialogFrame inline={inline} onClose={() => setSub2apiSettingsOpen(false)} busy={sub2apiSettingsSaving}>
@@ -276,51 +285,20 @@ export function Sub2ApiSettingsDialog({
             />
           </label>
           <label className="settings-field wide-settings-field">
-            <span>管理员 API Key</span>
+            <span>受限管理员 API Key</span>
             <input
               type="password"
               value={sub2apiSettingsDraft.adminApiKey}
               onChange={(event) => setSub2apiSettingsDraft((current) => ({ ...current, adminApiKey: event.target.value }))}
-              placeholder="输入 sub2api 管理员 API Key"
-              autoComplete="off"
+              placeholder="adm_sc_…"
+              autoComplete="new-password"
+              spellCheck="false"
+              aria-describedby="sub2api-key-help"
             />
+            <small id="sub2api-key-help" className="settings-field-help">{sub2ApiKeyHelp}{!protection?.enabled && " 当前会话使用此密钥，刷新页面后请重新输入。"}</small>
           </label>
-          <fieldset className="settings-field wide-settings-field sub2api-group-field">
-            <legend>目标号池（可多选）</legend>
-            <section className="sub2api-group-picker" aria-label="目标号池">
-              {sub2apiGroups.length ? sub2apiGroups.map((group) => {
-                const groupId = String(group.id);
-                return (
-                  <label key={group.id} className="sub2api-group-option">
-                    <input
-                      type="checkbox"
-                      checked={sub2apiSettingsDraft.groupIds.includes(groupId)}
-                      onChange={(event) => setSub2ApiGroupChecked(groupId, event.target.checked)}
-                    />
-                    <span>{group.name}</span>
-                    <small>ID: {group.id}</small>
-                  </label>
-                );
-              }) : <div className="sub2api-group-empty">暂无可选号池</div>}
-            </section>
-            <section className="sub2api-group-selection" aria-label="号池选择操作">
-              <span>已选 {sub2apiSettingsDraft.groupIds.length} 个</span>
-              <button
-                type="button"
-                onClick={() => setSub2apiSettingsDraft((current) => ({ ...current, groupIds: sub2apiGroups.map((group) => String(group.id)) }))}
-                disabled={!sub2apiGroups.length || sub2apiGroups.every((group) => sub2apiSettingsDraft.groupIds.includes(String(group.id)))}
-              >
-                全选
-              </button>
-              <button
-                type="button"
-                onClick={() => setSub2apiSettingsDraft((current) => ({ ...current, groupIds: [] }))}
-                disabled={!sub2apiSettingsDraft.groupIds.length}
-              >
-                清空
-              </button>
-            </section>
-          </fieldset>
+          <Sub2ApiGroupPicker groups={sub2apiGroups} selected={sub2apiSettingsDraft.groupIds} loaded={sub2apiGroupsLoaded}
+            onToggle={setSub2ApiGroupChecked} onChange={groupIds => setSub2apiSettingsDraft(current => ({...current, groupIds}))}/>
           <label className="settings-field wide-settings-field">
             <span>代理 IP</span>
             <select
@@ -328,6 +306,7 @@ export function Sub2ApiSettingsDialog({
               onChange={(event) => setSub2apiSettingsDraft((current) => ({ ...current, proxyId: event.target.value }))}
             >
               <option value="">使用账号原配置</option>
+              {sub2apiSettingsDraft.proxyId && !sub2apiProxies.some(proxy => String(proxy.id) === sub2apiSettingsDraft.proxyId) && <option value={sub2apiSettingsDraft.proxyId}>已选代理 #{sub2apiSettingsDraft.proxyId}</option>}
               {sub2apiProxies.map((proxy) => <option key={proxy.id} value={String(proxy.id)}>{formatSub2ApiProxy(proxy)}</option>)}
             </select>
           </label>
@@ -342,27 +321,6 @@ export function Sub2ApiSettingsDialog({
               <option value="session">设备+会话（推荐）</option>
               <option value="full">完全收敛</option>
             </select>
-          </label>
-          <label className="settings-field wide-settings-field">
-            <span>OpenAI 请求时区</span>
-            <input
-              type="text"
-              value={sub2apiSettingsDraft.openaiRequestTimezone}
-              onChange={(event) => setSub2apiSettingsDraft((current) => ({ ...current, openaiRequestTimezone: event.target.value }))}
-              placeholder="America/Los_Angeles"
-              list="sub2api-request-timezones"
-              autoComplete="off"
-              spellCheck="false"
-            />
-            <datalist id="sub2api-request-timezones">
-              <option value="America/Los_Angeles">洛杉矶</option>
-              <option value="America/New_York">纽约</option>
-              <option value="Asia/Shanghai">上海</option>
-              <option value="Asia/Tokyo">东京</option>
-              <option value="Europe/London">伦敦</option>
-              <option value="UTC">UTC</option>
-            </datalist>
-            <small className="settings-field-help">上传和自动重登后同步到账号。支持 IANA 时区名称，留空使用 America/Los_Angeles。</small>
           </label>
           <label className="settings-field">
             <span>并发数</span>
@@ -380,7 +338,7 @@ export function Sub2ApiSettingsDialog({
             <span>负载因子</span>
             <input
               type="number"
-              min="0"
+              min="1"
               max="10000"
               step="1"
               value={sub2apiSettingsDraft.loadFactor}
@@ -412,8 +370,11 @@ export function Sub2ApiSettingsDialog({
             />
           </label>
         </div>
-        <div className="dialog-hint">已有账号更新授权和请求时区并保留其他配置；新账号使用这里的推送参数，未选择号池时使用默认号池。</div>
+        <ProtectedSettingsNotice state={protection} applied={applied} onApply={sub2apiSettingsVerificationRequired ? undefined : applySaved} applyPending={sub2apiSettingsSaving} />
+        <details className="dialog-hint"><summary>上传所需密钥权限</summary><p>为目标号池的 OAuth 账号授予 accounts.create、accounts.credentials 和 accounts.schedule。指定代理或指纹时还需 accounts.network，指定模型映射时还需 accounts.models.write。</p></details>
+        <div className="dialog-hint">手动上传由 Sub2API 按授权身份确认新增或更新。未选择号池时，密钥需要允许未分组账号。请求时区请在目标服务设置。</div>
         {features.accountQuality === true && <p className="dialog-hint">上传前可选执行推理探针；低于阈值或检测失败时是否上传，由服务端统一策略决定。<button type="button" className="text-action" onClick={onOpenQuality}>管理推理探针策略</button></p>}
+        {sub2apiOptionsWarning && <p className="dialog-hint" role="status">{sub2apiOptionsWarning}</p>}
         {sub2apiSettingsError && <div className="dialog-error" role="alert"><CircleAlert size={15} />{sub2apiSettingsError}</div>}
         <div className="dialog-actions sub2api-dialog-actions">
           {sub2apiSettingsVerificationRequired && <button type="button" className="secondary-button" onClick={verifySub2ApiSettings} disabled={sub2apiSettingsVerifying || sub2apiSettingsSaving}>
@@ -424,7 +385,7 @@ export function Sub2ApiSettingsDialog({
           </button>
           <span className="dialog-actions-spacer" />
           <button type="button" className="cancel-button" onClick={() => setSub2apiSettingsOpen(false)} disabled={sub2apiSettingsSaving}>取消</button>
-          <button type="submit" className="primary-button" disabled={sub2apiSettingsSaving || sub2apiSettingsVerificationRequired || sub2apiSettingsVerifying}>
+          <button type="submit" className="primary-button" disabled={sub2apiSettingsSaving || sub2apiSettingsVerificationRequired || sub2apiSettingsVerifying || protection?.enabled && !protection.canSave}>
             {sub2apiSettingsSaving ? <LoaderCircle className="spin" size={16} /> : <Check size={16} />}保存配置
           </button>
         </div>

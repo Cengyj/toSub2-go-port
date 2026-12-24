@@ -5,7 +5,23 @@ import { PlanBadge } from "./PlanBadge.jsx";
 import { DialogFrame, useConfirmation } from "./ui.jsx";
 import { AccountExpirationEditor } from "./account-expiration.jsx";
 import { getInsightExpirationJob } from "../lib/accountInsights.js";
+import { sameAccountRecord } from "../lib/accountSubject.js";
+import { hasAccountExpirationMetadata } from "../lib/accountExpiration.js";
 import "./account-actions.css";
+
+function validateAccountInfo(value, job) {
+  const object = item => item !== null && typeof item === "object" && !Array.isArray(item);
+  const textFields = ["id", "email", "password", "totpSecret", "mailApiUrl", "mailRequestMethod", "mailRequestBody", "proxyUrl"];
+  if (!object(value) || textFields.some(key => typeof value[key] !== "string")
+    || !sameAccountRecord(value, job)
+    || !["local-store", "none"].includes(value.credentialSource)
+    || value.totpStatus !== (value.totpSecret ? "saved" : "none")
+    || !object(value.mailRequestHeaders) || Object.values(value.mailRequestHeaders).some(header => typeof header !== "string")
+    || value.credentialSource === "none" && (["password", "totpSecret", "mailApiUrl", "mailRequestMethod", "mailRequestBody", "proxyUrl"].some(key => value[key] !== "") || Object.keys(value.mailRequestHeaders).length)) {
+    throw new Error("账号资料响应不完整或与当前账号不一致，请重新读取。不能据此判断凭据是否已保存。");
+  }
+  return value;
+}
 
 function VisibilityIcon({ hidden }) {
   return <svg width={14} height={14} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" /><circle cx="12" cy="12" r="3" />{hidden && <path d="m3 3 18 18" />}</svg>;
@@ -84,9 +100,10 @@ function AccountCredentialCopyButton({ value, onCopyError }) {
   </>;
 }
 
-export function AccountInfoDialog({ job, token, onClose, onExpirationSaved, insightSnapshot }) {
+export function AccountInfoDialog({ job, token, onClose, onExpirationSaved, insightSnapshot, recordChanged = false }) {
   const confirm = useConfirmation();
-  const [info, setInfo] = useState(null);
+  const [privateInfo, setInfo] = useState(null);
+  const info = recordChanged ? null : privateInfo;
   const [error, setError] = useState("");
   const [copyError, setCopyError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -102,6 +119,12 @@ export function AccountInfoDialog({ job, token, onClose, onExpirationSaved, insi
   const request = useRef(null);
   const closed = useRef(false);
   useEffect(() => {
+    if (recordChanged) {
+      setLoading(false);
+      setInfo(null);
+      setMetadataError("账号记录已变化，请关闭后从当前列表重新打开。");
+      return;
+    }
     let active = true;
     const controller = new AbortController();
     request.current = controller;
@@ -115,7 +138,9 @@ export function AccountInfoDialog({ job, token, onClose, onExpirationSaved, insi
     void (async () => {
       try {
         const current = await apiFetch(token, `/api/jobs/${encodeURIComponent(job.id)}`, { signal: controller.signal, cache: "no-store" });
-        if (!current || current.id !== job.id) throw new Error("账号到期资料响应不完整，请重新读取。");
+        if (!hasAccountExpirationMetadata(current) || !sameAccountRecord(current, job)) {
+          throw new Error("账号记录已变化或到期资料不完整，请重新读取。");
+        }
         if (active && !closed.current) {
           setMetadata(current);
           setMetadataRevision((value) => value + 1);
@@ -123,14 +148,21 @@ export function AccountInfoDialog({ job, token, onClose, onExpirationSaved, insi
           onExpirationSaved?.(current);
         }
       } catch (requestError) {
-        if (active && !closed.current) setMetadataError(requestError.name === "AbortError" ? "读取到期资料超时，请重试。" : requestError.message);
+        clearTimeout(timeout);
+        if (active && !closed.current) {
+          setMetadataError(requestError.name === "AbortError" ? "读取到期资料超时，请重试。" : requestError.message);
+          setLoading(false);
+        }
+        return;
       } finally {
         if (active && !closed.current) setMetadataLoading(false);
       }
       if (!active || closed.current) return;
       try {
-        const data = await apiFetch(token, `/api/jobs/${encodeURIComponent(job.id)}/account-info`, { signal: controller.signal, cache: "no-store" });
-        if (active && !closed.current) setInfo(data);
+        const data = await apiFetch(token, `/api/jobs/${encodeURIComponent(job.id)}/account-info`, {
+          signal: controller.signal, cache: "no-store", headers: { "X-Account-Created-At": job.createdAt },
+        });
+        if (active && !closed.current) setInfo(validateAccountInfo(data, job));
       } catch (requestError) {
         if (active && !closed.current) setError(requestError.name === "AbortError" ? "读取账号信息超时，请重试。" : requestError.message);
       } finally {
@@ -139,13 +171,13 @@ export function AccountInfoDialog({ job, token, onClose, onExpirationSaved, insi
       }
     })();
     return () => { active = false; clearTimeout(timeout); controller.abort(); };
-  }, [job.id, token, revision]);
+  }, [job.id, job.email, job.createdAt, token, revision, recordChanged]);
 
   async function discardExpiration() {
     return !expirationDirty || await confirm("到期时间的修改尚未保存，确认放弃本次修改吗？", {title: "放弃未保存的到期时间？", confirmLabel: "放弃更改"});
   }
   async function refresh() {
-    if (saving.current || (!expirationUncertain && !await discardExpiration())) return;
+    if (recordChanged || saving.current || (!expirationUncertain && !await discardExpiration())) return;
     setRevision((value) => value + 1);
   }
   async function close() {
@@ -166,10 +198,10 @@ export function AccountInfoDialog({ job, token, onClose, onExpirationSaved, insi
         <div className="account-dialog-heading"><span className="account-dialog-icon" aria-hidden="true"><UserRound size={21} /></span><div><h2 id="account-info-title">账号信息</h2><p>{job.email}</p></div></div>
         <button type="button" className="icon-button" onClick={close} disabled={expirationSaving} aria-label="关闭账号信息"><X size={18} /></button>
       </div>
-      <div className="account-info-meta"><PlanBadge value={job.planType} /><span><ShieldCheck size={13} aria-hidden="true" />当前保存的资料</span><div className="account-info-meta-actions">{info && <AccountCredentialCopyButton value={accountCredential} onCopyError={setCopyError} />}<button type="button" className="account-info-refresh" onClick={refresh} disabled={loading || expirationSaving}><RefreshCw size={13} className={loading ? "spin" : ""} />刷新</button></div></div>
+      <div className="account-info-meta"><PlanBadge value={job.planType} /><span><ShieldCheck size={13} aria-hidden="true" />当前保存的资料</span><div className="account-info-meta-actions">{info && <AccountCredentialCopyButton value={accountCredential} onCopyError={setCopyError} />}<button type="button" className="account-info-refresh" onClick={refresh} disabled={recordChanged || loading || expirationSaving}><RefreshCw size={13} className={loading ? "spin" : ""} />刷新</button></div></div>
       {metadataError && <p className="dialog-error" role="alert"><CircleAlert size={14} />到期资料未能刷新：{metadataError}</p>}
       {expirationUncertain && <p className="expiration-verification-notice" role="status">上次保存的持久化结果尚未确认。重新读取仅显示服务当前记录，不代表已确认磁盘保存成功；核对后可明确重新保存。</p>}
-      <AccountExpirationEditor key={metadataRevision} job={getInsightExpirationJob(metadata, insightSnapshot)} token={token} refreshing={metadataLoading} allowUnchangedSave={expirationUncertain} onRefresh={refresh} onUncertainChange={setExpirationUncertain} onDirtyChange={setExpirationDirty} onBusyChange={(value) => { saving.current = value; setExpirationSaving(value); }} onSaved={(updatedJob) => {
+      <AccountExpirationEditor key={metadataRevision} job={getInsightExpirationJob(metadata, insightSnapshot)} token={token} refreshing={recordChanged || metadataLoading || !!metadataError} allowUnchangedSave={expirationUncertain} onRefresh={refresh} onUncertainChange={setExpirationUncertain} onDirtyChange={setExpirationDirty} onBusyChange={(value) => { saving.current = value; setExpirationSaving(value); }} onSaved={(updatedJob) => {
         setMetadata(updatedJob);
         onExpirationSaved?.(updatedJob);
       }} />

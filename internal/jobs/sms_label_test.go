@@ -11,6 +11,9 @@ func TestSMSLabelPreservesServiceIdentifierAndRemovesKnownSecrets(t *testing.T) 
 	if got := SanitizeSMSServiceLabel("121949"); got != "121949" {
 		t.Fatal("numeric supplier ID was treated as a verification code")
 	}
+	if got := SanitizeSMSServiceLabel("Luban 121949"); got != "Luban 121949" {
+		t.Fatal("label with a supplier name and ID was altered")
+	}
 	if got := SanitizeSMSServiceLabel("Fixture Country / fixture-provider-secret", "fixture-provider-secret"); strings.Contains(got, "fixture-provider-secret") || !strings.Contains(got, "Fixture Country") {
 		t.Fatal("provider credential was not safely removed from its display label")
 	}

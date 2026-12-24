@@ -24,16 +24,16 @@ func TestBatchImportExpiryKeepsCredentialFieldsAndLegacyFormats(t *testing.T) {
 		{"legacy-totp-url", "expiry@example.test----fixture-password----JBSWY3DPEHPK3PXP----https://mail.example.test/messages", "fixture-password", "JBSWY3DPEHPK3PXP", "https://mail.example.test/messages", "", "", false},
 		{"legacy-password", "expiry@example.test----16.30", "16.30", "", "", "", "", false},
 		{"base32-password", "expiry@example.test----ABCDEFGHIJKLMNOP----JBSWY3DPEHPK3PXP----16.30", "ABCDEFGHIJKLMNOP", "JBSWY3DPEHPK3PXP", "", "", "2026-10-18T08:30:00Z", false},
-		{"post-mail", "expiry@example.test----fixture-password----fixture-body----JBSWY3DPEHPK3PXP----16.30", "fixture-password", "JBSWY3DPEHPK3PXP", "https://mail.example.test/post", "fixture-body", "2026-10-18T08:30:00Z", true},
-		{"post-mail-month-day", "expiry@example.test----fixture-password----fixture-body----JBSWY3DPEHPK3PXP----7-18 8:00", "fixture-password", "JBSWY3DPEHPK3PXP", "https://mail.example.test/post", "fixture-body", "2026-07-18T00:00:00Z", true},
-		{"legacy-post-body", "expiry@example.test----fixture-password----JBSWY3DPEHPK3PXP----16.30", "fixture-password", "JBSWY3DPEHPK3PXP", "https://mail.example.test/post", "16.30", "", true},
+		{"post-mail", "expiry@example.test----fixture-password----fixture-body----JBSWY3DPEHPK3PXP----16.30", "fixture-password", "JBSWY3DPEHPK3PXP", "", "fixture-body", "2026-10-18T08:30:00Z", true},
+		{"post-mail-month-day", "expiry@example.test----fixture-password----fixture-body----JBSWY3DPEHPK3PXP----7-18 8:00", "fixture-password", "JBSWY3DPEHPK3PXP", "", "fixture-body", "2026-07-18T00:00:00Z", true},
+		{"legacy-post-body", "expiry@example.test----fixture-password----JBSWY3DPEHPK3PXP----16.30", "fixture-password", "JBSWY3DPEHPK3PXP", "", "16.30", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := mailRequestConfig{}
+			format := ""
 			if tc.post {
-				cfg.Method, cfg.URL = http.MethodPost, "https://mail.example.test/post"
+				format = "mail-post"
 			}
-			entries, err := parseBatchEntriesAt(tc.line, "", nil, cfg, "Asia/Shanghai", now)
+			entries, err := parseBatchEntriesAt(tc.line, "", nil, format, "Asia/Shanghai", now)
 			if err != nil || len(entries) != 1 {
 				t.Fatalf("parse failed: %v", err)
 			}

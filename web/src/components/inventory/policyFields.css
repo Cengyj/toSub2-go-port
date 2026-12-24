@@ -1,0 +1,83 @@
+.inventory-rule-fields {
+  min-width: 0; margin: 0; padding: 0; border: 0;
+  font-size: 13px; line-height: 1.5; color: var(--policy-ink);
+}
+.inventory-rule-fields small, .inventory-rule-triggers header p {
+  color: var(--text-secondary); font-size: 12px; font-weight: 400; line-height: 1.55;
+}
+.inventory-rule-basics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 32px; padding: 15px 0; }
+.inventory-rule-basics > .inventory-rule-switch { grid-column: 1 / -1; }
+.inventory-rule-section-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; padding-top: 16px; }
+.inventory-rule-section-heading h3, .inventory-rule-section-heading p { margin: 0; }
+.inventory-rule-section-heading h3 { font-size: 14px; font-weight: 500; color: var(--policy-heading); }
+.inventory-rule-section-heading p { font-size: 12px; color: var(--text-secondary); }
+.inventory-rule-switch, .inventory-rule-source { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; }
+.inventory-rule-copy { display: grid; gap: 4px; min-width: 0; }
+.inventory-rule-switch { cursor: pointer; }
+.inventory-rule-switch:has(input:disabled) { cursor: default; }
+.inventory-rule-switch .totp-option-switch { flex: none; }
+.inventory-rule-switch input:focus-visible + span { outline: 2px solid var(--primary-color); outline-offset: 3px; }
+.inventory-rule-fields .inventory-rule-source select {
+  flex: 0 1 auto; width: auto; max-width: 100%; min-height: 36px; padding-inline: 8px;
+  color: inherit; background: var(--floating-surface); font-size: 13px; font-weight: 400;
+}
+.inventory-rule-triggers { padding: 16px 0 18px; border-top: 1px solid var(--policy-rule); }
+.inventory-rule-triggers header > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 12px; margin-bottom: 12px; }
+.inventory-rule-triggers header h3, .inventory-rule-triggers header p { margin: 0; }
+.inventory-rule-triggers header h3 { color: var(--policy-heading); font-size: 14px; font-weight: 500; }
+.inventory-rule-conditions {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 12px 0; border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--bg-tertiary) 22%, var(--floating-surface));
+  border: 1px solid var(--policy-rule);
+}
+.inventory-rule-condition { display: grid; grid-template-rows: auto 1fr; align-content: start; gap: 8px; min-width: 0; padding: 0 14px; }
+.inventory-rule-condition + .inventory-rule-condition { border-inline-start: 1px solid var(--policy-rule); }
+.inventory-rule-condition .inventory-rule-switch { min-height: 30px; font-weight: 500; }
+.inventory-rule-conditions .inventory-rule-advance { grid-column: 1 / -1; border-inline-start: 0; border-top: 1px solid var(--policy-rule); margin-top: 14px; padding-top: 14px; }
+.inventory-rule-advance-details { display: grid; gap: 8px; min-width: 0; }
+.inventory-rule-advance-inputs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 28px; }
+.inventory-rule-advance-limit, .inventory-rule-advance-note { margin: 0; font-size: 12px; line-height: 1.6; }
+.inventory-rule-advance-note { color: var(--text-secondary); }
+.inventory-rule-value:has(input:disabled) { opacity: .65; }
+.inventory-rule-number { display: grid; grid-template-columns: minmax(0, 1fr) 124px; align-content: start; align-items: center; gap: 4px 10px; min-width: 0; }
+.inventory-rule-number > small { grid-column: 1 / -1; }
+.inventory-rule-value {
+  display: flex; align-items: center; gap: 5px; min-width: 0; padding: 0 9px;
+  border: 1px solid var(--border-primary); background: var(--floating-surface); border-radius: var(--radius-md);
+}
+.inventory-rule-value:focus-within { border-color: var(--primary-color); box-shadow: var(--focus-ring); }
+.inventory-rule-value > span { flex: none; color: var(--text-secondary); font-size: 12px; }
+.inventory-rule-fields .inventory-rule-value input[type=number] {
+  width: 100%; min-width: 0; min-height: 34px; padding: 4px 0;
+  border: 0; border-radius: 0; outline: 0; box-shadow: none; background: transparent;
+  font-size: 13px; font-weight: 400; font-variant-numeric: tabular-nums; color: inherit; appearance: textfield;
+}
+.inventory-rule-value input::-webkit-inner-spin-button, .inventory-rule-value input::-webkit-outer-spin-button { margin: 0; -webkit-appearance: none; }
+.inventory-rule-more { border-top: 1px solid var(--policy-rule); min-width: 0; }
+.inventory-rule-more > summary {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto 15px; align-items: center; gap: 2px 10px;
+  min-height: 46px; padding: 6px 0; color: var(--policy-heading); font-weight: 500; cursor: pointer; list-style: none;
+}
+.inventory-rule-more > summary::-webkit-details-marker { display: none; }
+.inventory-rule-more > summary:hover { color: var(--text-primary); }
+.inventory-rule-more > summary:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; border-radius: var(--radius-sm); }
+.inventory-rule-more > summary svg { color: var(--text-secondary); }
+.inventory-rule-more[open] > summary svg { transform: rotate(180deg); }
+.inventory-rule-settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 16px 32px; padding: 5px 0 18px; }
+.inventory-rule-fields .inventory-rule-limit-note { margin: 0 0 12px; color: var(--amber); font-size: 12px; line-height: 1.5; }
+@container policy (max-width: 720px) {
+  .inventory-rule-basics, .inventory-rule-settings { grid-template-columns: minmax(0, 1fr); }
+  .inventory-rule-basics { gap: 12px; }
+  .inventory-rule-conditions { grid-template-columns: minmax(0, 1fr); padding: 0 13px; }
+  .inventory-rule-condition { padding: 10px 0; }
+  .inventory-rule-condition + .inventory-rule-condition { border-inline-start: 0; border-top: 1px solid var(--policy-rule); }
+  .inventory-rule-conditions .inventory-rule-advance { margin-top: 0; padding-top: 12px; }
+  .inventory-rule-advance-inputs { grid-template-columns: minmax(0, 1fr); }
+}
+@container policy (max-width: 420px) {
+  .inventory-rule-source { display: grid; gap: 6px; }
+  .inventory-rule-fields .inventory-rule-source select { width: 100%; }
+  .inventory-rule-more > summary { grid-template-columns: minmax(0, 1fr) 15px; padding-block: 10px; }
+  .inventory-rule-more > summary small { grid-column: 1; }
+  .inventory-rule-more > summary svg { grid-column: 2; grid-row: 1 / 3; }
+}

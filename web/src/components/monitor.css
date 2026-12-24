@@ -1,0 +1,376 @@
+/* The monitor is scoped to its own workspace, including the collapsed-sidebar view. */
+/* Keep the target locked to the same edge when the history fits on one screen. */
+@media (min-width: 960px) {
+  html:has(.monitor-page) { scrollbar-gutter: stable; }
+}
+.monitor-page {
+  container: monitor / inline-size;
+  --monitor-pad: clamp(16px, 1.6vw, 22px);
+  --monitor-gap: clamp(16px, 1.4vw, 20px);
+  max-width: 1280px;
+  margin-inline: auto;
+}
+.monitor-selectors, .monitor-toolbar, .monitor-tabs, .monitor-service, .monitor-live-actions {
+  display: flex;
+  align-items: center;
+}
+.monitor-toolbar { justify-content: space-between; gap: 12px 24px; flex-wrap: wrap; margin-bottom: var(--monitor-gap); }
+.monitor-service { gap: 12px; flex-wrap: wrap; }
+.monitor-service-caption { font-size: 12px; color: var(--text-secondary); }
+.monitor-selectors {
+  padding: 3px;
+  gap: 2px;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  background: var(--floating-surface);
+}
+.monitor-target-field { position: relative; display: grid; }
+.monitor-target-field input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  margin: 0;
+  cursor: pointer;
+}
+.monitor-target-field span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-width: 85px;
+  padding: 5px 13px;
+  border-radius: 9px;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 550;
+  color: var(--text-secondary);
+  transition: background-color .15s, color .15s;
+}
+.monitor-target-field input:enabled:not(:checked):hover + span { color: var(--text-primary); background: var(--bg-primary); }
+.monitor-target-field input:checked + span {
+  color: var(--floating-surface);
+  background: color-mix(in srgb, var(--text-primary) 86%, var(--floating-surface));
+  box-shadow: var(--shadow);
+}
+.monitor-target-field input:disabled { cursor: default; }
+.monitor-target-field input:disabled + span { opacity: .6; }
+.monitor-live-actions { flex-wrap: wrap; gap: 9px; margin-top: 3px; }
+.monitor-live-actions button { flex: 1 0 auto; min-height: 34px; padding: 7px 10px; font-size: 12px; }
+.monitor-review-link { display: flex; justify-content: flex-end; margin-bottom: 12px; }
+.monitor-review-link button { display: flex; align-items: center; gap: 4px; }
+@container monitor (width < 530px) {
+  .monitor-service { width: 100%; justify-content: space-between; gap: 6px; }
+  .monitor-target-field span { min-width: 70px; padding-inline: 9px; }
+}
+.monitor-page .inventory-actions, .monitor-page .inventory-pager, .monitor-page .inventory-copy {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.monitor-page .inventory-copy { display: inline-flex; font-size: 12px; }
+.monitor-page .inventory-actions { font-size: 12px; }
+.monitor-page .inventory-notice { color: var(--text-secondary); overflow-wrap: anywhere; line-height: 1.6; }
+.monitor-page .inventory-notice.warning { color: var(--amber); }
+.monitor-page .policy-command :is(select, input[type=search]) {
+  min-width: 0;
+  font: inherit;
+  color: var(--text-primary);
+  background: var(--bg-input);
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-md);
+  padding: 6px 9px;
+}
+.monitor-page .policy-command select:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+.monitor-tabs { gap: 18px; }
+.monitor-tabs button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 2px; min-height: 36px;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.monitor-tabs button:hover, .monitor-tabs button.active { color: var(--text-primary); }
+.monitor-tabs button.active { font-weight: 600; }
+.monitor-tabs button.active::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 2px;
+  background: var(--text-secondary);
+  border-radius: 2px;
+}
+.monitor-tabs button.active svg { color: var(--text-secondary); }
+.monitor-tabs button:focus-visible, .monitor-target-field input:focus-visible + span {
+  outline: 2px solid var(--text-secondary);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+/* Reserve space for the draft dot without shifting the records tab. */
+.monitor-tabs button:first-child { padding-right: 12px; }
+.monitor-tabs button:first-child::after { right: 10px; }
+.monitor-tab-draft { position: absolute; top: 8px; right: 1px; width: 6px; height: 6px; border-radius: 50%; background: var(--amber); }
+.monitor-view-summary { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; color: var(--text-secondary); font-size: 12px; line-height: 1.6; }
+.monitor-view-summary p { margin: 0; color: var(--amber); }
+.monitor-view-summary p:empty { display: none; }
+
+/* One editor. The connection and saved state sit beside the draft. */
+.monitor-page .policy-command {
+  --policy-heading: var(--text-primary);
+  --policy-ink: var(--text-primary);
+  --policy-muted: var(--text-secondary);
+  --policy-pad: var(--monitor-pad);
+  --policy-rule: var(--border-color);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: var(--monitor-gap);
+  border: 0;
+  background: transparent;
+}
+.monitor-page .policy-context { min-width: 0; display: grid; gap: var(--monitor-gap); align-content: start; }
+.monitor-pipeline, .monitor-page :is(.policy-sheet, .policy-editor-section, .policy-workspace, .policy-operations) {
+  min-width: 0;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  background: var(--floating-surface);
+}
+@container monitor (min-width: 940px) {
+  .monitor-page .policy-command { grid-template-columns: minmax(0, 1fr) clamp(294px, 30cqi, 356px); align-items: stretch; }
+  .monitor-page .policy-context { grid-column: 2; grid-row: 1; }
+  /* Keep the two action areas on the same baseline as status and form content change. */
+  .monitor-page .policy-context:not(:only-child) { grid-template-rows: auto auto max-content; align-content: stretch; }
+  /* Expanded rules can add several hundred pixels. Keep the card contents compact. */
+  .monitor-page .policy-command:has(.inventory-rule-more[open]) .policy-context { align-content: space-between; }
+  .monitor-page .policy-sheet { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .monitor-page .policy-editor-section:not([hidden]) { grid-column: 1; grid-row: 1; display: grid; grid-template-columns: minmax(0, 1fr); }
+  .monitor-page .policy-editor-form { display: flex; flex-direction: column; }
+  .monitor-page .policy-editor-footer { margin-top: auto; }
+  .monitor-page .policy-workspace, .monitor-page .policy-context:only-child { grid-column: 1 / -1; }
+}
+
+.monitor-pipeline { display: grid; gap: 11px; padding: 18px 20px; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.monitor-live-heading, .monitor-live-label, .monitor-live-state, .monitor-live-times > div, .monitor-live-times dt,
+.monitor-live-heading .text-action, .monitor-repair-summary > summary {
+  display: flex; align-items: center; gap: 8px;
+}
+.monitor-live-heading { flex-wrap: wrap; justify-content: space-between; }
+.monitor-live-label { color: var(--text-primary); font-size: 15px; font-weight: 600; }
+.monitor-live-state { gap: 5px; font-size: 12px; color: var(--text-secondary); }
+.monitor-live-state strong { font-weight: 500; }
+.monitor-live-state.enabled { color: var(--success); }
+.monitor-live-state.warning { color: var(--amber); }
+.monitor-live-heading .text-action { font-size: 12px; gap: 4px; }
+.monitor-live-times { display: grid; gap: 9px; margin: 0; padding-top: 12px; border-top: 1px solid var(--border-color); }
+.monitor-live-times > div { justify-content: space-between; align-items: baseline; }
+.monitor-live-times dt { color: var(--text-secondary); flex: none; }
+.monitor-live-times dd { margin: 0; color: var(--text-primary); text-align: right; font-variant-numeric: tabular-nums; }
+.monitor-repair-summary, .monitor-pipeline-children, .monitor-pipeline .monitor-field-help { color: var(--text-secondary); font-size: 12px; margin: 0; }
+.monitor-repair-summary > summary { justify-content: space-between; cursor: pointer; }
+.monitor-repair-summary[open] > summary svg { transform: rotate(180deg); }
+.monitor-repair-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 6px 18px; margin: 10px 0; }
+.monitor-repair-metrics > div { display: flex; justify-content: space-between; gap: 8px; }
+.monitor-repair-metrics dd { margin: 0; font-variant-numeric: tabular-nums; color: var(--text-primary); }
+/* The summary always precedes the paginated history, including its empty state. */
+.monitor-record-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin-bottom: var(--monitor-gap);
+  background: var(--floating-surface);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+}
+.monitor-record-overview:empty { display: none; }
+.monitor-record-overview .insight-monitor.embedded {
+  min-width: 0;
+  padding: 16px var(--monitor-pad);
+  margin: 0;
+}
+.monitor-record-overview .monitor-record-heading { margin-bottom: 14px; }
+.monitor-record-overview .monitor-record-heading h3 { font-size: 15px; }
+.monitor-record-overview .monitor-record-heading p { margin-top: 4px; font-size: 12px; color: var(--text-secondary); }
+.monitor-record-overview .monitor-record-heading button { font-size: 12px; min-height: 30px; }
+.monitor-record-overview .insight-monitor-state { gap: 8px 20px; line-height: 1.65; }
+.monitor-record-overview .insight-monitor-state strong { font-weight: 500; }
+.monitor-record-overview .monitor-metrics { gap: 12px; padding-top: 12px; margin-top: 12px; border-top: 1px solid var(--border-color); }
+.monitor-record-overview .monitor-metrics > div { border: 0; border-radius: 0; background: none; padding: 0; }
+.monitor-record-overview .monitor-metrics strong { font-size: 20px; line-height: 1.3; }
+.monitor-record-overview .monitor-metrics span { margin-top: 4px; color: var(--text-secondary); font-size: 12px; }
+.monitor-record-overview .monitor-legacy-result {
+  grid-column: 1 / -1;
+  background: transparent;
+  box-shadow: none;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+}
+.monitor-record-overview .insight-monitor + .monitor-legacy-result { border-top: 1px solid var(--border-color); }
+.monitor-record-overview .monitor-legacy-result > summary {
+  padding: 12px var(--monitor-pad);
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.monitor-record-overview .monitor-legacy-result > summary > span { font-size: 12px; color: inherit; font-variant-numeric: tabular-nums; }
+.monitor-record-overview .monitor-legacy-result[open] > summary svg { transform: rotate(180deg); }
+@container monitor (min-width: 865px) {
+  .monitor-record-overview .insight-monitor.embedded { padding-block: 18px; }
+  .monitor-record-overview .monitor-record-heading { margin-bottom: 12px; }
+  .monitor-record-overview .monitor-record-heading > div { display: flex; align-items: baseline; gap: 14px; }
+  .monitor-record-overview .monitor-record-heading p { margin: 0; }
+  .monitor-record-overview .monitor-query-body { display: grid; grid-template-columns: minmax(282px, 34%) 1fr; align-items: center; gap: 18px; }
+  .monitor-record-overview .monitor-query-body .insight-monitor-state { align-content: center; gap: 6px 18px; }
+  .monitor-record-overview .insight-monitor-state span:first-of-type { order: 1; width: 100%; }
+  .monitor-record-overview .monitor-query-body .monitor-metrics { grid-column: 2; grid-row: 1; margin: 0; padding: 0; border: 0; gap: 0; }
+  .monitor-record-overview .monitor-query-body .monitor-metrics > div { padding-inline: 12px; border-inline-start: 1px solid var(--border-color); text-align: center; }
+  .monitor-record-overview .monitor-query-body .insight-warning { grid-column: 1 / -1; margin: 0; }
+}
+
+.monitor-page .policy-target-bar {
+  grid-template-areas: "target actions" "connection connection";
+  grid-template-columns: minmax(0, 1fr) auto;
+  padding: 16px 20px;
+  gap: 12px;
+}
+.monitor-page .policy-target-line h2 { font-weight: 600; }
+.monitor-page .policy-target-actions { gap: 6px; }
+.monitor-page .policy-target-actions .secondary-button { min-height: 30px; border: 0; color: var(--text-secondary); font-size: 12px; padding: 4px 6px; }
+.monitor-page .policy-target-actions .icon-button { width: 30px; height: 30px; min-height: 30px; background: transparent; }
+.monitor-page .policy-target-actions button:hover:enabled { background: var(--bg-hover); }
+.monitor-page .policy-connection.inventory-connection { gap: 7px 10px; font-size: 13px; }
+.monitor-page .policy-target-url { order: 1; width: 100%; font-size: 12px; color: var(--text-secondary); }
+.monitor-page .policy-target-hint { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; padding: 12px 20px 0; }
+.monitor-page .policy-target-hint > * { margin-inline-start: 0; }
+.monitor-page .policy-current-section { padding: 16px 20px 20px; }
+.policy-snapshot-title { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.policy-snapshot-title h3 { margin: 0; font-size: 13px; font-weight: 600; }
+.policy-snapshot-title span { font-size: 12px; color: var(--text-secondary); }
+.monitor-page .policy-current-heading { display: block; }
+.monitor-page .policy-current-details { display: grid; gap: 10px; font-size: 13px; line-height: 1.5; }
+.monitor-page .policy-current-details > div { justify-content: space-between; }
+.monitor-page .policy-current-details dd { overflow-wrap: anywhere; }
+.monitor-page .policy-saved-rule dd { display: inline-flex; align-items: center; gap: 7px; color: var(--text-secondary); }
+.policy-saved-rule dd::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--text-tertiary); }
+.monitor-page .policy-saved-rule dd[data-enabled="true"] { color: var(--success); }
+.policy-saved-rule dd[data-enabled="true"]::before { background: currentColor; }
+.monitor-page .policy-operations { padding: 17px 20px 19px; overflow-wrap: anywhere; }
+.monitor-page .policy-operation-row h2 { font-size: 15px; font-weight: 600; }
+.monitor-page .policy-operation-row p { margin-top: 7px; }
+.monitor-page .policy-operations .inventory-notice { font-size: 12px; margin: 10px 0 0; }
+.monitor-page .policy-operations .policy-op-buttons { gap: 9px; }
+.monitor-page .policy-operations .policy-op-buttons button { min-height: 34px; padding-inline: 10px; }
+@container monitor (min-width: 940px) {
+  .monitor-page .monitor-pipeline { padding-block: 16px; gap: 9px; }
+  .monitor-page .monitor-live-times { padding-top: 10px; gap: 8px; }
+  .monitor-page .policy-target-bar { padding-block: 14px; row-gap: 10px; }
+  .monitor-page .policy-current-section { padding-block: 14px 16px; }
+  .monitor-page .policy-current-details { gap: 8px; }
+  .monitor-page .policy-operations { padding-block: 15px; }
+  .monitor-page .policy-operations .policy-operation-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .monitor-page .policy-operations .policy-op-buttons button { flex: 1 0 auto; }
+}
+@container monitor (min-width: 670px) and (width < 940px) {
+  .monitor-page .policy-command { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .monitor-page .policy-context { display: contents; }
+  .monitor-page .policy-context :is(.monitor-pipeline, .policy-sheet) { align-self: stretch; }
+  .monitor-page .policy-context .monitor-pipeline { padding-block: 16px; gap: 10px; align-content: center; }
+  .monitor-page .policy-context .monitor-live-times { gap: 8px; padding-top: 10px; }
+  .monitor-page .policy-current-section { padding-block: 12px 16px; }
+  .monitor-page .policy-current-details { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-top: 8px; }
+  .monitor-page .policy-saved-rule { gap: 10px; }
+  .monitor-page :is(.policy-editor-section, .policy-operations, .policy-workspace) { grid-column: 1 / -1; }
+  .monitor-page .policy-editor-section { grid-row: 2; }
+}
+.monitor-page .policy-preview-panel { overflow-wrap: anywhere; }
+.monitor-page .policy-editor-section { padding-block: 0; container: editor / inline-size; }
+.monitor-page .inventory-rule-fields { line-height: 1.55; }
+.monitor-page .inventory-rule-fields small, .monitor-toggle-copy small { font-size: 12px; color: var(--text-secondary); font-weight: 400; line-height: 1.6; }
+.monitor-schedule, .monitor-relogin, .monitor-page .inventory-rule-basics {
+  min-width: 0;
+  display: grid;
+  align-items: start;
+  gap: 16px 24px;
+  padding-block: 17px;
+}
+.monitor-schedule, .monitor-relogin { grid-template-columns: minmax(0, 1fr); border-bottom: 1px solid var(--border-color); }
+.monitor-relogin { padding-bottom: 0; }
+.monitor-auto-toggle { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 18px; cursor: pointer; }
+.monitor-toggle-copy { display: grid; gap: 5px; }
+.monitor-toggle-copy strong, .monitor-page .inventory-rule-basics > .inventory-rule-switch .inventory-rule-copy > span {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--text-primary);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.monitor-page .totp-option-switch input:checked + span { background: var(--success); border-color: var(--success); }
+.monitor-page .totp-option-switch input:checked + span::after { background: var(--bg-secondary); }
+.monitor-page .totp-option-switch input:focus-visible + span { outline: 2px solid var(--primary-color); outline-offset: 3px; }
+.monitor-auto-toggle:has(input:disabled) { cursor: default; }
+.monitor-capability-note { display: flex; align-items: start; gap: 8px; margin: 0; padding: 9px 12px; background: var(--amber-soft); border-radius: 7px; font-size: 12px; line-height: 1.6; color: var(--amber); }
+.monitor-capability-note > svg { margin-top: 2px; }
+.monitor-relogin-settings { padding: 4px 0 16px; }
+.monitor-page .monitor-field-help, .monitor-page .monitor-plan-toolbar, .monitor-page .monitor-plan-toolbar button { font-size: 12px; color: var(--text-secondary); }
+.monitor-page .monitor-plan-option .plan-option-content .plan-badge {
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 11px;
+}
+.monitor-page .monitor-plan-options { grid-template-columns: repeat(auto-fit, minmax(min(119px,100%),1fr)); }
+
+.monitor-schedule .inventory-rule-number, .monitor-relogin-settings > .inventory-rule-number { gap: 3px 14px; }
+.monitor-schedule .inventory-rule-value, .monitor-relogin-settings > .inventory-rule-number .inventory-rule-value { grid-column: 2; grid-row: 1 / 3; }
+.monitor-schedule .inventory-rule-number > small, .monitor-relogin-settings > .inventory-rule-number > small { grid-column: 1; }
+.monitor-page .inventory-rule-basics { grid-template-columns: repeat(2, minmax(0,1fr)); }
+.monitor-page .inventory-rule-source { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; }
+.monitor-page .inventory-rule-source .inventory-rule-copy { display: contents; }
+.monitor-page .inventory-rule-source small { order: 1; }
+.monitor-page .inventory-rule-fields .inventory-rule-source select { width: 100%; }
+.monitor-page .inventory-rule-more > summary { font-size: 13px; min-height: 46px; }
+.monitor-page .inventory-rule-triggers { padding-block: 16px; }
+.monitor-page .inventory-rule-triggers header { display: grid; align-items: center; gap: 14px 40px; margin-bottom: 15px; }
+.monitor-page .inventory-rule-triggers header > div { display: grid; margin: 0; gap: 4px; }
+.monitor-page .inventory-rule-triggers header h3 { font-size: 14px; font-weight: 600; }
+.monitor-page .inventory-rule-conditions { padding: 0; background: none; border: 0; column-gap: 40px; }
+.monitor-page .inventory-rule-condition { padding-inline: 0; gap: 6px; }
+.monitor-page .inventory-rule-condition + .inventory-rule-condition { border-inline-start: 0; }
+.monitor-page .inventory-rule-conditions .inventory-rule-advance { padding-top: 12px; gap: 0; margin-top: 12px; }
+.monitor-page .inventory-rule-advance .inventory-rule-copy { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 10px; }
+.monitor-page .inventory-rule-advance-details { margin-top: 10px; }
+.monitor-page .inventory-rule-condition .inventory-rule-switch { min-height: 24px; }
+.monitor-page .inventory-rule-advance-inputs { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.monitor-page .inventory-rule-advance-inputs .inventory-rule-number { grid-template-columns: minmax(0, 1fr); }
+.monitor-page .inventory-rule-settings > p { grid-column: 1 / -1; margin: 0; font-size: 12px; color: var(--text-secondary); }
+.monitor-page .policy-editor-footer { padding-block: 14px; background: var(--floating-surface); }
+.monitor-page .policy-editor-footer button { min-height: 36px; font-size: 13px; }
+.monitor-page .policy-editor-footer:has(.is-dirty) { position: sticky; bottom: 0; z-index: 2; }
+.monitor-page .policy-editor-form :is(input, select, summary, button) { scroll-margin-block: calc(var(--header-height) + 16px) 90px; }
+.monitor-page .policy-workspace .inventory-observation-header { padding-block: 16px; }
+.monitor-page .policy-workspace h2, .monitor-page .policy-cleanup-section > summary > span { font-size: 15px; font-weight: 600; }
+@container editor (max-width: 600px) {
+  .monitor-page .inventory-rule-basics, .monitor-page .inventory-rule-conditions,
+  .monitor-page .inventory-rule-settings, .monitor-page .inventory-rule-advance-inputs { grid-template-columns: minmax(0,1fr); }
+  .monitor-page .inventory-rule-condition + .inventory-rule-condition { border-top: 1px solid var(--border-color); margin-top: 12px; padding-top: 12px; }
+}
+
+@container editor (min-width: 526px) {
+  .monitor-schedule, .monitor-relogin, .monitor-page .inventory-rule-basics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 40px; }
+  .monitor-relogin-options { grid-column: 1 / -1; }
+  .monitor-relogin .monitor-capability-note { grid-column: 2; background: none; padding: 0; align-self: center; }
+  .monitor-page .inventory-rule-basics > .inventory-rule-switch { grid-column: 1; }
+  .monitor-page .inventory-rule-triggers header { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .monitor-page .inventory-rule-source { grid-template-columns: minmax(0,1fr) 124px; align-items: center; gap: 4px 12px; }
+  .monitor-page .inventory-rule-source select { grid-column: 2; grid-row: 1/3; }
+  .monitor-page .inventory-rule-source small { grid-column: 1; }
+  .monitor-page .inventory-rule-source .inventory-rule-copy > span, .monitor-schedule .inventory-rule-number > span:first-child { font-weight: 550; }
+  .monitor-schedule .inventory-rule-number { align-self: center; }
+}

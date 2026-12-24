@@ -26,85 +26,22 @@ func ParseUploadSettings(value any) (Config, UploadOptions, error) {
 	if err != nil {
 		return cfg, opts, errors.New("上传需要有效的 Sub2API 地址")
 	}
-	if strings.TrimSpace(key) == "" || len(key) > 512 || strings.ContainsAny(key, "\r\n") {
-		return cfg, opts, errors.New("上传需要有效的 Sub2API 管理密钥")
+	if err := ValidateScopedAdminKey(key); err != nil {
+		return cfg, opts, err
 	}
 	cfg.BaseURL, cfg.APIKey = base, key
-	integer := func(v any, blank bool) (*int, error) {
-		const maxSafeInteger = int64(1<<53 - 1)
-		var n int64
-		switch x := v.(type) {
-		case nil:
-			return nil, nil
-		case string:
-			if strings.TrimSpace(x) == "" && blank {
-				return nil, nil
-			}
-			n, err = strconv.ParseInt(strings.TrimSpace(x), 10, 64)
-			if err != nil {
-				return nil, errors.New("Sub2API 数值选项必须为整数")
-			}
-		case float64:
-			if math.IsNaN(x) || math.IsInf(x, 0) || x != math.Trunc(x) || x < 0 || x > 9007199254740991 {
-				return nil, errors.New("Sub2API 数值选项必须为有效整数")
-			}
-			n = int64(x)
-		case json.Number:
-			var valid bool
-			n, valid = exactJSONInteger(x)
-			if !valid {
-				return nil, errors.New("Sub2API 数值选项必须为有效整数")
-			}
-		case int:
-			n = int64(x)
-		case int64:
-			n = x
-		default:
-			return nil, errors.New("Sub2API 数值选项必须为整数")
-		}
-		if n < 0 || n > maxSafeInteger || int64(int(n)) != n {
-			return nil, errors.New("Sub2API 数值选项必须为有效整数")
-		}
-		value := int(n)
-		return &value, nil
-	}
 	for field, dest := range map[string]**int{"concurrency": &opts.Concurrency, "loadFactor": &opts.LoadFactor, "priority": &opts.Priority} {
-		if *dest, err = integer(m[field], true); err != nil {
+		if *dest, err = uploadInteger(m[field], true); err != nil {
 			return cfg, opts, err
 		}
 	}
-	if n, e := integer(m["proxyId"], true); e != nil {
+	if n, e := uploadInteger(m["proxyId"], true); e != nil {
 		return cfg, opts, e
 	} else if n != nil {
 		opts.ProxyID = *n
 	}
-	if raw := m["groupIds"]; raw != nil {
-		var list []any
-		switch x := raw.(type) {
-		case []any:
-			list = x
-		case []string:
-			for _, id := range x {
-				list = append(list, id)
-			}
-		case []int:
-			for _, id := range x {
-				list = append(list, id)
-			}
-		default:
-			return cfg, opts, errors.New("Sub2API 分组必须为 ID 列表")
-		}
-		seen := map[int]bool{}
-		for _, id := range list {
-			n, e := integer(id, false)
-			if e != nil || n == nil || *n <= 0 {
-				return cfg, opts, errors.New("Sub2API 分组 ID 必须为正整数")
-			}
-			if !seen[*n] {
-				opts.GroupIDs = append(opts.GroupIDs, *n)
-				seen[*n] = true
-			}
-		}
+	if opts.GroupIDs, err = ParseGroupIDs(m["groupIds"]); err != nil {
+		return cfg, opts, err
 	}
 	if raw := m["modelWhitelist"]; raw != nil {
 		switch raw.(type) {
@@ -149,6 +86,81 @@ func ParseUploadSettings(value any) (Config, UploadOptions, error) {
 	cfg.GroupIDs, cfg.CodexFingerprintMode = opts.GroupIDs, opts.CodexFingerprintMode
 	cfg.OpenAIRequestTimezone = opts.OpenAIRequestTimezone
 	return cfg, opts, nil
+}
+
+func uploadInteger(v any, blank bool) (*int, error) {
+	const maxSafeInteger = int64(1<<53 - 1)
+	var n int64
+	var err error
+	switch x := v.(type) {
+	case nil:
+		return nil, nil
+	case string:
+		if strings.TrimSpace(x) == "" && blank {
+			return nil, nil
+		}
+		n, err = strconv.ParseInt(strings.TrimSpace(x), 10, 64)
+		if err != nil {
+			return nil, errors.New("Sub2API 数值选项必须为整数")
+		}
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) || x != math.Trunc(x) || x < 0 || x > 9007199254740991 {
+			return nil, errors.New("Sub2API 数值选项必须为有效整数")
+		}
+		n = int64(x)
+	case json.Number:
+		var valid bool
+		n, valid = exactJSONInteger(x)
+		if !valid {
+			return nil, errors.New("Sub2API 数值选项必须为有效整数")
+		}
+	case int:
+		n = int64(x)
+	case int64:
+		n = x
+	default:
+		return nil, errors.New("Sub2API 数值选项必须为整数")
+	}
+	if n < 0 || n > maxSafeInteger || int64(int(n)) != n {
+		return nil, errors.New("Sub2API 数值选项必须为有效整数")
+	}
+	value := int(n)
+	return &value, nil
+}
+
+// ParseGroupIDs validates the entire selection before applying a scope.
+// A single invalid ID must never silently widen a monitor to all groups.
+func ParseGroupIDs(raw any) ([]int, error) {
+	var groups []int
+	var list []any
+	switch x := raw.(type) {
+	case nil:
+		return nil, nil
+	case []any:
+		list = x
+	case []string:
+		for _, id := range x {
+			list = append(list, id)
+		}
+	case []int:
+		for _, id := range x {
+			list = append(list, id)
+		}
+	default:
+		return nil, errors.New("Sub2API 分组必须为 ID 列表")
+	}
+	seen := map[int]bool{}
+	for _, id := range list {
+		n, e := uploadInteger(id, false)
+		if e != nil || n == nil || *n <= 0 {
+			return nil, errors.New("Sub2API 分组 ID 必须为正整数")
+		}
+		if !seen[*n] {
+			groups = append(groups, *n)
+			seen[*n] = true
+		}
+	}
+	return groups, nil
 }
 
 // NormalizeModelWhitelist preserves the accepted text/list forms and stable order.

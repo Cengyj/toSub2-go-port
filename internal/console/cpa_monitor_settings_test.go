@@ -37,7 +37,7 @@ func TestCPAMonitorPolicySavePreservesConnectionAndUploadParameters(t *testing.T
 	if err := json.Unmarshal(w.Body.Bytes(), &state); err != nil {
 		t.Fatal(err)
 	}
-	if state["revision"] != float64(2) || state["enabled"] != true || state["configured"] != true || state["intervalMinutes"] != float64(15) || state["cooldownMinutes"] != float64(30) || state["credentialPersistence"] != "secure" || state["configurationError"] != "" {
+	if state["revision"] != float64(2) || state["enabled"] != true || state["configured"] != true || state["intervalMinutes"] != float64(15) || state["cooldownMinutes"] != float64(30) || state["credentialPersistence"] != "plaintext" || state["configurationError"] != "" {
 		t.Fatal("policy response lost monitor fields", state)
 	}
 	if strings.Contains(w.Body.String(), "private-policy-canary") || strings.Contains(w.Body.String(), "adminApiKey") || strings.Contains(w.Body.String(), remote.URL) || calls.Load() != 0 {
@@ -116,7 +116,7 @@ func TestMonitorServiceConnectionSavePreservesRepairSwitchAndExclusions(t *testi
 		s, _ := newMonitorTestServer(t)
 		w := frontendRequest(s, http.MethodPost, "/api/sub2api/monitor", map[string]any{
 			"enabled": enabled, "excludedPlanTypes": []string{"free", "pro"},
-			"config": map[string]any{"baseUrl": "https://sub2.synthetic.invalid", "adminApiKey": "synthetic-key", "groupIds": []int{7}},
+			"config": map[string]any{"baseUrl": "https://sub2.synthetic.invalid", "adminApiKey": fixtureScopedKey, "groupIds": []int{7}},
 		}, "test")
 		if w.Code != http.StatusOK {
 			t.Fatal("Sub2 connection fixture failed", w.Code)

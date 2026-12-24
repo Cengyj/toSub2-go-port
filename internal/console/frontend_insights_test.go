@@ -84,6 +84,20 @@ func frontendInsightsVM(t *testing.T, entry string) *sobek.Runtime {
 		t.Fatalf("insights bundle: %v", built.Errors)
 	}
 	frontendPollingRun(t, vm, `
+// Supply the browser URLSearchParams operations used by observation reads.
+// Keep encoding and replacement semantics intact; requests use the real hook.
+var URLSearchParams=class {
+ constructor(value={}){this.values=Object.entries(value).map(([key,entry])=>[key,String(entry)]);}
+ append(name,value){this.values.push([String(name),String(value)]);}
+ get(name){return this.values.find(([key])=>key===String(name))?.[1]??null;}
+ set(name,value){name=String(name);value=String(value);const first=this.values.findIndex(([key])=>key===name);if(first<0)this.values.push([name,value]);else this.values=this.values.filter(([key],index)=>key!==name||index===first).map(([key,entry])=>[key,key===name?value:entry]);}
+ toString(){const encode=value=>encodeURIComponent(value).replace(/[!'()~]/g,character=>"%"+character.charCodeAt(0).toString(16).toUpperCase()).replace(/%20/g,"+");return this.values.map(([key,value])=>encode(key)+"="+encode(value)).join("&");}
+};
+{
+ const query=new URLSearchParams({id:"credential:a b+c%&=",authorizationRevision:"old",requestId:"keep"});
+ query.append("authorizationRevision","duplicate");query.set("authorizationRevision","new !'()~*");query.set("page",1);
+ assert(query.get("authorizationRevision")==="new !'()~*"&&query.get("absent")===null&&query.toString()==="id=credential%3Aa+b%2Bc%25%26%3D&authorizationRevision=new+%21%27%28%29%7E*&requestId=keep&page=1","URLSearchParams fixture changed browser form encoding or set replacement semantics");
+}
 hookSlots=[]; hookCursor=0; var effectQueue=[], events=new Map();
 function addEvent(prefix,name,fn){const key=prefix+name; if(!events.has(key))events.set(key,new Set()); events.get(key).add(fn);}
 function removeEvent(prefix,name,fn){events.get(prefix+name)?.delete(fn);}
@@ -257,8 +271,9 @@ writes[0].reject(new Error("synthetic lost admission"));
 `)
 	frontendPollingRun(t, vm, `
 hook=renderHook(options);assert(errors.length===1&&errors[0].outcome==="unknown"&&!hook.actionBusy&&hook.refreshPending&&requests.filter(r=>r.options.method==="POST").length===1,"unknown admission retried or claimed success");
-hook.cancel("one");hook.cancel("one");writes=requests.filter(r=>r.options.method==="POST");
-assert(writes.length===2&&writes[1].url==="/api/account-insights/queries/one/cancel","reconciliation blocked cancellation or duplicated it");ok(writes[1],{cancelled:true});
+const observed={id:"one",lastAttempt:{queryId:"observed-attempt"}};
+hook.cancel("one",observed);hook.cancel("one",observed);writes=requests.filter(r=>r.options.method==="POST");
+assert(writes.length===2&&writes[1].url==="/api/account-insights/queries/one/cancel"&&JSON.parse(writes[1].options.body).queryId==="observed-attempt","reconciliation blocked cancellation, omitted its observed ID or duplicated it");ok(writes[1],{cancelled:true});
 `)
 	frontendPollingRun(t, vm, `hook=renderHook(options);hook.setAutomatic("one",false);var settingsWrite=requests.find(r=>r.options.method==="PUT");assert(settingsWrite&&JSON.parse(settingsWrite.options.body).excludedAccountIds.join()==="one","account exclusion was not saved server-side");ok(settingsWrite,{...config,automatic:false,revision:2,excludedAccountIds:["one"]});`)
 	frontendPollingRun(t, vm, `hook=renderHook(options);assert(hook.settings.excludedAccountIds.join()==="one"&&!hook.settings.automatic&&storage.size===1,"exclusion lost manual mode or wrote browser preferences");unmount();`)
@@ -298,4 +313,24 @@ tree=renderComponent("ConfigurationPage",{...props,unconfirmed:false});
 assert(content(tree).includes("无待保存更改")&&!content(tree).includes("保存待核实"),"confirmed configuration remained unresolved");
 unmount();
 `)
+}
+
+func TestFrontendInsightsAutomaticSettingPreservesLegacyCombinations(t *testing.T) {
+	vm := frontendInsightsVM(t, "components/account-insights.jsx")
+	frontendPollingRun(t, vm, frontendUsageTreeQueries)
+	frontendPollingRun(t, vm, `
+for(const [enabled,automatic,on] of [[false,false,false],[false,true,false],[true,false,false],[true,true,true]]){
+ const insights={draft:{...config,enabled,automatic},settingsLoaded:true,setDraft(update){this.draft=update(this.draft);}};
+ insights.setDraft=insights.setDraft.bind(insights);
+ const tree=renderComponent("AccountInsightsSettings",{insights});
+ const checks=usageNodes(tree,"input").filter(input=>input.props.type==="checkbox");
+ const interval=usageNodes(tree,"input").find(input=>input.props.type==="number");
+ assert(checks.length===2&&!checks[0].props.disabled&&checks[0].props.checked===on&&interval.props.disabled===!on,"automatic query switch diverged from saved flags");
+ assert(content(tree).includes("手动查询")&&!content(tree).includes("启用账号查询"),"editor still requires activation for manual queries");
+ checks[1].props.onChange({target:{checked:true}});
+ assert(insights.draft.enabled===enabled&&insights.draft.automatic===automatic,"unrelated edit changed existing timer state");
+ checks[0].props.onChange({target:{checked:!on}});
+ assert(insights.draft.enabled===!on&&insights.draft.automatic===!on&&insights.draft.includeResetCredits,"explicit edit lost query settings");
+}
+assert(requests.length===0,"editing a draft started work");unmount();`)
 }

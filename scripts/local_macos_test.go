@@ -25,7 +25,7 @@ type localFixture struct {
 func newLocalFixture(t *testing.T) *localFixture {
 	t.Helper()
 	if runtime.GOOS != "darwin" {
-		t.Skip("macOS launcher regression; launchctl/security/go are faked, but native stat/plutil are required")
+		t.Skip("macOS launcher regression; launchctl/go are faked, but native stat/plutil are required")
 	}
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -133,18 +133,7 @@ case "$kind" in
  *) exit 1 ;;
 esac
 `)
-	f.tool("security", `#!/bin/sh
-set -eu
-printf '%s\n' "$*" >> "$FAKE_STATE/security-calls"
-code=44
-if [ -s "$FAKE_STATE/security-results" ]; then
- code=$(head -1 "$FAKE_STATE/security-results")
- tail -n +2 "$FAKE_STATE/security-results" > "$FAKE_STATE/security-next"
- mv "$FAKE_STATE/security-next" "$FAKE_STATE/security-results"
-fi
-printf 'private-keychain-canary\n' >&2
-exit "$code"
-`)
+	f.tool("security", "#!/bin/sh\nprintf 'unexpected credential service call\\n' >> \"$FAKE_STATE/security-calls\"\nexit 99\n")
 	f.tool("curl", "#!/bin/sh\nprintf 'health\\n' >> \"$FAKE_STATE/health-calls\"\nexit 0\n")
 	f.tool("lsof", `#!/bin/sh
 set -eu
@@ -246,13 +235,18 @@ func TestLocalMacOSLifecycleAndExactCleanup(t *testing.T) {
 	}
 	plist := filepath.Join(f.runtime(), "launchd", f.label+".plist")
 	text := f.content(plist)
-	for _, want := range []string{f.namespace, "<key>Umask</key><integer>63</integer>", "home &amp; &apos;quoted&apos;", "/data/credentials</string>", "/tmp/</string>", "--host=127.0.0.1", "<key>KeepAlive</key><false/>"} {
+	for _, want := range []string{"<key>Umask</key><integer>63</integer>", "home &amp; &apos;quoted&apos;", "--output-root=", "/tmp/</string>", "--host=127.0.0.1", "<key>KeepAlive</key><false/>"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("missing plist %q", want)
 		}
 	}
 	if strings.Contains(text, "node") || strings.Contains(text, "python") {
 		t.Fatal("runtime configuration added non-Go runtime")
+	}
+	for _, removed := range []string{"TOSUB2_MAC_CREDENTIAL_ROOT", "TOSUB2_MAC_KEYCHAIN_SERVICE", "TOSUB2_CREDENTIAL_KEY_FILE"} {
+		if strings.Contains(text, removed) {
+			t.Fatal("runtime configuration retained removed credential setting", removed)
+		}
 	}
 	err := filepath.Walk(f.runtime(), func(p string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -295,14 +289,12 @@ func TestLocalMacOSLifecycleAndExactCleanup(t *testing.T) {
 	if s := f.ok("status"); !strings.Contains(s, "Stopped.") {
 		t.Fatal(s)
 	}
-	f.write(filepath.Join(f.state, "security-results"), "0\n0\n44\n", 0600)
 	f.ok("clean", "--yes")
 	if _, e := os.Stat(f.runtime()); !os.IsNotExist(e) {
 		t.Fatal("runtime still exists:", e)
 	}
-	want := "delete-generic-password -s " + f.namespace + "\n"
-	if got := f.content(filepath.Join(f.state, "security-calls")); got != strings.Repeat(want, 3) {
-		t.Fatalf("wrong Keychain scope: %q", got)
+	if _, err := os.Stat(filepath.Join(f.state, "security-calls")); !os.IsNotExist(err) {
+		t.Fatal("lifecycle accessed the system credential service", err)
 	}
 	if f.content(filepath.Join(f.root, "source-preserve.txt")) != "source remains intact" {
 		t.Fatal("source changed")
@@ -384,24 +376,34 @@ func TestLocalMacOSSafetyGuards(t *testing.T) {
 	}
 }
 
-func TestLocalMacOSCleanupRetainsDataOnKeychainFailure(t *testing.T) {
+func TestLocalMacOSCleanupDoesNotRequireSystemCredentials(t *testing.T) {
 	f := newLocalFixture(t)
 	f.ownedRuntime()
 	data := filepath.Join(f.runtime(), "data", "job-meta.json")
 	f.write(data, "private fixture", 0600)
-	f.write(filepath.Join(f.state, "security-results"), "0\n36\n", 0600)
-	out, err := f.run("clean", "--yes")
-	if err == nil || !strings.Contains(out, "Keychain cleanup failed") || strings.Contains(out, "private-keychain-canary") {
-		t.Fatalf("unexpected failure: %v %s", err, out)
+	if err := os.Remove(filepath.Join(f.bin, "security")); err != nil {
+		t.Fatal(err)
 	}
-	if f.content(data) != "private fixture" {
-		t.Fatal("data removed after failed Keychain cleanup")
-	}
-	if _, e := os.Stat(filepath.Join(f.runtime(), ".owner")); e != nil {
-		t.Fatal("marker lost:", e)
-	}
-	f.write(filepath.Join(f.state, "security-results"), "44\n", 0600)
 	f.ok("clean", "--yes")
+	if _, err := os.Stat(f.runtime()); !os.IsNotExist(err) {
+		t.Fatal("cleanup required an unrelated credential service", err)
+	}
+}
+
+func TestLocalMacOSRemovedCredentialImportDoesNotChangeRuntime(t *testing.T) {
+	f := newLocalFixture(t)
+	out, err := f.run("import-credentials", "/removed/source", "/removed/accounts")
+	if err == nil || !strings.Contains(out, "Usage:") {
+		t.Fatal("removed credential import was accepted", err, out)
+	}
+	if _, err := os.Stat(f.runtime()); !os.IsNotExist(err) {
+		t.Fatal("removed command created or changed runtime", err)
+	}
+	for _, call := range []string{"launchctl-calls", "security-calls", "builds"} {
+		if _, err := os.Stat(filepath.Join(f.state, call)); !os.IsNotExist(err) {
+			t.Fatal("removed command invoked external control", call, err)
+		}
+	}
 }
 
 func TestLocalMacOSExistingBinaryNeedsNoGo(t *testing.T) {
@@ -520,6 +522,12 @@ func TestLocalMacOSOwnedServiceAndListenerRequired(t *testing.T) {
 		if _, e := os.Stat(filepath.Join(f.state, "health-calls")); !os.IsNotExist(e) {
 			t.Fatal("sent readiness request without owned listener")
 		}
+		if out := f.ok("status"); !strings.Contains(out, "HTTP readiness not confirmed") || strings.Contains(out, "Running: http") {
+			t.Fatal("live PID was presented as a healthy console", out)
+		}
+		if out, err := f.run("start"); err == nil || !strings.Contains(out, "HTTP readiness is not confirmed") {
+			t.Fatal("repeat start reported success without readiness", out, err)
+		}
 		f.ok("clean", "--yes")
 	})
 }
@@ -539,7 +547,7 @@ func TestLocalMacOSStopBudgetPreservesRuntime(t *testing.T) {
 				t.Fatal("timeout removed runtime:", e)
 			}
 			if _, e := os.Stat(filepath.Join(f.state, "security-calls")); !os.IsNotExist(e) {
-				t.Fatal("timeout proceeded to Keychain cleanup")
+				t.Fatal("timeout accessed system credentials")
 			}
 			_ = os.Remove(filepath.Join(f.state, mode))
 			_ = os.Remove(filepath.Join(f.state, "fast-clock"))

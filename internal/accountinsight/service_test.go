@@ -89,9 +89,6 @@ func waitResult(t *testing.T, s *Service, status string) Snapshot {
 }
 func TestInsightDisabledAndCacheReadsNeverQuery(t *testing.T) {
 	s, f := newFixture(t)
-	if _, e := s.Refresh([]string{"synthetic"}); !errors.Is(e, ErrDisabled) {
-		t.Fatal(e)
-	}
 	for range 5 {
 		s.Snapshot("synthetic")
 		s.Status()
@@ -100,6 +97,12 @@ func TestInsightDisabledAndCacheReadsNeverQuery(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	if f.calls.Load() != 0 {
 		t.Fatal("read triggered upstream")
+	}
+	if r, err := s.Refresh([]string{"synthetic"}); err != nil || len(r.Accepted) != 1 {
+		t.Fatal("manual query required automatic collection", err)
+	}
+	if got := waitResult(t, s, "success"); !got.Persisted || got.Automatic || f.calls.Load() != 1 {
+		t.Fatal("explicit refresh changed timer state or failed to persist once")
 	}
 }
 func TestInsightManualDedupAndPersistentZero(t *testing.T) {

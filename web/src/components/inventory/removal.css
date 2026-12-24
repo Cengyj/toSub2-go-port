@@ -1,0 +1,12 @@
+.batch-dialog.inventory-removal-dialog { display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); width: min(540px, 100%); max-height: calc(100dvh - 40px); overflow: hidden; }
+.inventory-removal-dialog .dialog-header, .inventory-removal-dialog .dialog-footer { position: static; }
+.inventory-removal-dialog .dialog-header > div { display: grid; gap: 4px; }
+.inventory-removal-dialog .dialog-footer { margin-top: 0; }
+.inventory-removal-body { overflow-y: auto; min-height: 0; padding: 16px 2px; margin: 0 -2px; display: grid; align-content: start; gap: 12px; }
+.inventory-removal-body > p { margin: 0; }
+.inventory-removal-hint { font-size: 13px; line-height: 1.7; }
+.inventory-removal-items { margin: 0; padding: 0; list-style: none; border: 1px solid var(--border-color); border-radius: var(--radius-md); font-size: 12px; }
+.inventory-removal-items li { display: grid; gap: 4px; padding: 9px 11px; overflow-wrap: anywhere; }
+.inventory-removal-items li + li { border-top: 1px solid var(--border-color); }
+.inventory-removal-items bdi { font-weight: 550; }
+.inventory-removal-items span { color: var(--text-secondary); }

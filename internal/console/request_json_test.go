@@ -84,7 +84,7 @@ func TestRequestJSONRetainsSingleCaseInsensitiveFieldAndUnknownValues(t *testing
 	}
 }
 
-func TestUploadRequestPreservesOpaqueBusinessFieldsAndNumbers(t *testing.T) {
+func TestScopedUploadAcceptsLocalExtensionsAndOmitsUnsupportedRemoteFields(t *testing.T) {
 	for _, metadata := range []string{`"VendorSetting":1,"vendOrSetting":2`, `"sequence":9007199254740993,"ratio":1.0000000000000001`} {
 		t.Run(metadata, func(t *testing.T) {
 			var calls []string
@@ -92,23 +92,24 @@ func TestUploadRequestPreservesOpaqueBusinessFieldsAndNumbers(t *testing.T) {
 			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls = append(calls, r.Method+" "+r.URL.Path)
 				w.Header().Set("Content-Type", "application/json")
-				if r.Method == http.MethodGet {
-					fmt.Fprint(w, `{"data":{"items":[],"pages":1,"total":0}}`)
+				if r.Method != http.MethodPost || r.URL.Path != scopedImportEndpoint {
+					t.Error("unexpected scoped import endpoint")
+					http.NotFound(w, r)
 					return
 				}
 				uploaded, _ = io.ReadAll(r.Body)
-				fmt.Fprint(w, `{"created":1}`)
+				writeScopedReceipt(w, "created", 7)
 			}))
 			defer remote.Close()
 			s, _ := newMonitorTestServer(t)
 			payload := json.RawMessage(`{"accounts":[{"platform":"openai","type":"oauth","credentials":{"email":"vendor@example.invalid","access_token":"synthetic-access"},"extra":{` + metadata + `}}]}`)
-			w := frontendRequest(s, http.MethodPost, "/api/sub2api/upload", map[string]any{"baseUrl": remote.URL, "adminApiKey": "synthetic-admin", "payload": payload}, "test")
-			if w.Code != http.StatusOK || len(calls) != 2 {
+			w := frontendRequest(s, http.MethodPost, "/api/sub2api/upload", map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey, "payload": payload}, "test")
+			if w.Code != http.StatusOK || len(calls) != 1 {
 				t.Fatalf("legal opaque upload rejected: status=%d calls=%v", w.Code, calls)
 			}
 			for _, field := range strings.Split(metadata, ",") {
-				if !strings.Contains(string(uploaded), field) {
-					t.Fatalf("upload changed business field %s", field)
+				if strings.Contains(string(uploaded), strings.SplitN(field, ":", 2)[0]) {
+					t.Fatalf("unsupported source extension reached target %s", field)
 				}
 			}
 		})
@@ -117,7 +118,8 @@ func TestUploadRequestPreservesOpaqueBusinessFieldsAndNumbers(t *testing.T) {
 
 func TestMonitorConfigurationUnknownReceiptNeverBecomesValidationFailure(t *testing.T) {
 	w := httptest.NewRecorder()
-	writeMonitorConfigurationError(w, fmt.Errorf("private path and key must stay hidden: %w", privatefile.ErrDurabilityUncertain))
+	status, receipt := monitorConfigurationError(fmt.Errorf("private path and key must stay hidden: %w", privatefile.ErrDurabilityUncertain))
+	writeJSON(w, status, receipt)
 	var body struct {
 		OK        bool
 		Outcome   string

@@ -39,7 +39,7 @@ func TestManualUploadInvalidSettingsMakeNoRemoteRequest(t *testing.T) {
 		"invalid-model": {"modelWhitelist": []any{"model-one", 3}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			settings := map[string]any{"baseUrl": remote.URL, "adminApiKey": "fixture-admin-key"}
+			settings := map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey}
 			for field, value := range invalid {
 				settings[field] = value
 			}

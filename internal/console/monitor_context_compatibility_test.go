@@ -2,7 +2,6 @@ package console
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -21,7 +20,7 @@ func TestMonitorCheckPreservesCallerDeadlineAcrossMultipleRemoteRequests(t *test
 		t.Run(name, func(t *testing.T) {
 			s, _ := newMonitorTestServer(t)
 			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"items": []any{}}})
+				writeScopedList(w)
 			}))
 			defer remote.Close()
 			ctx, cancel := context.WithCancel(context.Background())
@@ -33,7 +32,7 @@ func TestMonitorCheckPreservesCallerDeadlineAcrossMultipleRemoteRequests(t *test
 			}
 			wantDeadline, wantBounded := ctx.Deadline()
 			called := false
-			err := s.monitor.Configure(sub2api.New(sub2api.Config{BaseURL: remote.URL, APIKey: "synthetic-admin-key"}), sub2api.MonitorConfig{Enabled: true, BaseURL: remote.URL}, sub2api.MonitorHooks{
+			err := s.monitor.Configure(sub2api.New(sub2api.Config{BaseURL: remote.URL, APIKey: fixtureScopedKey}), sub2api.MonitorConfig{Enabled: true, BaseURL: remote.URL}, sub2api.MonitorHooks{
 				RetryPending: func(checkCtx context.Context) (int, error) {
 					called = true
 					deadline, bounded := checkCtx.Deadline()
@@ -58,7 +57,7 @@ func TestMonitorCheckStillCancelsWithCaller(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	called := false
-	err := s.monitor.Configure(sub2api.New(sub2api.Config{BaseURL: "http://127.0.0.1:1", APIKey: "synthetic-admin-key"}), sub2api.MonitorConfig{Enabled: true, BaseURL: "http://127.0.0.1:1"}, sub2api.MonitorHooks{
+	err := s.monitor.Configure(sub2api.New(sub2api.Config{BaseURL: "http://127.0.0.1:1", APIKey: fixtureScopedKey}), sub2api.MonitorConfig{Enabled: true, BaseURL: "http://127.0.0.1:1"}, sub2api.MonitorHooks{
 		RetryPending: func(checkCtx context.Context) (int, error) {
 			called = true
 			cancel()

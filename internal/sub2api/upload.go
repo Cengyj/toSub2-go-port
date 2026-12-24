@@ -19,12 +19,12 @@ func PublicUploadResult(raw any) map[string]any {
 			out[k] = v
 		}
 	}
-	for _, k := range []string{"success", "created", "updated", "imported", "failed", "skipped", "unknown", "not_attempted", "total", "count", "success_count", "failure_count"} {
+	for _, k := range []string{"success", "created", "updated", "restored", "recovery_unconfirmed", "scheduling_on", "scheduling_off", "imported", "failed", "skipped", "unknown", "not_attempted", "total", "count", "success_count", "failure_count"} {
 		if v, ok := m[k].(float64); ok {
 			out[k] = v
 		}
 	}
-	for _, k := range []string{"ids", "account_ids"} {
+	for _, k := range []string{"ids", "account_ids", "updated_account_ids"} {
 		if a, ok := m[k].([]any); ok {
 			ids := []int64{}
 			for _, v := range a {
@@ -64,7 +64,10 @@ func (o UploadOptions) Validate() error {
 	if o.ProxyID < 0 {
 		return errors.New("invalid Sub2API proxy ID")
 	}
-	for _, v := range []*int{o.Concurrency, o.LoadFactor, o.Priority} {
+	if v := o.LoadFactor; v != nil && (*v < 1 || *v > 10000) {
+		return errScopedLoadFactor
+	}
+	for _, v := range []*int{o.Concurrency, o.Priority} {
 		if v != nil && (*v < 0 || *v > 10000) {
 			return errors.New("Sub2API numeric option must be between 0 and 10000")
 		}
@@ -152,4 +155,25 @@ func cloneMap(value any) map[string]any {
 		}
 	}
 	return out
+}
+
+// Clone separates mutable configuration fields from an in-flight operation.
+func (o *UploadOptions) Clone() *UploadOptions {
+	if o == nil {
+		return nil
+	}
+	v := *o
+	v.GroupIDs = append([]int(nil), o.GroupIDs...)
+	v.ModelWhitelist = append([]string(nil), o.ModelWhitelist...)
+	cloneInt := func(p *int) *int {
+		if p == nil {
+			return nil
+		}
+		copy := *p
+		return &copy
+	}
+	v.Concurrency = cloneInt(o.Concurrency)
+	v.Priority = cloneInt(o.Priority)
+	v.LoadFactor = cloneInt(o.LoadFactor)
+	return &v
 }

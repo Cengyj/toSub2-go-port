@@ -33,68 +33,86 @@ import (
 	"tosub2-go-port/internal/authmaterial"
 	"tosub2-go-port/internal/config"
 	"tosub2-go-port/internal/credentials"
+	"tosub2-go-port/internal/inventory"
 	"tosub2-go-port/internal/jobs"
+	"tosub2-go-port/internal/maintenance"
 	"tosub2-go-port/internal/privatefile"
 	"tosub2-go-port/internal/providers"
 	"tosub2-go-port/internal/recyclebin"
+	"tosub2-go-port/internal/replenish"
+	"tosub2-go-port/internal/settings"
 	"tosub2-go-port/internal/sub2api"
 	"tosub2-go-port/internal/transport"
 )
 
 type Server struct {
-	recycleBin           *recyclebin.Service
-	trashActionGate      chan struct{}
-	insights             *accountinsight.Service
-	quality              *application.AccountQualityController
-	cfg                  config.Config
-	jobs                 *jobs.Manager
-	logger               *slog.Logger
-	static               fs.FS
-	token                string
-	mu                   sync.RWMutex
-	mail                 mailRequestConfig
-	poolMonitorMu        sync.Mutex
-	poolMonitor          poolMonitorSettings
-	poolMonitorError     string
-	poolMonitorUncertain bool
-	poolMonitorChecking  bool
-	poolMonitorGate      atomic.Pointer[poolMonitorGate]
-	poolMonitorWrite     func(context.Context, string, []byte) error
-	monitorMu            sync.Mutex
-	monitorClosed        bool
-	monitorCheckActive   bool
-	monitorUncertain     bool
-	monitor              *sub2api.MonitorService
-	monitorConfigure     func(*sub2api.Client, sub2api.MonitorConfig, sub2api.MonitorHooks) error
-	monitorConfig        sub2api.Config
-	monitorCancel        context.CancelFunc
-	monitorNextCheckAt   *time.Time
-	monitorDone          chan struct{}
-	monitorWake          chan struct{}
-	monitorVault         credentials.Store
-	monitorKeyPersistent bool
-	cpaMu                sync.Mutex
-	cpa                  cpaSettingsState
-	cpaMonitor           cpaMonitorRuntime
-	smsMu                sync.Mutex
-	smsLeases            map[string]*smsLease
-	smsAcquiring         map[string]bool
-	smsCompleting        map[string]bool
-	smsTrashing          map[string]bool
-	smsPools             map[string]*providers.CustomPool
-	smsCtx               context.Context
-	smsStop              context.CancelFunc
-	smsClosed            bool
-	smsShutdownContext   context.Context
-	smsWG                sync.WaitGroup
+	inventory              *inventory.Repository
+	inventoryInitErr       error
+	replenish              *replenish.Service
+	maintenance            *maintenance.Coordinator
+	maintenanceMu          sync.Mutex
+	integrationSettings    *settings.Repository
+	recycleBin             *recyclebin.Service
+	trashActionGate        chan struct{}
+	insights               *accountinsight.Service
+	insightController      *application.AccountInsightController
+	quality                *application.AccountQualityController
+	cfg                    config.Config
+	jobs                   *jobs.Manager
+	logger                 *slog.Logger
+	static                 fs.FS
+	token                  string
+	mu                     sync.RWMutex
+	mail                   mailRequestConfig
+	poolMonitorMu          sync.Mutex
+	poolMonitor            poolMonitorSettings
+	poolMonitorDigest      *[32]byte // exact file observed at initialization or written under poolMonitorMu
+	poolMonitorError       string
+	poolMonitorUncertain   bool
+	poolMonitorChecking    bool
+	poolMonitorSchemaKnown bool
+	poolMonitorGate        atomic.Pointer[poolMonitorGate]
+	poolSnapshotMu         sync.RWMutex // only the file replacement/publication boundary; never acquire poolMonitorMu under it
+	poolSnapshot           atomic.Pointer[poolMonitorSnapshot]
+	poolMonitorWrite       func(context.Context, string, []byte) error
+	poolPipeline           *poolPipeline
+	poolPipelineInitErr    error
+	poolRuntimeEpoch       string
+	monitorMu              sync.Mutex
+	monitorClosed          bool
+	monitorCheckActive     bool
+	monitorUncertain       bool
+	monitor                *sub2api.MonitorService
+	monitorConfigure       func(*sub2api.Client, sub2api.MonitorConfig, sub2api.MonitorHooks) error
+	monitorConfig          sub2api.Config
+	monitorCancel          context.CancelFunc
+	monitorNextCheckAt     *time.Time
+	monitorDone            chan struct{}
+	monitorWake            chan struct{}
+	monitorVault           credentials.Store
+	monitorKeyPersistent   bool
+	monitorKeyError        string
+	inventorySub2Ref       string                 // protected reference verified against the active key
+	sub2Connection         *sub2ConnectionBinding // last verified monitor connection, under monitorMu
+	sub2ConnectionOnDisk   bool                   // environment-only connections may start without a file
+	sub2RepairDigest       *[32]byte              // only for a broken or pending legacy source
+	cpaMu                  sync.Mutex
+	cpa                    cpaSettingsState
+	cpaMonitor             cpaMonitorRuntime
+	smsMu                  sync.Mutex
+	smsLeases              map[string]*smsLease
+	smsAcquiring           map[string]bool
+	smsCompleting          map[string]bool
+	smsTrashing            map[string]bool
+	smsPools               map[string]*providers.CustomPool
+	smsCtx                 context.Context
+	smsStop                context.CancelFunc
+	smsClosed              bool
+	smsShutdownContext     context.Context
+	smsWG                  sync.WaitGroup
 }
 
-type mailRequestConfig struct {
-	Method  string
-	URL     string
-	Body    string
-	Headers map[string]string
-}
+type mailRequestConfig = settings.MailRequest
 
 func NewServer(cfg config.Config, jm *jobs.Manager, static embed.FS, logger *slog.Logger, vaults ...credentials.Store) *Server {
 	sub, err := fs.Sub(static, "web/dist")
@@ -109,18 +127,24 @@ func NewServer(cfg config.Config, jm *jobs.Manager, static embed.FS, logger *slo
 		}
 		token = strings.TrimRight(base64URLEncode(buf), "=")
 	}
-	s := &Server{cfg: cfg, jobs: jm, static: sub, logger: logger, token: token, mail: mailRequestConfig{Method: http.MethodGet, Headers: map[string]string{}}}
+	s := &Server{cfg: cfg, jobs: jm, static: sub, logger: logger, token: token, poolRuntimeEpoch: poolPipelineID(), mail: mailRequestConfig{Method: http.MethodGet, Headers: map[string]string{}}}
 	if len(vaults) > 0 {
 		s.monitorVault = vaults[0]
 	}
 	s.poolMonitorGate.Store(&poolMonitorGate{})
 	s.initializeMonitor()
+	s.initializeIntegrationSettings()
 	s.initializeCPA()
-	s.initializePoolMonitor()
 	s.initializeSMS()
+	s.initializeInventoryRepository()
 	s.initializeAccountInsights()
 	s.initializeAccountQuality()
 	s.initializeRecycleBin()
+	s.initializeInventoryWorkflow()
+	s.initializePoolMonitor()
+	s.jobs.SetAutoRepairGuard(s.guardAccountMonitor)
+	s.initializeMaintenance()
+	s.initializePoolPipeline()
 	return s
 }
 func (s *Server) Handler() http.Handler { return http.HandlerFunc(s.handle) }
@@ -128,20 +152,45 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
-	if !s.validRequestOrigin(r) {
-		writeError(w, http.StatusForbidden, "Invalid console origin or host")
-		return
-	}
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	// Private errors need the same cache boundary as successful responses.
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		w.Header().Set("Cache-Control", "no-store")
+	}
+	if !s.validRequestOrigin(r) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "Invalid console origin or host", "code": "console_origin_denied", "outcome": "not_accepted"})
+		return
 	}
 	// Static assets, bootstrap and health are public so the local console can
 	// load and obtain its per-process token. Other API routes require it.
 	if strings.HasPrefix(r.URL.Path, "/api/") && !(r.Method == http.MethodGet && (r.URL.Path == "/api/bootstrap" || r.URL.Path == "/api/health")) && s.token != "" && !s.authorized(r) {
-		writeError(w, http.StatusForbidden, "Invalid console token")
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "Invalid console token", "code": "console_unauthorized", "outcome": "not_accepted"})
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/") {
+		if r.URL.Path == "/api/maintenance" {
+			s.maintenanceAPI(w, r)
+			return
+		}
+		// This route carries both the single local read and batch exports.
+		// The authenticated handler decides admission after decoding scope.
+		if r.Method == http.MethodPost && r.URL.Path == "/api/jobs/download-batch" {
+			s.downloadBatch(w, r)
+			return
+		}
+		if maintenanceAdmissionRequired(r) {
+			release := admitConsoleRequest(w, s.maintenance.Enter)
+			if release == nil {
+				return
+			}
+			defer release()
+		} else if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions && !directoryReadOnlyQuery(r) {
+			release := admitConsoleRequest(w, s.maintenance.Continue)
+			if release == nil {
+				return
+			}
+			defer release()
+		}
 		s.api(w, r)
 		return
 	}
@@ -184,6 +233,18 @@ func (s *Server) staticFile(w http.ResponseWriter, r *http.Request) {
 	io.Copy(w, file)
 }
 func (s *Server) api(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/api/account-directory" || strings.HasPrefix(r.URL.Path, "/api/account-directory/") {
+		s.accountDirectoryAPI(w, r)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/inventory/") {
+		s.inventoryAPI(w, r)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/integration-settings/") {
+		s.integrationSettingsAPI(w, r)
+		return
+	}
 	if r.URL.Path == "/api/pool-monitor" || strings.HasPrefix(r.URL.Path, "/api/pool-monitor/") {
 		s.poolMonitorAPI(w, r)
 		return
@@ -219,7 +280,9 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true})
 	case r.Method == http.MethodGet && r.URL.Path == "/api/bootstrap":
 		writeJSON(w, 200, map[string]any{"ok": true, "token": s.token, "host": s.cfg.Host, "port": s.cfg.Port, "maxActiveJobs": s.cfg.MaxActiveJobs, "tlsProfile": s.cfg.TLSProfile,
-			"features": map[string]any{"accountSubscription": true, "accountQuality": s.quality != nil, "accountInsights": s.insights != nil, "accountTrash": s.recycleBin != nil, "retry": true, "regenerate": true, "phoneContext": true, "batchDownload": true, "bulkActions": true, "batchImportOnly": true, "pagination": true, "uniqueEmail": true, "queue": true, "sourceExport": true, "cancelAll": true, "sub2apiUpload": true, "cpaUpload": true, "sub2apiMonitor": true, "tlsFingerprint": true, "totpSetup": true, "totpReset": true, "logoutAllDevicesAfterTotp": true, "passwordAdd": true, "forceRelogin": true, "reloginAutoUpload": true, "accountInfo": true, "smsProviders": publicSMSProviderDefinitions()}})
+			"features": map[string]any{"accountDirectory": true, "accountSummary": true, "credentialInventory": s.replenish != nil, "maintenance": true, "protectedIntegrationSettings": s.integrationSettings.Available(), "accountSubscription": true, "accountQuality": s.quality != nil, "accountInsights": s.insights != nil, "accountTrash": s.recycleBin != nil, "retry": true, "regenerate": true, "phoneContext": true, "batchDownload": true, "bulkActions": true, "batchImportOnly": true, "pagination": true, "uniqueEmail": true, "queue": true, "sourceExport": true, "cancelAll": true, "sub2apiUpload": true, "cpaUpload": true, "sub2apiMonitor": true, "tlsFingerprint": true, "totpSetup": true, "totpReset": true, "logoutAllDevicesAfterTotp": true, "passwordAdd": true, "forceRelogin": true, "reloginAutoUpload": true, "accountInfo": true, "smsProviders": publicSMSProviderDefinitions()}})
+	case r.Method == http.MethodGet && r.URL.Path == "/api/account-summary":
+		s.sendAccountSummary(w, r)
 	case r.Method == http.MethodGet && r.URL.Path == "/api/jobs":
 		s.sendJobsPage(w, r)
 	case r.Method == http.MethodPost && (r.URL.Path == "/api/jobs" || r.URL.Path == "/api/jobs/query"):
@@ -228,8 +291,6 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		s.createBatch(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/api/mail-request-config":
 		s.mailRequestConfig(w, r)
-	case r.Method == http.MethodPost && r.URL.Path == "/api/jobs/download-batch":
-		s.downloadBatch(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/api/jobs/export-source":
 		s.exportSource(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/api/jobs/cancel-all":
@@ -296,48 +357,44 @@ func publicSMSProviderDefinitions() []map[string]any {
 
 func (s *Server) mailRequestConfig(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Config struct {
-			Method, URL, Body string
-			Headers           map[string]string
-		} `json:"config"`
+		ProtectedRevision protectedRevision `json:"protectedRevision"`
+		Config            mailRequestConfig `json:"config"`
 	}
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	method := strings.ToUpper(strings.TrimSpace(body.Config.Method))
-	if method == "" {
-		method = http.MethodGet
-	}
-	if method != http.MethodGet && method != http.MethodPost {
-		writeError(w, 400, "邮件请求方式只能是 GET 或 POST")
+	cfg, err := body.Config.Normalize()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if method == http.MethodPost && !isHTTPURL(body.Config.URL) {
-		writeError(w, 400, "POST 模式必须填写有效的 HTTP 或 HTTPS 请求 URL")
+	if err := s.applyMailRequestConfig(r.Context(), body.ProtectedRevision, cfg); err != nil {
+		writeIntegrationSettingsError(w, err)
 		return
 	}
-	if len(body.Config.Headers) > 64 {
-		writeError(w, 400, "请求头不能超过 64 个")
-		return
-	}
-	for key := range body.Config.Headers {
-		switch strings.ToLower(strings.TrimSpace(key)) {
-		case "connection", "content-length", "host", "keep-alive", "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade":
-			writeError(w, 400, "请求头包含禁止覆盖的传输字段")
-			return
+	writeJSON(w, 200, map[string]any{"config": map[string]any{"method": cfg.Method, "urlConfigured": cfg.URL != "", "headerCount": len(cfg.Headers)}})
+}
+
+func (s *Server) applyMailRequestConfig(ctx context.Context, revision protectedRevision, cfg mailRequestConfig) error {
+	if revision != 0 {
+		snapshot, release, err := s.integrationSettings.HoldRevision(ctx, settings.Mail, int64(revision))
+		if err != nil {
+			return err
 		}
+		defer release()
+		saved, err := settings.ParseMailRequest(snapshot.Config)
+		if err != nil {
+			return settings.ErrInvalid
+		}
+		if !reflect.DeepEqual(saved, cfg) {
+			return settings.ErrConflict
+		}
+		cfg = saved
 	}
 	s.mu.Lock()
-	s.mail.Method = method
-	s.mail.URL = body.Config.URL
-	s.mail.Body = body.Config.Body
-	s.mail.Headers = body.Config.Headers
-	if s.mail.Headers == nil {
-		s.mail.Headers = map[string]string{}
-	}
-	cfg := s.mail
+	s.mail = cfg
 	s.mu.Unlock()
-	writeJSON(w, 200, map[string]any{"config": map[string]any{"method": cfg.Method, "urlConfigured": cfg.URL != "", "headerCount": len(cfg.Headers)}})
+	return nil
 }
 
 func isHTTPURL(raw string) bool {
@@ -353,50 +410,14 @@ func firstNonEmpty(a, b string) string {
 }
 
 func (s *Server) sendJobsPage(w http.ResponseWriter, r *http.Request) {
-	s.syncOutputs(r.Context(), false)
-	all := consoleJobs(s.jobs.List())
-	totalAll := len(all)
-	globalStats := jobStats(all)
 	filter := strings.TrimSpace(r.URL.Query().Get("email"))
-	requested := 0
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	size, _ := strconv.Atoi(r.URL.Query().Get("pageSize"))
+	var emails []string
 	if filter != "" {
-		emails := normalizeQueryEmails(strings.Split(filter, ","))
-		requested = len(emails)
-		all = filterJobs(all, emails)
+		emails = normalizeQueryEmails(strings.Split(filter, ","))
 	}
-	page := 1
-	if n, e := strconv.Atoi(r.URL.Query().Get("page")); e == nil && n > 0 {
-		page = n
-	}
-	size := 20
-	if n, e := strconv.Atoi(r.URL.Query().Get("pageSize")); e == nil && n > 0 && n <= 100 {
-		size = n
-	}
-	pageLimit := (len(all) + size - 1) / size
-	if pageLimit < 1 {
-		pageLimit = 1
-	}
-	if page > pageLimit {
-		page = pageLimit
-	}
-	start := (page - 1) * size
-	end := start + size
-	if end > len(all) {
-		end = len(all)
-	}
-	jobsOut := make([]map[string]any, 0, len(all))
-	for _, j := range all {
-		jobsOut = append(jobsOut, s.publicJob(j))
-	}
-	selection := make([]map[string]any, 0, len(all))
-	for _, j := range all {
-		selection = append(selection, s.publicSelectionJob(j))
-	}
-	pages := (len(all) + size - 1) / size
-	if pages < 1 {
-		pages = 1
-	}
-	writeJSON(w, 200, map[string]any{"jobs": jobsOut[start:end], "total": len(all), "page": page, "pageSize": size, "pages": pages, "pagination": map[string]any{"page": page, "pageSize": size, "total": len(all), "totalPages": pages, "totalAll": totalAll}, "stats": globalStats, "selection": selection, "filter": map[string]any{"active": filter != "", "requested": requested, "matched": len(all)}})
+	s.sendAccountPage(w, r, accountPageQuery{Emails: emails, FilterActive: filter != "", Page: page, PageSize: size})
 }
 
 func normalizeQueryEmails(emails []string) []string {
@@ -433,32 +454,7 @@ func consoleJobs(all []*jobs.Job) []*jobs.Job {
 	return out
 }
 
-func isActiveStatus(status string) bool {
-	switch status {
-	case jobs.StatusRunning, jobs.StatusWaitingInput, "starting", "email_otp", "password", "mfa_otp", "totp", "phone", "phone_otp", "sms_otp", "totp_setup", "totp_setup_otp", "password_add", "password_add_starting", "totp_starting", "refreshing", "finalizing", "working":
-		return true
-	}
-	return false
-}
-
-func filterJobs(all []*jobs.Job, raw []string) []*jobs.Job {
-	want := map[string]bool{}
-	for _, e := range raw {
-		if e = strings.ToLower(strings.TrimSpace(e)); e != "" {
-			want[e] = true
-		}
-	}
-	if len(want) == 0 {
-		return all
-	}
-	out := make([]*jobs.Job, 0, len(all))
-	for _, j := range all {
-		if want[strings.ToLower(strings.TrimSpace(j.Email))] {
-			out = append(out, j)
-		}
-	}
-	return out
-}
+func isActiveStatus(status string) bool { return jobs.IsActiveStatus(status) }
 
 var (
 	accountEmailLocal = regexp.MustCompile("(?i)^[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+$")
@@ -505,20 +501,23 @@ func isTOTPSecret(v string) bool {
 }
 
 type batchActionRequest struct {
-	IDs                     []string        `json:"ids"`
-	TOTPIntentID            json.RawMessage `json:"totpIntentId"`
-	JobIDs                  []string        `json:"jobIds"`
-	ProxyURL                *string         `json:"proxyUrl"`
-	ResetTOTP               json.RawMessage `json:"resetTotp"`
-	LogoutAllDevices        json.RawMessage `json:"logoutAllDevicesAfterTotp"`
-	ReloginAfterTOTP        json.RawMessage `json:"reloginAfterTotp"`
-	UploadAfterTOTP         json.RawMessage `json:"uploadAfterTotp"`
-	UploadAfterRelogin      json.RawMessage `json:"uploadAfterRelogin"`
-	Sub2APIConfig           json.RawMessage `json:"sub2apiConfig"`
-	UploadTarget            json.RawMessage `json:"uploadTarget"`
-	CPAConfig               json.RawMessage `json:"cpaConfig"`
-	AuthorizationMethod     json.RawMessage `json:"authorizationMethod"`
-	RemovedReauthentication json.RawMessage `json:"reauthenticate"`
+	Accounts                trashAccountIdentities `json:"accounts"`
+	IDs                     []string               `json:"ids"`
+	TOTPIntentID            json.RawMessage        `json:"totpIntentId"`
+	JobIDs                  []string               `json:"jobIds"`
+	ProxyURL                *string                `json:"proxyUrl"`
+	UseSavedProxy           bool                   `json:"useSavedProxy"`
+	ResetTOTP               json.RawMessage        `json:"resetTotp"`
+	LogoutAllDevices        json.RawMessage        `json:"logoutAllDevicesAfterTotp"`
+	ReloginAfterTOTP        json.RawMessage        `json:"reloginAfterTotp"`
+	UploadAfterTOTP         json.RawMessage        `json:"uploadAfterTotp"`
+	UploadAfterRelogin      json.RawMessage        `json:"uploadAfterRelogin"`
+	LegacyPasswordLogin     json.RawMessage        `json:"requirePasswordLogin"`
+	Sub2APIConfig           json.RawMessage        `json:"sub2apiConfig"`
+	UploadTarget            json.RawMessage        `json:"uploadTarget"`
+	CPAConfig               json.RawMessage        `json:"cpaConfig"`
+	AuthorizationMethod     json.RawMessage        `json:"authorizationMethod"`
+	RemovedReauthentication json.RawMessage        `json:"reauthenticate"`
 }
 
 func (r *batchActionRequest) UnmarshalJSON(b []byte) error {
@@ -537,6 +536,9 @@ func (r *batchActionRequest) UnmarshalJSON(b []byte) error {
 	if err := rejectRemovedAuthenticationInputs(fields); err != nil {
 		return err
 	}
+	if err := checkAccountSelection(fields); err != nil {
+		return err
+	}
 	*r = batchActionRequest(value)
 	return nil
 }
@@ -552,6 +554,10 @@ func (s *Server) batchAction(w http.ResponseWriter, r *http.Request, action stri
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	if req.Accounts != nil && action != "delete" {
+		writeError(w, http.StatusBadRequest, "回收确认仅能用于移入回收站")
+		return
+	}
 	// Do not silently downgrade an old remote-recovery request into a new
 	// batch operation, including when its removed flag is false or null.
 	if len(req.RemovedReauthentication) > 0 {
@@ -559,7 +565,12 @@ func (s *Server) batchAction(w http.ResponseWriter, r *http.Request, action stri
 		return
 	}
 	options := map[string]any{}
-	for key, raw := range map[string]json.RawMessage{"totpIntentId": req.TOTPIntentID, "resetTotp": req.ResetTOTP, "logoutAllDevicesAfterTotp": req.LogoutAllDevices, "reloginAfterTotp": req.ReloginAfterTOTP, "uploadAfterTotp": req.UploadAfterTOTP, "uploadAfterRelogin": req.UploadAfterRelogin, "sub2apiConfig": req.Sub2APIConfig, "uploadTarget": req.UploadTarget, "cpaConfig": req.CPAConfig, "authorizationMethod": req.AuthorizationMethod} {
+	for key, raw := range map[string]json.RawMessage{
+		"totpIntentId": req.TOTPIntentID, "resetTotp": req.ResetTOTP, "logoutAllDevicesAfterTotp": req.LogoutAllDevices,
+		"reloginAfterTotp": req.ReloginAfterTOTP, "uploadAfterTotp": req.UploadAfterTOTP, "uploadAfterRelogin": req.UploadAfterRelogin,
+		"sub2apiConfig": req.Sub2APIConfig, "uploadTarget": req.UploadTarget, "cpaConfig": req.CPAConfig,
+		"authorizationMethod": req.AuthorizationMethod, "requirePasswordLogin": req.LegacyPasswordLogin,
+	} {
 		if len(raw) > 0 {
 			var value any
 			if json.Unmarshal(raw, &value) != nil {
@@ -569,8 +580,8 @@ func (s *Server) batchAction(w http.ResponseWriter, r *http.Request, action stri
 			options[key] = value
 		}
 	}
-	if err := s.prepareUploadInputs(options); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+	if err := s.prepareUploadInputs(r, options); err != nil {
+		writeUploadInputError(w, err)
 		return
 	}
 	operation, optionErr := normalizeTOTPAction(action, options)
@@ -587,7 +598,7 @@ func (s *Server) batchAction(w http.ResponseWriter, r *http.Request, action stri
 		return
 	}
 	if action == "delete" {
-		s.moveAccountsToTrash(w, r, ids)
+		s.moveAccountsToTrashChecked(w, r, ids, req.Accounts)
 		return
 	}
 	values := options
@@ -598,11 +609,17 @@ func (s *Server) batchAction(w http.ResponseWriter, r *http.Request, action stri
 		}
 	}
 	if req.ProxyURL != nil {
-		if _, err := transport.ParseProxy(*req.ProxyURL); err != nil {
+		values["proxyUrl"] = strings.TrimSpace(*req.ProxyURL)
+	}
+	if err := s.applyAccountProxy(r.Context(), values, req.UseSavedProxy); err != nil {
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	if proxy, ok := values["proxyUrl"].(string); ok {
+		if _, err := transport.ParseProxy(proxy); err != nil {
 			writeError(w, 400, "invalid proxy URL")
 			return
 		}
-		values["proxyUrl"] = strings.TrimSpace(*req.ProxyURL)
 	}
 	if action == "reauthorize" {
 		for _, job := range selectedJobs {
@@ -700,25 +717,27 @@ func (s *Server) resolveSelectedJobs(w http.ResponseWriter, ids []string) ([]*jo
 }
 
 type createRequest struct {
-	preserveExistingCredentials bool
-	ID                          string          `json:"id"`
-	Email                       string          `json:"email"`
-	Emails                      []string        `json:"emails"`
-	Operation                   string          `json:"operation"`
-	Input                       map[string]any  `json:"input"`
-	Jobs                        []createRequest `json:"jobs"`
-	Text                        string          `json:"text,omitempty"`
-	TimeZone                    string          `json:"timeZone,omitempty"`
-	Password                    string          `json:"password,omitempty"`
-	TOTPSecret                  string          `json:"totpSecret,omitempty"`
-	Phone                       string          `json:"phone,omitempty"`
-	MailAPIURL                  string          `json:"mailApiUrl,omitempty"`
-	MailRequestBody             string          `json:"mailRequestBody,omitempty"`
-	ProxyURL                    string          `json:"proxyUrl,omitempty"`
-	AuthorizationMethod         json.RawMessage `json:"authorizationMethod,omitempty"`
-	Page                        int             `json:"page,omitempty"`
-	PageSize                    int             `json:"pageSize,omitempty"`
-	provided                    map[string]bool
+	ImportFormat        string          `json:"importFormat,omitempty"`
+	ID                  string          `json:"id"`
+	Email               string          `json:"email"`
+	Emails              []string        `json:"emails"`
+	Operation           string          `json:"operation"`
+	Input               map[string]any  `json:"input"`
+	Jobs                []createRequest `json:"jobs"`
+	Text                string          `json:"text,omitempty"`
+	TimeZone            string          `json:"timeZone,omitempty"`
+	Password            string          `json:"password,omitempty"`
+	TOTPSecret          string          `json:"totpSecret,omitempty"`
+	Phone               string          `json:"phone,omitempty"`
+	MailAPIURL          string          `json:"mailApiUrl,omitempty"`
+	MailRequestBody     string          `json:"mailRequestBody,omitempty"`
+	LegacyMailConfig    json.RawMessage `json:"legacyMailConfig,omitempty"`
+	ProxyURL            string          `json:"proxyUrl,omitempty"`
+	UseSavedProxy       bool            `json:"useSavedProxy,omitempty"`
+	AuthorizationMethod json.RawMessage `json:"authorizationMethod,omitempty"`
+	Page                int             `json:"page,omitempty"`
+	PageSize            int             `json:"pageSize,omitempty"`
+	provided            map[string]bool
 }
 
 // Keep absent fields distinct from explicit empty strings so changing a job
@@ -736,8 +755,22 @@ func (r *createRequest) UnmarshalJSON(b []byte) error {
 	if err := rejectAmbiguousRequestFieldAliases(fields); err != nil {
 		return err
 	}
+	if err := directoryIdentityInAccountInput(fields); err != nil {
+		return err
+	}
+	if err := directoryIdentityInAccountInput(value.Input); err != nil {
+		return err
+	}
 	if err := rejectRemovedAuthenticationInputs(fields); err != nil {
 		return err
+	}
+	if err := discardLegacyPasswordLogin("create", value.Input); err != nil {
+		return err
+	}
+	for key := range fields {
+		if strings.EqualFold(key, "requirePasswordLogin") {
+			return fmt.Errorf("密码登录已是默认流程，创建账号不接受旧密码登录选项")
+		}
 	}
 	if err := rejectRemovedAuthenticationOperation(value.Operation); err != nil {
 		return err
@@ -786,6 +819,9 @@ func (r createRequest) inputValues() map[string]any {
 }
 
 func validateAccountInput(values map[string]any) error {
+	if err := directoryIdentityInAccountInput(values); err != nil {
+		return err
+	}
 	if err := rejectRemovedAuthenticationInputs(values); err != nil {
 		return err
 	}
@@ -838,11 +874,10 @@ func validateAccountInput(values map[string]any) error {
 	return nil
 }
 
-func (s *Server) applyMailConfig(values map[string]any) map[string]any {
-	s.mu.RLock()
-	cfg := s.mail
-	s.mu.RUnlock()
-	if cfg.URL == "" && len(cfg.Headers) == 0 && cfg.Body == "" {
+func applyMailConfig(cfg mailRequestConfig, values map[string]any) map[string]any {
+	url, provided := values["mailApiUrl"].(string)
+	method, _ := values["mailRequestMethod"].(string)
+	if provided && strings.TrimSpace(url) == "" || !cfg.MatchesAccount(url, method) || cfg.URL == "" && len(cfg.Headers) == 0 && cfg.Body == "" {
 		return values
 	}
 	if values == nil {
@@ -857,13 +892,19 @@ func (s *Server) applyMailConfig(values map[string]any) map[string]any {
 			values["mailRequestBody"] = cfg.Body
 		}
 	}
-	values["mailRequestHeaders"] = cfg.Headers
+	if _, exists := values["mailRequestHeaders"]; !exists {
+		values["mailRequestHeaders"] = cfg.Headers
+	}
 	return values
 }
 
 func (s *Server) createOrQuery(w http.ResponseWriter, r *http.Request) {
 	var req createRequest
 	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.ID != "" && !safePathID(req.ID) {
+		writeError(w, http.StatusBadRequest, "invalid job id")
 		return
 	}
 	if r.URL.Path == "/api/jobs/query" {
@@ -882,51 +923,27 @@ func (s *Server) createOrQuery(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		req.Emails = normalizeQueryEmails(req.Emails)
-		s.syncOutputs(r.Context(), false)
-		list := consoleJobs(s.jobs.List())
-		totalAll := len(list)
-		globalStats := jobStats(list)
-		list = filterJobs(list, req.Emails)
-		page, size := req.Page, req.PageSize
-		if page < 1 {
-			page = 1
-		}
-		if size < 1 || size > 100 {
-			size = 20
-		}
-		pageLimit := (len(list) + size - 1) / size
-		if pageLimit < 1 {
-			pageLimit = 1
-		}
-		if page > pageLimit {
-			page = pageLimit
-		}
-		start := (page - 1) * size
-		end := start + size
-		if end > len(list) {
-			end = len(list)
-		}
-		visible := list[start:end]
-		out := make([]map[string]any, 0, len(visible))
-		for _, j := range visible {
-			out = append(out, s.publicJob(j))
-		}
-		selection := make([]map[string]any, 0, len(list))
-		for _, j := range list {
-			selection = append(selection, s.publicSelectionJob(j))
-		}
-		pages := (len(list) + size - 1) / size
-		if pages < 1 {
-			pages = 1
-		}
-		writeJSON(w, 200, map[string]any{"jobs": out, "total": len(list), "page": page, "pageSize": size, "pages": pages, "pagination": map[string]any{"page": page, "pageSize": size, "total": len(list), "totalPages": pages, "totalAll": totalAll}, "selection": selection, "stats": globalStats, "filter": map[string]any{"active": true, "requested": len(req.Emails), "matched": len(list)}})
+		s.sendAccountPage(w, r, accountPageQuery{Emails: req.Emails, FilterActive: true, Page: req.Page, PageSize: req.PageSize})
 		return
 	}
 	if !isEmail(req.Email) {
 		writeError(w, 400, "Please enter a valid email address")
 		return
 	}
-	vals := s.applyMailConfig(req.inputValues())
+	vals := req.inputValues()
+	mailURL, _ := vals["mailApiUrl"].(string)
+	if _, hasHeaders := vals["mailRequestHeaders"]; strings.TrimSpace(mailURL) == "" || !hasHeaders {
+		mail, err := s.accountMailConfig(r.Context(), req.LegacyMailConfig)
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, err.Error())
+			return
+		}
+		vals = applyMailConfig(mail, vals)
+	}
+	if err := s.applyAccountProxy(r.Context(), vals, req.UseSavedProxy); err != nil {
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
 	if err := validateAccountInput(vals); err != nil {
 		writeError(w, 400, err.Error())
 		return
@@ -947,13 +964,16 @@ func (s *Server) createBatch(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	switch req.ImportFormat {
+	case "", "auto", "account", "mail-post":
+	default:
+		writeError(w, http.StatusBadRequest, "不支持的导入文本格式")
+		return
+	}
 	specs := req.Jobs
 	if len(specs) == 0 && strings.TrimSpace(req.Text) != "" {
-		s.mu.RLock()
-		mailConfig := s.mail
-		s.mu.RUnlock()
 		var err error
-		specs, err = parseBatchEntriesAt(req.Text, req.Operation, req.inputValues(), mailConfig, req.TimeZone, time.Now())
+		specs, err = parseBatchEntriesAt(req.Text, req.Operation, req.inputValues(), req.ImportFormat, req.TimeZone, time.Now())
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return
@@ -984,9 +1004,6 @@ func (s *Server) createBatch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		inputs[index] = item.inputValues()
-		if !item.preserveExistingCredentials {
-			inputs[index] = s.applyMailConfig(inputs[index])
-		}
 		if err := validateAccountInput(inputs[index]); err != nil {
 			writeError(w, 400, err.Error())
 			return
@@ -1049,90 +1066,7 @@ func (s *Server) jobAction(w http.ResponseWriter, r *http.Request) {
 	case "expiration":
 		s.setAccountExpiry(w, r, id)
 	case "input":
-		var body map[string]any
-		if !decodeJSON(w, r, &body) {
-			return
-		}
-		if err := rejectRemovedAuthenticationInputs(body); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-
-		inputStage, inputValue, inputAction := "", "", ""
-		if actionName, _ := body["action"].(string); actionName != "" {
-			job, exists := s.jobs.Get(id)
-			if !exists {
-				writeError(w, 404, "job not found")
-				return
-			}
-			value, _ := body["value"].(string)
-			if actionName != "password" {
-				value = strings.TrimSpace(value)
-			}
-			stage := actionName
-			switch actionName {
-			case "resend", "resend_email":
-				stage = "email_otp"
-				value = "r"
-			case "resend_phone":
-				stage = "phone_otp"
-				value = "r"
-			case "change_phone":
-				stage = "phone_otp"
-				value = "p"
-			}
-			allowed := map[string]bool{"email_otp": true, "phone": true, "phone_otp": true, "password": true, "mfa_otp": true, "totp_setup_otp": true}
-			if !allowed[stage] {
-				writeError(w, 400, "Unsupported input action")
-				return
-			}
-			if job.Status != stage {
-				writeError(w, 409, "任务当前不在对应输入阶段")
-				return
-			}
-			if stage == "password" && value == "" {
-				writeError(w, 400, "密码不能为空")
-				return
-			}
-			if (actionName == "email_otp" || actionName == "mfa_otp" || actionName == "totp_setup_otp") && !regexp.MustCompile(`^[0-9]{6}$`).MatchString(value) {
-				writeError(w, 400, "验证码必须为6位数字")
-				return
-			}
-			if actionName == "phone_otp" && !regexp.MustCompile(`^[0-9]{4,8}$`).MatchString(value) {
-				writeError(w, 400, "手机验证码必须为4到8位数字")
-				return
-			}
-			if stage == "phone" && !regexp.MustCompile(`^\+[1-9][0-9]{6,14}$`).MatchString(value) {
-				writeError(w, 400, "手机号须使用E.164格式")
-				return
-			}
-			inputStage, inputValue, inputAction = stage, value, actionName
-			body = map[string]any{stage: value}
-		}
-		if inputStage != "" {
-			var prepare func()
-			if inputStage == "phone" || inputStage == "phone_otp" {
-				prepare = func() {
-					if inputStage == "phone" {
-						s.prepareSMSPhoneInput(id, inputValue)
-					} else if inputAction == "change_phone" {
-						s.releaseSMS(id)
-					}
-					if inputStage == "phone_otp" {
-						s.pauseSMSSubmission(id, inputValue)
-					}
-				}
-			}
-			if !s.jobs.InputForStageWithPreparation(id, inputStage, body, prepare) {
-				writeError(w, 409, "任务当前不在对应输入阶段")
-				return
-			}
-		} else if !s.jobs.Input(id, body) {
-			writeError(w, 404, "job not found")
-			return
-		}
-		j, _ := s.jobs.Get(id)
-		writeJSON(w, 200, map[string]any{"ok": true, "job": s.publicJob(j)})
+		s.submitAccountInput(w, r, id)
 	case "cancel":
 		if _, ok := s.jobs.Get(id); !ok {
 			writeError(w, 404, "job not found")
@@ -1159,6 +1093,14 @@ func (s *Server) jobAction(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if err := discardLegacyPasswordLogin(action, body); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err := s.resolveActionProxy(r.Context(), body); err != nil {
+			writeError(w, http.StatusServiceUnavailable, err.Error())
+			return
+		}
 		if err := validateAccountInput(body); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
@@ -1176,8 +1118,8 @@ func (s *Server) jobAction(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if err := s.prepareUploadInputs(body); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
+		if err := s.prepareUploadInputs(r, body); err != nil {
+			writeUploadInputError(w, err)
 			return
 		}
 		operation, optionErr := normalizeTOTPAction(action, body)
@@ -1210,6 +1152,10 @@ func (s *Server) jobAction(w http.ResponseWriter, r *http.Request) {
 		}
 		if flags[key] != true {
 			writeError(w, 409, "任务当前无法执行该操作")
+			return
+		}
+		if err := s.resolveActionProxy(r.Context(), body); err != nil {
+			writeError(w, http.StatusServiceUnavailable, err.Error())
 			return
 		}
 		if proxy, exists := body["proxyUrl"]; exists {
@@ -1305,6 +1251,163 @@ func groupIDsToInts(raw []any) []int {
 	return out
 }
 
+type sub2APIRequest struct {
+	BaseURL               string                  `json:"baseUrl"`
+	ProtectedRevision     protectedRevision       `json:"protectedRevision,omitempty"`
+	AdminAPIKey           string                  `json:"adminApiKey"`
+	APIKey                string                  `json:"apiKey"`
+	Payload               json.RawMessage         `json:"payload"`
+	IDs                   []string                `json:"ids"`
+	Accounts              accountCommandSelection `json:"accounts,omitempty"`
+	GroupIDs              []any                   `json:"groupIds"`
+	ExcludedPlanTypes     *[]string               `json:"excludedPlanTypes"`
+	OpenAIRequestTimezone json.RawMessage         `json:"openaiRequestTimezone"`
+	Enabled               *bool                   `json:"enabled"`
+	Config                *struct {
+		BaseURL               string          `json:"baseUrl"`
+		AdminAPIKey           string          `json:"adminApiKey"`
+		APIKey                string          `json:"apiKey"`
+		GroupIDs              []any           `json:"groupIds"`
+		ExcludedPlanTypes     *[]string       `json:"excludedPlanTypes"`
+		ProxyID               any             `json:"proxyId"`
+		ModelWhitelist        any             `json:"modelWhitelist"`
+		CodexFingerprintMode  string          `json:"codexFingerprintMode"`
+		OpenAIRequestTimezone json.RawMessage `json:"openaiRequestTimezone"`
+		Concurrency           any             `json:"concurrency"`
+		LoadFactor            any             `json:"loadFactor"`
+		Priority              any             `json:"priority"`
+	} `json:"config"`
+}
+
+func (req *sub2APIRequest) uploadSettings(base, key string, groups any, openaiRequestTimezone string) (sub2api.Config, sub2api.UploadOptions, error) {
+	values := map[string]any{
+		"baseUrl": base, "adminApiKey": key,
+		"groupIds": groups, "openaiRequestTimezone": openaiRequestTimezone,
+	}
+	if req.Config != nil {
+		values["proxyId"] = req.Config.ProxyID
+		values["concurrency"] = req.Config.Concurrency
+		values["loadFactor"] = req.Config.LoadFactor
+		values["priority"] = req.Config.Priority
+		values["modelWhitelist"] = req.Config.ModelWhitelist
+		values["codexFingerprintMode"] = req.Config.CodexFingerprintMode
+	}
+	return sub2api.ParseUploadSettings(values)
+}
+
+// Only unversioned legacy editors can patch fields of the active connection.
+func (req *sub2APIRequest) patchMonitorConnection(cfg *sub2api.Config, key, openaiRequestTimezone string) (*sub2api.UploadOptions, error) {
+	if req.BaseURL != "" && req.BaseURL != cfg.BaseURL {
+		cfg.BaseURL, cfg.APIKey = req.BaseURL, ""
+	}
+	if key != "" {
+		cfg.APIKey = key
+	}
+	if req.GroupIDs != nil {
+		groups, err := sub2api.ParseGroupIDs(req.GroupIDs)
+		if err != nil {
+			return nil, err
+		}
+		cfg.GroupIDs = groups
+	}
+	if len(req.OpenAIRequestTimezone) != 0 {
+		cfg.OpenAIRequestTimezone = openaiRequestTimezone
+	}
+	if req.Config == nil {
+		return nil, nil
+	}
+	cfg.CodexFingerprintMode = req.Config.CodexFingerprintMode
+	if cfg.BaseURL == "" || cfg.APIKey == "" {
+		return nil, nil
+	}
+	_, options, err := req.uploadSettings(cfg.BaseURL, cfg.APIKey, cfg.GroupIDs, cfg.OpenAIRequestTimezone)
+	if err != nil {
+		return nil, errors.New("目标派发设置无效")
+	}
+	return &options, nil
+}
+
+// The protected generation and the policy writer cover the same local
+// commit. Neither lease extends into HTTP delivery.
+func (s *Server) updateSub2MonitorConnection(ctx context.Context, req *sub2APIRequest, key, openaiRequestTimezone string) (int, map[string]any) {
+	if s.poolMonitorGate.Load() != nil {
+		release, err := s.holdPoolConnectionUpdate(ctx)
+		if err != nil {
+			return poolConnectionRefusal(err)
+		}
+		defer release()
+	}
+	if s.poolMonitorGate.Load() != nil && (req.Enabled != nil || req.ExcludedPlanTypes != nil) {
+		return http.StatusConflict, map[string]any{"error": "巡检规则已统一，请在号池监控中选择目标并保存", "outcome": "failed", "uncertain": false}
+	}
+	s.monitorMu.Lock()
+	cfg := s.monitorConfig
+	s.monitorMu.Unlock()
+	var inventoryOptions *sub2api.UploadOptions
+	if req.ProtectedRevision != 0 {
+		snapshot, release, err := s.integrationSettings.HoldRevision(ctx, settings.Sub2API, int64(req.ProtectedRevision))
+		if err != nil {
+			return integrationSettingsError(err)
+		}
+		defer release()
+		saved, options, err := parseSavedUploadSettings(snapshot.Config)
+		if err != nil {
+			return integrationSettingsError(settings.ErrInvalid)
+		}
+		// Older pages also supplied the connection. Never combine their
+		// request (or the previous runtime's defaults) with a saved version.
+		if req.Config != nil || req.BaseURL != "" || key != "" || req.GroupIDs != nil || len(req.OpenAIRequestTimezone) != 0 {
+			supplied, proposed, err := req.uploadSettings(req.BaseURL, key, req.GroupIDs, openaiRequestTimezone)
+			if err != nil || !sameSub2Settings(saved, options, supplied, proposed) {
+				return integrationSettingsError(settings.ErrConflict)
+			}
+		}
+		cfg.BaseURL, cfg.APIKey, cfg.GroupIDs = saved.BaseURL, saved.APIKey, saved.GroupIDs
+		cfg.CodexFingerprintMode, cfg.OpenAIRequestTimezone = saved.CodexFingerprintMode, saved.OpenAIRequestTimezone
+		inventoryOptions = &options
+	} else {
+		options, err := req.patchMonitorConnection(&cfg, key, openaiRequestTimezone)
+		if err != nil {
+			return http.StatusBadRequest, map[string]any{"error": err.Error()}
+		}
+		inventoryOptions = options
+	}
+	if req.ExcludedPlanTypes != nil {
+		cfg.ExcludedPlanTypes = sub2api.NormalizeExcludedPlanTypes(*req.ExcludedPlanTypes)
+	}
+	// Service connection edits must not silently enable or disable repair.
+	// Only an explicit monitor policy update changes the saved switch.
+	enabled := s.monitor.Configuration().Enabled
+	if s.poolMonitorGate.Load() != nil {
+		enabled = s.poolMonitorAllows("sub2api")
+		cfg.ExcludedPlanTypes = append([]string{}, s.poolMonitor.repairSettings("sub2api").ExcludedPlanTypes...)
+	}
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
+	if e := s.configureMonitorContext(ctx, cfg, enabled, req.ProtectedRevision != 0 || key != "", inventoryOptions); e != nil {
+		return monitorConfigurationError(e)
+	}
+	if s.poolMonitorGate.Load() != nil && (s.poolMonitor.Target == "sub2api" || s.poolMonitor.Mode == "inventory" && s.poolMonitor.InventoryTarget == "sub2api") {
+		// A confirmed connection save may recover a prior connection-only
+		// pause. Shared-file uncertainty still requires its own explicit save.
+		if e := s.applyPoolMonitorLocked(); e != nil {
+			s.poolMonitorError = "服务配置已保存但巡检运行策略未确认，请重新读取后保存号池监控"
+			s.poolMonitorGate.Store(&poolMonitorGate{})
+			return http.StatusServiceUnavailable, map[string]any{"error": s.poolMonitorError, "outcome": "unknown", "uncertain": true}
+		}
+	}
+	state := s.publicMonitorState()
+	if req.ProtectedRevision != 0 {
+		active, saved, ok := s.confirmedSub2Settings()
+		if !ok || !sameSub2Settings(cfg, *inventoryOptions, active, monitorUploadOptions(saved)) {
+			return http.StatusServiceUnavailable, map[string]any{"error": "当前服务的连接未能与已保存配置核对，请重新读取", "outcome": "unknown", "uncertain": true}
+		}
+		state["protectedRevision"], state["applied"] = int64(req.ProtectedRevision), true
+	}
+	return http.StatusOK, state
+}
+
 func (s *Server) sub2API(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost && !(r.Method == http.MethodGet && r.URL.Path == "/api/sub2api/monitor") {
 		w.Header().Set("Allow", http.MethodPost)
@@ -1316,33 +1419,15 @@ func (s *Server) sub2API(w http.ResponseWriter, r *http.Request) {
 	}
 	// Keep the legacy route surface stable. Network operations are deliberately
 	// delegated to an explicit Sub2API integration; no secret is persisted here.
-	var req struct {
-		BaseURL               string          `json:"baseUrl"`
-		AdminAPIKey           string          `json:"adminApiKey"`
-		APIKey                string          `json:"apiKey"`
-		Payload               json.RawMessage `json:"payload"`
-		IDs                   []string        `json:"ids"`
-		GroupIDs              []any           `json:"groupIds"`
-		ExcludedPlanTypes     *[]string       `json:"excludedPlanTypes"`
-		OpenAIRequestTimezone json.RawMessage `json:"openaiRequestTimezone"`
-		Enabled               *bool           `json:"enabled"`
-		Config                *struct {
-			BaseURL               string          `json:"baseUrl"`
-			AdminAPIKey           string          `json:"adminApiKey"`
-			APIKey                string          `json:"apiKey"`
-			GroupIDs              []any           `json:"groupIds"`
-			ExcludedPlanTypes     *[]string       `json:"excludedPlanTypes"`
-			ProxyID               any             `json:"proxyId"`
-			ModelWhitelist        any             `json:"modelWhitelist"`
-			CodexFingerprintMode  string          `json:"codexFingerprintMode"`
-			OpenAIRequestTimezone json.RawMessage `json:"openaiRequestTimezone"`
-			Concurrency           any             `json:"concurrency"`
-			LoadFactor            any             `json:"loadFactor"`
-			Priority              any             `json:"priority"`
-		} `json:"config"`
-	}
+	var req sub2APIRequest
 	if r.Method == http.MethodPost && r.URL.Path != "/api/sub2api/monitor/check" {
-		if !decodeJSON(w, r, &req) {
+		var input any = &req
+		if r.URL.Path == "/api/sub2api/monitor" {
+			input = (*monitorConnectionRequest)(&req)
+		} else if r.URL.Path == "/api/sub2api/upload" {
+			input = (*accountSub2UploadRequest)(&req)
+		}
+		if !decodeJSON(w, r, input) {
 			return
 		}
 	}
@@ -1356,6 +1441,10 @@ func (s *Server) sub2API(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if r.URL.Path == "/api/sub2api/upload" && submittedPayload != nil {
+		if len(r.Header.Values(sub2RevisionHeader)) != 0 || req.Accounts != nil {
+			writeError(w, http.StatusBadRequest, "不能同时提交原始上传资料和已确认的账号或配置版本")
+			return
+		}
 		if authmaterial.ContainsLoginSessionJSON(req.Payload) {
 			writeError(w, http.StatusBadRequest, "上传资料含已移除的登录会话材料")
 			return
@@ -1369,7 +1458,9 @@ func (s *Server) sub2API(w http.ResponseWriter, r *http.Request) {
 		if req.ExcludedPlanTypes == nil {
 			req.ExcludedPlanTypes = req.Config.ExcludedPlanTypes
 		}
-		if len(req.GroupIDs) == 0 {
+		// Old clients send their selection inside config with an empty
+		// top-level list. An explicit [] alone still clears monitor groups.
+		if len(req.GroupIDs) == 0 && (req.Config.GroupIDs != nil || r.URL.Path != "/api/sub2api/monitor") {
 			req.GroupIDs = req.Config.GroupIDs
 		}
 		if req.BaseURL == "" {
@@ -1399,6 +1490,12 @@ func (s *Server) sub2API(w http.ResponseWriter, r *http.Request) {
 	if key == "" {
 		key = req.APIKey
 	}
+	if key != "" {
+		if err := sub2api.ValidateScopedAdminKey(key); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 	openaiRequestTimezone := ""
 	if len(req.OpenAIRequestTimezone) != 0 {
 		var value any
@@ -1418,25 +1515,26 @@ func (s *Server) sub2API(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if r.URL.Path == "/api/sub2api/monitor" {
+		if r.Method == http.MethodGet {
+			writeJSON(w, 200, s.legacyMonitorView(r.Context(), s.publicMonitorState()))
+			return
+		}
+		status, receipt := s.updateSub2MonitorConnection(r.Context(), &req, key, openaiRequestTimezone)
+		writeJSON(w, status, receipt)
+		return
+	}
 	var uploadOptions sub2api.UploadOptions
 	if r.URL.Path == "/api/sub2api/upload" && submittedPayload == nil {
 		// Browser preferences contain text values, including blank numeric
 		// defaults. Parse them exactly as automatic uploads do before lookup.
-		settings := map[string]any{
-			"baseUrl": req.BaseURL, "adminApiKey": key,
-			"groupIds": req.GroupIDs, "openaiRequestTimezone": openaiRequestTimezone,
-		}
-		if req.Config != nil {
-			settings["proxyId"] = req.Config.ProxyID
-			settings["concurrency"] = req.Config.Concurrency
-			settings["loadFactor"] = req.Config.LoadFactor
-			settings["priority"] = req.Config.Priority
-			settings["modelWhitelist"] = req.Config.ModelWhitelist
-			settings["codexFingerprintMode"] = req.Config.CodexFingerprintMode
-		}
-		parsed, options, parseErr := sub2api.ParseUploadSettings(settings)
+		parsed, options, parseErr := req.uploadSettings(req.BaseURL, key, req.GroupIDs, openaiRequestTimezone)
 		if parseErr != nil {
 			writeError(w, http.StatusBadRequest, parseErr.Error())
+			return
+		}
+		if err := s.checkSub2UploadRevision(r, parsed, options); err != nil {
+			writeUploadInputError(w, err)
 			return
 		}
 		req.BaseURL, key, uploadOptions = parsed.BaseURL, parsed.APIKey, options
@@ -1457,19 +1555,26 @@ func (s *Server) sub2API(w http.ResponseWriter, r *http.Request) {
 	}
 	clientConfig := sub2api.Config{BaseURL: req.BaseURL, APIKey: key, GroupIDs: groupIDsToInts(req.GroupIDs), OpenAIRequestTimezone: openaiRequestTimezone, Timeout: upstreamTimeout, OnRetry: s.sub2APIRetryLogger("")}
 	preparedUploads := map[string][]preparedSub2APIUpload{}
+	repairUpdates := map[string][]int64{}
 	if r.URL.Path == "/api/sub2api/upload" {
 		ctx, check, release := s.quality.NewUploadSession(r.Context(), req.IDs)
 		defer release()
 		r = r.WithContext(ctx)
 		clientConfig.BeforeAuthorizationSync = func(ctx context.Context, account map[string]any) error {
+			prepared := preparedUploads[sub2api.AccountEmail(account)]
 			checkRecovery := func() error {
+				for _, item := range prepared {
+					if item.job != nil && !s.jobs.MatchesAccountOperation(item.job) {
+						return &sub2api.AuthorizationGateError{Reason: "authorization_changed"}
+					}
+				}
 				for _, id := range req.IDs {
-					if err := s.jobs.CheckTOTPExport(id); err != nil {
+					if err := s.jobs.CheckTOTPExportContext(ctx, id); err != nil {
 						return err
 					}
 				}
 				if email := sub2api.AccountEmail(account); email != "" {
-					return s.jobs.CheckTOTPExportEmail(email)
+					return s.jobs.CheckTOTPExportEmailContext(ctx, email)
 				}
 				return nil
 			}
@@ -1479,80 +1584,22 @@ func (s *Server) sub2API(w http.ResponseWriter, r *http.Request) {
 			if err := check(ctx, account); err != nil {
 				return err
 			}
-			if err := s.checkPreparedSub2APIUploads(ctx, preparedUploads[sub2api.AccountEmail(account)]); err != nil {
+			if err := s.checkPreparedSub2APIUploads(ctx, prepared); err != nil {
 				return err
 			}
 			return checkRecovery()
 		}
+		application.TrackSub2GrantTransfers(s.inventory, &clientConfig)
+		clientConfig.OnAccountUpdated = func(email string, id int64) {
+			// Only one selected job may claim this email's receipt. A raw
+			// payload or an ambiguous selection cannot settle a repair.
+			if ids, pending := repairUpdates[email]; pending && len(preparedUploads[email]) == 1 {
+				repairUpdates[email] = append(ids, id)
+			}
+		}
 	}
 	client := sub2api.New(clientConfig)
 	switch r.URL.Path {
-	case "/api/sub2api/monitor":
-		if r.Method == http.MethodGet {
-			writeJSON(w, 200, s.publicMonitorState())
-			return
-		}
-		if s.poolMonitorGate.Load() != nil {
-			s.poolMonitorMu.Lock()
-			defer s.poolMonitorMu.Unlock()
-			if s.poolMonitorChecking {
-				writeError(w, http.StatusConflict, "巡检正在进行，请等待结束后保存服务配置")
-				return
-			}
-			if req.Enabled != nil || req.ExcludedPlanTypes != nil {
-				writeError(w, http.StatusConflict, "巡检规则已统一，请在号池监控中选择目标并保存")
-				return
-			}
-		}
-		s.monitorMu.Lock()
-		cfg := s.monitorConfig
-		s.monitorMu.Unlock()
-		if req.BaseURL != "" && req.BaseURL != cfg.BaseURL {
-			cfg.APIKey = ""
-		}
-		if req.BaseURL != "" {
-			cfg.BaseURL = req.BaseURL
-		}
-		if key != "" {
-			cfg.APIKey = key
-		}
-		if req.GroupIDs != nil {
-			cfg.GroupIDs = groupIDsToInts(req.GroupIDs)
-		}
-		if req.ExcludedPlanTypes != nil {
-			cfg.ExcludedPlanTypes = sub2api.NormalizeExcludedPlanTypes(*req.ExcludedPlanTypes)
-		}
-		if len(req.OpenAIRequestTimezone) != 0 {
-			cfg.OpenAIRequestTimezone = openaiRequestTimezone
-		}
-		if req.Config != nil {
-			cfg.CodexFingerprintMode = req.Config.CodexFingerprintMode
-		}
-		// Service connection edits must not silently enable or disable repair.
-		// Only an explicit monitor policy update changes the saved switch.
-		enabled := s.monitor.Configuration().Enabled
-		if s.poolMonitorGate.Load() != nil {
-			enabled = s.poolMonitorAllows("sub2api")
-			cfg.ExcludedPlanTypes = append([]string{}, s.poolMonitor.ExcludedPlanTypes...)
-		}
-		if req.Enabled != nil {
-			enabled = *req.Enabled
-		}
-		if e := s.configureMonitorContext(r.Context(), cfg, enabled, key != ""); e != nil {
-			writeMonitorConfigurationError(w, e)
-			return
-		}
-		if s.poolMonitorGate.Load() != nil && s.poolMonitor.Target == "sub2api" {
-			// A confirmed connection save may recover a prior connection-only
-			// pause. Shared-file uncertainty still requires its own explicit save.
-			if e := s.applyPoolMonitorLocked(); e != nil {
-				s.poolMonitorError = "服务配置已保存但巡检运行策略未确认，请重新读取后保存号池监控"
-				s.poolMonitorGate.Store(&poolMonitorGate{})
-				writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": s.poolMonitorError, "outcome": "unknown", "uncertain": true})
-				return
-			}
-		}
-		writeJSON(w, 200, s.publicMonitorState())
 	case "/api/sub2api/groups":
 		v, e := client.Groups(r.Context())
 		if e != nil {
@@ -1561,32 +1608,38 @@ func (s *Server) sub2API(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, 200, map[string]any{"groups": v})
 	case "/api/sub2api/options":
+		result := map[string]any{}
 		g, e := client.Groups(r.Context())
-		if e != nil {
+		if sub2api.IsRemoteStatus(e, http.StatusForbidden) {
+			result["groupWarning"] = "未获准读号池，请为目标分组授予 groups.models.read 或使用 groups.read。"
+		} else if e != nil {
 			writeError(w, 400, e.Error())
 			return
 		}
 		p, e := client.Proxies(r.Context())
-		if e != nil {
+		if sub2api.IsRemoteStatus(e, http.StatusForbidden) {
+			result["proxyWarning"] = "未获准读代理，可继续使用已选号池。如需选择代理，请授予 proxies.read。"
+		} else if e != nil {
 			writeError(w, 400, e.Error())
 			return
 		}
-		writeJSON(w, 200, map[string]any{"groups": g, "proxies": p})
+		result["groups"], result["proxies"] = g, p
+		writeJSON(w, 200, result)
 	case "/api/sub2api/upload":
 		payload := submittedPayload
 		var repairUploads []*jobs.Job
 		selectedCount, uploadedCount := 0, 0
 		if payload == nil {
-			// The React console sends {ids, config}; build the legacy batch
+			// The React console sends {ids, accounts, config}; build the legacy batch
 			// payload from each completed job's private export file.
-			selected, ok := s.resolveSelectedJobs(w, req.IDs)
+			selected, ok := s.resolvePrivateSelection(w, req.IDs, req.Accounts)
 			if !ok {
 				return
 			}
 			selectedCount = len(selected)
 			accounts := []map[string]any{}
 			for _, job := range selected {
-				if err := s.jobs.CheckTOTPExport(job.ID); err != nil {
+				if err := s.jobs.CheckTOTPExportContext(r.Context(), job.ID); err != nil {
 					writeError(w, http.StatusConflict, err.Error())
 					return
 				}
@@ -1610,10 +1663,11 @@ func (s *Server) sub2API(w http.ResponseWriter, r *http.Request) {
 					}
 					accounts = append(accounts, account)
 					email := sub2api.AccountEmail(account)
-					preparedUploads[email] = append(preparedUploads[email], preparedSub2APIUpload{id: job.ID, name: name, data: data})
+					preparedUploads[email] = append(preparedUploads[email], preparedSub2APIUpload{id: job.ID, name: name, data: data, job: job})
 				}
-				if len(job.AutoRepairPendingAccountIDs) > 0 && (job.AutoRepairBackend == sub2api.BackendIdentity(req.BaseURL) || job.AutoRepairBackend == req.BaseURL) {
+				if len(job.AutoRepairPendingAccountIDs) > 0 && (job.AutoRepairBackend == sub2api.BackendIdentity(req.BaseURL) || job.AutoRepairBackend == req.BaseURL || job.AutoRepairBackend == sub2api.RepairBackendIdentity(clientConfig)) {
 					repairUploads = append(repairUploads, job)
+					repairUpdates[strings.ToLower(strings.TrimSpace(job.Email))] = nil
 				}
 				uploadedCount++
 			}
@@ -1635,6 +1689,7 @@ func (s *Server) sub2API(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		v, e := client.Upload(r.Context(), payload)
+		notice := application.Sub2UploadReceiptNotice(r.Context(), s.inventory, req.BaseURL, v)
 		if e != nil {
 			result := sub2api.PublicUploadResult(v)
 			confirmedWrites := false
@@ -1655,7 +1710,8 @@ func (s *Server) sub2API(w http.ResponseWriter, r *http.Request) {
 			if !confirmedWrites && errors.As(e, &qualityGate) {
 				// Preflight checks the whole selected batch before any Sub2 write.
 				// Do not present eligible-file counts as attempted uploads.
-				writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": sub2api.SafeError(e), "outcome": "blocked", "qualityBlocked": qualityGate.Reason != "authorization_changed", "uncertain": false, "selected": selectedCount, "uploaded": 0, "skipped": selectedCount, "result": map[string]any{"success": 0, "created": 0, "updated": 0}})
+				qualityBlocked := qualityGate.Reason != "authorization_changed" && !strings.HasPrefix(qualityGate.Reason, "inventory_")
+				writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": sub2api.SafeError(e), "outcome": "blocked", "qualityBlocked": qualityBlocked, "uncertain": false, "selected": selectedCount, "uploaded": 0, "skipped": selectedCount, "result": map[string]any{"success": 0, "created": 0, "updated": 0}})
 				return
 			}
 			// HTTP success from the upstream does not prove that a mutation
@@ -1665,9 +1721,8 @@ func (s *Server) sub2API(w http.ResponseWriter, r *http.Request) {
 			if sub2api.IsMutationOutcomeUnknown(e) {
 				outcome = "unknown"
 			}
-			// Updated credentials remain committed even when clearing a prior
-			// error or restoring scheduling fails. Complete success stays zero
-			// in that case, but the browser must still show partial progress.
+			// Earlier single-account receipts remain valid if a later import
+			// fails or its outcome can no longer be confirmed.
 			for _, key := range []string{"success", "updated", "created"} {
 				if confirmed, _ := result[key].(float64); confirmed > 0 {
 					outcome = "partial"
@@ -1675,28 +1730,32 @@ func (s *Server) sub2API(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			writeJSON(w, http.StatusBadGateway, map[string]any{
-				"ok": false, "error": sub2api.SafeError(e), "outcome": outcome,
+				"ok": false, "error": sub2api.SafeError(e), "outcome": outcome, "inventoryNotice": notice,
 				"uncertain": sub2api.IsMutationOutcomeUnknown(e), "result": result,
 				"selected": selectedCount, "uploaded": uploadedCount, "skipped": selectedCount - uploadedCount,
 			})
 			return
 		}
-		if err := s.finishManualRepairTransfers(repairUploads, v); err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "outcome": "partial", "error": "远端同步已完成，但本地待回传状态未能保存；请刷新核实，无需重新授权", "result": sub2api.PublicUploadResult(v)})
+		if err := s.finishManualRepairTransfers(repairUploads, repairUpdates); err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "outcome": "partial", "error": "远端同步已完成，但本地待回传状态未能保存；请刷新核实，无需重新授权", "result": sub2api.PublicUploadResult(v), "inventoryNotice": notice})
 			return
 		}
-		writeJSON(w, 200, map[string]any{"ok": true, "selected": selectedCount, "uploaded": uploadedCount, "skipped": selectedCount - uploadedCount, "groupIds": groupIDsToInts(req.GroupIDs), "result": v})
+		writeJSON(w, 200, map[string]any{"ok": true, "selected": selectedCount, "uploaded": uploadedCount, "skipped": selectedCount - uploadedCount, "groupIds": groupIDsToInts(req.GroupIDs), "result": v, "inventoryNotice": notice})
 	case "/api/sub2api/monitor/check":
 		if !s.monitor.Configuration().Enabled {
 			writeError(w, 409, "请先启用 Sub2API 号池监控")
 			return
 		}
 		result, e := s.monitorCheck(r.Context(), "manual")
+		if errors.Is(e, errMonitorInterlock) {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": errMonitorInterlock.Error(), "outcome": "failed", "uncertain": false})
+			return
+		}
 		if e != nil {
 			writeError(w, 502, sub2api.SafeError(e))
 			return
 		}
-		state := s.publicMonitorState()
+		state := s.legacyMonitorView(r.Context(), s.publicMonitorState())
 		state["ok"], state["result"] = true, result
 		writeJSON(w, 200, state)
 	default:
@@ -1705,10 +1764,7 @@ func (s *Server) sub2API(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) exportSource(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		IDs    []string `json:"ids"`
-		JobIDs []string `json:"jobIds"`
-	}
+	var req accountIDsRequest
 	if !decodeJSON(w, r, &req) {
 		return
 	}
@@ -1716,13 +1772,13 @@ func (s *Server) exportSource(w http.ResponseWriter, r *http.Request) {
 	if len(ids) == 0 {
 		ids = req.JobIDs
 	}
-	selected, ok := s.resolveSelectedJobs(w, ids)
+	selected, ok := s.resolvePrivateSelection(w, ids, req.Accounts)
 	if !ok {
 		return
 	}
 	lines := []string{}
 	for _, j := range selected {
-		if err := s.jobs.CheckTOTPExport(j.ID); err != nil {
+		if err := s.jobs.CheckTOTPExportContext(r.Context(), j.ID); err != nil {
 			writeError(w, http.StatusConflict, err.Error())
 			return
 		}
@@ -1730,40 +1786,12 @@ func (s *Server) exportSource(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "2FA 密钥正在修改或恢复未完成，暂不能导出账号资料")
 			return
 		}
-		vals, _ := s.jobs.InputCopy(j.ID)
-		pw, _ := vals["password"].(string)
-		totp, _ := vals["totpSecret"].(string)
-		mailURL, _ := vals["mailApiUrl"].(string)
-		mailBody, _ := vals["mailRequestBody"].(string)
-		if c, e := s.jobs.LoadCredentialsContext(r.Context(), j.ID); e == nil {
-			if c.TOTPResetPending {
-				writeError(w, http.StatusConflict, "2FA 重置恢复尚未完成")
-				return
-			}
-			if c.Password != "" {
-				pw = c.Password
-			}
-			if c.TOTPSecret != "" {
-				totp = c.TOTPSecret
-			}
-			if mailURL == "" {
-				mailURL = c.MailAPIURL
-			}
-			if mailBody == "" {
-				mailBody = c.MailBody
-			}
-		} else if errors.Is(e, jobs.ErrTOTPRecoveryRequired) || j.ResetTOTP || totpRecoveryBlocked(j) {
-			writeError(w, http.StatusConflict, "当前账号资料无法安全读取")
+		c, _, err := s.loadCurrentProfile(r.Context(), j)
+		if err != nil {
+			writeError(w, http.StatusConflict, err.Error())
 			return
 		}
-		if (j.HasPassword || j.LoginMode == "password") && pw == "" {
-			writeError(w, http.StatusConflict, "密码未能从系统安全凭据存储读取，请重新导入账号资料")
-			return
-		}
-		if j.HasTOTPKey && totp == "" {
-			writeError(w, http.StatusConflict, "2FA密钥未能从系统安全凭据存储读取，请重新导入账号资料")
-			return
-		}
+		pw, totp, mailURL, mailBody := c.Password, c.TOTPSecret, c.MailAPIURL, c.MailBody
 		if j.LoginMode == "manual" && pw == "" && mailBody == "" && mailURL == "" {
 			writeError(w, http.StatusConflict, "旧版本任务未保存原始登录资料，请重新导入后再导出")
 			return
@@ -1808,8 +1836,12 @@ func (s *Server) exportSource(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for _, j := range selected {
-		if err := s.jobs.CheckTOTPExport(j.ID); err != nil {
+		if err := s.jobs.CheckTOTPExportContext(r.Context(), j.ID); err != nil {
 			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		if !s.jobs.MatchesAccountOperation(j) {
+			writeError(w, http.StatusConflict, "账号资料已变化，请刷新后重新选择")
 			return
 		}
 	}
@@ -1821,111 +1853,6 @@ func (s *Server) exportSource(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(payload)
 }
 
-func (s *Server) downloadJob(w http.ResponseWriter, r *http.Request, id string) {
-	if !safePathID(id) {
-		writeError(w, 400, "invalid job id")
-		return
-	}
-	if _, ok := s.jobs.Get(id); !ok {
-		writeError(w, 404, "job not found")
-		return
-	}
-	if err := s.jobs.CheckTOTPExport(id); err != nil {
-		writeError(w, http.StatusConflict, err.Error())
-		return
-	}
-	job, _ := s.jobs.Get(id)
-	name := filepath.Base(id + ".json")
-	if job != nil {
-		safeEmail := regexp.MustCompile(`[^a-zA-Z0-9@._+-]`).ReplaceAllString(job.Email, "_")
-		if safeEmail != "" {
-			name = safeEmail + "-sub2api-import-oauth-" + time.Now().UTC().Format("20060102-150405") + ".json"
-		}
-	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
-	b, _, err := s.readJobExportData(id)
-	if err != nil {
-		w.Header().Del("Content-Disposition")
-		status := http.StatusConflict
-		if errors.Is(err, errJobExportMissing) {
-			status = http.StatusNotFound
-		}
-		writeError(w, status, err.Error())
-		return
-	}
-	if job == nil || !job.ResultSaved {
-		w.Header().Del("Content-Disposition")
-		writeError(w, http.StatusConflict, "当前授权已失效或尚未保存，请重新登录授权后再下载")
-		return
-	}
-	if err := s.jobs.CheckTOTPExport(id); err != nil {
-		w.Header().Del("Content-Disposition")
-		writeError(w, http.StatusConflict, err.Error())
-		return
-	}
-	current, ok := s.jobs.Get(id)
-	if !ok || !current.ResultSaved {
-		w.Header().Del("Content-Disposition")
-		writeError(w, http.StatusConflict, "当前授权已失效或尚未保存，请重新登录授权后再下载")
-		return
-	}
-	w.WriteHeader(200)
-	_, _ = w.Write(b)
-}
-
-func (s *Server) downloadBatch(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		IDs []string `json:"ids"`
-	}
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	selected, ok := s.resolveSelectedJobs(w, req.IDs)
-	if !ok {
-		return
-	}
-	accounts := []any{}
-	proxies := []any{}
-	exported := []string{}
-	for _, job := range selected {
-		if err := s.jobs.CheckTOTPExport(job.ID); err != nil {
-			writeError(w, http.StatusConflict, err.Error())
-			return
-		}
-		if !job.ResultSaved {
-			continue
-		}
-		doc, err := s.readJobExport(job.ID)
-		if err != nil {
-			writeError(w, http.StatusConflict, err.Error())
-			return
-		}
-		accounts = append(accounts, doc.Accounts...)
-		proxies = append(proxies, doc.Proxies...)
-		exported = append(exported, job.ID)
-	}
-	if len(accounts) == 0 {
-		writeError(w, http.StatusConflict, "选中的任务里没有已完成的导入文件")
-		return
-	}
-	for _, job := range selected {
-		if err := s.jobs.CheckTOTPExport(job.ID); err != nil {
-			writeError(w, http.StatusConflict, err.Error())
-			return
-		}
-	}
-	for _, id := range exported {
-		current, ok := s.jobs.Get(id)
-		if !ok || !current.ResultSaved {
-			writeError(w, http.StatusConflict, "选中账号的授权已失效，请刷新后重新选择有效授权")
-			return
-		}
-	}
-	w.Header().Set("Content-Disposition", `attachment; filename="sub2api-import-oauth-`+strconv.Itoa(len(accounts))+`-accounts-`+time.Now().UTC().Format("20060102-150405")+`.json"`)
-	writeJSON(w, 200, map[string]any{"type": "sub2api-data", "version": 1, "exported_at": time.Now().UTC().Format(time.RFC3339Nano), "proxies": uniqueJSON(proxies), "accounts": accounts})
-}
-
 type jobExport struct {
 	Type     string `json:"type"`
 	Accounts []any  `json:"accounts"`
@@ -1934,23 +1861,15 @@ type jobExport struct {
 
 var errJobExportMissing = errors.New("选中任务的导入文件不存在或无法读取")
 
-func (s *Server) readJobExport(id string) (jobExport, error) {
-	_, doc, err := s.readJobExportData(id)
-	return doc, err
-}
-
 // Validate the selected account's export without rewriting its original bytes.
 // Batch/upload decoding retains vendor numbers exactly through json.Number.
-func (s *Server) readJobExportData(id string) ([]byte, jobExport, error) {
-	job, ok := s.jobs.Get(id)
-	if !ok {
-		return nil, jobExport{}, errors.New("选中任务已不存在，请刷新后重试")
-	}
+func (s *Server) readJobExportData(ctx context.Context, job *jobs.Job) ([]byte, jobExport, error) {
 	for _, name := range []string{"sub2api-import-oauth.json", "sub2api-data.json"} {
-		data, err := os.ReadFile(filepath.Join(s.cfg.OutputRoot, id, name))
-		if errors.Is(err, os.ErrNotExist) {
+		path := filepath.Join(s.cfg.OutputRoot, job.ID, name)
+		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 			continue
 		}
+		data, err := application.ReadSavedAuthorizationExport(ctx, s.cfg.OutputRoot, job.ID, name, 16<<20)
 		if err != nil {
 			return nil, jobExport{}, errors.New("选中任务的导入文件不存在或无法读取")
 		}
@@ -2056,12 +1975,14 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
-func writeMonitorConfigurationError(w http.ResponseWriter, err error) {
-	if errors.Is(err, privatefile.ErrDurabilityUncertain) {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "outcome": "unknown", "uncertain": true, "error": "监控配置已替换，但持久化未确认；请重新读取核对后明确保存，勿直接重复提交"})
-		return
+func monitorConfigurationError(err error) (int, map[string]any) {
+	if errors.Is(err, errSub2ConnectionChanged) {
+		return http.StatusConflict, map[string]any{"code": "conflict", "outcome": "failed", "uncertain": false, "error": err.Error()}
 	}
-	writeError(w, http.StatusBadRequest, err.Error())
+	if errors.Is(err, privatefile.ErrDurabilityUncertain) {
+		return http.StatusServiceUnavailable, map[string]any{"ok": false, "outcome": "unknown", "uncertain": true, "error": "监控配置已替换，但持久化未确认；请重新读取核对后明确保存，勿直接重复提交"}
+	}
+	return http.StatusBadRequest, map[string]any{"error": err.Error()}
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -2071,22 +1992,4 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]any{"error": msg})
-}
-
-func jobStats(list []*jobs.Job) map[string]int {
-	out := map[string]int{"active": 0, "queued": 0, "completed": 0, "available": 0}
-	for _, j := range list {
-		if j.ResultSaved && !j.TOTPRecoveryPending && !j.TOTPCredentialInvalidated {
-			out["available"]++
-		}
-		switch {
-		case isActiveStatus(j.Status):
-			out["active"]++
-		case j.Status == jobs.StatusQueued:
-			out["queued"]++
-		case j.Status == jobs.StatusSucceeded:
-			out["completed"]++
-		}
-	}
-	return out
 }

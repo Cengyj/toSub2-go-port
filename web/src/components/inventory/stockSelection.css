@@ -1,0 +1,52 @@
+.stock-batch-actions.bulk-actions { flex-wrap: nowrap; gap: 4px; }
+.stock-command-tools .bulk-button { min-height: 36px; padding: 5px 7px; gap: 5px; }
+.stock-batch-notes { margin: 0 var(--stock-gutter) 12px; }
+.stock-batch-notes:empty { display: none; }
+.stock-batch-note, .stock-batch-notes .inventory-mapping { margin: 4px 0; font-size: 12px; line-height: 1.65; }
+.stock-batch-note { color: var(--text-secondary); }
+
+.stock-more-filters { position: relative; }
+.stock-filter-count {
+  position: absolute; inset-block-start: -5px; inset-inline-end: -4px;
+  min-width: 15px; padding: 0 3px; border-radius: 8px;
+  background: var(--text-primary); color: var(--bg-primary); font-size: 11px; line-height: 15px;
+}
+
+/* Keep space for search, a four-digit selection and reset on the same row. */
+@container stock (max-width: 1170px) {
+  .stock-more-filters > span { display: none; }
+}
+@container stock (max-width: 1090px) {
+  .stock-long-label { display: none; }
+}
+@container stock (max-width: 960px) {
+  .stock-command-tools .bulk-button > span { display: none; }
+  .stock-command-tools .bulk-button, .stock-filter .stock-more-filters { min-width: 34px; padding-inline: 7px; }
+}
+@container stock (max-width: 820px) {
+  .stock-heading h2 > span { display: none; }
+  .stock-heading { gap: 5px; }
+  .stock-total { padding-inline-start: 5px; }
+}
+@container stock (max-width: 750px) {
+  .stock-toolbar { flex-wrap: wrap; }
+  .stock-find-tools, .stock-command-tools { flex: 1 1 100%; justify-content: space-between; }
+  .stock-heading h2 { font-size: 14px; }
+  .stock-find-tools .stock-total:has(.selection-count) { font-size: 11px; }
+  .stock-filter-bar, .stock-command-tools, .stock-main-tools { gap: 4px; }
+}
+@container stock (max-width: 440px) {
+  .stock-find-tools { flex-wrap: wrap; }
+  .stock-filter-bar { flex-basis: 100%; }
+}
+@container stock (max-width: 350px) {
+  .stock-main-tools .primary-button { padding-inline: 5px; }
+  .stock-filter-bar { gap: 3px; }
+  .stock-query button { width: 30px; }
+}
+
+@media (max-width: 768px) {
+  /* The desktop navigation becomes a drawer. Its previous margin no
+     longer belongs to the inventory, even while a resize is in flight. */
+  .main-area:has(.inventory-page) { transition: none; }
+}

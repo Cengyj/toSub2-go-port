@@ -17,7 +17,7 @@ const CacheNamespaceEnv = "TOSUB2_TEST_CACHE_NAMESPACE"
 
 // Run isolates os.UserCacheDir for suites that exercise default account locks.
 // It is called only from TestMain, before tests or worker goroutines start.
-// Native credentials integration deliberately does not use this setup.
+// Persistent credential fixtures use private temporary roots.
 func Run(m *testing.M) (code int) {
 	root := os.Getenv(CacheNamespaceEnv)
 	owned := root == ""
@@ -43,8 +43,7 @@ func Run(m *testing.M) (code int) {
 	switch runtime.GOOS {
 	case "darwin":
 		// Darwin's os.UserCacheDir uses HOME/Library/Caches, not XDG.
-		// This is confined to these test processes; the credentials suite keeps
-		// the real user's HOME and performs its own native Keychain isolation.
+		// This is confined to these test processes and their fixture children.
 		key, value = "HOME", filepath.Join(root, "home")
 	case "windows":
 		key = "LOCALAPPDATA"

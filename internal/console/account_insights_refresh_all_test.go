@@ -68,18 +68,28 @@ func TestAccountInsightsAPIRefreshAllRejectsAmbiguousOrInvalidSelection(t *testi
 	}
 }
 
-func TestAccountInsightsAPIRefreshAllPreservesDisabledAndClosedGates(t *testing.T) {
-	f := newAccountInsightAPIFixture(t, nil)
-	w := accountInsightAPIRequest(f.server, http.MethodPost, "/api/account-insights/refresh", `{"all":true}`)
-	if w.Code != http.StatusConflict {
-		t.Fatal("disabled service admitted all-account refresh", w.Code)
-	}
-	accountInsightAPISettings(t, f.server, true)
-	if err := f.server.insights.Close(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	w = accountInsightAPIRequest(f.server, http.MethodPost, "/api/account-insights/refresh", `{"all":true}`)
-	if w.Code != http.StatusConflict || f.calls.Load() != 0 {
-		t.Fatal("closed service admitted all-account refresh", w.Code)
+func TestAccountInsightsAPIManualWhileAutomaticOff(t *testing.T) {
+	for _, body := range []string{`{"ids":["synthetic-first"]}`, `{"all":true}`} {
+		f := newAccountInsightAPIFixture(t, nil)
+		want := int32(1)
+		if body == `{"all":true}` {
+			want = 2
+		}
+		w := accountInsightAPIRequest(f.server, http.MethodPost, "/api/account-insights/refresh", body)
+		var receipt accountinsight.Receipt
+		if w.Code != http.StatusAccepted || json.Unmarshal(w.Body.Bytes(), &receipt) != nil || len(receipt.Accepted) != int(want) {
+			t.Fatalf("manual request: %d %s", w.Code, w.Body.String())
+		}
+		waitAccountInsightAPI(t, func() bool { status := f.server.insights.Status(); return status.Active == 0 && status.Queued == 0 })
+		if f.calls.Load() != want || f.server.insights.Settings().Enabled {
+			t.Fatal("manual request changed automation or query count", f.calls.Load())
+		}
+		if err := f.server.insights.Close(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		w = accountInsightAPIRequest(f.server, http.MethodPost, "/api/account-insights/refresh", body)
+		if w.Code != http.StatusConflict || f.calls.Load() != want {
+			t.Fatal("closed service admitted refresh", w.Code)
+		}
 	}
 }

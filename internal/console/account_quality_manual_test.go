@@ -19,7 +19,7 @@ func TestManualQualityAPIReadsAreIdleAndExplicitActionsAreValidated(t *testing.T
 		path, body string
 		status     int
 	}{
-		{"/api/account-quality/manual", `{"id":"normal-10","requestId":"manual-api-01","task":"pelican-svg"}`, 409},
+		{"/api/account-quality/manual", `{"id":"normal-10","requestId":"manual-api-01","task":"pelican-svg"}`, 400},
 		{"/api/account-quality/manual", `{"id":"normal-10","requestId":"manual-api-01","task":"pelican-svg","prompt":"arbitrary"}`, 400},
 		{"/api/account-quality/manual", `{"id":"normal-10","requestId":"manual-api-01","task":"arbitrary"}`, 400},
 		{"/api/account-quality/manual", `{"id":"../escape","requestId":"manual-api-01","task":"pelican-svg"}`, 400},

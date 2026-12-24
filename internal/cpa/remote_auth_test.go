@@ -15,7 +15,7 @@ import (
 )
 
 func TestListAuthFilesUsesSafeManagementProtocolAndMinimalMetadata(t *testing.T) {
-	filename := authFilename("user@example.com", "workspace-123")
+	filename := LegacyAuthFilename("user@example.com", "workspace-123")
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -33,7 +33,7 @@ func TestListAuthFilesUsesSafeManagementProtocolAndMinimalMetadata(t *testing.T)
 		t.Fatalf("files=%+v; error=%v; requests=%d", files, err, calls.Load())
 	}
 	got := files[0]
-	if got.Filename != filename || got.Email != "user@example.com" || got.AccountID != "workspace-123" || got.PlanType != "team" || !got.NeedsRelogin || !got.MatchesIdentity("User@Example.com", "workspace-123") {
+	if got.Filename != filename || got.Email != "user@example.com" || got.AccountID != "workspace-123" || got.PlanType != "team" || !got.NeedsRelogin || !got.MatchesIdentity("User@Example.com", "workspace-123", "") {
 		t.Fatalf("unexpected reconciliation metadata: %+v", got)
 	}
 	output, _ := json.Marshal(files)
@@ -97,7 +97,7 @@ func TestRemoteNeedsReloginRequiresUnambiguousAuthorizationEvidence(t *testing.T
 }
 
 func TestRemoteAuthIdentityAndPlanEvidence(t *testing.T) {
-	filename := authFilename("user@example.com", "workspace-123")
+	filename := LegacyAuthFilename("user@example.com", "workspace-123")
 	for _, test := range []struct {
 		name   string
 		fields map[string]any
@@ -128,7 +128,7 @@ func TestRemoteAuthIdentityAndPlanEvidence(t *testing.T) {
 			if err != nil || len(files) != test.count {
 				t.Fatalf("files=%+v; err=%v", files, err)
 			}
-			if len(files) > 0 && (files[0].MatchesIdentity("user@example.com", "workspace-123") != test.match || files[0].PlanType != test.plan || files[0].MatchesIdentity("user@example.com", "other-workspace")) {
+			if len(files) > 0 && (files[0].MatchesIdentity("user@example.com", "workspace-123", "") != test.match || files[0].PlanType != test.plan || files[0].MatchesIdentity("user@example.com", "other-workspace", "")) {
 				t.Fatalf("identity/plan check failed: %+v", files[0])
 			}
 		})
@@ -136,7 +136,7 @@ func TestRemoteAuthIdentityAndPlanEvidence(t *testing.T) {
 }
 
 func TestListAuthFilesRejectsMalformedAmbiguousOrPrivateFailureResponses(t *testing.T) {
-	file := fmt.Sprintf(`{"name":%q,"type":"codex","status":"error","status_message":"token expired"}`, authFilename("user@example.com", "workspace-123"))
+	file := fmt.Sprintf(`{"name":%q,"type":"codex","status":"error","status_message":"token expired"}`, LegacyAuthFilename("user@example.com", "workspace-123"))
 	for _, test := range []struct {
 		name   string
 		status int
@@ -186,7 +186,7 @@ func TestListAuthFilesEmptyDiskAndCanceledReads(t *testing.T) {
 	if err != nil || files == nil || len(files) != 0 {
 		t.Fatalf("empty list=%+v; error=%v", files, err)
 	}
-	data, _ := json.Marshal(map[string]any{"files": []any{map[string]any{"name": authFilename("user@example.com", "workspace-123"), "type": "codex", "email": "user@example.com"}}})
+	data, _ := json.Marshal(map[string]any{"files": []any{map[string]any{"name": LegacyAuthFilename("user@example.com", "workspace-123"), "type": "codex", "email": "user@example.com"}}})
 	files, err = parseAuthList(data)
 	if err != nil || len(files) != 1 || files[0].NeedsRelogin {
 		t.Fatalf("disk-only listing=%+v; error=%v", files, err)

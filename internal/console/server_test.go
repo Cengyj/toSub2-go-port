@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"tosub2-go-port/internal/config"
+	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/jobs"
 	"tosub2-go-port/internal/store"
 )
@@ -99,6 +100,7 @@ func TestConsolePaginationFilterAndPublicSecrets(t *testing.T) {
 func TestConsoleDownloadMissingReturnsConflict(t *testing.T) {
 	st, _ := store.New(t.TempDir())
 	jm := jobs.NewManager(context.Background(), 1, st, slog.Default())
+	jm.SetCredentialStore(credentials.NewMemoryStore())
 	srv := NewServer(config.Config{StartupToken: "t", OutputRoot: t.TempDir()}, jm, embed.FS{}, slog.Default())
 	h := srv.Handler()
 	r := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(`{"email":"a@example.com"}`))
@@ -136,7 +138,7 @@ func TestConsoleBatchTextAndMailConfig(t *testing.T) {
 	if w := post("/api/mail-request-config", `{"config":{"method":"POST","url":"https://mail.example/messages"}}`); w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	w := post("/api/jobs/batch", `{"text":"body-token----a@example.com----GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ","proxyUrl":"http://127.0.0.1:1234"}`)
+	w := post("/api/jobs/batch", `{"importFormat":"mail-post","text":"body-token----a@example.com----GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ","proxyUrl":"http://127.0.0.1:1234"}`)
 	if w.Code != 201 {
 		t.Fatal(w.Code, w.Body.String())
 	}

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, LoaderCircle, RefreshCw, Filter } from "lucide-react";
 import { QUALITY_REASONING_EFFORTS } from "../lib/accountQuality.js";
+import { subjectAuthorizationKey } from "../lib/accountSubject.js";
 
 export const PROBE_EFFORTS = QUALITY_REASONING_EFFORTS;
 export const effortLabel = value => ({ none: "关闭", minimal: "最低", low: "低", medium: "中", high: "高", xhigh: "极高", max: "Max", ultra: "Ultra" })[value] || value;
@@ -33,8 +34,10 @@ export function useProbeModels(quality, accountId) {
   const [state, setState] = useState(() => emptyCatalog(""));
   const [revision, setRevision] = useState(0), api = useRef(quality.modelsAPI);
   const authority = useRef(null);
-  if (!authority.current || authority.current.accountId !== accountId || authority.current.session !== quality.manualSession) {
-    authority.current = { accountId, session: quality.manualSession };
+  const subject = quality.subjectContext?.(accountId);
+  const context = subjectAuthorizationKey(subject);
+  if (!authority.current || authority.current.accountId !== accountId || authority.current.session !== quality.manualSession || authority.current.context !== context) {
+    authority.current = { accountId, session: quality.manualSession, context, authorizationRevision: subject?.authorizationRevision };
   }
   const scope = authority.current;
   api.current = quality.modelsAPI;
@@ -49,6 +52,7 @@ export function useProbeModels(quality, accountId) {
       const suggestedModels = data?.suggestedModels === undefined ? [] : data.suggestedModels;
       const validModels = models => Array.isArray(models) && models.every(model => model && typeof model.id === "string" && model.id.trim() && Array.isArray(model.reasoningEfforts));
       if (!data || !validModels(data.models) || !validModels(suggestedModels)) throw new Error("模型列表不完整，请重试。");
+      if (accountId.startsWith("credential:") && (!scope.authorizationRevision || data.authorizationRevision !== scope.authorizationRevision)) throw new Error("授权已变化，模型目录未能核实，请重新读取。");
       setState({ accountId, scope, models: data.models, suggestedModels, loading: false, loaded: true, error: "" });
     }).catch(error => { if (current && authority.current === scope) setState({ ...emptyCatalog(accountId), scope, error: error.name === "AbortError" ? "读取模型超时，请重试。" : error.message || "暂时无法读取模型。" }); }).finally(() => window.clearTimeout(timer));
     return () => { current = false; controller.abort(); window.clearTimeout(timer); };

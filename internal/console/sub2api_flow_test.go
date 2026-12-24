@@ -4,7 +4,6 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -12,7 +11,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -39,15 +37,18 @@ func TestMonitorFiveMinuteDefaultAndConfiguredTimerCancellation(t *testing.T) {
 		remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			calls.Add(1)
 			checked <- time.Now()
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"items": []any{}}})
+			writeScopedList(w)
 		}))
 		defer remote.Close()
-		if err := srv.configureMonitor(sub2api.Config{BaseURL: remote.URL, APIKey: "fixture-admin-key"}, true, false); err != nil {
+		if err := srv.configureMonitor(sub2api.Config{BaseURL: remote.URL, APIKey: fixtureScopedKey}, true, false); err != nil {
 			t.Fatal(err)
 		}
 		if cfg := srv.monitor.Configuration(); cfg.Interval != time.Second || cfg.Cooldown != 120*time.Millisecond {
 			t.Fatal("first configuration lost environment timing", cfg.Interval, cfg.Cooldown)
 		}
+		// Restore the production authority before starting its single
+		// coordinator; the shared helper otherwise isolates legacy services.
+		srv.initializePoolMonitor()
 		// Isolate the actual repeating timer from the configuration wakeup.
 		select {
 		case <-srv.monitorWake:
@@ -82,32 +83,18 @@ func TestMonitorPartialTransferStaysPausedAfterManagerAndServerRestart(t *testin
 	srv, jm := newMonitorTestServer(t)
 	vault := &lockedSMSVault{values: map[string]credentials.Credentials{}}
 	srv.monitorVault = vault
-	var fail atomic.Bool
-	fail.Store(true)
-	var mu sync.Mutex
-	gets := map[int]int{}
+	var reads atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/admin/accounts" {
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"items": []any{}}})
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/admin/accounts" {
+			t.Error("historical transfer attempted a remote mutation")
+			http.NotFound(w, r)
 			return
 		}
-		var id int
-		_, _ = fmt.Sscanf(r.URL.Path, "/api/v1/admin/accounts/%d", &id)
-		if r.Method == http.MethodGet {
-			mu.Lock()
-			gets[id]++
-			mu.Unlock()
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"id": id, "credentials": map[string]any{"email": "owner@example.test"}}})
-			return
-		}
-		if fail.Load() && r.URL.Path == "/api/v1/admin/accounts/2/schedulable" {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		reads.Add(1)
+		writeScopedList(w)
 	}))
 	defer remote.Close()
-	cfg := sub2api.Config{BaseURL: remote.URL, APIKey: "fixture-admin-key"}
+	cfg := sub2api.Config{BaseURL: remote.URL, APIKey: fixtureScopedKey}
 	if err := srv.configureMonitor(cfg, true, true); err != nil {
 		t.Fatal(err)
 	}
@@ -120,15 +107,14 @@ func TestMonitorPartialTransferStaysPausedAfterManagerAndServerRestart(t *testin
 		t.Fatal(err)
 	}
 	current, _ := jm.Get(j.ID)
-	if n, err := srv.syncRepairOutput(context.Background(), cfg, current); n != 1 || err == nil {
-		t.Fatal("fixture did not persist a partial transfer", n, err)
+	if _, err := jm.BeginAutoRepairTransfer(current); err != nil {
+		t.Fatal(err)
 	}
 	srv.Close()
 	if err := jm.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(25 * time.Millisecond)
-	fail.Store(false)
 	st, err := store.New(srv.cfg.OutputRoot)
 	if err != nil {
 		t.Fatal(err)
@@ -150,23 +136,21 @@ func TestMonitorPartialTransferStaysPausedAfterManagerAndServerRestart(t *testin
 		t.Fatal(err)
 	}
 	paused, _ := restoredManager.Get(j.ID)
-	if !paused.AutoRepairSyncPaused || !reflect.DeepEqual(paused.AutoRepairPendingAccountIDs, []int{2}) || paused.AutoRepairLastSuccessAt != nil {
+	if !paused.AutoRepairSyncPaused || !reflect.DeepEqual(paused.AutoRepairPendingAccountIDs, []int{1, 2}) || paused.AutoRepairLastSuccessAt != nil {
 		t.Fatal("restart replayed an unconfirmed transfer or discarded pending data")
 	}
 	if logins.Load() != 0 {
 		t.Fatal("pending transfer repeated authorization")
 	}
-	mu.Lock()
-	if gets[1] != 1 || gets[2] != 1 {
-		t.Error("restart replayed remote transfer detail", gets)
+	if reads.Load() != 1 || restored.monitorHooks(cfg).PausedPending(t.Context()) != 1 {
+		t.Fatal("restored inspection did not preserve pending history", reads.Load())
 	}
-	mu.Unlock()
 	for _, name := range []string{"job-meta.json", "sub2api-monitor.json"} {
 		data, err := os.ReadFile(filepath.Join(srv.cfg.OutputRoot, name))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(data), "fixture-admin-key") || strings.Contains(string(data), "synthetic-access") {
+		if strings.Contains(string(data), fixtureScopedKey) || strings.Contains(string(data), "synthetic-access") {
 			t.Fatal("restart persisted credentials in ordinary metadata")
 		}
 	}
@@ -187,29 +171,23 @@ func TestSub2APIUploadValidatesWholeSelectionAndLegacyCounts(t *testing.T) {
 	srv, jm, base := prepareSMSFlow(t, 2000)
 	var uploads atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/admin/accounts" {
-			if r.Header.Get("x-api-key") != "fixture-admin-key" {
-				t.Error("missing admin authentication")
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"items": []any{}, "pages": 1}})
-			return
+		if r.URL.Path != scopedImportEndpoint || r.Method != http.MethodPost {
+			t.Error("wrong scoped import route")
 		}
-		if r.URL.Path != "/api/v1/admin/accounts/batch" || r.Method != http.MethodPost {
-			t.Error("wrong batch upload route")
-		}
-		if r.Header.Get("x-api-key") != "fixture-admin-key" || !strings.HasPrefix(r.Header.Get("Idempotency-Key"), "tosub2-upload-") {
+		if r.Header.Get("x-api-key") != fixtureScopedKey || !strings.HasPrefix(r.Header.Get("Idempotency-Key"), "tosub2-upload-") {
 			t.Error("missing admin authentication or idempotency")
 		}
 		var body map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
-		accounts, _ := body["accounts"].([]any)
-		if len(accounts) != 1 {
-			t.Error("duplicate selection uploaded duplicate accounts")
+		var grant map[string]any
+		content, _ := body["content"].(string)
+		if json.Unmarshal([]byte(content), &grant) != nil || grant["email"] != "owner@example.test" || body["update_existing"] != true {
+			t.Error("scoped selected grant missing")
 		}
 		uploads.Add(1)
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"created": 1}})
+		writeScopedReceipt(w, "created", 41)
 	}))
 	defer remote.Close()
 	jm.SetRunner(func(ctx context.Context, j *jobs.Job, _ func(jobs.JobEvent)) error {
@@ -229,7 +207,7 @@ func TestSub2APIUploadValidatesWholeSelectionAndLegacyCounts(t *testing.T) {
 	skipped, _ := jm.Submit(jobs.Spec{ID: "upload-skipped", Email: "other@example.test"})
 	jm.Cancel(skipped.ID)
 	waitConsoleState(t, jm, skipped.ID, func(j *jobs.Job) bool { return j.Status == jobs.StatusCanceled })
-	config := map[string]any{"baseUrl": remote.URL, "adminApiKey": "fixture-admin-key", "groupIds": []int{7}}
+	config := map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey, "groupIds": []int{7}}
 	post := func(ids []string) (int, map[string]any) {
 		return consoleHTTPPost(t, base, "/api/sub2api/upload", map[string]any{"ids": ids, "config": config})
 	}
@@ -247,97 +225,6 @@ func TestSub2APIUploadValidatesWholeSelectionAndLegacyCounts(t *testing.T) {
 	status, _ = post([]string{complete.ID})
 	if status != http.StatusConflict || uploads.Load() != 1 {
 		t.Fatal("invalid output was silently skipped")
-	}
-}
-
-func TestSub2APIMonitorConsoleManagerRepairAndUploadFlow(t *testing.T) {
-	srv, jm, base := prepareSMSFlow(t, 2000)
-	var runs atomic.Int32
-	var mu sync.Mutex
-	updated := map[int]int{}
-	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("x-api-key") != "fixture-admin-key" {
-			t.Error("monitor admin authentication missing")
-		}
-		if r.URL.Path == "/api/v1/admin/accounts" {
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"items": []any{
-				map[string]any{"id": 1, "email": "OWNER@example.test", "group_ids": []int{7}},
-				map[string]any{"id": 2, "email": "owner@example.test", "group_ids": []int{7}},
-			}}})
-			return
-		}
-		var id int
-		_, _ = fmt.Sscanf(r.URL.Path, "/api/v1/admin/accounts/%d", &id)
-		if r.Method == http.MethodGet {
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"id": id, "credentials": map[string]any{"email": "owner@example.test", "existing": "keep"}, "extra": map[string]any{"retain": true}}})
-			return
-		}
-		if r.Method == http.MethodPut && r.URL.Path == fmt.Sprintf("/api/v1/admin/accounts/%d", id) {
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			creds, _ := body["credentials"].(map[string]any)
-			if creds["access_token"] != "synthetic-access" || creds["existing"] != "keep" {
-				t.Error("monitor did not merge refreshed credentials")
-			}
-			extra, _ := body["extra"].(map[string]any)
-			if extra["openai_request_timezone"] != "Asia/Shanghai" || extra["retain"] != true {
-				t.Error("monitor lost the configured request timezone or existing extra settings")
-			}
-			mu.Lock()
-			updated[id]++
-			mu.Unlock()
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
-	}))
-	defer remote.Close()
-	j, _ := jm.Submit(jobs.Spec{ID: "monitor-chain", Email: "owner@example.test", Input: map[string]any{"password": "synthetic-password"}})
-	jm.Cancel(j.ID)
-	jm.RecordAuthorization(j.ID, true, "", map[string]bool{"password": true})
-	jm.SetRunner(func(ctx context.Context, job *jobs.Job, _ func(jobs.JobEvent)) error {
-		runs.Add(1)
-		if job.Operation != "relogin" {
-			return fmt.Errorf("monitor queued operation %s", job.Operation)
-		}
-		if err := writeFlowExport(srv.cfg.OutputRoot, job.ID, job.Email); err != nil {
-			return err
-		}
-		jm.RecordAuthorization(job.ID, true, "", map[string]bool{"password": true})
-		jm.UpdateResult(job.ID, true, "")
-		return nil
-	})
-	status, response := consoleHTTPPost(t, base, "/api/sub2api/monitor", map[string]any{"enabled": true, "config": map[string]any{"baseUrl": remote.URL, "adminApiKey": "fixture-admin-key", "groupIds": []int{7}, "openaiRequestTimezone": "Asia/Shanghai"}})
-	if status != http.StatusOK {
-		t.Fatal(status, response)
-	}
-	status, response = consoleHTTPPost(t, base, "/api/sub2api/monitor/check", map[string]any{})
-	if status != http.StatusOK || response["result"].(map[string]any)["started"] != float64(2) {
-		t.Fatal("monitor did not queue both remote IDs", status, response)
-	}
-	queued, _ := jm.Get(j.ID)
-	if queued.Status != jobs.StatusQueued || len(queued.AutoRepairPendingAccountIDs) != 2 {
-		t.Fatal("repair target binding was lost")
-	}
-	decision, err := srv.monitorHooks(sub2api.Config{BaseURL: remote.URL}).Evaluate(context.Background(), j.Email, nil)
-	if err != nil || decision.Action != sub2api.ActionBusy {
-		t.Fatal("queued repair not classified busy", decision, err)
-	}
-	jm.Start()
-	waitConsoleState(t, jm, j.ID, func(j *jobs.Job) bool { return j.Status == jobs.StatusSucceeded && j.ResultSaved })
-	status, response = consoleHTTPPost(t, base, "/api/sub2api/monitor/check", map[string]any{})
-	if status != http.StatusOK || response["result"].(map[string]any)["updated"] != float64(2) {
-		t.Fatal("completed authorization not transferred", status, response)
-	}
-	current, _ := jm.Get(j.ID)
-	if runs.Load() != 1 || len(current.AutoRepairPendingAccountIDs) != 0 || current.AutoRepairLastSuccessAt == nil {
-		t.Fatal("repair did not finalize or repeated login")
-	}
-	if srv.publicJob(current)["lastOperationType"] != "automatic_relogin" {
-		t.Fatal("completed automatic repair lost its visible operation label")
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if updated[1] != 1 || updated[2] != 1 {
-		t.Fatal("remote IDs not updated exactly once", updated)
 	}
 }
 
@@ -360,9 +247,8 @@ func TestMonitorPendingUploadUsesOnlyLatestAccountTask(t *testing.T) {
 	time.Sleep(time.Millisecond)
 	latest, _ := jm.Submit(jobs.Spec{ID: "latest", Email: "OWNER@example.test"})
 	jm.Cancel(latest.ID)
-	n, err := srv.monitorHooks(sub2api.Config{BaseURL: remote.URL, APIKey: "fixture"}).RetryPending(context.Background())
-	if err != nil || n != 0 || requests.Load() != 0 {
-		t.Fatal("historical authorization was retransferred", n, err)
+	if count := srv.monitorHooks(sub2api.Config{BaseURL: remote.URL}).PausedPending(t.Context()); count != 0 || requests.Load() != 0 {
+		t.Fatal("historical job was mistaken for the current account")
 	}
 	jm.UpdateAutoRepair(latest.ID, []int{3}, sub2api.BackendIdentity(remote.URL), "account_disabled", true)
 	blocked, _ := jm.Get(latest.ID)

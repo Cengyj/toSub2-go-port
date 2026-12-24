@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Activity, Ban, Check, CircleAlert, Clock3, LoaderCircle, RefreshCw, X } from "lucide-react";
-import { describeQuality, qualityDate, qualityNeverChecked, qualityProbeHistory } from "../lib/accountQuality.js";
+import { describeQuality, qualityDate, qualityNeverChecked, qualityProbeBlock, qualityProbeHistory, validQualityOptions } from "../lib/accountQuality.js";
 import { compareRequestTime } from "../lib/accountHTTP.js";
 import { DialogFrame } from "./ui.jsx";
 import "./account-indicators.css";
@@ -84,25 +84,30 @@ const numericSettings = [
   { key: "cooldownSeconds", label: "检测间隔", unit: "秒", min: 0, max: 86400 },
   { key: "resultTTLSeconds", label: "结果有效期", unit: "秒", min: 1, max: 86400 },
 ];
-export function AccountQualitySettings({ quality, jobs = [] }) {
+export function AccountQualitySettings({ quality, jobs = [], subjects = jobs }) {
   const { draft, setDraft, settingsLoaded, settingsLoading, saving, dirty, settingsError, uncertain, settingsVerificationRequired } = quality;
   const [saved, setSaved] = useState(false), [sourceId, setSourceId] = useState("");
-  const sources = jobs.filter(job => ["bps", "chatgpt"].includes(job.authorizationMethod));
+  const sources = subjects.filter(job => ["bps", "chatgpt"].includes(job.authorizationMethod) && (job.type !== "credential" || job.canCheck === true));
   const source = sources.find(job => job.id === sourceId)?.id || sources[0]?.id || "";
   const catalog = useProbeModels(quality, source);
   const efforts = probeEfforts(probeModelChoices(catalog).find(item => item.id === draft.model));
   const blocked = !settingsLoaded || settingsLoading || saving || settingsVerificationRequired;
+  const checkBeforeUpload = draft.enabled && draft.beforeUpload;
   const change = (key, value) => { setSaved(false); setDraft(current => ({ ...current, [key]: value })); };
+  function changeUploadCheck(checked) {
+    // Keep legacy combinations intact when editing unrelated fields.
+    setSaved(false);
+    setDraft(current => ({ ...current, enabled: checked, beforeUpload: checked }));
+  }
   async function save(event) { event.preventDefault(); setSaved(await quality.saveSettings()); }
   return <form className="section-card settings-form quality-settings" onSubmit={save} aria-label="推理探针配置">
     <div className="card-header"><h2>推理探针</h2><p>配置默认模型、检测时限与上传前检查。</p></div>
     <div className="card-body quality-settings-fields">
       {settingsLoading && <p role="status"><LoaderCircle size={14} className="spin" />正在读取服务端配置…</p>}
-      <label className="insight-check quality-enable"><input type="checkbox" checked={draft.enabled} disabled={blocked} onChange={event => change("enabled", event.target.checked)} /><span><strong>启用推理探针</strong><small>糖果题答对即通过；鹈鹕绘图可在账号详情中手动检测。</small></span></label>
       <section className="quality-config-section" aria-labelledby="quality-default-heading">
-        <div className="quality-section-heading"><h3 id="quality-default-heading">默认检测参数</h3><p>用于批量检测和上传前检查；账号详情支持单次选择。</p></div>
+        <div className="quality-section-heading"><h3 id="quality-default-heading">默认检测参数</h3><p>批量检测和上传前检查需要默认模型。账号详情可单独选择模型，手动检测糖果题或鹈鹕绘图。</p></div>
         <div className="quality-settings-grid">
-          <label className="settings-field"><span>模型目录来源</span><select value={source} disabled={blocked || !sources.length} onChange={event => setSourceId(event.target.value)} aria-label="模型目录来源">{!sources.length && <option value="">暂无支持的账号</option>}{sources.map(job => <option key={job.id} value={job.id}>{job.email || job.id} · {job.authorizationMethod === "bps" ? "BPS" : "Codex"}</option>)}</select><small>读取所选账号的模型列表，选择后点击保存。</small></label>
+          <label className="settings-field"><span>模型目录来源</span><select value={source} disabled={blocked || !sources.length} onChange={event => setSourceId(event.target.value)} aria-label="模型目录来源">{!sources.length && <option value="">暂无支持的账号</option>}{sources.map(job => <option key={job.id} value={job.id}>{job.email || job.id}{job.type === "credential" && job.workspace ? ` · ${job.workspace}` : ""} · {job.authorizationMethod === "bps" ? "BPS" : "Codex"}</option>)}</select><small>读取所选账号的模型列表，选择后点击保存。</small></label>
           <ProbeModelSelect id="quality-default-model" value={draft.model} onChange={value => change("model", value)} catalog={catalog} disabled={blocked} />
         </div>
         <div className="quality-settings-grid quality-timing-grid">
@@ -111,9 +116,9 @@ export function AccountQualitySettings({ quality, jobs = [] }) {
         </div>
       </section>
       <fieldset className="quality-upload-policy"><legend>上传前检查</legend>
-        <label className="insight-check"><input type="checkbox" checked={draft.beforeUpload} disabled={blocked || !draft.enabled} onChange={event => change("beforeUpload", event.target.checked)} /><span><strong>上传前检查探针结果</strong><small>适用于手动上传、重登、2FA 与巡检同步。</small></span></label>
-        <div className="quality-policy-options"><label className="insight-check"><input type="checkbox" checked={draft.blockDegraded} disabled={blocked || !draft.enabled || !draft.beforeUpload} onChange={event => change("blockDegraded", event.target.checked)} /><span>答案不符时阻止上传</span></label>
-        <label className="insight-check"><input type="checkbox" checked={draft.blockFailed} disabled={blocked || !draft.enabled || !draft.beforeUpload} onChange={event => change("blockFailed", event.target.checked)} /><span>失败或未知时阻止上传</span></label></div>
+        <label className="insight-check"><input type="checkbox" checked={checkBeforeUpload} disabled={blocked} onChange={event => changeUploadCheck(event.target.checked)} /><span><strong>上传前检查探针结果</strong><small>适用于手动上传、重登、2FA 与巡检同步。关闭后仍可手动检测。</small></span></label>
+        <div className="quality-policy-options"><label className="insight-check"><input type="checkbox" checked={draft.blockDegraded} disabled={blocked || !checkBeforeUpload} onChange={event => change("blockDegraded", event.target.checked)} /><span>答案不符时阻止上传</span></label>
+        <label className="insight-check"><input type="checkbox" checked={draft.blockFailed} disabled={blocked || !checkBeforeUpload} onChange={event => change("blockFailed", event.target.checked)} /><span>失败或未知时阻止上传</span></label></div>
         <p className="dialog-hint">批量上传整批预检，任一账号未通过时整批不上传。过期结果会重新检查。</p>
       </fieldset>
       <p className="quality-settings-note">检测消耗模型额度。配置保存在本地服务，仅主动检测或上传前策略会发起请求。</p>
@@ -125,11 +130,12 @@ export function AccountQualitySettings({ quality, jobs = [] }) {
     <div className="dialog-footer"><button type="button" className="cancel-button" disabled={saving || !dirty} onClick={() => { quality.resetDraft(); setSaved(false); }}>放弃更改</button><button type="submit" className="primary-button" disabled={blocked || !dirty && !uncertain}>{saving ? <LoaderCircle size={15} className="spin" /> : <Check size={15} />}保存探针配置</button></div>
   </form>;
 }
-export function AccountQualityDialog({ job, quality, onClose, onCheck }) {
-  const snapshot = quality.snapshots[job.id], view = describeQuality(snapshot, job.authorizationMethod), result = view.result, attempt = snapshot?.lastAttempt || {};
+export function AccountQualityDialog({ job: legacyJob, subject, quality, onClose, onCheck }) {
+  const record = subject || legacyJob;
+  const snapshot = quality.snapshots[record.id], view = describeQuality(snapshot, record.authorizationMethod), result = view.result, attempt = snapshot?.lastAttempt || {};
   const statusLabel = ["历史通过", "历史低分"].includes(view.label) ? "已过期" : view.label;
   const [error, setError] = useState(""), [question, setQuestion] = useState("candy"), [model, setModel] = useState(quality.settings.model || ""), [effort, setEffort] = useState(quality.settings.reasoningEffort || "high"), [manualBusy, setManualBusy] = useState(false);
-  const mounted = useRef(true), modelChosen = useRef(false), catalog = useProbeModels(quality, job.id);
+  const mounted = useRef(true), modelChosen = useRef(false), catalog = useProbeModels(quality, record.id);
   const choices = probeModelChoices(catalog);
   const efforts = probeEfforts(choices.find(item => item.id === model));
   const supportedEffort = efforts.includes(effort) ? effort : efforts.includes("medium") ? "medium" : efforts[0];
@@ -138,7 +144,9 @@ export function AccountQualityDialog({ job, quality, onClose, onCheck }) {
   useEffect(() => { if (catalog.loaded && !modelChosen.current && choices.length && !choices.some(item => item.id === model)) setModel((choices.find(item => !item.suggested) || choices[0]).id); }, [catalog.loaded, catalog.accountId]);
   useEffect(() => { if (!locked && effort !== supportedEffort) setEffort(supportedEffort); }, [locked, effort, supportedEffort]);
   const options = { model: model.trim(), reasoningEffort: effort };
-  async function cancel() { setError(""); try { await quality.cancel([job.id]); } catch (failure) { if (mounted.current) setError(failure.message); } }
+  const selectionReady = !catalog.loading && validQualityOptions(options) && efforts.includes(effort);
+  const blockedReason = qualityProbeBlock(quality) || snapshot?.unavailableReason || (!catalog.loading && !selectionReady && "请选择模型与推理强度。");
+  async function cancel() { setError(""); try { await quality.cancel([record.id], { [record.id]: snapshot }); } catch (failure) { if (mounted.current) setError(failure.message); } }
   const details = [
     ["模型", result?.model || "—"], ["规则", result?.ruleVersion || "—"],
     ["测量时间", qualityDate(result?.checkedAt)], ["耗时", Number.isFinite(result?.durationMs) ? `${(result.durationMs / 1000).toFixed(1)} 秒` : "—"],
@@ -152,15 +160,15 @@ export function AccountQualityDialog({ job, quality, onClose, onCheck }) {
   const resultTime = hasFailure ? attempt.finishedAt || attempt.startedAt : result?.checkedAt;
   const resultTitle = view.active ? statusLabel : measuredResult ? result.total === 1 ? result.score === 1 ? "糖果题通过" : "答案不符" : `${result.score}/${result.total} 题正确` : statusLabel;
   return <DialogFrame onClose={onClose}><section className="batch-dialog quality-dialog" role="dialog" aria-modal="true" aria-labelledby="account-quality-title">
-    <div className="dialog-header probe-dialog-header"><div className="probe-dialog-identity"><span className="probe-dialog-icon"><Activity size={19} /></span><div><h2 id="account-quality-title">推理探针</h2><p className="quality-email" title={job.email}>{job.email}</p></div></div><button type="button" className="icon-button" aria-label="关闭推理探针" onClick={onClose}><X size={18} /></button></div>
+    <div className="dialog-header probe-dialog-header"><div className="probe-dialog-identity"><span className="probe-dialog-icon"><Activity size={19} /></span><div><h2 id="account-quality-title">推理探针</h2><p className="quality-email" title={record.email}>{record.email}</p></div></div><button type="button" className="icon-button" aria-label="关闭推理探针" onClick={onClose}><X size={18} /></button></div>
     <div className="probe-parameters">
       <label className="probe-question-field settings-field"><span>检测题目</span><select value={question} disabled={locked} aria-label="检测题目" onChange={event => setQuestion(event.target.value)}><option value="candy">糖果题 · 逻辑推理</option><option value="pelican">鹈鹕骑自行车 · 2D 动画</option></select></label>
       <ProbeModelSelect id="quality-run-model" value={model} onChange={value => { modelChosen.current = true; setModel(value); }} onManualChange={() => { modelChosen.current = true; }} catalog={catalog} disabled={locked} />
       <label className="probe-effort-field settings-field"><span>推理强度</span><select value={effort} disabled={locked} aria-label="推理强度" onChange={event => setEffort(event.target.value)}>{efforts.map(value => <option key={value} value={value}>{effortLabel(value)}</option>)}</select></label>
     </div>
-    {question === "pelican" ? <ManualProbePanel job={job} quality={quality} options={options} onActivityChange={setManualBusy} /> : <div className="probe-candy-panel">
-      <div className="probe-runbar"><p>答对即通过<span>{catalog.loading ? "正在读取模型，完成后可开始" : "本次选择仅用于当前检测"}</span></p><div><button type="button" className="primary-button" disabled={catalog.loading || !model.trim() || !efforts.includes(effort) || !quality.canSubmit([job.id])} onClick={() => onCheck(options)}>{view.running ? <LoaderCircle size={14} className="spin" /> : <Activity size={14} />}{view.active ? statusLabel : "开始检测"}</button>{view.active && <button type="button" className="secondary-button" disabled={Boolean(quality.actionBusy)} onClick={cancel}><Ban size={14} />取消</button>}</div></div>
-      {(!quality.settings.enabled || snapshot?.unavailableReason) && <p className="dialog-hint">{!quality.settings.enabled ? "推理探针已关闭，请先在服务配置中启用。" : snapshot.unavailableReason}</p>}
+    {question === "pelican" ? <ManualProbePanel subject={record} quality={quality} options={selectionReady ? options : undefined} onActivityChange={setManualBusy} /> : <div className="probe-candy-panel">
+      <div className="probe-runbar"><p>答对即通过<span>{catalog.loading ? "正在读取模型，完成后可开始" : "本次选择仅用于当前检测"}</span></p><div><button type="button" className="primary-button" disabled={!selectionReady || !quality.canSubmit([record.id], options)} onClick={() => onCheck(options)}>{view.running ? <LoaderCircle size={14} className="spin" /> : <Activity size={14} />}{view.active ? statusLabel : "开始检测"}</button>{view.active && <button type="button" className="secondary-button" disabled={Boolean(quality.actionBusy)} onClick={cancel}><Ban size={14} />取消</button>}</div></div>
+      {blockedReason && <p className="dialog-hint">{blockedReason}</p>}
       {(error || quality.error) && <p className="dialog-error" role="alert">{error || quality.error}</p>}
       {quality.verificationRequired && <p className="quality-warning" role="status">操作结果待核实。<button type="button" className="text-action" onClick={() => void quality.reload()}>核对检测状态</button></p>}
       <div className={`probe-result-area probe-candy-result is-${independentResult ? result.verdict === "normal" ? "success" : "warning" : view.tone}`} aria-busy={view.running}>

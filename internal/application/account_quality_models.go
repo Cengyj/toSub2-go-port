@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 
+	"tosub2-go-port/internal/accountquality"
+	"tosub2-go-port/internal/inventory"
 	"tosub2-go-port/internal/jobs"
 	"tosub2-go-port/internal/modelprobe"
 	"tosub2-go-port/internal/protocol"
@@ -15,6 +17,10 @@ import (
 // ordinary query lease prevents an overlapping login or token rotation; no
 // quality setting, result, account operation, grant or mapping is changed.
 func (c *AccountQualityController) AccountModels(ctx context.Context, id string) (protocol.AccountModelCatalog, error) {
+	return c.AccountModelsWithAuthorization(ctx, id, "")
+}
+
+func (c *AccountQualityController) AccountModelsWithAuthorization(ctx context.Context, id, authorizationRevision string) (protocol.AccountModelCatalog, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -31,18 +37,34 @@ func (c *AccountQualityController) AccountModels(ctx context.Context, id string)
 		}
 		return protocol.AccountModelCatalog{}, &protocol.AccountModelsError{Code: code}
 	}
-	if c == nil || c.manager == nil {
+	if c == nil || c.manager == nil || c.subjects == nil {
 		return fail("transport_unavailable")
 	}
-	job, ok := c.manager.Get(id)
+	if !ValidObservationSubject(id) {
+		return fail("not_found")
+	}
+	subject, ok, err := c.subjects.Lookup(id)
+	if err != nil {
+		return fail("credentials_unavailable")
+	}
 	if !ok {
 		return fail("not_found")
 	}
-	recorder = c.manager.BeginAccountRequest(id, "models")
-	if !job.ResultSaved {
-		return fail("authorization_unavailable")
+	_, credential := ParseCredentialSubject(id)
+	if credential && authorizationRevision == "" || authorizationRevision != "" && authorizationRevision != subject.Revision {
+		return fail("superseded")
 	}
-	grant, err := LoadAccountInsightGrant(ctx, c.cfg.OutputRoot, c.manager, id)
+	if _, credential := ParseCredentialSubject(id); !credential {
+		job, exists := c.manager.Get(id)
+		if !exists {
+			return fail("not_found")
+		}
+		recorder = c.manager.BeginAccountRequest(id, "models")
+		if !job.ResultSaved {
+			return fail("authorization_unavailable")
+		}
+	}
+	grant, err := c.subjects.Acquire(ctx, id)
 	if err != nil {
 		switch {
 		case errors.Is(err, context.Canceled):
@@ -53,20 +75,38 @@ func (c *AccountQualityController) AccountModels(ctx context.Context, id string)
 			return fail("busy")
 		case errors.Is(err, jobs.ErrAccountQuerySuperseded):
 			return fail("superseded")
+		case errors.Is(err, jobs.ErrAccountQueryLockUnavailable):
+			return fail("ownership_unavailable")
 		case errors.Is(err, ErrInsightProxyUnavailable):
 			return fail("proxy_selection_required")
 		case errors.Is(err, ErrInsightGrantIdentity):
 			return fail("invalid_credentials")
-		case errors.Is(err, ErrInsightRecoveryPending), errors.Is(err, jobs.ErrTOTPRecoveryPending):
+		case errors.Is(err, ErrInsightRecoveryPending), errors.Is(err, jobs.ErrTOTPRecoveryPending), errors.Is(err, jobs.ErrTOTPSetupVerificationPending), errors.Is(err, jobs.ErrTOTPRecoveryRequired):
 			return fail("recovery_pending")
+		case errors.Is(err, ErrInsightCredentialsUnavailable):
+			return fail("credentials_unavailable")
+		case errors.Is(err, ErrInsightAuthorizationExpired):
+			return fail("authorization_expired")
+		case errors.Is(err, inventory.ErrUnavailable), errors.Is(err, inventory.ErrDecrypt):
+			return fail("credentials_unavailable")
+		case errors.Is(err, inventory.ErrConflict):
+			return fail("superseded")
 		default:
+			var failure *modelprobe.Error
+			if errors.As(err, &failure) {
+				return fail(failure.Code)
+			}
 			return fail("authorization_unavailable")
 		}
 	}
 	observationGrant = grant
+	if credential && grant.AuthorizationRevision != authorizationRevision {
+		grant.Release()
+		return fail("superseded")
+	}
 	// Bind network diagnostics to the acquired query reservation as well as
 	// the account operation scope captured by preflight diagnostics.
-	recorder = c.manager.BeginAccountRequest(id, "models")
+	recorder = beginGrantRequest(grant, "models")
 	defer grant.Release()
 	client, closeTransport, err := c.newProbeClient(grant)
 	if err != nil {
@@ -77,8 +117,19 @@ func (c *AccountQualityController) AccountModels(ctx context.Context, id string)
 		return fail("transport_unavailable")
 	}
 	defer closeTransport()
+	if err := grant.Validate(); err != nil {
+		return fail("superseded")
+	}
 	reader := protocol.InsightsClient{Transport: client.Transport}
 	catalog, err := reader.Models(grant.Context(), grant.Credentials)
+	if grant.Context().Err() == nil {
+		if validationErr := c.validateSubjectGrant(id, subject.Revision, grant); validationErr != nil {
+			if errors.Is(validationErr, accountquality.ErrAccountsUnavailable) {
+				return fail("credentials_unavailable")
+			}
+			return fail("superseded")
+		}
+	}
 	if err != nil {
 		var failure *protocol.AccountModelsError
 		if errors.As(err, &failure) && failure.Code != "canceled" && failure.Code != "superseded" {
@@ -90,6 +141,10 @@ func (c *AccountQualityController) AccountModels(ctx context.Context, id string)
 		return fail("superseded")
 	}
 	completeGrantRequest(grant, recorder, jobs.AccountRequestObservation{Status: "success", HTTPStatus: http.StatusOK})
+	catalog.AuthorizationRevision = subject.Revision
+	if grant.AuthorizationRevision != "" {
+		catalog.AuthorizationRevision = grant.AuthorizationRevision
+	}
 	catalog.Models = probeModelChoices(catalog.Models)
 	catalog.SuggestedModels = probeModelChoices(catalog.SuggestedModels)
 	if len(catalog.Models) == 0 {

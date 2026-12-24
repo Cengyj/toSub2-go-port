@@ -33,8 +33,8 @@ func TestLegacyRuntimeProductionLoginAndResume(t *testing.T) {
 		t.Skip("set TOSUB2_LEGACY_RUNTIME_TEST=1 to run the local authentication host fixtures")
 	}
 	// Darwin uses native system roots. A dedicated test child forces its local
-	// fixture CA through Go's verified fallback pool, without changing the host
-	// Keychain, production trust settings, or other tests' process-wide roots.
+	// fixture CA through Go's verified fallback pool. Production trust settings
+	// and other tests' process-wide roots stay separate from this fixture.
 	if os.Getenv("TOSUB2_GO_RUNTIME_FIXTURE_CHILD") != "1" && os.Getenv("TOSUB2_PRODUCTION_FIXTURE_BINARY") == "" {
 		executable, err := os.Executable()
 		if err != nil {
@@ -54,7 +54,7 @@ func TestLegacyRuntimeProductionLoginAndResume(t *testing.T) {
 		"new-password-login", "new-password-mfa-rejection", "new-email-login", "new-email-rejection-resend",
 	}
 	if os.Getenv("TOSUB2_PRODUCTION_FIXTURE_BINARY") == "" {
-		scenarios = append(scenarios, "new-email-console-upload", "new-password-console-monitor")
+		scenarios = append(scenarios, "new-email-console-upload", "new-email-console-cancel", "new-password-console-monitor")
 	} else {
 		t.Log("production binary mode covers four CLI scenarios; the console HTTP/upload chain runs separately in test-binary mode")
 	}
@@ -127,6 +127,20 @@ func TestLegacyRuntimeProductionLoginAndResume(t *testing.T) {
 				case "/log-in/password", "/email-verification":
 					http.SetCookie(w, &http.Cookie{Name: "sdk-session", Value: "same-worker", Path: "/", Secure: true, HttpOnly: true})
 					_, _ = io.WriteString(w, "<html>password fixture</html>")
+				case "/api/accounts/client_auth_session_dump":
+					// Match the email-only fixture in password_switch_test.go.
+					// An empty reply represents an unknown choice, not a wait
+					// that the console can cancel.
+					if scenario != "new-email-console-cancel" || r.Method != http.MethodGet || counts[r.URL.Path] != 1 {
+						t.Error("unexpected fixture status read")
+						http.NotFound(w, r)
+						return
+					}
+					writeJSON(w, map[string]any{"client_auth_session": map[string]any{
+						"session_id": "fixture-cancel", "email": email,
+						"email_verification_mode": "passwordless_login",
+						"login_methods":           []any{map[string]any{"type": "passwordless_otp"}},
+					}})
 				case "/loader.js":
 					w.Header().Set("Content-Type", "application/javascript")
 					_, _ = io.WriteString(w, `const s=document.createElement('script');s.src='`+server.URL+`/sentinel/fixture/sdk.js';document.head.appendChild(s);`)
@@ -276,10 +290,20 @@ func TestLegacyRuntimeProductionLoginAndResume(t *testing.T) {
 			defer manager.Shutdown(context.Background())
 			vault := credentials.NewMemoryStore()
 			runner := makeJobRunnerWithCredentials(cfg, manager, logger, vault, true)
-			if scenario == "new-email-console-upload" {
-				runConsoleLoginUploadFixture(t, cfg, manager, runner, vault, email)
+			if scenario == "new-email-console-upload" || scenario == "new-email-console-cancel" {
+				cancelAtEmail := scenario == "new-email-console-cancel"
+				runConsoleLoginUploadFixture(t, cfg, manager, runner, vault, email, cancelAtEmail)
 				mu.Lock()
 				defer mu.Unlock()
+				if cancelAtEmail {
+					if counts["/api/accounts/client_auth_session_dump"] != 1 {
+						t.Fatal("cancellation fixture did not reach the expected read")
+					}
+					if counts["/api/auth/signin/openai"] != 1 || counts["/api/accounts/password/verify"] != 0 || counts["/api/accounts/email-otp/validate"] != 0 || counts["/api/accounts/email-otp/resend"] != 0 || counts["/api/accounts/mfa/verify"] != 0 || counts["/oauth/token"] != 0 {
+						t.Fatal("canceling direct email verification caused additional authentication")
+					}
+					return
+				}
 				if counts["/oauth/token"] != 1 || counts["/api/accounts/email-otp/validate"] != 1 || counts["/api/auth/signin/openai"] != 1 {
 					t.Fatalf("console chain repeated authentication: token=%d input=%d login=%d", counts["/oauth/token"], counts["/api/accounts/email-otp/validate"], counts["/api/auth/signin/openai"])
 				}
@@ -290,8 +314,8 @@ func TestLegacyRuntimeProductionLoginAndResume(t *testing.T) {
 				mu.Lock()
 				defer mu.Unlock()
 				for _, path := range []string{"/api/auth/signin/openai", "/api/accounts/password/verify", "/oauth/authorize", "/oauth/token"} {
-					if counts[path] != 2 {
-						t.Errorf("monitor chain must perform one initial login and one automatic relogin: %s=%d", path, counts[path])
+					if counts[path] != 1 {
+						t.Errorf("redacted monitor row triggered additional authentication: %s=%d", path, counts[path])
 					}
 				}
 				if counts["/api/accounts/email-otp/validate"] != 0 || counts["/api/accounts/mfa/verify"] != 0 {

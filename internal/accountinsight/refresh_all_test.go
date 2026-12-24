@@ -110,7 +110,7 @@ func TestRefreshAllPreservesLifecycleGates(t *testing.T) {
 		prepare func(*Service)
 		want    error
 	}{
-		{"disabled", func(s *Service) { s.settings.Enabled = false }, ErrDisabled},
+		{"unconfirmed", func(s *Service) { s.settings.PersistenceWarning = "unconfirmed" }, ErrDisabled},
 		{"closed", func(s *Service) { s.closed = true }, ErrClosed},
 		{"not-started", func(s *Service) { s.ctx = nil }, ErrClosed},
 		{"cancelled", func(s *Service) { s.cancel() }, ErrClosed},

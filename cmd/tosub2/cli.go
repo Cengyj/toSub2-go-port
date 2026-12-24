@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
@@ -20,8 +19,8 @@ import (
 	"tosub2-go-port/internal/config"
 	"tosub2-go-port/internal/jobs"
 	"tosub2-go-port/internal/logging"
+	"tosub2-go-port/internal/maintenance"
 	"tosub2-go-port/internal/protocol"
-	"tosub2-go-port/internal/resetlog"
 	"tosub2-go-port/internal/store"
 )
 
@@ -36,21 +35,13 @@ Single authorized account:
   tosub2 --refresh-sub2api private/sub2api-import-oauth.json
   tosub2 --email you@example.com --setup-totp
   tosub2 --email you@example.com --add-password
-Offline macOS credential import (stop the destination service first):
-  tosub2 --import-legacy-credentials /legacy/credentials --credential-emails-file emails.txt
-  tosub2 --import-legacy-credentials /legacy/credentials --credential-emails-file job-meta.json
-Requires TOSUB2_MAC_KEYCHAIN_SERVICE with an isolated local namespace.
-Destination uses TOSUB2_MAC_CREDENTIAL_ROOT or --output-root/credentials.
-Input: one bare email per line, legacy job metadata, or an email/job JSON list;
-UTF-8, maximum 1 MiB and 10000 entries. Existing accounts are not overwritten.
-Only aggregate counters are printed; no server, browser or account login starts.
-
 Login secrets use CHATGPT_LOGIN_PASSWORD, CHATGPT_TOTP_SECRET and
 CHATGPT_NEW_PASSWORD. Manual OTP/phone input is read from stdin and never logged.
 Optional mail automation uses CHATGPT_MAIL_API_URL. Type q to cancel a prompt.
 
 Outputs: --output-mode sub2api, --sub2api-out, --complete-oauth-grant,
---totp-result, --password-add-result. Only completed credentials are saved.
+--totp-result, --password-add-result. Credential commits require confirmed results;
+protected recovery material is saved before account changes when required.
 Private defaults: tmp/chatgpt-totp-setup.json and
 tmp/chatgpt-password-add-result.json (OS-secure platforms only).
 Operations: --setup-totp, --add-password,
@@ -105,13 +96,21 @@ func runCLIWithRunnerFactory(ctx context.Context, cfg config.Config, logger *slo
 	if logger == nil {
 		logger = logging.NewWithWriter(io.Discard)
 	}
-	if err := validateCLICredentialDelivery(cfg.CLI, runtime.GOOS, os.Getenv("CHATGPT_NEW_PASSWORD")); err != nil {
-		return true, err
-	}
+
 	email, err := cliAccountEmail(cfg.CLI)
 	if err != nil {
 		return true, err
 	}
+	releaseMaintenance, err := maintenance.AcquireTask(cfg.OutputRoot)
+	if err != nil {
+		return true, err
+	}
+	defer func() { resultErr = errors.Join(resultErr, releaseMaintenance()) }()
+	releaseAccount, err := jobs.AcquireCLIAccount(ctx, cfg.OutputRoot, email)
+	if err != nil {
+		return true, err
+	}
+	defer func() { resultErr = errors.Join(resultErr, releaseAccount()) }()
 	random := make([]byte, 10)
 	if _, err = rand.Read(random); err != nil {
 		return true, err
@@ -140,6 +139,13 @@ func runCLIWithRunnerFactory(ctx context.Context, cfg config.Config, logger *slo
 	manager.SetRunner(factory(cfg, manager, logger))
 	events, unsubscribe := manager.Subscribe(64)
 	defer unsubscribe()
+	progress := cliProgressOutput{writer: output, options: cfg.CLI}
+	defer func() {
+		// Shutdown runs first, including its existing bounded runner cleanup.
+		// Preserve any final display-only outcome produced during cancellation.
+		progress.drain(events, id)
+		resultErr = errors.Join(resultErr, progress.err)
+	}()
 	values := cliInput(cfg.CLI, jobDir)
 	for key, env := range map[string]string{"password": "CHATGPT_LOGIN_PASSWORD", "totpSecret": "CHATGPT_TOTP_SECRET", "newPassword": "CHATGPT_NEW_PASSWORD", "mailApiUrl": "CHATGPT_MAIL_API_URL"} {
 		if value := os.Getenv(env); value != "" {
@@ -186,6 +192,9 @@ func runCLIWithRunnerFactory(ctx context.Context, cfg config.Config, logger *slo
 	for {
 		current, _ := manager.Get(job.ID)
 		if current != nil && current.FinishedAt != nil {
+			// Runner events are committed before its terminal state. Display the
+			// remaining notices without reviving an old interactive prompt.
+			progress.drain(events, id)
 			if err := cliTaskError(cfg.CLI, current); err != nil {
 				// The manager may publish interruption before this loop selects
 				// ctx.Done. Keep the cancellation/deadline sentinel alongside
@@ -203,14 +212,8 @@ func runCLIWithRunnerFactory(ctx context.Context, cfg config.Config, logger *slo
 			if event.JobID != id {
 				continue
 			}
-			if d, ok := event.Data[resetlog.DataKey].(*resetlog.Detail); ok && d != nil {
-				if d.Terminal || cfg.CLI.Verbose || cfg.CLI.DebugAuth {
-					fmt.Fprintf(output, "[%s #%d] %s\n", d.OpRef, d.Seq, d.Message())
-				}
+			if progress.event(event) {
 				continue
-			}
-			if cfg.CLI.Verbose || cfg.CLI.DebugAuth {
-				fmt.Fprintf(output, "[%s] %s\n", event.Stage, event.Status)
 			}
 			if event.Prompt != "" && (event.Status == jobs.StatusWaitingInput || event.Status == "awaiting_input") {
 				// The web console permits manual overrides while mail polling is
@@ -220,7 +223,12 @@ func runCLIWithRunnerFactory(ctx context.Context, cfg config.Config, logger *slo
 					continue
 				}
 				waiting = event.Stage
-				fmt.Fprintln(output, logging.RedactText(event.Prompt))
+				prompt := event.Prompt
+				if event.Stage == "email_otp" {
+					prompt += "（r 重发，q 退出）"
+				}
+				_, err := fmt.Fprintln(output, logging.RedactText(prompt))
+				progress.recordError(err)
 				if !readPending {
 					readPending = true
 					go func() {
@@ -257,24 +265,6 @@ func runCLIWithRunnerFactory(ctx context.Context, cfg config.Config, logger *slo
 			waiting = ""
 		}
 	}
-}
-
-func validateCLICredentialDelivery(c config.CLIConfig, platform, explicitPassword string) error {
-	// A configured Linux file key is validated by makeJobRunner before any
-	// authentication request. Missing or invalid keys still fail closed there.
-	if platform == "darwin" || platform == "windows" || platform == "linux" && strings.TrimSpace(os.Getenv("TOSUB2_CREDENTIAL_KEY_FILE")) != "" {
-		return nil
-	}
-	if c.TOTPResult != "" || c.PasswordAddResult != "" {
-		return errors.New("private password/TOTP result exports require OS-protected credentials on this platform; no plaintext fallback")
-	}
-	if c.SetupTOTP {
-		return errors.New("CLI TOTP setup requires OS-protected credential storage so the enrollment seed survives process exit")
-	}
-	if c.AddPassword && explicitPassword == "" {
-		return errors.New("without OS-protected credential storage, CLI add-password requires a user-held CHATGPT_NEW_PASSWORD; a generated password would be lost on exit")
-	}
-	return nil
 }
 
 // Console suboperations deliberately retain the account's OAuth availability
@@ -397,7 +387,7 @@ func cliRefreshPaths(c config.CLIConfig) (source, target string, err error) {
 
 func finishCLIOutput(cfg config.Config, dir string, out io.Writer) error {
 	if cfg.CLI.SetupTOTP || cfg.CLI.AddPassword {
-		// The shared runner owns the private result schema and secure-store
+		// The shared runner owns the private result schema and local-store
 		// commit. Do not reconstruct enrollment results from pre-existing keys.
 		_, err := fmt.Fprintln(out, "Account operation completed.")
 		return err

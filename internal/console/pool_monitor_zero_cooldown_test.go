@@ -63,7 +63,7 @@ func TestPoolMonitorZeroCooldownPersistsAcrossTargetsConnectionsAndRestart(t *te
 }
 
 func TestPoolMonitorZeroCooldownAdmitsRecentAttemptButKeepsBusyGate(t *testing.T) {
-	for _, target := range []string{"sub2api", "cpa"} {
+	for _, target := range []string{"cpa"} {
 		t.Run(target, func(t *testing.T) {
 			s, manager := sharedMonitorFixture(t)
 			job, entry := cpaRepairFixture(t, s, manager, "zero-cooldown-admission")
@@ -124,7 +124,7 @@ func TestPoolMonitorMigratesExplicitZeroCooldown(t *testing.T) {
 					t.Fatalf("legacy zero policy rejected: %d %s", w.Code, w.Body.String())
 				}
 				s.initializeCPA()
-			} else if err := s.configureMonitor(sub2api.Config{BaseURL: "https://sub2.synthetic.invalid", APIKey: "synthetic-key"}, true, false); err != nil {
+			} else if err := s.configureMonitor(sub2api.Config{BaseURL: "https://sub2.synthetic.invalid", APIKey: fixtureScopedKey}, true, false); err != nil {
 				t.Fatal(err)
 			}
 			s.poolMonitorGate.Store(&poolMonitorGate{})

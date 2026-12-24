@@ -33,7 +33,7 @@ func TestStrictWorkflowUploadOwnsCrossInstanceAccountLock(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				if r.Method == http.MethodGet {
 					reads.Add(1)
-					_, _ = w.Write([]byte(`{"data":{"items":[],"pages":1,"total":0}}`))
+					_, _ = w.Write([]byte(scopedEmptyAccounts))
 					return
 				}
 				writes.Add(1)
@@ -45,7 +45,7 @@ func TestStrictWorkflowUploadOwnsCrossInstanceAccountLock(t *testing.T) {
 						return
 					}
 				}
-				_, _ = w.Write([]byte(`{"created":1}`))
+				_, _ = w.Write([]byte(scopedImportCreated))
 			}))
 			t.Cleanup(remote.Close)
 			t.Cleanup(finishMutation)
@@ -96,7 +96,7 @@ func TestStrictWorkflowUploadOwnsCrossInstanceAccountLock(t *testing.T) {
 			}
 			manager.SetRunner(ReloginUploadRunner(manager, operation, upload))
 			manager.Start()
-			if _, err := manager.QueueOperation(job.ID, "relogin", map[string]any{"uploadAfterRelogin": true, "sub2apiConfig": map[string]any{"baseUrl": remote.URL, "adminApiKey": "synthetic-workflow-admin"}}); err != nil {
+			if _, err := manager.QueueOperation(job.ID, "relogin", map[string]any{"uploadAfterRelogin": true, "sub2apiConfig": map[string]any{"baseUrl": remote.URL, "adminApiKey": testSub2Key}}); err != nil {
 				t.Fatal(err)
 			}
 			if scenario == "upload-first" {
@@ -156,11 +156,11 @@ func TestStrictWorkflowUploadRechecksRecoveryAndAllowsCompletedOperations(t *tes
 					requests.Add(1)
 					w.Header().Set("Content-Type", "application/json")
 					if r.Method == http.MethodGet {
-						_, _ = w.Write([]byte(`{"data":{"items":[],"pages":1,"total":0}}`))
+						_, _ = w.Write([]byte(scopedEmptyAccounts))
 						return
 					}
 					mutations.Add(1)
-					_, _ = w.Write([]byte(`{"created":1}`))
+					_, _ = w.Write([]byte(scopedImportCreated))
 				}))
 				t.Cleanup(remote.Close)
 				disk, err := store.New(t.TempDir())
@@ -265,7 +265,7 @@ func TestStrictWorkflowUploadRechecksRecoveryAndAllowsCompletedOperations(t *tes
 					return err
 				})
 				manager.Start()
-				if _, err := manager.QueueOperation(job.ID, operationName, map[string]any{"uploadAfterRelogin": true, "reloginAfterTotp": true, "uploadAfterTotp": true, "sub2apiConfig": map[string]any{"baseUrl": remote.URL, "adminApiKey": "synthetic-admin"}}); err != nil {
+				if _, err := manager.QueueOperation(job.ID, operationName, map[string]any{"uploadAfterRelogin": true, "reloginAfterTotp": true, "uploadAfterTotp": true, "sub2apiConfig": map[string]any{"baseUrl": remote.URL, "adminApiKey": testSub2Key}}); err != nil {
 					t.Fatal(err)
 				}
 				select {
@@ -273,7 +273,7 @@ func TestStrictWorkflowUploadRechecksRecoveryAndAllowsCompletedOperations(t *tes
 					select {
 					case uploadErr := <-uploaded:
 						if scenario == "valid" {
-							if runnerErr != nil || uploadErr != nil || requests.Load() != 2 || mutations.Load() != 1 || qualityChecks.Load() != 2 {
+							if runnerErr != nil || uploadErr != nil || requests.Load() != 1 || mutations.Load() != 1 || qualityChecks.Load() != 2 {
 								t.Fatalf("completed workflow could not upload exactly once: runner=%v upload=%v requests=%d mutations=%d checks=%d", runnerErr, uploadErr, requests.Load(), mutations.Load(), qualityChecks.Load())
 							}
 						} else {

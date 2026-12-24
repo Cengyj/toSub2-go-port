@@ -45,7 +45,7 @@ func TestFrontendMonitorAutoUploadPauseKeepsProgressAndRecoveryInstructions(t *t
 for (const data of [{checked:0,autoUploadPaused:1}, {checked:3,autoUploadPaused:1,excludedPlan:2}, {checked:4,started:1,updated:2,autoUploadPaused:1}]) {
   const result = Browser.describeMonitorResult(data);
   assert(result.code === "upload_paused" && result.tone === "warning" && !result.spinning, "pending saved authorization was presented as success or running");
-  for (const text of ["自动回传暂停 1 条", "新授权与待处理记录已保留", "手动同步", "取消排除", "下次巡检"]) assert(result.text.includes(text), "pause lost recovery instruction: " + text);
+  for (const text of ["自动回传暂停 1 条", "新授权与待处理记录已保留", "手动同步", "目标控制台核实"]) assert(result.text.includes(text), "pause lost recovery instruction: " + text);
   assert(!result.text.includes("未启动自动重登"), "saved authorization was described as never started");
   if (data.updated) assert(result.text.includes("已更新账号 2 条"), "pause hid completed update count");
   if (data.started) assert(result.text.includes("已排队自动重登 1 条"), "pause hid queued count");
@@ -53,6 +53,7 @@ for (const data of [{checked:0,autoUploadPaused:1}, {checked:3,autoUploadPaused:
   assert(JSON.stringify(monitor.resultPresentation) === JSON.stringify(result), "refresh changed persisted result presentation");
 }
 const failure = Browser.describeMonitorResult({autoUploadPaused:2,error:"合成后续巡检失败"});
+const limited=Browser.describeMonitor({configured:true,enabled:true,lastResult:{checked:1,ineligible:1,repairLimitation:"受限密钥隐藏 OAuth 身份，请在目标控制台核对"}});assert(limited.status.code==="enabled"&&limited.resultPresentation.code==="attention"&&limited.resultPresentation.text.includes("请在目标控制台核对"),"complete scoped inspection was presented as a connection failure or hid its limitation");
 assert(failure.code === "error" && failure.text.includes("自动回传暂停 2 条") && failure.text.includes("合成后续巡检失败"), "pause hid a separate inspection error");
 const free = Browser.describeJob({status:"completed",lastOperationType:"automatic_relogin",operationStatus:"succeeded",planType:"free",canDownload:true});
 assert(free.status.code === "operation_succeeded", "display inferred an exclusion without server evidence");
@@ -79,8 +80,9 @@ func frontendAutoRepairComponentVM(t *testing.T, component string) *sobek.Runtim
 	if len(built.Errors) != 0 || len(built.OutputFiles) != 1 {
 		t.Fatalf("auto repair component bundle: %v", built.Errors)
 	}
-	frontendPollingRun(t, vm, `Intl.DateTimeFormat = function() {return {format() {return "合成时间";},resolvedOptions() {return {timeZone:"Asia/Shanghai"};}};};`)
+	frontendPollingRun(t, vm, `Intl.DateTimeFormat = function() {return {format() {return "合成时间";},resolvedOptions() {return {timeZone:"Asia/Shanghai"};}};};Intl.NumberFormat=function(){return {format(value){return String(value);}};};React.useId=()=>React.useRef("synthetic-hint-"+hookCursor).current;`)
 	frontendPollingRun(t, vm, string(built.OutputFiles[0].Contents))
+	frontendPollingRun(t, vm, frontendMonitorComponents)
 	return vm
 }
 
@@ -106,40 +108,46 @@ assert(findButton(tree, "上传").props.disabled, "manual action bypassed real c
 
 func TestFrontendMonitorPageDisplaysPausedCountAndConfigurationEntry(t *testing.T) {
 	vm := frontendAutoRepairComponentVM(t, "shell")
-	frontendPollingRun(t, vm, `
+	frontendPollingRun(t, vm, frontendPoolReady+`
 var configureCalls=0;
-const draft={enabled:true,excludedPlanTypes:["free"],intervalMinutes:"5",cooldownMinutes:"5"};
-const tree=RepairUI.MonitorPage({status:{configured:true,enabled:true,excludedPlanTypes:["free"],lastResult:{checked:3,excludedPlan:1,autoUploadPaused:2}},policy:{loaded:true,draft,setDraft(){},save(){},reload(){}},onConfigure(){configureCalls++},onCheck(){},checking:false,available:true});
-const metric=findMatching(tree,node=>node.type==="div"&&content(node)==="2自动回传暂停");
-assert(metric,"paused pending count was absent from monitor metrics");
-const notice=findMatching(tree,node=>typeof node.type==="function"&&node.type.name==="MonitorResultNotice");
-assert(notice.props.presentation.code==="upload_paused","monitor notice and pending metric disagree");
-assert(content(tree).includes("未知不等于 Free")&&content(tree).includes("自动重登排除套餐"),"unified monitor lost exclusion policy explanation");
-findButton(tree,"服务配置").props.onClick();assert(configureCalls===1,"monitor lost connection configuration entry");
+const props={target:"sub2api",status:{...sub2PoolReady,targets:{...poolReady.targets,sub2api:{...poolReady.targets.sub2api,lastResult:{checked:3,ineligible:1,outsideGroups:0,autoUploadPaused:2}}}},policy:{loaded:true,draft:{target:"sub2api",enabled:true,autoReloginEnabled:false,reloginFirst:false,excludedPlanTypes:["free"],cooldownMinutes:"5"},setDraft(){}},inventorySettings:{type:"synthetic-policy",props:{onConfigure(){configureCalls++;}}},onCheck(){},available:true};
+var tree=RepairUI.MonitorPage(props),fields=monitorControls(tree);assert(!content(fields).includes("受限接口不能核实")&&!findMatching(fields,node=>node.props?.name==="autoReloginEnabled").props.disabled,"Sub2API full-access repair was hard-coded as unsupported");
+const slot=findMatching(tree,node=>node.type==="synthetic-policy");slot.props.onConfigure();assert(configureCalls===1,"unified editor lost service configuration entry");
+monitorRecords(tree);hookCursor=0;tree=monitorPresentation(RepairUI.MonitorPage(props));
+assert(findMatching(tree,node=>node.type==="div"&&content(node)==="2历史回传暂停"),"historical pending count missing");
+const notice=findMatching(tree,node=>typeof node.type==="function"&&node.type.name==="MonitorResultNotice");assert(notice.props.presentation.code==="upload_paused","history notice and pending metric disagree");
+`)
+}
+
+func TestFrontendSub2RepairCapabilityUsesServerContract(t *testing.T) {
+	vm := frontendAutoRepairComponentVM(t, "shell")
+	frontendPollingRun(t, vm, frontendPoolReady+`
+const base={target:"sub2api",status:sub2PoolReady,available:true,policy:{loaded:true,draft:{target:"sub2api",enabled:true,autoReloginEnabled:false,reloginFirst:true,excludedPlanTypes:[],cooldownMinutes:"5"},setDraft(){}},inventorySettings:{type:"synthetic-policy",props:{}}};
+function renderCapability(capability){hookCursor=0;return monitorControls(RepairUI.MonitorPage({...base,status:{...base.status,repairCapabilities:{sub2api:capability}}}));}
+var fields=renderCapability({supported:true,code:"account_evidence_required",reason:"合成逐账号核实说明"});
+assert(!findMatching(fields,node=>node.props?.name==="autoReloginEnabled").props.disabled&&content(fields).includes("合成逐账号核实说明"),"full-access contract was overridden by target name or hardcoded text");
+fields=renderCapability({supported:false,code:"unsupported_scoped_identity",reason:"合成旧服务端限制"});
+assert(findMatching(fields,node=>node.props?.name==="autoReloginEnabled").props.disabled&&content(fields).includes("合成旧服务端限制"),"explicit unsupported server contract was ignored");
+assert(!content(fields).includes("受限接口不能核实账号身份"),"frontend invented a remote capability diagnosis");
 `)
 }
 
 func TestFrontendPlanExclusionSettingsDistinguishUnknownFromEmptySelection(t *testing.T) {
 	vm := frontendAutoRepairComponentVM(t, "shell")
-	frontendPollingRun(t, vm, `
-var draft={enabled:true,excludedPlanTypes:["free"],intervalMinutes:"5",cooldownMinutes:"5"};
-const props={target:"sub2api",status:{configured:true,enabled:true},available:true,policy:{loaded:true,setDraft(update){draft=typeof update==="function"?update(draft):update;},save(){},reload(){}}};
-function renderSettings(){return RepairUI.MonitorPage({...props,policy:{...props.policy,draft}});}
-var tree=renderSettings();
-assert(content(tree).includes("未知不等于 Free"),"unified monitor conflated unknown and Free");
-const free=findMatching(tree,node=>node.type==="input"&&node.props["aria-label"]==="Free");
-const unknown=findMatching(tree,node=>node.type==="input"&&node.props["aria-label"]==="未知套餐");
-assert(free&&unknown&&free.props.checked&&!unknown.props.checked,"Free exclusion implicitly selected unknown or selection controls missing");
-unknown.props.onChange({target:{checked:true}});assert(draft.excludedPlanTypes.join()==="free,unknown","unknown selection overwrote the Free rule");
-tree=renderSettings();findButton(tree,"清空").props.onClick();
-assert(draft.excludedPlanTypes.length===0&&requests.length===0,"clearing draft performed a policy write or implicitly excluded unknown");
+	frontendPollingRun(t, vm, frontendPoolReady+`
+var draft={target:"cpa",enabled:true,autoReloginEnabled:true,reloginFirst:true,excludedPlanTypes:["free"],cooldownMinutes:"5"};
+const props={target:"cpa",status:poolReady,available:true,inventorySettings:{type:"synthetic-policy",props:{}},policy:{loaded:true,setDraft(update){draft=typeof update==="function"?update(draft):update;}}};
+function renderSettings(){hookCursor=0;return monitorControls(RepairUI.MonitorPage({...props,policy:{...props.policy,draft}}));}
+var tree=renderSettings();assert(content(tree).includes("未知不等于 Free"),"unknown conflated with Free");
+const free=findMatching(tree,node=>node.type==="input"&&node.props["aria-label"]==="Free"),unknown=findMatching(tree,node=>node.type==="input"&&node.props["aria-label"]==="未知套餐");
+assert(free&&unknown&&free.props.checked&&!unknown.props.checked,"Free implicitly selected unknown or controls missing");unknown.props.onChange({target:{checked:true}});assert(draft.excludedPlanTypes.join()==="free,unknown","unknown overwrote Free");tree=renderSettings();findButton(tree,"清空").props.onClick();assert(draft.excludedPlanTypes.length===0&&requests.length===0,"empty selection wrote or implicitly excluded unknown");
 `)
 }
 
 func TestFrontendSub2ServiceFormRemovesMonitorPoliciesAndStatus(t *testing.T) {
 	vm := frontendAutoRepairComponentVM(t, "SettingsDialogs")
 	frontendPollingRun(t, vm, `
-const draft={baseUrl:"https://synthetic.invalid",adminApiKey:"synthetic-key",excludedPlanTypes:["free"],groupIds:[],monitorEnabled:true};
+const draft={baseUrl:"https://synthetic.invalid",adminApiKey:"`+fixtureScopedKey+`",excludedPlanTypes:["free"],groupIds:[],monitorEnabled:true};
 const tree=RepairUI.Sub2ApiSettingsDialog({inline:true,features:{sub2apiMonitor:true},sub2apiSettingsDraft:draft,sub2apiGroups:[],sub2apiProxies:[],sub2apiMonitorStatus:{configured:true,enabled:true,lastResult:{checked:5}},setSub2apiSettingsDraft(){}});
 for(const text of ["Sub2API 后端地址","管理员 API Key","目标号池","优先级","允许使用的模型"]) assert(content(tree).includes(text),"Sub2 service editor lost connection or upload setting: "+text);
 for(const text of ["自动重登排除套餐","每 5 分钟监控异常账号","监控状态","立即检查"]) assert(!content(tree).includes(text),"Sub2 service editor retained monitoring UI: "+text);
@@ -154,7 +162,7 @@ const job = {status:"completed",lastOperationType:"automatic_relogin",operationS
 const result = Browser.describeJob(job);
 assert(result.terminal && result.status.code === "automatic_upload_paused", "saved authorization pause lost its distinct outcome");
 assert(result.status.label === "授权已保存 · 自动回传暂停" && result.status.tone === "warning", "paused automatic upload became full success");
-for (const part of ["新授权已保存", "手动同步", "取消排除", "下次巡检"]) assert(result.summary.includes(part), "pause lost recovery instruction: " + part);
+for (const part of ["新授权已保存", "手动同步", "目标控制台核实"]) assert(result.summary.includes(part), "pause lost recovery instruction: " + part);
 assert(result.notices.some(notice => notice.text.includes("新授权套餐 Free")), "pause lost its reason");
 assert(result.authorization.available && !Browser.uploadBlockedJob(job), "pause disabled safely saved authorization or manual upload");
 const manual = Browser.describeJob({...job,lastOperationType:"relogin"});

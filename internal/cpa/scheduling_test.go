@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -57,6 +58,11 @@ func TestUploadAppliesFrozenSchedulingWithoutMutatingGrant(t *testing.T) {
 		t.Run(strconv.Itoa(weight), func(t *testing.T) {
 			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/v0/management/auth-files/download") {
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = w.Write([]byte(`{"error":"file not found"}`))
+					return
+				}
 				calls.Add(1)
 				var doc map[string]any
 				if json.NewDecoder(r.Body).Decode(&doc) != nil || doc["priority"] != float64(-12) || doc["weight"] != float64(weight) {

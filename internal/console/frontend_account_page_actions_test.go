@@ -58,7 +58,7 @@ for(const field of ["settingsLoading","verificationRequired","saving","actionBus
  noticeInsights[field]=true;tree=render();assert(selectedRefresh(tree).props.disabled,"removing global controls bypassed selected "+field+" guard");noticeInsights[field]=false;
 }
 noticeInsights.settingsLoaded=false;tree=render();assert(selectedRefresh(tree).props.disabled,"unread settings permit selected refresh");
-noticeInsights.settingsLoaded=true;noticeInsights.settings={...noticeInsights.settings,enabled:false};tree=render();assert(selectedRefresh(tree).props.disabled,"disabled settings permit selected refresh");
+noticeInsights.settingsLoaded=true;noticeInsights.settings={...noticeInsights.settings,enabled:false};tree=render();assert(!selectedRefresh(tree).props.disabled,"automatic settings blocked manual refresh");
 noticeInsights.settings={...noticeInsights.settings,enabled:true};noticeInsights.selectedRefreshControl={...noticeInsights.selectedRefreshControl,disabled:true,busy:true,label:"刷新中（1）"};tree=render();
 assert(selectedRefresh(tree).props.disabled&&selectedRefresh(tree).props["aria-busy"]===true,"selected busy state permits duplicate clicks or lost accessibility");
 noticeInsights.selectedRefreshControl={...noticeInsights.selectedRefreshControl,disabled:false,busy:false};appState.setSelectedJobIds(new Set());tree=render();assert(selectedRefresh(tree).props.disabled,"empty selection permits query submission");

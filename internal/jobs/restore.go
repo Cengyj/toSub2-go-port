@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,27 +10,105 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
 	"tosub2-go-port/internal/accountlock"
+	"tosub2-go-port/internal/authmaterial"
 	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/protocol"
 	"tosub2-go-port/internal/resetlog"
-	"tosub2-go-port/internal/store"
 )
+
+// Recovery rewrites the entire document. Refuse ambiguous input before
+// encoding/json can silently replace an earlier jobs list or nested receipt.
+type recoveryDocument map[string]json.RawMessage
+
+func (d *recoveryDocument) UnmarshalJSON(data []byte) error {
+	if authmaterial.ValidateUniqueJSONFields(data) != nil {
+		return errors.New("invalid or ambiguous job metadata")
+	}
+	if err := json.Unmarshal(data, (*map[string]json.RawMessage)(d)); err != nil {
+		return err
+	}
+	if *d == nil {
+		return errors.New("invalid null job metadata")
+	}
+	for _, key := range []string{"version", "jobs", "trash"} {
+		value, err := recoveryValue(*d, key)
+		if err != nil {
+			return err
+		}
+		if value != nil {
+			(*d)[key] = value
+		}
+	}
+	return nil
+}
+
+// Struct decoding accepts case-insensitive keys, while map decoding treats
+// them as distinct. Accept a single spelling in both representations, but
+// never let a second version or collection silently replace the first.
+func recoveryValue(fields map[string]json.RawMessage, key string) (json.RawMessage, error) {
+	var value json.RawMessage
+	for name, raw := range fields {
+		if strings.EqualFold(name, key) {
+			if value != nil {
+				return nil, errors.New("ambiguous job metadata field")
+			}
+			value = raw
+		}
+	}
+	return value, nil
+}
 
 // decodeLegacyJob normalizes only public fields. Secret-bearing legacy fields
 // never enter the ordinary metadata model, including through unknown keys.
 func decodeLegacyJob(b []byte, fallbackID string) (*Job, bool) {
+	// The aggregate has already been checked by recoveryDocument. A legacy
+	// per-directory record is independent and can establish ownership during
+	// discovery or cleanup, so it needs the same duplicate-name check.
+	if fallbackID != "" && authmaterial.ValidateUniqueJSONFields(b) != nil {
+		return nil, false
+	}
+	return decodeJobRecord(b, fallbackID, false)
+}
+
+func metadataKey(key string) string {
+	return strings.ToLower(strings.ReplaceAll(key, "_", ""))
+}
+
+// Only the Job schema is shared, never any values from a recovery batch.
+type recoveryField struct {
+	index    int
+	tag, key string
+}
+
+var recoveryFields = func() []recoveryField {
+	t := reflect.TypeFor[Job]()
+	fields := make([]recoveryField, 0, t.NumField())
+	for i := range t.NumField() {
+		tag, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
+		if tag != "" && tag != "-" {
+			fields = append(fields, recoveryField{i, tag, metadataKey(tag)})
+		}
+	}
+	return fields
+}()
+
+func decodeJobRecord(b []byte, fallbackID string, aggregateV2 bool) (*Job, bool) {
 	var raw map[string]json.RawMessage
 	if json.Unmarshal(b, &raw) != nil || len(raw) == 0 {
 		return nil, false
 	}
-	normalized := map[string]json.RawMessage{}
-	compact := func(s string) string { return strings.ToLower(strings.ReplaceAll(s, "_", "")) }
+	normalized := make(map[string]json.RawMessage, len(raw))
 	for k, v := range raw {
-		normalized[compact(k)] = v
+		key := metadataKey(k)
+		if prev, ok := normalized[key]; ok && (aggregateV2 || fallbackID != "" && (key == "id" || key == "email")) && !bytes.Equal(prev, v) {
+			return nil, false
+		}
+		normalized[key] = v
 	}
 	aliases := map[string]string{"attempt": "attempts", "lasterror": "error", "completedat": "finishedat", "lastoperationtype": "operation", "smsnumber": "currentphone", "lubanserviceid": "smsservicelabel", "autorepairpendingbackend": "autorepairbackend"}
 	for old, newKey := range aliases {
@@ -39,16 +118,12 @@ func decodeLegacyJob(b []byte, fallbackID string) (*Job, bool) {
 	}
 	var j Job
 	value := reflect.ValueOf(&j).Elem()
-	typ := value.Type()
-	for i := 0; i < typ.NumField(); i++ {
-		tag := strings.Split(typ.Field(i).Tag.Get("json"), ",")[0]
-		if tag == "" || tag == "-" {
-			continue
-		}
-		if tag == "accountRequestObservations" {
+	for _, field := range recoveryFields {
+		b := normalized[field.key]
+		if field.tag == "accountRequestObservations" {
 			// Optional display metadata cannot make an otherwise valid job vanish.
 			var entries []json.RawMessage
-			if json.Unmarshal(normalized[compact(tag)], &entries) == nil {
+			if json.Unmarshal(b, &entries) == nil {
 				for _, entry := range entries {
 					var observation AccountRequestObservation
 					if json.Unmarshal(entry, &observation) == nil {
@@ -59,24 +134,27 @@ func decodeLegacyJob(b []byte, fallbackID string) (*Job, bool) {
 			j.AccountRequestObservations = sanitizeAccountRequestObservations(j.AccountRequestObservations)
 			continue
 		}
-		if b := normalized[compact(tag)]; len(b) > 0 {
-			if tag == "manualExpiresAt" || tag == "subscriptionExpiresAt" {
+		if len(b) > 0 {
+			if field.tag == "manualExpiresAt" || field.tag == "subscriptionExpiresAt" {
 				// These optional fields were previously unknown extensions. An
 				// old non-string value must not discard an otherwise valid job.
 				var text string
 				if json.Unmarshal(b, &text) == nil {
 					text, _ = NormalizeExpiry(text)
-					value.Field(i).SetString(text)
+					value.Field(field.index).SetString(text)
 				}
 				continue
 			}
-			if err := json.Unmarshal(b, value.Field(i).Addr().Interface()); err != nil {
+			if err := json.Unmarshal(b, value.Field(field.index).Addr().Interface()); err != nil {
 				return nil, false
 			}
 		}
 	}
 	if j.UploadTarget != UploadTargetSub2API && j.UploadTarget != UploadTargetCPA {
 		j.UploadTarget = ""
+	}
+	if j.Automation != (AutomationRef{}) && !j.Automation.valid() {
+		return nil, false
 	}
 	_ = json.Unmarshal(normalized["totpintentreceipts"], &j.TOTPIntentReceipts)
 	_ = json.Unmarshal(normalized["totpresetoperationid"], &j.TOTPResetOperationID)
@@ -99,7 +177,9 @@ func decodeLegacyJob(b []byte, fallbackID string) (*Job, bool) {
 	if j.Operation == "" {
 		_ = json.Unmarshal(normalized["queuedmode"], &j.Operation)
 	}
-	if j.Email == "" {
+	// Submit can persist an explicitly empty email for a local job. Missing
+	// and null identities are not equivalent to that round-trip.
+	if j.Email == "" && (!aggregateV2 || string(normalized["email"]) != `""`) {
 		return nil, false
 	}
 	// Legacy console metadata carried the mailbox URL/body. They are private
@@ -123,24 +203,113 @@ func decodeLegacyJob(b []byte, fallbackID string) (*Job, bool) {
 	return &j, true
 }
 
+// Startup can restore a warning, but not the previous process's credential
+// draft. Keep failure and uncertainty distinct without claiming that a lost
+// in-memory value still exists. Only startup establishes that process boundary;
+// generic legacy parsing is also used for imports within a running process.
+func restoreCredentialPresentation(j *Job) {
+	j.LastError = restoredCredentialWarning(j.LastError)
+	code, _, _ := strings.Cut(j.Prompt, ": ")
+	if code == "ACCOUNT_CREDENTIAL_EDIT_INCOMPLETE" {
+		j.Prompt = code + ": 上次进程的凭据编辑未确认完成；未保存草稿不会跨进程恢复，请核对系统凭据及保存告警后再操作；未自动恢复登录或重启任务"
+	}
+}
+
+func restoredCredentialWarning(warning string) string {
+	lines := credentialWarningLines(warning)
+	for i, line := range lines {
+		code, _, _ := strings.Cut(line, ": ")
+		switch line {
+		case "系统凭据保存失败，登录资料仅保留于内存":
+			code = "ACCOUNT_CREDENTIAL_SAVE_FAILED"
+		case "系统凭据保存结果待核实，当前登录资料已保留，请核对后再操作":
+			code = "ACCOUNT_CREDENTIAL_SAVE_UNCERTAIN"
+		case "系统凭据保存后读回未确认，请保留当前资料并核实；未重复保存":
+			code = "ACCOUNT_CREDENTIAL_READBACK_UNCONFIRMED"
+		}
+		if message := restoredCredentialWriteMessage(code); message != "" {
+			lines[i] = code + ": " + message
+		} else if code == "ACCOUNT_CREDENTIAL_EDIT_PENDING" {
+			_, detail, _ := strings.Cut(line, ": ")
+			cause, _, _ := strings.Cut(detail, ": ")
+			message := "上次进程的资料编辑未确认完成；未保存草稿不会跨进程恢复，请核对已保存凭据后重新编辑"
+			if classified := restoredCredentialWriteMessage(cause); classified != "" {
+				// Deferred cleanup retains the protected write's exact failure
+				// category. Unknown writes must not become permission to retry.
+				message = cause + ": " + classified
+			} else {
+				reason, _, _ := strings.Cut(detail, "；")
+				switch {
+				case reason == "凭据已经保存，但账号锁释放未确认" || cause == "ACCOUNT_CREDENTIAL_LOCK_RELEASE":
+					message = "ACCOUNT_CREDENTIAL_LOCK_RELEASE: 上次凭据已经保存，但账号锁释放未确认；上次进程的草稿不会跨进程恢复，请核实，不要重复提交"
+				case reason == "凭据已经保存，但当前记录读取失败" || cause == "ACCOUNT_CREDENTIAL_MIRROR_READ_FAILED":
+					message = "ACCOUNT_CREDENTIAL_MIRROR_READ_FAILED: 上次凭据已经保存，但随后读取当前记录失败；上次进程的草稿不会跨进程恢复，请核对系统凭据，不要重复提交"
+				}
+			}
+			lines[i] = code + ": " + message + "；未自动恢复登录或重启任务"
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func restoredCredentialWriteMessage(code string) string {
+	switch code {
+	case "ACCOUNT_CREDENTIAL_LOAD_FAILED":
+		return "上次读取系统凭据失败，未覆盖原凭据；重启不会恢复上次进程中的资料草稿，请先核对安全存储"
+	case "ACCOUNT_CREDENTIAL_SAVE_FAILED":
+		return "上次凭据保存失败；上次进程中的未保存资料无法恢复，请核对已保存凭据并重新输入"
+	case "ACCOUNT_CREDENTIAL_SAVE_UNCERTAIN":
+		return "上次凭据保存结果仍待核实；重启不会恢复上次进程中的资料草稿，请核对系统凭据，勿自动重试"
+	case "ACCOUNT_CREDENTIAL_READBACK_UNCONFIRMED":
+		return "上次凭据保存后读回未确认；重启不会恢复上次进程中的资料草稿，请核对系统凭据，勿自动重试"
+	case "ACCOUNT_CREDENTIAL_CLEAR_UNCONFIRMED":
+		return "上次凭据清除后读回未确认；重启不会恢复上次进程中的资料草稿，请核对系统凭据，勿自动重试"
+	}
+	return ""
+}
+
+func recoveryVersion(raw recoveryDocument) (int, error) {
+	var version int
+	if b := raw["version"]; len(b) != 0 && (string(b) == "null" || json.Unmarshal(b, &version) != nil || version < 0) {
+		return 0, errors.New("invalid job metadata version")
+	}
+	if version > 2 || (version == 2 && (len(raw["trash"]) == 0 || len(raw["jobs"]) == 0)) {
+		return 0, errors.New("unsupported or incomplete job metadata version")
+	}
+	return version, nil
+}
+
 func (m *Manager) Restore(ctx context.Context) error {
 	if m.store == nil {
 		return nil
 	}
-	var raw map[string]json.RawMessage
-	if err := m.store.ReadJSON(ctx, "job-meta.json", &raw); err != nil && !store.IsNotFound(err) {
+	// An empty manager is not a valid replacement for a failed recovery.
+	// Keep the write barrier through errors (including deferred Shutdown)
+	// until a complete retry reaches its synchronous commit under m.mu.
+	m.mu.Lock()
+	if m.closing || len(m.active) > 0 || len(m.importing) > 0 || len(m.jobs) > 0 || len(m.trash) > 0 {
+		m.mu.Unlock()
+		return errors.New("restore requires an empty, idle manager")
+	}
+	m.restorePending = true
+	m.mu.Unlock()
+	var raw recoveryDocument
+	source, err := m.store.ReadJSONForUpdate(ctx, "job-meta.json", &raw, MetadataJSONLimit)
+	if err != nil {
 		return fmt.Errorf("restore job metadata: %w", err)
 	}
-	var version int
-	if len(raw["version"]) > 0 && json.Unmarshal(raw["version"], &version) != nil {
-		return errors.New("invalid job metadata version")
+	version, err := recoveryVersion(raw)
+	if err != nil {
+		return err
 	}
-	if version > 2 || (version == 2 && len(raw["trash"]) == 0) {
-		return errors.New("unsupported or incomplete job metadata version")
-	}
-	trash, trashedIDs, trashedEmails, err := decodeTrash(raw["trash"])
+	trash, trashedIDs, trashedEmails, err := decodeTrash(raw["trash"], version == 2)
 	if err != nil {
 		return fmt.Errorf("restore trash: %w", err)
+	}
+	for _, entry := range trash {
+		for _, job := range entry.Jobs {
+			restoreCredentialPresentation(job)
+		}
 	}
 	records := map[string]*Job{}
 	if b, ok := raw["jobs"]; ok {
@@ -148,10 +317,21 @@ func (m *Manager) Restore(ctx context.Context) error {
 		if err := json.Unmarshal(b, &list); err != nil {
 			return fmt.Errorf("restore jobs: %w", err)
 		}
-		for _, b := range list {
-			if j, ok := decodeLegacyJob(b, ""); ok && safeID(j.ID) && !trashedIDs[j.ID] && !trashedEmails[emailKey(j.Email)] {
-				records[j.ID] = j
+		if version == 2 && list == nil {
+			return errors.New("invalid null jobs metadata")
+		}
+		for n, b := range list {
+			if err := ctx.Err(); err != nil {
+				return err
 			}
+			j, valid := decodeJobRecord(b, "", version == 2)
+			if !valid || !safeID(j.ID) || trashedIDs[j.ID] || trashedEmails[emailKey(j.Email)] || records[j.ID] != nil && version == 2 {
+				if version == 2 {
+					return fmt.Errorf("invalid or conflicting job metadata at row %d", n+1)
+				}
+				continue
+			}
+			records[j.ID] = j
 		}
 	} else if len(raw) > 0 {
 		b, _ := json.Marshal(raw)
@@ -159,16 +339,20 @@ func (m *Manager) Restore(ctx context.Context) error {
 			records[j.ID] = j
 		}
 	}
+	recordedAlias, err := m.recordedDirectories(records, trashedIDs)
+	if err != nil {
+		return errors.New("conflicting account directory names in saved records")
+	}
 	entries, err := os.ReadDir(m.store.Root)
 	if err != nil {
 		return err
 	}
 	for _, ent := range entries {
-		if !ent.IsDir() || ent.Type()&os.ModeSymlink != 0 || !safeID(ent.Name()) {
+		if !ent.IsDir() || ent.Type()&os.ModeSymlink != 0 || !safeAccountID(ent.Name()) {
 			continue
 		}
 		id := ent.Name()
-		if trashedIDs[id] {
+		if trashedIDs[id] || recordedAlias(id) {
 			continue
 		}
 		b, _ := readRegularJSON(filepath.Join(m.store.Root, id, "job-meta.json"))
@@ -198,9 +382,29 @@ func (m *Manager) Restore(ctx context.Context) error {
 			records[id] = j
 		}
 	}
+	// Validate the entire set before any per-job recovery. Check each
+	// directory again immediately before use in case another process
+	// replaced it after this pass.
+	checkDirectory := func(id string) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if _, err := m.accountDirectoryInfo(id); err != nil {
+			return errors.New("restore job directory unavailable or unsafe")
+		}
+		return nil
+	}
+	// Retained histories have no startup work. decodeTrash checks the
+	// namespace and selectTrashLocked checks current disk ownership when
+	// that group is restored or purged, without blocking unrelated groups.
+	for id := range records {
+		if err := checkDirectory(id); err != nil {
+			return err
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if len(m.active) > 0 || len(m.jobs) > 0 || len(m.trash) > 0 {
+	if m.closing || len(m.active) > 0 || len(m.importing) > 0 || len(m.jobs) > 0 || len(m.trash) > 0 {
 		return errors.New("restore requires an empty, idle manager")
 	}
 	// Recovery can stop after any credential or artifact read. Keep the
@@ -208,7 +412,7 @@ func (m *Manager) Restore(ctx context.Context) error {
 	// cancellation or a disk failure cannot expose a partial restored batch
 	// or prevent a caller from retrying initialization on this manager.
 	previousJobs, previousPending, previousTrash := m.jobs, m.pending, m.trash
-	m.jobs, m.pending = make(map[string]*Job, len(records)), nil
+	m.pending = nil
 	m.trash = trash
 	committed := false
 	defer func() {
@@ -216,28 +420,45 @@ func (m *Manager) Restore(ctx context.Context) error {
 			m.jobs, m.pending, m.trash = previousJobs, previousPending, previousTrash
 		}
 	}()
+	byAccount := make(map[string][]*Job, len(records))
 	for id, j := range records {
-		if err := ctx.Err(); err != nil {
+		if err := checkDirectory(id); err != nil {
 			return err
 		}
-		// Never follow a directory symlink from aggregate metadata.
-		if st, e := os.Lstat(filepath.Join(m.store.Root, id)); e == nil && (st.Mode()&os.ModeSymlink != 0 || !st.IsDir()) {
-			continue
+		restoreCredentialPresentation(j)
+		if j.Email != "" {
+			if err := m.prepareRestoredJob(ctx, id, j, m.vault, m.accountOperationLease); err != nil {
+				return err
+			}
+		} else {
+			// No identity exists to bind credentials or recovery artifacts.
+			j.Input = nil
 		}
-		if err := m.prepareRestoredJob(ctx, id, j, m.vault, m.accountOperationLease); err != nil {
-			return err
-		}
-		if j.Status == StatusQueued {
+		if j.Status == StatusQueued || j.Email == "" && isTransientStatus(j.Status) {
 			// Startup restores account facts, never execution authority. Even
 			// an old queued intent needs an explicit new action after restart.
 			j.Status, j.OperationStatus = StatusFailed, "interrupted"
 			j.Prompt = "服务重启中断了上次操作，请重新选择要执行的功能"
 			j.OperationError = j.Prompt
 		}
-		m.jobs[id] = j
+		if j.Automation.ChildID != "" && automaticTerminalStatus(j.OperationStatus) && j.FinishedAt == nil {
+			// Startup has no old worker or executable queue. Record when that
+			// interruption was confirmed, without inventing an upload result or
+			// clearing any protected result that still needs local recovery.
+			now := time.Now().UTC()
+			j.FinishedAt = &now
+		}
+		key := emailKey(j.Email)
+		byAccount[key] = append(byAccount[key], j)
 	}
+	// Group only the membership of this private batch. Journal checks and
+	// the exception for a proven historical commit stay live for every row.
+	m.jobs = records
 	for _, j := range m.jobs {
-		if m.totpBlockedLocked(j.Email) && !m.totpResetHistoricallyCommittedLocked(j) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if slices.ContainsFunc(byAccount[emailKey(j.Email)], m.jobBlocksTOTPLocked) && !m.totpResetHistoricallyCommittedLocked(j) {
 			quarantineTOTP(j)
 			j.Status, j.Error = StatusFailed, totpRecoveryDiagnostic(j, nil)
 			j.OperationStatus, j.OperationError = "failed", j.Error
@@ -247,11 +468,12 @@ func (m *Manager) Restore(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	m.persistLocked()
-	if m.lastPersistError != nil {
-		return m.lastPersistError
+	if err := m.recordMetadataResultLocked(m.commitMetadataLocked(ctx, source)); err != nil {
+		return err
 	}
+	m.restorePending = false
 	committed = true
+	m.finishAutomaticChildrenLocked()
 	for _, j := range m.jobs {
 		if err := m.cleanupRestoredResults(j); err != nil {
 			return err
@@ -264,23 +486,7 @@ func (m *Manager) Restore(ctx context.Context) error {
 // A successful credential write remains valid if a later step fails; its
 // private result must remain available until the full local recovery can retry.
 func (m *Manager) cleanupRestoredResults(j *Job) error {
-	remove := func(name string, pending *bool) error {
-		if !*pending {
-			return nil
-		}
-		if err := os.Remove(filepath.Join(m.store.Root, j.ID, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		*pending = false
-		return nil
-	}
-	if err := remove("password-add-result.json", &j.passwordCleanup); err != nil {
-		return err
-	}
-	if j.TOTPRecoveryPending || j.TOTPCredentialInvalidated {
-		return nil
-	}
-	return remove("totp-setup-result.json", &j.totpSetupCleanup)
+	return m.cleanupPrivateResultEvidence(j)
 }
 
 // prepareRestoredJob reads private artifacts and credentials without requiring
@@ -466,8 +672,9 @@ func (m *Manager) prepareRestoredJob(ctx context.Context, id string, j *Job, vau
 	} else if finalizeGrant {
 		// The authorization code has already been consumed. Finishing this
 		// result writes the durable grant locally and needs no login secret.
+		// Grant recovery cannot resolve a separate account-edit warning.
 		j.Status, j.Operation = "resume_available", "resume"
-		j.Error, j.LastError = "", ""
+		j.Error = ""
 		j.Prompt = "OAuth 令牌已取得，可以继续保存授权文件"
 	} else {
 		restoreOperationState(j, output, recovered)
@@ -501,11 +708,14 @@ func (m *Manager) prepareRestoredJob(ctx context.Context, id string, j *Job, vau
 		j.ResultSaved = false
 	}
 	restoreOperationOutcome(j, savedStatus, savedOperationStatus, recovered)
-	if wasAutomaticRepair {
+	if wasAutomaticRepair && !(isSub2RepairChild(j) && j.AutoRepairSyncPaused) {
 		unfinished := savedStatus == StatusQueued || isTransientStatus(savedStatus) || savedStatus == "interrupted" || savedOperationStatus == "queued" || savedOperationStatus == "running" || savedOperationStatus == "waiting"
+		// The in-worker upload receipt can commit before the worker's final
+		// status. Preserve that result when its new grant is still available.
+		savedRelogin := (j.UploadTarget == UploadTargetCPA || isSub2RepairChild(j)) && j.ReloginAuthorizationSaved && output
 		if savedOperationStatus == "skipped" || savedOperationStatus == "canceled" || savedStatus == StatusCanceled {
 			clearAutoRepairTargets(j)
-		} else if unfinished && !grantAvailable && pendingRefresh == "" && !(j.UploadTarget == UploadTargetCPA && j.ReloginAuthorizationSaved && output) {
+		} else if unfinished && !grantAvailable && pendingRefresh == "" && !savedRelogin {
 			// A queued automatic intent may predate the current monitor policy,
 			// including a skip whose metadata write failed before replacement.
 			// Only a fresh monitor eligibility pass may admit another login when
@@ -550,29 +760,43 @@ func readRegularJSON(path string) ([]byte, error) {
 func recoveryArtifacts(root, id string) (email string, output, grantAvailable bool) {
 	return recoveryArtifactsForEmail(root, id, "")
 }
+
+// Only identity fields are needed for legacy output discovery and ownership checks.
+// Delay decoding the optional member fields so an older malformed extension
+// cannot erase an otherwise recoverable email during startup.
+type outputOwnerFields struct {
+	Email     string          `json:"email"`
+	UserID    json.RawMessage `json:"chatgpt_user_id"`
+	Workspace json.RawMessage `json:"chatgpt_account_id"`
+	AccountID json.RawMessage `json:"account_id"`
+}
+
+type outputAccountIdentity struct {
+	Name        string            `json:"name"`
+	Credentials outputOwnerFields `json:"credentials"`
+	Extra       outputOwnerFields `json:"extra"`
+}
+
+type outputIdentity struct {
+	Type     string                  `json:"type"`
+	Accounts []outputAccountIdentity `json:"accounts"`
+}
+
+func (a outputAccountIdentity) email() string {
+	if email := strings.TrimSpace(a.Credentials.Email); email != "" {
+		return email
+	}
+	if email := strings.TrimSpace(a.Extra.Email); email != "" {
+		return email
+	}
+	return strings.TrimPrefix(strings.TrimSpace(a.Name), "oauth---")
+}
+
 func recoveryArtifactsForEmail(root, id, expectedEmail string, resultIDs ...string) (email string, output, grantAvailable bool) {
 	if b, e := readRegularJSON(filepath.Join(root, id, "sub2api-import-oauth.json")); e == nil {
-		var x struct {
-			Type     string `json:"type"`
-			Accounts []struct {
-				Name        string `json:"name"`
-				Credentials struct {
-					Email string `json:"email"`
-				} `json:"credentials"`
-				Extra struct {
-					Email string `json:"email"`
-				} `json:"extra"`
-			} `json:"accounts"`
-		}
+		var x outputIdentity
 		if json.Unmarshal(b, &x) == nil && x.Type == "sub2api-data" && len(x.Accounts) > 0 {
-			a := x.Accounts[0]
-			email = strings.TrimSpace(a.Credentials.Email)
-			if email == "" {
-				email = strings.TrimSpace(a.Extra.Email)
-			}
-			if email == "" {
-				email = strings.TrimPrefix(strings.TrimSpace(a.Name), "oauth---")
-			}
+			email = x.Accounts[0].email()
 			output = email != "" && (expectedEmail == "" || strings.EqualFold(email, expectedEmail))
 			if !output {
 				email = ""
@@ -595,12 +819,17 @@ func savedOAuthGrantAvailable(root, id, email, resultID string) bool {
 	return err == nil && strings.EqualFold(grant.Email, email)
 }
 
-type privateResultRecovery struct{ password, totp, passwordError, totpError, totpReadOnly bool }
+type privateResultRecovery struct{ password, totp, passwordError, passwordUnconfirmed, totpError, totpReadOnly bool }
 
 func restoreOperationState(j *Job, output bool, recovered privateResultRecovery) {
 	if j.TOTPRecoveryPending || j.TOTPCredentialInvalidated {
 		j.Status, j.Error = StatusFailed, totpRecoveryDiagnostic(j, nil)
 		j.Prompt = "2FA 重置未完成，已保留恢复资料；不会自动重放账号修改"
+		return
+	}
+	if recovered.passwordUnconfirmed {
+		j.Status, j.Error = StatusFailed, j.PasswordAddError
+		j.Prompt = "添加密码的远端结果尚未确认，候选密码和操作证据已保留；不会重发修改请求"
 		return
 	}
 	if recovered.passwordError || recovered.totpError {
@@ -611,7 +840,7 @@ func restoreOperationState(j *Job, output bool, recovered privateResultRecovery)
 		}
 		j.Prompt = "设置结果需要重试安全保存，私有结果已保留；不会重新执行账号修改"
 		if output {
-			j.Status, j.Error, j.LastError = StatusSucceeded, "", ""
+			j.Status, j.Error = StatusSucceeded, ""
 			j.Prompt = "原授权文件仍可下载，设置结果需要重试安全保存"
 		}
 		return
@@ -659,13 +888,15 @@ func restoreOperationState(j *Job, output bool, recovered privateResultRecovery)
 	interrupted := savedStatus != "" && !terminal
 	passwordOperation := strings.HasPrefix(savedStatus, "password_add") || j.Operation == "password_add" || j.Operation == "add_password" || j.Operation == "add-password"
 	if output {
+		// These branches classify the security operation and retained grant.
+		// They do not confirm every field in an independent credential edit.
 		switch {
 		case recovered.password || recovered.totp:
-			j.Status, j.Error, j.LastError = StatusSucceeded, "", ""
+			j.Status, j.Error = StatusSucceeded, ""
 			j.TOTPSetupError, j.PasswordAddError = "", ""
 			j.Prompt = "已恢复并安全保存设置结果，原授权文件仍可下载"
 		case passwordOperation && interrupted:
-			j.Status, j.Error, j.LastError = StatusSucceeded, "", ""
+			j.Status, j.Error = StatusSucceeded, ""
 			j.PasswordAddError = "服务重启中断了添加密码，请重新发起"
 			j.Prompt = "原授权文件仍可下载，添加密码尚未完成"
 		case savedStatus == "":
@@ -710,8 +941,14 @@ func recoverPrivateResult(ctx context.Context, root string, j *Job, vault creden
 	}
 	totpPath := filepath.Join(root, j.ID, "totp-setup-result.json")
 	passwordPath := filepath.Join(root, j.ID, "password-add-result.json")
-	lockedPassword, passwordReadErr := readRegularJSON(passwordPath)
-	passwordObserved := passwordReadErr == nil
+	passwordEvidence, passwordReadErr := readPasswordRecoveryEvidence(passwordPath, j.Email)
+	if passwordReadErr != nil {
+		recovered.passwordError = true
+		recovered.passwordUnconfirmed = errors.Is(passwordReadErr, protocol.ErrPasswordAddUnconfirmed)
+		j.PasswordAddError = passwordReadErr.Error()
+		return recovered, passwordReadErr
+	}
+	passwordObserved := passwordEvidence.observed()
 	var lockedTOTP []byte
 	totpObserved := false
 	if before, readErr := readRegularJSON(totpPath); readErr == nil {
@@ -790,8 +1027,7 @@ func recoverPrivateResult(ctx context.Context, root string, j *Job, vault creden
 		}
 	}
 	if passwordObserved {
-		latest, readErr := readRegularJSON(passwordPath)
-		if readErr != nil || string(latest) != string(lockedPassword) {
+		if err := passwordEvidence.verify(j.Email); err != nil {
 			recovered.passwordError = true
 			j.PasswordAddError = "密码操作记录无法读取或已变化，未覆盖凭据，私有结果已保留"
 			return recovered, errors.New(j.PasswordAddError)
@@ -843,13 +1079,13 @@ func recoverPrivateResult(ctx context.Context, root string, j *Job, vault creden
 		return recovered, errors.New("2FA 私有操作证据缺失或不匹配，未修改凭据")
 	}
 	if passwordObserved {
-		var x struct {
-			Version  int        `json:"version"`
-			Email    string     `json:"email"`
-			Password string     `json:"password"`
-			AddedAt  *time.Time `json:"added_at"`
-		}
-		if json.Unmarshal(lockedPassword, &x) == nil && x.Version <= 1 && strings.EqualFold(x.Email, j.Email) && len(x.Password) >= 12 {
+		x := passwordEvidence.completion
+		if x != nil {
+			if (passwordEvidence.hasIntent || x.OperationID != "") && current.PendingPassword != x.Password && current.Password != x.Password {
+				recovered.passwordError = true
+				j.PasswordAddError = "密码恢复证据与当前受保护候选不匹配，未覆盖其他客户端保存的凭据"
+				return recovered, errors.New(j.PasswordAddError)
+			}
 			current.Password = x.Password
 			current.PendingPassword = ""
 			if err = saveRecoveredCredentials(ctx, vault, j.Email, current); err != nil {
@@ -863,8 +1099,15 @@ func recoverPrivateResult(ctx context.Context, root string, j *Job, vault creden
 			}
 			recovered.password = true
 			j.HasPassword = true
-			j.PasswordAddedAt = x.AddedAt
+			if addedAt, err := time.Parse(time.RFC3339Nano, x.AddedAt); err == nil {
+				j.PasswordAddedAt = &addedAt
+			}
+			j.PasswordAddOutcome, j.LoginMode = PasswordOutcomeAdded, "password"
 			j.passwordCleanup = true
+			if j.recoveryCleanup == nil {
+				j.recoveryCleanup = &privateResultCleanup{}
+			}
+			j.recoveryCleanup.password = &passwordEvidence
 		}
 	}
 	if totpObserved {
@@ -892,6 +1135,10 @@ func recoverPrivateResult(ctx context.Context, root string, j *Job, vault creden
 			if bindingErr != nil {
 				recovered.totpError = true
 				j.TOTPSetupError = bindingErr.Error()
+				if errors.Is(bindingErr, ErrTOTPSetupVerificationPending) {
+					j.HasTOTPKey, j.TOTPKnownEnabled = false, true
+					delete(j.Input, "totpSecret")
+				}
 				return recovered, bindingErr
 			}
 			current = updated
@@ -908,6 +1155,11 @@ func recoverPrivateResult(ctx context.Context, root string, j *Job, vault creden
 			j.HasTOTPKey = true
 			j.TOTPKnownEnabled = true
 			j.totpSetupCleanup = true
+			if j.recoveryCleanup == nil {
+				j.recoveryCleanup = &privateResultCleanup{}
+			}
+			j.recoveryCleanup.totp = append([]byte(nil), lockedTOTP...)
+			j.recoveryCleanup.totpSecret, j.recoveryCleanup.totpFactorID = current.TOTPSecret, current.TOTPFactorID
 		}
 	}
 	return recovered, ctx.Err()
@@ -926,7 +1178,7 @@ func saveRecoveredCredentials(ctx context.Context, vault credentials.Store, emai
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !reflect.DeepEqual(actual, expected) {
+	if !credentials.EqualReadback(actual, expected) {
 		return errors.New("恢复凭据读回与完整保存内容不一致")
 	}
 	return nil

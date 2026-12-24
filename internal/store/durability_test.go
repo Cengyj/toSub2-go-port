@@ -50,3 +50,25 @@ func TestFailedRenameIsNotDurabilityUncertainty(t *testing.T) {
 	}
 	assertNoTemporaryFiles(t, s)
 }
+
+func TestMetadataCommitLeavesReusedTemporaryName(t *testing.T) {
+	s := newTestStore(t)
+	var released string
+	write := func(f *os.File, data []byte) (int, error) {
+		released = f.Name()
+		return f.Write(data)
+	}
+	fence := func(string) error {
+		if err := os.WriteFile(released, []byte("separate write"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return os.ErrPermission
+	}
+	err := s.writeBytesWith(t.Context(), "state.json", []byte(`{"version":2}`), write, fence, nil)
+	if !errors.Is(err, ErrDurabilityUncertain) {
+		t.Fatal("lost publication status", err)
+	}
+	if data, err := os.ReadFile(released); err != nil || string(data) != "separate write" {
+		t.Fatal("removed a different writer's file after publication")
+	}
+}

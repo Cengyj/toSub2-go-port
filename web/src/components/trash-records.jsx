@@ -14,7 +14,7 @@ export function AccountTrashPage({ token, trash, available }) {
   const [selected, setSelected] = useState(() => new Set()), [detailId, setDetailId] = useState(null);
   const [query, setQuery] = useState(""), [filter, setFilter] = useState("all"), [order, setOrder] = useState("newest"), [page, setPage] = useState(1);
   const [actionError, setActionError] = useState("");
-  const blocked = !available || !trash.loaded || Boolean(trash.error) || Boolean(trash.actionBusy) || trash.verificationRequired || trash.status?.running === true;
+  const blocked = !available || !trash.loaded || Boolean(trash.error) || Boolean(trash.actionBusy) || trash.saving || trash.verificationRequired || trash.status?.running === true;
   latest.current = { trash, blocked, token };
   const removalFocus = useRemovedRowFocus(trash.entries, listHeadingRef, blocked);
   const view = selectTrashPage(trash.entries, { query, filter, order, page });
@@ -74,7 +74,9 @@ export function AccountTrashPage({ token, trash, available }) {
   }
   return <section className="trash-page" aria-label="回收站">
     {!available ? <div className="section-card trash-empty" role="status">当前服务尚未提供回收站，请更新服务后使用。不会调用旧版永久删除接口。</div> : <>
-      {(trash.persistenceUnconfirmed || trash.uncertain) && <p className="dialog-hint" role="status">自动清理已暂停，保留策略待确认，请在服务配置中核实。</p>}
+      {trash.saving && <p className="dialog-hint" role="status">正在保存保留策略，请稍后再操作回收记录。</p>}
+      {trash.persistenceUnconfirmed ? <p className="dialog-hint" role="status">自动清理已暂停，保留策略待确认，请在服务配置中核实。</p>
+        : trash.uncertain && <p className="dialog-hint" role="status">保留策略待核实，自动清理可能仍会执行。请在服务配置中重新读取。</p>}
       {trash.status?.lastError && <div className="global-notice warning" role="status"><CircleAlert size={16} /><span>上次自动清理未完成：{trash.status.lastError}</span><button type="button" className="trash-status-refresh" onClick={trash.reloadList} disabled={trash.loading || Boolean(trash.actionBusy)}>刷新状态</button></div>}
       {trash.error && <div className="global-notice warning" role="status"><CircleAlert size={16} /><span>{trash.loaded ? "回收站暂未更新，保留上次列表并暂停操作。" : "暂时无法读取回收站。"}{trash.error}</span></div>}
       {trash.verificationRequired && <p className="dialog-hint" role="status">操作已返回，正在重新读取回收站核实。读取完成前暂停新的操作。</p>}
