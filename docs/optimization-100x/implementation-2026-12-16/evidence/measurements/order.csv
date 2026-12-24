@@ -1,0 +1,11 @@
+suite,tag,round,side,exit,wall_s
+app,app,1,old,0,450.042
+app,app,1,new,0,408.555
+app,app,2,new,0,407.521
+app,app,2,old,0,447.053
+app,app,3,old,0,451.541
+app,app,3,new,0,407.672
+app,app,4,new,0,410.279
+app,app,4,old,0,454.514
+app,app,5,old,0,449.452
+app,app,5,new,0,407.208

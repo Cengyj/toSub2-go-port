@@ -28,20 +28,11 @@ func makeJobRunner(cfg config.Config, manager *jobs.Manager, logger *slog.Logger
 	if err := privatestate.Require(cfg.OutputRoot); err != nil {
 		return nil, err
 	}
-	secureStore, storeErr := credentials.NewSecureFileStore(filepath.Join(cfg.OutputRoot, "credentials"))
-	var credStore credentials.Store = secureStore
-	durableCredentials := storeErr == nil
-	if storeErr != nil {
-		// Only an unconfigured, unsupported platform may run ephemerally.
-		// An explicitly configured or previously bound vault must fail closed:
-		// losing its key must never silently start a second, in-memory vault.
-		if storeErr != credentials.ErrUnavailable {
-			return nil, fmt.Errorf("secure credential store initialization failed: %w", storeErr)
-		}
-		credStore = credentials.NewMemoryStore()
-		logger.Warn("credentials remain in memory; OS protected storage unavailable")
+	credStore, err := credentials.NewSecureFileStore(filepath.Join(cfg.OutputRoot, "credentials"))
+	if err != nil {
+		return nil, fmt.Errorf("credential file store initialization failed: %w", err)
 	}
-	return makeJobRunnerWithCredentials(cfg, manager, logger, credStore, durableCredentials), nil
+	return makeJobRunnerWithCredentials(cfg, manager, logger, credStore, true), nil
 }
 
 func makeJobRunnerWithCredentials(cfg config.Config, manager *jobs.Manager, logger *slog.Logger, credStore credentials.Store, durableCredentials bool) jobs.Runner {
@@ -52,7 +43,7 @@ func makeJobRunnerWithCredentials(cfg config.Config, manager *jobs.Manager, logg
 			return func(context.Context, *jobs.Job, func(jobs.JobEvent)) error { return err }
 		}
 	}
-	inventoryRepo := inventory.New(cfg.OutputRoot, nil) // Ownership checks read public identity references only.
+	inventoryRepo := inventory.NewMetadata(cfg.OutputRoot)
 	runner := jobOperationRunner{inventory: inventoryRepo, cfg: cfg, manager: manager, logger: logger, credStore: credStore, durableCredentials: durableCredentials}
 	if !cfg.CLI.Enabled() {
 		runner.mailSettings = settings.New(cfg.OutputRoot, protector)
@@ -98,7 +89,7 @@ func (r jobOperationRunner) run(ctx context.Context, job *jobs.Job, emit func(jo
 	}
 	if op == "complete-2fa" {
 		if !durableCredentials || credStore == nil {
-			return errors.New("TOTP_RESET_PERSISTENCE_REQUIRED: 本地完成需要可用的持久安全凭据存储")
+			return errors.New("TOTP_RESET_PERSISTENCE_REQUIRED: 本地完成需要可用的持久凭据存储")
 		}
 		release, err := acquireOperationAccountLock(cfg.ChatGPTBase, job.Email)
 		if err != nil {
@@ -123,17 +114,27 @@ func (r jobOperationRunner) run(ctx context.Context, job *jobs.Job, emit func(jo
 	if !resetTOTP && !setupTOTP && (strings.Contains(op, "totp") || strings.Contains(op, "2fa")) {
 		return errors.New("TOTP_OPERATION_UNSUPPORTED: 不支持的 2FA 操作；未创建登录会话或发送请求")
 	}
-	authorizationMethod, methodErr := operationAuthorizationMethod(job.AuthorizationMethod, op)
+	authorizationMethod, methodErr := protocol.NormalizeAuthorizationMethod(job.AuthorizationMethod)
 	if methodErr != nil {
 		return methodErr
 	}
 	refreshRequested := op == "refresh" || op == "regenerate" || op == "reauthorize"
-	if resetTOTP || setupTOTP || durableCredentials || refreshRequested {
+	poolAccountLogin := job.Automation.Purpose == jobs.AutomaticPurposeReplenishAccount ||
+		job.Automation.Purpose == jobs.AutomaticPurposeRepair401 && job.Automation.Target == jobs.UploadTargetSub2API
+	if resetTOTP || setupTOTP || durableCredentials || refreshRequested || poolAccountLogin {
 		release, err := acquireOperationAccountLock(cfg.ChatGPTBase, job.Email)
 		if err != nil {
 			return err
 		}
 		defer func() { taskErr = errors.Join(taskErr, release()) }()
+	}
+	if poolAccountLogin {
+		// Admission can wait while an explicit upload changes the old grant's
+		// outcome. Check again inside the actual account lease, even for an
+		// ephemeral credential store, before any authentication transport.
+		if err := r.checkPoolAccountLogin(ctx, job, op, authorizationMethod); err != nil {
+			return err
+		}
 	}
 	if resetTOTP {
 		if err := validateTOTPResetStart(cfg.OutputRoot, job.ID, job.Email, durableCredentials); err != nil {
@@ -141,7 +142,7 @@ func (r jobOperationRunner) run(ctx context.Context, job *jobs.Job, emit func(jo
 		}
 	}
 	if setupTOTP && (credStore == nil || !durableCredentials) {
-		return errors.New("TOTP_SETUP_PERSISTENCE_REQUIRED: 设置 2FA 需要可用的持久安全凭据存储")
+		return errors.New("TOTP_SETUP_PERSISTENCE_REQUIRED: 设置 2FA 需要可用的持久凭据存储")
 	}
 	grantPath := jobs.OAuthGrantPath(cfg.OutputRoot, job)
 	if grantPath == "" {
@@ -164,10 +165,6 @@ func (r jobOperationRunner) run(ctx context.Context, job *jobs.Job, emit func(jo
 			return err
 		}
 	}
-	if refreshRequested && op != "refresh" && refreshUsesDifferentMethod(refreshSource, authorizationMethod, cfg.CodexClientID) {
-		refreshRequested, op = false, "relogin"
-		observations.Switch(ctx, "authentication", nil)
-	}
 	completeRefresh := func(message string) {
 		// The stable CLI destination owns the accepted grant. A failed job
 		// cache copy must never cause another rotating grant or login.
@@ -181,7 +178,7 @@ func (r jobOperationRunner) run(ctx context.Context, job *jobs.Job, emit func(jo
 		manager.UpdateResult(job.ID, saved, message)
 	}
 	if refreshRequested {
-		if handled, err := finishPendingRefreshAt(ctx, cfg.AuthBase, cfg.CodexClientID, refreshSource, refreshTarget, job.Email); handled || err != nil {
+		if handled, err := finishPendingRefreshAt(ctx, cfg.AuthBase, cfg.CodexClientID, refreshSource, refreshTarget, job.Email, r.inventory); handled || err != nil {
 			if err == nil {
 				completeRefresh("已从保存的刷新授权恢复输出文件")
 			}
@@ -190,14 +187,15 @@ func (r jobOperationRunner) run(ctx context.Context, job *jobs.Job, emit func(jo
 		if err := checkRefreshInventory(ctx, r.inventory, refreshSource, cfg.CodexClientID, job.Email); err != nil {
 			return err
 		}
-
 	}
 	if op == "complete-oauth-grant" || op == "resume" {
 		grant, err := protocol.ReadSavedOAuthGrant(grantPath)
 		if err != nil {
 			return fmt.Errorf("OAUTH_GRANT_REQUIRED: only already received tokens can be completed locally: %w", err)
 		}
-		result, err := protocol.FinalizeSavedOAuthGrant(ctx, grant, savedGrantOptions(cfg, job.Email, grantPath, outputPath, authorizationMethod, vals))
+		options := savedGrantOptions(cfg, job.Email, grantPath, outputPath, authorizationMethod, vals)
+		options.CommitExport = manager.OAuthReplacementCommit(job)
+		result, err := protocol.FinalizeSavedOAuthGrant(ctx, grant, options)
 		if err == nil {
 			manager.UpdateResult(job.ID, len(result.Export.Accounts) > 0, "已保存已取得的授权令牌；未发起网络请求")
 		}
@@ -298,7 +296,7 @@ func (r jobOperationRunner) run(ctx context.Context, job *jobs.Job, emit func(jo
 	jar := transport.NewCookieJar()
 	var fpErr error
 	probeConfig := cfg
-	if refreshRequested || authorizationMethod == protocol.AuthorizationMethodBPS {
+	if refreshRequested {
 		// A refresh grant depends on the authorization server, not ChatGPT's
 		// web home or an unrelated web login checkpoint.
 		probeConfig.ChatGPTBase = cfg.AuthBase
@@ -354,10 +352,8 @@ func (r jobOperationRunner) run(ctx context.Context, job *jobs.Job, emit func(jo
 	var legacyTransport *legacyruntime.Client
 	if !cfg.CLI.NativeHTTP {
 		var err error
-		// Full login after a rejected refresh uses its selected provider.
-		probeConfig = authorizationProbeConfig(cfg, authorizationMethod)
 		emit(jobs.JobEvent{JobID: job.ID, Stage: "legacy_session_start", Status: jobs.StatusRunning, Prompt: "正在建立协议登录会话"})
-		legacyTransport, pc.Jar, proxyURL, err = prepareLegacyAuthentication(ctx, probeConfig, proxyURL, reportNetworkRetry)
+		legacyTransport, pc.Jar, proxyURL, err = prepareLegacyAuthentication(ctx, cfg, proxyURL, reportNetworkRetry)
 		if err != nil {
 			return err
 		}
@@ -426,6 +422,7 @@ func (r jobOperationRunner) run(ctx context.Context, job *jobs.Job, emit func(jo
 		}
 		return nil, errors.New("SENTINEL_UNAVAILABLE: this operation has no Go authentication session")
 	}})
+	flow.Options.CommitExport = manager.OAuthReplacementCommit(job)
 	flow.Options.WorkspaceID, _ = vals["workspaceId"].(string)
 	if cfg.CLI.Enabled() {
 		flow.Options.OutputMode, _ = vals["outputMode"].(string)
@@ -501,7 +498,7 @@ func (r jobOperationRunner) run(ctx context.Context, job *jobs.Job, emit func(jo
 	}
 	if strings.Contains(strings.ToLower(job.Operation), "password") {
 		if credStore == nil {
-			return errors.New("secure credential store unavailable; refusing to add password")
+			return errors.New("credential file store unavailable; refusing to add password")
 		}
 		vals, _ := manager.InputCopy(job.ID)
 		pw, _ := vals["newPassword"].(string)
@@ -559,7 +556,7 @@ func (r jobOperationRunner) run(ctx context.Context, job *jobs.Job, emit func(jo
 	if err == nil {
 		if credStore != nil {
 			if e := protectCredentials(credentials.Credentials{Password: password, TOTPSecret: totpSecret, ProxyURL: proxyURL, MailAPIURL: mailURL, MailMethod: mailMethod, MailBody: mailBody, MailHeaders: mailHeaders}, false, false); e != nil {
-				return fmt.Errorf("OAuth output saved but secure credential save failed: %w", e)
+				return fmt.Errorf("OAuth output saved but credential file save failed: %w", e)
 			}
 		}
 		automated := !interaction.manualAuth && len(interaction.requirements) > 0 && (password != "" || interaction.mailURL != "")

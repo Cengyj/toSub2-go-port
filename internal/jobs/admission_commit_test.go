@@ -73,7 +73,7 @@ func TestAdmissionFailureDoesNotPublishOrMutateExistingAccount(t *testing.T) {
 			repair := breakAdmissionMetadata(t, st)
 			events, unsubscribe := m.Subscribe(4)
 			defer unsubscribe()
-			values := map[string]any{"password": "synthetic-new-password", "authorizationMethod": AuthorizationMethodBPS, "mailRequestHeaders": map[string]string{"X-Fixture": "after"}}
+			values := map[string]any{"password": "synthetic-new-password", "authorizationMethod": AuthorizationMethodChatGPT, "mailRequestHeaders": map[string]string{"X-Fixture": "after"}}
 			admit := func() (*Job, error) {
 				switch kind {
 				case "retry":

@@ -7,6 +7,7 @@ import (
 
 	"tosub2-go-port/internal/accountinsight"
 	"tosub2-go-port/internal/config"
+	"tosub2-go-port/internal/inventory"
 	"tosub2-go-port/internal/jobs"
 	"tosub2-go-port/internal/protocol"
 )
@@ -18,49 +19,70 @@ type AccountInsightController struct {
 	cfg              config.Config
 	manager          *jobs.Manager
 	transportFactory readOnlyTransportFactory
+	subjects         *ObservationSubjects
 }
 
 func NewAccountInsightController(cfg config.Config, manager *jobs.Manager) *AccountInsightController {
-	return &AccountInsightController{cfg: cfg, manager: manager}
+	return &AccountInsightController{cfg: cfg, manager: manager, subjects: NewObservationSubjects(cfg, manager, nil)}
+}
+
+// These dependencies are installed before starting the controller's service.
+// A repository provider also keeps isolated vault replacements in the same
+// console bound to the current repository, rather than an obsolete pointer.
+func (c *AccountInsightController) SetInventoryProvider(repository func() *inventory.Repository) {
+	c.subjects = NewObservationSubjects(c.cfg, c.manager, repository)
+}
+
+func (c *AccountInsightController) SetReadOnlyTransportFactory(factory ReadOnlyTransportFactory) {
+	c.transportFactory = factory
 }
 
 func (c *AccountInsightController) Provider(timezone func() string) accountinsight.Provider {
-	return accountinsight.Provider{Accounts: c.accounts, RetainedIDs: c.manager.RetainedAccountIDs, Acquire: c.acquire, Timezone: timezone}
+	return accountinsight.Provider{Accounts: c.accounts, ListAccounts: c.listAccounts, LookupAccount: c.lookupAccount,
+		RetainedIDs: c.manager.RetainedAccountIDs, ListRetainedIDs: c.subjects.RetainedIDs, Acquire: c.acquire, Timezone: timezone}
 }
 
 func (c *AccountInsightController) accounts() []accountinsight.Account {
-	list := ReadOnlyAccountInventory(c.cfg.OutputRoot, c.manager)
-	out := make([]accountinsight.Account, 0, len(list))
-	for _, j := range list {
-		a := accountinsight.Account{ID: j.ID, AuthorizationMethod: j.AuthorizationMethod, Revision: j.Revision, CanQuery: true}
-		switch {
-		case !j.ResultSaved:
-			a.CanQuery = false
-			a.Reason = "尚无已保存授权，不会自动登录"
-		case j.RecoveryBlocked:
-			a.CanQuery = false
-			a.Reason = "2FA 安全操作尚未完成，暂不可查询"
-		case j.Status == jobs.StatusQueued || jobs.IsActiveStatus(j.Status) || j.Executing:
-			a.CanQuery = false
-			a.Reason = "账号操作进行中，查询暂缓"
-		case !j.ExportRegular:
-			a.CanQuery = false
-			a.Reason = "已保存授权文件暂不可读取"
-		}
-		out = append(out, a)
+	list, _ := c.listAccounts()
+	return list
+}
+
+func insightSubject(subject ObservationSubject) accountinsight.Account {
+	return accountinsight.Account{ID: subject.ID, AuthorizationMethod: subject.AuthorizationMethod,
+		Revision: subject.Revision, CanQuery: subject.CanQuery, Reason: subject.Reason}
+}
+
+func (c *AccountInsightController) listAccounts() ([]accountinsight.Account, error) {
+	list, err := c.subjects.List()
+	if err != nil {
+		return nil, err
 	}
-	return out
+	out := make([]accountinsight.Account, 0, len(list))
+	for _, subject := range list {
+		out = append(out, insightSubject(subject))
+	}
+	return out, nil
+}
+
+func (c *AccountInsightController) lookupAccount(id string) (accountinsight.Account, bool, error) {
+	subject, ok, err := c.subjects.Lookup(id)
+	return insightSubject(subject), ok, err
 }
 func (c *AccountInsightController) acquire(ctx context.Context, id string) (*accountinsight.Lease, error) {
 	g, client, release, err := c.AcquireSavedQuery(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	return &accountinsight.Lease{Context: g.Context(), Identity: g.IdentityKey, Validate: g.Validate, Release: release, Query: func(ctx context.Context, opts protocol.InsightsOptions) protocol.InsightResult {
+	return &accountinsight.Lease{Context: g.Context(), Identity: g.IdentityKey, AuthorizationRevision: g.AuthorizationRevision, Validate: g.Validate, Release: release, Query: func(ctx context.Context, opts protocol.InsightsOptions) protocol.InsightResult {
 		if ctx.Err() != nil || g.Validate() != nil {
 			return protocol.InsightResult{Errors: []protocol.InsightError{{Component: "query", Code: "query_superseded", Message: "账号或授权已改变，本次未发起查询"}}}
 		}
-		recorders := beginInsightRequestObservations(c.manager, id)
+		// Pure credentials have their own insight history. Never attach their
+		// HTTP diagnostics to a same-email or same-raw-ID login account.
+		var recorders map[string]*jobs.AccountRequestRecorder
+		if g.InventoryLease == nil {
+			recorders = beginInsightRequestObservations(c.manager, id)
+		}
 		result := client.Query(ctx, g.Credentials, opts)
 		completeInsightRequestObservations(ctx, g.Validate, recorders, result)
 		return result
@@ -68,8 +90,8 @@ func (c *AccountInsightController) acquire(ctx context.Context, id string) (*acc
 }
 
 func beginInsightRequestObservations(manager *jobs.Manager, id string) map[string]*jobs.AccountRequestRecorder {
-	recorders := make(map[string]*jobs.AccountRequestRecorder, 4)
-	for _, source := range []string{"usage", "bps", "subscription", "resetCredits"} {
+	recorders := make(map[string]*jobs.AccountRequestRecorder, 3)
+	for _, source := range []string{"usage", "subscription", "resetCredits"} {
 		recorders[source] = manager.BeginAccountRequest(id, source)
 	}
 	return recorders
@@ -101,7 +123,7 @@ func completeInsightRequestObservations(ctx context.Context, validate func() err
 			continue
 		}
 		if len(observations) == 0 {
-			confirmed := source == "usage" && result.Usage != nil || source == "bps" && result.BPS != nil || source == "subscription" && result.Subscription != nil && result.Subscription.IdentityVerified || source == "resetCredits" && result.Usage != nil && result.Usage.ResetCredits != nil
+			confirmed := source == "usage" && result.Usage != nil || source == "subscription" && result.Subscription != nil && result.Subscription.IdentityVerified || source == "resetCredits" && result.Usage != nil && result.Usage.ResetCredits != nil
 			if !confirmed {
 				continue
 			}
@@ -115,13 +137,15 @@ func completeInsightRequestObservations(ctx context.Context, validate func() err
 // Both scheduled observations and an explicit plan refresh use the same
 // committed grant, account lease, expiry checks and fixed proxy selection.
 func (c *AccountInsightController) AcquireSavedQuery(ctx context.Context, id string) (*AccountInsightGrant, *protocol.InsightsClient, func(), error) {
-	g, err := LoadAccountInsightGrant(ctx, c.cfg.OutputRoot, c.manager, id)
+	g, err := c.subjects.Acquire(ctx, id)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, nil, nil, err
 		}
 		code, message := "authorization_unavailable", "当前已保存授权暂不可读取，请检查账号或恢复状态"
 		switch {
+		case errors.Is(err, ErrInsightAuthorizationExpired):
+			code, message = "authorization_expired", "当前 access token 已过期，请先更新授权；查询不会自动登录"
 		case errors.Is(err, ErrInsightGrantIdentity):
 			code, message = "identity_mismatch", "保存的授权身份不一致，未发起查询"
 		case errors.Is(err, ErrInsightProxyUnavailable):

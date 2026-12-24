@@ -125,7 +125,7 @@ for(const [resets,expected] of [
   [["2026-11-04T04:00:00Z",undefined,"invalid-reset"],"重置待确认"],
   [["2026-11-04T05:00:00Z"],"重置待确认"],
 ]) {
-  const snapshot={usage:{observedAt,windows:resets.map(resetsAt=>({windowSeconds:18000,usedPercent:73,resetsAt}))},bps:{observedAt:"2099-01-01T00:00:00Z",allowed:true},subscription:{observedAt:"2099-01-02T00:00:00Z"}};
+  const snapshot={usage:{observedAt,windows:resets.map(resetsAt=>({windowSeconds:18000,usedPercent:73,resetsAt}))},subscription:{observedAt:"2099-01-02T00:00:00Z"}};
   const before=JSON.stringify(snapshot),tree=renderComponent("AccountInsightSummary",{snapshot,onOpen(){},now}),reset=usageClass(tree,"usage-next-reset")[0];
   assert(content(reset)===expected&&!usageNodes(tree,"time").length,"past, equal or unknown reset was shown as a future date or replaced by a source observation: "+JSON.stringify(resets));
   assert(!tree.props.title.includes("2099-")&&!tree.props.title.includes("04:59"),"missing next reset fell back to another source's observation time");
@@ -156,15 +156,15 @@ assert(requests.length === 0, "invalid usage triggered a hidden recovery request
 `)
 }
 
-func TestFrontendUsageColumnRetainsHistoricalUsageAfterPartialBPSSuccess(t *testing.T) {
+func TestFrontendUsageColumnRetainsHistoricalUsageAfterPartialSubscriptionSuccess(t *testing.T) {
 	vm := frontendUsageColumnVM(t)
 	frontendPollingRun(t, vm, `
 const now = Date.parse("2026-10-31T12:00:00Z");
 const snapshot = {persisted:true,lastAttempt:{status:"partial",startedAt:"2026-10-31T12:00:00Z"},
   usage:{observedAt:"2026-10-30T12:00:00Z",windows:[{windowSeconds:18000,usedPercent:92,resetsAt:"2026-10-31T11:00:00Z"}]},
-  bps:{observedAt:"2026-10-31T12:00:01Z",allowed:true},errors:[{component:"usage",code:"permission_denied"}]};
+  subscription:{observedAt:"2026-10-31T12:00:01Z"},errors:[{component:"usage",code:"permission_denied"}]};
 const tree = renderComponent("AccountInsightSummary",{snapshot,onOpen(){},now});
-assert(!content(tree).includes("已更新") && !content(tree).includes("历史额度") && !tree.props.title.includes("历史额度") && !tree.props["aria-label"].includes("历史额度") && tree.props["aria-label"].includes("BPS 模型权限已更新；Codex 额度未更新") && tree.props.className.includes("has-history"), "compact source outcome was repeated visibly or fresh BPS permission made retained usage current");
+assert(!content(tree).includes("已更新") && !content(tree).includes("历史额度") && !tree.props.title.includes("历史额度") && !tree.props["aria-label"].includes("历史额度") && tree.props["aria-label"].includes("账号与订阅已更新；Codex 额度未更新") && tree.props.className.includes("has-history"), "compact source outcome was repeated visibly or fresh subscription made retained usage current");
 const reset=usageClass(tree,"usage-next-reset")[0];
 assert(content(reset)==="重置待确认"&&!find(reset,"time")&&!usageClass(tree,"usage-meta").length&&!usageClass(tree,"usage-history-label").length, "expired historical usage was presented as a future reset or an observation time");
 assert(find(tree,"progress").props.value === 92 && content(tree).includes("92%"), "partial permission failure erased or reset historical usage");
@@ -189,44 +189,20 @@ for (const value of [0,73,null]) {
 `)
 }
 
-func TestFrontendUsageColumnBPSPermissionDoesNotInventUsage(t *testing.T) {
+func TestFrontendUsageColumnSubscriptionDoesNotInventUsage(t *testing.T) {
 	vm := frontendUsageColumnVM(t)
 	frontendPollingRun(t, vm, `
-for (const [allowed,label] of [[true,"BPS 权限可用"],[false,"BPS 权限受限"],[null,""]]) {
-  const snapshot = {lastAttempt:{status:"partial"},bps:{observedAt:"2026-10-31T12:00:00Z",allowed},errors:[{component:"usage",code:"permission_denied"}]};
+for (const reported of [true,false,null]) {
+  const snapshot = {lastAttempt:{status:"partial"},subscription:{observedAt:"2026-10-31T12:00:00Z",reported},errors:[{component:"usage",code:"permission_denied"}]};
   const tree = renderComponent("AccountInsightSummary",{snapshot,onOpen(){}});
-  assert((label?content(tree).includes(label):!usageClass(tree,"usage-empty").length) && !content(tree).includes("未知") && !content(tree).includes("查询结果不完整") && tree.props["aria-label"].includes("查询结果不完整"), "known BPS permission or the current failed request disappeared, or unknown quota placeholders returned");
-  assert(!find(tree,"progress") && !content(tree).includes("0%") && !content(tree).includes("100%") && !content(tree).includes("授权失效"), "BPS permission invented quota or login failure");
+  assert(!usageClass(tree,"usage-empty").length && !content(tree).includes("未知") && !content(tree).includes("查询结果不完整") && tree.props["aria-label"].includes("查询结果不完整"), "the current failed request disappeared, or unknown quota placeholders returned");
+  assert(!find(tree,"progress") && !content(tree).includes("0%") && !content(tree).includes("100%") && !content(tree).includes("授权失效"), "subscription invented quota or login failure");
 }
 for (const [snapshot,label] of [[undefined,""],[{},""],[{usage:{limitReached:true,windows:[]}},"额度已用尽"]]) {
   const tree = renderComponent("AccountInsightSummary",{snapshot,onOpen(){}});
   assertEmptyUsageTrack(tree);
   assert(label?content(tree).includes(label):usageClass(tree,"metric-state-label").length===1, "missing windows lost their state explanation or explicit limit evidence");
 }
-`)
-}
-
-func TestFrontendUsageColumnRetainedBPSPermissionIsExplicitlyHistorical(t *testing.T) {
-	vm := frontendUsageColumnVM(t)
-	frontendPollingRun(t, vm, `
-for (const allowed of [true,false,null]) {
-  for (const attempt of [
-    {lastAttempt:{status:"failed"}},
-    {stale:true,lastAttempt:{status:"success"}},
-    {lastAttempt:{status:"partial",startedAt:"2026-10-31T12:00:00Z"},errors:[{component:"bps",code:"temporary_network_error"}]},
-  ]) {
-    const snapshot = {...attempt,bps:{observedAt:"2026-10-30T12:00:00Z",allowed}};
-    const tree = renderComponent("AccountInsightSummary",{snapshot,onOpen(){}});
-    if(allowed===null&&attempt.stale){assertEmptyUsageTrack(tree);continue;}
-    assert(!content(tree).includes("历史权限") && tree.props.className.includes("has-history"), "retained BPS permission was presented with a redundant visible history label");
-    const reset=usageClass(tree,"usage-next-reset")[0];
-    assert(!reset&&!find(tree,"time")&&!usageClass(tree,"usage-meta").length&&!usageClass(tree,"usage-history-label").length, "permission-only data invented a quota reset or placeholder from its observation date");
-    assert(!tree.props["aria-label"].includes("历史权限") && !tree.props.title.includes("历史权限") && !tree.props.title.includes("2026-10-30"), "BPS permission duplicated freshness text or exposed its observation time in the quota summary");
-    assert(!content(tree).includes("历史额度") && !find(tree,"progress"), "historical permission was mislabeled as a numeric usage snapshot");
-  }
-}
-const fresh = renderComponent("AccountInsightSummary",{snapshot:{lastAttempt:{status:"partial",startedAt:"2026-10-31T12:00:00Z"},bps:{observedAt:"2026-10-31T12:00:01Z",allowed:true},errors:[{component:"usage",code:"permission_denied"}]},onOpen(){}});
-assert(!content(fresh).includes("历史权限") && !fresh.props.className.includes("has-history"), "independent usage failure marked fresh BPS permission historical");
 `)
 }
 
@@ -263,24 +239,21 @@ func TestFrontendUsageColumnMissingResetKeepsFooterWithoutObservationFallback(t 
 	frontendPollingRun(t, vm, `
 for(const [observation,source,history] of [
   [{usage:{windows:[{windowSeconds:18000,usedPercent:38}]}},"额度观察","历史额度"],
-  [{usage:{windows:[{windowSeconds:18000,usedPercent:38}]},bps:{allowed:false,observedAt:"2026-11-02T12:00:00Z"}},"额度观察","历史额度"],
+  [{usage:{windows:[{windowSeconds:18000,usedPercent:38}]},subscription:{observedAt:"2026-11-02T12:00:00Z"}},"额度观察","历史额度"],
   [{usage:{windows:[]}},"额度观察","历史额度"],
-  [{bps:{allowed:false}},"权限观察","历史权限"],
-  [{bps:{allowed:false},subscription:{observedAt:"2026-11-02T12:00:00Z"}},"权限观察","历史权限"],
   [{subscription:{}},"订阅观察","订阅观察"],
 ]) {
   for(const status of ["success","running","failed","cancelled"]) {
     const snapshot={...observation,lastAttempt:{status}},tree=renderComponent("AccountInsightSummary",{snapshot,onOpen(){}});
     const footer=usageClass(tree,"usage-footer")[0],reset=usageClass(tree,"usage-next-reset")[0];
-    const isHistorical=["failed","cancelled"].includes(status)&&(observation.usage||observation.bps);
-    const hasMeaning=Boolean(observation.usage?.windows?.length||observation.bps||["running","failed"].includes(status));
+    const isHistorical=["failed","cancelled"].includes(status)&&observation.usage;
+    const hasMeaning=Boolean(observation.usage?.windows?.length||["running","failed"].includes(status));
     assert(!reset&&!find(tree,"time")&&footer,"missing reset rendered text or the fixed footer was lost: "+source+"/"+status);
     if(!hasMeaning)assertEmptyUsageTrack(tree);
     assert(!tree?.props.title.includes("重置时间未知")&&!tree?.props.title.includes("观察"),"unknown reset was mislabeled as an observation time");
     if(isHistorical&&tree){const attemptLabel=status==="failed"?"本次查询失败":"查询已取消或中断";assert(tree.props["aria-label"].includes(attemptLabel)&&!tree.props["aria-label"].includes(history),"retained observation lost current attempt context or repeated its historical label");}
     assert(!usageClass(tree,"usage-meta").length&&!usageClass(tree,"usage-history-label").length,"missing date created a state-dependent history line");
     if(observation.usage?.windows?.length)assert(find(tree,"progress").props.value===38,"unknown observation date altered reported usage");
-    if(observation.bps&&!observation.usage)assert(content(tree).includes("BPS 权限受限")&&!find(tree,"progress"),"unknown permission date replaced access evidence with quota");
   }
 }
 assert(requests.length===0&&timers.size===0,"missing date presentation fetched replacement data");
@@ -304,7 +277,7 @@ func TestFrontendUsageColumnRowAndEmptyStateKeepEightColumns(t *testing.T) {
 	frontendPollingRun(t, vm, frontendUsageTreeQueries)
 	frontendPollingRun(t, vm, `
 let opens = 0, refreshes = 0;
-const job = {id:"synthetic-usage",email:"synthetic@example.invalid",authorizationMethod:"bps",status:"completed",canDownload:true};
+const job = {id:"synthetic-usage",email:"synthetic@example.invalid",authorizationMethod:"chatgpt",status:"completed",canDownload:true};
 const snapshot = {id:job.id,authorizationMethod:job.authorizationMethod,usage:{windows:[{windowSeconds:18000,usedPercent:19}]}};
 const props = {job,token:"synthetic",selectionSupported:true,insightSnapshot:snapshot,onViewInsights(){opens++;},onRefreshInsights(){refreshes++;}};
 const tree = RepairUI.JobRow(props), accountRow=usageClass(tree,"job-row")[0],cells = usageNodes(accountRow,"td");
@@ -361,20 +334,22 @@ const logRow = findMatching(tree,node => node.type === "tr" && node.props.classN
 assert(logRow && Number(find(logRow,"td").props.colSpan) === 8 && find(logRow,"JobLogs").props.jobId === job.id, "expanded logs no longer span all eight account columns");
 find(tree,"JobRow").props.onViewInsights();
 tree = render();
-assert(find(tree,"AccountInsightsDialog").props.job.id === job.id && requests.length === 0, "row details callback did not preserve the selected identity or triggered a request before the dialog mounted");
+const details=find(tree,"AccountInsightsDialog");
+assert(details?.props.subject===job&&details.props.subject.id===job.id&&!details.props.subject.id.includes(":")&&details.props.subject.authorizationMethod===job.authorizationMethod&&requests.length===0,"row details callback did not preserve the original raw account and authorization identity or triggered a request before the dialog mounted");
+assert(Number(find(findMatching(tree,node=>node.type==="tr"&&node.props.className==="log-row"),"td").props.colSpan)===headers.length,"opening usage details changed expanded-log column alignment");
 `)
 }
 
 func TestFrontendUsageColumnIdentityFilterRejectsOtherAuthorizationSnapshots(t *testing.T) {
 	vm := frontendBrowserVM(t, "accountInsights")
 	frontendPollingRun(t, vm, `
-const job = {id:"synthetic-usage",authorizationMethod:"bps"};
-const current = {id:job.id,authorizationMethod:"bps",usage:{windows:[{windowSeconds:18000,usedPercent:61}]}};
+const job = {id:"synthetic-usage",authorizationMethod:"chatgpt"};
+const current = {id:job.id,authorizationMethod:"chatgpt",usage:{windows:[{windowSeconds:18000,usedPercent:61}]}};
 assert(Browser.insightSnapshotForJob(job,current) === current, "matching usage snapshot was copied or discarded");
-for (const candidate of [undefined,null,{...current,id:"other-synthetic"},{...current,authorizationMethod:"chatgpt"},{...current,authorizationMethod:undefined}]) {
+for (const candidate of [undefined,null,{...current,id:"other-synthetic"},{...current,authorizationMethod:"unsupported"},{...current,authorizationMethod:undefined}]) {
   assert(Browser.insightSnapshotForJob(job,candidate) === undefined, "another account or authorization method leaked into the usage column");
 }
-assert(Browser.insightSnapshotForJob({...job,authorizationMethod:"chatgpt"},current) === undefined, "authorization switch retained the previous identity's usage");
+assert(Browser.insightSnapshotForJob({...job,authorizationMethod:"unsupported"},current) === undefined, "authorization switch retained the previous identity's usage");
 assert(current.usage.windows[0].usedPercent === 61, "filter mutated the cached observation");
 `)
 }
@@ -383,7 +358,7 @@ func TestFrontendUsageColumnMonitorDistinguishesServiceLifecycleFromQueries(t *t
 	vm := frontendUsageColumnVM(t)
 	frontendPollingRun(t, vm, `
 for (const [state,expected] of [
-  [{running:true,enabled:false,automatic:true,active:0,queued:0},"账号查询已关闭"],
+  [{running:true,enabled:false,automatic:true,active:0,queued:0},"仅手动查询"],
   [{running:true,enabled:true,automatic:true,active:0,queued:0},"自动查询已开启"],
   [{running:true,enabled:true,automatic:false,active:0,queued:0},"仅手动查询"],
   [{running:true,enabled:true,automatic:true,active:2,queued:0},"正在查询"],
@@ -407,7 +382,7 @@ assert(requests.length === 0 && timers.size === 0, "monitor presentation started
 func TestFrontendUsageColumnEmptyAndUnknownObservationsUseStaticTracks(t *testing.T) {
 	vm := frontendUsageColumnVM(t)
 	frontendPollingRun(t, vm, `
-for(const snapshot of [undefined,{}, {lastAttempt:{status:"never"}}, {lastAttempt:{status:"success"},persisted:true}, {usage:{windows:[]}}, {usage:{windows:[null,{}, {usedPercent:null,resetsAt:"2026-11-07T00:00:00Z"},{usedPercent:"0"},{usedPercent:NaN}]}}, {bps:{allowed:null}}, {bps:{allowed:"true"}}, {subscription:{planType:"plus"}}, {lastAttempt:{status:"canceled"}}, {lastAttempt:{status:"skipped"}}]) {
+for(const snapshot of [undefined,{}, {lastAttempt:{status:"never"}}, {lastAttempt:{status:"success"},persisted:true}, {usage:{windows:[]}}, {usage:{windows:[null,{}, {usedPercent:null,resetsAt:"2026-11-07T00:00:00Z"},{usedPercent:"0"},{usedPercent:NaN}]}}, {subscription:{planType:"plus"}}, {lastAttempt:{status:"canceled"}}, {lastAttempt:{status:"skipped"}}]) {
  const before=JSON.stringify(snapshot),tree=renderComponent("AccountInsightSummary",{snapshot,onOpen(){throw new Error("unexpected details call");}});
  assertEmptyUsageTrack(tree,snapshot?.lastAttempt?.status==="never"?"尚未查询":undefined);
  assert(JSON.stringify(snapshot)===before,"empty track presentation mutated the saved observation");

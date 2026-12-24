@@ -1,0 +1,8 @@
+{
+  "coverage_sha256": "256571cb433eac7175d2add1cfd74163a595576e4480d4da07fe70eccc78ce4d",
+  "csv_sha256": {
+    "regressions.csv": "9c6d1e3c933fe1e7283d1649d17a537d200bd3e3060a564abc64e0d5a4848864",
+    "retest.csv": "d5cf6aabb2587a5cd9a35572b5aea1d73017196a9aa6bf243b3c9b3bc16d14e2"
+  },
+  "raw_sha256": "d95bfde070b151101be18661691214a02e1ad0cc74a8ff73f8bb68fad58c378c"
+}

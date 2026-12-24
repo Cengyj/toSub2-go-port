@@ -11,7 +11,7 @@ func TestOAuthExportIncludesProviderCredentialMetadata(t *testing.T) {
 		IDToken:      base64JWT(`{"exp":1800000000,"email":"current@example.test","https://api.openai.com/auth":{"chatgpt_account_id":"current-account","user_id":"generic-id-user","chatgpt_plan_type":"plus","organizations":[{"id":"other-org"},{"id":"default-org","is_default":true}]}}`),
 		RefreshToken: "synthetic-refresh",
 	}
-	export, err := BuildSub2APIOAuthExport(tokens, DefaultBPSClientID, "current@example.test", "", 1, 1, 1)
+	export, err := BuildSub2APIOAuthExport(tokens, DefaultCodexClientID, "current@example.test", "", 1, 1, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -20,8 +20,8 @@ func TestOAuthExportIncludesProviderCredentialMetadata(t *testing.T) {
 	if c.ExpiresAt != 1900000000 || c.ChatGPTUserID != "chatgpt-specific-user" || c.OrganizationID != "default-org" || c.PlanType != "self_serve_business_prolite" {
 		t.Fatal("export did not retain the current access-token metadata and default organization")
 	}
-	if a.Extra["openai_excel_bps"] != true || a.Extra["plan_type"] != "business_premium" || a.Extra["chatgpt_user_id"] != "chatgpt-specific-user" {
-		t.Fatal("export did not include BPS routing and normalized display metadata")
+	if a.Extra["plan_type"] != "business_premium" || a.Extra["chatgpt_user_id"] != "chatgpt-specific-user" {
+		t.Fatal("export did not include normalized display metadata")
 	}
 	b, err := json.Marshal(c)
 	if err != nil {
@@ -33,13 +33,6 @@ func TestOAuthExportIncludesProviderCredentialMetadata(t *testing.T) {
 	}
 	if _, exists := fields["subscription_expires_at"]; exists {
 		t.Fatal("export fabricated a subscription expiration from unrelated token expiry")
-	}
-	chatgpt, err := BuildSub2APIOAuthExport(tokens, DefaultCodexClientID, "current@example.test", "", 1, 1, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, exists := chatgpt.Accounts[0].Extra["openai_excel_bps"]; exists {
-		t.Fatal("ChatGPT export was marked as BPS")
 	}
 }
 
@@ -106,7 +99,7 @@ func TestOAuthMetadataDoesNotInheritAnotherWorkspaceSubscription(t *testing.T) {
 	if metadata.PlanType != "" || metadata.SubscriptionExpiresAt != "" || metadata.OrganizationID != "" {
 		t.Fatal("metadata inherited account-scoped claims from another workspace")
 	}
-	export, err := BuildSub2APIOAuthExport(tokens, DefaultBPSClientID, "owner@example.test", "", 1, 1, 1)
+	export, err := BuildSub2APIOAuthExport(tokens, DefaultCodexClientID, "owner@example.test", "", 1, 1, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

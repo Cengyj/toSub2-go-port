@@ -1,0 +1,15 @@
+=== RUN   TestRunHistoryRangePages
+--- PASS: TestRunHistoryRangePages (2.06s)
+=== RUN   TestRunHistoryRangeFootprint
+    run_ranges_test.go:216: positionBytes=65024 totalIndexBytes=359428
+--- PASS: TestRunHistoryRangeFootprint (0.01s)
+=== RUN   TestRunHistoryRangeDensityTransitions
+--- PASS: TestRunHistoryRangeDensityTransitions (0.00s)
+=== RUN   TestRunHistoryRangeMixedDensities
+--- PASS: TestRunHistoryRangeMixedDensities (0.86s)
+=== RUN   TestRunHistoryRangePrefixInsertions
+--- PASS: TestRunHistoryRangePrefixInsertions (0.30s)
+=== RUN   TestRunHistoryRangeOversizedGroups
+--- PASS: TestRunHistoryRangeOversizedGroups (0.00s)
+PASS
+ok  	tosub2-go-port/internal/replenish	4.624s

@@ -1,0 +1,113 @@
+package inventory
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"tosub2-go-port/internal/privatefile"
+)
+
+func TestIndependentEvidence(t *testing.T) {
+	t.Run("legacy-conflicting-restore-download", func(t *testing.T) {
+		r, p := setup(t)
+		ctx := t.Context()
+		doc := opaqueImportAccount()
+		files := []File{{Data: raw(doc)}}
+		original, err := r.Import(ctx, "original", files)
+		if err != nil || original.Status != "complete" {
+			t.Fatal("seed", err)
+		}
+		id := original.Results[0].ID
+		old, err := r.Get(ctx, id)
+		if err != nil || removeItem(t, r, old).Code != "LOCAL_REMOVED" {
+			t.Fatal("remove", err)
+		}
+		p.failOpen.Store(true)
+		b, err := r.Import(ctx, "restore", files)
+		p.failOpen.Store(false)
+		if err != nil || b.Status != "pending" {
+			t.Fatal("stage", err)
+		}
+		pending, err := r.Get(ctx, id)
+		if err != nil || pending.Code != "LOCAL_RESTORE_PENDING" {
+			t.Fatal("reservation", err)
+		}
+		doc["email"] = "different@example.invalid"
+		c, _ := parseEntry(raw(doc), nil)
+		if c == nil {
+			t.Fatal("fixture")
+		}
+		c.material.ID, c.material.OperationID = id, b.ID
+		if err := r.registry.WriteJSON(ctx, r.materialPath(id, pending.Generation), materialPurpose, id, b.ID, c.material); err != nil {
+			t.Fatal("fixture", err)
+		}
+		reopened := New(filepath.Dir(filepath.Dir(r.root)), p)
+		if _, err := reopened.ConfirmImport(ctx, id, pending.Revision); !errors.Is(err, ErrConflict) {
+			t.Fatal("expected contradictory grant rejection", err)
+		}
+		m, email, err := reopened.DownloadMaterial(ctx, id)
+		if err == nil && email == old.Email && bytes.Contains(m.Current, []byte("different@example.invalid")) {
+			t.Error("download permitted after conflicting restore rejection; private grant differs from filename and item")
+		} else if err == nil {
+			t.Error("unexpected non-error")
+		}
+		if _, err := reopened.Material(ctx, id, pending.Generation); err == nil {
+			t.Error("raw material permitted after contradictory owner rejection")
+		}
+	})
+	t.Run("ambiguous-on-disk-receipt", func(t *testing.T) {
+		r, p := setup(t)
+		ctx := t.Context()
+		files := []File{wrapped(account(7))}
+		p.failSealAt.Store(1)
+		b, err := r.Import(ctx, "pending", files)
+		if err != nil || b.Status != "pending" {
+			t.Fatal("missing pending", err)
+		}
+		data, err := os.ReadFile(r.batchPath(b.ID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		damaged := bytes.Replace(data, []byte(`"status":"save_pending"`), []byte(`"status":"save_pending","status":"saved"`), 1)
+		if bytes.Equal(data, damaged) {
+			t.Fatal("bad fixture")
+		}
+		if err := privatefile.Write(ctx, r.batchPath(b.ID), damaged); err != nil {
+			t.Fatal(err)
+		}
+		if replay, err := r.Batch(ctx, b.ID); err == nil && replay.Status == "complete" {
+			t.Errorf("ambiguous pending receipt shown as complete code=%s", replay.Results[0].Code)
+		}
+		if replay, err := r.Import(ctx, b.ID, files); err == nil && replay.Status == "complete" {
+			t.Errorf("ambiguous pending receipt replayed as complete code=%s", replay.Results[0].Code)
+		}
+		if _, err := r.Download(ctx, b.Results[0].ID, false); !errors.Is(err, ErrMaterialMissing) {
+			t.Fatal("missing material expected", err)
+		}
+	})
+	t.Run("invalid-order-readback", func(t *testing.T) {
+		r, _ := setup(t)
+		ctx := t.Context()
+		files := []File{wrapped(account(10), account(11))}
+		b, err := r.Import(ctx, "two-rows", files)
+		if err != nil || b.Status != "complete" {
+			t.Fatal(err)
+		}
+		stored, err := r.readBatch(ctx, b.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored.Batch.Results[1].ItemIndex = 1
+		if err := r.writeRecord(ctx, r.batchPath(b.ID), stored); err != nil {
+			t.Fatal(err)
+		}
+		if replay, err := r.Batch(ctx, b.ID); err == nil && replay.Status == "complete" {
+			t.Error("duplicate ordinal shown as complete on readback")
+		}
+		if _, err := r.Import(ctx, b.ID, files); err == nil {
+			t.Error("expected invalid ordinal rejection")
+		}
+	})
+}

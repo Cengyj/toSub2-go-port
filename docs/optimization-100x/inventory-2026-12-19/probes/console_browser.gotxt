@@ -1,0 +1,287 @@
+package console
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// The same real-clock App driver and pre-serialized mock responses exercise
+// both worktrees. Network and service latency belong to the separate HTTP
+// experiment. This test never authorizes a business write, even to the mock.
+func TestAuditBrowser(t *testing.T) {
+	if *uploadBrowser == "" {
+		t.Skip("isolated Chrome requires -upload-browser")
+	}
+	n, samples := auditSize(t), auditSamples(t)
+	if n < 5 || n > 100000 || samples < 1 || samples > 2000 {
+		t.Fatal("invalid browser workload")
+	}
+	driver := filepath.Join(t.TempDir(), "inventory-audit.jsx")
+	if err := os.WriteFile(driver, []byte(auditBrowserSource), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TOSUB2_APP_DRIVER", driver)
+	assets := accountScopeAssets(t)
+	type capture struct {
+		Failed        int              `json:"failed"`
+		N             int              `json:"n"`
+		Samples       int              `json:"samples"`
+		Ready         map[string][]int `json:"ready_us"`
+		Frame         map[string][]int `json:"frame_us"`
+		Requests      map[string]int   `json:"requests"`
+		Options       int              `json:"policy_options"`
+		PolicyNodes   int              `json:"policy_nodes"`
+		BrowserWallMS int64            `json:"browser_wall_ms"`
+		ChildCPUNS    int64            `json:"children_cpu_ns"`
+		ChildMaxRSS   int64            `json:"children_max_rss"`
+	}
+	var result capture
+	var received atomic.Bool
+	var unexpected atomic.Int32
+	done := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'")
+		switch r.Method + " " + r.URL.Path {
+		case "GET /":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><iframe width="1280" height="850" title="Synthetic app" src="/fixture?n=%d&amp;samples=%d#inventory"></iframe>`, n, samples)
+		case "GET /fixture":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			io.WriteString(w, `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/app.css"><div id="root"></div><script src="/app.js"></script>`)
+		case "GET /app.js", "GET /app.css":
+			name := strings.TrimPrefix(r.URL.Path, "/")
+			w.Header().Set("Content-Type", map[string]string{"app.js": "application/javascript", "app.css": "text/css"}[name])
+			_, _ = w.Write(assets[name])
+		case "GET /favicon.ico":
+			w.WriteHeader(http.StatusNoContent)
+		case "POST /capture":
+			if !received.CompareAndSwap(false, true) {
+				unexpected.Add(1)
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
+			decoder.DisallowUnknownFields()
+			if decoder.Decode(&result) != nil || decoder.Decode(new(any)) != io.EOF {
+				unexpected.Add(1)
+			}
+			w.WriteHeader(http.StatusNoContent)
+			close(done)
+		default:
+			unexpected.Add(1)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Duration(60+samples*4)*time.Second)
+	defer cancel()
+	var before, after syscall.Rusage
+	if syscall.Getrusage(syscall.RUSAGE_CHILDREN, &before) != nil {
+		t.Fatal("child usage")
+	}
+	report, err := runFrontendBrowserPaced(ctx, frontendBrowserPacedOptions{
+		Executable: *uploadBrowser, Profile: t.TempDir(), URL: srv.URL + "/", RealTime: true,
+		Terminal: done, Stdout: io.Discard, Stderr: io.Discard,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	default:
+		t.Fatal("no browser receipt")
+	}
+	if report.GrantedMS != 0 || report.ExpiredMS != 0 || result.Failed != 0 || unexpected.Load() != 0 ||
+		result.N != n || result.Samples != samples || result.Requests["bootstrap"] != 1 || result.Requests["items"] < 1 ||
+		result.Requests["target"] < samples || result.Requests["automatic"] < 1 || result.PolicyNodes < 1 {
+		t.Fatalf("invalid browser receipt, stage=%d unexpected=%d", result.Failed, unexpected.Load())
+	}
+	for _, key := range strings.Fields("mount page input search reset select manualOpen manualClose policy editor edit discard stock") {
+		want := samples
+		if key == "mount" {
+			want = 1
+		}
+		if len(result.Ready[key]) != want || len(result.Frame[key]) != want {
+			t.Fatalf("missing %s samples", key)
+		}
+		for i, ready := range result.Ready[key] {
+			if ready < 0 || result.Frame[key][i] < ready || result.Frame[key][i] > 30000000 {
+				t.Fatalf("invalid %s latency", key)
+			}
+		}
+	}
+	if syscall.Getrusage(syscall.RUSAGE_CHILDREN, &after) != nil {
+		t.Fatal("child usage")
+	}
+	result.ChildCPUNS = after.Stime.Nano() + after.Utime.Nano() - before.Stime.Nano() - before.Utime.Nano()
+	result.BrowserWallMS = int64(report.WallMS)
+	result.ChildMaxRSS = after.Maxrss
+	if runtime.GOOS == "linux" {
+		result.ChildMaxRSS *= 1024
+	}
+	raw, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Println("AUDITBROWSER", string(raw))
+}
+
+const auditBrowserSource = `
+import React from "react";
+import { createRoot } from "react-dom/client";
+import { App } from "../src/app.jsx";
+import { ConfirmationProvider } from "../src/components/ui.jsx";
+import { INVENTORY_TARGET_PREFERENCE_KEY } from "../src/lib/console.js";
+
+const one = selector => document.querySelector(selector);
+const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+const params = new URLSearchParams(location.search);
+const n = Number(params.get("n")), samples = Number(params.get("samples"));
+const nativeFetch = window.fetch.bind(window);
+const result = {n,samples,ready_us:{},frame_us:{},requests:{},policy_options:0,policy_nodes:0};
+const stamp = new Date().toISOString().replace(/\.\d{3}Z$/, "Z"), token = "synthetic-audit";
+const rows = Array.from({length:50},(_,i) => ({
+  id:String(i+1).padStart(64,"0"), email:"audit-"+String(i+1).padStart(3,"0")+"@example.invalid",
+  state:"available", revision:3, generation:1, compatible:["cpa","sub2api"], source:"sub2api",
+  importedAt:stamp, uploadedAt:stamp, autoInspection:{state:"normal",observedAt:stamp,lastProblemAt:stamp},
+  actions:{activate:true,upload:true,remove:true,download:true}
+}));
+const pages = new Map(["1/","2/","1/026"].map(key => {
+  const [page,q] = key.split("/");
+  const matches = rows.filter(row=>row.email.includes(q));
+  return [key,JSON.stringify({items:matches.slice((page-1)*25,page*25),total:matches.length,page:Number(page),pageSize:25,counts:{available:50}})];
+}));
+let targetBody, failed = false, stage = 1;
+const respond = (name, body) => {
+  result.requests[name] = (result.requests[name] || 0) + 1;
+  return new Response(body, {headers:{"Content-Type":"application/json","Cache-Control":"no-store"}});
+};
+function check(value) { if (!value || failed) throw new Error("fixture assertion"); }
+function unexpected() { failed = true; throw new Error("unexpected request"); }
+window.fetch = async (raw,options={}) => {
+  const url = new URL(raw,location.href), path = url.pathname;
+  if (url.origin!==location.origin || (options.method || "GET")!=="GET" || !path.startsWith("/api/")) return unexpected();
+  if (path==="/api/bootstrap") return respond("bootstrap",JSON.stringify({token,features:{credentialInventory:true,accountSummary:true,protectedIntegrationSettings:true}}));
+  if (path.startsWith("/api/integration-settings/")) {
+    const scope=path.split("/").at(-1);
+    if (!["sms","mail","proxy","sub2api"].includes(scope)) return unexpected();
+    return respond("settings",JSON.stringify({scope,version:1,revision:0,credentialPersistence:"secure",verified:true,applied:false,config:null}));
+  }
+  if (path==="/api/account-summary") return respond("accounts",'{"total":0}');
+  if (path==="/api/account-insights/settings") return respond("insights",'{"enabled":false,"automatic":false,"intervalMinutes":5,"revision":1}');
+  if (options.headers?.["X-Console-Token"]!==token || options.cache!=="no-store") return unexpected();
+  if (path==="/api/inventory/items") {
+    const query = url.searchParams;
+    const body = pages.get(query.get("page")+"/"+(query.get("q") || ""));
+    if (!body || query.get("pageSize")!=="25") return unexpected();
+    return respond("items",body);
+  }
+  if (path==="/api/inventory/automatic-target") return respond("automatic",'{"target":"sub2api","revision":1}');
+  // Deliberately give both clients the same full body even if a newer client
+  // requests a projection. This isolates browser work from HTTP optimization.
+  if (path==="/api/inventory/targets/sub2api" && targetBody) return respond("target",targetBody);
+  return unexpected();
+};
+function makeStatus() {
+  const policy = {quotaBasis:"sum",revision:1,sourceScope:"all",enabled:false,countEnabled:true,quotaEnabled:false,
+    targetCount:10,thresholdPercent:30,intervalMinutes:5,roundLimit:5,totalLimit:100000,cooldownMinutes:5,refreshEnabled:false,cleanupEnabled:false,cleanupLimit:5};
+  const connection = {configured:true,baseUrl:"https://audit.invalid",revision:"synthetic-revision",sub2apiUpload:{groupIds:[7]}};
+  const records = Array.from({length:n},(_,i)=>({remoteId:String(i+1),account:{name:"synthetic-"+(i+1),status:"active",schedulable:true,groupIds:[7]},
+    inScope:true,state:"unknown",source:"sub2_scoped_account",reason:"scoped_grant_redacted",observedAt:stamp}));
+  const observation = {records,at:stamp,sourceScope:"all",complete:true,countComplete:true,observedRecords:n,eligibleRecords:n,
+    quotaComplete:false,quotaAvailability:"unsupported",reason:"satisfied",countBasis:"eligible_oauth_records",accountStatuses:{active:n}};
+  return JSON.stringify({policy,connection,observation,running:false});
+}
+const input = (node,value) => {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(node,value);
+  node.dispatchEvent(new Event("input",{bubbles:true}));
+};
+function click(node) { check(node && !node.disabled && node.getClientRects().length); node.focus({preventScroll:true}); node.click(); }
+const rowReady = (index,count=25) => {
+  const body = one(".stock-table tbody");
+  return body?.childElementCount===count && body.firstElementChild.textContent.includes(rows[index].email) && body.querySelector("input:enabled");
+};
+const selected = () => one(".stock-view .selection-count strong")?.textContent==="25" && one('.stock-view [aria-label="手动上传"]:enabled');
+const dialog = () => one(".inventory-upload-dialog");
+const elapsed = start => Math.round((performance.now()-start)*1000);
+// Ready uses the first DOM commit satisfying the action's postcondition. The
+// second animation frame gives the preceding frame a chance to paint. Neither
+// metric is a physical display measurement or a synthetic virtual clock tick.
+async function measure(key,act,ready) {
+  stage++;
+  const start=performance.now();
+  await new Promise((resolve,reject)=>{
+    let timeout;
+    const observer = new MutationObserver(probe);
+    function finish(error) {
+      observer.disconnect();
+      clearTimeout(timeout);
+      error ? reject(error) : resolve();
+    }
+    function probe() {
+      try { if (ready()) finish(); } catch(e) { finish(e); }
+    }
+    timeout=setTimeout(()=>finish(new Error("timeout")),20000);
+    observer.observe(document.body,{childList:true,subtree:true,attributes:true,characterData:true});
+    try { act(); probe(); } catch(e) { finish(e); }
+  });
+  (result.ready_us[key] ||= []).push(elapsed(start));
+  await frame();
+  await frame();
+  (result.frame_us[key] ||= []).push(elapsed(start));
+  check(!document.hidden && ready() && one(".inventory-page")?.getBoundingClientRect().width>0);
+}
+async function run() {
+  localStorage.setItem(INVENTORY_TARGET_PREFERENCE_KEY,"sub2api");
+  const root = createRoot(one("#root"));
+  await measure("mount",()=>root.render(<ConfirmationProvider><App/></ConfirmationProvider>),()=>rowReady(0) && one(".connection-status.connected"));
+  targetBody = makeStatus();
+  await frame();
+  for (let i=0; i<samples; i++) {
+    await measure("page",()=>click(one('.stock-view [aria-label="下一页"]')),()=>rowReady(25));
+    const search = one(".stock-view input[type=search]");
+    search.focus({preventScroll:true});
+    await measure("input",()=>input(search,"026"),()=>search.value==="026" && one(".stock-reset") && rowReady(25));
+    await measure("search",()=>click(one('.stock-view button[aria-label="搜索凭证"]')),()=>rowReady(25,1));
+    await measure("reset",()=>click(one(".stock-reset")),()=>rowReady(0) && !one(".stock-reset"));
+    await measure("select",()=>click(one(".stock-table thead input")),selected);
+    check(document.querySelectorAll(".stock-table tbody input:checked").length===25);
+    const upload = selected();
+    await measure("manualOpen",()=>click(upload),()=>dialog()?.querySelector("button[type=submit]:enabled") &&
+      dialog().querySelector("select")?.value==="sub2api" && dialog().querySelector(".inventory-upload-address").textContent.includes("audit.invalid"));
+    check(dialog().querySelectorAll(".inventory-upload-selection li").length===25);
+    await measure("manualClose",()=>click(dialog().querySelector('[aria-label="关闭手动上传"]')),()=>!dialog() && selected());
+    check(document.activeElement===upload);
+    await measure("policy",()=>click(one("#inventory-tab-policies")),()=>one('.policy-target-picker select')?.value==="sub2api" &&
+      one(".observation-account summary")?.textContent.includes("synthetic-1") && one(".policy-connection-status")?.dataset.configured==="true");
+    check(document.querySelectorAll(".observation-account").length===5);
+    if (!i) {
+      result.policy_options=one('[aria-label="要删除的远端账号"]')?.childElementCount || 0;
+      result.policy_nodes=one(".inventory-policy-card").querySelectorAll("*").length;
+    }
+    await measure("editor",()=>click(one('[aria-controls="policy-editor-section"]')),()=>one('#policy-editor-section:not([hidden]) input[name="targetCount"]:enabled'));
+    const quantity=one('#policy-editor-section input[name="targetCount"]');
+    await measure("edit",()=>input(quantity,"11"),()=>quantity.value==="11" && one(".policy-draft-badge"));
+    const discard = [...one(".policy-editor-footer").querySelectorAll("button")].find(b=>b.textContent.trim()==="放弃草稿");
+    await measure("discard",()=>click(discard),()=>quantity.value==="10" && !one(".policy-draft-badge"));
+    await measure("stock",()=>click(one("#inventory-tab-stock")),()=>rowReady(0));
+  }
+  root.unmount();
+  check(!failed);
+  return result;
+}
+const send = data => nativeFetch("/capture",{method:"POST",body:JSON.stringify(data)});
+run().then(send,()=>send({failed:stage}));
+`

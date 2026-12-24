@@ -1,0 +1,325 @@
+// Compiled together with inventory_write.gotxt and shared.gotxt as test-only
+// overlays. Only the test suite's synthetic AES-GCM protector is used.
+package inventory
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"tosub2-go-port/internal/protocol"
+)
+
+func cumulativeBatchID(n int) string { return fmt.Sprintf("audit-import-%06d", n) }
+
+func cumulativeReport(t *testing.T, row map[string]any) bool {
+	t.Helper()
+	b, err := json.Marshal(row)
+	if err != nil {
+		t.Fatal("encode sample")
+	}
+	fmt.Println("CUMULATIVE", string(b))
+	var reply [1]byte
+	if n, e := os.Stdin.Read(reply[:]); e != nil || n != 1 || reply[0] != '!' && reply[0] != '.' {
+		t.Fatal("missing sampler response")
+	}
+	return reply[0] == '!'
+}
+
+// Two valid requests at the exact ordinal/file limits, using empty objects
+// rather than any valid authorization. Over-limit requests cannot create receipts.
+func cumulativeLimits(t *testing.T, r *Repository, p *fixtureProtector) {
+	t.Helper()
+	ctx := t.Context()
+	for _, byFile := range []bool{false, true} {
+		limit, tag := MaxItems, "items"
+		if byFile {
+			limit, tag = MaxFiles, "files"
+		}
+		for _, n := range []int{limit, limit + 1} {
+			id := fmt.Sprintf("check-%s-%d", tag, n)
+			var files []File
+			if byFile {
+				files = make([]File, n)
+				for i := range files {
+					files[i] = File{Name: "empty.json", Data: []byte("{}")}
+				}
+			} else {
+				files = []File{{Name: "rows.json", Data: []byte("[" + strings.Repeat("{},", n-1) + "{}]")}}
+			}
+			b, err := r.Import(ctx, id, files)
+			read, readErr := r.Batch(ctx, id)
+			if n > limit {
+				if !errors.Is(err, ErrInvalid) || !errors.Is(readErr, ErrNotFound) {
+					t.Fatal("over-limit request admitted", tag)
+				}
+				continue
+			}
+			if err != nil || readErr != nil || b.ID != id || b.Status != "rejected" || len(b.Results) != n || !reflect.DeepEqual(b, read) {
+				t.Fatal("boundary receipt", tag)
+			}
+			for i, x := range b.Results {
+				f, j := 1, i+1
+				if byFile {
+					f, j = j, 1
+				}
+				if x.FileIndex != f || x.ItemIndex != j || x.Status != "rejected" || x.ID != "" || x.Code == "" {
+					t.Fatal("boundary ordinal", tag, i)
+				}
+			}
+		}
+	}
+	if page, err := r.List(ctx, Query{}); err != nil || page.Total != 0 || p.sealCalls.Load() != 0 || p.openCalls.Load() != 0 {
+		t.Fatal("limit check changed protected inventory")
+	}
+}
+
+// The generator's ordinal is encoded in its explicit synthetic user ID. Check
+// the complete set without retaining another copy of every generated record.
+func cumulativePublic(t *testing.T, r *Repository, n, width int) {
+	t.Helper()
+	xs, err := r.Snapshot(t.Context())
+	if err != nil || len(xs) != n {
+		t.Fatal("snapshot count", len(xs), n)
+	}
+	seen := make([]bool, n)
+	for j := range xs {
+		i := &xs[j]
+		k, e := strconv.Atoi(strings.TrimPrefix(i.UserID, "user-"))
+		if e != nil || k < 1 || k > n || seen[k-1] || i.UserID != fmt.Sprintf("user-%d", k) || i.Email != fmt.Sprintf("fixture-%04d@example.invalid", k) ||
+			i.ClientID != protocol.DefaultCodexClientID || i.Workspace != "shared-workspace" || i.ID != IdentityID(i.ClientID, i.UserID, i.Workspace, i.Email) ||
+			i.State != "available" || i.Code != "SAVED_AVAILABLE" || i.Generation != 1 || i.Revision != 2 || i.Source != "sub2api" ||
+			i.FileIndex != 1 || i.ItemIndex != (k-1)%width+1 || i.BatchID != cumulativeBatchID((k-1)/width+1) || !i.RemovalRequestedAt.IsZero() || !i.RemovedAt.IsZero() {
+			t.Fatal("public identity or batch association", j)
+		}
+		seen[k-1] = true
+		if len(i.History) != 2 {
+			t.Fatal("journal length", k)
+		}
+		first, last := i.History[0], i.History[1]
+		if first.State != "save_pending" || first.Code != "IMPORT_RESERVED" || first.BatchID != i.BatchID || first.FileIndex != 1 ||
+			first.ItemIndex != i.ItemIndex || first.Generation != 1 || last.State != i.State || last.Code != i.Code || last.Generation != 1 || first.At.IsZero() || last.At.IsZero() {
+			t.Fatal("item history", k)
+		}
+	}
+}
+
+func cumulativeMaterial(t *testing.T, r *Repository, k int) {
+	t.Helper()
+	ctx := t.Context()
+	row := account(k)
+	cred := row["credentials"].(map[string]any)
+	id := IdentityID(protocol.DefaultCodexClientID, cred["chatgpt_user_id"].(string), cred["chatgpt_account_id"].(string), cred["email"].(string))
+	i, err := r.Get(ctx, id)
+	if err != nil || i.ID != id || len(i.History) != 2 || i.History[1].Code != "SAVED_AVAILABLE" {
+		t.Fatal("detail history", k)
+	}
+	original, err := r.Download(ctx, id, false)
+	if err != nil || !compactEqual(original, wrapped(row).Data) {
+		t.Fatal("original account or wrapper changed", k)
+	}
+	current, err := r.Download(ctx, id, true)
+	if err != nil {
+		t.Fatal("current download", k)
+	}
+	// Keep the comparison independent of the production parser. The fixture
+	// has an intentionally large vendor extension in Source, absent in Current.
+	row["name"] = "oauth---" + cred["email"].(string)
+	row["extra"] = map[string]any{"openai_long_context_billing_enabled": false, "email": cred["email"], "client_id": cred["client_id"],
+		"chatgpt_user_id": cred["chatgpt_user_id"], "chatgpt_account_id": cred["chatgpt_account_id"]}
+	if !compactEqual(current, raw(row)) {
+		t.Fatal("current grant or projection changed", k)
+	}
+}
+
+// Count only this synthetic inventory, outside every operation and verification
+// timer. Blocks are the filesystem's per-file accounting, excluding directories.
+func cumulativeFootprint(t *testing.T, root string) map[string]int64 {
+	t.Helper()
+	start := time.Now()
+	var files, dirs, logical, allocated int64
+	err := filepath.WalkDir(root, func(_ string, e os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if e.IsDir() {
+			dirs++
+			return nil
+		}
+		info, err := e.Info()
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
+			return errors.New("unexpected inventory entry")
+		}
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || stat.Blocks < 0 {
+			return errors.New("missing block count")
+		}
+		files++
+		logical += info.Size()
+		allocated += int64(stat.Blocks) * 512
+		return nil
+	})
+	if err != nil {
+		t.Fatal("private inventory size check failed")
+	}
+	return map[string]int64{"files": files, "dirs": dirs, "logical_bytes": logical,
+		"allocated_bytes": allocated, "scan_ns": time.Since(start).Nanoseconds()}
+}
+
+func cumulativeCheckpoint(t *testing.T, r *Repository, p *fixtureProtector, width int, receipts [][32]byte) *Repository {
+	t.Helper()
+	started := time.Now()
+	n := len(receipts) * width
+	root := filepath.Dir(filepath.Dir(r.root))
+	opens := p.openCalls.Load()
+	r = New(root, p)
+	if !r.Available() {
+		t.Fatal("reopen failed")
+	}
+	reopened := time.Since(started)
+	cumulativePublic(t, r, n, width)
+	scanned := time.Since(started)
+	if p.openCalls.Load() != opens || p.sealCalls.Load() != int64(n) {
+		t.Fatal("public snapshot touched material")
+	}
+	positions := []int{1, (n + 1) / 2, n}
+	if n > width {
+		positions = append(positions, width, width+1)
+	}
+	checked := map[int]bool{}
+	for _, k := range positions {
+		if !checked[k] {
+			cumulativeMaterial(t, r, k)
+			checked[k] = true
+		}
+	}
+	if p.openCalls.Load() != opens+int64(2*len(checked)) {
+		t.Fatal("unexpected download read count")
+	}
+	opens = p.openCalls.Load()
+	var replayNS []int64
+	for _, b := range []int{1, len(receipts)} {
+		in := auditMakeWriteInput((b-1)*width, width)
+		id := cumulativeBatchID(b)
+		prior, err := r.Batch(t.Context(), id)
+		in.checkBatch(t, id, prior, err, "saved", "SAVED_AVAILABLE")
+		if sha256.Sum256(raw(prior)) != receipts[b-1] {
+			t.Fatal("changed historical receipt", b)
+		}
+		start := time.Now()
+		replay, e := r.Import(t.Context(), id, in.files)
+		replayNS = append(replayNS, time.Since(start).Nanoseconds())
+		in.checkBatch(t, id, replay, e, "saved", "SAVED_AVAILABLE")
+		if !reflect.DeepEqual(replay, prior) || p.sealCalls.Load() != int64(n) || p.openCalls.Load() != opens {
+			t.Fatal("replay touched grant or replaced receipt", b)
+		}
+	}
+	checkpointTime := time.Since(started)
+	storage := cumulativeFootprint(t, r.root)
+	cumulativeReport(t, map[string]any{"stage": "checkpoint", "total": n, "public_verified": n, "journals_verified": n,
+		"material_samples": len(checked), "replay_ns": replayNS, "replay_seals": 0, "replay_opens": 0, "seals_total": p.sealCalls.Load(),
+		"opens_total": p.openCalls.Load(), "reopen_ns": reopened.Nanoseconds(), "snapshot_and_checks_ns": (scanned - reopened).Nanoseconds(),
+		"checkpoint_ns": checkpointTime.Nanoseconds(), "storage": storage})
+	return r
+}
+
+func TestCumulativeInventoryImport(t *testing.T) {
+	if os.Getenv("MULTI_IMPORT_SANDBOX") != "yes" || os.Getenv("TOSUB2_INVENTORY_NATIVE") != "" {
+		t.Fatal("isolated test runner required")
+	}
+	target, width := auditInt(t, "SIZE"), auditInt(t, "WIDTH")
+	if target > 1000000 || width > MaxItems || target%width != 0 {
+		t.Fatal("invalid total or batch size")
+	}
+	marks := map[int]bool{target: true}
+	for _, s := range strings.Split(os.Getenv("AUDIT_MARKS"), ",") {
+		n, e := strconv.Atoi(s)
+		if e != nil || n < width || n > target || n%width != 0 {
+			t.Fatal("invalid checkpoint")
+		}
+		marks[n] = true
+	}
+	blocker := new(mockNetwork)
+	transport := http.DefaultTransport
+	http.DefaultTransport = blocker
+	defer func() { http.DefaultTransport = transport }()
+	r, p := setup(t)
+	if rel, e := filepath.Rel(os.TempDir(), r.root); e != nil || !filepath.IsLocal(rel) {
+		t.Fatal("unexpected storage root")
+	}
+	cumulativeLimits(t, r, p)
+	cumulativeReport(t, map[string]any{"stage": "controls", "total": 0, "item_limit": MaxItems, "file_limit": MaxFiles, "accepted_boundary_requests": 2,
+		"rejected_over_limit": 2, "seals_total": 0, "opens_total": 0})
+	runtime.GC()
+	var receipts [][32]byte
+	var elapsed, user, system int64
+	var allocated, mallocs, pauses, gcs uint64
+	checkpoint, total := 0, 0
+	for total < target && cumulativeReport(t, map[string]any{"stage": "ready", "total": total}) {
+		in := auditMakeWriteInput(total, width)
+		if len(in.files) != 1 || len(in.files[0].Data) > MaxFileBytes || len(in.ids) != width {
+			t.Fatal("illegal generated batch")
+		}
+		id := cumulativeBatchID(len(receipts) + 1)
+		opens := p.openCalls.Load()
+		var a, z runtime.MemStats
+		runtime.ReadMemStats(&a)
+		u := auditUsage(t)
+		started := time.Now()
+		got, err := r.Import(t.Context(), id, in.files)
+		ns := time.Since(started).Nanoseconds()
+		v := auditUsage(t)
+		runtime.ReadMemStats(&z)
+		in.checkBatch(t, id, got, err, "saved", "SAVED_AVAILABLE")
+		total += width
+		if p.sealCalls.Load() != int64(total) || p.openCalls.Load() != opens+int64(width) || blocker.calls.Load() != 0 {
+			t.Fatal("unexpected protection or HTTP counts", total)
+		}
+		receipts = append(receipts, sha256.Sum256(raw(got)))
+		du, ds := v.Utime.Nano()-u.Utime.Nano(), v.Stime.Nano()-u.Stime.Nano()
+		elapsed += ns
+		user += du
+		system += ds
+		allocated += z.TotalAlloc - a.TotalAlloc
+		mallocs += z.Mallocs - a.Mallocs
+		pauses += z.PauseTotalNs - a.PauseTotalNs
+		gcs += uint64(z.NumGC - a.NumGC)
+		peak := v.Maxrss
+		if runtime.GOOS == "linux" {
+			peak *= 1024
+		}
+		cumulativeReport(t, map[string]any{"stage": "batch", "batch": len(receipts), "total": total, "rows": width, "input_bytes": len(in.files[0].Data),
+			"elapsed_ns": ns, "user_ns": du, "system_ns": ds, "alloc_bytes": z.TotalAlloc - a.TotalAlloc, "allocs": z.Mallocs - a.Mallocs,
+			"gc": z.NumGC - a.NumGC, "gc_pause_ns": z.PauseTotalNs - a.PauseTotalNs, "heap_before": a.HeapAlloc, "heap_after": z.HeapAlloc,
+			"heap_inuse": z.HeapInuse, "maxrss_bytes": peak, "seals_total": p.sealCalls.Load(), "opens_total": p.openCalls.Load(), "http_calls": blocker.calls.Load(),
+			"elapsed_ns_total": elapsed, "user_ns_total": user, "system_ns_total": system, "alloc_bytes_total": allocated, "allocs_total": mallocs,
+			"gc_total": gcs, "gc_pause_ns_total": pauses})
+		if marks[total] {
+			r = cumulativeCheckpoint(t, r, p, width, receipts)
+			checkpoint = total
+		}
+	}
+	if total != checkpoint {
+		r = cumulativeCheckpoint(t, r, p, width, receipts)
+		checkpoint = total
+	}
+	if blocker.calls.Load() != 0 || p.sealCalls.Load() != int64(total) {
+		t.Fatal("unexpected request or seal")
+	}
+	cumulativeReport(t, map[string]any{"stage": "done", "total": total, "complete": total == target, "verified_total": checkpoint,
+		"batches": len(receipts), "seals_total": p.sealCalls.Load(), "opens_total": p.openCalls.Load(), "http_calls": blocker.calls.Load(),
+		"elapsed_ns_total": elapsed, "user_ns_total": user, "system_ns_total": system, "alloc_bytes_total": allocated, "allocs_total": mallocs,
+		"gc_total": gcs, "gc_pause_ns_total": pauses})
+	runtime.KeepAlive(r)
+}

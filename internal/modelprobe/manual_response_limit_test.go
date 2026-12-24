@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"tosub2-go-port/internal/protocol"
 	"tosub2-go-port/internal/transport"
 )
 
@@ -21,41 +20,38 @@ func drawingReasoningEvent(size int) []byte {
 	return eventBytes(map[string]any{"type": "response.reasoning_text.delta", "delta": strings.Repeat("r", size)})
 }
 
-func TestPelicanResponseBudgetAcceptsLargeCompleteStreamsForBothGrants(t *testing.T) {
+func TestPelicanResponseBudgetAcceptsLargeCompleteStreams(t *testing.T) {
 	longLine := drawingReasoningEvent(maxResponseBytes + 1)
 	severalEvents := bytes.Repeat(drawingReasoningEvent(80<<10), 16)
-	for _, method := range []string{protocol.AuthorizationMethodChatGPT, protocol.AuthorizationMethodBPS} {
-		for name, prefix := range map[string][]byte{"large-line": longLine, "many-events": severalEvents} {
-			t.Run(method+"/"+name, func(t *testing.T) {
-				body := append(append([]byte(nil), prefix...), eventBytes(completedFixture(safeDrawing))...)
-				if len(body) <= maxResponseBytes || len(body) >= pelicanMaxResponseBytes {
-					t.Fatal("fixture does not exercise the drawing-only response budget")
+	for name, prefix := range map[string][]byte{"large-line": longLine, "many-events": severalEvents} {
+		t.Run(name, func(t *testing.T) {
+			body := append(append([]byte(nil), prefix...), eventBytes(completedFixture(safeDrawing))...)
+			if len(body) <= maxResponseBytes || len(body) >= pelicanMaxResponseBytes {
+				t.Fatal("fixture does not exercise the drawing-only response budget")
+			}
+			creds := testCredentials()
+			calls := 0
+			client := Client{Transport: fixtureDoer(func(ctx context.Context, r transport.Request) (*transport.Response, error) {
+				calls++
+				deadline, ok := ctx.Deadline()
+				if r.MaxResponseBytes != pelicanMaxResponseBytes || !r.SingleAttempt || r.RetryReadOnly || r.RetryBeforeSend || !ok || time.Until(deadline) < 299*time.Second || r.Timeout < 299*time.Second {
+					t.Fatal("drawing lost its independent size, time or single-attempt contract")
 				}
-				creds := testCredentials()
-				creds.AuthorizationMethod = method
-				calls := 0
-				client := Client{Transport: fixtureDoer(func(ctx context.Context, r transport.Request) (*transport.Response, error) {
-					calls++
-					deadline, ok := ctx.Deadline()
-					if r.MaxResponseBytes != pelicanMaxResponseBytes || !r.SingleAttempt || r.RetryReadOnly || r.RetryBeforeSend || !ok || time.Until(deadline) < 299*time.Second || r.Timeout < 299*time.Second {
-						t.Fatal("drawing lost its independent size, time or single-attempt contract")
-					}
-					return drawingStreamResponse(body), nil
-				})}
-				result, err := client.Pelican(t.Context(), creds, Options{Model: "synthetic-model"})
-				if err != nil || result.SVG != safeDrawing || calls != 1 {
-					t.Fatal("large complete drawing stream rejected", err)
+				return drawingStreamResponse(body), nil
+			})}
+			result, err := client.Pelican(t.Context(), creds, Options{Model: "synthetic-model"})
+			if err != nil || result.SVG != safeDrawing || calls != 1 {
+				t.Fatal("large complete drawing stream rejected", err)
+			}
+			client.Transport = fixtureDoer(func(_ context.Context, r transport.Request) (*transport.Response, error) {
+				if r.MaxResponseBytes != maxResponseBytes {
+					t.Fatal("drawing enlarged the candy response budget")
 				}
-				client.Transport = fixtureDoer(func(_ context.Context, r transport.Request) (*transport.Response, error) {
-					if r.MaxResponseBytes != maxResponseBytes {
-						t.Fatal("drawing enlarged the candy response budget")
-					}
-					return drawingStreamResponse(body), nil
-				})
-				candy, err := client.Probe(t.Context(), creds, Options{Model: "synthetic-model"})
-				requireProbeError(t, candy, err, "response_too_large")
+				return drawingStreamResponse(body), nil
 			})
-		}
+			candy, err := client.Probe(t.Context(), creds, Options{Model: "synthetic-model"})
+			requireProbeError(t, candy, err, "response_too_large")
+		})
 	}
 }
 
@@ -96,11 +92,11 @@ func TestDrawingStreamLimitAcceptsBoundaryAndPreservesCompletionChecks(t *testin
 	if len(boundary) != pelicanMaxResponseBytes {
 		t.Fatal("incorrect boundary fixture")
 	}
-	text, err := parseStreamWithPolicyAndLimit(boundary, "synthetic-model", false, pelicanMaxResponseBytes)
+	text, err := parseStreamWithLimit(boundary, "synthetic-model", pelicanMaxResponseBytes)
 	if err != nil || text != safeDrawing {
 		t.Fatal("complete stream at the drawing limit rejected", err)
 	}
-	text, err = parseStreamWithPolicyAndLimit(append(boundary, '\n'), "synthetic-model", false, pelicanMaxResponseBytes)
+	text, err = parseStreamWithLimit(append(boundary, '\n'), "synthetic-model", pelicanMaxResponseBytes)
 	if text != "" || DiagnoseFailure(err).Code != "response_too_large" {
 		t.Fatal("stream exceeding the drawing limit was accepted", err)
 	}
@@ -119,11 +115,9 @@ func TestDrawingStreamLimitAcceptsBoundaryAndPreservesCompletionChecks(t *testin
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := append(append([]byte(nil), prefix...), tc.suffix...)
-			for _, nativeBPS := range []bool{false, true} {
-				text, err := parseStreamWithPolicyAndLimit(body, "synthetic-model", nativeBPS, pelicanMaxResponseBytes)
-				if text != "" || DiagnoseFailure(err).Code != tc.code {
-					t.Fatalf("large unsafe stream returned output: text length=%d err=%v", len(text), err)
-				}
+			text, err := parseStreamWithLimit(body, "synthetic-model", pelicanMaxResponseBytes)
+			if text != "" || DiagnoseFailure(err).Code != tc.code {
+				t.Fatalf("large unsafe stream returned output: text length=%d err=%v", len(text), err)
 			}
 		})
 	}

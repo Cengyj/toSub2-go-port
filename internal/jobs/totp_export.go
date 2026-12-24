@@ -23,7 +23,7 @@ func (m *Manager) CheckTOTPExportContext(ctx context.Context, id string) error {
 	if id == "" {
 		return osErrNotFound(id)
 	}
-	return m.checkTOTPExportContext(ctx, id, "", false)
+	return m.checkTOTPExportContext(ctx, id, "", false, nil)
 }
 
 // CheckTOTPWorkflowExport retains every read-only recovery boundary while
@@ -37,7 +37,7 @@ func (m *Manager) CheckTOTPWorkflowExportContext(ctx context.Context, id string)
 	if id == "" {
 		return osErrNotFound(id)
 	}
-	return m.checkTOTPExportContext(ctx, id, "", true)
+	return m.checkTOTPExportContext(ctx, id, "", true, nil)
 }
 
 // CheckTOTPExportEmail also covers manually supplied upload payloads which
@@ -47,14 +47,14 @@ func (m *Manager) CheckTOTPExportEmail(email string) error {
 }
 
 func (m *Manager) CheckTOTPExportEmailContext(ctx context.Context, email string) error {
-	return m.checkTOTPExportContext(ctx, "", email, false)
+	return m.checkTOTPExportContext(ctx, "", email, false, nil)
 }
 
 // Capture account ownership and eligibility under the manager lock, perform
 // protected reads outside it, then reject any changed same-email generation.
 // A workflow's completed reset is checked against this one credential read;
 // ordinary LoadCredentials deliberately rejects that still-active operation.
-func (m *Manager) checkTOTPExportContext(ctx context.Context, id, email string, workflow bool) error {
+func (m *Manager) checkTOTPExportContext(ctx context.Context, id, email string, workflow bool, inventory *inventoryAccount) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -80,7 +80,10 @@ func (m *Manager) checkTOTPExportContext(ctx context.Context, id, email string, 
 	if m.rootCtx.Err() != nil {
 		return m.rootCtx.Err()
 	}
-	if !snapshot.matchesLocked(m) {
+	if err != nil {
+		inventory = nil
+	}
+	if !snapshot.matchesLocked(m, inventory) {
 		return ErrCredentialReadSuperseded
 	}
 	return err
@@ -134,14 +137,15 @@ func (m *Manager) captureTOTPExportLocked(id, email string, workflow bool) (totp
 	if m.rootCtx.Err() != nil {
 		return s, m.rootCtx.Err()
 	}
-	if m.closing || m.deleting[emailKey(email)] || m.importing[emailKey(email)] {
+	account := emailKey(email)
+	if m.closing || m.deleting[account] || m.importing[account] {
 		return s, ErrCredentialReadSuperseded
 	}
 	if m.store != nil {
 		s.root = m.store.Root
 	}
 	for key, job := range m.jobs {
-		if emailKey(job.Email) != emailKey(email) {
+		if emailKey(job.Email) != account {
 			continue
 		}
 		row := totpExportJobSnapshot{job: job, version: captureCredentialReadVersion(job), state: m.exportJobStateLocked(job)}
@@ -158,8 +162,9 @@ func (m *Manager) captureTOTPExportLocked(id, email string, workflow bool) (totp
 	return s, nil
 }
 
-func (s totpExportSnapshot) matchesLocked(m *Manager) bool {
-	if m.closing || m.vaultGeneration != s.vaultGeneration || m.deleting[emailKey(s.email)] || m.importing[emailKey(s.email)] {
+func (s totpExportSnapshot) matchesLocked(m *Manager, inventory *inventoryAccount) bool {
+	account := emailKey(s.email)
+	if m.closing || m.vaultGeneration != s.vaultGeneration || m.deleting[account] || m.importing[account] {
 		return false
 	}
 	root := ""
@@ -171,7 +176,14 @@ func (s totpExportSnapshot) matchesLocked(m *Manager) bool {
 	}
 	count := 0
 	for id, job := range m.jobs {
-		if emailKey(job.Email) != emailKey(s.email) {
+		same := emailKey(job.Email) == account
+		if inventory != nil && inventory.matches(job.Email, same) {
+			inventory.ids = append(inventory.ids, job.ID)
+			if job.Status == StatusQueued || m.active[job.ID] != nil {
+				inventory.busy = true
+			}
+		}
+		if !same {
 			continue
 		}
 		count++
@@ -179,6 +191,10 @@ func (s totpExportSnapshot) matchesLocked(m *Manager) bool {
 		if !exists || row.job != job || !row.version.matches(job) || row.state != m.exportJobStateLocked(job) {
 			return false
 		}
+	}
+	if inventory != nil {
+		inventory.root = root
+		inventory.checkPendingLocked(m, account)
 	}
 	return count == len(s.jobs)
 }
@@ -276,8 +292,9 @@ func (m *Manager) totpExportPendingExceptLocked(email, exceptID string) bool {
 	if m.totpBlockedLocked(email) || m.unresolvedTOTPJournalLocked(email) {
 		return true
 	}
+	account := emailKey(email)
 	for _, related := range m.jobs {
-		if related.ID != exceptID && emailKey(related.Email) == emailKey(email) && resetOperation(related.Operation) && (containsPending(m.pending, related.ID) || m.active[related.ID] != nil) {
+		if related.ID != exceptID && emailKey(related.Email) == account && resetOperation(related.Operation) && (containsPending(m.pending, related.ID) || m.active[related.ID] != nil) {
 			return true
 		}
 	}

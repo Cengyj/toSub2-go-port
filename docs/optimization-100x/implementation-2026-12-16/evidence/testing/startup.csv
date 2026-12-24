@@ -1,0 +1,8 @@
+suite,package,test,top_pass,top_fail,top_skip,sub_pass,sub_fail,sub_skip,pkg_pass,pkg_fail,pkg_skip
+startup,*,*,18,0,0,21,0,0,1,0,0
+startup,cmd/tosub2,TestConsoleCancellationWaitsForMetadataAndClosesHTTP,3,0,0,0,0,0,0,0,0
+startup,cmd/tosub2,TestConsoleComponentInitializationFailureDoesNotServeOrKeepLease,3,0,0,12,0,0,0,0,0
+startup,cmd/tosub2,TestConsoleFailedRestorePreservesMetadataAndClosesListener,3,0,0,0,0,0,0,0,0
+startup,cmd/tosub2,TestConsoleLifecycleDoesNotLogPrivateRoot,3,0,0,0,0,0,0,0,0
+startup,cmd/tosub2,TestConsoleLifecycleErrorChainIsNotLogText,3,0,0,0,0,0,0,0,0
+startup,cmd/tosub2,TestConsoleLifecycleFailureKeepsStageAndHidesSource,3,0,0,9,0,0,0,0,0

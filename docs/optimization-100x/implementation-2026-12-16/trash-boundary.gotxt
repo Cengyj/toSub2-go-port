@@ -1,0 +1,181 @@
+package console
+
+import (
+	"context"
+	"embed"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+
+	"tosub2-go-port/internal/config"
+	"tosub2-go-port/internal/credentials"
+	"tosub2-go-port/internal/jobs"
+	"tosub2-go-port/internal/store"
+)
+
+type disconnectedWriter struct {
+	*httptest.ResponseRecorder
+	attempts int
+}
+
+func (w *disconnectedWriter) Write(data []byte) (int, error) {
+	w.attempts++
+	return 0, io.ErrClosedPipe
+}
+
+func TestSyntheticTrashBoundary(t *testing.T) {
+	const seed = `{"version":2,"jobs":[{"id":"synthetic-move","email":"archive@example.test","status":"imported","logs":["retained line"]}],"trash":[]}`
+	const route, name = "/api/account-trash/move", "job-meta.json"
+	open := func(t *testing.T, bytes []byte) (*store.Store, *jobs.Manager, credentials.Store) {
+		t.Helper()
+		st, err := store.New(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = st.WriteBytes(t.Context(), name, bytes); err != nil {
+			t.Fatal(err)
+		}
+		vault := credentials.NewMemoryStore()
+		m := jobs.NewManager(t.Context(), 1, st, nil)
+		m.SetCredentialStore(vault)
+		if err := m.Restore(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			st.Observe = nil
+			if err := m.Shutdown(context.Background()); err != nil {
+				t.Error(err)
+			}
+		})
+		return st, m, vault
+	}
+	check := func(t *testing.T, m *jobs.Manager, moved int) {
+		t.Helper()
+		live, removed := m.List(), m.ListTrash()
+		if len(live) != 1-moved || len(removed) != moved {
+			t.Fatal("membership")
+		}
+		var j *jobs.Job
+		if moved == 1 {
+			if len(removed[0].Jobs) != 1 || removed[0].State != jobs.TrashStateTrashed {
+				t.Fatal("retention")
+			}
+			j = removed[0].Jobs[0]
+			if !j.AutoRepairSyncPaused || !j.RecoveryPaused {
+				t.Fatal("lost pause")
+			}
+		} else {
+			j = live[0]
+		}
+		if j.ID != "synthetic-move" || j.Attempts != 0 || j.Status != jobs.StatusImported || len(j.Logs) != 1 || j.Logs[0] != "retained line" {
+			t.Fatal("changed record")
+		}
+	}
+	for _, tc := range []struct {
+		fault         string
+		status, moved int
+		outcome       string
+		cause         error
+	}{
+		{"short", 503, 0, "failed", io.ErrShortWrite},
+		{"full", 503, 0, "failed", syscall.ENOSPC},
+		{"file-sync", 503, 0, "failed", syscall.EIO},
+		{"rename", 503, 0, "failed", os.ErrPermission},
+		{"directory", 503, 1, "unknown", syscall.EIO},
+		{"confirmed", 200, 1, "completed", nil},
+		{"disconnect", 200, 1, "completed", nil},
+		{"lost-reply", 200, 1, "completed", nil},
+	} {
+		t.Run(tc.fault, func(t *testing.T) {
+			st, m, vault := open(t, []byte(seed))
+			s := NewServer(config.Config{OutputRoot: st.Root, StartupToken: "synthetic-token"}, m, embed.FS{}, nil, vault)
+			if err := s.InitializationError(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := s.CloseContext(context.Background()); err != nil {
+					t.Error(err)
+				}
+			})
+			pauses, cleanups := 0, 0
+			m.SetTrashPauseHook(func(context.Context, []*jobs.Job) error { pauses++; return nil })
+			m.SetTrashPurgeHook(func(context.Context, *jobs.TrashEntry) error { cleanups++; return nil })
+			req := httptest.NewRequest(http.MethodPost, route, strings.NewReader(`{"ids":["synthetic-move"]}`))
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			req = req.WithContext(ctx)
+			req.Host = "127.0.0.1"
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-Console-Token", "synthetic-token")
+			obs := &store.CommitObservation{Fail: tc.fault}
+			if tc.fault == "disconnect" {
+				obs.AfterAdmission = cancel
+			}
+			st.Observe = obs
+			reply := httptest.NewRecorder()
+			var w http.ResponseWriter = reply
+			lost := &disconnectedWriter{ResponseRecorder: reply}
+			if tc.fault == "lost-reply" {
+				w = lost
+			}
+			s.Handler().ServeHTTP(w, req)
+			var receipt struct {
+				Moved, Deleted int
+				Uncertain      bool
+				Outcome        string
+				AffectedIDs    []string
+			}
+			if reply.Code != tc.status || reply.Header().Get("Cache-Control") != "no-store" || strings.Contains(reply.Body.String(), st.Root) {
+				t.Fatal("bad HTTP response", reply.Code)
+			}
+			if tc.fault == "lost-reply" {
+				if lost.attempts != 1 || reply.Body.Len() != 0 {
+					t.Fatal("reply regenerated")
+				}
+			} else if json.Unmarshal(reply.Body.Bytes(), &receipt) != nil || receipt.Outcome != tc.outcome || receipt.Moved != tc.moved ||
+				receipt.Deleted != tc.moved || len(receipt.AffectedIDs) != tc.moved || receipt.Uncertain != (tc.fault == "directory") {
+				t.Fatal("wrong receipt", reply.Code, receipt.Outcome, receipt.Moved)
+			}
+			if obs.Writes != 2 || obs.Replacements != 1+tc.moved || obs.DirectorySyncs != 1+tc.moved ||
+				!errors.Is(obs.Last, tc.cause) || errors.Is(obs.Last, store.ErrDurabilityUncertain) != (tc.fault == "directory") || pauses != 1 || cleanups != 0 {
+				t.Fatal("wrong boundary", obs.Writes, obs.Replacements, obs.DirectorySyncs, pauses, cleanups)
+			}
+			check(t, m, tc.moved)
+			raw, err := os.ReadFile(st.Path(name))
+			var doc struct {
+				Version     int
+				Jobs, Trash []json.RawMessage
+			}
+			if err != nil || json.Unmarshal(raw, &doc) != nil || doc.Version != 2 || len(doc.Jobs) != 1-tc.moved || len(doc.Trash) != tc.moved {
+				t.Fatal("disk membership")
+			}
+			if left, err := filepath.Glob(filepath.Join(st.Root, ".job-meta.json.*.tmp")); err != nil || len(left) != 0 {
+				t.Fatal("temporary leak")
+			}
+			_, restarted, _ := open(t, raw)
+			check(t, restarted, tc.moved)
+			if tc.moved == 1 {
+				// A read-back after a lost reply must not resubmit the move.
+				again := frontendRequest(s, http.MethodGet, "/api/account-trash", nil, "synthetic-token")
+				if again.Code != 200 || !strings.Contains(again.Body.String(), "synthetic-move") {
+					t.Fatal("missing read-back")
+				}
+				duplicate := frontendRequest(s, http.MethodPost, "/api/jobs/delete-batch", map[string]any{"ids": []string{"synthetic-move"}}, "synthetic-token")
+				if duplicate.Code < 400 {
+					t.Fatal("repeated command accepted")
+				}
+			}
+			if obs.Writes != 2 || pauses != 1 || cleanups != 0 {
+				t.Fatal("duplicate effects")
+			}
+			t.Logf("verified fault=%s http=%d writes=%d replacements=%d syncs=%d live=%d archived=%d cleanups=0 restarts=1", tc.fault, reply.Code, obs.Writes, obs.Replacements, obs.DirectorySyncs, 1-tc.moved, tc.moved)
+		})
+	}
+}

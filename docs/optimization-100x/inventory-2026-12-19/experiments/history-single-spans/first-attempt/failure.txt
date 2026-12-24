@@ -1,0 +1,2 @@
+# tosub2-go-port/internal/replenish [tosub2-go-port/internal/replenish.test]
+sparse/internal/replenish/zz_audit_first_stream_overflow_test.go:195:32: idx.large.singleOnly undefined (type *runGroupTimes has no field or method singleOnly)

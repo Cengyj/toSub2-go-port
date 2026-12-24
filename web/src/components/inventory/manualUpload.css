@@ -24,6 +24,9 @@
 .inventory-upload-body .inventory-mapping input { width: 16px; min-height: 16px; height: 16px; padding: 0; }
 .inventory-upload-prompt, .inventory-upload-working { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; color: var(--text-secondary); font-size: 12px; }
 .inventory-upload-summary { font-size: 13px; }
+.inventory-upload-progress { display: grid; gap: 4px; padding: 10px 12px; border: 1px solid var(--border-color); border-radius: var(--radius-md); overflow-wrap: anywhere; font-size: 13px; }
+.inventory-upload-progress strong { font-weight: 550; }
+.inventory-upload-progress span { color: var(--text-secondary); font-size: 12px; }
 .inventory-upload-results { min-width: 0; overflow-wrap: anywhere; font-size: 12px; border: 1px solid var(--border-color); border-radius: var(--radius-md); }
 .inventory-upload-results li { min-width: 0; padding: 8px 10px; }
 .inventory-upload-results li + li { border-top: 1px solid var(--border-color); }

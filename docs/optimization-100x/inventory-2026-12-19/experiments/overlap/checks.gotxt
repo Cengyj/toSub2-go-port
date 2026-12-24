@@ -1,0 +1,100 @@
+package privatefile
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestOverlapTrial(t *testing.T) {
+	dir:=t.TempDir()
+	const n=641
+	expected:=make(map[string]Version,n)
+	for i:=range n {
+		name:=fmt.Sprintf("%064x.json",i)
+		path:=filepath.Join(dir,name)
+		if err:=os.WriteFile(path,[]byte("synthetic"),0600);err!=nil{t.Fatal(err)}
+		info,err:=os.Lstat(path)
+		if err!=nil{t.Fatal(err)}
+		expected[name]=VersionOf(info)
+	}
+	TrialMode(2)
+	defer TrialMode(0)
+	open:=func()*os.File{
+		f,err:=os.Open(dir)
+		if err!=nil{t.Fatal(err)}
+		return f
+	}
+	closeDir:=func(f *os.File) {
+		if trialBusy.Load(){ t.Fatal("reader still owns slot") }
+		if _,err:=f.Stat();err!=nil{ t.Fatal("caller descriptor closed early") }
+		if err:=f.Close();err!=nil{t.Fatal(err)}
+	}
+	f:=open()
+	seen:=map[string]bool{}
+	err:=WalkVersions(t.Context(),f,func(name []byte,v BulkVersion)error{
+		key:=string(name)
+		if seen[key]||!expected[key].Matches(v.Version){ return fmt.Errorf("reused or changed entry") }
+		seen[key]=true
+		return nil
+	})
+	closeDir(f)
+	if err!=nil||len(seen)!=n{t.Fatal("incomplete traversal",err,len(seen))}
+	stop:=errors.New("stop visit")
+	for _,at:=range []int{1,170,300,600} {
+		for _,cause:=range []string{"error","cancel","panic"} {
+			f=open()
+			ctx,cancel:=context.WithCancel(t.Context())
+			visits:=0
+			var recovered any
+			func() {
+				defer func(){recovered=recover()}()
+				err=WalkVersions(ctx,f,func(name []byte,v BulkVersion)error{
+					visits++
+					if visits==at {
+						switch cause{
+						case "error":return stop
+						case "cancel":cancel()
+						case "panic":panic(stop)
+						}
+					}
+					return ctx.Err()
+				})
+			}()
+			cancel()
+			closeDir(f)
+			if visits!=at || cause=="panic"&&recovered!=stop || cause!="panic"&&recovered!=nil || cause=="cancel"&&!errors.Is(err,context.Canceled) || cause=="error"&&!errors.Is(err,stop){
+				t.Fatalf("incorrect early exit %d %s %d %v %v",at,cause,visits,err,recovered)
+			}
+		}
+	}
+	ctx,cancel:=context.WithCancel(t.Context())
+	cancel()
+	f=open()
+	if err:=WalkVersions(ctx,f,nil);!errors.Is(err,context.Canceled){t.Fatal("cancel before read",err)}
+	closeDir(f)
+	f=open()
+	if err:=f.Close();err!=nil{t.Fatal(err)}
+	if err:=WalkVersions(t.Context(),f,nil);!errors.Is(err,ErrBulkUnsupported)||trialBusy.Load(){t.Fatal("failed syscall",err)}
+	// Nested scans cannot wait for a slot owned by the visitor's caller.
+	f=open()
+	var nested int
+	err=WalkVersions(t.Context(),f,func([]byte,BulkVersion)error{
+		g:=open()
+		defer g.Close()
+		err:=WalkVersions(t.Context(),g,func([]byte,BulkVersion)error{nested++; return nil})
+		if err!=nil{return err}
+		return stop
+	})
+	closeDir(f)
+	if !errors.Is(err,stop)||nested!=n{t.Fatal("busy fallback",err,nested)}
+	// Unsupported row types must discard the walk and return for fallback.
+	if err:=os.Mkdir(filepath.Join(dir,"synthetic-directory"),0700);err!=nil{t.Fatal(err)}
+	f=open()
+	err=WalkVersions(t.Context(),f,func([]byte,BulkVersion)error{return nil})
+	closeDir(f)
+	if !errors.Is(err,ErrBulkUnsupported){t.Fatal("unsupported directory entry accepted",err)}
+}

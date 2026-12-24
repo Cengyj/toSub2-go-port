@@ -1,0 +1,40 @@
+=== RUN   TestRunHistoryFirstLossAcrossTargets
+=== RUN   TestRunHistoryFirstLossAcrossTargets/32
+    run_span_pair_test.go:160: PAIR variant=sparse count=32 size=39219 single=true start=19219 end=19220 ordered=0 unique=0 repeated=0
+    run_span_pair_test.go:192: BODIES count=1
+    run_span_pair_test.go:160: PAIR variant=sparse count=32 size=39219 single=false start=19219 end=19221 ordered=0 unique=0 repeated=0
+    run_span_pair_test.go:192: BODIES count=2
+    run_span_pair_test.go:160: PAIR variant=sparse count=32 size=39219 single=false start=19219 end=19220 ordered=0 unique=0 repeated=0
+    run_span_pair_test.go:192: BODIES count=1
+    run_span_pair_test.go:160: PAIR variant=sparse count=32 size=39219 single=false start=19220 end=19221 ordered=0 unique=0 repeated=0
+    run_span_pair_test.go:192: BODIES count=1
+    run_span_pair_test.go:160: PAIR variant=sparse count=32 size=39220 single=true start=19220 end=19221 ordered=32 unique=32 repeated=0
+    run_span_pair_test.go:192: BODIES count=1
+    run_span_pair_test.go:160: PAIR variant=sparse count=32 size=39220 single=false start=19220 end=19222 ordered=32 unique=32 repeated=0
+    run_span_pair_test.go:192: BODIES count=2
+    run_span_pair_test.go:160: PAIR variant=sparse count=32 size=39220 single=false start=19220 end=19221 ordered=32 unique=32 repeated=0
+    run_span_pair_test.go:192: BODIES count=1
+    run_span_pair_test.go:160: PAIR variant=sparse count=32 size=39220 single=false start=19221 end=19222 ordered=32 unique=32 repeated=0
+    run_span_pair_test.go:192: BODIES count=1
+=== RUN   TestRunHistoryFirstLossAcrossTargets/4089
+    run_span_pair_test.go:160: PAIR variant=sparse count=4089 size=39219 single=true start=19219 end=19220 ordered=0 unique=0 repeated=0
+    run_span_pair_test.go:192: BODIES count=1
+    run_span_pair_test.go:160: PAIR variant=sparse count=4089 size=39219 single=false start=19219 end=19221 ordered=0 unique=0 repeated=0
+    run_span_pair_test.go:192: BODIES count=2
+    run_span_pair_test.go:160: PAIR variant=sparse count=4089 size=39219 single=false start=19219 end=19220 ordered=0 unique=0 repeated=0
+    run_span_pair_test.go:192: BODIES count=1
+    run_span_pair_test.go:160: PAIR variant=sparse count=4089 size=39219 single=false start=19220 end=19221 ordered=0 unique=0 repeated=0
+    run_span_pair_test.go:192: BODIES count=1
+    run_span_pair_test.go:160: PAIR variant=sparse count=4089 size=39220 single=true start=19220 end=19221 ordered=4089 unique=4089 repeated=0
+    run_span_pair_test.go:192: BODIES count=1
+    run_span_pair_test.go:160: PAIR variant=sparse count=4089 size=39220 single=false start=19220 end=19222 ordered=4089 unique=4089 repeated=0
+    run_span_pair_test.go:192: BODIES count=2
+    run_span_pair_test.go:160: PAIR variant=sparse count=4089 size=39220 single=false start=19220 end=19221 ordered=4089 unique=4089 repeated=0
+    run_span_pair_test.go:192: BODIES count=1
+    run_span_pair_test.go:160: PAIR variant=sparse count=4089 size=39220 single=false start=19221 end=19222 ordered=4089 unique=4089 repeated=0
+    run_span_pair_test.go:192: BODIES count=1
+--- PASS: TestRunHistoryFirstLossAcrossTargets (1.28s)
+    --- PASS: TestRunHistoryFirstLossAcrossTargets/32 (0.13s)
+    --- PASS: TestRunHistoryFirstLossAcrossTargets/4089 (1.15s)
+PASS
+ok  	tosub2-go-port/internal/replenish	1.619s

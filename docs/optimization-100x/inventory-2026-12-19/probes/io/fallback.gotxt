@@ -1,0 +1,88 @@
+// Dedicated workload for the explicit-I/O counter, separate from timed tests.
+package replenish
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+
+	"tosub2-go-port/internal/privatefile"
+)
+
+func TestAuditFallback(t *testing.T) {
+	for _, name := range []string{"exact", "whitespace", "corrupt", "missing", "wrong-mode", "unreadable-journal", "directory-fallback"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			r := historyRun(3)
+			s := historyService(t, t.TempDir())
+			last := s.path(r.Target, "last")
+			path := s.runPath(r.Target, r.OperationID)
+			raw, err := json.Marshal(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeHistoryRun(t, s, r)
+			if err := commit(ctx, last, r); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.recentRun(ctx, r.Target, false); err != nil {
+				t.Fatal(err)
+			}
+			wantHint := int64(len(raw))
+			var setupErr error
+			switch name {
+			case "whitespace":
+				setupErr = privatefile.Write(ctx, last, append(raw, '\n'))
+				wantHint++
+			case "corrupt":
+				setupErr = privatefile.Write(ctx, last, []byte("{"))
+				wantHint = 1
+			case "missing":
+				setupErr = os.Remove(last)
+				wantHint = 0
+			case "wrong-mode":
+				setupErr = os.Chmod(last, 0644)
+				wantHint = 0
+			case "unreadable-journal":
+				setupErr = os.Chmod(path, 0644)
+			case "directory-fallback":
+				setupErr = os.Mkdir(filepath.Join(filepath.Dir(path), "non-journal"), 0700)
+			}
+			if setupErr != nil {
+				t.Fatal(setupErr)
+			}
+			privatefile.AuditBegin()
+			got, err := s.recentRun(ctx, r.Target, false)
+			groups := privatefile.AuditEnd()
+			j, h := groups["runs"], groups["control_other"]
+			t.Logf("runs reads=%d bytes=%d sync=%d bulk=%d dirList=%d last reads=%d bytes=%d open=%d fstat=%d", j["content_reads"], j["read_bytes"], j["dir_sync"], j["bulk_calls"], j["directory_lists"], h["content_reads"], h["read_bytes"], h["open"], h["fstat"])
+			if name == "unreadable-journal" {
+				if !errors.Is(err, ErrStorage) || j["content_reads"] != 0 || j["fstat"] < 2 {
+					t.Fatal("unverified journal accepted", err, j)
+				}
+				return
+			}
+			if err != nil || got.OperationID != r.OperationID || !got.FinishedAt.Equal(r.FinishedAt) {
+				t.Fatal("lost journal", err)
+			}
+			if j["content_reads"] < 1 || j["read_bytes"] != j["content_reads"]*int64(len(raw)) || h["read_bytes"] != wantHint {
+				t.Fatal("missing or duplicated file body", j, h)
+			}
+			if (wantHint == 0 && h["content_reads"] != 0) || (wantHint > 0 && h["content_reads"] != 1) {
+				t.Fatal("wrong hint reads", h)
+			}
+			if h["lstat"] < 1 || (name != "missing" && (h["open"] != 1 || h["fstat"] != 2)) {
+				t.Fatal("missing hint verification", h)
+			}
+			if (name == "missing" || name == "corrupt" || name == "wrong-mode") && j["dir_sync"] != 1 {
+				t.Fatal("missing fallback directory sync", j)
+			}
+			if name == "directory-fallback" && runtime.GOOS == "darwin" && (j["bulk_calls"] < 1 || j["directory_lists"] < 1 || j["directory_names"] < 2) {
+				t.Fatal("missing fallback list", j)
+			}
+		})
+	}
+}

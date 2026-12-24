@@ -63,7 +63,7 @@ export function useConsoleConnection(){const state=actual();useEffect(()=>{const
 	for _, test := range []struct {
 		width int
 		theme string
-	}{{1440, "light"}, {390, "dark"}} {
+	}{{1440, "light"}, {1280, "dark"}, {390, "dark"}, {320, "light"}} {
 		t.Run(fmt.Sprintf("%d/%s", test.width, test.theme), func(t *testing.T) {
 			for _, scenario := range []string{"commands", "navigation"} {
 				t.Run(scenario, func(t *testing.T) {
@@ -85,7 +85,7 @@ func verifyAccountCommandsBrowser(t *testing.T, assets map[string][]byte, width 
 	}, 1)
 	jobs := []map[string]any{}
 	for _, id := range []string{"first", "second"} {
-		jobs = append(jobs, map[string]any{"id": id, "email": id + "@example.invalid", "status": "completed", "canForceRelogin": true, "canResetTotp": true, "canDownload": true, "authorizationMethod": "chatgpt"})
+		jobs = append(jobs, map[string]any{"id": id, "email": id + "@example.invalid", "createdAt": "2026-12-18T10:00:00.123456789Z", "lastOperationAt": "2026-12-19T10:00:00.123456789Z", "status": "completed", "canForceRelogin": true, "canResetTotp": true, "canDownload": true, "authorizationMethod": "chatgpt"})
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'")
@@ -114,7 +114,13 @@ func verifyAccountCommandsBrowser(t *testing.T, assets map[string][]byte, width 
 		case "GET /api/bootstrap":
 			write(map[string]any{"token": "A", "features": map[string]bool{"sub2apiUpload": true, "bulkActions": true, "forceRelogin": true, "totpReset": true, "cancelAll": true, "credentialInventory": true}})
 		case "GET /api/inventory/items":
-			write(map[string]any{"items": []any{}, "total": 0, "counts": map[string]int{}})
+			write(map[string]any{"items": []any{}, "total": 0, "counts": map[string]int{}, "page": 1, "pageSize": 25})
+		case "GET /api/inventory/automatic-target":
+			write(replenish.AutomaticTarget{})
+		case "GET /api/pool-monitor":
+			write(map[string]any{"mode": "inventory", "inventoryTarget": "cpa", "inventoryTargetRevision": 0,
+				"target": "sub2api", "revision": 1, "enabled": false, "configured": false, "running": false,
+				"intervalMinutes": 5, "cooldownMinutes": 5, "excludedPlanTypes": []string{}})
 		case "GET /api/inventory/targets/cpa", "GET /api/inventory/targets/sub2api":
 			write(replenish.Status{Policy: replenish.DefaultPolicy()})
 		case "GET /api/jobs":
@@ -122,7 +128,7 @@ func verifyAccountCommandsBrowser(t *testing.T, assets map[string][]byte, width 
 			// enables the independent global cancellation command.
 			write(map[string]any{"jobs": jobs, "selection": jobs, "stats": map[string]int{"active": 0, "queued": 1, "completed": 2}})
 		case "GET /api/account-insights/settings":
-			write(map[string]any{"enabled": false, "automatic": false, "intervalMinutes": 5, "revision": 1})
+			write(map[string]any{"schemaVersion": 1, "enabled": false, "automatic": false, "intervalMinutes": 5, "revision": 1, "includeResetCredits": false, "excludedAccountIds": []string{}})
 		case "GET /api/account-insights":
 			write(map[string]any{"snapshots": map[string]any{}})
 		case "GET /api/account-insights/status":
@@ -165,10 +171,11 @@ func verifyAccountCommandsBrowser(t *testing.T, assets map[string][]byte, width 
 		case "POST /api/jobs/relogin-batch", "POST /api/sub2api/upload", "POST /api/jobs/batch":
 			kind := map[string]string{"/api/jobs/relogin-batch": "relogin", "/api/sub2api/upload": "upload", "/api/jobs/batch": "import"}[r.URL.Path]
 			var body struct {
-				IDs  []string `json:"ids"`
-				Text string   `json:"text"`
+				IDs      []string                `json:"ids"`
+				Accounts accountCommandSelection `json:"accounts"`
+				Text     string                  `json:"text"`
 			}
-			if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&body) != nil || r.Header.Get("x-console-token") != "A" || kind != "import" && strings.Join(body.IDs, ",") != "first,second" && strings.Join(body.IDs, ",") != "second,first" {
+			if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&body) != nil || kind == "upload" && len(body.Accounts) != 2 || r.Header.Get("x-console-token") != "A" || kind != "import" && strings.Join(body.IDs, ",") != "first,second" && strings.Join(body.IDs, ",") != "second,first" {
 				mu.Lock()
 				unexpected = append(unexpected, "wrong request scope/token: "+kind)
 				mu.Unlock()
@@ -311,6 +318,8 @@ async function openPage(label) {
    await waitFor(()=>one('#main-navigation[aria-modal="true"]'), "mobile navigation did not open");
  }
  one('#main-navigation button[title="'+label+'"]').click();
+ await waitFor(()=>one('.topbar h1').innerText === label || button("放弃更改并离开"), "navigation did not settle");
+ if (button("放弃更改并离开")) button("放弃更改并离开").click();
  await waitFor(()=>one('.topbar h1').innerText === label, "failed to switch to " + label);
 }
 async function checkNavigationFeedback() {
@@ -323,8 +332,8 @@ async function checkNavigationFeedback() {
  await submitTotp();
  await waitFor(()=>feedback("status", receipt), "accepted TOTP not acknowledged on accounts");
  require(!feedback("alert", mailError), "background mail error leaked into accounts");
- await openPage("凭证管理");
- await waitFor(()=>one('#inventory-panel-stock .stock-empty h3'), "inventory did not load");
+ await openPage("号池监控");
+ await waitFor(()=>one('.monitor-inventory-workspace'), "inventory did not load");
  require(!feedback("status", receipt), "completed TOTP receipt leaked into inventory");
  await openPage("账号管理");
  require(feedback("status", receipt), "original TOTP receipt missing when returning to accounts");
@@ -334,22 +343,29 @@ async function checkNavigationFeedback() {
  await submitTotp();
  await waitFor(()=>held.has("totp"), "second TOTP response was not held");
  // During modal submission a browser history/address change can still switch routes.
- location.hash = "inventory";
- await waitFor(()=>one('#inventory-panel-stock .stock-empty h3'), "inventory stock did not load during TOTP submission");
+ location.hash = "monitor";
+ await waitFor(()=>one('.monitor-inventory-workspace'), "inventory stock did not load during TOTP submission");
  require(!visible(totpDialog()), "pending account dialog covers inventory");
- one("#inventory-tab-policies").click();
- const target = await waitFor(()=>one('select[aria-label="管理目标"]'), "inventory target selector missing");
+ location.hash = "monitor";
+ await waitFor(()=>one('.monitor-inventory-workspace'), "unified credential policy did not load");
+ const targetGroup = await waitFor(()=>one('[role="radiogroup"][aria-label="目标服务"]'), "unified target group missing");
+ require(targetGroup.querySelectorAll('input[type="radio"][name="pool-monitor-target"]').length === 2 && !one('select[aria-label="目标服务"]'), "duplicate or incomplete target controls");
+ const target = await waitFor(()=>targetGroup.querySelector('input[type="radio"][name="pool-monitor-target"]:checked:enabled'), "unified target selection missing");
  target.focus();
  require(document.activeElement === target, "hidden account dialog retained keyboard focus on inventory");
  const save = Storage.prototype.setItem;
+ let inventoryWrites = 0;
  Storage.prototype.setItem = function(key, value) {
+   if (key === "tosub2.inventory-target-v1") inventoryWrites++;
    if (key === "tosub2.inventory-target-v1" || key === "tosub2.console.theme") throw new DOMException("Synthetic storage failure", "QuotaExceededError");
    return save.call(this, key, value);
  };
  try {
-   target.value = "sub2api";
-   target.dispatchEvent(new Event("change", {bubbles:true}));
-   await waitFor(()=>feedback("status", preferenceWarning), "inventory preference warning missing");
+   const destination = await waitFor(()=>targetGroup.querySelector('input[type="radio"][name="pool-monitor-target"][value="sub2api"]:enabled'), "inventory destination unavailable");
+   destination.focus();
+   destination.click();
+   await waitFor(()=>targetGroup.querySelector('input[type="radio"][name="pool-monitor-target"]:checked')?.value === "sub2api", "inventory view did not change");
+   require(!inventoryWrites && !feedback("status", preferenceWarning), "browsing wrote the separate inventory preference");
    const theme = one('select[aria-label="外观主题"]');
    theme.value = "auto";
    theme.dispatchEvent(new Event("change", {bubbles:true}));
@@ -357,7 +373,7 @@ async function checkNavigationFeedback() {
  } finally { Storage.prototype.setItem = save; }
  await release("totp");
  await waitFor(()=>!sessionStorage.getItem("tosub2.totp-intent.first"), "late TOTP receipt was not consumed");
- require(feedback("status", preferenceWarning) && !feedback("status", receipt), "late TOTP receipt replaced inventory feedback");
+ require(!feedback("status", preferenceWarning) && !feedback("status", receipt) && feedback("status", themeWarning), "late TOTP receipt leaked onto inventory or replaced global feedback");
  await openPage("账号管理");
  await waitFor(()=>feedback("status", receipt), "late TOTP receipt missing on accounts");
  require(!feedback("status", preferenceWarning), "inventory warning leaked into accounts");
@@ -368,24 +384,24 @@ async function checkNavigationFeedback() {
  await openPage("账号管理");
  require(feedback("status", receipt) && !feedback("alert", mailError), "return from settings lost account receipt or leaked mail error");
 
- one('input[aria-label="选择当前页全部任务"]').click();
+ one('input[aria-label="选择当前页全部记录"]').click();
  await waitFor(()=>selected("first").checked && selected("second").checked, "account selection missing");
  await submitCancelAll();
  await waitFor(()=>held.has("cancel"), "cancellation response was not held");
- await openPage("凭证管理");
+ await openPage("号池监控");
  await release("cancel");
  // The originating account section stays mounted while hidden. Its toolbar becomes
  // available again when the pending cancellation has processed its invalid response.
  await waitFor(()=>!button("重登授权").disabled, "late cancellation error was not consumed");
- require(!feedback("alert", commandError) && feedback("status", preferenceWarning), "delayed account error leaked into inventory or cleared its warning");
+ require(!feedback("alert", commandError) && !feedback("status", preferenceWarning) && feedback("status", themeWarning), "delayed account error leaked into inventory or cleared global feedback");
  await openPage("账号管理");
  await waitFor(()=>feedback("alert", commandError), "late cancellation error missing on accounts");
  require(selected("first").checked && selected("second").checked, "navigation cleared original selection");
 
  await submitTotp();
  await waitFor(()=>held.has("totp"), "failed TOTP response was not held");
- location.hash = "inventory";
- await waitFor(()=>one("#inventory-tab-policies"), "inventory did not open during rejected TOTP submission");
+ location.hash = "monitor";
+ await waitFor(()=>one('.monitor-inventory-workspace'), "inventory did not open during rejected TOTP submission");
  await release("totp");
  await waitFor(()=>!button("重登授权").disabled, "failed TOTP response was not consumed");
  const rejection = "合成账号已有进行中的 2FA 操作";
@@ -400,7 +416,7 @@ async function checkNavigationFeedback() {
    await fetch("/capture",{method:"POST",body:JSON.stringify({ok:true})});
    return;
  }
- one('input[aria-label="选择当前页全部任务"]').click();await sleep();await openRelogin();await submitRelogin();
+ one('input[aria-label="选择当前页全部记录"]').click();await sleep();await openRelogin();await submitRelogin();
  await waitFor(()=>!dialog()&&document.body.textContent.includes("结果待核实"),"partial batch result not presented");require(!selected("first").checked&&selected("second").checked,"partial receipt lost an unconfirmed selection");await ledger("relogin",1);
  selected("first").click();await sleep();one('button[aria-label="上传 Sub2API"]').click();await ledger("upload",1);
  selected("first").click();await sleep();selected("first").click();await sleep();

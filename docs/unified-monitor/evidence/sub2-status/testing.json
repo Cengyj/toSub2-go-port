@@ -1,0 +1,81 @@
+{
+  "platform": "macOS arm64",
+  "go": "1.27.4",
+  "GOMAXPROCS": 2,
+  "checks": [
+    {
+      "command": "go test -race -count=1 -p 1 -timeout 12m -v ./internal/sub2api ./internal/application ./internal/inventoryremote",
+      "results": [
+        {
+          "passed": 191,
+          "skipped": [],
+          "topLevel": 62,
+          "package": "sub2api"
+        },
+        {
+          "passed": 298,
+          "skipped": [],
+          "topLevel": 107,
+          "package": "application"
+        },
+        {
+          "passed": 255,
+          "skipped": [
+            "TestIsolatedReleaseFixture",
+            "TestIsolatedReleaseReady"
+          ],
+          "topLevel": 47,
+          "package": "inventoryremote"
+        }
+      ]
+    },
+    {
+      "command": "go test -race -p 1 -count=1 -timeout 25m -v -skip 'InBrowser$' -run '^Test(Frontend|.*Sub2|.*Upload|.*Relogin|.*Scoped|.*Scheduling)' ./internal/console ./internal/replenish",
+      "results": [
+        {
+          "passed": 1215,
+          "skipped": [],
+          "topLevel": 707,
+          "frontendPasses": 1055,
+          "package": "console"
+        },
+        {
+          "passed": 259,
+          "skipped": [],
+          "topLevel": 65,
+          "frontendPasses": 0,
+          "package": "replenish"
+        }
+      ]
+    },
+    {
+      "command": "go test -p 1 -count=1 -v -timeout 18m -parallel 1 -run '^TestFrontend(ManualUpload|AccountCommands|JobLogProgress|MonitorOverview|UnifiedMonitor|InventoryProtocol)InBrowser$' ./internal/console -args -upload-browser \"$CHROME\"",
+      "results": [
+        {
+          "passed": 42,
+          "skipped": [],
+          "topLevel": 6,
+          "scenarios": {
+            "TestFrontendAccountCommandsInBrowser": 8,
+            "TestFrontendInventoryProtocolInBrowser": 19,
+            "TestFrontendJobLogProgressInBrowser": 3,
+            "TestFrontendMonitorOverviewInBrowser": 3,
+            "TestFrontendUnifiedMonitorInBrowser": 3,
+            "TestFrontendManualUploadInBrowser": 6
+          },
+          "package": "console"
+        }
+      ]
+    }
+  ],
+  "passedCommands": [
+    "make frontend",
+    "go run ./cmd/build-web -check",
+    "go vet -p 1 ./...",
+    "git diff --check"
+  ],
+  "racePassed": 2218,
+  "chromePassed": 42,
+  "failures": 0,
+  "raceReports": 0
+}

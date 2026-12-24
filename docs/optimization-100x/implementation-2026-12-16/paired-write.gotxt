@@ -1,0 +1,117 @@
+package replenish
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"testing"
+	"time"
+
+	"tosub2-go-port/internal/privatefile"
+)
+
+// Only the writer publishes. Each reader observes exactly the same new
+// generation once. Check the entire page outside the measured method.
+func TestSharedPublication(t *testing.T) {
+	root := os.Getenv("PAIR_ROOT")
+	mode := os.Getenv("PAIR_MODE")
+	limit, err := strconv.Atoi(os.Getenv("PAIR_LIMIT"))
+	if err != nil || limit != 120 && limit != 160 {
+		t.Fatal("invalid sample size")
+	}
+	writer := os.Getenv("PAIR_ROLE") == "writer"
+	if !filepath.IsAbs(root) || mode != "off-page" && mode != "reorder" && mode != "append" {
+		t.Fatal("invalid fixture")
+	}
+	s := historyService(t, root)
+	const target = "sub2api"
+	const n = 16385
+	if writer {
+		if err := os.MkdirAll(s.runDir(target), 0700); err != nil {
+			t.Fatal(err)
+		}
+		for i := range n {
+			r := historyRun(i)
+			if i == 0 {
+				r.Results = []UploadResult{{ID: "fixture", OperationID: "child-synthetic", Code: "plan_ready"}}
+			}
+			data, err := json.Marshal(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f, err := os.OpenFile(s.runPath(target, r.OperationID), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			size, err := f.Write(data)
+			if closeErr := f.Close(); size != len(data) || err != nil || closeErr != nil {
+				t.Fatal("incomplete seed", err, closeErr)
+			}
+		}
+	}
+	observe := func(count int, top *Run) int64 {
+		start := time.Now()
+		rows, total, err := s.Runs(target, "", 1, 15)
+		elapsed := time.Since(start).Nanoseconds()
+		want := make([]Run, 15)
+		next := count - 1
+		for i := range want {
+			if top != nil && i == 0 {
+				want[i] = *top
+			} else {
+				want[i] = historyRun(next)
+				next--
+			}
+		}
+		if err != nil || total != count || !reflect.DeepEqual(rows, want) {
+			t.Fatal("page changed", err)
+		}
+		return elapsed
+	}
+	var warm int64
+	if !writer {
+		warm = observe(n, nil)
+		if s.history[target] == nil {
+			t.Fatal("no index")
+		}
+	}
+	fmt.Println("ready", warm)
+	sc := bufio.NewScanner(os.Stdin)
+	i := 0
+	for sc.Scan() {
+		i++
+		if sc.Text() != strconv.Itoa(i) || i > limit {
+			t.Fatal("out of order")
+		}
+		r, count := historyRun(11), n
+		r.Planned = i
+		var top *Run
+		if mode == "append" {
+			count += i
+			r = historyRun(count - 1)
+		} else if mode == "reorder" && i%2 == 1 {
+			r.At = historyRun(n + i).At
+			top = &r
+		}
+		if writer {
+			b, err := json.Marshal(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now()
+			if err := privatefile.Write(t.Context(), s.runPath(target, r.OperationID), b); err != nil {
+				t.Fatal(err)
+			}
+			fmt.Println("published", time.Since(start).Nanoseconds())
+		} else {
+			fmt.Println("page", observe(count, top))
+		}
+	}
+	if i != limit || sc.Err() != nil {
+		t.Fatal("incomplete series")
+	}
+}

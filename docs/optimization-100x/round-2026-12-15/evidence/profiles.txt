@@ -1,0 +1,1348 @@
+==== pre-profile.txt ====
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/replenish
+cpu: Apple M6
+BenchmarkLocalRunHistoryPage/rows-10000-12         	      25	 198334953 ns/op	 191697084 p50-ns	 244047542 p95-ns	91037732 B/op	  850308 allocs/op
+PASS
+ok  	tosub2-go-port/internal/replenish	6.544s
+
+==== pre-cpu.txt ====
+File: prehistory.test
+Type: cpu
+Time: 2026-12-15 20:02:49 CST
+Duration: 6.15s, Total samples = 5.86s (95.35%)
+Showing nodes accounting for 5.72s, 97.61% of 5.86s total
+Dropped 70 nodes (cum <= 0.03s)
+Showing top 60 nodes out of 113
+      flat  flat%   sum%        cum   cum%
+     5.29s 90.27% 90.27%      5.29s 90.27%  syscall.rawsyscalln
+     0.12s  2.05% 92.32%      0.12s  2.05%  runtime.pthread_cond_wait
+     0.09s  1.54% 93.86%      0.09s  1.54%  runtime.madvise
+     0.06s  1.02% 94.88%      0.06s  1.02%  runtime.pthread_kill
+     0.06s  1.02% 95.90%      0.06s  1.02%  runtime.usleep
+     0.05s  0.85% 96.76%      0.05s  0.85%  runtime.pthread_cond_signal
+     0.05s  0.85% 97.61%      0.05s  0.85%  runtime.typePointers.next
+         0     0% 97.61%      0.03s  0.51%  encoding/json.Unmarshal
+         0     0% 97.61%      0.03s  0.51%  encoding/json/v2.Unmarshal
+         0     0% 97.61%      0.03s  0.51%  encoding/json/v2.makeStructArshaler.func3
+         0     0% 97.61%      0.03s  0.51%  encoding/json/v2.unmarshalDecode
+         0     0% 97.61%      0.07s  1.19%  internal/poll.(*FD).Close
+         0     0% 97.61%      0.15s  2.56%  internal/poll.(*FD).Fstat
+         0     0% 97.61%      0.15s  2.56%  internal/poll.(*FD).Fstat.func1 (inline)
+         0     0% 97.61%      0.32s  5.46%  internal/poll.(*FD).Read
+         0     0% 97.61%      0.05s  0.85%  internal/poll.(*FD).Write
+         0     0% 97.61%      0.07s  1.19%  internal/poll.(*FD).decref
+         0     0% 97.61%      0.07s  1.19%  internal/poll.(*FD).destroy
+         0     0% 97.61%      0.07s  1.19%  internal/poll.(*SysFile).destroy (inline)
+         0     0% 97.61%      0.15s  2.56%  internal/poll.ignoringEINTR (inline)
+         0     0% 97.61%      0.37s  6.31%  internal/poll.ignoringEINTRIO (inline)
+         0     0% 97.61%      0.35s  5.97%  internal/syscall/unix.Unlinkat (inline)
+         0     0% 97.61%      0.32s  5.46%  io.(*LimitedReader).Read
+         0     0% 97.61%      0.32s  5.46%  io.ReadAll
+         0     0% 97.61%      0.09s  1.54%  os.(*File).Close (partial-inline)
+         0     0% 97.61%      0.32s  5.46%  os.(*File).Read
+         0     0% 97.61%      0.10s  1.71%  os.(*File).ReadDir
+         0     0% 97.61%      0.15s  2.56%  os.(*File).Stat
+         0     0% 97.61%      0.05s  0.85%  os.(*File).Write
+         0     0% 97.61%      0.32s  5.46%  os.(*File).read (inline)
+         0     0% 97.61%      0.10s  1.71%  os.(*File).readdir
+         0     0% 97.61%      0.05s  0.85%  os.(*File).write (inline)
+         0     0% 97.61%      0.09s  1.54%  os.(*file).close
+         0     0% 97.61%      1.44s 24.57%  os.Lstat
+         0     0% 97.61%      2.42s 41.30%  os.Open
+         0     0% 97.61%      2.79s 47.61%  os.OpenFile
+         0     0% 97.61%      0.13s  2.22%  os.ReadDir
+         0     0% 97.61%      0.35s  5.97%  os.RemoveAll
+         0     0% 97.61%      0.45s  7.68%  os.WriteFile
+         0     0% 97.61%      4.58s 78.16%  os.ignoringEINTR (inline)
+         0     0% 97.61%      1.44s 24.57%  os.lstatNolog
+         0     0% 97.61%      1.44s 24.57%  os.lstatNolog.func1 (inline)
+         0     0% 97.61%      2.79s 47.61%  os.open (inline)
+         0     0% 97.61%      2.79s 47.61%  os.openFileNolog
+         0     0% 97.61%      2.79s 47.61%  os.openFileNolog.func1 (inline)
+         0     0% 97.61%      0.35s  5.97%  os.removeAll
+         0     0% 97.61%      0.35s  5.97%  os.removeAllFrom
+         0     0% 97.61%      0.35s  5.97%  os.removefileat (inline)
+         0     0% 97.61%      0.35s  5.97%  os.removefileat.func1 (inline)
+         0     0% 97.61%      0.08s  1.37%  runtime.(*gcControllerState).enlistWorker
+         0     0% 97.61%      0.08s  1.37%  runtime.(*mheap).alloc.func1
+         0     0% 97.61%      0.08s  1.37%  runtime.(*mheap).allocSpan
+         0     0% 97.61%      0.03s  0.51%  runtime.bulkBarrierPreWriteSrcOnly
+         0     0% 97.61%      0.15s  2.56%  runtime.findRunnable
+         0     0% 97.61%      0.04s  0.68%  runtime.gcBgMarkWorker
+         0     0% 97.61%      0.16s  2.73%  runtime.gcBgMarkWorker.func2
+         0     0% 97.61%      0.16s  2.73%  runtime.gcDrain
+         0     0% 97.61%      0.08s  1.37%  runtime.gcDrainMarkWorkerDedicated (inline)
+         0     0% 97.61%      0.08s  1.37%  runtime.gcDrainMarkWorkerIdle (inline)
+         0     0% 97.61%      0.03s  0.51%  runtime.growslice
+
+==== pre-cpu-list.txt ====
+Total: 5.86s
+ROUTINE ======================== tosub2-go-port/internal/replenish.(*Service).Runs in <workspace>/internal/replenish/storage.go
+         0      4.58s (flat, cum) 78.16% of Total
+         .          .    321:func (s *Service) Runs(t, id string, page, size int) ([]Run, int, error) {
+         .          .    322:	rows := []Run{}
+         .          .    323:	if page < 1 || size < 1 || size > 100 || page > 1000000 || t != "" && !validTarget(t) || id != "" && !ValidID(id) {
+         .          .    324:		return nil, 0, ErrPolicy
+         .          .    325:	}
+         .          .    326:	for _, name := range []string{"cpa", "sub2api"} {
+         .          .    327:		if t != "" && t != name {
+         .          .    328:			continue
+         .          .    329:		}
+         .          .    330:		if id != "" {
+         .          .    331:			r, e := s.readRun(name, id)
+         .          .    332:			if e == nil {
+         .          .    333:				rows = append(rows, r)
+         .          .    334:				continue
+         .          .    335:			} else if !errors.Is(e, os.ErrNotExist) {
+         .          .    336:				return nil, 0, e
+         .          .    337:			}
+         .          .    338:		}
+         .      130ms    339:		entries, e := os.ReadDir(s.runDir(name))
+         .          .    340:		if errors.Is(e, os.ErrNotExist) {
+         .          .    341:			continue
+         .          .    342:		}
+         .          .    343:		if e != nil {
+         .          .    344:			return nil, 0, ErrStorage
+         .          .    345:		}
+         .          .    346:		for _, entry := range entries {
+         .          .    347:			base := strings.TrimSuffix(entry.Name(), ".json")
+         .          .    348:			if base == entry.Name() || !ValidID(base) {
+         .          .    349:				continue
+         .          .    350:			}
+         .          .    351:			// A per-account upload has its own operation ID inside the
+         .          .    352:			// original run. A later run can mention it in ReceiptChecks.
+         .          .    353:			if id != "" {
+         .          .    354:				r, err := s.loadRun(name, base)
+         .          .    355:				if err != nil {
+         .          .    356:					return nil, 0, err
+         .          .    357:				}
+         .          .    358:				if !r.ownsUploadOperation(id) {
+         .          .    359:					continue
+         .          .    360:				}
+         .          .    361:			}
+         .      4.42s    362:			r, err := s.readRun(name, base)
+         .          .    363:			if err != nil {
+         .          .    364:				return nil, 0, ErrStorage
+         .          .    365:			}
+         .       30ms    366:			rows = append(rows, r)
+         .          .    367:		}
+         .          .    368:	}
+         .          .    369:	sort.Slice(rows, func(i, j int) bool { return rows[i].At.After(rows[j].At) })
+         .          .    370:	start := min((page-1)*size, len(rows))
+         .          .    371:	pageRows := rows[start:min(start+size, len(rows))]
+
+==== pre-mem.txt ====
+File: prehistory.test
+Type: alloc_space
+Time: 2026-12-15 20:02:55 CST
+Showing nodes accounting for 2212.39MB, 98.40% of 2248.30MB total
+Dropped 89 nodes (cum <= 11.24MB)
+      flat  flat%   sum%        cum   cum%
+  794.69MB 35.35% 35.35%  2218.89MB 98.69%  tosub2-go-port/internal/replenish.(*Service).Runs
+  320.72MB 14.26% 49.61%   560.23MB 24.92%  tosub2-go-port/internal/authmaterial.inspectValue
+  167.61MB  7.46% 57.07%  1381.50MB 61.45%  tosub2-go-port/internal/replenish.(*Service).loadRun
+  126.06MB  5.61% 62.67%   126.06MB  5.61%  io.ReadAll
+  112.52MB  5.00% 67.68%   114.02MB  5.07%  encoding/json/jsontext.(*decoderState).fetch
+  107.50MB  4.78% 72.46%   302.52MB 13.46%  encoding/json.(*Decoder).Token
+  105.52MB  4.69% 77.15%   105.52MB  4.69%  os.(*File).Stat
+      76MB  3.38% 80.53%       76MB  3.38%  encoding/json/jsontext.Token.String (inline)
+   74.51MB  3.31% 83.85%    74.51MB  3.31%  syscall.ByteSliceFromString
+   71.02MB  3.16% 87.01%    71.02MB  3.16%  encoding/json/jsontext.NewDecoder (inline)
+   68.51MB  3.05% 90.05%    68.51MB  3.05%  internal/bytealg.MakeNoZero
+   46.51MB  2.07% 92.12%    81.01MB  3.60%  os.lstatNolog
+   29.50MB  1.31% 93.43%    29.50MB  1.31%  os.newFile
+   28.50MB  1.27% 94.70%    28.50MB  1.27%  encoding/json/v2.JoinOptions (inline)
+   26.20MB  1.17% 95.87%    42.20MB  1.88%  os.(*File).readdir
+      18MB   0.8% 96.67%    89.02MB  3.96%  encoding/json.NewDecoder
+      16MB  0.71% 97.38%       16MB  0.71%  os.newUnixDirent
+   12.50MB  0.56% 97.94%    12.50MB  0.56%  bytes.NewReader (inline)
+       6MB  0.27% 98.20%  2239.40MB 99.60%  tosub2-go-port/internal/replenish.BenchmarkLocalRunHistoryPage.func1
+    4.50MB   0.2% 98.40%    73.01MB  3.25%  tosub2-go-port/internal/replenish.(*Service).runPath
+         0     0% 98.40%    28.50MB  1.27%  encoding/json.(*Decoder).UseNumber
+         0     0% 98.40%   119.02MB  5.29%  encoding/json/jsontext.(*Decoder).ReadToken (inline)
+         0     0% 98.40%   119.02MB  5.29%  encoding/json/jsontext.(*decoderState).ReadToken
+         0     0% 98.40%    32.50MB  1.45%  encoding/json/jsontext.(*decoderState).consumeString
+         0     0% 98.40%    81.52MB  3.63%  encoding/json/jsontext.(*decoderState).consumeWhitespace
+         0     0% 98.40%    42.20MB  1.88%  os.(*File).ReadDir
+         0     0% 98.40%    81.01MB  3.60%  os.Lstat
+         0     0% 98.40%    67.01MB  2.98%  os.Open
+         0     0% 98.40%    69.51MB  3.09%  os.OpenFile
+         0     0% 98.40%    42.20MB  1.88%  os.ReadDir
+         0     0% 98.40%    74.51MB  3.31%  os.ignoringEINTR (inline)
+         0     0% 98.40%    34.50MB  1.53%  os.lstatNolog.func1 (inline)
+         0     0% 98.40%    40.01MB  1.78%  os.open (inline)
+         0     0% 98.40%    69.51MB  3.09%  os.openFileNolog
+         0     0% 98.40%    40.01MB  1.78%  os.openFileNolog.func1 (inline)
+         0     0% 98.40%    68.51MB  3.05%  path/filepath.Join (inline)
+         0     0% 98.40%    68.51MB  3.05%  path/filepath.join
+         0     0% 98.40%    68.51MB  3.05%  strings.(*Builder).Grow
+         0     0% 98.40%    68.51MB  3.05%  strings.(*Builder).grow
+         0     0% 98.40%    68.51MB  3.05%  strings.Join
+         0     0% 98.40%    74.51MB  3.31%  syscall.BytePtrFromString (inline)
+         0     0% 98.40%    34.50MB  1.53%  syscall.Lstat
+         0     0% 98.40%    40.01MB  1.78%  syscall.Open
+         0     0% 98.40%  2239.90MB 99.63%  testing.(*B).run1.func1
+         0     0% 98.40%  2239.90MB 99.63%  testing.(*B).runN
+         0     0% 98.40%   753.27MB 33.50%  tosub2-go-port/internal/authmaterial.ValidateUnambiguousJSON (inline)
+         0     0% 98.40%   753.27MB 33.50%  tosub2-go-port/internal/authmaterial.inspectDocument
+         0     0% 98.40%   753.27MB 33.50%  tosub2-go-port/internal/authmaterial.inspectJSON (inline)
+         0     0% 98.40%    52.51MB  2.34%  tosub2-go-port/internal/privatefile.Verify
+         0     0% 98.40%    52.51MB  2.34%  tosub2-go-port/internal/privatefile.verifyPrivate
+         0     0% 98.40%  1381.50MB 61.45%  tosub2-go-port/internal/replenish.(*Service).readRun
+         0     0% 98.40%       30MB  1.33%  tosub2-go-port/internal/replenish.(*Service).runDir (inline)
+         0     0% 98.40%  2218.89MB 98.69%  tosub2-go-port/internal/replenish.BenchmarkLocalRunHistoryPage.func1.2
+         0     0% 98.40%  1143.88MB 50.88%  tosub2-go-port/internal/replenish.read
+         0     0% 98.40%  1143.88MB 50.88%  tosub2-go-port/internal/replenish.readWithInfo (inline)
+         0     0% 98.40%  1143.88MB 50.88%  tosub2-go-port/internal/replenish.readWithInfoOpen
+
+==== pre-mem-list.txt ====
+Total: 2.20GB
+ROUTINE ======================== tosub2-go-port/internal/replenish.(*Service).Runs in <workspace>/internal/replenish/storage.go
+  794.69MB     2.17GB (flat, cum) 98.69% of Total
+         .          .    321:func (s *Service) Runs(t, id string, page, size int) ([]Run, int, error) {
+         .          .    322:	rows := []Run{}
+         .          .    323:	if page < 1 || size < 1 || size > 100 || page > 1000000 || t != "" && !validTarget(t) || id != "" && !ValidID(id) {
+         .          .    324:		return nil, 0, ErrPolicy
+         .          .    325:	}
+         .          .    326:	for _, name := range []string{"cpa", "sub2api"} {
+         .          .    327:		if t != "" && t != name {
+         .          .    328:			continue
+         .          .    329:		}
+         .          .    330:		if id != "" {
+         .          .    331:			r, e := s.readRun(name, id)
+         .          .    332:			if e == nil {
+         .          .    333:				rows = append(rows, r)
+         .          .    334:				continue
+         .          .    335:			} else if !errors.Is(e, os.ErrNotExist) {
+         .          .    336:				return nil, 0, e
+         .          .    337:			}
+         .          .    338:		}
+         .    42.20MB    339:		entries, e := os.ReadDir(s.runDir(name))
+         .          .    340:		if errors.Is(e, os.ErrNotExist) {
+         .          .    341:			continue
+         .          .    342:		}
+         .          .    343:		if e != nil {
+         .          .    344:			return nil, 0, ErrStorage
+         .          .    345:		}
+         .          .    346:		for _, entry := range entries {
+         .          .    347:			base := strings.TrimSuffix(entry.Name(), ".json")
+         .   512.88kB    348:			if base == entry.Name() || !ValidID(base) {
+         .          .    349:				continue
+         .          .    350:			}
+         .          .    351:			// A per-account upload has its own operation ID inside the
+         .          .    352:			// original run. A later run can mention it in ReceiptChecks.
+         .          .    353:			if id != "" {
+         .          .    354:				r, err := s.loadRun(name, base)
+         .          .    355:				if err != nil {
+         .          .    356:					return nil, 0, err
+         .          .    357:				}
+         .          .    358:				if !r.ownsUploadOperation(id) {
+         .          .    359:					continue
+         .          .    360:				}
+         .          .    361:			}
+         .     1.35GB    362:			r, err := s.readRun(name, base)
+         .          .    363:			if err != nil {
+         .          .    364:				return nil, 0, ErrStorage
+         .          .    365:			}
+  794.69MB   794.69MB    366:			rows = append(rows, r)
+         .          .    367:		}
+         .          .    368:	}
+         .          .    369:	sort.Slice(rows, func(i, j int) bool { return rows[i].At.After(rows[j].At) })
+         .          .    370:	start := min((page-1)*size, len(rows))
+         .          .    371:	pageRows := rows[start:min(start+size, len(rows))]
+
+==== post-profile-history.txt ====
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/replenish
+cpu: Apple M6
+BenchmarkLocalRunHistoryPage/rows-10000-12         	     300	   9968961 ns/op	   9765958 p50-ns	  13124458 p95-ns	  489179 B/op	    1649 allocs/op
+PASS
+ok  	tosub2-go-port/internal/replenish	4.514s
+
+==== post-history-cpu.txt ====
+File: post-history.test
+Type: cpu
+Time: 2026-12-15 23:28:18 CST
+Duration: 4.34s, Total samples = 3.97s (91.53%)
+Showing nodes accounting for 3.87s, 97.48% of 3.97s total
+Dropped 32 nodes (cum <= 0.02s)
+Showing top 75 nodes out of 87
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%      3.88s 97.73%  testing.(*B).run1.func1
+         0     0%     0%      3.88s 97.73%  testing.(*B).runN
+         0     0%     0%      3.49s 87.91%  tosub2-go-port/internal/replenish.BenchmarkLocalRunHistoryPage.func1
+         0     0%     0%      3.02s 76.07%  tosub2-go-port/internal/replenish.(*Service).Runs
+         0     0%     0%      3.02s 76.07%  tosub2-go-port/internal/replenish.(*Service).RunsContext
+         0     0%     0%      3.02s 76.07%  tosub2-go-port/internal/replenish.(*Service).indexedRuns
+         0     0%     0%      3.02s 76.07%  tosub2-go-port/internal/replenish.(*Service).readRunPage
+         0     0%     0%      3.02s 76.07%  tosub2-go-port/internal/replenish.BenchmarkLocalRunHistoryPage.func1.2
+         0     0%     0%      2.74s 69.02%  tosub2-go-port/internal/replenish.walkRunFiles
+     2.73s 68.77% 68.77%      2.73s 68.77%  syscall.Syscall6
+     1.13s 28.46% 97.23%      1.13s 28.46%  syscall.rawsyscalln
+         0     0% 97.23%      1.13s 28.46%  syscall.syscall
+         0     0% 97.23%      1.13s 28.46%  syscall.syscalln
+         0     0% 97.23%      0.98s 24.69%  os.ignoringEINTR (inline)
+         0     0% 97.23%      0.50s 12.59%  os.OpenFile
+         0     0% 97.23%      0.50s 12.59%  os.openFileNolog
+         0     0% 97.23%      0.49s 12.34%  os.open (inline)
+         0     0% 97.23%      0.49s 12.34%  os.openFileNolog.func1 (inline)
+         0     0% 97.23%      0.49s 12.34%  syscall.Open
+         0     0% 97.23%      0.46s 11.59%  os.WriteFile
+         0     0% 97.23%      0.39s  9.82%  internal/syscall/unix.Unlinkat (inline)
+         0     0% 97.23%      0.39s  9.82%  os.RemoveAll (inline)
+         0     0% 97.23%      0.39s  9.82%  os.removeAll
+         0     0% 97.23%      0.39s  9.82%  os.removeAllFrom
+         0     0% 97.23%      0.39s  9.82%  syscall.unlinkat
+         0     0% 97.23%      0.39s  9.82%  testing.(*B).runN.func1
+         0     0% 97.23%      0.39s  9.82%  testing.(*common).Cleanup.func1
+         0     0% 97.23%      0.39s  9.82%  testing.(*common).makeTempDir.func1
+         0     0% 97.23%      0.39s  9.82%  testing.(*common).runCleanup
+         0     0% 97.23%      0.39s  9.82%  testing.removeAll
+         0     0% 97.23%      0.38s  9.57%  os.removefileat (inline)
+         0     0% 97.23%      0.38s  9.57%  os.removefileat.func1 (inline)
+         0     0% 97.23%      0.28s  7.05%  tosub2-go-port/internal/replenish.(*Service).readJournal
+         0     0% 97.23%      0.28s  7.05%  tosub2-go-port/internal/replenish.readWithInfo (inline)
+         0     0% 97.23%      0.28s  7.05%  tosub2-go-port/internal/replenish.readWithInfoOpen
+         0     0% 97.23%      0.18s  4.53%  tosub2-go-port/internal/replenish.(*Service).refreshRunGroups
+         0     0% 97.23%      0.18s  4.53%  tosub2-go-port/internal/replenish.(*Service).refreshRunGroups-range1 (inline)
+         0     0% 97.23%      0.18s  4.53%  tosub2-go-port/internal/replenish.(*runGroup).entries (inline)
+         0     0% 97.23%      0.14s  3.53%  os.Open (partial-inline)
+         0     0% 97.23%      0.10s  2.52%  os.Lstat
+         0     0% 97.23%      0.10s  2.52%  os.lstatNolog
+         0     0% 97.23%      0.10s  2.52%  os.lstatNolog.func1 (inline)
+         0     0% 97.23%      0.10s  2.52%  syscall.Lstat
+         0     0% 97.23%      0.10s  2.52%  tosub2-go-port/internal/replenish.(*Service).loadRun (inline)
+         0     0% 97.23%      0.10s  2.52%  tosub2-go-port/internal/replenish.(*Service).readRunContext
+         0     0% 97.23%      0.08s  2.02%  internal/poll.ignoringEINTRIO (inline)
+         0     0% 97.23%      0.08s  2.02%  runtime.systemstack
+         0     0% 97.23%      0.06s  1.51%  internal/poll.(*FD).Close
+         0     0% 97.23%      0.06s  1.51%  internal/poll.(*FD).decref
+         0     0% 97.23%      0.06s  1.51%  internal/poll.(*FD).destroy
+         0     0% 97.23%      0.06s  1.51%  internal/poll.(*SysFile).destroy (inline)
+         0     0% 97.23%      0.06s  1.51%  os.(*File).Close (inline)
+         0     0% 97.23%      0.06s  1.51%  os.(*file).close
+         0     0% 97.23%      0.06s  1.51%  syscall.Close
+         0     0% 97.23%      0.05s  1.26%  internal/poll.(*FD).Write
+         0     0% 97.23%      0.05s  1.26%  os.(*File).Write
+         0     0% 97.23%      0.05s  1.26%  os.(*File).write (inline)
+         0     0% 97.23%      0.05s  1.26%  runtime.gcBgMarkWorker.func2
+     0.01s  0.25% 97.48%      0.05s  1.26%  runtime.gcDrain
+         0     0% 97.48%      0.05s  1.26%  runtime.gcDrainMarkWorkerDedicated (inline)
+         0     0% 97.48%      0.05s  1.26%  syscall.Write (inline)
+         0     0% 97.48%      0.05s  1.26%  syscall.write
+         0     0% 97.48%      0.03s  0.76%  internal/poll.(*FD).Read
+         0     0% 97.48%      0.03s  0.76%  io.(*LimitedReader).Read
+         0     0% 97.48%      0.03s  0.76%  io.ReadAll
+         0     0% 97.48%      0.03s  0.76%  os.(*File).Read
+         0     0% 97.48%      0.03s  0.76%  os.(*File).read (inline)
+         0     0% 97.48%      0.03s  0.76%  runtime.(*gcControllerState).enlistWorker
+         0     0% 97.48%      0.03s  0.76%  syscall.Read (inline)
+         0     0% 97.48%      0.03s  0.76%  syscall.read
+         0     0% 97.48%      0.02s   0.5%  runtime.findRunnable
+         0     0% 97.48%      0.02s   0.5%  runtime.gcBgMarkWorker
+         0     0% 97.48%      0.02s   0.5%  runtime.mPark (inline)
+         0     0% 97.48%      0.02s   0.5%  runtime.mcall
+         0     0% 97.48%      0.02s   0.5%  runtime.notesleep
+
+==== post-history-cpu-list.txt ====
+Total: 3.97s
+ROUTINE ======================== tosub2-go-port/internal/replenish.walkRunFiles in <workspace>/internal/replenish/run_version_darwin.go
+         0      2.74s (flat, cum) 69.02% of Total
+         .          .     28:func walkRunFiles(ctx context.Context, dir string, visit visitRunFile) error {
+         .       10ms     29:	f, err := os.Open(dir)
+         .          .     30:	if errors.Is(err, os.ErrNotExist) {
+         .          .     31:		return nil
+         .          .     32:	}
+         .          .     33:	if err != nil {
+         .          .     34:		return ErrStorage
+         .          .     35:	}
+         .          .     36:	defer f.Close()
+         .          .     37:	a := unix.Attrlist{Bitmapcount: unix.ATTR_BIT_MAP_COUNT, Commonattr: runCommonAttrs | unix.ATTR_CMN_ERROR, Fileattr: runFileAttrs}
+         .          .     38:	buf := make([]byte, 64<<10)
+         .          .     39:	for {
+         .          .     40:		if err := ctx.Err(); err != nil {
+         .          .     41:			return err
+         .          .     42:		}
+         .      2.73s     43:		count, _, errno := syscall.Syscall6(unix.SYS_GETATTRLISTBULK, f.Fd(), uintptr(unsafe.Pointer(&a)), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), unix.FSOPT_ATTR_CMN_EXTENDED, 0)
+         .          .     44:		if errno != 0 {
+         .          .     45:			return errRunWalkUnsupported
+         .          .     46:		}
+         .          .     47:		if count == 0 {
+         .          .     48:			return nil
+
+==== post-history-mem.txt ====
+File: post-history.test
+Type: alloc_space
+Time: 2026-12-15 23:28:23 CST
+Showing nodes accounting for 200.40MB, 93.62% of 214.07MB total
+Dropped 53 nodes (cum <= 1.07MB)
+Showing top 75 nodes out of 98
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%   207.40MB 96.89%  testing.(*B).run1.func1
+         0     0%     0%   207.40MB 96.89%  testing.(*B).runN
+    7.51MB  3.51%  3.51%   206.90MB 96.65%  tosub2-go-port/internal/replenish.BenchmarkLocalRunHistoryPage.func1
+         0     0%  3.51%   178.39MB 83.33%  tosub2-go-port/internal/replenish.(*Service).Runs
+         0     0%  3.51%   178.39MB 83.33%  tosub2-go-port/internal/replenish.(*Service).RunsContext
+         0     0%  3.51%   178.39MB 83.33%  tosub2-go-port/internal/replenish.(*Service).indexedRuns
+         0     0%  3.51%   178.39MB 83.33%  tosub2-go-port/internal/replenish.BenchmarkLocalRunHistoryPage.func1.2
+    1.51MB  0.71%  4.21%   169.57MB 79.21%  tosub2-go-port/internal/replenish.(*Service).readRunPage
+   14.89MB  6.96% 11.17%    93.03MB 43.46%  tosub2-go-port/internal/replenish.walkRunFiles
+         0     0% 11.17%    78.14MB 36.50%  tosub2-go-port/internal/replenish.(*Service).readRunPage.func1
+         0     0% 11.17%    78.14MB 36.50%  tosub2-go-port/internal/replenish.(*runWalk).add
+   75.14MB 35.10% 46.27%    75.14MB 35.10%  internal/bytealg.MakeNoZero
+         0     0% 46.27%    75.14MB 35.10%  strings.(*Builder).Grow
+         0     0% 46.27%    75.14MB 35.10%  strings.(*Builder).grow
+         0     0% 46.27%    63.02MB 29.44%  tosub2-go-port/internal/replenish.(*Service).readJournal
+         0     0% 46.27%    61.02MB 28.50%  tosub2-go-port/internal/replenish.readWithInfo (inline)
+         0     0% 46.27%    61.02MB 28.50%  tosub2-go-port/internal/replenish.readWithInfoOpen
+       2MB  0.93% 47.20%    53.02MB 24.77%  tosub2-go-port/internal/replenish.(*Service).refreshRunGroups
+       7MB  3.27% 50.48%    51.02MB 23.83%  tosub2-go-port/internal/replenish.(*Service).refreshRunGroups-range1 (inline)
+         0     0% 50.48%    51.02MB 23.83%  tosub2-go-port/internal/replenish.(*runGroup).entries (inline)
+         0     0% 50.48%    40.01MB 18.69%  tosub2-go-port/internal/authmaterial.ValidateUnambiguousJSON (inline)
+         0     0% 50.48%    40.01MB 18.69%  tosub2-go-port/internal/authmaterial.inspectDocument
+         0     0% 50.48%    40.01MB 18.69%  tosub2-go-port/internal/authmaterial.inspectJSON (inline)
+   16.01MB  7.48% 57.96%    26.01MB 12.15%  tosub2-go-port/internal/authmaterial.inspectValue
+       3MB  1.40% 59.36%    22.01MB 10.28%  tosub2-go-port/internal/replenish.(*Service).loadRun (inline)
+         0     0% 59.36%    22.01MB 10.28%  tosub2-go-port/internal/replenish.(*Service).readRunContext
+       7MB  3.27% 62.63%    16.50MB  7.71%  encoding/json.(*Decoder).Token
+         0     0% 62.63%    16.01MB  7.48%  encoding/json.Marshal (inline)
+         0     0% 62.63%    16.01MB  7.48%  encoding/json/v2.Marshal
+         0     0% 62.63%     9.01MB  4.21%  encoding/json/v2.marshalEncode
+    9.01MB  4.21% 66.83%     9.01MB  4.21%  reflect.unsafe_New
+    8.32MB  3.88% 70.72%     8.32MB  3.88%  tosub2-go-port/internal/replenish.(*runIndex).checksum
+         0     0% 70.72%     8.32MB  3.88%  tosub2-go-port/internal/replenish.(*runIndex).valid
+         0     0% 70.72%     7.51MB  3.51%  reflect.New
+         0     0% 70.72%     7.50MB  3.50%  encoding/json/jsontext.(*Decoder).ReadToken (inline)
+         0     0% 70.72%     7.50MB  3.50%  encoding/json/jsontext.(*decoderState).ReadToken
+    7.50MB  3.50% 74.22%     7.50MB  3.50%  encoding/json/jsontext.(*decoderState).fetch
+    6.50MB  3.04% 77.26%     6.50MB  3.04%  bytes.Clone (inline)
+         0     0% 77.26%     6.50MB  3.04%  encoding/json/jsontext.(*decoderState).consumeWhitespace
+       6MB  2.80% 80.06%        6MB  2.80%  os.(*File).Stat
+       6MB  2.80% 82.87%        6MB  2.80%  crypto/internal/fips140/sha256.New (inline)
+         0     0% 82.87%        6MB  2.80%  crypto/sha256.New (inline)
+    5.50MB  2.57% 85.44%     5.50MB  2.57%  io.ReadAll
+         0     0% 85.44%     5.50MB  2.57%  os.Lstat
+       3MB  1.40% 86.84%     5.50MB  2.57%  os.lstatNolog
+         0     0% 86.84%        5MB  2.34%  os.ignoringEINTR (inline)
+         0     0% 86.84%        5MB  2.34%  syscall.BytePtrFromString (inline)
+       5MB  2.34% 89.18%        5MB  2.34%  syscall.ByteSliceFromString
+         0     0% 89.18%        5MB  2.34%  path/filepath.Join (inline)
+         0     0% 89.18%        5MB  2.34%  path/filepath.join
+         0     0% 89.18%        5MB  2.34%  strings.Join
+         0     0% 89.18%        5MB  2.34%  tosub2-go-port/internal/replenish.(*Service).runPath
+       1MB  0.47% 89.64%     4.50MB  2.10%  encoding/json.NewDecoder
+         0     0% 89.64%        4MB  1.87%  os.OpenFile
+         0     0% 89.64%        4MB  1.87%  os.openFileNolog
+    3.50MB  1.64% 91.28%     3.50MB  1.64%  encoding/json/jsontext.NewDecoder (inline)
+       3MB  1.40% 92.68%        3MB  1.40%  runtime.mallocgc
+         0     0% 92.68%        3MB  1.40%  runtime.newobject
+         0     0% 92.68%        3MB  1.40%  tosub2-go-port/internal/privatefile.Verify
+         0     0% 92.68%        3MB  1.40%  tosub2-go-port/internal/privatefile.verifyPrivate
+         0     0% 92.68%     2.50MB  1.17%  os.lstatNolog.func1 (inline)
+         0     0% 92.68%     2.50MB  1.17%  syscall.Lstat
+         0     0% 92.68%     2.50MB  1.17%  os.Open
+         0     0% 92.68%     2.16MB  1.01%  runtime.main
+         0     0% 92.68%        2MB  0.94%  runtime.allocm
+         0     0% 92.68%        2MB  0.94%  runtime.newm
+         0     0% 92.68%        2MB  0.94%  runtime.resetspinning
+         0     0% 92.68%        2MB  0.94%  runtime.schedule
+         0     0% 92.68%        2MB  0.94%  runtime.startm
+         0     0% 92.68%        2MB  0.94%  runtime.wakep
+         0     0% 92.68%        2MB  0.93%  os.open (inline)
+         0     0% 92.68%        2MB  0.93%  os.openFileNolog.func1 (inline)
+         0     0% 92.68%        2MB  0.93%  syscall.Open
+         0     0% 92.68%        2MB  0.93%  encoding/json.(*Decoder).UseNumber
+       2MB  0.93% 93.62%        2MB  0.93%  encoding/json/v2.JoinOptions (inline)
+
+==== post-history-mem-list.txt ====
+Total: 214.07MB
+ROUTINE ======================== tosub2-go-port/internal/replenish.walkRunFiles in <workspace>/internal/replenish/run_version_darwin.go
+   14.89MB    93.03MB (flat, cum) 43.46% of Total
+         .          .     28:func walkRunFiles(ctx context.Context, dir string, visit visitRunFile) error {
+         .          .     29:	f, err := os.Open(dir)
+         .          .     30:	if errors.Is(err, os.ErrNotExist) {
+         .          .     31:		return nil
+         .          .     32:	}
+         .          .     33:	if err != nil {
+         .          .     34:		return ErrStorage
+         .          .     35:	}
+         .          .     36:	defer f.Close()
+         .          .     37:	a := unix.Attrlist{Bitmapcount: unix.ATTR_BIT_MAP_COUNT, Commonattr: runCommonAttrs | unix.ATTR_CMN_ERROR, Fileattr: runFileAttrs}
+   14.89MB    14.89MB     38:	buf := make([]byte, 64<<10)
+         .          .     39:	for {
+         .          .     40:		if err := ctx.Err(); err != nil {
+         .          .     41:			return err
+         .          .     42:		}
+         .          .     43:		count, _, errno := syscall.Syscall6(unix.SYS_GETATTRLISTBULK, f.Fd(), uintptr(unsafe.Pointer(&a)), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), unix.FSOPT_ATTR_CMN_EXTENDED, 0)
+         .          .     44:		if errno != 0 {
+         .          .     45:			return errRunWalkUnsupported
+         .          .     46:		}
+         .          .     47:		if count == 0 {
+         .          .     48:			return nil
+         .          .     49:		}
+         .          .     50:		data := buf
+         .          .     51:		for range count {
+         .          .     52:			name, v, rest, ok := bulkRunFile(data)
+         .          .     53:			if !ok {
+         .          .     54:				return errRunWalkUnsupported
+         .          .     55:			}
+         .    78.14MB     56:			if err := visit(name, v); err != nil {
+         .          .     57:				return err
+         .          .     58:			}
+         .          .     59:			data = rest
+         .          .     60:		}
+         .          .     61:	}
+
+==== profile-accounts.txt ====
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/console
+cpu: Apple M6
+BenchmarkConsoleCompactAccountPage/accounts-1000/filter-false-12         	     120	   6377891 ns/op	   6347208 p50-ns	   6796917 p95-ns	    626236 response-B	14470697 B/op	   41684 allocs/op
+PASS
+ok  	tosub2-go-port/internal/console	1.859s
+
+==== pre-accounts-cpu.txt ====
+File: accounts.test
+Type: cpu
+Time: 2026-12-15 20:05:18 CST
+Duration: 1.31s, Total samples = 1.58s (120.48%)
+Showing nodes accounting for 1.19s, 75.32% of 1.58s total
+Showing top 75 nodes out of 230
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%      0.95s 60.13%  testing.(*B).runN
+         0     0%     0%      0.94s 59.49%  tosub2-go-port/internal/console.benchmarkConsoleAccountPages.func1
+         0     0%     0%      0.82s 51.90%  testing.(*B).launch
+         0     0%     0%      0.73s 46.20%  net/http.HandlerFunc.ServeHTTP (inline)
+         0     0%     0%      0.73s 46.20%  tosub2-go-port/internal/console.(*Server).api
+         0     0%     0%      0.73s 46.20%  tosub2-go-port/internal/console.(*Server).handle
+         0     0%     0%      0.73s 46.20%  tosub2-go-port/internal/console.(*Server).sendAccountPage
+         0     0%     0%      0.73s 46.20%  tosub2-go-port/internal/console.(*Server).sendJobsPage
+     0.62s 39.24% 39.24%      0.62s 39.24%  syscall.rawsyscalln
+         0     0% 39.24%      0.62s 39.24%  syscall.syscall
+         0     0% 39.24%      0.62s 39.24%  syscall.syscalln
+         0     0% 39.24%      0.61s 38.61%  os.Lstat
+         0     0% 39.24%      0.61s 38.61%  os.ignoringEINTR (inline)
+         0     0% 39.24%      0.61s 38.61%  os.lstatNolog
+         0     0% 39.24%      0.61s 38.61%  os.lstatNolog.func1 (inline)
+         0     0% 39.24%      0.61s 38.61%  syscall.Lstat
+         0     0% 39.24%      0.49s 31.01%  tosub2-go-port/internal/jobs.(*Manager).TOTPListStates
+         0     0% 39.24%      0.42s 26.58%  runtime.systemstack
+         0     0% 39.24%      0.41s 25.95%  tosub2-go-port/internal/privatestate.(*Registry).ReadJSONWithBinding
+         0     0% 39.24%      0.41s 25.95%  tosub2-go-port/internal/privatestate.ReadJSONWithBinding (inline)
+         0     0% 39.24%      0.41s 25.95%  tosub2-go-port/internal/privatestate.readPrivate
+         0     0% 39.24%      0.41s 25.95%  tosub2-go-port/internal/protocol.ReadTOTPResetJournalContext
+         0     0% 39.24%      0.40s 25.32%  tosub2-go-port/internal/jobs.(*Manager).totpResetCompletionPendingLocked
+         0     0% 39.24%      0.40s 25.32%  tosub2-go-port/internal/protocol.ReadTOTPResetCompletion (inline)
+         0     0% 39.24%      0.40s 25.32%  tosub2-go-port/internal/protocol.ReadTOTPResetCompletionContext
+         0     0% 39.24%      0.40s 25.32%  tosub2-go-port/internal/protocol.ReadTOTPResetIdentityContext
+         0     0% 39.24%      0.30s 18.99%  runtime.gcBgMarkWorker.func2
+     0.01s  0.63% 39.87%      0.30s 18.99%  runtime.gcDrain
+         0     0% 39.87%      0.23s 14.56%  runtime.mcall
+         0     0% 39.87%      0.23s 14.56%  runtime.park_m
+         0     0% 39.87%      0.22s 13.92%  runtime.schedule
+         0     0% 39.87%      0.19s 12.03%  runtime.findRunnable
+         0     0% 39.87%      0.19s 12.03%  tosub2-go-port/internal/console.(*Server).publicAccount
+         0     0% 39.87%      0.18s 11.39%  runtime.gcBgMarkWorker
+     0.04s  2.53% 42.41%      0.17s 10.76%  runtime.mapassign_faststr
+         0     0% 42.41%      0.16s 10.13%  tosub2-go-port/internal/jobs.(*Manager).Restore
+         0     0% 42.41%      0.16s 10.13%  tosub2-go-port/internal/jobs.(*Manager).unresolvedTOTPJournalForJobsLocked
+         0     0% 42.41%      0.15s  9.49%  runtime.gcDrainMarkWorkerDedicated (inline)
+         0     0% 42.41%      0.15s  9.49%  runtime.gcDrainMarkWorkerIdle (inline)
+     0.05s  3.16% 45.57%      0.14s  8.86%  runtime.scanObject
+         0     0% 45.57%      0.14s  8.86%  runtime.stopm
+         0     0% 45.57%      0.13s  8.23%  testing.(*B).run1.func1
+         0     0% 45.57%      0.12s  7.59%  runtime.(*gcControllerState).enlistWorker
+     0.12s  7.59% 53.16%      0.12s  7.59%  runtime.pthread_cond_wait
+         0     0% 53.16%      0.12s  7.59%  runtime.semasleep
+     0.01s  0.63% 53.80%      0.12s  7.59%  tosub2-go-port/internal/console.(*Server).publicTOTPState
+         0     0% 53.80%      0.11s  6.96%  runtime.mPark (inline)
+         0     0% 53.80%      0.11s  6.96%  runtime.notesleep
+     0.11s  6.96% 60.76%      0.11s  6.96%  runtime.pthread_cond_signal
+         0     0% 60.76%      0.11s  6.96%  runtime.semawakeup
+         0     0% 60.76%      0.11s  6.96%  runtime.wakep
+         0     0% 60.76%      0.10s  6.33%  runtime.notewakeup
+         0     0% 60.76%      0.10s  6.33%  runtime.startm
+     0.06s  3.80% 64.56%      0.08s  5.06%  runtime.tryDeferToSpanScan
+         0     0% 64.56%      0.08s  5.06%  tosub2-go-port/internal/jobs.(*Manager).totpBlockedLocked
+         0     0% 64.56%      0.07s  4.43%  internal/runtime/maps.(*table).grow
+         0     0% 64.56%      0.07s  4.43%  internal/runtime/maps.(*table).rehash
+         0     0% 64.56%      0.06s  3.80%  runtime.(*mheap).alloc.func1
+         0     0% 64.56%      0.06s  3.80%  runtime.(*mheap).allocSpan
+         0     0% 64.56%      0.06s  3.80%  runtime.preemptM
+         0     0% 64.56%      0.06s  3.80%  runtime.preemptone
+     0.06s  3.80% 68.35%      0.06s  3.80%  runtime.pthread_kill
+         0     0% 68.35%      0.06s  3.80%  runtime.signalM (inline)
+         0     0% 68.35%      0.06s  3.80%  runtime.wbBufFlush
+         0     0% 68.35%      0.06s  3.80%  runtime.wbBufFlush.func1
+     0.02s  1.27% 69.62%      0.06s  3.80%  runtime.wbBufFlush1
+         0     0% 69.62%      0.05s  3.16%  runtime.lock (inline)
+         0     0% 69.62%      0.05s  3.16%  runtime.lock2
+         0     0% 69.62%      0.05s  3.16%  runtime.lockWithRank (inline)
+     0.05s  3.16% 72.78%      0.05s  3.16%  runtime.madvise
+         0     0% 72.78%      0.05s  3.16%  runtime.mallocgc
+         0     0% 72.78%      0.05s  3.16%  runtime.sysUsed (inline)
+         0     0% 72.78%      0.05s  3.16%  runtime.sysUsedOS (inline)
+         0     0% 72.78%      0.05s  3.16%  tosub2-go-port/internal/jobs.(*Manager).persistLocked
+     0.04s  2.53% 75.32%      0.04s  2.53%  runtime.findObject
+
+==== pre-accounts-mem.txt ====
+File: accounts.test
+Type: alloc_space
+Time: 2026-12-15 20:05:19 CST
+Showing nodes accounting for 1756.74MB, 90.66% of 1937.83MB total
+Dropped 151 nodes (cum <= 9.69MB)
+Showing top 75 nodes out of 99
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%  1928.49MB 99.52%  testing.(*B).runN
+    1.50MB 0.077% 0.077%  1868.98MB 96.45%  tosub2-go-port/internal/console.benchmarkConsoleAccountPages.func1
+         0     0% 0.077%  1783.82MB 92.05%  testing.(*B).launch
+         0     0% 0.077%  1687.87MB 87.10%  net/http.HandlerFunc.ServeHTTP (inline)
+         0     0% 0.077%  1687.87MB 87.10%  tosub2-go-port/internal/console.(*Server).api
+         0     0% 0.077%  1687.87MB 87.10%  tosub2-go-port/internal/console.(*Server).handle
+   23.36MB  1.21%  1.28%  1687.87MB 87.10%  tosub2-go-port/internal/console.(*Server).sendAccountPage
+         0     0%  1.28%  1687.87MB 87.10%  tosub2-go-port/internal/console.(*Server).sendJobsPage
+  288.54MB 14.89% 16.17%   867.14MB 44.75%  tosub2-go-port/internal/console.(*Server).publicAccount
+  570.10MB 29.42% 45.59%   570.10MB 29.42%  tosub2-go-port/internal/console.(*Server).publicTOTPState
+         0     0% 45.59%   399.54MB 20.62%  encoding/json/v2.makeInterfaceArshaler.func1
+         0     0% 45.59%   399.54MB 20.62%  encoding/json/v2.makeMapArshaler.func2
+         0     0% 45.59%   399.54MB 20.62%  encoding/json/v2.makeSliceArshaler.func2
+         0     0% 45.59%   399.54MB 20.62%  encoding/json/v2.marshalEncode
+         0     0% 45.59%   399.54MB 20.62%  encoding/json/v2.marshalValueAny
+         0     0% 45.59%   386.19MB 19.93%  encoding/json.(*Encoder).Encode
+         0     0% 45.59%   386.19MB 19.93%  tosub2-go-port/internal/console.writeJSON
+         0     0% 45.59%   312.48MB 16.13%  encoding/json/v2.MarshalEncode
+  184.45MB  9.52% 55.11%   277.84MB 14.34%  encoding/json/v2.makeStructArshaler.func2
+   58.06MB  3.00% 58.11%   229.08MB 11.82%  tosub2-go-port/internal/jobs.(*Manager).TOTPListStates
+   15.38MB  0.79% 58.90%   182.09MB  9.40%  tosub2-go-port/internal/jobs.(*Manager).PublicAccountsFiltered
+  174.73MB  9.02% 67.92%   174.73MB  9.02%  tosub2-go-port/internal/jobs.cloneJob
+         0     0% 67.92%   167.22MB  8.63%  tosub2-go-port/internal/jobs.clonePublicJob
+         0     0% 67.92%   144.67MB  7.47%  testing.(*B).run1.func1
+         0     0% 67.92%   144.13MB  7.44%  tosub2-go-port/internal/jobs.(*Manager).persistLocked
+         0     0% 67.92%   137.90MB  7.12%  encoding/json.MarshalIndent
+         0     0% 67.92%   137.90MB  7.12%  tosub2-go-port/internal/store.(*Store).WriteJSONWithLimit
+    0.51MB 0.026% 67.94%   134.84MB  6.96%  tosub2-go-port/internal/jobs.(*Manager).Restore
+         0     0% 67.94%   116.52MB  6.01%  os.Lstat
+   74.51MB  3.85% 71.79%   116.52MB  6.01%  os.lstatNolog
+         0     0% 71.79%   116.04MB  5.99%  tosub2-go-port/internal/jobs.(*Manager).persistLocked.func1
+         0     0% 71.79%   107.01MB  5.52%  tosub2-go-port/internal/jobs.(*Manager).totpResetCompletionPendingLocked
+         0     0% 71.79%   101.41MB  5.23%  encoding/json.Marshal (inline)
+         0     0% 71.79%   101.41MB  5.23%  encoding/json/v2.Marshal
+         0     0% 71.79%    94.88MB  4.90%  encoding/json/internal/jsonwire.AppendQuote
+   94.88MB  4.90% 76.69%    94.88MB  4.90%  slices.Grow[go.shape.[]uint8,go.shape.uint8] (inline)
+         0     0% 76.69%    93.01MB  4.80%  tosub2-go-port/internal/protocol.ReadTOTPResetJournalContext
+         0     0% 76.69%    90.01MB  4.64%  tosub2-go-port/internal/protocol.ReadTOTPResetCompletion (inline)
+         0     0% 76.69%    90.01MB  4.64%  tosub2-go-port/internal/protocol.ReadTOTPResetCompletionContext
+         0     0% 76.69%    90.01MB  4.64%  tosub2-go-port/internal/protocol.ReadTOTPResetIdentityContext
+         0     0% 76.69%    75.28MB  3.88%  encoding/json/jsontext.(*Encoder).WriteToken (partial-inline)
+   17.08MB  0.88% 77.57%    75.28MB  3.88%  encoding/json/jsontext.(*encoderState).WriteToken
+         0     0% 77.57%    72.21MB  3.73%  bytes.(*Buffer).Write
+         0     0% 77.57%    72.21MB  3.73%  bytes.(*Buffer).grow
+   72.21MB  3.73% 81.29%    72.21MB  3.73%  bytes.growSlice
+         0     0% 81.29%    72.21MB  3.73%  net/http/httptest.(*ResponseRecorder).Write
+         0     0% 81.29%    67.01MB  3.46%  tosub2-go-port/internal/jobs.(*Manager).unresolvedTOTPJournalForJobsLocked
+         0     0% 81.29%    59.50MB  3.07%  testing.(*B).runN.func1
+         0     0% 81.29%    59.50MB  3.07%  testing.(*common).Cleanup.func1
+         0     0% 81.29%    59.50MB  3.07%  testing.(*common).runCleanup
+         0     0% 81.29%    59.50MB  3.07%  tosub2-go-port/internal/console.benchmarkConsoleAccountPages.func1.1
+         0     0% 81.29%    59.50MB  3.07%  tosub2-go-port/internal/jobs.(*Manager).Shutdown
+    2.22MB  0.11% 81.41%    57.13MB  2.95%  encoding/json/jsontext.Token.appendString
+         0     0% 81.41%    56.63MB  2.92%  encoding/json/v2.makeBoolArshaler.func1
+   56.63MB  2.92% 84.33%    56.63MB  2.92%  internal/strconv.AppendBool (inline)
+         0     0% 84.33%    56.63MB  2.92%  strconv.AppendBool
+         0     0% 84.33%    54.01MB  2.79%  tosub2-go-port/internal/privatestate.(*Registry).ReadJSONWithBinding
+         0     0% 84.33%    54.01MB  2.79%  tosub2-go-port/internal/privatestate.ReadJSONWithBinding (inline)
+         0     0% 84.33%    54.01MB  2.79%  tosub2-go-port/internal/privatestate.readPrivate
+         0     0% 84.33%    42.01MB  2.17%  os.ignoringEINTR (inline)
+         0     0% 84.33%    42.01MB  2.17%  os.lstatNolog.func1 (inline)
+         0     0% 84.33%    42.01MB  2.17%  syscall.BytePtrFromString (inline)
+   42.01MB  2.17% 86.50%    42.01MB  2.17%  syscall.ByteSliceFromString
+         0     0% 86.50%    42.01MB  2.17%  syscall.Lstat
+         0     0% 86.50%    40.62MB  2.10%  encoding/json/v2.makeStringArshaler.func1
+         0     0% 86.50%       39MB  2.01%  context.WithDeadline (inline)
+      26MB  1.34% 87.84%       39MB  2.01%  context.WithDeadlineCause
+         0     0% 87.84%       39MB  2.01%  context.WithTimeout
+      38MB  1.96% 89.80%       38MB  1.96%  internal/bytealg.MakeNoZero
+         0     0% 89.80%       38MB  1.96%  strings.(*Builder).Grow
+         0     0% 89.80%       38MB  1.96%  strings.(*Builder).grow
+         0     0% 89.80%    36.50MB  1.88%  encoding/json.appendIndent
+   16.56MB  0.85% 90.66%    36.50MB  1.88%  encoding/json/jsontext.AppendFormat[go.shape.[]uint8]
+         0     0% 90.66%    34.50MB  1.78%  path/filepath.Join (inline)
+         0     0% 90.66%    34.50MB  1.78%  path/filepath.join
+
+==== post-profile-accounts.txt ====
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/console
+cpu: Apple M6
+BenchmarkConsoleCompactAccountPage/accounts-1000/filter-false-12         	     120	   4958471 ns/op	   4905417 p50-ns	   6154500 p95-ns	    626236 response-B	 5597823 B/op	   20059 allocs/op
+PASS
+ok  	tosub2-go-port/internal/console	1.526s
+
+==== post-accounts-cpu.txt ====
+File: post-accounts.test
+Type: cpu
+Time: 2026-12-15 23:28:24 CST
+Duration: 1.21s, Total samples = 1.07s (88.25%)
+Showing nodes accounting for 0.71s, 66.36% of 1.07s total
+Showing top 75 nodes out of 238
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%      0.67s 62.62%  testing.(*B).runN
+         0     0%     0%      0.65s 60.75%  tosub2-go-port/internal/console.benchmarkConsoleAccountPages.func1
+         0     0%     0%      0.55s 51.40%  testing.(*B).launch
+     0.46s 42.99% 42.99%      0.46s 42.99%  syscall.rawsyscalln
+         0     0% 42.99%      0.46s 42.99%  syscall.syscall
+         0     0% 42.99%      0.46s 42.99%  syscall.syscalln
+         0     0% 42.99%      0.45s 42.06%  os.ignoringEINTR (inline)
+         0     0% 42.99%      0.42s 39.25%  os.Lstat
+         0     0% 42.99%      0.42s 39.25%  os.lstatNolog
+         0     0% 42.99%      0.41s 38.32%  os.lstatNolog.func1 (inline)
+         0     0% 42.99%      0.41s 38.32%  syscall.Lstat
+         0     0% 42.99%      0.40s 37.38%  net/http.HandlerFunc.ServeHTTP (inline)
+         0     0% 42.99%      0.40s 37.38%  tosub2-go-port/internal/console.(*Server).api
+         0     0% 42.99%      0.40s 37.38%  tosub2-go-port/internal/console.(*Server).handle
+         0     0% 42.99%      0.40s 37.38%  tosub2-go-port/internal/console.(*Server).sendAccountPage
+         0     0% 42.99%      0.40s 37.38%  tosub2-go-port/internal/console.(*Server).sendJobsPage
+         0     0% 42.99%      0.32s 29.91%  tosub2-go-port/internal/jobs.(*Manager).TOTPListStates
+         0     0% 42.99%      0.27s 25.23%  runtime.systemstack
+         0     0% 42.99%      0.27s 25.23%  tosub2-go-port/internal/jobs.(*Manager).totpResetCompletionPendingLocked
+         0     0% 42.99%      0.27s 25.23%  tosub2-go-port/internal/privatestate.(*Registry).ReadJSONWithBinding
+         0     0% 42.99%      0.27s 25.23%  tosub2-go-port/internal/privatestate.ReadJSONWithBinding (inline)
+         0     0% 42.99%      0.27s 25.23%  tosub2-go-port/internal/privatestate.readPrivate
+         0     0% 42.99%      0.27s 25.23%  tosub2-go-port/internal/protocol.ReadTOTPResetCompletion (inline)
+         0     0% 42.99%      0.27s 25.23%  tosub2-go-port/internal/protocol.ReadTOTPResetCompletionContext
+         0     0% 42.99%      0.27s 25.23%  tosub2-go-port/internal/protocol.ReadTOTPResetIdentityContext
+         0     0% 42.99%      0.27s 25.23%  tosub2-go-port/internal/protocol.ReadTOTPResetJournalContext
+         0     0% 42.99%      0.20s 18.69%  tosub2-go-port/internal/jobs.(*Manager).Restore
+         0     0% 42.99%      0.14s 13.08%  runtime.(*mheap).alloc.func1
+         0     0% 42.99%      0.14s 13.08%  runtime.(*mheap).allocSpan
+     0.13s 12.15% 55.14%      0.13s 12.15%  runtime.madvise
+         0     0% 55.14%      0.13s 12.15%  runtime.mcall
+         0     0% 55.14%      0.13s 12.15%  runtime.park_m
+         0     0% 55.14%      0.13s 12.15%  runtime.schedule
+         0     0% 55.14%      0.13s 12.15%  runtime.sysUsed (inline)
+         0     0% 55.14%      0.13s 12.15%  runtime.sysUsedOS (inline)
+         0     0% 55.14%      0.12s 11.21%  runtime.findRunnable
+         0     0% 55.14%      0.12s 11.21%  testing.(*B).run1.func1
+         0     0% 55.14%      0.12s 11.21%  tosub2-go-port/internal/jobs.(*Manager).unresolvedTOTPJournalForJobsLocked
+         0     0% 55.14%      0.10s  9.35%  runtime.gcBgMarkWorker.func2
+         0     0% 55.14%      0.10s  9.35%  runtime.gcDrain
+         0     0% 55.14%      0.09s  8.41%  runtime.gcBgMarkWorker
+         0     0% 55.14%      0.09s  8.41%  runtime.stopm
+         0     0% 55.14%      0.09s  8.41%  tosub2-go-port/internal/jobs.(*Manager).totpBlockedLocked
+         0     0% 55.14%      0.08s  7.48%  encoding/json/v2.makeMapArshaler.func2
+         0     0% 55.14%      0.08s  7.48%  encoding/json/v2.marshalEncode
+         0     0% 55.14%      0.08s  7.48%  runtime.mPark (inline)
+         0     0% 55.14%      0.08s  7.48%  runtime.notesleep
+     0.08s  7.48% 62.62%      0.08s  7.48%  runtime.pthread_cond_wait
+         0     0% 62.62%      0.08s  7.48%  runtime.semasleep
+         0     0% 62.62%      0.07s  6.54%  encoding/json/v2.makeInterfaceArshaler.func1
+         0     0% 62.62%      0.07s  6.54%  runtime.gcDrainMarkWorkerDedicated (inline)
+         0     0% 62.62%      0.06s  5.61%  encoding/json.(*Encoder).Encode
+         0     0% 62.62%      0.06s  5.61%  encoding/json/v2.MarshalEncode
+         0     0% 62.62%      0.06s  5.61%  encoding/json/v2.makeSliceArshaler.func2
+         0     0% 62.62%      0.06s  5.61%  encoding/json/v2.marshalValueAny
+         0     0% 62.62%      0.06s  5.61%  tosub2-go-port/internal/console.writeJSON
+         0     0% 62.62%      0.06s  5.61%  tosub2-go-port/internal/jobs.(*Manager).commitMetadataLocked
+         0     0% 62.62%      0.06s  5.61%  tosub2-go-port/internal/jobs.metadataProjectionCache.encodedJob
+     0.02s  1.87% 64.49%      0.05s  4.67%  runtime.scanObject
+     0.01s  0.93% 65.42%      0.04s  3.74%  runtime.mallocgc
+         0     0% 65.42%      0.04s  3.74%  tosub2-go-port/internal/accountquality.New
+         0     0% 65.42%      0.04s  3.74%  tosub2-go-port/internal/application.NewAccountQualityController
+         0     0% 65.42%      0.04s  3.74%  tosub2-go-port/internal/console.(*Server).initializeAccountQuality
+         0     0% 65.42%      0.04s  3.74%  tosub2-go-port/internal/console.NewServer
+         0     0% 65.42%      0.04s  3.74%  tosub2-go-port/internal/jobs.metadataProjectionCache.project
+         0     0% 65.42%      0.03s  2.80%  encoding/json.Unmarshal (inline)
+         0     0% 65.42%      0.03s  2.80%  encoding/json/v2.Unmarshal
+     0.01s  0.93% 66.36%      0.03s  2.80%  encoding/json/v2.makeStructArshaler.func2
+         0     0% 66.36%      0.03s  2.80%  os.Open (inline)
+         0     0% 66.36%      0.03s  2.80%  os.OpenFile
+         0     0% 66.36%      0.03s  2.80%  os.open (inline)
+         0     0% 66.36%      0.03s  2.80%  os.openFileNolog
+         0     0% 66.36%      0.03s  2.80%  os.openFileNolog.func1 (inline)
+         0     0% 66.36%      0.03s  2.80%  runtime.gcDrainMarkWorkerIdle (inline)
+         0     0% 66.36%      0.03s  2.80%  runtime.lock (inline)
+
+==== post-accounts-mem.txt ====
+File: post-accounts.test
+Type: alloc_space
+Time: 2026-12-15 23:28:26 CST
+Showing nodes accounting for 726.62MB, 86.71% of 837.98MB total
+Dropped 140 nodes (cum <= 4.19MB)
+Showing top 75 nodes out of 120
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%   827.27MB 98.72%  testing.(*B).runN
+       2MB  0.24%  0.24%   817.14MB 97.51%  tosub2-go-port/internal/console.benchmarkConsoleAccountPages.func1
+         0     0%  0.24%   720.56MB 85.99%  testing.(*B).launch
+         0     0%  0.24%   657.63MB 78.48%  net/http.HandlerFunc.ServeHTTP (inline)
+         0     0%  0.24%   657.63MB 78.48%  tosub2-go-port/internal/console.(*Server).api
+         0     0%  0.24%   657.63MB 78.48%  tosub2-go-port/internal/console.(*Server).handle
+   21.17MB  2.53%  2.76%   657.63MB 78.48%  tosub2-go-port/internal/console.(*Server).sendAccountPage
+         0     0%  2.76%   657.63MB 78.48%  tosub2-go-port/internal/console.(*Server).sendJobsPage
+         0     0%  2.76%   230.11MB 27.46%  encoding/json.(*Encoder).Encode
+         0     0%  2.76%   230.11MB 27.46%  tosub2-go-port/internal/console.writeJSON
+   51.38MB  6.13%  8.90%   212.40MB 25.35%  tosub2-go-port/internal/jobs.(*Manager).TOTPListStates
+  186.75MB 22.29% 31.18%   186.75MB 22.29%  tosub2-go-port/internal/jobs.cloneJob
+    8.19MB  0.98% 32.16%   185.42MB 22.13%  tosub2-go-port/internal/jobs.(*Manager).PublicAccountsFiltered
+         0     0% 32.16%   178.24MB 21.27%  tosub2-go-port/internal/jobs.clonePublicJob
+         0     0% 32.16%   176.55MB 21.07%  encoding/json/v2.makeMapArshaler.func2
+         0     0% 32.16%   176.55MB 21.07%  encoding/json/v2.marshalEncode
+         0     0% 32.16%   173.05MB 20.65%  encoding/json/v2.makeInterfaceArshaler.func1
+         0     0% 32.16%   172.05MB 20.53%  encoding/json/v2.makeSliceArshaler.func2
+         0     0% 32.16%   172.05MB 20.53%  encoding/json/v2.marshalValueAny
+         0     0% 32.16%   156.53MB 18.68%  encoding/json/v2.MarshalEncode
+   90.94MB 10.85% 43.01%   137.99MB 16.47%  encoding/json/v2.makeStructArshaler.func2
+         0     0% 43.01%   107.88MB 12.87%  tosub2-go-port/internal/jobs.(*Manager).Restore
+         0     0% 43.01%   107.52MB 12.83%  os.Lstat
+   71.51MB  8.53% 51.55%   107.52MB 12.83%  os.lstatNolog
+         0     0% 51.55%   106.71MB 12.73%  testing.(*B).run1.func1
+         0     0% 51.55%    93.51MB 11.16%  tosub2-go-port/internal/jobs.(*Manager).totpResetCompletionPendingLocked
+         0     0% 51.55%    81.51MB  9.73%  tosub2-go-port/internal/protocol.ReadTOTPResetJournalContext
+         0     0% 51.55%    79.01MB  9.43%  tosub2-go-port/internal/protocol.ReadTOTPResetCompletion (inline)
+         0     0% 51.55%    79.01MB  9.43%  tosub2-go-port/internal/protocol.ReadTOTPResetCompletionContext
+         0     0% 51.55%    79.01MB  9.43%  tosub2-go-port/internal/protocol.ReadTOTPResetIdentityContext
+         0     0% 51.55%    76.98MB  9.19%  tosub2-go-port/internal/jobs.(*Manager).commitMetadataLocked
+         0     0% 51.55%    73.07MB  8.72%  bytes.(*Buffer).Write
+         0     0% 51.55%    73.07MB  8.72%  bytes.(*Buffer).grow
+   73.07MB  8.72% 60.27%    73.07MB  8.72%  bytes.growSlice
+         0     0% 60.27%    73.07MB  8.72%  net/http/httptest.(*ResponseRecorder).Write
+         0     0% 60.27%    69.01MB  8.24%  tosub2-go-port/internal/jobs.(*Manager).unresolvedTOTPJournalForJobsLocked
+         0     0% 60.27%    60.15MB  7.18%  tosub2-go-port/internal/jobs.metadataProjectionCache.encodedJob
+         0     0% 60.27%    49.01MB  5.85%  tosub2-go-port/internal/privatestate.(*Registry).ReadJSONWithBinding
+         0     0% 60.27%    49.01MB  5.85%  tosub2-go-port/internal/privatestate.ReadJSONWithBinding (inline)
+         0     0% 60.27%    49.01MB  5.85%  tosub2-go-port/internal/privatestate.readPrivate
+         0     0% 60.27%    43.95MB  5.24%  encoding/json.MarshalIndent
+   43.01MB  5.13% 65.40%    43.01MB  5.13%  internal/bytealg.MakeNoZero
+         0     0% 65.40%    43.01MB  5.13%  path/filepath.Join (inline)
+         0     0% 65.40%    43.01MB  5.13%  path/filepath.join
+         0     0% 65.40%    43.01MB  5.13%  strings.(*Builder).Grow
+         0     0% 65.40%    43.01MB  5.13%  strings.(*Builder).grow
+         0     0% 65.40%    43.01MB  5.13%  strings.Join
+         0     0% 65.40%    37.51MB  4.48%  os.ignoringEINTR (inline)
+         0     0% 65.40%    37.51MB  4.48%  syscall.BytePtrFromString (inline)
+   37.51MB  4.48% 69.87%    37.51MB  4.48%  syscall.ByteSliceFromString
+         0     0% 69.87%    36.01MB  4.30%  os.lstatNolog.func1 (inline)
+         0     0% 69.87%    36.01MB  4.30%  syscall.Lstat
+    6.51MB  0.78% 70.65%    34.07MB  4.07%  tosub2-go-port/internal/jobs.metadataProjectionCache.project
+         0     0% 70.65%    32.50MB  3.88%  context.WithDeadline (inline)
+   18.50MB  2.21% 72.86%    32.50MB  3.88%  context.WithDeadlineCause
+         0     0% 72.86%    32.50MB  3.88%  context.WithTimeout
+         0     0% 72.86%    32.25MB  3.85%  encoding/json/v2.makeBoolArshaler.func1
+   32.25MB  3.85% 76.71%    32.25MB  3.85%  internal/strconv.AppendBool (inline)
+         0     0% 76.71%    32.25MB  3.85%  strconv.AppendBool
+         0     0% 76.71%    29.04MB  3.47%  encoding/json.Marshal (inline)
+         0     0% 76.71%    29.04MB  3.47%  encoding/json/v2.Marshal
+         0     0% 76.71%    28.73MB  3.43%  encoding/json/internal/jsonwire.AppendQuote
+   28.73MB  3.43% 80.14%    28.73MB  3.43%  slices.Grow[go.shape.[]uint8,go.shape.uint8] (inline)
+         0     0% 80.14%    25.22MB  3.01%  tosub2-go-port/internal/console.NewServer
+         0     0% 80.14%    24.39MB  2.91%  tosub2-go-port/internal/store.(*Store).WriteJSON (inline)
+         0     0% 80.14%    24.39MB  2.91%  tosub2-go-port/internal/store.(*Store).WriteJSONWithLimit
+         0     0% 80.14%    21.23MB  2.53%  encoding/json/v2.makeStringArshaler.func1
+   14.55MB  1.74% 81.87%    21.06MB  2.51%  tosub2-go-port/internal/jobs.jobMetadataWithLogProjection
+         0     0% 81.87%    15.92MB  1.90%  encoding/json.Unmarshal (inline)
+         0     0% 81.87%    15.92MB  1.90%  encoding/json/v2.Unmarshal
+   15.10MB  1.80% 83.67%    15.10MB  1.80%  tosub2-go-port/internal/jobs.encodeMetadata
+         0     0% 83.67%    14.91MB  1.78%  encoding/json.appendIndent
+   11.44MB  1.37% 85.04%    14.91MB  1.78%  encoding/json/jsontext.AppendFormat[go.shape.[]uint8]
+         0     0% 85.04%       14MB  1.67%  time.AfterFunc
+      14MB  1.67% 86.71%       14MB  1.67%  time.newTimer
+
+==== profile-metadata.txt ====
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/jobs
+cpu: Apple M6
+BenchmarkScaleMetadataCommit/accounts-1000/logs-20-12         	      50	  32673938 ns/op	 817418250 cold-ns	         1.000 commits/op	   9020097 document-B	  32219750 p50-ns	  34090667 p95-ns	  14818280 retained-B	37393561 B/op	  181104 allocs/op
+PASS
+ok  	tosub2-go-port/internal/jobs	3.956s
+
+==== pre-metadata-cpu.txt ====
+File: metadata.test
+Type: cpu
+Time: 2026-12-15 20:05:20 CST
+Duration: 3.53s, Total samples = 3.06s (86.62%)
+Showing nodes accounting for 1.99s, 65.03% of 3.06s total
+Dropped 60 nodes (cum <= 0.02s)
+Showing top 75 nodes out of 181
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%      1.70s 55.56%  testing.(*B).runN
+         0     0%     0%      1.70s 55.56%  tosub2-go-port/internal/jobs.BenchmarkScaleMetadataCommit.func1
+     0.01s  0.33%  0.33%      1.69s 55.23%  tosub2-go-port/internal/jobs.(*Manager).persistLocked
+         0     0%  0.33%      1.34s 43.79%  testing.(*B).launch
+         0     0%  0.33%      1.19s 38.89%  runtime.systemstack
+         0     0%  0.33%      0.93s 30.39%  runtime.(*mheap).alloc.func1
+         0     0%  0.33%      0.93s 30.39%  runtime.(*mheap).allocSpan
+         0     0%  0.33%      0.92s 30.07%  tosub2-go-port/internal/jobs.(*Manager).persistLocked.func1
+         0     0%  0.33%      0.92s 30.07%  tosub2-go-port/internal/store.(*Store).WriteJSONWithLimit
+     0.90s 29.41% 29.74%      0.90s 29.41%  runtime.madvise
+         0     0% 29.74%      0.90s 29.41%  runtime.sysUsed (inline)
+         0     0% 29.74%      0.90s 29.41%  runtime.sysUsedOS (inline)
+         0     0% 29.74%      0.88s 28.76%  encoding/json.MarshalIndent
+     0.02s  0.65% 30.39%      0.76s 24.84%  tosub2-go-port/internal/jobs.metadataProjectionCache.job
+         0     0% 30.39%      0.63s 20.59%  tosub2-go-port/internal/jobs.jobMetadataWithLogProjection
+         0     0% 30.39%      0.60s 19.61%  encoding/json.Marshal (inline)
+         0     0% 30.39%      0.60s 19.61%  encoding/json/v2.Marshal
+         0     0% 30.39%      0.60s 19.61%  encoding/json/v2.makeInterfaceArshaler.func1
+         0     0% 30.39%      0.60s 19.61%  encoding/json/v2.makeMapArshaler.func2
+         0     0% 30.39%      0.60s 19.61%  encoding/json/v2.makeSliceArshaler.func2
+         0     0% 30.39%      0.60s 19.61%  encoding/json/v2.marshalEncode
+     0.02s  0.65% 31.05%      0.60s 19.61%  encoding/json/v2.marshalValueAny
+         0     0% 31.05%      0.53s 17.32%  tosub2-go-port/internal/jobs.sanitizeJobForPublic
+         0     0% 31.05%      0.49s 16.01%  tosub2-go-port/internal/jobs.(*metadataLogProjection).project
+         0     0% 31.05%      0.49s 16.01%  tosub2-go-port/internal/jobs.sanitizePublicJobSnapshot
+         0     0% 31.05%      0.49s 16.01%  tosub2-go-port/internal/logging.RedactKnown
+         0     0% 31.05%      0.49s 16.01%  tosub2-go-port/internal/logging.RedactText
+         0     0% 31.05%      0.46s 15.03%  regexp.(*Regexp).ReplaceAllString
+         0     0% 31.05%      0.46s 15.03%  regexp.(*Regexp).find
+     0.01s  0.33% 31.37%      0.46s 15.03%  regexp.(*Regexp).replaceAll
+         0     0% 31.37%      0.36s 11.76%  testing.(*B).run1.func1
+         0     0% 31.37%      0.35s 11.44%  regexp.(*machine).match
+         0     0% 31.37%      0.28s  9.15%  encoding/json.appendIndent
+         0     0% 31.37%      0.28s  9.15%  encoding/json/jsontext.AppendFormat[go.shape.[]uint8]
+         0     0% 31.37%      0.27s  8.82%  encoding/json/jsontext.(*encoderState).WriteValue
+     0.03s  0.98% 32.35%      0.27s  8.82%  encoding/json/jsontext.(*encoderState).reformatArray
+     0.04s  1.31% 33.66%      0.27s  8.82%  encoding/json/jsontext.(*encoderState).reformatObject
+         0     0% 33.66%      0.27s  8.82%  encoding/json/jsontext.(*encoderState).reformatValue
+         0     0% 33.66%      0.24s  7.84%  runtime.gcBgMarkWorker.func2
+         0     0% 33.66%      0.24s  7.84%  runtime.gcDrain
+     0.05s  1.63% 35.29%      0.21s  6.86%  regexp.(*machine).step
+     0.03s  0.98% 36.27%      0.19s  6.21%  runtime.mallocgc
+         0     0% 36.27%      0.17s  5.56%  regexp/syntax.(*Inst).MatchRune (inline)
+     0.06s  1.96% 38.24%      0.17s  5.56%  regexp/syntax.(*Inst).MatchRunePos
+     0.04s  1.31% 39.54%      0.16s  5.23%  encoding/json/v2.makeStructArshaler.func2
+     0.13s  4.25% 43.79%      0.16s  5.23%  regexp.(*machine).add
+     0.14s  4.58% 48.37%      0.14s  4.58%  runtime.memmove
+         0     0% 48.37%      0.13s  4.25%  runtime.gcBgMarkWorker
+         0     0% 48.37%      0.13s  4.25%  runtime.gcDrainMarkWorkerIdle (inline)
+         0     0% 48.37%      0.13s  4.25%  slices.Sort[go.shape.[]string,go.shape.string] (inline)
+     0.01s  0.33% 48.69%      0.13s  4.25%  slices.pdqsortOrdered[go.shape.string]
+         0     0% 48.69%      0.11s  3.59%  regexp.(*Regexp).backtrack
+     0.06s  1.96% 50.65%      0.11s  3.59%  regexp.(*Regexp).tryBacktrack
+         0     0% 50.65%      0.11s  3.59%  runtime.gcDrainMarkWorkerDedicated (inline)
+         0     0% 50.65%      0.11s  3.59%  runtime.mcall
+     0.03s  0.98% 51.63%      0.11s  3.59%  runtime.scanObject
+     0.11s  3.59% 55.23%      0.11s  3.59%  unicode.SimpleFold
+     0.10s  3.27% 58.50%      0.10s  3.27%  encoding/json/internal/jsonwire.ConsumeSimpleString (inline)
+         0     0% 58.50%      0.10s  3.27%  encoding/json/jsontext.(*Encoder).WriteToken (inline)
+     0.02s  0.65% 59.15%      0.10s  3.27%  encoding/json/jsontext.(*encoderState).WriteToken
+         0     0% 59.15%      0.10s  3.27%  internal/runtime/maps.(*table).reset
+         0     0% 59.15%      0.10s  3.27%  internal/runtime/maps.newTable
+         0     0% 59.15%      0.10s  3.27%  runtime.(*gcControllerState).enlistWorker
+         0     0% 59.15%      0.10s  3.27%  runtime.findRunnable
+         0     0% 59.15%      0.10s  3.27%  runtime.park_m
+         0     0% 59.15%      0.10s  3.27%  runtime.schedule
+         0     0% 59.15%      0.10s  3.27%  runtime.stopm
+         0     0% 59.15%      0.09s  2.94%  runtime.mPark (inline)
+         0     0% 59.15%      0.09s  2.94%  runtime.mallocgcSmallScanHeader
+         0     0% 59.15%      0.09s  2.94%  runtime.notesleep
+     0.09s  2.94% 62.09%      0.09s  2.94%  runtime.pthread_cond_wait
+         0     0% 62.09%      0.09s  2.94%  runtime.semasleep
+     0.08s  2.61% 64.71%      0.08s  2.61%  encoding/json/internal/jsonwire.AppendQuote
+     0.01s  0.33% 65.03%      0.08s  2.61%  encoding/json/jsontext.(*encoderState).AppendIndent (inline)
+         0     0% 65.03%      0.08s  2.61%  runtime.notewakeup
+
+==== pre-metadata-mem.txt ====
+File: metadata.test
+Type: alloc_space
+Time: 2026-12-15 20:05:24 CST
+Showing nodes accounting for 2081.14MB, 98.51% of 2112.53MB total
+Dropped 69 nodes (cum <= 10.56MB)
+      flat  flat%   sum%        cum   cum%
+    0.50MB 0.024% 0.024%  2107.16MB 99.75%  testing.(*B).runN
+         0     0% 0.024%  2106.16MB 99.70%  tosub2-go-port/internal/jobs.BenchmarkScaleMetadataCommit.func1
+         0     0% 0.024%  2078.08MB 98.37%  tosub2-go-port/internal/jobs.(*Manager).persistLocked
+         0     0% 0.024%  1907.88MB 90.31%  encoding/json.MarshalIndent
+         0     0% 0.024%  1907.88MB 90.31%  tosub2-go-port/internal/jobs.(*Manager).persistLocked.func1
+         0     0% 0.024%  1907.88MB 90.31%  tosub2-go-port/internal/store.(*Store).WriteJSONWithLimit
+         0     0% 0.024%  1905.54MB 90.20%  testing.(*B).launch
+         0     0% 0.024%  1088.59MB 51.53%  encoding/json.Marshal (inline)
+         0     0% 0.024%  1088.59MB 51.53%  encoding/json/v2.Marshal
+         0     0% 0.024%   819.30MB 38.78%  encoding/json.appendIndent
+  456.30MB 21.60% 21.62%   819.30MB 38.78%  encoding/json/jsontext.AppendFormat[go.shape.[]uint8]
+         0     0% 21.62%   766.86MB 36.30%  encoding/json/v2.makeInterfaceArshaler.func1
+         0     0% 21.62%   766.86MB 36.30%  encoding/json/v2.makeMapArshaler.func2
+         0     0% 21.62%   766.86MB 36.30%  encoding/json/v2.makeSliceArshaler.func2
+         0     0% 21.62%   766.86MB 36.30%  encoding/json/v2.marshalEncode
+         0     0% 21.62%   766.86MB 36.30%  encoding/json/v2.marshalValueAny
+         0     0% 21.62%   433.65MB 20.53%  encoding/json/internal/jsonwire.AppendQuote
+  433.65MB 20.53% 42.15%   433.65MB 20.53%  slices.Grow[go.shape.[]uint8,go.shape.uint8] (inline)
+         0     0% 42.15%   362.50MB 17.16%  encoding/json/jsontext.(*encoderState).WriteValue
+         0     0% 42.15%   362.50MB 17.16%  encoding/json/jsontext.(*encoderState).reformatArray
+   24.16MB  1.14% 43.29%   362.50MB 17.16%  encoding/json/jsontext.(*encoderState).reformatObject
+  201.41MB  9.53% 52.83%   362.50MB 17.16%  encoding/json/jsontext.(*encoderState).reformatValue
+  321.73MB 15.23% 68.06%   321.73MB 15.23%  bytes.Clone (inline)
+         0     0% 68.06%   279.78MB 13.24%  encoding/json/v2.makeStringArshaler.func1
+   82.26MB  3.89% 71.95%   240.27MB 11.37%  encoding/json/v2.makeStructArshaler.func2
+         0     0% 71.95%   201.12MB  9.52%  testing.(*B).run1.func1
+   66.09MB  3.13% 75.08%   162.22MB  7.68%  tosub2-go-port/internal/jobs.metadataProjectionCache.job
+         0     0% 75.08%   159.17MB  7.53%  encoding/json/jsontext.(*Encoder).WriteToken (inline)
+    5.30MB  0.25% 75.33%   159.17MB  7.53%  encoding/json/jsontext.(*encoderState).WriteToken
+         0     0% 75.33%   153.87MB  7.28%  encoding/json/jsontext.Token.appendString
+  136.93MB  6.48% 81.81%   136.93MB  6.48%  encoding/json/jsontext.(*encoderState).AppendIndent (inline)
+     130MB  6.15% 87.97%      130MB  6.15%  reflect.unsafe_New
+         0     0% 87.97%   115.64MB  5.47%  encoding/json/jsontext.(*encoderState).AppendRaw
+         0     0% 87.97%   115.64MB  5.47%  encoding/json/v2.(*timeArshaler).appendMarshal
+         0     0% 87.97%   115.64MB  5.47%  encoding/json/v2.makeTimeArshaler.func3
+         0     0% 87.97%   115.64MB  5.47%  time.Time.AppendFormat
+   11.90MB  0.56% 88.53%   115.64MB  5.47%  time.Time.appendFormatRFC3339
+  103.74MB  4.91% 93.44%   103.74MB  4.91%  time.appendInt
+   13.55MB  0.64% 94.08%    80.61MB  3.82%  tosub2-go-port/internal/jobs.jobMetadataWithLogProjection
+         0     0% 94.08%    67.06MB  3.17%  tosub2-go-port/internal/jobs.sanitizeJobForPublic
+         0     0% 94.08%       67MB  3.17%  reflect.Value.MapIndex
+         0     0% 94.08%       67MB  3.17%  reflect.copyVal
+         0     0% 94.08%       63MB  2.98%  encoding/json/v2.newAddressableValue
+         0     0% 94.08%       63MB  2.98%  reflect.New
+         0     0% 94.08%    57.04MB  2.70%  tosub2-go-port/internal/jobs.(*metadataLogProjection).project
+         0     0% 94.08%    57.04MB  2.70%  tosub2-go-port/internal/jobs.sanitizePublicJobSnapshot
+         0     0% 94.08%    53.53MB  2.53%  tosub2-go-port/internal/logging.RedactKnown
+         0     0% 94.08%    53.53MB  2.53%  tosub2-go-port/internal/logging.RedactText
+      24MB  1.14% 95.22%    50.03MB  2.37%  regexp.(*Regexp).ReplaceAllString
+      28MB  1.33% 96.54%    29.03MB  1.37%  regexp.(*Regexp).replaceAll
+   23.57MB  1.12% 97.66%    28.07MB  1.33%  tosub2-go-port/internal/jobs.scaleFixture
+   18.04MB  0.85% 98.51%    18.04MB  0.85%  tosub2-go-port/internal/jobs.cloneJob
+
+==== post-profile-metadata.txt ====
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/jobs
+cpu: Apple M6
+BenchmarkScaleMetadataCommit/accounts-1000/logs-20-12         	      50	  20074543 ns/op	 921941958 cold-ns	         1.000 commits/op	   9020097 document-B	  21019167 p50-ns	  26071750 p95-ns	   8680200 retained-B	10964591 B/op	    4261 allocs/op
+PASS
+ok  	tosub2-go-port/internal/jobs	3.539s
+
+==== post-metadata-cpu.txt ====
+File: post-metadata.test
+Type: cpu
+Time: 2026-12-15 23:28:26 CST
+Duration: 3.13s, Total samples = 2.19s (69.89%)
+Showing nodes accounting for 1.58s, 72.15% of 2.19s total
+Dropped 60 nodes (cum <= 0.01s)
+Showing top 75 nodes out of 151
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%      1.56s 71.23%  testing.(*B).runN
+         0     0%     0%      1.56s 71.23%  tosub2-go-port/internal/jobs.(*Manager).commitMetadataLocked
+         0     0%     0%      1.56s 71.23%  tosub2-go-port/internal/jobs.(*Manager).persistLocked
+         0     0%     0%      1.56s 71.23%  tosub2-go-port/internal/jobs.BenchmarkScaleMetadataCommit.func1
+         0     0%     0%      1.43s 65.30%  tosub2-go-port/internal/jobs.metadataProjectionCache.encodedJob
+         0     0%     0%      1.24s 56.62%  tosub2-go-port/internal/jobs.metadataProjectionCache.project
+         0     0%     0%      1.06s 48.40%  tosub2-go-port/internal/jobs.jobMetadataWithLogProjection
+         0     0%     0%      1.04s 47.49%  tosub2-go-port/internal/jobs.sanitizeJobForPublic
+         0     0%     0%      1.03s 47.03%  tosub2-go-port/internal/jobs.(*metadataLogProjection).project
+         0     0%     0%      1.03s 47.03%  tosub2-go-port/internal/jobs.sanitizePublicJobSnapshot
+         0     0%     0%      1.03s 47.03%  tosub2-go-port/internal/logging.RedactKnown
+         0     0%     0%      1.03s 47.03%  tosub2-go-port/internal/logging.RedactText
+         0     0%     0%      0.95s 43.38%  regexp.(*Regexp).find
+         0     0%     0%      0.91s 41.55%  regexp.(*Regexp).replaceAll
+         0     0%     0%      0.87s 39.73%  regexp.(*Regexp).ReplaceAllString
+         0     0%     0%      0.86s 39.27%  testing.(*B).launch
+         0     0%     0%      0.70s 31.96%  testing.(*B).run1.func1
+         0     0%     0%      0.51s 23.29%  regexp.(*machine).match
+         0     0%     0%      0.48s 21.92%  runtime.systemstack
+         0     0%     0%      0.44s 20.09%  regexp.(*Regexp).backtrack
+     0.17s  7.76%  7.76%      0.42s 19.18%  regexp.(*Regexp).tryBacktrack
+     0.01s  0.46%  8.22%      0.38s 17.35%  runtime.(*mheap).allocSpan
+         0     0%  8.22%      0.37s 16.89%  runtime.(*mheap).alloc.func1
+     0.37s 16.89% 25.11%      0.37s 16.89%  runtime.madvise
+         0     0% 25.11%      0.37s 16.89%  runtime.sysUsed (inline)
+         0     0% 25.11%      0.37s 16.89%  runtime.sysUsedOS (inline)
+     0.10s  4.57% 29.68%      0.27s 12.33%  regexp.(*machine).step
+     0.01s  0.46% 30.14%      0.27s 12.33%  regexp/syntax.(*Inst).MatchRune (inline)
+     0.22s 10.05% 40.18%      0.26s 11.87%  regexp.(*machine).add
+     0.12s  5.48% 45.66%      0.26s 11.87%  regexp/syntax.(*Inst).MatchRunePos
+     0.17s  7.76% 53.42%      0.17s  7.76%  runtime.memclrNoHeapPointers
+         0     0% 53.42%      0.15s  6.85%  encoding/json.MarshalIndent
+         0     0% 53.42%      0.15s  6.85%  runtime.mallocgc
+     0.14s  6.39% 59.82%      0.14s  6.39%  unicode.SimpleFold
+         0     0% 59.82%      0.13s  5.94%  reflect.DeepEqual
+     0.05s  2.28% 62.10%      0.13s  5.94%  reflect.deepValueEqual
+         0     0% 62.10%      0.13s  5.94%  runtime.growslice
+         0     0% 62.10%      0.11s  5.02%  encoding/json.Marshal (inline)
+         0     0% 62.10%      0.11s  5.02%  encoding/json/v2.Marshal
+         0     0% 62.10%      0.08s  3.65%  regexp.(*Regexp).FindAllStringSubmatchIndex
+         0     0% 62.10%      0.08s  3.65%  regexp.(*Regexp).ReplaceAllStringFunc
+         0     0% 62.10%      0.08s  3.65%  regexp.(*Regexp).allStringSubmatchIndex.func1 (inline)
+         0     0% 62.10%      0.08s  3.65%  regexp.(*Regexp).matches.func1 (inline)
+         0     0% 62.10%      0.08s  3.65%  runtime.gcBgMarkWorker
+         0     0% 62.10%      0.08s  3.65%  runtime.gcBgMarkWorker.func2
+         0     0% 62.10%      0.08s  3.65%  runtime.gcDrain
+         0     0% 62.10%      0.08s  3.65%  runtime.newstack
+         0     0% 62.10%      0.08s  3.65%  slices.AppendSeq[go.shape.[]go.shape.[]int,go.shape.[]int] (inline)
+         0     0% 62.10%      0.08s  3.65%  slices.Collect[go.shape.[]int] (inline)
+     0.08s  3.65% 65.75%      0.08s  3.65%  syscall.rawsyscalln
+         0     0% 65.75%      0.08s  3.65%  syscall.syscall
+         0     0% 65.75%      0.08s  3.65%  syscall.syscalln
+         0     0% 65.75%      0.08s  3.65%  tosub2-go-port/internal/logging.redactAuthenticationContainers
+         0     0% 65.75%      0.08s  3.65%  tosub2-go-port/internal/store.(*Store).WriteBytes (inline)
+         0     0% 65.75%      0.08s  3.65%  tosub2-go-port/internal/store.(*Store).writeBytes (inline)
+         0     0% 65.75%      0.08s  3.65%  tosub2-go-port/internal/store.(*Store).writeBytesWith
+         0     0% 65.75%      0.07s  3.20%  encoding/json/v2.makeMapArshaler.func2
+         0     0% 65.75%      0.07s  3.20%  encoding/json/v2.marshalEncode
+         0     0% 65.75%      0.07s  3.20%  os.ignoringEINTR (inline)
+     0.07s  3.20% 68.95%      0.07s  3.20%  regexp.(*inputString).step
+         0     0% 68.95%      0.07s  3.20%  runtime.findRunnable
+         0     0% 68.95%      0.07s  3.20%  runtime.gopreempt_m (inline)
+         0     0% 68.95%      0.07s  3.20%  runtime.goschedImpl
+         0     0% 68.95%      0.07s  3.20%  runtime.mcall
+         0     0% 68.95%      0.07s  3.20%  runtime.morestack
+         0     0% 68.95%      0.07s  3.20%  runtime.park_m
+         0     0% 68.95%      0.07s  3.20%  runtime.schedule
+     0.01s  0.46% 69.41%      0.07s  3.20%  runtime.startm
+         0     0% 69.41%      0.07s  3.20%  runtime.wakep
+         0     0% 69.41%      0.06s  2.74%  runtime.gcDrainMarkWorkerIdle (inline)
+     0.06s  2.74% 72.15%      0.06s  2.74%  runtime.memmove
+         0     0% 72.15%      0.05s  2.28%  bytes.Clone (inline)
+         0     0% 72.15%      0.05s  2.28%  runtime.mProf_Malloc
+         0     0% 72.15%      0.05s  2.28%  runtime.mallocgcSmallNoscan
+         0     0% 72.15%      0.05s  2.28%  runtime.mallocgcSmallScanHeader
+
+==== post-metadata-mem.txt ====
+File: post-metadata.test
+Type: alloc_space
+Time: 2026-12-15 23:28:30 CST
+Showing nodes accounting for 720.70MB, 96.51% of 746.79MB total
+Dropped 86 nodes (cum <= 3.73MB)
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%   738.28MB 98.86%  testing.(*B).runN
+         0     0%     0%   738.28MB 98.86%  tosub2-go-port/internal/jobs.BenchmarkScaleMetadataCommit.func1
+    2.08MB  0.28%  0.28%   712.72MB 95.44%  tosub2-go-port/internal/jobs.(*Manager).commitMetadataLocked
+         0     0%  0.28%   712.72MB 95.44%  tosub2-go-port/internal/jobs.(*Manager).persistLocked
+         0     0%  0.28%   639.29MB 85.61%  testing.(*B).launch
+  456.30MB 61.10% 61.38%   456.30MB 61.10%  tosub2-go-port/internal/jobs.encodeMetadata
+         0     0% 61.38%   234.70MB 31.43%  tosub2-go-port/internal/jobs.metadataProjectionCache.encodedJob
+   87.12MB 11.67% 73.04%   178.76MB 23.94%  tosub2-go-port/internal/jobs.metadataProjectionCache.project
+         0     0% 73.04%    98.99MB 13.26%  testing.(*B).run1.func1
+   12.04MB  1.61% 74.66%    74.62MB  9.99%  tosub2-go-port/internal/jobs.jobMetadataWithLogProjection
+         0     0% 74.66%    62.58MB  8.38%  tosub2-go-port/internal/jobs.sanitizeJobForPublic
+         0     0% 74.66%    55.07MB  7.37%  tosub2-go-port/internal/jobs.(*metadataLogProjection).project
+         0     0% 74.66%    55.07MB  7.37%  tosub2-go-port/internal/jobs.sanitizePublicJobSnapshot
+         0     0% 74.66%    53.07MB  7.11%  tosub2-go-port/internal/logging.RedactKnown
+         0     0% 74.66%    53.07MB  7.11%  tosub2-go-port/internal/logging.RedactText
+      17MB  2.28% 76.93%    49.57MB  6.64%  regexp.(*Regexp).ReplaceAllString
+         0     0% 76.93%    36.26MB  4.85%  encoding/json.MarshalIndent
+   31.50MB  4.22% 81.15%    34.06MB  4.56%  regexp.(*Regexp).replaceAll
+   23.06MB  3.09% 84.24%    25.56MB  3.42%  tosub2-go-port/internal/jobs.scaleFixture
+   19.65MB  2.63% 86.87%    19.65MB  2.63%  tosub2-go-port/internal/jobs.metadataProjectionCache.begin (inline)
+         0     0% 86.87%    19.61MB  2.63%  encoding/json.Marshal (inline)
+         0     0% 86.87%    19.61MB  2.63%  encoding/json/v2.Marshal
+   17.66MB  2.36% 89.24%    19.18MB  2.57%  github.com/klauspost/compress/s2.Encode
+   17.54MB  2.35% 91.58%    17.54MB  2.35%  tosub2-go-port/internal/jobs.cloneJob
+   17.10MB  2.29% 93.87%    17.10MB  2.29%  bytes.Clone (inline)
+         0     0% 93.87%    16.65MB  2.23%  encoding/json.appendIndent
+   16.65MB  2.23% 96.10%    16.65MB  2.23%  encoding/json/jsontext.AppendFormat[go.shape.[]uint8]
+         0     0% 96.10%     7.51MB  1.01%  tosub2-go-port/internal/jobs.clonePublicJob
+       3MB   0.4% 96.51%     6.50MB  0.87%  tosub2-go-port/internal/jobs.jobKnownSecrets
+
+==== profile-restore.txt ====
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/jobs
+cpu: Apple M6
+BenchmarkLocalMetadataRestore/accounts-1000-12         	       4	 989812959 ns/op	   9143792 document-B	 981270458 p50-ns	 981270458 p95-ns	219249452 B/op	 1425668 allocs/op
+PASS
+ok  	tosub2-go-port/internal/jobs	5.568s
+
+==== restore-cpu.txt ====
+File: restore.test
+Type: cpu
+Time: 2026-12-15 22:17:37 CST
+Duration: 5.14s, Total samples = 4.45s (86.58%)
+Showing nodes accounting for 3.04s, 68.31% of 4.45s total
+Dropped 112 nodes (cum <= 0.02s)
+Showing top 55 nodes out of 148
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%      3.35s 75.28%  testing.(*B).run1.func1
+         0     0%     0%      3.35s 75.28%  testing.(*B).runN
+         0     0%     0%      3.35s 75.28%  tosub2-go-port/internal/jobs.BenchmarkLocalMetadataRestore.func1
+         0     0%     0%      2.93s 65.84%  tosub2-go-port/internal/jobs.(*Manager).Restore
+         0     0%     0%      2.83s 63.60%  tosub2-go-port/internal/jobs.jobMetadataWithLogProjection
+         0     0%     0%      2.73s 61.35%  tosub2-go-port/internal/jobs.sanitizeJobForPublic
+         0     0%     0%      2.72s 61.12%  tosub2-go-port/internal/jobs.sanitizePublicJobSnapshot
+         0     0%     0%      2.72s 61.12%  tosub2-go-port/internal/logging.RedactKnown
+         0     0%     0%      2.72s 61.12%  tosub2-go-port/internal/logging.RedactText
+     0.01s  0.22%  0.22%      2.64s 59.33%  regexp.(*Regexp).find
+         0     0%  0.22%      2.54s 57.08%  regexp.(*Regexp).replaceAll
+         0     0%  0.22%      2.53s 56.85%  tosub2-go-port/internal/jobs.(*Manager).commitMetadataLocked
+     0.02s  0.45%  0.67%      2.47s 55.51%  tosub2-go-port/internal/jobs.metadataProjectionCache.project
+         0     0%  0.67%      2.43s 54.61%  regexp.(*Regexp).ReplaceAllString
+         0     0%  0.67%      2.40s 53.93%  tosub2-go-port/internal/jobs.(*metadataLogProjection).project
+         0     0%  0.67%      2.24s 50.34%  tosub2-go-port/internal/jobs.metadataProjectionCache.encodedJob
+     0.02s  0.45%  1.12%      1.65s 37.08%  regexp.(*machine).match
+     0.03s  0.67%  1.80%      0.98s 22.02%  regexp.(*Regexp).backtrack
+     0.33s  7.42%  9.21%      0.93s 20.90%  regexp.(*Regexp).tryBacktrack
+     0.36s  8.09% 17.30%      0.91s 20.45%  regexp.(*machine).step
+         0     0% 17.30%      0.89s 20.00%  runtime.systemstack
+         0     0% 17.30%      0.81s 18.20%  runtime.(*mheap).allocSpan
+         0     0% 17.30%      0.80s 17.98%  runtime.(*mheap).alloc.func1
+     0.79s 17.75% 35.06%      0.79s 17.75%  runtime.madvise
+     0.56s 12.58% 47.64%      0.78s 17.53%  regexp.(*machine).add
+         0     0% 47.64%      0.77s 17.30%  runtime.sysUsed (inline)
+         0     0% 47.64%      0.77s 17.30%  runtime.sysUsedOS (inline)
+     0.01s  0.22% 47.87%      0.71s 15.96%  regexp/syntax.(*Inst).MatchRune (inline)
+     0.22s  4.94% 52.81%      0.70s 15.73%  regexp/syntax.(*Inst).MatchRunePos
+     0.48s 10.79% 63.60%      0.48s 10.79%  unicode.SimpleFold
+         0     0% 63.60%      0.41s  9.21%  tosub2-go-port/internal/jobs.jobMetadata (inline)
+         0     0% 63.60%      0.32s  7.19%  tosub2-go-port/internal/jobs.sanitizePublicJobSnapshot.func1
+         0     0% 63.60%      0.28s  6.29%  tosub2-go-port/internal/jobs.metadataProjectionCache.job (inline)
+         0     0% 63.60%      0.28s  6.29%  tosub2-go-port/internal/jobs.metadataProjectionCache.trash
+         0     0% 63.60%      0.19s  4.27%  encoding/json/v2.Unmarshal
+         0     0% 63.60%      0.18s  4.04%  encoding/json/v2.unmarshalDecode
+     0.01s  0.22% 63.82%      0.17s  3.82%  runtime.mallocgc
+     0.17s  3.82% 67.64%      0.17s  3.82%  syscall.rawsyscalln
+         0     0% 67.64%      0.17s  3.82%  syscall.syscall
+         0     0% 67.64%      0.17s  3.82%  syscall.syscalln
+         0     0% 67.64%      0.16s  3.60%  os.ignoringEINTR (inline)
+         0     0% 67.64%      0.15s  3.37%  encoding/json.Unmarshal (inline)
+         0     0% 67.64%      0.15s  3.37%  regexp.(*Regexp).FindAllStringSubmatchIndex
+         0     0% 67.64%      0.15s  3.37%  regexp.(*Regexp).allStringSubmatchIndex.func1 (inline)
+         0     0% 67.64%      0.15s  3.37%  regexp.(*Regexp).matches.func1 (inline)
+         0     0% 67.64%      0.15s  3.37%  slices.AppendSeq[go.shape.[]go.shape.[]int,go.shape.[]int] (inline)
+         0     0% 67.64%      0.15s  3.37%  slices.Collect[go.shape.[]int] (inline)
+         0     0% 67.64%      0.15s  3.37%  tosub2-go-port/internal/jobs.(*Manager).totpBlockedLocked
+         0     0% 67.64%      0.15s  3.37%  tosub2-go-port/internal/logging.redactAuthenticationContainers
+         0     0% 67.64%      0.14s  3.15%  regexp.(*Regexp).ReplaceAllStringFunc
+     0.01s  0.22% 67.87%      0.13s  2.92%  encoding/json/jsontext.(*decoderState).consumeObject
+     0.01s  0.22% 68.09%      0.13s  2.92%  encoding/json/jsontext.(*decoderState).consumeValue
+     0.01s  0.22% 68.31%      0.13s  2.92%  encoding/json/v2.makeMethodArshaler.func6
+         0     0% 68.31%      0.13s  2.92%  os.Lstat
+         0     0% 68.31%      0.13s  2.92%  os.lstatNolog
+
+==== restore-mem.txt ====
+File: restore.test
+Type: alloc_space
+Time: 2026-12-15 22:17:42 CST
+Showing nodes accounting for 675.89MB, 69.96% of 966.10MB total
+Dropped 105 nodes (cum <= 4.83MB)
+Showing top 55 nodes out of 106
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%   957.76MB 99.14%  testing.(*B).run1.func1
+         0     0%     0%   957.76MB 99.14%  testing.(*B).runN
+         0     0%     0%   957.76MB 99.14%  tosub2-go-port/internal/jobs.BenchmarkLocalMetadataRestore.func1
+    1.53MB  0.16%  0.16%   825.39MB 85.44%  tosub2-go-port/internal/jobs.(*Manager).Restore
+         0     0%  0.16%   358.16MB 37.07%  tosub2-go-port/internal/jobs.(*Manager).commitMetadataLocked
+         0     0%  0.16%   272.39MB 28.19%  tosub2-go-port/internal/jobs.metadataProjectionCache.encodedJob
+         0     0%  0.16%   254.35MB 26.33%  encoding/json/v2.Unmarshal
+       1MB   0.1%  0.26%   252.85MB 26.17%  encoding/json/v2.unmarshalDecode
+   40.64MB  4.21%  4.47%   221.73MB 22.95%  tosub2-go-port/internal/jobs.jobMetadataWithLogProjection
+         0     0%  4.47%   214.33MB 22.19%  encoding/json.(*Decoder).Decode
+         0     0%  4.47%   214.33MB 22.19%  tosub2-go-port/internal/store.(*Store).ReadJSONForUpdate
+         0     0%  4.47%   214.33MB 22.19%  tosub2-go-port/internal/store.(*Store).readJSONWithLimit
+         0     0%  4.47%   204.77MB 21.20%  encoding/json.Unmarshal (inline)
+   43.63MB  4.52%  8.98%   195.02MB 20.19%  tosub2-go-port/internal/jobs.decodeJobRecord
+    7.01MB  0.73%  9.71%   194.22MB 20.10%  tosub2-go-port/internal/jobs.metadataProjectionCache.project
+         0     0%  9.71%   181.09MB 18.74%  tosub2-go-port/internal/jobs.sanitizeJobForPublic
+         0     0%  9.71%   178.79MB 18.51%  encoding/json/jsontext.(*Decoder).ReadValue (inline)
+         0     0%  9.71%   178.79MB 18.51%  encoding/json/jsontext.(*decoderState).ReadValue
+         0     0%  9.71%   178.79MB 18.51%  encoding/json/jsontext.(*decoderState).consumeArray
+         0     0%  9.71%   178.79MB 18.51%  encoding/json/jsontext.(*decoderState).consumeObject
+         0     0%  9.71%   178.79MB 18.51%  encoding/json/jsontext.(*decoderState).consumeValue
+         0     0%  9.71%   170.60MB 17.66%  encoding/json/v2.makeMethodArshaler.func6
+         0     0%  9.71%   158.64MB 16.42%  encoding/json.MarshalIndent
+         0     0%  9.71%   158.04MB 16.36%  tosub2-go-port/internal/jobs.sanitizePublicJobSnapshot
+         0     0%  9.71%   146.03MB 15.12%  tosub2-go-port/internal/logging.RedactKnown
+         0     0%  9.71%   146.03MB 15.12%  tosub2-go-port/internal/logging.RedactText
+      56MB  5.80% 15.51%   130.03MB 13.46%  regexp.(*Regexp).ReplaceAllString
+  129.22MB 13.37% 28.88%   129.22MB 13.37%  encoding/json/jsontext.(*decoderState).fetch
+         0     0% 28.88%   119.52MB 12.37%  tosub2-go-port/internal/jobs.(*metadataLogProjection).project
+  106.52MB 11.03% 39.91%   106.52MB 11.03%  encoding/json/jsontext.(*Value).UnmarshalJSON
+         0     0% 39.91%   103.79MB 10.74%  encoding/json/v2.makeMapArshaler.func3
+         0     0% 39.91%    99.16MB 10.26%  encoding/json/jsontext.(*decoderState).consumeWhitespace
+         0     0% 39.91%    98.48MB 10.19%  encoding/json/v2.makeSliceArshaler.func3
+         0     0% 39.91%    91.64MB  9.49%  encoding/json.Marshal (inline)
+         0     0% 39.91%    91.64MB  9.49%  encoding/json/v2.Marshal
+         0     0% 39.91%    85.12MB  8.81%  tosub2-go-port/internal/jobs.(*recoveryDocument).UnmarshalJSON
+   83.50MB  8.64% 48.55%    84.52MB  8.75%  regexp.(*Regexp).replaceAll
+         0     0% 48.55%       67MB  6.94%  encoding/json.appendIndent
+   39.91MB  4.13% 52.68%       67MB  6.94%  encoding/json/jsontext.AppendFormat[go.shape.[]uint8]
+   35.12MB  3.64% 56.32%    64.58MB  6.68%  tosub2-go-port/internal/jobs.encodeMetadata
+         0     0% 56.32%    58.91MB  6.10%  encoding/json/v2.makeMapArshaler.func2
+         0     0% 56.32%    58.91MB  6.10%  encoding/json/v2.marshalEncode
+         0     0% 56.32%    55.41MB  5.74%  encoding/json/v2.makeInterfaceArshaler.func1
+         0     0% 56.32%    50.55MB  5.23%  tosub2-go-port/internal/jobs.jobMetadata (inline)
+   49.57MB  5.13% 61.45%    49.57MB  5.13%  encoding/json/jsontext.(*objectNamespace).insert
+         0     0% 61.45%    49.57MB  5.13%  encoding/json/jsontext.(*objectNamespace).insertQuoted (inline)
+         0     0% 61.45%    49.57MB  5.13%  encoding/json/jsontext.Value.IsValid
+         0     0% 61.45%    49.57MB  5.13%  tosub2-go-port/internal/jobs.validRecoveryDocument (inline)
+         0     0% 61.45%    48.91MB  5.06%  encoding/json/v2.marshalValueAny
+         0     0% 61.45%    48.41MB  5.01%  encoding/json/v2.makeSliceArshaler.func2
+         0     0% 61.45%    44.13MB  4.57%  reflect.Value.Grow
+         0     0% 61.45%    44.13MB  4.57%  reflect.Value.grow
+   44.13MB  4.57% 66.02%    44.13MB  4.57%  reflect.growslice
+         0     0% 66.02%    38.52MB  3.99%  tosub2-go-port/internal/jobs.sanitizePublicJobSnapshot.func1
+   38.10MB  3.94% 69.96%    38.10MB  3.94%  tosub2-go-port/internal/jobs.cloneJob
+
+==== restore-objects.txt ====
+File: restore.test
+Type: alloc_objects
+Time: 2026-12-15 22:17:42 CST
+Showing nodes accounting for 5726878, 88.01% of 6507409 total
+Dropped 115 nodes (cum <= 32537)
+Showing top 65 nodes out of 96
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%    6482655 99.62%  testing.(*B).run1.func1
+         0     0%     0%    6482655 99.62%  testing.(*B).runN
+         0     0%     0%    6482655 99.62%  tosub2-go-port/internal/jobs.BenchmarkLocalMetadataRestore.func1
+        77 0.0012% 0.0012%    5284815 81.21%  tosub2-go-port/internal/jobs.(*Manager).Restore
+     36529  0.56%  0.56%    3301411 50.73%  tosub2-go-port/internal/jobs.jobMetadataWithLogProjection
+         0     0%  0.56%    3264882 50.17%  tosub2-go-port/internal/jobs.sanitizeJobForPublic
+         0     0%  0.56%    3244240 49.85%  tosub2-go-port/internal/jobs.sanitizePublicJobSnapshot
+         0     0%  0.56%    3211464 49.35%  tosub2-go-port/internal/logging.RedactKnown
+         0     0%  0.56%    3211464 49.35%  tosub2-go-port/internal/logging.RedactText
+         0     0%  0.56%    3138769 48.23%  tosub2-go-port/internal/jobs.(*Manager).commitMetadataLocked
+         0     0%  0.56%    2863344 44.00%  tosub2-go-port/internal/jobs.metadataProjectionCache.encodedJob
+    983088 15.11% 15.67%    2818235 43.31%  regexp.(*Regexp).ReplaceAllString
+      9016  0.14% 15.81%    2404386 36.95%  tosub2-go-port/internal/jobs.metadataProjectionCache.project
+         0     0% 15.81%    2326693 35.75%  tosub2-go-port/internal/jobs.(*metadataLogProjection).project
+   2138179 32.86% 48.67%    2138259 32.86%  regexp.(*Regexp).replaceAll
+     60697  0.93% 49.60%    1502177 23.08%  tosub2-go-port/internal/jobs.decodeJobRecord
+         0     0% 49.60%    1086518 16.70%  encoding/json/v2.Unmarshal
+     21846  0.34% 49.93%    1037366 15.94%  encoding/json/v2.unmarshalDecode
+         0     0% 49.93%     931673 14.32%  tosub2-go-port/internal/jobs.jobMetadata (inline)
+         0     0% 49.93%     917547 14.10%  tosub2-go-port/internal/jobs.sanitizePublicJobSnapshot.func1
+         0     0% 49.93%     880708 13.53%  encoding/json.MarshalIndent
+         0     0% 49.93%     877623 13.49%  encoding/json.Marshal (inline)
+         0     0% 49.93%     877623 13.49%  encoding/json/v2.Marshal
+         0     0% 49.93%     873900 13.43%  encoding/json/v2.makeMapArshaler.func2
+         0     0% 49.93%     873900 13.43%  encoding/json/v2.marshalEncode
+    873822 13.43% 63.36%     873822 13.43%  reflect.unsafe_New
+         0     0% 63.36%     704323 10.82%  encoding/json/v2.makeMethodArshaler.func6
+         0     0% 63.36%     644521  9.90%  encoding/json/v2.makeInterfaceArshaler.func1
+         0     0% 63.36%     613688  9.43%  encoding/json.Unmarshal (inline)
+    538223  8.27% 71.63%     538223  8.27%  internal/bytealg.MakeNoZero
+         0     0% 71.63%     538223  8.27%  strings.(*Builder).Grow
+         0     0% 71.63%     538223  8.27%  strings.(*Builder).grow
+         0     0% 71.63%     496989  7.64%  tosub2-go-port/internal/jobs.decodeJobRecord.func1 (inline)
+         0     0% 71.63%     480602  7.39%  encoding/json/v2.newAddressableValue
+         0     0% 71.63%     480602  7.39%  reflect.New
+         0     0% 71.63%     472869  7.27%  encoding/json.(*Decoder).Decode
+         0     0% 71.63%     472869  7.27%  tosub2-go-port/internal/store.(*Store).ReadJSONForUpdate
+         0     0% 71.63%     472869  7.27%  tosub2-go-port/internal/store.(*Store).readJSONWithLimit
+         0     0% 71.63%     472861  7.27%  encoding/json/jsontext.(*Decoder).ReadValue (inline)
+         0     0% 71.63%     472861  7.27%  encoding/json/jsontext.(*decoderState).ReadValue
+         0     0% 71.63%     472861  7.27%  encoding/json/jsontext.(*decoderState).consumeArray
+         0     0% 71.63%     472861  7.27%  encoding/json/jsontext.(*decoderState).consumeObject
+         0     0% 71.63%     472861  7.27%  encoding/json/jsontext.(*decoderState).consumeValue
+         0     0% 71.63%     472838  7.27%  tosub2-go-port/internal/jobs.(*recoveryDocument).UnmarshalJSON
+    472830  7.27% 78.90%     472830  7.27%  encoding/json/jsontext.(*objectNamespace).insert
+         0     0% 78.90%     472830  7.27%  encoding/json/jsontext.(*objectNamespace).insertQuoted (inline)
+         0     0% 78.90%     472830  7.27%  encoding/json/jsontext.Value.IsValid
+         0     0% 78.90%     472830  7.27%  tosub2-go-port/internal/jobs.validRecoveryDocument (inline)
+     90117  1.38% 80.28%     393229  6.04%  regexp.(*Regexp).ReplaceAllStringFunc
+         0     0% 80.28%     393220  6.04%  reflect.Value.MapIndex
+         0     0% 80.28%     393220  6.04%  reflect.copyVal
+         0     0% 80.28%     331161  5.09%  encoding/json/v2.makeMapArshaler.func3
+         0     0% 80.28%     327687  5.04%  strings.Split (inline)
+    327687  5.04% 85.32%     327687  5.04%  strings.genSplit
+         0     0% 85.32%     256686  3.94%  strings.ToLower
+         0     0% 85.32%     240377  3.69%  encoding/json/v2.marshalValueAny
+         0     0% 85.32%     240303  3.69%  strings.Replace
+         0     0% 85.32%     240303  3.69%  strings.ReplaceAll (inline)
+         0     0% 85.32%     218532  3.36%  encoding/json/v2.makeSliceArshaler.func2
+         0     0% 85.32%     211529  3.25%  encoding/json/v2.makeSliceArshaler.func3
+         0     0% 85.32%     209792  3.22%  tosub2-go-port/internal/jobs.metadataProjectionCache.job (inline)
+         0     0% 85.32%     209792  3.22%  tosub2-go-port/internal/jobs.metadataProjectionCache.trash
+    174767  2.69% 88.01%     174767  2.69%  encoding/json/v2.makeString
+         0     0% 88.01%     174767  2.69%  encoding/json/v2.makeStringArshaler.func2
+         0     0% 88.01%     163414  2.51%  tosub2-go-port/internal/jobs.decodeTrash

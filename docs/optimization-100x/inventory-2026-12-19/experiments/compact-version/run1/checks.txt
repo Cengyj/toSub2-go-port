@@ -1,0 +1,24 @@
+=== RUN   TestProjectionVersionMatchesOriginal
+--- PASS: TestProjectionVersionMatchesOriginal (0.00s)
+=== RUN   TestProjectionVersionRejectsNoncanonicalTimes
+--- PASS: TestProjectionVersionRejectsNoncanonicalTimes (0.00s)
+=== RUN   TestProjectionVersionLayout
+--- PASS: TestProjectionVersionLayout (0.00s)
+=== RUN   TestPublicInventoryListInvalidationAndFallback
+--- PASS: TestPublicInventoryListInvalidationAndFallback (0.11s)
+=== RUN   TestPublicInventoryListConcurrentPublication
+--- PASS: TestPublicInventoryListConcurrentPublication (0.16s)
+=== RUN   TestPublicInventoryListSearchAndPageParity
+--- PASS: TestPublicInventoryListSearchAndPageParity (0.55s)
+=== RUN   TestPublicInventoryListOrderedWindow
+--- PASS: TestPublicInventoryListOrderedWindow (0.40s)
+=== RUN   TestPublicInventoryListOwnsMixedSizeRows
+--- PASS: TestPublicInventoryListOwnsMixedSizeRows (0.09s)
+=== RUN   TestPublicInventoryListReadLimitAndRecovery
+--- PASS: TestPublicInventoryListReadLimitAndRecovery (0.09s)
+=== RUN   TestPublicInventoryListKeepsCountsOrderAndDetails
+--- PASS: TestPublicInventoryListKeepsCountsOrderAndDetails (0.02s)
+=== RUN   TestPublicInventoryListRejectsDamagedCachedRecord
+--- PASS: TestPublicInventoryListRejectsDamagedCachedRecord (0.01s)
+PASS
+ok  	tosub2-go-port/internal/inventory	2.824s

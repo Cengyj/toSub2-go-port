@@ -1,0 +1,7 @@
+    zz_maintenance_view_test.go:50: 503 -> passive read locked -> explicit read unconfirmed -> explicit confirmation drained; POST=2
+    zz_maintenance_view_test.go:50: 503 -> passive read locked -> explicit read unconfirmed -> explicit confirmation drained; POST=2
+--- PASS: TestAuditMaintenanceReadbackInBrowser (8.48s)
+    --- PASS: TestAuditMaintenanceReadbackInBrowser/desktop (4.83s)
+    --- PASS: TestAuditMaintenanceReadbackInBrowser/narrow (3.63s)
+PASS
+ok  	tosub2-go-port/internal/console	9.212s

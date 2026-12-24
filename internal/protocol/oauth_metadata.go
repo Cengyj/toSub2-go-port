@@ -31,6 +31,10 @@ type OAuthTokenMetadata struct {
 func ExtractOAuthTokenMetadata(tokens TokenSet) OAuthTokenMetadata {
 	access, _ := DecodeJWTClaims(tokens.AccessToken)
 	id, _ := DecodeJWTClaims(tokens.IDToken)
+	return oauthTokenMetadata(access, id)
+}
+
+func oauthTokenMetadata(access, id map[string]any) OAuthTokenMetadata {
 	claims := []map[string]any{access, id}
 	m := OAuthTokenMetadata{ExpiresAt: claimUnixSeconds(access["exp"])}
 	for _, c := range claims {

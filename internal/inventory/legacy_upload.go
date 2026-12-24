@@ -44,6 +44,7 @@ type legacyUploadIntent struct {
 	Reference string    `json:"reference"`
 	At        time.Time `json:"at"`
 	Confirmed bool      `json:"confirmed,omitempty"`
+	Operation string    `json:"operation,omitempty"` // refresh attempt; absent in legacy evidence
 }
 
 func (r *Repository) legacyUploadPath(key string) string {
@@ -65,20 +66,6 @@ func (r *Repository) readLegacyIntent(ctx context.Context, path, key string) (le
 func (r *Repository) hasLegacyIntent(ctx context.Context, path, key string) (bool, error) {
 	intent, err := r.readLegacyIntent(ctx, path, key)
 	return intent.Schema != 0, err
-}
-
-func (r *Repository) recordLegacyIntent(ctx context.Context, path, key string) error {
-	known, err := r.hasLegacyIntent(ctx, path, key)
-	if err != nil {
-		return err
-	}
-	if !known {
-		return r.writeRecord(ctx, path, legacyUploadIntent{Schema: 1, Reference: key, At: r.clock()})
-	}
-	if err := r.syncDirectory(filepath.Dir(path)); err != nil {
-		return ErrUncertain
-	}
-	return nil
 }
 
 // The item lease serializes these checks with legacy senders that know the
@@ -144,15 +131,39 @@ func (r *Repository) StartLegacyUpload(ctx context.Context, account map[string]a
 }
 
 func (r *Repository) legacyUpload(ctx context.Context, account map[string]any, sending bool) (func(LegacyUploadOutcome) error, error) {
+	return r.accountUpload(ctx, account, sending, accountUploadManual)
+}
+
+type accountUploadMode int
+
+const (
+	accountUploadManual accountUploadMode = iota
+	accountUploadAutomatic
+	accountUploadLogin
+)
+
+func (r *Repository) accountUpload(ctx context.Context, account map[string]any, sending bool, mode accountUploadMode) (func(LegacyUploadOutcome) error, error) {
+	automatic := mode != accountUploadManual
 	if r == nil {
+		if automatic {
+			return nil, ErrUnavailable
+		}
 		return func(LegacyUploadOutcome) error { return nil }, nil
 	}
 	keys, id := legacyUploadAliases(account)
+	if automatic && id == "" {
+		return nil, ErrInvalid
+	}
 	if len(keys) == 0 {
+		if automatic {
+			return nil, ErrInvalid
+		}
 		return func(LegacyUploadOutcome) error { return nil }, nil
 	}
+	identityKey := ""
 	if id != "" {
-		keys = append(keys, hashParts("legacy-identity", id))
+		identityKey = hashParts("legacy-identity", id)
+		keys = append(keys, identityKey)
 	}
 	unlock, err := r.aliasLocks(keys)
 	if err != nil {
@@ -213,6 +224,11 @@ func (r *Repository) legacyUpload(ctx context.Context, account map[string]any, s
 			}
 		}
 	}
+	if automatic {
+		if err := r.checkAutomaticUploadIntents(ctx, keys, id, mode == accountUploadLogin); err != nil {
+			return nil, err
+		}
+	}
 
 	if !sending {
 		return func(LegacyUploadOutcome) error { return nil }, nil
@@ -221,10 +237,16 @@ func (r *Repository) legacyUpload(ctx context.Context, account map[string]any, s
 	// process exit the released OS lease permits manual recovery/redispatch.
 	var created []string
 	var unconfirmed []legacyUploadIntent
+	var previousIdentity legacyUploadIntent
 	removeCreated := func() error {
 		cleanCtx := context.WithoutCancel(ctx)
 		for _, path := range created {
 			if err := r.removeFile(cleanCtx, path); err != nil {
+				return ErrUncertain
+			}
+		}
+		if previousIdentity.Schema != 0 {
+			if err := r.writeRecord(cleanCtx, r.legacyUploadPath(identityKey), previousIdentity); err != nil {
 				return ErrUncertain
 			}
 		}
@@ -239,6 +261,16 @@ func (r *Repository) legacyUpload(ctx context.Context, account map[string]any, s
 		if intent.Schema == 0 {
 			intent = legacyUploadIntent{Schema: 1, Reference: key, At: r.clock()}
 			created = append(created, path)
+			if err = r.writeRecord(ctx, path, intent); err != nil {
+				return nil, errors.Join(err, removeCreated())
+			}
+		}
+		if key == identityKey && intent.Confirmed {
+			// Both manual and automatic sends can leave the same identity
+			// unresolved, even with a new token pair. Retain earlier token
+			// receipts and restore the prior identity on definite rejection.
+			previousIdentity = intent
+			intent.Confirmed, intent.At = false, r.clock()
 			if err = r.writeRecord(ctx, path, intent); err != nil {
 				return nil, errors.Join(err, removeCreated())
 			}

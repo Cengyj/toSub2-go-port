@@ -13,6 +13,7 @@ import (
 	"tosub2-go-port/internal/accountlock"
 	"tosub2-go-port/internal/accountquality"
 	"tosub2-go-port/internal/config"
+	"tosub2-go-port/internal/inventory"
 	"tosub2-go-port/internal/jobs"
 	"tosub2-go-port/internal/modelprobe"
 	"tosub2-go-port/internal/protocol"
@@ -22,18 +23,22 @@ import (
 // AccountQualityController connects explicit model generation to committed
 // authorization and account ownership. It never logs in or rotates tokens.
 type AccountQualityController struct {
-	Service *accountquality.Service
-	manual  *manualProbeState
-	cfg     config.Config
-	manager *jobs.Manager
+	Service  *accountquality.Service
+	manual   *manualProbeState
+	cfg      config.Config
+	manager  *jobs.Manager
+	subjects *ObservationSubjects
 	// A narrow transport seam allows deterministic protocol fault tests without
 	// sending any request using real account data. Nil uses the configured TLS path.
 	transportFactory func(string) (protocol.Doer, func(), error)
 }
 
-func NewAccountQualityController(cfg config.Config, manager *jobs.Manager) (*AccountQualityController, error) {
-	c := &AccountQualityController{cfg: cfg, manager: manager, manual: newManualProbeState()}
-	service, err := accountquality.New(cfg.OutputRoot, accountquality.Provider{Accounts: c.accounts, RetainedIDs: manager.RetainedAccountIDs, Acquire: c.acquire})
+func NewAccountQualityController(cfg config.Config, manager *jobs.Manager, subjects ...*ObservationSubjects) (*AccountQualityController, error) {
+	c := &AccountQualityController{cfg: cfg, manager: manager, manual: newManualProbeState(), subjects: NewObservationSubjects(cfg, manager, nil)}
+	if len(subjects) != 0 && subjects[0] != nil {
+		c.subjects = subjects[0]
+	}
+	service, err := accountquality.New(cfg.OutputRoot, accountquality.Provider{ListAccounts: c.listAccounts, LookupAccount: c.lookupAccount, ListRetainedIDs: c.retainedIDs, Acquire: c.acquire})
 	if err != nil {
 		return nil, err
 	}
@@ -41,27 +46,43 @@ func NewAccountQualityController(cfg config.Config, manager *jobs.Manager) (*Acc
 	return c, nil
 }
 
-func (c *AccountQualityController) accounts() []accountquality.Account {
-	out := []accountquality.Account{}
-	for _, j := range ReadOnlyAccountInventory(c.cfg.OutputRoot, c.manager) {
-		a := accountquality.Account{ID: j.ID, Key: strings.ToLower(strings.TrimSpace(j.Email)), Revision: j.Revision, CanCheck: true}
-		switch {
-		case !j.ResultSaved:
-			a.CanCheck = false
-			a.Reason = "尚无已保存授权，检测不会自动登录"
-		case j.RecoveryBlocked:
-			a.CanCheck = false
-			a.Reason = "安全操作待处理，暂不可检测"
-		case j.Status == jobs.StatusQueued || j.Executing:
-			a.CanCheck = false
-			a.Reason = "账号操作进行中，检测暂缓"
-		case !j.ExportRegular:
-			a.CanCheck = false
-			a.Reason = "已保存授权暂不可读取"
-		}
-		out = append(out, a)
+func (c *AccountQualityController) listAccounts() ([]accountquality.Account, error) {
+	subjects, err := c.subjects.List()
+	if err != nil {
+		return nil, err
 	}
-	return out
+	out := make([]accountquality.Account, 0, len(subjects))
+	for _, subject := range subjects {
+		// Inventory identity includes the complete workspace-specific typed ID.
+		// Reusing an email key would merge independent grants and cooldowns.
+		out = append(out, accountquality.Account{ID: subject.ID, Key: subject.Key, Revision: subject.Revision, CanCheck: subject.CanQuery, Reason: subject.Reason})
+	}
+	return out, nil
+}
+
+func (c *AccountQualityController) retainedIDs() ([]string, error) {
+	return c.subjects.RetainedIDs()
+}
+
+func (c *AccountQualityController) lookupAccount(id string) (accountquality.Account, bool, error) {
+	subject, exists, err := c.subjects.Lookup(id)
+	if err != nil || !exists {
+		return accountquality.Account{}, exists, err
+	}
+	return accountquality.Account{ID: subject.ID, Key: subject.Key, Revision: subject.Revision, CanCheck: subject.CanQuery, Reason: subject.Reason}, true, nil
+}
+
+// SetInventoryProvider installs the inventory lookup before the controller is
+// started. The callback follows repository replacement without keeping a stale
+// vault or repository pointer in an in-flight controller.
+func (c *AccountQualityController) SetInventoryProvider(repository func() *inventory.Repository) {
+	c.subjects = NewObservationSubjects(c.cfg, c.manager, repository)
+}
+
+// SetReadOnlyTransportFactory selects an isolated read-only transport before
+// starting requests. Nil restores the production transport configuration.
+func (c *AccountQualityController) SetReadOnlyTransportFactory(factory ReadOnlyTransportFactory) {
+	c.transportFactory = factory
 }
 
 func qualityGrantError(err error) error {
@@ -78,6 +99,12 @@ func qualityGrantError(err error) error {
 		return &modelprobe.Error{Code: "recovery_pending"}
 	case errors.Is(err, ErrInsightCredentialsUnavailable):
 		return &modelprobe.Error{Code: "credentials_unavailable"}
+	case errors.Is(err, ErrInsightAuthorizationExpired):
+		return &modelprobe.Error{Code: "authorization_expired"}
+	case errors.Is(err, inventory.ErrUnavailable), errors.Is(err, inventory.ErrDecrypt):
+		return accountquality.ErrAccountsUnavailable
+	case errors.Is(err, inventory.ErrConflict):
+		return &accountquality.GateError{Code: "superseded", Cause: accountquality.ErrSuperseded}
 	case errors.Is(err, ErrInsightGrantIdentity):
 		return &modelprobe.Error{Code: "invalid_credentials"}
 	default:
@@ -86,7 +113,7 @@ func qualityGrantError(err error) error {
 }
 
 func (c *AccountQualityController) acquire(ctx context.Context, id string) (*accountquality.Lease, error) {
-	g, err := LoadAccountInsightGrant(ctx, c.cfg.OutputRoot, c.manager, id)
+	g, err := c.subjects.Acquire(ctx, id)
 	if err != nil {
 		return nil, qualityGrantError(err)
 	}
@@ -95,7 +122,24 @@ func (c *AccountQualityController) acquire(ctx context.Context, id string) (*acc
 		g.Release()
 		return nil, err
 	}
-	return &accountquality.Lease{Context: g.Context(), Identity: c.qualityIdentity(g), Validate: g.Validate, Release: func() { closeTransport(); g.Release() }, Probe: run}, nil
+	return &accountquality.Lease{Context: g.Context(), Identity: c.qualityIdentity(g), AuthorizationRevision: g.AuthorizationRevision, Validate: g.Validate, Release: func() { closeTransport(); g.Release() }, Probe: run}, nil
+}
+
+func (c *AccountQualityController) validateSubjectGrant(id, revision string, grant *AccountInsightGrant) error {
+	if err := grant.Validate(); err != nil {
+		return err
+	}
+	if _, credential := ParseCredentialSubject(id); !credential {
+		return nil
+	}
+	current, exists, err := c.subjects.Lookup(id)
+	if err != nil {
+		return accountquality.ErrAccountsUnavailable
+	}
+	if !exists || !current.CanQuery || current.Revision != revision || grant.AuthorizationRevision != revision {
+		return accountquality.ErrSuperseded
+	}
+	return nil
 }
 
 // Include effective transport identity so restarting with another proxy or TLS
@@ -192,7 +236,7 @@ func (c *AccountQualityController) enabledForUpload(ctx context.Context) (bool, 
 		}
 		return false, &sub2api.AuthorizationGateError{Reason: "settings"}
 	}
-	return settings.Enabled && settings.BeforeUpload, nil
+	return settings.ChecksBeforeUpload(), nil
 }
 
 func (c *AccountQualityController) checkGrant(ctx context.Context, id string, g *AccountInsightGrant, account map[string]any) error {

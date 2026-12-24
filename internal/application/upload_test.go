@@ -23,7 +23,7 @@ const scopedEmptyAccounts = `{"code":0,"data":{"items":[],"total":0,"page":1,"pa
 const scopedImportCreated = `{"code":0,"data":{"total":1,"created":1,"updated":0,"skipped":0,"failed":0,"items":[{"index":1,"action":"created","account_id":9}]}}`
 
 func TestUploadApplicationRetainsMutationEvidence(t *testing.T) {
-	for _, scenario := range []string{"identity-mismatch", "rejected", "unknown"} {
+	for _, scenario := range []string{"identity-mismatch", "unsupported-method", "rejected", "unknown"} {
 		t.Run(scenario, func(t *testing.T) {
 			var reads, writes atomic.Int32
 			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -64,6 +64,8 @@ func TestUploadApplicationRetainsMutationEvidence(t *testing.T) {
 			document := `{"type":"sub2api-data","accounts":[{"platform":"openai","type":"oauth","credentials":{"email":"application@example.test","access_token":"grant-private-canary"}}]}`
 			if scenario == "identity-mismatch" {
 				document = strings.ReplaceAll(document, "application@example.test", "other@example.test")
+			} else if scenario == "unsupported-method" {
+				job.AuthorizationMethod = jobs.AuthorizationMethodUnsupported
 			}
 			writePrivateGrantFixture(t, filepath.Join(dir, "sub2api-import-oauth.json"), document)
 			err = UploadSavedAuthorizationAtOrigin(t.Context(), st.Root, "https://chatgpt.com", manager, job, nil)
@@ -72,10 +74,10 @@ func TestUploadApplicationRetainsMutationEvidence(t *testing.T) {
 				t.Fatalf("incorrect application outcome: %v", err)
 			}
 			wantWrites := int32(1)
-			if scenario == "identity-mismatch" {
+			if scenario == "identity-mismatch" || scenario == "unsupported-method" {
 				wantWrites = 0
 			}
-			if writes.Load() != wantWrites || (scenario == "identity-mismatch" && reads.Load() != 0) {
+			if writes.Load() != wantWrites || reads.Load() != 0 {
 				t.Fatal("unexpected remote side effect or retry")
 			}
 			if scenario == "rejected" && !errors.Is(err, sub2api.ErrMutationRejected) {
@@ -89,7 +91,7 @@ func TestUploadApplicationRetainsMutationEvidence(t *testing.T) {
 }
 
 func TestReloginUploadRecordsSub2APIRecoveryOutcome(t *testing.T) {
-	for _, scenario := range []string{"restored", "recovery-permission-denied"} {
+	for _, scenario := range []string{"restored", "cleared-but-off", "switch-omitted", "recovery-permission-denied"} {
 		t.Run(scenario, func(t *testing.T) {
 			var imports, clears atomic.Int32
 			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -111,7 +113,14 @@ func TestReloginUploadRecordsSub2APIRecoveryOutcome(t *testing.T) {
 						fmt.Fprint(w, `{"code":403,"message":"private-upstream-error"}`)
 						return
 					}
-					fmt.Fprint(w, `{"code":0,"data":{"id":9,"platform":"openai","type":"oauth","status":"active","schedulable":true}}`)
+					switch scenario {
+					case "cleared-but-off":
+						fmt.Fprint(w, `{"code":0,"data":{"id":9,"platform":"openai","type":"oauth","status":"active","schedulable":false}}`)
+					case "switch-omitted":
+						fmt.Fprint(w, `{"code":0,"data":{"id":9,"platform":"openai","type":"oauth","status":"active"}}`)
+					default:
+						fmt.Fprint(w, `{"code":0,"data":{"id":9,"platform":"openai","type":"oauth","status":"active","schedulable":true}}`)
+					}
 				default:
 					t.Errorf("unexpected upstream request %s %s", r.Method, r.URL.Path)
 					w.WriteHeader(http.StatusNotFound)
@@ -145,8 +154,15 @@ func TestReloginUploadRecordsSub2APIRecoveryOutcome(t *testing.T) {
 				}
 				return
 			}
-			if current.ReloginUploadStatus != "succeeded" || !strings.Contains(strings.Join(current.Logs, "\n"), "账号状态已恢复") {
-				t.Fatalf("verified recovery was absent from the successful task: %s", current.ReloginUploadStatus)
+			want := map[string]string{
+				"restored":        "调度开关处于开启状态",
+				"cleared-but-off": "调度开关处于关闭状态",
+				"switch-omitted":  "调度开关状态未核实",
+			}[scenario]
+			logs := strings.Join(current.Logs, "\n")
+			if current.ReloginUploadStatus != "succeeded" || !strings.Contains(logs, "凭证已更新，错误已清除，"+want) ||
+				strings.Contains(logs, "账号状态已恢复") || strings.Contains(logs, "已恢复调度") {
+				t.Fatalf("successful credential update did not distinguish the switch from error clearance: %s", current.ReloginUploadStatus)
 			}
 		})
 	}

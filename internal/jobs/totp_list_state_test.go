@@ -31,6 +31,20 @@ func assertTOTPListMatchesIndividual(t *testing.T, manager *Manager, ids ...stri
 	return states
 }
 
+func waitForTOTPListOperationEnd(t *testing.T, manager *Manager, id, status string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		// A terminal display status precedes guard/context cleanup. These
+		// assertions concern ownership after that cleanup, not its window.
+		if job, ok := manager.Get(id); ok && job.Status == status && !manager.ActiveAccountOperation(id) {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("TOTP operation %s did not release ownership with status %s", id, status)
+}
+
 func TestTOTPListStatesReadNewJournalAndCoverEntireEmailHistory(t *testing.T) {
 	m, vault, owner, peer := resetManagerFixture(t)
 	counted := &strictReviewCountingVault{Store: vault}
@@ -179,7 +193,7 @@ func TestTOTPListOperationInFlightFollowsSameEmailOwnership(t *testing.T) {
 			// A stop request does not release the runner while it is cleaning up.
 			assertOwned(true)
 			release()
-			waitForStatus(t, m, owner.ID, StatusFailed)
+			waitForTOTPListOperationEnd(t, m, owner.ID, StatusFailed)
 			assertOwned(false)
 			// Retained metadata must not invent an owner, even if its display
 			// status is stale. The unknown/confirmed evidence stays protected.
@@ -296,7 +310,7 @@ func TestTOTPListSetupOwnershipDoesNotChangeExistingJournalGate(t *testing.T) {
 			}
 			assertState(true, true)
 			release()
-			waitForStatus(t, m, owner.ID, StatusImported)
+			waitForTOTPListOperationEnd(t, m, owner.ID, StatusImported)
 			assertState(false, true)
 			after, err := os.ReadFile(path)
 			if err != nil || !bytes.Equal(before, after) {

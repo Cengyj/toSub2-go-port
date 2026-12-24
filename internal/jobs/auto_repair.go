@@ -55,9 +55,15 @@ func isAutomaticRepair(job *Job) bool {
 	return job != nil && job.Operation == "relogin" && job.LastOperationType == "automatic_relogin"
 }
 
+const automaticUploadOwnerChanged = "同邮箱已有更新的账号记录，已保留原记录的新授权并停止自动上传"
+
 func (m *Manager) autoRepairSkipReasonLocked(job *Job) string {
 	if isCPAAutomaticRepair(job) {
 		return m.cpaAutoRepairPolicyReasonLocked(job, "", false)
+	}
+	if isSub2RepairChild(job) && (m.autoRepairPolicy == nil || !job.Automation.valid() || !job.UploadAfterRelogin ||
+		!validSub2RepairBinding(job.Input, job.AutoRepairPendingAccountIDs)) {
+		return "自动重登策略或原账号绑定无效，未开始登录"
 	}
 	if !isAutomaticRepair(job) || m.autoRepairPolicy == nil {
 		return ""
@@ -76,6 +82,9 @@ func (m *Manager) autoRepairSkipReasonLocked(job *Job) string {
 }
 
 func clearAutoRepairTargets(job *Job) {
+	if isSub2RepairChild(job) && job.AutoRepairSyncPaused {
+		return // Cancellation cannot acknowledge a saved grant or an uncertain write.
+	}
 	job.AutoRepairPendingAccountIDs = nil
 	job.AutoRepairBackend = ""
 	job.AutoRepairLastError = ""
@@ -132,6 +141,10 @@ func (m *Manager) QueueAutoRepair(id string, accountIDs []int, backend string, r
 func (m *Manager) queueAutoRepair(id string, accountIDs []int, backend string, values map[string]any, remotePlans ...string) (*Job, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.queueAutoRepairLocked(id, accountIDs, backend, values, nil, remotePlans...)
+}
+
+func (m *Manager) queueAutoRepairLocked(id string, accountIDs []int, backend string, values map[string]any, automation *AutomationRef, remotePlans ...string) (*Job, error) {
 	if m.admissionPaused {
 		return nil, ErrAdmissionPaused
 	}
@@ -142,8 +155,15 @@ func (m *Manager) queueAutoRepair(id string, accountIDs []int, backend string, v
 	if !ok {
 		return nil, osErrNotFound(id)
 	}
+	// Recovery blocks the entire email group, including superseded rows.
+	// Surface that actionable reason before comparing individual owners.
 	if err := m.checkTOTPActionLocked(job.Email); err != nil {
 		return nil, err
+	}
+	// Unified children already checked the owner before writing their
+	// admission intent under this same lock. Legacy callers enter here.
+	if automation == nil && m.findByEmailLocked(job.Email) != job {
+		return nil, ErrAutoRepairSuperseded
 	}
 	if m.deleting[emailKey(job.Email)] || m.importing[emailKey(job.Email)] {
 		return nil, errors.New("account is being deleted or restored")
@@ -171,8 +191,11 @@ func (m *Manager) queueAutoRepair(id string, accountIDs []int, backend string, v
 	if (len(ids) == 0 && values == nil) || strings.TrimSpace(backend) == "" {
 		return nil, errors.New("auto-repair target is empty")
 	}
+	if _, err := job.authorizationForOperation("relogin", values, false); err != nil {
+		return nil, err
+	}
 	if values != nil {
-		if err := validateUploadTargetForOperation(values, job.AuthorizationMethod); err != nil {
+		if _, err := UploadTargetForValues(values); err != nil {
 			return nil, err
 		}
 	}
@@ -209,7 +232,7 @@ func (m *Manager) queueAutoRepair(id string, accountIDs []int, backend string, v
 		prompt += "；远端套餐：" + strings.Join(job.AutoRepairQueuedRemotePlanTypes, "、")
 	}
 	prompt += "）"
-	if err := m.commitAdmissionLocked(job, before, JobEvent{JobID: job.ID, Status: StatusQueued, Stage: "queued", Prompt: prompt, At: now}); err != nil {
+	if err := m.commitAdmissionLocked(job, before, JobEvent{JobID: job.ID, Status: StatusQueued, Stage: "queued", Prompt: prompt, At: now}, automation); err != nil {
 		return nil, err
 	}
 	return cloneJob(job), nil
@@ -225,19 +248,25 @@ var ErrAutoRepairSuperseded = errors.New("auto-repair operation was superseded")
 func (m *Manager) CheckAutoRepair(expected *Job) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	current, err := m.currentAutoRepairLocked(expected)
+	current, err := m.currentAutoRepairLocked(expected, false)
 	if err == nil && current.RecoveryPaused {
 		return ErrAutoRepairSuperseded
 	}
 	return err
 }
 
-func (m *Manager) currentAutoRepairLocked(expected *Job) (*Job, error) {
+func (m *Manager) currentAutoRepairLocked(expected *Job, confirm bool) (*Job, error) {
 	if expected == nil {
 		return nil, ErrAutoRepairSuperseded
 	}
 	job, ok := m.jobs[expected.ID]
-	if !ok || job.Status != StatusSucceeded || !job.ResultSaved || job.AutoRepairBlocked || job.AutoRepairSyncPaused && !expected.AutoRepairSyncPaused || m.deleting[emailKey(job.Email)] {
+	if !ok || !job.ResultSaved || job.AutoRepairBlocked || job.AutoRepairSyncPaused && !expected.AutoRepairSyncPaused || m.deleting[emailKey(job.Email)] {
+		return nil, ErrAutoRepairSuperseded
+	}
+	// A manual receipt may settle a canceled repair's retained grant.
+	// It grants no authority to begin, check or repeat any remote step.
+	if job.Status != StatusSucceeded && !(confirm && canceledSub2RepairGrant(job) && canceledSub2RepairGrant(expected) &&
+		job.Automation == expected.Automation && job.OAuthResultID == expected.OAuthResultID && job.ReloginUploadStatus == expected.ReloginUploadStatus) {
 		return nil, ErrAutoRepairSuperseded
 	}
 	if m.totpBlockedLocked(job.Email) {
@@ -254,10 +283,8 @@ func (m *Manager) currentAutoRepairLocked(expected *Job) (*Job, error) {
 			return nil, ErrAutoRepairSuperseded
 		}
 	}
-	for _, candidate := range m.jobs {
-		if emailKey(candidate.Email) == emailKey(job.Email) && (candidate.CreatedAt.After(job.CreatedAt) || (candidate.CreatedAt.Equal(job.CreatedAt) && candidate.ID > job.ID)) {
-			return nil, ErrAutoRepairSuperseded
-		}
+	if m.findByEmailLocked(job.Email) != job {
+		return nil, ErrAutoRepairSuperseded
 	}
 	return job, nil
 }
@@ -269,7 +296,7 @@ func (m *Manager) currentAutoRepairLocked(expected *Job) (*Job, error) {
 func (m *Manager) BeginAutoRepairTransfer(expected *Job) (*Job, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	job, err := m.currentAutoRepairLocked(expected)
+	job, err := m.currentAutoRepairLocked(expected, false)
 	if err != nil {
 		return nil, err
 	}
@@ -297,7 +324,7 @@ func sameRepairTime(a, b *time.Time) bool {
 func (m *Manager) PauseAutoRepairTransfer(expected *Job, reason string) (*Job, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	job, err := m.currentAutoRepairLocked(expected)
+	job, err := m.currentAutoRepairLocked(expected, false)
 	if err != nil {
 		return nil, err
 	}
@@ -329,7 +356,7 @@ func (m *Manager) PauseAutoRepairTransfer(expected *Job, reason string) (*Job, e
 func (m *Manager) CommitAutoRepair(expected *Job, pending []int, lastError string, success bool) (*Job, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	job, err := m.currentAutoRepairLocked(expected)
+	job, err := m.currentAutoRepairLocked(expected, success && len(pending) == 0 && lastError == "")
 	if err != nil {
 		return nil, err
 	}

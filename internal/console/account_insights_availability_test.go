@@ -58,8 +58,8 @@ func TestAccountInsightsAvailabilityUnscopedAndMaximumSelection(t *testing.T) {
 	}
 	accountInsightAPISettings(t, f.server, false)
 	w = accountInsightAPIRequest(f.server, http.MethodGet, "/api/account-insights/status?ids=synthetic-first,missing", "")
-	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &status) != nil || status.Refresh.Total != 3 || status.Refresh.Eligible != 0 || status.Refresh.Unavailable != 3 || status.Selection.Total != 2 || status.Selection.Unavailable != 2 {
-		t.Fatal("disabled availability lost selected targets")
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &status) != nil || status.Refresh.Total != 3 || status.Enabled || status.Refresh.Eligible != 2 || status.Refresh.Unavailable != 1 || status.Selection.Total != 2 || status.Selection.Eligible != 1 || status.Selection.Unavailable != 1 {
+		t.Fatal("manual-only mode should preserve eligibility of authorized records")
 	}
 	if f.calls.Load() != 0 {
 		t.Fatal("availability reads queried upstream")

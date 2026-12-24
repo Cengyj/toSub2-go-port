@@ -1,0 +1,56 @@
+	// One synthetic visit. Keep the production 10 second read limit for each
+	// actual request. Neither the stock list nor history has been pre-read.
+	if t.Name() == "TestAuditHistoryOrder" {
+		defer func() {
+			if a.observes.Load() != 0 || a.forbidden.Load() != 0 {
+				t.Error("unexpected external work")
+			}
+		}()
+		client.Timeout = 10 * time.Second
+		auditPoint(t, "navigation", true)
+		began := time.Now()
+		first()
+		stockNS := time.Since(began).Nanoseconds()
+		lookup()
+		auditPoint(t, "navigation", false)
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		auditPoint(t, "history", true)
+		u := auditUsage(t)
+		began = time.Now()
+		var page history
+		body, err := call("runs?target=&operationId=&page=1&pageSize=15", nil, &page)
+		duration := time.Since(began).Nanoseconds()
+		v := auditUsage(t)
+		auditPoint(t, "history", false)
+		runtime.ReadMemStats(&after)
+		outcome := "ok"
+		if errors.Is(err, context.DeadlineExceeded) {
+			outcome = "history_timeout"
+		} else if err != nil {
+			t.Fatal("history request failed", err)
+		} else {
+			if page.Total != n || len(page.Items) != 15 {
+				t.Fatal("history count mismatch")
+			}
+			for j, row := range page.Items {
+				i := n - 1 - j
+				at := time.Unix(1600000000+int64(i), int64((i*976917)&0xfffffff)).UTC()
+				if row.Schema != 1 || row.Target != "cpa" || row.Code != "plan_ready" ||
+					row.Action != "preview" || row.OperationID != id(i)[:32] || row.ConfigRevision != revision ||
+					!row.At.Equal(at) || !row.FinishedAt.Equal(at.Add(time.Second)) {
+					t.Fatal("unexpected history page", j)
+				}
+			}
+		}
+		result := map[string]any{
+			"outcome": outcome, "stock_ns": stockNS, "history_ns": duration, "body_bytes": body,
+			"alloc_bytes": after.TotalAlloc - before.TotalAlloc, "allocs": after.Mallocs - before.Mallocs,
+			"gc": after.NumGC - before.NumGC, "user_ns": v.Utime.Nano() - u.Utime.Nano(),
+			"system_ns": v.Stime.Nano() - u.Stime.Nano(), "maxrss": v.Maxrss,
+		}
+		b, err := json.Marshal(result)
+		if err != nil { t.Fatal(err) }
+		fmt.Println("ORDER_RESULT", string(b))
+		return
+	}

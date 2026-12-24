@@ -1,0 +1,50 @@
+package replenish
+
+import (
+	"fmt"
+	"os"
+	"runtime"
+	"testing"
+	"time"
+)
+
+// Both processes wait for their own turn. The driver never admits two
+// operations at once, even when setting up the two independent fixtures.
+func ownerAwait(t *testing.T) {
+	var cmd [1]byte
+	if n, e := os.Stdin.Read(cmd[:]); e != nil || n != 1 || cmd[0] != '!' {
+		t.Fatal("runner token")
+	}
+}
+func TestOwnedInterleave(t *testing.T) {
+	n, samples := auditSize(t), auditSamples(t)
+	scope, created := os.Getenv("SELECT_SCOPE"), os.Getenv("SELECT_CREATED") == "yes"
+	ownerAwait(t)
+	x, m, p := ownerFixture(t, n, scope, created)
+	var last Summary
+	for i := 1; i <= 3; i++ {
+		last = ownerRun(t, x, p)
+		m.verifySummary(t, &last, scope, true)
+		m.check(t, int64(i))
+	}
+	// Reuse all production buffers and caches. No forced GC in the loop.
+	var before, after runtime.MemStats
+	fmt.Println("OWNREADY")
+	for i := 1; i <= samples; i++ {
+		ownerAwait(t)
+		runtime.ReadMemStats(&before)
+		a := auditUsage(t)
+		start := time.Now()
+		last = ownerRun(t, x, p)
+		m.verifySummary(t, &last, scope, true)
+		m.check(t, int64(3+i))
+		ns := time.Since(start).Nanoseconds()
+		b := auditUsage(t)
+		runtime.ReadMemStats(&after)
+		fmt.Printf("OWNSAMPLE %d %d %d %d %d\n", ns, b.Utime.Nano()+b.Stime.Nano()-a.Utime.Nano()-a.Stime.Nano(), after.TotalAlloc-before.TotalAlloc, after.Mallocs-before.Mallocs, after.NumGC-before.NumGC)
+	}
+	ownerAwait(t)
+	size := m.readback(t, x, p, last)
+	m.check(t, int64(samples+3))
+	fmt.Printf("OWNEND %d %d %d %d\n", size, m.gets.Load(), m.writes.Load(), m.body.Load())
+}

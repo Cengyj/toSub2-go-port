@@ -1,0 +1,210 @@
+==== legacy-history.txt ====
+=== RUN   TestRunHistoryPagesAndOwnership
+--- PASS: TestRunHistoryPagesAndOwnership (0.40s)
+=== RUN   TestRunHistoryEqualTimes
+    run_history_test.go:199: first page under the original time-only comparator: [cpa/local-00000051 cpa/local-00000003 sub2api/local-00000055 sub2api/local-00000047 sub2api/local-00000043 cpa/local-00000015 sub2api/local-00000035 sub2api/local-00000031 sub2api/local-00000023 cpa/local-00000027 sub2api/local-00000019 sub2api/local-00000011 sub2api/local-00000007 cpa/local-00000039 sub2api/local-00000034]
+--- PASS: TestRunHistoryEqualTimes (0.43s)
+=== RUN   TestRunHistoryRechecksEveryJournal
+--- PASS: TestRunHistoryRechecksEveryJournal (0.19s)
+=== RUN   TestRunHistoryActiveInterruptedAndFinished
+--- PASS: TestRunHistoryActiveInterruptedAndFinished (0.02s)
+=== RUN   TestRunHistoryMalformedRows
+--- PASS: TestRunHistoryMalformedRows (0.07s)
+PASS
+ok  	tosub2-go-port/internal/replenish	1.487s
+
+==== restore-before.txt ====
+--- FAIL: TestRestoreV2RejectsLossBeforeReplacingMetadata (0.08s)
+    --- FAIL: TestRestoreV2RejectsLossBeforeReplacingMetadata/duplicate-id (0.01s)
+        restore_integrity_test.go:56: invalid restore changed state: error=<nil> unchanged=false active=1
+    --- FAIL: TestRestoreV2RejectsLossBeforeReplacingMetadata/invalid-id (0.01s)
+        restore_integrity_test.go:56: invalid restore changed state: error=<nil> unchanged=false active=1
+    --- FAIL: TestRestoreV2RejectsLossBeforeReplacingMetadata/trash-id (0.01s)
+        restore_integrity_test.go:56: invalid restore changed state: error=<nil> unchanged=false active=0
+    --- FAIL: TestRestoreV2RejectsLossBeforeReplacingMetadata/trash-email (0.01s)
+        restore_integrity_test.go:56: invalid restore changed state: error=<nil> unchanged=false active=0
+    --- FAIL: TestRestoreV2RejectsLossBeforeReplacingMetadata/not-directory (0.01s)
+        restore_integrity_test.go:56: invalid restore changed state: error=<nil> unchanged=false active=0
+    --- FAIL: TestRestoreV2RejectsLossBeforeReplacingMetadata/symlink (0.01s)
+        restore_integrity_test.go:56: invalid restore changed state: error=<nil> unchanged=false active=0
+    --- FAIL: TestRestoreV2RejectsLossBeforeReplacingMetadata/missing (0.01s)
+        restore_integrity_test.go:56: invalid restore changed state: error=<nil> unchanged=false active=0
+    --- FAIL: TestRestoreV2RejectsLossBeforeReplacingMetadata/missing-email (0.01s)
+        restore_integrity_test.go:56: invalid restore changed state: error=<nil> unchanged=false active=1
+    --- FAIL: TestRestoreV2RejectsLossBeforeReplacingMetadata/null-email (0.01s)
+        restore_integrity_test.go:56: invalid restore changed state: error=<nil> unchanged=false active=1
+    --- FAIL: TestRestoreV2RejectsLossBeforeReplacingMetadata/null (0.01s)
+        restore_integrity_test.go:56: invalid restore changed state: error=<nil> unchanged=false active=0
+    --- FAIL: TestRestoreV2RejectsLossBeforeReplacingMetadata/invalid-row (0.01s)
+        restore_integrity_test.go:56: invalid restore changed state: error=<nil> unchanged=false active=1
+--- FAIL: TestRestoreV2RetainsExplicitEmptyEmailWithoutReplay (0.02s)
+    restore_integrity_test.go:94: empty-email job lost or replayed
+FAIL
+FAIL	tosub2-go-port/internal/jobs	0.756s
+FAIL
+
+==== restore-shutdown-before.txt ====
+--- FAIL: TestRestoreFailureSurvivesDeferredShutdown (0.01s)
+    restore_integrity_test.go:122: shutdown after failed recovery: <nil> unchanged=false
+FAIL
+FAIL	tosub2-go-port/internal/jobs	0.663s
+FAIL
+
+==== recovery-guard-before.txt ====
+--- FAIL: TestRestoreV2RejectsLossBeforeReplacingMetadata (0.10s)
+    --- FAIL: TestRestoreV2RejectsLossBeforeReplacingMetadata/null-version (0.01s)
+        restore_integrity_test.go:61: invalid restore changed state: error=<nil> unchanged=false active=0
+    --- FAIL: TestRestoreV2RejectsLossBeforeReplacingMetadata/negative-version (0.01s)
+        restore_integrity_test.go:61: invalid restore changed state: error=<nil> unchanged=false active=0
+--- FAIL: TestRestoreUncertaintyDoesNotTransferToANewRequest (0.01s)
+    restore_integrity_test.go:160: a later rejection inherited the prior replacement status 任务保存结果待核实；当前进程未启动新操作，重启后可能读到未确认的任务记录，但不会自动执行旧操作。请先检查任务状态再操作
+--- FAIL: TestRestoreChecksEveryDirectoryBeforeRecovery (0.01s)
+    restore_integrity_test.go:195: invalid batch was partially processed restore job directory unavailable or unsafe 17
+FAIL
+FAIL	tosub2-go-port/internal/jobs	0.504s
+FAIL
+
+==== inventory-cached-before.txt ====
+--- FAIL: TestPublicInventoryListRejectsDamagedCachedRecord (0.01s)
+    list_scale_test.go:145: same-size damage hidden by warm cache: <nil>
+FAIL
+FAIL	tosub2-go-port/internal/inventory	0.377s
+FAIL
+
+==== inspection-before.txt ====
+--- FAIL: TestInspectionIndexRejectsSameLengthCorruption (0.01s)
+    run_index_test.go:260: inspection cache hid corruption <nil>
+FAIL
+FAIL	tosub2-go-port/internal/replenish	0.385s
+FAIL
+
+==== account-contract-before.txt ====
+--- FAIL: TestFrontendAccountPollingLoginModeCompatibility (0.03s)
+    frontend_account_selection_compatibility_test.go:32: Error: inconsistent mode replaced the last complete page, case 0 at assert (<eval>:38:52(6))
+FAIL
+FAIL	tosub2-go-port/internal/console	0.513s
+FAIL
+
+==== index-guards.txt ====
+=== RUN   TestRunHistoryCancelBeforeAndDuringScan
+--- PASS: TestRunHistoryCancelBeforeAndDuringScan (0.19s)
+=== RUN   TestRunHistoryCrossProcess
+--- PASS: TestRunHistoryCrossProcess (0.18s)
+=== RUN   TestRunHistoryConcurrentReadersAndReplacement
+--- PASS: TestRunHistoryConcurrentReadersAndReplacement (0.30s)
+=== RUN   TestRunHistoryWarmIndexRefusesUnsafeSubstitution
+--- PASS: TestRunHistoryWarmIndexRefusesUnsafeSubstitution (0.02s)
+=== RUN   TestRunHistoryIndexLifecycle
+--- PASS: TestRunHistoryIndexLifecycle (0.01s)
+=== RUN   TestRunHistoryLegacyShapeAndEmptyJournal
+--- PASS: TestRunHistoryLegacyShapeAndEmptyJournal (0.01s)
+=== RUN   TestRunHistoryMultipleCloseWaiters
+    run_index_test.go:223: one waiter per timed-out close: before=2 after=34
+--- FAIL: TestRunHistoryMultipleCloseWaiters (0.00s)
+FAIL
+FAIL	tosub2-go-port/internal/replenish	1.247s
+FAIL
+
+==== manager-wait-before.txt ====
+--- FAIL: TestShutdownTimeoutRetainsSingleWaiter (0.29s)
+    shutdown_wait_test.go:24: waiters before=2 after=34
+FAIL
+FAIL	tosub2-go-port/internal/jobs	0.640s
+FAIL
+
+==== shutdown-order-before.txt ====
+--- FAIL: TestShutdownRetainsOwnCommitErrorAfterAnotherClose (0.01s)
+    shutdown_wait_test.go:72: later close erased the first failed write <nil>
+FAIL
+FAIL	tosub2-go-port/internal/jobs	0.380s
+FAIL
+
+==== resolve-before.txt ====
+--- FAIL: TestRunHistoryCancellationWhileResolving (0.01s)
+    run_index_test.go:318: abandoned operation projected after cancellation <nil>
+FAIL
+FAIL	tosub2-go-port/internal/replenish	0.802s
+FAIL
+
+==== ambiguous-before.txt ====
+--- FAIL: TestRestoreV2RejectsLossBeforeReplacingMetadata (0.14s)
+    --- FAIL: TestRestoreV2RejectsLossBeforeReplacingMetadata/duplicate-trash (0.01s)
+        restore_integrity_test.go:65: invalid restore changed state: error=<nil> unchanged=false active=0
+    --- FAIL: TestRestoreV2RejectsLossBeforeReplacingMetadata/duplicate-field (0.01s)
+        restore_integrity_test.go:65: invalid restore changed state: error=<nil> unchanged=false active=1
+    --- FAIL: TestRestoreV2RejectsLossBeforeReplacingMetadata/competing-alias (0.01s)
+        restore_integrity_test.go:65: invalid restore changed state: error=<nil> unchanged=false active=1
+    --- FAIL: TestRestoreV2RejectsLossBeforeReplacingMetadata/duplicate-list (0.01s)
+        restore_integrity_test.go:65: invalid restore changed state: error=<nil> unchanged=false active=0
+FAIL
+FAIL	tosub2-go-port/internal/jobs	0.487s
+FAIL
+
+==== stale-before.txt ====
+--- FAIL: TestRestoreV2ConcurrentChangeRefusesStaleReplacement (0.05s)
+    --- FAIL: TestRestoreV2ConcurrentChangeRefusesStaleReplacement/replace (0.02s)
+        restore_integrity_test.go:243: published stale recovery: changed=true err=<nil>
+    --- FAIL: TestRestoreV2ConcurrentChangeRefusesStaleReplacement/in-place (0.01s)
+        restore_integrity_test.go:243: published stale recovery: changed=true err=<nil>
+    --- FAIL: TestRestoreV2ConcurrentChangeRefusesStaleReplacement/delete (0.01s)
+        restore_integrity_test.go:243: published stale recovery: changed=true err=<nil>
+FAIL
+FAIL	tosub2-go-port/internal/jobs	0.416s
+FAIL
+
+==== trash-alias-before.txt ====
+--- FAIL: TestRestoreV2RejectsLossBeforeReplacingMetadata (0.03s)
+    --- FAIL: TestRestoreV2RejectsLossBeforeReplacingMetadata/trash-alias (0.01s)
+        restore_integrity_test.go:67: invalid restore changed state: error=<nil> unchanged=false active=0
+FAIL
+FAIL	tosub2-go-port/internal/jobs	0.376s
+FAIL
+
+==== journal-failures-before.txt ====
+--- FAIL: TestRunCommitEncodingRejectedBeforeReplacement (0.02s)
+    run_commit_test.go:44: invalid journal reached publication or was misclassified 本地持久化或读回未确认，请核对操作记录
+--- FAIL: TestRunCommitRetryPreservesUnconfirmedPublication (0.15s)
+    --- FAIL: TestRunCommitRetryPreservesUnconfirmedPublication/cancel (0.00s)
+        run_commit_test.go:74: lost prior publication while finishing local records context canceled 1
+    --- FAIL: TestRunCommitRetryPreservesUnconfirmedPublication/reject (0.13s)
+        run_commit_test.go:74: lost prior publication while finishing local records 写入未提交，已停止操作 3
+FAIL
+FAIL	tosub2-go-port/internal/replenish	0.532s
+FAIL
+
+==== casing-before.txt ====
+--- FAIL: TestRestoreV2RejectsLossBeforeReplacingMetadata (0.19s)
+    --- FAIL: TestRestoreV2RejectsLossBeforeReplacingMetadata/entry-id-alias (0.04s)
+        restore_integrity_test.go:72: invalid restore changed state: error=<nil> unchanged=false active=0
+    --- FAIL: TestRestoreV2RejectsLossBeforeReplacingMetadata/root-version-alias (0.04s)
+        restore_integrity_test.go:72: invalid restore changed state: error=<nil> unchanged=false active=1
+    --- FAIL: TestRestoreV2RejectsLossBeforeReplacingMetadata/root-jobs-alias (0.04s)
+        restore_integrity_test.go:72: invalid restore changed state: error=<nil> unchanged=false active=0
+    --- FAIL: TestRestoreV2RejectsLossBeforeReplacingMetadata/entry-jobs-alias (0.02s)
+        restore_integrity_test.go:72: invalid restore changed state: error=<nil> unchanged=false active=0
+    --- FAIL: TestRestoreV2RejectsLossBeforeReplacingMetadata/root-trash-alias (0.04s)
+        restore_integrity_test.go:72: invalid restore changed state: error=<nil> unchanged=false active=0
+FAIL
+FAIL	tosub2-go-port/internal/jobs	0.551s
+FAIL
+--- FAIL: TestRestoreV2SingleCaseAliasRetainsBothCollections (0.04s)
+    restore_integrity_test.go:288: case-only aliases lost history or scheduled work <nil>
+FAIL
+FAIL	tosub2-go-port/internal/jobs	0.397s
+FAIL
+
+==== order-before.txt ====
+--- FAIL: TestRunHistoryOrderingInstantRoundTrip (0.00s)
+    run_index_test.go:511: out-of-range nanoseconds changed the ordering second
+--- FAIL: TestRunHistoryTornWalkDoesNotDuplicateRow (0.02s)
+    run_index_test.go:531: duplicate name during concurrent enumeration must retry <nil>
+FAIL
+FAIL	tosub2-go-port/internal/replenish	0.556s
+FAIL
+
+==== times-before.txt ====
+--- FAIL: TestFrontendAccountRowLocalTimes (0.04s)
+    frontend_row_time_test.go:10: Error: selection rebuilt 20 date formatters across 10 renders at assert (<eval>:38:52(6))
+FAIL
+FAIL	tosub2-go-port/internal/console	0.548s
+FAIL

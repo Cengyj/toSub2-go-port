@@ -1,0 +1,34 @@
+{
+  "architecture": "linux/arm64",
+  "assets": {
+    "/assets/index-0e73165bb79d.css": "0e73165bb79ddca2e1bef310fcb620abc794b0b6cf42ee1016168649f530e821",
+    "/assets/index-bc8e918ea877.js": "bc8e918ea877dd47f45074c023acc844128cc714e6d95aa5995743bf9d41fce7"
+  },
+  "backupVerified": true,
+  "backupVolumes": {
+    "data": "tosub2-go-backup-20261223-monitor-align-data",
+    "key": "tosub2-go-backup-20261223-monitor-align-key"
+  },
+  "candidateTag": "tosub2-go:monitor-align-20261223",
+  "candidateVolumesVerified": true,
+  "completedAtUTC": "2026-12-23T02:34:43Z",
+  "console": "tosub2-go-console-1",
+  "consoleExecutableSHA256": "c9ae691eb9157b854703d5382f6f53989521f38b1df8fb08e55550553eec4fb5",
+  "countsUnchangedWhilePaused": true,
+  "freeze": "a7ff8a6ca345f1275d6574d126f0fa1593960d8ff8a4323e5272fc572753bffa",
+  "healthy": true,
+  "hostHTTPVerified": true,
+  "image": "sha256:a49b91af0245b6de5c964c3f7f1836911e1f35bafb87464a00a6d4a20bdeb7b4",
+  "isolatedSmoke": true,
+  "jobMetadataSemanticallyEqual": true,
+  "maintenanceAfter": false,
+  "maintenanceBefore": false,
+  "oldImage": "sha256:9ab20ee109e3b4aa31bfa5b8d5c0c7b13b32a4312dac7bdb4f348d937b99ed2c",
+  "onlyJobMetaChanged": true,
+  "port": 4399,
+  "productionDelta": [
+    "web/src/components/monitor.css"
+  ],
+  "rollback": "tosub2-go:rollback-20261223-monitor-align",
+  "smokeNetwork": "none"
+}

@@ -1,0 +1,330 @@
+package replenish
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"testing"
+	"time"
+
+	"tosub2-go-port/internal/authmaterial"
+	"tosub2-go-port/internal/inventory"
+	remote "tosub2-go-port/internal/inventoryremote"
+	"tosub2-go-port/internal/privatefile"
+)
+
+type auditInspectionCost struct {
+	ElapsedNS  int64  `json:"elapsed_ns"`
+	CPUNS      int64  `json:"cpu_ns"`
+	AllocBytes uint64 `json:"alloc_bytes"`
+	Allocs     uint64 `json:"allocs"`
+	GC         uint32 `json:"gc"`
+}
+
+func auditIndexTime(run func()) auditInspectionCost {
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	u := auditIndexCPU()
+	started := time.Now()
+	run()
+	elapsed := time.Since(started).Nanoseconds()
+	cpu := auditIndexCPU() - u
+	runtime.ReadMemStats(&after)
+	return auditInspectionCost{elapsed, cpu, after.TotalAlloc - before.TotalAlloc, after.Mallocs - before.Mallocs, after.NumGC - before.NumGC}
+}
+func auditIndexTag(input string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(input))) }
+func auditInspectionService(t *testing.T, root string) *Service {
+	s, err := New(root, nil, Dependencies{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := s.Close(context.Background()); err != nil {
+			t.Error("close", err)
+		}
+	})
+	return s
+}
+func auditInspectionFixture(target string, n int, stamp time.Time) (Connection, []inventory.Item, Summary) {
+	c := Connection{BaseURL: "https://inventory.example.invalid", Revision: "synthetic-revision"}
+	items := make([]inventory.Item, n)
+	o := Summary{At: stamp, Complete: true, IdentitiesRedacted: target == "sub2api", Records: make([]remote.Record, n)}
+	for j := range n {
+		number := strconv.Itoa(j + 1)
+		item := &items[j]
+		item.ID = auditIndexTag("inventory/" + number)
+		item.Target, item.Instance = target, c.BaseURL
+		item.Email = fmt.Sprintf("member-%06d@example.invalid", j+1)
+		item.UserID, item.Workspace = "user-"+number, "workspace"
+		item.Revision, item.Generation = 5, 1
+		item.State, item.Code = "accepted", "remote_accepted"
+		item.OperationID = auditIndexTag("operation/" + number)[:32]
+		item.Binding = "tosub2-stock-" + auditIndexTag("stock-dispatch-v1\x00"+item.OperationID)
+		item.RemoteID = number
+		if target == "cpa" {
+			item.RemoteID = authmaterial.EmailFilename(item.Email)
+		}
+		item.UploadedAt, item.UploadTimeSource = stamp.Add(-time.Hour), "receipt"
+		item.History = []inventory.Event{{At: item.UploadedAt, State: item.State, Code: item.Code, OperationID: item.OperationID, Target: item.Target, Instance: item.Instance, RemoteID: item.RemoteID, Binding: item.Binding, UploadedAt: item.UploadedAt, UploadTimeSource: item.UploadTimeSource, Generation: item.Generation}}
+		row := &o.Records[j]
+		row.RemoteID, row.Binding, row.InScope = item.RemoteID, item.Binding, true
+		row.ObservedAt = stamp.Add(-time.Second)
+		if o.IdentitiesRedacted {
+			row.State, row.Reason = remote.Unknown, "scoped_grant_redacted"
+			row.Account = &remote.AccountSettings{Status: "active"}
+		} else {
+			row.Email, row.UserID, row.AccountID = item.Email, item.UserID, item.Workspace
+			row.State, row.Reason = remote.Normal, "current_upstream_authorized"
+		}
+	}
+	return c, items, o
+}
+func auditReadIndexRaw(t *testing.T, path string) []byte {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal("read", err)
+	}
+	return data
+}
+func auditIndexLog(t *testing.T, value map[string]any) {
+	b, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Println("INDEX", string(b))
+}
+
+// Build an independent expected schema-1 index after measuring publication.
+// Never infer the accepted row count from the system under test.
+func auditExpected(target string, prior inspectionIndex, items []inventory.Item, o Summary, scheduled bool) inspectionIndex {
+	want := inspectionIndex{Schema: 1, Target: target, Items: make(map[string]inspectionEntry, len(items))}
+	for j, item := range items {
+		k := item.ID + "/" + item.OperationID
+		e, seen := prior.Items[k]
+		if !seen {
+			e = inspectionEntry{Instance: item.Instance, OperationID: item.OperationID, Binding: item.Binding, RemoteID: item.RemoteID, Generation: item.Generation, FirstSeenAt: o.At}
+		}
+		if scheduled {
+			e.ObservedAt = o.At
+			if target == "cpa" {
+				e.State, e.Reason, e.EvidenceAt = remote.Normal, "current_upstream_authorized", o.Records[j].ObservedAt
+			} else {
+				e.State, e.Reason = remote.Unknown, "scoped_grant_redacted"
+			}
+		}
+		want.Items[k] = e
+	}
+	return want
+}
+
+func auditCopy(t *testing.T, path string, data []byte) {
+	t.Helper()
+	if err := privatefile.EnsureDir(filepath.Dir(path)); err != nil {
+		t.Fatal(err)
+	}
+	if err := privatefile.Write(t.Context(), path, data); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func auditCheckIndex(t *testing.T, name string, got, want inspectionIndex, items []inventory.Item) {
+	t.Helper()
+	if got.Schema != 1 || got.Target != want.Target || got.Items == nil || !maps.Equal(got.Items, want.Items) {
+		t.Fatalf("%s: index mismatch (%d rows, expected %d)", name, len(got.Items), len(want.Items))
+	}
+	for k := range items {
+		i := items[k]
+		if got.lookup(i) != want.Items[i.ID+"/"+i.OperationID] {
+			t.Fatalf("%s: lookup mismatch at row %d", name, k)
+		}
+	}
+}
+
+func TestAuditInspectionCapacity(t *testing.T) {
+	stage, exchange := os.Getenv("AUDIT_INSPECTION_STAGE"), os.Getenv("AUDIT_INSPECTION_EXCHANGE")
+	if (stage != "before" && stage != "after" && stage != "downgrade") || exchange == "" {
+		t.Fatal("run this test through run.py")
+	}
+	for _, target := range []string{"cpa", "sub2api"} {
+		t.Run(target, func(t *testing.T) {
+			if stage != "before" {
+				auditCrossRead(t, stage, exchange, target)
+			}
+			if stage == "downgrade" {
+				return
+			}
+			stamp := time.Now().UTC().Truncate(time.Second).Add(-60*time.Second + 123456789*time.Nanosecond)
+			c, items, o := auditInspectionFixture(target, 100000, stamp)
+			var root, path string
+			var s *Service
+			var prior inspectionIndex
+			reset := func() {
+				root = t.TempDir()
+				s = auditInspectionService(t, root)
+				path = s.path(target, "auto-inspections")
+				prior = inspectionIndex{Schema: 1, Target: target}
+			}
+			check := func(name string, n int, scheduled bool, sec int) {
+				t.Helper()
+				before := auditReadIndexRaw(t, path)
+				v := o
+				v.At, v.Records = stamp.Add(time.Duration(sec)*time.Second), o.Records[:n]
+				var err error
+				write := auditIndexTime(func() { err = s.recordInspections(t.Context(), target, c, items[:n], v, scheduled) })
+				after := auditReadIndexRaw(t, path)
+				restart := auditInspectionService(t, root)
+				var idx inspectionIndex
+				var readErr error
+				cold := auditIndexTime(func() { idx, readErr = restart.inspectionIndex(target) })
+				if readErr != nil {
+					t.Fatal(name, "cold read", readErr)
+				}
+				want := auditExpected(target, prior, items[:n], v, scheduled)
+				raw, marshalErr := json.Marshal(want)
+				if marshalErr != nil {
+					t.Fatal(marshalErr)
+				}
+				over := len(raw) > maxMetadataSize
+				if over != (n == 100000 || name == "manual-plus-one" || name == "automatic-plus-one") {
+					t.Fatal(name, "fixture no longer matches the intended 32 MiB boundary", len(raw))
+				}
+				outcome := "saved"
+				switch {
+				case over && stage == "before":
+					if !errors.Is(err, ErrWrite) || !bytes.Equal(before, after) {
+						t.Fatal(name, "baseline failure or preservation mismatch", err)
+					}
+					outcome, want = "ErrWrite", prior
+				case err != nil || len(after) == 0 || len(after) > maxMetadataSize:
+					t.Fatal(name, "unexpected publication error or size", err, len(after))
+				case over:
+					if bytes.Equal(before, after) {
+						t.Fatal(name, "oversize index not published")
+					}
+					outcome = "extended"
+				case !bytes.Equal(raw, after):
+					t.Fatal(name, "ordinary file differs from the expected original JSON")
+				case name == "manual-repeat":
+					if !bytes.Equal(before, after) {
+						t.Fatal(name, "repeat changed bytes")
+					}
+					outcome = "unchanged"
+				case bytes.Equal(before, after):
+					t.Fatal(name, "missing expected update")
+				}
+				auditCheckIndex(t, name, idx, want, items[:n])
+				sample := []inventory.Item{items[0], items[n-1]}
+				warm := auditIndexTime(func() { err = restart.AnnotateAutoInspections(t.Context(), sample) })
+				if err != nil {
+					t.Fatal(name, err)
+				}
+				for _, i := range sample {
+					w := want.Items[i.ID+"/"+i.OperationID].AutoInspection
+					if w.ObservedAt.IsZero() && i.AutoInspection != nil || !w.ObservedAt.IsZero() && (i.AutoInspection == nil || *i.AutoInspection != w) {
+						t.Fatal(name, "public projection does not match durable evidence")
+					}
+				}
+				if name == "automatic" || stage == "after" && (name == "manual-first" || name == "automatic-first" || name == "manual-plus-one" || name == "automatic-plus-one") {
+					auditCopy(t, filepath.Join(exchange, stage, target, name), after)
+				}
+				prior = want
+				restart.inspections.Delete(target)
+				auditIndexLog(t, map[string]any{"stage": stage, "target": target, "case": name, "scheduled": scheduled, "n": n, "outcome": outcome, "encoded_bytes": len(raw), "previous_bytes": len(before), "stored_bytes": len(after), "count_read": len(idx.Items), "write": write, "cold_read": cold, "annotate_two": warm})
+			}
+			reset()
+			check("manual", 10000, false, 0)
+			check("manual-repeat", 10000, false, 1)
+			check("automatic", 10000, true, 2)
+			check("manual-growth", 100000, false, 3)
+			check("automatic-growth", 100000, true, 4)
+			for _, auto := range []bool{false, true} {
+				name, limit := "manual", 82040
+				if auto {
+					name, limit = "automatic", 61454
+				}
+				if target == "sub2api" {
+					limit = 88330
+					if auto {
+						limit = 72028
+					}
+				}
+				reset()
+				check(name+"-first", 100000, auto, 0)
+				reset()
+				check(name+"-limit", limit, auto, 0)
+				check(name+"-plus-one", limit+1, auto, 0)
+			}
+		})
+	}
+}
+
+// Both binaries get a plain JSON positive control copied from the other.
+// The old reader must also reject a new index on both read and update.
+func auditCrossRead(t *testing.T, stage, exchange, target string) {
+	from, names := "before", []string{"automatic"}
+	if stage == "downgrade" {
+		from = "after"
+		names = append(names, "manual-first", "automatic-first", "manual-plus-one", "automatic-plus-one")
+	}
+	for _, name := range names {
+		s := auditInspectionService(t, t.TempDir())
+		path := s.path(target, "auto-inspections")
+		data, err := os.ReadFile(filepath.Join(exchange, from, target, name))
+		if err != nil || len(data) == 0 || len(data) > maxMetadataSize {
+			t.Fatal(name, "copy", err)
+		}
+		auditCopy(t, path, data)
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var idx inspectionIndex
+		cold := auditIndexTime(func() { idx, err = s.inspectionIndex(target) })
+		outcome := "compatible"
+		if name == "automatic" {
+			if err != nil || len(idx.Items) != 10000 {
+				t.Fatal(name, "plain cross-read", len(idx.Items), err)
+			}
+			_, first, _ := auditInspectionFixture(target, 1, time.Now().UTC())
+			stamp := idx.lookup(first[0]).FirstSeenAt
+			if stamp.IsZero() {
+				t.Fatal("missing first-seen time")
+			}
+			_, items, o := auditInspectionFixture(target, 10000, stamp)
+			prior := auditExpected(target, inspectionIndex{}, items, o, false)
+			o.At = stamp.Add(2 * time.Second)
+			auditCheckIndex(t, name, idx, auditExpected(target, prior, items, o, true), items)
+		} else {
+			if !errors.Is(err, ErrStorage) || idx.Items != nil {
+				t.Fatal(name, "expected ErrStorage on downgrade", err)
+			}
+			c, items, o := auditInspectionFixture(target, 1, time.Now().UTC().Add(-time.Second))
+			err = s.AnnotateAutoInspections(t.Context(), items)
+			a := items[0].AutoInspection
+			if err != nil || a == nil || a.State != "unavailable" || a.Reason != "inspection_read_failed" {
+				t.Fatal(name, "downgrade not marked unavailable", err)
+			}
+			if err = s.recordInspections(t.Context(), target, c, items, o, true); !errors.Is(err, ErrStorage) {
+				t.Fatal(name, "old update did not refuse the file", err)
+			}
+			outcome = "ErrStorage/unavailable"
+		}
+		after, err := os.Stat(path)
+		if err != nil || !os.SameFile(info, after) || !after.ModTime().Equal(info.ModTime()) || !bytes.Equal(data, auditReadIndexRaw(t, path)) {
+			t.Fatal(name, "cross-version read altered the original copy")
+		}
+		auditIndexLog(t, map[string]any{"stage": stage, "target": target, "case": "cross-" + name, "outcome": outcome, "stored_bytes": len(data), "count_read": len(idx.Items), "cold_read": cold})
+	}
+}

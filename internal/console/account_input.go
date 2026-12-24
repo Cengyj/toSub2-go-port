@@ -38,6 +38,10 @@ func (s *Server) submitAccountInput(w http.ResponseWriter, r *http.Request, id s
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if err := discardLegacyPasswordLogin("input", body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	expected, err := parseInputExpectation(body)
 	if err != nil {

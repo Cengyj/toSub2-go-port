@@ -19,15 +19,17 @@ import (
 const maxAuthFileBytes = 1 << 20
 
 var (
-	ErrUnsupportedAuthorization = errors.New("CPA 仅支持 ChatGPT/Codex 授权，BPS 或其他 OAuth 客户端的授权请先重新授权")
+	ErrUnsupportedAuthorization = errors.New("CPA 仅支持 ChatGPT/Codex 授权，请核实授权客户端")
 	ErrInvalidAuthorization     = errors.New("CPA 推送需要完整且身份一致的 OpenAI Codex OAuth 授权")
 )
 
 type AuthFile struct {
-	Filename      string
-	Data          []byte
-	ProjectMarker string
-	userID        string
+	Filename        string
+	AccountID       string
+	Data            []byte
+	ProjectMarker   string
+	RequireExisting bool
+	userID          string
 }
 
 // These are the ordinary Codex credential fields accepted by CPA. Do not copy
@@ -51,9 +53,27 @@ type codexAuth struct {
 
 // BuildAuthFile converts one saved Sub2API-format account without mutating it.
 // CPA refreshes ordinary Codex credentials with a fixed OAuth client ID, so a
-// BPS token cannot be relabelled as Codex. Missing client identity is rejected
+// different client cannot be relabelled as Codex. Missing client identity is rejected
 // unless the grant's JWT metadata identifies the supported client.
 func BuildAuthFile(account map[string]any) (AuthFile, error) {
+	return buildAuthFile(account, false, nil)
+}
+
+// BuildDownloadAuthFile retains the verified client and member on an exported
+// file so a later import can identify even a grant with opaque tokens.
+func BuildDownloadAuthFile(account map[string]any) (AuthFile, error) {
+	return buildAuthFile(account, true, nil)
+}
+
+// InspectAuthFile performs the complete CPA conversion, including size and
+// compatibility checks, and returns its private evidence only on success.
+func InspectAuthFile(account map[string]any) (protocol.OAuthExportClaims, error) {
+	var claims protocol.OAuthExportClaims
+	_, err := buildAuthFile(account, false, &claims)
+	return claims, err
+}
+
+func buildAuthFile(account map[string]any, includeIdentity bool, evidence *protocol.OAuthExportClaims) (AuthFile, error) {
 	if textValue(account["platform"]) != "openai" || textValue(account["type"]) != "oauth" {
 		return AuthFile{}, ErrInvalidAuthorization
 	}
@@ -70,17 +90,23 @@ func BuildAuthFile(account map[string]any) (AuthFile, error) {
 	if !validToken(access) || !validToken(refresh) || id != "" && !validToken(id) {
 		return AuthFile{}, ErrInvalidAuthorization
 	}
-	accessClaims, _ := protocol.DecodeJWTClaims(access)
-	idClaims, _ := protocol.DecodeJWTClaims(id)
-	if err := validateClientIdentity(creds, extra, accessClaims, idClaims); err != nil {
-		return AuthFile{}, err
+	claims, identityErr := protocol.InspectOAuthExport(creds, extra, "")
+	if identityErr != nil {
+		// Preserve the legacy error priority for grants with several problems.
+		// These unverified fields can only classify a rejection.
+		claims.Access, _ = protocol.DecodeJWTClaims(access)
+		claims.ID, _ = protocol.DecodeJWTClaims(id)
 	}
-	if err := protocol.ValidateOAuthExportIdentity(creds, extra, ""); err != nil {
+	if present, compatible := protocol.CodexOAuthClient(creds, extra, claims.Access, claims.ID); !present || !compatible {
+		return AuthFile{}, ErrUnsupportedAuthorization
+	}
+	if identityErr != nil {
 		return AuthFile{}, ErrInvalidAuthorization
 	}
-	meta := protocol.ExtractOAuthTokenMetadata(protocol.TokenSet{AccessToken: access, IDToken: id})
+	meta := claims.Metadata
 	email, err := consistentValue(true, textValue(creds["email"]), textValue(extra["email"]), meta.Email)
-	if err != nil || !validEmail(email) {
+	filename := authmaterial.EmailFilename(email)
+	if err != nil || filename == "" {
 		return AuthFile{}, ErrInvalidAuthorization
 	}
 	accountID, err := consistentValue(false, textValue(creds["chatgpt_account_id"]), textValue(creds["account_id"]), textValue(extra["chatgpt_account_id"]), textValue(extra["account_id"]), meta.ChatGPTAccountID)
@@ -116,59 +142,21 @@ func BuildAuthFile(account map[string]any) (AuthFile, error) {
 		}
 		doc.LastRefresh = when.UTC().Format(time.RFC3339)
 	}
-	data, err := json.Marshal(doc)
-	if err != nil || len(data) > maxAuthFileBytes {
-		return AuthFile{}, ErrInvalidAuthorization
-	}
 	userID := textValue(creds["chatgpt_user_id"])
 	if userID == "" {
 		userID = textValue(extra["chatgpt_user_id"])
 	}
-	return AuthFile{Filename: authFilename(doc.Email, doc.AccountID), Data: data, userID: userID}, nil
-}
-
-func validateClientIdentity(creds, extra, access, id map[string]any) error {
-	if creds["openai_excel_bps"] == true || extra["openai_excel_bps"] == true {
-		return ErrUnsupportedAuthorization
+	if includeIdentity {
+		doc.UserID, doc.ClientID = userID, protocol.DefaultCodexClientID
 	}
-	identities := []string{textValue(creds["client_id"]), textValue(extra["client_id"]), textValue(access["client_id"]), textValue(access["azp"]), textValue(id["client_id"]), textValue(id["azp"])}
-	switch aud := id["aud"].(type) {
-	case string:
-		identities = append(identities, aud)
-	case []any:
-		if len(aud) == 0 {
-			return ErrUnsupportedAuthorization
-		}
-		if len(aud) > 1 && textValue(id["azp"]) != protocol.DefaultCodexClientID {
-			return ErrUnsupportedAuthorization
-		}
-		matched := false
-		for _, value := range aud {
-			audience, ok := value.(string)
-			if !ok || strings.TrimSpace(audience) == "" {
-				return ErrUnsupportedAuthorization
-			}
-			matched = matched || strings.TrimSpace(audience) == protocol.DefaultCodexClientID
-		}
-		if !matched {
-			return ErrUnsupportedAuthorization
-		}
-		identities = append(identities, protocol.DefaultCodexClientID)
+	data, err := json.Marshal(doc)
+	if err != nil || len(data) > maxAuthFileBytes {
+		return AuthFile{}, ErrInvalidAuthorization
 	}
-	found := false
-	for _, identity := range identities {
-		if identity == "" {
-			continue
-		}
-		if identity != protocol.DefaultCodexClientID {
-			return ErrUnsupportedAuthorization
-		}
-		found = true
+	if evidence != nil {
+		*evidence = claims
 	}
-	if !found {
-		return ErrUnsupportedAuthorization
-	}
-	return nil
+	return AuthFile{Filename: filename, AccountID: doc.AccountID, Data: data, userID: userID}, nil
 }
 
 func validateAuthFile(file AuthFile) error {
@@ -181,7 +169,15 @@ func validateAuthFile(file AuthFile) error {
 	if decoder.Decode(&doc) != nil || doc.Type != "codex" || !validToken(doc.AccessToken) || !validToken(doc.RefreshToken) || doc.IDToken != "" && !validToken(doc.IDToken) || !validEmail(doc.Email) || !validIdentifier(doc.AccountID) {
 		return ErrInvalidAuthorization
 	}
-	if file.Filename != authFilename(doc.Email, doc.AccountID) {
+	// A prepared file can be supplied independently of BuildAuthFile. Never
+	// strip or overwrite contradictory client evidence when adding options.
+	if err := protocol.ValidateOAuthExportIdentity(map[string]any{
+		"client_id": doc.ClientID, "access_token": doc.AccessToken, "id_token": doc.IDToken,
+		"chatgpt_account_id": doc.AccountID, "chatgpt_user_id": doc.UserID,
+	}, map[string]any{"client_id": protocol.DefaultCodexClientID}, doc.Email); err != nil {
+		return ErrUnsupportedAuthorization
+	}
+	if file.Filename == "" || (file.Filename != authmaterial.EmailFilename(doc.Email) && !(file.RequireExisting && file.Filename == LegacyAuthFilename(doc.Email, doc.AccountID))) {
 		return ErrInvalidAuthorization
 	}
 	if err := (UploadOptions{Priority: doc.Priority, Weight: &doc.Weight}).Validate(); err != nil {
@@ -208,17 +204,20 @@ func withUploadOptions(file AuthFile, options UploadOptions) (AuthFile, error) {
 	doc.UserID, doc.ClientID = "", ""
 	if file.ProjectMarker != "" {
 		doc.UserID, doc.ClientID = file.userID, protocol.DefaultCodexClientID
+	} else {
+		// Older grants can lack the member ID needed for a project receipt.
+		// Keep their workspace-specific origin marker when using an email name.
+		doc.Note = LegacyAuthFilename(doc.Email, doc.AccountID)
 	}
 	data, err := json.Marshal(doc)
 	if err != nil || len(data) > maxAuthFileBytes {
 		return AuthFile{}, ErrInvalidAuthorization
 	}
-	return AuthFile{Filename: file.Filename, Data: data}, nil
+	return AuthFile{Filename: file.Filename, Data: data, RequireExisting: file.RequireExisting}, nil
 }
 
-// A stable, private name makes an explicit repeat upload replace this tool's
-// same account file even when its plan changes. Other CPA files are untouched.
-func authFilename(email, accountID string) string {
+// LegacyAuthFilename is the address used to repair an older upload in place.
+func LegacyAuthFilename(email, accountID string) string {
 	digest := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(email)) + "\x00" + accountID))
 	return fmt.Sprintf("tosub2-codex-%x.json", digest)
 }

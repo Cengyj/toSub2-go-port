@@ -1,0 +1,46 @@
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/console
+cpu: Apple M6
+BenchmarkConsoleAccountPage/accounts-100/filter-false-12         	      60	   2439200 ns/op	   2441083 p50-ns	   2798584 p95-ns	    347704 response-B	 2300640 B/op	   30105 allocs/op
+BenchmarkConsoleAccountPage/accounts-100/filter-false-12         	      60	   2401867 ns/op	   2439125 p50-ns	   2708250 p95-ns	    347704 response-B	 2611784 B/op	   30112 allocs/op
+BenchmarkConsoleAccountPage/accounts-100/filter-false-12         	      60	   2380367 ns/op	   2385625 p50-ns	   2758292 p95-ns	    347704 response-B	 2585976 B/op	   30111 allocs/op
+BenchmarkConsoleAccountPage/accounts-100/filter-false-12         	      60	   2399246 ns/op	   2434792 p50-ns	   2669417 p95-ns	    347704 response-B	 2534606 B/op	   30110 allocs/op
+BenchmarkConsoleAccountPage/accounts-100/filter-false-12         	      60	   2383522 ns/op	   2403334 p50-ns	   2702667 p95-ns	    347704 response-B	 2685791 B/op	   30114 allocs/op
+BenchmarkConsoleAccountPage/accounts-100/filter-true-12          	      60	    106028 ns/op	     93083 p50-ns	    136125 p95-ns	     11921 response-B	   82901 B/op	    1198 allocs/op
+BenchmarkConsoleAccountPage/accounts-100/filter-true-12          	      60	     98182 ns/op	     88250 p50-ns	    126292 p95-ns	     11921 response-B	   82019 B/op	    1198 allocs/op
+BenchmarkConsoleAccountPage/accounts-100/filter-true-12          	      60	    104338 ns/op	     92791 p50-ns	    144417 p95-ns	     11921 response-B	   81247 B/op	    1197 allocs/op
+BenchmarkConsoleAccountPage/accounts-100/filter-true-12          	      60	     99353 ns/op	     90042 p50-ns	    124041 p95-ns	     11921 response-B	   80628 B/op	    1197 allocs/op
+BenchmarkConsoleAccountPage/accounts-100/filter-true-12          	      60	     97809 ns/op	     87791 p50-ns	    136166 p95-ns	     11921 response-B	   80625 B/op	    1197 allocs/op
+BenchmarkConsoleAccountPage/accounts-1000/filter-false-12        	      60	  21474022 ns/op	  21710000 p50-ns	  22645791 p95-ns	   2944210 response-B	28501082 B/op	  258749 allocs/op
+BenchmarkConsoleAccountPage/accounts-1000/filter-false-12        	      60	  21304722 ns/op	  21682167 p50-ns	  22762500 p95-ns	   2944210 response-B	25699042 B/op	  258738 allocs/op
+BenchmarkConsoleAccountPage/accounts-1000/filter-false-12        	      60	  21387008 ns/op	  21399708 p50-ns	  22834833 p95-ns	   2944210 response-B	25107326 B/op	  258737 allocs/op
+BenchmarkConsoleAccountPage/accounts-1000/filter-false-12        	      60	  21673681 ns/op	  21960417 p50-ns	  23197708 p95-ns	   2944210 response-B	26539125 B/op	  258741 allocs/op
+BenchmarkConsoleAccountPage/accounts-1000/filter-false-12        	      60	  20743913 ns/op	  20896833 p50-ns	  22841667 p95-ns	   2944210 response-B	25699361 B/op	  258739 allocs/op
+BenchmarkConsoleAccountPage/accounts-1000/filter-true-12         	      60	    164608 ns/op	    160084 p50-ns	    185958 p95-ns	     11922 response-B	  130101 B/op	    1200 allocs/op
+BenchmarkConsoleAccountPage/accounts-1000/filter-true-12         	      60	    169481 ns/op	    159792 p50-ns	    244709 p95-ns	     11922 response-B	  130038 B/op	    1200 allocs/op
+BenchmarkConsoleAccountPage/accounts-1000/filter-true-12         	      60	    176501 ns/op	    157083 p50-ns	    186834 p95-ns	     11922 response-B	  133272 B/op	    1201 allocs/op
+BenchmarkConsoleAccountPage/accounts-1000/filter-true-12         	      60	    167897 ns/op	    156916 p50-ns	    233583 p95-ns	     11922 response-B	  130101 B/op	    1200 allocs/op
+BenchmarkConsoleAccountPage/accounts-1000/filter-true-12         	      60	    162683 ns/op	    156833 p50-ns	    184167 p95-ns	     11922 response-B	  130101 B/op	    1200 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-100/filter-false-12  	      60	    955294 ns/op	    940000 p50-ns	   1245875 p95-ns	    115930 response-B	 1474714 B/op	    8341 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-100/filter-false-12  	      60	    946083 ns/op	    894916 p50-ns	   1176750 p95-ns	    115930 response-B	 1439547 B/op	    8338 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-100/filter-false-12  	      60	    934116 ns/op	    832334 p50-ns	   1170416 p95-ns	    115930 response-B	 1422311 B/op	    8337 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-100/filter-false-12  	      60	    930603 ns/op	    869291 p50-ns	   1189542 p95-ns	    115930 response-B	 1430963 B/op	    8338 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-100/filter-false-12  	      60	    935658 ns/op	    856167 p50-ns	   1223833 p95-ns	    115930 response-B	 1439579 B/op	    8338 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-100/filter-true-12   	      60	     63430 ns/op	     58208 p50-ns	     69791 p95-ns	      7311 response-B	   61866 B/op	     764 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-100/filter-true-12   	      60	     64103 ns/op	     59375 p50-ns	     85333 p95-ns	      7311 response-B	   60424 B/op	     764 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-100/filter-true-12   	      60	     65396 ns/op	     60084 p50-ns	     92625 p95-ns	      7311 response-B	   60424 B/op	     764 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-100/filter-true-12   	      60	     69110 ns/op	     59000 p50-ns	    103000 p95-ns	      7311 response-B	   63248 B/op	     765 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-100/filter-true-12   	      60	     64035 ns/op	     58250 p50-ns	     74250 p95-ns	      7311 response-B	   63960 B/op	     765 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-1000/filter-false-12 	      60	   7032762 ns/op	   7001709 p50-ns	   7514875 p95-ns	    626236 response-B	14741630 B/op	   41688 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-1000/filter-false-12 	      60	   6899129 ns/op	   7049125 p50-ns	   7390333 p95-ns	    626236 response-B	13765363 B/op	   41672 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-1000/filter-false-12 	      60	   6851551 ns/op	   7029708 p50-ns	   7384208 p95-ns	    626236 response-B	13603210 B/op	   41670 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-1000/filter-false-12 	      60	   6913382 ns/op	   7144042 p50-ns	   7510917 p95-ns	    626236 response-B	13819543 B/op	   41673 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-1000/filter-false-12 	      60	   6870298 ns/op	   7017250 p50-ns	   7318292 p95-ns	    626236 response-B	13765366 B/op	   41672 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-1000/filter-true-12  	      60	    133331 ns/op	    127708 p50-ns	    179667 p95-ns	      7312 response-B	  112185 B/op	     767 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-1000/filter-true-12  	      60	    132694 ns/op	    126000 p50-ns	    164666 p95-ns	      7312 response-B	  111573 B/op	     767 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-1000/filter-true-12  	      60	    132154 ns/op	    126042 p50-ns	    164125 p95-ns	      7312 response-B	  111573 B/op	     767 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-1000/filter-true-12  	      60	    132812 ns/op	    127459 p50-ns	    162583 p95-ns	      7312 response-B	  111544 B/op	     767 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-1000/filter-true-12  	      60	    144433 ns/op	    125417 p50-ns	    212542 p95-ns	      7312 response-B	  114498 B/op	     768 allocs/op
+PASS
+ok  	tosub2-go-port/internal/console	19.584s

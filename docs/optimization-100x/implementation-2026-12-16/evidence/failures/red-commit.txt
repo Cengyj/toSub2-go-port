@@ -1,0 +1,41 @@
+--- FAIL: TestMetadataCommitMoveReturnsThisAttempt (0.56s)
+    --- FAIL: TestMetadataCommitMoveReturnsThisAttempt/cancellation (0.07s)
+        metadata_outcome_test.go:117: move count=0 expected=0 stage=true cause=false marker=false
+        metadata_outcome_test.go:120: private cause escaped into diagnostic
+        metadata_outcome_test.go:136: unrelated success hid the failed move
+    --- FAIL: TestMetadataCommitMoveReturnsThisAttempt/short (0.08s)
+        metadata_outcome_test.go:117: move count=0 expected=0 stage=true cause=false marker=false
+        metadata_outcome_test.go:120: private cause escaped into diagnostic
+        metadata_outcome_test.go:136: unrelated success hid the failed move
+    --- FAIL: TestMetadataCommitMoveReturnsThisAttempt/full (0.08s)
+        metadata_outcome_test.go:117: move count=0 expected=0 stage=true cause=false marker=false
+        metadata_outcome_test.go:120: private cause escaped into diagnostic
+        metadata_outcome_test.go:136: unrelated success hid the failed move
+    --- FAIL: TestMetadataCommitMoveReturnsThisAttempt/rename (0.08s)
+        metadata_outcome_test.go:117: move count=0 expected=0 stage=true cause=false marker=false
+        metadata_outcome_test.go:120: private cause escaped into diagnostic
+        metadata_outcome_test.go:136: unrelated success hid the failed move
+    --- FAIL: TestMetadataCommitMoveReturnsThisAttempt/store-sync (0.09s)
+        metadata_outcome_test.go:117: move count=1 expected=1 stage=true cause=false marker=false
+        metadata_outcome_test.go:120: private cause escaped into diagnostic
+        metadata_outcome_test.go:136: unrelated success hid the failed move
+    --- FAIL: TestMetadataCommitMoveReturnsThisAttempt/private-sync (0.08s)
+        metadata_outcome_test.go:117: move count=0 expected=1 stage=false cause=false marker=false
+        metadata_outcome_test.go:120: private cause escaped into diagnostic
+        metadata_outcome_test.go:123: calls=2 cleanup=0 pause=1 jobs=2 retained=0
+        metadata_outcome_test.go:136: unrelated success hid the failed move
+        metadata_outcome_test.go:138: disk collections jobs=2 trash=0, want 0/1
+--- FAIL: TestMetadataCommitDiscoveryPreservesVisibleReplacement (0.09s)
+    --- FAIL: TestMetadataCommitDiscoveryPreservesVisibleReplacement/store (0.05s)
+        metadata_outcome_test.go:159: uncertain discovery lost visible job or cause
+        metadata_outcome_test.go:164: a later scan replayed the import
+        metadata_outcome_test.go:168: disk collections jobs=0 trash=0, want 1/0
+    --- FAIL: TestMetadataCommitDiscoveryPreservesVisibleReplacement/private (0.05s)
+        metadata_outcome_test.go:159: uncertain discovery lost visible job or cause
+        metadata_outcome_test.go:164: a later scan replayed the import
+        metadata_outcome_test.go:168: disk collections jobs=0 trash=0, want 1/0
+--- FAIL: TestShutdownKeepsFailureBetweenSuccessfulCommits (0.01s)
+    metadata_outcome_test.go:206: draining silently lost a failed commit
+FAIL
+FAIL	tosub2-go-port/internal/jobs	1.018s
+FAIL

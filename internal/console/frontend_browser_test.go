@@ -40,7 +40,7 @@ fail = true;
 assert(!Browser.writeLocalTextSetting(Browser.ACCOUNT_PROXY_STORAGE_KEY, "replacement"), "failed text save claimed success");
 assert(!Browser.writeLocalJson(Browser.SMS_PROVIDER_SETTINGS_KEY, {}), "failed JSON save claimed success");
 assert(Browser.readLocalTextSetting(Browser.ACCOUNT_PROXY_STORAGE_KEY) === "http://synthetic.example:8000", "failed write destroyed old value");
-for (const key of ["tosub2.console.theme", "tosub2.authorization-method-v1", "tosub2.relogin-workflow-preferences-v1", "tosub2.totp-workflow-preferences-v1"]) {
+for (const key of ["tosub2.console.theme", "tosub2.relogin-workflow-preferences-v1", "tosub2.totp-workflow-preferences-v1"]) {
   assert(Browser.BROWSER_SETTINGS_KEYS.includes(key), "clear browser settings omits " + key);
 }
 assert(new Set(Browser.BROWSER_SETTINGS_KEYS).size === Browser.BROWSER_SETTINGS_KEYS.length, "duplicate preference registration");
@@ -143,6 +143,43 @@ const first = Browser.attachDialogFocus(container(), {document: owner, onClose()
 const second = Browser.attachDialogFocus(container(), {document: owner, onClose() {}, isBusy() {return false;}});
 first(); assert(owner.body.style.overflow === "hidden", "background unmount unlocked body");
 second(); assert(owner.body.style.overflow === "auto", "last modal failed to restore body");
+`)
+}
+
+func TestFrontendDialogFocusSkipsInteriorLayoutChecks(t *testing.T) {
+	vm := frontendBrowserVM(t, "dialogFocus")
+	frontendPollingRun(t, vm, `
+let keydown, interior = 0;
+const owner = {body:{style:{}}, activeElement:null,
+  addEventListener(key,fn) { if (key==="keydown") keydown=fn; }, removeEventListener() {}};
+function control(style) {
+  return {style, focus() {owner.activeElement=this;},
+    closest() {return this.style==="inert" ? {} : null;},
+    getClientRects() {
+      if (this.style==="interior") interior++;
+      return this.style==="collapsed" ? [] : [1];
+    }};
+}
+const first=control(), last=control(), middle=control("interior");
+const controls=[control("inert"),control("collapsed"),first,middle,last,control("inert"),control("collapsed")];
+const modal={querySelectorAll() {return controls;},contains(node) {return controls.includes(node);},
+  focus() {owner.activeElement=this;}};
+const cleanup=Browser.attachDialogFocus(modal,{document:owner});
+function tab(shiftKey=false) {
+  const event={key:"Tab",shiftKey,preventDefault() {this.defaultPrevented=true;}};
+  keydown(event);return !!event.defaultPrevented;
+}
+assert(owner.activeElement===first && !tab(), "first visible control should tab normally");
+middle.focus();
+assert(!tab() && !tab(true), "interior tabs should keep the native order");
+first.focus();
+assert(tab(true) && owner.activeElement===last && tab() && owner.activeElement===first, "focus did not wrap");
+assert(interior===0,"unrelated controls forced layout while checking the focus boundary");
+last.style="collapsed";middle.style="inert";
+assert(tab() && owner.activeElement===first,"hidden endpoints were retained after a change");
+first.style="collapsed";
+assert(tab() && owner.activeElement===modal,"empty modal allowed focus to escape");
+cleanup();
 `)
 }
 

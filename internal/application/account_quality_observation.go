@@ -39,20 +39,20 @@ func (m *manualProbeState) observeHTTP(attempt *manualProbeAttempt) {
 // manual HTTP outcome. Reads never acquire a grant, query upstream, persist a
 // row, or copy a drawing into the scored automatic result.
 func (c *AccountQualityController) Snapshots(ids []string) (map[string]accountquality.Snapshot, uint64) {
-	rows, revision := c.Service.Snapshots(ids)
-	accounts := map[string]accountquality.Account{}
-	for _, account := range c.accounts() {
-		accounts[account.ID] = account
-	}
+	rows, revision, _ := c.SnapshotsChecked(ids)
+	return rows, revision
+}
+
+func (c *AccountQualityController) SnapshotsChecked(ids []string) (map[string]accountquality.Snapshot, uint64, error) {
+	rows, revision, err := c.Service.SnapshotsChecked(ids)
 	m := c.manual
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	revision += m.observationRevision
 	for id, snapshot := range rows {
-		account, active := accounts[id]
-		if !active || !account.CanCheck {
+		if err != nil || !snapshot.AuthorizationAvailable {
 			snapshot.HTTPObservation = nil
-		} else if manual, exists := m.observations[id]; exists && manual.accountRevision == account.Revision {
+		} else if manual, exists := m.observations[id]; exists && manual.accountRevision == snapshot.AuthorizationRevision {
 			candidate := manual.value
 			current := snapshot.HTTPObservation
 			if current == nil || candidate.FinishedAt.After(current.FinishedAt) || candidate.FinishedAt.Equal(current.FinishedAt) && candidate.Status == "success" && current.Status != "success" {
@@ -62,5 +62,5 @@ func (c *AccountQualityController) Snapshots(ids []string) (map[string]accountqu
 		snapshot.Revision = revision
 		rows[id] = snapshot
 	}
-	return rows, revision
+	return rows, revision, err
 }

@@ -1,0 +1,159 @@
+package replenish
+
+import (
+	"encoding/json"
+	"hash/crc32"
+	"math/rand/v2"
+	"os"
+	"reflect"
+	"sort"
+	"strconv"
+	"testing"
+	"time"
+
+	"tosub2-go-port/internal/privatefile"
+)
+
+// The first omitted stream contains a row tied with the other target.
+// Cover both edges of the tie, including an omission too dense for labels.
+func TestRunHistoryFirstLossAcrossTargets(t *testing.T) {
+	for _, count := range []int{32, 4089} {
+		t.Run(strconv.Itoa(count), func(t *testing.T) {
+			checkFirstLossAcrossTargets(t, count)
+		})
+	}
+}
+
+func checkFirstLossAcrossTargets(t *testing.T, count int) {
+	// 128 nonempty streams, each 5*n+4 bytes, leave a single byte.
+	const n = 39219
+	s := historyService(t, t.TempDir())
+	type entry struct {
+		id string
+		at time.Time
+	}
+	peer := entry{"same-time", time.Unix(1700000000, 400000000).UTC()}
+	run := func(e entry) Run {
+		r := historyRun(0)
+		r.OperationID, r.At = e.id, e.at
+		if e.id == peer.id {
+			r.Target = "cpa"
+		}
+		return r
+	}
+	// Only the overflowing group and its peer need real journal bodies.
+	writeHistoryRun(t, s, run(peer))
+	if err := os.MkdirAll(s.runDir("sub2api"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	rows := make([]entry, n+1)
+	virtual := make(map[string]time.Time, len(rows)-count)
+	perm := rand.New(rand.NewPCG(20261220, 19)).Perm(len(rows))
+	serial := 10000000
+	for j := range rows {
+		physical := j >= len(rows)-count
+		var id string
+		for {
+			serial++
+			id = strconv.Itoa(serial)
+			if (crc32.ChecksumIEEE([]byte(id+".json"))%runGroups == 0) == physical {
+				break
+			}
+		}
+		e := entry{id, time.Unix(1700000000, int64(1+20000*perm[j])).UTC()}
+		switch j {
+		case len(rows) - count:
+			e.at = peer.at
+		case n:
+			e.at = time.Unix(1700000000, 900000000).UTC()
+		}
+		rows[j] = e
+		if !physical {
+			virtual[id] = e.at
+			continue
+		}
+		b, err := json.Marshal(run(e))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(s.runPath("sub2api", id), b, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	observe := func(target int, entries []entry, old *runIndex) runTargetView {
+		t.Helper()
+		w := new(runWalk)
+		version := runVersion{Version: privatefile.Version{Inode: 1}}
+		for _, e := range entries {
+			w.add(old, target, []byte(e.id+".json"), version)
+		}
+		w.coldJournal = func(name runName, r *Run) (privatefile.Version, error) {
+			if at, ok := virtual[name.id()]; ok {
+				r.At = at
+				return version.Version, nil
+			}
+			_, _, err := s.readJournal(name.target(), name.id(), r)
+			return version.Version, err
+		}
+		changed, reorder, err := s.refreshRunGroups(t.Context(), w, old)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v := runTargetView{walk: w, index: old, updated: changed, reorder: reorder}
+		name := historyTargets[target]
+		if err := v.finish(t.Context(), name, false); err != nil || !v.index.valid(name) || old != nil && (v.sorted != nil || !old.valid(name)) {
+			t.Fatal("invalid order or missed prepend", err)
+		}
+		// A following warm page has no bodies left from publication.
+		v.sorted = nil
+		for i := range w.groups {
+			w.groups[i].loaded = nil
+		}
+		return v
+	}
+	left := observe(0, []entry{peer}, nil)
+	var previous *runIndex
+	for _, size := range []int{n, n + 1} {
+		right := observe(1, rows[:size], previous)
+		large := right.index.large
+		if large == nil || large.byGroup == nil || (len(large.byGroup[0]) == 0) != (size > n) {
+			t.Fatal("fixture missed first stream loss", size)
+		}
+		if previous != nil && previous.large.ranges != nil && large.ranges == nil {
+			t.Fatal("lost the retained order on prepend")
+		}
+		previous = right.index
+		// CPA first, followed by Sub2API in ascending filename order.
+		want := append([]entry{peer}, rows[:size]...)
+		sort.Slice(want, func(i, j int) bool { return want[i].at.After(want[j].at) })
+		tie := sort.Search(len(want), func(i int) bool { return !want[i].at.After(peer.at) })
+		if tie < runHeadSize || tie+2 >= size-runHeadSize || !want[tie+1].at.Equal(peer.at) {
+			t.Fatal("fixture missed an interior tie")
+		}
+		for _, page := range []struct {
+			start, end int
+			single     bool
+		}{{tie, tie + 1, true}, {tie, tie + 2, false}, {tie, tie + 1, false}, {tie + 1, tie + 2, false}} {
+			views := [2]runTargetView{left, right}
+			expected, length := want[page.start:page.end], len(want)
+			if page.single {
+				views[0] = runTargetView{}
+				expected, length = rows[n+1-count : n+2-count], size
+			}
+			keys, err := globalRunPage(t.Context(), &views, page.start, page.end)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, total, err := s.loadRunPage(t.Context(), "", keys, length)
+			if err != nil || total != length || len(got) != len(expected) {
+				t.Fatal("incomplete page", size, page, err)
+			}
+			for j, row := range got {
+				if !reflect.DeepEqual(row, run(expected[j])) {
+					t.Fatal("different order at cross-target tie", size, page, j)
+				}
+			}
+		}
+	}
+}

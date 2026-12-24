@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"runtime"
 )
 
 var ErrCacheBusy = errors.New("账号仍在活动列表或查询尚未结束，缓存暂不可彻底清理")
@@ -42,7 +41,11 @@ func (s *Service) purgeAccountIDs(ctx context.Context, ids []string, remove func
 	}
 	// Reject a mixed selection before deleting any local data. Running flights
 	// remain registered after cancellation until their transport lease exits.
-	active := accountMap(s.provider.Accounts())
+	list, listErr := s.listAccounts()
+	if listErr != nil {
+		return errors.Join(ErrCacheCleanup, listErr)
+	}
+	active := accountMap(list)
 	s.mu.Lock()
 	for id := range targets {
 		if _, exists := active[id]; exists || s.flights[id] != nil {
@@ -68,9 +71,12 @@ func (s *Service) purgeAccountIDs(ctx context.Context, ids []string, remove func
 		if rootErr != nil || !latestRoot.IsDir() || !os.SameFile(root, latestRoot) {
 			return ErrCacheCleanup
 		}
-		active = accountMap(s.provider.Accounts())
+		_, exists, listErr := s.lookupAccount(id)
+		if listErr != nil {
+			return errors.Join(ErrCacheCleanup, listErr)
+		}
 		s.mu.Lock()
-		if _, exists := active[id]; exists || s.flights[id] != nil {
+		if exists || s.flights[id] != nil {
 			s.mu.Unlock()
 			return ErrCacheBusy
 		}
@@ -89,6 +95,10 @@ func (s *Service) purgeAccountIDs(ctx context.Context, ids []string, remove func
 				return ErrCacheCleanup
 			}
 		}
+		if _, err := s.removeSnapshotPending(ctx, id, root, remove, false); err != nil {
+			s.mu.Unlock()
+			return ErrCacheCleanup
+		}
 		if _, exists := s.snapshots[id]; exists {
 			delete(s.snapshots, id)
 			s.version++
@@ -97,20 +107,5 @@ func (s *Service) purgeAccountIDs(ctx context.Context, ids []string, remove func
 	}
 	// Sync even when all files were already absent: a previous attempt may
 	// have removed them but failed to confirm directory durability.
-	if runtime.GOOS != "windows" {
-		dir, openErr := os.Open(s.disk.Root)
-		if openErr != nil {
-			return ErrCacheCleanup
-		}
-		opened, statErr := dir.Stat()
-		if statErr != nil || !opened.IsDir() || !os.SameFile(root, opened) {
-			_ = dir.Close()
-			return ErrCacheCleanup
-		}
-		syncErr, closeErr := dir.Sync(), dir.Close()
-		if syncErr != nil || closeErr != nil {
-			return ErrCacheCleanup
-		}
-	}
-	return nil
+	return s.syncSnapshotDirectory(root)
 }

@@ -1,0 +1,117 @@
+package jobs
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"tosub2-go-port/internal/store"
+)
+
+// Prototype only. The quantity held fixed here is a count, never an
+// execution capability. The diagnostic deliberately checks stale negatives.
+func TestSyntheticSnapshotWarning(t *testing.T) {
+	m := NewManager(t.Context(), 1, nil, nil)
+	defer m.cancel()
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.store = st
+	if err := m.persistLocked(); err != nil {
+		t.Fatal(err)
+	}
+	previous := m.PublicAccountSummary()
+	path := st.Path("job-meta.json")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Root = filepath.Join(st.Root, "absent-fixture")
+	if err := m.SyncOutputs(t.Context(), true); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("scan unexpectedly succeeded")
+	}
+	now := m.PublicAccountSummary()
+	after, err := os.ReadFile(path)
+	if err != nil || string(before) != string(after) || previous.DiscoveryIncomplete || !now.DiscoveryIncomplete || previous.Total != now.Total {
+		t.Fatal("counterexample missing")
+	}
+	t.Log("unchanged_document=true unchanged_total=true changed_warning=true")
+}
+
+func BenchmarkSyntheticSnapshotProbe(b *testing.B) {
+	const readers = 20
+	for _, mode := range []string{"locked", "prior", "admitted-locked", "admitted-prior"} {
+		b.Run(mode, func(b *testing.B) {
+			m := scaleFixture(b, 1000, 20, true)
+			if err := m.persistLocked(); err != nil {
+				b.Fatal(err)
+			}
+			if err := m.SyncOutputs(b.Context(), true); err != nil {
+				b.Fatal(err)
+			}
+			var published atomic.Pointer[AccountSummary]
+			previous := m.PublicAccountSummary()
+			published.Store(&previous)
+			useSnapshot := mode == "prior" || mode == "admitted-prior"
+			admit := mode == "admitted-locked" || mode == "admitted-prior"
+			var waits, commits []time.Duration
+			for b.Loop() {
+				ready := make(chan struct{}, readers)
+				drained := make(chan time.Duration, readers)
+				m.mu.Lock()
+				for range readers {
+					go func() {
+						begin := time.Now()
+						ready <- struct{}{}
+						if admit && m.SyncOutputs(b.Context(), false) != nil {
+							drained <- -1
+							return
+						}
+						var summary AccountSummary
+						if useSnapshot {
+							summary = *published.Load()
+						} else {
+							summary = m.PublicAccountSummary()
+						}
+						if summary.Total != 1000 || summary.DiscoveryIncomplete {
+							drained <- -1
+							return
+						}
+						drained <- time.Since(begin)
+					}()
+				}
+				for range readers {
+					<-ready
+				}
+				j := m.jobs["scale-0000"]
+				j.UpdatedAt = j.UpdatedAt.Add(time.Second)
+				begin := time.Now()
+				err := m.persistLocked()
+				if err == nil && useSnapshot {
+					rows := m.latestAccountsLocked()
+					next := m.accountSummaryLocked(rows)
+					m.releaseAccountScratchLocked(rows)
+					published.Store(&next)
+				}
+				m.mu.Unlock()
+				commits = append(commits, time.Since(begin))
+				if err != nil {
+					b.Fatal(err)
+				}
+				for range readers {
+					ns := <-drained
+					if ns < 0 {
+						b.Fatal("unexpected reader result")
+					}
+					waits = append(waits, ns)
+				}
+			}
+			benchmarkDurations(b, "read", waits)
+			benchmarkDurations(b, "commit", commits)
+		})
+	}
+}

@@ -1,6 +1,9 @@
 package console
 
-import "tosub2-go-port/internal/jobs"
+import (
+	"context"
+	"tosub2-go-port/internal/jobs"
+)
 
 // repairEligibility mirrors the legacy console's process-local credential
 // checks. Callers resolve credential availability before crossing the public
@@ -8,6 +11,9 @@ import "tosub2-go-port/internal/jobs"
 func repairEligibility(job *jobs.Job, password, mail, totp bool) (bool, string) {
 	if totpRecoveryBlocked(job) {
 		return false, "2FA 重置恢复尚未完成"
+	}
+	if _, err := jobs.NormalizeAuthorizationMethod(job.AuthorizationMethod); err != nil {
+		return false, err.Error()
 	}
 	if job.Status == jobs.StatusImported {
 		return false, "账号仅已导入，尚未手动开始授权"
@@ -34,4 +40,28 @@ func repairEligibility(job *jobs.Job, password, mail, totp bool) (bool, string) 
 		return false, "2FA 密钥在当前系统上无法恢复"
 	}
 	return true, "上次完整登录全自动完成，所需资料仍可用"
+}
+
+func (s *Server) accountAutoRepairEligible(ctx context.Context, job *jobs.Job) bool {
+	method, err := jobs.NormalizeAuthorizationMethod(job.AuthorizationMethod)
+	if err != nil || method != jobs.AuthorizationMethodChatGPT {
+		return false
+	}
+	input, _ := s.jobs.InputCopy(job.ID)
+	password, _ := input["password"].(string)
+	mail, _ := input["mailApiUrl"].(string)
+	totp, _ := input["totpSecret"].(string)
+	if saved, err := s.jobs.LoadCredentialsContext(ctx, job.ID); err == nil {
+		if password == "" {
+			password = saved.Password
+		}
+		if mail == "" {
+			mail = saved.MailAPIURL
+		}
+		if totp == "" {
+			totp = saved.TOTPSecret
+		}
+	}
+	eligible, _ := repairEligibility(job, password != "", mail != "", totp != "")
+	return eligible && (!job.TOTPKnownEnabled || totp != "")
 }

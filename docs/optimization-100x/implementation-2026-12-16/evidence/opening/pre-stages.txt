@@ -1,0 +1,9 @@
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/jobs
+cpu: Apple M6
+BenchmarkSyntheticCommitStages-12    	      12	  14811302 ns/op	   3379324 compare-ns/op	      1288 copy-ns/op	   3364246 directory-ns/op	   1740469 json-ns/op	   3980420 projection-ns/op	    254427 rename-ns/op	   4716285 sync-ns/op	    621010 write-ns/op
+BenchmarkSyntheticCommitStages-12    	      12	  14934562 ns/op	   3295971 compare-ns/op	      1139 copy-ns/op	   3644712 directory-ns/op	   1667264 json-ns/op	   3880379 projection-ns/op	    280049 rename-ns/op	   4707135 sync-ns/op	    619264 write-ns/op
+BenchmarkSyntheticCommitStages-12    	      12	  14485312 ns/op	   3336618 compare-ns/op	      1295 copy-ns/op	   3258382 directory-ns/op	   1669125 json-ns/op	   3938781 projection-ns/op	    272792 rename-ns/op	   4577160 sync-ns/op	    631622 write-ns/op
+PASS
+ok  	tosub2-go-port/internal/jobs	3.500s

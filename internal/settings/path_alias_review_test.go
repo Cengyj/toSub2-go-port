@@ -44,18 +44,18 @@ func TestProtectedSettingsAncestorAliasCannotBypassHeldRevision(t *testing.T) {
 	if err != nil || observed.Revision != 1 || !equal(observed, saved) {
 		t.Fatal("ancestor alias is not a readable spelling of this protected directory", err)
 	}
-	release, err := direct.HoldRevision(t.Context(), Mail, 1)
+	_, release, err := direct.HoldRevision(t.Context(), Mail, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer release()
-	if _, err := throughAlias.Save(t.Context(), Mail, 1, json.RawMessage(`{"value":"replacement"}`)); !errors.Is(err, ErrConflict) {
+	if _, err := throughAlias.Save(t.Context(), Mail, 1, json.RawMessage(`{"value":"replacement"}`)); !errors.Is(err, ErrBusy) {
 		t.Fatal("ancestor alias bypassed the held settings revision", err)
 	}
-	if _, err := throughAlias.Confirm(t.Context(), Mail, 1); !errors.Is(err, ErrConflict) {
+	if _, err := throughAlias.Confirm(t.Context(), Mail, 1); !errors.Is(err, ErrBusy) {
 		t.Fatal("ancestor alias confirmed a revision while its application lease was held", err)
 	}
-	if otherRelease, err := throughAlias.HoldRevision(t.Context(), Mail, 1); !errors.Is(err, ErrConflict) {
+	if _, otherRelease, err := throughAlias.HoldRevision(t.Context(), Mail, 1); !errors.Is(err, ErrBusy) {
 		if otherRelease != nil {
 			_ = otherRelease()
 		}
@@ -104,7 +104,7 @@ func TestProtectedSettingsMissingRootAliasesShareFirstWriteLease(t *testing.T) {
 		if _, err := os.Stat(root); !os.IsNotExist(err) {
 			t.Fatal("fixture no longer reaches protection before first directory creation", err)
 		}
-		if _, err := throughAlias.Save(t.Context(), SMS, 0, json.RawMessage(`{"writer":"alias"}`)); !errors.Is(err, ErrConflict) {
+		if _, err := throughAlias.Save(t.Context(), SMS, 0, json.RawMessage(`{"writer":"alias"}`)); !errors.Is(err, ErrBusy) {
 			t.Error("missing root ancestor alias acquired a second initial write lease", err)
 		}
 	}})
@@ -184,12 +184,12 @@ func TestProtectedSettingsCaseAliasCannotBypassHeldRevision(t *testing.T) {
 	if err != nil || !equal(saved, observed) {
 		t.Fatal("case alias was not readable under the protected file policy", err)
 	}
-	release, err := direct.HoldRevision(t.Context(), Mail, saved.Revision)
+	_, release, err := direct.HoldRevision(t.Context(), Mail, saved.Revision)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer release()
-	if _, err := throughAlias.Save(t.Context(), Mail, saved.Revision, json.RawMessage(`{"value":"replacement"}`)); !errors.Is(err, ErrConflict) {
+	if _, err := throughAlias.Save(t.Context(), Mail, saved.Revision, json.RawMessage(`{"value":"replacement"}`)); !errors.Is(err, ErrBusy) {
 		t.Fatal("case alias bypassed the held settings revision", err)
 	}
 	if after, err := direct.Load(t.Context(), Mail); err != nil || !equal(after, saved) {

@@ -1,0 +1,91 @@
+package replenish
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"slices"
+	"testing"
+	"time"
+)
+
+// Distinguish the number of accounts referenced by one receipt from the
+// number of historical files. A preview can skip many candidates even when
+// its delivery limit is small. All skipped rows must remain available.
+func TestAuditHistoryBody(t *testing.T) {
+	n := auditSize(t)
+	ctx := t.Context()
+	journal := historyRun(1)
+	journal.Target, journal.Code = "cpa", "inventory_empty"
+	journal.PolicySnapshot = &RunPolicy{CountEnabled: true, TargetCount: 10, SourceScope: "all"}
+	journal.CandidateSkips = make([]UploadResult, n)
+	for i := range journal.CandidateSkips {
+		journal.CandidateSkips[i] = UploadResult{ID: fmt.Sprintf("%064x", i+1), State: "available", Code: "identity_conflict", Outcome: "not_sent"}
+	}
+	content, err := json.Marshal(journal)
+	if err != nil || len(content) > 32<<20 {
+		t.Fatal("oversize receipt", len(content), err)
+	}
+	t.Logf("rows in one completion=%d, JSON bytes excluding final timestamp variation=%d", n, len(content))
+	if auditWant("journal.finish") {
+		started := journal
+		started.FinishedAt = time.Time{}
+		started.Code = "started"
+		started.CandidateSkips = nil
+		all := make([]*Service, auditSamples(t))
+		done := make([]Run, len(all))
+		for i := range all {
+			all[i] = historyService(t, t.TempDir())
+			writeHistoryRun(t, all[i], started)
+		}
+		request := journal
+		request.FinishedAt = time.Time{}
+		auditMeasure(t, "journal.finish", n, func(i int) int64 {
+			res, err := all[i].finishRun(ctx, request, 0)
+			if err != nil || res.FinishedAt.IsZero() || len(res.CandidateSkips) != n {
+				t.Fatal("publication", err)
+			}
+			done[i] = res
+			return 0
+		})
+		for i, s := range all {
+			raw, err := json.Marshal(done[i])
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, file := range []string{s.runPath("cpa", journal.OperationID), s.path("cpa", "last")} {
+				got, err := os.ReadFile(file)
+				if err != nil || !bytes.Equal(got, raw) {
+					t.Fatal("changed completion bytes", err)
+				}
+			}
+		}
+	}
+	s := historyService(t, t.TempDir())
+	s.deps.Connection = func(string) Connection { return Connection{} }
+	writeHistoryRun(t, s, journal)
+	if err := commit(ctx, s.path("cpa", "last"), journal); err != nil {
+		t.Fatal(err)
+	}
+	check := func(r *Run, err error) {
+		if err != nil || r == nil || r.Target != journal.Target || r.OperationID != journal.OperationID || r.Code != journal.Code || !r.FinishedAt.Equal(journal.FinishedAt) || !slices.Equal(r.CandidateSkips, journal.CandidateSkips) {
+			t.Fatal("missing or stale skipped rows", err)
+		}
+	}
+	status := func(int) int64 {
+		state, err := s.StatusContext(ctx, "cpa")
+		check(state.LastRun, err)
+		return 0
+	}
+	status(0)
+	auditMeasure(t, "journal.latest", n, status)
+	auditMeasure(t, "journal.one", n, func(int) int64 {
+		rows, total, err := s.RunsContext(ctx, "cpa", journal.OperationID, 1, 25)
+		if total != 1 || len(rows) != 1 {
+			t.Fatal("direct lookup", err)
+		}
+		check(&rows[0], err)
+		return 0
+	})
+}

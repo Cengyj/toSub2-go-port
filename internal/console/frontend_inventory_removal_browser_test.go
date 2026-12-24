@@ -26,6 +26,30 @@ func TestFrontendInventoryRemovalInBrowser(t *testing.T) {
 	t.Run("reload-unsubmitted", func(t *testing.T) { testInventoryRemovalReload(t, reload, false) })
 }
 
+func TestFrontendInventoryReimportInBrowser(t *testing.T) {
+	assets := inventoryBrowserAssets(t, "inventory-reimport.jsx")
+	app := newManualInventoryTestServer(t)
+	var imports, removals, otherWrites atomic.Int32
+	handler := app.Handler()
+	inventoryBrowserScenario(t, assets, 1280, "light", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			switch r.URL.Path {
+			case "/api/inventory/imports":
+				imports.Add(1)
+			case "/api/inventory/removal":
+				removals.Add(1)
+			default:
+				otherWrites.Add(1)
+			}
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	page, err := app.inventory.List(t.Context(), inventory.Query{})
+	if err != nil || page.Total != 1 || page.Items[0].Generation != 2 || imports.Load() != 2 || removals.Load() != 1 || otherWrites.Load() != 0 {
+		t.Fatalf("stock=%d imports=%d removals=%d other writes=%d err=%v", page.Total, imports.Load(), removals.Load(), otherWrites.Load(), err)
+	}
+}
+
 func testInventoryRemovalReload(t *testing.T, assets map[string][]byte, committed bool) {
 	app := newManualInventoryTestServer(t)
 	item := importManualSub2Credential(t, app, "remove-reload")

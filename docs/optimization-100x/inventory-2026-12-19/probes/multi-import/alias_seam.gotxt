@@ -1,0 +1,12 @@
+package privatefile
+
+import "context"
+
+// Expose only the stock privatefile test seams to a temporary integration test.
+// No implementation is changed. Real operations run unless the scenario injects a fault.
+func WriteNextExperiment(ctx context.Context, dst string, buf []byte, replace func(string, string) error, sync func(string) error) error {
+	ops := platformDurableOps()
+	ops.replace = replace
+	ops.syncDir = sync
+	return writeDurable(ctx, dst, buf, ops)
+}

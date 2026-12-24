@@ -1,0 +1,18 @@
+{
+  "results": {
+    "pass": 1461,
+    "skip": 5
+  },
+  "packages": [
+    {
+      "package": "tosub2-go-port/internal/inventory",
+      "status": "pass",
+      "seconds": 43.807
+    },
+    {
+      "package": "tosub2-go-port/internal/jobs",
+      "status": "pass",
+      "seconds": 287.646
+    }
+  ]
+}

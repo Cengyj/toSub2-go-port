@@ -1,0 +1,8 @@
+{
+  "liveImageBefore": "sha256:c610fd429d3e053d269b35dc7f389d8777f9c0baa5140cb2470aa47e05c65649",
+  "rollbackTag": "tosub2-go:rollback-20261222-directory",
+  "candidateTag": "tosub2-go:account-directory-20261222",
+  "candidateImage": "sha256:029d6fab33823afe8437c6a9793b14a97e03e44a0888bf549dd0db197f8090b7",
+  "backupVolumesAvailable": true,
+  "targetPort": 4399
+}

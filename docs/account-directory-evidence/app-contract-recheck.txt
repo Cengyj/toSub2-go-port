@@ -1,0 +1,5 @@
+--- FAIL: TestFrontendInventoryReceiptNavigationKeepsMonitorDraftsAndScopesHistory (0.16s)
+    frontend_monitor_tabs_test.go:58: Error: numbered receipt did not open the unified credential history at assert (<eval>:54:52(6))
+FAIL
+FAIL	tosub2-go-port/internal/console	5.090s
+FAIL

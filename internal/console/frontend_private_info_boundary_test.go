@@ -3,7 +3,7 @@ package console
 import "testing"
 
 const frontendPrivateInfoFixture = `
-function privateInfo(job, patch={}) { return {id:job.id,email:job.email,loginMode:"email",password:"",totpSecret:"",mailApiUrl:"",mailRequestMethod:"",mailRequestBody:"",mailRequestHeaders:{},proxyUrl:"",credentialSource:"none",totpStatus:"none",manualExpiresAt:"",subscriptionExpiresAt:"",expiresAt:"",expiresAtSource:"",...patch}; }
+function privateInfo(job, patch={}) { return {id:job.id,email:job.email,createdAt:job.createdAt,loginMode:"email",password:"",totpSecret:"",mailApiUrl:"",mailRequestMethod:"",mailRequestBody:"",mailRequestHeaders:{},proxyUrl:"",credentialSource:"none",totpStatus:"none",manualExpiresAt:"",subscriptionExpiresAt:"",expiresAt:"",expiresAtSource:"",...patch}; }
 `
 
 func TestFrontendPrivateInfoRejectsIncompleteAndForeignResponses(t *testing.T) {
@@ -48,7 +48,7 @@ func TestFrontendPrivateInfoPreservesExplicitEmptyAndPasswordWhitespace(t *testi
 		frontendPollingRun(t, vm, frontendPrivateInfoFixture+`
 renderInfo();requests[0].resolve({ok:true,status:200,json:async()=>editorJob});
 `)
-		frontendPollingRun(t, vm, `requests[1].resolve({ok:true,status:200,json:async()=>privateInfo(editorJob,{password,credentialSource:password?"secure-store":"none"})});`)
+		frontendPollingRun(t, vm, `requests[1].resolve({ok:true,status:200,json:async()=>privateInfo(editorJob,{password,credentialSource:password?"local-store":"none"})});`)
 		frontendPollingRun(t, vm, `
 var tree=renderInfo(),field=findMatching(tree,node=>typeof node.type==="function"&&node.type.name==="AccountInfoField"&&node.props.label==="密码");
 assert(field&&field.props.value===password,"saved password whitespace or explicit empty value was changed");
@@ -67,7 +67,7 @@ renderInfo();requests[0].resolve({ok:true,status:200,json:async()=>editorJob});
 	frontendPollingRun(t, vm, `findButton(renderInfo(),"关闭").props.onClick();`)
 	frontendPollingRun(t, vm, `
 assert(closeCalls===1&&requests[1].options.signal.aborted,"close did not cancel the private read");
-requests[1].resolve({ok:true,status:200,json:async()=>privateInfo(editorJob,{password:"late-secret",credentialSource:"secure-store"})});
+requests[1].resolve({ok:true,status:200,json:async()=>privateInfo(editorJob,{password:"late-secret",credentialSource:"local-store"})});
 `)
 	frontendPollingRun(t, vm, `assert(!findMatching(renderInfo(),node=>typeof node.type==="function"&&node.type.name==="AccountCredentialCopyButton"),"late response revived closed private contents");unmount();assert(timers.size===0,"closed private read leaked a deadline");`)
 }

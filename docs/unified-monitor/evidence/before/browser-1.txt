@@ -1,0 +1,5 @@
+=== RUN   TestFrontendMonitorBrowseInBrowser
+    frontend_monitor_browse_benchmark_test.go:243: monitor-browse {"LayoutCount":61,"ProcessTime":0.09027300000000002,"RecalcStyleCount":164,"ScriptDuration":0.024902,"TaskDuration":0.065953,"ThreadTime":0.062515,"Timestamp":0.36050699999032076,"browseGET":20,"domP50P95US":[2300,2800],"frameP50P95US":[15900,16800],"heapBytes":[4806096,6287232],"initial":{"GET":10,"PUT":0,"TargetGET":1,"SelectorGET":1},"samples":{"Failed":0,"DOMUS":[4100,2600,2500,2500,2300,2800,2400,2300,2100,2000,2400,2300,2100,1900,2100,2800,2100,2000,2300,2000],"FrameUS":[16200,15600,15700,15800,16100,16100,15800,16300,15400,15900,16000,16000,15200,16600,16000,15100,16900,15700,16800,15900]},"total":{"GET":30,"PUT":0,"TargetGET":21,"SelectorGET":1}}
+--- PASS: TestFrontendMonitorBrowseInBrowser (1.29s)
+PASS
+ok  	tosub2-go-port/internal/console	1.538s

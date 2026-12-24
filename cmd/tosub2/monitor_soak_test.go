@@ -24,7 +24,6 @@ func TestConsoleDefaultFiveMinuteMonitorAndInflightShutdown(t *testing.T) {
 	for _, key := range []string{"SUB2API_MONITOR_INTERVAL_MS", "SUB2API_AUTO_REPAIR_COOLDOWN_MS"} {
 		t.Setenv(key, "")
 	}
-	t.Setenv("TOSUB2_MAC_CREDENTIAL_ROOT", t.TempDir())
 	requests := make(chan time.Time, 4)
 	canceled := make(chan struct{}, 1)
 	var count atomic.Int32

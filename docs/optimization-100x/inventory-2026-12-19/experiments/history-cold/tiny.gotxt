@@ -1,0 +1,124 @@
+package replenish
+
+import (
+	"encoding/json"
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"testing"
+	"time"
+)
+
+// Synthetic on-disk journals, never an existing data root. New Service means
+// a cold process index on a primed OS cache, not a machine cold boot.
+// The requested page size stays 15, even in shorter histories.
+func TestAuditHistory(t *testing.T) {
+	n := auditSize(t)
+	const size = 15
+	// Check the first full request (15 requested) even with a single row.
+	const target = "sub2api"
+	ctx, root := t.Context(), t.TempDir()
+	deps := Dependencies{Connection: func(string) Connection { return Connection{} }}
+	s, err := New(root, nil, deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := s.Close(ctx); err != nil {
+			t.Error(err)
+		}
+	}()
+	for _, name := range historyTargets {
+		if target != name {
+			continue
+		}
+		if err := os.MkdirAll(s.runDir(name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const miss = "audit-mention-only"
+	// Independent per-row seed permits checking the expected page without a
+	// second O(n) in-memory table. Roll forward five minutes between runs.
+	row := func(i int) Run {
+		rnd := rand.New(rand.NewPCG(20261219, uint64(i+1)))
+		id := fmt.Sprintf("%016x%016x", rnd.Uint64(), rnd.Uint64())
+		at := time.Unix(1700000000+int64(i)*300, rnd.Int64N(999999999)+1).UTC()
+		r := Run{Schema: 1, Target: "sub2api", OperationID: id, At: at, FinishedAt: at.Add(time.Second),
+			Action: "preview", Code: "plan_ready", ConfigRevision: "123456789abcdef", PolicyRevision: 1,
+			PolicySnapshot: &RunPolicy{GroupIDs: []int{2, 3}, SourceScope: SourceAll, CountEnabled: true, TargetCount: 10,
+				ThresholdPercent: 30, IntervalMinutes: 5, RoundLimit: 5, TotalLimit: 100, CooldownMinutes: 5, CleanupLimit: 5}}
+		if i%97 == 0 {
+			owner := fmt.Sprintf("audit-child-%08d", i)
+			r.Action, r.Code, r.Planned, r.Dispatched, r.Accepted = "execute", "satisfied", 1, 1, 1
+			r.Claims = []ClaimRef{{ID: "synthetic-item", OperationID: owner, Generation: 1}}
+			r.Results = []UploadResult{{ID: "synthetic-item", OperationID: owner, State: "verified", Code: "verified", Outcome: "saved"}}
+		}
+		if i == 1 {
+			r.ReceiptChecks = []ReceiptCheck{{ID: "synthetic-item", OperationID: miss, ObservedAt: at}}
+		}
+		return r
+	}
+	var fixtureBytes int64
+	for i := range n {
+		r := row(i)
+		raw, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(s.runPath(r.Target, r.OperationID), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		fixtureBytes += int64(len(raw))
+	}
+	latest := row(n - 1)
+	if err := commit(ctx, s.path(latest.Target, "last"), latest); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("synthetic history rows=%d journal_bytes=%d seed=20261219", n, fixtureBytes)
+
+	expected := func(count, page int) []Run {
+		first := count - 1 - (page-1)*size
+		rows := make([]Run, min(size, first+1))
+		for j := range rows {
+			rows[j] = row(first - j)
+		}
+		return rows
+	}
+	// No extra oracle sorting, hashing, or fixture generation in the timed path. Validate IDs,
+	// timestamps, ownership, target, outcome and the field changed by writes.
+	check := func(got, want *Run) {
+		if got.OperationID != want.OperationID || got.Target != want.Target || got.Schema != 1 ||
+			got.Action != want.Action || got.Code != want.Code || !got.At.Equal(want.At) ||
+			!got.FinishedAt.Equal(want.FinishedAt) || got.Planned != want.Planned || got.Accepted != want.Accepted ||
+			got.PolicySnapshot == nil || got.PolicySnapshot.TargetCount != 10 ||
+			len(got.Claims) != len(want.Claims) || len(got.Results) != len(want.Results) ||
+			len(want.Claims) > 0 && (got.Claims[0] != want.Claims[0] || got.Results[0] != want.Results[0]) {
+			t.Fatalf("unexpected synthetic history row for %s", want.OperationID)
+		}
+	}
+	read := func(service *Service, scope, id string, page, count int, want []Run) {
+		got, total, err := service.RunsContext(ctx, scope, id, page, size)
+		if err != nil || total != count || got == nil || len(got) != len(want) {
+			t.Fatalf("history scope=%q page=%d rows=%d/%d total=%d/%d err=%v", scope, page, len(got), len(want), total, count, err)
+		}
+		for j := range want {
+			check(&got[j], &want[j])
+		}
+	}
+	first := expected(n, 1)
+	if auditWant("history.cold") {
+		auditMeasure(t, "history.cold", n, func(int) int64 {
+			fresh, err := New(root, nil, deps)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if err := fresh.Close(ctx); err != nil {
+					t.Error(err)
+				}
+			}()
+			read(fresh, target, "", 1, n, first)
+			return 0
+		})
+	}
+}

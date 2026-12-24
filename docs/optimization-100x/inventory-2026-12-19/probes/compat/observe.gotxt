@@ -1,0 +1,159 @@
+package replenish
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+	"time"
+
+	remote "tosub2-go-port/internal/inventoryremote"
+)
+
+// Both binaries generate expectations independently. Use the production read,
+// write, evaluation and journal identity checks from each source tree.
+func TestAuditInterchange(t *testing.T) {
+	root, mode := os.Getenv("INTERCHANGE_ROOT"), os.Getenv("INTERCHANGE_MODE")
+	if !filepath.IsAbs(root) || filepath.Base(root) != "private-audit" {
+		t.Fatal("require a new isolated test root")
+	}
+	if mode != "write" && mode != "read" {
+		t.Fatal("unknown mode")
+	}
+	writer := os.Getenv("INTERCHANGE_WRITER")
+	side := os.Getenv("INTERCHANGE_SIDE")
+	if (writer != "before" && writer != "after") || (side != "before" && side != "after") || mode == "write" && writer != side {
+		t.Fatal("invalid sides")
+	}
+	s := &Service{root: filepath.Join(root, writer)}
+	now := time.Unix(1770000000, 915).UTC()
+	canonical := func(v any) []byte {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	same := func(a, b any) {
+		if !bytes.Equal(canonical(a), canonical(b)) {
+			t.Fatal("typed content changed")
+		}
+	}
+	for _, target := range []string{"cpa", "sub2api"} {
+		p := DefaultPolicy()
+		p.ConfigRevision = "synthetic-revision"
+		p.Revision = 12
+		p.TargetCount = 20
+		if target == "cpa" {
+			p.CPACleanupMode = CPACleanupTerminal
+		}
+		if err := os.MkdirAll(s.runDir(target), 0700); err != nil {
+			t.Fatal(err)
+		}
+		ppath := s.path(target, "policy")
+		if mode == "write" {
+			if commit(t.Context(), ppath, storedPolicy{Schema: 7, Policy: p}) != nil {
+				t.Fatal("policy commit")
+			}
+		} else {
+			got, schema, err := s.readPolicy(target)
+			if err != nil || schema != 7 {
+				t.Fatal("policy read")
+			}
+			same(got, p)
+		}
+		for _, n := range []int{100, 100000} {
+			sub := target == "sub2api"
+			account := &remote.AccountSettings{Name: "synthetic", GroupIDs: []int64{15, 27}, Status: "active", Schedulable: new(true)}
+			win := remote.Window{Status: "known", Source: "fixture", UpdatedAt: now.Add(-time.Minute), ValidUntil: now.Add(time.Minute)}
+			if sub {
+				win.Source = remote.Sub2QuotaSnapshotSource
+			}
+			rows := make([]remote.Record, n)
+			for i := range rows {
+				id := strconv.Itoa(i + 1)
+				win.RemainingBP = i % 10001
+				r := remote.Record{RemoteID: id, State: remote.Normal, Source: "fixture", InScope: i%7 != 5, QuotaID: "owner-" + id, ObservedAt: now, Short: win, Week: win, Plan: "plus"}
+				if sub {
+					r.State, r.Account = remote.Unknown, account
+				}
+				rows[i] = r
+			}
+			sum := Evaluate(p, remote.Observation{Complete: true, IdentitiesRedacted: sub, ObservedAt: now, Records: rows}, now)
+			saved := storedObservation{Schema: 1, Revision: p.ConfigRevision, Summary: sum}
+			if sub {
+				saved.Schema = 2
+				saved.ProjectMarkerDigests = map[string]string{}
+			}
+			path := s.path(target, "observation-"+strconv.Itoa(n))
+			plain := canonical(saved)
+			if (len(plain) > maxMetadataSize) != (n == 100000) {
+				t.Fatal("fixture crossed wrong boundary")
+			}
+			if mode == "write" {
+				e := commit(t.Context(), path, saved)
+				if n == 100000 && side == "before" {
+					if !errors.Is(e, ErrWrite) {
+						t.Fatal("baseline must reject large observation")
+					}
+					if _, e := os.Lstat(path); !errors.Is(e, os.ErrNotExist) {
+						t.Fatal("failed write published")
+					}
+					t.Log(target, n, "over limit, no publication")
+					continue
+				}
+				if e != nil {
+					t.Fatal(e)
+				}
+				data, err := os.ReadFile(path)
+				if err != nil || n == 100 && !bytes.Equal(data, plain) || len(data) > maxMetadataSize {
+					t.Fatal("ordinary format or physical limit changed")
+				}
+				t.Log(target, n, "plain", len(plain), "stored", len(data))
+			} else {
+				var got storedObservation
+				err := read(path, &got)
+				if n == 100000 && writer == "before" {
+					if !errors.Is(err, os.ErrNotExist) {
+						t.Fatal("expected absent publication")
+					}
+					continue
+				}
+				if n == 100000 && side == "before" {
+					if !errors.Is(err, ErrStorage) || got.Summary.Complete {
+						t.Fatal("old binary accepted packed file")
+					}
+					t.Log(target, n, "old reader safely refused packed file")
+					continue
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(got.Summary.Records) != n || !bytes.Equal(canonical(got), plain) {
+					t.Fatal("observation round-trip lost a field")
+				}
+				t.Log(target, n, "identical")
+			}
+			if n != 100 {
+				continue
+			}
+			r := Run{Schema: 1, OperationID: "audit-compatibility", Target: target, At: now, FinishedAt: now.Add(time.Second), Action: "preview", Observation: &sum, Code: "plan_ready", CandidatePlan: nil}
+			if mode == "write" {
+				if commit(t.Context(), s.runPath(target, r.OperationID), r) != nil || commit(t.Context(), s.path(target, "last"), r) != nil {
+					t.Fatal("journal commit")
+				}
+			} else {
+				var hint Run
+				got, e := s.loadRun(target, r.OperationID)
+				if e != nil || read(s.path(target, "last"), &hint) != nil {
+					t.Fatal("journal or hint missing")
+				}
+				same(got, r)
+				same(hint, r)
+			}
+		}
+	}
+}

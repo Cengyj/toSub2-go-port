@@ -1,0 +1,1726 @@
+{
+  "schema_version": 2,
+  "generated_at_utc": "2026-12-22T18:18:27.306045+00:00",
+  "status": "passed",
+  "scope": "Credential-based usage queries, scored and manual probes, subscription refresh and manual expiration in the unified directory; independent typed authorization, durable observation history, scheduler admission and shared account UI compatibility.",
+  "execution": {
+    "GOMAXPROCS": 2,
+    "go_package_parallelism": 2,
+    "race_detector": true,
+    "concurrent_browser_queues": 1,
+    "os": "macOS-27.3-arm64-arm-64bit",
+    "architecture": "arm64",
+    "go_version": "go version go1.27.4 darwin/arm64",
+    "chrome_version": "159.0.8154.113",
+    "fixtures": "New application, HTTP and credential browser tests use real repositories, production providers/controllers/handlers and synthetic private grants; only upstream transport is replaced. No production data writes. The two legacy private/manual DOM scenarios retain their existing simulated backend and are identified separately.",
+    "test_source_fingerprints": "test-source-fingerprints.json"
+  },
+  "summary": {
+    "final_full_packages": 7,
+    "full_package_leaf_events": {
+      "pass": 5992,
+      "skip": 57
+    },
+    "unique_package_and_leaf_results_including_final_quality_supplement": {
+      "pass": 5994,
+      "skip": 57
+    },
+    "final_browser_leaves": 7,
+    "browser_passed": 7,
+    "browser_failed": 0,
+    "browser_skipped": 0,
+    "race_reports_in_final_runs": 0,
+    "unresolved_failures": 0,
+    "go_vet_exit_code": 0
+  },
+  "final_package_results": [
+    {
+      "package": "tosub2-go-port/internal/inventory",
+      "status": "pass",
+      "seconds": 72.687,
+      "log": "inventory-full-race.jsonl.gz",
+      "leaf_tests": {
+        "pass": 374,
+        "skip": 5
+      }
+    },
+    {
+      "package": "tosub2-go-port/internal/accountinsight",
+      "status": "pass",
+      "seconds": 4.5600000000000005,
+      "log": "accountinsight-journal-full-race.jsonl.gz",
+      "leaf_tests": {
+        "pass": 101
+      }
+    },
+    {
+      "package": "tosub2-go-port/internal/accountquality",
+      "status": "pass",
+      "seconds": 16.411,
+      "log": "accountquality-checkpoint-race.jsonl.gz",
+      "leaf_tests": {
+        "pass": 159
+      }
+    },
+    {
+      "package": "tosub2-go-port/internal/application",
+      "status": "pass",
+      "seconds": 57.698,
+      "log": "final-console-application-jobs-race.jsonl.gz",
+      "leaf_tests": {
+        "pass": 296
+      }
+    },
+    {
+      "package": "tosub2-go-port/internal/jobs",
+      "status": "pass",
+      "seconds": 321.619,
+      "log": "final-console-application-jobs-race.jsonl.gz",
+      "leaf_tests": {
+        "pass": 1010
+      }
+    },
+    {
+      "package": "tosub2-go-port/cmd/tosub2",
+      "status": "pass",
+      "seconds": 192.476,
+      "log": "cli-full-race.jsonl.gz",
+      "leaf_tests": {
+        "pass": 621,
+        "skip": 7
+      }
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "status": "pass",
+      "seconds": 283.751,
+      "log": "final-console-race-recheck.jsonl.gz",
+      "leaf_tests": {
+        "pass": 3431,
+        "skip": 45
+      }
+    }
+  ],
+  "final_quality_supplement": {
+    "log": "accountquality-checkpoint-final-target-race.jsonl.gz",
+    "seconds": 1.7730000000000001,
+    "leaf_tests": {
+      "pass": 7
+    },
+    "reason": "After the checkpoint full-package pass, the Activity dequeue gap and final cleanup/unlink durability cases were added and rechecked."
+  },
+  "browser_leaf_results": [
+    {
+      "test": "TestFrontendAccountDirectoryInBrowser/1440",
+      "status": "pass",
+      "seconds": 8.27,
+      "log": "browser-final-race.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountDirectoryInBrowser/320",
+      "status": "pass",
+      "seconds": 10.04,
+      "log": "browser-final-race.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountDirectoryInBrowser/390",
+      "status": "pass",
+      "seconds": 8.26,
+      "log": "browser-final-race.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendCredentialObservationsInBrowser/1440",
+      "status": "pass",
+      "seconds": 26.45,
+      "log": "browser-final-race.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendCredentialObservationsInBrowser/390",
+      "status": "pass",
+      "seconds": 23.7,
+      "log": "browser-final-race.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendPrivateInfoAndManualResultInBrowser/1280/light",
+      "status": "pass",
+      "seconds": 4.92,
+      "log": "browser-final-race.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendPrivateInfoAndManualResultInBrowser/390/dark",
+      "status": "pass",
+      "seconds": 5.06,
+      "log": "browser-final-race.jsonl.gz"
+    }
+  ],
+  "browser_attempts": [
+    {
+      "test": "TestFrontendAccountDirectoryInBrowser/1440",
+      "status": "pass",
+      "seconds": 10.61,
+      "log": "browser-first-race.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountDirectoryInBrowser/390",
+      "status": "pass",
+      "seconds": 4.7,
+      "log": "browser-first-race.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountDirectoryInBrowser/320",
+      "status": "pass",
+      "seconds": 7.41,
+      "log": "browser-first-race.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendCredentialObservationsInBrowser/1440",
+      "status": "fail",
+      "seconds": 13.01,
+      "log": "browser-first-race.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendCredentialObservationsInBrowser/390",
+      "status": "fail",
+      "seconds": 11.15,
+      "log": "browser-first-race.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendCredentialObservationsInBrowser/1440",
+      "status": "fail",
+      "seconds": 1.68,
+      "log": "browser-menu-recheck-race.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendCredentialObservationsInBrowser/390",
+      "status": "fail",
+      "seconds": 4.76,
+      "log": "browser-menu-recheck-race.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendCredentialObservationsInBrowser/1440",
+      "status": "fail",
+      "seconds": 7.1,
+      "log": "browser-material-recheck-race.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendCredentialObservationsInBrowser/390",
+      "status": "fail",
+      "seconds": 5.88,
+      "log": "browser-material-recheck-race.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendCredentialObservationsInBrowser/1440",
+      "status": "fail",
+      "seconds": 26.61,
+      "log": "browser-auth-recheck-race.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendCredentialObservationsInBrowser/390",
+      "status": "fail",
+      "seconds": 26.58,
+      "log": "browser-auth-recheck-race.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendCredentialObservationsInBrowser/1440",
+      "status": "pass",
+      "seconds": 27.7,
+      "log": "browser-fallback-recheck-race.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendCredentialObservationsInBrowser/390",
+      "status": "pass",
+      "seconds": 24.13,
+      "log": "browser-fallback-recheck-race.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountDirectoryInBrowser/1440",
+      "status": "pass",
+      "seconds": 8.27,
+      "log": "browser-final-race.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountDirectoryInBrowser/390",
+      "status": "pass",
+      "seconds": 8.26,
+      "log": "browser-final-race.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountDirectoryInBrowser/320",
+      "status": "pass",
+      "seconds": 10.04,
+      "log": "browser-final-race.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendCredentialObservationsInBrowser/1440",
+      "status": "pass",
+      "seconds": 26.45,
+      "log": "browser-final-race.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendCredentialObservationsInBrowser/390",
+      "status": "pass",
+      "seconds": 23.7,
+      "log": "browser-final-race.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendPrivateInfoAndManualResultInBrowser/1280/light",
+      "status": "pass",
+      "seconds": 4.92,
+      "log": "browser-final-race.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendPrivateInfoAndManualResultInBrowser/390/dark",
+      "status": "pass",
+      "seconds": 5.06,
+      "log": "browser-final-race.jsonl.gz"
+    }
+  ],
+  "skipped_leaf_details": [
+    {
+      "package": "tosub2-go-port/internal/inventory",
+      "test": "TestClaimProcessHelper",
+      "log": "inventory-full-race.jsonl.gz",
+      "messages": [
+        "repository_test.go:627: subprocess entry"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/inventory",
+      "test": "TestInventoryImportLocalFile",
+      "log": "inventory-full-race.jsonl.gz",
+      "messages": [
+        "sub2_export_test.go:199: opt-in isolated local file import"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/inventory",
+      "test": "TestInventoryNativeStoreHelper",
+      "log": "inventory-full-race.jsonl.gz",
+      "messages": [
+        "native_test.go:79: subprocess entry"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/inventory",
+      "test": "TestInventoryNativeStoreRestart",
+      "log": "inventory-full-race.jsonl.gz",
+      "messages": [
+        "native_test.go:26: opt-in native protected inventory exercise"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/inventory",
+      "test": "TestInventoryScale",
+      "log": "inventory-full-race.jsonl.gz",
+      "messages": [
+        "scale_test.go:20: opt-in durable inventory scale exercise"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/cmd/tosub2",
+      "test": "TestConsoleDefaultFiveMinuteMonitorAndInflightShutdown",
+      "log": "cli-full-race.jsonl.gz",
+      "messages": [
+        "monitor_soak_test.go:22: set TOSUB2_LONG_MONITOR_TEST=1 for the actual five-minute monitor lifecycle"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/cmd/tosub2",
+      "test": "TestConsoleLongSub2APIResponseKeepsLegacyTimeout",
+      "log": "cli-full-race.jsonl.gz",
+      "messages": [
+        "sub2api_http_lifecycle_test.go:127: set TOSUB2_SLOW_HTTP_TEST=1 for a real 65-second Sub2API response"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/cmd/tosub2",
+      "test": "TestConsoleProcessHelper",
+      "log": "cli-full-race.jsonl.gz",
+      "messages": [
+        "process_smoke_test.go:61: test-only subprocess entry"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/cmd/tosub2",
+      "test": "TestLegacyRuntimeProductionLoginAndResume",
+      "log": "cli-full-race.jsonl.gz",
+      "messages": [
+        "legacy_runtime_integration_test.go:33: set TOSUB2_LEGACY_RUNTIME_TEST=1 to run the local authentication host fixtures"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/cmd/tosub2",
+      "test": "TestNativeLaunchdConsoleLifecycle",
+      "log": "cli-full-race.jsonl.gz",
+      "messages": [
+        "launchd_darwin_test.go:38: set TOSUB2_LAUNCHD_TEST=1 for isolated native launchd acceptance"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/cmd/tosub2",
+      "test": "TestOfflineCredentialImportProcessHelper",
+      "log": "cli-full-race.jsonl.gz",
+      "messages": [
+        "credential_import_test.go:331: test-only subprocess entry"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/cmd/tosub2",
+      "test": "TestRefreshGrantRecoveryProcessHelper",
+      "log": "cli-full-race.jsonl.gz",
+      "messages": [
+        "refresh_recovery_test.go:78: separate-process recovery helper"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendAccountCommandsInBrowser",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_account_commands_browser_test.go:28: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendAccountDirectoryImportsInBrowser",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_account_directory_import_browser_test.go:16: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendAccountDirectoryInBrowser",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_account_directory_browser_test.go:116: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendAccountPageScopeInBrowser",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_account_page_scope_browser_test.go:65: opt-in isolated real-clock Chrome"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendAccountReturnInBrowser",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_account_return_browser_test.go:22: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendAccountVisibilityInBrowser",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_account_visibility_browser_test.go:16: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendCompactAccountPollingInBrowser",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_account_polling_browser_test.go:30: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendCredentialObservationsInBrowser",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_credential_observations_browser_test.go:151: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendInventoryBatchReadInBrowser",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_inventory_batch_read_browser_test.go:6: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendInventoryConditionalInBrowser",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "inventory_conditional_test.go:184: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendInventoryFreshnessInBrowser",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_inventory_freshness_test.go:58: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendInventoryInBrowser",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_inventory_browser_test.go:25: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendInventoryManualProgressInBrowser",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_inventory_manual_progress_browser_test.go:6: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendInventoryPolicyInBrowser",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_inventory_policy_browser_test.go:16: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendInventoryProtocolInBrowser/activation-reload",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_inventory_recovery_browser_test.go:213: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendInventoryProtocolInBrowser/advance-lifecycle",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_inventory_advance_browser_test.go:435: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendInventoryProtocolInBrowser/automatic-cycle",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_inventory_automatic_browser_test.go:21: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendInventoryProtocolInBrowser/execute-review-interruption",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_inventory_review_browser_test.go:31: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendInventoryProtocolInBrowser/historical-receipt",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_inventory_receipt_check_browser_test.go:27: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendInventoryProtocolInBrowser/import-reload",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_inventory_protocol_browser_test.go:434: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendInventoryProtocolInBrowser/import-reload-missing",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_inventory_protocol_browser_test.go:434: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendInventoryProtocolInBrowser/interrupted-receipt",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_inventory_recovery_browser_test.go:81: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendInventoryProtocolInBrowser/inventory-workflow",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_inventory_protocol_browser_test.go:57: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendInventoryProtocolInBrowser/maintenance-admission",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_inventory_recovery_browser_test.go:81: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendInventoryProtocolInBrowser/management-key-retry",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_inventory_protocol_browser_test.go:342: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendInventoryProtocolInBrowser/observe-with-removed-receipt",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_inventory_receipt_check_browser_test.go:295: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendInventoryProtocolInBrowser/saved-quota-unavailable",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_inventory_recovery_browser_test.go:22: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendInventoryProtocolInBrowser/sub2-cleanup/confirmed",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_inventory_sub2_cleanup_browser_test.go:28: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendInventoryProtocolInBrowser/sub2-cleanup/response-lost",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_inventory_sub2_cleanup_browser_test.go:203: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendInventoryProtocolInBrowser/sub2-eligible-count",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_inventory_sub2_count_browser_test.go:20: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendInventoryProtocolInBrowser/upload-reload",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_inventory_recovery_browser_test.go:81: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendInventoryReimportInBrowser",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_inventory_removal_browser_test.go:30: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendInventoryRemovalInBrowser",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_inventory_removal_browser_test.go:15: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendJobLogProgressInBrowser",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_job_log_progress_browser_test.go:21: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendLocalReadTimingInBrowser",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_read_timing_test.go:23: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendLocalResetClipboardInBrowser",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_reset_clipboard_browser_test.go:56: opt-in real browser requires a fresh synthetic API page and Chromium"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendManualUploadInBrowser",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_upload_target_browser_test.go:30: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendMonitorBrowseInBrowser",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_monitor_browse_benchmark_test.go:78: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendMonitorOverviewInBrowser",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_monitor_overview_browser_test.go:17: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendPrivateInfoAndManualResultInBrowser",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_private_manual_browser_test.go:21: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendProtectedSettingsInBrowser",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_settings_browser_test.go:46: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendResetClipboardInBrowser",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_reset_clipboard_browser_test.go:38: opt-in real browser requires a fresh synthetic API page and Chromium"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendTOTPActivityInBrowser",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_totp_activity_browser_test.go:21: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendUnifiedMonitorBrowseInBrowser",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_unified_browse_benchmark_test.go:29: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "test": "TestFrontendUnifiedMonitorInBrowser",
+      "log": "final-console-race-recheck.jsonl.gz",
+      "messages": [
+        "frontend_unified_monitor_browser_test.go:19: opt-in real browser requires -upload-browser"
+      ]
+    }
+  ],
+  "go_vet": {
+    "command": [
+      "go",
+      "vet",
+      "-p",
+      "2",
+      "./..."
+    ],
+    "environment": {
+      "GOMAXPROCS": "2"
+    },
+    "exit_code": 0,
+    "output_bytes": 0,
+    "log": "go-vet-all.txt.gz",
+    "raw_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "scope_note": "All Go packages; later changes were frontend JavaScript and test-only compatibility fixes. Final console compilation/tests cover those test files."
+  },
+  "runs": [
+    {
+      "log": "initial-race-compile.jsonl.gz",
+      "raw_sha256": "b76849290c27ee4412f07e095d318cb71652103632fbad81840947197e1fc53e",
+      "raw_bytes": 3825,
+      "command": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-race",
+        "-run",
+        "^$",
+        "-count=1",
+        "-timeout=5m",
+        "-json",
+        "./internal/inventory",
+        "./internal/accountinsight",
+        "./internal/accountquality",
+        "./internal/application",
+        "./internal/console"
+      ],
+      "role": "initial cross-package compilation, not executed coverage",
+      "environment": {
+        "GOMAXPROCS": "2"
+      },
+      "packages": [
+        {
+          "package": "tosub2-go-port/internal/accountinsight",
+          "status": "pass",
+          "seconds": 1.33,
+          "terminal_events_including_parent_groups": {},
+          "leaf_tests": {}
+        },
+        {
+          "package": "tosub2-go-port/internal/accountquality",
+          "status": "pass",
+          "seconds": 1.341,
+          "terminal_events_including_parent_groups": {},
+          "leaf_tests": {}
+        },
+        {
+          "package": "tosub2-go-port/internal/application",
+          "status": "pass",
+          "seconds": 1.4020000000000001,
+          "terminal_events_including_parent_groups": {},
+          "leaf_tests": {}
+        },
+        {
+          "package": "tosub2-go-port/internal/console",
+          "status": "fail",
+          "seconds": 0.004,
+          "terminal_events_including_parent_groups": {},
+          "leaf_tests": {}
+        },
+        {
+          "package": "tosub2-go-port/internal/inventory",
+          "status": "pass",
+          "seconds": 1.377,
+          "terminal_events_including_parent_groups": {},
+          "leaf_tests": {}
+        }
+      ]
+    },
+    {
+      "log": "inventory-target-race.jsonl.gz",
+      "raw_sha256": "7ee300181eccafe0d9219c1c7a17aad3ff49034546aef4f14220dbf3f09d159c",
+      "raw_bytes": 97361,
+      "command": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-race",
+        "-count=1",
+        "-timeout=5m",
+        "-json",
+        "-run",
+        "^Test(Query|SubscriptionMetadata|SubscriptionObservation|SubscriptionStale|DisplayMetadata|ImportedSubscription|ManualExpiry|RotationMetadata)",
+        "./internal/inventory"
+      ],
+      "role": "targeted",
+      "environment": {
+        "GOMAXPROCS": "2"
+      },
+      "packages": [
+        {
+          "package": "tosub2-go-port/internal/inventory",
+          "status": "pass",
+          "seconds": 14.291,
+          "terminal_events_including_parent_groups": {
+            "pass": 102
+          },
+          "leaf_tests": {
+            "pass": 90
+          }
+        }
+      ]
+    },
+    {
+      "log": "inventory-full-race.jsonl.gz",
+      "raw_sha256": "9d9b506b69aeb034e3cba218b75eb43a4799fe21d9ecce70a85b0989eefe8ccb",
+      "raw_bytes": 405462,
+      "command": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-race",
+        "-count=1",
+        "-timeout=10m",
+        "-json",
+        "./internal/inventory"
+      ],
+      "role": "final full package",
+      "environment": {
+        "GOMAXPROCS": "2"
+      },
+      "packages": [
+        {
+          "package": "tosub2-go-port/internal/inventory",
+          "status": "pass",
+          "seconds": 72.687,
+          "terminal_events_including_parent_groups": {
+            "pass": 425,
+            "skip": 5
+          },
+          "leaf_tests": {
+            "pass": 374,
+            "skip": 5
+          }
+        }
+      ]
+    },
+    {
+      "log": "accountquality-full-race.jsonl.gz",
+      "raw_sha256": "63fa3255e05abb7a1f0e03aa064ea14444968e53f62f92664ee4ba52f5286d79",
+      "raw_bytes": 180711,
+      "command": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-race",
+        "-count=1",
+        "-timeout=10m",
+        "-json",
+        "./internal/accountquality"
+      ],
+      "role": "pre-checkpoint full package",
+      "environment": {
+        "GOMAXPROCS": "2"
+      },
+      "packages": [
+        {
+          "package": "tosub2-go-port/internal/accountquality",
+          "status": "pass",
+          "seconds": 14.825,
+          "terminal_events_including_parent_groups": {
+            "pass": 175
+          },
+          "leaf_tests": {
+            "pass": 155
+          }
+        }
+      ]
+    },
+    {
+      "log": "accountinsight-full-race.jsonl.gz",
+      "raw_sha256": "bf8d9cb8732433abd03951c6ffb27e38a49d56d1eb6019d3b84185340aeb0e7a",
+      "raw_bytes": 96241,
+      "command": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-race",
+        "-count=1",
+        "-timeout=10m",
+        "-json",
+        "./internal/accountinsight"
+      ],
+      "role": "pre-journal full package",
+      "environment": {
+        "GOMAXPROCS": "2"
+      },
+      "packages": [
+        {
+          "package": "tosub2-go-port/internal/accountinsight",
+          "status": "pass",
+          "seconds": 3.835,
+          "terminal_events_including_parent_groups": {
+            "pass": 100
+          },
+          "leaf_tests": {
+            "pass": 90
+          }
+        }
+      ]
+    },
+    {
+      "log": "integration-first-race.jsonl.gz",
+      "raw_sha256": "ff81e8cd1ca025988904e3b767504fdd1ce4336057c15cb02c4b2ef6ebc2411f",
+      "raw_bytes": 165330,
+      "command": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-race",
+        "-count=1",
+        "-timeout=10m",
+        "-json",
+        "-run",
+        "^Test(InventoryObservations?|RefreshInventorySubscription|CredentialObservationsHTTP|CredentialObservationAuthority|CredentialQuality|InventoryExpirationAPI|InventoryMetadataError|EmailObservation|AccountQuery|CredentialEdit)",
+        "./internal/jobs",
+        "./internal/application",
+        "./internal/console"
+      ],
+      "role": "targeted",
+      "environment": {
+        "GOMAXPROCS": "2"
+      },
+      "packages": [
+        {
+          "package": "tosub2-go-port/internal/application",
+          "status": "fail",
+          "seconds": 3.278,
+          "terminal_events_including_parent_groups": {
+            "pass": 33,
+            "fail": 6
+          },
+          "leaf_tests": {
+            "pass": 27,
+            "fail": 4
+          }
+        },
+        {
+          "package": "tosub2-go-port/internal/console",
+          "status": "fail",
+          "seconds": 22.893,
+          "terminal_events_including_parent_groups": {
+            "pass": 47,
+            "fail": 6
+          },
+          "leaf_tests": {
+            "pass": 41,
+            "fail": 5
+          }
+        },
+        {
+          "package": "tosub2-go-port/internal/jobs",
+          "status": "pass",
+          "seconds": 14.124,
+          "terminal_events_including_parent_groups": {
+            "pass": 67
+          },
+          "leaf_tests": {
+            "pass": 58
+          }
+        }
+      ]
+    },
+    {
+      "log": "accountquality-checkpoint-race.jsonl.gz",
+      "raw_sha256": "b26feb03556edc7e9e1720cad745332aebe161eb3beddf6fc2d43dc46fa285ae",
+      "raw_bytes": 185774,
+      "command": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-race",
+        "-count=1",
+        "-timeout=10m",
+        "-json",
+        "./internal/accountquality"
+      ],
+      "role": "full package after durable checkpoint changes; supplemented for final Activity and cleanup changes",
+      "environment": {
+        "GOMAXPROCS": "2"
+      },
+      "packages": [
+        {
+          "package": "tosub2-go-port/internal/accountquality",
+          "status": "pass",
+          "seconds": 16.411,
+          "terminal_events_including_parent_groups": {
+            "pass": 180
+          },
+          "leaf_tests": {
+            "pass": 159
+          }
+        }
+      ]
+    },
+    {
+      "log": "observations-and-frontend-race.jsonl.gz",
+      "raw_sha256": "76dce3c9862dea9c0c3014f98abb86155bf895ef502de594ca47a23b9ee97d2e",
+      "raw_bytes": 227369,
+      "command": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-race",
+        "-count=1",
+        "-timeout=7m",
+        "-json",
+        "-run",
+        "^Test(InventoryObservations?|RefreshInventorySubscription|CredentialQuality|FrontendCredentialObservations|FrontendAccountDirectory|FrontendAccountQualityAppRemovesHeaderAndSharesAllRowSelectionActions)",
+        "./internal/application",
+        "./internal/console"
+      ],
+      "role": "targeted",
+      "environment": {
+        "GOMAXPROCS": "2"
+      },
+      "packages": [
+        {
+          "package": "tosub2-go-port/internal/application",
+          "status": "fail",
+          "seconds": 0,
+          "terminal_events_including_parent_groups": {},
+          "leaf_tests": {}
+        },
+        {
+          "package": "tosub2-go-port/internal/console",
+          "status": "pass",
+          "seconds": 19.813,
+          "terminal_events_including_parent_groups": {
+            "pass": 211,
+            "skip": 3
+          },
+          "leaf_tests": {
+            "pass": 190,
+            "skip": 3
+          }
+        }
+      ]
+    },
+    {
+      "log": "browser-first-race.jsonl.gz",
+      "raw_sha256": "9d51287509c097be504630c2eb1538ceea28aa16ce3e1782b385f1aa51f53d1a",
+      "raw_bytes": 9384,
+      "command": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-race",
+        "-count=1",
+        "-timeout=7m",
+        "-json",
+        "-run",
+        "^(TestFrontendCredentialObservationsInBrowser|TestFrontendAccountDirectoryInBrowser)$",
+        "./internal/console",
+        "-args",
+        "-upload-browser",
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+      ],
+      "role": "first browser attempt",
+      "environment": {
+        "GOMAXPROCS": "2"
+      },
+      "packages": [
+        {
+          "package": "tosub2-go-port/internal/console",
+          "status": "fail",
+          "seconds": 48.22,
+          "terminal_events_including_parent_groups": {
+            "pass": 4,
+            "fail": 3
+          },
+          "leaf_tests": {
+            "pass": 3,
+            "fail": 2
+          }
+        }
+      ]
+    },
+    {
+      "log": "integration-and-vm-recheck-race.jsonl.gz",
+      "raw_sha256": "e425de2026bd8f4ec7a204fb8a2419e0ca4a4858b4a1ee8482a02e8be08edc2a",
+      "raw_bytes": 322396,
+      "command": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-race",
+        "-count=1",
+        "-timeout=10m",
+        "-json",
+        "-run",
+        "^Test(InventoryObservations?|RefreshInventorySubscription|CredentialQuality|CredentialObservationsHTTP|CredentialObservationAuthority|InventoryExpirationAPI|InventoryMetadataError|FrontendCredentialObservations|FrontendAccountDirectory|FrontendAccountQualityAppRemovesHeaderAndSharesAllRowSelectionActions)",
+        "./internal/application",
+        "./internal/console"
+      ],
+      "role": "targeted",
+      "environment": {
+        "GOMAXPROCS": "2"
+      },
+      "packages": [
+        {
+          "package": "tosub2-go-port/internal/application",
+          "status": "pass",
+          "seconds": 9.218,
+          "terminal_events_including_parent_groups": {
+            "pass": 40
+          },
+          "leaf_tests": {
+            "pass": 32
+          }
+        },
+        {
+          "package": "tosub2-go-port/internal/console",
+          "status": "pass",
+          "seconds": 44.67,
+          "terminal_events_including_parent_groups": {
+            "pass": 264,
+            "skip": 3
+          },
+          "leaf_tests": {
+            "pass": 236,
+            "skip": 3
+          }
+        }
+      ]
+    },
+    {
+      "log": "browser-menu-recheck-race.jsonl.gz",
+      "raw_sha256": "08572e491ebb48d234c8b86d9a955070e9466ce966fb372fc9578c4af15666c0",
+      "raw_bytes": 4397,
+      "command": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-race",
+        "-count=1",
+        "-timeout=6m",
+        "-json",
+        "-run",
+        "^TestFrontendCredentialObservationsInBrowser$",
+        "./internal/console",
+        "-args",
+        "-upload-browser",
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+      ],
+      "role": "browser recheck before final authorization-scope correction",
+      "environment": {
+        "GOMAXPROCS": "2"
+      },
+      "packages": [
+        {
+          "package": "tosub2-go-port/internal/console",
+          "status": "fail",
+          "seconds": 7.315,
+          "terminal_events_including_parent_groups": {
+            "fail": 3
+          },
+          "leaf_tests": {
+            "fail": 2
+          }
+        }
+      ]
+    },
+    {
+      "log": "browser-material-recheck-race.jsonl.gz",
+      "raw_sha256": "5d7253bdce3e9b1e1c5b70a504672c900d8138c0b85f6ce97e37554c3b177139",
+      "raw_bytes": 4333,
+      "command": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-race",
+        "-count=1",
+        "-timeout=6m",
+        "-json",
+        "-run",
+        "^TestFrontendCredentialObservationsInBrowser$",
+        "./internal/console",
+        "-args",
+        "-upload-browser",
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+      ],
+      "role": "browser recheck before final authorization-scope correction",
+      "environment": {
+        "GOMAXPROCS": "2"
+      },
+      "packages": [
+        {
+          "package": "tosub2-go-port/internal/console",
+          "status": "fail",
+          "seconds": 13.613,
+          "terminal_events_including_parent_groups": {
+            "fail": 3
+          },
+          "leaf_tests": {
+            "fail": 2
+          }
+        }
+      ]
+    },
+    {
+      "log": "browser-auth-recheck-race.jsonl.gz",
+      "raw_sha256": "092222dd9989efc88b4cfc9afaf22a39e8882e35e9dac859e1fb1985658cd947",
+      "raw_bytes": 4421,
+      "command": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-race",
+        "-count=1",
+        "-timeout=6m",
+        "-json",
+        "-run",
+        "^TestFrontendCredentialObservationsInBrowser$",
+        "./internal/console",
+        "-args",
+        "-upload-browser",
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+      ],
+      "role": "browser recheck before final authorization-scope correction",
+      "environment": {
+        "GOMAXPROCS": "2"
+      },
+      "packages": [
+        {
+          "package": "tosub2-go-port/internal/console",
+          "status": "fail",
+          "seconds": 53.962,
+          "terminal_events_including_parent_groups": {
+            "fail": 3
+          },
+          "leaf_tests": {
+            "fail": 2
+          }
+        }
+      ]
+    },
+    {
+      "log": "browser-fallback-recheck-race.jsonl.gz",
+      "raw_sha256": "ecadbe7cc46cdb90b729b4fc589b63f645ae901ac3cdeef2770d639da86786c7",
+      "raw_bytes": 5343,
+      "command": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-race",
+        "-count=1",
+        "-timeout=6m",
+        "-json",
+        "-run",
+        "^TestFrontendCredentialObservationsInBrowser$",
+        "./internal/console",
+        "-args",
+        "-upload-browser",
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+      ],
+      "role": "browser recheck before final authorization-scope correction",
+      "environment": {
+        "GOMAXPROCS": "2"
+      },
+      "packages": [
+        {
+          "package": "tosub2-go-port/internal/console",
+          "status": "pass",
+          "seconds": 53.685,
+          "terminal_events_including_parent_groups": {
+            "pass": 3
+          },
+          "leaf_tests": {
+            "pass": 2
+          }
+        }
+      ]
+    },
+    {
+      "log": "accountquality-checkpoint-final-target-race.jsonl.gz",
+      "raw_sha256": "09eced05d36335ffa7c49a09ce53a6ea3532ae288649c271487c8f867b71b154",
+      "raw_bytes": 8320,
+      "command": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-race",
+        "-count=1",
+        "-timeout=3m",
+        "-json",
+        "-run",
+        "^Test(ActivityIncludesDequeuedProbeWaitingForExecutionGate|PendingSnapshotPreventsFailedRollbackFromRevivingAfterRestart|CheckpointRemovalFailureDoesNotPublishResultOrAuthorizeCache|InterruptedPurgeCannotRestoreHistoryFromPendingCheckpoint|CheckpointUnlinkUncertaintyCanResolveByRestartReadback|TrashRetentionAndExplicitPurge)",
+        "./internal/accountquality"
+      ],
+      "role": "final Activity/checkpoint/cleanup regression",
+      "environment": {
+        "GOMAXPROCS": "2"
+      },
+      "packages": [
+        {
+          "package": "tosub2-go-port/internal/accountquality",
+          "status": "pass",
+          "seconds": 1.7730000000000001,
+          "terminal_events_including_parent_groups": {
+            "pass": 8
+          },
+          "leaf_tests": {
+            "pass": 7
+          }
+        }
+      ]
+    },
+    {
+      "log": "accountinsight-journal-full-race.jsonl.gz",
+      "raw_sha256": "3274364e4eca3dcfa18119ce45fc5fdd2317800aaf475a330d17fb1e16613884",
+      "raw_bytes": 109378,
+      "command": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-race",
+        "-count=1",
+        "-timeout=10m",
+        "-json",
+        "./internal/accountinsight"
+      ],
+      "role": "final full package including orphan-journal recovery",
+      "environment": {
+        "GOMAXPROCS": "2"
+      },
+      "packages": [
+        {
+          "package": "tosub2-go-port/internal/accountinsight",
+          "status": "pass",
+          "seconds": 4.5600000000000005,
+          "terminal_events_including_parent_groups": {
+            "pass": 113
+          },
+          "leaf_tests": {
+            "pass": 101
+          }
+        }
+      ]
+    },
+    {
+      "log": "final-console-application-jobs-race.jsonl.gz",
+      "raw_sha256": "10da21890b354a03cccb8e007870cdb14a29e59729c621d1100e8ea9bcfe7d20",
+      "raw_bytes": 5218285,
+      "command": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-race",
+        "-count=1",
+        "-timeout=15m",
+        "-json",
+        "./internal/console",
+        "./internal/application",
+        "./internal/jobs"
+      ],
+      "role": "final full application/jobs; first full console attempt",
+      "environment": {
+        "GOMAXPROCS": "2"
+      },
+      "packages": [
+        {
+          "package": "tosub2-go-port/internal/application",
+          "status": "pass",
+          "seconds": 57.698,
+          "terminal_events_including_parent_groups": {
+            "pass": 358
+          },
+          "leaf_tests": {
+            "pass": 296
+          }
+        },
+        {
+          "package": "tosub2-go-port/internal/console",
+          "status": "fail",
+          "seconds": 342.427,
+          "terminal_events_including_parent_groups": {
+            "pass": 3624,
+            "skip": 45,
+            "fail": 33
+          },
+          "leaf_tests": {
+            "pass": 3387,
+            "skip": 45,
+            "fail": 29
+          }
+        },
+        {
+          "package": "tosub2-go-port/internal/jobs",
+          "status": "pass",
+          "seconds": 321.619,
+          "terminal_events_including_parent_groups": {
+            "pass": 1155
+          },
+          "leaf_tests": {
+            "pass": 1010
+          }
+        }
+      ]
+    },
+    {
+      "log": "cli-full-race.jsonl.gz",
+      "raw_sha256": "6500c3491533c11d5c4419694e07529b8fff410cf5de23d384d589bde117f62c",
+      "raw_bytes": 684197,
+      "command": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-race",
+        "-count=1",
+        "-timeout=15m",
+        "-json",
+        "./cmd/tosub2"
+      ],
+      "role": "final full CLI package",
+      "environment": {
+        "GOMAXPROCS": "2"
+      },
+      "packages": [
+        {
+          "package": "tosub2-go-port/cmd/tosub2",
+          "status": "pass",
+          "seconds": 192.476,
+          "terminal_events_including_parent_groups": {
+            "pass": 699,
+            "skip": 7
+          },
+          "leaf_tests": {
+            "pass": 621,
+            "skip": 7
+          }
+        }
+      ]
+    },
+    {
+      "log": "legacy-and-guards-target-race.jsonl.gz",
+      "raw_sha256": "12b5e6cf7dbbace7305864cfc80f2f8808f9a4b6df8cea18abd9ffcca333db59",
+      "raw_bytes": 150139,
+      "command": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-race",
+        "-count=1",
+        "-timeout=5m",
+        "-json",
+        "-run",
+        "^TestFrontend(InsightRow|Subscription|ManualProbe|CredentialObservations|AccountQualityActionsAppOpensCorrectAccountWithoutSubmitting|UsageColumnHeaderAndExpandedLogsStayAligned)",
+        "./internal/console"
+      ],
+      "role": "targeted",
+      "environment": {
+        "GOMAXPROCS": "2"
+      },
+      "packages": [
+        {
+          "package": "tosub2-go-port/internal/console",
+          "status": "fail",
+          "seconds": 20.221,
+          "terminal_events_including_parent_groups": {
+            "pass": 142,
+            "skip": 1,
+            "fail": 1
+          },
+          "leaf_tests": {
+            "pass": 125,
+            "skip": 1,
+            "fail": 1
+          }
+        }
+      ]
+    },
+    {
+      "log": "subscription-app-recheck-race.jsonl.gz",
+      "raw_sha256": "e5e938fd9abe1ad7ab72904adf5ea3a2676bb9da28fc38775e10656af0fe2432",
+      "raw_bytes": 1437,
+      "command": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-race",
+        "-count=1",
+        "-timeout=2m",
+        "-json",
+        "-run",
+        "^TestFrontendSubscriptionAppMergesReturnedJobImmediately$",
+        "./internal/console"
+      ],
+      "role": "targeted",
+      "environment": {
+        "GOMAXPROCS": "2"
+      },
+      "packages": [
+        {
+          "package": "tosub2-go-port/internal/console",
+          "status": "pass",
+          "seconds": 1.754,
+          "terminal_events_including_parent_groups": {
+            "pass": 1
+          },
+          "leaf_tests": {
+            "pass": 1
+          }
+        }
+      ]
+    },
+    {
+      "log": "final-console-race-recheck.jsonl.gz",
+      "raw_sha256": "f75feb6bd0d06214412d06b1b10a7f3904fd14bd93ff7cf6cfc8b6fae4f759fe",
+      "raw_bytes": 3761655,
+      "command": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-race",
+        "-count=1",
+        "-timeout=15m",
+        "-json",
+        "./internal/console"
+      ],
+      "role": "final full console package",
+      "environment": {
+        "GOMAXPROCS": "2"
+      },
+      "packages": [
+        {
+          "package": "tosub2-go-port/internal/console",
+          "status": "pass",
+          "seconds": 283.751,
+          "terminal_events_including_parent_groups": {
+            "pass": 3674,
+            "skip": 45
+          },
+          "leaf_tests": {
+            "pass": 3431,
+            "skip": 45
+          }
+        }
+      ]
+    },
+    {
+      "log": "browser-final-race.jsonl.gz",
+      "raw_sha256": "5f778863a3feaad3da01ce7997eacd554e631911bc73bbd5a486adbb9078b76c",
+      "raw_bytes": 13703,
+      "command": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-race",
+        "-count=1",
+        "-timeout=8m",
+        "-json",
+        "-run",
+        "^(TestFrontendCredentialObservationsInBrowser|TestFrontendAccountDirectoryInBrowser|TestFrontendPrivateInfoAndManualResultInBrowser)$",
+        "./internal/console",
+        "-args",
+        "-upload-browser",
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+      ],
+      "role": "final browser suite after all product corrections",
+      "environment": {
+        "GOMAXPROCS": "2"
+      },
+      "packages": [
+        {
+          "package": "tosub2-go-port/internal/console",
+          "status": "pass",
+          "seconds": 88.769,
+          "terminal_events_including_parent_groups": {
+            "pass": 10
+          },
+          "leaf_tests": {
+            "pass": 7
+          }
+        }
+      ]
+    }
+  ],
+  "coverage": [
+    "Typed credential:<inventory ID> subjects remain separate from raw account IDs and same-email credentials in different workspaces. All selected domains participate in explicit usage/probe actions.",
+    "Valid, paused, missing-access, expired, denied and changed grants use only their own authorization. No login, token refresh, Job workflow or upload fallback. Unknown access expiry is not inferred from identity-token expiry.",
+    "AuthorizationRevision is stable across metadata edits and distinct from Item.Revision. Same-ID generation replacement rejects old callbacks, observations, model reads and private manual output.",
+    "Private query lease holds item and email reservations through actual transport exit and guarded commit. Cancellation does not release ownership early; queued account login waits for the observer.",
+    "Exact subject lookup isolates an unrelated broken inventory item. Whole-list outages disable whole-list actions without deleting history; selected-subject failures remain explicit.",
+    "Durable prior-result journals/checkpoints prevent unconfirmed post-write or failed rollback results from reviving after restart, including interrupted purge and orphan sidecars.",
+    "Automatic observations respect the applied monitor mode and independent feature switches. Explicit manual observations remain valid across all four mode/target combinations and mode changes, while maintenance still blocks new work.",
+    "Token expiry, manual expiry and subscription expiry remain separate. Metadata edits preserve authorization material and lifecycle state; dirty drafts, unknown save outcomes, explicit readback and clear intent are tested through real UI components.",
+    "Final real Chrome covers 1440/390 credential actions, 1440/390/320 directory regression and legacy manual/private DOM at 1280/390; no synthetic observations are substituted for production provider results in the new credential scenario."
+  ],
+  "failure_accounting": [
+    {
+      "classification": "in-progress test syntax",
+      "logs": [
+        "initial-race-compile.jsonl.gz"
+      ],
+      "cause": "A new Go test function was temporarily inserted within a raw JavaScript string. The other four packages compiled.",
+      "correction": "Moved the function outside the raw string and ran gofmt; all later console compilation passed."
+    },
+    {
+      "classification": "test contracts and synchronization",
+      "logs": [
+        "integration-first-race.jsonl.gz",
+        "integration-and-vm-recheck-race.jsonl.gz"
+      ],
+      "cause": "Initial new fixtures omitted exact authorization/check IDs, attempted replacement without removal, expected a less precise error instead of superseded, waited on a transient idle count before terminal receipt, omitted the mature subscription read fallback, or used unsupported date-only input.",
+      "correction": "Used real CAS and accepted operation IDs, proper Remove/Import generation lifecycle, precise stale-result assertions, accepted-ID terminal receipt plus idle, fixed endpoint/workspace counts, and supported RFC3339 input. Assertions for no secret mutation, no replay and no login fallback remain."
+    },
+    {
+      "classification": "old test API compatibility",
+      "logs": [
+        "observations-and-frontend-race.jsonl.gz"
+      ],
+      "cause": "An existing quality diagnostic test still referenced a replaced private provider field.",
+      "correction": "Reused real ListAccounts/LookupAccount/ListRetainedIDs; original diagnostic assertions retained."
+    },
+    {
+      "classification": "browser fixture",
+      "logs": [
+        "browser-first-race.jsonl.gz",
+        "browser-menu-recheck-race.jsonl.gz",
+        "browser-material-recheck-race.jsonl.gz",
+        "browser-auth-recheck-race.jsonl.gz",
+        "browser-fallback-recheck-race.jsonl.gz"
+      ],
+      "cause": "Successive first-run fixture gaps: focus-induced delayed scroll closed the menu; raw import bytes were compared with normalized downloaded material; auxiliary authenticated status GET omitted its header; existing subscription read fallback was omitted.",
+      "correction": "Explicit pre-scroll/preventScroll, real downloaded baseline with byte equality, normal console authentication for auxiliary reads, and exact fixed-grant endpoint/workspace counts. Production UI and permission handling were not bypassed."
+    },
+    {
+      "classification": "old frontend fixtures plus authorization-scope hardening",
+      "logs": [
+        "final-console-application-jobs-race.jsonl.gz",
+        "legacy-and-guards-target-race.jsonl.gz",
+        "subscription-app-recheck-race.jsonl.gz",
+        "final-console-race-recheck.jsonl.gz"
+      ],
+      "cause": "Old VM lacked URLSearchParams, expected former job dialog props, global rather than verified local authority, or old subscription session behavior. Independent review also identified overly permissive insight snapshot identity matching.",
+      "correction": "Added form-query semantics to the VM while retaining business assertions; used subject DTOs and current session callbacks; retained Unknown/error and no-dispatch checks. Product now accepts only requested insight IDs with matching method and known authorization revision, and model callbacks cannot adopt a newer subject generation. New counterexamples and final full/browser runs verify these guards."
+    },
+    {
+      "classification": "product reliability correction found during review",
+      "logs": [
+        "accountinsight-journal-full-race.jsonl.gz",
+        "accountquality-checkpoint-race.jsonl.gz",
+        "accountquality-checkpoint-final-target-race.jsonl.gz"
+      ],
+      "cause": "Post-write authorization invalidation, failed rollback and partial cleanup needed durable recovery evidence; a dequeued probe was briefly absent from Activity.",
+      "correction": "Added guarded durable journals/checkpoints with recovery/purge tests and counted admitted nonrunning flights in Activity. Final evidence includes exact failure-injection tests."
+    }
+  ],
+  "performance_interpretation": "Test wall times are verification costs, not application speedup claims. Browser fixtures record exact per-subject upstream counts: successful usage and probe each once, denied operations each once without login or refresh, no expired-grant network, and only the existing fixed subscription fallback where required. No new 100x speedup is claimed in this scope.",
+  "preserved_prior_evidence": [
+    "../testing-summary.json",
+    "../ui-restoration/testing-summary.json",
+    "../unified-account-ui/testing-summary.json"
+  ],
+  "deployment_scope": "Build/source fingerprints and final production deployment/acceptance are maintained separately by the root agent. Earlier rejected candidate artifacts must not be interpreted as the delivered image.",
+  "future_scope": "The subsequent requested redesign of monitor scheduling without mode selection is a separate phase and is not claimed by this credential-observation report."
+}

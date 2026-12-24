@@ -1,0 +1,9 @@
+{
+  "image": "sha256:5486e15927c653b815e0d1aa4762924bd7e6c6f73ee1c2a067284d43feb92956",
+  "tag": "tosub2-go:credential-observations-20261223",
+  "architecture": "arm64",
+  "os": "linux",
+  "user": "10001:10001",
+  "binarySHA256": "3dd529af70476ae104bda5e44845cfe36ca46d9968bb84a744eabee687e0cb8d",
+  "baseImage": "sha256:a119baaf6cfefee5c7f498c241ddb9807b224d16f1666b03f38eaca18ae504e4"
+}

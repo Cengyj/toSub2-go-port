@@ -1,0 +1,6 @@
+2026-12-20T09:13:13Z 1 normal sparse
+2026-12-20T09:13:23Z 1 normal spans
+=== RUN   TestHistoryFirstStreamOverflowAudit
+    zz_audit_first_stream_overflow_test.go:283: expected valid group-stream index cold
+--- FAIL: TestHistoryFirstStreamOverflowAudit (6.60s)
+FAIL

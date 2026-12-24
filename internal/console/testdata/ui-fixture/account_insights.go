@@ -25,7 +25,6 @@ type insightFixture struct {
 	statusError     bool
 	responseLost    bool
 	rowStages       map[string]string
-	bpsOnly         bool
 	layout          string
 	sequence        uint64
 	settingsOutcome string
@@ -40,9 +39,8 @@ func newInsightFixture() *insightFixture {
 	settings := accountinsight.DefaultSettings()
 	settings.Revision = 1
 	f := &insightFixture{settings: settings, snapshots: map[string]accountinsight.Snapshot{}, results: map[string]accountinsight.Snapshot{}, pending: map[string]time.Time{}, layout: "default", settingsOutcome: "success", requests: []map[string]any{}}
-	for index, method := range []string{"chatgpt", "chatgpt", "bps", "bps", "chatgpt", "chatgpt"} {
-		id := []string{"fixture-1", "fixture-2", "fixture-3", "fixture-4", "fixture-5", "fixture-6"}[index]
-		s := accountinsight.Snapshot{ID: id, AuthorizationMethod: method, CanQuery: index == 0 || index == 2, Automatic: true, Persisted: true, Revision: 1, LastAttempt: accountinsight.Attempt{Status: "never"}, InsightResult: protocol.InsightResult{Errors: []protocol.InsightError{}}}
+	for index, id := range []string{"fixture-1", "fixture-2", "fixture-3", "fixture-4", "fixture-5", "fixture-6"} {
+		s := accountinsight.Snapshot{ID: id, AuthorizationMethod: "chatgpt", CanQuery: index == 0 || index == 2, Automatic: true, Persisted: true, Revision: 1, LastAttempt: accountinsight.Attempt{Status: "never"}, InsightResult: protocol.InsightResult{Errors: []protocol.InsightError{}}}
 		if index != 1 {
 			s.LastAttempt.StartedAt, s.LastAttempt.FinishedAt = &now, &now
 		}
@@ -54,14 +52,12 @@ func newInsightFixture() *insightFixture {
 		case 1:
 			s.UnavailableReason = "尚无已保存授权，不会自动登录"
 		case 2:
-			s.LastAttempt.Status, s.LastAttempt.Message = "partial", "BPS 权限已更新；Codex 额度接口暂不可读，保留旧观察"
+			s.LastAttempt.Status, s.LastAttempt.Message = "partial", "订阅信息已更新；Codex 额度接口暂不可读，保留旧观察"
 			s.Usage = &protocol.InsightUsage{Source: "wham", ObservedAt: old, Windows: []protocol.InsightWindow{{Name: "primary", WindowSeconds: fixturePointer(int64(18000)), UsedPercent: fixturePointer(35.0), ResetsAt: fixturePointer(now.Add(-time.Hour))}, {Name: "secondary", WindowSeconds: fixturePointer(int64(604800))}}}
-			s.BPS = &protocol.InsightBPS{Source: "bps_access", ObservedAt: now, Allowed: fixturePointer(true), Models: []protocol.InsightBPSModel{{ID: "synthetic-reasoning-model", Label: "Synthetic reasoning model with a deliberately long label", Available: fixturePointer(true), ReasoningEfforts: []string{"low", "high"}}, {ID: "synthetic-restricted", Available: fixturePointer(false), Restricted: true}}}
 			s.Subscription = &protocol.InsightSubscription{Source: "subscriptions", ObservedAt: now, PlanType: "prolite", Reported: true, IdentityVerified: true, AccountID: "synthetic-account-3", Scope: "account"}
-			s.Errors = []protocol.InsightError{{Component: "usage", Code: "permission_denied", Message: "合成额度接口拒绝访问；BPS 权限可用不代表存在独立余额", HTTPStatus: 403}}
+			s.Errors = []protocol.InsightError{{Component: "usage", Code: "permission_denied", Message: "合成额度接口拒绝访问", HTTPStatus: 403}}
 		case 3:
 			s.LastAttempt.Status, s.LastAttempt.Message, s.UnavailableReason = "skipped", "2FA 安全操作尚未完成，未发起查询", "2FA 安全操作尚未完成，暂不可查询"
-			s.BPS = &protocol.InsightBPS{Source: "bps_access", ObservedAt: old, Models: []protocol.InsightBPSModel{{ID: "synthetic-unknown-model"}}}
 			s.Stale = true
 		case 4:
 			s.LastAttempt.Status, s.LastAttempt.ErrorCode, s.LastAttempt.Message = "failed", "timeout", "合成来源超时，原有授权仍可用；本次未更新结果"
@@ -97,19 +93,18 @@ func (f *insightFixture) configure(q url.Values) {
 	if q.Get("insightErrors") == "true" {
 		now := time.Now().UTC()
 		cooldown := now.Add(time.Hour)
-		bps := f.snapshots["fixture-3"]
-		bps.LastAttempt = accountinsight.Attempt{Status: "partial", StartedAt: &now, FinishedAt: &now, Message: "合成订阅信息已更新；额度与 BPS 权限查询被拒绝，保留旧观察"}
-		bps.BPS.ObservedAt = now.Add(-48 * time.Hour)
-		bps.Errors = []protocol.InsightError{
+		partial := f.snapshots["fixture-3"]
+		partial.LastAttempt = accountinsight.Attempt{Status: "failed", StartedAt: &now, FinishedAt: &now, Message: "合成额度与订阅接口查询被拒绝，保留旧观察"}
+		partial.Errors = []protocol.InsightError{
 			{Component: "usage", Code: "upstream_error", HTTPStatus: 402, Message: "查询接口返回 HTTP 402，未取得该来源数据"},
-			{Component: "bps", Code: "upstream_error", HTTPStatus: 402, Message: "查询接口返回 HTTP 402，未取得该来源数据"},
+			{Component: "subscription", Code: "upstream_error", HTTPStatus: 402, Message: "查询接口返回 HTTP 402，未取得该来源数据"},
 		}
-		bps.Components = map[string]accountinsight.ComponentState{}
-		for _, failure := range bps.Errors {
+		partial.Components = map[string]accountinsight.ComponentState{}
+		for _, failure := range partial.Errors {
 			err := failure
-			bps.Components[err.Component] = accountinsight.ComponentState{NextAllowedAt: &cooldown, ConsecutiveFailures: 1, LastError: &err}
+			partial.Components[err.Component] = accountinsight.ComponentState{NextAllowedAt: &cooldown, ConsecutiveFailures: 1, LastError: &err}
 		}
-		f.snapshots[bps.ID], f.results[bps.ID] = bps, bps
+		f.snapshots[partial.ID], f.results[partial.ID] = partial, partial
 		chatgpt := f.snapshots["fixture-5"]
 		chatgpt.LastAttempt = accountinsight.Attempt{Status: "failed", StartedAt: &now, FinishedAt: &now, ErrorCode: "authorization_rejected", Message: "合成查询接口拒绝当前授权；本地历史授权记录仍保留"}
 		chatgpt.Errors = []protocol.InsightError{
@@ -138,9 +133,6 @@ func (f *insightFixture) configure(q url.Values) {
 	if q.Has("insightSettings") {
 		f.settingsOutcome = q.Get("insightSettings")
 	}
-	if q.Has("insightBPSOnly") {
-		f.bpsOnly = q.Get("insightBPSOnly") == "true"
-	}
 	if q.Has("insightLayout") {
 		switch layout := q.Get("insightLayout"); layout {
 		case "default", "unknown", "long", "undated", "countdowns", "pending", "dense", "weekly", "weekly-error":
@@ -155,7 +147,7 @@ func (f *insightFixture) configure(q url.Values) {
 }
 
 func (f *insightFixture) state() map[string]any {
-	return map[string]any{"settings": f.settings, "pending": len(f.pending), "hold": f.hold, "statusError": f.statusError, "responseLost": f.responseLost, "rowStages": f.rowStages, "bpsOnly": f.bpsOnly, "layout": f.layout, "settingsOutcome": f.settingsOutcome, "requests": f.requests}
+	return map[string]any{"settings": f.settings, "pending": len(f.pending), "hold": f.hold, "statusError": f.statusError, "responseLost": f.responseLost, "rowStages": f.rowStages, "layout": f.layout, "settingsOutcome": f.settingsOutcome, "requests": f.requests}
 }
 
 // Explicit visual controls pin only the selected synthetic row. Normal query
@@ -226,11 +218,6 @@ func (f *insightFixture) currentAt(id string, now time.Time) (accountinsight.Sna
 	s, ok := f.snapshots[id]
 	if !ok {
 		return s, false
-	}
-	if f.bpsOnly && id == "fixture-3" {
-		// Hide numeric usage only in the returned view, retaining the BPS
-		// permission observation and the original result for easy reset.
-		s.Usage = nil
 	}
 	if id == "fixture-1" && s.Usage != nil && f.layout != "default" {
 		// Layout controls alter only the returned projection. Copy both levels

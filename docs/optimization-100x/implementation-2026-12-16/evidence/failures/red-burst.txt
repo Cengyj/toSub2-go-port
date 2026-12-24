@@ -1,0 +1,8 @@
+native-race alternate-reader fixture: rows=20 readers=5 reads=24/reader replacements=20
+unmodified concurrent test: attempts=25 passed=20 failed=5
+trace overlay: attempts=40 passed=32 failed=8 indexed_exhausted=74 fallback_exhausted=8 incomplete=8 mixed=0
+    run_burst_test.go:69: exhausted a finite burst, scans=3 writes=4 elapsed=24ms err=本地持久化或读回未确认，请核对操作记录
+    run_burst_test.go:77: cancellation did not stop the wait, scans=3 elapsed=24ms err=本地持久化或读回未确认，请核对操作记录
+--- FAIL: TestRunHistoryBurst (0.07s)
+    --- FAIL: TestRunHistoryBurst/short (0.02s)
+    --- FAIL: TestRunHistoryBurst/cancel (0.01s)

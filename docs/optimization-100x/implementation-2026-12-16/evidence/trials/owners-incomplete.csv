@@ -1,0 +1,5 @@
+run,exit_observed,ended_in_PASS,benchmark_lines,numeric_arrays,included_in_paired_result
+dense-1-new,0,1,4,4,0
+dense-1-old,0,1,4,4,0
+dense-2-new,0,1,4,4,0
+dense-2-old,,0,2,2,0

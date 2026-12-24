@@ -1,0 +1,51 @@
+--- a/internal/replenish/run_ranges.go
++++ b/internal/replenish/run_ranges.go
+@@ -12,7 +12,7 @@
+ // requested. At most 128 * 512 B of assignments fit alongside the existing
+ // exact time streams and owner hints within the 352 KiB target budget.
+ const (
+-	runRangeBits  = 5
++	runRangeBits  = 6
+ 	runRangeCount = 1 << runRangeBits
+ 	runRangeBytes = 512
+ )
+--- a/internal/replenish/run_ranges_test.go
++++ b/internal/replenish/run_ranges_test.go
+@@ -126,7 +126,8 @@
+ 		}
+ 		for j, name := range g.entries {
+ 			span := ranges.byGroup[i].get(j)
+-			if span < 8 || span > 16 {
++			// Keep the same interior quartile when the span count changes.
++			if span < runRangeCount/4 || span > runRangeCount/2 {
+ 				continue
+ 			}
+ 			run, err := s.loadRun(name.target(), name.id())
+@@ -136,6 +137,9 @@
+ 			run.At = historyRun(50000).At
+ 			writeHistoryRun(t, s, run)
+ 			rank := (span*now.walk.total + runRangeCount - 1) / runRangeCount
++			if rank < runHeadSize || rank >= now.walk.total-runHeadSize {
++				t.Fatal("fixture did not reach the interior range", span, rank)
++			}
+ 			if _, err := now.pageKeys(t.Context(), rank, rank+1); !errors.Is(err, errRunRetry) {
+ 				t.Fatal("accepted stale range", err)
+ 			}
+@@ -234,7 +238,7 @@
+ // in the coarse groups, but only exact instants belong in the result.
+ func TestRunHistoryRangeMixedDensities(t *testing.T) {
+ 	w := new(runWalk)
+-	want := []int{4089, 2060, 1450, 1220, 920, 300}
++	want := []int{4089, 2060, 1450, 1220, 920, 710, 300}
+ 	total := 0
+ 	for _, n := range want {
+ 		total += n
+@@ -251,7 +255,7 @@
+ 		g := &w.groups[i]
+ 		g.loaded = make([]runSortKey, 0, w.stamps[i].count)
+ 		for _, name := range g.entries {
+-			// Interleave fast and slow groups through all 32 spans.
++			// Interleave fast and slow groups through all spans.
+ 			at := time.Unix(int64(pos*7919%total), int64(pos+1)).UTC()
+ 			g.loaded = append(g.loaded, runSortKey{name: name, at: at})
+ 			pos++

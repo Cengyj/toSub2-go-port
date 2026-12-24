@@ -1,0 +1,114 @@
+//go:build go1.27 && goexperiment.jsonv2
+
+package replenish
+
+import (
+	"bytes"
+	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
+	"io"
+	"os"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"tosub2-go-port/internal/authmaterial"
+)
+
+// Diagnostic only. Every test input is a synthetic valid journal.
+func auditInspectPart(t *testing.T, target string, scheduled bool) {
+	const n = 10000
+	stamp := time.Now().UTC().Truncate(time.Second).Add(-60*time.Second + 123456789*time.Nanosecond)
+	_, items, o := auditInspectionFixture(target, n, stamp)
+	want := auditExpected(target, inspectionIndex{}, items, o, scheduled)
+	b, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	path := auditInspectionService(t, root).path(target, "auto-inspections")
+	auditCopy(t, path, b)
+	var idx inspectionIndex
+	var file []byte
+	var e error
+	run := func(label string, f func(), check int) {
+		for repeat := range 5 {
+			idx = inspectionIndex{}
+			file = nil
+			e = nil
+			cost := auditIndexTime(f)
+			if e != nil {
+				t.Fatal(label, e)
+			}
+			if check == 1 {
+				auditCheckIndex(t, label, idx, want, items)
+			}
+			if check == 2 && !bytes.Equal(file, b) {
+				t.Fatal("file discrepancy", label)
+			}
+			auditIndexLog(t, map[string]any{"target": target, "case": label, "scheduled": scheduled, "n": n, "repeat": repeat, "bytes": len(b), "cost": cost})
+		}
+	}
+	run("file-legacy", func() {
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file, e = io.ReadAll(io.LimitReader(f, maxMetadataSize+1))
+		f.Close()
+	}, 2)
+	run("file-sized", func() {
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file = make([]byte, len(b)+1)
+		_, err = io.ReadFull(f, file)
+		if err != io.ErrUnexpectedEOF {
+			t.Fatal("fixture size", err)
+		}
+		file = file[:len(b)]
+		f.Close()
+	}, 2)
+	run("validator", func() { e = authmaterial.ValidateUnambiguousJSON(b) }, 0)
+	run("json", func() { e = json.Unmarshal(b, &idx) }, 1)
+	run("strict", func() { e = jsonv2.Unmarshal(b, &idx, json.DefaultOptionsV1(), jsontext.AllowDuplicateNames(false)) }, 1)
+	run("strict-valid", func() {
+		legacy := !utf8.Valid(b) || bytes.Contains(b, []byte(`\u`))
+		e = jsonv2.Unmarshal(b, &idx, json.DefaultOptionsV1(), jsontext.AllowDuplicateNames(false), jsontext.AllowInvalidUTF8(legacy))
+	}, 1)
+	run("strict-valid-pre", func() {
+		idx.Items = make(map[string]inspectionEntry, n)
+		legacy := !utf8.Valid(b) || bytes.Contains(b, []byte(`\u`))
+		e = jsonv2.Unmarshal(b, &idx, json.DefaultOptionsV1(), jsontext.AllowDuplicateNames(false), jsontext.AllowInvalidUTF8(legacy))
+	}, 1)
+	run("depth-only", func() {
+		dec := jsontext.NewDecoder(bytes.NewBuffer(b), jsontext.AllowInvalidUTF8(true), jsontext.AllowDuplicateNames(true))
+		for {
+			depth := dec.StackDepth()
+			token, err := dec.ReadToken()
+			if err != nil {
+				e = err
+				return
+			}
+			if depth > 64 && token.Kind() != ']' && token.Kind() != '}' {
+				t.Fatal("depth")
+			}
+			if dec.StackDepth() == 0 {
+				if _, err := dec.ReadToken(); err != io.EOF {
+					t.Fatal("trailing")
+				}
+				return
+			}
+		}
+	}, 0)
+	run("full-cold", func() { _, e = readWithInfo(path, &idx) }, 1)
+}
+func TestAuditInspectionParts(t *testing.T) {
+	for _, target := range []string{"cpa", "sub2api"} {
+		for _, auto := range []bool{false, true} {
+			auditInspectPart(t, target, auto)
+		}
+	}
+}

@@ -1,0 +1,64 @@
+Sat Dec 19 18:29:55 UTC 2026
+go version go1.27.4 darwin/arm64
+[export.go filename.go inspect_jsonv2.go metadata.go metadata_portable.go]
+=== RUN   TestCold17
+SEED 10000 8565520
+--- PASS: TestCold17 (0.49s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":455927,"bytes":60322152,"concurrent":1,"gc":9,"mode":"cold","n":10000,"ns":280731334,"order":"1","pass":"1","side":"old","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":209113000,"turn":0,"user":84114000}
+POINT {"allocs":455386,"bytes":60219120,"concurrent":1,"gc":9,"mode":"cold","n":10000,"ns":212066083,"order":"1","pass":"1","side":"old","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":147555000,"turn":1,"user":77004000}
+--- PASS: TestCold17 (0.50s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":162268,"bytes":30595384,"concurrent":1,"gc":6,"mode":"cold","n":10000,"ns":215727875,"order":"2","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":180019000,"turn":0,"user":61903000}
+POINT {"allocs":161699,"bytes":30495096,"concurrent":1,"gc":6,"mode":"cold","n":10000,"ns":182226250,"order":"2","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":146660000,"turn":1,"user":61945000}
+--- PASS: TestCold17 (0.40s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":162134,"bytes":30573640,"concurrent":1,"gc":6,"mode":"cold","n":10000,"ns":225913708,"order":"3","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":188547000,"turn":0,"user":62429000}
+POINT {"allocs":161708,"bytes":30495800,"concurrent":1,"gc":6,"mode":"cold","n":10000,"ns":184072458,"order":"3","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":147379000,"turn":1,"user":63434000}
+--- PASS: TestCold17 (0.41s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":455841,"bytes":60302976,"concurrent":1,"gc":10,"mode":"cold","n":10000,"ns":260342583,"order":"4","pass":"1","side":"old","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":196528000,"turn":0,"user":77794000}
+POINT {"allocs":455394,"bytes":60223184,"concurrent":1,"gc":9,"mode":"cold","n":10000,"ns":222486417,"order":"4","pass":"1","side":"old","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":159055000,"turn":1,"user":75752000}
+--- PASS: TestCold17 (0.48s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":162315,"bytes":30602664,"concurrent":1,"gc":6,"mode":"cold","n":10000,"ns":240189459,"order":"4","pass":"1","side":"profile","stage":[141057813,10529451,4389776,3897838,11842697,30794115,6045899,4809704,9695583,0,10000,0],"sys":197144000,"turn":0,"user":70972000}
+POINT {"allocs":161842,"bytes":30517208,"concurrent":1,"gc":6,"mode":"cold","n":10000,"ns":182976542,"order":"4","pass":"1","side":"profile","stage":[93411708,9261966,3917972,3594461,12076584,27874928,5436224,4328373,8892997,0,10000,0],"sys":143471000,"turn":1,"user":64827000}
+POINT {"allocs":161655,"bytes":30487552,"concurrent":1,"gc":5,"mode":"cold","n":10000,"ns":180834958,"order":"4","pass":"1","side":"profile","stage":[92810970,9359341,3898270,3608465,11437818,27542157,5255706,4192444,8436028,0,10000,0],"sys":141890000,"turn":2,"user":62607000}
+--- PASS: TestCold17 (0.61s)
+PASS
+=== RUN   TestCold17
+SEED 10000 8565520
+--- PASS: TestCold17 (0.48s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":162142,"bytes":30574312,"concurrent":1,"gc":6,"mode":"cold","n":10000,"ns":228715833,"order":"1","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":191697000,"turn":0,"user":62691000}
+POINT {"allocs":161574,"bytes":30474136,"concurrent":1,"gc":6,"mode":"cold","n":10000,"ns":181010000,"order":"1","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":144430000,"turn":1,"user":62848000}
+--- PASS: TestCold17 (0.41s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":455882,"bytes":60305952,"concurrent":1,"gc":10,"mode":"cold","n":10000,"ns":253475959,"order":"2","pass":"2","side":"old","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":189185000,"turn":0,"user":78767000}
+POINT {"allocs":455354,"bytes":60213576,"concurrent":1,"gc":10,"mode":"cold","n":10000,"ns":211820500,"order":"2","pass":"2","side":"old","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":147563000,"turn":1,"user":79238000}
+--- PASS: TestCold17 (0.47s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":455910,"bytes":60319328,"concurrent":1,"gc":10,"mode":"cold","n":10000,"ns":246510417,"order":"3","pass":"2","side":"old","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":181485000,"turn":0,"user":79071000}
+POINT {"allocs":455455,"bytes":60229744,"concurrent":1,"gc":9,"mode":"cold","n":10000,"ns":208675333,"order":"3","pass":"2","side":"old","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":145515000,"turn":1,"user":75124000}
+--- PASS: TestCold17 (0.46s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":162133,"bytes":30568424,"concurrent":1,"gc":5,"mode":"cold","n":10000,"ns":214908166,"order":"4","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":179310000,"turn":0,"user":59387000}
+POINT {"allocs":161706,"bytes":30495088,"concurrent":1,"gc":5,"mode":"cold","n":10000,"ns":177697333,"order":"4","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":142844000,"turn":1,"user":59561000}
+--- PASS: TestCold17 (0.39s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":162099,"bytes":30567320,"concurrent":1,"gc":6,"mode":"cold","n":10000,"ns":219350292,"order":"4","pass":"2","side":"profile","stage":[129753027,9553659,3869311,3526433,11319480,28373419,5416685,4403002,9006960,0,10000,0],"sys":179545000,"turn":0,"user":65964000}
+POINT {"allocs":161708,"bytes":30495704,"concurrent":1,"gc":6,"mode":"cold","n":10000,"ns":182113167,"order":"4","pass":"2","side":"profile","stage":[92489229,9419991,3959936,3583660,11797817,28168092,5390201,4467053,8803209,0,10000,0],"sys":142724000,"turn":1,"user":65703000}
+POINT {"allocs":161661,"bytes":30488408,"concurrent":1,"gc":6,"mode":"cold","n":10000,"ns":180519292,"order":"4","pass":"2","side":"profile","stage":[91748646,9148217,3919686,3562444,11598778,28284242,5421887,4302848,8709490,0,10000,0],"sys":140844000,"turn":2,"user":65597000}
+--- PASS: TestCold17 (0.58s)
+PASS
+Sat Dec 19 18:30:05 UTC 2026

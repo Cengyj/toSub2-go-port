@@ -1,0 +1,518 @@
+--- a/internal/replenish/run_order.go
++++ b/internal/replenish/run_order.go
+@@ -45,7 +45,7 @@
+ func (idx *runIndex) valid(target string) bool {
+ 	complete := idx.large == nil
+ 	count := 0
+-	budget := runTimeBudget
++	budget, labels := runTimeBudget, runRangeBudget
+ 	for i, g := range idx.groups {
+ 		if g.last < 0 || g.last > g.count || g.nanos >= 1e9 || g.count < 0 || g.bytes < 0 || g.bytes > (runNamePrefix+255)*g.count {
+ 			return false
+@@ -53,9 +53,10 @@
+ 		count += g.count
+ 		if !complete && idx.large.byGroup != nil {
+ 			if hints := idx.large.ranges; hints != nil {
+-				width, size := runRangeShape(g.count)
++				width, size := runRangeShape(g.count, idx.large.byGroup[i], hints.wide)
+ 				ids := hints.byGroup[i]
+-				if ids.width != width || len(ids.data) != size || cap(ids.data) > runRangeBytes {
++				labels -= cap(ids.data)
++				if ids.width != width || len(ids.data) != size || cap(ids.data) != size || labels < 0 {
+ 					return false
+ 				}
+ 			}
+--- a/internal/replenish/run_append.go
++++ b/internal/replenish/run_append.go
+@@ -83,7 +83,10 @@
+ 		}
+ 	}
+ 	large.byGroup = &streams
+-	large.ranges = large.ranges.prepend(group, extra, len(entries), entries[extra])
++	large.ranges = w.prependRanges(&large, group, extra)
++	if old.large.ranges != nil && large.ranges == nil {
++		return nil
++	}
+ 	// Positions are traversal offsets, independent of time rank. Inserting
+ 	// at p shifts every old traversal position >= p in both retained edges.
+ 	p := offset + extra
+--- a/internal/replenish/run_ranges.go
++++ b/internal/replenish/run_ranges.go
+@@ -4,22 +4,24 @@
+ 	"context"
+ 	"crypto/sha256"
+ 	"encoding/binary"
++	"sort"
+ 	"time"
+ )
+ 
+-// When some exact time streams do not fit, keep only high bits of the
+-// time range at each traversal position. Ranges never depend on the page
+-// requested. At most 128 * 512 B of assignments fit alongside the existing
+-// exact time streams and owner hints within the 352 KiB target budget.
++// Exact time streams already locate every row. Only missing streams need
++// labels. Use full precision if they fit together, otherwise keep the
++// original independent 512-byte guarantee for every group.
+ const (
+-	runRangeBits  = 5
+-	runRangeCount = 1 << runRangeBits
+-	runRangeBytes = 512
++	runRangeBits   = 6
++	runRangeCount  = 1 << runRangeBits
++	runRangeBytes  = 512
++	runRangeBudget = runGroups * runRangeBytes
+ )
+ 
+ type runRanges struct {
+ 	byGroup [runGroups]runRangeIDs
+ 	spans   [runRangeCount]runSpan
++	wide    bool
+ }
+ 
+ type runRangeIDs struct {
+@@ -27,22 +29,32 @@
+ 	width int
+ }
+ 
+-// A final padding byte lets every slot use the same 16-bit window.
+-// Denser groups discard low bits, widening the candidates for a span.
+-// At width zero the group must be read in full.
+-func runRangeShape(n int) (width, size int) {
+-	if n > 0 {
+-		width = min(runRangeBits, (runRangeBytes-1)*8/n)
+-		if width > 0 {
+-			size = (n*width+7)/8 + 1
+-		}
+-	}
+-	return
+-}
+-
+-func newRunRangeIDs(n int) runRangeIDs {
+-	width, size := runRangeShape(n)
++// The last byte pads a 16-bit read. Preserve the full-group fallback
++// wherever even one bit per row did not fit the original allocation.
++func runRangeShape(n int, stream []byte, wide bool) (width, size int) {
++	const capacity = (runRangeBytes - 1) * 8
++	if len(stream) != 0 || n <= 0 || n > capacity {
++		return 0, 0
++	}
++	width = runRangeBits
++	if !wide {
++		width = min(width, capacity/n)
++	}
++	return width, (n*width+7)/8 + 1
++}
++
++func newRunRangeIDs(n int, stream []byte, wide bool) runRangeIDs {
++	width, size := runRangeShape(n, stream, wide)
+ 	return runRangeIDs{make([]byte, size), width}
++}
++
++func (w *runWalk) fullRangeBytes(order *runGroupTimes) int {
++	total := 0
++	for i, g := range w.stamps {
++		_, size := runRangeShape(g.count, order.byGroup[i], true)
++		total += size
++	}
++	return total
+ }
+ 
+ func (ids runRangeIDs) get(i int) int {
+@@ -93,20 +105,16 @@
+ 	if order.byGroup == nil {
+ 		return nil
+ 	}
+-	missing := false
++	size := w.fullRangeBytes(order)
++	if size == 0 {
++		return nil
++	}
++	ranges := &runRanges{wide: size <= runRangeBudget}
+ 	var starts [runGroups]int
+ 	pos := 0
+ 	for i, g := range w.stamps {
+-		width, _ := runRangeShape(g.count)
+-		missing = missing || (width > 0 && len(order.byGroup[i]) == 0)
+ 		starts[i], pos = pos, pos+g.count
+-	}
+-	if !missing {
+-		return nil
+-	}
+-	ranges := new(runRanges)
+-	for i, g := range w.stamps {
+-		ranges.byGroup[i] = newRunRangeIDs(g.count)
++		ranges.byGroup[i] = newRunRangeIDs(g.count, order.byGroup[i], ranges.wide)
+ 	}
+ 	groups := w.positionsByGroup()
+ 	for i := len(keys) - 1; i >= 0; i-- {
+@@ -122,26 +130,56 @@
+ 	return ranges
+ }
+ 
+-func (r *runRanges) prepend(group, pos, n int, key runSortKey) *runRanges {
++// Only the inserted group can gain or lose an exact stream. Its verified
++// instants are already in this walk, including the unique new leader.
++func (w *runWalk) prependRanges(order *runGroupTimes, group, pos int) *runRanges {
++	r := order.ranges
+ 	if r == nil {
+ 		return nil
+ 	}
+ 	next := *r
+-	ids := newRunRangeIDs(n)
+-	for j := 0; j < n; j++ {
+-		if j < pos {
+-			ids.put(j, r.byGroup[group].get(j))
+-		}
+-		if j > pos {
+-			ids.put(j, r.byGroup[group].get(j-1))
+-		}
+-	}
+-	next.byGroup[group] = ids // the new entry at pos belongs to range zero
+-	next.spans[0].prepend(key)
++	if r.wide && w.fullRangeBytes(order) > runRangeBudget {
++		// Narrow at most once between rebuilds. High bits of the old
++		// labels suffice, even when other groups lack exact instants.
++		next.wide = false
++		for i, old := range r.byGroup {
++			if i == group || len(old.data) <= runRangeBytes {
++				continue
++			}
++			n := w.stamps[i].count
++			ids := newRunRangeIDs(n, nil, false)
++			for j := range n {
++				ids.put(j, old.get(j))
++			}
++			next.byGroup[i] = ids
++		}
++	}
++	entries := w.groups[group].loaded
++	next.spans[0].prepend(entries[pos])
++	ids := newRunRangeIDs(len(entries), order.byGroup[group], next.wide)
++	if ids.width > 0 {
++		// The retained spans have strictly decreasing, nonempty time
++		// ranges. Every old instant is unchanged and still in one of them.
++		for j, key := range entries {
++			span := sort.Search(runRangeCount, func(i int) bool {
++				return !runBefore(next.spans[i].last.time(), key.at)
++			})
++			if span == runRangeCount || runBefore(key.at, next.spans[span].first.time()) {
++				return nil
++			}
++			ids.put(j, span)
++		}
++	}
++	next.byGroup[group] = ids
+ 	return &next
+ }
+ 
+ func (r *runRanges) seal(write func([]byte)) {
++	var mode [1]byte
++	if r.wide {
++		mode[0] = 1
++	}
++	write(mode[:])
+ 	for _, ids := range r.byGroup {
+ 		write(ids.data)
+ 	}
+--- a/internal/replenish/run_ranges_test.go
++++ b/internal/replenish/run_ranges_test.go
+@@ -126,7 +126,8 @@
+ 		}
+ 		for j, name := range g.entries {
+ 			span := ranges.byGroup[i].get(j)
+-			if span < 8 || span > 16 {
++			// Keep the same interior quartile when the span count changes.
++			if span < runRangeCount/4 || span > runRangeCount/2 {
+ 				continue
+ 			}
+ 			run, err := s.loadRun(name.target(), name.id())
+@@ -136,6 +137,9 @@
+ 			run.At = historyRun(50000).At
+ 			writeHistoryRun(t, s, run)
+ 			rank := (span*now.walk.total + runRangeCount - 1) / runRangeCount
++			if rank < runHeadSize || rank >= now.walk.total-runHeadSize {
++				t.Fatal("fixture did not reach the interior range", span, rank)
++			}
+ 			if _, err := now.pageKeys(t.Context(), rank, rank+1); !errors.Is(err, errRunRetry) {
+ 				t.Fatal("accepted stale range", err)
+ 			}
+@@ -152,13 +156,28 @@
+ 	idx := &runIndex{large: &runGroupTimes{byGroup: new([runGroups][]byte), strictEdges: true, ranges: new(runRanges)}, owners: new(runOwnerHints)}
+ 	idx.times = make([]byte, 14*runHeadSize)
+ 	idx.large.tailTimes = make([]byte, 14*runHeadSize)
++	// One exact stream takes all 192 KiB. The remaining 127 groups
++	// fill the 64 KiB label budget exactly, including padding.
++	idx.large.ranges.wide = true
+ 	used := 0
+ 	for i := range idx.groups {
+-		const n = (runRangeBytes - 1) * 8 / runRangeBits
++		idx.owners[i] = make([]byte, ownerGroupBytes)
++		n := 681
++		switch i {
++		case 0:
++			n = 24576
++			idx.large.byGroup[i] = make([]byte, runTimeBudget)
++		case 1:
++			n = 1363
++		}
+ 		idx.groups[i].count = n
+-		idx.owners[i] = make([]byte, ownerGroupBytes)
+-		idx.large.byGroup[i] = make([]byte, runTimeBudget/runGroups)
+-		ids := newRunRangeIDs(n)
++		ids := newRunRangeIDs(n, idx.large.byGroup[i], true)
++		if i == 0 {
++			if ids.width != 0 || cap(ids.data) != 0 {
++				t.Fatal("redundant labels for a complete stream")
++			}
++			continue
++		}
+ 		for j := range n {
+ 			ids.put(j, (j*7+i)%runRangeCount)
+ 		}
+@@ -170,12 +189,21 @@
+ 		idx.large.ranges.byGroup[i] = ids
+ 		used += cap(ids.data)
+ 	}
+-	if used > 64<<10 || historyFootprint(t, idx) > 352<<10 {
++	if used != runRangeBudget || historyFootprint(t, idx) > 352<<10 {
+ 		t.Fatal("range metadata exceeds budget", used, historyFootprint(t, idx))
+ 	}
+ 	idx.seal = idx.checksum(target)
+ 	if !idx.valid(target) {
+ 		t.Fatal("invalid worst-case shape")
++	}
++	overflow := *idx
++	large, ranges := *idx.large, *idx.large.ranges
++	overflow.large, large.ranges = &large, &ranges
++	overflow.groups[2].count++
++	ranges.byGroup[2] = newRunRangeIDs(overflow.groups[2].count, nil, true)
++	overflow.seal = overflow.checksum(target)
++	if overflow.valid(target) {
++		t.Fatal("accepted excess label capacity")
+ 	}
+ 	idx.large.ranges.byGroup[1].data[9]++
+ 	if idx.valid(target) {
+@@ -189,40 +217,58 @@
+ 	t.Logf("positionBytes=%d totalIndexBytes=%d", used, historyFootprint(t, idx))
+ }
+ 
+-// An insertion can decrease precision for one group only. It must never
+-// discard an existing candidate, including when no rank bits fit any more.
++// Validate every density transition. The changed group's checked times
++// determine the new labels even if the previous stream was not retained.
+ func TestRunHistoryRangeDensityTransitions(t *testing.T) {
+ 	for width := runRangeBits; width > 0; width-- {
+ 		n := (runRangeBytes - 1) * 8 / width
+ 		before := new(runRanges)
+-		ids := newRunRangeIDs(n)
++		ids := newRunRangeIDs(n, nil, false)
+ 		if ids.width != width || cap(ids.data) > runRangeBytes {
+ 			t.Fatal("invalid width", width)
+ 		}
++		var entries []runSortKey
+ 		for i := range n {
+-			ids.put(i, (i*11)%runRangeCount)
++			rank := n - i - 1
++			k := runSortKey{name: runName("\x00\x0d\x00\x00\x00\x00append00.json"), at: time.Unix(1700000000-int64(rank), 1)}
++			entries = append(entries, k)
++			id := rank * runRangeCount / n
++			before.spans[id].prepend(k)
++			ids.put(i, id)
+ 		}
+ 		before.byGroup[0] = ids
+-		pos := n / 2
+-		next := before.prepend(0, pos, n+1, runSortKey{name: runName("\x00\x0d\x00\x00\x00\x00append00.json")})
+-		after := next.byGroup[0]
+-		if after.width != width-1 || cap(after.data) > runRangeBytes || after.get(pos) != 0 {
+-			t.Fatal("invalid append transition", width)
+-		}
+-		for i := range n {
+-			j := i
+-			if i >= pos {
+-				j++
+-			}
+-			id := i * 11 % runRangeCount
+-			for _, test := range []struct {
+-				ids runRangeIDs
+-				pos int
+-			}{{ids, i}, {after, j}} {
+-				lo := test.ids.get(test.pos)
+-				step := 1 << (runRangeBits - test.ids.width)
+-				if lo > id || lo+step <= id {
+-					t.Fatal("lost candidate", width, i, id, lo)
++		order := &runGroupTimes{ranges: before, byGroup: new([runGroups][]byte)}
++		for _, pos := range []int{0, n / 2, n} {
++			w := new(runWalk)
++			w.stamps[0].count = n + 1
++			got := make([]runSortKey, n+1)
++			copy(got, entries[:pos])
++			got[pos] = runSortKey{name: runName("\x00\x0d\x00\x00\x00\x00append01.json"), at: time.Unix(1700000001, 1)}
++			copy(got[pos+1:], entries[pos:])
++			w.groups[0].loaded = got
++			next := w.prependRanges(order, 0, pos)
++			if next == nil || next.wide {
++				t.Fatal("lost or widened narrow order")
++			}
++			after := next.byGroup[0]
++			if after.width != width-1 || cap(after.data) > runRangeBytes || after.get(pos) != 0 {
++				t.Fatal("invalid append transition", width)
++			}
++			for i := range n {
++				j := i
++				if i >= pos {
++					j++
++				}
++				id := (n - i - 1) * runRangeCount / n
++				for _, test := range []struct {
++					ids runRangeIDs
++					pos int
++				}{{ids, i}, {after, j}} {
++					lo := test.ids.get(test.pos)
++					step := 1 << (runRangeBits - test.ids.width)
++					if lo > id || lo+step <= id {
++						t.Fatal("lost candidate", width, i, id, lo)
++					}
+ 				}
+ 			}
+ 		}
+@@ -234,7 +280,7 @@
+ // in the coarse groups, but only exact instants belong in the result.
+ func TestRunHistoryRangeMixedDensities(t *testing.T) {
+ 	w := new(runWalk)
+-	want := []int{4089, 2060, 1450, 1220, 920, 300}
++	want := []int{4089, 2060, 1450, 1220, 920, 710, 300}
+ 	total := 0
+ 	for _, n := range want {
+ 		total += n
+@@ -251,7 +297,7 @@
+ 		g := &w.groups[i]
+ 		g.loaded = make([]runSortKey, 0, w.stamps[i].count)
+ 		for _, name := range g.entries {
+-			// Interleave fast and slow groups through all 32 spans.
++			// Interleave fast and slow groups through all spans.
+ 			at := time.Unix(int64(pos*7919%total), int64(pos+1)).UTC()
+ 			g.loaded = append(g.loaded, runSortKey{name: name, at: at})
+ 			pos++
+@@ -267,8 +313,19 @@
+ 	if idx.large.ranges == nil {
+ 		t.Fatal("missing mixed-density ranges")
+ 	}
+-	for g := range want {
+-		if width := idx.large.ranges.byGroup[g].width; width != g {
++	if !idx.large.ranges.wide || idx.large.ranges.byGroup[0].width != 0 {
++		t.Fatal("oversized group should retain no labels")
++	}
++	// Force the narrow shape too, as after a prior budget transition.
++	idx.large.ranges.wide = false
++	for g, n := range want {
++		old := idx.large.ranges.byGroup[g]
++		ids := newRunRangeIDs(n, nil, false)
++		for j := range n {
++			ids.put(j, old.get(j))
++		}
++		idx.large.ranges.byGroup[g] = ids
++		if width := ids.width; width != g {
+ 			t.Fatalf("group %d has unexpected width %d", g, width)
+ 		}
+ 	}
+@@ -285,3 +342,100 @@
+ 		}
+ 	}
+ }
++
++// At 1,017 rows the newly evicted group has four guaranteed bits, even
++// when its labels push the total over budget. Other groups must narrow
++// from their own immutable labels without touching any more journals.
++func TestRunHistoryRangeStreamEviction(t *testing.T) {
++	const target = "sub2api"
++	w := new(runWalk)
++	for i := range w.stamps {
++		n := 682
++		switch i {
++		case 0:
++			n = 1016
++		case 1:
++			n = 780
++		}
++		w.stamps[i].count = n
++		w.total += n
++	}
++	// A permutation of all 87,728 ranks, including both edges in group 0.
++	rank := func(i int) int { return i * 7919 % w.total }
++	ordered := make([]runSortKey, w.total)
++	const name = runName("\x01\x0d\x00\x00\x00\x00append00.json")
++	for i := range ordered {
++		k := runSortKey{name: name, position: i, at: time.Unix(1700000000-int64(rank(i)), 1).UTC()}
++		ordered[rank(i)] = k
++		if i < w.stamps[0].count {
++			w.groups[0].loaded = append(w.groups[0].loaded, k)
++		}
++	}
++	streams := new([runGroups][]byte)
++	streams[0] = encodeRunEdge(w.groups[0].loaded, nil)
++	order := &runGroupTimes{byGroup: streams, strictEdges: true}
++	order.ranges = w.buildRanges(order, ordered)
++	cold := &runIndex{large: order, groups: w.stamps}
++	cold.seal = cold.checksum(target)
++	if order.ranges == nil || !order.ranges.wide || !cold.valid(target) || w.fullRangeBytes(order) != 65224 {
++		t.Fatal("wrong initial range shape")
++	}
++	if ids := order.ranges.byGroup[0]; ids.width != 0 || cap(ids.data) != 0 {
++		t.Fatal("complete time stream duplicated")
++	}
++	entries := w.groups[0].loaded
++	for _, pos := range []int{0, len(entries) / 2, len(entries)} {
++		w.stamps[0].count = len(entries) + 1
++		got := make([]runSortKey, len(entries)+1)
++		copy(got, entries[:pos])
++		got[pos] = runSortKey{name: name, at: ordered[0].at.Add(time.Second)}
++		copy(got[pos+1:], entries[pos:])
++		w.groups[0].loaded = got
++		update := *order
++		update.byGroup = new([runGroups][]byte)
++		update.ranges = w.prependRanges(&update, 0, pos)
++		advanced := &runIndex{large: &update, groups: w.stamps}
++		if update.ranges == nil || update.ranges.wide || w.fullRangeBytes(&update) <= runRangeBudget {
++			t.Fatal("missing budget transition")
++		}
++		advanced.seal = advanced.checksum(target)
++		if !cold.valid(target) || !advanced.valid(target) || historyFootprint(t, advanced) > 352<<10 {
++			t.Fatal("mutated or oversized index")
++		}
++		offset := 0
++		for i, stamp := range cold.groups {
++			ids := update.ranges.byGroup[i]
++			if ids.width != min(runRangeBits, (runRangeBytes-1)*8/w.stamps[i].count) || cap(ids.data) > runRangeBytes {
++				t.Fatal("lost guaranteed precision", i)
++			}
++			for j := range stamp.count {
++				p := j
++				if i == 0 && j >= pos {
++					p++
++				}
++				span := rank(offset+j) * runRangeCount / w.total
++				lo := ids.get(p)
++				if lo > span || lo+1<<(runRangeBits-ids.width) <= span {
++					t.Fatal("lost original row", i, j, pos)
++				}
++			}
++			offset += stamp.count
++		}
++		if update.ranges.byGroup[0].get(pos) != 0 || update.ranges.spans[0].count != order.ranges.spans[0].count+1 {
++			t.Fatal("missing leader", pos)
++		}
++		// Once narrowed, appending again cannot assume old low bits are
++		// still available, even if a time stream fits again.
++		resumed := update
++		recovered := *update.byGroup
++		w.stamps[0].count++
++		w.groups[0].loaded = append(got, runSortKey{name: name, at: ordered[0].at.Add(2 * time.Second)})
++		recovered[0] = encodeRunEdge(w.groups[0].loaded, nil)
++		resumed.byGroup = &recovered
++		resumed.ranges = w.prependRanges(&resumed, 0, len(got))
++		if resumed.ranges == nil || resumed.ranges.wide || len(resumed.ranges.byGroup[0].data) != 0 ||
++			!cold.valid(target) || !advanced.valid(target) || w.fullRangeBytes(&resumed) > runRangeBudget {
++			t.Fatal("narrowed order was widened or mutated")
++		}
++	}
++}

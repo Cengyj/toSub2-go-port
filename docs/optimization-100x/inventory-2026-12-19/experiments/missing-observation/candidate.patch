@@ -1,0 +1,127 @@
+--- a/internal/replenish/target_status.go
++++ b/internal/replenish/target_status.go
+@@ -106,16 +106,18 @@
+ 	if err != nil {
+ 		return state, err
+ 	}
+-	// Snapshot before the potentially long journal read. Only a trusted
+-	// observation can support early validation, never an advance policy.
++	// Fence the current observation (or its absence) across the journal
++	// read. Advance policies also depend on a separate inventory snapshot.
+ 	var journal [sha256.Size]byte
+ 	var digest *[sha256.Size]byte
+ 	if proof != nil && !state.Policy.AdvanceEnabled {
+ 		if info, err := os.Lstat(s.path(t, "observation")); err == nil {
+ 			proof.file = privatefile.VersionOf(info)
+-			if proof.file.Inode != 0 {
+-				digest = &journal
+-			}
++		} else if errors.Is(err, os.ErrNotExist) {
++			proof.absent = true
++		}
++		if proof.file.Inode != 0 || proof.absent {
++			digest = &journal
+ 		}
+ 	}
+ 	last, e := s.recentRun(ctx, t, state.Running, digest)
+--- a/internal/replenish/status_validation.go
++++ b/internal/replenish/status_validation.go
+@@ -4,6 +4,7 @@
+ 	"context"
+ 	"crypto/sha256"
+ 	"encoding/json"
++	"errors"
+ 	"os"
+ 	"slices"
+ 	"time"
+@@ -18,6 +19,7 @@
+ 	view, base, journal [sha256.Size]byte
+ 	file                privatefile.Version
+ 	from, until         time.Time
++	absent              bool
+ }
+ 
+ // StatusJSON serializes a conditional console read. A nil body means the
+@@ -36,7 +38,7 @@
+ 	if err != nil {
+ 		return nil, empty, err
+ 	}
+-	if proof.file.Inode != 0 {
++	if proof.file.Inode != 0 || proof.absent && proof.journal != empty {
+ 		// Bind the exact authoritative bytes only for an unmodified,
+ 		// fully decoded journal. The response still uses the public DTO.
+ 		meta := state
+@@ -52,7 +54,7 @@
+ 		known := s.statusProofs[slot]
+ 		s.mu.Unlock()
+ 		if prior != empty && prior == known.view && known.base == proof.base &&
+-			known.journal == proof.journal && known.matches(s.path(t, "observation"), proof.file) {
++			known.journal == proof.journal && known.absent == proof.absent && known.matches(s.path(t, "observation"), proof.file) {
+ 			return nil, prior, ctx.Err()
+ 		}
+ 	}
+@@ -65,7 +67,10 @@
+ 		return nil, empty, ErrStorage
+ 	}
+ 	digest := sha256.Sum256(body)
+-	if v := state.Observation; v != nil && info != nil && proof.file.Matches(privatefile.VersionOf(info)) {
++	if proof.absent && info == nil && proof.journal != empty {
++		// The normal read independently confirmed that the file is missing.
++		proof.view, proof.from = digest, time.Now().UTC()
++	} else if v := state.Observation; v != nil && info != nil && proof.file.Matches(privatefile.VersionOf(info)) {
+ 		proof.view, proof.from = digest, now.UTC()
+ 		// Partial evidence is displayed verbatim. Once a complete observation
+ 		// expires, displaySummary also stops aging individual rows. A future
+@@ -73,16 +78,23 @@
+ 		if v.Complete {
+ 			proof.until = statusDeadline(v, now)
+ 		}
+-		if proof.until.After(now) || !v.Complete && !v.At.After(now) {
+-			s.mu.Lock()
+-			s.statusProofs[slot] = proof
+-			s.mu.Unlock()
++		if !proof.until.After(now) && (v.Complete || v.At.After(now)) {
++			return body, digest, ctx.Err()
+ 		}
++	}
++	if proof.view != empty {
++		s.mu.Lock()
++		s.statusProofs[slot] = proof
++		s.mu.Unlock()
+ 	}
+ 	return body, digest, ctx.Err()
+ }
+ 
+ func (p statusProof) matches(path string, before privatefile.Version) bool {
++	if p.absent {
++		_, err := os.Lstat(path)
++		return errors.Is(err, os.ErrNotExist) && p.validAt(time.Now().UTC())
++	}
+ 	// Verify the actual object and permissions, even on unchanged polls.
+ 	if !p.file.Matches(before) {
+ 		return false
+--- a/internal/replenish/status_validation_test.go
++++ b/internal/replenish/status_validation_test.go
+@@ -190,4 +190,22 @@
+ 		t.Fatal(err)
+ 	}
+ 	check()
++	check()
++	last = tag
++	r.CandidateSkips[0].ID = "synthetic-c"
++	writeHistoryRun(t, x.svc, r)
++	check()
++	if tag == last || !bytes.Contains(previous, []byte("synthetic-c")) {
++		t.Fatal("missing observation hid changed journal")
++	}
++	check()
++	if err := privatefile.Write(ctx, path, []byte("{")); err != nil {
++		t.Fatal(err)
++	}
++	if body, _, err := x.svc.StatusJSON(ctx, "cpa", tag); !errors.Is(err, ErrStorage) || body != nil {
++		t.Fatal("confirmed missing observation after corrupt publication", err)
++	}
++	save()
++	check()
++	check()
+ }

@@ -1,0 +1,5 @@
+=== RUN   TestAuditDrainedInventoryReads
+    zz_audit_drained_reads_test.go:199: reads=15 maintenance=drained batch=pending-to-complete run=not_sent downloads=4 denied=1 output=unchanged
+--- PASS: TestAuditDrainedInventoryReads (0.26s)
+PASS
+ok  	tosub2-go-port/internal/console	1.769s

@@ -1,0 +1,48 @@
+package inventory
+
+import (
+	"path/filepath"
+	"testing"
+)
+
+func TestIndependentAmbiguousLegacyRecovery(t *testing.T) {
+	r, p := setup(t)
+	original := importItem(t, r, 33)
+	claim := take(t, r, "legacy-confirmation")
+	in := move(t, r, claim, Update{State: "dispatching", Code: "upload_intent", Binding: "bound", Digest: hashParts("proof"), RemoteID: "prepared.json"})
+	move(t, r, in, Update{State: "quarantined", Code: "management_denied"})
+	var base record
+	if _, err := r.readRecord(t.Context(), r.itemPath(original.ID), &base); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		rel    int
+		mutate func(*Event)
+	}{
+		{"target", -1, func(e *Event) { e.Target = "sub2api" }},
+		{"generation", -1, func(e *Event) { e.Generation++ }},
+		{"binding", -1, func(e *Event) { e.Binding = "another-operation" }},
+		{"config", -1, func(e *Event) { e.ConfigVersion++ }},
+		{"cleanup", -1, func(e *Event) { e.CleanupOperationID = "another-op" }},
+		{"previous-nonmatching-remote", -2, func(e *Event) { e.RemoteID = "different.json" }},
+		{"previous-cleanup", -2, func(e *Event) { e.CleanupOperationID = "another-op" }},
+		{"claim-target", -3, func(e *Event) { e.Target = "sub2api" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := base
+			changed.Item = copyItem(base.Item)
+			tc.mutate(&changed.Item.History[len(changed.Item.History)+tc.rel])
+			if err := r.writeRecord(t.Context(), r.itemPath(original.ID), changed); err != nil {
+				t.Fatal(err)
+			}
+			q := New(filepath.Dir(filepath.Dir(r.root)), p)
+			i, err := q.Get(t.Context(), original.ID)
+			if err == nil && i.State == "available" {
+				if got, err := q.ClaimCandidate(t.Context(), "cpa", instance, 1, 1, "should-be-blocked", i, false); err == nil && got.State == "claimed" {
+					t.Error("ambiguous operation released and granted another automatic claim")
+				}
+			}
+		})
+	}
+}

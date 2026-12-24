@@ -34,7 +34,7 @@ func TestInvalidOAuthResultIDCannotReadFallbackOrConnect(t *testing.T) {
 	m.Cancel(job.ID)
 	job.OAuthResultID = "../invalid"
 	path := filepath.Join(cfg.OutputRoot, job.ID, "oauth-grant-invalid-result.json")
-	if err := protocol.WriteSavedOAuthGrant(path, cliTestGrant(job.Email, "chatgpt")); err != nil {
+	if err := protocol.WriteSavedOAuthGrant(path, cliTestGrant(job.Email)); err != nil {
 		t.Fatal(err)
 	}
 	before, _ := os.ReadFile(path)
@@ -82,14 +82,14 @@ func TestFailedFreshLoginNeverCompletesOlderIssuedTokens(t *testing.T) {
 		t.Fatal(err)
 	}
 	oldPath := filepath.Join(cfg.OutputRoot, job.ID, "oauth-grant.json")
-	old := cliTestGrant(job.Email, "chatgpt")
+	old := cliTestGrant(job.Email)
 	if err := protocol.WriteSavedOAuthGrant(oldPath, old); err != nil {
 		t.Fatal(err)
 	}
 	before, _ := os.ReadFile(oldPath)
-	fresh, err := m.QueueOperation(job.ID, "relogin", map[string]any{"authorizationMethod": "bps"})
+	fresh, err := m.QueueOperation(job.ID, "relogin", nil)
 	if err != nil {
-		t.Fatal("older grant blocked an independent provider selection", err)
+		t.Fatal("older grant blocked an independent login", err)
 	}
 	m.SetRunner(makeJobRunnerWithCredentials(cfg, m, logger, vault, true))
 	m.Start()

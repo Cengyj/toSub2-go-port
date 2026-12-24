@@ -1,0 +1,502 @@
+## main...origin/main [ahead 43]
+ M README-Go.md
+ M README.md
+ M cmd/tosub2/cli.go
+ M cmd/tosub2/cli_input_contract_test.go
+ M cmd/tosub2/console_login_upload_fixture_test.go
+ M cmd/tosub2/inventory_refresh_test.go
+ M cmd/tosub2/job_input.go
+ M cmd/tosub2/job_runner.go
+ M cmd/tosub2/legacy_runtime_integration_test.go
+ M cmd/tosub2/lifecycle_test.go
+ M cmd/tosub2/process_smoke_test.go
+ M cmd/tosub2/refresh_readback_unix_test.go
+ M cmd/tosub2/refresh_recovery.go
+ M cmd/tosub2/refresh_recovery_test.go
+ M cmd/tosub2/sub2api_http_lifecycle_test.go
+ M cmd/tosub2/totp_reset_acceptance_test.go
+ D cmd/tosub2/web/dist/assets/index-6c64c49a27ac.css
+ D cmd/tosub2/web/dist/assets/index-94e588a3ea4d.js
+ M cmd/tosub2/web/dist/index.html
+ M docs/credential-inventory.md
+ M docs/inventory-protocol.md
+ M docs/inventory-storage.md
+ M docs/pure-go-runtime/cpa-upload.md
+ M internal/accountquality/inventory_upload.go
+ M internal/accountquality/types.go
+ M internal/application/cpa_auto_repair_test.go
+ M internal/application/cpa_upload_test.go
+ M internal/application/inventory_ownership.go
+ M internal/application/upload.go
+ M internal/console/account_input.go
+ M internal/console/account_page.go
+ M internal/console/account_selection.go
+ M internal/console/account_selection_test.go
+ M internal/console/cpa_monitor.go
+ M internal/console/cpa_monitor_test.go
+ M internal/console/cpa_scheduling_test.go
+ M internal/console/cpa_test.go
+ M internal/console/cpa_upload.go
+ M internal/console/credential_inventory.go
+ M internal/console/frontend_account_commands_browser_test.go
+ M internal/console/frontend_account_commands_test.go
+ M internal/console/frontend_account_compact_selection_test.go
+ M internal/console/frontend_account_polling_browser_test.go
+ M internal/console/frontend_browser_cdp_boundary_test.go
+ M internal/console/frontend_browser_cdp_test.go
+ M internal/console/frontend_contract_test.go
+ M internal/console/frontend_inventory_browser_test.go
+ M internal/console/frontend_inventory_policy_browser_test.go
+ M internal/console/frontend_inventory_protocol_browser_test.go
+ M internal/console/frontend_inventory_removal_browser_test.go
+ M internal/console/frontend_settings_browser_test.go
+ M internal/console/frontend_totp_activity_browser_test.go
+ M internal/console/frontend_upload_target_test.go
+ M internal/console/inventory_legacy_ownership_test.go
+ M internal/console/inventory_manual_upload_test.go
+ M internal/console/inventory_remote_delete_test.go
+ M internal/console/inventory_removal_test.go
+ M internal/console/inventory_upload_settings_test.go
+ M internal/console/job_projection.go
+ M internal/console/lifecycle.go
+ M internal/console/relogin_options.go
+ M internal/console/server.go
+ M internal/console/totp_actions.go
+ M internal/console/totp_actions_test.go
+ M internal/cpa/auth_file.go
+ M internal/cpa/auth_file_test.go
+ M internal/cpa/client.go
+ M internal/cpa/client_test.go
+ M internal/cpa/remote_auth.go
+ M internal/cpa/remote_auth_test.go
+ M internal/cpa/scheduling_test.go
+ M internal/inventory/import.go
+ M internal/inventory/legacy_refresh.go
+ M internal/inventory/legacy_upload.go
+ M internal/inventory/manual_claim_test.go
+ M internal/inventory/operations.go
+ M internal/inventory/ownership_import_test.go
+ M internal/inventory/project_upload.go
+ M internal/inventory/removal.go
+ M internal/inventory/removal_test.go
+ M internal/inventory/repository.go
+ M internal/inventory/repository_test.go
+ M internal/inventory/rotation.go
+ M internal/inventory/types.go
+ M internal/inventoryremote/common.go
+ M internal/inventoryremote/cpa.go
+ M internal/inventoryremote/cpa_test.go
+ M internal/inventoryremote/project_upload_test.go
+ M internal/inventoryremote/sub2.go
+ M internal/inventoryremote/sub2_test.go
+ M internal/inventoryremote/types.go
+ M internal/jobs/account_snapshot.go
+ M internal/jobs/cpa_auto_repair.go
+ M internal/jobs/execution.go
+ M internal/jobs/imported.go
+ M internal/jobs/lifecycle_compatibility_test.go
+ M internal/jobs/manager.go
+ M internal/jobs/metadata.go
+ M internal/jobs/metadata_projection.go
+ M internal/jobs/restore.go
+ M internal/jobs/trash.go
+ M internal/jobs/trash_safety_test.go
+ M internal/jobs/upload_target.go
+ M internal/logging/redact.go
+ M internal/maintenance/coordinator.go
+ M internal/modelprobe/client.go
+ M internal/protocol/bps.go
+ M internal/protocol/bps_test.go
+ M internal/protocol/client.go
+ M internal/protocol/flow.go
+ M internal/protocol/legacy_auth_smoke_test.go
+ M internal/protocol/legacy_enrollment_regression_test.go
+ M internal/protocol/oauth_export_identity.go
+ M internal/protocol/password_add.go
+ M internal/protocol/recovery_test.go
+ M internal/protocol/redirect_security_test.go
+ M internal/replenish/connection_test.go
+ M internal/replenish/inspection.go
+ M internal/replenish/inspection_test.go
+ M internal/replenish/manual_cpa_test.go
+ M internal/replenish/manual_retry_test.go
+ M internal/replenish/manual_upload.go
+ M internal/replenish/manual_upload_test.go
+ M internal/replenish/operations.go
+ M internal/replenish/policy.go
+ M internal/replenish/quota_migration_test.go
+ M internal/replenish/refresh_test.go
+ M internal/replenish/remote_delete.go
+ M internal/replenish/remote_delete_test.go
+ M internal/replenish/removal_test.go
+ M internal/replenish/scheduler_test.go
+ M internal/replenish/service.go
+ M internal/replenish/service_test.go
+ M internal/replenish/source.go
+ M internal/replenish/source_test.go
+ M internal/replenish/storage.go
+ M internal/replenish/sub2_quota_dispatch_test.go
+ M internal/replenish/workflow_sequence_test.go
+ M internal/store/store.go
+ M internal/sub2api/scoped_import.go
+ M internal/sub2api/scoped_import_test.go
+ M internal/sub2api/upload_recovery.go
+ D web/dist/assets/index-6c64c49a27ac.css
+ D web/dist/assets/index-94e588a3ea4d.js
+ M web/dist/index.html
+ M web/src/app.jsx
+ M web/src/components/accounts.jsx
+ M web/src/components/authorization-method.jsx
+ M web/src/components/inventory/common.jsx
+ M web/src/components/inventory/import.jsx
+ M web/src/components/inventory/item.jsx
+ M web/src/components/inventory/manualUpload.css
+ M web/src/components/inventory/manualUpload.jsx
+ M web/src/components/inventory/observation.css
+ M web/src/components/inventory/observation.jsx
+ M web/src/components/inventory/page.jsx
+ M web/src/components/inventory/policy.css
+ M web/src/components/inventory/policy.jsx
+ M web/src/components/inventory/policyFields.css
+ M web/src/components/inventory/policyFields.jsx
+ M web/src/components/inventory/removal.jsx
+ D web/src/components/inventory/runDetail.css
+ D web/src/components/inventory/runDetail.jsx
+ M web/src/components/inventory/runExpanded.css
+ M web/src/components/inventory/runExpanded.jsx
+ M web/src/components/inventory/runs.jsx
+ M web/src/components/inventory/warehouse.jsx
+ M web/src/components/job-logs.jsx
+ M web/src/components/relogin-action-dialog.jsx
+ M web/src/components/upload-target.jsx
+ M web/src/hooks/accountCommands.js
+ M web/src/hooks/inventory.js
+ M web/src/hooks/serverState.js
+ M web/src/lib/console.js
+ M web/src/lib/inventory.js
+ M web/src/lib/inventoryRunPresentation.js
+ M web/src/lib/jobPresentation.js
+ M web/src/lib/uploadTarget.js
+ M web/test/inventory-browser.jsx
+ M web/test/inventory-import-reload.jsx
+ M web/test/inventory-key-retry.jsx
+ M web/test/inventory-policy-reload.jsx
+ M web/test/inventory-policy.jsx
+ M web/test/inventory-protocol.jsx
+?? cmd/tosub2/inventory_lifecycle_test.go
+?? cmd/tosub2/password_login_batch_test.go
+?? cmd/tosub2/password_login_switch_test.go
+?? cmd/tosub2/refresh_completion_fence_test.go
+?? cmd/tosub2/refresh_identity_review_test.go
+?? cmd/tosub2/totp_password_login_test.go
+?? cmd/tosub2/web/dist/assets/index-84b9819181ae.css
+?? cmd/tosub2/web/dist/assets/index-9c384573e2f1.js
+?? docs/optimization-100x/architecture-2026-12-16/measurements.txt
+?? docs/optimization-100x/architecture-2026-12-16/probes.md
+?? docs/optimization-100x/architecture-2026-12-16/prompt.md
+?? docs/optimization-100x/architecture-2026-12-16/review.md
+?? docs/optimization-100x/baseline-2026-12-15.md
+?? docs/optimization-100x/benchmarks-2026-12-15.txt
+?? docs/optimization-100x/prompt.md
+?? docs/optimization-100x/round-2026-12-15/README.md
+?? docs/optimization-100x/round-2026-12-15/access.py
+?? docs/optimization-100x/round-2026-12-15/archive.py
+?? docs/optimization-100x/round-2026-12-15/before-list-buffer.patch
+?? docs/optimization-100x/round-2026-12-15/changes.json
+?? docs/optimization-100x/round-2026-12-15/check-evidence.py
+?? docs/optimization-100x/round-2026-12-15/clock-overlay.py
+?? docs/optimization-100x/round-2026-12-15/commit-boundary.py
+?? docs/optimization-100x/round-2026-12-15/compare.sh
+?? docs/optimization-100x/round-2026-12-15/compatibility.py
+?? docs/optimization-100x/round-2026-12-15/darwin-bulk.go
+?? docs/optimization-100x/round-2026-12-15/darwin-overlap.py
+?? docs/optimization-100x/round-2026-12-15/darwin-resume.go
+?? docs/optimization-100x/round-2026-12-15/darwin-stat.go
+?? docs/optimization-100x/round-2026-12-15/delivery.md
+?? docs/optimization-100x/round-2026-12-15/directory-events.go
+?? docs/optimization-100x/round-2026-12-15/engineering.md
+?? docs/optimization-100x/round-2026-12-15/evidence/attributes.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/before-row-time.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/before-row-time.json
+?? docs/optimization-100x/round-2026-12-15/evidence/bucket-review.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/bucket-review.json
+?? docs/optimization-100x/round-2026-12-15/evidence/buffer-tests.txt
+?? docs/optimization-100x/round-2026-12-15/evidence/by-name.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/by-name.json
+?? docs/optimization-100x/round-2026-12-15/evidence/candidate-1.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/candidate-1.json
+?? docs/optimization-100x/round-2026-12-15/evidence/checks.txt
+?? docs/optimization-100x/round-2026-12-15/evidence/commit-boundary.txt
+?? docs/optimization-100x/round-2026-12-15/evidence/current-cold.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/current-cold.json
+?? docs/optimization-100x/round-2026-12-15/evidence/current-first.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/current-first.json
+?? docs/optimization-100x/round-2026-12-15/evidence/current-guard.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/current-guard.json
+?? docs/optimization-100x/round-2026-12-15/evidence/current-publication.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/current-publication.json
+?? docs/optimization-100x/round-2026-12-15/evidence/current-recovery.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/current-recovery.json
+?? docs/optimization-100x/round-2026-12-15/evidence/current-transport.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/current-transport.json
+?? docs/optimization-100x/round-2026-12-15/evidence/current-variance.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/current-variance.json
+?? docs/optimization-100x/round-2026-12-15/evidence/current.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/current.json
+?? docs/optimization-100x/round-2026-12-15/evidence/diagnostics.txt
+?? docs/optimization-100x/round-2026-12-15/evidence/directory-positions.txt
+?? docs/optimization-100x/round-2026-12-15/evidence/experiments.txt
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-commit.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-commit.json
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-delivery-publication.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-delivery-publication.json
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-delivery-recovery.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-delivery-recovery.json
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-delivery-resolution.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-delivery-resolution.json
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-delivery-small.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-delivery-small.json
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-delivery-transport.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-delivery-transport.json
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-delivery-ui.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-delivery-ui.json
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-first.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-first.json
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-guard.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-guard.json
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-lookup.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-lookup.json
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-query.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-query.json
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-recovery.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-recovery.json
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-resolution.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-resolution.json
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-restart.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-restart.json
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-small.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-small.json
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-stable-resolution.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-stable-resolution.json
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-transfer.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-transfer.json
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-ui.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-ui.json
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-variance.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-variance.json
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-writes.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/extra-writes.json
+?? docs/optimization-100x/round-2026-12-15/evidence/failures.txt
+?? docs/optimization-100x/round-2026-12-15/evidence/fallback-buffer.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/fallback-buffer.json
+?? docs/optimization-100x/round-2026-12-15/evidence/fallback-buffer.txt
+?? docs/optimization-100x/round-2026-12-15/evidence/fallback-digest.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/fallback-digest.json
+?? docs/optimization-100x/round-2026-12-15/evidence/fallback-digest.txt
+?? docs/optimization-100x/round-2026-12-15/evidence/index-review.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/index-review.json
+?? docs/optimization-100x/round-2026-12-15/evidence/initial-accounts.txt
+?? docs/optimization-100x/round-2026-12-15/evidence/initial-history.txt
+?? docs/optimization-100x/round-2026-12-15/evidence/initial-metadata.txt
+?? docs/optimization-100x/round-2026-12-15/evidence/inventory-buffer-review.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/inventory-buffer-review.json
+?? docs/optimization-100x/round-2026-12-15/evidence/inventory-buffer-review.txt
+?? docs/optimization-100x/round-2026-12-15/evidence/inventory-buffer.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/inventory-buffer.json
+?? docs/optimization-100x/round-2026-12-15/evidence/inventory-buffer.txt
+?? docs/optimization-100x/round-2026-12-15/evidence/inventory-medium.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/inventory-medium.json
+?? docs/optimization-100x/round-2026-12-15/evidence/inventory-medium.txt
+?? docs/optimization-100x/round-2026-12-15/evidence/live-heap.json
+?? docs/optimization-100x/round-2026-12-15/evidence/no-versions-current-review.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/no-versions-current-review.json
+?? docs/optimization-100x/round-2026-12-15/evidence/no-versions-current-review.txt
+?? docs/optimization-100x/round-2026-12-15/evidence/no-versions-current.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/no-versions-current.json
+?? docs/optimization-100x/round-2026-12-15/evidence/no-versions-current.txt
+?? docs/optimization-100x/round-2026-12-15/evidence/no-versions-review.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/no-versions-review.json
+?? docs/optimization-100x/round-2026-12-15/evidence/no-versions-review.txt
+?? docs/optimization-100x/round-2026-12-15/evidence/no-versions-small.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/no-versions-small.json
+?? docs/optimization-100x/round-2026-12-15/evidence/no-versions-small.txt
+?? docs/optimization-100x/round-2026-12-15/evidence/no-versions.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/no-versions.json
+?? docs/optimization-100x/round-2026-12-15/evidence/no-versions.txt
+?? docs/optimization-100x/round-2026-12-15/evidence/opening.txt
+?? docs/optimization-100x/round-2026-12-15/evidence/overlap-checks.txt
+?? docs/optimization-100x/round-2026-12-15/evidence/overlap-extended.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/overlap-extended.json
+?? docs/optimization-100x/round-2026-12-15/evidence/overlap-large.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/overlap-large.json
+?? docs/optimization-100x/round-2026-12-15/evidence/overlap.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/overlap.json
+?? docs/optimization-100x/round-2026-12-15/evidence/parallel-stat.txt
+?? docs/optimization-100x/round-2026-12-15/evidence/pre-fix.txt
+?? docs/optimization-100x/round-2026-12-15/evidence/profiles.txt
+?? docs/optimization-100x/round-2026-12-15/evidence/results.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/results.json
+?? docs/optimization-100x/round-2026-12-15/evidence/review-accounts-before.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/review-accounts-before.json
+?? docs/optimization-100x/round-2026-12-15/evidence/review-accounts.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/review-accounts.json
+?? docs/optimization-100x/round-2026-12-15/evidence/review-direct.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/review-direct.json
+?? docs/optimization-100x/round-2026-12-15/evidence/review-paths.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/review-paths.json
+?? docs/optimization-100x/round-2026-12-15/evidence/row-time-review.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/row-time-review.json
+?? docs/optimization-100x/round-2026-12-15/evidence/selected-review.csv
+?? docs/optimization-100x/round-2026-12-15/evidence/selected-review.json
+?? docs/optimization-100x/round-2026-12-15/evidence/standalone.txt
+?? docs/optimization-100x/round-2026-12-15/evidence/test-events.tsv
+?? docs/optimization-100x/round-2026-12-15/evidence/tests.json
+?? docs/optimization-100x/round-2026-12-15/fallback-digest.py
+?? docs/optimization-100x/round-2026-12-15/fallback.md
+?? docs/optimization-100x/round-2026-12-15/history-cost.py
+?? docs/optimization-100x/round-2026-12-15/history-sequence.py
+?? docs/optimization-100x/round-2026-12-15/http-equality.py
+?? docs/optimization-100x/round-2026-12-15/inventory-reopen.py
+?? docs/optimization-100x/round-2026-12-15/live-heap.py
+?? docs/optimization-100x/round-2026-12-15/measurements.md
+?? docs/optimization-100x/round-2026-12-15/portable-cost.py
+?? docs/optimization-100x/round-2026-12-15/replay.py
+?? docs/optimization-100x/round-2026-12-15/reproduce.md
+?? docs/optimization-100x/round-2026-12-15/rollback.patch
+?? docs/optimization-100x/round-2026-12-15/stages.py
+?? docs/optimization-100x/round-2026-12-15/summary.py
+?? docs/optimization-100x/round-2026-12-15/test-events.py
+?? docs/optimization-100x/round-2026-12-15/validation.md
+?? docs/pure-go-runtime/password-login-switch-2026-12-15.md
+?? internal/accountquality/inventory_upload_test.go
+?? internal/authmaterial/filename.go
+?? internal/authmaterial/filename_test.go
+?? internal/console/account_wire_benchmark_test.go
+?? internal/console/credential_download.go
+?? internal/console/credential_download_test.go
+?? internal/console/frontend_account_selection_compatibility_test.go
+?? internal/console/frontend_email_verification_test.go
+?? internal/console/frontend_inventory_advance_browser_test.go
+?? internal/console/frontend_inventory_automatic_browser_test.go
+?? internal/console/frontend_inventory_manual_progress_browser_test.go
+?? internal/console/frontend_inventory_receipt_check_browser_test.go
+?? internal/console/frontend_inventory_recovery_browser_test.go
+?? internal/console/frontend_inventory_request_test.go
+?? internal/console/frontend_inventory_review_browser_test.go
+?? internal/console/frontend_inventory_sub2_cleanup_browser_test.go
+?? internal/console/frontend_inventory_sub2_count_browser_test.go
+?? internal/console/frontend_inventory_target_switch_browser_test.go
+?? internal/console/frontend_read_timing_test.go
+?? internal/console/frontend_row_time_test.go
+?? internal/console/frontend_totp_password_login_test.go
+?? internal/console/inventory_automatic_target_test.go
+?? internal/console/inventory_cpa_cleanup_policy_test.go
+?? internal/console/inventory_policy_request.go
+?? internal/console/inventory_policy_request_test.go
+?? internal/console/inventory_run_log_test.go
+?? internal/console/password_login_test.go
+?? internal/console/run_commit_test.go
+?? internal/console/run_history_http_test.go
+?? internal/console/totp_password_login_test.go
+?? internal/cpa/upload_destination.go
+?? internal/inventory/candidate_claim_test.go
+?? internal/inventory/cleanup_attempt_test.go
+?? internal/inventory/cleanup_rejection_review_test.go
+?? internal/inventory/legacy_refresh_restore_review_test.go
+?? internal/inventory/legacy_refresh_test.go
+?? internal/inventory/list_read_test.go
+?? internal/inventory/list_scale_test.go
+?? internal/inventory/reimport_test.go
+?? internal/inventory/response_recovery.go
+?? internal/inventory/response_recovery_review_test.go
+?? internal/inventory/upload_history.go
+?? internal/inventoryremote/cpa_cleanup_policy.go
+?? internal/inventoryremote/cpa_cleanup_policy_test.go
+?? internal/inventoryremote/cpa_manual_upload_test.go
+?? internal/inventoryremote/sub2_cleanup.go
+?? internal/inventoryremote/sub2_cleanup_test.go
+?? internal/jobs/account_scratch_test.go
+?? internal/jobs/metadata_block_test.go
+?? internal/jobs/metadata_encoding.go
+?? internal/jobs/metadata_encoding_test.go
+?? internal/jobs/restore_integrity_test.go
+?? internal/jobs/restore_jsonv1.go
+?? internal/jobs/restore_jsonv2.go
+?? internal/jobs/shutdown_wait_test.go
+?? internal/logging/auth_page_test.go
+?? internal/modelprobe/payment_required_test.go
+?? internal/privatefile/version.go
+?? internal/privatefile/version_darwin.go
+?? internal/privatefile/version_linux.go
+?? internal/privatefile/version_linux_test.go
+?? internal/privatefile/version_other.go
+?? internal/protocol/authentication_page.go
+?? internal/protocol/authentication_page_test.go
+?? internal/protocol/bps_password_login_test.go
+?? internal/protocol/email_verification.go
+?? internal/protocol/email_verification_test.go
+?? internal/protocol/oauth_member_identity_test.go
+?? internal/protocol/password_login.go
+?? internal/protocol/password_login_test.go
+?? internal/protocol/password_switch_test.go
+?? internal/replenish/advance.go
+?? internal/replenish/advance_policy_test.go
+?? internal/replenish/advance_test.go
+?? internal/replenish/automatic.go
+?? internal/replenish/automatic_target.go
+?? internal/replenish/automatic_target_test.go
+?? internal/replenish/automatic_test.go
+?? internal/replenish/candidate_adapter_regression_test.go
+?? internal/replenish/candidate_claim_regression_test.go
+?? internal/replenish/candidate_continuation_test.go
+?? internal/replenish/candidates.go
+?? internal/replenish/cleanup_capability_test.go
+?? internal/replenish/cpa_cleanup.go
+?? internal/replenish/cpa_cleanup_mode_test.go
+?? internal/replenish/cpa_cleanup_test.go
+?? internal/replenish/cpa_filename_history_test.go
+?? internal/replenish/current_capacity_test.go
+?? internal/replenish/maintenance_preflight_regression_test.go
+?? internal/replenish/manual_upload_progress_test.go
+?? internal/replenish/pre_upload_review.go
+?? internal/replenish/pre_upload_review_test.go
+?? internal/replenish/receipt_recovery_review_test.go
+?? internal/replenish/receipt_scope_test.go
+?? internal/replenish/round_capacity_test.go
+?? internal/replenish/run_commit_test.go
+?? internal/replenish/run_groups.go
+?? internal/replenish/run_history.go
+?? internal/replenish/run_history_benchmark_test.go
+?? internal/replenish/run_history_test.go
+?? internal/replenish/run_index.go
+?? internal/replenish/run_index_test.go
+?? internal/replenish/run_order.go
+?? internal/replenish/run_paths_benchmark_test.go
+?? internal/replenish/run_version_darwin.go
+?? internal/replenish/run_version_darwin_test.go
+?? internal/replenish/run_version_linux.go
+?? internal/replenish/run_version_other.go
+?? internal/replenish/schedule.go
+?? internal/replenish/storage_read_test.go
+?? internal/replenish/sub2_cleanup.go
+?? internal/replenish/sub2_eligibility_test.go
+?? internal/replenish/upload_readback.go
+?? internal/replenish/upload_readback_test.go
+?? internal/store/json_update.go
+?? internal/store/json_update_test.go
+?? internal/store/short_write_test.go
+?? internal/sub2api/upload_member_identity_test.go
+?? web/dist/assets/index-84b9819181ae.css
+?? web/dist/assets/index-9c384573e2f1.js
+?? web/src/lib/manualUploadReceipt.js
+?? web/test/inventory-advance.jsx
+?? web/test/inventory-automatic.jsx
+?? web/test/inventory-manual-progress.jsx
+?? web/test/inventory-receipt-check.jsx
+?? web/test/inventory-reimport.jsx
+?? web/test/inventory-review-interruption.jsx
+?? web/test/inventory-sub2-cleanup.jsx
+?? web/test/inventory-sub2-count.jsx
+?? web/test/inventory-target-switch.jsx
+?? web/test/inventory-write-recovery.jsx
+?? web/test/read-timing.jsx

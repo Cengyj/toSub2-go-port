@@ -1,0 +1,11 @@
+--- a/trial_single.py
++++ b/trial_single.py
+@@ -37,7 +37,7 @@
+         replace(tests, "'run_ranges.go':'baseline'", "'run_ranges.go':'baseline','run_order.go':'old'")
+         replace(tests, "'run_ranges.go':'variant'", "'run_ranges.go':'variant','run_order.go':'new','run_merge.go':'guard'")
+         replace(work/'overflow.gotxt', 'labelBytes := 0',
+-                'if expectedGap {\n\t\t\tflag := reflect.ValueOf(idx.large).Elem().FieldByName("singleOnly")\n\t\t\tif !flag.IsValid() || flag.Kind() != reflect.Bool || !flag.Bool() {\n\t\t\t\tt.Fatal("unexpected merged range")\n\t\t\t}\n\t\t}\n\t\tlabelBytes := 0')
++                'if expectedGap && !idx.large.singleOnly { t.Fatal("unexpected merged range") }\n\t\tlabelBytes := 0')
+         cmd = [sys.executable, '-B'] + ([] if __debug__ else ['-O'])
+         if opts.self_test:
+             if command:

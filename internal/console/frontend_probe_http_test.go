@@ -90,7 +90,7 @@ assert(JSON.stringify(snapshot)===before&&requests.length===0&&timers.size===0,"
 func TestFrontendProbeHTTPJobRowPassesOnlyAvailableQualityObservationToUsage(t *testing.T) {
 	vm := frontendAutoRepairComponentVM(t, "accounts")
 	frontendPollingRun(t, vm, `
-const job={id:"probe-http-row",email:"synthetic@example.invalid",authorizationMethod:"bps",status:"completed",canDownload:true};
+const job={id:"probe-http-row",email:"synthetic@example.invalid",authorizationMethod:"chatgpt",status:"completed",canDownload:true};
 const qualitySnapshot={id:job.id,httpObservation:{source:"pelican",status:"failed",httpStatus:403,finishedAt:"2026-11-05T00:00:00Z"}},insightSnapshot={id:job.id};
 for(const qualityAvailable of [true,false]){
  hookCursor=0;
@@ -117,7 +117,7 @@ for(const [httpStatus,code,tone] of [[429,"upstream_error","warning"],[0,"rate_l
 			frontendPollingRun(t, vm, frontendUsageTreeQueries)
 			frontendPollingRun(t, vm, fmt.Sprintf(`
 const mixed=%v,errors=[{component:"usage",httpStatus:429,code:"rate_limited",message:"本次查询受限流，请稍后再试。"}];
-if(mixed)errors.push({component:"bps",httpStatus:403,code:"permission_denied",message:"另一来源权限受限。"});
+if(mixed)errors.push({component:"subscription",httpStatus:403,code:"permission_denied",message:"另一来源权限受限。"});
 const initialSnapshot={id:errorJob.id,authorizationMethod:errorJob.authorizationMethod,lastAttempt:{status:"partial",startedAt:"2026-11-05T02:00:00Z",finishedAt:"2026-11-05T02:00:10Z"},errors,usage:{windows:[{windowSeconds:18000,usedPercent:37}]}};
 const qualitySnapshot={httpObservation:{source:"pelican",status:"failed",httpStatus:429,errorCode:"rate_limited",finishedAt:"2026-11-05T01:02:00Z",model:"manual-selected-model"}};
 const tree=renderComponent("AccountInsightsDialog",{job:errorJob,token:"synthetic",initialSnapshot,qualitySnapshot,insights:errorInsights,onClose(){}});

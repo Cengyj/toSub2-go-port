@@ -1,0 +1,13 @@
+old 6 race checks passed
+new 6 race checks passed
+cold 1
+cold 2
+cold 3
+cold 4
+cold 5
+cold 6
+cold 7
+cold 8
+cold 9
+cold 10
+cold 11

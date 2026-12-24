@@ -1,0 +1,3 @@
+ok  	tosub2-go-port/internal/maintenance	0.678s
+ok  	tosub2-go-port/internal/console	0.641s
+ok  	tosub2-go-port/internal/replenish	37.087s

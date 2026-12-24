@@ -1,0 +1,29 @@
+=== RUN   TestMaintenanceCloseIsTerminalAndDoesNotRewriteMode
+=== RUN   TestMaintenanceCloseIsTerminalAndDoesNotRewriteMode/running
+    close_test.go:33: closed coordinator granted admission
+    close_test.go:33: closed coordinator granted admission
+    close_test.go:40: mode written through a closed coordinator
+    close_test.go:45: closing changed durable mode or retained a request
+    close_test.go:49: closing created a mode file
+=== RUN   TestMaintenanceCloseIsTerminalAndDoesNotRewriteMode/drained
+    close_test.go:33: closed coordinator granted admission
+    close_test.go:37: status acquired a new lease after close
+    close_test.go:40: mode written through a closed coordinator
+    close_test.go:45: closing changed durable mode or retained a request
+--- FAIL: TestMaintenanceCloseIsTerminalAndDoesNotRewriteMode (0.05s)
+    --- FAIL: TestMaintenanceCloseIsTerminalAndDoesNotRewriteMode/running (0.02s)
+    --- FAIL: TestMaintenanceCloseIsTerminalAndDoesNotRewriteMode/drained (0.03s)
+=== RUN   TestMaintenanceCloseOwnsExactlyOneRelease
+    close_test.go:63: repeat close lost release failure
+    close_test.go:63: repeat close lost release failure
+--- FAIL: TestMaintenanceCloseOwnsExactlyOneRelease (0.00s)
+FAIL
+FAIL	tosub2-go-port/internal/maintenance	0.513s
+=== RUN   TestConsoleCloseFencesLocalDiscoveryBeforeWaitingForWorkers
+    close_admission_test.go:33: local discovery wrote during server close
+    close_admission_test.go:39: closed server accepted a new continuation
+    close_admission_test.go:47: new discovery started after server close
+--- FAIL: TestConsoleCloseFencesLocalDiscoveryBeforeWaitingForWorkers (0.03s)
+FAIL
+FAIL	tosub2-go-port/internal/console	0.552s
+FAIL

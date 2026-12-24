@@ -1,0 +1,83 @@
+--- a/internal/jobs/metadata_projection.go
++++ b/internal/jobs/metadata_projection.go
+@@ -22,7 +22,6 @@
+ type metadataProjectionCache struct {
+ 	current  map[string]metadataProjection
+ 	previous map[string]metadataProjection
+-	compare  *Job // shared only by the sequential projection of one document, empty between rows
+ }
+ 
+ type metadataProjection struct {
+@@ -34,7 +33,7 @@
+ }
+ 
+ func (c metadataProjectionCache) begin(capacity int) metadataProjectionCache {
+-	return metadataProjectionCache{current: make(map[string]metadataProjection, capacity), previous: c.current, compare: new(Job)}
++	return metadataProjectionCache{current: make(map[string]metadataProjection, capacity), previous: c.current}
+ }
+ 
+ func (c metadataProjectionCache) job(job *Job) map[string]any {
+@@ -69,7 +68,7 @@
+ // arrays only after typed equality, preserving nil vs empty and checking
+ // every other field. Distinct diagnostic pointers or time locations still
+ // get value comparison. Only the by-value candidate is ever modified.
+-func (c metadataProjectionCache) sameSource(prior *Job, candidate Job) bool {
++func sameMetadataSource(prior *Job, candidate Job) bool {
+ 	if prior == nil || (prior.Logs == nil) != (candidate.Logs == nil) ||
+ 		(prior.LogEntries == nil) != (candidate.LogEntries == nil) || !slices.Equal(prior.Logs, candidate.Logs) {
+ 		return false
+@@ -78,13 +77,7 @@
+ 	if slices.Equal(prior.LogEntries, candidate.LogEntries) {
+ 		candidate.LogEntries = prior.LogEntries
+ 	}
+-	// Passing a fresh Job to reflect would put it on the heap once per
+-	// account. The owner processes the rows serially under the manager
+-	// lock. Clear the comparison copy before returning either outcome.
+-	*c.compare = candidate
+-	equal := reflect.DeepEqual(prior, c.compare)
+-	*c.compare = Job{}
+-	return equal
++	return reflect.DeepEqual(prior, &candidate)
+ }
+ 
+ func (c metadataProjectionCache) project(job *Job, encoded bool) metadataProjection {
+@@ -99,7 +92,7 @@
+ 	source.MailAPIURL, source.TOTPSetupSecret, source.TOTPSetupURI = "", "", ""
+ 	known := jobKnownSecrets(job)
+ 	prior, exists := c.previous[job.ID]
+-	if exists && (prior.encoded.data != nil) == encoded && slices.Equal(prior.secrets, known) && c.sameSource(prior.source, source) {
++	if exists && (prior.encoded.data != nil) == encoded && slices.Equal(prior.secrets, known) && sameMetadataSource(prior.source, source) {
+ 		c.current[job.ID] = prior
+ 		return prior
+ 	}
+--- a/internal/jobs/metadata_compare_test.go
++++ b/internal/jobs/metadata_compare_test.go
+@@ -55,14 +55,10 @@
+ 	at := time.Unix(1777777777, 1).UTC()
+ 	diagnostic := &resetlog.Detail{Seq: 1}
+ 	source := Job{ID: "fixture", Logs: []string{"same", "line"}, LogEntries: []LogEntry{{At: at, Message: "same"}, {At: at, Message: "line", Diagnostic: diagnostic}}}
+-	cache := metadataProjectionCache{}.begin(1)
+ 	compare := func(a, b *Job) {
+ 		t.Helper()
+-		if cache.sameSource(a, *b) != reflect.DeepEqual(a, b) {
++		if sameMetadataSource(a, *b) != reflect.DeepEqual(a, b) {
+ 			t.Fatal("typed log comparison changed complete source equality")
+-		}
+-		if !reflect.DeepEqual(cache.compare, &Job{}) {
+-			t.Fatal("comparison retained the candidate")
+ 		}
+ 	}
+ 	compare(nil, &source)
+@@ -110,11 +106,8 @@
+ 		default:
+ 			t.Fatal("cover new field type", field.Type())
+ 		}
+-		if cache.sameSource(&source, *copyJob) || reflect.DeepEqual(&source, copyJob) {
++		if sameMetadataSource(&source, *copyJob) || reflect.DeepEqual(&source, copyJob) {
+ 			t.Fatal("source edit omitted", v.Type().Field(i).Name)
+-		}
+-		if !reflect.DeepEqual(cache.compare, &Job{}) {
+-			t.Fatal("changed row retained in temporary comparison state")
+ 		}
+ 		field.Set(prev)
+ 		checked++

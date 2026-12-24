@@ -1,8 +1,30 @@
 package console
 
 import (
+	"maps"
 	"net/http"
 )
+
+// This read replaces the page poll when no rows are visible. It must pass
+// through the same maintenance admission and discovery throttle as a page.
+func (s *Server) sendAccountSummary(w http.ResponseWriter, r *http.Request) {
+	if r.URL.RawQuery != "" {
+		writeError(w, http.StatusBadRequest, "账号总数查询不接受筛选或分页参数")
+		return
+	}
+	s.syncOutputs(r.Context(), false)
+	if r.Context().Err() != nil {
+		return
+	}
+	summary := s.jobs.PublicAccountSummary()
+	if r.Context().Err() != nil {
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		Total               int  `json:"total"`
+		DiscoveryIncomplete bool `json:"discoveryIncomplete,omitempty"`
+	}{summary.Total, summary.DiscoveryIncomplete})
+}
 
 type accountPageQuery struct {
 	Emails         []string
@@ -20,8 +42,17 @@ func (s *Server) sendAccountPage(w http.ResponseWriter, r *http.Request, q accou
 		return
 	}
 	compact := specified
-	s.syncOutputs(r.Context(), false)
+	ctx := r.Context()
+	s.syncOutputs(ctx, false)
+	// The discovery owner finishes any already accepted replacement. An
+	// abandoned reader no longer needs the page or the selection projection.
+	if ctx.Err() != nil {
+		return
+	}
 	list := s.jobs.PublicAccountsFiltered(q.Emails)
+	if ctx.Err() != nil {
+		return
+	}
 	matched := list.Accounts
 	stats := map[string]int{"active": list.Stats.Active, "queued": list.Stats.Queued,
 		"completed": list.Stats.Completed, "available": list.Stats.Available}
@@ -46,34 +77,38 @@ func (s *Server) sendAccountPage(w http.ResponseWriter, r *http.Request, q accou
 	}
 	totp := s.jobs.TOTPListStates(ids)
 	for i, item := range matched {
-		view := s.publicAccount(item, totp[item.Job.ID])
+		if i%32 == 0 && ctx.Err() != nil {
+			return
+		}
+		presentation := s.accountPresentation(item.Job, totp[item.Job.ID])
 		onPage := i >= start && i < end
+		if compact {
+			compactSelection = append(compactSelection, presentation.selection)
+			if !onPage {
+				continue
+			}
+		}
+		view := s.publicAccount(item, presentation)
 		if onPage {
 			visible = append(visible, view)
 		}
-		if compact {
-			compactSelection = append(compactSelection, compactAccountSelection(view))
-			continue
-		}
-		// Only a visible row shares its map with the full row response. Off-page
-		// rows can transfer ownership instead of allocating an identical copy.
-		selected := view
-		if onPage {
-			selected = make(map[string]any, len(view))
-			for key, value := range view {
-				selected[key] = value
+		if !compact {
+			if onPage {
+				view = maps.Clone(view)
 			}
+			fullSelection = append(fullSelection, selectionDetails(view))
 		}
-		for _, key := range []string{"prompt", "updatedAt", "lastError", "logs"} {
-			delete(selected, key)
-		}
-		fullSelection = append(fullSelection, selected)
 	}
 	response := map[string]any{"jobs": visible, "total": len(matched), "page": q.Page, "pageSize": q.PageSize, "pages": pages,
 		"pagination": map[string]any{"page": q.Page, "pageSize": q.PageSize, "total": len(matched), "totalPages": pages, "totalAll": list.Total},
 		"stats":      stats, "selection": fullSelection, "filter": map[string]any{"active": q.FilterActive, "requested": len(q.Emails), "matched": len(matched)}}
+	if list.DiscoveryIncomplete {
+		response["discoveryIncomplete"] = true
+	}
 	if compact {
 		response["selection"], response["selectionMode"] = compactSelection, "compact"
 	}
-	writeJSON(w, http.StatusOK, response)
+	if ctx.Err() == nil {
+		writeJSON(w, http.StatusOK, response)
+	}
 }

@@ -28,7 +28,7 @@ import (
 // active scheduler operation. Only authentication receipts and network replies
 // are synthetic; no real factor, account or inference service is contacted.
 func TestCompletedActiveResetQualityUploadBorrowsOwnership(t *testing.T) {
-	f, controller := newQualityControllerFixture(t, jobs.AuthorizationMethodChatGPT)
+	f, controller := newQualityControllerFixture(t)
 	vault := &strictWorkflowVault{f.vault}
 	f.manager.SetCredentialStore(vault)
 	saved, err := vault.Load(f.job.Email)

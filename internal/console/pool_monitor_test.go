@@ -18,6 +18,7 @@ import (
 
 	"tosub2-go-port/internal/jobs"
 	"tosub2-go-port/internal/privatefile"
+	"tosub2-go-port/internal/replenish"
 	"tosub2-go-port/internal/sub2api"
 )
 
@@ -31,6 +32,34 @@ func sharedMonitorFixture(t *testing.T) (*Server, *jobs.Manager) {
 func poolPolicyBody(s *Server, target string, enabled bool) map[string]any {
 	p := s.poolMonitor
 	return map[string]any{"revision": p.Revision, "target": target, "enabled": enabled, "excludedPlanTypes": []string{"free", "plus"}, "intervalMinutes": 17, "cooldownMinutes": 23}
+}
+
+// Keep poolPolicyBody and unifiedPoolPolicyBody as explicit legacy-client
+// fixtures. New editor tests must send version 3 and the two complete policies
+// returned by the production GET, so they exercise the new transaction path.
+func pipelinePoolPolicyBody(t *testing.T, s *Server, target string, enabled bool) map[string]any {
+	t.Helper()
+	reply := frontendRequest(s, http.MethodGet, "/api/pool-monitor", nil, s.token)
+	var editor struct {
+		EditorVersion      int                             `json:"editorVersion"`
+		Revision           int64                           `json:"revision"`
+		AutomationPolicies map[string]poolAutomationPolicy `json:"automationPolicies"`
+		InventoryPolicies  map[string]replenish.Policy     `json:"inventoryPolicies"`
+	}
+	if reply.Code != http.StatusOK || json.Unmarshal(reply.Body.Bytes(), &editor) != nil || editor.EditorVersion != 3 || len(editor.AutomationPolicies) != 2 || len(editor.InventoryPolicies) != 2 {
+		t.Fatalf("pipeline editor unavailable: HTTP %d %s", reply.Code, reply.Body)
+	}
+	automation, ok := editor.AutomationPolicies[target]
+	if !ok {
+		t.Fatal("pipeline editor omitted automation target", target)
+	}
+	policy, ok := editor.InventoryPolicies[target]
+	if !ok {
+		t.Fatal("pipeline editor omitted inventory target", target)
+	}
+	policy.ConfigRevision = s.inventoryConnection(target).Revision
+	return map[string]any{"version": 3, "revision": editor.Revision, "target": target, "enabled": enabled,
+		"automationPolicy": automation, "inventoryPolicy": policy}
 }
 func savePoolPolicy(t *testing.T, s *Server, target string, enabled bool) {
 	t.Helper()
@@ -168,9 +197,16 @@ func TestPoolMonitorMigrationAndMalformedSharedFileFailClosed(t *testing.T) {
 			t.Fatal("invalid shared state reopened legacy automation", raw)
 		}
 	}
+	// A truncated authority may have been v2. Never reconstruct its two
+	// complete policies from stale legacy documents or guessed defaults.
+	if w := frontendRequest(s, http.MethodPost, "/api/pool-monitor", poolPolicyBody(s, "cpa", false), s.token); w.Code != http.StatusConflict {
+		t.Fatal("incomplete authority was silently rebuilt")
+	}
+	writeSafetyDocument(t, s.poolMonitorFile(), poolMonitorSettings{Version: 1, Target: "cpa", ExcludedPlanTypes: []string{}, IntervalMinutes: 5, CooldownMinutes: 5})
+	s.initializePoolMonitor()
 	savePoolPolicy(t, s, "cpa", false)
 	if s.poolMonitorError != "" {
-		t.Fatal("explicit valid save did not repair invalid shared state")
+		t.Fatal("restored complete authority could not be applied")
 	}
 }
 func TestPoolMonitorConcurrentRevisionAndUncertainCommitPauseBothEngines(t *testing.T) {

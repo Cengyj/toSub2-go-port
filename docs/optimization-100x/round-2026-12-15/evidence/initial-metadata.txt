@@ -1,0 +1,12 @@
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/jobs
+cpu: Apple M6
+BenchmarkMetadataCommitLockWait/accounts-1000/readers-20-12         	      12	  34827757 ns/op	         1.000 commits/op	  37003542 lock-wait-max-ns	  34805333 lock-wait-p50-ns	  37000083 lock-wait-p95-ns	45760254 B/op	  181144 allocs/op
+BenchmarkMetadataCommitLockWait/accounts-1000/readers-20-12         	      12	  34656073 ns/op	         1.000 commits/op	  36121709 lock-wait-max-ns	  34957625 lock-wait-p50-ns	  36114833 lock-wait-p95-ns	54472005 B/op	  181153 allocs/op
+BenchmarkMetadataCommitLockWait/accounts-1000/readers-20-12         	      12	  35484997 ns/op	         1.000 commits/op	  36819458 lock-wait-max-ns	  35920583 lock-wait-p50-ns	  36816500 lock-wait-p95-ns	58826319 B/op	  181153 allocs/op
+BenchmarkScaleMetadataCommit/accounts-1000/logs-20-12               	      12	  34593455 ns/op	 852172916 cold-ns	         1.000 commits/op	   9020097 document-B	  34952083 p50-ns	  35061583 p95-ns	  14808792 retained-B	37044768 B/op	  181104 allocs/op
+BenchmarkScaleMetadataCommit/accounts-1000/logs-20-12               	      12	  34629417 ns/op	 846479625 cold-ns	         1.000 commits/op	   9020097 document-B	  34879750 p50-ns	  36494125 p95-ns	  14808872 retained-B	32689380 B/op	  181100 allocs/op
+BenchmarkScaleMetadataCommit/accounts-1000/logs-20-12               	      12	  34550927 ns/op	 856724417 cold-ns	         1.000 commits/op	   9020097 document-B	  35032041 p50-ns	  35913708 p95-ns	  14808600 retained-B	37044894 B/op	  181105 allocs/op
+PASS
+ok  	tosub2-go-port/internal/jobs	13.222s

@@ -171,6 +171,9 @@ func TestLegacyAddPasswordReauthenticationEmailOTP(t *testing.T) {
 		if stage != "email_otp" || index >= len(stages) {
 			return "", errors.New("unexpected input")
 		}
+		if !strings.Contains(prompt, []string{"添加密码前", "已请求重发", "邮箱验证码未通过"}[index]) {
+			t.Fatalf("email prompt lost enrollment, explicit resend or rejection context: %q", prompt)
+		}
 		v := stages[index]
 		index++
 		return v, nil

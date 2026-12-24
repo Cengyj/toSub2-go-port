@@ -1,0 +1,110 @@
+package inventory
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"tosub2-go-port/internal/protocol"
+)
+
+func TestIndependentLegacyFixture(t *testing.T) {
+	root := os.Getenv("REVIEW_TEMP_ONLY")
+	if !filepath.IsAbs(root) || filepath.Base(root) != "old-fixtures" || filepath.Base(filepath.Dir(root)) != "review_evidence" {
+		t.Skip("require temporary isolated directory")
+	}
+	for _, tc := range []struct {
+		name    string
+		changed bool
+		pending bool
+		noFirst bool
+		noLast  bool
+	}{
+		{"changed-completed", true, false, false, false},
+		{"changed-pending", true, true, false, false},
+		{"matching-completed", false, false, false, false},
+		{"matching-pending", false, true, false, false},
+		{"member-missing-first", false, false, true, false},
+		{"member-missing-last", false, false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			from := filepath.Join(root, tc.name)
+			p := new(fixtureProtector)
+			doc := map[string]any{
+				"type": "codex", "client_id": protocol.DefaultCodexClientID,
+				"email": "original@example.invalid", "account_id": "shared-workspace", "chatgpt_user_id": "person",
+				"access_token": "synthetic-opaque-access", "refresh_token": "synthetic-opaque-refresh",
+			}
+			if tc.noFirst {
+				delete(doc, "chatgpt_user_id")
+			}
+			if os.Getenv("REVIEW_SEED") == "1" {
+				if err := os.Mkdir(from, 0700); err != nil {
+					t.Fatal(err)
+				}
+				r := New(from, p)
+				original, err := r.Import(ctx, "original", []File{{Data: raw(doc)}})
+				if err != nil || original.Status != "complete" {
+					t.Fatal("seed", err)
+				}
+				id := original.Results[0].ID
+				old, err := r.Get(ctx, id)
+				if err != nil || removeItem(t, r, old).Code != "LOCAL_REMOVED" {
+					t.Fatal("remove", err)
+				}
+				if tc.changed {
+					doc["email"] = "different@example.invalid"
+				}
+				doc["chatgpt_user_id"] = "person"
+				if tc.noLast {
+					delete(doc, "chatgpt_user_id")
+				}
+				p.failOpen.Store(tc.pending)
+				got, err := r.Import(ctx, "restore", []File{{Data: raw(doc)}})
+				if err != nil || tc.pending && got.Status != "pending" || !tc.pending && got.Status != "complete" {
+					t.Fatal("old restore", err, got.Status)
+				}
+				return
+			}
+			dest := t.TempDir()
+			copyBackup(t, from, dest)
+			r := New(dest, p)
+			page, err := r.List(ctx, Query{})
+			if err != nil || len(page.Items) != 1 {
+				t.Fatal("legacy visibility", err)
+			}
+			i := page.Items[0]
+			if i.Email != "original@example.invalid" || tc.noFirst != (i.UserID == "") {
+				t.Fatal("old identity lost")
+			}
+			if tc.pending {
+				_, err := r.ConfirmImport(ctx, i.ID, i.Revision)
+				if tc.changed && !errors.Is(err, ErrConflict) {
+					t.Error("contradiction confirmed", err)
+				}
+				if !tc.changed && err != nil {
+					t.Error("valid restore unavailable", err)
+				}
+			}
+			m, email, err := r.DownloadMaterial(ctx, i.ID)
+			if tc.changed {
+				if err == nil && email == i.Email && bytes.Contains(m.Current, []byte("different@example.invalid")) {
+					t.Error("returned contradictory protected grant under original email")
+				}
+				if _, err := r.Material(ctx, i.ID, i.Generation); err == nil {
+					t.Error("exposed contradictory protected grant to consumers")
+				}
+				if !tc.pending {
+					if claimed, err := r.ClaimCandidate(ctx, "cpa", instance, 1, 1, "simulate-only", i, true); err == nil && claimed.State == "claimed" {
+						t.Error("granted a live claim before validating restored owner")
+					}
+				}
+			} else if err != nil || email != i.Email || !bytes.Contains(m.Current, []byte(i.Email)) {
+				t.Error("valid legacy restore rejected", err)
+			}
+		})
+	}
+}

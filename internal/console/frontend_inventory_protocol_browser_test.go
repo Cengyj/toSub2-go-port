@@ -35,8 +35,20 @@ type inventoryBrowserVault struct {
 // Requests from React pass through the production Host/origin/auth checks,
 // inventory API, protected material store, application gate and scheduler.
 func TestFrontendInventoryProtocolInBrowser(t *testing.T) {
+	t.Run("execute-review-interruption", testInventoryReviewInterruptionBrowser)
+	t.Run("advance-lifecycle", testInventoryAdvanceBrowser)
+	t.Run("sub2-eligible-count", testInventorySub2EligibleCountBrowser)
+	t.Run("sub2-cleanup", testInventorySub2CleanupBrowser)
+	t.Run("automatic-cycle", testInventoryAutomaticCycleBrowser)
+	t.Run("historical-receipt", testInventoryHistoricalReceiptBrowser)
+	t.Run("observe-with-removed-receipt", testInventoryHistoricalObservationBrowser)
 	t.Run("import-reload", func(t *testing.T) { testInventoryImportReloadBrowser(t, true) })
 	t.Run("import-reload-missing", func(t *testing.T) { testInventoryImportReloadBrowser(t, false) })
+	for _, mode := range []string{"upload-reload", "interrupted-receipt", "maintenance-admission"} {
+		t.Run(mode, func(t *testing.T) { testInventoryUploadRecoveryBrowser(t, mode) })
+	}
+	t.Run("saved-quota-unavailable", testInventorySavedQuotaBrowser)
+	t.Run("activation-reload", testInventoryActivationRecoveryBrowser)
 	t.Run("management-key-retry", testInventoryManagementKeyRetryBrowser)
 	t.Run("inventory-workflow", testInventoryProtocolBrowser)
 }
@@ -60,6 +72,7 @@ func testInventoryProtocolBrowser(t *testing.T) {
 	t.Cleanup(app.Close)
 	var mutex sync.Mutex
 	var lists, creates, sub2Creates, sub2Deletes, forwards, scopeChecks, optionReads, groupReads, bad, imports int
+	var policySaves, legacyPolicyWrites atomic.Int32
 	scopedRows := []map[string]any{
 		{"id": 31, "name": "codex-123456@example.invalid", "platform": "openai", "type": "oauth", "status": "active", "schedulable": true, "group_ids": []int{7, 8}, "priority": 0, "concurrency": 3},
 		{"id": 32, "platform": "openai", "type": "oauth", "status": "inactive", "schedulable": false, "group_ids": []int{8}},
@@ -163,6 +176,7 @@ func testInventoryProtocolBrowser(t *testing.T) {
 		remaining   int
 	}
 	rows := map[string]cpaAccount{}
+	namesByIndex := map[string]string{}
 	for i, amount := range []int{5, 10, 8} {
 		id := strconv.Itoa(i)
 		rows["external-"+id+".json"] = cpaAccount{email: "ext-" + id + "@example.invalid", user: "ext-" + id, remaining: amount}
@@ -184,7 +198,8 @@ func testInventoryProtocolBrowser(t *testing.T) {
 			files := []any{}
 			for name, row := range rows {
 				disabled := creates == 2 && name == firstUpload
-				item := map[string]any{"name": name, "auth_index": strings.TrimSuffix(name, ".json"), "type": "codex", "provider": "codex", "account_type": "oauth", "updated_at": time.Now().UTC(), "source": "file", "runtime_only": false, "status": "active", "disabled": disabled, "unavailable": false, "email": row.email, "id_token": map[string]any{"chatgpt_account_id": "shared-workspace", "plan_type": "plus"}}
+				namesByIndex[row.user] = name
+				item := map[string]any{"name": name, "auth_index": row.user, "type": "codex", "provider": "codex", "account_type": "oauth", "updated_at": time.Now().UTC(), "source": "file", "runtime_only": false, "status": "active", "disabled": disabled, "unavailable": false, "email": row.email, "id_token": map[string]any{"chatgpt_account_id": "shared-workspace", "plan_type": "plus"}}
 				if row.file != nil {
 					item["note"] = row.file["note"]
 				}
@@ -202,7 +217,7 @@ func testInventoryProtocolBrowser(t *testing.T) {
 		case "POST " + credentialsPath:
 			name := r.URL.Query().Get("name")
 			var data map[string]any
-			if json.NewDecoder(io.LimitReader(r.Body, 128<<10)).Decode(&data) != nil || name == "" || data["note"] != strings.TrimSuffix(name, ".json") {
+			if json.NewDecoder(io.LimitReader(r.Body, 128<<10)).Decode(&data) != nil || strings.TrimSuffix(name, ".json") != data["email"] || data["note"] == nil {
 				bad++
 				http.Error(w, "bad binding", 400)
 				return
@@ -229,7 +244,7 @@ func testInventoryProtocolBrowser(t *testing.T) {
 				return
 			}
 			index, _ := q["auth_index"].(string)
-			row, ok := rows[index+".json"]
+			row, ok := rows[namesByIndex[index]]
 			if !ok {
 				bad++
 				http.Error(w, "unknown", 400)
@@ -252,6 +267,20 @@ func testInventoryProtocolBrowser(t *testing.T) {
 	}
 	handler := app.Handler()
 	downloadDir := inventoryBrowserScenario(t, assets, 1280, "light", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/pool-monitor/runs" {
+			if target := r.URL.Query().Get("target"); target != "" && target != "cpa" && target != "sub2api" {
+				t.Error("unified credential history requested an invalid destination")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/api/pool-monitor" {
+			policySaves.Add(1)
+		}
+		if r.Method == http.MethodPut && (r.URL.Path == "/api/inventory/automatic-target" ||
+			strings.HasPrefix(r.URL.Path, "/api/inventory/targets/") && strings.HasSuffix(r.URL.Path, "/policy")) {
+			legacyPolicyWrites.Add(1)
+		}
 		if r.Method == http.MethodPost && r.URL.Path == "/api/inventory/imports" {
 			mutex.Lock()
 			imports++
@@ -263,11 +292,12 @@ func testInventoryProtocolBrowser(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]int{
 				"imports": imports, "targetRequests": lists + creates + sub2Creates + sub2Deletes + forwards + scopeChecks + optionReads + bad,
 				"lists": lists, "creates": creates, "sub2Creates": sub2Creates, "sub2Deletes": sub2Deletes,
+				"policySaves": int(policySaves.Load()),
 			})
 			return
 		}
 		handler.ServeHTTP(w, r)
-		if r.Method == http.MethodPut && r.URL.Path == "/api/inventory/targets/cpa/policy" {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/pool-monitor" {
 			// Start the production scheduler as soon as the scenario enables its
 			// first policy. This avoids synchronizing browser time with a Go ticker.
 			p, err := app.replenish.Status("cpa")
@@ -276,7 +306,7 @@ func testInventoryProtocolBrowser(t *testing.T) {
 			}
 		}
 	}))
-	files, err := filepath.Glob(filepath.Join(downloadDir, "oauth-*.json"))
+	files, err := filepath.Glob(filepath.Join(downloadDir, "*.json"))
 	if err != nil || len(files) != 1 {
 		t.Fatalf("expected one completed private download, found %d", len(files))
 	}
@@ -286,12 +316,14 @@ func testInventoryProtocolBrowser(t *testing.T) {
 		ExportedAt string `json:"exported_at"`
 		Accounts   []struct {
 			Credentials struct {
+				Email        string `json:"email"`
 				RefreshToken string `json:"refresh_token"`
 			} `json:"credentials"`
 			AutoPause *bool `json:"auto_pause_on_expired"`
 		} `json:"accounts"`
 	}
 	if err != nil || json.Unmarshal(download, &source) != nil || source.Type != "" || source.ExportedAt != "2026-11-25T02:22:00Z" || len(source.Accounts) != 1 ||
+		filepath.Base(files[0]) != source.Accounts[0].Credentials.Email+".json" ||
 		!strings.HasPrefix(source.Accounts[0].Credentials.RefreshToken, "synthetic-browser-refresh-") ||
 		source.Accounts[0].AutoPause == nil || *source.Accounts[0].AutoPause {
 		t.Fatal("downloaded source did not preserve the selected protected account")
@@ -300,6 +332,9 @@ func testInventoryProtocolBrowser(t *testing.T) {
 	defer mutex.Unlock()
 	if imports != 2 || bad != 0 || lists < 4 || creates != 2 || sub2Creates != 1 || sub2Deletes != 1 || forwards == 0 || scopeChecks != 0 || optionReads != 6 {
 		t.Fatalf("inventory imports=%d, list=%d CPA create=%d CPA usage=%d Sub2API create=%d delete=%d scope=%d options=%d unexpected=%d", imports, lists, creates, forwards, sub2Creates, sub2Deletes, scopeChecks, optionReads, bad)
+	}
+	if policySaves.Load() != 8 || legacyPolicyWrites.Load() != 0 {
+		t.Fatalf("expected eight single unified commits and no legacy policy writes: unified=%d legacy=%d", policySaves.Load(), legacyPolicyWrites.Load())
 	}
 }
 
@@ -322,7 +357,7 @@ func testInventoryManagementKeyRetryBrowser(t *testing.T) {
 			var request struct{ Content string }
 			var grant map[string]any
 			if json.NewDecoder(r.Body).Decode(&request) != nil || json.Unmarshal([]byte(request.Content), &grant) != nil ||
-				grant["refresh_token"] != "synthetic-refresh-key-retry" {
+				(grant["refresh_token"] != "synthetic-refresh-key-retry" && grant["refresh_token"] != "synthetic-refresh-key-next") {
 				t.Error("retry uploaded a different grant")
 			}
 			writeScopedReceipt(w, "created", int(saved.Add(1)))
@@ -345,6 +380,10 @@ func testInventoryManagementKeyRetryBrowser(t *testing.T) {
 		}
 	}
 	retry := importManualSub2Credential(t, app, "key-retry")
+	for n := 0; n < 24; n++ {
+		importManualSub2Credential(t, app, "between-picks-"+strconv.Itoa(n))
+	}
+	next := importManualSub2Credential(t, app, "key-next")
 	remove := importManualSub2Credential(t, app, "key-remove")
 	testsupport.LegacyPendingStock(t, app.cfg.OutputRoot, retry.ID)
 	testsupport.LegacyPendingStock(t, app.cfg.OutputRoot, remove.ID)
@@ -367,21 +406,26 @@ func testInventoryManagementKeyRetryBrowser(t *testing.T) {
 	if _, err := app.inventory.ClaimSelected(t.Context(), "sub2api", target.URL, 1, 1, "interrupted-before-send", inventory.Selection{ID: retry.ID, Revision: retry.Revision}); err != nil {
 		t.Fatal("interrupted claim", err)
 	}
+	app.initializePoolMonitor()
 	dir := inventoryBrowserScenario(t, assets, 390, "dark", app.Handler())
-	files, err := filepath.Glob(filepath.Join(dir, "oauth-*.json"))
+	files, err := filepath.Glob(filepath.Join(dir, "*.json"))
 	if err != nil || len(files) != 1 {
 		t.Fatalf("expected one downloaded authorization, got %d: %v", len(files), err)
 	}
 	data, err := os.ReadFile(files[0])
-	if err != nil || !strings.Contains(string(data), "synthetic-refresh-key-retry") {
+	if err != nil || filepath.Base(files[0]) != retry.Email+".json" || !strings.Contains(string(data), "synthetic-refresh-key-retry") {
 		t.Fatal("download lost original credential", err)
 	}
 	result, err := app.inventory.Get(t.Context(), retry.ID)
 	if err != nil || result.State != "accepted" || result.RemoteID == "" {
 		t.Fatalf("missing save receipt: state %s, err %v", result.State, err)
 	}
+	sibling, err := app.inventory.Get(t.Context(), next.ID)
+	if err != nil || sibling.State != "accepted" || sibling.RemoteID == "" || sibling.RemoteID == result.RemoteID {
+		t.Fatal("the previously unattempted selection lacks its own receipt", err)
+	}
 	deleted, err := app.inventory.Get(t.Context(), remove.ID)
-	if err != nil || deleted.RemovedAt.IsZero() || rejected.Load() != 2 || saved.Load() != 1 || unexpected.Load() != 0 {
+	if err != nil || deleted.RemovedAt.IsZero() || rejected.Load() != 2 || saved.Load() != 2 || unexpected.Load() != 0 {
 		t.Fatalf("wrong local or remote result: removed=%v denied=%d saved=%d unexpected=%d err=%v", !deleted.RemovedAt.IsZero(), rejected.Load(), saved.Load(), unexpected.Load(), err)
 	}
 }

@@ -1,0 +1,52 @@
+File: profile.test
+Type: alloc_space
+Time: 2026-12-19 21:52:37 UTC
+Showing nodes accounting for 67814.05kB, 95.31% of 71149.44kB total
+Dropped 224 nodes (cum <= 355.75kB)
+Showing top 45 nodes out of 124
+      flat  flat%   sum%        cum   cum%
+20921.55kB 29.41% 29.41% 26866.67kB 37.76%  os.lstatNolog
+14293.86kB 20.09% 49.49% 23678.75kB 33.28%  os.(*File).readdir
+ 9384.89kB 13.19% 62.69%  9384.89kB 13.19%  os.newUnixDirent
+ 7299.37kB 10.26% 72.94%  7299.37kB 10.26%  syscall.ByteSliceFromString
+ 4461.99kB  6.27% 79.22% 27253.54kB 38.30%  os.(*unixDirent).Info
+    1920kB  2.70% 81.91%  1940.23kB  2.73%  tosub2-go-port/internal/replenish.walkRunFiles
+ 1232.51kB  1.73% 83.65%  1232.51kB  1.73%  internal/bytealg.MakeNoZero
+ 1133.77kB  1.59% 85.24%  1133.77kB  1.59%  golang.org/x/text/transform.String
+ 1019.26kB  1.43% 86.67%  1019.26kB  1.43%  os.newFile
+  721.79kB  1.01% 87.69%  3735.44kB  5.25%  tosub2-go-port/internal/replenish.(*Service).readRunPage
+  693.24kB  0.97% 88.66%   693.24kB  0.97%  os.(*File).Stat
+  635.45kB  0.89% 89.55%  2042.11kB  2.87%  path/filepath.walkSymlinks
+  545.43kB  0.77% 90.32%   545.43kB  0.77%  golang.org/x/sys/unix.ByteSliceFromString
+  461.62kB  0.65% 90.97%   461.62kB  0.65%  io.ReadAll
+  430.75kB  0.61% 91.58%   430.75kB  0.61%  runtime/pprof.allFrames
+  402.78kB  0.57% 92.14%   406.81kB  0.57%  tosub2-go-port/internal/replenish.(*runWalk).sortPage
+  368.30kB  0.52% 92.66%   954.11kB  1.34%  tosub2-go-port/internal/authmaterial.inspectValue
+     264kB  0.37% 93.03%   473.74kB  0.67%  compress/flate.NewWriter (inline)
+  250.99kB  0.35% 93.38%   803.66kB  1.13%  runtime/pprof.(*profileBuilder).emitLocation
+  236.46kB  0.33% 93.72%   691.39kB  0.97%  encoding/json.(*Decoder).Token
+  224.88kB  0.32% 94.03%   636.40kB  0.89%  tosub2-go-port/internal/replenish.(*Service).refreshRunGroups
+  213.07kB   0.3% 94.33%   359.94kB  0.51%  os.statNolog
+  117.91kB  0.17% 94.50% 57429.71kB 80.72%  tosub2-go-port/internal/accountlock.DirectoryIdentity
+   94.42kB  0.13% 94.63%   622.79kB  0.88%  tosub2-go-port/internal/privatefile.ensureDurableParent
+   76.65kB  0.11% 94.74%  2094.45kB  2.94%  tosub2-go-port/internal/accountlock.acquireMode
+   69.88kB 0.098% 94.84%  1254.41kB  1.76%  tosub2-go-port/internal/replenish.(*Service).readPolicy
+   69.66kB 0.098% 94.93%   414.43kB  0.58%  tosub2-go-port/internal/replenish.(*Service).loadRun (inline)
+   64.44kB 0.091% 95.02% 30133.79kB 42.35%  tosub2-go-port/internal/replenish.(*Service).run
+      40kB 0.056% 95.08%  1739.32kB  2.44%  runtime/pprof.writeHeapInternal
+   30.47kB 0.043% 95.12%   877.28kB  1.23%  tosub2-go-port/internal/replenish.(*Service).maintain
+   24.27kB 0.034% 95.16% 35685.34kB 50.16%  tosub2-go-port/internal/replenish.(*Service).lock
+   17.08kB 0.024% 95.18%   411.53kB  0.58%  tosub2-go-port/internal/replenish.(*Service).refreshRunGroups-range1
+   16.19kB 0.023% 95.20%   376.33kB  0.53%  tosub2-go-port/internal/inventory.(*Repository).lock
+   16.09kB 0.023% 95.23%   465.82kB  0.65%  tosub2-go-port/internal/privatefile.CreateTemp
+   12.40kB 0.017% 95.24% 53739.53kB 75.53%  tosub2-go-port/internal/replenish.soakSchedule
+   12.28kB 0.017% 95.26% 10355.04kB 14.55%  tosub2-go-port/internal/inventory.NewMetadata
+   12.05kB 0.017% 95.28%   898.78kB  1.26%  tosub2-go-port/internal/replenish.(*Service).readAutomaticTarget
+    8.22kB 0.012% 95.29%  3857.30kB  5.42%  tosub2-go-port/internal/replenish.(*Service).Save
+    8.06kB 0.011% 95.30%  1699.32kB  2.39%  runtime/pprof.writeHeapProto
+    8.02kB 0.011% 95.31% 10530.54kB 14.80%  tosub2-go-port/internal/replenish.soakOpen
+         0     0% 95.31%   793.74kB  1.12%  compress/gzip.(*Writer).Write
+         0     0% 95.31%   465.04kB  0.65%  encoding/json.Marshal (inline)
+         0     0% 95.31%   465.04kB  0.65%  encoding/json/v2.Marshal
+         0     0% 95.31%   545.43kB  0.77%  golang.org/x/sys/unix.BytePtrFromString (inline)
+         0     0% 95.31%  1133.77kB  1.59%  golang.org/x/text/cases.Caser.String (inline)

@@ -58,8 +58,8 @@ func TestFrontendAccountQualityPresentationUnknownCellsRemainEmpty(t *testing.T)
 	frontendPollingRun(t, vm, frontendUsageTreeQueries)
 	frontendPollingRun(t, vm, `
 let opens=0;
-for(const snapshot of [undefined,null,{}, {state:"eligible",lastAttempt:{status:"never"}}, {state:"unavailable",unavailableReason:"synthetic reason"}, {lastAttempt:{status:"failed",errorCode:"timeout"}}, {lastAttempt:{status:"unrecognized"}}, {probeHistory:[]}])for(const authorizationMethod of ["chatgpt","bps"]){
- const tree=renderComponent("AccountQualitySummary",{snapshot,authorizationMethod,accountLabel:"synthetic@example.invalid",onOpen(){opens++;}});
+for(const snapshot of [undefined,null,{}, {state:"eligible",lastAttempt:{status:"never"}}, {state:"unavailable",unavailableReason:"synthetic reason"}, {lastAttempt:{status:"failed",errorCode:"timeout"}}, {lastAttempt:{status:"unrecognized"}}, {probeHistory:[]}]){
+ const tree=renderComponent("AccountQualitySummary",{snapshot,accountLabel:"synthetic@example.invalid",onOpen(){opens++;}});
  assert(tree===null,"missing or unconfirmed history created placeholder text, a fake score, or an empty action");
 }
 assert(opens===0&&requests.length===0&&timers.size===0,"empty presentation made network requests");
@@ -103,23 +103,23 @@ renderComponent("AccountQualityDialog",{job:{id:"synthetic-probe",authorizationM
 	frontendPollingRun(t, vm, `
 let checks=0,cancels=0,closes=0;
 const nextAllowedAt="2026-11-04T12:00:00Z";
-for(const [authorizationMethod,state,eligible,busy] of [["chatgpt","eligible",true,""],["chatgpt","coolingDown",false,""],["bps","eligible",true,""],["chatgpt","active",false,""],["chatgpt","active",false,"cancel"]]){
-  const job={id:"synthetic-probe",email:"synthetic@example.invalid",authorizationMethod};
+for(const [state,eligible,busy] of [["eligible",true,""],["coolingDown",false,""],["active",false,""],["active",false,"cancel"]]){
+  const job={id:"synthetic-probe",email:"synthetic@example.invalid",authorizationMethod:"chatgpt"};
   const quality={snapshots:{[job.id]:{state,lastAttempt:{status:state==="active"?"running":"never"},nextAllowedAt,unavailableReason:state==="coolingDown"?"合成账号仍在冷却":""}},settings:{enabled:true,minimumScore:1,model:"synthetic-dialog-model",reasoningEffort:"high"},modelsAPI:async()=>({models:[]}),settingsLoaded:true,actionBusy:busy,error:"",verificationRequired:false,canSubmit(ids){assert(ids.length===1&&ids[0]===job.id,"dialog checked a different account");return eligible;},async cancel(ids){assert(ids.length===1&&ids[0]===job.id,"dialog cancelled a different account");cancels++;}};
   const tree=renderComponent("AccountQualityDialog",{job,quality,onClose(){closes++;},onCheck(){checks++;}});
   assert(requests.length===0&&[...timers.values()].every(timer=>timer.delay===20000),"opening details invoked model content or started probe polling");
   const trigger=findButton(tree,state==="active"?"检测中":"开始检测"),cancel=findButton(tree,"取消");
-  assert(trigger&&trigger.props.disabled===!eligible,"dialog invocation bypassed qualification or BPS exclusion");
+  assert(trigger&&trigger.props.disabled===!eligible,"dialog invocation bypassed qualification");
   assert(Boolean(cancel)===(state==="active"),"dialog removed or invented cancellation");
   if(cancel)assert(cancel.props.disabled===Boolean(busy),"dialog admitted duplicate cancellation");
   assert(content(tree).includes("下次可检测")&&content(tree).includes("题目与判定")&&content(tree).includes("结果仅供参考"),"details lost cooldown or score interpretation");
   if(state==="coolingDown")assert(content(tree).includes("合成账号仍在冷却"),"cooldown reason disappeared");
-  if(state==="eligible"&&authorizationMethod==="chatgpt")assert(content(tree).includes("消耗模型额度"),"explicit invocation lost cost disclosure");
+  if(state==="eligible")assert(content(tree).includes("消耗模型额度"),"explicit invocation lost cost disclosure");
   if(!trigger.props.disabled)trigger.props.onClick();
   if(cancel&&!cancel.props.disabled)cancel.props.onClick();
   const before=cancels;findMatching(tree,node=>node.type==="button"&&node.props["aria-label"]==="关闭推理探针").props.onClick();assert(cancels===before,"closing details cancelled accepted work");
 }
-assert(checks===2&&cancels===1&&closes===5&&requests.length===0&&[...timers.values()].every(timer=>timer.delay===20000),"dialog actions did not remain explicit and scoped");unmount();assert(timers.size===0,"model directory deadline survived close");
+assert(checks===1&&cancels===1&&closes===4&&requests.length===0&&[...timers.values()].every(timer=>timer.delay===20000),"dialog actions did not remain explicit and scoped");unmount();assert(timers.size===0,"model directory deadline survived close");
 `)
 }
 

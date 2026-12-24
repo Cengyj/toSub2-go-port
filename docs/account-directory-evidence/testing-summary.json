@@ -1,0 +1,1034 @@
+{
+  "schema_version": 1,
+  "generated_at_utc": "2026-12-22T14:48:01.137217+00:00",
+  "status": "All executed browser leaf scenarios and final targeted unit runs passed. Full console race and deployment acceptance are owned by the parent task.",
+  "scope": "Account and credential directory consolidation; retained monitor policy/history entry, compatibility and recovery.",
+  "environment": {
+    "working_directory": "/Users/ceng/Downloads/toSub2-go-port-2026.11.17",
+    "platform": "macOS-27.3-arm64-arm-64bit",
+    "go": "go version go1.27.4 darwin/arm64",
+    "chrome_version": "159.0.8154.113",
+    "chrome_executable": "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "GOMAXPROCS": 2,
+    "go_package_parallelism": 2,
+    "race_detector": true,
+    "concurrent_browser_processes": 1,
+    "data": "Isolated temporary stores, synthetic records, loopback mock services; no production writes or real upstream mutation."
+  },
+  "counting_rules": [
+    "Count unique leaf scenarios by their latest terminal result; do not add parent test groups or reruns.",
+    "Opt-in browser skips from non-browser runs do not count as executed Chrome coverage.",
+    "Production App coverage may use real Go handlers or loopback transport fixtures. Legacy component-host scenarios verify retained dialogs and do not claim new navigation coverage."
+  ],
+  "browser_summary": {
+    "executed_unique_leaves": 65,
+    "statuses": {
+      "pass": 65
+    },
+    "fixtures": {
+      "production_app": 54,
+      "legacy_component_compatibility": 11
+    },
+    "opt_in_skips_excluded": []
+  },
+  "browser_leaf_results": [
+    {
+      "test": "TestFrontendAccountCommandsInBrowser/1280/dark/commands",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:37:31.385429+08:00",
+      "seconds": 2.73,
+      "log": "account-compat-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountCommandsInBrowser/1280/dark/navigation",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:37:32.216672+08:00",
+      "seconds": 0.83,
+      "log": "account-compat-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountCommandsInBrowser/1440/light/commands",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:37:27.828045+08:00",
+      "seconds": 3.36,
+      "log": "account-compat-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountCommandsInBrowser/1440/light/navigation",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:37:28.651378+08:00",
+      "seconds": 0.82,
+      "log": "account-compat-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountCommandsInBrowser/320/light/commands",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:37:38.607071+08:00",
+      "seconds": 3.04,
+      "log": "account-compat-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountCommandsInBrowser/320/light/navigation",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:37:39.254565+08:00",
+      "seconds": 0.65,
+      "log": "account-compat-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountCommandsInBrowser/390/dark/commands",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:37:34.725143+08:00",
+      "seconds": 2.51,
+      "log": "account-compat-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountCommandsInBrowser/390/dark/navigation",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:37:35.562816+08:00",
+      "seconds": 0.84,
+      "log": "account-compat-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountDirectoryInBrowser/1440",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:43:37.435402+08:00",
+      "seconds": 6.76,
+      "log": "final-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountDirectoryInBrowser/320",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:43:48.68389+08:00",
+      "seconds": 5.71,
+      "log": "final-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountDirectoryInBrowser/390",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:43:42.971528+08:00",
+      "seconds": 5.54,
+      "log": "final-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountReturnInBrowser/1280/dark",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:38:13.983313+08:00",
+      "seconds": 5.85,
+      "log": "account-compat-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountReturnInBrowser/1280/light",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:38:08.131781+08:00",
+      "seconds": 5.89,
+      "log": "account-compat-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountReturnInBrowser/1440/dark",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:38:25.353279+08:00",
+      "seconds": 5.85,
+      "log": "account-compat-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountReturnInBrowser/1440/light",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:38:19.499087+08:00",
+      "seconds": 5.52,
+      "log": "account-compat-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountReturnInBrowser/320/dark",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:37:50.899983+08:00",
+      "seconds": 5.87,
+      "log": "account-compat-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountReturnInBrowser/320/light",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:37:45.034562+08:00",
+      "seconds": 5.54,
+      "log": "account-compat-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountReturnInBrowser/390/dark",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:38:02.238211+08:00",
+      "seconds": 5.82,
+      "log": "account-compat-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountReturnInBrowser/390/light",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:37:56.420386+08:00",
+      "seconds": 5.52,
+      "log": "account-compat-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryBatchReadInBrowser",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:43:53.414039+08:00",
+      "seconds": 4.73,
+      "log": "final-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryFreshnessInBrowser/desktop",
+      "fixture": "legacy_component_compatibility",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:41:47.982804+08:00",
+      "seconds": 1.96,
+      "log": "legacy-components-key-recheck.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryFreshnessInBrowser/narrow",
+      "fixture": "legacy_component_compatibility",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:41:52.601083+08:00",
+      "seconds": 4.62,
+      "log": "legacy-components-key-recheck.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryInBrowser/1280/light",
+      "fixture": "legacy_component_compatibility",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:40:51.198896+08:00",
+      "seconds": 25.88,
+      "log": "legacy-components-key-recheck.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryInBrowser/1440/dark",
+      "fixture": "legacy_component_compatibility",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:40:25.318695+08:00",
+      "seconds": 28.22,
+      "log": "legacy-components-key-recheck.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryInBrowser/320/light",
+      "fixture": "legacy_component_compatibility",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:41:45.875387+08:00",
+      "seconds": 27.34,
+      "log": "legacy-components-key-recheck.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryInBrowser/390/dark",
+      "fixture": "legacy_component_compatibility",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:41:18.532523+08:00",
+      "seconds": 27.33,
+      "log": "legacy-components-key-recheck.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryPolicyInBrowser/1280/white",
+      "fixture": "legacy_component_compatibility",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:42:07.810877+08:00",
+      "seconds": 6.3,
+      "log": "legacy-components-key-recheck.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryPolicyInBrowser/1440/light",
+      "fixture": "legacy_component_compatibility",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:44:02.284104+08:00",
+      "seconds": 8.69,
+      "log": "final-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryPolicyInBrowser/320/light",
+      "fixture": "legacy_component_compatibility",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:44:14.907478+08:00",
+      "seconds": 6.33,
+      "log": "final-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryPolicyInBrowser/390/dark",
+      "fixture": "legacy_component_compatibility",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:44:08.581018+08:00",
+      "seconds": 6.3,
+      "log": "final-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryPolicyInBrowser/remote-deletion-reload",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:44:16.260136+08:00",
+      "seconds": 1.35,
+      "log": "final-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryPolicyInBrowser/remote-deletion-reload-unreadable-policy",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:42:26.992533+08:00",
+      "seconds": 3.57,
+      "log": "legacy-components-key-recheck.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryPolicyInBrowser/switch-target-during-inspection",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:42:31.376634+08:00",
+      "seconds": 4.38,
+      "log": "legacy-components-key-recheck.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/activation-reload",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:39:44.227435+08:00",
+      "seconds": 3.78,
+      "log": "protocol-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/advance-lifecycle",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:38:54.21124+08:00",
+      "seconds": 4.98,
+      "log": "protocol-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/automatic-cycle",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:39:06.467162+08:00",
+      "seconds": 3.87,
+      "log": "protocol-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/execute-review-interruption/cancel",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:38:45.939419+08:00",
+      "seconds": 4.57,
+      "log": "protocol-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/execute-review-interruption/switch",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:38:49.235016+08:00",
+      "seconds": 3.3,
+      "log": "protocol-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/historical-receipt/listed",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:39:13.951408+08:00",
+      "seconds": 7.25,
+      "log": "protocol-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/historical-receipt/listing-delayed",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:39:18.590917+08:00",
+      "seconds": 4.64,
+      "log": "protocol-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/import-reload",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:39:25.441466+08:00",
+      "seconds": 3.2,
+      "log": "protocol-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/import-reload-missing",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:39:26.728326+08:00",
+      "seconds": 1.29,
+      "log": "protocol-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/interrupted-receipt",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:39:33.705899+08:00",
+      "seconds": 3.38,
+      "log": "protocol-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/inventory-workflow",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:35:16.189216+08:00",
+      "seconds": 4.08,
+      "log": "protocol-first.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/maintenance-admission",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:39:34.760311+08:00",
+      "seconds": 1.05,
+      "log": "protocol-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/management-key-retry",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:45:38.147267+08:00",
+      "seconds": 7.5,
+      "log": "key-retry-final.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/observe-with-removed-receipt",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:39:22.244823+08:00",
+      "seconds": 3.65,
+      "log": "protocol-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/saved-quota-unavailable",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:44:20.179633+08:00",
+      "seconds": 3.92,
+      "log": "final-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/sub2-cleanup/confirmed",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:38:59.131681+08:00",
+      "seconds": 1.68,
+      "log": "protocol-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/sub2-cleanup/response-lost",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:39:02.593183+08:00",
+      "seconds": 3.46,
+      "log": "protocol-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/sub2-eligible-count",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:38:57.448237+08:00",
+      "seconds": 3.24,
+      "log": "protocol-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/upload-reload",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:39:30.322552+08:00",
+      "seconds": 3.59,
+      "log": "protocol-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryReimportInBrowser",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:38:26.42309+08:00",
+      "seconds": 1.07,
+      "log": "account-compat-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryRemovalInBrowser/1280/light",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:36:43.519179+08:00",
+      "seconds": 1.74,
+      "log": "recovery-browser-recheck.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryRemovalInBrowser/390/dark",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:36:47.462275+08:00",
+      "seconds": 3.94,
+      "log": "recovery-browser-recheck.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryRemovalInBrowser/reload-committed",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:31:12.121972+08:00",
+      "seconds": 1.93,
+      "log": "recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryRemovalInBrowser/reload-unsubmitted",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:31:12.959861+08:00",
+      "seconds": 0.84,
+      "log": "recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendMonitorBrowseInBrowser",
+      "fixture": "legacy_component_compatibility",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:42:43.5247+08:00",
+      "seconds": 1.25,
+      "log": "legacy-components-key-recheck.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendMonitorOverviewInBrowser/1440",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:36:51.328539+08:00",
+      "seconds": 3.4,
+      "log": "recovery-browser-recheck.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendMonitorOverviewInBrowser/320",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:36:55.119936+08:00",
+      "seconds": 0.72,
+      "log": "recovery-browser-recheck.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendMonitorOverviewInBrowser/390",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:36:54.396868+08:00",
+      "seconds": 3.07,
+      "log": "recovery-browser-recheck.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendUnifiedMonitorBrowseInBrowser",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:44:24.090522+08:00",
+      "seconds": 3.91,
+      "log": "final-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendUnifiedMonitorInBrowser/1440",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:36:58.760055+08:00",
+      "seconds": 3.4,
+      "log": "recovery-browser-recheck.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendUnifiedMonitorInBrowser/320",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:37:03.737836+08:00",
+      "seconds": 3.58,
+      "log": "recovery-browser-recheck.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendUnifiedMonitorInBrowser/390",
+      "fixture": "production_app",
+      "status": "pass",
+      "finished_at": "2026-12-22T22:37:00.157149+08:00",
+      "seconds": 1.4,
+      "log": "recovery-browser-recheck.jsonl.gz"
+    }
+  ],
+  "runs": [
+    {
+      "id": "first-browser",
+      "started_at": "2026-12-22T22:24:51.906556+08:00",
+      "command": null,
+      "command_note": "Historical log predates the resumed validation turn; exact shell text was not retained. The final rerun commands are recorded explicitly.",
+      "working_directory": "/Users/ceng/Downloads/toSub2-go-port-2026.11.17",
+      "log": "first-browser.jsonl.gz",
+      "package_result": {
+        "status": "pass",
+        "seconds": 8.966
+      },
+      "raw_test_events": {
+        "pass": 2
+      },
+      "failed_tests": [],
+      "diagnostics": []
+    },
+    {
+      "id": "directory-browser",
+      "started_at": "2026-12-22T22:26:24.893787+08:00",
+      "command": null,
+      "command_note": "Historical log predates the resumed validation turn; exact shell text was not retained. The final rerun commands are recorded explicitly.",
+      "working_directory": "/Users/ceng/Downloads/toSub2-go-port-2026.11.17",
+      "log": "directory-browser.jsonl.gz",
+      "package_result": {
+        "status": "fail",
+        "seconds": 18.783
+      },
+      "raw_test_events": {
+        "fail": 4
+      },
+      "failed_tests": [
+        "TestFrontendAccountDirectoryInBrowser/1440",
+        "TestFrontendAccountDirectoryInBrowser/390",
+        "TestFrontendAccountDirectoryInBrowser/320",
+        "TestFrontendAccountDirectoryInBrowser"
+      ],
+      "diagnostics": [
+        {
+          "test": "TestFrontendAccountDirectoryInBrowser/1440",
+          "message": "frontend_account_directory_browser_test.go:130: inventory behavior: search : unavailable control during search"
+        },
+        {
+          "test": "TestFrontendAccountDirectoryInBrowser/390",
+          "message": "frontend_account_directory_browser_test.go:130: inventory behavior: search : unavailable control during search"
+        },
+        {
+          "test": "TestFrontendAccountDirectoryInBrowser/320",
+          "message": "frontend_account_directory_browser_test.go:130: inventory behavior: search : unavailable control during search"
+        }
+      ]
+    },
+    {
+      "id": "directory-browser-recheck",
+      "started_at": "2026-12-22T22:27:41.919814+08:00",
+      "command": "GOMAXPROCS=2 go test -p 2 -race -count=1 -timeout=5m -json -run '^TestFrontendAccountDirectoryInBrowser$' ./internal/console -args -upload-browser '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'",
+      "command_note": null,
+      "working_directory": "/Users/ceng/Downloads/toSub2-go-port-2026.11.17",
+      "log": "directory-browser-recheck.jsonl.gz",
+      "package_result": {
+        "status": "pass",
+        "seconds": 31.189
+      },
+      "raw_test_events": {
+        "pass": 4
+      },
+      "failed_tests": [],
+      "diagnostics": []
+    },
+    {
+      "id": "recovery-browser",
+      "started_at": "2026-12-22T22:30:53.835685+08:00",
+      "command": "GOMAXPROCS=2 go test -p 2 -race -count=1 -timeout=10m -json -run '^TestFrontend(InventoryBatchReadInBrowser|InventoryRemovalInBrowser|UnifiedMonitorInBrowser|MonitorOverviewInBrowser)$' ./internal/console -args -upload-browser '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'",
+      "command_note": null,
+      "working_directory": "/Users/ceng/Downloads/toSub2-go-port-2026.11.17",
+      "log": "recovery-browser.jsonl.gz",
+      "package_result": {
+        "status": "fail",
+        "seconds": 45.95
+      },
+      "raw_test_events": {
+        "fail": 10,
+        "pass": 4
+      },
+      "failed_tests": [
+        "TestFrontendInventoryBatchReadInBrowser",
+        "TestFrontendInventoryRemovalInBrowser/1280/light",
+        "TestFrontendInventoryRemovalInBrowser/390/dark",
+        "TestFrontendInventoryRemovalInBrowser",
+        "TestFrontendMonitorOverviewInBrowser/1440",
+        "TestFrontendMonitorOverviewInBrowser",
+        "TestFrontendUnifiedMonitorInBrowser/1440",
+        "TestFrontendUnifiedMonitorInBrowser/390",
+        "TestFrontendUnifiedMonitorInBrowser/320",
+        "TestFrontendUnifiedMonitorInBrowser"
+      ],
+      "diagnostics": [
+        {
+          "test": "TestFrontendInventoryBatchReadInBrowser",
+          "message": "frontend_inventory_batch_read_browser_test.go:7: inventory behavior: credential directory not ready"
+        },
+        {
+          "test": "TestFrontendInventoryRemovalInBrowser/1280/light",
+          "message": "frontend_inventory_removal_browser_test.go:21: inventory behavior: credential directory did not load"
+        },
+        {
+          "test": "TestFrontendInventoryRemovalInBrowser/390/dark",
+          "message": "frontend_inventory_removal_browser_test.go:21: inventory behavior: credential directory did not load"
+        },
+        {
+          "test": "TestFrontendMonitorOverviewInBrowser/1440",
+          "message": "frontend_monitor_overview_browser_test.go:35: terminal page receipt before process failure: ok=true"
+        },
+        {
+          "test": "TestFrontendMonitorOverviewInBrowser/1440",
+          "message": "frontend_monitor_overview_browser_test.go:35: isolated Chrome: isolated fixture browser output drain deadline"
+        },
+        {
+          "test": "TestFrontendUnifiedMonitorInBrowser/1440",
+          "message": "frontend_unified_monitor_browser_test.go:55: inventory behavior: unavailable button: 账号管理"
+        },
+        {
+          "test": "TestFrontendUnifiedMonitorInBrowser/390",
+          "message": "frontend_unified_monitor_browser_test.go:55: inventory behavior: unavailable button: 账号管理"
+        },
+        {
+          "test": "TestFrontendUnifiedMonitorInBrowser/320",
+          "message": "frontend_unified_monitor_browser_test.go:55: inventory behavior: unavailable button: 账号管理"
+        }
+      ]
+    },
+    {
+      "id": "console-recheck",
+      "started_at": "2026-12-22T22:30:53.83604+08:00",
+      "command": null,
+      "command_note": "Historical log predates the resumed validation turn; exact shell text was not retained. The final rerun commands are recorded explicitly.",
+      "working_directory": "/Users/ceng/Downloads/toSub2-go-port-2026.11.17",
+      "log": "console-recheck.jsonl.gz",
+      "package_result": {
+        "status": "fail",
+        "seconds": 37.976
+      },
+      "raw_test_events": {
+        "pass": 289,
+        "skip": 1,
+        "fail": 1
+      },
+      "failed_tests": [
+        "TestFrontendAccountQualityAppRemovesHeaderAndSharesAllRowSelectionActions"
+      ],
+      "diagnostics": []
+    },
+    {
+      "id": "protocol-first",
+      "started_at": "2026-12-22T22:34:59.290344+08:00",
+      "command": "GOMAXPROCS=2 go test -p 2 -race -count=1 -timeout=8m -json -run '^TestFrontendInventoryProtocolInBrowser$/(management-key-retry|inventory-workflow)$' ./internal/console -args -upload-browser '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'",
+      "command_note": null,
+      "working_directory": "/Users/ceng/Downloads/toSub2-go-port-2026.11.17",
+      "log": "protocol-first.jsonl.gz",
+      "package_result": {
+        "status": "fail",
+        "seconds": 16.912
+      },
+      "raw_test_events": {
+        "fail": 2,
+        "pass": 1
+      },
+      "failed_tests": [
+        "TestFrontendInventoryProtocolInBrowser/management-key-retry",
+        "TestFrontendInventoryProtocolInBrowser"
+      ],
+      "diagnostics": [
+        {
+          "test": "TestFrontendInventoryProtocolInBrowser/management-key-retry",
+          "message": "frontend_inventory_protocol_browser_test.go:410: inventory behavior: local removal after 401 did not close and remove the credential"
+        }
+      ]
+    },
+    {
+      "id": "recovery-browser-recheck",
+      "started_at": "2026-12-22T22:36:24.677555+08:00",
+      "command": "GOMAXPROCS=2 go test -p 2 -race -count=1 -timeout=10m -json -run '^TestFrontend(InventoryBatchReadInBrowser|InventoryRemovalInBrowser|UnifiedMonitorInBrowser|MonitorOverviewInBrowser|InventoryProtocolInBrowser)$/^(1280|390|320|1440|management-key-retry)$' ./internal/console -args -upload-browser '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'",
+      "command_note": null,
+      "working_directory": "/Users/ceng/Downloads/toSub2-go-port-2026.11.17",
+      "log": "recovery-browser-recheck.jsonl.gz",
+      "package_result": {
+        "status": "fail",
+        "seconds": 39.079
+      },
+      "raw_test_events": {
+        "pass": 12,
+        "fail": 2
+      },
+      "failed_tests": [
+        "TestFrontendInventoryProtocolInBrowser/management-key-retry",
+        "TestFrontendInventoryProtocolInBrowser"
+      ],
+      "diagnostics": [
+        {
+          "test": "TestFrontendInventoryProtocolInBrowser/management-key-retry",
+          "message": "frontend_inventory_protocol_browser_test.go:410: inventory behavior: local removal after 401 did not close and remove the credential [本地删除结果已选 1 条凭证删除本地保存的 OAuth 授权材料，并从库存列表移除。导入记录、使用历史及远端关联仍会保留；CPA、Sub2API 上的账号不受影响。key-remove@example.test库存版本已变化，请重新选择已删除 0 条本地凭证，其余 1 条请查看逐项结果。关闭]"
+        }
+      ]
+    },
+    {
+      "id": "account-compat-browser",
+      "started_at": "2026-12-22T22:37:23.800573+08:00",
+      "command": "GOMAXPROCS=2 go test -p 2 -race -count=1 -timeout=8m -json -run '^TestFrontend(AccountReturnInBrowser|AccountCommandsInBrowser|InventoryReimportInBrowser)$' ./internal/console -args -upload-browser '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'",
+      "command_note": null,
+      "working_directory": "/Users/ceng/Downloads/toSub2-go-port-2026.11.17",
+      "log": "account-compat-browser.jsonl.gz",
+      "package_result": {
+        "status": "pass",
+        "seconds": 63.655
+      },
+      "raw_test_events": {
+        "pass": 23
+      },
+      "failed_tests": [],
+      "diagnostics": []
+    },
+    {
+      "id": "protocol-recovery-browser",
+      "started_at": "2026-12-22T22:38:40.431627+08:00",
+      "command": "GOMAXPROCS=2 go test -p 2 -race -count=1 -timeout=12m -json -run '^TestFrontendInventoryProtocolInBrowser$/(execute-review-interruption|advance-lifecycle|sub2-eligible-count|sub2-cleanup|automatic-cycle|historical-receipt|observe-with-removed-receipt|import-reload|import-reload-missing|upload-reload|interrupted-receipt|maintenance-admission|saved-quota-unavailable|activation-reload)$' ./internal/console -args -upload-browser '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'",
+      "command_note": null,
+      "working_directory": "/Users/ceng/Downloads/toSub2-go-port-2026.11.17",
+      "log": "protocol-recovery-browser.jsonl.gz",
+      "package_result": {
+        "status": "fail",
+        "seconds": 63.822
+      },
+      "raw_test_events": {
+        "pass": 19,
+        "fail": 2
+      },
+      "failed_tests": [
+        "TestFrontendInventoryProtocolInBrowser/saved-quota-unavailable",
+        "TestFrontendInventoryProtocolInBrowser"
+      ],
+      "diagnostics": [
+        {
+          "test": "TestFrontendInventoryProtocolInBrowser/saved-quota-unavailable",
+          "message": "frontend_inventory_recovery_browser_test.go:66: terminal page receipt before process failure: ok=true"
+        },
+        {
+          "test": "TestFrontendInventoryProtocolInBrowser/saved-quota-unavailable",
+          "message": "frontend_inventory_recovery_browser_test.go:66: isolated Chrome: isolated fixture browser output drain deadline"
+        }
+      ]
+    },
+    {
+      "id": "legacy-components-key-recheck",
+      "started_at": "2026-12-22T22:39:56.476913+08:00",
+      "command": "GOMAXPROCS=2 go test -p 2 -race -count=1 -timeout=8m -json -run '^TestFrontend(InventoryProtocolInBrowser|InventoryInBrowser|InventoryPolicyInBrowser|InventoryFreshnessInBrowser|MonitorBrowseInBrowser)$/^(management-key-retry|1440|1280|390|320|remote-deletion-reload|remote-deletion-reload-unreadable-policy|switch-target-during-inspection|desktop|narrow)$' ./internal/console -args -upload-browser '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'",
+      "command_note": null,
+      "working_directory": "/Users/ceng/Downloads/toSub2-go-port-2026.11.17",
+      "log": "legacy-components-key-recheck.jsonl.gz",
+      "package_result": {
+        "status": "fail",
+        "seconds": 167.064
+      },
+      "raw_test_events": {
+        "pass": 17,
+        "fail": 2
+      },
+      "failed_tests": [
+        "TestFrontendInventoryPolicyInBrowser/remote-deletion-reload",
+        "TestFrontendInventoryPolicyInBrowser"
+      ],
+      "diagnostics": [
+        {
+          "test": "TestFrontendInventoryPolicyInBrowser/remote-deletion-reload",
+          "message": "frontend_inventory_policy_browser_test.go:63: terminal page receipt before process failure: ok=true"
+        },
+        {
+          "test": "TestFrontendInventoryPolicyInBrowser/remote-deletion-reload",
+          "message": "frontend_inventory_policy_browser_test.go:63: isolated Chrome: isolated fixture browser output drain deadline"
+        }
+      ]
+    },
+    {
+      "id": "final-browser",
+      "started_at": "2026-12-22T22:43:30.096515+08:00",
+      "command": "GOMAXPROCS=2 go test -p 2 -race -count=1 -timeout=8m -json -run '^TestFrontend(AccountDirectoryInBrowser|InventoryBatchReadInBrowser|InventoryPolicyInBrowser|InventoryProtocolInBrowser|UnifiedMonitorBrowseInBrowser)$/^(1440|390|320|remote-deletion-reload|saved-quota-unavailable)$' ./internal/console -args -upload-browser '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'",
+      "command_note": null,
+      "working_directory": "/Users/ceng/Downloads/toSub2-go-port-2026.11.17",
+      "log": "final-browser.jsonl.gz",
+      "package_result": {
+        "status": "pass",
+        "seconds": 55.052
+      },
+      "raw_test_events": {
+        "pass": 13
+      },
+      "failed_tests": [],
+      "diagnostics": []
+    },
+    {
+      "id": "key-retry-final",
+      "started_at": "2026-12-22T22:45:30.327961+08:00",
+      "command": "GOMAXPROCS=2 go test -p 2 -race -count=1 -timeout=3m -json -run '^TestFrontendInventoryProtocolInBrowser$/^management-key-retry$' ./internal/console -args -upload-browser '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'",
+      "command_note": null,
+      "working_directory": "/Users/ceng/Downloads/toSub2-go-port-2026.11.17",
+      "log": "key-retry-final.jsonl.gz",
+      "package_result": {
+        "status": "pass",
+        "seconds": 8.842
+      },
+      "raw_test_events": {
+        "pass": 2
+      },
+      "failed_tests": [],
+      "diagnostics": []
+    }
+  ],
+  "targeted_unit_runs": [
+    {
+      "log": "tosub2-directory-unit-race.txt.gz",
+      "command": null,
+      "scope": "Initial typed directory validation, current-scope and dual-admission regressions.",
+      "output": "ok  \ttosub2-go-port/internal/console\t9.713s"
+    },
+    {
+      "log": "tosub2-directory-compat-race.txt.gz",
+      "command": "GOMAXPROCS=2 go test -p 2 -race -count=1 -run '^TestFrontend(AccountDirectory|AccountPolling|CompactSelection|AccountCommands|AccountCommand|AccountSelection)' ./internal/console",
+      "scope": "Typed directory plus established polling, compact selection and account-command compatibility.",
+      "output": "ok  \ttosub2-go-port/internal/console\t16.957s"
+    },
+    {
+      "log": "tosub2-quality-directory-scope-race.txt.gz",
+      "command": "GOMAXPROCS=2 go test -p 2 -race -count=1 -run '^(TestFrontendAccountQualityAppRemovesHeaderAndSharesAllRowSelectionActions|TestFrontendInventoryReceiptNavigationKeepsMonitorDraftsAndScopesHistory|TestFrontendCredentialDirectoryRetainsSingleMonitorHistoryEntry)$' ./internal/console",
+      "scope": "Remaining quality fixture contract plus single history entry and retained monitor drafts.",
+      "output": "ok  \ttosub2-go-port/internal/console\t2.144s"
+    },
+    {
+      "log": "tosub2-directory-suspension-race.txt.gz",
+      "command": null,
+      "scope": "Preserved initial failure: hidden/offline recovery revived a getter belonging to an older render.",
+      "output": "--- FAIL: TestFrontendAccountDirectoryFailureAndSuspensionRevokeRetainedEvidence (0.71s)\n    --- FAIL: TestFrontendAccountDirectoryFailureAndSuspensionRevokeRetainedEvidence/hidden (0.14s)\n        frontend_account_directory_test.go:716: Error: recovery response unlocked an old render before new rows rendered at assert (<eval>:54:52(6))\n    --- FAIL: TestFrontendAccountDirectoryFailureAndSuspensionRevokeRetainedEvidence/offline (0.13s)\n        frontend_account_directory_test.go:716: Error: recovery response unlocked an old render before new rows rendered at assert (<eval>:54:52(6))\nFAIL\nFAIL\ttosub2-go-port/internal/console\t1.334s\nFAIL"
+    },
+    {
+      "log": "tosub2-directory-freshness-race.txt.gz",
+      "command": "GOMAXPROCS=2 go test -p 2 -race -count=1 -run '^TestFrontendAccountDirectory(RefreshRevokesCurrentRenderBeforeReadback|LateReadCannotRestoreInvalidatedEvidence|FailureAndSuspensionRevokeRetainedEvidence|OldScopeCannotRevokeCurrentEvidence|AppCredentialFreshnessStaysBoundToRenderedSnapshot)$' ./internal/console",
+      "scope": "Final five groups cover immediate invalidation, late reads, 401/500/503/malformed responses, hidden/offline restoration, old scopes, and render-bound freshness.",
+      "output": "ok  \ttosub2-go-port/internal/console\t3.611s"
+    }
+  ],
+  "observed_metrics": [
+    {
+      "test": "TestFrontendAccountDirectoryInBrowser/1440",
+      "log": "directory-browser-recheck.jsonl.gz",
+      "value": "frontend_account_directory_browser_test.go:189: directory reads=12 exact queries=1 no legacy list, account request from credential view, or business write"
+    },
+    {
+      "test": "TestFrontendAccountDirectoryInBrowser/390",
+      "log": "directory-browser-recheck.jsonl.gz",
+      "value": "frontend_account_directory_browser_test.go:189: directory reads=12 exact queries=1 no legacy list, account request from credential view, or business write"
+    },
+    {
+      "test": "TestFrontendAccountDirectoryInBrowser/320",
+      "log": "directory-browser-recheck.jsonl.gz",
+      "value": "frontend_account_directory_browser_test.go:189: directory reads=12 exact queries=1 no legacy list, account request from credential view, or business write"
+    },
+    {
+      "test": "TestFrontendAccountDirectoryInBrowser/1440",
+      "log": "final-browser.jsonl.gz",
+      "value": "frontend_account_directory_browser_test.go:189: directory reads=12 exact queries=1 no legacy list, account request from credential view, or business write"
+    },
+    {
+      "test": "TestFrontendAccountDirectoryInBrowser/390",
+      "log": "final-browser.jsonl.gz",
+      "value": "frontend_account_directory_browser_test.go:189: directory reads=12 exact queries=1 no legacy list, account request from credential view, or business write"
+    },
+    {
+      "test": "TestFrontendAccountDirectoryInBrowser/320",
+      "log": "final-browser.jsonl.gz",
+      "value": "frontend_account_directory_browser_test.go:189: directory reads=12 exact queries=1 no legacy list, account request from credential view, or business write"
+    },
+    {
+      "test": "TestFrontendUnifiedMonitorBrowseInBrowser",
+      "log": "final-browser.jsonl.gz",
+      "value": "frontend_unified_browse_benchmark_test.go:230: monitor-unified-browse {\"LayoutCount\":41,\"ProcessTime\":0.107985,\"RecalcStyleCount\":102,\"ScriptDuration\":0.031099,\"TaskDuration\":0.07083500000000001,\"ThreadTime\":0.06955,\"Timestamp\":0.36341900000115857,\"browseGET\":20,\"domP50P95US\":[2500,3800],\"frameP50P95US\":[15600,17900],\"heapBytes\":[5022116,9068540],\"httpDuringBrowse\":{\"GET /api/inventory/targets/cpa\":10,\"GET /api/inventory/targets/sub2api\":10,\"POST /capture\":1},\"httpTotal\":{\"GET /\":1,\"GET /api/account-directory/summary\":1,\"GET /api/account-insights/settings\":1,\"GET /api/account-insights/status\":1,\"GET /api/account-quality/settings\":1,\"GET /api/account-trash/settings\":1,\"GET /api/bootstrap\":1,\"GET /api/cpa/settings\":1,\"GET /api/integration-settings/mail\":1,\"GET /api/integration-settings/proxy\":1,\"GET /api/integration-settings/sms\":1,\"GET /api/integration-settings/sub2api\":1,\"GET /api/inventory/targets/cpa\":11,\"GET /api/inventory/targets/sub2api\":10,\"GET /api/pool-monitor\":1,\"GET /api/sub2api/monitor\":1,\"GET"
+    },
+    {
+      "test": "TestFrontendAccountDirectoryInBrowser/1440",
+      "log": "first-browser.jsonl.gz",
+      "value": "frontend_account_directory_browser_test.go:189: directory reads=12 exact queries=1 no legacy list, account request from credential view, or business write"
+    },
+    {
+      "test": "TestFrontendMonitorBrowseInBrowser",
+      "log": "legacy-components-key-recheck.jsonl.gz",
+      "value": "frontend_monitor_browse_benchmark_test.go:243: monitor-browse {\"LayoutCount\":61,\"ProcessTime\":0.10499099999999999,\"RecalcStyleCount\":163,\"ScriptDuration\":0.027463,\"TaskDuration\":0.070463,\"ThreadTime\":0.070011,\"Timestamp\":0.36185200000181794,\"browseGET\":20,\"domP50P95US\":[2400,3400],\"frameP50P95US\":[16000,17200],\"heapBytes\":[2881984,5020540],\"initial\":{\"GET\":4,\"PUT\":0,\"TargetGET\":1,\"SelectorGET\":1},\"samples\":{\"Failed\":0,\"DOMUS\":[4800,2400,2200,2100,2000,1900,2200,2100,2400,2100,2300,2300,2700,2900,2600,2500,2800,2800,3400,3400],\"FrameUS\":[14500,17200,16200,15400,16500,16000,16000,15300,16500,14800,17200,14800,17000,16300,15800,15900,14700,16700,13600,16000]},\"total\":{\"GET\":24,\"PUT\":0,\"TargetGET\":21,\"SelectorGET\":1}}"
+    },
+    {
+      "test": "TestFrontendMonitorOverviewInBrowser/1440",
+      "log": "recovery-browser-recheck.jsonl.gz",
+      "value": "frontend_monitor_overview_browser_test.go:66: GET monitor=1 history CPA=2 Sub2=3 all=1 policies=3 writes=0"
+    },
+    {
+      "test": "TestFrontendMonitorOverviewInBrowser/390",
+      "log": "recovery-browser-recheck.jsonl.gz",
+      "value": "frontend_monitor_overview_browser_test.go:66: GET monitor=1 history CPA=2 Sub2=3 all=1 policies=3 writes=0"
+    },
+    {
+      "test": "TestFrontendMonitorOverviewInBrowser/320",
+      "log": "recovery-browser-recheck.jsonl.gz",
+      "value": "frontend_monitor_overview_browser_test.go:66: GET monitor=1 history CPA=2 Sub2=3 all=1 policies=3 writes=0"
+    },
+    {
+      "test": "TestFrontendMonitorOverviewInBrowser/390",
+      "log": "recovery-browser.jsonl.gz",
+      "value": "frontend_monitor_overview_browser_test.go:66: GET monitor=1 history CPA=2 Sub2=3 all=1 policies=3 writes=0"
+    },
+    {
+      "test": "TestFrontendMonitorOverviewInBrowser/320",
+      "log": "recovery-browser.jsonl.gz",
+      "value": "frontend_monitor_overview_browser_test.go:66: GET monitor=1 history CPA=2 Sub2=3 all=1 policies=3 writes=0"
+    }
+  ],
+  "issue_history": [
+    {
+      "issue": "Shared App VM fixture omitted workspace checkable selection state",
+      "class": "test_fixture",
+      "evidence": "console-initial-summary.json and console-race-initial.jsonl.gz",
+      "resolution": "Add the explicit workspace boundary contract; the 87 initially failing front-end top-level tests were rerun, leaving only the quality fixture until its focused fix. No backend failure was found in the initial full-console run."
+    },
+    {
+      "issue": "Quality composition fixture did not mark its synthetic polling result verified and submitted scopes simultaneously",
+      "class": "test_fixture",
+      "evidence": "console-recheck.jsonl.gz",
+      "resolution": "Expose verified/loaded and model the replaced quality hook single-flight boundary; assert one same-turn admission, then each settled all/selected/row scope and stale read rejection. The production hook has separate actual-hook tests."
+    },
+    {
+      "issue": "Old inventory route, table, count-bearing navigation text and exact-email button selectors",
+      "class": "test_fixture",
+      "evidence": "directory-browser.jsonl.gz and recovery-browser.jsonl.gz",
+      "resolution": "Use production accounts directory, typed credential rows, aria-busy readiness, navigation title/aria and the current exact-email label. Preserve business counters and original recovery assertions."
+    },
+    {
+      "issue": "Batch/removal mocks required inventoryRequest header spelling/cache on a directory apiFetch request",
+      "class": "test_fixture",
+      "evidence": "recovery-browser.jsonl.gz",
+      "resolution": "Use Headers case-insensitive authentication for directory reads and do not invent a cache option; private response headers and inventory endpoint assertions remain. Real apiFetch through full mocks and current validator passed 10 read scenarios; wrong tokens were still rejected."
+    },
+    {
+      "issue": "Same-monitor receipt navigation encountered the leave-page dirty draft guard",
+      "class": "product",
+      "evidence": "app-contract-recheck.txt",
+      "resolution": "Keep same-page receipt navigation under the busy guard while preserving all monitor drafts. Focused monitor tests passed."
+    },
+    {
+      "issue": "401 manual upload followed immediately by delete used an old credential revision",
+      "class": "product",
+      "evidence": "protocol-first.jsonl.gz and recovery-browser-recheck.jsonl.gz",
+      "resolution": "Revoke directory verification synchronously on reload/invalidation. Bind workspace freshness to the specific rendered directory snapshot and require the current validated GET before actions regain admission. The unchanged immediate-delete browser sequence passed, including original denied=2, saved=2, cross-page selection and key-rotation assertions. Final latest-source run is key-retry-final.jsonl.gz."
+    },
+    {
+      "issue": "Hidden/offline or error recovery could revive a getter from an older render",
+      "class": "product",
+      "evidence": "tosub2-directory-suspension-race.txt.gz",
+      "resolution": "Advance the directory evidence generation on suspension/error as well. Five targeted race groups passed, including automatic retries and proof that old getters stay false before and after the new render."
+    },
+    {
+      "issue": "Chrome helper output-pipe drain occasionally exceeded its finite exit deadline after a successful page receipt",
+      "class": "test_infrastructure",
+      "evidence": "recovery-browser.jsonl.gz, protocol-recovery-browser.jsonl.gz, legacy-components-key-recheck.jsonl.gz",
+      "resolution": "All three affected scenarios were rerun unchanged and passed. Initial failures and successful terminal page receipts remain in the archived logs; this intermittent infrastructure limitation is not reported as a product failure or silently discarded."
+    }
+  ],
+  "limitations": [
+    "Sub2API and CPA were isolated protocol fixtures, not real external services.",
+    "The old component-host browse measurement and the production unified browse measurement have different workloads; no speedup ratio is inferred from them.",
+    "Browser/package elapsed times are test durations, not application response-time benchmarks.",
+    "Full console, core package race checks, build/vet, deployment rehearsal and production 4399 acceptance have separate parent-owned evidence.",
+    "Intermittent macOS Chrome output-drain failures occurred after successful page receipts; explicit unchanged reruns passed."
+  ]
+}

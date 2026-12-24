@@ -62,7 +62,7 @@ func TestAccountInfoIsExplicitPrivateAndUsesOnlyCurrentSavedCredentials(t *testi
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" || got.Password != current.Password || got.TOTPSecret != current.TOTPSecret || got.MailAPIURL != current.MailAPIURL || got.MailRequestBody != current.MailBody || got.MailRequestMethod != "POST" || got.MailRequestHeaders["Authorization"] != current.MailHeaders["Authorization"] || got.ProxyURL != current.ProxyURL || got.CredentialSource != "secure-store" || got.TOTPStatus != "saved" {
+	if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" || got.Password != current.Password || got.TOTPSecret != current.TOTPSecret || got.MailAPIURL != current.MailAPIURL || got.MailRequestBody != current.MailBody || got.MailRequestMethod != "POST" || got.MailRequestHeaders["Authorization"] != current.MailHeaders["Authorization"] || got.ProxyURL != current.ProxyURL || got.CredentialSource != "local-store" || got.TOTPStatus != "saved" {
 		t.Fatal("account information did not use the current saved credential record")
 	}
 	for _, secret := range []string{"Old-fixture-password9!", resetAPISeed, current.PendingPassword, "UNVERIFIEDFACTOR", "unverified-uri-fixture"} {

@@ -1,0 +1,4 @@
+checked all 4,088 densities, 46284 boundary positions and shifts
+checked 2486 page windows with uneven targets, missing peer hints, appends, 2168 boundary ties
+donor example: missing 1 stream bytes before append 196605 group 1 additional opens after warm-up: fixed 0, shared budget 1017, remainder 0
+donor example: missing 780 stream bytes before append 196605 group 1 additional opens after warm-up: fixed 0, shared budget 1017, remainder 0

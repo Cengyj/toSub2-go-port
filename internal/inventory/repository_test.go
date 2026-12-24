@@ -28,11 +28,6 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	if os.Getenv("TOSUB2_INVENTORY_NATIVE") == "1" {
-		// The native Keychain test needs the actual OS user context. Its data
-		// root, key service name and derived local lock identities are unique.
-		os.Exit(m.Run())
-	}
 	os.Exit(testsupport.Run(m))
 }
 
@@ -71,7 +66,7 @@ func (p *mockNetwork) RoundTrip(*http.Request) (*http.Response, error) {
 }
 
 // The deterministic synthetic key lets a fresh test subprocess authenticate
-// the same temporary fixtures. Production uses the configured platform vault.
+// the same temporary fixtures. Production writes private plaintext files.
 type fixtureProtector struct {
 	openCalls  atomic.Int64
 	sealCalls  atomic.Int64
@@ -93,19 +88,23 @@ func (p *fixtureProtector) SealContext(ctx context.Context, id string, plain, aa
 	if _, e := rand.Read(n); e != nil {
 		return nil, e
 	}
-	return a.Seal(n, n, plain, aad), nil
+	return json.Marshal(a.Seal(n, n, plain, aad))
 }
 func (p *fixtureProtector) OpenContext(ctx context.Context, id string, ct, aad []byte) ([]byte, error) {
 	p.openCalls.Add(1)
 	if p.failOpen.Load() {
 		return nil, errors.New("failed to authenticate fixture")
 	}
-	a := fixtureAEAD()
-	n := a.NonceSize()
-	if len(ct) < n {
+	var data []byte
+	if err := json.Unmarshal(ct, &data); err != nil {
 		return nil, errors.New("bad fixture")
 	}
-	return a.Open(nil, ct[:n], ct[n:], aad)
+	a := fixtureAEAD()
+	n := a.NonceSize()
+	if len(data) < n {
+		return nil, errors.New("bad fixture")
+	}
+	return a.Open(nil, data[:n], data[n:], aad)
 }
 func setup(t *testing.T) (*Repository, *fixtureProtector) {
 	t.Helper()
@@ -291,7 +290,7 @@ func TestDuplicateImportPreservesPausedChoiceAndOriginalReceipt(t *testing.T) {
 func TestInvalidFormatsAndItemBoundaries(t *testing.T) {
 	r, _ := setup(t)
 	bad := account(1)
-	bad["credentials"].(map[string]any)["client_id"] = protocol.DefaultBPSClientID
+	bad["credentials"].(map[string]any)["client_id"] = "foreign-client"
 	conflict := account(2)
 	conflict["extra"].(map[string]any)["chatgpt_user_id"] = "someone-else"
 	illegal := account(3)
@@ -370,7 +369,11 @@ func TestImportReadbackFailurePartialAndReplay(t *testing.T) {
 	if e != nil || b.Status != "partial" || b.Results[1].Code != "STORAGE_UNAVAILABLE" || b.Results[1].Status != "save_pending" {
 		t.Fatal(b, e)
 	}
-	if _, e := r.ConfirmImport(ctx, b.Results[1].ID); !errors.Is(e, ErrMaterialMissing) {
+	first, e := r.Get(ctx, b.Results[1].ID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e := r.ConfirmImport(ctx, first.ID, first.Revision); !errors.Is(e, ErrMaterialMissing) {
 		t.Fatal(e)
 	}
 	if _, e := r.Import(ctx, "partial", []File{wrapped(account(8))}); !errors.Is(e, ErrConflict) {
@@ -386,13 +389,53 @@ func TestImportReadbackFailurePartialAndReplay(t *testing.T) {
 		t.Fatal(b, e)
 	}
 	p.failOpen.Store(false)
-	i, e := r.ConfirmImport(ctx, b.Results[0].ID)
+	pending, e := r.Get(ctx, b.Results[0].ID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	i, e := r.ConfirmImport(ctx, pending.ID, pending.Revision)
 	if e != nil || i.State != "available" || i.Code != "SAVED_AVAILABLE" || i.EnabledAt.IsZero() {
 		t.Fatal(e, i)
 	}
 	b, e = r.Batch(ctx, "confirm")
 	if e != nil || b.Results[0].Status != "saved" {
 		t.Fatal(e, b)
+	}
+}
+
+func TestImportRecoveryCannotConfirmLaterReservation(t *testing.T) {
+	r, protector := setup(t)
+	files := []File{wrapped(account(3))}
+	reserve := func(batchID string) Item {
+		t.Helper()
+		protector.failOpen.Store(true)
+		batch, err := r.Import(t.Context(), batchID, files)
+		protector.failOpen.Store(false)
+		if err != nil || len(batch.Results) != 1 || batch.Results[0].Status != "save_pending" {
+			t.Fatal("cannot stage unconfirmed import", batch.Status, err)
+		}
+		item, err := r.Get(t.Context(), batch.Results[0].ID)
+		if err != nil || item.State != "save_pending" {
+			t.Fatal("missing reservation", err)
+		}
+		return item
+	}
+	first := reserve("original-import")
+	changes, err := r.Remove(t.Context(), []Selection{{ID: first.ID, Revision: first.Revision}})
+	if err != nil || changes[0].Code != "LOCAL_REMOVED" {
+		t.Fatal(changes, err)
+	}
+	second := reserve("restored-import")
+	if _, err := r.ConfirmImport(t.Context(), first.ID, first.Revision); !errors.Is(err, ErrConflict) {
+		t.Fatal("stale recovery accepted a later import", err)
+	}
+	still, err := r.Get(t.Context(), second.ID)
+	if err != nil || still.State != "save_pending" || still.Revision != second.Revision {
+		t.Fatal("stale recovery modified the replacement reservation", err)
+	}
+	settled, err := r.ConfirmImport(t.Context(), second.ID, second.Revision)
+	if err != nil || settled.State != "available" || settled.BatchID != "restored-import" {
+		t.Fatal("current recovery could not settle the replacement", err)
 	}
 }
 func TestJournalReceiptQuarantineAndCleanup(t *testing.T) {
@@ -422,6 +465,15 @@ func TestJournalReceiptQuarantineAndCleanup(t *testing.T) {
 	}
 	restart := New(filepath.Dir(filepath.Dir(r.root)), p)
 	restart.clock = func() time.Time { return receivedAt.Add(3 * time.Hour) }
+	reader := NewMetadata(filepath.Dir(filepath.Dir(r.root)))
+	reader.writeFile = func(context.Context, string, []byte) error { t.Fatal("receipt lookup wrote a file"); return nil }
+	observed, err := reader.ReadUploadAttempt(ctx, i.ID, i.OperationID)
+	if err != nil || !observed.Intent || observed.Result.RemoteID != "42" || observed.Result.State != "accepted" {
+		t.Fatal("lost saved receipt before projecting it", observed.Result, err)
+	}
+	if unchanged, err := reader.Get(ctx, i.ID); err != nil || unchanged.State != "dispatching" || unchanged.Revision != i.Revision {
+		t.Fatal("receipt lookup changed the current item", unchanged.State, err)
+	}
 	i, e = restart.RecoverReceipt(ctx, i.ID, i.OperationID)
 	if e != nil || i.State != "accepted" || i.RemoteID != "42" || !i.UploadedAt.Equal(receivedAt) || i.UploadTimeSource != "receipt" {
 		t.Fatal(i, e)
@@ -459,22 +511,27 @@ func TestJournalReceiptQuarantineAndCleanup(t *testing.T) {
 		t.Fatal(got, e)
 	}
 }
+func returnedGrant(tokens protocol.TokenSet) func(Item) (protocol.TokenSet, error) {
+	return func(Item) (protocol.TokenSet, error) { return tokens, nil }
+}
+
 func TestRotateUsesOnlyLocalRecovery(t *testing.T) {
 	r, p := setup(t)
 	ctx := t.Context()
 	i := importItem(t, r, 1)
 	enableItem(t, r, i)
 	i = take(t, r, "refresh-op")
-	i = move(t, r, i, Update{State: "refreshing", Code: "refresh_intent"})
-	write := r.writeFile
-	r.writeFile = func(ctx context.Context, path string, data []byte) error {
-		if path == r.itemPath(i.ID) {
-			return io.ErrShortWrite
-		}
-		return write(ctx, path, data)
-	}
 	newToken := "synthetic-rotated-access"
-	_, e := r.Rotate(ctx, i.ID, i.OperationID, protocol.TokenSet{AccessToken: newToken, RefreshToken: "new-private-refresh", ExpiresIn: 3600})
+	_, e := r.Refresh(ctx, i.ID, i.OperationID, func(Item) (protocol.TokenSet, error) {
+		write := r.writeFile
+		r.writeFile = func(ctx context.Context, path string, data []byte) error {
+			if path == r.itemPath(i.ID) {
+				return io.ErrShortWrite
+			}
+			return write(ctx, path, data)
+		}
+		return protocol.TokenSet{AccessToken: newToken, RefreshToken: "new-private-refresh", ExpiresIn: 3600}, nil
+	})
 	if e == nil {
 		t.Fatal("projection failure skipped")
 	}
@@ -482,6 +539,12 @@ func TestRotateUsesOnlyLocalRecovery(t *testing.T) {
 	i, e = restart.RecoverRotation(ctx, i.ID, i.OperationID)
 	if e != nil || i.State != "claimed" || i.Generation != 2 {
 		t.Fatal(i, e)
+	}
+	if _, err := restart.Refresh(ctx, i.ID, i.OperationID, func(Item) (protocol.TokenSet, error) {
+		t.Fatal("a resumed claim invoked the one-use refresh a second time")
+		return protocol.TokenSet{}, nil
+	}); !errors.Is(err, ErrConflict) {
+		t.Fatal("completed rotation did not fence its operation", err)
 	}
 	m, _ := restart.Material(ctx, i.ID, 2)
 	x, _ := m.Account()
@@ -502,7 +565,7 @@ func TestRotateUsesOnlyLocalRecovery(t *testing.T) {
 	}
 	i = move(t, restart, i, Update{State: "dispatching", Code: "intent", Digest: hashParts("digest"), Binding: "marker"})
 	i = move(t, restart, i, Update{State: "upload_unknown", Code: "timeout"})
-	if _, e := restart.Rotate(ctx, i.ID, i.OperationID, protocol.TokenSet{AccessToken: newToken}); !errors.Is(e, ErrConflict) {
+	if _, e := restart.Refresh(ctx, i.ID, i.OperationID, returnedGrant(protocol.TokenSet{AccessToken: newToken})); !errors.Is(e, ErrConflict) {
 		t.Fatal(e)
 	}
 }
@@ -683,7 +746,6 @@ func TestReturnedRefreshCanRecoverBeforeOrAfterReceiptPublication(t *testing.T) 
 			i := importItem(t, r, 12)
 			enableItem(t, r, i)
 			i = take(t, r, "rotate")
-			i = move(t, r, i, Update{State: "refreshing", Code: "refresh_intent"})
 			// Fail the refresh-receipt seal, or the next generation's seal after
 			// its recoverable response was successfully written and read back.
 			n := p.sealCalls.Load() + 1
@@ -691,7 +753,7 @@ func TestReturnedRefreshCanRecoverBeforeOrAfterReceiptPublication(t *testing.T) 
 				n++
 			}
 			p.failSealAt.Store(n)
-			partial, e := r.Rotate(ctx, i.ID, i.OperationID, protocol.TokenSet{AccessToken: "new-synthetic-access", RefreshToken: "new-synthetic-refresh", ExpiresIn: 2000})
+			partial, e := r.Refresh(ctx, i.ID, i.OperationID, returnedGrant(protocol.TokenSet{AccessToken: "new-synthetic-access", RefreshToken: "new-synthetic-refresh", ExpiresIn: 2000}))
 			if e == nil || partial.State != "refresh_save_pending" {
 				t.Fatal(e, partial)
 			}
@@ -710,6 +772,93 @@ func TestReturnedRefreshCanRecoverBeforeOrAfterReceiptPublication(t *testing.T) 
 				t.Fatal(next, e)
 			}
 		})
+	}
+}
+
+func TestReturnedGrantSurvivesUnreadableNextGeneration(t *testing.T) {
+	r, p := setup(t)
+	ctx := t.Context()
+	i := importItem(t, r, 12)
+	i = take(t, r, "rotate")
+	nextPath := r.materialPath(i.ID, 2)
+	calls := 0
+	_, err := r.Refresh(ctx, i.ID, i.OperationID, func(Item) (protocol.TokenSet, error) {
+		calls++
+		// A pre-existing, unreadable destination must be kept intact.
+		if err := privatefile.Write(ctx, nextPath, []byte("damaged material")); err != nil {
+			t.Fatal(err)
+		}
+		return protocol.TokenSet{AccessToken: "accepted-new-access", RefreshToken: "accepted-new-refresh"}, nil
+	})
+	if err == nil {
+		t.Fatal("unreadable material was overwritten")
+	}
+	restart := New(filepath.Dir(filepath.Dir(r.root)), p)
+	if data, err := os.ReadFile(nextPath); err != nil || string(data) != "damaged material" {
+		t.Fatal("damaged material was not preserved")
+	}
+	if err := os.Rename(nextPath, filepath.Join(t.TempDir(), "damaged.json")); err != nil {
+		t.Fatal(err)
+	}
+	next, err := restart.RecoverRotation(ctx, i.ID, i.OperationID)
+	if err != nil || next.Generation != 2 || calls != 1 {
+		t.Fatal("local repair after restart lost the accepted grant", next.State, err)
+	}
+	source, err := restart.Download(ctx, i.ID, true)
+	if err != nil || !bytes.Contains(source, []byte("accepted-new-refresh")) {
+		t.Fatal("recovered grant unavailable", err)
+	}
+}
+
+func TestRefreshProjectionRenameFailureKeepsCommittedGenerationAfterRestart(t *testing.T) {
+	r, protector := setup(t)
+	ctx := t.Context()
+	i := importItem(t, r, 13)
+	source, err := r.Download(ctx, i.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i = take(t, r, "rotation-rename")
+	write := r.writeFile
+	r.writeFile = func(ctx context.Context, path string, data []byte) error {
+		if err := write(ctx, path, data); err != nil {
+			return err
+		}
+		var saved record
+		if path == r.itemPath(i.ID) && json.Unmarshal(data, &saved) == nil && saved.Item.Generation == 2 {
+			// The replacement is visible, but the writer cannot confirm its
+			// directory entry. Recovery must inspect that published generation.
+			return privatefile.ErrDurabilityUncertain
+		}
+		return nil
+	}
+	calls := 0
+	request := func(Item) (protocol.TokenSet, error) {
+		calls++
+		return protocol.TokenSet{AccessToken: "renamed-new-access", RefreshToken: "renamed-new-refresh", ExpiresIn: 3600}, nil
+	}
+	if _, err := r.Refresh(ctx, i.ID, i.OperationID, request); !errors.Is(err, ErrUncertain) {
+		t.Fatal("directory sync failure was reported as a completed refresh", err)
+	}
+	restarted := New(filepath.Dir(filepath.Dir(r.root)), protector)
+	current, err := restarted.Get(ctx, i.ID)
+	if err != nil || current.Generation != 2 || current.State != "claimed" || current.Code != "ROTATION_CONFIRMED" {
+		t.Fatal("a failed response replaced the committed new generation", current.State, current.Generation, err)
+	}
+	if _, err := restarted.Refresh(ctx, i.ID, i.OperationID, request); !errors.Is(err, ErrConflict) || calls != 1 {
+		t.Fatal("the original operation consumed another refresh token", calls, err)
+	}
+	current = move(t, restarted, current, Update{State: "available", Code: "claim_recovered"})
+	if current.Generation != 2 || current.State != "available" {
+		t.Fatal("recovery did not release the committed generation", current.State, current.Generation)
+	}
+	before, err := restarted.Download(ctx, i.ID, false)
+	if err != nil || !bytes.Equal(before, source) {
+		t.Fatal("refresh recovery changed the original source", err)
+	}
+	after, err := restarted.Download(ctx, i.ID, true)
+	if err != nil || !bytes.Contains(after, []byte("renamed-new-refresh")) {
+		t.Fatal("refresh recovery lost the current grant", err)
 	}
 }
 

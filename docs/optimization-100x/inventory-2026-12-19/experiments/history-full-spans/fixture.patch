@@ -1,0 +1,219 @@
+--- a/overflow.gotxt
++++ b/overflow.gotxt
+@@ -27,7 +27,7 @@
+ 	const epoch = 1700000000
+ 	variant := os.Getenv("OVERFLOW_VARIANT")
+ 	mode := os.Getenv("OVERFLOW_MODE")
+-	if !historyVersions || (variant != "sparse" && variant != "gap") {
++	if !historyVersions || (variant != "sparse" && variant != "spans") {
+ 		t.Fatal("expected native journal versions and a known binary")
+ 	}
+ 	if mode != "normal" && mode != "interior" && mode != "edge" && mode != "dense" {
+@@ -119,11 +119,11 @@
+ 		return u.Utime.Nano() + u.Stime.Nano()
+ 	}
+ 	var revision int
+-	var expectedGap bool
+ 	var gapGroup = -1
+ 	var streamTotal int
+ 	type sample struct {
+ 		Stage                                                              string
++		LabelBytes                                                         int
+ 		Revision, Total, Page, Returned                                    int
+ 		QueryNS, CPUNS, CommitNS                                           int64
+ 		Allocated, Mallocs, GCPause                                        uint64
+@@ -191,6 +191,29 @@
+ 			t.Fatal("unexpected coverage", stage, revision, gap, used)
+ 		}
+ 		gapGroup, streamTotal = gap, used
++		expectedGap := variant == "spans" && mode != "interior" && (mode != "edge" || revision == 0)
++		labelBytes := 0
++		if r := idx.large.ranges; r != nil {
++			sum := 0
++			for i, span := range r.spans {
++				if span.count <= 0 || span.last.time().After(span.first.time()) ||
++					i > 0 && !r.spans[i-1].last.time().After(span.first.time()) {
++					t.Fatal("invalid retained interval", stage, i)
++				}
++				sum += span.count
++			}
++			if sum != total {
++				t.Fatal("missing span members")
++			}
++			for i, ids := range r.byGroup {
++				if len(idx.large.byGroup[i]) > 0 || idx.groups[i].count > 4088 {
++					if ids.width != 0 || ids.extra != 0 || cap(ids.data) != 0 {
++						t.Fatal("unexpected labels", stage, i)
++					}
++				}
++				labelBytes += cap(ids.data)
++			}
++		}
+ 		if (idx.large.ranges != nil) != expectedGap {
+ 			t.Fatal("unexpected range presence", stage, revision, idx.large.ranges != nil)
+ 		}
+@@ -210,7 +233,7 @@
+ 			if overflowOpens != len(rows) {
+ 				t.Fatal("unexpected edge reads", stage, overflowOpens)
+ 			}
+-		case !expectedGap:
++		case !expectedGap || missing == 0 || mode == "dense":
+ 			if overflowOpens != missing+len(rows) {
+ 				t.Fatal("wrong uncovered candidate count", stage, overflowOpens, missing)
+ 			}
+@@ -219,7 +242,7 @@
+ 				t.Fatal("no useful narrowing", stage, overflowOpens)
+ 			}
+ 		}
+-		measurement := sample{Stage: stage, Revision: revision, Total: total, Page: page, Returned: len(rows),
++		measurement := sample{Stage: stage, LabelBytes: labelBytes, Revision: revision, Total: total, Page: page, Returned: len(rows),
+ 			QueryNS: elapsed.Nanoseconds(), CPUNS: cpu, CommitNS: commitNS, Allocated: b.TotalAlloc - a.TotalAlloc,
+ 			Mallocs: b.Mallocs - a.Mallocs, GCPause: b.PauseTotalNs - a.PauseTotalNs, GC: b.NumGC - a.NumGC,
+ 			Opened: overflowOpens, Bytes: overflowBytes, IndexBytes: int(historyFootprint(t, idx)), StreamBytes: used,
+@@ -255,7 +278,6 @@
+ 		order = append(order, item)
+ 		reorder()
+ 		age()
+-		expectedGap = variant == "gap" && mode == "normal"
+ 		query(stage, 1, group, commitNS)
+ 	}
+ 	query("cold", 1, -1, 0)
+--- a/run.py
++++ b/run.py
+@@ -14,7 +14,7 @@
+ import time
+ 
+ HERE=Path(__file__).resolve().parent
+-VARIANTS=('sparse','gap')
++VARIANTS=('sparse','spans')
+ MODES=('normal','interior','edge','dense')
+ REQUIRED={'run_order.go','run_ranges.go','run_ranges_test.go','run_append.go'}
+ 
+@@ -33,11 +33,12 @@
+     sub=work/'internal/replenish'
+     sub.mkdir(parents=True)
+     files=set()
+-    for patch,required in [(sparse,REQUIRED)]+([(HERE/'first-gap.patch',{'run_index.go'})] if variant=='gap' else []):
++    for patch,required in [(sparse,REQUIRED)]+([(HERE/'full-spans.patch',{'run_ranges.go'})] if variant=='spans' else []):
+         names={line[4:] for line in patch.read_text().splitlines() if line.startswith('+++ ')}
+         check(names=={'b/internal/replenish/'+s for s in required},'unexpected source files')
+         for name in sorted(required):
+-            shutil.copyfile(pkg/name,sub/name)
++            if name not in files:
++                shutil.copyfile(pkg/name,sub/name)
+             files.add(name)
+         subprocess.run(['patch','-s','-p1','-i',str(patch)],cwd=work,check=True)
+     check({f.name for f in sub.iterdir()}==files,'patch rejects')
+@@ -84,7 +85,7 @@
+     with tempfile.TemporaryDirectory(dir=out) as temp:
+         work=Path(temp)
+         env.update(HOME=temp,XDG_CACHE_HOME=temp+'/cache',TMPDIR=temp+'/')
+-        manifest=dict(append=args.append,rounds=args.rounds,sparse=digest(sparse),candidate=digest(HERE/'first-gap.patch'),
++        manifest=dict(append=args.append,rounds=args.rounds,sparse=digest(sparse),candidate=digest(HERE/'full-spans.patch'),
+                       fixture=digest(HERE/'overflow.gotxt'),variants={})
+         binaries={}
+         for variant in VARIANTS:
+@@ -118,12 +119,12 @@
+ 
+ def summary(out,replay):
+     meta=json.loads((out/'programs.json').read_text())
+-    check(meta['candidate']==digest(HERE/'first-gap.patch') and meta['fixture']==digest(HERE/'overflow.gotxt'),'source drift')
++    check(meta['candidate']==digest(HERE/'full-spans.patch') and meta['fixture']==digest(HERE/'overflow.gotxt'),'source drift')
+     sa,ga=[meta['variants'][v]['files'] for v in VARIANTS]
+-    check(set(ga)-set(sa)=={'run_index.go'} and all(ga[k]==v for k,v in sa.items()),'different fixture code')
++    check(set(ga)==set(sa) and {k for k,v in sa.items() if ga[k]!=v}=={'run_ranges.go'},'different fixture code')
+     runs=[json.loads(line) for line in (out/'raw.jsonl').read_text().splitlines()]
+     check([(r['round'],r['mode'],r['variant']) for r in runs]==list(plan(meta['rounds'])),'run schedule')
+-    check(all(a['start']<=a['end']<=b['start'] for a,b in zip(runs,runs[1:])),'process overlap')
++    check(all(r['start'] < r['end'] for r in runs) and all(a['end']<=b['start'] for a,b in zip(runs,runs[1:])),'process overlap')
+     rows=[];groups={}
+     for i in range(0,len(runs),2):
+         pair={x['variant']:x for x in runs[i:i+2]}
+@@ -141,7 +142,12 @@
+                 check(row['Total']==39219+row['Revision'] and row['QueryNS']>0 and row['Allocated']>0,'bad sample')
+                 check(row['StreamBytes']<=192*1024 and 0<row['IndexBytes']<=352*1024,'budget')
+                 check(row['Opened']>=row['Returned']>0 and row['Bytes']>0,'body count')
+-                check(row['Ranges']==(variant=='gap' and mode=='normal' and row['Revision']>0),'unexpected ranges')
++                ranged=variant=='spans' and mode!='interior' and (mode!='edge' or row['Revision']==0)
++                check(row['Ranges']==ranged,'unexpected ranges')
++                expected=512 if ranged and mode=='normal' and row['Revision']>0 else 0
++                check(row['LabelBytes']==expected,'position labels')
++                if position=='middle' and (row['Revision']==0 or mode!='normal'):
++                    check(row['Opened']==row['Returned']+row['MissingCount'],'exact or fallback coverage')
+                 check((row['CommitNS']>0)==(stage in ('first-loss','more','other')),'commit phase')
+                 record=dict(round=a['round'],mode=mode,variant=variant,position=position,**row)
+                 rows.append(record)
+@@ -160,7 +166,7 @@
+                            p50_ms=p(50),p95_ms=p(95),p99_ms=p(99),mean_ms=avg('QueryNS')/1e6,
+                            cpu_ms=avg('CPUNS')/1e6,commit_ms=avg('CommitNS')/1e6,allocated=avg('Allocated'),
+                            allocs=avg('Mallocs'),gc=avg('GC'),gc_pause_ns=avg('GCPause'),body_reads=avg('Opened'),
+-                           body_bytes=avg('Bytes'),index_bytes=avg('IndexBytes'),ops_s=n*1e9/sum(ns)))
++                           body_bytes=avg('Bytes'),index_bytes=avg('IndexBytes'),label_bytes=avg('LabelBytes'),ops_s=n*1e9/sum(ns)))
+     for name,data in [('samples',rows),('summary',table)]:
+         buf=io.StringIO(newline='')
+         writer=csv.DictWriter(buf,fieldnames=data[0].keys())
+--- a/test_overflow_summary.py
++++ b/test_overflow_summary.py
+@@ -15,10 +15,10 @@
+         tmp=tempfile.TemporaryDirectory()
+         self.addCleanup(tmp.cleanup)
+         self.root=Path(tmp.name)
+-        self.meta=dict(candidate=run.digest(run.HERE/'first-gap.patch'),fixture=run.digest(run.HERE/'overflow.gotxt'),
++        self.meta=dict(candidate=run.digest(run.HERE/'full-spans.patch'),fixture=run.digest(run.HERE/'overflow.gotxt'),
+                        append=3,rounds=2,variants={
+-                           'sparse':dict(binary='program-a',files={'fixture':'input'}),
+-                           'gap':dict(binary='program-b',files={'fixture':'input','run_index.go':'variant'})})
++                           'sparse':dict(binary='program-a',files={'fixture':'input','run_ranges.go':'baseline'}),
++                           'spans':dict(binary='program-b',files={'fixture':'input','run_ranges.go':'variant'})})
+         self.runs=[]
+         for serial,(turn,mode,variant) in enumerate(run.plan(2)):
+             samples=[]
+@@ -26,17 +26,18 @@
+             for index,stage in enumerate(run.stages(mode,3)):
+                 appended=stage in ('first-loss','more','other')
+                 revision+=int(appended)
+-                ranged=mode=='normal' and variant=='gap' and revision>0
++                ranged=variant=='spans' and mode!='interior' and (mode!='edge' or revision==0)
+                 length=39219+revision
+                 slot=0 if appended or stage=='cold' else (index-run.stages(mode,3).index(stage))
+                 page=[1,1+length//30,(length+14)//15][slot]
+                 returned=min(15,length-15*(page-1))
+-                reads=returned+(3 if ranged else 25) if revision and slot==1 else returned
++                labels=512 if ranged and mode=='normal' and revision>0 else 0
++                reads=returned+(3 if labels else 1017) if revision and slot==1 else returned
+                 samples.append(dict(Stage=stage,Revision=revision,Total=length,Page=page,Returned=returned,
+                                     QueryNS=1000,CPUNS=700,CommitNS=500 if appended else 0,Allocated=200,Mallocs=20,
+                                     GCPause=0,GC=0,Opened=reads,Bytes=reads*200,IndexBytes=204800,StreamBytes=196607 if not revision else 190000,
+                                     MissingGroup=0 if revision else -1,MissingCount=0 if not revision else 1017,
+-                                    Ranges=ranged,Digest='invented-'+str(index)))
++                                    LabelBytes=labels,Ranges=ranged,Digest='invented-'+str(index)))
+             self.runs.append(dict(round=turn,mode=mode,variant=variant,start=2*serial,end=2*serial+1,samples=samples,
+                                   binary=self.meta['variants'][variant]['binary']))
+ 
+@@ -83,7 +84,7 @@
+         self.refuse('changed program')
+ 
+     def test_extra_change(self):
+-        self.meta['variants']['gap']['files']['fixture']='unexpected revision'
++        self.meta['variants']['spans']['files']['fixture']='unexpected revision'
+         self.refuse('different fixture code')
+ 
+     def test_budget(self):
+@@ -94,8 +95,16 @@
+         self.runs[3]['samples'][4]['Ranges']=True
+         self.refuse('unexpected ranges')
+ 
++    def test_redundant_labels(self):
++        self.runs[1]['samples'][0]['LabelBytes']=512
++        self.refuse('position labels')
++
++    def test_dense_fallback(self):
++        self.runs[7]['samples'][6]['Opened']-=1
++        self.refuse('exact or fallback coverage')
++
+     def test_more_reads(self):
+-        self.runs[1]['samples'][6]['Opened']+=100
++        self.runs[1]['samples'][6]['Opened']+=2000
+         self.refuse('higher inner-page candidate count')
+ 
+     def test_claimed_gain_missing(self):

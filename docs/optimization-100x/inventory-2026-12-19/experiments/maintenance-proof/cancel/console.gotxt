@@ -1,0 +1,58 @@
+package console
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestAuditCancelledPauseReadback(t *testing.T) {
+	s := newManualInventoryTestServer(t)
+	const resource = "/api/maintenance"
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	r := httptest.NewRequestWithContext(ctx, "POST", resource, strings.NewReader(`{"enabled":true,"revision":0}`))
+	r.Host = "127.0.0.1"
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("X-Console-Token", "test")
+	reply := httptest.NewRecorder()
+	s.Handler().ServeHTTP(reply, r)
+	var failure struct {
+		Code        string
+		Outcome     string
+		Maintenance maintenanceStatus
+	}
+	if reply.Code != 503 || json.Unmarshal(reply.Body.Bytes(), &failure) != nil ||
+		failure.Code != "MAINTENANCE_UNAVAILABLE" || failure.Outcome != "failed" {
+		t.Fatal("missing cancellation failure", reply.Code, failure.Code)
+	}
+	check := func(step string, s maintenanceStatus, revision int64, confirmed bool) {
+		t.Helper()
+		t.Logf("%s enabled=%t revision=%d uncertain=%t drained=%t", step, s.Enabled, s.Revision, s.Uncertain, s.Drained)
+		if !s.Enabled || s.Revision != revision || s.Uncertain == confirmed || s.Drained != confirmed {
+			t.Error("unexpected maintenance readback", step)
+		}
+	}
+	check("cancelled", failure.Maintenance, 0, false)
+	for i := range 2 {
+		var s1 maintenanceStatus
+		w := frontendRequest(s, http.MethodGet, resource, nil, "test")
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &s1) != nil {
+			t.Fatal("readback failed", i)
+		}
+		check("read", s1, 0, false)
+	}
+	deny := frontendRequest(s, http.MethodPost, "/api/inventory/targets/cpa/observe", map[string]any{}, "test")
+	if deny.Code != 503 || !strings.Contains(deny.Body.String(), "MAINTENANCE_ACTIVE") {
+		t.Fatal("write admitted")
+	}
+	reply = frontendRequest(s, http.MethodPost, resource, map[string]any{"enabled": true, "revision": 0}, "test")
+	var settled maintenanceStatus
+	if reply.Code != 200 || json.Unmarshal(reply.Body.Bytes(), &settled) != nil {
+		t.Fatal("confirmation failed")
+	}
+	check("confirmed", settled, 1, true)
+}

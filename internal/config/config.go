@@ -53,9 +53,6 @@ type Config struct {
 	SentinelSDKURL             string
 	ShutdownTimeoutMS          int
 	WindowsService             bool
-	ImportLegacyCredentials    string `json:"-"`
-	CredentialEmailsFile       string `json:"-"`
-	CredentialImportRequested  bool   `json:"-"`
 }
 
 func Default() Config {
@@ -124,8 +121,6 @@ func Parse(args []string) (Config, error) {
 	fs.StringVar(&cfg.AuthTLSProfile, "auth-tls-profile", cfg.AuthTLSProfile, "exact Go tls-client profile for script authentication (default chrome146)")
 	fs.StringVar(&cfg.SentinelSDKURL, "sentinel-sdk-url", cfg.SentinelSDKURL, "trusted Sentinel SDK loader (HTTPS or local test server)")
 	fs.BoolVar(&cfg.WindowsService, "windows-service", false, "run under Windows Service Control Manager")
-	fs.StringVar(&cfg.ImportLegacyCredentials, "import-legacy-credentials", "", "offline import from an explicitly selected legacy macOS credential directory")
-	fs.StringVar(&cfg.CredentialEmailsFile, "credential-emails-file", "", "authorized emails as a legacy job-meta JSON file or one email per line")
 	registerCLIFlags(fs, &cfg.CLI)
 	fs.IntVar(&cfg.ProxyMaxAttempts, "proxy-max-attempts", cfg.ProxyMaxAttempts, "maximum proxy connection attempts")
 	fs.IntVar(&cfg.SameProxyRetries, "connection-retries", cfg.SameProxyRetries, "additional same-proxy connection retries (default 2: 3 requests total)")
@@ -141,20 +136,10 @@ func Parse(args []string) (Config, error) {
 		if f.Name == "proxy-max-attempts" {
 			cfg.ProxyMaxAttemptsSet = true
 		}
-		if f.Name == "import-legacy-credentials" || f.Name == "credential-emails-file" {
-			cfg.CredentialImportRequested = true
-		}
+
 	})
 	if cfg.CLI.Help {
 		cfg.WindowsService = false
-		return cfg, nil
-	}
-	if cfg.CredentialImportEnabled() {
-		if err := cfg.ValidateCredentialImport(); err != nil {
-			return Config{}, err
-		}
-		// This command never listens or contacts an account service. Unrelated
-		// deployment/network defaults must not force it into normal startup.
 		return cfg, nil
 	}
 	if err := cfg.CLI.Validate(); err != nil {

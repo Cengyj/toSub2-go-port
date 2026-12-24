@@ -23,18 +23,19 @@ const STAGES = {
   ready: "执行环境已就绪",
   queued: "任务已加入队列",
   login: "正在登录账号",
-  bps_login: "正在使用 BPS 登录授权",
-  bps_continue: "正在继续 BPS 授权",
   legacy_session_start: "正在建立登录会话",
   legacy_bound_transport: "连接会话已就绪，开始账号登录",
   legacy_challenge: "正在处理网站验证",
   security_check: "正在进行网站安全验证",
   password: "验证账号密码",
+  password_login_select: "确认可用的密码登录方式",
+  password_login_switch: "已切换密码登录",
+  password_login_unavailable: "当前会话只提供邮箱验证，正在继续",
   password_add: "正在添加密码",
   password_add_starting: "准备添加密码",
   password_recovered: "已确认并恢复保存的密码",
   email_otp: "验证邮箱验证码",
-  email_otp_requested: "已请求新的邮箱验证码",
+  email_otp_requested: "登录服务要求邮箱验证",
   email_otp_rejected: "邮箱验证码未通过，请输入新验证码或重新发送",
   email_verified: "邮箱验证已完成",
   totp: "验证 2FA 验证码",
@@ -104,6 +105,7 @@ const PHASES = {
   ...Object.fromEntries(Object.entries(OPERATION_STAGES).map(([stage, detail]) => [stage, detail.phase])),
   legacy_session_start: "建立连接", legacy_bound_transport: "建立连接",
   login: "账号登录", password: "账号登录", email_otp: "账号登录", email_otp_requested: "账号登录",
+  password_login_select: "账号登录", password_login_switch: "账号登录", password_login_unavailable: "账号登录",
   email_otp_rejected: "账号登录", totp: "登录验证", mfa_otp: "登录验证", mfa_code_rejected: "登录验证",
   totp_reset_identity: "核对账号身份", totp_login_complete: "登录成功", totp_reset_read: "读取 2FA",
   totp_reset_state: "判断 2FA 状态", totp_reset_initial_enroll: "尝试设置 2FA",
@@ -311,8 +313,8 @@ async function copyText(value) {
   if (!copied) throw new Error("浏览器未允许复制，请展开原始记录后手动复制");
 }
 
-export function JobLogs({ token, jobId, job, archiveId = "" }) {
-  const current = useJobLogPages({ token, jobId, archiveId, job });
+export function JobLogs({ token, jobId, job, archiveId = "", active = true }) {
+  const current = useJobLogPages({ token, jobId, archiveId, job, active });
   const [filter, setFilter] = useState("progress");
   const [scope, setScope] = useState(archiveId ? "history" : "current");
   const [followLatest, setFollowLatest] = useState(true);

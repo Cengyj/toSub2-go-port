@@ -433,7 +433,7 @@ export function describeJob(job = {}) {
   const workflowDetails = workflowErrors.join("\n\n");
   if (recovery && terminal && !localCompletion && !totpView.settling) add("totp-manual", "需人工处理", "2FA 修改结果未确认，自动登录和再次修改仍暂停。", "warning", "account", "ShieldCheck");
   if (totpView.settling) add("totp-active-owner", "同账号 2FA 流程", totpView.hint, "info", "account", "ShieldCheck");
-  if (localCompletion && job.totpResetStatus === "unknown") add("totp-confirmed-recovery", "本地记录待收尾", "已有受保护的激活确认材料；旧修改状态尚未收尾，仅按当前证据完成本地保存，不重复远端修改。", "warning", "account", "ShieldCheck");
+  if (localCompletion && job.totpResetStatus === "unknown") add("totp-confirmed-recovery", "本地记录待收尾", "已有本地保存的激活确认材料；旧修改状态尚未收尾，仅按当前证据完成本地保存，不重复远端修改。", "warning", "account", "ShieldCheck");
   else if (totpView.active && job.totpResetStatus === "unknown") add("totp-uncertain", "2FA 结果待核实", "本次修改结果尚未确认，保护仍生效；保留已有证据，不重复修改。", "warning", "current", "ShieldCheck");
   if (workflowDetails) {
     const http = workflowDetails.match(/\bHTTP(?:\s+status)?\s*[:=]?\s*(\d{3})\b/i)?.[1];
@@ -460,6 +460,20 @@ export function describeJob(job = {}) {
     if (operation.type !== "complete_2fa") add("logout", "退出设备", job.logoutAllDevicesError);
   }
   if (passwordAction && operationStatus !== "succeeded") add("password", "添加密码", job.passwordAddError);
+  const waitingForEmail = !terminal && job.status === "email_otp" && status.code === "email_otp";
+  if (!blocked && !workflow && terminal && status.code === "operation_failed" && operationError.startsWith("PASSWORD_LOGIN_UNAVAILABLE:")) {
+    summary = "未进入密码登录，已停止" + (job.canDownload ? "，已有授权文件仍可下载" : "");
+  }
+  const stoppedAtEmail = !blocked && !workflow && job.stage === "email_otp"
+    && ["operation_canceled", "operation_interrupted"].includes(status.code);
+  if (waitingForEmail && (!text(job.prompt) || text(job.prompt) === "Email OTP (r=resend, q=quit)")) {
+    summary = "登录服务要求邮箱验证码";
+  }
+  if (stoppedAtEmail) summary += "，停在邮箱验证步骤";
+  if (waitingForEmail || stoppedAtEmail) {
+    add("email-verification", "邮箱验证", "为什么需要邮箱验证码？", "info", "current", "Mail",
+      "账号管理会新建登录会话，不沿用浏览器的登录状态。即使已保存密码和 2FA，登录服务仍可能要求验证邮箱。邮箱验证码来自邮件，不能用验证器的动态码代替。");
+  }
   if (!terminal && job.status === "email_otp") add("mail", "自动收码", job.mailApiError, "warning", "current", "Mail");
   if (phoneActive) {
     add("phone", "手机验证", job.phoneError);
@@ -587,7 +601,7 @@ export function describeBatchSubmission(result = {}, operation = "账号操作")
 
 export function describeUpload(result = {}, { running = false, error = "", target = "sub2api" } = {}) {
   const targetName = uploadTargetLabel(target);
-  if (running) return { label: `正在同步 ${targetName}`, tone: "active", icon: "LoaderCircle", spinning: true, text: target === "cpa" ? "正在推送 CPA 授权文件，同名文件将更新" : "正在检查已有账号并同步授权" };
+  if (running) return { label: `正在同步 ${targetName}`, tone: "active", icon: "LoaderCircle", spinning: true, text: target === "cpa" ? "正在推送 CPA 授权文件" : "正在检查已有账号并同步授权" };
   const counts = result.result || result;
   const count = (value) => Number.isFinite(Number(value)) ? Math.max(0, Math.floor(Number(value))) : 0;
   const created = count(counts.created), updated = count(counts.updated);
@@ -619,7 +633,19 @@ export function describeUpload(result = {}, { running = false, error = "", targe
   const hasRecoveryCount = target !== "cpa" && Object.prototype.hasOwnProperty.call(counts, "recovery_unconfirmed");
   const recoveryIncomplete = hasRecoveryCount ? unconfirmed > 0 : target !== "cpa" && hasSuccessCount && updated > 0 && completed < created + updated;
   const parts = target === "cpa" ? [`确认推送 ${completed} 条`] : [`新增 ${created} 条`, `更新 ${updated} 条`];
-  if (restored) parts.push(`已恢复 ${restored} 个账号的状态`);
+  if (restored) parts.push(`已清除 ${restored} 个账号的错误`);
+  let schedulingWarning = false;
+  if (target !== "cpa" && Object.hasOwn(counts, "scheduling_off")) {
+    const off = count(counts.scheduling_off), on = count(counts.scheduling_on);
+    const missing = Math.max(0, updated - unconfirmed - on - off);
+    if (off) parts.push(`${off} 个账号的调度开关关闭`);
+    if (on && (restored || off || missing)) parts.push(`${on} 个账号的调度开关开启`);
+    if (missing) parts.push(`${missing} 个账号的调度开关状态未核实`);
+    schedulingWarning = off > 0 || (restored > 0 && missing > 0);
+  } else if (restored) {
+    parts.push("调度开关状态未核实");
+    schedulingWarning = true;
+  }
   if (target !== "cpa" && !unconfirmed && (hasSuccessCount && completed !== created + updated || completed && !created && !updated)) parts.push(`确认完成 ${completed} 条`);
   if (unconfirmed) parts.push(`${unconfirmed} 个账号的状态待核实`);
   else if (recoveryIncomplete) parts.push("授权已更新，状态恢复未完成");
@@ -637,6 +663,6 @@ export function describeUpload(result = {}, { running = false, error = "", targe
     : incomplete ? (completed ? "部分同步未完成" : recoveryIncomplete ? "授权已更新 · 状态恢复未完成" : "同步未完成")
     : completed ? (skipped ? "同步完成 · 有跳过" : "同步已完成")
     : skipped ? "已跳过 · 未执行同步" : "同步结果待确认";
-  const tone = uncertain || incomplete || result.inventoryNotice || !completed && !skipped ? "warning" : skipped ? (completed ? "warning" : "neutral") : "success";
+  const tone = uncertain || incomplete || result.inventoryNotice || schedulingWarning || !completed && !skipped ? "warning" : skipped ? (completed ? "warning" : "neutral") : "success";
   return { label, tone, icon: tone === "success" ? "CheckCircle2" : "CircleAlert", spinning: false, text: parts.join("，") };
 }

@@ -43,23 +43,19 @@ func TestAccountModelsCommonChoicesRespectLiveEntriesAndExplicitDenials(t *testi
 	}
 }
 
-func TestAccountModelsCommonChoicesStaySeparateFromEmptyCatalogAndBPSPermissions(t *testing.T) {
-	for _, method := range []string{AuthorizationMethodChatGPT, AuthorizationMethodBPS} {
+func TestAccountModelsCommonChoicesStaySeparateFromEmptyCatalog(t *testing.T) {
+	for _, method := range []string{AuthorizationMethodChatGPT, ""} {
 		t.Run(method, func(t *testing.T) {
 			creds := insightTestCredentials()
 			creds.AuthorizationMethod = method
 			client := &InsightsClient{Transport: insightFixtureDoer(func(context.Context, transport.Request) (*transport.Response, error) {
-				return insightResponse(200, `{"models":[],"allowed":true,"model_catalog":{"models":[]}}`), nil
+				return insightResponse(200, `{"models":[]}`), nil
 			})}
 			catalog, err := client.Models(t.Context(), creds)
 			if err != nil || len(catalog.Models) != 0 || catalog.Message == "" {
 				t.Fatal("empty account catalog was replaced with preset permissions", err)
 			}
-			if method == AuthorizationMethodBPS {
-				if len(catalog.SuggestedModels) != 0 {
-					t.Fatal("Codex common choices bypassed BPS access discovery")
-				}
-			} else if len(catalog.SuggestedModels) != 8 || catalog.SuggestedModels[0].ID != "gpt-6.1-sol" {
+			if len(catalog.SuggestedModels) != 8 || catalog.SuggestedModels[0].ID != "gpt-6.1-sol" {
 				t.Fatal("Codex common choices were not returned independently")
 			}
 		})

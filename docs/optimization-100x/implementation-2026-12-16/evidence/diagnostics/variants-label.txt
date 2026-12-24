@@ -1,0 +1,3 @@
+commit-only snapshot: unchanged_document=true unchanged_total=true changed_warning=true
+one rule reversed: 54/54 pages including ties and both scopes, 15/15 HTTP rows. No HTTP or UI production overlay.
+one presentation label: 2 variants x 15 records, one GET, identical wire and journal hashes.

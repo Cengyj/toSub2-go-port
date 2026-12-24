@@ -13,8 +13,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-
-	"tosub2-go-port/internal/protocol"
 )
 
 func scopedResult(action string, id int, message string) map[string]any {
@@ -33,6 +31,8 @@ func scopedResult(action string, id int, message string) map[string]any {
 func TestScopedDispatchSendsOneGrantAndConfirmsEachAction(t *testing.T) {
 	first := uploadFixtureAccount("one@example.test", "first-access")
 	second := uploadFixtureAccount("two@example.test", "second-access")
+	first["name"] = "oauth---one@example.test"
+	second["name"] = "previous display name"
 	first["concurrency"], first["priority"], first["auto_pause_on_expired"] = 0, 0, false
 	first["extra"].(map[string]any)["openai_request_timezone"] = "America/Los_Angeles"
 	first["extra"].(map[string]any)["leaked_option"] = "private-extension"
@@ -71,11 +71,17 @@ func TestScopedDispatchSendsOneGrantAndConfirmsEachAction(t *testing.T) {
 		}
 		switch i {
 		case 1:
+			if body["name"] != "one@example.test" {
+				t.Error("new account name must be the grant email")
+			}
 			if content["access_token"] != "first-access" || content["chatgpt_user_id"] != "first-member" || content["expires_at"] != "2035-01-02T00:00:00Z" || body["auto_pause_on_expired"] != false || body["concurrency"] != float64(0) || body["priority"] != float64(0) || !reflect.DeepEqual(body["credential_extras"], map[string]any{"model_mapping": map[string]any{"a": "b"}}) {
 				t.Error("lost configured identity or explicit setting")
 			}
 			writeUploadFixture(t, w, scopedResult("created", 12, ""))
 		case 2:
+			if body["name"] != "two@example.test" {
+				t.Error("updated account name must be the grant email")
+			}
 			if content["access_token"] != "second-access" {
 				t.Error("mismatched credential")
 			}
@@ -166,7 +172,7 @@ func TestScopedImportUnknownOrRejectedStopsSequence(t *testing.T) {
 }
 
 func TestScopedImportPreflightAndOwnershipAreCheckedBeforeSend(t *testing.T) {
-	for _, test := range []string{"wps-bps", "conflicting-claims", "invalid-expiry", "ownership", "revalidation", "unknown-source-multiplier"} {
+	for _, test := range []string{"foreign-client", "conflicting-claims", "invalid-expiry", "ownership", "revalidation", "unknown-source-multiplier"} {
 		t.Run(test, func(t *testing.T) {
 			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -178,8 +184,8 @@ func TestScopedImportPreflightAndOwnershipAreCheckedBeforeSend(t *testing.T) {
 			second := uploadFixtureAccount("two@example.test", "two")
 			cfg := Config{BaseURL: server.URL, APIKey: testScopedKey}
 			switch test {
-			case "wps-bps":
-				second["credentials"].(map[string]any)["client_id"] = protocol.DefaultBPSClientID
+			case "foreign-client":
+				second["credentials"].(map[string]any)["client_id"] = "foreign-client"
 			case "conflicting-claims":
 				second["credentials"].(map[string]any)["client_id"] = "client"
 				second["extra"].(map[string]any)["client_id"] = "another"

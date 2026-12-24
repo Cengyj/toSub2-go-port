@@ -99,7 +99,7 @@ func TestScheduledInspectionRequiresUniqueInScopeIdentity(t *testing.T) {
 	} {
 		bad := row
 		change(&bad)
-		if err := x.svc.recordAutoInspections(t.Context(), "cpa", x.c, items, Summary{Complete: true, At: now, Records: []remote.Record{bad}}); err != nil {
+		if err := x.svc.recordInspections(t.Context(), "cpa", x.c, items, Summary{Complete: true, At: now, Records: []remote.Record{bad}}, true); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -108,7 +108,7 @@ func TestScheduledInspectionRequiresUniqueInScopeIdentity(t *testing.T) {
 		{Complete: false, At: now, Records: []remote.Record{row}},
 		{Complete: true, At: now.Add(-time.Hour), Records: []remote.Record{row}},
 	} {
-		if err := x.svc.recordAutoInspections(t.Context(), "cpa", x.c, items, summary); err != nil {
+		if err := x.svc.recordInspections(t.Context(), "cpa", x.c, items, summary, true); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -117,7 +117,7 @@ func TestScheduledInspectionRequiresUniqueInScopeIdentity(t *testing.T) {
 	}
 	row.ObservedAt = now.Add(-time.Hour)
 	o := Summary{Complete: true, At: now, Records: []remote.Record{row}}
-	if err := x.svc.recordAutoInspections(t.Context(), "cpa", x.c, items, o); err != nil {
+	if err := x.svc.recordInspections(t.Context(), "cpa", x.c, items, o, true); err != nil {
 		t.Fatal(err)
 	}
 	if got := readInspection(t, x.svc, first); got == nil || got.State != remote.Stale || !got.LastProblemAt.IsZero() {
@@ -166,12 +166,12 @@ func TestRedactedInspectionNeedsReceiptAndRecordsOnlyUncertainty(t *testing.T) {
 	obs := Summary{Complete: true, At: now, IdentitiesRedacted: true}
 	for _, broken := range [][]remote.Record{{}, {row, row}, {{RemoteID: "8", Binding: "another", InScope: true}}, {{RemoteID: "9", Binding: item.Binding, InScope: true}}} {
 		obs.Records = broken
-		if err := x.svc.recordAutoInspections(t.Context(), "sub2api", x.c, []inventory.Item{item}, obs); err != nil || readInspection(t, x.svc, item) != nil {
+		if err := x.svc.recordInspections(t.Context(), "sub2api", x.c, []inventory.Item{item}, obs, true); err != nil || readInspection(t, x.svc, item) != nil {
 			t.Fatal("ambiguous record acquired a scheduled inspection", err)
 		}
 	}
 	obs.Records = []remote.Record{row}
-	if err := x.svc.recordAutoInspections(t.Context(), "sub2api", x.c, []inventory.Item{item}, obs); err != nil {
+	if err := x.svc.recordInspections(t.Context(), "sub2api", x.c, []inventory.Item{item}, obs, true); err != nil {
 		t.Fatal(err)
 	}
 	if got := readInspection(t, x.svc, item); got == nil || !got.ObservedAt.Equal(now) || got.Reason != "scoped_grant_redacted" || got.State != remote.Unknown || !got.LastProblemAt.IsZero() {

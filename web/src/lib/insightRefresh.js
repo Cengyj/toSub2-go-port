@@ -38,7 +38,8 @@ export function validateInsightRefreshStatus(data, selectionRequested) {
     && value.total === value.eligible + value.queued + value.active + value.coolingDown + value.unavailable
     && (value.nextAllowedAt === undefined || typeof value.nextAllowedAt === "string" && Number.isFinite(Date.parse(value.nextAllowedAt)));
   if (!data || typeof data.enabled !== "boolean" || typeof data.automatic !== "boolean"
-    || !aggregate(data.refresh) || selectionRequested && !aggregate(data.selection)) {
+    || data.refreshAvailable !== undefined && typeof data.refreshAvailable !== "boolean"
+    || data.refreshAvailable !== false && !aggregate(data.refresh) || selectionRequested && !aggregate(data.selection)) {
     throw new Error("账号查询状态响应不完整，暂不能提交刷新；请重新核对状态。");
   }
   return data;
@@ -68,7 +69,7 @@ export function describeInsightRefreshControl({ selected = false, selectionCount
   if (selected && selectionCount === 0) return blocked("unavailable", "请先选择要刷新用量的账号。");
   if (selected && selectionCount > 1000) return blocked("unavailable", "一次最多选择 1000 个账号，请减少选择后重试。");
   if (!token) return blocked("unavailable", "控制台尚未连接，请等待连接恢复。");
-  if (!configured) return blocked("unavailable", "请先确认并启用账号查询配置。");
+  if (!configured) return blocked("unavailable", "请先确认账号查询配置。");
   if (configurationPending) return blocked("unavailable", "账号查询配置正在保存或尚待核实，请先完成配置核对。");
   if (!online) return blocked("unknown", "浏览器已离线，联网后将自动重新核对查询状态。");
   if (pending === "submitting" || actionBusy) return blocked("submitting", "正在提交查询操作，请勿重复点击。", true, "正在提交…");

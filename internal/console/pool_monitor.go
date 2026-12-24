@@ -3,54 +3,78 @@ package console
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"time"
 
+	"tosub2-go-port/internal/accountlock"
+	"tosub2-go-port/internal/authmaterial"
 	"tosub2-go-port/internal/privatefile"
-	"tosub2-go-port/internal/store"
+	"tosub2-go-port/internal/replenish"
 	"tosub2-go-port/internal/sub2api"
 )
 
-// This file is the only authority for automatic monitoring rules. The two
-// integrations retain connection settings and their own check history.
+// Versions 1 and 2 retain the account policy as the top-level fields. In v3
+// those fields project the selected target's rules for compatibility. Its
+// independent policies and the shared enabled bit drive the only scheduler.
 type poolMonitorSettings struct {
-	Version           int      `json:"version"`
-	Revision          int64    `json:"revision"`
-	Target            string   `json:"target"`
-	Enabled           bool     `json:"enabled"`
-	ExcludedPlanTypes []string `json:"excludedPlanTypes"`
-	IntervalMinutes   int      `json:"intervalMinutes"`
-	CooldownMinutes   int      `json:"cooldownMinutes"`
+	Version                 int                             `json:"version"`
+	Revision                int64                           `json:"revision"`
+	Target                  string                          `json:"target"`
+	Enabled                 bool                            `json:"enabled"`
+	ExcludedPlanTypes       []string                        `json:"excludedPlanTypes"`
+	IntervalMinutes         int                             `json:"intervalMinutes"`
+	CooldownMinutes         int                             `json:"cooldownMinutes"`
+	Mode                    string                          `json:"mode,omitempty"`
+	InventoryTarget         string                          `json:"inventoryTarget,omitempty"`
+	InventoryTargetRevision int64                           `json:"inventoryTargetRevision,omitempty"`
+	InventoryPolicies       map[string]replenish.Policy     `json:"inventoryPolicies,omitempty"`
+	AutomationPolicies      map[string]poolAutomationPolicy `json:"automationPolicies,omitempty"`
+	LegacyConfiguration     []byte                          `json:"legacyConfiguration,omitempty"`
 }
 
 var (
 	errPoolMonitorInactive = errors.New("所选服务尚未启用或连接不可用，请先保存巡检配置")
 	errPoolMonitorBusy     = errors.New("巡检正在进行，请稍后查看结果")
+	errPoolMonitorChanged  = errors.New("号池监控文件已变化、无法核实或正在写入，本次未覆盖原文件")
 )
 
 type poolMonitorGate struct {
-	Target  string
-	Enabled bool
+	Target   string
+	Enabled  bool
+	Mode     string
+	Unified  bool
+	Pipeline bool
 }
 
 // An existing authoritative file must contain the complete schema. Defaults
 // are reserved for a missing-file migration, never for partial/corrupt JSON.
 func (p *poolMonitorSettings) UnmarshalJSON(data []byte) error {
 	var value struct {
-		Version           *int      `json:"version"`
-		Revision          *int64    `json:"revision"`
-		Target            *string   `json:"target"`
-		Enabled           *bool     `json:"enabled"`
-		ExcludedPlanTypes *[]string `json:"excludedPlanTypes"`
-		IntervalMinutes   *int      `json:"intervalMinutes"`
-		CooldownMinutes   *int      `json:"cooldownMinutes"`
+		Version                 *int                       `json:"version"`
+		Revision                *int64                     `json:"revision"`
+		Target                  *string                    `json:"target"`
+		Enabled                 *bool                      `json:"enabled"`
+		ExcludedPlanTypes       *[]string                  `json:"excludedPlanTypes"`
+		IntervalMinutes         *int                       `json:"intervalMinutes"`
+		CooldownMinutes         *int                       `json:"cooldownMinutes"`
+		Mode                    *string                    `json:"mode"`
+		InventoryTarget         *string                    `json:"inventoryTarget"`
+		InventoryTargetRevision *int64                     `json:"inventoryTargetRevision"`
+		InventoryPolicies       map[string]json.RawMessage `json:"inventoryPolicies"`
+		AutomationPolicies      map[string]json.RawMessage `json:"automationPolicies"`
+		LegacyConfiguration     []byte                     `json:"legacyConfiguration"`
 	}
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
+	if err := authmaterial.DecodeMetadata(data, &value); err != nil {
+		return err
+	}
 	if err := d.Decode(&value); err != nil {
 		return err
 	}
@@ -58,15 +82,65 @@ func (p *poolMonitorSettings) UnmarshalJSON(data []byte) error {
 		return errors.New("incomplete shared pool monitor configuration")
 	}
 	*p = poolMonitorSettings{Version: *value.Version, Revision: *value.Revision, Target: *value.Target, Enabled: *value.Enabled, ExcludedPlanTypes: *value.ExcludedPlanTypes, IntervalMinutes: *value.IntervalMinutes, CooldownMinutes: *value.CooldownMinutes}
+	if p.Version == 2 || p.Version == 3 {
+		if p.Version == 2 && value.Mode == nil || value.InventoryTarget == nil || value.InventoryTargetRevision == nil || len(value.InventoryPolicies) != 2 {
+			return errors.New("incomplete unified monitor configuration")
+		}
+		p.InventoryTarget, p.InventoryTargetRevision = *value.InventoryTarget, *value.InventoryTargetRevision
+		if value.Mode != nil {
+			p.Mode = *value.Mode
+		}
+		p.InventoryPolicies = make(map[string]replenish.Policy, 2)
+		for _, target := range []string{"sub2api", "cpa"} {
+			policy, err := decodeUnifiedInventoryPolicy(value.InventoryPolicies[target])
+			if err != nil {
+				return err
+			}
+			p.InventoryPolicies[target] = policy
+		}
+		if p.Version == 3 {
+			if value.Mode != nil || len(value.AutomationPolicies) != 2 {
+				return errors.New("incomplete pipeline monitor configuration")
+			}
+			p.AutomationPolicies = make(map[string]poolAutomationPolicy, 2)
+			for _, target := range []string{"sub2api", "cpa"} {
+				policy, err := decodePoolAutomationPolicy(value.AutomationPolicies[target])
+				if err != nil {
+					return err
+				}
+				p.AutomationPolicies[target] = policy
+			}
+			p.LegacyConfiguration = bytes.Clone(value.LegacyConfiguration)
+		} else if value.AutomationPolicies != nil || len(value.LegacyConfiguration) != 0 {
+			return errors.New("version 2 cannot contain pipeline policy fields")
+		}
+	} else if value.Mode != nil || value.InventoryTarget != nil || value.InventoryTargetRevision != nil || value.InventoryPolicies != nil {
+		return errors.New("version 1 cannot contain unified policy fields")
+	}
+	if p.Version == 1 && (value.AutomationPolicies != nil || len(value.LegacyConfiguration) != 0) {
+		return errors.New("version 1 cannot contain pipeline policy fields")
+	}
 	return nil
 }
 
 func (p poolMonitorSettings) clone() poolMonitorSettings {
 	p.ExcludedPlanTypes = append([]string{}, p.ExcludedPlanTypes...)
+	p.LegacyConfiguration = bytes.Clone(p.LegacyConfiguration)
+	if p.AutomationPolicies != nil {
+		original := p.AutomationPolicies
+		p.AutomationPolicies = make(map[string]poolAutomationPolicy, len(original))
+		for target, policy := range original {
+			p.AutomationPolicies[target] = policy.clone()
+		}
+	}
+	p.InventoryPolicies = maps.Clone(p.InventoryPolicies)
 	return p
 }
 func (p *poolMonitorSettings) normalize() error {
-	if p.Version != 1 || p.Revision < 0 || p.Revision >= 1<<53-1 || p.Target != "sub2api" && p.Target != "cpa" {
+	if p.Version == 3 {
+		return p.normalizePipeline()
+	}
+	if p.Version != 1 && p.Version != 2 || p.Revision < 0 || p.Revision >= 1<<53-1 || p.Target != "sub2api" && p.Target != "cpa" {
 		return errors.New("号池监控配置无效，请重新读取并保存")
 	}
 	options := cpaMonitorOptions{ExcludedPlanTypes: p.ExcludedPlanTypes, IntervalMinutes: p.IntervalMinutes, CooldownMinutes: p.CooldownMinutes}
@@ -74,24 +148,91 @@ func (p *poolMonitorSettings) normalize() error {
 		return errors.New("巡检间隔须为 1 到 1440 分钟，重登冷却须为 0 到 1440 分钟的整数，0 表示不限制冷却；排除套餐须为有效选项")
 	}
 	p.ExcludedPlanTypes = options.ExcludedPlanTypes
+	if p.Version == 2 {
+		if p.Mode != "accounts" && p.Mode != "inventory" || p.InventoryTargetRevision < 0 || p.InventoryTargetRevision >= 1<<53-1 ||
+			p.InventoryTarget != "" && p.InventoryTarget != "cpa" && p.InventoryTarget != "sub2api" ||
+			p.InventoryTarget == "" && (p.InventoryTargetRevision != 0 || p.Mode == "inventory") || len(p.InventoryPolicies) != 2 {
+			return errors.New("监控模式或凭证策略目标无效，请重新读取后保存")
+		}
+		for _, target := range []string{"sub2api", "cpa"} {
+			policy, ok := p.InventoryPolicies[target]
+			if !ok || replenish.ValidateUnifiedPolicy(target, policy) != nil {
+				return errors.New("凭证策略快照无法确认，请核对后重新保存")
+			}
+		}
+	}
 	return nil
 }
 func (s *Server) poolMonitorFile() string {
 	return filepath.Join(s.cfg.OutputRoot, "pool-monitor.json")
 }
+func (s *Server) readPoolMonitor() ([]byte, error) {
+	if s.cfg.OutputRoot == "" {
+		return nil, errMonitorInterlock
+	}
+	path := s.poolMonitorFile()
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errMonitorInterlock
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		// Once observed, a vanished file is not a fresh installation.
+		return nil, errMonitorInterlock
+	}
+	defer file.Close()
+	current, err := file.Stat()
+	if err != nil || !os.SameFile(info, current) || privatefile.Verify(file) != nil {
+		return nil, errMonitorInterlock
+	}
+	// Schema 3 may also retain the byte-exact former authority (base64 in
+	// JSON), including whitespace. Leave room for that bounded legacy copy.
+	data, err := privatefile.ReadSized(file, current.Size(), 256<<10, nil)
+	after, statErr := os.Lstat(path)
+	if err != nil || statErr != nil || !os.SameFile(current, after) {
+		return nil, errMonitorInterlock
+	}
+	return data, nil
+}
+
+// Only exact bytes already checked on load or written by this instance
+// can be reused. Checking the revision alone misses same-version edits.
+func (s *Server) confirmedPoolMonitorData() ([]byte, error) {
+	if s.poolMonitorDigest == nil {
+		return nil, errPoolMonitorChanged
+	}
+	data, err := s.readPoolMonitor()
+	if err != nil || sha256.Sum256(data) != *s.poolMonitorDigest {
+		return nil, errPoolMonitorChanged
+	}
+	return data, nil
+}
+
+func (s *Server) poolMonitorFileMatches() bool {
+	_, err := s.confirmedPoolMonitorData()
+	return err == nil
+}
 func (s *Server) poolMonitorAllows(target string) bool {
 	gate := s.poolMonitorGate.Load()
 	// A nil gate is only used by standalone integration fixtures. NewServer
 	// installs a closed gate before loading either integration or its job policy.
-	return gate == nil || gate.Enabled && gate.Target == target
+	return gate == nil || !gate.Pipeline && gate.Enabled && gate.Mode != "inventory" && gate.Target == target
 }
 func (s *Server) initializePoolMonitor() {
-	s.poolMonitorError, s.poolMonitorUncertain = "", false
+	s.poolSnapshot.Store(nil)
+	s.poolMonitorError, s.poolMonitorUncertain, s.poolMonitorDigest = "", false, nil
+	s.poolMonitorSchemaKnown = false
 	p := poolMonitorSettings{Version: 1, Target: "sub2api", ExcludedPlanTypes: []string{}, IntervalMinutes: 5, CooldownMinutes: 5}
-	var saved poolMonitorSettings
-	err := (&store.Store{Root: s.cfg.OutputRoot}).ReadJSON(context.Background(), "pool-monitor.json", &saved)
+	data, err := s.readPoolMonitor()
 	if err == nil {
-		p = saved
+		// A readable but malformed authority still has an identity. Never
+		// treat it as a fresh installation or recover from standalone policies.
+		digest := sha256.Sum256(data)
+		s.poolMonitorDigest = &digest
+		err = json.Unmarshal(data, &p)
 	}
 	if s.cfg.OutputRoot == "" || errors.Is(err, os.ErrNotExist) {
 		// Prefer the sole previously enabled integration. If both were enabled,
@@ -109,21 +250,38 @@ func (s *Server) initializePoolMonitor() {
 		p.IntervalMinutes = max(1, min(1440, p.IntervalMinutes))
 		p.CooldownMinutes = max(0, min(1440, p.CooldownMinutes))
 		err = p.normalize()
+		s.poolMonitorSchemaKnown = err == nil
 		if err == nil && s.cfg.OutputRoot != "" {
-			err = s.writePoolMonitor(context.Background(), p)
+			err = s.writePoolMonitor(context.Background(), p, true)
 		}
 	} else if err == nil {
 		err = p.normalize()
+		s.poolMonitorSchemaKnown = err == nil
+		if err == nil && p.Version >= 2 {
+			// Confirm a visible replacement after a previous process could not
+			// confirm directory durability. Never activate it merely on read.
+			err = privatefile.SyncDirectory(s.cfg.OutputRoot)
+		}
 	}
 	if err != nil {
-		p = poolMonitorSettings{Version: 1, Target: "sub2api", ExcludedPlanTypes: []string{}, IntervalMinutes: 5, CooldownMinutes: 5}
-		s.poolMonitorError = "号池监控配置无法确认，自动巡检已暂停；请核对后重新保存"
+		if !s.poolMonitorSchemaKnown {
+			version := 1
+			if p.Version == 2 || p.Version == 3 {
+				version = p.Version
+			}
+			p = poolMonitorSettings{Version: version, Mode: "accounts", Target: "sub2api", ExcludedPlanTypes: []string{}, IntervalMinutes: 5, CooldownMinutes: 5}
+		}
+		s.poolMonitorError = "号池监控配置无法确认，自动任务已暂停；请核对 pool-monitor.json 的完整性与权限，必要时恢复完整备份后重启"
 		s.poolMonitorUncertain = errors.Is(err, privatefile.ErrDurabilityUncertain)
 	}
 	s.poolMonitor = p
+	if s.poolMonitorSchemaKnown {
+		s.inferLegacyMonitorMode()
+	}
+	s.publishPoolSnapshotLocked()
 	_ = s.applyPoolMonitorLocked()
 }
-func (s *Server) writePoolMonitor(ctx context.Context, p poolMonitorSettings) error {
+func (s *Server) writePoolMonitor(ctx context.Context, p poolMonitorSettings, create bool) error {
 	if s.cfg.OutputRoot == "" {
 		return errors.New("missing output root")
 	}
@@ -131,17 +289,52 @@ func (s *Server) writePoolMonitor(ctx context.Context, p poolMonitorSettings) er
 	if err != nil {
 		return err
 	}
+	data = append(data, '\n')
+	id, err := accountlock.DirectoryIdentity(s.cfg.OutputRoot)
+	if err != nil {
+		return errPoolMonitorChanged
+	}
+	unlock, err := accountlock.Acquire("https://pool-monitor-policy.invalid", id)
+	if err != nil {
+		return errPoolMonitorChanged
+	}
+	defer unlock()
+	if create {
+		if _, err := os.Lstat(s.poolMonitorFile()); !errors.Is(err, os.ErrNotExist) {
+			return errPoolMonitorChanged
+		}
+	} else if !s.poolMonitorFileMatches() {
+		return errPoolMonitorChanged
+	}
 	write := s.poolMonitorWrite
 	if write == nil {
 		write = privatefile.Write
 	}
-	return write(ctx, s.poolMonitorFile(), append(data, '\n'))
+	err = write(ctx, s.poolMonitorFile(), data)
+	if err != nil && !errors.Is(err, privatefile.ErrDurabilityUncertain) {
+		return err
+	}
+	digest := sha256.Sum256(data)
+	s.poolMonitorDigest = &digest
+	if !s.poolMonitorFileMatches() {
+		return privatefile.ErrDurabilityUncertain
+	}
+	return err
+}
+
+// The account directory still displays exclusions per service. Keep each
+// service's rules in its own view, even while the other target is selected.
+func (p poolMonitorSettings) repairSettings(target string) poolAutomationPolicy {
+	if a, ok := p.AutomationPolicies[target]; p.Version == 3 && ok {
+		return a
+	}
+	return poolAutomationPolicy{ExcludedPlanTypes: p.ExcludedPlanTypes, CooldownMinutes: p.CooldownMinutes}
 }
 
 // poolMonitorMu serializes policy commits and service connection commits.
 // Admission closes before either engine changes, so no intermediate policy
 // permits both destinations or a stale automatic upload.
-func (s *Server) applyPoolMonitorLocked() error {
+func (s *Server) applyPoolMonitorLocked(wake ...bool) error {
 	s.monitorMu.Lock()
 	defer s.monitorMu.Unlock()
 	s.cpaMu.Lock()
@@ -150,27 +343,64 @@ func (s *Server) applyPoolMonitorLocked() error {
 		return errors.New("巡检正在进行，请等待结束后保存配置")
 	}
 	s.poolMonitorGate.Store(&poolMonitorGate{})
-	s.updateAutoRepairPolicy()
-	s.updateCPAAutoRepairPolicyLocked()
 	p := s.poolMonitor
-	enabled := p.Enabled && s.poolMonitorError == "" && !s.poolMonitorUncertain
+	confirmed := s.poolMonitorError == "" && !s.poolMonitorUncertain
+	enabled := p.Version != 3 && p.Enabled && p.Mode != "inventory" && confirmed
 	mc := s.monitor.Configuration()
 	cfg := s.monitorConfig
-	cfg.ExcludedPlanTypes = append([]string{}, p.ExcludedPlanTypes...)
+	sub2Rules := p.repairSettings("sub2api")
+	cfg.ExcludedPlanTypes = append([]string{}, sub2Rules.ExcludedPlanTypes...)
 	mc.Enabled = enabled && p.Target == "sub2api" && cfg.BaseURL != "" && cfg.APIKey != "" && !s.monitorUncertain
-	mc.ExcludedPlanTypes = append([]string{}, p.ExcludedPlanTypes...)
-	mc.Interval, mc.Cooldown = time.Duration(p.IntervalMinutes)*time.Minute, time.Duration(p.CooldownMinutes)*time.Minute
+	mc.ExcludedPlanTypes = append([]string{}, sub2Rules.ExcludedPlanTypes...)
+	mc.Cooldown = time.Duration(sub2Rules.CooldownMinutes) * time.Minute
+	if p.Version < 3 {
+		mc.Interval = monitorDuration("SUB2API_MONITOR_INTERVAL_MS", time.Duration(p.IntervalMinutes)*time.Minute, time.Second)
+	}
 	mc.CooldownConfigured = true
 	if err := s.monitor.ConfigureRuntime(sub2api.New(cfg), mc, s.monitorHooks(cfg)); err != nil {
 		return err
 	}
 	s.monitorConfig = cfg
-	s.cpa.cpaMonitorOptions = cpaMonitorOptions{MonitorEnabled: enabled && p.Target == "cpa", ExcludedPlanTypes: append([]string{}, p.ExcludedPlanTypes...), IntervalMinutes: p.IntervalMinutes, CooldownMinutes: p.CooldownMinutes}
+	cpaRules := p.repairSettings("cpa")
+	s.cpa.MonitorEnabled = enabled && p.Target == "cpa"
+	s.cpa.ExcludedPlanTypes = append([]string{}, cpaRules.ExcludedPlanTypes...)
+	s.cpa.CooldownMinutes = cpaRules.CooldownMinutes
+	// Only the v1/v2 schedulers consume the connection's legacy timer. V3
+	// intervals can exceed the one-day limit of cpa-settings.json.
+	if p.Version < 3 {
+		s.cpa.IntervalMinutes = p.IntervalMinutes
+	}
 	s.monitorNextCheckAt, s.cpaMonitor.nextCheckAt = nil, nil
-	s.poolMonitorGate.Store(&poolMonitorGate{Target: p.Target, Enabled: enabled})
+	gate := &poolMonitorGate{Target: p.Target, Enabled: enabled, Mode: p.Mode, Unified: p.Version >= 2, Pipeline: p.Version == 3}
+	if p.Version == 3 {
+		gate.Enabled = p.Enabled && confirmed
+	}
+	if p.Mode == "inventory" {
+		gate.Target, gate.Enabled = p.InventoryTarget, confirmed
+		if p.Version == 2 {
+			policy := p.InventoryPolicies[p.InventoryTarget]
+			gate.Enabled = confirmed && (policy.Enabled || policy.CleanupEnabled)
+		}
+	}
+	// Legacy inventory and account policies can select different targets.
+	// Apply the connection veto to the engine actually being published.
+	if gate.Target == "sub2api" && s.monitorUncertain {
+		gate.Enabled = false
+	}
+	s.poolMonitorGate.Store(gate)
 	s.updateAutoRepairPolicy()
 	s.updateCPAAutoRepairPolicyLocked()
 	s.jobs.InvalidateQueuedAutoRepairs()
+	if len(wake) == 0 || wake[0] {
+		s.wakePoolMonitorSchedulers()
+	}
+	return nil
+}
+
+func (s *Server) wakePoolMonitorSchedulers() {
+	if s.poolPipeline != nil {
+		s.poolPipeline.Wake()
+	}
 	select {
 	case s.monitorWake <- struct{}{}:
 	default:
@@ -179,7 +409,6 @@ func (s *Server) applyPoolMonitorLocked() error {
 	case s.cpaMonitor.wake <- struct{}{}:
 	default:
 	}
-	return nil
 }
 func (s *Server) publicPoolMonitorState() map[string]any {
 	s.poolMonitorMu.Lock()
@@ -187,17 +416,32 @@ func (s *Server) publicPoolMonitorState() map[string]any {
 	return s.publicPoolMonitorStateLocked()
 }
 func (s *Server) publicPoolMonitorStateLocked() map[string]any {
-	p := s.poolMonitor.clone()
+	p := s.poolMonitor
+	p.ExcludedPlanTypes = append([]string{}, p.ExcludedPlanTypes...)
 	state := s.publicMonitorState()
 	cpaState := s.publicCPAMonitorState()
-	sub2Configured := state["configured"]
-	if p.Target == "cpa" {
+	// The selected view reuses cpaState below. Capture its own revision
+	// before publishing the independent monitor policy revision on that map.
+	cpaRevision := cpaState["revision"]
+	sub2Summary, cpaSummary := monitorTargetSummary(state), monitorTargetSummary(cpaState)
+	viewTarget := p.Target
+	if p.Version < 3 && p.Mode == "inventory" && (p.InventoryTarget == "cpa" || p.InventoryTarget == "sub2api") {
+		viewTarget = p.InventoryTarget
+	}
+	if viewTarget == "cpa" {
 		state = cpaState
 	}
 	state["target"], state["revision"], state["enabled"] = p.Target, p.Revision, p.Enabled
 	state["excludedPlanTypes"], state["intervalMinutes"], state["cooldownMinutes"] = p.ExcludedPlanTypes, p.IntervalMinutes, p.CooldownMinutes
-	state["cpaRevision"] = cpaState["revision"]
-	state["targets"] = map[string]any{"sub2api": map[string]any{"configured": sub2Configured}, "cpa": map[string]any{"configured": cpaState["configured"]}}
+	state["cpaRevision"] = cpaRevision
+	state["version"], state["mode"] = p.Version, p.Mode
+	state["inventoryTarget"], state["inventoryTargetRevision"] = p.InventoryTarget, p.InventoryTargetRevision
+	state["targets"] = map[string]any{"sub2api": sub2Summary, "cpa": cpaSummary}
+	safety, view := s.monitorViewLocked(context.Background())
+	state["safety"] = safety
+	if safety.Reason != "" {
+		state["nextCheckAt"] = nil
+	}
 	if _, ok := state["configurationError"]; !ok {
 		state["configurationError"] = ""
 	}
@@ -209,24 +453,13 @@ func (s *Server) publicPoolMonitorStateLocked() map[string]any {
 		state["running"] = true
 	}
 	state["uncertain"] = s.poolMonitorUncertain || state["uncertain"] == true
+	s.addPipelineEditorStateLocked(state, sub2Summary, cpaSummary, view)
+	if s.poolPipeline != nil {
+		state["pipeline"] = s.poolPipeline.Status()
+	}
 	return state
 }
 
-type poolMonitorRequest struct {
-	Revision          *int64    `json:"revision"`
-	Target            *string   `json:"target"`
-	Enabled           *bool     `json:"enabled"`
-	ExcludedPlanTypes *[]string `json:"excludedPlanTypes"`
-	IntervalMinutes   *int      `json:"intervalMinutes"`
-	CooldownMinutes   *int      `json:"cooldownMinutes"`
-}
-
-func (p *poolMonitorRequest) UnmarshalJSON(data []byte) error {
-	type body poolMonitorRequest
-	d := json.NewDecoder(bytes.NewReader(data))
-	d.DisallowUnknownFields()
-	return d.Decode((*body)(p))
-}
 func (s *Server) poolMonitorAPI(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/api/pool-monitor":
@@ -246,170 +479,28 @@ func (s *Server) poolMonitorAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.checkPoolMonitor(w, r)
+	case "/api/pool-monitor/resolve":
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", "POST")
+			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		s.resolvePoolPipeline(w, r)
+	case "/api/pool-monitor/runs/clear":
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", "POST")
+			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		s.clearPoolHistory(w, r)
+	case "/api/pool-monitor/runs":
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", "GET")
+			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		s.poolPipelineHistory(w, r)
 	default:
 		writeError(w, http.StatusNotFound, "unknown pool monitor route")
 	}
-}
-func (s *Server) savePoolMonitor(w http.ResponseWriter, r *http.Request) {
-	var req poolMonitorRequest
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	if req.Revision == nil || req.Target == nil || req.Enabled == nil || req.ExcludedPlanTypes == nil || req.IntervalMinutes == nil || req.CooldownMinutes == nil {
-		writeError(w, http.StatusBadRequest, "号池监控需要当前版本、目标、开关、套餐规则及执行间隔")
-		return
-	}
-	s.poolMonitorMu.Lock()
-	defer s.poolMonitorMu.Unlock()
-	fail := func(status int, msg string, unknown bool) {
-		state := s.publicPoolMonitorStateLocked()
-		state["error"], state["outcome"], state["uncertain"] = msg, "failed", unknown
-		if unknown {
-			state["outcome"] = "unknown"
-		}
-		writeJSON(w, status, state)
-	}
-	if s.poolMonitorChecking {
-		fail(http.StatusConflict, "巡检正在进行，请等待结束后保存配置", false)
-		return
-	}
-	if *req.Revision != s.poolMonitor.Revision {
-		fail(http.StatusConflict, "号池监控配置已更新，请重新读取后保存", false)
-		return
-	}
-	p := poolMonitorSettings{Version: 1, Revision: *req.Revision + 1, Target: *req.Target, Enabled: *req.Enabled, ExcludedPlanTypes: *req.ExcludedPlanTypes, IntervalMinutes: *req.IntervalMinutes, CooldownMinutes: *req.CooldownMinutes}
-	if err := p.normalize(); err != nil {
-		fail(http.StatusBadRequest, err.Error(), false)
-		return
-	}
-	previousGate := s.poolMonitorGate.Load()
-	s.poolMonitorGate.Store(&poolMonitorGate{})
-	s.monitorMu.Lock()
-	s.cpaMu.Lock()
-	running := s.monitor.Running() || s.monitorCheckActive || s.cpaMonitor.running
-	configured := s.monitorConfig.BaseURL != "" && s.monitorConfig.APIKey != "" && !s.monitorUncertain
-	if p.Target == "cpa" {
-		configured = s.cpaConfiguredLocked()
-	}
-	s.cpaMu.Unlock()
-	s.monitorMu.Unlock()
-	if running {
-		s.poolMonitorGate.Store(previousGate)
-		fail(http.StatusConflict, "巡检正在进行，请等待结束后保存配置", false)
-		return
-	}
-	if p.Enabled && !configured {
-		s.poolMonitorGate.Store(previousGate)
-		fail(http.StatusBadRequest, "请先保存所选服务的管理地址和管理密钥", false)
-		return
-	}
-	// Close automatic admission while replacing the single policy file. Checks
-	// synchronize through the integration locks and recheck this gate.
-	s.monitorMu.Lock()
-	s.updateAutoRepairPolicy()
-	s.monitorMu.Unlock()
-	s.cpaMu.Lock()
-	s.updateCPAAutoRepairPolicyLocked()
-	s.cpaMu.Unlock()
-	err := s.writePoolMonitor(r.Context(), p)
-	uncertain := errors.Is(err, privatefile.ErrDurabilityUncertain)
-	if err != nil && !uncertain {
-		s.poolMonitorGate.Store(previousGate)
-		s.monitorMu.Lock()
-		s.updateAutoRepairPolicy()
-		s.monitorMu.Unlock()
-		s.cpaMu.Lock()
-		s.updateCPAAutoRepairPolicyLocked()
-		s.cpaMu.Unlock()
-		fail(http.StatusInternalServerError, "号池监控保存失败，原配置保留", false)
-		return
-	}
-	s.poolMonitor = p
-	s.poolMonitorUncertain = uncertain
-	s.poolMonitorError = ""
-	if uncertain {
-		s.poolMonitorError = "号池监控已替换但持久化未确认，自动巡检已暂停；请核对后重新保存"
-	}
-	if err := s.applyPoolMonitorLocked(); err != nil {
-		s.poolMonitorError = "号池监控已保存但运行策略未确认，自动巡检已暂停；请重新读取后保存"
-		s.poolMonitorGate.Store(&poolMonitorGate{})
-		fail(http.StatusServiceUnavailable, s.poolMonitorError, true)
-		return
-	}
-	if uncertain {
-		fail(http.StatusServiceUnavailable, s.poolMonitorError, true)
-		return
-	}
-	writeJSON(w, http.StatusOK, s.publicPoolMonitorStateLocked())
-}
-func (s *Server) checkPoolMonitor(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Revision *int64 `json:"revision"`
-	}
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	s.poolMonitorMu.Lock()
-	p := s.poolMonitor
-	if req.Revision == nil || *req.Revision != p.Revision || !p.Enabled || s.poolMonitorError != "" || s.poolMonitorUncertain || s.poolMonitorChecking {
-		state := s.publicPoolMonitorStateLocked()
-		s.poolMonitorMu.Unlock()
-		state["error"] = "请重新读取并保存已启用的巡检配置后再检查"
-		state["outcome"] = "failed"
-		writeJSON(w, http.StatusConflict, state)
-		return
-	}
-	s.monitorMu.Lock()
-	s.cpaMu.Lock()
-	running := s.monitorCheckActive || s.monitor.Running() || s.cpaMonitor.running
-	configured := s.monitorConfig.BaseURL != "" && s.monitorConfig.APIKey != "" && !s.monitorUncertain
-	if p.Target == "cpa" {
-		configured = s.cpaConfiguredLocked()
-	}
-	s.cpaMu.Unlock()
-	s.monitorMu.Unlock()
-	if running || !configured {
-		state := s.publicPoolMonitorStateLocked()
-		s.poolMonitorMu.Unlock()
-		message := errPoolMonitorInactive.Error()
-		if running {
-			message = errPoolMonitorBusy.Error()
-		}
-		state["error"], state["outcome"], state["uncertain"] = message, "failed", false
-		writeJSON(w, http.StatusConflict, state)
-		return
-	}
-	s.poolMonitorChecking = true
-	s.poolMonitorMu.Unlock()
-	var err error
-	if p.Target == "cpa" {
-		_, err = s.cpaMonitorCheck(r.Context())
-	} else {
-		_, err = s.monitorCheck(r.Context(), "manual")
-	}
-	s.poolMonitorMu.Lock()
-	s.poolMonitorChecking = false
-	state := s.publicPoolMonitorStateLocked()
-	s.poolMonitorMu.Unlock()
-	if err != nil {
-		for _, known := range []error{errPoolMonitorInactive, errPoolMonitorBusy, errCPAMonitorDisabled, errCPAMonitorBusy} {
-			if errors.Is(err, known) {
-				state["error"], state["outcome"], state["uncertain"] = known.Error(), "failed", false
-				writeJSON(w, http.StatusConflict, state)
-				return
-			}
-		}
-		state["error"] = "本次巡检未完成，请读取状态核对结果"
-		if errors.Is(err, errCPAMonitorChanged) {
-			// Earlier accounts may already have entered the queue.
-			state["error"] = errCPAMonitorChanged.Error()
-			state["outcome"], state["uncertain"] = "unknown", true
-			writeJSON(w, http.StatusConflict, state)
-			return
-		}
-		state["outcome"], state["uncertain"] = "unknown", true
-		writeJSON(w, http.StatusBadGateway, state)
-		return
-	}
-	writeJSON(w, http.StatusOK, state)
 }

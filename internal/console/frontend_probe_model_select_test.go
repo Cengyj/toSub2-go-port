@@ -151,7 +151,7 @@ catalogCalls[1].resolve({models:[{id:"second-model",displayName:"Second",reasoni
 catalog=renderModels();assert(catalog.loaded&&!catalog.loading&&catalog.models.length===1&&catalog.models[0].id==="second-model"&&catalog.suggestedModels.length===1&&catalog.suggestedModels[0].id==="gpt-6.1-sol","current account directory and suggestions did not stay separate");
 catalog.reload();renderModels();
 `)
-	frontendPollingRun(t, vm, `assert(catalogCalls.length===3,"explicit model reload did not issue exactly one read");catalogCalls[2].resolve({models:[],source:"bps-access",fetchedAt:"2026-11-05T00:01:00Z"});`)
+	frontendPollingRun(t, vm, `assert(catalogCalls.length===3,"explicit model reload did not issue exactly one read");catalogCalls[2].resolve({models:[],source:"codex-models",fetchedAt:"2026-11-05T00:01:00Z"});`)
 	frontendPollingRun(t, vm, `
 catalog=renderModels();assert(catalog.loaded&&catalog.models.length===0&&catalog.suggestedModels.length===0&&!catalog.error,"empty directory fabricated a model from global settings or kept old suggestions");catalog.reload();renderModels();
 `)

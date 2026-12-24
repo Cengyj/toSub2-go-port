@@ -37,7 +37,7 @@ func TestCPAMonitorPolicySavePreservesConnectionAndUploadParameters(t *testing.T
 	if err := json.Unmarshal(w.Body.Bytes(), &state); err != nil {
 		t.Fatal(err)
 	}
-	if state["revision"] != float64(2) || state["enabled"] != true || state["configured"] != true || state["intervalMinutes"] != float64(15) || state["cooldownMinutes"] != float64(30) || state["credentialPersistence"] != "secure" || state["configurationError"] != "" {
+	if state["revision"] != float64(2) || state["enabled"] != true || state["configured"] != true || state["intervalMinutes"] != float64(15) || state["cooldownMinutes"] != float64(30) || state["credentialPersistence"] != "plaintext" || state["configurationError"] != "" {
 		t.Fatal("policy response lost monitor fields", state)
 	}
 	if strings.Contains(w.Body.String(), "private-policy-canary") || strings.Contains(w.Body.String(), "adminApiKey") || strings.Contains(w.Body.String(), remote.URL) || calls.Load() != 0 {

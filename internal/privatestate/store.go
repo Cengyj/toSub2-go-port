@@ -1,5 +1,6 @@
-// Package privatestate provides encrypted, durable JSON operation evidence.
-// Registries contain protection capabilities only, never plaintext or Cookies.
+// Package privatestate provides private, durable JSON operation evidence.
+// Production stores use readable JSON and reject old encrypted records.
+// Registries contain storage capabilities only, never operation data or Cookies.
 package privatestate
 
 import (
@@ -24,11 +25,13 @@ const Format = "tosub2-private-state"
 const Schema = 1
 const MaxPlaintextBytes int64 = 1 << 20
 
-var ErrProtectionRequired = errors.New("private state protector is required; refusing plaintext fallback")
+var ErrProtectionRequired = errors.New("private state storage is required")
 var ErrInvalidState = errors.New("invalid private state")
 
-// Binding is authenticated with the ciphertext. Identity is a SHA-256 digest,
-// never an account email. A zero Binding denotes a legacy plaintext JSON file.
+// Binding identifies the purpose, account and operation of a stored document.
+// Plaintext stores check its structure and path without claiming cryptographic
+// integrity. Identity is a SHA-256 digest, never an account email.
+// A zero Binding denotes an unwrapped JSON file.
 type Binding struct {
 	Schema    int    `json:"schema"`
 	Purpose   string `json:"purpose"`
@@ -39,7 +42,7 @@ type Binding struct {
 type envelope struct {
 	Format string `json:"private_state"`
 	Binding
-	Ciphertext []byte `json:"ciphertext"`
+	Payload json.RawMessage `json:"payload"`
 }
 
 type registration struct {
@@ -74,7 +77,7 @@ func Identity(identity string) string {
 	return hex.EncodeToString(digest[:])
 }
 
-// Require prevents plaintext writes below root even when registration fails.
+// Require prevents unbound writes below root even when registration fails.
 // Production configures this before restoring jobs or constructing a runner.
 func Require(root string) error { return defaultRegistry.Require(root) }
 func Register(root string, protector credentials.StateProtector) error {
@@ -97,7 +100,7 @@ func (r *Registry) Require(root string) error {
 	return nil
 }
 
-// Register is safe to repeat for a root and does no keychain I/O. A subsequent
+// Register is safe to repeat for a root and does no external storage I/O. A subsequent
 // registration replaces that root's capability for future operations. Require
 // remains sticky. A nil or typed-nil protector is rejected without panicking.
 func (r *Registry) Register(root string, protector credentials.StateProtector) error {
@@ -227,8 +230,8 @@ func (r *Registry) WriteJSON(ctx context.Context, path, purpose, identity, opera
 		return fmt.Errorf("%w: purpose, identity and operation are required", ErrInvalidState)
 	}
 	binding := Binding{Schema: Schema, Purpose: purpose, Identity: Identity(identity), Operation: operation}
-	// Never overwrite unreadable sealed evidence (including a missing key).
-	// Legacy plaintext is validated and can migrate on the next normal write.
+	// Never overwrite unreadable evidence, including unsupported encrypted data.
+	// Unwrapped JSON is validated and gains a binding on the next normal write.
 	_, old, err := r.ReadJSONWithBinding(ctx, path, purpose, MaxPlaintextBytes)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -236,11 +239,15 @@ func (r *Registry) WriteJSON(ctx context.Context, path, purpose, identity, opera
 	if err == nil && old.Schema != 0 && old.Identity != binding.Identity {
 		return fmt.Errorf("%w: existing state identity differs", ErrInvalidState)
 	}
-	ciphertext, err := entry.protector.SealContext(ctx, binding.Identity, plain, authenticatedData(binding, root, path))
+	stored, err := entry.protector.SealContext(ctx, binding.Identity, plain, authenticatedData(binding, root, path))
 	if err != nil {
 		return err
 	}
-	sealed, err := json.MarshalIndent(envelope{Format: Format, Binding: binding, Ciphertext: ciphertext}, "", "  ")
+	if !json.Valid(stored) {
+		return fmt.Errorf("%w: invalid storage payload", ErrInvalidState)
+	}
+	document := envelope{Format: Format, Binding: binding, Payload: stored}
+	sealed, err := json.MarshalIndent(document, "", "  ")
 	if err != nil {
 		return errors.New("private state envelope encoding failed")
 	}
@@ -277,8 +284,9 @@ func (r *Registry) ReadJSONWithBinding(ctx context.Context, path, purpose string
 	if maxBytes <= 0 || maxBytes > MaxPlaintextBytes {
 		maxBytes = MaxPlaintextBytes
 	}
-	// GCM and two base64 layers need more room than the decoded JSON limit.
-	data, err := readPrivate(path, maxBytes*2+16384)
+	// Readable JSON indentation needs more room than the decoded JSON limit,
+	// which is enforced again after opening.
+	data, err := readPrivate(path, maxBytes*4+16384)
 	if err != nil {
 		return nil, Binding{}, err
 	}
@@ -286,19 +294,26 @@ func (r *Registry) ReadJSONWithBinding(ctx context.Context, path, purpose string
 	if json.Unmarshal(data, &marker) != nil || marker == nil {
 		return nil, Binding{}, fmt.Errorf("%w: malformed JSON object", ErrInvalidState)
 	}
+	if _, encrypted := marker["ciphertext"]; encrypted {
+		return nil, Binding{}, fmt.Errorf("%w: encrypted state is unsupported", ErrInvalidState)
+	}
 	_, sealed := marker["private_state"]
 	if !sealed {
-		// Broken envelope metadata must never downgrade to a legacy payload.
-		if _, suspicious := marker["ciphertext"]; suspicious {
+		// Broken envelope metadata must never downgrade to an unwrapped payload.
+		if _, suspicious := marker["payload"]; suspicious {
 			return nil, Binding{}, fmt.Errorf("%w: missing envelope marker", ErrInvalidState)
 		}
 		if int64(len(data)) > maxBytes {
-			return nil, Binding{}, fmt.Errorf("%w: legacy state exceeds maximum size", ErrInvalidState)
+			return nil, Binding{}, fmt.Errorf("%w: unwrapped state exceeds maximum size", ErrInvalidState)
 		}
 		return data, Binding{}, nil
 	}
 	var decoded envelope
-	if json.Unmarshal(data, &decoded) != nil || decoded.Format != Format || decoded.Schema != Schema || decoded.Purpose != purpose || len(decoded.Identity) != 64 || decoded.Operation == "" || len(decoded.Ciphertext) == 0 {
+	if json.Unmarshal(data, &decoded) != nil {
+		return nil, Binding{}, fmt.Errorf("%w: invalid envelope binding", ErrInvalidState)
+	}
+	validPayload := len(decoded.Payload) != 0 && string(decoded.Payload) != "null"
+	if decoded.Format != Format || decoded.Schema != Schema || decoded.Purpose != purpose || len(decoded.Identity) != 64 || decoded.Operation == "" || !validPayload {
 		return nil, Binding{}, fmt.Errorf("%w: invalid envelope binding", ErrInvalidState)
 	}
 	if _, err := hex.DecodeString(decoded.Identity); err != nil {
@@ -307,15 +322,15 @@ func (r *Registry) ReadJSONWithBinding(ctx context.Context, path, purpose string
 	if entry.protector == nil {
 		return nil, Binding{}, ErrProtectionRequired
 	}
-	plain, err := entry.protector.OpenContext(ctx, decoded.Identity, decoded.Ciphertext, authenticatedData(decoded.Binding, root, path))
+	plain, err := entry.protector.OpenContext(ctx, decoded.Identity, decoded.Payload, authenticatedData(decoded.Binding, root, path))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, Binding{}, fmt.Errorf("%w: key unavailable for existing state", ErrProtectionRequired)
+			return nil, Binding{}, fmt.Errorf("%w: storage unavailable for existing state", ErrProtectionRequired)
 		}
 		return nil, Binding{}, err
 	}
 	if int64(len(plain)) > maxBytes || !json.Valid(plain) {
-		return nil, Binding{}, fmt.Errorf("%w: invalid decrypted JSON", ErrInvalidState)
+		return nil, Binding{}, fmt.Errorf("%w: invalid stored JSON", ErrInvalidState)
 	}
 	return plain, decoded.Binding, nil
 }

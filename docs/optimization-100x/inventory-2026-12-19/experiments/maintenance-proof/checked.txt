@@ -1,0 +1,56 @@
+before
+PASS cmd/tosub2 TestRefreshRecoveryRejectsChangedSourceOrBinding
+PASS cmd/tosub2 TestRefreshRecoveryRejectsChangedSourceOrBinding/auth-origin
+PASS cmd/tosub2 TestRefreshRecoveryRejectsChangedSourceOrBinding/client
+PASS cmd/tosub2 TestRefreshRecoveryRejectsChangedSourceOrBinding/email
+PASS cmd/tosub2 TestRefreshRecoveryRejectsChangedSourceOrBinding/hash
+PASS cmd/tosub2 TestRefreshRecoveryRejectsChangedSourceOrBinding/recovery-version
+PASS cmd/tosub2 TestRefreshRecoveryRejectsChangedSourceOrBinding/source-content
+PASS cmd/tosub2 TestRefreshRecoveryRejectsChangedSourceOrBinding/source-path
+PASS cmd/tosub2 TestRefreshRecoveryRejectsChangedSourceOrBinding/source-version
+PASS cmd/tosub2 TestRefreshRecoveryRejectsChangedSourceOrBinding/target-content
+PASS cmd/tosub2 TestRefreshRecoveryRejectsChangedSourceOrBinding/target-path
+PASS internal/console TestAuditMaintenanceInventoryReadback
+PASS internal/credentials TestIsolatedKeychainServiceAndRootFreezeAtConstruction
+PASS internal/credentials TestStateKeychainNamespaceAndSecretArgumentIsolation
+PASS internal/credentials TestStateKeychainSurvivesCredentialDeletionAndBindsIdentity
+PASS internal/inventory TestAuditBatchVersionAfterRecovery
+PASS internal/inventory TestAuditBatchVersionAfterRecovery/batch-commit
+PASS internal/inventory TestAuditBatchVersionAfterRecovery/item-commit
+PASS internal/inventory TestInventoryBackupRestoreAcrossInterruptedDispatch
+item-commit reopen GET=partial disk=partial schema=2 protected_generations=2
+item-commit after-confirm GET=complete disk=partial schema=2 protected_generations=2
+item-commit after-conflicts GET=complete disk=partial schema=2 protected_generations=2
+item-commit after-exact-replay GET=complete disk=complete schema=1 protected_generations=2
+batch-commit reopen GET=complete disk=pending schema=2 protected_generations=2
+batch-commit after-confirm GET=complete disk=pending schema=2 protected_generations=2
+batch-commit after-conflicts GET=complete disk=pending schema=2 protected_generations=2
+batch-commit after-exact-replay GET=complete disk=complete schema=1 protected_generations=2
+after
+PASS cmd/tosub2 TestRefreshRecoveryRejectsChangedSourceOrBinding
+PASS cmd/tosub2 TestRefreshRecoveryRejectsChangedSourceOrBinding/auth-origin
+PASS cmd/tosub2 TestRefreshRecoveryRejectsChangedSourceOrBinding/client
+PASS cmd/tosub2 TestRefreshRecoveryRejectsChangedSourceOrBinding/email
+PASS cmd/tosub2 TestRefreshRecoveryRejectsChangedSourceOrBinding/hash
+PASS cmd/tosub2 TestRefreshRecoveryRejectsChangedSourceOrBinding/recovery-version
+PASS cmd/tosub2 TestRefreshRecoveryRejectsChangedSourceOrBinding/source-content
+PASS cmd/tosub2 TestRefreshRecoveryRejectsChangedSourceOrBinding/source-path
+PASS cmd/tosub2 TestRefreshRecoveryRejectsChangedSourceOrBinding/source-version
+PASS cmd/tosub2 TestRefreshRecoveryRejectsChangedSourceOrBinding/target-content
+PASS cmd/tosub2 TestRefreshRecoveryRejectsChangedSourceOrBinding/target-path
+PASS internal/console TestAuditMaintenanceInventoryReadback
+PASS internal/credentials TestIsolatedKeychainServiceAndRootFreezeAtConstruction
+PASS internal/credentials TestStateKeychainNamespaceAndSecretArgumentIsolation
+PASS internal/credentials TestStateKeychainSurvivesCredentialDeletionAndBindsIdentity
+PASS internal/inventory TestAuditBatchVersionAfterRecovery
+PASS internal/inventory TestAuditBatchVersionAfterRecovery/batch-commit
+PASS internal/inventory TestAuditBatchVersionAfterRecovery/item-commit
+PASS internal/inventory TestInventoryBackupRestoreAcrossInterruptedDispatch
+item-commit reopen GET=partial disk=partial schema=2 protected_generations=2
+item-commit after-confirm GET=complete disk=partial schema=2 protected_generations=2
+item-commit after-conflicts GET=complete disk=partial schema=2 protected_generations=2
+item-commit after-exact-replay GET=complete disk=complete schema=1 protected_generations=2
+batch-commit reopen GET=complete disk=pending schema=2 protected_generations=2
+batch-commit after-confirm GET=complete disk=pending schema=2 protected_generations=2
+batch-commit after-conflicts GET=complete disk=pending schema=2 protected_generations=2
+batch-commit after-exact-replay GET=complete disk=complete schema=1 protected_generations=2

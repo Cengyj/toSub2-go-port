@@ -1,0 +1,16 @@
+    frontend_inventory_policy_browser_test.go:22: inventory: virtual_ms=4575 wall_ms=5416
+    frontend_inventory_policy_browser_test.go:22: inventory: virtual_ms=4575 wall_ms=5423
+    frontend_inventory_policy_browser_test.go:22: inventory: virtual_ms=4575 wall_ms=5370
+    frontend_inventory_policy_browser_test.go:22: inventory: virtual_ms=4575 wall_ms=5388
+    frontend_inventory_policy_browser_test.go:62: inventory: virtual_ms=275 wall_ms=769
+    frontend_inventory_policy_browser_test.go:62: inventory: virtual_ms=250 wall_ms=699
+    frontend_inventory_target_switch_browser_test.go:74: inventory: virtual_ms=200 wall_ms=710
+--- PASS: TestFrontendInventoryPolicyInBrowser (24.94s)
+    --- PASS: TestFrontendInventoryPolicyInBrowser/1440/light (5.44s)
+    --- PASS: TestFrontendInventoryPolicyInBrowser/1280/white (5.47s)
+    --- PASS: TestFrontendInventoryPolicyInBrowser/390/dark (5.90s)
+    --- PASS: TestFrontendInventoryPolicyInBrowser/320/light (5.43s)
+    --- PASS: TestFrontendInventoryPolicyInBrowser/remote-deletion-reload (0.85s)
+    --- PASS: TestFrontendInventoryPolicyInBrowser/remote-deletion-reload-unreadable-policy (0.75s)
+    --- PASS: TestFrontendInventoryPolicyInBrowser/switch-target-during-inspection (1.07s)
+PASS

@@ -1,0 +1,2 @@
+pair,ratio,median_pair,wins,wins_p95,wins_cpu,median_left_first,median_right_first,both_over12,left_only_over12,right_only_over12,both_streak
+control-candidate,1.281717504472295,1.2827221415319874,10,10,10,1.2808343098002628,1.2840950917836786,0,4,0,0

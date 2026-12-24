@@ -1,0 +1,5 @@
+=== RUN   TestAuditCollectionLegacy
+COLLECTION err=<nil> upper="first" lower=""
+--- PASS: TestAuditCollectionLegacy (0.00s)
+PASS
+ok  	tosub2-go-port/internal/authmaterial	0.341s

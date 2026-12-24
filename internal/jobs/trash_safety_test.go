@@ -645,9 +645,16 @@ func TestTrashDurabilityUncertainKeepsVisibleStateAndNeverStartsCleanup(t *testi
 				if err := st.WriteJSON(ctx, name, value); err != nil {
 					return err
 				}
-				metadata := value.(map[string]any)
-				trash := metadata["trash"].([]map[string]any)
-				inject := phase == "move" && len(trash) > 0 || phase == "restore" && len(trash) == 0 || phase == "purge-marker" && len(trash) > 0 && trash[0]["state"] == TrashStatePurging || phase == "purge-final" && len(trash) == 0
+				var metadata struct {
+					Trash []struct {
+						State string `json:"state"`
+					} `json:"trash"`
+				}
+				if err := st.ReadJSON(ctx, name, &metadata); err != nil {
+					return err
+				}
+				trash := metadata.Trash
+				inject := phase == "move" && len(trash) > 0 || phase == "restore" && len(trash) == 0 || phase == "purge-marker" && len(trash) > 0 && trash[0].State == TrashStatePurging || phase == "purge-final" && len(trash) == 0
 				if inject {
 					return errors.Join(store.ErrDurabilityUncertain, errors.New("synthetic directory sync failure"))
 				}
@@ -773,7 +780,16 @@ func TestTrashExtraDirectoryOwnershipIsRecheckedAtRetentionCommit(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			newer, err := m.Submit(Spec{ID: "discovered-late", Email: "new-owner@example.test", ImportOnly: true})
+			spec := Spec{ID: "discovered-late", Email: "new-owner@example.test", ImportOnly: true}
+			if _, err = m.Submit(spec); err == nil {
+				t.Fatal("import took over an existing historical directory")
+			}
+			// A different owner can reserve the ID once the old directory
+			// has moved away, even before the retained set is committed.
+			if err = os.Rename(st.Path(spec.ID), filepath.Join(t.TempDir(), "moved")); err != nil {
+				t.Fatal(err)
+			}
+			newer, err := m.Submit(spec)
 			if err != nil {
 				t.Fatal(err)
 			}

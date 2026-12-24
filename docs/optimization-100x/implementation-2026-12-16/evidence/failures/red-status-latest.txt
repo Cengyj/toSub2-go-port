@@ -1,0 +1,12 @@
+=== RUN   TestRunHistoryStatusUsesLatestCompletion
+    run_status_test.go:82: latest completion should be local-00000001 (accepted 0), error <nil>
+    run_status_test.go:89: latest completion should be local-00000002 (accepted 7), error <nil>
+    run_status_test.go:93: latest completion should be local-00000001 (accepted 0), error <nil>
+    run_status_test.go:99: recent hint masked damage outside the hinted journal: <nil>
+--- FAIL: TestRunHistoryStatusUsesLatestCompletion (0.09s)
+=== RUN   TestRunHistoryStatusScheduledDoesNotHideStorageFailure
+    run_status_test.go:118: scheduled completion masked damage: <nil>
+--- FAIL: TestRunHistoryStatusScheduledDoesNotHideStorageFailure (0.02s)
+FAIL
+FAIL	tosub2-go-port/internal/replenish	0.464s
+FAIL

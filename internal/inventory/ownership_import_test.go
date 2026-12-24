@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"tosub2-go-port/internal/privatefile"
-	"tosub2-go-port/internal/protocol"
 )
 
 func TestScopedImportUsesTargetLeaseAndOnlyBlocksLiveOrUncertainBindings(t *testing.T) {
@@ -88,11 +87,13 @@ func TestImportChecksEarlierTransfersAndConsumedRefresh(t *testing.T) {
 	c["access_token"], c["refresh_token"] = "rotated-access", "rotated-refresh"
 	refreshed := account(3)
 	c = refreshed["credentials"].(map[string]any)
-	release, err := r.HoldLegacyRefresh(ctx, c["email"].(string), c["refresh_token"].(string), refreshed)
+	finish, err := r.StartLegacyRefresh(ctx, c["email"].(string), c["refresh_token"].(string), refreshed, "prior-refresh")
 	if err != nil {
 		t.Fatal(err)
 	}
-	release()
+	if err := finish(LegacyRefreshUnknown); err != nil {
+		t.Fatal(err)
+	}
 	newer := account(3)
 	newer["credentials"].(map[string]any)["refresh_token"] = "new-generation"
 	if err := r.CheckLegacyUpload(ctx, account(4)); err != nil {
@@ -275,13 +276,13 @@ func TestImportConflictingTokenAliasesStayRejected(t *testing.T) {
 func TestImportRejectsConflictingNativeDeclarationsAndBatchOverflow(t *testing.T) {
 	otherProvider := native(1)
 	otherProvider["platform"] = "other"
-	bpsFlag := native(2)
-	bpsFlag["openai_excel_bps"] = true
+	otherClient := native(2)
+	otherClient["client_id"] = "foreign-client"
 	extraClient := native(3)
-	extraClient["extra"] = map[string]any{"client_id": protocol.DefaultBPSClientID}
+	extraClient["extra"] = map[string]any{"client_id": "foreign-client"}
 	badToken := native(4)
 	badToken["refresh_token"] = "synthetic " + "\t"
-	files := []File{{Data: raw([]any{otherProvider, bpsFlag, extraClient, badToken, native(5)})}}
+	files := []File{{Data: raw([]any{otherProvider, otherClient, extraClient, badToken, native(5)})}}
 	plan, err := parseFiles(files)
 	if err != nil || len(plan) != 5 {
 		t.Fatal(err)
@@ -470,5 +471,22 @@ func TestReplayingInterruptedImportAfterUserRemovalKeepsMaterialRemoved(t *testi
 		if _, err := r.Download(ctx, i.ID, false); !errors.Is(err, ErrNotFound) {
 			t.Fatal("old request revived removed material", err)
 		}
+	}
+	if restored, err := r.Import(ctx, "explicit-later-batch", files); err != nil || restored.Results[0].Status != "saved" {
+		t.Fatal(restored, err)
+	}
+	// Model an interrupted writer whose last durable batch receipt still
+	// predates the deletion. Readback must use the original event interval.
+	old, err := r.readBatch(ctx, "interrupted-import")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.Schema, old.Batch.Results[0].Status = 1, "save_pending"
+	if err := r.writeRecord(ctx, r.batchPath(old.Batch.ID), old); err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.Batch(ctx, old.Batch.ID)
+	if err != nil || got.Results[0].Code != "LOCAL_REMOVED" || got.Results[0].Status != "rejected" {
+		t.Fatal("reimport changed the earlier final deletion to a pending deletion", got, err)
 	}
 }

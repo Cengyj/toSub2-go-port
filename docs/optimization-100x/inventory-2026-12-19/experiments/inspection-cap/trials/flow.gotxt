@@ -1,0 +1,224 @@
+package replenish
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"maps"
+	"os"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"tosub2-go-port/internal/inventory"
+)
+
+func auditTrialRead(t *testing.T, s *Service, target string, n int) (inspectionIndex, auditInspectionCost) {
+	var idx inspectionIndex
+	var err error
+	cost := auditIndexTime(func() { idx, err = s.inspectionIndex(target) })
+	if err != nil || len(idx.Items) != n {
+		t.Fatal("read", err, len(idx.Items), n)
+	}
+	return idx, cost
+}
+func auditTrialFlow(t *testing.T, target string, n, repeat int) {
+	root := t.TempDir()
+	s := auditInspectionService(t, root)
+	path := s.path(target, "auto-inspections")
+	stamp := time.Now().UTC().Truncate(time.Second).Add(-60*time.Second + 123456789*time.Nanosecond)
+	c, items, o := auditInspectionFixture(target, n, stamp)
+	var err error
+	first := auditIndexTime(func() { err = s.recordInspections(t.Context(), target, c, items, o, false) })
+	if err != nil {
+		t.Fatal("seed", err)
+	}
+	prior, seed := auditTrialRead(t, s, target, n)
+	auditCheckIndex(t, "seed", prior, auditExpected(target, inspectionIndex{}, items, o, false), items)
+	initialStat, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auditIndexLog(t, map[string]any{"target": target, "n": n, "case": "seed", "write": first, "post": seed, "disk_bytes": initialStat.Size()})
+	for r := range repeat {
+		o.At = stamp.Add(time.Duration(r+2) * time.Second)
+		for j := range o.Records {
+			o.Records[j].ObservedAt = o.At.Add(-time.Second)
+		}
+		write := auditIndexTime(func() { err = s.recordInspections(t.Context(), target, c, items, o, true) })
+		if err != nil {
+			t.Fatal("update", err)
+		}
+		idx, post := auditTrialRead(t, s, target, n)
+		second, hot := auditTrialRead(t, s, target, n)
+		reader := auditInspectionService(t, root)
+		restart, cold := auditTrialRead(t, reader, target, n)
+		want := auditExpected(target, prior, items, o, true)
+		auditCheckIndex(t, "writer", idx, want, items)
+		if !maps.Equal(idx.Items, second.Items) || !maps.Equal(idx.Items, restart.Items) {
+			t.Fatal("restarted data mismatch")
+		}
+		prior = idx
+		st, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader.inspections.Delete(target)
+		auditIndexLog(t, map[string]any{"target": target, "n": n, "case": "update", "repeat": r, "write": write, "post": post, "hot": hot, "cold": cold, "disk_bytes": st.Size()})
+	}
+	s.inspections.Delete(target)
+}
+func auditTrialFallback(t *testing.T, target string) {
+	root := t.TempDir()
+	s := auditInspectionService(t, root)
+	path := s.path(target, "auto-inspections")
+	stamp := time.Now().UTC().Truncate(time.Second).Add(-60*time.Second + 123456789*time.Nanosecond)
+	c, items, o := auditInspectionFixture(target, 4, stamp)
+	save := func(tag string) {
+		t.Helper()
+		if err := s.recordInspections(t.Context(), target, c, items, o, true); err != nil {
+			t.Fatal(tag, err)
+		}
+		a, _ := auditTrialRead(t, s, target, len(items))
+		reader := auditInspectionService(t, root)
+		b, _ := auditTrialRead(t, reader, target, len(items))
+		if tag == "offset seconds" {
+			for k, first := range a.Items {
+				second := b.Items[k]
+				if !first.ObservedAt.Equal(second.ObservedAt) {
+					t.Fatal(tag, "timestamp differs", first.ObservedAt, second.ObservedAt)
+				}
+				first.ObservedAt = second.ObservedAt
+				if first != second {
+					t.Fatal(tag, "warmed and restarted entries differ")
+				}
+			}
+		}
+		if tag != "offset seconds" && !maps.Equal(a.Items, b.Items) {
+			t.Fatal(tag, "source projection differed from restart")
+		}
+	}
+	save("first")
+	o.At = stamp.Add(time.Second)
+	save("second")
+	previous := auditReadIndexRaw(t, path)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alter := func(old, now string) {
+		data := bytes.ReplaceAll(previous, []byte(old), []byte(now))
+		if bytes.Equal(data, previous) || len(data) != len(previous) {
+			t.Fatal("fixture replacement", old, now)
+		}
+		auditCopy(t, path, data)
+		if os.Chtimes(path, info.ModTime(), info.ModTime()) != nil {
+			t.Fatal("mtime")
+		}
+		a, _ := auditTrialRead(t, s, target, len(items))
+		nextItem := items[0]
+		nextItem.Generation = 2
+		if a.lookup(nextItem).Generation != 2 || a.lookup(nextItem).RemoteID == "" {
+			t.Fatal("stale replacement")
+		}
+	}
+	alter(`"generation":1`, `"generation":2`)
+	auditCopy(t, path, previous)
+	original, _ := auditTrialRead(t, s, target, len(items))
+	if original.lookup(items[0]).Generation != 1 {
+		t.Fatal("restore")
+	}
+	oldstamp, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := bytes.ReplaceAll(previous, []byte(`"generation":1`), []byte(`"generation":2`))
+	if os.WriteFile(path, next, 0600) != nil || os.Chtimes(path, oldstamp.ModTime(), oldstamp.ModTime()) != nil {
+		t.Fatal("rewrite")
+	}
+	changed, _ := auditTrialRead(t, s, target, len(items))
+	newItem := items[0]
+	newItem.Generation = 2
+	if changed.lookup(newItem).Generation != 2 {
+		t.Fatal("stale in-place write")
+	}
+	if runtime.GOOS != "windows" {
+		if os.Chmod(path, 0644) != nil {
+			t.Fatal("chmod")
+		}
+		if _, err = s.inspectionIndex(target); !errors.Is(err, ErrStorage) {
+			t.Fatal("permission not checked", err)
+		}
+		if os.Chmod(path, 0600) != nil {
+			t.Fatal("reset")
+		}
+	}
+	auditCopy(t, path, []byte("{"))
+	if _, err = s.inspectionIndex(target); !errors.Is(err, ErrStorage) {
+		t.Fatal("corrupt replacement", err)
+	}
+	auditCopy(t, path, previous)
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err = s.recordInspections(cancelled, target, c, items, o, true); err == nil || !bytes.Equal(previous, auditReadIndexRaw(t, path)) {
+		t.Fatal("cancelled update")
+	}
+	if os.Remove(path) != nil {
+		t.Fatal("remove")
+	}
+	empty, err := s.inspectionIndex(target)
+	if err != nil || len(empty.Items) != 0 {
+		t.Fatal("missing file did not return empty", err)
+	}
+	auditCopy(t, path, previous)
+	o.At = stamp.Add(3 * time.Second)
+	if target == "cpa" {
+		o.Records[0].Reason = "invalid-" + string([]byte{255})
+	}
+	save("bad utf8")
+	o.At = stamp.Add(5 * time.Second).In(time.FixedZone("fixture", 79))
+	save("offset seconds")
+	// An old-format JSON index with retained fields and a direct-ID key.
+	legacy := inspectionIndex{Schema: 1, Target: target, Items: maps.Clone(original.Items)}
+	key := items[0].ID + "/" + items[0].OperationID
+	entry := legacy.Items[key]
+	entry.ScopeRevision = strings.Repeat("legacy", 2)
+	entry.SourceScope = "project"
+	delete(legacy.Items, key)
+	legacy.Items[items[0].ID] = entry
+	if err = commit(t.Context(), path, legacy); err != nil {
+		t.Fatal("legacy", err)
+	}
+	got, _ := auditTrialRead(t, s, target, len(items))
+	if got.lookup(items[0]) != entry {
+		t.Fatal("lost old binding")
+	}
+	data := []inventory.Item{items[0]}
+	if err = s.AnnotateAutoInspections(t.Context(), data); err != nil || data[0].AutoInspection == nil || *data[0].AutoInspection != entry.AutoInspection {
+		t.Fatal("public projection")
+	}
+	// A link to an otherwise valid private file must never serve as the index.
+	if runtime.GOOS != "windows" {
+		if os.Rename(path, path+".save") != nil || os.Symlink(path+".save", path) != nil {
+			t.Fatal("symlink fixture")
+		}
+		if _, err = s.inspectionIndex(target); !errors.Is(err, ErrStorage) {
+			t.Fatal("symlink accepted", err)
+		}
+	}
+
+	auditIndexLog(t, map[string]any{"target": target, "case": "safety", "result": "pass"})
+}
+func TestAuditInspectionFlow(t *testing.T) {
+	mode := os.Getenv("AUDIT_INDEX_MODE")
+	for _, target := range []string{"cpa", "sub2api"} {
+		auditTrialFallback(t, target)
+		if mode == "verify" {
+			auditTrialFlow(t, target, 100, 2)
+			continue
+		}
+		auditTrialFlow(t, target, 10000, 6)
+		auditTrialFlow(t, target, 100000, 3)
+	}
+}

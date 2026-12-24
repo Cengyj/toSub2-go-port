@@ -27,7 +27,7 @@ func TestSub2SnapshotQuotaStaysIndependentOfHealthAndRecordCount(t *testing.T) {
 		p.TargetCount, p.QuotaEnabled, p.ThresholdPercent = 2, true, 10
 		return Evaluate(p, remote.Observation{Complete: true, IdentitiesRedacted: true, ObservedAt: now, Records: rows}, at)
 	}
-	if s := observe(rows, now); !s.QuotaComplete || s.Percent != 12 || s.QuotaLow || s.CountLow || s.Normal != 0 || s.policyCount() != 4 || s.Reason != "satisfied" {
+	if s := observe(rows, now); !s.QuotaComplete || s.Percent != 12 || s.QuotaLow || s.CountLow || s.Normal != 0 || s.policyCount() != 3 || s.ObservedRecords == nil || *s.ObservedRecords != 4 || s.Reason != "satisfied" {
 		t.Fatalf("independent usable quota and record count: %+v", s)
 	}
 	zero := b

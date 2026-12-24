@@ -1,0 +1,360 @@
+{
+  "baseline": "/tmp/tosub2-account-directory-baseline-20261222-215902",
+  "baselineArchiveSha256": "e8539561a0f5e3510d88ddbd9b8e2102a459ceecdf70a76b6c1a8790c5f18da8",
+  "scope": "Application source and generated frontend assets compared with this task starting snapshot; preexisting working-tree changes retained. Documentation and evidence are separate.",
+  "summary": {
+    "modified": 39,
+    "deleted": 4,
+    "added": 15
+  },
+  "files": [
+    {
+      "path": "README.md",
+      "status": "modified",
+      "beforeSha256": "c195e201bf9209a81b1be38fa6a35b7d74c3888bb7ef877ffff92c5e6e0cbc23",
+      "afterSha256": "6cca6fc59e04fa44582947f3a3ae402cdabf147d52afe2484e95f44c3b0456b7"
+    },
+    {
+      "path": "cmd/tosub2/web/dist/assets/index-2608484e91bb.js",
+      "status": "deleted",
+      "beforeSha256": "2608484e91bbf79200e290d4eb20b69f245ff5aa946dcab0aabc00cadf8c403f",
+      "afterSha256": null
+    },
+    {
+      "path": "cmd/tosub2/web/dist/assets/index-2e16a122eaa1.css",
+      "status": "deleted",
+      "beforeSha256": "2e16a122eaa1e6603075491de08fdb7a2b5173839f086a57b2860636dca0d6fa",
+      "afterSha256": null
+    },
+    {
+      "path": "cmd/tosub2/web/dist/assets/index-54d82f93ceea.js",
+      "status": "added",
+      "beforeSha256": null,
+      "afterSha256": "54d82f93ceead01ae989e6138a160c4e2ac70590daf6126ed9df7fcb9e09df0a"
+    },
+    {
+      "path": "cmd/tosub2/web/dist/assets/index-edc2363e3b6d.css",
+      "status": "added",
+      "beforeSha256": null,
+      "afterSha256": "edc2363e3b6d7b60bd316d42b06e1145cda0b5b3f5bf9f429636fa8f83869928"
+    },
+    {
+      "path": "cmd/tosub2/web/dist/index.html",
+      "status": "modified",
+      "beforeSha256": "e55f26f346857ffd5cbd26c65cdc3a47e135e558f99d68ebe64a48a84baed55f",
+      "afterSha256": "4014b582389837643dd2bef8f982a1480dd987124e40dff35924d2c52fb63367"
+    },
+    {
+      "path": "internal/console/account_directory.go",
+      "status": "added",
+      "beforeSha256": null,
+      "afterSha256": "fa1b3f12d2f641aacb7934810ffd153de3a86cfb05c4edbe47e455ed25038935"
+    },
+    {
+      "path": "internal/console/account_directory_test.go",
+      "status": "added",
+      "beforeSha256": null,
+      "afterSha256": "d178850eca82ff8863dcfb1b79e3f00a0d74cdb04b2b2825e239740790e4d8b9"
+    },
+    {
+      "path": "internal/console/frontend_account_commands_browser_test.go",
+      "status": "modified",
+      "beforeSha256": "813c28ee3989d176b6a93d265e0996dc5d01c0827a5d6e9d629519d70eb8a297",
+      "afterSha256": "da16e28abdd6f552b8f5af11628e85b893f5423a358dd97018ede7c471374594"
+    },
+    {
+      "path": "internal/console/frontend_account_directory_browser_test.go",
+      "status": "added",
+      "beforeSha256": null,
+      "afterSha256": "9a557a976198218e4344afa6f08975799dc73619b6f5d15e96c14bdebf2c5e03"
+    },
+    {
+      "path": "internal/console/frontend_account_directory_test.go",
+      "status": "added",
+      "beforeSha256": null,
+      "afterSha256": "ef5c3ae4101e3f25780ecf931942a4b8283769e6683d5827766131728e867d50"
+    },
+    {
+      "path": "internal/console/frontend_account_quality_test.go",
+      "status": "modified",
+      "beforeSha256": "48028771ba41ce314d8d85d737f66f4ee14595b65d61782b9b7623564f0a6140",
+      "afterSha256": "99642958270b438b528300a1fcd9a8728d952e85ce469a5e54f1bb60b5d949a2"
+    },
+    {
+      "path": "internal/console/frontend_account_return_browser_test.go",
+      "status": "modified",
+      "beforeSha256": "e8c9fafc50b6ba149c92dbcba1802e9a3a89db5d951f105eb0a627c9d11eb0d3",
+      "afterSha256": "391fe50d99116988d622c5b14f7812bf94efbdadc350d97fa27247204de0e679"
+    },
+    {
+      "path": "internal/console/frontend_app_test.go",
+      "status": "modified",
+      "beforeSha256": "2d888022819eb4096f31d2216ef70b5af56843579bd79f43d662de19ade2d1c4",
+      "afterSha256": "eb3ec5f1a3d0e1377c3d21cb8409eb5e6f3238f1792427b91d087072119584ff"
+    },
+    {
+      "path": "internal/console/frontend_inventory_browser_test.go",
+      "status": "modified",
+      "beforeSha256": "148cc1a41bd5b654fda4a3ab5989c1892d8231a8e6f6012497fe74d1d8f32767",
+      "afterSha256": "486d9aa03730e487e338cdb984c11b210c229133d6d3e63a7224f92b9c7ff2ab"
+    },
+    {
+      "path": "internal/console/frontend_monitor_tabs_test.go",
+      "status": "modified",
+      "beforeSha256": "db69f0969394112ae6e38f340c3246789ef1782b6b979fbe6310a3603870266c",
+      "afterSha256": "5f1ed7d08333c8580f5f8b34234dab67559a9de53ca58bdac7063a2f509bfcf5"
+    },
+    {
+      "path": "internal/console/maintenance.go",
+      "status": "modified",
+      "beforeSha256": "bf4ecbea2577f1f5d44fcffe7a8d59538a60d9d86c5f795ace77bc02a73591ae",
+      "afterSha256": "750c19b47494a643d6bb38799f0521328d180d282d2ef871e4a5ea46d13685a8"
+    },
+    {
+      "path": "internal/console/server.go",
+      "status": "modified",
+      "beforeSha256": "7269d3e38bfa7482cf83ef255a213033829c5ded7d2b34a0a4f3115c60cadf3f",
+      "afterSha256": "5d347ba117814e09c5d4a973738231b3ff665189949a9215e6b22bbc14243d3e"
+    },
+    {
+      "path": "internal/inventory/directory.go",
+      "status": "added",
+      "beforeSha256": null,
+      "afterSha256": "c092042b31513eaf78ed4b0d4475e202d5fdb737453ea5619143e810dc2e3a7f"
+    },
+    {
+      "path": "internal/inventory/directory_test.go",
+      "status": "added",
+      "beforeSha256": null,
+      "afterSha256": "a0d68f58272e8054cf62ee394d121ab8ac6062d5328bd8a8ff7becc222546f7d"
+    },
+    {
+      "path": "internal/inventory/list.go",
+      "status": "modified",
+      "beforeSha256": "c8d19967066ef5672b86fea5b013426af86b2cf46ca6a94aeb90e99314ff156d",
+      "afterSha256": "8c161b34d37c412e6c375ae8d55954ae40ae6dc0a1ce1fd90f891e3848c040f7"
+    },
+    {
+      "path": "internal/jobs/unique_email.go",
+      "status": "modified",
+      "beforeSha256": "a317c3d457e77141c2e7b452db5afdb3ad69938d04ef90b3040f27e5d7450f80",
+      "afterSha256": "3a3c4d2cc09a14a977f7e82e32f72715a2d81f7787c63eeaf246c5b3fb27b385"
+    },
+    {
+      "path": "internal/jobs/unique_email_id_test.go",
+      "status": "added",
+      "beforeSha256": null,
+      "afterSha256": "adac73253f545a90033781f83dae8540ddd9ca857e4f4c1b34c3c53bd43d3832"
+    },
+    {
+      "path": "web/dist/assets/index-2608484e91bb.js",
+      "status": "deleted",
+      "beforeSha256": "2608484e91bbf79200e290d4eb20b69f245ff5aa946dcab0aabc00cadf8c403f",
+      "afterSha256": null
+    },
+    {
+      "path": "web/dist/assets/index-2e16a122eaa1.css",
+      "status": "deleted",
+      "beforeSha256": "2e16a122eaa1e6603075491de08fdb7a2b5173839f086a57b2860636dca0d6fa",
+      "afterSha256": null
+    },
+    {
+      "path": "web/dist/assets/index-54d82f93ceea.js",
+      "status": "added",
+      "beforeSha256": null,
+      "afterSha256": "54d82f93ceead01ae989e6138a160c4e2ac70590daf6126ed9df7fcb9e09df0a"
+    },
+    {
+      "path": "web/dist/assets/index-edc2363e3b6d.css",
+      "status": "added",
+      "beforeSha256": null,
+      "afterSha256": "edc2363e3b6d7b60bd316d42b06e1145cda0b5b3f5bf9f429636fa8f83869928"
+    },
+    {
+      "path": "web/dist/index.html",
+      "status": "modified",
+      "beforeSha256": "e55f26f346857ffd5cbd26c65cdc3a47e135e558f99d68ebe64a48a84baed55f",
+      "afterSha256": "4014b582389837643dd2bef8f982a1480dd987124e40dff35924d2c52fb63367"
+    },
+    {
+      "path": "web/src/app.jsx",
+      "status": "modified",
+      "beforeSha256": "4fb37f17853110cf235b5ed6b9e426f99a3f862a25dd9c070ef849f9cd89ff70",
+      "afterSha256": "2c0ad40565488dd185b44fe49fac33f68e774e77680d381d048e9af7fe8ae186"
+    },
+    {
+      "path": "web/src/components/accounts.jsx",
+      "status": "modified",
+      "beforeSha256": "f628a36fb911e2eb61059f3447aab49ea270223ad67ce404129843f29267ba0d",
+      "afterSha256": "d55f6b9e939539fd5f1bdb52c20d2fa6b0e9581be1a080594d330870f61b6e6c"
+    },
+    {
+      "path": "web/src/components/credential-row.css",
+      "status": "added",
+      "beforeSha256": null,
+      "afterSha256": "33cd704d9a57f69dfd85b790985e1ba89e86799af3ddbea5ed3f755690b83295"
+    },
+    {
+      "path": "web/src/components/credential-row.jsx",
+      "status": "added",
+      "beforeSha256": null,
+      "afterSha256": "147f2f876f9c385ae57632b08f9e280fda7cfca5b916c61ee9686b77724859ce"
+    },
+    {
+      "path": "web/src/components/inventory/warehouse.jsx",
+      "status": "modified",
+      "beforeSha256": "1d673c16a9fc7bb873af6e418ecf3ea0b5721f7bc3885cc9d5211b8fcae8ec04",
+      "afterSha256": "62330117bf56116c9ff69d59b97f37127f08897e4c00d6f7224f48099c4853ba"
+    },
+    {
+      "path": "web/src/components/shell.jsx",
+      "status": "modified",
+      "beforeSha256": "bb2c6834ac82c0f2388ef193d9fcc87b08e25cd0b56e545f5a6f3b459f0fd3da",
+      "afterSha256": "f58bc0f8497dc773103c50f1b9da7c3ca73143be371792d2985a73389d96de2a"
+    },
+    {
+      "path": "web/src/components/ui.jsx",
+      "status": "modified",
+      "beforeSha256": "3610701f61458e373724b62be44ba74614a9b8f181b924340841fa9bc8c66056",
+      "afterSha256": "2671a442009aada7416ec11e601cb4383dcc84e683416b7b08457df9a24d3866"
+    },
+    {
+      "path": "web/src/hooks/accountCommands.js",
+      "status": "modified",
+      "beforeSha256": "46e15bb1c93d39e8a06c25415cde8c06c9ea33650bd2f9d5749ef0cbdfcfa701",
+      "afterSha256": "0f1da060a625f13416bf0e2196b3218ebb2c51b27658a62f1df39f69ef0996cc"
+    },
+    {
+      "path": "web/src/hooks/serverState.js",
+      "status": "modified",
+      "beforeSha256": "fd7993f91d403ce8bff9f400790dbc18d6d84371024bfaa8ef33683a84d642fd",
+      "afterSha256": "b212fbaf9957d5c85785b9f5b23f188e948ba7c161f194d0320ab87fc7761801"
+    },
+    {
+      "path": "web/src/styles.css",
+      "status": "modified",
+      "beforeSha256": "5eadff53bda4155c12fe6652da396bd1a4ed8557c9c6854ebeaced1ef824d5b3",
+      "afterSha256": "fa6fbfc57eefdcbd09bd05346e5ae91934e1d1de6043dcca1d73c85a9f4f87da"
+    },
+    {
+      "path": "web/test/account-directory.jsx",
+      "status": "added",
+      "beforeSha256": null,
+      "afterSha256": "0d986e9e6564836739fff252c77c4fe64496d68b6bbd3c1e4c6e42610ee96419"
+    },
+    {
+      "path": "web/test/account-return.jsx",
+      "status": "modified",
+      "beforeSha256": "0dd197848e24c6a591b661942e49b00dc287f096c2f216575229e3fd180714f8",
+      "afterSha256": "772d3d8aa3a93a20f412f0f6afb2d9e3ab02ba927971ed09806d86c489e3fa18"
+    },
+    {
+      "path": "web/test/inventory-advance.jsx",
+      "status": "modified",
+      "beforeSha256": "409ca7ac3b474ee9faf7185d00fa0f4fa51b0bf27447c9c96f021f8064b1c2b9",
+      "afterSha256": "7435d1c2c4c1c250ade89013333567b4d2d2196a738f6a91ee4bc2990ca897c0"
+    },
+    {
+      "path": "web/test/inventory-automatic.jsx",
+      "status": "modified",
+      "beforeSha256": "944098624c6c90e27d4ca7f4c7445d5772bd330ccc07078ed3d85274ff3abad1",
+      "afterSha256": "cd1262b348123789c621420cd01e7936475e34331f0e31d62b0f8e9c5355ee6b"
+    },
+    {
+      "path": "web/test/inventory-batch-read.jsx",
+      "status": "modified",
+      "beforeSha256": "ac92272994e1892d19acf99ea58013dfcc543fb5d18ae3b861d4ece4d09cc566",
+      "afterSha256": "d9d31534c91bf80ca23d40f9c6915b1e662dc309b6bdfa767ca02c97eed7d609"
+    },
+    {
+      "path": "web/test/inventory-browser.jsx",
+      "status": "modified",
+      "beforeSha256": "114d9364a6fd4a7497c4a9cd1126c95a0c196ee6329c4e6d1680f59c9d4a382d",
+      "afterSha256": "27eccadc243f225a5ce941ecb79db27deae7e2176996e575554d1c13708231f0"
+    },
+    {
+      "path": "web/test/inventory-import-reload.jsx",
+      "status": "modified",
+      "beforeSha256": "9a9878bec7a3f9adadafb270027dc2282b689cf63c018724a20b0c5fa820355a",
+      "afterSha256": "46716513fef441130b1c5ecefb866ad0901292d03e95c58869dd15122155cb67"
+    },
+    {
+      "path": "web/test/inventory-key-retry.jsx",
+      "status": "modified",
+      "beforeSha256": "c7071958b039908a8f955f59207fe3a776aa38236195834a2f6c6b433a70bc80",
+      "afterSha256": "930342610c013e54299284acab9667f7f47fb1b7c01acaecf204aab13253eba7"
+    },
+    {
+      "path": "web/test/inventory-policy-reload.jsx",
+      "status": "modified",
+      "beforeSha256": "6493027ce3643248c2e8e792bfa2502b7676b7d94e86688cbc671e28757ba886",
+      "afterSha256": "cf0718f9d01598dbba6a0119a5e6beab48b9fc1b1036a53da53be712af47e8c6"
+    },
+    {
+      "path": "web/test/inventory-protocol.jsx",
+      "status": "modified",
+      "beforeSha256": "22d00ecf1ea70daf8c6d4c9761eb91acf91dddc6989efab28a954ac37180631b",
+      "afterSha256": "11259f2437de4e190730159e0ff9d38dc1411950ce879d5af74ba5823a22c480"
+    },
+    {
+      "path": "web/test/inventory-receipt-check.jsx",
+      "status": "modified",
+      "beforeSha256": "e7e9dede2dec6a286c12e914063e688ce7dad0279460b58279d7860b13591f2c",
+      "afterSha256": "b3bbb3f8175391f851fa41d12856d66c9a51373a931c52923bd8270b4b8bf418"
+    },
+    {
+      "path": "web/test/inventory-reimport.jsx",
+      "status": "modified",
+      "beforeSha256": "cc95f9a1ae7bbc23c33ffc87c5eac5d56f5b39bb20e4b697091af34909f1ebed",
+      "afterSha256": "d9b75f3871abde95c63c0b46aa31f11beb4338ef659014e46f6749d5c67884ab"
+    },
+    {
+      "path": "web/test/inventory-removal-reload.jsx",
+      "status": "modified",
+      "beforeSha256": "d1407bb20d74e6557fae42ce5fe81cf3cd101547c2d7063f23a31ab37d9c8df8",
+      "afterSha256": "24b7239a9f8977d7c115b3be1d04b99cbc12bacd2288a544a1debf7c6b784ebb"
+    },
+    {
+      "path": "web/test/inventory-removal.jsx",
+      "status": "modified",
+      "beforeSha256": "af809c65f59c8a0578b52fe616847d1c3c9c3f47fd107d3b456ccbbc5ef9e3ad",
+      "afterSha256": "e52a6523f44baf9a2119569243a79a13714767b35e771390383a68a7cf793002"
+    },
+    {
+      "path": "web/test/inventory-sub2-cleanup.jsx",
+      "status": "modified",
+      "beforeSha256": "ad8d2393a5801f369f79e1ff16765959d6b00d2b4a9d3435e936b4b5870ac04b",
+      "afterSha256": "e8115130fd32d271d97b7a829d8844a7f32b5a695c8555a071cfdc0b312e1d3d"
+    },
+    {
+      "path": "web/test/inventory-sub2-count.jsx",
+      "status": "modified",
+      "beforeSha256": "51366bc0fa6dfaf76bdace8a855e6e356cc2e5dec54e3bac0d8fd9585555b01b",
+      "afterSha256": "888a69b0c954ef843673b9ffe88475ae50ba1305fd33ff19bc593970c499f311"
+    },
+    {
+      "path": "web/test/inventory-write-recovery.jsx",
+      "status": "modified",
+      "beforeSha256": "3b91931510b19e23f726a50043dfc0e4724a01f84112f882ae2086ff421467d0",
+      "afterSha256": "32d60c19859a786f52506d980499f60ec625342731cbd0f6a92d4a08d342efe8"
+    },
+    {
+      "path": "web/test/legacy-inventory-app.jsx",
+      "status": "added",
+      "beforeSha256": null,
+      "afterSha256": "7ea54e6bfd189410590610e542f4330b28535dee056b8f83d5e54a59aba5778f"
+    },
+    {
+      "path": "web/test/monitor-unified.jsx",
+      "status": "modified",
+      "beforeSha256": "0ce76e0cbdb6f65d0452d5d3b3d56f729b20fe7da7039fbaf16ddf00835be83c",
+      "afterSha256": "3a588e0a7d2081a294d403ba1eba1cd925da0ccb88c2d815f8875810daca3f3d"
+    },
+    {
+      "path": "web/test/unified-monitor-controls.js",
+      "status": "modified",
+      "beforeSha256": "54e8a5294e52c2073217ecff8e2e5ed284eaccddb20fae5ca5056fdc91ead0b9",
+      "afterSha256": "35cdeda40264bfe62eb9c68ddf3dab950529bd5c2d7b89d41fcf0056ce36fff5"
+    }
+  ]
+}

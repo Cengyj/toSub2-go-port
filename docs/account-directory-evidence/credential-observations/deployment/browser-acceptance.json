@@ -1,0 +1,16 @@
+{
+  "url": "http://127.0.0.1:4399/#accounts",
+  "browser": "Codex in-app browser",
+  "result": "passed",
+  "observations": [
+    "One unified table: 2 accounts and 3 pure credentials",
+    "Pure credential plan refresh, usage, probe and expiration detail entries present",
+    "Pure credential login and 2FA controls disabled",
+    "Expired credential plan refresh disabled with explicit reason",
+    "Expiration editor and subscription plan use shared UI; token authorization validity independently labeled",
+    "Credential details opened and closed without saving or upstream operations"
+  ],
+  "productionMutationsDuringBrowserAcceptance": false,
+  "tableColumnsIncludingSelection": 9,
+  "temporaryTabClosed": true
+}

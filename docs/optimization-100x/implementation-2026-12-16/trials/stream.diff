@@ -1,0 +1,84 @@
+--- a/internal/replenish/run_packed.go
++++ b/internal/replenish/run_packed.go
+@@ -56,7 +56,12 @@
+ // Changed groups always supply their own complete set of fresh values.
+ func (w *runWalk) restoreTimes(keys []runSortKey, idx *runIndex) error {
+ 	n := 0
+-	for _, g := range idx.groups {
++	var remaining [runGroups]int
++	for i, g := range idx.groups {
++		if w.groups[i].loaded == nil && g.count != w.stamps[i].count {
++			return errRunRetry
++		}
++		remaining[i] = g.count
+ 		n += g.count
+ 	}
+ 	raw := idx.large.packed
+@@ -68,47 +73,35 @@
+ 	if err != nil {
+ 		return errRunRetry
+ 	}
+-	// Map each old group subsequence to current lexical positions.
+-	// A changed group contributes no lookups, but consume its old deltas
+-	// so that every subsequent instant still has the correct base.
+-	var next, end [runGroups]int
+-	for i, g := range idx.groups {
+-		if i > 0 {
+-			next[i] = end[i-1]
++	// Removing the changed groups from both full-name orders leaves
++	// exactly the same sequence. Consume old deltas even for removed
++	// names, but assign instants only to matching unchanged positions.
++	groups := w.positionsByGroup()
++	pos := 0
++	skipChanged := func() {
++		for pos < len(keys) && w.groups[groups[keys[pos].position]].loaded != nil {
++			pos++
+ 		}
+-		end[i] = next[i] + g.count
+-		if w.groups[i].loaded == nil && g.count != w.stamps[i].count {
++	}
++	reader := runTimeReader{data: data[n:]}
++	for _, g := range data[:n] {
++		at, ok := reader.next()
++		if !ok || int(g) >= runGroups || remaining[g] == 0 {
+ 			return errRunRetry
+ 		}
+-	}
+-	slots := make([]int, n)
+-	groups := w.positionsByGroup()
+-	for i, k := range keys {
+-		g := groups[k.position]
++		remaining[g]--
+ 		if w.groups[g].loaded != nil {
+ 			continue
+ 		}
+-		if next[g] >= end[g] {
++		skipChanged()
++		if pos == len(keys) || groups[keys[pos].position] != g {
+ 			return errRunRetry
+ 		}
+-		slots[next[g]] = i
+-		next[g]++
++		keys[pos].at = at
++		pos++
+ 	}
+-	reader := runTimeReader{data: data[n:]}
+-	for i := range idx.groups {
+-		next[i] = end[i] - idx.groups[i].count
+-	}
+-	for _, g := range data[:n] {
+-		at, ok := reader.next()
+-		if !ok || int(g) >= runGroups || next[g] >= end[g] {
+-			return errRunRetry
+-		}
+-		if w.groups[g].loaded == nil {
+-			keys[slots[next[g]]].at = at
+-		}
+-		next[g]++
+-	}
+-	if len(reader.data) != 0 {
++	skipChanged()
++	if len(reader.data) != 0 || pos != len(keys) {
+ 		return errRunRetry
+ 	}
+ 	return nil

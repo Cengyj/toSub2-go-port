@@ -1,0 +1,143 @@
+package replenish
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"testing"
+	"time"
+)
+
+// This overlay is read-only after seed. It interleaves separate binaries
+// against exactly the same files, without running two reads simultaneously.
+// It is an independent load check, never a replacement for the fixed bench.
+func TestSyntheticReadPair(t *testing.T) {
+	root, nstr := os.Getenv("PAIR_FIXTURE"), os.Getenv("PAIR_ROWS")
+	n, err := strconv.Atoi(nstr)
+	if err != nil || n != 10000 && n != 16383 && n != 16384 && n != 16385 || !filepath.IsAbs(root) {
+		t.Fatal("invalid synthetic fixture")
+	}
+	s := historyService(t, root)
+	mode := os.Getenv("PAIR_MODE")
+	interior := mode == "middle-status" || mode == "middle-split"
+	target := "sub2api"
+	if mode == "middle-split" {
+		target = ""
+	}
+	record := func(i int) Run {
+		r := historyRun(i)
+		if target == "" && i%2 == 0 {
+			r.Target = "cpa"
+		}
+		if i == 0 && mode != "page" && !interior {
+			r.Results = []UploadResult{{ID: "fixture", OperationID: "child-synthetic", Code: "plan_ready"}}
+		}
+		return r
+	}
+	if os.Getenv("PAIR_SEED") == "yes" {
+		for _, name := range historyTargets {
+			if name == target || target == "" {
+				if err := os.MkdirAll(s.runDir(name), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		for i := range n {
+			r := record(i)
+			raw, err := json.Marshal(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f, err := os.OpenFile(s.runPath(r.Target, r.OperationID), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = f.Write(raw); err != nil {
+				t.Fatal(err)
+			}
+			if err = f.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if mode == "middle-status" {
+			if err := commit(t.Context(), s.path(target, "last"), record(n-1)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return
+	}
+	if mode == "middle-status" {
+		s.deps.Connection = func(string) Connection { return Connection{} }
+		state, err := s.Status(target)
+		if err != nil || state.LastRun == nil || !reflect.DeepEqual(*state.LastRun, record(n-1)) {
+			t.Fatal("unexpected completion", err)
+		}
+	}
+	page := 1
+	if interior {
+		page = n/30 + 1
+	} else if mode == "deep" {
+		page = (n + 14) / 15
+	}
+	first := n - 1 - 15*(page-1)
+	id, expected, count := "", n, min(first+1, 15)
+	switch mode {
+	case "child":
+		id, expected, count, first = "child-synthetic", 1, 1, 0
+	case "miss":
+		id, expected, count = "absent-synthetic", 0, 0
+	case "deep", "page", "middle-status", "middle-split":
+	default:
+		t.Fatal("unknown fixture")
+	}
+	want := make([]string, count)
+	for i := range want {
+		want[i] = historyRun(first - i).OperationID
+	}
+	read := func() int64 {
+		start := time.Now()
+		rows, total, err := s.Runs(target, id, page, 15)
+		elapsed := time.Since(start).Nanoseconds()
+		if err != nil || rows == nil || total != expected || len(rows) != len(want) {
+			t.Fatal("result shape", err)
+		}
+		for i, row := range rows {
+			if interior {
+				if !reflect.DeepEqual(row, record(first-i)) {
+					t.Fatal("different interior page")
+				}
+				continue
+			}
+			if row.OperationID != want[i] || row.Target != target || row.Code != "plan_ready" {
+				t.Fatal("wrong result")
+			}
+		}
+		if mode == "page" {
+			elapsed = time.Since(start).Nanoseconds()
+		}
+		return elapsed
+	}
+	cold := read()
+	if s.history["sub2api"] == nil {
+		t.Fatal("index not built")
+	}
+	fmt.Println("seeded", cold)
+	sc := bufio.NewScanner(os.Stdin)
+	var samples [8]int64
+	for sc.Scan() {
+		if sc.Text() != "measure" {
+			t.Fatal("unexpected input")
+		}
+		for j := range samples {
+			samples[j] = read()
+		}
+		fmt.Println("times", samples)
+	}
+	if err := sc.Err(); err != nil {
+		t.Fatal(err)
+	}
+}

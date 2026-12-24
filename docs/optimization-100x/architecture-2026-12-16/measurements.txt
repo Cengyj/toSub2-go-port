@@ -1,0 +1,177 @@
+toSub2 Go · 2026-12-16 · 本地合成数据
+工作树 HEAD 52cf127380cc，含既有未提交内容。Go 1.27.4，darwin/arm64，CGO_ENABLED=1。
+测量口径见 review.md，复跑命令见 probes.md。A 组为首次观察，B 组为按附录复跑。
+保留 Go 基准原生单位和每轮结果。Chrome 组件计时单位为微秒，完整 App 仅计请求和正文。
+
+[A · 万条单目标预热首页]
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/replenish
+cpu: Apple M6
+BenchmarkLocalRunHistoryPage/rows-10000-12         	      40	   6947234 ns/op	   6999250 p50-ns	   7454291 p95-ns	  489879 B/op	    1649 allocs/op
+BenchmarkLocalRunHistoryPage/rows-10000-12         	      40	   7050970 ns/op	   7084292 p50-ns	   7554750 p95-ns	  490053 B/op	    1649 allocs/op
+BenchmarkLocalRunHistoryPage/rows-10000-12         	      40	   7225294 ns/op	   7059625 p50-ns	   7720125 p95-ns	  489880 B/op	    1649 allocs/op
+BenchmarkLocalRunHistoryPage/rows-10000-12         	      40	   7085256 ns/op	   6977583 p50-ns	   7784959 p95-ns	  490011 B/op	    1649 allocs/op
+BenchmarkLocalRunHistoryPage/rows-10000-12         	      40	   7044515 ns/op	   7027791 p50-ns	   7512500 p95-ns	  490275 B/op	    1650 allocs/op
+PASS
+ok  	tosub2-go-port/internal/replenish	7.297s
+
+[A · 万条历史查询与末页，短轮定位]
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/replenish
+cpu: Apple M6
+BenchmarkRunHistoryPaths/rows-10000/deep-12    	      15	   7041533 ns/op	   7094875 p50-ns	   7633625 p95-ns	  457903 B/op	    1256 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/deep-12    	      15	   6831814 ns/op	   6722458 p50-ns	   7295292 p95-ns	  457772 B/op	    1255 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/deep-12    	      15	   6904542 ns/op	   7002292 p50-ns	   7356584 p95-ns	  457423 B/op	    1255 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/deep-12    	      15	   6899469 ns/op	   7004167 p50-ns	   7188833 p95-ns	  457423 B/op	    1255 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/deep-12    	      15	   6856403 ns/op	   6782834 p50-ns	   7129875 p95-ns	  457430 B/op	    1255 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/direct-12  	      15	     25172 ns/op	     21791 p50-ns	     37791 p95-ns	    6529 B/op	      84 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/direct-12  	      15	     16161 ns/op	     15708 p50-ns	     19417 p95-ns	    6529 B/op	      84 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/direct-12  	      15	     14347 ns/op	     13667 p50-ns	     16583 p95-ns	    6529 B/op	      84 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/direct-12  	      15	     13906 ns/op	     13625 p50-ns	     14459 p95-ns	    6529 B/op	      84 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/direct-12  	      15	     14408 ns/op	     13666 p50-ns	     17166 p95-ns	    6529 B/op	      84 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/child-12   	      15	 181217881 ns/op	 181213667 p50-ns	 181818625 p95-ns	59743675 B/op	  850531 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/child-12   	      15	 182582256 ns/op	 181649750 p50-ns	 184719875 p95-ns	59743315 B/op	  850530 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/child-12   	      15	 186556514 ns/op	 183640583 p50-ns	 198688583 p95-ns	59745260 B/op	  850532 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/child-12   	      15	 191183494 ns/op	 193404292 p50-ns	 199077875 p95-ns	59755283 B/op	  850546 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/child-12   	      15	 194721972 ns/op	 188434709 p50-ns	 217599958 p95-ns	59751920 B/op	  850541 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/miss-12    	      15	 189636669 ns/op	 184278291 p50-ns	 215985791 p95-ns	59751324 B/op	  850447 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/miss-12    	      15	 192861011 ns/op	 184605583 p50-ns	 222116292 p95-ns	59746469 B/op	  850440 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/miss-12    	      15	 188485883 ns/op	 185177583 p50-ns	 199695250 p95-ns	59747833 B/op	  850441 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/miss-12    	      15	 205371325 ns/op	 203568750 p50-ns	 224119042 p95-ns	59747998 B/op	  850442 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/miss-12    	      15	 204383281 ns/op	 197174042 p50-ns	 224388584 p95-ns	59757658 B/op	  850454 allocs/op
+PASS
+ok  	tosub2-go-port/internal/replenish	32.577s
+
+[A · 单目标容量边界]
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/replenish
+cpu: Apple M6
+BenchmarkLocalRunHistoryPage/rows-16384-12         	      40	  12449286 ns/op	  12461042 p50-ns	  12836958 p95-ns	  674350 B/op	    1650 allocs/op
+BenchmarkLocalRunHistoryPage/rows-16384-12         	      40	  13149414 ns/op	  12796708 p50-ns	  14628417 p95-ns	  673996 B/op	    1649 allocs/op
+BenchmarkLocalRunHistoryPage/rows-16384-12         	      40	  12473536 ns/op	  12478958 p50-ns	  12861834 p95-ns	  673121 B/op	    1648 allocs/op
+BenchmarkLocalRunHistoryPage/rows-16384-12         	      40	  12390253 ns/op	  12362500 p50-ns	  12772292 p95-ns	  673825 B/op	    1649 allocs/op
+BenchmarkLocalRunHistoryPage/rows-16384-12         	      40	  12321974 ns/op	  12330708 p50-ns	  12646667 p95-ns	  674261 B/op	    1650 allocs/op
+BenchmarkLocalRunHistoryPage/rows-16385-12         	      40	 341871791 ns/op	 334352667 p50-ns	 360934459 p95-ns	99153692 B/op	 1363686 allocs/op
+BenchmarkLocalRunHistoryPage/rows-16385-12         	      40	 343111124 ns/op	 332943667 p50-ns	 371163916 p95-ns	99151404 B/op	 1363683 allocs/op
+BenchmarkLocalRunHistoryPage/rows-16385-12         	      40	 371709729 ns/op	 354913000 p50-ns	 434691084 p95-ns	99145234 B/op	 1363675 allocs/op
+BenchmarkLocalRunHistoryPage/rows-16385-12         	      40	 343871231 ns/op	 337650791 p50-ns	 359572208 p95-ns	99164680 B/op	 1363701 allocs/op
+BenchmarkLocalRunHistoryPage/rows-16385-12         	      40	 361862786 ns/op	 353757542 p50-ns	 447064750 p95-ns	99161702 B/op	 1363696 allocs/op
+PASS
+ok  	tosub2-go-port/internal/replenish	92.024s
+
+[A · 双目标交错、时间唯一，交替计时]
+=== RUN   TestLocalMergedReadExperiment
+    local_merged_read_experiment_test.go:85: round=1 n=40 current_p50_ns=325529958 current_p95_ns=327632583 split_p50_ns=13086250 split_p95_ns=13502458
+    local_merged_read_experiment_test.go:85: round=2 n=40 current_p50_ns=329275375 current_p95_ns=350450375 split_p50_ns=13178375 split_p95_ns=13656625
+    local_merged_read_experiment_test.go:85: round=3 n=40 current_p50_ns=349147333 current_p95_ns=354588541 split_p50_ns=14183667 split_p95_ns=15214375
+    local_merged_read_experiment_test.go:85: round=4 n=40 current_p50_ns=333641375 current_p95_ns=355120125 split_p50_ns=13525792 split_p95_ns=14899667
+    local_merged_read_experiment_test.go:85: round=5 n=40 current_p50_ns=342132875 current_p95_ns=352907792 split_p50_ns=13699042 split_p95_ns=14688667
+--- PASS: TestLocalMergedReadExperiment (72.38s)
+PASS
+ok  	tosub2-go-port/internal/replenish	72.899s
+
+[A · 同时间戳反例，PASS 表示诊断完成]
+=== RUN   TestLocalMergedReadTies
+    local_merged_read_tie_test.go:43: first different position=1 current=cpa/local-00000051 split=sub2api/local-00000019
+    local_merged_read_tie_test.go:58: total=56 different_positions=14 current_page_rows_absent_from_split=1
+--- PASS: TestLocalMergedReadTies (0.44s)
+PASS
+ok  	tosub2-go-port/internal/replenish	0.862s
+
+[A · 完整 App，库存页首次同步后的账号读取]
+=== RUN   TestLocalAccountReadsWhileInventoryVisible
+    local_idle_account_read_test.go:113: inventory: virtual_ms=10050 wall_ms=11004
+    local_idle_account_read_test.go:119: inventory after initial sync: virtual_window_ms=10000 compact_jobs_gets=11 body_bytes=6888596
+--- PASS: TestLocalAccountReadsWhileInventoryVisible (11.26s)
+=== RUN   TestLocalAccountReadsWhileInventoryVisible
+    local_idle_account_read_test.go:113: inventory: virtual_ms=10050 wall_ms=10885
+    local_idle_account_read_test.go:119: inventory after initial sync: virtual_window_ms=10000 compact_jobs_gets=11 body_bytes=6888596
+--- PASS: TestLocalAccountReadsWhileInventoryVisible (11.12s)
+=== RUN   TestLocalAccountReadsWhileInventoryVisible
+    local_idle_account_read_test.go:113: inventory: virtual_ms=10050 wall_ms=10835
+    local_idle_account_read_test.go:119: inventory after initial sync: virtual_window_ms=10000 compact_jobs_gets=11 body_bytes=6888596
+--- PASS: TestLocalAccountReadsWhileInventoryVisible (11.07s)
+PASS
+ok  	tosub2-go-port/internal/console	33.995s
+
+[A · Chrome 独立组件真实时钟]
+=== RUN   TestFrontendLocalReadTimingInBrowser
+    frontend_read_timing_test.go:130: real-clock-us {"Failed":0,"Cold":303100,"HistoryBytes":4601,"AccountBytes":626236,"History":[14000,15300,15900,16000,15900,15900,15900,15600,16100,15400,15600,16100,15900,16000,16000,15600,15900,15500,16200,15900,16000,15100,16600,16200,16000,16000,15200,16400,16200,15900,16000,15800,15700,16100,15900,16000,15100,16400,16200,16000],"Parse":[0,0,100,0,100,100,100,0,100,100,100,0,0,0,0,100,0,0,0,200,0,100,0,0,100,0,0,0,100,0,100,0,0,100,100,0,0,100,100,0],"Accounts":[12200,8300,8300,7900,9600,7700,7300,7900,8100,8300,8200,8500,7800,14200,8500,8500,8600,8300,11300,9500,10400,10200,11500,12000,9000,8600,8900,9600,11500,8900,8500,9100,8300,11100,9000,8800,7600,8300,7000,7500],"AccountParse":[600,700,600,700,800,500,500,500,700,700,600,600,700,600,500,700,800,600,700,800,600,600,600,900,500,500,500,600,700,700,700,600,600,600,600,600,500,600,600,600],"Render":[2900,1600,1700,1800,1600,1700,1500,1500,1700,1700,1400,1700,1500,2200,2100,1400,1700,1500,1700,1700,2100,1500,1300,1700,1600,1400,1400,1400,1800,1900,1600,1500,1500,1500,1700,1400,1400,1300,1300,1300],"Select":[1600,1200,1100,1000,1000,1500,1200,1000,900,1300,1400,1700,1200,1200,1400,1500,1200,1200,1300,1300,1500,1000,1300,1000,1000,1700,1600,1200,1200,1400,1500,1700,1300,1100,1300,1400,1400,1000,1100,1000]}
+--- PASS: TestFrontendLocalReadTimingInBrowser (4.38s)
+PASS
+ok  	tosub2-go-port/internal/console	4.920s
+
+[A · 六包定向竞态测试的顶层结果，按 go test -json 事件汇总]
+tosub2-go-port/internal/console run=37 pass=37 fail=0 skip=0
+tosub2-go-port/internal/inventory run=4 pass=4 fail=0 skip=0
+tosub2-go-port/internal/jobs run=26 pass=26 fail=0 skip=0
+tosub2-go-port/internal/maintenance run=7 pass=7 fail=0 skip=0
+tosub2-go-port/internal/replenish run=32 pass=32 fail=0 skip=0
+tosub2-go-port/internal/store run=2 pass=2 fail=0 skip=0
+
+[A · 嵌套模块，首次 GOPROXY=off，随后按现有锁定依赖运行]
+go: downloading github.com/dop251/goja v0.0.0-20261011122007-9b0700c7e02e
+# tosub2-engine-probe
+main.go:15:2: module lookup disabled by GOPROXY=off
+FAIL	tosub2-engine-probe [setup failed]
+FAIL
+go: downloading github.com/dop251/goja v0.0.0-20261011122007-9b0700c7e02e
+?   	tosub2-engine-probe	[no test files]
+
+[B · 直接执行 probes.md 四项探针的完整输出]
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/replenish
+cpu: Apple M6
+BenchmarkLocalRunHistoryPage/rows-16384-12         	      40	  16734669 ns/op	  16514833 p50-ns	  18944166 p95-ns	  674086 B/op	    1650 allocs/op
+BenchmarkLocalRunHistoryPage/rows-16384-12         	      40	  17226543 ns/op	  17314625 p50-ns	  17951375 p95-ns	  674084 B/op	    1650 allocs/op
+BenchmarkLocalRunHistoryPage/rows-16384-12         	      40	  17275022 ns/op	  16944250 p50-ns	  19121084 p95-ns	  674787 B/op	    1651 allocs/op
+BenchmarkLocalRunHistoryPage/rows-16384-12         	      40	  16624717 ns/op	  16600541 p50-ns	  17553416 p95-ns	  673691 B/op	    1649 allocs/op
+BenchmarkLocalRunHistoryPage/rows-16384-12         	      40	  15348917 ns/op	  15370791 p50-ns	  15816542 p95-ns	  674655 B/op	    1650 allocs/op
+BenchmarkLocalRunHistoryPage/rows-16385-12         	      40	 401509791 ns/op	 388745000 p50-ns	 471998291 p95-ns	99179999 B/op	 1363722 allocs/op
+BenchmarkLocalRunHistoryPage/rows-16385-12         	      40	 419272878 ns/op	 420434083 p50-ns	 472502625 p95-ns	99163133 B/op	 1363700 allocs/op
+BenchmarkLocalRunHistoryPage/rows-16385-12         	      40	 390120700 ns/op	 385958834 p50-ns	 420776417 p95-ns	99191201 B/op	 1363735 allocs/op
+BenchmarkLocalRunHistoryPage/rows-16385-12         	      40	 420028289 ns/op	 419959792 p50-ns	 488898792 p95-ns	99180971 B/op	 1363722 allocs/op
+BenchmarkLocalRunHistoryPage/rows-16385-12         	      40	 409811995 ns/op	 387513208 p50-ns	 483806125 p95-ns	99184113 B/op	 1363726 allocs/op
+PASS
+ok  	tosub2-go-port/internal/replenish	108.206s
+=== RUN   TestLocalMergedReadExperiment
+    local_merged_read_experiment_test.go:85: round=1 n=40 current_p50_ns=413617042 current_p95_ns=455391708 split_p50_ns=16068500 split_p95_ns=18534208
+    local_merged_read_experiment_test.go:85: round=2 n=40 current_p50_ns=400289208 current_p95_ns=461414583 split_p50_ns=16133375 split_p95_ns=17831167
+    local_merged_read_experiment_test.go:85: round=3 n=40 current_p50_ns=411226167 current_p95_ns=467357458 split_p50_ns=16400375 split_p95_ns=18698292
+    local_merged_read_experiment_test.go:85: round=4 n=40 current_p50_ns=428629167 current_p95_ns=562226541 split_p50_ns=16473000 split_p95_ns=22488916
+    local_merged_read_experiment_test.go:85: round=5 n=40 current_p50_ns=465553917 current_p95_ns=546281583 split_p50_ns=18557417 split_p95_ns=23934500
+--- PASS: TestLocalMergedReadExperiment (91.82s)
+PASS
+ok  	tosub2-go-port/internal/replenish	92.222s
+=== RUN   TestLocalMergedReadTies
+    local_merged_read_tie_test.go:43: first different position=1 current=cpa/local-00000051 split=sub2api/local-00000019
+    local_merged_read_tie_test.go:58: total=56 different_positions=14 current_page_rows_absent_from_split=1
+--- PASS: TestLocalMergedReadTies (0.47s)
+PASS
+ok  	tosub2-go-port/internal/replenish	0.886s
+=== RUN   TestLocalAccountReadsWhileInventoryVisible
+    local_idle_account_read_test.go:113: inventory: virtual_ms=10050 wall_ms=11073
+    local_idle_account_read_test.go:119: inventory after initial sync: virtual_window_ms=10000 compact_jobs_gets=11 body_bytes=6888596
+--- PASS: TestLocalAccountReadsWhileInventoryVisible (11.32s)
+=== RUN   TestLocalAccountReadsWhileInventoryVisible
+    local_idle_account_read_test.go:113: inventory: virtual_ms=10050 wall_ms=10903
+    local_idle_account_read_test.go:119: inventory after initial sync: virtual_window_ms=10000 compact_jobs_gets=11 body_bytes=6888596
+--- PASS: TestLocalAccountReadsWhileInventoryVisible (11.39s)
+=== RUN   TestLocalAccountReadsWhileInventoryVisible
+    local_idle_account_read_test.go:113: inventory: virtual_ms=10050 wall_ms=10987
+    local_idle_account_read_test.go:119: inventory after initial sync: virtual_window_ms=10000 compact_jobs_gets=11 body_bytes=6888596
+--- PASS: TestLocalAccountReadsWhileInventoryVisible (11.25s)
+PASS
+ok  	tosub2-go-port/internal/console	34.448s
+
+[B · prompt.md 定向竞态命令，附加 -json 后按顶层测试汇总]
+tosub2-go-port/internal/console run=37 pass=37 fail=0 skip=0
+tosub2-go-port/internal/inventory run=4 pass=4 fail=0 skip=0
+tosub2-go-port/internal/jobs run=29 pass=29 fail=0 skip=0
+tosub2-go-port/internal/maintenance run=7 pass=7 fail=0 skip=0
+tosub2-go-port/internal/replenish run=32 pass=32 fail=0 skip=0
+tosub2-go-port/internal/store run=2 pass=2 fail=0 skip=0

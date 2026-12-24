@@ -1,0 +1,728 @@
+{
+  "baseline": "/tmp/tosub2-credential-capabilities-baseline-20261223-012725",
+  "binarySHA256": "3dd529af70476ae104bda5e44845cfe36ca46d9968bb84a744eabee687e0cb8d",
+  "status": "deployed",
+  "files": [
+    {
+      "path": "internal/accountinsight/automatic_admission_test.go",
+      "kind": "test",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "27ee279c5a7e2f8112fc4d0709a4dec6af50225652693aa004179cec4f033fdc"
+    },
+    {
+      "path": "internal/accountinsight/cleanup.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "78ba45c2fbb6844700f201a150688d8ef6026e61acd1d40e537703636cf65423",
+      "afterSHA256": "6063a6362f564890527cba0f98250b928ee044cdb85fa3c0cdb31ea161c70415"
+    },
+    {
+      "path": "internal/accountinsight/projection.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "9653781c7aa78ed9e1f83ebe2ebf8e1dac9568077774d326048599649aa2d835",
+      "afterSHA256": "653f13f2d9a4ff9400c47b324d4d4c8017aa58fbab4c78ea6a473e8762df3129"
+    },
+    {
+      "path": "internal/accountinsight/provider.go",
+      "kind": "product",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "bf2ad89a6f3609d5fb0c48019e2fd92cdb4543080d29094f9dbd87361f656115"
+    },
+    {
+      "path": "internal/accountinsight/provider_test.go",
+      "kind": "test",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "d7e1bf33777be16100d2c73adf16386958d5d132945b098fd21666967decb891"
+    },
+    {
+      "path": "internal/accountinsight/purge.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "2c4caf613e3c42c1fb056edac5a49b42c8e9a8921a9f6ffa75b6650fcc01a943",
+      "afterSHA256": "3530d0f023df8f19be493546b60d9f4e717e4380cd33defde8b3c3eeaee16bd1"
+    },
+    {
+      "path": "internal/accountinsight/runner.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "0a360a96278e76e01ef0068e9ea8c05988922f71d2265eca13408d254fee56e8",
+      "afterSHA256": "504a36b8f35f7a9dcbcd45cf72c84f4046c4e06a7cc5112e7643939a4b2e76fc"
+    },
+    {
+      "path": "internal/accountinsight/service.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "70561fb4635b982e054459b4d1621a0cf352eb8d7ff7fb4f92d00cb0a30fb425",
+      "afterSHA256": "3e7fe80e50707950beff17fb9f871c1436663b5500db3fee6f0aa529e8895733"
+    },
+    {
+      "path": "internal/accountinsight/snapshot_commit.go",
+      "kind": "product",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "841871ec24bc9eebeb22de6d4216ab8a089d006eabc97a03bbd6c2dd4938268d"
+    },
+    {
+      "path": "internal/accountinsight/snapshot_commit_test.go",
+      "kind": "test",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "e2194a10f3357e016d3b0256666bb9a09ad149a997879f99df4096d22894dd47"
+    },
+    {
+      "path": "internal/accountinsight/types.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "ec17a16579ded737664c52720bedcf1e2e60aed35959ffe4624603f9a0b840b5",
+      "afterSHA256": "7bb1d79a49f69028c22cab0d60131cdc0bacf8fc339749fa5d27225d6b4d2263"
+    },
+    {
+      "path": "internal/accountquality/activity_test.go",
+      "kind": "test",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "5bcdb52e5c779ad0091811a43c6e8af23f69fd2649b18d4ccd5024887aefb93f"
+    },
+    {
+      "path": "internal/accountquality/checkpoint.go",
+      "kind": "product",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "f7682aaf4220477a9ace5737ff34fec8e2cc23e0e2c13e8c229d85c5066dc181"
+    },
+    {
+      "path": "internal/accountquality/checkpoint_test.go",
+      "kind": "test",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "d522ee0ef47439c86c4831c5b5af4e1760192213a031c1b0775d3299ec4ccd2e"
+    },
+    {
+      "path": "internal/accountquality/cleanup.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "0eb5a09dd703e80c79863cf9b06fad61d7e83c4152719ad813b41d1863f4ac6e",
+      "afterSHA256": "7f21bba6ca2c89718a9f6831589396829e3c0ab19d974081c2b3ca270ccd0b87"
+    },
+    {
+      "path": "internal/accountquality/history.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "dcfc1c49fa2f299c7d158ba48a70aa0193e6ae6116bce19d90e70ea83b5f53fc",
+      "afterSHA256": "177281f29e89feac9c3ab82d3c29af9d318eaf76dc82c6abc2ec3cf42c7487dd"
+    },
+    {
+      "path": "internal/accountquality/history_test.go",
+      "kind": "test",
+      "status": "modified",
+      "beforeSHA256": "a0cda44ae249c4ca0c316f1815af63a4b0510448744565848a692065aee07150",
+      "afterSHA256": "73eb3a156c9be0dcc0c440f3aca49a381d337d36614512c3fb79ce0cb170d6e8"
+    },
+    {
+      "path": "internal/accountquality/persistence.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "a4a06701d40d2dcbe554b8996e076f932278a0ca35d963a5dacb1ec7c44e8cb0",
+      "afterSHA256": "933007d9e9a4d940d11526e0004227f2b5bb50ec6705b4012ca9bd1fcedf0657"
+    },
+    {
+      "path": "internal/accountquality/provider.go",
+      "kind": "product",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "334a037629cb31f302f56ed4baebfeab0e9c62d15b797fc0c092046da3795af0"
+    },
+    {
+      "path": "internal/accountquality/provider_lookup_test.go",
+      "kind": "test",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "d9381f416cf446834f5ac10799c86a806b5beb774903fb1a589ce7525a11fa18"
+    },
+    {
+      "path": "internal/accountquality/provider_test.go",
+      "kind": "test",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "26cab268ccfefceb97895909df7ce1bdf87c8818e1b4d4cc39fb4e1216e49192"
+    },
+    {
+      "path": "internal/accountquality/runner.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "230054af51dc10907f7290ea3084f739193a31046b50f8736aa22d41d6d49760",
+      "afterSHA256": "8b33ab84cdc23505e3f044e23187aac8168cf278091f2395e3154509670eafbc"
+    },
+    {
+      "path": "internal/accountquality/service.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "3dc031ff9441ef15ef2e4e56784768dfecd7e30b89457417dfd56f4f3ec3e5a7",
+      "afterSHA256": "8d165ad2ab3cb9717790aa5fc2b8dcf2dc720113f740170bea54d8c1cb43d33a"
+    },
+    {
+      "path": "internal/accountquality/types.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "7925c0bbf510c7ceb721bc5410dfbf3f7e03d2a7a0942591fde208afffad1e0b",
+      "afterSHA256": "e180b21bda83a526b63e9937c5be36ca90593f5753cbb8ed81b599a2f3397a62"
+    },
+    {
+      "path": "internal/application/account_insight_controller.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "8f3d329124fb597431bacf21332e116b19998bca1cc7b2a695f28d7aad5ea03a",
+      "afterSHA256": "33a7738882eb5c58929f3f916413c750478e22f2a6ac6478110f11e2d76c81bb"
+    },
+    {
+      "path": "internal/application/account_insights.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "70da3a9f31986c17b41bdbd6c9aec10bb441e68934145ce7ca8ee053bd738351",
+      "afterSHA256": "f544e157467782e921a5a29734b7d92836086afcd6cd632edb762471d5845f12"
+    },
+    {
+      "path": "internal/application/account_quality.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "ff18554b65fd6537701085df203c037a5b620a44d95e6e9b7fcc71f3de90658e",
+      "afterSHA256": "f357d230eb13ed26199c105f80a5e8ee04cd47f84a8f37cb1f7498810f5f1652"
+    },
+    {
+      "path": "internal/application/account_quality_busy_diagnostic_test.go",
+      "kind": "test",
+      "status": "modified",
+      "beforeSHA256": "6fd2cd4205e0be12c1da414fb6656acfb683bf2385c5ae9ce87d48e6a976ff34",
+      "afterSHA256": "d2487fa2e9b1fa98c73f9db12f329be0ad8210a3527670673e9ebd8f6f8f1a0d"
+    },
+    {
+      "path": "internal/application/account_quality_credentials_test.go",
+      "kind": "test",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "ffc2ee2b501378ca84633c5c3cc37c394de7788ef99ac5b920867b0fd28cc592"
+    },
+    {
+      "path": "internal/application/account_quality_manual.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "86fad2a3ce3f3b38ece7728109044b88d14f6969dce265d73ba2aa638022d746",
+      "afterSHA256": "93490398dc23f75664f5d8b45fb0bf15f7193067178dcc0f33b37296ed96a5fb"
+    },
+    {
+      "path": "internal/application/account_quality_models.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "aad0ab322ec701ca153ccc8bab626b918e6834c5a2e1a7bee27350f41bb76bb6",
+      "afterSHA256": "cf71215753f8b7647f194607a99e69891826b45a4b71da44cf00117d0ca5fbfe"
+    },
+    {
+      "path": "internal/application/account_quality_observation.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "a83fe5e0607d295db2690bb66acfa75ecce13c36e3a902be93f3007f40340312",
+      "afterSHA256": "bf2cdda33ddf4ee2b1ad8b98d6a9b13a53c6d4450187efe68137f9b70e9a4834"
+    },
+    {
+      "path": "internal/application/credential_insights.go",
+      "kind": "product",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "acc15de7cb2345cc1d3c10e41a080c097c8b821130ba362c038bad46980aaeb5"
+    },
+    {
+      "path": "internal/application/inventory_observations_integration_test.go",
+      "kind": "test",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "deb45bcadc75b434a68d2041b2f537924ac0bcdd941b1cfb8ab1a60f3af731fa"
+    },
+    {
+      "path": "internal/application/inventory_subscription.go",
+      "kind": "product",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "6f285e7b2e5c83304912ffab56a6dcaaf21df4994f3c6e5fdd6610a6971415b2"
+    },
+    {
+      "path": "internal/application/inventory_subscription_test.go",
+      "kind": "test",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "25e4af31a98727533badc0c20daee55671ab52435b5c928a294760bc514ca7a4"
+    },
+    {
+      "path": "internal/application/observation_subjects.go",
+      "kind": "product",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "929374cf1328e09ca763cf62fff8f1ac8c18d83edb9daf18fd1bc9b1f875f666"
+    },
+    {
+      "path": "internal/console/account_directory.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "fa1b3f12d2f641aacb7934810ffd153de3a86cfb05c4edbe47e455ed25038935",
+      "afterSHA256": "d5a237db9a5685d0e1c3f60ccc247320a3bfca4638c0dacd05d145e66c924b6c"
+    },
+    {
+      "path": "internal/console/account_insights.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "5bdc9eeb2ac11d8b9890ed0356c459400675e454332f01c6b2ca403aa8c5dd93",
+      "afterSHA256": "0a17707b9fed0a0eb927d20aeda867e959c33332c54878d867aa23bb7d398ee0"
+    },
+    {
+      "path": "internal/console/account_quality.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "d872d1128c6a1afcb8be94f9d1079b6c78600e27161171d8d32a3d2b7b00e205",
+      "afterSHA256": "fcdcc3cc2abf11388337dbb9a23183b8f96c81d7b9d3b9ea898269ce180dba43"
+    },
+    {
+      "path": "internal/console/account_quality_credentials_test.go",
+      "kind": "test",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "bee445a96e2a439af5d5e139ec822d01801cb1d5fa430918b97f9f7060ceb670"
+    },
+    {
+      "path": "internal/console/account_quality_manual.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "ffcced91859ee3a3a6a6ca42fcfbe2205f9d28c0201a2a7cfc1006ab191096a3",
+      "afterSHA256": "75dbafead3fa68b260a0a3a29686ffc9e1124f555dde515f31408f3b7a37314e"
+    },
+    {
+      "path": "internal/console/account_quality_models.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "d64232b664f6e9b04e346376b2228d8b1ba733cbfd279fa68df725aff0022b63",
+      "afterSHA256": "02e08d3a8dcf0e80cc6e5a3e99ca86929918bfb29347c0b7cd59981a5d287537"
+    },
+    {
+      "path": "internal/console/account_quality_request.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "92c7f80782a58fd4fd12c67b502f5013e92706c2165f9557667a76edd925be7e",
+      "afterSHA256": "c2d024e80cded90a250e8cf1044f109886d4ddc59aa108cfa634feb829320860"
+    },
+    {
+      "path": "internal/console/credential_inventory.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "d93b30c2cff4662093a74b026827142a8173234b5d48a64d96d744279c602808",
+      "afterSHA256": "371e923389418b2be4b81ecdf960845747595e70b77f2a9ea1bbef2b89b3aa39"
+    },
+    {
+      "path": "internal/console/credential_observation_authority.go",
+      "kind": "product",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "2fca46ce32411b83994b1fff9511789ab263f97c4b18449276f633b931c3fea9"
+    },
+    {
+      "path": "internal/console/credential_observation_authority_test.go",
+      "kind": "test",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "25b8bb6eb8ae3937543b812cec0a54e7031f0f3f31b299f6034718b7d05147d7"
+    },
+    {
+      "path": "internal/console/credential_observations_test.go",
+      "kind": "test",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "655b8274044771eb475b28fc395d6d47aea8fbfbd7ebb6878b350e60106a65a4"
+    },
+    {
+      "path": "internal/console/credential_public.go",
+      "kind": "product",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "ef58df9bbe7403d89c48e1cec38137b72e70b527e006eb91005abf67817060e7"
+    },
+    {
+      "path": "internal/console/frontend_account_directory_browser_test.go",
+      "kind": "test",
+      "status": "modified",
+      "beforeSHA256": "9a557a976198218e4344afa6f08975799dc73619b6f5d15e96c14bdebf2c5e03",
+      "afterSHA256": "7373826d7ea2e1ad3e5d10e53f2f2064d17a60c51100824bb1d4d16e12921128"
+    },
+    {
+      "path": "internal/console/frontend_account_directory_test.go",
+      "kind": "test",
+      "status": "modified",
+      "beforeSHA256": "f21bc221cd3ed954322e4bba5fc1b1df0a1b09f8a2005363e67f5dd51dcc0feb",
+      "afterSHA256": "3904fc03c711f26d3da32dfae419c085c92d1e3131d57333f2bf15a035b6c238"
+    },
+    {
+      "path": "internal/console/frontend_account_quality_actions_test.go",
+      "kind": "test",
+      "status": "modified",
+      "beforeSHA256": "f67dd1e9a160c056dcc54efcd233a63ad3a2032b0b611f6bc1e2db2b0d7eb93c",
+      "afterSHA256": "cde09b74769ac28c93773700d90e9bd65cd01727d90db4d7ddd22de5d3b9b164"
+    },
+    {
+      "path": "internal/console/frontend_account_quality_test.go",
+      "kind": "test",
+      "status": "modified",
+      "beforeSHA256": "705f42179977c3306b27fd6b415bbc80ea204aada0145044aec770d1d899ae31",
+      "afterSHA256": "af8a25b06964cdf3b26955e0e168fa07092431e6e0586f681db04a26b314d0c2"
+    },
+    {
+      "path": "internal/console/frontend_credential_observations_browser_test.go",
+      "kind": "test",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "5e03ddb36fd33f4c44a2a331f5b3378151bccdbf347f9fc6f4152dcf119566b4"
+    },
+    {
+      "path": "internal/console/frontend_credential_observations_test.go",
+      "kind": "test",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "57281e411f9089b7308d1d5e922cead417791b85186213dea923abb094725bb0"
+    },
+    {
+      "path": "internal/console/frontend_insight_row_refresh_state_test.go",
+      "kind": "test",
+      "status": "modified",
+      "beforeSHA256": "f9b868a02e6ba28e7a78b2e9f21433e400927e47203271de2a806915a376f776",
+      "afterSHA256": "f52706be9ba2f7452a814a5c8e7fec7169359dd3bd8ca57786e11e1de4a70d57"
+    },
+    {
+      "path": "internal/console/frontend_insights_test.go",
+      "kind": "test",
+      "status": "modified",
+      "beforeSHA256": "0a5b6304b79b6cbae634054fdf4505e9bd0e0bda60ab4eeeb142e730ada5ed84",
+      "afterSHA256": "9558aec456bf98b1fe4e3375fd6b86aaaffb4db074bb4c0cfa5b67dd434dc1ca"
+    },
+    {
+      "path": "internal/console/frontend_subscription_refresh_test.go",
+      "kind": "test",
+      "status": "modified",
+      "beforeSHA256": "8273bd6ac7eb1619507e404fe2fe0b09ddddf9763f57f76a25d4ad8c58a1f8de",
+      "afterSHA256": "0fcc7cfc75bb954103160c59e660834150767bba63231ba445a84f45b78b02e1"
+    },
+    {
+      "path": "internal/console/frontend_usage_column_test.go",
+      "kind": "test",
+      "status": "modified",
+      "beforeSHA256": "ec8abeab90000bfc0e570224407b6281d553db5f90688d0596dd5266ed00945d",
+      "afterSHA256": "0b5ada96c8cb142f90bb8da165a73d3eda1c07800584efe02e94387b790c4098"
+    },
+    {
+      "path": "internal/console/inventory_expiry.go",
+      "kind": "product",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "e24096cba0d2d3810f0f2f89a5896dedbd398d972f3089e68ffa80d0d75ff39a"
+    },
+    {
+      "path": "internal/console/inventory_expiry_test.go",
+      "kind": "test",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "235e40d5e40104d7a53b5879227fca25aec335cb7771c40a44029af4881a1253"
+    },
+    {
+      "path": "internal/console/inventory_subscription.go",
+      "kind": "product",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "2281ab81cae8bf82217366a2e4a6bafd73946b7e4a6dd4028d5553682f5f9745"
+    },
+    {
+      "path": "internal/console/server.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "5d347ba117814e09c5d4a973738231b3ff665189949a9215e6b22bbc14243d3e",
+      "afterSHA256": "e87ce108f2760f97379814bce46862f5c071c14628a7e708adaedcbc43be7e4c"
+    },
+    {
+      "path": "internal/inventory/expiry.go",
+      "kind": "product",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "51d73ba0d90ffa5a8b7646a2644dac9185946889f3dcca35d5ae5b2e64ff5ad8"
+    },
+    {
+      "path": "internal/inventory/expiry_test.go",
+      "kind": "test",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "8c7a013ce38f131f50cb3c1b5ef548f6ebfc97bdcc97d2976508b823709fd164"
+    },
+    {
+      "path": "internal/inventory/import.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "bb8bcc006a7297544104fddb75ffdae91d9d7e494c3c2fe082cd594ba3638e76",
+      "afterSHA256": "550312287965d6875e700d64e777c31b902e51881a6567f29e7a533477aff36a"
+    },
+    {
+      "path": "internal/inventory/parse.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "f1858cd017b048455986dc17f31b4c2d3462c7adcc72f167804117838333ff99",
+      "afterSHA256": "4db8143387b9e72d2ff2314de691ba0dc271a68d57a7d288d78b5fc12b51ed9e"
+    },
+    {
+      "path": "internal/inventory/query.go",
+      "kind": "product",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "2dbd5c450891ee05bf7381820f409818fde40b288ec56e9236c01aad7fb0fd9f"
+    },
+    {
+      "path": "internal/inventory/query_test.go",
+      "kind": "test",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "743ae217f985cb0638aa06669b3e7f65655fdc2d54b7818dbe3397af5b101c23"
+    },
+    {
+      "path": "internal/inventory/repository.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "178966d52ed45e8b1a169a9e9c23ebe27741d5595e642d9f790e18ca9e53a6ea",
+      "afterSHA256": "85f6e61fc1f34855edbe7915e00ded9e4415f8db4f4a128b8703a838f9568ab8"
+    },
+    {
+      "path": "internal/inventory/rotation.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "b53f20b02ca60048a95ed9aafd2886faa593f8aa4291e006d5ad58db7e15dbb7",
+      "afterSHA256": "8461d0321ccf838b58ec6fffe8a49cb14040ccd36c2cdb8bbdf6293a66fcb8ab"
+    },
+    {
+      "path": "internal/inventory/rotation_metadata_test.go",
+      "kind": "test",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "9864189cc3cb147847b6829f73dfcc5c7b9281d5ee97bc808b3127628e5cf256"
+    },
+    {
+      "path": "internal/inventory/subscription.go",
+      "kind": "product",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "cab2a9fcf2ed35b3851dadcb1fc41ae409bcade24ed94cb92c5d879c3734d58b"
+    },
+    {
+      "path": "internal/inventory/subscription_test.go",
+      "kind": "test",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "84d3b057f802d8e1a683009328c1038aa7ab1ae90e48200e5e81ac7a7bbc95c7"
+    },
+    {
+      "path": "internal/inventory/types.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "51930b1a9a219ea063c8a623a48d2867b46bd0bf3381149940043c9081adcaf1",
+      "afterSHA256": "08c8c2641ce39d1f9f75589d865b367751e7cbd15d8e2a4fd6f8229ba116ee2a"
+    },
+    {
+      "path": "internal/jobs/account_query.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "85bcf193c195e4c45f916f28e73ab294c272b9df1bad188296cb4b80de628216",
+      "afterSHA256": "2072c601984f3bb5a604794f5adc778609e9c2d81508a346a582ca9711b8af43"
+    },
+    {
+      "path": "internal/jobs/account_request.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "6f33343eae4a299cef6b9650f00d47e3a8e0d0a9dbc02616ae6e50c6c612fbf4",
+      "afterSHA256": "911313199caa697c90a3ff96c4dffea790dd2ff1a95443a49e1ea8bca396707c"
+    },
+    {
+      "path": "internal/jobs/email_observation.go",
+      "kind": "product",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "79182cbef4d7b7ae193ac07f4a3b4c147d148d3abb8545c9199271428c8ab2e1"
+    },
+    {
+      "path": "internal/jobs/email_observation_test.go",
+      "kind": "test",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "f6cb1526158a87d3e46da3d79207972a4776b03279afb8270979e19975f1b163"
+    },
+    {
+      "path": "internal/jobs/execution.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "b568ac228399ad31262efa0e9342389f2f25d3c73d23089cc405471ffbeb377b",
+      "afterSHA256": "2ec6d6a18d3e377e951fb966649b43a635e78365860050097f267c8f63915892"
+    },
+    {
+      "path": "internal/jobs/manager.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "66f690da93d95d28b81f0e3c715fe0fe110f7e5dc271d9572d0f1eb07464e65d",
+      "afterSHA256": "b41126e0cac675f65842f2a6ee8ac6887188ef94778f81b5addc0ab5748b6346"
+    },
+    {
+      "path": "internal/protocol/account_models.go",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "8e8cc79732e9614b02825e607b1b8d0a65bc910f1558347b92a1752e493973ae",
+      "afterSHA256": "9cc44e76581c17e20034ae12ab18151f228a4ac7eb7a6d2a8b5a8c8b31d54d84"
+    },
+    {
+      "path": "web/src/app.jsx",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "78a3f3353b51ee82931f4bd4a47ce9c9aa8fa8985d8d34176211c8d0e081ec05",
+      "afterSHA256": "e7a925823371c5456152c891f48a73987192b2e9b4a5a2767d55d77f08396420"
+    },
+    {
+      "path": "web/src/components/account-expiration.jsx",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "93c302ad3d2959c9b67e6ad4a49dd33ecb6050ee47454e04a2dcb209bcf5b8e8",
+      "afterSHA256": "83543a9cb7f323dce7c8dfdfa2fbc8af90e59987a3edd6f57541e3dd29d00c03"
+    },
+    {
+      "path": "web/src/components/account-insight-details.jsx",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "e93f3d5e47bf592cdf2b104ea38850c67830d5126ae6c272e609c584265c0d9c",
+      "afterSHA256": "63bde0d3349a1c8105aa2fc2fb5a126c40372c9b20f606224ede1de44d24505d"
+    },
+    {
+      "path": "web/src/components/account-insights.jsx",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "ad113e227905dae1d8ba1262db9f51dfc74ae13374433793b018bf9d2e34d54f",
+      "afterSHA256": "68ddd79a8f113ddfc1310ed247e139354706f6828c9a5692bb56dae502a5cbf1"
+    },
+    {
+      "path": "web/src/components/account-quality.jsx",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "ac897bc36d76193a06ea13d300c9e5a00190cf87cee2a51e1e83ef308d3d5367",
+      "afterSHA256": "fa8dfe0c750aeb9c0bc1466083449f0c99383c62e85fde5aee4b5eb817ce3e9f"
+    },
+    {
+      "path": "web/src/components/credential-row.jsx",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "8060ae8fb8488796f848cc3ca1a03a770c420a47dcc20a8edffeda4c5fd87624",
+      "afterSHA256": "d13f309da5461e07a00223985e99eec0810cdd0cf68ce5cecd9f8af020f5d8b2"
+    },
+    {
+      "path": "web/src/components/inventory/item.css",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "48f075f917442350f6588d8af30345e5c2b446cd4d6393c8f1101477204d8b15",
+      "afterSHA256": "8ad5a9463af1456740189f1737d0a302474d9b0361f48f54935b0a4b4afd0941"
+    },
+    {
+      "path": "web/src/components/inventory/item.jsx",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "01a66446326a60fc03e89051d00db22483bf30029a9a50d0ce792ab72b80b77e",
+      "afterSHA256": "3e106285b38bc38574130701796c3f80309226b24da662bb92a4201041ad0e59"
+    },
+    {
+      "path": "web/src/components/inventory/warehouse.jsx",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "68105ba237d719d1210606fffdb583e4eacf6d2119e71a41f4173b602e1c0ada",
+      "afterSHA256": "b9da923f02ef7c8cad971358df36e2c017db0097453ed1c1ad10467a49cbe039"
+    },
+    {
+      "path": "web/src/components/manual-probe.jsx",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "4d84c1dfd5db57d2421cf8cfb358969f9729788c46c1f16ea1a550bc4f8c5119",
+      "afterSHA256": "5a6468d9051367bc380a521b3820bd3303f75705a9b22b10530f6d0642341b16"
+    },
+    {
+      "path": "web/src/components/probe-model-select.jsx",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "d6530521bffd7dbce8e3458f28e718c6d7c74881b25dc5724ad8a05d25edf209",
+      "afterSHA256": "311bfafb36af0f76aa49bda68d8e995e5345652bd51841285381fda898289a31"
+    },
+    {
+      "path": "web/src/hooks/accountInsights.js",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "3ce4bab13f568becc47f855c9b265342f4afea700ebd56b0a9ba24cdfbb04c71",
+      "afterSHA256": "36c156e8ddb3c6eb2711a7e44c5829a38fc7ae32ed8a3f9b744cf5a08bb2c58a"
+    },
+    {
+      "path": "web/src/hooks/accountQuality.js",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "a0c43e1590bc7acc0bfea3ab65021c2d25123b4a7f655a0ce65f4a373e97a962",
+      "afterSHA256": "ddc09f1f0365b15de041a054b55d1f9f8ba46253c12e692b0f554961631bfe50"
+    },
+    {
+      "path": "web/src/hooks/accountSubscription.js",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "5da1d3c9a7a841a167d758d9ee2bf7dfbb39b1b5f022f7e25a8c42829eee73eb",
+      "afterSHA256": "4b5b069f77fd70f7c99b81d0c11c3216640857d17df897c46a4f8f4c52375545"
+    },
+    {
+      "path": "web/src/hooks/serverState.js",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "b5ed4a23e6431003c161321316af0cea85a0ac16213798d147d87666e5c05c09",
+      "afterSHA256": "2eb27c46ae51ed9190abe8e8ba8af819b2e9f156dd7dbbf9cfb9f57adca77d8b"
+    },
+    {
+      "path": "web/src/lib/accountInsights.js",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "ad05ab3d7f27f13ae57dbf2c48fac81da8911c530786ef93a7a8e9e993d065a3",
+      "afterSHA256": "0dc7151897557efcc202852cc1e6324fa6a3404689055e641aa3d46bd96635c6"
+    },
+    {
+      "path": "web/src/lib/accountSubject.js",
+      "kind": "product",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "5e470ce6848b3ea866b7988a18d9841740d0ff5ad773562def14c8af8ed72d27"
+    },
+    {
+      "path": "web/src/lib/accountSubscription.js",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "703b7c27e9f2975b4469fa7a7edb146417870e437c9d6da983d434c03e4851a3",
+      "afterSHA256": "68ff30cc6202c7838934ee532051dfe390ff0216c10283995aa4dccd9a34647c"
+    },
+    {
+      "path": "web/src/lib/insightRefresh.js",
+      "kind": "product",
+      "status": "modified",
+      "beforeSHA256": "d893fc15f58843f5ddddde7c1d52800ada258f3778ea0f269763139ba7398d91",
+      "afterSHA256": "ad068a4414cbb979353546e08781b23b38f326fd1d247550b291e85bc05cc3dd"
+    },
+    {
+      "path": "web/test/account-directory.jsx",
+      "kind": "test",
+      "status": "modified",
+      "beforeSHA256": "a6b978c621556b7e2f694f6ae3be22857ac31d3622cbe665ceca87d2833411d2",
+      "afterSHA256": "5952599ed70b90adb7c4dec4a7e5f8248318dfd76f75b76e0365dd1b75e0917b"
+    },
+    {
+      "path": "web/test/credential-observations.jsx",
+      "kind": "test",
+      "status": "added",
+      "beforeSHA256": null,
+      "afterSHA256": "1c47598ea02f65d8674060516ba9100d0e4454a7a394fd27a1ca305db6574448"
+    }
+  ]
+}

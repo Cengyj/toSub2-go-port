@@ -1,0 +1,47 @@
+--- a/internal/replenish/run_index.go
++++ b/internal/replenish/run_index.go
+@@ -238,6 +238,24 @@
+ 	return runTargetView{walk: w, index: old, updated: changed, reorder: reorder}, nil
+ }
+ 
++// The first lost stream leaves no previous range labels. At this
++// transition only, all other instants are still in memory. Never open
++// an already missing group just to improve the index.
++func (idx *runIndex) firstRangeGap(old *runIndex) bool {
++	if idx.large.ranges != nil {
++		return false
++	}
++	gap := false
++	for i, before := range old.groups {
++		if before.count > 0 && len(old.large.byGroup[i]) == 0 {
++			return false
++		}
++		width, _, _ := runRangeShape(idx.groups[i].count, idx.large.byGroup[i])
++		gap = gap || width > 0
++	}
++	return gap
++}
++
+ // Wait until both counts are known before choosing the representation.
+ // A single small target keeps its dense order on the normal history path.
+ func (view *runTargetView) finish(ctx context.Context, target string, oversize bool) error {
+@@ -247,6 +265,19 @@
+ 	w := view.walk
+ 	if view.reorder {
+ 		if idx := w.prependRun(view.index); idx != nil {
++			if idx.firstRangeGap(view.index) {
++				// Reuse the checked group and old streams. A complete
++				// repack could evict an unrelated group's time stream.
++				keys, err := w.lexicalKeys(ctx, view.index)
++				if err != nil {
++					return err
++				}
++				if err := sortRunTimes(ctx, keys); err != nil {
++					return err
++				}
++				idx.large.ranges = w.buildRanges(idx.large, keys)
++				view.sorted = keys
++			}
+ 			view.index = idx
+ 		} else {
+ 			w.preferCompact = oversize

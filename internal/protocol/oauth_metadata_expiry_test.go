@@ -74,7 +74,7 @@ func TestOAuthExportNormalizesProviderSubscriptionAliasWithoutRejectingGrant(t *
 			t.Fatal(err)
 		}
 		tokens := TokenSet{AccessToken: base64JWT(`{"auth":{"chatgpt_account_id":"workspace"}}`), IDToken: base64JWT(string(claims)), RefreshToken: "synthetic-refresh"}
-		for _, client := range []string{DefaultBPSClientID, DefaultCodexClientID} {
+		for _, client := range []string{"configured-client", DefaultCodexClientID} {
 			export, err := BuildSub2APIOAuthExport(tokens, client, "owner@example.test", "", 1, 1, 1)
 			if err != nil {
 				t.Fatal("optional subscription metadata prevented accepted grant export:", err)

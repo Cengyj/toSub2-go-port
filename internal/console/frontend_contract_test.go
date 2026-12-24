@@ -61,7 +61,7 @@ func TestFrontendBatchDownloadSelectionAndFileIntegrity(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &doc); err != nil || len(doc.Accounts) != 1 || len(doc.Proxies) != 1 {
 		t.Fatalf("download duplicates or invalid JSON: %v", err)
 	}
-	if !strings.Contains(w.Header().Get("Content-Disposition"), "1-accounts-") || w.Header().Get("Cache-Control") != "no-store" {
+	if !strings.Contains(w.Header().Get("Content-Disposition"), "ready@example.com.json") || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal("missing private download headers")
 	}
 	for _, tc := range []struct {

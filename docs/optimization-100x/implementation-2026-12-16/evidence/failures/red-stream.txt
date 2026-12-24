@@ -1,0 +1,2 @@
+    run_stream_order_test.go:91: inconsistent group order accepted
+--- FAIL: TestRunHistoryStreamOrder (0.15s)

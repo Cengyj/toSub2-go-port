@@ -1,13 +1,66 @@
 package console
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"tosub2-go-port/internal/inventory"
 )
+
+func TestInventoryUnavailableProtectionRejectsBeforeLocalWrite(t *testing.T) {
+	s := newManualInventoryTestServer(t)
+	item := importManualSub2Credential(t, s, "unavailable-protection")
+	s.inventory = inventory.NewMetadata(s.cfg.OutputRoot)
+	check := func(w *httptest.ResponseRecorder) {
+		t.Helper()
+		var reply struct {
+			Code, Outcome string
+			Uncertain     bool
+		}
+		if w.Code != http.StatusServiceUnavailable || json.Unmarshal(w.Body.Bytes(), &reply) != nil ||
+			reply.Code != "storage_unavailable" || reply.Outcome != "not_accepted" || reply.Uncertain {
+			t.Errorf("pre-admission rejection: HTTP %d %+v", w.Code, reply)
+		}
+	}
+	check(frontendRequest(s, http.MethodPost, "/api/inventory/activation", map[string]any{
+		"enabled": false, "ids": []inventory.Selection{{ID: item.ID, Revision: item.Revision}},
+	}, "test"))
+	var form bytes.Buffer
+	writer := multipart.NewWriter(&form)
+	const batchID = "no-protection-import"
+	if err := writer.WriteField("operationId", batchID); err != nil {
+		t.Fatal(err)
+	}
+	file, err := writer.CreateFormFile("files", "fixture.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Write([]byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/inventory/imports", &form)
+	req.Host = "127.0.0.1"
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	req.Header.Set("X-Console-Token", "test")
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, req)
+	check(w)
+	if _, err := s.inventory.Batch(t.Context(), batchID); !errors.Is(err, inventory.ErrNotFound) {
+		t.Fatal("unaccepted import created a batch", err)
+	}
+	if stored, err := s.inventory.Get(t.Context(), item.ID); err != nil || stored.Revision != item.Revision || stored.State != item.State {
+		t.Fatal("unaccepted activation changed the selection", err)
+	}
+}
 
 func TestInventoryRemovalAPIAdmissionAndLocalResult(t *testing.T) {
 	s := newManualInventoryTestServer(t)

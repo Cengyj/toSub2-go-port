@@ -1,0 +1,5 @@
+control entries=10000 nonempty_batches=19
+sequential_replay distinct=10000
+pass=1 batches_with_eof=20 matching_bodies=1 matching_offsets=0 observed_entries=10920 distinct=546 missing=9454 duplicates=10374
+pass=2 batches_with_eof=20 matching_bodies=1 matching_offsets=0 observed_entries=10920 distinct=546 missing=9454 duplicates=10374
+pass=3 batches_with_eof=20 matching_bodies=1 matching_offsets=0 observed_entries=10920 distinct=546 missing=9454 duplicates=10374

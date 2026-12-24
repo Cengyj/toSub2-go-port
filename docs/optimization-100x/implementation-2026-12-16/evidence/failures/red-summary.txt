@@ -1,0 +1,10 @@
+--- FAIL: TestPublicAccountsSummaryUsesListDiscoveryAndNoOtherProjection (0.05s)
+    account_summary_test.go:45: summary not advertised
+    account_summary_test.go:57: invalid GET performed discovery or status=404
+--- FAIL: TestFrontendAccountPollingSummaryScopeAndReturn (0.03s)
+    frontend_account_summary_test.go:14: Error: hidden page still fetching selection at assert (<eval>:38:52(6))
+--- FAIL: TestFrontendAccountPollingSummaryFallbackIsScoped (0.02s)
+    frontend_account_summary_test.go:71: TypeError: Cannot read property 'url' of undefined at <eval>:2:20(4)
+FAIL
+FAIL	tosub2-go-port/internal/console	0.558s
+FAIL

@@ -1,0 +1,7 @@
+suite,scenario,metric,old_rounds,new_rounds,old_samples,new_samples,old_min,old_median,old_max,new_min,new_median,new_max,ratio,pairs_worse_5pct
+writes,BenchmarkRunHistoryPaths/rows-10000/write,B/op,11,11,2200,2200,7546,7546,7552,7540,7546,7582,1,0
+writes,BenchmarkRunHistoryPaths/rows-10000/write,allocs/op,11,11,2200,2200,65,65,65,65,65,65,1,0
+writes,BenchmarkRunHistoryPaths/rows-10000/write,ns/op,11,11,2200,2200,7587284,8572477,14393775,7483907,7638365,30005509,1.12229214,3
+writes,BenchmarkRunHistoryPaths/rows-10000/write,ops/s,11,11,2200,2200,69.4744776822,116.652398134,131.79946869,33.3272133461,130.918069508,133.620046321,1.12229214,3
+writes,BenchmarkRunHistoryPaths/rows-10000/write,p50-ns,11,11,2200,2200,7055250,7920625,7987333,7040042,7082833,38045958,1.11828487,1
+writes,BenchmarkRunHistoryPaths/rows-10000/write,p95-ns,11,11,2200,2200,8066750,14045125,39905750,8031458,8079959,40181125,1.73826686,3

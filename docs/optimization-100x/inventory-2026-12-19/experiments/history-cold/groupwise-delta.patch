@@ -1,0 +1,55 @@
+--- a/internal/replenish/run_groups.go
++++ b/internal/replenish/run_groups.go
+@@ -71,6 +71,7 @@
+ 	stamps          [runGroups]runGroupStamp
+ 	total           int
+ 	scratch         []byte
++	row             Run // transient decode target, cleared before each read and after the group
+ 	owners          *runOwnerHints
+ 	query           string
+ 	matches         []runSortKey
+@@ -134,38 +135,36 @@
+ // opened objects against this walk. No callback may publish partial data.
+ func (w *runWalk) readGroup(ctx context.Context, i int, visit func(int, runName, *Run, int64) error) error {
+ 	g := &w.groups[i]
+-	if g.hash == nil && w.stamps[i].digest == ([sha256.Size]byte{}) {
+-		return nil // Nothing to verify or decode.
+-	}
+ 	if g.hash != nil {
+ 		g.hash.Reset()
+ 	}
+-	var r Run
++	r := &w.row
+ 	for j, name := range g.entries {
+ 		if err := ctx.Err(); err != nil {
+ 			return err
+ 		}
+-		r = Run{}
++		*r = Run{}
+ 		var version privatefile.Version
+ 		var size int64
+ 		if w.coldJournal != nil {
+-			v, err := w.coldJournal(name, &r)
++			v, err := w.coldJournal(name, r)
+ 			if err != nil {
+ 				return err
+ 			}
+ 			version, size = v, v.Size
+ 		} else {
+-			_, info, err := w.service.readJournal(name.target(), name.id(), &r)
++			_, info, err := w.service.readJournal(name.target(), name.id(), r)
+ 			if err != nil {
+ 				return ErrStorage
+ 			}
+ 			version, size = privatefile.VersionOf(info), info.Size()
+ 		}
+ 		w.sign(g, name, version)
+-		if err := visit(j, name, &r, size); err != nil {
++		if err := visit(j, name, r, size); err != nil {
+ 			return err
+ 		}
+ 	}
++	*r = Run{}
+ 	if g.digest() != w.stamps[i].digest {
+ 		return errRunRetry
+ 	}

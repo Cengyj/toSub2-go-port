@@ -1,0 +1,114 @@
+Seven overlay targets verified
+=== RUN   TestColdWalkAdmission
+--- PASS: TestColdWalkAdmission (0.00s)
+=== RUN   TestColdWalkReturnsOwnership
+=== RUN   TestColdWalkReturnsOwnership/valid
+=== RUN   TestColdWalkReturnsOwnership/version
+=== RUN   TestColdWalkReturnsOwnership/permissions
+=== RUN   TestColdWalkReturnsOwnership/canceled
+=== RUN   TestColdWalkReturnsOwnership/discard
+=== RUN   TestColdWalkReturnsOwnership/panic
+--- PASS: TestColdWalkReturnsOwnership (0.01s)
+    --- PASS: TestColdWalkReturnsOwnership/valid (0.00s)
+    --- PASS: TestColdWalkReturnsOwnership/version (0.00s)
+    --- PASS: TestColdWalkReturnsOwnership/permissions (0.00s)
+    --- PASS: TestColdWalkReturnsOwnership/canceled (0.00s)
+    --- PASS: TestColdWalkReturnsOwnership/discard (0.00s)
+    --- PASS: TestColdWalkReturnsOwnership/panic (0.00s)
+=== RUN   TestColdWalkAdmission
+--- PASS: TestColdWalkAdmission (0.00s)
+=== RUN   TestColdWalkReturnsOwnership
+=== RUN   TestColdWalkReturnsOwnership/valid
+=== RUN   TestColdWalkReturnsOwnership/version
+=== RUN   TestColdWalkReturnsOwnership/permissions
+=== RUN   TestColdWalkReturnsOwnership/canceled
+=== RUN   TestColdWalkReturnsOwnership/discard
+=== RUN   TestColdWalkReturnsOwnership/panic
+--- PASS: TestColdWalkReturnsOwnership (0.01s)
+    --- PASS: TestColdWalkReturnsOwnership/valid (0.00s)
+    --- PASS: TestColdWalkReturnsOwnership/version (0.00s)
+    --- PASS: TestColdWalkReturnsOwnership/permissions (0.00s)
+    --- PASS: TestColdWalkReturnsOwnership/canceled (0.00s)
+    --- PASS: TestColdWalkReturnsOwnership/discard (0.00s)
+    --- PASS: TestColdWalkReturnsOwnership/panic (0.00s)
+=== RUN   TestColdWalkAdmission
+--- PASS: TestColdWalkAdmission (0.00s)
+=== RUN   TestColdWalkReturnsOwnership
+=== RUN   TestColdWalkReturnsOwnership/valid
+=== RUN   TestColdWalkReturnsOwnership/version
+=== RUN   TestColdWalkReturnsOwnership/permissions
+=== RUN   TestColdWalkReturnsOwnership/canceled
+=== RUN   TestColdWalkReturnsOwnership/discard
+=== RUN   TestColdWalkReturnsOwnership/panic
+--- PASS: TestColdWalkReturnsOwnership (0.01s)
+    --- PASS: TestColdWalkReturnsOwnership/valid (0.00s)
+    --- PASS: TestColdWalkReturnsOwnership/version (0.00s)
+    --- PASS: TestColdWalkReturnsOwnership/permissions (0.00s)
+    --- PASS: TestColdWalkReturnsOwnership/canceled (0.00s)
+    --- PASS: TestColdWalkReturnsOwnership/discard (0.00s)
+    --- PASS: TestColdWalkReturnsOwnership/panic (0.00s)
+PASS
+ok  	tosub2-go-port/internal/inventory	1.424s
+=== RUN   TestRunHistoryColdOverlapEquivalence
+--- PASS: TestRunHistoryColdOverlapEquivalence (0.92s)
+=== RUN   TestRunHistoryColdOverlapFailureAndAdmission
+=== RUN   TestRunHistoryColdOverlapFailureAndAdmission/cancel
+=== RUN   TestRunHistoryColdOverlapFailureAndAdmission/bad-first
+=== RUN   TestRunHistoryColdOverlapFailureAndAdmission/bad-next
+=== RUN   TestRunHistoryColdOverlapFailureAndAdmission/replace-next
+=== RUN   TestRunHistoryColdOverlapFailureAndAdmission/large-next
+=== RUN   TestRunHistoryColdOverlapFailureAndAdmission/permissions
+=== RUN   TestRunHistoryColdOverlapFailureAndAdmission/busy
+--- PASS: TestRunHistoryColdOverlapFailureAndAdmission (0.20s)
+    --- PASS: TestRunHistoryColdOverlapFailureAndAdmission/cancel (0.03s)
+    --- PASS: TestRunHistoryColdOverlapFailureAndAdmission/bad-first (0.03s)
+    --- PASS: TestRunHistoryColdOverlapFailureAndAdmission/bad-next (0.03s)
+    --- PASS: TestRunHistoryColdOverlapFailureAndAdmission/replace-next (0.04s)
+    --- PASS: TestRunHistoryColdOverlapFailureAndAdmission/large-next (0.03s)
+    --- PASS: TestRunHistoryColdOverlapFailureAndAdmission/permissions (0.03s)
+    --- PASS: TestRunHistoryColdOverlapFailureAndAdmission/busy (0.03s)
+=== RUN   TestRunHistoryColdOverlapSizeGate
+--- PASS: TestRunHistoryColdOverlapSizeGate (0.00s)
+=== RUN   TestRunHistoryColdOverlapEquivalence
+--- PASS: TestRunHistoryColdOverlapEquivalence (0.98s)
+=== RUN   TestRunHistoryColdOverlapFailureAndAdmission
+=== RUN   TestRunHistoryColdOverlapFailureAndAdmission/cancel
+=== RUN   TestRunHistoryColdOverlapFailureAndAdmission/bad-first
+=== RUN   TestRunHistoryColdOverlapFailureAndAdmission/bad-next
+=== RUN   TestRunHistoryColdOverlapFailureAndAdmission/replace-next
+=== RUN   TestRunHistoryColdOverlapFailureAndAdmission/large-next
+=== RUN   TestRunHistoryColdOverlapFailureAndAdmission/permissions
+=== RUN   TestRunHistoryColdOverlapFailureAndAdmission/busy
+--- PASS: TestRunHistoryColdOverlapFailureAndAdmission (0.21s)
+    --- PASS: TestRunHistoryColdOverlapFailureAndAdmission/cancel (0.03s)
+    --- PASS: TestRunHistoryColdOverlapFailureAndAdmission/bad-first (0.03s)
+    --- PASS: TestRunHistoryColdOverlapFailureAndAdmission/bad-next (0.03s)
+    --- PASS: TestRunHistoryColdOverlapFailureAndAdmission/replace-next (0.04s)
+    --- PASS: TestRunHistoryColdOverlapFailureAndAdmission/large-next (0.03s)
+    --- PASS: TestRunHistoryColdOverlapFailureAndAdmission/permissions (0.03s)
+    --- PASS: TestRunHistoryColdOverlapFailureAndAdmission/busy (0.03s)
+=== RUN   TestRunHistoryColdOverlapSizeGate
+--- PASS: TestRunHistoryColdOverlapSizeGate (0.00s)
+=== RUN   TestRunHistoryColdOverlapEquivalence
+--- PASS: TestRunHistoryColdOverlapEquivalence (0.92s)
+=== RUN   TestRunHistoryColdOverlapFailureAndAdmission
+=== RUN   TestRunHistoryColdOverlapFailureAndAdmission/cancel
+=== RUN   TestRunHistoryColdOverlapFailureAndAdmission/bad-first
+=== RUN   TestRunHistoryColdOverlapFailureAndAdmission/bad-next
+=== RUN   TestRunHistoryColdOverlapFailureAndAdmission/replace-next
+=== RUN   TestRunHistoryColdOverlapFailureAndAdmission/large-next
+=== RUN   TestRunHistoryColdOverlapFailureAndAdmission/permissions
+=== RUN   TestRunHistoryColdOverlapFailureAndAdmission/busy
+--- PASS: TestRunHistoryColdOverlapFailureAndAdmission (0.20s)
+    --- PASS: TestRunHistoryColdOverlapFailureAndAdmission/cancel (0.03s)
+    --- PASS: TestRunHistoryColdOverlapFailureAndAdmission/bad-first (0.03s)
+    --- PASS: TestRunHistoryColdOverlapFailureAndAdmission/bad-next (0.03s)
+    --- PASS: TestRunHistoryColdOverlapFailureAndAdmission/replace-next (0.04s)
+    --- PASS: TestRunHistoryColdOverlapFailureAndAdmission/large-next (0.03s)
+    --- PASS: TestRunHistoryColdOverlapFailureAndAdmission/permissions (0.03s)
+    --- PASS: TestRunHistoryColdOverlapFailureAndAdmission/busy (0.03s)
+=== RUN   TestRunHistoryColdOverlapSizeGate
+--- PASS: TestRunHistoryColdOverlapSizeGate (0.00s)
+PASS
+ok  	tosub2-go-port/internal/replenish	4.831s
+ 

@@ -1,0 +1,11 @@
+=== RUN   TestPublicAccountsCanceledPageDoesNotPublishRetainedRows
+    account_summary_test.go:160: /api/jobs?page=1 published canceled read or imported new rows, body=189025
+    account_summary_test.go:160: /api/jobs?selection=compact&page=1 published canceled read or imported new rows, body=84741
+    account_summary_test.go:160: /api/jobs/query?selection=compact published canceled read or imported new rows, body=3796
+--- FAIL: TestPublicAccountsCanceledPageDoesNotPublishRetainedRows (0.06s)
+=== RUN   TestFrontendAccountPollingMissingCompactStatisticsIsNotZero
+    frontend_account_summary_test.go:142: Error: null compact statistics published as zeros at assert (<eval>:38:52(6))
+--- FAIL: TestFrontendAccountPollingMissingCompactStatisticsIsNotZero (0.05s)
+FAIL
+FAIL	tosub2-go-port/internal/console	0.636s
+FAIL

@@ -1,7 +1,9 @@
-import React, { useEffect, useRef, useState } from "react";
+import { AccountRowActions } from "./AccountRowActions.jsx";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { UploadTargetPicker } from "./upload-target.jsx";
-import { sub2UploadEffect, uploadTargetLabel, uploadTargetConflict, uploadAuthorizationHelp } from "../lib/uploadTarget.js";
+import { cpaUploadEffect, sub2UploadEffect, uploadTargetLabel } from "../lib/uploadTarget.js";
 import { PlanBadge } from "./PlanBadge.jsx";
+import { unsupportedGrant } from "../lib/accountSubject.js";
 import { AccountExpiration } from "./account-expiration.jsx";
 import { AccountInsightSummary } from "./account-insights.jsx";
 import { AccountQualityStatus } from "./account-quality.jsx";
@@ -43,28 +45,26 @@ import {
 } from "lucide-react";
 import {
   apiFetch,
-  saveDownloadResponse,
-  localTimestamp,
   formatDateTime,
   normalizeTotpWorkflowPreferences,
   readTotpWorkflowPreferences,
   saveTotpWorkflowPreferences,
 } from "../lib/console.js";
 import { describeJob, describeTotpPresentation, isJobTerminal, uploadBlockedJob } from "../lib/jobPresentation.js";
-import { AuthorizationMethodPicker, useAuthorizationMethodPreference } from "./authorization-method.jsx";
 import { useTotpSetupSecret } from "../hooks/totpSetup.js";
 
 export { AccountInfoDialog } from "./account-info-dialog.jsx";
 export { ReloginActionDialog } from "./relogin-action-dialog.jsx";
 
-export function EmptyState({ filtered = false, columnCount = 8 }) {
+export function EmptyState({ filtered = false, columnCount = 8, type = "accounts" }) {
+  const noun = type === "credentials" ? "纯凭证" : type === "all" ? "账号或凭证" : "账号";
   return (
     <tr>
       <td colSpan={columnCount}>
         <div className="empty-state">
           <div><Mail size={24} /></div>
-          <h3>{filtered ? "没有匹配账号" : "暂无授权任务"}</h3>
-          <p>{filtered ? "当前筛选邮箱不在任务列表中。" : "可单个添加并开始登录，或批量导入后自行选择功能。"}</p>
+          <h3>{type === "accounts" ? filtered ? "没有匹配账号" : "暂无授权任务" : filtered ? `没有匹配${noun}` : `暂无${noun}`}</h3>
+          <p>{type === "accounts" ? filtered ? "当前筛选邮箱不在任务列表中。" : "可单个添加并开始登录，或批量导入后自行选择功能。" : filtered ? "试试其他筛选条件，或清除筛选。" : type === "credentials" ? "点击批量导入选择凭证文件，或将 JSON 文件拖到这里。" : "可添加账号，或通过批量导入添加账号资料与凭证文件。"}</p>
         </div>
       </td>
     </tr>
@@ -72,10 +72,9 @@ export function EmptyState({ filtered = false, columnCount = 8 }) {
 }
 
 export function TotpActionDialog({ action, visible = true, logoutAvailable, reloginAvailable, uploadAvailable, uploadConfigured, uploadTarget = "sub2api", onUploadTargetChange, uploadTargets, uploadTargetSaved = true, onConfigureUpload, onSubmit, onClose }) {
-  const [authorizationMethod, setAuthorizationMethod, authorizationMethodSaved] = useAuthorizationMethodPreference(action);
   const [preferences, setPreferences] = useState(readTotpWorkflowPreferences);
   const [preferencesSaved, setPreferencesSaved] = useState(true);
-  const saved = preferencesSaved && authorizationMethodSaved && uploadTargetSaved;
+  const saved = preferencesSaved && uploadTargetSaved;
   const targetName = uploadTargetLabel(uploadTarget);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -86,7 +85,6 @@ export function TotpActionDialog({ action, visible = true, logoutAvailable, relo
   const logout = Boolean(!localCompletion && action.resetTotp && logoutAvailable && preferences.logoutAllDevicesAfterTotp);
   const relogin = Boolean(!localCompletion && reloginAvailable && preferences.reloginAfterTotp);
   const upload = Boolean(uploadAvailable && uploadConfigured && relogin && preferences.uploadAfterTotp);
-  const incompatible = upload && uploadTargetConflict(uploadTarget, authorizationMethod);
   const steps = [
     { key: "totp", icon: ShieldCheck, title, detail: localCompletion ? "完成本地密钥保存及收尾" : "激活并保存密钥" },
     ...(logout ? [{ key: "logout", icon: UsersRound, title: "退出设备", detail: "发送退出请求" }] : []),
@@ -111,12 +109,12 @@ export function TotpActionDialog({ action, visible = true, logoutAvailable, relo
 
   async function submit(event) {
     event.preventDefault();
-    if (submitting.current || incompatible) return;
+    if (submitting.current) return;
     submitting.current = true;
     setBusy(true);
     setError("");
     try {
-      await onSubmit(localCompletion ? {} : { logoutAllDevicesAfterTotp: logout, reloginAfterTotp: relogin, uploadAfterTotp: upload, ...(upload && uploadTarget === "cpa" ? { uploadTarget } : {}), ...(relogin ? { authorizationMethod } : {}) });
+      await onSubmit(localCompletion ? {} : { logoutAllDevicesAfterTotp: logout, reloginAfterTotp: relogin, uploadAfterTotp: upload, ...(upload && uploadTarget === "cpa" ? { uploadTarget } : {}) });
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -147,14 +145,12 @@ export function TotpActionDialog({ action, visible = true, logoutAvailable, relo
               <TotpWorkflowOption icon={UsersRound} title="退出所有设备" description={logoutAvailable ? "新密钥保存后发送退出请求。服务端接受请求，不等于所有设备已立即退出。" : "当前服务暂不支持退出所有设备。"} checked={logout} disabled={busy || !logoutAvailable} onChange={(checked) => updatePreference("logoutAllDevicesAfterTotp", checked)} />
             )}
             <TotpWorkflowOption icon={LogIn} title="重登授权" description={reloginAvailable ? (logout ? "退出请求被接受后，重新登录并生成授权。" : "2FA 完成后，重新登录并生成授权。") : "当前服务暂不支持重登授权。"} checked={relogin} disabled={busy || !reloginAvailable} onChange={(checked) => updatePreference("reloginAfterTotp", checked)} />
-            {relogin && <AuthorizationMethodPicker value={authorizationMethod} onChange={setAuthorizationMethod} disabled={busy} />}
             <div>
               {onUploadTargetChange && <UploadTargetPicker value={uploadTarget} onChange={onUploadTargetChange} disabled={busy} sub2apiAvailable={uploadTargets?.sub2api?.available} cpaAvailable={uploadTargets?.cpa?.available} />}
-              <TotpWorkflowOption icon={Send} title={`授权后自动上传 ${targetName}`} description={!uploadAvailable ? `当前服务暂不支持 ${targetName} 上传。` : !uploadConfigured ? uploadTarget === "cpa" ? "请先读取并保存 CPA 管理地址和管理密钥。" : "请先配置 Sub2API 地址和管理员 API Key。" : !relogin ? "开启重登授权后，可自动同步新授权。" : uploadTarget === "cpa" ? "将新授权推送到 CPA，更新同名授权文件。" : sub2UploadEffect} checked={upload} disabled={busy || !uploadAvailable || !uploadConfigured || !relogin} onChange={(checked) => updatePreference("uploadAfterTotp", checked)} />
+              <TotpWorkflowOption icon={Send} title={`授权后自动上传 ${targetName}`} description={!uploadAvailable ? `当前服务暂不支持 ${targetName} 上传。` : !uploadConfigured ? uploadTarget === "cpa" ? "请先读取并保存 CPA 管理地址和管理密钥。" : "请先配置 Sub2API 地址和管理员 API Key。" : !relogin ? "开启重登授权后，可自动同步新授权。" : uploadTarget === "cpa" ? cpaUploadEffect : sub2UploadEffect} checked={upload} disabled={busy || !uploadAvailable || !uploadConfigured || !relogin} onChange={(checked) => updatePreference("uploadAfterTotp", checked)} />
               {uploadAvailable && !uploadConfigured && <button type="button" className="totp-configure-link" disabled={busy} onClick={() => onConfigureUpload(uploadTarget)}><Settings2 size={13} />配置 {targetName}<ChevronRight size={13} /></button>}
             </div>
           </div>}
-          {incompatible && <p className="dialog-error" role="alert">{uploadAuthorizationHelp(uploadTarget)}</p>}
           <div className="totp-flow-preview" aria-label="执行流程">
             <div className="totp-flow-preview-heading"><span>执行顺序</span><small>{steps.length} 个步骤</small></div>
             <ol className={`totp-flow-preview-steps ${steps.length === 1 ? "is-single" : ""}`} style={{ "--totp-step-count": steps.length }}>
@@ -165,7 +161,7 @@ export function TotpActionDialog({ action, visible = true, logoutAvailable, relo
           {error && <p className="dialog-error" role="alert"><CircleAlert size={16} />{error}</p>}
           <div className="dialog-actions">
             <button type="button" className="secondary-button" onClick={close} disabled={busy}>取消</button>
-            <button type="submit" className="primary-button" disabled={busy || incompatible}>
+            <button type="submit" className="primary-button" disabled={busy}>
               {busy ? <LoaderCircle className="spin" size={16} /> : <ShieldCheck size={16} />}{busy ? "正在提交…" : localCompletion ? "完成本地保存" : "开始执行"}
             </button>
           </div>
@@ -197,7 +193,15 @@ function JobNotice({ notice }) {
   return <div className={`job-notice tone-${notice.tone}`}><Icon size={13} aria-hidden="true" /><span><strong>{notice.title}</strong>{notice.text}</span></div>;
 }
 
-export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, onToggleSelected, selectionSupported, smsProviderAvailable, smsProvider, onUpload, onRelogin, onAuthorize, onDelete, onViewAccount, deleteSupported = true, accountInfoAvailable = true, sub2apiUploadAvailable, uploadTarget = "sub2api", chooseUploadTarget = false, totpSetupAvailable, totpResetAvailable, onSetupTotp, passwordAddAvailable, forceReloginAvailable, accountActionsBusy, accountProxyOptions, insightSnapshot, onViewInsights, onRefreshInsights, insightEnabled = false, insightBusy = false, subscriptionAvailable = false, subscriptionRefreshState = {}, onRefreshSubscription, qualityAvailable = false, qualitySnapshot, qualityStateUncertain = false, onViewQuality, onCheckQuality, qualityCanCheck = false }) {
+// Keep only the two local labels of a mounted row. The day controls whether
+// the month is shown. Local time can change when the system zone changes
+// even if a refresh returns the same timestamp.
+function useActivityTime(value, today) {
+  const local = new Date(value).toString();
+  return useMemo(() => formatDateTime(value), [value, today, local]);
+}
+
+export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, onToggleSelected, selectionSupported, smsProviderAvailable, smsProvider, onUpload, onDownload, onRelogin, onAuthorize, onDelete, onViewAccount, deleteSupported = true, accountInfoAvailable = true, sub2apiUploadAvailable, uploadTarget = "sub2api", chooseUploadTarget = false, totpSetupAvailable, totpResetAvailable, onSetupTotp, passwordAddAvailable, forceReloginAvailable, accountActionsBusy, accountProxyOptions, stateVerified = true, isStateVerified, insightSnapshot, onViewInsights, onRefreshInsights, insightEnabled = false, insightBusy = false, subscriptionAvailable = false, subscriptionRefreshState = {}, onRefreshSubscription, qualityAvailable = false, qualitySnapshot, qualityStateUncertain = false, onViewQuality, onCheckQuality, qualityCanCheck = false }) {
   const confirm = useConfirmation();
   const [input, setInput] = useState(null);
   const [submission, setSubmission] = useState(null);
@@ -216,7 +220,7 @@ export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, 
     return () => { scope.active = false; };
   }, [scope]);
   function beginSubmission() {
-    if (!isCurrent() || scope.pending || accountActionsBusy) return false;
+    if (!isCurrent() || scope.pending || accountActionsBusy || !stateVerified || isStateVerified && !isStateVerified()) return false;
     scope.pending = true;
     setSubmission(scope);
     return true;
@@ -225,6 +229,9 @@ export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, 
     scope.pending = false;
     if (isCurrent()) setSubmission(null);
   }
+  const today = new Date().toDateString();
+  const added = useActivityTime(job.createdAt, today);
+  const operated = useActivityTime(job.lastOperationAt || job.createdAt, today);
   const presentation = describeJob(job);
   const { secret: totpSetupSecret, error: totpSetupError, retry: retryTotpSetupRead } = useTotpSetupSecret({
     token, jobId: job.id, status: job.status, lastOperationAt: job.lastOperationAt, terminal: presentation.terminal || !presentation.totp.acceptsInput,
@@ -257,6 +264,7 @@ export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, 
   }
 
   async function retry() {
+    if (unsupported) return;
     if (onAuthorize) { if (isCurrent() && !scope.pending && !accountActionsBusy) onAuthorize("retry"); return; }
     if (!beginSubmission()) return;
     try {
@@ -273,6 +281,7 @@ export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, 
   }
 
   async function regenerate() {
+    if (unsupported) return;
     if (onAuthorize) { if (isCurrent() && !scope.pending && !accountActionsBusy) onAuthorize("regenerate"); return; }
     if (!beginSubmission()) return;
     try {
@@ -292,6 +301,7 @@ export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, 
     if (!beginSubmission()) return;
     try {
       if (!await confirm("确定为该账号生成并添加随机强密码吗？成功后会自动更新账号原始信息。") || !isCurrent()) return;
+      if (isStateVerified && !isStateVerified()) throw new Error("账号状态待核实，本次操作未提交。请重新读取后再确认。");
       await apiFetch(token, `/api/jobs/${job.id}/add-password`, {
         method: "POST",
         body: JSON.stringify(accountProxyOptions || {}),
@@ -328,18 +338,6 @@ export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, 
     }
   }
 
-  async function download() {
-    try {
-      const response = await fetch(`/api/jobs/${job.id}/download`, {
-        headers: { "x-console-token": token },
-      });
-      if (!response.ok) throw new Error((await response.json()).error || "下载失败");
-      await saveDownloadResponse(response, `${job.email}-sub2api-import-oauth-${localTimestamp()}.json`);
-    } catch (requestError) {
-      onError(requestError.message);
-    }
-  }
-
   const inputConfig = !presentation.terminal && presentation.totp.acceptsInput && !job.totpCompletionPending && (!(job.totpRecoveryPending || job.totpCredentialInvalidated) || ["setup_2fa", "reset_2fa"].includes(presentation.operation.type)) && getInputConfig(job.status, job.currentPhone);
   const terminal = presentation.terminal;
   const hasEnabledTotp = Boolean(job.hasTotpKey || job.totpKnownEnabled);
@@ -351,7 +349,8 @@ export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, 
   const totpActionHint = totpView.hint;
   const showTotpSetupAction = totpSetupAvailable && !hasEnabledTotp && !blockedTotp && !(totpView.active || totpView.stale || totpView.settling);
   const actionBusy = submitting || accountActionsBusy;
-  const subscriptionBlocked = job.canRefreshSubscription !== true || subscriptionRefreshState.busy || actionBusy;
+  const unsupported = unsupportedGrant(job);
+  const subscriptionBlocked = unsupported || job.canRefreshSubscription !== true || subscriptionRefreshState.busy || actionBusy;
   const canDelete = terminal && !actionBusy;
   const hasMoreActions = onViewInsights || qualityAvailable || accountInfoAvailable
     || job.canDownload
@@ -362,7 +361,7 @@ export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, 
     || !terminal;
 
   return (
-    <tr className={`job-row status-${job.status}`}>
+    <tr className={`job-row status-${job.status}`} data-entry-type="account" data-entry-key={"account:" + job.id} inert={!stateVerified || undefined}>
       <td className="select-cell">
         <input
           type="checkbox"
@@ -385,7 +384,7 @@ export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, 
         </div>
       </td>
       <td className="usage-cell">{onViewInsights && <AccountInsightSummary snapshot={insightSnapshot} qualitySnapshot={qualityAvailable ? qualitySnapshot : undefined} requestObservations={job.accountRequestObservations} onOpen={onViewInsights} accountLabel={job.email} />}</td>
-      {qualityAvailable && <td className="quality-cell"><AccountQualityStatus snapshot={qualitySnapshot} authorizationMethod={job.authorizationMethod} onOpen={onViewQuality} accountLabel={job.email} stateUncertain={qualityStateUncertain} /></td>}
+      {qualityAvailable && <td className="quality-cell"><AccountQualityStatus snapshot={qualitySnapshot} onOpen={onViewQuality} accountLabel={job.email} stateUncertain={qualityStateUncertain} /></td>}
       <td className="expiration-cell"><AccountExpiration job={getInsightExpirationJob(job, insightSnapshot)} onEdit={accountInfoAvailable ? onViewAccount : undefined} /></td>
       <td className="step-cell">
         <div className="prompt-line" title={presentation.summary}>{operationExecutionHint(presentation)}</div>
@@ -465,60 +464,43 @@ export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, 
         )}
       </td>
       <td className="activity-time-cell">
-        <div className="time-entry"><span>添加</span><time dateTime={job.createdAt}>{formatDateTime(job.createdAt)}</time></div>
-        <div className="time-entry"><span>操作</span><time dateTime={job.lastOperationAt || job.createdAt}>{formatDateTime(job.lastOperationAt || job.createdAt)}</time></div>
+        <div className="time-entry"><span>添加</span><time dateTime={job.createdAt}>{added}</time></div>
+        <div className="time-entry"><span>操作</span><time dateTime={job.lastOperationAt || job.createdAt}>{operated}</time></div>
       </td>
       <td className="operation-type-cell"><AccountOperationSummary job={job} presentation={presentation} expanded={expanded} onToggleLogs={onToggleLogs} /></td>
       <td className="actions-cell">
-        <div className="row-action-stack">
-        <div className="row-primary-actions" aria-label={`快捷操作 ${job.email}`}>
-          {forceReloginAvailable && (
-            <button type="button" className="row-action-button relogin" onClick={onRelogin} disabled={!job.canForceRelogin || actionBusy} title={job.canForceRelogin ? "完整重新登录并生成授权，可选择成功后自动推送" : "当前账号暂不能重新登录并授权"} aria-label={`重新登录并授权 ${job.email}`}>
-              <LogIn size={14} aria-hidden="true" /><span>重登授权</span>
-            </button>
-          )}
-          {totpResetAvailable && (
-            <button type="button" className="row-action-button row-totp-button" onClick={() => onSetupTotp(true, Boolean(job.canCompleteTotp))} disabled={!totpActionAllowed || actionBusy} title={totpActionHint} aria-label={`${totpActionLabel} ${job.email}`}>
-              {totpView.spinning ? <LoaderCircle className="spin" size={14} aria-hidden="true" /> : <RotateCcw size={14} aria-hidden="true" />}<span>{totpActionLabel}</span>
-            </button>
-          )}
-          {deleteSupported && (
-            <button type="button" className="row-action-button row-delete-button" onClick={onDelete} disabled={!canDelete} title={terminal ? "移入回收站，保留同邮箱全部历史记录" : "请先取消当前任务，再移入回收站"} aria-label={`移入回收站 ${job.email}`}>
-              <Trash2 size={14} aria-hidden="true" /><span>删除</span>
-            </button>
-          )}
-        </div>
-        <div className="row-utility-actions">
-          {sub2apiUploadAvailable && (
-            <button type="button" className="row-action-button row-upload-button" onClick={onUpload} disabled={uploadBlockedJob(job) || !job.canDownload || actionBusy} title={uploadBlockedJob(job) ? "请等待当前流程结束或本地保存完成，再上传最新授权" : job.canDownload ? chooseUploadTarget ? "选择 Sub2API 或 CPA 后上传最新授权" : `上传最新授权到 ${uploadTargetLabel(uploadTarget)}` : "授权文件可用后，可上传"} aria-label={chooseUploadTarget ? `选择上传目标 ${job.email}` : `上传 ${uploadTargetLabel(uploadTarget)} ${job.email}`}>
-              <Send size={14} aria-hidden="true" /><span>上传</span>
-            </button>
-          )}
-          <button type="button" className={`row-action-button row-logs-button ${expanded ? "is-active" : ""}`} onClick={onToggleLogs} title={expanded ? "收起日志" : "查看日志"} aria-label={`${expanded ? "收起日志" : "查看日志"} ${job.email}`} aria-expanded={expanded}>
-            <FileText size={14} aria-hidden="true" /><span>日志</span>
-          </button>
-          {hasMoreActions && <ActionMenu label="更多" ariaLabel={`账号操作 ${job.email}`}>
+        <AccountRowActions label={job.email}
+          relogin={forceReloginAvailable && {onClick:onRelogin, disabled:!job.canForceRelogin || actionBusy,
+            title:job.canForceRelogin ? "完整重新登录并生成授权，可选择成功后自动推送" : "当前账号暂不能重新登录并授权", ariaLabel:`重新登录并授权 ${job.email}`}}
+          totp={totpResetAvailable && {onClick:() => onSetupTotp(true, Boolean(job.canCompleteTotp)), disabled:!totpActionAllowed || actionBusy,
+            title:totpActionHint, label:totpActionLabel, ariaLabel:`${totpActionLabel} ${job.email}`, spinning:totpView.spinning}}
+          remove={deleteSupported && {onClick:onDelete, disabled:!canDelete, title:terminal ? "移入回收站，保留同邮箱全部历史记录" : "请先取消当前任务，再移入回收站", ariaLabel:`移入回收站 ${job.email}`}}
+          upload={sub2apiUploadAvailable && {onClick:onUpload, disabled:unsupported || uploadBlockedJob(job) || !job.canDownload || actionBusy,
+            title:unsupported ? "请先重新登录 ChatGPT 获取授权" : uploadBlockedJob(job) ? "请等待当前流程结束或本地保存完成，再上传最新授权" : job.canDownload ? chooseUploadTarget ? "选择 Sub2API 或 CPA 后上传最新授权" : `上传最新授权到 ${uploadTargetLabel(uploadTarget)}` : "授权文件可用后，可上传",
+            ariaLabel:chooseUploadTarget ? `选择上传目标 ${job.email}` : `上传 ${uploadTargetLabel(uploadTarget)} ${job.email}`}}
+          logs={{onClick:onToggleLogs, active:expanded, expanded, title:expanded ? "收起日志" : "查看日志", ariaLabel:`${expanded ? "收起日志" : "查看日志"} ${job.email}`}}
+          more={hasMoreActions}>
           {onViewInsights && <button type="button" className="secondary-button" onClick={onViewInsights}><FileText size={16} />用量与状态</button>}
           {qualityAvailable && <button type="button" className="secondary-button" onClick={onViewQuality}><FileText size={16} />推理探针详情</button>}
-          {qualityAvailable && <button type="button" className="secondary-button" onClick={onCheckQuality} disabled={!qualityCanCheck}><RefreshCw size={16} />发起推理探针</button>}
-          {onRefreshInsights && <button type="button" className="secondary-button" onClick={onRefreshInsights} disabled={!insightEnabled || insightBusy || insightSnapshot?.canQuery === false} title={!insightEnabled ? "请先启用账号查询" : insightSnapshot?.unavailableReason || "只读查询，不刷新授权或重新登录"}><RefreshCw size={16} />更新用量与状态</button>}
+          {qualityAvailable && <button type="button" className="secondary-button" onClick={onCheckQuality} disabled={unsupported || !qualityCanCheck}><RefreshCw size={16} />发起推理探针</button>}
+          {onRefreshInsights && <button type="button" className="secondary-button" onClick={onRefreshInsights} disabled={unsupported || !insightEnabled || insightBusy || insightSnapshot?.canQuery === false} title={unsupported ? "请先重新登录 ChatGPT 获取授权" : !insightEnabled ? "请先核对账号查询配置" : insightSnapshot?.unavailableReason || "只读查询，不刷新授权或重新登录"}><RefreshCw size={16} />更新用量与状态</button>}
           {accountInfoAvailable && (
             <button type="button" className="secondary-button" onClick={onViewAccount} title="查看当前保存的邮箱、密码与 2FA 等账号资料">
               <UserRound size={16} />查看账号信息
             </button>
           )}
           {job.canDownload && (
-            <button type="button" className="secondary-button" onClick={download} title="下载授权文件" aria-label={`下载授权文件 ${job.email}`}>
+            <button type="button" className="secondary-button" onClick={onDownload} disabled={actionBusy || job.totpExportBlocked} aria-haspopup="dialog" title="选择凭证格式后下载" aria-label={`下载授权文件 ${job.email}`}>
               <Download size={16} aria-hidden="true" />下载授权文件
             </button>
           )}
           {job.status === "imported" && job.canRetry && (
-            <button type="button" className="secondary-button" onClick={retry} disabled={submitting || accountActionsBusy} title="开始登录并生成授权文件">
+            <button type="button" className="secondary-button" onClick={retry} disabled={unsupported || actionBusy} title="开始登录并生成授权文件">
               {submitting ? <LoaderCircle className="spin" size={16} /> : <LogIn size={16} />}开始授权
             </button>
           )}
           {job.canRegenerate && (
-            <button type="button" className="regenerate-button" onClick={regenerate} disabled={actionBusy} title="重新授权：优先使用刷新令牌，失效后自动重新登录">
+            <button type="button" className="regenerate-button" onClick={regenerate} disabled={unsupported || actionBusy} title="重新授权：优先使用刷新令牌，失效后自动重新登录">
               {submitting ? <LoaderCircle className="spin" size={16} /> : <RefreshCw size={16} />}
               重新授权
             </button>
@@ -535,7 +517,7 @@ export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, 
             </button>
           )}
           {job.canRetry && job.status !== "imported" && (!job.canRegenerate || job.canResume || job.securityCheckRequired) && (
-            <button type="button" className="retry-button" onClick={retry} disabled={actionBusy}>
+            <button type="button" className="retry-button" onClick={retry} disabled={unsupported || actionBusy}>
               {submitting ? <LoaderCircle className="spin" size={16} /> : <RefreshCw size={16} />}
               {job.securityCheckRequired ? "手动重试" : job.canResume ? "完成本地保存" : "重新授权"}
             </button>
@@ -545,9 +527,7 @@ export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, 
               <Ban size={17} />取消任务
             </button>
           )}
-          </ActionMenu>}
-        </div>
-        </div>
+        </AccountRowActions>
       </td>
     </tr>
   );
@@ -557,10 +537,11 @@ export function LoginMethodBadge({ job, totp = describeTotpPresentation(job) }) 
   const totpWarning = totp.tone === "warning";
   const mailFailed = !isJobTerminal(job) && job.status === "email_otp" && ["error", "timeout"].includes(job.mailStatus);
   const totpMethod = totp.label;
+  const methodHint = totp.phase === "ready" ? "账号登录资料，实际验证步骤由登录服务决定" : totp.hint;
   if (job.loginMode === "password") {
     const methods = ["密码", job.autoEmailOtp ? "自动收码" : "", totpMethod].filter(Boolean);
     return (
-      <span className={`mail-mode password-mode ${totpWarning ? "error" : ""}`} title={totpMethod ? totp.hint : undefined}>
+      <span className={`mail-mode password-mode ${totpWarning || mailFailed ? "error" : ""}`} title={methodHint}>
         {totpMethod ? <ShieldCheck size={12} /> : <KeyRound size={12} />}
         {methods.join(" + ")}
       </span>
@@ -568,7 +549,7 @@ export function LoginMethodBadge({ job, totp = describeTotpPresentation(job) }) 
   }
   if (job.autoEmailOtp) {
     return (
-      <span className={`mail-mode ${totpWarning || mailFailed ? "error" : ""}`} title={totpMethod ? totp.hint : undefined}>
+      <span className={`mail-mode ${totpWarning || mailFailed ? "error" : ""}`} title={methodHint}>
         {totpMethod ? <ShieldCheck size={12} /> : <MailCheck size={12} />}
         {["自动收码", totpMethod].filter(Boolean).join(" + ")}
       </span>
@@ -583,8 +564,8 @@ export function LoginMethodBadge({ job, totp = describeTotpPresentation(job) }) 
   }
   if (!totpMethod) return null;
   return (
-    <span className={`mail-mode ${totpWarning ? "error" : ""}`} title={totpMethod ? totp.hint : undefined}>
-      <ShieldCheck size={12} />邮箱码 + {totpMethod}
+    <span className={`mail-mode ${totpWarning ? "error" : ""}`} title={methodHint}>
+      <ShieldCheck size={12} />{totpMethod}
     </span>
   );
 }

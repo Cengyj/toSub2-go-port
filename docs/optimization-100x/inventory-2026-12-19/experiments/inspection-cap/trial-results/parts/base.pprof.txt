@@ -1,0 +1,42 @@
+File: prof.test
+Type: alloc_space
+Time: 2026-12-19 18:31:58 UTC
+Showing nodes accounting for 2465.01MB, 97.43% of 2530.13MB total
+Dropped 74 nodes (cum <= 12.65MB)
+Showing top 35 nodes out of 63
+      flat  flat%   sum%        cum   cum%
+ 1168.46MB 46.18% 46.18%  1168.46MB 46.18%  encoding/json/jsontext.(*objectNamespace).insert
+  350.38MB 13.85% 60.03%   350.38MB 13.85%  reflect.mapassign0
+  235.02MB  9.29% 69.32%   235.02MB  9.29%  encoding/json/v2.makeString
+  195.11MB  7.71% 77.03%   195.11MB  7.71%  io.ReadAll
+   97.51MB  3.85% 80.88%   182.52MB  7.21%  tosub2-go-port/internal/replenish.auditCheckIndex
+   85.88MB  3.39% 84.28%    85.88MB  3.39%  tosub2-go-port/internal/privatefile.ReadSized
+   85.88MB  3.39% 87.67%    85.88MB  3.39%  tosub2-go-port/internal/replenish.auditInspectPart.func3
+   85.01MB  3.36% 91.03%    85.01MB  3.36%  tosub2-go-port/internal/replenish.inspectionIndex.lookup (inline)
+   55.85MB  2.21% 93.24%    79.85MB  3.16%  tosub2-go-port/internal/replenish.auditInspectionFixture
+   44.35MB  1.75% 94.99%    44.35MB  1.75%  slices.Grow[go.shape.[]uint8,go.shape.uint8] (inline)
+   23.47MB  0.93% 95.92%   108.69MB  4.30%  encoding/json/v2.makeStructArshaler.func2
+   17.18MB  0.68% 96.60%    17.18MB  0.68%  bytes.Clone (inline)
+    8.50MB  0.34% 96.94%       17MB  0.67%  tosub2-go-port/internal/replenish.auditIndexTag
+    6.88MB  0.27% 97.21%    21.72MB  0.86%  time.Time.appendFormatRFC3339
+    4.62MB  0.18% 97.39%   258.77MB 10.23%  tosub2-go-port/internal/replenish.auditInspectPart.func8
+    0.91MB 0.036% 97.43%    14.65MB  0.58%  encoding/json/jsontext.(*encoderState).WriteToken
+         0     0% 97.43%   126.36MB  4.99%  encoding/json.Marshal
+         0     0% 97.43%   120.51MB  4.76%  encoding/json.Unmarshal
+         0     0% 97.43%    44.35MB  1.75%  encoding/json/internal/jsonwire.AppendQuote
+         0     0% 97.43%   293.69MB 11.61%  encoding/json/jsontext.(*Decoder).ReadToken
+         0     0% 97.43%    14.65MB  0.58%  encoding/json/jsontext.(*Encoder).WriteToken (inline)
+         0     0% 97.43%   589.67MB 23.31%  encoding/json/jsontext.(*decoderState).CheckNextValue
+         0     0% 97.43%   293.69MB 11.61%  encoding/json/jsontext.(*decoderState).ReadToken
+         0     0% 97.43%   285.61MB 11.29%  encoding/json/jsontext.(*decoderState).ReadValue
+         0     0% 97.43%   589.67MB 23.31%  encoding/json/jsontext.(*decoderState).consumeObject
+         0     0% 97.43%   589.67MB 23.31%  encoding/json/jsontext.(*decoderState).consumeValue
+         0     0% 97.43%    21.72MB  0.86%  encoding/json/jsontext.(*encoderState).AppendRaw
+         0     0% 97.43%  1168.46MB 46.18%  encoding/json/jsontext.(*objectNamespace).insertQuoted (inline)
+         0     0% 97.43%    13.74MB  0.54%  encoding/json/jsontext.Token.appendString
+         0     0% 97.43%    21.72MB  0.86%  encoding/json/v2.(*timeArshaler).appendMarshal
+         0     0% 97.43%   126.36MB  4.99%  encoding/json/v2.Marshal
+         0     0% 97.43%  1461.17MB 57.75%  encoding/json/v2.Unmarshal
+         0     0% 97.43%   108.69MB  4.30%  encoding/json/v2.makeMapArshaler.func2
+         0     0% 97.43%   871.01MB 34.43%  encoding/json/v2.makeMapArshaler.func3
+         0     0% 97.43%    35.77MB  1.41%  encoding/json/v2.makeStringArshaler.func1

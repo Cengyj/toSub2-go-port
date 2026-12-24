@@ -1,0 +1,21 @@
+package authmaterial
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+func TestAuditCollectionLegacy(t *testing.T) {
+	type row struct {
+		Upper string `json:"Title"`
+		Lower string `json:"title"`
+	}
+	type doc struct {
+		Items map[string]row `json:"items"`
+	}
+	payload := []byte(`{"pad":[` + strings.Repeat(`{},`, 70) + `null],"items":{"one":{"TITLE":"first"}}}`)
+	var v doc
+	err := DecodeMetadataCollection(payload, &v, []string{"items"}, 400, func(n int) { v.Items = make(map[string]row, n) })
+	fmt.Printf("COLLECTION err=%v upper=%q lower=%q\n", err, v.Items["one"].Upper, v.Items["one"].Lower)
+}

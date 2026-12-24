@@ -63,7 +63,10 @@ func readForward(t *testing.T, r *http.Request) int {
 }
 
 func TestCPAClassifiesNestedStatusesAndAllSources(t *testing.T) {
-	rows := []map[string]any{cpaFile(1), cpaFile(2), cpaFile(3), cpaFile(4), cpaFile(5), cpaFile(6), cpaFile(7), cpaFile(8)}
+	var rows []map[string]any
+	for i := 1; i <= 10; i++ {
+		rows = append(rows, cpaFile(i))
+	}
 	rows[0]["weight"] = 0
 	rows[3]["disabled"] = true
 	rows[7]["quota_probe"] = map[string]any{"url": "https://attacker.invalid"}
@@ -95,6 +98,10 @@ func TestCPAClassifiesNestedStatusesAndAllSources(t *testing.T) {
 				delete(u["rate_limit"].(map[string]any), "secondary_window")
 				u["credits"] = map[string]any{"unlimited": true}
 				forward(w, 200, u)
+			case 9:
+				forward(w, 402, nil)
+			case 10:
+				forward(w, 403, nil)
 			default:
 				forward(w, 200, whamBody(i))
 			}
@@ -104,12 +111,18 @@ func TestCPAClassifiesNestedStatusesAndAllSources(t *testing.T) {
 		}
 	})
 	o, e := a.Observe(t.Context())
-	if e != nil || !o.Complete || len(o.Records) != 8 {
+	if e != nil || !o.Complete || len(o.Records) != len(rows) {
 		t.Fatalf("observation %d %v", len(o.Records), e)
 	}
-	for i, want := range []string{Normal, Rejected, Limited, Disabled, Failed, Conflict, Normal, Normal} {
+	for i, want := range []string{Normal, Rejected, Limited, Disabled, Failed, Conflict, Normal, Normal, Failed, Rejected} {
 		if r := o.Records[i]; r.State != want || r.CleanupProof != "" {
 			t.Fatalf("record %d state=%s proof=%s", i, r.State, r.CleanupProof)
+		}
+	}
+	for i, status := range map[int]int{1: 401, 2: 429, 8: 402, 9: 403} {
+		r := o.Records[i]
+		if r.UpstreamStatus != status || r.Reason != "upstream_"+strconv.Itoa(status) || r.CleanupStatus != "" {
+			t.Errorf("ordinary observation of %d returned %d, %q, %q", status, r.UpstreamStatus, r.Reason, r.CleanupStatus)
 		}
 	}
 	if r := o.Records[0]; r.Week.RemainingBP != 2000 || r.Short.RemainingBP != 8000 || r.QuotaID == "" {
@@ -165,7 +178,7 @@ func TestCPACreateRechecksDiskAndSendsOnce(t *testing.T) {
 	for _, mode := range []string{"confirmed", "duplicate", "disk_exists", "generic_404", "lost_receipt", "partial", "5xx", "fence"} {
 		t.Run(mode, func(t *testing.T) {
 			var writes atomic.Int32
-			var name string
+			var name, binding string
 			a := cpaFixture(t, func(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case r.URL.Path == credentialsPath && r.Method == "GET":
@@ -192,7 +205,7 @@ func TestCPACreateRechecksDiskAndSendsOnce(t *testing.T) {
 					writes.Add(1)
 					var m map[string]any
 					_ = json.NewDecoder(r.Body).Decode(&m)
-					if r.URL.Query().Get("name") != name || m["note"] != strings.TrimSuffix(name, ".json") {
+					if r.URL.Query().Get("name") != name || m["note"] != binding {
 						t.Error("missing unique binding")
 					}
 					switch mode {
@@ -214,7 +227,10 @@ func TestCPACreateRechecksDiskAndSendsOnce(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			name = d.RemoteID
+			name, binding = d.RemoteID, d.Binding
+			if name != "member1@example.test.json" {
+				t.Fatalf("unexpected CPA name %q", name)
+			}
 			ctx := context.Background()
 			if mode == "fence" {
 				ctx = WithBeforeSend(ctx, func() error { return errors.New("closed") })
@@ -233,7 +249,13 @@ func TestCPACreateRechecksDiskAndSendsOnce(t *testing.T) {
 }
 
 func TestCPACleanupRequiresCurrentFileGenerationAndRenewalProof(t *testing.T) {
-	for _, mode := range []string{"confirmed", "another_grant", "identity_changed", "once_401", "other_source", "old_event", "file_replaced_before_read", "refresh_after_event", "adoption_after_event", "modtime_unconfirmed", "refresh_unknown", "quota_only", "in_progress", "manager_denied", "delete_denied", "delete_locked", "delete_404", "delete_5xx", "lost_receipt", "absent_generic", "fence"} {
+	for _, mode := range []string{
+		"confirmed", "legacy_filename", "another_grant", "identity_changed", "once_401", "other_source", "old_event",
+		"file_replaced_before_read", "refresh_after_event", "adoption_after_event", "modtime_unconfirmed",
+		"refresh_unknown", "quota_only", "in_progress", "manager_denied", "delete_denied", "delete_locked",
+		"delete_404", "delete_5xx", "lost_receipt", "absent_generic", "fence",
+		"invalid_grant", "invalid_grant_nested", "invalid_grant_mixed", "invalid_grant_unconfirmed_on_recheck",
+	} {
 		t.Run(mode, func(t *testing.T) {
 			var mu sync.Mutex
 			var file map[string]any
@@ -301,6 +323,9 @@ func TestCPACleanupRequiresCurrentFileGenerationAndRenewalProof(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
+			if mode == "legacy_filename" {
+				d.RemoteID = d.Binding + ".json"
+			}
 			_ = json.Unmarshal(d.body, &file)
 			row = cpaFile(1)
 			row["name"], row["note"], row["status"], row["requires_sign_in"] = d.RemoteID, d.Binding, "error", true
@@ -309,6 +334,12 @@ func TestCPACleanupRequiresCurrentFileGenerationAndRenewalProof(t *testing.T) {
 			row["renewal_event"] = map[string]any{"type": "renewal_sign_in_required", "auth_id": row["id"], "occurred_at": stamp}
 			row["refresh_error"] = map[string]string{"code": "refresh_token_invalidated"}
 			switch mode {
+			case "invalid_grant", "invalid_grant_unconfirmed_on_recheck":
+				row["refresh_error"] = map[string]any{"code": "invalid_grant", "http_status": 400, "message": `token refresh failed with status 400: {"error":"invalid_grant","error_description":"Refresh token not found or invalid"}`}
+			case "invalid_grant_nested":
+				row["refresh_error"] = map[string]any{"code": "invalid_grant", "http_status": 401, "message": `token refresh failed with status 401: {"error":{"code":"invalid_grant"}}`}
+			case "invalid_grant_mixed":
+				row["refresh_error"] = map[string]any{"code": "invalid_grant", "http_status": 400, "message": `token refresh failed with status 503: {"error":"invalid_grant"}`}
 			case "once_401":
 				delete(row, "refresh_error")
 			case "old_event":
@@ -341,6 +372,12 @@ func TestCPACleanupRequiresCurrentFileGenerationAndRenewalProof(t *testing.T) {
 			if mode == "identity_changed" {
 				file["chatgpt_user_id"] = "replacement-user"
 			}
+			if mode == "invalid_grant_unconfirmed_on_recheck" {
+				row["refresh_error"].(map[string]any)["message"] = `token refresh failed with status 400: {"error":"invalid_request","error_description":"Referenced invalid_grant"}`
+				if r.CleanupProof != "invalid_grant" {
+					t.Error("the original renewal receipt was not recognized")
+				}
+			}
 			mu.Unlock()
 			ctx := context.Background()
 			if mode == "fence" {
@@ -349,7 +386,7 @@ func TestCPACleanupRequiresCurrentFileGenerationAndRenewalProof(t *testing.T) {
 			e = a.Delete(ctx, r)
 			want := ErrNotOwned
 			switch mode {
-			case "confirmed", "absent_generic":
+			case "confirmed", "legacy_filename", "absent_generic", "invalid_grant", "invalid_grant_nested":
 				want = nil
 			case "delete_5xx", "delete_404", "lost_receipt":
 				want = ErrOutcomeUnknown
@@ -424,6 +461,28 @@ func TestCPARejectsIncompletePageAndDuplicateAuthIndex(t *testing.T) {
 			})
 			if o, e := a.Observe(t.Context()); !errors.Is(e, ErrIncomplete) || o.Complete {
 				t.Fatal("incomplete observation accepted")
+			}
+		})
+	}
+}
+
+func TestCPAInvalidGrantIgnoresInconclusiveRefreshDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		status  any
+		message string
+	}{
+		{"missing status", nil, `token refresh failed with status 400: {"error":"invalid_grant"}`},
+		{"unexpected status", json.Number("429"), `token refresh failed with status 429: {"error":"invalid_grant"}`},
+		{"mismatched status", json.Number("400"), `token refresh failed with status 503: {"error":"invalid_grant"}`},
+		{"diagnostic mention", json.Number("400"), `token refresh failed with status 400: {"error":"invalid_request","error_description":"invalid_grant"}`},
+		{"conditional text", json.Number("401"), `If token refresh failed with status 401: {"error":"invalid_grant"}`},
+		{"truncated response", json.Number("400"), `token refresh failed with status 400: {"error":"invalid_grant"`},
+		{"ambiguous response", json.Number("400"), `token refresh failed with status 400: {"error":"invalid_client","error":"invalid_grant"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if confirmedCPAInvalidGrant(map[string]any{"code": "invalid_grant", "http_status": tc.status, "message": tc.message}) {
+				t.Error("inconclusive refresh reply was accepted as terminal proof")
 			}
 		})
 	}
@@ -524,6 +583,31 @@ func TestForwardAgeCannotRefreshHealthOrAuthoriseDelete(t *testing.T) {
 				if strings.Contains(string(b), "remainingBP") {
 					t.Fatal("unmeasured stale value reported as zero")
 				}
+			}
+		})
+	}
+}
+
+func TestNoUsageProbeOnForeignClient(t *testing.T) {
+	for _, location := range []string{"client", "id-token"} {
+		t.Run(location, func(t *testing.T) {
+			row := cpaFile(1)
+			if location == "client" {
+				row["client_id"] = "foreign-client"
+			} else {
+				row["id_token"].(map[string]any)["aud"] = "foreign-client"
+			}
+			a := cpaFixture(t, func(w http.ResponseWriter, req *http.Request) {
+				if req.URL.Path != credentialsPath {
+					t.Error("foreign authorization probed")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				cpaPage(w, req, []map[string]any{row})
+			})
+			o, err := a.Observe(t.Context())
+			if err != nil || len(o.Records) != 1 || o.Records[0].Reason != "oauth_scope_unconfirmed" {
+				t.Fatal("unrelated grant not isolated", err)
 			}
 		})
 	}

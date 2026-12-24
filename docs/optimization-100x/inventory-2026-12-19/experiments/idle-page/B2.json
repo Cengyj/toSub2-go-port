@@ -1,0 +1,135 @@
+{
+  "assertions": {
+    "errors": 0,
+    "pollsChecked": 20,
+    "stableStock": true,
+    "stockRows": 25,
+    "target": "cpa",
+    "warningRecovery": true,
+    "writes": 0
+  },
+  "consumer": {
+    "accountTotal": 37,
+    "intervalMinutes": 41,
+    "revision": 7,
+    "timezone": "Asia/Tokyo",
+    "uncertainPreserved": true,
+    "warningCleared": true
+  },
+  "phases": {
+    "insightsChange": {
+      "AppCommit": 1,
+      "AppRender": 1,
+      "InventoryPageCommit": 1,
+      "InventoryPageRender": 1,
+      "InventoryWarehouseCommit": 1,
+      "InventoryWarehouseRender": 1,
+      "requests": 1,
+      "storageReads": 0
+    },
+    "insightsRecovery": {
+      "AppCommit": 1,
+      "AppRender": 1,
+      "InventoryPageCommit": 1,
+      "InventoryPageRender": 1,
+      "InventoryWarehouseCommit": 1,
+      "InventoryWarehouseRender": 1,
+      "requests": 1,
+      "storageReads": 0
+    },
+    "insightsSame": {
+      "AppCommit": 0,
+      "AppRender": 0,
+      "InventoryPageCommit": 0,
+      "InventoryPageRender": 0,
+      "InventoryWarehouseCommit": 0,
+      "InventoryWarehouseRender": 0,
+      "requests": 2,
+      "storageReads": 0
+    },
+    "insightsWarning": {
+      "AppCommit": 1,
+      "AppRender": 1,
+      "InventoryPageCommit": 1,
+      "InventoryPageRender": 1,
+      "InventoryWarehouseCommit": 1,
+      "InventoryWarehouseRender": 1,
+      "requests": 1,
+      "storageReads": 0
+    },
+    "monitorChange": {
+      "AppCommit": 2,
+      "AppRender": 2,
+      "InventoryPageCommit": 2,
+      "InventoryPageRender": 2,
+      "InventoryWarehouseCommit": 2,
+      "InventoryWarehouseRender": 2,
+      "requests": 1,
+      "storageReads": 0
+    },
+    "monitorRecovery": {
+      "AppCommit": 1,
+      "AppRender": 1,
+      "InventoryPageCommit": 1,
+      "InventoryPageRender": 1,
+      "InventoryWarehouseCommit": 1,
+      "InventoryWarehouseRender": 1,
+      "requests": 1,
+      "storageReads": 0
+    },
+    "monitorSame": {
+      "AppCommit": 0,
+      "AppRender": 0,
+      "InventoryPageCommit": 0,
+      "InventoryPageRender": 0,
+      "InventoryWarehouseCommit": 0,
+      "InventoryWarehouseRender": 0,
+      "requests": 12,
+      "storageReads": 0
+    },
+    "monitorWarning": {
+      "AppCommit": 1,
+      "AppRender": 1,
+      "InventoryPageCommit": 1,
+      "InventoryPageRender": 1,
+      "InventoryWarehouseCommit": 1,
+      "InventoryWarehouseRender": 1,
+      "requests": 1,
+      "storageReads": 0
+    },
+    "startup": {
+      "AppCommit": 4,
+      "AppRender": 4,
+      "InventoryPageCommit": 4,
+      "InventoryPageRender": 4,
+      "InventoryWarehouseCommit": 3,
+      "InventoryWarehouseRender": 4,
+      "requests": 12,
+      "storageReads": 15
+    }
+  },
+  "requests": {
+    "bootstrap": 1,
+    "cpa": 1,
+    "insights": 6,
+    "mail": 1,
+    "monitor": 16,
+    "proxy": 1,
+    "quality": 1,
+    "sms": 1,
+    "stock": 1,
+    "sub2api": 1,
+    "summary": 1,
+    "trash": 1
+  },
+  "total": {
+    "AppCommit": 11,
+    "AppRender": 11,
+    "InventoryPageCommit": 11,
+    "InventoryPageRender": 11,
+    "InventoryWarehouseCommit": 10,
+    "InventoryWarehouseRender": 11,
+    "requests": 32,
+    "storageReads": 15
+  }
+}

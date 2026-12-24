@@ -1,0 +1,21 @@
+{
+  "src": {
+    "go.mod": "05fe57bf25402518ac001b0e4ed358b5598171d9eb233d2d8dbf3172ce29bd74",
+    "internal/privatefile/read_darwin.go": "5373935e333dcde3aa2ef0cc7740a17ca44b366aa1a7613e5322b417cefe676c",
+    "internal/privatefile/bulk_darwin.go": "af43fbde3bd7e7b480163135e49bf4fc979c8a150af4925744ce1301497e5cab",
+    "internal/inventory/scan_darwin.go": "0646bdffa397b23a995808d45b2793650c607b72b5cdd5f77a7dbc272fb6b7eb",
+    "internal/replenish/run_order.go": "5f3a88d998ff0580f136470be89cd42ca4c207703279ff433c92b4ab90e4da3f",
+    "internal/replenish/storage.go": "a19b38e9bc452f48bf33c48d5bd2caeacb1b70a29af9e3934e6d9d65664e1adc"
+  },
+  "checks": {
+    "run.py": "5dc648e7204d466b66e186c5747f159ce004f90959836d7582e273e29cef9df9",
+    "isolated.gotxt": "0cdb8484247a767c6883de8304853ca91553a93f132c16bea124a5bf873559c0"
+  },
+  "history": {
+    "trial.py": "f39633ccb5addd9aee59c4d6e921a5fbf541de0e05ca3666c34be90fba185154",
+    "inputs.json": "4b33f6d7f4a5944870e4d4317fb180bbcc3fd3c8ce6bb180d9db38eb4cc2c884"
+  },
+  "probes": {
+    "soak.py": "0fa33e39c08dc62fdfe88c4b9c51f22f5dd793d1f8c00ddf0dd1d8d1b5c49947"
+  }
+}

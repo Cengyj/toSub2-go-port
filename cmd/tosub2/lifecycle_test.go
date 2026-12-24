@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -16,6 +17,7 @@ import (
 
 	"tosub2-go-port/internal/config"
 	"tosub2-go-port/internal/maintenance"
+	"tosub2-go-port/internal/privatefile"
 )
 
 func lifecycleConfig(t *testing.T) config.Config {
@@ -46,6 +48,9 @@ func TestConsoleComponentInitializationFailureDoesNotServeOrKeepLease(t *testing
 			err := runConsole(context.Background(), cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), func() { ready = true })
 			if err == nil || ready || !strings.Contains(err.Error(), "initialization failed") {
 				t.Fatal("partial console admitted", err)
+			}
+			if component == "inventory-control-v1" && !errors.Is(err, privatefile.ErrPermissions) {
+				t.Fatal("inventory initialization lost the directory failure", err)
 			}
 			if data, err := os.ReadFile(file); err != nil || !bytes.Equal(data, original) {
 				t.Fatal("failed source was changed", err)

@@ -1,0 +1,34 @@
+=== RUN   TestMetadataBlockBudgetAndCorruption
+--- PASS: TestMetadataBlockBudgetAndCorruption (0.03s)
+=== RUN   TestMetadataCommitMatchesFormattedV2
+--- PASS: TestMetadataCommitMatchesFormattedV2 (0.07s)
+=== RUN   TestCapacityArithmetic
+    zz_capacity_trial_test.go:77: EXTRAPOLATED lines=0 layout=formatted fixed=100 row=2830 total_100k=283000100 max_rows_256MiB=94853
+    zz_capacity_trial_test.go:77: EXTRAPOLATED lines=0 layout=compact fixed=80 row=2156 total_100k=215600080 max_rows_256MiB=124506
+    zz_capacity_trial_test.go:77: EXTRAPOLATED lines=1 layout=formatted fixed=100 row=3152 total_100k=315200100 max_rows_256MiB=85163
+    zz_capacity_trial_test.go:77: EXTRAPOLATED lines=1 layout=compact fixed=80 row=2365 total_100k=236500080 max_rows_256MiB=113503
+    zz_capacity_trial_test.go:77: EXTRAPOLATED lines=2 layout=formatted fixed=100 row=3466 total_100k=346600100 max_rows_256MiB=77448
+    zz_capacity_trial_test.go:77: EXTRAPOLATED lines=2 layout=compact fixed=80 row=2580 total_100k=258000080 max_rows_256MiB=104044
+    zz_capacity_trial_test.go:77: EXTRAPOLATED lines=3 layout=formatted fixed=100 row=3780 total_100k=378000100 max_rows_256MiB=71014
+    zz_capacity_trial_test.go:77: EXTRAPOLATED lines=3 layout=compact fixed=80 row=2795 total_100k=279500080 max_rows_256MiB=96041
+    zz_capacity_trial_test.go:77: EXTRAPOLATED lines=20 layout=formatted fixed=100 row=9118 total_100k=911800100 max_rows_256MiB=29440
+    zz_capacity_trial_test.go:77: EXTRAPOLATED lines=20 layout=compact fixed=80 row=6450 total_100k=645000080 max_rows_256MiB=41617
+    zz_capacity_trial_test.go:77: EXTRAPOLATED lines=200 layout=formatted fixed=100 row=65638 total_100k=6563800100 max_rows_256MiB=4089
+    zz_capacity_trial_test.go:77: EXTRAPOLATED lines=200 layout=compact fixed=80 row=45150 total_100k=4515000080 max_rows_256MiB=5945
+--- PASS: TestCapacityArithmetic (0.05s)
+=== RUN   TestCapacityOldReaderRewrite
+=== RUN   TestCapacityOldReaderRewrite/48
+    zz_capacity_trial_test.go:94: ACTUAL records=48 budget=163840 formatted=135940 compact=103568
+    zz_capacity_trial_test.go:125: PASS readers=ok rewrite=ok formatted_after=135936
+=== RUN   TestCapacityOldReaderRewrite/64
+    zz_capacity_trial_test.go:94: ACTUAL records=64 budget=163840 formatted=181220 compact=138064
+    zz_capacity_trial_test.go:131: PASS readers=ok rewrite=ErrJSONTooLarge (definite rejection)
+=== RUN   TestCapacityOldReaderRewrite/84
+    zz_capacity_trial_test.go:94: ACTUAL records=84 budget=163840 formatted=237820 compact=181184
+    zz_capacity_trial_test.go:136: PASS readers=ErrJSONTooLarge rewrite=not-reached
+--- PASS: TestCapacityOldReaderRewrite (0.05s)
+    --- PASS: TestCapacityOldReaderRewrite/48 (0.03s)
+    --- PASS: TestCapacityOldReaderRewrite/64 (0.02s)
+    --- PASS: TestCapacityOldReaderRewrite/84 (0.01s)
+PASS
+ok  	tosub2-go-port/internal/jobs	0.602s

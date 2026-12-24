@@ -1,0 +1,14 @@
+suite,package,test,top_pass,top_fail,top_skip,sub_pass,sub_fail,sub_skip,pkg_pass,pkg_fail,pkg_skip
+burst-unit,*,*,48,0,0,32,0,0,1,0,0
+burst-unit,internal/replenish,TestRunHistoryAtomicReplacementDuringEnumeration,4,0,0,0,0,0,0,0,0
+burst-unit,internal/replenish,TestRunHistoryBurst,4,0,0,20,0,0,0,0,0
+burst-unit,internal/replenish,TestRunHistoryChildWaitIsCancelableAndDirectBypassesScan,4,0,0,0,0,0,0,0,0
+burst-unit,internal/replenish,TestRunHistoryCloseDuringPublicationDropsBothViews,4,0,0,0,0,0,0,0,0
+burst-unit,internal/replenish,TestRunHistoryFallbackObservesOnePublication,4,0,0,12,0,0,0,0,0
+burst-unit,internal/replenish,TestRunHistoryFallbackRejectsContinuousChanges,4,0,0,0,0,0,0,0,0
+burst-unit,internal/replenish,TestRunHistoryFallbackRestoredDirectoryTime,4,0,0,0,0,0,0,0,0
+burst-unit,internal/replenish,TestRunHistoryFallbackWaitCancellation,4,0,0,0,0,0,0,0,0
+burst-unit,internal/replenish,TestRunHistoryStatusCancellation,4,0,0,0,0,0,0,0,0
+burst-unit,internal/replenish,TestRunHistoryStatusReadsJournalBehindHint,4,0,0,0,0,0,0,0,0
+burst-unit,internal/replenish,TestRunHistoryStatusScheduledDoesNotHideStorageFailure,4,0,0,0,0,0,0,0,0
+burst-unit,internal/replenish,TestRunHistoryStatusUsesLatestCompletion,4,0,0,0,0,0,0,0,0

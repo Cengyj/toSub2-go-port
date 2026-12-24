@@ -1,0 +1,89 @@
+==== original-runtime-repro ====
+legacy_runtime_integration_test.go:48: local HTTP/script TLS fixture: exit status 1
+legacy_runtime_integration_test.go:257: unexpected fixture route: /api/accounts/client_auth_session_dump
+legacy_runtime_integration_test.go:281: fresh login did not request input: failed HTTP 404
+legacy_runtime_integration_test.go:48: local HTTP/script TLS fixture: exit status 1
+legacy_runtime_integration_test.go:257: unexpected fixture route: /api/accounts/client_auth_session_dump
+legacy_runtime_integration_test.go:281: fresh login did not request input: failed HTTP 404
+
+==== runtime-fixture-after ====
+legacy_runtime_integration_test.go:290: fresh login did not request input: failed PASSWORD_LOGIN_UNAVAILABLE: 登录服务先返回邮箱验证页，但当前会话未提供可确认的密码登录选项。本次已停止，未提交密码，也未改用邮箱验证码登录
+legacy_runtime_integration_test.go:290: fresh login did not request input: failed PASSWORD_LOGIN_UNAVAILABLE: 登录服务先返回邮箱验证页，但当前会话未提供可确认的密码登录选项。本次已停止，未提交密码，也未改用邮箱验证码登录
+legacy_runtime_integration_test.go:290: fresh login did not request input: failed PASSWORD_LOGIN_UNAVAILABLE: 登录服务先返回邮箱验证页，但当前会话未提供可确认的密码登录选项。本次已停止，未提交密码，也未改用邮箱验证码登录
+
+==== runtime-fixture-confirm ====
+--- PASS: TestLegacyRuntimeProductionLoginAndResume (6.54s)
+--- PASS: TestLegacyRuntimeProductionLoginAndResume (7.09s)
+--- PASS: TestLegacyRuntimeProductionLoginAndResume (8.06s)
+
+==== old-http65 ====
+sub2api_http_lifecycle_test.go:155: slow response contract failed: status=400 decode=<nil>
+
+==== soak ====
+--- PASS: TestTransportConfiguredBudgetCanExceedThirtySeconds/native (31.01s)
+--- PASS: TestTransportConfiguredBudgetCanExceedThirtySeconds/fingerprint (31.01s)
+--- PASS: TestTransportConfiguredBudgetCanExceedThirtySeconds (0.00s)
+monitor_soak_test.go:97: observed production monitor interval: 5m0.012125333s
+--- PASS: TestConsoleDefaultFiveMinuteMonitorAndInflightShutdown (300.06s)
+sub2api_http_lifecycle_test.go:155: slow response contract failed: status=400 decode=<nil>
+
+==== recheck-http65 ====
+sub2api_http_lifecycle_test.go:160: production console returned the slow group response after 1m5.0147915s
+--- PASS: TestConsoleLongSub2APIResponseKeepsLegacyTimeout (65.05s)
+
+==== final-browser-race ====
+frontend_inventory_browser_test.go:31: inventory: virtual_ms=23100 wall_ms=25018
+frontend_inventory_browser_test.go:31: inventory: virtual_ms=23000 wall_ms=36019
+frontend_inventory_browser_test.go:31: last fixture check: data-inventory-check="completed direct upload lost row focus"
+frontend_inventory_browser_test.go:31: isolated Chrome: isolated fixture browser process failed
+frontend_inventory_browser_test.go:31: inventory: virtual_ms=23850 wall_ms=25650
+frontend_inventory_browser_test.go:31: inventory: virtual_ms=23800 wall_ms=25642
+
+==== recheck-browser-1280 ====
+frontend_inventory_browser_test.go:31: inventory: virtual_ms=0 wall_ms=6907
+frontend_inventory_browser_test.go:31: no terminal page receipt before process failure
+frontend_inventory_browser_test.go:31: isolated Chrome: fixture debugger disconnected
+frontend_inventory_browser_test.go:31: inventory: virtual_ms=0 wall_ms=7728
+frontend_inventory_browser_test.go:31: no terminal page receipt before process failure
+frontend_inventory_browser_test.go:31: isolated Chrome: fixture debugger disconnected
+frontend_inventory_browser_test.go:31: inventory: virtual_ms=0 wall_ms=7156
+frontend_inventory_browser_test.go:31: no terminal page receipt before process failure
+frontend_inventory_browser_test.go:31: isolated Chrome: fixture debugger disconnected
+
+==== recheck-browser-isolated ====
+frontend_inventory_browser_test.go:31: inventory: virtual_ms=23025 wall_ms=24583
+--- PASS: TestFrontendInventoryInBrowser (24.82s)
+frontend_inventory_browser_test.go:31: inventory: virtual_ms=23000 wall_ms=24212
+--- PASS: TestFrontendInventoryInBrowser (24.39s)
+frontend_inventory_browser_test.go:31: inventory: virtual_ms=23025 wall_ms=24161
+--- PASS: TestFrontendInventoryInBrowser (24.33s)
+
+==== intermediate-minor-126 ====
+panic: test timed out after 10m0s
+TestRunHistoryBoundedIndex (1m15s)
+syscall.Open(...)
+os.WriteFile(...)
+tosub2-go-port/internal/replenish.seedHistoryPaths(...)
+tosub2-go-port/internal/replenish.TestRunHistoryBoundedIndex(...)
+
+==== recheck-soak ====
+--- PASS: TestTransportConfiguredBudgetCanExceedThirtySeconds/native (31.01s)
+--- PASS: TestTransportConfiguredBudgetCanExceedThirtySeconds/fingerprint (31.01s)
+--- PASS: TestTransportConfiguredBudgetCanExceedThirtySeconds (0.00s)
+monitor_soak_test.go:97: observed production monitor interval: 5m0.013896458s
+--- PASS: TestConsoleDefaultFiveMinuteMonitorAndInflightShutdown (300.06s)
+sub2api_http_lifecycle_test.go:160: production console returned the slow group response after 1m5.001776834s
+--- PASS: TestConsoleLongSub2APIResponseKeepsLegacyTimeout (65.03s)
+
+==== nested ====
+main.go:15:2: module lookup disabled by GOPROXY=off
+FAIL	tosub2-engine-probe [setup failed]
+
+==== delivery-bench.log ====
+compare.sh: line 124: air: command not found
+
+==== diagnose-before.log ====
+synthetic_access_test.go:46:36: undefined: target
+synthetic_access_test.go:51:39: undefined: target
+synthetic_access_test.go:55:28: undefined: target
+synthetic_access_test.go:58:26: undefined: target

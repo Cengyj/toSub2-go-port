@@ -1,0 +1,13 @@
+{
+  "source": "tosub2-unified-admission-final-race.jsonl",
+  "passed_tests_including_subtests": 121,
+  "skipped_tests_including_subtests": 0,
+  "packages": [
+    {
+      "package": "tosub2-go-port/internal/console",
+      "result": "pass",
+      "elapsed": 17.707
+    }
+  ],
+  "failed_tests": []
+}

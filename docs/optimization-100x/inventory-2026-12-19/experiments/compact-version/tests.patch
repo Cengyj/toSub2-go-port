@@ -1,0 +1,105 @@
+diff --git a/internal/inventory/cache_version_test.go b/internal/inventory/cache_version_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/inventory/cache_version_test.go
+@@ -0,0 +1,100 @@
++package inventory
++
++import (
++	"reflect"
++	"strings"
++	"testing"
++	"time"
++
++	"tosub2-go-port/internal/privatefile"
++)
++
++func TestProjectionVersionMatchesOriginal(t *testing.T) {
++	base := privatefile.Version{
++		Device: 1, Inode: 2, Size: 3, Mode: 0100600,
++		Modified: time.Unix(-1, 7).UTC(), Changed: time.Unix(11, 999999999).UTC(),
++	}
++	cases := []privatefile.Version{{}, base}
++	for _, edit := range []func(*privatefile.Version){
++		func(v *privatefile.Version) { v.Inode = 0 },
++		func(v *privatefile.Version) { v.Device |= 1 << 48 },
++		func(v *privatefile.Version) { v.Inode |= 1 << 48 },
++		func(v *privatefile.Version) { v.Size |= 1 << 47 },
++		func(v *privatefile.Version) { v.Size = -1 },
++		func(v *privatefile.Version) { v.Mode ^= 0040 },
++		func(v *privatefile.Version) { v.Mode ^= 1 << 31 },
++		func(v *privatefile.Version) { v.Modified = v.Modified.Add(time.Second) },
++		func(v *privatefile.Version) { v.Modified = v.Modified.Add(time.Nanosecond) },
++		func(v *privatefile.Version) { v.Changed = v.Changed.Add(time.Second) },
++		func(v *privatefile.Version) { v.Changed = v.Changed.Add(-time.Nanosecond) },
++		func(v *privatefile.Version) { v.Modified = time.Time{} },
++		func(v *privatefile.Version) { v.Modified = time.Unix(0, 0).UTC() },
++		func(v *privatefile.Version) { v.Changed = time.Date(9999, 12, 31, 23, 59, 59, 1, time.UTC) },
++		// Exactly 2^64 ns after each base value. Flattening to a single
++		// nanosecond counter would lose the distinction.
++		func(v *privatefile.Version) { v.Modified = time.Unix(-1+18446744073, 7+709551616).UTC() },
++		func(v *privatefile.Version) { v.Changed = time.Unix(11+18446744073, 999999999+709551616).UTC() },
++	} {
++		sample := base
++		edit(&sample)
++		cases = append(cases, sample)
++	}
++	for i, a := range cases {
++		for j, b := range cases {
++			if compactVersion(a).Matches(b) != a.Matches(b) {
++				t.Fatalf("version comparison changed for %d, %d", i, j)
++			}
++		}
++	}
++}
++
++// Cache publication and lookup both reject representations the filesystem
++// readers do not produce. UTC() strips any monotonic component as well.
++func TestProjectionVersionRejectsNoncanonicalTimes(t *testing.T) {
++	now := time.Now()
++	stamps := []time.Time{
++		time.Unix(0, 42).In(time.FixedZone("UTC", 0)),
++		time.Unix(-7, 1).In(time.FixedZone("test", -18000)),
++	}
++	if now != now.UTC() {
++		stamps = append(stamps, now)
++	}
++	id := strings.Repeat("a", 64)
++	for _, at := range stamps {
++		for _, modified := range []bool{true, false} {
++			good := privatefile.Version{Inode: 2, Modified: at.UTC(), Changed: at.UTC()}
++			other := good
++			if modified {
++				other.Modified = at
++			} else {
++				other.Changed = at
++			}
++			if compactVersion(good).Matches(other) || compactVersion(other).Matches(good) || compactVersion(other).Matches(other) {
++				t.Fatal("noncanonical version became reusable")
++			}
++			r := new(Repository)
++			row := &record{
++				Schema: 1, Fingerprint: id, MaterialOp: "synthetic",
++				Item: Item{ID: id, Revision: 1, Generation: 1, Email: "test@example.invalid", State: "available"},
++			}
++			if got, err := r.projectItem(t.Context(), id, row, other); err != nil || got != row || len(r.cache) != 0 {
++				t.Fatal("uncacheable version changed the read or entered the cache", err)
++			}
++		}
++	}
++}
++
++func TestProjectionVersionLayout(t *testing.T) {
++	before := reflect.TypeFor[privatefile.Version]().Size()
++	after := reflect.TypeFor[cacheVersion]()
++	if after.Size() >= before {
++		t.Fatalf("version size did not decrease from %d to %d", before, after.Size())
++	}
++	for i := range after.NumField() {
++		switch after.Field(i).Type.Kind() {
++		case reflect.Uint64, reflect.Int64, reflect.Uint32:
++		default:
++			t.Fatal("non-scalar field in cached version")
++		}
++	}
++}

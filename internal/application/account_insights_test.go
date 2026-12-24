@@ -30,7 +30,7 @@ type insightGrantFixture struct {
 	path     string
 }
 
-func newInsightGrantFixture(t *testing.T, method string, proxy any) *insightGrantFixture {
+func newInsightGrantFixture(t *testing.T, proxy any) *insightGrantFixture {
 	t.Helper()
 	st, err := store.New(t.TempDir())
 	if err != nil {
@@ -46,7 +46,7 @@ func newInsightGrantFixture(t *testing.T, method string, proxy any) *insightGran
 			t.Error(err)
 		}
 	})
-	input := map[string]any{"authorizationMethod": method, "password": "synthetic-private-password"}
+	input := map[string]any{"password": "synthetic-private-password"}
 	if proxy != nil {
 		input["proxyUrl"] = proxy
 	}
@@ -55,9 +55,6 @@ func newInsightGrantFixture(t *testing.T, method string, proxy any) *insightGran
 		t.Fatal(err)
 	}
 	client := protocol.DefaultCodexClientID
-	if method == jobs.AuthorizationMethodBPS {
-		client = protocol.DefaultBPSClientID
-	}
 	account := map[string]any{"platform": "openai", "type": "oauth", "credentials": map[string]any{
 		"client_id": client, "access_token": "synthetic-private-access", "refresh_token": "synthetic-private-refresh",
 		"email": job.Email, "chatgpt_account_id": "synthetic-workspace",
@@ -94,49 +91,45 @@ func insightJWT(t *testing.T, claims map[string]any) string {
 }
 
 func TestAccountInsightGrantReadOnlyIdentityAndSerialization(t *testing.T) {
-	for _, method := range []string{jobs.AuthorizationMethodChatGPT, jobs.AuthorizationMethodBPS} {
-		t.Run(method, func(t *testing.T) {
-			f := newInsightGrantFixture(t, method, "")
-			fields := f.account["credentials"].(map[string]any)
-			fields["plan_type"] = "prolite"
-			fields["access_token"] = insightJWT(t, map[string]any{"email": f.job.Email, "auth": map[string]any{"chatgpt_account_id": "synthetic-workspace", "chatgpt_plan_type": "plus"}})
-			f.write(t)
-			before, _ := f.manager.Get(f.job.ID)
-			beforeMetadata, err := os.ReadFile(f.store.Path("job-meta.json"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			beforeGrant, err := os.ReadFile(f.path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			beforeSecrets, err := f.vault.Load(f.job.Email)
-			if err != nil {
-				t.Fatal(err)
-			}
-			grant := f.load(t)
-			if grant.Credentials.AuthorizationMethod != method || grant.Credentials.AccountID != "synthetic-workspace" || grant.Credentials.Email != f.job.Email || grant.Credentials.PlanType != "prolite" {
-				t.Fatal("grant changed the selected authorization identity or explicit plan")
-			}
-			if !grant.ProxyOverride || grant.ProxyURL != "" || grant.ExpiresAt != nil || len(grant.IdentityKey) != 64 {
-				t.Fatal("grant lost direct proxy override or invented expiry")
-			}
-			encoded, err := json.Marshal(grant)
-			if err != nil || string(encoded) != "{}" {
-				t.Fatal("private grant is serializable")
-			}
-			if err := grant.Validate(); err != nil {
-				t.Fatal(err)
-			}
-			grant.Release()
-			after, _ := f.manager.Get(f.job.ID)
-			afterMetadata, metadataErr := os.ReadFile(f.store.Path("job-meta.json"))
-			afterGrant, grantErr := os.ReadFile(f.path)
-			afterSecrets, secretErr := f.vault.Load(f.job.Email)
-			if metadataErr != nil || grantErr != nil || secretErr != nil || !reflect.DeepEqual(before, after) || !bytes.Equal(beforeMetadata, afterMetadata) || !bytes.Equal(beforeGrant, afterGrant) || !reflect.DeepEqual(beforeSecrets, afterSecrets) {
-				t.Fatal("read-only query changed history, export or protected credentials")
-			}
-		})
+	f := newInsightGrantFixture(t, "")
+	fields := f.account["credentials"].(map[string]any)
+	fields["plan_type"] = "prolite"
+	fields["access_token"] = insightJWT(t, map[string]any{"email": f.job.Email, "auth": map[string]any{"chatgpt_account_id": "synthetic-workspace", "chatgpt_plan_type": "plus"}})
+	f.write(t)
+	before, _ := f.manager.Get(f.job.ID)
+	beforeMetadata, err := os.ReadFile(f.store.Path("job-meta.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeGrant, err := os.ReadFile(f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeSecrets, err := f.vault.Load(f.job.Email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant := f.load(t)
+	if grant.Credentials.AuthorizationMethod != jobs.AuthorizationMethodChatGPT || grant.Credentials.AccountID != "synthetic-workspace" || grant.Credentials.Email != f.job.Email || grant.Credentials.PlanType != "prolite" {
+		t.Fatal("grant changed the selected authorization identity or explicit plan")
+	}
+	if !grant.ProxyOverride || grant.ProxyURL != "" || grant.ExpiresAt != nil || len(grant.IdentityKey) != 64 {
+		t.Fatal("grant lost direct proxy override or invented expiry")
+	}
+	encoded, err := json.Marshal(grant)
+	if err != nil || string(encoded) != "{}" {
+		t.Fatal("private grant is serializable")
+	}
+	if err := grant.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	grant.Release()
+	after, _ := f.manager.Get(f.job.ID)
+	afterMetadata, metadataErr := os.ReadFile(f.store.Path("job-meta.json"))
+	afterGrant, grantErr := os.ReadFile(f.path)
+	afterSecrets, secretErr := f.vault.Load(f.job.Email)
+	if metadataErr != nil || grantErr != nil || secretErr != nil || !reflect.DeepEqual(before, after) || !bytes.Equal(beforeMetadata, afterMetadata) || !bytes.Equal(beforeGrant, afterGrant) || !reflect.DeepEqual(beforeSecrets, afterSecrets) {
+		t.Fatal("read-only query changed history, export or protected credentials")
 	}
 }
 
@@ -152,11 +145,11 @@ func TestAccountInsightGrantRejectsConflictingIdentityAndInvalidDocuments(t *tes
 			delete(f.account["extra"].(map[string]any), "client_id")
 		}, ErrInsightGrantIdentity},
 		{"client-conflict", func(f *insightGrantFixture) {
-			f.account["extra"].(map[string]any)["client_id"] = protocol.DefaultBPSClientID
+			f.account["extra"].(map[string]any)["client_id"] = "synthetic-unsupported-client"
 		}, ErrInsightGrantIdentity},
 		{"method-conflict", func(f *insightGrantFixture) {
-			f.account["credentials"].(map[string]any)["client_id"] = protocol.DefaultBPSClientID
-			f.account["extra"].(map[string]any)["client_id"] = protocol.DefaultBPSClientID
+			f.account["credentials"].(map[string]any)["client_id"] = "synthetic-unsupported-client"
+			f.account["extra"].(map[string]any)["client_id"] = "synthetic-unsupported-client"
 		}, ErrInsightGrantIdentity},
 		{"email-conflict", func(f *insightGrantFixture) { f.account["extra"].(map[string]any)["email"] = "other@example.test" }, ErrInsightGrantIdentity},
 		{"email-missing", func(f *insightGrantFixture) {
@@ -175,7 +168,7 @@ func TestAccountInsightGrantRejectsConflictingIdentityAndInvalidDocuments(t *tes
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			f := newInsightGrantFixture(t, jobs.AuthorizationMethodChatGPT, nil)
+			f := newInsightGrantFixture(t, nil)
 			test.mutate(f)
 			f.write(t)
 			grant, err := LoadAccountInsightGrant(t.Context(), f.store.Root, f.manager, f.job.ID)
@@ -191,7 +184,7 @@ func TestAccountInsightGrantRejectsConflictingIdentityAndInvalidDocuments(t *tes
 	}
 	for _, conflict := range []string{"email", "workspace", "client"} {
 		t.Run("access-"+conflict, func(t *testing.T) {
-			f := newInsightGrantFixture(t, jobs.AuthorizationMethodChatGPT, nil)
+			f := newInsightGrantFixture(t, nil)
 			claims := map[string]any{"email": f.job.Email, "chatgpt_account_id": "synthetic-workspace", "client_id": protocol.DefaultCodexClientID}
 			switch conflict {
 			case "email":
@@ -199,7 +192,7 @@ func TestAccountInsightGrantRejectsConflictingIdentityAndInvalidDocuments(t *tes
 			case "workspace":
 				claims["chatgpt_account_id"] = "other-workspace"
 			case "client":
-				claims["client_id"] = protocol.DefaultBPSClientID
+				claims["client_id"] = "synthetic-unsupported-client"
 			}
 			f.account["credentials"].(map[string]any)["access_token"] = insightJWT(t, claims)
 			f.write(t)
@@ -225,7 +218,7 @@ func TestAccountInsightGrantExpirationUsesOnlyKnownAccessAndExportValues(t *test
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			f := newInsightGrantFixture(t, jobs.AuthorizationMethodChatGPT, nil)
+			f := newInsightGrantFixture(t, nil)
 			fields := f.account["credentials"].(map[string]any)
 			fields["expires_at"] = test.exported
 			fields["access_token"] = insightJWT(t, map[string]any{"exp": test.token})
@@ -242,7 +235,7 @@ func TestAccountInsightGrantExpirationUsesOnlyKnownAccessAndExportValues(t *test
 func TestAccountInsightGrantRejectsPendingUnsafeOrReplacedFiles(t *testing.T) {
 	for _, scenario := range []string{"journal", "missing", "directory", "oversize", "trailing-json", "symlink", "directory-symlink", "root-symlink"} {
 		t.Run(scenario, func(t *testing.T) {
-			f := newInsightGrantFixture(t, jobs.AuthorizationMethodChatGPT, nil)
+			f := newInsightGrantFixture(t, nil)
 			root := f.store.Root
 			want := ErrInsightGrantUnavailable
 			switch scenario {
@@ -305,7 +298,7 @@ func TestAccountInsightGrantRejectsPendingUnsafeOrReplacedFiles(t *testing.T) {
 		})
 	}
 	t.Run("changed-grant", func(t *testing.T) {
-		f := newInsightGrantFixture(t, jobs.AuthorizationMethodChatGPT, nil)
+		f := newInsightGrantFixture(t, nil)
 		grant := f.load(t)
 		f.account["credentials"].(map[string]any)["access_token"] = "synthetic-replacement-access"
 		f.write(t)
@@ -319,7 +312,7 @@ func TestAccountInsightGrantRejectsPendingUnsafeOrReplacedFiles(t *testing.T) {
 		}
 	})
 	t.Run("pending-after-read", func(t *testing.T) {
-		f := newInsightGrantFixture(t, jobs.AuthorizationMethodChatGPT, nil)
+		f := newInsightGrantFixture(t, nil)
 		grant := f.load(t)
 		if err := protocol.WritePrivateJSON(filepath.Join(filepath.Dir(f.path), ".sub2api-import-oauth.json.refresh-grant-recovery.json"), map[string]any{}); err != nil {
 			t.Fatal(err)
@@ -330,7 +323,7 @@ func TestAccountInsightGrantRejectsPendingUnsafeOrReplacedFiles(t *testing.T) {
 	})
 	if runtime.GOOS != "windows" {
 		t.Run("public-permissions", func(t *testing.T) {
-			f := newInsightGrantFixture(t, jobs.AuthorizationMethodChatGPT, nil)
+			f := newInsightGrantFixture(t, nil)
 			if err := os.Chmod(f.path, 0644); err != nil {
 				t.Fatal(err)
 			}
@@ -343,7 +336,7 @@ func TestAccountInsightGrantRejectsPendingUnsafeOrReplacedFiles(t *testing.T) {
 
 func TestAccountInsightGrantProxySourcesAndInvalidation(t *testing.T) {
 	t.Run("configured-input", func(t *testing.T) {
-		f := newInsightGrantFixture(t, jobs.AuthorizationMethodChatGPT, "http://synthetic-user:synthetic-pass@proxy.example.test:8080")
+		f := newInsightGrantFixture(t, "http://synthetic-user:synthetic-pass@proxy.example.test:8080")
 		grant := f.load(t)
 		if !grant.ProxyOverride || grant.ProxyURL != "http://synthetic-user:synthetic-pass@proxy.example.test:8080" || grant.proxyFromVault {
 			t.Fatal("captured proxy was replaced")
@@ -356,21 +349,21 @@ func TestAccountInsightGrantProxySourcesAndInvalidation(t *testing.T) {
 		}
 	})
 	t.Run("global-fallback", func(t *testing.T) {
-		f := newInsightGrantFixture(t, jobs.AuthorizationMethodChatGPT, nil)
+		f := newInsightGrantFixture(t, nil)
 		grant := f.load(t)
 		if grant.ProxyOverride || grant.ProxyURL != "" {
 			t.Fatal("missing account proxy prevented global configuration")
 		}
 	})
 	t.Run("invalid-input", func(t *testing.T) {
-		f := newInsightGrantFixture(t, jobs.AuthorizationMethodChatGPT, 123)
+		f := newInsightGrantFixture(t, 123)
 		if grant, err := LoadAccountInsightGrant(t.Context(), f.store.Root, f.manager, f.job.ID); grant != nil || !errors.Is(err, ErrInsightProxyUnavailable) {
 			t.Fatal("invalid proxy silently fell back", err)
 		}
 	})
 	for _, scenario := range []string{"saved", "missing", "empty", "unavailable", "changed"} {
 		t.Run("vault-"+scenario, func(t *testing.T) {
-			f := newInsightGrantFixture(t, jobs.AuthorizationMethodChatGPT, "http://proxy.example.test:8080")
+			f := newInsightGrantFixture(t, "http://proxy.example.test:8080")
 			f.manager.ConsumeInput(f.job.ID, "proxyUrl")
 			switch scenario {
 			case "missing":
@@ -411,7 +404,7 @@ func TestAccountInsightGrantProxySourcesAndInvalidation(t *testing.T) {
 }
 
 func TestAccountInsightGrantVaultCancellationDoesNotHoldSchedulerLock(t *testing.T) {
-	f := newInsightGrantFixture(t, jobs.AuthorizationMethodChatGPT, "http://proxy.example.test:8080")
+	f := newInsightGrantFixture(t, "http://proxy.example.test:8080")
 	f.manager.ConsumeInput(f.job.ID, "proxyUrl")
 	vault := &insightBlockingVault{entered: make(chan struct{})}
 	f.manager.SetCredentialStore(vault)

@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -17,6 +20,138 @@ import (
 	"tosub2-go-port/internal/testsupport"
 	"tosub2-go-port/internal/transport"
 )
+
+func TestAccountRefreshLostResponseCannotResendAfterRestart(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "source.json")
+	original := refreshRotationFixture(t, path)
+	calls := 0
+	doer := refreshRecoveryDoer(func(context.Context, transport.Request) (*transport.Response, error) {
+		calls++
+		return nil, io.ErrUnexpectedEOF
+	})
+	err := refreshExistingExportWithInventory(t.Context(), doer, "https://auth.example.test", "client", path, path, "first@example.test", inventory.NewMetadata(root))
+	if !isLocalRefreshFailure(err) || !strings.Contains(err.Error(), "REFRESH_RESULT_UNKNOWN") || calls != 1 {
+		t.Fatal("lost grant response did not stop the workflow", calls, err)
+	}
+	err = refreshExistingExportWithInventory(t.Context(), doer, "https://auth.example.test", "client", path, path, "first@example.test", inventory.NewMetadata(root))
+	if !errors.Is(err, inventory.ErrLegacyRefreshUsed) || !isLocalRefreshFailure(err) || calls != 1 {
+		t.Fatal("restart reissued a possibly consumed token", calls, err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(after, original) {
+		t.Fatal("uncertain refresh changed the only original material", err)
+	}
+}
+
+func TestAccountRefreshPreservesUnrotatedTokenAcrossExplicitOperations(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "source.json")
+	refreshRotationFixture(t, path)
+	calls := 0
+	doer := refreshRecoveryDoer(func(context.Context, transport.Request) (*transport.Response, error) {
+		calls++
+		return &transport.Response{StatusCode: 200, Body: []byte(`{"access_token":"fixture-new-access"}`)}, nil
+	})
+	for range 2 {
+		if err := refreshExistingExportWithInventory(t.Context(), doer, "https://auth.example.test", "client", path, path, "first@example.test", inventory.NewMetadata(root)); err != nil {
+			t.Fatal("confirmed unrotated token prevented an explicit later refresh", err)
+		}
+	}
+	if calls != 2 {
+		t.Fatal("explicit operations did not each refresh once", calls)
+	}
+}
+
+func TestAccountRefreshRecoversUnrotatedReceiptBeforeAllowingNextRequest(t *testing.T) {
+	root := t.TempDir()
+	source, target := filepath.Join(root, "source.json"), filepath.Join(root, "target.json")
+	refreshRotationFixture(t, source)
+	repo := inventory.NewMetadata(root)
+	document, err := readRefreshSource(source, "client", "first@example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish, err := repo.StartLegacyRefresh(t.Context(), document.email, document.token, document.account, "interrupted-refresh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := finish(inventory.LegacyRefreshUnknown); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	calls := 0
+	doer := refreshRecoveryDoer(func(context.Context, transport.Request) (*transport.Response, error) {
+		calls++
+		cancel()
+		return &transport.Response{StatusCode: 200, Body: []byte(`{"access_token":"fixture-new-access"}`)}, nil
+	})
+	// Save a real accepted response, then reproduce termination before the
+	// metadata marker receives its matching operation confirmation.
+	if err := refreshExistingExportAt(ctx, doer, "https://auth.example.test", "client", source, target, document.email); !isLocalRefreshFailure(err) {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(refreshRecoveryPath(target))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var receipt refreshGrantRecovery
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(&receipt); err != nil {
+		t.Fatal(err)
+	}
+	receipt.InventoryOperation = "interrupted-refresh"
+	if err := protocol.WritePrivateJSON(refreshRecoveryPath(target), receipt); err != nil {
+		t.Fatal(err)
+	}
+	repo = inventory.NewMetadata(root)
+	if err := refreshExistingExportWithInventory(t.Context(), doer, "https://auth.example.test", "client", source, target, document.email, repo); err != nil || calls != 1 {
+		t.Fatal("local accepted receipt reissued the grant", calls, err)
+	}
+	if err := repo.CheckLegacyRefresh(t.Context(), document.email, document.token, document.account); err != nil {
+		t.Fatal("recovered unchanged token remained blocked", err)
+	}
+}
+
+func TestReauthorizationUnknownRefreshStopsBeforeLoginAndRetry(t *testing.T) {
+	clearCLISensitiveEnvironment(t)
+	var grants, loginRequests atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			w.WriteHeader(http.StatusOK)
+		case "/oauth/token":
+			grants.Add(1)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"error":"server_error"}`)
+		default:
+			loginRequests.Add(1)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer target.Close()
+	cfg := sessionAuditConfig(t.TempDir(), target.URL)
+	cfg.CLI.NativeHTTP = true
+	vault := credentials.NewMemoryStore()
+	manager, _, logger := sessionAuditManager(t, cfg, vault)
+	job, err := manager.Submit(jobs.Spec{ID: "uncertain-refresh", Email: "owner@example.test", ImportOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job.Operation = "reauthorize"
+	path := filepath.Join(cfg.OutputRoot, job.ID, "sub2api-import-oauth.json")
+	if err := protocol.WritePrivateJSON(path, sourceGrant("first", "single-use-refresh")); err != nil {
+		t.Fatal(err)
+	}
+	for attempt := range 2 {
+		runner := makeJobRunnerWithCredentials(cfg, manager, logger, vault, false)
+		err := runner(t.Context(), job, func(jobs.JobEvent) {})
+		if !isLocalRefreshFailure(err) || grants.Load() != 1 || loginRequests.Load() != 0 {
+			t.Fatal("unknown refresh retried or entered login", attempt, grants.Load(), loginRequests.Load(), err)
+		}
+	}
+}
 
 func sourceGrant(workspace, refresh string) map[string]any {
 	return map[string]any{"type": "sub2api-data", "version": 1, "accounts": []any{map[string]any{"type": "oauth", "platform": "openai", "credentials": map[string]any{"email": "owner@example.test", "client_id": protocol.DefaultCodexClientID, "chatgpt_account_id": workspace, "chatgpt_user_id": "user-1", "access_token": "synthetic-access-" + workspace, "refresh_token": refresh, "id_token": "synthetic-id"}}}}
@@ -59,9 +194,7 @@ func inventoryFixture(t *testing.T, root string, stage string) (*inventory.Repos
 	if e != nil {
 		t.Fatal(e)
 	}
-	transition := func(state string, update inventory.Update) {
-		update.State = state
-		update.Code = "fixture"
+	transition := func(update inventory.Update) {
 		next, e := r.Transition(t.Context(), i.ID, i.OperationID, update)
 		if e != nil {
 			t.Fatal(e)
@@ -70,12 +203,12 @@ func inventoryFixture(t *testing.T, root string, stage string) (*inventory.Repos
 	}
 	switch stage {
 	case "refresh_unknown":
-		transition("refreshing", inventory.Update{})
-		transition(stage, inventory.Update{})
+		transition(inventory.Update{State: "refreshing", Code: "refresh_intent"})
+		transition(inventory.Update{State: stage, Code: "refresh_result_unknown"})
 	default:
-		transition("dispatching", inventory.Update{Binding: "binding", Digest: strings.Repeat("f", 64)})
+		transition(inventory.Update{State: "dispatching", Code: "upload_intent", Binding: "binding", Digest: strings.Repeat("f", 64)})
 		if stage == "accepted" {
-			transition(stage, inventory.Update{RemoteID: "42"})
+			transition(inventory.Update{State: stage, Code: "remote_accepted", RemoteID: "42"})
 		}
 	}
 	return r, i

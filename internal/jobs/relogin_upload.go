@@ -30,7 +30,7 @@ func interruptReloginUpload(j *Job, message string) {
 	default:
 		return
 	}
-	if isCPAAutomaticRepair(j) && (j.ReloginAuthorizationSaved || j.ReloginUploadStatus == "unknown") {
+	if (isCPAAutomaticRepair(j) || isSub2RepairChild(j)) && (j.ReloginAuthorizationSaved || j.ReloginUploadStatus == "unknown") {
 		j.AutoRepairSyncPaused = true
 	}
 	clearUploadConfiguration(j)
@@ -52,16 +52,23 @@ func (m *Manager) StartReloginUpload(ctx context.Context, id string) error {
 		return errors.New("自动上传需要本次重新授权成功并保存新授权文件")
 	}
 	if reason := m.cpaAutoRepairPolicyReasonLocked(j, "", true); reason != "" {
-		return m.pauseCPAAutoRepairUploadLocked(j, reason)
+		return m.pauseAutoRepairUploadLocked(j, reason)
+	}
+	if isSub2RepairChild(j) {
+		if err := m.checkSub2RepairLocked(j, "", ""); err != nil {
+			return err
+		}
 	}
 	j.ReloginUploadStatus, j.ReloginUploadError = "running", ""
-	if isCPAAutomaticRepair(j) {
+	if isCPAAutomaticRepair(j) || isSub2RepairChild(j) {
 		j.AutoRepairSyncPaused = true
 	}
 	j.UpdatedAt = time.Now().UTC()
 	event := m.applyEventLocked(JobEvent{JobID: id, Stage: "relogin_upload", Status: StatusRunning, Prompt: "新授权已保存，正在同步到 " + uploadTargetLabel(j), At: j.UpdatedAt})
-	m.persistLocked()
-	if m.store == nil || m.lastPersistError != nil {
+	if err := m.persistLocked(); err != nil || m.store == nil {
+		if isSub2RepairChild(j) {
+			j.AutoRepairSkippedReason = "自动上传阶段无法可靠保存，已停止上传"
+		}
 		return errors.New("自动上传阶段无法可靠保存，已停止上传")
 	}
 	m.publishEventLocked(event)
@@ -76,6 +83,17 @@ func (m *Manager) FinishReloginUpload(id string, uploadErr error, uncertain bool
 	j, ok := m.jobs[id]
 	if !ok {
 		return osErrNotFound(id)
+	}
+	if isSub2RepairChild(j) {
+		// A canceled worker still owns its final receipt until cleanup.
+		// A queued or already released child never owns this transition.
+		if active := m.active[id]; active == nil || active.finalizing {
+			return ErrAutoRepairSuperseded
+		}
+		if uploadErr == nil && (uncertain || !j.AutoRepairSyncPaused || j.AutoRepairSkippedReason != "" ||
+			!validSub2RepairBinding(j.Input, j.AutoRepairPendingAccountIDs)) {
+			return ErrAutoRepairSuperseded
+		}
 	}
 	if !j.UploadAfterRelogin || (j.ReloginUploadStatus != "pending" && j.ReloginUploadStatus != "running") {
 		return errors.New("重新授权后的上传流程已结束")
@@ -119,6 +137,9 @@ func (m *Manager) FinishReloginUpload(id string, uploadErr error, uncertain bool
 	}
 	m.appendOperationLogLocked(j, JobEvent{JobID: id, Stage: "relogin_upload", Status: status, Prompt: prompt, Data: data, At: j.UpdatedAt})
 	clearUploadConfiguration(j)
+	if isSub2RepairChild(j) {
+		return m.finishSub2RepairLocked(j, uploadErr, uncertain)
+	}
 	m.persistLocked()
 	return m.lastPersistError
 }

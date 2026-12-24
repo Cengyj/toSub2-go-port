@@ -42,14 +42,24 @@ func InventoryInstance(target, base string) (string, error) {
 }
 
 func TrackSub2GrantTransfers(repo *inventory.Repository, cfg *sub2api.Config) {
+	trackSub2GrantTransfers(repo, cfg, false)
+}
+
+func trackSub2GrantTransfers(repo *inventory.Repository, cfg *sub2api.Config, autoRepair bool) {
 	if repo == nil {
 		return
+	}
+	check, start := repo.CheckLegacyUpload, repo.StartLegacyUpload
+	if autoRepair {
+		// Manual resubmission is explicit. A repair cannot replay a used
+		// token or replace an unresolved transfer for the same identity.
+		check, start = repo.CheckAutomaticUpload, repo.StartAutomaticUpload
 	}
 	// Reject an already-owned grant before running an optional model probe.
 	// Repeat the ownership check atomically with the local intent at dispatch.
 	before := cfg.BeforeAuthorizationSync
 	cfg.BeforeAuthorizationSync = func(ctx context.Context, account map[string]any) error {
-		if err := repo.CheckLegacyUpload(ctx, account); err != nil {
+		if err := check(ctx, account); err != nil {
 			return sub2InventoryError(err)
 		}
 		if before != nil {
@@ -58,7 +68,7 @@ func TrackSub2GrantTransfers(repo *inventory.Repository, cfg *sub2api.Config) {
 		return nil
 	}
 	cfg.StartGrantTransfer = func(ctx context.Context, account map[string]any) (func(error) error, error) {
-		finish, err := repo.StartLegacyUpload(ctx, account)
+		finish, err := start(ctx, account)
 		if err != nil {
 			return nil, sub2InventoryError(err)
 		}
@@ -66,11 +76,14 @@ func TrackSub2GrantTransfers(repo *inventory.Repository, cfg *sub2api.Config) {
 			return sub2InventoryError(finish(legacyUploadOutcome(uploadErr, sub2api.IsMutationOutcomeUnknown)))
 		}, nil
 	}
-	base := cfg.BaseURL
 	cfg.LockScopedImport = func() (func() error, error) {
 		unlock, err := repo.LockSub2Target()
 		return unlock, sub2InventoryError(err)
 	}
+	if autoRepair {
+		return
+	}
+	base := cfg.BaseURL
 	cfg.BeforeScopedImport = func(ctx context.Context, account map[string]any) error {
 		// These are the normalized credential fields sent by BuildScopedCodexImport.
 		// Access-only grants match by exact token, even with a workspace in the DTO.
@@ -137,8 +150,10 @@ func Sub2UploadReceiptNotice(ctx context.Context, repo *inventory.Repository, ba
 	}
 	bound := make(map[string]bool)
 	for _, i := range items {
-		if i.Target == "sub2api" && i.Instance == instance && i.RemoteID != "" && i.State != "deleted" {
-			bound[i.RemoteID] = true
+		for event := range i.TargetUses("sub2api", instance, false) {
+			if event.RemoteID != "" {
+				bound[event.RemoteID] = true
+			}
 		}
 	}
 	var matches []string
@@ -155,22 +170,46 @@ func Sub2UploadReceiptNotice(ctx context.Context, repo *inventory.Repository, ba
 	return "Sub2API 已更新账号 " + strings.Join(matches, "、") + "。本地库存也关联该编号，请核对远端账号归属。"
 }
 
-func BeginCPAUpload(ctx context.Context, repo *inventory.Repository, base string, account map[string]any, file *cpa.AuthFile) (func(error) error, error) {
-	instance, err := InventoryInstance("cpa", base)
+// UploadCPAAccount holds the item's transfer lease only after the destination
+// and final local policy have been checked. Return the network and journal
+// results separately: a failed local receipt cannot undo a confirmed POST.
+func UploadCPAAccount(ctx context.Context, repo *inventory.Repository, cfg cpa.Config, account map[string]any, file cpa.AuthFile, beforeSend func() error) (attempted bool, uploadErr, receiptErr error) {
+	instance, err := InventoryInstance("cpa", cfg.BaseURL)
 	if err != nil {
-		return nil, err
+		return false, err, nil
 	}
 	file.ProjectMarker, err = repo.ProjectUploadMarker(ctx, "cpa", instance, account, file.Filename)
 	if err != nil {
-		return nil, err
+		return false, err, nil
 	}
-	finish, err := repo.StartLegacyUpload(ctx, account)
+	var finish func(inventory.LegacyUploadOutcome) error
+	uploadErr = cpa.New(cfg).UploadGuarded(ctx, file, func() error {
+		if beforeSend != nil {
+			if err := beforeSend(); err != nil {
+				return err
+			}
+		}
+		finish, err = repo.StartLegacyUpload(ctx, account)
+		return err
+	})
+	if finish == nil {
+		return false, uploadErr, nil
+	}
+	return true, uploadErr, finish(legacyUploadOutcome(uploadErr, cpa.IsMutationOutcomeUnknown))
+}
+
+// MatchCPARepair verifies the provenance of the listed filename before
+// admitting a repair and again before writing back to the same file.
+func MatchCPARepair(ctx context.Context, repo *inventory.Repository, base string, account map[string]any, remote cpa.RemoteAuthFile, email, accountID string) (bool, error) {
+	if !inventory.ValidProjectMarker(remote.Note) || cpa.IsLegacyAuthFilename(remote.Filename) {
+		return remote.MatchesIdentity(email, accountID, ""), nil
+	}
+	instance, err := InventoryInstance("cpa", base)
 	if err != nil {
-		return nil, err
+		return false, err
 	}
-	return func(uploadErr error) error {
-		return finish(legacyUploadOutcome(uploadErr, cpa.IsMutationOutcomeUnknown))
-	}, nil
+	marker, err := repo.ExistingProjectUploadMarker(ctx, "cpa", instance, account, remote.Filename)
+	return err == nil && remote.MatchesIdentity(email, accountID, marker), err
 }
 
 func CheckInventoryOwnership(ctx context.Context, repo *inventory.Repository, target, base, email string, remoteIDs ...string) error {

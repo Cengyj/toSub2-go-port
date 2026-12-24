@@ -6,7 +6,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"tosub2-go-port/internal/accountquality"
 	"tosub2-go-port/internal/inventory"
 	remote "tosub2-go-port/internal/inventoryremote"
 	"tosub2-go-port/internal/protocol"
@@ -55,6 +57,10 @@ func TestManualUploadsOnlyNamedRevisionsAndReplaysReceipt(t *testing.T) {
 		row := r.Results[n]
 		if row.ID != pick.ID || row.State != "verified" || row.OperationID != r.Claims[n].OperationID {
 			t.Fatal(row)
+		}
+		found, total, err := x.svc.Runs("cpa", row.OperationID, 1, 1)
+		if err != nil || total != 1 || found[0].OperationID != id || !slices.Equal(found[0].Results, r.Results) {
+			t.Fatal("original per-account operation did not resolve to its run", total, err)
 		}
 	}
 	if untouched, err := x.repo.Get(t.Context(), items[1].ID); err != nil || untouched.State != "pending" || untouched.Revision != items[1].Revision {
@@ -118,6 +124,33 @@ func TestManualUploadItemRejectionsAndNoRefresh(t *testing.T) {
 	}
 }
 
+func TestManualUploadProbe402PersistsUnsentReceipt(t *testing.T) {
+	x := setup(t)
+	items := x.add(t, 2, true)
+	x.svc.deps.Quality = func(_ context.Context, item inventory.Item, _ map[string]any, check func() error, _ func(string) error) (func() error, error) {
+		if item.ID == items[0].ID {
+			return nil, accountquality.ErrInventoryProbePaymentRequired
+		}
+		return check, nil
+	}
+	r := x.manual(t, "cpa", newID(), selections(items...))
+	if r.Code != "manual_upload_partial" || len(r.Results) != 2 || r.Dispatched != 1 || r.Accepted != 1 || x.f.creates != 1 {
+		t.Fatalf("unexpected delivery counts: %+v", r)
+	}
+	denied := r.Results[0]
+	if denied.ID != items[0].ID || denied.Code != qualityProbePaymentRequired || denied.State != "paused" || denied.Outcome != "not_sent" || denied.HTTPStatus != 0 {
+		t.Fatalf("missing pre-upload failure: %+v", denied)
+	}
+	item, err := x.repo.Get(t.Context(), denied.ID)
+	if err != nil || item.Code != denied.Code || item.CanPlan("cpa", true, time.Now()) || !item.ActionsForLocalMaterial().Upload {
+		t.Fatalf("expected automatic use to pause with a manual retry available: state=%q code=%q err=%v", item.State, item.Code, err)
+	}
+	runs, count, err := x.svc.Runs("cpa", denied.OperationID, 1, 1)
+	if err != nil || count != 1 || len(runs) != 1 || !slices.Equal(runs[0].Results, r.Results) {
+		t.Fatalf("original receipt unavailable: count=%d err=%v", count, err)
+	}
+}
+
 func TestManualUploadStopsOnUncertainSendAndRecoversBoundRun(t *testing.T) {
 	x := setup(t)
 	items := x.add(t, 3, false)
@@ -161,7 +194,7 @@ func TestManualUploadValidationAndControl(t *testing.T) {
 	item := x.add(t, 1, false)[0]
 	pick := selections(item)
 	for _, invalid := range [][]inventory.Selection{nil, {pick[0], pick[0]}, {{ID: strings.Repeat("g", 64), Revision: 1}},
-		{{ID: item.ID}}, make([]inventory.Selection, MaxManualUpload+1)} {
+		{{ID: item.ID}}, {{ID: item.ID, Revision: 1, ExpectedState: "free-form text"}}, make([]inventory.Selection, MaxManualUpload+1)} {
 		if _, err := x.svc.ManualUpload(t.Context(), "cpa", newID(), x.p.Revision, x.c.Revision, invalid); !errors.Is(err, ErrPolicy) {
 			t.Fatal("accepted invalid selection", err)
 		}
@@ -255,5 +288,124 @@ func TestManualSubmitSurvivesUnrelatedPolicyEdit(t *testing.T) {
 	replay, err := x.svc.ManualUpload(t.Context(), "cpa", op, x.p.Revision, x.c.Revision, items)
 	if err != nil || replay.OperationID != first.OperationID || !slices.Equal(first.Results, replay.Results) || x.f.creates != 2 {
 		t.Fatal("reloading the latest policy prevented replay of the original operation", replay, err)
+	}
+}
+
+func TestInterruptedPolicyRunReadsSavedUploadAfterObservationFailure(t *testing.T) {
+	x := setup(t)
+	x.add(t, 2, true)
+	op := newID()
+	var started Run
+	x.f.beforeCreate = func() {
+		if err := read(x.svc.runPath("cpa", op), &started); err != nil {
+			t.Fatal(err)
+		}
+		x.f.err = remote.ErrManagementForbidden
+	}
+	got, err := x.svc.Act(t.Context(), "cpa", "execute", op, x.p.Revision, x.c.Revision)
+	if err != nil || got.Accepted != 1 || got.Code != "management_forbidden" || x.f.creates != 1 {
+		t.Fatal("fixture did not accept the write before observation failed", got, err)
+	}
+	if err := commit(t.Context(), x.svc.runPath("cpa", op), started); err != nil {
+		t.Fatal(err)
+	}
+	old := x.svc
+	if err := old.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	x.svc, err = New(old.dataRoot, inventory.NewMetadata(old.dataRoot), old.deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, _, err := x.svc.Runs("cpa", op, 1, 1)
+	if err != nil || len(rows) != 1 || rows[0].Accepted != 1 || rows[0].Dispatched != 1 || rows[0].Pending != 1 || x.f.creates != 1 {
+		t.Fatal("interrupted policy run lost the original accepted upload", rows, err)
+	}
+}
+
+func TestCPASavedUploadKeepsItsReceiptWhenQuotaUnavailable(t *testing.T) {
+	x := setup(t)
+	item := x.add(t, 1, true)[0]
+	x.f.beforeCreate = func() { x.f.err = remote.ErrManagementForbidden }
+	op := newID()
+	run := x.manual(t, "cpa", op, selections(item))
+	if run.Accepted != 1 || run.Pending != 1 || run.InspectionCode != "management_forbidden" ||
+		run.Observation == nil || run.Observation.QuotaComplete || run.Results[0].Outcome != "saved" ||
+		run.Results[0].RemoteID == "" || x.f.creates != 1 {
+		t.Fatal("post-save observation failure changed the delivery result", run)
+	}
+	rows, _, err := x.svc.Runs("cpa", op, 1, 1)
+	if err != nil || len(rows) != 1 || !slices.Equal(run.Results, rows[0].Results) || x.f.creates != 1 {
+		t.Fatal(rows, err)
+	}
+}
+
+func TestManualUploadStoppedAfterQualityCheckReportsAdmissionReason(t *testing.T) {
+	for _, reason := range []string{"maintenance", "cancelled request", "configuration changed", "cancelled during quality check", "account recovery required"} {
+		t.Run(reason, func(t *testing.T) {
+			x := setup(t)
+			item := x.add(t, 1, true)[0]
+			changes, err := x.repo.Activate(t.Context(), selections(item), false)
+			if err != nil || len(changes) != 1 || changes[0].State != "paused" {
+				t.Fatal(changes, err)
+			}
+			item.Revision = changes[0].Revision
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			want := "paused"
+			x.svc.deps.Quality = func(context.Context, inventory.Item, map[string]any, func() error, func(string) error) (func() error, error) {
+				switch reason {
+				case "maintenance":
+					x.svc.Pause(true)
+				case "cancelled request":
+					cancel()
+				case "cancelled during quality check":
+					cancel()
+					return nil, ctx.Err()
+				case "configuration changed":
+					x.c.Revision = "abc002"
+				case "account recovery required":
+					x.svc.deps.Guard = func(context.Context, inventory.Item) error { return errors.New("account recovery required") }
+				}
+				return func() error { return nil }, nil
+			}
+			if reason == "configuration changed" {
+				want = "revision_changed"
+			} else if reason == "account recovery required" {
+				want = "account_guard_blocked"
+			}
+			run, err := x.svc.ManualUpload(ctx, "cpa", newID(), x.p.Revision, x.c.Revision, selections(item))
+			wantRun := want
+			if reason == "account recovery required" {
+				wantRun = "manual_upload_partial"
+			}
+			if err != nil || run.Code != wantRun || run.Dispatched != 0 || run.Accepted != 0 || x.f.creates != 0 ||
+				len(run.Results) != 1 || run.Results[0].Code != want || run.Results[0].Outcome != "not_sent" {
+				t.Fatalf("incorrect before-send outcome: run=%+v creates=%d err=%v", run, x.f.creates, err)
+			}
+			current, err := x.repo.Get(t.Context(), item.ID)
+			if err != nil || current.State != "paused" || current.Code != want {
+				t.Fatal("original queue choice was not restored", current.State, current.Code, err)
+			}
+		})
+	}
+}
+
+func TestManualUploadRequiresReviewedStateEvenAtSameRevision(t *testing.T) {
+	x := setup(t)
+	item := x.add(t, 1, true)[0]
+	pick := selections(item)
+	pick[0].ExpectedState = "accepted"
+	id := newID()
+	run := x.manual(t, "cpa", id, pick)
+	if run.Code != "manual_upload_partial" || run.Results[0].Code != "state_conflict" || run.Accepted != 0 || run.Dispatched != 0 || x.f.creates != 0 {
+		t.Fatal("stale selection sent", run.Code, run.Accepted)
+	}
+	pick[0].ExpectedState = item.State
+	if _, err := x.svc.ManualUpload(t.Context(), "cpa", id, x.p.Revision, x.c.Revision, pick); !errors.Is(err, ErrRevision) {
+		t.Fatal("review changed on replay", err)
+	}
+	if run := x.manual(t, "cpa", newID(), pick); run.Accepted != 1 || x.f.creates != 1 {
+		t.Fatal("fresh confirmation failed", run.Code)
 	}
 }

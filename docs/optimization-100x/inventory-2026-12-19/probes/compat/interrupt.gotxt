@@ -1,0 +1,230 @@
+package inventory
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+const interruptionExit = 87
+const interruptionBatch = "synthetic-restart"
+const interruptionOrdinal = 702
+
+// The protected-generation writer opens the newly committed file for its
+// mandatory readback. Simulate a process exit before that readback returns.
+type interruptionProtector struct {
+	*fixtureProtector
+	phase string
+}
+
+func (p *interruptionProtector) OpenContext(ctx context.Context, id string, b, aad []byte) ([]byte, error) {
+	if p.phase == "sealed" && p.sealCalls.Load() == 1 {
+		os.Exit(interruptionExit)
+	}
+	return p.fixtureProtector.OpenContext(ctx, id, b, aad)
+}
+
+func interruptedFiles() []File { return []File{wrapped(account(interruptionOrdinal))} }
+
+func TestAuditInterruptionChild(t *testing.T) {
+	phase := os.Getenv("AUDIT_CHILD_PHASE")
+	if phase == "" {
+		t.Skip("only invoked by the isolated restart fixture")
+	}
+	line, err := io.ReadAll(io.LimitReader(os.Stdin, 8192))
+	root := string(line)
+	if err != nil || !filepath.IsAbs(root) || filepath.Base(root) != "isolated-restart" || root != filepath.Clean(root) || os.Getenv("TOSUB2_INVENTORY_NATIVE") != "" {
+		t.Fatal("require isolated test root")
+	}
+	r := New(root, &interruptionProtector{new(fixtureProtector), phase})
+	if !r.Available() {
+		t.Fatal("protector unavailable")
+	}
+	remove := strings.HasPrefix(phase, "remove-")
+	var items, batches, aliases int
+	write := r.writeFile
+	r.writeFile = func(ctx context.Context, path string, b []byte) error {
+		if e := write(ctx, path, b); e != nil {
+			return e
+		}
+		var point string
+		switch filepath.Base(filepath.Dir(path)) {
+		case "batches":
+			batches++
+			point = []string{"", "admission", "receipt"}[batches]
+		case "aliases":
+			aliases++
+			point = "alias-" + strconv.Itoa(aliases)
+		case "items":
+			items++
+			point = []string{"", "reservation", "projection"}[items]
+			if remove {
+				point = []string{"", "remove-intent", "remove-tombstone"}[items]
+			}
+		}
+		if point == phase {
+			os.Exit(interruptionExit)
+		}
+		return nil
+	}
+	purge := r.removeFile
+	r.removeFile = func(ctx context.Context, path string) error {
+		if e := purge(ctx, path); e != nil {
+			return e
+		}
+		if phase == "remove-purge" {
+			os.Exit(interruptionExit)
+		}
+		return nil
+	}
+	if remove {
+		page, e := r.List(t.Context(), Query{})
+		if e != nil || len(page.Items) != 1 {
+			t.Fatal("expected one seeded row", e)
+		}
+		removeItem(t, r, page.Items[0])
+	} else {
+		_, _ = r.Import(t.Context(), interruptionBatch, interruptedFiles())
+	}
+	t.Fatal("did not reach expected commit boundary", phase)
+}
+
+func TestAuditProcessRestart(t *testing.T) {
+	if os.Getenv("TOSUB2_INVENTORY_NATIVE") != "" || os.Getenv("AUDIT_CHILD_PHASE") != "" {
+		t.Fatal("isolated parent required")
+	}
+	for _, phase := range []string{"admission", "reservation", "alias-1", "alias-2", "alias-3", "sealed", "projection", "receipt", "remove-intent", "remove-purge", "remove-tombstone"} {
+		t.Run(phase, func(t *testing.T) {
+			ctx := t.Context()
+			root := filepath.Join(t.TempDir(), "isolated-restart")
+			if err := os.Mkdir(root, 0700); err != nil {
+				t.Fatal(err)
+			}
+			removing := strings.HasPrefix(phase, "remove-")
+			var reviewed Item
+			if removing {
+				seed := New(root, new(fixtureProtector))
+				result, err := seed.Import(ctx, interruptionBatch, interruptedFiles())
+				if err != nil || result.Status != "complete" {
+					t.Fatal("seed", err)
+				}
+				reviewed, err = seed.Get(ctx, result.Results[0].ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAuditInterruptionChild$", "-test.timeout=90s")
+			cmd.Env = append(os.Environ(), "AUDIT_CHILD_PHASE="+phase)
+			cmd.Stdin = strings.NewReader(root)
+			output, err := cmd.CombinedOutput()
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != interruptionExit {
+				t.Fatalf("child missed %s: %v (output bytes %d)", phase, err, len(output))
+			}
+			start := time.Now()
+			protector := new(fixtureProtector)
+			r := New(root, protector)
+			b, err := r.Batch(ctx, interruptionBatch)
+			if err != nil || len(b.Results) != 1 || b.Results[0].ID == "" {
+				t.Fatal("no readable batch", err)
+			}
+			id := b.Results[0].ID
+			if removing {
+				row, err := r.Get(ctx, id)
+				if err != nil || row.RemovalRequestedAt.IsZero() || b.Status != "complete" {
+					t.Fatal("removal fence or original receipt lost", err)
+				}
+				if _, err = r.Download(ctx, id, false); err == nil {
+					t.Fatal("uncommitted or completed removal remained downloadable")
+				}
+				if reduced := removeItem(t, r, row); reduced.Code != "LOCAL_REMOVED" {
+					t.Fatal("could not settle removal", reduced.Code)
+				}
+				if replay := removeItem(t, r, reviewed); replay.Code != "LOCAL_REMOVED" || replay.Revision != reviewed.Revision+2 {
+					t.Fatal("lost response did not settle exactly once")
+				}
+				if protector.openCalls.Load() != 0 {
+					t.Fatal("removal needed private material")
+				}
+			} else {
+				settled := phase == "projection" || phase == "receipt"
+				if (b.Status == "complete") != settled || !settled && b.Results[0].Status != "save_pending" {
+					t.Fatal("incorrect observed phase", b.Status, b.Results[0].Status)
+				}
+			}
+			for range 2 {
+				replay, err := r.Import(ctx, interruptionBatch, interruptedFiles())
+				if err != nil || replay.ID != interruptionBatch || replay.Status != "complete" || len(replay.Results) != 1 || replay.Results[0].Status != "saved" || replay.Results[0].ID != id {
+					t.Fatal("original order did not settle", err)
+				}
+			}
+			elapsed := time.Since(start)
+			view, err := r.List(ctx, Query{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if removing {
+				if view.Total != 0 || protector.sealCalls.Load() != 0 {
+					t.Fatal("batch replay resurrected a tombstone")
+				}
+				next, err := r.Import(ctx, "separate-reimport", interruptedFiles())
+				if err != nil || next.Status != "complete" || next.Results[0].ID != id {
+					t.Fatal("explicit reimport lost identity", err)
+				}
+				if late := removeItem(t, r, reviewed); late.Code != "REVISION_CONFLICT" {
+					t.Fatal("stale selection affected a reimport", late.Code)
+				}
+			} else {
+				expect := int64(1)
+				if phase == "sealed" || phase == "projection" || phase == "receipt" {
+					expect = 0
+				}
+				if view.Total != 1 || protector.sealCalls.Load() != expect {
+					t.Fatal("duplicate item or generation", protector.sealCalls.Load())
+				}
+			}
+			item, err := r.Get(ctx, id)
+			generation, batch, events := int64(1), interruptionBatch, 2
+			if removing {
+				// Restoring identical bytes preserves the original generation.
+				generation, batch, events = reviewed.Generation, "separate-reimport", len(reviewed.History)+4
+			}
+			if err != nil || !item.RemovedAt.IsZero() || item.Generation != generation || item.BatchID != batch || len(item.History) != events {
+				t.Fatal("unexpected generation or journal", err, len(item.History), item.Generation)
+			}
+			if _, err := r.Download(ctx, id, false); err != nil {
+				t.Fatal("final synthetic grant unreadable", err)
+			}
+			if removing {
+				if removeItem(t, r, item).Code != "LOCAL_REMOVED" {
+					t.Fatal("second explicit removal failed")
+				}
+				file := replacementFile(interruptionOrdinal, phase)
+				replacement, err := r.Import(ctx, "replace-after-restart", []File{file})
+				if err != nil || replacement.Status != "complete" || len(replacement.Results) != 1 || replacement.Results[0].ID != id {
+					t.Fatal("fresh synthetic material lost identity", err)
+				}
+				current, err := r.Get(ctx, id)
+				if err != nil || current.Generation != generation+1 || current.Revision != item.Revision+4 ||
+					len(current.History) != events+4 || current.CanPlan("cpa", true, r.clock()) {
+					t.Fatal("replacement did not retain history and advance one generation", err)
+				}
+				if late := removeItem(t, r, item); late.Code != "REVISION_CONFLICT" {
+					t.Fatal("stale removal applied to new generation")
+				}
+				material, err := r.Material(ctx, id, current.Generation)
+				if err != nil || !compactEqual(material.Source, file.Data) {
+					t.Fatal("new generation did not survive stale selection", err)
+				}
+			}
+			t.Logf("phase=%s recovery_us=%d", phase, elapsed.Microseconds())
+		})
+	}
+}

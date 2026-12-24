@@ -1,0 +1,15 @@
+{
+  "base": {
+    "internal/replenish/status_validation.go": "daccd82f4196a8dc742d65965c09a4cf156b0d51cfe01e612178c6290bce72c6",
+    "internal/replenish/target_status.go": "dd562a0a7bad0924ec6facd79d0dda080b7f78333d24125bf13e8c66de94edf6",
+    "internal/replenish/status_validation_test.go": "c88e4e6b446ba96a78be21d044eb6c58b246a2f53811c61011cac8503d829047"
+  },
+  "candidate": {
+    "internal/replenish/status_validation.go": "93d0e3350cba92c910d0bd87fc89c778b6a8488cb7b2d896f68e5209a2a0712d",
+    "internal/replenish/target_status.go": "59063655548f9c69ecd1ceeadd1e9350f7571e76a3340e0777d91293e55730b6",
+    "internal/replenish/status_validation_test.go": "3c7b132f0279102bba68557ef9426c68bc63a723667ff7d4bef9d7a24d32e4c5"
+  },
+  "GOOS": "darwin",
+  "GOARCH": "arm64",
+  "GOVERSION": "go1.27.4"
+}

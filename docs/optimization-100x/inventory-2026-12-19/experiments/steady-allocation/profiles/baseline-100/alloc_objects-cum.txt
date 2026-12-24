@@ -1,0 +1,52 @@
+File: profile.test
+Type: alloc_objects
+Time: 2026-12-19 20:58:34 UTC
+Showing nodes accounting for 2207713, 84.58% of 2610162 total
+Dropped 75 nodes (cum <= 13050)
+Showing top 45 nodes out of 102
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%    2558902 98.04%  sync.(*WaitGroup).Go.func1
+     24384  0.93%  0.93%    2202168 84.37%  tosub2-go-port/internal/replenish.(*Service).withRunViews
+         0     0%  0.93%    1571285 60.20%  tosub2-go-port/internal/replenish.(*Service).observeRunTarget
+         0     0%  0.93%    1500812 57.50%  tosub2-go-port/internal/replenish.soakReads.func3
+         0     0%  0.93%    1489289 57.06%  tosub2-go-port/internal/replenish.(*Service).RunsContext
+         0     0%  0.93%    1489289 57.06%  tosub2-go-port/internal/replenish.(*Service).indexedRuns
+         0     0%  0.93%    1489289 57.06%  tosub2-go-port/internal/replenish.(*Service).queryRunPage
+         0     0%  0.93%    1434502 54.96%  tosub2-go-port/internal/replenish.(*Service).indexedRuns.func1
+      4796  0.18%  1.12%    1434502 54.96%  tosub2-go-port/internal/replenish.(*Service).readRunPage
+    921712 35.31% 36.43%     921712 35.31%  tosub2-go-port/internal/replenish.(*Service).refreshRunGroups
+         0     0% 36.43%     788755 30.22%  tosub2-go-port/internal/replenish.soakReads.func4
+         0     0% 36.43%     786707 30.14%  tosub2-go-port/internal/replenish.(*Service).StatusContext
+      2240 0.086% 36.52%     775806 29.72%  tosub2-go-port/internal/replenish.(*Service).statusBase
+         0     0% 36.52%     728850 27.92%  tosub2-go-port/internal/replenish.(*Service).recentRun
+      2380 0.091% 36.61%     704915 27.01%  tosub2-go-port/internal/replenish.(*Service).recentRun.func1
+         0     0% 36.61%     638646 24.47%  tosub2-go-port/internal/replenish.walkRunFiles
+     12098  0.46% 37.07%     627169 24.03%  tosub2-go-port/internal/privatefile.WalkVersions
+         0     0% 37.07%     615071 23.56%  tosub2-go-port/internal/replenish.(*Service).observeRunTarget.func1
+         0     0% 37.07%     615071 23.56%  tosub2-go-port/internal/replenish.(*runWalk).add
+         0     0% 37.07%     615071 23.56%  tosub2-go-port/internal/replenish.walkRunFiles.func1
+      2657   0.1% 37.17%     481683 18.45%  tosub2-go-port/internal/replenish.(*Service).loadRunPage
+     38829  1.49% 38.66%     479026 18.35%  tosub2-go-port/internal/replenish.(*Service).loadRun (inline)
+         0     0% 38.66%     470815 18.04%  tosub2-go-port/internal/replenish.(*Service).readJournal
+    452798 17.35% 56.01%     452798 17.35%  internal/bytealg.MakeNoZero
+         0     0% 56.01%     452798 17.35%  strings.(*Builder).Grow
+         0     0% 56.01%     452798 17.35%  strings.(*Builder).grow
+         0     0% 56.01%     350621 13.43%  tosub2-go-port/internal/replenish.readMetadataFile
+    307350 11.78% 67.78%     307350 11.78%  crypto/internal/fips140/sha256.New (inline)
+         0     0% 67.78%     307350 11.78%  crypto/sha256.New (inline)
+      5044  0.19% 67.98%     227750  8.73%  tosub2-go-port/internal/inventory.(*Repository).List
+         0     0% 67.98%     188916  7.24%  os.Lstat
+    103412  3.96% 71.94%     188916  7.24%  os.lstatNolog
+         0     0% 71.94%     171044  6.55%  tosub2-go-port/internal/replenish.soakReads.func1
+         0     0% 71.94%     165563  6.34%  path/filepath.Join (inline)
+         0     0% 71.94%     165563  6.34%  path/filepath.join
+         0     0% 71.94%     165563  6.34%  strings.Join
+         0     0% 71.94%     162491  6.23%  tosub2-go-port/internal/inventory.(*Repository).scanRecords
+         0     0% 71.94%     155222  5.95%  os.ignoringEINTR (inline)
+         0     0% 71.94%     155222  5.95%  syscall.BytePtrFromString (inline)
+    155222  5.95% 77.88%     155222  5.95%  syscall.ByteSliceFromString
+         0     0% 77.88%     137540  5.27%  os.OpenFile
+         0     0% 77.88%     137540  5.27%  os.openFileNolog
+     43698  1.67% 79.56%     136371  5.22%  tosub2-go-port/internal/replenish.(*Service).runPath
+    131093  5.02% 84.58%     131093  5.02%  os.newFile
+         0     0% 84.58%     121150  4.64%  os.Open

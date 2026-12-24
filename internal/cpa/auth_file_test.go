@@ -41,8 +41,8 @@ func TestBuildAuthFileCPAContractAndStableIdentity(t *testing.T) {
 			t.Errorf("unexpected field %s", name)
 		}
 	}
-	if strings.Contains(file.Filename, "person") || strings.Contains(file.Filename, "workspace") || !strings.HasSuffix(file.Filename, ".json") {
-		t.Fatal("filename exposes account identity")
+	if file.Filename != "person@example.com.json" {
+		t.Fatalf("upload filename = %q", file.Filename)
 	}
 	after, _ := json.Marshal(account)
 	if string(before) != string(after) {
@@ -56,8 +56,8 @@ func TestBuildAuthFileCPAContractAndStableIdentity(t *testing.T) {
 	}
 	creds["chatgpt_account_id"] = "workspace-456"
 	other, err := BuildAuthFile(account)
-	if err != nil || other.Filename == file.Filename {
-		t.Fatal("different workspace would overwrite first workspace")
+	if err != nil || other.Filename != file.Filename {
+		t.Fatal("workspace changed the email-based filename")
 	}
 }
 
@@ -67,21 +67,25 @@ func TestBuildAuthFileRejectsIncompatibleAndConflictingGrants(t *testing.T) {
 		change func(map[string]any, map[string]any, map[string]any)
 		want   error
 	}{
-		{"bps", func(a, c, e map[string]any) {
-			c["client_id"], e["client_id"] = protocol.DefaultBPSClientID, protocol.DefaultBPSClientID
+		{"foreign-client", func(a, c, e map[string]any) {
+			c["client_id"], e["client_id"] = "foreign-client", "foreign-client"
 		}, ErrUnsupportedAuthorization},
-		{"bps-marker", func(a, c, e map[string]any) { e["openai_excel_bps"] = true }, ErrUnsupportedAuthorization},
+		{"foreign-extra", func(a, c, e map[string]any) { e["client_id"] = "foreign-client" }, ErrUnsupportedAuthorization},
 		{"unknown-client", func(a, c, e map[string]any) { c["client_id"] = "other-client" }, ErrUnsupportedAuthorization},
 		{"unknown-identity", func(a, c, e map[string]any) { delete(c, "client_id"); delete(e, "client_id") }, ErrUnsupportedAuthorization},
 		{"token-client-conflict", func(a, c, e map[string]any) {
-			c["access_token"] = testJWT(map[string]any{"client_id": protocol.DefaultBPSClientID})
+			c["access_token"] = testJWT(map[string]any{"client_id": "foreign-client"})
 		}, ErrUnsupportedAuthorization},
 		{"id-audience-conflict", func(a, c, e map[string]any) {
-			c["id_token"] = testJWT(map[string]any{"aud": protocol.DefaultBPSClientID})
+			c["id_token"] = testJWT(map[string]any{"aud": "foreign-client"})
 		}, ErrUnsupportedAuthorization},
 		{"wrong-provider", func(a, c, e map[string]any) { a["platform"] = "anthropic" }, ErrInvalidAuthorization},
 		{"no-refresh", func(a, c, e map[string]any) { delete(c, "refresh_token") }, ErrInvalidAuthorization},
 		{"email-conflict", func(a, c, e map[string]any) { e["email"] = "other@example.com" }, ErrInvalidAuthorization},
+		{"member-conflict", func(a, c, e map[string]any) {
+			c["chatgpt_user_id"] = "expected-member"
+			c["access_token"] = testJWT(map[string]any{"auth": map[string]any{"chatgpt_user_id": "other-member"}})
+		}, ErrInvalidAuthorization},
 		{"account-conflict", func(a, c, e map[string]any) { e["account_id"] = "other-workspace" }, ErrInvalidAuthorization},
 		{"token-identity-conflict", func(a, c, e map[string]any) {
 			c["access_token"] = testJWT(map[string]any{"https://api.openai.com/auth": map[string]any{"chatgpt_account_id": "other-workspace"}})
@@ -129,11 +133,11 @@ func TestBuildAuthFileMultipleAudiencesRequireCodexAuthorizedParty(t *testing.T)
 			claims := map[string]any{"aud": []any{protocol.DefaultCodexClientID, "https://resource.example.test"}, "azp": protocol.DefaultCodexClientID}
 			switch scenario {
 			case "wrong-party":
-				claims["azp"] = protocol.DefaultBPSClientID
+				claims["azp"] = "foreign-client"
 			case "no-party":
 				delete(claims, "azp")
 			case "missing-client":
-				claims["aud"] = []any{"https://resource.example.test", protocol.DefaultBPSClientID}
+				claims["aud"] = []any{"https://resource.example.test", "foreign-client"}
 			}
 			creds["id_token"] = testJWT(claims)
 			_, err := BuildAuthFile(account)
@@ -142,6 +146,36 @@ func TestBuildAuthFileMultipleAudiencesRequireCodexAuthorizedParty(t *testing.T)
 			}
 			if scenario != "valid" && !errors.Is(err, ErrUnsupportedAuthorization) {
 				t.Fatal("ambiguous client accepted", err)
+			}
+		})
+	}
+}
+
+func TestPreparedFileCannotRelabelForeignClient(t *testing.T) {
+	file, err := BuildAuthFile(testAccount())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		field, value string
+	}{
+		{"client_id", "foreign-client"},
+		{"access_token", testJWT(map[string]any{"client_id": "foreign-client"})},
+		{"id_token", testJWT(map[string]any{"aud": "foreign-client"})},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			var doc map[string]any
+			if err := json.Unmarshal(file.Data, &doc); err != nil {
+				t.Fatal(err)
+			}
+			doc[tc.field] = tc.value
+			modified := file
+			modified.Data, err = json.Marshal(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := withUploadOptions(modified, UploadOptions{}); !errors.Is(err, ErrUnsupportedAuthorization) {
+				t.Fatalf("prepared file admitted: %v", err)
 			}
 		})
 	}

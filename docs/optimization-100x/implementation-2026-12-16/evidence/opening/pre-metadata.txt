@@ -1,0 +1,16 @@
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/jobs
+cpu: Apple M6
+BenchmarkMetadataCommitLockWait/accounts-1000/readers-20-12         	      40	  16476631 ns/op	         1.000 commits/op	  25639250 lock-wait-max-ns	  15257542 lock-wait-p50-ns	  23690417 lock-wait-p95-ns	10974763 B/op	    4291 allocs/op
+BenchmarkMetadataCommitLockWait/accounts-1000/readers-20-12         	      40	  15699734 ns/op	         1.000 commits/op	  20798042 lock-wait-max-ns	  15087917 lock-wait-p50-ns	  18946333 lock-wait-p95-ns	10979588 B/op	    4291 allocs/op
+BenchmarkMetadataCommitLockWait/accounts-1000/readers-20-12         	      40	  16315956 ns/op	         1.000 commits/op	  22231833 lock-wait-max-ns	  15110459 lock-wait-p50-ns	  21995750 lock-wait-p95-ns	10977472 B/op	    4289 allocs/op
+BenchmarkMetadataCommitLockWait/accounts-1000/readers-20-12         	      40	  14573246 ns/op	         1.000 commits/op	  15955250 lock-wait-max-ns	  14941875 lock-wait-p50-ns	  15043292 lock-wait-p95-ns	10977413 B/op	    4289 allocs/op
+BenchmarkMetadataCommitLockWait/accounts-1000/readers-20-12         	      40	  16699129 ns/op	         1.000 commits/op	  19954750 lock-wait-max-ns	  16107833 lock-wait-p50-ns	  18967292 lock-wait-p95-ns	10980546 B/op	    4290 allocs/op
+BenchmarkScaleMetadataCommit/accounts-1000/logs-20-12               	      40	  16939886 ns/op	 890435834 cold-ns	         1.000 commits/op	   9020097 document-B	  15652333 p50-ns	  23539166 p95-ns	   8661256 retained-B	10963856 B/op	    4260 allocs/op
+BenchmarkScaleMetadataCommit/accounts-1000/logs-20-12               	      40	  14977321 ns/op	 867334042 cold-ns	         1.000 commits/op	   9020097 document-B	  14044625 p50-ns	  22806959 p95-ns	   8661240 retained-B	10966476 B/op	    4261 allocs/op
+BenchmarkScaleMetadataCommit/accounts-1000/logs-20-12               	      40	  14770647 ns/op	 862524000 cold-ns	         1.000 commits/op	   9020097 document-B	  14969375 p50-ns	  15036250 p95-ns	   8660792 retained-B	10965165 B/op	    4261 allocs/op
+BenchmarkScaleMetadataCommit/accounts-1000/logs-20-12               	      40	  14205339 ns/op	 862321416 cold-ns	         1.000 commits/op	   9020097 document-B	  13990375 p50-ns	  15555917 p95-ns	   8660712 retained-B	10962552 B/op	    4260 allocs/op
+BenchmarkScaleMetadataCommit/accounts-1000/logs-20-12               	      40	  15374196 ns/op	 844557542 cold-ns	         1.000 commits/op	   9020097 document-B	  14980750 p50-ns	  18923875 p95-ns	   8660824 retained-B	10965164 B/op	    4261 allocs/op
+PASS
+ok  	tosub2-go-port/internal/jobs	24.627s

@@ -94,6 +94,11 @@ func TestStreamRejectsInvalidTerminalEvidence(t *testing.T) {
 			m["role"] = "user"
 			r["output"] = []any{m}
 		}},
+		{"missing-message-status", "invalid_stream", func(_ map[string]any, r map[string]any) {
+			m := messageOutput(testAnswers())
+			delete(m, "status")
+			r["output"] = []any{m}
+		}},
 		{"message-in-progress", "invalid_stream", func(_ map[string]any, r map[string]any) {
 			m := messageOutput(testAnswers())
 			m["status"] = "in_progress"
@@ -189,62 +194,4 @@ func FuzzProbeAnswerJSON(f *testing.F) {
 			t.Fatal("invalid answer score escaped bounds")
 		}
 	})
-}
-
-func TestNativeBPSOptionalFieldsMatchUpstreamContractWithoutWeakeningCompletion(t *testing.T) {
-	for _, tc := range []struct {
-		name, code string
-		change     func(map[string]any, map[string]any)
-		truncate   bool
-		delta      bool
-	}{
-		{name: "native-omits-object-and-message-status"},
-		{name: "explicit-wrong-object", code: "invalid_stream", change: func(r, _ map[string]any) { r["object"] = "chat.completion" }},
-		{name: "explicit-null-object", code: "invalid_stream", change: func(r, _ map[string]any) { r["object"] = nil }},
-		{name: "explicit-empty-object", code: "invalid_stream", change: func(r, _ map[string]any) { r["object"] = "" }},
-		{name: "explicit-unfinished-message", code: "invalid_stream", change: func(_, m map[string]any) { m["status"] = "in_progress" }},
-		{name: "explicit-failed-message", code: "invalid_stream", change: func(_, m map[string]any) { m["status"] = "failed" }},
-		{name: "explicit-null-message-status", code: "invalid_stream", change: func(_, m map[string]any) { m["status"] = nil }},
-		{name: "missing-terminal-status", code: "invalid_stream", change: func(r, _ map[string]any) { delete(r, "status") }},
-		{name: "incomplete-terminal-status", code: "incomplete", change: func(r, _ map[string]any) { r["status"] = "incomplete" }},
-		{name: "missing-terminal-id", code: "invalid_stream", change: func(r, _ map[string]any) { delete(r, "id") }},
-		{name: "missing-terminal-model", code: "invalid_stream", change: func(r, _ map[string]any) { delete(r, "model") }},
-		{name: "other-terminal-model", code: "model_mismatch", change: func(r, _ map[string]any) { r["model"] = "other-model" }},
-		{name: "native-tool-call", code: "invalid_stream", change: func(_, m map[string]any) { m["type"], m["name"] = "function_call", "run_officejs" }},
-		{name: "truncated-terminal-frame", code: "incomplete", truncate: true},
-		{name: "contradictory-stream-text", code: "invalid_stream", delta: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			event := completedFixture(testAnswers())
-			response := event["response"].(map[string]any)
-			message := response["output"].([]any)[0].(map[string]any)
-			delete(response, "object")
-			delete(message, "status")
-			if tc.change != nil {
-				tc.change(response, message)
-			}
-			body := eventBytes(event)
-			if tc.truncate {
-				body = body[:len(body)-2]
-			}
-			if tc.delta {
-				delta := eventBytes(map[string]any{"type": "response.output_text.delta", "output_index": 0, "content_index": 0, "delta": "contradictory text"})
-				body = append(delta, body...)
-			}
-			answer, err := parseStreamWithPolicy(body, "synthetic-model", true)
-			if tc.code == "" {
-				if err != nil || answer != testAnswers() {
-					t.Fatal("native BPS completion was rejected", err)
-				}
-				if _, codexErr := parseStream(body, "synthetic-model"); codexErr == nil {
-					t.Fatal("BPS optional-field policy leaked to the Codex parser")
-				}
-				return
-			}
-			var failure *Error
-			if !errors.As(err, &failure) || failure.Code != tc.code || answer != "" {
-				t.Fatalf("unsafe native BPS completion returned text=%q failure=%v; want %s", answer, err, tc.code)
-			}
-		})
-	}
 }

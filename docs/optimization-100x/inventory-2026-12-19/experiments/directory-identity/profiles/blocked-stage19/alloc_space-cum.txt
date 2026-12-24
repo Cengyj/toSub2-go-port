@@ -1,0 +1,52 @@
+File: profile.test
+Type: alloc_space
+Time: 2026-12-19 21:52:42 UTC
+Showing nodes accounting for 56705.85kB, 82.61% of 68645.07kB total
+Dropped 232 nodes (cum <= 343.22kB)
+Showing top 45 nodes out of 116
+      flat  flat%   sum%        cum   cum%
+   77.37kB  0.11%  0.11% 56643.35kB 82.52%  tosub2-go-port/internal/accountlock.DirectoryIdentity
+         0     0%  0.11% 54565.44kB 79.49%  tosub2-go-port/internal/accountlock.existingDirectoryIdentity
+         0     0%  0.11% 53784.06kB 78.35%  testing.tRunner
+         0     0%  0.11% 53784.06kB 78.35%  tosub2-go-port/internal/replenish.TestInventoryAuditSoak
+   12.40kB 0.018%  0.13% 51981.80kB 75.73%  tosub2-go-port/internal/replenish.soakSchedule
+   36.42kB 0.053%  0.18% 35705.25kB 52.01%  tosub2-go-port/internal/replenish.(*Service).lock
+   46.77kB 0.068%  0.25% 29040.78kB 42.31%  tosub2-go-port/internal/replenish.(*Service).run
+ 4445.34kB  6.48%  6.73% 26971.78kB 39.29%  os.(*unixDirent).Info
+         0     0%  6.73% 26650.54kB 38.82%  os.Lstat
+20482.68kB 29.84% 36.57% 26650.54kB 38.82%  os.lstatNolog
+         0     0% 36.57% 24174.71kB 35.22%  tosub2-go-port/internal/replenish.(*Service).runScheduled
+         0     0% 36.57% 23733.23kB 34.57%  os.ReadDir
+14015.46kB 20.42% 56.98% 23166.54kB 33.75%  os.(*File).readdir
+         0     0% 56.98% 23009.35kB 33.52%  os.(*File).ReadDir
+         0     0% 56.98% 14848.29kB 21.63%  sync.(*WaitGroup).Go.func1
+         0     0% 56.98% 14848.29kB 21.63%  tosub2-go-port/internal/replenish.(*Service).Start.func1
+         0     0% 56.98% 14848.29kB 21.63%  tosub2-go-port/internal/replenish.(*Service).loop
+         0     0% 56.98% 13316.58kB 19.40%  tosub2-go-port/internal/maintenance.AcquireTask
+         0     0% 56.98% 13263.45kB 19.32%  tosub2-go-port/internal/maintenance.workLease
+         0     0% 56.98% 12806.01kB 18.66%  tosub2-go-port/internal/maintenance.rootIdentity (inline)
+         0     0% 56.98% 10539.03kB 15.35%  tosub2-go-port/internal/replenish.(*Service).SelectAutomaticTarget
+         0     0% 56.98% 10306.83kB 15.01%  tosub2-go-port/internal/replenish.soakOpen
+         0     0% 56.98% 10074.45kB 14.68%  tosub2-go-port/internal/inventory.New
+   28.83kB 0.042% 57.03% 10070.44kB 14.67%  tosub2-go-port/internal/inventory.NewMetadata
+ 9151.07kB 13.33% 70.36%  9151.07kB 13.33%  os.newUnixDirent
+         0     0% 70.36%  8726.59kB 12.71%  tosub2-go-port/internal/replenish.soakRelease
+         0     0% 70.36%  7550.06kB 11.00%  os.ignoringEINTR (inline)
+         0     0% 70.36%  7550.06kB 11.00%  syscall.BytePtrFromString (inline)
+ 7550.06kB 11.00% 81.36%  7550.06kB 11.00%  syscall.ByteSliceFromString
+         0     0% 81.36%  6974.56kB 10.16%  tosub2-go-port/internal/replenish.(*Service).waitForLock
+         0     0% 81.36%  6167.86kB  8.99%  os.lstatNolog.func1 (inline)
+         0     0% 81.36%  6167.86kB  8.99%  syscall.Lstat
+         0     0% 81.36%  5289.66kB  7.71%  tosub2-go-port/internal/replenish.(*Service).Act
+    4.11kB 0.006% 81.36%  3966.20kB  5.78%  tosub2-go-port/internal/replenish.(*Service).Save
+         0     0% 81.36%  3478.91kB  5.07%  tosub2-go-port/internal/replenish.(*Service).RunsContext
+         0     0% 81.36%  3478.91kB  5.07%  tosub2-go-port/internal/replenish.(*Service).indexedRuns
+         0     0% 81.36%  3478.91kB  5.07%  tosub2-go-port/internal/replenish.(*Service).queryRunPage
+   16.33kB 0.024% 81.39%  3478.91kB  5.07%  tosub2-go-port/internal/replenish.(*Service).withRunViews
+         0     0% 81.39%  3425.76kB  4.99%  tosub2-go-port/internal/replenish.(*Service).indexedRuns.func1
+  721.79kB  1.05% 82.44%  3425.76kB  4.99%  tosub2-go-port/internal/replenish.(*Service).readRunPage
+         0     0% 82.44%  2287.78kB  3.33%  tosub2-go-port/internal/replenish.(*Service).observeRunTarget
+         0     0% 82.44%  2277.12kB  3.32%  tosub2-go-port/internal/accountlock.acquireIdentity
+  117.21kB  0.17% 82.61%  2008.55kB  2.93%  tosub2-go-port/internal/accountlock.acquireMode
+         0     0% 82.61%  1948.18kB  2.84%  path/filepath.EvalSymlinks
+         0     0% 82.61%  1948.18kB  2.84%  path/filepath.evalSymlinks (inline)

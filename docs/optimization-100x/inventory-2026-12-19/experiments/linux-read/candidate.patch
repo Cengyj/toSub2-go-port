@@ -1,0 +1,251 @@
+diff --git a/internal/privatefile/version_linux.go b/internal/privatefile/version_linux.go
+--- a/internal/privatefile/version_linux.go
++++ b/internal/privatefile/version_linux.go
+@@ -11,6 +11,26 @@
+ 	if !ok || !info.Mode().IsRegular() {
+ 		return Version{}
+ 	}
++	return linuxVersion(st, info.ModTime())
++}
++
++// LstatVersion resolves the complete current path without following its leaf.
++// Keep regularity separate: a recent regular file has no reusable version.
++func LstatVersion(path string) (Version, bool, error) {
++	var st syscall.Stat_t
++	for {
++		err := syscall.Lstat(path, &st)
++		if err == syscall.EINTR {
++			continue
++		}
++		if err != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG {
++			return Version{}, false, err
++		}
++		return linuxVersion(&st, time.Unix(st.Mtim.Unix())), true, nil
++	}
++}
++
++func linuxVersion(st *syscall.Stat_t, modified time.Time) Version {
+ 	changed := time.Unix(int64(st.Ctim.Sec), int64(st.Ctim.Nsec)).UTC()
+ 	// Two successive writes can share the kernel's timestamp tick. A
+ 	// recent observation must never become reusable just by aging in a
+@@ -19,5 +39,5 @@
+ 	if changed.Nanosecond() == 0 || time.Since(changed) < time.Second {
+ 		return Version{}
+ 	}
+-	return Version{uint64(st.Dev), st.Ino, st.Size, info.ModTime().UTC(), changed, uint32(st.Mode)}
++	return Version{uint64(st.Dev), st.Ino, st.Size, modified.UTC(), changed, uint32(st.Mode)}
+ }
+diff --git a/internal/privatefile/lstat_other.go b/internal/privatefile/lstat_other.go
+new file mode 100644
+--- /dev/null
++++ b/internal/privatefile/lstat_other.go
+@@ -0,0 +1,14 @@
++//go:build !linux
++
++package privatefile
++
++import "os"
++
++// LstatVersion checks the current file type even without a reusable version.
++func LstatVersion(path string) (Version, bool, error) {
++	info, err := os.Lstat(path)
++	if err != nil || !info.Mode().IsRegular() {
++		return Version{}, false, err
++	}
++	return VersionOf(info), true, nil
++}
+diff --git a/internal/inventory/repository.go b/internal/inventory/repository.go
+--- a/internal/inventory/repository.go
++++ b/internal/inventory/repository.go
+@@ -267,18 +267,18 @@
+ 	if err := ctx.Err(); err != nil {
+ 		return nil, err
+ 	}
+-	path := r.itemPath(id)
+-	info, err := os.Lstat(path)
++	// Both callers validated this ID as 64 lower-case hexadecimal bytes.
++	path := r.itemDirs[len(r.itemDirs)-1] + string(filepath.Separator) + id + ".json"
++	version, regular, err := privatefile.LstatVersion(path)
+ 	if errors.Is(err, os.ErrNotExist) {
+ 		return nil, ErrNotFound
+ 	}
+-	if err != nil || !info.Mode().IsRegular() {
++	if err != nil || !regular {
+ 		return nil, ErrUnavailable
+ 	}
+ 	r.cacheMu.RLock()
+ 	cached := r.cache[id]
+ 	r.cacheMu.RUnlock()
+-	version := privatefile.VersionOf(info)
+ 	if cached.version.Matches(version) {
+ 		return cached.record, nil
+ 	}
+diff --git a/internal/replenish/run_version_linux.go b/internal/replenish/run_version_linux.go
+--- a/internal/replenish/run_version_linux.go
++++ b/internal/replenish/run_version_linux.go
+@@ -2,14 +2,49 @@
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"os"
++	"slices"
++	"strings"
+ 	"syscall"
++
++	"tosub2-go-port/internal/privatefile"
+ )
+ 
+ const historyVersions = true
+ 
+ func walkRunFiles(ctx context.Context, dir string, visit visitRunFile) error {
+-	return walkRunFilesPortable(ctx, dir, visit)
++	// Keep the same lexical order and absolute path rechecks as os.ReadDir.
++	f, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY, 0)
++	if errors.Is(err, os.ErrNotExist) {
++		return nil
++	}
++	if err != nil {
++		return ErrStorage
++	}
++	names, err := f.Readdirnames(-1)
++	f.Close()
++	if err != nil {
++		return ErrStorage
++	}
++	slices.Sort(names)
++	for _, name := range names {
++		if err := ctx.Err(); err != nil {
++			return err
++		}
++		id, ok := strings.CutSuffix(name, ".json")
++		if !ok || !ValidID(id) {
++			continue
++		}
++		version, _, err := privatefile.LstatVersion(dir + "/" + name)
++		if err != nil {
++			return ErrStorage
++		}
++		if err := visit([]byte(name), runVersion{Version: version}); err != nil {
++			return err
++		}
++	}
++	return nil
+ }
+ 
+ // Even if a writer restores the mtime after a rename, it cannot restore
+diff --git a/internal/privatefile/version_read_linux_test.go b/internal/privatefile/version_read_linux_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/privatefile/version_read_linux_test.go
+@@ -0,0 +1,59 @@
++package privatefile
++
++import (
++	"errors"
++	"os"
++	"path/filepath"
++	"testing"
++	"time"
++)
++
++func TestLinuxVersionLookupParity(t *testing.T) {
++	root := t.TempDir()
++	path := filepath.Join(root, "public")
++	compare := func(path string) Version {
++		t.Helper()
++		got, regular, err := LstatVersion(path)
++		info, wantErr := os.Lstat(path)
++		if err != nil || wantErr != nil {
++			if !(errors.Is(err, os.ErrNotExist) && errors.Is(wantErr, os.ErrNotExist)) || regular || got != (Version{}) {
++				t.Fatal("missing", err, wantErr, got)
++			}
++			return got
++		}
++		if want := VersionOf(info); regular != info.Mode().IsRegular() || got != want {
++			t.Fatal("version differs", got, want, regular)
++		}
++		return got
++	}
++	check := func(err error) {
++		t.Helper()
++		if err != nil {
++			t.Fatal(err)
++		}
++	}
++	compare(root)
++	compare(path)
++	check(os.WriteFile(path, []byte("abc"), 0600))
++	if compare(path).Inode != 0 {
++		t.Fatal("recent write reused")
++	}
++	link := path + "-link"
++	check(os.Symlink(path, link))
++	compare(link)
++	time.Sleep(1100 * time.Millisecond)
++	stable := compare(path)
++	if !stable.Matches(stable) {
++		t.Skip("no stable version from this filesystem")
++	}
++	check(os.WriteFile(path, []byte("def"), 0600))
++	check(os.Chtimes(path, stable.Modified, stable.Modified))
++	if stable.Matches(compare(path)) {
++		t.Fatal("stale version")
++	}
++	check(os.Chmod(path, 0644))
++	compare(path)
++	check(os.Rename(path, path+"-moved"))
++	compare(path)
++	compare(link)
++}
+diff --git a/internal/replenish/run_names_linux_test.go b/internal/replenish/run_names_linux_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/replenish/run_names_linux_test.go
+@@ -0,0 +1,46 @@
++package replenish
++
++import (
++	"context"
++	"errors"
++	"os"
++	"path/filepath"
++	"slices"
++	"testing"
++)
++
++func TestLinuxRunNameOrder(t *testing.T) {
++	root := t.TempDir()
++	for _, name := range []string{"z1234567.json", "a1234567_.json", "a1234567-.json", "a1234567.json", "A1234567.json", ".private-tmp", "short.json", "ABC12345.txt"} {
++		if err := os.WriteFile(filepath.Join(root, name), []byte("{}"), 0600); err != nil {
++			t.Fatal(err)
++		}
++	}
++	if err := os.Symlink("A1234567.json", filepath.Join(root, "X1234567.json")); err != nil {
++		t.Fatal(err)
++	}
++	names := func(walk func(context.Context, string, visitRunFile) error) []string {
++		var got []string
++		if err := walk(t.Context(), root, func(name []byte, version runVersion) error {
++			got = append(got, string(name))
++			i, err := os.Lstat(filepath.Join(root, string(name)))
++			if err != nil || version != journalVersion(i) {
++				t.Fatal("metadata differs", string(name), err)
++			}
++			return nil
++		}); err != nil {
++			t.Fatal(err)
++		}
++		return got
++	}
++	if old, now := names(walkRunFilesPortable), names(walkRunFiles); len(old) != 6 || !slices.Equal(now, old) {
++		t.Fatal("order or filter changed", old, now)
++	}
++	ctx, cancel := context.WithCancel(t.Context())
++	count := 0
++	defer cancel()
++	err := walkRunFiles(ctx, root, func([]byte, runVersion) error { count++; cancel(); return nil })
++	if !errors.Is(err, context.Canceled) || count != 1 {
++		t.Fatal("cancel", err, count)
++	}
++}

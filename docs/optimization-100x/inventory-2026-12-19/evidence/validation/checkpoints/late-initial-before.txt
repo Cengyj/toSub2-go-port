@@ -1,0 +1,11 @@
+=== RUN   TestFrontendInventoryManualProgressInBrowser
+=== RUN   TestFrontendInventoryManualProgressInBrowser/late-claim
+    frontend_inventory_manual_progress_browser_test.go:12: inventory: virtual_ms=3025 wall_ms=4104
+    frontend_inventory_manual_progress_browser_test.go:12: inventory behavior: unchanged progress lost a newly observed generation
+=== RUN   TestFrontendInventoryManualProgressInBrowser/late-claim-reopen
+    frontend_inventory_manual_progress_browser_test.go:12: inventory: virtual_ms=1550 wall_ms=2042
+    frontend_inventory_manual_progress_browser_test.go:12: inventory behavior: unchanged progress lost a newly observed generation
+--- FAIL: TestFrontendInventoryManualProgressInBrowser (6.22s)
+    --- FAIL: TestFrontendInventoryManualProgressInBrowser/late-claim (4.13s)
+    --- FAIL: TestFrontendInventoryManualProgressInBrowser/late-claim-reopen (2.06s)
+FAIL

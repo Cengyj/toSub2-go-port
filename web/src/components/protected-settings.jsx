@@ -14,7 +14,7 @@ export function ProtectedSettingsNotice({ state, onApply, applyPending = false, 
     {needsApply && <p className="dialog-hint">当前服务尚未使用这份配置。</p>}
     {(state.error || state.conflict || state.uncertain || needsApply) && <div className="dialog-actions">
       {state.error && !state.uncertain && !state.conflict && <button type="button" className="secondary-button" disabled={busy} onClick={state.reload}><RefreshCw size={14} />重新读取</button>}
-      {state.uncertain && <button type="button" className="secondary-button" disabled={busy} onClick={state.confirm}>核对保存结果</button>}
+      {state.verificationRequired && <button type="button" className="secondary-button" disabled={busy} onClick={state.confirm}>核对保存结果</button>}
       {state.conflict && state.snapshot?.config && <button type="button" className="secondary-button" disabled={busy} onClick={state.adoptServer}>使用服务端版本</button>}
       {needsApply && <button type="button" className="secondary-button" onClick={onApply}>应用已保存配置</button>}
     </div>}

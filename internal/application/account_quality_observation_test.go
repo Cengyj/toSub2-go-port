@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"tosub2-go-port/internal/accountquality"
-	"tosub2-go-port/internal/jobs"
 	"tosub2-go-port/internal/modelprobe"
 	"tosub2-go-port/internal/protocol"
 	"tosub2-go-port/internal/transport"
@@ -50,7 +49,7 @@ func observationTransport(c *AccountQualityController, run qualityDoer) {
 func TestManualHTTPObservationProjectsStatusesWithoutChangingAutomaticEvidence(t *testing.T) {
 	for _, status := range []int{401, 402, 403, 429} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
-			f, c := newQualityControllerFixture(t, jobs.AuthorizationMethodBPS)
+			f, c := newQualityControllerFixture(t)
 			c.StartManualProbes(t.Context())
 			enableQualityFixture(t, c, nil)
 			var calls atomic.Int32
@@ -80,7 +79,7 @@ func TestManualHTTPObservationProjectsStatusesWithoutChangingAutomaticEvidence(t
 }
 
 func TestHTTPObservationRetainsUnknownAndSelectsNewerSuccessAcrossSources(t *testing.T) {
-	f, c := newQualityControllerFixture(t, jobs.AuthorizationMethodChatGPT)
+	f, c := newQualityControllerFixture(t)
 	c.StartManualProbes(t.Context())
 	enableQualityFixture(t, c, nil)
 	observationTransport(c, qualityDoer(func(context.Context, transport.Request) (*transport.Response, error) {
@@ -162,7 +161,7 @@ func TestHTTPObservationRetainsUnknownAndSelectsNewerSuccessAcrossSources(t *tes
 func TestHTTPObservationHidesChangedAuthorizationAndRecycledAccounts(t *testing.T) {
 	for _, change := range []string{"grant", "proxy", "recycle"} {
 		t.Run(change, func(t *testing.T) {
-			f, c := newQualityControllerFixture(t, jobs.AuthorizationMethodChatGPT)
+			f, c := newQualityControllerFixture(t)
 			c.StartManualProbes(t.Context())
 			enableQualityFixture(t, c, nil)
 			observationTransport(c, qualityDoer(func(context.Context, transport.Request) (*transport.Response, error) {
@@ -205,7 +204,7 @@ func TestHTTPObservationHidesChangedAuthorizationAndRecycledAccounts(t *testing.
 }
 
 func TestHTTPObservationReadsDoNotWritePrivateDataOrUseNetwork(t *testing.T) {
-	f, c := newQualityControllerFixture(t, jobs.AuthorizationMethodChatGPT)
+	f, c := newQualityControllerFixture(t)
 	c.StartManualProbes(t.Context())
 	enableQualityFixture(t, c, nil)
 	observationTransport(c, qualityDoer(func(context.Context, transport.Request) (*transport.Response, error) {

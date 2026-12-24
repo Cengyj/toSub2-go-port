@@ -41,8 +41,8 @@ import (
 )
 
 // The backup exercise uses real private-state envelopes and an independently
-// backed-up synthetic key. This portable adapter deliberately never opens an
-// OS keychain and is not a substitute for platform-native vault acceptance.
+// backed-up synthetic key. This portable test adapter exercises unreadable
+// evidence and recovery failures independently of the production file store.
 type integrityVault struct {
 	*runnerSyntheticStateProtector
 	root     string
@@ -292,7 +292,7 @@ func seedIntegrityBackup(t *testing.T, root, keyPath, base string) *integrityVau
 		t.Fatal(err)
 	}
 	integrityJSON(t, refreshRecoveryPath(target), refreshGrantRecovery{Version: 1, Type: "tosub2-refresh-grant", AcceptedAt: integrityTime,
-		AuthBase: base, ClientID: "fixture-client", SourcePath: source, TargetPath: target, TargetAbsent: true, SourceSHA256: digest, Source: doc,
+		AuthBase: base, ClientID: protocol.DefaultCodexClientID, SourcePath: source, TargetPath: target, TargetAbsent: true, SourceSHA256: digest, Source: doc,
 		Tokens: protocol.TokenSet{AccessToken: "fixture-new-access", RefreshToken: "fixture-rotated-refresh"}})
 
 	for _, scope := range []settings.Scope{settings.SMS, settings.Mail, settings.Sub2API, settings.Proxy} {
@@ -771,8 +771,8 @@ func assertIntegrityAPIs(t *testing.T, handler http.Handler) {
 		Revision                     int64
 		CooldownMinutes              int
 	}
-	if json.Unmarshal(integrityRequest(t, handler, http.MethodGet, "/api/cpa/settings", nil, 200), &cpa) != nil || !cpa.Configured || !cpa.HasAPIKey || cpa.CredentialPersistence != "secure" || cpa.Error != "" || cpa.Revision != 7 || cpa.CooldownMinutes != 0 {
-		t.Fatal("CPA configuration lost its protected credential reference or explicit zero")
+	if json.Unmarshal(integrityRequest(t, handler, http.MethodGet, "/api/cpa/settings", nil, 200), &cpa) != nil || !cpa.Configured || !cpa.HasAPIKey || cpa.CredentialPersistence != "plaintext" || cpa.Error != "" || cpa.Revision != 7 || cpa.CooldownMinutes != 0 {
+		t.Fatal("CPA configuration lost its local credential reference or explicit zero")
 	}
 	var pool struct {
 		Enabled, Configured, Uncertain            bool
@@ -782,7 +782,7 @@ func assertIntegrityAPIs(t *testing.T, handler http.Handler) {
 		Revision                                  int64
 		LastResult                                *sub2api.MonitorSummary
 	}
-	if json.Unmarshal(integrityRequest(t, handler, http.MethodGet, "/api/pool-monitor", nil, 200), &pool) != nil || !pool.Enabled || !pool.Configured || pool.Uncertain || pool.ConfigurationError != "" || pool.Target != "sub2api" || pool.CooldownMinutes != 0 || pool.Revision != 9 || pool.CredentialPersistence != "secure_or_environment" || pool.OpenAIRequestTimezone != "Asia/Shanghai" || pool.LastResult == nil || pool.LastResult.Checked != 3 || pool.LastResult.AutoUploadPaused != 1 {
+	if json.Unmarshal(integrityRequest(t, handler, http.MethodGet, "/api/pool-monitor", nil, 200), &pool) != nil || !pool.Enabled || !pool.Configured || pool.Uncertain || pool.ConfigurationError != "" || pool.Target != "sub2api" || pool.CooldownMinutes != 0 || pool.Revision != 9 || pool.CredentialPersistence != "plaintext_or_environment" || pool.OpenAIRequestTimezone != "Asia/Shanghai" || pool.LastResult == nil || pool.LastResult.Checked != 3 || pool.LastResult.AutoUploadPaused != 1 {
 		t.Fatal("shared monitor policy, credential reference or check history was not retained")
 	}
 	var insight struct {

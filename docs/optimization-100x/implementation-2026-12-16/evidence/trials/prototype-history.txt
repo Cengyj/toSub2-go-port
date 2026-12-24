@@ -1,0 +1,9 @@
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/replenish
+cpu: Apple M6
+BenchmarkLocalRunHistoryPage/rows-10000-12         	      40	   4695323 ns/op	   4568583 p50-ns	   5430500 p95-ns	  510888 B/op	    1651 allocs/op
+BenchmarkLocalRunHistoryPage/rows-10000-12         	      40	   4756569 ns/op	   4621208 p50-ns	   5504625 p95-ns	  511632 B/op	    1651 allocs/op
+BenchmarkLocalRunHistoryPage/rows-10000-12         	      40	   4652056 ns/op	   4547333 p50-ns	   5235458 p95-ns	  510888 B/op	    1650 allocs/op
+PASS
+ok  	tosub2-go-port/internal/replenish	3.444s

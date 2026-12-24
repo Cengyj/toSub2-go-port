@@ -1,0 +1,107 @@
+package authmaterial
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+type auditNamedString string
+type auditAliasEmbedded struct {
+	State  string                     `json:"state"`
+	Fields map[string]json.RawMessage `json:"fields"`
+}
+type auditAliasType struct {
+	auditAliasEmbedded
+	ID      int                           `json:"id"`
+	URL     string                        `json:"URL"`
+	Upper   string                        `json:"Title"`
+	Lower   string                        `json:"title"`
+	Int     map[int]string                `json:"int"`
+	Uint    map[uint64]string             `json:"uint"`
+	Named   map[auditNamedString]string   `json:"named"`
+	Entries map[string]auditAliasEmbedded `json:"entries"`
+	Raw     json.RawMessage               `json:"raw"`
+}
+
+func TestAuditInspectionAliases(t *testing.T) {
+	prefix := `{"pad":[` + strings.Repeat(`{},`, 70) + `null],`
+	valid := []string{
+		`"id":1,"State":"ok","TITLE":"first","url":"raw"`,
+		`"Title":"A","title":"B"`,
+		`"entries":{"A":{"S\u0074ATE":"one"},"a":{"state":"two"}}`,
+		`"FIELDS":{"A":null,"a":{"State":1,"state":2}}`,
+		`"unknown":{"state":1,"State":2,"inner":[{"id":"1","ID":"2"}]}`,
+		`"int":{"-1":"x","0":"y","123":"ok"},"uint":{"18446744073709551615":"max"}`,
+		`"named":{"x":"v","X":"v","a\\b":"z","/":"slash"}`,
+		`"entries":{"kept":{"state":"changed"},"new":null}`,
+		`"entries":{"a":{"fields":{"ID":0,"id":null}}},"raw":{"one":1,"One":2}`,
+		`"entries":{},"named":null,"fields":null,"unknown":true`,
+		`"entries":{"é":{"state":"normal"},"e\u0301":{"state":"other"}}`,
+		`"entries":{"\ud800":{"state":"replacement"}}`,
+		`"entries":{"valid":{"fields":{"copy":{"a":1,"A":2}}}}`,
+	}
+	invalid := []string{
+		`"ID":1,"i\u0064":2`, `"State":"ok","ſtate":"again"`, `"url":"u","URL":"v"`,
+		`"Title":"A","TITLE":"again"`, `"entries":{"a":{"state":"ok","STATE":"again"}}`,
+		`"entries":{"a":{"fields":{"x":0,"\u0078":null}}}`, `"unknown":{"deep":[{"v":1,"\u0076":2}]}`,
+		`"int":{"1":"x","1":"y"}`, `"named":{"ok":"first","\u006fk":"second"}`,
+		`"uint":{"-1":"x"}`, `"int":{"x":"v"}`, `"uint":{"18446744073709551616":"bad"}`,
+		`"entries":{"kept":{"state":"changed"},"kept":null}`,
+		`"entries":{"\ud800":{},"\ufffd":{}}`, `"unknown":{"raw":[{"inner":{"x":null,"x":false}}]}`,
+		`"raw":{"nested":{"one":null,"\u006fne":true}}`,
+		`"entries":{"foo":{"fields":{"a":{"nested":{"dup":1,"dup":2}}}}}`,
+	}
+	mixed := []string{`"int":{"0":"a","-0":"b"}`, `"int":{"01":"a","1":"b"}`, `"uint":{"007":"a","7":"b"}`, `"int":{"+1":"x"}`}
+	var summary bytes.Buffer
+	fill := func(pre bool) auditAliasType {
+		if !pre {
+			return auditAliasType{}
+		}
+		return auditAliasType{Int: map[int]string{0: "baseline", 7: "seven"}, Uint: map[uint64]string{7: "prior"}, Named: map[auditNamedString]string{"x": "before"}, Entries: map[string]auditAliasEmbedded{"kept": {State: "old"}, "base": {State: "keep"}}}
+	}
+	counts := [3]int{}
+	for k, sets := range [][]string{valid, invalid, mixed} {
+		for j, fields := range sets {
+			for _, lead := range []string{"{", prefix} {
+				data := []byte(lead + fields + `}`)
+				for _, pre := range []bool{false, true} {
+					for _, journal := range []bool{false, true} {
+						dst := fill(pre)
+						var err error
+						if journal {
+							err = DecodeMetadata(data, &dst)
+						} else {
+							err = DecodeInventoryMetadata(data, &dst)
+						}
+						if k == 0 {
+							want := fill(pre)
+							if err != nil || json.Unmarshal(data, &want) != nil || !reflect.DeepEqual(dst, want) {
+								t.Fatalf("valid case %d: mismatch pre=%v journal=%v err=%v", j, pre, journal, err)
+							}
+						}
+						if k == 1 && err != errInvalidJSON {
+							t.Fatalf("ambiguous case %d accepted pre=%v journal=%v", j, pre, journal)
+						}
+						if err != nil {
+							summary.WriteString("rejected\n")
+						} else {
+							out, e := json.Marshal(dst)
+							if e != nil {
+								t.Fatal(e)
+							}
+							summary.Write(out)
+							summary.WriteByte('\n')
+						}
+						counts[k]++
+					}
+				}
+			}
+		}
+	}
+	fmt.Printf("ALIAS %d %d %d %x\n", counts[0], counts[1], counts[2], sha256.Sum256(summary.Bytes()))
+}

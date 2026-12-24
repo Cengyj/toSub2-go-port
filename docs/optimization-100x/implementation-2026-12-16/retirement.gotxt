@@ -1,0 +1,152 @@
+package replenish
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"reflect"
+	"runtime"
+	"testing"
+	"time"
+)
+
+// This diagnostic counts the existing scheduling tickers through an
+// overlay. No test hook or handle is present in the delivery binary.
+func TestHistoryResourceRelease(t *testing.T) {
+	const n = 16385
+	root := t.TempDir()
+	seed := historyService(t, root)
+	for _, name := range historyTargets {
+		if err := os.MkdirAll(seed.runDir(name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record := func(i int) Run {
+		r := historyRun(i)
+		if i%2 == 0 {
+			r.Target = "cpa"
+		}
+		return r
+	}
+	for i := range n {
+		r := record(i)
+		payload, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(seed.runPath(r.Target, r.OperationID), payload, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := seed.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	sample := func(s *Service, cycle int, stage string, elapsed int64) {
+		t.Helper()
+		var fds, cached, busy, held int
+		if s != nil {
+			if !s.mu.TryLock() {
+				if stage == "stopped" {
+					t.Fatal("service lock held after close")
+				}
+				s.mu.Lock()
+			}
+			cached = len(s.history)
+			for _, idx := range s.history {
+				held += INDEX_BYTES
+			}
+			for _, gate := range s.historyWalk {
+				busy += len(gate)
+			}
+			s.mu.Unlock()
+			if busy != 0 || stage == "stopped" && cached != 0 {
+				t.Fatal("gate or cache retained", cycle, stage)
+			}
+			if stage == "stopped" {
+				if !s.targetMu.TryLock() {
+					t.Fatal("target lock held after close")
+				}
+				s.targetMu.Unlock()
+			}
+		}
+		runtime.GC()
+		runtime.GC()
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		fdDir := "/dev/fd"
+		if runtime.GOOS == "linux" {
+			fdDir = "/proc/self/fd"
+		}
+		files, err := os.ReadDir(fdDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fds = len(files)
+		expected := int64(0)
+		if stage == "warm" || stage == "steady" {
+			expected = 2
+		}
+		if traceRunTimers.Load() != expected {
+			t.Fatal("ticker imbalance", cycle, stage)
+		}
+		t.Logf("HELD %d %s %d %d %d %d %d %d %d %d", cycle, stage, m.HeapAlloc, runtime.NumGoroutine(), fds, traceRunTimers.Load(), cached, held, busy, elapsed)
+		runtime.KeepAlive(s)
+	}
+	sample(nil, 0, "before", 0)
+	for cycle := 1; cycle <= 5; cycle++ {
+		func() {
+			s, err := New(root, nil, Dependencies{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close(context.Background())
+			s.Pause(true)
+			s.Start(t.Context())
+			s.Start(t.Context())
+			last := record(n - 1)
+			for i := range 40 {
+				if i%5 == 0 {
+					last = record(n - 1)
+					last.Planned = cycle*40 + i
+					last.At = last.At.Add(time.Duration(last.Planned) * time.Millisecond)
+					writeHistoryRun(t, s, last)
+				}
+				page := 1
+				if i%4 == 2 {
+					page = (n + 14) / 15
+				} else if i%4 == 3 {
+					page = n/30 + 1
+				}
+				rows, total, err := s.Runs("", "", page, 15)
+				first := n - 1 - (page-1)*15
+				if err != nil || total != n || len(rows) != min(15, first+1) {
+					t.Fatal("page mismatch", err)
+				}
+				for j, got := range rows {
+					want := record(first - j)
+					if first-j == n-1 {
+						want = last
+					}
+					if !reflect.DeepEqual(got, want) {
+						t.Fatal("different publication", cycle, i, j)
+					}
+				}
+				if i == 0 {
+					sample(s, cycle, "warm", 0)
+				}
+			}
+			sample(s, cycle, "steady", 0)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			begin := time.Now()
+			for range 3 {
+				if err := s.Close(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			elapsed := time.Since(begin).Nanoseconds()
+			cancel()
+			sample(s, cycle, "stopped", elapsed)
+		}()
+		sample(nil, cycle, "released", 0)
+	}
+}

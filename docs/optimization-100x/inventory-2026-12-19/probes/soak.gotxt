@@ -1,0 +1,476 @@
+// Compiled into internal/replenish by a test-only Go overlay. No daemon,
+// external endpoint, existing output path or native keychain is used.
+package replenish
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+	"tosub2-go-port/internal/credentials"
+	"tosub2-go-port/internal/inventory"
+	remote "tosub2-go-port/internal/inventoryremote"
+	"tosub2-go-port/internal/sub2api"
+)
+
+const soakRevision = "c0ffeefeed"
+
+type soakAdapter struct {
+	observed, forbidden     atomic.Int32
+	ready, stopped, release chan struct{}
+}
+
+func (a *soakAdapter) Observe(ctx context.Context) (remote.Observation, error) {
+	if a.observed.Add(1) != 1 || a.ready == nil {
+		a.forbidden.Add(1)
+		return remote.Observation{}, remote.ErrUnsent
+	}
+	close(a.ready)
+	<-ctx.Done()
+	close(a.stopped)
+	select {
+	case <-a.release:
+	case <-time.After(20 * time.Second):
+		a.forbidden.Add(1)
+	}
+	return remote.Observation{}, ctx.Err()
+}
+func (a *soakAdapter) Prepare(map[string]any, string) (remote.Dispatch, error) {
+	a.forbidden.Add(1)
+	return remote.Dispatch{}, remote.ErrUnsent
+}
+func (a *soakAdapter) Create(context.Context, remote.Dispatch) (string, error) {
+	a.forbidden.Add(1)
+	return "", remote.ErrUnsent
+}
+func (a *soakAdapter) Delete(context.Context, remote.Record) error {
+	a.forbidden.Add(1)
+	return remote.ErrUnsent
+}
+
+func soakOpen(t *testing.T, root string, p credentials.StateProtector, a *soakAdapter) *Service {
+	t.Helper()
+	repo := inventory.New(root, p)
+	s, err := New(root, repo, Dependencies{Origin: "https://soak.invalid", Connection: func(target string) Connection {
+		c := Connection{Configured: true, Revision: soakRevision, Version: Version(soakRevision), BaseURL: "https://" + target + ".invalid", Adapter: a}
+		if target == "sub2api" {
+			c.Sub2APIUpload = &sub2api.UploadOptions{GroupIDs: []int{7}}
+		}
+		return c
+	}})
+	if err != nil || !repo.Available() {
+		t.Fatal("service initialization", err)
+	}
+	return s
+}
+
+func soakClose(t *testing.T, s *Service) int64 {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	start := time.Now()
+	if err := s.Close(ctx); err != nil {
+		t.Fatal("service did not drain", err)
+	}
+	ns := time.Since(start).Nanoseconds()
+	// Repeated close must return from the same drain, and restarting this
+	// closed object must be a no-op. An actual restart creates a new object.
+	old := s.drained
+	s.Start(ctx)
+	if s.Close(ctx) != nil || s.drained != old || s.life.Err() == nil || s.Activity() != 0 || len(s.history) != 0 || len(s.automaticReads) != 0 {
+		t.Fatal("lifecycle, active operation or history index retained")
+	}
+	for _, gate := range s.historyWalk {
+		if len(gate) != 0 {
+			t.Fatal("reader gate not released")
+		}
+	}
+	return ns
+}
+
+func soakRelease(t *testing.T, s *Service, target, id string) {
+	t.Helper()
+	keys := []string{"run", "automatic-run"}
+	if id != "" {
+		keys = append(keys, "operation/"+id)
+	}
+	for _, key := range keys {
+		release, err := s.lock(target, key)
+		if err != nil {
+			t.Fatal("target lease retained", err)
+		}
+		if err := release(); err != nil {
+			t.Fatal("lease close failed", err)
+		}
+	}
+}
+
+func soakFD(t *testing.T) int {
+	t.Helper()
+	name := "/dev/fd"
+	if runtime.GOOS == "linux" {
+		name = "/proc/self/fd"
+	}
+	dir, err := os.Open(name)
+	if err != nil {
+		t.Fatal("descriptor directory", err)
+	}
+	entries, err := dir.Readdirnames(-1)
+	if dir.Close() != nil || err != nil {
+		t.Fatal("descriptor count", err)
+	}
+	n := 0
+	for _, s := range entries {
+		v, err := strconv.Atoi(s)
+		if err != nil || v < 0 {
+			continue
+		}
+		// Some /dev/fd implementations enumerate names for unused slots too.
+		if _, err = unix.FcntlInt(uintptr(v), unix.F_GETFD, 0); err == nil {
+			n++
+		} else if !errors.Is(err, unix.EBADF) {
+			t.Fatal("descriptor probe", err)
+		}
+	}
+	if n < 3 {
+		t.Fatal("stdio descriptor count incomplete", n)
+	}
+	return n
+}
+
+type soakReading struct {
+	m  runtime.MemStats
+	u  syscall.Rusage
+	at time.Time
+}
+
+func soakRead(t *testing.T) soakReading {
+	var v soakReading
+	runtime.ReadMemStats(&v.m)
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &v.u); err != nil {
+		t.Fatal(err)
+	}
+	v.at = time.Now()
+	return v
+}
+func soakEmit(t *testing.T, stage string, block int, ns map[string][]int64, before soakReading) {
+	t.Helper()
+	after := soakRead(t)
+	runtime.GC()
+	snap := soakRead(t)
+	peak := after.u.Maxrss
+	if runtime.GOOS == "linux" {
+		peak *= 1024
+	}
+	measured := map[string]any{
+		"stage": stage, "block": block, "ns": ns, "elapsed_ns": after.at.Sub(before.at).Nanoseconds(),
+		"user_ns": after.u.Utime.Nano() - before.u.Utime.Nano(), "system_ns": after.u.Stime.Nano() - before.u.Stime.Nano(),
+		"maxrss": peak, "fd": soakFD(t), "goroutines": runtime.NumGoroutine(), "heap_after_gc": snap.m.HeapAlloc,
+		"process_cpu_ns": snap.u.Utime.Nano() + snap.u.Stime.Nano(), "heap_before_gc": after.m.HeapAlloc, "heap_sys": snap.m.HeapSys, "heap_released": snap.m.HeapReleased,
+		"heap_objects_after_gc": snap.m.HeapObjects, "alloc_bytes": after.m.TotalAlloc - before.m.TotalAlloc,
+		"allocs": after.m.Mallocs - before.m.Mallocs, "gc": after.m.NumGC - before.m.NumGC,
+		"gc_pause_ns": after.m.PauseTotalNs - before.m.PauseTotalNs,
+	}
+	raw, err := json.Marshal(measured)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Println("SOAK", string(raw))
+	var b [1]byte
+	if n, err := os.Stdin.Read(b[:]); err != nil || n != 1 || b[0] != '!' {
+		t.Fatal("measurement acknowledgement failed")
+	}
+}
+
+func soakID(n int) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("soak-%09d", n))))
+}
+func soakEmail(n int) string { return fmt.Sprintf("soak-%09d@example.invalid", n) }
+
+func soakSeed(t *testing.T, s *Service, n int) inventory.Item {
+	t.Helper()
+	// Exactly one real, encrypted and authenticated synthetic import. All
+	// other rows are public read fixtures; they cannot be used for dispatch.
+	real := (&fixture{repo: s.repo, svc: s}).add(t, 1, true)[0]
+	dir := filepath.Join(s.dataRoot, "credential-inventory", "v1", "items")
+	for _, target := range historyTargets {
+		if err := os.MkdirAll(s.runDir(target), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save := func(path string, value any) {
+		b, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, b, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range n {
+		at := time.Unix(1600000000+int64(i), int64(i)*29).UTC()
+		id := soakID(i)
+		if i < n-1 {
+			item := inventory.Item{ID: id, Generation: 1, Revision: 2, Source: "sub2api", State: "available", Code: "SAVED_AVAILABLE", EnabledAt: at, ImportedAt: at,
+				Email: soakEmail(i), Workspace: "synthetic", UserID: fmt.Sprintf("member-%09d", i), BatchID: "fixture", Compatible: []string{"cpa", "sub2api"},
+				History: []inventory.Event{{At: at, State: "save_pending", Code: "IMPORT_RESERVED", Generation: 1}, {At: at, State: "available", Code: "SAVED_AVAILABLE", Generation: 1}}}
+			save(filepath.Join(dir, id+".json"), map[string]any{"schema": 1, "item": item, "materialOperation": "fixture", "fingerprint": id})
+		}
+		target := historyTargets[(n-i-1)%2]
+		run := Run{Schema: 1, Target: target, Action: "preview", OperationID: id[:32], At: at, FinishedAt: at.Add(time.Second), Code: "plan_ready", ConfigRevision: soakRevision}
+		save(s.runPath(target, run.OperationID), run)
+		if i >= n-2 {
+			save(s.path(target, "last"), run)
+		}
+	}
+	return real
+}
+
+// Four concurrent callers, five logical reads. A result is timed only after
+// all assertions and workers have completed. No goroutines survive a round.
+func soakReads(t *testing.T, s *Service, n int, item inventory.Item) int64 {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	wantAvailable := n
+	if item.State == "paused" {
+		wantAvailable--
+	}
+	var wg sync.WaitGroup
+	var ok [4]bool
+	start := time.Now()
+	wg.Go(func() {
+		page, err := s.repo.List(ctx, inventory.Query{PageSize: 25})
+		if err != nil || page.Total != n || page.Counts["available"] != wantAvailable || len(page.Items) != 25 || page.Items[0].ID != item.ID ||
+			page.Items[0].Revision != item.Revision || page.Items[0].State != item.State || len(page.Items[0].History) > 0 {
+			return
+		}
+		detail, err := s.repo.Get(ctx, item.ID)
+		ok[0] = err == nil && detail.Revision == item.Revision && detail.Generation == item.Generation && detail.State == item.State && int64(len(detail.History)) == item.Revision
+	})
+	wg.Go(func() {
+		page, err := s.repo.List(ctx, inventory.Query{State: "available", Search: soakEmail(n / 2)})
+		ok[1] = err == nil && page.Total == 1 && len(page.Items) == 1 && page.Items[0].ID == soakID(n/2) && page.Counts["available"] == wantAvailable
+	})
+	wg.Go(func() {
+		runs, total, err := s.RunsContext(ctx, "", "", 1, 15)
+		ok[2] = err == nil && total == n && len(runs) == 15 && runs[0].OperationID == soakID(n - 1)[:32] && runs[0].Target == "cpa" && runs[1].Target == "sub2api" && runs[14].OperationID == soakID(n - 15)[:32]
+	})
+	wg.Go(func() {
+		state, err := s.StatusContext(ctx, "cpa")
+		ok[3] = err == nil && !state.Running && state.Connection.Configured && state.Connection.Revision == soakRevision && state.LastRun != nil && state.LastRun.OperationID == soakID(n - 1)[:32] && state.LastRun.Code == "plan_ready"
+	})
+	wg.Wait()
+	if ok != [4]bool{true, true, true, true} {
+		t.Fatal("unstable list, detail, search, combined history or target", ok, ctx.Err())
+	}
+	return time.Since(start).Nanoseconds()
+}
+
+// Hold the second reader gate so the real combined query acquires the first
+// one before cancellation. Neither a sleep nor a canceled-at-entry shortcut.
+func soakCancel(t *testing.T, s *Service) int64 {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	gate := s.historyWalk[1]
+	gate <- struct{}{}
+	defer func() { <-gate }()
+	done := make(chan error, 1)
+	go func() { _, _, err := s.RunsContext(ctx, "", "", 1, 15); done <- err }()
+	for len(s.historyWalk[0]) == 0 {
+		if ctx.Err() != nil {
+			t.Fatal("reader never reached the second gate")
+		}
+		runtime.Gosched()
+	}
+	start := time.Now()
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) || len(s.historyWalk[0]) != 0 {
+			t.Fatal("canceled read retained its first gate", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("queued reader stuck")
+	}
+	return time.Since(start).Nanoseconds()
+}
+
+func soakAwait(t *testing.T, ch <-chan struct{}) {
+	select {
+	case <-ch:
+	case <-time.After(20 * time.Second):
+		t.Fatal("scheduled read did not reach cancellation barrier")
+	}
+}
+
+func soakSchedule(t *testing.T, parent string, p credentials.StateProtector, turn int) map[string][]int64 {
+	t.Helper()
+	root, err := os.MkdirTemp(parent, "scheduler-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := os.RemoveAll(root); err != nil {
+			t.Error(err)
+		}
+	}()
+	a := &soakAdapter{ready: make(chan struct{}), stopped: make(chan struct{}), release: make(chan struct{})}
+	s := soakOpen(t, root, p, a)
+	target := historyTargets[turn%2]
+	policy, err := s.policy(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy.Enabled, policy.ConfigRevision, policy.IntervalMinutes = true, soakRevision, 5
+	policy, err = s.Save(t.Context(), target, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.SelectAutomaticTarget(t.Context(), target, 0); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	s.Start(t.Context())
+	s.Start(t.Context())
+	soakAwait(t, a.ready)
+	toObserve := time.Since(start).Nanoseconds()
+	ref, err := s.inspectionReference(target)
+	if err != nil || ref.OperationID == "" || s.Activity() != 1 {
+		t.Fatal("missing live operation", err)
+	}
+	peer := soakOpen(t, root, p, a)
+	if _, err := peer.Act(t.Context(), target, "observe", "soak-peer", policy.Revision, soakRevision); !errors.Is(err, ErrBusy) {
+		t.Fatal("concurrent peer bypassed target lease", err)
+	}
+	soakClose(t, peer)
+	wait, cancel := context.WithCancel(t.Context())
+	cancel()
+	start = time.Now()
+	if err := s.Close(wait); !errors.Is(err, context.Canceled) {
+		t.Fatal("active I/O drained early", err)
+	}
+	soakAwait(t, a.stopped)
+	stopRead := time.Since(start).Nanoseconds()
+	close(a.release)
+	drain := soakClose(t, s)
+	soakRelease(t, s, target, ref.OperationID)
+	start = time.Now()
+	next := soakOpen(t, root, p, a)
+	var schedule targetSchedule
+	next.runScheduled(t.Context(), target, &schedule)
+	runs, total, err := next.RunsContext(t.Context(), target, "", 1, 15)
+	if err != nil || total != 1 || len(runs) != 1 {
+		t.Fatal("lost or duplicated scheduled journal", err)
+	}
+	r := runs[0]
+	if r.OperationID != ref.OperationID || !r.Scheduled || r.Action != "auto-maintain" || r.FinishedAt.IsZero() || r.Code != "paused" ||
+		r.ReplenishStage == nil || r.ReplenishStage.Code != "paused" || r.Dispatched != 0 || r.Accepted != 0 || r.Cleaned != 0 || r.NextInspectionAt != schedule.due ||
+		!schedule.due.Equal(r.FinishedAt.Add(5*time.Minute)) || a.observed.Load() != 1 || a.forbidden.Load() != 0 {
+		t.Fatal("invalid restart deadline, outcome or dispatch count", target, r.Code)
+	}
+	restart := time.Since(start).Nanoseconds()
+	soakClose(t, next)
+	return map[string][]int64{"start_to_observe": {toObserve}, "cancel_read": {stopRead}, "drain_and_commit": {drain}, "reopen_and_verify": {restart}}
+}
+
+func TestInventoryAuditSoak(t *testing.T) {
+	if os.Getenv("INVENTORY_SOAK_SANDBOX") != "yes" {
+		t.Fatal("run through soak.py")
+	}
+	arg := func(key string) int {
+		v, err := strconv.Atoi(os.Getenv("SOAK_" + key))
+		if err != nil || v < 1 {
+			t.Fatal(key)
+		}
+		return v
+	}
+	n, blocks, cycles, restarts, stops := arg("N"), arg("BLOCKS"), arg("CYCLES"), arg("RESTARTS"), arg("STOPS")
+	p, err := credentials.NewMemoryStateProtector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	a := new(soakAdapter)
+	s := soakOpen(t, root, p, a)
+	item := soakSeed(t, s, n)
+	s.Start(t.Context())
+	soakReads(t, s, n, item)
+	soakCancel(t, s)
+	soakClose(t, s)
+	for _, target := range historyTargets {
+		soakRelease(t, s, target, "")
+	}
+	s = nil
+	soakEmit(t, "baseline", 0, nil, soakRead(t))
+	before := soakRead(t)
+	s = soakOpen(t, root, p, a)
+	s.Start(t.Context())
+	first := soakReads(t, s, n, item)
+	soakEmit(t, "warm", 0, map[string][]int64{"first_reads": {first}}, before)
+	for block := 1; block <= blocks; block++ {
+		values := make([]int64, cycles)
+		before = soakRead(t)
+		for k := range values {
+			values[k] = soakReads(t, s, n, item)
+		}
+		canceled := soakCancel(t, s)
+		soakEmit(t, "steady", block, map[string][]int64{"five_reads": values, "cancel_wait": {canceled}}, before)
+	}
+	for turn := 1; turn <= restarts; turn++ {
+		before = soakRead(t)
+		enable := turn%2 == 0
+		nextState := "paused"
+		if enable {
+			nextState = "available"
+		}
+		start := time.Now()
+		changes, err := s.repo.Activate(t.Context(), []inventory.Selection{{ID: item.ID, Revision: item.Revision}}, enable)
+		change := time.Since(start).Nanoseconds()
+		if err != nil || len(changes) != 1 || changes[0].Revision != item.Revision+1 || changes[0].State != nextState {
+			t.Fatal("local state transition", err)
+		}
+		item.State, item.Revision = nextState, item.Revision+1
+		closeNS := soakClose(t, s)
+		for _, target := range historyTargets {
+			soakRelease(t, s, target, "")
+		}
+		start = time.Now()
+		s = soakOpen(t, root, p, a)
+		s.Start(t.Context())
+		opened := time.Since(start).Nanoseconds()
+		first := soakReads(t, s, n, item)
+		ready := time.Since(start).Nanoseconds()
+		if _, err := s.repo.Download(t.Context(), item.ID, false); err != nil {
+			t.Fatal("sealed grant unavailable after restart", err)
+		}
+		soakEmit(t, "restart", turn, map[string][]int64{"local_change": {change}, "idle_close": {closeNS}, "new_start": {opened}, "first_reads": {first}, "new_to_ready": {ready}}, before)
+	}
+	soakClose(t, s)
+	s = nil
+	if a.forbidden.Load()+a.observed.Load() != 0 {
+		t.Fatal("disabled policy contacted the adapter")
+	}
+	for turn := range stops {
+		before = soakRead(t)
+		values := soakSchedule(t, root, p, turn)
+		soakEmit(t, "blocked", turn+1, values, before)
+	}
+	// Do not count workers in the interval between their last deferred call
+	// and runtime exit. Resource snapshots are outside the timed operations.
+	runtime.Gosched()
+	runtime.GC()
+	soakEmit(t, "closed", 0, nil, soakRead(t))
+}

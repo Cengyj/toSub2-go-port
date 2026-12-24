@@ -1,0 +1,8 @@
+    frontend_inventory_manual_progress_browser_test.go:12: inventory: virtual_ms=3025 wall_ms=3645
+    frontend_inventory_manual_progress_browser_test.go:12: inventory behavior: unchanged progress lost a newly observed generation
+    frontend_inventory_manual_progress_browser_test.go:12: inventory: virtual_ms=1575 wall_ms=2082
+    frontend_inventory_manual_progress_browser_test.go:12: inventory behavior: unchanged progress lost a newly observed generation
+--- FAIL: TestFrontendInventoryManualProgressInBrowser (5.79s)
+    --- FAIL: TestFrontendInventoryManualProgressInBrowser/late-claim (3.67s)
+    --- FAIL: TestFrontendInventoryManualProgressInBrowser/late-claim-reopen (2.10s)
+FAIL

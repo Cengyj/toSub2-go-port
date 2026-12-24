@@ -1,0 +1,21 @@
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/replenish
+cpu: Apple M6
+BenchmarkLocalRunHistoryPage/rows-100-12         	      40	   1812081 ns/op	   1677417 p50-ns	   2691750 p95-ns	  782840 B/op	    8530 allocs/op
+BenchmarkLocalRunHistoryPage/rows-100-12         	      40	   1517842 ns/op	   1437792 p50-ns	   1916709 p95-ns	  782032 B/op	    8529 allocs/op
+BenchmarkLocalRunHistoryPage/rows-100-12         	      40	   1516638 ns/op	   1475959 p50-ns	   1800959 p95-ns	  781904 B/op	    8529 allocs/op
+BenchmarkLocalRunHistoryPage/rows-100-12         	      40	   1518972 ns/op	   1482792 p50-ns	   1763375 p95-ns	  780681 B/op	    8530 allocs/op
+BenchmarkLocalRunHistoryPage/rows-100-12         	      40	   1510347 ns/op	   1484417 p50-ns	   1768458 p95-ns	  781768 B/op	    8529 allocs/op
+BenchmarkLocalRunHistoryPage/rows-1000-12        	      40	  15685541 ns/op	  15658417 p50-ns	  16023709 p95-ns	 8097851 B/op	   85095 allocs/op
+BenchmarkLocalRunHistoryPage/rows-1000-12        	      40	  15728644 ns/op	  15700708 p50-ns	  16018750 p95-ns	 8098380 B/op	   85095 allocs/op
+BenchmarkLocalRunHistoryPage/rows-1000-12        	      40	  15749267 ns/op	  15647000 p50-ns	  16246541 p95-ns	 8099114 B/op	   85096 allocs/op
+BenchmarkLocalRunHistoryPage/rows-1000-12        	      40	  15781766 ns/op	  15733000 p50-ns	  16354333 p95-ns	 8097753 B/op	   85094 allocs/op
+BenchmarkLocalRunHistoryPage/rows-1000-12        	      40	  15776938 ns/op	  15730250 p50-ns	  16163166 p95-ns	 8100473 B/op	   85098 allocs/op
+BenchmarkLocalRunHistoryPage/rows-10000-12       	      40	 168751089 ns/op	 168798750 p50-ns	 169712292 p95-ns	91056161 B/op	  850333 allocs/op
+BenchmarkLocalRunHistoryPage/rows-10000-12       	      40	 171882970 ns/op	 171830542 p50-ns	 173355458 p95-ns	91051992 B/op	  850327 allocs/op
+BenchmarkLocalRunHistoryPage/rows-10000-12       	      40	 172470324 ns/op	 172572416 p50-ns	 173908375 p95-ns	91055578 B/op	  850331 allocs/op
+BenchmarkLocalRunHistoryPage/rows-10000-12       	      40	 176047135 ns/op	 172642541 p50-ns	 178328833 p95-ns	91052210 B/op	  850327 allocs/op
+BenchmarkLocalRunHistoryPage/rows-10000-12       	      40	 173142444 ns/op	 173194833 p50-ns	 174024875 p95-ns	91055286 B/op	  850332 allocs/op
+PASS
+ok  	tosub2-go-port/internal/replenish	43.541s

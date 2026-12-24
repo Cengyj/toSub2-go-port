@@ -1,0 +1,206 @@
+--- a/internal/replenish/run_groups.go
++++ b/internal/replenish/run_groups.go
+@@ -53,20 +53,26 @@
+ 	return sum
+ }
+ 
++func firstRunName(names string) runName {
++	return runName(names[:runNamePrefix+int(names[1])])
++}
++
+ func (g *runGroup) entries(yield func(int, runName) bool) {
+ 	names := g.names.String()
+ 	for i := 0; len(names) > 0; i++ {
+-		n := runNamePrefix + int(names[1])
+-		if !yield(i, runName(names[:n])) {
++		name := firstRunName(names)
++		if !yield(i, name) {
+ 			return
+ 		}
+-		names = names[n:]
++		names = names[len(name):]
+ 	}
+ }
+ 
+ type runWalk struct {
+ 	service         *Service // only for this read, never part of the shared index
+-	coldJournal     func(runName, *Run) (privatefile.Version, error)
++	coldJournal     func(context.Context, runName, string, *Run) (privatefile.Version, error)
++	tryOverlap      bool
++	overlap         bool
+ 	groups          [runGroups]runGroup
+ 	stamps          [runGroups]runGroupStamp
+ 	total           int
+@@ -127,6 +133,9 @@
+ 	w.sign(g, runName(g.names.String()[start:]), v.Version)
+ 	stamp.bytes = g.names.Len()
+ 	stamp.count++
++	if v.Size <= 0 || v.Size > 8<<10 {
++		w.tryOverlap = false
++	}
+ 	stamp.volatile = stamp.volatile || v.Inode == 0
+ 	w.total++
+ }
+@@ -139,6 +148,10 @@
+ 		g.hash.Reset()
+ 	}
+ 	r := &w.row
++	var rest string
++	if w.overlap {
++		rest = g.names.String()
++	}
+ 	for j, name := range g.entries {
+ 		if err := ctx.Err(); err != nil {
+ 			return err
+@@ -147,7 +160,10 @@
+ 		var version privatefile.Version
+ 		var size int64
+ 		if w.coldJournal != nil {
+-			v, err := w.coldJournal(name, r)
++			if rest != "" {
++				rest = rest[len(name):]
++			}
++			v, err := w.coldJournal(ctx, name, rest, r)
+ 			if err != nil {
+ 				return err
+ 			}
+@@ -183,6 +199,11 @@
+ func (s *Service) refreshRunGroups(ctx context.Context, w *runWalk, old *runIndex) (changed, reorder bool, err error) {
+ 	w.service = s
+ 	var order []byte
++	var sample time.Time
++	var sampled int
++	if w.coldJournal != nil && w.tryOverlap && w.total >= 64<<10 {
++		sample = time.Now()
++	}
+ 	changed, reorder = old == nil, old == nil
+ 	for i := range w.groups {
+ 		g, stamp := &w.groups[i], &w.stamps[i]
+@@ -237,6 +258,14 @@
+ 		// Compare just the ordering inputs: a new receipt at the same time
+ 		// changes the group but does not require a full time sort.
+ 		stamp.order = sha256.Sum256(order)
++		// Decide once, at a verified group boundary. No extra trial reads.
++		if !sample.IsZero() {
++			sampled += stamp.count
++			if sampled >= 4096 {
++				w.overlap = time.Since(sample) >= time.Duration(sampled)*60*time.Microsecond
++				sample = time.Time{}
++			}
++		}
+ 		if old == nil || old.groups[i].order != stamp.order {
+ 			reorder = true
+ 		}
+--- a/internal/replenish/run_index.go
++++ b/internal/replenish/run_index.go
+@@ -289,7 +289,7 @@
+ 				return nil, 0, err
+ 			}
+ 		}
+-		view, err := s.observeRunTarget(ctx, i, &runWalk{query: id, keep: keep})
++		view, err := s.observeRunTarget(ctx, i, &runWalk{query: id, keep: keep, tryOverlap: page == 1 && id == ""})
+ 		if err != nil {
+ 			return nil, 0, err
+ 		}
+--- a/internal/replenish/run_version_darwin.go
++++ b/internal/replenish/run_version_darwin.go
+@@ -34,6 +34,9 @@
+ 	return privatefile.DirectoryChangeTimeDiffers(before, after)
+ }
+ 
++// Only one extra leaf descriptor anywhere in the process, with no waiters.
++var runOverlapSlot = make(chan struct{}, 1)
++
+ // The walk inspected each link. ReadVersionAt opens a single leaf without
+ // following replacements, verifies mode, size, EOF and the descriptor on
+ // both sides of strict decoding. readGroup then checks the full version
+@@ -43,13 +46,71 @@
+ 	if err != nil {
+ 		return nil
+ 	}
+-	var scratch []byte
+-	w.coldJournal = func(name runName, r *Run) (privatefile.Version, error) {
+-		v, err := privatefile.ReadVersionAt(dir, name.file(), nil, maxMetadataSize, &scratch, func(data []byte) error {
++	read := func(name runName, r *Run, limit int, buf *[]byte) (privatefile.Version, error) {
++		return privatefile.ReadVersionAt(dir, name.file(), nil, limit, buf, func(data []byte) error {
+ 			return decodeJournal(data, name.target(), name.id(), r)
+ 		})
+-		if cap(scratch) > 64<<10 {
+-			scratch = nil
++	}
++	type leaf struct {
++		row Run
++		v   privatefile.Version
++		err error
++	}
++	var jobs chan runName
++	var done chan leaf
++	var pending runName
++	var scratch []byte
++	w.coldJournal = func(ctx context.Context, name runName, rest string, r *Run) (privatefile.Version, error) {
++		if w.overlap && jobs == nil && rest != "" {
++			select {
++			case runOverlapSlot <- struct{}{}:
++				jobs, done = make(chan runName, 1), make(chan leaf, 1)
++				stop := ctx.Done()
++				go func() {
++					defer close(done)
++					var spare []byte
++					var next leaf
++					for n := range jobs {
++						next = leaf{}
++						select {
++						case <-stop:
++							next.err = context.Canceled
++						default:
++							next.v, next.err = read(n, &next.row, 8<<10, &spare)
++						}
++						done <- next
++					}
++				}()
++			default:
++				w.overlap = false
++			}
++		}
++		var v privatefile.Version
++		var err error
++		if pending != "" {
++			result := <-done
++			if err := ctx.Err(); err != nil {
++				return privatefile.Version{}, err
++			}
++			if pending != name {
++				return privatefile.Version{}, errRunRetry
++			}
++			pending = ""
++			v, err, *r = result.v, result.err, result.row
++			// A size beyond the helper's bound contradicts enumeration.
++			// Never relax the ordinary limit or accept a failed decode.
++			if err != nil && !errors.Is(err, ErrStorage) && !errors.Is(err, privatefile.ErrPermissions) {
++				return privatefile.Version{}, errRunRetry
++			}
++		} else {
++			if jobs != nil && rest != "" {
++				pending = firstRunName(rest)
++				jobs <- pending
++			}
++			v, err = read(name, r, maxMetadataSize, &scratch)
++			if cap(scratch) > 64<<10 {
++				scratch = nil
++			}
+ 		}
+ 		if errors.Is(err, privatefile.ErrBulkUnsupported) {
+ 			return privatefile.Version{}, errRunRetry
+@@ -61,6 +122,12 @@
+ 	}
+ 	return func() {
+ 		w.coldJournal = nil
++		if jobs != nil {
++			close(jobs)
++			for range done { // Join even on a failed first item or cancellation.
++			}
++			<-runOverlapSlot
++		}
+ 		dir.Close()
+ 	}
+ }

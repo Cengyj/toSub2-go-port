@@ -1,0 +1,52 @@
+File: profile.test
+Type: alloc_objects
+Time: 2026-12-19 21:52:42 UTC
+Showing nodes accounting for 631558, 90.97% of 694234 total
+Dropped 258 nodes (cum <= 3471)
+Showing top 45 nodes out of 90
+      flat  flat%   sum%        cum   cum%
+       612 0.088% 0.088%     627453 90.38%  tosub2-go-port/internal/accountlock.DirectoryIdentity
+         0     0% 0.088%     607301 87.48%  tosub2-go-port/internal/accountlock.existingDirectoryIdentity
+         0     0% 0.088%     540688 77.88%  testing.tRunner
+         0     0% 0.088%     540688 77.88%  tosub2-go-port/internal/replenish.TestInventoryAuditSoak
+        61 0.0088% 0.097%     535352 77.11%  tosub2-go-port/internal/replenish.soakSchedule
+       397 0.057%  0.15%     386782 55.71%  tosub2-go-port/internal/replenish.(*Service).lock
+       278  0.04%  0.19%     309261 44.55%  tosub2-go-port/internal/replenish.(*Service).run
+         0     0%  0.19%     307282 44.26%  os.ReadDir
+    148636 21.41% 21.60%     295014 42.49%  os.(*File).readdir
+         0     0% 21.60%     293884 42.33%  os.(*File).ReadDir
+     83828 12.07% 33.68%     264167 38.05%  os.(*unixDirent).Info
+         0     0% 33.68%     253845 36.56%  tosub2-go-port/internal/replenish.(*Service).runScheduled
+         0     0% 33.68%     207459 29.88%  os.Lstat
+    101068 14.56% 48.24%     207459 29.88%  os.lstatNolog
+         0     0% 48.24%     153519 22.11%  sync.(*WaitGroup).Go.func1
+         0     0% 48.24%     153519 22.11%  tosub2-go-port/internal/replenish.(*Service).Start.func1
+         0     0% 48.24%     153519 22.11%  tosub2-go-port/internal/replenish.(*Service).loop
+         0     0% 48.24%     147019 21.18%  tosub2-go-port/internal/maintenance.AcquireTask
+         0     0% 48.24%     146664 21.13%  tosub2-go-port/internal/maintenance.workLease
+    146378 21.08% 69.32%     146378 21.08%  os.newUnixDirent
+         0     0% 69.32%     143339 20.65%  tosub2-go-port/internal/maintenance.rootIdentity (inline)
+         0     0% 69.32%     118425 17.06%  os.ignoringEINTR (inline)
+         0     0% 69.32%     118425 17.06%  syscall.BytePtrFromString (inline)
+    118425 17.06% 86.38%     118425 17.06%  syscall.ByteSliceFromString
+         0     0% 86.38%     115644 16.66%  tosub2-go-port/internal/replenish.(*Service).SelectAutomaticTarget
+         0     0% 86.38%     112460 16.20%  tosub2-go-port/internal/replenish.soakOpen
+         0     0% 86.38%     111086 16.00%  tosub2-go-port/internal/inventory.New
+       123 0.018% 86.40%     110958 15.98%  tosub2-go-port/internal/inventory.NewMetadata
+         0     0% 86.40%     106391 15.32%  os.lstatNolog.func1 (inline)
+         0     0% 86.40%     106391 15.32%  syscall.Lstat
+         0     0% 86.40%      92342 13.30%  tosub2-go-port/internal/replenish.soakRelease
+         0     0% 86.40%      77789 11.21%  tosub2-go-port/internal/replenish.(*Service).waitForLock
+         0     0% 86.40%      58919  8.49%  tosub2-go-port/internal/replenish.(*Service).Act
+        18 0.0026% 86.40%      42431  6.11%  tosub2-go-port/internal/replenish.(*Service).Save
+     20313  2.93% 89.33%      20313  2.93%  os.newFile
+         0     0% 89.33%      18386  2.65%  path/filepath.EvalSymlinks
+         0     0% 89.33%      18386  2.65%  path/filepath.evalSymlinks (inline)
+      8932  1.29% 90.61%      18386  2.65%  path/filepath.walkSymlinks
+         0     0% 90.61%      16053  2.31%  tosub2-go-port/internal/accountlock.acquireIdentity
+         0     0% 90.61%      15886  2.29%  os.OpenFile
+         0     0% 90.61%      15886  2.29%  os.openFileNolog
+         0     0% 90.61%      15042  2.17%  tosub2-go-port/internal/replenish.commitEncoded
+         0     0% 90.61%      14979  2.16%  tosub2-go-port/internal/accountlock.directoryIdentityComponent
+         0     0% 90.61%      14648  2.11%  tosub2-go-port/internal/replenish.encodeAndCommit
+      2489  0.36% 90.97%      14105  2.03%  tosub2-go-port/internal/accountlock.acquireMode

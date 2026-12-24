@@ -1,0 +1,86 @@
+package replenish
+
+import (
+	"bytes"
+	"fmt"
+	"testing"
+	"time"
+)
+
+// Individual phases only. A second walk with a counting visitor is a control
+// for the cost of reading all attributes. Do not add its time to the others.
+func BenchmarkSyntheticHistoryStages(b *testing.B) {
+	for _, n := range []int{10000, 16384} {
+		b.Run(fmt.Sprintf("rows-%d", n), func(b *testing.B) {
+			const target = "sub2api"
+			_, s := seedHistoryPaths(b, n)
+			if _, total, err := s.Runs(target, "", 1, 15); err != nil || total != n {
+				b.Fatal(total, err)
+			}
+			old := s.history[target]
+			if old == nil {
+				b.Fatal("requires native file versions")
+			}
+			ctx, dir := b.Context(), s.runDir(target)
+			steps := []string{"seal", "enumerate-sign", "groups", "ranks", "bodies", "control-enumerate"}
+			samples := map[string][]int64{}
+			for _, k := range steps {
+				samples[k] = make([]int64, 0, 80)
+			}
+			for b.Loop() {
+				start := time.Now()
+				if !old.valid(target) {
+					b.Fatal("invalid warm index")
+				}
+				t1 := time.Now()
+				w := new(runWalk)
+				err := walkRunFiles(ctx, dir, func(name []byte, v runVersion) error {
+					if err := ctx.Err(); err != nil {
+						return err
+					}
+					if base, ok := bytes.CutSuffix(name, []byte(".json")); ok && ValidID(string(base)) {
+						w.add(old, 1, name, v)
+					}
+					return nil
+				})
+				t2 := time.Now()
+				if err != nil || w.total != n {
+					b.Fatal(w.total, err)
+				}
+				changed, reorder, err := s.refreshRunGroups(ctx, w, old)
+				t3 := time.Now()
+				if err != nil || changed || reorder {
+					b.Fatal("cold group", err)
+				}
+				keys := w.samePage(old, 0, 15)
+				t4 := time.Now()
+				for _, k := range keys {
+					r, err := s.readRunContext(ctx, k.name.target(), k.name.id())
+					if err != nil || !r.At.Equal(k.at) || r.OperationID != k.name.id() {
+						b.Fatal("mismatched row", err)
+					}
+				}
+				t5 := time.Now()
+				seen := 0
+				err = walkRunFiles(ctx, dir, func(name []byte, v runVersion) error {
+					if len(name) == 0 || v.Inode == 0 {
+						b.Fatal("missing attributes")
+					}
+					seen++
+					return nil
+				})
+				t6 := time.Now()
+				if err != nil || seen != n || len(keys) != 15 {
+					b.Fatal(seen, err)
+				}
+				instants := [...]time.Time{start, t1, t2, t3, t4, t5, t6}
+				for i, k := range steps {
+					samples[k] = append(samples[k], instants[i+1].Sub(instants[i]).Nanoseconds())
+				}
+			}
+			for _, k := range steps {
+				historyQuantiles(b, samples[k], k+"-")
+			}
+		})
+	}
+}

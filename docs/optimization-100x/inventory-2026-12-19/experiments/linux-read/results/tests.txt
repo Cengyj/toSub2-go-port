@@ -1,0 +1,60 @@
+=== RUN   TestStateReadRechecksEveryAncestor
+--- PASS: TestStateReadRechecksEveryAncestor (0.00s)
+=== RUN   TestLegacyDeniedUploadRechecksReceiptOnWarmReads
+--- PASS: TestLegacyDeniedUploadRechecksReceiptOnWarmReads (0.00s)
+=== RUN   TestPublicInventoryListInvalidationAndFallback
+--- PASS: TestPublicInventoryListInvalidationAndFallback (0.01s)
+=== RUN   TestPublicInventoryListConcurrentPublication
+--- PASS: TestPublicInventoryListConcurrentPublication (0.02s)
+=== RUN   TestInventoryCacheDropsRetiredDirectory
+--- PASS: TestInventoryCacheDropsRetiredDirectory (0.00s)
+=== RUN   TestPublicInventoryListSearchAndPageParity
+--- PASS: TestPublicInventoryListSearchAndPageParity (0.29s)
+=== RUN   TestPublicInventoryListOrderedWindow
+--- PASS: TestPublicInventoryListOrderedWindow (0.03s)
+=== RUN   TestPublicInventoryListOwnsMixedSizeRows
+--- PASS: TestPublicInventoryListOwnsMixedSizeRows (0.00s)
+=== RUN   TestPublicInventoryListReadLimitAndRecovery
+--- PASS: TestPublicInventoryListReadLimitAndRecovery (0.01s)
+=== RUN   TestPublicInventoryListKeepsCountsOrderAndDetails
+--- PASS: TestPublicInventoryListKeepsCountsOrderAndDetails (0.01s)
+=== RUN   TestPublicInventoryListRejectsDamagedCachedRecord
+--- PASS: TestPublicInventoryListRejectsDamagedCachedRecord (0.00s)
+PASS
+=== RUN   TestLinuxVersionRefusesAmbiguousTimestampTicks
+--- PASS: TestLinuxVersionRefusesAmbiguousTimestampTicks (0.00s)
+=== RUN   TestLinuxVersionLookupParity
+--- PASS: TestLinuxVersionLookupParity (1.11s)
+PASS
+=== RUN   TestRunHistoryFallbackRejectsContinuousChanges
+--- PASS: TestRunHistoryFallbackRejectsContinuousChanges (0.02s)
+=== RUN   TestRunHistoryFallbackRestoredDirectoryTime
+--- PASS: TestRunHistoryFallbackRestoredDirectoryTime (0.00s)
+=== RUN   TestRunHistoryPagesAndOwnership
+--- PASS: TestRunHistoryPagesAndOwnership (0.03s)
+=== RUN   TestRunHistoryEqualTimes
+    run_history_test.go:199: first page under the original time-only comparator: [cpa/local-00000051 cpa/local-00000003 sub2api/local-00000055 sub2api/local-00000047 sub2api/local-00000043 cpa/local-00000015 sub2api/local-00000035 sub2api/local-00000031 sub2api/local-00000023 cpa/local-00000027 sub2api/local-00000019 sub2api/local-00000011 sub2api/local-00000007 cpa/local-00000039 sub2api/local-00000034]
+--- PASS: TestRunHistoryEqualTimes (0.00s)
+=== RUN   TestRunHistoryRechecksEveryJournal
+--- PASS: TestRunHistoryRechecksEveryJournal (0.00s)
+=== RUN   TestRunHistoryActiveInterruptedAndFinished
+--- PASS: TestRunHistoryActiveInterruptedAndFinished (0.00s)
+=== RUN   TestRunHistoryMalformedRows
+--- PASS: TestRunHistoryMalformedRows (0.00s)
+=== RUN   TestRunHistoryCancelBeforeAndDuringScan
+--- PASS: TestRunHistoryCancelBeforeAndDuringScan (0.00s)
+=== RUN   TestRunHistoryCrossProcess
+--- PASS: TestRunHistoryCrossProcess (0.00s)
+=== RUN   TestRunHistoryConcurrentReadersAndReplacement
+--- PASS: TestRunHistoryConcurrentReadersAndReplacement (0.02s)
+=== RUN   TestRunHistoryWarmIndexRefusesUnsafeSubstitution
+--- PASS: TestRunHistoryWarmIndexRefusesUnsafeSubstitution (0.00s)
+=== RUN   TestRunHistoryAtomicReplacementDuringEnumeration
+--- PASS: TestRunHistoryAtomicReplacementDuringEnumeration (0.00s)
+=== RUN   TestRunHistoryGroupRefresh
+--- PASS: TestRunHistoryGroupRefresh (0.28s)
+=== RUN   TestLinuxRunNameOrder
+--- PASS: TestLinuxRunNameOrder (0.00s)
+=== RUN   TestRunHistoryPartialOrderQueries
+--- PASS: TestRunHistoryPartialOrderQueries (1.02s)
+PASS

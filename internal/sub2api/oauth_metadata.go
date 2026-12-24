@@ -11,17 +11,11 @@ import (
 // claims. Sub2API may already have enriched these fields, so explicit values
 // take precedence. The tokens themselves are never logged or returned.
 func normalizeOAuthAuthorization(credentials, extra map[string]any) error {
-	if err := protocol.ValidateOAuthExportIdentity(credentials, extra, ""); err != nil {
-		return err
-	}
-	client, err := oauthClientID(credentials, extra)
+	claims, err := protocol.InspectCodexExport(credentials, extra, "")
 	if err != nil {
 		return err
 	}
-	metadata := protocol.ExtractOAuthTokenMetadata(protocol.TokenSet{
-		AccessToken: stringValue(credentials["access_token"]),
-		IDToken:     stringValue(credentials["id_token"]),
-	})
+	metadata := claims.Metadata
 	for field, value := range map[string]string{
 		"chatgpt_account_id": metadata.ChatGPTAccountID,
 		"chatgpt_user_id":    metadata.ChatGPTUserID,
@@ -46,10 +40,14 @@ func normalizeOAuthAuthorization(credentials, extra map[string]any) error {
 	if metadata.ExpiresAt > 0 && (credentials["expires_at"] == nil || credentials["expires_at"] == "") {
 		credentials["expires_at"] = metadata.ExpiresAt
 	}
+	// Only copy a client explicitly present in an older export. Opaque
+	// legacy credentials with no client evidence remain unspecified.
+	client := strings.TrimSpace(stringValue(credentials["client_id"]))
+	if client == "" {
+		client = strings.TrimSpace(stringValue(extra["client_id"]))
+	}
 	if client != "" {
-		credentials["client_id"] = client
-		protocol.ApplyBPSCredentialSettings(credentials, client)
-		applyOAuthClientMetadata(extra, client)
+		credentials["client_id"], extra["client_id"] = client, client
 	}
 	return nil
 }
@@ -61,16 +59,6 @@ func subscriptionClaimsMatchExport(credentials, extra map[string]any, metadata p
 	exported := accountplan.FromExplicitAccount(map[string]any{"credentials": credentials, "extra": extra})
 	claimed := accountplan.Normalize(metadata.PlanType)
 	return exported == "unknown" || claimed == "unknown" || exported == claimed
-}
-
-func applyOAuthClientMetadata(extra map[string]any, client string) {
-	client = strings.TrimSpace(client)
-	if client == "" {
-		return
-	}
-	extra["client_id"] = client
-	extra["openai_excel_bps"] = client == protocol.DefaultBPSClientID
-	protocol.ApplyBPSSettings(extra, client)
 }
 
 func oauthAccountID(credentials, extra map[string]any) string {

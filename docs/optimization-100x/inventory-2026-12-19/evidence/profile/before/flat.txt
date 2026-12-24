@@ -1,0 +1,68 @@
+File: console.test
+Type: cpu
+Time: 2026-12-19 19:08:40 UTC
+Duration: 65.70s, Total samples = 51.03s (77.67%)
+Showing nodes accounting for 49.68s, 97.35% of 51.03s total
+Dropped 189 nodes (cum <= 0.26s)
+Showing top 60 nodes out of 76
+      flat  flat%   sum%        cum   cum%
+    16.01s 31.37% 31.37%     35.17s 68.92%  tosub2-go-port/internal/inventoryremote.CandidateConflict
+    13.06s 25.59% 56.97%     13.08s 25.63%  strings.EqualFold
+     8.14s 15.95% 72.92%     43.42s 85.09%  tosub2-go-port/internal/replenish.(*Run).candidates
+     6.05s 11.86% 84.77%      6.05s 11.86%  runtime.memequal
+     4.17s  8.17% 92.95%      4.17s  8.17%  syscall.rawsyscalln
+     1.67s  3.27% 96.22%      1.68s  3.29%  runtime.pthread_cond_signal
+     0.37s  0.73% 96.94%      0.37s  0.73%  syscall.Syscall6
+     0.14s  0.27% 97.22%      0.41s   0.8%  runtime.scanObject
+     0.02s 0.039% 97.26%      0.64s  1.25%  tosub2-go-port/internal/inventory.(*Repository).List
+     0.01s  0.02% 97.28%      0.80s  1.57%  runtime.gcDrain
+     0.01s  0.02% 97.30%      1.75s  3.43%  runtime.notewakeup
+     0.01s  0.02% 97.32%      1.74s  3.41%  runtime.semawakeup
+     0.01s  0.02% 97.33%      1.78s  3.49%  runtime.startm
+     0.01s  0.02% 97.35%      1.84s  3.61%  runtime.wakep
+         0     0% 97.35%      0.56s  1.10%  internal/poll.(*FD).Read
+         0     0% 97.35%      0.56s  1.10%  internal/poll.ignoringEINTRIO (inline)
+         0     0% 97.35%      0.56s  1.10%  io.(*LimitedReader).Read
+         0     0% 97.35%      0.56s  1.10%  io.ReadAll
+         0     0% 97.35%     48.13s 94.32%  net/http.(*conn).serve
+         0     0% 97.35%     48.13s 94.32%  net/http.HandlerFunc.ServeHTTP
+         0     0% 97.35%     48.13s 94.32%  net/http.serverHandler.ServeHTTP
+         0     0% 97.35%      0.56s  1.10%  os.(*File).Read
+         0     0% 97.35%      0.56s  1.10%  os.(*File).read (inline)
+         0     0% 97.35%      1.56s  3.06%  os.Lstat
+         0     0% 97.35%      1.73s  3.39%  os.Open
+         0     0% 97.35%      1.73s  3.39%  os.OpenFile
+         0     0% 97.35%      3.29s  6.45%  os.ignoringEINTR (inline)
+         0     0% 97.35%      1.56s  3.06%  os.lstatNolog
+         0     0% 97.35%      1.56s  3.06%  os.lstatNolog.func1 (inline)
+         0     0% 97.35%      1.73s  3.39%  os.open (inline)
+         0     0% 97.35%      1.73s  3.39%  os.openFileNolog
+         0     0% 97.35%      1.73s  3.39%  os.openFileNolog.func1 (inline)
+         0     0% 97.35%      0.69s  1.35%  runtime.gcBgMarkWorker
+         0     0% 97.35%      0.80s  1.57%  runtime.gcBgMarkWorker.func2
+         0     0% 97.35%      0.26s  0.51%  runtime.gcDrainMarkWorkerDedicated (inline)
+         0     0% 97.35%      0.54s  1.06%  runtime.gcDrainMarkWorkerIdle (inline)
+         0     0% 97.35%      1.84s  3.61%  runtime.gopreempt_m (inline)
+         0     0% 97.35%      1.86s  3.64%  runtime.goschedImpl
+         0     0% 97.35%      1.83s  3.59%  runtime.morestack
+         0     0% 97.35%      1.84s  3.61%  runtime.newstack
+         0     0% 97.35%      0.95s  1.86%  runtime.systemstack
+         0     0% 97.35%      1.56s  3.06%  syscall.Lstat
+         0     0% 97.35%      1.73s  3.39%  syscall.Open
+         0     0% 97.35%      0.56s  1.10%  syscall.Read (inline)
+         0     0% 97.35%      0.56s  1.10%  syscall.read
+         0     0% 97.35%      4.17s  8.17%  syscall.syscall
+         0     0% 97.35%      4.17s  8.17%  syscall.syscalln
+         0     0% 97.35%     48.13s 94.32%  tosub2-go-port/internal/console.(*Server).api
+         0     0% 97.35%     48.13s 94.32%  tosub2-go-port/internal/console.(*Server).handle
+         0     0% 97.35%     48.13s 94.32%  tosub2-go-port/internal/console.(*Server).inventoryAPI
+         0     0% 97.35%      1.99s  3.90%  tosub2-go-port/internal/console.sendRunHistory
+         0     0% 97.35%      0.28s  0.55%  tosub2-go-port/internal/inventory.(*Repository).Snapshot (inline)
+         0     0% 97.35%      0.74s  1.45%  tosub2-go-port/internal/inventory.(*Repository).cachedRecord
+         0     0% 97.35%      0.28s  0.55%  tosub2-go-port/internal/inventory.(*Repository).scan
+         0     0% 97.35%      0.87s  1.70%  tosub2-go-port/internal/inventory.(*Repository).scanRecords
+         0     0% 97.35%     43.80s 85.83%  tosub2-go-port/internal/replenish.(*Service).Act
+         0     0% 97.35%      1.99s  3.90%  tosub2-go-port/internal/replenish.(*Service).RunsContext
+         0     0% 97.35%      1.70s  3.33%  tosub2-go-port/internal/replenish.(*Service).StatusContext
+         0     0% 97.35%      1.99s  3.90%  tosub2-go-port/internal/replenish.(*Service).indexedRuns
+         0     0% 97.35%      1.99s  3.90%  tosub2-go-port/internal/replenish.(*Service).indexedRuns.func1

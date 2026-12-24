@@ -1,0 +1,24 @@
+package PACKAGE
+
+import (
+	"encoding/json"
+	"os"
+	"testing"
+)
+
+// Write only numerical timing samples, after the loop has stopped and
+// before sorting. A legacy benchmark's 1x calibration is not a sample.
+func saveRoundSamples(b *testing.B, prefix string, data any) {
+	path := os.Getenv("TOSUB2_SAMPLE_FILE")
+	if b.N <= 1 || path == "" {
+		return
+	}
+	out, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
+	if err != nil {
+		b.Fatal(err)
+	}
+	err = json.NewEncoder(out).Encode(map[string]any{"case": b.Name(), "prefix": prefix, "n": b.N, "values": data})
+	if closeErr := out.Close(); err != nil || closeErr != nil {
+		b.Fatal(err, closeErr)
+	}
+}

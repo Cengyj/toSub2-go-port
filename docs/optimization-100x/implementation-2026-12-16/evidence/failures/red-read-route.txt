@@ -1,0 +1,7 @@
+=== RUN   TestRunHistoryHTTPAbandonedRead
+    run_read_test.go:19: abandoned /api/inventory/runs produced 110 bytes, status 503
+    run_read_test.go:19: abandoned /api/inventory/targets/sub2api produced 872 bytes, status 200
+--- FAIL: TestRunHistoryHTTPAbandonedRead (0.05s)
+FAIL
+FAIL	tosub2-go-port/internal/console	0.520s
+FAIL

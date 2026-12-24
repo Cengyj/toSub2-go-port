@@ -1,156 +1,55 @@
 package jobs
 
 import (
-	"encoding/json"
 	"errors"
-	"fmt"
-	"path/filepath"
-	"strings"
 
 	"tosub2-go-port/internal/protocol"
 )
 
 const (
-	AuthorizationMethodChatGPT = "chatgpt"
-	AuthorizationMethodBPS     = "bps"
+	AuthorizationMethodChatGPT = protocol.AuthorizationMethodChatGPT
+	// Display-only state for a retained account without a usable Codex grant.
+	AuthorizationMethodUnsupported = "unsupported"
 )
 
-var errUnknownAuthorizationClient = errors.New("无法识别账号的 OAuth client_id，请重新选择授权方式")
+var errUnknownAuthorizationClient = errors.New("不支持此授权，请重新登录获取 ChatGPT 授权")
 
-// NormalizeAuthorizationMethod keeps the authorization provider separate from
-// LoginMode, which describes password versus email-code authentication.
+// Omitted methods in older jobs use the default. Unknown values never do.
 func NormalizeAuthorizationMethod(method string) (string, error) {
-	switch method {
-	case "", AuthorizationMethodChatGPT:
-		return AuthorizationMethodChatGPT, nil
-	case AuthorizationMethodBPS:
-		return AuthorizationMethodBPS, nil
-	default:
-		return "", fmt.Errorf("authorizationMethod 必须为 chatgpt 或 bps")
+	if method != "" && method != AuthorizationMethodChatGPT {
+		return "", errUnknownAuthorizationClient
 	}
+	return AuthorizationMethodChatGPT, nil
 }
 
 func AuthorizationMethodForValues(current string, values map[string]any) (string, error) {
-	if value, exists := values["authorizationMethod"]; exists {
-		method, ok := value.(string)
-		if !ok {
-			return "", fmt.Errorf("authorizationMethod 必须为 chatgpt 或 bps")
-		}
-		return NormalizeAuthorizationMethod(method)
+	if value, exists := values["authorizationMethod"]; exists && value != AuthorizationMethodChatGPT {
+		return "", errUnknownAuthorizationClient
 	}
 	return NormalizeAuthorizationMethod(current)
 }
 
-// AuthorizationMethodForClientIdentity reads the actual grant identity. An
-// absent identity is distinct from the ChatGPT default; callers may retain an
-// explicitly selected provider when an older export has no client metadata.
-func AuthorizationMethodForClientIdentity(credentials, extra map[string]any) (string, error) {
-	read := func(values map[string]any) (string, error) {
-		value, exists := values["client_id"]
-		if !exists || value == nil {
-			return "", nil
-		}
-		client, ok := value.(string)
-		if !ok {
-			return "", fmt.Errorf("OAuth client_id 格式无效")
-		}
-		return strings.TrimSpace(client), nil
+// Only a new, user-initiated login can replace an unsupported authorization.
+// Editing metadata or retrying a previous operation cannot relabel it.
+func (j *Job) authorizationForOperation(operation string, values map[string]any, manual bool) (string, error) {
+	if operation == "relogin" && manual {
+		return AuthorizationMethodForValues("", values)
 	}
-	client, err := read(credentials)
-	if err != nil {
-		return "", err
-	}
-	compatibilityClient, err := read(extra)
-	if err != nil {
-		return "", err
-	}
-	if client != "" && compatibilityClient != "" && client != compatibilityClient {
-		return "", fmt.Errorf("账号的 OAuth client_id 信息冲突，请核实授权来源")
-	}
-	if client == "" {
-		client = compatibilityClient
-	}
-	switch client {
-	case "":
-		return "", nil
-	case protocol.DefaultBPSClientID:
-		return AuthorizationMethodBPS, nil
-	case protocol.DefaultCodexClientID:
-		return AuthorizationMethodChatGPT, nil
-	default:
+	if j.unsupportedOutput {
 		return "", errUnknownAuthorizationClient
 	}
+	return AuthorizationMethodForValues(j.AuthorizationMethod, values)
 }
 
-// The original ChatGPT CLI permits a custom Codex client. Discovery keeps
-// these artifacts accessible without changing the client stored in the grant.
-// Automatic remote repair uses the strict identity check above instead.
-func restoredMethodForClientIdentity(credentials, extra map[string]any) (string, error) {
-	method, err := AuthorizationMethodForClientIdentity(credentials, extra)
-	if errors.Is(err, errUnknownAuthorizationClient) {
-		return AuthorizationMethodChatGPT, nil
+// Return an empty method when the grant carries no client evidence, so
+// authorization-sensitive callers can require positive identification.
+func AuthorizationMethodForClientIdentity(credentials, extra map[string]any) (string, error) {
+	present, compatible := protocol.CodexOAuthClient(credentials, extra, nil, nil)
+	if !compatible {
+		return "", errUnknownAuthorizationClient
 	}
-	return method, err
-}
-
-func restoredAuthorizationMethod(root, id, email string, output, grantAvailable bool, resultID string) (string, error) {
-	method := ""
-	if output {
-		data, err := readPlanExport(filepath.Join(root, id, "sub2api-import-oauth.json"))
-		if err != nil {
-			return "", err
-		}
-		var document struct {
-			Accounts []struct {
-				Name        string         `json:"name"`
-				Credentials map[string]any `json:"credentials"`
-				Extra       map[string]any `json:"extra"`
-			} `json:"accounts"`
-		}
-		if err := json.Unmarshal(data, &document); err != nil {
-			return "", err
-		}
-		if len(document.Accounts) > 0 {
-			account := document.Accounts[0]
-			credentialEmail, _ := account.Credentials["email"].(string)
-			extraEmail, _ := account.Extra["email"].(string)
-			credentialEmail, extraEmail = strings.TrimSpace(credentialEmail), strings.TrimSpace(extraEmail)
-			if credentialEmail != "" && extraEmail != "" && !strings.EqualFold(credentialEmail, extraEmail) {
-				return "", fmt.Errorf("授权导出中的账号邮箱信息冲突")
-			}
-			accountEmail := credentialEmail
-			if accountEmail == "" {
-				accountEmail = extraEmail
-			}
-			if accountEmail == "" {
-				accountEmail = strings.TrimPrefix(strings.TrimSpace(account.Name), "oauth---")
-			}
-			if !strings.EqualFold(strings.TrimSpace(email), accountEmail) {
-				return "", fmt.Errorf("授权导出的账号邮箱与本地任务不一致")
-			}
-			method, err = restoredMethodForClientIdentity(account.Credentials, account.Extra)
-			if err != nil {
-				return "", err
-			}
-		}
+	if !present {
+		return "", nil
 	}
-	if grantAvailable {
-		grant, err := protocol.ReadSavedOAuthGrant(OAuthGrantPath(root, &Job{ID: id, OAuthResultID: resultID}))
-		if err != nil {
-			return "", err
-		}
-		if !strings.EqualFold(grant.Email, email) {
-			return "", fmt.Errorf("已取得令牌的账号与任务不一致")
-		}
-		grantMethod, err := NormalizeAuthorizationMethod(grant.AuthorizationMethod)
-		if err != nil {
-			return "", err
-		}
-		if method != "" && method != grantMethod {
-			return "", fmt.Errorf("授权导出与已取得令牌的授权方式不一致")
-		}
-		method = grantMethod
-	}
-
-	return NormalizeAuthorizationMethod(method)
+	return AuthorizationMethodChatGPT, nil
 }

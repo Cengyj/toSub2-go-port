@@ -1,0 +1,250 @@
+diff --git a/internal/inventory/scan_darwin.go b/internal/inventory/scan_darwin.go
+--- a/internal/inventory/scan_darwin.go
++++ b/internal/inventory/scan_darwin.go
+@@ -4,6 +4,7 @@
+ 	"context"
+ 	"errors"
+ 	"os"
++	"time"
+ 
+ 	"golang.org/x/sys/unix"
+ 
+@@ -31,9 +32,19 @@
+ 	r.cacheMu.RUnlock()
+ 	rows := make([]*record, 0, hint)
+ 	var buf []byte
++	var cold coldDirectory
++	defer cold.close()
+ 	err = privatefile.WalkVersions(ctx, f, func(name []byte, v privatefile.BulkVersion) error {
+ 		if err := ctx.Err(); err != nil {
+ 			return err
++		}
++		// If another walk also missed, settle the earlier read before
++		// looking up this item. A peer may have populated its cache.
++		if cold.helper != nil && coldScans.Load() != 1 {
++			if err := cold.join(ctx, r, &rows); err != nil {
++				return err
++			}
++			cold.stop()
+ 		}
+ 		// A matching key was validated as a lower-case hex ID when the file
+ 		// was decoded. A direct map lookup needs no copy of this borrowed name.
+@@ -43,6 +54,11 @@
+ 			cached := r.cache[string(name[:64])]
+ 			r.cacheMu.RUnlock()
+ 			if cached.version.Matches(v.Version) {
++				if cold.helper != nil {
++					if err := cold.join(ctx, r, &rows); err != nil {
++						return err
++					}
++				}
+ 				rows = append(rows, cached.record)
+ 				return nil
+ 			}
+@@ -50,14 +66,57 @@
+ 		filename := string(name)
+ 		id, err := scannedID(filename)
+ 		if err != nil || id == "" {
++			if first := cold.join(ctx, r, &rows); first != nil {
++				return first
++			}
+ 			return err
++		}
++		if a := cold.helper; a != nil {
++			switch {
++			case v.Size < 0 || v.Size > coldFileLimit:
++				if err := cold.join(ctx, r, &rows); err != nil {
++					return err
++				}
++			case a.name == "":
++				a.name, a.id, a.version = filename, id, v.Version
++				a.work <- struct{}{}
++				return nil
++			default:
++				// Only the second verified body may overlap its predecessor.
++				// Project both on the caller, preserving first-error order.
++				saved, err := readVerifiedRecord(ctx, f, filename, v.Version, &buf)
++				if first := cold.join(ctx, r, &rows); first != nil {
++					return first
++				}
++				if err != nil {
++					return err
++				}
++				row, err := r.projectItem(ctx, id, saved, v.Version)
++				if err == nil {
++					rows = append(rows, row)
++				}
++				return err
++			}
++		}
++		var start time.Time
++		if cold.sample(hint) {
++			start = time.Now()
+ 		}
+ 		row, err := r.readDirectoryItem(ctx, f, filename, id, v.Version, &buf)
+ 		if err == nil {
+ 			rows = append(rows, row)
++			if !start.IsZero() {
++				cold.observe(ctx, f, v.Size, time.Since(start))
++			}
+ 		}
+ 		return err
+ 	})
++	// Even a malformed next name or a failed next enumeration must not
++	// hide an earlier read error. Join before checking the directory fence.
++	if first := cold.join(ctx, r, &rows); first != nil {
++		err = first
++	}
++	cold.stop()
+ 	if ctx.Err() != nil {
+ 		return nil, ctx.Err()
+ 	}
+@@ -83,6 +142,14 @@
+ // replacement must never associate a different inode with the observed
+ // version. Discard the walk and revalidate the path if anything changed.
+ func (r *Repository) readDirectoryItem(ctx context.Context, dir *os.File, name, id string, expected privatefile.Version, buf *[]byte) (*record, error) {
++	saved, err := readVerifiedRecord(ctx, dir, name, expected, buf)
++	if err != nil {
++		return nil, err
++	}
++	return r.projectItem(ctx, id, saved, expected)
++}
++
++func readVerifiedRecord(ctx context.Context, dir *os.File, name string, expected privatefile.Version, buf *[]byte) (*record, error) {
+ 	if err := ctx.Err(); err != nil {
+ 		return nil, err
+ 	}
+@@ -99,5 +166,5 @@
+ 		}
+ 		return nil, ErrUnavailable
+ 	}
+-	return r.projectItem(ctx, id, &saved, expected)
++	return &saved, nil
+ }
+diff --git a/internal/inventory/cold_assist_darwin.go b/internal/inventory/cold_assist_darwin.go
+new file mode 100644
+--- /dev/null
++++ b/internal/inventory/cold_assist_darwin.go
+@@ -0,0 +1,122 @@
++package inventory
++
++import (
++	"context"
++	"os"
++	"runtime"
++	"sync/atomic"
++	"time"
++
++	"tosub2-go-port/internal/privatefile"
++)
++
++// Only a scan that registered the first miss in an idle process may
++// start a helper. It keeps its registration until the helper has exited.
++// Full hits never touch this counter. Other readers do not queue.
++var coldScans atomic.Int32
++
++const coldFileLimit = 16 << 10
++
++type coldDirectory struct {
++	misses int // 0 unregistered, -1 registered but serial
++	slow   int
++	helper *coldHelper
++}
++
++func (c *coldDirectory) sample(hint int) bool {
++	if c.misses == 0 {
++		if coldScans.Add(1) != 1 || hint != 0 || runtime.GOMAXPROCS(0) < 2 {
++			c.misses = -1
++		}
++	}
++	if c.misses < 0 {
++		return false
++	}
++	c.misses++
++	return c.misses > 14<<10 && c.misses%16 == 0
++}
++
++// Time actual small-record reads, including validation and projection.
++// Require at least 32 slow samples out of 128 in one 2,048-miss window.
++// Isolated stalls cannot arm the helper. No timing state crosses requests.
++func (c *coldDirectory) observe(ctx context.Context, dir *os.File, size int64, elapsed time.Duration) {
++	if size <= coldFileLimit && elapsed >= 50*time.Microsecond {
++		c.slow++
++	}
++	if c.misses%2048 != 0 {
++		return
++	}
++	slow := c.slow
++	c.slow = 0
++	if slow < 32 || coldScans.Load() != 1 || ctx.Err() != nil {
++		return
++	}
++	c.misses = -1
++	a := &coldHelper{work: make(chan struct{}), done: make(chan struct{})}
++	c.helper = a
++	go func() {
++		var buf []byte
++		defer func() {
++			// Keep panic handling on the caller's existing recovery path.
++			a.failure = recover()
++			clear(buf[:cap(buf)])
++			close(a.done)
++		}()
++		for range a.work {
++			a.saved, a.err = readVerifiedRecord(ctx, dir, a.name, a.version, &buf)
++			a.done <- struct{}{}
++		}
++	}()
++}
++
++// The two unbuffered handoffs transfer exclusive ownership of one result.
++// The worker never traverses the directory, projects a row or writes a cache.
++type coldHelper struct {
++	work, done chan struct{}
++	name, id   string
++	version    privatefile.Version
++	saved      *record
++	err        error
++	failure    any
++}
++
++func (c *coldDirectory) join(ctx context.Context, r *Repository, rows *[]*record) error {
++	a := c.helper
++	if a == nil || a.name == "" {
++		return nil
++	}
++	if _, ok := <-a.done; !ok {
++		if a.failure != nil {
++			panic(a.failure)
++		}
++		return ErrUnavailable
++	}
++	a.name = ""
++	if a.err != nil {
++		return a.err
++	}
++	row, err := r.projectItem(ctx, a.id, a.saved, a.version)
++	a.saved = nil
++	if err == nil {
++		*rows = append(*rows, row)
++	}
++	return err
++}
++
++func (c *coldDirectory) stop() {
++	if a := c.helper; a != nil {
++		close(a.work)
++		for range a.done {
++			// Drain an outstanding read even if the caller panicked.
++		}
++		c.helper = nil
++	}
++}
++
++func (c *coldDirectory) close() {
++	c.stop()
++	if c.misses != 0 {
++		coldScans.Add(-1)
++		c.misses = 0
++	}
++}

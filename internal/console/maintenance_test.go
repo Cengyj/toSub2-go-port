@@ -76,3 +76,46 @@ func TestMaintenanceHTTPClosesAdmissionAndDrainsExistingPrompt(t *testing.T) {
 		t.Fatal(w.Code, w.Body.String())
 	}
 }
+
+func TestMaintenanceDrainNeedsIdleSampleAndIdleLease(t *testing.T) {
+	s, _ := newMonitorTestServer(t)
+	c := s.maintenance
+	finish, err := c.Enter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer finish()
+	if err := c.Change(t.Context(), true, 0); err != nil {
+		t.Fatal(err)
+	}
+	s.applyMaintenance()
+
+	// The last admitted request can enqueue work and return after its
+	// destination's activity counter has already been sampled.
+	state := maintenanceStatus{Status: c.Status(), Jobs: s.jobs.ActivitySnapshot()}
+	finish()
+	if state.ActiveRequests != 1 || c.Status().ActiveRequests != 0 {
+		t.Fatal("expected a request to finish during the sample")
+	}
+	if drained, err := c.HoldDrained(state.locallyIdle()); drained || err != nil {
+		t.Fatal("busy snapshot declared drained", err)
+	}
+
+	// Conversely, a continuation may enter after a quiet first sample.
+	state.Status = c.Status()
+	resume, err := c.Continue()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resume()
+	if !state.locallyIdle() {
+		t.Fatal("new sample should be idle")
+	}
+	if drained, err := c.HoldDrained(state.locallyIdle()); drained || err != nil {
+		t.Fatal("active continuation declared drained", err)
+	}
+	resume()
+	if next := s.maintenanceStatus(); !next.Drained || next.ActiveRequests != 0 {
+		t.Fatal("maintenance did not drain after a fresh idle sample")
+	}
+}

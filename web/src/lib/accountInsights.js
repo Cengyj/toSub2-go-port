@@ -1,5 +1,6 @@
 import { describeExpiration } from "./accountExpiration.js";
 import { httpStatusTone } from "./accountHTTP.js";
+import { subjectSnapshot } from "./accountSubject.js";
 
 export function normalizeInsightSettings(value = {}) {
   if (!value || typeof value !== "object") value = {};
@@ -35,7 +36,7 @@ export function insightNeverQueried(snapshot) {
   if ([attempt.queryId, attempt.startedAt, attempt.finishedAt, attempt.errorCode, snapshot.lastSuccessAt, snapshot.nextAllowedAt].some(present)
     || present(attempt.httpStatus) && attempt.httpStatus !== 0
     || present(attempt.message) && attempt.message !== "当前授权尚未查询") return false;
-  if ([snapshot.usage, snapshot.bps, snapshot.subscription, snapshot.httpObservation].some(present)
+  if ([snapshot.usage, snapshot.subscription, snapshot.httpObservation].some(present)
     || !emptyList(snapshot.errors) || !emptyList(snapshot.attemptedComponents)) return false;
   if (snapshot.components != null && (!record(snapshot.components) || Object.keys(snapshot.components).length > 0)) return false;
   // Default never snapshots are stale and unpersisted by design. Those flags
@@ -94,7 +95,7 @@ export function insightSourceIsHistorical(snapshot, component) {
   return failed && !(Number.isFinite(observed) && Number.isFinite(started) && observed >= started);
 }
 
-const insightErrorSources = new Map([["usage", "Codex 额度"], ["bps", "BPS 模型权限"], ["subscription", "账号与订阅"], ["resetCredits", "额度重置券"], ["query", "查询任务"]]);
+const insightErrorSources = new Map([["usage", "Codex 额度"], ["subscription", "账号与订阅"], ["resetCredits", "额度重置券"], ["query", "查询任务"]]);
 
 function describePartialInsightSources(snapshot) {
   const started = Date.parse(snapshot.lastAttempt?.startedAt), finished = Date.parse(snapshot.lastAttempt?.finishedAt);
@@ -150,14 +151,13 @@ export function describeInsightSummary(snapshot, now = Date.now()) {
     label: "历史缓存不可读", tone: "warning", text: attempt.message || "历史查询缓存无法读取，请核对本地数据后重新查询。", observedAt: "", stale: true,
   };
   const windows = insightWindows(snapshot);
-  const observedAt = snapshot.usage?.observedAt || snapshot.bps?.observedAt || snapshot.subscription?.observedAt || "";
-  const source = snapshot.usage?.observedAt ? "usage" : snapshot.bps?.observedAt ? "bps" : "subscription";
+  const observedAt = snapshot.usage?.observedAt || snapshot.subscription?.observedAt || "";
+  const source = snapshot.usage?.observedAt ? "usage" : "subscription";
   const stale = insightSourceIsHistorical(snapshot, source);
   const knownWindow = windows.find(item => insightPercent(item.usedPercent) !== null);
   const resetPending = windows.some(window => window && describeInsightReset(window, now).pending);
   let label = snapshot.usage?.limitReached === true ? stale || resetPending ? "上次查询已用尽" : "当前额度已用尽"
     : knownWindow ? `Codex ${insightWindowLabel(knownWindow)}已用 ${knownWindow.usedPercent}%`
-    : snapshot.bps?.observedAt ? "BPS 权限信息已更新"
     : snapshot.usage?.observedAt ? "额度数值未知"
     : observedAt ? "账号查询信息已更新" : "尚未取得查询结果";
   const unpersistedAttempt = snapshot.persisted === false && Boolean(observedAt || attempt.finishedAt || ["success", "partial", "failed", "skipped", "cancelled", "canceled", "interrupted"].includes(attempt.status));
@@ -187,7 +187,7 @@ export function describeInsightSubmission(data = {}) {
 
 export function getInsightExpirationJob(job, snapshot) {
   const subscription = snapshot?.subscription;
-  if (!job || snapshot?.id !== job.id || snapshot.authorizationMethod !== job.authorizationMethod
+  if (!job || !insightSnapshotForJob(job, snapshot)
     || subscription?.identityVerified !== true || subscription.reported !== true) return job;
   const planCheckedAt = Date.parse(job.subscriptionPlanCheckedAt);
   const subscriptionObservedAt = Date.parse(subscription.observedAt);
@@ -206,7 +206,7 @@ export function getInsightExpirationJob(job, snapshot) {
 }
 
 export function insightSnapshotForJob(job, snapshot) {
-  return snapshot?.id === job?.id && snapshot.authorizationMethod === job.authorizationMethod ? snapshot : undefined;
+  return snapshot?.authorizationMethod === job?.authorizationMethod ? subjectSnapshot(job, snapshot) : undefined;
 }
 
 const insightErrorText = value => typeof value === "string" ? value.trim() : "";

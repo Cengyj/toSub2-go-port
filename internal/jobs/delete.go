@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 	"time"
 
 	"tosub2-go-port/internal/credentials"
@@ -53,16 +52,20 @@ func (m *Manager) DeleteAccounts(ctx context.Context, ids []string) (int, error)
 		}
 		targets = append(targets, id)
 		delete(m.restart, id)
+		delete(m.inputPreparing, id)
 		m.removePendingLocked(id)
 		if cancel, active := m.active[id]; active {
 			cancel.cancel()
 		} else if job.Status == StatusQueued {
+			interruptTOTPWorkflow(job, "流程已取消，后续步骤未执行")
 			job.Status = StatusCanceled
+			job.OperationStatus, job.OperationError = "canceled", ""
+			job.Prompt = "操作已取消"
 			now := time.Now().UTC()
 			job.UpdatedAt, job.FinishedAt = now, &now
 		}
 	}
-	m.persistLocked()
+	persistErr := m.persistLocked()
 	m.mu.Unlock()
 	defer func() {
 		m.mu.Lock()
@@ -71,6 +74,9 @@ func (m *Manager) DeleteAccounts(ctx context.Context, ids []string) (int, error)
 		}
 		m.mu.Unlock()
 	}()
+	if persistErr != nil {
+		return 0, &jobStageError{stage: ErrCancellationPersistence, cause: persistErr}
+	}
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -101,6 +107,19 @@ func (m *Manager) DeleteAccounts(ctx context.Context, ids []string) (int, error)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	directories := make([]accountDirectory, 0, len(targets))
+	for _, id := range targets {
+		dir, err := m.inspectAccountDirectory(id, m.jobs[id].Email, true)
+		if err != nil {
+			return 0, err
+		}
+		directories = append(directories, dir)
+	}
+	for _, id := range targets {
+		if err := m.archiveAutomaticChildLocked(m.jobs[id]); err != nil {
+			return 0, &jobStageError{stage: ErrAutomaticChildStorage, cause: err}
+		}
+	}
 	for _, email := range emails {
 		if m.vault != nil {
 			if err := credentials.DeleteContext(ctx, m.vault, email); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -108,12 +127,8 @@ func (m *Manager) DeleteAccounts(ctx context.Context, ids []string) (int, error)
 			}
 		}
 	}
-	for _, id := range targets {
-		if m.store != nil {
-			if err := os.RemoveAll(filepath.Join(m.store.Root, id)); err != nil {
-				return 0, errors.New("private job directory deletion failed")
-			}
-		}
+	if err := m.removeAccountDirectories(ctx, directories); err != nil {
+		return 0, err
 	}
 	for _, id := range targets {
 		delete(m.jobs, id)

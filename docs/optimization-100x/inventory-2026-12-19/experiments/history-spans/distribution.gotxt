@@ -1,0 +1,63 @@
+	if !warm || !historyVersions {
+		t.Fatal("choose history.first with a native reader")
+	}
+	read(s, target, "", 1, n, first)
+	// A cold directory walk may bypass readJournal. Count only verified warm requests.
+	seen := make(map[int]bool)
+	pages := []int{1}
+	for j := 0; j < 8; j++ {
+		// Within one old 32-span interval, then across its boundary.
+		pages = append(pages, 1+(4*j+1)*n/(32*size)+2, 1+(4*j+2)*n/(32*size))
+	}
+	pages = append(pages, 1+n/(2*size), (n+size-1)/size)
+	type tally struct {
+		Page, Opens, Bytes int
+	}
+	type stats struct {
+		Total, Split, IndexBytes int
+		Rows []tally
+	}
+	counts := stats{Total:n}
+	if split {
+		counts.Split = 1
+	}
+	stamps := make(map[string]*runIndex)
+	for _, which := range historyTargets {
+		if target != "" && target != which {
+			continue
+		}
+		idx := s.history[which]
+		if idx == nil || !idx.valid(which) || idx.large == nil || idx.large.ranges == nil {
+			t.Fatal("expected reusable range index", which)
+		}
+		bytes := int(historyFootprint(t,idx))
+		if bytes > 352 << 10 {
+			t.Fatal("oversize range index")
+		}
+		counts.IndexBytes += bytes
+		stamps[which]=idx
+	}
+	for _, page := range pages {
+		if seen[page] {
+			t.Fatal("duplicate page", page)
+		}
+		seen[page]=true
+		want := expected(n,page)
+		auditReads.Store(0)
+		auditReadBytes.Store(0)
+		read(s, target, "", page, n, want)
+		opens, total := int(auditReads.Load()), int(auditReadBytes.Load())
+		if opens < len(want) || total <= 0 {
+			t.Fatal("missing bodies")
+		}
+		for which,idx := range stamps {
+			if s.history[which]!=idx || !idx.valid(which) {
+				t.Fatal("index unexpectedly changed")
+			}
+		}
+		counts.Rows=append(counts.Rows,tally{page,opens,total})
+	}
+	data,err := json.Marshal(counts)
+	if err!=nil {t.Fatal(err)}
+	fmt.Printf("DISTRIBUTION %s\n",data)
+}

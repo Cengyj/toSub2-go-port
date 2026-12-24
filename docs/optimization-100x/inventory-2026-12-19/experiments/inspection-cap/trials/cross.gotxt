@@ -1,0 +1,145 @@
+package replenish
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+
+	"tosub2-go-port/internal/inventory"
+	"tosub2-go-port/internal/privatefile"
+)
+
+// The child runs this test only. It receives a private temporary directory
+// and a synthetic relative target name, never a configured service root.
+func TestAuditInspectionCross(t *testing.T) {
+	if root := os.Getenv("AUDIT_CROSS_TEMP"); root != "" {
+		target := os.Getenv("AUDIT_CROSS_TARGET")
+		if target != "cpa" && target != "sub2api" || !filepath.IsAbs(root) {
+			t.Fatal("bad child arguments")
+		}
+		marker, err := os.ReadFile(filepath.Join(root, "fixture-marker"))
+		if err != nil || string(marker) != "audit-only" {
+			t.Fatal("not our synthetic workspace")
+		}
+		s := auditInspectionService(t, root)
+		path := s.path(target, "auto-inspections")
+		data := auditReadIndexRaw(t, path)
+		replacement := bytes.ReplaceAll(data, []byte(`"generation":1`), []byte(`"generation":7`))
+		if bytes.Equal(replacement, data) || len(replacement) != len(data) {
+			t.Fatal("fixture did not generate an equal-size replacement")
+		}
+		info, err := os.Stat(path)
+		if err != nil || privatefile.Write(t.Context(), path, replacement) != nil || os.Chtimes(path, info.ModTime(), info.ModTime()) != nil {
+			t.Fatal("external replacement failed")
+		}
+		return
+	}
+	for _, target := range []string{"cpa", "sub2api"} {
+		t.Run(target, func(t *testing.T) {
+			root := t.TempDir()
+			s := auditInspectionService(t, root)
+			marker := filepath.Join(root, "fixture-marker")
+			if err := privatefile.Write(t.Context(), marker, []byte("audit-only")); err != nil {
+				t.Fatal(err)
+			}
+			stamp := time.Now().UTC().Truncate(time.Second).Add(-time.Minute + 123456789*time.Nanosecond)
+			c, items, o := auditInspectionFixture(target, 3, stamp)
+			path := s.path(target, "auto-inspections")
+			save := func(items []inventory.Item, scheduled bool) {
+				t.Helper()
+				obs := o
+				obs.Records = o.Records[:len(items)]
+				if err := s.recordInspections(t.Context(), target, c, items, obs, scheduled); err != nil {
+					t.Fatal("write", err)
+				}
+			}
+			equal := func() inspectionIndex {
+				t.Helper()
+				got, err := s.inspectionIndex(target)
+				want, coldErr := auditInspectionService(t, root).inspectionIndex(target)
+				if err != nil || coldErr != nil || !reflect.DeepEqual(got, want) {
+					t.Fatal("writer and new reader differ", err, coldErr)
+				}
+				return got
+			}
+			save(items[:2], false)
+			if _, ok := s.inspections.Load(target); ok {
+				t.Fatal("unrequested initial residency")
+			}
+			original := equal()
+			o.At = stamp.Add(time.Second)
+			save(items[:2], true)
+			bin, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			job := exec.CommandContext(t.Context(), bin, "-test.run=^TestAuditInspectionCross$", "-test.count=1")
+			job.Env = append(os.Environ(), "AUDIT_CROSS_TEMP="+root, "AUDIT_CROSS_TARGET="+target)
+			if output, err := job.CombinedOutput(); err != nil {
+				t.Fatalf("child: %v %s", err, output)
+			}
+			other := equal()
+			changed := items[0]
+			changed.Generation = 7
+			if other.lookup(changed).RemoteID == "" || other.lookup(items[0]).RemoteID != "" {
+				t.Fatal("child replacement did not win")
+			}
+			// Same key count, different generation. It may not inherit proof.
+			o.At = stamp.Add(2 * time.Second)
+			save(items[:2], true)
+			if got := equal(); got.lookup(items[0]).Generation != 1 || got.lookup(changed).RemoteID != "" {
+				t.Fatal("wrong generation")
+			}
+			// Retain one old ID-keyed entry alongside the new operation. The old
+			// time and malformed Unicode must normalize exactly as a normal read.
+			legacy := inspectionIndex{Schema: 1, Target: target, Items: maps.Clone(original.Items)}
+			e := legacy.lookup(items[1])
+			e.ScopeRevision = "legacy/replace"
+			legacy.Items[items[1].ID] = e
+			delete(legacy.Items, items[1].ID+"/"+items[1].OperationID)
+			raw, err := json.Marshal(legacy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw = bytes.ReplaceAll(raw, []byte("legacy/replace"), []byte("legacy/"+string([]byte{0xff})+`\ud800`))
+			raw = bytes.ReplaceAll(raw, []byte(`Z"`), []byte(`+00:00"`))
+			auditCopy(t, path, raw)
+			o.At = stamp.Add(3 * time.Second)
+			save(items[:1], true)
+			if got := equal(); len(got.Items) != 2 || got.lookup(items[1]).ScopeRevision != "legacy/��" {
+				t.Fatal("untouched historical entry changed")
+			}
+			o.At = stamp.Add(4 * time.Second)
+			save(items, true)
+			got := equal()
+			if len(got.Items) != 4 || got.lookup(items[2]).RemoteID == "" || got.Items[items[1].ID].ScopeRevision != "legacy/��" {
+				t.Fatal("legacy key or new entry lost")
+			}
+			// Simulate a caller holding a timestamp with a location and monotonic
+			// component, then an adapter carrying a non-minute time zone.
+			o.At = time.Now()
+			save(items, true)
+			equal()
+			o.At = time.Now().UTC().Add(time.Second)
+			for j := range o.Records {
+				o.Records[j].ObservedAt = o.At.In(time.FixedZone("fixture", 79))
+			}
+			save(items, true)
+			equal()
+			damaged := []byte(`{"schema":1,"target":"` + target + `","items":{"k":{},"\u006b":{}}}`)
+			auditCopy(t, path, damaged)
+			o.At = time.Now().UTC().Add(2 * time.Second)
+			if err := s.recordInspections(t.Context(), target, c, items, o, true); !errors.Is(err, ErrStorage) || !bytes.Equal(damaged, auditReadIndexRaw(t, path)) {
+				t.Fatal("damaged old data overwritten")
+			}
+			auditIndexLog(t, map[string]any{"case": "subprocess-and-normalization", "target": target, "result": "pass"})
+		})
+	}
+}

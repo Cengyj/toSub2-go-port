@@ -53,7 +53,14 @@ func writeDurable(ctx context.Context, path string, data []byte, ops durableOps)
 		return err
 	}
 	name := file.Name()
-	defer os.Remove(name)
+	published := false
+	defer func() {
+		// After replacement this name is free for a different writer,
+		// even if confirming the directory subsequently fails.
+		if !published {
+			_ = os.Remove(name)
+		}
+	}()
 	n, err := file.Write(data)
 	if err == nil && n != len(data) {
 		err = io.ErrShortWrite
@@ -73,6 +80,7 @@ func writeDurable(ctx context.Context, path string, data []byte, ops durableOps)
 	if err = ops.replace(name, path); err != nil {
 		return fmt.Errorf("replace private file: %w", err)
 	}
+	published = true
 	if err = ops.syncDir(dir); err != nil {
 		return fmt.Errorf("%w: %w", ErrDurabilityUncertain, err)
 	}

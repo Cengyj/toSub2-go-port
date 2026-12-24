@@ -1,0 +1,7 @@
+PEER target=cpa manual.running=false status.running=false last=B numbered=started blocked=true extra_journal=false
+WRITER target=cpa last_while_active=A B_readable=true last_when_idle=C remote_mutations=0
+PEER target=sub2api manual.running=false status.running=false last=B numbered=started blocked=true extra_journal=false
+WRITER target=sub2api last_while_active=A B_readable=true last_when_idle=C remote_mutations=0
+--- PASS: TestInventoryStatusAcrossProcesses (2.65s)
+PASS
+ok  	tosub2-go-port/internal/replenish	4.046s

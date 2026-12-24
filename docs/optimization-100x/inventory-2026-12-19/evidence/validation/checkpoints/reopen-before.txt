@@ -1,0 +1,5 @@
+    frontend_inventory_browser_test.go:31: inventory: virtual_ms=1075 wall_ms=2027
+    frontend_inventory_browser_test.go:31: inventory behavior: pending history stranded the lookup or allowed a write
+--- FAIL: TestFrontendInventoryInBrowser (2.09s)
+    --- FAIL: TestFrontendInventoryInBrowser/1280/light (2.05s)
+FAIL

@@ -1,0 +1,25 @@
+--- a/internal/replenish/run_ranges.go
++++ b/internal/replenish/run_ranges.go
+@@ -105,19 +105,13 @@
+ 	if order.byGroup == nil {
+ 		return nil
+ 	}
+-	missing := false
++	// Even a complete time stream can later overflow on a prepend.
++	// Preserve the already sorted boundaries, without duplicate labels.
++	ranges := new(runRanges)
+ 	var starts [runGroups]int
+ 	pos := 0
+ 	for i, g := range w.stamps {
+-		width, _, _ := runRangeShape(g.count, order.byGroup[i])
+-		missing = missing || width > 0
+ 		starts[i], pos = pos, pos+g.count
+-	}
+-	if !missing {
+-		return nil
+-	}
+-	ranges := new(runRanges)
+-	for i, g := range w.stamps {
+ 		ranges.byGroup[i] = newRunRangeIDs(g.count, order.byGroup[i])
+ 	}
+ 	groups := w.positionsByGroup()

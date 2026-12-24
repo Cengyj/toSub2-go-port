@@ -1,0 +1,82 @@
+--- a/run.py
++++ b/run.py
+@@ -99,0 +100,2 @@
++                        result["accessibility"]=[json.loads(x.split(" ",1)[1]) for x in completed.stdout.splitlines() if x.startswith("AXSUMMARY ")]
++                        if len(result["accessibility"])!=2 or any(data["articles"]!=4 for data in result["accessibility"]): raise SystemExit(completed.stdout)
+--- a/long.gotxt
++++ b/long.gotxt
+@@ -35,0 +36,71 @@
++			if key.name == "AX" {
++				var frames struct {
++					FrameTree struct {
++						ChildFrames []struct{ Frame struct{ ID string } }
++					}
++				}
++				if err := client.call(ctx, session, "Page.getFrameTree", nil, &frames); err != nil || len(frames.FrameTree.ChildFrames) != 1 {
++					key.done <- fmt.Errorf("fixture frame unavailable")
++					continue
++				}
++				type label struct{ Value string }
++				var tree struct {
++					Nodes []struct {
++						Ignored bool
++                        NodeID, ParentID string
++						Role, Name, Description label
++					}
++				}
++				options := map[string]any{"frameId": frames.FrameTree.ChildFrames[0].Frame.ID}
++				if err := client.call(ctx, session, "Accessibility.getFullAXTree", options, &tree); err != nil {
++					key.done <- err
++					continue
++				}
++				stats := map[string]int{"articles": 0, "dated_buttons": 0, "day_headings": 0, "day_regions": 0}
++				parent := make(map[string]string)
++				days := make(map[string]string)
++				for _, n := range tree.Nodes {
++					parent[n.NodeID] = n.ParentID
++					if !n.Ignored && n.Role.Value == "region" && strings.HasPrefix(n.Name.Value, "2026年") {
++						days[n.NodeID] = n.Name.Value
++					}
++				}
++				stats["articles_in_day"] = 0
++				for _, n := range tree.Nodes {
++					if n.Ignored || n.Role.Value != "article" { continue }
++					ancestor := n.ParentID
++					for step := 0; step < 40 && ancestor != ""; step++ {
++						if day := days[ancestor]; day != "" {
++							stats["articles_in_day"]++
++							stats[day]++
++							break
++						}
++						ancestor = parent[ancestor]
++					}
++				}
++				for _, n := range tree.Nodes {
++					if n.Ignored {
++						continue
++					}
++					switch n.Role.Value {
++					case "article":
++						stats["articles"]++
++					case "button":
++						if strings.HasPrefix(n.Description.Value, "2026年") {
++							stats["dated_buttons"]++
++						}
++					case "heading":
++						if strings.HasPrefix(n.Name.Value, "2026年") {
++							stats["day_headings"]++
++						}
++					case "region":
++						if strings.HasPrefix(n.Name.Value, "2026年") {
++							stats["day_regions"]++
++						}
++					}
++				}
++				packed, _ := json.Marshal(stats)
++				fmt.Println("AXSUMMARY", string(packed))
++				key.done <- nil
++				continue
++			}
+@@ -126 +197 @@
+-		case "POST /key/Enter", "POST /key/Space", "POST /key/Tab", "POST /key/Lima", "POST /key/New_York":
++		case "POST /key/AX", "POST /key/Enter", "POST /key/Space", "POST /key/Tab", "POST /key/Lima", "POST /key/New_York":

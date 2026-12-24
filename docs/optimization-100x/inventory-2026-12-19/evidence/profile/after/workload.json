@@ -1,0 +1,53 @@
+{
+  "alloc_bytes": 260941176,
+  "allocs": 170357,
+  "body_bytes": 379363,
+  "case": "http.workflow",
+  "elapsed_ns": 9227618417,
+  "gc": 1,
+  "gc_pause_ns": 25916,
+  "heap_after": 162404224,
+  "heap_before": 162212752,
+  "involuntary_switches": 20766,
+  "maxrss": 358154240,
+  "ns": [
+    1003095458,
+    843812500,
+    842087041,
+    852301875,
+    995804708,
+    943513750,
+    961227959,
+    965077084,
+    913216125,
+    907480958
+  ],
+  "size": 100000,
+  "system_ns": 7249642000,
+  "user_ns": 1521943000,
+  "voluntary_switches": 3111,
+  "variant": "after",
+  "round": 1,
+  "test": "HTTP",
+  "split": false,
+  "procs": "4",
+  "start": 1797709175.5821068,
+  "load": [
+    2.36767578125,
+    2.60400390625,
+    2.904296875
+  ],
+  "begin": {
+    "rss": 250970112,
+    "footprint": 238191384,
+    "disk_read": 689528832,
+    "disk_write": 819208192
+  },
+  "end": {
+    "rss": 358154240,
+    "footprint": 344343392,
+    "disk_read": 700518400,
+    "disk_write": 819372032
+  },
+  "binary_sha256": "025c3198173110e46b04cf9d77444ef4fabc3a630aba68d690947b29a4fb2df7"
+}

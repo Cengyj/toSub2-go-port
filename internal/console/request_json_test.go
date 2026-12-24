@@ -118,7 +118,8 @@ func TestScopedUploadAcceptsLocalExtensionsAndOmitsUnsupportedRemoteFields(t *te
 
 func TestMonitorConfigurationUnknownReceiptNeverBecomesValidationFailure(t *testing.T) {
 	w := httptest.NewRecorder()
-	writeMonitorConfigurationError(w, fmt.Errorf("private path and key must stay hidden: %w", privatefile.ErrDurabilityUncertain))
+	status, receipt := monitorConfigurationError(fmt.Errorf("private path and key must stay hidden: %w", privatefile.ErrDurabilityUncertain))
+	writeJSON(w, status, receipt)
 	var body struct {
 		OK        bool
 		Outcome   string

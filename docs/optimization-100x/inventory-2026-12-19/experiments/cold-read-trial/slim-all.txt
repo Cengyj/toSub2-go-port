@@ -1,0 +1,48 @@
+old 0 {'samples': 4, 'groups_s': 3.842, 'mean_ms': 260.265, 'p50': 253.476, 'p95': 280.731, 'p99': 280.731, 'cpu_ms': 274.014, 'sys_ms': 194.078, 'alloc_bytes': 60312602, 'allocs': 455890, 'gc': 9.75}
+old 1 {'samples': 4, 'groups_s': 4.678, 'mean_ms': 213.762, 'p50': 211.821, 'p95': 222.486, 'p99': 222.486, 'cpu_ms': 226.702, 'sys_ms': 149.922, 'alloc_bytes': 60221406, 'allocs': 455397.2, 'gc': 9.25}
+current 0 {'samples': 4, 'groups_s': 4.518, 'mean_ms': 221.316, 'p50': 215.728, 'p95': 228.716, 'p99': 228.716, 'cpu_ms': 246.496, 'sys_ms': 184.893, 'alloc_bytes': 30577940, 'allocs': 162169.2, 'gc': 5.75}
+current 1 {'samples': 4, 'groups_s': 5.517, 'mean_ms': 181.252, 'p50': 181.01, 'p95': 184.072, 'p99': 184.072, 'cpu_ms': 207.275, 'sys_ms': 145.328, 'alloc_bytes': 30490030, 'allocs': 161671.8, 'gc': 5.75}
+profile 0 {'samples': 2, 'groups_s': 4.352, 'mean_ms': 229.77, 'p50': 219.35, 'p95': 240.189, 'p99': 240.189, 'cpu_ms': 256.812, 'sys_ms': 188.345, 'alloc_bytes': 30584992, 'allocs': 162207, 'gc': 6}
+Openat 135.405 58.93
+NewFile 10.042 4.37
+Stat1 4.13 1.8
+Verify 3.712 1.62
+ReadSized 11.581 5.04
+DecodeInventoryMetadata 29.584 12.88
+Stat2 5.731 2.49
+project 4.606 2.0
+Close 9.351 4.07
+profile 1 {'samples': 4, 'groups_s': 5.506, 'mean_ms': 181.611, 'p50': 180.835, 'p95': 182.977, 'p99': 182.977, 'cpu_ms': 206.916, 'sys_ms': 142.232, 'alloc_bytes': 30497218, 'allocs': 161716.5, 'gc': 5.75}
+Openat 92.615 51.0
+NewFile 9.297 5.12
+Stat1 3.924 2.16
+Verify 3.587 1.98
+ReadSized 11.728 6.46
+DecodeInventoryMetadata 27.967 15.4
+Stat2 5.376 2.96
+project 4.323 2.38
+Close 8.71 4.8
+cold 1 all groups_s=1.176 cpu_ms=0.746 alloc_bytes=0.761 allocs=0.691 p95=0.978
+cold 1 1 groups_s=2.835 cpu_ms=0.682 alloc_bytes=0.761 allocs=0.691 p95=0.187
+cold 1 2 groups_s=0.484 cpu_ms=0.810 alloc_bytes=0.761 allocs=0.691 p95=4.300
+cold 1 3 groups_s=1.231 cpu_ms=0.737 alloc_bytes=0.761 allocs=0.691 p95=0.828
+cold 1 4 groups_s=1.229 cpu_ms=0.741 alloc_bytes=0.761 allocs=0.691 p95=0.823
+cold 1 5 groups_s=1.156 cpu_ms=0.774 alloc_bytes=0.761 allocs=0.691 p95=0.855
+cold 1 6 groups_s=1.233 cpu_ms=0.739 alloc_bytes=0.761 allocs=0.691 p95=0.823
+cold 3 all groups_s=1.135 cpu_ms=0.876 alloc_bytes=0.740 allocs=0.688 p95=0.879
+cold 3 1 groups_s=1.164 cpu_ms=0.857 alloc_bytes=0.742 allocs=0.691 p95=0.853
+cold 3 2 groups_s=1.125 cpu_ms=0.885 alloc_bytes=0.741 allocs=0.689 p95=0.892
+cold 3 3 groups_s=1.149 cpu_ms=0.867 alloc_bytes=0.739 allocs=0.688 p95=0.884
+cold 3 4 groups_s=1.077 cpu_ms=0.921 alloc_bytes=0.739 allocs=0.688 p95=0.926
+cold 3 5 groups_s=1.142 cpu_ms=0.871 alloc_bytes=0.739 allocs=0.687 p95=0.875
+cold 3 6 groups_s=1.156 cpu_ms=0.858 alloc_bytes=0.737 allocs=0.686 p95=0.871
+warm 1 all groups_s=0.946 cpu_ms=1.034 alloc_bytes=1.000 allocs=0.998 p95=1.349
+warm 1 1 groups_s=1.150 cpu_ms=0.873 alloc_bytes=1.000 allocs=1.000 p95=0.957
+warm 1 2 groups_s=1.076 cpu_ms=0.931 alloc_bytes=1.000 allocs=1.000 p95=0.889
+warm 1 3 groups_s=0.717 cpu_ms=1.291 alloc_bytes=1.000 allocs=0.998 p95=2.099
+warm 1 4 groups_s=0.960 cpu_ms=1.044 alloc_bytes=1.000 allocs=1.000 p95=1.053
+warm 3 all groups_s=0.970 cpu_ms=1.026 alloc_bytes=1.000 allocs=0.999 p95=1.138
+warm 3 1 groups_s=1.115 cpu_ms=0.916 alloc_bytes=1.000 allocs=0.998 p95=0.801
+warm 3 2 groups_s=0.977 cpu_ms=1.033 alloc_bytes=1.000 allocs=0.999 p95=1.092
+warm 3 3 groups_s=0.836 cpu_ms=1.164 alloc_bytes=1.000 allocs=1.001 p95=1.319
+warm 3 4 groups_s=0.984 cpu_ms=0.996 alloc_bytes=1.000 allocs=0.999 p95=1.266

@@ -22,20 +22,20 @@ func insightObservationManager(t *testing.T) (*jobs.Manager, string) {
 
 func TestInsightRequestObservationsKeepAllErrorsAndOnlyClearAttemptedSuccess(t *testing.T) {
 	m, id := insightObservationManager(t)
-	for _, source := range []string{"usage", "bps", "models", "resetCredits"} {
+	for _, source := range []string{"usage", "models", "resetCredits"} {
 		if err := m.BeginAccountRequest(id, source).Complete(jobs.AccountRequestObservation{Status: "failed", HTTPStatus: 429, ErrorCode: "rate_limited"}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	r := beginInsightRequestObservations(m, id)
-	result := protocol.InsightResult{AttemptedComponents: []string{"usage", "subscription", "bps"}, Usage: &protocol.InsightUsage{}, Errors: []protocol.InsightError{
+	result := protocol.InsightResult{AttemptedComponents: []string{"usage", "subscription", "resetCredits"}, Usage: &protocol.InsightUsage{}, Errors: []protocol.InsightError{
 		{Component: "subscription", Code: "permission_denied", HTTPStatus: 403},
 		{Component: "subscription", Code: "upstream_error", HTTPStatus: 503},
-		{Component: "bps", Code: "canceled"},
+		{Component: "resetCredits", Code: "canceled"},
 	}}
 	completeInsightRequestObservations(t.Context(), func() error { return nil }, r, result)
 	j, _ := m.Get(id)
-	if len(j.AccountRequestObservations) != 6 {
+	if len(j.AccountRequestObservations) != 5 {
 		t.Fatal("source batch was lost", j.AccountRequestObservations)
 	}
 	for _, o := range j.AccountRequestObservations {

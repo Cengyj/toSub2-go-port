@@ -1,0 +1,11 @@
+{
+  "assertedStale": true,
+  "busy": false,
+  "freshRequests": 2,
+  "locked": false,
+  "recovered": true,
+  "repeated": 1,
+  "unchanged": true,
+  "update": false,
+  "writes": 0
+}

@@ -1,0 +1,81 @@
+package replenish
+
+import (
+	"bytes"
+	"compress/flate"
+	"crypto/sha256"
+	"fmt"
+	"hash/crc32"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/klauspost/compress/s2"
+)
+
+// Which representation is worth testing? Only lengths of numeric
+// permutations and time streams leave this fixture.
+func TestSyntheticTimeStreams(t *testing.T) {
+	type point struct {
+		name   string
+		at     time.Time
+		bucket uint32
+		rank   int
+	}
+	for _, shape := range []string{"sequential", "split", "opaque", "fraction", "ties", "irregular"} {
+		for _, n := range []int{8192, 8193, 16385, 32768, 65537} {
+			rows := make([]point, n)
+			for i := range rows {
+				seq := i
+				if shape == "split" {
+					seq = 2 * i
+				}
+				name := historyRun(seq).OperationID + ".json"
+				at := historyRun(seq).At
+				if shape == "opaque" || shape == "fraction" || shape == "irregular" {
+					name = fmt.Sprintf("%x.json", sha256.Sum256([]byte(name)))[:32] + ".json"
+				}
+				if shape == "ties" {
+					at = historyRun(seq / 7).At
+				}
+				if shape == "fraction" {
+					at = at.Add(time.Duration(crc32.ChecksumIEEE([]byte(name)) % 1e9))
+				}
+				if shape == "irregular" {
+					at = at.Add(time.Duration(crc32.ChecksumIEEE([]byte(name))%2000) * time.Minute)
+				}
+				rows[i] = point{name, at, crc32.ChecksumIEEE([]byte(name)) % runGroups, i}
+			}
+			slices.SortFunc(rows, func(a, b point) int { return bytes.Compare([]byte(a.name), []byte(b.name)) })
+			var spans [runGroups][]byte
+			var prev [runGroups]int64
+			var last int64
+			var labels, times, pergroup, interleaved, offsets []byte
+			for _, r := range rows {
+				g := r.bucket
+				labels = append(labels, byte(g))
+				times = appendRunTime(times, last, r.at)
+				interleaved = appendRunTime(append(interleaved, byte(g)), last, r.at)
+				last = r.at.Unix()
+				spans[g] = appendRunTime(spans[g], prev[g], r.at)
+				prev[g] = last
+			}
+			for _, g := range spans {
+				pergroup = append(pergroup, g...)
+				offsets = append(offsets, byte(len(g)), byte(len(g)>>8))
+			}
+			for _, entry := range []struct {
+				name  string
+				value []byte
+			}{
+				{"labels", labels}, {"times", times}, {"group", append(offsets, pergroup...)}, {"labeltime", append(labels, times...)}, {"mixed", interleaved},
+			} {
+				var buf bytes.Buffer
+				f, _ := flate.NewWriter(&buf, flate.BestSpeed)
+				f.Write(entry.value)
+				f.Close()
+				t.Logf("STREAM %s %d %s %d %d %d", shape, n, entry.name, len(entry.value), len(s2.Encode(nil, entry.value)), buf.Len())
+			}
+		}
+	}
+}

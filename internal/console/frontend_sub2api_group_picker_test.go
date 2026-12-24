@@ -39,7 +39,7 @@ React.useState=function(initial){const id=hookCursor++;if(!hookSlots[id])hookSlo
 storage.delete("chatgpt-onboarding.sub2api-upload-settings-v1");
 var settingsOptions={token:"A",enabled:false,activePage:"settings",settingsTab:"sub2api",protectedStorage:true};
 function renderSub2(){hookCursor=0;const value=Insights.useSub2ApiSettings(settingsOptions);for(const run of effectQueue.splice(0))run();return value;}
-function groupSnapshot(config,revision=5){return {version:1,scope:"sub2api",revision,config,credentialPersistence:"secure",verified:true,applied:false};}
+function groupSnapshot(config,revision=5){return {version:1,scope:"sub2api",revision,config,credentialPersistence:"plaintext",verified:true,applied:false};}
 var stored={baseUrl:"https://synthetic.invalid",adminApiKey:"` + fixtureScopedKey + `",groupIds:["3","2"],concurrency:"6",priority:"0"};
 renderSub2();ok(requests[0],groupSnapshot(stored));
 `
@@ -60,8 +60,8 @@ ok(requests[2],groupSnapshot(candidate.config,6));
 `)
 	frontendPollingRun(t, vm, `
 assert(requests.length===4&&requests[3].url==="/api/sub2api/monitor"&&requests[3].options.method==="POST","protected commit did not precede connection apply");
-var applied=JSON.parse(requests[3].options.body);assert(applied.protectedRevision===6&&applied.config.groupIds.join()==="2","active connection retained the removed hidden group");
-ok(requests[3],{configured:true,enabled:false,baseUrl:stored.baseUrl,groupIds:[2],excludedPlanTypes:[],openaiRequestTimezone:"UTC"});
+var applied=JSON.parse(requests[3].options.body);assert(applied.protectedRevision===6&&Object.keys(applied).length===1,"active connection retained the removed hidden group");
+ok(requests[3],{protectedRevision:6,applied:true,configured:true,enabled:false,baseUrl:stored.baseUrl,groupIds:[2],excludedPlanTypes:[],openaiRequestTimezone:"America/Los_Angeles"});
 `)
 	frontendPollingRun(t, vm, `
 sub2=renderSub2();assert(sub2.applied&&!sub2.dirty&&sub2.settings.groupIds.join()==="2"&&sub2.editor.sub2apiSettingsDraft.groupIds.join()==="2","saved and active group selection did not settle consistently");

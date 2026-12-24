@@ -1,0 +1,237 @@
+package inventory
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"tosub2-go-port/internal/privatefile"
+	"tosub2-go-port/internal/protocol"
+)
+
+func aliasFixture() map[string]any {
+	return map[string]any{
+		"type": "codex", "client_id": protocol.DefaultCodexClientID,
+		"email": "original@example.invalid", "account_id": "shared-workspace", "chatgpt_user_id": "person",
+		"access_token": "synthetic-opaque-access", "refresh_token": "synthetic-opaque-refresh",
+	}
+}
+
+func observedPreflight(t *testing.T, root, want string) {
+	t.Helper()
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bin, "-test.run=^TestWriteNextChild$")
+	cmd.Env = append(os.Environ(), "WRITE_NEXT_ROOT="+root, "WRITE_NEXT_WANT="+want)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("preflight: %v %s", err, out)
+	}
+}
+
+func TestWriteNextChild(t *testing.T) {
+	root := os.Getenv("WRITE_NEXT_ROOT")
+	if root == "" {
+		t.Skip("subprocess only")
+	}
+	rel, err := filepath.Rel(os.TempDir(), root)
+	if err != nil || !filepath.IsLocal(rel) || filepath.Base(root) != "write-next-case" {
+		t.Fatal("unexpected root")
+	}
+	r := NewMetadata(root)
+	single := map[string]any{"credentials": map[string]any{"access_token": aliasFixture()["access_token"]}}
+	err = r.CheckLegacyUpload(t.Context(), single)
+	result := "unexpected"
+	switch {
+	case err == nil:
+		result = "clear"
+	case errors.Is(err, ErrGrantOwned):
+		result = "fenced"
+	case errors.Is(err, ErrConflict):
+		result = "busy"
+	}
+	if result != os.Getenv("WRITE_NEXT_WANT") {
+		t.Fatal("preflight", result)
+	}
+}
+
+func seedLeases(t *testing.T, r *Repository, c *candidate) {
+	t.Helper()
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(cache, "toSub2", "account-locks")
+	if err = privatefile.EnsureDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	keys := []string{"batch/new", "item/" + c.item.ID}
+	for _, k := range c.aliases {
+		keys = append(keys, "alias/"+k)
+	}
+	for _, k := range keys {
+		identity := "https://credential-inventory.invalid|" + strings.ToLower(r.lockNamespace+"/"+k)
+		dst := filepath.Join(dir, fmt.Sprintf("%x.lock", sha256.Sum256([]byte(identity))))
+		f, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = f.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestWriteNextCases(t *testing.T) {
+	for _, test := range []struct {
+		fault, mode        string
+		visible, confirmed int
+		code, wantCheck    string
+	}{
+		{"first-leaf-error", "original", 1, 0, "COMMIT_UNCERTAIN", "clear"},
+		{"first-leaf-error", "group-leaf", 3, 0, "COMMIT_UNCERTAIN", "fenced"},
+		{"second-rename-error", "original", 1, 1, "STORAGE_UNAVAILABLE", ""},
+		{"second-rename-error", "group-leaf", 1, 0, "STORAGE_UNAVAILABLE", ""},
+		{"recreated-parent-error", "original", 1, 1, "STORAGE_UNAVAILABLE", ""},
+		{"recreated-parent-error", "reuse-ancestry", 3, 3, "SAVED_AVAILABLE", ""},
+	} {
+		t.Run(test.fault+"/"+test.mode, func(t *testing.T) {
+			if os.Getenv("WRITE_NEXT_OK") != "isolated" {
+				t.Fatal("isolated temp dir required")
+			}
+			ctx := t.Context()
+			root := filepath.Join(t.TempDir(), "write-next-case")
+			if err := os.Mkdir(root, 0700); err != nil {
+				t.Fatal(err)
+			}
+			p := new(fixtureProtector)
+			r := New(root, p)
+			files := []File{{Data: raw(aliasFixture())}}
+			c, _ := parseEntry(files[0].Data, nil)
+			if c == nil || len(c.aliases) != 3 {
+				t.Fatal("invalid fixture")
+			}
+			seedLeases(t, r, c)
+			aliases := filepath.Dir(r.aliasPath(c.aliases[0]))
+			existing := r.writeFile
+			simulated := errors.New("synthetic storage error")
+			var number, leafAttempts, confirmed int
+			r.writeFile = func(ctx context.Context, dst string, buf []byte) error {
+				if filepath.Dir(dst) != aliases {
+					return existing(ctx, dst, buf)
+				}
+				number++
+				if number > 3 || dst != r.aliasPath(c.aliases[number-1]) {
+					t.Fatal("unexpected alias order")
+				}
+				if number == 2 && test.fault == "recreated-parent-error" {
+					// A live pathname can now name a new directory. Keep the existing
+					// regular file and flush its new entry, but not the parent of aliases.
+					if err := os.Rename(aliases, aliases+".detached"); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Mkdir(aliases, 0700); err != nil {
+						t.Fatal(err)
+					}
+					first := r.aliasPath(c.aliases[0])
+					if err := os.Rename(filepath.Join(aliases+".detached", filepath.Base(first)), first); err != nil {
+						t.Fatal(err)
+					}
+					if err := privatefile.SyncDirectory(aliases); err != nil {
+						t.Fatal(err)
+					}
+				}
+				replace := func(from, to string) error {
+					if number == 2 && test.fault == "second-rename-error" {
+						return simulated
+					}
+					return os.Rename(from, to)
+				}
+				sync := func(dir string) error {
+					if dir != aliases {
+						if number > 1 && test.mode == "reuse-ancestry" {
+							return nil
+						}
+						if number == 2 && test.fault == "recreated-parent-error" && dir == filepath.Dir(aliases) {
+							return simulated
+						}
+						return privatefile.SyncDirectory(dir)
+					}
+					if number < 3 && test.mode == "group-leaf" {
+						return nil
+					}
+					leafAttempts++
+					if test.fault == "first-leaf-error" && leafAttempts == 1 {
+						observedPreflight(t, root, "busy")
+						return simulated
+					}
+					err := privatefile.SyncDirectory(dir)
+					if err == nil {
+						confirmed++
+					}
+					return err
+				}
+				return privatefile.WriteNextExperiment(ctx, dst, buf, replace, sync)
+			}
+			result, err := r.Import(ctx, "new", files)
+			if err != nil || len(result.Results) != 1 || result.Results[0].Code != test.code {
+				t.Fatal("unexpected receipt", err, result.Status)
+			}
+			count := 0
+			for _, key := range c.aliases {
+				var a alias
+				_, err := r.readRecord(ctx, r.aliasPath(key), &a)
+				if errors.Is(err, ErrNotFound) {
+					continue
+				}
+				if err != nil || a.Schema != 1 || a.ID != c.item.ID {
+					t.Fatal("wrong alias", err)
+				}
+				count++
+			}
+			entries, err := os.ReadDir(aliases)
+			if err != nil || len(entries) != count || count != test.visible || confirmed != test.confirmed {
+				t.Fatal("unexpected prefix", err, count, confirmed)
+			}
+			wantSeal := int64(0)
+			if test.code == "SAVED_AVAILABLE" {
+				wantSeal = 1
+			}
+			if p.sealCalls.Load() != wantSeal {
+				t.Fatal("premature seal")
+			}
+			t.Logf("visible=%d confirmed_leaf_syncs=%d seals=%d receipt=%s preflight_after_release=%s", count, confirmed, p.sealCalls.Load(), test.code, test.wantCheck)
+			if test.wantCheck != "" {
+				observedPreflight(t, root, test.wantCheck)
+				r = New(root, p)
+				remaining, aliasSyncs := 0, 0
+				freshWrite := r.writeFile
+				syncdir := r.syncDirectory
+				r.writeFile = func(ctx context.Context, dst string, buf []byte) error {
+					if filepath.Dir(dst) == aliases {
+						remaining++
+					}
+					return freshWrite(ctx, dst, buf)
+				}
+				r.syncDirectory = func(dir string) error {
+					if dir == aliases {
+						aliasSyncs++
+					}
+					return syncdir(dir)
+				}
+				b, err := r.Import(ctx, "new", files)
+				if err != nil || b.Status != "complete" || p.sealCalls.Load() != 1 || remaining != 3-count || aliasSyncs != map[bool]int{true: 1}[count == 3] {
+					t.Fatal("restart recovery", err, b.Status, remaining, aliasSyncs)
+				}
+				t.Logf("replay_writes=%d replay_existing_only_syncs=%d total_seals=%d", remaining, aliasSyncs, p.sealCalls.Load())
+			}
+		})
+	}
+}

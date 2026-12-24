@@ -1,0 +1,281 @@
+// Test overlay only. Never linked into the application.
+// Neither paths nor file contents leave these counters.
+package privatefile
+
+import (
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+)
+
+type auditCounterSet struct {
+	mu     sync.Mutex
+	groups map[string]map[string]int64
+}
+
+var auditActive atomic.Pointer[auditCounterSet]
+
+func AuditBegin() {
+	c := &auditCounterSet{groups: make(map[string]map[string]int64)}
+	if !auditActive.CompareAndSwap(nil, c) {
+		panic("overlapping measurements")
+	}
+}
+func AuditEnd() map[string]map[string]int64 {
+	c := auditActive.Swap(nil)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make(map[string]map[string]int64, len(c.groups))
+	for bucket, values := range c.groups {
+		row := make(map[string]int64, len(values))
+		for field, n := range values {
+			row[field] = n
+		}
+		out[bucket] = row
+	}
+	return out
+}
+
+// Only literal labels are emitted. Everything outside the business storage
+// layout (including parent directory barriers) is counted under "other".
+func auditBucket(path string) string {
+	// In a relative inventory open the production reader deliberately
+	// passes only its validated basename to os.NewFile.
+	if len(path) == 69 && strings.HasSuffix(path, ".json") && filepath.Base(path) == path {
+		return "items"
+	}
+	p := filepath.ToSlash(path) + "/"
+	if _, tail, ok := strings.Cut(p, "/credential-inventory/v1/"); ok {
+		key, _, _ := strings.Cut(tail, "/")
+		switch key {
+		case "items", "batches", "materials", "aliases", "refreshes", "receipts":
+			return key
+		}
+		return "inventory_other"
+	}
+	if _, tail, ok := strings.Cut(p, "/inventory-control-v1/"); ok {
+		if strings.Contains(tail, "/runs/") {
+			return "runs"
+		}
+		if strings.HasSuffix(tail, "/observation.json/") {
+			return "observation"
+		}
+		return "control_other"
+	}
+	if strings.Contains(p, "/account-locks/") {
+		return "locks"
+	}
+	return "other"
+}
+func auditAdd(bucket, field string, n int64) {
+	c := auditActive.Load()
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	if auditActive.Load() == c {
+		row := c.groups[bucket]
+		if row == nil {
+			row = make(map[string]int64)
+			c.groups[bucket] = row
+		}
+		row[field] += n
+	}
+	c.mu.Unlock()
+}
+
+func AuditPath[T any](name string, fn func(string) (T, error)) func(string) (T, error) {
+	return func(path string) (T, error) {
+		if auditActive.Load() != nil {
+			auditAdd(auditBucket(path), name, 1)
+		}
+		return fn(path)
+	}
+}
+
+func AuditOpenFile(path string, flags int, mode os.FileMode) (*os.File, error) {
+	if auditActive.Load() != nil {
+		auditAdd(auditBucket(path), "open_file", 1)
+	}
+	return os.OpenFile(path, flags, mode)
+}
+
+func AuditClose(kind string, f *os.File) error {
+	return AuditCompletion(kind, f.Name(), f.Close())
+}
+
+// The old path defers this function itself. Do not remove or count at
+// registration time. Business removals continue to go through durableOps.
+func AuditTempCleanup(name string) error {
+	err := os.Remove(name)
+	if auditActive.Load() != nil {
+		group := auditBucket(name)
+		auditAdd(group, "temp_cleanup_attempts", 1)
+		if errors.Is(err, os.ErrNotExist) {
+			auditAdd(group, "temp_cleanup_missing", 1)
+		} else if err != nil {
+			auditAdd(group, "temp_cleanup_errors", 1)
+		}
+	}
+	return err
+}
+
+func auditPermission(group string, failed bool) bool {
+	auditAdd(group, "permission_checks", 1)
+	if failed {
+		auditAdd(group, "permission_errors", 1)
+	}
+	return failed
+}
+
+func auditVerified(group string, err error) error {
+	auditPermission(group, err != nil)
+	return err
+}
+
+// EINTR is visible here only where project code directly retries a syscall.
+// The logical Read and Stat counters never count the same retry twice.
+func auditRaw(group, field string, n int, err error) {
+	auditAdd(group, field, 1)
+	if err == syscall.EINTR {
+		auditAdd(group, field+"_eintr", 1)
+	} else if err != nil {
+		auditAdd(group, field+"_errors", 1)
+	}
+	if field == "raw_read" && n > 0 {
+		auditAdd(group, "raw_read_bytes", int64(n))
+	}
+}
+
+func auditDescriptorClose(group string, fd int, closeFD func(int) error) error {
+	err := closeFD(fd)
+	auditAdd(group, "relative_close", 1)
+	if err != nil {
+		auditAdd(group, "relative_close_errors", 1)
+	}
+	return err
+}
+
+func AuditInfo(kind string, fn func() (os.FileInfo, error)) (os.FileInfo, error) {
+	auditAdd("handle", kind, 1)
+	return fn()
+}
+func auditFstat(group, stage string) {
+	auditAdd(group, "fstat", 1)
+	if stage != "" {
+		// Pre/post checks are disjoint subsets of fstat.
+		auditAdd(group, stage, 1)
+	}
+}
+func AuditFileStat(f *os.File, stage string) (os.FileInfo, error) {
+	if auditActive.Load() != nil {
+		auditFstat(auditBucket(f.Name()), stage)
+	}
+	return f.Stat()
+}
+
+// Count only comparisons actually reached, preserving short-circuit logic.
+// The status proof refers exclusively to the stored observation.
+func AuditStatusVersion(match bool) bool {
+	auditAdd("observation", "status_versions", 1)
+	if !match {
+		auditAdd("observation", "status_version_misses", 1)
+	}
+	return match
+}
+
+func AuditReadDir(path string) ([]os.DirEntry, error) {
+	entries, err := os.ReadDir(path)
+	if auditActive.Load() != nil {
+		bucket := auditBucket(path)
+		auditAdd(bucket, "directory_lists", 1)
+		auditAdd(bucket, "directory_names", int64(len(entries)))
+	}
+	return entries, err
+}
+func AuditReadNames(f *os.File, n int) ([]string, error) {
+	names, err := f.Readdirnames(n)
+	if auditActive.Load() != nil {
+		bucket := auditBucket(f.Name())
+		auditAdd(bucket, "directory_lists", 1)
+		auditAdd(bucket, "directory_names", int64(len(names)))
+	}
+	return names, err
+}
+func AuditBulk(f *os.File, count uintptr, failed bool) {
+	if auditActive.Load() == nil {
+		return
+	}
+	bucket := auditBucket(f.Name())
+	auditAdd(bucket, "bulk_calls", 1)
+	if !failed {
+		auditAdd(bucket, "bulk_entries", int64(count))
+	} else {
+		auditAdd(bucket, "bulk_errors", 1)
+	}
+}
+
+// Size of an already decoded directory attribute record, including padding.
+// The syscall returns a row count, not a byte count. Do not charge the
+// unused portion of the caller's fixed buffer or estimate block reads.
+func AuditBulkRecord(f *os.File, n int) {
+	if auditActive.Load() != nil {
+		auditAdd(auditBucket(f.Name()), "bulk_record_bytes", int64(n))
+	}
+}
+
+type auditReader struct {
+	f      io.Reader
+	bucket string
+}
+
+func AuditRead(f io.Reader) io.Reader {
+	if auditActive.Load() == nil {
+		return f
+	}
+	var bucket string
+	switch reader := f.(type) {
+	case *os.File:
+		bucket = auditBucket(reader.Name())
+	case interface{ auditGroup() string }:
+		bucket = reader.auditGroup()
+	default:
+		panic("unrecognized file reader")
+	}
+	auditAdd(bucket, "content_reads", 1)
+	return auditReader{f, bucket}
+}
+func (r auditReader) Read(p []byte) (int, error) {
+	n, err := r.f.Read(p)
+	auditAdd(r.bucket, "file_read_calls", 1)
+	auditAdd(r.bucket, "read_bytes", int64(n))
+	if err == io.EOF {
+		auditAdd(r.bucket, "eof", 1)
+	}
+	return n, err
+}
+
+func AuditWrite(f *os.File, data []byte) (int, error) {
+	n, err := f.Write(data)
+	if auditActive.Load() != nil {
+		bucket := auditBucket(f.Name())
+		auditAdd(bucket, "file_writes", 1)
+		auditAdd(bucket, "write_bytes", int64(n))
+	}
+	return n, err
+}
+func AuditCompletion(kind, path string, err error) error {
+	if auditActive.Load() != nil {
+		bucket := auditBucket(path)
+		auditAdd(bucket, kind, 1)
+		if err != nil {
+			auditAdd(bucket, kind+"_errors", 1)
+		}
+	}
+	return err
+}

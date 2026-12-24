@@ -1,0 +1,5 @@
+--- FAIL: TestCPAMonitorSchedulerAndExplicitCheckStopOnClose (0.27s)
+    --- FAIL: TestCPAMonitorSchedulerAndExplicitCheckStopOnClose/explicit (0.13s)
+        cpa_monitor_test.go:233: closed monitor restarted MAINTENANCE_ACTIVE: 服务正在维护，已暂停新操作；已受理任务仍可完成输入或取消
+    --- FAIL: TestCPAMonitorSchedulerAndExplicitCheckStopOnClose/scheduled (0.14s)
+        cpa_monitor_test.go:233: closed monitor restarted MAINTENANCE_ACTIVE: 服务正在维护，已暂停新操作；已受理任务仍可完成输入或取消

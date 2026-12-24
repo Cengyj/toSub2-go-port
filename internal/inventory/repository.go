@@ -5,30 +5,34 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"tosub2-go-port/internal/accountlock"
+	"tosub2-go-port/internal/authmaterial"
 	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/privatefile"
 	"tosub2-go-port/internal/privatestate"
 )
 
-const materialPurpose = "inventory-oauth-material-v1"
+const (
+	materialPurpose = "inventory-oauth-material-v1"
+	maxRecordBytes  = 4 << 20 // Persisted metadata, including the operation journal.
+)
 
 type Repository struct {
 	root              string
+	itemDirs          [4]string // Fixed names only. No directory evidence is retained.
 	lockNamespace     string
 	registry          *privatestate.Registry
 	available         bool
-	cache             sync.Map // Item id to immutable public record and its file identity
-	rotationCache     sync.Map // operation-specific encrypted response until sealed on disk
+	cacheMu           sync.RWMutex // Protects map operations only, never disk reads.
+	cache             map[string]cachedRecord
+	rotationCache     sync.Map // operation-specific encrypted response until saved on disk
 	rotationProtector credentials.StateProtector
 	writeFile         func(context.Context, string, []byte) error
 	removeFile        func(context.Context, string) error
@@ -36,23 +40,28 @@ type Repository struct {
 	clock             func() time.Time
 }
 type record struct {
-	Schema          int    `json:"schema"`
-	Item            Item   `json:"item"`
-	Fingerprint     string `json:"fingerprint"`
-	MaterialOp      string `json:"materialOperation"`
-	ManualClaimFrom string `json:"manualClaimFrom,omitempty"`
+	Schema                  int    `json:"schema"`
+	Item                    Item   `json:"item"`
+	Fingerprint             string `json:"fingerprint"`
+	MaterialOp              string `json:"materialOperation"`
+	ManualClaimFrom         string `json:"manualClaimFrom,omitempty"`
+	SubscriptionGeneration  int64  `json:"subscriptionGeneration,omitempty"`
+	SubscriptionFingerprint string `json:"subscriptionFingerprint,omitempty"`
 }
 type cachedRecord struct {
-	info   os.FileInfo
-	record record
+	version privatefile.Version
+	record  *record
 }
 type batchRecord struct {
-	Schema int    `json:"schema"`
-	Hash   string `json:"hash"`
-	Batch  Batch  `json:"batch"`
+	Schema          int              `json:"schema"`
+	Hash            string           `json:"hash"`
+	Batch           Batch            `json:"batch"`
+	RestoreRevision map[string]int64 `json:"restoreRevision,omitempty"`
 }
 
-func New(root string, protector credentials.StateProtector) *Repository {
+// NewMetadata opens the public identity, lease and receipt paths used by
+// account-management jobs. Private material remains protected in this root.
+func NewMetadata(root string) *Repository {
 	r := &Repository{registry: privatestate.NewRegistry(), writeFile: privatefile.Write, removeFile: privatefile.Remove, syncDirectory: privatefile.SyncDirectory, clock: func() time.Time { return time.Now().UTC() }}
 	if root == "" {
 		return r
@@ -61,28 +70,41 @@ func New(root string, protector credentials.StateProtector) *Repository {
 	if err != nil || filepath.Dir(absolute) == absolute {
 		return r
 	}
-	r.root = filepath.Join(absolute, "credential-inventory", "v1")
-	r.lockNamespace, err = accountlock.DirectoryIdentity(absolute)
+	namespace, err := accountlock.DirectoryIdentity(absolute)
 	if err != nil || r.registry.Require(absolute) != nil {
 		return r
 	}
-	r.available = r.registry.Register(absolute, protector) == nil
-	if r.available {
-		memory, err := credentials.NewMemoryStateProtector()
-		if err != nil {
-			r.available = false
-		} else {
-			r.rotationProtector = memory
-		}
+	r.lockNamespace = namespace
+	r.root = filepath.Join(absolute, "credential-inventory", "v1")
+	r.itemDirs = [4]string{absolute, filepath.Dir(r.root), r.root, filepath.Join(r.root, "items")}
+	return r
+}
+
+func New(root string, protector credentials.StateProtector) *Repository {
+	r := NewMetadata(root)
+	if r.root == "" || r.registry.Register(filepath.Dir(filepath.Dir(r.root)), protector) != nil {
+		return r
+	}
+	memory, err := credentials.NewMemoryStateProtector()
+	if err == nil {
+		r.rotationProtector, r.available = memory, true
 	}
 	return r
 }
 func (r *Repository) Available() bool { return r != nil && r.available }
 func (r *Repository) lock(key string) (func() error, error) {
+	return r.lockMode(key, false)
+}
+
+func (r *Repository) lockMode(key string, shared bool) (func() error, error) {
 	if r == nil || r.lockNamespace == "" {
 		return nil, ErrUnavailable
 	}
-	release, err := accountlock.Acquire("https://credential-inventory.invalid", r.lockNamespace+"/"+key)
+	acquire := accountlock.Acquire
+	if shared {
+		acquire = accountlock.AcquireShared
+	}
+	release, err := acquire("https://credential-inventory.invalid", r.lockNamespace+"/"+key)
 	if errors.Is(err, accountlock.ErrBusy) {
 		return nil, ErrConflict
 	}
@@ -122,17 +144,32 @@ func (r *Repository) checkPath(path string) error {
 	dir := base
 	for _, part := range append([]string{""}, strings.Split(rel, string(filepath.Separator))...) {
 		dir = filepath.Join(dir, part)
-		info, err := os.Lstat(dir)
-		if errors.Is(err, os.ErrNotExist) {
-			break
-		}
-		if err != nil || info.Mode()&os.ModeSymlink != 0 || (dir != path && !info.IsDir()) {
-			return ErrUnavailable
+		more, err := checkPathComponent(dir, dir != path)
+		if err != nil || !more {
+			return err
 		}
 	}
 	return nil
 }
+
+func checkPathComponent(path string, requireDir bool) (bool, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || requireDir && !info.IsDir() {
+		return false, ErrUnavailable
+	}
+	return true, nil
+}
 func (r *Repository) readRecord(ctx context.Context, path string, value any) (os.FileInfo, error) {
+	return r.readBufferedRecord(ctx, path, value, nil)
+}
+
+// A list request owns one bounded buffer. JSON decoding copies the public fields
+// before the next file can reuse the backing array. Individual reads do
+// not retain any buffer. All callers still check the opened file itself.
+func (r *Repository) readBufferedRecord(ctx context.Context, path string, value any, buf *[]byte) (os.FileInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -143,7 +180,7 @@ func (r *Repository) readRecord(ctx context.Context, path string, value any) (os
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, ErrNotFound
 	}
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 4<<20 {
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxRecordBytes {
 		return nil, ErrUnavailable
 	}
 	f, err := os.Open(path)
@@ -155,8 +192,21 @@ func (r *Repository) readRecord(ctx context.Context, path string, value any) (os
 	if err != nil || !os.SameFile(info, opened) || privatefile.Verify(f) != nil {
 		return nil, ErrUnavailable
 	}
-	data, err := io.ReadAll(io.LimitReader(f, 4<<20+1))
-	if err != nil || len(data) > 4<<20 || json.Unmarshal(data, value) != nil {
+	return decodeOpenedRecord(f, opened, value, buf)
+}
+
+func decodeOpenedRecord(f *os.File, opened os.FileInfo, value any, buf *[]byte) (os.FileInfo, error) {
+	var scratch []byte
+	if buf != nil {
+		scratch = *buf
+	}
+	data, err := privatefile.ReadSized(f, opened.Size(), maxRecordBytes, scratch)
+	if buf != nil {
+		*buf = data
+	}
+	// Ambiguous fields can otherwise turn a pending import or an unknown
+	// delivery into a settled outcome when decoding into a typed record.
+	if err != nil || authmaterial.DecodeInventoryMetadata(data, value) != nil {
 		return nil, ErrUnavailable
 	}
 	return opened, nil
@@ -166,7 +216,7 @@ func (r *Repository) writeRecord(ctx context.Context, path string, value any) er
 		return err
 	}
 	raw, err := json.Marshal(value)
-	if err != nil || len(raw) > 4<<20 {
+	if err != nil || len(raw) > maxRecordBytes {
 		return ErrInvalid
 	}
 	if err = r.writeFile(ctx, path, raw); err != nil {
@@ -183,80 +233,117 @@ func (r *Repository) writeRecord(ctx context.Context, path string, value any) er
 func copyItem(i Item) Item {
 	i.History = slices.Clone(i.History)
 	i.Compatible = slices.Clone(i.Compatible)
+	if i.AutoInspection != nil {
+		inspection := *i.AutoInspection
+		i.AutoInspection = &inspection
+	}
 	return i
 }
-func (r *Repository) load(ctx context.Context, id string) (record, error) {
+func (r *Repository) readItem(ctx context.Context, id string) (*record, error) {
 	if !validID(id) {
-		return record{}, ErrInvalid
+		return nil, ErrInvalid
 	}
-	path := r.itemPath(id)
-	if err := r.checkPath(path); err != nil {
-		return record{}, err
+	if r == nil || r.root == "" {
+		return nil, ErrUnavailable
 	}
-	saved, err := r.cachedRecord(ctx, id)
-	if err != nil {
-		return record{}, err
-	}
-	saved.Item = copyItem(saved.Item)
-	return saved, nil
-}
-
-// cachedRecord returns immutable slices. The caller has validated the directory
-// and must copy the public fields that it returns or changes.
-func (r *Repository) cachedRecord(ctx context.Context, id string) (record, error) {
-	if err := ctx.Err(); err != nil {
-		return record{}, err
-	}
-	if !validID(id) {
-		return record{}, ErrInvalid
-	}
-	path := r.itemPath(id)
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return record{}, ErrNotFound
-	}
-	if err != nil || !info.Mode().IsRegular() {
-		return record{}, ErrUnavailable
-	}
-	if value, ok := r.cache.Load(id); ok {
-		cached := value.(cachedRecord)
-		if os.SameFile(info, cached.info) && info.ModTime() == cached.info.ModTime() && info.Size() == cached.info.Size() && cached.info.Mode() == info.Mode() {
-			return cached.record, nil
+	// The directory ancestry is fixed by NewMetadata. Repeat each Lstat for
+	// every ID, including between two rows of one batch. cachedRecord checks
+	// the final file itself before any cache lookup.
+	for _, dir := range r.itemDirs {
+		more, err := checkPathComponent(dir, true)
+		if err != nil {
+			return nil, err
+		}
+		if !more {
+			break
 		}
 	}
-	var saved record
-	opened, err := r.readRecord(ctx, path, &saved)
+	return r.cachedRecord(ctx, id, nil)
+}
+
+func (r *Repository) load(ctx context.Context, id string) (record, error) {
+	saved, err := r.readItem(ctx, id)
 	if err != nil {
 		return record{}, err
+	}
+	value := *saved
+	value.Item = copyItem(value.Item)
+	return value, nil
+}
+
+// cachedRecord returns an immutable record. Callers validate the directory
+// and item ID, and must copy any mutable fields they publish or change.
+func (r *Repository) cachedRecord(ctx context.Context, id string, buf *[]byte) (*record, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// Both callers validated this ID as 64 lower-case hexadecimal bytes.
+	path := r.itemDirs[len(r.itemDirs)-1] + string(filepath.Separator) + id + ".json"
+	version, regular, err := privatefile.LstatVersion(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, ErrNotFound
+	}
+	if err != nil || !regular {
+		return nil, ErrUnavailable
+	}
+	r.cacheMu.RLock()
+	cached := r.cache[id]
+	r.cacheMu.RUnlock()
+	if cached.version.Matches(version) {
+		return cached.record, nil
+	}
+	var saved record
+	opened, err := r.readBufferedRecord(ctx, path, &saved, buf)
+	if err != nil {
+		return nil, err
+	}
+	// Never turn a recent, untrusted timestamp into reusable evidence
+	// just because decoding or receipt recovery took a long time.
+	if !version.Matches(privatefile.VersionOf(opened)) {
+		version = privatefile.Version{}
+	}
+	return r.projectItem(ctx, id, &saved, version)
+}
+
+func (r *Repository) projectItem(ctx context.Context, id string, saved *record, version privatefile.Version) (*record, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	i := saved.Item
 	if i.ID != id || i.Revision < 1 || i.Generation < 1 || !validID(saved.Fingerprint) || i.State == "" || i.Email == "" || !operationPattern.MatchString(saved.MaterialOp) {
-		return record{}, ErrUnavailable
+		return nil, ErrUnavailable
 	}
 	if saved.Schema != 3 && (!i.RemovalRequestedAt.IsZero() || !i.RemovedAt.IsZero()) ||
 		!i.RemovedAt.IsZero() && i.RemovedAt.Before(i.RemovalRequestedAt) {
-		return record{}, ErrUnavailable
+		return nil, ErrUnavailable
 	}
 	switch saved.Schema {
 	case 1:
 		if saved.ManualClaimFrom != "" {
-			return record{}, ErrUnavailable
+			return nil, ErrUnavailable
 		}
 	case 2:
 		if i.State != "claimed" || !manualClaimable(saved.ManualClaimFrom) {
-			return record{}, ErrUnavailable
+			return nil, ErrUnavailable
 		}
 	case 3:
 		if saved.ManualClaimFrom != "" || i.RemovalRequestedAt.IsZero() {
-			return record{}, ErrUnavailable
+			return nil, ErrUnavailable
 		}
 	default:
-		return record{}, ErrUnavailable
+		return nil, ErrUnavailable
 	}
 	// Upgrade the read projection without a separate migration write. The next
 	// ordinary item commit persists it under the same revision check and lease.
-	if saved.Item.State == "quarantined" && (saved.Item.Code == "management_denied" || saved.Item.Code == "management_locked") && saved.Item.RemovalRequestedAt.IsZero() {
-		r.restoreRejectedUpload(ctx, &saved)
+	// The legacy rejection projection also depends on a separately published
+	// receipt, including whether its directory can be synced. The item version
+	// alone can never certify this projection, even when the receipt is absent.
+	needsReceipt := i.State == "quarantined" && (i.Code == "management_denied" || i.Code == "management_locked") && i.RemovalRequestedAt.IsZero()
+	if needsReceipt {
+		r.restoreRejectedUpload(ctx, saved)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		i = saved.Item
 	}
 	if i.LastClaimAt.IsZero() {
@@ -280,20 +367,44 @@ func (r *Repository) cachedRecord(ctx context.Context, id string) (record, error
 			}
 		}
 	}
-	r.cache.Store(id, cachedRecord{opened, saved})
+	if !needsReceipt && version.Inode != 0 {
+		r.cacheMu.Lock()
+		if r.cache == nil {
+			r.cache = make(map[string]cachedRecord)
+		}
+		r.cache[saved.Item.ID] = cachedRecord{version, saved}
+		r.cacheMu.Unlock()
+	}
 	return saved, nil
 }
 func (r *Repository) Get(ctx context.Context, id string) (Item, error) {
-	saved, err := r.load(ctx, id)
-	if err == nil && !saved.Item.RemovalRequestedAt.IsZero() {
+	return r.get(ctx, id, true)
+}
+
+// GetState uses the detail read's identity and durability checks but does
+// not copy the journal for a client that only needs to recheck a selection.
+func (r *Repository) GetState(ctx context.Context, id string) (Item, error) {
+	return r.get(ctx, id, false)
+}
+
+func (r *Repository) get(ctx context.Context, id string, history bool) (Item, error) {
+	saved, err := r.readItem(ctx, id)
+	if err != nil {
+		return Item{}, err
+	}
+	item := saved.Item
+	if !item.RemovalRequestedAt.IsZero() {
 		// A visible final rename can precede a failed directory flush. Readback
 		// must confirm that entry before reporting deletion as settled to the UI.
-		if err := r.syncDirectory(filepath.Dir(r.itemPath(id))); err != nil {
+		if err := r.syncDirectory(r.itemDirs[len(r.itemDirs)-1]); err != nil {
 			return Item{}, ErrUncertain
 		}
 	}
-	saved.Item.Actions = saved.Item.ActionsForLocalMaterial()
-	return saved.Item, err
+	if !history {
+		item.History = nil
+	}
+	item.Actions = item.ActionsForLocalMaterial()
+	return copyItem(item), nil
 }
 func (r *Repository) save(ctx context.Context, saved record, state, code string) (Item, error) {
 	item := &saved.Item
@@ -303,7 +414,14 @@ func (r *Repository) save(ctx context.Context, saved record, state, code string)
 		item.LastClaimAt = at
 	}
 	item.Actions = LocalActions{}
-	item.History = append(item.History, item.event(at, state, code))
+	event := item.event(at, state, code)
+	if state == "accepted" {
+		event.UploadedAt, event.UploadTimeSource = item.UploadedAt, item.UploadTimeSource
+	}
+	if event.importReservation() {
+		event.BatchID, event.FileIndex, event.ItemIndex = item.BatchID, item.FileIndex, item.ItemIndex
+	}
+	item.History = append(item.History, event)
 	if err := r.writeRecord(ctx, r.itemPath(item.ID), saved); err != nil {
 		return Item{}, err
 	}
@@ -317,96 +435,6 @@ func (item Item) event(at time.Time, state, code string) Event {
 		ConfigVersion: item.ConfigVersion, PolicyVersion: item.PolicyVersion, CleanupOperationID: item.CleanupOperationID,
 		CleanupConfigVersion: item.CleanupConfigVersion, CleanupPolicyVersion: item.CleanupPolicyVersion,
 	}
-}
-func (r *Repository) scan(ctx context.Context, history bool) ([]Item, error) {
-	if r == nil || r.root == "" {
-		return nil, ErrUnavailable
-	}
-	dir := filepath.Dir(r.itemPath("x"))
-	if err := r.checkPath(dir); err != nil {
-		return nil, err
-	}
-	files, err := os.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return []Item{}, nil
-	}
-	if err != nil {
-		return nil, ErrUnavailable
-	}
-	result := make([]Item, 0, len(files))
-	for _, f := range files {
-		if strings.HasPrefix(f.Name(), ".private-") && strings.HasSuffix(f.Name(), ".tmp") {
-			continue
-		}
-		if !strings.HasSuffix(f.Name(), ".json") {
-			return nil, ErrUnavailable
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		saved, err := r.cachedRecord(ctx, strings.TrimSuffix(f.Name(), ".json"))
-		if err != nil {
-			return nil, err
-		}
-		saved.Item.Actions = saved.Item.ActionsForLocalMaterial()
-		if history {
-			saved.Item.History = slices.Clone(saved.Item.History)
-		} else {
-			saved.Item.History = nil
-		}
-		saved.Item.Compatible = slices.Clone(saved.Item.Compatible)
-		result = append(result, saved.Item)
-	}
-	return result, nil
-}
-
-// Snapshot reads every public projection once. No protected material is opened.
-// Any later mutation must still compare the live item's revision or operation.
-func (r *Repository) Snapshot(ctx context.Context) ([]Item, error) { return r.scan(ctx, true) }
-
-func (r *Repository) List(ctx context.Context, q Query) (Page, error) {
-	if q.Page < 0 || q.PageSize < 0 || q.PageSize > 200 || q.Page > 10000000 {
-		return Page{}, ErrInvalid
-	}
-	if q.Page == 0 {
-		q.Page = 1
-	}
-	if q.PageSize == 0 {
-		q.PageSize = 25
-	}
-	all, err := r.scan(ctx, false)
-	if err != nil {
-		return Page{}, err
-	}
-	out := Page{Page: q.Page, PageSize: q.PageSize, Counts: map[string]int{}, Items: []Item{}}
-	match := strings.ToLower(strings.TrimSpace(q.Search))
-	var filtered []Item
-	for _, i := range all {
-		if !i.RemovedAt.IsZero() {
-			continue
-		}
-		out.Counts[i.State]++
-		if q.State != "" && i.State != q.State || q.Source != "" && i.Source != q.Source || q.BatchID != "" && i.BatchID != q.BatchID {
-			continue
-		}
-		if match != "" && !strings.Contains(strings.ToLower(strings.Join([]string{i.Email, i.ID, i.UserID, i.Workspace, i.BatchID, i.RemoteID}, " ")), match) {
-			continue
-		}
-		filtered = append(filtered, i)
-	}
-	sort.Slice(filtered, func(i, j int) bool {
-		a, b := filtered[i], filtered[j]
-		if a.ImportedAt.Equal(b.ImportedAt) {
-			return a.ID < b.ID
-		}
-		return a.ImportedAt.After(b.ImportedAt)
-	})
-	out.Total = len(filtered)
-	start := (q.Page - 1) * q.PageSize
-	if start < len(filtered) {
-		out.Items = filtered[start:min(start+q.PageSize, len(filtered))]
-	}
-	return out, nil
 }
 
 func (r *Repository) readMaterial(ctx context.Context, id string, generation int64, operation string) (Material, error) {
@@ -448,8 +476,43 @@ func (r *Repository) Material(ctx context.Context, id string, generation int64) 
 	if !rec.Item.RemovalRequestedAt.IsZero() {
 		return Material{}, ErrNotFound
 	}
-	return r.readMaterial(ctx, id, generation, rec.MaterialOp)
+	return r.currentMaterial(ctx, rec)
 }
+
+// readMaterial authenticates the envelope, including the generation and
+// operation. Older versions could still seal a restored grant under the
+// previous owner's ID even after an email change. Check the canonical
+// fields written by every v1 importer before exposing or using a grant.
+// Rotation keeps Source at the original generation; only Current carries
+// the active token fingerprint.
+func (r *Repository) currentMaterial(ctx context.Context, rec record) (Material, error) {
+	i := rec.Item
+	m, err := r.readMaterial(ctx, i.ID, i.Generation, rec.MaterialOp)
+	if err != nil {
+		return Material{}, err
+	}
+	var current struct {
+		Credentials struct {
+			Access    string `json:"access_token"`
+			Refresh   string `json:"refresh_token"`
+			Client    string `json:"client_id"`
+			User      string `json:"chatgpt_user_id"`
+			Workspace string `json:"chatgpt_account_id"`
+			Email     string `json:"email"`
+		} `json:"credentials"`
+	}
+	if json.Unmarshal(m.Current, &current) != nil {
+		return Material{}, ErrDecrypt
+	}
+	c := current.Credentials
+	owner := Item{ClientID: c.Client, UserID: c.User, Workspace: c.Workspace, Email: c.Email}
+	if m.Format != i.Source || !sameImportOwner(i, owner) || c.Access == "" || c.Refresh == "" ||
+		hashParts("grant-v1", c.Access, c.Refresh) != rec.Fingerprint || IdentityID(i.ClientID, i.UserID, i.Workspace, i.Email) != i.ID {
+		return Material{}, ErrConflict
+	}
+	return m, nil
+}
+
 func compactEqual(a, b json.RawMessage) bool {
 	// RawMessage is re-indented inside privatestate. Compare JSON text after
 	// unmarshalling/remarshalling without decoding provider numbers to float64.

@@ -1,0 +1,7 @@
+﻿mode,items,before_GET,after_GET,before_unverified,after_unverified
+ok,2000,20,20,0,0
+denied,2000,1,1,2000,2000
+legacy,201,202,202,0,0
+expired,2000,2001,9,2000,2000
+origin,201,202,17,1,186
+individual,25,26,26,1,1

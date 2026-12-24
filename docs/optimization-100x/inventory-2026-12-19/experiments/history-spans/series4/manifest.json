@@ -1,0 +1,23 @@
+{
+  "base": {
+    "binary_sha256": "182292ba2d757781e774632d1b342b3c3342ac826be83c4f3063fba6a19443b7",
+    "edited_files": {}
+  },
+  "extra": {
+    "binary_sha256": "c7832f56e5c71331419f4cdb0326fa907c365157f3e1641a04819db82c9d85fa",
+    "edited_files": {
+      "run_order.go": "380dc3b3d5004b94e9a840272f2c1b7dccd956dc9b09caac9f7f15a2fc40b460",
+      "run_ranges.go": "fca40115d1dff93b6227343704ef8a8e24a210af4229a9903d0eaa1a1f512961",
+      "run_ranges_test.go": "321fb7b8a352b63e104608d6b2b05544878cc08166fc99a562dc2675a04e917d"
+    }
+  },
+  "sparse": {
+    "binary_sha256": "be5dec9e39472d6e70e7255582d85f793eeacb77378a5289f262ad5050a4fc25",
+    "edited_files": {
+      "run_append.go": "5ca624dffcc006964b4a67ced1330c6dd3a2e485b5f742d21bd17689786461bf",
+      "run_order.go": "0e17708eacbb06b9e22f2c13ace825962cad665fdf0d0e606cb5743eabd0cce5",
+      "run_ranges.go": "bc15af60b244d3cbb575aa26081020911404cdeff3aafbe3c7c16734f7226a85",
+      "run_ranges_test.go": "5afea1d1d4a9406830f735d74d3010bf9242e8ef69e064818c7fdb2cbf5c520b"
+    }
+  }
+}

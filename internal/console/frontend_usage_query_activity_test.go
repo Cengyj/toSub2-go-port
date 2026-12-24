@@ -84,9 +84,6 @@ for(const usage of [undefined,{windows:[]},{observedAt:"2026-11-02T12:00:00Z",wi
     assert(!usageClass(tree,"usage-window").length&&!usageClass(tree,"usage-percent").length&&!content(tree).includes("未知"),"active state rendered unmeasured windows");
   }
 }
-const bps=renderComponent("AccountInsightSummary",{snapshot:{lastAttempt:{status:"running"},bps:{allowed:false,observedAt:"2026-11-02T12:00:00Z"}},onOpen(){}});
-assert(content(bps).includes("BPS 权限受限")&&!content(bps).includes("授权失效")&&!find(bps,"progress"),"empty activity erased known BPS permission or invented quota");
-assert(content(find(usageClass(bps,"usage-empty")[0],"strong"))==="BPS 权限受限"&&!usageNodes(usageClass(bps,"usage-empty")[0],"small").length&&usageClass(bps,"usage-query-slot").map(content).join()==="查询中"&&!usageClass(bps,"usage-empty-status").length,"BPS permission/activity was lost or unknown quota placeholders returned");
 assert(requests.length===0&&timers.size===0,"empty activity started its own polling");
 `)
 }
@@ -115,20 +112,18 @@ const cases=[
   {},
   {usage:{observedAt,windows:[{windowSeconds:18000,usedPercent:0},{windowSeconds:604800,usedPercent:93}]}},
   {usage:{windows:[{windowSeconds:18000,usedPercent:42}]}},
-  {usage:{windows:[{windowSeconds:18000,usedPercent:42}]},bps:{allowed:true,observedAt}},
+  {usage:{windows:[{windowSeconds:18000,usedPercent:42}]},subscription:{observedAt}},
   {usage:{observedAt,windows:[{windowSeconds:18000,usedPercent:null},{windowSeconds:604800,usedPercent:"0"}]}},
   {usage:{observedAt,windows:[{usedPercent:31},{usedPercent:62},{usedPercent:44}]}},
   {usage:{windows:[]}},
-  {bps:{allowed:false,observedAt}},
-  {bps:{allowed:true}},
-  {bps:{allowed:false},subscription:{observedAt}},
+  {subscription:{observedAt}},
   {subscription:{}},
 ];
 const phases=[["eligible","success"],["queued","never"],["active","running"],["active","cancelled"],["coolingDown","success"],["unavailable","failed"],["eligible","partial"],["eligible","cancelled"]];
 for(const base of cases) {
   let initial;
   const measured=(base.usage?.windows||[]).filter(window=>typeof window.usedPercent==="number"&&Number.isFinite(window.usedPercent)).length;
-  const hasData=measured>0||typeof base.bps?.allowed==="boolean";
+  const hasData=measured>0;
   for(const [refreshState,status] of phases) {
     const snapshot={...base,refreshState,lastAttempt:{status,startedAt:status==="running"?"2026-11-03T12:00:00Z":undefined}};
     const before=JSON.stringify(snapshot),tree=renderComponent("AccountInsightSummary",{snapshot,onOpen(){},now});
@@ -140,7 +135,7 @@ for(const base of cases) {
     assert(usageClass(tree,"usage-meta").length===(measured>2?1:0),"history or unknown windows inflated the omitted-window count");
     assert(usageClass(tree,"usage-footer").length===1&&!usageClass(tree,"usage-next-reset").length,"missing reset timestamps rendered placeholder metadata");
     assert(usageClass(tree,"usage-query-slot").length===1&&usageClass(tree,"usage-footer-line").length===1,"compact footer did not keep exactly one activity slot and explanation line");
-    if(!measured)assert(usageClass(tree,"usage-empty").length===(typeof base.bps?.allowed==="boolean"?1:0)&&!usageClass(tree,"usage-empty-status").length&&!usageClass(tree,"usage-empty-icon").length,"empty observation added unknown placeholders or lost explicit permission");
+    if(!measured)assert(usageClass(tree,"usage-empty").length===0&&!usageClass(tree,"usage-empty-status").length&&!usageClass(tree,"usage-empty-icon").length,"empty observation added unknown placeholders");
     assert(JSON.stringify(snapshot)===before,"structural presentation rewrote an observation");
   }
 }

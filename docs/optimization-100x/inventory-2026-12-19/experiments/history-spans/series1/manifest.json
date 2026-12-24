@@ -1,0 +1,16 @@
+{
+  "base": {
+    "binary_sha256": "182292ba2d757781e774632d1b342b3c3342ac826be83c4f3063fba6a19443b7",
+    "edited_files": {}
+  },
+  "stable": {
+    "binary_sha256": "0ab4a2a72010b1fa477c5ed2b9f86df17b0a2f9c681122e8240f900db4ad4a79",
+    "edited_files": {
+      "run_order.go": "2a1424df3c8d1f65906f4dedc67dae99c15462e7f09cf56a6edc939b30ad095b",
+      "run_ranges.go": "081023b053a02ed74f96defc8ff18f22286e1237d9fd762c2b8c443498223698",
+      "run_ranges_test.go": "941c1b9e39ae8b8ea99b060bf34e43da1e1b122a5f73a4eaf00cab1ace5063e1",
+      "run_scope_test.go": "e59da15d7404932084356504c7491f17f136904bdb6b02d5c8952f25e343d90d",
+      "zz_range_quota_test.go": "ab71f04abc297861772a56fbbba7ca90ad407f8ad9dca8bddd3877d35bae3945"
+    }
+  }
+}

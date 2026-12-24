@@ -1,0 +1,51 @@
+{
+  "accountSummary": {
+    "total": 2
+  },
+  "assets": {
+    "/assets/index-66ca58123bb6.js": "66ca58123bb62a1d8420d5721dc980d9673d7f577f2528eaf7a515b3a565c571",
+    "/assets/index-67c032c9e014.css": "67c032c9e01447d8a5e3791cc2af12205060e7e30c4f0793378ddfea4042d04d"
+  },
+  "directoryCounts": {
+    "accounts": 2,
+    "credentials": 3,
+    "total": 5
+  },
+  "health": {
+    "ok": true
+  },
+  "historyCounts": {
+    "cpa": 1766,
+    "sub2api": 10286
+  },
+  "inventoryCounts": {
+    "available": 2,
+    "quota_pending": 1
+  },
+  "inventoryTotal": 3,
+  "maintenance": {
+    "activeRequests": 0,
+    "drained": true,
+    "enabled": true,
+    "insights": 0,
+    "inventory": 0,
+    "jobs": {
+      "accountChanges": 0,
+      "admissionPaused": true,
+      "drained": true,
+      "queries": 0,
+      "queued": 0,
+      "running": 0
+    },
+    "probes": 0,
+    "recycleRunning": false,
+    "revision": 92,
+    "schema": 1,
+    "sms": 0,
+    "uncertain": false
+  },
+  "maintenanceWasEnabled": true,
+  "mode": "accounts",
+  "policyVersion": 1,
+  "target": "sub2api"
+}

@@ -31,7 +31,7 @@ export function describeProbeHTTPStatus(snapshot) {
 const requestSourceLabels = new Map([
   ["subscription", "套餐查询"], ["models", "模型列表"], ["candy", "糖果探针"], ["pelican", "鹈鹕绘图"],
   ["authentication", "登录授权"], ["refresh", "刷新授权"], ["totp", "2FA 操作"], ["password", "密码操作"], ["logout", "退出设备"],
-  ["usage", "Codex 额度"], ["bps", "BPS 模型权限"], ["resetCredits", "额度重置券"],
+  ["usage", "Codex 额度"], ["resetCredits", "额度重置券"],
 ]);
 const requestText = value => typeof value === "string" ? value.trim() : "";
 const requestTime = value => typeof value === "string" && Number.isFinite(Date.parse(value)) ? value : "";

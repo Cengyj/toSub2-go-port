@@ -1,0 +1,18 @@
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/replenish
+cpu: Apple M6
+BenchmarkRunHistoryPaths/rows-10000/deep-12    	      40	   7650702 ns/op	   7481750 p50-ns	   8961458 p95-ns	  481864 B/op	    1257 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/deep-12    	      40	   7749039 ns/op	   7637417 p50-ns	   8711208 p95-ns	  481990 B/op	    1257 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/deep-12    	      40	   7584451 ns/op	   7434083 p50-ns	   8529084 p95-ns	  481822 B/op	    1257 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/direct-12  	      40	     15610 ns/op	     14834 p50-ns	     19667 p95-ns	    6449 B/op	      83 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/direct-12  	      40	     14022 ns/op	     13792 p50-ns	     14875 p95-ns	    6449 B/op	      83 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/direct-12  	      40	     15910 ns/op	     14125 p50-ns	     25166 p95-ns	    6449 B/op	      83 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/child-12   	      40	   7355531 ns/op	   7223209 p50-ns	   8412042 p95-ns	  427065 B/op	     525 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/child-12   	      40	   7349577 ns/op	   7194958 p50-ns	   8301500 p95-ns	  426934 B/op	     525 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/child-12   	      40	   7350052 ns/op	   7198083 p50-ns	   8280000 p95-ns	  426934 B/op	     525 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/miss-12    	      40	   7297225 ns/op	   7108875 p50-ns	   8438583 p95-ns	  418497 B/op	     419 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/miss-12    	      40	   7282651 ns/op	   7031959 p50-ns	   8407416 p95-ns	  418503 B/op	     419 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/miss-12    	      40	   7254223 ns/op	   7102458 p50-ns	   8262750 p95-ns	  418497 B/op	     419 allocs/op
+PASS
+ok  	tosub2-go-port/internal/replenish	3.851s

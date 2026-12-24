@@ -1,0 +1,12 @@
+    frontend_inventory_manual_progress_browser_test.go:12: inventory: virtual_ms=13300 wall_ms=14639
+    frontend_inventory_manual_progress_browser_test.go:12: inventory: virtual_ms=11150 wall_ms=12243
+    frontend_inventory_manual_progress_browser_test.go:12: inventory: virtual_ms=3075 wall_ms=3671
+    frontend_inventory_manual_progress_browser_test.go:12: inventory: virtual_ms=6050 wall_ms=6801
+    frontend_inventory_manual_progress_browser_test.go:12: inventory: virtual_ms=4600 wall_ms=5304
+--- PASS: TestFrontendInventoryManualProgressInBrowser (42.80s)
+    --- PASS: TestFrontendInventoryManualProgressInBrowser/held-post (14.67s)
+    --- PASS: TestFrontendInventoryManualProgressInBrowser/lost-response (12.27s)
+    --- PASS: TestFrontendInventoryManualProgressInBrowser/interrupted-readback (3.70s)
+    --- PASS: TestFrontendInventoryManualProgressInBrowser/late-claim (6.83s)
+    --- PASS: TestFrontendInventoryManualProgressInBrowser/late-claim-reopen (5.32s)
+PASS

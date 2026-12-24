@@ -4,14 +4,19 @@ package recyclebin
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
+	"tosub2-go-port/internal/authmaterial"
 	"tosub2-go-port/internal/jobs"
 	"tosub2-go-port/internal/store"
 )
+
+const settingsFile = "recycle-bin-settings.json"
 
 var ErrConflict = errors.New("回收站设置已被其他页面修改，请重新读取")
 var ErrClosed = errors.New("回收站服务正在关闭")
@@ -33,12 +38,15 @@ type Status struct {
 
 // Repository allows the scheduler to be exercised without any real accounts.
 type Repository interface {
-	ListTrash() []*jobs.TrashEntry
+	// ListTrashForSweep returns unique entries in TrashSweepEntry.Compare order.
+	ListTrashForSweep() []jobs.TrashSweepEntry
+	HasAnyTrash(ids ...string) bool
 	PurgeTrash(context.Context, []string) (int, error)
 }
 type Service struct {
 	mu              sync.Mutex
 	gate            chan struct{}
+	nextSweep       jobs.TrashSweepEntry // position only, owned by gate
 	disk            *store.Store
 	repo            Repository
 	settings        Settings
@@ -61,26 +69,39 @@ func New(root string, repo Repository) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Defaults apply only to a genuinely absent policy. Prepopulating these
-	// fields before decoding would turn a missing/null schema or revision in
-	// an existing document into a validated automatic-deletion policy.
-	var settings Settings
-	err = disk.ReadJSON(context.Background(), "recycle-bin-settings.json", &settings)
+	settings, err := readPolicy(context.Background(), disk, true)
 	if store.IsNotFound(err) {
 		settings = Settings{SchemaVersion: 1, Revision: 1}
 	} else if err != nil {
 		return nil, fmt.Errorf("读取回收站设置失败: %w", err)
 	}
-	if settings.SchemaVersion != 1 || settings.Revision == 0 || settings.RetentionDays < 0 || settings.RetentionDays > 3650 {
-		return nil, errors.New("回收站设置格式无效，未启用自动清理")
-	}
 	settings.PersistenceWarning = ""
 	s := &Service{disk: disk, repo: repo, settings: settings, gate: make(chan struct{}, 1), wake: make(chan struct{}, 1)}
 	s.writeSettings = func(ctx context.Context, value Settings) error {
-		return disk.WriteJSON(ctx, "recycle-bin-settings.json", value)
+		return disk.WriteJSON(ctx, settingsFile, value)
 	}
 	return s, nil
 }
+
+// A duplicate field or case alias must not turn a disabled policy into a
+// deletion order. Only legacy reads may default omitted days to zero. Schema
+// and revision never get defaults in an existing document.
+func readPolicy(ctx context.Context, disk *store.Store, allowOmittedDays bool) (Settings, error) {
+	var raw json.RawMessage
+	if err := disk.ReadJSON(ctx, settingsFile, &raw); err != nil {
+		return Settings{}, err
+	}
+	var policy Settings
+	if !allowOmittedDays {
+		policy.RetentionDays = -1
+	}
+	if authmaterial.DecodeMetadata(raw, &policy) != nil || policy.SchemaVersion != 1 || policy.Revision == 0 ||
+		policy.RetentionDays < 0 || policy.RetentionDays > 3650 {
+		return Settings{}, errors.New("回收站设置格式无效，未启用自动清理")
+	}
+	return policy, nil
+}
+
 func (s *Service) Settings() Settings { s.mu.Lock(); defer s.mu.Unlock(); return s.settings }
 func (s *Service) Status() Status {
 	s.mu.Lock()
@@ -94,16 +115,7 @@ func (s *Service) Status() Status {
 	// Manual cleanup or restore can resolve a record failure before the next
 	// scheduled sweep. Reconcile this read without rewriting newer status or
 	// holding the service mutex while acquiring the repository's locks.
-	if out.LastError != "" && len(errorIDs) > 0 {
-		pending := make(map[string]bool, len(errorIDs))
-		for _, id := range errorIDs {
-			pending[id] = true
-		}
-		for _, entry := range s.repo.ListTrash() {
-			if entry != nil && pending[entry.ID] {
-				return out
-			}
-		}
+	if out.LastError != "" && len(errorIDs) > 0 && !s.repo.HasAnyTrash(errorIDs...) {
 		out.LastError = ""
 	}
 	return out
@@ -151,97 +163,116 @@ func (s *Service) Update(ctx context.Context, requested Settings) (Settings, err
 		return out, ErrConflict
 	}
 	next := Settings{SchemaVersion: 1, Revision: s.settings.Revision + 1, RetentionDays: requested.RetentionDays}
+	repair := s.uncertain
 	s.mu.Unlock()
-	err := s.writeSettings(ctx, next)
+	visible, err := s.persistSettings(ctx, next, repair)
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if err != nil {
-		if errors.Is(err, store.ErrDurabilityUncertain) {
-			s.settings = next
+		if errors.Is(err, ErrUncertain) || errors.Is(err, ErrConflict) {
+			s.settings = visible
 			s.settings.PersistenceWarning = ErrUncertain.Error()
 			s.uncertain = true
 		}
-		out := s.settings
-		s.mu.Unlock()
-		if errors.Is(err, store.ErrDurabilityUncertain) {
-			return out, ErrUncertain
-		}
-		return out, ErrPersistence
+		return s.settings, err
 	}
 	s.settings = next
 	s.uncertain = false
-	s.mu.Unlock()
+	s.wakeAutomaticLocked()
+	return next, nil
+}
+
+func (s *Service) persistSettings(ctx context.Context, next Settings, repair bool) (Settings, error) {
+	// After an unconfirmed write, a newer policy can become readable while
+	// storage is being repaired. Require the user to review that version.
+	if repair {
+		if current, err := readPolicy(ctx, s.disk, true); err == nil && current.Revision >= next.Revision {
+			return current, ErrConflict
+		}
+	}
+	if err := s.writeSettings(ctx, next); err != nil {
+		if errors.Is(err, store.ErrDurabilityUncertain) {
+			return next, ErrUncertain
+		}
+		return Settings{}, ErrPersistence
+	}
+	// Finish local verification even if the browser disconnected after the
+	// replacement. A newly written zero must be present, not missing or null.
+	stored, err := readPolicy(context.WithoutCancel(ctx), s.disk, false)
+	if err != nil || stored != next {
+		if err == nil && stored.Revision > next.Revision {
+			return stored, ErrUncertain
+		}
+		return next, ErrUncertain
+	}
+	return stored, nil
+}
+
+// Startup, a new policy and leaving maintenance share one pending check.
+// A no-op application of the startup maintenance state must not enqueue a
+// second full batch.
+func (s *Service) wakeAutomaticLocked() {
+	if s.done == nil || s.automaticPaused || s.closed {
+		return
+	}
 	select {
 	case s.wake <- struct{}{}:
 	default:
 	}
-	return next, nil
 }
 
 // ExpiresAt deliberately uses elapsed UTC days, independent of request timezones.
 // A policy change applies to existing entries from their original deletion time.
 func ExpiresAt(entry *jobs.TrashEntry, days int) *time.Time {
-	if entry == nil || days <= 0 || entry.DeletedAt.IsZero() {
+	if entry == nil {
 		return nil
 	}
-	expiry := entry.DeletedAt.UTC().Add(time.Duration(days) * 24 * time.Hour)
+	expiry, ok := expiryTime(entry.DeletedAt, days)
+	if !ok {
+		return nil
+	}
 	return &expiry
 }
 
-func sweepFailureMessage(err error) string {
-	switch {
-	case errors.Is(err, ErrUncertain):
-		return ErrUncertain.Error()
-	case errors.Is(err, jobs.ErrTrashUncertain):
-		return jobs.ErrTrashUncertain.Error()
-	case errors.Is(err, jobs.ErrTrashPersistence):
-		return jobs.ErrTrashPersistence.Error()
-	case errors.Is(err, context.DeadlineExceeded):
-		return "本轮自动清理已超时，未完成的记录将在下次自动检查时继续处理"
-	case errors.Is(err, context.Canceled):
-		return "本轮自动清理已中断，未完成的记录仍保留，后续自动检查会继续处理"
-	case errors.Is(err, jobs.ErrTrashInspection):
-		return jobs.ErrTrashInspection.Error()
-	case errors.Is(err, jobs.ErrTrashBusy):
-		return "部分回收记录正由其他操作处理，将在下次自动检查时重试"
-	case errors.Is(err, jobs.ErrTrashNotFound):
-		return "回收记录已变化，请刷新列表核对后等待下次自动检查"
-	case errors.Is(err, jobs.ErrTrashConflict):
-		return jobs.ErrTrashConflict.Error()
+func expiryTime(deletedAt time.Time, days int) (time.Time, bool) {
+	if days <= 0 || deletedAt.IsZero() {
+		return time.Time{}, false
 	}
-	for _, stage := range []error{jobs.ErrTrashInsightCleanup, jobs.ErrTrashQualityCleanup, jobs.ErrTrashSMSCleanup, jobs.ErrTrashLocalCleanup, jobs.ErrTrashDirectoryCleanup, jobs.ErrTrashCredentialCleanup} {
-		if errors.Is(err, stage) {
-			return stage.Error()
-		}
-	}
-	return "回收站清理未完成；请查看记录详情，核对本地存储或凭据服务后重试"
+	return deletedAt.UTC().Add(time.Duration(days) * 24 * time.Hour), true
 }
 
-func recordScopedSweepFailure(err error) bool {
-	// Policy uncertainty, persistence, cancellation and inspection failures can
-	// affect the whole service and must remain visible even with an empty list.
-	for _, global := range []error{ErrUncertain, jobs.ErrTrashUncertain, jobs.ErrTrashPersistence, context.Canceled, context.DeadlineExceeded, jobs.ErrTrashInspection} {
+// A single precedence order decides whether the sweep may continue, which
+// public diagnostic to show and whether removing the record can resolve it.
+// Concrete failures must survive a joined busy or stale-snapshot error.
+func classifySweepFailure(err error) (stage error, message string, recordScoped bool) {
+	for _, global := range []error{ErrUncertain, jobs.ErrTrashUncertain, jobs.ErrTrashPersistence} {
 		if errors.Is(err, global) {
-			return false
+			return global, global.Error(), false
 		}
 	}
-	for _, local := range []error{jobs.ErrTrashBusy, jobs.ErrTrashNotFound, jobs.ErrTrashConflict, jobs.ErrTrashLocalCleanup, jobs.ErrTrashDirectoryCleanup, jobs.ErrTrashCredentialCleanup, jobs.ErrTrashInsightCleanup, jobs.ErrTrashQualityCleanup, jobs.ErrTrashSMSCleanup} {
-		if errors.Is(err, local) {
-			return true
-		}
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return context.DeadlineExceeded, "本轮自动清理已超时，未完成的记录将在下次自动检查时继续处理", false
+	case errors.Is(err, context.Canceled):
+		return context.Canceled, "本轮自动清理已中断，未完成的记录仍保留，后续自动检查会继续处理", false
 	}
-	return false
-}
-
-func (s *Service) trashEntryExists(id string) bool {
-	for _, entry := range s.repo.ListTrash() {
-		if entry != nil && entry.ID == id {
-			return true
-		}
+	stage = jobs.TrashCleanupStage(err)
+	switch stage {
+	case nil:
+		return nil, "回收站清理未完成；请查看记录详情，核对本地存储或凭据服务后重试", false
+	case jobs.ErrTrashNotFound:
+		return stage, "回收记录已变化，请刷新列表核对后等待下次自动检查", true
+	case jobs.ErrTrashBusy:
+		return stage, "部分回收记录正由其他操作处理，将在下次自动检查时重试", true
 	}
-	return false
+	return stage, stage.Error(), stage != jobs.ErrTrashInspection
 }
 
 func (s *Service) Sweep(ctx context.Context, now time.Time) error {
+	return s.sweep(ctx, now, nil)
+}
+
+func (s *Service) sweep(ctx context.Context, now time.Time, ticks <-chan time.Time) (sweepErr error) {
 	if err := s.lock(ctx); err != nil {
 		return err
 	}
@@ -255,12 +286,24 @@ func (s *Service) Sweep(ctx context.Context, now time.Time) error {
 		s.mu.Unlock()
 		return nil
 	}
+	if ticks != nil {
+		// A tick can wait behind a policy save. At admission one snapshot
+		// covers both triggers. A later change still wakes a separate sweep.
+		select {
+		case <-s.wake:
+		default:
+		}
+		select {
+		case <-ticks:
+		default:
+		}
+		now = time.Now()
+	}
 	policy := s.settings
 	uncertain := s.uncertain
 	s.status.Running = true
 	s.mu.Unlock()
 	purged := 0
-	var sweepErr error
 	var errorIDs, busyIDs []string
 	defer func() {
 		s.mu.Lock()
@@ -272,53 +315,74 @@ func (s *Service) Sweep(ctx context.Context, now time.Time) error {
 		s.status.LastError = ""
 		s.statusErrorIDs = nil
 		if sweepErr != nil {
-			s.status.LastError = sweepFailureMessage(sweepErr)
-			if recordScopedSweepFailure(sweepErr) {
+			_, message, recordScoped := classifySweepFailure(sweepErr)
+			s.status.LastError = message
+			if recordScoped {
 				s.statusErrorIDs = append([]string(nil), errorIDs...)
 			}
 		}
 	}()
 	if uncertain {
-		sweepErr = ErrUncertain
-		return sweepErr
+		return ErrUncertain
 	}
-	attempted := 0
-	for _, entry := range s.repo.ListTrash() {
+	// A fresh snapshot supplies all eligibility. The first unvisited key
+	// survives insertions at the head. If removed, start with its successor.
+	entries := s.repo.ListTrashForSweep()
+	start, attempted := 0, 0
+	if s.nextSweep.ID != "" {
+		start, _ = slices.BinarySearchFunc(entries, s.nextSweep, jobs.TrashSweepEntry.Compare)
+		s.nextSweep = jobs.TrashSweepEntry{}
+	}
+	for i := range entries {
+		entry := entries[(start+i)%len(entries)]
 		if err := ctx.Err(); err != nil {
-			sweepErr = err
+			s.nextSweep = entry
 			return err
 		}
-		// A committed purge is irreversible and resumable even if expiry is disabled.
-		expiry := ExpiresAt(entry, policy.RetentionDays)
-		if entry.State != "purging" && (expiry == nil || now.Before(*expiry)) {
-			continue
-		}
 		if attempted >= 20 {
+			s.nextSweep = entry
+			break
+		}
+		// A committed purge is irreversible and resumable even if expiry is disabled.
+		if entry.State != jobs.TrashStatePurging {
+			expiry, ok := expiryTime(entry.DeletedAt, policy.RetentionDays)
+			if entry.State != jobs.TrashStateTrashed || !ok || now.Before(expiry) {
+				continue
+			}
+		}
+		s.mu.Lock()
+		paused := s.automaticPaused || s.closed
+		s.mu.Unlock()
+		if paused {
+			s.nextSweep = entry
 			break
 		}
 		attempted++
 		count, err := s.repo.PurgeTrash(ctx, []string{entry.ID})
 		purged += count
-		if err != nil {
-			if ctx.Err() != nil && !errors.Is(err, ctx.Err()) {
-				err = errors.Join(err, ctx.Err())
-			}
-			if errors.Is(err, jobs.ErrTrashNotFound) && recordScopedSweepFailure(err) && !s.trashEntryExists(entry.ID) {
-				continue
-			}
-			if errors.Is(err, jobs.ErrTrashBusy) && recordScopedSweepFailure(err) {
-				busyIDs = append(busyIDs, entry.ID)
-				continue
-			}
-			sweepErr = err
-			errorIDs = []string{entry.ID}
-			return err
+		if err == nil {
+			continue
 		}
+		if ctx.Err() != nil && !errors.Is(err, ctx.Err()) {
+			err = errors.Join(err, ctx.Err())
+		}
+		stage, _, _ := classifySweepFailure(err)
+		if stage == jobs.ErrTrashNotFound && !s.repo.HasAnyTrash(entry.ID) {
+			continue
+		}
+		if stage == jobs.ErrTrashBusy {
+			busyIDs = append(busyIDs, entry.ID)
+			continue
+		}
+		// A failure reported for one account can affect shared storage.
+		// Do not mark further entries purging until this position is rechecked.
+		s.nextSweep = entry
+		errorIDs = []string{entry.ID}
+		return err
 	}
 	if len(busyIDs) > 0 {
-		sweepErr = jobs.ErrTrashBusy
 		errorIDs = busyIDs
-		return sweepErr
+		return jobs.ErrTrashBusy
 	}
 	return nil
 }
@@ -332,39 +396,34 @@ func (s *Service) Start(parent context.Context) {
 	s.cancel = cancel
 	s.done = make(chan struct{})
 	done := s.done
+	s.wakeAutomaticLocked()
 	s.mu.Unlock()
 	go func() {
 		defer close(done)
 		timer := time.NewTicker(time.Minute)
 		defer timer.Stop()
 		for {
-			s.mu.Lock()
-			paused := s.automaticPaused
-			s.mu.Unlock()
-			if !paused {
-				sweepCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-				_ = s.Sweep(sweepCtx, time.Now())
-				cancel()
-			}
 			select {
 			case <-ctx.Done():
 				return
 			case <-timer.C:
 			case <-s.wake:
 			}
+			sweepCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			_ = s.sweep(sweepCtx, time.Time{}, timer.C)
+			cancel()
 		}
 	}()
 }
 
 // PauseAutomatic preserves the retention policy while maintenance drains an
-// already admitted sweep. Sweep rechecks this flag under its own state lock.
+// already admitted purge. Sweep checks the flag before admitting another item.
 func (s *Service) PauseAutomatic(paused bool) {
 	s.mu.Lock()
-	s.automaticPaused = paused
-	s.mu.Unlock()
-	select {
-	case s.wake <- struct{}{}:
-	default:
+	defer s.mu.Unlock()
+	if paused != s.automaticPaused {
+		s.automaticPaused = paused
+		s.wakeAutomaticLocked()
 	}
 }
 func (s *Service) Close(ctx context.Context) error {

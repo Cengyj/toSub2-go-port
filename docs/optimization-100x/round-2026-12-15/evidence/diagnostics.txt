@@ -1,0 +1,959 @@
+==== final-access-old.txt ====
+{
+  "history": {
+    "rows-100/cold": {
+      "BodyOpen": 100,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 100,
+      "Stat": 0,
+      "FileStat": 100,
+      "Verify": 100,
+      "ReadAll": 100,
+      "BodyBytes": 30400,
+      "MaterialRead": 0
+    },
+    "rows-100/warm": {
+      "BodyOpen": 100,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 100,
+      "Stat": 0,
+      "FileStat": 100,
+      "Verify": 100,
+      "ReadAll": 100,
+      "BodyBytes": 30400,
+      "MaterialRead": 0
+    },
+    "rows-100/deep": {
+      "BodyOpen": 100,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 100,
+      "Stat": 0,
+      "FileStat": 100,
+      "Verify": 100,
+      "ReadAll": 100,
+      "BodyBytes": 30400,
+      "MaterialRead": 0
+    },
+    "rows-100/after-off-page-write": {
+      "BodyOpen": 100,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 100,
+      "Stat": 0,
+      "FileStat": 100,
+      "Verify": 100,
+      "ReadAll": 100,
+      "BodyBytes": 30400,
+      "MaterialRead": 0
+    },
+    "rows-100/direct": {
+      "BodyOpen": 1,
+      "DirOpen": 0,
+      "ReadDir": 0,
+      "BulkCalls": 0,
+      "Lstat": 1,
+      "Stat": 0,
+      "FileStat": 1,
+      "Verify": 1,
+      "ReadAll": 1,
+      "BodyBytes": 304,
+      "MaterialRead": 0
+    },
+    "rows-100/miss": {
+      "BodyOpen": 100,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 101,
+      "Stat": 0,
+      "FileStat": 100,
+      "Verify": 100,
+      "ReadAll": 100,
+      "BodyBytes": 30400,
+      "MaterialRead": 0
+    },
+    "rows-100/restart": {
+      "BodyOpen": 100,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 100,
+      "Stat": 0,
+      "FileStat": 100,
+      "Verify": 100,
+      "ReadAll": 100,
+      "BodyBytes": 30400,
+      "MaterialRead": 0
+    },
+    "rows-100/append": {
+      "BodyOpen": 101,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 101,
+      "Stat": 0,
+      "FileStat": 101,
+      "Verify": 101,
+      "ReadAll": 101,
+      "BodyBytes": 30704,
+      "MaterialRead": 0
+    },
+    "rows-100/child": {
+      "BodyOpen": 102,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 103,
+      "Stat": 0,
+      "FileStat": 102,
+      "Verify": 102,
+      "ReadAll": 102,
+      "BodyBytes": 31192,
+      "MaterialRead": 0
+    },
+    "rows-1000/cold": {
+      "BodyOpen": 1000,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 1000,
+      "Stat": 0,
+      "FileStat": 1000,
+      "Verify": 1000,
+      "ReadAll": 1000,
+      "BodyBytes": 304000,
+      "MaterialRead": 0
+    },
+    "rows-1000/warm": {
+      "BodyOpen": 1000,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 1000,
+      "Stat": 0,
+      "FileStat": 1000,
+      "Verify": 1000,
+      "ReadAll": 1000,
+      "BodyBytes": 304000,
+      "MaterialRead": 0
+    },
+    "rows-1000/deep": {
+      "BodyOpen": 1000,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 1000,
+      "Stat": 0,
+      "FileStat": 1000,
+      "Verify": 1000,
+      "ReadAll": 1000,
+      "BodyBytes": 304000,
+      "MaterialRead": 0
+    },
+    "rows-1000/after-off-page-write": {
+      "BodyOpen": 1000,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 1000,
+      "Stat": 0,
+      "FileStat": 1000,
+      "Verify": 1000,
+      "ReadAll": 1000,
+      "BodyBytes": 304000,
+      "MaterialRead": 0
+    },
+    "rows-1000/direct": {
+      "BodyOpen": 1,
+      "DirOpen": 0,
+      "ReadDir": 0,
+      "BulkCalls": 0,
+      "Lstat": 1,
+      "Stat": 0,
+      "FileStat": 1,
+      "Verify": 1,
+      "ReadAll": 1,
+      "BodyBytes": 304,
+      "MaterialRead": 0
+    },
+    "rows-1000/miss": {
+      "BodyOpen": 1000,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 1001,
+      "Stat": 0,
+      "FileStat": 1000,
+      "Verify": 1000,
+      "ReadAll": 1000,
+      "BodyBytes": 304000,
+      "MaterialRead": 0
+    },
+    "rows-1000/restart": {
+      "BodyOpen": 1000,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 1000,
+      "Stat": 0,
+      "FileStat": 1000,
+      "Verify": 1000,
+      "ReadAll": 1000,
+      "BodyBytes": 304000,
+      "MaterialRead": 0
+    },
+    "rows-1000/append": {
+      "BodyOpen": 1001,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 1001,
+      "Stat": 0,
+      "FileStat": 1001,
+      "Verify": 1001,
+      "ReadAll": 1001,
+      "BodyBytes": 304304,
+      "MaterialRead": 0
+    },
+    "rows-1000/child": {
+      "BodyOpen": 1002,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 1003,
+      "Stat": 0,
+      "FileStat": 1002,
+      "Verify": 1002,
+      "ReadAll": 1002,
+      "BodyBytes": 304792,
+      "MaterialRead": 0
+    },
+    "rows-10000/cold": {
+      "BodyOpen": 10000,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 10000,
+      "Stat": 0,
+      "FileStat": 10000,
+      "Verify": 10000,
+      "ReadAll": 10000,
+      "BodyBytes": 3040000,
+      "MaterialRead": 0
+    },
+    "rows-10000/warm": {
+      "BodyOpen": 10000,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 10000,
+      "Stat": 0,
+      "FileStat": 10000,
+      "Verify": 10000,
+      "ReadAll": 10000,
+      "BodyBytes": 3040000,
+      "MaterialRead": 0
+    },
+    "rows-10000/deep": {
+      "BodyOpen": 10000,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 10000,
+      "Stat": 0,
+      "FileStat": 10000,
+      "Verify": 10000,
+      "ReadAll": 10000,
+      "BodyBytes": 3040000,
+      "MaterialRead": 0
+    },
+    "rows-10000/after-off-page-write": {
+      "BodyOpen": 10000,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 10000,
+      "Stat": 0,
+      "FileStat": 10000,
+      "Verify": 10000,
+      "ReadAll": 10000,
+      "BodyBytes": 3040000,
+      "MaterialRead": 0
+    },
+    "rows-10000/direct": {
+      "BodyOpen": 1,
+      "DirOpen": 0,
+      "ReadDir": 0,
+      "BulkCalls": 0,
+      "Lstat": 1,
+      "Stat": 0,
+      "FileStat": 1,
+      "Verify": 1,
+      "ReadAll": 1,
+      "BodyBytes": 304,
+      "MaterialRead": 0
+    },
+    "rows-10000/miss": {
+      "BodyOpen": 10000,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 10001,
+      "Stat": 0,
+      "FileStat": 10000,
+      "Verify": 10000,
+      "ReadAll": 10000,
+      "BodyBytes": 3040000,
+      "MaterialRead": 0
+    },
+    "rows-10000/restart": {
+      "BodyOpen": 10000,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 10000,
+      "Stat": 0,
+      "FileStat": 10000,
+      "Verify": 10000,
+      "ReadAll": 10000,
+      "BodyBytes": 3040000,
+      "MaterialRead": 0
+    },
+    "rows-10000/append": {
+      "BodyOpen": 10001,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 10001,
+      "Stat": 0,
+      "FileStat": 10001,
+      "Verify": 10001,
+      "ReadAll": 10001,
+      "BodyBytes": 3040304,
+      "MaterialRead": 0
+    },
+    "rows-10000/child": {
+      "BodyOpen": 10002,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 10003,
+      "Stat": 0,
+      "FileStat": 10002,
+      "Verify": 10002,
+      "ReadAll": 10002,
+      "BodyBytes": 3040792,
+      "MaterialRead": 0
+    }
+  },
+  "inventory": {
+    "rows-100/cold": {
+      "BodyOpen": 100,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 704,
+      "Stat": 0,
+      "FileStat": 100,
+      "Verify": 100,
+      "ReadAll": 100,
+      "BodyBytes": 62370,
+      "MaterialRead": 0
+    },
+    "rows-100/warm": {
+      "BodyOpen": 0,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 104,
+      "Stat": 0,
+      "FileStat": 0,
+      "Verify": 0,
+      "ReadAll": 0,
+      "BodyBytes": 0,
+      "MaterialRead": 0
+    },
+    "rows-1000/cold": {
+      "BodyOpen": 1000,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 7004,
+      "Stat": 0,
+      "FileStat": 1000,
+      "Verify": 1000,
+      "ReadAll": 1000,
+      "BodyBytes": 623700,
+      "MaterialRead": 0
+    },
+    "rows-1000/warm": {
+      "BodyOpen": 0,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 1004,
+      "Stat": 0,
+      "FileStat": 0,
+      "Verify": 0,
+      "ReadAll": 0,
+      "BodyBytes": 0,
+      "MaterialRead": 0
+    },
+    "rows-10000/cold": {
+      "BodyOpen": 10000,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 70004,
+      "Stat": 0,
+      "FileStat": 10000,
+      "Verify": 10000,
+      "ReadAll": 10000,
+      "BodyBytes": 6237000,
+      "MaterialRead": 0
+    },
+    "rows-10000/warm": {
+      "BodyOpen": 0,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 10004,
+      "Stat": 0,
+      "FileStat": 0,
+      "Verify": 0,
+      "ReadAll": 0,
+      "BodyBytes": 0,
+      "MaterialRead": 0
+    }
+  }
+}
+
+==== final-access-new.txt ====
+{
+  "history": {
+    "rows-100/cold": {
+      "BodyOpen": 100,
+      "DirOpen": 1,
+      "ReadDir": 0,
+      "BulkCalls": 2,
+      "Lstat": 100,
+      "Stat": 2,
+      "FileStat": 100,
+      "Verify": 100,
+      "ReadAll": 100,
+      "BodyBytes": 30400,
+      "MaterialRead": 0
+    },
+    "rows-100/warm": {
+      "BodyOpen": 15,
+      "DirOpen": 1,
+      "ReadDir": 0,
+      "BulkCalls": 2,
+      "Lstat": 15,
+      "Stat": 2,
+      "FileStat": 15,
+      "Verify": 15,
+      "ReadAll": 15,
+      "BodyBytes": 4560,
+      "MaterialRead": 0
+    },
+    "rows-100/deep": {
+      "BodyOpen": 10,
+      "DirOpen": 1,
+      "ReadDir": 0,
+      "BulkCalls": 2,
+      "Lstat": 10,
+      "Stat": 2,
+      "FileStat": 10,
+      "Verify": 10,
+      "ReadAll": 10,
+      "BodyBytes": 3040,
+      "MaterialRead": 0
+    },
+    "rows-100/after-off-page-write": {
+      "BodyOpen": 17,
+      "DirOpen": 1,
+      "ReadDir": 0,
+      "BulkCalls": 2,
+      "Lstat": 17,
+      "Stat": 2,
+      "FileStat": 17,
+      "Verify": 17,
+      "ReadAll": 17,
+      "BodyBytes": 5168,
+      "MaterialRead": 0
+    },
+    "rows-100/direct": {
+      "BodyOpen": 1,
+      "DirOpen": 0,
+      "ReadDir": 0,
+      "BulkCalls": 0,
+      "Lstat": 1,
+      "Stat": 0,
+      "FileStat": 1,
+      "Verify": 1,
+      "ReadAll": 1,
+      "BodyBytes": 304,
+      "MaterialRead": 0
+    },
+    "rows-100/miss": {
+      "BodyOpen": 100,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 101,
+      "Stat": 0,
+      "FileStat": 100,
+      "Verify": 100,
+      "ReadAll": 100,
+      "BodyBytes": 30400,
+      "MaterialRead": 0
+    },
+    "rows-100/restart": {
+      "BodyOpen": 100,
+      "DirOpen": 1,
+      "ReadDir": 0,
+      "BulkCalls": 2,
+      "Lstat": 100,
+      "Stat": 2,
+      "FileStat": 100,
+      "Verify": 100,
+      "ReadAll": 100,
+      "BodyBytes": 30400,
+      "MaterialRead": 0
+    },
+    "rows-100/append": {
+      "BodyOpen": 15,
+      "DirOpen": 1,
+      "ReadDir": 0,
+      "BulkCalls": 2,
+      "Lstat": 15,
+      "Stat": 2,
+      "FileStat": 15,
+      "Verify": 15,
+      "ReadAll": 15,
+      "BodyBytes": 4560,
+      "MaterialRead": 0
+    },
+    "rows-100/child": {
+      "BodyOpen": 102,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 103,
+      "Stat": 0,
+      "FileStat": 102,
+      "Verify": 102,
+      "ReadAll": 102,
+      "BodyBytes": 31192,
+      "MaterialRead": 0
+    },
+    "rows-1000/cold": {
+      "BodyOpen": 1011,
+      "DirOpen": 1,
+      "ReadDir": 0,
+      "BulkCalls": 3,
+      "Lstat": 1011,
+      "Stat": 2,
+      "FileStat": 1011,
+      "Verify": 1011,
+      "ReadAll": 1011,
+      "BodyBytes": 307344,
+      "MaterialRead": 0
+    },
+    "rows-1000/warm": {
+      "BodyOpen": 15,
+      "DirOpen": 1,
+      "ReadDir": 0,
+      "BulkCalls": 3,
+      "Lstat": 15,
+      "Stat": 2,
+      "FileStat": 15,
+      "Verify": 15,
+      "ReadAll": 15,
+      "BodyBytes": 4560,
+      "MaterialRead": 0
+    },
+    "rows-1000/deep": {
+      "BodyOpen": 10,
+      "DirOpen": 1,
+      "ReadDir": 0,
+      "BulkCalls": 3,
+      "Lstat": 10,
+      "Stat": 2,
+      "FileStat": 10,
+      "Verify": 10,
+      "ReadAll": 10,
+      "BodyBytes": 3040,
+      "MaterialRead": 0
+    },
+    "rows-1000/after-off-page-write": {
+      "BodyOpen": 24,
+      "DirOpen": 1,
+      "ReadDir": 0,
+      "BulkCalls": 3,
+      "Lstat": 24,
+      "Stat": 2,
+      "FileStat": 24,
+      "Verify": 24,
+      "ReadAll": 24,
+      "BodyBytes": 7296,
+      "MaterialRead": 0
+    },
+    "rows-1000/direct": {
+      "BodyOpen": 1,
+      "DirOpen": 0,
+      "ReadDir": 0,
+      "BulkCalls": 0,
+      "Lstat": 1,
+      "Stat": 0,
+      "FileStat": 1,
+      "Verify": 1,
+      "ReadAll": 1,
+      "BodyBytes": 304,
+      "MaterialRead": 0
+    },
+    "rows-1000/miss": {
+      "BodyOpen": 1000,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 1001,
+      "Stat": 0,
+      "FileStat": 1000,
+      "Verify": 1000,
+      "ReadAll": 1000,
+      "BodyBytes": 304000,
+      "MaterialRead": 0
+    },
+    "rows-1000/restart": {
+      "BodyOpen": 1011,
+      "DirOpen": 1,
+      "ReadDir": 0,
+      "BulkCalls": 3,
+      "Lstat": 1011,
+      "Stat": 2,
+      "FileStat": 1011,
+      "Verify": 1011,
+      "ReadAll": 1011,
+      "BodyBytes": 307344,
+      "MaterialRead": 0
+    },
+    "rows-1000/append": {
+      "BodyOpen": 22,
+      "DirOpen": 1,
+      "ReadDir": 0,
+      "BulkCalls": 3,
+      "Lstat": 22,
+      "Stat": 2,
+      "FileStat": 22,
+      "Verify": 22,
+      "ReadAll": 22,
+      "BodyBytes": 6688,
+      "MaterialRead": 0
+    },
+    "rows-1000/child": {
+      "BodyOpen": 1002,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 1003,
+      "Stat": 0,
+      "FileStat": 1002,
+      "Verify": 1002,
+      "ReadAll": 1002,
+      "BodyBytes": 304792,
+      "MaterialRead": 0
+    },
+    "rows-10000/cold": {
+      "BodyOpen": 10015,
+      "DirOpen": 1,
+      "ReadDir": 0,
+      "BulkCalls": 20,
+      "Lstat": 10015,
+      "Stat": 2,
+      "FileStat": 10015,
+      "Verify": 10015,
+      "ReadAll": 10015,
+      "BodyBytes": 3044560,
+      "MaterialRead": 0
+    },
+    "rows-10000/warm": {
+      "BodyOpen": 15,
+      "DirOpen": 1,
+      "ReadDir": 0,
+      "BulkCalls": 20,
+      "Lstat": 15,
+      "Stat": 2,
+      "FileStat": 15,
+      "Verify": 15,
+      "ReadAll": 15,
+      "BodyBytes": 4560,
+      "MaterialRead": 0
+    },
+    "rows-10000/deep": {
+      "BodyOpen": 10,
+      "DirOpen": 1,
+      "ReadDir": 0,
+      "BulkCalls": 20,
+      "Lstat": 10,
+      "Stat": 2,
+      "FileStat": 10,
+      "Verify": 10,
+      "ReadAll": 10,
+      "BodyBytes": 3040,
+      "MaterialRead": 0
+    },
+    "rows-10000/after-off-page-write": {
+      "BodyOpen": 92,
+      "DirOpen": 1,
+      "ReadDir": 0,
+      "BulkCalls": 20,
+      "Lstat": 92,
+      "Stat": 2,
+      "FileStat": 92,
+      "Verify": 92,
+      "ReadAll": 92,
+      "BodyBytes": 27968,
+      "MaterialRead": 0
+    },
+    "rows-10000/direct": {
+      "BodyOpen": 1,
+      "DirOpen": 0,
+      "ReadDir": 0,
+      "BulkCalls": 0,
+      "Lstat": 1,
+      "Stat": 0,
+      "FileStat": 1,
+      "Verify": 1,
+      "ReadAll": 1,
+      "BodyBytes": 304,
+      "MaterialRead": 0
+    },
+    "rows-10000/miss": {
+      "BodyOpen": 10000,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 10001,
+      "Stat": 0,
+      "FileStat": 10000,
+      "Verify": 10000,
+      "ReadAll": 10000,
+      "BodyBytes": 3040000,
+      "MaterialRead": 0
+    },
+    "rows-10000/restart": {
+      "BodyOpen": 10015,
+      "DirOpen": 1,
+      "ReadDir": 0,
+      "BulkCalls": 20,
+      "Lstat": 10015,
+      "Stat": 2,
+      "FileStat": 10015,
+      "Verify": 10015,
+      "ReadAll": 10015,
+      "BodyBytes": 3044560,
+      "MaterialRead": 0
+    },
+    "rows-10000/append": {
+      "BodyOpen": 91,
+      "DirOpen": 1,
+      "ReadDir": 0,
+      "BulkCalls": 20,
+      "Lstat": 91,
+      "Stat": 2,
+      "FileStat": 91,
+      "Verify": 91,
+      "ReadAll": 91,
+      "BodyBytes": 27664,
+      "MaterialRead": 0
+    },
+    "rows-10000/child": {
+      "BodyOpen": 10002,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 10003,
+      "Stat": 0,
+      "FileStat": 10002,
+      "Verify": 10002,
+      "ReadAll": 10002,
+      "BodyBytes": 3040792,
+      "MaterialRead": 0
+    }
+  },
+  "inventory": {
+    "rows-100/cold": {
+      "BodyOpen": 100,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 704,
+      "Stat": 0,
+      "FileStat": 100,
+      "Verify": 100,
+      "ReadAll": 100,
+      "BodyBytes": 62370,
+      "MaterialRead": 0
+    },
+    "rows-100/warm": {
+      "BodyOpen": 0,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 104,
+      "Stat": 0,
+      "FileStat": 0,
+      "Verify": 0,
+      "ReadAll": 0,
+      "BodyBytes": 0,
+      "MaterialRead": 0
+    },
+    "rows-1000/cold": {
+      "BodyOpen": 1000,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 7004,
+      "Stat": 0,
+      "FileStat": 1000,
+      "Verify": 1000,
+      "ReadAll": 1000,
+      "BodyBytes": 623700,
+      "MaterialRead": 0
+    },
+    "rows-1000/warm": {
+      "BodyOpen": 0,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 1004,
+      "Stat": 0,
+      "FileStat": 0,
+      "Verify": 0,
+      "ReadAll": 0,
+      "BodyBytes": 0,
+      "MaterialRead": 0
+    },
+    "rows-10000/cold": {
+      "BodyOpen": 10000,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 70004,
+      "Stat": 0,
+      "FileStat": 10000,
+      "Verify": 10000,
+      "ReadAll": 10000,
+      "BodyBytes": 6237000,
+      "MaterialRead": 0
+    },
+    "rows-10000/warm": {
+      "BodyOpen": 0,
+      "DirOpen": 0,
+      "ReadDir": 1,
+      "BulkCalls": 0,
+      "Lstat": 10004,
+      "Stat": 0,
+      "FileStat": 0,
+      "Verify": 0,
+      "ReadAll": 0,
+      "BodyBytes": 0,
+      "MaterialRead": 0
+    }
+  }
+}
+
+==== final-stages-old.txt ====
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/jobs
+cpu: Apple M6
+BenchmarkSyntheticCommitStages-12    	      12	  36031264 ns/op	   3344943 compare-ns/op	      1361 copy-ns/op	   4389125 directory-ns/op	  22364885 json-ns/op	   3849910 projection-ns/op	    290816 rename-ns/op	   4202479 sync-ns/op	    745229 write-ns/op
+BenchmarkSyntheticCommitStages-12    	      12	  35661448 ns/op	   3402660 compare-ns/op	      1385 copy-ns/op	   3588406 directory-ns/op	  22376705 json-ns/op	   3920646 projection-ns/op	    276524 rename-ns/op	   4556844 sync-ns/op	    756785 write-ns/op
+BenchmarkSyntheticCommitStages-12    	      12	  34178347 ns/op	   3348845 compare-ns/op	      1417 copy-ns/op	   3277639 directory-ns/op	  21991094 json-ns/op	   3877403 projection-ns/op	    238972 rename-ns/op	   3912771 sync-ns/op	    715910 write-ns/op
+PASS
+ok  	tosub2-go-port/internal/jobs	4.301s
+
+==== final-stages-new.txt ====
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/jobs
+cpu: Apple M6
+BenchmarkSyntheticCommitStages-12    	      12	  14247747 ns/op	   3545400 compare-ns/op	      1174 copy-ns/op	   3427483 directory-ns/op	   1726691 json-ns/op	   4144594 projection-ns/op	    243431 rename-ns/op	   3890663 sync-ns/op	    685667 write-ns/op
+BenchmarkSyntheticCommitStages-12    	      12	  14847316 ns/op	   3500010 compare-ns/op	      1257 copy-ns/op	   3478031 directory-ns/op	   1680740 json-ns/op	   4112695 projection-ns/op	    233917 rename-ns/op	   4634851 sync-ns/op	    591781 write-ns/op
+BenchmarkSyntheticCommitStages-12    	      12	  14153177 ns/op	   3412232 compare-ns/op	      1031 copy-ns/op	   3570202 directory-ns/op	   1661840 json-ns/op	   3950212 projection-ns/op	    238382 rename-ns/op	   3978097 sync-ns/op	    635271 write-ns/op
+PASS
+ok  	tosub2-go-port/internal/jobs	3.573s
+
+==== rehearsal-final.txt ====
+./scripts/build-frontend.sh
+built <rehearsal>/bench/web/dist and <rehearsal>/bench/cmd/tosub2/web/dist
+bench verified, 76 paths
+./scripts/build-frontend.sh
+built <rehearsal>/original/web/dist and <rehearsal>/original/cmd/tosub2/web/dist
+baseline verified, 76 paths
+bench matched original tree 1382 paths under cmd internal web
+original matched original tree 1382 paths under cmd internal web
+changed source rejected before backup or edits
+./scripts/build-frontend.sh
+built <rehearsal>/backup/build/web/dist and <rehearsal>/backup/build/cmd/tosub2/web/dist
+restore verified, 76 paths
+restored tree, embedded assets and source match the original
+ok  	tosub2-go-port/internal/replenish	1.364s
+
+==== compatibility.txt ====
+old year=2030,next=2031,jobs=2,trash=1,pending=0,active=0,version=2
+new year=2031,next=2032,jobs=2,trash=1,pending=0,active=0,version=2
+old year=2032,next=2033,jobs=2,trash=1,pending=0,active=0,version=2
+new year=2033,next=2034,jobs=2,trash=1,pending=0,active=0,version=2
+four round trips and final file verified
+case status bytes sha256
+00 200 189025 2357d75d0899f5bb4a236bc9161a0bc5c7b08efc1ab62c33de5c57cfc3967532
+01 200 189025 bade98e2e0d7bade1ed8ed5e3eb1bd064684f4912260452f06023768918e75af
+02 200 144820 10438d17fbd100f722d760f598a58ea1743df2c00214be750ff0c7428b058a96
+03 200 144820 10438d17fbd100f722d760f598a58ea1743df2c00214be750ff0c7428b058a96
+04 200 11920 d29f9d241edd5a82c042f246b0dc3493d2a8fdbbaf77044062ede9d1c87edaad
+05 200 258 bbeee7579d680ce7ca92a69dad421a955ee8b26d2217bef9cd6f54395fd89d41
+06 200 84741 2a99abe3e0dae4513cda957fe4e4939525c72c440540337284e03e0ace67e057
+07 200 84741 fdffdfa04884eb1d601891385cf8b4786ba8e1546806d4cb3a0fcffbc4a3f920
+08 200 40536 77f612f086a5f0d76a0c0c393f8cff2991c2e6e722785d762c0bbd95e95dc6f3
+09 200 40536 77f612f086a5f0d76a0c0c393f8cff2991c2e6e722785d762c0bbd95e95dc6f3
+10 200 7310 19df78d64f19fce313a3947284f45e7a20fe7a82cee806da716692eacb51102b
+11 200 284 77cac87f9f3557a7fb0e9165bf2ae772f81d4b77fbd58dfe0e053f1326257fdd
+12 200 4598 2e0c803503663edd3117d46edec40c2b30f806c5f00fa7bdbe7dec0c6de92049
+13 200 4598 bf02e64adbd38cb23baf13ce163a8c40b3fb441f2072ffa325ca0937c87ca4a0
+14 200 328 1e78121bf4e87c38e0274006429a7bba0b9f7febe3d1b26a32ad1bf4e112089b
+15 200 24 c7be33d88d721d3bdbdacbd48d6c0c3fb339b90db9f6d63027c7cc7ee0ccea29
+16 200 23 ad6a90d08b4184f7018a5a73a6eca4ebf15e7b0cc8f022ad677825ea3d1be68d
+17 200 23 ad6a90d08b4184f7018a5a73a6eca4ebf15e7b0cc8f022ad677825ea3d1be68d
+18 200 23 ad6a90d08b4184f7018a5a73a6eca4ebf15e7b0cc8f022ad677825ea3d1be68d
+19 200 23 ad6a90d08b4184f7018a5a73a6eca4ebf15e7b0cc8f022ad677825ea3d1be68d
+20 200 4598 2e0c803503663edd3117d46edec40c2b30f806c5f00fa7bdbe7dec0c6de92049
+21 200 4598 bf02e64adbd38cb23baf13ce163a8c40b3fb441f2072ffa325ca0937c87ca4a0
+22 200 328 1e78121bf4e87c38e0274006429a7bba0b9f7febe3d1b26a32ad1bf4e112089b
+23 200 24 c7be33d88d721d3bdbdacbd48d6c0c3fb339b90db9f6d63027c7cc7ee0ccea29
+24 200 327 cbadb73e4f487496d611a6f19fe22c940fd0429af0f6fe8383fa3612df98edb7
+25 200 23 ad6a90d08b4184f7018a5a73a6eca4ebf15e7b0cc8f022ad677825ea3d1be68d
+26 400 78 1d9fa90b92960f1c9f356a6588906ed49285a53faee014217c005adb13ef6047
+27 400 86 b7e6c66ece567b4e2fca544b0bec1b0138bf7fd62c0a02e056dc66c92577ad01
+28/28 matched old and new status, body bytes, SHA-256 and no-store
+
+==== history-sequence.txt ====
+old seed=20261215 steps=96 requests=864 writes=173 deletes=11 restarts=6 digest=c139c0b9438d0a1b24fa0dc178ac6f6103594e917eb814711af6845d59d13352
+old evidence steps=12 reads=48 restarts=1 digest=02877397afc74999f8b6ff58691022d3c9587afd40c5e15b2aa29aee5cd92393
+new seed=20261215 steps=96 requests=864 writes=173 deletes=11 restarts=6 digest=c139c0b9438d0a1b24fa0dc178ac6f6103594e917eb814711af6845d59d13352
+new evidence steps=12 reads=48 restarts=1 digest=02877397afc74999f8b6ff58691022d3c9587afd40c5e15b2aa29aee5cd92393
+portable seed=20261215 steps=96 requests=864 writes=173 deletes=11 restarts=6 digest=c139c0b9438d0a1b24fa0dc178ac6f6103594e917eb814711af6845d59d13352
+portable evidence steps=12 reads=48 restarts=1 digest=02877397afc74999f8b6ff58691022d3c9587afd40c5e15b2aa29aee5cd92393
+interrupted-walk seed=20261215 steps=96 requests=864 writes=173 deletes=11 restarts=6 digest=c139c0b9438d0a1b24fa0dc178ac6f6103594e917eb814711af6845d59d13352
+interrupted-walk evidence steps=12 reads=48 restarts=1 digest=02877397afc74999f8b6ff58691022d3c9587afd40c5e15b2aa29aee5cd92393
+identical paginated history after every mutation and restart

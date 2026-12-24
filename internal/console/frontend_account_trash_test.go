@@ -27,12 +27,14 @@ func TestFrontendAppMoveUsesServerIdentityAndKeepsUnknownRecords(t *testing.T) {
 	vm := frontendAppTrashLifecycleVM(t)
 	frontendPollingRun(t, vm, `
 location.hash="#accounts";var tree=render();appState.setToken("synthetic");
-var rows=[{id:"one",email:"same@example.invalid",status:"completed"},{id:"other-history",email:"same@example.invalid",status:"completed"}];
+var rows=[{id:"one",email:"same@example.invalid",createdAt:"2026-11-22T18:21:05.123456789Z",status:"completed"},{id:"other-history",email:"same@example.invalid",status:"completed"}];
 appState.setJobs(rows);appState.setJobSelectionIndex(rows);appState.setSelectedJobIds(new Set(["one"]));appState.setFeatures({accountTrash:true,bulkActions:true});tree=render();
 findMatching(tree,node=>node.type==="JobRow"&&node.props.job.id==="one").props.onViewInsights();tree=render();assert(find(tree,"AccountInsightsDialog"),"test did not open insight detail");
 confirmAccepted=true;var remove=findButton(tree,"删除");remove.props.onClick();remove.props.onClick();
 `)
-	frontendPollingRun(t, vm, `assert(requests.length===1&&requests[0].url==="/api/account-trash/move","delete did not move or double submitted");requests[0].resolve({ok:true,status:200,json:async()=>({moved:1,affectedIds:["one"],outcome:"completed"})});`)
+	frontendPollingRun(t, vm, `assert(requests.length===1&&requests[0].url==="/api/account-trash/move","delete did not move or double submitted");
+const scope=JSON.parse(requests[0].options.body);
+assert(scope.ids.join()==="one"&&scope.accounts?.length===1&&scope.accounts[0].id==="one"&&scope.accounts[0].email===rows[0].email&&scope.accounts[0].createdAt===rows[0].createdAt&&Object.keys(scope.accounts[0]).length===3,"move lost the confirmed account or its creation precision");requests[0].resolve({ok:true,status:200,json:async()=>({moved:1,affectedIds:["one"],outcome:"completed"})});`)
 	frontendPollingRun(t, vm, `tree=render();assert(!findMatching(tree,node=>node.type==="JobRow"&&node.props.job.id==="one"),"confirmed moved record remained");assert(findMatching(tree,node=>node.type==="JobRow"&&node.props.job.id==="other-history"),"browser guessed same-email affected identity");assert(!find(tree,"AccountInsightsDialog"),"archived record retained active insight dialog");assert(requests.length===2&&requests[1].url==="/api/account-trash","move did not reconcile recycle list");find(tree,"AppShell").props.onNavigate("trash");tree=render();assert(find(tree,"AccountTrashPage")&&find(tree,"AppShell").props.page==="trash","trash navigation is not a real page");`)
 }
 

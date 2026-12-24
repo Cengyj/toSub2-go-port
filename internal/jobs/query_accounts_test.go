@@ -13,7 +13,7 @@ func TestQueryAccountsPreservesHistoryVersionAndExecutionSnapshot(t *testing.T) 
 	defer m.cancel()
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	older := &Job{ID: "older", Email: "same@example.test", Status: StatusSucceeded, CreatedAt: at.Add(-time.Hour), ResultSaved: true}
-	current := &Job{ID: "a", Email: "same@example.test", Status: StatusRunning, CreatedAt: at, UpdatedAt: at.Add(time.Second), LastOperationAt: at.Add(time.Minute), Attempts: 7, AuthorizationMethod: "bps", ProxyConfigured: true, TOTPRecoveryPending: true,
+	current := &Job{ID: "a", Email: "same@example.test", Status: StatusRunning, CreatedAt: at, UpdatedAt: at.Add(time.Second), LastOperationAt: at.Add(time.Minute), Attempts: 7, AuthorizationMethod: AuthorizationMethodUnsupported, ProxyConfigured: true, TOTPRecoveryPending: true,
 		Input: map[string]any{"password": "private-query-canary"}, Prompt: "private-query-canary", Logs: []string{"private-query-canary"}, TOTPSetupSecret: "private-query-canary"}
 	m.jobs[older.ID], m.jobs[current.ID] = older, current
 	m.jobs["b"] = &Job{ID: "b", Email: "other@example.test", CreatedAt: at, TOTPCredentialInvalidated: true}
@@ -26,7 +26,7 @@ func TestQueryAccountsPreservesHistoryVersionAndExecutionSnapshot(t *testing.T) 
 	if len(got) != 3 || got[0].ID != "older" || got[1].ID != "a" || got[2].ID != "b" {
 		t.Fatal("inventory collapsed retained history or changed creation/tie order")
 	}
-	if !got[0].ResultSaved || !got[1].Executing || !got[1].RecoveryBlocked || !got[2].RecoveryBlocked || got[1].Attempts != 7 || got[1].AuthorizationMethod != "bps" || !got[1].ProxyConfigured || got[1].UpdatedAt != current.UpdatedAt || got[1].LastOperationAt != current.LastOperationAt {
+	if !got[0].ResultSaved || !got[1].Executing || !got[1].RecoveryBlocked || !got[2].RecoveryBlocked || got[1].Attempts != 7 || got[1].AuthorizationMethod != AuthorizationMethodUnsupported || !got[1].ProxyConfigured || got[1].UpdatedAt != current.UpdatedAt || got[1].LastOperationAt != current.LastOperationAt {
 		t.Fatal("inventory lost an authorization, recovery, execution, or version fence")
 	}
 	raw, err := json.Marshal(got)
@@ -39,7 +39,7 @@ func TestQueryAccountsPreservesHistoryVersionAndExecutionSnapshot(t *testing.T) 
 	delete(m.active, current.ID)
 	m.mu.Unlock()
 	next := m.QueryAccounts()
-	if got[1].Attempts != 7 || !got[1].Executing || got[1].AuthorizationMethod != "bps" || !got[1].RecoveryBlocked || next[1].Attempts != 8 || next[1].Executing || next[1].RecoveryBlocked || next[1].UpdatedAt.Equal(got[1].UpdatedAt) {
+	if got[1].Attempts != 7 || !got[1].Executing || got[1].AuthorizationMethod != AuthorizationMethodUnsupported || !got[1].RecoveryBlocked || next[1].Attempts != 8 || next[1].Executing || next[1].RecoveryBlocked || next[1].UpdatedAt.Equal(got[1].UpdatedAt) {
 		t.Fatal("inventory returned a stale cached view or shared live mutable state")
 	}
 	m.mu.Lock()

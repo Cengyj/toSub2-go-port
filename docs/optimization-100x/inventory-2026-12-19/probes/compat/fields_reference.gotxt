@@ -1,0 +1,65 @@
+package inventory
+
+import "strings"
+
+func semanticKey(key string) string {
+	fold := strings.ToLower(separators.Replace(key))
+	switch fold {
+	case "type", "version", "exportedat", "platform", "provider", "accounts", "proxies", "credentials", "extra", "clientid", "email", "accountid", "chatgptaccountid", "chatgptuserid", "accesstoken", "refreshtoken", "idtoken", "expiresat", "priority", "concurrency", "loadfactor", "ratemultiplier", "autopauseonexpired", "proxykey", "proxyid", "proxyurl", "groupid", "groupids", "groupnames":
+		return fold
+	}
+	return key
+}
+func ambiguousFields(value any) bool {
+	switch fields := value.(type) {
+	case []any:
+		for _, v := range fields {
+			if ambiguousFields(v) {
+				return true
+			}
+		}
+	case map[string]any:
+		seen := make(map[string]bool, len(fields))
+		for k, v := range fields {
+			name := semanticKey(k)
+			if seen[name] || ambiguousFields(v) {
+				return true
+			}
+			seen[name] = true
+		}
+	}
+	return false
+}
+func sourceRefs(value any) bool {
+	switch fields := value.(type) {
+	case []any:
+		for _, v := range fields {
+			if sourceRefs(v) {
+				return true
+			}
+		}
+	case map[string]any:
+		for k, v := range fields {
+			switch strings.ToLower(separators.Replace(k)) {
+			case "proxy", "proxies", "proxyref", "proxykey", "proxyid", "proxyurl", "group", "groups", "groupid", "groupids", "groupref", "groupkey", "groupkeys", "groupnames":
+				switch x := v.(type) {
+				case nil:
+					continue
+				case []any:
+					if len(x) == 0 {
+						continue
+					}
+				case string:
+					if strings.TrimSpace(x) == "" {
+						continue
+					}
+				}
+				return true
+			}
+			if sourceRefs(v) {
+				return true
+			}
+		}
+	}
+	return false
+}

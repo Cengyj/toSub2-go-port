@@ -1,14 +1,17 @@
 package replenish
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"tosub2-go-port/internal/accountlock"
 	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/inventory"
 	remote "tosub2-go-port/internal/inventoryremote"
@@ -70,7 +73,7 @@ func TestInventoryRefreshRequiresDemandAndExplicitPolicy(t *testing.T) {
 	if r := x.act(t, "automatic"); r.Code != "inventory_empty" || r.Dispatched != 0 || *attempts != 0 {
 		t.Fatal(r.Code, r.Dispatched, *attempts)
 	}
-	refreshItem(t, x, item.ID, "needs_update", 1)
+	refreshItem(t, x, item.ID, "available", 1) // Public planning does not claim expired material.
 	enableFixtureRefresh(t, x)
 	x.f.rows = []remote.Record{record("healthy", 10000)}
 	if r := x.act(t, "automatic"); r.Code != "satisfied" || *attempts != 0 {
@@ -140,7 +143,7 @@ func TestInventoryRefreshRechecksPolicyBeforeSending(t *testing.T) {
 		}
 		return nil
 	}
-	if r := x.act(t, "automatic"); r.Code != "refresh_unsent" || r.Dispatched != 0 || *attempts != 0 {
+	if r := x.act(t, "automatic"); r.Code != "revision_changed" || r.Dispatched != 0 || *attempts != 0 {
 		t.Fatal("used an obsolete refresh policy", r.Code, *attempts)
 	}
 	refreshItem(t, x, item.ID, "needs_update", 1)
@@ -154,7 +157,7 @@ func TestInventoryRefreshUnsentTransportFailurePreservesGrant(t *testing.T) {
 	enableFixtureRefresh(t, x)
 	item := x.addWithExpiry(t, 1, true, expiredFixture)[0]
 	attempts := countFixtureRefreshes(t, x, protocol.TokenSet{}, inventory.ErrRefreshUnsent)
-	if r := x.act(t, "automatic"); r.Code != "refresh_unsent" || r.Dispatched != 0 || *attempts != 1 || x.calls != 0 {
+	if r := x.act(t, "automatic"); r.Code != "inventory_empty" || len(r.CandidateSkips) != 1 || r.CandidateSkips[0].Code != "refresh_unsent" || r.Dispatched != 0 || *attempts != 1 || x.calls != 0 {
 		t.Fatal(r.Code, r.Dispatched, *attempts)
 	}
 	refreshItem(t, x, item.ID, "needs_update", 1)
@@ -189,7 +192,7 @@ func TestInventoryRefreshOutcomeIsIndependentOfUpload(t *testing.T) {
 			}
 			attempts := countFixtureRefreshes(t, x, tc.tokens, tc.err)
 			r := x.act(t, "execute")
-			if r.Code != tc.code || r.Dispatched != 0 || r.Accepted != 0 || x.calls != 0 || x.f.creates != 0 || *attempts != 1 {
+			if r.Code != "inventory_empty" || len(r.CandidateSkips) != 1 || r.CandidateSkips[0].Code != tc.code || r.Dispatched != 0 || r.Accepted != 0 || x.calls != 0 || x.f.creates != 0 || *attempts != 1 {
 				t.Fatal(r.Code, r.Dispatched, r.Accepted, *attempts)
 			}
 			i := refreshItem(t, x, item.ID, tc.state, 1)
@@ -218,6 +221,34 @@ func TestInventoryRefreshOutcomeIsIndependentOfUpload(t *testing.T) {
 			refreshItem(t, x, item.ID, tc.state, 1)
 		})
 	}
+}
+
+// Simulate another command taking the identity lease while the one-use
+// refresh is being answered. The new grant must already have a local owner.
+func TestInventoryRefreshOwnsItemUntilGrantIsSaved(t *testing.T) {
+	x := setup(t)
+	enableFixtureRefresh(t, x)
+	item := x.addWithExpiry(t, 1, true, expiredFixture)[0]
+	namespace, err := accountlock.DirectoryIdentity(x.svc.dataRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sends := 0
+	x.svc.deps.Refresh = func(context.Context, inventory.Item, map[string]any) (protocol.TokenSet, error) {
+		sends++
+		release, err := accountlock.Acquire("https://credential-inventory.invalid", namespace+"/item/"+item.ID)
+		if err == nil {
+			t.Cleanup(func() { _ = release() })
+		} else if !errors.Is(err, accountlock.ErrBusy) {
+			t.Fatal(err)
+		}
+		return fixtureRotation(), nil
+	}
+	r := x.act(t, "execute")
+	if r.Accepted != 1 || sends != 1 || x.f.creates != 1 {
+		t.Fatalf("returned grant did not reach upload: %s, refreshes=%d creates=%d", r.Code, sends, x.f.creates)
+	}
+	refreshItem(t, x, item.ID, "verified", 2)
 }
 
 func TestInventoryRefreshLateSuccessIsSavedAfterCancellation(t *testing.T) {
@@ -262,7 +293,9 @@ func TestInventoryRefreshNeverUsesExpiredRemoteOwnedGrant(t *testing.T) {
 	for _, target := range []string{"cpa", "sub2api"} {
 		p := x.p
 		if target == "sub2api" {
-			p.Revision = 0
+			p = DefaultPolicy()
+			p.ConfigRevision = x.c.Revision
+			p.Enabled, p.RefreshEnabled, p.TargetCount = true, true, 1
 			p, err = x.svc.Save(t.Context(), target, p)
 			if err != nil {
 				t.Fatal(err)
@@ -327,4 +360,158 @@ func TestInventoryRefreshSaveFailureResumesOnlyFromProtectedResponse(t *testing.
 		t.Fatal("recovered grant was not uploaded exactly once", r.Code, *attempts, x.f.creates)
 	}
 	refreshItem(t, x, item.ID, "verified", 2)
+}
+
+func TestSettlementRequiresLocalRotationConfirmation(t *testing.T) {
+	for _, target := range []string{"cpa", "sub2api"} {
+		t.Run(target, func(t *testing.T) {
+			memory, err := credentials.NewMemoryStateProtector()
+			if err != nil {
+				t.Fatal(err)
+			}
+			protector := &failRotatedSeal{StateProtector: memory, fail: true}
+			x := setupWithProtector(t, protector)
+			p := saveConnectionPolicy(t, x, target)
+			p.RefreshEnabled = true
+			x.p, err = x.svc.Save(t.Context(), target, p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			item := x.addWithExpiry(t, 1, true, expiredFixture)[0]
+			attempts := countFixtureRefreshes(t, x, fixtureRotation(), nil)
+			r, err := x.svc.Act(t.Context(), target, "auto-maintain", newID(), x.p.Revision, x.c.Revision)
+			if err != nil || r.FinishedAt.IsZero() || r.ReplenishStage == nil || r.ReplenishStage.Code != "refresh_save_pending" ||
+				len(r.Results) != 1 || r.Results[0].Outcome != "not_sent" || r.Results[0].State != "refresh_save_pending" {
+				t.Fatal("fixture did not stop at local persistence", r.Code, err)
+			}
+			if r.Settled() {
+				t.Error("unsent upload hid an uncommitted rotation")
+			}
+			file := x.svc.runPath(target, r.OperationID)
+			before, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pending := refreshItem(t, x, item.ID, "refresh_save_pending", 1)
+			old := x.svc
+			if err := old.Close(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			x.repo = inventory.New(old.dataRoot, protector)
+			x.svc, err = New(old.dataRoot, x.repo, old.deps)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertReceipt := func(want bool) {
+				t.Helper()
+				got, err := x.svc.RunReceipt(t.Context(), target, r.OperationID)
+				if err != nil || got.Settled() != want || len(got.Results) != 1 || got.Results[0] != r.Results[0] ||
+					got.Dispatched != 0 || got.Accepted != 0 || *attempts != 1 || x.calls+x.f.creates+x.f.deletes != 0 {
+					t.Errorf("rotation evidence: settled=%v, want %v; attempts=%d, err=%v", got.Settled(), want, *attempts, err)
+				}
+			}
+			assertReceipt(false)
+			protector.fail = false
+			// A crash can separate the successful generation change from
+			// returning this same unsent claim to the inventory.
+			claimed, err := x.repo.RecoverRotation(t.Context(), pending.ID, pending.OperationID)
+			if err != nil || claimed.State != "claimed" || claimed.Generation != item.Generation+1 {
+				t.Fatal("local receipt did not restore the next generation", err)
+			}
+			assertReceipt(false)
+			if next, err := x.svc.Recover(t.Context(), claimed); err != nil || next.State != "available" || next.Generation != item.Generation+1 {
+				t.Fatal("local receipt did not restore the next generation", err)
+			}
+			assertReceipt(true)
+			view, err := x.svc.InspectRunReceipt(t.Context(), target, r.OperationID)
+			if err != nil || view.recoveredRotation != nil || len(view.Results) != 1 || view.Results[0] != r.Results[0] {
+				t.Error("display inspected private control evidence or lost the original response", err)
+			}
+			if after, err := os.ReadFile(file); err != nil || !bytes.Equal(before, after) {
+				t.Fatal("projecting later evidence rewrote the original receipt", err)
+			}
+		})
+	}
+}
+
+func TestSwitchAutomaticTargetDuringRefresh(t *testing.T) {
+	for _, phase := range []string{"before send", "after send"} {
+		t.Run(phase, func(t *testing.T) {
+			x := setup(t)
+			enableFixtureRefresh(t, x)
+			item := x.addWithExpiry(t, 1, true, expiredFixture)[0]
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			arrived := make(chan struct{})
+			resume := func() error {
+				close(arrived)
+				// The switch publishes its decision, then waits for this round
+				// to settle. Hold the callback at the exact send boundary.
+				for {
+					selected, err := x.svc.AutomaticTarget()
+					if err != nil || selected.Target == "sub2api" {
+						return err
+					}
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case <-time.After(5 * time.Millisecond):
+					}
+				}
+			}
+			switchResult := make(chan error, 1)
+			go func() {
+				select {
+				case <-arrived:
+					_, err := x.svc.SelectAutomaticTarget(ctx, "sub2api", 0)
+					switchResult <- err
+				case <-ctx.Done():
+					switchResult <- ctx.Err()
+				}
+			}()
+			if phase == "before send" {
+				x.svc.deps.Guard = func(_ context.Context, i inventory.Item) error {
+					if i.State == "refreshing" {
+						return resume()
+					}
+					return nil
+				}
+			}
+			calls := 0
+			x.svc.deps.Refresh = func(context.Context, inventory.Item, map[string]any) (protocol.TokenSet, error) {
+				calls++
+				if phase == "after send" {
+					if err := resume(); err != nil {
+						return protocol.TokenSet{}, err
+					}
+				}
+				return fixtureRotation(), nil
+			}
+			run, err := x.svc.Act(ctx, "cpa", "automatic", newID(), x.p.Revision, x.c.Revision)
+			if err != nil || <-switchResult != nil || x.f.creates != 0 || run.Dispatched != 0 {
+				t.Fatal("unexpected switch or upload", err, run.Code, x.f.creates)
+			}
+			if phase == "before send" {
+				if calls != 0 || run.Code != "automatic_target_changed" {
+					t.Fatal("old refresh entered transport", calls, run.Code)
+				}
+				if kept := refreshItem(t, x, item.ID, "needs_update", 1); kept.Code != "refresh_unsent" {
+					t.Fatal("lost unsent refresh receipt", kept.Code)
+				}
+			} else {
+				if calls != 1 || run.Code != "automatic_target_changed" {
+					t.Fatal("lost the refresh response or sent twice", calls, run.Code)
+				}
+				refreshItem(t, x, item.ID, "available", 2)
+				m, err := x.repo.Material(ctx, item.ID, 2)
+				if err != nil {
+					t.Fatal(err)
+				}
+				a, err := m.Account()
+				if err != nil || a["credentials"].(map[string]any)["refresh_token"] != fixtureRotation().RefreshToken {
+					t.Fatal("saved generation does not contain the returned grant", err)
+				}
+			}
+		})
+	}
 }

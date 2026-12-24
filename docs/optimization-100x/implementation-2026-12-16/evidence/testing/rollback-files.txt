@@ -1,0 +1,49 @@
+opening files, modes and digests matched: 2072
+recoverable write failure after 1 changes, verified undo in private copy
+recoverable write failure after 40 changes, verified undo in private copy
+corrupt archive refused without writes
+edit, symlink, dependency, edited and missing marker refusals passed without partial writes
+opening files, modes and digests matched: 2072
+independent cancel with 9 consumers, selected top-level passes 0
+independent history with 7 consumers, selected top-level passes 0
+independent completion with 6 consumers, selected top-level passes 0
+independent owner-filter with 4 consumers, selected top-level passes 0
+independent fence with 4 consumers, selected top-level passes 0
+independent order-storage with 3 consumers, selected top-level passes 0
+independent stream with 0 consumers, selected top-level passes 0
+independent interior-promotion with 1 consumers, selected top-level passes 0
+independent burst with 0 consumers, selected top-level passes 0
+independent read-http with 0 consumers, selected top-level passes 0
+independent summary with 7 consumers, selected top-level passes 0
+independent web with 1 consumers, selected top-level passes 0
+independent receipts with 4 consumers, selected top-level passes 0
+independent expiry with 2 consumers, selected top-level passes 0
+independent drain with 1 consumers, selected top-level passes 0
+independent admitted with 0 consumers, selected top-level passes 0
+independent cli-close with 1 consumers, selected top-level passes 0
+independent cli-errors with 0 consumers, selected top-level passes 0
+independent comparison with 0 consumers, selected top-level passes 0
+independent lifecycle with 0 consumers, selected top-level passes 0
+independent receipt-browser with 0 consumers, selected top-level passes 0
+stage receipt-browser idempotent, selected top-level passes 0
+stage lifecycle idempotent, selected top-level passes 0
+stage comparison idempotent, selected top-level passes 0
+stage cli-errors idempotent, selected top-level passes 0
+stage cli-close idempotent, selected top-level passes 0
+stage admitted idempotent, selected top-level passes 0
+stage drain idempotent, selected top-level passes 0
+stage expiry idempotent, selected top-level passes 0
+stage receipts idempotent, selected top-level passes 0
+stage web idempotent, selected top-level passes 0
+stage summary idempotent, selected top-level passes 0
+stage read-http idempotent, selected top-level passes 0
+stage burst idempotent, selected top-level passes 0
+stage interior-promotion idempotent, selected top-level passes 0
+stage stream idempotent, selected top-level passes 0
+stage order-storage idempotent, selected top-level passes 0
+stage fence idempotent, selected top-level passes 0
+stage owner-filter idempotent, selected top-level passes 0
+stage completion idempotent, selected top-level passes 0
+stage history idempotent, selected top-level passes 0
+stage cancel idempotent, selected top-level passes 0
+opening files, modes and digests matched: 2072

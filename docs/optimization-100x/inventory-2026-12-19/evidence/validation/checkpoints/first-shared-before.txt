@@ -1,0 +1,7 @@
+    frontend_inventory_manual_progress_browser_test.go:12: inventory: virtual_ms=16000 wall_ms=17488
+    frontend_inventory_manual_progress_browser_test.go:12: no terminal page receipt before process failure
+    frontend_inventory_manual_progress_browser_test.go:12: last fixture check: data-inventory-check="conflicting or stale history replaced an interrupted receipt"
+    frontend_inventory_manual_progress_browser_test.go:12: isolated Chrome: fixture exhausted its existing virtual time budget
+--- FAIL: TestFrontendInventoryManualProgressInBrowser (17.53s)
+    --- FAIL: TestFrontendInventoryManualProgressInBrowser/lost-response (17.52s)
+FAIL

@@ -1,0 +1,90 @@
+package inventory
+
+import (
+	"path/filepath"
+	"testing"
+
+	"tosub2-go-port/internal/protocol"
+)
+
+// This isolated diagnostic asserts the intended projection contract. All token
+// payloads are synthetic metadata; no provider or live data is contacted.
+func TestAuditPlanRotationProjectionTracksCurrentMaterial(t *testing.T) {
+	r, protector := setup(t)
+	ctx := t.Context()
+	imported := account(4621)
+	creds := imported["credentials"].(map[string]any)
+	delete(creds, "plan_type")
+	email := creds["email"].(string)
+	user := creds["chatgpt_user_id"].(string)
+	workspace := creds["chatgpt_account_id"].(string)
+	makeTokens := func(plan string) protocol.TokenSet {
+		auth := map[string]any{"chatgpt_account_id": workspace, "chatgpt_user_id": user, "chatgpt_plan_type": plan}
+		return protocol.TokenSet{
+			AccessToken:  fixtureJWT(map[string]any{"email": email, "client_id": protocol.DefaultCodexClientID, "https://api.openai.com/auth": auth}),
+			IDToken:      fixtureJWT(map[string]any{"email": email, "aud": protocol.DefaultCodexClientID, "https://api.openai.com/auth": auth}),
+			RefreshToken: "synthetic-audit-plan-refresh-" + plan,
+			ExpiresIn:    3600,
+		}
+	}
+	oldTokens := makeTokens("free")
+	creds["access_token"], creds["id_token"], creds["refresh_token"] = oldTokens.AccessToken, oldTokens.IDToken, oldTokens.RefreshToken
+	parsedBefore, code := parseEntry(raw(imported), nil)
+	if parsedBefore == nil || parsedBefore.item.Plan != "free" {
+		t.Fatalf("invalid free fixture: code=%s", code)
+	}
+	batch, err := r.Import(ctx, "audit-plan-rotation-import", []File{wrapped(imported)})
+	if err != nil || len(batch.Results) != 1 || batch.Results[0].Status != "saved" {
+		t.Fatalf("fixture import failed: %v", err)
+	}
+	initial, err := r.Get(ctx, batch.Results[0].ID)
+	if err != nil || initial.Plan != "free" {
+		t.Fatalf("fixture read failed: plan=%q err=%v", initial.Plan, err)
+	}
+	claimed := take(t, r, "audit-plan-rotation")
+	calls := 0
+	refreshed, err := r.Refresh(ctx, claimed.ID, claimed.OperationID, func(Item) (protocol.TokenSet, error) {
+		calls++
+		return makeTokens("plus"), nil
+	})
+	if err != nil || refreshed.State != "claimed" || refreshed.Code != "ROTATION_CONFIRMED" || refreshed.Generation != initial.Generation+1 || calls != 1 {
+		t.Fatalf("rotation did not successfully commit: state=%q code=%q generation=%d calls=%d err=%v", refreshed.State, refreshed.Code, refreshed.Generation, calls, err)
+	}
+	material, err := r.Material(ctx, refreshed.ID, refreshed.Generation)
+	if err != nil {
+		t.Fatalf("saved material read failed: %v", err)
+	}
+	parsedAfter, code := parseEntry(material.Current, nil)
+	if parsedAfter == nil || parsedAfter.item.Plan != "plus" || parsedAfter.item.ID != initial.ID {
+		t.Fatalf("saved current material did not contain same-identity plus metadata: code=%s", code)
+	}
+	currentAccount, err := material.Account()
+	if err != nil {
+		t.Fatalf("saved account read failed: %v", err)
+	}
+	if _, exists := currentAccount["credentials"].(map[string]any)["plan_type"]; exists {
+		t.Fatal("fixture unexpectedly acquired explicit plan_type")
+	}
+	direct, err := r.Get(ctx, refreshed.ID)
+	if err != nil {
+		t.Fatalf("Get failed: %v", err)
+	}
+	page, err := r.List(ctx, Query{})
+	if err != nil || len(page.Items) != 1 {
+		t.Fatalf("List failed: count=%d err=%v", len(page.Items), err)
+	}
+	directory, err := r.DirectorySnapshot(ctx, Query{})
+	if err != nil || len(directory.Items) != 1 {
+		t.Fatalf("DirectorySnapshot failed: count=%d err=%v", len(directory.Items), err)
+	}
+	restarted := New(filepath.Dir(filepath.Dir(r.root)), protector)
+	afterRestart, err := restarted.Get(ctx, refreshed.ID)
+	if err != nil {
+		t.Fatalf("restart Get failed: %v", err)
+	}
+	t.Logf("same_identity=true explicit_plan_type=false refresh_calls=%d generation=%d state=%s code=%s", calls, refreshed.Generation, refreshed.State, refreshed.Code)
+	t.Logf("initial=%s saved_material=%s refresh_return=%s get=%s list=%s directory=%s restart_get=%s", initial.Plan, parsedAfter.item.Plan, refreshed.Plan, direct.Plan, page.Items[0].Plan, directory.Items[0].Plan, afterRestart.Plan)
+	if refreshed.Plan != parsedAfter.item.Plan || direct.Plan != parsedAfter.item.Plan || page.Items[0].Plan != parsedAfter.item.Plan || directory.Items[0].Plan != parsedAfter.item.Plan || afterRestart.Plan != parsedAfter.item.Plan {
+		t.Fatal("STALE_PLAN_PROJECTION: successful same-identity rotation saved plus material but the public projection did not track the new plan")
+	}
+}

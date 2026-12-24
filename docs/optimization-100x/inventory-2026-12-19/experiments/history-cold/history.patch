@@ -1,0 +1,297 @@
+--- /dev/null
++++ b/internal/replenish/run_cold_darwin_test.go
+@@ -0,0 +1,30 @@
++package replenish
++
++import (
++	"os"
++	"path/filepath"
++	"testing"
++
++	"golang.org/x/sys/unix"
++)
++
++func TestRunHistoryColdDirectoryRefusesSubstitution(t *testing.T) {
++	root := t.TempDir()
++	link, pipe := filepath.Join(root, "link"), filepath.Join(root, "pipe")
++	if err := os.Symlink(root, link); err != nil {
++		t.Fatal(err)
++	}
++	if err := unix.Mkfifo(pipe, 0600); err != nil {
++		t.Fatal(err)
++	}
++	for _, path := range []string{link, pipe} {
++		var w runWalk
++		if release := w.prepareColdJournals(path); release != nil {
++			release()
++			t.Fatal("accepted a substituted history directory")
++		}
++		if w.coldJournal != nil {
++			t.Fatal("retained a reader after a failed open")
++		}
++	}
++}
+--- /dev/null
++++ b/internal/replenish/run_cold_test.go
+@@ -0,0 +1,100 @@
++package replenish
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"os"
++	"reflect"
++	"runtime"
++	"testing"
++
++	"tosub2-go-port/internal/privatefile"
++)
++
++// Every cold page must include only independently decoded rows. Validate
++// unrelated bodies too, including a row far outside the requested page.
++func TestRunHistoryColdReadIsolation(t *testing.T) {
++	const count = 392
++	root, s := seedHistoryPaths(t, count)
++	const target = "sub2api"
++	const child = "synthetic-owner"
++	for i := 0; i < count; i += 2 {
++		r := historyRun(i)
++		r.Results = []UploadResult{{ID: r.OperationID, OperationID: child, State: "verified"}}
++		r.PolicySnapshot = &RunPolicy{GroupIDs: []int{i + 1}}
++		writeHistoryRun(t, s, r)
++	}
++	for _, id := range []string{"", child} {
++		fresh := historyService(t, root)
++		want := fullHistory(t, fresh, target, id)
++		for _, page := range []int{1, 2} {
++			rows, n, err := fresh.Runs(target, id, page, 100)
++			start := min(len(want), (page-1)*100)
++			if err != nil || n != len(want) || !reflect.DeepEqual(rows, want[start:min(len(want), start+100)]) {
++				t.Fatal("cold row mismatch", id, page, n, err)
++			}
++			for j := range rows {
++				if len(rows[j].Results) > 0 {
++					rows[j].Results[0].State = "caller"
++				}
++				if rows[j].PolicySnapshot != nil {
++					rows[j].PolicySnapshot.GroupIDs[0] = -1
++				}
++			}
++		}
++	}
++	damaged := historyRun(1)
++	path := s.runPath(target, damaged.OperationID)
++	verifyFailure := func() {
++		t.Helper()
++		fresh := historyService(t, root)
++		for _, id := range []string{"", child} {
++			if rows, n, err := fresh.Runs(target, id, 1, 15); !errors.Is(err, ErrStorage) || rows != nil || n != 0 || len(fresh.history) != 0 {
++				t.Fatal("off-page damage hidden", id, n, err)
++			}
++		}
++	}
++	if runtime.GOOS != "windows" {
++		if err := os.Chmod(path, 0644); err != nil {
++			t.Fatal(err)
++		}
++		verifyFailure()
++		if err := os.Chmod(path, 0600); err != nil {
++			t.Fatal(err)
++		}
++	}
++	raw, err := json.Marshal(damaged)
++	if err != nil {
++		t.Fatal(err)
++	}
++	for _, v := range [][]byte{append([]byte(`{"schema":1,`), raw[1:]...), []byte("{")} {
++		if err := privatefile.Write(t.Context(), path, v); err != nil {
++			t.Fatal(err)
++		}
++		verifyFailure()
++	}
++	writeHistoryRun(t, s, damaged)
++	if _, n, err := s.Runs(target, "", 1, 15); err != nil || n != count {
++		t.Fatal("recovery failed", n, err)
++	}
++}
++
++func TestRunHistoryColdReadCancellation(t *testing.T) {
++	if !historyVersions {
++		t.Skip("requires indexed walk")
++	}
++	const count = 320
++	_, s := seedHistoryPaths(t, count)
++	parent, cancel := context.WithCancel(t.Context())
++	defer cancel()
++	// Cross the initial enumeration and cancel while checking the groups.
++	ctx := &historyBudget{parent, count + 24, cancel}
++	rows, n, err := s.RunsContext(ctx, "sub2api", "", 1, 15)
++	if !errors.Is(err, context.Canceled) || rows != nil || n != 0 || len(s.history) != 0 {
++		t.Fatal("cancellation published partial history", n, err)
++	}
++	if _, n, err = s.Runs("sub2api", "", 1, 15); err != nil || n != count {
++		t.Fatal("retry after cancellation", n, err)
++	}
++}
+--- /dev/null
++++ b/internal/replenish/run_group_read_other.go
+@@ -0,0 +1,5 @@
++//go:build !darwin
++
++package replenish
++
++func (*runWalk) prepareColdJournals(string) func() { return nil }
+--- a/internal/replenish/run_groups.go
++++ b/internal/replenish/run_groups.go
+@@ -66,10 +66,12 @@
+ 
+ type runWalk struct {
+ 	service         *Service // only for this read, never part of the shared index
++	coldJournal     func(runName, *Run) (privatefile.Version, error)
+ 	groups          [runGroups]runGroup
+ 	stamps          [runGroups]runGroupStamp
+ 	total           int
+ 	scratch         []byte
++	row             Run // transient decode target, cleared before each read and after the group
+ 	owners          *runOwnerHints
+ 	query           string
+ 	matches         []runSortKey
+@@ -82,7 +84,10 @@
+ // only, never to the shared index. The same budget applies to owner queries.
+ func (w *runWalk) retainSmallRun(key *runSortKey, r *Run, size int64) {
+ 	if w.keep > 0 && size <= 8<<10 {
+-		key.first = r
++		// Only these retained rows need their own struct. readGroup
++		// clears the destination before each independent decode.
++		saved := *r
++		key.first = &saved
+ 		w.keep--
+ 	}
+ }
+@@ -133,20 +138,33 @@
+ 	if g.hash != nil {
+ 		g.hash.Reset()
+ 	}
++	r := &w.row
+ 	for j, name := range g.entries {
+ 		if err := ctx.Err(); err != nil {
+ 			return err
+ 		}
+-		var r Run
+-		_, info, err := w.service.readJournal(name.target(), name.id(), &r)
+-		if err != nil {
+-			return ErrStorage
+-		}
+-		w.sign(g, name, privatefile.VersionOf(info))
+-		if err := visit(j, name, &r, info.Size()); err != nil {
++		*r = Run{}
++		var version privatefile.Version
++		var size int64
++		if w.coldJournal != nil {
++			v, err := w.coldJournal(name, r)
++			if err != nil {
++				return err
++			}
++			version, size = v, v.Size
++		} else {
++			_, info, err := w.service.readJournal(name.target(), name.id(), r)
++			if err != nil {
++				return ErrStorage
++			}
++			version, size = privatefile.VersionOf(info), info.Size()
++		}
++		w.sign(g, name, version)
++		if err := visit(j, name, r, size); err != nil {
+ 			return err
+ 		}
+ 	}
++	*r = Run{}
+ 	if g.digest() != w.stamps[i].digest {
+ 		return errRunRetry
+ 	}
+--- a/internal/replenish/run_index.go
++++ b/internal/replenish/run_index.go
+@@ -221,6 +221,13 @@
+ 	if err != nil {
+ 		return runTargetView{}, err
+ 	}
++	// First reads must open every journal. Use a single directory
++	// descriptor until this refresh completes, never across a retry.
++	if old == nil && w.total > 0 {
++		if close := w.prepareColdJournals(s.runDir(target)); close != nil {
++			defer close()
++		}
++	}
+ 	changed, reorder, err := s.refreshRunGroups(ctx, w, old)
+ 	if err != nil {
+ 		return runTargetView{}, err
+--- a/internal/replenish/run_version_darwin.go
++++ b/internal/replenish/run_version_darwin.go
+@@ -4,6 +4,8 @@
+ 	"context"
+ 	"errors"
+ 	"os"
++
++	"golang.org/x/sys/unix"
+ 
+ 	"tosub2-go-port/internal/privatefile"
+ )
+@@ -31,3 +33,34 @@
+ func runDirectoryChange(before, after os.FileInfo) bool {
+ 	return privatefile.DirectoryChangeTimeDiffers(before, after)
+ }
++
++// The walk inspected each link. ReadVersionAt opens a single leaf without
++// following replacements, verifies mode, size, EOF and the descriptor on
++// both sides of strict decoding. readGroup then checks the full version
++// digest against the original walk before publishing any page or index.
++func (w *runWalk) prepareColdJournals(path string) func() {
++	dir, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_DIRECTORY, 0)
++	if err != nil {
++		return nil
++	}
++	var scratch []byte
++	w.coldJournal = func(name runName, r *Run) (privatefile.Version, error) {
++		v, err := privatefile.ReadVersionAt(dir, name.file(), nil, maxMetadataSize, &scratch, func(data []byte) error {
++			return decodeJournal(data, name.target(), name.id(), r)
++		})
++		if cap(scratch) > 64<<10 {
++			scratch = nil
++		}
++		if errors.Is(err, privatefile.ErrBulkUnsupported) {
++			return privatefile.Version{}, errRunRetry
++		}
++		if err != nil {
++			return privatefile.Version{}, ErrStorage
++		}
++		return v, nil
++	}
++	return func() {
++		w.coldJournal = nil
++		dir.Close()
++	}
++}
+--- a/internal/replenish/storage.go
++++ b/internal/replenish/storage.go
+@@ -336,10 +336,17 @@
+ 	if err != nil {
+ 		return nil, nil, err
+ 	}
++	if err := decodeJournal(data, target, id, r); err != nil {
++		return nil, nil, err
++	}
++	return data, info, nil
++}
++
++func decodeJournal(data []byte, target, id string, r *Run) error {
+ 	if authmaterial.DecodeMetadata(data, r) != nil || r.Schema != 1 || r.OperationID != id || r.Target != target {
+-		return nil, nil, ErrStorage
+-	}
+-	return data, info, nil
++		return ErrStorage
++	}
++	return nil
+ }
+ 
+ func (s *Service) readRun(target, id string) (Run, error) {

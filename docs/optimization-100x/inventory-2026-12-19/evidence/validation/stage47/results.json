@@ -1,0 +1,96 @@
+{
+  "browser": {
+    "allPassedLines": 93,
+    "passed": 17,
+    "skipped": 0
+  },
+  "cross": [
+    "AUTH_RUNTIME_THIRD_PARTY_NOTICES.txt",
+    "tosub2-darwin-amd64",
+    "tosub2-darwin-arm64",
+    "tosub2-linux-amd64",
+    "tosub2-linux-arm64",
+    "tosub2-windows-amd64.exe",
+    "tosub2-windows-arm64.exe"
+  ],
+  "differential": {
+    "allPassedLines": 21,
+    "passed": 7,
+    "skipped": 0
+  },
+  "editor": {
+    "allPassedLines": 3,
+    "passed": 3,
+    "skipped": 0
+  },
+  "fixtures": {
+    "allPassedLines": 260,
+    "passed": 53,
+    "skipped": 0
+  },
+  "http": {
+    "responses": 2597
+  },
+  "interchange": {
+    "allPassedLines": 66,
+    "passed": 14,
+    "skipped": 0
+  },
+  "linux-amd64": {
+    "credentials": {
+      "passed": 57,
+      "skipped": 1
+    },
+    "inventory": {
+      "passed": 127,
+      "skipped": 4
+    },
+    "inventoryremote": {
+      "passed": 39,
+      "skipped": 2
+    },
+    "privatefile": {
+      "passed": 16,
+      "skipped": 0
+    },
+    "replenish": {
+      "passed": 318,
+      "skipped": 4
+    }
+  },
+  "linux-arm64": {
+    "credentials": {
+      "passed": 57,
+      "skipped": 1
+    },
+    "inventory": {
+      "passed": 127,
+      "skipped": 4
+    },
+    "inventoryremote": {
+      "passed": 39,
+      "skipped": 2
+    },
+    "privatefile": {
+      "passed": 16,
+      "skipped": 0
+    },
+    "replenish": {
+      "passed": 318,
+      "skipped": 4
+    }
+  },
+  "nojsonv2-recheck": {
+    "packagePassLines": 4
+  },
+  "v126-recheck": {
+    "packagePassLines": 4
+  },
+  "verify": {
+    "packagePassLines": 73
+  },
+  "web": {
+    "filesPerTree": 4,
+    "sameContents": true
+  }
+}

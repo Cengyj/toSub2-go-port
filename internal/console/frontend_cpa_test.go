@@ -8,7 +8,7 @@ appState.setToken("synthetic-console-token");
 appState.setFeatures({cpaUpload:true,sub2apiUpload:true,reloginAutoUpload:true,forceRelogin:true,totpReset:true,totpSetup:true,bulkActions:true});
 function cpaState() { return find(render(), "ConfigurationPage").props.cpa; }
 function respondCPA(index, data, status = 200) { requests[index].resolve({ok:status<400,status,json:async()=>data}); }
-const cpaReady = {baseUrl:"https://cpa.synthetic.invalid",configured:true,hasApiKey:true,credentialPersistence:"secure",revision:1};
+const cpaReady = {baseUrl:"https://cpa.synthetic.invalid",configured:true,hasApiKey:true,credentialPersistence:"plaintext",revision:1};
 `
 
 func TestFrontendCPAPreferenceDefaultsAndNeverStoresConfiguration(t *testing.T) {
@@ -19,7 +19,6 @@ assert(Browser.readUploadTargetPreference()==="sub2api","legacy default changed"
 Browser.saveUploadTargetPreference("cpa");assert(Browser.readUploadTargetPreference()==="cpa","CPA choice did not persist");
 Browser.saveUploadTargetPreference({adminApiKey:"private"});assert(Browser.readUploadTargetPreference()==="sub2api"&&!JSON.stringify([...storage]).includes("private"),"preference stored non-target data");
 fail=true;assert(!Browser.saveUploadTargetPreference("cpa"),"storage failure was hidden");
-assert(Browser.uploadTargetConflict("cpa","bps")&&Browser.uploadTargetConflict("sub2api","bps")&&!Browser.uploadTargetConflict("sub2api","chatgpt"),"authorization compatibility incorrect");
 `)
 }
 
@@ -65,7 +64,7 @@ cpaState().reload();assert(requests.length===3&&(!requests[2].options.method||re
 func TestFrontendCPAReadDiagnosticAllowsExplicitCredentialRepair(t *testing.T) {
 	vm := frontendAppVM(t)
 	frontendPollingRun(t, vm, frontendCPASetup)
-	frontendPollingRun(t, vm, `cpaState().reload();respondCPA(0,{...cpaReady,configured:false,hasApiKey:false,error:"安全存储凭据暂不可读"});`)
+	frontendPollingRun(t, vm, `cpaState().reload();respondCPA(0,{...cpaReady,configured:false,hasApiKey:false,error:"本地存储凭据暂不可读"});`)
 	frontendPollingRun(t, vm, `
 assert(!cpaState().uncertain&&!cpaState().configured&&cpaState().error.includes("暂不可读"),"startup diagnostic became a permanent write lock");
 cpaState().setDraft({baseUrl:cpaReady.baseUrl,adminApiKey:"explicit-repair-key"});cpaState().save();
@@ -99,31 +98,32 @@ assert(cpaState().draft.adminApiKey===""&&requests.length===1,"discarded key ret
 }
 
 func TestFrontendCPAManualUploadRoutesWithoutSub2Secrets(t *testing.T) {
-	vm := frontendAppVM(t)
+	vm := frontendAppCommandVM(t)
 	frontendPollingRun(t, vm, frontendCPASetup)
 	frontendPollingRun(t, vm, `cpaState().reload();respondCPA(0,cpaReady);`)
 	frontendPollingRun(t, vm, `
 find(render(),"AppShell").props.onNavigate("accounts");
-const job={id:"cpa-job",email:"cpa@example.invalid",status:"completed",canDownload:true,authorizationMethod:"chatgpt"};
+const job={id:"cpa-job",email:"cpa@example.invalid",createdAt:"2026-12-23T08:00:00Z",lastOperationAt:"2026-12-23T09:00:00Z",status:"completed",canDownload:true,authorizationMethod:"chatgpt"};
 appState.setJobs([job]);appState.setJobSelectionIndex([job]);appState.setSelectedJobIds(new Set([job.id]));
 appState.setUploadTarget("cpa");
 let upload=findMatching(render(),node=>node.type==="button"&&node.props["aria-label"]==="选择上传目标");assert(upload&&!upload.props.disabled,"CPA manual upload unavailable");upload.props.onClick();
 assert(requests.length===1,"manual upload bypassed destination choice");find(render(),"ManualUploadDialog").props.onSubmit();
-assert(requests[1].url==="/api/cpa/upload"&&JSON.stringify(JSON.parse(requests[1].options.body))===JSON.stringify({ids:[job.id]}),"CPA request leaked Sub2 settings or credentials");
+const expected={ids:["cpa-job"],accounts:[{id:"cpa-job",email:"cpa@example.invalid",createdAt:"2026-12-23T08:00:00Z",lastOperationAt:"2026-12-23T09:00:00Z",canDownload:true}]};
+assert(requests.length===2&&requests[1].url==="/api/cpa/upload"&&JSON.stringify(JSON.parse(requests[1].options.body))===JSON.stringify(expected),"CPA request lost confirmed identity or leaked Sub2 settings or credentials");
 respondCPA(1,{ok:true,outcome:"completed",selected:1,uploaded:1,skipped:0,result:{created:1,updated:0,success:1}});
 `)
 	frontendPollingRun(t, vm, `
 assert(content(render()).includes("CPA · 同步已完成"),"completion lost target");
-appState.setJobSelectionIndex([{...job,authorizationMethod:"bps"}]);appState.setSelectedJobIds(new Set([job.id]));
+appState.setJobSelectionIndex([{...job,authorizationMethod:"unsupported"}]);appState.setSelectedJobIds(new Set([job.id]));
 findMatching(render(),node=>node.type==="button"&&node.props["aria-label"]==="选择上传目标").props.onClick();
 find(render(),"ManualUploadDialog").props.onSubmit();
-assert(requests.length===2&&content(render()).includes("取消选择 BPS"),"CPA sent incompatible BPS grant");
+assert(requests.length===2&&content(render()).includes("仅支持 ChatGPT / Codex 授权"),"CPA sent incompatible grant");
 `)
 }
 
 func TestFrontendCPAPartialReceiptRetainsOnlyUnconfirmedSelections(t *testing.T) {
 	for _, status := range []int{200, 502} {
-		vm := frontendAppVM(t)
+		vm := frontendAppCommandVM(t)
 		frontendPollingRun(t, vm, frontendCPASetup)
 		frontendPollingRun(t, vm, `cpaState().reload();respondCPA(0,cpaReady);`)
 		if err := vm.Set("uploadStatus", status); err != nil {
@@ -132,7 +132,7 @@ func TestFrontendCPAPartialReceiptRetainsOnlyUnconfirmedSelections(t *testing.T)
 		frontendPollingRun(t, vm, `
 find(render(),"AppShell").props.onNavigate("accounts");
 const outcomes=["succeeded","failed","unknown","skipped"];
-const jobs=outcomes.map(id=>({id,email:id+"@example.invalid",status:"completed",canDownload:true,authorizationMethod:"chatgpt"}));
+const jobs=outcomes.map(id=>({id,email:id+"@example.invalid",createdAt:"2026-12-23T08:00:00Z",lastOperationAt:"2026-12-23T09:00:00Z",status:"completed",canDownload:true,authorizationMethod:"chatgpt"}));
 appState.setJobs(jobs);appState.setJobSelectionIndex(jobs);appState.setSelectedJobIds(new Set(outcomes));
 appState.setUploadTarget("cpa");
 findMatching(render(),node=>node.type==="button"&&node.props["aria-label"]==="选择上传目标").props.onClick();
@@ -168,24 +168,21 @@ assert(JSON.stringify(confirmed({results:[{id:"one",outcome:"succeeded"},{id:"tw
 func TestFrontendCPAWorkflowRequestsCarryOnlyDestination(t *testing.T) {
 	for _, workflow := range []string{"relogin", "totp"} {
 		t.Run(workflow, func(t *testing.T) {
-			vm := frontendAppVM(t)
+			vm := frontendAppCommandVM(t)
 			frontendPollingRun(t, vm, frontendCPASetup)
 			frontendPollingRun(t, vm, `cpaState().reload();respondCPA(0,cpaReady);`)
 			if err := vm.Set("workflowKind", workflow); err != nil {
 				t.Fatal(err)
 			}
 			frontendPollingRun(t, vm, `
+find(render(),"AppShell").props.onNavigate("accounts");
 const job={id:"cpa-job",email:"cpa@example.invalid",status:"completed",canDownload:true,canForceRelogin:true,canResetTotp:true,authorizationMethod:"chatgpt"};
 appState.setJobs([job]);appState.setJobSelectionIndex([job]);appState.setSelectedJobIds(new Set([job.id]));
 appState.setUploadTarget("cpa");
 if(workflowKind==="relogin")find(render(),"JobRow").props.onRelogin();else find(render(),"JobRow").props.onSetupTotp(true,false);
 var dialog=find(render(),workflowKind==="relogin"?"ReloginActionDialog":"TotpActionDialog");
-var failures=[];dialog.props.onSubmit({uploadTarget:"cpa",authorizationMethod:"bps",uploadAfterRelogin:true,uploadAfterTotp:true,reloginAfterTotp:true}).catch(error=>failures.push(error));
-`)
-			frontendPollingRun(t, vm, `
-assert(requests.length===1&&failures.length===1&&failures[0].message.includes("CPA"),"BPS automatic upload was not rejected");
-dialog.props.onSubmit({uploadTarget:"cpa",authorizationMethod:"chatgpt",uploadAfterRelogin:true,uploadAfterTotp:true,reloginAfterTotp:true}).catch(error=>failures.push(error));
-const body=JSON.parse(requests[1].options.body);assert(body.uploadTarget==="cpa"&&!body.sub2apiConfig&&!body.cpaConfig&&!JSON.stringify(body).includes("synthetic-test-key"),"workflow sent the wrong target or credentials");
+var failures=[];dialog.props.onSubmit({uploadTarget:"cpa",uploadAfterRelogin:true,uploadAfterTotp:true,reloginAfterTotp:true}).catch(error=>failures.push(error));
+const body=JSON.parse(requests[1].options.body);assert(body.uploadTarget==="cpa"&&!("authorizationMethod" in body)&&!body.sub2apiConfig&&!body.cpaConfig&&!JSON.stringify(body).includes("synthetic-test-key"),"workflow sent the wrong target or credentials");
 assert(workflowKind==="relogin"?body.uploadAfterRelogin:body.uploadAfterTotp&&body.reloginAfterTotp,"automatic push flag missing");
 `)
 		})
@@ -207,7 +204,7 @@ const workflow=Browser.describeWorkflow({lastOperationType:"reset_2fa",totpWorkf
 `)
 }
 
-func TestFrontendCPAWorkflowDialogsBlockIncompatibleAuthorization(t *testing.T) {
+func TestFrontendCPAWorkflowDialogsOmitAuthorizationChoice(t *testing.T) {
 	for _, component := range []string{"relogin-action-dialog", "accounts"} {
 		t.Run(component, func(t *testing.T) {
 			vm := frontendAutoRepairComponentVM(t, component)
@@ -218,11 +215,11 @@ func TestFrontendCPAWorkflowDialogsBlockIncompatibleAuthorization(t *testing.T) 
 storage.set("tosub2.relogin-workflow-preferences-v1",JSON.stringify({uploadAfterRelogin:true}));
 storage.set("tosub2.totp-workflow-preferences-v1",JSON.stringify({reloginAfterTotp:true,uploadAfterTotp:true}));
 hookSlots=[];hookCursor=0;var submissions=[];
-const props={action:{email:"cpa@example.invalid",authorizationMethod:"bps",resetTotp:true},uploadTarget:"cpa",uploadAvailable:true,uploadConfigured:true,reloginAvailable:true,logoutAvailable:true,onSubmit:async value=>submissions.push(value),onClose(){}};
+const props={action:{email:"cpa@example.invalid",resetTotp:true},uploadTarget:"cpa",uploadAvailable:true,uploadConfigured:true,reloginAvailable:true,logoutAvailable:true,onSubmit:async value=>submissions.push(value),onClose(){}};
 const dialog=componentName==="accounts"?RepairUI.TotpActionDialog(props):RepairUI.ReloginActionDialog(props);
-assert(content(dialog).includes("CPA 仅支持")&&findMatching(dialog,node=>node.type==="button"&&node.props.type==="submit").props.disabled,"BPS conflict was not visible or submit remained enabled");
+assert(!findMatching(dialog,node=>node.type==="button"&&node.props.type==="submit").props.disabled,"configured CPA could not be submitted");
 findMatching(dialog,node=>node.type==="form").props.onSubmit({preventDefault(){}});
-assert(submissions.length===0,"BPS dialog submitted automatic CPA upload");
+assert(submissions.length===1&&!("authorizationMethod" in submissions[0]),"workflow sent a redundant authorization choice");
 `)
 		})
 	}

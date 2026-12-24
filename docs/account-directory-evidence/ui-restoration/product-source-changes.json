@@ -1,0 +1,26 @@
+{
+  "scope": "Compared with the previously delivered unified directory source; only four UI files differ.",
+  "changes": [
+    {
+      "path": "web/src/app.jsx",
+      "beforeSha256": "2bd0b2235c6431d9e1049792d270ff20d710ae5af4b39c50f3669b423f27cf97",
+      "afterSha256": "2c0ad40565488dd185b44fe49fac33f68e774e77680d381d048e9af7fe8ae186"
+    },
+    {
+      "path": "web/src/components/accounts.jsx",
+      "beforeSha256": "5bf58bdb19921a4934adef3cbaae29998f60c6b54d483cef71165fbee0528d1d",
+      "afterSha256": "d55f6b9e939539fd5f1bdb52c20d2fa6b0e9581be1a080594d330870f61b6e6c"
+    },
+    {
+      "path": "web/src/components/shell.jsx",
+      "beforeSha256": "19d37e1efe427d16cfd3ffbf81ccade172080a26a42eb94a203e67ed1fcd78e5",
+      "afterSha256": "f58bc0f8497dc773103c50f1b9da7c3ca73143be371792d2985a73389d96de2a"
+    },
+    {
+      "path": "web/src/styles.css",
+      "beforeSha256": "ffb57800b7ffb551a4ac5ea9078f1eae1215c271fd72ab77e07e41b1cd9d3701",
+      "afterSha256": "fa6fbfc57eefdcbd09bd05346e5ae91934e1d1de6043dcca1d73c85a9f4f87da"
+    }
+  ],
+  "otherProductSourcesUnchanged": true
+}

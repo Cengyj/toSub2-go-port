@@ -4,16 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/url"
-	"path"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"tosub2-go-port/internal/accountplan"
+	"tosub2-go-port/internal/authmaterial"
 	"tosub2-go-port/internal/cpa"
 	"tosub2-go-port/internal/inventory"
 )
@@ -33,6 +32,18 @@ func NewCPA(cfg cpa.Config) (Adapter, error) {
 
 const credentialsPath = "/v8/management/credentials"
 const cpaUsagePath = "/v8/management/requests/api-call"
+
+type cpaAdvanceKey struct{}
+
+// WithCPAAdvanceEvidence preserves a digest of a project marker already
+// present in the list. It never requests additional file downloads.
+func WithCPAAdvanceEvidence(ctx context.Context) context.Context {
+	return context.WithValue(ctx, cpaAdvanceKey{}, true)
+}
+
+// CPAFileReference is the opaque ID returned when a listing doesn't
+// establish ownership of a specific file.
+func CPAFileReference(name string) string { return "file-" + hash("cpa-file", name) }
 
 type cpaRow struct {
 	name, index string
@@ -147,16 +158,30 @@ schedule:
 	if ctx.Err() != nil {
 		return Observation{}, ctx.Err()
 	}
+	if ctx.Value(cpaAdvanceKey{}) == true {
+		for i, row := range rows {
+			// Include duplicate notes even on unusable records. Identity
+			// and health are checked independently by the clock owner.
+			note := str(row.fields["note"])
+			if inventory.ValidProjectMarker(note) {
+				if o.CPAAdvanceDigests == nil {
+					o.CPAAdvanceDigests = make(map[string]string)
+				}
+				o.CPAAdvanceDigests[o.Records[i].RemoteID] = digest([]byte(note))
+			}
+		}
+	}
 	o.Complete = true
 	return o, nil
 }
 
-func (s *cpaTarget) probe(ctx context.Context, row cpaRow, strategy string) (Record, error) {
+func (s *cpaTarget) probe(ctx context.Context, row cpaRow, strategy string) (result Record, err error) {
 	f := row.fields
 	now := time.Now().UTC()
-	ref := "file-" + hash("cpa-file", row.name)
+	ref := CPAFileReference(row.name)
 	bound := str(f["note"])
-	if bindingPattern.MatchString(bound) && row.name == bound+".json" {
+	emailName := authmaterial.IsEmailFilename(row.name)
+	if bindingPattern.MatchString(bound) && (row.name == bound+".json" || emailName) {
 		ref = row.name
 	} else {
 		bound = ""
@@ -164,7 +189,7 @@ func (s *cpaTarget) probe(ctx context.Context, row cpaRow, strategy string) (Rec
 	claims := mapping(f["id_token"])
 	r := Record{RemoteID: ref, InScope: true, Email: safeEmail(str(f["email"])), AccountID: safeID(str(claims["chatgpt_account_id"])), Plan: accountplan.Normalize(str(claims["plan_type"])), Source: "cpa_codex_wham", ObservedAt: now, State: Unknown, Reason: "scheduler_state_unconfirmed", Binding: bound}
 	projectMarker := str(f["note"])
-	if ctx.Value(projectSourcesKey{}) != true || !inventory.ValidProjectMarker(projectMarker) || !cpa.OwnedAuthFilename(row.name) {
+	if !wantsProjectMarker(ctx, projectMarker) || (!emailName && !cpa.IsLegacyAuthFilename(row.name)) {
 		projectMarker = ""
 	} else {
 		r.RemoteID, r.ProjectMarker = row.name, projectMarker
@@ -175,7 +200,7 @@ func (s *cpaTarget) probe(ctx context.Context, row cpaRow, strategy string) (Rec
 	if !refresh.IsZero() || !updated.IsZero() {
 		r.Generation = hash("cpa-runtime", row.index, refresh.Format(time.RFC3339Nano), updated.Format(time.RFC3339Nano))
 	}
-	if str(f["account_type"]) != "oauth" || row.index == "" || f["use_siwc"] == true {
+	if str(f["account_type"]) != "oauth" || row.index == "" || f["use_siwc"] == true || !cpa.CompatibleListingClient(f) {
 		r.Reason = "oauth_scope_unconfirmed"
 		return r, nil
 	}
@@ -188,9 +213,10 @@ func (s *cpaTarget) probe(ctx context.Context, row cpaRow, strategy string) (Rec
 		if managementUnavailable(err) {
 			return Record{}, err
 		}
-		if err != nil || status != 200 || !cpaFileIdentity(&r, body, first(bound, projectMarker)) {
+		if err != nil || status != 200 || !cpaFileIdentity(&r, body, first(bound, projectMarker)) ||
+			emailName && row.name != authmaterial.EmailFilename(r.Email) {
 			r.State, r.Reason = Conflict, "file_identity_unconfirmed"
-			r.Binding = ""
+			r.Binding, r.ProjectMarker = "", ""
 			return r, nil
 		}
 	}
@@ -209,9 +235,23 @@ func (s *cpaTarget) probe(ctx context.Context, row cpaRow, strategy string) (Rec
 			return r, nil
 		}
 	}
-	if f["quota_blocked"] == true {
+	allowUpstream := ctx.Value(cpaUpstreamCleanupKey{}) == true && bound != "" && str(f["id"]) != "" &&
+		f["source"] == "file" && f["runtime_only"] == false && mapping(f["refresh_error"])["code"] != "refresh_outcome_unknown"
+	quotaBlocked := f["quota_blocked"] == true
+	if quotaBlocked && !allowUpstream {
 		r.State, r.Reason = Limited, "remote_quota_blocked"
 		return r, nil
+	}
+	if quotaBlocked {
+		// The manager has independently established zero current capacity.
+		// An optional cleanup probe can add dated HTTP evidence, but an
+		// inconclusive query cannot erase that scheduling fact.
+		defer func() {
+			switch result.State {
+			case Unknown, Failed, Stale:
+				result.State, result.Reason = Limited, "remote_quota_blocked"
+			}
+		}()
 	}
 	if row.index == "" || safeID(row.index) == "" || r.AccountID == "" {
 		r.Reason = "authorization_binding_unavailable"
@@ -230,16 +270,17 @@ func (s *cpaTarget) probe(ctx context.Context, row cpaRow, strategy string) (Rec
 	}
 	forward, e := object(raw)
 	code, ok := positiveInt(forward["status_code"])
-	if e != nil || !ok || code < 100 || code > 599 {
+	body, hasBody := forward["body"].(string)
+	if e != nil || !hasBody || !ok || code < 100 || code > 599 {
 		r.State, r.Reason = Failed, "invalid_forward_receipt"
 		r.Short, r.Week = emptyWindows("failed", r.Source)
 		return r, nil
 	}
 	received := time.Now().UTC()
 	stamp, freshDirect := forwardTime(mapping(forward["header"]), received)
-	r.UpstreamStatus = int(code)
 	if !stamp.IsZero() {
 		r.ObservedAt = stamp
+		r.UpstreamStatus = int(code)
 	}
 	if !provedTime(stamp, received) {
 		r.State, r.Reason = Stale, "forward_observation_stale"
@@ -247,21 +288,37 @@ func (s *cpaTarget) probe(ctx context.Context, row cpaRow, strategy string) (Rec
 		r.Short.UpdatedAt, r.Week.UpdatedAt = stamp, stamp
 		return r, nil
 	}
-	switch code {
-	case 200:
-		applyWham(&r, []byte(str(forward["body"])), stamp)
+	errorState := cpaUpstreamErrorState(r.UpstreamStatus)
+	switch {
+	case code == http.StatusOK:
+		if quotaBlocked {
+			r.State, r.Reason = Limited, "remote_quota_blocked"
+			break
+		}
+		applyWham(&r, []byte(body), stamp)
 		if r.State == Normal && (f["status"] != "active" || f["disabled"] != false || f["unavailable"] != false || f["requires_sign_in"] == true) {
 			r.State, r.Reason = Unknown, "scheduler_state_unconfirmed"
 		}
-	case 401, 403:
-		r.State, r.Reason = Rejected, "upstream_"+strconv.FormatInt(code, 10)
+	case errorState != "":
+		r.State, r.Reason = errorState, "upstream_"+strconv.FormatInt(code, 10)
 		r.Short, r.Week = emptyWindows("failed", r.Source)
-		if code == 401 && freshDirect {
+		if code == http.StatusUnauthorized && freshDirect {
 			applyCPARefreshProof(&r, f, now)
 		}
-	case 429:
-		r.State, r.Reason = Limited, "upstream_429"
-		r.Short, r.Week = emptyWindows("failed", r.Source)
+		if allowUpstream && freshDirect {
+			// A 429 alone proves a scheduling block. Only a live, account-wide
+			// exhaustion proof can also qualify it for optional cleanup.
+			if code == http.StatusTooManyRequests {
+				cpaQuotaCleanupProof(&r, []byte(body), f, row.index, received)
+				break
+			}
+			r.CleanupStatus = cpaUpstreamConfirmed
+			if r.State != Invalid {
+				// The forward uses the runtime auth index, while DELETE uses the
+				// filename. Recheck both ends of that mapping before removing it.
+				r.CleanupProof, r.ProofAt = hash("cpa-wham-auth", str(f["id"]), row.index), stamp
+			}
+		}
 	default:
 		r.State, r.Reason = Failed, "upstream_query_failed"
 		r.Short, r.Week = emptyWindows("failed", r.Source)
@@ -324,15 +381,16 @@ func forwardTime(fields map[string]any, received time.Time) (time.Time, bool) {
 
 func cpaFileIdentity(r *Record, data []byte, marker string) bool {
 	m, err := object(data)
-	if err != nil || m["type"] != "codex" || m["note"] != marker || m["use_siwc"] == true || m["siwc"] != nil {
+	if err != nil || m["type"] != "codex" || m["note"] != marker || m["use_siwc"] == true || m["siwc"] != nil || !cpa.CompatibleListingClient(m) {
 		return false
 	}
 	creds := copyFields(m, "access_token", "refresh_token", "id_token", "chatgpt_user_id", "chatgpt_account_id", "account_id", "email", "client_id")
-	a := map[string]any{"platform": "openai", "type": "oauth", "credentials": creds}
-	if _, err := cpa.BuildAuthFile(a); err != nil {
+	a := map[string]any{"platform": "openai", "type": "oauth", "credentials": creds, "extra": m["extra"]}
+	claims, err := cpa.InspectAuthFile(a)
+	if err != nil {
 		return false
 	}
-	email, user, workspace, ok := identity(a)
+	email, user, workspace, ok := grantIdentity(a, claims)
 	if !ok || user == "" || (r.Email != "" && email != r.Email) || (r.AccountID != "" && workspace != r.AccountID) {
 		return false
 	}
@@ -345,31 +403,58 @@ func applyCPARefreshProof(r *Record, f map[string]any, now time.Time) {
 	// A refused access token and a separately dated terminal renewal event
 	// must both describe the current ordinary Codex grant.
 	ev := mapping(f["renewal_event"])
-	code := str(mapping(f["refresh_error"])["code"])
+	renewal := mapping(f["refresh_error"])
+	code := str(renewal["code"])
 	at := instant(ev["occurred_at"])
 	if r.Binding == "" || r.Generation == "" || r.UserID == "" || f["source"] != "file" || f["runtime_only"] != false ||
 		f["requires_sign_in"] != true || ev["type"] != "renewal_sign_in_required" || str(ev["auth_id"]) == "" || ev["auth_id"] != f["id"] || !provedTime(at, now) {
 		return
 	}
-	// The event is keyed by the stable auth ID. That ID survives a file
-	// replacement and grant rotation. The target gets the disk file's
-	// modtime via stat, and separately reports its in-memory adoption and
-	// renewal clocks. A later or indeterminate generation fences deletion.
-	if disk := instant(f["modtime"]); disk.IsZero() || disk.After(at) {
+	if _, ok := cpaGenerationAt(f, at, time.Nanosecond); !ok {
 		return
-	}
-	for _, key := range []string{"created_at", "adopted_at", "last_refresh", "last_renewal_verified_at"} {
-		if raw := f[key]; raw != nil {
-			when := instant(raw)
-			if when.IsZero() || when.After(at) {
-				return
-			}
-		}
 	}
 	switch code {
 	case "refresh_token_invalidated", "refresh_token_expired", "refresh_token_reused", "token_revoked":
-		r.State, r.Reason, r.CleanupProof, r.ProofAt = Invalid, "terminal_renewal_and_current_401", code, at
+	case "invalid_grant":
+		if !confirmedCPAInvalidGrant(renewal) {
+			return
+		}
+	default:
+		return
 	}
+	r.State, r.Reason, r.CleanupProof, r.ProofAt = Invalid, "terminal_renewal_and_current_401", code, at
+}
+
+// Runtime IDs survive a file replacement or grant rotation. Require the
+// disk timestamp and check every reported adoption or renewal clock. Only
+// the comparison uses the evidence's resolution, so a later recheck can
+// still detect two generations reported within the same HTTP second.
+func cpaGenerationAt(f map[string]any, at time.Time, resolution time.Duration) (clocks [5]time.Time, ok bool) {
+	for i, key := range [...]string{"modtime", "created_at", "adopted_at", "last_refresh", "last_renewal_verified_at"} {
+		if key != "modtime" && f[key] == nil {
+			continue
+		}
+		clocks[i] = instant(f[key])
+		if clocks[i].IsZero() || clocks[i].Truncate(resolution).After(at) {
+			return clocks, false
+		}
+	}
+	return clocks, true
+}
+
+// CPA derives invalid_grant by substring matching a diagnostic. Require the
+// actual refresh endpoint's HTTP status and structured OAuth error to agree.
+func confirmedCPAInvalidGrant(renewal map[string]any) bool {
+	status, ok := positiveInt(renewal["http_status"])
+	if !ok || (status != http.StatusBadRequest && status != http.StatusUnauthorized) {
+		return false
+	}
+	body, ok := strings.CutPrefix(str(renewal["message"]), "token refresh failed with status "+strconv.FormatInt(status, 10)+": ")
+	if !ok {
+		return false
+	}
+	reply, err := object([]byte(body))
+	return err == nil && (reply["error"] == "invalid_grant" || mapping(reply["error"])["code"] == "invalid_grant")
 }
 
 func applyWham(r *Record, body []byte, now time.Time) {
@@ -475,6 +560,18 @@ func (s *cpaTarget) Prepare(account map[string]any, op string) (Dispatch, error)
 	if err != nil {
 		return Dispatch{}, err
 	}
+	return s.prepare(account, d)
+}
+
+func (s *cpaTarget) PrepareAccount(account map[string]any, op, projectMarker string) (Dispatch, error) {
+	d, err := accountDispatchIdentity(account, op, projectMarker)
+	if err != nil {
+		return Dispatch{}, err
+	}
+	return s.prepare(account, d)
+}
+
+func (s *cpaTarget) prepare(account map[string]any, d Dispatch) (Dispatch, error) {
 	file, err := cpa.BuildAuthFile(account)
 	if err != nil {
 		return Dispatch{}, ErrIncompatible
@@ -490,13 +587,16 @@ func (s *cpaTarget) Prepare(account map[string]any, op string) (Dispatch, error)
 	if err != nil {
 		return Dispatch{}, ErrIncompatible
 	}
-	d.Digest, d.RemoteID = digest(d.body), d.Binding+".json"
+	d.Digest, d.RemoteID = digest(d.body), file.Filename
 	return d, nil
 }
 
 func (s *cpaTarget) Create(ctx context.Context, d Dispatch) (string, error) {
-	if !validateDispatch(d) || d.RemoteID != d.Binding+".json" {
+	if !validateDispatch(d) || d.RemoteID != authmaterial.EmailFilename(d.Email) {
 		return "", errors.Join(ErrUnsent, ErrIncompatible)
+	}
+	if d.Source == DispatchSourceAccount {
+		ctx = WithProjectMarkers(ctx, []string{d.Binding})
 	}
 	o, err := s.Observe(ctx)
 	if err != nil {
@@ -508,23 +608,36 @@ func (s *cpaTarget) Create(ctx context.Context, d Dispatch) (string, error) {
 	if err = validateObservation(ctx, o); err != nil {
 		return "", err
 	}
+	d.PreviousUploads = nil // Automatic replenishment only creates new resources.
 	return s.CreateManual(ctx, d)
 }
 
-// A new manual operation has its own filename. Only a collision at that exact
-// file could replace an existing grant, so no pool or usage query is required.
+// CheckManualUpload reads the exact filename. An existing file is replaceable
+// only when its stored marker and payload match this item's upload history.
+func (s *cpaTarget) CheckManualUpload(ctx context.Context, d Dispatch) error {
+	if !validateDispatch(d) || d.RemoteID != authmaterial.EmailFilename(d.Email) {
+		return errors.Join(ErrUnsent, ErrIncompatible)
+	}
+	previous := d.PreviousUploads
+	if d.Source == DispatchSourceAccount {
+		previous = nil // Account replenishment never overwrites an existing file.
+	}
+	available, err := s.diskAvailable(ctx, d.RemoteID, previous)
+	if err != nil {
+		return errors.Join(ErrUnsent, err)
+	}
+	if !available {
+		return ErrCPAFilenameConflict
+	}
+	return nil
+}
+
 func (s *cpaTarget) CreateManual(ctx context.Context, d Dispatch) (string, error) {
-	if !validateDispatch(d) || d.RemoteID != d.Binding+".json" {
-		return "", errors.Join(ErrUnsent, ErrIncompatible)
+	// The destination can change while an upload waits for its quality probe.
+	if err := s.CheckManualUpload(ctx, d); err != nil {
+		return "", err
 	}
 	q := url.Values{"name": {d.RemoteID}}.Encode()
-	absent, readErr := s.diskAbsent(ctx, d.RemoteID)
-	if readErr != nil {
-		return "", errors.Join(ErrUnsent, readErr)
-	}
-	if !absent {
-		return "", errors.Join(ErrUnsent, ErrConflict)
-	}
 	b, status, err := s.request(ctx, http.MethodPost, credentialsPath+"?"+q, d.body, true, 64<<10)
 	if err != nil {
 		return "", err
@@ -537,8 +650,10 @@ func (s *cpaTarget) CreateManual(ctx context.Context, d Dispatch) (string, error
 }
 
 func (s *cpaTarget) Delete(ctx context.Context, expected Record) error {
-	if !expected.InScope || expected.State != Invalid || expected.CleanupProof == "" || expected.Generation == "" || expected.UserID == "" || expected.AccountID == "" || !bindingPattern.MatchString(expected.Binding) || expected.RemoteID != expected.Binding+".json" || path.Base(expected.RemoteID) != expected.RemoteID {
-		return ErrNotOwned
+	allowUpstream := ctx.Value(cpaUpstreamCleanupKey{}) == true
+	if !CPACleanupEligible(expected, allowUpstream, time.Now()) || expected.Generation == "" || expected.Email == "" || expected.UserID == "" || expected.AccountID == "" ||
+		!bindingPattern.MatchString(expected.Binding) || (expected.RemoteID != expected.Binding+".json" && expected.RemoteID != authmaterial.EmailFilename(expected.Email)) {
+		return errors.Join(ErrUnsent, ErrNotOwned)
 	}
 	o, err := s.Observe(ctx)
 	if err != nil {
@@ -548,8 +663,37 @@ func (s *cpaTarget) Delete(ctx context.Context, expected Record) error {
 		if r.RemoteID != expected.RemoteID {
 			continue
 		}
-		if r.State != Invalid || r.Binding != expected.Binding || r.UserID != expected.UserID || r.AccountID != expected.AccountID || r.Email != expected.Email || r.Generation != expected.Generation || r.CleanupProof != expected.CleanupProof || !r.ProofAt.Equal(expected.ProofAt) {
-			return ErrNotOwned
+		now := time.Now()
+		if !CPACleanupEligible(expected, allowUpstream, now) || !CPACleanupEligible(r, allowUpstream, now) ||
+			r.CleanupProof != expected.CleanupProof || r.Binding != expected.Binding || r.UserID != expected.UserID ||
+			r.AccountID != expected.AccountID || r.Email != expected.Email || r.Generation != expected.Generation {
+			return errors.Join(ErrUnsent, ErrNotOwned)
+		}
+		if expected.State == Invalid {
+			if r.State != Invalid || !r.ProofAt.Equal(expected.ProofAt) {
+				return errors.Join(ErrUnsent, ErrNotOwned)
+			}
+		} else if r.CleanupStatus != cpaUpstreamConfirmed || r.UpstreamStatus != expected.UpstreamStatus {
+			return errors.Join(ErrUnsent, ErrNotOwned)
+		}
+		if expected.UpstreamStatus == http.StatusTooManyRequests {
+			// HTTP Date has second resolution. A response from a previous
+			// second cannot confirm this selection, even within the TTL.
+			if r.ObservedAt.Unix() < expected.ObservedAt.Unix() {
+				return errors.Join(ErrUnsent, ErrNotOwned)
+			}
+			// Publishing the durable intent can cross a quota reset.
+			before := ctx
+			ctx = WithBeforeSend(before, func() error {
+				if err := CheckBeforeSend(before); err != nil {
+					return err
+				}
+				now := time.Now()
+				if !CPACleanupEligible(expected, allowUpstream, now) || !CPACleanupEligible(r, allowUpstream, now) {
+					return ErrNotOwned
+				}
+				return nil
+			})
 		}
 		b, status, err := s.request(ctx, http.MethodDelete, credentialsPath+"?"+url.Values{"name": {r.RemoteID}}.Encode(), nil, true, 64<<10)
 		if status == http.StatusNotFound {
@@ -566,14 +710,15 @@ func (s *cpaTarget) Delete(ctx context.Context, expected Record) error {
 		}
 		return nil
 	}
-	return ErrNotOwned
+	return errors.Join(ErrUnsent, ErrNotOwned)
 }
 
 // Absent resolves an uncertain deletion by checking the complete live listing
 // and the exact file on disk. A missing route, broken page or generic proxy 404
 // has no evidentiary value.
 func (s *cpaTarget) Absent(ctx context.Context, remoteID string) (bool, error) {
-	if !strings.HasSuffix(remoteID, ".json") || !bindingPattern.MatchString(strings.TrimSuffix(remoteID, ".json")) {
+	legacy, hasSuffix := strings.CutSuffix(remoteID, ".json")
+	if !authmaterial.IsEmailFilename(remoteID) && !(hasSuffix && bindingPattern.MatchString(legacy)) {
 		return false, ErrNotOwned
 	}
 	listing, err := s.list(ctx)
@@ -583,38 +728,67 @@ func (s *cpaTarget) Absent(ctx context.Context, remoteID string) (bool, error) {
 	if listing.names[remoteID] {
 		return false, nil
 	}
-	return s.diskAbsent(ctx, remoteID)
+	return s.diskAvailable(ctx, remoteID, nil)
 }
-func (s *cpaTarget) diskAbsent(ctx context.Context, remoteID string) (bool, error) {
+func (s *cpaTarget) diskAvailable(ctx context.Context, remoteID string, previous map[string]string) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.base+credentialsPath+"/download?"+url.Values{"name": {remoteID}}.Encode(), nil)
+	body, status, err := cpa.ReadAuthFile(ctx, s.client, s.base+credentialsPath+"/download", remoteID, s.header, len(previous) > 0)
 	if err != nil {
 		return false, ErrIncomplete
 	}
-	req.Header = s.header.Clone()
-	resp, err := s.client.Do(req)
-	if err != nil {
-		return false, ErrIncomplete
-	}
-	defer resp.Body.Close()
-	switch resp.StatusCode {
-	case http.StatusOK:
-		return false, nil
-	case http.StatusUnauthorized, http.StatusForbidden, http.StatusLocked:
-		return false, managementStatus(resp.StatusCode)
+	switch status {
 	case http.StatusNotFound:
-		// The regular transport deliberately ignores all error bodies. For this
-		// single read, distinguish the documented business result from a proxy
-		// 404 without reading an existing grant's successful response body.
-		b, err := io.ReadAll(io.LimitReader(resp.Body, 1025))
-		if err != nil || len(b) > 1024 {
+		return true, nil
+	case http.StatusOK:
+		if len(previous) == 0 {
+			return false, nil
+		}
+		file, err := object(body)
+		if err != nil {
 			return false, ErrIncomplete
 		}
-		m, decodeErr := object(b)
-		if decodeErr == nil && len(m) == 1 && m["error"] == "file not found" {
-			return true, nil
+		binding := str(file["note"])
+		return matchesCPAUpload(file, remoteID, binding, previous[binding])
+	default:
+		if err := managementStatus(status); err != nil {
+			return false, err
 		}
+		return false, ErrIncomplete
 	}
-	return false, ErrIncomplete
+}
+
+// ConfirmUpload checks the exact JSON sent under this operation's filename.
+// Matching only the filename, account or copied note cannot confirm the grant.
+func (s *cpaTarget) ConfirmUpload(ctx context.Context, remoteID, binding, expectedDigest string) (bool, error) {
+	if !validCPAUploadReference(remoteID, binding) || expectedDigest == "" {
+		return false, ErrIncompatible
+	}
+	path := credentialsPath + "/download?" + url.Values{"name": {remoteID}}.Encode()
+	body, status, err := s.request(ctx, http.MethodGet, path, nil, false, 1<<20)
+	if err != nil {
+		return false, err
+	}
+	file, err := object(body)
+	if status != http.StatusOK || err != nil {
+		return false, ErrIncomplete
+	}
+	return matchesCPAUpload(file, remoteID, binding, expectedDigest)
+}
+
+func matchesCPAUpload(file map[string]any, remoteID, binding, expectedDigest string) (bool, error) {
+	if expectedDigest == "" || !validCPAUploadReference(remoteID, binding) || file["note"] != binding || (remoteID != binding+".json" && remoteID != authmaterial.EmailFilename(str(file["email"]))) {
+		return false, nil
+	}
+	// Prepare serializes a validated object using the same canonical key
+	// ordering. The manager may change whitespace without changing the grant.
+	canonical, err := json.Marshal(file)
+	return err == nil && digest(canonical) == expectedDigest, err
+}
+
+func validCPAUploadReference(remoteID, binding string) bool {
+	if bindingPattern.MatchString(binding) {
+		return remoteID == binding+".json" || authmaterial.IsEmailFilename(remoteID)
+	}
+	return inventory.ValidProjectMarker(binding) && authmaterial.IsEmailFilename(remoteID)
 }

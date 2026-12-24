@@ -6,6 +6,11 @@
   color: var(--text-secondary); font-size: 12px; font-weight: 400; line-height: 1.55;
 }
 .inventory-rule-basics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 32px; padding: 15px 0; }
+.inventory-rule-basics > .inventory-rule-switch { grid-column: 1 / -1; }
+.inventory-rule-section-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; padding-top: 16px; }
+.inventory-rule-section-heading h3, .inventory-rule-section-heading p { margin: 0; }
+.inventory-rule-section-heading h3 { font-size: 14px; font-weight: 500; color: var(--policy-heading); }
+.inventory-rule-section-heading p { font-size: 12px; color: var(--text-secondary); }
 .inventory-rule-switch, .inventory-rule-source { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; }
 .inventory-rule-copy { display: grid; gap: 4px; min-width: 0; }
 .inventory-rule-switch { cursor: pointer; }
@@ -17,7 +22,7 @@
   color: inherit; background: var(--floating-surface); font-size: 13px; font-weight: 400;
 }
 .inventory-rule-triggers { padding: 16px 0 18px; border-top: 1px solid var(--policy-rule); }
-.inventory-rule-triggers header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 12px; margin-bottom: 12px; }
+.inventory-rule-triggers header > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 12px; margin-bottom: 12px; }
 .inventory-rule-triggers header h3, .inventory-rule-triggers header p { margin: 0; }
 .inventory-rule-triggers header h3 { color: var(--policy-heading); font-size: 14px; font-weight: 500; }
 .inventory-rule-conditions {
@@ -28,6 +33,12 @@
 .inventory-rule-condition { display: grid; grid-template-rows: auto 1fr; align-content: start; gap: 8px; min-width: 0; padding: 0 14px; }
 .inventory-rule-condition + .inventory-rule-condition { border-inline-start: 1px solid var(--policy-rule); }
 .inventory-rule-condition .inventory-rule-switch { min-height: 30px; font-weight: 500; }
+.inventory-rule-conditions .inventory-rule-advance { grid-column: 1 / -1; border-inline-start: 0; border-top: 1px solid var(--policy-rule); margin-top: 14px; padding-top: 14px; }
+.inventory-rule-advance-details { display: grid; gap: 8px; min-width: 0; }
+.inventory-rule-advance-inputs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 28px; }
+.inventory-rule-advance-limit, .inventory-rule-advance-note { margin: 0; font-size: 12px; line-height: 1.6; }
+.inventory-rule-advance-note { color: var(--text-secondary); }
+.inventory-rule-value:has(input:disabled) { opacity: .65; }
 .inventory-rule-number { display: grid; grid-template-columns: minmax(0, 1fr) 124px; align-content: start; align-items: center; gap: 4px 10px; min-width: 0; }
 .inventory-rule-number > small { grid-column: 1 / -1; }
 .inventory-rule-value {
@@ -60,6 +71,8 @@
   .inventory-rule-conditions { grid-template-columns: minmax(0, 1fr); padding: 0 13px; }
   .inventory-rule-condition { padding: 10px 0; }
   .inventory-rule-condition + .inventory-rule-condition { border-inline-start: 0; border-top: 1px solid var(--policy-rule); }
+  .inventory-rule-conditions .inventory-rule-advance { margin-top: 0; padding-top: 12px; }
+  .inventory-rule-advance-inputs { grid-template-columns: minmax(0, 1fr); }
 }
 @container policy (max-width: 420px) {
   .inventory-rule-source { display: grid; gap: 6px; }

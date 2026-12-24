@@ -1,0 +1,111 @@
+package console
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+)
+
+func TestAccountInfoBindsDirectoryCreationTime(t *testing.T) {
+	s, m, _ := trashConsole(t)
+	j := submitTrashIdentityFixture(t, m, "stale-details", "details@example.invalid")
+	created := j.CreatedAt.Format(time.RFC3339Nano)
+	for _, tc := range []struct {
+		name   string
+		values []string
+		want   int
+	}{
+		{"legacy", nil, 200}, {"current", []string{created}, 200},
+		{"changed", []string{j.CreatedAt.Add(-time.Nanosecond).Format(time.RFC3339Nano)}, 409},
+		{"invalid", []string{"invalid"}, 400}, {"empty", []string{""}, 400},
+		{"ambiguous", []string{created, created}, 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/api/jobs/"+j.ID+"/account-info", nil)
+			req.Host = "127.0.0.1"
+			req.Header.Set("X-Console-Token", s.token)
+			for _, v := range tc.values {
+				req.Header.Add("X-Account-Created-At", v)
+			}
+			res := httptest.NewRecorder()
+			s.Handler().ServeHTTP(res, req)
+			var reply map[string]json.RawMessage
+			if res.Code != tc.want || res.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(res.Body.Bytes(), &reply) != nil {
+				t.Fatalf("unexpected private read status=%d", res.Code)
+			}
+			if tc.want != 200 {
+				for _, key := range []string{"id", "email", "password", "totpSecret", "createdAt"} {
+					if reply[key] != nil {
+						t.Fatal("refused read returned account fields")
+					}
+				}
+				return
+			}
+			var when time.Time
+			if json.Unmarshal(reply["createdAt"], &when) != nil || !when.Equal(j.CreatedAt) {
+				t.Fatal("accepted response missing record identity")
+			}
+		})
+	}
+}
+
+func TestFrontendAccountMetadataMustMatchBeforeFurtherAction(t *testing.T) {
+	for _, change := range []string{"failed", "created", "email", "missing-creation", "missing-date", "invalid-date", "current"} {
+		t.Run(change, func(t *testing.T) {
+			vm := frontendExpirationComponentVM(t, "account-info-dialog")
+			if err := vm.Set("change", change); err != nil {
+				t.Fatal(err)
+			}
+			frontendPollingRun(t, vm, `
+editorJob={...editorJob,createdAt:"2026-12-24T00:00:00.000000001Z"};
+renderInfo();
+const meta={...editorJob,...({created:{createdAt:"2026-12-24T00:00:00.000000002Z"},email:{email:"another@example.invalid"},"missing-creation":{createdAt:undefined},"missing-date":{manualExpiresAt:undefined},"invalid-date":{manualExpiresAt:null}}[change]||{})};
+requests[0].resolve(change==="failed"?{ok:false,status:503,json:async()=>({error:"synthetic failure"})}:{ok:true,status:200,json:async()=>meta});`)
+			frontendPollingRun(t, vm, `
+var tree=renderInfo(), editor=findMatching(tree,node=>typeof node.type==="function"&&node.type.name==="AccountExpirationEditor");
+if(change==="current"){
+ assert(!editor.props.refreshing&&requests.length===2&&requests[1].options.headers["X-Account-Created-At"]===editorJob.createdAt,"verified details were not bound to this record");
+ requests[1].resolve({ok:true,status:200,json:async()=>privateInfo(editorJob,{createdAt:"2026-12-24T00:00:00.000000002Z"})});
+}else{
+ assert(requests.length===1&&!saved.length&&editor.props.refreshing,"failed or foreign metadata allowed a private read or edit");
+ assert(!findButton(tree,"刷新").props.disabled&&content(tree).includes("到期资料未能刷新"),"failed read blocked recovery");
+}`)
+			frontendPollingRun(t, vm, `
+assert(!findMatching(renderInfo(),node=>typeof node.type==="function"&&node.type.name==="AccountCredentialCopyButton"),"private data was published on a different record");
+unmount();assert(timers.size===0,"metadata read leaked its deadline");`)
+		})
+	}
+}
+
+func TestFrontendAccountExpiryChecksOriginalValueAndReceipt(t *testing.T) {
+	for _, change := range []string{"identity", "email", "wrong-value", "missing", "contradiction", "conflict", "cleared"} {
+		t.Run(change, func(t *testing.T) {
+			vm := frontendExpirationComponentVM(t, "account-expiration")
+			if err := vm.Set("change", change); err != nil {
+				t.Fatal(err)
+			}
+			frontendPollingRun(t, vm, `
+editorJob={...editorJob,createdAt:"2026-12-24T00:00:00.000000001Z"};
+const clear=findButton(renderEditor(),"清除手动时间");
+clear.props.onClick(); clear.props.onClick();
+const body=JSON.parse(requests[0].options.body);
+const patch={identity:{createdAt:"2026-12-24T00:00:00.000000002Z"},email:{email:"another@example.invalid"},"wrong-value":{manualExpiresAt:editorJob.manualExpiresAt},missing:{manualExpiresAt:undefined}}[change]||{};
+const reply={job:{...editorJob,manualExpiresAt:"",expiresAtSource:"subscription",expiresAt:editorJob.subscriptionExpiresAt,...patch}};
+if(change==="contradiction"){reply.outcome="unknown";reply.uncertain=true;}
+requests[0].resolve(change==="conflict"?{ok:false,status:409,json:async()=>({code:"ACCOUNT_SELECTION_CHANGED",outcome:"failed",uncertain:false,error:"账号已变化，请刷新"})}:{ok:true,status:200,json:async()=>reply});`)
+			frontendPollingRun(t, vm, `
+const tree=renderEditor();
+if(change==="cleared"){
+ assert(saved.length===1&&content(tree).includes("已清除手动时间"),"legitimate clear failed");
+}else{
+ clear.props.onClick();
+ assert(saved.length===0&&!content(tree).includes("已清除手动时间")&&find(tree,"input").props.disabled,"foreign, unverified or conflicted receipt was adopted or replayable");
+ assert(!!findButton(tree,"重新读取到期时间")&&(!content(tree).includes("尚未确认")||change!=="conflict"),"conflict and unknown recovery were conflated");
+}
+assert(requests.length===1&&body.expiresAt===""&&body.account?.id===editorJob.id&&body.account.email===editorJob.email&&body.account.createdAt===editorJob.createdAt&&body.account.manualExpiresAt==="2026-10-18T08:30:00Z","manual edit lacked identity and original value or replayed");
+unmount();assert(timers.size===0,"editor timer leaked");`)
+		})
+	}
+}

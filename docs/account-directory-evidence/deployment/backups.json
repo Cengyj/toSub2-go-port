@@ -1,0 +1,12 @@
+[
+  {
+    "source": "tosub2-go_console-data",
+    "backup": "tosub2-go-backup-20261222-directory-data",
+    "byteComparison": "identical"
+  },
+  {
+    "source": "tosub2-go_console-key",
+    "backup": "tosub2-go-backup-20261222-directory-key",
+    "byteComparison": "identical"
+  }
+]

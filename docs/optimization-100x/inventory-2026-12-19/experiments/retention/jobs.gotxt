@@ -1,0 +1,149 @@
+package jobs
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"testing"
+	"time"
+
+	"tosub2-go-port/internal/credentials"
+	"tosub2-go-port/internal/store"
+)
+
+const physicalLimit = 256 << 20
+
+var fixedUpdate = time.Unix(1700000000, 123456789).UTC()
+
+func capSample(i, lines int) *Job {
+	id := fmt.Sprintf("restore-%06d", i)
+	at := time.Unix(1700000000, 0).UTC()
+	j := &Job{ID: id, Email: id + "@example.test", Status: StatusImported, Stage: StatusImported, LastOperationType: "account_import", AuthorizationMethod: AuthorizationMethodChatGPT, CreatedAt: at, UpdatedAt: at, LastOperationAt: at, LoginMode: "email_otp"}
+	for n := range lines {
+		e := LogEntry{At: at.Add(time.Duration(n) * time.Second), Stage: "synthetic", Status: "running", Message: "Synthetic operation state", Level: "info"}
+		j.LogEntries = append(j.LogEntries, e)
+		j.Logs = append(j.Logs, fmt.Sprintf("%s [info] %s", e.At.Format(time.RFC3339), e.Message))
+	}
+	return j
+}
+
+func capRows(t *testing.T, count, lines int) []metadataBlock {
+	t.Helper()
+	p := metadataProjectionCache{}.begin(count)
+	rows := make([]metadataBlock, count)
+	for i := range count {
+		row, err := p.encodedJob(capSample(i, lines))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows[i] = row
+	}
+	return rows
+}
+func capImages(t *testing.T, rows []metadataBlock) (formatted, compact []byte) {
+	t.Helper()
+	data, err := encodeMetadata(rows, []map[string]any{}, fixedUpdate, physicalLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, data); err != nil {
+		t.Fatal(err)
+	}
+	buf.WriteByte('\n')
+	// Collapse only JSON whitespace, never part of escaped values.
+	if !json.Valid(buf.Bytes()) {
+		t.Fatal("bad compact form")
+	}
+	return data, buf.Bytes()
+}
+
+func TestCapacityArithmetic(t *testing.T) {
+	for _, n := range []int{0, 1, 2, 3, 20, 200} {
+		rows := capRows(t, 2, n)
+		pretty1, compact1 := capImages(t, rows[:1])
+		pretty2, compact2 := capImages(t, rows)
+		for _, x := range []struct {
+			label    string
+			one, two int
+		}{
+			{"formatted", len(pretty1), len(pretty2)},
+			{"compact", len(compact1), len(compact2)},
+		} {
+			row := int64(x.two - x.one)
+			fixed := int64(x.one) - row
+			t.Logf("EXTRAPOLATED lines=%d layout=%s fixed=%d row=%d total_100k=%d max_rows_256MiB=%d", n, x.label, fixed, row, fixed+row*100000, (physicalLimit-fixed)/row)
+		}
+	}
+}
+func TestCapacityOldReaderRewrite(t *testing.T) {
+	if MetadataJSONLimit != 160<<10 {
+		t.Fatal("requires isolated 160KiB scaled budget")
+	}
+	for _, count := range []int{48, 64, 84} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			disk, err := store.New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			const file = "job-meta.json"
+			rows := capRows(t, count, 0)
+			pretty, compact := capImages(t, rows)
+			t.Logf("ACTUAL records=%d budget=%d formatted=%d compact=%d", count, MetadataJSONLimit, len(pretty), len(compact))
+			exact, err := encodeMetadata(rows, []map[string]any{}, fixedUpdate, int64(len(pretty)))
+			if err != nil || !bytes.Equal(pretty, exact) {
+				t.Fatal("formatted exact budget changed", err)
+			}
+			if x, err := encodeMetadata(rows, []map[string]any{}, fixedUpdate, int64(len(pretty)-1)); x != nil || !errors.Is(err, store.ErrJSONTooLarge) {
+				t.Fatal("one-byte overflow must be rejected", err)
+			}
+			if !bytes.Contains(pretty, []byte("\n    {")) || bytes.Contains(compact, []byte("\n    {")) {
+				t.Fatal("fixture layout unchanged")
+			}
+			// Only a small compact fixture is written. No oversized formatted
+			// aggregate is written here, even under the simulated limit.
+			if err := disk.WriteBytes(t.Context(), file, compact); err != nil {
+				t.Fatal(err)
+			}
+			var doc recoveryDocument
+			_, parseErr := disk.ReadJSONForUpdate(t.Context(), file, &doc, MetadataJSONLimit)
+			m := NewManager(t.Context(), 1, disk, nil)
+			defer m.cancel()
+			m.SetCredentialStore(credentials.NewMemoryStore())
+			restoreErr := m.Restore(t.Context())
+			after, err := os.ReadFile(disk.Path(file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch count {
+			case 48:
+				if parseErr != nil || restoreErr != nil || m.restorePending || len(m.jobs) != count || !bytes.Contains(after, []byte("\n    {")) {
+					t.Fatal("in-budget rewrite failed", parseErr, restoreErr)
+				}
+				t.Logf("PASS readers=ok rewrite=ok formatted_after=%d", len(after))
+				return
+			case 64:
+				if parseErr != nil || !errors.Is(restoreErr, errMetadataRejected) || !errors.Is(restoreErr, store.ErrJSONTooLarge) || errors.Is(restoreErr, store.ErrDurabilityUncertain) {
+					t.Fatal("expected old-reader rewrite rejection", parseErr, restoreErr)
+				}
+				t.Log("PASS readers=ok rewrite=ErrJSONTooLarge (definite rejection)")
+			case 84:
+				if !errors.Is(parseErr, store.ErrJSONTooLarge) || !errors.Is(restoreErr, store.ErrJSONTooLarge) || errors.Is(restoreErr, errMetadataRejected) {
+					t.Fatal("expected input rejection", parseErr, restoreErr)
+				}
+				t.Log("PASS readers=ErrJSONTooLarge rewrite=not-reached")
+			}
+			if len(m.jobs) != 0 || len(m.trash) != 0 || len(m.pending) != 0 || !m.restorePending || !bytes.Equal(compact, after) {
+				t.Fatal("failed startup changed source or published a partial batch")
+			}
+			if err := m.Shutdown(t.Context()); err == nil {
+				t.Fatal("shutdown accepted an unconfirmed restore")
+			}
+			if got, err := os.ReadFile(disk.Path(file)); err != nil || !bytes.Equal(compact, got) {
+				t.Fatal("shutdown changed source", err)
+			}
+		})
+	}
+}

@@ -28,7 +28,7 @@ func TestCanceledSwitchOperationDoesNotChangeAccount(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
-			queued, err := m.SwitchOperation(ctx, j.ID, "setup-2fa", map[string]any{"authorizationMethod": "bps"})
+			queued, err := m.SwitchOperation(ctx, j.ID, "setup-2fa", map[string]any{"authorizationMethod": "chatgpt"})
 			if !errors.Is(err, context.Canceled) || queued != nil {
 				t.Errorf("canceled request admitted an operation: queued=%t error=%v", queued != nil, err)
 			}
@@ -55,7 +55,7 @@ func TestSwitchOperationCanceledDuringRunnerReleaseDoesNotQueue(t *testing.T) {
 		delete(m.active, job.ID)
 		m.mu.Unlock()
 	}}
-	queued, err := m.SwitchOperation(ctx, job.ID, "setup-2fa", map[string]any{"authorizationMethod": AuthorizationMethodBPS})
+	queued, err := m.SwitchOperation(ctx, job.ID, "setup-2fa", map[string]any{"authorizationMethod": AuthorizationMethodChatGPT})
 	if !errors.Is(err, context.Canceled) || queued != nil {
 		t.Fatalf("cancellation during release admitted a new operation: %v", err)
 	}

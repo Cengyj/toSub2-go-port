@@ -1,0 +1,79 @@
+package replenish
+
+import (
+	"os"
+	"runtime"
+	"testing"
+	"time"
+	"tosub2-go-port/internal/privatefile"
+)
+
+func TestAuditInspectionRetention(t *testing.T) {
+	for _, target := range []string{"cpa", "sub2api"} {
+		t.Run(target, func(t *testing.T) {
+			small := os.Getenv("AUDIT_INDEX_MODE") == "coarse"
+			n, rounds := 10000, 40
+			if small {
+				n, rounds = 1000, 8
+			}
+			stamp := time.Now().UTC().Truncate(time.Second).Add(-time.Minute + 123456789*time.Nanosecond)
+			root := t.TempDir()
+			s := auditInspectionService(t, root)
+			c, items, o := auditInspectionFixture(target, n, stamp)
+			path := s.path(target, "auto-inspections")
+			snapshot := func(iter int, which string) {
+				runtime.GC()
+				runtime.GC()
+				var m runtime.MemStats
+				runtime.ReadMemStats(&m)
+				slots, rows := 0, 0
+				s.inspections.Range(func(_, v any) bool { slots++; rows += len(v.(cachedInspections).data.Items); return true })
+				if slots > 1 || rows > n || small && slots != 0 {
+					t.Fatalf("%s retained %d rows in %d slots", which, rows, slots)
+				}
+				auditIndexLog(t, map[string]any{"target": target, "case": which, "n": n, "iteration": iter, "heap_live": m.HeapAlloc, "heap_objects": m.HeapObjects, "gc": m.NumGC, "slots": slots, "rows": rows})
+			}
+			snapshot(-1, "before")
+			for j := 0; j <= rounds; j++ {
+				o.At = stamp.Add(time.Duration(j) * time.Second)
+				for i := range o.Records {
+					o.Records[i].ObservedAt = o.At.Add(-time.Second)
+				}
+				if err := s.recordInspections(t.Context(), target, c, items, o, true); err != nil {
+					t.Fatal(j, err)
+				}
+				if j == 0 || j == rounds || j%8 == 0 {
+					snapshot(j, "after-write")
+				}
+				index, err := s.inspectionIndex(target)
+				if err != nil || len(index.Items) != n || !index.lookup(items[j%n]).ObservedAt.Equal(o.At) {
+					t.Fatal("read", j, err)
+				}
+				if j == 0 || j == rounds || j%8 == 0 {
+					info, err := os.Lstat(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if small && privatefile.VersionOf(info).Inode != 0 {
+						t.Fatal("not simulating a coarse filesystem")
+					}
+					snapshot(j, "after-read")
+				}
+			}
+			// A no-reader sequence must also keep at most one equal-sized map.
+			for j := range 4 {
+				o.At = o.At.Add(time.Second)
+				if err := s.recordInspections(t.Context(), target, c, items, o, true); err != nil {
+					t.Fatal("write-only", j, err)
+				}
+				snapshot(rounds+j+1, "no-reader")
+			}
+			s.inspections.Delete(target)
+			snapshot(rounds+5, "cleared")
+			runtime.KeepAlive(items)
+			runtime.KeepAlive(o)
+			runtime.KeepAlive(c)
+			runtime.KeepAlive(s)
+		})
+	}
+}

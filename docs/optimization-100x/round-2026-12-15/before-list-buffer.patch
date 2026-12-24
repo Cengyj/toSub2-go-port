@@ -1,0 +1,45 @@
+--- a/internal/inventory/repository.go
++++ b/internal/inventory/repository.go
+@@ -4 +3,0 @@
+-	"bytes"
+@@ -144,7 +142,0 @@
+-	return r.readBufferedRecord(ctx, path, value, nil)
+-}
+-
+-// A list request owns one bounded buffer. JSON decoding copies the public fields
+-// before the next file can reuse the backing array. Individual reads do
+-// not retain any buffer. All callers still check the opened file itself.
+-func (r *Repository) readBufferedRecord(ctx context.Context, path string, value any, buf *bytes.Buffer) (os.FileInfo, error) {
+@@ -173,9 +165 @@
+-	var data []byte
+-	limited := io.LimitReader(f, 4<<20+1)
+-	if buf == nil {
+-		data, err = io.ReadAll(limited)
+-	} else {
+-		buf.Reset()
+-		_, err = buf.ReadFrom(limited)
+-		data = buf.Bytes()
+-	}
++	data, err := io.ReadAll(io.LimitReader(f, 4<<20+1))
+@@ -223 +207 @@
+-	saved, err := r.cachedRecord(ctx, id, nil)
++	saved, err := r.cachedRecord(ctx, id)
+@@ -234 +218 @@
+-func (r *Repository) cachedRecord(ctx context.Context, id string, buf *bytes.Buffer) (*record, error) {
++func (r *Repository) cachedRecord(ctx context.Context, id string) (*record, error) {
+@@ -256 +240 @@
+-	opened, err := r.readBufferedRecord(ctx, path, &saved, buf)
++	opened, err := r.readRecord(ctx, path, &saved)
+@@ -361 +345 @@
+-func (r *Repository) scanRecords(ctx context.Context, buf *bytes.Buffer) ([]*record, error) {
++func (r *Repository) scanRecords(ctx context.Context) ([]*record, error) {
+@@ -387 +371 @@
+-		saved, err := r.cachedRecord(ctx, strings.TrimSuffix(f.Name(), ".json"), buf)
++		saved, err := r.cachedRecord(ctx, strings.TrimSuffix(f.Name(), ".json"))
+@@ -410 +394 @@
+-	records, err := r.scanRecords(ctx, nil)
++	records, err := r.scanRecords(ctx)
+@@ -431,2 +415 @@
+-	var buf bytes.Buffer
+-	all, err := r.scanRecords(ctx, &buf)
++	all, err := r.scanRecords(ctx)

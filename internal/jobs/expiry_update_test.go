@@ -39,7 +39,7 @@ func TestManualExpiryMetadataEditsDoNotTouchCredentialsOrExecution(t *testing.T)
 			defer m.cancel()
 			vault := &expiryForbiddenVault{}
 			m.SetCredentialStore(vault)
-			job := &Job{ID: "active-expiry", Email: "active-expiry@example.test", Status: StatusQueued, Operation: "relogin", AuthorizationMethod: AuthorizationMethodBPS, OperationStatus: "queued", ResultSaved: true, HasPassword: true, TOTPRecoveryPending: true, SubscriptionExpiresAt: "2030-01-01T00:00:00Z", Input: map[string]any{"password": "synthetic-password"}}
+			job := &Job{ID: "active-expiry", Email: "active-expiry@example.test", Status: StatusQueued, Operation: "relogin", AuthorizationMethod: AuthorizationMethodChatGPT, OperationStatus: "queued", ResultSaved: true, HasPassword: true, TOTPRecoveryPending: true, SubscriptionExpiresAt: "2030-01-01T00:00:00Z", Input: map[string]any{"password": "synthetic-password"}}
 			m.jobs[job.ID] = job
 			m.pending = []*Job{job}
 			canceled := false

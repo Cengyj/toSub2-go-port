@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -47,31 +46,22 @@ func TestPelicanDocumentAcceptsCompleteAnimationWithoutPretendingToSanitize(t *t
 	}
 }
 
-func TestPelicanAnimationQuestionUsesStandaloneHTMLForBothGrants(t *testing.T) {
+func TestPelicanAnimationQuestionUsesStandaloneHTML(t *testing.T) {
 	if !strings.Contains(PelicanPrompt, "SVG 绘制一个鹈鹕骑自行车的 2D 动画") || !strings.Contains(PelicanPrompt, "直接返回独立 HTML") || strings.Contains(PelicanPrompt, "不使用脚本") {
 		t.Fatal("animation question reverted to the static SVG contract")
 	}
-	for _, method := range []string{"chatgpt", "bps"} {
-		t.Run(method, func(t *testing.T) {
-			creds := testCredentials()
-			creds.AuthorizationMethod = method
-			calls := 0
-			client := Client{Transport: fixtureDoer(func(_ context.Context, request transport.Request) (*transport.Response, error) {
-				calls++
-				if !request.SingleAttempt || !strings.Contains(string(request.Body), "2D 动画") {
-					t.Fatal("HTML animation did not use the fixed single-attempt prompt")
-				}
-				response := successfulResponse(animatedDocument)
-				if method == "bps" {
-					response.URL, _ = url.Parse(bpsResponsesURL)
-				}
-				return response, nil
-			})}
-			result, err := client.Pelican(t.Context(), creds, Options{Model: "synthetic-model"})
-			if err != nil || result.HTML != animatedDocument || result.SVG != "" || calls != 1 {
-				t.Fatal("complete HTML animation was lost or labelled as an inert image", err)
-			}
-		})
+	creds := testCredentials()
+	calls := 0
+	client := Client{Transport: fixtureDoer(func(_ context.Context, request transport.Request) (*transport.Response, error) {
+		calls++
+		if !request.SingleAttempt || !strings.Contains(string(request.Body), "2D 动画") {
+			t.Fatal("HTML animation did not use the fixed single-attempt prompt")
+		}
+		return successfulResponse(animatedDocument), nil
+	})}
+	result, err := client.Pelican(t.Context(), creds, Options{Model: "synthetic-model"})
+	if err != nil || result.HTML != animatedDocument || result.SVG != "" || calls != 1 {
+		t.Fatal("complete HTML animation was lost or labelled as an inert image", err)
 	}
 }
 

@@ -17,6 +17,7 @@ import (
 )
 
 type preparedSub2APIUpload struct {
+	job  *jobs.Job
 	id   string
 	name string
 	data []byte

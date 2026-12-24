@@ -27,7 +27,16 @@ func (s *Server) applyMaintenance() {
 	}
 }
 
-// Requests that can admit work are fenced before their handlers run. Inputs
+func admitConsoleRequest(w http.ResponseWriter, enter func() (func(), error)) func() {
+	release, err := enter()
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error(), "code": "MAINTENANCE_ACTIVE", "outcome": "not_accepted"})
+		return nil
+	}
+	return release
+}
+
+// Requests that can admit work are fenced before it starts. Inputs
 // and cancellation complete existing operations; they cannot start new ones.
 // POST queries/options still take a lease because they may contact providers.
 func maintenanceAdmissionRequired(r *http.Request) bool {
@@ -40,6 +49,9 @@ func maintenanceAdmissionRequired(r *http.Request) bool {
 		return strings.Contains(r.URL.Path, "/models")
 	}
 	if r.Method == http.MethodPost {
+		if r.URL.Path == "/api/account-directory/query" {
+			return false // local read, including while maintenance keeps admission closed
+		}
 		if r.URL.Path == "/api/jobs/cancel-all" {
 			return false
 		}
@@ -61,6 +73,7 @@ type maintenanceStatus struct {
 	SMS            int                   `json:"sms"`
 	RecycleRunning bool                  `json:"recycleRunning"`
 	Inventory      int                   `json:"inventory"`
+	Pipeline       int                   `json:"pipeline"`
 	Drained        bool                  `json:"drained"`
 }
 
@@ -87,16 +100,26 @@ func (s *Server) maintenanceStatus() maintenanceStatus {
 	if s.replenish != nil {
 		state.Inventory = s.replenish.Activity()
 	}
-	idle := state.Inventory == 0 && state.Jobs.Drained && state.Insights == 0 && state.Probes == 0 && state.SMS == 0 && !state.RecycleRunning
-	state.Drained, _ = s.maintenance.HoldDrained(idle)
+	if s.poolPipeline != nil {
+		state.Pipeline = s.poolPipeline.Activity()
+	}
+	state.Drained, _ = s.maintenance.HoldDrained(state.locallyIdle())
 	return state
+}
+
+// A request still active at the start of sampling can enqueue work after
+// its destination was checked. HoldDrained also checks for late requests.
+func (s *maintenanceStatus) locallyIdle() bool {
+	return s.ActiveRequests == 0 && s.Inventory == 0 && s.Pipeline == 0 && s.Jobs.AdmissionPaused && s.Jobs.Drained &&
+		s.Insights == 0 && s.Probes == 0 && s.SMS == 0 && !s.RecycleRunning
 }
 
 func (s *Server) maintenanceAPI(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		s.maintenanceMu.Lock()
-		defer s.maintenanceMu.Unlock()
-		writeJSON(w, http.StatusOK, s.maintenanceStatus())
+		state := s.maintenanceStatus()
+		s.maintenanceMu.Unlock()
+		writeJSON(w, http.StatusOK, state)
 		return
 	}
 	if r.Method != http.MethodPost {

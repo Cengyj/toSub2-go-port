@@ -44,8 +44,7 @@ func TestGoldenSub2APIBuildShapeIncludesRefreshClientIdentity(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	// Client identity now travels inside credentials so either OAuth method
-	// remains refreshable after Sub2API import; other legacy fields stay intact.
+	// Sub2API needs the original client identity to refresh the grant.
 	expected["exported_at"] = actual.ExportedAt
 	expected["accounts"].([]any)[0].(map[string]any)["credentials"].(map[string]any)["id_token"] = token
 	expected["accounts"].([]any)[0].(map[string]any)["credentials"].(map[string]any)["client_id"] = "app_fixture"

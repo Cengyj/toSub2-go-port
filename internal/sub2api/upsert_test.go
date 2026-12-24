@@ -3,7 +3,10 @@ package sub2api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -57,5 +60,58 @@ func TestScopedUploadDeduplicatesGrantAndKeepsDistinctMembers(t *testing.T) {
 	}
 	if _, _, err := decodeOAuthUpload(uploadFixturePayload(first, makeRow("member-a", "shared-workspace", "newer"))); err != errScopedConflictingGrants {
 		t.Fatal("accepted two generations for the same authorization", err)
+	}
+}
+
+func TestScopedUpdateReceiptRequiresTransferAndRecovery(t *testing.T) {
+	for _, scenario := range []string{"updated", "created", "finish-failed", "recovery-failed"} {
+		t.Run(scenario, func(t *testing.T) {
+			var posts atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "POST /" + scopedImportPath:
+					posts.Add(1)
+					if scenario == "created" {
+						writeUploadFixture(t, w, scopedResult("created", 41, ""))
+					} else {
+						writeUploadFixture(t, w, scopedResult("updated", 41, ""))
+					}
+				case "GET /api/v1/admin/accounts/41":
+					if scenario == "recovery-failed" {
+						w.WriteHeader(http.StatusForbidden)
+						return
+					}
+					writeUploadFixture(t, w, map[string]any{"code": 0, "data": map[string]any{
+						"id": 41, "platform": "openai", "type": "oauth", "status": "active",
+					}})
+				default:
+					t.Error("unexpected request")
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+			updates := 0
+			cfg := Config{BaseURL: server.URL, APIKey: testScopedKey, OnAccountUpdated: func(email string, id int64) {
+				updates++
+				if email != "one@example.test" || id != 41 {
+					t.Error("receipt did not use the normalized grant email and confirmed ID")
+				}
+			}}
+			if scenario == "finish-failed" {
+				cfg.StartGrantTransfer = func(context.Context, map[string]any) (func(error) error, error) {
+					return func(error) error { return errors.New("synthetic receipt failure") }, nil
+				}
+			}
+			row := uploadFixtureAccount("ONE@example.test", "synthetic-access")
+			row["name"] = "wrong@example.test"
+			_, err := New(cfg).Upload(t.Context(), uploadFixturePayload(row, row))
+			wantUpdates := 0
+			if scenario == "updated" {
+				wantUpdates = 1
+			}
+			if (err != nil) != (scenario == "finish-failed" || scenario == "recovery-failed") || posts.Load() != 1 || updates != wantUpdates {
+				t.Fatal("wrong deduplication or receipt outcome", posts.Load(), updates, err)
+			}
+		})
 	}
 }

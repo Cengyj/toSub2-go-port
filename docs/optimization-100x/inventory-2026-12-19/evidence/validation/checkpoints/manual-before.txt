@@ -1,0 +1,5 @@
+    frontend_inventory_manual_progress_browser_test.go:12: inventory: virtual_ms=50 wall_ms=638
+    frontend_inventory_manual_progress_browser_test.go:12: inventory behavior: conflicting or stale history replaced an interrupted receipt
+--- FAIL: TestFrontendInventoryManualProgressInBrowser (0.68s)
+    --- FAIL: TestFrontendInventoryManualProgressInBrowser/interrupted-readback (0.65s)
+FAIL

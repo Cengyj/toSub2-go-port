@@ -19,13 +19,13 @@ func TestIndependentOAuthOperationCannotAdoptOlderIssuedResult(t *testing.T) {
 				t.Fatal(err)
 			}
 			m := NewManager(t.Context(), 1, st, nil)
-			job, err := m.Submit(Spec{ID: "issued-result", Email: "owner@example.test", Operation: "relogin", Input: map[string]any{"authorizationMethod": "bps"}})
+			job, err := m.Submit(Spec{ID: "issued-result", Email: "owner@example.test", Operation: "relogin", Input: map[string]any{"authorizationMethod": "chatgpt"}})
 			if err != nil {
 				t.Fatal(err)
 			}
 			m.Cancel(job.ID)
 			oldPath := OAuthGrantPath(st.Root, job)
-			grant := issuedGrantFixture(job.Email, "bps")
+			grant := issuedGrantFixture(job.Email, "chatgpt")
 			if err := protocol.WriteSavedOAuthGrant(oldPath, grant); err != nil {
 				t.Fatal(err)
 			}

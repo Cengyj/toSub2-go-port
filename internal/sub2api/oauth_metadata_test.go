@@ -16,55 +16,40 @@ func oauthMetadataFixtureJWT(t *testing.T, claims map[string]any) string {
 	return "synthetic." + base64.RawURLEncoding.EncodeToString(raw) + ".fixture"
 }
 
-func TestBuildUploadPayloadRoutesKnownClientsAndAppliesBPSDefaults(t *testing.T) {
+func TestUploadOnlyUsesCompatibleClientEvidence(t *testing.T) {
 	for _, tc := range []struct {
-		name, client string
-		marker       bool
-		keepModels   bool
+		name, source, field string
+		value               any
+		accepted            bool
 	}{
-		{"bps", protocol.DefaultBPSClientID, true, true},
-		{"chatgpt", protocol.DefaultCodexClientID, false, false},
-		{"custom-client", "fixture-other-client", false, false},
-		{"unspecified", "", true, true},
+		{"legacy extra", "extra", "client_id", protocol.DefaultCodexClientID, true},
+		{"credential", "credentials", "client_id", protocol.DefaultCodexClientID, true},
+		{"trim legacy client", "credentials", "client_id", " " + protocol.DefaultCodexClientID + " ", true},
+		{"unidentified legacy", "credentials", "other", true, true},
+		{"foreign credential", "credentials", "client_id", "foreign-client", false},
+		{"foreign extra", "extra", "client_id", "foreign-client", false},
+		{"foreign access token", "credentials", "access_token", oauthMetadataFixtureJWT(t, map[string]any{"azp": "foreign-client"}), false},
+		{"foreign ID token", "credentials", "id_token", oauthMetadataFixtureJWT(t, map[string]any{"aud": "foreign-client"}), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			source := uploadFixtureAccount("owner@example.test", "fixture-access")
-			sourceExtra := source["extra"].(map[string]any)
-			sourceExtra["openai_excel_bps"] = true
-			sourceExtra["openai_excel_bps_models"] = []string{"configured-model"}
-			if tc.client != "" {
-				sourceExtra["client_id"] = tc.client // Older exports stored this only in extra.
-			}
+			source[tc.source].(map[string]any)[tc.field] = tc.value
 			before, _ := json.Marshal(source)
-			payload, err := BuildUploadPayload([]map[string]any{source}, UploadOptions{})
-			if err != nil {
-				t.Fatal(err)
+			payload, buildErr := BuildUploadPayload([]map[string]any{source}, UploadOptions{})
+			decoded, _, decodeErr := decodeOAuthUpload(uploadFixturePayload(source))
+			_, scopedErr := BuildScopedCodexImport(source, false)
+			for stage, err := range map[string]error{"build": buildErr, "decode": decodeErr, "scoped": scopedErr} {
+				if (err == nil) != tc.accepted {
+					t.Fatalf("%s accepted=%v err=%v", stage, err == nil, err)
+				}
 			}
-			built := payload["accounts"].([]any)[0].(map[string]any)
-			for name, account := range map[string]map[string]any{"build": built, "decode": nil} {
-				if name == "decode" {
-					decoded, _, decodeErr := decodeOAuthUpload(uploadFixturePayload(source))
-					if decodeErr != nil {
-						t.Fatal(decodeErr)
-					}
-					account = decoded[0].account
-				}
-				extra := account["extra"].(map[string]any)
-				if extra["openai_excel_bps"] != tc.marker {
-					t.Errorf("%s routed the selected OAuth client incorrectly", name)
-				}
-				_, hasModels := extra["openai_excel_bps_models"]
-				if hasModels != tc.keepModels {
-					t.Errorf("%s produced the wrong model configuration for the selected client", name)
-				}
-				if tc.client == protocol.DefaultBPSClientID {
-					want := bpsDefaultConfigurationFixture()
-					want["openai_excel_bps_models"] = []string{"configured-model"}
-					assertBPSConfigurationFields(t, extra, want)
-				} else if tc.client == "" {
-					got, _ := json.Marshal(extra["openai_excel_bps_models"])
-					if string(got) != `["configured-model"]` {
-						t.Error("unidentified client lost its original model selection")
+			if tc.accepted && tc.field == "client_id" {
+				built := payload["accounts"].([]any)[0].(map[string]any)
+				for _, account := range []map[string]any{built, decoded[0].account} {
+					for _, field := range []string{"credentials", "extra"} {
+						if account[field].(map[string]any)["client_id"] != protocol.DefaultCodexClientID {
+							t.Fatalf("lost client in %s", field)
+						}
 					}
 				}
 			}
@@ -74,15 +59,16 @@ func TestBuildUploadPayloadRoutesKnownClientsAndAppliesBPSDefaults(t *testing.T)
 			}
 		})
 	}
-	plain := uploadFixtureAccount("owner@example.test", "fixture-access")
-	plain["credentials"].(map[string]any)["client_id"] = protocol.DefaultBPSClientID
-	payload, err := BuildUploadPayload([]map[string]any{plain}, UploadOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	built := payload["accounts"].([]any)[0].(map[string]any)
-	assertBPSDefaultConfiguration(t, built["extra"].(map[string]any))
-	if built["credentials"].(map[string]any)["model_mapping_mode"] != "whitelist" {
-		t.Fatal("BPS upload omitted the configured model mapping default")
+}
+
+func TestForeignClientCannotAuthorizeRepair(t *testing.T) {
+	for _, row := range []map[string]any{repairLocal(), repairFixture(1)} {
+		row["credentials"].(map[string]any)["client_id"] = "foreign-client"
+		if _, err := InspectRepairAccount(row); err == nil {
+			t.Fatal("foreign remote client qualified for automatic login")
+		}
+		if _, err := RepairIdentity(row); err == nil {
+			t.Fatal("foreign client qualified for replacement")
+		}
 	}
 }

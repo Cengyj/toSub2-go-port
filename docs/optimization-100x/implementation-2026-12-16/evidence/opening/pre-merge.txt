@@ -1,0 +1,9 @@
+=== RUN   TestLocalMergedReadExperiment
+    local_merged_read_experiment_test.go:85: round=1 n=40 current_p50_ns=391392459 current_p95_ns=404892791 split_p50_ns=16719709 split_p95_ns=17910750
+    local_merged_read_experiment_test.go:85: round=2 n=40 current_p50_ns=387815750 current_p95_ns=459154042 split_p50_ns=16429250 split_p95_ns=19349750
+    local_merged_read_experiment_test.go:85: round=3 n=40 current_p50_ns=349485917 current_p95_ns=372932125 split_p50_ns=15804209 split_p95_ns=17263791
+    local_merged_read_experiment_test.go:85: round=4 n=40 current_p50_ns=369616250 current_p95_ns=445554542 split_p50_ns=16740084 split_p95_ns=17771292
+    local_merged_read_experiment_test.go:85: round=5 n=40 current_p50_ns=399703084 current_p95_ns=471257417 split_p50_ns=18208792 split_p95_ns=20134166
+--- PASS: TestLocalMergedReadExperiment (82.19s)
+PASS
+ok  	tosub2-go-port/internal/replenish	82.545s

@@ -74,7 +74,7 @@ func TestCPAMonitorZeroCooldownIgnoresRestoredFutureAttempt(t *testing.T) {
 	if err != nil || restoredCredentials.Password != "synthetic-password" {
 		t.Fatal("restart did not load the synthetic password from the credential store", err)
 	}
-	if !restored.cpaRepairEligible(t.Context(), current) {
+	if !restored.accountAutoRepairEligible(t.Context(), current) {
 		t.Fatal("restored synthetic account lost its automatic authorization prerequisites")
 	}
 	var reads atomic.Int32

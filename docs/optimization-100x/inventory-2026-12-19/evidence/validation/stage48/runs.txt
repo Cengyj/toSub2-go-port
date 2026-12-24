@@ -1,0 +1,16 @@
+2026-12-20T18:56:12Z begin lease
+2026-12-20T18:56:18Z passed lease
+2026-12-20T18:56:18Z begin maintenance-tests
+2026-12-20T18:56:26Z passed maintenance-tests
+2026-12-20T18:56:26Z begin old-lease
+2026-12-20T18:57:09Z passed old-lease
+2026-12-20T18:57:09Z begin legacy-lease
+2026-12-20T18:57:52Z passed legacy-lease
+2026-12-20T18:57:52Z begin cross
+2026-12-20T18:58:02Z passed cross
+2026-12-20T18:58:02Z begin cross-linux
+2026-12-20T18:58:05Z passed cross-linux
+2026-12-20T18:58:05Z begin cross-windows
+2026-12-20T18:58:07Z passed cross-windows
+2026-12-20T18:58:07Z begin verify
+2026-12-20T19:30:52Z passed verify

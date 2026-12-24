@@ -1,0 +1,258 @@
+package inventory
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"runtime/metrics"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Only the dedicated static supervisor runs this in a fresh, unmounted tmpfs.
+const diagRoot = "/tmp/TestAuditRead1234567890/001"
+const diagBlockSize = 32
+
+type diagSample struct {
+	Start  int64  `json:"start_ns"`
+	Wall   int64  `json:"wall_ns"`
+	User   int64  `json:"user_ns"`
+	System int64  `json:"system_ns"`
+	CS     int64  `json:"voluntary"`
+	ICS    int64  `json:"involuntary"`
+	Minor  int64  `json:"minor"`
+	Major  int64  `json:"major"`
+	GC     uint64 `json:"gc"`
+}
+type diagBlock struct {
+	Seq      int                       `json:"seq"`
+	Round    int                       `json:"round"`
+	Pair     string                    `json:"pair"`
+	Position int                       `json:"position"`
+	Side     string                    `json:"side"`
+	Wall     int64                     `json:"wall_ns"`
+	User     int64                     `json:"user_ns"`
+	System   int64                     `json:"system_ns"`
+	CS       int64                     `json:"voluntary"`
+	ICS      int64                     `json:"involuntary"`
+	Bytes    uint64                    `json:"alloc_bytes"`
+	Mallocs  uint64                    `json:"allocs"`
+	GC       uint32                    `json:"gc"`
+	Pause    uint64                    `json:"pause_ns"`
+	MaxRSS   int64                     `json:"maxrss_kib"`
+	Cgroup   map[string]int64          `json:"cgroup_delta,omitempty"`
+	Samples  [diagBlockSize]diagSample `json:"samples"`
+}
+
+func TestTailWorker(t *testing.T) {
+	side := os.Getenv("SYNTHETIC_DIAG_SIDE")
+	if side != "control" && side != "path" && side != "candidate" {
+		t.Skip("diagnostic supervisor only")
+	}
+	ctx := t.Context()
+	r := NewMetadata(diagRoot)
+	if side == "control" {
+		dir := filepath.Dir(r.itemPath("x"))
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		for k := range 10000 {
+			row := auditReadRecord(k)
+			raw, err := json.Marshal(row)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(r.itemPath(row.Item.ID), raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		time.Sleep(1100 * time.Millisecond)
+	}
+	detail := auditReadRecord(2).Item
+	q := Query{Search: strings.ToUpper(detail.Email)}
+	want := map[string]int{"paused": 1000, "available": 6000, "accepted": 2000}
+	run := func() {
+		p, err := r.List(ctx, q)
+		if err != nil || p.Page != 1 || p.PageSize != 25 || len(p.Items) != 1 || p.Total != 1 || !maps.Equal(p.Counts, want) {
+			t.Fatal("wrong page", err, p.Total)
+		}
+		i := &p.Items[0]
+		if i.ID != detail.ID || !i.RemovedAt.IsZero() || !i.Actions.Download || i.History != nil || i.Revision != detail.Revision || i.State != detail.State {
+			t.Fatal("unexpected exact row")
+		}
+	}
+	for range 8 {
+		run()
+	}
+	if len(r.cache) != 10000 {
+		t.Fatal("unstable versions", len(r.cache))
+	}
+	fmt.Println("READY", side, len(r.cache))
+	input := bufio.NewScanner(os.Stdin)
+	output := json.NewEncoder(os.Stdout)
+	counter := []metrics.Sample{{Name: "/gc/cycles/total:gc-cycles"}}
+	gcs := func() uint64 { metrics.Read(counter); return counter[0].Value.Uint64() }
+	_ = gcs()
+	for input.Scan() {
+		seq, err := strconv.Atoi(input.Text())
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := diagBlock{Seq: seq, Side: side}
+		runtime.GC()
+		var a, z runtime.MemStats
+		runtime.ReadMemStats(&a)
+		before := auditUsage(t)
+		start := time.Now()
+		for j := range b.Samples {
+			g := gcs()
+			u := auditUsage(t)
+			at := time.Now()
+			run()
+			ns := time.Since(at).Nanoseconds()
+			v := auditUsage(t)
+			b.Samples[j] = diagSample{Start: at.UnixNano(), Wall: ns, User: v.Utime.Nano() - u.Utime.Nano(),
+				System: v.Stime.Nano() - u.Stime.Nano(), CS: v.Nvcsw - u.Nvcsw, ICS: v.Nivcsw - u.Nivcsw,
+				Minor: v.Minflt - u.Minflt, Major: v.Majflt - u.Majflt, GC: gcs() - g}
+		}
+		b.Wall = time.Since(start).Nanoseconds()
+		after := auditUsage(t)
+		runtime.ReadMemStats(&z)
+		b.User, b.System = after.Utime.Nano()-before.Utime.Nano(), after.Stime.Nano()-before.Stime.Nano()
+		b.CS, b.ICS = after.Nvcsw-before.Nvcsw, after.Nivcsw-before.Nivcsw
+		b.Bytes, b.Mallocs = z.TotalAlloc-a.TotalAlloc, z.Mallocs-a.Mallocs
+		b.GC, b.Pause, b.MaxRSS = z.NumGC-a.NumGC, z.PauseTotalNs-a.PauseTotalNs, after.Maxrss
+		if len(r.cache) != 10000 {
+			t.Fatal("version reuse changed")
+		}
+		if err := output.Encode(b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := input.Err(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Read the current container's CPU accounting only. Missing counters stay absent.
+func diagCPU() map[string]int64 {
+	body, err := os.ReadFile("/sys/fs/cgroup/cpu.stat")
+	if err != nil {
+		return nil
+	}
+	m := map[string]int64{}
+	for line := range strings.SplitSeq(string(body), "\n") {
+		key, value, ok := strings.Cut(line, " ")
+		if !ok {
+			continue
+		}
+		switch key {
+		case "usage_usec", "user_usec", "system_usec", "nr_periods", "nr_throttled", "throttled_usec":
+			if x, err := strconv.ParseInt(value, 10, 64); err == nil {
+				m[key] = x
+			}
+		}
+	}
+	return m
+}
+
+type diagWorker struct {
+	in  io.WriteCloser
+	out *bufio.Scanner
+	cmd *exec.Cmd
+}
+
+func TestTailSupervisor(t *testing.T) {
+	if os.Getenv("SYNTHETIC_DIAG") != "1" {
+		t.Skip("dedicated temporary container only")
+	}
+	if err := os.Mkdir(filepath.Dir(diagRoot), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(diagRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
+	workers := make(map[string]*diagWorker)
+	for _, side := range []string{"control", "path", "candidate"} {
+		cmd := exec.Command("/tests/"+side+".test", "-test.run=^TestTailWorker$", "-test.timeout=190s")
+		cmd.Env = append(os.Environ(), "SYNTHETIC_DIAG_SIDE="+side)
+		cmd.Stderr = os.Stderr
+		input, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := &diagWorker{input, bufio.NewScanner(out), cmd}
+		if err = cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		workers[side] = w
+		defer func() {
+			w.in.Close()
+			for w.out.Scan() {
+				if text := w.out.Text(); text != "PASS" {
+					t.Log(text)
+				}
+			}
+			if err := w.cmd.Wait(); err != nil {
+				t.Error(side, err)
+			}
+		}()
+		if !w.out.Scan() || w.out.Text() != "READY "+side+" 10000" {
+			t.Fatal("warm-up failed", side, w.out.Text(), w.out.Err())
+		}
+		fmt.Println("WARM", side, 10000)
+	}
+	pairs := [][2]string{{"control", "candidate"}, {"control", "path"}, {"path", "candidate"}}
+	seq := 0
+	for turn := range 20 {
+		for j := range pairs {
+			pair := pairs[(turn+j)%len(pairs)]
+			for pos := range 2 {
+				side := pair[(pos+turn)%2]
+				w := workers[side]
+				seq++
+				cpu := diagCPU()
+				if _, err := fmt.Fprintln(w.in, seq); err != nil {
+					t.Fatal(err)
+				}
+				if !w.out.Scan() {
+					t.Fatal("missing result", w.out.Err())
+				}
+				end := diagCPU()
+				var b diagBlock
+				if err := json.Unmarshal(w.out.Bytes(), &b); err != nil || b.Seq != seq || b.Side != side {
+					t.Fatal("invalid result", err, w.out.Text())
+				}
+				b.Round, b.Pair, b.Position = turn+1, pair[0]+"-"+pair[1], pos+1
+				for key, v := range cpu {
+					if after, ok := end[key]; ok {
+						cpu[key] = after - v
+					} else {
+						delete(cpu, key)
+					}
+				}
+				b.Cgroup = cpu
+				data, err := json.Marshal(b)
+				if err != nil {
+					t.Fatal(err)
+				}
+				fmt.Println("BLOCK", string(data))
+			}
+		}
+	}
+	if seq != 120 {
+		t.Fatal("incomplete pairs")
+	}
+}

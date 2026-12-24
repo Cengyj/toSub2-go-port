@@ -24,11 +24,12 @@ type AccountModel struct {
 }
 
 type AccountModelCatalog struct {
-	Models          []AccountModel `json:"models"`
-	SuggestedModels []AccountModel `json:"suggestedModels,omitempty"`
-	Source          string         `json:"source"`
-	FetchedAt       time.Time      `json:"fetchedAt"`
-	Message         string         `json:"message,omitempty"`
+	AuthorizationRevision string         `json:"authorizationRevision,omitempty"`
+	Models                []AccountModel `json:"models"`
+	SuggestedModels       []AccountModel `json:"suggestedModels,omitempty"`
+	Source                string         `json:"source"`
+	FetchedAt             time.Time      `json:"fetchedAt"`
+	Message               string         `json:"message,omitempty"`
 }
 
 // AccountModelsError contains stable categories only. Upstream diagnostics,
@@ -99,7 +100,7 @@ func (c *InsightsClient) Models(ctx context.Context, creds InsightCredentials) (
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	method, err := NormalizeAuthorizationMethod(creds.AuthorizationMethod)
+	_, err := NormalizeAuthorizationMethod(creds.AuthorizationMethod)
 	if err != nil || !modelsHeaderValue(creds.AccessToken) || !modelsHeaderValue(creds.AccountID) {
 		return AccountModelCatalog{}, modelCatalogFailure("invalid_credentials", 0)
 	}
@@ -109,32 +110,26 @@ func (c *InsightsClient) Models(ctx context.Context, creds InsightCredentials) (
 	if _, unsafe := c.Transport.(*Client); unsafe {
 		return AccountModelCatalog{}, modelCatalogFailure("unsafe_transport", 0)
 	}
-	endpoint, source, budget := accountCodexModelsURL, "codex-models", 15*time.Second
 	headers := http.Header{"Authorization": {"Bearer " + creds.AccessToken}, "Chatgpt-Account-Id": {creds.AccountID}, "Accept": {"application/json"}}
-	if method == AuthorizationMethodBPS {
-		endpoint, source, budget = insightBPSAccessURL, "bps-access", 5*time.Second
-		headers = insightHeaders(endpoint, creds, "America/Los_Angeles")
-	} else {
-		// Keep client_version, Version and the paired client identity aligned,
-		// as required by the upstream Codex model-manifest endpoint.
-		headers.Set("Version", accountCodexModelsVersion)
-		headers.Set("Originator", "codex_cli_rs")
-		headers.Set("User-Agent", "codex_cli_rs/"+accountCodexModelsVersion+" (Ubuntu 22.4.0; x86_64) xterm-256color")
-	}
-	ctx, cancel := context.WithTimeout(ctx, budget)
+	// Keep client_version, Version and the paired client identity aligned,
+	// as required by the upstream Codex model-manifest endpoint.
+	headers.Set("Version", accountCodexModelsVersion)
+	headers.Set("Originator", "codex_cli_rs")
+	headers.Set("User-Agent", "codex_cli_rs/"+accountCodexModelsVersion+" (Ubuntu 22.4.0; x86_64) xterm-256color")
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	if ctx.Err() != nil {
 		return AccountModelCatalog{}, modelsContextFailure(ctx.Err())
 	}
 	deadline, _ := ctx.Deadline()
-	response, err := c.Transport.Do(ctx, transport.Request{Method: http.MethodGet, URL: endpoint, Headers: headers, SingleAttempt: true, Timeout: time.Until(deadline), MaxResponseBytes: insightMaxBodyBytes})
+	response, err := c.Transport.Do(ctx, transport.Request{Method: http.MethodGet, URL: accountCodexModelsURL, Headers: headers, SingleAttempt: true, Timeout: time.Until(deadline), MaxResponseBytes: insightMaxBodyBytes})
 	if ctx.Err() != nil {
 		return AccountModelCatalog{}, modelsContextFailure(ctx.Err())
 	}
 	status := 0
 	if response != nil {
 		status = response.StatusCode
-		if response.URL != nil && response.URL.String() != endpoint {
+		if response.URL != nil && response.URL.String() != accountCodexModelsURL {
 			return AccountModelCatalog{}, modelCatalogFailure("redirect_blocked", status)
 		}
 		if len(response.Body) > insightMaxBodyBytes {
@@ -167,27 +162,17 @@ func (c *InsightsClient) Models(ctx context.Context, creds InsightCredentials) (
 	if strings.Contains(strings.ToLower(response.Header.Get("Content-Type")), "text/html") || bytes.HasPrefix(bytes.TrimSpace(response.Body), []byte("<")) {
 		return AccountModelCatalog{}, modelCatalogFailure("invalid_response", status)
 	}
-	var models, suggestions []AccountModel
-	if method == AuthorizationMethodBPS {
-		models, err = parseBPSAccountModels(response.Body, creds)
-	} else {
-		models, suggestions, err = parseCodexAccountModelChoices(response.Body, creds)
-	}
+	models, suggestions, err := parseCodexAccountModelChoices(response.Body, creds)
 	if err != nil {
 		if errors.Is(err, errInsightIdentity) {
 			return AccountModelCatalog{}, modelCatalogFailure("identity_mismatch", status)
-		}
-		var catalogErr *AccountModelsError
-		if errors.As(err, &catalogErr) {
-			// A business-level denial in an HTTP 200 body is not an HTTP 403.
-			return AccountModelCatalog{}, modelCatalogFailure(catalogErr.Code, status)
 		}
 		return AccountModelCatalog{}, modelCatalogFailure("invalid_response", status)
 	}
 	if ctx.Err() != nil {
 		return AccountModelCatalog{}, modelsContextFailure(ctx.Err())
 	}
-	catalog := AccountModelCatalog{Models: models, SuggestedModels: suggestions, Source: source, FetchedAt: time.Now().UTC()}
+	catalog := AccountModelCatalog{Models: models, SuggestedModels: suggestions, Source: "codex-models", FetchedAt: time.Now().UTC()}
 	if len(models) == 0 {
 		catalog.Message = "该账号当前未提供模型目录"
 	}
@@ -211,36 +196,6 @@ func modelsHeaderValue(value string) bool {
 		}
 	}
 	return true
-}
-
-func parseBPSAccountModels(body []byte, creds InsightCredentials) ([]AccountModel, error) {
-	access, err := parseInsightBPS(body, creds, time.Now().UTC())
-	if err != nil {
-		return nil, err
-	}
-	if access.Allowed == nil {
-		return nil, errInsightProtocol
-	}
-	if !*access.Allowed {
-		return nil, modelCatalogFailure("forbidden", http.StatusForbidden)
-	}
-	models := []AccountModel{}
-	for _, entry := range access.Models {
-		if entry.Restricted || entry.Available != nil && !*entry.Available {
-			continue
-		}
-		label := strings.TrimSpace(entry.Label)
-		if label == "" {
-			label = entry.ID
-		}
-		models = append(models, AccountModel{ID: entry.ID, DisplayName: label, ReasoningEfforts: append([]string{}, entry.ReasoningEfforts...)})
-	}
-	return models, nil
-}
-
-func parseCodexAccountModels(body []byte, creds InsightCredentials) ([]AccountModel, error) {
-	models, _, err := parseCodexAccountModelChoices(body, creds)
-	return models, err
 }
 
 func parseCodexAccountModelChoices(body []byte, creds InsightCredentials) ([]AccountModel, []AccountModel, error) {

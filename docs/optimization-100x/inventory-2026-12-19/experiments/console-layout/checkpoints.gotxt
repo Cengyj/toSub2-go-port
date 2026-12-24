@@ -1,0 +1,94 @@
+package console
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image/png"
+	"os"
+	"path/filepath"
+	"regexp"
+	"time"
+)
+
+// The CDP connection and session already belong to the test-only Chrome target.
+// Only the named checkpoints in the synthetic inventory test can request a view.
+func checkInventoryView(ctx context.Context, c *frontendBrowserCDP, session string) error {
+	var rect struct {
+		Result struct {
+			Value *struct {
+				Name                          string
+				X, Y, Width, Height, Overflow int
+				HeaderGaps                    []int
+			}
+		}
+	}
+	call := func(expr string, dst any) error {
+		return c.call(ctx, session, "Runtime.evaluate", map[string]any{"expression": expr, "returnByValue": true}, dst)
+	}
+	if err := call("window.fixtureViewport || null", &rect); err != nil {
+		return err
+	}
+	r := rect.Result.Value
+	if r == nil {
+		return nil
+	}
+	if !regexp.MustCompile("^(stock|import|detail|mapping|receipt|policy|history)$").MatchString(r.Name) ||
+		(r.Width != 1280 && r.Width != 320 && r.Width != 390 && r.Width != 1440) || r.Height != 850 ||
+		r.X < 0 || r.Y < 0 || r.Overflow > 1 {
+		return errors.New("unexpected synthetic viewport")
+	}
+	var shot struct{ Data string }
+	if err := c.call(ctx, session, "Page.captureScreenshot", map[string]any{
+		"format": "png", "fromSurface": true, "captureBeyondViewport": true,
+		"clip": map[string]any{"x": r.X, "y": r.Y, "width": r.Width, "height": r.Height, "scale": 1},
+	}, &shot); err != nil {
+		return err
+	}
+	image, err := base64.StdEncoding.DecodeString(shot.Data)
+	if err != nil {
+		return err
+	}
+	config, err := png.DecodeConfig(bytes.NewReader(image))
+	if err != nil || config.Width != r.Width || config.Height != r.Height {
+		return errors.New("invalid image dimensions")
+	}
+	dir := os.Getenv("AUDIT_SHOTS")
+	if !filepath.IsAbs(dir) {
+		return errors.New("missing private output directory")
+	}
+	filename := fmt.Sprintf("%d-%s.png", r.Width, r.Name)
+	f, err := os.OpenFile(filepath.Join(dir, filename), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(image)
+	if closeErr := f.Close(); err != nil || closeErr != nil {
+		return errors.Join(err, closeErr)
+	}
+	meta, _ := json.Marshal(r)
+	fmt.Printf("VIEW %s\n", meta)
+	return call("window.resumeFixtureView()", nil)
+}
+
+func scanInventoryView(ctx context.Context, c *frontendBrowserCDP, session string, terminal <-chan struct{}) error {
+	tick := time.NewTicker(95 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-terminal:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-c.closed:
+			return errFrontendBrowserCDPClosed
+		case <-tick.C:
+			if err := checkInventoryView(ctx, c, session); err != nil {
+				return err
+			}
+		}
+	}
+}

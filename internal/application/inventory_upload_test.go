@@ -10,13 +10,12 @@ import (
 	"tosub2-go-port/internal/accountquality"
 	"tosub2-go-port/internal/config"
 	"tosub2-go-port/internal/inventory"
-	"tosub2-go-port/internal/jobs"
 	"tosub2-go-port/internal/protocol"
 	"tosub2-go-port/internal/transport"
 )
 
 func TestInventoryQualityUsesSavedPolicyAndSeparateReceipt(t *testing.T) {
-	_, c := newQualityControllerFixture(t, jobs.AuthorizationMethodChatGPT)
+	_, c := newQualityControllerFixture(t)
 	item := inventory.Item{ID: "distinct-inventory-source", Email: "stock@example.invalid", ClientID: protocol.DefaultCodexClientID, Workspace: "fixture-workspace", UserID: "owner"}
 	account := map[string]any{"credentials": map[string]any{"access_token": "fixture-access", "email": item.Email, "client_id": item.ClientID, "chatgpt_account_id": item.Workspace, "chatgpt_user_id": item.UserID}}
 	probes := 0
@@ -104,7 +103,7 @@ func TestInventoryRefreshBindsClientEndpointAndSingleAttempt(t *testing.T) {
 		t.Fatal("handed-off grant reached transport setup", err)
 	}
 	item.State = "refreshing"
-	creds["client_id"] = protocol.DefaultBPSClientID
+	creds["client_id"] = "synthetic-unsupported-client"
 	if _, err := c.RefreshInventory(t.Context(), item, account); !errors.Is(err, ErrInsightGrantIdentity) || setups != 1 {
 		t.Fatal("incompatible grant reached transport setup", err)
 	}

@@ -1,0 +1,167 @@
+// Test overlay only. Substitute only the measurement harness, retaining
+// the source workload, mock, return values and all the business assertions.
+package audit
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+
+	"tosub2-go-port/internal/privatefile"
+)
+
+func auditInt(t *testing.T, key string) int {
+	n, e := strconv.Atoi(os.Getenv("AUDIT_" + key))
+	if e != nil || n < 1 {
+		t.Fatal("positive AUDIT_" + key + " required")
+	}
+	return n
+}
+func auditSize(t *testing.T) int    { return auditInt(t, "SIZE") }
+func auditSamples(t *testing.T) int { return auditInt(t, "SAMPLES") }
+func auditWant(name string) bool {
+	for _, part := range strings.Split(os.Getenv("AUDIT_CASES"), ",") {
+		if name == part {
+			return true
+		}
+	}
+	return false
+}
+func auditMeasure(t *testing.T, name string, size int, fn func(int) int64) {
+	if !auditWant(name) {
+		return
+	}
+	if size != auditSize(t) {
+		t.Fatal("fixture size changed")
+	}
+	count := auditSamples(t)
+	var body int64
+	privatefile.AuditBegin()
+	for i := range count {
+		body += fn(i)
+	}
+	groups := privatefile.AuditEnd()
+	total := map[string]int64{}
+	for _, row := range groups {
+		for key, n := range row {
+			total[key] += n
+		}
+	}
+	if total["file_writes"] != total["file_sync"] || total["file_writes"] != total["renames"] || total["file_sync_errors"]+total["dir_sync_errors"]+total["renames_errors"] != 0 {
+		t.Fatal("incomplete durable commit")
+	}
+	if total["file_read_calls"] < total["content_reads"] || total["file_writes"] > total["dir_sync"] {
+		t.Fatal("missing IO evidence")
+	}
+	for group, row := range groups {
+		if row["lstat_version"] > row["lstat"] ||
+			row["raw_lstat_eintr"]+row["raw_lstat_errors"] > row["raw_lstat"] ||
+			row["raw_lstat"] != 0 && row["raw_lstat"]-row["raw_lstat_eintr"] != row["lstat_version"] {
+			t.Fatal("inconsistent LstatVersion counters", group, row)
+		}
+		if row["directory_open"]-row["directory_open_errors"] != row["directory_close"] ||
+			row["directory_close_errors"] != 0 || row["dir_sync"] > row["directory_close"] {
+			t.Fatal("unpaired directory handle", group, row)
+		}
+		if row["openat"] > 0 && group != "items" && group != "runs" {
+			t.Fatal("unclassified relative open", group)
+		}
+		opened := row["openat"] - row["openat_errors"]
+		pre, post := row["pre_read_fstat"], row["post_read_fstat"]
+		if opened != row["relative_close"] || row["relative_close_errors"] != 0 ||
+			opened != pre || post > pre || row["permission_checks"]-row["permission_errors"] < post ||
+			row["fstat"] < pre+post || row["content_reads"] < post {
+			t.Fatal("unpaired relative open, verification or close", group, row)
+		}
+		// The earlier inventory reader re-stats for Verify. The shared
+		// descriptor reader checks the same mode on its first stat.
+		if row["raw_fstat"] == 0 {
+			if row["fstat"] < pre+2*post {
+				t.Fatal("missing independent permission stat", group, row)
+			}
+		} else if row["raw_fstat"]-row["raw_fstat_eintr"] != pre+post ||
+			row["raw_read"]-row["raw_read_eintr"] < post {
+			t.Fatal("incomplete raw descriptor checks", group, row)
+		}
+		if row["raw_fstat_eintr"]+row["raw_fstat_errors"] > row["raw_fstat"] ||
+			row["raw_read_eintr"]+row["raw_read_errors"] > row["raw_read"] ||
+			row["raw_read"]-row["raw_read_eintr"] > row["file_read_calls"] ||
+			row["raw_read_bytes"] > row["read_bytes"] || row["permission_errors"] > row["permission_checks"] {
+			t.Fatal("inconsistent retry, read or permission counters", group, row)
+		}
+	}
+	items := groups["items"]
+	if items["bulk_calls"] != 0 && items["unix_dir_open"] == 0 {
+		t.Fatal("unpaired inventory directory or handle checks")
+	}
+	if items["unix_dir_open"] != 0 && items["directory_lists"] == 0 && items["bulk_errors"] == 0 &&
+		items["post_read_fstat"]+items["openat_errors"] != items["openat"] {
+		t.Fatal("missing post-read version or permission checks")
+	}
+	switch name {
+	case "poll.open", "poll.stable":
+		obs := groups["observation"]
+		if obs["lstat"] < int64(count) || obs["open"] < int64(count) || obs["fstat"] < int64(2*count) {
+			t.Fatal("missing observation version or permission checks")
+		}
+		if obs["content_reads"] == 0 && (name != "poll.stable" || obs["status_versions"] != int64(2*count) ||
+			obs["status_version_misses"] != 0 || obs["file_read_calls"] != 0 || obs["read_bytes"] != 0 || body != 0) {
+			t.Fatal("unverified status reuse")
+		}
+	case "write.replay_real":
+		if groups["batches"]["content_reads"] != int64(count) || groups["materials"]["content_reads"] != 0 {
+			t.Fatal("replay read unexpected content")
+		}
+	case "write.fresh":
+		if groups["materials"]["content_reads"] != int64(size*count) || groups["materials"]["file_writes"] != int64(size*count) || groups["items"]["file_writes"] != int64(2*size*count) || groups["batches"]["file_writes"] != int64(2*count) {
+			t.Fatal("unexpected fresh commit shape")
+		}
+	case "read.cold":
+		if groups["items"]["content_reads"] != int64(size*count) {
+			t.Fatal("incomplete cold read")
+		}
+	case "read.first", "read.last", "read.exact", "read.broad", "read.multi", "read.cross", "read.snapshot", "read.owned":
+		if (groups["items"]["bulk_entries"] + groups["items"]["directory_names"]) < int64(size*count) {
+			t.Fatal("missing item enumeration")
+		}
+	case "journal.finish":
+		runs, hint := groups["runs"], groups["control_other"]
+		if total["file_writes"] != int64(2*count) || runs["renames"] != int64(count) || hint["renames"] != int64(count) ||
+			runs["file_sync"] != int64(count) || hint["file_sync"] != int64(count) ||
+			runs["write_bytes"] == 0 || runs["write_bytes"] != hint["write_bytes"] ||
+			runs["dir_sync"] < int64(count) || hint["dir_sync"] < int64(count) {
+			t.Fatal("missing durable journal or last publication")
+		}
+	case "journal.latest", "recent.open", "recent.stable":
+		// These fixtures have one journal and its byte-identical last.json.
+		// An index fallback may inspect the authoritative journal again.
+		runs, hint := groups["runs"], groups["control_other"]
+		if hint["content_reads"] != int64(count) || runs["content_reads"] < int64(count) ||
+			hint["read_bytes"] == 0 || runs["read_bytes"] < hint["read_bytes"] {
+			t.Fatal("missing journal or last body")
+		}
+	case "history.direct", "journal.one":
+		if groups["runs"]["content_reads"] != int64(count) {
+			t.Fatal("wrong direct receipt count")
+		}
+	case "history.first", "history.cold", "history.deep", "history.last":
+		if groups["runs"]["bulk_entries"]+groups["runs"]["directory_names"] < int64(size*count) {
+			t.Fatal("missing history enumeration")
+		}
+		if name == "history.cold" && groups["runs"]["content_reads"] < int64(size*count) {
+			t.Fatal("incomplete cold history read")
+		}
+	}
+	if (strings.HasPrefix(name, "read.") || strings.HasPrefix(name, "history.") || strings.HasPrefix(name, "http.")) && groups["materials"]["content_reads"] != 0 {
+		t.Fatal("read-only workload opened protected content")
+	}
+	row := map[string]any{"case": name, "size": size, "samples": count, "total": total, "by_group": groups, "body_bytes": body}
+	data, err := json.Marshal(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Println("AUDITIO", string(data))
+}

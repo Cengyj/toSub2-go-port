@@ -1,0 +1,195 @@
+before-inventory.test {'REVIEW_SEED': '1'}
+=== RUN   TestIndependentLegacyFixture
+=== RUN   TestIndependentLegacyFixture/changed-completed
+=== RUN   TestIndependentLegacyFixture/changed-pending
+=== RUN   TestIndependentLegacyFixture/matching-completed
+=== RUN   TestIndependentLegacyFixture/matching-pending
+=== RUN   TestIndependentLegacyFixture/member-missing-first
+=== RUN   TestIndependentLegacyFixture/member-missing-last
+--- PASS: TestIndependentLegacyFixture (1.90s)
+    --- PASS: TestIndependentLegacyFixture/changed-completed (0.31s)
+    --- PASS: TestIndependentLegacyFixture/changed-pending (0.33s)
+    --- PASS: TestIndependentLegacyFixture/matching-completed (0.32s)
+    --- PASS: TestIndependentLegacyFixture/matching-pending (0.31s)
+    --- PASS: TestIndependentLegacyFixture/member-missing-first (0.28s)
+    --- PASS: TestIndependentLegacyFixture/member-missing-last (0.34s)
+PASS
+after-inventory.test {}
+=== RUN   TestIndependentFoldedMetadata
+=== RUN   TestIndependentFoldedMetadata/batch
+=== RUN   TestIndependentFoldedMetadata/batch/exact
+=== RUN   TestIndependentFoldedMetadata/batch/case
+=== RUN   TestIndependentFoldedMetadata/batch/fold
+=== RUN   TestIndependentFoldedMetadata/item
+--- PASS: TestIndependentFoldedMetadata (0.56s)
+    --- PASS: TestIndependentFoldedMetadata/batch (0.25s)
+        --- PASS: TestIndependentFoldedMetadata/batch/exact (0.03s)
+        --- PASS: TestIndependentFoldedMetadata/batch/case (0.02s)
+        --- PASS: TestIndependentFoldedMetadata/batch/fold (0.02s)
+    --- PASS: TestIndependentFoldedMetadata/item (0.31s)
+=== RUN   TestIndependentAmbiguousLegacyRecovery
+=== RUN   TestIndependentAmbiguousLegacyRecovery/target
+=== RUN   TestIndependentAmbiguousLegacyRecovery/generation
+=== RUN   TestIndependentAmbiguousLegacyRecovery/binding
+=== RUN   TestIndependentAmbiguousLegacyRecovery/config
+=== RUN   TestIndependentAmbiguousLegacyRecovery/cleanup
+=== RUN   TestIndependentAmbiguousLegacyRecovery/previous-nonmatching-remote
+=== RUN   TestIndependentAmbiguousLegacyRecovery/previous-cleanup
+=== RUN   TestIndependentAmbiguousLegacyRecovery/claim-target
+--- PASS: TestIndependentAmbiguousLegacyRecovery (0.52s)
+    --- PASS: TestIndependentAmbiguousLegacyRecovery/target (0.03s)
+    --- PASS: TestIndependentAmbiguousLegacyRecovery/generation (0.02s)
+    --- PASS: TestIndependentAmbiguousLegacyRecovery/binding (0.02s)
+    --- PASS: TestIndependentAmbiguousLegacyRecovery/config (0.01s)
+    --- PASS: TestIndependentAmbiguousLegacyRecovery/cleanup (0.04s)
+    --- PASS: TestIndependentAmbiguousLegacyRecovery/previous-nonmatching-remote (0.03s)
+    --- PASS: TestIndependentAmbiguousLegacyRecovery/previous-cleanup (0.03s)
+    --- PASS: TestIndependentAmbiguousLegacyRecovery/claim-target (0.01s)
+=== RUN   TestIndependentEvidence
+=== RUN   TestIndependentEvidence/legacy-conflicting-restore-download
+=== RUN   TestIndependentEvidence/ambiguous-on-disk-receipt
+=== RUN   TestIndependentEvidence/invalid-order-readback
+--- PASS: TestIndependentEvidence (1.06s)
+    --- PASS: TestIndependentEvidence/legacy-conflicting-restore-download (0.36s)
+    --- PASS: TestIndependentEvidence/ambiguous-on-disk-receipt (0.16s)
+    --- PASS: TestIndependentEvidence/invalid-order-readback (0.54s)
+=== RUN   TestIndependentLegacyFixture
+=== RUN   TestIndependentLegacyFixture/changed-completed
+=== RUN   TestIndependentLegacyFixture/changed-pending
+=== RUN   TestIndependentLegacyFixture/matching-completed
+=== RUN   TestIndependentLegacyFixture/matching-pending
+=== RUN   TestIndependentLegacyFixture/member-missing-first
+=== RUN   TestIndependentLegacyFixture/member-missing-last
+--- PASS: TestIndependentLegacyFixture (1.33s)
+    --- PASS: TestIndependentLegacyFixture/changed-completed (0.26s)
+    --- PASS: TestIndependentLegacyFixture/changed-pending (0.22s)
+    --- PASS: TestIndependentLegacyFixture/matching-completed (0.21s)
+    --- PASS: TestIndependentLegacyFixture/matching-pending (0.21s)
+    --- PASS: TestIndependentLegacyFixture/member-missing-first (0.25s)
+    --- PASS: TestIndependentLegacyFixture/member-missing-last (0.18s)
+=== RUN   TestIndependentReceiptClocks
+=== RUN   TestIndependentReceiptClocks/remote_accepted
+=== RUN   TestIndependentReceiptClocks/remote_binding_confirmed
+--- PASS: TestIndependentReceiptClocks (0.62s)
+    --- PASS: TestIndependentReceiptClocks/remote_accepted (0.35s)
+    --- PASS: TestIndependentReceiptClocks/remote_binding_confirmed (0.27s)
+PASS
+before-inventory.test {}
+=== RUN   TestAuditProcessRestart
+=== RUN   TestAuditProcessRestart/admission
+    zz_audit_interrupt_test.go:227: phase=admission recovery_us=193169
+=== RUN   TestAuditProcessRestart/reservation
+    zz_audit_interrupt_test.go:227: phase=reservation recovery_us=156749
+=== RUN   TestAuditProcessRestart/alias-1
+    zz_audit_interrupt_test.go:227: phase=alias-1 recovery_us=121050
+=== RUN   TestAuditProcessRestart/alias-2
+    zz_audit_interrupt_test.go:227: phase=alias-2 recovery_us=99514
+=== RUN   TestAuditProcessRestart/alias-3
+    zz_audit_interrupt_test.go:227: phase=alias-3 recovery_us=163180
+=== RUN   TestAuditProcessRestart/sealed
+    zz_audit_interrupt_test.go:227: phase=sealed recovery_us=72309
+=== RUN   TestAuditProcessRestart/projection
+    zz_audit_interrupt_test.go:227: phase=projection recovery_us=61354
+=== RUN   TestAuditProcessRestart/receipt
+    zz_audit_interrupt_test.go:227: phase=receipt recovery_us=31265
+=== RUN   TestAuditProcessRestart/remove-intent
+    zz_audit_interrupt_test.go:227: phase=remove-intent recovery_us=58406
+=== RUN   TestAuditProcessRestart/remove-purge
+    zz_audit_interrupt_test.go:227: phase=remove-purge recovery_us=27435
+=== RUN   TestAuditProcessRestart/remove-tombstone
+    zz_audit_interrupt_test.go:227: phase=remove-tombstone recovery_us=19050
+--- PASS: TestAuditProcessRestart (3.52s)
+    --- PASS: TestAuditProcessRestart/admission (0.25s)
+    --- PASS: TestAuditProcessRestart/reservation (0.28s)
+    --- PASS: TestAuditProcessRestart/alias-1 (0.26s)
+    --- PASS: TestAuditProcessRestart/alias-2 (0.29s)
+    --- PASS: TestAuditProcessRestart/alias-3 (0.30s)
+    --- PASS: TestAuditProcessRestart/sealed (0.29s)
+    --- PASS: TestAuditProcessRestart/projection (0.24s)
+    --- PASS: TestAuditProcessRestart/receipt (0.26s)
+    --- PASS: TestAuditProcessRestart/remove-intent (0.65s)
+    --- PASS: TestAuditProcessRestart/remove-purge (0.43s)
+    --- PASS: TestAuditProcessRestart/remove-tombstone (0.28s)
+PASS
+after-inventory.test {}
+=== RUN   TestAuditProcessRestart
+=== RUN   TestAuditProcessRestart/admission
+    zz_audit_interrupt_test.go:227: phase=admission recovery_us=68317
+=== RUN   TestAuditProcessRestart/reservation
+    zz_audit_interrupt_test.go:227: phase=reservation recovery_us=55488
+=== RUN   TestAuditProcessRestart/alias-1
+    zz_audit_interrupt_test.go:227: phase=alias-1 recovery_us=47598
+=== RUN   TestAuditProcessRestart/alias-2
+    zz_audit_interrupt_test.go:227: phase=alias-2 recovery_us=43106
+=== RUN   TestAuditProcessRestart/alias-3
+    zz_audit_interrupt_test.go:227: phase=alias-3 recovery_us=42193
+=== RUN   TestAuditProcessRestart/sealed
+    zz_audit_interrupt_test.go:227: phase=sealed recovery_us=67294
+=== RUN   TestAuditProcessRestart/projection
+    zz_audit_interrupt_test.go:227: phase=projection recovery_us=38226
+=== RUN   TestAuditProcessRestart/receipt
+    zz_audit_interrupt_test.go:227: phase=receipt recovery_us=14116
+=== RUN   TestAuditProcessRestart/remove-intent
+    zz_audit_interrupt_test.go:227: phase=remove-intent recovery_us=34423
+=== RUN   TestAuditProcessRestart/remove-purge
+    zz_audit_interrupt_test.go:227: phase=remove-purge recovery_us=50209
+=== RUN   TestAuditProcessRestart/remove-tombstone
+    zz_audit_interrupt_test.go:227: phase=remove-tombstone recovery_us=19076
+--- PASS: TestAuditProcessRestart (3.53s)
+    --- PASS: TestAuditProcessRestart/admission (0.11s)
+    --- PASS: TestAuditProcessRestart/reservation (0.10s)
+    --- PASS: TestAuditProcessRestart/alias-1 (0.10s)
+    --- PASS: TestAuditProcessRestart/alias-2 (0.10s)
+    --- PASS: TestAuditProcessRestart/alias-3 (0.11s)
+    --- PASS: TestAuditProcessRestart/sealed (0.28s)
+    --- PASS: TestAuditProcessRestart/projection (0.29s)
+    --- PASS: TestAuditProcessRestart/receipt (0.34s)
+    --- PASS: TestAuditProcessRestart/remove-intent (0.70s)
+    --- PASS: TestAuditProcessRestart/remove-purge (0.69s)
+    --- PASS: TestAuditProcessRestart/remove-tombstone (0.70s)
+PASS
+before-replenish.test {'INTERCHANGE_SIDE': 'before', 'INTERCHANGE_WRITER': 'before', 'INTERCHANGE_MODE': 'write'}
+=== RUN   TestAuditInterchange
+    zz_audit_observe_test.go:115: cpa 100 plain 47283 stored 47283
+    zz_audit_observe_test.go:105: cpa 100000 over limit, no publication
+    zz_audit_observe_test.go:115: sub2api 100 plain 58614 stored 58614
+    zz_audit_observe_test.go:105: sub2api 100000 over limit, no publication
+--- PASS: TestAuditInterchange (0.72s)
+PASS
+before-replenish.test {'INTERCHANGE_SIDE': 'before', 'INTERCHANGE_WRITER': 'before', 'INTERCHANGE_MODE': 'read'}
+=== RUN   TestAuditInterchange
+    zz_audit_observe_test.go:138: cpa 100 identical
+    zz_audit_observe_test.go:138: sub2api 100 identical
+--- PASS: TestAuditInterchange (0.29s)
+PASS
+after-replenish.test {'INTERCHANGE_SIDE': 'after', 'INTERCHANGE_WRITER': 'before', 'INTERCHANGE_MODE': 'read'}
+=== RUN   TestAuditInterchange
+    zz_audit_observe_test.go:138: cpa 100 identical
+    zz_audit_observe_test.go:138: sub2api 100 identical
+--- PASS: TestAuditInterchange (0.31s)
+PASS
+after-replenish.test {'INTERCHANGE_SIDE': 'after', 'INTERCHANGE_WRITER': 'after', 'INTERCHANGE_MODE': 'write'}
+=== RUN   TestAuditInterchange
+    zz_audit_observe_test.go:115: cpa 100 plain 47283 stored 47283
+    zz_audit_observe_test.go:115: cpa 100000 plain 47870316 stored 1176554
+    zz_audit_observe_test.go:115: sub2api 100 plain 58614 stored 58614
+    zz_audit_observe_test.go:115: sub2api 100000 plain 59070450 stored 1247178
+--- PASS: TestAuditInterchange (0.67s)
+PASS
+before-replenish.test {'INTERCHANGE_SIDE': 'before', 'INTERCHANGE_WRITER': 'after', 'INTERCHANGE_MODE': 'read'}
+=== RUN   TestAuditInterchange
+    zz_audit_observe_test.go:138: cpa 100 identical
+    zz_audit_observe_test.go:129: cpa 100000 old reader safely refused packed file
+    zz_audit_observe_test.go:138: sub2api 100 identical
+    zz_audit_observe_test.go:129: sub2api 100000 old reader safely refused packed file
+--- PASS: TestAuditInterchange (0.29s)
+PASS
+after-replenish.test {'INTERCHANGE_SIDE': 'after', 'INTERCHANGE_WRITER': 'after', 'INTERCHANGE_MODE': 'read'}
+=== RUN   TestAuditInterchange
+    zz_audit_observe_test.go:138: cpa 100 identical
+    zz_audit_observe_test.go:138: cpa 100000 identical
+    zz_audit_observe_test.go:138: sub2api 100 identical
+    zz_audit_observe_test.go:138: sub2api 100000 identical
+--- PASS: TestAuditInterchange (0.92s)
+PASS
+Both directions and unsupported-size rejection verified. Reader runs left every file unchanged.

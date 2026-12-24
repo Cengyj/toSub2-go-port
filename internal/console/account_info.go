@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"time"
 
 	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/jobs"
@@ -16,6 +17,7 @@ import (
 type accountInfoResponse struct {
 	ID                    string            `json:"id"`
 	Email                 string            `json:"email"`
+	CreatedAt             time.Time         `json:"createdAt"`
 	LoginMode             string            `json:"loginMode"`
 	Password              string            `json:"password"`
 	TOTPSecret            string            `json:"totpSecret"`
@@ -39,6 +41,19 @@ func (s *Server) accountInfo(w http.ResponseWriter, r *http.Request, id string) 
 		writeError(w, http.StatusNotFound, "job not found")
 		return
 	}
+	// A legacy GET has no precondition. Current clients echo the exact
+	// creation time from the public metadata read, without putting it in a URL.
+	if values := r.Header.Values("X-Account-Created-At"); len(values) != 0 {
+		createdAt, err := time.Parse(time.RFC3339Nano, values[0])
+		if len(values) != 1 || err != nil {
+			writeError(w, http.StatusBadRequest, "账号确认信息不完整，请重新读取")
+			return
+		}
+		if !createdAt.Equal(j.CreatedAt) {
+			writeError(w, http.StatusConflict, "账号记录已变化，请从列表重新打开账号信息")
+			return
+		}
+	}
 	if totpRecoveryBlocked(j) || (j.ResetTOTP && (j.Status == jobs.StatusQueued || isActiveStatus(j.Status))) {
 		writeError(w, http.StatusConflict, "2FA 密钥正在修改或恢复未完成，暂不能查看账号资料")
 		return
@@ -57,8 +72,12 @@ func (s *Server) accountInfo(w http.ResponseWriter, r *http.Request, id string) 
 		headers = map[string]string{}
 	}
 	expiresAt, expiresAtSource := jobs.EffectiveExpiry(j)
+	if !s.jobs.MatchesAccountOperation(j) {
+		writeError(w, http.StatusConflict, "账号记录或操作已变化，请重新读取账号信息")
+		return
+	}
 	writeJSON(w, http.StatusOK, accountInfoResponse{
-		ID: j.ID, Email: j.Email, LoginMode: j.LoginMode,
+		ID: j.ID, Email: j.Email, CreatedAt: j.CreatedAt, LoginMode: j.LoginMode,
 		Password: c.Password, TOTPSecret: c.TOTPSecret, ProxyURL: c.ProxyURL,
 		MailAPIURL: c.MailAPIURL, MailRequestMethod: c.MailMethod,
 		MailRequestBody: c.MailBody, MailRequestHeaders: headers,
@@ -73,7 +92,7 @@ func (s *Server) accountInfo(w http.ResponseWriter, r *http.Request, id string) 
 // or unreadable committed credential record.
 func (s *Server) loadCurrentProfile(ctx context.Context, j *jobs.Job) (credentials.Credentials, string, error) {
 	c, err := s.jobs.LoadCredentialsContext(ctx, j.ID)
-	source := "secure-store"
+	source := "local-store"
 	if err != nil {
 		if errors.Is(err, jobs.ErrTOTPRecoveryPending) || errors.Is(err, jobs.ErrTOTPSetupVerificationPending) {
 			return credentials.Credentials{}, "", errors.New("2FA 密钥正在修改或恢复未完成，暂不能查看或导出账号资料")
@@ -87,7 +106,7 @@ func (s *Server) loadCurrentProfile(ctx context.Context, j *jobs.Job) (credentia
 		if errors.Is(err, os.ErrNotExist) && !inputHasDetails && !j.HasPassword && j.LoginMode != "password" && !j.HasTOTPKey && !j.TOTPKnownEnabled && !j.ProxyConfigured && j.MailAPIURL == "" {
 			c, source = credentials.Credentials{}, "none"
 		} else {
-			return credentials.Credentials{}, "", errors.New("当前账号资料无法从安全凭据存储读取，请核实后重试")
+			return credentials.Credentials{}, "", errors.New("当前账号资料无法从本地凭据存储读取，请核实后重试")
 		}
 	}
 	if c.TOTPResetPending || ((j.HasTOTPKey || j.TOTPKnownEnabled) && c.TOTPSecret == "") || ((j.HasPassword || j.LoginMode == "password") && c.Password == "") {

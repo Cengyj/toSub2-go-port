@@ -1,0 +1,203 @@
+--- a/internal/replenish/inspection.go
++++ b/internal/replenish/inspection.go
+@@ -2,11 +2,13 @@
+ 
+ import (
+ 	"context"
++	"crypto/sha256"
+ 	"errors"
+ 	"iter"
+ 	"maps"
+ 	"os"
+ 	"time"
++	"unicode/utf8"
+ 
+ 	"tosub2-go-port/internal/authmaterial"
+ 	"tosub2-go-port/internal/inventory"
+@@ -118,6 +120,8 @@
+ type cachedInspections struct {
+ 	version privatefile.Version
+ 	data    inspectionIndex
++	// Unversioned writer hints never authorize a stat-only cache hit.
++	digest [sha256.Size]byte
+ }
+ 
+ // Each published map is immutable. File identity lets another local process
+@@ -132,19 +136,33 @@
+ 		return inspectionIndex{}, ErrStorage
+ 	}
+ 	version := privatefile.VersionOf(info)
++	var cached cachedInspections
+ 	if value, ok := s.inspections.Load(target); ok {
+-		cached := value.(cachedInspections)
++		cached = value.(cachedInspections)
+ 		if cached.version.Matches(version) {
+ 			return cached.data, nil
+ 		}
+ 	}
++	data, opened, err := readMetadataFile(path, os.Open)
++	if err != nil {
++		return inspectionIndex{}, ErrStorage
++	}
++	// A content match is useful only when the checked file is itself
++	// versionable. Coarse or unsupported filesystems always decode on read.
++	verified := version.Matches(privatefile.VersionOf(opened))
+ 	var index inspectionIndex
+-	opened, err := readWithInfo(path, &index)
+-	if err != nil || index.Schema != 1 || index.Target != target || index.Items == nil {
++	if verified && cached.version.Inode == 0 && cached.data.Items != nil && sha256.Sum256(data) == cached.digest {
++		index = cached.data
++	} else if decodeInspections(data, &index) != nil {
+ 		return inspectionIndex{}, ErrStorage
+ 	}
+-	if version.Matches(privatefile.VersionOf(opened)) {
+-		s.inspections.Store(target, cachedInspections{version, index})
++	if index.Schema != 1 || index.Target != target || index.Items == nil {
++		return inspectionIndex{}, ErrStorage
++	}
++	if verified {
++		s.inspections.Store(target, cachedInspections{version: version, data: index})
++	} else if cached.data.Items != nil {
++		s.inspections.Delete(target)
+ 	}
+ 	return index, nil
+ }
+@@ -260,6 +278,8 @@
+ 	records := indexRemoteRecords(o.Records)
+ 	var index inspectionIndex
+ 	var updated map[string]inspectionEntry
++	// New bindings can carry strings that have not been through JSON.
++	existingOnly := true
+ 	record := func(i inventory.Item, scheduled bool) error {
+ 		if err := ctx.Err(); err != nil {
+ 			return err
+@@ -301,6 +321,7 @@
+ 		}
+ 		entry := index.lookup(i)
+ 		if entry.RemoteID != row.RemoteID {
++			existingOnly = false
+ 			entry = inspectionEntry{Instance: i.Instance, OperationID: i.OperationID, Binding: i.Binding, RemoteID: row.RemoteID, Generation: i.Generation}
+ 		}
+ 		firstSeen := presence != nil && entry.FirstSeenAt.IsZero()
+@@ -341,6 +362,36 @@
+ 	if updated == nil {
+ 		return nil
+ 	}
++	sameSize := len(index.Items) == len(updated)
+ 	index.Items = updated
+-	return commit(ctx, s.path(target, "auto-inspections"), index)
+-}
++	path := s.path(target, "auto-inspections")
++	encoded, err := encodeAndCommit(ctx, path, index)
++	if err == nil && existingOnly && sameSize {
++		s.rememberInspectionUpdate(target, index, encoded)
++	}
++	return err
++}
++
++// Replace only a versioned snapshot of the same size. Keep neither a
++// second generation nor a copy of the wire bytes. The next read must
++// still verify the private file and its full contents.
++func (s *Service) rememberInspectionUpdate(target string, index inspectionIndex, encoded []byte) {
++	old, ok := s.inspections.Load(target)
++	if !ok {
++		return
++	}
++	prior := old.(cachedInspections)
++	if prior.version.Inode == 0 || len(prior.data.Items) != len(index.Items) {
++		return
++	}
++	// Even an untouched legacy time such as +00:00 can normalize to Z.
++	// Only state and reason may have changed among the decoded strings.
++	for _, e := range index.Items {
++		if e.ObservedAt != e.ObservedAt.UTC() || e.LastProblemAt != e.LastProblemAt.UTC() ||
++			e.FirstSeenAt != e.FirstSeenAt.UTC() || e.EvidenceAt != e.EvidenceAt.UTC() ||
++			e.OutsideScopeAt != e.OutsideScopeAt.UTC() || !utf8.ValidString(e.State) || !utf8.ValidString(e.Reason) {
++			return
++		}
++	}
++	s.inspections.Store(target, cachedInspections{data: index, digest: sha256.Sum256(encoded)})
++}
+--- a/internal/replenish/inspection_storage_test.go
++++ b/internal/replenish/inspection_storage_test.go
+@@ -10,6 +10,8 @@
+ 	"testing"
+ 	"time"
+ 
++	"tosub2-go-port/internal/inventory"
++	remote "tosub2-go-port/internal/inventoryremote"
+ 	"tosub2-go-port/internal/privatefile"
+ )
+ 
+@@ -79,3 +81,71 @@
+ 		t.Fatal("lost replacement by ordinary file", err)
+ 	}
+ }
++
++func TestInspectionUpdateMatchesRestart(t *testing.T) {
++	root := t.TempDir()
++	s := historyService(t, root)
++	ctx := t.Context()
++	const target = "cpa"
++	path := s.path(target, "auto-inspections")
++	c := Connection{BaseURL: "https://fixture.invalid"}
++	item := inventory.Item{ID: "local", Target: target, Instance: c.BaseURL, OperationID: "upload", Generation: 1, RemoteID: "remote", Binding: "marker", State: "accepted", Email: "m@example.invalid", UserID: "user", Workspace: "account"}
++	at := time.Now().UTC().Add(-time.Minute)
++	row := remote.Record{RemoteID: item.RemoteID, Binding: item.Binding, Email: item.Email, UserID: item.UserID, AccountID: item.Workspace, InScope: true, ObservedAt: at, State: remote.Normal}
++	save := func(stamp time.Time, scheduled bool) {
++		t.Helper()
++		v := Summary{At: stamp, Complete: true, Records: []remote.Record{row}}
++		if err := s.recordInspections(ctx, target, c, []inventory.Item{item}, v, scheduled); err != nil {
++			t.Fatal(err)
++		}
++	}
++	check := func() {
++		t.Helper()
++		got, err := s.inspectionIndex(target)
++		want, coldErr := historyService(t, root).inspectionIndex(target)
++		if err != nil || coldErr != nil || len(got.Items) == 0 || !reflect.DeepEqual(got, want) {
++			t.Fatal("writer and restart differ", err, coldErr)
++		}
++	}
++	save(at, false)
++	if _, ok := s.inspections.Load(target); ok {
++		t.Fatal("first write created an unsolicited cache")
++	}
++	check()
++	original, err := os.ReadFile(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	// A zero-offset legacy timestamp normalizes to Z on the next publication.
++	legacy := bytes.ReplaceAll(original, []byte(`Z"`), []byte(`+00:00"`))
++	if bytes.Equal(original, legacy) || privatefile.Write(ctx, path, legacy) != nil {
++		t.Fatal("legacy fixture")
++	}
++	save(at.Add(time.Second), true)
++	check()
++	save(at.Add(2*time.Second).In(time.FixedZone("seconds", -79)), true)
++	check()
++	row.Reason = string([]byte{0xff})
++	save(at.Add(3*time.Second), true)
++	check()
++	row.Reason = ""
++	save(at.Add(4*time.Second), true)
++	if value, ok := s.inspections.Load(target); ok && value.(cachedInspections).version.Inode != 0 {
++		t.Fatal("did not replace the existing cache with a pending check")
++	}
++	// An independent replacement must win even before the first post-write read.
++	if privatefile.Write(ctx, path, original) != nil {
++		t.Fatal("replacement")
++	}
++	check()
++	if got := readInspection(t, s, item); got != nil {
++		t.Fatal("served superseded evidence")
++	}
++	save(at.Add(5*time.Second), true)
++	if privatefile.Write(ctx, path, []byte("{")) != nil {
++		t.Fatal("bad fixture")
++	}
++	if _, err := s.inspectionIndex(target); !errors.Is(err, ErrStorage) {
++		t.Fatal("served a hint after corruption")
++	}
++}

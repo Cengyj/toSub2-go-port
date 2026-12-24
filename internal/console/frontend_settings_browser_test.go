@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -14,6 +15,8 @@ import (
 	"time"
 
 	"github.com/evanw/esbuild/pkg/api"
+
+	"tosub2-go-port/internal/replenish"
 )
 
 type protectedSettingsBrowserResult struct {
@@ -67,7 +70,7 @@ func TestFrontendProtectedSettingsInBrowser(t *testing.T) {
 	for _, test := range []struct {
 		width int
 		theme string
-	}{{1440, "light"}, {390, "light"}, {390, "dark"}} {
+	}{{1440, "light"}, {1280, "dark"}, {390, "light"}, {390, "dark"}, {320, "light"}} {
 		t.Run(fmt.Sprintf("%d/%s", test.width, test.theme), func(t *testing.T) { verifyProtectedSettingsBrowser(t, assets, test.width, test.theme) })
 	}
 }
@@ -80,6 +83,8 @@ func verifyProtectedSettingsBrowser(t *testing.T, assets map[string][]byte, widt
 	var unexpected []string
 	mail := json.RawMessage(`{"method":"GET","url":"","headersText":"{\"Server\":\"old\"}","unknown":{"false":false,"zero":0,"empty":[]}}`)
 	revision := 1
+	cpaSettings := map[string]any{"baseUrl": "https://cpa.synthetic.invalid", "configured": true, "hasApiKey": true,
+		"revision": 1, "credentialPersistence": "plaintext", "priority": 0, "weight": 1}
 	maintenanceRevision := 0
 	maintenanceEnabled := false
 	trashEntries := []map[string]any{}
@@ -88,7 +93,33 @@ func verifyProtectedSettingsBrowser(t *testing.T, assets map[string][]byte, widt
 		trashEntries = append(trashEntries, map[string]any{"id": id, "email": id + "@example.invalid", "state": "trashed", "deletedAt": fmt.Sprintf("2026-11-%02dT10:00:00Z", i+1), "recordCount": 1, "canRestore": true, "jobs": []map[string]any{{"id": id + "-job", "email": id + "@example.invalid", "status": "interrupted", "createdAt": "2026-10-01T00:00:00Z"}}})
 	}
 	trashSettings := map[string]any{"schemaVersion": 1, "revision": 1, "retentionDays": 0}
-	monitor := map[string]any{"target": "sub2api", "enabled": false, "configured": true, "running": false, "intervalMinutes": 5, "cooldownMinutes": 5, "excludedPlanTypes": []string{}, "revision": 1, "targets": map[string]any{"sub2api": map[string]bool{"configured": true}, "cpa": map[string]bool{"configured": true}}}
+	monitorAutomation := map[string]poolAutomationPolicy{}
+	monitorInventory := map[string]replenish.Policy{}
+	for _, target := range []string{"sub2api", "cpa"} {
+		monitorAutomation[target] = poolAutomationPolicy{ReloginFirst: true, ExcludedPlanTypes: []string{}, CooldownMinutes: 5}
+		policy := replenish.DefaultPolicy()
+		policy.Revision, policy.ConfigRevision = 1, "settings-"+target+"-1"
+		if target == "cpa" {
+			policy.IntervalMinutes, policy.CPACleanupMode = 11, replenish.CPACleanupTerminal
+		}
+		monitorInventory[target] = policy
+	}
+	monitor := map[string]any{
+		"version": 3, "editorVersion": 3, "target": "sub2api", "revision": 1,
+		"enabled": false, "configured": true, "running": false,
+		"automationPolicies": monitorAutomation, "inventoryPolicies": monitorInventory,
+		"targets": map[string]any{
+			"sub2api": map[string]any{"configured": true, "running": false, "hasError": false},
+			"cpa": map[string]any{"configured": true, "running": false, "hasError": false,
+				"lastCheckAt": "2026-11-22T10:00:00Z", "lastResult": cpaMonitorSummary{Checked: 3, Started: 1, ExcludedPlan: 2}},
+		},
+		"repairCapabilities": map[string]any{
+			"sub2api": map[string]any{"supported": true, "code": poolRepairCapabilitySub2, "reason": poolRepairSub2Reason},
+			"cpa":     map[string]any{"supported": true, "code": "supported"},
+		},
+		"pipeline": map[string]any{"revision": 0, "available": true, "active": false, "saveBlocked": false, "state": "idle", "phase": "", "children": []any{}},
+	}
+	monitorRuns := []any{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; connect-src 'self'; style-src 'self' 'unsafe-inline'")
 		if r.Method == "GET" {
@@ -117,7 +148,22 @@ func verifyProtectedSettingsBrowser(t *testing.T, assets map[string][]byte, widt
 		key := r.Method + " " + r.URL.Path
 		calls[key]++
 		snapshot := func(scope string, config json.RawMessage, rev int, verified bool) {
-			write(map[string]any{"version": 1, "scope": scope, "revision": rev, "config": config, "credentialPersistence": "secure", "verified": verified, "applied": false})
+			write(map[string]any{"version": 1, "scope": scope, "revision": rev, "config": config, "credentialPersistence": "plaintext", "verified": verified, "applied": false})
+		}
+		monitorSnapshot := func(ackTarget string) {
+			reply := maps.Clone(monitor)
+			switches := map[string]replenish.AutomaticSwitches{}
+			for target, policy := range monitorInventory {
+				switches[target] = replenish.AutomaticSwitches{Readable: true, Saved: true, Revision: policy.Revision,
+					Enabled: policy.Enabled, CleanupEnabled: policy.CleanupEnabled, RefreshEnabled: policy.RefreshEnabled, IntervalMinutes: policy.IntervalMinutes}
+			}
+			reply["safety"] = map[string]any{"saveBlocked": false, "inventory": replenish.AutomaticOverview{
+				Selection: &replenish.AutomaticTarget{Target: monitor["target"].(string), Revision: int64(monitor["revision"].(int))}, Targets: switches,
+			}}
+			if ackTarget != "" {
+				reply["inventoryPolicyTarget"], reply["inventoryPolicy"] = ackTarget, monitorInventory[ackTarget]
+			}
+			write(reply)
 		}
 		switch key {
 		case "GET /api/bootstrap":
@@ -125,7 +171,24 @@ func verifyProtectedSettingsBrowser(t *testing.T, assets map[string][]byte, widt
 		case "GET /api/jobs":
 			write(map[string]any{"jobs": []any{}, "selection": []any{}})
 		case "GET /api/cpa/settings":
-			write(map[string]any{"baseUrl": "https://cpa.synthetic.invalid", "configured": true, "hasApiKey": true, "revision": 1, "credentialPersistence": "secure"})
+			write(cpaSettings)
+		case "POST /api/cpa/settings":
+			var body struct {
+				Revision         int
+				BaseURL          string
+				Weight, Priority *int
+			}
+			if json.NewDecoder(r.Body).Decode(&body) != nil || body.Revision != 1 || body.BaseURL != cpaSettings["baseUrl"] || body.Weight == nil || *body.Weight != 0 || body.Priority == nil || *body.Priority != 0 {
+				unexpected = append(unexpected, "invalid CPA retry scope")
+			}
+			if calls[key] == 1 {
+				status, receipt := poolConnectionRefusal(errPoolPipelineBusy)
+				w.WriteHeader(status)
+				write(receipt)
+				return
+			}
+			cpaSettings["revision"], cpaSettings["weight"] = 2, 0
+			write(cpaSettings)
 		case "GET /api/sub2api/monitor":
 			write(map[string]any{"configured": true, "enabled": false, "baseUrl": "https://sub2.synthetic.invalid", "groupIds": []string{}, "excludedPlanTypes": []string{}, "openaiRequestTimezone": "UTC"})
 		case "GET /api/account-trash/settings":
@@ -141,6 +204,7 @@ func verifyProtectedSettingsBrowser(t *testing.T, assets map[string][]byte, widt
 				unexpected = append(unexpected, "invalid trash mutation")
 			}
 			remaining := []map[string]any{}
+			affected := []string{}
 			for _, entry := range trashEntries {
 				remove := false
 				for _, id := range body.IDs {
@@ -150,6 +214,10 @@ func verifyProtectedSettingsBrowser(t *testing.T, assets map[string][]byte, widt
 				}
 				if !remove {
 					remaining = append(remaining, entry)
+				} else {
+					for _, job := range entry["jobs"].([]map[string]any) {
+						affected = append(affected, job["id"].(string))
+					}
 				}
 			}
 			trashEntries = remaining
@@ -157,38 +225,82 @@ func verifyProtectedSettingsBrowser(t *testing.T, assets map[string][]byte, widt
 			if strings.HasSuffix(r.URL.Path, "purge") {
 				countKey = "purged"
 			}
-			write(map[string]any{"outcome": "completed", countKey: len(body.IDs), "affectedIds": body.IDs})
+			write(map[string]any{"outcome": "completed", countKey: len(body.IDs), "affectedIds": affected})
 		case "GET /api/pool-monitor":
-			write(monitor)
+			monitorSnapshot("")
+		case "GET /api/inventory/targets/cpa", "GET /api/inventory/targets/sub2api":
+			target := strings.TrimPrefix(r.URL.Path, "/api/inventory/targets/")
+			write(replenish.Status{Policy: monitorInventory[target], Connection: replenish.Connection{
+				Configured: true, BaseURL: "https://" + target + ".synthetic.invalid", Revision: monitorInventory[target].ConfigRevision,
+			}})
+		case "GET /api/pool-monitor/runs":
+			if r.URL.Query().Get("target") != "cpa" || r.URL.Query().Get("operationId") != "" || r.URL.Query().Get("page") != "1" || r.URL.Query().Get("pageSize") != "15" {
+				unexpected = append(unexpected, "invalid unified history scope")
+			}
+			write(map[string]any{"items": monitorRuns, "total": len(monitorRuns), "page": 1, "pageSize": 15})
 		case "POST /fixture/monitor-advance":
 			monitor["revision"] = 2
-			monitor["intervalMinutes"] = 7
+			policy := monitorInventory["sub2api"]
+			policy.Revision, policy.IntervalMinutes = 2, 7
+			monitorInventory["sub2api"] = policy
 			write(map[string]bool{"ok": true})
 		case "POST /api/pool-monitor":
 			var body struct {
-				Revision int      `json:"revision"`
-				Target   string   `json:"target"`
-				Enabled  bool     `json:"enabled"`
-				Interval int      `json:"intervalMinutes"`
-				Cooldown int      `json:"cooldownMinutes"`
-				Excluded []string `json:"excludedPlanTypes"`
+				Version          int                   `json:"version"`
+				Revision         int                   `json:"revision"`
+				Target           string                `json:"target"`
+				Enabled          bool                  `json:"enabled"`
+				AutomationPolicy *poolAutomationPolicy `json:"automationPolicy"`
+				InventoryPolicy  *replenish.Policy     `json:"inventoryPolicy"`
 			}
-			if json.NewDecoder(r.Body).Decode(&body) != nil || body.Revision != monitor["revision"] || body.Target != "cpa" || body.Cooldown != 0 || !body.Enabled {
+			decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
+			decoder.DisallowUnknownFields()
+			if decoder.Decode(&body) != nil || decoder.Decode(new(any)) != io.EOF || body.Version != 3 || body.Revision != monitor["revision"] || body.Target != "cpa" || !body.Enabled ||
+				body.AutomationPolicy == nil || body.AutomationPolicy.CooldownMinutes != 0 || body.AutomationPolicy.AutoReloginEnabled || !body.AutomationPolicy.ReloginFirst || len(body.AutomationPolicy.ExcludedPlanTypes) != 0 ||
+				body.InventoryPolicy == nil || *body.InventoryPolicy != monitorInventory["cpa"] {
 				unexpected = append(unexpected, "invalid monitor policy")
+				w.WriteHeader(http.StatusBadRequest)
+				write(map[string]string{"error": "invalid synthetic unified policy"})
+				return
 			}
 			monitor["revision"] = body.Revision + 1
 			monitor["target"] = body.Target
 			monitor["enabled"] = body.Enabled
-			monitor["intervalMinutes"] = body.Interval
-			monitor["cooldownMinutes"] = body.Cooldown
-			monitor["excludedPlanTypes"] = body.Excluded
-			write(monitor)
+			monitorAutomation[body.Target] = *body.AutomationPolicy
+			policy := *body.InventoryPolicy
+			policy.Revision++
+			monitorInventory[body.Target] = policy
+			monitorSnapshot(body.Target)
 		case "POST /api/pool-monitor/check":
-			monitor["lastCheckAt"] = "2026-11-23T10:00:00Z"
-			monitor["lastResult"] = map[string]int{"checked": 3, "started": 1, "excludedPlan": 2}
-			write(monitor)
+			var body struct {
+				Revision         int    `json:"revision"`
+				Target           string `json:"target"`
+				ConfigRevision   string `json:"configRevision"`
+				PipelineRevision *int64 `json:"pipelineRevision"`
+			}
+			decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+			decoder.DisallowUnknownFields()
+			if decoder.Decode(&body) != nil || decoder.Decode(new(any)) != io.EOF || body.Revision != monitor["revision"] || monitor["target"] != "cpa" || monitor["enabled"] != true ||
+				body.Target != "cpa" || body.ConfigRevision != monitorInventory["cpa"].ConfigRevision || body.PipelineRevision == nil || *body.PipelineRevision != 0 {
+				unexpected = append(unexpected, "invalid saved monitor check")
+				w.WriteHeader(http.StatusBadRequest)
+				write(map[string]string{"error": "invalid synthetic monitor check"})
+				return
+			}
+			pipeline := map[string]any{"revision": 1, "available": true, "active": false, "saveBlocked": false,
+				"cycleId": "settings-cycle-cpa", "target": "cpa", "state": "settled", "phase": "settled", "code": "repair_observed",
+				"startedAt": "2026-11-23T10:00:00Z", "finishedAt": "2026-11-23T10:00:01Z", "needsReview": false, "children": []any{}, "repairCapability": "disabled"}
+			monitor["pipeline"] = pipeline
+			history := maps.Clone(pipeline)
+			automation := monitorAutomation["cpa"]
+			history["configuration"] = map[string]any{"autoReloginEnabled": automation.AutoReloginEnabled, "reloginFirst": automation.ReloginFirst,
+				"cooldownMinutes": automation.CooldownMinutes, "excludedPlanTypes": automation.ExcludedPlanTypes, "policy": monitorInventory["cpa"]}
+			monitorRuns = []any{map[string]any{"operationId": pipeline["cycleId"], "target": "cpa", "action": "pool-inspection",
+				"at": pipeline["startedAt"], "finishedAt": pipeline["finishedAt"], "code": pipeline["code"], "policyRevision": monitor["revision"],
+				"configRevision": monitorInventory["cpa"].ConfigRevision, "pipeline": history}}
+			monitorSnapshot("")
 		case "GET /api/account-insights/settings":
-			write(map[string]any{"enabled": false, "automatic": false, "intervalMinutes": 5, "revision": 1})
+			write(map[string]any{"enabled": false, "automatic": false, "intervalMinutes": 5, "revision": 1, "schemaVersion": 1, "includeResetCredits": false, "excludedAccountIds": []string{}})
 		case "GET /api/account-insights":
 			write(map[string]any{"snapshots": map[string]any{}})
 		case "GET /api/account-insights/status":
@@ -204,7 +316,13 @@ func verifyProtectedSettingsBrowser(t *testing.T, assets map[string][]byte, widt
 			}
 			if json.NewDecoder(r.Body).Decode(&body) != nil || body.Revision != revision {
 				w.WriteHeader(409)
-				write(map[string]string{"error": "conflict"})
+				write(map[string]any{"error": "配置已变化", "code": "SETTINGS_CONFLICT", "outcome": "failed", "uncertain": false})
+				return
+			}
+			if calls[key] == 1 {
+				status, receipt := poolConnectionRefusal(errPoolPipelineBusy)
+				w.WriteHeader(status)
+				write(receipt)
 				return
 			}
 			mail = body.Config
@@ -230,7 +348,7 @@ func verifyProtectedSettingsBrowser(t *testing.T, assets map[string][]byte, widt
 				maintenanceRevision++
 				maintenanceEnabled = body.Enabled
 			}
-			write(map[string]any{"schema": 1, "revision": maintenanceRevision, "enabled": maintenanceEnabled, "uncertain": false, "activeRequests": 0, "jobs": map[string]any{"queued": 0, "running": 0, "queries": 0, "accountChanges": 0, "drained": true}, "insights": 0, "probes": 0, "sms": 0, "recycleRunning": false, "drained": maintenanceEnabled})
+			write(map[string]any{"schema": 1, "revision": maintenanceRevision, "enabled": maintenanceEnabled, "uncertain": false, "activeRequests": 0, "inventory": 0, "pipeline": 0, "jobs": map[string]any{"admissionPaused": maintenanceEnabled, "queued": 0, "running": 0, "queries": 0, "accountChanges": 0, "drained": true}, "insights": 0, "probes": 0, "sms": 0, "recycleRunning": false, "drained": maintenanceEnabled})
 		case "GET /ledger":
 			write(calls)
 		case "POST /capture":
@@ -293,7 +411,7 @@ func verifyProtectedSettingsBrowser(t *testing.T, assets map[string][]byte, widt
 	if len(unexpected) > 0 {
 		t.Fatalf("unexpected fixture calls: %v", unexpected)
 	}
-	for key, count := range map[string]int{"PUT /api/integration-settings/mail": 2, "POST /api/integration-settings/mail/confirm": 2, "POST /api/mail-request-config": 0, "POST /api/maintenance": 2, "POST /api/account-trash/restore": 1, "POST /api/account-trash/purge": 1, "POST /api/pool-monitor": 1, "POST /api/pool-monitor/check": 1} {
+	for key, count := range map[string]int{"PUT /api/integration-settings/mail": 3, "POST /api/cpa/settings": 2, "POST /api/integration-settings/mail/confirm": 2, "POST /api/mail-request-config": 0, "POST /api/maintenance": 2, "POST /api/account-trash/restore": 1, "POST /api/account-trash/purge": 1, "POST /api/pool-monitor": 1, "POST /api/pool-monitor/check": 1} {
 		if calls[key] != count {
 			t.Errorf("%s = %d, want %d", key, calls[key], count)
 		}
@@ -304,6 +422,7 @@ const protectedSettingsBrowserDriver = protectedBrowserDiagnosticsDriver + `
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { PelicanPreview } from "./src/components/pelican-preview.jsx";
+import { chooseMonitorTarget, selectedMonitorTarget } from "./test/unified-monitor-controls.js";
 const diagnostics=createProtectedBrowserDiagnostics(window,parent.document.getElementById("protected-browser-diagnostics"));
 const params=new URLSearchParams(location.search),legacy="chatgpt-onboarding.mail-request-settings-v1";
 localStorage.setItem(legacy,JSON.stringify({method:"GET",url:"",headersText:'{"Browser":"old"}',unknown:{enabled:false,count:0,models:[]}}));
@@ -322,13 +441,26 @@ function layout(node){const rect=node.getBoundingClientRect();require(innerWidth
 (async()=>{
  await import("./src/main.jsx");await waitFor(()=>tab("Sub2API"),"sub2 tab missing");tab("Sub2API").click();
  await waitFor(()=>one(".sub2api-settings-dialog"),"Sub2API editor missing");
- require(!button("应用已保存配置"),"missing config offered unsaved process apply");tab("邮件 API").click();
+ require(!button("应用已保存配置"),"missing config offered unsaved process apply");
+ tab("CPA").click();
+ const cpaForm=await waitFor(()=>one(".cpa-settings"),"CPA editor missing");
+ const weight=await waitFor(()=>one('input[name="cpa-weight"]:enabled'),"CPA read did not settle");
+ const saveCPA=button("保存配置",cpaForm);input(weight,"0");await pause();saveCPA.click();saveCPA.click();
+ await waitFor(()=>cpaForm.textContent.includes("尚未结案")&&!saveCPA.disabled,"CPA busy refused an explicit retry");
+ require(weight.value==="0"&&!button("使用服务端版本",cpaForm)&&(await ledger())["POST /api/cpa/settings"]===1,"CPA busy lost draft or replayed");
+ saveCPA.click();await waitFor(()=>cpaForm.textContent.includes("CPA 配置已保存"),"CPA explicit retry did not commit");
+ require(weight.value==="0"&&(await ledger())["POST /api/cpa/settings"]===2,"CPA zero weight was defaulted or save replayed");
+ tab("邮件 API").click();
  const editor=await waitFor(()=>one(".mail-request-settings-dialog"),"mail editor missing");
  await waitFor(()=>one(".settings-textarea").value.includes("Server"),"saved service settings did not load");layout(editor);
  require(localStorage.getItem(legacy),"initial GET deleted browser copy");
  let counts=await ledger();require(!counts["POST /api/mail-request-config"]&&!counts["PUT /api/integration-settings/mail"],"initial settings read applied or wrote config");
  input(one(".settings-textarea"),'{"Saved":"candidate"}');await pause();
  const save=editor.querySelector('button[type="submit"]');await waitFor(()=>!save.disabled,"secure read did not allow explicit save");save.click();save.click();
+ await waitFor(()=>editor.textContent.includes("尚未结案")&&!save.disabled,"busy did not offer manual retry");
+ require(!button("核对保存结果")&&!button("使用服务端版本")&&one(".settings-textarea").value.includes("candidate")&&localStorage.getItem(legacy),"busy looked like a version change or lost draft");
+ counts=await ledger();require(counts["PUT /api/integration-settings/mail"]===1&&!counts["POST /api/integration-settings/mail/confirm"],"busy caused automatic replay");
+ save.click();
  await waitFor(()=>button("核对保存结果"),"unknown result lost verification barrier");require(localStorage.getItem(legacy),"unknown result cleared browser source");
  input(one(".settings-textarea"),'{"Draft":"later"}');await pause();button("核对保存结果").click();
  await waitFor(()=>!localStorage.getItem(legacy),"verified migration did not clean browser source");
@@ -338,7 +470,7 @@ function layout(node){const rect=node.getBoundingClientRect();require(innerWidth
  await waitFor(()=>button("核对保存结果"),"cross-browser conflict missing");require(one(".settings-textarea").value.includes("later"),"conflict erased unsaved draft");
  button("核对保存结果").click();await waitFor(()=>document.body.textContent.includes("服务端当前配置与上次提交不同"),"conflict did not allow choosing a version");
  button("使用服务端版本").click();await waitFor(()=>one(".settings-textarea").value.includes("Other"),"server version not adopted");
- counts=await ledger();require(!counts["POST /api/mail-request-config"]&&counts["PUT /api/integration-settings/mail"]===2,"recovery performed another write");
+ counts=await ledger();require(!counts["POST /api/mail-request-config"]&&counts["PUT /api/integration-settings/mail"]===3,"recovery performed another write");
  input(one(".settings-textarea"),'{"Draft":"later"}');await pause();
  const network=tab("代理网络");network.focus();network.click();const dialog=await waitFor(()=>one('[aria-labelledby="unsaved-title"]'),"dirty navigation guard missing");layout(dialog);
  require(dialog.contains(document.activeElement),"navigation dialog did not claim focus");document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));await waitFor(()=>!one('[aria-labelledby="unsaved-title"]'),"Escape did not cancel navigation");require(document.activeElement===network,"cancel did not restore navigation focus");require(one(".settings-textarea").value.includes("later"),"cancel lost draft");
@@ -354,8 +486,64 @@ function layout(node){const rect=node.getBoundingClientRect();require(innerWidth
  const detail=button("详情与日志",trash);detail.focus();detail.click();let details=await waitFor(()=>one('[aria-labelledby="trash-detail-title"]'),"archived details missing");layout(details);await waitFor(()=>details.textContent.includes("合成回收日志"),"archive log read failed");let copied="";Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async text=>{copied=text;}}});one('button[aria-label="复制当前显示的日志"]').click();await waitFor(()=>copied.includes("合成回收日志"),"real React clipboard dispatch missing");require(copied.includes("复制范围")&&copied.includes("已读所有保留页"),"copy scope omitted");document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));await waitFor(()=>!one('[aria-labelledby="trash-detail-title"]'),"details Escape failed");require(document.activeElement===detail,"details close lost focus");
  const purge=button("彻底删除",trash);purge.click();confirmation=await waitFor(()=>one('[aria-labelledby="confirmation-title"]'),"purge confirmation missing");require(confirmation.textContent.includes("无法恢复")&&confirmation.textContent.includes("凭据"),"purge boundary missing");button("取消",confirmation).click();await pause();counts=await ledger();require(!counts["POST /api/account-trash/purge"],"cancel purged data");purge.click();confirmation=await waitFor(()=>one('[aria-labelledby="confirmation-title"]'),"purge re-open missing");button("彻底删除，无法恢复",confirmation).click();await waitFor(()=>trash.textContent.includes("共 20 个账号"),"purge did not reconcile list");button("清除筛选",trash).click();await waitFor(()=>trash.querySelectorAll('tbody tr[data-trash-id]').length===20,"clear search failed");select(one('select[aria-label="回收记录排序"]'),"oldest");await waitFor(()=>trash.querySelector('tr[data-trash-id]').dataset.trashId==="trash-00","trash sort failed");select(one('select[aria-label="筛选回收状态"]'),"purging");await waitFor(()=>trash.textContent.includes("没有匹配的回收记录"),"trash state filter failed");button("清除筛选",trash).click();
  diagnostics.record("trash_checked");
- await navigate("号池监控");const monitor=await waitFor(()=>one('.monitor-page'),"monitor page missing");const interval=await waitFor(()=>one('input[name="pool-monitor-interval"]'),"monitor config missing");await waitFor(()=>!interval.disabled,"monitor not loaded");layout(monitor);input(interval,"9");await pause();button("读取状态",monitor).click();await pause();require(interval.value==="9","read overwrote unsaved monitor draft");await fetch("/fixture/monitor-advance",{method:"POST"});button("读取状态",monitor).click();await waitFor(()=>button("读取并核实",monitor),"other-browser monitor conflict missing");require(interval.value==="9"&&button("保存巡检规则",monitor).disabled,"conflict overwrote draft or allowed blind save");button("读取并核实",monitor).click();await waitFor(()=>interval.value==="7"&&!interval.disabled,"explicit monitor reload failed");
- select(one('select[name="pool-monitor-target"]'),"cpa");input(one('input[name="pool-monitor-cooldown"]'),"0");one('input[name="pool-monitor-enabled"]').click();await pause();require(monitor.textContent.includes("保存后切换至 CPA"),"target switch applied before save");counts=await ledger();require(!counts["POST /api/pool-monitor"],"target selection wrote policy");const monitorSave=button("保存巡检规则",monitor);monitorSave.click();monitorSave.click();await waitFor(()=>monitor.textContent.includes("巡检策略已保存"),"monitor save failed");require(one('input[name="pool-monitor-cooldown"]').value==="0","explicit zero cooldown changed");button("立即检查",monitor).click();await waitFor(()=>monitor.textContent.includes("巡检已完成"),"manual monitor check failed");const records=one('#pool-monitor-config-tab');records.focus();records.dispatchEvent(new KeyboardEvent("keydown",{key:"Home",bubbles:true}));await waitFor(()=>one('#pool-monitor-records-panel').hidden===false,"monitor keyboard tab switch failed");require(one('#pool-monitor-records-panel').textContent.includes("已检查授权文件"),"CPA records missing");await navigate("账号管理");await waitFor(()=>one('.account-add-form'),"accounts page missing after navigation");require(document.body.textContent.includes("暂无账号")||one('.empty-state'),"accounts empty state missing");
+ await navigate("号池监控");
+ const monitor=await waitFor(()=>one('.monitor-page'),"monitor page missing");
+ const monitorPolicy=target=>monitor.querySelector('[aria-label="统一监控策略"][data-target="'+target+'"][data-fresh="true"]');
+ const interval=()=>monitor.querySelector('input[name="intervalMinutes"]');
+ await waitFor(()=>monitorPolicy("sub2api")&&interval()?.matches(":enabled"),"unified monitor config missing");
+ require(selectedMonitorTarget()?.value==="sub2api"&&!one('[aria-label="监控模式"]')&&!one('select[name="pool-monitor-target"]')&&
+   monitor.querySelectorAll('input[name="intervalMinutes"]').length===1,"monitor controls duplicated a target or inspection interval");
+ layout(monitor);input(interval(),"9");
+ await waitFor(()=>button("放弃草稿",monitor)?.matches(":enabled"),"monitor draft missing");
+ let readCount=(await ledger())["GET /api/pool-monitor"];
+ button("读取状态",monitor).click();await pause();
+ await waitFor(()=>button("读取状态",monitor)?.matches(":enabled")&&interval()?.matches(":enabled"),"monitor reread did not settle");
+ counts=await ledger();require(counts["GET /api/pool-monitor"]>readCount&&interval().value==="9","read overwrote unsaved monitor draft");
+ await fetch("/fixture/monitor-advance",{method:"POST"});
+ button("读取状态",monitor).click();
+ await waitFor(()=>button("读取并核实",monitor)?.matches(":enabled"),"other-browser monitor conflict missing");
+ require(interval().value==="9"&&button("保存并应用",monitor).disabled,"conflict overwrote draft or allowed blind save");
+ readCount=(await ledger())["GET /api/pool-monitor"];
+ button("读取并核实",monitor).click();await pause();
+ await waitFor(()=>button("放弃草稿",monitor)?.matches(":enabled")&&button("读取并核实",monitor)?.matches(":enabled"),"monitor draft conflict was not retained");
+ counts=await ledger();require(counts["GET /api/pool-monitor"]>readCount&&interval().value==="9"&&button("保存并应用",monitor).disabled,
+   "verification silently discarded or rebased monitor draft");
+ button("放弃草稿",monitor).click();
+ await waitFor(()=>interval()?.value==="7"&&interval().matches(":enabled")&&!button("放弃草稿",monitor),"explicit monitor draft discard failed");
+ await chooseMonitorTarget("cpa");
+ await waitFor(()=>monitorPolicy("cpa")&&interval()?.matches(":enabled")&&interval().value==="11","CPA did not retain its independent interval");
+ const cooldown=one('input[name="pool-monitor-cooldown"]');
+ const reloginOptions=cooldown.closest("details");
+ if(!reloginOptions.open)reloginOptions.querySelector("summary").click();
+ await waitFor(()=>cooldown.checkVisibility()&&cooldown.matches(":enabled"),"relogin cooldown is not editable");
+ input(cooldown,"0");one('input[name="pool-monitor-enabled"]').click();
+ await waitFor(()=>button("保存并应用",monitor)?.matches(":enabled"),"complete monitor policy cannot be saved");
+ require(selectedMonitorTarget()?.value==="cpa"&&one("#monitor-target-help").textContent.includes("已应用：Sub2API")&&
+   one("#monitor-target-help").textContent.includes("未应用的草稿"),"target switch applied before save");
+ counts=await ledger();require(!counts["POST /api/pool-monitor"]&&!counts["POST /api/pool-monitor/check"],"target selection or conflict recovery wrote policy");
+ const monitorSave=button("保存并应用",monitor);monitorSave.click();monitorSave.click();
+ await waitFor(()=>monitor.textContent.includes("策略已保存并读回确认")&&one("#monitor-target-help").textContent.includes("已应用：CPA")&&
+   button("执行已保存巡检",monitor)?.matches(":enabled"),"complete monitor policy save failed");
+ require(one('input[name="pool-monitor-cooldown"]').value==="0"&&interval().value==="11"&&
+   !one('input[name="autoReloginEnabled"]').checked&&!one('input[name="enabled"]').checked&&!one('input[name="cleanupEnabled"]').checked,
+   "zero cooldown, independent interval or independent automatic switches changed");
+ counts=await ledger();require(counts["POST /api/pool-monitor"]===1,"double click repeated the monitor save");
+ button("执行已保存巡检",monitor).click();
+ await waitFor(()=>one('[aria-label="自动巡检运行状态"]')?.textContent.includes("本轮已结案"),"saved monitor check did not report its actual stage");
+ const configTab=one('#pool-monitor-config-tab'),recordsTab=one('#pool-monitor-records-tab');
+ configTab.focus();configTab.dispatchEvent(new KeyboardEvent("keydown",{key:"End",bubbles:true}));
+ await waitFor(()=>document.activeElement===recordsTab&&recordsTab.getAttribute("aria-selected")==="true"&&
+   one('#pool-monitor-records-panel').hidden===false,"monitor keyboard last tab failed");
+ await waitFor(()=>one('.rf-item[data-operation-id="settings-cycle-cpa"]')&&one('.monitor-legacy-result'),"CPA current history or retained summary missing");
+ const legacySummary=one('.monitor-legacy-result');if(!legacySummary.open)legacySummary.querySelector("summary").click();
+ const metric=label=>[...legacySummary.querySelectorAll('.monitor-metrics > div')].find(node=>node.textContent.includes(label))?.querySelector('strong')?.textContent;
+ require(metric("已检查授权文件")==="3"&&metric("已排队重登")==="1"&&metric("按套餐跳过")==="2"&&
+   one('.rf-item[data-operation-id="settings-cycle-cpa"] .rf-target')?.textContent==="CPA","CPA history counters or selected-target record changed");
+ recordsTab.dispatchEvent(new KeyboardEvent("keydown",{key:"Home",bubbles:true}));
+ await waitFor(()=>document.activeElement===configTab&&configTab.getAttribute("aria-selected")==="true"&&monitorPolicy("cpa"),"monitor keyboard first tab failed");
+ counts=await ledger();require(counts["GET /api/pool-monitor/runs"]>0&&counts["POST /api/pool-monitor/check"]===1&&
+   !counts["GET /api/inventory/runs"]&&!counts["GET /api/inventory/automatic-target"],"history used the obsolete monitor API or repeated execution");
+ await navigate("账号管理");await waitFor(()=>one('.account-add-form'),"accounts page missing after navigation");require(document.body.textContent.includes("暂无账号")||one('.empty-state'),"accounts empty state missing");
  diagnostics.record("monitor_checked");
  const holder=document.createElement("div");document.body.append(holder);const artworkRoot=createRoot(holder);let isolatedResult,observedFrame,observedSource;
  const previewChannel=[...crypto.getRandomValues(new Uint8Array(16))].map(value=>value.toString(16).padStart(2,"0")).join("");
@@ -380,7 +568,7 @@ function layout(node){const rect=node.getBoundingClientRect();require(innerWidth
  URL.createObjectURL=blob=>{const url=create(blob);urls.set(url,blob);return url;};HTMLAnchorElement.prototype.click=function(){download={name:this.download,blob:urls.get(this.href)};};
  button("下载原始 SVG",holder).click();require(download?.name.endsWith(".svg")&&await download.blob.text()===original,"download changed original SVG bytes");HTMLAnchorElement.prototype.click=click;URL.createObjectURL=create;for(const url of urls.keys())URL.revokeObjectURL(url);artworkRoot.unmount();holder.remove();
  diagnostics.record("download_checked");
- counts=await ledger();require(counts["PUT /api/integration-settings/mail"]===2&&!counts["POST /api/mail-request-config"]&&counts["POST /api/maintenance"]===2,"write replay or unintended automatic apply");
+ counts=await ledger();require(counts["PUT /api/integration-settings/mail"]===3&&!counts["POST /api/mail-request-config"]&&counts["POST /api/maintenance"]===2,"write replay or unintended automatic apply");
  diagnostics.finish("passed");await fetch("/capture",{method:"POST",body:JSON.stringify({ok:true,diagnostics:diagnostics.snapshot()})});diagnostics.dispose();
 })().catch(async error=>{const failure=protectedBrowserFailure(error);diagnostics.finish("failed",failure.failure);try{await fetch("/capture",{method:"POST",body:JSON.stringify({ok:false,error:failure.label,diagnostics:diagnostics.snapshot()})});}finally{diagnostics.dispose();}});
 `

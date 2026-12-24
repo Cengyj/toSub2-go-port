@@ -1,0 +1,1433 @@
+--- a/cmd/tosub2/legacy_runtime_integration_test.go
++++ b/cmd/tosub2/legacy_runtime_integration_test.go
+@@ -130,14 +129,0 @@
+-				case "/api/accounts/client_auth_session_dump":
+-					// Match the email-only fixture in password_switch_test.go.
+-					// An empty reply represents an unknown choice, not a wait
+-					// that the console can cancel.
+-					if scenario != "new-email-console-cancel" || r.Method != http.MethodGet || counts[r.URL.Path] != 1 {
+-						t.Error("unexpected fixture status read")
+-						http.NotFound(w, r)
+-						return
+-					}
+-					writeJSON(w, map[string]any{"client_auth_session": map[string]any{
+-						"session_id": "fixture-cancel", "email": email,
+-						"email_verification_mode": "passwordless_login",
+-						"login_methods":           []any{map[string]any{"type": "passwordless_otp"}},
+-					}})
+@@ -299,3 +284,0 @@
+-					if counts["/api/accounts/client_auth_session_dump"] != 1 {
+-						t.Fatal("cancellation fixture did not reach the expected read")
+-					}
+--- a/cmd/tosub2/process_smoke_test.go
++++ b/cmd/tosub2/process_smoke_test.go
+@@ -22,16 +21,0 @@
+-// A temporary HOME alone cannot isolate the macOS login Keychain. The
+-// process fixture has no saved credentials. Only its private tool directory
+-// is searchable, and reads/removals report an absent synthetic record.
+-func consoleProcessPath(t *testing.T) string {
+-	t.Helper()
+-	if runtime.GOOS != "darwin" {
+-		return "/usr/bin:/bin"
+-	}
+-	bin := t.TempDir()
+-	const emptyStore = "#!/bin/sh\ncase \"$1\" in find-generic-password|delete-generic-password) exit 44;; *) exit 1;; esac\n"
+-	if err := os.WriteFile(filepath.Join(bin, "security"), []byte(emptyStore), 0700); err != nil {
+-		t.Fatal(err)
+-	}
+-	return bin
+-}
+-
+@@ -50 +34 @@
+-	cmd.Env = []string{"PATH=" + consoleProcessPath(t), "TMPDIR=" + os.TempDir(), "HOME=" + t.TempDir(), "TOSUB2_PROCESS_FIXTURE=1", "TOSUB2_PROCESS_PORT=" + strconv.Itoa(listener.Addr().(*net.TCPAddr).Port), "TOSUB2_PROCESS_ROOT=" + t.TempDir()}
++	cmd.Env = []string{"PATH=/usr/bin:/bin", "TMPDIR=" + os.TempDir(), "HOME=" + t.TempDir(), "TOSUB2_PROCESS_FIXTURE=1", "TOSUB2_PROCESS_PORT=" + strconv.Itoa(listener.Addr().(*net.TCPAddr).Port), "TOSUB2_PROCESS_ROOT=" + t.TempDir()}
+@@ -57,2 +41,2 @@
+-// A test-only subprocess calls the production main entry point without
+-// access to the bundled Node/Vite/Go build runtime.
++// A test-only subprocess calls the same production main entry point with only
++// system utilities on PATH, without the bundled Node/Vite/Go build runtime.
+@@ -93 +77 @@
+-	p.command.Env = []string{"PATH=" + consoleProcessPath(t), "TMPDIR=" + os.TempDir(), "HOME=" + t.TempDir(), "TOSUB2_PROCESS_FIXTURE=1", "TOSUB2_PROCESS_PORT=" + strconv.Itoa(port), "TOSUB2_PROCESS_ROOT=" + root, "TOSUB2_BROWSER_ENABLED=0", "CHATGPT_BASE=http://127.0.0.1:1", "AUTH_BASE=http://127.0.0.1:1"}
++	p.command.Env = []string{"PATH=/usr/bin:/bin", "TMPDIR=" + os.TempDir(), "HOME=" + t.TempDir(), "TOSUB2_PROCESS_FIXTURE=1", "TOSUB2_PROCESS_PORT=" + strconv.Itoa(port), "TOSUB2_PROCESS_ROOT=" + root, "TOSUB2_BROWSER_ENABLED=0", "CHATGPT_BASE=http://127.0.0.1:1", "AUTH_BASE=http://127.0.0.1:1"}
+--- a/cmd/tosub2/sub2api_http_lifecycle_test.go
++++ b/cmd/tosub2/sub2api_http_lifecycle_test.go
+@@ -141 +141 @@
+-		_, _ = io.WriteString(w, `{"code":0,"data":[{"id":7,"name":"fixture group","status":"active"}]}`)
++		_, _ = io.WriteString(w, "{\"data\":[{\"id\":7,\"name\":\"fixture group\",\"status\":\"active\"}]}")
+--- a/internal/console/account_page.go
++++ b/internal/console/account_page.go
+@@ -4 +3,0 @@
+-	"maps"
+@@ -50 +49 @@
+-		presentation := s.accountPresentation(item.Job, totp[item.Job.ID])
++		view := s.publicAccount(item, totp[item.Job.ID])
+@@ -52,7 +50,0 @@
+-		if compact {
+-			compactSelection = append(compactSelection, presentation.selection)
+-			if !onPage {
+-				continue
+-			}
+-		}
+-		view := s.publicAccount(item, presentation)
+@@ -62,3 +54,11 @@
+-		if !compact {
+-			if onPage {
+-				view = maps.Clone(view)
++		if compact {
++			compactSelection = append(compactSelection, compactAccountSelection(view))
++			continue
++		}
++		// Only a visible row shares its map with the full row response. Off-page
++		// rows can transfer ownership instead of allocating an identical copy.
++		selected := view
++		if onPage {
++			selected = make(map[string]any, len(view))
++			for key, value := range view {
++				selected[key] = value
+@@ -66 +65,0 @@
+-			fullSelection = append(fullSelection, selectionDetails(view))
+@@ -67,0 +67,4 @@
++		for _, key := range []string{"prompt", "updatedAt", "lastError", "logs"} {
++			delete(selected, key)
++		}
++		fullSelection = append(fullSelection, selected)
+--- a/internal/console/account_selection.go
++++ b/internal/console/account_selection.go
+@@ -3,5 +3 @@
+-import (
+-	"time"
+-
+-	"tosub2-go-port/internal/jobs"
+-)
++import "time"
+@@ -39,6 +35,17 @@
+-// accountPresentation is transient. The compact wire type and the full row
+-// consume the same captured, final display decisions. Neither authorizes work.
+-type accountPresentation struct {
+-	selection                                                accountSelection
+-	state                                                    jobs.TOTPListState
+-	setupReason, resetReason, completionReason, exportReason string
++// Consume the final public projection, including live journal gates. Do not
++// infer permissions again from Job or historical authorization availability.
++func compactAccountSelection(view map[string]any) accountSelection {
++	return accountSelection{
++		ID: view["id"].(string), Email: view["email"].(string),
++		CreatedAt: view["createdAt"].(time.Time), LastOperationAt: view["lastOperationAt"].(time.Time),
++		Attempt: view["attempt"].(int), AuthorizationMethod: view["authorizationMethod"].(string),
++		LoginMode: view["loginMode"].(string),
++		Status:    view["status"].(string), OperationStatus: view["operationStatus"].(string),
++		CanResume: view["canResume"].(bool), CanDownload: view["canDownload"].(bool),
++		CanRegenerate: view["canRegenerate"].(bool), CanRetry: view["canRetry"].(bool),
++		CanForceRelogin: view["canForceRelogin"].(bool), CanSetupTOTP: view["canSetupTotp"].(bool),
++		CanResetTOTP: view["canResetTotp"].(bool), CanAddPassword: view["canAddPassword"].(bool),
++		CanCompleteTOTP: view["canCompleteTotp"].(bool), TOTPExportBlocked: view["totpExportBlocked"].(bool),
++		TOTPRecoveryPending: view["totpRecoveryPending"].(bool), TOTPCredentialInvalidated: view["totpCredentialInvalidated"].(bool),
++		TOTPCompletionPending: view["totpCompletionPending"].(bool), TOTPWorkflowStatus: view["totpWorkflowStatus"].(string),
++	}
+@@ -46,26 +52,0 @@
+-
+-func (s *Server) accountPresentation(j *jobs.Job, state jobs.TOTPListState) accountPresentation {
+-	mode := j.LoginMode
+-	if mode == "" {
+-		mode = "email_otp"
+-	}
+-	operationAt := j.LastOperationAt
+-	if operationAt.IsZero() {
+-		operationAt = j.UpdatedAt
+-	}
+-	method, _ := jobs.NormalizeAuthorizationMethod(j.AuthorizationMethod)
+-	retry := j.Status == jobs.StatusImported || j.Status == jobs.StatusFailed || j.Status == jobs.StatusCanceled || j.Status == "reauth_required" || j.Status == "resume_available"
+-	completed := j.Status == jobs.StatusSucceeded
+-	// The last operation may have failed while a previous result remains saved.
+-	p := accountPresentation{state: state, selection: accountSelection{
+-		ID: j.ID, Email: j.Email, CreatedAt: j.CreatedAt, LastOperationAt: operationAt,
+-		Attempt: j.Attempts, AuthorizationMethod: method, LoginMode: mode, Status: j.Status, OperationStatus: j.OperationStatus,
+-		CanDownload: j.ResultSaved, CanRetry: retry, CanResume: j.Status == "resume_available",
+-		CanRegenerate:   (completed || retry && j.Stage == "refresh_output_pending") && j.ResultSaved,
+-		CanForceRelogin: completed || retry, CanAddPassword: !j.HasPassword && s.canSecurityOperation(j),
+-		TOTPRecoveryPending: j.TOTPRecoveryPending, TOTPCredentialInvalidated: j.TOTPCredentialInvalidated,
+-		TOTPWorkflowStatus: j.TOTPWorkflowStatus, TOTPCompletionPending: state.CompletionPending,
+-	}}
+-	s.applyTOTPListState(j, &p)
+-	return p
+-}
+--- a/internal/console/credential_inventory.go
++++ b/internal/console/credential_inventory.go
+@@ -423 +423 @@
+-		rows, total, err := s.replenish.RunsContext(ctx, q.Get("target"), q.Get("operationId"), page, size)
++		rows, total, err := s.replenish.Runs(q.Get("target"), q.Get("operationId"), page, size)
+--- a/internal/console/frontend_account_commands_browser_test.go
++++ b/internal/console/frontend_account_commands_browser_test.go
+@@ -66 +66 @@
+-	}{{1440, "light"}, {1280, "dark"}, {390, "dark"}, {320, "light"}} {
++	}{{1440, "light"}, {390, "dark"}} {
+--- a/internal/console/frontend_account_compact_selection_test.go
++++ b/internal/console/frontend_account_compact_selection_test.go
+@@ -141,2 +140,0 @@
+- {...complete,jobs:[rows[1],rows[0]]},
+- {...complete,jobs:[rows[2],rows[1]]},
+--- a/internal/console/frontend_browser_cdp_boundary_test.go
++++ b/internal/console/frontend_browser_cdp_boundary_test.go
+@@ -9 +8,0 @@
+-	"os/exec"
+@@ -25,13 +23,0 @@
+-}
+-
+-func TestFrontendBrowserExitDiagnosticKeepsFailuresPrivate(t *testing.T) {
+-	const marker = "synthetic-private-profile"
+-	if err := frontendBrowserExitError(nil); err != nil {
+-		t.Fatal("clean exit reported a failure")
+-	}
+-	for _, cause := range []error{errors.New(marker), exec.ErrWaitDelay, errFrontendBrowserCleanup} {
+-		err := frontendBrowserExitError(errors.Join(cause, errors.New(marker)))
+-		if err == nil || strings.Contains(err.Error(), marker) || errors.Is(err, errFrontendBrowserCleanup) != errors.Is(cause, errFrontendBrowserCleanup) {
+-			t.Fatal("lost cleanup error or exposed private browser output")
+-		}
+-	}
+--- a/internal/console/frontend_browser_cdp_test.go
++++ b/internal/console/frontend_browser_cdp_test.go
+@@ -335 +334,0 @@
+-	RealTime        bool // opt-in latency fixture only, use the browser's real frame clock
+@@ -376,18 +374,0 @@
+-}
+-
+-// Preserve the exit stage without exposing the command line, URL, profile
+-// directory or browser output. A valid page receipt never excuses a failed exit.
+-func frontendBrowserExitError(err error) error {
+-	var exit *exec.ExitError
+-	switch {
+-	case err == nil:
+-		return nil
+-	case errors.Is(err, errFrontendBrowserCleanup):
+-		return errFrontendBrowserCleanup
+-	case errors.Is(err, exec.ErrWaitDelay):
+-		return errors.New("isolated fixture browser output drain deadline")
+-	case errors.As(err, &exit):
+-		return fmt.Errorf("isolated fixture browser exit code %d", exit.ExitCode())
+-	default:
+-		return errors.New("isolated fixture browser process failed")
+-	}
+@@ -416 +397,7 @@
+-		runErr = errors.Join(runErr, frontendBrowserExitError(processErr))
++		if processErr != nil {
++			if errors.Is(processErr, errFrontendBrowserCleanup) {
++				runErr = errors.Join(runErr, errFrontendBrowserCleanup)
++			} else {
++				runErr = errors.Join(runErr, errors.New("isolated fixture browser process failed"))
++			}
++		}
+@@ -450,4 +437,2 @@
+-	if !options.RealTime {
+-		if err := client.call(ctx, session, "Emulation.setVirtualTimePolicy", map[string]any{"policy": "pause"}, nil); err != nil {
+-			return result, err
+-		}
++	if err := client.call(ctx, session, "Emulation.setVirtualTimePolicy", map[string]any{"policy": "pause"}, nil); err != nil {
++		return result, err
+@@ -463,11 +448 @@
+-	if options.RealTime {
+-		select {
+-		case <-options.Terminal:
+-		case <-client.closed:
+-			runErr = errFrontendBrowserCDPClosed
+-		case <-ctx.Done():
+-			runErr = ctx.Err()
+-		}
+-	} else {
+-		runErr = advanceFrontendBrowserClock(ctx, client, session, created.Target, options.Terminal, &clock)
+-	}
++	runErr = advanceFrontendBrowserClock(ctx, client, session, created.Target, options.Terminal, &clock)
+@@ -480,8 +454,0 @@
+-		// Retire our paused renderer before asking the entire process to exit.
+-		// The initial blank target keeps the debugger alive for this handshake.
+-		var retired struct {
+-			Success bool `json:"success"`
+-		}
+-		if err := client.call(ctx, "", "Target.closeTarget", map[string]any{"targetId": created.Target}, &retired); err != nil || !retired.Success {
+-			runErr = errors.Join(runErr, errors.New("cannot close owned fixture page"), err)
+-		}
+--- a/internal/console/frontend_inventory_browser_test.go
++++ b/internal/console/frontend_inventory_browser_test.go
+@@ -28 +28 @@
+-	}{{1440, "dark"}, {1280, "light"}, {390, "dark"}, {320, "light"}} {
++	}{{1280, "light"}, {390, "dark"}} {
+@@ -108,6 +107,0 @@
+-		select {
+-		case <-capture.done:
+-			t.Logf("terminal page receipt before process failure: ok=%t", capture.result.OK)
+-		default:
+-			t.Log("no terminal page receipt before process failure")
+-		}
+--- a/internal/console/frontend_settings_browser_test.go
++++ b/internal/console/frontend_settings_browser_test.go
+@@ -70 +70 @@
+-	}{{1440, "light"}, {1280, "dark"}, {390, "light"}, {390, "dark"}, {320, "light"}} {
++	}{{1440, "light"}, {390, "light"}, {390, "dark"}} {
+--- a/internal/console/job_projection.go
++++ b/internal/console/job_projection.go
+@@ -17,4 +17,2 @@
+-	snapshot := jobs.AccountSnapshot{Job: jobs.SanitizeJobForPublic(j),
+-		PasswordAvailable: password != "", TOTPAvailable: totp != "", AutoEmailOTP: j.MailAPIURL != "", QueuePosition: s.jobs.QueuePosition(j.ID)}
+-	state := s.jobs.TOTPListStates([]string{j.ID})[j.ID]
+-	return s.publicAccount(snapshot, s.accountPresentation(snapshot.Job, state))
++	return s.publicAccount(jobs.AccountSnapshot{Job: jobs.SanitizeJobForPublic(j),
++		PasswordAvailable: password != "", TOTPAvailable: totp != "", AutoEmailOTP: j.MailAPIURL != "", QueuePosition: s.jobs.QueuePosition(j.ID)})
+@@ -26 +24 @@
+-func (s *Server) publicAccount(snapshot jobs.AccountSnapshot, presentation accountPresentation) map[string]any {
++func (s *Server) publicAccount(snapshot jobs.AccountSnapshot, captured ...jobs.TOTPListState) map[string]any {
+@@ -44 +42,3 @@
+-	position, prompt := snapshot.QueuePosition, j.Prompt
++	canRetry := j.Status == jobs.StatusImported || j.Status == jobs.StatusFailed || j.Status == jobs.StatusCanceled || j.Status == "reauth_required" || j.Status == "resume_available"
++	completed := j.Status == jobs.StatusSucceeded
++	position := snapshot.QueuePosition
+@@ -47 +47 @@
+-		prompt = fmt.Sprintf("排队中，前方还有 %d 条任务", position-1)
++		j.Prompt = fmt.Sprintf("排队中，前方还有 %d 条任务", position-1)
+@@ -49,23 +49,2 @@
+-	a := &presentation.selection
+-	p := map[string]any{
+-		"autoRepairEligible": autoRepairEligible, "autoRepairEligibilityReason": autoRepairReason,
+-		"queuePosition": position, "completedAt": j.FinishedAt, "restartRequired": j.Status == "reauth_required",
+-		"id": a.ID, "email": a.Email, "status": a.Status, "prompt": prompt, "createdAt": a.CreatedAt, "updatedAt": j.UpdatedAt,
+-		"lastOperationAt": a.LastOperationAt, "lastOperationType": publicOperationType(j), "lastError": firstNonEmpty(j.LastError, j.Error),
+-		"canDownload": a.CanDownload, "planType": j.PlanType, "loginMode": a.LoginMode, "hasTotpKey": j.HasTOTPKey,
+-		"autoEmailOtp": autoEmailOTP, "mailStatus": j.MailStatus, "mailApiError": j.MailAPIError,
+-		"currentPhone": j.CurrentPhone, "phoneError": j.PhoneError, "phoneRetryRequired": j.PhoneRetryRequired,
+-		"totpSetupError": j.TOTPSetupError, "passwordAddError": j.PasswordAddError, "passwordAddedAt": j.PasswordAddedAt,
+-		"smsProviderId": j.SMSProviderID, "smsProviderName": j.SMSProviderName, "smsServiceLabel": j.SMSServiceLabel,
+-		"smsStatus": j.SMSStatus, "smsError": j.SMSError, "securityCheckRequired": j.SecurityCheckRequired,
+-		"canRetry": a.CanRetry, "canResume": a.CanResume, "canRegenerate": a.CanRegenerate,
+-		"canForceRelogin": a.CanForceRelogin, "canAddPassword": a.CanAddPassword,
+-		"proxyConfigured": j.ProxyConfigured, "autoRepairBlocked": j.AutoRepairBlocked, "autoRepairBlockedReason": j.AutoRepairBlockedReason,
+-		"autoRepairPendingAccountIds": j.AutoRepairPendingAccountIDs, "autoRepairLastAttemptAt": j.AutoRepairLastAttemptAt,
+-		"autoRepairLastSuccessAt": j.AutoRepairLastSuccessAt, "autoRepairLastError": j.AutoRepairLastError, "attempt": a.Attempt,
+-		"stage": j.Stage, "startedAt": j.StartedAt, "operationStatus": a.OperationStatus, "authorizationMethod": a.AuthorizationMethod,
+-		"accountRequestObservations": j.AccountRequestObservations, "autoRepairSkippedReason": j.AutoRepairSkippedReason,
+-		"autoRepairSyncPaused": j.AutoRepairSyncPaused, "recoveryPaused": j.RecoveryPaused,
+-		"autoRepairQueuedPlanType": j.AutoRepairQueuedPlanType, "autoRepairQueuedRemotePlanTypes": j.AutoRepairQueuedRemotePlanTypes,
+-		"operationError": firstNonEmpty(j.OperationError, j.Error), "credentialWarning": j.LastError,
+-		"manualExpiresAt": j.ManualExpiresAt, "subscriptionExpiresAt": j.SubscriptionExpiresAt,
++	if j.LoginMode == "" {
++		j.LoginMode = "email_otp"
+@@ -73 +52,16 @@
+-	presentation.addTOTPDetails(j, p)
++	operationAt := j.LastOperationAt
++	if operationAt.IsZero() {
++		operationAt = j.UpdatedAt
++	}
++	// Separate the latest action outcome from reusable authorization state.
++	// For example, a canceled 2FA setup may leave an old output downloadable.
++	p := s.publicTOTPState(j, map[string]any{"autoRepairEligible": autoRepairEligible, "autoRepairEligibilityReason": autoRepairReason, "queuePosition": position, "completedAt": j.FinishedAt, "restartRequired": j.Status == "reauth_required", "id": j.ID, "email": j.Email, "status": j.Status, "prompt": j.Prompt, "createdAt": j.CreatedAt, "updatedAt": j.UpdatedAt, "lastOperationAt": operationAt, "lastOperationType": publicOperationType(j), "lastError": firstNonEmpty(j.LastError, j.Error), "canDownload": j.ResultSaved, "planType": j.PlanType, "loginMode": j.LoginMode, "hasTotpKey": j.HasTOTPKey, "autoEmailOtp": autoEmailOTP, "mailStatus": j.MailStatus, "mailApiError": j.MailAPIError, "currentPhone": j.CurrentPhone, "phoneError": j.PhoneError, "phoneRetryRequired": j.PhoneRetryRequired, "totpSetupError": j.TOTPSetupError, "passwordAddError": j.PasswordAddError, "passwordAddedAt": j.PasswordAddedAt, "smsProviderId": j.SMSProviderID, "smsProviderName": j.SMSProviderName, "smsServiceLabel": j.SMSServiceLabel, "smsStatus": j.SMSStatus, "smsError": j.SMSError, "securityCheckRequired": j.SecurityCheckRequired, "canRetry": canRetry, "canResume": j.Status == "resume_available", "canRegenerate": (completed || (canRetry && j.Stage == "refresh_output_pending")) && j.ResultSaved, "canForceRelogin": completed || canRetry, "canSetupTotp": !j.HasTOTPKey && !j.TOTPKnownEnabled && s.canSecurityOperation(j), "canAddPassword": !j.HasPassword && s.canSecurityOperation(j), "proxyConfigured": j.ProxyConfigured, "autoRepairBlocked": j.AutoRepairBlocked, "autoRepairBlockedReason": j.AutoRepairBlockedReason, "autoRepairPendingAccountIds": j.AutoRepairPendingAccountIDs, "autoRepairLastAttemptAt": j.AutoRepairLastAttemptAt, "autoRepairLastSuccessAt": j.AutoRepairLastSuccessAt, "autoRepairLastError": j.AutoRepairLastError, "attempt": j.Attempts}, captured...)
++	p["stage"], p["startedAt"], p["operationStatus"] = j.Stage, j.StartedAt, j.OperationStatus
++	p["accountRequestObservations"] = j.AccountRequestObservations
++	p["authorizationMethod"], _ = jobs.NormalizeAuthorizationMethod(j.AuthorizationMethod)
++	p["autoRepairSkippedReason"] = j.AutoRepairSkippedReason
++	p["autoRepairSyncPaused"], p["recoveryPaused"] = j.AutoRepairSyncPaused, j.RecoveryPaused
++	p["autoRepairQueuedPlanType"] = j.AutoRepairQueuedPlanType
++	p["autoRepairQueuedRemotePlanTypes"] = j.AutoRepairQueuedRemotePlanTypes
++	p["operationError"], p["credentialWarning"] = firstNonEmpty(j.OperationError, j.Error), j.LastError
++	p["manualExpiresAt"], p["subscriptionExpiresAt"] = j.ManualExpiresAt, j.SubscriptionExpiresAt
+@@ -110,4 +104 @@
+-	return selectionDetails(s.publicJob(j))
+-}
+-
+-func selectionDetails(p map[string]any) map[string]any {
++	p := s.publicJob(j)
+--- a/internal/console/totp_actions.go
++++ b/internal/console/totp_actions.go
+@@ -185,3 +185,2 @@
+-func (s *Server) applyTOTPListState(j *jobs.Job, p *accountPresentation) {
+-	state := p.state
+-	selected := &p.selection
++func (s *Server) publicTOTPState(j *jobs.Job, out map[string]any, captured ...jobs.TOTPListState) map[string]any {
++	out["totpExportBlocked"], out["totpExportUnavailableReason"] = false, ""
+@@ -188,0 +188,16 @@
++	state := jobs.TOTPListState{}
++	if len(captured) > 0 {
++		state = captured[0]
++	} else if s.jobs != nil {
++		// Keep recovery evidence and live same-account ownership in the same
++		// read projection as list responses. Neither grants execution authority.
++		state = s.jobs.TOTPListStates([]string{j.ID})[j.ID]
++	}
++	out["totpOperationInFlight"] = state.OperationInFlight
++	// An email-wide lock cannot identify the operation represented by this row.
++	// Send the actual owner's generation separately so clients can detect a row
++	// captured before a queue change. This is display evidence, never authority.
++	out["totpActiveOperationAt"] = ""
++	if !state.OwnOperationAt.IsZero() {
++		out["totpActiveOperationAt"] = state.OwnOperationAt.Format(time.RFC3339Nano)
++	}
+@@ -204,2 +219,2 @@
+-		selected.CanDownload, selected.TOTPExportBlocked = false, true
+-		p.exportReason = jobs.ErrTOTPRecoveryPending.Error()
++		out["canDownload"], out["totpExportBlocked"] = false, true
++		out["totpExportUnavailableReason"] = jobs.ErrTOTPRecoveryPending.Error()
+@@ -218 +233 @@
+-			p.exportReason = "同账号的 2FA 任务尚未结束，暂不能查看或导出授权"
++			out["totpExportUnavailableReason"] = "同账号的 2FA 任务尚未结束，暂不能查看或导出授权"
+@@ -223,25 +238,7 @@
+-		selected.CanRetry, selected.CanResume, selected.CanRegenerate = false, false, false
+-		selected.CanForceRelogin, selected.CanAddPassword = false, false
+-	}
+-	selected.CanCompleteTOTP = canComplete
+-	selected.CanSetupTOTP, selected.CanResetTOTP = setupReason == "", resetReason == ""
+-	p.setupReason, p.resetReason, p.completionReason = setupReason, resetReason, completionReason
+-}
+-
+-func (p *accountPresentation) addTOTPDetails(j *jobs.Job, out map[string]any) {
+-	state := p.state
+-	selected := &p.selection
+-	out["totpExportBlocked"], out["totpExportUnavailableReason"] = selected.TOTPExportBlocked, p.exportReason
+-	if selected.TOTPExportBlocked {
+-		out["autoRepairEligible"], out["autoRepairEligibilityReason"] = false, p.resetReason
+-	}
+-	out["totpOperationInFlight"] = state.OperationInFlight
+-	// An email-wide lock cannot identify the operation represented by this row.
+-	// Send the actual owner's generation separately so clients can detect a row
+-	// captured before a queue change. This is display evidence, never authority.
+-	out["totpActiveOperationAt"] = ""
+-	if !state.OwnOperationAt.IsZero() {
+-		out["totpActiveOperationAt"] = state.OwnOperationAt.Format(time.RFC3339Nano)
+-	}
+-	out["canCompleteTotp"], out["totpCompletionUnavailableReason"] = selected.CanCompleteTOTP, p.completionReason
+-	out["totpCompletionPending"] = selected.TOTPCompletionPending
++		for _, key := range []string{"canRetry", "canResume", "canRegenerate", "canForceRelogin", "canAddPassword", "autoRepairEligible"} {
++			out[key] = false
++		}
++		out["autoRepairEligibilityReason"] = resetReason
++	}
++	out["canCompleteTotp"], out["totpCompletionUnavailableReason"] = canComplete, completionReason
++	out["totpCompletionPending"] = completionPending
+@@ -253,2 +250,2 @@
+-	out["canSetupTotp"], out["canResetTotp"] = selected.CanSetupTOTP, selected.CanResetTOTP
+-	out["totpSetupUnavailableReason"], out["totpResetUnavailableReason"] = p.setupReason, p.resetReason
++	out["canSetupTotp"], out["canResetTotp"] = setupReason == "", resetReason == ""
++	out["totpSetupUnavailableReason"], out["totpResetUnavailableReason"] = setupReason, resetReason
+@@ -256 +253 @@
+-	out["totpResetError"], out["totpRecoveryPending"], out["totpCredentialInvalidated"] = j.TOTPResetError, selected.TOTPRecoveryPending, selected.TOTPCredentialInvalidated
++	out["totpResetError"], out["totpRecoveryPending"], out["totpCredentialInvalidated"] = j.TOTPResetError, j.TOTPRecoveryPending, j.TOTPCredentialInvalidated
+@@ -259 +256 @@
+-	out["totpWorkflowStatus"], out["totpWorkflowStep"], out["totpWorkflowError"] = selected.TOTPWorkflowStatus, j.TOTPWorkflowStep, j.TOTPWorkflowError
++	out["totpWorkflowStatus"], out["totpWorkflowStep"], out["totpWorkflowError"] = j.TOTPWorkflowStatus, j.TOTPWorkflowStep, j.TOTPWorkflowError
+@@ -261 +258,2 @@
+-}
++	return out
++}
+--- a/internal/inventory/repository.go
++++ b/internal/inventory/repository.go
+@@ -4 +3,0 @@
+-	"bytes"
+@@ -47,2 +46,2 @@
+-	version privatefile.Version
+-	record  *record
++	info   os.FileInfo
++	record record
+@@ -144,7 +142,0 @@
+-	return r.readBufferedRecord(ctx, path, value, nil)
+-}
+-
+-// A list request owns one bounded buffer. JSON decoding copies the public fields
+-// before the next file can reuse the backing array. Individual reads do
+-// not retain any buffer. All callers still check the opened file itself.
+-func (r *Repository) readBufferedRecord(ctx context.Context, path string, value any, buf *bytes.Buffer) (os.FileInfo, error) {
+@@ -173,9 +165 @@
+-	var data []byte
+-	limited := io.LimitReader(f, 4<<20+1)
+-	if buf == nil {
+-		data, err = io.ReadAll(limited)
+-	} else {
+-		buf.Reset()
+-		_, err = buf.ReadFrom(limited)
+-		data = buf.Bytes()
+-	}
++	data, err := io.ReadAll(io.LimitReader(f, 4<<20+1))
+@@ -209,4 +192,0 @@
+-	if i.AutoInspection != nil {
+-		inspection := *i.AutoInspection
+-		i.AutoInspection = &inspection
+-	}
+@@ -223 +203 @@
+-	saved, err := r.cachedRecord(ctx, id, nil)
++	saved, err := r.cachedRecord(ctx, id)
+@@ -227,6 +207,5 @@
+-	value := *saved
+-	value.Item = copyItem(value.Item)
+-	return value, nil
+-}
+-
+-// cachedRecord returns an immutable record. The caller has validated the directory
++	saved.Item = copyItem(saved.Item)
++	return saved, nil
++}
++
++// cachedRecord returns immutable slices. The caller has validated the directory
+@@ -234 +213 @@
+-func (r *Repository) cachedRecord(ctx context.Context, id string, buf *bytes.Buffer) (*record, error) {
++func (r *Repository) cachedRecord(ctx context.Context, id string) (record, error) {
+@@ -236 +215 @@
+-		return nil, err
++		return record{}, err
+@@ -239 +218 @@
+-		return nil, ErrInvalid
++		return record{}, ErrInvalid
+@@ -244 +223 @@
+-		return nil, ErrNotFound
++		return record{}, ErrNotFound
+@@ -247 +226 @@
+-		return nil, ErrUnavailable
++		return record{}, ErrUnavailable
+@@ -251 +230 @@
+-		if cached.version.Matches(privatefile.VersionOf(info)) {
++		if os.SameFile(info, cached.info) && info.ModTime() == cached.info.ModTime() && info.Size() == cached.info.Size() && cached.info.Mode() == info.Mode() {
+@@ -256,3 +235,3 @@
+-	opened, err := r.readBufferedRecord(ctx, path, &saved, buf)
+-	if err != nil {
+-		return nil, err
++	opened, err := r.readRecord(ctx, path, &saved)
++	if err != nil {
++		return record{}, err
+@@ -262 +241 @@
+-		return nil, ErrUnavailable
++		return record{}, ErrUnavailable
+@@ -266 +245 @@
+-		return nil, ErrUnavailable
++		return record{}, ErrUnavailable
+@@ -271 +250 @@
+-			return nil, ErrUnavailable
++			return record{}, ErrUnavailable
+@@ -275 +254 @@
+-			return nil, ErrUnavailable
++			return record{}, ErrUnavailable
+@@ -279 +258 @@
+-			return nil, ErrUnavailable
++			return record{}, ErrUnavailable
+@@ -282 +261 @@
+-		return nil, ErrUnavailable
++		return record{}, ErrUnavailable
+@@ -311,4 +290,2 @@
+-	if version := privatefile.VersionOf(opened); version.Inode != 0 {
+-		r.cache.Store(id, cachedRecord{version, &saved})
+-	}
+-	return &saved, nil
++	r.cache.Store(id, cachedRecord{opened, saved})
++	return saved, nil
+@@ -358,4 +335 @@
+-
+-// scanRecords returns request-owned ordering over immutable public records.
+-// Only a published page or an explicit full snapshot needs detached Items.
+-func (r *Repository) scanRecords(ctx context.Context, buf *bytes.Buffer) ([]*record, error) {
++func (r *Repository) scan(ctx context.Context, history bool) ([]Item, error) {
+@@ -371,6 +345,6 @@
+-		return []*record{}, nil
+-	}
+-	if err != nil {
+-		return nil, ErrUnavailable
+-	}
+-	result := make([]*record, 0, len(files))
++		return []Item{}, nil
++	}
++	if err != nil {
++		return nil, ErrUnavailable
++	}
++	result := make([]Item, 0, len(files))
+@@ -387 +361 @@
+-		saved, err := r.cachedRecord(ctx, strings.TrimSuffix(f.Name(), ".json"), buf)
++		saved, err := r.cachedRecord(ctx, strings.TrimSuffix(f.Name(), ".json"))
+@@ -391 +365,8 @@
+-		result = append(result, saved)
++		saved.Item.Actions = saved.Item.ActionsForLocalMaterial()
++		if history {
++			saved.Item.History = slices.Clone(saved.Item.History)
++		} else {
++			saved.Item.History = nil
++		}
++		saved.Item.Compatible = slices.Clone(saved.Item.Compatible)
++		result = append(result, saved.Item)
+@@ -394,21 +374,0 @@
+-}
+-
+-func publicItems(records []*record, history bool) []Item {
+-	items := make([]Item, len(records))
+-	for n, saved := range records {
+-		item := saved.Item
+-		if !history {
+-			item.History = nil
+-		}
+-		item.Actions = item.ActionsForLocalMaterial()
+-		items[n] = copyItem(item)
+-	}
+-	return items
+-}
+-
+-func (r *Repository) scan(ctx context.Context, history bool) ([]Item, error) {
+-	records, err := r.scanRecords(ctx, nil)
+-	if err != nil {
+-		return nil, err
+-	}
+-	return publicItems(records, history), nil
+@@ -431,2 +391 @@
+-	var buf bytes.Buffer
+-	all, err := r.scanRecords(ctx, &buf)
++	all, err := r.scan(ctx, false)
+@@ -438,3 +397,2 @@
+-	filtered := all[:0]
+-	for _, row := range all {
+-		i := &row.Item
++	var filtered []Item
++	for _, i := range all {
+@@ -451 +409 @@
+-		filtered = append(filtered, row)
++		filtered = append(filtered, i)
+@@ -454 +412 @@
+-		a, b := &filtered[i].Item, &filtered[j].Item
++		a, b := filtered[i], filtered[j]
+@@ -463 +421 @@
+-		out.Items = publicItems(filtered[start:min(start+q.PageSize, len(filtered))], false)
++		out.Items = filtered[start:min(start+q.PageSize, len(filtered))]
+--- a/internal/jobs/account_snapshot.go
++++ b/internal/jobs/account_snapshot.go
+@@ -40,2 +39,0 @@
+-const maxAccountScratchJobs = 4096
+-
+@@ -53,6 +51 @@
+-	// Reuse only the empty table under mu. Always rebuild it from the live
+-	// jobs, and never retain a large table or an account between polls.
+-	latest := m.accountScratch
+-	if latest == nil || len(m.jobs) > maxAccountScratchJobs {
+-		latest = make(map[string]*Job, len(m.jobs))
+-	}
++	latest := make(map[string]*Job, len(m.jobs))
+@@ -62 +55 @@
+-		if previous == nil || newerAccountRecord(job, previous) {
++		if previous == nil || job.CreatedAt.After(previous.CreatedAt) || job.CreatedAt.Equal(previous.CreatedAt) && job.ID > previous.ID {
+@@ -108,6 +100,0 @@
+-	if !m.closing && len(m.jobs) <= maxAccountScratchJobs {
+-		clear(latest)
+-		m.accountScratch = latest
+-	} else {
+-		m.accountScratch = nil
+-	}
+@@ -119 +106,4 @@
+-		return newerAccountRecord(result.Accounts[i].Job, result.Accounts[j].Job)
++		if result.Accounts[i].Job.CreatedAt.Equal(result.Accounts[j].Job.CreatedAt) {
++			return result.Accounts[i].Job.ID > result.Accounts[j].Job.ID
++		}
++		return result.Accounts[i].Job.CreatedAt.After(result.Accounts[j].Job.CreatedAt)
+@@ -123,4 +112,0 @@
+-
+-func newerAccountRecord(a, b *Job) bool {
+-	return a.CreatedAt.After(b.CreatedAt) || a.CreatedAt.Equal(b.CreatedAt) && a.ID > b.ID
+-}
+--- a/internal/jobs/manager.go
++++ b/internal/jobs/manager.go
+@@ -169 +168,0 @@
+-	accountScratch         map[string]*Job // empty outside PublicAccountsFiltered, guarded by mu
+@@ -198 +196,0 @@
+-	drained                chan struct{} // one waiter after admission closes, even on timeout
+@@ -201 +198,0 @@
+-	restorePending         bool
+@@ -236,5 +232,0 @@
+-	if m.restorePending {
+-		// Any unconfirmed publication belongs to the previous recovery.
+-		// This new request has not reached the store.
+-		return nil, ErrAdmissionPersistence
+-	}
+@@ -358 +350 @@
+-		if found == nil || newerAccountRecord(j, found) {
++		if found == nil || j.CreatedAt.After(found.CreatedAt) || (j.CreatedAt.Equal(found.CreatedAt) && j.ID > found.ID) {
+@@ -1788 +1779,0 @@
+-	m.accountScratch = nil
+@@ -1794,5 +1784,0 @@
+-	if m.drained == nil {
+-		m.drained = make(chan struct{})
+-		go func() { m.wg.Wait(); m.queryWG.Wait(); close(m.drained) }()
+-	}
+-	done := m.drained
+@@ -1799,0 +1786,2 @@
++	done := make(chan struct{})
++	go func() { m.wg.Wait(); m.queryWG.Wait(); close(done) }()
+@@ -1804,6 +1792 @@
+-		// A concurrent retry may have replaced lastPersistError during drain.
+-		// Its outcome cannot retroactively acknowledge this call's write.
+-		if errors.Is(m.lastPersistError, persistErr) {
+-			persistErr = nil
+-		}
+-		return errors.Join(persistErr, m.lastPersistError, ctx.Err())
++		return m.lastPersistError
+--- a/internal/jobs/metadata.go
++++ b/internal/jobs/metadata.go
+@@ -5,2 +4,0 @@
+-	"encoding/json"
+-	"errors"
+@@ -8,2 +5,0 @@
+-
+-	"tosub2-go-port/internal/store"
+@@ -19,6 +14,0 @@
+-	if m.restorePending {
+-		if m.lastPersistError == nil {
+-			m.lastPersistError = errors.New("job metadata recovery incomplete, write refused")
+-		}
+-		return
+-	}
+@@ -29,9 +18,0 @@
+-	m.lastPersistError = m.commitMetadataLocked(context.Background(), nil)
+-	if m.lastPersistError != nil && m.logger != nil {
+-		m.logger.Error("job metadata save failed", "error", safeError(m.lastPersistError))
+-	}
+-}
+-
+-// The manager lock spans projection, replacement and directory sync. Neither
+-// a cache hit nor a canceled reader can acknowledge a pending write.
+-func (m *Manager) commitMetadataLocked(ctx context.Context, source *store.JSONUpdate) error {
+@@ -39 +20 @@
+-	rows := make([]metadataBlock, 0, len(m.jobs))
++	data := make([]map[string]any, 0, len(m.jobs))
+@@ -41,6 +22 @@
+-		row, err := projection.encodedJob(j)
+-		if err != nil {
+-			m.metadataProjection = metadataProjectionCache{}
+-			return err
+-		}
+-		rows = append(rows, row)
++		data = append(data, projection.job(j))
+@@ -54,4 +30,5 @@
+-	data, err := encodeMetadata(rows, trash, time.Now().UTC(), MetadataJSONLimit)
+-	if err != nil {
+-		m.metadataProjection = metadataProjectionCache{}
+-		return err
++	// Write while holding the manager lock so a response cannot race a stale
++	// asynchronous write and overwrite newer metadata during shutdown. The
++	// store itself performs temp-file+fsync+rename atomically.
++	write := func(ctx context.Context, name string, value any) error {
++		return m.store.WriteJSONWithLimit(ctx, name, value, MetadataJSONLimit)
+@@ -60 +37 @@
+-		return m.metadataWriter(ctx, "job-meta.json", json.RawMessage(data))
++		write = m.metadataWriter
+@@ -62,2 +39,3 @@
+-	if source != nil {
+-		return source.Commit(ctx, data)
++	m.lastPersistError = write(context.Background(), "job-meta.json", map[string]any{"version": 2, "jobs": data, "trash": trash, "updated_at": time.Now().UTC()})
++	if m.lastPersistError != nil && m.logger != nil {
++		m.logger.Error("job metadata save failed", "error", safeError(m.lastPersistError))
+@@ -65 +42,0 @@
+-	return m.store.WriteBytes(ctx, "job-meta.json", data)
+--- a/internal/jobs/metadata_projection.go
++++ b/internal/jobs/metadata_projection.go
+@@ -4,3 +3,0 @@
+-	"bytes"
+-	"encoding/json"
+-	"hash/crc32"
+@@ -10,2 +6,0 @@
+-	"github.com/klauspost/compress/s2"
+-
+@@ -13 +7,0 @@
+-	"tosub2-go-port/internal/store"
+@@ -28,5 +22,3 @@
+-	source         *Job
+-	secrets        []string
+-	value          map[string]any // retained only for trash, which is encoded as one array
+-	encoded        metadataBlock  // complete, indented, sanitized active record
+-	logs, messages []string
++	source  *Job
++	secrets []string
++	value   map[string]any
+@@ -40,28 +31,0 @@
+-	return c.project(job, false).value
+-}
+-
+-// Store one representation per retained record. Moving into or out of trash
+-// changes its nesting, so rebuild that record from the same projection.
+-func (c metadataProjectionCache) encodedJob(job *Job) (metadataBlock, error) {
+-	p := c.project(job, true)
+-	if p.encoded.data != nil {
+-		return p.encoded, nil
+-	}
+-	raw, err := json.MarshalIndent(p.value, "    ", "  ")
+-	if err != nil {
+-		return metadataBlock{}, err
+-	}
+-	if int64(len(raw)) > MetadataJSONLimit {
+-		return metadataBlock{}, store.ErrJSONTooLarge
+-	}
+-	// Encode reserves as much space as the uncompressed input. Keep only
+-	// the compressed bytes, never the scratch buffer or a second full map.
+-	p.encoded = metadataBlock{bytes.Clone(s2.Encode(nil, raw)), len(raw), crc32.ChecksumIEEE(raw)}
+-	p.value = nil
+-	if job != nil {
+-		c.current[job.ID] = p
+-	}
+-	return p.encoded, nil
+-}
+-
+-func (c metadataProjectionCache) project(job *Job, encoded bool) metadataProjection {
+@@ -69 +33 @@
+-		return metadataProjection{value: jobMetadata(nil)}
++		return jobMetadata(nil)
+@@ -79 +43 @@
+-	if exists && (prior.encoded.data != nil) == encoded && slices.Equal(prior.secrets, known) && reflect.DeepEqual(prior.source, &source) {
++	if exists && slices.Equal(prior.secrets, known) && reflect.DeepEqual(prior.source, &source) {
+@@ -81 +45 @@
+-		return prior
++		return prior.value
+@@ -103,10 +67,2 @@
+-	p := metadataProjection{source: snapshot, secrets: known, value: value}
+-	p.logs, _ = value["logs"].([]string)
+-	if entries, ok := value["log_entries"].([]LogEntry); ok {
+-		p.messages = make([]string, len(entries))
+-		for i := range entries {
+-			p.messages[i] = entries[i].Message
+-		}
+-	}
+-	c.current[job.ID] = p
+-	return p
++	c.current[job.ID] = metadataProjection{source: snapshot, secrets: known, value: value}
++	return value
+@@ -129 +85 @@
+-	if len(prior.logs) == len(prior.source.Logs) {
++	if saved, ok := prior.value["logs"].([]string); ok && len(saved) == len(prior.source.Logs) {
+@@ -131 +87 @@
+-			p.remember(raw, prior.logs[i])
++			p.remember(raw, saved[i])
+@@ -134 +90 @@
+-	if len(prior.messages) == len(prior.source.LogEntries) {
++	if saved, ok := prior.value["log_entries"].([]LogEntry); ok && len(saved) == len(prior.source.LogEntries) {
+@@ -136 +92 @@
+-			p.remember(entry.Message, prior.messages[i])
++			p.remember(entry.Message, saved[i].Message)
+--- a/internal/jobs/restore.go
++++ b/internal/jobs/restore.go
+@@ -4 +3,0 @@
+-	"bytes"
+@@ -19,0 +19 @@
++	"tosub2-go-port/internal/store"
+@@ -21,42 +20,0 @@
+-
+-// Recovery rewrites the entire document. Refuse ambiguous input before
+-// encoding/json can silently replace an earlier jobs list or nested receipt.
+-type recoveryDocument map[string]json.RawMessage
+-
+-func (d *recoveryDocument) UnmarshalJSON(data []byte) error {
+-	if !validRecoveryDocument(data) {
+-		return errors.New("invalid or ambiguous job metadata")
+-	}
+-	if err := json.Unmarshal(data, (*map[string]json.RawMessage)(d)); err != nil {
+-		return err
+-	}
+-	if *d == nil {
+-		return errors.New("invalid null job metadata")
+-	}
+-	for _, key := range []string{"version", "jobs", "trash"} {
+-		value, err := recoveryValue(*d, key)
+-		if err != nil {
+-			return err
+-		}
+-		if value != nil {
+-			(*d)[key] = value
+-		}
+-	}
+-	return nil
+-}
+-
+-// Struct decoding accepts case-insensitive keys, while map decoding treats
+-// them as distinct. Accept a single spelling in both representations, but
+-// never let a second version or collection silently replace the first.
+-func recoveryValue(fields map[string]json.RawMessage, key string) (json.RawMessage, error) {
+-	var value json.RawMessage
+-	for name, raw := range fields {
+-		if strings.EqualFold(name, key) {
+-			if value != nil {
+-				return nil, errors.New("ambiguous job metadata field")
+-			}
+-			value = raw
+-		}
+-	}
+-	return value, nil
+-}
+@@ -67,26 +24,0 @@
+-	return decodeJobRecord(b, fallbackID, false)
+-}
+-
+-func metadataKey(key string) string {
+-	return strings.ToLower(strings.ReplaceAll(key, "_", ""))
+-}
+-
+-// Only the Job schema is shared, never any values from a recovery batch.
+-type recoveryField struct {
+-	index    int
+-	tag, key string
+-}
+-
+-var recoveryFields = func() []recoveryField {
+-	t := reflect.TypeFor[Job]()
+-	fields := make([]recoveryField, 0, t.NumField())
+-	for i := range t.NumField() {
+-		tag, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
+-		if tag != "" && tag != "-" {
+-			fields = append(fields, recoveryField{i, tag, metadataKey(tag)})
+-		}
+-	}
+-	return fields
+-}()
+-
+-func decodeJobRecord(b []byte, fallbackID string, aggregateV2 bool) (*Job, bool) {
+@@ -97 +29,2 @@
+-	normalized := make(map[string]json.RawMessage, len(raw))
++	normalized := map[string]json.RawMessage{}
++	compact := func(s string) string { return strings.ToLower(strings.ReplaceAll(s, "_", "")) }
+@@ -99,5 +32 @@
+-		key := metadataKey(k)
+-		if prev, ok := normalized[key]; aggregateV2 && ok && !bytes.Equal(prev, v) {
+-			return nil, false
+-		}
+-		normalized[key] = v
++		normalized[compact(k)] = v
+@@ -113,3 +42,7 @@
+-	for _, field := range recoveryFields {
+-		b := normalized[field.key]
+-		if field.tag == "accountRequestObservations" {
++	typ := value.Type()
++	for i := 0; i < typ.NumField(); i++ {
++		tag := strings.Split(typ.Field(i).Tag.Get("json"), ",")[0]
++		if tag == "" || tag == "-" {
++			continue
++		}
++		if tag == "accountRequestObservations" {
+@@ -118 +51 @@
+-			if json.Unmarshal(b, &entries) == nil {
++			if json.Unmarshal(normalized[compact(tag)], &entries) == nil {
+@@ -129,2 +62,2 @@
+-		if len(b) > 0 {
+-			if field.tag == "manualExpiresAt" || field.tag == "subscriptionExpiresAt" {
++		if b := normalized[compact(tag)]; len(b) > 0 {
++			if tag == "manualExpiresAt" || tag == "subscriptionExpiresAt" {
+@@ -136 +69 @@
+-					value.Field(field.index).SetString(text)
++					value.Field(i).SetString(text)
+@@ -140 +73 @@
+-			if err := json.Unmarshal(b, value.Field(field.index).Addr().Interface()); err != nil {
++			if err := json.Unmarshal(b, value.Field(i).Addr().Interface()); err != nil {
+@@ -169,3 +102 @@
+-	// Submit can persist an explicitly empty email for a local job. Missing
+-	// and null identities are not equivalent to that round-trip.
+-	if j.Email == "" && (!aggregateV2 || string(normalized["email"]) != `""`) {
++	if j.Email == "" {
+@@ -264,13 +195,2 @@
+-	// An empty manager is not a valid replacement for a failed recovery.
+-	// Keep the write barrier through errors (including deferred Shutdown)
+-	// until a complete retry reaches its synchronous commit under m.mu.
+-	m.mu.Lock()
+-	if m.closing || len(m.active) > 0 || len(m.jobs) > 0 || len(m.trash) > 0 {
+-		m.mu.Unlock()
+-		return errors.New("restore requires an empty, idle manager")
+-	}
+-	m.restorePending = true
+-	m.mu.Unlock()
+-	var raw recoveryDocument
+-	source, err := m.store.ReadJSONForUpdate(ctx, "job-meta.json", &raw, MetadataJSONLimit)
+-	if err != nil {
++	var raw map[string]json.RawMessage
++	if err := m.store.ReadJSONWithLimit(ctx, "job-meta.json", &raw, MetadataJSONLimit); err != nil && !store.IsNotFound(err) {
+@@ -280 +200 @@
+-	if b := raw["version"]; len(b) != 0 && (string(b) == "null" || json.Unmarshal(b, &version) != nil || version < 0) {
++	if len(raw["version"]) > 0 && json.Unmarshal(raw["version"], &version) != nil {
+@@ -283 +203 @@
+-	if version > 2 || (version == 2 && (len(raw["trash"]) == 0 || len(raw["jobs"]) == 0)) {
++	if version > 2 || (version == 2 && len(raw["trash"]) == 0) {
+@@ -286 +206 @@
+-	trash, trashedIDs, trashedEmails, err := decodeTrash(raw["trash"], version == 2)
++	trash, trashedIDs, trashedEmails, err := decodeTrash(raw["trash"])
+@@ -301,15 +221,4 @@
+-		if version == 2 && list == nil {
+-			return errors.New("invalid null jobs metadata")
+-		}
+-		for n, b := range list {
+-			if err := ctx.Err(); err != nil {
+-				return err
+-			}
+-			j, valid := decodeJobRecord(b, "", version == 2)
+-			if !valid || !safeID(j.ID) || trashedIDs[j.ID] || trashedEmails[emailKey(j.Email)] || records[j.ID] != nil && version == 2 {
+-				if version == 2 {
+-					return fmt.Errorf("invalid or conflicting job metadata at row %d", n+1)
+-				}
+-				continue
+-			}
+-			records[j.ID] = j
++		for _, b := range list {
++			if j, ok := decodeLegacyJob(b, ""); ok && safeID(j.ID) && !trashedIDs[j.ID] && !trashedEmails[emailKey(j.Email)] {
++				records[j.ID] = j
++			}
+@@ -362,21 +270,0 @@
+-	// Validate the entire set before any per-job recovery. Check each
+-	// directory again immediately before use in case another process
+-	// replaced it after this pass.
+-	checkDirectory := func(id string) error {
+-		if err := ctx.Err(); err != nil {
+-			return err
+-		}
+-		info, err := os.Lstat(filepath.Join(m.store.Root, id))
+-		if errors.Is(err, os.ErrNotExist) {
+-			return nil
+-		}
+-		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+-			return errors.New("restore job directory unavailable or unsafe")
+-		}
+-		return nil
+-	}
+-	for id := range records {
+-		if err := checkDirectory(id); err != nil {
+-			return err
+-		}
+-	}
+@@ -385 +273 @@
+-	if m.closing || len(m.active) > 0 || len(m.jobs) > 0 || len(m.trash) > 0 {
++	if len(m.active) > 0 || len(m.jobs) > 0 || len(m.trash) > 0 {
+@@ -402 +290 @@
+-		if err := checkDirectory(id); err != nil {
++		if err := ctx.Err(); err != nil {
+@@ -404,0 +293,4 @@
++		// Never follow a directory symlink from aggregate metadata.
++		if st, e := os.Lstat(filepath.Join(m.store.Root, id)); e == nil && (st.Mode()&os.ModeSymlink != 0 || !st.IsDir()) {
++			continue
++		}
+@@ -406,9 +298,4 @@
+-		if j.Email != "" {
+-			if err := m.prepareRestoredJob(ctx, id, j, m.vault, m.accountOperationLease); err != nil {
+-				return err
+-			}
+-		} else {
+-			// No identity exists to bind credentials or recovery artifacts.
+-			j.Input = nil
+-		}
+-		if j.Status == StatusQueued || j.Email == "" && isTransientStatus(j.Status) {
++		if err := m.prepareRestoredJob(ctx, id, j, m.vault, m.accountOperationLease); err != nil {
++			return err
++		}
++		if j.Status == StatusQueued {
+@@ -434 +321 @@
+-	m.lastPersistError = m.commitMetadataLocked(ctx, source)
++	m.persistLocked()
+@@ -436 +322,0 @@
+-		m.metadataProjection = metadataProjectionCache{}
+@@ -439 +324,0 @@
+-	m.restorePending = false
+--- a/internal/jobs/trash.go
++++ b/internal/jobs/trash.go
+@@ -731 +731 @@
+-func decodeTrash(raw json.RawMessage, aggregateV2 bool) (map[string]*TrashEntry, map[string]bool, map[string]bool, error) {
++func decodeTrash(raw json.RawMessage) (map[string]*TrashEntry, map[string]bool, map[string]bool, error) {
+@@ -739 +739,9 @@
+-	var values []map[string]json.RawMessage
++	var values []struct {
++		ID             string            `json:"id"`
++		Email          string            `json:"email"`
++		DeletedAt      time.Time         `json:"deletedAt"`
++		PurgeStartedAt *time.Time        `json:"purgeStartedAt"`
++		State          string            `json:"state"`
++		LastError      string            `json:"lastError"`
++		Jobs           []json.RawMessage `json:"jobs"`
++	}
+@@ -743,14 +751,3 @@
+-	for _, fields := range values {
+-		entry := new(TrashEntry)
+-		var jobs []json.RawMessage
+-		for key, field := range map[string]any{
+-			"id": &entry.ID, "email": &entry.Email, "deletedAt": &entry.DeletedAt,
+-			"purgeStartedAt": &entry.PurgeStartedAt, "state": &entry.State, "lastError": &entry.LastError, "jobs": &jobs,
+-		} {
+-			value, err := recoveryValue(fields, key)
+-			if err != nil || value != nil && json.Unmarshal(value, field) != nil {
+-				return nil, nil, nil, errors.New("invalid trash metadata")
+-			}
+-		}
+-		key := emailKey(entry.Email)
+-		if !safeID(entry.ID) || key == "" || entry.DeletedAt.IsZero() || len(jobs) == 0 || entries[entry.ID] != nil || emails[key] || (entry.State != TrashStateTrashed && entry.State != TrashStatePurging) || (entry.State == TrashStatePurging && entry.PurgeStartedAt == nil) {
++	for _, value := range values {
++		key := emailKey(value.Email)
++		if !safeID(value.ID) || key == "" || value.DeletedAt.IsZero() || len(value.Jobs) == 0 || entries[value.ID] != nil || emails[key] || (value.State != TrashStateTrashed && value.State != TrashStatePurging) || (value.State == TrashStatePurging && value.PurgeStartedAt == nil) {
+@@ -759,4 +756,3 @@
+-		entry.Email = key
+-		entry.LastError = safeError(errors.New(entry.LastError))
+-		for _, rawJob := range jobs {
+-			job, ok := decodeJobRecord(rawJob, "", aggregateV2)
++		entry := &TrashEntry{ID: value.ID, Email: key, DeletedAt: value.DeletedAt, PurgeStartedAt: value.PurgeStartedAt, State: value.State, LastError: safeError(errors.New(value.LastError))}
++		for _, rawJob := range value.Jobs {
++			job, ok := decodeLegacyJob(rawJob, "")
+--- a/internal/jobs/trash_safety_test.go
++++ b/internal/jobs/trash_safety_test.go
+@@ -648,10 +648,3 @@
+-				var metadata struct {
+-					Trash []struct {
+-						State string `json:"state"`
+-					} `json:"trash"`
+-				}
+-				if err := st.ReadJSON(ctx, name, &metadata); err != nil {
+-					return err
+-				}
+-				trash := metadata.Trash
+-				inject := phase == "move" && len(trash) > 0 || phase == "restore" && len(trash) == 0 || phase == "purge-marker" && len(trash) > 0 && trash[0].State == TrashStatePurging || phase == "purge-final" && len(trash) == 0
++				metadata := value.(map[string]any)
++				trash := metadata["trash"].([]map[string]any)
++				inject := phase == "move" && len(trash) > 0 || phase == "restore" && len(trash) == 0 || phase == "purge-marker" && len(trash) > 0 && trash[0]["state"] == TrashStatePurging || phase == "purge-final" && len(trash) == 0
+--- a/internal/replenish/automatic.go
++++ b/internal/replenish/automatic.go
+@@ -120 +120 @@
+-func (s *Service) interruptedMaintenance(ctx context.Context, r Run) Run {
++func (s *Service) interruptedMaintenance(r Run) Run {
+@@ -131 +131 @@
+-			s.recoverCPACleanup(ctx, &r)
++			s.recoverCPACleanup(&r)
+@@ -141 +141 @@
+-		upload = s.interruptedContext(ctx, upload)
++		upload = s.interrupted(upload)
+--- a/internal/replenish/cpa_cleanup.go
++++ b/internal/replenish/cpa_cleanup.go
+@@ -391 +391 @@
+-func (s *Service) checkCPACleanupEvidence(parent context.Context, run *Run) {
++func (s *Service) checkCPACleanupEvidence(run *Run) {
+@@ -395 +395 @@
+-	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
++	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+@@ -398,3 +397,0 @@
+-		if parent.Err() != nil {
+-			return
+-		}
+@@ -437,2 +434,2 @@
+-func (s *Service) recoverCPACleanup(ctx context.Context, run *Run) {
+-	s.checkCPACleanupEvidence(ctx, run)
++func (s *Service) recoverCPACleanup(run *Run) {
++	s.checkCPACleanupEvidence(run)
+--- a/internal/replenish/inspection.go
++++ b/internal/replenish/inspection.go
+@@ -14 +13,0 @@
+-	"tosub2-go-port/internal/privatefile"
+@@ -90,2 +89,2 @@
+-	version privatefile.Version
+-	data    inspectionIndex
++	info os.FileInfo
++	data inspectionIndex
+@@ -107 +106 @@
+-		if cached.version.Matches(privatefile.VersionOf(info)) {
++		if os.SameFile(info, cached.info) && info.Mode() == cached.info.Mode() && info.Size() == cached.info.Size() && info.ModTime().Equal(cached.info.ModTime()) {
+@@ -116,3 +115 @@
+-	if version := privatefile.VersionOf(opened); version.Inode != 0 {
+-		s.inspections.Store(target, cachedInspections{version, index})
+-	}
++	s.inspections.Store(target, cachedInspections{opened, index})
+--- a/internal/replenish/manual_upload.go
++++ b/internal/replenish/manual_upload.go
+@@ -125 +125 @@
+-func (s *Service) runningManualUpload(parent context.Context, r Run) Run {
++func (s *Service) runningManualUpload(r Run) Run {
+@@ -133 +133 @@
+-		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
++		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+@@ -201,4 +200,0 @@
+-	return s.interruptedContext(context.Background(), r)
+-}
+-
+-func (s *Service) interruptedContext(parent context.Context, r Run) Run {
+@@ -207 +203 @@
+-		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
++		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+@@ -212 +208 @@
+-		return s.interruptedMaintenance(parent, r)
++		return s.interruptedMaintenance(r)
+@@ -234 +230 @@
+-		s.recoverCPACleanup(parent, &r)
++		s.recoverCPACleanup(&r)
+@@ -266 +262 @@
+-	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
++	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+@@ -271,3 +266,0 @@
+-		if parent.Err() != nil {
+-			return r
+-		}
+--- a/internal/replenish/schedule.go
++++ b/internal/replenish/schedule.go
+@@ -202 +201,0 @@
+-	var prior error
+@@ -207 +205,0 @@
+-		prior = errors.Join(prior, err)
+@@ -210 +208 @@
+-			return errors.Join(prior, ctx.Err())
++			return ctx.Err()
+@@ -215,4 +213 @@
+-	if err != nil {
+-		return errors.Join(prior, err)
+-	}
+-	return nil
++	return err
+@@ -346 +341 @@
+-				return r, journalFailure(ErrStorage, err)
++				return r, ErrStorage
+@@ -349 +344 @@
+-				return r, journalFailure(ErrStorage, err)
++				return r, ErrStorage
+@@ -355 +350 @@
+-					return r, journalFailure(ErrStorage, err)
++					return r, ErrStorage
+@@ -388 +383 @@
+-		return r, journalFailure(ErrStorage, err)
++		return r, ErrStorage
+@@ -395 +390 @@
+-		return r, journalFailure(ErrRunIndex, err)
++		return r, ErrRunIndex
+--- a/internal/replenish/service.go
++++ b/internal/replenish/service.go
+@@ -49 +48,0 @@
+-	drained                 chan struct{} // shared across repeated Close calls
+@@ -57,3 +56 @@
+-	historyWalk             [len(historyTargets)]chan struct{}
+-	history                 map[string]*runIndex // immutable per query scope, published under mu
+-	inspections             sync.Map             // target to immutable, file-versioned inspection index
++	inspections             sync.Map // target to immutable, file-versioned inspection index
+@@ -69,5 +65,0 @@
+-	}
+-	if historyVersions {
+-		for i := range s.historyWalk {
+-			s.historyWalk[i] = make(chan struct{}, 1)
+-		}
+@@ -359,8 +351,2 @@
+-	if s.drained == nil {
+-		s.closed = true
+-		s.history = nil
+-		s.stop()
+-		s.drained = make(chan struct{})
+-		go func() { s.wg.Wait(); close(s.drained) }()
+-	}
+-	done := s.drained
++	s.closed = true
++	s.stop()
+@@ -367,0 +354,2 @@
++	done := make(chan struct{})
++	go func() { s.wg.Wait(); close(done) }()
+@@ -537 +525 @@
+-			s.checkCPACleanupEvidence(context.Background(), &r)
++			s.checkCPACleanupEvidence(&r)
+--- a/internal/replenish/storage.go
++++ b/internal/replenish/storage.go
+@@ -9,0 +10,2 @@
++	"regexp"
++	"sort"
+@@ -18,13 +20,3 @@
+-func ValidID(s string) bool {
+-	if len(s) < 8 || len(s) > 96 {
+-		return false
+-	}
+-	for i := range len(s) {
+-		c := s[i]
+-		if c != '_' && c != '-' && !(c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z') {
+-			return false
+-		}
+-	}
+-	return true
+-}
+-
++var operationName = regexp.MustCompile("^[A-Za-z0-9_-]{8,96}$")
++
++func ValidID(s string) bool     { return operationName.MatchString(s) }
+@@ -80 +72 @@
+-		return ErrWrite
++		return ErrStorage
+@@ -85,10 +77,4 @@
+-	return journalWriteError(privatefile.Write(ctx, path, b))
+-}
+-
+-// The domain error controls the public receipt. Keep the publication marker
+-// for errors.Is without exporting file paths or the underlying OS message.
+-func journalWriteError(err error) error {
+-	if errors.Is(err, privatefile.ErrDurabilityUncertain) {
+-		return journalFailure(ErrStorage, err)
+-	}
+-	if err != nil {
++	if err := privatefile.Write(ctx, path, b); err != nil {
++		if errors.Is(err, privatefile.ErrDurabilityUncertain) {
++			return ErrStorage
++		}
+@@ -98,10 +83,0 @@
+-}
+-
+-// A failure while finishing an accepted operation is never a new rejection.
+-// Report that stage and preserve any confirmed replacement, without exposing
+-// the underlying path or misclassifying the failure of a later local retry.
+-func journalFailure(stage, cause error) error {
+-	if errors.Is(cause, privatefile.ErrDurabilityUncertain) {
+-		return errors.Join(stage, privatefile.ErrDurabilityUncertain)
+-	}
+-	return stage
+@@ -263,6 +239 @@
+-	_, err := s.readJournal(target, id, &r)
+-	return r, err
+-}
+-
+-func (s *Service) readJournal(target, id string, r *Run) (os.FileInfo, error) {
+-	info, err := readWithInfo(s.runPath(target, id), r)
++	err := read(s.runPath(target, id), &r)
+@@ -272 +243 @@
+-	return info, err
++	return r, err
+@@ -327,4 +297,0 @@
+-	return s.readRunContext(context.Background(), target, id)
+-}
+-
+-func (s *Service) readRunContext(ctx context.Context, target, id string) (Run, error) {
+@@ -335,8 +301,0 @@
+-	return s.resolveStarted(ctx, r)
+-}
+-
+-func (s *Service) resolveStarted(ctx context.Context, r Run) (Run, error) {
+-	if err := ctx.Err(); err != nil {
+-		return Run{}, err
+-	}
+-	target, id := r.Target, r.OperationID
+@@ -346 +305 @@
+-			return s.runningManualUpload(ctx, r), nil
++			return s.runningManualUpload(r), nil
+@@ -357 +316 @@
+-		r = s.interruptedContext(ctx, r)
++		r = s.interrupted(r)
+@@ -359,0 +319,59 @@
++}
++
++func (s *Service) Runs(t, id string, page, size int) ([]Run, int, error) {
++	rows := []Run{}
++	if page < 1 || size < 1 || size > 100 || page > 1000000 || t != "" && !validTarget(t) || id != "" && !ValidID(id) {
++		return nil, 0, ErrPolicy
++	}
++	for _, name := range []string{"cpa", "sub2api"} {
++		if t != "" && t != name {
++			continue
++		}
++		if id != "" {
++			r, e := s.readRun(name, id)
++			if e == nil {
++				rows = append(rows, r)
++				continue
++			} else if !errors.Is(e, os.ErrNotExist) {
++				return nil, 0, e
++			}
++		}
++		entries, e := os.ReadDir(s.runDir(name))
++		if errors.Is(e, os.ErrNotExist) {
++			continue
++		}
++		if e != nil {
++			return nil, 0, ErrStorage
++		}
++		for _, entry := range entries {
++			base := strings.TrimSuffix(entry.Name(), ".json")
++			if base == entry.Name() || !ValidID(base) {
++				continue
++			}
++			// A per-account upload has its own operation ID inside the
++			// original run. A later run can mention it in ReceiptChecks.
++			if id != "" {
++				r, err := s.loadRun(name, base)
++				if err != nil {
++					return nil, 0, err
++				}
++				if !r.ownsUploadOperation(id) {
++					continue
++				}
++			}
++			r, err := s.readRun(name, base)
++			if err != nil {
++				return nil, 0, ErrStorage
++			}
++			rows = append(rows, r)
++		}
++	}
++	sort.Slice(rows, func(i, j int) bool { return rows[i].At.After(rows[j].At) })
++	start := min((page-1)*size, len(rows))
++	pageRows := rows[start:min(start+size, len(rows))]
++	for i := range pageRows {
++		if !pageRows[i].FinishedAt.IsZero() {
++			s.checkCPACleanupEvidence(&pageRows[i])
++		}
++	}
++	return pageRows, len(rows), nil
+--- a/internal/store/store.go
++++ b/internal/store/store.go
+@@ -52,4 +51,0 @@
+-	return s.readJSONWithLimit(ctx, name, dst, limit, nil)
+-}
+-
+-func (s *Store) readJSONWithLimit(ctx context.Context, name string, dst any, limit int64, digest io.Writer) error {
+@@ -75,5 +71 @@
+-	var input io.Reader = bounded
+-	if digest != nil {
+-		input = io.TeeReader(input, digest)
+-	}
+-	decoder := json.NewDecoder(&contextReader{ctx: ctx, reader: input})
++	decoder := json.NewDecoder(&contextReader{ctx: ctx, reader: bounded})
+@@ -131,4 +122,0 @@
+-	return s.writeBytesWith(ctx, name, data, (*os.File).Write, syncDir, nil)
+-}
+-
+-func (s *Store) writeBytesWith(ctx context.Context, name string, data []byte, write func(*os.File, []byte) (int, error), syncDir func(string) error, source *JSONUpdate) error {
+@@ -145,4 +133 @@
+-	n, err := write(tmp, data)
+-	if err == nil && n != len(data) {
+-		err = io.ErrShortWrite
+-	}
++	_, err = tmp.Write(data)
+@@ -157,5 +141,0 @@
+-	}
+-	if source != nil {
+-		if err := source.check(ctx); err != nil {
+-			return err
+-		}
+--- a/web/src/components/accounts.jsx
++++ b/web/src/components/accounts.jsx
+@@ -1 +1 @@
+-import React, { useEffect, useMemo, useRef, useState } from "react";
++import React, { useEffect, useRef, useState } from "react";
+@@ -198,8 +197,0 @@
+-// Keep only the two local labels of a mounted row. The day controls whether
+-// the month is shown. Local time can change when the system zone changes
+-// even if a refresh returns the same timestamp.
+-function useActivityTime(value, today) {
+-  const local = new Date(value).toString();
+-  return useMemo(() => formatDateTime(value), [value, today, local]);
+-}
+-
+@@ -234,3 +225,0 @@
+-  const today = new Date().toDateString();
+-  const added = useActivityTime(job.createdAt, today);
+-  const operated = useActivityTime(job.lastOperationAt || job.createdAt, today);
+@@ -465,2 +454,2 @@
+-        <div className="time-entry"><span>添加</span><time dateTime={job.createdAt}>{added}</time></div>
+-        <div className="time-entry"><span>操作</span><time dateTime={job.lastOperationAt || job.createdAt}>{operated}</time></div>
++        <div className="time-entry"><span>添加</span><time dateTime={job.createdAt}>{formatDateTime(job.createdAt)}</time></div>
++        <div className="time-entry"><span>操作</span><time dateTime={job.lastOperationAt || job.createdAt}>{formatDateTime(job.lastOperationAt || job.createdAt)}</time></div>
+--- a/web/src/hooks/serverState.js
++++ b/web/src/hooks/serverState.js
+@@ -21,0 +22,5 @@
++  if (data.selectionMode === "compact" && (!records(data.selection) || !data.selection.every(item =>
++    selectionStrings.every(key => typeof item[key] === "string")
++    && selectionBooleans.every(key => typeof item[key] === "boolean")
++    && item.status && ["chatgpt", "bps"].includes(item.authorizationMethod)
++    && count(item.attempt) && selectionTimestamp(item.createdAt) && selectionTimestamp(item.lastOperationAt)))) invalid();
+@@ -25 +30 @@
+-  if ((selection !== data.jobs && !records(selection)) || !object(pagination) || !object(stats)
++  if (!records(selection) || !object(pagination) || !object(stats)
+@@ -31,10 +36,2 @@
+-    // Older compact indexes omit loginMode. If the server includes it,
+-    // validate the string and its agreement with the corresponding row.
+-    const validMode = item => item.loginMode === undefined || typeof item.loginMode === "string";
+-    if (!Array.isArray(data.selection) || !selection.every(item =>
+-      selectionStrings.every(key => typeof item[key] === "string") && validMode(item)
+-      && selectionBooleans.every(key => typeof item[key] === "boolean")
+-      && item.status && ["chatgpt", "bps"].includes(item.authorizationMethod)
+-      && count(item.attempt) && selectionTimestamp(item.createdAt) && selectionTimestamp(item.lastOperationAt))) invalid();
+-    const start = (pagination.page - 1) * pagination.pageSize;
+-    const expectedRows = Math.min(pagination.pageSize, pagination.total - start);
++    const index = new Map(selection.map(item => [item.id, item]));
++    const expectedRows = Math.min(pagination.pageSize, pagination.total - (pagination.page - 1) * pagination.pageSize);
+@@ -44,5 +41 @@
+-      || !data.jobs.every((item, i) => {
+-        const selected = selection[start + i];
+-        return validMode(item) && (selected.loginMode === undefined || item.loginMode === selected.loginMode)
+-          && selectionFields.every(key => item[key] === selected[key]);
+-      })) invalid();
++      || !data.jobs.every(item => index.has(item.id) && selectionFields.every(key => item[key] === index.get(item.id)[key]))) invalid();

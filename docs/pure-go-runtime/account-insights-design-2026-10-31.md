@@ -1,5 +1,7 @@
 # 账号用量与状态查询设计方案
 
+> 本文记录当时的设计与测试。现版本只支持 ChatGPT/Codex，授权与升级请参阅[运行说明](../../README-Go.md#批量导入凭据与恢复)。
+
 日期：2026-10-31（Asia/Shanghai）。本页保留方案阶段的研究与决策；实施与本地验收已完成，见 [实施与验收记录](account-insights-validation-2026-10-31.md)。当前使用、配置、恢复和实际支持边界见 [功能指南](account-insights.md)，部署状态以 [部署记录](local-deployment.md) 为准。
 
 ## 1. 研究基线与结论
@@ -76,11 +78,8 @@ BPS 的模型访问查询使用 `/basispoints/api/responses/access?include_model
 
 - [额度端点、DTO、QueryUsage](https://github.com/ranxi2001/sub2api/blob/d14ed1807bdfe43aabed1739c0e062c1f4512ddf/backend/internal/service/openai_quota_service.go#L26)。
 - [主 OAuth 凭据、账号身份和代理选择](https://github.com/ranxi2001/sub2api/blob/d14ed1807bdfe43aabed1739c0e062c1f4512ddf/backend/internal/service/openai_quota_service.go#L500)。
-- [账号表格 BPS/普通用量分流](https://github.com/ranxi2001/sub2api/blob/d14ed1807bdfe43aabed1739c0e062c1f4512ddf/backend/internal/service/account_usage_service.go#L712)。
+- [账号表格用量分流](https://github.com/ranxi2001/sub2api/blob/d14ed1807bdfe43aabed1739c0e062c1f4512ddf/backend/internal/service/account_usage_service.go#L712)。
 - [普通账号生成式探测](https://github.com/ranxi2001/sub2api/blob/d14ed1807bdfe43aabed1739c0e062c1f4512ddf/backend/internal/service/account_usage_service.go#L833)。
-- [BPS 模型访问查询](https://github.com/ranxi2001/sub2api/blob/d14ed1807bdfe43aabed1739c0e062c1f4512ddf/backend/internal/service/openai_excel_bps_model_access.go#L100)。
-- [BPS 凭据状态投影](https://github.com/ranxi2001/sub2api/blob/d14ed1807bdfe43aabed1739c0e062c1f4512ddf/backend/internal/service/excel_bps_credential_state.go#L10)。
-- [BPS 403 真实生成探测](https://github.com/ranxi2001/sub2api/blob/d14ed1807bdfe43aabed1739c0e062c1f4512ddf/backend/internal/service/openai_excel_bps_recovery.go#L225)。
 - [带代次检查的限流恢复](https://github.com/ranxi2001/sub2api/blob/d14ed1807bdfe43aabed1739c0e062c1f4512ddf/backend/internal/service/openai_quota_recovery.go#L10)。
 - [参考前端的浏览器自动刷新设置](https://github.com/ranxi2001/sub2api/blob/d14ed1807bdfe43aabed1739c0e062c1f4512ddf/frontend/src/views/admin/AccountsView.vue#L1050)。
 
@@ -97,7 +96,7 @@ GET https://chatgpt.com/backend-api/subscriptions?account_id=<目标账号>
 
 不能整个复用其 `enrichTokenInfo`：函数末尾还调用关闭训练数据共享的写操作。本项目应只实现元数据 GET 与身份校验，不改变用户隐私设置。
 
-补充证据：[元数据读取和订阅解析](https://github.com/ranxi2001/sub2api/blob/d14ed1807bdfe43aabed1739c0e062c1f4512ddf/backend/internal/service/openai_privacy_service.go#L110)、[归属校验与隐私写操作边界](https://github.com/ranxi2001/sub2api/blob/d14ed1807bdfe43aabed1739c0e062c1f4512ddf/backend/internal/service/openai_oauth_service.go#L294)、[直接 BPS 新建账号](https://github.com/ranxi2001/sub2api/blob/d14ed1807bdfe43aabed1739c0e062c1f4512ddf/frontend/src/components/account/CreateAccountModal.vue#L6425)、[独立 BPS 凭据保存](https://github.com/ranxi2001/sub2api/blob/d14ed1807bdfe43aabed1739c0e062c1f4512ddf/backend/internal/repository/openai_excel_oauth_repo.go#L47)。
+补充证据：[元数据读取和订阅解析](https://github.com/ranxi2001/sub2api/blob/d14ed1807bdfe43aabed1739c0e062c1f4512ddf/backend/internal/service/openai_privacy_service.go#L110)、[归属校验与隐私写操作边界](https://github.com/ranxi2001/sub2api/blob/d14ed1807bdfe43aabed1739c0e062c1f4512ddf/backend/internal/service/openai_oauth_service.go#L294)。
 
 ## 4. 产品范围与配置
 

@@ -16,7 +16,7 @@ assert(view.badges[0].label==="HTTP 403"&&view.badges[0].sources.join()==="model
 func TestFrontendAccountRequestStatusesSelectLatestAcrossAllSources(t *testing.T) {
 	vm := frontendBrowserVM(t, "accountHTTP")
 	frontendPollingRun(t, vm, `
-const queryErrors=[{component:"usage",sourceLabel:"Codex 额度",httpStatus:401,code:"authorization_rejected"},{component:"bps",sourceLabel:"BPS 模型权限",httpStatus:503,code:"upstream_error"}];
+const queryErrors=[{component:"usage",sourceLabel:"Codex 额度",httpStatus:401,code:"authorization_rejected"},{component:"subscription",sourceLabel:"账号与订阅",httpStatus:503,code:"upstream_error"}];
 const sources=["subscription","models","candy","pelican","authentication","refresh","totp","password","logout"];
 const requestObservations=sources.map((source,index)=>({source,status:"failed",httpStatus:index===8?429:503-index,finishedAt:"2026-11-06T00:00:0"+index+"Z",message:"安全说明",rawBody:"DO_NOT_RENDER_RAW",cookie:"DO_NOT_RENDER_COOKIE"}));
 requestObservations.reverse();
@@ -79,7 +79,7 @@ for(const item of [null,{}, {...base,source:"unknown",httpStatus:403},{...base,h
 func TestFrontendAccountRequestUsageShowsOneLatestStatusAndPreservesQuota(t *testing.T) {
 	vm := frontendUsageColumnVM(t)
 	frontendPollingRun(t, vm, `
-const now=Date.parse("2026-11-06T00:00:03Z"),resetsAt="2026-11-07T00:00:00Z",snapshot={lastAttempt:{status:"partial"},usage:{windows:[{windowSeconds:18000,usedPercent:0,resetsAt},{windowSeconds:604800,usedPercent:92,resetsAt}]},errors:[{component:"usage",httpStatus:401,code:"authorization_rejected"},{component:"bps",httpStatus:503,code:"upstream_error"}]};
+const now=Date.parse("2026-11-06T00:00:03Z"),resetsAt="2026-11-07T00:00:00Z",snapshot={lastAttempt:{status:"partial"},usage:{windows:[{windowSeconds:18000,usedPercent:0,resetsAt},{windowSeconds:604800,usedPercent:92,resetsAt}]},errors:[{component:"usage",httpStatus:401,code:"authorization_rejected"},{component:"subscription",httpStatus:503,code:"upstream_error"}]};
 const requestObservations=[{source:"subscription",status:"failed",httpStatus:503,message:"ROW_MUST_NOT_SHOW_DETAIL",finishedAt:"2026-11-06T00:00:00Z"},{source:"models",status:"failed",httpStatus:403,finishedAt:"2026-11-06T00:00:02Z"}];
 const tree=renderComponent("AccountInsightSummary",{snapshot,requestObservations,onOpen(){},now});
 assert(usageClass(tree,"usage-inline-status").map(content).join()==="HTTP 403"&&!usageClass(tree,"usage-request-status").length,"usage displays more than the one latest request status");
@@ -92,7 +92,7 @@ assert(requests.length===0&&timers.size===0,"status presentation started a reque
 func TestFrontendAccountRequestJobRowPassesObservationsToUsage(t *testing.T) {
 	vm := frontendAutoRepairComponentVM(t, "accounts")
 	frontendPollingRun(t, vm, `
-const accountRequestObservations=[{source:"subscription",status:"failed",httpStatus:403,finishedAt:"2026-11-06T00:00:00Z"}],job={id:"account-status-row",email:"synthetic@example.invalid",authorizationMethod:"bps",status:"completed",canDownload:true,accountRequestObservations};
+const accountRequestObservations=[{source:"subscription",status:"failed",httpStatus:403,finishedAt:"2026-11-06T00:00:00Z"}],job={id:"account-status-row",email:"synthetic@example.invalid",authorizationMethod:"chatgpt",status:"completed",canDownload:true,accountRequestObservations};
 hookCursor=0;const row=RepairUI.JobRow({job,onViewInsights(){}}),usage=findMatching(row,node=>typeof node.type==="function"&&node.type.name==="AccountInsightSummary");
 assert(usage?.props.requestObservations===accountRequestObservations,"job diagnostics never reach the usage display");
 assert(requests.length===0&&timers.size===0,"propagation performed account work");

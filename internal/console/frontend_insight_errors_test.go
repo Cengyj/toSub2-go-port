@@ -15,7 +15,7 @@ function errorNodes(tree,predicate) {
   return (predicate(tree) ? [tree] : []).concat((Array.isArray(tree) ? tree : tree.props?.children || []).flatMap(child => errorNodes(child,predicate)));
 }
 function errorClass(tree,name) {return errorNodes(tree,node => (node.props?.className || "").split(" ").includes(name));}
-var errorJob={id:"synthetic-errors",email:"synthetic-errors@example.invalid",authorizationMethod:"bps",canDownload:true};
+var errorJob={id:"synthetic-errors",email:"synthetic-errors@example.invalid",authorizationMethod:"chatgpt",canDownload:true};
 var errorMutations=0;
 var errorInsights={settings:config,settingsLoaded:true,settingsLoading:false,verificationRequired:false,actionBusy:false,saving:false,revision:0,
   submit:async()=>{errorMutations++;},cancel:async()=>{errorMutations++;},setAutomatic:async()=>{errorMutations++;}};
@@ -35,8 +35,8 @@ assert(result[0].summary.includes("HTTP 401")&&result[0].summary.includes("连�
 const network=Browser.describeInsightErrors({errors:[{component:"usage",code:"network_error",message:"查询网络请求失败（DNS 解析失败）",transportReason:"DNS 解析失败"}]})[0];
 assert(network.summary.split("DNS 解析失败").length===2,"summary duplicated a network reason already included in the backend message");
 assert(!JSON.stringify(result).includes("DO_NOT_RENDER")&&JSON.stringify(snapshot)===before,"presentation exposed unrecognized response fields or mutated the cache");
-const labels=Browser.describeInsightErrors({errors:[{component:"bps"},{component:"subscription"},{component:"resetCredits"},{component:"query"},{component:"future-source"}]}).map(error=>error.sourceLabel);
-assert(labels.join()==="BPS 模型权限,账号与订阅,额度重置券,查询任务,其他来源","error sources did not receive readable independent labels");
+const labels=Browser.describeInsightErrors({errors:[{component:"usage"},{component:"subscription"},{component:"resetCredits"},{component:"query"},{component:"future-source"}]}).map(error=>error.sourceLabel);
+assert(labels.join()==="Codex 额度,账号与订阅,额度重置券,查询任务,其他来源","error sources did not receive readable independent labels");
 `)
 }
 
@@ -127,14 +127,14 @@ func TestFrontendInsightErrorsLatestDetailStaysAfterControlsBeforeObservations(t
 const tree=errorDialog({lastAttempt:{status:"partial",startedAt:"2026-11-05T00:00:00Z",finishedAt:"2026-11-05T00:00:10Z"},errors:[
   {component:"usage",code:"authorization_rejected",httpStatus:401,message:"合成额度读取被拒绝"},
   {component:"usage",code:"network_error",message:"合成较早网络错误"},
-  {component:"bps",code:"upstream_error",httpStatus:402,message:"查询接口返回 HTTP 402，未取得该来源数据"},
+  {component:"subscription",code:"upstream_error",httpStatus:402,message:"查询接口返回 HTTP 402，未取得该来源数据"},
 ]});
 const dialog=findMatching(tree,node=>node.props?.role==="dialog");
 const children=dialog.props.children.flat(Infinity).filter(Boolean);
 const errorIndex=children.findIndex(node=>node.props?.className==="insight-errors"), controlsIndex=children.findIndex(node=>node.props?.className==="insight-controls"), observationsIndex=children.findIndex(node=>node.props?.className==="insight-detail-grid");
 assert(controlsIndex>=0&&errorIndex>controlsIndex&&errorIndex<observationsIndex,"detail layout lost its controls, directly visible errors, then observed data order");
 const panel=children[errorIndex], groups=errorClass(panel,"insight-error-source");
-assert(groups.length===1&&content(find(groups[0],"h4"))==="BPS 模型权限","latest error lost its sole source label");
+assert(groups.length===1&&content(find(groups[0],"h4"))==="账号与订阅","latest error lost its sole source label");
 assert(errorClass(groups[0],"insight-error-card").length===1&&!content(panel).includes("HTTP 401")&&!content(panel).includes("合成较早网络错误"),"earlier query errors remained beside the latest response");
 for (const text of ["HTTP 402","upstream_error","查询接口返回 HTTP 402","下一步"]) assert(content(panel).includes(text),"top error card lost metadata: "+text);
 assert(content(panel).includes("不能确认欠费或过期")&&!content(panel).includes("Token 已过期")&&!content(panel).includes("账号已欠费"),"status code was overinterpreted as credential expiry or billing failure");
@@ -189,14 +189,14 @@ func TestFrontendInsightErrorsNativeDisclosureKeepsPrimaryReasonsVisible(t *test
 	frontendPollingRun(t, vm, `
 const tree=errorDialog({lastAttempt:{status:"partial",startedAt:"2026-11-05T00:00:00Z",finishedAt:"2026-11-05T00:00:10Z"},usage:{observedAt:"2026-10-30T12:00:00Z",windows:[{windowSeconds:18000,usedPercent:41}]},errors:[
   {component:"usage",code:"authorization_rejected",httpStatus:401,message:"合成额度授权读取拒绝",upstreamCode:"invalid_api_key",upstreamType:"authentication_error",retryAfter:"2099-01-01T00:00:00Z"},
-  {component:"bps",code:"upstream_error",httpStatus:402,message:"合成BPS来源拒绝",transportReason:"响应读取中断"},
+  {component:"subscription",code:"upstream_error",httpStatus:402,message:"合成订阅来源拒绝",transportReason:"响应读取中断"},
 ]});
 const panel=errorClass(tree,"insight-errors")[0], cards=errorClass(panel,"insight-error-card");
 assert(cards.length===1&&!content(panel).includes("HTTP 401")&&!content(panel).includes("invalid_api_key"),"native disclosure retained an older error beside the latest response");
 for(const [index,card] of cards.entries()) {
   const details=find(card,"details"), summary=find(details,"summary");
   assert(details&&details.props.open!==true&&summary&&Number(summary.props.tabIndex)>=0,"diagnostics lost their initially closed native keyboard disclosure");
-  assert(details.props.children.flat(Infinity).filter(Boolean)[0]===summary&&summary.props["aria-label"].includes("BPS 模型权限"),"native summary is not the first disclosure child or lacks its source-specific accessible label");
+  assert(details.props.children.flat(Infinity).filter(Boolean)[0]===summary&&summary.props["aria-label"].includes("账号与订阅"),"native summary is not the first disclosure child or lacks its source-specific accessible label");
   assert(!details.props.onToggle&&!summary.props.onClick&&!summary.props.onKeyDown,"opening safe cached diagnostics attached a hidden request or custom keyboard handler");
   assert(errorClass(card,"insight-error-message").length===1&&errorClass(details,"insight-error-message").length===0&&errorClass(details,"insight-http-status").length===0,"primary reason or HTTP status became hidden inside the collapsed disclosure");
   for(const label of ["错误分类","下一步"]) assert(content(details).includes(label),"expanded diagnosis lost its classification or safe recovery guidance");

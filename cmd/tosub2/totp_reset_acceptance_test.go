@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"tosub2-go-port/internal/authmaterial"
 	"tosub2-go-port/internal/console"
 	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/jobs"
@@ -26,12 +27,62 @@ var publicPages = flag.String("reset-public-pages", "", "write sanitized console
 var resetAuditOTPMarker = regexp.MustCompile(`\b825764\b`)
 
 func resetLogContainsMarker(text, marker string) bool {
-	// Six-digit fixture codes may occur inside timestamps or hashed operation
-	// references. Still reject the code as a JSON value or a token in prose.
-	if marker == "825764" {
+	if marker != "825764" {
+		return strings.Contains(text, marker)
+	}
+	trimmed := strings.TrimSpace(text)
+	if !strings.HasPrefix(trimmed, "{") && !strings.HasPrefix(trimmed, "[") {
 		return resetAuditOTPMarker.MatchString(text)
 	}
-	return strings.Contains(text, marker)
+	// Parse without losing escaped values or duplicate keys. Only the typed
+	// log DTO timestamps may have their nondeterministic fractions normalized;
+	// matching timestamps in arbitrary messages still fail the leak check.
+	if authmaterial.ValidateUnambiguousJSON([]byte(text)) != nil {
+		return true
+	}
+	decoder := json.NewDecoder(strings.NewReader(text))
+	decoder.UseNumber()
+	var value any
+	if decoder.Decode(&value) != nil {
+		return true
+	}
+	var contains func(any, string) bool
+	contains = func(value any, path string) bool {
+		switch value := value.(type) {
+		case map[string]any:
+			for key, child := range value {
+				if resetAuditOTPMarker.MatchString(key) {
+					return true
+				}
+				childPath := path + "." + key
+				if strings.ContainsAny(key, ".[]") {
+					childPath = "" // a literal lookalike key is not a DTO path
+				}
+				if contains(child, childPath) {
+					return true
+				}
+			}
+		case []any:
+			for _, child := range value {
+				if contains(child, path+"[]") {
+					return true
+				}
+			}
+		case string:
+			switch path {
+			case "$.entries[].at", "$.entries[].operationAt",
+				"$.entries[].reset_diagnostic.started_at", "$.entries[].reset_diagnostic.ended_at":
+				if stamp, err := time.Parse(time.RFC3339Nano, value); err == nil {
+					value = stamp.Format(time.RFC3339)
+				}
+			}
+			return resetAuditOTPMarker.MatchString(value)
+		case json.Number:
+			return resetAuditOTPMarker.MatchString(value.String())
+		}
+		return false
+	}
+	return contains(value, "$")
 }
 
 func TestResetLogOTPMarkerBoundaries(t *testing.T) {
@@ -49,6 +100,41 @@ func TestResetLogOTPMarkerBoundaries(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if resetLogContainsMarker(tc.text, "825764") != tc.leak {
 				t.Fatal("OTP marker detection confused a credential with diagnostic identifiers")
+			}
+		})
+	}
+}
+
+func TestResetLogOTPMarkerTypedTimestampFractions(t *testing.T) {
+	stamp := resetlog.Stamp(time.Date(2026, time.November, 30, 4, 3, 0, 825764000, time.UTC))
+	if !resetAuditOTPMarker.MatchString(stamp) {
+		t.Fatal("fixture did not reproduce the six-digit timestamp collision")
+	}
+	for _, tc := range []struct {
+		name, text string
+		leak       bool
+	}{
+		{"entry_at", `{"entries":[{"at":"` + stamp + `"}]}`, false},
+		{"operation_at", `{"entries":[{"operationAt":"` + stamp + `"}]}`, false},
+		{"request_started", `{"entries":[{"reset_diagnostic":{"started_at":"` + stamp + `"}}]}`, false},
+		{"request_ended", `{"entries":[{"reset_diagnostic":{"ended_at":"` + stamp + `"}}]}`, false},
+		{"message_timestamp", `{"entries":[{"message":"` + stamp + `"}]}`, true},
+		{"logs_timestamp", `{"logs":"` + stamp + `"}`, true},
+		{"unknown_timestamp_path", `{"started_at":"` + stamp + `"}`, true},
+		{"nested_timestamp_path", `{"debug":{"entries":[{"at":"` + stamp + `"}]}}`, true},
+		{"lookalike_timestamp_key", `{"entries[].at":"` + stamp + `"}`, true},
+		{"invalid_timestamp", `{"entries":[{"at":"2026-13-30T12:03:00.825764+08:00"}]}`, true},
+		{"timestamp_suffix", `{"entries":[{"at":"` + stamp + ` code=825764"}]}`, true},
+		{"code_in_timestamp_field", `{"entries":[{"reset_diagnostic":{"started_at":"825764"}}]}`, true},
+		{"numeric_timestamp_field", `{"entries":[{"at":825764}]}`, true},
+		{"otp_next_to_timestamp", `{"entries":[{"at":"` + stamp + `","message":"code=825764"}]}`, true},
+		{"escaped_otp", `{"code":"\u0038\u0032\u0035\u0037\u0036\u0034"}`, true},
+		{"duplicate_key", `{"entries":[{"at":"825764","at":"` + stamp + `"}]}`, true},
+		{"malformed_json", `{"code":"825764"`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if resetLogContainsMarker(tc.text, "825764") != tc.leak {
+				t.Fatal("OTP marker detection confused a typed timestamp with secret content")
 			}
 		})
 	}

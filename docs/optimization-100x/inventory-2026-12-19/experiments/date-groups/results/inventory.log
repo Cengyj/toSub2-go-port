@@ -1,0 +1,10 @@
+=== RUN   TestFrontendInventoryInBrowser
+=== RUN   TestFrontendInventoryInBrowser/1280/light
+    frontend_inventory_browser_test.go:31: inventory: virtual_ms=23375 wall_ms=24694
+=== RUN   TestFrontendInventoryInBrowser/320/light
+    frontend_inventory_browser_test.go:31: inventory: virtual_ms=24175 wall_ms=25521
+--- PASS: TestFrontendInventoryInBrowser (50.31s)
+    --- PASS: TestFrontendInventoryInBrowser/1280/light (24.72s)
+    --- PASS: TestFrontendInventoryInBrowser/320/light (25.54s)
+PASS
+ok  	tosub2-go-port/internal/console	50.789s

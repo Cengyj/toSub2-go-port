@@ -87,6 +87,43 @@ func TestDurableWriteCancellationAndPermissions(t *testing.T) {
 	}
 }
 
+func TestDurableWriteReleasesTemporaryNameAtReplacement(t *testing.T) {
+	for _, uncertainty := range []bool{false, true} {
+		dir := t.TempDir()
+		destination := filepath.Join(dir, "published")
+		ops := platformDurableOps()
+		var released string
+		ops.replace = func(from, to string) error {
+			if err := replaceDurable(from, to); err != nil {
+				return err
+			}
+			released = from
+			return nil
+		}
+		ops.syncDir = func(path string) error {
+			if path == dir {
+				// Reuse only after rename. This file belongs to a different writer.
+				if err := os.WriteFile(released, []byte("second writer"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if uncertainty {
+					return os.ErrPermission
+				}
+			}
+			return nil
+		}
+		err := writeDurable(t.Context(), destination, []byte("first writer"), ops)
+		if (err != nil) != uncertainty || errors.Is(err, ErrDurabilityUncertain) != uncertainty {
+			t.Fatal("wrong publication outcome", err)
+		}
+		for path, want := range map[string]string{released: "second writer", destination: "first writer"} {
+			if data, err := os.ReadFile(path); err != nil || string(data) != want {
+				t.Fatal("replacement or independently reused path was changed")
+			}
+		}
+	}
+}
+
 func TestDurableWriteFlushesNewParentEntries(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "one", "two")

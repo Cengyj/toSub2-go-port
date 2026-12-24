@@ -15,7 +15,6 @@ import (
 
 	"tosub2-go-port/internal/accountquality"
 	"tosub2-go-port/internal/config"
-	"tosub2-go-port/internal/jobs"
 	"tosub2-go-port/internal/transport"
 )
 
@@ -26,7 +25,7 @@ func controllerProbeHistory(t *testing.T, c *AccountQualityController, id string
 }
 
 func TestManualProbeHistoryPersistsSafeResultsWithoutScoreOrDrawing(t *testing.T) {
-	f, c := newQualityControllerFixture(t, jobs.AuthorizationMethodChatGPT)
+	f, c := newQualityControllerFixture(t)
 	c.StartManualProbes(t.Context())
 	enableQualityFixture(t, c, nil)
 	observationTransport(c, qualityDoer(func(_ context.Context, request transport.Request) (*transport.Response, error) {
@@ -67,7 +66,7 @@ func TestManualProbeHistoryPersistsSafeResultsWithoutScoreOrDrawing(t *testing.T
 }
 
 func TestManualProbeHistoryWriteFailureDoesNotChangeSuccessOrRetry(t *testing.T) {
-	f, c := newQualityControllerFixture(t, jobs.AuthorizationMethodChatGPT)
+	f, c := newQualityControllerFixture(t)
 	c.StartManualProbes(t.Context())
 	enableQualityFixture(t, c, nil)
 	sum := sha256.Sum256([]byte(f.job.ID))
@@ -90,7 +89,7 @@ func TestManualProbeHistoryWriteFailureDoesNotChangeSuccessOrRetry(t *testing.T)
 }
 
 func TestManualProbeHistoryRejectsReplacedGrant(t *testing.T) {
-	f, c := newQualityControllerFixture(t, jobs.AuthorizationMethodChatGPT)
+	f, c := newQualityControllerFixture(t)
 	c.StartManualProbes(t.Context())
 	enableQualityFixture(t, c, nil)
 	observationTransport(c, qualityDoer(func(_ context.Context, request transport.Request) (*transport.Response, error) {

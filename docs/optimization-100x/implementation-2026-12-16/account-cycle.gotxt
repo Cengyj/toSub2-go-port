@@ -1,0 +1,104 @@
+package jobs
+
+import (
+	"context"
+	"os"
+	"runtime"
+	"testing"
+	"time"
+
+	"tosub2-go-port/internal/credentials"
+)
+
+func TestSyntheticManagerResources(t *testing.T) {
+	sample := func(cycle int, stage string, m *Manager, closeNS int64) {
+		runtime.GC()
+		runtime.GC()
+		var mem runtime.MemStats
+		runtime.ReadMemStats(&mem)
+		dir := "/dev/fd"
+		if runtime.GOOS == "linux" {
+			dir = "/proc/self/fd"
+		}
+		fds, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		projection, scratch, gate, reserved := 0, 0, 0, 0
+		if m != nil {
+			if !m.mu.TryLock() {
+				t.Fatal("manager mutex still owned at rest")
+			}
+			projection = len(m.metadataProjection.current)
+			if m.accountScratch != nil {
+				scratch = 1
+			}
+			gate = len(m.importGate)
+			reserved = len(m.importing) + len(m.active) + len(m.accountQueries)
+			m.mu.Unlock()
+		}
+		t.Logf("resource cycle=%d stage=%s heap=%d heap_inuse=%d goroutines=%d fd=%d projections=%d scratch=%d gate=%d reservations=%d closed_ns=%d", cycle, stage, mem.HeapAlloc, mem.HeapInuse, runtime.NumGoroutine(), len(fds), projection, scratch, gate, reserved, closeNS)
+		runtime.KeepAlive(m)
+	}
+	var peak uint64
+	sample(0, "before", nil, 0)
+	for cycle := range 5 {
+		// A subtest releases the fixture cleanup handles before the next cycle.
+		t.Run("cycle", func(t *testing.T) {
+			m := scaleFixture(t, 1000, 20, true)
+			m.SetCredentialStore(credentials.NewMemoryStore())
+			m.persistLocked()
+			if m.lastPersistError != nil {
+				t.Fatal(m.lastPersistError)
+			}
+			m.Start()
+			m.Start()
+			for i := range 40 {
+				if i%5 == 0 {
+					m.mu.Lock()
+					j := m.jobs["scale-0000"]
+					j.UpdatedAt = j.UpdatedAt.Add(time.Second)
+					m.persistLocked()
+					err := m.lastPersistError
+					m.mu.Unlock()
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := m.SyncOutputs(t.Context(), false); err != nil {
+					t.Fatal(err)
+				}
+				if NAV_COUNT != 1000 {
+					t.Fatal("wrong navigation count")
+				}
+				if i%10 == 9 {
+					rows := m.PublicAccountsFiltered([]string{"scale-0000@example.test"})
+					if rows.Total != 1000 || len(rows.Accounts) != 1 {
+						t.Fatal("wrong matched page")
+					}
+				}
+				var mem runtime.MemStats
+				runtime.ReadMemStats(&mem)
+				peak = max(peak, mem.HeapAlloc)
+				if i == 0 {
+					sample(cycle, "warm", m, 0)
+				}
+			}
+			sample(cycle, "steady", m, 0)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			begin := time.Now()
+			if err := m.Shutdown(ctx); err != nil {
+				t.Fatal(err)
+			}
+			elapsed := time.Since(begin).Nanoseconds()
+			if !m.closing || len(m.active)+len(m.importGate)+len(m.importing)+len(m.accountQueries) != 0 || m.accountScratch != nil {
+				t.Fatal("incomplete release")
+			}
+			ASSERT_CLOSED
+			sample(cycle, "stopped", m, elapsed)
+		})
+		sample(cycle, "released", nil, 0)
+	}
+	t.Logf("resource peak_sampled_heap=%d cycles=5 reads=200", peak)
+}

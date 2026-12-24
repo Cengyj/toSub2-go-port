@@ -1,0 +1,185 @@
+=== RUN   TestInspectionBoundaries
+=== RUN   TestInspectionBoundaries/empty_outer_limit
+=== RUN   TestInspectionBoundaries/empty_past_limit
+=== RUN   TestInspectionBoundaries/object_at_limit
+=== RUN   TestInspectionBoundaries/object_member_past_limit
+=== RUN   TestInspectionBoundaries/encoded_at_limit
+=== RUN   TestInspectionBoundaries/encoded_past_limit
+=== RUN   TestInspectionBoundaries/encoded_child_past_limit
+=== RUN   TestInspectionBoundaries/lookalike_text
+=== RUN   TestInspectionBoundaries/encoded_key
+=== RUN   TestInspectionBoundaries/encoded_value
+=== RUN   TestInspectionBoundaries/encoded_duplicate
+=== RUN   TestInspectionBoundaries/encoded_twice
+=== RUN   TestInspectionBoundaries/large_numbers
+=== RUN   TestInspectionBoundaries/invalid_utf8
+=== RUN   TestInspectionBoundaries/replacement_duplicate
+=== RUN   TestInspectionBoundaries/surrogate
+=== RUN   TestInspectionBoundaries/surrogate_duplicate
+=== RUN   TestInspectionBoundaries/supplementary_duplicate
+=== RUN   TestInspectionBoundaries/trailing_comma
+=== RUN   TestInspectionBoundaries/trailing_value
+=== RUN   TestInspectionBoundaries/empty
+--- PASS: TestInspectionBoundaries (0.00s)
+    --- PASS: TestInspectionBoundaries/empty_outer_limit (0.00s)
+    --- PASS: TestInspectionBoundaries/empty_past_limit (0.00s)
+    --- PASS: TestInspectionBoundaries/object_at_limit (0.00s)
+    --- PASS: TestInspectionBoundaries/object_member_past_limit (0.00s)
+    --- PASS: TestInspectionBoundaries/encoded_at_limit (0.00s)
+    --- PASS: TestInspectionBoundaries/encoded_past_limit (0.00s)
+    --- PASS: TestInspectionBoundaries/encoded_child_past_limit (0.00s)
+    --- PASS: TestInspectionBoundaries/lookalike_text (0.00s)
+    --- PASS: TestInspectionBoundaries/encoded_key (0.00s)
+    --- PASS: TestInspectionBoundaries/encoded_value (0.00s)
+    --- PASS: TestInspectionBoundaries/encoded_duplicate (0.00s)
+    --- PASS: TestInspectionBoundaries/encoded_twice (0.00s)
+    --- PASS: TestInspectionBoundaries/large_numbers (0.00s)
+    --- PASS: TestInspectionBoundaries/invalid_utf8 (0.00s)
+    --- PASS: TestInspectionBoundaries/replacement_duplicate (0.00s)
+    --- PASS: TestInspectionBoundaries/surrogate (0.00s)
+    --- PASS: TestInspectionBoundaries/surrogate_duplicate (0.00s)
+    --- PASS: TestInspectionBoundaries/supplementary_duplicate (0.00s)
+    --- PASS: TestInspectionBoundaries/trailing_comma (0.00s)
+    --- PASS: TestInspectionBoundaries/trailing_value (0.00s)
+    --- PASS: TestInspectionBoundaries/empty (0.00s)
+=== RUN   TestMetadataArrayLimitsBeforeTypedAllocation
+=== RUN   TestMetadataArrayLimitsBeforeTypedAllocation/missing
+=== RUN   TestMetadataArrayLimitsBeforeTypedAllocation/null
+=== RUN   TestMetadataArrayLimitsBeforeTypedAllocation/empty
+=== RUN   TestMetadataArrayLimitsBeforeTypedAllocation/nested
+=== RUN   TestMetadataArrayLimitsBeforeTypedAllocation/case_and_escapes
+=== RUN   TestMetadataArrayLimitsBeforeTypedAllocation/other_arrays
+=== RUN   TestMetadataArrayLimitsBeforeTypedAllocation/too_many_objects
+=== RUN   TestMetadataArrayLimitsBeforeTypedAllocation/too_many_nulls
+=== RUN   TestMetadataArrayLimitsBeforeTypedAllocation/duplicate_aliases
+=== RUN   TestMetadataArrayLimitsBeforeTypedAllocation/duplicate_parent
+=== RUN   TestMetadataArrayLimitsBeforeTypedAllocation/duplicate_object_name
+=== RUN   TestMetadataArrayLimitsBeforeTypedAllocation/too_deep
+--- PASS: TestMetadataArrayLimitsBeforeTypedAllocation (0.00s)
+    --- PASS: TestMetadataArrayLimitsBeforeTypedAllocation/missing (0.00s)
+    --- PASS: TestMetadataArrayLimitsBeforeTypedAllocation/null (0.00s)
+    --- PASS: TestMetadataArrayLimitsBeforeTypedAllocation/empty (0.00s)
+    --- PASS: TestMetadataArrayLimitsBeforeTypedAllocation/nested (0.00s)
+    --- PASS: TestMetadataArrayLimitsBeforeTypedAllocation/case_and_escapes (0.00s)
+    --- PASS: TestMetadataArrayLimitsBeforeTypedAllocation/other_arrays (0.00s)
+    --- PASS: TestMetadataArrayLimitsBeforeTypedAllocation/too_many_objects (0.00s)
+    --- PASS: TestMetadataArrayLimitsBeforeTypedAllocation/too_many_nulls (0.00s)
+    --- PASS: TestMetadataArrayLimitsBeforeTypedAllocation/duplicate_aliases (0.00s)
+    --- PASS: TestMetadataArrayLimitsBeforeTypedAllocation/duplicate_parent (0.00s)
+    --- PASS: TestMetadataArrayLimitsBeforeTypedAllocation/duplicate_object_name (0.00s)
+    --- PASS: TestMetadataArrayLimitsBeforeTypedAllocation/too_deep (0.00s)
+=== RUN   TestMetadataMapLimitsBeforeTypedAllocation
+=== RUN   TestMetadataMapLimitsBeforeTypedAllocation/missing
+=== RUN   TestMetadataMapLimitsBeforeTypedAllocation/null
+=== RUN   TestMetadataMapLimitsBeforeTypedAllocation/empty
+=== RUN   TestMetadataMapLimitsBeforeTypedAllocation/case_sensitive_keys
+=== RUN   TestMetadataMapLimitsBeforeTypedAllocation/escapes_and_nested
+=== RUN   TestMetadataMapLimitsBeforeTypedAllocation/over_limit_numbers
+=== RUN   TestMetadataMapLimitsBeforeTypedAllocation/over_limit_null
+=== RUN   TestMetadataMapLimitsBeforeTypedAllocation/over_limit_containers
+=== RUN   TestMetadataMapLimitsBeforeTypedAllocation/over_limit_strings
+=== RUN   TestMetadataMapLimitsBeforeTypedAllocation/duplicate
+--- PASS: TestMetadataMapLimitsBeforeTypedAllocation (0.00s)
+    --- PASS: TestMetadataMapLimitsBeforeTypedAllocation/missing (0.00s)
+    --- PASS: TestMetadataMapLimitsBeforeTypedAllocation/null (0.00s)
+    --- PASS: TestMetadataMapLimitsBeforeTypedAllocation/empty (0.00s)
+    --- PASS: TestMetadataMapLimitsBeforeTypedAllocation/case_sensitive_keys (0.00s)
+    --- PASS: TestMetadataMapLimitsBeforeTypedAllocation/escapes_and_nested (0.00s)
+    --- PASS: TestMetadataMapLimitsBeforeTypedAllocation/over_limit_numbers (0.00s)
+    --- PASS: TestMetadataMapLimitsBeforeTypedAllocation/over_limit_null (0.00s)
+    --- PASS: TestMetadataMapLimitsBeforeTypedAllocation/over_limit_containers (0.00s)
+    --- PASS: TestMetadataMapLimitsBeforeTypedAllocation/over_limit_strings (0.00s)
+    --- PASS: TestMetadataMapLimitsBeforeTypedAllocation/duplicate (0.00s)
+=== RUN   TestMetadataFieldIdentity
+=== RUN   TestMetadataFieldIdentity/journal
+=== RUN   TestMetadataFieldIdentity/inventory
+=== RUN   TestMetadataFieldIdentity/portable
+--- PASS: TestMetadataFieldIdentity (0.00s)
+    --- PASS: TestMetadataFieldIdentity/journal (0.00s)
+    --- PASS: TestMetadataFieldIdentity/inventory (0.00s)
+    --- PASS: TestMetadataFieldIdentity/portable (0.00s)
+=== RUN   TestMetadataDepthContracts
+--- PASS: TestMetadataDepthContracts (0.00s)
+=== RUN   TestMetadataWideJournalNames
+--- PASS: TestMetadataWideJournalNames (0.00s)
+=== RUN   TestAuditInspectionAliases
+ALIAS 104 136 32 a92a477a0052eb4eb02fe34f6204aecae39c227357532bf1b576383a4ddabb06
+--- PASS: TestAuditInspectionAliases (0.00s)
+=== RUN   TestAuditUnicodeJournals
+--- PASS: TestAuditUnicodeJournals (0.02s)
+=== RUN   FuzzMetadataDecoders
+=== RUN   FuzzMetadataDecoders/seed#0
+=== RUN   FuzzMetadataDecoders/seed#1
+=== RUN   FuzzMetadataDecoders/seed#2
+=== RUN   FuzzMetadataDecoders/seed#3
+=== RUN   FuzzMetadataDecoders/seed#4
+=== RUN   FuzzMetadataDecoders/seed#5
+=== RUN   FuzzMetadataDecoders/seed#6
+=== RUN   FuzzMetadataDecoders/seed#7
+--- PASS: FuzzMetadataDecoders (0.00s)
+    --- PASS: FuzzMetadataDecoders/seed#0 (0.00s)
+    --- PASS: FuzzMetadataDecoders/seed#1 (0.00s)
+    --- PASS: FuzzMetadataDecoders/seed#2 (0.00s)
+    --- PASS: FuzzMetadataDecoders/seed#3 (0.00s)
+    --- PASS: FuzzMetadataDecoders/seed#4 (0.00s)
+    --- PASS: FuzzMetadataDecoders/seed#5 (0.00s)
+    --- PASS: FuzzMetadataDecoders/seed#6 (0.00s)
+    --- PASS: FuzzMetadataDecoders/seed#7 (0.00s)
+PASS
+ok  	tosub2-go-port/internal/authmaterial	0.315s
+=== RUN   TestInspectionIndexSmallAndPacked
+--- PASS: TestInspectionIndexSmallAndPacked (0.46s)
+=== RUN   TestObservationRejectsBrokenRowsAndUnmeasuredZero
+=== RUN   TestObservationRejectsBrokenRowsAndUnmeasuredZero/missing
+=== RUN   TestObservationRejectsBrokenRowsAndUnmeasuredZero/null
+=== RUN   TestObservationRejectsBrokenRowsAndUnmeasuredZero/negative
+=== RUN   TestObservationRejectsBrokenRowsAndUnmeasuredZero/over_100%
+=== RUN   TestObservationRejectsBrokenRowsAndUnmeasuredZero/null_row
+=== RUN   TestObservationRejectsBrokenRowsAndUnmeasuredZero/missing_row
+=== RUN   TestObservationRejectsBrokenRowsAndUnmeasuredZero/no_rows
+=== RUN   TestObservationRejectsBrokenRowsAndUnmeasuredZero/no_ID
+=== RUN   TestObservationRejectsBrokenRowsAndUnmeasuredZero/duplicate_ID
+=== RUN   TestObservationRejectsBrokenRowsAndUnmeasuredZero/repeated_out_of_scope
+=== RUN   TestObservationRejectsBrokenRowsAndUnmeasuredZero/bad_count
+=== RUN   TestObservationRejectsBrokenRowsAndUnmeasuredZero/no_count
+=== RUN   TestObservationRejectsBrokenRowsAndUnmeasuredZero/overcount
+=== RUN   TestObservationRejectsBrokenRowsAndUnmeasuredZero/empty_eligible
+--- PASS: TestObservationRejectsBrokenRowsAndUnmeasuredZero (0.12s)
+    --- PASS: TestObservationRejectsBrokenRowsAndUnmeasuredZero/missing (0.01s)
+    --- PASS: TestObservationRejectsBrokenRowsAndUnmeasuredZero/null (0.01s)
+    --- PASS: TestObservationRejectsBrokenRowsAndUnmeasuredZero/negative (0.01s)
+    --- PASS: TestObservationRejectsBrokenRowsAndUnmeasuredZero/over_100% (0.01s)
+    --- PASS: TestObservationRejectsBrokenRowsAndUnmeasuredZero/null_row (0.01s)
+    --- PASS: TestObservationRejectsBrokenRowsAndUnmeasuredZero/missing_row (0.01s)
+    --- PASS: TestObservationRejectsBrokenRowsAndUnmeasuredZero/no_rows (0.01s)
+    --- PASS: TestObservationRejectsBrokenRowsAndUnmeasuredZero/no_ID (0.01s)
+    --- PASS: TestObservationRejectsBrokenRowsAndUnmeasuredZero/duplicate_ID (0.01s)
+    --- PASS: TestObservationRejectsBrokenRowsAndUnmeasuredZero/repeated_out_of_scope (0.01s)
+    --- PASS: TestObservationRejectsBrokenRowsAndUnmeasuredZero/bad_count (0.01s)
+    --- PASS: TestObservationRejectsBrokenRowsAndUnmeasuredZero/no_count (0.01s)
+    --- PASS: TestObservationRejectsBrokenRowsAndUnmeasuredZero/overcount (0.01s)
+    --- PASS: TestObservationRejectsBrokenRowsAndUnmeasuredZero/empty_eligible (0.01s)
+=== RUN   TestObservationCompatibilityAndPartialResults
+--- PASS: TestObservationCompatibilityAndPartialResults (0.08s)
+=== RUN   TestObservationRowLimitBeforeExpansion
+--- PASS: TestObservationRowLimitBeforeExpansion (0.03s)
+=== RUN   TestObservationStorageSmallAndLarge
+=== RUN   TestObservationStorageSmallAndLarge/version
+=== RUN   TestObservationStorageSmallAndLarge/hash
+=== RUN   TestObservationStorageSmallAndLarge/truncated
+=== RUN   TestObservationStorageSmallAndLarge/checksum
+=== RUN   TestObservationStorageSmallAndLarge/extra
+=== RUN   TestObservationStorageSmallAndLarge/duplicate
+--- PASS: TestObservationStorageSmallAndLarge (0.35s)
+    --- PASS: TestObservationStorageSmallAndLarge/version (0.01s)
+    --- PASS: TestObservationStorageSmallAndLarge/hash (0.01s)
+    --- PASS: TestObservationStorageSmallAndLarge/truncated (0.02s)
+    --- PASS: TestObservationStorageSmallAndLarge/checksum (0.02s)
+    --- PASS: TestObservationStorageSmallAndLarge/extra (0.02s)
+    --- PASS: TestObservationStorageSmallAndLarge/duplicate (0.01s)
+=== RUN   TestObservationStorageRejectsUnsafeDeclaredSize
+--- PASS: TestObservationStorageRejectsUnsafeDeclaredSize (0.00s)
+=== RUN   TestInspectionIndexRejectsSameLengthCorruption
+--- PASS: TestInspectionIndexRejectsSameLengthCorruption (0.02s)
+PASS
+ok  	tosub2-go-port/internal/replenish	1.441s

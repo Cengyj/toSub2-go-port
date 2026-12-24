@@ -13,7 +13,7 @@ import (
 func prepareOperationCredentials(ctx context.Context, manager *jobs.Manager, credStore credentials.Store, job *jobs.Job, op string, vals map[string]any) (credentials.Credentials, error) {
 	savedCredentials, credentialErr := credentials.LoadContext(ctx, credStore, job.Email)
 	if credentialErr != nil && !errors.Is(credentialErr, os.ErrNotExist) {
-		return credentials.Credentials{}, fmt.Errorf("secure credentials could not be loaded: %w", credentialErr)
+		return credentials.Credentials{}, fmt.Errorf("saved credentials could not be loaded: %w", credentialErr)
 	}
 	// Workflow steps reacquire the OS account lease independently. A second
 	// process can complete a reset between steps; never reuse the manager's

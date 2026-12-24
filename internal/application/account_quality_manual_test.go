@@ -49,107 +49,99 @@ func waitManual(t *testing.T, c *AccountQualityController, id string) ManualProb
 }
 
 func TestManualHTMLAnimationIsRetainedWithoutScoringAndReleasedOnReplacement(t *testing.T) {
-	for _, method := range []string{jobs.AuthorizationMethodChatGPT, jobs.AuthorizationMethodBPS} {
-		t.Run(method, func(t *testing.T) {
-			f, c := newQualityControllerFixture(t, method)
-			c.StartManualProbes(t.Context())
-			enableQualityFixture(t, c, nil)
-			calls := new(atomic.Int32)
-			c.transportFactory = func(string) (protocol.Doer, func(), error) {
-				return qualityDoer(func(_ context.Context, request transport.Request) (*transport.Response, error) {
-					calls.Add(1)
-					return manualResponse(request, manualAnimation), nil
-				}), func() {}, nil
-			}
-			for _, requestID := range []string{"animation-request-0001", "animation-request-0002"} {
-				if _, err := c.StartManualProbe(t.Context(), f.job.ID, requestID, modelprobe.PelicanTask); err != nil {
-					t.Fatal("animation admission failed", err)
-				}
-				c.manual.mu.Lock()
-				done := c.manual.done
-				c.manual.mu.Unlock()
-				<-done
-				record := c.ManualProbe(f.job.ID)
-				if record.State != "success" || record.HTML != manualAnimation || record.SVG != "" {
-					t.Fatal("animation source was lost or exposed as an inert SVG field")
-				}
-			}
-			old, err := c.StartManualProbe(t.Context(), f.job.ID, "animation-request-0001", modelprobe.PelicanTask)
-			if err != nil || old.HTML != "" || old.SVG != "" || old.ErrorCode != "result_replaced" || calls.Load() != 2 {
-				t.Fatal("replaced HTML retained memory or replayed a billable request", err)
-			}
-			rows, _ := c.Service.Snapshots([]string{f.job.ID})
-			if rows[f.job.ID].LastResult != nil || rows[f.job.ID].LastAttempt.Status != "never" {
-				t.Fatal("HTML animation changed automatic score or upload evidence")
-			}
-		})
+	f, c := newQualityControllerFixture(t)
+	c.StartManualProbes(t.Context())
+	enableQualityFixture(t, c, nil)
+	calls := new(atomic.Int32)
+	c.transportFactory = func(string) (protocol.Doer, func(), error) {
+		return qualityDoer(func(_ context.Context, request transport.Request) (*transport.Response, error) {
+			calls.Add(1)
+			return manualResponse(request, manualAnimation), nil
+		}), func() {}, nil
+	}
+	for _, requestID := range []string{"animation-request-0001", "animation-request-0002"} {
+		if _, err := c.StartManualProbe(t.Context(), f.job.ID, requestID, modelprobe.PelicanTask); err != nil {
+			t.Fatal("animation admission failed", err)
+		}
+		c.manual.mu.Lock()
+		done := c.manual.done
+		c.manual.mu.Unlock()
+		<-done
+		record := c.ManualProbe(f.job.ID)
+		if record.State != "success" || record.HTML != manualAnimation || record.SVG != "" {
+			t.Fatal("animation source was lost or exposed as an inert SVG field")
+		}
+	}
+	old, err := c.StartManualProbe(t.Context(), f.job.ID, "animation-request-0001", modelprobe.PelicanTask)
+	if err != nil || old.HTML != "" || old.SVG != "" || old.ErrorCode != "result_replaced" || calls.Load() != 2 {
+		t.Fatal("replaced HTML retained memory or replayed a billable request", err)
+	}
+	rows, _ := c.Service.Snapshots([]string{f.job.ID})
+	if rows[f.job.ID].LastResult != nil || rows[f.job.ID].LastAttempt.Status != "never" {
+		t.Fatal("HTML animation changed automatic score or upload evidence")
 	}
 }
 func TestManualProbeDeduplicatesHoldsGrantAndKeepsAutomaticScoreSeparate(t *testing.T) {
-	for _, method := range []string{jobs.AuthorizationMethodChatGPT, jobs.AuthorizationMethodBPS} {
-		t.Run(method, func(t *testing.T) {
-			f, c := newQualityControllerFixture(t, method)
-			c.StartManualProbes(t.Context())
-			enableQualityFixture(t, c, func(s *accountquality.Settings) { s.CooldownSeconds = 60 })
-			entered, release := make(chan struct{}), make(chan struct{})
-			calls := new(atomic.Int32)
-			c.transportFactory = func(string) (protocol.Doer, func(), error) {
-				return qualityDoer(func(ctx context.Context, r transport.Request) (*transport.Response, error) {
-					calls.Add(1)
-					close(entered)
-					select {
-					case <-release:
-						return manualResponse(r, manualDrawing), nil
-					case <-ctx.Done():
-						return nil, ctx.Err()
-					}
-				}), func() {}, nil
+	f, c := newQualityControllerFixture(t)
+	c.StartManualProbes(t.Context())
+	enableQualityFixture(t, c, func(s *accountquality.Settings) { s.CooldownSeconds = 60 })
+	entered, release := make(chan struct{}), make(chan struct{})
+	calls := new(atomic.Int32)
+	c.transportFactory = func(string) (protocol.Doer, func(), error) {
+		return qualityDoer(func(ctx context.Context, r transport.Request) (*transport.Response, error) {
+			calls.Add(1)
+			close(entered)
+			select {
+			case <-release:
+				return manualResponse(r, manualDrawing), nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
 			}
-			first, err := c.StartManualProbe(t.Context(), f.job.ID, "manual-0001", modelprobe.PelicanTask)
-			if err != nil || first.State != "running" {
-				t.Fatal("start failed", err)
-			}
-			<-entered
-			if c.Status().Active != 1 || c.Service.Status().Active != 0 {
-				t.Fatal("manual activity missing or added to automatic runner")
-			}
-			same, err := c.StartManualProbe(t.Context(), f.job.ID, "manual-0001", modelprobe.PelicanTask)
-			if err != nil || same.RequestID != first.RequestID {
-				t.Fatal("duplicate request not adopted", err)
-			}
-			if _, err = c.StartManualProbe(t.Context(), f.job.ID, "manual-0002", modelprobe.PelicanTask); !errors.Is(err, accountquality.ErrBusy) {
-				t.Fatal("overlapping request accepted", err)
-			}
-			lease, err := f.manager.ReserveAccountQuery(t.Context(), f.job.ID)
-			if lease != nil {
-				lease.Release()
-			}
-			if !errors.Is(err, jobs.ErrAccountQueryBusy) {
-				t.Fatal("manual request released its account before result", err)
-			}
-			close(release)
-			done := waitManual(t, c, f.job.ID)
-			if done.State != "success" || done.SVG != manualDrawing || done.NextAllowedAt == nil || calls.Load() != 1 || c.Status().Active != 0 {
-				t.Fatal("incorrect manual terminal record")
-			}
-			same, err = c.StartManualProbe(t.Context(), f.job.ID, "manual-0001", modelprobe.PelicanTask)
-			if err != nil || same.State != "success" || calls.Load() != 1 {
-				t.Fatal("completed duplicate replayed model request", err)
-			}
-			if _, err = c.StartManualProbe(t.Context(), f.job.ID, "manual-0002", modelprobe.PelicanTask); err == nil {
-				t.Fatal("manual cooldown bypassed")
-			}
-			rows, _ := c.Service.Snapshots([]string{f.job.ID})
-			if rows[f.job.ID].LastResult != nil || rows[f.job.ID].LastAttempt.Status != "never" {
-				t.Fatal("manual drawing overwrote automatic quality evidence")
-			}
-		})
+		}), func() {}, nil
+	}
+	first, err := c.StartManualProbe(t.Context(), f.job.ID, "manual-0001", modelprobe.PelicanTask)
+	if err != nil || first.State != "running" {
+		t.Fatal("start failed", err)
+	}
+	<-entered
+	if c.Status().Active != 1 || c.Service.Status().Active != 0 {
+		t.Fatal("manual activity missing or added to automatic runner")
+	}
+	same, err := c.StartManualProbe(t.Context(), f.job.ID, "manual-0001", modelprobe.PelicanTask)
+	if err != nil || same.RequestID != first.RequestID {
+		t.Fatal("duplicate request not adopted", err)
+	}
+	if _, err = c.StartManualProbe(t.Context(), f.job.ID, "manual-0002", modelprobe.PelicanTask); !errors.Is(err, accountquality.ErrBusy) {
+		t.Fatal("overlapping request accepted", err)
+	}
+	lease, err := f.manager.ReserveAccountQuery(t.Context(), f.job.ID)
+	if lease != nil {
+		lease.Release()
+	}
+	if !errors.Is(err, jobs.ErrAccountQueryBusy) {
+		t.Fatal("manual request released its account before result", err)
+	}
+	close(release)
+	done := waitManual(t, c, f.job.ID)
+	if done.State != "success" || done.SVG != manualDrawing || done.NextAllowedAt == nil || calls.Load() != 1 || c.Status().Active != 0 {
+		t.Fatal("incorrect manual terminal record")
+	}
+	same, err = c.StartManualProbe(t.Context(), f.job.ID, "manual-0001", modelprobe.PelicanTask)
+	if err != nil || same.State != "success" || calls.Load() != 1 {
+		t.Fatal("completed duplicate replayed model request", err)
+	}
+	if _, err = c.StartManualProbe(t.Context(), f.job.ID, "manual-0002", modelprobe.PelicanTask); err == nil {
+		t.Fatal("manual cooldown bypassed")
+	}
+	rows, _ := c.Service.Snapshots([]string{f.job.ID})
+	if rows[f.job.ID].LastResult != nil || rows[f.job.ID].LastAttempt.Status != "never" {
+		t.Fatal("manual drawing overwrote automatic quality evidence")
 	}
 }
 func TestManualProbeCancellationShutdownAndSupersededResults(t *testing.T) {
 	for _, action := range []string{"cancel", "disabled", "shutdown", "superseded"} {
 		t.Run(action, func(t *testing.T) {
-			f, c := newQualityControllerFixture(t, jobs.AuthorizationMethodChatGPT)
+			f, c := newQualityControllerFixture(t)
 			c.StartManualProbes(t.Context())
 			enableQualityFixture(t, c, nil)
 			entered, release := make(chan struct{}), make(chan struct{})
@@ -200,7 +192,7 @@ func TestManualProbeCancellationShutdownAndSupersededResults(t *testing.T) {
 }
 
 func TestManualProbeContinuesBeyond128RequestsAndReleasesOlderDrawings(t *testing.T) {
-	f, c := newQualityControllerFixture(t, jobs.AuthorizationMethodChatGPT)
+	f, c := newQualityControllerFixture(t)
 	c.StartManualProbes(t.Context())
 	enableQualityFixture(t, c, nil)
 	calls := new(atomic.Int32)
@@ -241,7 +233,7 @@ func TestManualProbeContinuesBeyond128RequestsAndReleasesOlderDrawings(t *testin
 }
 
 func TestMovingAccountToTrashCancelsManualProbeAndHidesItsOutput(t *testing.T) {
-	f, c := newQualityControllerFixture(t, jobs.AuthorizationMethodChatGPT)
+	f, c := newQualityControllerFixture(t)
 	c.StartManualProbes(t.Context())
 	enableQualityFixture(t, c, nil)
 	entered := make(chan struct{})
@@ -273,7 +265,7 @@ func TestMovingAccountToTrashCancelsManualProbeAndHidesItsOutput(t *testing.T) {
 }
 
 func TestManualProbePanicFinalizesAndReleasesAccount(t *testing.T) {
-	f, c := newQualityControllerFixture(t, jobs.AuthorizationMethodChatGPT)
+	f, c := newQualityControllerFixture(t)
 	c.StartManualProbes(t.Context())
 	enableQualityFixture(t, c, nil)
 	var calls, closed atomic.Int32

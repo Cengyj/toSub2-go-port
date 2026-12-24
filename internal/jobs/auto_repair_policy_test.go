@@ -25,7 +25,7 @@ func autoRepairPolicyFixture(t *testing.T, plan string) (*Manager, *Job) {
 	m := NewManager(t.Context(), 1, st, nil)
 	m.SetCredentialStore(credentials.NewMemoryStore())
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
-	job, err := m.Submit(Spec{ID: "policy-account", Email: "policy@example.test", ImportOnly: true, Input: map[string]any{"password": "synthetic-password", "authorizationMethod": AuthorizationMethodBPS}})
+	job, err := m.Submit(Spec{ID: "policy-account", Email: "policy@example.test", ImportOnly: true, Input: map[string]any{"password": "synthetic-password", "authorizationMethod": AuthorizationMethodChatGPT}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,9 @@ func waitAutoRepairOutcome(t *testing.T, m *Manager, id, status string) *Job {
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		job, _ := m.Get(id)
-		if job != nil && job.OperationStatus == status {
+		// Transfer and restart checks need the worker's ownership to end.
+		// The visible result can precede release of the execution guard.
+		if job != nil && job.OperationStatus == status && !m.ActiveAccountOperation(id) {
 			return job
 		}
 		time.Sleep(time.Millisecond)
@@ -101,7 +103,7 @@ func TestAutoRepairExecutionRechecksCurrentPolicyAndPreservesAuthorization(t *te
 			m.SetRunner(func(context.Context, *Job, func(JobEvent)) error { runs.Add(1); return nil })
 			m.Start()
 			current := waitAutoRepairOutcome(t, m, job.ID, "skipped")
-			if runs.Load() != 0 || current.Status == StatusSucceeded || current.AutoRepairSkippedReason == "" || len(current.AutoRepairPendingAccountIDs) != 0 || current.AutoRepairBackend != "" || current.Attempts != queued.Attempts || !current.ResultSaved || current.AuthorizationMethod != AuthorizationMethodBPS {
+			if runs.Load() != 0 || current.Status == StatusSucceeded || current.AutoRepairSkippedReason == "" || len(current.AutoRepairPendingAccountIDs) != 0 || current.AutoRepairBackend != "" || current.Attempts != queued.Attempts || !current.ResultSaved || current.AuthorizationMethod != AuthorizationMethodChatGPT {
 				t.Fatal("policy skip executed or discarded historical authorization")
 			}
 			if current.AutoRepairQueuedPlanType != initialPlan || !reflect.DeepEqual(current.AutoRepairQueuedRemotePlanTypes, []string{"plus", "unknown"}) {
@@ -328,10 +330,30 @@ func TestAutoRepairTransferPauseAndPlanEvidenceSurviveRestore(t *testing.T) {
 	if _, err := m.QueueAutoRepair(job.ID, []int{11, 12}, "fixture-backend", "PLUS", "plus", "business", "untrusted-plan-value"); err != nil {
 		t.Fatal(err)
 	}
+	const reason = "当前套餐已排除，暂不回传"
+	// Force the interval between a successful local commit and release of
+	// the account. A transfer pause must not take effect in that interval.
+	var checked atomic.Bool
+	m.SetAutoRepairGuard(func(context.Context, string) (func(), error) {
+		return func() {
+			visible, ok := m.Get(job.ID)
+			if !ok || visible.OperationStatus != "succeeded" || !m.ActiveAccountOperation(job.ID) {
+				t.Error("did not observe the successful operation during cleanup")
+				return
+			}
+			if _, err := m.PauseAutoRepairTransfer(visible, reason); !errors.Is(err, ErrAutoRepairSuperseded) {
+				t.Error("pause reached a still-owned account", err)
+			}
+			checked.Store(true)
+		}, nil
+	})
 	m.SetRunner(func(context.Context, *Job, func(JobEvent)) error { return nil })
 	m.Start()
 	current := waitAutoRepairOutcome(t, m, job.ID, "succeeded")
-	paused, err := m.PauseAutoRepairTransfer(current, "当前套餐已排除，暂不回传")
+	if !checked.Load() || current.AutoRepairSkippedReason != "" {
+		t.Fatal("account was not released with its original transfer state")
+	}
+	paused, err := m.PauseAutoRepairTransfer(current, reason)
 	if err != nil {
 		t.Fatal(err)
 	}

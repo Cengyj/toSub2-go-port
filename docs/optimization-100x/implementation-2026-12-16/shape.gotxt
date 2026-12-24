@@ -1,0 +1,76 @@
+package replenish
+
+import (
+	"bytes"
+	"compress/flate"
+	"encoding/binary"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/klauspost/compress/s2"
+)
+
+func TestSyntheticIndexShape(t *testing.T) {
+	for _, n := range []int{8192, 10000, 16385, 32768} {
+		_, s := seedHistoryPaths(t, n)
+		if _, count, err := s.Runs("sub2api", "", 1, 15); err != nil || count != n {
+			t.Fatal("cannot seed index")
+		}
+		idx := s.history["sub2api"]
+		lex := ""
+		var descents int
+		w := new(runWalk)
+		if err := walkRunFiles(t.Context(), s.runDir("sub2api"), func(name []byte, v runVersion) error {
+			if string(name) < lex {
+				descents++
+			}
+			lex = string(name)
+			w.add(idx, 1, name, v)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		keys, err := w.lexicalKeys(t.Context(), idx)
+		if err != nil || len(keys) != n {
+			t.Fatal("rebuild", err)
+		}
+		slices.SortFunc(keys, func(a, b runSortKey) int { return a.position - b.position })
+		count := map[string][]byte{}
+		for _, rank := range idx.ranks {
+			count["rank"] = binary.LittleEndian.AppendUint16(count["rank"], rank)
+		}
+		count["head"] = idx.times
+		var last time.Time
+		for _, k := range keys {
+			count["varints"] = appendRunTime(count["varints"], last.Unix(), k.at)
+			last = k.at
+		}
+		if idx.large != nil && idx.large.byGroup != nil {
+			for _, data := range idx.large.byGroup {
+				count["groups"] = append(count["groups"], data...)
+			}
+		} else if idx.large != nil {
+			count["groups"] = idx.large.packed
+		}
+		t.Logf("SHAPE rows=%d native_descents=%d index_bytes=%d", n, descents, historyFootprint(t, idx))
+		for _, label := range []string{"rank", "head", "varints", "groups"} {
+			body := count[label]
+			if len(body) == 0 {
+				continue
+			}
+			var compressed bytes.Buffer
+			writer, err := flate.NewWriter(&compressed, flate.BestSpeed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := writer.Write(body); err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("SHAPE rows=%d stream=%s bytes=%d s2=%d flate=%d", n, label, len(body), len(s2.Encode(nil, body)), compressed.Len())
+		}
+	}
+}

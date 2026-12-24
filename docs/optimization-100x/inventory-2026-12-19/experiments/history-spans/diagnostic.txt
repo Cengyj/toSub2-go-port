@@ -1,0 +1,21 @@
+stable
+=== RUN   TestRunHistoryRangePages
+    run_ranges_test.go:153: PROBE actual=106 selected_retried=true
+    run_ranges_test.go:154: PROBE span=10 rank=97 edge_size=101 interior=false route_retried=false range_retried=true
+--- PASS: TestRunHistoryRangePages (0.52s)
+PASS
+ok  	tosub2-go-port/internal/replenish	0.891s
+fixed
+=== RUN   TestRunHistoryRangePages
+    run_ranges_test.go:153: PROBE actual=106 selected_retried=true
+    run_ranges_test.go:154: PROBE span=10 rank=97 edge_size=101 interior=false route_retried=false range_retried=true
+--- PASS: TestRunHistoryRangePages (0.47s)
+PASS
+ok  	tosub2-go-port/internal/replenish	0.841s
+extra
+=== RUN   TestRunHistoryRangePages
+    run_ranges_test.go:153: PROBE actual=106 selected_retried=true
+    run_ranges_test.go:154: PROBE span=10 rank=97 edge_size=101 interior=false route_retried=false range_retried=true
+--- PASS: TestRunHistoryRangePages (0.70s)
+PASS
+ok  	tosub2-go-port/internal/replenish	1.186s

@@ -1,0 +1,246 @@
+package console
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"runtime"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"tosub2-go-port/internal/credentials"
+	"tosub2-go-port/internal/settings"
+)
+
+// Keep the production JS/CSS intact. A fixture script sets the initial route,
+// drives the visible controls and sends one non-business completion receipt.
+func visitAssets(t *testing.T, config any) fstest.MapFS {
+	t.Helper()
+	files := fstest.MapFS{}
+	dist := os.DirFS(os.Getenv("VISIT_DIST"))
+	err := fs.WalkDir(dist, ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		if !d.Type().IsRegular() {
+			return fs.ErrInvalid
+		}
+		b, err := fs.ReadFile(dist, name)
+		if err == nil {
+			files[name] = &fstest.MapFile{Data: b}
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	driver, err := os.ReadFile(os.Getenv("VISIT_DRIVER"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files["__audit/driver.js"] = &fstest.MapFile{Data: driver}
+	data, err := json.Marshal(config)
+	if err != nil || bytes.Contains(data, []byte("'")) {
+		t.Fatal("bad synthetic input")
+	}
+	start := "<script type=\"module\""
+	index := files["index.html"]
+	if index == nil || bytes.Count(index.Data, []byte(start)) != 1 {
+		t.Fatal("unexpected production entry point")
+	}
+	prefix := "<script src=\"/__audit/driver.js\" data-fixture='" + string(data) + "'></script>\n"
+	index.Data = bytes.Replace(index.Data, []byte(start), []byte(prefix+start), 1)
+	return files
+}
+
+// Count actual writes to the socket-facing HTTP writer without recording
+// tokens, request parameters or response bodies. Do not buffer a second copy.
+type visitWriter struct {
+	http.ResponseWriter
+	status, bytes int
+	err           bool
+}
+
+func (w *visitWriter) WriteHeader(code int) {
+	if w.status == 0 {
+		w.status = code
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+func (w *visitWriter) Write(p []byte) (int, error) {
+	if w.status == 0 {
+		w.status = 200
+	}
+	n, err := w.ResponseWriter.Write(p)
+	w.bytes += n
+	w.err = w.err || err != nil
+	return n, err
+}
+
+func visitRoute(r *http.Request, item, query string) string {
+	p := r.URL.Path
+	if r.Method != "GET" || r.ContentLength != 0 {
+		return ""
+	}
+	switch p {
+	case "/":
+		return "html"
+	case "/__audit/driver.js":
+		return "driver"
+	case "/favicon.ico":
+		return "favicon"
+	case "/api/bootstrap", "/api/account-summary", "/api/jobs", "/api/account-insights/settings",
+		"/api/account-insights/status", "/api/account-insights", "/api/maintenance", "/api/pool-monitor",
+		"/api/account-trash/settings", "/api/account-trash", "/api/account-quality/settings", "/api/account-quality",
+		"/api/sub2api/monitor", "/api/cpa/settings", "/api/integration-settings/sms",
+		"/api/integration-settings/mail", "/api/integration-settings/proxy", "/api/integration-settings/sub2api":
+		return strings.TrimPrefix(p, "/api/")
+	case "/api/inventory/items":
+		q := r.URL.Query()
+		if q.Get("page") != "1" || q.Get("pageSize") != "25" || q.Get("state") != "" || q.Get("source") != "" || q.Get("batchId") != "" {
+			return ""
+		}
+		switch q.Get("q") {
+		case "":
+			return "stock"
+		case query:
+			return "search"
+		}
+	case "/api/inventory/items/" + item:
+		return "detail"
+	case "/api/inventory/automatic-target":
+		return "automatic"
+	case "/api/inventory/targets/cpa":
+		if r.URL.RawQuery == "" {
+			return "policy"
+		}
+	case "/api/inventory/runs":
+		q := r.URL.Query()
+		if q.Get("target") == "" && q.Get("operationId") == "" && q.Get("page") == "1" && q.Get("pageSize") == "15" {
+			return "runs"
+		}
+	}
+	if strings.HasPrefix(p, "/assets/index-") {
+		if strings.HasSuffix(p, ".js") {
+			return "app_js"
+		}
+		if strings.HasSuffix(p, ".css") {
+			return "app_css"
+		}
+	}
+	return ""
+}
+
+func runVisit(t *testing.T, s *Server, a *auditHTTPRemote, n int, id, email func(int) string, p credentials.StateProtector) {
+	t.Helper()
+	cycles := auditSamples(t)
+	if cycles < 1 || cycles > 20 || *uploadBrowser == "" {
+		t.Fatal("expected 1..20 cycles and isolated Chrome")
+	}
+	operations := make([]string, 15)
+	for i := range operations {
+		operations[i] = id(n - 1 - i)[:32]
+	}
+	item, query := id(n/2), email(n/2)
+	s.static = visitAssets(t, map[string]any{"n": n, "cycles": cycles, "itemId": item, "operations": operations})
+	s.integrationSettings = settings.New(s.cfg.OutputRoot, p)
+	handler := s.Handler()
+	var mu sync.Mutex
+	var receipt json.RawMessage
+	var events []map[string]any
+	done := make(chan struct{})
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+		if r.Method == "POST" && r.URL.Path == "/__audit/receipt" && r.Header.Get("Origin") == "http://"+r.Host && s.validRequestOrigin(r) {
+			mu.Lock()
+			defer mu.Unlock()
+			b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 128<<10))
+			if err != nil || receipt != nil || !json.Valid(b) {
+				t.Error("invalid or duplicate driver receipt")
+				w.WriteHeader(400)
+				return
+			}
+			receipt = b
+			w.WriteHeader(204)
+			close(done)
+			return
+		}
+		name := visitRoute(r, item, query)
+		api := strings.HasPrefix(r.URL.Path, "/api/")
+		if name == "" || api && name != "bootstrap" && (r.Header.Get("X-Console-Token") != s.token || r.URL.Query().Has("token")) {
+			t.Errorf("unexpected method, path or authorization: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(403)
+			return
+		}
+		writer := &visitWriter{ResponseWriter: w}
+		start := time.Now()
+		if name == "favicon" {
+			writer.WriteHeader(204)
+		} else {
+			handler.ServeHTTP(writer, r)
+		}
+		elapsed := time.Since(start).Nanoseconds()
+		canceled := r.Context().Err() != nil || writer.err
+		if api && writer.Header().Get("Cache-Control") != "no-store" ||
+			!canceled && writer.status != 200 && !(name == "favicon" && writer.status == 204) &&
+				!(writer.status == 304 && api && writer.bytes == 0 && r.Header.Get("If-None-Match") != "" && r.Header.Get("If-None-Match") == writer.Header().Get("ETag")) {
+			t.Errorf("unexpected HTTP result for %s: %d", name, writer.status)
+		}
+		mu.Lock()
+		events = append(events, map[string]any{"route": name, "api": api, "status": writer.status, "bytes": writer.bytes, "canceled": canceled, "handler_ns": elapsed})
+		mu.Unlock()
+	}))
+	s.cfg.Host = "127.0.0.1"
+	s.cfg.Port = srv.Listener.Addr().(*net.TCPAddr).Port
+	srv.Start()
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Duration(70+cycles*100)*time.Second)
+	defer cancel()
+	profile := t.TempDir()
+	var mem0, mem1 runtime.MemStats
+	var self0, self1, child0, child1 syscall.Rusage
+	usage := func(m *runtime.MemStats, self, child *syscall.Rusage) {
+		runtime.ReadMemStats(m)
+		if syscall.Getrusage(syscall.RUSAGE_SELF, self) != nil || syscall.Getrusage(syscall.RUSAGE_CHILDREN, child) != nil {
+			t.Fatal("process counters unavailable")
+		}
+	}
+	runtime.GC()
+	usage(&mem0, &self0, &child0)
+	report, err := runFrontendBrowserPaced(ctx, frontendBrowserPacedOptions{Executable: *uploadBrowser,
+		Profile: profile, URL: srv.URL + "/", RealTime: true, Terminal: done, Stdout: io.Discard, Stderr: io.Discard})
+	srv.Close()
+	usage(&mem1, &self1, &child1)
+	if err != nil || report.GrantedMS != 0 || report.ExpiredMS != 0 {
+		t.Fatal("browser execution", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if receipt == nil || a.observes.Load() != 0 || a.forbidden.Load() != 0 {
+		t.Fatal("no completion or unexpected remote calls")
+	}
+	cpu := func(v syscall.Rusage) int64 { return v.Utime.Nano() + v.Stime.Nano() }
+	scale := int64(1)
+	if runtime.GOOS == "linux" {
+		scale = 1024
+	}
+	raw, err := json.Marshal(map[string]any{"receipt": receipt, "requests": events, "remote_calls": 0, "browser_wall_ms": report.WallMS,
+		"go_cpu_ns": cpu(self1) - cpu(self0), "go_alloc_bytes": mem1.TotalAlloc - mem0.TotalAlloc, "go_allocations": mem1.Mallocs - mem0.Mallocs,
+		"go_gc": mem1.NumGC - mem0.NumGC, "go_maxrss_bytes": self1.Maxrss * scale,
+		"children_cpu_ns": cpu(child1) - cpu(child0), "children_maxrss_bytes": child1.Maxrss * scale})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Println("VISIT", string(raw))
+}

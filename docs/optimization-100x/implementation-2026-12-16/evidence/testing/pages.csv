@@ -1,0 +1,10 @@
+suite,package,test,top_pass,top_fail,top_skip,sub_pass,sub_fail,sub_skip,pkg_pass,pkg_fail,pkg_skip
+pages,*,*,8,0,0,63,0,0,1,0,0
+pages,internal/console,TestFrontendAccountCommandsInBrowser,1,0,0,12,0,0,0,0,0
+pages,internal/console,TestFrontendAccountReturnInBrowser,1,0,0,8,0,0,0,0,0
+pages,internal/console,TestFrontendAccountVisibilityInBrowser,1,0,0,8,0,0,0,0,0
+pages,internal/console,TestFrontendInventoryManualProgressInBrowser,1,0,0,2,0,0,0,0,0
+pages,internal/console,TestFrontendInventoryPolicyInBrowser,1,0,0,7,0,0,0,0,0
+pages,internal/console,TestFrontendInventoryProtocolInBrowser,1,0,0,22,0,0,0,0,0
+pages,internal/console,TestFrontendInventoryReimportInBrowser,1,0,0,0,0,0,0,0,0
+pages,internal/console,TestFrontendInventoryRemovalInBrowser,1,0,0,4,0,0,0,0,0

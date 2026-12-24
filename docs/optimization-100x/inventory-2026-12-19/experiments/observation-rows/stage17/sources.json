@@ -1,0 +1,15 @@
+{
+  "A": {
+    "internal/inventoryremote/types.go": "ec5f3a00e0b5ca20f5e80ea5c11fd2f2438ab1267af933a14b84fb4a896a6642",
+    "internal/replenish/service.go": "7f8a43445b235d45dafd728d829d0db555fa3054ee3d22b1639d8829db68ce14",
+    "internal/replenish/source.go": "863426cbd757a334073b034de0b344f8917fd59f4fa330cc5022f26088393f90"
+  },
+  "B": {
+    "internal/inventoryremote/types.go": "43e686804a4d004c89eb788e7f45a11f8f943440b8d8eb5b706383c0b02db674",
+    "internal/replenish/service.go": "14abff63864d54ec2676036ed1143d21511480440958a0867c9d1a28c2cc7cff",
+    "internal/replenish/source.go": "e9d2ed3f3142c253d36aa5bb2ae615ae74b58a3ec6bdf8b2a2157b3c01d41bcc"
+  },
+  "GOVERSION": "go1.27.4",
+  "GOARCH": "arm64",
+  "GOOS": "darwin"
+}

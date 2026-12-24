@@ -1,0 +1,120 @@
+status 200 us -1 ratios 1.066,0.994,1.284,1.028,0.970
+   calls_s 158.55622 -> 168.97772
+   scans 288 -> 288
+   responses_p50_ms 5.80275 -> 5.66575
+   responses_p95_ms 9.31092 -> 7.70204
+   responses_p99_ms 11.672 -> 9.54833
+   gaps_p50_ms  -> 
+   cpu_ms_call 6.35309 -> 5.96277
+   bytes_call 280479.61 -> 279972.94
+   allocs_call 465.528 -> 465.094
+status 200 us 0 ratios 2.104,2.321,1.815,2.343,2.002
+   calls_s 211.47123 -> 444.86992
+   scans 240 -> 95
+   responses_p50_ms 13.84821 -> 5.71925
+   responses_p95_ms 15.50642 -> 10.49921
+   responses_p99_ms 19.22858 -> 16.10342
+   gaps_p50_ms 0.00254 -> 0.00225
+   cpu_ms_call 6.31691 -> 2.73722
+   bytes_call 280732.63 -> 263569.27
+   allocs_call 465.621 -> 466.542
+status 200 us 200 ratios 0.942,0.996,0.891,0.937,0.954
+   calls_s 213.11092 -> 200.75588
+   scans 240 -> 240
+   responses_p50_ms 13.56092 -> 13.79204
+   responses_p95_ms 14.78196 -> 19.61338
+   responses_p99_ms 21.86267 -> 23.15704
+   gaps_p50_ms 0.22921 -> 0.2245
+   cpu_ms_call 6.04965 -> 6.39011
+   bytes_call 280360.43 -> 280176.57
+   allocs_call 465.458 -> 465.967
+status 200 us 2000 ratios 1.070,1.155,1.127,0.957,1.041
+   calls_s 189.14959 -> 202.36501
+   scans 240 -> 240
+   responses_p50_ms 11.54487 -> 10.34454
+   responses_p95_ms 14.99512 -> 14.16812
+   responses_p99_ms 17.77263 -> 15.71054
+   gaps_p50_ms 2.08871 -> 2.08633
+   cpu_ms_call 6.43392 -> 6.081
+   bytes_call 279846.63 -> 279810.23
+   allocs_call 465.538 -> 465.329
+status 200 us 5000 ratios 0.983,0.966,0.989,1.000,0.978
+   calls_s 176.64182 -> 173.65473
+   scans 240 -> 240
+   responses_p50_ms 5.57492 -> 5.86113
+   responses_p95_ms 9.51817 -> 9.83962
+   responses_p99_ms 11.77683 -> 11.653
+   gaps_p50_ms 5.20721 -> 5.24467
+   cpu_ms_call 5.96385 -> 6.08988
+   bytes_call 279846.17 -> 279864.7
+   allocs_call 465.413 -> 465.583
+status 200 us 15000 ratios 0.998,1.010,0.987,0.994,1.003
+   calls_s 78.66345 -> 78.53897
+   scans 240 -> 240
+   responses_p50_ms 6.28279 -> 6.21863
+   responses_p95_ms 8.20633 -> 9.08329
+   responses_p99_ms 9.9185 -> 10.67263
+   gaps_p50_ms 15.29854 -> 15.44754
+   cpu_ms_call 6.50248 -> 6.57365
+   bytes_call 279933.77 -> 281619.73
+   allocs_call 465.879 -> 466.829
+status 304 us -1 ratios 0.953,1.016,0.818,1.042,0.972
+   calls_s 182.43456 -> 173.9038
+   scans 288 -> 288
+   responses_p50_ms 5.29583 -> 5.39163
+   responses_p95_ms 6.40271 -> 7.39254
+   responses_p99_ms 7.79271 -> 8.19479
+   gaps_p50_ms  -> 
+   cpu_ms_call 5.48208 -> 5.74764
+   bytes_call 198658.67 -> 198161.61
+   allocs_call 324.441 -> 324.125
+status 304 us 0 ratios 1.963,1.654,2.341,2.009,1.951
+   calls_s 208.06813 -> 408.4282
+   scans 240 -> 113
+   responses_p50_ms 13.92367 -> 6.00779
+   responses_p95_ms 16.43225 -> 11.46171
+   responses_p99_ms 17.86225 -> 14.69379
+   gaps_p50_ms 0.00637 -> 0.0025
+   cpu_ms_call 6.30318 -> 3.04209
+   bytes_call 198110.27 -> 181057.9
+   allocs_call 324.562 -> 326.208
+status 304 us 200 ratios 1.004,1.012,1.010,0.992,1.002
+   calls_s 217.64609 -> 218.50497
+   scans 240 -> 240
+   responses_p50_ms 13.40454 -> 13.36058
+   responses_p95_ms 14.51329 -> 14.24088
+   responses_p99_ms 15.24046 -> 14.80404
+   gaps_p50_ms 0.23267 -> 0.23104
+   cpu_ms_call 5.88166 -> 5.86182
+   bytes_call 198167.13 -> 198211.2
+   allocs_call 325.175 -> 325.254
+status 304 us 2000 ratios 0.966,0.997,0.889,0.997,1.000
+   calls_s 206.50807 -> 199.54025
+   scans 240 -> 240
+   responses_p50_ms 10.22954 -> 10.19667
+   responses_p95_ms 12.37717 -> 17.44862
+   responses_p99_ms 20.10908 -> 21.45179
+   gaps_p50_ms 2.09013 -> 2.243
+   cpu_ms_call 5.90607 -> 6.1208
+   bytes_call 198175.8 -> 198185.67
+   allocs_call 325.271 -> 325.312
+status 304 us 5000 ratios 1.021,1.126,0.942,1.009,1.011
+   calls_s 183.1931 -> 186.97185
+   scans 240 -> 240
+   responses_p50_ms 5.33779 -> 5.27933
+   responses_p95_ms 8.74575 -> 6.67721
+   responses_p99_ms 12.19196 -> 11.02246
+   gaps_p50_ms 5.15533 -> 5.21379
+   cpu_ms_call 5.61142 -> 5.4442
+   bytes_call 198168.2 -> 198178.0
+   allocs_call 325.163 -> 325.183
+status 304 us 15000 ratios 0.995,1.012,0.969,0.996,1.006
+   calls_s 79.38352 -> 79.00587
+   scans 240 -> 240
+   responses_p50_ms 5.87796 -> 6.20038
+   responses_p95_ms 7.60837 -> 8.61579
+   responses_p99_ms 9.59821 -> 11.18846
+   gaps_p50_ms 15.77958 -> 15.49633
+   cpu_ms_call 6.10102 -> 6.37713
+   bytes_call 198164.33 -> 198164.07
+   allocs_call 325.154 -> 325.15

@@ -1,0 +1,52 @@
+File: profile.test
+Type: alloc_objects
+Time: 2026-12-19 20:58:34 UTC
+Showing nodes accounting for 2549465, 97.67% of 2610162 total
+Dropped 75 nodes (cum <= 13050)
+Showing top 45 nodes out of 102
+      flat  flat%   sum%        cum   cum%
+    921712 35.31% 35.31%     921712 35.31%  tosub2-go-port/internal/replenish.(*Service).refreshRunGroups
+    452798 17.35% 52.66%     452798 17.35%  internal/bytealg.MakeNoZero
+    307350 11.78% 64.44%     307350 11.78%  crypto/internal/fips140/sha256.New (inline)
+    155222  5.95% 70.38%     155222  5.95%  syscall.ByteSliceFromString
+    131093  5.02% 75.40%     131093  5.02%  os.newFile
+    103412  3.96% 79.37%     188916  7.24%  os.lstatNolog
+     86396  3.31% 82.68%      86396  3.31%  os.(*File).Stat
+     53254  2.04% 84.72%      53254  2.04%  slices.Clone[go.shape.[]string,go.shape.string] (inline)
+     43698  1.67% 86.39%     136371  5.22%  tosub2-go-port/internal/replenish.(*Service).runPath
+     43531  1.67% 88.06%      43531  1.67%  tosub2-go-port/internal/privatefile.readSized
+     38829  1.49% 89.55%     479026 18.35%  tosub2-go-port/internal/replenish.(*Service).loadRun (inline)
+     24577  0.94% 90.49%      37964  1.45%  tosub2-go-port/internal/replenish.(*Service).path (inline)
+     24384  0.93% 91.42%    2202168 84.37%  tosub2-go-port/internal/replenish.(*Service).withRunViews
+     17655  0.68% 92.10%      35866  1.37%  os.statNolog
+     16734  0.64% 92.74%      49506  1.90%  tosub2-go-port/internal/replenish.soakReads
+     16384  0.63% 93.37%      16384  0.63%  sync.(*WaitGroup).Go
+     15024  0.58% 93.94%      15024  0.58%  encoding/binary.littleEndian.AppendUint64 (inline)
+     12876  0.49% 94.44%      16388  0.63%  context.WithDeadlineCause
+     12289  0.47% 94.91%      17667  0.68%  fmt.Sprintf
+     12098  0.46% 95.37%     627169 24.03%  tosub2-go-port/internal/privatefile.WalkVersions
+      8192  0.31% 95.68%      14749  0.57%  tosub2-go-port/internal/inventory.(*Repository).itemPath (inline)
+      5462  0.21% 95.89%      20486  0.78%  tosub2-go-port/internal/replenish.(*runWalk).sign
+      5461  0.21% 96.10%      17271  0.66%  tosub2-go-port/internal/replenish.(*Service).inspectionReference
+      5137   0.2% 96.30%      75353  2.89%  tosub2-go-port/internal/inventory.(*Repository).scanDirectory
+      5044  0.19% 96.49%     227750  8.73%  tosub2-go-port/internal/inventory.(*Repository).List
+      4913  0.19% 96.68%      58167  2.23%  tosub2-go-port/internal/inventory.publicItems
+      4796  0.18% 96.86%    1434502 54.96%  tosub2-go-port/internal/replenish.(*Service).readRunPage
+      4096  0.16% 97.02%      72389  2.77%  tosub2-go-port/internal/inventory.(*Repository).checkPath
+      4096  0.16% 97.18%      17667  0.68%  tosub2-go-port/internal/replenish.soakID
+      2657   0.1% 97.28%     481683 18.45%  tosub2-go-port/internal/replenish.(*Service).loadRunPage
+      2380 0.091% 97.37%     704915 27.01%  tosub2-go-port/internal/replenish.(*Service).recentRun.func1
+      2342  0.09% 97.46%      21984  0.84%  tosub2-go-port/internal/replenish.(*Service).readPolicy
+      2240 0.086% 97.55%     775806 29.72%  tosub2-go-port/internal/replenish.(*Service).statusBase
+      1866 0.071% 97.62%      65342  2.50%  tosub2-go-port/internal/replenish.(*Service).readLatestCompletion
+      1467 0.056% 97.67%      13931  0.53%  tosub2-go-port/internal/replenish.globalRunPage
+         0     0% 97.67%      16388  0.63%  context.WithDeadline (inline)
+         0     0% 97.67%      16388  0.63%  context.WithTimeout
+         0     0% 97.67%     307350 11.78%  crypto/sha256.New (inline)
+         0     0% 97.67%      19248  0.74%  encoding/json/v2.Unmarshal
+         0     0% 97.67%      16839  0.65%  encoding/json/v2.unmarshalDecode
+         0     0% 97.67%     188916  7.24%  os.Lstat
+         0     0% 97.67%      45060  1.73%  os.NewFile (inline)
+         0     0% 97.67%     121150  4.64%  os.Open
+         0     0% 97.67%     137540  5.27%  os.OpenFile
+         0     0% 97.67%      35866  1.37%  os.Stat

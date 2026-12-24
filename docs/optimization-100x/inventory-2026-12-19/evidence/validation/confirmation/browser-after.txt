@@ -1,0 +1,8 @@
+--- PASS: TestFrontendInventoryPolicyInBrowser (24.67s)
+    --- PASS: TestFrontendInventoryPolicyInBrowser/1440/light (5.04s)
+    --- PASS: TestFrontendInventoryPolicyInBrowser/1280/white (4.97s)
+    --- PASS: TestFrontendInventoryPolicyInBrowser/390/dark (5.02s)
+    --- PASS: TestFrontendInventoryPolicyInBrowser/320/light (5.19s)
+    --- PASS: TestFrontendInventoryPolicyInBrowser/remote-deletion-reload (1.55s)
+    --- PASS: TestFrontendInventoryPolicyInBrowser/remote-deletion-reload-unreadable-policy (1.60s)
+    --- PASS: TestFrontendInventoryPolicyInBrowser/switch-target-during-inspection (1.25s)

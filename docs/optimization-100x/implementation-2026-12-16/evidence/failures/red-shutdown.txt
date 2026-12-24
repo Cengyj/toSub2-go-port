@@ -1,0 +1,23 @@
+=== RUN   TestMetadataCommitExpiryOwnsFailureClassification
+=== RUN   TestMetadataCommitExpiryOwnsFailureClassification/before
+    metadata_outcome_test.go:243: wrong receipt stage=true, cause=false
+=== RUN   TestMetadataCommitExpiryOwnsFailureClassification/store
+    metadata_outcome_test.go:243: wrong receipt stage=true, cause=false
+=== RUN   TestMetadataCommitExpiryOwnsFailureClassification/private
+    metadata_outcome_test.go:243: wrong receipt stage=false, cause=false
+    metadata_outcome_test.go:250: replacement visibility mismatch
+    metadata_outcome_test.go:253: explicit retry did not get its own receipt <nil> 2
+--- FAIL: TestMetadataCommitExpiryOwnsFailureClassification (0.11s)
+    --- FAIL: TestMetadataCommitExpiryOwnsFailureClassification/before (0.04s)
+    --- FAIL: TestMetadataCommitExpiryOwnsFailureClassification/store (0.04s)
+    --- FAIL: TestMetadataCommitExpiryOwnsFailureClassification/private (0.03s)
+=== RUN   TestShutdownTimeoutKeepsFailureDuringDrain
+    metadata_outcome_test.go:295: timeout discarded an intervening commit failure context canceled
+--- FAIL: TestShutdownTimeoutKeepsFailureDuringDrain (0.01s)
+=== RUN   TestShutdownDrainsInFlightLocalDiscovery
+    metadata_outcome_test.go:343: shutdown claimed completion with an outstanding import <nil>
+    metadata_outcome_test.go:347: manager signaled drain before discovery released its reservation
+--- FAIL: TestShutdownDrainsInFlightLocalDiscovery (0.04s)
+FAIL
+FAIL	tosub2-go-port/internal/jobs	0.554s
+FAIL

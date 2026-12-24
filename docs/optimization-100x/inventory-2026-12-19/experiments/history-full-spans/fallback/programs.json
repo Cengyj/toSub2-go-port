@@ -1,0 +1,36 @@
+{
+  "single": {
+    "binary": "328317c5887a0f81b0fc729935077945a9e66363dd6fb7d8f792adf3d2ffd532",
+    "files": {
+      "run_append.go": "5ca624dffcc006964b4a67ced1330c6dd3a2e485b5f742d21bd17689786461bf",
+      "run_merge.go": "5dafd4b6f91d5c841c715f1b7a2fcc6ab67bb9822c541dccad1cd1d84ab7c030",
+      "run_order.go": "d827a67c23491d19194d81c0983d723b89d17c20d466004b82ced1c9077927c1",
+      "run_ranges.go": "1757f40fa835d873fff28f172235d4ed780326e432177c61bbcba211741c8f5c",
+      "run_ranges_test.go": "5afea1d1d4a9406830f735d74d3010bf9242e8ef69e064818c7fdb2cbf5c520b",
+      "storage.go": "7f6090a45a109b6fe9761e7d38f3c355709be25b7244fb72f99188a38977eea4",
+      "zz_audit_first_stream_overflow_test.go": "129b839ddd94c9b07039b20e6848fc82c7a0eb32d55292f468d2f79412e14bae"
+    }
+  },
+  "spans": {
+    "binary": "c7ba0277770eb21e05edd749f93b65d0642ce17d62b0de2071647d617859f973",
+    "files": {
+      "run_append.go": "5ca624dffcc006964b4a67ced1330c6dd3a2e485b5f742d21bd17689786461bf",
+      "run_order.go": "0e17708eacbb06b9e22f2c13ace825962cad665fdf0d0e606cb5743eabd0cce5",
+      "run_ranges.go": "f580a27a8e26cacd363d30702ee76b08052b5e8624a6c9b650fb1dc0722e3183",
+      "run_ranges_test.go": "5afea1d1d4a9406830f735d74d3010bf9242e8ef69e064818c7fdb2cbf5c520b",
+      "storage.go": "7f6090a45a109b6fe9761e7d38f3c355709be25b7244fb72f99188a38977eea4",
+      "zz_audit_first_stream_overflow_test.go": "129b839ddd94c9b07039b20e6848fc82c7a0eb32d55292f468d2f79412e14bae"
+    }
+  },
+  "sparse": {
+    "binary": "42f3afcdaa2d3e84d624c4ad0b644f3254ef347a68c9d963d9e95917ec7f5c23",
+    "files": {
+      "run_append.go": "5ca624dffcc006964b4a67ced1330c6dd3a2e485b5f742d21bd17689786461bf",
+      "run_order.go": "0e17708eacbb06b9e22f2c13ace825962cad665fdf0d0e606cb5743eabd0cce5",
+      "run_ranges.go": "bc15af60b244d3cbb575aa26081020911404cdeff3aafbe3c7c16734f7226a85",
+      "run_ranges_test.go": "5afea1d1d4a9406830f735d74d3010bf9242e8ef69e064818c7fdb2cbf5c520b",
+      "storage.go": "7f6090a45a109b6fe9761e7d38f3c355709be25b7244fb72f99188a38977eea4",
+      "zz_audit_first_stream_overflow_test.go": "129b839ddd94c9b07039b20e6848fc82c7a0eb32d55292f468d2f79412e14bae"
+    }
+  }
+}

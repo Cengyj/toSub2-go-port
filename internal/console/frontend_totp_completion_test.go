@@ -2,18 +2,20 @@ package console
 
 import "testing"
 
-func TestFrontendOAuthLocalCompletionKeepsGrantMethodAndOmitsRemoteOptions(t *testing.T) {
-	vm := frontendAppVM(t)
+func TestFrontendOAuthLocalCompletionOmitsRemoteOptions(t *testing.T) {
+	// The issued grant below is a verified account projection. This case
+	// exercises local command and receipt composition, rather than polling.
+	vm := frontendAppCommandVM(t)
 	frontendPollingRun(t, vm, `
 var tree=prepareBatch(),handlerErrors=[];
-var job={id:"issued-grant",email:"issued@synthetic.invalid",status:"resume_available",operationStatus:"interrupted",authorizationMethod:"bps",canResume:true,canRetry:true};
+var job={id:"issued-grant",email:"issued@synthetic.invalid",status:"resume_available",operationStatus:"interrupted",authorizationMethod:"chatgpt",canResume:true,canRetry:true};
 appState.setJobs([job]);appState.setJobSelectionIndex([job]);appState.setSelectedJobIds(new Set());tree=render();
 findMatching(tree,node=>node.type==="JobRow"&&node.props.job.id===job.id).props.onAuthorize("retry");
-var dialog=find(render(),"ReloginActionDialog");assert(dialog&&dialog.props.action.lockedMethod,"issued grant offered a fresh authorization dialog");
-dialog.props.onSubmit({authorizationMethod:"chatgpt",uploadAfterRelogin:true}).catch(error=>handlerErrors.push(error));
+var dialog=find(render(),"ReloginActionDialog");assert(dialog&&dialog.props.action.localCompletion,"issued grant offered a fresh authorization dialog");
+dialog.props.onSubmit({uploadAfterRelogin:true}).catch(error=>handlerErrors.push(error));
 `)
 	frontendPollingRun(t, vm, `
-assert(requests.length===1&&requests[0].url==="/api/jobs/issued-grant/retry"&&requests[0].options.body==='{"authorizationMethod":"bps"}',"local save changed method, proxy, or remote workflow options");
+assert(requests.length===1&&requests[0].url==="/api/jobs/issued-grant/retry"&&requests[0].options.body==="{}","local save changed method, proxy, or remote workflow options");
 requests[0].resolve({ok:true,status:200,json:async()=>({ok:true,job})});
 `)
 	frontendPollingRun(t, vm, `
@@ -23,7 +25,9 @@ assert(content(render()).includes("已提交本地授权保存")&&content(render
 }
 
 func TestFrontendTOTPCompletionUsesOnlyLocalRoute(t *testing.T) {
-	vm := frontendAppVM(t)
+	// Preload verified local-completion evidence; keep the real action and
+	// receipt handlers responsible for the narrow route and empty request body.
+	vm := frontendAppCommandVM(t)
 	frontendPollingRun(t, vm, `
 var tree=prepareBatch(),handlerErrors=[];
 var job={id:"confirmed",email:"confirmed@synthetic.invalid",status:"failed",operationStatus:"failed",totpCompletionPending:true,canCompleteTotp:true,canResetTotp:false};
@@ -52,7 +56,7 @@ button.props.onClick();assert(called[0]===true&&called[1]===true,"completion did
 hookSlots=[];hookCursor=0;
 tree=RepairUI.TotpActionDialog({action:{completeTotp:true,resetTotp:true,email:job.email},logoutAvailable:true,reloginAvailable:true,uploadAvailable:true,uploadConfigured:true,onSubmit(value){submitted=value;return Promise.resolve()},onClose(){}});
 assert(content(tree).includes("完成本地保存")&&content(tree).includes("本次激活证据")&&content(tree).includes("不连接远端"),"completion boundary missing");
-assert(!findMatching(tree,node=>typeof node.type==="function"&&["TotpWorkflowOption","AuthorizationMethodPicker"].includes(node.type.name)),"completion retained remote followup options");
+assert(!findMatching(tree,node=>typeof node.type==="function"&&node.type.name==="TotpWorkflowOption"),"completion retained remote followup options");
 find(tree,"form").props.onSubmit({preventDefault(){}});assert(JSON.stringify(submitted)==="{}","completion dialog submitted remote options");
 hookSlots=[];hookCursor=0;
 const unknown={...job,totpCompletionPending:false,canCompleteTotp:false,totpRecoveryPending:true,totpCredentialInvalidated:true};

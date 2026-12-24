@@ -17,7 +17,7 @@ func TestFreshLoginIgnoresLegacyFilesAndNeverProbesCookies(t *testing.T) {
 	h := newRecoveryHarness(t)
 	root := filepath.Dir(h.flow.Options.OutputPath)
 	oldPath := filepath.Join(root, "login-checkpoint.json")
-	old := []byte(`{"authorization_method":"bps","stage":"callback_ready","cookies":[{"name":"old-auth","value":"OLD-COOKIE-CANARY"}],"oauth":{"codeVerifier":"OLD-PKCE-CANARY","callbackUrl":"https://old.invalid/?code=old"}}`)
+	old := []byte(`{"authorization_method":"chatgpt","stage":"callback_ready","cookies":[{"name":"old-auth","value":"OLD-COOKIE-CANARY"}],"oauth":{"codeVerifier":"OLD-PKCE-CANARY","callbackUrl":"https://old.invalid/?code=old"}}`)
 	if err := os.WriteFile(oldPath, old, 0600); err != nil {
 		t.Fatal(err)
 	}

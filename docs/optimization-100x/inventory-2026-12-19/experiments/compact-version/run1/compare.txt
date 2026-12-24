@@ -1,0 +1,56 @@
+round 1 A
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/inventory
+cpu: Apple M6
+BenchmarkProjectionVersionComparison-4   	135585537	         2.658 ns/op	       0 B/op	       0 allocs/op
+PASS
+round 1 B
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/inventory
+cpu: Apple M6
+BenchmarkProjectionVersionComparison-4   	58534204	         6.174 ns/op	       0 B/op	       0 allocs/op
+PASS
+round 2 B
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/inventory
+cpu: Apple M6
+BenchmarkProjectionVersionComparison-4   	57671133	         6.265 ns/op	       0 B/op	       0 allocs/op
+PASS
+round 2 A
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/inventory
+cpu: Apple M6
+BenchmarkProjectionVersionComparison-4   	134787687	         2.668 ns/op	       0 B/op	       0 allocs/op
+PASS
+round 3 A
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/inventory
+cpu: Apple M6
+BenchmarkProjectionVersionComparison-4   	135488605	         2.650 ns/op	       0 B/op	       0 allocs/op
+PASS
+round 3 B
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/inventory
+cpu: Apple M6
+BenchmarkProjectionVersionComparison-4   	58577065	         6.199 ns/op	       0 B/op	       0 allocs/op
+PASS
+round 4 B
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/inventory
+cpu: Apple M6
+BenchmarkProjectionVersionComparison-4   	57442606	         6.277 ns/op	       0 B/op	       0 allocs/op
+PASS
+round 4 A
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/inventory
+cpu: Apple M6
+BenchmarkProjectionVersionComparison-4   	135026308	         2.666 ns/op	       0 B/op	       0 allocs/op
+PASS

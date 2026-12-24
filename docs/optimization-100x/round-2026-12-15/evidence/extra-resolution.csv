@@ -1,0 +1,16 @@
+suite,scenario,metric,old_rounds,new_rounds,old_samples,new_samples,old_min,old_median,old_max,new_min,new_median,new_max,ratio,pairs_worse_5pct
+chrome,Chrome/AccountParse,p50-us,7,7,280,280,530,565,645,545,570,650,0.99122807,3
+chrome,Chrome/AccountParse,p95-us,7,7,280,280,665,710,775,680,710,740,1,1
+chrome,Chrome/Accounts,p50-us,7,7,280,280,10610,11250,11755,8075,8295,8565,1.3562387,0
+chrome,Chrome/Accounts,p95-us,7,7,280,280,11045,12315,13335,10200,10790,11140,1.14133457,0
+chrome,Chrome/Accounts,response-B,7,7,7,7,626236,626236,626236,626236,626236,626236,1,0
+chrome,Chrome/History,p50-us,7,7,280,280,182915,199070,199625,15995,16150,16200,12.3263158,0
+chrome,Chrome/History,p95-us,7,7,280,280,200025,215980,249050,16690,17125,17275,12.6119708,0
+chrome,Chrome/History,response-B,7,7,7,7,4601,4601,4601,4601,4601,4601,1,0
+chrome,Chrome/History/cold,elapsed-us,7,7,7,7,239860,242400,256985,243885,257785,273800,0.940318482,3
+chrome,Chrome/Parse,p50-us,7,7,280,280,70,70,75,60,65,70,1.07692308,0
+chrome,Chrome/Parse,p95-us,7,7,280,280,80,90,100,70,75,90,1.2,1
+chrome,Chrome/Render,p50-us,7,7,280,280,2090,2115,2215,1970,2020,2065,1.0470297,0
+chrome,Chrome/Render,p95-us,7,7,280,280,2355,2430,2630,2260,2335,2420,1.04068522,0
+chrome,Chrome/Select,p50-us,7,7,280,280,1465,1665,1760,1470,1610,1690,1.03416149,0
+chrome,Chrome/Select,p95-us,7,7,280,280,1700,1865,2030,1700,1850,2135,1.00810811,2

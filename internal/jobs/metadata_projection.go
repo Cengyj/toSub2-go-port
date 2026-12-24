@@ -1,10 +1,17 @@
 package jobs
 
 import (
+	"bytes"
+	"encoding/json"
+	"hash/crc32"
 	"reflect"
 	"slices"
 
+	"github.com/klauspost/compress/s2"
+
 	"tosub2-go-port/internal/logging"
+	"tosub2-go-port/internal/privatefile"
+	"tosub2-go-port/internal/store"
 )
 
 // metadataProjectionCache caches only the derivation of a record, never a
@@ -16,21 +23,77 @@ import (
 type metadataProjectionCache struct {
 	current  map[string]metadataProjection
 	previous map[string]metadataProjection
+	compare  *Job // shared only by the sequential projection of one document, empty between rows
+	// The owner list is reusable only after an independent complete read
+	// of this file. begin always clears that proof, even on an identical save.
+	ownersVerified *privatefile.Version
 }
 
 type metadataProjection struct {
-	source  *Job
-	secrets []string
-	value   map[string]any
+	source         *Job
+	secrets        []string
+	value          map[string]any // retained only for trash, which is encoded as one array
+	encoded        metadataBlock  // complete, indented, sanitized active record
+	logs, messages []string
 }
 
 func (c metadataProjectionCache) begin(capacity int) metadataProjectionCache {
-	return metadataProjectionCache{current: make(map[string]metadataProjection, capacity), previous: c.current}
+	return metadataProjectionCache{current: make(map[string]metadataProjection, capacity), previous: c.current, compare: new(Job)}
 }
 
 func (c metadataProjectionCache) job(job *Job) map[string]any {
+	return c.project(job, false).value
+}
+
+// Store one representation per retained record. Moving into or out of trash
+// changes its nesting, so rebuild that record from the same projection.
+func (c metadataProjectionCache) encodedJob(job *Job) (metadataBlock, error) {
+	p := c.project(job, true)
+	if p.encoded.data != nil {
+		return p.encoded, nil
+	}
+	raw, err := json.MarshalIndent(p.value, "    ", "  ")
+	if err != nil {
+		return metadataBlock{}, err
+	}
+	if int64(len(raw)) > MetadataJSONLimit {
+		return metadataBlock{}, store.ErrJSONTooLarge
+	}
+	// Encode reserves as much space as the uncompressed input. Keep only
+	// the compressed bytes, never the scratch buffer or a second full map.
+	p.encoded = metadataBlock{bytes.Clone(s2.Encode(nil, raw)), len(raw), crc32.ChecksumIEEE(raw)}
+	p.value = nil
+	if job != nil {
+		c.current[job.ID] = p
+	}
+	return p.encoded, nil
+}
+
+// Logs dominate a warm comparison. Let DeepEqual skip their backing
+// arrays only after typed equality, preserving nil vs empty and checking
+// every other field. Distinct diagnostic pointers or time locations still
+// get value comparison. Only the by-value candidate is ever modified.
+func (c metadataProjectionCache) sameSource(prior *Job, candidate Job) bool {
+	if prior == nil || (prior.Logs == nil) != (candidate.Logs == nil) ||
+		(prior.LogEntries == nil) != (candidate.LogEntries == nil) || !slices.Equal(prior.Logs, candidate.Logs) {
+		return false
+	}
+	candidate.Logs = prior.Logs
+	if slices.Equal(prior.LogEntries, candidate.LogEntries) {
+		candidate.LogEntries = prior.LogEntries
+	}
+	// Passing a fresh Job to reflect would put it on the heap once per
+	// account. The owner processes the rows serially under the manager
+	// lock. Clear the comparison copy before returning either outcome.
+	*c.compare = candidate
+	equal := reflect.DeepEqual(prior, c.compare)
+	*c.compare = Job{}
+	return equal
+}
+
+func (c metadataProjectionCache) project(job *Job, encoded bool) metadataProjection {
 	if job == nil {
-		return jobMetadata(nil)
+		return metadataProjection{value: jobMetadata(nil)}
 	}
 	source := *job
 	// These private fields affect projection only through known-secret
@@ -40,9 +103,9 @@ func (c metadataProjectionCache) job(job *Job) map[string]any {
 	source.MailAPIURL, source.TOTPSetupSecret, source.TOTPSetupURI = "", "", ""
 	known := jobKnownSecrets(job)
 	prior, exists := c.previous[job.ID]
-	if exists && slices.Equal(prior.secrets, known) && reflect.DeepEqual(prior.source, &source) {
+	if exists && (prior.encoded.data != nil) == encoded && slices.Equal(prior.secrets, known) && c.sameSource(prior.source, source) {
 		c.current[job.ID] = prior
-		return prior.value
+		return prior
 	}
 	snapshot := cloneJob(&source)
 	// Diagnostics carry a few pointer fields. Safe returns their detached
@@ -64,8 +127,16 @@ func (c metadataProjectionCache) job(job *Job) map[string]any {
 	// public projection. Do not let future in-place receipt changes mutate the
 	// cached document or its source snapshot.
 	value["totp_intent_receipts"] = snapshot.TOTPIntentReceipts
-	c.current[job.ID] = metadataProjection{source: snapshot, secrets: known, value: value}
-	return value
+	p := metadataProjection{source: snapshot, secrets: known, value: value}
+	p.logs, _ = value["logs"].([]string)
+	if entries, ok := value["log_entries"].([]LogEntry); ok {
+		p.messages = make([]string, len(entries))
+		for i := range entries {
+			p.messages[i] = entries[i].Message
+		}
+	}
+	c.current[job.ID] = p
+	return p
 }
 
 const metadataLogProjectionEntries = 512
@@ -82,14 +153,14 @@ func newMetadataLogProjection(prior metadataProjection, reuse bool, secrets []st
 	if !reuse {
 		return p
 	}
-	if saved, ok := prior.value["logs"].([]string); ok && len(saved) == len(prior.source.Logs) {
+	if len(prior.logs) == len(prior.source.Logs) {
 		for i, raw := range prior.source.Logs {
-			p.remember(raw, saved[i])
+			p.remember(raw, prior.logs[i])
 		}
 	}
-	if saved, ok := prior.value["log_entries"].([]LogEntry); ok && len(saved) == len(prior.source.LogEntries) {
+	if len(prior.messages) == len(prior.source.LogEntries) {
 		for i, entry := range prior.source.LogEntries {
-			p.remember(entry.Message, saved[i].Message)
+			p.remember(entry.Message, prior.messages[i])
 		}
 	}
 	return p
@@ -117,5 +188,9 @@ func (c metadataProjectionCache) trash(entry *TrashEntry) map[string]any {
 	for _, job := range entry.Jobs {
 		records = append(records, c.job(job))
 	}
-	return map[string]any{"id": entry.ID, "email": entry.Email, "deletedAt": entry.DeletedAt, "purgeStartedAt": entry.PurgeStartedAt, "state": entry.State, "lastError": entry.LastError, "jobs": records}
+	value := map[string]any{"id": entry.ID, "email": entry.Email, "deletedAt": entry.DeletedAt, "purgeStartedAt": entry.PurgeStartedAt, "state": entry.State, "lastError": entry.LastError, "jobs": records}
+	if len(entry.directoryReview) != 0 {
+		value["purgeDirectoryReview"] = entry.directoryReview
+	}
+	return value
 }

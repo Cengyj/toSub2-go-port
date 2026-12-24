@@ -21,11 +21,9 @@ func TestStreamAcceptsSSEByteOrderMarkAndLineEndings(t *testing.T) {
 			if bom {
 				body = append([]byte{0xef, 0xbb, 0xbf}, body...)
 			}
-			for _, nativeBPS := range []bool{false, true} {
-				answer, err := parseStreamWithPolicy(body, "synthetic-model", nativeBPS)
-				if err != nil || answer != "21" {
-					t.Fatalf("valid SSE encoding rejected: ending=%q bom=%t bps=%t err=%v", ending, bom, nativeBPS, err)
-				}
+			answer, err := parseStream(body, "synthetic-model")
+			if err != nil || answer != "21" {
+				t.Fatalf("valid SSE encoding rejected: ending=%q bom=%t err=%v", ending, bom, err)
 			}
 		}
 	}

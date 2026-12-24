@@ -1,9 +1,11 @@
 package console
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"math"
 	"os"
@@ -18,6 +20,16 @@ import (
 	"tosub2-go-port/internal/privatefile"
 	"tosub2-go-port/internal/sub2api"
 )
+
+// Keep exact JSON integers through the existing request checks. In particular,
+// a fractional group ID must not round to an integer before ParseGroupIDs.
+type monitorConnectionRequest sub2APIRequest
+
+func (request *monitorConnectionRequest) UnmarshalJSON(data []byte) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	return decoder.Decode((*sub2APIRequest)(request))
+}
 
 func (s *Server) monitorFile() string {
 	if s.cfg.OutputRoot == "" {
@@ -34,7 +46,7 @@ func monitorCredentialID(base string) string {
 // both references after an uncertain commit; neither authorizes remote replay.
 func (s *Server) saveMonitorKey(ctx context.Context, base, key string) (string, error) {
 	if s.monitorVault == nil {
-		return "", errors.New("Sub2API API key secure credential service is unavailable")
+		return "", errors.New("Sub2API API key local credential store is unavailable")
 	}
 	nonce := make([]byte, 16)
 	if _, err := rand.Read(nonce); err != nil {
@@ -45,11 +57,11 @@ func (s *Server) saveMonitorKey(ctx context.Context, base, key string) (string, 
 	defer cancel()
 	expected := credentials.Credentials{Password: key}
 	if err := credentials.SaveContext(credentialCtx, s.monitorVault, reference, expected); err != nil {
-		return "", errors.New("Sub2API API key could not be saved by the secure credential service")
+		return "", errors.New("Sub2API API key could not be saved by the local credential store")
 	}
 	actual, err := credentials.LoadContext(credentialCtx, s.monitorVault, reference)
 	if err != nil || !credentials.EqualReadback(actual, expected) {
-		return "", errors.New("Sub2API API key could not be verified in the secure credential service")
+		return "", errors.New("Sub2API API key could not be verified in the local credential store")
 	}
 	return reference, nil
 }
@@ -60,6 +72,9 @@ func (s *Server) initializeMonitor() {
 	s.monitorKeyPersistent, s.monitorUncertain = false, false
 	s.monitorKeyError = ""
 	s.inventorySub2Ref = ""
+	s.sub2Connection, s.sub2RepairDigest = nil, nil
+	source, sourceErr := os.Lstat(s.monitorFile())
+	s.sub2ConnectionOnDisk = source != nil
 	if s.cfg.OutputRoot != "" && s.monitorVault == nil {
 		if vault, err := credentials.NewSecureFileStore(filepath.Join(s.cfg.OutputRoot, "credentials")); err == nil {
 			s.monitorVault = vault
@@ -72,13 +87,16 @@ func (s *Server) initializeMonitor() {
 	}, sub2api.MonitorHooks{}, s.monitorFile())
 	saved := s.monitor.Configuration()
 	cfg := sub2api.Config{BaseURL: saved.BaseURL, GroupIDs: saved.GroupIDs, ExcludedPlanTypes: saved.ExcludedPlanTypes, CodexFingerprintMode: saved.CodexFingerprintMode, OpenAIRequestTimezone: saved.OpenAIRequestTimezone}
-	if s.monitor.LoadError() != nil {
+	loadFailed := s.monitor.LoadError() != nil
+	if loadFailed || s.monitor.NeedsCredentialMigration() {
+		s.sub2RepairDigest = sub2RepairFileDigest(s.monitorFile(), source)
+	}
+	if loadFailed {
 		s.monitorConfig, s.monitorUncertain = cfg, true
 		return
 	}
 	enabled := saved.Enabled
-	_, err := os.Stat(s.monitorFile())
-	if os.IsNotExist(err) || s.monitorFile() == "" {
+	if os.IsNotExist(sourceErr) || s.monitorFile() == "" {
 		cfg.BaseURL = strings.TrimSpace(os.Getenv("SUB2API_BASE_URL"))
 		enabled = cfg.BaseURL != "" && strings.TrimSpace(os.Getenv("SUB2API_ADMIN_API_KEY")) != ""
 	}
@@ -95,11 +113,11 @@ func (s *Server) initializeMonitor() {
 				s.monitorKeyPersistent = true
 				s.inventorySub2Ref = saved.CredentialRef
 			} else if saved.CredentialRef != "" {
-				loadWarning = "Sub2API 管理密钥无法读取，原配置引用保留；请恢复安全存储或重新保存连接配置"
+				loadWarning = "Sub2API 管理密钥无法读取，原配置引用保留；请恢复本地存储或重新保存连接配置"
 			}
 		}
 	} else if saved.CredentialRef != "" {
-		loadWarning = "Sub2API 管理密钥的安全存储不可用，原配置引用保留"
+		loadWarning = "Sub2API 管理密钥的本地存储不可用，原配置引用保留"
 	}
 	if key := strings.TrimSpace(os.Getenv("SUB2API_ADMIN_API_KEY")); key != "" {
 		if cfg.APIKey != key {
@@ -124,12 +142,20 @@ func (s *Server) initializeMonitor() {
 	}
 	migrationWarning := ""
 	if legacyKey != "" {
-		if reference, err := s.saveMonitorKey(context.Background(), cfg.BaseURL, cfg.APIKey); err == nil {
+		release, err := s.holdPoolConnectionWriter()
+		if err == nil {
+			defer release()
+		}
+		var reference string
+		if err == nil && s.sub2RepairSourceCurrent() {
+			reference, err = s.saveMonitorKey(context.Background(), cfg.BaseURL, cfg.APIKey)
+		}
+		if err == nil && reference != "" {
 			saved.Version, saved.CredentialRef = 2, reference
 			s.monitorKeyPersistent = true
 			s.inventorySub2Ref = reference
 		} else {
-			migrationWarning = "旧监控 API Key 尚未确认迁入安全存储，原文件已保留；自动巡检暂停，请恢复安全存储后重新保存连接配置"
+			migrationWarning = "旧监控 API Key 尚未确认迁入本地存储，原文件已保留；自动巡检暂停，请核对维护状态及本地存储后重新保存连接配置"
 			s.monitorUncertain = true
 		}
 	}
@@ -137,9 +163,10 @@ func (s *Server) initializeMonitor() {
 	// Persisted enabled state is preserved when credentials are unavailable;
 	// checks report the missing key without performing unauthenticated requests.
 	if cfg.APIKey == "" {
-		if loadWarning != "" {
-			s.monitor.SetOperationalError(loadWarning)
-		}
+		// Credential availability is local to this process. Persisting a
+		// diagnostic here would replace the shared connection and history
+		// just because this instance could not open the vault.
+		s.monitorKeyError = loadWarning
 		return
 	}
 	mc := saved
@@ -148,13 +175,11 @@ func (s *Server) initializeMonitor() {
 	mc.Interval = monitorDuration("SUB2API_MONITOR_INTERVAL_MS", 5*time.Minute, time.Second)
 	mc.Cooldown = monitorDuration("SUB2API_AUTO_REPAIR_COOLDOWN_MS", 5*time.Minute, 0)
 	mc.CooldownConfigured = true
-	configure := s.monitor.Configure
-	// A restored v2 record already has its durable credential binding. Loading
-	// it only assembles runtime defaults and must not rewrite check history,
-	// updatedAt or unknown fields before maintenance admission is initialized.
-	// Legacy plaintext migration still commits only after protected readback.
-	if migrationWarning != "" || saved.Version == 2 && legacyKey == "" {
-		configure = s.monitor.ConfigureRuntime
+	// Startup is read-only for protected v1/v2 and environment connections.
+	// Only a verified plaintext migration needs to replace the source.
+	configure := s.monitor.ConfigureRuntime
+	if legacyKey != "" && migrationWarning == "" {
+		configure = s.monitor.Configure
 	}
 	if err := configure(sub2api.New(cfg), mc, s.monitorHooks(cfg)); err != nil {
 		s.inventorySub2Ref = ""
@@ -165,9 +190,10 @@ func (s *Server) initializeMonitor() {
 			s.logger.Warn("Sub2API monitor configuration could not be loaded")
 		}
 	}
-	if migrationWarning != "" {
-		s.monitor.SetOperationalError(migrationWarning)
+	if !s.monitor.NeedsCredentialMigration() {
+		s.sub2RepairDigest = nil
 	}
+	s.monitorKeyError = migrationWarning
 }
 
 var monitorDecimalNumber = regexp.MustCompile(`^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$`)
@@ -253,18 +279,28 @@ func (s *Server) configureMonitorContext(ctx context.Context, cfg sub2api.Config
 	}
 	persistent := s.monitorKeyPersistent && cfg.BaseURL == s.monitorConfig.BaseURL && cfg.APIKey == s.monitorConfig.APIKey
 	mc := s.monitor.Configuration()
+	// Shared saves hold the cross-process connection lease. Recheck the
+	// previous binding here, before even staging a new protected credential.
+	pending := s.monitor.NeedsCredentialMigration()
+	if pending || s.monitor.LoadError() != nil {
+		if !s.sub2RepairSourceCurrent() || cfg.BaseURL == "" || cfg.APIKey == "" {
+			return errSub2ConnectionChanged
+		}
+	} else if s.cfg.OutputRoot != "" && !s.sub2ConnectionMatchesLocked(mc) {
+		return errSub2ConnectionChanged
+	}
 	verifiedRef := s.inventorySub2Ref
 	if cfg.BaseURL != s.monitorConfig.BaseURL {
 		mc.InventoryUploadOptions = nil
 	}
-	if len(inventoryOptions) > 0 {
+	if len(inventoryOptions) > 0 && inventoryOptions[0] != nil {
 		mc.InventoryUploadOptions = inventoryOptions[0].Clone()
 	}
 	if cfg.BaseURL != s.monitorConfig.BaseURL || cfg.APIKey != s.monitorConfig.APIKey {
 		verifiedRef = ""
 		mc.Version, mc.CredentialRef = 2, ""
 	}
-	if (saveKey || s.monitor.NeedsCredentialMigration()) && cfg.APIKey != "" {
+	if (saveKey || pending) && cfg.APIKey != "" {
 		reference, err := s.saveMonitorKey(ctx, cfg.BaseURL, cfg.APIKey)
 		if err != nil {
 			return err
@@ -285,6 +321,10 @@ func (s *Server) configureMonitorContext(ctx context.Context, cfg sub2api.Config
 	mc.CodexFingerprintMode = cfg.CodexFingerprintMode
 	mc.OpenAIRequestTimezone = cfg.OpenAIRequestTimezone
 	mc.Enabled, mc.BaseURL, mc.GroupIDs = enabled, cfg.BaseURL, cfg.GroupIDs
+	if mc.InventoryUploadOptions != nil {
+		options := monitorUploadOptions(mc)
+		mc.InventoryUploadOptions = &options
+	}
 	mc.ExcludedPlanTypes = cfg.ExcludedPlanTypes
 	configure := s.monitorConfigure
 	if configure == nil {
@@ -295,6 +335,8 @@ func (s *Server) configureMonitorContext(ctx context.Context, cfg sub2api.Config
 		return configureErr
 	}
 	s.monitorConfig, s.monitorKeyPersistent = cfg, persistent
+	s.sub2Connection, s.sub2RepairDigest = nil, nil
+	s.sub2ConnectionOnDisk = s.cfg.OutputRoot != ""
 	if cfg.APIKey != "" {
 		s.monitorKeyError = ""
 	}
@@ -317,6 +359,9 @@ func (s *Server) configureMonitorContext(ctx context.Context, cfg sub2api.Config
 	// durability error still published a visible policy, so it needs the same
 	// wakeup even though the caller must be told that storage is uncertain.
 	s.monitorNextCheckAt = nil
+	if s.poolPipeline != nil {
+		s.poolPipeline.Wake()
+	}
 	select {
 	case s.monitorWake <- struct{}{}:
 	default:
@@ -330,7 +375,10 @@ func (s *Server) updateAutoRepairPolicy() {
 	if s.monitor == nil || s.jobs == nil {
 		return
 	}
-	// Restored automatic Sub2API relogins also need a confirmed remote identity.
+	// Configuration publication invalidates old execution permission. A v3
+	// Sub2API dispatch publishes the policy from its verified connection while
+	// holding the parent lease, immediately before guarded child admission.
+	// Do not reload protected settings here: save callbacks may own its lease.
 	s.jobs.SetAutoRepairPolicy(jobs.AutoRepairPolicy{})
 }
 func (s *Server) publicMonitorState() map[string]any {
@@ -338,7 +386,11 @@ func (s *Server) publicMonitorState() map[string]any {
 	cfg, persistent, active, uncertain := s.monitorConfig, s.monitorKeyPersistent, s.monitorCheckActive, s.monitorUncertain
 	configurationError := s.monitorKeyError
 	var next *time.Time
-	if s.monitorDone != nil && s.monitorNextCheckAt != nil {
+	scheduled := s.monitorDone != nil
+	if s.poolPipeline != nil {
+		scheduled = s.poolPipeline.SchedulerRunning()
+	}
+	if scheduled && s.monitorNextCheckAt != nil {
 		value := *s.monitorNextCheckAt
 		next = &value
 	}
@@ -346,9 +398,9 @@ func (s *Server) publicMonitorState() map[string]any {
 	st, mc := s.monitor.PublicState(), s.monitor.Configuration()
 	persistence := "memory_only"
 	if persistent {
-		persistence = "secure_or_environment"
+		persistence = "plaintext_or_environment"
 	}
-	if uncertain {
+	if uncertain && configurationError == "" {
 		configurationError = "Sub2API 连接配置未确认，自动巡检已暂停；请核对存储后重新保存 Sub2API 服务配置"
 	}
 	if !st.Enabled || uncertain {
@@ -357,6 +409,10 @@ func (s *Server) publicMonitorState() map[string]any {
 	return map[string]any{"configurationError": configurationError, "uncertain": uncertain, "enabled": st.Enabled, "running": s.monitor.Running() || active, "configured": cfg.BaseURL != "" && cfg.APIKey != "" && !uncertain, "baseUrl": st.BaseURL, "groupIds": st.GroupIDs, "excludedPlanTypes": st.ExcludedPlanTypes, "openaiRequestTimezone": st.OpenAIRequestTimezone, "intervalMinutes": monitorPublicMinutes(mc.Interval), "cooldownMinutes": monitorPublicCooldownMinutes(mc.Cooldown), "lastResult": st.LastResult, "lastError": st.LastError, "lastCheckAt": st.LastCheckAt, "nextCheckAt": next, "credentialPersistence": persistence}
 }
 func (s *Server) StartMonitor(parent context.Context) {
+	if s.poolPipeline != nil {
+		s.poolPipeline.Start(parent)
+		return
+	}
 	s.monitorMu.Lock()
 	closed := s.monitorClosed
 	s.monitorMu.Unlock()
@@ -412,6 +468,10 @@ func (s *Server) StartMonitor(parent context.Context) {
 	s.startCPAMonitor(parent)
 }
 func (s *Server) stopMonitor() {
+	if s.poolPipeline != nil {
+		_ = s.poolPipeline.Stop(context.Background())
+		return
+	}
 	s.stopCPAMonitor()
 	s.monitorMu.Lock()
 	cancel, done := s.monitorCancel, s.monitorDone
@@ -460,6 +520,14 @@ func (s *Server) monitorCheck(ctx context.Context, trigger string) (sub2api.Moni
 		return sub2api.MonitorSummary{}, err
 	}
 	defer release()
+	if !s.poolMonitorAllows("sub2api") {
+		return sub2api.MonitorSummary{}, errPoolMonitorInactive
+	}
+	end, err := s.guardAccountMonitor(ctx, "sub2api")
+	if err != nil {
+		return sub2api.MonitorSummary{}, err
+	}
+	defer end()
 	s.monitorMu.Lock()
 	if !s.poolMonitorAllows("sub2api") || s.monitorClosed || s.monitorUncertain || !s.monitor.Configuration().Enabled {
 		s.monitorMu.Unlock()
@@ -490,7 +558,7 @@ func (s *Server) monitorHooks(cfg sub2api.Config) sub2api.MonitorHooks {
 		PausedPending: func(_ context.Context) int {
 			n := 0
 			for _, job := range consoleJobs(s.jobs.List()) {
-				if job.Status == jobs.StatusSucceeded && job.ResultSaved && len(job.AutoRepairPendingAccountIDs) > 0 && (job.AutoRepairBackend == backend || job.AutoRepairBackend == cfg.BaseURL) {
+				if (job.Status == jobs.StatusSucceeded || job.Status == jobs.StatusCanceled && job.AutoRepairSyncPaused) && job.ResultSaved && len(job.AutoRepairPendingAccountIDs) > 0 && (job.AutoRepairBackend == backend || job.AutoRepairBackend == cfg.BaseURL || job.AutoRepairBackend == sub2api.RepairBackendIdentity(cfg)) {
 					n++
 				}
 			}

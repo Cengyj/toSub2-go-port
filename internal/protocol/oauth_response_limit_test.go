@@ -45,13 +45,13 @@ func TestProtocolDoPreservesCallerResponseLimit(t *testing.T) {
 }
 
 func TestOAuthCodeAndRefreshResponsesAreBoundedWithoutReplay(t *testing.T) {
-	for _, clientID := range []string{DefaultCodexClientID, DefaultBPSClientID} {
+	for _, clientID := range []string{DefaultCodexClientID, "configured-client"} {
 		for _, grant := range []string{"authorization_code", "refresh_token"} {
 			t.Run(clientID+"/"+grant, func(t *testing.T) {
 				var calls atomic.Int32
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					calls.Add(1)
-					if r.Method != http.MethodPost || r.URL.Path != "/oauth/token" {
+					if r.Method != http.MethodPost || r.URL.Path != "/oauth/token" || r.URL.RawQuery != "" {
 						t.Error("unexpected token endpoint")
 					}
 					w.Header().Set("Content-Type", "application/json")

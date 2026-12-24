@@ -18,7 +18,7 @@ import (
 
 func TestTOTPFirstLoginNeverPersistsSession(t *testing.T) {
 	for _, operation := range []string{"reset-2fa", "setup-2fa"} {
-		for _, source := range []string{"fresh", "completed-bps", "bps-checkpoint"} {
+		for _, source := range []string{"fresh", "legacy-checkpoint"} {
 			t.Run(operation+"/"+source, func(t *testing.T) {
 				runTOTPFirstLoginFixture(t, operation, source)
 			})
@@ -42,13 +42,13 @@ func runTOTPFirstLoginFixture(t *testing.T, operation, source string) {
 	resultPath := ""
 	assertOrdinarySession := func() {
 		t.Helper()
-		if source != "bps-checkpoint" {
+		if source != "legacy-checkpoint" {
 			assertNoTaskCheckpoint(t, filepath.Join(filepath.Dir(resultPath), "login-checkpoint.json"))
 		}
 	}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.Contains(r.Header.Get("Cookie"), "prior-bps-cookie") || strings.Contains(r.Header.Get("Authorization"), "prior-bps-token") {
-			t.Error("fresh ChatGPT login imported prior BPS authentication materials")
+		if strings.Contains(r.Header.Get("Cookie"), "prior-legacy-cookie") || strings.Contains(r.Header.Get("Authorization"), "prior-legacy-token") {
+			t.Error("fresh ChatGPT login imported prior authentication materials")
 		}
 		write := func(v any) {
 			w.Header().Set("Content-Type", "application/json")
@@ -132,15 +132,11 @@ func runTOTPFirstLoginFixture(t *testing.T, operation, source string) {
 	resultPath = filepath.Join(cfg.OutputRoot, sessionAuditJobID, "totp-setup-result.json")
 	vault := &resetRunnerVault{MemoryStore: credentials.NewMemoryStore()}
 	m, _, logger := sessionAuditManager(t, cfg, vault)
-	method := protocol.AuthorizationMethodChatGPT
-	if source != "fresh" {
-		method = protocol.AuthorizationMethodBPS
-	}
-	if _, err := m.Submit(jobs.Spec{ID: sessionAuditJobID, Email: sessionAuditEmail, ImportOnly: true, Input: map[string]any{"password": "synthetic-password", "totpSecret": sessionAuditOld, "authorizationMethod": method}}); err != nil {
+	if _, err := m.Submit(jobs.Spec{ID: sessionAuditJobID, Email: sessionAuditEmail, ImportOnly: true, Input: map[string]any{"password": "synthetic-password", "totpSecret": sessionAuditOld}}); err != nil {
 		t.Fatal(err)
 	}
-	if source == "bps-checkpoint" {
-		checkpoint := map[string]any{"version": 1, "stage": "email_verified", "authorization_method": "bps", "email": sessionAuditEmail, "cookies": []any{map[string]any{"name": "prior-bps-cookie", "value": "synthetic-stale-bps-session"}}, "oauth": map[string]any{"clientId": protocol.DefaultBPSClientID, "redirectUri": protocol.DefaultBPSRedirectURI}}
+	if source == "legacy-checkpoint" {
+		checkpoint := map[string]any{"version": 1, "stage": "email_verified", "authorization_method": "legacy", "email": sessionAuditEmail, "cookies": []any{map[string]any{"name": "prior-legacy-cookie", "value": "synthetic-stale-legacy-session"}}, "oauth": map[string]any{"clientId": "retired-client", "redirectUri": "https://retired.example.test/callback"}}
 		if err := protocol.WritePrivateJSON(filepath.Join(cfg.OutputRoot, sessionAuditJobID, "login-checkpoint.json"), checkpoint); err != nil {
 			t.Fatal(err)
 		}

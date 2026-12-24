@@ -44,7 +44,7 @@ func TestSub2ListReadsQuotaSnapshotsWithoutProbing(t *testing.T) {
 	for _, r := range o.Records[:4] {
 		if r.Short.Source != Sub2QuotaSnapshotSource || r.Week.Source != Sub2QuotaSnapshotSource ||
 			r.Short.Status != "known" || r.Short.RemainingBP != 0 || r.Week.Status != "known" || r.Week.RemainingBP != 9177 ||
-			!r.Short.UpdatedAt.Equal(stamp) || !r.Week.ValidUntil.Equal(stamp.Add(observationTTL)) || !r.InScope || r.State != Unknown {
+			!r.Short.UpdatedAt.Equal(stamp) || !r.Week.ValidUntil.Equal(stamp.Add(ObservationTTL)) || !r.InScope || r.State != Unknown {
 			t.Fatalf("unexpected snapshot: %+v", r)
 		}
 	}
@@ -76,7 +76,7 @@ func TestSub2QuotaWindowValidity(t *testing.T) {
 			e["codex_usage_updated_at"] = now.Format(time.RFC3339Nano)
 		}},
 		{"stale_field_despite_recent_global_timestamp", "stale", func(e map[string]any) {
-			old := strconv.FormatInt(now.Add(-observationTTL).UnixNano(), 10)
+			old := strconv.FormatInt(now.Add(-ObservationTTL).UnixNano(), 10)
 			e["codex_usage_field_versions"] = map[string]any{usedKey: old, resetKey: old}
 		}},
 		{"mixed_field_versions", "unknown", func(e map[string]any) {
@@ -84,7 +84,7 @@ func TestSub2QuotaWindowValidity(t *testing.T) {
 		}},
 		{"missing_field_version", "unknown", func(e map[string]any) { e["codex_usage_field_versions"] = map[string]any{} }},
 		{"old_observation", "stale", func(e map[string]any) {
-			e["codex_usage_updated_at"] = now.Add(-observationTTL).Format(time.RFC3339Nano)
+			e["codex_usage_updated_at"] = now.Add(-ObservationTTL).Format(time.RFC3339Nano)
 		}},
 		{"passed_reset", "stale", func(e map[string]any) { e[resetKey] = now.Add(-time.Second).Format(time.RFC3339Nano) }},
 		{"future_observation", "unknown", func(e map[string]any) { e["codex_usage_updated_at"] = now.Add(time.Second).Format(time.RFC3339Nano) }},
@@ -112,10 +112,10 @@ func TestSub2UnusedWindowAtSampleSecond(t *testing.T) {
 		"codex_usage_updated_at": stamp.Format(time.RFC3339Nano),
 	}
 	window := func(at time.Time) Window { return sub2QuotaWindow(extra, "codex_5h_", at) }
-	if w := window(stamp.Add(time.Minute)); w.Status != "known" || w.RemainingBP != 10000 || !w.ValidUntil.Equal(stamp.Add(observationTTL)) {
+	if w := window(stamp.Add(time.Minute)); w.Status != "known" || w.RemainingBP != 10000 || !w.ValidUntil.Equal(stamp.Add(ObservationTTL)) {
 		t.Fatal("lost the zero-usage measurement at the reset boundary", w)
 	}
-	if w := window(stamp.Add(observationTTL)); w.Status != "stale" {
+	if w := window(stamp.Add(ObservationTTL)); w.Status != "stale" {
 		t.Fatal("renewed an old sample", w)
 	}
 	extra["codex_5h_used_percent"] = json.Number("0.0001")

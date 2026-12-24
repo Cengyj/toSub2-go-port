@@ -21,6 +21,9 @@
 .stock-detail-state { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding-top: 16px; }
 .stock-detail-state .stock-status, .stock-detail-actions button { font-weight: 500; }
 .stock-detail-source { color: var(--detail-caption); font-size: 12px; }
+.stock-subscription-plan { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+.stock-subscription-plan > span { color: var(--detail-caption); font-size: 11px; }
+.stock-subscription .account-expiration-editor { margin-top: 12px; }
 .stock-detail-body {
   min-height: 0; margin-inline: -4px; padding-inline: 4px; overflow: auto;
   overscroll-behavior: contain; scrollbar-width: thin;
@@ -74,7 +77,7 @@
 @media (max-width: 520px) {
   .stock-detail-actions { flex-wrap: wrap; }
   .stock-detail-downloads { display: grid; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .stock-detail-downloads button { height: 100%; padding-inline: 6px; white-space: normal; }
+  .stock-detail-downloads button { height: 100%; padding-inline: 6px; white-space: normal; text-wrap: balance; }
   .stock-history-line { grid-template-columns: minmax(0,1fr) 14px; }
   .stock-history-line time { grid-column: 1; grid-row: 2; }
   .stock-history-line > svg { grid-column: 2; grid-row: 1 / 3; }

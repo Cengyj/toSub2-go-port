@@ -16,6 +16,7 @@ import (
 
 	"tosub2-go-port/internal/accountplan"
 	"tosub2-go-port/internal/authmaterial"
+	"tosub2-go-port/internal/inventory"
 	"tosub2-go-port/internal/jobs"
 	"tosub2-go-port/internal/privatefile"
 	"tosub2-go-port/internal/protocol"
@@ -40,12 +41,14 @@ type accountGrantLease interface {
 }
 
 type AccountInsightGrant struct {
-	Lease          accountGrantLease           `json:"-"`
-	Credentials    protocol.InsightCredentials `json:"-"`
-	ProxyURL       string                      `json:"-"`
-	ProxyOverride  bool                        `json:"-"`
-	IdentityKey    string                      `json:"-"`
-	TokenExpiresAt int64                       `json:"-"`
+	Lease                 accountGrantLease           `json:"-"`
+	Credentials           protocol.InsightCredentials `json:"-"`
+	ProxyURL              string                      `json:"-"`
+	ProxyOverride         bool                        `json:"-"`
+	IdentityKey           string                      `json:"-"`
+	AuthorizationRevision string                      `json:"-"`
+	TokenExpiresAt        int64                       `json:"-"`
+	InventoryLease        *inventory.QueryLease       `json:"-"`
 	// ExpiresAt is the earliest known access-token or export expiry. A nil
 	// value means the committed grant does not report an expiry.
 	ExpiresAt             *time.Time `json:"-"`
@@ -54,19 +57,37 @@ type AccountInsightGrant struct {
 	digest                [32]byte
 	proxyFromVault        bool
 	checkCredentialSafety bool
+	queryContext          context.Context
+	queryValidate         func() error
+	queryRelease          func()
 }
 
-func (g *AccountInsightGrant) Context() context.Context { return g.Lease.Context() }
+func (g *AccountInsightGrant) Context() context.Context {
+	if g != nil && g.queryContext != nil {
+		return g.queryContext
+	}
+	if g != nil && g.Lease != nil {
+		return g.Lease.Context()
+	}
+	return context.Background()
+}
 func (g *AccountInsightGrant) Release() {
 	if g != nil {
-		g.Lease.Release()
+		if g.queryRelease != nil {
+			g.queryRelease()
+		} else if g.Lease != nil {
+			g.Lease.Release()
+		}
 	}
 }
 
 // Validate rejects replaced grants and proxy changes as well as manager-side
 // invalidation. It must run immediately before publishing a query result.
 func (g *AccountInsightGrant) Validate() error {
-	if g == nil || !g.Lease.Valid() {
+	if g != nil && g.queryValidate != nil {
+		return g.queryValidate()
+	}
+	if g == nil || g.Lease == nil || !g.Lease.Valid() {
 		return jobs.ErrAccountQuerySuperseded
 	}
 	data, err := readInsightGrant(g.Context(), g.root, g.id)
@@ -166,7 +187,8 @@ func loadAccountInsightGrantWithLease(root string, manager *jobs.Manager, id str
 	account := document.Accounts[0]
 	credentials, _ := account["credentials"].(map[string]any)
 	extra, _ := account["extra"].(map[string]any)
-	if protocol.ValidateOAuthExportIdentity(credentials, extra, job.Email) != nil {
+	evidence, err := protocol.InspectOAuthExport(credentials, extra, job.Email)
+	if err != nil {
 		return nil, ErrInsightGrantIdentity
 	}
 	access, _ := credentials["access_token"].(string)
@@ -182,13 +204,11 @@ func loadAccountInsightGrantWithLease(root string, manager *jobs.Manager, id str
 	if !emailOK || !accountOK || email == "" || accountID == "" || !strings.EqualFold(email, strings.TrimSpace(job.Email)) {
 		return nil, ErrInsightGrantIdentity
 	}
-	idToken, _ := credentials["id_token"].(string)
-	metadata := protocol.ExtractOAuthTokenMetadata(protocol.TokenSet{AccessToken: access, IDToken: idToken})
+	metadata := evidence.Metadata
 	if metadata.ChatGPTAccountID != "" && metadata.ChatGPTAccountID != accountID || metadata.Email != "" && !strings.EqualFold(metadata.Email, email) {
 		return nil, ErrInsightGrantIdentity
 	}
-	accessClaims, _ := protocol.DecodeJWTClaims(access)
-	if tokenMethod, tokenErr := jobs.AuthorizationMethodForClientIdentity(accessClaims, nil); tokenErr != nil || tokenMethod != "" && tokenMethod != method {
+	if tokenMethod, tokenErr := jobs.AuthorizationMethodForClientIdentity(evidence.Access, nil); tokenErr != nil || tokenMethod != "" && tokenMethod != method {
 		return nil, ErrInsightGrantIdentity
 	}
 	plan := accountplan.FromExplicitAccount(account)

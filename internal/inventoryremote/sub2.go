@@ -2,6 +2,7 @@ package inventoryremote
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -47,36 +48,34 @@ func (s *subTarget) Observe(ctx context.Context) (Observation, error) {
 	// groups matches accounts.read. The same rule exposes that group in the
 	// DTO. A visible row with an explicit empty group_ids is ungrouped.
 	selected := make(map[int64]bool, len(s.options.GroupIDs))
+	guard, _ := ctx.Value(sub2RepairFailuresKey{}).(*sub2RepairGuard)
 	for _, group := range s.options.GroupIDs {
 		selected[int64(group)] = true
 	}
 	for _, a := range items {
 		id, ok := positiveInt(a["id"])
-		rawGroups, hasGroups := a["group_ids"]
-		groups, valid := rawGroups.([]any)
+		groupIDs, err := sub2GroupIDs(a)
 		fullList := fullSub2Account(a)
-		// The full account DTO uses omitempty for ungrouped rows.
-		if !ok || a["type"] != "oauth" || !valid && (hasGroups || !fullList) {
+		if !ok || a["type"] != "oauth" || err != nil {
 			return Observation{}, ErrIncomplete
 		}
-		inScope := len(selected) == 0 && len(groups) == 0
-		seen := make(map[int64]bool, len(groups))
-		groupIDs := make([]int64, 0, len(groups))
-		for _, raw := range groups {
-			gid, ok := positiveInt(raw)
-			if !ok || seen[gid] {
-				return Observation{}, ErrIncomplete
-			}
-			seen[gid] = true
-			groupIDs = append(groupIDs, gid)
+		inScope := len(selected) == 0 && len(groupIDs) == 0
+		for _, gid := range groupIDs {
 			if selected[gid] {
 				inScope = true
 			}
 		}
-		slices.Sort(groupIDs)
 		account := &AccountSettings{
 			Name: logging.RedactText(strings.TrimSpace(str(a["name"]))), GroupIDs: groupIDs,
 			Priority: optionalInt(a["priority"]), Concurrency: optionalInt(a["concurrency"]), LoadFactor: optionalInt(a["load_factor"]),
+		}
+		// Read only the explicit email field, never tokens or error text. Some
+		// restricted lists expose the email solely as the account's name.
+		for _, value := range []string{str(mapping(a["credentials"])["email"]), str(mapping(a["extra"])["email"]), str(a["email"]), account.Name} {
+			if email := safeEmail(logging.RedactText(strings.TrimSpace(value))); email != "" {
+				account.Email = email
+				break
+			}
 		}
 		switch status := str(a["status"]); status {
 		case "active", "inactive", "disabled", "error", "expired":
@@ -88,21 +87,49 @@ func (s *subTarget) Observe(ctx context.Context) (Observation, error) {
 		r := Record{RemoteID: strconv.FormatInt(id, 10), InScope: inScope, Account: account, State: Unknown, Reason: "scoped_grant_redacted", Source: scopedAccountSource, ObservedAt: now}
 		r.Short, r.Week = emptyWindows("unknown", scopedAccountSource)
 		readSub2QuotaSnapshot(&r, a, fullList, now)
-		notes := str(a["notes"])
-		if bindingPattern.MatchString(notes) {
-			r.Binding = notes
-		} else if inventory.ValidProjectMarker(notes) {
-			r.ProjectMarker = notes
+		if err := readSub2Selection(&r, a); err != nil {
+			return Observation{}, err
 		}
 		if account.Status == "disabled" || account.Status == "inactive" || a["schedulable"] == false {
 			r.State, r.Reason = Disabled, "manager_disabled"
 		} else if a["status"] == "error" {
 			r.Reason = "remote_error_without_current_grant_proof"
 		}
+		readSub2CleanupEvidence(&r, a, now)
+		if r.UpstreamStatus == http.StatusUnauthorized && guard != nil {
+			guard.bind401(&r, a)
+		}
 		o.Records = append(o.Records, r)
 	}
 	o.Complete = true
 	return o, nil
+}
+
+// Restricted responses can omit notes and creation time. Preserve the
+// distinction between an absent marker and an unrecognized value, including a
+// changed DTO shape. Neither the free text nor credentials are retained.
+func readSub2Selection(r *Record, account map[string]any) error {
+	note, text := account["notes"].(string)
+	var foreign any
+	switch {
+	case bindingPattern.MatchString(note):
+		r.Binding = note
+	case inventory.ValidProjectMarker(note):
+		r.ProjectMarker = note
+	case note != "" || !text && account["notes"] != nil:
+		r.UnrecognizedNote, foreign = true, account["notes"]
+	}
+	if created := account["created_at"]; created != nil || foreign != nil {
+		// A structured pair keeps arbitrary note contents unambiguous.
+		raw, err := json.Marshal([2]any{created, foreign})
+		if err != nil {
+			return ErrIncomplete
+		}
+		sum := sha256.Sum256(raw)
+		r.sub2SelectionDigest = &sum
+		clear(raw)
+	}
+	return nil
 }
 
 func optionalInt(value any) *int64 {
@@ -122,6 +149,18 @@ func (s *subTarget) Prepare(account map[string]any, op string) (Dispatch, error)
 	if err != nil {
 		return Dispatch{}, err
 	}
+	return s.prepare(account, d)
+}
+
+func (s *subTarget) PrepareAccount(account map[string]any, op, projectMarker string) (Dispatch, error) {
+	d, err := accountDispatchIdentity(account, op, projectMarker)
+	if err != nil {
+		return Dispatch{}, err
+	}
+	return s.prepare(account, d)
+}
+
+func (s *subTarget) prepare(account map[string]any, d Dispatch) (Dispatch, error) {
 	opts := s.options
 	if hasSourceProxy(account) && opts.ProxyID == 0 || hasSourceGroups(account) && len(opts.GroupIDs) == 0 {
 		return Dispatch{}, ErrIncompatible
@@ -199,9 +238,12 @@ func (s *subTarget) Create(ctx context.Context, d Dispatch) (string, error) {
 	// Scoped reads expose unique record IDs and the operation note. They
 	// cannot detect a grant placed there independently by another client.
 	for _, row := range o.Records {
-		if row.Binding == d.Binding {
+		if row.Binding == d.Binding || row.ProjectMarker == d.Binding {
 			return "", errors.Join(ErrUnsent, ErrConflict)
 		}
+	}
+	if CandidateConflict("sub2api", d.Email, d.UserID, d.AccountID, o.Records) != "" {
+		return "", errors.Join(ErrUnsent, ErrConflict)
 	}
 	if err = validateObservation(ctx, o); err != nil {
 		return "", err
@@ -240,26 +282,30 @@ func (s *subTarget) CreateManual(ctx context.Context, d Dispatch) (string, error
 	return strconv.FormatInt(id, 10), nil
 }
 
-func (s *subTarget) Delete(context.Context, Record) error {
-	// Automatic cleanup needs terminal evidence for the current grant.
-	return ErrNotOwned
-}
-
 // ValidSub2AccountID accepts the canonical decimal ID used in scoped lists.
 func ValidSub2AccountID(id string) bool {
 	n, err := strconv.ParseInt(id, 10, 64)
 	return err == nil && n > 0 && strconv.FormatInt(n, 10) == id
 }
 
-// DeleteAccount sends one explicit operator-selected deletion. The controller
-// resolves the ID against a fresh scoped observation before calling this method.
+// Sub2DeleteRejected reports a definitive negative delete acknowledgement.
+// The journal reader uses the same transport rules as the live adapter.
+func Sub2DeleteRejected(status int) bool {
+	switch status {
+	case http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusTooManyRequests:
+		return true
+	}
+	return false
+}
+
+// DeleteAccount sends one deletion after the caller has resolved its account
+// against a fresh scoped observation, either by explicit selection or policy.
 func (s *subTarget) DeleteAccount(ctx context.Context, id string) error {
 	if !ValidSub2AccountID(id) {
 		return ErrUnsent
 	}
 	body, status, err := s.request(ctx, http.MethodDelete, "/api/v1/admin/accounts/"+id, nil, true, 1<<20)
-	switch status {
-	case http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusTooManyRequests:
+	if Sub2DeleteRejected(status) {
 		// The scoped service hides missing accounts, out-of-scope accounts
 		// and accounts.delete denial behind the same negative acknowledgement.
 		return &HTTPError{status, ErrRejected}
@@ -268,8 +314,34 @@ func (s *subTarget) DeleteAccount(ctx context.Context, id string) error {
 		return err
 	}
 	env, err := object(body)
-	if _, ok := sub2api.ScopedAccountData(env, id); err != nil || status != http.StatusOK || !ok {
+	_, scoped := sub2api.ScopedAccountData(env, id)
+	data := mapping(env["data"])
+	// Full-access keys use the normal handler's exact success acknowledgement.
+	// Do not accept an arbitrary message or a mismatched scoped account receipt.
+	full := env["code"] == json.Number("0") && len(data) == 1 && data["message"] == "Account deleted successfully"
+	if err != nil || status != http.StatusOK || !scoped && !full {
 		return &HTTPError{status, ErrOutcomeUnknown}
 	}
 	return nil
+}
+
+// Only the full list response may omit group_ids for an ungrouped account.
+func sub2GroupIDs(account map[string]any) ([]int64, error) {
+	raw, present := account["group_ids"]
+	groups, valid := raw.([]any)
+	if !valid && (present || !fullSub2Account(account)) {
+		return nil, ErrIncomplete
+	}
+	ids := make([]int64, 0, len(groups))
+	seen := make(map[int64]bool, len(groups))
+	for _, group := range groups {
+		id, valid := positiveInt(group)
+		if !valid || seen[id] {
+			return nil, ErrIncomplete
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return ids, nil
 }

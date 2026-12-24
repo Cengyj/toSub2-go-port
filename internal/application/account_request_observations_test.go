@@ -104,7 +104,7 @@ func TestAccountRequestModelsPreserveActualHTTPAndZeroForNoResponse(t *testing.T
 		{"no-response", 0, nil, errors.New("synthetic-private-network-detail")},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			f, c := newQualityControllerFixture(t, jobs.AuthorizationMethodChatGPT)
+			f, c := newQualityControllerFixture(t)
 			observationTransport(c, qualityDoer(func(context.Context, transport.Request) (*transport.Response, error) {
 				return scenario.response, scenario.err
 			}))
@@ -117,7 +117,7 @@ func TestAccountRequestModelsPreserveActualHTTPAndZeroForNoResponse(t *testing.T
 				t.Fatal("unsafe or unclassified model diagnostics")
 			}
 			observationTransport(c, qualityDoer(func(context.Context, transport.Request) (*transport.Response, error) {
-				return qualityModelResponse(jobs.AuthorizationMethodChatGPT), nil
+				return qualityModelResponse(), nil
 			}))
 			if _, err := c.AccountModels(t.Context(), f.job.ID); err != nil {
 				t.Fatal(err)
@@ -130,7 +130,7 @@ func TestAccountRequestModelsPreserveActualHTTPAndZeroForNoResponse(t *testing.T
 func TestAccountRequestModelsCancellationAndSupersessionPreserveFailure(t *testing.T) {
 	for _, scenario := range []string{"cancel", "replace-grant"} {
 		t.Run(scenario, func(t *testing.T) {
-			f, c := newQualityControllerFixture(t, jobs.AuthorizationMethodChatGPT)
+			f, c := newQualityControllerFixture(t)
 			seedRequestFailure(t, f, "models", http.StatusTooManyRequests)
 			before := requestObservations(t, f, "models")
 			ctx, cancel := context.WithCancel(t.Context())
@@ -142,7 +142,7 @@ func TestAccountRequestModelsCancellationAndSupersessionPreserveFailure(t *testi
 					f.account["credentials"].(map[string]any)["access_token"] = "synthetic-new-grant"
 					f.write(t)
 				}
-				return qualityModelResponse(jobs.AuthorizationMethodChatGPT), nil
+				return qualityModelResponse(), nil
 			}))
 			if _, err := c.AccountModels(ctx, f.job.ID); err == nil {
 				t.Fatal("canceled or superseded catalog was adopted")
@@ -155,7 +155,7 @@ func TestAccountRequestModelsCancellationAndSupersessionPreserveFailure(t *testi
 }
 
 func TestAccountRequestCandyAndPelicanRemainIndependent(t *testing.T) {
-	f, c := newQualityControllerFixture(t, jobs.AuthorizationMethodChatGPT)
+	f, c := newQualityControllerFixture(t)
 	c.StartManualProbes(t.Context())
 	enableQualityFixture(t, c, nil)
 	observationTransport(c, qualityDoer(func(context.Context, transport.Request) (*transport.Response, error) {

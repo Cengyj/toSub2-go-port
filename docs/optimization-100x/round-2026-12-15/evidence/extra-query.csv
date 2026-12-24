@@ -1,0 +1,16 @@
+suite,scenario,metric,old_rounds,new_rounds,old_samples,new_samples,old_min,old_median,old_max,new_min,new_median,new_max,ratio,pairs_worse_5pct
+handler,BenchmarkConsoleAccountPage/accounts-100/filter-true,B/op,15,15,75000,75000,81256,81544,81786,72834,73009,73354,1.1169034,0
+handler,BenchmarkConsoleAccountPage/accounts-100/filter-true,allocs/op,15,15,75000,75000,1198,1198,1198,1191,1191,1191,1.00587741,0
+handler,BenchmarkConsoleAccountPage/accounts-100/filter-true,ns/op,15,15,75000,75000,90315,90830,96896,83746,84860,96565,1.07035117,0
+handler,BenchmarkConsoleAccountPage/accounts-100/filter-true,ops/s,15,15,75000,75000,10320.343461,11009.5783331,11072.3578586,10355.7189458,11784.115013,11940.8688176,1.07035117,0
+handler,BenchmarkConsoleAccountPage/accounts-100/filter-true,p50-ns,15,15,75000,75000,83417,84208,89334,77667,78500,82958,1.07271338,0
+handler,BenchmarkConsoleAccountPage/accounts-100/filter-true,p95-ns,15,15,75000,75000,95042,97375,109250,88625,90542,142791,1.07546774,3
+handler,BenchmarkConsoleAccountPage/accounts-100/filter-true,response-B,15,15,15,15,11921,11921,11921,11921,11921,11921,1,0
+post,BenchmarkLocalListTransport/rows-100/query-full,B/op,15,15,75000,75000,97462,98331,98882,89262,90356,90918,1.08826199,0
+post,BenchmarkLocalListTransport/rows-100/query-full,allocs/op,15,15,75000,75000,1290,1290,1291,1283,1283,1284,1.00545596,0
+post,BenchmarkLocalListTransport/rows-100/query-full,ns/op,15,15,75000,75000,143957,145824,146423,137689,139082,140568,1.048475,0
+post,BenchmarkLocalListTransport/rows-100/query-full,ops/s,15,15,75000,75000,6829.5281479,6857.58174237,6946.51875213,7113.99465028,7190.0030198,7262.74430056,1.048475,0
+post,BenchmarkLocalListTransport/rows-100/query-full,p50-ns,15,15,75000,75000,131583,133291,133667,126250,127250,127875,1.04747348,0
+post,BenchmarkLocalListTransport/rows-100/query-full,p95-ns,15,15,75000,75000,196000,202625,206291,189125,197167,204750,1.02768212,0
+post,BenchmarkLocalListTransport/rows-100/query-full,response-B,15,15,15,15,11921,11921,11921,11921,11921,11921,1,0
+post,BenchmarkLocalListTransport/rows-100/query-full,wire-B,15,15,15,15,12219,12219,12219,12219,12219,12219,1,0

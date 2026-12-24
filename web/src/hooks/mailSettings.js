@@ -8,13 +8,17 @@ export function useMailSettings({ token, onError, protectedStorage = false }) {
   if (!identity.current || identity.current.token !== token || identity.current.protectedStorage !== protectedStorage) identity.current = { token, protectedStorage, active: true, writing: false };
   const session = identity.current, current = () => identity.current === session && session.active;
   const [mailRequestSettings, setMailRequestSettings] = useState(readMailRequestSettings);
-  const [mailRequestSettingsDraft, updateMailRequestSettingsDraft] = useState(readMailRequestSettings);
+  const [mailRequestSettingsDraft, updateMailRequestSettingsDraft] = useState(mailRequestSettings);
   const mailRequestDraft = useRef(mailRequestSettingsDraft);
-  function setMailRequestSettingsDraft(value) {
+  function replaceMailDraft(value) {
     if (!current()) return;
     const next = typeof value === "function" ? value(mailRequestDraft.current) : value;
     mailRequestDraft.current = next;
     updateMailRequestSettingsDraft(next);
+  }
+  function setMailRequestSettingsDraft(value) {
+    protection.markEdited();
+    replaceMailDraft(value);
   }
   const [mailRequestSettingsOpen, setMailRequestSettingsOpen] = useState(false);
   const [mailRequestSettingsError, setMailRequestSettingsError] = useState("");
@@ -23,7 +27,7 @@ export function useMailSettings({ token, onError, protectedStorage = false }) {
   useEffect(() => {
     if (!protection.adopted?.config) return;
     const next = normalizeMailRequestSettings(protection.adopted.config);
-    setMailRequestSettingsDraft(draft => protection.adopted.explicit || JSON.stringify(draft) === JSON.stringify(mailRequestSettings) ? next : draft);
+    if (protection.canReplaceDraft(JSON.stringify(mailRequestDraft.current) === JSON.stringify(mailRequestSettings))) replaceMailDraft(next);
     setMailRequestSettings(next); setMailRequestSettingsError("");
   }, [protection.adopted]);
   useEffect(() => {
@@ -37,7 +41,7 @@ export function useMailSettings({ token, onError, protectedStorage = false }) {
 
   function openMailRequestSettings() {
     if (!current()) return;
-    setMailRequestSettingsDraft({ ...mailRequestSettings });
+    replaceMailDraft({ ...mailRequestSettings });
     setMailRequestSettingsError("");
     setMailRequestSettingsOpen(true);
   }
@@ -82,7 +86,7 @@ export function useMailSettings({ token, onError, protectedStorage = false }) {
 
   function clear() {
     const next = normalizeMailRequestSettings({});
-    setMailRequestSettings(next); setMailRequestSettingsDraft(next); setMailRequestSettingsOpen(false); setMailRequestSettingsError("");
+    setMailRequestSettings(next); replaceMailDraft(next); setMailRequestSettingsOpen(false); setMailRequestSettingsError("");
   }
   return {
     settings: mailRequestSettings, isOpen: mailRequestSettingsOpen, open: openMailRequestSettings, close: () => setMailRequestSettingsOpen(false), clear,

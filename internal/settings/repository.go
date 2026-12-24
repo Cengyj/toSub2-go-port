@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
+	"sync/atomic"
 
 	"tosub2-go-port/internal/accountlock"
 	"tosub2-go-port/internal/authmaterial"
@@ -33,6 +35,7 @@ const (
 
 var (
 	ErrInvalid     = errors.New("SETTINGS_INVALID: 配置范围、版本或内容无效")
+	ErrBusy        = errors.New("配置正在由其他操作使用，本次未更改配置，请稍后重试")
 	ErrConflict    = errors.New("SETTINGS_CONFLICT: 服务端配置已变化，请明确重新读取后再保存；浏览器配置仍保留")
 	ErrUnavailable = errors.New("SETTINGS_UNAVAILABLE: 受保护的配置存储不可用，未清除浏览器配置")
 	ErrUncertain   = errors.New("SETTINGS_UNCERTAIN: 配置保存结果待核实，未清除浏览器配置；请先读取并确认保存结果")
@@ -54,6 +57,13 @@ type Repository struct {
 	read      func(context.Context, string, string, int64) ([]byte, privatestate.Binding, error)
 	write     func(context.Context, string, string, string, string, any) error
 	syncDir   func(string) error
+	sub2      struct {
+		sync.Mutex
+		seen     atomic.Bool // Presence survives a failed decryption or a later removal.
+		revision int64
+		pending  bool
+		file     privatefile.Version
+	}
 }
 
 func New(root string, protector credentials.StateProtector) *Repository {
@@ -92,6 +102,9 @@ func (r *Repository) FileInfo(scope Scope) (os.FileInfo, error) {
 		return nil, ErrUnavailable
 	}
 	info, err := os.Lstat(r.path(scope))
+	if err == nil && scope == Sub2API {
+		r.sub2.seen.Store(true)
+	}
 	if err == nil && !info.Mode().IsRegular() {
 		return nil, ErrUnavailable
 	}
@@ -102,6 +115,11 @@ func identity(scope Scope) string { return "console-settings/" + string(scope) }
 func (r *Repository) Load(ctx context.Context, scope Scope) (Snapshot, error) {
 	if !validScope(scope) {
 		return Snapshot{}, ErrInvalid
+	}
+	if scope == Sub2API && r != nil && !r.sub2.seen.Load() {
+		// A private recovery view may be the first to observe the file,
+		// even on a host where the protector is not currently available.
+		_, _ = r.FileInfo(scope)
 	}
 	if !r.Available() {
 		return Snapshot{}, ErrUnavailable
@@ -119,12 +137,12 @@ func (repo *Repository) LoadOptional(ctx context.Context, scope Scope) (json.Raw
 		return nil, nil
 	}
 	if !repo.Available() {
-		if _, err := repo.FileInfo(scope); errors.Is(err, os.ErrNotExist) {
+		if _, err := repo.FileInfo(scope); errors.Is(err, os.ErrNotExist) && (scope != Sub2API || !repo.sub2.seen.Load()) {
 			return nil, nil
 		}
 		return nil, ErrUnavailable
 	}
-	snapshot, err := repo.Load(ctx, scope)
+	snapshot, err := repo.loadForUse(ctx, scope, 0)
 	if err != nil || snapshot.Revision == 0 {
 		return nil, err
 	}
@@ -135,26 +153,113 @@ func (repo *Repository) LoadOptional(ctx context.Context, scope Scope) (json.Raw
 // The caller keeps this scope's same OS lease used by Save/Confirm until its
 // local configuration update finishes; checking then releasing before applying
 // would allow another browser or process to publish a newer generation.
-func (r *Repository) HoldRevision(ctx context.Context, scope Scope, revision int64) (func() error, error) {
+func (r *Repository) HoldRevision(ctx context.Context, scope Scope, revision int64) (Snapshot, func() error, error) {
 	if !validScope(scope) || revision < 1 {
-		return nil, ErrInvalid
+		return Snapshot{}, nil, ErrInvalid
 	}
 	if !r.Available() {
-		return nil, ErrUnavailable
+		return Snapshot{}, nil, ErrUnavailable
 	}
 	release, err := r.acquire(scope)
 	if err != nil {
-		return nil, err
+		return Snapshot{}, nil, err
 	}
-	current, err := r.load(ctx, scope)
-	if err == nil && current.Revision != revision {
-		err = ErrConflict
-	}
+	snapshot, err := r.loadForUse(ctx, scope, revision)
 	if err != nil {
 		_ = release()
-		return nil, err
+		return Snapshot{}, nil, err
 	}
-	return release, nil
+	return snapshot, release, nil
+}
+
+// Load remains available to recover an uncertain save. Applying a particular
+// revision (already leased) and using the optional inventory connection must
+// additionally prove publication of the exact protected Sub2API document.
+func (r *Repository) loadForUse(ctx context.Context, scope Scope, expected int64) (Snapshot, error) {
+	var before os.FileInfo
+	var version privatefile.Version
+	if scope == Sub2API {
+		info, err := r.FileInfo(scope)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return Snapshot{}, ErrUnavailable
+		}
+		before = info
+		if before != nil {
+			version = privatefile.VersionOf(before)
+		}
+	}
+	saved, err := r.load(ctx, scope)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	if expected != 0 && saved.Revision != expected {
+		return Snapshot{}, ErrConflict
+	}
+	if scope != Sub2API {
+		return saved, nil
+	}
+
+	state := &r.sub2
+	state.Lock()
+	defer state.Unlock()
+	if saved.Revision < state.revision || saved.Revision == state.revision && state.pending {
+		return Snapshot{}, ErrUncertain
+	}
+	if saved.Revision == 0 && before == nil {
+		if state.seen.Load() {
+			return Snapshot{}, ErrUncertain
+		}
+		return saved, nil // Only installations without protected settings may use legacy defaults.
+	}
+	if before == nil || saved.Revision == 0 || !r.sameSub2File(before, version) {
+		return Snapshot{}, ErrUncertain
+	}
+	if !state.file.Matches(version) {
+		// First use after restart or replacement by another process. A
+		// writer may have published the file but not yet confirmed it.
+		if expected == 0 {
+			release, err := r.acquire(scope)
+			if err != nil {
+				return Snapshot{}, err
+			}
+			defer release()
+		}
+		if r.syncDir(filepath.Dir(r.path(scope))) != nil || !r.sameSub2File(before, version) {
+			return Snapshot{}, ErrUncertain
+		}
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return Snapshot{}, ctx.Err()
+	}
+	state.file = version
+	return saved, nil
+}
+
+// On filesystems without a reusable version, bind only this single read and
+// flush to the same file. A subsequent use must always verify it again.
+func (r *Repository) sameSub2File(before os.FileInfo, version privatefile.Version) bool {
+	after, err := r.FileInfo(Sub2API)
+	return err == nil && os.SameFile(before, after) && before.Mode() == after.Mode() && before.Size() == after.Size() &&
+		before.ModTime().Equal(after.ModTime()) && (version.Inode == 0 || version.Matches(privatefile.VersionOf(after)))
+}
+
+// Called under the publication lease. Retain only generation metadata, never
+// the protected configuration. A locally uncertain result needs an explicit
+// Confirm or a later successful save, even if a private read already succeeds.
+func (r *Repository) publication(saved Snapshot, err error) (Snapshot, error) {
+	if saved.Scope != Sub2API {
+		return saved, err
+	}
+	state := &r.sub2
+	state.Lock()
+	defer state.Unlock()
+	state.revision, state.pending, state.file = saved.Revision, err != nil, privatefile.Version{}
+	if err == nil {
+		if info, statErr := r.FileInfo(Sub2API); statErr == nil {
+			state.file = privatefile.VersionOf(info)
+		}
+	}
+	return saved, err
 }
 
 func (r *Repository) load(ctx context.Context, scope Scope) (Snapshot, error) {
@@ -165,10 +270,24 @@ func (r *Repository) load(ctx context.Context, scope Scope) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, ErrUnavailable
 	}
+	if scope == Sub2API {
+		r.sub2.seen.Store(true)
+	}
 	var saved Snapshot
 	if json.Unmarshal(raw, &saved) != nil || saved.Version != 1 || saved.Scope != scope || saved.Revision < 1 ||
 		binding.Schema != privatestate.Schema || binding.Identity != privatestate.Identity(identity(scope)) || binding.Operation != strconv.FormatInt(saved.Revision, 10) || validateConfig(saved.Config) != nil {
 		return Snapshot{}, ErrUnavailable
+	}
+	if scope == Sub2API {
+		// Even a private recovery read can establish that a previous
+		// connection is obsolete. It never certifies the current file or
+		// clears an outstanding confirmation of this same generation.
+		state := &r.sub2
+		state.Lock()
+		if saved.Revision > state.revision {
+			state.revision, state.pending, state.file = saved.Revision, false, privatefile.Version{}
+		}
+		state.Unlock()
 	}
 	return saved, nil
 }
@@ -206,7 +325,7 @@ func (r *Repository) Save(ctx context.Context, scope Scope, revision int64, conf
 	next := Snapshot{Version: 1, Scope: scope, Revision: revision + 1, Config: append(json.RawMessage(nil), config...)}
 	if err := r.write(ctx, r.path(scope), purpose, identity(scope), strconv.FormatInt(next.Revision, 10), next); err != nil {
 		if errors.Is(err, privatefile.ErrDurabilityUncertain) {
-			return next, ErrUncertain
+			return r.publication(next, ErrUncertain)
 		}
 		return Snapshot{}, ErrUnavailable
 	}
@@ -214,9 +333,9 @@ func (r *Repository) Save(ctx context.Context, scope Scope, revision int64, conf
 	// copy. Require decryption and complete configuration readback first.
 	readback, err := r.load(ctx, scope)
 	if err != nil || !equal(next, readback) {
-		return next, ErrUncertain
+		return r.publication(next, ErrUncertain)
 	}
-	return readback, nil
+	return r.publication(readback, nil)
 }
 
 // Confirm only completes local durability/readback after an unknown save. It
@@ -240,17 +359,27 @@ func (r *Repository) Confirm(ctx context.Context, scope Scope, revision int64) (
 	if saved.Revision != revision {
 		return Snapshot{}, ErrConflict
 	}
+	if scope == Sub2API {
+		// A restored older document requires an explicit new Save. Merely
+		// confirming it cannot undo a more recent connection decision.
+		r.sub2.Lock()
+		stale := revision < r.sub2.revision
+		r.sub2.Unlock()
+		if stale {
+			return Snapshot{}, ErrConflict
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		return Snapshot{}, err
 	}
 	if err := r.syncDir(filepath.Dir(r.path(scope))); err != nil {
-		return saved, ErrUncertain
+		return r.publication(saved, ErrUncertain)
 	}
 	checked, err := r.load(ctx, scope)
 	if err != nil || !equal(saved, checked) {
-		return saved, ErrUncertain
+		return r.publication(saved, ErrUncertain)
 	}
-	return checked, nil
+	return r.publication(checked, nil)
 }
 
 func equal(a, b Snapshot) bool {
@@ -269,7 +398,7 @@ func (r *Repository) acquire(scope Scope) (func() error, error) {
 	key := rootIdentity + "/" + string(scope)
 	release, err := accountlock.Acquire("https://console-settings.invalid", key)
 	if errors.Is(err, accountlock.ErrBusy) {
-		return nil, ErrConflict
+		return nil, ErrBusy
 	}
 	if err != nil {
 		return nil, ErrUnavailable

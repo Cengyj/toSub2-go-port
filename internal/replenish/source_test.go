@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -298,6 +299,92 @@ func TestSourceScopeManualProofAndGroup(t *testing.T) {
 	}
 }
 
+func TestSub2ProjectScopeRejectsReusedIDWithAnotherUploadMarker(t *testing.T) {
+	x := setup(t)
+	ctx := t.Context()
+	var notes atomic.Value
+	var deletes atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var data any
+		switch r.Method + " " + r.URL.Path {
+		case "POST /api/v1/admin/accounts/import/codex-session":
+			var body struct{ Notes string }
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Notes == "" {
+				t.Error("missing original upload binding", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			notes.Store(body.Notes)
+			data = map[string]any{"total": 1, "created": 1, "updated": 0, "skipped": 0, "failed": 0,
+				"items": []any{map[string]any{"index": 1, "action": "created", "account_id": 42}}}
+		case "GET /api/v1/admin/accounts":
+			row := map[string]any{"id": 42, "name": "same display name", "type": "oauth", "platform": "openai",
+				"status": "active", "schedulable": true, "group_ids": []int{}}
+			if note, _ := notes.Load().(string); note != "" {
+				row["notes"] = note
+			}
+			data = map[string]any{"page": 1, "page_size": 100, "total": 1, "items": []any{row}}
+		case "DELETE /api/v1/admin/accounts/42":
+			deletes.Add(1)
+			data = map[string]any{"message": "Account deleted successfully"}
+		default:
+			t.Error("unexpected request", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": data})
+	}))
+	defer server.Close()
+	adapter, err := remote.NewSub2API(sub2api.Config{BaseURL: server.URL, APIKey: syntheticAdminKey}, sub2api.UploadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.c.BaseURL, x.c.Adapter = server.URL, adapter
+	p := DefaultPolicy()
+	p.SourceScope, p.ConfigRevision = SourceProject, x.c.Revision
+	p, err = x.svc.Save(ctx, "sub2api", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := x.add(t, 1, true)[0]
+	if run := x.manual(t, "sub2api", newID(), selections(item)); run.Accepted != 1 || run.Results[0].RemoteID != "42" {
+		t.Fatal("missing original account receipt", run.Code)
+	}
+	observe := func(t *testing.T, want bool) time.Time {
+		t.Helper()
+		at := observedSub2Selection(t, x, p)
+		state, err := x.svc.Status("sub2api")
+		if err != nil || state.Observation == nil || len(state.Observation.Records) != 1 {
+			t.Fatal("missing observed account", err)
+		}
+		if state.Observation.Records[0].InScope != want || (state.Observation.policyCount() == 1) != want {
+			t.Errorf("project membership and count do not match visible ownership: want=%v", want)
+		}
+		return at
+	}
+	refuseDelete := func(t *testing.T, at time.Time) {
+		t.Helper()
+		run, err := x.svc.DeleteSub2Account(ctx, newID(), p.Revision, x.c.Revision, "42", at)
+		if err != nil || run.Code != "delete_account_unavailable" || run.CleanupDispatched != 0 || len(run.CleanupResults) != 1 || run.CleanupResults[0].Outcome != "not_sent" || deletes.Load() != 0 {
+			t.Errorf("foreign account passed deletion preflight: code=%s deletes=%d err=%v", run.Code, deletes.Load(), err)
+		}
+	}
+	observe(t, true)
+	for _, tc := range []struct{ name, note string }{
+		{"different inventory marker", "tosub2-stock-" + strings.Repeat("e", 64)},
+		{"different project marker", "tosub2-upload-v1-" + strings.Repeat("e", 64)},
+		{"visible unrecognized note", "edited by the target operator"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			notes.Store("")
+			oldSelection := observe(t, true) // Older scoped lists hid the marker.
+			notes.Store(tc.note)
+			refuseDelete(t, oldSelection)
+			refuseDelete(t, observe(t, false))
+		})
+	}
+}
+
 func TestSourceScopeExcludesExistingLinkFromProject(t *testing.T) {
 	x := setup(t)
 	i := x.add(t, 1, true)[0]
@@ -308,7 +395,7 @@ func TestSourceScopeExcludesExistingLinkFromProject(t *testing.T) {
 	if r := x.act(t, "preview"); r.Planned != 0 || r.Observation.Normal != 0 {
 		t.Fatal(r)
 	}
-	if r := x.act(t, "execute"); r.Code != "remote_exists" || r.Dispatched != 0 {
+	if r := x.act(t, "execute"); r.Code != "inventory_empty" || len(r.CandidateSkips) != 1 || r.CandidateSkips[0].Code != "remote_exists" || r.Dispatched != 0 {
 		t.Fatal(r)
 	}
 	if r := x.act(t, "observe"); r.Observation.Normal != 0 {
@@ -322,47 +409,51 @@ func TestSourceScopeExcludesExistingLinkFromProject(t *testing.T) {
 }
 
 func TestScopedSub2CountGapClosingStopsInventoryBeforeSend(t *testing.T) {
-	x := setup(t)
-	stock := x.add(t, 1, true)
-	var reads, writes atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var data map[string]any
-		switch r.URL.Path {
-		case "/api/v1/admin/accounts":
-			rows := []any{}
-			if reads.Add(1) > 1 {
-				rows = append(rows, map[string]any{"id": 13, "name": "someone", "platform": "openai", "type": "oauth", "group_ids": []int{}, "notes": nil, "status": "active", "schedulable": true, "credentials": map[string]any{"model_mapping": map[string]any{}}})
+	for _, tc := range []struct{ status, want string }{{"active", "gap_rechecked"}, {"unrecognized", "count_incomplete"}} {
+		t.Run(tc.status, func(t *testing.T) {
+			x := setup(t)
+			stock := x.add(t, 1, true)
+			var reads, writes atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var data map[string]any
+				switch r.URL.Path {
+				case "/api/v1/admin/accounts":
+					rows := []any{}
+					if reads.Add(1) > 1 {
+						rows = append(rows, map[string]any{"id": 13, "name": "someone", "platform": "openai", "type": "oauth", "group_ids": []int{}, "notes": nil, "status": tc.status, "schedulable": true, "credentials": map[string]any{"model_mapping": map[string]any{}}})
+					}
+					data = map[string]any{"items": rows, "total": len(rows), "page": 1, "page_size": 100}
+				default:
+					writes.Add(1)
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(400)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": data})
+			}))
+			defer server.Close()
+			x.c.BaseURL = server.URL
+			var err error
+			x.c.Adapter, err = remote.NewSub2API(sub2api.Config{BaseURL: server.URL, APIKey: "adm_sc_aaaaaaaaaaaaaaaaaaaaaaaa_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}, sub2api.UploadOptions{})
+			if err != nil {
+				t.Fatal(err)
 			}
-			data = map[string]any{"items": rows, "total": len(rows), "page": 1, "page_size": 100}
-		default:
-			writes.Add(1)
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
-			w.WriteHeader(400)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": data})
-	}))
-	defer server.Close()
-	x.c.BaseURL = server.URL
-	var err error
-	x.c.Adapter, err = remote.NewSub2API(sub2api.Config{BaseURL: server.URL, APIKey: "adm_sc_aaaaaaaaaaaaaaaaaaaaaaaa_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}, sub2api.UploadOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := DefaultPolicy()
-	p.SourceScope, p.TargetCount, p.ConfigRevision = SourceAll, 1, x.c.Revision
-	p, err = x.svc.Save(t.Context(), "sub2api", p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	run, err := x.svc.Act(t.Context(), "sub2api", "execute", newID(), p.Revision, x.c.Revision)
-	if err != nil || writes.Load() != 0 || run.Code != "gap_rechecked" || run.Dispatched != 0 {
-		t.Fatal("scope changed at send boundary", run.Code, writes.Load(), err)
-	}
-	for _, item := range stock {
-		after, err := x.repo.Get(t.Context(), item.ID)
-		if err != nil || after.State != "available" {
-			t.Fatal("before-send scope rejection consumed item", err, after.State)
-		}
+			p := DefaultPolicy()
+			p.SourceScope, p.TargetCount, p.ConfigRevision = SourceAll, 1, x.c.Revision
+			p, err = x.svc.Save(t.Context(), "sub2api", p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, err := x.svc.Act(t.Context(), "sub2api", "execute", newID(), p.Revision, x.c.Revision)
+			if err != nil || writes.Load() != 0 || run.Code != tc.want || run.Dispatched != 0 {
+				t.Fatal("scope changed at send boundary", run.Code, writes.Load(), err)
+			}
+			for _, item := range stock {
+				after, err := x.repo.Get(t.Context(), item.ID)
+				if err != nil || after.State != "available" {
+					t.Fatal("before-send scope rejection consumed item", err, after.State)
+				}
+			}
+		})
 	}
 }

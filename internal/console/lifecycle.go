@@ -14,8 +14,11 @@ import (
 // remove a feature from an otherwise healthy console.
 func (s *Server) InitializationError() error {
 	var failures []error
-	if s.replenish == nil {
-		failures = append(failures, errors.New("credential inventory initialization failed"))
+	if s.poolPipelineInitErr != nil {
+		failures = append(failures, fmt.Errorf("pool pipeline initialization failed: %w", s.poolPipelineInitErr))
+	}
+	if s.inventoryInitErr != nil {
+		failures = append(failures, fmt.Errorf("credential inventory initialization failed: %w", s.inventoryInitErr))
 	}
 	if s.insights == nil {
 		failures = append(failures, errors.New("account query component initialization failed"))
@@ -43,6 +46,7 @@ func (s *Server) CloseContext(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	s.maintenance.StopAdmission()
 	s.monitorMu.Lock()
 	s.monitorClosed = true
 	s.updateAutoRepairPolicy()
@@ -76,6 +80,9 @@ func (s *Server) CloseContext(ctx context.Context) error {
 	}
 	if s.replenish != nil {
 		components = append(components, component{"credential inventory", s.replenish.Close})
+	}
+	if s.poolPipeline != nil {
+		components = append(components, component{"pool pipeline", s.poolPipeline.Close})
 	}
 	if s.recycleBin != nil {
 		components = append(components, component{"recycle bin", s.recycleBin.Close})

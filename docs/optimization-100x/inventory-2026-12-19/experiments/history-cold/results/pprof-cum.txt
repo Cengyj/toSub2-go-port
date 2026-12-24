@@ -1,0 +1,60 @@
+File: replenish.test
+Type: cpu
+Time: 2026-12-19 18:29:09 UTC
+Duration: 1.53s, Total samples = 1250ms (81.85%)
+Showing nodes accounting for 1220ms, 97.60% of 1250ms total
+Showing top 53 nodes out of 77
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%     1220ms 97.60%  testing.tRunner
+         0     0%     0%     1220ms 97.60%  tosub2-go-port/internal/replenish.(*Service).RunsContext
+         0     0%     0%     1220ms 97.60%  tosub2-go-port/internal/replenish.(*Service).indexedRuns
+         0     0%     0%     1220ms 97.60%  tosub2-go-port/internal/replenish.(*Service).indexedRuns.func1
+         0     0%     0%     1220ms 97.60%  tosub2-go-port/internal/replenish.(*Service).queryRunPage
+         0     0%     0%     1220ms 97.60%  tosub2-go-port/internal/replenish.(*Service).readRunPage
+         0     0%     0%     1220ms 97.60%  tosub2-go-port/internal/replenish.(*Service).withRunViews
+         0     0%     0%     1220ms 97.60%  tosub2-go-port/internal/replenish.TestAuditHistory
+         0     0%     0%     1220ms 97.60%  tosub2-go-port/internal/replenish.TestAuditHistory.func6
+         0     0%     0%     1220ms 97.60%  tosub2-go-port/internal/replenish.TestAuditHistory.func7
+         0     0%     0%     1220ms 97.60%  tosub2-go-port/internal/replenish.auditMeasure
+         0     0%     0%     1200ms 96.00%  tosub2-go-port/internal/replenish.(*Service).observeRunTarget
+    1170ms 93.60% 93.60%     1170ms 93.60%  syscall.rawsyscalln
+         0     0% 93.60%     1170ms 93.60%  syscall.syscall
+         0     0% 93.60%     1170ms 93.60%  syscall.syscalln
+         0     0% 93.60%     1170ms 93.60%  tosub2-go-port/internal/replenish.(*Service).readJournal
+         0     0% 93.60%     1170ms 93.60%  tosub2-go-port/internal/replenish.readMetadataFile
+         0     0% 93.60%     1150ms 92.00%  tosub2-go-port/internal/replenish.(*Service).refreshRunGroups
+         0     0% 93.60%     1150ms 92.00%  tosub2-go-port/internal/replenish.(*runGroup).entries (inline)
+         0     0% 93.60%     1150ms 92.00%  tosub2-go-port/internal/replenish.(*runWalk).readGroup
+         0     0% 93.60%     1150ms 92.00%  tosub2-go-port/internal/replenish.(*runWalk).readGroup-range1 (inline)
+         0     0% 93.60%     1040ms 83.20%  os.ignoringEINTR (inline)
+         0     0% 93.60%      720ms 57.60%  os.Open
+         0     0% 93.60%      720ms 57.60%  os.OpenFile
+         0     0% 93.60%      720ms 57.60%  os.open (inline)
+         0     0% 93.60%      720ms 57.60%  os.openFileNolog
+         0     0% 93.60%      720ms 57.60%  os.openFileNolog.func1 (inline)
+         0     0% 93.60%      720ms 57.60%  syscall.Open
+         0     0% 93.60%      320ms 25.60%  os.Lstat
+         0     0% 93.60%      320ms 25.60%  os.lstatNolog
+         0     0% 93.60%      320ms 25.60%  os.lstatNolog.func1 (inline)
+         0     0% 93.60%      320ms 25.60%  syscall.Lstat
+         0     0% 93.60%       90ms  7.20%  internal/poll.(*FD).Read
+         0     0% 93.60%       90ms  7.20%  internal/poll.ignoringEINTRIO (inline)
+         0     0% 93.60%       90ms  7.20%  io.ReadAtLeast
+         0     0% 93.60%       90ms  7.20%  io.ReadFull (inline)
+         0     0% 93.60%       90ms  7.20%  os.(*File).Read
+         0     0% 93.60%       90ms  7.20%  os.(*File).read (inline)
+         0     0% 93.60%       90ms  7.20%  syscall.Read (inline)
+         0     0% 93.60%       90ms  7.20%  syscall.read
+         0     0% 93.60%       90ms  7.20%  tosub2-go-port/internal/privatefile.ReadSized
+      50ms  4.00% 97.60%       50ms  4.00%  syscall.Syscall6
+         0     0% 97.60%       50ms  4.00%  tosub2-go-port/internal/privatefile.WalkVersions
+         0     0% 97.60%       50ms  4.00%  tosub2-go-port/internal/replenish.walkRunFiles
+         0     0% 97.60%       40ms  3.20%  internal/poll.(*FD).Fstat
+         0     0% 97.60%       40ms  3.20%  internal/poll.(*FD).Fstat.func1 (inline)
+         0     0% 97.60%       40ms  3.20%  internal/poll.ignoringEINTR (inline)
+         0     0% 97.60%       40ms  3.20%  os.(*File).Stat
+         0     0% 97.60%       40ms  3.20%  syscall.Fstat
+         0     0% 97.60%       40ms  3.20%  tosub2-go-port/internal/privatefile.Verify
+         0     0% 97.60%       40ms  3.20%  tosub2-go-port/internal/privatefile.verifyPrivate
+         0     0% 97.60%       20ms  1.60%  runtime.systemstack
+         0     0% 97.60%       20ms  1.60%  tosub2-go-port/internal/replenish.(*Service).loadRun (inline)

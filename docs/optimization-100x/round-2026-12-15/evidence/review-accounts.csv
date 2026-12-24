@@ -1,0 +1,15 @@
+suite,scenario,metric,old_rounds,new_rounds,old_samples,new_samples,old_min,old_median,old_max,new_min,new_median,new_max,ratio,pairs_worse_5pct
+accounts,BenchmarkConsoleAccountPage/accounts-1000/filter-true,B/op,7,7,4200,4200,131366,131873,132357,71657,72230,72401,1.82573723,0
+accounts,BenchmarkConsoleAccountPage/accounts-1000/filter-true,allocs/op,7,7,4200,4200,1200,1200,1201,1191,1191,1191,1.00755668,0
+accounts,BenchmarkConsoleAccountPage/accounts-1000/filter-true,ns/op,7,7,4200,4200,163474,165646,166738,155181,156433,166622,1.05889422,0
+accounts,BenchmarkConsoleAccountPage/accounts-1000/filter-true,ops/s,7,7,4200,4200,5997.43309863,6036.97040677,6117.18071375,6001.60843106,6392.51308867,6444.08787158,1.05889422,0
+accounts,BenchmarkConsoleAccountPage/accounts-1000/filter-true,p50-ns,7,7,4200,4200,150333,151500,153333,145250,147084,149125,1.03002366,0
+accounts,BenchmarkConsoleAccountPage/accounts-1000/filter-true,p95-ns,7,7,4200,4200,223417,230708,243125,206875,218333,227083,1.05667948,0
+accounts,BenchmarkConsoleAccountPage/accounts-1000/filter-true,response-B,7,7,7,7,11922,11922,11922,11922,11922,11922,1,0
+accounts,BenchmarkConsoleCompactAccountPage/accounts-1000/filter-true,B/op,7,7,4200,4200,112642,112804,113545,52808,52993,53884,2.1286585,0
+accounts,BenchmarkConsoleCompactAccountPage/accounts-1000/filter-true,allocs/op,7,7,4200,4200,767,767,768,758,758,758,1.01187335,0
+accounts,BenchmarkConsoleCompactAccountPage/accounts-1000/filter-true,ns/op,7,7,4200,4200,133092,133800,150863,128308,130178,137397,1.02782344,0
+accounts,BenchmarkConsoleCompactAccountPage/accounts-1000/filter-true,ops/s,7,7,4200,4200,6628.53052107,7473.84155456,7513.5996153,7278.17929067,7681.78954969,7793.74629797,1.02782344,0
+accounts,BenchmarkConsoleCompactAccountPage/accounts-1000/filter-true,p50-ns,7,7,4200,4200,122167,122500,128542,120416,122166,123709,1.00273398,0
+accounts,BenchmarkConsoleCompactAccountPage/accounts-1000/filter-true,p95-ns,7,7,4200,4200,182250,185500,207625,173708,184917,192042,1.00315277,0
+accounts,BenchmarkConsoleCompactAccountPage/accounts-1000/filter-true,response-B,7,7,7,7,7312,7312,7312,7312,7312,7312,1,0

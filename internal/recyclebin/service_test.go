@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -15,14 +16,31 @@ import (
 type fakeRepository struct {
 	mu      sync.Mutex
 	entries []*jobs.TrashEntry
+	lists   int
 	calls   []string
 	purge   func(context.Context, string) (int, error)
 }
 
-func (r *fakeRepository) ListTrash() []*jobs.TrashEntry {
+func (r *fakeRepository) ListTrashForSweep() []jobs.TrashSweepEntry {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return append([]*jobs.TrashEntry(nil), r.entries...)
+	r.lists++
+	out := make([]jobs.TrashSweepEntry, 0, len(r.entries))
+	for _, e := range r.entries {
+		out = append(out, jobs.TrashSweepEntry{ID: e.ID, DeletedAt: e.DeletedAt, State: e.State})
+	}
+	slices.SortFunc(out, jobs.TrashSweepEntry.Compare)
+	return out
+}
+func (r *fakeRepository) HasAnyTrash(ids ...string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, e := range r.entries {
+		if slices.Contains(ids, e.ID) {
+			return true
+		}
+	}
+	return false
 }
 func (r *fakeRepository) PurgeTrash(ctx context.Context, ids []string) (int, error) {
 	r.mu.Lock()

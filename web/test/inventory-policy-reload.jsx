@@ -1,8 +1,9 @@
 import "../src/main.jsx";
+import {openInventoryPolicy} from "./unified-monitor-controls.js";
 
 const originalFetch = window.fetch.bind(window);
 const button = (label, parent = document) => [...parent.querySelectorAll("button")].find(node => node.textContent.trim() === label);
-const policy = () => document.querySelector('[aria-label="已保存的补充策略"]');
+const policy = () => document.querySelector('[aria-label="统一监控策略"][data-fresh="true"]');
 const removal = () => document.querySelector('[aria-label="远端清理"]');
 const capture = message => originalFetch("/capture", {method:"POST", body:JSON.stringify(message)});
 
@@ -44,12 +45,10 @@ window.fetch = async (url, options) => {
 };
 
 async function run() {
-  await waitFor(() => document.querySelector('section[aria-label="库存"]'), "inventory did not mount");
-  await click("策略设置");
-  await waitFor(policy, "saved policy did not load");
+  await waitFor(() => (document.querySelector('.accounts-section:not([hidden])') || document.querySelector('.monitor-page')), "inventory did not mount");
   const id = window.parent.policyDeletionID;
+  await openInventoryPolicy("sub2api");
   if (!id) {
-    selectValue(document.querySelector('[aria-label="管理目标"]'), "sub2api");
     await waitFor(() => document.querySelector('[aria-label="服务配置号池"]')?.textContent.includes("#7"), "saved group missing");
     await click("刷新远端观察");
     const picker = await waitFor(() => {
@@ -62,12 +61,30 @@ async function run() {
     await click("确认删除", await waitFor(() => document.querySelector('[role="dialog"]'), "missing confirmation"));
     return;
   }
-  if (!removal().open || removal().querySelector(".policy-pending-id code")?.textContent !== id || !button("执行补充").disabled) {
+  await waitFor(() => policy() || [...document.querySelectorAll(".inventory-policy-card [role=alert]")].some(
+    alert => alert.textContent.includes("policy.json")
+  ), "missing policy status");
+  const panel = policy() ? removal() : document.querySelector(".inventory-policy-card");
+  if (!policy()) {
+    // A rejected configuration response blocks this page, but cannot prove
+    // that a background scheduler stopped. Keep that distinction explicit;
+    // the Go fixture checks the damaged policy's actual admission state.
+    await waitFor(() => [...document.querySelectorAll(".monitor-page [role=alert]")].some(
+      alert => alert.textContent.includes("本页已阻止保存策略和发起执行") &&
+        alert.textContent.includes("原草稿与待核实操作编号仍保留") &&
+        alert.textContent.includes("后台可能继续按原已保存规则运行")
+    ), "unreadable policy lost the page admission warning");
+    const save = button("保存并应用");
+    if (!button("执行已保存巡检")?.matches(":disabled") || save && !save.matches(":disabled")) {
+      throw new Error("unreadable policy enabled a new automatic run or policy write");
+    }
+  }
+  if (panel.querySelector(".policy-pending-id code")?.textContent !== id || policy() && (!removal().open || !button("执行补充").disabled)) {
     throw new Error("reload lost the pending deletion while its original HTTP request was still open");
   }
-  await click("核对本地回执", removal());
-  await waitFor(() => removal().textContent.includes("所选远端账号已删除") && button("查看本次记录",removal()) &&
-    !button("执行补充").disabled && !removal().querySelector(".policy-pending-id"), "old deletion receipt was not recovered");
+  await click("核对本地回执", panel);
+  await waitFor(() => panel.textContent.includes("所选远端账号已删除") && button("查看本次记录",panel) &&
+    (!policy() || !button("执行补充").disabled) && !panel.querySelector(".policy-pending-id"), "old deletion receipt was not recovered");
   await capture({ok:true});
 }
 run().catch(error => capture({ok:false,error:error.message}));

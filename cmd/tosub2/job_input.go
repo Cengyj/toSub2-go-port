@@ -97,7 +97,7 @@ func (s *operationInput) read(ctx context.Context, stage, prompt string) (string
 			if errors.Is(err, errMailPollingUnavailable) {
 				prompt = "收码接口不可用，已暂停自动轮询，请手动输入邮箱验证码或修正接口配置"
 			} else {
-				prompt = "自动收码等待超时，请手动输入邮箱验证码，或输入 r 重发"
+				prompt = "自动收码等待超时，请手动输入邮箱验证码或重发"
 			}
 		}
 	}

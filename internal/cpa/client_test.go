@@ -17,7 +17,20 @@ import (
 func TestUploadUsesManagementProtocolAndReplacesStableFile(t *testing.T) {
 	var calls atomic.Int32
 	var uploadedName string
+	var stored codexAuth
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/proxy/v0/management/auth-files/download" {
+			if r.Header.Get("Authorization") != "Bearer management-secret" || r.URL.Query().Get("name") != "person@example.com.json" {
+				t.Error("invalid filename preflight")
+			}
+			if uploadedName == "" {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, `{"error":"file not found"}`)
+			} else {
+				_ = json.NewEncoder(w).Encode(stored)
+			}
+			return
+		}
 		calls.Add(1)
 		if r.Method != http.MethodPost || r.URL.Path != "/proxy/v0/management/auth-files" || r.Header.Get("Authorization") != "Bearer management-secret" || r.Header.Get("Content-Type") != "application/json" || strings.Contains(r.URL.String(), "management-secret") {
 			t.Error("invalid management request")
@@ -31,6 +44,7 @@ func TestUploadUsesManagementProtocolAndReplacesStableFile(t *testing.T) {
 		if json.NewDecoder(r.Body).Decode(&doc) != nil || doc.Type != "codex" || doc.AccountID != "workspace-123" {
 			t.Error("invalid Codex auth document")
 		}
+		stored = doc
 		_, _ = io.WriteString(w, `{"status":"ok"}`)
 	}))
 	defer server.Close()
@@ -48,6 +62,14 @@ func TestUploadUsesManagementProtocolAndReplacesStableFile(t *testing.T) {
 	}
 	if calls.Load() != 2 {
 		t.Fatalf("requests = %d", calls.Load())
+	}
+	account["credentials"].(map[string]any)["chatgpt_account_id"] = "different-workspace"
+	file, err := BuildAuthFile(account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Upload(t.Context(), file); !errors.Is(err, errFilenameConflict) || calls.Load() != 2 {
+		t.Fatal("upload replaced the same mailbox's other workspace", err)
 	}
 }
 
@@ -78,6 +100,11 @@ func TestUploadNeverReplaysAndRequiresConfirmedReceipt(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/v0/management/auth-files/download") {
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = w.Write([]byte(`{"error":"file not found"}`))
+					return
+				}
 				calls.Add(1)
 				_, _ = io.Copy(io.Discard, r.Body)
 				if test.status == 0 {

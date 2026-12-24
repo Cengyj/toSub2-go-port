@@ -1,0 +1,21 @@
+// List sees only canonical IDs checked by the repository's projection.
+func searchTrialHex(match []byte) bool {
+	if len(match) > 64 {
+		return false
+	}
+	for _, c := range match {
+		if !(c >= 'a' && c <= 'f' || c >= '0' && c <= '9') {
+			return false
+		}
+	}
+	return true
+}
+
+func searchTrialASCII(s string) bool {
+	for j := 0; j < len(s); j++ {
+		if s[j] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}

@@ -13,7 +13,7 @@ for(const [windows,label,expected] of [
   [[{windowSeconds:604800,usedPercent:13,resetsAt:later},{windowSeconds:18000,usedPercent:27,resetsAt:next},{windowSeconds:86400,usedPercent:8,resetsAt:earlier}],"1 天窗口",earlier],
   [[{windowSeconds:604800,usedPercent:13,resetsAt:current},{windowSeconds:18000,usedPercent:27,resetsAt:next},{windowSeconds:86400,usedPercent:8,resetsAt:"invalid-reset"}],"5 小时窗口",next],
 ]) {
-  const snapshot={lastAttempt:{status:"partial",startedAt:current},usage:{observedAt:old,windows},bps:{observedAt:current,allowed:true},subscription:{observedAt:current}};
+  const snapshot={lastAttempt:{status:"partial",startedAt:current},usage:{observedAt:old,windows},subscription:{observedAt:current}};
   const before=JSON.stringify(snapshot), tree=renderComponent("AccountInsightSummary",{snapshot,onOpen(){},now});
   const reset=usageClass(tree,"usage-next-reset")[0], time=find(reset,"time");
   assert(reset&&time?.props.dateTime===expected&&!content(reset).includes("历史")&&!content(reset).includes("观察"),"compact time did not select the earliest future reset from all reported windows");
@@ -26,14 +26,14 @@ for(const [windows,label,expected] of [
   const full=date.getFullYear()+"-"+pad(date.getMonth()+1)+"-"+pad(date.getDate())+" "+pad(date.getHours())+":"+pad(date.getMinutes());
   assert(content(time)===full.slice(5)&&content(reset)===full.slice(5),"next reset lost its purpose, date or minute precision");
   assert(reset.props.title.includes(label)&&reset.props.title.includes("预计重置")&&reset.props.title.includes(full)&&tree.props["aria-label"].includes(full)&&tree.props.title.includes(full),"compact reset removed the owning window or full timestamp from hover or accessible details");
-  assert(!tree.props.title.includes("额度观察")&&!tree.props.title.includes("权限观察")&&!tree.props.title.includes("订阅观察")&&!tree.props["aria-label"].includes("额度观察"),"compact reset continued to disclose unrelated observation timestamps");
+  assert(!tree.props.title.includes("额度观察")&&!tree.props.title.includes("订阅观察")&&!tree.props["aria-label"].includes("额度观察"),"compact reset continued to disclose unrelated observation timestamps");
   assert(JSON.stringify(snapshot)===before,"next-reset presentation rewrote saved source data");
 }
 for(const [snapshot,expected] of [
   [{usage:{observedAt:old,windows:[{windowSeconds:18000,usedPercent:27,resetsAt:current}]}},"重置待确认"],
   [{usage:{observedAt:old,windows:[{windowSeconds:18000,usedPercent:27,resetsAt:new Date(now).toISOString()}]}},"重置待确认"],
   [{usage:{observedAt:old,windows:[{windowSeconds:18000,usedPercent:27,resetsAt:"invalid-reset"}]}},""],
-  [{bps:{observedAt:old,allowed:true},subscription:{observedAt:current}},""],
+  [{subscription:{observedAt:current}},""],
   [{usage:{observedAt:old,windows:[]}},""],
   [undefined,""],
 ]) {
@@ -49,27 +49,22 @@ assert(requests.length===0&&timers.size===0,"compact reset time started new data
 `)
 }
 
-func TestFrontendUsagePresentationBPSCardFollowsMethodOrExistingObservation(t *testing.T) {
+func TestFrontendUsagePresentationShowsOnlyCreditsAndSubscriptionBesideUsage(t *testing.T) {
 	vm := frontendInsightsVM(t, "components/account-insight-details.jsx")
 	frontendPollingRun(t, vm, frontendUsageTreeQueries)
 	frontendPollingRun(t, vm, `
 const now=Date.parse("2026-10-31T12:00:00Z"), job={id:"synthetic-detail",email:"synthetic@example.invalid",authorizationMethod:"chatgpt",canDownload:true};
 const observedAt="2026-10-31T12:00:00Z";
 const chatgpt=renderComponent("InsightDataSections",{job,snapshot:{usage:{observedAt,windows:[{windowSeconds:18000,usedPercent:45}]},lastAttempt:{status:"success",startedAt:observedAt}},now});
-assert(usageClass(chatgpt,"insight-bps-block").length===0&&!content(chatgpt).includes("尚未取得 BPS 权限信息"),"ChatGPT detail displayed an irrelevant empty BPS permission card");
 const sections=chatgpt.props.children.flat(Infinity).filter(Boolean), secondary=usageClass(chatgpt,"insight-secondary-grid")[0];
 assert(sections[0]===usageClass(chatgpt,"insight-usage-block")[0]&&sections[1]===secondary&&sections[2]===usageClass(chatgpt,"insight-remote-block")[0],"detail layout did not prioritize quota before supporting observations and independent Sub2 status");
-assert(usageClass(secondary,"insight-block").length===2,"ChatGPT supporting cards retained an irrelevant BPS grid slot");
-assert(usageNodes(chatgpt,"progress").length===1&&find(chatgpt,"progress").props.value===45,"conditional BPS layout changed valid Codex usage");
-for(const [method,bps,expected] of [["bps",undefined,"尚未取得 BPS 权限信息"],["chatgpt",{observedAt,allowed:true},"权限接口允许访问"],["bps",{observedAt,allowed:false},"权限接口报告受限"]]) {
-  const snapshot={bps,lastAttempt:{status:"partial",startedAt:observedAt}}, before=JSON.stringify(snapshot);
-  const tree=renderComponent("InsightDataSections",{job:{...job,authorizationMethod:method},snapshot,now}), blocks=usageClass(tree,"insight-bps-block");
-  assert(blocks.length===1&&content(blocks[0]).includes(expected)&&content(blocks[0]).includes("独立来源"),"selected BPS method or existing BPS data lost its independent permission card");
-  assert(usageClass(usageClass(tree,"insight-secondary-grid")[0],"insight-block").length===3,"BPS supporting layout dropped credits, permission or subscription information");
-  assert(!find(tree,"progress")&&!content(tree).includes("0%")&&!content(tree).includes("100%")&&content(tree).includes("暂无可用的额度结果"),"BPS permission-only data invented a numeric usage reading");
-  assert(JSON.stringify(snapshot)===before,"conditional detail view mutated a saved BPS observation");
-}
-assert(requests.length===0&&timers.size===0,"conditional source cards triggered a query or recovery side effect");
+assert(usageClass(secondary,"insight-block").length===2,"supporting cards must include only credits and subscription");
+assert(usageNodes(chatgpt,"progress").length===1&&find(chatgpt,"progress").props.value===45,"supporting cards changed valid Codex usage");
+const snapshot={subscription:{observedAt},lastAttempt:{status:"partial",startedAt:observedAt}}, before=JSON.stringify(snapshot);
+const tree=renderComponent("InsightDataSections",{job,snapshot,now});
+assert(!find(tree,"progress")&&!content(tree).includes("0%")&&!content(tree).includes("100%")&&content(tree).includes("暂无可用的额度结果"),"subscription-only data invented numeric usage");
+assert(JSON.stringify(snapshot)===before,"detail view mutated a saved observation");
+assert(requests.length===0&&timers.size===0,"supporting cards triggered a query or recovery side effect");
 `)
 }
 
@@ -77,10 +72,10 @@ func TestFrontendUsagePresentationOldResetCreditsRemainIndependentlyHistorical(t
 	vm := frontendBrowserVM(t, "accountInsights")
 	frontendPollingRun(t, vm, `
 const old="2026-10-30T12:00:00Z", current="2026-10-31T12:00:00Z";
-const snapshot={lastAttempt:{status:"success",startedAt:current},usage:{observedAt:current,windows:[{windowSeconds:18000,usedPercent:12}],resetCredits:{observedAt:old,availableCount:2}},bps:{observedAt:current,allowed:true},subscription:{observedAt:current},errors:[]};
+const snapshot={lastAttempt:{status:"success",startedAt:current},usage:{observedAt:current,windows:[{windowSeconds:18000,usedPercent:12}],resetCredits:{observedAt:old,availableCount:2}},subscription:{observedAt:current},errors:[]};
 const before=JSON.stringify(snapshot);
 assert(Browser.insightSourceIsHistorical(snapshot,"resetCredits"),"turning off credit detail silently refreshed retained reset-credit observations");
-for(const source of ["usage","bps","subscription"]) assert(!Browser.insightSourceIsHistorical(snapshot,source),"old optional credits contaminated a refreshed independent source: "+source);
+for(const source of ["usage","subscription"]) assert(!Browser.insightSourceIsHistorical(snapshot,source),"old optional credits contaminated a refreshed independent source: "+source);
 const refreshed={...snapshot,usage:{...snapshot.usage,resetCredits:{...snapshot.usage.resetCredits,observedAt:current}}};
 assert(!Browser.insightSourceIsHistorical(refreshed,"resetCredits"),"fresh reset-credit observation remained historical");
 assert(JSON.stringify(snapshot)===before,"source freshness projection modified saved data");
@@ -160,7 +155,7 @@ func TestFrontendUsagePresentationSummaryAndDetailUseTheSameReportedMeter(t *tes
 	frontendPollingRun(t, vm, `
 const now=Date.parse("2026-10-31T12:00:00Z");
 const quotaWindow=Object.freeze({name:"primary",windowSeconds:604800,usedPercent:92,resetsAt:"2026-10-31T11:00:00Z"});
-const snapshot=Object.freeze({lastAttempt:{status:"partial",startedAt:"2026-10-31T12:00:00Z"},usage:{observedAt:"2026-10-30T12:00:00Z",windows:[quotaWindow]},bps:{observedAt:"2026-10-31T12:00:01Z",allowed:true},errors:[{component:"usage",code:"permission_denied",httpStatus:403,message:"合成额度来源读取受限"}]});
+const snapshot=Object.freeze({lastAttempt:{status:"partial",startedAt:"2026-10-31T12:00:00Z"},usage:{observedAt:"2026-10-30T12:00:00Z",windows:[quotaWindow]},subscription:{observedAt:"2026-10-31T12:00:01Z"},errors:[{component:"usage",code:"permission_denied",httpStatus:403,message:"合成额度来源读取受限"}]});
 const before=JSON.stringify(snapshot);
 const summary=renderComponent("AccountInsightSummary",{snapshot,onOpen(){},now});
 const detail=renderComponent("InsightWindow",{window:quotaWindow,now});
@@ -169,7 +164,7 @@ for(const tree of [summary,detail]) {
   assert(bars.length===1&&bars[0].props.value===92&&bars[0].props["aria-label"]==="7 天窗口已用 92%","summary and detail disagree about the same observation");
   assert(usageClass(tree,"usage-window")[0].props.className.includes("is-danger")&&content(tree).includes("预计已重置")&&/待(?:更新)?确认/.test(content(tree)),"detail lost the shared threshold or unconfirmed reset state");
 }
-assert(!content(summary).includes("历史额度")&&!content(summary).includes("已更新")&&summary.props["aria-label"].includes("BPS 模型权限已更新；Codex 额度未更新")&&!summary.props.title.includes("历史额度")&&content(summary).includes("HTTP 403"),"fresh BPS permission hid retained usage or its failed source, or compact view repeated a history label");
+assert(!content(summary).includes("历史额度")&&!content(summary).includes("已更新")&&summary.props["aria-label"].includes("账号与订阅已更新；Codex 额度未更新")&&!summary.props.title.includes("历史额度")&&content(summary).includes("HTTP 403"),"fresh subscription hid retained usage or its failed source, or compact view repeated a history label");
 assert(JSON.stringify(snapshot)===before&&requests.length===0&&timers.size===0,"shared presentation mutated observations or started work");
 `)
 }
@@ -219,7 +214,7 @@ func TestFrontendUsagePresentationHTTPStaysInSharedFooterOncePerAccount(t *testi
 const errors=[
   {component:"subscription",code:"network_error",message:"合成详细错误不进入列表"},
   {component:"usage",code:"authorization_rejected",httpStatus:401,message:"合成授权读取拒绝"},
-  {component:"bps",code:"permission_denied",httpStatus:403,message:"合成独立权限拒绝"},
+  {component:"resetCredits",code:"permission_denied",httpStatus:403,message:"合成独立权限拒绝"},
 ];
 for(const windows of [[],[{windowSeconds:18000,usedPercent:0}],[{windowSeconds:18000,usedPercent:21},{windowSeconds:604800,usedPercent:82},{windowSeconds:86400,usedPercent:67}]]) {
   const snapshot={lastAttempt:{status:"partial",startedAt:"2026-11-05T00:00:00Z",finishedAt:"2026-11-05T00:00:10Z"},usage:{windows},errors}, before=JSON.stringify(snapshot);
@@ -236,7 +231,7 @@ for(const windows of [[],[{windowSeconds:18000,usedPercent:0}],[{windowSeconds:1
   if(!windows.length)assert(!usageClass(tree,"usage-empty").length&&!find(footer,"time"),"HTTP-only failure retained an unknown quota placeholder");
   assert(rows.length===Math.min(windows.length,2)&&rows.every(row=>usageClass(row,"usage-reset").length===0&&row.props.className.includes("usage-hidden")&&row.props["aria-hidden"]===true),"missing reset metadata appeared as visible placeholders");
   assert(!content(tree).includes("部分更新")&&!content(tree).includes("合成")&&!tree.props.title.includes("部分更新")&&!tree.props.title.includes("合成"),"compact content or hover title contains process or detailed error text");
-  assert(statuses[0].props.title.includes("BPS 模型权限")&&tree.props["aria-label"].includes("查询结果不完整"),"latest HTTP source or unverified attempt semantics disappeared");
+  assert(statuses[0].props.title.includes("额度重置券")&&tree.props["aria-label"].includes("查询结果不完整"),"latest HTTP source or unverified attempt semantics disappeared");
   if(!windows.length){assertEmptyUsageTrack(tree);assert(rows.length===0&&!find(tree,"progress")&&usageClass(tree,"usage-inline-status").map(content).join()==="HTTP 403","HTTP-only failure did not retain one concise status alongside its explanation");}
   assert(JSON.stringify(snapshot)===before,"status placement modified cached errors or window order");
 }
@@ -265,7 +260,7 @@ func TestFrontendUsagePresentationErrorAndHistoricalMeterCoexistInDetails(t *tes
 	vm := frontendInsightErrorVM(t)
 	frontendPollingRun(t, vm, frontendUsageTreeQueries)
 	frontendPollingRun(t, vm, `
-const tree=errorDialog({lastAttempt:{status:"failed",startedAt:"2026-11-05T00:00:00Z",finishedAt:"2026-11-05T00:00:10Z"},usage:{observedAt:"2026-10-30T12:00:00Z",windows:[{windowSeconds:18000,usedPercent:24}]},errors:[{component:"usage",code:"authorization_rejected",httpStatus:401,message:"合成来源拒绝读取；此前额度保留"},{component:"bps",code:"upstream_error",httpStatus:402,message:"合成BPS来源返回402"}]});
+const tree=errorDialog({lastAttempt:{status:"failed",startedAt:"2026-11-05T00:00:00Z",finishedAt:"2026-11-05T00:00:10Z"},usage:{observedAt:"2026-10-30T12:00:00Z",windows:[{windowSeconds:18000,usedPercent:24}]},errors:[{component:"usage",code:"authorization_rejected",httpStatus:401,message:"合成来源拒绝读取；此前额度保留"},{component:"subscription",code:"upstream_error",httpStatus:402,message:"合成订阅来源返回402"}]});
 const panel=usageClass(tree,"insight-errors")[0], cards=usageClass(tree,"insight-error-card");
 assert(panel&&panel.props.hidden!==true&&cards.length===1&&!content(panel).includes("HTTP 401")&&content(panel).includes("HTTP 402"),"details did not show only the newest response");
 assert(content(panel).includes("不能确认欠费或过期")&&!content(panel).includes("账号已欠费"),"visual error status invented a billing conclusion");

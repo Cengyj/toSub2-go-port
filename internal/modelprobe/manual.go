@@ -51,7 +51,7 @@ func (c *Client) Pelican(ctx context.Context, creds protocol.InsightCredentials,
 		return ManualResult{}, err
 	}
 	opts.TimeoutSeconds = max(opts.TimeoutSeconds, PelicanTimeoutSeconds)
-	text, err := c.inferTextWithResponseLimit(ctx, creds, opts, PelicanPrompt, "Return only the complete standalone HTML animation requested by the user. Use no external dependencies.", 0, pelicanMaxResponseBytes)
+	text, err := c.inferText(ctx, creds, opts, PelicanPrompt, "Return only the complete standalone HTML animation requested by the user. Use no external dependencies.", pelicanMaxResponseBytes)
 	if err != nil {
 		return ManualResult{}, err
 	}

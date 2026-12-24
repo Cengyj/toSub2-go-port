@@ -71,7 +71,7 @@ func TestAccountRequestRejectsStaleAndRecreatedAccount(t *testing.T) {
 				case "new-attempt":
 					current.Attempts++
 				case "new-method":
-					current.AuthorizationMethod = "bps"
+					current.AuthorizationMethod = AuthorizationMethodUnsupported
 				case "recreated":
 					m.jobs[j.ID] = cloneJob(current)
 				case "deleted":

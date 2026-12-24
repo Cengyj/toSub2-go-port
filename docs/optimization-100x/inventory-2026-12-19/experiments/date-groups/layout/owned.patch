@@ -1,0 +1,27 @@
+--- a/web/src/components/inventory/runs.jsx
++++ b/web/src/components/inventory/runs.jsx
+@@ -53 +53 @@
+-function RunFeedRow({run, unverified, open, onToggle, clockText}) {
++function RunFeedRow({run, unverified, open, onToggle, clockText, rowID}) {
+@@ -56 +56 @@
+-  return <article className={open ? "rf-item rf-item--open" : "rf-item"} data-action={run.action} data-operation-id={run.operationId}>
++  return <article id={rowID} className={open ? "rf-item rf-item--open" : "rf-item"} data-action={run.action} data-operation-id={run.operationId}>
+@@ -84,0 +85,2 @@
++  const prefix=useId();
++  const rowID=run => prefix+run.target+"-"+run.operationId;
+@@ -137,3 +139,5 @@
+-        {groups.map(group => <section key={group.day} aria-label={group.day}>
+-          <div className="rf-columns"><h3 className="rf-day">{group.day}</h3><span>目标</span><span>运行摘要</span><span>结果</span><span>操作</span></div>
+-          {group.items.map(run => {
++        {groups.flatMap(group => [
++          <section key={group.day} aria-label={group.day} aria-owns={group.items.map(rowID).join(" ")}>
++            <div className="rf-columns"><h3 className="rf-day">{group.day}</h3><span>目标</span><span>运行摘要</span><span>结果</span><span>操作</span></div>
++          </section>,
++          ...group.items.map(run => {
+@@ -141,3 +145,3 @@
+-            return <RunFeedRow key={key} run={run} clockText={clockText} unverified={unverified.has(run)} open={openKey === key} onToggle={() => setOpenKey(prev => prev === key ? null : key)}/>;
+-          })}
+-        </section>)}
++            return <RunFeedRow rowID={rowID(run)} key={key} run={run} clockText={clockText} unverified={unverified.has(run)} open={openKey === key} onToggle={() => setOpenKey(prev => prev === key ? null : key)}/>;
++          })
++        ])}

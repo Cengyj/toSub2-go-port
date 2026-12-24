@@ -19,10 +19,15 @@ import (
 )
 
 func TestCPAWorkflowUploadUsesSavedGrantAndPreservesGateAndOutcome(t *testing.T) {
-	for _, scenario := range []string{"success", "gate", "identity", "bps", "rejected", "unknown"} {
+	for _, scenario := range []string{"success", "gate", "identity", "unsupported-client", "rejected", "unknown"} {
 		t.Run(scenario, func(t *testing.T) {
 			var requests, gateCalls atomic.Int32
 			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/v0/management/auth-files/download") {
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = w.Write([]byte(`{"error":"file not found"}`))
+					return
+				}
 				requests.Add(1)
 				if r.Method != http.MethodPost || r.URL.Path != "/v0/management/auth-files" || r.Header.Get("Authorization") != "Bearer cpa-key-canary" || !strings.HasSuffix(r.URL.Query().Get("name"), ".json") {
 					t.Error("CPA upload used the wrong management request")
@@ -65,8 +70,8 @@ func TestCPAWorkflowUploadUsesSavedGrantAndPreservesGateAndOutcome(t *testing.T)
 				t.Fatal(err)
 			}
 			client, email := protocol.DefaultCodexClientID, job.Email
-			if scenario == "bps" {
-				client = protocol.DefaultBPSClientID
+			if scenario == "unsupported-client" {
+				client = "synthetic-unsupported-client"
 			}
 			if scenario == "identity" {
 				email = "other@example.test"
@@ -89,10 +94,10 @@ func TestCPAWorkflowUploadUsesSavedGrantAndPreservesGateAndOutcome(t *testing.T)
 			})
 			err = UploadSavedAuthorizationAtOrigin(t.Context(), disk.Root, "https://chatgpt.com", manager, job, nil)
 			wantRequests, wantGate := int32(1), int32(1)
-			if scenario == "gate" || scenario == "identity" || scenario == "bps" {
+			if scenario == "gate" || scenario == "identity" || scenario == "unsupported-client" {
 				wantRequests = 0
 			}
-			if scenario == "identity" || scenario == "bps" {
+			if scenario == "identity" || scenario == "unsupported-client" {
 				wantGate = 0
 			}
 			if requests.Load() != wantRequests || gateCalls.Load() != wantGate {
@@ -160,6 +165,11 @@ func TestCPAOptionalUploadCompletesReloginAndTOTPWorkflows(t *testing.T) {
 		t.Run(operationName, func(t *testing.T) {
 			var writes atomic.Int32
 			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/v0/management/auth-files/download") {
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = w.Write([]byte(`{"error":"file not found"}`))
+					return
+				}
 				writes.Add(1)
 				if r.Method != http.MethodPost || r.URL.Path != "/v0/management/auth-files" {
 					t.Error("workflow used a non-CPA upload endpoint")

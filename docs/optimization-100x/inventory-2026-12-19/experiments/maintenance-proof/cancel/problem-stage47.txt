@@ -1,0 +1,20 @@
+=== RUN   TestMaintenanceLocalPauseRequiresDurableConfirmation
+=== RUN   TestMaintenanceLocalPauseRequiresDurableConfirmation/first-entry
+    zz_check_test.go:55: local pause reported as confirmed {{1 0 true} 0 false }
+    zz_check_test.go:59: drain reported without persistent pause <nil>
+    zz_check_test.go:59: drain reported without persistent pause <nil>
+=== RUN   TestMaintenanceLocalPauseRequiresDurableConfirmation/reentry
+    zz_check_test.go:55: local pause reported as confirmed {{1 2 true} 0 false }
+    zz_check_test.go:59: drain reported without persistent pause <nil>
+    zz_check_test.go:59: drain reported without persistent pause <nil>
+=== RUN   TestMaintenanceLocalPauseRequiresDurableConfirmation/release
+    zz_check_test.go:55: local pause reported as confirmed {{1 2 true} 0 false }
+    zz_check_test.go:59: drain reported without persistent pause <nil>
+    zz_check_test.go:59: drain reported without persistent pause <nil>
+--- FAIL: TestMaintenanceLocalPauseRequiresDurableConfirmation (0.11s)
+    --- FAIL: TestMaintenanceLocalPauseRequiresDurableConfirmation/first-entry (0.02s)
+    --- FAIL: TestMaintenanceLocalPauseRequiresDurableConfirmation/reentry (0.04s)
+    --- FAIL: TestMaintenanceLocalPauseRequiresDurableConfirmation/release (0.04s)
+FAIL
+FAIL	tosub2-go-port/internal/maintenance	0.419s
+FAIL

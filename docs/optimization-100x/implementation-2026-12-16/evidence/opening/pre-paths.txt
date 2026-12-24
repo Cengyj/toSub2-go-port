@@ -1,0 +1,26 @@
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/replenish
+cpu: Apple M6
+BenchmarkRunHistoryPaths/rows-10000/deep-12    	      40	   9572090 ns/op	   9608000 p50-ns	  10199791 p95-ns	  456681 B/op	    1254 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/deep-12    	      40	   9644849 ns/op	   9506834 p50-ns	  10544459 p95-ns	  457092 B/op	    1255 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/deep-12    	      40	   9758406 ns/op	   9662333 p50-ns	  11082500 p95-ns	  456814 B/op	    1255 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/deep-12    	      40	   9794846 ns/op	   9536167 p50-ns	  10576667 p95-ns	  456820 B/op	    1255 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/deep-12    	      40	  10096143 ns/op	  10095708 p50-ns	  10765208 p95-ns	  456815 B/op	    1255 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/direct-12  	      40	     20753 ns/op	     21042 p50-ns	     25916 p95-ns	    6473 B/op	      84 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/direct-12  	      40	     13939 ns/op	     13708 p50-ns	     15417 p95-ns	    6473 B/op	      84 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/direct-12  	      40	     14969 ns/op	     13792 p50-ns	     16167 p95-ns	    6473 B/op	      84 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/direct-12  	      40	     19327 ns/op	     19084 p50-ns	     24708 p95-ns	    6473 B/op	      84 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/direct-12  	      40	     18333 ns/op	     18875 p50-ns	     24916 p95-ns	    6473 B/op	      84 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/child-12   	      40	 225468630 ns/op	 225335958 p50-ns	 228471792 p95-ns	59106753 B/op	  850535 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/child-12   	      40	 220271109 ns/op	 220220875 p50-ns	 225318292 p95-ns	59101800 B/op	  850528 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/child-12   	      40	 227591773 ns/op	 227036917 p50-ns	 256072333 p95-ns	59111550 B/op	  850541 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/child-12   	      40	 218696938 ns/op	 212357709 p50-ns	 255772250 p95-ns	59107776 B/op	  850536 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/child-12   	      40	 204977052 ns/op	 205293459 p50-ns	 214189208 p95-ns	59110518 B/op	  850539 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/miss-12    	      40	 204092555 ns/op	 198528208 p50-ns	 252881625 p95-ns	59100295 B/op	  850431 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/miss-12    	      40	 206569991 ns/op	 204772500 p50-ns	 210310000 p95-ns	59105400 B/op	  850438 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/miss-12    	      40	 195593195 ns/op	 194261083 p50-ns	 205974250 p95-ns	59097996 B/op	  850428 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/miss-12    	      40	 214276677 ns/op	 219394000 p50-ns	 223749417 p95-ns	59111027 B/op	  850447 allocs/op
+BenchmarkRunHistoryPaths/rows-10000/miss-12    	      40	 202456658 ns/op	 206560958 p50-ns	 221171417 p95-ns	59100738 B/op	  850433 allocs/op
+PASS
+ok  	tosub2-go-port/internal/replenish	90.476s

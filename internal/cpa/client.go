@@ -47,6 +47,12 @@ func (e *uploadError) Is(target error) bool { return e.unknown && target == ErrM
 // registration and post-persist hooks finish, so lost/invalid responses and
 // server errors cannot prove that no credentials were written.
 func (c *Client) Upload(ctx context.Context, file AuthFile) error {
+	return c.UploadGuarded(ctx, file, nil)
+}
+
+// UploadGuarded runs the final local admission after reading the destination,
+// immediately before the POST. A refused admission sends no mutation.
+func (c *Client) UploadGuarded(ctx context.Context, file AuthFile, beforeSend func() error) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -63,6 +69,14 @@ func (c *Client) Upload(ctx context.Context, file AuthFile) error {
 	file, err = withUploadOptions(file, cfg.UploadOptions)
 	if err != nil {
 		return &uploadError{cause: err}
+	}
+	if err = c.checkEmailDestination(ctx, cfg, file); err != nil {
+		return &uploadError{cause: err}
+	}
+	if beforeSend != nil {
+		if err = beforeSend(); err != nil {
+			return err
+		}
 	}
 	headers := make(http.Header)
 	headers.Set("Authorization", "Bearer "+cfg.APIKey)
@@ -113,7 +127,7 @@ func SafeError(err error) string {
 	if IsMutationOutcomeUnknown(err) {
 		return ErrMutationOutcomeUnknown.Error()
 	}
-	for _, known := range []error{ErrInvalidBaseURL, ErrInvalidAPIKey, ErrInvalidPriority, ErrInvalidWeight, ErrUnsupportedAuthorization, ErrInvalidAuthorization} {
+	for _, known := range []error{ErrInvalidBaseURL, ErrInvalidAPIKey, ErrInvalidPriority, ErrInvalidWeight, ErrUnsupportedAuthorization, ErrInvalidAuthorization, errFilenameConflict, errDestinationUnknown} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}

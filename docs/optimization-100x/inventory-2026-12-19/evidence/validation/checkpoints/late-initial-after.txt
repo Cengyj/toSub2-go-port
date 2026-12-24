@@ -1,0 +1,19 @@
+=== RUN   TestFrontendInventoryManualProgressInBrowser
+=== RUN   TestFrontendInventoryManualProgressInBrowser/held-post
+    frontend_inventory_manual_progress_browser_test.go:12: inventory: virtual_ms=13300 wall_ms=14605
+=== RUN   TestFrontendInventoryManualProgressInBrowser/lost-response
+    frontend_inventory_manual_progress_browser_test.go:12: inventory: virtual_ms=11150 wall_ms=12236
+=== RUN   TestFrontendInventoryManualProgressInBrowser/interrupted-readback
+    frontend_inventory_manual_progress_browser_test.go:12: inventory: virtual_ms=3075 wall_ms=3671
+=== RUN   TestFrontendInventoryManualProgressInBrowser/late-claim
+    frontend_inventory_manual_progress_browser_test.go:12: inventory: virtual_ms=6050 wall_ms=6848
+=== RUN   TestFrontendInventoryManualProgressInBrowser/late-claim-reopen
+    frontend_inventory_manual_progress_browser_test.go:12: inventory: virtual_ms=1550 wall_ms=2044
+    frontend_inventory_manual_progress_browser_test.go:12: inventory behavior: unchanged progress lost a newly observed generation
+--- FAIL: TestFrontendInventoryManualProgressInBrowser (39.54s)
+    --- PASS: TestFrontendInventoryManualProgressInBrowser/held-post (14.63s)
+    --- PASS: TestFrontendInventoryManualProgressInBrowser/lost-response (12.26s)
+    --- PASS: TestFrontendInventoryManualProgressInBrowser/interrupted-readback (3.70s)
+    --- PASS: TestFrontendInventoryManualProgressInBrowser/late-claim (6.88s)
+    --- FAIL: TestFrontendInventoryManualProgressInBrowser/late-claim-reopen (2.06s)
+FAIL

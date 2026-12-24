@@ -1,0 +1,172 @@
+package replenish
+
+import (
+	"encoding/json"
+	"hash/crc32"
+	"os"
+	"runtime"
+	"sort"
+	"strconv"
+	"testing"
+	"time"
+)
+
+// Every source uses this test, including the unmodified 32-span index.
+// Keep directory traversal order fixed but use real files, versions, hashes,
+// stream encoding, append detection, interval selection and checked reads.
+func TestAuditRangeDonorEviction(t *testing.T) {
+	const variant = "__DONOR_VARIANT__DONOR_"
+	const after = __DONOR_READS__DONOR_
+	const target = "sub2api"
+	const pageSize = 15
+	const finalGroup = __DONOR_LAST__DONOR_
+	type row struct {
+		id string
+		at time.Time
+	}
+	s := historyService(t, t.TempDir())
+	if err := os.MkdirAll(s.runDir(target), 0700); err != nil {
+		t.Fatal(err)
+	}
+	type count [3]int
+	var reads count
+	auditRangeRead = func(service *Service, which, id string) {
+		if s != service || which != target {
+			t.Fatal("unexpected read outside the fixture")
+		}
+		group := crc32.ChecksumIEEE([]byte(id + ".json")) % runGroups
+		if group >= 3 {
+			t.Fatal("unexpected group", group)
+		}
+		reads[group]++
+	}
+	t.Cleanup(func() { auditRangeRead = nil })
+	check := func(stage string, want count) {
+		t.Helper()
+		if reads != want {
+			t.Fatalf("%s %s: got %v want %v", variant, stage, reads, want)
+		}
+		t.Logf("DONOR variant=%s last=%d stage=%s g0=%d g1=%d g2=%d", variant, finalGroup, stage, reads[0], reads[1], reads[2])
+		reads = count{}
+	}
+
+	// A nonzero fraction and a delta of 100,000,000 seconds require
+	// 5+4 bytes per entry, including the first of each independent group.
+	// Select names by the repository's normal group function.
+	var order []row
+	var buf [32]byte
+	serial := int64(10000000)
+	add := func(group int, at time.Time) {
+		for {
+			id := strconv.AppendInt(buf[:0], serial, 10)
+			serial++
+			if int(crc32.ChecksumIEEE(append(id, ".json"...))%runGroups) != group {
+				continue
+			}
+			r := historyRun(0)
+			r.OperationID, r.At, r.FinishedAt = string(id), at, at.Add(time.Second)
+			if !ValidID(r.OperationID) {
+				t.Fatal("invalid synthetic name")
+			}
+			raw, err := json.Marshal(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(s.runPath(target, r.OperationID), raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			order = append(order, row{r.OperationID, at})
+			return
+		}
+	}
+	initial := count{20829, 1016, finalGroup}
+	for g, n := range initial {
+		for i := range n {
+			sec := int64(1700000000 - 200000000*g - 100000000*(i%2))
+			nano := int64(i+1)*1023137%999999937 + 1
+			add(g, time.Unix(sec, nano).UTC())
+		}
+	}
+	awaitVersions := func() {
+		if runtime.GOOS == "linux" {
+			time.Sleep(time.Second)
+		}
+	}
+	awaitVersions()
+	walk := func(old *runIndex, change bool) runTargetView {
+		t.Helper()
+		w := new(runWalk)
+		for _, item := range order {
+			info, err := os.Lstat(s.runPath(target, item.id))
+			if err != nil {
+				t.Fatal(err)
+			}
+			version := journalVersion(info)
+			if version.Inode == 0 {
+				t.Fatal("requires reusable native versions")
+			}
+			w.add(old, 1, []byte(item.id+".json"), version)
+		}
+		updated, reordered, err := s.refreshRunGroups(t.Context(), w, old)
+		if err != nil || updated != change || reordered != change {
+			t.Fatal("unexpected group refresh", updated, reordered, err)
+		}
+		v := runTargetView{walk: w, index: old, updated: updated, reorder: reordered}
+		if err := v.finish(t.Context(), target, true); err != nil {
+			t.Fatal(err)
+		}
+		if old != nil && (v.sorted != nil || !old.valid(target)) {
+			t.Fatal("unexpected rebuild or mutation")
+		}
+		idx := v.index
+		if idx.large == nil || idx.large.ranges == nil || !idx.valid(target) || historyFootprint(t, idx) > 352<<10 {
+			t.Fatal("wrong index shape or budget")
+		}
+		return v
+	}
+	middle := func(stage string, idx *runIndex, want int) {
+		t.Helper()
+		expected := append([]row(nil), order...)
+		sort.Slice(expected, func(i, j int) bool { return expected[i].at.After(expected[j].at) })
+		v := walk(idx, false)
+		check(stage+"-refresh", count{})
+		views := [len(historyTargets)]runTargetView{1: v}
+		start := len(order) / (2 * pageSize) * pageSize
+		keys, err := globalRunPage(t.Context(), &views, start, start+pageSize)
+		if err != nil || len(keys) != pageSize {
+			t.Fatal("middle keys", len(keys), err)
+		}
+		check(stage+"-candidates", count{0, want, 0})
+		got, total, err := s.loadRunPage(t.Context(), "", keys, len(order))
+		if err != nil || len(got) != pageSize || total != len(order) {
+			t.Fatal("middle bodies", total, err)
+		}
+		check(stage+"-page", count{pageSize, 0, 0})
+		for j, r := range got {
+			exp := expected[start+j]
+			if r.OperationID != exp.id || !r.At.Equal(exp.at) || r.Target != target || r.Code != "plan_ready" {
+				t.Fatal("incorrect page item", j)
+			}
+		}
+	}
+	cold := walk(nil, true).index
+	check("cold", initial)
+	streams := cold.large.byGroup
+	if len(streams[0]) != initial[0]*9 || len(streams[1]) != initial[1]*9 ||
+		len(streams[2]) != 0 || runTimeBudget-len(streams[0])-len(streams[1]) != 3 {
+		t.Fatal("expected exactly three stream bytes free", len(streams[0]), len(streams[1]), len(streams[2]))
+	}
+	middle("before", cold, 0)
+	add(1, time.Unix(1800000000, 1).UTC())
+	awaitVersions()
+	advanced := walk(cold, true).index
+	check("append", count{0, 1017, 0})
+	if advanced.large.byGroup[1] != nil || advanced.large.byGroup[2] != nil {
+		t.Fatal("missing eviction")
+	}
+	t.Logf("DONOR variant=%s last=%d spans=%d widths=%d->%d footprint=%d->%d",
+		variant, finalGroup, runRangeCount, cold.large.ranges.byGroup[1].width, advanced.large.ranges.byGroup[1].width,
+		historyFootprint(t, cold), historyFootprint(t, advanced))
+	middle("after-1", advanced, after)
+	middle("after-2", advanced, after)
+}

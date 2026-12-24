@@ -1,0 +1,32 @@
+{
+  "top_level_count": 10,
+  "test_results_including_parent_suites": 75,
+  "leaf_scenarios": 59,
+  "final_status_counts": {
+    "pass": 75
+  },
+  "race_reports": 0,
+  "package_runs": {
+    "results.jsonl": {
+      "action": "fail",
+      "elapsed_seconds": 250.739
+    },
+    "overview-recheck.jsonl": {
+      "action": "pass",
+      "elapsed_seconds": 4.502
+    },
+    "protocol-recheck.jsonl": {
+      "action": "pass",
+      "elapsed_seconds": 6.322
+    }
+  },
+  "initial_failures": [
+    "TestFrontendInventoryProtocolInBrowser/inventory-workflow",
+    "TestFrontendInventoryProtocolInBrowser",
+    "TestFrontendMonitorOverviewInBrowser/1440",
+    "TestFrontendMonitorOverviewInBrowser/390",
+    "TestFrontendMonitorOverviewInBrowser/320",
+    "TestFrontendMonitorOverviewInBrowser"
+  ],
+  "failure_resolution": "Outdated test fixtures still expected the removed disabled history target select. Fixtures now assert current/all history scope, outer target reset, original operation deep links, and zero policy writes. Product code was unchanged by these corrections."
+}

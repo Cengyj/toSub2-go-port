@@ -214,10 +214,6 @@ func (q *qualityFixture) handle(w http.ResponseWriter, r *http.Request, write fu
 			write(w, 503, map[string]any{"error": "合成模型目录暂不可读", "code": "models_unavailable"})
 			break
 		}
-		source := "codex-models"
-		if id == "fixture-3" || id == "fixture-4" {
-			source = "bps-access"
-		}
 		models := []map[string]any{}
 		if !q.modelsEmpty {
 			models = []map[string]any{
@@ -226,7 +222,7 @@ func (q *qualityFixture) handle(w http.ResponseWriter, r *http.Request, write fu
 				{"id": "synthetic-visual-fixture-only", "displayName": "视觉模型 · 合成", "reasoningEfforts": []string{"medium", "high"}},
 			}
 		}
-		result := map[string]any{"models": models, "source": source, "fetchedAt": time.Now().UTC().Format(time.RFC3339Nano)}
+		result := map[string]any{"models": models, "source": "codex-models", "fetchedAt": time.Now().UTC().Format(time.RFC3339Nano)}
 		if q.modelsEmpty {
 			result["message"] = "合成账号未返回可用模型"
 		}

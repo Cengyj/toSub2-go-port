@@ -1,0 +1,278 @@
+package replenish
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"hash/crc32"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"sort"
+	"strconv"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// All 128 groups are nonempty. Every timestamp is in the same Unix
+// second with a nonzero fraction, so the exact bytes for each stream
+// are 5*n+4, independently of platform directory enumeration.
+func TestHistoryFirstStreamOverflowAudit(t *testing.T) {
+	const initial = 39219
+	const target = "sub2api"
+	const size = 15
+	const epoch = 1700000000
+	variant := os.Getenv("OVERFLOW_VARIANT")
+	mode := os.Getenv("OVERFLOW_MODE")
+	if !historyVersions || (variant != "sparse" && variant != "gap") {
+		t.Fatal("expected native journal versions and a known binary")
+	}
+	if mode != "normal" && mode != "interior" && mode != "edge" && mode != "dense" {
+		t.Fatal("unknown fixture mode")
+	}
+	count, err := strconv.Atoi(os.Getenv("OVERFLOW_APPEND"))
+	if err != nil || count < 2 || count > 512 {
+		t.Fatal("invalid append count")
+	}
+	s := historyService(t, t.TempDir())
+	if err := os.MkdirAll(s.runDir(target), 0700); err != nil {
+		t.Fatal(err)
+	}
+	type fixtureRow struct {
+		id   string
+		nano int
+	}
+	var want [runGroups]int
+	want[0] = 1016
+	if mode == "dense" {
+		want[0] = 4088
+	}
+	for j := 0; j < initial-want[0]; j++ {
+		want[1+j%(runGroups-1)]++
+	}
+	var names [runGroups][]string
+	var buf [32]byte
+	left := initial + count + 1
+	for serial := int64(10000000); left > 0; serial++ {
+		if serial >= 18000000 {
+			t.Fatal("fixture cannot fill groups")
+		}
+		id := strconv.AppendInt(buf[:0], serial, 10)
+		g := int(crc32.ChecksumIEEE(append(id, ".json"...)) % runGroups)
+		n := want[g]
+		if g == 0 {
+			n += count
+		} else if g == 1 {
+			n++
+		}
+		if len(names[g]) < n {
+			names[g] = append(names[g], string(id))
+			left--
+		}
+	}
+	run := func(item fixtureRow) Run {
+		r := historyRun(0)
+		r.OperationID = item.id
+		r.At = time.Unix(epoch, int64(item.nano)).UTC()
+		r.FinishedAt = r.At.Add(time.Second)
+		return r
+	}
+	order := make([]fixtureRow, 0, initial+count+1)
+	perm := rand.New(rand.NewPCG(20261220, 1241)).Perm(initial)
+	for g, n := range want {
+		for _, id := range names[g][:n] {
+			rank := perm[len(order)]
+			if mode == "interior" && rank == initial/2+1 {
+				rank--
+			}
+			item := fixtureRow{id, (rank + 1) * 20000}
+			order = append(order, item)
+			raw, err := json.Marshal(run(item))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(s.runDir(target), id+".json"), raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// Reproduce the full-scan lexical input and its time-only unstable sort.
+	reorder := func() {
+		sort.Slice(order, func(i, j int) bool { return order[i].id < order[j].id })
+		sort.Slice(order, func(i, j int) bool { return order[i].nano > order[j].nano })
+	}
+	reorder()
+	age := func() {
+		if runtime.GOOS == "linux" {
+			time.Sleep(time.Second)
+		}
+	}
+	age()
+	usage := func() int64 {
+		var u syscall.Rusage
+		if err := syscall.Getrusage(syscall.RUSAGE_SELF, &u); err != nil {
+			t.Fatal(err)
+		}
+		return u.Utime.Nano() + u.Stime.Nano()
+	}
+	var revision int
+	var expectedGap bool
+	var gapGroup = -1
+	var streamTotal int
+	type sample struct {
+		Stage                                                              string
+		Revision, Total, Page, Returned                                    int
+		QueryNS, CPUNS, CommitNS                                           int64
+		Allocated, Mallocs, GCPause                                        uint64
+		GC                                                                 uint32
+		Opened, Bytes, IndexBytes, StreamBytes, MissingGroup, MissingCount int
+		Ranges                                                             bool
+		Digest                                                             string
+	}
+	query := func(stage string, page, changeGroup int, commitNS int64) {
+		t.Helper()
+		var a, b runtime.MemStats
+		prev := s.history[target]
+		var seal [sha256.Size]byte
+		if prev != nil {
+			seal = prev.seal
+		}
+		runtime.ReadMemStats(&a)
+		overflowOpens, overflowBytes = 0, 0
+		cpu := usage()
+		start := time.Now()
+		rows, total, err := s.RunsContext(t.Context(), target, "", page, size)
+		elapsed := time.Since(start)
+		cpu = usage() - cpu
+		runtime.ReadMemStats(&b)
+		offset := (page - 1) * size
+		if err != nil || total != len(order) || len(rows) != min(size, len(order)-offset) {
+			t.Fatal("wrong page", stage, page, total, len(rows), err)
+		}
+		for i, r := range rows {
+			if !reflect.DeepEqual(r, run(order[offset+i])) {
+				t.Fatal("page differs from full-scan oracle", stage, page, i)
+			}
+		}
+		raw, err := json.Marshal(rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		idx := s.history[target]
+		if idx == nil || !idx.valid(target) || idx.large == nil || idx.large.byGroup == nil ||
+			historyFootprint(t, idx) > 352<<10 {
+			t.Fatal("expected valid group-stream index", stage)
+		}
+		if prev != nil && (prev.seal != seal || !prev.valid(target) || (changeGroup < 0) != (prev == idx)) {
+			t.Fatal("unexpected index mutation", stage)
+		}
+		gap, missing, used := -1, 0, 0
+		for i, stamp := range idx.groups {
+			if stamp.count != want[i] || stamp.volatile {
+				t.Fatal("group drift or unusable file version", stage, i)
+			}
+			stream := idx.large.byGroup[i]
+			if len(stream) == 0 {
+				if gap != -1 {
+					t.Fatal("unexpected second omission", stage)
+				}
+				gap, missing = i, stamp.count
+			} else if len(stream) != 5*stamp.count+4 || cap(stream) != len(stream) {
+				t.Fatal("unexpected stream encoding", stage, i)
+			}
+			used += cap(stream)
+		}
+		if revision == 0 && (gap != -1 || used != runTimeBudget-1) ||
+			revision > 0 && (gap < 0 || mode != "edge" && gap != 0) ||
+			stage == "after" && gap != gapGroup || stage == "after" && used != streamTotal {
+			t.Fatal("unexpected coverage", stage, revision, gap, used)
+		}
+		gapGroup, streamTotal = gap, used
+		if (idx.large.ranges != nil) != expectedGap {
+			t.Fatal("unexpected range presence", stage, revision, idx.large.ranges != nil)
+		}
+		switch {
+		case prev == nil:
+			if overflowOpens < initial || overflowOpens > initial+len(rows) {
+				t.Fatal("wrong cold count", overflowOpens)
+			}
+		case changeGroup >= 0:
+			// No other unretained group may be reopened merely to improve
+			// the range index. The changed group and page bodies suffice.
+			base := want[changeGroup]
+			if overflowOpens < base || overflowOpens > base+len(rows) {
+				t.Fatal("unexpected append reopens", stage, overflowOpens, base)
+			}
+		case offset < size || offset >= total-size:
+			if overflowOpens != len(rows) {
+				t.Fatal("unexpected edge reads", stage, overflowOpens)
+			}
+		case !expectedGap:
+			if overflowOpens != missing+len(rows) {
+				t.Fatal("wrong uncovered candidate count", stage, overflowOpens, missing)
+			}
+		default:
+			if overflowOpens < len(rows) || overflowOpens >= missing+len(rows) {
+				t.Fatal("no useful narrowing", stage, overflowOpens)
+			}
+		}
+		measurement := sample{Stage: stage, Revision: revision, Total: total, Page: page, Returned: len(rows),
+			QueryNS: elapsed.Nanoseconds(), CPUNS: cpu, CommitNS: commitNS, Allocated: b.TotalAlloc - a.TotalAlloc,
+			Mallocs: b.Mallocs - a.Mallocs, GCPause: b.PauseTotalNs - a.PauseTotalNs, GC: b.NumGC - a.NumGC,
+			Opened: overflowOpens, Bytes: overflowBytes, IndexBytes: int(historyFootprint(t, idx)), StreamBytes: used,
+			MissingGroup: gap, MissingCount: missing, Ranges: idx.large.ranges != nil,
+			Digest: fmt.Sprintf("%x", sha256.Sum256(raw))}
+		info, err := json.Marshal(measurement)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Println("OVERFLOW", string(info))
+	}
+	pages := func(stage string) {
+		query(stage, 1, -1, 0)
+		query(stage, 1+len(order)/(2*size), -1, 0)
+		query(stage, (len(order)+size-1)/size, -1, 0)
+	}
+	appendOne := func(group int, stage string) {
+		t.Helper()
+		revision++
+		nano := 800000000 + revision
+		if mode == "edge" && revision == 1 {
+			nano = order[0].nano
+		}
+		item := fixtureRow{names[group][want[group]], nano}
+		row := run(item)
+		start := time.Now()
+		err := commit(t.Context(), s.runPath(target, item.id), row)
+		commitNS := time.Since(start).Nanoseconds()
+		if err != nil {
+			t.Fatal(err)
+		}
+		want[group]++
+		order = append(order, item)
+		reorder()
+		age()
+		expectedGap = variant == "gap" && mode == "normal"
+		query(stage, 1, group, commitNS)
+	}
+	query("cold", 1, -1, 0)
+	pages("before")
+	appendOne(0, "first-loss")
+	pages("after")
+	if mode == "edge" {
+		return
+	}
+	if mode == "normal" {
+		for revision < count {
+			appendOne(0, "more")
+		}
+		pages("grown")
+	}
+	// An exact group gains one item, while the first group remains
+	// unrepresented. Existing gaps must never trigger a new global replay.
+	appendOne(1, "other")
+	pages("final")
+}

@@ -43,6 +43,16 @@ func (r *Repository) projectUploadDir(target, instance string) (string, string, 
 }
 
 func (r *Repository) ProjectUploadMarker(ctx context.Context, target, instance string, account map[string]any, remoteID string) (string, error) {
+	return r.projectUploadMarker(ctx, target, instance, account, remoteID, true)
+}
+
+// ExistingProjectUploadMarker looks up a prior upload without issuing a new
+// marker for an account encountered in a remote listing.
+func (r *Repository) ExistingProjectUploadMarker(ctx context.Context, target, instance string, account map[string]any, remoteID string) (string, error) {
+	return r.projectUploadMarker(ctx, target, instance, account, remoteID, false)
+}
+
+func (r *Repository) projectUploadMarker(ctx context.Context, target, instance string, account map[string]any, remoteID string, create bool) (string, error) {
 	if r == nil {
 		return "", nil
 	}
@@ -67,6 +77,9 @@ func (r *Repository) ProjectUploadMarker(ctx context.Context, target, instance s
 	var proof ProjectUpload
 	_, err = r.readRecord(ctx, path, &proof)
 	if errors.Is(err, ErrNotFound) {
+		if !create {
+			return "", nil
+		}
 		var nonce [32]byte
 		rand.Read(nonce[:])
 		proof = ProjectUpload{Schema: 1, TargetKey: targetKey, Marker: projectUploadPrefix + hex.EncodeToString(nonce[:]),
@@ -95,30 +108,79 @@ func (r *Repository) ProjectUploads(ctx context.Context, target, instance string
 	if err != nil {
 		return nil, err
 	}
-	if err = r.checkPath(dir); err != nil {
+	var proofs []ProjectUpload
+	err = r.visitProjectUploads(ctx, dir, key, func(p ProjectUpload) {
+		proofs = append(proofs, p)
+	})
+	if err != nil {
 		return nil, err
 	}
-	files, err := os.ReadDir(dir)
+	return proofs, nil
+}
+
+// ForeignProjectMarkers checks only exact marker collisions. A remote ID,
+// mailbox or workspace in a different installation has no authority here.
+func (r *Repository) ForeignProjectMarkers(ctx context.Context, target, instance string, markers map[string]string) (map[string]bool, error) {
+	dir, current, err := r.projectUploadDir(target, instance)
+	if err != nil {
+		return nil, err
+	}
+	root := filepath.Dir(dir)
+	if err := r.checkPath(root); err != nil {
+		return nil, err
+	}
+	dirs, err := os.ReadDir(root)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, ErrUnavailable
 	}
-	proofs := make([]ProjectUpload, 0, len(files))
+	blocked := make(map[string]bool)
+	for _, d := range dirs {
+		if d.Name() == current {
+			continue
+		}
+		if !d.IsDir() || !validID(d.Name()) {
+			return nil, ErrUnavailable
+		}
+		err := r.visitProjectUploads(ctx, filepath.Join(root, d.Name()), d.Name(), func(p ProjectUpload) {
+			if id := markers[p.Marker]; id != "" {
+				blocked[id] = true
+			}
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return blocked, ctx.Err()
+}
+
+func (r *Repository) visitProjectUploads(ctx context.Context, dir, key string, visit func(ProjectUpload)) error {
+	if err := r.checkPath(dir); err != nil {
+		return err
+	}
+	files, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return ErrUnavailable
+	}
+	var buf []byte
 	for _, f := range files {
 		name, ok := strings.CutSuffix(f.Name(), ".json")
 		if !ok { // privatefile may have an in-progress temporary replacement.
 			continue
 		}
 		var p ProjectUpload
-		if _, err = r.readRecord(ctx, filepath.Join(dir, f.Name()), &p); err != nil {
-			return nil, err
+		if _, err = r.readBufferedRecord(ctx, filepath.Join(dir, f.Name()), &p, &buf); err != nil {
+			return err
 		}
 		if !p.matches(key, name) {
-			return nil, ErrUnavailable
+			return ErrUnavailable
 		}
-		proofs = append(proofs, p)
+		visit(p)
 	}
-	return proofs, nil
+	return ctx.Err()
 }

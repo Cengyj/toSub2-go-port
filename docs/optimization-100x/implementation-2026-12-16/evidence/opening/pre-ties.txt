@@ -1,0 +1,6 @@
+=== RUN   TestLocalMergedReadTies
+    local_merged_read_tie_test.go:43: first different position=1 current=cpa/local-00000051 split=sub2api/local-00000019
+    local_merged_read_tie_test.go:58: total=56 different_positions=14 current_page_rows_absent_from_split=1
+--- PASS: TestLocalMergedReadTies (0.51s)
+PASS
+ok  	tosub2-go-port/internal/replenish	0.866s

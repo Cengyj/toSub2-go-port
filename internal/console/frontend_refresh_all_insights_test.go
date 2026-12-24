@@ -14,7 +14,7 @@ assert(button.props["aria-describedby"]===description?.props.id,"selected refres
 assert(description.props.className==="sr-only"&&!description.props.role,"selected toolbar adds duplicate live announcements");
 const more=findMatching(toolbar,node=>node.type==="ActionMenu"&&node.props.ariaLabel==="打开其他批量操作菜单");
 assert(more&&!findButton(more,"刷新所选用量"),"selected refresh moved into More or was duplicated");
-assert(button.props.disabled&&button.props.title.includes("启用账号查询"),"toolbar action bypassed the disabled-query guard");
+assert(button.props.disabled&&!button.props.title.includes("启用账号查询"),"unread settings should block without requiring automatic queries");
 appState.setFeatures({bulkActions:true,accountTrash:true});const pageTree=render();
 assert(!find(pageTree,"AccountsPageActions")&&!findMatching(pageTree,node=>node.type==="button"&&node.props["aria-label"]==="刷新全部账号用量"),"deleted all-account refresh reappeared");
 assert(requests.length===0,"rendering selected refresh submitted work");
@@ -45,15 +45,17 @@ assert(requests.filter(r=>r.options?.method==="POST").length===1,"status reconci
 `)
 }
 
-func TestFrontendSelectedInsightsRefreshRequiresEnabledConfirmedSettings(t *testing.T) {
+func TestFrontendSelectedInsightsRefreshRequiresConfirmedSettingsOnly(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/accountInsights.js")
 	frontendPollingRun(t, vm, `options={...options,selectedIds:["one"]};var hook=renderHook(options),message="";hook.submit(["one"]).catch(error=>message=error.message);`)
 	frontendPollingRun(t, vm, `
 assert(message.includes("请先确认")&&!requests.some(r=>r.options?.method==="POST"),"unloaded selected refresh reached server");
-ok(requests[0],{...config,enabled:false});ok(requests[1],{snapshots:{},revision:1});
+ok(requests[0],{...config,enabled:false});ok(requests[1],{snapshots:{},revision:1});ok(requests[2],{...availableRefreshStatus(1),enabled:false});
 `)
 	frontendPollingRun(t, vm, `hook=renderHook(options);message="";hook.submit(["one"]).catch(error=>message=error.message);`)
-	frontendPollingRun(t, vm, `assert(message.includes("启用")&&!requests.some(r=>r.options?.method==="POST"),"disabled selected refresh reached server");unmount();assert(timers.size===0,"selected refresh leaked timers");`)
+	frontendPollingRun(t, vm, `assert(!message&&requests.filter(r=>r.options?.method==="POST").length===1,"manual refresh requires automatic settings");
+ok(requests.find(r=>r.options?.method==="POST"),{queryId:"manual-off",accepted:["one"],merged:[],skipped:[]});`)
+	frontendPollingRun(t, vm, `unmount();assert(timers.size===0,"selected refresh leaked timers");`)
 }
 
 func TestFrontendSelectedInsightsRefreshNetworkFailureRetainsCacheWithoutReplay(t *testing.T) {

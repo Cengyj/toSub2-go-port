@@ -1,0 +1,428 @@
+Sat Dec 19 18:32:09 UTC 2026
+go version go1.27.4 darwin/arm64
+ok  	tosub2-go-port/internal/inventory	3.496s
+=== RUN   TestCold17
+POINT {"allocs":162245,"bytes":30589480,"concurrent":1,"gc":6,"mode":"cold","n":10000,"ns":852522500,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":212952000,"turn":0,"user":61087000}
+POINT {"allocs":161724,"bytes":30496664,"concurrent":1,"gc":6,"mode":"cold","n":10000,"ns":180286042,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":143783000,"turn":1,"user":62411000}
+--- PASS: TestCold17 (1.04s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":8523750,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":7493000,"turn":0,"user":1038000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6687416,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5806000,"turn":1,"user":885000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6388083,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5661000,"turn":2,"user":730000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":7562417,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":6803000,"turn":3,"user":762000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6473000,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5831000,"turn":4,"user":658000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6689334,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5966000,"turn":5,"user":728000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6827417,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":6116000,"turn":6,"user":771000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6532291,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5853000,"turn":7,"user":682000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6446625,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5779000,"turn":8,"user":671000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6192125,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5565000,"turn":9,"user":631000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6447084,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5784000,"turn":10,"user":669000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":7246583,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":6585000,"turn":11,"user":681000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6349708,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5725000,"turn":12,"user":632000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6217292,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5601000,"turn":13,"user":632000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6289000,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5673000,"turn":14,"user":623000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6822667,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":6155000,"turn":15,"user":691000}
+--- PASS: TestCold17 (0.35s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":163280,"bytes":30649496,"concurrent":1,"gc":6,"mode":"cold","n":10000,"ns":156068750,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":236079000,"turn":0,"user":74034000}
+POINT {"allocs":162728,"bytes":30557800,"concurrent":1,"gc":6,"mode":"cold","n":10000,"ns":120597542,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":176695000,"turn":1,"user":63322000}
+--- PASS: TestCold17 (0.28s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":8988416,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":7859000,"turn":0,"user":1135000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6746125,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5813000,"turn":1,"user":941000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6405417,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5622000,"turn":2,"user":787000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6319125,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5606000,"turn":3,"user":718000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6770083,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5996000,"turn":4,"user":790000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6543167,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5830000,"turn":5,"user":717000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6091542,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5413000,"turn":6,"user":689000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6186458,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5511000,"turn":7,"user":683000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6406500,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5708000,"turn":8,"user":702000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":7606750,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":6820000,"turn":9,"user":800000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6295541,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5592000,"turn":10,"user":710000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6089333,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5416000,"turn":11,"user":678000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6611250,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5867000,"turn":12,"user":749000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6473334,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5793000,"turn":13,"user":692000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6191417,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5525000,"turn":14,"user":669000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6095458,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5457000,"turn":15,"user":645000}
+--- PASS: TestCold17 (0.27s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":467530,"bytes":81433448,"concurrent":3,"gc":8,"mode":"cold","n":10000,"ns":238786458,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":509893000,"turn":0,"user":179699000}
+POINT {"allocs":439466,"bytes":76830016,"concurrent":3,"gc":7,"mode":"cold","n":10000,"ns":215749708,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":455864000,"turn":1,"user":164045000}
+--- PASS: TestCold17 (0.46s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":175,"bytes":504392,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":16570750,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":18037000,"turn":0,"user":2744000}
+POINT {"allocs":174,"bytes":503816,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":15716333,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":17465000,"turn":1,"user":2385000}
+POINT {"allocs":174,"bytes":503608,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":14725791,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16317000,"turn":2,"user":2668000}
+POINT {"allocs":173,"bytes":503432,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":15192209,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16775000,"turn":3,"user":2583000}
+POINT {"allocs":173,"bytes":503432,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":14793709,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16487000,"turn":4,"user":2197000}
+POINT {"allocs":174,"bytes":503912,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":15087833,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16544000,"turn":5,"user":2737000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":14438000,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16025000,"turn":6,"user":2541000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":15458917,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16898000,"turn":7,"user":2561000}
+POINT {"allocs":172,"bytes":503320,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":17823125,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":19467000,"turn":8,"user":2184000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":16094083,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":17698000,"turn":9,"user":2465000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":14704000,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16366000,"turn":10,"user":2155000}
+POINT {"allocs":172,"bytes":502856,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":15922084,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":17402000,"turn":11,"user":2728000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":15296041,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16755000,"turn":12,"user":2419000}
+POINT {"allocs":173,"bytes":503800,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":15177750,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16914000,"turn":13,"user":2350000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":14264792,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":15940000,"turn":14,"user":2418000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":15234334,"order":"1","pass":"1","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16886000,"turn":15,"user":2675000}
+--- PASS: TestCold17 (0.49s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":467716,"bytes":81372624,"concurrent":3,"gc":7,"mode":"cold","n":10000,"ns":240171292,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":535135000,"turn":0,"user":170051000}
+POINT {"allocs":445086,"bytes":77685816,"concurrent":3,"gc":7,"mode":"cold","n":10000,"ns":216469792,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":465229000,"turn":1,"user":167477000}
+--- PASS: TestCold17 (0.46s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":174,"bytes":504280,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":16720666,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":18708000,"turn":0,"user":3205000}
+POINT {"allocs":172,"bytes":502872,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":16529250,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":18284000,"turn":1,"user":3117000}
+POINT {"allocs":172,"bytes":502856,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":16038541,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":17730000,"turn":2,"user":3123000}
+POINT {"allocs":173,"bytes":503432,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":15305083,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16944000,"turn":3,"user":2557000}
+POINT {"allocs":173,"bytes":502968,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":15817000,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":17440000,"turn":4,"user":2528000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":14990916,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16646000,"turn":5,"user":2615000}
+POINT {"allocs":173,"bytes":503432,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":15129125,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16645000,"turn":6,"user":2600000}
+POINT {"allocs":174,"bytes":503912,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":15036375,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16563000,"turn":7,"user":2501000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":15098083,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16701000,"turn":8,"user":2661000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":14546667,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16057000,"turn":9,"user":2239000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":15036125,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16879000,"turn":10,"user":2703000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":15056917,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":17165000,"turn":11,"user":2693000}
+POINT {"allocs":172,"bytes":502952,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":14987292,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16361000,"turn":12,"user":2675000}
+POINT {"allocs":172,"bytes":502952,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":14444959,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16005000,"turn":13,"user":2696000}
+POINT {"allocs":173,"bytes":503432,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":16326917,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":17710000,"turn":14,"user":2786000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":15536500,"order":"2","pass":"1","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":17174000,"turn":15,"user":2952000}
+--- PASS: TestCold17 (0.41s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":163127,"bytes":30631736,"concurrent":1,"gc":6,"mode":"cold","n":10000,"ns":469696375,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":240886000,"turn":0,"user":64980000}
+POINT {"allocs":162722,"bytes":30552136,"concurrent":1,"gc":6,"mode":"cold","n":10000,"ns":118632625,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":175079000,"turn":1,"user":62998000}
+--- PASS: TestCold17 (0.59s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":7599041,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":6548000,"turn":0,"user":1056000}
+POINT {"allocs":56,"bytes":167520,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6729875,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5891000,"turn":1,"user":918000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5840250,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5033000,"turn":2,"user":811000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5456500,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":4750000,"turn":3,"user":709000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5433208,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":4770000,"turn":4,"user":667000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5534792,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":4869000,"turn":5,"user":668000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6642416,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5860000,"turn":6,"user":785000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5740208,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5053000,"turn":7,"user":689000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5374208,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":4721000,"turn":8,"user":656000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5366458,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":4681000,"turn":9,"user":692000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6112292,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5380000,"turn":10,"user":741000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5476209,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":4830000,"turn":11,"user":649000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5296459,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":4662000,"turn":12,"user":638000}
+POINT {"allocs":56,"bytes":167520,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5328333,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":4699000,"turn":13,"user":645000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5170416,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":4547000,"turn":14,"user":626000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6093583,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5443000,"turn":15,"user":654000}
+--- PASS: TestCold17 (0.25s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":162158,"bytes":30575040,"concurrent":1,"gc":5,"mode":"cold","n":10000,"ns":215598333,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":179763000,"turn":0,"user":59672000}
+POINT {"allocs":161673,"bytes":30489144,"concurrent":1,"gc":6,"mode":"cold","n":10000,"ns":177759208,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":141682000,"turn":1,"user":60836000}
+--- PASS: TestCold17 (0.39s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":7646334,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":6617000,"turn":0,"user":1033000}
+POINT {"allocs":56,"bytes":167536,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6083459,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5267000,"turn":1,"user":874000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5573667,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":4852000,"turn":2,"user":724000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5283208,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":4636000,"turn":3,"user":651000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5385000,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":4767000,"turn":4,"user":621000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6303250,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5591000,"turn":5,"user":716000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5636000,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":4991000,"turn":6,"user":651000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5437417,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":4821000,"turn":7,"user":623000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5291375,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":4699000,"turn":8,"user":604000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5273250,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":4679000,"turn":9,"user":599000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6195333,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5511000,"turn":10,"user":687000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5505750,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":4894000,"turn":11,"user":616000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5264084,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":4669000,"turn":12,"user":598000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5200584,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":4626000,"turn":13,"user":581000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5231667,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":4644000,"turn":14,"user":591000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5974833,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5302000,"turn":15,"user":691000}
+--- PASS: TestCold17 (0.33s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":467357,"bytes":81318456,"concurrent":3,"gc":8,"mode":"cold","n":10000,"ns":230522209,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":502621000,"turn":0,"user":175078000}
+POINT {"allocs":449290,"bytes":78352888,"concurrent":3,"gc":7,"mode":"cold","n":10000,"ns":212005334,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":458008000,"turn":1,"user":164443000}
+--- PASS: TestCold17 (0.44s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":172,"bytes":503320,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":15613250,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":17304000,"turn":0,"user":3322000}
+POINT {"allocs":181,"bytes":509408,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":14142625,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16128000,"turn":1,"user":2766000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":14142583,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16441000,"turn":2,"user":2508000}
+POINT {"allocs":172,"bytes":503320,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":13117042,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":15059000,"turn":3,"user":2359000}
+POINT {"allocs":172,"bytes":502856,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":13666209,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":15722000,"turn":4,"user":2666000}
+POINT {"allocs":173,"bytes":503336,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":14620792,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16637000,"turn":5,"user":2651000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":14447541,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16489000,"turn":6,"user":2972000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":12823041,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":15040000,"turn":7,"user":2471000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":14387541,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16320000,"turn":8,"user":2918000}
+POINT {"allocs":177,"bytes":508160,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":14442541,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16596000,"turn":9,"user":2733000}
+POINT {"allocs":172,"bytes":503320,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":13872667,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":15839000,"turn":10,"user":2537000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":14349041,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16835000,"turn":11,"user":2557000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":14033791,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16365000,"turn":12,"user":2185000}
+POINT {"allocs":173,"bytes":503800,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":14971708,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":17084000,"turn":13,"user":2740000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":14513208,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16614000,"turn":14,"user":2590000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":14460250,"order":"1","pass":"2","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16459000,"turn":15,"user":2564000}
+--- PASS: TestCold17 (0.38s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":471596,"bytes":82096088,"concurrent":3,"gc":7,"mode":"cold","n":10000,"ns":235492625,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":510146000,"turn":0,"user":174344000}
+POINT {"allocs":437877,"bytes":76565392,"concurrent":3,"gc":8,"mode":"cold","n":10000,"ns":217520125,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":455159000,"turn":1,"user":170753000}
+--- PASS: TestCold17 (0.46s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":175,"bytes":504392,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":15444792,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":17042000,"turn":0,"user":2853000}
+POINT {"allocs":174,"bytes":503832,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":14056708,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":15581000,"turn":1,"user":2548000}
+POINT {"allocs":174,"bytes":503592,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":14534417,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":15993000,"turn":2,"user":2579000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":13630125,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":14975000,"turn":3,"user":2503000}
+POINT {"allocs":174,"bytes":503816,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":14065291,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":15531000,"turn":4,"user":2407000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":13460833,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":15118000,"turn":5,"user":2485000}
+POINT {"allocs":173,"bytes":503800,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":13556417,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":14947000,"turn":6,"user":2326000}
+POINT {"allocs":174,"bytes":503912,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":13539833,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":15140000,"turn":7,"user":2365000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":13074000,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":14607000,"turn":8,"user":2091000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":14063334,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":15695000,"turn":9,"user":2176000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":13353959,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":14790000,"turn":10,"user":2047000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":13735583,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":15556000,"turn":11,"user":2186000}
+POINT {"allocs":172,"bytes":503320,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":13460583,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":15100000,"turn":12,"user":2184000}
+POINT {"allocs":173,"bytes":503800,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":14019583,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":15834000,"turn":13,"user":2164000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":13693959,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":15257000,"turn":14,"user":2136000}
+POINT {"allocs":172,"bytes":503320,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":13533709,"order":"2","pass":"2","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":15107000,"turn":15,"user":2477000}
+--- PASS: TestCold17 (0.46s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":162159,"bytes":30575544,"concurrent":1,"gc":6,"mode":"cold","n":10000,"ns":216710583,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":180665000,"turn":0,"user":62362000}
+POINT {"allocs":161680,"bytes":30489800,"concurrent":1,"gc":6,"mode":"cold","n":10000,"ns":178862708,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":142434000,"turn":1,"user":62279000}
+--- PASS: TestCold17 (0.40s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":7849208,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":6806000,"turn":0,"user":1048000}
+POINT {"allocs":56,"bytes":167536,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6321916,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5469000,"turn":1,"user":937000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6146375,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5305000,"turn":2,"user":833000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6167750,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5410000,"turn":3,"user":775000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6109791,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5336000,"turn":4,"user":780000}
+POINT {"allocs":56,"bytes":167520,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5662125,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5001000,"turn":5,"user":681000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5307500,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":4674000,"turn":6,"user":637000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5396000,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":4788000,"turn":7,"user":615000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5567583,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":4873000,"turn":8,"user":697000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6661583,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5839000,"turn":9,"user":827000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5877875,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5138000,"turn":10,"user":743000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5437042,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":4748000,"turn":11,"user":691000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5418625,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":4772000,"turn":12,"user":661000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5410417,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":4797000,"turn":13,"user":619000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5875833,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5157000,"turn":14,"user":725000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5779708,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5094000,"turn":15,"user":690000}
+--- PASS: TestCold17 (0.33s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":163197,"bytes":30631248,"concurrent":1,"gc":6,"mode":"cold","n":10000,"ns":133583875,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":203726000,"turn":0,"user":63780000}
+POINT {"allocs":162534,"bytes":30523592,"concurrent":1,"gc":6,"mode":"cold","n":10000,"ns":118837500,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":174645000,"turn":1,"user":63051000}
+--- PASS: TestCold17 (0.25s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":7627083,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":6546000,"turn":0,"user":1085000}
+POINT {"allocs":56,"bytes":167520,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6233958,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5365000,"turn":1,"user":955000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6042000,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5131000,"turn":2,"user":914000}
+POINT {"allocs":56,"bytes":167520,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5697333,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":4928000,"turn":3,"user":793000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5301417,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":4563000,"turn":4,"user":741000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5278667,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":4595000,"turn":5,"user":690000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5248625,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":4612000,"turn":6,"user":642000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5535750,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":4763000,"turn":7,"user":780000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5780750,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5075000,"turn":8,"user":709000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5389292,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":4740000,"turn":9,"user":655000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5304250,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":4676000,"turn":10,"user":632000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5316541,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":4697000,"turn":11,"user":626000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5484916,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":4829000,"turn":12,"user":659000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6284750,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5550000,"turn":13,"user":739000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":5714458,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5012000,"turn":14,"user":706000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6191542,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5324000,"turn":15,"user":842000}
+--- PASS: TestCold17 (0.25s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":468534,"bytes":81599184,"concurrent":3,"gc":8,"mode":"cold","n":10000,"ns":236354042,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":504711000,"turn":0,"user":181012000}
+POINT {"allocs":439028,"bytes":76760408,"concurrent":3,"gc":7,"mode":"cold","n":10000,"ns":216407041,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":453544000,"turn":1,"user":167123000}
+--- PASS: TestCold17 (0.45s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":174,"bytes":504280,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":15235666,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":17121000,"turn":0,"user":2998000}
+POINT {"allocs":174,"bytes":503816,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":14016500,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":15489000,"turn":1,"user":2497000}
+POINT {"allocs":173,"bytes":503576,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":13656417,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":15160000,"turn":2,"user":2323000}
+POINT {"allocs":174,"bytes":503816,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":14100167,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16027000,"turn":3,"user":2362000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":15115292,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":17294000,"turn":4,"user":2408000}
+POINT {"allocs":172,"bytes":503320,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":14173917,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16198000,"turn":5,"user":2367000}
+POINT {"allocs":174,"bytes":503912,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":14338083,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16436000,"turn":6,"user":2282000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":16359458,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":18256000,"turn":7,"user":2466000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":18266875,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":20306000,"turn":8,"user":2477000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":19072417,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":21398000,"turn":9,"user":2700000}
+POINT {"allocs":177,"bytes":508160,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":16316083,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":18226000,"turn":10,"user":2655000}
+POINT {"allocs":172,"bytes":502952,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":16388625,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":18530000,"turn":11,"user":2543000}
+POINT {"allocs":172,"bytes":502952,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":16182750,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":18738000,"turn":12,"user":2392000}
+POINT {"allocs":173,"bytes":503800,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":16999583,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":19132000,"turn":13,"user":2820000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":15651041,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":17695000,"turn":14,"user":2148000}
+POINT {"allocs":172,"bytes":502952,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":16445416,"order":"1","pass":"3","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":18458000,"turn":15,"user":2608000}
+--- PASS: TestCold17 (0.49s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":468431,"bytes":81484032,"concurrent":3,"gc":8,"mode":"cold","n":10000,"ns":231936208,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":508768000,"turn":0,"user":174980000}
+POINT {"allocs":450652,"bytes":78567648,"concurrent":3,"gc":7,"mode":"cold","n":10000,"ns":212843167,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":460506000,"turn":1,"user":164767000}
+--- PASS: TestCold17 (0.45s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":175,"bytes":504536,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":15414542,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16965000,"turn":0,"user":2967000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":13853208,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":15423000,"turn":1,"user":2863000}
+POINT {"allocs":172,"bytes":503320,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":14081500,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":15562000,"turn":2,"user":2520000}
+POINT {"allocs":172,"bytes":502952,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":13311500,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":14852000,"turn":3,"user":2240000}
+POINT {"allocs":173,"bytes":503352,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":14153834,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":15789000,"turn":4,"user":2227000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":13140917,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":14733000,"turn":5,"user":2305000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":13667375,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":15204000,"turn":6,"user":2198000}
+POINT {"allocs":172,"bytes":502856,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":13571750,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":15236000,"turn":7,"user":2149000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":13346875,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":14951000,"turn":8,"user":2628000}
+POINT {"allocs":172,"bytes":503320,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":13372042,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":14899000,"turn":9,"user":2210000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":13683916,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":15240000,"turn":10,"user":2692000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":14366541,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16119000,"turn":11,"user":2761000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":15104667,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16708000,"turn":12,"user":3117000}
+POINT {"allocs":173,"bytes":503800,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":15064709,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16882000,"turn":13,"user":3028000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":14599250,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16243000,"turn":14,"user":2865000}
+POINT {"allocs":172,"bytes":503320,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":15053208,"order":"2","pass":"3","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":17091000,"turn":15,"user":2678000}
+--- PASS: TestCold17 (0.38s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":163188,"bytes":30630352,"concurrent":1,"gc":6,"mode":"cold","n":10000,"ns":149319000,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":207092000,"turn":0,"user":67476000}
+POINT {"allocs":162536,"bytes":30521704,"concurrent":1,"gc":6,"mode":"cold","n":10000,"ns":122357709,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":173831000,"turn":1,"user":64895000}
+--- PASS: TestCold17 (0.27s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":8718583,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":7623000,"turn":0,"user":1103000}
+POINT {"allocs":56,"bytes":167520,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6730000,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5887000,"turn":1,"user":954000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6406333,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5647000,"turn":2,"user":761000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":7049000,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":6227000,"turn":3,"user":826000}
+POINT {"allocs":56,"bytes":167536,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6685333,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5984000,"turn":4,"user":726000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6214459,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5528000,"turn":5,"user":689000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6231167,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5575000,"turn":6,"user":672000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6207125,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5553000,"turn":7,"user":661000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":7294917,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":6617000,"turn":8,"user":697000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6486500,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5836000,"turn":9,"user":656000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6553792,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5845000,"turn":10,"user":715000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6446292,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5786000,"turn":11,"user":663000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":7086500,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":6356000,"turn":12,"user":733000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6938875,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":6201000,"turn":13,"user":758000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6402292,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5618000,"turn":14,"user":778000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":8604791,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":7592000,"turn":15,"user":938000}
+--- PASS: TestCold17 (0.27s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":162110,"bytes":30567680,"concurrent":1,"gc":5,"mode":"cold","n":10000,"ns":221096625,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":182807000,"turn":0,"user":61220000}
+POINT {"allocs":161771,"bytes":30504136,"concurrent":1,"gc":6,"mode":"cold","n":10000,"ns":180131875,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":143990000,"turn":1,"user":62302000}
+--- PASS: TestCold17 (0.40s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":8762333,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":7680000,"turn":0,"user":1087000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6904833,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5952000,"turn":1,"user":955000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6312583,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5538000,"turn":2,"user":778000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6283958,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5601000,"turn":3,"user":687000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6820459,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":6051000,"turn":4,"user":784000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6612916,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5928000,"turn":5,"user":691000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6201625,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5550000,"turn":6,"user":667000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6177000,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5540000,"turn":7,"user":640000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":7151542,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":6454000,"turn":8,"user":707000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6388500,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5737000,"turn":9,"user":653000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6193250,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5564000,"turn":10,"user":634000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6120042,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5508000,"turn":11,"user":618000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6703375,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5979000,"turn":12,"user":730000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6743666,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":6077000,"turn":13,"user":682000}
+POINT {"allocs":55,"bytes":167504,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6279083,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5655000,"turn":14,"user":630000}
+POINT {"allocs":56,"bytes":167520,"concurrent":1,"gc":0,"mode":"warm","n":10000,"ns":6304292,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":5693000,"turn":15,"user":625000}
+--- PASS: TestCold17 (0.35s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":469525,"bytes":81663296,"concurrent":3,"gc":7,"mode":"cold","n":10000,"ns":229881791,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":505911000,"turn":0,"user":169171000}
+POINT {"allocs":449447,"bytes":78387816,"concurrent":3,"gc":7,"mode":"cold","n":10000,"ns":212603958,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":458087000,"turn":1,"user":164523000}
+--- PASS: TestCold17 (0.45s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":175,"bytes":504392,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":16768834,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":18713000,"turn":0,"user":3366000}
+POINT {"allocs":174,"bytes":503816,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":15551792,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":17063000,"turn":1,"user":2701000}
+POINT {"allocs":172,"bytes":502872,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":14784667,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16365000,"turn":2,"user":2709000}
+POINT {"allocs":172,"bytes":502856,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":16964500,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":18715000,"turn":3,"user":3218000}
+POINT {"allocs":174,"bytes":503912,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":24712667,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":27398000,"turn":4,"user":3150000}
+POINT {"allocs":177,"bytes":508160,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":16185917,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":18109000,"turn":5,"user":2944000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":17842625,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":20356000,"turn":6,"user":2772000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":20277041,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":22713000,"turn":7,"user":2462000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":19921833,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":22384000,"turn":8,"user":2683000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":18202666,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":20581000,"turn":9,"user":2774000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":18405459,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":20647000,"turn":10,"user":2638000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":18412334,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":20633000,"turn":11,"user":2662000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":18341584,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":20520000,"turn":12,"user":2771000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":17927584,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":20187000,"turn":13,"user":2378000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":17552500,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":19821000,"turn":14,"user":2498000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":17582250,"order":"1","pass":"4","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":19955000,"turn":15,"user":2565000}
+--- PASS: TestCold17 (0.45s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":467542,"bytes":81434552,"concurrent":3,"gc":8,"mode":"cold","n":10000,"ns":235905500,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":508830000,"turn":0,"user":173853000}
+POINT {"allocs":438415,"bytes":76657168,"concurrent":3,"gc":8,"mode":"cold","n":10000,"ns":217217167,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":455427000,"turn":1,"user":168001000}
+--- PASS: TestCold17 (0.46s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":174,"bytes":504280,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":16385625,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":18206000,"turn":0,"user":3092000}
+POINT {"allocs":173,"bytes":503800,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":17648541,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":19327000,"turn":1,"user":3549000}
+POINT {"allocs":175,"bytes":504168,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":17222375,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":19181000,"turn":2,"user":3169000}
+POINT {"allocs":184,"bytes":513592,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":17500084,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":19564000,"turn":3,"user":3259000}
+POINT {"allocs":175,"bytes":503944,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":17611375,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":19625000,"turn":4,"user":3980000}
+POINT {"allocs":175,"bytes":503928,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":17790208,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":20173000,"turn":5,"user":3788000}
+POINT {"allocs":173,"bytes":503800,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":17728084,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":20258000,"turn":6,"user":3741000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":18524917,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":21278000,"turn":7,"user":3522000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":17015208,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":19415000,"turn":8,"user":3051000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":15954000,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":17903000,"turn":9,"user":2902000}
+POINT {"allocs":172,"bytes":502952,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":14294125,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":16575000,"turn":10,"user":2545000}
+POINT {"allocs":171,"bytes":502840,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":15126000,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":17236000,"turn":11,"user":2841000}
+POINT {"allocs":172,"bytes":502952,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":15905458,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":18230000,"turn":12,"user":2653000}
+POINT {"allocs":174,"bytes":503912,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":16032500,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":18102000,"turn":13,"user":2920000}
+POINT {"allocs":173,"bytes":503800,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":15850500,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":18015000,"turn":14,"user":2401000}
+POINT {"allocs":174,"bytes":503912,"concurrent":3,"gc":0,"mode":"warm","n":10000,"ns":16167792,"order":"2","pass":"4","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":18137000,"turn":15,"user":3029000}
+--- PASS: TestCold17 (0.51s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":162101,"bytes":30567176,"concurrent":1,"gc":6,"mode":"cold","n":10000,"ns":220037375,"order":"1","pass":"5","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":183285000,"turn":0,"user":63334000}
+POINT {"allocs":161860,"bytes":30518360,"concurrent":1,"gc":6,"mode":"cold","n":10000,"ns":179675542,"order":"1","pass":"5","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":143792000,"turn":1,"user":61801000}
+--- PASS: TestCold17 (0.40s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":163151,"bytes":30629496,"concurrent":1,"gc":6,"mode":"cold","n":10000,"ns":132747875,"order":"2","pass":"5","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":203318000,"turn":0,"user":63801000}
+POINT {"allocs":162676,"bytes":30545608,"concurrent":1,"gc":6,"mode":"cold","n":10000,"ns":123689709,"order":"2","pass":"5","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":175419000,"turn":1,"user":65874000}
+--- PASS: TestCold17 (0.26s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":469757,"bytes":81799032,"concurrent":3,"gc":8,"mode":"cold","n":10000,"ns":238131209,"order":"1","pass":"5","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":510503000,"turn":0,"user":178692000}
+POINT {"allocs":436957,"bytes":76413728,"concurrent":3,"gc":7,"mode":"cold","n":10000,"ns":214801084,"order":"1","pass":"5","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":452457000,"turn":1,"user":162389000}
+--- PASS: TestCold17 (0.46s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":468897,"bytes":81562624,"concurrent":3,"gc":7,"mode":"cold","n":10000,"ns":229408000,"order":"2","pass":"5","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":503671000,"turn":0,"user":172134000}
+POINT {"allocs":447983,"bytes":78140792,"concurrent":3,"gc":7,"mode":"cold","n":10000,"ns":212573292,"order":"2","pass":"5","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":459152000,"turn":1,"user":164982000}
+--- PASS: TestCold17 (0.45s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":163235,"bytes":30637456,"concurrent":1,"gc":6,"mode":"cold","n":10000,"ns":132372125,"order":"1","pass":"6","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":202280000,"turn":0,"user":64665000}
+POINT {"allocs":162668,"bytes":30543640,"concurrent":1,"gc":6,"mode":"cold","n":10000,"ns":119045791,"order":"1","pass":"6","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":173233000,"turn":1,"user":64545000}
+--- PASS: TestCold17 (0.25s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":162148,"bytes":30574288,"concurrent":1,"gc":5,"mode":"cold","n":10000,"ns":214113209,"order":"2","pass":"6","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":177711000,"turn":0,"user":59783000}
+POINT {"allocs":161728,"bytes":30497240,"concurrent":1,"gc":6,"mode":"cold","n":10000,"ns":175746083,"order":"2","pass":"6","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":140052000,"turn":1,"user":62055000}
+--- PASS: TestCold17 (0.39s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":464541,"bytes":80849072,"concurrent":3,"gc":8,"mode":"cold","n":10000,"ns":228476292,"order":"1","pass":"6","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":499101000,"turn":0,"user":174325000}
+POINT {"allocs":449816,"bytes":78445024,"concurrent":3,"gc":7,"mode":"cold","n":10000,"ns":212925750,"order":"1","pass":"6","side":"overlap","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":457882000,"turn":1,"user":164382000}
+--- PASS: TestCold17 (0.44s)
+PASS
+=== RUN   TestCold17
+POINT {"allocs":466470,"bytes":81260072,"concurrent":3,"gc":8,"mode":"cold","n":10000,"ns":235378458,"order":"2","pass":"6","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":505007000,"turn":0,"user":178043000}
+POINT {"allocs":434044,"bytes":75940688,"concurrent":3,"gc":8,"mode":"cold","n":10000,"ns":222137959,"order":"2","pass":"6","side":"current","stage":[0,0,0,0,0,0,0,0,0,0,0,0],"sys":462375000,"turn":1,"user":175235000}
+--- PASS: TestCold17 (0.46s)
+PASS
+Sat Dec 19 18:32:33 UTC 2026

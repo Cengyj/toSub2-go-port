@@ -27,7 +27,7 @@ func requireModelCatalogError(t *testing.T, err error, code string, status int) 
 }
 
 func TestAccountModelsUseOneOfficialReadForSelectedAuthorization(t *testing.T) {
-	for _, method := range []string{AuthorizationMethodChatGPT, AuthorizationMethodBPS} {
+	for _, method := range []string{AuthorizationMethodChatGPT, ""} {
 		t.Run(method, func(t *testing.T) {
 			creds := insightTestCredentials()
 			creds.AuthorizationMethod = method
@@ -44,13 +44,7 @@ func TestAccountModelsUseOneOfficialReadForSelectedAuthorization(t *testing.T) {
 				if r.Headers.Get("Authorization") != "Bearer "+creds.AccessToken || r.Headers.Get("Chatgpt-Account-Id") != creds.AccountID || r.Headers.Get("Cookie") != "" {
 					t.Fatal("model read lost selected grant identity")
 				}
-				if method == AuthorizationMethodBPS {
-					if r.URL != insightBPSAccessURL || r.Headers.Get("X-Openai-Account-Id") != creds.AccountID || r.Headers.Get("X-Basispoints-Auth-Mode") != "chatgpt" || r.Headers.Get("Originator") != "" {
-						t.Fatal("model read mixed BPS and Codex routes")
-					}
-					return insightResponse(200, `{"allowed":true,"model_catalog":{"models":[{"id":"gpt-synthetic","label":"Synthetic","efforts":[{"value":"low"},{"value":"high"}]}]}}`), nil
-				}
-				if r.URL != accountCodexModelsURL || r.Headers.Get("Version") != accountCodexModelsVersion || r.Headers.Get("Originator") != "codex_cli_rs" || !strings.Contains(r.Headers.Get("User-Agent"), "/"+accountCodexModelsVersion+" ") || r.Headers.Get("X-Basispoints-Auth-Mode") != "" {
+				if r.URL != accountCodexModelsURL || r.Headers.Get("Version") != accountCodexModelsVersion || r.Headers.Get("Originator") != "codex_cli_rs" || !strings.Contains(r.Headers.Get("User-Agent"), "/"+accountCodexModelsVersion+" ") {
 					t.Fatal("model read lost paired Codex manifest version")
 				}
 				return insightResponse(200, `{"models":[{"slug":"gpt-synthetic","display_name":"Synthetic","supported_reasoning_levels":[{"effort":"low"},{"effort":"high"}]}]}`), nil
@@ -59,11 +53,7 @@ func TestAccountModelsUseOneOfficialReadForSelectedAuthorization(t *testing.T) {
 			if err != nil || calls != 1 || catalog.FetchedAt.IsZero() || len(catalog.Models) != 1 || catalog.Models[0].ID != "gpt-synthetic" || catalog.Models[0].DisplayName != "Synthetic" || !reflect.DeepEqual(catalog.Models[0].ReasoningEfforts, []string{"low", "high"}) {
 				t.Fatalf("selected catalog unavailable: calls=%d catalog=%+v err=%v", calls, catalog, err)
 			}
-			wantSource := "codex-models"
-			if method == AuthorizationMethodBPS {
-				wantSource = "bps-access"
-			}
-			if catalog.Source != wantSource {
+			if catalog.Source != "codex-models" {
 				t.Fatal("catalog source did not identify authoritative endpoint")
 			}
 		})
@@ -72,17 +62,14 @@ func TestAccountModelsUseOneOfficialReadForSelectedAuthorization(t *testing.T) {
 
 func TestAccountModelsFilterAuthoritativePermissionsWithoutLocalFallback(t *testing.T) {
 	for _, tc := range []struct {
-		method, body string
-		want         []string
+		name, body string
+		want       []string
 	}{
-		{AuthorizationMethodBPS, `{"allowed":true,"model_catalog":{"restricted_models":["gpt-restricted"],"models":[{"id":"gpt-allowed"},{"id":"gpt-restricted"},{"id":"gpt-unavailable","available":false},{"id":"gpt-disabled","enabled":false},{"id":"gpt-hidden","model_picker_enabled":false},{"id":"gpt-policy","policy":{"state":"disabled"}},{"id":"unsafe/path"}]}}`, []string{"gpt-allowed"}},
-		{AuthorizationMethodChatGPT, `{"models":[{"slug":"gpt-allowed"},{"id":"other:allowed","display_name":" Other "},{"slug":"gpt-hidden","visibility":"hide"},{"slug":"gpt-disabled","enabled":false},{"slug":"gpt-unavailable","available":false},{"slug":"gpt-picker","model_picker_enabled":false},{"slug":"unsafe/path"}]}`, []string{"gpt-allowed", "other:allowed", "gpt-hidden", "gpt-picker"}},
-		{AuthorizationMethodBPS, `{"allowed":true,"model_catalog":{"models":[]}}`, []string{}},
-		{AuthorizationMethodChatGPT, `{"models":[]}`, []string{}},
+		{"permissions", `{"models":[{"slug":"gpt-allowed"},{"id":"other:allowed","display_name":" Other "},{"slug":"gpt-hidden","visibility":"hide"},{"slug":"gpt-disabled","enabled":false},{"slug":"gpt-unavailable","available":false},{"slug":"gpt-picker","model_picker_enabled":false},{"slug":"unsafe/path"}]}`, []string{"gpt-allowed", "other:allowed", "gpt-hidden", "gpt-picker"}},
+		{"empty", `{"models":[]}`, []string{}},
 	} {
-		t.Run(tc.method+tc.body[:12], func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			creds := insightTestCredentials()
-			creds.AuthorizationMethod = tc.method
 			client := &InsightsClient{Transport: insightFixtureDoer(func(context.Context, transport.Request) (*transport.Response, error) {
 				return insightResponse(200, tc.body), nil
 			})}
@@ -120,28 +107,20 @@ func TestAccountModelsCodexPickerVisibilityIsNotCallPermission(t *testing.T) {
 }
 
 func TestAccountModelsRejectMalformedAndMismatchedCatalogs(t *testing.T) {
-	for _, tc := range []struct{ method, body, code string }{
-		{AuthorizationMethodBPS, `{"allowed":false}`, "forbidden"},
-		{AuthorizationMethodBPS, `{"allowed":null}`, "invalid_response"},
-		{AuthorizationMethodBPS, `{"allowed":true}`, "invalid_response"},
-		{AuthorizationMethodBPS, `{"allowed":true,"model_catalog":{"models":[{"id":"gpt-a"},{"id":"gpt-a"}]}}`, "invalid_response"},
-		{AuthorizationMethodChatGPT, `{"models":null}`, "invalid_response"},
-		{AuthorizationMethodChatGPT, `{"models":[] ,"models":[]}`, "invalid_response"},
-		{AuthorizationMethodChatGPT, `{"models":[{"slug":"gpt-a"},{"slug":"gpt-a"}]}`, "invalid_response"},
-		{AuthorizationMethodChatGPT, `{"models":[{"slug":"gpt-a","enabled":"yes"}]}`, "invalid_response"},
-		{AuthorizationMethodChatGPT, `{"models":[{"slug":"gpt-a","supported_reasoning_levels":[null]}]}`, "invalid_response"},
-		{AuthorizationMethodChatGPT, `{"account_id":"other","models":[]}`, "identity_mismatch"},
-		{AuthorizationMethodBPS, `{"account_id":"other","allowed":true,"model_catalog":{"models":[]}}`, "identity_mismatch"},
+	for _, tc := range []struct{ name, body, code string }{
+		{"null", `{"models":null}`, "invalid_response"},
+		{"duplicate-key", `{"models":[] ,"models":[]}`, "invalid_response"},
+		{"duplicate-model", `{"models":[{"slug":"gpt-a"},{"slug":"gpt-a"}]}`, "invalid_response"},
+		{"malformed-enabled", `{"models":[{"slug":"gpt-a","enabled":"yes"}]}`, "invalid_response"},
+		{"malformed-efforts", `{"models":[{"slug":"gpt-a","supported_reasoning_levels":[null]}]}`, "invalid_response"},
+		{"identity", `{"account_id":"other","models":[]}`, "identity_mismatch"},
 	} {
-		t.Run(tc.method+tc.body[:12], func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			creds := insightTestCredentials()
-			creds.AuthorizationMethod = tc.method
 			client := &InsightsClient{Transport: insightFixtureDoer(func(context.Context, transport.Request) (*transport.Response, error) {
 				return insightResponse(200, tc.body), nil
 			})}
 			_, err := client.Models(t.Context(), creds)
-			// A business denial preserves the received HTTP 200, distinct from
-			// the genuine HTTP 403 tested by BoundFailuresAndNeverFallback.
 			requireModelCatalogError(t, err, tc.code, http.StatusOK)
 		})
 	}
@@ -217,7 +196,7 @@ func TestAccountModelsValidateCredentialsAndCancellationBeforeRead(t *testing.T)
 }
 
 func TestAccountModelsCodexEffortsRemainAuthoritativeAndDeduplicated(t *testing.T) {
-	models, err := parseCodexAccountModels([]byte(`{"models":[{"slug":"gpt-a","supported_reasoning_levels":[{"effort":"high"},{"effort":"ultra"},"low"],"reasoning_efforts":["high","none","unrecognized"]}]}`), insightTestCredentials())
+	models, _, err := parseCodexAccountModelChoices([]byte(`{"models":[{"slug":"gpt-a","supported_reasoning_levels":[{"effort":"high"},{"effort":"ultra"},"low"],"reasoning_efforts":["high","none","unrecognized"]}]}`), insightTestCredentials())
 	if err != nil || len(models) != 1 || !reflect.DeepEqual(models[0].ReasoningEfforts, []string{"high", "ultra", "low", "none"}) {
 		t.Fatalf("authoritative efforts lost: %+v %v", models, err)
 	}

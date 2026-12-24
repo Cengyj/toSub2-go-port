@@ -1,0 +1,35 @@
+{
+  "backupWholeTreeAuditsMatched": {
+    "data": true,
+    "key": true
+  },
+  "candidateDataException": "Root job-meta.json received the expected startup updated_at checkpoint; strict redacted comparison confirmed both full account rows by stable ID, version 2, trash content, and every other root field unchanged. Frozen volume audit recorded only that one existing file changed plus the approved empty pipeline directories and exact empty leader lock.",
+  "candidateImage": "sha256:b77b21295ff2b4e0920f09e0b07ea738b492a5981918cfe7dfbc7391649c4b74",
+  "candidateKeyWholeTreeAuditMatched": true,
+  "completed": true,
+  "completionRecordedAtUTC": "2026-12-22T20:38:30.890987+00:00",
+  "console": "tosub2-go-console-1",
+  "dataBackup": "tosub2-go-backup-20261223-monitor-pipeline-data",
+  "finalHealth": true,
+  "finalPipeline": {
+    "active": false,
+    "available": true,
+    "childCount": 0,
+    "needsReview": false,
+    "present": true,
+    "saveBlocked": false,
+    "state": "idle"
+  },
+  "historyCounts": {
+    "cpa": 1766,
+    "sub2api": 10286
+  },
+  "keyBackup": "tosub2-go-backup-20261223-monitor-pipeline-key",
+  "maintenanceEnabledAfter": false,
+  "maintenanceEnabledBefore": false,
+  "policyRevision": 7,
+  "port": 4399,
+  "rollbackImage": "tosub2-go:rollback-20261223-monitor-pipeline",
+  "runID": "34f3a465f0e8",
+  "sourceFreezeSHA256": "8094bb20f413630b83ab6ac41bd90a9b484e1ff2974a1b0035612b97558d023d"
+}

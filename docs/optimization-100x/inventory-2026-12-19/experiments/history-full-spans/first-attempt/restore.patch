@@ -1,0 +1,39 @@
+--- a/trial.py
++++ b/trial.py
+@@ -25,36 +25,6 @@
+     subprocess.run(['patch','-s','-p1','-i',str(ROOT/'fixture.patch')],cwd=work,check=True)
+     if {f.name for f in work.iterdir()}!=set(SHARED):
+         raise ValueError('unexpected patch output')
+-    # Keep diagnostics outside the timed region, changing only how a
+-    # failed invariant is reported. Neither side admits fallback samples.
+-    path = work / 'overflow.gotxt'
+-    if hashlib.sha256(path.read_bytes()).hexdigest() != '0091858b5eee32a970fef14aae47df504ab591ee9107e9c4fe960214185fc615':
+-        raise ValueError('unexpected patched fixture')
+-    test = path.read_text()
+-    start = test.index('\t\tif idx == nil || !idx.valid(target)')
+-    end = test.index('\t\tif prev != nil &&', start)
+-    diag = '''		if idx == nil {
+-			seen, integral := 0, 0
+-			err := walkRunFiles(t.Context(), s.runDir(target), func(_ []byte, v runVersion) error {
+-				seen++
+-				if v.Changed.Nanosecond() == 0 {
+-					integral++
+-				}
+-				return nil
+-			})
+-			t.Fatalf("index not published at %s, reads=%d, rewalk=%d, integral=%d, err=%v, query=%s", stage, overflowOpens, seen, integral, err, elapsed)
+-		}
+-		if !idx.valid(target) {
+-			t.Fatalf("invalid index at %s, seal matches=%v", stage, idx.seal == idx.checksum(target))
+-		}
+-		if idx.large == nil || idx.large.byGroup == nil {
+-			t.Fatalf("expected group streams at %s, dense=%v", stage, idx.large == nil)
+-		}
+-		if n := historyFootprint(t, idx); n > 352<<10 {
+-			t.Fatalf("index over budget at %s: %d", stage, n)
+-		}
+-'''
+-    path.write_text(test[:start] + diag + test[end:])
+     shutil.copyfile(ROOT/'full-spans.patch',work/'full-spans.patch')
+ 
+ 

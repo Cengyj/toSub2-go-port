@@ -59,17 +59,16 @@ func TestCPAWorkflowPreservesTargetAndErasesSecretsOnUnknownOutcome(t *testing.T
 	}
 }
 
-func TestCPAWorkflowRejectsBPSBeforeAdmission(t *testing.T) {
+func TestCPAWorkflowRejectsUnsupportedInputBeforeAdmission(t *testing.T) {
 	for _, operation := range []string{"relogin", "reset-2fa"} {
 		t.Run(operation, func(t *testing.T) {
 			m, _, job, _ := resetManagerFixture(t)
-			m.jobs[job.ID].AuthorizationMethod = AuthorizationMethodBPS
 			before, _ := os.ReadFile(filepath.Join(m.store.Root, "job-meta.json"))
 			_, err := m.QueueOperation(job.ID, operation, map[string]any{
-				"uploadTarget": "cpa", "uploadAfterRelogin": true, "uploadAfterTotp": true, "reloginAfterTotp": true,
+				"authorizationMethod": "retired", "uploadTarget": "cpa", "uploadAfterRelogin": true, "uploadAfterTotp": true, "reloginAfterTotp": true,
 				"cpaConfig": map[string]any{"baseUrl": "https://cpa.example.test", "adminApiKey": "private-canary"},
 			})
-			if err == nil || !strings.Contains(err.Error(), "BPS") || len(m.pending) != 0 {
+			if err == nil || !strings.Contains(err.Error(), "授权") || len(m.pending) != 0 {
 				t.Fatal("incompatible authorization was admitted", err)
 			}
 			after, _ := os.ReadFile(filepath.Join(m.store.Root, "job-meta.json"))

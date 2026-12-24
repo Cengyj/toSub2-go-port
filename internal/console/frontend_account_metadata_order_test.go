@@ -17,7 +17,7 @@ React.useState=initial=>{const slots=hookSlots,id=hookCursor++;if(!slots[id])slo
 function renderApp(){hookSlots=appHooks;hookCursor=0;React.useEffect=()=>{};try{return AppHarness.App();}finally{React.useEffect=effectfulUseEffect;}}
 function renderDialog(props){hookSlots=infoHooks;return renderComponent("AccountInfoDialog",props);}
 location.hash="#accounts";renderApp();
-var original={id:"synthetic-account",email:"synthetic@example.invalid",authorizationMethod:"chatgpt",status:"completed",canDownload:true,canForceRelogin:true,updatedAt:"2026-11-14T01:00:00.000100Z",manualExpiresAt:"2026-12-01T00:00:00Z"};
+var original={id:"synthetic-account",createdAt:"2026-11-14T00:00:00Z",email:"synthetic@example.invalid",authorizationMethod:"chatgpt",status:"completed",canDownload:true,canForceRelogin:true,updatedAt:"2026-11-14T01:00:00.000100Z",manualExpiresAt:"2026-12-01T00:00:00Z"};
 appState.setToken("synthetic");appState.setJobs([original]);appState.setJobSelectionIndex([original]);appState.setSelectedJobIds(new Set([original.id]));appState.setFeatures({bulkActions:true,sub2apiUpload:true});
 find(renderApp(),"JobRow").props.onViewAccount();
 var dialogProps=find(renderApp(),"AccountInfoDialog").props;
@@ -55,4 +55,44 @@ subscriptionOptions={...subscriptionOptions,jobs:[newer]};renderSubscription();o
 assert(updates.length===0&&verifications===1,"sub-millisecond old subscription reply replaced newer account security state");
 assert(requests.length===1&&!renderSubscription().states[subscriptionJob.id].busy,"stale subscription reply replayed a query or kept its action busy");unmount();
 `)
+}
+
+func TestFrontendSubscriptionRequiresSameAccountOperationEvenWithNewerTimestamp(t *testing.T) {
+	for _, phase := range []string{"before-click", "during-read", "error-receipt"} {
+		for _, change := range []string{"created", "email", "operation", "attempt", "metadata"} {
+			t.Run(phase+"/"+change, func(t *testing.T) {
+				vm := frontendSubscriptionHookVM(t)
+				if err := vm.Set("phase", phase); err != nil {
+					t.Fatal(err)
+				}
+				if err := vm.Set("change", change); err != nil {
+					t.Fatal(err)
+				}
+				frontendPollingRun(t, vm, `
+subscriptionJob={...subscriptionJob,createdAt:"2026-12-01T00:00:00Z",updatedAt:"2026-12-01T00:00:10Z",lastOperationAt:"2026-12-01T00:00:09Z",attempt:1};
+subscriptionOptions={...subscriptionOptions,jobs:[subscriptionJob]};
+var original=renderSubscription(),changed=change!=="metadata";
+if(phase!=="before-click")original.refresh(subscriptionJob);
+const patch={created:{createdAt:"2026-12-01T00:00:00.000000001Z"},email:{email:"new@example.invalid"},operation:{lastOperationAt:"2026-12-01T00:00:09.000000002Z"},attempt:{attempt:2},metadata:{planType:"plus"}}[change];
+const next={...subscriptionJob,updatedAt:"2026-12-01T00:00:11Z",...patch};
+subscriptionOptions={...subscriptionOptions,jobs:[next]};renderSubscription();
+if(phase==="before-click"){
+ original.refresh(subscriptionJob);
+ assert(requests.length===(changed?0:1),"old click silently adopted a different account operation or rejected metadata");
+ if(changed)renderSubscription().refresh(next);
+}
+const reply=subscriptionReply();reply.job.updatedAt="2026-12-01T00:00:12Z";
+if(phase==="before-click")Object.assign(reply.job,patch);
+assert(requests.length===1,"fresh action did not recover");
+if(phase==="error-receipt")requests[0].resolve({ok:false,status:503,json:async()=>({code:"persistence_uncertain",outcome:"unknown",job:reply.job})});
+else ok(requests[0],reply);
+`)
+				frontendPollingRun(t, vm, `
+const discard=phase!=="before-click"&&changed;
+assert(updates.length===(discard?0:1)&&verifications===(discard?1:0),"late response adopted on another account or unrelated metadata poisoned the read");
+assert(requests.length===1&&!renderSubscription().states[subscriptionJob.id].busy,"late response was replayed or never finished");unmount();
+`)
+			})
+		}
+	}
 }

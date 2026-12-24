@@ -1,0 +1,13 @@
+{
+  "alloc_bytes": 425292400,
+  "allocs": 473552,
+  "binary_sha256": "fce359857bebd7747ab755367e9c3ab03df365ced404fc4fc914317027961ed2",
+  "bytes_per_sample": 131072,
+  "elapsed_ns": 5026724708,
+  "gc": 25,
+  "gc_pause_ns": 858041,
+  "groups": 300,
+  "items": 10000,
+  "system_ns": 8692929000,
+  "user_ns": 1897056000
+}

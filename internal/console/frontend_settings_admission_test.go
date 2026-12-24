@@ -113,7 +113,7 @@ assert(requests.length===1&&requests[0].url==="/api/sub2api/upload","double uplo
 }
 
 func TestFrontendAppPasswordConfirmationSingleFlightBeforeRender(t *testing.T) {
-	vm := frontendAppVM(t)
+	vm := frontendAppCommandVM(t)
 	frontendPollingRun(t, vm, `var tree=prepareBatch(), add=findButton(tree,"批量添加密码");add.props.onClick();add.props.onClick();`)
 	frontendPollingRun(t, vm, `assert(requests.length===1&&requests[0].url==="/api/jobs/add-password-batch","duplicate confirmation dispatched two password operations");`)
 }

@@ -31,7 +31,7 @@ func TestProtectedSettingsDarwinMissingCaseAliasesShareFirstWriteLease(t *testin
 			t.Fatal("fixture no longer reaches protection before first directory creation", err)
 		}
 		_, err := throughAlias.Save(t.Context(), SMS, 0, json.RawMessage(`{"writer":"alias"}`))
-		if sensitive == 0 && !errors.Is(err, ErrConflict) {
+		if sensitive == 0 && !errors.Is(err, ErrBusy) {
 			t.Error("case alias acquired another first-write lease", err)
 		}
 		if sensitive == 1 && err != nil {
@@ -47,12 +47,12 @@ func TestProtectedSettingsDarwinMissingCaseAliasesShareFirstWriteLease(t *testin
 		if err != nil || !equal(saved, observed) {
 			t.Fatal("first save changed its identity after creating the directory", err)
 		}
-		release, err := throughAlias.HoldRevision(t.Context(), SMS, saved.Revision)
+		_, release, err := throughAlias.HoldRevision(t.Context(), SMS, saved.Revision)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer release()
-		if _, err := direct.Save(t.Context(), SMS, saved.Revision, json.RawMessage(`{"writer":"replacement"}`)); !errors.Is(err, ErrConflict) {
+		if _, err := direct.Save(t.Context(), SMS, saved.Revision, json.RawMessage(`{"writer":"replacement"}`)); !errors.Is(err, ErrBusy) {
 			t.Fatal("created case alias bypassed the original revision lease", err)
 		}
 	}
@@ -96,7 +96,7 @@ func TestProtectedSettingsDarwinMissingUnicodeAliasesShareFirstWriteLease(t *tes
 		if _, err := os.Stat(root); !os.IsNotExist(err) {
 			t.Fatal("fixture no longer reaches protection before first directory creation", err)
 		}
-		if _, err := throughAlias.Save(t.Context(), SMS, 0, json.RawMessage(`{"writer":"alias"}`)); !errors.Is(err, ErrConflict) {
+		if _, err := throughAlias.Save(t.Context(), SMS, 0, json.RawMessage(`{"writer":"alias"}`)); !errors.Is(err, ErrBusy) {
 			t.Error("Unicode alias acquired another first-write lease", err)
 		}
 	}})
@@ -108,12 +108,12 @@ func TestProtectedSettingsDarwinMissingUnicodeAliasesShareFirstWriteLease(t *tes
 	if err != nil || !equal(saved, observed) {
 		t.Fatal("first save lost its revision across a Unicode directory alias", err)
 	}
-	release, err := throughAlias.HoldRevision(t.Context(), SMS, saved.Revision)
+	_, release, err := throughAlias.HoldRevision(t.Context(), SMS, saved.Revision)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer release()
-	if _, err := direct.Confirm(t.Context(), SMS, saved.Revision); !errors.Is(err, ErrConflict) {
+	if _, err := direct.Confirm(t.Context(), SMS, saved.Revision); !errors.Is(err, ErrBusy) {
 		t.Fatal("created Unicode alias bypassed the original revision lease", err)
 	}
 	t.Log("native APFS NFC/NFD alias could not replace a pending first save")
@@ -153,7 +153,7 @@ func TestProtectedSettingsDarwinFullCaseAliasesShareFirstWriteLease(t *testing.T
 				if _, err := os.Stat(root); !os.IsNotExist(err) {
 					t.Fatal("fixture missed protection before first directory creation", err)
 				}
-				if _, err := throughAlias.Save(t.Context(), SMS, 0, json.RawMessage(`{"writer":"alias"}`)); !errors.Is(err, ErrConflict) {
+				if _, err := throughAlias.Save(t.Context(), SMS, 0, json.RawMessage(`{"writer":"alias"}`)); !errors.Is(err, ErrBusy) {
 					t.Error("full case alias acquired a second first-write lease", err)
 				}
 			}})
@@ -173,12 +173,12 @@ func TestProtectedSettingsDarwinFullCaseAliasesShareFirstWriteLease(t *testing.T
 			if err != nil || !equal(saved, observed) {
 				t.Fatal("case alias lost the first committed settings revision", err)
 			}
-			release, err := throughAlias.HoldRevision(t.Context(), SMS, saved.Revision)
+			_, release, err := throughAlias.HoldRevision(t.Context(), SMS, saved.Revision)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer release()
-			if _, err := direct.Confirm(t.Context(), SMS, saved.Revision); !errors.Is(err, ErrConflict) {
+			if _, err := direct.Confirm(t.Context(), SMS, saved.Revision); !errors.Is(err, ErrBusy) {
 				t.Fatal("created case alias bypassed the held revision", err)
 			}
 		})

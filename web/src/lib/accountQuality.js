@@ -102,12 +102,12 @@ export function qualityProbeHistory(snapshot, kind = "") {
   }
   return [...unique.values()].sort((a, b) => compareRequestTime(a.finishedAt, b.finishedAt)).slice(-5);
 }
-export function describeQuality(snapshot, authorizationMethod) {
+export function describeQuality(snapshot) {
   const result = qualityResult(snapshot), attempt = snapshot?.lastAttempt || {}, state = snapshot?.state;
   const running = state === "active", queued = state === "queued", active = running || queued;
   const limited = isRateLimited(attempt.httpStatus, attempt.errorCode);
   const failed = attempt.status === "failed", cancelled = ["cancelled", "canceled"].includes(attempt.status), skipped = attempt.status === "skipped";
-  const unsupported = !active && authorizationMethod !== "bps" && ["unsupported", "unsupported_authorization"].includes(attempt.errorCode);
+  const unsupported = !active && ["unsupported", "unsupported_authorization"].includes(attempt.errorCode);
   const stale = Boolean(result && snapshot?.stale);
   const staleReason = stale ? snapshot?.staleReason || "expired" : "";
   const staleLabel = ({ options_changed: "参数不同", rule_changed: "规则已更新", authorization_changed: "授权已变化", account_unavailable: "账号不可用", expired: "已过期" })[staleReason] || "已过期";
@@ -129,7 +129,24 @@ export function describeQuality(snapshot, authorizationMethod) {
   const summary = [score, stale ? staleLabel : "", persistenceWarning ? "保存未确认" : ""].filter(Boolean).join(" · ");
   return { result, label, tone, running, queued, active, stale, staleReason, staleLabel, phase, message, timestamp, historical, summary, persistenceWarning };
 }
-export function qualityCanSubmit({ settings, settingsLoaded, settingsLoading, verificationRequired, uncertain, saving, actionBusy, status, error }, snapshots, ids) {
-  if (!settingsLoaded || settingsLoading || verificationRequired || uncertain || saving || actionBusy || error || !settings?.enabled || !settings.model.trim() || !status?.settingsAvailable || status.enabled !== true || status.running !== true) return false;
-  return ids === null || ids.length > 0 && ids.some(id => snapshots[id]?.canCheck === true && snapshots[id]?.state === "eligible");
+// The two saved switches control automatic checks before upload. A manual
+// request needs a readable policy and an eligible target, even with both off.
+export function qualityProbeBlock({ settings, settingsLoaded, settingsLoading, settingsVerificationRequired, verificationRequired, uncertain, saving, actionBusy, status, error }) {
+  if (!settingsLoaded || settingsLoading || saving || settingsVerificationRequired || uncertain || typeof settings?.enabled !== "boolean" || status?.settingsAvailable === false) return "请先核实推理探针配置。";
+  if (verificationRequired || actionBusy || error || !status || status.running === false) return "请等待检测状态核实后再试。";
+  return "";
+}
+export function validQualityOptions(options) {
+  return object(options) && Object.keys(options).length === 2 && typeof options.model === "string"
+    && /^[A-Za-z0-9._:-]{1,128}$/.test(options.model) && QUALITY_REASONING_EFFORTS.includes(options.reasoningEffort);
+}
+export function qualityTargetsReady(context, snapshots, ids) {
+  const { status } = context;
+  if (qualityProbeBlock(context) || status?.settingsAvailable !== true || typeof status.enabled !== "boolean" || status.running !== true) return false;
+  return ids === null || Array.isArray(ids) && ids.some(id => snapshots[id]?.canCheck === true && snapshots[id]?.state === "eligible");
+}
+export function qualityCanSubmit(context, snapshots, ids, options) {
+  if (!qualityTargetsReady(context, snapshots, ids)) return false;
+  if (options !== undefined) return ids?.length === 1 && validQualityOptions(options);
+  return typeof context.settings.model === "string" && Boolean(context.settings.model.trim());
 }

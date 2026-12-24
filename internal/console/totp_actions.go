@@ -10,6 +10,9 @@ import (
 // TOTP security options are explicit booleans. Null/string/number inputs must
 // never turn an ordinary enrollment into a destructive factor replacement.
 func normalizeTOTPAction(action string, values map[string]any) (string, error) {
+	if err := discardLegacyPasswordLogin(action, values); err != nil {
+		return "", err
+	}
 	if err := rejectRemovedAuthenticationInputs(values); err != nil {
 		return "", err
 	}
@@ -179,25 +182,10 @@ func (s *Server) totpUnavailableReason(j *jobs.Job, reset bool) string {
 	return ""
 }
 
-func (s *Server) publicTOTPState(j *jobs.Job, out map[string]any, captured ...jobs.TOTPListState) map[string]any {
-	out["totpExportBlocked"], out["totpExportUnavailableReason"] = false, ""
+func (s *Server) applyTOTPListState(j *jobs.Job, p *accountPresentation) {
+	state := p.state
+	selected := &p.selection
 	setupReason, resetReason := s.totpUnavailableReason(j, false), s.totpUnavailableReason(j, true)
-	state := jobs.TOTPListState{}
-	if len(captured) > 0 {
-		state = captured[0]
-	} else if s.jobs != nil {
-		// Keep recovery evidence and live same-account ownership in the same
-		// read projection as list responses. Neither grants execution authority.
-		state = s.jobs.TOTPListStates([]string{j.ID})[j.ID]
-	}
-	out["totpOperationInFlight"] = state.OperationInFlight
-	// An email-wide lock cannot identify the operation represented by this row.
-	// Send the actual owner's generation separately so clients can detect a row
-	// captured before a queue change. This is display evidence, never authority.
-	out["totpActiveOperationAt"] = ""
-	if !state.OwnOperationAt.IsZero() {
-		out["totpActiveOperationAt"] = state.OwnOperationAt.Format(time.RFC3339Nano)
-	}
 	completionPending := state.CompletionPending
 	canComplete := false
 	completionReason := "当前任务没有可完成本地保存的 2FA 成功记录"
@@ -213,8 +201,8 @@ func (s *Server) publicTOTPState(j *jobs.Job, out map[string]any, captured ...jo
 	}
 	blocked := totpRecoveryBlocked(j) || completionPending || state.ExportPending
 	if blocked {
-		out["canDownload"], out["totpExportBlocked"] = false, true
-		out["totpExportUnavailableReason"] = jobs.ErrTOTPRecoveryPending.Error()
+		selected.CanDownload, selected.TOTPExportBlocked = false, true
+		p.exportReason = jobs.ErrTOTPRecoveryPending.Error()
 		if !completionPending {
 			setupReason, resetReason = "2FA 修改结果未确认，需人工处理；不能再次修改或恢复远端会话", "2FA 修改结果未确认，需人工处理；不能再次修改或恢复远端会话"
 		}
@@ -227,30 +215,47 @@ func (s *Server) publicTOTPState(j *jobs.Job, out map[string]any, captured ...jo
 			// status cannot overrule the newer account ownership snapshot.
 			canComplete = false
 			setupReason, resetReason = activeReason, activeReason
-			out["totpExportUnavailableReason"] = "同账号的 2FA 任务尚未结束，暂不能查看或导出授权"
+			p.exportReason = "同账号的 2FA 任务尚未结束，暂不能查看或导出授权"
 			if completionPending {
 				completionReason = "同账号的 2FA 任务尚未结束，请等待结束后再判断是否需要补保存"
 			}
 		}
-		for _, key := range []string{"canRetry", "canResume", "canRegenerate", "canForceRelogin", "canAddPassword", "autoRepairEligible"} {
-			out[key] = false
-		}
-		out["autoRepairEligibilityReason"] = resetReason
+		selected.CanRetry, selected.CanResume, selected.CanRegenerate = false, false, false
+		selected.CanForceRelogin, selected.CanAddPassword = false, false
 	}
-	out["canCompleteTotp"], out["totpCompletionUnavailableReason"] = canComplete, completionReason
-	out["totpCompletionPending"] = completionPending
+	selected.CanCompleteTOTP = canComplete
+	selected.CanSetupTOTP, selected.CanResetTOTP = setupReason == "", resetReason == ""
+	p.setupReason, p.resetReason, p.completionReason = setupReason, resetReason, completionReason
+}
+
+func (p *accountPresentation) addTOTPDetails(j *jobs.Job, out map[string]any) {
+	state := p.state
+	selected := &p.selection
+	out["totpExportBlocked"], out["totpExportUnavailableReason"] = selected.TOTPExportBlocked, p.exportReason
+	if selected.TOTPExportBlocked {
+		out["autoRepairEligible"], out["autoRepairEligibilityReason"] = false, p.resetReason
+	}
+	out["totpOperationInFlight"] = state.OperationInFlight
+	// An email-wide lock cannot identify the operation represented by this row.
+	// Send the actual owner's generation separately so clients can detect a row
+	// captured before a queue change. This is display evidence, never authority.
+	out["totpActiveOperationAt"] = ""
+	if !state.OwnOperationAt.IsZero() {
+		out["totpActiveOperationAt"] = state.OwnOperationAt.Format(time.RFC3339Nano)
+	}
+	out["canCompleteTotp"], out["totpCompletionUnavailableReason"] = selected.CanCompleteTOTP, p.completionReason
+	out["totpCompletionPending"] = selected.TOTPCompletionPending
 	out["totpCompletionHint"] = "仅使用本次激活成功证据完成本地密钥保存及收尾；不连接远端、不登录、不修改 2FA"
 	out["totpActivationVerified"] = j.TOTPActivationVerified
 	out["totpResetCommitted"] = j.TOTPResetCommitted
 	out["totpIntentId"] = j.TOTPIntentID
 	out["totpKnownEnabled"] = j.TOTPKnownEnabled
-	out["canSetupTotp"], out["canResetTotp"] = setupReason == "", resetReason == ""
-	out["totpSetupUnavailableReason"], out["totpResetUnavailableReason"] = setupReason, resetReason
+	out["canSetupTotp"], out["canResetTotp"] = selected.CanSetupTOTP, selected.CanResetTOTP
+	out["totpSetupUnavailableReason"], out["totpResetUnavailableReason"] = p.setupReason, p.resetReason
 	out["resetTotp"], out["totpResetStatus"], out["totpResetPhase"] = j.ResetTOTP, j.TOTPResetStatus, j.TOTPResetPhase
-	out["totpResetError"], out["totpRecoveryPending"], out["totpCredentialInvalidated"] = j.TOTPResetError, j.TOTPRecoveryPending, j.TOTPCredentialInvalidated
+	out["totpResetError"], out["totpRecoveryPending"], out["totpCredentialInvalidated"] = j.TOTPResetError, selected.TOTPRecoveryPending, selected.TOTPCredentialInvalidated
 	out["logoutAllDevicesAfterTotp"], out["logoutAllDevicesStatus"], out["logoutAllDevicesError"] = j.LogoutAllDevicesAfterTOTP, j.LogoutAllDevicesStatus, j.LogoutAllDevicesError
 	out["reloginAfterTotp"], out["uploadAfterTotp"] = j.ReloginAfterTOTP, j.UploadAfterTOTP
-	out["totpWorkflowStatus"], out["totpWorkflowStep"], out["totpWorkflowError"] = j.TOTPWorkflowStatus, j.TOTPWorkflowStep, j.TOTPWorkflowError
+	out["totpWorkflowStatus"], out["totpWorkflowStep"], out["totpWorkflowError"] = selected.TOTPWorkflowStatus, j.TOTPWorkflowStep, j.TOTPWorkflowError
 	out["totpReloginStatus"], out["totpUploadStatus"] = j.TOTPReloginStatus, j.TOTPUploadStatus
-	return out
 }

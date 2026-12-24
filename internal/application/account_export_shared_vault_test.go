@@ -19,7 +19,7 @@ func TestUploadSessionRejectsSharedVaultSetupWithQualityOnOrOff(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			for _, scenario := range []string{"setup-unverified", "vault-unavailable"} {
 				t.Run(scenario, func(t *testing.T) {
-					f, c := newQualityControllerFixture(t, jobs.AuthorizationMethodChatGPT)
+					f, c := newQualityControllerFixture(t)
 					if enabled {
 						enableQualityFixture(t, c, nil)
 					}

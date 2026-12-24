@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"tosub2-go-port/internal/authmaterial"
 	"tosub2-go-port/internal/privatefile"
 )
 
@@ -317,11 +318,11 @@ func (s *MonitorService) Load() error {
 	if e != nil {
 		return e
 	}
-	var st MonitorState
-	if e = json.Unmarshal(b, &st); e != nil {
-		return e
-	}
+	// Decode both layouts together. A nested legacy configuration takes
+	// precedence, but ambiguous field aliases must not choose a destination
+	// or trigger an automatic migration of a plaintext credential.
 	var legacy struct {
+		MonitorState
 		Config *struct {
 			BaseURL               string `json:"baseUrl"`
 			CodexFingerprintMode  string `json:"codexFingerprintMode"`
@@ -336,9 +337,10 @@ func (s *MonitorService) Load() error {
 			LastResult  *MonitorSummary `json:"lastResult"`
 		} `json:"state"`
 	}
-	if err := json.Unmarshal(b, &legacy); err != nil {
+	if err := authmaterial.DecodeInventoryMetadata(b, &legacy); err != nil {
 		return err
 	}
+	st := legacy.MonitorState
 	legacyKey := ""
 	if legacy.Config != nil {
 		st.BaseURL = legacy.Config.BaseURL
@@ -668,17 +670,33 @@ func GroupRemoteAccounts(accounts []RemoteAccount) map[string][]RemoteAccount {
 func (s *MonitorService) PublicState() MonitorState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st := s.cloneStateLocked()
-	st.CredentialRef = ""
-	st.InventoryUploadOptions = nil
-	st.Enabled = s.Config.Enabled
-	st.BaseURL = s.Config.BaseURL
-	st.CodexFingerprintMode = s.Config.CodexFingerprintMode
-	st.OpenAIRequestTimezone = s.Config.OpenAIRequestTimezone
-	st.GroupIDs = append([]int(nil), s.Config.GroupIDs...)
-	st.ExcludedPlanTypes = append([]string{}, s.Config.ExcludedPlanTypes...)
-	st.Cooldowns = nil
-	st.Permanent = nil
+	// Copy only public fields. The private per-account maps are never part
+	// of a console response, regardless of the size of the saved history.
+	st := MonitorState{
+		Version: s.State.Version, UpdatedAt: s.State.UpdatedAt,
+		Enabled: s.Config.Enabled, BaseURL: s.Config.BaseURL,
+		CodexFingerprintMode:  s.Config.CodexFingerprintMode,
+		OpenAIRequestTimezone: s.Config.OpenAIRequestTimezone,
+		GroupIDs:              append([]int(nil), s.Config.GroupIDs...),
+		ExcludedPlanTypes:     append([]string{}, s.Config.ExcludedPlanTypes...),
+		LastError:             s.State.LastError,
+	}
+	if s.State.LastResult != nil {
+		v := *s.State.LastResult
+		// Earlier versions persisted these strings without an allowlist.
+		// Unknown labels are not needed to display the public counters.
+		if v.Trigger != "timer" && v.Trigger != "manual" {
+			v.Trigger = ""
+		}
+		if v.RepairLimitation != ErrScopedRepairIdentity.Error() {
+			v.RepairLimitation = ""
+		}
+		st.LastResult = &v
+	}
+	if s.State.LastCheckAt != nil {
+		v := *s.State.LastCheckAt
+		st.LastCheckAt = &v
+	}
 	return st
 }
 
@@ -815,7 +833,7 @@ func (c *Client) SyncAccountCredentials(ctx context.Context, id int, local map[s
 }
 
 // A scoped account read omits the OAuth client, user and workspace.
-var ErrScopedRepairIdentity = errors.New("Sub2API 受限密钥隐藏远端 OAuth 身份，无法核实自动修复目标，请在目标控制台核对")
+var ErrScopedRepairIdentity = errors.New("尚未取得可核实的 Sub2API 原账号身份或版本，自动回传暂停，请在目标控制台核对")
 
 func (c *Client) SyncAccountCredentialsGuarded(ctx context.Context, id int, local map[string]any, mode string, guard func() error) error {
 	if ctx != nil && ctx.Err() != nil {

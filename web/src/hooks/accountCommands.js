@@ -1,21 +1,33 @@
 import { useEffect, useRef, useState } from "react";
-import { apiFetch, countBatchLines, localTimestamp, mergeJobs, saveDownloadResponse } from "../lib/console.js";
+import { apiFetch, countBatchLines, credentialFilename, localTimestamp, mergeJobs, saveDownloadResponse } from "../lib/console.js";
+import { unsupportedGrant } from "../lib/accountSubject.js";
 import { browserTimeZone } from "../lib/accountExpiration.js";
-import { authorizationMethodLabel, normalizeAuthorizationMethod } from "../lib/authorizationMethod.js";
 import { pendingTotpIntent, acknowledgeTotpIntent } from "../lib/totpIntent.js";
-import { uploadAuthorizationHelp, normalizeUploadTarget, uploadTargetConflict, uploadTargetLabel } from "../lib/uploadTarget.js";
+import { normalizeUploadTarget, uploadTargetLabel } from "../lib/uploadTarget.js";
 import { describeBatchSubmission, describeUpload, uploadBlockedJob } from "../lib/jobPresentation.js";
 import { decodeBatchSubmission, decodeCancellationReceipt, decodeImportReceipt, decodeSingleSubmission, decodeUploadReceipt } from "../lib/accountCommandOutcome.js";
 import { useRemovedRowFocus } from "./removalFocus.js";
 
-const emptyView = () => ({ email: "", batchOpen: false, batchScope: null, batchText: "", batchFormat: "auto", batchError: "", batchBusy: false, batchAction: "", totpAction: null, reloginAction: null, manualUploadAction: null });
+const emptyView = () => ({ email: "", batchOpen: false, batchScope: null, batchText: "", batchFormat: "auto", batchError: "", batchBusy: false, batchAction: "", totpAction: null, reloginAction: null, manualUploadAction: null, downloadAction: null });
 const accountIdentity = job => JSON.stringify([job.id, job.email, job.createdAt, job.lastOperationAt, job.attempt, job.authorizationMethod, job.status, job.canResume]);
 const changedAccount = () => new Error("账号状态或操作资格已变化，请关闭弹窗并重新选择账号后确认。");
+const canDownload = job => job.canDownload;
+const unverifiedAccounts = "账号列表待核实，请等待重新读取后再确认。";
+
+// Keep the exact timestamps from the directory, including nanoseconds. Do
+// not send the rest of the row (diagnostics, notes or other private fields).
+function privateSelection(jobs) {
+  if (!jobs.length || jobs.some(job => !job?.id || !job.email || !job.createdAt || !job.lastOperationAt || typeof job.canDownload !== "boolean")) throw changedAccount();
+  return {
+    ids: jobs.map(job => job.id),
+    accounts: jobs.map(({ id, email, createdAt, lastOperationAt, canDownload }) => ({ id, email, createdAt, lastOperationAt, canDownload })),
+  };
+}
 
 // Own the lifetime of explicit account commands. The server remains the
 // authority for capabilities and admission; this hook binds a user's confirmed
 // scope to one request and consumes only validated receipts. It never retries.
-export function useAccountCommands({ token, features, accounts, settings, feedback, navigation, trash, confirm, headingRef }) {
+export function useAccountCommands({ token, features, accounts, settings, feedback, navigation, trash, confirm, headingRef, isBlocked }) {
   const [, render] = useState(0);
   const owner = useRef(null), latest = useRef(null);
   if (!owner.current || owner.current.token !== token) {
@@ -24,7 +36,7 @@ export function useAccountCommands({ token, features, accounts, settings, feedba
     owner.current = { token, active: true, pending: null, unconfirmed, view: emptyView() };
   }
   const session = owner.current, view = session.view;
-  latest.current = { accounts, settings, feedback, navigation, trash, features, confirm };
+  latest.current = { accounts, settings, feedback, navigation, trash, features, confirm, isBlocked };
   useEffect(() => {
     session.active = true;
     if (session.unconfirmed) {
@@ -41,12 +53,12 @@ export function useAccountCommands({ token, features, accounts, settings, feedba
     session.view = { ...session.view, ...patch };
     render(value => value + 1);
   }
-  function canOpen() {
+  function canOpen(needsRows = true) {
     const state = session.view;
-    return current() && Boolean(token) && !session.pending && !state.totpAction && !state.reloginAction && !state.manualUploadAction && !state.batchOpen;
+    return current() && Boolean(token) && (!needsRows || latest.current.accounts.refresh.verified !== false) && !latest.current.isBlocked?.() && !session.pending && !state.totpAction && !state.reloginAction && !state.manualUploadAction && !state.downloadAction && !state.batchOpen;
   }
   function begin(kind) {
-    if (!current() || !token || session.pending) return null;
+    if (!current() || !token || session.pending || latest.current.isBlocked?.() || !["import", "create"].includes(kind) && latest.current.accounts.refresh.verified === false) return null;
     const attempt = { kind, selection: latest.current.accounts.selectedJobIds, rows: latest.current.accounts.jobs };
     session.pending = attempt;
     publish({ batchAction: kind, batchBusy: kind === "import" });
@@ -58,7 +70,41 @@ export function useAccountCommands({ token, features, accounts, settings, feedba
     session.pending = null;
     publish({ batchAction: "", batchBusy: false });
   }
-  function sending() { session.pending.dispatched = true; latest.current.accounts.refresh.invalidate?.(); }
+  function sending() {
+    // A confirmation can outlive the last verified page. Check at dispatch,
+    // without changing receipt ownership after this write invalidates it.
+    if (!["import", "create"].includes(session.pending.kind) && latest.current.accounts.refresh.verified === false) throw new Error("账号状态待核实，本次操作未提交。请重新读取后再确认。");
+    session.pending.dispatched = true;
+    latest.current.accounts.refresh.invalidate?.();
+  }
+  // Keep the revision the user actually saw in this render. A callback from
+  // an older confirmation must never silently adopt a newly read target.
+  const cpaRevision = settings.cpa?.settings?.revision;
+  const protection = settings.sub2api?.protection;
+  const sub2Revision = protection?.snapshot?.revision;
+  function uploadConnectionChanged(target) {
+    const active = latest.current.settings;
+    if (target === "cpa") return !Number.isSafeInteger(cpaRevision) || cpaRevision < 0 || active.cpa?.settings?.revision !== cpaRevision;
+    // Sub2API submits the saved object itself. Draft edits live separately.
+    const latestProtection = active.sub2api?.protection;
+    return settings.sub2api?.settings !== active.sub2api?.settings || protection?.enabled !== latestProtection?.enabled ||
+      protection?.enabled && (!Number.isSafeInteger(sub2Revision) || sub2Revision < 0 ||
+        sub2Revision !== latestProtection?.snapshot?.revision || latestProtection.isReady?.() === false);
+  }
+  async function submitAccountCommand(url, body, target) {
+    sending();
+    try {
+      const headers = target === "cpa" ? { "X-CPA-Revision": String(cpaRevision) }
+        : target === "sub2api" && protection?.enabled ? { "X-Sub2API-Revision": String(sub2Revision) } : undefined;
+      return await apiFetch(token, url, { method: "POST", headers, body: JSON.stringify(body) });
+    } catch (error) {
+      if (current() && error.status === 409) {
+        if (target === "cpa" && error.data?.code === "CPA_UPLOAD_CONFIG_CHANGED") settings.cpa.invalidateRevision(cpaRevision);
+        if (target === "sub2api" && protection?.enabled && error.data?.code === "SETTINGS_CONFLICT" && !uploadConnectionChanged(target)) protection.invalidateRevision();
+      }
+      throw error;
+    }
+  }
   function adoptRows(attempt, received) {
     const baseline = new Map(attempt.rows.map(job => [job.id, job]));
     latest.current.accounts.setJobs(rows => {
@@ -79,19 +125,37 @@ export function useAccountCommands({ token, features, accounts, settings, feedba
       return new Set([...selection].filter(id => !confirmed.has(id)));
     });
   }
-  function lookup(ids) {
-    const { jobs, jobSelectionIndex } = latest.current.accounts;
-    return ids.map(id => jobSelectionIndex.find(job => job.id === id) || jobs.find(job => job.id === id));
+  function lookup(ids, source = latest.current.accounts) {
+    const { jobs, jobSelectionIndex } = source;
+    // Scan each source once for a batch, preserving the submitted order and
+    // the full command index's precedence over visible fallback rows.
+    if (ids.length === 1) return [jobSelectionIndex.find(job => job.id === ids[0]) || jobs.find(job => job.id === ids[0])];
+    const selected = new Map(ids.map(id => [id, null]));
+    for (const job of jobs) if (selected.has(job.id)) selected.set(job.id, job);
+    for (const job of jobSelectionIndex) if (selected.has(job.id)) selected.set(job.id, job);
+    return ids.map(id => selected.get(id));
   }
-  function capture(ids, eligible) {
-    const jobs = lookup(ids);
+  function capture(ids, eligible, jobs = lookup(ids)) {
     if (!ids.length || jobs.some(job => !job)) throw changedAccount();
     return jobs.map(job => ({ identity: accountIdentity(job), eligible: Boolean(eligible(job)) }));
   }
+  function matchesSnapshot(action, eligible, jobs = lookup(action.ids)) {
+    return jobs.length === action.snapshot.length && jobs.every((job, index) => job &&
+      accountIdentity(job) === action.snapshot[index].identity && Boolean(eligible(job)) === action.snapshot[index].eligible);
+  }
   function verify(action, eligible) {
-    const now = capture(action.ids, eligible);
-    if (now.some((job, index) => job.identity !== action.snapshot[index].identity || job.eligible !== action.snapshot[index].eligible)) throw changedAccount();
-    if (!now.some(job => job.eligible)) throw changedAccount();
+    if (!matchesSnapshot(action, eligible) || !action.snapshot.some(job => job.eligible)) throw changedAccount();
+  }
+  function bindAccountScope(kind) {
+    const { selectedJobs, selectedJobIds } = latest.current.accounts;
+    const saved = new Map(selectedJobs.map(job => [job.id, { identity: accountIdentity(job), downloadable: job.canDownload }]));
+    return () => {
+      const rows = latest.current.accounts.selectedJobs;
+      return current() && rows.length === selectedJobIds.size && rows.every(job => {
+        const prior = saved.get(job.id);
+        return prior?.identity === accountIdentity(job) && (kind !== "upload" || prior.downloadable === job.canDownload);
+      });
+    };
   }
   function closeDialog(key, expected = view[key]) {
     if (current() && !session.pending && session.view[key] === expected) publish({ [key]: null });
@@ -104,25 +168,28 @@ export function useAccountCommands({ token, features, accounts, settings, feedba
     latest.current.feedback.showNotice(`${message.label}：${message.text}`, message.tone);
     return receipt;
   }
-  function validateUploadWorkflow(target, method) {
+  function validateUploadWorkflow(target) {
     const { uploadTargets, cpa } = latest.current.settings;
-    if (uploadTargetConflict(target, method)) throw new Error(uploadAuthorizationHelp(target));
-    if (target === "cpa" && (!latest.current.features.cpaUpload || !cpa.configured)) throw new Error("请先读取并保存 CPA 配置，再提交自动上传。");
-    if (!uploadTargets[target]?.ready) throw new Error("上传配置尚未核实，请先在配置页确认保存结果。");
+    if (target === "cpa" && (!latest.current.features.cpaUpload || !cpa.configured)) throw new Error("请先读取并核对 CPA 配置，再提交自动上传。");
+    if (!uploadTargets[target]?.ready || uploadConnectionChanged(target)) throw new Error("上传配置尚未核实，请先在配置页确认保存结果。");
   }
 
   function manualUploadProblem(ids, target) {
     const selected = lookup(ids), { uploadTargets, cpa, sub2api } = latest.current.settings;
+    if (latest.current.accounts.refresh.verified === false) return unverifiedAccounts;
     if (!ids.length || selected.some(job => !job)) return "账号列表已变化，请关闭弹窗并重新选择账号。";
+    if (selected.some(unsupportedGrant)) return "仅支持 ChatGPT / Codex 授权，请取消选择不受支持的账号。";
     if (selected.some(uploadBlockedJob)) return "请等待选中账号的当前流程结束或完成本地保存；2FA 结果未确认时需人工处理。";
     if (!selected.some(job => job.canDownload)) return "选中账号暂无可上传的授权，请先完成授权后重新选择。";
     if (!uploadTargets[target]?.available) return "当前服务不支持该上传目标，请重新选择。";
-    if (selected.some(job => uploadTargetConflict(target, job.authorizationMethod))) return target === "cpa" ? "CPA 仅支持 ChatGPT / Codex 授权，请取消选择 BPS 账号。" : "Sub2API 受限导入无法设置 BPS 路由，请取消选择 BPS 账号。";
     if (target === "cpa" && selected.some(job => !job.canDownload)) return "CPA 需要每个选中账号都有已保存的授权，请取消选择尚无授权的账号。";
+    const pending = session.view.manualUploadAction;
+    if (pending && !matchesSnapshot(pending, canDownload, selected)) return changedAccount().message;
     if (!uploadTargets[target].ready) {
-      if (target === "cpa") return cpa.loading || cpa.saving ? "CPA 配置正在读取或保存，请稍候。" : !cpa.loaded || cpa.error || cpa.uncertain ? "CPA 配置尚未核实，请读取当前配置后再上传。" : "请先配置 CPA 管理地址和管理密钥。";
+      if (target === "cpa") return cpa.loading || cpa.saving ? "CPA 配置正在读取或保存，请稍候。" : !cpa.loaded || cpa.uncertain || cpa.conflict || cpa.readFailed || cpa.settings?.error ? "CPA 配置尚未核实，请读取当前配置后再上传。" : "请先配置 CPA 管理地址和管理密钥。";
       return sub2api.saving ? "Sub2API 配置正在保存，请稍候。" : !sub2api.ready ? "暂时无法使用 Sub2API 连接，请在服务配置中查看读取或保存结果。" : "请先配置 Sub2API 后端地址、管理员 API Key 和目标号池。";
     }
+    if (uploadConnectionChanged(target)) return "上传配置版本待核实，请重新读取配置并确认上传目标。";
     return "";
   }
   function requestManualUpload(ids) {
@@ -132,8 +199,10 @@ export function useAccountCommands({ token, features, accounts, settings, feedba
     const { uploadTarget } = latest.current.settings, flags = latest.current.features;
     const target = flags.sub2apiUpload && flags.cpaUpload ? uploadTarget : flags.cpaUpload ? "cpa" : "sub2api";
     if (flags.sub2apiUpload && flags.cpaUpload) {
-      const emails = lookup(selected).map(job => job?.email || "");
-      publish({ manualUploadAction: { ids: selected, emails, target } });
+      const jobs = lookup(selected);
+      if (jobs.some(job => !job)) { latest.current.feedback.setError(changedAccount().message); return; }
+      const emails = jobs.map(job => job.email || "");
+      publish({ manualUploadAction: { ids: selected, emails, target, snapshot: capture(selected, canDownload, jobs) } });
     } else void uploadSelected(selected, target);
   }
   function setManualUploadTarget(target) {
@@ -150,12 +219,15 @@ export function useAccountCommands({ token, features, accounts, settings, feedba
       if (!session.view.manualUploadAction && settings.uploadTargets[target]?.available && !settings.uploadTargets[target].ready) navigation.configure(target);
       return;
     }
+    let selection;
+    try { selection = privateSelection(lookup(ids)); }
+    catch (error) { feedback.setError(error.message); return; }
     const attempt = begin("upload");
     if (!attempt) return;
     publish({ manualUploadAction: null });
     const saved = settings.selectUploadTarget(target);
     feedback.setError("");
-    feedback.showNotice(`${saved ? "" : "浏览器未能保存目标偏好，本次上传不受影响。"}${target === "cpa" ? "正在推送 CPA 授权文件，同名文件将更新，请稍候。" : "正在同步 Sub2API：检查已有账号并更新授权，请稍候。"}`, "active");
+    feedback.showNotice(`${saved ? "" : "浏览器未能保存目标偏好，本次上传不受影响。"}${target === "cpa" ? "正在推送 CPA 授权文件，请稍候。" : "正在同步 Sub2API：检查已有账号并更新授权，请稍候。"}`, "active");
     function consume(value, requestError) {
       const decoded = decodeUploadReceipt(value, ids, target);
       removeConfirmed(attempt, decoded.confirmedIds);
@@ -164,8 +236,7 @@ export function useAccountCommands({ token, features, accounts, settings, feedba
       latest.current.feedback.showNotice(`${uploadTargetLabel(target)} · ${presentation.label}：${presentation.text}`, presentation.tone);
     }
     try {
-      sending();
-      const data = await apiFetch(token, `/api/${target}/upload`, { method: "POST", body: JSON.stringify(target === "cpa" ? { ids } : { ids, config: settings.sub2api.settings }) });
+      const data = await submitAccountCommand(`/api/${target}/upload`, target === "cpa" ? selection : { ...selection, config: settings.sub2api.settings }, target);
       if (owns(attempt)) consume(data);
     } catch (requestError) {
       if (!owns(attempt)) return;
@@ -182,11 +253,11 @@ export function useAccountCommands({ token, features, accounts, settings, feedba
 
   function createJob(event) {
     event.preventDefault();
-    if (canOpen() && session.view.email.trim()) publish({ reloginAction: { kind: "create", email: session.view.email.trim(), authorizationMethod: "chatgpt", initial: true } });
+    if (canOpen(false) && session.view.email.trim()) publish({ reloginAction: { kind: "create", email: session.view.email.trim(), initial: true } });
   }
   async function createBatch(event) {
     event.preventDefault();
-    if (!current() || !view.batchScope || session.view.batchScope !== view.batchScope || !session.view.batchText.trim()) return;
+    if (!current() || !view.batchScope || session.view.batchScope !== view.batchScope || session.view.batchFormat !== view.batchFormat || session.view.batchFormat === "credential-json" || !session.view.batchText.trim()) return;
     const attempt = begin("import");
     if (!attempt) return;
     const { batchText: text, batchFormat } = session.view;
@@ -232,17 +303,20 @@ export function useAccountCommands({ token, features, accounts, settings, feedba
     }
   }
 
-  const canAuthorize = (job, kind) => kind === "reauthorize" ? job.canRegenerate || job.canRetry : kind === "retry" ? job.canRetry : kind === "regenerate" ? job.canRegenerate : job.canForceRelogin;
+  const canAuthorize = (job, kind) => {
+    if (kind === "relogin") return job.canForceRelogin;
+    if (unsupportedGrant(job)) return false;
+    return kind === "reauthorize" ? job.canRegenerate || job.canRetry : kind === "retry" ? job.canRetry : job.canRegenerate;
+  };
   function openAuthorization(ids, kind, batch = false) {
     if (!canOpen()) return;
     try {
-      const snapshot = capture(ids, job => canAuthorize(job, kind));
+      const selected = lookup(ids), first = selected[0];
+      const snapshot = capture(ids, job => canAuthorize(job, kind), selected);
       const eligibleCount = snapshot.filter(job => job.eligible).length;
       if (!eligibleCount || kind === "reauthorize" && eligibleCount !== ids.length) return;
-      const selected = lookup(ids), first = selected[0];
       publish({ reloginAction: { kind, ids, batch, snapshot, email: batch ? undefined : first.email, eligibleCount, skipped: ids.length - eligibleCount,
-        initial: selected.some(job => job.status === "imported"), lockedMethod: kind === "retry" && first.canResume,
-        authorizationMethod: selected.every(job => normalizeAuthorizationMethod(job.authorizationMethod) === normalizeAuthorizationMethod(first.authorizationMethod)) ? normalizeAuthorizationMethod(first.authorizationMethod) : "chatgpt" } });
+        initial: selected.some(job => job.status === "imported"), localCompletion: kind === "retry" && first.canResume } });
     } catch (error) { latest.current.feedback.setError(error.message); }
   }
   async function submitReloginAction(options) {
@@ -251,28 +325,34 @@ export function useAccountCommands({ token, features, accounts, settings, feedba
     const { ids, batch, kind = "relogin" } = action;
     if (kind !== "create") verify(action, job => canAuthorize(job, kind));
     const { proxy, mail, uploadTarget, uploadTargets, sub2api } = latest.current.settings;
-    const localCompletion = kind === "retry" && action.lockedMethod;
-    const method = normalizeAuthorizationMethod(localCompletion ? action.authorizationMethod : options.authorizationMethod), target = normalizeUploadTarget(options.uploadTarget ?? uploadTarget);
-    if (kind === "relogin" && options.uploadAfterRelogin) validateUploadWorkflow(target, method);
+    const localCompletion = kind === "retry" && action.localCompletion;
+    const target = normalizeUploadTarget(options.uploadTarget ?? uploadTarget);
+    if (kind === "relogin" && options.uploadAfterRelogin) validateUploadWorkflow(target);
     const uploadAfterRelogin = Boolean(kind === "relogin" && latest.current.features.reloginAutoUpload && uploadTargets[target].available && options.uploadAfterRelogin && uploadTargets[target].configured);
     const attempt = begin(kind);
     if (!attempt) return;
-    const label = `${authorizationMethodLabel(method)} 授权${uploadAfterRelogin ? `（授权成功后自动上传 ${uploadTargetLabel(target)}）` : ""}`;
+    const label = `ChatGPT 授权${uploadAfterRelogin ? `（授权成功后自动上传 ${uploadTargetLabel(target)}）` : ""}`;
     try {
-      sending();
       const path = kind === "create" ? "/api/jobs" : batch ? `/api/jobs/${kind}-batch` : `/api/jobs/${ids[0]}/${kind}`;
-      const data = await apiFetch(token, path, { method: "POST", body: JSON.stringify(localCompletion ? { authorizationMethod: method } : { ...(kind === "create" ? { email: action.email, legacyMailConfig: mail.legacyConfig } : batch ? { ids } : {}), ...proxy.commandOptions, authorizationMethod: method, ...(kind === "relogin" ? { uploadAfterRelogin } : {}), ...(uploadAfterRelogin ? target === "cpa" ? { uploadTarget: "cpa" } : { sub2apiConfig: sub2api.settings } : {}) }) });
+      const body = localCompletion ? {} : {
+        ...(kind === "create" ? { email: action.email, legacyMailConfig: mail.legacyConfig } : batch ? { ids } : {}),
+        ...proxy.commandOptions,
+        ...(kind === "relogin" ? { uploadAfterRelogin } : {}),
+        ...(uploadAfterRelogin ? target === "cpa" ? { uploadTarget: "cpa" } : { sub2apiConfig: sub2api.settings } : {}),
+      };
+      const data = await submitAccountCommand(path, body, uploadAfterRelogin && target);
       if (!owns(attempt)) return;
       if (batch) consumeBatch(data, action, label, attempt);
       else {
         const job = decodeSingleSubmission(data, kind === "create" ? { email: action.email } : { id: ids[0] });
         if (kind === "create") {
           const currentAccounts = latest.current.accounts;
+          latest.current.navigation.imported();
           currentAccounts.setPage(1);
           if (currentAccounts.page === 1) adoptRows(attempt, [job]);
           if (session.view.email.trim() === action.email) publish({ email: "" });
         }
-        latest.current.feedback.showNotice(localCompletion ? "已提交本地授权保存；不连接远端、不重新登录。" : `已提交 1 个账号的 ${authorizationMethodLabel(method)} 授权任务${uploadAfterRelogin ? `，成功后自动上传 ${uploadTargetLabel(target)}` : ""}。请在账号行查看进度。`, "info");
+        latest.current.feedback.showNotice(localCompletion ? "已提交本地授权保存；不连接远端、不重新登录。" : `已提交 1 个账号的 ChatGPT 授权任务${uploadAfterRelogin ? `，成功后自动上传 ${uploadTargetLabel(target)}` : ""}。请在账号行查看进度。`, "info");
       }
       publish({ reloginAction: null });
       latest.current.feedback.setError("");
@@ -281,7 +361,7 @@ export function useAccountCommands({ token, features, accounts, settings, feedba
       if (!batch || !error.data?.jobs) throw error;
       consumeBatch(error.data, action, label, attempt);
       publish({ reloginAction: null });
-    } finally { finish(attempt); }
+    } finally { if (owns(attempt)) latest.current.accounts.refresh(); finish(attempt); }
   }
 
   const canTotp = (job, reset, complete) => complete ? job.canCompleteTotp : reset ? job.canResetTotp : job.canSetupTotp;
@@ -289,9 +369,9 @@ export function useAccountCommands({ token, features, accounts, settings, feedba
     if (!canOpen()) return;
     try {
       const selected = lookup(ids), completeTotp = Boolean(!batch && completeOnly && selected[0]?.canCompleteTotp);
-      const snapshot = capture(ids, job => canTotp(job, resetTotp, completeTotp)), eligibleCount = snapshot.filter(job => job.eligible).length;
+      const snapshot = capture(ids, job => canTotp(job, resetTotp, completeTotp), selected), eligibleCount = snapshot.filter(job => job.eligible).length;
       if (!eligibleCount) return;
-      publish({ totpAction: { ids, snapshot, totpIntentId: resetTotp && !completeTotp ? pendingTotpIntent(ids) : undefined, resetTotp, completeTotp, batch, email: batch ? undefined : selected[0].email, eligibleCount, skipped: ids.length - eligibleCount, authorizationMethod: batch ? latest.current.accounts.selectedAuthorizationMethod : selected[0].authorizationMethod } });
+      publish({ totpAction: { ids, snapshot, totpIntentId: resetTotp && !completeTotp ? pendingTotpIntent(ids) : undefined, resetTotp, completeTotp, batch, email: batch ? undefined : selected[0].email, eligibleCount, skipped: ids.length - eligibleCount } });
     } catch (error) { latest.current.feedback.setError(error.message); }
   }
   async function submitTotpAction(options) {
@@ -302,7 +382,7 @@ export function useAccountCommands({ token, features, accounts, settings, feedba
     const { proxy, uploadTarget, uploadTargets, sub2api } = latest.current.settings, flags = latest.current.features;
     const target = normalizeUploadTarget(options.uploadTarget ?? uploadTarget);
     const reloginAfterTotp = Boolean(!completeTotp && flags.forceRelogin && options.reloginAfterTotp);
-    if (reloginAfterTotp && options.uploadAfterTotp) validateUploadWorkflow(target, options.authorizationMethod);
+    if (reloginAfterTotp && options.uploadAfterTotp) validateUploadWorkflow(target);
     const uploadAfterTotp = Boolean(uploadTargets[target].available && reloginAfterTotp && options.uploadAfterTotp && uploadTargets[target].configured);
     const attempt = begin(completeTotp ? "complete-2fa" : resetTotp ? "reset-2fa" : "setup-2fa");
     if (!attempt) return;
@@ -314,13 +394,13 @@ export function useAccountCommands({ token, features, accounts, settings, feedba
       latest.current.feedback.setError("");
     }
     try {
-      sending();
-      const data = await apiFetch(token, completeTotp ? `/api/jobs/${ids[0]}/complete-2fa` : batch ? "/api/jobs/setup-2fa-batch" : `/api/jobs/${ids[0]}/setup-2fa`, { method: "POST", body: JSON.stringify(completeTotp ? {} : {
+      const path = completeTotp ? `/api/jobs/${ids[0]}/complete-2fa` : batch ? "/api/jobs/setup-2fa-batch" : `/api/jobs/${ids[0]}/setup-2fa`;
+      const data = await submitAccountCommand(path, completeTotp ? {} : {
         ...(resetTotp ? { totpIntentId } : {}), ...(batch ? { ids } : {}), ...proxy.commandOptions, resetTotp,
         logoutAllDevicesAfterTotp: Boolean(resetTotp && flags.logoutAllDevicesAfterTotp && options.logoutAllDevicesAfterTotp), reloginAfterTotp,
-        ...(reloginAfterTotp ? { authorizationMethod: options.authorizationMethod } : {}), uploadAfterTotp,
+        uploadAfterTotp,
         ...(uploadAfterTotp ? target === "cpa" ? { uploadTarget: "cpa" } : { sub2apiConfig: sub2api.settings } : {}),
-      }) });
+      }, uploadAfterTotp && target);
       if (owns(attempt)) consume(data);
     } catch (error) {
       if (!owns(attempt)) return;
@@ -351,24 +431,61 @@ export function useAccountCommands({ token, features, accounts, settings, feedba
     } finally { finish(attempt); }
   }
 
-  async function downloadSelection(source = false) {
+  function downloadSelection(action) {
+    if (!action) return { jobs: [], problem: "" };
+    if (latest.current.accounts.refresh.verified === false) return { jobs: [], problem: unverifiedAccounts };
+    const jobs = lookup(action.ids);
+    if (!matchesSnapshot(action, canDownload, jobs) || jobs.some(job => job.totpExportBlocked)) return { jobs: [], problem: changedAccount().message };
+    return { jobs: jobs.filter(canDownload), problem: "" };
+  }
+  function requestDownload(id) {
     if (!canOpen()) return;
-    const { accounts } = latest.current, ids = [...accounts.selectedJobIds];
-    if (!ids.length || !source && !accounts.canDownloadSelected) return;
-    const attempt = begin(source ? "source" : "download");
+    const ids = id ? [id] : [...latest.current.accounts.selectedJobIds];
+    const jobs = lookup(ids);
+    if (jobs.some(job => !job || job.totpExportBlocked) || !jobs.some(canDownload)) return;
+    publish({ downloadAction: { id, ids, snapshot: capture(ids, canDownload, jobs) } });
+  }
+  const { jobs: downloadJobs, problem: downloadProblem } = downloadSelection(view.downloadAction);
+  function submitDownload(format) {
+    const action = view.downloadAction;
+    if (!current() || !action || session.view.downloadAction !== action || !["sub2api", "cpa"].includes(format)) return;
+    const { jobs } = downloadSelection(action);
+    if (!jobs.length) return;
+    const filename = jobs.length > 1 ? "credentials.zip" : credentialFilename(jobs[0].email);
+    return download("download", "/api/jobs/download-batch?format=" + format, jobs, filename);
+  }
+  function exportSelectedSource() {
+    if (!canOpen()) return;
+    const ids = [...latest.current.accounts.selectedJobIds];
+    if (!ids.length) return;
+    return download("source", "/api/jobs/export-source", lookup(ids), `chatgpt-account-source-${ids.length}-accounts-${localTimestamp()}.txt`);
+  }
+  async function download(kind, url, jobs, filename) {
+    const attempt = begin(kind);
     if (!attempt) return;
+    if (kind === "download") publish({ downloadAction: null });
     try {
-      const response = await fetch(source ? "/api/jobs/export-source" : "/api/jobs/download-batch", { method: "POST", headers: { "content-type": "application/json", "x-console-token": token }, body: JSON.stringify({ ids }) });
+      const options = { headers: { "x-console-token": token, "content-type": "application/json" },
+        method: "POST", body: JSON.stringify(privateSelection(jobs)), cache: "no-store", redirect: "error" };
+      const response = await fetch(url, options);
       if (!owns(attempt)) return;
-      if (!response.ok) throw new Error((await response.json()).error || (source ? "原始信息导出失败" : "批量下载失败"));
-      await saveDownloadResponse(response, source ? `chatgpt-account-source-${ids.length}-accounts-${localTimestamp()}.txt` : `sub2api-import-oauth-${accounts.downloadableSelectedCount}-accounts-${localTimestamp()}.json`, () => owns(attempt));
+      if (!response.ok) throw new Error((await response.json()).error || (kind === "source" ? "原始信息导出失败" : "授权文件下载失败"));
+      await saveDownloadResponse(response, filename, () => owns(attempt));
       if (owns(attempt)) latest.current.feedback.setError("");
     } catch (error) { if (owns(attempt)) latest.current.feedback.setError(error.message); }
     finally { finish(attempt); }
   }
   async function deleteAccounts(ids, emailLabel = "") {
     if (!canOpen() || !ids.length || !latest.current.features.accountTrash || latest.current.trash.actionBusy || latest.current.trash.verificationRequired) return;
-    const snapshot = capture(ids, () => true), trigger = removalFocus.capture(), attempt = begin("delete");
+    const rows = lookup(ids, accounts);
+    if (rows.some(job => !job?.email || !job.createdAt)) {
+      latest.current.feedback.setError("账号身份不完整，请刷新列表后再确认移入回收站。");
+      return;
+    }
+    // Preserve the exact RFC3339Nano string, including any sub-millisecond
+    // precision. Reusing an ID after permanent removal creates a new account.
+    const confirmed = rows.map(({id, email, createdAt}) => ({id, email, createdAt}));
+    const snapshot = capture(ids, () => true, rows), trigger = removalFocus.capture(), attempt = begin("delete");
     if (!attempt) return;
     let focusOperation;
     try {
@@ -376,7 +493,7 @@ export function useAccountCommands({ token, features, accounts, settings, feedba
       verify({ ids, snapshot }, () => true);
       focusOperation = removalFocus.begin(trigger);
       sending();
-      const receipt = await latest.current.trash.mutate("move", ids);
+      const receipt = await latest.current.trash.mutate("move", ids, confirmed);
       if (owns(attempt)) removalFocus.complete(focusOperation, receipt?.count > 0 || ["unknown", "partial"].includes(receipt?.outcome));
       else focusOperation?.guard.cancel();
       focusOperation = null;
@@ -401,18 +518,22 @@ export function useAccountCommands({ token, features, accounts, settings, feedba
   }
 
   return { ...view,
+    isBusy: () => current() && Boolean(session.pending || session.view.batchOpen || session.view.totpAction || session.view.reloginAction || session.view.manualUploadAction || session.view.downloadAction),
+    batchIsCurrent: scope => current() && !!scope && session.view.batchOpen && session.view.batchScope === scope,
+    canImportCredentials: scope => current() && !!token && !!scope && session.view.batchOpen && session.view.batchScope === scope && session.view.batchFormat === "credential-json" && !session.pending && !session.view.totpAction && !session.view.reloginAction && !session.view.manualUploadAction && !session.view.downloadAction && !latest.current.isBlocked?.(),
+    openCredentialImport: () => { if (!canOpen(false)) return false; publish({batchOpen:true, batchScope:{}, batchFormat:"credential-json", batchError:""}); return true; },
     setEmail: email => publish({ email }), setBatchText: batchText => { if (view.batchScope === session.view.batchScope) publish({ batchText }); }, setBatchError: batchError => publish({ batchError }),
-    setBatchFormat: value => { if (!session.pending && view.batchScope === session.view.batchScope) publish({ batchFormat: ["account", "mail-post"].includes(value) ? value : "auto" }); },
-    setBatchOpen: batchOpen => { if (batchOpen ? canOpen() : current() && !session.pending && view.batchScope === session.view.batchScope) publish({ batchOpen, batchScope: batchOpen ? {} : null, batchFormat: "auto" }); },
+    setBatchFormat: value => { if (current() && !session.pending && !latest.current.isBlocked?.() && view.batchScope === session.view.batchScope) publish({ batchFormat: ["account", "mail-post", "credential-json"].includes(value) ? value : "auto" }); },
+    setBatchOpen: batchOpen => { if (batchOpen ? canOpen(false) : current() && !session.pending && !latest.current.isBlocked?.() && view.batchScope === session.view.batchScope) publish({ batchOpen, batchScope: batchOpen ? {} : null, batchFormat: "auto" }); },
     clearDrafts: () => { if (current() && !session.pending) publish(emptyView()); },
     setTotpAction: () => closeDialog("totpAction"), setReloginAction: () => closeDialog("reloginAction"), setManualUploadAction: () => closeDialog("manualUploadAction"),
-    createJob, createBatch, manualUploadProblem, requestManualUpload, submitManualUpload, setManualUploadTarget,
+    createJob, createBatch, bindAccountScope, manualUploadProblem, requestManualUpload, submitManualUpload, setManualUploadTarget,
     reauthorizeSelected: () => openAuthorization([...latest.current.accounts.selectedJobIds], "reauthorize", true),
     forceReloginSelected: () => openAuthorization([...latest.current.accounts.selectedJobIds], "relogin", true),
     forceReloginAccount: job => openAuthorization([job.id], "relogin"), authorizeAccount: (job, kind) => openAuthorization([job.id], kind), submitReloginAction,
     setupTotpSelected: (reset = false) => openTotp([...latest.current.accounts.selectedJobIds], reset, true),
     setupTotpAccount: (job, reset, completeOnly) => openTotp([job.id], reset, false, completeOnly), submitTotpAction, addPasswordSelected,
-    downloadSelected: () => downloadSelection(), exportSelectedSource: () => downloadSelection(true), deleteAccounts,
+    requestDownload, downloadJobs, downloadProblem, submitDownload, closeDownload: () => closeDialog("downloadAction"), exportSelectedSource, deleteAccounts,
     deleteSelected: () => deleteAccounts([...latest.current.accounts.selectedJobIds]), cancelAllRunningJobs,
   };
 }

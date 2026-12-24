@@ -9,7 +9,7 @@ func TestFrontendAccountQualityActionsMenuSeparatesDetailsFromInvocation(t *test
 	frontendPollingRun(t, vm, `
 const base={id:"synthetic-menu",email:"synthetic-menu@example.invalid",status:"completed",operationStatus:"succeeded",canDownload:true};
 let viewed=0,checked=0;
-for(const [authorizationMethod,qualityCanCheck] of [["chatgpt",true],["chatgpt",false],["bps",false]]){
+for(const [authorizationMethod,qualityCanCheck] of [["chatgpt",true],["chatgpt",false],["unsupported",false]]){
  hookCursor=0;
  const row=RepairUI.JobRow({job:{...base,authorizationMethod},token:"synthetic",qualityAvailable:true,qualityCanCheck,onViewQuality(){viewed++;},onCheckQuality(){checked++;}});
  const more=findMatching(row,node=>node.type==="ActionMenu"&&node.props.ariaLabel==="账号操作 "+base.email);
@@ -37,26 +37,25 @@ renderComponent("AccountQualityDialog",{job:{id:"synthetic-dialog",authorization
 	frontendPollingRun(t, vm, `
 const id="synthetic-dialog",email="synthetic-dialog@example.invalid";
 let checked=0,closed=0;const cancelled=[],eligibility=[];
-for(const [authorizationMethod,state,attempt,eligible,busy,expectedCheck] of [
- ["chatgpt","eligible","never",true,"",true],
- ["chatgpt","eligible","never",false,"",false],
- ["bps","eligible","never",true,"",true],
- ["chatgpt","queued","queued",false,"",false],
- ["chatgpt","active","running",false,"",false],
- ["chatgpt","active","running",false,"cancel",false],
- ["chatgpt","coolingDown","success",false,"",false],
- ["chatgpt","unavailable","failed",false,"",false],
+for(const [state,attempt,eligible,busy,expectedCheck] of [
+ ["eligible","never",true,"",true],
+ ["eligible","never",false,"",false],
+ ["queued","queued",false,"",false],
+ ["active","running",false,"",false],
+ ["active","running",false,"cancel",false],
+ ["coolingDown","success",false,"",false],
+ ["unavailable","failed",false,"",false],
 ]){
  const quality={settings:{enabled:true,minimumScore:1,model:"synthetic-dialog-model",reasoningEffort:"high"},modelsAPI:async()=>({models:[]}),settingsLoaded:true,snapshots:{[id]:{id,state,lastAttempt:{status:attempt},persisted:true}},actionBusy:busy,
   canSubmit(ids){eligibility.push(ids);return eligible;},cancel:async ids=>{cancelled.push(ids);}};
  const beforeChecked=checked,beforeCancelled=cancelled.length,beforeClosed=closed,beforeEligibility=eligibility.length;
- const tree=renderComponent("AccountQualityDialog",{job:{id,email,authorizationMethod},quality,onCheck(options){assert(options.model==="synthetic-dialog-model"&&options.reasoningEffort==="high","dialog dropped single-run parameters");checked++;},onClose(){closed++;}});
+ const tree=renderComponent("AccountQualityDialog",{job:{id,email,authorizationMethod:"chatgpt"},quality,onCheck(options){assert(options.model==="synthetic-dialog-model"&&options.reasoningEffort==="high","dialog dropped single-run parameters");checked++;},onClose(){closed++;}});
  const dialog=findMatching(tree,node=>node.type==="section"&&node.props.role==="dialog");
  assert(dialog&&dialog.props["aria-modal"]==="true"&&dialog.props["aria-labelledby"]==="account-quality-title"&&content(dialog).includes(email),"dialog lost its account or accessible identity");
  assert(checked===beforeChecked&&cancelled.length===beforeCancelled&&closed===beforeClosed&&requests.length===0,"opening details itself submitted or cancelled a probe");
  assert(eligibility.length===beforeEligibility+1&&JSON.stringify(eligibility.at(-1))===JSON.stringify([id]),"dialog checked a different account's eligibility");
  const active=state==="queued"||state==="active",check=findButton(tree,active?(state==="queued"?"排队中":"检测中"):"开始检测"),cancel=findButton(tree,"取消");
- assert(check&&check.props.type==="button"&&check.props.disabled===!expectedCheck,"dialog bypassed shared eligibility or BPS restriction");
+ assert(check&&check.props.type==="button"&&check.props.disabled===!expectedCheck,"dialog bypassed shared eligibility");
  assert(Boolean(cancel)===active,"cancel action does not reflect the current queued/running attempt");
  if(cancel)assert(cancel.props.type==="button"&&cancel.props.disabled===Boolean(busy),"pending mutation allowed conflicting cancellation");
  if(expectedCheck){check.props.onClick();assert(checked===beforeChecked+1&&cancelled.length===beforeCancelled,"explicit dialog action did not call only the existing submit entry");}
@@ -67,7 +66,7 @@ for(const [authorizationMethod,state,attempt,eligible,busy,expectedCheck] of [
  headerClose.props.onClick();tree.props.onClose();
  assert(closed===beforeClosed+2&&checked===beforeCloseChecks&&cancelled.length===beforeCloseCancels,"closing details altered an accepted probe");
 }
-assert(checked===2&&cancelled.length===2&&requests.length===0&&[...timers.values()].every(timer=>timer.delay===20000),"dialog presentation started content generation instead of only model metadata reads");
+assert(checked===1&&cancelled.length===2&&requests.length===0&&[...timers.values()].every(timer=>timer.delay===20000),"dialog presentation started content generation instead of only model metadata reads");
 unmount();assert(timers.size===0,"dialog unmount retained catalog request deadline");
 `)
 }
@@ -111,14 +110,15 @@ func TestFrontendAccountQualityActionsAppOpensCorrectAccountWithoutSubmitting(t 
 	vm := frontendAppVM(t)
 	frontendPollingRun(t, vm, `
 location.hash="#accounts";var tree=render();
-const jobs=["first","second"].map(id=>({id,email:id+"@synthetic.invalid",status:"completed",operationStatus:"succeeded",authorizationMethod:id==="first"?"chatgpt":"bps",canDownload:true}));
+const jobs=["first","second"].map(id=>({id,email:id+"@synthetic.invalid",status:"completed",operationStatus:"succeeded",authorizationMethod:"chatgpt",canDownload:true}));
 appState.setToken("synthetic");appState.setFeatures({accountQuality:true,bulkActions:true});appState.setJobs(jobs);appState.setJobSelectionIndex(jobs);tree=render();
 for(const job of jobs){
  const row=findMatching(tree,node=>node.type==="JobRow"&&node.props.job.id===job.id);
  assert(row&&typeof row.props.onViewQuality==="function"&&!find(tree,"AccountQualityDialog"),"row detail entry or initial dialog state missing");
  const before=requests.length;row.props.onViewQuality();tree=render();
  const dialog=find(tree,"AccountQualityDialog");
- assert(dialog&&dialog.props.job.id===job.id&&dialog.props.job.email===job.email,"detail opened a different account or stale identity");
+ assert(dialog&&dialog.props.subject.id===job.id&&dialog.props.subject.email===job.email&&dialog.props.subject.authorizationMethod===job.authorizationMethod&&!dialog.props.subject.id.includes(":"),"detail opened a different account, typed inventory ID, or stale authorization identity");
+ assert(dialog.props.subject===job&&dialog.props.quality&&typeof dialog.props.quality.reload==="function","read-only detail lost its original account or query history provider");
  assert(typeof dialog.props.onCheck==="function"&&requests.length===before,"opening App details submitted a probe");
  dialog.props.onClose();tree=render();
  assert(!find(tree,"AccountQualityDialog")&&requests.length===before,"closing App details submitted work or retained the dialog");
@@ -130,7 +130,7 @@ assert(requests.length===0&&timers.size===0,"viewing probe details started an ac
 func TestFrontendAccountQualityDialogPassesSelectedRunParametersWithoutChangingDefaultPolicy(t *testing.T) {
 	vm := frontendInsightsVM(t, "components/account-quality.jsx")
 	frontendPollingRun(t, vm, `
-var checks=[],catalogReads=[],job={id:"selected-probe-account",email:"selected@synthetic.invalid",authorizationMethod:"bps"};
+var checks=[],catalogReads=[],job={id:"selected-probe-account",email:"selected@synthetic.invalid",authorizationMethod:"chatgpt"};
 var quality={manualSession:{},settings:{enabled:true,model:"saved-default-model",reasoningEffort:"high",beforeUpload:true,blockFailed:true,blockDegraded:true},settingsLoaded:true,snapshots:{[job.id]:{id:job.id,state:"eligible",persisted:true,lastAttempt:{status:"never"}}},canSubmit(ids){assert(ids.join()===job.id,"parameterized invocation checked another account");return true;},modelsAPI(id,options){catalogReads.push({id,options});return Promise.resolve({models:[{id:"catalog-visual-model",displayName:"Visual",reasoningEfforts:["low","medium"]}]});}};
 var savedPolicy=JSON.stringify(quality.settings),props={job,quality,onCheck(options){checks.push(options);},onClose(){}};
 var tree=renderComponent("AccountQualityDialog",props);

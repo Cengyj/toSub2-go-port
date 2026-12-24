@@ -1,0 +1,35 @@
+	sections := []readCase{
+		cases[2], cases[3], cases[5],
+		{"read.absent", Query{Search: "not-found-00000000.invalid"}, nil},
+		{"read.id", Query{Search: strings.ToUpper(detail.ID)}, []key{{2, detail.ID}}},
+	}
+	for _, section := range sections {
+		for _, side := range []string{"base", "trial"} {
+			f := r.List
+			if side == "trial" {
+				f = r.listSearchTrial
+			}
+			if p, err := f(ctx, section.q); err != nil || !validPage(p, section) || p.Items == nil {
+				t.Fatalf("%s warm-up failed on %s", section.name, side)
+			}
+		}
+		for pair, order := range [][2]string{
+			{"base","trial"}, {"trial","base"}, {"trial","base"}, {"base","trial"},
+		} {
+			for _, side := range order {
+				f := r.List
+				if side == "trial" {
+					f = r.listSearchTrial
+				}
+				name := fmt.Sprintf("%s.%d.%s", section.name, pair+1, side)
+				auditMeasure(t, name, n, func(i int) int64 {
+					p, err := f(ctx, section.q)
+					if err != nil || !validPage(p, section) || p.Items == nil {
+						t.Fatalf("%s sample %d mismatch", name, i)
+					}
+					return 0
+				})
+			}
+		}
+	}
+}

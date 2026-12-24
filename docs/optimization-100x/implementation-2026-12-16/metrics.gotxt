@@ -1,0 +1,61 @@
+package PACKAGE
+
+import (
+	"runtime"
+	"runtime/metrics"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// Diagnostic-only build. CPU covers the loop and its verification. Maxrss
+// includes process setup. Sampled heap is a lower bound on transient peaks.
+func sampleResources(b *testing.B, owner any) func() {
+	runtime.GC()
+	runtime.GC()
+	measure := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+	read := func() uint64 { metrics.Read(measure); return measure[0].Value.Uint64() }
+	cpu := func() (int64, int64) {
+		var usage syscall.Rusage
+		if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
+			b.Fatal(err)
+		}
+		bytes := int64(usage.Maxrss)
+		if runtime.GOOS == "linux" {
+			bytes *= 1024
+		}
+		return usage.Utime.Nano() + usage.Stime.Nano(), bytes
+	}
+	first := read()
+	before, _ := cpu()
+	halt := make(chan struct{})
+	done := make(chan uint64)
+	go func() {
+		ticker := time.NewTicker(500 * time.Microsecond)
+		defer ticker.Stop()
+		peak := first
+		for {
+			select {
+			case <-ticker.C:
+				peak = max(peak, read())
+			case <-halt:
+				done <- max(peak, read())
+				return
+			}
+		}
+	}()
+	return func() {
+		close(halt)
+		peak := <-done
+		after, rss := cpu()
+		runtime.GC()
+		runtime.GC()
+		steady := read()
+		runtime.KeepAlive(owner)
+		b.ReportMetric(float64(after-before)/float64(b.N), "cpu-ns/op")
+		b.ReportMetric(float64(first), "warm-heap-B")
+		b.ReportMetric(float64(peak), "sampled-peak-B")
+		b.ReportMetric(float64(steady), "gc-heap-B")
+		b.ReportMetric(float64(rss), "process-peak-B")
+	}
+}

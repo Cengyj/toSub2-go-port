@@ -1,0 +1,9 @@
+    frontend_inventory_item_states_test.go:92: Error: unexpected reads or unresolved request for expired at assert (<eval>:1:68(6))
+--- FAIL: TestFrontendInventoryItemStates (0.08s)
+--- PASS: TestFrontendInventorySelectedDeletionMatchesObservation (0.01s)
+--- PASS: TestFrontendInventoryLocalReceiptRequiresEveryImportPosition (0.01s)
+    frontend_inventory_local_receipt_test.go:56: Error: older or invalid revision verified the item at assert (<eval>:1:68(6))
+--- FAIL: TestFrontendInventoryLocalReceiptSeparatesActivationFromObservation (0.00s)
+    frontend_inventory_manual_receipt_test.go:9: Error: restored tab accepted contradictory or missing evidence at assert (<eval>:1:68(6))
+--- FAIL: TestFrontendInventoryManualReceiptBindsSelectionAndClaims (0.01s)
+FAIL

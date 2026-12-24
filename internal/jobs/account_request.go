@@ -33,7 +33,7 @@ type AccountRequestRecorder struct {
 
 func accountRequestSource(source string) bool {
 	switch source {
-	case "subscription", "models", "candy", "pelican", "authentication", "refresh", "totp", "password", "logout", "usage", "bps", "resetCredits":
+	case "subscription", "models", "candy", "pelican", "authentication", "refresh", "totp", "password", "logout", "usage", "resetCredits":
 		return true
 	}
 	return false
@@ -65,7 +65,7 @@ func (m *Manager) BeginAccountRequest(id, source string) *AccountRequestRecorder
 	}
 	m.accountRequestClock = startedAt
 	r := &AccountRequestRecorder{manager: m, job: j, source: source, authorizationMethod: j.AuthorizationMethod, createdAt: j.CreatedAt, operationAt: j.LastOperationAt, attempts: j.Attempts, startedAt: startedAt}
-	if lease := m.accountQueries[emailKey(j.Email)]; lease != nil && lease.job.ID == id {
+	if lease, ok := m.accountQueries[emailKey(j.Email)].(*AccountQueryLease); ok && lease.job.ID == id {
 		r.queryLease = lease
 	}
 	return r
@@ -120,8 +120,7 @@ func (r *AccountRequestRecorder) Complete(observations ...AccountRequestObservat
 	j.AccountRequestObservations = sanitizeAccountRequestObservations(append(next, batch...))
 	// UpdatedAt participates in query authorization identity. Diagnostics must
 	// never change it, task status, logs, credentials, or an active lease.
-	m.persistLocked()
-	return m.lastPersistError
+	return m.persistLocked()
 }
 
 func accountRequestError(code string) (string, string) {

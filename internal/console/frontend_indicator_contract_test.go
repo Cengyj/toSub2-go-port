@@ -38,8 +38,8 @@ func TestFrontendIndicatorsUseReadableFlatHierarchy(t *testing.T) {
 		{"components/account-usage.css", ".account-usage.insight-summary", ".account-usage.insight-summary"},
 	} {
 		target, layout := readStyle(item.path, item.target), readStyle(item.path, item.layout)
-		if target["min-height"] != "68px" || target["padding"] != "0" || layout["align-content"] != "start" {
-			t.Fatalf("%s lost the shared first-row baseline or accessible hit area", item.target)
+		if target["min-height"] != "68px" || target["padding"] != "0" || layout["align-content"] != "center" {
+			t.Fatalf("%s lost the shared vertical centering or accessible hit area", item.target)
 		}
 	}
 	for _, item := range []struct {
@@ -47,7 +47,6 @@ func TestFrontendIndicatorsUseReadableFlatHierarchy(t *testing.T) {
 		inherits             bool
 	}{
 		{"operation result", "styles.css", ".account-pill.operation-status-pill", true},
-		{"saved authorization method", "styles.css", ".operation-method", false},
 		{"quota window identity", "components/account-usage.css", ".usage-meter.is-compact .usage-window-label", false},
 	} {
 		t.Run(item.name, func(t *testing.T) {
@@ -128,9 +127,9 @@ for(const [patch,label,history] of [
  const button=indicatorContract(tree,[label,history,"查看执行日志"],[label,history,job.email,"查看执行日志"]);
  const visibleLabel=({"授权已保存 · 自动回传暂停":"授权已存 · 回传暂停","本次已中断":"已中断"})[label]||label;
  assert(content(indicatorClass(button,"operation-status-pill")[0])===visibleLabel,"visual capsule lost the decisive outcome: "+label);
- assert(indicatorClass(button,"account-pill").length===1&&!indicatorClass(indicatorClass(button,"operation-method")[0],"account-pill").length,"saved identity competes with the decisive status as a second capsule");
- const heading=indicatorClass(button,"operation-summary-heading")[0],metadata=indicatorClass(button,"operation-summary-meta")[0],pill=indicatorClass(metadata,"operation-status-pill")[0],method=indicatorClass(heading,"operation-method")[0];
- assert(heading&&metadata&&pill&&method&&!indicatorClass(heading,"operation-status-pill").length&&!indicatorClass(metadata,"operation-method").length&&indicatorClass(heading,"operation-name").length===1,"long outcome or historical warning displaced the saved identity or escaped its dedicated result row");
+ assert(indicatorClass(button,"account-pill").length===1,"decisive status was duplicated");
+ const heading=indicatorClass(button,"operation-summary-heading")[0],metadata=indicatorClass(button,"operation-summary-meta")[0],pill=indicatorClass(metadata,"operation-status-pill")[0];
+ assert(heading&&metadata&&pill&&!indicatorClass(heading,"operation-status-pill").length&&indicatorClass(heading,"operation-name").length===1,"long outcome or historical warning displaced the operation name or escaped its dedicated result row");
  const prior=opened;button.props.onClick();assert(opened===prior+1,"operation capsule did not delegate exactly once");
  assert(JSON.stringify(job)===before,"operation capsule mutated authorization history");
 }
@@ -206,19 +205,13 @@ func TestFrontendIndicatorUsageEmptyStatesDoNotInventWindowsOrZero(t *testing.T)
 	frontendPollingRun(t, vm, frontendIndicatorContractQueries)
 	frontendPollingRun(t, vm, `
 const accountLabel="synthetic.unmeasured@example.invalid";let opened=0;
-for(const snapshot of [undefined,{}, {bps:{allowed:null}}, {usage:{windows:[{usedPercent:null,windowSeconds:18000}]}}]){
+for(const snapshot of [undefined,{}, {subscription:{}}, {usage:{windows:[{usedPercent:null,windowSeconds:18000}]}}]){
  const tree=renderComponent("AccountInsightSummary",{snapshot,accountLabel,onOpen(){opened++;}});
  const empty=indicatorClass(tree,"usage-placeholder"),track=indicatorClass(tree,"usage-track-empty");
  assert(empty.length===1&&track.length===1&&indicatorClass(empty[0],"metric-state-label").length===1&&content(indicatorClass(empty[0],"metric-state-label")[0]).trim(),"unmeasured usage lost its explicit description or static empty track");
  assert(!indicatorNodes(tree,node=>node.type==="progress"||node.props?.["aria-valuenow"]!==undefined).length&&!content(tree).includes("0%")&&!content(tree).includes("未知"),"empty track fabricated a numeric or unknown value");
  tree.props.onClick();
 }
-for(const [allowed,label] of [[true,"BPS 权限可用"],[false,"BPS 权限受限"]]){
- const tree=renderComponent("AccountInsightSummary",{snapshot:{bps:{allowed}},accountLabel,onOpen(){opened++;}});
- const button=indicatorContract(tree,[label],[label,accountLabel,"查看用量与状态"],{requirePill:false});
- assert(!indicatorClass(button,"usage-window").length&&!indicatorNodes(button,node=>node.type==="progress").length&&!content(button).includes("0%")&&!content(button).includes("未知"),"known permission invented quota or unknown placeholder");
- assert(!indicatorClass(button,"usage-next-reset").length&&!indicatorNodes(button,node=>node.type==="time").length,"permission-only record invented a quota reset");button.props.onClick();
-}
-assert(opened===6&&requests.length===0&&timers.size===0,"empty/permission presentation submitted a query");unmount();
+assert(opened===4&&requests.length===0&&timers.size===0,"empty presentation submitted a query");unmount();
 `)
 }

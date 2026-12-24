@@ -1,0 +1,5 @@
+=== RUN   TestAuditCollectionLegacy
+COLLECTION err=invalid or ambiguous JSON upper="" lower=""
+--- PASS: TestAuditCollectionLegacy (0.00s)
+PASS
+ok  	tosub2-go-port/internal/authmaterial	0.288s

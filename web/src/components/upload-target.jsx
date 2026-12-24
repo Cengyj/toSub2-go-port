@@ -1,11 +1,11 @@
-import React from "react";
-import { ChevronDown, CircleAlert, FileText, Send, X } from "lucide-react";
+import React, { useState } from "react";
+import { ChevronDown, CircleAlert, Download, FileText, Send, X } from "lucide-react";
 import { DialogFrame } from "./ui.jsx";
-import { normalizeUploadTarget, sub2UploadEffect, uploadTargetLabel } from "../lib/uploadTarget.js";
+import { cpaUploadEffect, normalizeUploadTarget, sub2UploadEffect, uploadTargetLabel } from "../lib/uploadTarget.js";
 import "./account-upload.css";
 
 export function UploadTargetPicker({ value = "sub2api", onChange, disabled = false, sub2apiAvailable = true, cpaAvailable = false,
-  name = "workflow-upload-target", saved = true }) {
+  name = "workflow-upload-target", legend = <>推送目标 <span>二选一</span></>, saved = true }) {
   const selected = normalizeUploadTarget(value);
   const choices = [
     { value: "sub2api", label: "Sub2API", available: sub2apiAvailable },
@@ -13,7 +13,7 @@ export function UploadTargetPicker({ value = "sub2api", onChange, disabled = fal
   ];
   return <div className="upload-target-picker">
     <fieldset className="upload-target-fieldset" disabled={disabled}>
-      <legend>推送目标 <span>二选一</span></legend>
+      <legend>{legend}</legend>
       <div className="upload-target-options">
         {choices.map(choice => <label key={choice.value} className={`upload-target-choice${selected === choice.value ? " is-selected" : ""}${!choice.available || disabled ? " is-disabled" : ""}`}>
           <input type="radio" name={name} value={choice.value} checked={selected === choice.value} disabled={disabled || !choice.available} onChange={event => { if (event.target.checked) onChange(choice.value); }} />
@@ -23,6 +23,36 @@ export function UploadTargetPicker({ value = "sub2api", onChange, disabled = fal
     </fieldset>
     {!saved && <p className="dialog-hint" role="status">推送目标仅本次有效，浏览器未能保存偏好。</p>}
   </div>;
+}
+
+export function DownloadFormatDialog({ title = "下载授权文件", summary, count = 1, cpaAvailable = true,
+  initialFormat = "sub2api", problem, onSubmit, onClose }) {
+  const [format, setFormat] = useState(initialFormat);
+  const allowed = !problem && count > 0 && (format === "sub2api" || cpaAvailable);
+  return <DialogFrame onClose={onClose}>
+    <form className="batch-dialog account-upload-dialog" role="dialog" aria-modal="true"
+      aria-labelledby="credential-download-title" aria-describedby="credential-download-summary"
+      onSubmit={event => { event.preventDefault(); if (allowed) onSubmit(format); }}>
+      <div className="account-upload-content">
+        <header className="dialog-header">
+          <button type="button" className="icon-button account-upload-close" aria-label="关闭下载格式选择" onClick={onClose}><X size={17} /></button>
+          <h2 id="credential-download-title">{title}</h2>
+          <bdi id="credential-download-summary">{summary}</bdi>
+        </header>
+        <div className="account-upload-body">
+          <UploadTargetPicker value={format} onChange={setFormat} name="credential-download-format"
+            legend="凭证格式" cpaAvailable={cpaAvailable} />
+          {(problem || count === 0) && <p className="account-upload-problem" role="alert">{problem || "所选账号暂无可下载的授权。"}</p>}
+          {(format === "cpa" || !cpaAvailable) && <p className="account-upload-config">CPA 格式仅支持已保存的 ChatGPT / Codex 授权。</p>}
+          {count > 1 && <p className="account-upload-config">每个账号的 JSON 文件按邮箱命名，打包为 ZIP 下载。</p>}
+        </div>
+      </div>
+      <div className="dialog-footer">
+        <button type="button" className="secondary-button" onClick={onClose}>取消</button>
+        <button type="submit" className="primary-button" disabled={!allowed}><Download size={15} aria-hidden="true" />下载 {uploadTargetLabel(format)} 凭证</button>
+      </div>
+    </form>
+  </DialogFrame>;
 }
 
 export function ManualUploadDialog({ action, targets, problem, onTargetChange, onSubmit, onClose, onConfigure, onReloadCPA, cpaLoading }) {
@@ -56,7 +86,7 @@ export function ManualUploadDialog({ action, targets, problem, onTargetChange, o
             </div>}
           </div> : <p className="account-upload-effect" aria-live="polite">
             <FileText size={14} aria-hidden="true" />
-            {action.target === "cpa" ? "同名授权文件将替换，使用当前优先级和权重。" : sub2UploadEffect}
+            {action.target === "cpa" ? cpaUploadEffect : sub2UploadEffect}
           </p>}
         </div>
       </div>

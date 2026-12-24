@@ -1,0 +1,342 @@
+{
+  "scope": "monitor-desktop",
+  "platform": {
+    "go": "go version go1.27.4 darwin/arm64",
+    "browser": "Google Chrome 159.0.8154.113",
+    "GOMAXPROCS": 2
+  },
+  "commands": {
+    "buildWeb": {
+      "command": "make frontend",
+      "exit": 0
+    },
+    "checkWeb": {
+      "command": "go run ./cmd/build-web -check",
+      "exit": 0
+    },
+    "chromeMonitor": {
+      "command": "go test -p 1 -count=1 -v -timeout 25m -parallel 1 -run '^TestFrontend(UnifiedMonitor(Browse)?|MonitorOverview|MonitorManualWaitingRecovery|MonitorConfirmation|ProtectedSettings|AccountReturn|InventoryRemoval|InventoryPolicy|InventoryProtocol|AccountCommands)InBrowser$' ./internal/console -args -upload-browser \"$CHROME\" -inventory-browser-screenshots \"$MONITOR_SHOTS\"",
+      "exit": 0,
+      "leafResults": {
+        "PASS": 64
+      },
+      "skipped": [],
+      "failed": [],
+      "topLevelTests": 11,
+      "dataRaceReports": 0
+    },
+    "chromeAdjacent": {
+      "command": "go test -p 1 -count=1 -v -timeout 25m -parallel 1 -run '^TestFrontend(InventoryBatchRead|AccountDirectory(Imports)?|CredentialObservations|MonitorBrowse)InBrowser$' ./internal/console -args -upload-browser \"$CHROME\" -inventory-browser-screenshots \"$RELATED_SHOTS\"",
+      "exit": 0,
+      "leafResults": {
+        "PASS": 9
+      },
+      "skipped": [],
+      "failed": [],
+      "topLevelTests": 5,
+      "dataRaceReports": 0
+    },
+    "frontendRace": {
+      "command": "go test -race -p 1 -count=1 -timeout 25m -v -skip 'InBrowser$' -run '^TestFrontend' ./internal/console",
+      "exit": 0,
+      "leafResults": {
+        "PASS": 1054
+      },
+      "skipped": [],
+      "failed": [],
+      "topLevelTests": 647,
+      "dataRaceReports": 0
+    },
+    "vet": {
+      "command": "go vet -p 1 ./...",
+      "exit": 0
+    },
+    "recheckWeb": {
+      "command": "go run ./cmd/build-web -check",
+      "exit": 0
+    }
+  },
+  "chromeSuites": {
+    "TestFrontendAccountCommandsInBrowser": 8,
+    "TestFrontendAccountReturnInBrowser": 8,
+    "TestFrontendInventoryPolicyInBrowser": 7,
+    "TestFrontendInventoryProtocolInBrowser": 19,
+    "TestFrontendInventoryRemovalInBrowser": 4,
+    "TestFrontendMonitorConfirmationInBrowser": 3,
+    "TestFrontendMonitorManualWaitingRecoveryInBrowser": 3,
+    "TestFrontendMonitorOverviewInBrowser": 3,
+    "TestFrontendProtectedSettingsInBrowser": 5,
+    "TestFrontendUnifiedMonitorBrowseInBrowser": 1,
+    "TestFrontendUnifiedMonitorInBrowser": 3,
+    "TestFrontendAccountDirectoryInBrowser": 3,
+    "TestFrontendAccountDirectoryImportsInBrowser": 2,
+    "TestFrontendCredentialObservationsInBrowser": 2,
+    "TestFrontendInventoryBatchReadInBrowser": 1,
+    "TestFrontendMonitorBrowseInBrowser": 1
+  },
+  "desktop": [
+    {
+      "view": "initial",
+      "theme": "light",
+      "target": "sub2api",
+      "initialHeight": 850,
+      "width": 1440,
+      "height": 1094,
+      "contentHeight": 1094,
+      "scrollY": 0,
+      "pageOverflow": 0,
+      "boxes": [],
+      "requests": {
+        "monitor": 1,
+        "cpaHistory": 0,
+        "sub2apiHistory": 0,
+        "allHistory": 0,
+        "policies": 1,
+        "writes": 0
+      },
+      "screenshot": "strategy-sub2api.png",
+      "sha256": "6a22ec552803fe84cdd5b5fe5580b3ea64d257448ca66f12c2ffb15b6030398a"
+    },
+    {
+      "view": "records",
+      "theme": "light",
+      "target": "sub2api",
+      "initialHeight": 850,
+      "width": 1440,
+      "height": 1318,
+      "contentHeight": 1318,
+      "scrollY": 0,
+      "pageOverflow": 0,
+      "boxes": [],
+      "requests": {
+        "monitor": 1,
+        "cpaHistory": 0,
+        "sub2apiHistory": 1,
+        "allHistory": 0,
+        "policies": 1,
+        "writes": 0
+      },
+      "screenshot": "records.png",
+      "sha256": "00efb8e50a5902cc486370c6c064c370b6275c038aba1693340da612c0479f96"
+    },
+    {
+      "view": "initial",
+      "theme": "light",
+      "target": "cpa",
+      "initialHeight": 850,
+      "width": 1440,
+      "height": 1063,
+      "contentHeight": 1063,
+      "scrollY": 0,
+      "pageOverflow": 0,
+      "boxes": [],
+      "requests": {
+        "monitor": 1,
+        "cpaHistory": 0,
+        "sub2apiHistory": 0,
+        "allHistory": 0,
+        "policies": 2,
+        "writes": 0,
+        "mockUpstream": 0
+      },
+      "screenshot": "strategy-cpa.png",
+      "sha256": "8f212b9c0081a05d73cc59436d2c4c1faf2265acceb127431f345f3dff6d7736"
+    },
+    {
+      "view": "initial",
+      "theme": "dark",
+      "target": "cpa",
+      "initialHeight": 768,
+      "width": 1366,
+      "height": 768,
+      "contentHeight": 1114,
+      "scrollY": 0,
+      "pageOverflow": 0,
+      "boxes": [],
+      "requests": {
+        "monitor": 1,
+        "cpaHistory": 0,
+        "sub2apiHistory": 0,
+        "allHistory": 0,
+        "policies": 2,
+        "writes": 0
+      }
+    },
+    {
+      "view": "records",
+      "theme": "dark",
+      "target": "cpa",
+      "initialHeight": 768,
+      "width": 1366,
+      "height": 768,
+      "contentHeight": 768,
+      "scrollY": 0,
+      "pageOverflow": 0,
+      "boxes": [],
+      "requests": {
+        "monitor": 1,
+        "cpaHistory": 1,
+        "sub2apiHistory": 0,
+        "allHistory": 0,
+        "policies": 2,
+        "writes": 0
+      }
+    },
+    {
+      "view": "initial",
+      "theme": "dark",
+      "target": "cpa",
+      "initialHeight": 768,
+      "width": 1280,
+      "height": 768,
+      "contentHeight": 1109,
+      "scrollY": 0,
+      "pageOverflow": 0,
+      "boxes": [],
+      "requests": {
+        "monitor": 1,
+        "cpaHistory": 0,
+        "sub2apiHistory": 0,
+        "allHistory": 0,
+        "policies": 2,
+        "writes": 0
+      }
+    },
+    {
+      "view": "records",
+      "theme": "dark",
+      "target": "cpa",
+      "initialHeight": 768,
+      "width": 1280,
+      "height": 768,
+      "contentHeight": 768,
+      "scrollY": 0,
+      "pageOverflow": 0,
+      "boxes": [],
+      "requests": {
+        "monitor": 1,
+        "cpaHistory": 1,
+        "sub2apiHistory": 0,
+        "allHistory": 0,
+        "policies": 2,
+        "writes": 0
+      }
+    },
+    {
+      "view": "initial",
+      "theme": "dark",
+      "target": "cpa",
+      "initialHeight": 768,
+      "width": 1024,
+      "height": 768,
+      "contentHeight": 1471,
+      "scrollY": 0,
+      "pageOverflow": 0,
+      "boxes": [],
+      "requests": {
+        "monitor": 1,
+        "cpaHistory": 0,
+        "sub2apiHistory": 0,
+        "allHistory": 0,
+        "policies": 2,
+        "writes": 0
+      }
+    },
+    {
+      "view": "records",
+      "theme": "dark",
+      "target": "cpa",
+      "initialHeight": 768,
+      "width": 1024,
+      "height": 768,
+      "contentHeight": 768,
+      "scrollY": 0,
+      "pageOverflow": 0,
+      "boxes": [],
+      "requests": {
+        "monitor": 1,
+        "cpaHistory": 1,
+        "sub2apiHistory": 0,
+        "allHistory": 0,
+        "policies": 2,
+        "writes": 0
+      },
+      "screenshot": "records-empty.png",
+      "sha256": "533d50a19affda6c98a9e453e973a6deaf7d4c7779261b2f11189245356b391c"
+    },
+    {
+      "view": "expanded",
+      "theme": "dark",
+      "target": "cpa",
+      "initialHeight": 850,
+      "width": 1280,
+      "height": 1795,
+      "contentHeight": 1795,
+      "scrollY": 0,
+      "pageOverflow": 0,
+      "boxes": [],
+      "requests": {
+        "monitor": 1,
+        "cpaHistory": 0,
+        "sub2apiHistory": 0,
+        "allHistory": 0,
+        "policies": 2,
+        "writes": 0,
+        "mockUpstream": 0
+      }
+    },
+    {
+      "view": "expanded",
+      "theme": "white",
+      "target": "cpa",
+      "initialHeight": 850,
+      "width": 1280,
+      "height": 1795,
+      "contentHeight": 1795,
+      "scrollY": 0,
+      "pageOverflow": 0,
+      "boxes": [],
+      "requests": {
+        "monitor": 1,
+        "cpaHistory": 0,
+        "sub2apiHistory": 0,
+        "allHistory": 0,
+        "policies": 2,
+        "writes": 0,
+        "mockUpstream": 0
+      }
+    }
+  ],
+  "bundleSHA256": {
+    "THIRD_PARTY_NOTICES.txt": "30f61fe33ee220a274a77a598b94d4d955ce3134d27c15e59f60cee9667f475b",
+    "assets/index-5b1cee61dbac.js": "5b1cee61dbac0a228c15121f688c03f715092b422b109490b20de3fc69da761f",
+    "assets/index-62b0a41d6199.css": "62b0a41d61998a8f767594b56dcf37a7d07ff0ea5f2548e2759c0518318b3b90",
+    "index.html": "dcee6c07067ef80d69ae9d59c994d6b30b85149ce5d78deba5c7a35fa71e7024"
+  },
+  "uniqueChromePasses": 73,
+  "switching": {
+    "targetChanges": 20,
+    "cpaReads": 10,
+    "sub2apiReads": 10,
+    "apiWrites": 0,
+    "upstreamCalls": 0,
+    "testOnlyCapturePosts": 1
+  },
+  "otherChromeSuitesOutsideSelection": [
+    "TestFrontendAccountPageScopeInBrowser",
+    "TestFrontendAccountVisibilityInBrowser",
+    "TestFrontendCompactAccountPollingInBrowser",
+    "TestFrontendInventoryConditionalInBrowser",
+    "TestFrontendInventoryFreshnessInBrowser",
+    "TestFrontendInventoryInBrowser",
+    "TestFrontendInventoryManualProgressInBrowser",
+    "TestFrontendInventoryReimportInBrowser",
+    "TestFrontendJobLogProgressInBrowser",
+    "TestFrontendLocalReadTimingInBrowser",
+    "TestFrontendLocalResetClipboardInBrowser",
+    "TestFrontendManualUploadInBrowser",
+    "TestFrontendPrivateInfoAndManualResultInBrowser",
+    "TestFrontendResetClipboardInBrowser",
+    "TestFrontendTOTPActivityInBrowser"
+  ]
+}

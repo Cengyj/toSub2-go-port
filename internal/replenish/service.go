@@ -5,15 +5,16 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
 	"tosub2-go-port/internal/accountlock"
+	"tosub2-go-port/internal/accountquality"
 	"tosub2-go-port/internal/inventory"
 	remote "tosub2-go-port/internal/inventoryremote"
 	"tosub2-go-port/internal/maintenance"
@@ -32,12 +33,26 @@ type Connection struct {
 	Issue         string                 `json:"issue,omitempty"`
 }
 type Dependencies struct {
-	Connection func(string) Connection
-	Guard      func(context.Context, inventory.Item) error
-	Quality    func(context.Context, inventory.Item, map[string]any, func() error, func(string) error) (func() error, error)
-	Refresh    func(context.Context, inventory.Item, map[string]any) (protocol.TokenSet, error)
-	Completed  func(Run)
-	Origin     string
+	AccountSource *AccountSourceHooks
+	Connection    func(string) Connection
+	// Unified providers return normalized, durably confirmed configuration.
+	// A false handled result preserves the standalone legacy file readers.
+	// Providers must not call back into Service while its locks are held.
+	UnifiedPolicy func(string) (Policy, bool, error)
+	UnifiedTarget func() (AutomaticTarget, bool, error)
+	// An overview confirms one complete snapshot once. Individual execution
+	// readers retain their own fresh checks through UnifiedPolicy/UnifiedTarget.
+	UnifiedOverview func() (AutomaticTarget, map[string]Policy, bool, error)
+	// A cheap veto before scheduler file reads; true still requires the
+	// ordinary durable policy checks and GuardAutomatic admission lease.
+	AutomaticAllowed func(string) bool
+	// A veto only. Held through durable completion of a new automatic round.
+	GuardAutomatic func(context.Context, string) (func(), error)
+	Guard          func(context.Context, inventory.Item) error
+	Quality        func(context.Context, inventory.Item, map[string]any, func() error, func(string) error) (func() error, error)
+	Refresh        func(context.Context, inventory.Item, map[string]any) (protocol.TokenSet, error)
+	Completed      func(Run)
+	Origin         string
 }
 type Service struct {
 	root, dataRoot          string
@@ -45,25 +60,33 @@ type Service struct {
 	deps                    Dependencies
 	mu                      sync.Mutex
 	closed, started, paused bool
+	drained                 chan struct{} // shared across repeated Close calls
 	life                    context.Context
 	stop                    context.CancelFunc
 	wg                      sync.WaitGroup
 	active                  map[string]string
-	inspections             sync.Map // target to immutable, file-versioned inspection index
+	targetMu                sync.Mutex
+	automaticReads          map[string]context.CancelFunc
+	confirmedTargetFile     os.FileInfo
+	historyWalk             [len(historyTargets)]chan struct{}
+	history                 map[string]*runIndex                     // immutable per target, published under mu
+	statusProofs            [len(historyTargets)]statusProof         // immutable, published under mu
+	confirmedRuns           [len(historyTargets)]privatefile.Version // last synced completion per target, under mu
+	inspections             sync.Map                                 // target to immutable, file-versioned inspection index
 }
 
 func New(root string, r *inventory.Repository, d Dependencies) (*Service, error) {
 	if root == "" {
 		return nil, ErrStorage
 	}
-	s := &Service{root: filepath.Join(root, "inventory-control-v1"), dataRoot: root, repo: r, deps: d, active: map[string]string{}}
-	if privatefile.EnsureDir(s.root) != nil {
-		return nil, ErrStorage
+	s := &Service{root: filepath.Join(root, "inventory-control-v1"), dataRoot: root, repo: r, deps: d, active: map[string]string{}, automaticReads: map[string]context.CancelFunc{}}
+	if err := privatefile.EnsureDir(s.root); err != nil {
+		return nil, err
 	}
-	for _, t := range []string{"cpa", "sub2api"} {
-		if _, e := s.policy(t); e != nil {
-			return nil, e
-		}
+	// A full scan needs the same cancellable reader gates even when
+	// the filesystem cannot provide reusable journal versions.
+	for i := range s.historyWalk {
+		s.historyWalk[i] = make(chan struct{}, 1)
 	}
 	s.life, s.stop = context.WithCancel(context.Background())
 	return s, nil
@@ -78,11 +101,20 @@ func (s *Service) lock(t, kind string) (func() error, error) {
 		}
 		return release, err
 	}
+	return s.controlLease(t, kind, accountlock.Acquire)
+}
+
+// Only a writer should make another journal reader report an active run.
+func (s *Service) readOperationLease(t, id string) (func() error, error) {
+	return s.controlLease(t, "operation/"+id, accountlock.AcquireShared)
+}
+
+func (s *Service) controlLease(t, kind string, acquire func(string, string) (func() error, error)) (func() error, error) {
 	id, e := accountlock.DirectoryIdentity(s.root)
 	if e != nil {
 		return nil, ErrStorage
 	}
-	release, e := accountlock.Acquire("https://inventory-control.invalid", id+"/"+t+"/"+kind)
+	release, e := acquire("https://inventory-control.invalid", id+"/"+t+"/"+kind)
 	if errors.Is(e, accountlock.ErrBusy) {
 		return nil, ErrBusy
 	}
@@ -95,78 +127,305 @@ type storedPolicy struct {
 }
 
 func (s *Service) policy(t string) (Policy, error) {
+	p, _, err := s.readPolicy(t)
+	return p, err
+}
+
+func (s *Service) readPolicy(t string) (Policy, int, error) {
 	if !validTarget(t) {
-		return Policy{}, ErrPolicy
+		return Policy{}, 0, ErrPolicy
 	}
-	var envelope storedPolicy
-	e := read(s.path(t, "policy"), &envelope)
+	if provider := s.deps.UnifiedPolicy; provider != nil {
+		p, handled, err := provider(t)
+		if err != nil {
+			return Policy{}, 0, errors.Join(ErrPolicyUnreadable, err)
+		}
+		if handled {
+			if err := ValidateUnifiedPolicy(t, p); err != nil {
+				return Policy{}, 0, err
+			}
+			p.SourcePreference = sourcePreference(p.SourcePreference)
+			return p, 7, nil
+		}
+	}
+	return s.readLegacyPolicy(t)
+}
+
+func (s *Service) readLegacyPolicy(t string) (Policy, int, error) {
+	// All persisted schema versions include these fields. A missing file
+	// denotes defaults, but a missing or null switch in an existing file
+	// cannot establish that the other monitor is safe to run.
+	var disk struct {
+		Schema int
+		Policy struct {
+			Policy
+			Revision       *int64 `json:"revision"`
+			Enabled        *bool  `json:"enabled"`
+			CleanupEnabled *bool  `json:"cleanupEnabled"`
+			RefreshEnabled *bool  `json:"refreshEnabled"`
+		}
+	}
+	e := read(s.path(t, "policy"), &disk)
 	if errors.Is(e, os.ErrNotExist) {
-		return DefaultPolicy(), nil
+		p := DefaultPolicy()
+		if t == "cpa" {
+			p.CPACleanupMode = CPACleanupTerminal
+		}
+		return p, 0, nil
 	}
+	fields := disk.Policy
+	if e != nil || fields.Revision == nil || fields.Enabled == nil || fields.CleanupEnabled == nil || fields.RefreshEnabled == nil {
+		return Policy{}, 0, ErrPolicyUnreadable
+	}
+	envelope := storedPolicy{Schema: disk.Schema, Policy: fields.Policy}
+	envelope.Policy.Revision, envelope.Policy.Enabled = *fields.Revision, *fields.Enabled
+	envelope.Policy.CleanupEnabled, envelope.Policy.RefreshEnabled = *fields.CleanupEnabled, *fields.RefreshEnabled
 	envelope.Policy.SourceScope = sourceScope(envelope.Policy.SourceScope)
-	if e != nil || !envelope.Policy.valid(t) {
-		return Policy{}, ErrStorage
+	envelope.Policy.SourcePreference = sourcePreference(envelope.Policy.SourcePreference)
+	if envelope.Schema < 7 {
+		if envelope.Policy.PreUploadReview.Enabled {
+			return Policy{}, 0, ErrPolicyUnreadable
+		}
+		if envelope.Policy.PreUploadReview == (PreUploadReview{}) {
+			envelope.Policy.PreUploadReview = defaultPreUploadReview()
+		}
+	}
+	if t == "cpa" && envelope.Schema < 6 && envelope.Policy.CPACleanupMode == "" {
+		envelope.Policy.CPACleanupMode = CPACleanupTerminal
+	}
+	if envelope.Schema < 6 && envelope.Policy.CPACleanupMode == CPACleanupUpstream {
+		return Policy{}, 0, ErrPolicyUnreadable
+	}
+	if envelope.Schema >= 1 && envelope.Schema <= 4 && envelope.Policy.AdvanceVersion == 0 {
+		// Legacy files have no advance settings. Reading supplies defaults in
+		// memory only; neither their bytes nor policy revision are changed.
+		if envelope.Policy.AdvanceEnabled || envelope.Policy.LifetimeMinutes != 0 || envelope.Policy.LeadMinutes != 0 || envelope.Policy.AdvancePercent != 0 {
+			return Policy{}, 0, ErrPolicyUnreadable
+		}
+		envelope.Policy.AdvanceVersion, envelope.Policy.AdvancePercent = 1, 50
+	}
+	if !envelope.Policy.valid(t) {
+		return Policy{}, 0, ErrPolicyUnreadable
+	}
+	if envelope.Schema < 5 && envelope.Policy.AdvanceEnabled {
+		return Policy{}, 0, ErrPolicyUnreadable
 	}
 	switch envelope.Schema {
 	case 1:
 		// Keep the same trigger until the user edits this policy. Reads never
 		// rewrite the policy or its revision, even across multiple restarts.
 		if envelope.Policy.SourceScope != SourceAll || envelope.Policy.QuotaBasis != "" || envelope.Policy.ThresholdPercent > legacyMaxThreshold {
-			return Policy{}, ErrStorage
+			return Policy{}, 0, ErrPolicyUnreadable
 		}
 		envelope.Policy.ThresholdPercent *= envelope.Policy.TargetCount
 		envelope.Policy.QuotaBasis = sumQuotaBasis
 	case 2:
 		if envelope.Policy.SourceScope != SourceAll || envelope.Policy.QuotaBasis != sumQuotaBasis {
-			return Policy{}, ErrStorage
+			return Policy{}, 0, ErrPolicyUnreadable
 		}
 	case 3:
 		if envelope.Policy.SourceScope != SourceProject || envelope.Policy.QuotaBasis != sumQuotaBasis {
-			return Policy{}, ErrStorage
+			return Policy{}, 0, ErrPolicyUnreadable
 		}
 	case 4:
 		if t != "sub2api" || envelope.Policy.GroupID != 0 || envelope.Policy.QuotaBasis != sumQuotaBasis {
-			return Policy{}, ErrStorage
+			return Policy{}, 0, ErrPolicyUnreadable
+		}
+	case 5:
+		if envelope.Policy.GroupID != 0 || envelope.Policy.QuotaBasis != sumQuotaBasis {
+			return Policy{}, 0, ErrPolicyUnreadable
+		}
+	case 6:
+		if t != "cpa" || envelope.Policy.CPACleanupMode == "" || envelope.Policy.GroupID != 0 || envelope.Policy.QuotaBasis != sumQuotaBasis {
+			return Policy{}, 0, ErrPolicyUnreadable
+		}
+	case 7:
+		if t == "cpa" && envelope.Policy.CPACleanupMode == "" || envelope.Policy.GroupID != 0 || envelope.Policy.QuotaBasis != sumQuotaBasis {
+			return Policy{}, 0, ErrPolicyUnreadable
 		}
 	default:
-		return Policy{}, ErrStorage
+		return Policy{}, 0, ErrPolicyUnreadable
 	}
 	// Current Sub2API groups come from the bound service configuration.
 	// Preserve old on-disk evidence until the next explicit policy save.
 	envelope.Policy.GroupID = 0
-	return envelope.Policy, nil
+	return envelope.Policy, envelope.Schema, nil
 }
+
+// ExportPolicy reads the effective normalized policy without changing legacy
+// documents, revisions or independent switches. The controller can migrate both
+// targets into one atomic configuration publication.
+func (s *Service) ExportPolicy(target string) (Policy, error) { return s.policy(target) }
+
+// TryHoldControlUpdate prevents a configuration publication from superseding
+// an admitted manual or automatic operation. It uses the same process-shared
+// target leases as run, takes them without waiting in CPA/Sub2API order, and
+// never changes or cancels an existing operation. Callers hold the returned
+// release through durable publication; failure releases every acquired lease.
+func (s *Service) TryHoldControlUpdate(ctx context.Context) (func(), error) {
+	release, err := s.TryHoldControlResolution(ctx)
+	if err != nil {
+		return nil, err
+	}
+	indexed, err := s.indexedAccountRuns(ctx)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	var confirmedTarget string
+	for i := range indexed {
+		// The index also spans the interval between worker exit and
+		// durable publication of the final delivery / transfer outcome.
+		if indexed[i].FinishedAt.IsZero() {
+			release()
+			return nil, ErrBusy
+		}
+		// A crash can leave a visible completion before the directory
+		// flush. Both target leases are held, so one flush covers all
+		// completed entries in this target's group.
+		if target := indexed[i].Target; target != confirmedTarget {
+			if err := confirmReceiptDirectory(s.runDir(target)); err != nil {
+				release()
+				return nil, err
+			}
+			confirmedTarget = target
+		}
+	}
+	return release, nil
+}
+
+// TryHoldControlResolution holds live target leases without interpreting durable
+// waits. Only explicit receipt resolution may use this narrower barrier.
+func (s *Service) TryHoldControlResolution(ctx context.Context) (func(), error) {
+	var held [2]func() error
+	release := sync.OnceFunc(func() {
+		for i := len(held) - 1; i >= 0; i-- {
+			if held[i] != nil {
+				_ = held[i]()
+			}
+		}
+	})
+	for i, target := range [...]string{"cpa", "sub2api"} {
+		if err := ctx.Err(); err != nil {
+			release()
+			return nil, err
+		}
+		var err error
+		held[i], err = s.lock(target, "run")
+		if err != nil {
+			release()
+			return nil, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
+}
+
+// PreparePolicy validates an edit against the effective saved revision and the
+// current connection, but does not publish it. The caller must hold its unified
+// configuration writer lock through preparation and durable publication.
+func (s *Service) PreparePolicy(ctx context.Context, target string, p Policy) (Policy, error) {
+	p, _, err := s.preparePolicy(ctx, target, p, true)
+	return p, err
+}
+
+// PreparePausedPolicy lets a unified editor pause the master switch when
+// the connection is unavailable, without erasing any independent setting.
+// The full policy and both revisions must still match. Saving a standalone
+// policy or enabling automation continues to require a usable connection.
+func (s *Service) PreparePausedPolicy(ctx context.Context, target string, p Policy) (Policy, error) {
+	p, _, err := s.preparePolicy(ctx, target, p, false)
+	return p, err
+}
+
 func (s *Service) Save(ctx context.Context, t string, p Policy) (Policy, error) {
+	if !validTarget(t) {
+		return Policy{}, ErrPolicy
+	}
+	unlock, err := s.lock(t, "policy")
+	if err != nil {
+		return Policy{}, err
+	}
+	defer unlock()
+	if provider := s.deps.UnifiedPolicy; provider != nil {
+		_, handled, err := provider(t)
+		if err != nil {
+			return Policy{}, errors.Join(ErrPolicyUnreadable, err)
+		}
+		if handled {
+			return Policy{}, ErrUnifiedControl
+		}
+	}
+	p, schema, err := s.preparePolicy(ctx, t, p, true)
+	if err != nil {
+		return Policy{}, err
+	}
+	return p, commit(ctx, s.path(t, "policy"), storedPolicy{Schema: schema, Policy: p})
+}
+
+func (s *Service) preparePolicy(ctx context.Context, t string, p Policy, requireConnection bool) (Policy, int, error) {
+	if err := ctx.Err(); err != nil {
+		return Policy{}, 0, err
+	}
 	if p.QuotaBasis != sumQuotaBasis {
-		return Policy{}, ErrQuotaBasis
+		return Policy{}, 0, ErrQuotaBasis
 	}
 	missingScope := p.SourceScope == ""
 	p.SourceScope = sourceScope(p.SourceScope)
-	if !validTarget(t) || p.GroupID != 0 || !p.valid(t) {
-		return Policy{}, ErrPolicy
+	if !validTarget(t) || p.GroupID != 0 {
+		return Policy{}, 0, ErrPolicy
 	}
-	unlock, e := s.lock(t, "policy")
+	if p.AdvanceVersion < 0 || p.AdvanceVersion > 1 {
+		return Policy{}, 0, ErrAdvanceVersion
+	}
+	old, oldSchema, e := s.readPolicy(t)
 	if e != nil {
-		return Policy{}, e
+		return Policy{}, 0, e
 	}
-	defer unlock()
-	old, e := s.policy(t)
-	if e != nil {
-		return Policy{}, e
+	if p.SourcePreference == "" {
+		p.SourcePreference = old.SourcePreference
 	}
-	if old.Revision != p.Revision {
-		return Policy{}, ErrRevision
+	p.SourcePreference = sourcePreference(p.SourcePreference)
+	if old.Revision != p.Revision || p.Revision == math.MaxInt64 {
+		return Policy{}, 0, ErrRevision
+	}
+	if p.PreUploadReview == (PreUploadReview{}) {
+		p.PreUploadReview = old.PreUploadReview
+	}
+	if !p.PreUploadReview.valid(p.RoundLimit) {
+		return Policy{}, 0, errors.Join(ErrPolicy, ErrPreUploadReview)
 	}
 	// A client predating the scope selector must preserve the saved choice.
 	if missingScope {
 		p.SourceScope = old.SourceScope
 	}
+	// Older clients have no CPA mode selector. Only an explicit selection
+	// changes the operator's saved cleanup rule.
+	if t == "cpa" && p.CPACleanupMode == "" {
+		p.CPACleanupMode = old.CPACleanupMode
+	}
+	// A client predating this condition cannot clear it by omitting its
+	// fields, including when it edits an advance-only enabled policy.
+	if p.AdvanceVersion == 0 {
+		p.AdvanceVersion = 1
+		p.AdvanceEnabled, p.LifetimeMinutes = old.AdvanceEnabled, old.LifetimeMinutes
+		p.LeadMinutes, p.AdvancePercent = old.LeadMinutes, old.AdvancePercent
+	}
+	if !p.advanceValid() {
+		return Policy{}, 0, errors.Join(ErrPolicy, ErrAdvancePolicy)
+	}
+	if !p.valid(t) {
+		return Policy{}, 0, ErrPolicy
+	}
 	c := s.deps.Connection(t)
 	if p.ConfigRevision != c.Revision {
-		return Policy{}, ErrRevision
+		return Policy{}, 0, ErrRevision
 	}
-	if (p.Enabled || p.CleanupEnabled) && !c.Configured {
-		return Policy{}, ErrConnection
+	if requireConnection && (p.Enabled || p.CleanupEnabled) && !c.Configured {
+		return Policy{}, 0, ErrConnection
 	}
 	p.Revision++
 	p.ConfigRevision = c.Revision
@@ -178,65 +437,41 @@ func (s *Service) Save(ctx context.Context, t string, p Policy) (Policy, error) 
 		// Older binaries must reject a policy they would otherwise run unscoped.
 		schema = 3
 	}
-	e = commit(ctx, s.path(t, "policy"), storedPolicy{Schema: schema, Policy: p})
-	return p, e
+	if p.AdvanceEnabled || oldSchema == 5 {
+		// Once used, batch evidence survives disabling the condition. Older
+		// binaries must stop rather than silently forget that protection.
+		schema = 5
+	}
+	if p.CPACleanupMode == CPACleanupUpstream || oldSchema == 6 {
+		schema = 6
+	}
+	if p.PreUploadReview.Enabled || oldSchema == 7 {
+		// Earlier binaries cannot enforce the pre-upload wait.
+		schema = 7
+	}
+	return p, schema, ctx.Err()
 }
 
-type Status struct {
-	Policy      Policy     `json:"policy"`
-	Connection  Connection `json:"connection"`
-	Observation *Summary   `json:"observation"`
-	LastRun     *Run       `json:"lastRun"`
-	Running     bool       `json:"running"`
-}
-
-type storedObservation struct {
-	Schema   int
-	Revision string
-	Summary  Summary
-}
-
-func (s *Service) Status(t string) (Status, error) {
-	p, e := s.policy(t)
-	if e != nil {
-		return Status{}, e
-	}
-	s.mu.Lock()
-	active := s.active[t]
-	s.mu.Unlock()
-	state := Status{Policy: p, Connection: s.deps.Connection(t), Running: active != ""}
-	var last Run
-	if e = read(s.path(t, "last"), &last); e == nil {
-		// A previous mixed-type comparison is available in run history. Its
-		// scope warning does not describe the current OAuth-only policy.
-		if t != "sub2api" || !obsoleteSub2Scope(last.Code) && (last.Observation == nil ||
-			last.Observation.ScopeMismatch == nil && last.PolicySnapshot != nil && last.PolicySnapshot.GroupIDs != nil) {
-			state.LastRun = &last
-		}
-	} else if !errors.Is(e, os.ErrNotExist) {
-		return state, e
-	}
-	var obs storedObservation
-	if e = read(s.path(t, "observation"), &obs); e == nil {
-		// Sub2API schema 2 observes the groups covered by the connection
-		// revision. Earlier caches used a separate policy or instance scope.
-		if (t != "sub2api" || obs.Schema == 2) && obs.Revision == state.Connection.Revision && sourceScope(obs.Summary.SourceScope) == p.SourceScope {
-			state.Observation = displaySummary(p, obs.Summary, time.Now())
-		}
-	} else if !errors.Is(e, os.ErrNotExist) {
-		return state, e
-	}
-	return state, nil
-}
 func (s *Service) Pause(v bool)  { s.mu.Lock(); s.paused = v; s.mu.Unlock() }
 func (s *Service) Activity() int { s.mu.Lock(); defer s.mu.Unlock(); return len(s.active) }
+
+func (s *Service) isPaused() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed || s.paused
+}
+
 func (s *Service) Close(ctx context.Context) error {
 	s.mu.Lock()
-	s.closed = true
-	s.stop()
+	if s.drained == nil {
+		s.closed = true
+		s.history = nil
+		s.stop()
+		s.drained = make(chan struct{})
+		go func() { s.wg.Wait(); close(s.drained) }()
+	}
+	done := s.drained
 	s.mu.Unlock()
-	done := make(chan struct{})
-	go func() { s.wg.Wait(); close(done) }()
 	select {
 	case <-done:
 		return nil
@@ -260,18 +495,11 @@ func (s *Service) loop(parent context.Context, t string) {
 	stop := context.AfterFunc(s.life, cancel)
 	defer stop()
 	defer cancel()
-	due := make(map[string]time.Time, 2)
-	var revision int64 = -1
+	var schedule targetSchedule
 	timer := time.NewTicker(5 * time.Second)
 	defer timer.Stop()
 	for ctx.Err() == nil {
-		if p, e := s.policy(t); e == nil {
-			if revision != p.Revision {
-				clear(due)
-				revision = p.Revision
-			}
-			s.runScheduled(ctx, t, p, due)
-		}
+		s.runScheduled(ctx, t, &schedule)
 		select {
 		case <-ctx.Done():
 			return
@@ -280,31 +508,52 @@ func (s *Service) loop(parent context.Context, t string) {
 	}
 }
 
-func (s *Service) runScheduled(ctx context.Context, target string, p Policy, due map[string]time.Time) {
-	now := time.Now()
-	autoDue := p.Enabled && !now.Before(due["automatic"])
-	cleanupDue := p.CleanupEnabled && !now.Before(due["auto-cleanup"])
-	if !autoDue && !cleanupDue {
+type targetSchedule struct {
+	due time.Time
+}
+
+func (s *Service) runScheduled(ctx context.Context, target string, schedule *targetSchedule) {
+	if time.Now().Before(schedule.due) {
 		return
 	}
-	c := s.deps.Connection(target)
-	if !c.Configured {
-		return
+	run, err := s.ScheduledStep(ctx, target)
+	if err == nil || errors.Is(err, ErrRunIndex) {
+		schedule.due = run.NextInspectionAt
 	}
-	for _, action := range []struct {
-		name string
-		due  bool
-	}{{"automatic", autoDue}, {"auto-cleanup", cleanupDue}} {
-		if ctx.Err() != nil || !action.due {
-			continue
-		}
-		_, err := s.Act(ctx, target, action.name, newID(), p.Revision, c.Revision)
-		// A skipped admission leaves this check due. A busy target or
-		// maintenance can then clear before the next scheduler tick.
-		if !errors.Is(err, ErrBusy) && !errors.Is(err, ErrPaused) && !errors.Is(err, ErrRevision) && !errors.Is(err, ErrConnection) {
-			due[action.name] = time.Now().Add(time.Duration(p.IntervalMinutes) * time.Minute)
-		}
+}
+
+// ScheduledStep performs one legacy due check without starting another loop.
+func (s *Service) ScheduledStep(ctx context.Context, target string) (Run, error) {
+	if ctx.Err() != nil || s.isPaused() {
+		return Run{}, ErrPaused
 	}
+	if allowed := s.deps.AutomaticAllowed; allowed != nil && !allowed(target) {
+		return Run{}, ErrPaused
+	}
+	selected, err := s.AutomaticTarget()
+	if err != nil {
+		return Run{}, err
+	}
+	if !selected.allows(target) {
+		return Run{}, ErrPaused
+	}
+	p, err := s.policy(target)
+	if err != nil {
+		return Run{}, err
+	}
+	if !p.Enabled && !p.CleanupEnabled {
+		return Run{}, ErrPaused
+	}
+	// Legacy timing needs the original deadline and any live account
+	// checkpoint. No parent is deciding settlement on this path.
+	prior, err := s.scheduleJournal(ctx, target)
+	if err != nil || !prior.FinishedAt.IsZero() && time.Now().Before(prior.NextInspectionAt) {
+		return prior, err
+	}
+	if prior.Code == "waiting_account" && prior.FinishedAt.IsZero() || prior.NeedsTransferRecovery() {
+		return s.ResumeRun(ctx, prior)
+	}
+	return s.run(ctx, Run{Target: target, Action: "auto-maintain", OperationID: newID(), PolicyRevision: p.Revision}, &selected)
 }
 func (s *Service) admit(t, id string) (func(), error) {
 	s.mu.Lock()
@@ -323,11 +572,27 @@ func (s *Service) current(ctx context.Context, run *Run, c Connection) error {
 	if e := ctx.Err(); e != nil {
 		return e
 	}
-	s.mu.Lock()
-	paused := s.closed || s.paused
-	s.mu.Unlock()
-	if paused {
+	if s.isPaused() {
 		return ErrPaused
+	}
+	if automaticAction(run.Action) || run.Action == "execute" {
+		selected, err := s.AutomaticTarget()
+		if err != nil {
+			return err
+		}
+		if run.Action == "execute" {
+			if selected.Revision != run.AutomaticTargetRevision {
+				return errAutomaticTargetChanged
+			}
+		} else if err := selected.check(run); err != nil {
+			return err
+		}
+		if err := maintenance.CheckTask(s.dataRoot); err != nil {
+			if errors.Is(err, maintenance.ErrPaused) {
+				return ErrPaused
+			}
+			return ErrStorage
+		}
 	}
 	if run.Action != "manual-upload" {
 		latest, err := s.policy(run.Target)
@@ -346,17 +611,46 @@ func (s *Service) current(ctx context.Context, run *Run, c Connection) error {
 }
 func (s *Service) Act(parent context.Context, t, action, id string, rev int64, configRev string) (Run, error) {
 	switch action {
-	case "execute", "preview", "observe", "cleanup", "cleanup-preview", "automatic", "auto-cleanup":
+	case "execute", "preview", "observe", "cleanup", "cleanup-preview", "automatic", "auto-cleanup", "auto-maintain":
 	default:
 		return Run{}, ErrPolicy
 	}
-	return s.run(parent, Run{Target: t, Action: action, OperationID: id, PolicyRevision: rev, ConfigRevision: configRev})
+	return s.run(parent, Run{Target: t, Action: action, OperationID: id, PolicyRevision: rev, ConfigRevision: configRev}, nil)
 }
 
-func (s *Service) run(parent context.Context, request Run) (Run, error) {
+type runAdmission uint8
+
+const (
+	resumeExisting runAdmission = iota
+	startOrRead
+)
+
+func (s *Service) run(parent context.Context, request Run, scheduledBy *AutomaticTarget) (Run, error) {
+	return s.processRun(parent, request, scheduledBy, startOrRead)
+}
+
+// New requests and resumptions share the same admission, deadline, shutdown,
+// maintenance and target lease. The journal is authoritative under that lease.
+func (s *Service) processRun(parent context.Context, request Run, scheduledBy *AutomaticTarget, mode runAdmission) (Run, error) {
 	t, action, id := request.Target, request.Action, request.OperationID
 	if !validTarget(t) || !ValidID(id) {
 		return Run{}, ErrPolicy
+	}
+	// Deny conflicts before touching connection material, before advertising
+	// activity and before any recovery of an interrupted automatic round.
+	if guard := s.deps.GuardAutomatic; guard != nil && automaticAction(action) {
+		release, err := guard(parent, t)
+		if err != nil {
+			return Run{}, ErrPaused
+		}
+		defer release()
+	}
+	if scheduledBy != nil {
+		c := s.deps.Connection(t)
+		if !c.Configured {
+			return Run{}, ErrConnection
+		}
+		request.ConfigRevision = c.Revision
 	}
 	done, e := s.admit(t, id)
 	if e != nil {
@@ -377,21 +671,91 @@ func (s *Service) run(parent context.Context, request Run) (Run, error) {
 		return Run{}, e
 	}
 	defer unlock()
-	var r Run
-	if e = read(s.runPath(t, id), &r); e == nil {
-		if r.Schema != 1 || r.OperationID != id || r.Target != t {
-			return Run{}, ErrStorage
-		}
+	r, e := s.loadControlRun(t, id)
+	if e == nil {
 		if r.Action != action || r.ConfigRevision != request.ConfigRevision || action != "manual-upload" && r.PolicyRevision != request.PolicyRevision ||
 			r.RemoteID != request.RemoteID || !r.SelectedAt.Equal(request.SelectedAt) || !slices.Equal(r.Selections, request.Selections) {
 			return Run{}, ErrRevision
 		}
-		if r.Code == "started" {
-			r = s.interrupted(r)
+		if mode == resumeExisting && (!r.At.Equal(request.At) || r.Scheduled != request.Scheduled || r.AutomaticTargetRevision != request.AutomaticTargetRevision) {
+			return Run{}, ErrRevision
 		}
-		return r, nil
-	} else if !errors.Is(e, os.ErrNotExist) {
+		interval, err := s.resumeInterval(&r)
+		if err != nil {
+			return r, err
+		}
+		if mode == resumeExisting && request.Code == "waiting_account" {
+			return s.continueAccount(ctx, r, request, interval)
+		}
+		if r.Code == "waiting_account" && r.FinishedAt.IsZero() {
+			return r, nil // Ordinary same-ID requests only observe an account wait.
+		}
+		return s.recoverExistingRun(ctx, r, interval)
+	}
+	if !errors.Is(e, os.ErrNotExist) {
 		return Run{}, e
+	}
+	if mode != startOrRead {
+		return Run{}, ErrStorage
+	}
+	return s.startRun(ctx, request, scheduledBy)
+}
+
+func (s *Service) recoverExistingRun(ctx context.Context, r Run, interval int) (Run, error) {
+	t, id := r.Target, r.OperationID
+	policyRecovery := r.FinishedAt.IsZero() && (r.Action == "execute" || r.Action == "automatic" || r.Action == "auto-maintain")
+	if policyRecovery {
+		release, err := s.lock(t, "operation/"+id)
+		if err != nil {
+			return r, err
+		}
+		defer release()
+		if r.NeedsTransferRecovery() {
+			return s.recoverTransferIntent(ctx, r)
+		}
+	}
+	if r.Code != "started" {
+		s.checkCompletionEvidence(ctx, &r)
+	} else if !policyRecovery {
+		r = s.interrupted(r)
+	}
+	if policyRecovery {
+		if err := s.checkInterruptedDelivery(ctx, &r); err != nil {
+			return r, err
+		}
+		finish, end := context.WithTimeout(context.Background(), 10*time.Second)
+		defer end()
+		return s.finishRun(finish, r, interval)
+	}
+	return r, nil
+}
+
+func (s *Service) startRun(ctx context.Context, request Run, scheduledBy *AutomaticTarget) (Run, error) {
+	t, action, id := request.Target, request.Action, request.OperationID
+	var r Run
+	var e error
+	var selected AutomaticTarget
+	if action == "execute" {
+		selected, e = s.AutomaticTarget()
+		if e != nil {
+			return r, e
+		}
+	}
+	if automaticAction(action) {
+		release, err := s.lock(t, "automatic-run")
+		if err != nil {
+			return r, err
+		}
+		defer release()
+		var endReads func()
+		ctx, selected, endReads, err = s.beginAutomaticRound(ctx, t)
+		if err != nil {
+			return r, err
+		}
+		defer endReads()
+		if scheduledBy != nil && *scheduledBy != selected {
+			return r, errAutomaticTargetChanged
+		}
 	}
 	p, e := s.policy(t)
 	if e != nil {
@@ -408,8 +772,14 @@ func (s *Service) run(parent context.Context, request Run) (Run, error) {
 	if c.Revision != request.ConfigRevision || action != "manual-upload" && p.Revision != request.PolicyRevision {
 		return r, ErrRevision
 	}
-	if action == "automatic" && !p.Enabled || (action == "auto-cleanup" || action == "cleanup") && !p.CleanupEnabled {
+	if action == "automatic" && !p.Enabled || (action == "auto-cleanup" || action == "cleanup") && !p.CleanupEnabled || action == "auto-maintain" && !p.Enabled && !p.CleanupEnabled {
 		return r, ErrPaused
+	}
+	if scheduledBy != nil {
+		previous, err := s.previousInspection(ctx, t, p.IntervalMinutes)
+		if err != nil || time.Now().Before(previous.NextInspectionAt) {
+			return previous, err
+		}
 	}
 	// The per-operation lease lets readers in other processes distinguish an
 	// active journal from a crashed owner without acquiring the target run lock.
@@ -419,6 +789,14 @@ func (s *Service) run(parent context.Context, request Run) (Run, error) {
 	}
 	defer releaseOperation()
 	r = Run{Schema: 1, OperationID: id, Target: t, Action: action, RemoteID: request.RemoteID, SelectedAt: request.SelectedAt, At: time.Now().UTC(), PolicyRevision: p.Revision, ConfigRevision: c.Revision, Code: "started"}
+	r.AutomaticTargetRevision = selected.Revision
+	r.Scheduled = scheduledBy != nil
+	if action == "auto-maintain" {
+		r.CleanupStage, r.ReplenishStage = automaticStage(p.CleanupEnabled), automaticStage(p.Enabled)
+		if r.Scheduled && p.CleanupEnabled {
+			r.CleanupStage.Code = "started"
+		}
+	}
 	if action == "manual-upload" {
 		r.Selections = slices.Clone(request.Selections)
 		r.Planned = len(r.Selections)
@@ -428,11 +806,16 @@ func (s *Service) run(parent context.Context, request Run) (Run, error) {
 		}
 	} else {
 		r.PolicySnapshot = &RunPolicy{
-			SourceScope:  p.SourceScope,
-			CountEnabled: p.CountEnabled, TargetCount: p.TargetCount,
+			SourcePreference: sourcePreference(p.SourcePreference),
+			SourceScope:      p.SourceScope,
+			CountEnabled:     p.CountEnabled, TargetCount: p.TargetCount,
 			QuotaEnabled: p.QuotaEnabled, ThresholdPercent: p.ThresholdPercent,
-			RoundLimit: p.RoundLimit, TotalLimit: p.TotalLimit,
+			AdvanceEnabled: p.AdvanceEnabled, LifetimeMinutes: p.LifetimeMinutes,
+			LeadMinutes: p.LeadMinutes, AdvancePercent: p.AdvancePercent,
+			IntervalMinutes: p.IntervalMinutes, RoundLimit: p.RoundLimit, TotalLimit: p.TotalLimit,
 			CooldownMinutes: p.CooldownMinutes, CleanupLimit: p.CleanupLimit,
+			CleanupEnabled: p.CleanupEnabled, CPACleanupMode: p.CPACleanupMode,
+			PreUploadReview: p.PreUploadReview,
 		}
 		if t == "sub2api" {
 			r.PolicySnapshot.GroupIDs = append([]int{}, c.Sub2APIUpload.GroupIDs...)
@@ -444,30 +827,32 @@ func (s *Service) run(parent context.Context, request Run) (Run, error) {
 	if e = commit(ctx, s.runPath(t, id), r); e != nil {
 		return r, e
 	}
-	r.Code = s.perform(ctx, t, p, c, &r)
-	r.FinishedAt = time.Now().UTC()
-	r.Remaining = max(0, r.Planned-r.Dispatched-r.CleanupDispatched)
+	if r.Scheduled {
+		// The pointer must be durable before cleanup or replenishment can write.
+		if e = commit(ctx, s.path(t, "scheduled-operation"), inspectionReference{id, p.IntervalMinutes}); e != nil {
+			return r, e
+		}
+	}
+	if action == "auto-maintain" {
+		r.Code = s.maintain(ctx, t, p, c, &r)
+	} else {
+		r.Code = s.perform(ctx, t, p, c, &r)
+	}
+	if action != "auto-maintain" {
+		r.Remaining = max(0, r.Planned-r.Dispatched-r.CleanupDispatched)
+	}
 	// Completing an already sent operation is local work even after cancellation.
 	finish, end := context.WithTimeout(context.Background(), 10*time.Second)
 	defer end()
-	if e = commit(finish, s.runPath(t, id), r); e != nil {
-		return r, e
-	}
-	if e = commit(finish, s.path(t, "last"), r); e != nil {
-		return r, e
-	}
-	if s.deps.Completed != nil {
-		s.deps.Completed(r)
-	}
-	return r, nil
+	return s.finishRun(finish, r, p.IntervalMinutes)
 }
 
 func managementRefused(code string) bool {
-	return code == "management_unauthorized" || code == "management_forbidden" || code == "management_locked" || code == "management_denied"
+	return inventory.ManagementRejected(code)
 }
 
 func uploadRefused(code string) bool {
-	return managementRefused(code) || code == "upload_bad_request" || code == "upload_unprocessable" || code == "upload_rate_limited" || code == "upload_rejected"
+	return inventory.UploadRejected(code)
 }
 
 func obsoleteSub2Scope(code string) bool {
@@ -480,8 +865,28 @@ func httpStatus(err error) int {
 	}
 	return 0
 }
+
+const qualityProbePaymentRequired = "quality_probe_http_402"
+const cpaFilenameConflict = "cpa_filename_conflict"
+
 func code(e error) string {
+	var observation conditionUnavailable
+	if errors.As(e, &observation) {
+		return string(observation)
+	}
 	switch {
+	case errors.Is(e, accountquality.ErrSettingsUnavailable), errors.Is(e, accountquality.ErrPersistence), errors.Is(e, accountquality.ErrPersistenceUncertain):
+		return "quality_settings_unavailable"
+	case errors.Is(e, accountquality.ErrSuperseded):
+		return "revision_changed"
+	case errors.Is(e, accountquality.ErrInventoryProbePaymentRequired):
+		return qualityProbePaymentRequired
+	case errors.Is(e, accountquality.ErrUploadBlocked):
+		return "quality_gate_blocked"
+	case errors.Is(e, errAdvanceNextCycle):
+		return "advance_next_cycle"
+	case errors.Is(e, errAdvanceState):
+		return "advance_state_unavailable"
 	case errors.Is(e, remote.ErrManagementLocked):
 		return "management_locked"
 	case errors.Is(e, remote.ErrManagementUnauthorized):
@@ -500,12 +905,22 @@ func code(e error) string {
 		return "upload_rejected"
 	case errors.Is(e, remote.ErrIncompatible):
 		return "incompatible_material"
+	case errors.Is(e, errAutomaticTargetChanged):
+		return "automatic_target_changed"
+	case errors.Is(e, ErrAutomaticTargetUnreadable):
+		return "automatic_target_unreadable"
 	case errors.Is(e, ErrPaused), errors.Is(e, context.Canceled):
 		return "paused"
+	case errors.Is(e, context.DeadlineExceeded):
+		return "run_timeout"
 	case errors.Is(e, ErrRevision):
 		return "revision_changed"
+	case errors.Is(e, ErrPolicyUnreadable):
+		return "policy_unreadable"
 	case errors.Is(e, errTotalLimit):
 		return "total_limit"
+	case errors.Is(e, errSameQuotaReading):
+		return "saved_waiting_quota_reading"
 	case errors.Is(e, inventory.ErrNotFound):
 		return "inventory_not_found"
 	case errors.Is(e, inventory.ErrEmpty):
@@ -526,47 +941,114 @@ func code(e error) string {
 		return "project_upload_scope_unconfirmed"
 	case errors.Is(e, remote.ErrIncomplete):
 		return "range_incomplete"
+	case errors.Is(e, remote.ErrCPAFilenameConflict):
+		return cpaFilenameConflict
 	case errors.Is(e, remote.ErrConflict):
 		return "identity_conflict"
 	case errors.Is(e, ErrStorage), errors.Is(e, inventory.ErrUncertain):
 		return "local_commit_pending"
+	case errors.Is(e, errAccountGuardBlocked), errors.Is(e, ErrAccountNotStarted):
+		return "account_guard_blocked"
 	case errors.Is(e, remote.ErrUnsent):
 		return "upload_unsent"
 	default:
 		return "observation_failed"
 	}
 }
+
+// Receipt-only callers never plan against the unrelated local inventory.
 func (s *Service) observe(ctx context.Context, t string, p Policy, c Connection, r *Run) (Summary, []inventory.Item, error) {
-	if p.SourceScope == SourceProject {
-		ctx = remote.WithProjectSources(ctx)
+	observation, stock, err := s.observeStock(ctx, t, p, c, r)
+	return observation, stock.Activity, err
+}
+
+func (s *Service) observeStock(ctx context.Context, t string, p Policy, c Connection, r *Run) (Summary, inventory.TargetStock, error) {
+	scheduled := automaticAction(r.Action)
+	reviewing := r.ReviewProgress != nil
+	if scheduled || reviewing {
+		if err := s.current(ctx, r, c); err != nil {
+			return Summary{}, inventory.TargetStock{}, err
+		}
 	}
-	obs, e := c.Adapter.Observe(ctx)
-	var items []inventory.Item
+	readCtx := inspectionContext(ctx)
+	if t == "cpa" && p.CPACleanupMode == CPACleanupUpstream {
+		switch r.Action {
+		case "cleanup", "auto-cleanup", "cleanup-preview":
+			readCtx = remote.WithCPAUpstreamCleanup(readCtx)
+		case "auto-maintain":
+			if r.CleanupStage != nil && r.CleanupStage.Code == "started" {
+				readCtx = remote.WithCPAUpstreamCleanup(readCtx)
+			}
+		}
+	}
+	readCtx = r.observationContext(readCtx, p)
+	obs, e := remote.ObserveSnapshot(readCtx, c.Adapter)
+	if scheduled || reviewing {
+		if err := s.current(ctx, r, c); err != nil {
+			return Summary{}, inventory.TargetStock{}, err
+		}
+	}
+	var stock inventory.TargetStock
 	var inventoryErr error
+	evidence := sourceEvidence{markers: obs.CPAAdvanceDigests}
 	if e == nil && obs.Complete {
-		// A selected remote account needs local evidence only when the
-		// operator limits membership to this project's uploads.
-		if r.Action != "delete-account" || p.SourceScope == SourceProject {
-			items, inventoryErr = s.repo.Snapshot(ctx)
+		if p.SourceScope == SourceProject || r.Action != "manual-upload" && r.Action != "delete-account" {
+			stock, inventoryErr = s.repo.TargetStock(ctx, t, c.BaseURL)
+			evidence.items = stock.Activity
 		}
 		if p.SourceScope == SourceProject {
 			if inventoryErr != nil {
 				obs, e = remote.Observation{ObservedAt: obs.ObservedAt}, ErrProjectUploads
 			} else {
-				obs, e = s.scopeObservation(ctx, t, p, c, obs, items)
+				obs, e = s.scopeProjectRows(ctx, t, c, obs, &evidence)
+			}
+		}
+		if e == nil && r.Action == "manual-upload" {
+			stock = inventory.TargetStock{}
+			for _, row := range r.Results {
+				if row.State != "accepted" {
+					continue
+				}
+				item, err := s.repo.Get(ctx, row.ID)
+				if err != nil {
+					r.InspectionCode = code(err)
+				} else if item.OperationID == row.OperationID {
+					stock.Activity = append(stock.Activity, item)
+				}
 			}
 		}
 	} else if p.SourceScope == SourceProject {
 		// An incomplete listing has no verified source membership.
 		obs = remote.Observation{ObservedAt: obs.ObservedAt}
 	}
-	v := Evaluate(p, obs, time.Now())
+	// ObserveSnapshot owns the complete rows, including after project scoping.
+	v := evaluate(p, obs, time.Now(), true)
+	if e == nil && inventoryErr == nil && p.AdvanceEnabled && r.Action != "manual-upload" && r.Action != "delete-account" {
+		plan, err := s.evaluateAdvance(ctx, t, p, c, &v, evidence, time.Now())
+		if err == nil && !reviewing && r.Action != "preview" && r.Action != "cleanup-preview" && plan != nil && plan.dirty {
+			if admission := s.current(ctx, r, c); admission != nil {
+				return v, inventory.TargetStock{}, admission
+			}
+			err = s.checkpointAdvance(ctx, t, c, plan)
+		}
+		if err != nil {
+			r.InspectionCode = "advance_state_unavailable"
+			v.AdvanceLow, v.Advance.Remaining, v.Advance.Reason = false, 0, "advance_state_unavailable"
+			if !v.CountLow && !v.QuotaLow {
+				v.Reason = "advance_state_unavailable"
+			}
+		}
+		if r.Action == "preview" && v.AdvanceLow && !v.CountLow && !v.QuotaLow && plan != nil && r.AdvanceBatch == nil {
+			snapshot := plan.state.Batch.AdvanceBatch
+			r.AdvanceBatch = &snapshot
+		}
+	}
 	if e != nil {
 		r.HTTPStatus = httpStatus(e)
 		v.Complete = false
 		v.CountComplete = false
 		v.QuotaComplete = false
-		v.CountLow, v.QuotaLow = false, false
+		v.CountLow, v.QuotaLow, v.AdvanceLow = false, false, false
 		v.Reason = code(e)
 	}
 	if !v.Complete && e == nil {
@@ -575,12 +1057,11 @@ func (s *Service) observe(ctx context.Context, t string, p Policy, c Connection,
 	if v.At.IsZero() {
 		v.At = time.Now().UTC()
 	}
-	schema := 1
-	if t == "sub2api" {
-		schema = 2
-	}
-	if err := commit(ctx, s.path(t, "observation"), storedObservation{Schema: schema, Revision: c.Revision, Summary: v}); err != nil {
-		return v, nil, err
+	if !reviewing {
+		snapshot := newStoredObservation(t, c.Revision, v, obs.CPAAdvanceDigests)
+		if err := commit(ctx, s.path(t, "observation"), snapshot); err != nil {
+			return v, inventory.TargetStock{}, err
+		}
 	}
 	compact := v
 	compact.Records = nil
@@ -589,148 +1070,67 @@ func (s *Service) observe(ctx context.Context, t string, p Policy, c Connection,
 	}
 	r.Observation = &compact
 	if e == nil && inventoryErr != nil {
-		e = inventory.ErrUnavailable
+		if r.Action == "observe" && p.SourceScope != SourceProject {
+			r.InspectionCode = "inventory_unavailable"
+		} else {
+			e = inventory.ErrUnavailable
+		}
 	}
-	if e == nil && (r.Action == "automatic" || r.Action == "auto-cleanup") {
+	if e == nil && stock.Len() > 0 && !reviewing {
 		if e = s.current(ctx, r, c); e == nil {
-			if err := s.recordAutoInspections(ctx, t, c, items, v); err != nil {
+			if err := s.recordInspections(ctx, t, c, stock.Activity, v, scheduled); err != nil {
 				r.InspectionCode = "inspection_write_failed"
 			}
 		}
 	}
-	return v, items, e
+	return v, stock, e
 }
+
+// perform selects a single operation. Only the replenishment path may
+// coordinate both sources. A read-only observation may repair existing local
+// receipts without claiming the operation or creating a new delivery.
 func (s *Service) perform(ctx context.Context, t string, p Policy, c Connection, r *Run) string {
-	if r.Action == "manual-upload" {
+	switch r.Action {
+	case "manual-upload":
 		return s.uploadSelected(ctx, t, p, c, r)
-	}
-	if r.Action == "delete-account" {
+	case "delete-account":
 		return s.deleteSelectedAccount(ctx, p, c, r)
+	case "preview", "execute", "automatic", "auto-maintain":
+		return s.replenishRound(ctx, r, p, c, nil)
+	case "cleanup", "auto-cleanup", "cleanup-preview":
+		if t == "sub2api" {
+			return s.cleanupSub2Accounts(ctx, p, c, r)
+		}
+	case "observe":
+	default:
+		return "paused"
 	}
-	o, rows, e := s.observe(ctx, t, p, c, r)
-	if e != nil {
-		return code(e)
+	o, items, err := s.observe(ctx, t, p, c, r)
+	if err != nil {
+		return code(err)
 	}
-	preview := r.Action == "preview" || r.Action == "cleanup-preview"
-	pending, e := s.reconcile(ctx, t, c, rows, o, preview)
-	if e != nil {
-		return code(e)
-	}
-	r.Pending = pending
 	if r.Action == "observe" {
+		if _, err := s.reviewCurrentReceipts(ctx, t, c, items, o, false, r); err != nil {
+			r.InspectionCode = code(err)
+			if errors.Is(err, errAutomaticTargetChanged) {
+				return r.InspectionCode
+			}
+		}
 		return o.Reason
 	}
-	if r.Action == "cleanup" || r.Action == "auto-cleanup" || r.Action == "cleanup-preview" {
-		return s.cleanup(ctx, t, p, c, rows, o, r, preview)
+	preview := r.Action == "cleanup-preview"
+	r.Pending, err = s.reconcile(ctx, t, c, items, o, preview, r)
+	if err != nil {
+		r.HTTPStatus = httpStatus(err)
+		return code(err)
 	}
-	r.Trigger = o.Reason
-	if pending > 0 {
-		return "verification_pending"
-	}
-	for step := 0; o.CountLow || o.QuotaLow; step++ {
-		if step >= p.RoundLimit {
-			return "round_limit"
-		}
-		if len(o.Records) >= p.TotalLimit {
-			return "total_limit"
-		}
-		if step == 0 && p.CooldownMinutes > 0 {
-			var last time.Time
-			e := read(s.path(t, "dispatch-time"), &last)
-			if e != nil && !errors.Is(e, os.ErrNotExist) {
-				return code(e)
-			}
-			if time.Since(last) < time.Duration(p.CooldownMinutes)*time.Minute {
-				return "cooldown"
-			}
-		}
-		need := 1
-		if o.CountLow {
-			need = max(need, p.TargetCount-o.policyCount())
-		}
-		limit := min(need, p.RoundLimit-step, p.TotalLimit-len(o.Records))
-		if preview {
-			if !s.repo.Available() {
-				return "inventory_unavailable"
-			}
-			r.Planned = previewCount(t, p, rows, o, limit)
-			if r.Planned < limit {
-				r.StockShortfall = summarizeStock(rows)
-			}
-			switch {
-			case r.Planned == 0:
-				return "inventory_empty"
-			case r.Planned < limit:
-				return "inventory_limited"
-			default:
-				return "plan_ready"
-			}
-		}
-		r.Planned = max(r.Planned, r.Dispatched+limit)
-		if e := s.current(ctx, r, c); e != nil {
-			return code(e)
-		}
-		i, err := s.repo.Claim(ctx, t, c.BaseURL, c.Version, p.Revision, newID(), p.RefreshEnabled)
-		if err != nil {
-			if errors.Is(err, inventory.ErrEmpty) {
-				r.StockShortfall = summarizeStock(rows)
-			}
-			return code(err)
-		}
-		result := s.dispatch(ctx, t, p, c, o, r, i)
-		if result != "" {
-			return result
-		}
-		o, rows, e = s.observe(ctx, t, p, c, r)
-		if e != nil {
-			return code(e)
-		}
-		r.Pending, e = s.reconcile(ctx, t, c, rows, o, false)
-		if e != nil {
-			return code(e)
-		}
-		if r.Pending > 0 {
-			return "verification_pending"
-		}
-	}
-	return o.Reason
+	return s.cleanup(ctx, t, p, c, items, o, r, preview)
 }
 
-func summarizeStock(items []inventory.Item) *StockShortfall {
+func summarizeStock(items inventory.TargetStock) *StockShortfall {
 	stock := &StockShortfall{}
-	for _, item := range items {
-		if !item.RemovedAt.IsZero() {
-			continue
-		}
-		stock.Total++
-		switch item.State {
-		case "pending":
-			stock.Pending++
-		case "paused":
-			stock.Paused++
-		}
-	}
+	stock.Total, stock.Pending, stock.Paused = items.Counts()
 	return stock
-}
-
-func previewCount(t string, p Policy, items []inventory.Item, o Summary, limit int) int {
-	emails := make(map[string]bool, len(o.Records))
-	identities := make(map[[2]string]bool, len(o.Records))
-	for _, rr := range o.Records {
-		emails[strings.ToLower(rr.Email)] = true
-		identities[[2]string{rr.UserID, rr.AccountID}] = true
-	}
-	now := time.Now()
-	count := 0
-	for _, item := range items {
-		if item.CanPlan(t, p.RefreshEnabled, now) && !emails[strings.ToLower(item.Email)] && !identities[[2]string{item.UserID, item.Workspace}] {
-			count++
-			if count == limit {
-				break
-			}
-		}
-	}
-	return count
 }
 
 // Numeric versions in inventory events are derived from the same immutable
@@ -747,7 +1147,7 @@ func Version(revision string) int64 {
 // to repeat a request for a one-use grant or for a possibly delivered change.
 func (s *Service) Recover(ctx context.Context, i inventory.Item) (inventory.Item, error) {
 	if i.State == "save_pending" {
-		return s.repo.ConfirmImport(ctx, i.ID)
+		return s.repo.ConfirmImport(ctx, i.ID, i.Revision)
 	}
 	if !validTarget(i.Target) {
 		return inventory.Item{}, inventory.ErrConflict
@@ -758,9 +1158,13 @@ func (s *Service) Recover(ctx context.Context, i inventory.Item) (inventory.Item
 	}
 	defer unlock()
 	checked, e := s.repo.Get(ctx, i.ID)
-	if e != nil || checked.Revision != i.Revision {
+	if e != nil {
+		return inventory.Item{}, e
+	}
+	if checked.Revision != i.Revision {
 		return inventory.Item{}, inventory.ErrConflict
 	}
+	i = checked
 	switch i.State {
 	case "claimed":
 		return s.transition(i, inventory.Update{State: "available", Code: "claim_recovered"})
@@ -768,6 +1172,17 @@ func (s *Service) Recover(ctx context.Context, i inventory.Item) (inventory.Item
 		next, err := s.repo.RecoverReceipt(ctx, i.ID, i.OperationID)
 		if !errors.Is(err, inventory.ErrNotFound) {
 			return next, err
+		}
+		if i.State == "dispatching" || i.State == "upload_unknown" {
+			next, err = s.recoverRunResponse(ctx, i)
+			if !errors.Is(err, inventory.ErrNotFound) {
+				return next, err
+			}
+		} else if i.State == "deleting" || i.State == "delete_unknown" {
+			next, err = s.recoverCPACleanupResponse(ctx, i)
+			if !errors.Is(err, inventory.ErrNotFound) {
+				return next, err
+			}
 		}
 		// Holding the original target lease proves the writer has stopped.
 		// Without a durable receipt, retain the intent as an unknown result.

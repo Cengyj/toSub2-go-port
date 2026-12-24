@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"sort"
 	"strings"
@@ -18,11 +19,9 @@ type accountSplit struct{ segments, separators []string }
 // All patterns are fixed protocol grammar, never supplied by imported text.
 // Compile once: account candidates repeatedly inspect overlapping spans.
 var (
-	accountHyphens       = regexp.MustCompile(`-+`)
-	accountTOTPGroup     = regexp.MustCompile(`(?i)^[A-Z2-7=]{4,8}$`)
-	accountMailForm      = regexp.MustCompile(`(?:^|&)[^=&\s]+=[^&]*(?:&|$)`)
-	accountPercentEscape = regexp.MustCompile(`%[0-9a-fA-F]{2}`)
-	accountDelimiters    = []struct {
+	accountHyphens    = regexp.MustCompile(`-+`)
+	accountTOTPGroup  = regexp.MustCompile(`(?i)^[A-Z2-7=]{4,8}$`)
+	accountDelimiters = []struct {
 		name     string
 		pattern  *regexp.Regexp
 		priority int
@@ -75,7 +74,15 @@ func splitHyphens(line string, width int) accountSplit {
 	var positions [][2]int
 	for _, m := range accountHyphens.FindAllStringIndex(line, -1) {
 		n := m[1] - m[0]
-		if n == width || (width == 0 && (n == 3 || n == 4)) {
+		// In email----password----TOTP, a single literal hyphen can touch
+		// either separator. Anchor the split to the email and the final factor.
+		if width == 4 && n == 5 && isEmail(line[:m[0]]) && !isTOTPSecret(line[m[1]:]) {
+			positions = append(positions, [2]int{m[0], m[0] + 4})
+		} else if width == 4 && n == 5 && len(positions) == 1 && isTOTPSecret(line[m[1]:]) {
+			positions = append(positions, [2]int{m[1] - 4, m[1]})
+		} else if width == 4 && n == 9 && isEmail(line[:m[0]]) && isTOTPSecret(line[m[1]:]) {
+			positions = append(positions, [2]int{m[0], m[0] + 4}, [2]int{m[1] - 4, m[1]})
+		} else if n == width || (width == 0 && (n == 3 || n == 4)) {
 			positions = append(positions, [2]int{m[0], m[1]})
 		} else if (width > 0 && n == width*2) || (width == 0 && n >= 6 && n <= 8) {
 			a := width
@@ -105,7 +112,9 @@ func candidateSignature(c parseCandidate) string {
 	return string(b)
 }
 func smartAccount(line string) (createRequest, error) {
-	if isEmail(line) {
+	// A dotted password can make the complete row look like an email address.
+	prefix, _, separated := strings.Cut(line, "----")
+	if isEmail(line) && !(separated && isEmail(prefix)) {
 		return createRequest{Email: strings.TrimSpace(line), Input: map[string]any{}}, nil
 	}
 	candidates := []parseCandidate{}
@@ -139,9 +148,11 @@ func smartAccount(line string) (createRequest, error) {
 			return createRequest{}, fmt.Errorf("字段分隔方式存在歧义，请使用 ---- 分隔")
 		}
 	}
-	if password, _ := best.entry.Input["password"].(string); password != "" {
+	// Only trim for delimiter detection. Preserve outer whitespace in the result.
+	password, _ := best.entry.Input["password"].(string)
+	if trimmed := strings.TrimSpace(password); trimmed != "" {
 		for _, pattern := range accountPasswordDelimiters {
-			s := splitPattern(password, pattern)
+			s := splitPattern(trimmed, pattern)
 			if len(s.separators) > 0 {
 				for _, part := range s.segments {
 					if isHTTPURL(strings.TrimSpace(part)) || isTOTPSecret(part) {
@@ -329,6 +340,9 @@ func parseAccountSplit(s accountSplit, name string, priority int) parseCandidate
 	}
 	if len(urls) > 0 {
 		in["mailApiUrl"] = values[urls[0]]
+	} else {
+		// Clear a previous POST method along with the replaced mailbox body.
+		in["mailRequestMethod"] = ""
 	}
 	if totp != "" {
 		in["totpSecret"] = strings.ToUpper(strings.Join(strings.Fields(strings.ReplaceAll(totp, "=", "")), ""))
@@ -340,21 +354,43 @@ func parseAccountSplit(s accountSplit, name string, priority int) parseCandidate
 	}
 	return parseCandidate{entry: createRequest{Email: email.value, Input: in}, score: score, recognized: recognized}
 }
+
+// A percent escape or an equals sign alone is common in passwords. Recognize
+// only complete structured bodies, inspecting decoded copies, never rewriting input.
+func structuredMailBody(s string) bool {
+	s = strings.TrimSpace(s)
+	if strings.HasPrefix(s, "{") || strings.HasPrefix(s, "[") {
+		return json.Valid([]byte(s))
+	}
+	if !strings.Contains(s, "=") {
+		return false
+	}
+	mailbox := false
+	for field := range strings.SplitSeq(s, "&") {
+		key, value, ok := strings.Cut(field, "=")
+		if !ok || key == "" || strings.ContainsAny(key, " \t\r\n") {
+			return false
+		}
+		switch strings.ToLower(key) {
+		case "mailbox", "mailbox_id":
+			mailbox = mailbox || value != ""
+		}
+	}
+	return mailbox
+}
+
 func encodedMailBody(v string) bool {
 	s := strings.TrimSpace(v)
-	if (strings.HasPrefix(s, "{") || strings.HasPrefix(s, "[")) && json.Valid([]byte(s)) {
+	if structuredMailBody(s) {
 		return true
 	}
-	form := accountMailForm
-	if form.MatchString(s) || accountPercentEscape.MatchString(s) {
-		return true
+	if strings.Contains(s, "%") {
+		decoded, err := url.QueryUnescape(s)
+		return err == nil && structuredMailBody(decoded)
 	}
 	for _, encoding := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
 		if b, err := encoding.DecodeString(s); err == nil {
-			v := strings.TrimSpace(string(b))
-			if strings.HasPrefix(v, "{") || strings.HasPrefix(v, "[") || form.MatchString(v) {
-				return true
-			}
+			return structuredMailBody(string(b))
 		}
 	}
 	return false
@@ -385,7 +421,7 @@ func mailboxTOTPField(value string) bool {
 	return isTOTPSecret(value) && !strings.Contains(strings.TrimRight(strings.TrimSpace(value), "="), "=")
 }
 
-func postMailAccount(line string) (createRequest, error) {
+func postMailAccount(line string, explicit bool) (createRequest, error) {
 	fields := strings.Split(line, "----")
 	email := ""
 	remaining := []string{}
@@ -428,6 +464,9 @@ func postMailAccount(line string) (createRequest, error) {
 		if encodedMailBody(v) {
 			matches = append(matches, i)
 		}
+	}
+	if len(matches) > 1 && !explicit {
+		return createRequest{}, fmt.Errorf("多个字段疑似收码请求体，请指定文本格式")
 	}
 	if len(matches) == 1 {
 		bodyIndex = matches[0]
@@ -473,7 +512,7 @@ func parseBatchEntriesAt(raw, operation string, common map[string]any, format st
 			return nil, fmt.Errorf("第%d行%s", index+1, err.Error())
 		}
 		if postBody && !isEmail(strings.TrimSpace(line)) {
-			entry, err = postMailAccount(line)
+			entry, err = postMailAccount(line, format == "mail-post")
 			if err == nil {
 				entry.Input["mailApiUrl"] = ""
 				entry.Input["mailRequestMethod"] = http.MethodPost
@@ -522,6 +561,11 @@ func accountExpirySuffix(line string, postBody bool, zone string, now time.Time)
 	}
 	last := strings.TrimSpace(fields[len(fields)-1])
 	prior := strings.TrimSpace(fields[len(fields)-2])
+	// Split consumes the first four hyphens, leaving a password's trailing
+	// hyphen on the factor. Only adjust the date check, never the original row.
+	if !postBody && len(fields) == 4 && isEmail(strings.TrimSpace(fields[0])) {
+		prior = strings.TrimPrefix(prior, "-")
+	}
 	emptyTOTP := len(fields) == 4 && prior == "" && isEmail(strings.TrimSpace(fields[0]))
 	if !postBody && len(fields) == 4 && isEmail(strings.TrimSpace(fields[0])) && expirySuffixShape.MatchString(last) && !isTOTPSecret(prior) && !emptyTOTP {
 		return "", "", fmt.Errorf("到期时间前的 2FA 密钥无效；无密钥时请保留空字段")

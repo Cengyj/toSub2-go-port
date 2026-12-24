@@ -1,0 +1,21 @@
+=== RUN   TestRunHistoryCapacityMatrix
+=== RUN   TestRunHistoryCapacityMatrix/one
+    run_matrix_test.go:90: matrix scope=one files=16383 key=all pages=169 rows=16383
+    run_matrix_test.go:90: matrix scope=one files=16383 key=owner pages=6 rows=84
+    run_matrix_test.go:90: matrix scope=one files=16383 key=mention pages=2 rows=0
+    run_matrix_test.go:90: matrix scope=one files=16384 key=all pages=169 rows=16384
+    run_matrix_test.go:90: matrix scope=one files=16384 key=owner pages=6 rows=84
+    run_matrix_test.go:90: matrix scope=one files=16384 key=mention pages=2 rows=0
+    run_matrix_test.go:90: matrix scope=one files=16385 key=all pages=169 rows=16385
+    run_matrix_test.go:90: matrix scope=one files=16385 key=owner pages=6 rows=84
+    run_matrix_test.go:90: matrix scope=one files=16385 key=mention pages=2 rows=0
+    run_matrix_test.go:90: matrix scope=one files=32768 key=all pages=333 rows=32768
+    run_matrix_test.go:90: matrix scope=one files=32768 key=owner pages=7 rows=169
+    run_matrix_test.go:90: matrix scope=one files=32768 key=mention pages=2 rows=0
+    run_matrix_test.go:90: matrix scope=one files=65537 key=all pages=661 rows=65537
+    run_matrix_test.go:90: matrix scope=one files=65537 key=owner pages=9 rows=339
+    run_matrix_test.go:90: matrix scope=one files=65537 key=mention pages=2 rows=0
+--- PASS: TestRunHistoryCapacityMatrix (78.86s)
+    --- PASS: TestRunHistoryCapacityMatrix/one (78.86s)
+PASS
+ok  	tosub2-go-port/internal/replenish	79.229s

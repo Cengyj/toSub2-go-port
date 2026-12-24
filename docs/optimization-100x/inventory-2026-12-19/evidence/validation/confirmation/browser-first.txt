@@ -1,0 +1,22 @@
+before
+    frontend_inventory_policy_browser_test.go:22: inventory behavior: one confirmed result hid another pending receipt on direct execution
+--- FAIL: TestFrontendInventoryPolicyInBrowser (1.09s)
+    --- FAIL: TestFrontendInventoryPolicyInBrowser/1280/white (1.05s)
+pending
+    frontend_inventory_policy_browser_test.go:22: inventory behavior: a completed readback was still described as another target check
+--- FAIL: TestFrontendInventoryPolicyInBrowser (0.91s)
+    --- FAIL: TestFrontendInventoryPolicyInBrowser/1280/white (0.87s)
+checked
+    frontend_inventory_policy_browser_test.go:22: inventory behavior: a waiting inspection claimed to be running or lost its history link
+--- FAIL: TestFrontendInventoryPolicyInBrowser (0.94s)
+    --- FAIL: TestFrontendInventoryPolicyInBrowser/1280/white (0.91s)
+after
+    frontend_inventory_policy_browser_test.go:22: inventory behavior: unavailable readback did not focus the safe retry
+    frontend_inventory_policy_browser_test.go:22: inventory behavior: unavailable readback did not focus the safe retry
+    frontend_inventory_policy_browser_test.go:22: inventory behavior: unavailable readback did not focus the safe retry
+    frontend_inventory_policy_browser_test.go:22: inventory behavior: unavailable readback did not focus the safe retry
+--- FAIL: TestFrontendInventoryPolicyInBrowser (8.36s)
+    --- FAIL: TestFrontendInventoryPolicyInBrowser/1440/light (1.26s)
+    --- FAIL: TestFrontendInventoryPolicyInBrowser/1280/white (1.24s)
+    --- FAIL: TestFrontendInventoryPolicyInBrowser/390/dark (1.29s)
+    --- FAIL: TestFrontendInventoryPolicyInBrowser/320/light (1.22s)

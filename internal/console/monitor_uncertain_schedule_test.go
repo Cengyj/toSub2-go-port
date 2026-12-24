@@ -16,6 +16,13 @@ import (
 func TestMonitorUncertainEnableWakesExistingSchedule(t *testing.T) {
 	t.Setenv("SUB2API_MONITOR_INTERVAL_MS", "3600000")
 	srv, _ := newMonitorTestServer(t)
+	// This test isolates the historical nil-gate engine's visible-but-
+	// uncertain read-only configuration behavior. The unified authority
+	// deliberately pauses an uncertain connection and is tested separately.
+	if err := srv.poolPipeline.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	srv.poolPipeline = nil
 	var reads, writes atomic.Int32
 	checked := make(chan struct{}, 8)
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

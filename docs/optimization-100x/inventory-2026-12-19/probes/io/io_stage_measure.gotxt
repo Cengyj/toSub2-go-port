@@ -1,0 +1,50 @@
+// The common harness provides auditInt, auditSize, auditSamples and auditWant.
+func auditMeasure(t *testing.T, name string, size int, fn func(int) int64) {
+	if !auditWant(name) {
+		return
+	}
+	if size != auditSize(t) {
+		t.Fatal("fixture size changed")
+	}
+	samples := make([]int64, auditSamples(t))
+	privatefile.AuditTimingBegin()
+	var elapsed int64
+	for i := range samples {
+		start := time.Now()
+		fn(i)
+		samples[i] = time.Since(start).Nanoseconds()
+		elapsed += samples[i]
+	}
+	stages := privatefile.AuditTimingEnd()
+	expected := int64(size * len(samples))
+	if name == "write.fresh" {
+		expected = int64((6*size + 2) * len(samples))
+	}
+	for _, key := range []string{"write", "ensure_chain", "ensure_parent", "create_temp", "write_payload", "file_sync", "close_file", "rename", "leaf_sync", "ancestor.00"} {
+		if stages[key].Calls != expected || stages[key].Errors != 0 {
+			t.Fatal("unexpected stage", key, stages[key].Calls, expected)
+		}
+	}
+	var ancestor privatefile.AuditStage
+	for key, v := range stages {
+		if v.Errors != 0 {
+			t.Fatal("unexpected stage error", key)
+		}
+		if strings.HasPrefix(key, "ancestor.") {
+			ancestor.Calls += v.Calls
+			ancestor.NS += v.NS
+		}
+	}
+	if stages["directory_sync_only"].Calls != ancestor.Calls+stages["leaf_sync"].Calls {
+		t.Fatal("unpaired directory sync")
+	}
+	if stages["ensure_chain"].NS < ancestor.NS+stages["ensure_parent"].NS || stages["write"].NS > elapsed {
+		t.Fatal("unexpected nested duration")
+	}
+	stages["ancestor_total"] = ancestor
+	data, err := json.Marshal(map[string]any{"mode": "durable-stage-timing", "case": name, "size": size, "samples": len(samples), "ns": samples, "elapsed_ns": elapsed, "stages": stages})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Println("AUDITIO", string(data))
+}

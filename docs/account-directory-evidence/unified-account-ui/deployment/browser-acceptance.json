@@ -1,0 +1,34 @@
+{
+  "checkedAt": "2026-12-22T17:22:43.608160+00:00",
+  "url": "http://127.0.0.1:4399/#accounts",
+  "browser": "in-app browser",
+  "credentialRows": 3,
+  "accountRows": 2,
+  "navigationCount": 5,
+  "statisticsTotal": 5,
+  "sameAccountTable": true,
+  "sharedRowActions": [
+    "重登授权",
+    "重置 2FA",
+    "删除",
+    "上传",
+    "日志",
+    "更多"
+  ],
+  "credentialAccountActionsDisabled": true,
+  "credentialOperationType": "—",
+  "sharedBatchToolbar": true,
+  "separateProbeToolbarAbsent": true,
+  "probeActionsAndSettingsInsideMore": true,
+  "singleImportDialogTitle": "批量导入",
+  "importFormatsObserved": [
+    "自动识别",
+    "账号密码格式",
+    "指定 POST 收码请求体",
+    "凭证 JSON 文件"
+  ],
+  "formatSwitchAndCloseVerified": true,
+  "visualRowLayoutVerified": true,
+  "writesDuringBrowserAcceptance": false,
+  "notes": "Read-only page acceptance and local draft switching; no production imports, uploads, logins, deletions or policy save. Temporary verification tab closed."
+}

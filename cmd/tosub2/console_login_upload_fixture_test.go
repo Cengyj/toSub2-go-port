@@ -22,7 +22,7 @@ import (
 
 // The authentication side is the real HTTP/Sentinel/OAuth fixture. This adds
 // the actual console import/input/download/upload consumers around its runner.
-func runConsoleLoginUploadFixture(t *testing.T, cfg config.Config, manager *jobs.Manager, runner jobs.Runner, vault credentials.Store, email string) {
+func runConsoleLoginUploadFixture(t *testing.T, cfg config.Config, manager *jobs.Manager, runner jobs.Runner, vault credentials.Store, email string, cancelAtEmail bool) {
 	t.Helper()
 	t.Setenv("SUB2API_BASE_URL", "")
 	t.Setenv("SUB2API_ADMIN_API_KEY", "")
@@ -65,7 +65,12 @@ func runConsoleLoginUploadFixture(t *testing.T, cfg config.Config, manager *jobs
 		}
 		return data
 	}
-	request("POST", "/api/jobs/batch", map[string]any{"text": email}, 201)
+	const fixturePassword, fixtureSeed = "Fixture!ee37807713575c5eaaa6fe152ee3376c", "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+	line := email
+	if cancelAtEmail {
+		line += "----" + fixturePassword + "----" + fixtureSeed
+	}
+	request("POST", "/api/jobs/batch", map[string]any{"text": line}, 201)
 	list := manager.List()
 	if len(list) != 1 || list[0].Status != "imported" {
 		t.Fatal("HTTP import started authentication")
@@ -82,6 +87,36 @@ func runConsoleLoginUploadFixture(t *testing.T, cfg config.Config, manager *jobs
 			t.Fatalf("fresh login did not request input: %s %s", job.Status, job.Error)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+	if cancelAtEmail {
+		public := request("GET", "/api/jobs/"+id, nil, 200)
+		history := request("GET", "/api/jobs/"+id+"/logs", nil, 200)
+		var current struct {
+			Status, LoginMode, OperationStatus string
+			HasTotpKey, AutoEmailOtp           bool
+		}
+		if json.Unmarshal(public, &current) != nil || current.LoginMode != "password" || !current.HasTotpKey || current.AutoEmailOtp || current.Status != "email_otp" || current.OperationStatus != "waiting" {
+			t.Fatal("saved credentials and the current login step were conflated")
+		}
+		for _, body := range [][]byte{public, history} {
+			if !bytes.Contains(body, []byte("尚未提交密码")) || bytes.Contains(body, []byte(fixturePassword)) || bytes.Contains(body, []byte(fixtureSeed)) || bytes.Contains(body, []byte("r=resend")) {
+				t.Fatal("missing direct email reason or private/CLI material in console response")
+			}
+		}
+		request("POST", "/api/jobs/"+id+"/cancel", map[string]any{}, 200)
+		for {
+			job, _ := manager.Get(id)
+			if job.FinishedAt != nil {
+				if job.OperationStatus != "canceled" || job.ResultSaved || job.Stage != "email_otp" {
+					t.Fatal("canceled email wait lost its stage or reported authorization")
+				}
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("email wait did not cancel")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 	}
 	request("POST", "/api/jobs/"+id+"/input", map[string]any{"action": "email_otp", "value": "123456"}, 200)
 	request("POST", "/api/jobs/"+id+"/input", map[string]any{"action": "email_otp", "value": "123456"}, 409)

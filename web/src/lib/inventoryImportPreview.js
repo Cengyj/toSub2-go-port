@@ -41,16 +41,18 @@ function summarizeDocument(doc) {
     format = "Sub2API";
     inSub2Envelope = true;
   } else {
-    if (excludedAccount(doc)) return {format: "Sub2API", count: 0};
+    if (excludedAccount(doc)) return {format: "Sub2API", count: 0, entries: 1};
     format = accountFormat(doc, false);
-    return format ? {format, count: 1} : {reason: "未识别到支持的账号格式"};
+    return format ? {format, count: 1, entries: 1} : {reason: "未识别到支持的账号格式"};
   }
   let count = 0, unrecognized = 0;
   for (const entry of entries) {
     if (accountFormat(entry, inSub2Envelope)) count++;
     else if (!excludedAccount(entry)) unrecognized++;
   }
-  return {format, count: count || !unrecognized ? count : null, unrecognized};
+  // The importer emits an ordinal even for unsupported and invalid entries.
+  // This is the original array length, independent of the account estimate.
+  return {format, entries: entries.length, count: count || !unrecognized ? count : null, unrecognized};
 }
 
 export function readImportPreview(file, onResult) {

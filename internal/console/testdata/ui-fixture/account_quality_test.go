@@ -201,11 +201,11 @@ func TestManualFixtureCancellationCannotCancelAnotherRequest(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(data)
 	}
 	start := httptest.NewRecorder()
-	q.handle(start, httptest.NewRequest(http.MethodPost, "/api/account-quality/manual", strings.NewReader(`{"id":"fixture-3","requestId":"synthetic-bps-manual","task":"pelican-svg"}`)), write)
+	q.handle(start, httptest.NewRequest(http.MethodPost, "/api/account-quality/manual", strings.NewReader(`{"id":"fixture-3","requestId":"synthetic-manual","task":"pelican-svg"}`)), write)
 	if start.Code != 202 {
-		t.Fatal("eligible synthetic BPS account could not start a manual illustration")
+		t.Fatal("eligible synthetic account could not start a manual illustration")
 	}
-	for _, requestID := range []string{"stale-request", "synthetic-bps-manual"} {
+	for _, requestID := range []string{"stale-request", "synthetic-manual"} {
 		response := httptest.NewRecorder()
 		q.handle(response, httptest.NewRequest(http.MethodPost, "/api/account-quality/manual/cancel", strings.NewReader(`{"id":"fixture-3","requestId":"`+requestID+`"}`)), write)
 		if requestID == "stale-request" {
@@ -233,10 +233,10 @@ func TestQualityFixtureModelCatalogHasEmptyAndFailureStatesWithoutGeneratingCont
 		}
 		return w.Code, value
 	}
-	for id, source := range map[string]string{"fixture-1": "codex-models", "fixture-3": "bps-access"} {
+	for _, id := range []string{"fixture-1", "fixture-3"} {
 		status, value := call("/api/account-quality/models?id=" + id)
 		models, ok := value["models"].([]any)
-		if status != 200 || value["source"] != source || value["fetchedAt"] == nil || !ok || len(models) != 3 {
+		if status != 200 || value["source"] != "codex-models" || value["fetchedAt"] == nil || !ok || len(models) != 3 {
 			t.Fatal("synthetic catalog missing real response contract")
 		}
 		first := models[0].(map[string]any)

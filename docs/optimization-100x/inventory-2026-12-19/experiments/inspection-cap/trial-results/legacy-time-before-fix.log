@@ -1,0 +1,6 @@
+=== RUN   TestInspectionUpdateMatchesRestart
+    inspection_storage_test.go:128: writer and restart differ <nil> <nil>
+--- FAIL: TestInspectionUpdateMatchesRestart (0.15s)
+FAIL
+FAIL	tosub2-go-port/internal/replenish	0.513s
+FAIL

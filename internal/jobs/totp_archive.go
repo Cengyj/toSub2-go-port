@@ -75,8 +75,8 @@ func (m *Manager) archiveCompletedTOTPResetLocked(j *Job, values map[string]any,
 	if err != nil {
 		return fail(err)
 	}
-	// Protected journals authenticate their path. Re-encrypt at the archive
-	// destination and read it back before removing the active-path evidence.
+	// Journals bind their path. Rewrite at the archive destination and read it
+	// back before removing the active-path evidence.
 	if !archiveExists {
 		if err := privatestate.WriteJSON(m.rootCtx, archive, "totp-reset", j.Email, operation, result); err != nil {
 			return fail(err)

@@ -3,6 +3,9 @@ package console
 import "context"
 
 func (s *Server) syncOutputs(ctx context.Context, force bool) {
+	if ctx.Err() != nil {
+		return
+	}
 	// Discovery can persist imported output metadata. Count it even when a
 	// public list GET initiated it, so maintenance cannot report drained
 	// between the admission check and the metadata commit.

@@ -1,0 +1,1090 @@
+{
+  "schema_version": 2,
+  "generated_at_utc": "2026-12-22T17:28:14.279378+00:00",
+  "status": "baseline_passed",
+  "validation_role": "Shared UI baseline. Follow-on credential usage and manual probe capabilities are being implemented and are not declared complete by this report.",
+  "scope": "Shared account/credential table and toolbar, disabled account-only credential actions, one import shell, successful imports return to all records, live confirmation freshness, and compatibility of existing account and credential operations.",
+  "execution": {
+    "GOMAXPROCS": 2,
+    "go_package_parallelism": 2,
+    "race_detector": true,
+    "concurrent_browser_queues": 1,
+    "os": "macOS-27.3-arm64-arm-64bit",
+    "architecture": "arm64",
+    "go_version": "go version go1.27.4 darwin/arm64",
+    "chrome_version": "159.0.8154.113",
+    "fixtures": "Production App with isolated real Go handlers or loopback transports and synthetic records; no production writes. Exactly one Chrome queue; final console race ran without the opt-in browser flag.",
+    "test_source_fingerprints": "test-source-fingerprints.json",
+    "source_manifest_note": "Test files include the final helper correction; its entire adoption set was rechecked after the full console run. Product source/build fingerprints are owned by deployment evidence."
+  },
+  "summary": {
+    "unique_browser_leaves": 21,
+    "browser_passed": 21,
+    "browser_failed": 0,
+    "browser_skipped": 0,
+    "final_console_package_seconds": 291.175,
+    "real_export_helper_recheck_seconds": 31.518,
+    "final_console_terminal_events_including_parent_groups": {
+      "pass": 3560,
+      "skip": 44
+    },
+    "final_console_leaf_tests": {
+      "pass": 3332,
+      "skip": 44
+    },
+    "race_reports": 0,
+    "unresolved_failures": 0
+  },
+  "browser_leaf_results": [
+    {
+      "test": "TestFrontendAccountDirectoryImportsInBrowser/1440",
+      "status": "pass",
+      "seconds": 5.75,
+      "log": "import-browser-recheck.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountDirectoryImportsInBrowser/390",
+      "status": "pass",
+      "seconds": 4.52,
+      "log": "import-browser-recheck.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountDirectoryInBrowser/1440",
+      "status": "pass",
+      "seconds": 10.72,
+      "log": "directory-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountDirectoryInBrowser/320",
+      "status": "pass",
+      "seconds": 6.4,
+      "log": "directory-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountDirectoryInBrowser/390",
+      "status": "pass",
+      "seconds": 4.89,
+      "log": "directory-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountReturnInBrowser/1440/dark",
+      "status": "pass",
+      "seconds": 6.2,
+      "log": "compat-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountReturnInBrowser/1440/light",
+      "status": "pass",
+      "seconds": 6.17,
+      "log": "compat-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountReturnInBrowser/390/dark",
+      "status": "pass",
+      "seconds": 6.09,
+      "log": "compat-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountReturnInBrowser/390/light",
+      "status": "pass",
+      "seconds": 10.14,
+      "log": "compat-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryBatchReadInBrowser",
+      "status": "pass",
+      "seconds": 5.11,
+      "log": "compat-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/activation-reload",
+      "status": "pass",
+      "seconds": 2,
+      "log": "receipt-drain-recheck.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/import-reload",
+      "status": "pass",
+      "seconds": 8.37,
+      "log": "import-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/import-reload-missing",
+      "status": "pass",
+      "seconds": 1.39,
+      "log": "import-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/interrupted-receipt",
+      "status": "pass",
+      "seconds": 4.57,
+      "log": "import-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/inventory-workflow",
+      "status": "pass",
+      "seconds": 5.33,
+      "log": "import-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/maintenance-admission",
+      "status": "pass",
+      "seconds": 4.18,
+      "log": "import-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/management-key-retry",
+      "status": "pass",
+      "seconds": 8.25,
+      "log": "import-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/saved-quota-unavailable",
+      "status": "pass",
+      "seconds": 3.95,
+      "log": "import-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/upload-reload",
+      "status": "pass",
+      "seconds": 6.89,
+      "log": "receipt-drain-recheck.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryReimportInBrowser",
+      "status": "pass",
+      "seconds": 4.62,
+      "log": "import-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryRemovalInBrowser/390/dark",
+      "status": "pass",
+      "seconds": 4.5,
+      "log": "compat-browser.jsonl.gz"
+    }
+  ],
+  "browser_attempts": [
+    {
+      "test": "TestFrontendAccountDirectoryInBrowser/1440",
+      "status": "pass",
+      "seconds": 10.72,
+      "log": "directory-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountDirectoryInBrowser/390",
+      "status": "pass",
+      "seconds": 4.89,
+      "log": "directory-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountDirectoryInBrowser/320",
+      "status": "pass",
+      "seconds": 6.4,
+      "log": "directory-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountReturnInBrowser/390/light",
+      "status": "pass",
+      "seconds": 10.14,
+      "log": "compat-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountReturnInBrowser/390/dark",
+      "status": "pass",
+      "seconds": 6.09,
+      "log": "compat-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountReturnInBrowser/1440/light",
+      "status": "pass",
+      "seconds": 6.17,
+      "log": "compat-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountReturnInBrowser/1440/dark",
+      "status": "pass",
+      "seconds": 6.2,
+      "log": "compat-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryBatchReadInBrowser",
+      "status": "pass",
+      "seconds": 5.11,
+      "log": "compat-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryRemovalInBrowser/390/dark",
+      "status": "pass",
+      "seconds": 4.5,
+      "log": "compat-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/import-reload",
+      "status": "pass",
+      "seconds": 8.37,
+      "log": "import-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/import-reload-missing",
+      "status": "pass",
+      "seconds": 1.39,
+      "log": "import-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/upload-reload",
+      "status": "fail",
+      "seconds": 6.69,
+      "log": "import-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/interrupted-receipt",
+      "status": "pass",
+      "seconds": 4.57,
+      "log": "import-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/maintenance-admission",
+      "status": "pass",
+      "seconds": 4.18,
+      "log": "import-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/saved-quota-unavailable",
+      "status": "pass",
+      "seconds": 3.95,
+      "log": "import-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/activation-reload",
+      "status": "fail",
+      "seconds": 6.28,
+      "log": "import-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/management-key-retry",
+      "status": "pass",
+      "seconds": 8.25,
+      "log": "import-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/inventory-workflow",
+      "status": "pass",
+      "seconds": 5.33,
+      "log": "import-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryReimportInBrowser",
+      "status": "pass",
+      "seconds": 4.62,
+      "log": "import-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/upload-reload",
+      "status": "pass",
+      "seconds": 6.89,
+      "log": "receipt-drain-recheck.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/activation-reload",
+      "status": "pass",
+      "seconds": 2,
+      "log": "receipt-drain-recheck.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountDirectoryImportsInBrowser/1440",
+      "status": "fail",
+      "seconds": 8.14,
+      "log": "import-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountDirectoryImportsInBrowser/390",
+      "status": "fail",
+      "seconds": 1.31,
+      "log": "import-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountDirectoryImportsInBrowser/1440",
+      "status": "pass",
+      "seconds": 5.75,
+      "log": "import-browser-recheck.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountDirectoryImportsInBrowser/390",
+      "status": "pass",
+      "seconds": 4.52,
+      "log": "import-browser-recheck.jsonl.gz"
+    }
+  ],
+  "console_skips": [
+    {
+      "test": "TestFrontendAccountCommandsInBrowser",
+      "messages": [
+        "frontend_account_commands_browser_test.go:28: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendAccountDirectoryImportsInBrowser",
+      "messages": [
+        "frontend_account_directory_import_browser_test.go:16: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendAccountDirectoryInBrowser",
+      "messages": [
+        "frontend_account_directory_browser_test.go:116: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendAccountPageScopeInBrowser",
+      "messages": [
+        "frontend_account_page_scope_browser_test.go:65: opt-in isolated real-clock Chrome"
+      ]
+    },
+    {
+      "test": "TestFrontendAccountReturnInBrowser",
+      "messages": [
+        "frontend_account_return_browser_test.go:22: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendAccountVisibilityInBrowser",
+      "messages": [
+        "frontend_account_visibility_browser_test.go:16: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendCompactAccountPollingInBrowser",
+      "messages": [
+        "frontend_account_polling_browser_test.go:30: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendInventoryBatchReadInBrowser",
+      "messages": [
+        "frontend_inventory_batch_read_browser_test.go:6: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendInventoryConditionalInBrowser",
+      "messages": [
+        "inventory_conditional_test.go:184: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendInventoryFreshnessInBrowser",
+      "messages": [
+        "frontend_inventory_freshness_test.go:58: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendInventoryInBrowser",
+      "messages": [
+        "frontend_inventory_browser_test.go:25: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendInventoryManualProgressInBrowser",
+      "messages": [
+        "frontend_inventory_manual_progress_browser_test.go:6: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendInventoryPolicyInBrowser",
+      "messages": [
+        "frontend_inventory_policy_browser_test.go:16: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/activation-reload",
+      "messages": [
+        "frontend_inventory_recovery_browser_test.go:213: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/advance-lifecycle",
+      "messages": [
+        "frontend_inventory_advance_browser_test.go:435: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/automatic-cycle",
+      "messages": [
+        "frontend_inventory_automatic_browser_test.go:21: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/execute-review-interruption",
+      "messages": [
+        "frontend_inventory_review_browser_test.go:31: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/historical-receipt",
+      "messages": [
+        "frontend_inventory_receipt_check_browser_test.go:27: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/import-reload",
+      "messages": [
+        "frontend_inventory_protocol_browser_test.go:434: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/import-reload-missing",
+      "messages": [
+        "frontend_inventory_protocol_browser_test.go:434: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/interrupted-receipt",
+      "messages": [
+        "frontend_inventory_recovery_browser_test.go:81: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/inventory-workflow",
+      "messages": [
+        "frontend_inventory_protocol_browser_test.go:57: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/maintenance-admission",
+      "messages": [
+        "frontend_inventory_recovery_browser_test.go:81: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/management-key-retry",
+      "messages": [
+        "frontend_inventory_protocol_browser_test.go:342: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/observe-with-removed-receipt",
+      "messages": [
+        "frontend_inventory_receipt_check_browser_test.go:295: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/saved-quota-unavailable",
+      "messages": [
+        "frontend_inventory_recovery_browser_test.go:22: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/sub2-cleanup/confirmed",
+      "messages": [
+        "frontend_inventory_sub2_cleanup_browser_test.go:28: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/sub2-cleanup/response-lost",
+      "messages": [
+        "frontend_inventory_sub2_cleanup_browser_test.go:203: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/sub2-eligible-count",
+      "messages": [
+        "frontend_inventory_sub2_count_browser_test.go:20: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/upload-reload",
+      "messages": [
+        "frontend_inventory_recovery_browser_test.go:81: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendInventoryReimportInBrowser",
+      "messages": [
+        "frontend_inventory_removal_browser_test.go:30: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendInventoryRemovalInBrowser",
+      "messages": [
+        "frontend_inventory_removal_browser_test.go:15: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendJobLogProgressInBrowser",
+      "messages": [
+        "frontend_job_log_progress_browser_test.go:21: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendLocalReadTimingInBrowser",
+      "messages": [
+        "frontend_read_timing_test.go:23: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendLocalResetClipboardInBrowser",
+      "messages": [
+        "frontend_reset_clipboard_browser_test.go:56: opt-in real browser requires a fresh synthetic API page and Chromium"
+      ]
+    },
+    {
+      "test": "TestFrontendManualUploadInBrowser",
+      "messages": [
+        "frontend_upload_target_browser_test.go:30: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendMonitorBrowseInBrowser",
+      "messages": [
+        "frontend_monitor_browse_benchmark_test.go:78: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendMonitorOverviewInBrowser",
+      "messages": [
+        "frontend_monitor_overview_browser_test.go:17: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendPrivateInfoAndManualResultInBrowser",
+      "messages": [
+        "frontend_private_manual_browser_test.go:21: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendProtectedSettingsInBrowser",
+      "messages": [
+        "frontend_settings_browser_test.go:46: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendResetClipboardInBrowser",
+      "messages": [
+        "frontend_reset_clipboard_browser_test.go:38: opt-in real browser requires a fresh synthetic API page and Chromium"
+      ]
+    },
+    {
+      "test": "TestFrontendTOTPActivityInBrowser",
+      "messages": [
+        "frontend_totp_activity_browser_test.go:21: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendUnifiedMonitorBrowseInBrowser",
+      "messages": [
+        "frontend_unified_browse_benchmark_test.go:29: opt-in real browser requires -upload-browser"
+      ]
+    },
+    {
+      "test": "TestFrontendUnifiedMonitorInBrowser",
+      "messages": [
+        "frontend_unified_monitor_browser_test.go:19: opt-in real browser requires -upload-browser"
+      ]
+    }
+  ],
+  "global_count_targeted_result": {
+    "status": "pass",
+    "package_seconds": 3.79,
+    "log": "directory-global-count-unit-race.txt.gz",
+    "raw_sha256": "2d729663828257c8295eb4e7345bff2305bcd31a19c6a33c3b02a7f65f2fdc1a",
+    "command": [
+      "go",
+      "test",
+      "-p",
+      "2",
+      "-race",
+      "-count=1",
+      "-run",
+      "^TestFrontendAccountDirectoryGlobalCount",
+      "./internal/console"
+    ],
+    "environment": {
+      "GOMAXPROCS": "2"
+    },
+    "initial_attempt_note": "Initial fixture responded before the queued fetch existed and raised resolve undefined. Two VM turns now allow microtasks to enqueue the request. The first log was overwritten by the owner; no original failure file exists, and no replacement has been fabricated."
+  },
+  "runs": [
+    {
+      "log": "directory-browser.jsonl.gz",
+      "raw_sha256": "7ffbab6da9c5cb3a52a2cb12e9fd8248106079fed75384a8ffdff3f75809d11c",
+      "raw_bytes": 5565,
+      "command": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-race",
+        "-count=1",
+        "-timeout=5m",
+        "-json",
+        "-run",
+        "^TestFrontendAccountDirectoryInBrowser$",
+        "./internal/console",
+        "-args",
+        "-upload-browser",
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+      ],
+      "environment": {
+        "GOMAXPROCS": "2"
+      },
+      "status": "pass",
+      "package_seconds": 23.892,
+      "terminal_test_events_including_parent_groups": {
+        "pass": 4
+      },
+      "leaf_tests": {
+        "pass": 3
+      }
+    },
+    {
+      "log": "compat-browser.jsonl.gz",
+      "raw_sha256": "a19fb5af20bba313975f15c4685d482b18b119f54e882dd79b234dca3022c4e3",
+      "raw_bytes": 8671,
+      "command": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-race",
+        "-count=1",
+        "-timeout=5m",
+        "-json",
+        "-run",
+        "^TestFrontend(AccountReturnInBrowser|InventoryBatchReadInBrowser|InventoryRemovalInBrowser)$/^(1440|390)$",
+        "./internal/console",
+        "-args",
+        "-upload-browser",
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+      ],
+      "environment": {
+        "GOMAXPROCS": "2"
+      },
+      "status": "pass",
+      "package_seconds": 40.597,
+      "terminal_test_events_including_parent_groups": {
+        "pass": 8
+      },
+      "leaf_tests": {
+        "pass": 6
+      }
+    },
+    {
+      "log": "targeted-unit-race.jsonl.gz",
+      "raw_sha256": "a37041a249a3aaaea447803e365daa09f01f37b0734ce24eab9abab672ea64b6",
+      "raw_bytes": 45401,
+      "command": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-race",
+        "-count=1",
+        "-timeout=5m",
+        "-json",
+        "-run",
+        "^TestFrontend(AccountDirectory(CredentialRowNeverStartsAccountCapabilities|AppDispatchUsesOnlyRawAccountSubset|AppPureCredentialsDisableAccountCommands|MixedSharedActionsConfirmOneDomain|MixedScopeRejectsChangedOrHiddenView|UnifiedImport.*|CredentialEmbeddedImportUsesHostAdmission)|InventoryImportScope.*|AccountCommandsRecheckFreshnessAfterConfirmation|AccountCommandRowPasswordRechecksFreshnessAfterConfirmation|AccountQualityAppRemovesHeaderAndSharesAllRowSelectionActions|AccountQualityActionsMenuSeparatesDetailsFromInvocation|AccountQualityRowKeepsStatusColumnMenuAndHTTP|PausedAutoRepairRowKeepsManualUploadAndAuthorizationActions|AccountImport.*|BatchImport.*)$",
+        "./internal/console"
+      ],
+      "environment": {
+        "GOMAXPROCS": "2"
+      },
+      "status": "fail",
+      "package_seconds": 8.918,
+      "terminal_test_events_including_parent_groups": {
+        "pass": 43,
+        "fail": 1
+      },
+      "leaf_tests": {
+        "pass": 36,
+        "fail": 1
+      }
+    },
+    {
+      "log": "import-recovery-browser.jsonl.gz",
+      "raw_sha256": "ba6bbc25ced6a18755341566fe10b8ad5a95e8dea7da9827e2d2e2c96be3964f",
+      "raw_bytes": 37374,
+      "command": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-race",
+        "-count=1",
+        "-timeout=6m",
+        "-json",
+        "-run",
+        "^TestFrontend(InventoryProtocolInBrowser|InventoryReimportInBrowser)$/^(inventory-workflow|management-key-retry|import-reload|import-reload-missing|upload-reload|interrupted-receipt|activation-reload|maintenance-admission|saved-quota-unavailable)$",
+        "./internal/console",
+        "-args",
+        "-upload-browser",
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+      ],
+      "environment": {
+        "GOMAXPROCS": "2"
+      },
+      "status": "fail",
+      "package_seconds": 54.086,
+      "terminal_test_events_including_parent_groups": {
+        "pass": 8,
+        "fail": 3
+      },
+      "leaf_tests": {
+        "pass": 8,
+        "fail": 2
+      }
+    },
+    {
+      "log": "receipt-drain-recheck.jsonl.gz",
+      "raw_sha256": "08ada249e62f919700218ae419bd82cc2f3e4c064a7e8c6bcd0d8b39bfee9b96",
+      "raw_bytes": 4147,
+      "command": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-race",
+        "-count=1",
+        "-timeout=3m",
+        "-json",
+        "-run",
+        "^TestFrontendInventoryProtocolInBrowser$/^(upload-reload|activation-reload)$",
+        "./internal/console",
+        "-args",
+        "-upload-browser",
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+      ],
+      "environment": {
+        "GOMAXPROCS": "2"
+      },
+      "status": "pass",
+      "package_seconds": 10.373,
+      "terminal_test_events_including_parent_groups": {
+        "pass": 3
+      },
+      "leaf_tests": {
+        "pass": 2
+      }
+    },
+    {
+      "log": "import-hidden-receipt-race-recheck.jsonl.gz",
+      "raw_sha256": "d28060de2832c136d53556473f5ab03d95098790e33420330e74f7e5ae61cb1d",
+      "raw_bytes": 1484,
+      "command": [
+        "go",
+        "test",
+        "-race",
+        "-p",
+        "2",
+        "./internal/console",
+        "-run",
+        "^TestFrontendInventoryImportScopeSettlesAdmittedWriteWhileHidden$",
+        "-count=1",
+        "-json"
+      ],
+      "environment": {
+        "GOMAXPROCS": "2"
+      },
+      "status": "pass",
+      "package_seconds": 1.796,
+      "terminal_test_events_including_parent_groups": {
+        "pass": 1
+      },
+      "leaf_tests": {
+        "pass": 1
+      }
+    },
+    {
+      "log": "import-browser.jsonl.gz",
+      "raw_sha256": "6a7cb545b1b950e2e66901b3abc68848f39d9c4fb84de5929c882c77d78d7c94",
+      "raw_bytes": 4913,
+      "command": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-race",
+        "-count=1",
+        "-timeout=5m",
+        "-json",
+        "-run",
+        "^TestFrontendAccountDirectoryImportsInBrowser$",
+        "./internal/console",
+        "-args",
+        "-upload-browser",
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+      ],
+      "environment": {
+        "GOMAXPROCS": "2"
+      },
+      "status": "fail",
+      "package_seconds": 10.473,
+      "terminal_test_events_including_parent_groups": {
+        "fail": 3
+      },
+      "leaf_tests": {
+        "fail": 2
+      }
+    },
+    {
+      "log": "import-browser-recheck.jsonl.gz",
+      "raw_sha256": "68c6677495295f03b14585796aeff47ed9b74bef2ccebf6909f14571020e3320",
+      "raw_bytes": 4382,
+      "command": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-race",
+        "-count=1",
+        "-timeout=5m",
+        "-json",
+        "-run",
+        "^TestFrontendAccountDirectoryImportsInBrowser$",
+        "./internal/console",
+        "-args",
+        "-upload-browser",
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+      ],
+      "environment": {
+        "GOMAXPROCS": "2"
+      },
+      "status": "pass",
+      "package_seconds": 12.05,
+      "terminal_test_events_including_parent_groups": {
+        "pass": 3
+      },
+      "leaf_tests": {
+        "pass": 2
+      }
+    },
+    {
+      "log": "console-final-race.jsonl.gz",
+      "raw_sha256": "811a096fe85cb2a9a3df86530b5b1ff54b5a2fdf685d859dd509d707249930a3",
+      "raw_bytes": 3663869,
+      "command": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-race",
+        "-count=1",
+        "-timeout=15m",
+        "-json",
+        "./internal/console"
+      ],
+      "environment": {
+        "GOMAXPROCS": "2"
+      },
+      "status": "fail",
+      "package_seconds": 284.556,
+      "terminal_test_events_including_parent_groups": {
+        "pass": 3475,
+        "skip": 44,
+        "fail": 84
+      },
+      "leaf_tests": {
+        "pass": 3258,
+        "skip": 44,
+        "fail": 73
+      }
+    },
+    {
+      "log": "fixture-recheck-race.jsonl.gz",
+      "raw_sha256": "4e82669a3059b26aa91a2aff7baa9bcd95361fc7a3823ac4b1f16fc6de4a859a",
+      "raw_bytes": 85361,
+      "command": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-race",
+        "-count=1",
+        "-timeout=5m",
+        "-json",
+        "-run",
+        "^(TestFrontendAccountCommandRowPasswordRechecksFreshnessAfterConfirmation|TestFrontendAccountCommandsIgnoreEarlierTokenGeneration|TestFrontendAccountCommandsRecheckConfirmationScope|TestFrontendAccountCommandsRecheckFreshnessAfterConfirmation|TestFrontendAccountCommandsRejectLateConfirmationAndPreserveReselection|TestFrontendAccountCommandsRejectMalformedBatchWithoutLosingIntent|TestFrontendAccountCommandsRejectUnreadAccountProjection|TestFrontendAppBatchPartialSubmissionPreservesFailedSelection|TestFrontendAppBatchRefusalAndUnknownTransportKeepRetrySelection|TestFrontendAppMoveUsesServerIdentityAndKeepsUnknownRecords|TestFrontendAppPasswordConfirmationSingleFlightBeforeRender|TestFrontendAuthorizationNeverRequiresPasswordToggle|TestFrontendCPAManualUploadRoutesWithoutSub2Secrets|TestFrontendCPAPartialReceiptRetainsOnlyUnconfirmedSelections|TestFrontendCPAWorkflowRequestsCarryOnlyDestination|TestFrontendCancellationReceiptRejectsUnconfirmedOutcome|TestFrontendCredentialDirectoryRetainsSingleMonitorHistoryEntry|TestFrontendCredentialDownloadChoosesFormatForOriginalSelection|TestFrontendDownloadUsesSavedGrantAfterFailedBPSRelogin|TestFrontendExpirationBatchImportSendsTimezoneWithoutStartingLogin|TestFrontendExplicitPostMailboxFormatIsLocalToBatch|TestFrontendManualUploadCPARequiresKnownConfiguration|TestFrontendManualUploadCancelPreservesSelectionAndPreference|TestFrontendManualUploadChoosesDestinationBeforeSending|TestFrontendManualUploadMissingConfigurationOffersCorrectSettings|TestFrontendManualUploadRechecksPendingAccount|TestFrontendManualUploadSingleProviderIgnoresUnavailablePreference|TestFrontendMonitorTargetSwitchBackPreservesSharedRulesAndUploadTarget|TestFrontendOAuthLocalCompletionKeepsGrantMethodAndOmitsRemoteOptions|TestFrontendProviderConfigurationDoesNotChangeUploadPreference|TestFrontendSingleTOTPReceiptRejectsUnconfirmedOutcome|TestFrontendSub2PartialHTTP200PreservesSelection|TestFrontendSubscriptionAppFunctionalMergePreservesUnrenderedNewerState|TestFrontendSubscriptionAppMergesReturnedJobImmediately|TestFrontendTOTPActionsDoNotSubmitPasswordToggle|TestFrontendTOTPCompletionUsesOnlyLocalRoute|TestFrontendTOTPIntentSurvivesLostResponseAndDialogRetry|TestFrontendWorkflowDestinationChoiceStillUpdatesPreference)$",
+        "./internal/console"
+      ],
+      "environment": {
+        "GOMAXPROCS": "2"
+      },
+      "status": "pass",
+      "package_seconds": 18.823,
+      "terminal_test_events_including_parent_groups": {
+        "pass": 90
+      },
+      "leaf_tests": {
+        "pass": 78
+      }
+    },
+    {
+      "log": "console-final-race-recheck.jsonl.gz",
+      "raw_sha256": "cb018def50d05d73440ec8835b26a61fd508aaf5c7b989191a81baeac17db142",
+      "raw_bytes": 3640055,
+      "command": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-race",
+        "-count=1",
+        "-timeout=15m",
+        "-json",
+        "./internal/console"
+      ],
+      "environment": {
+        "GOMAXPROCS": "2"
+      },
+      "status": "pass",
+      "package_seconds": 291.175,
+      "terminal_test_events_including_parent_groups": {
+        "pass": 3560,
+        "skip": 44
+      },
+      "leaf_tests": {
+        "pass": 3332,
+        "skip": 44
+      }
+    },
+    {
+      "log": "fixture-real-exports-race-recheck.jsonl.gz",
+      "raw_sha256": "f42577d254686649fb0d56dd1c1bec5ee570daf2fffc2e86d029b7df1317f763",
+      "raw_bytes": 261287,
+      "command": [
+        "go",
+        "test",
+        "-p",
+        "2",
+        "-race",
+        "-count=1",
+        "-timeout=5m",
+        "-json",
+        "-run",
+        "^(TestFrontendAccountCommandRowPasswordRechecksFreshnessAfterConfirmation|TestFrontendAccountCommandsIgnoreEarlierTokenGeneration|TestFrontendAccountCommandsRecheckConfirmationScope|TestFrontendAccountCommandsRecheckFreshnessAfterConfirmation|TestFrontendAccountCommandsRejectLateConfirmationAndPreserveReselection|TestFrontendAccountCommandsRejectMalformedBatchWithoutLosingIntent|TestFrontendAccountCommandsRejectUnreadAccountProjection|TestFrontendAppBatchPartialSubmissionPreservesFailedSelection|TestFrontendAppBatchRefusalAndUnknownTransportKeepRetrySelection|TestFrontendAppMoveUsesServerIdentityAndKeepsUnknownRecords|TestFrontendAppPasswordConfirmationSingleFlightBeforeRender|TestFrontendAuthorizationNeverRequiresPasswordToggle|TestFrontendCPAManualUploadRoutesWithoutSub2Secrets|TestFrontendCPAPartialReceiptRetainsOnlyUnconfirmedSelections|TestFrontendCPAWorkflowRequestsCarryOnlyDestination|TestFrontendCancellationReceiptRejectsUnconfirmedOutcome|TestFrontendCredentialDirectoryRetainsSingleMonitorHistoryEntry|TestFrontendCredentialDownloadChoosesFormatForOriginalSelection|TestFrontendDownloadUsesSavedGrantAfterFailedBPSRelogin|TestFrontendExpirationBatchImportSendsTimezoneWithoutStartingLogin|TestFrontendExplicitPostMailboxFormatIsLocalToBatch|TestFrontendManualUploadCPARequiresKnownConfiguration|TestFrontendManualUploadCancelPreservesSelectionAndPreference|TestFrontendManualUploadChoosesDestinationBeforeSending|TestFrontendManualUploadMissingConfigurationOffersCorrectSettings|TestFrontendManualUploadRechecksPendingAccount|TestFrontendManualUploadSingleProviderIgnoresUnavailablePreference|TestFrontendMonitorTargetSwitchBackPreservesSharedRulesAndUploadTarget|TestFrontendOAuthLocalCompletionKeepsGrantMethodAndOmitsRemoteOptions|TestFrontendProviderConfigurationDoesNotChangeUploadPreference|TestFrontendSingleTOTPReceiptRejectsUnconfirmedOutcome|TestFrontendSub2PartialHTTP200PreservesSelection|TestFrontendSubscriptionAppFunctionalMergePreservesUnrenderedNewerState|TestFrontendSubscriptionAppMergesReturnedJobImmediately|TestFrontendTOTPActionsDoNotSubmitPasswordToggle|TestFrontendTOTPCompletionUsesOnlyLocalRoute|TestFrontendTOTPIntentSurvivesLostResponseAndDialogRetry|TestFrontendWorkflowDestinationChoiceStillUpdatesPreference|TestFrontendAccountDirectory.*)$",
+        "./internal/console"
+      ],
+      "environment": {
+        "GOMAXPROCS": "2"
+      },
+      "status": "pass",
+      "package_seconds": 31.518,
+      "terminal_test_events_including_parent_groups": {
+        "pass": 256,
+        "skip": 2
+      },
+      "leaf_tests": {
+        "pass": 229,
+        "skip": 2
+      }
+    }
+  ],
+  "failure_accounting": [
+    {
+      "classification": "fixture",
+      "logs": [
+        "targeted-unit-race.jsonl.gz",
+        "import-hidden-receipt-race-recheck.jsonl.gz"
+      ],
+      "cause": "Import receipt test located a component by function.name after bundling, rather than its exported identity.",
+      "correction": "Use actual BatchReceipt identity and render the real receipt to assert original batch ID and successful outcome; admitted hidden write, no replay, original receipt and pending cleanup assertions retained.",
+      "final_status": "passed"
+    },
+    {
+      "classification": "browser infrastructure",
+      "logs": [
+        "import-recovery-browser.jsonl.gz",
+        "receipt-drain-recheck.jsonl.gz"
+      ],
+      "tests": [
+        "TestFrontendInventoryProtocolInBrowser/upload-reload",
+        "TestFrontendInventoryProtocolInBrowser/activation-reload"
+      ],
+      "cause": "Page reported ok=true, then isolated Chrome output drain exceeded its existing deadline.",
+      "correction": "Reran unchanged tests; did not disable process cleanup or increase guard deadlines.",
+      "final_status": "passed"
+    },
+    {
+      "classification": "fixture (with a simultaneous Chrome drain error at 1440)",
+      "logs": [
+        "import-browser.jsonl.gz",
+        "import-browser-recheck.jsonl.gz"
+      ],
+      "cause": "The first test expected queued-file li elements inside the inactive pane, although inactive ImportDialog intentionally unmounts its FilePicker view while retaining selection state.",
+      "correction": "Assert the same hidden pane remains mounted in review state, then switch back and require the same pane, exact file name, one queued file and enabled one-account submit. Both widths then passed.",
+      "final_status": "passed"
+    },
+    {
+      "classification": "fixture compatibility",
+      "logs": [
+        "console-final-race.jsonl.gz",
+        "fixture-recheck-race.jsonl.gz",
+        "console-final-race-recheck.jsonl.gz"
+      ],
+      "cause": "Old App command fixtures skipped React effects and inserted account projections without ever obtaining a verified list. New production dispatch guards correctly refused them. Additional failures used the former import form selector or expected the former credentials-only legacy route.",
+      "correction": "Only preverified-account receipt tests opt into explicit frontendAppCommandVM. Default VM and actual-hook freshness tests remain unchanged; new unread-projection regression asserts zero dispatch. Import selectors target the account form and shared shell. Legacy inventory route now asserts accounts/all. CPA workflow uses actual accounts navigation.",
+      "initial_top_level_failures": [
+        "TestFrontendAccountCommandsIgnoreEarlierTokenGeneration",
+        "TestFrontendAccountCommandsRecheckConfirmationScope",
+        "TestFrontendAccountCommandsRejectLateConfirmationAndPreserveReselection",
+        "TestFrontendAccountCommandsRejectMalformedBatchWithoutLosingIntent",
+        "TestFrontendAppBatchPartialSubmissionPreservesFailedSelection",
+        "TestFrontendAppBatchRefusalAndUnknownTransportKeepRetrySelection",
+        "TestFrontendAppMoveUsesServerIdentityAndKeepsUnknownRecords",
+        "TestFrontendAppPasswordConfirmationSingleFlightBeforeRender",
+        "TestFrontendAuthorizationNeverRequiresPasswordToggle",
+        "TestFrontendCPAManualUploadRoutesWithoutSub2Secrets",
+        "TestFrontendCPAPartialReceiptRetainsOnlyUnconfirmedSelections",
+        "TestFrontendCPAWorkflowRequestsCarryOnlyDestination",
+        "TestFrontendCancellationReceiptRejectsUnconfirmedOutcome",
+        "TestFrontendCredentialDirectoryRetainsSingleMonitorHistoryEntry",
+        "TestFrontendCredentialDownloadChoosesFormatForOriginalSelection",
+        "TestFrontendDownloadUsesSavedGrantAfterFailedBPSRelogin",
+        "TestFrontendExpirationBatchImportSendsTimezoneWithoutStartingLogin",
+        "TestFrontendExplicitPostMailboxFormatIsLocalToBatch",
+        "TestFrontendManualUploadCPARequiresKnownConfiguration",
+        "TestFrontendManualUploadCancelPreservesSelectionAndPreference",
+        "TestFrontendManualUploadChoosesDestinationBeforeSending",
+        "TestFrontendManualUploadMissingConfigurationOffersCorrectSettings",
+        "TestFrontendManualUploadRechecksPendingAccount",
+        "TestFrontendManualUploadSingleProviderIgnoresUnavailablePreference",
+        "TestFrontendMonitorTargetSwitchBackPreservesSharedRulesAndUploadTarget",
+        "TestFrontendOAuthLocalCompletionKeepsGrantMethodAndOmitsRemoteOptions",
+        "TestFrontendProviderConfigurationDoesNotChangeUploadPreference",
+        "TestFrontendSingleTOTPReceiptRejectsUnconfirmedOutcome",
+        "TestFrontendSub2PartialHTTP200PreservesSelection",
+        "TestFrontendSubscriptionAppFunctionalMergePreservesUnrenderedNewerState",
+        "TestFrontendSubscriptionAppMergesReturnedJobImmediately",
+        "TestFrontendTOTPActionsDoNotSubmitPasswordToggle",
+        "TestFrontendTOTPCompletionUsesOnlyLocalRoute",
+        "TestFrontendTOTPIntentSurvivesLostResponseAndDialogRetry",
+        "TestFrontendWorkflowDestinationChoiceStillUpdatesPreference"
+      ],
+      "final_status": "passed"
+    },
+    {
+      "classification": "test-boundary review correction",
+      "logs": [
+        "fixture-real-exports-race-recheck.jsonl.gz"
+      ],
+      "cause": "Independent review found the explicit verified-account fixture also stubbed unrelated monitor/read exports.",
+      "correction": "Only useAccountPolling is now overridden; all other exports come from real serverState, with a namespace bypass to avoid resolver recursion. Reran all adopted command groups, actual freshness guards and directory tests.",
+      "final_status": "passed"
+    }
+  ],
+  "coverage": [
+    "1440/390/320 shared directory; one top toolbar, matching two-row action layout, credential operation type dash, disabled relogin/2FA, no credential account API dispatch.",
+    "Mixed selections preserve the other domain after scope-specific confirmation; changed selection, hidden page, token replacement and unread list reject stale handlers.",
+    "Real directory read failure retains read-only credential details and original download while mutation and selection are disabled; account fallback and repaired directory recover.",
+    "One import shell with account and credential-json formats; same-scope draft/file preservation, new-scope reset, hidden and busy form guards, actual durable writes and retained original receipt.",
+    "Account and credential success clear prior filters to all; 2 accounts plus 1 credential after exactly one real write per domain, no old list endpoints or credential-created Job request.",
+    "Live post-confirmation freshness checks reject account password/delete/cancel and row password dispatch, preserve selection, release busy, and allow exactly one explicit fresh retry.",
+    "Global count preserves separately verified domain counts, handles null versus zero, and clears context across token/feature transitions without new timers or requests.",
+    "Inventory deletion, selected reads, import/reimport, management-key retry, missing/interrupted receipts, upload reload, activation reload and maintenance admission retain existing write/read limits."
+  ],
+  "performance_interpretation": "Reported seconds are verification wall time, not application benchmarks. This corrective UI validation makes no new runtime speedup claim.",
+  "preserved_prior_evidence": [
+    "../testing-summary.json",
+    "../ui-restoration/testing-summary.json"
+  ],
+  "remaining_follow_on_scope": "Credential grants must additionally support usage query and inference probe while login/password/2FA remain unavailable. Typed identity, expired/changed grants, no login fallback and browser behavior require the next capability-specific validation round.",
+  "deployment_scope": "This evidence validates source and isolated fixtures. Build, release, and production acceptance evidence is maintained separately by the root agent under deployment/."
+}

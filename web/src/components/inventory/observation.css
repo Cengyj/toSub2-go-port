@@ -144,3 +144,6 @@
     grid-template-areas: "heading count count refresh" "quota quota health health" "context context context context";
   }
 }
+.observation-advance { min-width: 0; padding: 12px 0; border-top: 1px solid var(--border-primary); }
+.observation-advance h3 { margin: 0 0 8px; color: var(--text-primary); font-size: 13px; font-weight: 500; }
+.observation-advance p { margin: 8px 0 0; font-size: 12px; line-height: 1.6; color: var(--text-secondary); }

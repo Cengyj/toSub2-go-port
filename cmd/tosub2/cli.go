@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
@@ -31,20 +30,10 @@ Console:
   tosub2 --host 127.0.0.1 --port 4399
 Single authorized account:
   tosub2 --email you@example.com --output-mode sub2api
-  tosub2 --email you@example.com --authorization-method bps --output-mode sub2api
   tosub2 --complete-oauth-grant private/oauth-grant.json
   tosub2 --refresh-sub2api private/sub2api-import-oauth.json
   tosub2 --email you@example.com --setup-totp
   tosub2 --email you@example.com --add-password
-Offline macOS credential import (stop the destination service first):
-  tosub2 --import-legacy-credentials /legacy/credentials --credential-emails-file emails.txt
-  tosub2 --import-legacy-credentials /legacy/credentials --credential-emails-file job-meta.json
-Requires TOSUB2_MAC_KEYCHAIN_SERVICE with an isolated local namespace.
-Destination uses TOSUB2_MAC_CREDENTIAL_ROOT or --output-root/credentials.
-Input: one bare email per line, legacy job metadata, or an email/job JSON list;
-UTF-8, maximum 1 MiB and 10000 entries. Existing accounts are not overwritten.
-Only aggregate counters are printed; no server, browser or account login starts.
-
 Login secrets use CHATGPT_LOGIN_PASSWORD, CHATGPT_TOTP_SECRET and
 CHATGPT_NEW_PASSWORD. Manual OTP/phone input is read from stdin and never logged.
 Optional mail automation uses CHATGPT_MAIL_API_URL. Type q to cancel a prompt.
@@ -57,8 +46,7 @@ tmp/chatgpt-password-add-result.json (OS-secure platforms only).
 Operations: --setup-totp, --add-password,
 --refresh-sub2api. Metadata: --sub2api-name, --concurrency, --priority,
 --rate-multiplier, --workspace-id. Input: --email, --phone.
-Authorization: --authorization-method chatgpt|bps (new login defaults to chatgpt;
-local grant completion and refresh inherit the saved method). BPS uses its own OAuth client.
+Authorization: ChatGPT / Codex. Use --codex-client-id for a custom client.
 Connectivity: --proxy, --tls-profile, --chatgpt-base, --auth-base,
 --codex-client-id, --codex-redirect-uri, --request-timeout-ms.
 Diagnostics: --verbose/-v, --debug-auth (both show sanitized stage events).
@@ -98,18 +86,11 @@ func runCLIWithRunnerFactory(ctx context.Context, cfg config.Config, logger *slo
 	if err := cfg.CLI.Validate(); err != nil {
 		return true, err
 	}
-	method, err := cliAuthorizationMethod(cfg.CLI)
-	if err != nil {
-		return true, err
-	}
-	cfg.CLI.AuthorizationMethod = method
 	if logger == nil {
 		logger = logging.NewWithWriter(io.Discard)
 	}
-	if err := validateCLICredentialDelivery(cfg.CLI, runtime.GOOS, os.Getenv("CHATGPT_NEW_PASSWORD")); err != nil {
-		return true, err
-	}
-	email, err := cliAccountEmail(cfg.CLI)
+
+	email, err := cliAccountEmail(cfg.CLI, cfg.CodexClientID)
 	if err != nil {
 		return true, err
 	}
@@ -118,6 +99,11 @@ func runCLIWithRunnerFactory(ctx context.Context, cfg config.Config, logger *slo
 		return true, err
 	}
 	defer func() { resultErr = errors.Join(resultErr, releaseMaintenance()) }()
+	releaseAccount, err := jobs.AcquireCLIAccount(ctx, cfg.OutputRoot, email)
+	if err != nil {
+		return true, err
+	}
+	defer func() { resultErr = errors.Join(resultErr, releaseAccount()) }()
 	random := make([]byte, 10)
 	if _, err = rand.Read(random); err != nil {
 		return true, err
@@ -230,7 +216,11 @@ func runCLIWithRunnerFactory(ctx context.Context, cfg config.Config, logger *slo
 					continue
 				}
 				waiting = event.Stage
-				_, err := fmt.Fprintln(output, logging.RedactText(event.Prompt))
+				prompt := event.Prompt
+				if event.Stage == "email_otp" {
+					prompt += "（r 重发，q 退出）"
+				}
+				_, err := fmt.Fprintln(output, logging.RedactText(prompt))
 				progress.recordError(err)
 				if !readPending {
 					readPending = true
@@ -270,24 +260,6 @@ func runCLIWithRunnerFactory(ctx context.Context, cfg config.Config, logger *slo
 	}
 }
 
-func validateCLICredentialDelivery(c config.CLIConfig, platform, explicitPassword string) error {
-	// A configured Linux file key is validated by makeJobRunner before any
-	// authentication request. Missing or invalid keys still fail closed there.
-	if platform == "darwin" || platform == "windows" || platform == "linux" && strings.TrimSpace(os.Getenv("TOSUB2_CREDENTIAL_KEY_FILE")) != "" {
-		return nil
-	}
-	if c.TOTPResult != "" || c.PasswordAddResult != "" {
-		return errors.New("private password/TOTP result exports require OS-protected credentials on this platform; no plaintext fallback")
-	}
-	if c.SetupTOTP {
-		return errors.New("CLI TOTP setup requires OS-protected credential storage so the enrollment seed survives process exit")
-	}
-	if c.AddPassword && explicitPassword == "" {
-		return errors.New("without OS-protected credential storage, CLI add-password requires a user-held CHATGPT_NEW_PASSWORD; a generated password would be lost on exit")
-	}
-	return nil
-}
-
 // Console suboperations deliberately retain the account's OAuth availability
 // status. CLI exit codes instead describe whether the requested operation
 // succeeded; an existing OAuth export must not hide a suboperation failure.
@@ -301,12 +273,15 @@ func cliTaskError(c config.CLIConfig, job *jobs.Job) error {
 	return errors.New("CLI task " + job.Status)
 }
 
-func cliAccountEmail(c config.CLIConfig) (string, error) {
+func cliAccountEmail(c config.CLIConfig, clientID string) (string, error) {
 	email := strings.ToLower(strings.TrimSpace(c.Email))
 	if c.CompleteOAuthGrant != "" {
 		grant, err := protocol.ReadSavedOAuthGrant(c.CompleteOAuthGrant)
 		if err != nil {
 			return "", errors.New("cannot read completed OAuth grant")
+		}
+		if grant.ClientID != clientID {
+			return "", errors.New("grant is not for the configured OAuth client")
 		}
 		if email != "" && !strings.EqualFold(grant.Email, email) {
 			return "", errors.New("grant email differs from requested account")
@@ -314,24 +289,11 @@ func cliAccountEmail(c config.CLIConfig) (string, error) {
 		email = grant.Email
 	}
 	if c.RefreshSub2API != "" {
-		data, err := os.ReadFile(c.RefreshSub2API)
+		source, err := readRefreshSource(c.RefreshSub2API, clientID, email)
 		if err != nil {
-			return "", errors.New("cannot read OAuth import for refresh")
+			return "", errors.New("refresh source must contain a matching ChatGPT account and OAuth client")
 		}
-		source, err := decodeRefreshDocument(data)
-		if err != nil {
-			return "", errors.New("refresh source must contain a valid first account")
-		}
-		_, sourceEmail, _, err := refreshSourceIdentity(source, protocol.DefaultCodexClientID)
-		if err != nil {
-			return "", errors.New("refresh source must contain a valid first account")
-		}
-		if email != "" && (sourceEmail == "" || !strings.EqualFold(email, sourceEmail)) {
-			return "", errors.New("refresh source email differs from requested account")
-		}
-		if email == "" {
-			email = sourceEmail
-		}
+		email = source.email
 	}
 	if email == "" {
 		return "", errors.New("CLI source is missing account email; supply --email")
@@ -345,8 +307,7 @@ func cliInput(c config.CLIConfig, jobDir string) map[string]any {
 		grantPath = filepath.Join(jobDir, "oauth-grant.json")
 	}
 	return map[string]any{
-		"authorizationMethod": c.AuthorizationMethod,
-		"phone":               c.Phone, "grantPath": grantPath, "outputPath": filepath.Join(jobDir, "sub2api-import-oauth.json"),
+		"phone": c.Phone, "grantPath": grantPath, "outputPath": filepath.Join(jobDir, "sub2api-import-oauth.json"),
 		"outputMode":  "sub2api",
 		"accountName": c.AccountName, "workspaceId": c.WorkspaceID,
 		"sub2apiConcurrency": c.Concurrency, "priority": c.Priority, "rateMultiplier": c.RateMultiplier,
@@ -408,7 +369,7 @@ func cliRefreshPaths(c config.CLIConfig) (source, target string, err error) {
 
 func finishCLIOutput(cfg config.Config, dir string, out io.Writer) error {
 	if cfg.CLI.SetupTOTP || cfg.CLI.AddPassword {
-		// The shared runner owns the private result schema and secure-store
+		// The shared runner owns the private result schema and local-store
 		// commit. Do not reconstruct enrollment results from pre-existing keys.
 		_, err := fmt.Fprintln(out, "Account operation completed.")
 		return err

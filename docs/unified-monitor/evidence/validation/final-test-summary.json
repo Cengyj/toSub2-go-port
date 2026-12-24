@@ -1,0 +1,183 @@
+{
+  "source": "tosub2-unified-final-test.jsonl",
+  "passed_tests_including_subtests": 10715,
+  "skipped_tests_including_subtests": 72,
+  "packages": [
+    {
+      "package": "tosub2-go-port/cmd/build-web",
+      "result": "pass",
+      "elapsed": 0.001
+    },
+    {
+      "package": "tosub2-go-port/internal/accountexpiry",
+      "result": "pass",
+      "elapsed": 0
+    },
+    {
+      "package": "tosub2-go-port/internal/accountinsight",
+      "result": "pass",
+      "elapsed": 0.001
+    },
+    {
+      "package": "tosub2-go-port/internal/accountlock",
+      "result": "pass",
+      "elapsed": 0
+    },
+    {
+      "package": "tosub2-go-port/internal/accountplan",
+      "result": "pass",
+      "elapsed": 0
+    },
+    {
+      "package": "tosub2-go-port/internal/accountquality",
+      "result": "pass",
+      "elapsed": 0.002
+    },
+    {
+      "package": "tosub2-go-port/internal/application",
+      "result": "pass",
+      "elapsed": 42.989
+    },
+    {
+      "package": "tosub2-go-port/internal/authmaterial",
+      "result": "pass",
+      "elapsed": 0.018
+    },
+    {
+      "package": "tosub2-go-port/internal/config",
+      "result": "pass",
+      "elapsed": 0.014
+    },
+    {
+      "package": "tosub2-go-port/cmd/tosub2",
+      "result": "pass",
+      "elapsed": 258.796
+    },
+    {
+      "package": "tosub2-go-port/internal/cpa",
+      "result": "pass",
+      "elapsed": 0.011
+    },
+    {
+      "package": "tosub2-go-port/internal/credentials",
+      "result": "pass",
+      "elapsed": 0.021
+    },
+    {
+      "package": "tosub2-go-port/internal/inventory",
+      "result": "pass",
+      "elapsed": 0.037
+    },
+    {
+      "package": "tosub2-go-port/internal/inventoryremote",
+      "result": "pass",
+      "elapsed": 1.093
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "result": "pass",
+      "elapsed": 316.764
+    },
+    {
+      "package": "tosub2-go-port/internal/jshost",
+      "result": "pass",
+      "elapsed": 0.03
+    },
+    {
+      "package": "tosub2-go-port/internal/legacyruntime",
+      "result": "pass",
+      "elapsed": 0.052
+    },
+    {
+      "package": "tosub2-go-port/internal/logging",
+      "result": "pass",
+      "elapsed": 0.012
+    },
+    {
+      "package": "tosub2-go-port/internal/mail",
+      "result": "pass",
+      "elapsed": 0.008
+    },
+    {
+      "package": "tosub2-go-port/internal/maintenance",
+      "result": "pass",
+      "elapsed": 0.021
+    },
+    {
+      "package": "tosub2-go-port/internal/modelprobe",
+      "result": "pass",
+      "elapsed": 0.056
+    },
+    {
+      "package": "tosub2-go-port/internal/privatefile",
+      "result": "pass",
+      "elapsed": 0.017
+    },
+    {
+      "package": "tosub2-go-port/internal/privatestate",
+      "result": "pass",
+      "elapsed": 0.003
+    },
+    {
+      "package": "tosub2-go-port/internal/protocol",
+      "result": "pass",
+      "elapsed": 0.788
+    },
+    {
+      "package": "tosub2-go-port/internal/providers",
+      "result": "pass",
+      "elapsed": 0.037
+    },
+    {
+      "package": "tosub2-go-port/internal/recyclebin",
+      "result": "pass",
+      "elapsed": 1.23
+    },
+    {
+      "package": "tosub2-go-port/internal/jobs",
+      "result": "pass",
+      "elapsed": 181.912
+    },
+    {
+      "package": "tosub2-go-port/internal/resetlog",
+      "result": "pass",
+      "elapsed": 0.024
+    },
+    {
+      "package": "tosub2-go-port/internal/settings",
+      "result": "pass",
+      "elapsed": 0.004
+    },
+    {
+      "package": "tosub2-go-port/internal/store",
+      "result": "pass",
+      "elapsed": 2.3529999999999998
+    },
+    {
+      "package": "tosub2-go-port/internal/sub2api",
+      "result": "pass",
+      "elapsed": 0.054
+    },
+    {
+      "package": "tosub2-go-port/internal/transport",
+      "result": "pass",
+      "elapsed": 0.052
+    },
+    {
+      "package": "tosub2-go-port/scripts",
+      "result": "pass",
+      "elapsed": 0.011
+    },
+    {
+      "package": "tosub2-go-port/scripts/session-cleanup",
+      "result": "pass",
+      "elapsed": 0.002
+    },
+    {
+      "package": "tosub2-go-port/internal/replenish",
+      "result": "pass",
+      "elapsed": 575.397
+    }
+  ],
+  "failed_tests": []
+}

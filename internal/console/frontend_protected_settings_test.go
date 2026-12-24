@@ -5,7 +5,7 @@ import "testing"
 const protectedSettingsHarness = `
 var protectedOptions={token:"A",enabled:true,scope:"mail",legacyKeys:["legacy-mail"]};
 function renderProtected(){hookCursor=0;const value=Insights.useProtectedIntegrationSettings(protectedOptions);for(const run of effectQueue.splice(0))run();return value;}
-function protectedSnapshot(config,revision=0,verified=false){return {version:1,scope:protectedOptions.scope,revision,config,credentialPersistence:"secure",verified,applied:false};}
+function protectedSnapshot(config,revision=0,verified=false){return {version:1,scope:protectedOptions.scope,revision,config,credentialPersistence:"plaintext",verified,applied:false};}
 `
 
 func TestFrontendProtectedSettingsRequireVerifiedReadbackBeforeRemovingBrowserSecrets(t *testing.T) {
@@ -81,7 +81,7 @@ storage.set("legacy-mail","copy");renderProtected();ok(requests[0],protectedSnap
 
 const protectedMailHarness = `
 function renderMail(){hookCursor=0;const value=Insights.useMailSettings({token:"A",protectedStorage:true,onError:()=>{}});for(const run of effectQueue.splice(0))run();return value;}
-function mailSnapshot(config,revision=0,verified=false){return {version:1,scope:"mail",revision,config,credentialPersistence:"secure",verified,applied:true};}
+function mailSnapshot(config,revision=0,verified=false){return {version:1,scope:"mail",revision,config,credentialPersistence:"plaintext",verified,applied:true};}
 `
 
 func TestFrontendProtectedMailSavesOnceAndPreservesDraft(t *testing.T) {
@@ -103,9 +103,9 @@ func TestFrontendProtectedProxyPreservesEditsMadeDuringSave(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/proxySettings.js")
 	frontendPollingRun(t, vm, `
 function renderProxy(){hookCursor=0;const value=Insights.useProxySettings({token:"A",protectedStorage:true});for(const run of effectQueue.splice(0))run();return value;}
-var proxy=renderProxy();ok(requests[0],{version:1,scope:"proxy",revision:0,config:null,credentialPersistence:"secure",verified:false,applied:false});
+var proxy=renderProxy();ok(requests[0],{version:1,scope:"proxy",revision:0,config:null,credentialPersistence:"plaintext",verified:false,applied:false});
 `)
-	frontendPollingRun(t, vm, `proxy=renderProxy();proxy.setDraft("http://first.invalid:8080");proxy=renderProxy();proxy.save(proxy.draft);proxy.setDraft("http://later.invalid:8080");ok(requests[1],{version:1,scope:"proxy",revision:1,config:{url:"http://first.invalid:8080"},credentialPersistence:"secure",verified:true,applied:false});`)
+	frontendPollingRun(t, vm, `proxy=renderProxy();proxy.setDraft("http://first.invalid:8080");proxy=renderProxy();proxy.save(proxy.draft);proxy.setDraft("http://later.invalid:8080");ok(requests[1],{version:1,scope:"proxy",revision:1,config:{url:"http://first.invalid:8080"},credentialPersistence:"plaintext",verified:true,applied:false});`)
 	frontendPollingRun(t, vm, `proxy=renderProxy();assert(proxy.value==="http://first.invalid:8080"&&proxy.draft==="http://later.invalid:8080","proxy save overwrote newer draft");unmount();`)
 }
 
@@ -113,9 +113,9 @@ func TestFrontendProtectedSub2UnknownApplyNeverRepeatsStorageOrRemoteWork(t *tes
 	vm := frontendInsightsVM(t, "hooks/sub2apiSettings.js")
 	frontendPollingRun(t, vm, `
 function renderSub2(){hookCursor=0;const value=Insights.useSub2ApiSettings({token:"A",enabled:false,activePage:"settings",settingsTab:"sub2api",protectedStorage:true});for(const run of effectQueue.splice(0))run();return value;}
-var sub2=renderSub2();ok(requests[0],{version:1,scope:"sub2api",revision:0,config:null,credentialPersistence:"secure",verified:false,applied:false});
+var sub2=renderSub2();ok(requests[0],{version:1,scope:"sub2api",revision:0,config:null,credentialPersistence:"plaintext",verified:false,applied:false});
 `)
-	frontendPollingRun(t, vm, `sub2=renderSub2();sub2.editor.saveSub2ApiSettings({preventDefault(){}});var saved=JSON.parse(requests[1].options.body).config;ok(requests[1],{version:1,scope:"sub2api",revision:1,config:saved,credentialPersistence:"secure",verified:true,applied:false});`)
+	frontendPollingRun(t, vm, `sub2=renderSub2();sub2.editor.saveSub2ApiSettings({preventDefault(){}});var saved=JSON.parse(requests[1].options.body).config;ok(requests[1],{version:1,scope:"sub2api",revision:1,config:saved,credentialPersistence:"plaintext",verified:true,applied:false});`)
 	frontendPollingRun(t, vm, `assert(requests.length===3&&requests[2].url==="/api/sub2api/monitor"&&JSON.parse(requests[2].options.body).protectedRevision===1,"protected save did not apply separately with its committed revision");requests[2].reject(new Error("lost monitor apply"));`)
 	frontendPollingRun(t, vm, `sub2=renderSub2();assert(sub2.verificationRequired&&!sub2.applied&&sub2.protection.snapshot.verified,"unknown apply discarded storage or claimed applied");sub2.editor.applySaved();sub2.editor.saveSub2ApiSettings({preventDefault(){}});assert(requests.length===3,"unknown monitor apply replayed");sub2.editor.verifySub2ApiSettings();`)
 	frontendPollingRun(t, vm, `ok(requests[3],{configured:true,enabled:false,baseUrl:"https://synthetic.invalid",groupIds:[],excludedPlanTypes:[],openaiRequestTimezone:"UTC"});`)
@@ -140,7 +140,7 @@ func TestFrontendProtectedMailConflictKeepsDraftAndAllowsServerChoice(t *testing
 var firstConfig={method:"GET",headersText:'{"First":"saved"}'},otherConfig={method:"GET",headersText:'{"Other":"saved"}'};
 renderMail();ok(requests[0],mailSnapshot(firstConfig,3));`)
 	frontendPollingRun(t, vm, `renderMail();var mail=renderMail();mail.editor.setMailRequestSettingsDraft({...firstConfig,headersText:'{"Mine":"changed"}'});mail=renderMail();mail.editor.saveMailRequestSettings({preventDefault(){}});assert(JSON.parse(requests[1].options.body).revision===3,"save omitted revision");requests[1].resolve({ok:false,status:409,json:async()=>({code:"SETTINGS_CONFLICT",error:"new revision"})});`)
-	frontendPollingRun(t, vm, `mail=renderMail();assert(mail.protection.uncertain&&mail.protection.conflict&&mail.editor.mailRequestSettingsDraft.headersText.includes("Mine"),"conflict erased draft");mail.protection.confirm();ok(requests[2],mailSnapshot(otherConfig,4));`)
+	frontendPollingRun(t, vm, `mail=renderMail();assert(!mail.protection.uncertain&&mail.protection.verificationRequired&&mail.protection.conflict&&mail.editor.mailRequestSettingsDraft.headersText.includes("Mine"),"conflict erased draft");mail.protection.confirm();ok(requests[2],mailSnapshot(otherConfig,4));`)
 	frontendPollingRun(t, vm, `mail=renderMail();assert(requests.length===3&&mail.editor.mailRequestSettingsDraft.headersText.includes("Mine"),"conflict recovery overwrote draft or resubmitted save");mail.protection.adoptServer();ok(requests[3],mailSnapshot(otherConfig,4));`)
 	frontendPollingRun(t, vm, `ok(requests[4],mailSnapshot(otherConfig,4,true));`)
 	frontendPollingRun(t, vm, `renderMail();mail=renderMail();assert(mail.settings.headersText.includes("Other")&&!mail.dirty&&!mail.protection.conflict,"server version not adopted");assert(requests.filter(r=>r.options.method==="PUT").length===1&&!requests.some(r=>r.url==="/api/mail-request-config"),"conflict recovery resubmitted a save or issued an application request");unmount();`)
@@ -152,7 +152,7 @@ func TestFrontendProtectedSub2ApplySavedBindsRevisionAndRejectsConflict(t *testi
 function renderSub2(){hookCursor=0;const value=Insights.useSub2ApiSettings({token:"A",enabled:false,activePage:"settings",settingsTab:"sub2api",protectedStorage:true});for(const run of effectQueue.splice(0))run();return value;}
 var config={baseUrl:"https://synthetic.invalid",adminApiKey:"`+fixtureScopedKey+`",groupIds:[]};
 storage.delete("chatgpt-onboarding.sub2api-upload-settings-v1");
-renderSub2();ok(requests[0],{version:1,scope:"sub2api",revision:7,config,credentialPersistence:"secure",verified:false,applied:false});
+renderSub2();ok(requests[0],{version:1,scope:"sub2api",revision:7,config,credentialPersistence:"plaintext",verified:false,applied:false});
 `)
 	frontendPollingRun(t, vm, `renderSub2();var sub2=renderSub2(),staleApply=sub2.editor.applySaved;staleApply();assert(JSON.parse(requests[1].options.body).protectedRevision===7,"Sub2 saved application omitted revision");requests[1].resolve({ok:false,status:409,json:async()=>({code:"SETTINGS_CONFLICT",error:"new revision"})});`)
 	frontendPollingRun(t, vm, `staleApply();sub2=renderSub2();assert(requests.length===2&&!sub2.ready&&!sub2.applied&&sub2.protection.conflict&&!sub2.verificationRequired,"Sub2 conflict replayed, claimed application, or mixed in monitor durability recovery");unmount();`)
@@ -165,7 +165,7 @@ function renderSub2(){hookCursor=0;const value=Insights.useSub2ApiSettings({toke
 var sub2=renderSub2();sub2.open();sub2=renderSub2();assert(!sub2.dirty,"opening pristine Sub2 settings invented a draft");
 `)
 	frontendPollingRun(t, vm, `
-ok(requests.find(request=>request.url==="/api/integration-settings/sub2api"),{version:1,scope:"sub2api",revision:0,config:null,credentialPersistence:"secure",verified:false,applied:false});
+ok(requests.find(request=>request.url==="/api/integration-settings/sub2api"),{version:1,scope:"sub2api",revision:0,config:null,credentialPersistence:"plaintext",verified:false,applied:false});
 ok(requests.find(request=>request.url==="/api/sub2api/monitor"),{configured:true,enabled:false,groupIds:[],excludedPlanTypes:[],openaiRequestTimezone:"UTC"});
 `)
 	frontendPollingRun(t, vm, `

@@ -1,0 +1,168 @@
+diff --git a/internal/inventory/cold_assist_darwin_test.go b/internal/inventory/cold_assist_darwin_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/inventory/cold_assist_darwin_test.go
+@@ -0,0 +1,163 @@
++package inventory
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"os"
++	"path/filepath"
++	"runtime"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"tosub2-go-port/internal/privatefile"
++)
++
++// Simulate the clock only. The worker reads real private files.
++func sampleColdWalk(c *coldDirectory, ctx context.Context, dir *os.File, hint, count, slow int) {
++	for range count {
++		if c.sample(hint) {
++			elapsed := time.Microsecond
++			if slow > 0 {
++				elapsed = 100 * time.Microsecond
++				slow--
++			}
++			c.observe(ctx, dir, 1024, elapsed)
++		}
++	}
++}
++
++func TestColdWalkAdmission(t *testing.T) {
++	r := publicListFixture(t, 2)
++	dir, err := os.Open(filepath.Dir(r.itemPath("x")))
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer dir.Close()
++	var warm, a, b coldDirectory
++	defer warm.close()
++	defer a.close()
++	defer b.close()
++	ctx := t.Context()
++	sampleColdWalk(&warm, ctx, dir, 1, 16384, 128)
++	if warm.helper != nil {
++		t.Fatal("started on a populated cache")
++	}
++	warm.close()
++	sampleColdWalk(&a, ctx, dir, 0, 16384, 31)
++	if a.helper != nil {
++		t.Fatal("started on isolated delays")
++	}
++	sampleColdWalk(&b, ctx, dir, 0, 16384, 128)
++	sampleColdWalk(&a, ctx, dir, 0, 2048, 128)
++	if a.helper != nil || b.helper != nil {
++		t.Fatal("started while two walks had misses")
++	}
++	b.close()
++	sampleColdWalk(&a, ctx, dir, 0, 2048, 32)
++	if (a.helper != nil) != (runtime.GOMAXPROCS(0) > 1) {
++		t.Fatal("unexpected slow-read admission")
++	}
++	a.close()
++	if coldScans.Load() != 0 {
++		t.Fatal("registration retained")
++	}
++}
++
++type coldFailureContext struct {
++	context.Context
++	fail atomic.Bool
++}
++
++func (ctx *coldFailureContext) Err() error {
++	if ctx.fail.Load() {
++		panic("synthetic worker error")
++	}
++	return ctx.Context.Err()
++}
++
++func TestColdWalkReturnsOwnership(t *testing.T) {
++	if runtime.GOMAXPROCS(0) < 2 {
++		t.Skip("one processor always reads serially")
++	}
++	for _, name := range []string{"valid", "version", "permissions", "canceled", "discard", "panic"} {
++		t.Run(name, func(t *testing.T) {
++			r := publicListFixture(t, 2)
++			id := fmt.Sprintf("%064x", 2)
++			path := r.itemPath(id)
++			dir, err := os.Open(filepath.Dir(path))
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer dir.Close()
++			if name == "permissions" {
++				if err := os.Chmod(path, 0644); err != nil {
++					t.Fatal(err)
++				}
++			}
++			info, err := os.Lstat(path)
++			if err != nil {
++				t.Fatal(err)
++			}
++			v := privatefile.VersionOf(info)
++			if v.Inode == 0 {
++				t.Skip("filesystem has no trusted version")
++			}
++			base, cancel := context.WithCancel(t.Context())
++			defer cancel()
++			ctx := &coldFailureContext{Context: base}
++			var c coldDirectory
++			defer c.close()
++			sampleColdWalk(&c, ctx, dir, 0, 16384, 128)
++			a := c.helper
++			if a == nil {
++				t.Fatal("missing helper")
++			}
++			var want error
++			switch name {
++			case "version":
++				v.Inode++
++				want = privatefile.ErrBulkUnsupported
++			case "permissions":
++				want = ErrUnavailable
++			case "canceled":
++				cancel()
++				want = context.Canceled
++			case "panic":
++				ctx.fail.Store(true)
++			}
++			a.name, a.id, a.version = filepath.Base(path), id, v
++			a.work <- struct{}{}
++			var rows []*record
++			switch name {
++			case "discard":
++				c.close()
++			case "panic":
++				func() {
++					defer func() {
++						if recover() != "synthetic worker error" {
++							t.Fatal("worker panic not returned to caller")
++						}
++					}()
++					_ = c.join(t.Context(), r, &rows)
++				}()
++			default:
++				if err := c.join(ctx, r, &rows); !errors.Is(err, want) {
++					t.Fatal(name, err)
++				}
++			}
++			c.close()
++			if coldScans.Load() != 0 || c.helper != nil {
++				t.Fatal("worker was not released")
++			}
++			if name == "valid" {
++				if len(rows) != 1 || rows[0].Item.ID != id || r.cache[id].record != rows[0] {
++					t.Fatal("verified row not projected exactly once")
++				}
++			} else if len(rows) != 0 || len(r.cache) != 0 {
++				t.Fatal("published failed or discarded work")
++			}
++		})
++	}
++}

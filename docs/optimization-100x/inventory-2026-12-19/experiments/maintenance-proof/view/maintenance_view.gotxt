@@ -1,0 +1,167 @@
+package console
+
+import (
+	"path/filepath"
+	"testing"
+
+	"github.com/evanw/esbuild/pkg/api"
+)
+
+// Exercise the production maintenance hook and controls with in-page responses.
+// The shared browser harness serves only the local page and its test receipt.
+func TestAuditMaintenanceReadbackInBrowser(t *testing.T) {
+	if !filepath.IsAbs(*uploadBrowser) {
+		t.Fatal("provide an absolute local Chrome path via -upload-browser")
+	}
+	web, err := filepath.Abs("../../web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := map[string]string{
+		"react":            "react/react.production.js",
+		"react-dom":        "react-dom/react-dom.production.js",
+		"react-dom/client": "react-dom/react-dom-client.production.js",
+		"scheduler":        "scheduler/scheduler.production.js",
+		"lucide-react":     "lucide-react/index.js",
+	}
+	for name, rel := range alias {
+		alias[name] = filepath.Join(web, "vendor", rel)
+	}
+	built := api.Build(api.BuildOptions{
+		AbsWorkingDir: web, Bundle: true, Write: false, Outfile: "app.js",
+		Stdin:  &api.StdinOptions{Contents: auditMaintenanceView, ResolveDir: web, Loader: api.LoaderJSX},
+		Alias:  alias,
+		Define: map[string]string{"process.env.NODE_ENV": `"production"`},
+	})
+	if len(built.Errors) != 0 {
+		t.Fatal(built.Errors)
+	}
+	assets := map[string][]byte{}
+	for _, file := range built.OutputFiles {
+		assets[filepath.Base(file.Path)] = file.Contents
+	}
+	for _, tc := range []struct {
+		name  string
+		width int
+		theme string
+	}{{"desktop", 1280, "light"}, {"narrow", 390, "dark"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			inventoryBrowserScenario(t, assets, tc.width, tc.theme, nil)
+			t.Log("503 -> passive read locked -> explicit read unconfirmed -> explicit confirmation drained; POST=2")
+		})
+	}
+}
+
+const auditMaintenanceView = `
+import React from "react";
+import {createRoot} from "react-dom/client";
+import {MaintenanceSettings} from "./src/components/maintenance.jsx";
+import {useMaintenance} from "./src/hooks/maintenance.js";
+import "./src/styles.css";
+
+const send = window.fetch.bind(window);
+const button = label => [...document.querySelectorAll(".maintenance-settings button")].find(b => b.textContent.trim() === label);
+const status = () => document.querySelector('.maintenance-settings [role="status"]')?.textContent || "";
+const retry = () => button("重新确认保持维护");
+const exit = () => button("退出维护并恢复准入");
+const read = () => button("读取核实维护状态");
+const start = () => button("进入维护并暂停准入");
+const click = b => { if (!b || b.disabled || !b.getClientRects().length) throw Error(); b.focus(); b.click(); };
+const pause = () => new Promise(done => setTimeout(done, 20));
+const reply = (body, code=200) => new Response(JSON.stringify(body), {
+  status: code, headers: {"Content-Type":"application/json", "Cache-Control":"no-store"}
+});
+let step = "mount", last, reads = 0, posts = 0, allowed = 0, bad = false, committed = false;
+const snapshot = () => ({
+  schema:1, revision:committed ? 1 : 0, enabled:posts > 0, uncertain:posts > 0 && !committed,
+  drained:committed, activeRequests:0, recycleRunning:false, inventory:0, insights:0, probes:0, sms:0,
+  jobs:{queued:0, running:0, queries:0, accountChanges:0, drained:true}
+});
+let release;
+const confirmation = new Promise(resolve => { release = resolve; });
+window.fetch = async (url, options={}) => {
+  const method = options.method || "GET";
+  if (url !== "/api/maintenance" || new Headers(options.headers).get("x-console-token") !== "synthetic-maintenance" ||
+      options.cache !== "no-store" || options.signal?.aborted) {
+    bad = true;
+    return reply({}, 403);
+  }
+  if (method === "GET") {
+    reads++;
+    return reply(snapshot());
+  }
+  posts++;
+  const body = JSON.parse(options.body || "null");
+  if (method !== "POST" || !body || body.revision !== 0 || body.enabled !== true ||
+      Object.keys(body).length !== 2 || posts !== allowed) {
+    bad = true;
+    return reply({}, 409);
+  }
+  if (posts === 1) return reply({code:"MAINTENANCE_UNAVAILABLE", outcome:"failed",
+    error:"synthetic local failure", maintenance:snapshot()}, 503);
+  await confirmation;
+  committed = true;
+  return reply(snapshot());
+};
+function Panel() {
+  const value = useMaintenance({token:"synthetic-maintenance", enabled:true, active:true});
+  React.useLayoutEffect(() => {
+    last = value;
+    if (!committed && status().includes("当前工作已排空")) bad = true;
+  });
+  return <MaintenanceSettings maintenance={value}/>;
+}
+function check(value) { if (!value || bad) throw Error(); }
+async function until(predicate) {
+  for (let i=0; i<250; i++) {
+    check(!bad);
+    if (predicate()) return;
+    await pause();
+  }
+  throw Error();
+}
+async function exercise() {
+  document.documentElement.dataset.theme = new URLSearchParams(location.search).get("theme");
+  const root = createRoot(document.getElementById("root"));
+  root.render(<Panel/>);
+  await until(() => start() && !start().disabled && status().includes("正常运行"));
+  check(posts === 0 && reads > 0 && last.status.revision === 0);
+  step = "failed change";
+  allowed = 1;
+  click(start());
+  await until(() => posts === 1 && last.verificationRequired && status().includes("待核实"));
+  check(!last.canChange && !read().disabled);
+  step = "passive read";
+  const beforePoll = reads;
+  await until(() => reads > beforePoll && retry() && last.status.uncertain);
+  check(last.verificationRequired && status().includes("待核实") && retry().disabled && exit().disabled);
+  retry().click();
+  check(posts === 1);
+  step = "explicit read";
+  const beforeRead = reads;
+  click(read());
+  await until(() => reads > beforeRead && retry() && !retry().disabled && !last.verificationRequired);
+  check(posts === 1 && status().includes("待核实") && last.status.revision === 0 &&
+        last.status.enabled && last.status.uncertain && !last.status.drained);
+  step = "pending confirmation";
+  allowed = 2;
+  click(retry());
+  await until(() => posts === 2 && last.saving);
+  check(retry().disabled && exit().disabled && read().disabled && status().includes("待核实"));
+  retry().click();
+  check(posts === 2);
+  step = "confirmed readback";
+  release();
+  await until(() => !last.saving && exit() && !exit().disabled && status().includes("当前工作已排空"));
+  check(!retry() && last.status.revision === 1 && last.status.enabled && !last.status.uncertain && last.status.drained);
+  const beforeFinal = reads;
+  click(read());
+  await until(() => reads > beforeFinal && !last.loading);
+  check(posts === 2 && !retry() && status().includes("当前工作已排空") && last.status.revision === 1);
+  root.unmount();
+  check(posts === 2);
+}
+const finish = ok => send("/capture", {method:"POST", headers:{"content-type":"application/json"},
+  body:JSON.stringify({ok, error:ok ? "" : step})});
+exercise().then(() => finish(true), () => finish(false));
+`

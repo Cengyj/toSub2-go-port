@@ -1,0 +1,128 @@
+package console
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"syscall"
+	"time"
+)
+
+// In a separate diagnostic binary sample only this fixture's new target.
+// No expressions, DOM, headers, network records, profiles or traces are saved.
+func observeRenderer(ctx context.Context, c *frontendBrowserCDP, session string, terminal <-chan struct{}) error {
+	call := func(method string, out any) error {
+		return c.call(ctx, session, method, struct{}{}, out)
+	}
+	read := func() (map[string]float64, error) {
+		var result struct {
+			Metrics []struct {
+				Name  string
+				Value float64
+			}
+		}
+		if err := call("Performance.getMetrics", &result); err != nil {
+			return nil, err
+		}
+		v := map[string]float64{}
+		for _, m := range result.Metrics {
+			v[m.Name] = m.Value
+		}
+		if v["JSHeapUsedSize"] <= 0 {
+			return nil, errors.New("renderer heap missing")
+		}
+		return v, nil
+	}
+	cpu := func() (int64, error) {
+		var u syscall.Rusage
+		err := syscall.Getrusage(syscall.RUSAGE_SELF, &u)
+		return u.Utime.Nano() + u.Stime.Nano(), err
+	}
+	if err := call("Performance.enable", nil); err != nil {
+		return err
+	}
+	start, err := cpu()
+	if err != nil {
+		return err
+	}
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	peak, samples := float64(0), 0
+	for {
+		select {
+		case <-ticker.C:
+			m, err := read()
+			if err != nil {
+				return err
+			}
+			samples++
+			peak = max(peak, m["JSHeapUsedSize"])
+		case <-terminal:
+			m, err := read()
+			if err != nil {
+				return err
+			}
+			end, err := cpu()
+			if err != nil {
+				return err
+			}
+			for range 2 {
+				if err := call("HeapProfiler.collectGarbage", nil); err != nil {
+					return err
+				}
+			}
+			steady, err := read()
+			if err != nil {
+				return err
+			}
+			if samples < 1 || m["TaskDuration"] <= 0 || m["ScriptDuration"] <= 0 || end <= start {
+				return errors.New("renderer counters incomplete")
+			}
+			row := map[string]float64{
+				"samples":           float64(samples),
+				"go_process_cpu_ns": float64(end - start),
+				"task_ns":           m["TaskDuration"] * 1e9, "script_ns": m["ScriptDuration"] * 1e9,
+				"layout_ns": m["LayoutDuration"] * 1e9, "renderer_cpu_ns": m["ProcessTime"] * 1e9,
+				"js_sampled_peak_B": max(peak, m["JSHeapUsedSize"]), "js_last_B": m["JSHeapUsedSize"],
+				"js_after_gc_B": steady["JSHeapUsedSize"], "remaining_listeners": steady["JSEventListeners"],
+			}
+			if os.Getenv("TOSUB2_RENDER_SETTLE") == "1" {
+				// Chrome may still hold a previous frame or an aborted read.
+				// This timestamp is intentionally separate from the terminal
+				// measurements, after more than one normal polling interval.
+				timer := time.NewTimer(1500 * time.Millisecond)
+				defer timer.Stop()
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				for range 2 {
+					if err := call("HeapProfiler.collectGarbage", nil); err != nil {
+						return err
+					}
+				}
+				late, err := read()
+				if err != nil {
+					return err
+				}
+				row["settled_heap_B"] = late["JSHeapUsedSize"]
+				row["settled_listeners"] = late["JSEventListeners"]
+				row["settled_nodes"] = late["Nodes"]
+				row["settled_documents"] = late["Documents"]
+				row["delayed_cpu_ns"] = (late["ProcessTime"] - steady["ProcessTime"]) * 1e9
+			}
+			body, err := json.Marshal(row)
+			if err == nil {
+				fmt.Printf("renderer-metrics %s\n", body)
+			}
+			return err
+		case <-c.closed:
+			return errFrontendBrowserCDPClosed
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}

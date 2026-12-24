@@ -1,0 +1,362 @@
+package replenish
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"reflect"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+	"unsafe"
+
+	remote "tosub2-go-port/internal/inventoryremote"
+	"tosub2-go-port/internal/protocol"
+	"tosub2-go-port/internal/sub2api"
+)
+
+const ownerHost = "sub2-observe.invalid:8080"
+const ownerTime = "2026-07-08T12:00:00Z"
+
+type ownerAddr struct{}
+
+func (ownerAddr) String() string  { return ownerHost }
+func (ownerAddr) Network() string { return "pipe" }
+
+type ownerMock struct {
+	once                                       sync.Once
+	in                                         chan net.Conn
+	stop                                       chan struct{}
+	dials, accepted, gets, wrong, writes, body atomic.Int64
+	pages                                      [][]byte
+	count                                      int
+	ids, names                                 []string
+	marker                                     string
+	created                                    bool
+	expectedBytes                              int64
+}
+
+func (m *ownerMock) Addr() net.Addr { return ownerAddr{} }
+func (m *ownerMock) Close() error   { m.once.Do(func() { close(m.stop) }); return nil }
+func (m *ownerMock) Accept() (net.Conn, error) {
+	select {
+	case c := <-m.in:
+		m.accepted.Add(1)
+		return c, nil
+	case <-m.stop:
+		return nil, net.ErrClosed
+	}
+}
+func (m *ownerMock) dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	m.dials.Add(1)
+	if network != "tcp" || addr != ownerHost {
+		return nil, errors.New("dial rejected by process-only fixture")
+	}
+	client, peer := net.Pipe()
+	select {
+	case m.in <- peer:
+		return client, nil
+	case <-ctx.Done():
+	case <-m.stop:
+	}
+	_ = client.Close()
+	_ = peer.Close()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return nil, net.ErrClosed
+}
+func (m *ownerMock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		m.writes.Add(1)
+		w.WriteHeader(405)
+		return
+	}
+	page := int((m.gets.Add(1)-1)%int64(len(m.pages))) + 1
+	if r.Proto != "HTTP/1.1" || r.Host != ownerHost || r.RequestURI != "/api/v1/admin/accounts?page="+strconv.Itoa(page)+"&page_size=100&platform=openai&type=oauth" || !r.Close || r.ContentLength != 0 || len(r.Header.Values("X-Api-Key")) != 1 || r.Header.Get("X-Api-Key") != syntheticAdminKey || len(r.Header.Values("Authorization")) != 0 || r.Header.Get("Accept") != "application/json" || r.Header.Get("Content-Type") != "application/json" {
+		m.wrong.Add(1)
+		w.WriteHeader(400)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	n, err := w.Write(m.pages[page-1])
+	m.body.Add(int64(n))
+	if n != len(m.pages[page-1]) || err != nil {
+		m.wrong.Add(1)
+	}
+}
+func (m *ownerMock) check(t *testing.T, rounds int64) {
+	t.Helper()
+	want := rounds * int64(len(m.pages))
+	if m.wrong.Load() != 0 || m.writes.Load() != 0 || m.dials.Load() != want || m.accepted.Load() != want || m.gets.Load() != want || m.body.Load() != m.expectedBytes*rounds {
+		t.Fatalf("requests want=%d dials=%d accepted=%d gets=%d wrong=%d mutations=%d bytes=%d", want, m.dials.Load(), m.accepted.Load(), m.gets.Load(), m.wrong.Load(), m.writes.Load(), m.body.Load())
+	}
+}
+func ownerFixture(t *testing.T, n int, scope string, created bool) (*fixture, *ownerMock, Policy) {
+	t.Helper()
+	x := setup(t)
+	m := &ownerMock{count: n, in: make(chan net.Conn), stop: make(chan struct{}), created: created}
+	x.c.BaseURL = "http://" + ownerHost
+	x.c.Sub2APIUpload = &sub2api.UploadOptions{GroupIDs: []int{7}}
+	account := map[string]any{"platform": "openai", "type": "oauth", "credentials": map[string]any{"client_id": protocol.DefaultCodexClientID, "email": "m1@example.invalid", "chatgpt_user_id": "fixture-user", "chatgpt_account_id": "fixture-scope", "access_token": "synthetic-only-a", "refresh_token": "synthetic-only-r", "expires_at": "2099-01-01T00:00:00Z"}}
+	var err error
+	m.marker, err = x.repo.ProjectUploadMarker(t.Context(), "sub2api", x.c.BaseURL, account, "1")
+	if err != nil || m.marker == "" {
+		t.Fatal("project fixture", err)
+	}
+	for start := 0; start < n; start += 100 {
+		end := min(start+100, n)
+		rows := make([]map[string]any, 0, end-start)
+		for j := start + 1; j <= end; j++ {
+			id := strconv.Itoa(j)
+			email := "m" + id + "@example.invalid"
+			m.ids = append(m.ids, id)
+			m.names = append(m.names, email)
+			group := 7
+			if j%4 == 0 {
+				group = 9
+			}
+			row := map[string]any{"platform": "openai", "type": "oauth", "id": j, "name": email, "status": "active", "schedulable": true, "concurrency": 3, "priority": 50, "group_ids": []int{group}, "notes": nil}
+			if j == 1 {
+				row["notes"] = m.marker
+			}
+			if created {
+				row["created_at"] = ownerTime
+			}
+			rows = append(rows, row)
+		}
+		raw, err := json.Marshal(map[string]any{"code": 0, "data": map[string]any{"page": start/100 + 1, "page_size": 100, "total": n, "items": rows}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.pages = append(m.pages, raw)
+		m.expectedBytes += int64(len(raw))
+	}
+	srv := &http.Server{Handler: m}
+	stopped := make(chan error, 1)
+	go func() { stopped <- srv.Serve(m) }()
+	original := http.DefaultTransport
+	clone := original.(*http.Transport).Clone()
+	clone.Proxy = nil
+	clone.DialContext = m.dial
+	http.DefaultTransport = clone
+	t.Cleanup(func() {
+		http.DefaultTransport = original
+		clone.CloseIdleConnections()
+		err := srv.Close()
+		stop := <-stopped
+		if err != nil || !errors.Is(stop, http.ErrServerClosed) {
+			t.Error("server close")
+		}
+	})
+	x.c.Adapter, err = remote.NewSub2API(sub2api.Config{BaseURL: x.c.BaseURL, APIKey: syntheticAdminKey}, *x.c.Sub2APIUpload)
+	if err != nil {
+		t.Fatal("adapter", err)
+	}
+	p := DefaultPolicy()
+	p.SourceScope, p.ConfigRevision = scope, x.c.Revision
+	p, err = x.svc.Save(t.Context(), "sub2api", p)
+	if err != nil {
+		t.Fatal("policy", err)
+	}
+	return x, m, p
+}
+
+func ownerRun(t *testing.T, x *fixture, p Policy) Summary {
+	t.Helper()
+	r := Run{Schema: 1, Target: "sub2api", Action: "observe", OperationID: "test-ownership", ConfigRevision: x.c.Revision, PolicyRevision: p.Revision}
+	v, stock, err := x.svc.observeStock(t.Context(), "sub2api", p, x.c, &r)
+	if err != nil || stock.Len() != 0 || r.Code != "" || r.InspectionCode != "" || r.Observation == nil || r.InitialObservation == nil || r.Observation.Records != nil || !v.At.Equal(r.Observation.At) || x.calls != 0 || x.f.creates+x.f.deletes != 0 {
+		t.Fatal("unexpected observation, inventory work or mutation", err)
+	}
+	return v
+}
+func (m *ownerMock) verifySummary(t *testing.T, v *Summary, scope string, private bool) {
+	t.Helper()
+	n := m.count - m.count/4
+	if scope == SourceProject {
+		n = 1
+	}
+	if v == nil || !v.Complete || !v.IdentitiesRedacted || v.SourceScope != scope || len(v.Records) != m.count || !freshHealth(v.At, time.Now()) || v.ObservedRecords == nil || *v.ObservedRecords != n || v.EligibleRecords == nil || *v.EligibleRecords != n || v.AccountStatuses["active"] != n || v.Unknown != n || v.Normal != 0 || v.QuotaComplete || v.QuotaAvailability != "unsupported" || !v.CountComplete || v.CountLow != (scope == SourceProject) {
+		t.Fatal("scope, stock, freshness or count mismatch")
+	}
+	for i := range v.Records {
+		r := &v.Records[i]
+		in := (i+1)%4 != 0 && (scope == SourceAll || i == 0)
+		if r.RemoteID != m.ids[i] || r.InScope != in || r.State != remote.Unknown || r.Short.Status != "unknown" || r.Week.Status != "unknown" || !r.ObservedAt.Equal(v.At) || r.Account == nil || r.Account.Email != m.names[i] || r.Account.Name != m.names[i] || r.Account.Schedulable == nil || !*r.Account.Schedulable || r.Account.Priority == nil || *r.Account.Priority != 50 || r.Account.Status != "active" || len(r.Account.GroupIDs) != 1 || (r.Account.GroupIDs[0] == 7) != ((i+1)%4 != 0) || r.QuotaID != "" || r.CleanupProof != "" || r.ProjectMarker != "" && (!private || i != 0) || private && i == 0 && r.ProjectMarker != m.marker {
+			t.Fatalf("row %d projection or scope mismatch", i+1)
+		}
+	}
+}
+func (m *ownerMock) readback(t *testing.T, x *fixture, p Policy, want Summary) int64 {
+	path := x.svc.path("sub2api", "observation")
+	var disk storedObservation
+	if err := read(path, &disk); err != nil || disk.Schema != 2 || disk.Revision != x.c.Revision || !disk.Summary.At.Equal(want.At) || len(disk.ProjectMarkerDigests) != 1 || disk.ProjectMarkerDigests["1"] != projectMarkerDigest(m.marker) || disk.SelectionDigests == nil {
+		t.Fatal("saved observation", err)
+	}
+	m.verifySummary(t, &disk.Summary, p.SourceScope, false)
+	sum := sha256.Sum256([]byte(`["2026-07-08T12:00:00Z",null]`))
+	stamp := "c:" + hex.EncodeToString(sum[:])
+	for i, id := range m.ids {
+		value, ok := disk.SelectionDigests[id]
+		if ok != m.created || ok && value != stamp || (selectionDigest(&want.Records[i]) != value) {
+			t.Fatal("private selector", i)
+		}
+	}
+	got, err := x.svc.StatusContext(t.Context(), "sub2api")
+	if err != nil || got.Observation == nil || !got.Observation.At.Equal(want.At) {
+		t.Fatal("readback status", err)
+	}
+	m.verifySummary(t, got.Observation, p.SourceScope, false)
+	plain, err := os.ReadFile(path)
+	if err != nil || bytes.Contains(plain, []byte(ownerTime)) || bytes.Contains(plain, []byte(m.marker)) || bytes.Contains(plain, []byte(syntheticAdminKey)) || bytes.Contains(plain, []byte("synthetic-only-")) {
+		t.Fatal("non-public fixture data on disk")
+	}
+	a, _ := json.Marshal(want)
+	b, _ := json.Marshal(got.Observation)
+	if !bytes.Equal(a, b) {
+		t.Fatal("status differs from observed public evidence")
+	}
+	return int64(len(plain))
+}
+
+type ownerBorrowed struct {
+	remote.Adapter
+	rows remote.Observation
+}
+
+func (a *ownerBorrowed) Observe(context.Context) (remote.Observation, error) { return a.rows, nil }
+
+func TestOwnedAdapterIsolation(t *testing.T) {
+	for _, scope := range []string{SourceAll, SourceProject} {
+		t.Run(scope, func(t *testing.T) {
+			x, m, p := ownerFixture(t, 100, scope, true)
+			a, b := remote.Observation{}, remote.Observation{}
+			var err error
+			if a, err = x.c.Adapter.Observe(t.Context()); err != nil || len(a.Records) != 100 {
+				t.Fatal("first read", err)
+			}
+			if b, err = x.c.Adapter.Observe(t.Context()); err != nil || len(b.Records) != 100 {
+				t.Fatal("second read", err)
+			}
+			for i := range a.Records {
+				ra, rb := &a.Records[i], &b.Records[i]
+				if ra == rb || ra.Account == rb.Account || ra.Account.Priority == rb.Account.Priority || &ra.Account.GroupIDs[0] == &rb.Account.GroupIDs[0] {
+					t.Fatal("reused origin storage", i)
+				}
+			}
+			a.Records[0].State = remote.Stale
+			a.Records[0].Account.GroupIDs[0] = 99
+			if b.Records[0].State != remote.Unknown || b.Records[0].Account.GroupIDs[0] != 7 {
+				t.Fatal("cross-observation mutation")
+			}
+			m.check(t, 2)
+			// A wrapper can deliberately reuse an actual adapter's slices.
+			// Age and scope mutate only the top-level private projection.
+			b.Records[0].State = remote.Normal
+			b.Records[0].ObservedAt = b.ObservedAt.Add(-11 * time.Minute)
+			b.Records[0].Short = remote.Window{Status: "known", UpdatedAt: b.ObservedAt.Add(-2 * time.Minute), ValidUntil: b.ObservedAt.Add(-time.Minute)}
+			backing := &ownerBorrowed{Adapter: x.c.Adapter, rows: b}
+			x.c.Adapter = backing
+			original := append([]remote.Record(nil), b.Records...)
+			one, two := ownerRun(t, x, p), ownerRun(t, x, p)
+			if &one.Records[0] == &two.Records[0] || &one.Records[0] == &b.Records[0] || &two.Records[0] == &b.Records[0] || one.Records[0].State != remote.Stale || two.Records[0].Short.Status != "stale" || two.Records[1].InScope != (scope == SourceAll) {
+				t.Fatal("borrowed records not isolated")
+			}
+			one.Records[1].RemoteID = "changed"
+			if two.Records[1].RemoteID != "2" || !reflect.DeepEqual(b.Records, original) {
+				t.Fatal("shared evidence mutated")
+			}
+			m.check(t, 2)
+		})
+	}
+}
+
+// Sampled allocation stacks provide an independent indication of where the
+// large slice went. No memory-profile rate or GC setting is changed.
+func ownerStacks() map[string]int64 {
+	for range 2 {
+		runtime.GC()
+	}
+	n, _ := runtime.MemProfile(nil, true)
+	p := make([]runtime.MemProfileRecord, n+1024)
+	n, ok := runtime.MemProfile(p, true)
+	if !ok {
+		return nil
+	}
+	out := map[string]int64{}
+	for i := range n {
+		f := runtime.CallersFrames(p[i].Stack())
+		root := ""
+		clone := false
+		for {
+			frame, more := f.Next()
+			name := frame.Function
+			if strings.HasPrefix(name, "slices.Clone") {
+				clone = true
+			}
+			if root == "" {
+				switch {
+				case clone && strings.HasSuffix(name, "/replenish.evaluate"):
+					root = "clone_evaluate"
+				case clone && strings.HasSuffix(name, "/replenish.(*Service).scopeObservation"):
+					root = "clone_scope"
+				case strings.HasSuffix(name, "/inventoryremote.(*subTarget).Observe"):
+					root = "sub2_observe"
+				}
+			}
+			if strings.HasSuffix(name, "/replenish.(*Service).observeStock") && root != "" {
+				// Exclude all small allocations below the size of 10000 records.
+				if p[i].AllocObjects > 0 && p[i].AllocBytes/p[i].AllocObjects >= 4800000 {
+					out[root+"_sampled_bytes"] += p[i].AllocBytes
+					out[root+"_sampled_objects"] += p[i].AllocObjects
+				}
+				break
+			}
+			if !more {
+				break
+			}
+		}
+	}
+	return out
+}
+
+func TestAuditOwned(t *testing.T) {
+	n := auditSize(t)
+	for _, scope := range []string{SourceAll, SourceProject} {
+		for _, created := range []bool{false, true} {
+			name := "owned." + scope + ".missing"
+			if created {
+				name = "owned." + scope + ".created"
+			}
+			if !auditWant(name) {
+				continue
+			}
+			t.Run(name, func(t *testing.T) {
+				x, m, p := ownerFixture(t, n, scope, created)
+				var last Summary
+				auditMeasure(t, name, n, func(i int) int64 {
+					last = ownerRun(t, x, p)
+					m.verifySummary(t, &last, scope, true)
+					m.check(t, int64(i+1))
+					return m.expectedBytes
+				})
+				saved := m.readback(t, x, p, last)
+				m.check(t, int64(auditSamples(t)))
+				raw, _ := json.Marshal(map[string]any{"case": name, "rows": n, "samples": auditSamples(t), "gets": m.gets.Load(), "writes": m.writes.Load(), "bytes": m.body.Load(), "stored_bytes": saved, "record_bytes": unsafe.Sizeof(remote.Record{}), "sampled_stacks_cumulative": ownerStacks()})
+				fmt.Println("AUDITHTTP", string(raw))
+			})
+		}
+	}
+}

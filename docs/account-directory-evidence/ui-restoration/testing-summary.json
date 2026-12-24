@@ -1,0 +1,348 @@
+{
+  "schema_version": 1,
+  "generated_at_utc": "2026-12-22T15:31:05.731798+00:00",
+  "status": "passed",
+  "scope": "Targeted verification after restoring the established account-page toolbar and moving directory filters into the existing filter dialog. Prior full integration evidence remains in the parent directory.",
+  "execution": {
+    "GOMAXPROCS": 2,
+    "go_package_parallelism": 2,
+    "race_detector": true,
+    "concurrent_browser_processes": 1,
+    "fixtures": "All 16 scenarios use production App. They use isolated real Go handlers or loopback transport fixtures, with synthetic records; no production writes."
+  },
+  "summary": {
+    "unique_browser_leaves": 16,
+    "passed": 16,
+    "failed": 0,
+    "skipped": 0,
+    "unresolved_related_unit_failures": 0
+  },
+  "browser_leaf_results": [
+    {
+      "test": "TestFrontendAccountCommandsInBrowser/1440/light/commands",
+      "status": "pass",
+      "seconds": 3.89,
+      "log": "account-import-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountDirectoryInBrowser/1440",
+      "status": "pass",
+      "seconds": 8,
+      "log": "directory-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountDirectoryInBrowser/320",
+      "status": "pass",
+      "seconds": 7.13,
+      "log": "directory-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountDirectoryInBrowser/390",
+      "status": "pass",
+      "seconds": 4.86,
+      "log": "directory-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountReturnInBrowser/1440/dark",
+      "status": "pass",
+      "seconds": 6.11,
+      "log": "account-return-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountReturnInBrowser/1440/light",
+      "status": "pass",
+      "seconds": 5.8,
+      "log": "account-return-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountReturnInBrowser/390/dark",
+      "status": "pass",
+      "seconds": 6.18,
+      "log": "account-return-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendAccountReturnInBrowser/390/light",
+      "status": "pass",
+      "seconds": 9.56,
+      "log": "account-return-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryBatchReadInBrowser",
+      "status": "pass",
+      "seconds": 5.29,
+      "log": "import-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/import-reload",
+      "status": "pass",
+      "seconds": 1.13,
+      "log": "import-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/import-reload-missing",
+      "status": "pass",
+      "seconds": 3.82,
+      "log": "import-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/inventory-workflow",
+      "status": "pass",
+      "seconds": 8.56,
+      "log": "import-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryProtocolInBrowser/upload-reload",
+      "status": "pass",
+      "seconds": 1.44,
+      "log": "import-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryReimportInBrowser",
+      "status": "pass",
+      "seconds": 1.44,
+      "log": "import-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendInventoryRemovalInBrowser/390/dark",
+      "status": "pass",
+      "seconds": 2.88,
+      "log": "import-recovery-browser.jsonl.gz"
+    },
+    {
+      "test": "TestFrontendUnifiedMonitorInBrowser/390",
+      "status": "pass",
+      "seconds": 3.61,
+      "log": "import-recovery-browser.jsonl.gz"
+    }
+  ],
+  "browser_runs": [
+    {
+      "command": "GOMAXPROCS=2 go test -p 2 -race -count=1 -timeout=4m -json -run '^TestFrontendAccountDirectoryInBrowser$' ./internal/console -args -upload-browser '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' > /tmp/tosub2-ui-restoration/directory-browser.jsonl 2>&1",
+      "working_directory": "/Users/ceng/Downloads/toSub2-go-port-2026.11.17",
+      "log": "directory-browser.jsonl.gz",
+      "status": "pass",
+      "seconds": 21.602,
+      "results": [
+        {
+          "test": "TestFrontendAccountDirectoryInBrowser/1440",
+          "status": "pass",
+          "seconds": 8,
+          "log": "directory-browser.jsonl.gz"
+        },
+        {
+          "test": "TestFrontendAccountDirectoryInBrowser/390",
+          "status": "pass",
+          "seconds": 4.86,
+          "log": "directory-browser.jsonl.gz"
+        },
+        {
+          "test": "TestFrontendAccountDirectoryInBrowser/320",
+          "status": "pass",
+          "seconds": 7.13,
+          "log": "directory-browser.jsonl.gz"
+        },
+        {
+          "test": "TestFrontendAccountDirectoryInBrowser",
+          "status": "pass",
+          "seconds": 20.25,
+          "log": "directory-browser.jsonl.gz"
+        }
+      ]
+    },
+    {
+      "command": "GOMAXPROCS=2 go test -p 2 -race -count=1 -timeout=4m -json -run '^TestFrontendAccountReturnInBrowser$/^(1440|390)$' ./internal/console -args -upload-browser '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' > /tmp/tosub2-ui-restoration/account-return-browser.jsonl 2>&1",
+      "working_directory": "/Users/ceng/Downloads/toSub2-go-port-2026.11.17",
+      "log": "account-return-browser.jsonl.gz",
+      "status": "pass",
+      "seconds": 29.28,
+      "results": [
+        {
+          "test": "TestFrontendAccountReturnInBrowser/390/light",
+          "status": "pass",
+          "seconds": 9.56,
+          "log": "account-return-browser.jsonl.gz"
+        },
+        {
+          "test": "TestFrontendAccountReturnInBrowser/390/dark",
+          "status": "pass",
+          "seconds": 6.18,
+          "log": "account-return-browser.jsonl.gz"
+        },
+        {
+          "test": "TestFrontendAccountReturnInBrowser/1440/light",
+          "status": "pass",
+          "seconds": 5.8,
+          "log": "account-return-browser.jsonl.gz"
+        },
+        {
+          "test": "TestFrontendAccountReturnInBrowser/1440/dark",
+          "status": "pass",
+          "seconds": 6.11,
+          "log": "account-return-browser.jsonl.gz"
+        },
+        {
+          "test": "TestFrontendAccountReturnInBrowser",
+          "status": "pass",
+          "seconds": 27.93,
+          "log": "account-return-browser.jsonl.gz"
+        }
+      ]
+    },
+    {
+      "command": "GOMAXPROCS=2 go test -p 2 -race -count=1 -timeout=5m -json -run '^TestFrontend(InventoryBatchReadInBrowser|InventoryReimportInBrowser|InventoryProtocolInBrowser|InventoryRemovalInBrowser|UnifiedMonitorInBrowser)$/^(inventory-workflow|import-reload|import-reload-missing|upload-reload|390)$' ./internal/console -args -upload-browser '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' > /tmp/tosub2-ui-restoration/import-recovery-browser.jsonl 2>&1",
+      "working_directory": "/Users/ceng/Downloads/toSub2-go-port-2026.11.17",
+      "log": "import-recovery-browser.jsonl.gz",
+      "status": "pass",
+      "seconds": 30.326,
+      "results": [
+        {
+          "test": "TestFrontendInventoryBatchReadInBrowser",
+          "status": "pass",
+          "seconds": 5.29,
+          "log": "import-recovery-browser.jsonl.gz"
+        },
+        {
+          "test": "TestFrontendInventoryProtocolInBrowser/import-reload",
+          "status": "pass",
+          "seconds": 1.13,
+          "log": "import-recovery-browser.jsonl.gz"
+        },
+        {
+          "test": "TestFrontendInventoryProtocolInBrowser/import-reload-missing",
+          "status": "pass",
+          "seconds": 3.82,
+          "log": "import-recovery-browser.jsonl.gz"
+        },
+        {
+          "test": "TestFrontendInventoryProtocolInBrowser/upload-reload",
+          "status": "pass",
+          "seconds": 1.44,
+          "log": "import-recovery-browser.jsonl.gz"
+        },
+        {
+          "test": "TestFrontendInventoryProtocolInBrowser/inventory-workflow",
+          "status": "pass",
+          "seconds": 8.56,
+          "log": "import-recovery-browser.jsonl.gz"
+        },
+        {
+          "test": "TestFrontendInventoryProtocolInBrowser",
+          "status": "pass",
+          "seconds": 14.96,
+          "log": "import-recovery-browser.jsonl.gz"
+        },
+        {
+          "test": "TestFrontendInventoryRemovalInBrowser/390/dark",
+          "status": "pass",
+          "seconds": 2.88,
+          "log": "import-recovery-browser.jsonl.gz"
+        },
+        {
+          "test": "TestFrontendInventoryRemovalInBrowser",
+          "status": "pass",
+          "seconds": 3.37,
+          "log": "import-recovery-browser.jsonl.gz"
+        },
+        {
+          "test": "TestFrontendInventoryReimportInBrowser",
+          "status": "pass",
+          "seconds": 1.44,
+          "log": "import-recovery-browser.jsonl.gz"
+        },
+        {
+          "test": "TestFrontendUnifiedMonitorInBrowser/390",
+          "status": "pass",
+          "seconds": 3.61,
+          "log": "import-recovery-browser.jsonl.gz"
+        },
+        {
+          "test": "TestFrontendUnifiedMonitorInBrowser",
+          "status": "pass",
+          "seconds": 3.86,
+          "log": "import-recovery-browser.jsonl.gz"
+        }
+      ]
+    },
+    {
+      "command": "GOMAXPROCS=2 go test -p 2 -race -count=1 -timeout=3m -json -run '^TestFrontendAccountCommandsInBrowser$/^1440$/^light$/^commands$' ./internal/console -args -upload-browser '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' > /tmp/tosub2-ui-restoration/account-import-browser.jsonl 2>&1",
+      "working_directory": "/Users/ceng/Downloads/toSub2-go-port-2026.11.17",
+      "log": "account-import-browser.jsonl.gz",
+      "status": "pass",
+      "seconds": 5.518,
+      "results": [
+        {
+          "test": "TestFrontendAccountCommandsInBrowser/1440/light/commands",
+          "status": "pass",
+          "seconds": 3.89,
+          "log": "account-import-browser.jsonl.gz"
+        },
+        {
+          "test": "TestFrontendAccountCommandsInBrowser/1440/light",
+          "status": "pass",
+          "seconds": 3.89,
+          "log": "account-import-browser.jsonl.gz"
+        },
+        {
+          "test": "TestFrontendAccountCommandsInBrowser",
+          "status": "pass",
+          "seconds": 4.16,
+          "log": "account-import-browser.jsonl.gz"
+        }
+      ]
+    }
+  ],
+  "unit_runs": [
+    {
+      "command": "GOMAXPROCS=2 go test -p 2 -race -count=1 -run '^TestFrontend(AccountDirectory|AccountPolling|CompactSelection|AccountCommands|AccountCommand|AccountSelection|AccountImport)' ./internal/console > /tmp/tosub2-ui-restoration-unit-race.txt 2>&1",
+      "log": "tosub2-ui-restoration-unit-race.txt.gz",
+      "output": "--- FAIL: TestFrontendAccountDirectoryAppPureCredentialsDisableAccountCommands (0.14s)\n    frontend_account_directory_test.go:559: Error: pure credential scope was unclear or dispatched a job request at assert (<eval>:54:52(6))\nFAIL\nFAIL\ttosub2-go-port/internal/console\t19.894s\nFAIL"
+    },
+    {
+      "command": "GOMAXPROCS=2 go test -p 2 -race -count=1 -run '^TestFrontendAccountDirectory(AppPureCredentialsDisableAccountCommands|ImportHandoffKeepsCommandOwnership)$' ./internal/console > /tmp/tosub2-ui-restoration-unit-correction-race.txt 2>&1",
+      "log": "tosub2-ui-restoration-unit-correction-race.txt.gz",
+      "output": "ok  \ttosub2-go-port/internal/console\t2.685s"
+    }
+  ],
+  "directory_request_evidence": [
+    {
+      "test": "TestFrontendAccountDirectoryInBrowser/1440",
+      "value": "frontend_account_directory_browser_test.go:189: directory reads=12 exact queries=1 no legacy list, account request from credential view, or business write"
+    },
+    {
+      "test": "TestFrontendAccountDirectoryInBrowser/390",
+      "value": "frontend_account_directory_browser_test.go:189: directory reads=12 exact queries=1 no legacy list, account request from credential view, or business write"
+    },
+    {
+      "test": "TestFrontendAccountDirectoryInBrowser/320",
+      "value": "frontend_account_directory_browser_test.go:189: directory reads=12 exact queries=1 no legacy list, account request from credential view, or business write"
+    }
+  ],
+  "covered_behavior": [
+    "No permanent directory-filter row, inventory count bar or hidden interactive filter form on the main account page; established batch-import and account-filter buttons remain.",
+    "Visible filter dialog/details contain type, search and inventory fields. Editing and cancelling drafts sends no new directory request and retains rows and selected evidence; reopening restores the applied values.",
+    "Applying filters updates the current directory and clears selection only at the intended scope change. Legacy #inventory still restores pure credentials; reload and monitor return retain the saved type.",
+    "Mixed pagination and 21 cross-page selections, same-email and same-raw-ID identity separation, pure credential command restrictions, exact-email read-only POST and original detail/download actions.",
+    "A real unreadable inventory file makes the mixed page inert while preserving rows and selections; account-only mode remains usable and restored inventory recovers.",
+    "Desktop 1440 and narrow 390 account return in light/dark, lost move/restore replies and readback, original selection and history navigation.",
+    "Original batch account import entry remains usable and preserves private draft text after a partial result. The same dialog provides the credential-file import handoff.",
+    "Credential import/reload with committed and missing receipts, upload reload without duplicate dispatch, full Sub2API/CPA workflow, delete/reimport generation changes and narrow-screen removal focus recovery.",
+    "2000 local-selection cap and 100 manual-upload cap; partial bulk verification and original business-write limits remain asserted.",
+    "One new unit group covers account-to-credential import handoff under double click, same-turn busy submission, token change and replacement batch dialog."
+  ],
+  "initial_failures_and_resolution": [
+    {
+      "test": "TestFrontendAccountDirectoryAppPureCredentialsDisableAccountCommands",
+      "class": "test_fixture",
+      "initial_log": "tosub2-ui-restoration-unit-race.txt.gz",
+      "cause": "The UI restoration simplified pure-credential selection text. The existing assertion required the removed account-zero/credential-one text combination.",
+      "resolution": "Update only the display assertion to the restored selection count and existing credential-operation scope. Preserve all account-capability and request-isolation assertions. This case and the new handoff group passed the focused correction run in 2.685 seconds."
+    }
+  ],
+  "implementation_adjustment_verified": "The frontend handoff now rechecks synchronous command ownership after closing the batch dialog, so a busy or stale callback cannot queue a credential window after a pending account submission.",
+  "limits": [
+    "This round intentionally did not rerun unrelated backend packages or the earlier 65-scenario browser matrix.",
+    "Browser durations are test elapsed times, not application performance claims.",
+    "Frontend build, embedded-resource checks, final image construction and 4399 deployment acceptance are parent-owned.",
+    "Two final baseline text-only restorations do not change tested business behavior; no redundant business rerun was requested."
+  ]
+}

@@ -1,0 +1,12 @@
+opening files, modes and digests matched: 2072
+restore internal/console/account_page.go
+restore internal/console/discovery.go
+restore internal/console/server.go
+restore internal/jobs/account_scratch_test.go
+restore internal/jobs/account_snapshot.go
+restore internal/jobs/discovery.go
+restore internal/jobs/manager.go
+remove internal/console/account_summary_test.go
+reverted and verified: 8 files
+
+unexpected result in rollback test

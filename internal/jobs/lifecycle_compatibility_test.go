@@ -69,6 +69,14 @@ func TestCredentialUpdateWaitsForOldSessionBeforeRestart(t *testing.T) {
 	canceled := make(chan struct{})
 	m.SetRunner(func(ctx context.Context, job *Job, _ func(JobEvent)) error {
 		password, _ := job.Input["password"].(string)
+		if password == "old-password" && job.Input["requirePasswordLogin"] != true {
+			t.Error("fixture did not retain the legacy input before cleanup")
+		}
+		if password == "new-password" {
+			if _, exists := job.Input["requirePasswordLogin"]; exists {
+				t.Error("credential edit restart retained the obsolete password toggle")
+			}
+		}
 		started <- password
 		if password == "old-password" {
 			<-ctx.Done()
@@ -86,7 +94,7 @@ func TestCredentialUpdateWaitsForOldSessionBeforeRestart(t *testing.T) {
 		}
 		_ = m.Shutdown(context.Background())
 	}()
-	j, _, err := m.SubmitUniqueEmail(Spec{Email: "same@example.com", Input: map[string]any{"password": "old-password"}})
+	j, _, err := m.SubmitUniqueEmail(Spec{Email: "same@example.com", Input: map[string]any{"password": "old-password", "requirePasswordLogin": true}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,6 +128,9 @@ func TestCredentialUpdateWaitsForOldSessionBeforeRestart(t *testing.T) {
 	got := waitForStatus(t, m, j.ID, StatusSucceeded)
 	if got.Attempts != 2 || len(m.List()) != 1 {
 		t.Fatal("duplicate job or lost restart attempt")
+	}
+	if _, exists := got.Input["requirePasswordLogin"]; exists {
+		t.Fatal("completed credential edit restart retained the previous password choice")
 	}
 }
 

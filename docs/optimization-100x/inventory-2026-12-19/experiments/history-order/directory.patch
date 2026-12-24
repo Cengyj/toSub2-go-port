@@ -1,0 +1,234 @@
+--- a/internal/replenish/run_groups.go
++++ b/internal/replenish/run_groups.go
+@@ -84,7 +84,7 @@
+ // only, never to the shared index. The same budget applies to owner queries.
+ func (w *runWalk) retainSmallRun(key *runSortKey, r *Run, size int64) {
+ 	if w.keep > 0 && size <= 8<<10 {
+-		// Only these retained rows need their own struct. readGroup
++		// Only these retained rows need their own struct. The reader
+ 		// clears the destination before each independent decode.
+ 		saved := *r
+ 		key.first = &saved
+@@ -109,7 +109,7 @@
+ 	w.scratch = buf
+ }
+ 
+-func (w *runWalk) add(old *runIndex, target int, name []byte, v runVersion) {
++func (w *runWalk) add(old *runIndex, target int, name []byte, v runVersion) byte {
+ 	bucket := crc32.ChecksumIEEE(name) % runGroups
+ 	g, stamp := &w.groups[bucket], &w.stamps[bucket]
+ 	if g.hash == nil {
+@@ -129,6 +129,7 @@
+ 	stamp.count++
+ 	stamp.volatile = stamp.volatile || v.Inode == 0
+ 	w.total++
++	return byte(bucket)
+ }
+ 
+ // Both a changed group and a later full-order replay must check the
+@@ -144,23 +145,12 @@
+ 			return err
+ 		}
+ 		*r = Run{}
+-		var version privatefile.Version
+-		var size int64
+-		if w.coldJournal != nil {
+-			v, err := w.coldJournal(name, r)
+-			if err != nil {
+-				return err
+-			}
+-			version, size = v, v.Size
+-		} else {
+-			_, info, err := w.service.readJournal(name.target(), name.id(), r)
+-			if err != nil {
+-				return ErrStorage
+-			}
+-			version, size = privatefile.VersionOf(info), info.Size()
+-		}
+-		w.sign(g, name, version)
+-		if err := visit(j, name, r, size); err != nil {
++		_, info, err := w.service.readJournal(name.target(), name.id(), r)
++		if err != nil {
++			return ErrStorage
++		}
++		w.sign(g, name, privatefile.VersionOf(info))
++		if err := visit(j, name, r, info.Size()); err != nil {
+ 			return err
+ 		}
+ 	}
+@@ -201,32 +191,8 @@
+ 		order = order[:0]
+ 		g.loaded = make([]runSortKey, stamp.count)
+ 		err := w.readGroup(ctx, i, func(j int, name runName, r *Run, size int64) error {
+-			if !r.FinishedAt.IsZero() && (stamp.last == 0 || r.FinishedAt.After(stamp.completion()) ||
+-				r.FinishedAt.Equal(stamp.completion()) && name.file() < g.loaded[stamp.last-1].name.file()) {
+-				stamp.last = j + 1
+-				stamp.seconds = uint64(r.FinishedAt.Unix())
+-				stamp.nanos = uint32(r.FinishedAt.Nanosecond())
+-			}
+-			match := w.recordOwners(i, j, r)
+-			if r.Code == "started" {
+-				stamp.volatile = true
+-				// A child search checks every raw journal, but resolves live
+-				// state only for matching owners, just like scanRuns.
+-				if !w.completionsOnly && (w.query == "" || match) {
+-					resolved, err := s.resolveStarted(ctx, *r)
+-					if err != nil {
+-						return ErrStorage
+-					}
+-					*r = resolved
+-				}
+-			}
+-			key := &g.loaded[j]
+-			key.name, key.at = name, r.At
+-			if w.query == "" || match {
+-				w.retainSmallRun(key, r, size)
+-			}
+-			if match {
+-				w.matches = append(w.matches, *key)
++			if err := s.observeGroupRow(ctx, w, i, j, name, r, size); err != nil {
++				return err
+ 			}
+ 			order = appendRunOrder(order, name, r.At)
+ 			return nil
+@@ -243,3 +209,92 @@
+ 	}
+ 	return changed, reorder, nil
+ }
++
++func (s *Service) observeGroupRow(ctx context.Context, w *runWalk, i, j int, name runName, r *Run, size int64) error {
++	g, stamp := &w.groups[i], &w.stamps[i]
++	if !r.FinishedAt.IsZero() && (stamp.last == 0 || r.FinishedAt.After(stamp.completion()) ||
++		r.FinishedAt.Equal(stamp.completion()) && name.file() < g.loaded[stamp.last-1].name.file()) {
++		stamp.last = j + 1
++		stamp.seconds = uint64(r.FinishedAt.Unix())
++		stamp.nanos = uint32(r.FinishedAt.Nanosecond())
++	}
++	match := w.recordOwners(i, j, r)
++	if r.Code == "started" {
++		stamp.volatile = true
++		// A child search checks every raw journal, but resolves live
++		// state only for matching owners, just like scanRuns.
++		if !w.completionsOnly && (w.query == "" || match) {
++			resolved, err := s.resolveStarted(ctx, *r)
++			if err != nil {
++				return ErrStorage
++			}
++			*r = resolved
++		}
++	}
++	key := &g.loaded[j]
++	key.name, key.at = name, r.At
++	if w.query == "" || match {
++		w.retainSmallRun(key, r, size)
++	}
++	if match {
++		w.matches = append(w.matches, *key)
++	}
++	return nil
++}
++
++// Each byte identifies the next row in that group, in the exact order
++// used when signing the original directory walk. Interleaving groups does
++// not change any group's bytes, positions, time order, or owner slots.
++func (s *Service) readColdDirectory(ctx context.Context, w *runWalk, sequence []byte) error {
++	w.service = s
++	for i := range w.groups {
++		if err := ctx.Err(); err != nil {
++			return err
++		}
++		g, stamp := &w.groups[i], &w.stamps[i]
++		stamp.digest = g.digest()
++		if g.hash != nil {
++			g.hash.Reset()
++		}
++		g.loaded = make([]runSortKey, stamp.count)
++		for j, name := range g.entries {
++			g.loaded[j].name = name
++		}
++	}
++	var next [runGroups]int
++	for _, bucket := range sequence {
++		if err := ctx.Err(); err != nil {
++			return err
++		}
++		i := int(bucket)
++		g, j := &w.groups[i], next[i]
++		next[i]++
++		name := g.loaded[j].name
++		w.row = Run{}
++		version, err := w.coldJournal(name, &w.row)
++		if err != nil {
++			return err
++		}
++		w.sign(g, name, version)
++		if err := s.observeGroupRow(ctx, w, i, j, name, &w.row, version.Size); err != nil {
++			return err
++		}
++	}
++	w.row = Run{}
++	var order []byte
++	for i := range w.groups {
++		if err := ctx.Err(); err != nil {
++			return err
++		}
++		g, stamp := &w.groups[i], &w.stamps[i]
++		if g.digest() != stamp.digest {
++			return errRunRetry
++		}
++		order = order[:0]
++		for _, key := range g.loaded {
++			order = appendRunOrder(order, key.name, key.at)
++		}
++		stamp.order = sha256.Sum256(order)
++	}
++	return nil
++}
+--- a/internal/replenish/run_index.go
++++ b/internal/replenish/run_index.go
+@@ -212,12 +212,18 @@
+ 	if old != nil && !old.valid(target) {
+ 		old = nil
+ 	}
++	// Only Darwin bulk walks carry a generation. Keep just one byte per
++	// valid file, exclusively while rebuilding a cold target.
++	var sequence []byte
+ 	err := walkRunFiles(ctx, s.runDir(target), func(name []byte, v runVersion) error {
+ 		if err := ctx.Err(); err != nil {
+ 			return err
+ 		}
+ 		if base, ok := bytes.CutSuffix(name, []byte(".json")); ok && ValidID(string(base)) {
+-			w.add(old, group, name, v)
++			bucket := w.add(old, group, name, v)
++			if old == nil && v.generation != 0 {
++				sequence = append(sequence, bucket)
++			}
+ 		}
+ 		return nil
+ 	})
+@@ -226,9 +232,13 @@
+ 	}
+ 	// First reads must open every journal. Use a single directory
+ 	// descriptor until this refresh completes, never across a retry.
+-	if old == nil && w.total > 0 {
++	if old == nil && w.total > 0 && len(sequence) == w.total {
+ 		if close := w.prepareColdJournals(s.runDir(target)); close != nil {
+ 			defer close()
++			if err := s.readColdDirectory(ctx, w, sequence); err != nil {
++				return runTargetView{}, err
++			}
++			return runTargetView{walk: w, updated: true, reorder: true}, nil
+ 		}
+ 	}
+ 	changed, reorder, err := s.refreshRunGroups(ctx, w, old)
+--- a/internal/replenish/run_version_darwin.go
++++ b/internal/replenish/run_version_darwin.go
+@@ -36,7 +36,7 @@
+ 
+ // The walk inspected each link. ReadVersionAt opens a single leaf without
+ // following replacements, verifies mode, size, EOF and the descriptor on
+-// both sides of strict decoding. readGroup then checks the full version
++// both sides of strict decoding. readColdDirectory checks the full version
+ // digest against the original walk before publishing any page or index.
+ func (w *runWalk) prepareColdJournals(path string) func() {
+ 	dir, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_DIRECTORY, 0)

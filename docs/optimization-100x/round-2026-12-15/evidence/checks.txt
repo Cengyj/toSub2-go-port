@@ -1,0 +1,333 @@
+==== pre.log ====
+go version go1.27.4 darwin/arm64
+darwin
+arm64
+1
+TestFrontendAccountCommandsInBrowser
+TestFrontendCompactAccountPollingInBrowser
+TestFrontendInventoryInBrowser
+TestFrontendInventoryManualProgressInBrowser
+TestFrontendInventoryPolicyInBrowser
+TestFrontendInventoryProtocolInBrowser
+TestFrontendInventoryRemovalInBrowser
+TestFrontendInventoryReimportInBrowser
+TestFrontendJobLogProgressInBrowser
+TestFrontendPrivateInfoAndManualResultInBrowser
+TestFrontendResetClipboardInBrowser
+TestFrontendLocalResetClipboardInBrowser
+TestFrontendProtectedSettingsInBrowser
+TestFrontendTOTPActivityInBrowser
+TestFrontendManualUploadInBrowser
+ok  	tosub2-go-port/internal/console	0.480s
+
+==== ui-delivery.log ====
+./scripts/build-frontend.sh
+built <workspace>/web/dist and <workspace>/cmd/tosub2/web/dist
+<scratch>/logs/recheck-row-integrated.json Counter({'pass': 85, 'skip': 1})
+75 files 1401 patch lines
+
+==== qa-delivery.txt ====
+targeted and app build
+<scratch>/logs/final-replenish.json Counter({'pass': 6})
+<scratch>/logs/final-console.json Counter({'pass': 31})
+<scratch>/logs/final-jobs.json Counter({'pass': 14})
+<scratch>/logs/final-storage.json Counter({'pass': 34})
+rollback
+restore verified, 76 paths
+restored tree, embedded assets and source match the original
+ok  	tosub2-go-port/internal/replenish	1.364s
+shuffle
+<scratch>/logs/final-shuffle.json Counter({'pass': 348})
+done
+
+==== qa-delivery-chrome.txt ====
+<scratch>/logs/recheck-delivery-browser.json Counter({'pass': 8})
+<scratch>/logs/recheck-extra-browser.json Counter({'pass': 4})
+
+==== extended-browser.txt ====
+Tue Dec 15 18:43:38 UTC 2026 start display
+<scratch>/logs/recheck-display-browser.json Counter({'pass': 2})
+Tue Dec 15 18:43:51 UTC 2026 end display exit=0
+Tue Dec 15 18:43:51 UTC 2026 start public-views
+<scratch>/logs/recheck-public-pages.json Counter({'pass': 4})
+<scratch>/logs/recheck-log-view.json Counter({'pass': 1})
+Tue Dec 15 18:45:22 UTC 2026 end public-views exit=0
+Tue Dec 15 18:45:22 UTC 2026 start clipboard
+<scratch>/logs/recheck-copy-browser.json Counter({'pass': 2})
+Tue Dec 15 18:45:28 UTC 2026 end clipboard exit=0
+temporary synthetic pages, by extension: {'.json': 60, '.txt': 9}
+temporary pages and views removed
+
+==== qa-full.txt ====
+go test groups isolated, start
+start ordinary
+<scratch>/logs/ordinary.json Counter({'pass': 2933, 'skip': 41})
+start race
+<scratch>/logs/race.json Counter({'pass': 2933, 'skip': 41})
+main vet
+<scratch>/logs/final-runtime.json Counter({'pass': 325, 'skip': 7})
+go: downloading github.com/dop251/goja v0.0.0-20261011122007-9b0700c7e02e
+check nested module result
+validation completed
+
+==== qa-long.txt ====
+<scratch>/logs/recheck-soak.json Counter({'pass': 3})
+
+==== acceptance.log ====
+Tue Dec 15 16:06:14 UTC 2026 start qa-delivery
+Tue Dec 15 16:07:23 UTC 2026 end qa-delivery exit=0
+Tue Dec 15 16:07:23 UTC 2026 start qa-delivery-chrome
+Tue Dec 15 16:11:03 UTC 2026 end qa-delivery-chrome exit=0
+Tue Dec 15 16:11:03 UTC 2026 start minor-126
+Tue Dec 15 16:18:29 UTC 2026 end minor-126 exit=0
+Tue Dec 15 16:18:29 UTC 2026 start qa-full
+Tue Dec 15 16:35:48 UTC 2026 end qa-full exit=0
+Tue Dec 15 16:35:48 UTC 2026 start platforms
+Tue Dec 15 16:36:33 UTC 2026 end platforms exit=0
+Tue Dec 15 16:36:33 UTC 2026 start production-build
+Tue Dec 15 16:36:35 UTC 2026 end production-build exit=0
+Tue Dec 15 16:36:35 UTC 2026 start qa-long
+Tue Dec 15 16:42:43 UTC 2026 end qa-long exit=0
+Tue Dec 15 16:42:43 UTC 2026 start verify
+Tue Dec 15 16:58:53 UTC 2026 end verify exit=1
+==== current delivery, after public list buffer ====
+Tue Dec 15 18:45:28 UTC 2026 start qa-delivery
+Tue Dec 15 18:46:40 UTC 2026 end qa-delivery exit=0
+Tue Dec 15 18:46:40 UTC 2026 start qa-delivery-chrome
+Tue Dec 15 18:50:16 UTC 2026 end qa-delivery-chrome exit=0
+Tue Dec 15 18:50:16 UTC 2026 start minor-126
+Tue Dec 15 18:56:29 UTC 2026 end minor-126 exit=0
+Tue Dec 15 18:56:29 UTC 2026 start qa-full
+Tue Dec 15 19:11:39 UTC 2026 end qa-full exit=0
+Tue Dec 15 19:11:39 UTC 2026 start platforms
+Tue Dec 15 19:11:58 UTC 2026 end platforms exit=0
+Tue Dec 15 19:11:58 UTC 2026 start production-build
+Tue Dec 15 19:12:00 UTC 2026 end production-build exit=0
+Tue Dec 15 19:12:00 UTC 2026 start qa-long
+Tue Dec 15 19:18:08 UTC 2026 end qa-long exit=0
+Tue Dec 15 19:18:08 UTC 2026 start verify
+Tue Dec 15 19:33:09 UTC 2026 end verify exit=1
+
+==== build-web.txt ====
+./scripts/build-frontend.sh
+built <workspace>/web/dist and <workspace>/cmd/tosub2/web/dist
+
+==== final.log ====
+go version go1.27.4 darwin/arm64
+darwin
+arm64
+1
+TestFrontendAccountCommandsInBrowser
+TestFrontendCompactAccountPollingInBrowser
+TestFrontendInventoryInBrowser
+TestFrontendInventoryManualProgressInBrowser
+TestFrontendInventoryPolicyInBrowser
+TestFrontendInventoryProtocolInBrowser
+TestFrontendInventoryRemovalInBrowser
+TestFrontendInventoryReimportInBrowser
+TestFrontendJobLogProgressInBrowser
+TestFrontendPrivateInfoAndManualResultInBrowser
+TestFrontendLocalReadTimingInBrowser
+TestFrontendResetClipboardInBrowser
+TestFrontendLocalResetClipboardInBrowser
+TestFrontendProtectedSettingsInBrowser
+TestFrontendTOTPActivityInBrowser
+TestFrontendManualUploadInBrowser
+ok  	tosub2-go-port/internal/console	0.467s
+
+==== platforms.txt ====
+go version go1.27.4 darwin/arm64
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -buildvcs=false -o <temp> ./cmd/tosub2
+tosub2-darwin-arm64: Mach-O 64-bit executable arm64
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -o <temp> ./cmd/tosub2
+tosub2-linux-amd64: ELF 64-bit LSB executable, x86-64, version 1 (SYSV), statically linked, Go BuildID=GmP36PktALBIutNjr896/leMlKVdjxsIt6Dg9pxe4/Bv4BLicT6wYuhthXvCHw/v_k6kOuw7L3eBNsq4lrS, BuildID[sha1]=721ac719121622ce7de6f6e8e757cd45d6e3e234, with debug_info, not stripped
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go test -c ./internal/replenish
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go test -c ./internal/privatefile
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go test -c ./internal/store
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go test -c ./internal/inventory
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go test -c ./internal/jobs
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go test -c ./internal/console
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -buildvcs=false -o <temp> ./cmd/tosub2
+tosub2-linux-arm64: ELF 64-bit LSB executable, ARM aarch64, version 1 (SYSV), statically linked, Go BuildID=eqiGLV5NpdYSRrMf5aEV/NQVj_AsezFg1qZaCGWQw/WzeL272UAi_iv1cSa80C/ILTS4S1ZckBduo4kSmG5, BuildID[sha1]=b5662739dc8bf8cf69727905cd7a60f79130363f, with debug_info, not stripped
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -buildvcs=false -o <temp> ./cmd/tosub2
+tosub2-windows-amd64.exe: PE32+ executable (console) x86-64, for MS Windows
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go test -c ./internal/replenish
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go test -c ./internal/privatefile
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go test -c ./internal/store
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go test -c ./internal/inventory
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go test -c ./internal/jobs
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go test -c ./internal/console
+CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -buildvcs=false -o <temp> ./cmd/tosub2
+tosub2-windows-arm64.exe: PE32+ executable (console) Aarch64, for MS Windows
+CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -buildvcs=false -o <temp> ./cmd/tosub2
+tosub2-darwin-amd64: Mach-O 64-bit executable x86_64
+CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go test -c ./internal/replenish
+CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go test -c ./internal/privatefile
+CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go test -c ./internal/store
+CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go test -c ./internal/inventory
+CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go test -c ./internal/jobs
+CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go test -c ./internal/console
+Cross-build pass
+
+==== minor-126.txt ====
+Exact Go 1.26.0 offline availability check
+go: downloading go1.26.0 (darwin/arm64)
+go: download go1.26.0 for darwin/arm64: toolchain not available
+go version go1.26.10 darwin/arm64
+darwin
+arm64
+1
+<scratch>/logs/minor-126.json Counter({'pass': 2933, 'skip': 41})
+Go 1.26.10 pure Go build pass
+
+==== local-toolchain.txt ====
+local module and toolchain checks
+unavailable goja@v0.0.0-20261011122007-9b0700c7e02e
+unavailable v0.0.0-20261011122007-9b0700c7e02e.info
+unavailable v0.0.0-20261011122007-9b0700c7e02e.mod
+unavailable v0.0.0-20261011122007-9b0700c7e02e.zip
+unavailable v0.0.0-20261011122007-9b0700c7e02e.ziphash
+present v0.0.0-20261011122007-9b0700c7e02e.lock
+unavailable goja
+unavailable goja
+unavailable go
+no separate go1.26.0 on current PATH
+
+==== production-build.txt ====
+built <workspace>/web/dist and <workspace>/cmd/tosub2/web/dist
+<scratch><local> Mach-O 64-bit executable arm64
+
+==== vet.txt ====
+go vet ./... passed
+
+==== nested-vet.txt ====
+go: downloading github.com/dop251/goja v0.0.0-20261011122007-9b0700c7e02e
+main.go:15:2: module lookup disabled by GOPROXY=off
+nested vet failed
+
+==== verify.txt ====
+git diff --check passed
+git diff --cached --check passed
+ok  	tosub2-go-port/cmd/build-web	6.138s
+?   	tosub2-go-port/cmd/credential-key	[no test files]
+ok  	tosub2-go-port/cmd/tosub2	301.289s
+ok  	tosub2-go-port/internal/accountexpiry	0.282s
+ok  	tosub2-go-port/internal/accountinsight	6.612s
+ok  	tosub2-go-port/internal/accountlock	1.561s
+ok  	tosub2-go-port/internal/accountplan	0.268s
+ok  	tosub2-go-port/internal/accountquality	23.162s
+ok  	tosub2-go-port/internal/application	73.517s
+ok  	tosub2-go-port/internal/authmaterial	0.283s
+ok  	tosub2-go-port/internal/config	0.265s
+ok  	tosub2-go-port/internal/console	298.226s
+ok  	tosub2-go-port/internal/cpa	0.336s
+ok  	tosub2-go-port/internal/credentials	8.165s
+ok  	tosub2-go-port/internal/inventory	174.902s
+ok  	tosub2-go-port/internal/inventoryremote	1.241s
+ok  	tosub2-go-port/internal/jobs	192.527s
+ok  	tosub2-go-port/internal/jshost	3.792s
+ok  	tosub2-go-port/internal/legacyruntime	12.621s
+ok  	tosub2-go-port/internal/logging	0.295s
+ok  	tosub2-go-port/internal/mail	4.320s
+ok  	tosub2-go-port/internal/maintenance	1.307s
+ok  	tosub2-go-port/internal/modelprobe	0.460s
+ok  	tosub2-go-port/internal/privatefile	0.771s
+ok  	tosub2-go-port/internal/privatestate	1.231s
+ok  	tosub2-go-port/internal/protocol	160.499s
+ok  	tosub2-go-port/internal/providers	3.351s
+ok  	tosub2-go-port/internal/recyclebin	1.539s
+ok  	tosub2-go-port/internal/replenish	352.516s
+ok  	tosub2-go-port/internal/resetlog	0.297s
+ok  	tosub2-go-port/internal/settings	3.504s
+ok  	tosub2-go-port/internal/store	4.706s
+ok  	tosub2-go-port/internal/sub2api	10.952s
+?   	tosub2-go-port/internal/testsupport	[no test files]
+ok  	tosub2-go-port/internal/transport	2.772s
+ok  	tosub2-go-port/scripts	71.583s
+ok  	tosub2-go-port/scripts/session-cleanup	0.616s
+ok  	tosub2-go-port/cmd/build-web	16.702s
+?   	tosub2-go-port/cmd/credential-key	[no test files]
+ok  	tosub2-go-port/cmd/tosub2	316.279s
+ok  	tosub2-go-port/internal/accountexpiry	1.291s
+ok  	tosub2-go-port/internal/accountinsight	6.193s
+ok  	tosub2-go-port/internal/accountlock	4.661s
+ok  	tosub2-go-port/internal/accountplan	1.281s
+ok  	tosub2-go-port/internal/accountquality	19.230s
+ok  	tosub2-go-port/internal/application	61.883s
+ok  	tosub2-go-port/internal/authmaterial	1.302s
+ok  	tosub2-go-port/internal/config	1.294s
+ok  	tosub2-go-port/internal/console	286.284s
+ok  	tosub2-go-port/internal/cpa	1.431s
+ok  	tosub2-go-port/internal/credentials	9.174s
+ok  	tosub2-go-port/internal/inventory	137.148s
+ok  	tosub2-go-port/internal/inventoryremote	2.733s
+ok  	tosub2-go-port/internal/jobs	352.038s
+ok  	tosub2-go-port/internal/jshost	20.332s
+ok  	tosub2-go-port/internal/legacyruntime	16.218s
+ok  	tosub2-go-port/internal/logging	1.435s
+ok  	tosub2-go-port/internal/mail	5.392s
+ok  	tosub2-go-port/internal/maintenance	3.025s
+ok  	tosub2-go-port/internal/modelprobe	3.271s
+ok  	tosub2-go-port/internal/privatefile	1.778s
+ok  	tosub2-go-port/internal/privatestate	2.276s
+ok  	tosub2-go-port/internal/protocol	129.781s
+ok  	tosub2-go-port/internal/providers	4.422s
+ok  	tosub2-go-port/internal/recyclebin	2.487s
+ok  	tosub2-go-port/internal/replenish	313.731s
+ok  	tosub2-go-port/internal/resetlog	1.283s
+ok  	tosub2-go-port/internal/settings	3.771s
+ok  	tosub2-go-port/internal/store	4.787s
+ok  	tosub2-go-port/internal/sub2api	11.438s
+?   	tosub2-go-port/internal/testsupport	[no test files]
+ok  	tosub2-go-port/internal/transport	23.430s
+ok  	tosub2-go-port/scripts	66.285s
+ok  	tosub2-go-port/scripts/session-cleanup	2.585s
+ok  	tosub2-go-port/internal/jshost	19.126s
+ok  	tosub2-go-port/internal/legacyruntime	14.306s
+ok  	tosub2-go-port/cmd/tosub2	184.505s
+go: downloading github.com/dop251/goja v0.0.0-20261011122007-9b0700c7e02e
+# tosub2-engine-probe
+main.go:15:2: module lookup disabled by GOPROXY=off
+FAIL	tosub2-engine-probe [setup failed]
+FAIL
+
+==== working-checks.txt ====
+go version go1.27.4 darwin/arm64
+go run ./cmd/build-web -check passed
+Recomputed 53 tables and 4088 metric rows.
+p50-ns 172572416 4782292 36.0857129
+p95-ns 173908375 5178875 33.5803384
+B/op 91055286 488997 186.208271
+allocs/op 850331 1649 515.664645
+ops/s 5.79809892396 206.777675951 35.6630128
+Checked 1248 outputs including the five-cycle resource run.
+Checked initial runs, access counts, heap curves, 28 response digests, four v2 round trips and four readers with 864 pages each.
+Checked late evidence, mismatches, damage, repair and restart for four readers with 48 requests each.
+Checked full-read counters, the larger control, twenty heap curves and 52 initial race executions.
+Checked 54 final fallback, 36 native comparison and 36 mixed-size race executions.
+variant name-only P95 ns 9016792 range 7705917 9459208
+variant name-inode-generation P95 ns 11238208 range 7821334 13707209
+variant full-small P95 ns 4729750 range 4282666 5410458
+variant full P95 ns 4335875 range 4055250 7857292
+variant full-large P95 ns 4331667 range 4008625 8394084
+workers 1 P95 ns 10200459 range 10064667 11379209
+workers 2 P95 ns 7800208 range 7672875 7896167
+workers 4 P95 ns 5112458 range 5053709 5257500
+workers 8 P95 ns 7228917 range 7170625 7331292
+workers 12 P95 ns 7787333 range 7727959 7897667
+Checked three counterexamples to reusing directory offsets and a sequential control.
+Checked seven local expiry outcomes, including refusal, uncertainty, duplicate and restart.
+Checked two runs of all 14 requested test prefixes, with no skipped prefix.
+Confirmed the recorded verify.sh failure at the offline nested module.
+Checked all 16 real browser entry points and the 17 previously skipped protocol cases.
+Checked top-level test tallies for 20 runs, including skipped cases.
+git diff --check and git diff --cached --check passed; branch, five commits, and empty index unchanged
+Initial git status paths: 278 current: 497 unexplained changes: 0 retired generated JS: 2
+Opening source and candidate SHA-256 match all 76 changed paths under cmd, internal, web.
+Module manifests, build files, README files, Go workflow and opening scripts unchanged.
+Both generated frontend trees match, 4 assets.
+gofmt -l: 71 changed and diagnostic Go files clean.
+Parsed 18 Python scripts and 1 shell script(s). Local report links checked: 175
+Scanned 243 paths including new sources, rollback and evidence.
+Evidence checked for local workspace and temporary paths, raw transport credentials, and external URLs.
+Final source, embedding, Git and evidence checks passed

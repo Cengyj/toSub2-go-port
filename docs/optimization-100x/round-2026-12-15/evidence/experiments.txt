@@ -1,0 +1,164 @@
+==== probe-summary.txt ====
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/replenish
+cpu: Apple M6
+BenchmarkLocalSummaryProbe/rows-10000-12         	      12	 163212073 ns/op	 161111291 p50-ns	 170908083 p95-ns	59600812 B/op	  851666 allocs/op
+BenchmarkLocalSummaryProbe/rows-10000-12         	      12	 160410045 ns/op	 160274500 p50-ns	 162165459 p95-ns	59446322 B/op	  851675 allocs/op
+BenchmarkLocalSummaryProbe/rows-10000-12         	      12	 167153392 ns/op	 162916625 p50-ns	 191228625 p95-ns	59446908 B/op	  851676 allocs/op
+PASS
+ok  	tosub2-go-port/internal/replenish	9.238s
+
+==== portable-history.txt ====
+ok  	tosub2-go-port/internal/replenish	3.401s
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/replenish
+cpu: Apple M6
+BenchmarkLocalRunHistoryPage/rows-10000-12         	      20	  19471462 ns/op	  19480458 p50-ns	  19812291 p95-ns	 6864338 B/op	   61287 allocs/op
+BenchmarkLocalRunHistoryPage/rows-10000-12         	      20	  19956694 ns/op	  19856584 p50-ns	  20316500 p95-ns	 6862180 B/op	   61283 allocs/op
+BenchmarkLocalRunHistoryPage/rows-10000-12         	      20	  20172533 ns/op	  20075875 p50-ns	  20830541 p95-ns	 6862934 B/op	   61285 allocs/op
+PASS
+ok  	tosub2-go-port/internal/replenish	4.184s
+
+==== metadata-try.txt ====
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/jobs
+cpu: Apple M6
+BenchmarkMetadataCommitLockWait/accounts-1000/readers-20-12         	      12	  12583792 ns/op	         1.000 commits/op	  13228375 lock-wait-max-ns	  12913209 lock-wait-p50-ns	  13217083 lock-wait-p95-ns	10904016 B/op	    4288 allocs/op
+BenchmarkMetadataCommitLockWait/accounts-1000/readers-20-12         	      12	  12329517 ns/op	         1.000 commits/op	  13172750 lock-wait-max-ns	  12907834 lock-wait-p50-ns	  13168791 lock-wait-p95-ns	10913046 B/op	    4293 allocs/op
+BenchmarkMetadataCommitLockWait/accounts-1000/readers-20-12         	      12	  13251444 ns/op	         1.000 commits/op	  18975333 lock-wait-max-ns	  12945667 lock-wait-p50-ns	  18970333 lock-wait-p95-ns	10915503 B/op	    4291 allocs/op
+BenchmarkScaleMetadataCommit/accounts-1000/logs-20-12               	      12	  11905191 ns/op	 817431500 cold-ns	         1.000 commits/op	   9020097 document-B	  12040875 p50-ns	  12991459 p95-ns	  16563592 retained-B	10901121 B/op	    4260 allocs/op
+BenchmarkScaleMetadataCommit/accounts-1000/logs-20-12               	      12	  12404590 ns/op	 821622042 cold-ns	         1.000 commits/op	   9020097 document-B	  12947625 p50-ns	  13049417 p95-ns	  16564312 retained-B	10894807 B/op	    4256 allocs/op
+BenchmarkScaleMetadataCommit/accounts-1000/logs-20-12               	      12	  12664906 ns/op	 821729875 cold-ns	         1.000 commits/op	   9020097 document-B	  12990916 p50-ns	  13074542 p95-ns	  16564024 retained-B	10897813 B/op	    4258 allocs/op
+PASS
+ok  	tosub2-go-port/internal/jobs	11.134s
+
+==== metadata-compact.txt ====
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/jobs
+cpu: Apple M6
+BenchmarkScaleMetadataCommit/accounts-1000/logs-20-12         	      12	  16435094 ns/op	 822582583 cold-ns	         1.000 commits/op	   9020097 document-B	  16755833 p50-ns	  17010791 p95-ns	  13620296 retained-B	11431932 B/op	    5258 allocs/op
+BenchmarkScaleMetadataCommit/accounts-1000/logs-20-12         	      12	  29597070 ns/op	1148919709 cold-ns	         1.000 commits/op	   9020097 document-B	  28887958 p50-ns	  33025125 p95-ns	  13620520 retained-B	11434849 B/op	    5259 allocs/op
+BenchmarkScaleMetadataCommit/accounts-1000/logs-20-12         	      12	  26590417 ns/op	1374185875 cold-ns	         1.000 commits/op	   9020097 document-B	  27995041 p50-ns	  29955292 p95-ns	  13620520 retained-B	11431802 B/op	    5257 allocs/op
+PASS
+ok  	tosub2-go-port/internal/jobs	8.200s
+
+==== metadata-s2.txt ====
+ok  	tosub2-go-port/internal/jobs	0.574s
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/jobs
+cpu: Apple M6
+BenchmarkMetadataCommitLockWait/accounts-1000/readers-20-12         	      12	  14332198 ns/op	         1.000 commits/op	  15059584 lock-wait-max-ns	  14061250 lock-wait-p50-ns	  15053250 lock-wait-p95-ns	10985922 B/op	    4300 allocs/op
+BenchmarkMetadataCommitLockWait/accounts-1000/readers-20-12         	      12	  14343858 ns/op	         1.000 commits/op	  16965042 lock-wait-max-ns	  14017667 lock-wait-p50-ns	  16960209 lock-wait-p95-ns	10984209 B/op	    4295 allocs/op
+BenchmarkMetadataCommitLockWait/accounts-1000/readers-20-12         	      12	  14910441 ns/op	         1.000 commits/op	  17000458 lock-wait-max-ns	  14946541 lock-wait-p50-ns	  16996791 lock-wait-p95-ns	10980052 B/op	    4293 allocs/op
+BenchmarkScaleMetadataCommit/accounts-1000/logs-20-12               	      12	  13925858 ns/op	 824142583 cold-ns	         1.000 commits/op	   9020097 document-B	  13941458 p50-ns	  14217167 p95-ns	   8660200 retained-B	10964492 B/op	    4261 allocs/op
+BenchmarkScaleMetadataCommit/accounts-1000/logs-20-12               	      12	  15617146 ns/op	 837796208 cold-ns	         1.000 commits/op	   9020097 document-B	  15998333 p50-ns	  16893209 p95-ns	   8661176 retained-B	10964492 B/op	    4261 allocs/op
+BenchmarkScaleMetadataCommit/accounts-1000/logs-20-12               	      12	  13851858 ns/op	 822529334 cold-ns	         1.000 commits/op	   9020097 document-B	  13961708 p50-ns	  14953667 p95-ns	   8660792 retained-B	10960121 B/op	    4259 allocs/op
+PASS
+ok  	tosub2-go-port/internal/jobs	11.535s
+
+==== directory-events.txt ====
+in_place_dir_events=0 dir_mtime_equal=true rename_dir_events=1 timeout_ms=100
+
+==== cost-old.txt ====
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/replenish
+cpu: Apple M6
+BenchmarkHistoryCost/directory-12         	      40	   3623407 ns/op	   3575125 p50-ns	   4227666 p95-ns	 1547378 B/op	   20024 allocs/op
+BenchmarkHistoryCost/directory-12         	      40	   3544876 ns/op	   3392792 p50-ns	   4147750 p95-ns	 1547511 B/op	   20024 allocs/op
+BenchmarkHistoryCost/directory-12         	      40	   3356317 ns/op	   3354667 p50-ns	   3610750 p95-ns	 1547378 B/op	   20024 allocs/op
+BenchmarkHistoryCost/directory-12         	      40	   3363485 ns/op	   3327791 p50-ns	   3601625 p95-ns	 1547378 B/op	   20024 allocs/op
+BenchmarkHistoryCost/directory-12         	      40	   3426742 ns/op	   3329791 p50-ns	   3824792 p95-ns	 1547377 B/op	   20024 allocs/op
+BenchmarkHistoryCost/response-12          	      40	      9330 ns/op	      9083 p50-ns	      9916 p95-ns	      4601 response-B	    1241 B/op	      54 allocs/op
+BenchmarkHistoryCost/response-12          	      40	      9531 ns/op	      9208 p50-ns	     10250 p95-ns	      4601 response-B	    1241 B/op	      54 allocs/op
+BenchmarkHistoryCost/response-12          	      40	      9191 ns/op	      9042 p50-ns	      9458 p95-ns	      4601 response-B	    1241 B/op	      54 allocs/op
+BenchmarkHistoryCost/response-12          	      40	      7375 ns/op	      6833 p50-ns	      9125 p95-ns	      4601 response-B	    1241 B/op	      54 allocs/op
+BenchmarkHistoryCost/response-12          	      40	      9538 ns/op	      9125 p50-ns	     10375 p95-ns	      4601 response-B	    1241 B/op	      54 allocs/op
+PASS
+ok  	tosub2-go-port/internal/replenish	2.095s
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/replenish
+cpu: Apple M6
+BenchmarkHistoryCost/full-decode-then-page-12         	      12	 175471264 ns/op	 170944625 p50-ns	 187380833 p95-ns	58649714 B/op	  851501 allocs/op
+BenchmarkHistoryCost/full-decode-then-page-12         	      12	 179800736 ns/op	 175519333 p50-ns	 191212416 p95-ns	58657592 B/op	  851513 allocs/op
+BenchmarkHistoryCost/full-decode-then-page-12         	      12	 176983764 ns/op	 174715750 p50-ns	 193233500 p95-ns	58658197 B/op	  851513 allocs/op
+PASS
+ok  	tosub2-go-port/internal/replenish	8.040s
+
+==== cost-new.txt ====
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/replenish
+cpu: Apple M6
+BenchmarkHistoryCost/directory-12         	      40	   3244507 ns/op	   3216916 p50-ns	   3487875 p95-ns	 1547388 B/op	   20024 allocs/op
+BenchmarkHistoryCost/directory-12         	      40	   3617597 ns/op	   3521875 p50-ns	   4212666 p95-ns	 1547386 B/op	   20024 allocs/op
+BenchmarkHistoryCost/directory-12         	      40	   3520138 ns/op	   3488667 p50-ns	   3958500 p95-ns	 1547649 B/op	   20024 allocs/op
+BenchmarkHistoryCost/directory-12         	      40	   3585165 ns/op	   3545250 p50-ns	   4060917 p95-ns	 1547383 B/op	   20024 allocs/op
+BenchmarkHistoryCost/directory-12         	      40	   3515617 ns/op	   3510125 p50-ns	   3778333 p95-ns	 1547383 B/op	   20024 allocs/op
+BenchmarkHistoryCost/response-12          	      40	      6962 ns/op	      6834 p50-ns	      7167 p95-ns	      4601 response-B	    1241 B/op	      54 allocs/op
+BenchmarkHistoryCost/response-12          	      40	      7288 ns/op	      6792 p50-ns	     10292 p95-ns	      4601 response-B	    1241 B/op	      54 allocs/op
+BenchmarkHistoryCost/response-12          	      40	      6919 ns/op	      6792 p50-ns	      7167 p95-ns	      4601 response-B	    1241 B/op	      54 allocs/op
+BenchmarkHistoryCost/response-12          	      40	      6903 ns/op	      6792 p50-ns	      7125 p95-ns	      4601 response-B	    1241 B/op	      54 allocs/op
+BenchmarkHistoryCost/response-12          	      40	      6991 ns/op	      6916 p50-ns	      7125 p95-ns	      4601 response-B	    1241 B/op	      54 allocs/op
+BenchmarkHistoryCost/versions-only-12     	      40	   5999664 ns/op	   6087250 p50-ns	   7076250 p95-ns	   65777 B/op	       4 allocs/op
+BenchmarkHistoryCost/versions-only-12     	      40	   5946162 ns/op	   6005458 p50-ns	   6871250 p95-ns	   65777 B/op	       4 allocs/op
+BenchmarkHistoryCost/versions-only-12     	      40	   6131059 ns/op	   6157500 p50-ns	   7152209 p95-ns	   65777 B/op	       4 allocs/op
+BenchmarkHistoryCost/versions-only-12     	      40	   6446591 ns/op	   6640625 p50-ns	   7725291 p95-ns	   65777 B/op	       4 allocs/op
+BenchmarkHistoryCost/versions-only-12     	      40	   6822555 ns/op	   6832041 p50-ns	   7641125 p95-ns	   65777 B/op	       4 allocs/op
+PASS
+ok  	tosub2-go-port/internal/replenish	3.508s
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/replenish
+cpu: Apple M6
+BenchmarkHistoryCost/full-decode-then-page-12         	      12	 186276632 ns/op	 185649792 p50-ns	 190347292 p95-ns	58922681 B/op	  851643 allocs/op
+BenchmarkHistoryCost/full-decode-then-page-12         	      12	 189357819 ns/op	 184727209 p50-ns	 210400333 p95-ns	58922515 B/op	  851642 allocs/op
+BenchmarkHistoryCost/full-decode-then-page-12         	      12	 192769469 ns/op	 190276541 p50-ns	 226275958 p95-ns	58918340 B/op	  851636 allocs/op
+PASS
+ok  	tosub2-go-port/internal/replenish	8.640s
+
+==== restore-old.txt ====
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/jobs
+cpu: Apple M6
+BenchmarkLocalMetadataRestore/accounts-100-12         	       3	  94880958 ns/op	    914462 document-B	  94714667 p50-ns	  94714667 p95-ns	22130096 B/op	  131335 allocs/op
+BenchmarkLocalMetadataRestore/accounts-1000-12        	       3	 984095889 ns/op	   9143792 document-B	 968581291 p50-ns	 968581291 p95-ns	231440842 B/op	 1307522 allocs/op
+PASS
+ok  	tosub2-go-port/internal/jobs	4.740s
+
+==== restore-new.txt ====
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/jobs
+cpu: Apple M6
+BenchmarkLocalMetadataRestore/accounts-100-12         	       3	 102943708 ns/op	    914462 document-B	 103009041 p50-ns	 103009041 p95-ns	21609440 B/op	  203359 allocs/op
+BenchmarkLocalMetadataRestore/accounts-1000-12        	       3	 998925652 ns/op	   9143792 document-B	 999176709 p50-ns	 999176709 p95-ns	223584589 B/op	 2025667 allocs/op
+PASS
+ok  	tosub2-go-port/internal/jobs	4.787s
+
+==== restore-strict.txt ====
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/jobs
+cpu: Apple M6
+BenchmarkLocalMetadataRestore/accounts-100-12         	       5	 101172908 ns/op	    914462 document-B	 100911125 p50-ns	 101028708 p95-ns	21106185 B/op	  143270 allocs/op
+BenchmarkLocalMetadataRestore/accounts-1000-12        	       5	 968160258 ns/op	   9143792 document-B	 968123292 p50-ns	 969960333 p95-ns	219215844 B/op	 1425707 allocs/op
+PASS
+ok  	tosub2-go-port/internal/jobs	6.845s
+
+==== restore-fields.txt ====
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/jobs
+cpu: Apple M6
+BenchmarkLocalMetadataRestore/accounts-100-12         	       5	 113166066 ns/op	    914462 document-B	 115070792 p50-ns	 115573750 p95-ns	20293246 B/op	  124436 allocs/op
+BenchmarkLocalMetadataRestore/accounts-1000-12        	       5	1057663975 ns/op	   9143792 document-B	1004548750 p50-ns	1110540250 p95-ns	209711808 B/op	 1236699 allocs/op
+PASS
+ok  	tosub2-go-port/internal/jobs	7.177s

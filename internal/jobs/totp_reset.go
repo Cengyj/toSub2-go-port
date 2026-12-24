@@ -30,9 +30,14 @@ func IsTOTPChangeOperation(operation string) bool {
 	return false
 }
 
+func (m *Manager) jobBlocksTOTPLocked(j *Job) bool {
+	return j.TOTPRecoveryPending || j.TOTPCredentialInvalidated || m.totpResetCompletionPendingLocked(j)
+}
+
 func (m *Manager) totpBlockedLocked(email string) bool {
+	key := emailKey(email)
 	for _, j := range m.jobs {
-		if emailKey(j.Email) == emailKey(email) && (j.TOTPRecoveryPending || j.TOTPCredentialInvalidated || m.totpResetCompletionPendingLocked(j)) {
+		if emailKey(j.Email) == key && m.jobBlocksTOTPLocked(j) {
 			return true
 		}
 	}

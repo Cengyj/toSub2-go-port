@@ -260,7 +260,7 @@ func (c *Client) Follow(ctx context.Context, rawURL string, opt RequestOptions) 
 			opt.Headers = opt.Headers.Clone()
 			for key := range opt.Headers {
 				switch strings.ToLower(key) {
-				case "authorization", "proxy-authorization", "cookie", "openai-sentinel-token", "openai-sentinel-so-token", "oai-device-id", "oai-session-id", "x-access-flow-invocation-id", "origin", "referer":
+				case "authorization", "proxy-authorization", "cookie", "openai-sentinel-token", "openai-sentinel-so-token", "openai-auth-page", "oai-device-id", "oai-session-id", "x-access-flow-invocation-id", "origin", "referer":
 					delete(opt.Headers, key)
 				}
 			}

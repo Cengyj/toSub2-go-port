@@ -1,0 +1,144 @@
+diff --git a/internal/inventory/repository.go b/internal/inventory/repository.go
+--- a/internal/inventory/repository.go
++++ b/internal/inventory/repository.go
+@@ -178,8 +178,8 @@
+ 		return nil, ErrUnavailable
+ 	}
+ 	defer f.Close()
+-	opened, err := f.Stat()
+-	if err != nil || !os.SameFile(info, opened) || privatefile.Verify(f) != nil {
++	opened, err := privatefile.VerifiedStat(f)
++	if err != nil || !os.SameFile(info, opened) {
+ 		return nil, ErrUnavailable
+ 	}
+ 	return decodeOpenedRecord(f, opened, value, buf)
+diff --git a/internal/inventory/scan_darwin.go b/internal/inventory/scan_darwin.go
+--- a/internal/inventory/scan_darwin.go
++++ b/internal/inventory/scan_darwin.go
+@@ -94,12 +94,17 @@
+ 	}
+ 	f := os.NewFile(uintptr(fd), name)
+ 	defer f.Close()
+-	opened, err := f.Stat()
+-	if err != nil || !expected.Matches(privatefile.VersionOf(opened)) {
++	opened, err := privatefile.VerifiedStat(f)
++	if err != nil {
++		// Preserve the old mismatch fallback even on a permission race.
++		info, statErr := f.Stat()
++		if statErr != nil || !expected.Matches(privatefile.VersionOf(info)) {
++			return nil, privatefile.ErrBulkUnsupported
++		}
++		return nil, ErrUnavailable
++	}
++	if !expected.Matches(privatefile.VersionOf(opened)) {
+ 		return nil, privatefile.ErrBulkUnsupported
+-	}
+-	if privatefile.Verify(f) != nil {
+-		return nil, ErrUnavailable
+ 	}
+ 	var saved record
+ 	if _, err := decodeOpenedRecord(f, opened, &saved, buf); err != nil {
+diff --git a/internal/privatefile/privatefile.go b/internal/privatefile/privatefile.go
+--- a/internal/privatefile/privatefile.go
++++ b/internal/privatefile/privatefile.go
+@@ -112,3 +112,16 @@
+ 	}
+ 	return nil
+ }
++
++// VerifiedStat returns metadata from the open file only after checking
++// its permissions. Windows still verifies the owner and persistent DACL.
++func VerifiedStat(file *os.File) (os.FileInfo, error) {
++	if file == nil {
++		return nil, fmt.Errorf("%w: nil file", ErrPermissions)
++	}
++	info, err := statPrivate(file)
++	if err != nil {
++		return nil, fmt.Errorf("%w: verify file: %w", ErrPermissions, err)
++	}
++	return info, nil
++}
+diff --git a/internal/privatefile/privatefile_unix.go b/internal/privatefile/privatefile_unix.go
+--- a/internal/privatefile/privatefile_unix.go
++++ b/internal/privatefile/privatefile_unix.go
+@@ -55,12 +55,16 @@
+ 	return file, nil
+ }
+ func verifyPrivate(file *os.File) error {
++	_, err := statPrivate(file)
++	return err
++}
++func statPrivate(file *os.File) (os.FileInfo, error) {
+ 	info, err := file.Stat()
+ 	if err != nil {
+-		return err
++		return nil, err
+ 	}
+ 	if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
+-		return errors.New("private file must be regular with mode 0600")
++		return nil, errors.New("private file must be regular with mode 0600")
+ 	}
+-	return nil
++	return info, nil
+ }
+diff --git a/internal/privatefile/privatefile_windows.go b/internal/privatefile/privatefile_windows.go
+--- a/internal/privatefile/privatefile_windows.go
++++ b/internal/privatefile/privatefile_windows.go
+@@ -237,3 +237,14 @@
+ 	}
+ 	return verifyHandle(windows.Handle(file.Fd()), sid, false)
+ }
++
++func statPrivate(file *os.File) (os.FileInfo, error) {
++	info, err := file.Stat()
++	if err != nil {
++		return nil, err
++	}
++	if err = verifyPrivate(file); err != nil {
++		return nil, err
++	}
++	return info, nil
++}
+diff --git a/internal/privatefile/verified_stat_test.go b/internal/privatefile/verified_stat_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/privatefile/verified_stat_test.go
+@@ -0,0 +1,38 @@
++package privatefile
++
++import (
++	"errors"
++	"os"
++	"runtime"
++	"testing"
++)
++
++func TestVerifiedStat(t *testing.T) {
++	check := func(f *os.File, ok bool) {
++		t.Helper()
++		i, err := VerifiedStat(f)
++		if ok {
++			x, e := f.Stat()
++			if err != nil || e != nil || !os.SameFile(i, x) || i.Size() != x.Size() {
++				t.Fatal("wrong verified metadata", err)
++			}
++		} else if i != nil || !errors.Is(err, ErrPermissions) {
++			t.Fatal("invalid file accepted", err)
++		}
++	}
++	check(nil, false)
++	file, err := CreateTemp(t.TempDir(), "fixture-")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer file.Close()
++	check(file, true)
++	if runtime.GOOS != "windows" {
++		if err := file.Chmod(0644); err != nil {
++			t.Fatal(err)
++		}
++		check(file, false)
++	}
++	file.Close()
++	check(file, false)
++}

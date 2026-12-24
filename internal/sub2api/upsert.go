@@ -59,19 +59,10 @@ var oauthCredentialFields = []string{
 	"expires_at", "expires_in", "organization_id", "plan_type", "subscription_expires_at",
 }
 
-func oauthClientID(credentials, extra map[string]any) (string, error) {
-	client := strings.TrimSpace(stringValue(credentials["client_id"]))
-	metadata := strings.TrimSpace(stringValue(extra["client_id"]))
-	if client != "" && metadata != "" && client != metadata {
-		return "", errors.New("Sub2API account has conflicting OAuth client identities")
-	}
-	if client == "" {
-		client = metadata
-	}
-	return client, nil
+type oauthUploadAccount struct {
+	account map[string]any
+	email   string
 }
-
-type oauthUploadAccount struct{ account map[string]any }
 
 // A shared email or workspace does not identify an individual authorization.
 // The same identity can also have multiple generations with no ordering proof.
@@ -147,7 +138,7 @@ func decodeOAuthUpload(payload any) ([]oauthUploadAccount, int, error) {
 			continue
 		}
 		seen[identity] = generation
-		accounts = append(accounts, oauthUploadAccount{account: account})
+		accounts = append(accounts, oauthUploadAccount{account: account, email: email})
 	}
 	return accounts, skipped, nil
 }
@@ -194,6 +185,7 @@ func (c *Client) upsertOAuthAccounts(ctx context.Context, payload any, key strin
 	}
 	result := map[string]any{"ok": true, "created": float64(0), "updated": float64(0), "success": float64(0),
 		"restored": float64(0), "recovery_unconfirmed": float64(0),
+		"scheduling_on": float64(0), "scheduling_off": float64(0),
 		"failed": float64(0), "unknown": float64(0), "not_attempted": float64(len(accounts)),
 		"skipped": float64(skipped), "total": float64(len(accounts) + skipped), "account_ids": []any{}}
 	for i, local := range accounts {
@@ -249,14 +241,24 @@ func (c *Client) upsertOAuthAccounts(ctx context.Context, payload any, key strin
 			return result, finishErr
 		}
 		if action == "updated" {
-			restored, recoveryErr := c.recoverUpdatedAccount(ctx, strconv.FormatInt(id, 10))
+			recovery, recoveryErr := c.recoverUpdatedAccount(ctx, strconv.FormatInt(id, 10))
 			if recoveryErr != nil {
 				result["recovery_unconfirmed"] = float64(1)
 				result["ok"] = false
 				return result, recoveryErr
 			}
-			if restored {
+			if recovery.cleared {
 				result["restored"] = result["restored"].(float64) + 1
+			}
+			if recovery.schedulable != nil {
+				field := "scheduling_off"
+				if *recovery.schedulable {
+					field = "scheduling_on"
+				}
+				result[field] = result[field].(float64) + 1
+			}
+			if c.cfg.OnAccountUpdated != nil {
+				c.cfg.OnAccountUpdated(local.email, id)
 			}
 		}
 		result["success"] = result["success"].(float64) + 1

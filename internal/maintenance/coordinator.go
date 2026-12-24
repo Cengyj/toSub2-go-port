@@ -20,7 +20,7 @@ import (
 var (
 	ErrPaused      = errors.New("MAINTENANCE_ACTIVE: 服务正在维护，已暂停新操作；已受理任务仍可完成输入或取消")
 	ErrConflict    = errors.New("MAINTENANCE_CONFLICT: 维护配置已变化，请重新读取")
-	ErrUnavailable = errors.New("MAINTENANCE_UNAVAILABLE: 无法确认维护配置，已暂停新操作；原文件保留")
+	ErrUnavailable = errors.New("MAINTENANCE_UNAVAILABLE: 无法确认维护状态，请核实当前版本和是否已暂停新操作")
 	ErrUncertain   = errors.New("MAINTENANCE_UNCERTAIN: 维护配置持久化未确认，当前进程继续暂停新操作")
 )
 
@@ -40,6 +40,8 @@ type Coordinator struct {
 	root              string
 	state             State
 	paused, uncertain bool
+	closing           bool
+	closeErr          error
 	loadErr           error
 	active            int
 	drainRelease      func() error
@@ -70,6 +72,10 @@ func (c *Coordinator) Status() Status {
 	s.Enabled = c.paused
 	if c.loadErr != nil {
 		s.Error = c.loadErr.Error()
+	} else if c.paused != c.state.Enabled {
+		// An entry write or exit lease release failed. The local pause alone
+		// cannot confirm that the next process will start in maintenance.
+		s.Uncertain = true
 	}
 	return s
 }
@@ -89,7 +95,7 @@ func (c *Coordinator) enter(continuation bool) (func(), error) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.paused && (!continuation || c.drainRelease != nil) {
+	if c.closing || c.paused && (!continuation || c.drainRelease != nil) {
 		return nil, ErrPaused
 	}
 	c.active++
@@ -99,7 +105,7 @@ func (c *Coordinator) enter(continuation bool) (func(), error) {
 func (c *Coordinator) Change(ctx context.Context, enabled bool, revision int64) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.loadErr != nil || c.root == "" {
+	if c.closing || c.loadErr != nil || c.root == "" {
 		return ErrUnavailable
 	}
 	if revision != c.state.Revision || revision < 0 || revision == math.MaxInt64 {
@@ -149,34 +155,50 @@ func (c *Coordinator) HoldDrained(localIdle bool) (bool, error) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.paused || c.uncertain || c.loadErr != nil || c.active != 0 || !localIdle {
+	if c.closing || !c.paused || c.uncertain || c.loadErr != nil || c.active != 0 || !localIdle {
 		return false, nil
 	}
-	if c.drainRelease != nil {
-		return true, nil
+	if c.drainRelease == nil {
+		release, err := workLease(c.root, false)
+		if errors.Is(err, accountlock.ErrBusy) {
+			return false, nil
+		}
+		if err != nil {
+			return false, ErrUnavailable
+		}
+		c.drainRelease = release
 	}
-	release, err := workLease(c.root, false)
-	if errors.Is(err, accountlock.ErrBusy) {
-		return false, nil
-	}
-	if err != nil {
-		return false, ErrUnavailable
-	}
-	c.drainRelease = release
-	return true, nil
+	// Keep excluding other writers even when only this process is paused.
+	return c.state.Enabled, nil
 }
+
+// StopAdmission is the terminal, process-local shutdown fence. Maintenance
+// alone permits continuations until drained. Once HTTP is stopping, neither
+// a new discovery nor a late status read may acquire another lease. Retain
+// any exclusive lease until the owner finishes closing its components.
+func (c *Coordinator) StopAdmission() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.closing = true
+	c.mu.Unlock()
+}
+
 func (c *Coordinator) Close() error {
 	if c == nil {
 		return nil
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.drainRelease == nil {
-		return nil
+	c.closing = true
+	if c.drainRelease != nil {
+		// The handle is consumed even when Close reports an error. Further
+		// callers get the same outcome instead of attempting a second unlock.
+		c.closeErr = c.drainRelease()
+		c.drainRelease = nil
 	}
-	err := c.drainRelease()
-	c.drainRelease = nil
-	return err
+	return c.closeErr
 }
 
 // AcquireTask shares the maintenance work lease and checks the durable mode
@@ -186,15 +208,23 @@ func AcquireTask(root string) (func() error, error) {
 	if err != nil {
 		return nil, ErrPaused
 	}
-	saved, err := read(root)
-	if err != nil || saved.Enabled {
+	if err := CheckTask(root); err != nil {
 		_ = release()
-		if err != nil {
-			return nil, ErrUnavailable
-		}
-		return nil, ErrPaused
+		return nil, err
 	}
 	return release, nil
+}
+
+// CheckTask reads the durable maintenance mode while a caller holds its work lease.
+func CheckTask(root string) error {
+	saved, err := read(root)
+	if err != nil {
+		return ErrUnavailable
+	}
+	if saved.Enabled {
+		return ErrPaused
+	}
+	return nil
 }
 func AcquireInstance(root string) (func() error, error) {
 	key, err := rootIdentity(root)

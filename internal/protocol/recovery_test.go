@@ -94,6 +94,8 @@ func (h *recoveryHarness) do(ctx context.Context, r transport.Request) (*transpo
 		return fixtureRedirect("https://auth.example/email-verification"), nil
 	case "/email-verification":
 		return response(200, "email verification"), nil
+	case "/api/accounts/client_auth_session_dump":
+		return fixtureJSON(emailOnlySessionFixture(h.flow.Options.Email)), nil
 	case "/api/accounts/email-otp/validate":
 		return fixtureJSON(map[string]any{"continue_url": "https://chat.example/web-callback"}), nil
 	case "/web-callback":

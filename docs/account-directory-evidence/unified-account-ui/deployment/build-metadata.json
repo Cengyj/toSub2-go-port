@@ -1,0 +1,41 @@
+{
+  "sourceRoot": "/Users/ceng/Downloads/toSub2-go-port-2026.11.17",
+  "startTimeUTC": "2026-12-22T17:07:49Z",
+  "sourceFileCount": 599,
+  "sourceManifestSHA256": "6f192f7fc191ff76f02b795daa058c762d78b790559ee7d761ccad0104c3ae7a",
+  "goVersion": "go version go1.27.4 darwin/arm64",
+  "buildToolSHA256": "0e91ca91af9f84bf6bd3925977ecd9050ac117d8edfa4348ea778880cc7e7308",
+  "target": "linux/arm64",
+  "GOMAXPROCS": 1,
+  "finishedTimeUTC": "2026-12-22T17:08:50Z",
+  "frontendBuildExitCode": 0,
+  "resourceCheckExitCode": 0,
+  "linuxArm64BuildExitCode": 0,
+  "sourcesUnchangedDuringBuild": true,
+  "productionGoIdenticalToPriorSource": true,
+  "keyInitCopiedFrom": "/tmp/tosub2-directory-ui-20261222/tosub2-key-init",
+  "artifacts": {
+    "tosub2": {
+      "sha256": "75fe938830cec65c329a844a43b36e9b031c0576a74f59dfc347f5aad22c4499",
+      "bytes": 30146720
+    },
+    "tosub2-key-init": {
+      "sha256": "ba2f0e359ba801f702b98bafe41574a6e572ed32e3013c25b513c62f751da6cb",
+      "bytes": 3014816
+    },
+    "AUTH_RUNTIME_THIRD_PARTY_NOTICES.txt": {
+      "sha256": "e1e87a17a785819e3bec3ab313e21acdfaa088fa39fabb22d9ed5d342a5dca4c",
+      "bytes": 157642
+    }
+  },
+  "frontendAssets": {
+    "web/dist/THIRD_PARTY_NOTICES.txt": "30f61fe33ee220a274a77a598b94d4d955ce3134d27c15e59f60cee9667f475b",
+    "web/dist/assets/index-66ca58123bb6.js": "66ca58123bb62a1d8420d5721dc980d9673d7f577f2528eaf7a515b3a565c571",
+    "web/dist/assets/index-67c032c9e014.css": "67c032c9e01447d8a5e3791cc2af12205060e7e30c4f0793378ddfea4042d04d",
+    "web/dist/index.html": "12b8368415226713c18c3a4bd8a9d09179c74618644bd33e7b75be67c413a4b8",
+    "cmd/tosub2/web/dist/THIRD_PARTY_NOTICES.txt": "30f61fe33ee220a274a77a598b94d4d955ce3134d27c15e59f60cee9667f475b",
+    "cmd/tosub2/web/dist/assets/index-66ca58123bb6.js": "66ca58123bb62a1d8420d5721dc980d9673d7f577f2528eaf7a515b3a565c571",
+    "cmd/tosub2/web/dist/assets/index-67c032c9e014.css": "67c032c9e01447d8a5e3791cc2af12205060e7e30c4f0793378ddfea4042d04d",
+    "cmd/tosub2/web/dist/index.html": "12b8368415226713c18c3a4bd8a9d09179c74618644bd33e7b75be67c413a4b8"
+  }
+}

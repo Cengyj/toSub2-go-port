@@ -67,11 +67,14 @@ func TestProtectedSettingsStaleApplicationCannotOverwriteProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.integrationSettings = settings.New(t.TempDir(), protector)
-	for _, scope := range []settings.Scope{settings.Mail, settings.Sub2API} {
+	for scope, config := range map[settings.Scope]json.RawMessage{
+		settings.Mail:    json.RawMessage(`{"method":"POST","url":"https://mail.example.test/current"}`),
+		settings.Sub2API: json.RawMessage(`{"baseUrl":"https://sub.example.test","adminApiKey":"` + fixtureScopedKey + `"}`),
+	} {
 		if _, err := s.integrationSettings.Save(context.Background(), scope, 0, json.RawMessage(`{"generation":1}`)); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.integrationSettings.Save(context.Background(), scope, 1, json.RawMessage(`{"generation":2}`)); err != nil {
+		if _, err := s.integrationSettings.Save(context.Background(), scope, 1, config); err != nil {
 			t.Fatal(err)
 		}
 	}

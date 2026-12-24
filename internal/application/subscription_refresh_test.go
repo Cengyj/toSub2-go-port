@@ -24,7 +24,7 @@ func (f subscriptionRefreshDoer) Do(ctx context.Context, request transport.Reque
 
 func subscriptionRefreshFixture(t *testing.T, plan string) *insightGrantFixture {
 	t.Helper()
-	f := newInsightGrantFixture(t, jobs.AuthorizationMethodChatGPT, "")
+	f := newInsightGrantFixture(t, "")
 	f.account["credentials"].(map[string]any)["chatgpt_plan_type"] = plan
 	f.write(t)
 	f.manager.UpdateResult(f.job.ID, true, "synthetic saved authorization")

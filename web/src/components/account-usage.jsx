@@ -71,7 +71,7 @@ export function AccountInsightSummary({ snapshot, qualitySnapshot, requestObserv
   const visible = windows.slice(0, 2);
   const hasUsage = visible.length > 0;
   const activity = describeInsightQueryActivity(snapshot, hasUsage);
-  const historical = Boolean(snapshot?.usage ? insightSourceIsHistorical(snapshot, "usage") : snapshot?.bps && insightSourceIsHistorical(snapshot, "bps"));
+  const historical = Boolean(snapshot?.usage && insightSourceIsHistorical(snapshot, "usage"));
   const awaitingReset = reportedWindows.some(window => describeInsightReset(window, now).pending);
   const limitLabel = snapshot?.usage?.limitReached === true ? historical || awaitingReset ? "上次已用尽" : "额度已用尽" : "";
   // Keep the existing quota exhaustion label ahead of a generic, code-less
@@ -84,7 +84,6 @@ export function AccountInsightSummary({ snapshot, qualitySnapshot, requestObserv
     return percent !== null && percent >= 100;
   }) : -1;
   const statusTitle = trailingStatus ? [exhaustedWindowIndex >= 0 ? insightWindowLabel(visible[exhaustedWindowIndex]) : "", trailingStatus.title].filter(Boolean).join(" · ") : "";
-  const permissionLabel = snapshot?.bps?.allowed === false ? "BPS 权限受限" : snapshot?.bps?.allowed === true ? "BPS 权限可用" : "";
   const values = visible.map(window => {
     const reset = describeInsightReset(window, now);
     return [insightWindowLabel(window) + "已用 " + window.usedPercent + "%", reset.text === "重置时间未知" ? "" : reset.text, reset.text === "重置时间未知" ? "" : reset.title].filter(Boolean).join("；");
@@ -98,14 +97,13 @@ export function AccountInsightSummary({ snapshot, qualitySnapshot, requestObserv
   const denseStatus = badges.length + [activity.active, !badges.length && trailingStatus, persistenceUnconfirmed, attemptState, badges.length && limitLabel].filter(Boolean).length > 1;
   const emptyLabel = activity.active ? "等待用量" : insightNeverQueried(snapshot) ? "尚未查询" : !snapshot ? "等待数据"
     : snapshot.lastAttempt?.status === "failed" ? "未取得用量" : persistenceUnconfirmed ? "记录待核实" : "暂未提供数值";
-  const title = [values || permissionLabel || emptyLabel, trailingStatus?.title, limitLabel && badges.length ? limitLabel : "",
+  const title = [values || emptyLabel, trailingStatus?.title, limitLabel && badges.length ? limitLabel : "",
     reset.title, extraWindows > 0 ? `另有 ${extraWindows} 个窗口` : "",
     persistenceUnconfirmed ? "记录保存未确认" : "", "查看用量与状态"].filter(Boolean).join("；");
 
   return <button type="button" className={"insight-summary account-usage" + (historical ? " has-history" : "") + (hasUsage ? " has-usage" : " is-usage-empty") + (activity.active ? ` is-query-${activity.phase}` : "")} onClick={onOpen}
     aria-label={[accountLabel, title, attemptAnnouncement, activity.description].filter(Boolean).join("；")} aria-busy={activity.busy} title={title}>
     {visible.length ? <span className="usage-windows">{visible.map((window, index) => <UsageMeter key={`${window.name || "window"}-${index}`} window={window} now={now} compact extraWindows={index === visible.length - 1 ? extraWindows : 0} />)}</span>
-      : permissionLabel ? <span className="usage-empty has-permission"><strong>{permissionLabel}</strong></span>
       : <AccountMetricState label={emptyLabel} className="usage-placeholder" trackClassName="usage-track-empty" />}
 
     <span className="usage-footer">

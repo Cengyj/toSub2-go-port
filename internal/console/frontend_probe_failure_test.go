@@ -41,7 +41,7 @@ func TestFrontendAccountQualityFailureRemainsInsideResultCardAheadOfRetainedSucc
 const oldResult={model:"old-success-model",ruleVersion:"candy-v1",verdict:"normal",score:1,total:1,checkedAt:"2026-11-03T00:00:00Z"};
 const finishedAt="2026-11-05T12:34:00Z";
 let checks=0,cancels=0;
-for(const authorizationMethod of ["chatgpt","bps"])for(const retained of [false,true])for(const [errorCode,httpStatus,message,expected,title] of [
+for(const retained of [false,true])for(const [errorCode,httpStatus,message,expected,title] of [
  ["forbidden",403,"账号暂不能访问该模型，请核对权限。","账号暂不能访问该模型，请核对权限。","检测失败"],
  ["timeout",0,"","检测超时，未取得完整结果。","检测失败"],
  ["rate_limited",429,"","上游请求受限，请稍后再试。","请求限流"],
@@ -50,7 +50,7 @@ for(const authorizationMethod of ["chatgpt","bps"])for(const retained of [false,
  ["invalid_stream",200,"","响应数据流格式异常，未取得完整有效结果。","结果未知"],
  ["invalid_answer_format",200,"","模型答案格式不符合要求，本次没有评分。","结果未知"],
 ]){
- const job={id:"failed-probe",email:"failure@synthetic.invalid",authorizationMethod};
+ const job={id:"failed-probe",email:"failure@synthetic.invalid",authorizationMethod:"chatgpt"};
  const snapshot={id:job.id,state:"eligible",persisted:true,lastAttempt:{status:"failed",errorCode,httpStatus,message,finishedAt},lastResult:retained?oldResult:undefined};
  const before=JSON.stringify(snapshot);
  const quality={settings:{enabled:true,model:"selected-model",reasoningEffort:"high"},settingsLoaded:true,snapshots:{[job.id]:snapshot},modelsAPI:async()=>({models:[]}),canSubmit(){return false;},cancel(){cancels++;}};

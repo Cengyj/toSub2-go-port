@@ -1,0 +1,22 @@
+History index per target, bytes. Slots estimated, Darwin arm64 Go 1.27.4.
+spans  runRanges  class  fixture_logical  fixture_slots
+32 6144 6528 357892 359040
+64 8192 9472 359940 361984
+sparse_fixture 359428 361472
+rows_per_group  label32  label64  logical_delta  slot_delta
+0 0 0 2048 2944
+390 245 294 8320 11136
+781 490 512 4864 2944
+800 501 512 3456 2944
+1562 392 512 17408 15232
+2045 257 512 34688 31616
+2050 258 512 34560 31616
+4088 512 512 2048 2944
+4089 0 0 2048 2944
+max_extra_logical max_extra_slots
+34688 31616
+rows_per_group  exact_streams  logical32  slots32  logical64  slots64  sparse_logical  sparse_slots
+800 49 354780 361600 358236 364544 333148 339456
+2050 19 322306 338944 356866 370560 347138 360832
+all_stream_slots_bound  partial_index_slots_bound
+247680 413056

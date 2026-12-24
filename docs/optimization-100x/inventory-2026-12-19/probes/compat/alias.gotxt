@@ -1,0 +1,72 @@
+package inventory
+
+import (
+	"bytes"
+	"os"
+	"testing"
+	"tosub2-go-port/internal/privatefile"
+)
+
+func TestIndependentFoldedMetadata(t *testing.T) {
+	t.Run("batch", func(t *testing.T) {
+		r, p := setup(t)
+		ctx := t.Context()
+		files := []File{wrapped(account(5))}
+		p.failSealAt.Store(1)
+		batch, err := r.Import(ctx, "pending", files)
+		if err != nil || batch.Status != "pending" {
+			t.Fatal("fixture", err)
+		}
+		path := r.batchPath(batch.ID)
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var variants = []struct{ name, extra string }{
+			{"exact", `,"status":"saved","code":"SAVED_AVAILABLE"`},
+			{"case", `,"Status":"saved","Code":"SAVED_AVAILABLE"`},
+			{"fold", `,"\u017ftatus":"saved","Code":"SAVED_AVAILABLE"`},
+		}
+		for _, tc := range variants {
+			t.Run(tc.name, func(t *testing.T) {
+				data := bytes.Replace(body, []byte(`"code":"STORAGE_UNAVAILABLE"`), []byte(`"code":"STORAGE_UNAVAILABLE"`+tc.extra), 1)
+				if bytes.Equal(data, body) {
+					t.Fatal("invalid fixture")
+				}
+				if err := privatefile.Write(ctx, path, data); err != nil {
+					t.Fatal(err)
+				}
+				if saved, err := r.Batch(ctx, batch.ID); err == nil && saved.Status == "complete" {
+					t.Error("pending import without protected material read back as saved")
+				}
+			})
+		}
+	})
+	t.Run("item", func(t *testing.T) {
+		r, _ := setup(t)
+		ctx := t.Context()
+		i := importItem(t, r, 55)
+		changes, err := r.Activate(ctx, []Selection{{ID: i.ID, Revision: i.Revision}}, false)
+		if err != nil || changes[0].State != "paused" {
+			t.Fatal("cannot stage paused", err)
+		}
+		path := r.itemPath(i.ID)
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data := bytes.Replace(body, []byte(`"state":"paused"`), []byte(`"state":"paused","State":"available"`), 1)
+		if bytes.Equal(data, body) {
+			t.Fatal("invalid fixture")
+		}
+		if err := privatefile.Write(ctx, path, data); err != nil {
+			t.Fatal(err)
+		}
+		page, err := r.List(ctx, Query{})
+		if err == nil && len(page.Items) == 1 && page.Items[0].State == "available" {
+			if got, err := r.ClaimCandidate(ctx, "cpa", instance, 1, 1, "should-be-blocked", page.Items[0], false); err == nil && got.State == "claimed" {
+				t.Error("paused item with aliased status granted a live automatic claim")
+			}
+		}
+	})
+}

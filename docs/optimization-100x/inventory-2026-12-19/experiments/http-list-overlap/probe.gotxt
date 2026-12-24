@@ -1,0 +1,134 @@
+package console
+
+import (
+ "crypto/sha256"
+ "encoding/json"
+ "errors"
+ "fmt"
+ "io"
+ "net/http"
+ "net/http/httptest"
+ "os"
+ "path/filepath"
+ "runtime"
+ "slices"
+ "sync"
+ "syscall"
+ "testing"
+ "time"
+ "tosub2-go-port/internal/inventory"
+)
+
+func TestHTTPListOverlap(t *testing.T) {
+ const n=10000
+ s:=localReadConsole(t,0,0)
+ dir:=filepath.Join(s.cfg.OutputRoot,"credential-inventory","v1","items")
+ if err:=os.MkdirAll(dir,0700);err!=nil{t.Fatal(err)}
+ id:=func(i int)string{return fmt.Sprintf("%x",sha256.Sum256([]byte(fmt.Sprintf("audit-item-%09d",i))))}
+ for i:=range n{
+  at:=time.Unix(1600000000+int64(i),int64((i*976917)&0xfffffff)).UTC()
+  key:=id(i)
+  row:=inventory.Item{ID:key,Revision:2,Generation:1,ImportedAt:at,EnabledAt:at,State:"available",Code:"SAVED_AVAILABLE",Source:"sub2api",Email:fmt.Sprintf("item-%09d@example.invalid",i),UserID:fmt.Sprintf("user-%09d",i),Workspace:"workspace",BatchID:"audit-import",Compatible:[]string{"cpa","sub2api"},History:[]inventory.Event{{At:at,State:"save_pending",Code:"IMPORT_RESERVED",Generation:1},{At:at,State:"available",Code:"SAVED_AVAILABLE",Generation:1}}}
+  body,err:=json.Marshal(map[string]any{"schema":1,"item":row,"materialOperation":"audit-import","fingerprint":key})
+  if err!=nil{t.Fatal(err)}
+  if err=os.WriteFile(filepath.Join(dir,key+".json"),body,0600);err!=nil{t.Fatal(err)}
+ }
+ server:=httptest.NewServer(s.Handler())
+ defer server.Close()
+ var clients [3]*http.Client
+ var tags [3]string
+ var want [25]string
+ for i:=range want{want[i]=id(n-1-i)}
+ url:=server.URL+"/api/inventory/items?q=&source=&state=&batchId=&page=1&pageSize=25"
+ get:=func(i int, prior bool)(int,error){
+  req,err:=http.NewRequestWithContext(t.Context(),http.MethodGet,url,nil)
+  if err!=nil{return 0,err}
+  req.Header.Set("Origin",server.URL)
+  req.Header.Set("X-Console-Token","synthetic-token")
+  req.Header.Set("X-Inventory-Validate","1")
+  if prior{req.Header.Set("If-None-Match",tags[i])}
+  res,err:=clients[i].Do(req)
+  if err!=nil{return 0,err}
+  b,err:=io.ReadAll(res.Body)
+  err=errors.Join(err,res.Body.Close())
+  tag:=res.Header.Get("ETag")
+  if err!=nil||res.Header.Get("Cache-Control")!="no-store"||len(tag)!=66||tags[i]!=""&&tag!=tags[i]{return 0,fmt.Errorf("unexpected HTTP metadata status %d err %v",res.StatusCode,err)}
+  if prior{
+    if res.StatusCode!=304||len(b)!=0||tags[i]!=tag{return 0,errors.New("invalid conditional response")}
+    return 0,nil
+  }
+  var p inventory.Page
+  if res.StatusCode!=200||json.Unmarshal(b,&p)!=nil||p.Total!=n||p.Counts["available"]!=n||p.Page!=1||p.PageSize!=25||len(p.Items)!=25{return 0,errors.New("invalid full page")}
+  for j,row:=range p.Items{if row.ID!=want[j]||row.Revision!=2||row.History!=nil||len(row.Compatible)!=2||!row.Actions.Download{return 0,errors.New("invalid public item")}}
+  tags[i]=tag
+  return len(b),nil
+ }
+ for i:=range clients{
+  tr:=server.Client().Transport.(*http.Transport).Clone()
+  tr.MaxIdleConnsPerHost=1
+  tr.MaxConnsPerHost=1
+  clients[i]=&http.Client{Transport:tr,Timeout:30*time.Second}
+  defer tr.CloseIdleConnections()
+  if _,err:=get(i,false);err!=nil{t.Fatal(err)}
+  if _,err:=get(i,true);err!=nil{t.Fatal(err)}
+ }
+ if tags[0]!=tags[1]||tags[0]!=tags[2]{t.Fatal("unstable validator")}
+ cpu:=func()int64{var u syscall.Rusage;if err:=syscall.Getrusage(syscall.RUSAGE_SELF,&u);err!=nil{t.Fatal(err)};return u.Utime.Nano()+u.Stime.Nano()}
+ for pass:=1;pass<=4;pass++{
+  for _,prior:=range []bool{false,true}{
+   for _,us:=range []int{-1,0,200,2000,5000,15000}{
+    c,count:=3,20
+    if us<0{c,count=1,72}
+    for _,candidate:=range []bool{pass%2==0,pass%2!=0}{
+     inventory.TrialCandidate.Store(candidate)
+     if _,err:=get(0,prior);err!=nil{t.Fatal(err)}
+     elapsed:=make([]int64,count)
+     responses:=make([]int64,count*c)
+     gaps:=make([]int64,0,count*(c-1))
+     scans:=make([]int64,count)
+     var body int64
+     var a,b runtime.MemStats
+     runtime.GC()
+     runtime.ReadMemStats(&a)
+     cpuBefore:=cpu()
+     started:=time.Now()
+     for w:=range count{
+      var errs [3]error
+      var sizes [3]int
+      inventory.TrialCalls.Store(0)
+      scan0:=inventory.TrialScans.Load()
+      start:=time.Now()
+      work:=func(i int){
+       if i>0&&us>0{time.Sleep(time.Until(start.Add(time.Duration(i*us)*time.Microsecond)))}
+       begin:=time.Now()
+       sizes[i],errs[i]=get(i,prior)
+       responses[w*c+i]=time.Since(begin).Nanoseconds()
+      }
+      if c==1{work(0)}else{
+       var wg sync.WaitGroup
+       for i:=range c{wg.Go(func(){work(i)})}
+       wg.Wait()
+      }
+      elapsed[w]=time.Since(start).Nanoseconds()
+      scans[w]=inventory.TrialScans.Load()-scan0
+      if int(inventory.TrialCalls.Load())!=c||scans[w]<1||scans[w]>int64(c)||!candidate&&scans[w]!=int64(c){t.Fatal("unexpected calls or scans",c,scans[w])}
+      var times [3]int64
+      for i:=range c{
+       if errs[i]!=nil{t.Fatal(errs[i])}
+       body+=int64(sizes[i])
+       times[i]=inventory.TrialAt[i].Load()
+      }
+      slices.Sort(times[:c])
+      for i:=1;i<c;i++{gaps=append(gaps,times[i]-times[i-1])}
+     }
+     wall:=time.Since(started).Nanoseconds()
+     cpuNS:=cpu()-cpuBefore
+     runtime.ReadMemStats(&b)
+     raw,err:=json.Marshal(map[string]any{"pass":pass,"candidate":candidate,"prior":prior,"us":us,"groups":elapsed,"responses":responses,"gaps":gaps,"scans":scans,"wall":wall,"cpu":cpuNS,"bytes":b.TotalAlloc-a.TotalAlloc,"allocs":b.Mallocs-a.Mallocs,"body":body,"gc":b.NumGC-a.NumGC})
+     if err!=nil{t.Fatal(err)}
+     fmt.Println("RESULT",string(raw))
+    }
+   }
+  }
+ }
+}

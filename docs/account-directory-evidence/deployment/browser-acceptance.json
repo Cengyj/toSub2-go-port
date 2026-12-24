@@ -1,0 +1,28 @@
+{
+  "url": "http://127.0.0.1:4399/#accounts",
+  "container": "tosub2-go-console-1",
+  "health": "healthy",
+  "userDataMutationsDuringBrowserVerification": false,
+  "uiChecks": [
+    "Sidebar has account management, recycle bin, service configuration and pool monitor; no standalone credential page.",
+    "Single typed table shows both saved pure credentials with email, actual plan, expiry and import/upload dates.",
+    "Pure-credential filter removes account-only bulk controls; credential row offers upload/details/removal and no login, 2FA, password or account probe actions.",
+    "CPA 1766 and Sub2API 10286 records are visible in pool monitor inspection history.",
+    "Mode and target browsing show unsaved draft while applied accounts/sub2api stays unchanged.",
+    "Discarding verification draft allows legacy inventory hash to resolve to accounts with credential filter."
+  ],
+  "countsBeforeAndAfter": {
+    "accounts": 0,
+    "credentials": 2,
+    "total": 2
+  },
+  "historyCountsBeforeAndAfter": {
+    "cpa": 1766,
+    "sub2api": 10286
+  },
+  "policyMode": "accounts",
+  "policyTarget": "sub2api",
+  "policyVersion": 1,
+  "maintenanceRestored": true,
+  "native4401Updated": false
+}

@@ -48,9 +48,9 @@ func qualitySyntheticResponse(request transport.Request, correct bool) *transpor
 	return &transport.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: []byte("data: " + string(data) + "\n\n")}
 }
 
-func newQualityControllerFixture(t *testing.T, method string) (*insightGrantFixture, *AccountQualityController) {
+func newQualityControllerFixture(t *testing.T) (*insightGrantFixture, *AccountQualityController) {
 	t.Helper()
-	f := newInsightGrantFixture(t, method, "")
+	f := newInsightGrantFixture(t, "")
 	f.manager.UpdateResult(f.job.ID, true, "")
 	c, err := NewAccountQualityController(config.Config{OutputRoot: f.store.Root}, f.manager)
 	if err != nil {
@@ -91,7 +91,7 @@ func enableQualityFixture(t *testing.T, c *AccountQualityController, edit func(*
 }
 
 func TestAccountQualityDefaultOffMakesNoProbeButHoldsUploadReservation(t *testing.T) {
-	f, c := newQualityControllerFixture(t, jobs.AuthorizationMethodChatGPT)
+	f, c := newQualityControllerFixture(t)
 	c.transportFactory = func(string) (protocol.Doer, func(), error) {
 		t.Fatal("disabled policy constructed an inference transport")
 		return nil, nil, nil
@@ -116,7 +116,7 @@ func TestAccountQualityDefaultOffMakesNoProbeButHoldsUploadReservation(t *testin
 }
 
 func TestAccountQualityManualGatePreservesTokensAndHoldsLease(t *testing.T) {
-	f, c := newQualityControllerFixture(t, jobs.AuthorizationMethodChatGPT)
+	f, c := newQualityControllerFixture(t)
 	enableQualityFixture(t, c, nil)
 	before, err := os.ReadFile(f.path)
 	if err != nil {
@@ -175,7 +175,7 @@ func TestAccountQualityManualGatePreservesTokensAndHoldsLease(t *testing.T) {
 func TestAccountQualityGateBindsIncomingAndCurrentGrantIdentity(t *testing.T) {
 	for _, scenario := range []string{"incoming-token", "incoming-workspace", "replaced-during-probe"} {
 		t.Run(scenario, func(t *testing.T) {
-			f, c := newQualityControllerFixture(t, jobs.AuthorizationMethodChatGPT)
+			f, c := newQualityControllerFixture(t)
 			enableQualityFixture(t, c, nil)
 			encoded, _ := json.Marshal(f.account)
 			var incoming map[string]any
@@ -219,7 +219,7 @@ func TestAccountQualityGateBindsIncomingAndCurrentGrantIdentity(t *testing.T) {
 }
 
 func TestAccountQualityCacheTracksGrantAndEffectiveTransport(t *testing.T) {
-	f, c := newQualityControllerFixture(t, jobs.AuthorizationMethodChatGPT)
+	f, c := newQualityControllerFixture(t)
 	enableQualityFixture(t, c, nil)
 	var calls atomic.Int32
 	c.transportFactory = func(string) (protocol.Doer, func(), error) {
@@ -272,7 +272,7 @@ func TestAccountQualityCacheTracksGrantAndEffectiveTransport(t *testing.T) {
 func TestAccountQualityGateHonorsCallerCancellationAndConcurrentCleanup(t *testing.T) {
 	for _, mode := range []string{"already-canceled", "in-flight-caller", "concurrent-cleanup"} {
 		t.Run(mode, func(t *testing.T) {
-			f, c := newQualityControllerFixture(t, jobs.AuthorizationMethodChatGPT)
+			f, c := newQualityControllerFixture(t)
 			enableQualityFixture(t, c, nil)
 			started := make(chan struct{})
 			var calls, closed atomic.Int32
@@ -343,7 +343,7 @@ func TestAccountQualityGateHonorsCallerCancellationAndConcurrentCleanup(t *testi
 }
 
 func TestAccountQualityWorkflowBorrowsActiveOwnershipWithoutReentry(t *testing.T) {
-	f, c := newQualityControllerFixture(t, jobs.AuthorizationMethodChatGPT)
+	f, c := newQualityControllerFixture(t)
 	enableQualityFixture(t, c, nil)
 	finished := make(chan error, 1)
 	f.manager.SetRunner(func(ctx context.Context, j *jobs.Job, _ func(jobs.JobEvent)) error {
@@ -372,7 +372,7 @@ func TestAccountQualityWorkflowBorrowsActiveOwnershipWithoutReentry(t *testing.T
 func TestAccountQualityWorkflowPolicyReadHonorsCancellation(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		t.Run(fmt.Sprint(enabled), func(t *testing.T) {
-			f, c := newQualityControllerFixture(t, jobs.AuthorizationMethodChatGPT)
+			f, c := newQualityControllerFixture(t)
 			if enabled {
 				enableQualityFixture(t, c, nil)
 			}
@@ -386,7 +386,7 @@ func TestAccountQualityWorkflowPolicyReadHonorsCancellation(t *testing.T) {
 }
 
 func TestAccountQualityCachedPassCannotBypassCurrentGrantExpiry(t *testing.T) {
-	f, c := newQualityControllerFixture(t, jobs.AuthorizationMethodChatGPT)
+	f, c := newQualityControllerFixture(t)
 	enableQualityFixture(t, c, nil)
 	var calls atomic.Int32
 	c.transportFactory = func(string) (protocol.Doer, func(), error) {
@@ -414,7 +414,7 @@ func TestAccountQualityCachedPassCannotBypassCurrentGrantExpiry(t *testing.T) {
 }
 
 func TestAccountQualitySessionSerializesConcurrentChecks(t *testing.T) {
-	f, c := newQualityControllerFixture(t, jobs.AuthorizationMethodChatGPT)
+	f, c := newQualityControllerFixture(t)
 	enableQualityFixture(t, c, nil)
 	started, release := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
@@ -458,7 +458,7 @@ func TestAccountQualitySessionSerializesConcurrentChecks(t *testing.T) {
 }
 
 func TestAccountQualitySessionSupersessionCancelsDownstreamBeforeNewWorkflow(t *testing.T) {
-	f, c := newQualityControllerFixture(t, jobs.AuthorizationMethodChatGPT)
+	f, c := newQualityControllerFixture(t)
 	enableQualityFixture(t, c, nil)
 	ctx, gate, cleanup := c.NewUploadSession(t.Context(), []string{f.job.ID})
 	defer cleanup()
@@ -490,13 +490,9 @@ func TestAccountQualitySessionSupersessionCancelsDownstreamBeforeNewWorkflow(t *
 }
 
 func TestAccountQualityFailedAndDegradedProbesNeverReachSub2(t *testing.T) {
-	for _, scenario := range []string{"bps-forbidden", "network", "incomplete", "degraded"} {
+	for _, scenario := range []string{"forbidden", "network", "incomplete", "degraded"} {
 		t.Run(scenario, func(t *testing.T) {
-			method := jobs.AuthorizationMethodChatGPT
-			if scenario == "bps-forbidden" {
-				method = jobs.AuthorizationMethodBPS
-			}
-			f, c := newQualityControllerFixture(t, method)
+			f, c := newQualityControllerFixture(t)
 			enableQualityFixture(t, c, nil)
 			before, _ := os.ReadFile(f.path)
 			var probes, remoteCalls atomic.Int32
@@ -507,7 +503,7 @@ func TestAccountQualityFailedAndDegradedProbesNeverReachSub2(t *testing.T) {
 						return nil, errors.New("synthetic-private-network-message")
 					}
 					response := qualitySyntheticResponse(r, scenario != "degraded")
-					if scenario == "bps-forbidden" {
+					if scenario == "forbidden" {
 						response.StatusCode = http.StatusForbidden
 					}
 					if scenario == "incomplete" {
@@ -529,11 +525,7 @@ func TestAccountQualityFailedAndDegradedProbesNeverReachSub2(t *testing.T) {
 			if err == nil || remoteCalls.Load() != 0 || sub2api.IsMutationOutcomeUnknown(err) {
 				t.Fatal("failed preflight reached Sub2 or lost known non-mutation outcome", err)
 			}
-			wantProbes := int32(1)
-			if method == jobs.AuthorizationMethodBPS {
-				wantProbes = 0
-			}
-			if probes.Load() != wantProbes {
+			if probes.Load() != 1 {
 				t.Fatal("probe request was repeated or skipped")
 			}
 			after, _ := os.ReadFile(f.path)
@@ -556,7 +548,7 @@ func TestAccountQualityFailedAndDegradedProbesNeverReachSub2(t *testing.T) {
 func TestSavedAuthorizationUploadRequiresConfiguredGateWhenPolicyIsEnabled(t *testing.T) {
 	for _, scenario := range []string{"missing-disabled", "enabled-no-hook", "invalid-policy", "configured-hook"} {
 		t.Run(scenario, func(t *testing.T) {
-			f := newInsightGrantFixture(t, jobs.AuthorizationMethodChatGPT, "")
+			f := newInsightGrantFixture(t, "")
 			var reads, writes atomic.Int32
 			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
@@ -614,10 +606,10 @@ func TestSavedAuthorizationUploadRequiresConfiguredGateWhenPolicyIsEnabled(t *te
 	}
 }
 
-func TestAccountQualityBPSActiveAndUploadChecksUseNativeSavedGrant(t *testing.T) {
+func TestAccountQualityActiveAndUploadChecksUseSavedGrant(t *testing.T) {
 	for _, scenario := range []string{"active-check", "upload-check"} {
 		t.Run(scenario, func(t *testing.T) {
-			f, c := newQualityControllerFixture(t, jobs.AuthorizationMethodBPS)
+			f, c := newQualityControllerFixture(t)
 			enableQualityFixture(t, c, nil)
 			before, _ := os.ReadFile(f.path)
 			beforeSecrets, err := f.vault.Load(f.job.Email)
@@ -630,9 +622,9 @@ func TestAccountQualityBPSActiveAndUploadChecksUseNativeSavedGrant(t *testing.T)
 				return qualityDoer(func(_ context.Context, r transport.Request) (*transport.Response, error) {
 					calls.Add(1)
 					creds := f.account["credentials"].(map[string]any)
-					if r.URL != "https://bps.openai.com/basispoints/api/responses" || !r.SingleAttempt || r.Headers.Get("Authorization") != "Bearer "+creds["access_token"].(string) || r.Headers.Get("Chatgpt-Account-Id") != creds["chatgpt_account_id"].(string) || r.Headers.Get("X-Basispoints-Auth-Mode") != "chatgpt" {
+					if r.URL != "https://chatgpt.com/backend-api/codex/responses" || !r.SingleAttempt || r.Headers.Get("Authorization") != "Bearer "+creds["access_token"].(string) || r.Headers.Get("Chatgpt-Account-Id") != creds["chatgpt_account_id"].(string) || r.Headers.Get("Originator") != "codex-tui" {
 						invalidRoute.Store(true)
-						return nil, errors.New("synthetic incorrect BPS route")
+						return nil, errors.New("synthetic incorrect Codex route")
 					}
 					return qualitySyntheticResponse(r, true), nil
 				}), func() {}, nil
@@ -640,7 +632,7 @@ func TestAccountQualityBPSActiveAndUploadChecksUseNativeSavedGrant(t *testing.T)
 			if scenario == "active-check" {
 				receipt, err := c.Service.Refresh(t.Context(), []string{f.job.ID}, false)
 				if err != nil || len(receipt.Accepted) != 1 || len(receipt.Skipped) != 0 {
-					t.Fatal("saved BPS grant was ineligible for an explicit check", err)
+					t.Fatal("saved Codex grant was ineligible for an explicit check", err)
 				}
 				deadline := time.Now().Add(time.Second)
 				for {
@@ -649,7 +641,7 @@ func TestAccountQualityBPSActiveAndUploadChecksUseNativeSavedGrant(t *testing.T)
 						break
 					}
 					if time.Now().After(deadline) {
-						t.Fatal("BPS explicit check did not publish its result")
+						t.Fatal("Codex explicit check did not publish its result")
 					}
 					time.Sleep(5 * time.Millisecond)
 				}
@@ -657,23 +649,23 @@ func TestAccountQualityBPSActiveAndUploadChecksUseNativeSavedGrant(t *testing.T)
 				ctx, check, cleanup := c.NewUploadSession(t.Context(), []string{f.job.ID})
 				defer cleanup()
 				if err := check(ctx, f.account); err != nil {
-					t.Fatal("passing BPS check did not permit the upload gate", err)
+					t.Fatal("passing Codex check did not permit the upload gate", err)
 				}
 				if err := check(ctx, f.account); err != nil {
-					t.Fatal("fresh BPS result was not reusable for the same grant", err)
+					t.Fatal("fresh Codex result was not reusable for the same grant", err)
 				}
 			}
 			if calls.Load() != 1 || invalidRoute.Load() {
-				t.Fatal("BPS check mixed identities, retried, or bypassed native inference")
+				t.Fatal("Codex check mixed identities, retried, or bypassed native inference")
 			}
 			rows, _ := c.Service.Snapshots([]string{f.job.ID})
 			if result := rows[f.job.ID].LastResult; result == nil || result.Verdict != "normal" {
-				t.Fatal("complete BPS answer did not become a scored result")
+				t.Fatal("complete Codex answer did not become a scored result")
 			}
 			after, _ := os.ReadFile(f.path)
 			afterSecrets, err := f.vault.Load(f.job.Email)
 			if err != nil || !bytes.Equal(before, after) || !reflect.DeepEqual(beforeSecrets, afterSecrets) {
-				t.Fatal("BPS check modified the saved grant or protected secrets")
+				t.Fatal("Codex check modified the saved grant or protected secrets")
 			}
 		})
 	}

@@ -2,9 +2,8 @@ package replenish
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
-	"strings"
+	"slices"
 	"time"
 
 	"tosub2-go-port/internal/inventory"
@@ -17,21 +16,10 @@ const MaxManualUpload = 100
 // Explicit uploads share the automatic runner's admission, durable journal,
 // before-send checks and ownership transfer.
 func (s *Service) ManualUpload(ctx context.Context, target, id string, rev int64, configRev string, selected []inventory.Selection) (Run, error) {
-	if len(selected) == 0 || len(selected) > MaxManualUpload || configRev == "" || rev < 0 {
+	if len(selected) > MaxManualUpload || configRev == "" || rev < 0 || !inventory.ValidSelections(selected) {
 		return Run{}, ErrPolicy
 	}
-	seen := make(map[string]bool, len(selected))
-	for _, selection := range selected {
-		id := selection.ID
-		if len(id) != 64 || id != strings.ToLower(id) || seen[id] || selection.Revision < 1 {
-			return Run{}, ErrPolicy
-		}
-		if _, err := hex.DecodeString(id); err != nil {
-			return Run{}, ErrPolicy
-		}
-		seen[id] = true
-	}
-	return s.run(ctx, Run{Target: target, Action: "manual-upload", OperationID: id, PolicyRevision: rev, ConfigRevision: configRev, Selections: selected})
+	return s.run(ctx, Run{Target: target, Action: "manual-upload", OperationID: id, PolicyRevision: rev, ConfigRevision: configRev, Selections: selected}, nil)
 }
 
 type manualCreator interface {
@@ -67,39 +55,34 @@ func (s *Service) uploadSelected(ctx context.Context, target string, p Policy, c
 		}
 
 		row.State, row.Code = item.State, item.Code
-		sent, accepted := r.Dispatched, r.Accepted
 		r.HTTPStatus = 0
-		reason := s.dispatch(ctx, target, p, c, Summary{}, r, item)
-		row.HTTPStatus = r.HTTPStatus
-		switch {
-		case r.Accepted > accepted:
-			row.Outcome = "saved"
-		case r.Dispatched > sent && uploadRefused(reason):
-			row.Outcome = "rejected"
-		case r.Dispatched > sent || reason == "local_commit_pending":
-			row.Outcome = "unknown"
-		}
+		reason := s.dispatch(ctx, target, p, c, Summary{}, r, item, row)
 		// A refused retry can restore an earlier successful projection. Match
 		// this operation's own journal entry, independent of the current owner.
 		finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		current, readErr := s.repo.Get(finish, item.ID)
+		attempt, readErr := s.repo.ReadUploadAttempt(finish, item.ID, row.OperationID)
 		cancel()
-		event, _ := uploadEvent(current, row.OperationID)
-		if readErr != nil || event.State == "" {
-			row.State, row.Code = "unconfirmed", "local_commit_pending"
-			return row.Code
+		event := attempt.Result
+		row.State = event.State
+		if readErr != nil || row.State == "" || reason == "local_commit_pending" {
+			// Keep the manager's delivery outcome if the separate local
+			// projection still needs recovery.
+			if row.State == "" {
+				row.State = "unconfirmed"
+			}
+			if row.Code == "CLAIMED" {
+				row.Code = "local_commit_pending"
+			}
+			return "local_commit_pending"
 		}
-		row.State, row.Code = event.State, event.Code
-		if row.Outcome == "saved" {
-			row.RemoteID = event.RemoteID
-		}
+		row.Code = event.Code
 		if reason != "" {
 			row.Code = reason
 			// These outcomes conclusively concern a single selected identity.
 			// Connection, storage and delivery uncertainties stop the batch.
 			switch reason {
-			case "account_busy", "account_guard_blocked", "remote_exists", "identity_conflict", "material_invalid",
-				"authorization_expired", "incompatible_material", "dispatch_identity_mismatch", "quality_gate_blocked", "upload_rejected":
+			case "account_busy", "account_guard_blocked", "remote_exists", "identity_conflict", cpaFilenameConflict, "material_invalid",
+				"authorization_expired", "incompatible_material", "dispatch_identity_mismatch", "quality_gate_blocked", qualityProbePaymentRequired, "upload_rejected":
 				partial = true
 				continue
 			}
@@ -109,6 +92,13 @@ func (s *Service) uploadSelected(ctx context.Context, target string, p Policy, c
 	// One observation after the CPA batch can add health and quota to an
 	// already saved grant. Failure to read it does not revoke its receipt.
 	if target == "cpa" && r.Accepted > 0 {
+		r.Remaining = max(0, r.Planned-r.Dispatched)
+		finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		err := commit(finish, s.runPath(target, r.OperationID), r)
+		cancel()
+		if err != nil {
+			return code(err)
+		}
 		s.observeManualReceipts(ctx, target, p, c, r)
 	}
 	if partial {
@@ -117,31 +107,49 @@ func (s *Service) uploadSelected(ctx context.Context, target string, p Policy, c
 	return "manual_upload_complete"
 }
 
-// An item keeps its operation ID while it is paused, removed or cleaned up.
-// Only upload transitions can supply the receipt for that operation. A later
-// binding check can still settle an uncertain send and verify its health.
-func uploadEvent(item inventory.Item, op string) (result inventory.Event, intent bool) {
-	for _, event := range item.History {
-		if event.OperationID != op {
+// The run journal checkpoints settled rows before starting the next selection.
+// Only the last started selection can have newer progress in its local journal.
+func (s *Service) runningManualUpload(parent context.Context, r Run) Run {
+	for n, row := range slices.Backward(r.Results) {
+		if row.OperationID == "" {
 			continue
 		}
-		switch result.State {
-		case "", "claimed", "dispatching":
-		case "upload_unknown", "quarantined":
-			if event.State != "accepted" {
-				continue
-			}
-		case "accepted", "quota_pending", "verified":
-			if event.State == result.State || event.State != "verified" && event.State != "quota_pending" {
-				continue
-			}
-		default:
-			return result, intent
+		if s.repo == nil || row.State != "checking" && row.State != "claimed" {
+			break
 		}
-		result = event
-		intent = intent || event.State == "dispatching"
+		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+		attempt, err := s.repo.ReadUploadAttempt(ctx, row.ID, row.OperationID)
+		cancel()
+		event := attempt.Result
+		if err != nil || event.State == "" || event.OperationID != row.OperationID || event.Target != r.Target {
+			break
+		}
+		row.State, row.Code, row.Outcome = event.State, event.Code, "not_sent"
+		if event.State == "dispatching" {
+			// The before-send fence has committed. A response is still pending.
+			row.Outcome = ""
+		} else if attempt.Intent {
+			row.Outcome = deliveryOutcome(event.State, event.Code)
+			switch row.Outcome {
+			case "saved":
+				row.RemoteID = event.RemoteID
+				r.Dispatched++
+				r.Accepted++
+				if event.State != "verified" {
+					r.Pending++
+				}
+			case "unknown":
+				r.Dispatched++
+				r.Pending++
+			case "rejected":
+				r.Dispatched++
+			}
+		}
+		r.Results[n] = row
+		break
 	}
-	return result, intent
+	r.Remaining = max(0, r.Planned-r.Dispatched)
+	return r
 }
 
 func (s *Service) observeManualReceipts(ctx context.Context, target string, p Policy, c Connection, r *Run) {
@@ -150,7 +158,7 @@ func (s *Service) observeManualReceipts(ctx context.Context, target string, p Po
 		r.InspectionCode = code(err)
 		return
 	}
-	if _, err = s.reconcile(ctx, target, c, rows, observation, false); err != nil {
+	if _, err = s.reviewCurrentReceipts(ctx, target, c, rows, observation, false, nil); err != nil {
 		r.InspectionCode = code(err)
 		return
 	}
@@ -164,7 +172,7 @@ func (s *Service) observeManualReceipts(ctx context.Context, target string, p Po
 			r.InspectionCode = code(err)
 			continue
 		}
-		if event, _ := uploadEvent(item, row.OperationID); event.State != "" {
+		if event := item.UploadAttempt(row.OperationID).Result; event.State != "" {
 			row.State, row.Code = event.State, event.Code
 			if event.State == "verified" {
 				r.Pending--
@@ -177,33 +185,78 @@ func (s *Service) observeManualReceipts(ctx context.Context, target string, p Po
 // a crash, only read the history for the interrupted selection. A later claim
 // of the same item must never supply the receipt for this operation.
 func (s *Service) interrupted(r Run) Run {
+	return s.interruptedContext(context.Background(), r)
+}
+
+func (s *Service) interruptedContext(parent context.Context, r Run) Run {
+	if r.Action == "auto-maintain" {
+		return s.interruptedMaintenance(parent, r)
+	}
+	// Before a policy dispatch, Pending is the result of the last complete
+	// reconciliation. It can include older operations and exclude earlier
+	// saves already accounted for by the target. Only the new claim was
+	// not included. Review and readback checkpoints include all claims.
+	policyCheckpoint := r.Code == "started" && r.Schema == 1 && (r.Action == "execute" || r.Action == "automatic")
+	priorPending := r.Pending
+	newClaim := r.ReviewProgress == nil && r.UploadReadback == nil && !r.lastCredentialReconciled()
+	r.ReviewProgress = nil
+	// A saved readback pairs the original advance and transport results.
+	// Later observations must not replace just one of those two records.
+	if len(r.AdvanceUploads) > 0 && r.UploadReadback == nil {
+		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+		defer cancel()
+		s.advanceResults(ctx, &r)
+	}
 	if r.Action == "delete-account" {
+		if len(r.CleanupResults) > 0 {
+			cleanupTotals(&r)
+		}
 		if r.Pending != 0 {
 			r.Code = "delete_unknown"
+		} else if r.Cleaned != 0 {
+			r.Code = "delete_confirmed"
 		} else {
 			r.Code, r.Remaining = "delete_unsent", r.Planned
 		}
 		return r
 	}
-	r.Code = "interrupted_check_receipts"
-	if r.Action != "manual-upload" {
+	if r.Target == "sub2api" && len(r.CleanupResults) > 0 {
+		r.Code = "interrupted_check_receipts"
+		cleanupTotals(&r)
 		return r
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	r.Code = "interrupted_check_receipts"
+	if r.Target == "cpa" && (r.Action == "cleanup" || r.Action == "auto-cleanup") && len(r.CleanupResults) > 0 {
+		s.recoverCPACleanup(parent, &r)
+		return r
+	}
+	var rows []UploadResult
+	var keepHealth bool
+	switch r.Action {
+	case "manual-upload":
+		rows = r.Results
+	case "execute", "automatic":
+		rows = r.interruptedClaimRows()
+		keepHealth = policyCheckpoint && r.hasReadbackPrefix()
+	default:
+		return r
+	}
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
-	// The journal can already include earlier selections. Recompute the
-	// totals from all receipts, including completed rows, exactly once.
 	r.Dispatched, r.Accepted, r.Pending = 0, 0, 0
 	unconfirmedIntents := 0
-	for n := range r.Results {
-		row := &r.Results[n]
+	for n := range rows {
+		if policyCheckpoint && n == len(rows)-1 {
+			// Recovered rows for earlier claims describe delivery, not the
+			// independent health and visibility checks at this checkpoint.
+			r.Pending = priorPending
+		}
+		if parent.Err() != nil {
+			return r
+		}
+		row := &rows[n]
 		if row.State == "checking" || row.State == "claimed" {
-			row.Outcome, row.State, row.Code = "unknown", "unconfirmed", "local_commit_pending"
-			if s.repo != nil {
-				if item, err := s.repo.Get(ctx, row.ID); err == nil {
-					*row = interruptedUpload(*row, item)
-				}
-			}
+			*row = s.readUploadResult(ctx, &r, n, *row, keepHealth && n+1 < len(rows))
 		}
 		// Older in-progress journals predate the separate delivery outcome.
 		if row.Outcome == "" {
@@ -219,6 +272,13 @@ func (s *Service) interrupted(r Run) Run {
 		case "rejected":
 			r.Dispatched++
 		case "unknown":
+			check := r.UploadReadback
+			if check != nil && check.Code == "remote_binding_confirmed" && !check.CheckedAt.IsZero() && check.RemoteID != "" &&
+				check.ID == row.ID && check.OperationID == row.OperationID && slices.Contains(r.Claims, check.ClaimRef) {
+				r.Dispatched++
+				r.Accepted++
+				continue
+			}
 			r.Pending++
 			if row.Code == "interrupted_check_receipts" || row.Code == "local_commit_pending" {
 				unconfirmedIntents++
@@ -226,6 +286,20 @@ func (s *Service) interrupted(r Run) Run {
 				r.Dispatched++
 			}
 		}
+	}
+	if policyCheckpoint && (!newClaim || len(rows) == 0) {
+		r.Pending = priorPending
+	}
+	r.Results = rows
+	accounts := r.accountDeliveryTotals()
+	r.Dispatched += accounts.dispatched
+	r.Accepted += accounts.accepted
+	if !policyCheckpoint {
+		r.Pending += accounts.pending
+	} else {
+		// The pre-send checkpoint predates the account's first Pending
+		// increment. An unknown reply checkpoint already includes it.
+		r.Pending = max(r.Pending+accounts.intents, accounts.pending)
 	}
 	r.Remaining = max(0, r.Planned-r.Dispatched-unconfirmedIntents)
 	return r
@@ -244,9 +318,9 @@ func deliveryOutcome(state, code string) string {
 	return "not_sent"
 }
 
-func interruptedUpload(row UploadResult, item inventory.Item) UploadResult {
+func interruptedUpload(row UploadResult, attempt inventory.UploadAttempt) UploadResult {
 	row.State, row.Code, row.Outcome = "not_attempted", "not_attempted", "not_sent"
-	event, sawIntent := uploadEvent(item, row.OperationID)
+	event, sawIntent := attempt.Result, attempt.Intent
 	if event.State == "" {
 		return row
 	}

@@ -14,7 +14,7 @@ func TestFollowStripsOriginBoundSecretsAcrossRedirects(t *testing.T) {
 	for _, destination := range []string{"https://other.example/next", "https://auth.example:444/next", "http://auth.example/next"} {
 		t.Run(destination, func(t *testing.T) {
 			calls := 0
-			initial := http.Header{"authorization": {"Bearer fixture-access"}, "Cookie": {"private=fixture-cookie"}, "openai-sentinel-token": {"fixture-token"}, "Openai-Sentinel-So-Token": {"fixture-observer"}, "Oai-Device-Id": {"fixture-device"}, "X-Trace": {"fixture-public"}}
+			initial := http.Header{"authorization": {"Bearer fixture-access"}, "Cookie": {"private=fixture-cookie"}, "openai-sentinel-token": {"fixture-token"}, "Openai-Sentinel-So-Token": {"fixture-observer"}, "Openai-Auth-Page": {"fixture-private-page"}, "Oai-Device-Id": {"fixture-device"}, "X-Trace": {"fixture-public"}}
 			c := NewClient(doerFunc(func(_ context.Context, req transport.Request) (*transport.Response, error) {
 				calls++
 				if calls == 1 {
@@ -23,14 +23,14 @@ func TestFollowStripsOriginBoundSecretsAcrossRedirects(t *testing.T) {
 					return r, nil
 				}
 				if calls == 2 {
-					if req.Headers.Get("Authorization") == "" || req.Headers.Get("Cookie") == "" || req.Headers.Get("Openai-Sentinel-Token") == "" {
+					if req.Headers.Get("Authorization") == "" || req.Headers.Get("Cookie") == "" || req.Headers.Get("Openai-Sentinel-Token") == "" || req.Headers.Get("Openai-Auth-Page") != "fixture-private-page" {
 						t.Error("same-origin credentials unexpectedly removed")
 					}
 					r := response(302, "")
 					r.Header.Set("Location", destination)
 					return r, nil
 				}
-				for _, key := range []string{"Authorization", "Cookie", "Openai-Sentinel-Token", "Openai-Sentinel-SO-Token", "Oai-Device-Id", "Origin"} {
+				for _, key := range []string{"Authorization", "Cookie", "Openai-Sentinel-Token", "Openai-Sentinel-SO-Token", "Openai-Auth-Page", "Oai-Device-Id", "Origin"} {
 					if req.Headers.Get(key) != "" {
 						t.Errorf("cross-origin redirect leaked %s", key)
 					}

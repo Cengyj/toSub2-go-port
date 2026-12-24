@@ -114,6 +114,47 @@ func TestRemoteAccountDeletionRechecksSelection(t *testing.T) {
 	}
 }
 
+func TestSelectedDeleteRequiresFreshObservationAfterLegacySnapshot(t *testing.T) {
+	x := setup(t)
+	ctx := t.Context()
+	x.c.Adapter = selectedDeleteFixture{x.f}
+	x.f.rows = []remote.Record{record("42", 1000)}
+	x.f.rows[0].ProjectMarker = "tosub2-upload-v1-" + strings.Repeat("a", 64)
+	p := DefaultPolicy()
+	at := observedSub2Selection(t, x, p)
+	status, err := x.svc.Status("sub2api")
+	if err != nil || status.Observation == nil {
+		t.Fatal("observation unavailable", err)
+	}
+	path := x.svc.path("sub2api", "observation")
+	var current storedObservation
+	if err := read(path, &current); err != nil || len(current.ProjectMarkerDigests) != 1 || len(current.ProjectMarkerDigests["42"]) != 64 {
+		t.Fatal("missing project-marker fingerprint in the local selection", err)
+	}
+	// Schema 2 originally saved only the public row; it cannot distinguish
+	// an unmarked account from a marker since cleared by the target.
+	old := map[string]any{"Schema": 2, "Revision": x.c.Revision, "Summary": status.Observation}
+	if err := commit(ctx, path, old); err != nil {
+		t.Fatal(err)
+	}
+	x.f.rows[0].ProjectMarker = ""
+	for range 2 {
+		status, err = x.svc.Status("sub2api")
+		if err != nil || status.Observation == nil || !status.Observation.At.Equal(at) || len(status.Observation.Records) != 1 {
+			t.Fatal("legacy observation must still be readable", err)
+		}
+		run, err := x.svc.DeleteSub2Account(ctx, newID(), p.Revision, x.c.Revision, "42", at)
+		if err != nil || run.Code != "delete_account_unavailable" || run.CleanupDispatched != 0 || x.f.deletes != 0 {
+			t.Fatal("missing marker evidence authorized a deletion", run.Code, x.f.deletes, err)
+		}
+	}
+	at = observedSub2Selection(t, x, p)
+	run, err := x.svc.DeleteSub2Account(ctx, newID(), p.Revision, x.c.Revision, "42", at)
+	if err != nil || run.Code != "delete_confirmed" || x.f.deletes != 1 {
+		t.Fatal("an explicitly observed unmarked account could not be deleted", run.Code, x.f.deletes, err)
+	}
+}
+
 func TestSelectedDeleteReplayAfterRestart(t *testing.T) {
 	x := setup(t)
 	x.c.Adapter = selectedDeleteFixture{x.f}
@@ -149,6 +190,38 @@ func TestSelectedDeleteReplayAfterRestart(t *testing.T) {
 		if err := after.Close(ctx); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestSelectedDeleteIdentitySurvivesInterruptedReceipt(t *testing.T) {
+	for _, phase := range []struct{ outcome, code string }{
+		{"not_sent", "delete_unsent"}, {"unknown", "delete_unknown"}, {"deleted", "delete_confirmed"},
+	} {
+		t.Run(phase.outcome, func(t *testing.T) {
+			x := setup(t)
+			x.c.Adapter = selectedDeleteFixture{x.f}
+			op, stamp := newID(), time.Now().UTC()
+			row := CleanupResult{OperationID: op, RemoteID: "42", Email: "deleted@example.invalid", AccountName: "original name",
+				UpstreamStatus: 401, ObservedAt: stamp, Outcome: phase.outcome, Code: phase.code}
+			original := Run{Schema: 1, Target: "sub2api", Action: "delete-account", RemoteID: "42", OperationID: op,
+				SelectedAt: stamp, ConfigRevision: x.c.Revision, Planned: 1, Code: "started", CleanupResults: []CleanupResult{row}}
+			if err := commit(t.Context(), x.svc.runPath("sub2api", op), original); err != nil {
+				t.Fatal(err)
+			}
+			if err := x.svc.Close(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			after, err := New(x.svc.dataRoot, x.repo, x.svc.deps)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer after.Close(t.Context())
+			r, err := after.DeleteSub2Account(t.Context(), op, 0, x.c.Revision, "42", stamp)
+			if err != nil || r.Code != phase.code || len(r.CleanupResults) != 1 || r.CleanupResults[0] != row || x.f.deletes != 0 ||
+				(r.Pending == 1) != (phase.outcome == "unknown") || (r.Cleaned == 1) != (phase.outcome == "deleted") {
+				t.Fatalf("interrupted receipt lost identity, counters or replay fence: %+v, %v", r, err)
+			}
+		})
 	}
 }
 

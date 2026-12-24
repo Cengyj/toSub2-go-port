@@ -1,0 +1,79 @@
+package console
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/evanw/esbuild/pkg/api"
+	"github.com/grafana/sobek"
+)
+
+// Build two presentations from precisely one changed literal. Both receive
+// the same production response. No service change or second discovery.
+func TestSyntheticDisplayOnly(t *testing.T) {
+	s := localReadConsole(t, 15, 0)
+	dir := filepath.Join(s.cfg.OutputRoot, "inventory-control-v1", "sub2api", "runs")
+	digests := func() [32]byte {
+		files, err := os.ReadDir(dir)
+		if err != nil || len(files) != 15 {
+			t.Fatal("fixture", err)
+		}
+		var rows []byte
+		for _, file := range files {
+			body, err := os.ReadFile(filepath.Join(dir, file.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows = append(rows, body...)
+		}
+		return sha256.Sum256(rows)
+	}
+	before := digests()
+	out := frontendRequest(s, "GET", historyReadPath, nil, "synthetic-token")
+	if out.Code != 200 {
+		t.Fatal("GET", out.Code)
+	}
+	wire := bytes.Clone(out.Body.Bytes())
+	if !json.Valid(wire) {
+		t.Fatal("invalid response")
+	}
+	name, err := filepath.Abs("../../web/src/lib/inventory.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(name)
+	const old, replacement = "预览已生成", "本地预览已就绪"
+	if err != nil || strings.Count(string(data), "plan_ready: \""+old+"\"") != 1 {
+		t.Fatal("label missing", err)
+	}
+	for _, label := range []string{old, replacement} {
+		src := strings.Replace(string(data), "plan_ready: \""+old+"\"", "plan_ready: \""+label+"\"", 1)
+		built := api.Build(api.BuildOptions{Stdin: &api.StdinOptions{Contents: src, ResolveDir: filepath.Dir(name), Loader: api.LoaderJS},
+			Bundle: true, Write: false, Format: api.FormatIIFE, GlobalName: "Browser", Platform: api.PlatformNeutral})
+		if len(built.Errors) != 0 || len(built.OutputFiles) != 1 {
+			t.Fatal("build")
+		}
+		vm := sobek.New()
+		if err := vm.Set("wire", string(wire)); err != nil {
+			t.Fatal(err)
+		}
+		if err := vm.Set("label", label); err != nil {
+			t.Fatal(err)
+		}
+		frontendPollingRun(t, vm, "var Intl = {};")
+		frontendPollingRun(t, vm, string(built.OutputFiles[0].Contents))
+		frontendPollingRun(t, vm, `
+const items=JSON.parse(wire).items;
+if(items.length!==15 || items.some(r=>r.code!=="plan_ready"|| Browser.reasonText(r.code,r.target)!==label)) throw Error("presentation mismatch");
+`)
+	}
+	if before != digests() || !bytes.Equal(wire, out.Body.Bytes()) {
+		t.Fatal("display altered journal or response")
+	}
+	t.Log("single-label variants=2 rows=15 changed-files=0 changed-wire=0")
+}

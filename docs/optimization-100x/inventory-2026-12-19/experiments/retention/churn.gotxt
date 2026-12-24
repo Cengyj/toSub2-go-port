@@ -1,0 +1,73 @@
+package inventory
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+	"time"
+)
+
+func TestInventoryRootChurn(t *testing.T) {
+	root := t.TempDir()
+	ctx := t.Context()
+	r := NewMetadata(root)
+	dir := filepath.Dir(r.itemPath("ignored"))
+	const entries = 1000
+	for round := 0; round <= 24; round++ {
+		if round > 0 {
+			if err := os.Rename(dir, dir+"-retired"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.RemoveAll(dir + "-retired"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		n := entries
+		if round == 24 {
+			n = 0
+		} else {
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i := 0; i < n; i++ {
+			row := auditReadRecord(round*entries + i)
+			data, err := json.Marshal(row)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(r.itemPath(row.Item.ID), data, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		start := time.Now()
+		p, err := r.List(ctx, Query{})
+		cold := time.Since(start)
+		if err != nil || p.Total != n*9/10 {
+			t.Fatal("wrong root", err)
+		}
+		for k := range p.Items {
+			if n == 0 || p.Items[k].ImportedAt.Before(time.Unix(1700000000+int64(round*entries/7), 0)) {
+				t.Fatal("old record exposed")
+			}
+		}
+		start = time.Now()
+		for range 5 {
+			page, err := r.List(ctx, Query{})
+			if err != nil || page.Total != p.Total {
+				t.Fatal("hot", err)
+			}
+		}
+		hot := time.Since(start)
+		runtime.GC()
+		runtime.ReadMemStats(&after)
+		payload, _ := json.Marshal(map[string]any{"round": round, "size": n, "retained": len(r.cache), "heap": after.HeapAlloc, "allocated": after.TotalAlloc - before.TotalAlloc, "cold": cold.Nanoseconds(), "hot": hot.Nanoseconds()})
+		fmt.Println("PRUNE", string(payload))
+		runtime.KeepAlive(r)
+	}
+}

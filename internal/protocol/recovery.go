@@ -64,6 +64,9 @@ func (f *Flow) startLoginOperation(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if err := ApplyAuthorizationMethod(&f.Options); err != nil {
+		return err
+	}
 	if err := f.Client.ResetSession(ctx); err != nil {
 		return err
 	}

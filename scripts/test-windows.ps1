@@ -1,11 +1,11 @@
 # Run as the Windows user that will operate the console. Cross-building on
-# macOS/Linux does not execute DPAPI or validate the Windows credential store.
+# macOS/Linux does not validate Windows file ACLs or service lifecycle.
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'This test must run on Windows.' }
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
-    & go test -count=1 -v ./internal/credentials -run 'TestDPAPI|TestNativeCredentialStoreSurvivesProcessRestart'
-    if ($LASTEXITCODE -ne 0) { throw 'Native DPAPI tests failed.' }
+    & go test -count=1 -v ./internal/credentials -run 'TestPlaintext|TestCredentialStoreDefaultsToPersistentPlaintext|TestNativeCredentialStoreSurvivesProcessRestart'
+    if ($LASTEXITCODE -ne 0) { throw 'Native plaintext credential tests failed.' }
     $PreviousInventoryNative = $env:TOSUB2_INVENTORY_NATIVE
     try {
         $env:TOSUB2_INVENTORY_NATIVE = '1'
@@ -17,7 +17,7 @@ try {
                 $InventoryNativePassed = $true
             }
         }
-        if ($LASTEXITCODE -ne 0 -or -not $InventoryNativePassed) { throw 'Native DPAPI inventory restart test did not pass.' }
+        if ($LASTEXITCODE -ne 0 -or -not $InventoryNativePassed) { throw 'Native plaintext inventory restart test did not pass.' }
     } finally {
         $env:TOSUB2_INVENTORY_NATIVE = $PreviousInventoryNative
     }

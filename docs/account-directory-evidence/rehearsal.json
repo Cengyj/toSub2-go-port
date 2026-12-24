@@ -1,0 +1,57 @@
+{
+  "accountSummary": {
+    "total": 7
+  },
+  "assets": {
+    "/assets/index-64c5e16b3fef.css": "64c5e16b3fef5ffcd031a3a45e82e053db46cedb40d77c7ee4feeccd356fec52",
+    "/assets/index-f09e9be3a733.js": "f09e9be3a73344a05aa55c300e8822ffb41bf2d98c177b7971b4145f2930d145"
+  },
+  "directoryCounts": {
+    "accounts": 7,
+    "credentials": 2,
+    "total": 9
+  },
+  "health": {
+    "ok": true
+  },
+  "historyCounts": {
+    "cpa": 1766,
+    "sub2api": 10286
+  },
+  "maintenance": {
+    "activeRequests": 0,
+    "drained": true,
+    "enabled": true,
+    "insights": 0,
+    "inventory": 0,
+    "jobs": {
+      "accountChanges": 0,
+      "admissionPaused": true,
+      "drained": true,
+      "queries": 0,
+      "queued": 0,
+      "running": 0
+    },
+    "probes": 0,
+    "recycleRunning": false,
+    "revision": 83,
+    "schema": 1,
+    "sms": 0,
+    "uncertain": false
+  },
+  "maintenanceWasEnabled": true,
+  "mode": "accounts",
+  "policyVersion": 1,
+  "target": "sub2api",
+  "rehearsal": {
+    "image": "sha256:1b52ea26d8660e594c962d5578f67ab32dd9ea5254c1f6198ef09ed009edae17",
+    "binarySHA256": "52f11535210534d55e2c28281527474a169a3dbcf2ccc70f0c1005cb66e88039",
+    "network": "none",
+    "serviceUser": "10001:10001",
+    "source": "tosub2-go-backup-20261222-records",
+    "credentialKeyUnchanged": true,
+    "policyAndMaintenanceFilesUnchanged": true,
+    "typedDirectoryValidated": true,
+    "temporaryContainersAndVolumesRemoved": true
+  }
+}

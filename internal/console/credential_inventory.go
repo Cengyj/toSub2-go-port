@@ -1,15 +1,17 @@
 package console
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,18 +26,33 @@ import (
 )
 
 func (s *Server) initializeInventory() {
+	s.initializeInventoryRepository()
+	s.initializeInventoryWorkflow()
+}
+
+// Observation services load and reconcile their persisted histories during
+// construction. The inventory must already exist then, even though its upload
+// workflow depends on the quality controller constructed afterwards.
+func (s *Server) initializeInventoryRepository() {
 	protector, _ := s.monitorVault.(credentials.StateProtector)
 	s.inventory = inventory.New(s.cfg.OutputRoot, protector)
+}
+
+func (s *Server) initializeInventoryWorkflow() {
 	origin := s.cfg.ChatGPTBase
 	if origin == "" {
 		origin = "https://chatgpt.com"
 	}
-	deps := replenish.Dependencies{Connection: s.inventoryConnection, Origin: origin, Completed: func(run replenish.Run) {
-		if s.logger != nil {
-			s.logInventoryRun(run)
-		}
-	}, Guard: s.inventoryGuard, Quality: s.quality.InventoryUploadCheck, Refresh: s.quality.RefreshInventory}
-	s.replenish, _ = replenish.New(s.cfg.OutputRoot, s.inventory, deps)
+	deps := replenish.Dependencies{Connection: s.inventoryConnection, GuardAutomatic: s.guardInventoryMonitor,
+		AccountSource: s.accountSourceHooks(),
+		UnifiedPolicy: s.unifiedInventoryPolicy, UnifiedTarget: s.unifiedInventoryTarget,
+		UnifiedOverview:  s.unifiedInventoryOverview,
+		AutomaticAllowed: s.inventoryAutomaticAllowed, Origin: origin, Completed: func(run replenish.Run) {
+			if s.logger != nil {
+				s.logInventoryRun(run)
+			}
+		}, Guard: s.inventoryGuard, Quality: s.quality.InventoryUploadCheck, Refresh: s.quality.RefreshInventory}
+	s.replenish, s.inventoryInitErr = replenish.New(s.cfg.OutputRoot, s.inventory, deps)
 }
 
 func (s *Server) logInventoryRun(run replenish.Run) {
@@ -46,8 +63,35 @@ func (s *Server) logInventoryRun(run replenish.Run) {
 	if run.Trigger != "" {
 		fields = append(fields, "trigger", run.Trigger)
 	}
+	if run.LocalCandidates != nil {
+		fields = append(fields, "local_candidates", *run.LocalCandidates)
+	}
+	if len(run.CandidateSkips) > 0 {
+		fields = append(fields, "candidate_skips", run.CandidateSkips)
+	}
+	if run.ReviewProgress != nil {
+		fields = append(fields, slog.Group("review_progress", "attempt", run.ReviewProgress.Attempt,
+			"count", run.ReviewProgress.Count, "interval_seconds", run.ReviewProgress.IntervalSeconds))
+	}
+	if !run.FinishedAt.IsZero() {
+		fields = append(fields, "finished_at", run.FinishedAt)
+	}
+	if !run.NextInspectionAt.IsZero() {
+		fields = append(fields, "next_inspection_at", run.NextInspectionAt)
+	}
 	if run.HTTPStatus > 0 {
 		fields = append(fields, "http_status", run.HTTPStatus)
+	}
+	for _, phase := range []struct {
+		name  string
+		stage *replenish.RunStage
+	}{{"cleanup", run.CleanupStage}, {"replenish", run.ReplenishStage}} {
+		if phase.stage != nil {
+			v := phase.stage
+			fields = append(fields, slog.Group(phase.name, "outcome", v.Code, "planned", v.Planned,
+				"dispatched", v.Dispatched, "accepted", v.Accepted, "cleaned", v.Cleaned,
+				"pending", v.Pending, "remaining", v.Remaining, "http_status", v.HTTPStatus, "inspection", v.InspectionCode))
+		}
 	}
 	if p := run.PolicySnapshot; p != nil {
 		policyFields := []any{"source", p.SourceScope,
@@ -55,6 +99,10 @@ func (s *Server) logInventoryRun(run replenish.Run) {
 			"quota_enabled", p.QuotaEnabled, "quota_threshold_percent", p.ThresholdPercent}
 		if p.GroupIDs != nil {
 			policyFields = append(policyFields, "group_ids", p.GroupIDs)
+		}
+		if p.PreUploadReview.Count > 0 {
+			policyFields = append(policyFields, slog.Group("pre_upload_review", "enabled", p.PreUploadReview.Enabled,
+				"count", p.PreUploadReview.Count, "interval_seconds", p.PreUploadReview.IntervalSeconds))
 		}
 		fields = append(fields, slog.Group("policy", policyFields...))
 	}
@@ -76,6 +124,9 @@ func inventoryObservationLog(name string, o *replenish.Summary) slog.Attr {
 	if o.ObservedRecords != nil {
 		fields = append(fields, "oauth_records_read", *o.ObservedRecords)
 	}
+	if o.EligibleRecords != nil {
+		fields = append(fields, "eligible_oauth_records", *o.EligibleRecords)
+	}
 	if o.Complete {
 		fields = append(fields, "confirmed_normal", o.Normal, "abnormal", o.Abnormal, "unknown", o.Unknown)
 	}
@@ -86,23 +137,20 @@ func inventoryObservationLog(name string, o *replenish.Summary) slog.Attr {
 }
 
 func (s *Server) StartInventory(ctx context.Context) {
+	if s.poolPipeline != nil {
+		s.poolPipeline.Start(ctx)
+		return
+	}
 	if s.replenish != nil {
 		s.replenish.Start(ctx)
 	}
 }
 func (s *Server) inventoryGuard(ctx context.Context, i inventory.Item) error {
-	if e := s.jobs.CheckTOTPExportEmailContext(ctx, i.Email); e != nil {
-		return e
+	busy, err := s.jobs.CheckInventoryAccount(ctx, i.Email)
+	if busy {
+		return replenish.ErrBusy
 	}
-	if j, ok := s.jobs.FindByEmail(i.Email); ok {
-		if j.Status == "queued" || s.jobs.ActiveAccountOperation(j.ID) {
-			return replenish.ErrBusy
-		}
-		if e := s.jobs.CheckRefreshRecovery(i.Email); e != nil {
-			return e
-		}
-	}
-	return nil
+	return err
 }
 func (s *Server) inventoryConnection(t string) replenish.Connection {
 	var c replenish.Connection
@@ -113,7 +161,7 @@ func (s *Server) inventoryConnection(t string) replenish.Connection {
 		s.cpaMu.Lock()
 		defer s.cpaMu.Unlock()
 		c.BaseURL = s.cpa.BaseURL
-		if !s.cpaConfiguredLocked() || s.cpaMonitor.uncertain || !s.cpa.persistent {
+		if !s.cpaConfiguredLocked() || s.cpaMonitor.uncertain || !s.cpa.persistent || !s.cpaConnectionConfirmedLocked(context.Background()) {
 			return c
 		}
 		c.Adapter, e = remote.NewCPA(s.cpaConfigLocked())
@@ -175,13 +223,16 @@ func (s *Server) confirmedSub2Settings() (sub2api.Config, sub2api.MonitorConfig,
 		return cfg, sub2api.MonitorConfig{}, false
 	}
 	saved := s.monitor.Configuration()
-	return cfg, saved, saved.CredentialRef != "" && saved.CredentialRef == s.inventorySub2Ref
+	confirmed := saved.CredentialRef != "" && saved.CredentialRef == s.inventorySub2Ref &&
+		cfg.BaseURL == saved.BaseURL && slices.Equal(cfg.GroupIDs, saved.GroupIDs) && s.sub2ConnectionMatchesLocked(saved)
+	return cfg, saved, confirmed
 }
 
 func monitorUploadOptions(saved sub2api.MonitorConfig) sub2api.UploadOptions {
 	if saved.InventoryUploadOptions != nil {
 		opts := *saved.InventoryUploadOptions
 		opts.GroupIDs = saved.GroupIDs
+		opts.OpenAIRequestTimezone = saved.OpenAIRequestTimezone
 		return opts
 	}
 	return sub2api.UploadOptions{GroupIDs: saved.GroupIDs, CodexFingerprintMode: saved.CodexFingerprintMode, OpenAIRequestTimezone: saved.OpenAIRequestTimezone}
@@ -189,8 +240,15 @@ func monitorUploadOptions(saved sub2api.MonitorConfig) sub2api.UploadOptions {
 
 func parseSavedUploadSettings(raw json.RawMessage) (sub2api.Config, sub2api.UploadOptions, error) {
 	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
+	// Preserve the original numbers through validation. A fractional ID
+	// close to an integer must not acquire that group's or proxy's scope.
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&doc); err != nil {
 		return sub2api.Config{}, sub2api.UploadOptions{}, err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return sub2api.Config{}, sub2api.UploadOptions{}, settings.ErrInvalid
 	}
 	return sub2api.ParseUploadSettings(doc)
 }
@@ -201,19 +259,45 @@ func (s *Server) sub2SettingsApplied(snapshot settings.Snapshot) bool {
 		return false
 	}
 	cfg, opts, err := parseSavedUploadSettings(snapshot.Config)
-	if err != nil || cfg.BaseURL != active.BaseURL || cfg.APIKey != active.APIKey {
+	return err == nil && sameSub2Settings(cfg, opts, active, monitorUploadOptions(saved))
+}
+
+// Compare effective options using the same omissions as their disk format.
+// Nil and empty lists agree, while an explicit priority of zero stays distinct.
+func sameSub2Settings(cfg sub2api.Config, opts sub2api.UploadOptions, active sub2api.Config, applied sub2api.UploadOptions) bool {
+	if cfg.BaseURL != active.BaseURL || cfg.APIKey != active.APIKey {
 		return false
 	}
-	expected, _ := json.Marshal(opts)
-	applied, _ := json.Marshal(monitorUploadOptions(saved))
-	return string(expected) == string(applied)
+	want, _ := json.Marshal(opts)
+	got, _ := json.Marshal(applied)
+	return bytes.Equal(want, got)
 }
 
 func inventoryError(w http.ResponseWriter, e error) {
 	status, code, msg := 503, "inventory_unavailable", "库存服务暂不可用，请核对本地存储"
+	out := map[string]any{}
 	switch {
+	case errors.Is(e, replenish.ErrUnifiedControl):
+		status, code, msg = 409, "unified_control", replenish.ErrUnifiedControl.Error()
+	case errors.Is(e, replenish.ErrAutomaticTargetUnreadable):
+		code, msg = "automatic_target_unreadable", replenish.ErrAutomaticTargetUnreadable.Error()
+		out["outcome"] = "not_accepted"
+	case errors.Is(e, replenish.ErrPolicyUnreadable):
+		// Policy save and run admission both read this target's policy before
+		// committing. Failures after admission belong to the operation journal.
+		code, msg = "policy_unreadable", replenish.ErrPolicyUnreadable.Error()
+		out["outcome"] = "not_accepted"
 	case errors.Is(e, replenish.ErrQuotaBasis):
 		status, code, msg = 409, "quota_basis_changed", "额度规则已更新为直接相加，请重新加载控制台后保存策略"
+	case errors.Is(e, replenish.ErrAdvanceVersion):
+		status, code, msg = 409, "advance_version_changed", replenish.ErrAdvanceVersion.Error()
+		out["outcome"] = "not_accepted"
+	case errors.Is(e, replenish.ErrAdvancePolicy):
+		status, code, msg = 400, "advance_policy_invalid", replenish.ErrAdvancePolicy.Error()
+		out["outcome"] = "not_accepted"
+	case errors.Is(e, replenish.ErrPreUploadReview):
+		status, code, msg = 400, "pre_upload_review_invalid", replenish.ErrPreUploadReview.Error()
+		out["outcome"] = "not_accepted"
 	case errors.Is(e, inventory.ErrInvalid), errors.Is(e, replenish.ErrPolicy):
 		status, code, msg = 400, "invalid", "数据、策略或范围无效"
 	case errors.Is(e, inventory.ErrNotFound):
@@ -228,18 +312,23 @@ func inventoryError(w http.ResponseWriter, e error) {
 		status, code, msg = 409, "paused", "维护、关闭或策略已暂停新操作"
 	case errors.Is(e, replenish.ErrWrite):
 		code, msg = "write_failed", "写入未提交，已停止操作"
+		out["outcome"] = "not_accepted"
+	case errors.Is(e, replenish.ErrRunIndex):
+		code, msg = "run_index_unconfirmed", replenish.ErrRunIndex.Error()
+		out["outcome"] = "accepted"
 	case errors.Is(e, inventory.ErrMaterialMissing):
-		code, msg = "material_missing", "受保护的材料文件缺失"
+		code, msg = "material_missing", "本地材料文件缺失"
 	case errors.Is(e, inventory.ErrDecrypt):
-		code, msg = "material_unreadable", "材料解密或读回校验失败"
+		code, msg = "material_unreadable", "材料读取或校验失败"
 	case errors.Is(e, inventory.ErrUncertain), errors.Is(e, replenish.ErrStorage):
 		code, msg = "commit_unconfirmed", "本地记录未能确认，请读取操作记录核实"
 	}
-	writeJSON(w, status, map[string]any{"error": msg, "code": code, "uncertain": code == "commit_unconfirmed"})
+	out["error"], out["code"], out["uncertain"] = msg, code, code == "commit_unconfirmed" || code == "run_index_unconfirmed"
+	writeJSON(w, status, out)
 }
-func inventoryPage(r *http.Request) (int, int, bool) {
+func inventoryPage(q url.Values) (int, int, bool) {
 	parse := func(k string, d int) (int, error) {
-		v := r.URL.Query().Get(k)
+		v := q.Get(k)
 		if v == "" {
 			return d, nil
 		}
@@ -255,19 +344,66 @@ func (s *Server) inventoryAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path := strings.TrimPrefix(r.URL.Path, "/api/inventory/")
+	// These commands require readable local material before starting any item or
+	// batch commit. Do not infer this outcome from ErrUnavailable later: a
+	// storage read can also fail after a write has already been committed.
+	if r.Method == http.MethodPost && (path == "imports" || path == "activation") && !s.inventory.Available() {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"error": "凭证本地存储不可用，本次操作未受理；请检查目录权限和存储空间后重试",
+			"code":  "storage_unavailable", "outcome": "not_accepted", "uncertain": false,
+		})
+		return
+	}
+	if path == "runs" && r.Method == http.MethodGet {
+		sendRunHistory(w, r, s.readInventoryHistory)
+		return
+	}
+	if path == "run-summary" {
+		s.monitorHistory(w, r)
+		return
+	}
+	if path == "item-states" && r.Method == http.MethodGet {
+		s.inventoryItemStates(w, r)
+		return
+	}
 	parts := strings.Split(path, "/")
 	ctx := r.Context()
 	var result any
 	var e error
 	q := r.URL.Query()
 	switch {
+	case path == "automatic-target" && r.Method == http.MethodGet:
+		view := s.monitorSafety(ctx)
+		if e = view.Inventory.SelectionError; e == nil {
+			result = struct {
+				*replenish.AutomaticTarget
+				PauseReason string `json:"pauseReason,omitempty"`
+			}{view.Inventory.Selection, view.Reason}
+		}
+	case path == "automatic-target" && r.Method == http.MethodPut:
+		if s.poolMonitorGate.Load() != nil {
+			writeError(w, http.StatusConflict, "策略入口已统一，请在号池监控选择模式和目标后保存并应用")
+			return
+		}
+		var request struct {
+			Target   *string `json:"target"`
+			Revision *int64  `json:"revision"`
+		}
+		if !decodeJSON(w, r, &request) {
+			return
+		}
+		if request.Target == nil || request.Revision == nil || *request.Revision < 0 {
+			inventoryError(w, inventory.ErrInvalid)
+			return
+		}
+		result, e = s.replenish.SelectAutomaticTarget(ctx, *request.Target, *request.Revision)
 	case path == "imports" && r.Method == http.MethodPost:
 		s.importInventory(w, r)
 		return
 	case len(parts) == 2 && parts[0] == "imports" && r.Method == http.MethodGet:
 		result, e = s.inventory.Batch(ctx, parts[1])
 	case path == "items" && r.Method == http.MethodGet:
-		p, size, ok := inventoryPage(r)
+		p, size, ok := inventoryPage(q)
 		if !ok {
 			inventoryError(w, inventory.ErrInvalid)
 			return
@@ -278,7 +414,14 @@ func (s *Server) inventoryAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		e = s.replenish.AnnotateAutoInspections(ctx, page.Items)
-		result = page
+		items := make([]publicCredential, 0, len(page.Items))
+		for _, item := range page.Items {
+			items = append(items, s.publicCredential(item))
+		}
+		result = struct {
+			inventory.Page
+			Items []publicCredential `json:"items"`
+		}{Page: page, Items: items}
 	case len(parts) == 2 && parts[0] == "items" && r.Method == http.MethodGet:
 		item, err := s.inventory.Get(ctx, parts[1])
 		if err != nil {
@@ -287,24 +430,15 @@ func (s *Server) inventoryAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		items := []inventory.Item{item}
 		e = s.replenish.AnnotateAutoInspections(ctx, items)
-		result = items[0]
+		result = s.publicCredential(items[0])
+	case len(parts) == 3 && parts[0] == "items" && parts[2] == "refresh-subscription" && r.Method == http.MethodPost:
+		s.refreshInventorySubscription(w, r, parts[1])
+		return
+	case len(parts) == 3 && parts[0] == "items" && parts[2] == "expiration" && r.Method == http.MethodPost:
+		s.setInventoryExpiry(w, r, parts[1])
+		return
 	case len(parts) == 3 && parts[0] == "items" && parts[2] == "download" && r.Method == http.MethodGet:
-		version := q.Get("version")
-		if version == "" {
-			version = "source"
-		}
-		if version != "source" && version != "current" {
-			inventoryError(w, inventory.ErrInvalid)
-			return
-		}
-		b, err := s.inventory.Download(ctx, parts[1], version == "current")
-		if err != nil {
-			inventoryError(w, err)
-			return
-		}
-		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"oauth-%s-%s.json\"", version, parts[1]))
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(b)
+		s.downloadInventoryCredential(w, r, parts[1])
 		return
 	case len(parts) == 3 && parts[0] == "items" && parts[2] == "recover" && r.Method == http.MethodPost:
 		var request struct {
@@ -348,26 +482,39 @@ func (s *Server) inventoryAPI(w http.ResponseWriter, r *http.Request) {
 		changes, err := s.inventory.Remove(ctx, input.IDs)
 		e = err
 		result = map[string]any{"results": changes}
-	case path == "runs" && r.Method == http.MethodGet:
-		page, size, ok := inventoryPage(r)
-		if !ok {
-			inventoryError(w, inventory.ErrInvalid)
-			return
-		}
-		rows, total, err := s.replenish.Runs(q.Get("target"), q.Get("operationId"), page, size)
-		e = err
-		result = map[string]any{"items": rows, "total": total}
 	case len(parts) >= 2 && parts[0] == "targets" && (parts[1] == "cpa" || parts[1] == "sub2api"):
 		t := parts[1]
 		switch {
 		case len(parts) == 2 && r.Method == http.MethodGet:
-			result, e = s.replenish.Status(t)
+			if q.Get("view") == "manual" {
+				result, e = s.replenish.ManualTargetContext(ctx, t)
+			} else if r.Header.Get("X-Inventory-Validate") == "1" {
+				body, sum, err := s.replenish.StatusJSON(ctx, t, inventoryValidator(r))
+				if ctx.Err() != nil {
+					return
+				}
+				if err != nil {
+					inventoryError(w, err)
+					return
+				}
+				sendInventoryView(w, r, body, sum)
+				return
+			} else {
+				result, e = s.replenish.StatusContext(ctx, t)
+			}
+			if ctx.Err() != nil {
+				return
+			}
 		case len(parts) == 3 && parts[2] == "policy" && r.Method == http.MethodPut:
-			var p replenish.Policy
+			if s.poolMonitorGate.Load() != nil {
+				writeError(w, http.StatusConflict, "策略入口已统一，请在号池监控选择目标后保存并应用")
+				return
+			}
+			var p inventoryPolicyRequest
 			if !decodeJSON(w, r, &p) {
 				return
 			}
-			result, e = s.replenish.Save(ctx, t, p)
+			result, e = s.replenish.Save(ctx, t, replenish.Policy(p))
 		case len(parts) == 3 && parts[2] == "manual-upload" && r.Method == http.MethodPost:
 			var request struct {
 				OperationID    string                `json:"operationId"`
@@ -385,7 +532,7 @@ func (s *Server) inventoryAPI(w http.ResponseWriter, r *http.Request) {
 			result, e = s.replenish.ManualUpload(ctx, t, request.OperationID, *request.PolicyRevision, request.ConfigRevision, request.IDs)
 		case len(parts) == 3 && r.Method == http.MethodPost:
 			switch parts[2] {
-			case "observe", "preview", "execute", "cleanup-preview", "cleanup":
+			case "observe", "preview", "execute", "cleanup-preview", "cleanup", "finish-waiting":
 			case "delete-account":
 				if t != "sub2api" {
 					writeError(w, 404, "unknown inventory action")
@@ -396,6 +543,7 @@ func (s *Server) inventoryAPI(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			var a struct {
+				ExpectedAction string    `json:"expectedAction"`
 				PolicyRevision *int64    `json:"policyRevision"`
 				ConfigRevision string    `json:"configRevision"`
 				OperationID    string    `json:"operationId"`
@@ -409,7 +557,9 @@ func (s *Server) inventoryAPI(w http.ResponseWriter, r *http.Request) {
 				inventoryError(w, inventory.ErrInvalid)
 				return
 			}
-			if parts[2] == "delete-account" {
+			if parts[2] == "finish-waiting" {
+				result, e = s.finishIndependentPoolWait(ctx, t, a.OperationID, *a.PolicyRevision, a.ConfigRevision, a.ExpectedAction)
+			} else if parts[2] == "delete-account" {
 				result, e = s.replenish.DeleteSub2Account(ctx, a.OperationID, *a.PolicyRevision, a.ConfigRevision, a.RemoteID, a.ObservedAt)
 			} else {
 				result, e = s.replenish.Act(ctx, t, parts[2], a.OperationID, *a.PolicyRevision, a.ConfigRevision)
@@ -426,7 +576,59 @@ func (s *Server) inventoryAPI(w http.ResponseWriter, r *http.Request) {
 		inventoryError(w, e)
 		return
 	}
+	if r.Method == http.MethodGet {
+		writeInventoryView(w, r, result)
+		return
+	}
 	writeJSON(w, 200, result)
+}
+
+// Conditional polling is explicitly requested by an already open view.
+// The complete, freshly checked representation covers time-dependent fields,
+// inspection annotations and independent receipts at the same item revision.
+// No response contents are retained by the server.
+func writeInventoryView(w http.ResponseWriter, r *http.Request, result any) {
+	if r.Header.Get("X-Inventory-Validate") != "1" {
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
+	body, err := json.Marshal(result)
+	if err != nil {
+		inventoryError(w, inventory.ErrUnavailable)
+		return
+	}
+	sendInventoryView(w, r, body, sha256.Sum256(body))
+}
+
+func inventoryValidator(r *http.Request) (sum [sha256.Size]byte) {
+	tags := r.Header.Values("If-None-Match")
+	if len(tags) != 1 || len(tags[0]) != 2*sha256.Size+2 {
+		return sum
+	}
+	tag := tags[0]
+	if tag[0] != '"' || tag[len(tag)-1] != '"' || strings.ToLower(tag) != tag {
+		return sum
+	}
+	if _, err := hex.Decode(sum[:], []byte(tag[1:len(tag)-1])); err != nil {
+		return [sha256.Size]byte{}
+	}
+	return sum
+}
+
+func sendInventoryView(w http.ResponseWriter, r *http.Request, body []byte, digest [sha256.Size]byte) {
+	if r.Context().Err() != nil {
+		return
+	}
+	tag := `"` + hex.EncodeToString(digest[:]) + `"`
+	w.Header().Set("ETag", tag)
+	if supplied := r.Header.Values("If-None-Match"); len(supplied) == 1 && supplied[0] == tag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if _, err := w.Write(body); err == nil {
+		_, _ = w.Write([]byte{'\n'})
+	}
 }
 
 func (s *Server) importInventory(w http.ResponseWriter, r *http.Request) {

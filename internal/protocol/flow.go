@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"maps"
 	"net/http"
 	"net/url"
 	"path"
@@ -43,6 +44,9 @@ type FlowOptions struct {
 	Sentinel  func(context.Context, string, string, string) (http.Header, error)
 	GrantPath string
 	SaveGrant func(SavedOAuthGrant) error
+	// CommitExport acknowledges the verified export before the operation's
+	// issued grant is retired. A failed commit leaves that grant recoverable.
+	CommitExport func() error
 	// Profile may contain an authorized account's name and birthdate. When
 	// absent, incomplete accounts receive the legacy generated adult profile.
 	Profile        map[string]any
@@ -103,12 +107,6 @@ func NewFlow(client *Client, options FlowOptions) *Flow {
 	}
 	options.ChatGPTBase = strings.TrimRight(options.ChatGPTBase, "/")
 	options.AuthBase = strings.TrimRight(options.AuthBase, "/")
-	if options.ClientID == "" {
-		options.ClientID = DefaultCodexClientID
-	}
-	if options.RedirectURI == "" {
-		options.RedirectURI = DefaultCodexRedirectURI
-	}
 	_ = ApplyAuthorizationMethod(&options)
 	return &Flow{Client: client, Options: options}
 }
@@ -163,7 +161,7 @@ func (f *Flow) sentinel(ctx context.Context, flow string) (http.Header, error) {
 }
 func (f *Flow) recordProgress(stage string, oauth map[string]any) {
 	if oauth != nil {
-		oauth = payloadCopy(oauth)
+		oauth = maps.Clone(oauth)
 		oauth["clientId"], oauth["redirectUri"] = f.Options.ClientID, f.Options.RedirectURI
 	}
 	f.checkpoint = &Checkpoint{Stage: stage, Web: f.web, OAuth: oauth}
@@ -193,13 +191,9 @@ func (f *Flow) Run(ctx context.Context) (FlowResult, error) {
 	var oauth map[string]any
 	var err error
 	for attempt := 0; ; attempt++ {
-		if f.Options.AuthorizationMethod == AuthorizationMethodBPS {
-			oauth, err = f.RunBPSOAuth(ctx)
-		} else {
-			f.web, err = f.LoginWeb(ctx)
-			if err == nil {
-				oauth, err = f.RunOAuth(ctx)
-			}
+		f.web, err = f.LoginWeb(ctx)
+		if err == nil {
+			oauth, err = f.RunOAuth(ctx)
 		}
 		if err == nil {
 			break
@@ -248,8 +242,21 @@ func (f *Flow) auth(ctx context.Context, path string, body any, referer, flow st
 			return nil, err
 		}
 	}
+	h = h.Clone()
+	if h == nil {
+		h = make(http.Header)
+	}
+	if token := f.authPageToken(referer); token != "" {
+		h.Set("OpenAI-Auth-Page", token)
+	}
 	var out authPayload
 	_, err = f.Client.JSON(ctx, http.MethodPost, f.Options.AuthBase+path, body, RequestOptions{Headers: h, Origin: f.Options.AuthBase, Referer: referer}, &out)
+	if failure, ok := err.(*HTTPError); ok && failure.explicitLoginRejection(path) {
+		// Keep the generic request observer's error unchanged.
+		rejected := *failure
+		rejected.LoginRejected = true
+		return out, &rejected
+	}
 	return out, err
 }
 func (f *Flow) follow(ctx context.Context, raw, referer string) (*transport.FollowResult, error) {
@@ -262,6 +269,9 @@ func (f *Flow) follow(ctx context.Context, raw, referer string) (*transport.Foll
 	return f.Client.Follow(ctx, raw, RequestOptions{Referer: referer, StopAt: f.isCallback})
 }
 func (f *Flow) continueFlow(ctx context.Context, p authPayload) (string, error) {
+	if isEmailVerification(p) {
+		return "", unconfirmedEmailResult()
+	}
 	raw := continuation(p)
 	if raw == "" {
 		return "", errors.New("AUTH_CONTINUE_MISSING: no continuation URL")
@@ -272,6 +282,9 @@ func (f *Flow) continueFlow(ctx context.Context, p authPayload) (string, error) 
 	}
 	if f.isLoginURL(r.FinalURL) {
 		return "", expiredSession("AUTH_LOGIN_REQUIRED")
+	}
+	if pathOf(r.FinalURL) == emailVerificationPath {
+		return "", unconfirmedEmailResult()
 	}
 	return r.FinalURL, nil
 }
@@ -288,7 +301,11 @@ func (f *Flow) LoginWeb(ctx context.Context) (map[string]any, error) {
 	if err := f.startLoginOperation(ctx); err != nil {
 		return nil, err
 	}
-	f.emit("login", "running", "")
+	loginPrompt := "正在确认登录步骤"
+	if f.Options.Password != "" {
+		loginPrompt = "正在使用账号密码登录"
+	}
+	f.emit("login", "running", loginPrompt)
 	if _, e := f.follow(ctx, f.Options.ChatGPTBase+"/", f.Options.ChatGPTBase+"/"); e != nil {
 		return nil, e
 	}
@@ -329,6 +346,9 @@ func (f *Flow) LoginWeb(ctx context.Context) (map[string]any, error) {
 	if authenticated == nil {
 		switch pathOf(pageURL) {
 		case "/log-in/password":
+			if !f.confirmedPasswordPage(page) {
+				return nil, passwordLoginUnavailable(false)
+			}
 			loginMethod = "password"
 			f.recordProgress("web_password", map[string]any{"pageURL": pageURL, "loginMethod": loginMethod})
 			var e error
@@ -336,19 +356,28 @@ func (f *Flow) LoginWeb(ctx context.Context) (map[string]any, error) {
 			if e != nil {
 				return nil, e
 			}
-		case "/email-verification":
-			if loginMethod == "" {
+		case emailVerificationPath:
+			if err := f.checkEmailPage(page); err != nil {
+				return nil, err
+			}
+			passwordPage := ""
+			if f.Options.Password != "" {
+				passwordPage, e = f.selectPasswordLogin(ctx, pageURL)
+				if e != nil {
+					return nil, e
+				}
+			}
+			if passwordPage != "" {
+				pageURL = passwordPage
+				loginMethod = "password"
+				f.recordProgress("web_password", map[string]any{"pageURL": pageURL, "loginMethod": loginMethod})
+				authenticated, e = f.verifyPassword(ctx, pageURL)
+			} else {
 				loginMethod = "email_otp"
+				f.emailOTPRequested(authRequestedAt, emailDirectPrompt)
+				f.recordProgress("web_email_otp", map[string]any{"pageURL": pageURL, "loginMethod": loginMethod})
+				authenticated, e = f.verifyEmail(ctx, pageURL)
 			}
-			if authRequestedAt.IsZero() {
-				authRequestedAt, _ = time.Parse(time.RFC3339Nano, str(f.web["emailOtpRequestedAt"]))
-			}
-			if !authRequestedAt.IsZero() {
-				f.emailOTPRequested(authRequestedAt)
-			}
-			f.recordProgress("web_email_otp", map[string]any{"pageURL": pageURL, "loginMethod": loginMethod})
-			var e error
-			authenticated, e = f.verifyEmail(ctx, pageURL)
 			if e != nil {
 				return nil, e
 			}
@@ -367,12 +396,12 @@ func (f *Flow) LoginWeb(ctx context.Context) (map[string]any, error) {
 	// Password authentication may require email verification.
 	// Keep the email wait in this operation's memory without the password
 	// response payload; continuing input must not resubmit the accepted password.
-	if pageType(authenticated) == "email_verification" || pathOf(continuation(authenticated)) == "/email-verification" {
+	if loginMethod == "password" && isEmailVerification(authenticated) {
 		pageURL = continuation(authenticated)
 		if pageURL == "" {
-			pageURL = f.Options.AuthBase + "/email-verification"
+			pageURL = f.Options.AuthBase + emailVerificationPath
 		}
-		f.emailOTPRequested(time.Now().UTC())
+		f.emailOTPRequested(time.Now().UTC(), emailPasswordPrompt)
 		f.recordProgress("web_email_otp", map[string]any{"pageURL": pageURL, "loginMethod": loginMethod})
 		var e error
 		authenticated, e = f.verifyEmail(ctx, pageURL)
@@ -465,6 +494,9 @@ func (f *Flow) verifyPassword(ctx context.Context, ref string) (authPayload, err
 		p, e := f.auth(ctx, "/api/accounts/password/verify", map[string]any{"password": submittedPassword}, ref, "password_verify")
 		password = ""
 		if e == nil {
+			if err := f.checkEmailStep(p); err != nil {
+				return nil, err
+			}
 			if !f.authenticationAdvanced(p, "login_password", ref) {
 				return nil, errors.New("PASSWORD_RESULT_UNKNOWN: password response did not confirm authentication progress")
 			}
@@ -488,8 +520,17 @@ var phoneDigits = regexp.MustCompile(`^\d{4,8}$`)
 var phoneE164 = regexp.MustCompile(`^\+[1-9]\d{6,14}$`)
 
 func (f *Flow) verifyEmail(ctx context.Context, ref string) (authPayload, error) {
+	p, err := f.verifyEmailCode(ctx, ref, f.emailLoginPrompt())
+	if err == nil && len(p) == 0 {
+		// Only password enrollment has a documented empty-response fallback.
+		return nil, unconfirmedEmailResult()
+	}
+	return p, err
+}
+
+func (f *Flow) verifyEmailCode(ctx context.Context, ref, prompt string) (authPayload, error) {
 	for {
-		code, e := f.ask(ctx, "email_otp", "Email OTP (r=resend, q=quit)")
+		code, e := f.ask(ctx, "email_otp", prompt)
 		if e != nil {
 			return nil, e
 		}
@@ -506,8 +547,9 @@ func (f *Flow) verifyEmail(ctx context.Context, ref string) (authPayload, error)
 			if authenticationReceiptRejected(resent) {
 				return nil, &authenticationReceiptError{code: "EMAIL_RESEND_RESULT_REJECTED", message: "email resend was not accepted"}
 			}
-			f.emailOTPRequested(requestedAt)
-			if f.checkpoint != nil && (f.checkpoint.Stage == "web_email_otp" || strings.HasPrefix(f.checkpoint.Stage, "bps_")) {
+			prompt = emailResendPrompt
+			f.emailOTPRequested(requestedAt, prompt)
+			if f.checkpoint != nil && f.checkpoint.Stage == "web_email_otp" {
 				f.recordProgress(f.checkpoint.Stage, f.checkpoint.OAuth)
 			}
 			continue
@@ -520,15 +562,21 @@ func (f *Flow) verifyEmail(ctx context.Context, ref string) (authPayload, error)
 			// Empty replies remain supported by the password-enrollment
 			// reauthentication contract. An explicit rejection must never
 			// authorize its fallback or trigger profile completion.
-			if authenticationReceiptRejected(p) {
+			if verified, present := p["verified"]; authenticationReceiptRejected(p) || present && verified != true {
 				return nil, &authenticationReceiptError{code: "EMAIL_OTP_RESULT_REJECTED", message: "email verification was not accepted"}
+			}
+			if isEmailVerification(p) {
+				// Returning to the same page is neither proof of completion nor
+				// confirmation that another message was requested.
+				return nil, unconfirmedEmailResult()
 			}
 			return p, nil
 		}
 		if !rejected(e, "otp") {
 			return nil, e
 		}
-		f.emit("email_otp_rejected", "running", "Email verification code rejected; enter a new code or resend")
+		prompt = "邮箱验证码未通过，请输入新验证码或重发"
+		f.emit("email_otp_rejected", "running", prompt)
 	}
 }
 func (f *Flow) beforeEmailOTP(ctx context.Context) error {
@@ -537,12 +585,12 @@ func (f *Flow) beforeEmailOTP(ctx context.Context) error {
 	}
 	return ctx.Err()
 }
-func (f *Flow) emailOTPRequested(at time.Time) {
+func (f *Flow) emailOTPRequested(at time.Time, prompt string) {
 	if f.web == nil {
 		f.web = map[string]any{}
 	}
 	f.web["emailOtpRequestedAt"] = at.UTC().Format(time.RFC3339Nano)
-	f.emit("email_otp_requested", "running", "")
+	f.emit("email_otp_requested", "running", prompt)
 	if f.Options.EmailOTPRequested != nil {
 		f.Options.EmailOTPRequested(at)
 	}
@@ -551,6 +599,11 @@ func (f *Flow) verifyMFA(ctx context.Context, p authPayload, ref string) (authPa
 	id, err := selectTOTPLoginFactor(p, f.Options.TOTPFactorID)
 	if err != nil {
 		return nil, err
+	}
+	// Password verification can advance the provider's page token. Both MFA
+	// requests must use that continuation, not the preceding password page.
+	if next := continuation(p); f.authPageToken(next) != "" && strings.HasPrefix(pathOf(next), "/mfa-challenge/") {
+		ref = next
 	}
 	f.emit("mfa_factor_selected", "running", "已匹配本次登录的 2FA 验证器，正在验证")
 	if _, e := f.auth(ctx, "/api/accounts/mfa/issue_challenge", map[string]any{"type": "totp", "id": id, "force_fresh_challenge": false}, ref, ""); e != nil {
@@ -585,12 +638,8 @@ func (f *Flow) verifyMFA(ctx context.Context, p authPayload, ref string) (authPa
 		}
 		// The continuation can name the server's default factor, which may be
 		// different from the factor bound to this seed.
-		challengeURL := f.Options.AuthBase + "/mfa-challenge/" + url.PathEscape(id)
-		flowName := "password_verify"
-		if f.Options.AuthorizationMethod == AuthorizationMethodBPS {
-			flowName = ""
-		}
-		out, e := f.auth(ctx, "/api/accounts/mfa/verify", map[string]any{"type": "totp", "id": id, "code": code}, challengeURL, flowName)
+		challengeURL := f.withAuthPage(f.Options.AuthBase+"/mfa-challenge/"+url.PathEscape(id), ref)
+		out, e := f.auth(ctx, "/api/accounts/mfa/verify", map[string]any{"type": "totp", "id": id, "code": code}, challengeURL, "password_verify")
 		code = ""
 		if e == nil {
 			if !f.authenticationAdvanced(out, "mfa_challenge", challengeURL) {
@@ -663,8 +712,7 @@ func (f *Flow) authenticationAdvanced(p authPayload, previousPage, ref string) b
 			return false
 		}
 		if f.isCallback(u.String()) {
-			// BPS may complete directly from password/MFA verification. Its
-			// current in-memory OAuth state must bind that callback first.
+			// A callback is only evidence for its own in-memory transaction.
 			if f.checkpoint == nil {
 				return false
 			}
@@ -681,13 +729,16 @@ func (f *Flow) authenticationAdvanced(p authPayload, previousPage, ref string) b
 		return previousPage != "mfa_challenge" || u.Path != "/mfa-challenge" && !strings.HasPrefix(u.Path, "/mfa-challenge/")
 	}
 	switch pageType(p) {
-	case "email_verification", "mfa_challenge", "workspace", "about_you", "add_phone":
+	case "email_verification", "email_otp_verification", "mfa_challenge", "workspace", "about_you", "add_phone":
 		return true
 	}
 	return false
 }
 
 func (f *Flow) RunOAuth(ctx context.Context) (map[string]any, error) {
+	if err := ApplyAuthorizationMethod(&f.Options); err != nil {
+		return nil, err
+	}
 	f.emit("oauth", "running", "")
 	pkce, e := NewPKCE()
 	if e != nil {
@@ -1162,6 +1213,10 @@ func DefaultOutputPath(dir string) string { return filepath.Join(dir, "sub2api-i
 type HTTPError struct {
 	StatusCode int
 	Code       string
+	// LoginRejected requires an exact structured code from a login step.
+	// Code alone may be a display classification inferred from prose.
+	LoginRejected bool `json:"-"`
+	exactCode     bool
 	// Derive legacy control-flow decisions before discarding remote text.
 	// These flags cannot echo server messages, request credentials or tokens.
 	phoneWithoutChannel bool
@@ -1174,8 +1229,28 @@ func (e *HTTPError) Error() string {
 	}
 	return fmt.Sprintf("HTTP %d: %s", e.StatusCode, e.Code)
 }
+
+func (e *HTTPError) explicitLoginRejection(path string) bool {
+	if !e.exactCode || (e.StatusCode != 400 && e.StatusCode != 401 && e.StatusCode != 403) {
+		return false
+	}
+	switch path {
+	case "/api/accounts/password/verify", "/api/accounts/email-otp/validate", "/api/accounts/mfa/verify":
+	default:
+		return false
+	}
+	switch e.Code {
+	case "account_deactivated", "account_deleted", "account_suspended", "account_disabled",
+		"user_deactivated", "user_deleted", "user_suspended", "user_disabled":
+		return true
+	case "invalid_password", "incorrect_password", "wrong_password":
+		return path == "/api/accounts/password/verify"
+	}
+	return false
+}
+
 func newHTTPError(status int, b []byte) *HTTPError {
-	candidates := providerErrorCandidates(b)
+	candidates, exact := providerErrorCandidates(b)
 	failure := &HTTPError{StatusCode: status}
 	for _, candidate := range candidates {
 		failure.phoneWithoutChannel = failure.phoneWithoutChannel || legacyPhoneRetryText.MatchString(candidate)
@@ -1183,6 +1258,7 @@ func newHTTPError(status int, b []byte) *HTTPError {
 	}
 	classified := func(code string) *HTTPError {
 		failure.Code = code
+		failure.exactCode = code == exact
 		return failure
 	}
 	for _, candidate := range candidates {
@@ -1207,7 +1283,7 @@ func newHTTPError(status int, b []byte) *HTTPError {
 	return failure
 }
 
-func providerErrorCandidates(b []byte) []string {
+func providerErrorCandidates(b []byte) ([]string, string) {
 	var body any
 	if json.Unmarshal(b, &body) != nil {
 		// Some legacy auth endpoints return a short plain-text rejection.
@@ -1216,24 +1292,32 @@ func providerErrorCandidates(b []byte) []string {
 		// A truncated JSON document is a parsing failure, never a plain-text
 		// rejection. Its incidental code must not prompt a second submission.
 		if len(message) <= 4096 && !strings.HasPrefix(message, "{") && !strings.HasPrefix(message, "[") && !strings.HasPrefix(message, `"`) && !strings.ContainsAny(message, "<>") {
-			return []string{message}
+			return []string{message}, ""
 		}
-		return nil
+		return nil, ""
 	}
 	if authmaterial.ValidateUnambiguousJSON(b) != nil {
-		return nil
+		return nil, ""
 	}
 	switch value := body.(type) {
 	case string:
-		return []string{value}
+		return []string{value}, ""
 	case map[string]any:
+		exact, _ := value["code"].(string)
 		if nested, ok := value["error"].(map[string]any); ok {
+			nestedCode, _ := nested["code"].(string)
+			if outer, present := value["code"]; present && outer != nestedCode {
+				nestedCode = ""
+			}
 			// Explicit provider codes take precedence over descriptive text.
-			return []string{str(nested["code"]), str(value["code"]), str(nested["message"]), str(value["message"]), str(value["error_description"])}
+			return []string{str(nested["code"]), str(value["code"]), str(nested["message"]), str(value["message"]), str(value["error_description"])}, nestedCode
 		}
-		return []string{str(value["error"]), str(value["code"]), str(value["message"]), str(value["error_description"])}
+		if _, present := value["error"]; present {
+			exact = ""
+		}
+		return []string{str(value["error"]), str(value["code"]), str(value["message"]), str(value["error_description"])}, exact
 	default:
-		return nil
+		return nil, ""
 	}
 }
 

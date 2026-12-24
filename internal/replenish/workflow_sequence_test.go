@@ -129,7 +129,7 @@ func runSeededInventoryWorkflow(t *testing.T, seed int64) {
 				goodKey = !goodKey
 				configure()
 			case "download":
-				b, err := x.repo.Export(t.Context(), id, item.Generation)
+				b, err := x.repo.Download(t.Context(), id, false)
 				if err != nil || !sameSourceJSON(b, original[id]) {
 					t.Fatal("wrong download", err)
 				}

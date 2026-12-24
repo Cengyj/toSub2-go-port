@@ -48,7 +48,7 @@ func TestAccountInsightGrantRejectsSharedVaultRecoveryWithoutLocalJournal(t *tes
 			},
 		} {
 			t.Run(proxy.name+"/"+pending.name, func(t *testing.T) {
-				f := newInsightGrantFixture(t, jobs.AuthorizationMethodChatGPT, proxy.input)
+				f := newInsightGrantFixture(t, proxy.input)
 				initial, err := LoadAccountInsightGrant(t.Context(), f.store.Root, f.manager, f.job.ID)
 				if err != nil {
 					t.Fatal("synthetic committed grant was not initially available", err)
@@ -106,7 +106,7 @@ func TestAccountInsightGrantRejectsSharedVaultRecoveryWithoutLocalJournal(t *tes
 func TestAccountInsightGrantSharedVaultReadOutcomes(t *testing.T) {
 	for _, scenario := range []string{"nil-store", "unreadable-store", "missing-record"} {
 		t.Run(scenario, func(t *testing.T) {
-			f := newInsightGrantFixture(t, jobs.AuthorizationMethodChatGPT, nil)
+			f := newInsightGrantFixture(t, nil)
 			switch scenario {
 			case "nil-store":
 				f.manager.SetCredentialStore(nil)
@@ -147,7 +147,7 @@ func TestAccountInsightGrantSharedVaultReadOutcomes(t *testing.T) {
 func TestAccountInsightGrantSharedVaultValidation(t *testing.T) {
 	for _, scenario := range []string{"reset-unknown", "setup-unverified", "unreadable-store", "missing-record"} {
 		t.Run(scenario, func(t *testing.T) {
-			f := newInsightGrantFixture(t, jobs.AuthorizationMethodChatGPT, "")
+			f := newInsightGrantFixture(t, "")
 			vault := &insightQueryFaultVault{base: f.vault}
 			f.manager.SetCredentialStore(vault)
 			grant := f.load(t)
@@ -198,7 +198,7 @@ func TestAccountInsightGrantSharedVaultValidation(t *testing.T) {
 }
 
 func TestAccountInsightGrantSharedVaultCancellationReleasesOwnership(t *testing.T) {
-	f := newInsightGrantFixture(t, jobs.AuthorizationMethodChatGPT, nil)
+	f := newInsightGrantFixture(t, nil)
 	vault := &insightBlockingVault{entered: make(chan struct{})}
 	f.manager.SetCredentialStore(vault)
 	const origin = "https://account-query-shared-vault-cancel.synthetic.invalid"

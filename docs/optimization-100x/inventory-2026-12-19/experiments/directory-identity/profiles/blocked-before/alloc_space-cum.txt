@@ -1,0 +1,52 @@
+File: profile.test
+Type: alloc_space
+Time: 2026-12-19 21:52:37 UTC
+Showing nodes accounting for 57407.63kB, 80.69% of 71149.44kB total
+Dropped 224 nodes (cum <= 355.75kB)
+Showing top 45 nodes out of 124
+      flat  flat%   sum%        cum   cum%
+  117.91kB  0.17%  0.17% 57429.71kB 80.72%  tosub2-go-port/internal/accountlock.DirectoryIdentity
+         0     0%  0.17% 55731.49kB 78.33%  testing.tRunner
+         0     0%  0.17% 55731.49kB 78.33%  tosub2-go-port/internal/replenish.TestInventoryAuditSoak
+         0     0%  0.17% 55205.03kB 77.59%  tosub2-go-port/internal/accountlock.existingDirectoryIdentity
+   12.40kB 0.017%  0.18% 53739.53kB 75.53%  tosub2-go-port/internal/replenish.soakSchedule
+   24.27kB 0.034%  0.22% 35685.34kB 50.16%  tosub2-go-port/internal/replenish.(*Service).lock
+   64.44kB 0.091%  0.31% 30133.79kB 42.35%  tosub2-go-port/internal/replenish.(*Service).run
+ 4461.99kB  6.27%  6.58% 27253.54kB 38.30%  os.(*unixDirent).Info
+         0     0%  6.58% 26866.67kB 37.76%  os.Lstat
+20921.55kB 29.41% 35.98% 26866.67kB 37.76%  os.lstatNolog
+         0     0% 35.98% 25342.82kB 35.62%  tosub2-go-port/internal/replenish.(*Service).runScheduled
+         0     0% 35.98% 24268.32kB 34.11%  os.ReadDir
+14293.86kB 20.09% 56.07% 23678.75kB 33.28%  os.(*File).readdir
+         0     0% 56.07% 23487.70kB 33.01%  os.(*File).ReadDir
+         0     0% 56.07% 15400.99kB 21.65%  sync.(*WaitGroup).Go.func1
+         0     0% 56.07% 15400.99kB 21.65%  tosub2-go-port/internal/replenish.(*Service).Start.func1
+         0     0% 56.07% 15400.99kB 21.65%  tosub2-go-port/internal/replenish.(*Service).loop
+         0     0% 56.07% 13903.62kB 19.54%  tosub2-go-port/internal/maintenance.AcquireTask
+         0     0% 56.07% 13834.31kB 19.44%  tosub2-go-port/internal/maintenance.workLease
+         0     0% 56.07% 13307.50kB 18.70%  tosub2-go-port/internal/maintenance.rootIdentity (inline)
+         0     0% 56.07% 11078.27kB 15.57%  tosub2-go-port/internal/replenish.(*Service).SelectAutomaticTarget
+    8.02kB 0.011% 56.09% 10530.54kB 14.80%  tosub2-go-port/internal/replenish.soakOpen
+         0     0% 56.09% 10355.04kB 14.55%  tosub2-go-port/internal/inventory.New
+   12.28kB 0.017% 56.10% 10355.04kB 14.55%  tosub2-go-port/internal/inventory.NewMetadata
+ 9384.89kB 13.19% 69.29%  9384.89kB 13.19%  os.newUnixDirent
+         0     0% 69.29%  8656.41kB 12.17%  tosub2-go-port/internal/replenish.soakRelease
+         0     0% 69.29%  7299.37kB 10.26%  os.ignoringEINTR (inline)
+         0     0% 69.29%  7299.37kB 10.26%  syscall.BytePtrFromString (inline)
+ 7299.37kB 10.26% 79.55%  7299.37kB 10.26%  syscall.ByteSliceFromString
+         0     0% 79.55%  7183.41kB 10.10%  tosub2-go-port/internal/replenish.(*Service).waitForLock
+         0     0% 79.55%  5945.12kB  8.36%  os.lstatNolog.func1 (inline)
+         0     0% 79.55%  5945.12kB  8.36%  syscall.Lstat
+         0     0% 79.55%  5479.22kB  7.70%  tosub2-go-port/internal/replenish.(*Service).Act
+    8.22kB 0.012% 79.56%  3857.30kB  5.42%  tosub2-go-port/internal/replenish.(*Service).Save
+         0     0% 79.56%  3764.05kB  5.29%  tosub2-go-port/internal/replenish.(*Service).RunsContext
+         0     0% 79.56%  3764.05kB  5.29%  tosub2-go-port/internal/replenish.(*Service).indexedRuns
+         0     0% 79.56%  3764.05kB  5.29%  tosub2-go-port/internal/replenish.(*Service).queryRunPage
+         0     0% 79.56%  3764.05kB  5.29%  tosub2-go-port/internal/replenish.(*Service).withRunViews
+         0     0% 79.56%  3735.44kB  5.25%  tosub2-go-port/internal/replenish.(*Service).indexedRuns.func1
+  721.79kB  1.01% 80.58%  3735.44kB  5.25%  tosub2-go-port/internal/replenish.(*Service).readRunPage
+         0     0% 80.58%  2688.10kB  3.78%  tosub2-go-port/internal/replenish.readWithInfo (inline)
+         0     0% 80.58%  2688.10kB  3.78%  tosub2-go-port/internal/replenish.readWithInfoOpen
+         0     0% 80.58%  2580.71kB  3.63%  tosub2-go-port/internal/replenish.(*Service).observeRunTarget
+         0     0% 80.58%  2330.26kB  3.28%  tosub2-go-port/internal/accountlock.acquireIdentity
+   76.65kB  0.11% 80.69%  2094.45kB  2.94%  tosub2-go-port/internal/accountlock.acquireMode

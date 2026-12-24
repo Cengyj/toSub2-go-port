@@ -1,0 +1,284 @@
+--- a/internal/replenish/run_recent.go
++++ b/internal/replenish/run_recent.go
+@@ -3,6 +3,7 @@
+ import (
+ 	"bytes"
+ 	"context"
++	"crypto/sha256"
+ 	"errors"
+ 	"os"
+ 	"strings"
+@@ -15,7 +16,7 @@
+ // last.json is a lookup hint, never proof of an outcome. An active writer
+ // can change directory metadata repeatedly. Keep its previous completion
+ // available without scanning unrelated operations, but verify the source.
+-func (s *Service) recentRun(ctx context.Context, target string, running bool) (Run, error) {
++func (s *Service) recentRun(ctx context.Context, target string, running bool, digest *[sha256.Size]byte) (Run, error) {
+ 	if err := ctx.Err(); err != nil {
+ 		return Run{}, err
+ 	}
+@@ -56,13 +57,17 @@
+ 					return err
+ 				}
+ 				views[i] = view
+-				latest, info, err = s.readLatestCompletion(ctx, view.walk)
++				latest, info, err = s.readLatestCompletion(ctx, view.walk, digest)
+ 				return err
+ 			}
+ 			return ErrPolicy
+ 		})
+ 	}
+ 	if !historyVersions || errors.Is(err, errRunRetry) || errors.Is(err, errRunWalkUnsupported) {
++		// A retried walk may have produced a digest for a discarded view.
++		if digest != nil {
++			*digest = [sha256.Size]byte{}
++		}
+ 		latest, err = s.scanCompletions(ctx, target)
+ 		if err == nil && latest.OperationID != "" {
+ 			info = s.completionHint(&latest, nil)
+@@ -118,7 +123,7 @@
+ 
+ // The scan visits full file names in lexical order, retaining the first
+ // on equal FinishedAt. Reproduce that rule within and across groups.
+-func (s *Service) readLatestCompletion(ctx context.Context, w *runWalk) (Run, os.FileInfo, error) {
++func (s *Service) readLatestCompletion(ctx context.Context, w *runWalk, digest *[sha256.Size]byte) (Run, os.FileInfo, error) {
+ 	var selected runName
+ 	var finished time.Time
+ 	for i := range w.stamps {
+@@ -148,6 +153,9 @@
+ 	}
+ 	if err := ctx.Err(); err != nil {
+ 		return Run{}, nil, err
++	}
++	if digest != nil {
++		*digest = sha256.Sum256(data)
+ 	}
+ 	return r, s.completionHint(&r, data), nil
+ }
+--- a/internal/replenish/status_validation.go
++++ b/internal/replenish/status_validation.go
+@@ -15,9 +15,9 @@
+ // Only the previous validation evidence for each target is retained. Never
+ // keep a response body, observation, connection or caller-supplied object.
+ type statusProof struct {
+-	view, base  [sha256.Size]byte
+-	file        privatefile.Version
+-	from, until time.Time
++	view, base, journal [sha256.Size]byte
++	file                privatefile.Version
++	from, until         time.Time
+ }
+ 
+ // StatusJSON serializes a conditional console read. A nil body means the
+@@ -31,32 +31,28 @@
+ 	if slot < 0 {
+ 		return nil, empty, ErrPolicy
+ 	}
+-	state, err := s.statusBase(ctx, t)
++	var proof statusProof
++	state, err := s.statusBase(ctx, t, &proof)
+ 	if err != nil {
+ 		return nil, empty, err
+ 	}
+-	var base [sha256.Size]byte
+-	var before privatefile.Version
+-	path := s.path(t, "observation")
+-	if !state.Policy.AdvanceEnabled {
+-		// A recent or ambiguous timestamp must not become reusable simply
+-		// because decoding the observation took a long time.
+-		if info, err := os.Lstat(path); err == nil {
+-			before = privatefile.VersionOf(info)
++	if proof.file.Inode != 0 {
++		// Bind the exact authoritative bytes only for an unmodified,
++		// fully decoded journal. The response still uses the public DTO.
++		meta := state
++		if proof.journal != empty {
++			meta.LastRun = nil
+ 		}
+-	}
+-	// Without a trustworthy observation version no proof can be reused
+-	// or published. Serialize the full state just once, after the read.
+-	if before.Inode != 0 {
+-		raw, err := json.Marshal(state)
++		raw, err := json.Marshal(meta)
+ 		if err != nil {
+ 			return nil, empty, ErrStorage
+ 		}
+-		base = sha256.Sum256(raw)
++		proof.base = sha256.Sum256(raw)
+ 		s.mu.Lock()
+ 		known := s.statusProofs[slot]
+ 		s.mu.Unlock()
+-		if prior != empty && prior == known.view && known.base == base && known.matches(path, before) {
++		if prior != empty && prior == known.view && known.base == proof.base &&
++			known.journal == proof.journal && known.matches(s.path(t, "observation"), proof.file) {
+ 			return nil, prior, ctx.Err()
+ 		}
+ 	}
+@@ -69,8 +65,8 @@
+ 		return nil, empty, ErrStorage
+ 	}
+ 	digest := sha256.Sum256(body)
+-	if v := state.Observation; v != nil && info != nil && before.Matches(privatefile.VersionOf(info)) {
+-		proof := statusProof{view: digest, base: base, file: before, from: now.UTC()}
++	if v := state.Observation; v != nil && info != nil && proof.file.Matches(privatefile.VersionOf(info)) {
++		proof.view, proof.from = digest, now.UTC()
+ 		// Partial evidence is displayed verbatim. Once a complete observation
+ 		// expires, displaySummary also stops aging individual rows. A future
+ 		// observation can become fresh, so never infer stability from it.
+--- a/internal/replenish/target_status.go
++++ b/internal/replenish/target_status.go
+@@ -2,9 +2,12 @@
+ 
+ import (
+ 	"context"
++	"crypto/sha256"
+ 	"errors"
+ 	"os"
+ 	"time"
++
++	"tosub2-go-port/internal/privatefile"
+ )
+ 
+ type Status struct {
+@@ -89,7 +92,7 @@
+ // StatusContext only cancels the caller's reads. The scheduler and accepted
+ // operations own separate contexts and finish their own durable records.
+ func (s *Service) StatusContext(ctx context.Context, t string) (Status, error) {
+-	state, err := s.statusBase(ctx, t)
++	state, err := s.statusBase(ctx, t, nil)
+ 	if err != nil {
+ 		return state, err
+ 	}
+@@ -97,13 +100,25 @@
+ 	return state, err
+ }
+ 
+-func (s *Service) statusBase(ctx context.Context, t string) (Status, error) {
++func (s *Service) statusBase(ctx context.Context, t string, proof *statusProof) (Status, error) {
+ 	var state Status
+ 	scheduled, err := s.targetState(ctx, t, &state)
+ 	if err != nil {
+ 		return state, err
+ 	}
+-	last, e := s.recentRun(ctx, t, state.Running)
++	// Snapshot before the potentially long journal read. Only a trusted
++	// observation can support early validation, never an advance policy.
++	var journal [sha256.Size]byte
++	var digest *[sha256.Size]byte
++	if proof != nil && !state.Policy.AdvanceEnabled {
++		if info, err := os.Lstat(s.path(t, "observation")); err == nil {
++			proof.file = privatefile.VersionOf(info)
++			if proof.file.Inode != 0 {
++				digest = &journal
++			}
++		}
++	}
++	last, e := s.recentRun(ctx, t, state.Running, digest)
+ 	if err := ctx.Err(); err != nil {
+ 		return Status{}, err
+ 	}
+@@ -112,6 +127,7 @@
+ 	}
+ 	if !scheduled.FinishedAt.IsZero() && (e != nil || scheduled.FinishedAt.After(last.FinishedAt)) {
+ 		last, e = scheduled, nil
++		digest = nil
+ 	}
+ 	if e == nil {
+ 		// A previous mixed-type comparison is available in run history. Its
+@@ -119,6 +135,9 @@
+ 		if t != "sub2api" || !obsoleteSub2Scope(last.Code) && (last.Observation == nil ||
+ 			last.Observation.ScopeMismatch == nil && last.PolicySnapshot != nil && last.PolicySnapshot.GroupIDs != nil) {
+ 			state.LastRun = &last
++			if digest != nil {
++				proof.journal = *digest
++			}
+ 		}
+ 	}
+ 	return state, ctx.Err()
+--- a/internal/replenish/completion_test.go
++++ b/internal/replenish/completion_test.go
+@@ -38,7 +38,7 @@
+ 	check := func() {
+ 		t.Helper()
+ 		for _, running := range []bool{false, true} {
+-			got, err := s.recentRun(ctx, r.Target, running)
++			got, err := s.recentRun(ctx, r.Target, running, nil)
+ 			if err != nil || !got.FinishedAt.Equal(done.FinishedAt) || !slices.Equal(got.CandidateSkips, done.CandidateSkips) {
+ 				t.Fatalf("incorrect recent run (active=%v): %v", running, err)
+ 			}
+@@ -72,7 +72,7 @@
+ 		if err := os.Chmod(file, 0644); err != nil {
+ 			t.Fatal(err)
+ 		}
+-		if _, err := s.recentRun(ctx, r.Target, false); !errors.Is(err, ErrStorage) {
++		if _, err := s.recentRun(ctx, r.Target, false, nil); !errors.Is(err, ErrStorage) {
+ 			t.Fatal("a private hint hid a non-private authoritative journal", err)
+ 		}
+ 	}
+@@ -105,7 +105,7 @@
+ 		if !errors.Is(err, ErrRunIndex) || calls != 1 || done.FinishedAt.IsZero() {
+ 			t.Fatal("missing hint invalidated a published journal", calls, err)
+ 		}
+-		got, err := s.recentRun(t.Context(), r.Target, false)
++		got, err := s.recentRun(t.Context(), r.Target, false, nil)
+ 		if err != nil || !done.FinishedAt.Equal(got.FinishedAt) {
+ 			t.Fatal("published journal was not recoverable", err)
+ 		}
+@@ -129,7 +129,7 @@
+ 		defer cancel()
+ 		result := make(chan error, 1)
+ 		go func() {
+-			_, err := s.recentRun(ctx, r.Target, false)
++			_, err := s.recentRun(ctx, r.Target, false, nil)
+ 			result <- err
+ 		}()
+ 		synctest.Wait()
+--- a/internal/replenish/run_partial_test.go
++++ b/internal/replenish/run_partial_test.go
+@@ -94,7 +94,7 @@
+ 			t.Fatal("incorrect partial page", start, total, err)
+ 		}
+ 	}
+-	latest, _, err := s.readLatestCompletion(t.Context(), warm)
++	latest, _, err := s.readLatestCompletion(t.Context(), warm, nil)
+ 	if err != nil || !reflect.DeepEqual(latest, historyRun(n-1)) {
+ 		t.Fatal("incorrect latest completion", err)
+ 	}
+--- a/internal/replenish/status_validation_test.go
++++ b/internal/replenish/status_validation_test.go
+@@ -123,6 +123,34 @@
+ 	if initial != tag {
+ 		t.Fatal("in-place rewrite hidden")
+ 	}
++	// Keep the ID, finish, size and independent hint unchanged. Neither
++	// completion metadata nor a stale last.json describes these rows.
++	r := historyRun(7)
++	r.Target = "cpa"
++	r.CandidateSkips = []UploadResult{{ID: "synthetic-a", Code: "identity_conflict"}}
++	writeHistoryRun(t, x.svc, r)
++	if err := commit(ctx, x.svc.path("cpa", "last"), r); err != nil {
++		t.Fatal(err)
++	}
++	check()
++	check()
++	last := tag
++	r.CandidateSkips[0].ID = "synthetic-b"
++	writeHistoryRun(t, x.svc, r)
++	check()
++	if tag == last || !bytes.Contains(previous, []byte("synthetic-b")) {
++		t.Fatal("same-size journal replacement hidden")
++	}
++	file := x.svc.runPath("cpa", r.OperationID)
++	if err := privatefile.Write(ctx, file, []byte("{")); err != nil {
++		t.Fatal(err)
++	}
++	if body, _, err := x.svc.StatusJSON(ctx, "cpa", tag); !errors.Is(err, ErrStorage) || body != nil {
++		t.Fatal("confirmed an unreadable journal", err)
++	}
++	writeHistoryRun(t, x.svc, r)
++	check()
++	initial = tag
+ 	release, err := x.svc.admit("cpa", newID())
+ 	if err != nil {
+ 		t.Fatal(err)

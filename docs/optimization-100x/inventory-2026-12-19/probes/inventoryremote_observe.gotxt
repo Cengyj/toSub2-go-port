@@ -1,0 +1,392 @@
+package inventoryremote
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"tosub2-go-port/internal/cpa"
+	"tosub2-go-port/internal/protocol"
+	"tosub2-go-port/internal/sub2api"
+)
+
+// This overlay runs alone in a test process. All fixtures have the same
+// semantics as BenchmarkInventoryObservation. Build the pages and expected
+// identities once. No repeated eligibility scan or live system is involved.
+const auditRemoteLimit = 100000
+const auditRemoteKey = "synthetic-audit-observe-only"
+const auditRemoteTTL = 10 * time.Minute
+
+type auditRemoteWant struct {
+	id, email, user, quota string
+	usage                  []byte // final HTTP Date and suffix supplied at request time
+}
+
+type auditRemoteRound struct {
+	pages, forwards, writes, errors, inbound, outbound atomic.Int64
+	active, peak                                       atomic.Int64
+	dates                                              []atomic.Int64
+}
+
+type auditRemoteFixture struct {
+	cpa             bool
+	pages           [][]byte
+	want            []auditRemoteWant
+	round           atomic.Pointer[auditRemoteRound]
+	dials, accepted atomic.Int64
+	ready           chan net.Conn
+	closed          chan struct{}
+	closeOnce       sync.Once
+}
+
+const auditRemoteHost = "observe.invalid:8080"
+
+type auditRemoteAddr struct{}
+
+func (auditRemoteAddr) Network() string { return "pipe" }
+func (auditRemoteAddr) String() string  { return auditRemoteHost }
+
+func (f *auditRemoteFixture) Addr() net.Addr { return auditRemoteAddr{} }
+func (f *auditRemoteFixture) Close() error {
+	f.closeOnce.Do(func() { close(f.closed) })
+	return nil
+}
+func (f *auditRemoteFixture) Accept() (net.Conn, error) {
+	select {
+	case peer := <-f.ready:
+		f.accepted.Add(1)
+		return peer, nil
+	case <-f.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+// A fresh synchronous, full-duplex connection for each physical attempt.
+// Only the socket pair is simulated. net/http still writes, parses and
+// verifies both HTTP messages. Neither side has a route to the network.
+func (f *auditRemoteFixture) dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	f.dials.Add(1)
+	if network != "tcp" || addr != auditRemoteHost {
+		return nil, errors.New("address outside isolated HTTP fixture")
+	}
+	client, peer := net.Pipe()
+	select {
+	case f.ready <- peer:
+		return client, nil
+	case <-ctx.Done():
+	case <-f.closed:
+	}
+	_ = peer.Close()
+	_ = client.Close()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return nil, net.ErrClosed
+}
+
+func auditRemoteHash(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+func auditRemoteJSON(t *testing.T, v any) []byte {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal("synthetic fixture encoding", err)
+	}
+	return raw
+}
+
+func auditRemoteData(t *testing.T, target string, n int) *auditRemoteFixture {
+	f := &auditRemoteFixture{cpa: target == "cpa"}
+	limit := n
+	if n > auditRemoteLimit {
+		// Both endpoints must reject the advertised total on the first
+		// complete page. Serving a second one is a failed boundary test.
+		limit = 100
+	}
+	f.want = make([]auditRemoteWant, limit)
+	for start := 0; start < limit; start += 100 {
+		end := min(start+100, limit)
+		page := start/100 + 1
+		rows := make([]map[string]any, end-start)
+		for j := start; j < end; j++ {
+			num := strconv.Itoa(j + 1)
+			want := &f.want[j]
+			want.email = "member" + num + "@example.test"
+			if !f.cpa {
+				rows[j-start] = subRow(j + 1)
+				want.id = num
+				continue
+			}
+			row := cpaFile(j + 1)
+			row["updated_at"] = "2024-01-01T00:00:00Z"
+			rows[j-start] = row
+			want.id = "file-" + auditRemoteHash("cpa-file\x00another-tool-"+num+".json")
+			want.user = "fixture-user-" + num
+			want.quota = auditRemoteHash("openai\x00" + protocol.DefaultCodexClientID + "\x00" + want.user + "\x00shared-fixture")
+			body := auditRemoteJSON(t, whamBody(j+1))
+			want.usage = append([]byte(`{"status_code":200,"body":`), auditRemoteJSON(t, string(body))...)
+			want.usage = append(want.usage, `,"header":{"Date":["`...)
+		}
+		if f.cpa {
+			prefix := fmt.Sprintf(`{"page":%d,"page_size":100,"total":%d,"has_more":%t,"files":`, page, n, end < n)
+			p := append([]byte(prefix), auditRemoteJSON(t, rows)...)
+			f.pages = append(f.pages, append(p, `,"observed_at":"`...))
+		} else {
+			f.pages = append(f.pages, auditRemoteJSON(t, map[string]any{"code": 0, "data": map[string]any{"page_size": 100, "page": page, "total": n, "items": rows}}))
+		}
+	}
+	return f
+}
+
+// Parse and fully pin the current CPA forward envelope. A POST to this
+// endpoint transfers only a read instruction to the in-process fixture.
+// No handler opens a downstream connection or follows the URL in a body.
+func auditUsageIndex(data []byte) int {
+	const left = `{"auth_index":"index-`
+	const right = `","header":{"Accept":"application/json","Authorization":"Bearer $TOKEN$","Cache-Control":"no-cache","Chatgpt-Account-Id":"shared-fixture"},"method":"GET","url":"https://chatgpt.com/backend-api/wham/usage"}`
+	if len(data) <= len(left)+len(right) || !bytes.HasPrefix(data, []byte(left)) || !bytes.HasSuffix(data, []byte(right)) {
+		return -1
+	}
+	raw := data[len(left) : len(data)-len(right)]
+	i, err := strconv.Atoi(string(raw))
+	if err != nil || i < 1 || strconv.Itoa(i) != string(raw) {
+		return -1
+	}
+	return i - 1
+}
+
+func (f *auditRemoteFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s := f.round.Load()
+	active := s.active.Add(1)
+	defer s.active.Add(-1)
+	for old := s.peak.Load(); active > old; old = s.peak.Load() {
+		if s.peak.CompareAndSwap(old, active) {
+			break
+		}
+	}
+	reject := func() { s.errors.Add(1); w.WriteHeader(http.StatusBadRequest) }
+	one := func(key, value string) bool { v := r.Header.Values(key); return len(v) == 1 && v[0] == value }
+	valid := r.Host == auditRemoteHost && r.Proto == "HTTP/1.1" && one("Accept", "application/json") && r.Close && r.URL.RawPath == ""
+	if f.cpa {
+		valid = valid && one("Authorization", "Bearer "+auditRemoteKey) && len(r.Header.Values("X-Api-Key")) == 0 && one("Cache-Control", "no-cache")
+	} else {
+		valid = valid && one("X-Api-Key", scopedFixtureKey) && len(r.Header.Values("Authorization")) == 0 && one("Content-Type", "application/json")
+	}
+	if !valid {
+		reject()
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	write := func(p []byte) {
+		n, err := w.Write(p)
+		s.outbound.Add(int64(n))
+		if n != len(p) || err != nil {
+			s.errors.Add(1)
+		}
+	}
+	if r.Method == http.MethodGet && r.ContentLength == 0 {
+		page := int(s.pages.Add(1))
+		if page < 1 || page > len(f.pages) {
+			reject()
+			return
+		}
+		want := "/api/v1/admin/accounts?page=" + strconv.Itoa(page) + "&page_size=100&platform=openai&type=oauth"
+		if f.cpa {
+			want = "/v8/management/credentials?page_size=100&page=" + strconv.Itoa(page)
+		}
+		if r.RequestURI != want {
+			reject()
+			return
+		}
+		write(f.pages[page-1])
+		if f.cpa {
+			var suffix [40]byte
+			write(append(time.Now().UTC().AppendFormat(suffix[:0], time.RFC3339), '"', '}'))
+		}
+		return
+	}
+	if f.cpa && r.Method == http.MethodPost && r.RequestURI == "/v8/management/requests/api-call" && one("Content-Type", "application/json") {
+		data, err := io.ReadAll(io.LimitReader(r.Body, 1025))
+		s.inbound.Add(int64(len(data)))
+		idx := auditUsageIndex(data)
+		if err != nil || int64(len(data)) != r.ContentLength || idx < 0 || idx >= len(s.dates) || int(s.pages.Load()) != len(f.pages) {
+			s.writes.Add(1)
+			reject()
+			return
+		}
+		now := time.Now().UTC()
+		if !s.dates[idx].CompareAndSwap(0, now.Unix()) {
+			reject()
+			return
+		}
+		s.forwards.Add(1)
+		write(f.want[idx].usage)
+		var suffix [40]byte
+		write(append(now.AppendFormat(suffix[:0], http.TimeFormat), `"]}}`...))
+		return
+	}
+	s.writes.Add(1)
+	reject()
+}
+
+// No TCP listener, kernel tuning, retry shim or persistent connections.
+func (f *auditRemoteFixture) open(t *testing.T) Adapter {
+	f.ready = make(chan net.Conn)
+	f.closed = make(chan struct{})
+	srv := &http.Server{Handler: f}
+	stopped := make(chan error, 1)
+	go func() { stopped <- srv.Serve(f) }()
+	t.Cleanup(func() {
+		closeErr := srv.Close()
+		serveErr := <-stopped
+		if closeErr != nil || !errors.Is(serveErr, http.ErrServerClosed) {
+			t.Error("in-process HTTP fixture shutdown failed")
+		}
+	})
+	original := http.DefaultTransport
+	tr := original.(*http.Transport).Clone()
+	tr.Proxy = nil
+	tr.DialContext = f.dial
+	http.DefaultTransport = tr
+	t.Cleanup(func() { http.DefaultTransport = original; tr.CloseIdleConnections() })
+	base := "http://" + auditRemoteHost
+	var a Adapter
+	var err error
+	if f.cpa {
+		a, err = NewCPA(cpa.Config{BaseURL: base, APIKey: auditRemoteKey})
+	} else {
+		a, err = NewSub2API(sub2api.Config{BaseURL: base, APIKey: scopedFixtureKey}, sub2api.UploadOptions{GroupIDs: []int{1}})
+	}
+	if err != nil {
+		t.Fatal("fixture configuration", err)
+	}
+	return a
+}
+
+func (f *auditRemoteFixture) verify(t *testing.T, o Observation, s *auditRemoteRound, start, done time.Time) (span, oldest int64) {
+	if !o.Complete || o.IdentitiesRedacted == f.cpa || len(o.Records) != len(f.want) || o.ObservedAt.Before(start) || o.ObservedAt.After(done) || !done.Before(o.ObservedAt.Add(auditRemoteTTL)) {
+		t.Fatal("invalid completeness, population, timestamp or visibility")
+	}
+	low, high := o.Records[0].ObservedAt, o.Records[0].ObservedAt
+	for i := range o.Records {
+		got, want := &o.Records[i], &f.want[i]
+		stamp := got.ObservedAt
+		if stamp.Before(low) {
+			low = stamp
+		}
+		if stamp.After(high) {
+			high = stamp
+		}
+		if got.RemoteID != want.id || stamp.Before(start.Truncate(time.Second)) || stamp.After(done) || !done.Before(stamp.Add(auditRemoteTTL)) || got.CleanupProof != "" || got.Binding != "" {
+			t.Fatalf("row %d: identity, freshness or evidence mismatch", i+1)
+		}
+		if f.cpa {
+			window := func(w Window, bp int) bool {
+				return w.Status == "known" && w.RemainingBP == bp && w.Source == "cpa_codex_wham" && w.UpdatedAt.Equal(stamp) && w.ValidUntil.Equal(stamp.Add(auditRemoteTTL)) && done.Before(w.ValidUntil)
+			}
+			if !got.InScope || got.Email != want.email || got.UserID != want.user || got.AccountID != "shared-fixture" || got.Generation == "" || got.QuotaID != want.quota || got.Plan != "plus" || got.State != Normal || got.Reason != "current_upstream_authorized" || got.Source != "cpa_codex_wham" || got.UpstreamStatus != 200 || !stamp.Equal(time.Unix(s.dates[i].Load(), 0)) || !window(got.Short, 8000) || !window(got.Week, 2000) {
+				t.Fatalf("CPA row %d: unexpected identity, health, upstream time or quota", i+1)
+			}
+		} else {
+			account := got.Account
+			group := int64(1 + (i+1)%2)
+			unknown := Window{Status: "unknown", Source: "sub2_scoped_account"}
+			if got.InScope != (group == 1) || !stamp.Equal(o.ObservedAt) || got.State != Unknown || got.Reason != "scoped_grant_redacted" || got.Source != "sub2_scoped_account" || got.Email != "" || got.UserID != "" || got.AccountID != "" || got.Generation != "" || got.QuotaID != "" || got.UpstreamStatus != 0 || got.Short != unknown || got.Week != unknown || got.CleanupStatus != "unavailable" ||
+				account == nil || account.Name != want.email || account.Email != want.email || account.Status != "active" || len(account.GroupIDs) != 1 || account.GroupIDs[0] != group || account.Priority == nil || *account.Priority != 50 || account.Concurrency == nil || *account.Concurrency != 3 || account.Schedulable == nil || !*account.Schedulable || account.LoadFactor != nil {
+				t.Fatalf("Sub2API row %d: unexpected projection, scope or grant visibility", i+1)
+			}
+		}
+	}
+	return high.Sub(low).Nanoseconds(), done.Sub(low).Nanoseconds()
+}
+
+func TestAuditRemote(t *testing.T) {
+	n, samples := auditSize(t), auditSamples(t)
+	for _, target := range []string{"cpa", "sub2api"} {
+		name := "remote." + target
+		if !auditWant(name) {
+			continue
+		}
+		t.Run(target, func(t *testing.T) {
+			f := auditRemoteData(t, target, n)
+			reads, maxPeak := 0, 1
+			if f.cpa && n <= auditRemoteLimit {
+				reads, maxPeak = n, 4
+			}
+			total := len(f.pages) + reads
+			a := f.open(t)
+			stats := make([]auditRemoteRound, samples)
+			latency, spans, ages := make([]int64, samples), make([]int64, samples), make([]int64, samples)
+			peaks := make([]int64, samples)
+			for i := range stats {
+				stats[i].dates = make([]atomic.Int64, reads)
+			}
+			one := func(i int) int64 {
+				s := &stats[i]
+				f.round.Store(s)
+				start := time.Now()
+				o, err := a.Observe(t.Context())
+				done := time.Now()
+				latency[i] = done.Sub(start).Nanoseconds()
+				peaks[i] = s.peak.Load()
+				if f.dials.Load() != f.accepted.Load() || s.errors.Load() != 0 || s.writes.Load() != 0 || s.active.Load() != 0 || s.pages.Load() != int64(len(f.pages)) || s.forwards.Load() != int64(reads) || f.dials.Load() != int64((i+1)*total) || peaks[i] < 1 || peaks[i] > int64(maxPeak) {
+					t.Fatalf("sample %d: pages=%d forwards=%d invalid=%d writes=%d dials=%d accepted=%d peak=%d", i, s.pages.Load(), s.forwards.Load(), s.errors.Load(), s.writes.Load(), f.dials.Load(), f.accepted.Load(), peaks[i])
+				}
+				if n > auditRemoteLimit {
+					if !errors.Is(err, ErrIncomplete) || o.Complete || len(o.Records) != 0 {
+						t.Fatal("advertised total above 100000 must fail closed")
+					}
+				} else {
+					if err != nil {
+						t.Fatal("in-range observation failed", err)
+					}
+					spans[i], ages[i] = f.verify(t, o, s, start, done)
+				}
+				return s.outbound.Load()
+			}
+			outcome := "complete"
+			if n > auditRemoteLimit {
+				outcome = "ErrIncomplete"
+				for i := range samples {
+					one(i)
+				}
+			} else {
+				auditMeasure(t, name, n, one)
+			}
+			var incoming, outgoing, pages, usage, peak int64
+			for i := range stats {
+				s := &stats[i]
+				incoming += s.inbound.Load()
+				outgoing += s.outbound.Load()
+				pages += s.pages.Load()
+				usage += s.forwards.Load()
+				peak = max(peak, peaks[i])
+			}
+			report := map[string]any{"case": name, "target": target, "n": n, "samples": samples, "limit_rows": auditRemoteLimit,
+				"outcome": outcome, "requests": pages + usage, "list_requests": pages, "readonly_forwards": usage, "mutations": 0,
+				"request_body_bytes": incoming, "response_body_bytes": outgoing, "transport": "net.Pipe/http1.1",
+				"dials": f.dials.Load(), "accepted_connections": f.accepted.Load(),
+				"peak_concurrent": peak, "peak_by_sample": peaks, "observe_ns": latency}
+			if n <= auditRemoteLimit {
+				report["row_stamp_span_ns"], report["oldest_row_age_at_return_ns"] = spans, ages
+			} else {
+				fmt.Println("AUDITLIMIT", string(auditRemoteJSON(t, report)))
+			}
+			fmt.Println("AUDITHTTP", string(auditRemoteJSON(t, report)))
+		})
+	}
+}

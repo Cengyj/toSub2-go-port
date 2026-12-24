@@ -1,8 +1,9 @@
 import "../src/main.jsx";
 
-const stock = () => document.querySelector('section[aria-label="库存"]');
+const stock = () => document.querySelector('.accounts-section:not([hidden])');
+const ready = () => stock()?.getAttribute("aria-busy") === "false";
 const dialog = () => document.querySelector(".inventory-removal-dialog");
-const row = email => [...(stock()?.querySelectorAll("tbody tr") || [])].find(tr => tr.innerText.includes(email));
+const row = email => [...(stock()?.querySelectorAll('tbody tr[data-entry-type="credential"]') || [])].find(tr => tr.innerText.includes(email));
 const button = (scope, label) => [...(scope?.querySelectorAll("button") || [])].find(el => el.textContent.trim() === label);
 async function until(test, message) {
   for (let i = 0; i < 250; i++) {
@@ -23,7 +24,7 @@ async function click(getScope, label) {
 async function run() {
   const email = "remove-reload@example.test";
   const phase = window.parent.removalReloadPhase || 0;
-  await until(() => row("remove-spare@example.test"), "spare credential missing");
+  await until(() => ready() && row("remove-spare@example.test"), "spare credential missing");
   if (!phase) {
     await click(() => row(email), "删除");
     await click(dialog, "删除 1 条本地凭证");
@@ -41,7 +42,7 @@ async function run() {
     if (stillPresent) {
       await click(dialog, "重试本地删除（1 条）");
     }
-    await until(() => !dialog() && !row(email) && !button(stock(), "查看删除结果"), "confirmed deletion did not close and clear recovery");
+    await until(() => !dialog() && ready() && !row(email) && !button(stock(), "查看删除结果"), "confirmed deletion did not close and clear recovery");
     window.parent.removalReloadPhase = 2;
     location.reload();
     return;

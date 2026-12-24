@@ -1,0 +1,112 @@
+package console
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"tosub2-go-port/internal/privatefile"
+	"tosub2-go-port/internal/replenish"
+)
+
+// Number of skipped candidates in one recent run. Both copies are full.
+// There is no remote observation to add to the target status.
+func TestAuditRecent(t *testing.T) {
+	n := auditSize(t)
+	s := localReadConsole(t, 0, 0)
+	ctx := t.Context()
+	base := filepath.Join(s.cfg.OutputRoot, "inventory-control-v1", "cpa")
+	dir := filepath.Join(base, "runs")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Unix(1670000000, 241).UTC()
+	r := replenish.Run{Schema: 1, OperationID: "audit-last-wide", Target: "cpa", Action: "preview", At: at, FinishedAt: at.Add(time.Second), Code: "inventory_empty", CandidateSkips: make([]replenish.UploadResult, n)}
+	for i := range r.CandidateSkips {
+		r.CandidateSkips[i] = replenish.UploadResult{ID: fmt.Sprintf("%064x", i+1), State: "available", Code: "identity_conflict", Outcome: "not_sent"}
+	}
+	save := func(path string) {
+		data, err := json.Marshal(r)
+		if err != nil || len(data) > 32<<20 || privatefile.Write(ctx, path, data) != nil {
+			t.Fatal("fixture write")
+		}
+	}
+	journal := filepath.Join(dir, r.OperationID+".json")
+	save(journal)
+	save(filepath.Join(base, "last.json"))
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+	client := srv.Client()
+	client.Timeout = 2 * time.Minute
+	projected := os.Getenv("AUDIT_BATCH_READ") == "1"
+	var view replenish.Status
+	var validator string
+	var count304, requests int
+	read := func(conditional bool) int64 {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/inventory/targets/cpa", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Origin", srv.URL)
+		req.Header.Set("X-Console-Token", "synthetic-token")
+		if projected {
+			req.Header.Set("X-Inventory-Validate", "1")
+			if conditional && validator != "" {
+				req.Header.Set("If-None-Match", validator)
+			}
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(resp.Body)
+		if resp.Body.Close() != nil || err != nil || resp.Header.Get("Cache-Control") != "no-store" {
+			t.Fatal("response boundary")
+		}
+		requests++
+		if resp.StatusCode == http.StatusNotModified {
+			if !conditional || !projected || validator == "" || resp.Header.Get("ETag") != validator || len(data) != 0 {
+				t.Fatal("unverified reuse")
+			}
+			count304++
+		} else {
+			view = replenish.Status{}
+			if resp.StatusCode != 200 || json.Unmarshal(data, &view) != nil {
+				t.Fatal("invalid status", resp.StatusCode)
+			}
+			validator = resp.Header.Get("ETag")
+			if projected && (len(data) == 0 || data[len(data)-1] != '\n' || validator != fmt.Sprintf(`"%x"`, sha256.Sum256(data[:len(data)-1]))) {
+				t.Fatal("tag does not describe client representation")
+			}
+		}
+		v := view.LastRun
+		if view.Running || view.Observation != nil || v == nil || v.OperationID != r.OperationID || v.Target != r.Target || !v.FinishedAt.Equal(r.FinishedAt) || !slices.Equal(v.CandidateSkips, r.CandidateSkips) {
+			t.Fatal("stale or truncated status")
+		}
+		return int64(len(data))
+	}
+	first := read(false)
+	auditMeasure(t, "recent.open", n, func(int) int64 { return read(false) })
+	auditMeasure(t, "recent.stable", n, func(int) int64 { return read(true) })
+	if projected && auditWant("recent.stable") && count304 != auditSamples(t) {
+		t.Fatal("stable response changed")
+	}
+	// Publish only the authoritative copy. Preserve the completion, the
+	// encoded length and the operation ID while changing one inner row.
+	r.CandidateSkips[n/2].ID = fmt.Sprintf("%064x", n+1)
+	save(journal)
+	changed := read(true)
+	if changed == 0 {
+		t.Fatal("journal replacement hidden by stale last.json")
+	}
+	data, _ := json.Marshal(map[string]any{"initial": first, "changed": changed, "status304": count304, "requests": requests, "observations": 0})
+	fmt.Println("AUDITHTTP", string(data))
+}

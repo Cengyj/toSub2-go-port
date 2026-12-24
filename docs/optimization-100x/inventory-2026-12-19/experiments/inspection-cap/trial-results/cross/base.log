@@ -1,0 +1,10 @@
+=== RUN   TestAuditInspectionCross
+=== RUN   TestAuditInspectionCross/cpa
+INDEX {"case":"subprocess-and-normalization","result":"pass","target":"cpa"}
+=== RUN   TestAuditInspectionCross/sub2api
+INDEX {"case":"subprocess-and-normalization","result":"pass","target":"sub2api"}
+--- PASS: TestAuditInspectionCross (0.31s)
+    --- PASS: TestAuditInspectionCross/cpa (0.16s)
+    --- PASS: TestAuditInspectionCross/sub2api (0.15s)
+PASS
+ok  	tosub2-go-port/internal/replenish	0.680s

@@ -1,0 +1,226 @@
+{
+  "binaries": {
+    "after": "57617d7aa787e719faccae336c5f473ea967edcbf308735c02949224e563a794",
+    "before": "047f8382e21c68f19aafb87a00511e2d9289822e4adc5d6225228111c9b7dc83"
+  },
+  "probeSources": {
+    "common": "ccad361e87c54a5a475e6c69285af24a06ebafc17c48c8177d1f1111884302c9",
+    "derived": "47091b55026dd3c02ba49e13b75a1fb92a8fdf770be550549a6e15eaf144b13d",
+    "fixture": "165db2f641089bb19fbf7b1215a35735c7577638ad5ecb69e90f68146a85dbf0"
+  },
+  "responses": 2597,
+  "results": [
+    {
+      "batchProjectionItems": 100,
+      "comparableSHA256": {
+        "api": "d558b57a625cf104ab326377415366395ecfc6efcd9ab0608fa3dc67b9776af1",
+        "flow": "e9575047742d5e396f83dacf82ba1eba20b593679b7c52991b886a4cc808e719"
+      },
+      "fullPerItemComparisons": 100,
+      "negativeChecks": [
+        "middle page row",
+        "seed revision type",
+        "lastRun identity",
+        "observation basis",
+        "numbered timestamp",
+        "merged ordering",
+        "prior observation time",
+        "batch state",
+        "batch order",
+        "missing history row",
+        "duplicate JSON member"
+      ],
+      "size": 100,
+      "stableBodies": {
+        "api": {
+          "sameRawBody": 22,
+          "stableBodyPairs": 22
+        },
+        "flow": {
+          "sameRawBody": 33,
+          "stableBodyPairs": 33
+        },
+        "fullDetail": {
+          "sameRawBody": 100,
+          "stableBodyPairs": 100
+        }
+      },
+      "traces": {
+        "after-api": {
+          "forbidden": 0,
+          "observations": 0,
+          "responseBytes": {
+            "http.first": 30140,
+            "http.history": 10574,
+            "http.lookup": 2962,
+            "http.manual": 270,
+            "http.read": 45632,
+            "http.recheck": 33812,
+            "http.target": 1956,
+            "warm": 20357
+          },
+          "responses": 25,
+          "seed": "dfae5be2dec7b761b1aa42c4635018c645951b2c07301ae34d55b153c4ca9cb5",
+          "traceSHA256": "9d6ab7594ade1b26e04d391ba606a1e7714e2cac7efd58634001b9e25249c7b8"
+        },
+        "after-detail": {
+          "forbidden": 0,
+          "observations": 0,
+          "responseBytes": {
+            "http.recheck": 81424,
+            "warm": 15070
+          },
+          "responses": 101,
+          "seed": "184a43f05a8d7f324f228eb53bae3e57b91f51490cfbee2c316810e9c1a0343b",
+          "traceSHA256": "12ec529b0a6635f4c69e3e9150574a38bb01e58233908a8b30f5a9bb5d6cbccb"
+        },
+        "after-flow": {
+          "forbidden": 0,
+          "observations": 10,
+          "responseBytes": {
+            "http.workflow": 378933,
+            "warm": 20357
+          },
+          "responses": 72,
+          "seed": "dfae5be2dec7b761b1aa42c4635018c645951b2c07301ae34d55b153c4ca9cb5",
+          "traceSHA256": "6642ce7d31868ffe82cdd422f46c3dd48e2a6c7b39c9ffbb52b91cae1485a8cd"
+        },
+        "before-api": {
+          "forbidden": 0,
+          "observations": 0,
+          "responseBytes": {
+            "http.first": 30140,
+            "http.history": 10574,
+            "http.lookup": 2962,
+            "http.manual": 1956,
+            "http.read": 45632,
+            "http.recheck": 81424,
+            "http.target": 1956,
+            "warm": 20357
+          },
+          "responses": 124,
+          "seed": "dfae5be2dec7b761b1aa42c4635018c645951b2c07301ae34d55b153c4ca9cb5",
+          "traceSHA256": "7779d538956d55c49db52d241ddd17d34c291b143b2db242a0a0e55689ec8bea"
+        },
+        "before-flow": {
+          "forbidden": 0,
+          "observations": 10,
+          "responseBytes": {
+            "http.workflow": 378960,
+            "warm": 20357
+          },
+          "responses": 72,
+          "seed": "dfae5be2dec7b761b1aa42c4635018c645951b2c07301ae34d55b153c4ca9cb5",
+          "traceSHA256": "3ea2e9e22408f0e7f52d80efb46236c81472487bfc5f3d6d48670b7700613a79"
+        }
+      }
+    },
+    {
+      "batchProjectionItems": 1000,
+      "comparableSHA256": {
+        "api": "81ab3754d3ece3b2091678cb8bf7fced329d167ed627c172f918a163392b6c5a",
+        "flow": "5d453f3d4b9bc231309a2b932a123334e9b7d335d7e6016e8a90ffdeb955b924"
+      },
+      "fullPerItemComparisons": 1000,
+      "negativeChecks": [
+        "middle page row",
+        "seed revision type",
+        "lastRun identity",
+        "observation basis",
+        "numbered timestamp",
+        "merged ordering",
+        "prior observation time",
+        "batch state",
+        "batch order",
+        "missing history row",
+        "duplicate JSON member"
+      ],
+      "size": 1000,
+      "stableBodies": {
+        "api": {
+          "sameRawBody": 22,
+          "stableBodyPairs": 22
+        },
+        "flow": {
+          "sameRawBody": 33,
+          "stableBodyPairs": 33
+        },
+        "fullDetail": {
+          "sameRawBody": 1000,
+          "stableBodyPairs": 1000
+        }
+      },
+      "traces": {
+        "after-api": {
+          "forbidden": 0,
+          "observations": 0,
+          "responseBytes": {
+            "http.first": 30144,
+            "http.history": 10576,
+            "http.lookup": 2976,
+            "http.manual": 270,
+            "http.read": 45652,
+            "http.recheck": 338120,
+            "http.target": 1956,
+            "warm": 20360
+          },
+          "responses": 34,
+          "seed": "61d9d11b5736bdb86fa2dcb40b1b394c47999b09b49cb02f96bb3c30578865dc",
+          "traceSHA256": "1d5d6a5fbebf856302cde499074594bf4e662608eb57833a40a62bede08753b8"
+        },
+        "after-detail": {
+          "forbidden": 0,
+          "observations": 0,
+          "responseBytes": {
+            "http.recheck": 814520,
+            "warm": 15072
+          },
+          "responses": 1001,
+          "seed": "177e0307229053f9aa2a3c84815736bef8327c70df72fe54bacdf071ce52ccbd",
+          "traceSHA256": "75dd212e3045381c7b0edbb6da2af90b960450f81e8ce58646c27f494f8b16e6"
+        },
+        "after-flow": {
+          "forbidden": 0,
+          "observations": 10,
+          "responseBytes": {
+            "http.workflow": 379136,
+            "warm": 20360
+          },
+          "responses": 72,
+          "seed": "61d9d11b5736bdb86fa2dcb40b1b394c47999b09b49cb02f96bb3c30578865dc",
+          "traceSHA256": "6265ef130afdfe9b61b748c417d4bb335738b0ec56b932c8dce4c0742f037087"
+        },
+        "before-api": {
+          "forbidden": 0,
+          "observations": 0,
+          "responseBytes": {
+            "http.first": 30144,
+            "http.history": 10576,
+            "http.lookup": 2976,
+            "http.manual": 1956,
+            "http.read": 45652,
+            "http.recheck": 814520,
+            "http.target": 1956,
+            "warm": 20360
+          },
+          "responses": 1024,
+          "seed": "61d9d11b5736bdb86fa2dcb40b1b394c47999b09b49cb02f96bb3c30578865dc",
+          "traceSHA256": "4befe42f7e32879720099f0426577b6279e1d0438db77be0fda11d56526bfbc9"
+        },
+        "before-flow": {
+          "forbidden": 0,
+          "observations": 10,
+          "responseBytes": {
+            "http.workflow": 379145,
+            "warm": 20360
+          },
+          "responses": 72,
+          "seed": "61d9d11b5736bdb86fa2dcb40b1b394c47999b09b49cb02f96bb3c30578865dc",
+          "traceSHA256": "d41d0094a358fca39aae1c2a404a3519eabbaf46d3d0d23c394de77b47ca2910"
+        }
+      }
+    }
+  ],
+  "type": "untimed-http-semantics",
+  "verifierSHA256": "f7ef2d3e65482f9b74d9ffdf2f11bd351f3e8b0e3ac0fdfaa378478bff36c17b"
+}

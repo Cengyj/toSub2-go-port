@@ -20,7 +20,7 @@ import (
 // These are command inputs, not a copy of the row presentation schema. In
 // particular, false flags and the operation generation must survive compaction.
 var compactSelectionFields = []string{
-	"id", "email", "createdAt", "lastOperationAt", "attempt", "authorizationMethod", "status", "operationStatus",
+	"id", "email", "createdAt", "lastOperationAt", "attempt", "authorizationMethod", "loginMode", "status", "operationStatus",
 	"canResume", "canDownload", "canRegenerate", "canRetry", "canForceRelogin", "canSetupTotp", "canResetTotp", "canAddPassword", "canCompleteTotp",
 	"totpExportBlocked", "totpRecoveryPending", "totpCredentialInvalidated", "totpCompletionPending", "totpWorkflowStatus",
 }
@@ -103,7 +103,7 @@ func TestAccountSelectionCompactPreservesDefaultContractAndCompleteRows(t *testi
 			"password": privateValues[0], "totpSecret": privateValues[1], "proxyUrl": "http://user:" + privateValues[2] + "@proxy.example.test:8080",
 			"mailApiUrl": "https://mail.example.test/?token=" + privateValues[3],
 		}},
-		{ID: "bps", Email: "bps@example.test", ImportOnly: true, Input: map[string]any{"authorizationMethod": "bps"}},
+		{ID: "explicit", Email: "explicit@example.test", ImportOnly: true, Input: map[string]any{"authorizationMethod": "chatgpt"}},
 		{ID: "saved", Email: "saved@example.test", ImportOnly: true},
 		{ID: "queued", Email: "queued@example.test"},
 		{ID: "canceled", Email: "canceled@example.test"},
@@ -137,7 +137,10 @@ func TestAccountSelectionCompactPreservesDefaultContractAndCompleteRows(t *testi
 	if len(accountSelectionRows(t, compact, "jobs")) != 2 || len(index) != 7 {
 		t.Fatal("page size changed the complete selection index")
 	}
-	if index["plain"]["canAddPassword"] != true || index["plain"]["canSetupTotp"] != true || index["private"]["canResetTotp"] != true || index["saved"]["canRegenerate"] != true || index["canceled"]["canRetry"] != true || index["bps"]["authorizationMethod"] != "bps" || index["queued"]["canForceRelogin"] != false || index["workflow"]["totpWorkflowStatus"] != "pending" || index["workflow"]["totpExportBlocked"] != true {
+	if index["private"]["loginMode"] != "password" || index["plain"]["loginMode"] != "email_otp" {
+		t.Fatal("cross-page confirmation lost the public saved login mode")
+	}
+	if index["plain"]["canAddPassword"] != true || index["plain"]["canSetupTotp"] != true || index["private"]["canResetTotp"] != true || index["saved"]["canRegenerate"] != true || index["canceled"]["canRetry"] != true || index["explicit"]["authorizationMethod"] != "chatgpt" || index["queued"]["canForceRelogin"] != false || index["workflow"]["totpWorkflowStatus"] != "pending" || index["workflow"]["totpExportBlocked"] != true {
 		t.Fatal("fixture did not retain the distinct final command capabilities")
 	}
 	// Every default selection item still has the complete existing row contract

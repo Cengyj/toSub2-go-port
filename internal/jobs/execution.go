@@ -15,6 +15,7 @@ type executionAttempt struct {
 	ctx             context.Context
 	cancel          context.CancelFunc
 	credentialEdits map[string]any
+	finalizing      bool
 }
 
 func (a *executionAttempt) canceled() bool {
@@ -110,8 +111,11 @@ func (m *Manager) schedule() {
 }
 func (m *Manager) nextRunnableLocked() int {
 	for i, job := range m.pending {
+		if m.autoRepairPauses > 0 && (isAutomaticRepair(job) || job.Automation.ChildID != "") {
+			continue
+		}
 		if lease := m.accountQueries[emailKey(job.Email)]; lease != nil {
-			lease.cancel()
+			lease.cancelQuery()
 			continue
 		}
 		if m.deleting[emailKey(job.Email)] || m.importing[emailKey(job.Email)] {
@@ -123,18 +127,61 @@ func (m *Manager) nextRunnableLocked() int {
 	}
 	return -1
 }
+
+// SetAutoRepairGuard installs an additional admission veto. The lease spans
+// the runner and its final local commit, even if cancellation arrives early.
+func (m *Manager) SetAutoRepairGuard(guard func(context.Context, string) (func(), error)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.autoRepairGuard = guard
+}
+
 func (m *Manager) run(ctx context.Context, cancel context.CancelFunc, job *Job) {
 	defer m.wg.Done()
+	attemptID := job.ID
+	var rejectedRevision string
+	restartAfterCleanup := false
+	// Keep the execution and email reservation through guard/context cleanup.
+	// A terminal status alone cannot prove that this attempt has released all
+	// authority, or permit a second operation to reuse the account yet.
+	defer func() { m.finishExecutionAttempt(attemptID, restartAfterCleanup, rejectedRevision) }()
 	// Each attempt owns its context even when it finishes normally. Release
 	// descendants and AfterFunc callbacks after final status classification,
 	// so cleanup cannot turn a successful or failed action into a cancellation.
 	defer cancel()
+	var guardErr error
+	if job.Automation.ChildID != "" {
+		var release func()
+		release, guardErr = m.acquireAutomaticChildGuard(ctx, job.Automation)
+		if release != nil {
+			defer release()
+		}
+	} else if isAutomaticRepair(job) {
+		var release func()
+		release, guardErr = m.acquireAutomaticRepairGuard(ctx, job)
+		if release != nil {
+			defer release()
+		}
+	}
 	m.mu.Lock()
 	runner := m.runner
-	if current := m.jobs[job.ID]; isAutomaticRepair(current) {
-		if reason := m.autoRepairSkipReasonLocked(current); reason != "" && ctx.Err() == nil {
-			delete(m.active, current.ID)
-			delete(m.emailUse, emailKey(current.Email))
+	// A newer record may arrive during the external guard. Recheck only
+	// automatic work, preserving manual operations on explicit job IDs.
+	if current := m.jobs[job.ID]; current != nil && ctx.Err() == nil && (current.Automation.ChildID != "" || isAutomaticRepair(current)) {
+		var reason string
+		switch {
+		case current.Automation.ChildID != "" && guardErr != nil:
+			reason = "统一号池任务的策略或执行阶段已失效，未开始登录"
+		case m.findByEmailLocked(current.Email) != current:
+			reason = "同邮箱已有更新的账号记录，已跳过旧记录的自动任务"
+		case isAutomaticRepair(current):
+			reason = m.autoRepairSkipReasonLocked(current)
+			if reason == "" && guardErr != nil {
+				reason = "自动任务冲突或配置未能确认，已阻止排队任务启动"
+			}
+		}
+		if reason != "" {
+			m.active[current.ID].finalizing = true
 			if current.Attempts > 0 {
 				current.Attempts--
 			}
@@ -155,9 +202,8 @@ func (m *Manager) run(ctx context.Context, cancel context.CancelFunc, job *Job) 
 	// at cancellation or return, before a later operation can reuse this job ID.
 	// Guard the lifetime with the same mutex as terminal state and admission.
 	attemptDone := false
-	attemptID := job.ID
 	err := ctx.Err()
-	if err == nil || !isAutomaticRepair(job) {
+	if err == nil || !isAutomaticRepair(job) && job.Automation.ChildID == "" {
 		err = invokeRunner(runner, ctx, job, func(e JobEvent) {
 			m.mu.Lock()
 			defer m.mu.Unlock()
@@ -195,17 +241,22 @@ func (m *Manager) run(ctx context.Context, cancel context.CancelFunc, job *Job) 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	attemptDone = true
+	// Only this attempt still has the frozen remote revision. Never infer
+	// rejection from a restored status or a display error after a crash.
+	rejectedRevision = rejectedSub2RepairRevision(job, err)
 	job = m.jobs[job.ID]
+	m.active[job.ID].finalizing = true
 	credentialEditErr := m.applyDeferredCredentialEditsLocked(job, m.active[job.ID])
-	delete(m.active, job.ID)
-	if job.Email != "" {
-		delete(m.emailUse, emailKey(job.Email))
-	}
 	now := time.Now().UTC()
 	job.UpdatedAt = now
 	job.FinishedAt = &now
-	restart := m.restart[job.ID] && !errors.Is(err, ErrRunnerPanic) && credentialEditErr == nil
-	delete(m.restart, job.ID)
+	restartAfterCleanup = m.restart[job.ID] && !errors.Is(err, ErrRunnerPanic) && credentialEditErr == nil && !m.closing && m.rootCtx.Err() == nil
+	// An automatic child's outcome must become independently durable before
+	// a credential edit replaces this Job with a new manual operation. Delay
+	// that replacement until the old policy lease has also been released.
+	if !restartAfterCleanup {
+		delete(m.restart, job.ID)
+	}
 	if job.TOTPRecoveryPending || job.TOTPCredentialInvalidated {
 		job.Status, job.Error = StatusFailed, totpRecoveryDiagnostic(job, err)
 		job.Prompt = "2FA 重置未完成，需要手动核实；不会自动重试移除或退出"
@@ -219,17 +270,6 @@ func (m *Manager) run(ctx context.Context, cancel context.CancelFunc, job *Job) 
 	} else if m.closing || m.rootCtx.Err() != nil {
 		job.Status = "interrupted"
 		job.Error = "服务关闭，任务已中断，请重新选择要执行的操作"
-	} else if restart {
-		job.Status = StatusQueued
-		job.Operation = "full"
-		initializeTOTPWorkflow(job, nil)
-		job.LastOperationType, job.LastOperationAt = "reauthorize", now
-		job.Stage = "queued"
-		job.Prompt = "账号资料已更新，正在重新建立登录会话"
-		job.QueuedAt = now
-		job.FinishedAt = nil
-		job.Error = ""
-		m.pending = append(m.pending, job)
 	} else if ctx.Err() != nil {
 		// Only cancellation of this job's context is a task cancellation.
 		// Browser/provider subcontexts have their own deadlines and cleanup;
@@ -281,9 +321,6 @@ func (m *Manager) run(ctx context.Context, cancel context.CancelFunc, job *Job) 
 	// Keep the action outcome separate from retained authorization results.
 	job.OperationStatus, job.OperationError = "succeeded", ""
 	switch {
-	case restart:
-		beginOperationState(job)
-		job.Prompt = "账号资料已更新，正在重新建立登录会话"
 	case job.TOTPRecoveryPending || job.TOTPCredentialInvalidated:
 		job.OperationStatus, job.OperationError = "failed", job.Error
 	case m.closing || m.rootCtx.Err() != nil:
@@ -297,6 +334,9 @@ func (m *Manager) run(ctx context.Context, cancel context.CancelFunc, job *Job) 
 			job.Error = job.TOTPWorkflowError
 		}
 	}
+	if restartAfterCleanup && job.Automation.ChildID != "" {
+		job.OperationStatus = "superseded"
+	}
 	if job.OperationStatus == "succeeded" {
 		job.Error = ""
 		job.Prompt = operationCompletionPrompt(job)
@@ -304,6 +344,11 @@ func (m *Manager) run(ctx context.Context, cancel context.CancelFunc, job *Job) 
 		job.Prompt = job.OperationError
 	}
 	if isAutomaticRepair(job) && !m.deleting[emailKey(job.Email)] && (job.OperationStatus == "canceled" || job.OperationStatus == "interrupted") {
+		if isSub2RepairChild(job) {
+			// Cancellation during the worker's policy guard can prevent the
+			// runner (including its normal upload finalizer) from starting.
+			interruptReloginUpload(job, "自动重登已中断，未确认的上传不会自动重试")
+		}
 		clearAutoRepairTargets(job)
 	}
 	if pendingRefresh := m.pendingRefreshOperation(job); pendingRefresh != "" && err != nil {
@@ -330,20 +375,67 @@ func (m *Manager) run(ctx context.Context, cancel context.CancelFunc, job *Job) 
 	} else {
 		// The observed operation result remains true. A failed local commit
 		// must neither announce a durable completion nor replay remote work.
+		rejectedRevision = ""
 		appendCredentialWarning(job, "TASK_RESULT_PERSISTENCE: 本次操作结果已在内存保留，但元数据持久保存尚未确认；请修复存储，不要重复远端操作")
-		if restart {
-			// Credential cleanup may have succeeded, but the replacement
-			// operation has not been reliably admitted. Never let the queue
-			// replay authentication after this final metadata commit failed.
-			m.removePendingLocked(job.ID)
-			job.Status, job.OperationStatus, job.Stage = StatusFailed, "interrupted", "restart_blocked"
+		if restartAfterCleanup {
+			restartAfterCleanup = false
+			delete(m.restart, job.ID)
+			job.Status, job.Stage = StatusFailed, "restart_blocked"
 			job.RecoveryPaused, job.QueuedAt, job.FinishedAt = true, time.Time{}, &now
 			job.Error, job.OperationError, job.Prompt = job.LastError, job.LastError, job.LastError
+			if job.Automation.ChildID == "" {
+				job.OperationStatus = "interrupted"
+			}
 		}
 	}
 	select {
 	case m.wake <- struct{}{}:
 	default:
+	}
+}
+
+// finishExecutionAttempt runs after runner/guard cleanup and context
+// cancellation. Only this boundary may publish the independent child receipt
+// and admit a requested replacement operation.
+func (m *Manager) finishExecutionAttempt(id string, restartAfterCleanup bool, rejectedRevision string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	defer m.wakeScheduler()
+	delete(m.active, id)
+	restartAfterCleanup = restartAfterCleanup && m.restart[id]
+	delete(m.restart, id)
+	job := m.jobs[id]
+	if job == nil {
+		return
+	}
+	delete(m.emailUse, emailKey(job.Email))
+	if err := m.archiveChildOutcomeLocked(job, rejectedRevision); err != nil {
+		if restartAfterCleanup {
+			appendCredentialWarning(job, "AUTOMATIC_CHILD_RECEIPT: 原自动任务回执尚未可靠保存，已保留本次结果；请确认后重新发起登录")
+		}
+		return
+	}
+	if !restartAfterCleanup || m.closing || m.rootCtx.Err() != nil || m.deleting[emailKey(job.Email)] {
+		return
+	}
+	if job.Automation.ChildID != "" && !m.projectAutomaticChildLocked(job).Settled {
+		// Saving a new password is not authority to replace an unfinished
+		// grant or forget an unknown upload. Keep its original operation ID
+		// and recovery markers available to the explicit completion route.
+		appendCredentialWarning(job, "AUTOMATIC_CHILD_RECOVERY: 新资料已保存，但原自动任务仍有待核实结果；已保留恢复证据，未自动开始新登录")
+		return
+	}
+	before := cloneJob(job)
+	now := time.Now().UTC()
+	clearAuthenticationInputCandidates(job)
+	job.Status, job.Operation = StatusQueued, "full"
+	initializeTOTPWorkflow(job, nil)
+	beginOperationState(job)
+	job.LastOperationType, job.LastOperationAt = "reauthorize", now
+	job.QueuedAt, job.UpdatedAt = now, now
+	job.Prompt = "账号资料已更新，正在重新建立登录会话"
+	if err := m.commitAdmissionLocked(job, before, JobEvent{JobID: id, Status: StatusQueued, Stage: "queued", Prompt: job.Prompt, At: now}); err != nil {
+		appendCredentialWarning(job, "TASK_RESTART_PERSISTENCE: 新登录未可靠入队，已保留原自动任务结果；请检查存储后重新发起")
 	}
 }
 

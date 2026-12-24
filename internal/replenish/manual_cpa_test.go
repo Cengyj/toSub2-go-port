@@ -1,6 +1,7 @@
 package replenish
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"tosub2-go-port/internal/cpa"
+	"tosub2-go-port/internal/inventory"
 	remote "tosub2-go-port/internal/inventoryremote"
 )
 
@@ -43,6 +45,10 @@ func TestManualUploadCPAProtocol(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"page": 1, "page_size": 100, "total": len(rows), "has_more": false, "observed_at": time.Now().UTC(), "files": rows})
 		case "GET " + credentials + "/download":
+			if r.URL.Query().Get("name") == items[0].Email+".json" {
+				_ = json.NewEncoder(w).Encode(map[string]string{"note": "other-upload"})
+				return
+			}
 			if filename == "" || r.URL.Query().Get("name") != filename {
 				w.WriteHeader(http.StatusNotFound)
 				_ = json.NewEncoder(w).Encode(map[string]string{"error": "file not found"})
@@ -55,8 +61,8 @@ func TestManualUploadCPAProtocol(t *testing.T) {
 			name := r.URL.Query().Get("name")
 			err := json.NewDecoder(r.Body).Decode(&body)
 			note, _ := body["note"].(string)
-			if writes != 1 || err != nil || !strings.HasPrefix(name, "tosub2-stock-") ||
-				name != note+".json" || body["email"] != selected.Email || body["chatgpt_user_id"] != selected.UserID || body["account_id"] != selected.Workspace {
+			if err != nil || !strings.HasPrefix(note, "tosub2-stock-") || stored != nil && stored["note"] == note ||
+				name != selected.Email+".json" || body["email"] != selected.Email || body["chatgpt_user_id"] != selected.UserID || body["account_id"] != selected.Workspace {
 				t.Error("unexpected CPA upload or binding")
 				w.WriteHeader(http.StatusBadRequest)
 				return
@@ -90,11 +96,43 @@ func TestManualUploadCPAProtocol(t *testing.T) {
 	}
 	x.p.Enabled, x.p.CountEnabled, x.p.QuotaEnabled = false, false, false
 	saveSource(t, x, SourceProject)
-	r := x.manual(t, "cpa", newID(), selections(selected))
+	probes := map[string]int{}
+	x.svc.deps.Quality = func(_ context.Context, item inventory.Item, _ map[string]any, validate func() error, record func(string) error) (func() error, error) {
+		if err := validate(); err != nil {
+			return nil, err
+		}
+		if err := record("quality_probe_started"); err != nil {
+			return nil, err
+		}
+		probes[item.ID]++
+		return validate, record("quality_probe_passed")
+	}
+	r := x.manual(t, "cpa", newID(), selections(items...))
 	mu.Lock()
-	defer mu.Unlock()
-	if writes != 1 || quotaReads != 1 || r.Accepted != 1 || r.Code != "manual_upload_complete" || r.Results[0].State != "verified" ||
+	if probes[items[0].ID] != 0 || probes[selected.ID] != 1 || r.Results[0].Code != cpaFilenameConflict || r.Results[0].Outcome != "not_sent" ||
+		writes != 1 || quotaReads != 1 || r.Dispatched != 1 || r.Accepted != 1 || r.Code != "manual_upload_partial" || r.Results[1].State != "verified" ||
 		r.Observation.Normal != 1 || r.Observation.Percent != 20 {
 		t.Fatal("CPA confirmation", r, writes, quotaReads)
+	}
+	mu.Unlock()
+	repeat := func() Run {
+		item, err := x.repo.Get(t.Context(), selected.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return x.manual(t, "cpa", newID(), selections(item))
+	}
+	r = repeat()
+	if r.Accepted != 1 || r.Results[0].RemoteID != selected.Email+".json" || r.Results[0].State != "verified" {
+		t.Fatal("same-file repeat was not confirmed", r.Code, r.Results)
+	}
+	mu.Lock()
+	stored["refresh_token"] = "different-grant"
+	mu.Unlock()
+	r = repeat()
+	mu.Lock()
+	defer mu.Unlock()
+	if probes[selected.ID] != 2 || writes != 2 || r.Dispatched != 0 || r.Accepted != 0 || r.Results[0].Code != cpaFilenameConflict {
+		t.Fatal("upload replaced different material at the same name", r.Code, r.Results)
 	}
 }

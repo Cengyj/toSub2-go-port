@@ -1,0 +1,73 @@
+package jobs
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"testing"
+	"time"
+
+	"tosub2-go-port/internal/credentials"
+	"tosub2-go-port/internal/store"
+)
+
+// TestAuditRestore exercises the real aggregate metadata reader, credential
+// and private result guards, synchronous rewrite, and post-commit cleanup.
+// A new idle manager shares only the disk left by the previous clean restart.
+// There are no credentials, private artifacts, background jobs or network calls.
+func TestAuditRestore(t *testing.T) {
+	n := auditSize(t)
+	disk, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	const name = "job-meta.json"
+	seed := func() error {
+		m := NewManager(ctx, 1, disk, nil)
+		defer m.cancel()
+		when := time.Unix(1700000000, 0).UTC()
+		for i := range n {
+			id := fmt.Sprintf("restore-%06d", i)
+			m.jobs[id] = &Job{ID: id, Email: id + "@example.test", Status: StatusImported, Stage: StatusImported,
+				LastOperationType: "account_import", AuthorizationMethod: AuthorizationMethodChatGPT,
+				CreatedAt: when, UpdatedAt: when, LastOperationAt: when, LoginMode: "email_otp"}
+		}
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.persistLocked()
+	}
+	if err := seed(); err != nil {
+		if errors.Is(err, store.ErrJSONTooLarge) {
+			if _, statErr := os.Stat(disk.Path(name)); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatal("oversized seed unexpectedly published")
+			}
+			fmt.Printf("AUDITLIMIT {\"case\":\"jobs.restore\",\"size\":%d,\"limit_bytes\":%d,\"stage\":\"seed\"}\n", n, MetadataJSONLimit)
+			return
+		}
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(disk.Path(name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("aggregate bytes=%d per job=%.2f", fi.Size(), float64(fi.Size())/float64(n))
+	auditMeasure(t, "jobs.restore", n, func(int) int64 {
+		m := NewManager(ctx, 1, disk, nil)
+		defer m.cancel()
+		m.SetCredentialStore(credentials.NewMemoryStore())
+		if err := m.Restore(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if len(m.jobs) != n || len(m.pending) != 0 || len(m.active) != 0 || m.restorePending || m.lastPersistError != nil {
+			t.Fatal("restore did not publish the complete idle generation")
+		}
+		for _, id := range []string{"restore-000000", fmt.Sprintf("restore-%06d", n-1)} {
+			j := m.jobs[id]
+			if j == nil || j.Email != id+"@example.test" || j.Status != StatusImported || j.TOTPRecoveryPending {
+				t.Fatal("restored identity or eligibility changed")
+			}
+		}
+		return 0
+	})
+}

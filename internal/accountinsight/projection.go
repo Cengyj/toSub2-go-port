@@ -2,6 +2,7 @@ package accountinsight
 
 import (
 	"sort"
+	"strings"
 	"time"
 	"tosub2-go-port/internal/protocol"
 )
@@ -9,26 +10,64 @@ import (
 // Snapshots takes one account inventory per page rather than rescanning every
 // account and export for each visible row. It never acquires a grant.
 func (s *Service) Snapshots(ids []string) (map[string]Snapshot, uint64) {
-	accounts := accountMap(s.provider.Accounts())
+	out, revision, _ := s.SnapshotsWithError(ids)
+	return out, revision
+}
+
+func (s *Service) SnapshotsWithError(ids []string) (map[string]Snapshot, uint64, error) {
+	accounts, err := s.selectedAccounts(ids)
+	automatic := s.automaticSelections(accounts)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := make(map[string]Snapshot, len(ids))
 	for _, id := range ids {
-		if a, ok := accounts[id]; ok {
-			out[id] = s.snapshotLocked(a)
+		if err != nil {
+			if row, ok := s.snapshots[id]; ok {
+				out[id] = s.unavailableSnapshotLocked(row)
+			}
+		} else if a, ok := accounts[id]; ok {
+			out[id] = s.snapshotLocked(a, automatic[id])
 		}
 	}
-	return out, s.version
+	return out, s.version, err
 }
 func (s *Service) Snapshot(id string) (Snapshot, bool) {
-	all, _ := s.Snapshots([]string{id})
-	v, ok := all[id]
-	return v, ok
+	snap, ok, _ := s.SnapshotWithError(id)
+	return snap, ok
 }
-func (s *Service) snapshotLocked(a Account) Snapshot {
-	return s.snapshotLockedAt(a, s.now().UTC())
+func (s *Service) SnapshotWithError(id string) (Snapshot, bool, error) {
+	a, exists, err := s.lookupAccount(id)
+	automatic := err == nil && exists && s.automaticAllowed(id)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err != nil {
+		if row, ok := s.snapshots[id]; ok {
+			return s.unavailableSnapshotLocked(row), true, err
+		}
+		return Snapshot{}, false, err
+	}
+	if !exists {
+		return Snapshot{}, false, nil
+	}
+	return s.snapshotLocked(a, automatic), true, nil
 }
-func (s *Service) snapshotLockedAt(a Account, now time.Time) Snapshot {
+func (s *Service) unavailableSnapshotLocked(row storedSnapshot) Snapshot {
+	snap := clone(row.Snapshot)
+	snap.AuthorizationRevision = row.AccountRevision
+	s.projectFlightLocked(&snap)
+	snap.CanQuery, snap.Automatic, snap.Stale = false, false, true
+	snap.RefreshState, snap.UnavailableReason = "unavailable", ErrAccountsUnavailable.Error()
+	snap.NextCheckAt = nil
+	snap.Revision = s.version
+	if snap.Errors == nil {
+		snap.Errors = []protocol.InsightError{}
+	}
+	return snap
+}
+func (s *Service) snapshotLocked(a Account, automatic bool) Snapshot {
+	return s.snapshotLockedAt(a, s.now().UTC(), automatic)
+}
+func (s *Service) snapshotLockedAt(a Account, now time.Time, automatic bool) Snapshot {
 	row := s.snapshots[a.ID]
 	snap := clone(row.Snapshot)
 	if row.AccountRevision != a.Revision {
@@ -37,8 +76,10 @@ func (s *Service) snapshotLockedAt(a Account, now time.Time) Snapshot {
 	}
 	snap.ID = a.ID
 	snap.AuthorizationMethod = a.AuthorizationMethod
+	snap.AuthorizationRevision = a.Revision
+	s.projectFlightLocked(&snap)
 	running := s.ctx != nil && !s.closed && s.ctx.Err() == nil
-	snap.Automatic = s.settings.Enabled && s.settings.Automatic && !s.automaticPaused && !excluded(s.settings, a.ID) && running && a.CanQuery && row.BlockedCode == ""
+	snap.Automatic = s.automaticEnabledLocked() && automatic && !excluded(s.settings, a.ID) && running && a.CanQuery && row.BlockedCode == ""
 	state, reason, _ := s.refreshStateLocked(a, now)
 	snap.RefreshState = state
 	snap.CanQuery, snap.UnavailableReason = state == "eligible", reason
@@ -57,7 +98,19 @@ func (s *Service) snapshotLockedAt(a Account, now time.Time) Snapshot {
 	snap.Revision = s.version
 	return snap
 }
+func (s *Service) projectFlightLocked(snap *Snapshot) {
+	// This field is always derived from live ownership, never restored from disk.
+	snap.FlightAuthorizationRevision = ""
+	if flight := s.flights[snap.ID]; flight != nil {
+		snap.FlightAuthorizationRevision = flight.accountRevision
+		snap.LastAttempt.QueryID = flight.queryID
+	}
+}
 func (s *Service) Status() Status {
+	out, _ := s.StatusWithError()
+	return out
+}
+func (s *Service) StatusWithError() (Status, error) {
 	return s.status(nil, false)
 }
 
@@ -65,27 +118,46 @@ func (s *Service) Status() Status {
 // inventory, one clock reading and one service-lock snapshot. Unknown selected
 // accounts remain visible as unavailable; duplicate IDs count only once.
 func (s *Service) StatusForSelection(ids []string) Status {
+	out, _ := s.StatusForSelectionWithError(ids)
+	return out
+}
+func (s *Service) StatusForSelectionWithError(ids []string) (Status, error) {
 	return s.status(ids, true)
 }
 
-func (s *Service) status(ids []string, selected bool) Status {
-	accounts := s.provider.Accounts()
+func (s *Service) status(ids []string, selected bool) (Status, error) {
+	accounts, listErr := s.listAccounts()
 	byID := accountMap(accounts)
+	selectionAccounts := byID
+	var selectionErr error
+	if listErr != nil && selected {
+		selectionAccounts, selectionErr = s.selectedAccounts(ids)
+	}
+	automatic := s.automaticSelections(byID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	allIDs := make([]string, 0, len(byID))
 	for id := range byID {
 		allIDs = append(allIDs, id)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	now := s.now().UTC()
-	out := Status{Enabled: s.settings.Enabled, Automatic: s.settings.Automatic, Running: s.ctx != nil && !s.closed && s.ctx.Err() == nil, Queued: len(s.pending), Active: s.active, LastError: s.lastError, Revision: s.version}
+	warnings := make([]string, 0, 3)
+	for _, warning := range []string{s.settings.PersistenceWarning, s.lastError} {
+		if warning != "" {
+			warnings = append(warnings, warning)
+		}
+	}
+	if listErr != nil {
+		warnings = append(warnings, ErrAccountsUnavailable.Error())
+	}
+	out := Status{Enabled: s.settings.Enabled, Automatic: s.settings.Automatic, Running: s.ctx != nil && !s.closed && s.ctx.Err() == nil, Queued: len(s.pending), Active: s.active, LastError: strings.Join(warnings, "；"), Revision: s.version, RefreshAvailable: listErr == nil}
 	out.Refresh = s.refreshAvailabilityLocked(byID, allIDs, now)
-	if selected {
-		selection := s.refreshAvailabilityLocked(byID, ids, now)
+	if selected && selectionErr == nil {
+		selection := s.refreshAvailabilityLocked(selectionAccounts, ids, now)
 		out.Selection = &selection
 	}
 	for _, a := range byID {
-		v := s.snapshotLockedAt(a, now)
+		v := s.snapshotLockedAt(a, now, automatic[a.ID])
 		switch v.LastAttempt.Status {
 		case "success":
 			out.Counts.Success++
@@ -103,7 +175,7 @@ func (s *Service) status(ids []string, selected bool) Status {
 			out.NextCheckAt = &n
 		}
 	}
-	return out
+	return out, selectionErr
 }
 
 // flights owns live work until its runner releases the account reservation.
@@ -116,11 +188,8 @@ func (s *Service) refreshStateLocked(a Account, now time.Time) (state, reason st
 		}
 		return "queued", "查询已排队，请等待完成", nil
 	}
-	if !s.settings.Enabled {
-		return "unavailable", "账号查询功能未启用", nil
-	}
-	if s.ctx == nil || s.closed || s.ctx.Err() != nil {
-		return "unavailable", "账号查询服务未运行", nil
+	if err := s.manualAdmissionLocked(); err != nil {
+		return "unavailable", err.Error(), nil
 	}
 	if !a.CanQuery {
 		reason := a.Reason
@@ -207,16 +276,6 @@ func (s *Service) rescheduleLocked() {
 		s.snapshots[id] = row
 	}
 }
-func expectedComponents(method string, credits bool) []string {
-	list := []string{"usage", "subscription"}
-	if method == protocol.AuthorizationMethodBPS {
-		list = append(list, "bps")
-	}
-	if credits {
-		list = append(list, "resetCredits")
-	}
-	return list
-}
 func componentSkips(snap Snapshot, now time.Time) []string {
 	var skipped []string
 	for name, c := range snap.Components {
@@ -257,9 +316,6 @@ func mergeComponents(snap *Snapshot, result protocol.InsightResult, now time.Tim
 		if result.Usage.ResetCredits != nil {
 			attempted["resetCredits"] = true
 		}
-	}
-	if result.BPS != nil {
-		attempted["bps"] = true
 	}
 	if result.Subscription != nil {
 		attempted["subscription"] = true

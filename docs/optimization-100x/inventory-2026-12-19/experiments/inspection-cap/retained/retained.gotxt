@@ -1,0 +1,112 @@
+package replenish
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"maps"
+	"os"
+	"strconv"
+	"testing"
+	"time"
+
+	"tosub2-go-port/internal/inventory"
+)
+
+func TestAuditInspectionRetained(t *testing.T) {
+	stage := os.Getenv("AUDIT_INSPECTION_STAGE")
+	if stage != "before" && stage != "after" {
+		t.Fatal("select original or candidate")
+	}
+	for _, target := range []string{"cpa", "sub2api"} {
+		t.Run(target, func(t *testing.T) {
+			root := t.TempDir()
+			s := auditInspectionService(t, root)
+			path := s.path(target, "auto-inspections")
+			now := time.Now().UTC().Truncate(time.Second).Add(-time.Minute + 123456789*time.Nanosecond)
+			c, items, o := auditInspectionFixture(target, 100000, now)
+			oldItems := append([]inventory.Item(nil), items[:10000]...)
+			oldSummary := o
+			oldSummary.Records = o.Records[:len(oldItems)]
+			if err := s.recordInspections(t.Context(), target, c, oldItems, oldSummary, true); err != nil {
+				t.Fatal(err)
+			}
+			index, err := s.inspectionIndex(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			prior := inspectionIndex{Schema: 1, Target: target, Items: map[string]inspectionEntry{}}
+			for k, old := range oldItems {
+				e := index.lookup(old)
+				if !e.matches(old) {
+					t.Fatal("prior operation", k)
+				}
+				key := old.ID + "/" + old.OperationID
+				if k%2 == 0 {
+					key = old.ID
+				}
+				e.ScopeRevision = "previous-revision"
+				e.OutsideScopeAt = now.Add(-time.Hour)
+				e.SourceScope = "project"
+				e.LastProblemAt = now.Add(-time.Hour)
+				prior.Items[key] = e
+				item := &items[k]
+				item.Generation++
+				item.Revision++
+				item.OperationID = auditIndexTag("retry/" + strconv.Itoa(k))[:32]
+				item.Binding = "tosub2-stock-" + auditIndexTag("stock-dispatch-v1\x00"+item.OperationID)
+				if target == "sub2api" {
+					item.RemoteID = strconv.Itoa(100001 + k)
+				}
+				item.UploadedAt = now.Add(time.Second)
+				event := old.History[0]
+				event.At, event.UploadedAt = item.UploadedAt, item.UploadedAt
+				event.OperationID, event.Binding, event.Generation, event.RemoteID = item.OperationID, item.Binding, item.Generation, item.RemoteID
+				item.History = []inventory.Event{old.History[0], event}
+				o.Records[k].RemoteID, o.Records[k].Binding = item.RemoteID, item.Binding
+			}
+			if err := commit(t.Context(), path, prior); err != nil {
+				t.Fatal(err)
+			}
+			before := auditReadIndexRaw(t, path)
+			if raw, err := json.Marshal(prior); err != nil || !bytes.Equal(before, raw) {
+				t.Fatal("prior ordinary file did not match")
+			}
+			o.At = now.Add(4 * time.Second)
+			for k := range o.Records {
+				o.Records[k].ObservedAt = now.Add(3 * time.Second)
+			}
+			s = auditInspectionService(t, root)
+			write := auditIndexTime(func() { err = s.recordInspections(t.Context(), target, c, items, o, true) })
+			after := auditReadIndexRaw(t, path)
+			want := auditExpected(target, inspectionIndex{}, items, o, true)
+			maps.Copy(want.Items, prior.Items)
+			raw, marshalErr := json.Marshal(want)
+			if marshalErr != nil || len(raw) <= maxMetadataSize || len(want.Items) != 110000 {
+				t.Fatal("expected size", marshalErr, len(want.Items))
+			}
+			outcome := "extended"
+			if stage == "before" {
+				if !errors.Is(err, ErrWrite) || !bytes.Equal(before, after) {
+					t.Fatal("failed to preserve previous mixed-key evidence", err)
+				}
+				want = prior
+				outcome = "ErrWrite"
+			} else if err != nil || len(after) > maxMetadataSize || bytes.Equal(before, after) {
+				t.Fatal("no new index", err, len(after))
+			}
+			s = auditInspectionService(t, root)
+			cold := auditIndexTime(func() { index, err = s.inspectionIndex(target) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			auditCheckIndex(t, "mixed-keys", index, want, items)
+			for k, old := range oldItems {
+				if index.lookup(old) != prior.lookup(old) || index.lookup(old).OperationID == "" {
+					t.Fatal("lost old operation or legacy fields", k)
+				}
+			}
+			auditIndexLog(t, map[string]any{"stage": stage, "target": target, "case": "mixed-keys", "outcome": outcome, "n": len(items), "prior": len(prior.Items), "expected_total": 110000, "count_read": len(index.Items), "previous_bytes": len(before), "encoded_bytes": len(raw), "stored_bytes": len(after), "write": write, "cold_read": cold})
+		})
+	}
+}

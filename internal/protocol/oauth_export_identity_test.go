@@ -45,11 +45,11 @@ func TestOAuthExportIdentityRejectsExplicitContradictions(t *testing.T) {
 			case "id-email":
 				c["id_token"] = identityFixtureToken(t, map[string]any{"email": "other@example.test"})
 			case "client":
-				claims["azp"] = DefaultBPSClientID
+				claims["azp"] = "unrelated-client"
 			case "id-client":
-				c["id_token"] = identityFixtureToken(t, map[string]any{"aud": DefaultBPSClientID})
+				c["id_token"] = identityFixtureToken(t, map[string]any{"aud": "unrelated-client"})
 			case "id-missing-client":
-				c["id_token"] = identityFixtureToken(t, map[string]any{"aud": []any{DefaultBPSClientID, "resource"}, "azp": DefaultCodexClientID})
+				c["id_token"] = identityFixtureToken(t, map[string]any{"aud": []any{"unrelated-client", "resource"}, "azp": DefaultCodexClientID})
 			case "id-missing-party":
 				c["id_token"] = identityFixtureToken(t, map[string]any{"aud": []any{DefaultCodexClientID, "resource"}})
 			case "account":

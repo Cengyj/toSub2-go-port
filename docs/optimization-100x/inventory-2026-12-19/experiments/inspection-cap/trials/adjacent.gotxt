@@ -1,0 +1,104 @@
+package replenish
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"testing"
+	"time"
+
+	"tosub2-go-port/internal/authmaterial"
+	"tosub2-go-port/internal/inventory"
+)
+
+func TestAuditInspectionAdjacent(t *testing.T) {
+	if os.Getenv("AUDIT_INDEX_MODE") == "warm" {
+		for range 2 {
+			auditPassAdjacent(t, []int{10000, 100, 1})
+		}
+	} else {
+		auditPassAdjacent(t, []int{1, 100, 10000})
+	}
+}
+func auditPassAdjacent(t *testing.T, sizes []int) {
+	stamp := time.Now().UTC().Truncate(time.Second).Add(-60*time.Second + 123456789*time.Nanosecond)
+	s := auditInspectionService(t, t.TempDir())
+	for _, n := range sizes {
+		_, items, o := auditInspectionFixture("sub2api", n, stamp)
+		r := Run{Schema: 1, Target: "sub2api", OperationID: "synthetic-only-run", Action: "observe", At: stamp, Code: "satisfied", FinishedAt: stamp, Results: make([]UploadResult, n)}
+		stock := items[0]
+		stock.History = make([]inventory.Event, n)
+		saved := storedObservation{Schema: 2, Revision: "synthetic", Summary: o, SelectionDigests: make(map[string]string, n), ProjectMarkerDigests: make(map[string]string, n)}
+		for j, i := range items {
+			r.Results[j] = UploadResult{ID: i.ID, RemoteID: i.RemoteID, OperationID: i.OperationID, Code: "synthetic-only", State: "accepted"}
+			stock.History[j] = i.History[0]
+			saved.SelectionDigests[i.RemoteID] = auditIndexTag("selection/" + i.ID)
+			saved.ProjectMarkerDigests[i.RemoteID] = auditIndexTag("project/" + i.ID)
+		}
+		body, err := json.Marshal(stock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := commit(t.Context(), s.runPath(r.Target, r.OperationID), r); err != nil {
+			t.Fatal(err)
+		}
+		if err := commit(t.Context(), s.path(r.Target, "observation"), saved); err != nil {
+			t.Fatal(err)
+		}
+		reps := 5
+		loops := 1
+		if n == 1 {
+			loops = 100
+		}
+		if n == 100 {
+			loops = 20
+		}
+		bench := func(label string, run func() bool) {
+			if !run() {
+				t.Fatal("initial check", label)
+			}
+			for j := range reps {
+				cost := auditIndexTime(func() {
+					for range loops {
+						if !run() {
+							t.Fatal(label)
+						}
+					}
+				})
+				auditIndexLog(t, map[string]any{"target": "sub2api", "case": label, "n": n, "loops": loops, "repeat": j, "cost": cost})
+			}
+		}
+		bench("run-read", func() bool {
+			got, err := s.loadRun(r.Target, r.OperationID)
+			return err == nil && len(got.Results) == n && got.Results[n-1].ID == items[n-1].ID
+		})
+		bench("observation-read", func() bool {
+			var got storedObservation
+			err := read(s.path(r.Target, "observation"), &got)
+			if err != nil {
+				t.Fatal("observation", err)
+			}
+			return len(got.Summary.Records) == n && len(got.ProjectMarkerDigests) == n && got.SelectionDigests[items[n-1].RemoteID] == saved.SelectionDigests[items[n-1].RemoteID]
+		})
+		bench("inventory-decode", func() bool {
+			var got inventory.Item
+			err := authmaterial.DecodeInventoryMetadata(body, &got)
+			return err == nil && len(got.History) == n && got.History[n-1].Binding == items[n-1].Binding
+		})
+	}
+	policy := DefaultPolicy()
+	if err := commit(t.Context(), s.path("cpa", "policy"), storedPolicy{Schema: 7, Policy: policy}); err != nil {
+		t.Fatal(err)
+	}
+	for r := range 5 {
+		cost := auditIndexTime(func() {
+			for range 100 {
+				var got storedPolicy
+				if err := read(s.path("cpa", "policy"), &got); err != nil || got.Schema != 7 {
+					t.Fatal(fmt.Sprint("policy ", err))
+				}
+			}
+		})
+		auditIndexLog(t, map[string]any{"target": "cpa", "case": "policy-read", "n": 1, "loops": 100, "repeat": r, "cost": cost})
+	}
+}

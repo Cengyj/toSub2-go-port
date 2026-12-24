@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,8 +29,10 @@ func TestInventoryManualUploadAdmission(t *testing.T) {
 		"operationId": "manual-synthetic-selection", "policyRevision": 0,
 		"configRevision": "fixture-connection", "ids": []any{pick},
 	}
-	if w := frontendRequest(s, http.MethodPost, path, request, "wrong-token"); w.Code != http.StatusForbidden {
-		t.Fatalf("unauthenticated upload returned %d", w.Code)
+	w := frontendRequest(s, http.MethodPost, path, request, "wrong-token")
+	var denied struct{ Code, Outcome string }
+	if w.Code != http.StatusForbidden || json.Unmarshal(w.Body.Bytes(), &denied) != nil || denied.Code != "console_unauthorized" || denied.Outcome != "not_accepted" {
+		t.Fatalf("unauthenticated upload returned %d, %+v", w.Code, denied)
 	}
 	for _, field := range []string{"operationId", "policyRevision", "configRevision", "ids"} {
 		t.Run("missing_"+field, func(t *testing.T) {
@@ -179,11 +183,11 @@ func TestManualSub2UploadUsesSavedTargetDespiteAutomaticScope(t *testing.T) {
 	resp = frontendRequest(s, http.MethodPost, path+"execute", request, "test")
 	var automatic replenish.Run
 	if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &automatic) != nil ||
-		automatic.Code != "satisfied" || automatic.Dispatched != 0 || len(automatic.Claims) != 0 || writes.Load() != 0 {
-		t.Fatalf("automatic count rule acted despite two visible records, status=%d code=%s", resp.Code, automatic.Code)
+		automatic.Code != "total_limit" || automatic.Dispatched != 0 || len(automatic.Claims) != 0 || writes.Load() != 0 {
+		t.Fatalf("automatic count rule ignored total limit including disabled records, status=%d code=%s", resp.Code, automatic.Code)
 	}
 	if o := automatic.Observation; o == nil || !o.Complete || o.ObservedRecords == nil || *o.ObservedRecords != 2 ||
-		o.Abnormal != 2 || o.Normal != 0 || o.CountLow || !o.CountComplete || o.CountBasis != "visible_oauth_records" || o.QuotaComplete || o.ScopeMismatch != nil || scopes.Load() != 0 {
+		o.Abnormal != 2 || o.Normal != 0 || !o.CountLow || o.EligibleRecords == nil || *o.EligibleRecords != 0 || !o.CountComplete || o.CountBasis != "eligible_oauth_records" || o.QuotaComplete || o.ScopeMismatch != nil || scopes.Load() != 0 {
 		t.Fatal("expected two disabled OAuth records in the selected group, independent of platform-wide monitoring")
 	}
 	listCount, scopeCount := lists.Load(), scopes.Load()
@@ -382,7 +386,7 @@ func TestManualCPAUploadLostReceiptStopsNamedBatch(t *testing.T) {
 		case "POST " + endpoint:
 			writes.Add(1)
 			var file map[string]any
-			if json.NewDecoder(r.Body).Decode(&file) != nil || file["email"] != "one@example.test" || file["note"] != strings.TrimSuffix(r.URL.Query().Get("name"), ".json") {
+			if json.NewDecoder(r.Body).Decode(&file) != nil || file["email"] != "one@example.test" || r.URL.Query().Get("name") != "one@example.test.json" || file["note"] == nil {
 				t.Error("wrong credential or remote binding")
 			}
 			w.WriteHeader(http.StatusOK) // The target accepted the request but lost its JSON receipt.
@@ -427,5 +431,43 @@ func TestManualCPAUploadLostReceiptStopsNamedBatch(t *testing.T) {
 	item, err := s.inventory.Get(t.Context(), selected[1].ID)
 	if err != nil || item.State != "available" || item.Revision != selected[1].Revision {
 		t.Fatal("second available credential was touched", err)
+	}
+}
+
+func TestManualUploadFinalIndexFailureKeepsReadableReceipt(t *testing.T) {
+	s := newManualInventoryTestServer(t)
+	item := importManualSub2Credential(t, s, "index-failure")
+	var creates atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != scopedImportEndpoint {
+			t.Error("unexpected request", r.Method, r.URL.Path)
+		}
+		writeScopedReceipt(w, "created", int(creates.Add(1)))
+	}))
+	defer target.Close()
+	if err := s.configureMonitor(sub2api.Config{BaseURL: target.URL, APIKey: fixtureScopedKey}, false, true); err != nil {
+		t.Fatal(err)
+	}
+	// Only the update to the last-run index fails, after the numbered receipt.
+	if err := os.MkdirAll(filepath.Join(s.cfg.OutputRoot, "inventory-control-v1", "sub2api", "last.json"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const op = "manual-final-index"
+	input := map[string]any{"operationId": op, "policyRevision": 0, "configRevision": s.inventoryConnection("sub2api").Revision,
+		"ids": []inventory.Selection{{ID: item.ID, Revision: item.Revision}}}
+	resp := frontendRequest(s, http.MethodPost, "/api/inventory/targets/sub2api/manual-upload", input, "test")
+	var failure struct {
+		Code, Outcome string
+		Uncertain     bool
+	}
+	if resp.Code != http.StatusServiceUnavailable || json.Unmarshal(resp.Body.Bytes(), &failure) != nil || failure.Code != "run_index_unconfirmed" || failure.Outcome != "accepted" || !failure.Uncertain {
+		t.Fatalf("post-commit failure reported as %#v (HTTP %d)", failure, resp.Code)
+	}
+	resp = frontendRequest(s, http.MethodGet, "/api/inventory/runs?target=sub2api&operationId="+op, nil, "test")
+	var page struct{ Items []replenish.Run }
+	if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &page) != nil || len(page.Items) != 1 ||
+		page.Items[0].OperationID != op || page.Items[0].Accepted != 1 || len(page.Items[0].Results) != 1 ||
+		page.Items[0].Results[0].Outcome != "saved" || page.Items[0].Results[0].RemoteID != "1" || creates.Load() != 1 {
+		t.Fatalf("numbered receipt not readable after index failure: status=%d creates=%d", resp.Code, creates.Load())
 	}
 }

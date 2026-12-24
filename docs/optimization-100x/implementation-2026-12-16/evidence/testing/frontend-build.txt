@@ -1,0 +1,2 @@
+./scripts/build-frontend.sh
+built web/dist and cmd/tosub2/web/dist

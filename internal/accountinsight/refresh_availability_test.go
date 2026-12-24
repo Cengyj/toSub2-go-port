@@ -144,11 +144,11 @@ func TestRefreshAvailabilityCancelledActiveFlightAndChangedGrantStayBusy(t *test
 	}
 	finish()
 	waitFor(t, func() bool { return s.Status().Active == 0 })
-	if got := s.Status().Refresh; got.Total != 1 || got.Active != 0 || got.Unavailable != 1 {
-		t.Fatal("released disabled service did not become unavailable", got)
+	if got := s.Status().Refresh; got.Total != 1 || got.Active != 0 || got.Eligible != 1 {
+		t.Fatal("released grant did not become manually refreshable", got)
 	}
-	if snapshot, _ := s.Snapshot("synthetic"); snapshot.RefreshState != "unavailable" {
-		t.Fatal("released disabled query retained active row state")
+	if snapshot, _ := s.Snapshot("synthetic"); snapshot.RefreshState != "eligible" || !snapshot.CanQuery || snapshot.Automatic {
+		t.Fatal("manual eligibility did not recover independently of the timer")
 	}
 }
 

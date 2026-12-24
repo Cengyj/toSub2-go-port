@@ -1,0 +1,11 @@
+			if n == 1 && canonicalID {
+				if matchHex && bytes.Contains([]byte(field), match) {
+					*scratch = buf
+					return true
+				}
+				continue
+			}
+			// A non-ASCII field can grow after case conversion.
+			if len(field) < len(match) && searchTrialASCII(field) {
+				continue
+			}

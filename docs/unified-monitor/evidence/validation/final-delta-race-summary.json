@@ -1,0 +1,23 @@
+{
+  "source": "tosub2-unified-final-delta-race.jsonl",
+  "passed_tests_including_subtests": 267,
+  "skipped_tests_including_subtests": 0,
+  "packages": [
+    {
+      "package": "tosub2-go-port/internal/jobs",
+      "result": "pass",
+      "elapsed": 16.674
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "result": "pass",
+      "elapsed": 26.184
+    },
+    {
+      "package": "tosub2-go-port/internal/replenish",
+      "result": "pass",
+      "elapsed": 29.837
+    }
+  ],
+  "failed_tests": []
+}

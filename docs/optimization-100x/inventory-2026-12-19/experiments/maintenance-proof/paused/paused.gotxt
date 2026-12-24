@@ -1,0 +1,96 @@
+package replenish
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"runtime"
+	"syscall"
+	"testing"
+	"time"
+
+	"tosub2-go-port/internal/inventoryremote"
+)
+
+type auditNoCall struct{ *fixtureRemote }
+
+func (auditNoCall) Observe(context.Context) (inventoryremote.Observation, error) {
+	panic("scheduled a remote observation")
+}
+
+func TestAuditMaintenanceTicks(t *testing.T) {
+	const samples = 1000
+	for _, target := range []string{"cpa", "sub2api"} {
+		x := setup(t)
+		p := saveConnectionPolicy(t, x, target)
+		if _, err := x.svc.SelectAutomaticTarget(t.Context(), target, 0); err != nil {
+			t.Fatal(err)
+		}
+		x.c.Adapter = auditNoCall{x.f}
+		other := "cpa"
+		if target == other {
+			other = "sub2api"
+		}
+		// Leave the other target enabled, so selection alone prevents its work.
+		saveConnectionPolicy(t, x, other)
+		connection := x.svc.deps.Connection
+		calls := 0
+		x.svc.deps.Connection = func(name string) Connection {
+			calls++
+			return connection(name)
+		}
+		for _, task := range []string{"paused", "early", "unselected", "disabled"} {
+			name := target
+			x.svc.Pause(task == "paused" || task == "early")
+			var schedule targetSchedule
+			switch task {
+			case "early":
+				schedule.due = time.Now().Add(time.Hour)
+			case "unselected":
+				name = other
+			case "disabled":
+				p.Enabled, p.CleanupEnabled = false, false
+				if _, err := x.svc.Save(t.Context(), target, p); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx, initial := t.Context(), schedule
+			x.svc.runScheduled(ctx, name, &schedule)
+			calls = 0
+			times := make([]int64, samples)
+			var a, b runtime.MemStats
+			var before, after syscall.Rusage
+			runtime.GC()
+			runtime.ReadMemStats(&a)
+			if err := syscall.Getrusage(syscall.RUSAGE_SELF, &before); err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now()
+			for i := range times {
+				tick := time.Now()
+				x.svc.runScheduled(ctx, name, &schedule)
+				times[i] = time.Since(tick).Nanoseconds()
+			}
+			elapsed := time.Since(start)
+			if err := syscall.Getrusage(syscall.RUSAGE_SELF, &after); err != nil {
+				t.Fatal(err)
+			}
+			runtime.ReadMemStats(&b)
+			if schedule != initial || x.svc.Activity() != 0 || x.f.creates+x.f.deletes+x.calls != 0 ||
+				calls != 0 && (task != "paused" || calls != samples) {
+				t.Fatal("unexpected scheduler activity", task, calls)
+			}
+			user := after.Utime.Nano() - before.Utime.Nano()
+			system := after.Stime.Nano() - before.Stime.Nano()
+			data, err := json.Marshal(map[string]any{
+				"target": target, "task": task, "connections": calls, "ns": times,
+				"wall": elapsed.Nanoseconds(), "alloc": b.TotalAlloc - a.TotalAlloc, "allocs": b.Mallocs - a.Mallocs,
+				"gc": b.NumGC - a.NumGC, "user": user, "system": system,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			fmt.Println("TICKS", string(data))
+		}
+	}
+}

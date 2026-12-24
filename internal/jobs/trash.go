@@ -6,13 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strings"
 	"time"
+
 	"tosub2-go-port/internal/accountlock"
 	"tosub2-go-port/internal/credentials"
-	"tosub2-go-port/internal/store"
 )
 
 const (
@@ -26,6 +29,8 @@ var (
 	ErrTrashUncertain         = errors.New("回收站变更已写入，但持久性尚未确认；请修复存储后重新确认，勿立即重启")
 	ErrTrashPurging           = errors.New("账号已开始永久删除，不能恢复；请重试完成清理")
 	ErrTrashNotFound          = errors.New("回收记录已变化或已处理，请刷新后核对")
+	ErrTrashAccountScope      = errors.New("账号确认范围不完整或重复，请重新选择")
+	ErrTrashAccountChanged    = errors.New("选中的账号已变化，请刷新账号列表后重新确认")
 	ErrTrashBusy              = errors.New("账号正在执行其他操作，暂时无法处理，请稍后重试")
 	ErrTrashConflict          = errors.New("回收记录与其他账号数据存在冲突，已停止清理，请核对账号记录")
 	ErrTrashInspection        = errors.New("账号历史文件检查未完成，请检查本地数据目录后重试")
@@ -48,29 +53,34 @@ func TrashCleanupFailure(stage error, cause error) error {
 	default:
 		stage = ErrTrashLocalCleanup
 	}
-	return &trashCleanupFailure{stage: stage, cause: cause}
+	return &jobStageError{stage: stage, cause: cause}
 }
 
-type trashCleanupFailure struct {
-	stage error
-	cause error
-}
-
-func (e *trashCleanupFailure) Error() string { return e.stage.Error() }
-func (e *trashCleanupFailure) Unwrap() []error {
-	if e.cause == nil {
-		return []error{e.stage}
+// TrashCleanupStage chooses the public cause for a record, its HTTP receipt
+// and automatic cleanup. A concrete failure can coexist with a busy hook,
+// for example when its directory changed. The generic cleanup wrapper alone
+// must not hide retryable contention. Callers handle durability and context
+// failures separately, since they can affect the entire operation.
+func TrashCleanupStage(err error) error {
+	for _, stage := range []error{
+		ErrTrashInspection, ErrTrashConflict, ErrTrashInsightCleanup, ErrTrashQualityCleanup,
+		ErrTrashSMSCleanup, ErrTrashDirectoryCleanup, ErrTrashCredentialCleanup,
+		ErrTrashNotFound, ErrTrashBusy, ErrTrashLocalCleanup,
+	} {
+		if errors.Is(err, stage) {
+			return stage
+		}
 	}
-	return []error{e.stage, e.cause}
+	return nil
 }
 
 func trashHookFailure(err error) error {
-	for _, stage := range []error{ErrTrashBusy, ErrTrashConflict, ErrTrashInsightCleanup, ErrTrashQualityCleanup, ErrTrashSMSCleanup} {
-		if errors.Is(err, stage) {
-			return TrashCleanupFailure(stage, err)
-		}
+	stage := TrashCleanupStage(err)
+	if stage == ErrTrashNotFound {
+		// Only the manager can establish that the group itself disappeared.
+		stage = ErrTrashLocalCleanup
 	}
-	return TrashCleanupFailure(ErrTrashLocalCleanup, err)
+	return TrashCleanupFailure(stage, err)
 }
 
 // TrashEntry retains an entire normalized-email history independently of the
@@ -84,6 +94,29 @@ type TrashEntry struct {
 	State          string     `json:"state"`
 	LastError      string     `json:"lastError,omitempty"`
 	Jobs           []*Job     `json:"jobs"`
+	// Private, durable IDs whose previous directory was replaced during a
+	// purge. A retry needs positive ownership evidence or a missing path.
+	directoryReview []string
+}
+
+// TrashSweepEntry is a scheduling hint. PurgeTrash rechecks the live entry
+// and its ownership under the manager lock before committing a tombstone.
+type TrashSweepEntry struct {
+	ID        string
+	DeletedAt time.Time
+	State     string
+}
+
+func (entry *TrashEntry) sweepEntry() TrashSweepEntry {
+	return TrashSweepEntry{ID: entry.ID, DeletedAt: entry.DeletedAt, State: entry.State}
+}
+
+// Compare orders the public list and sweep cursor by the same immutable keys.
+func (entry TrashSweepEntry) Compare(other TrashSweepEntry) int {
+	if order := other.DeletedAt.Compare(entry.DeletedAt); order != 0 {
+		return order
+	}
+	return strings.Compare(entry.ID, other.ID)
 }
 
 // SetTrashPauseHook suspends local external ownership with the email gate held,
@@ -104,18 +137,41 @@ func (m *Manager) SetTrashPurgeHook(h func(context.Context, *TrashEntry) error) 
 
 func (m *Manager) ListTrash() []*TrashEntry {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	out := make([]*TrashEntry, 0, len(m.trash))
 	for _, entry := range m.trash {
 		out = append(out, publicTrashEntry(entry))
 	}
+	m.mu.Unlock()
 	sort.Slice(out, func(i, j int) bool {
-		if out[i].DeletedAt.Equal(out[j].DeletedAt) {
-			return out[i].ID < out[j].ID
-		}
-		return out[i].DeletedAt.After(out[j].DeletedAt)
+		return out[i].sweepEntry().Compare(out[j].sweepEntry()) < 0
 	})
 	return out
+}
+
+// ListTrashForSweep avoids copying and redacting every retained job and log
+// when only the deletion time, state and ID are needed.
+func (m *Manager) ListTrashForSweep() []TrashSweepEntry {
+	m.mu.Lock()
+	out := make([]TrashSweepEntry, 0, len(m.trash))
+	for _, entry := range m.trash {
+		out = append(out, entry.sweepEntry())
+	}
+	m.mu.Unlock()
+	slices.SortFunc(out, TrashSweepEntry.Compare)
+	return out
+}
+
+// HasAnyTrash checks a bounded set of trash IDs against current membership
+// without producing another sorted snapshot or loading retained history.
+func (m *Manager) HasAnyTrash(ids ...string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, id := range ids {
+		if m.trash[id] != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Manager) GetTrash(id string) (*TrashEntry, bool) {
@@ -130,6 +186,7 @@ func (m *Manager) GetTrash(id string) (*TrashEntry, bool) {
 
 func publicTrashEntry(entry *TrashEntry) *TrashEntry {
 	copy := *entry
+	copy.directoryReview = nil
 	if entry.PurgeStartedAt != nil {
 		at := *entry.PurgeStartedAt
 		copy.PurgeStartedAt = &at
@@ -205,40 +262,102 @@ func (m *Manager) releaseTrashGates(emails map[string]bool) {
 	m.wakeScheduler()
 }
 
+// TrashAccountIdentity binds a directory selection to the visible record for
+// an email. Changes to display metadata do not replace that record.
+type TrashAccountIdentity struct {
+	ID        string    `json:"id"`
+	Email     string    `json:"email"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// TrashMoveResult reports the exact history IDs admitted past the pause hook.
+// Release their local gates even if a later step fails. Only a nonzero Moved
+// count publishes a changed group, and a durability error remains unconfirmed.
+type TrashMoveResult struct {
+	Moved     int
+	TargetIDs []string
+}
+
 // TrashAccounts stops and retains every record for each selected email. No
 // private files or credentials are deleted. Active jobs and trash commit in one
 // atomic metadata replacement before success becomes visible.
 func (m *Manager) TrashAccounts(ctx context.Context, ids []string) (int, error) {
+	move, err := m.TrashAccountsChecked(ctx, ids, nil)
+	return move.Moved, err
+}
+
+// TrashAccountsChecked binds optional directory identities to the complete ID
+// set. Legacy ID-only callers can still select any record in the email group.
+func (m *Manager) TrashAccountsChecked(ctx context.Context, ids []string, accounts []TrashAccountIdentity) (TrashMoveResult, error) {
+	var move TrashMoveResult
+	var expected map[string]TrashAccountIdentity
+	if accounts != nil {
+		if len(accounts) == 0 || len(accounts) != len(ids) {
+			return move, ErrTrashAccountScope
+		}
+		expected = make(map[string]TrashAccountIdentity, len(accounts))
+		for _, account := range accounts {
+			if _, exists := expected[account.ID]; exists || !safeAccountID(account.ID) || emailKey(account.Email) == "" {
+				return move, ErrTrashAccountScope
+			}
+			expected[account.ID] = account
+		}
+	}
 	m.mu.Lock()
 	if err := m.trashMutationAllowedLocked(ctx); err != nil {
 		m.mu.Unlock()
-		return 0, err
+		return move, err
 	}
 	emails := map[string]bool{}
+	var confirmed map[string]*Job
+	if accounts != nil {
+		confirmed = make(map[string]*Job, len(accounts))
+	}
 	for _, id := range ids {
 		job, ok := m.jobs[id]
+		if expected != nil {
+			account, selected := expected[id]
+			if !selected {
+				m.mu.Unlock()
+				return move, ErrTrashAccountScope
+			}
+			delete(expected, id)
+			key := emailKey(account.Email)
+			if !ok || confirmed[key] != nil || !job.MatchesAccountIdentity(account.ID, account.Email, account.CreatedAt) {
+				m.mu.Unlock()
+				return move, ErrTrashAccountChanged
+			}
+			confirmed[key] = job
+		}
 		if !ok {
 			m.mu.Unlock()
-			return 0, osErrNotFound(id)
+			return move, osErrNotFound(id)
 		}
 		key := emailKey(job.Email)
 		if key == "" || m.deleting[key] || m.importing[key] {
 			m.mu.Unlock()
-			return 0, errors.New("account is already being changed")
+			return move, errors.New("account is already being changed")
 		}
 		if m.trashContainsLocked(id, key) {
 			m.mu.Unlock()
-			return 0, ErrAccountInTrash
+			return move, ErrAccountInTrash
 		}
 		emails[key] = true
 	}
 	if len(emails) == 0 {
 		m.mu.Unlock()
-		return 0, nil
+		return move, nil
 	}
 	targets := make([]*Job, 0)
 	for _, job := range m.jobs {
-		if emails[emailKey(job.Email)] {
+		key := emailKey(job.Email)
+		if emails[key] {
+			// Use the directory's creation-time and ID tie break while collecting
+			// the full history, before pausing or canceling any selected group.
+			if representative := confirmed[key]; representative != nil && newerAccountRecord(job, representative) {
+				m.mu.Unlock()
+				return move, ErrTrashAccountChanged
+			}
 			targets = append(targets, job)
 		}
 	}
@@ -246,24 +365,36 @@ func (m *Manager) TrashAccounts(ctx context.Context, ids []string) (int, error) 
 		m.deleting[key] = true
 	}
 	hook := m.trashPauseHook
-	hookJobs := make([]*Job, 0, len(targets))
-	for _, job := range targets {
-		hookJobs = append(hookJobs, SanitizeJobForPublic(job))
+	var hookJobs []*Job
+	if hook != nil {
+		hookJobs = make([]*Job, 0, len(targets))
+		for _, job := range targets {
+			hookJobs = append(hookJobs, SanitizeJobForPublic(job))
+		}
 	}
 	m.mu.Unlock()
 	defer m.releaseTrashGates(emails)
+	releasePublications, err := m.claimTrashPublications(ctx, emails)
+	if err != nil {
+		return move, err
+	}
+	defer releasePublications()
 	if hook != nil {
 		if err := hook(ctx, hookJobs); err != nil {
 			if ctx.Err() != nil {
-				return 0, ctx.Err()
+				return move, ctx.Err()
 			}
-			return 0, fmt.Errorf("account resources could not be safely paused: %s", safeError(err))
+			return move, fmt.Errorf("account resources could not be safely paused: %s", safeError(err))
 		}
 	}
 	m.mu.Lock()
+	move.TargetIDs = make([]string, len(targets))
+	for i, job := range targets {
+		move.TargetIDs[i] = job.ID
+	}
 	if err := m.trashMutationAllowedLocked(ctx); err != nil {
 		m.mu.Unlock()
-		return 0, err
+		return move, err
 	}
 	for key := range emails {
 		m.cancelAccountQueryLocked(key)
@@ -289,36 +420,38 @@ func (m *Manager) TrashAccounts(ctx context.Context, ids []string) (int, error) 
 			cancellations = append(cancellations, m.applyEventLocked(JobEvent{JobID: job.ID, Status: job.Status, Stage: "cancel", Prompt: job.Prompt, At: now}))
 		}
 	}
-	m.persistLocked()
-	if m.lastPersistError != nil {
+	if err := m.persistLocked(); err != nil {
 		m.mu.Unlock()
-		return 0, ErrCancellationPersistence
+		return move, &jobStageError{stage: ErrCancellationPersistence, cause: err}
 	}
 	for _, event := range cancellations {
 		m.publishEventLocked(event)
 	}
 	m.mu.Unlock()
 	if err := m.waitTrashRelease(ctx, emails, targets); err != nil {
-		return 0, err
+		return move, err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.trashMutationAllowedLocked(ctx); err != nil {
-		return 0, err
+		return move, err
 	}
 	entries := make(map[string]*TrashEntry, len(emails))
 	previousPause := make(map[string][2]bool, len(targets))
 	for _, job := range targets {
+		if err := m.archiveAutomaticChildLocked(job); err != nil {
+			return move, &jobStageError{stage: ErrAutomaticChildStorage, cause: err}
+		}
 		if err := m.archiveRetainedLogsLocked(job, ctx); err != nil {
 			if ctx.Err() != nil {
-				return 0, ctx.Err()
+				return move, ctx.Err()
 			}
-			return 0, errors.New("account logs could not be safely archived; account remains active")
+			return move, &jobStageError{stage: errors.New("account logs could not be safely archived; account remains active"), cause: err}
 		}
 		previousPause[job.ID] = [2]bool{job.RecoveryPaused, job.AutoRepairSyncPaused}
 	}
 	if err := ctx.Err(); err != nil {
-		return 0, err
+		return move, err
 	}
 	now := time.Now().UTC()
 	for _, job := range targets {
@@ -335,10 +468,13 @@ func (m *Manager) TrashAccounts(ctx context.Context, ids []string) (int, error) 
 	for _, entry := range entries {
 		m.trash[entry.ID] = entry
 	}
-	m.persistLocked()
-	if m.lastPersistError != nil {
-		if errors.Is(m.lastPersistError, store.ErrDurabilityUncertain) {
-			return len(entries), ErrTrashUncertain
+	// The manager lock still hides this candidate from every reader. A
+	// completed replacement is already observable on disk, so rolling it
+	// back here would let the next writer resurrect the archived accounts.
+	if err := m.persistTrashLocked(); err != nil {
+		if errors.Is(err, ErrTrashUncertain) {
+			move.Moved = len(entries)
+			return move, err
 		}
 		for _, entry := range entries {
 			delete(m.trash, entry.ID)
@@ -347,9 +483,21 @@ func (m *Manager) TrashAccounts(ctx context.Context, ids []string) (int, error) 
 				m.jobs[job.ID] = job
 			}
 		}
-		return 0, ErrTrashPersistence
+		return move, err
 	}
-	return len(entries), nil
+	move.Moved = len(entries)
+	return move, nil
+}
+
+func (m *Manager) persistTrashLocked() error {
+	if err := m.persistLocked(); err != nil {
+		stage := ErrTrashPersistence
+		if metadataReplaced(err) {
+			stage = ErrTrashUncertain
+		}
+		return &jobStageError{stage: stage, cause: err}
+	}
+	return nil
 }
 
 func (m *Manager) waitTrashRelease(ctx context.Context, emails map[string]bool, jobs []*Job) error {
@@ -385,10 +533,13 @@ func (m *Manager) waitTrashRelease(ctx context.Context, emails map[string]bool, 
 	}
 }
 
-func (m *Manager) selectTrashLocked(ctx context.Context, ids []string, restoring bool) ([]*TrashEntry, map[string]bool, error) {
+func (m *Manager) selectTrashLocked(ctx context.Context, ids []string, restoring bool) ([]*TrashEntry, map[string]bool, bool, error) {
 	if err := m.trashMutationAllowedLocked(ctx); err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
+	// Preserve the HTTP contract: any missing group invalidates the whole
+	// request, even when another group is already busy or irreversible.
+	pending := false
 	selected := make([]*TrashEntry, 0, len(ids))
 	emails, seen := map[string]bool{}, map[string]bool{}
 	for _, id := range ids {
@@ -398,44 +549,76 @@ func (m *Manager) selectTrashLocked(ctx context.Context, ids []string, restoring
 		seen[id] = true
 		entry, ok := m.trash[id]
 		if !ok {
-			return nil, nil, ErrTrashNotFound
+			return nil, nil, false, ErrTrashNotFound
 		}
+		pending = pending || entry.State == TrashStatePurging
+		selected = append(selected, entry)
+	}
+	for _, entry := range selected {
 		if restoring && entry.State != TrashStateTrashed {
-			return nil, nil, ErrTrashPurging
+			return nil, nil, pending, ErrTrashPurging
 		}
 		key := emailKey(entry.Email)
 		if m.deleting[key] || m.importing[key] || m.emailUse[key] != "" || m.accountQueries[key] != nil {
-			return nil, nil, ErrTrashBusy
+			return nil, nil, pending, ErrTrashBusy
 		}
 		for _, job := range m.jobs {
 			if emailKey(job.Email) == key {
-				return nil, nil, ErrTrashConflict
+				return nil, nil, pending, ErrTrashConflict
 			}
 		}
 		for _, job := range entry.Jobs {
 			if m.jobs[job.ID] != nil {
-				return nil, nil, ErrTrashConflict
+				return nil, nil, pending, ErrTrashConflict
+			}
+			dir, err := m.inspectAccountDirectory(job.ID, key, !restoring)
+			if err != nil {
+				return nil, nil, pending, err
+			}
+			if entry.requiresDirectoryReview(dir) {
+				return nil, nil, pending, ErrTrashConflict
 			}
 		}
 		for otherID, other := range m.trash {
 			if otherID != entry.ID && emailKey(other.Email) == key {
-				return nil, nil, ErrTrashConflict
+				return nil, nil, pending, ErrTrashConflict
 			}
 		}
 		emails[key] = true
-		selected = append(selected, entry)
 	}
-	return selected, emails, nil
+	return selected, emails, pending, nil
+}
+
+// TrashActionResult records the transaction's own visible outcome. A restore
+// with ErrTrashUncertain is provisional. A purge counts only groups whose
+// final removal committed before the first failure.
+type TrashActionResult struct {
+	Count        int
+	AffectedIDs  []string
+	PurgePending bool
+}
+
+func (result *TrashActionResult) addHistory(jobs []*Job) {
+	for _, job := range jobs {
+		result.AffectedIDs = append(result.AffectedIDs, job.ID)
+	}
 }
 
 // RestoreTrash restores visibility only. It never reads/writes credentials,
 // prepares recovery artifacts, queues jobs, or repeats an earlier operation.
 func (m *Manager) RestoreTrash(ctx context.Context, ids []string) (int, error) {
+	result, err := m.RestoreTrashWithResult(ctx, ids)
+	return result.Count, err
+}
+
+// RestoreTrashWithResult captures restored histories under the publication lock.
+func (m *Manager) RestoreTrashWithResult(ctx context.Context, ids []string) (TrashActionResult, error) {
+	var result TrashActionResult
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	entries, _, err := m.selectTrashLocked(ctx, ids, true)
+	entries, _, _, err := m.selectTrashLocked(ctx, ids, true)
 	if err != nil || len(entries) == 0 {
-		return 0, err
+		return result, err
 	}
 	for _, entry := range entries {
 		for _, job := range entry.Jobs {
@@ -443,30 +626,43 @@ func (m *Manager) RestoreTrash(ctx context.Context, ids []string) (int, error) {
 		}
 		delete(m.trash, entry.ID)
 	}
-	m.persistLocked()
-	if m.lastPersistError != nil {
-		if errors.Is(m.lastPersistError, store.ErrDurabilityUncertain) {
-			return len(entries), ErrTrashUncertain
-		}
+	err = m.persistTrashLocked()
+	if err != nil && !errors.Is(err, ErrTrashUncertain) {
 		for _, entry := range entries {
 			m.trash[entry.ID] = entry
 			for _, job := range entry.Jobs {
 				delete(m.jobs, job.ID)
 			}
 		}
-		return 0, ErrTrashPersistence
+		return result, err
 	}
-	return len(entries), nil
+	result.Count = len(entries)
+	for _, entry := range entries {
+		result.addHistory(entry.Jobs)
+	}
+	return result, err
 }
 
 // PurgeTrash commits an irreversible, retryable tombstone before deleting any
 // local data. A failure retains that marker and can never make files live again.
 func (m *Manager) PurgeTrash(ctx context.Context, ids []string) (int, error) {
+	result, err := m.purgeTrash(ctx, ids, false)
+	return result.Count, err
+}
+
+// PurgeTrashWithResult includes the confirmed histories for the console.
+// Automatic sweeps need only the count and skip the history copy.
+func (m *Manager) PurgeTrashWithResult(ctx context.Context, ids []string) (TrashActionResult, error) {
+	return m.purgeTrash(ctx, ids, true)
+}
+
+func (m *Manager) purgeTrash(ctx context.Context, ids []string, includeHistory bool) (TrashActionResult, error) {
 	m.mu.Lock()
-	entries, emails, err := m.selectTrashLocked(ctx, ids, false)
+	entries, emails, pending, err := m.selectTrashLocked(ctx, ids, false)
+	result := TrashActionResult{PurgePending: pending}
 	if err != nil || len(entries) == 0 {
 		m.mu.Unlock()
-		return 0, err
+		return result, err
 	}
 	// In-process deletion gates do not cover another console/CLI using the
 	// same protected credentials. Reserve every account before committing an
@@ -478,7 +674,7 @@ func (m *Manager) PurgeTrash(ctx context.Context, ids []string) (int, error) {
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			m.mu.Unlock()
-			return 0, err
+			return result, err
 		}
 		release, err := acquire(entry.Email)
 		if release != nil {
@@ -487,14 +683,14 @@ func (m *Manager) PurgeTrash(ctx context.Context, ids []string) (int, error) {
 		if err != nil || release == nil {
 			m.mu.Unlock()
 			if errors.Is(err, accountlock.ErrBusy) {
-				return 0, TrashCleanupFailure(ErrTrashBusy, err)
+				return result, TrashCleanupFailure(ErrTrashBusy, err)
 			}
-			return 0, TrashCleanupFailure(ErrTrashLocalCleanup, err)
+			return result, TrashCleanupFailure(ErrTrashLocalCleanup, err)
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		m.mu.Unlock()
-		return 0, err
+		return result, err
 	}
 	before := make(map[string]TrashEntry, len(entries))
 	now := time.Now().UTC()
@@ -506,17 +702,17 @@ func (m *Manager) PurgeTrash(ctx context.Context, ids []string) (int, error) {
 			entry.PurgeStartedAt = &at
 		}
 	}
-	m.persistLocked()
-	if m.lastPersistError != nil {
-		if errors.Is(m.lastPersistError, store.ErrDurabilityUncertain) {
+	if err := m.persistTrashLocked(); err != nil {
+		if errors.Is(err, ErrTrashUncertain) {
+			result.PurgePending = true
 			m.mu.Unlock()
-			return 0, ErrTrashUncertain
+			return result, err
 		}
 		for _, entry := range entries {
 			*entry = before[entry.ID]
 		}
 		m.mu.Unlock()
-		return 0, ErrTrashPersistence
+		return result, err
 	}
 	for key := range emails {
 		m.deleting[key] = true
@@ -524,65 +720,98 @@ func (m *Manager) PurgeTrash(ctx context.Context, ids []string) (int, error) {
 	hook, vault := m.trashPurgeHook, m.vault
 	m.mu.Unlock()
 	defer m.releaseTrashGates(emails)
-	purged := 0
+	result.PurgePending = true
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
-			return purged, m.recordPurgeFailure(entry, err)
+			return result, m.recordPurgeFailure(entry, err)
 		}
 		directories, err := m.trashDirectories(ctx, entry)
 		if err != nil {
-			return purged, m.recordPurgeFailure(entry, err)
+			return result, m.recordPurgeFailure(entry, err)
+		}
+		inspected := make([]accountDirectory, 0, len(directories))
+		for _, id := range directories {
+			dir, err := m.inspectAccountDirectory(id, entry.Email, true)
+			if err != nil {
+				return result, m.recordPurgeFailure(entry, err)
+			}
+			if entry.requiresDirectoryReview(dir) {
+				return result, m.recordPurgeFailure(entry, ErrTrashConflict)
+			}
+			inspected = append(inspected, dir)
 		}
 		if err := m.retainPurgeDirectories(entry, directories); err != nil {
-			return purged, m.recordPurgeFailure(entry, err)
+			return result, m.recordPurgeFailure(entry, err)
 		}
 		if hook != nil {
 			if err := hook(ctx, publicTrashEntry(entry)); err != nil {
 				if ctx.Err() != nil {
-					return purged, m.recordPurgeFailure(entry, ctx.Err())
+					return result, m.recordPurgeFailure(entry, ctx.Err(), inspected...)
 				}
-				return purged, m.recordPurgeFailure(entry, trashHookFailure(err))
+				return result, m.recordPurgeFailure(entry, trashHookFailure(err), inspected...)
 			}
 		}
-		for _, id := range directories {
-			if err := ctx.Err(); err != nil {
-				return purged, m.recordPurgeFailure(entry, err)
-			}
-			if !safeID(id) {
-				return purged, m.recordPurgeFailure(entry, ErrTrashInspection)
-			}
-			if m.store != nil {
-				if err := os.RemoveAll(filepath.Join(m.store.Root, id)); err != nil {
-					return purged, m.recordPurgeFailure(entry, TrashCleanupFailure(ErrTrashDirectoryCleanup, err))
-				}
-			}
+		if err := m.removeAccountDirectories(ctx, inspected); err != nil {
+			return result, m.recordPurgeFailure(entry, err, inspected...)
 		}
 		if vault != nil {
 			if err := credentials.DeleteContext(ctx, vault, entry.Email); err != nil && !errors.Is(err, os.ErrNotExist) {
 				if ctx.Err() != nil {
-					return purged, m.recordPurgeFailure(entry, ctx.Err())
+					return result, m.recordPurgeFailure(entry, ctx.Err())
 				}
-				return purged, m.recordPurgeFailure(entry, TrashCleanupFailure(ErrTrashCredentialCleanup, err))
+				return result, m.recordPurgeFailure(entry, TrashCleanupFailure(ErrTrashCredentialCleanup, err))
 			}
 		}
 		m.mu.Lock()
 		delete(m.trash, entry.ID)
-		m.persistLocked()
-		if m.lastPersistError != nil {
+		if err := m.persistTrashLocked(); err != nil {
+			// Deletion already ran. Retain a non-restorable marker for an
+			// explicit retry, even if the final replacement is visible.
 			m.trash[entry.ID] = entry
-			if errors.Is(m.lastPersistError, store.ErrDurabilityUncertain) {
-				entry.LastError = ErrTrashUncertain.Error()
-				m.mu.Unlock()
-				return purged, ErrTrashUncertain
-			}
-			entry.LastError = ErrTrashPersistence.Error()
+			entry.LastError = err.Error()
 			m.mu.Unlock()
-			return purged, ErrTrashPersistence
+			return result, err
 		}
+		if includeHistory {
+			// Discovery can append directories to the tombstone for cleanup.
+			// The saved slice length still describes the selected history.
+			result.addHistory(before[entry.ID].Jobs)
+		}
+		result.Count++
+		result.PurgePending = result.Count < len(entries)
 		m.mu.Unlock()
-		purged++
 	}
-	return purged, nil
+	return result, nil
+}
+
+// Check all discovered paths in one pass over current owners. This is called
+// both after scanning and immediately before the retained set is published.
+func (m *Manager) checkPurgeOwnersLocked(entry *TrashEntry, ids []string) error {
+	key, _ := m.accountPathKey()
+	paths := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		path := key(id)
+		if paths[path] {
+			return ErrTrashConflict
+		}
+		paths[path] = true
+	}
+	for id := range m.jobs {
+		if paths[key(id)] {
+			return ErrTrashConflict
+		}
+	}
+	for otherID, other := range m.trash {
+		if otherID == entry.ID {
+			continue
+		}
+		for _, job := range other.Jobs {
+			if paths[key(job.ID)] {
+				return ErrTrashConflict
+			}
+		}
+	}
+	return nil
 }
 
 // Make additional historical IDs visible to external local cleanup hooks and
@@ -594,20 +823,8 @@ func (m *Manager) retainPurgeDirectories(entry *TrashEntry, ids []string) error 
 	// Directory inspection deliberately runs without mu. Recheck ownership
 	// in the same critical section that adds each ID to the durable marker;
 	// an explicit-ID import may have acquired it since inspection finished.
-	for _, id := range ids {
-		if m.jobs[id] != nil {
-			return ErrTrashConflict
-		}
-		for otherID, other := range m.trash {
-			if otherID == entry.ID {
-				continue
-			}
-			for _, job := range other.Jobs {
-				if job.ID == id {
-					return ErrTrashConflict
-				}
-			}
-		}
+	if err := m.checkPurgeOwnersLocked(entry, ids); err != nil {
+		return err
 	}
 	known := make(map[string]bool, len(entry.Jobs))
 	for _, job := range entry.Jobs {
@@ -623,27 +840,54 @@ func (m *Manager) retainPurgeDirectories(entry *TrashEntry, ids []string) error 
 	if len(previous) == len(entry.Jobs) {
 		return nil
 	}
-	m.persistLocked()
-	if m.lastPersistError != nil {
-		if errors.Is(m.lastPersistError, store.ErrDurabilityUncertain) {
-			return ErrTrashUncertain
+	if err := m.persistTrashLocked(); err != nil {
+		if errors.Is(err, ErrTrashUncertain) {
+			return err
 		}
 		entry.Jobs = previous
-		return ErrTrashPersistence
+		return err
 	}
 	return nil
 }
 
-func (m *Manager) recordPurgeFailure(entry *TrashEntry, err error) error {
+func (entry *TrashEntry) requiresDirectoryReview(dir accountDirectory) bool {
+	return dir.info != nil && !dir.identified && slices.Contains(entry.directoryReview, dir.id)
+}
+
+func (m *Manager) recordPurgeFailure(entry *TrashEntry, err error, inspected ...accountDirectory) error {
+	// Check the entire group even if a hook failed or only the first change
+	// was able to report an error. The next attempt must not adopt any of
+	// these replacements solely because it sees the same pathname twice.
+	var changed []string
+	for _, dir := range inspected {
+		current, checkErr := m.inspectAccountDirectory(dir.id, dir.email, true)
+		// Directory identity is known before reading the owner's files.
+		// A failed metadata read must not erase evidence of a new directory.
+		conflict := errors.Is(checkErr, ErrTrashConflict)
+		if conflict || dir.replacedBy(current) {
+			changed = append(changed, dir.id)
+		}
+		if checkErr != nil && !conflict {
+			err = TrashCleanupFailure(ErrTrashInspection, errors.Join(err, checkErr))
+		}
+	}
+	if len(changed) > 0 {
+		err = TrashCleanupFailure(ErrTrashConflict, err)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	entry.LastError = safeError(err)
-	m.persistLocked()
-	if m.lastPersistError != nil {
-		if errors.Is(m.lastPersistError, store.ErrDurabilityUncertain) {
-			return errors.Join(err, ErrTrashUncertain)
+	for _, id := range changed {
+		if !slices.Contains(entry.directoryReview, id) {
+			entry.directoryReview = append(entry.directoryReview, id)
 		}
-		return errors.Join(err, ErrTrashPersistence)
+	}
+	if stage := TrashCleanupStage(err); stage != nil {
+		entry.LastError = stage.Error()
+	} else {
+		entry.LastError = safeError(err)
+	}
+	if saveErr := m.persistTrashLocked(); saveErr != nil {
+		return errors.Join(err, saveErr)
 	}
 	return err
 }
@@ -668,12 +912,18 @@ func (m *Manager) trashDirectories(ctx context.Context, entry *TrashEntry) ([]st
 		if err != nil {
 			return nil, TrashCleanupFailure(ErrTrashInspection, err)
 		}
+		// A case-preserving volume can enumerate an existing record with a
+		// different spelling. Keep its published ID and inspect the path once.
+		alias, err := m.recordedDirectories(nil, ids)
+		if err != nil {
+			return nil, err
+		}
 		for _, directory := range directories {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
 			id := directory.Name()
-			if ids[id] || !directory.IsDir() || directory.Type()&os.ModeSymlink != 0 || !safeID(id) {
+			if ids[id] || !directory.IsDir() || directory.Type()&os.ModeSymlink != 0 || !safeAccountID(id) || alias(id) {
 				continue
 			}
 			raw, err := readRegularJSON(filepath.Join(m.store.Root, id, "job-meta.json"))
@@ -703,32 +953,31 @@ func (m *Manager) trashDirectories(ctx context.Context, entry *TrashEntry) ([]st
 			}
 		}
 	}
+	result := slices.Sorted(maps.Keys(ids))
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	result := make([]string, 0, len(ids))
-	for id := range ids {
-		if m.jobs[id] != nil {
-			return nil, ErrTrashConflict
-		}
-		for otherID, other := range m.trash {
-			if otherID == entry.ID {
-				continue
-			}
-			for _, job := range other.Jobs {
-				if job.ID == id {
-					return nil, ErrTrashConflict
-				}
-			}
-		}
-		result = append(result, id)
+	if err := m.checkPurgeOwnersLocked(entry, result); err != nil {
+		return nil, err
 	}
-	sort.Strings(result)
 	return result, nil
+}
+
+// A purge commits both fields together. Neither field alone authorizes
+// restoration or permanent deletion after a restart.
+func (entry *TrashEntry) validPurgeState() bool {
+	switch entry.State {
+	case TrashStateTrashed:
+		return entry.PurgeStartedAt == nil
+	case TrashStatePurging:
+		return entry.PurgeStartedAt != nil && !entry.PurgeStartedAt.IsZero()
+	default:
+		return false
+	}
 }
 
 // decodeTrash fails closed on malformed tombstones: startup must not rediscover
 // retained private files into the active account list.
-func decodeTrash(raw json.RawMessage) (map[string]*TrashEntry, map[string]bool, map[string]bool, error) {
+func decodeTrash(raw json.RawMessage, aggregateV2 bool) (map[string]*TrashEntry, map[string]bool, map[string]bool, error) {
 	entries, ids, emails := map[string]*TrashEntry{}, map[string]bool{}, map[string]bool{}
 	if len(raw) == 0 {
 		return entries, ids, emails, nil
@@ -736,32 +985,56 @@ func decodeTrash(raw json.RawMessage) (map[string]*TrashEntry, map[string]bool, 
 	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		return nil, nil, nil, errors.New("invalid null trash metadata")
 	}
-	var values []struct {
-		ID             string            `json:"id"`
-		Email          string            `json:"email"`
-		DeletedAt      time.Time         `json:"deletedAt"`
-		PurgeStartedAt *time.Time        `json:"purgeStartedAt"`
-		State          string            `json:"state"`
-		LastError      string            `json:"lastError"`
-		Jobs           []json.RawMessage `json:"jobs"`
-	}
+	var values []map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &values); err != nil {
 		return nil, nil, nil, errors.New("invalid trash metadata")
 	}
-	for _, value := range values {
-		key := emailKey(value.Email)
-		if !safeID(value.ID) || key == "" || value.DeletedAt.IsZero() || len(value.Jobs) == 0 || entries[value.ID] != nil || emails[key] || (value.State != TrashStateTrashed && value.State != TrashStatePurging) || (value.State == TrashStatePurging && value.PurgeStartedAt == nil) {
+	for _, fields := range values {
+		entry := new(TrashEntry)
+		var jobs []json.RawMessage
+		for key, field := range map[string]any{
+			"id": &entry.ID, "email": &entry.Email, "deletedAt": &entry.DeletedAt,
+			"purgeStartedAt": &entry.PurgeStartedAt, "state": &entry.State, "lastError": &entry.LastError, "jobs": &jobs,
+		} {
+			value, err := recoveryValue(fields, key)
+			if err != nil || value != nil && json.Unmarshal(value, field) != nil {
+				return nil, nil, nil, errors.New("invalid trash metadata")
+			}
+		}
+		key := emailKey(entry.Email)
+		if !safeID(entry.ID) || key == "" || entry.DeletedAt.IsZero() || len(jobs) == 0 || entries[entry.ID] != nil || emails[key] || !entry.validPurgeState() {
 			return nil, nil, nil, errors.New("invalid trash entry")
 		}
-		entry := &TrashEntry{ID: value.ID, Email: key, DeletedAt: value.DeletedAt, PurgeStartedAt: value.PurgeStartedAt, State: value.State, LastError: safeError(errors.New(value.LastError))}
-		for _, rawJob := range value.Jobs {
-			job, ok := decodeLegacyJob(rawJob, "")
-			if !ok || !safeID(job.ID) || emailKey(job.Email) != key || ids[job.ID] {
+		entry.Email = key
+		entry.LastError = safeError(errors.New(entry.LastError))
+		for _, rawJob := range jobs {
+			job, ok := decodeJobRecord(rawJob, "", aggregateV2)
+			if !ok || !safeAccountID(job.ID) || emailKey(job.Email) != key || ids[job.ID] {
 				return nil, nil, nil, errors.New("invalid retained trash job")
 			}
 			job.Input, job.MailAPIURL = nil, ""
 			entry.Jobs = append(entry.Jobs, job)
 			ids[job.ID] = true
+		}
+		review, err := recoveryValue(fields, "purgeDirectoryReview")
+		if err != nil {
+			return nil, nil, nil, errors.New("ambiguous purge directory review")
+		}
+		if review != nil {
+			if entry.State != TrashStatePurging || json.Unmarshal(review, &entry.directoryReview) != nil ||
+				len(entry.directoryReview) == 0 || len(entry.directoryReview) > len(entry.Jobs) {
+				return nil, nil, nil, errors.New("invalid purge directory review")
+			}
+			owned := make(map[string]bool, len(entry.Jobs))
+			for _, job := range entry.Jobs {
+				owned[job.ID] = true
+			}
+			for _, id := range entry.directoryReview {
+				if !owned[id] {
+					return nil, nil, nil, errors.New("unowned or repeated purge directory")
+				}
+				delete(owned, id)
+			}
 		}
 		entries[entry.ID], emails[key] = entry, true
 	}

@@ -1,0 +1,60 @@
+package replenish
+
+import (
+	"encoding/json"
+	"fmt"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"tosub2-go-port/internal/privatefile"
+)
+
+// This test uses a single service, a single fixture and the same destination
+// journal. The binary is dedicated to these serial synthetic observations.
+func TestOwnerSegments(t *testing.T) {
+	x, m, p := ownerFixture(t, 100, SourceProject, false)
+	order := strings.Repeat("ABBABAAB", 64) + strings.Repeat("BAABABBA", 64)
+	type sample struct {
+		Side                                                 string
+		Elapsed, CPU, Allocated, GC                          int64
+		Remote, Stock, Scope, Clone, Evaluate, Commit, Write int64
+		FileSync, DirectorySync, DirectoryCalls              int64
+	}
+	out := make([]sample, 0, len(order))
+	var last Summary
+	for i, side := range "ABBAAB" + order {
+		ownerTrace = ownerTimes{A: side == 'A'}
+		privatefile.OwnerFlush = privatefile.OwnerFlushStats{}
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		a := auditUsage(t)
+		start := time.Now()
+		last = ownerRun(t, x, p)
+		m.verifySummary(t, &last, SourceProject, true)
+		m.check(t, int64(i+1))
+		ns := time.Since(start).Nanoseconds()
+		b := auditUsage(t)
+		runtime.ReadMemStats(&after)
+		z, fl := ownerTrace, privatefile.OwnerFlush
+		if fl.Files != 1 || fl.Dirs < 1 || fl.FileNS+fl.DirNS > z.Write || z.Write > z.Commit ||
+			z.Scope < z.Clone || (z.Clone != 0) != z.A ||
+			z.Remote+z.Stock+z.Scope+z.Evaluate+z.Commit > ns {
+			t.Fatal("trace accounting", i, ns, z, fl)
+		}
+		if i >= 6 {
+			out = append(out, sample{string(side), ns, b.Utime.Nano() + b.Stime.Nano() - a.Utime.Nano() - a.Stime.Nano(),
+				int64(after.TotalAlloc - before.TotalAlloc), int64(after.NumGC - before.NumGC),
+				z.Remote, z.Stock, z.Scope, z.Clone, z.Evaluate, z.Commit, z.Write, fl.FileNS, fl.DirNS, fl.Dirs})
+		}
+	}
+	saved := m.readback(t, x, p, last)
+	m.check(t, int64(len(order)+6))
+	wire, err := json.Marshal(map[string]any{"rows": out, "warm": 6, "gets": m.gets.Load(),
+		"mutations": m.writes.Load(), "bytes": m.body.Load(), "saved": saved})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Println("OWNERSEGMENTS", string(wire))
+}

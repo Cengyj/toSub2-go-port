@@ -1,0 +1,9 @@
+old seed=20261215 steps=96 requests=864 writes=173 deletes=11 restarts=6 digest=c139c0b9438d0a1b24fa0dc178ac6f6103594e917eb814711af6845d59d13352
+old evidence steps=12 reads=48 restarts=1 digest=02877397afc74999f8b6ff58691022d3c9587afd40c5e15b2aa29aee5cd92393
+new seed=20261215 steps=96 requests=864 writes=173 deletes=11 restarts=6 digest=c139c0b9438d0a1b24fa0dc178ac6f6103594e917eb814711af6845d59d13352
+new evidence steps=12 reads=48 restarts=1 digest=02877397afc74999f8b6ff58691022d3c9587afd40c5e15b2aa29aee5cd92393
+portable seed=20261215 steps=96 requests=864 writes=173 deletes=11 restarts=6 digest=c139c0b9438d0a1b24fa0dc178ac6f6103594e917eb814711af6845d59d13352
+portable evidence steps=12 reads=48 restarts=1 digest=02877397afc74999f8b6ff58691022d3c9587afd40c5e15b2aa29aee5cd92393
+interrupted-walk seed=20261215 steps=96 requests=864 writes=173 deletes=11 restarts=6 digest=c139c0b9438d0a1b24fa0dc178ac6f6103594e917eb814711af6845d59d13352
+interrupted-walk evidence steps=12 reads=48 restarts=1 digest=02877397afc74999f8b6ff58691022d3c9587afd40c5e15b2aa29aee5cd92393
+identical paginated history after every mutation and restart

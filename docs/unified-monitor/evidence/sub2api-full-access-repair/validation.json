@@ -1,0 +1,495 @@
+{
+  "recorded_at_utc": "2026-12-23T17:47:10.605258+00:00",
+  "scope": "Sub2API full-access repair; current shared uncommitted workspace, not a Git HEAD diff baseline",
+  "environment": {
+    "GOVERSION": "go1.27.4",
+    "GOOS": "darwin",
+    "GOARCH": "arm64",
+    "GOMAXPROCS": "2",
+    "GOFLAGS": "-p=1"
+  },
+  "verify_script": {
+    "command": "./scripts/verify.sh",
+    "exitCode": 1,
+    "seconds": 1060.018,
+    "ordinary_tests": {
+      "passed_packages": [
+        [
+          "tosub2-go-port/cmd/build-web",
+          "1.247s"
+        ],
+        [
+          "tosub2-go-port/cmd/tosub2",
+          "107.550s"
+        ],
+        [
+          "tosub2-go-port/internal/accountexpiry",
+          "0.297s"
+        ],
+        [
+          "tosub2-go-port/internal/accountinsight",
+          "3.312s"
+        ],
+        [
+          "tosub2-go-port/internal/accountlock",
+          "0.383s"
+        ],
+        [
+          "tosub2-go-port/internal/accountplan",
+          "0.301s"
+        ],
+        [
+          "tosub2-go-port/internal/accountquality",
+          "15.146s"
+        ],
+        [
+          "tosub2-go-port/internal/application",
+          "25.065s"
+        ],
+        [
+          "tosub2-go-port/internal/authmaterial",
+          "0.312s"
+        ],
+        [
+          "tosub2-go-port/internal/config",
+          "0.536s"
+        ],
+        [
+          "tosub2-go-port/internal/cpa",
+          "0.403s"
+        ],
+        [
+          "tosub2-go-port/internal/credentials",
+          "0.940s"
+        ],
+        [
+          "tosub2-go-port/internal/inventory",
+          "85.520s"
+        ],
+        [
+          "tosub2-go-port/internal/inventoryremote",
+          "0.638s"
+        ],
+        [
+          "tosub2-go-port/internal/jobs",
+          "62.662s"
+        ],
+        [
+          "tosub2-go-port/internal/jshost",
+          "3.132s"
+        ],
+        [
+          "tosub2-go-port/internal/legacyruntime",
+          "10.384s"
+        ],
+        [
+          "tosub2-go-port/internal/logging",
+          "0.290s"
+        ],
+        [
+          "tosub2-go-port/internal/mail",
+          "4.348s"
+        ],
+        [
+          "tosub2-go-port/internal/maintenance",
+          "0.596s"
+        ],
+        [
+          "tosub2-go-port/internal/modelprobe",
+          "0.422s"
+        ],
+        [
+          "tosub2-go-port/internal/privatefile",
+          "0.548s"
+        ],
+        [
+          "tosub2-go-port/internal/privatestate",
+          "0.544s"
+        ],
+        [
+          "tosub2-go-port/internal/protocol",
+          "48.583s"
+        ],
+        [
+          "tosub2-go-port/internal/providers",
+          "3.374s"
+        ],
+        [
+          "tosub2-go-port/internal/recyclebin",
+          "0.540s"
+        ],
+        [
+          "tosub2-go-port/internal/replenish",
+          "399.762s"
+        ],
+        [
+          "tosub2-go-port/internal/resetlog",
+          "0.360s"
+        ],
+        [
+          "tosub2-go-port/internal/settings",
+          "0.766s"
+        ],
+        [
+          "tosub2-go-port/internal/store",
+          "0.772s"
+        ],
+        [
+          "tosub2-go-port/internal/sub2api",
+          "8.752s"
+        ],
+        [
+          "tosub2-go-port/internal/transport",
+          "2.817s"
+        ],
+        [
+          "tosub2-go-port/scripts",
+          "45.993s"
+        ]
+      ],
+      "failed_tests": [
+        "TestFrontendIndicatorsUseReadableFlatHierarchy"
+      ],
+      "failed_packages": [
+        "tosub2-go-port/internal/console"
+      ],
+      "data_race_reports": 0
+    },
+    "blocked_by": "TestFrontendIndicatorsUseReadableFlatHierarchy: expected align-content start, existing account style center; neither style nor assertion changed in this task"
+  },
+  "continuation": [
+    {
+      "step": "race",
+      "command": [
+        "go",
+        "test",
+        "-count=1",
+        "-race",
+        "./...",
+        "-skip",
+        "^TestFrontendIndicatorsUseReadableFlatHierarchy$"
+      ],
+      "cwd": ".",
+      "exit_code": 1,
+      "duration_seconds": 1875.518
+    },
+    {
+      "step": "vet",
+      "command": [
+        "go",
+        "vet",
+        "./..."
+      ],
+      "cwd": ".",
+      "exit_code": 0,
+      "duration_seconds": 3.779
+    },
+    {
+      "step": "runtime",
+      "command": [
+        "go",
+        "test",
+        "-count=1",
+        "-race",
+        "./internal/jshost",
+        "./internal/legacyruntime",
+        "./cmd/tosub2"
+      ],
+      "cwd": ".",
+      "exit_code": 0,
+      "duration_seconds": 245.254,
+      "environment": {
+        "TOSUB2_LEGACY_RUNTIME_TEST": "1"
+      }
+    },
+    {
+      "step": "engine-test",
+      "command": [
+        "go",
+        "test",
+        "-count=1",
+        "./..."
+      ],
+      "cwd": "docs/pure-go-runtime/engine-probe",
+      "exit_code": 0,
+      "duration_seconds": 0.532,
+      "environment": {
+        "GOTOOLCHAIN": "go1.27.4"
+      }
+    },
+    {
+      "step": "engine-vet",
+      "command": [
+        "go",
+        "vet",
+        "./..."
+      ],
+      "cwd": "docs/pure-go-runtime/engine-probe",
+      "exit_code": 0,
+      "duration_seconds": 0.187,
+      "environment": {
+        "GOTOOLCHAIN": "go1.27.4"
+      }
+    },
+    {
+      "step": "build",
+      "command": [
+        "make",
+        "build"
+      ],
+      "cwd": ".",
+      "exit_code": 0,
+      "duration_seconds": 5.291
+    },
+    {
+      "step": "assets",
+      "command": [
+        "go",
+        "run",
+        "./cmd/build-web",
+        "-check"
+      ],
+      "cwd": ".",
+      "exit_code": 0,
+      "duration_seconds": 0.173
+    }
+  ],
+  "race_summary": {
+    "passed_packages": [
+      [
+        "tosub2-go-port/cmd/build-web",
+        "11.533s"
+      ],
+      [
+        "tosub2-go-port/cmd/tosub2",
+        "186.884s"
+      ],
+      [
+        "tosub2-go-port/internal/accountexpiry",
+        "1.382s"
+      ],
+      [
+        "tosub2-go-port/internal/accountinsight",
+        "4.831s"
+      ],
+      [
+        "tosub2-go-port/internal/accountlock",
+        "4.503s"
+      ],
+      [
+        "tosub2-go-port/internal/accountplan",
+        "1.321s"
+      ],
+      [
+        "tosub2-go-port/internal/accountquality",
+        "16.180s"
+      ],
+      [
+        "tosub2-go-port/internal/application",
+        "43.979s"
+      ],
+      [
+        "tosub2-go-port/internal/authmaterial",
+        "1.337s"
+      ],
+      [
+        "tosub2-go-port/internal/config",
+        "1.309s"
+      ],
+      [
+        "tosub2-go-port/internal/console",
+        "461.123s"
+      ],
+      [
+        "tosub2-go-port/internal/cpa",
+        "1.486s"
+      ],
+      [
+        "tosub2-go-port/internal/credentials",
+        "4.324s"
+      ],
+      [
+        "tosub2-go-port/internal/inventory",
+        "50.179s"
+      ],
+      [
+        "tosub2-go-port/internal/inventoryremote",
+        "2.151s"
+      ],
+      [
+        "tosub2-go-port/internal/jshost",
+        "19.141s"
+      ],
+      [
+        "tosub2-go-port/internal/legacyruntime",
+        "14.399s"
+      ],
+      [
+        "tosub2-go-port/internal/logging",
+        "1.426s"
+      ],
+      [
+        "tosub2-go-port/internal/mail",
+        "5.426s"
+      ],
+      [
+        "tosub2-go-port/internal/maintenance",
+        "2.850s"
+      ],
+      [
+        "tosub2-go-port/internal/modelprobe",
+        "3.162s"
+      ],
+      [
+        "tosub2-go-port/internal/privatefile",
+        "1.448s"
+      ],
+      [
+        "tosub2-go-port/internal/privatestate",
+        "1.557s"
+      ],
+      [
+        "tosub2-go-port/internal/protocol",
+        "97.404s"
+      ],
+      [
+        "tosub2-go-port/internal/providers",
+        "4.417s"
+      ],
+      [
+        "tosub2-go-port/internal/recyclebin",
+        "1.512s"
+      ],
+      [
+        "tosub2-go-port/internal/replenish",
+        "494.817s"
+      ],
+      [
+        "tosub2-go-port/internal/resetlog",
+        "1.463s"
+      ],
+      [
+        "tosub2-go-port/internal/settings",
+        "2.412s"
+      ],
+      [
+        "tosub2-go-port/internal/store",
+        "2.081s"
+      ],
+      [
+        "tosub2-go-port/internal/sub2api",
+        "10.045s"
+      ],
+      [
+        "tosub2-go-port/internal/transport",
+        "24.564s"
+      ],
+      [
+        "tosub2-go-port/scripts",
+        "48.467s"
+      ]
+    ],
+    "failed_tests": [
+      "TestTOTPListSetupOwnershipDoesNotChangeExistingJournalGate"
+    ],
+    "failed_packages": [
+      "tosub2-go-port/internal/jobs"
+    ],
+    "data_race_reports": 0,
+    "excluded_test": "TestFrontendIndicatorsUseReadableFlatHierarchy",
+    "resolution": "The sole failing TOTP list test waited for terminal display status but not execution cleanup. Only its two local test waits were corrected; production behavior unchanged. Full race command was not rerun after this test-only correction."
+  },
+  "totp_race_followup": {
+    "command": [
+      "go",
+      "test",
+      "-count=20",
+      "-race",
+      "./internal/jobs",
+      "-run",
+      "^TestTOTPList(OperationInFlightFollowsSameEmailOwnership|SetupOwnershipDoesNotChangeExistingJournalGate)$"
+    ],
+    "exit_code": 0,
+    "duration_seconds": 23.973
+  },
+  "browser": {
+    "initial_run": {
+      "command": [
+        "go",
+        "test",
+        "-count=1",
+        "-v",
+        "./internal/console",
+        "-run",
+        "^TestFrontend(UnifiedMonitor|ProtectedSettings|MonitorOverview)InBrowser$",
+        "-upload-browser",
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+      ],
+      "exitCode": 1,
+      "seconds": 27.029
+    },
+    "unified_monitor_followup": {
+      "command": [
+        "go",
+        "test",
+        "-count=1",
+        "-v",
+        "./internal/console",
+        "-run",
+        "^TestFrontendUnifiedMonitorInBrowser$",
+        "-upload-browser",
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+      ],
+      "exitCode": 0,
+      "seconds": 14.187
+    },
+    "passed_scenarios": {
+      "TestFrontendMonitorOverviewInBrowser": [
+        "1440",
+        "390",
+        "320"
+      ],
+      "TestFrontendProtectedSettingsInBrowser": [
+        "1440/light",
+        "1280/dark",
+        "390/light",
+        "390/dark",
+        "320/light"
+      ],
+      "TestFrontendUnifiedMonitorInBrowser": [
+        "1440",
+        "390",
+        "320"
+      ]
+    },
+    "initial_failure_resolution": "Updated old Go contract assertion that incorrectly required the Sub2API relogin switches to remain off; reran all three unified-monitor scenarios successfully."
+  },
+  "source_snapshot": {
+    "files_compared": 1666,
+    "changed_since_validation_start": [
+      "internal/console/frontend_unified_monitor_browser_test.go",
+      "internal/jobs/totp_list_state_test.go"
+    ],
+    "final_manifest_sha256": "86e3680d6bed289e6b6c7c716a8e276b2b60241c6876bdb6c656eabaf605a1a9",
+    "scope_note": "Same enumerated code, test and generated inputs as initial snapshot; not a manifest of every repository file."
+  },
+  "build_artifact": {
+    "path": "bin/tosub2",
+    "bytes": 32030370,
+    "sha256": "2f4702317942140234248ca7c50ca64c2c2dc6299acb77746cf898f93d36b3a2"
+  },
+  "checks": {
+    "gofmt_l": "no output",
+    "git_diff_check": "passed",
+    "generated_assets": "passed after production build"
+  },
+  "unverified": [
+    "User deployment and real error account",
+    "Native Windows/Linux execution",
+    "Other Sub2API versions",
+    "Performance and memory benchmarks",
+    "Remote atomic compare-and-swap (not provided by upstream v0.2.32)"
+  ],
+  "deployment": "No running instance restarted; no real account action performed",
+  "local_raw_log_directory": "/var/folders/08/gy1fn1f90kd0t95s02d35mk80000gn/T/tosub2-sub2-repair-pnkovcgo"
+}

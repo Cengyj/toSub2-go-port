@@ -1,0 +1,136 @@
+--- /dev/null
++++ b/internal/replenish/run_cold_order_darwin_test.go
+@@ -0,0 +1,133 @@
++package replenish
++
++import (
++	"context"
++	"errors"
++	"reflect"
++	"testing"
++
++	"tosub2-go-port/internal/privatefile"
++)
++
++// Test the exact production replay, not a reordered list in a benchmark.
++// Both walks sign the very same enumeration. Changing physical open order
++// must not change the published index or the visible owner time sequence.
++func TestRunHistoryColdOrderEquivalence(t *testing.T) {
++	const n = 519
++	const target = "sub2api"
++	_, s := seedHistoryPaths(t, n)
++	for i := 0; i < n; i += 3 {
++		r := historyRun(i)
++		r.At = historyRun(i % 7).At
++		r.FinishedAt = historyRun(i % 19).FinishedAt
++		r.Results = []UploadResult{{ID: r.OperationID, OperationID: "shared-child", State: "verified"}}
++		writeHistoryRun(t, s, r)
++	}
++	for _, q := range []string{"", "shared-child", "missing-child"} {
++		a, b := &runWalk{query: q, keep: 128}, &runWalk{query: q, keep: 128}
++		var sequence []byte
++		var names []string
++		err := walkRunFiles(t.Context(), s.runDir(target), func(name []byte, version runVersion) error {
++			a.add(nil, 1, name, version)
++			sequence = append(sequence, b.add(nil, 1, name, version))
++			names = append(names, string(name))
++			return nil
++		})
++		if errors.Is(err, errRunWalkUnsupported) {
++			t.Skip("requires trustworthy bulk versions")
++		}
++		if err != nil || len(names) != n {
++			t.Fatal("incomplete enumeration", err)
++		}
++		if _, _, err := s.refreshRunGroups(t.Context(), a, nil); err != nil {
++			t.Fatal(err)
++		}
++		release := b.prepareColdJournals(s.runDir(target))
++		if release == nil {
++			t.Fatal("expected descriptor support")
++		}
++		oldRead := b.coldJournal
++		seen := 0
++		b.coldJournal = func(name runName, r *Run) (privatefile.Version, error) {
++			if seen >= n || names[seen] != name.file() {
++				t.Fatal("wrong physical order", seen)
++			}
++			seen++
++			return oldRead(name, r)
++		}
++		err = s.readColdDirectory(t.Context(), b, sequence)
++		release()
++		if err != nil || seen != n || b.coldJournal != nil || a.stamps != b.stamps ||
++			!reflect.DeepEqual(a.owners, b.owners) || a.keep != b.keep {
++			t.Fatal("membership, order, owner or completion diverged", err)
++		}
++		for _, x := range []*runWalk{a, b} {
++			if err := sortRunNames(t.Context(), x.matches); err != nil {
++				t.Fatal(err)
++			}
++			if err := sortRunTimes(t.Context(), x.matches); err != nil {
++				t.Fatal(err)
++			}
++		}
++		x, nx, ex := s.loadRunPage(t.Context(), q, a.matches, len(a.matches))
++		y, ny, ey := s.loadRunPage(t.Context(), q, b.matches, len(b.matches))
++		if ex != nil || ey != nil || nx != ny || !reflect.DeepEqual(x, y) {
++			t.Fatal("wrong owners", q, ex, ey)
++		}
++		_, ia, err := a.sortPage(t.Context(), nil, 0, n)
++		if err != nil {
++			t.Fatal(err)
++		}
++		_, ib, err := b.sortPage(t.Context(), nil, 0, n)
++		if err != nil || !reflect.DeepEqual(ia, ib) || ia.checksum(target) != ib.checksum(target) {
++			t.Fatal("different ordering or index representation", err)
++		}
++	}
++}
++
++func TestRunHistoryColdOrderNeverPublishesIncompleteGroups(t *testing.T) {
++	const target = "sub2api"
++	_, s := seedHistoryPaths(t, 351)
++	for _, mutation := range []string{"cancel", "replace"} {
++		w := &runWalk{}
++		var sequence []byte
++		err := walkRunFiles(t.Context(), s.runDir(target), func(name []byte, version runVersion) error {
++			sequence = append(sequence, w.add(nil, 1, name, version))
++			return nil
++		})
++		if errors.Is(err, errRunWalkUnsupported) {
++			t.Skip("requires trustworthy bulk versions")
++		}
++		if err != nil {
++			t.Fatal(err)
++		}
++		ctx, cancel := context.WithCancel(t.Context())
++		release := w.prepareColdJournals(s.runDir(target))
++		if release == nil {
++			cancel()
++			t.Fatal("expected descriptor support")
++		}
++		read, seen := w.coldJournal, 0
++		w.coldJournal = func(name runName, r *Run) (privatefile.Version, error) {
++			v, err := read(name, r)
++			seen++
++			if seen == 12 && mutation == "cancel" {
++				cancel()
++			}
++			return v, err
++		}
++		want := context.Canceled
++		if mutation == "replace" {
++			replacement := historyRun(37)
++			replacement.Planned++
++			writeHistoryRun(t, s, replacement)
++			want = errRunRetry
++		}
++		err = s.readColdDirectory(ctx, w, sequence)
++		cancel()
++		release()
++		if !errors.Is(err, want) || len(s.history) != 0 || mutation == "cancel" && seen != 12 {
++			t.Fatal("accepted partial or changed walk", mutation, seen, err)
++		}
++	}
++}

@@ -1,0 +1,4 @@
+    frontend_removal_focus_deferred_test.go:10: Error: lost deferred focus: disabled at assert (<eval>:39:52(6))
+--- FAIL: TestFrontendRemovedRowFocusBeforeDeferredBlur (0.01s)
+    frontend_removal_focus_deferred_test.go:32: Error: tried to focus inside an inert subtree at assert (<eval>:39:52(6))
+--- FAIL: TestFrontendRemovedRowFocusRespectsInertFallbackAndOtherFocus (0.02s)

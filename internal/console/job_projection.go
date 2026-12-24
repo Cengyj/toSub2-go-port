@@ -14,14 +14,16 @@ func (s *Server) publicJob(j *jobs.Job) map[string]any {
 	}
 	password, _ := j.Input["password"].(string)
 	totp, _ := j.Input["totpSecret"].(string)
-	return s.publicAccount(jobs.AccountSnapshot{Job: jobs.SanitizeJobForPublic(j),
-		PasswordAvailable: password != "", TOTPAvailable: totp != "", AutoEmailOTP: j.MailAPIURL != "", QueuePosition: s.jobs.QueuePosition(j.ID)})
+	snapshot := jobs.AccountSnapshot{Job: jobs.SanitizeJobForPublic(j),
+		PasswordAvailable: password != "", TOTPAvailable: totp != "", AutoEmailOTP: j.MailAPIURL != "", QueuePosition: s.jobs.QueuePosition(j.ID)}
+	state := s.jobs.TOTPListStates([]string{j.ID})[j.ID]
+	return s.publicAccount(snapshot, s.accountPresentation(snapshot.Job, state))
 }
 
 // AccountSnapshot already owns a safe, log-free clone. Keep expensive private
 // sanitization out of the list's presentation pass and capture queue/input
 // availability with the same manager snapshot as the displayed operation.
-func (s *Server) publicAccount(snapshot jobs.AccountSnapshot, captured ...jobs.TOTPListState) map[string]any {
+func (s *Server) publicAccount(snapshot jobs.AccountSnapshot, presentation accountPresentation) map[string]any {
 	j := snapshot.Job
 	autoEmailOTP := snapshot.AutoEmailOTP
 	autoRepairEligible, autoRepairReason := repairEligibility(j, snapshot.PasswordAvailable, autoEmailOTP, snapshot.TOTPAvailable)
@@ -39,32 +41,36 @@ func (s *Server) publicAccount(snapshot jobs.AccountSnapshot, captured ...jobs.T
 	if j.AutoRepairSyncPaused || j.RecoveryPaused {
 		autoRepairEligible, autoRepairReason = false, "上次自动上传或授权恢复尚待核实，自动重登已暂停"
 	}
-	canRetry := j.Status == jobs.StatusImported || j.Status == jobs.StatusFailed || j.Status == jobs.StatusCanceled || j.Status == "reauth_required" || j.Status == "resume_available"
-	completed := j.Status == jobs.StatusSucceeded
-	position := snapshot.QueuePosition
+	position, prompt := snapshot.QueuePosition, j.Prompt
 	if j.Status == jobs.StatusQueued {
 		position = max(position, 1)
-		j.Prompt = fmt.Sprintf("排队中，前方还有 %d 条任务", position-1)
+		prompt = fmt.Sprintf("排队中，前方还有 %d 条任务", position-1)
 	}
-	if j.LoginMode == "" {
-		j.LoginMode = "email_otp"
+	a := &presentation.selection
+	p := map[string]any{
+		"autoRepairEligible": autoRepairEligible, "autoRepairEligibilityReason": autoRepairReason,
+		"queuePosition": position, "completedAt": j.FinishedAt, "restartRequired": j.Status == "reauth_required",
+		"id": a.ID, "email": a.Email, "status": a.Status, "prompt": prompt, "createdAt": a.CreatedAt, "updatedAt": j.UpdatedAt,
+		"lastOperationAt": a.LastOperationAt, "lastOperationType": publicOperationType(j), "lastError": firstNonEmpty(j.LastError, j.Error),
+		"canDownload": a.CanDownload, "planType": j.PlanType, "loginMode": a.LoginMode, "hasTotpKey": j.HasTOTPKey,
+		"autoEmailOtp": autoEmailOTP, "mailStatus": j.MailStatus, "mailApiError": j.MailAPIError,
+		"currentPhone": j.CurrentPhone, "phoneError": j.PhoneError, "phoneRetryRequired": j.PhoneRetryRequired,
+		"totpSetupError": j.TOTPSetupError, "passwordAddError": j.PasswordAddError, "passwordAddedAt": j.PasswordAddedAt,
+		"smsProviderId": j.SMSProviderID, "smsProviderName": j.SMSProviderName, "smsServiceLabel": j.SMSServiceLabel,
+		"smsStatus": j.SMSStatus, "smsError": j.SMSError, "securityCheckRequired": j.SecurityCheckRequired,
+		"canRetry": a.CanRetry, "canResume": a.CanResume, "canRegenerate": a.CanRegenerate,
+		"canForceRelogin": a.CanForceRelogin, "canAddPassword": a.CanAddPassword,
+		"proxyConfigured": j.ProxyConfigured, "autoRepairBlocked": j.AutoRepairBlocked, "autoRepairBlockedReason": j.AutoRepairBlockedReason,
+		"autoRepairPendingAccountIds": j.AutoRepairPendingAccountIDs, "autoRepairLastAttemptAt": j.AutoRepairLastAttemptAt,
+		"autoRepairLastSuccessAt": j.AutoRepairLastSuccessAt, "autoRepairLastError": j.AutoRepairLastError, "attempt": a.Attempt,
+		"stage": j.Stage, "startedAt": j.StartedAt, "operationStatus": a.OperationStatus, "authorizationMethod": a.AuthorizationMethod,
+		"accountRequestObservations": j.AccountRequestObservations, "autoRepairSkippedReason": j.AutoRepairSkippedReason,
+		"autoRepairSyncPaused": j.AutoRepairSyncPaused, "recoveryPaused": j.RecoveryPaused,
+		"autoRepairQueuedPlanType": j.AutoRepairQueuedPlanType, "autoRepairQueuedRemotePlanTypes": j.AutoRepairQueuedRemotePlanTypes,
+		"operationError": firstNonEmpty(j.OperationError, j.Error), "credentialWarning": j.LastError,
+		"manualExpiresAt": j.ManualExpiresAt, "subscriptionExpiresAt": j.SubscriptionExpiresAt,
 	}
-	operationAt := j.LastOperationAt
-	if operationAt.IsZero() {
-		operationAt = j.UpdatedAt
-	}
-	// Separate the latest action outcome from reusable authorization state.
-	// For example, a canceled 2FA setup may leave an old output downloadable.
-	p := s.publicTOTPState(j, map[string]any{"autoRepairEligible": autoRepairEligible, "autoRepairEligibilityReason": autoRepairReason, "queuePosition": position, "completedAt": j.FinishedAt, "restartRequired": j.Status == "reauth_required", "id": j.ID, "email": j.Email, "status": j.Status, "prompt": j.Prompt, "createdAt": j.CreatedAt, "updatedAt": j.UpdatedAt, "lastOperationAt": operationAt, "lastOperationType": publicOperationType(j), "lastError": firstNonEmpty(j.LastError, j.Error), "canDownload": j.ResultSaved, "planType": j.PlanType, "loginMode": j.LoginMode, "hasTotpKey": j.HasTOTPKey, "autoEmailOtp": autoEmailOTP, "mailStatus": j.MailStatus, "mailApiError": j.MailAPIError, "currentPhone": j.CurrentPhone, "phoneError": j.PhoneError, "phoneRetryRequired": j.PhoneRetryRequired, "totpSetupError": j.TOTPSetupError, "passwordAddError": j.PasswordAddError, "passwordAddedAt": j.PasswordAddedAt, "smsProviderId": j.SMSProviderID, "smsProviderName": j.SMSProviderName, "smsServiceLabel": j.SMSServiceLabel, "smsStatus": j.SMSStatus, "smsError": j.SMSError, "securityCheckRequired": j.SecurityCheckRequired, "canRetry": canRetry, "canResume": j.Status == "resume_available", "canRegenerate": (completed || (canRetry && j.Stage == "refresh_output_pending")) && j.ResultSaved, "canForceRelogin": completed || canRetry, "canSetupTotp": !j.HasTOTPKey && !j.TOTPKnownEnabled && s.canSecurityOperation(j), "canAddPassword": !j.HasPassword && s.canSecurityOperation(j), "proxyConfigured": j.ProxyConfigured, "autoRepairBlocked": j.AutoRepairBlocked, "autoRepairBlockedReason": j.AutoRepairBlockedReason, "autoRepairPendingAccountIds": j.AutoRepairPendingAccountIDs, "autoRepairLastAttemptAt": j.AutoRepairLastAttemptAt, "autoRepairLastSuccessAt": j.AutoRepairLastSuccessAt, "autoRepairLastError": j.AutoRepairLastError, "attempt": j.Attempts}, captured...)
-	p["stage"], p["startedAt"], p["operationStatus"] = j.Stage, j.StartedAt, j.OperationStatus
-	p["accountRequestObservations"] = j.AccountRequestObservations
-	p["authorizationMethod"], _ = jobs.NormalizeAuthorizationMethod(j.AuthorizationMethod)
-	p["autoRepairSkippedReason"] = j.AutoRepairSkippedReason
-	p["autoRepairSyncPaused"], p["recoveryPaused"] = j.AutoRepairSyncPaused, j.RecoveryPaused
-	p["autoRepairQueuedPlanType"] = j.AutoRepairQueuedPlanType
-	p["autoRepairQueuedRemotePlanTypes"] = j.AutoRepairQueuedRemotePlanTypes
-	p["operationError"], p["credentialWarning"] = firstNonEmpty(j.OperationError, j.Error), j.LastError
-	p["manualExpiresAt"], p["subscriptionExpiresAt"] = j.ManualExpiresAt, j.SubscriptionExpiresAt
+	presentation.addTOTPDetails(j, p)
 	s.addSubscriptionRefreshState(p, j)
 	p["expiresAt"], p["expiresAtSource"] = jobs.EffectiveExpiry(j)
 	return publicReloginUpload(j, p)
@@ -101,7 +107,10 @@ func publicOperationType(j *jobs.Job) string {
 }
 
 func (s *Server) publicSelectionJob(j *jobs.Job) map[string]any {
-	p := s.publicJob(j)
+	return selectionDetails(s.publicJob(j))
+}
+
+func selectionDetails(p map[string]any) map[string]any {
 	for _, k := range []string{"prompt", "updatedAt", "lastError", "logs"} {
 		delete(p, k)
 	}

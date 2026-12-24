@@ -28,6 +28,10 @@ func (m *Manager) SwitchOperation(ctx context.Context, id, operation string, val
 		m.mu.Unlock()
 		return nil, osErrNotFound(id)
 	}
+	if _, err := j.authorizationForOperation(operation, values, true); err != nil && operation != "complete-2fa" {
+		m.mu.Unlock()
+		return nil, err
+	}
 	if operation == "complete-2fa" {
 		if err := validateTOTPCompletionValues(values); err != nil {
 			m.mu.Unlock()

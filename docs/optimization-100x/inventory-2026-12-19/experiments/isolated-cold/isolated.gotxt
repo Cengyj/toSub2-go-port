@@ -1,0 +1,77 @@
+	if t.Name() == "TestAuditIsolatedCold" {
+		if len(plan)!=5 { t.Fatal("missing read fixture") }
+		defer func() {
+			if a.observes.Load()!=0 || a.forbidden.Load()!=0 { t.Fatal("unexpected remote work") }
+		}()
+		for _, stage := range []string{"stock","history","stock-repeat","history-repeat"} {
+			privatefile.AuditColdCount.Store(0)
+			privatefile.AuditColdBytes.Store(0)
+			privatefile.AuditExtraReads.Store(0)
+			var before, after runtime.MemStats
+			var page inventory.Page
+			var runs []replenish.Run
+			var total int
+			var err error
+			isStock:=strings.HasPrefix(stage,"stock")
+			runtime.ReadMemStats(&before)
+			auditPoint(t, stage, true)
+			u:=auditUsage(t)
+			started:=time.Now()
+			read, cancel:=context.WithTimeout(t.Context(),10*time.Second)
+			if isStock {
+				page, err=s.inventory.List(read, inventory.Query{Page:1,PageSize:25})
+			} else {
+				runs,total,err=s.replenish.RunsContext(read,"","",1,15)
+			}
+			elapsed:=time.Since(started)
+			deadline:=errors.Is(read.Err(),context.DeadlineExceeded)
+			cancel()
+			v:=auditUsage(t)
+			auditPoint(t, stage, false)
+			runtime.ReadMemStats(&after)
+			outcome:="ok"
+			if err != nil {
+				if !deadline || !errors.Is(err,context.DeadlineExceeded) {
+					t.Fatalf("unexpected %s result %v", stage,err)
+				}
+				if len(page.Items)!=0 || len(runs)!=0 || total!=0 {
+					t.Fatal("partial page exposed after abort")
+				}
+				outcome="timeout"
+			} else {
+				if deadline || elapsed>10*time.Second {outcome="late"}
+				if isStock {
+					if len(page.Items)!=25 || page.Total!=n || len(page.Counts)!=1 || page.Counts["available"]!=n ||
+						page.Page!=1 || page.PageSize!=25 {
+						t.Fatal("stock counts")
+					}
+					for j,item:=range page.Items {
+						i:=n-1-j
+						if item.ID!=id(i) || item.Email!=email(i) || item.State!="available" || item.Revision!=2 ||
+							item.Generation!=1 || item.Source!="sub2api" || len(item.History)!=0 || !item.Actions.Download {
+							t.Fatal("stock content",j)
+						}
+					}
+				} else {
+					if len(runs)!=15 || total!=n {t.Fatal("history count")}
+					for j,row:=range runs {
+						i:=n-1-j
+						at:=time.Unix(1600000000+int64(i),int64((i*976917)&0xfffffff)).UTC()
+						if row.Schema!=1 || row.Target!="cpa" || row.Code!="plan_ready" || row.Action!="preview" ||
+							row.OperationID!=id(i)[:32] || row.ConfigRevision!=revision || !row.At.Equal(at) ||
+							!row.FinishedAt.Equal(at.Add(time.Second)) {t.Fatal("history content",j)}
+					}
+				}
+			}
+			record:=map[string]any{"stage":stage,"outcome":outcome,"elapsed_ns":elapsed.Nanoseconds(),
+				"user_ns":v.Utime.Nano()-u.Utime.Nano(),"system_ns":v.Stime.Nano()-u.Stime.Nano(),
+				"maxrss":v.Maxrss,"gc":after.NumGC-before.NumGC,
+				"allocs":after.Mallocs-before.Mallocs,"alloc_bytes":after.TotalAlloc-before.TotalAlloc,
+				"direct_ok":privatefile.AuditColdCount.Load(),"direct_bytes":privatefile.AuditColdBytes.Load(),
+				"helper_attempts":privatefile.AuditExtraReads.Load(),"stock_rows":len(page.Items),"history_rows":len(runs)}
+			b,err:=json.Marshal(record)
+			if err!=nil {t.Fatal(err)}
+			fmt.Println("SEGMENT",string(b))
+		}
+		return
+	}

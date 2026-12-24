@@ -62,7 +62,7 @@ func (f *trashFixture) seedLarge() {
 				started = deleted
 			}
 			entry.purgeStartedAt = &started
-			entry.lastError = strings.Repeat("合成清理错误：安全凭据服务暂不可用；已清理步骤不会自动恢复，剩余资料仍保留，请修复本地存储后重试完成永久清理。", 3)
+			entry.lastError = strings.Repeat("合成清理错误：本地凭据存储暂不可用；已清理步骤不会自动恢复，剩余资料仍保留，请修复本地存储后重试完成永久清理。", 3)
 		}
 		history := i%4 + 1
 		if i%13 == 0 {

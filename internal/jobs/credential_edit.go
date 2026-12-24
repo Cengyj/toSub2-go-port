@@ -299,7 +299,7 @@ func (m *Manager) writeCredentialDeltaLocked(j *Job, delta map[string]any) error
 	}
 	email := j.Email
 	// The React console includes proxyUrl:"" for new direct-connect jobs.
-	// Do not create a keychain entry and encryption key for an entirely empty
+	// Do not create a credential file for an entirely empty
 	// credential record; a previously saved account still needs its explicit
 	// clears applied without retaining the old password or proxy.
 	empty := emptyCredentialRecord(c)

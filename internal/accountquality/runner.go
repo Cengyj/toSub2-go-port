@@ -3,6 +3,7 @@ package accountquality
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"tosub2-go-port/internal/modelprobe"
@@ -45,6 +46,8 @@ func failureDetails(err error) (string, string, int) {
 		return "persistence_failed", ErrCachePersistence.Error(), 0
 	case errors.Is(err, ErrSettingsUnavailable) || errors.Is(err, ErrPersistence) || errors.Is(err, ErrPersistenceUncertain):
 		return "settings_unavailable", ErrSettingsUnavailable.Error(), 0
+	case errors.Is(err, ErrAccountsUnavailable):
+		return "accounts_unavailable", ErrAccountsUnavailable.Error(), 0
 	case errors.Is(err, ErrClosed):
 		return "closed", ErrClosed.Error(), 0
 	case errors.Is(err, ErrBusy):
@@ -131,12 +134,25 @@ func (s *Service) execute(f *flight, upload *UploadProbe) {
 			s.complete(f, result, errors.New("invalid lease"), nil)
 			return
 		}
+		if strings.HasPrefix(f.id, "credential:") && lease.AuthorizationRevision != f.accountRevision {
+			s.complete(f, result, ErrSuperseded, nil)
+			return
+		}
 		stop := context.AfterFunc(lease.Context, cancel)
 		defer stop()
 		identity, validate, probe = lease.Identity, lease.Validate, lease.Probe
 	}
 	if identity == "" || validate == nil || probe == nil {
 		s.complete(f, result, errors.New("invalid probe"), nil)
+		return
+	}
+	a, exists, listErr := s.account(f.id)
+	if listErr != nil {
+		s.complete(f, result, listErr, nil)
+		return
+	}
+	if !exists || a.Key != f.key || a.Revision != f.accountRevision {
+		s.complete(f, result, ErrSuperseded, nil)
 		return
 	}
 	if err := validate(); err != nil {
@@ -152,6 +168,10 @@ func (s *Service) execute(f *flight, upload *UploadProbe) {
 		s.complete(f, result, err, nil)
 		return
 	}
+	if err := s.flightCurrent(f, validate); err != nil {
+		s.complete(f, result, err, nil)
+		return
+	}
 	f.probed = runCtx.Err() == nil
 	result, runErr = probe(runCtx, options(f.settings))
 	if runCtx.Err() != nil {
@@ -164,6 +184,22 @@ func (s *Service) execute(f *flight, upload *UploadProbe) {
 		runErr = &modelprobe.Error{Code: "invalid_response"}
 	}
 	s.complete(f, result, runErr, validate)
+}
+
+func (s *Service) flightCurrent(f *flight, validate func() error) error {
+	a, exists, err := s.account(f.id)
+	if err != nil {
+		return err
+	}
+	if !exists || a.Key != f.key || a.Revision != f.accountRevision || validate == nil || validate() != nil {
+		return ErrSuperseded
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.settingsErr != nil || s.settings.Revision != f.settings.Revision || f.ctx.Err() != nil || s.flights[f.key] != f {
+		return ErrSuperseded
+	}
+	return nil
 }
 
 func (s *Service) persistAttempt(ctx context.Context, f *flight) error {
@@ -229,13 +265,17 @@ func (s *Service) complete(f *flight, result modelprobe.Result, runErr error, va
 		return
 	}
 	defer s.unlockWrite()
-	accounts := accountMap(s.provider.Accounts())
-	a, exists := accounts[f.id]
+	a, exists, listErr := s.account(f.id)
+	if listErr != nil {
+		runErr = errors.Join(listErr, runErr)
+	}
 	if runErr == nil && (!exists || a.Key != f.key || a.Revision != f.accountRevision || validate == nil || validate() != nil) {
 		runErr = ErrSuperseded
 	}
 	s.mu.Lock()
 	row := s.rows[f.id]
+	previous := row
+	previous.Snapshot = cloneSnapshot(row.Snapshot)
 	if row.Snapshot.LastAttempt.CheckID != f.checkID {
 		s.mu.Unlock()
 		f.err = ErrSuperseded
@@ -265,6 +305,7 @@ func (s *Service) complete(f *flight, result modelprobe.Result, runErr error, va
 		row.IdentityHash = f.identity
 		row.OptionsHash = optionsHash(f.settings)
 		row.AccountRevision = f.accountRevision
+		row.ResultRevision = f.accountRevision
 	}
 	if observation := completedHTTPObservation(result, runErr, row.Snapshot.LastAttempt.Status, f.settings.Model, now); observation != nil {
 		row.HTTPObservation, row.HTTPObservationRevision = observation, f.accountRevision
@@ -281,12 +322,42 @@ func (s *Service) complete(f *flight, result modelprobe.Result, runErr error, va
 	row.Snapshot.Persisted = true
 	row.Snapshot = cloneSnapshot(row.Snapshot)
 	s.mu.Unlock()
-	err := s.persist(ctx, snapshotFile(f.id), row)
+	err := s.checkpointSnapshot(ctx, f.id, &previous)
+	if err == nil {
+		err = s.persist(ctx, snapshotFile(f.id), row)
+	}
+	// The directory or ownership can become unavailable while the atomic
+	// file write completes. Never publish or restore that response as current
+	// merely because its pre-write check succeeded.
+	if err == nil && f.probed && validate != nil {
+		if currentErr := s.flightCurrent(f, validate); currentErr != nil {
+			runErr = errors.Join(currentErr, runErr)
+			row = previous
+			row.Snapshot.LastAttempt.FinishedAt = &now
+			row.Snapshot.LastAttempt.Status = "failed"
+			row.Snapshot.LastAttempt.ErrorCode, row.Snapshot.LastAttempt.Message, row.Snapshot.LastAttempt.HTTPStatus = failureDetails(runErr)
+			if row.Snapshot.LastAttempt.ErrorCode == "cancelled" || row.Snapshot.LastAttempt.ErrorCode == "superseded" {
+				row.Snapshot.LastAttempt.Status = "cancelled"
+			}
+			row.Snapshot.NextAllowedAt = &next
+			row.Snapshot.Persisted = true
+			rollbackCtx, rollbackCancel := context.WithTimeout(context.Background(), 3*time.Second)
+			err = s.persist(rollbackCtx, snapshotFile(f.id), row)
+			rollbackCancel()
+		}
+	}
+	if err == nil {
+		err = s.clearSnapshotCheckpoint(ctx, f.id)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err != nil {
+		row.IdentityHash, row.OptionsHash, row.ResultRevision = previous.IdentityHash, previous.OptionsHash, previous.ResultRevision
+		row.HTTPObservation, row.HTTPObservationRevision = previous.HTTPObservation, previous.HTTPObservationRevision
+		row.Snapshot.LastResult = cloneResult(previous.Snapshot.LastResult)
 		row.Snapshot.ProbeHistory = previousHistory
 		row.Snapshot.Persisted = false
+		row.Unconfirmed = true
 		s.lastError = ErrCachePersistence.Error()
 		if runErr == nil {
 			row.Snapshot.LastAttempt.Status = "failed"
@@ -295,6 +366,8 @@ func (s *Service) complete(f *flight, result modelprobe.Result, runErr error, va
 			row.Snapshot.LastAttempt.Message = ErrCachePersistence.Error()
 		}
 		runErr = errors.Join(ErrCachePersistence, runErr)
+	} else {
+		row.Unconfirmed = false
 	}
 	s.rows[f.id] = row
 	s.version++
@@ -304,11 +377,12 @@ func (s *Service) complete(f *flight, result modelprobe.Result, runErr error, va
 	}
 }
 
-func (s *Service) freshLocked(id, identity string, c Settings) *modelprobe.Result {
+func (s *Service) freshLocked(id, identity, authorizationRevision string, c Settings) *modelprobe.Result {
 	row := s.rows[id]
+	backfillResultRevision(&row)
 	r := row.Snapshot.LastResult
 	now := s.now().UTC()
-	if row.Snapshot.LastAttempt.Status != "success" || !row.Snapshot.Persisted || row.IdentityHash != digest(identity) || row.OptionsHash != optionsHash(c) || r == nil || !validResult(*r, c) || r.CheckedAt.After(now) || now.Sub(r.CheckedAt) > time.Duration(c.ResultTTLSeconds)*time.Second {
+	if row.Unconfirmed || row.Snapshot.LastAttempt.Status != "success" || !row.Snapshot.Persisted || row.ResultRevision == "" || row.ResultRevision != authorizationRevision || row.IdentityHash != digest(identity) || row.OptionsHash != optionsHash(c) || r == nil || !validResult(*r, c) || r.CheckedAt.After(now) || now.Sub(r.CheckedAt) > time.Duration(c.ResultTTLSeconds)*time.Second {
 		return nil
 	}
 	return cloneResult(r)
@@ -363,7 +437,7 @@ func (s *Service) CheckForUpload(ctx context.Context, id string, probe UploadPro
 	if err != nil {
 		return blocked("settings_unavailable", err)
 	}
-	if !c.Enabled || !c.BeforeUpload {
+	if !c.ChecksBeforeUpload() {
 		return UploadDecision{Allowed: true}, nil
 	}
 	if probe.Identity == "" || probe.Validate == nil || probe.Run == nil {
@@ -372,7 +446,11 @@ func (s *Service) CheckForUpload(ctx context.Context, id string, probe UploadPro
 	if probe.Validate() != nil {
 		return blocked("superseded", ErrSuperseded)
 	}
-	accounts := accountMap(s.provider.Accounts())
+	accounts, retained, err := s.selectionView([]string{id}, false)
+	if err != nil {
+		return blocked("accounts_unavailable", err)
+	}
+	s.loadRows(accounts, retained)
 	a, ok := accounts[id]
 	if !ok {
 		return blocked("superseded", ErrSuperseded)
@@ -386,7 +464,7 @@ func (s *Service) CheckForUpload(ctx context.Context, id string, probe UploadPro
 		s.mu.Unlock()
 		return blocked("settings_unavailable", ErrSettingsUnavailable)
 	}
-	if r := s.freshLocked(id, probe.Identity, c); r != nil {
+	if r := s.freshLocked(id, probe.Identity, a.Revision, c); r != nil {
 		s.mu.Unlock()
 		if probe.Validate() != nil {
 			return blocked("superseded", ErrSuperseded)
@@ -403,6 +481,10 @@ func (s *Service) CheckForUpload(ctx context.Context, id string, probe UploadPro
 	f := s.flights[a.Key]
 	execute := false
 	if f != nil {
+		if strings.HasPrefix(id, "credential:") && f.accountRevision != a.Revision {
+			s.mu.Unlock()
+			return blocked("superseded", ErrSuperseded)
+		}
 		if !f.running && f.executor == "manual" && f.id == id && optionsHash(f.settings) == optionsHash(c) {
 			f.executor = "upload"
 			f.source = "upload"

@@ -42,7 +42,7 @@ func (t TokenSet) Validate() error {
 }
 
 func ExchangeOAuthCode(ctx context.Context, client Doer, authBase, clientID, code, verifier, redirectURI string) (TokenSet, error) {
-	return oauthTokenRequest(ctx, client, authBase, url.Values{"grant_type": {"authorization_code"}, "client_id": {clientID}, "code": {code}, "redirect_uri": {redirectURI}, "code_verifier": {verifier}}, clientID != DefaultBPSClientID, false)
+	return oauthTokenRequest(ctx, client, authBase, url.Values{"grant_type": {"authorization_code"}, "client_id": {clientID}, "code": {code}, "redirect_uri": {redirectURI}, "code_verifier": {verifier}}, false)
 }
 
 // TokenEndpointError contains only the HTTP status and an allowlisted OAuth code.
@@ -66,7 +66,7 @@ func RefreshOAuthTokenOnce(ctx context.Context, client Doer, authBase, clientID,
 }
 
 func refreshOAuthToken(ctx context.Context, client Doer, authBase, clientID, refreshToken string, singleAttempt bool) (TokenSet, error) {
-	return oauthTokenRequest(ctx, client, authBase, url.Values{"grant_type": {"refresh_token"}, "client_id": {clientID}, "refresh_token": {refreshToken}}, false, singleAttempt)
+	return oauthTokenRequest(ctx, client, authBase, url.Values{"grant_type": {"refresh_token"}, "client_id": {clientID}, "refresh_token": {refreshToken}}, singleAttempt)
 }
 
 // AuthorizationURL builds the Codex OAuth URL without hiding any parameters
@@ -133,14 +133,11 @@ func ParseOAuthCallback(raw string, expectedState string) (OAuthCallback, error)
 	}
 	return cb, nil
 }
-func oauthTokenRequest(ctx context.Context, client Doer, authBase string, form url.Values, requireAll, singleAttempt bool) (_ TokenSet, taskErr error) {
+func oauthTokenRequest(ctx context.Context, client Doer, authBase string, form url.Values, singleAttempt bool) (_ TokenSet, taskErr error) {
 	if client == nil {
 		client = transport.NewClient(nil)
 	}
 	endpoint := strings.TrimRight(authBase, "/") + "/oauth/token"
-	if form.Get("client_id") == DefaultBPSClientID {
-		endpoint += "?unified=true"
-	}
 	req := transport.Request{SingleAttempt: singleAttempt, Method: http.MethodPost, URL: endpoint, Headers: make(http.Header), Body: []byte(form.Encode()), MaxResponseBytes: maxOAuthTokenResponseBytes, CaptureResponse: true}
 	req.Headers.Set("Accept", "application/json")
 	req.Headers.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -180,8 +177,7 @@ func oauthTokenRequest(ctx context.Context, client Doer, authBase string, form u
 	t.RefreshToken, _ = raw["refresh_token"].(string)
 	t.IDToken, _ = raw["id_token"].(string)
 	t.TokenType, _ = raw["token_type"].(string)
-	// Expiry is advisory metadata. BPS accepts a numeric string as well as a
-	// number; malformed optional metadata must never discard a one-use grant.
+	// Expiry is advisory. Malformed metadata must not discard a one-use grant.
 	switch expiry := raw["expires_in"].(type) {
 	case string:
 		t.ExpiresIn, _ = strconv.Atoi(expiry)
@@ -194,7 +190,7 @@ func oauthTokenRequest(ctx context.Context, client Doer, authBase string, form u
 	if strings.TrimSpace(t.AccessToken) == "" {
 		return TokenSet{}, errors.New("token response missing access_token")
 	}
-	if requireAll {
+	if form.Get("grant_type") == "authorization_code" {
 		if e = t.Validate(); e != nil {
 			return TokenSet{}, e
 		}
@@ -227,7 +223,6 @@ type OAuthAccountCredentials struct {
 	ExpiresAt             int64  `json:"expires_at,omitempty"`
 	IDToken               string `json:"id_token"`
 	OrganizationID        string `json:"organization_id,omitempty"`
-	ModelMappingMode      string `json:"model_mapping_mode,omitempty"`
 	PlanType              string `json:"plan_type,omitempty"`
 	RefreshToken          string `json:"refresh_token"`
 	SubscriptionExpiresAt string `json:"subscription_expires_at,omitempty"`
@@ -251,36 +246,34 @@ type Sub2APIOAuthExport struct {
 	Accounts   []OAuthAccount `json:"accounts"`
 }
 
+// A newly issued grant must identify the same client and account as its
+// authorization transaction. Unlike legacy imports, it requires an ID token.
+func (t TokenSet) issuedClaims(clientID, email string) (OAuthExportClaims, error) {
+	if err := t.Validate(); err != nil {
+		return OAuthExportClaims{}, err
+	}
+	claims, err := InspectOAuthExport(map[string]any{
+		"client_id": clientID, "id_token": t.IDToken, "access_token": t.AccessToken,
+	}, nil, email)
+	if err != nil || claims.ID == nil || strings.TrimSpace(clientID) == "" {
+		return OAuthExportClaims{}, ErrOAuthExportIdentity
+	}
+	return claims, nil
+}
+
 func BuildSub2APIOAuthExport(tokens TokenSet, clientID, email, accountName string, concurrency, priority int, rateMultiplier float64) (Sub2APIOAuthExport, error) {
-	if e := validateExportTokens(tokens, clientID); e != nil {
-		return Sub2APIOAuthExport{}, e
+	claims, err := tokens.issuedClaims(clientID, email)
+	if err != nil {
+		return Sub2APIOAuthExport{}, err
 	}
-	claims, e := DecodeJWTClaims(tokens.IDToken)
-	if clientID == DefaultBPSClientID && e != nil {
-		claims, e = DecodeJWTClaims(tokens.AccessToken)
-	}
-	if e != nil {
-		return Sub2APIOAuthExport{}, e
-	}
-	metadata := ExtractOAuthTokenMetadata(tokens)
+	metadata := claims.Metadata
 	// sid is an OIDC session identifier. Prefer the explicit account claim
 	// whenever available; retain sid only for exports from the legacy mock/API.
 	accountID := metadata.ChatGPTAccountID
-	if accountID == "" && clientID != DefaultBPSClientID {
-		accountID, _ = claims["sid"].(string)
+	if accountID == "" {
+		accountID, _ = claims.ID["sid"].(string)
 	}
 	authenticatedEmail := metadata.Email
-	if clientID == DefaultBPSClientID {
-		if accountID == "" {
-			return Sub2APIOAuthExport{}, errors.New("BPS_ACCOUNT_ID_MISSING: saved BPS grant has no account identity for Sub2API export")
-		}
-		if authenticatedEmail == "" {
-			return Sub2APIOAuthExport{}, errors.New("BPS_EMAIL_MISSING: saved BPS grant has no authenticated email for Sub2API export")
-		}
-		if email != "" && !strings.EqualFold(strings.TrimSpace(email), strings.TrimSpace(authenticatedEmail)) {
-			return Sub2APIOAuthExport{}, errors.New("BPS_ACCOUNT_MISMATCH: authenticated account differs from the requested email")
-		}
-	}
 	if authenticatedEmail != "" {
 		email = authenticatedEmail
 	}
@@ -301,10 +294,6 @@ func BuildSub2APIOAuthExport(tokens TokenSet, clientID, email, accountName strin
 		rateMultiplier = 1
 	}
 	a := OAuthAccount{Name: accountName, Platform: "openai", Type: "oauth", Credentials: OAuthAccountCredentials{ClientID: clientID, AccessToken: tokens.AccessToken, ChatGPTAccountID: accountID, ChatGPTUserID: userID, Email: email, ExpiresAt: metadata.ExpiresAt, IDToken: tokens.IDToken, OrganizationID: metadata.OrganizationID, PlanType: metadata.PlanType, RefreshToken: tokens.RefreshToken, SubscriptionExpiresAt: metadata.SubscriptionExpiresAt}, Extra: map[string]any{"account_id": accountID, "chatgpt_account_id": accountID, "chatgpt_user_id": userID, "client_id": clientID, "email": email, "openai_long_context_billing_enabled": false, "openai_oauth_responses_websockets_v2_enabled": false, "openai_oauth_responses_websockets_v2_mode": "off", "privacy_mode": "training_set_failed"}, Concurrency: concurrency, Priority: priority, RateMultiplier: rateMultiplier, AutoPauseOnExpired: true}
-	if clientID == DefaultBPSClientID {
-		ApplyBPSSettings(a.Extra, clientID)
-		a.Credentials.ModelMappingMode = DefaultBPSModelMappingMode
-	}
 	if plan := accountplan.Normalize(metadata.PlanType); plan != "unknown" {
 		a.Extra["plan_type"] = plan
 	}
@@ -313,27 +302,6 @@ func BuildSub2APIOAuthExport(tokens TokenSet, clientID, email, accountName strin
 
 func claimAccountID(claims map[string]any) string {
 	return metadataString(claims, "chatgpt_account_id", "account_id")
-}
-
-func validateExportTokens(tokens TokenSet, clientID string) error {
-	if clientID != DefaultBPSClientID {
-		return tokens.Validate()
-	}
-	if tokens.AccessToken == "" {
-		return errors.New("BPS token response missing access_token")
-	}
-	if tokens.RefreshToken == "" {
-		return errors.New("BPS_REFRESH_TOKEN_MISSING: BPS did not return refresh_token; the accepted grant was saved but cannot create renewable authorization")
-	}
-	return nil
-}
-
-func authClaims(claims map[string]any) map[string]any {
-	if auth, ok := claims["https://api.openai.com/auth"].(map[string]any); ok {
-		return auth
-	}
-	auth, _ := claims["auth"].(map[string]any)
-	return auth
 }
 
 func claimsEmail(claims map[string]any) string {

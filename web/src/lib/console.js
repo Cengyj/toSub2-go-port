@@ -1,4 +1,3 @@
-import { AUTHORIZATION_METHOD_PREFERENCE_KEY } from "./authorizationMethod.js";
 import { UPLOAD_TARGET_PREFERENCE_KEY } from "./uploadTarget.js";
 import { MONITOR_TARGET_PREFERENCE_KEY } from "./monitorTarget.js";
 
@@ -27,7 +26,6 @@ export const BROWSER_SETTINGS_KEYS = [
   MONITOR_TARGET_PREFERENCE_KEY,
   INVENTORY_TARGET_PREFERENCE_KEY,
   TOTP_WORKFLOW_PREFERENCES_KEY,
-  AUTHORIZATION_METHOD_PREFERENCE_KEY,
   THEME_STORAGE_KEY,
   "tosub2.relogin-workflow-preferences-v1",
 ];
@@ -48,26 +46,38 @@ export const REGION_NAMES = typeof Intl.DisplayNames === "function"
 export async function saveDownloadResponse(response, fallbackName, isCurrent = () => true) {
   const blob = await response.blob();
   if (!isCurrent()) return;
+  saveDownloadBlob(blob, downloadFilename(response.headers.get("content-disposition")) || fallbackName);
+}
+
+export function saveDownloadBlob(blob, filename) {
   const objectUrl = URL.createObjectURL(blob);
   const link = document.createElement("a");
-  link.href = objectUrl;
-  link.download = downloadFilename(response.headers.get("content-disposition")) || fallbackName;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1_000);
+  try {
+    link.href = objectUrl;
+    link.download = filename;
+    link.rel = "noreferrer";
+    document.body.append(link);
+    link.click();
+  } finally {
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1_000);
+  }
 }
 
 export function downloadFilename(contentDisposition) {
   if (!contentDisposition) return "";
   const encodedMatch = /filename\*\s*=\s*(?:UTF-8'')?([^;]+)/i.exec(contentDisposition);
   const plainMatch = /filename\s*=\s*(?:"([^"]+)"|([^;]+))/i.exec(contentDisposition);
-  const rawName = encodedMatch?.[1] || plainMatch?.[1] || plainMatch?.[2] || "";
-  try {
-    return decodeURIComponent(rawName.trim().replace(/^"|"$/g, "")).replace(/[\\/]/g, "_");
-  } catch {
-    return rawName.trim().replace(/^"|"$/g, "").replace(/[\\/]/g, "_");
+  if (encodedMatch) {
+    const raw = encodedMatch[1].trim().replace(/^"|"$/g, "");
+    try { return decodeURIComponent(raw).replace(/[\\/]/g, "_"); } catch {}
   }
+  return (plainMatch?.[1] || plainMatch?.[2] || "").trim().replace(/[\\/]/g, "_");
+}
+
+export function credentialFilename(email) {
+  const name = (email || "").trim().toLowerCase().replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_");
+  return (name || "credentials") + ".json";
 }
 
 export function localTimestamp(date = new Date()) {
@@ -134,19 +144,33 @@ export function shortId(id) {
 }
 
 export function formatDateTime(value) {
+  return localDateTime(value);
+}
+
+// An Intl formatter captures the default time zone. Share the two possible
+// formats within one render only, never across polls or a viewer zone change.
+export function createDateTimeFormatter() {
+  const formats = Object.create(null);
+  return value => localDateTime(value, formats);
+}
+
+function localDateTime(value, formats) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "-";
   const now = new Date();
   const isToday = date.getFullYear() === now.getFullYear()
     && date.getMonth() === now.getMonth()
     && date.getDate() === now.getDate();
-  return new Intl.DateTimeFormat("zh-CN", {
+  if (formats?.[isToday]) return formats[isToday].format(date);
+  const formatter = new Intl.DateTimeFormat("zh-CN", {
     ...(isToday ? {} : { month: "2-digit", day: "2-digit" }),
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
     hour12: false,
-  }).format(date);
+  });
+  if (formats) formats[isToday] = formatter;
+  return formatter.format(date);
 }
 
 export function operationLabel(type) {

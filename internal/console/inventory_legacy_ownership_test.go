@@ -78,7 +78,22 @@ func TestSub2AccountSyncWithBoundInventory(t *testing.T) {
 	defer target.Close()
 	account := map[string]any{"type": "codex", "email": "former@example.test", "client_id": protocol.DefaultCodexClientID,
 		"access_token": "synthetic-old-access", "refresh_token": "synthetic-old-refresh", "chatgpt_user_id": "old-user", "account_id": "shared-workspace", "expired": "2099-01-01T00:00:00Z"}
-	seedLegacyInventoryBinding(t, s, account, "sub2api", target.URL, "41")
+	item := seedLegacyInventoryBinding(t, s, account, "sub2api", target.URL, "41")
+	// A second confirmed inventory upload changes the current owner projection.
+	// The first target still owns #41 and can return it in an upsert receipt.
+	item, err := s.inventory.ClaimSelected(t.Context(), "cpa", "https://later.example.invalid", 2, 1, "second-upload",
+		inventory.Selection{ID: item.ID, Revision: item.Revision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, update := range []inventory.Update{
+		{State: "dispatching", Code: "upload_intent", Binding: "second-binding", Digest: strings.Repeat("e", 64)},
+		{State: "accepted", Code: "remote_accepted", RemoteID: "second.json"},
+	} {
+		if _, err := s.inventory.Transition(t.Context(), item.ID, item.OperationID, update); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	// The ordinary account-management selection reads the job's committed
 	// export and retains upsert behavior even after this target owns stock.
@@ -135,7 +150,7 @@ func TestSub2AccountSyncWithBoundInventory(t *testing.T) {
 		t.Fatalf("post-write binding notice lost confirmed receipt: %+v, %v", result, err)
 	}
 	workflow := savedManualUploadFixture(t, s, manager, "after-authorization")
-	workflow, err := manager.QueueOperation(workflow.ID, "relogin", map[string]any{"uploadAfterRelogin": true, "sub2apiConfig": cfg})
+	workflow, err = manager.QueueOperation(workflow.ID, "relogin", map[string]any{"uploadAfterRelogin": true, "sub2apiConfig": cfg})
 	if err != nil {
 		t.Fatal(err)
 	}

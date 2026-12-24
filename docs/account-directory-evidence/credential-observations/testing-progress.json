@@ -1,0 +1,126 @@
+{
+  "status": "passed",
+  "generated_at_utc": "2026-12-22T18:15:52.024586+00:00",
+  "completed_log_archives": [
+    {
+      "log": "accountinsight-full-race.jsonl.gz",
+      "raw_sha256": "bf8d9cb8732433abd03951c6ffb27e38a49d56d1eb6019d3b84185340aeb0e7a",
+      "raw_bytes": 96241
+    },
+    {
+      "log": "accountinsight-journal-full-race.jsonl.gz",
+      "raw_sha256": "3274364e4eca3dcfa18119ce45fc5fdd2317800aaf475a330d17fb1e16613884",
+      "raw_bytes": 109378
+    },
+    {
+      "log": "accountquality-checkpoint-final-target-race.jsonl.gz",
+      "raw_sha256": "09eced05d36335ffa7c49a09ce53a6ea3532ae288649c271487c8f867b71b154",
+      "raw_bytes": 8320
+    },
+    {
+      "log": "accountquality-checkpoint-race.jsonl.gz",
+      "raw_sha256": "b26feb03556edc7e9e1720cad745332aebe161eb3beddf6fc2d43dc46fa285ae",
+      "raw_bytes": 185774
+    },
+    {
+      "log": "accountquality-full-race.jsonl.gz",
+      "raw_sha256": "63fa3255e05abb7a1f0e03aa064ea14444968e53f62f92664ee4ba52f5286d79",
+      "raw_bytes": 180711
+    },
+    {
+      "log": "browser-auth-recheck-race.jsonl.gz",
+      "raw_sha256": "092222dd9989efc88b4cfc9afaf22a39e8882e35e9dac859e1fb1985658cd947",
+      "raw_bytes": 4421
+    },
+    {
+      "log": "browser-fallback-recheck-race.jsonl.gz",
+      "raw_sha256": "ecadbe7cc46cdb90b729b4fc589b63f645ae901ac3cdeef2770d639da86786c7",
+      "raw_bytes": 5343
+    },
+    {
+      "log": "browser-final-race.jsonl.gz",
+      "raw_sha256": "5f778863a3feaad3da01ce7997eacd554e631911bc73bbd5a486adbb9078b76c",
+      "raw_bytes": 13703
+    },
+    {
+      "log": "browser-first-race.jsonl.gz",
+      "raw_sha256": "9d51287509c097be504630c2eb1538ceea28aa16ce3e1782b385f1aa51f53d1a",
+      "raw_bytes": 9384
+    },
+    {
+      "log": "browser-material-recheck-race.jsonl.gz",
+      "raw_sha256": "5d7253bdce3e9b1e1c5b70a504672c900d8138c0b85f6ce97e37554c3b177139",
+      "raw_bytes": 4333
+    },
+    {
+      "log": "browser-menu-recheck-race.jsonl.gz",
+      "raw_sha256": "08572e491ebb48d234c8b86d9a955070e9466ce966fb372fc9578c4af15666c0",
+      "raw_bytes": 4397
+    },
+    {
+      "log": "cli-full-race.jsonl.gz",
+      "raw_sha256": "6500c3491533c11d5c4419694e07529b8fff410cf5de23d384d589bde117f62c",
+      "raw_bytes": 684197
+    },
+    {
+      "log": "final-console-application-jobs-race.jsonl.gz",
+      "raw_sha256": "10da21890b354a03cccb8e007870cdb14a29e59729c621d1100e8ea9bcfe7d20",
+      "raw_bytes": 5218285
+    },
+    {
+      "log": "initial-race-compile.jsonl.gz",
+      "raw_sha256": "b76849290c27ee4412f07e095d318cb71652103632fbad81840947197e1fc53e",
+      "raw_bytes": 3825
+    },
+    {
+      "log": "integration-and-vm-recheck-race.jsonl.gz",
+      "raw_sha256": "e425de2026bd8f4ec7a204fb8a2419e0ca4a4858b4a1ee8482a02e8be08edc2a",
+      "raw_bytes": 322396
+    },
+    {
+      "log": "integration-first-race.jsonl.gz",
+      "raw_sha256": "ff81e8cd1ca025988904e3b767504fdd1ce4336057c15cb02c4b2ef6ebc2411f",
+      "raw_bytes": 165330
+    },
+    {
+      "log": "inventory-full-race.jsonl.gz",
+      "raw_sha256": "9d9b506b69aeb034e3cba218b75eb43a4799fe21d9ecce70a85b0989eefe8ccb",
+      "raw_bytes": 405462
+    },
+    {
+      "log": "inventory-target-race.jsonl.gz",
+      "raw_sha256": "7ee300181eccafe0d9219c1c7a17aad3ff49034546aef4f14220dbf3f09d159c",
+      "raw_bytes": 97361
+    },
+    {
+      "log": "legacy-and-guards-target-race.jsonl.gz",
+      "raw_sha256": "12b5e6cf7dbbace7305864cfc80f2f8808f9a4b6df8cea18abd9ffcca333db59",
+      "raw_bytes": 150139
+    },
+    {
+      "log": "observations-and-frontend-race.jsonl.gz",
+      "raw_sha256": "76dce3c9862dea9c0c3014f98abb86155bf895ef502de594ca47a23b9ee97d2e",
+      "raw_bytes": 227369
+    },
+    {
+      "log": "subscription-app-recheck-race.jsonl.gz",
+      "raw_sha256": "e5e938fd9abe1ad7ab72904adf5ea3a2676bb9da28fc38775e10656af0fe2432",
+      "raw_bytes": 1437
+    },
+    {
+      "log": "go-vet-all.txt.gz",
+      "raw_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "raw_bytes": 0
+    }
+  ],
+  "remaining": null,
+  "browser_final": {
+    "log": "browser-final-race.jsonl.gz",
+    "passed_leaves": 7,
+    "failed": 0,
+    "skipped": 0,
+    "seconds": 88.769
+  },
+  "final_summary": "testing-summary.json",
+  "final_console_seconds": 283.751
+}

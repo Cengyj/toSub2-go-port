@@ -58,7 +58,7 @@ func TestManualExpiryRoundTripsAndSurvivesAuthorizationOperations(t *testing.T) 
 	if expiryJSONField(t, updated, "manualExpiresAt") != manual || expiryJSONField(t, updated, "subscriptionExpiresAt") != "2031-02-03T00:00:00Z" {
 		t.Fatal("authorization metadata did not retain independent manual and provider expiry")
 	}
-	if _, err := m.QueueOperation(job.ID, "relogin", map[string]any{"authorizationMethod": AuthorizationMethodBPS}); err != nil {
+	if _, err := m.QueueOperation(job.ID, "relogin", map[string]any{"authorizationMethod": AuthorizationMethodChatGPT}); err != nil {
 		t.Fatal(err)
 	}
 	m.UpdateResult(job.ID, false, "synthetic login failure")

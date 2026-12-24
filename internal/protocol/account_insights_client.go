@@ -24,7 +24,6 @@ import (
 const (
 	insightUsageURL         = "https://chatgpt.com/backend-api/wham/usage"
 	insightResetCreditsURL  = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits"
-	insightBPSAccessURL     = "https://bps.openai.com/basispoints/api/responses/access?include_models=true"
 	insightAccountsURL      = "https://chatgpt.com/backend-api/accounts/check/v4-2023-04-27"
 	insightSubscriptionsURL = "https://chatgpt.com/backend-api/subscriptions"
 	insightMaxBodyBytes     = 1 << 20
@@ -47,8 +46,7 @@ func (c *InsightsClient) Query(ctx context.Context, creds InsightCredentials, op
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	method, err := NormalizeAuthorizationMethod(creds.AuthorizationMethod)
-	creds.AuthorizationMethod = method
+	_, err := NormalizeAuthorizationMethod(creds.AuthorizationMethod)
 	creds.AccountID = strings.TrimSpace(creds.AccountID)
 	creds.Email = strings.TrimSpace(creds.Email)
 	if c == nil || c.Transport == nil {
@@ -79,15 +77,6 @@ func (c *InsightsClient) Query(ctx context.Context, creds InsightCredentials, op
 			result.Usage = usage
 		}
 	}
-	if method == AuthorizationMethodBPS && !slices.Contains(options.SkipComponents, "bps") {
-		if body, failure := c.getWithAttempt(ctx, "bps", insightBPSAccessURL, creds, options, 5*time.Second, attempted); failure != nil {
-			result.Errors = append(result.Errors, *failure)
-		} else if access, err := parseInsightBPS(body, creds, time.Now().UTC()); err != nil {
-			result.Errors = append(result.Errors, insightParseFailure("bps", err, http.StatusOK))
-		} else {
-			result.BPS = access
-		}
-	}
 	if !slices.Contains(options.SkipComponents, "subscription") {
 		result.Subscription, result.Errors = c.querySubscription(ctx, creds, options, result.Errors, attempted)
 	}
@@ -108,7 +97,7 @@ func insightAllowedURL(rawURL string) bool {
 	if err != nil || u.Scheme != "https" || u.User != nil || u.Fragment != "" || u.RawPath != "" || u.Port() != "" {
 		return false
 	}
-	if rawURL == insightUsageURL || rawURL == insightResetCreditsURL || rawURL == insightBPSAccessURL || rawURL == insightAccountsURL {
+	if rawURL == insightUsageURL || rawURL == insightResetCreditsURL || rawURL == insightAccountsURL {
 		return true
 	}
 	if u.Host != "chatgpt.com" || u.Path != "/backend-api/subscriptions" {
@@ -120,14 +109,7 @@ func insightAllowedURL(rawURL string) bool {
 
 func insightHeaders(rawURL string, creds InsightCredentials, timezone string) http.Header {
 	h := http.Header{"Authorization": {"Bearer " + creds.AccessToken}, "Accept": {"application/json"}, "Chatgpt-Account-Id": {creds.AccountID}, "Oai-Timezone": {timezone}}
-	if rawURL == insightBPSAccessURL {
-		h.Set("X-Openai-Account-Id", creds.AccountID)
-		h.Set("X-Basispoints-Auth-Mode", "chatgpt")
-		h.Set("Origin", "https://bps.openai.com")
-		h.Set("User-Agent", "Mozilla/5.0")
-		h.Set("X-Openai-Internal-Basispoints-Client-Product", "basispoints-excel-plugin")
-		h.Set("X-Openai-Internal-Basispoints-Client-Agent-Profile", "excel")
-	} else if rawURL == insightUsageURL || rawURL == insightResetCreditsURL {
+	if rawURL == insightUsageURL || rawURL == insightResetCreditsURL {
 		h.Set("Openai-Beta", "codex-1")
 		h.Set("Originator", "Codex Desktop")
 		h.Set("Oai-Language", "zh-CN")

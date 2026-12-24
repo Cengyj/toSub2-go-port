@@ -2,6 +2,7 @@ package console
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -170,6 +171,10 @@ func (client *frontendBrowserCDP) read() {
 }
 
 func (client *frontendBrowserCDP) call(ctx context.Context, session, method string, params any, result any) error {
+	return client.callDispatched(ctx, session, method, params, result, nil)
+}
+
+func (client *frontendBrowserCDP) callDispatched(ctx context.Context, session, method string, params any, result any, dispatched func()) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -199,31 +204,50 @@ func (client *frontendBrowserCDP) call(ctx context.Context, session, method stri
 	if err != nil {
 		return errors.New("fixture debugger command write failed")
 	}
-	select {
-	case message := <-reply:
-		if message.SessionID != session {
-			return errFrontendBrowserCDPIdentity
-		}
-		if message.Error != nil {
-			// Upstream messages, URLs, arguments and exception stacks are private.
-			return fmt.Errorf("fixture debugger command rejected with code %d", message.Error.Code)
-		}
-		if result != nil && json.Unmarshal(message.Result, result) != nil {
-			return errors.New("fixture debugger returned an invalid result")
-		}
-		return nil
-	case <-client.closed:
-		return errFrontendBrowserCDPClosed
-	case <-ctx.Done():
-		return ctx.Err()
+	if dispatched != nil {
+		dispatched()
 	}
+	var message frontendBrowserCDPMessage
+	select {
+	case message = <-reply:
+	case <-client.closed:
+		// read queues the reply before closing this channel. Do not turn a
+		// received rejection or foreign-session reply into an expected close.
+		select {
+		case message = <-reply:
+		default:
+			return errFrontendBrowserCDPClosed
+		}
+	case <-ctx.Done():
+		select {
+		case message = <-reply:
+		default:
+			return ctx.Err()
+		}
+	}
+	if message.SessionID != session {
+		return errFrontendBrowserCDPIdentity
+	}
+	if message.Error != nil {
+		// Upstream messages, URLs, arguments and exception stacks are private.
+		return fmt.Errorf("fixture debugger command rejected with code %d", message.Error.Code)
+	}
+	if result != nil && json.Unmarshal(message.Result, result) != nil {
+		return errors.New("fixture debugger returned an invalid result")
+	}
+	return nil
 }
 
 type frontendBrowserVirtualClock struct {
 	GrantedMS int
 	ExpiredMS int
+	budgetMS  int
 	lastGrant time.Time
 	inFlight  bool
+}
+
+func (clock *frontendBrowserVirtualClock) budgetRemaining() bool {
+	return clock.GrantedMS+frontendBrowserVirtualSliceMS <= max(clock.budgetMS, frontendBrowserVirtualBudgetMS)
 }
 
 func (clock *frontendBrowserVirtualClock) delay(now time.Time) time.Duration {
@@ -237,7 +261,7 @@ func (clock *frontendBrowserVirtualClock) grant(now time.Time) error {
 	if clock.inFlight || clock.delay(now) > 0 {
 		return errors.New("fixture attempted to replace an active virtual time budget")
 	}
-	if clock.GrantedMS+frontendBrowserVirtualSliceMS > frontendBrowserVirtualBudgetMS {
+	if !clock.budgetRemaining() {
 		return errFrontendBrowserBudget
 	}
 	// Count dispatch, including a lost acknowledgement or a final in-flight
@@ -267,7 +291,7 @@ func advanceFrontendBrowserClock(ctx context.Context, client *frontendBrowserCDP
 			return errFrontendBrowserCDPClosed
 		default:
 		}
-		if clock.GrantedMS == frontendBrowserVirtualBudgetMS {
+		if !clock.budgetRemaining() {
 			return errFrontendBrowserBudget
 		}
 		if delay := clock.delay(time.Now()); delay > 0 {
@@ -327,22 +351,37 @@ func advanceFrontendBrowserClock(ctx context.Context, client *frontendBrowserCDP
 }
 
 type frontendBrowserPacedOptions struct {
-	Executable string
-	Profile    string
-	URL        string
-	Terminal   <-chan struct{}
-	Stdout     io.Writer
-	Stderr     io.Writer
+	RealTime        bool // opt-in latency fixture only, use the browser's real frame clock
+	VirtualBudgetMS int
+	Executable      string
+	Profile         string
+	URL             string
+	Terminal        <-chan struct{}
+	Stdout          io.Writer
+	Stderr          io.Writer
 	// When requested, all browser downloads are confined to a fresh directory
 	// inside this test's private profile.
 	AllowProfileDownloads bool
+	// Explicit opt-in for a synthetic fixture's final viewport. Capturing uses
+	// the owned session before retirement; it never starts another browser.
+	ScreenshotClip      *frontendBrowserScreenshotClip
+	ScreenshotOnSuccess func() bool
+}
+
+type frontendBrowserScreenshotClip struct {
+	X      float64 `json:"x"`
+	Y      float64 `json:"y"`
+	Width  float64 `json:"width"`
+	Height float64 `json:"height"`
+	Scale  float64 `json:"scale"`
 }
 
 type frontendBrowserPacedResult struct {
-	DOM       []byte
-	GrantedMS int
-	ExpiredMS int
-	WallMS    int64
+	DOM           []byte
+	ScreenshotPNG []byte
+	GrantedMS     int
+	ExpiredMS     int
+	WallMS        int64
 }
 
 func validateFrontendBrowserPacedOptions(options frontendBrowserPacedOptions) error {
@@ -368,19 +407,74 @@ func validateFrontendBrowserPacedOptions(options frontendBrowserPacedOptions) er
 	return nil
 }
 
+// Preserve the exit stage without exposing the command line, URL, profile
+// directory or browser output. A valid page receipt never excuses a failed exit.
+func frontendBrowserExitError(err error) error {
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, errFrontendBrowserCleanup):
+		return errFrontendBrowserCleanup
+	case errors.Is(err, exec.ErrWaitDelay):
+		return errors.New("isolated fixture browser output drain deadline")
+	case errors.As(err, &exit):
+		return fmt.Errorf("isolated fixture browser exit code %d", exit.ExitCode())
+	default:
+		return errors.New("isolated fixture browser process failed")
+	}
+}
+
+type frontendBrowserPacedExit struct {
+	targetRetired bool
+	closeSent     bool
+	closeErr      error
+}
+
+func (exit *frontendBrowserPacedExit) close(ctx context.Context, client *frontendBrowserCDP, target string) error {
+	var retired struct {
+		Success bool `json:"success"`
+	}
+	retireErr := client.call(ctx, "", "Target.closeTarget", map[string]any{"targetId": target}, &retired)
+	exit.targetRetired = retireErr == nil && retired.Success
+	if !exit.targetRetired {
+		retireErr = errors.Join(errors.New("cannot close owned fixture page"), retireErr)
+	}
+	// A successful socket write is the dispatch boundary. Marking before call
+	// would incorrectly accept a spontaneous exit between the two commands.
+	exit.closeErr = client.callDispatched(ctx, "", "Browser.close", struct{}{}, nil, func() { exit.closeSent = true })
+	return retireErr
+}
+
+func (exit frontendBrowserPacedExit) result(parentErr, processErr error) error {
+	closeErr := exit.closeErr
+	if exit.closeSent && (errors.Is(closeErr, errFrontendBrowserCDPClosed) || errors.Is(closeErr, context.Canceled)) {
+		// Cmd completion cancels the internal context. This is acceptable only
+		// alongside the clean process/tree/pipe result and live parent below.
+		closeErr = nil
+	}
+	var handshakeErr error
+	if !exit.targetRetired || !exit.closeSent {
+		handshakeErr = errors.New("isolated fixture browser exited before controlled shutdown")
+	}
+	return errors.Join(handshakeErr, closeErr, parentErr, frontendBrowserExitError(processErr))
+}
+
 func runFrontendBrowserPaced(ctx context.Context, options frontendBrowserPacedOptions) (result frontendBrowserPacedResult, runErr error) {
 	if err := validateFrontendBrowserPacedOptions(options); err != nil {
 		return result, err
 	}
 	started := time.Now()
+	parentCtx := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, options.Executable, "--headless", "--no-first-run", "--no-default-browser-check", "--disable-sync", "--disable-extensions", "--disable-background-networking", "--disable-component-update", "--password-store=basic", "--use-mock-keychain", "--proxy-server=http://127.0.0.1:9", "--proxy-bypass-list=127.0.0.1", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost", "--user-data-dir="+options.Profile, "--window-size=1600,1000", "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", "about:blank")
 	cmd.Stdout, cmd.Stderr = options.Stdout, options.Stderr
 	done := make(chan struct{})
 	var processErr error
+	var exit frontendBrowserPacedExit
 	go func() {
-		processErr = runFrontendBrowserCommand(cmd)
+		processErr = runFrontendBrowserPacedCommand(cmd)
 		close(done)
 		cancel()
 	}()
@@ -388,13 +482,7 @@ func runFrontendBrowserPaced(ctx context.Context, options frontendBrowserPacedOp
 		cancel()
 		<-done // The shared process-tree runner owns cancellation and pipe draining.
 		result.WallMS = time.Since(started).Milliseconds()
-		if processErr != nil {
-			if errors.Is(processErr, errFrontendBrowserCleanup) {
-				runErr = errors.Join(runErr, errFrontendBrowserCleanup)
-			} else {
-				runErr = errors.Join(runErr, errors.New("isolated fixture browser process failed"))
-			}
-		}
+		runErr = errors.Join(runErr, exit.result(parentCtx.Err(), processErr))
 	}()
 	client, err := connectFrontendBrowserCDP(ctx, options.Profile)
 	if err != nil {
@@ -428,8 +516,10 @@ func runFrontendBrowserPaced(ctx context.Context, options frontendBrowserPacedOp
 	if err := client.call(ctx, session, "Page.enable", struct{}{}, nil); err != nil {
 		return result, err
 	}
-	if err := client.call(ctx, session, "Emulation.setVirtualTimePolicy", map[string]any{"policy": "pause"}, nil); err != nil {
-		return result, err
+	if !options.RealTime {
+		if err := client.call(ctx, session, "Emulation.setVirtualTimePolicy", map[string]any{"policy": "pause"}, nil); err != nil {
+			return result, err
+		}
 	}
 	var navigation struct {
 		Frame string `json:"frameId"`
@@ -438,17 +528,41 @@ func runFrontendBrowserPaced(ctx context.Context, options frontendBrowserPacedOp
 	if err := client.call(ctx, session, "Page.navigate", map[string]any{"url": options.URL}, &navigation); err != nil || navigation.Frame == "" || navigation.Error != "" {
 		return result, errors.Join(err, errors.New("owned fixture page navigation failed"))
 	}
-	var clock frontendBrowserVirtualClock
-	runErr = advanceFrontendBrowserClock(ctx, client, session, created.Target, options.Terminal, &clock)
+	clock := frontendBrowserVirtualClock{budgetMS: options.VirtualBudgetMS}
+	if options.RealTime {
+		select {
+		case <-options.Terminal:
+		case <-client.closed:
+			runErr = errFrontendBrowserCDPClosed
+		case <-ctx.Done():
+			runErr = ctx.Err()
+		}
+	} else {
+		runErr = advanceFrontendBrowserClock(ctx, client, session, created.Target, options.Terminal, &clock)
+	}
 	result.GrantedMS, result.ExpiredMS = clock.GrantedMS, clock.ExpiredMS
 	if ctx.Err() == nil {
 		pauseErr := client.call(ctx, session, "Emulation.setVirtualTimePolicy", map[string]any{"policy": "pause"}, nil)
 		var snapshotErr error
 		result.DOM, snapshotErr = frontendBrowserDOMSnapshot(ctx, client, session, navigation.Frame, options.URL)
 		runErr = errors.Join(runErr, pauseErr, snapshotErr)
-		// Closing the browser may close its websocket before acknowledging the
-		// command. Only a confirmed clean process exit can accept that case.
-		_ = client.call(ctx, "", "Browser.close", struct{}{}, nil)
+		if runErr == nil && options.ScreenshotClip != nil && options.ScreenshotOnSuccess != nil && options.ScreenshotOnSuccess() {
+			var screenshot struct {
+				Data string `json:"data"`
+			}
+			if err := client.call(ctx, session, "Page.captureScreenshot", map[string]any{"format": "png", "fromSurface": true, "captureBeyondViewport": false, "clip": options.ScreenshotClip}, &screenshot); err != nil {
+				runErr = errors.Join(runErr, err)
+			} else {
+				result.ScreenshotPNG, err = base64.StdEncoding.DecodeString(screenshot.Data)
+				if err != nil || len(result.ScreenshotPNG) < 8 || string(result.ScreenshotPNG[:8]) != "\x89PNG\r\n\x1a\n" {
+					result.ScreenshotPNG = nil
+					runErr = errors.Join(runErr, errors.New("fixture screenshot was not a valid PNG"))
+				}
+			}
+		}
+		// Retire our paused renderer before asking the entire process to exit.
+		// The initial blank target keeps the debugger alive for this handshake.
+		runErr = errors.Join(runErr, exit.close(ctx, client, created.Target))
 	}
 	select {
 	case <-done:

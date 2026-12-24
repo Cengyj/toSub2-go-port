@@ -1,0 +1,200 @@
+package console
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"tosub2-go-port/internal/inventory"
+	"tosub2-go-port/internal/privatefile"
+	"tosub2-go-port/internal/replenish"
+)
+
+// Snapshot the temporary output root only. The OS lease cache lives elsewhere.
+type auditReadEntry struct {
+	info os.FileInfo
+	sum  [32]byte
+}
+
+func auditReadTree(t *testing.T, root string) map[string]auditReadEntry {
+	t.Helper()
+	entries := map[string]auditReadEntry{}
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		entry := auditReadEntry{info: info}
+		if !info.IsDir() {
+			if !info.Mode().IsRegular() {
+				t.Fatal("unexpected output type")
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			entry.sum = sha256.Sum256(data)
+		}
+		entries[path] = entry
+		return nil
+	})
+	if err != nil {
+		t.Fatal("cannot snapshot synthetic output")
+	}
+	return entries
+}
+
+func TestAuditDrainedInventoryReads(t *testing.T) {
+	const fixture = "sole-offline-item"
+	const operation = "offline-manual-run"
+	const child = "offline-manual-row"
+	s := newManualInventoryTestServer(t)
+	item := importManualSub2Credential(t, s, fixture)
+	root := s.cfg.OutputRoot
+	write := func(path string, value any) {
+		t.Helper()
+		data, err := json.Marshal(value)
+		if err != nil || privatefile.Write(t.Context(), path, data) != nil {
+			t.Fatal("cannot stage interrupted record")
+		}
+	}
+
+	// Rewind only the batch envelope to its initial reservation. The item
+	// and its exact batch, file and ordinal remain durably committed.
+	dir := filepath.Join(root, "credential-inventory", "v1", "batches")
+	names, err := os.ReadDir(dir)
+	if err != nil || len(names) != 1 {
+		t.Fatal("expected one synthetic batch")
+	}
+	path := filepath.Join(dir, names[0].Name())
+	data, err := os.ReadFile(path)
+	var saved struct {
+		Schema int
+		Hash   string
+		Batch  inventory.Batch
+	}
+	if err != nil || json.Unmarshal(data, &saved) != nil || saved.Schema != 1 ||
+		saved.Batch.ID != item.BatchID || len(saved.Batch.Results) != 1 || saved.Batch.Results[0].ID != item.ID {
+		t.Fatal("invalid synthetic receipt")
+	}
+	saved.Batch.Status = "pending"
+	row := &saved.Batch.Results[0]
+	row.Status, row.Code = "save_pending", "PARSED"
+	write(path, map[string]any{"schema": 2, "hash": saved.Hash, "batch": saved.Batch})
+
+	// The selected row is checkpointed before ClaimSelected. No sender,
+	// scheduler, configured target or remote request is needed.
+	run := replenish.Run{
+		Schema: 1, OperationID: operation, Target: "sub2api", Action: "manual-upload",
+		Code: "started", ConfigRevision: "offline-config", At: time.Now().UTC(), Planned: 1,
+		Selections: []inventory.Selection{{ID: item.ID, Revision: item.Revision}},
+		Results:    []replenish.UploadResult{{ID: item.ID, OperationID: child, State: "checking", Code: "selection_check", Outcome: "not_sent"}},
+	}
+	write(filepath.Join(root, "inventory-control-v1", run.Target, "runs", operation+".json"), run)
+	const control = "/api/maintenance"
+	check := func(method string, body any) {
+		t.Helper()
+		w := frontendRequest(s, method, control, body, "test")
+		var status maintenanceStatus
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &status) != nil || !status.Enabled ||
+			!status.Drained || status.Uncertain || status.Revision != 1 || status.Inventory != 0 || status.ActiveRequests != 0 {
+			t.Fatal("maintenance not confirmed and drained")
+		}
+	}
+	check(http.MethodPost, map[string]any{"enabled": true, "revision": 0})
+	before := auditReadTree(t, root)
+	unchanged := func() {
+		t.Helper()
+		now := auditReadTree(t, root)
+		if len(before) != len(now) {
+			t.Fatal("output entry count changed")
+		}
+		for key, a := range before {
+			b, ok := now[key]
+			if !ok || !os.SameFile(a.info, b.info) || a.info.Mode() != b.info.Mode() ||
+				!a.info.ModTime().Equal(b.info.ModTime()) || a.sum != b.sum {
+				t.Fatal("output identity, permissions, modification time or content changed")
+			}
+		}
+	}
+	count := 0
+	get := func(path, token string, code int, download bool, out any) {
+		t.Helper()
+		w := frontendRequest(s, http.MethodGet, "/api/inventory/"+path, nil, token)
+		data := w.Body.Bytes()
+		if w.Code != code || !strings.Contains(w.Header().Get("Cache-Control"), "no-store") ||
+			strings.HasPrefix(w.Header().Get("Content-Disposition"), "attachment") != download ||
+			bytes.Contains(data, []byte("synthetic-access-")) != download ||
+			bytes.Contains(data, []byte("synthetic-refresh-")) != download || json.Unmarshal(data, out) != nil {
+			t.Fatalf("unexpected response at read %d, HTTP %d", count+1, w.Code)
+		}
+		unchanged()
+		count++
+	}
+	download := "items/" + item.ID + "/download"
+	var denied struct{ Code string }
+	get(download, "wrong-token", 403, false, &denied)
+	if denied.Code != "console_unauthorized" {
+		t.Fatal("missing authentication refusal")
+	}
+	for range 2 {
+		var batch inventory.Batch
+		get("imports/"+item.BatchID, "test", 200, false, &batch)
+		if batch.ID != item.BatchID || batch.Status != "complete" || len(batch.Results) != 1 ||
+			batch.Results[0].ID != item.ID || batch.Results[0].Status != "saved" || batch.Results[0].Code != "SAVED_AVAILABLE" {
+			t.Fatal("batch did not project the saved item")
+		}
+		var entry inventory.Item
+		get("items/"+item.ID, "test", 200, false, &entry)
+		if entry.ID != item.ID || entry.BatchID != item.BatchID || entry.Revision != item.Revision ||
+			entry.Generation != item.Generation || entry.State != "available" {
+			t.Fatal("unexpected item identity or state")
+		}
+		for _, query := range []string{"runs", "runs?target=sub2api&operationId=" + operation, "runs?target=sub2api&operationId=" + child} {
+			var page struct {
+				Items []replenish.Run
+				Total int
+			}
+			get(query, "test", 200, false, &page)
+			if page.Total != 1 || len(page.Items) != 1 {
+				t.Fatal("missing interrupted run")
+			}
+			r := page.Items[0]
+			if r.OperationID != operation || r.Target != run.Target || r.Code != "interrupted_check_receipts" ||
+				!r.FinishedAt.IsZero() || r.Dispatched != 0 || r.Accepted != 0 || len(r.Results) != 1 ||
+				r.Results[0].ID != item.ID || r.Results[0].OperationID != child ||
+				r.Results[0].State != "not_attempted" || r.Results[0].Outcome != "not_sent" {
+				t.Fatal("unclaimed selection mistaken for a delivery")
+			}
+		}
+		type account struct {
+			Credentials map[string]string
+		}
+		var source struct{ Accounts []account }
+		var current account
+		get(download+"?version=source", "test", 200, true, &source)
+		get(download+"?version=current", "test", 200, true, &current)
+		if len(source.Accounts) != 1 {
+			t.Fatal("unexpected export scope")
+		}
+		for _, c := range []account{source.Accounts[0], current} {
+			if c.Credentials["access_token"] != "synthetic-access-"+fixture ||
+				c.Credentials["refresh_token"] != "synthetic-refresh-"+fixture || c.Credentials["email"] != item.Email {
+				t.Fatal("download identity mismatch")
+			}
+		}
+		check(http.MethodGet, nil)
+		unchanged()
+	}
+	t.Logf("reads=%d maintenance=drained batch=pending-to-complete run=not_sent downloads=4 denied=1 output=unchanged", count)
+}

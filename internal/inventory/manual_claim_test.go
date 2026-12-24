@@ -4,12 +4,51 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
 )
+
+func TestRefusedWriteReceiptCanRestorePausedClaimAfterProjectionFailure(t *testing.T) {
+	r, _ := setup(t)
+	ctx := t.Context()
+	i := importItem(t, r, 1)
+	changes, err := r.Activate(ctx, []Selection{{ID: i.ID, Revision: i.Revision}}, false)
+	if err != nil || changes[0].State != "paused" {
+		t.Fatal(err, changes)
+	}
+	i, err = r.ClaimSelected(ctx, "sub2api", instance, 3, 0, "refused-op", Selection{ID: i.ID, Revision: changes[0].Revision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i = move(t, r, i, Update{State: "dispatching", Code: "upload_intent", Binding: "bound-marker", Digest: hashParts("test-refusal")})
+	write := r.writeFile
+	r.writeFile = func(ctx context.Context, path string, raw []byte) error {
+		if path == r.itemPath(i.ID) {
+			return io.ErrShortWrite
+		}
+		return write(ctx, path, raw)
+	}
+	if _, err := r.Transition(ctx, i.ID, i.OperationID, Update{State: "available", Code: "management_forbidden"}); err == nil {
+		t.Fatal("item projection write succeeded despite injected failure")
+	}
+	restarted := NewMetadata(filepath.Dir(filepath.Dir(r.root)))
+	attempt, err := restarted.ReadUploadAttempt(ctx, i.ID, i.OperationID)
+	if err != nil || attempt.Result.Code != "management_forbidden" || !attempt.Intent {
+		t.Fatalf("read-only refusal receipt: %s, %v", attempt.Result.Code, err)
+	}
+	stored, err := restarted.Get(ctx, i.ID)
+	if err != nil || stored.State != "dispatching" || stored.Revision != i.Revision {
+		t.Fatal("read-only receipt lookup changed the item", stored.State, err)
+	}
+	restored, err := restarted.RecoverReceipt(ctx, i.ID, i.OperationID)
+	if err != nil || restored.State != "paused" || restored.Code != "management_forbidden" || restored.Binding != "" {
+		t.Fatal("offline recovery lost the original queue choice", restored.State, err)
+	}
+}
 
 func TestManualSelectionChecksRevisionAndScopedReferences(t *testing.T) {
 	r, protector := setup(t)
@@ -142,7 +181,7 @@ func TestRejectedManualUploadRestoresChoiceAndCanRetryAfterRestart(t *testing.T)
 				}
 				i.Revision = changes[0].Revision
 			}
-			material, err := r.Export(ctx, i.ID, i.Generation)
+			material, err := r.Download(ctx, i.ID, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -161,7 +200,7 @@ func TestRejectedManualUploadRestoresChoiceAndCanRetryAfterRestart(t *testing.T)
 			if i.State != origin || i.Code != "management_unauthorized" || i.RemoteID != "" || i.Binding != "" || i.Digest != "" {
 				t.Fatalf("rejected upload changed prior choice or retained attempt binding: %+v", i)
 			}
-			download, err := r.Export(ctx, i.ID, i.Generation)
+			download, err := r.Download(ctx, i.ID, false)
 			if err != nil || !bytes.Equal(download, material) {
 				t.Fatal("download after rejection", err)
 			}
@@ -334,6 +373,9 @@ func TestLegacyDeniedUploadRecoversOnlyItsMatchingOperation(t *testing.T) {
 			default:
 				if item.Binding != "" || item.Digest != "" {
 					t.Fatal("obsolete upload intent remains")
+				}
+				if restored := item.UploadAttempt(i.OperationID); restored.Result.State != tc.want || !restored.Intent {
+					t.Fatal("interrupted run did not see the recovered legacy refusal", restored)
 				}
 				if _, err = restart.ClaimSelected(ctx, "cpa", instance, 2, 0, "corrected", Selection{ID: i.ID, Revision: item.Revision}); err != nil {
 					t.Fatal(err)

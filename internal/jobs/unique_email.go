@@ -10,6 +10,12 @@ import (
 // the same critical section as creation. Concurrent batch and single requests
 // therefore produce one record for each normalized email address.
 func (m *Manager) SubmitUniqueEmail(spec Spec) (job *Job, created bool, err error) {
+	// Validate the supplied identity before email deduplication. A reference
+	// from another resource namespace must never select or modify an account
+	// merely because its display email matches an existing job.
+	if spec.ID != "" && !safeAccountID(spec.ID) {
+		return nil, false, errors.New("invalid job id")
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.admissionPaused {
@@ -42,6 +48,9 @@ func (m *Manager) SubmitUniqueEmail(spec Spec) (job *Job, created bool, err erro
 		}
 	}
 	if existing != nil {
+		if err := m.checkSubmissionDirectoryLocked(spec); err != nil {
+			return nil, false, err
+		}
 		if onlyManualExpiryValues(spec.Input) {
 			updated, err := m.setManualExpiryLocked(m.rootCtx, existing.ID, manualExpiry)
 			return updated, false, err
@@ -71,6 +80,10 @@ func (m *Manager) SubmitUniqueEmail(spec Spec) (job *Job, created bool, err erro
 				}
 			}
 			beforeImport = cloneJob(existing)
+			if err := m.archiveAutomaticChildLocked(existing); err != nil {
+				return nil, false, err
+			}
+			existing.Automation, existing.AutomationResultSaved, existing.automaticReceiptFinal = AutomationRef{}, false, false
 			existing.LastOperationType, existing.LastOperationAt = "account_update", time.Now().UTC()
 		}
 		updated, err := m.updateLocked(existing.ID, spec.Input)

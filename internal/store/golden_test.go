@@ -13,6 +13,7 @@ import (
 
 	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/jobs"
+	"tosub2-go-port/internal/protocol"
 	"tosub2-go-port/internal/store"
 	"tosub2-go-port/internal/sub2api"
 )
@@ -135,24 +136,58 @@ func TestGoldenMetadataCheckpointAndPrivateResultsRecovery(t *testing.T) {
 }
 
 func TestGoldenCompletedOutputRestoresWithoutMetadata(t *testing.T) {
-	root, e := store.New(t.TempDir())
-	if e != nil {
-		t.Fatal(e)
-	}
-	dir, e := store.New(filepath.Join(root.Root, "golden-completed"))
-	if e != nil {
-		t.Fatal(e)
-	}
-	if e = dir.WriteBytes(context.Background(), "sub2api-import-oauth.json", golden(t, "sub2api-import-oauth.json")); e != nil {
-		t.Fatal(e)
-	}
-	manager := jobs.NewManager(context.Background(), 1, root, nil)
-	if e = manager.Restore(context.Background()); e != nil {
-		t.Fatal(e)
-	}
-	job, ok := manager.Get("golden-completed")
-	if !ok || !job.ResultSaved || job.Status != jobs.StatusSucceeded || job.Email != "fixture@example.com" {
-		t.Fatal("completed golden export was not recovered")
+	// The original shape fixture has a placeholder client and malformed JWT.
+	// Discovery must retain the owner independently of grant eligibility.
+	const name = "sub2api-import-oauth.json"
+	for _, tc := range []struct {
+		name, client       string
+		validToken, usable bool
+	}{
+		{"original", "app_fixture", false, false},
+		{"foreign-client", "app_fixture", true, false},
+		{"malformed-token", protocol.DefaultCodexClientID, false, false},
+		{"registered", protocol.DefaultCodexClientID, true, true},
+		{"legacy-without-client", "", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, err := store.New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir, err := store.New(filepath.Join(root.Root, "golden-completed"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc := goldenObject(t, name)
+			account := doc["accounts"].([]any)[0].(map[string]any)
+			extra := account["extra"].(map[string]any)
+			if tc.client == "" {
+				delete(extra, "client_id")
+			} else {
+				extra["client_id"] = tc.client
+			}
+			if tc.validToken {
+				account["credentials"].(map[string]any)["id_token"] = "e30.e30.synthetic"
+			}
+			if err := dir.WriteJSON(t.Context(), name, doc); err != nil {
+				t.Fatal(err)
+			}
+			manager := jobs.NewManager(t.Context(), 1, root, nil)
+			if err := manager.Restore(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			job, ok := manager.Get("golden-completed")
+			if !ok || job.Email != "fixture@example.com" || job.ResultSaved != tc.usable {
+				t.Fatal("wrong owner or grant eligibility after recovery")
+			}
+			if tc.usable {
+				if job.Status != jobs.StatusSucceeded || job.AuthorizationMethod != jobs.AuthorizationMethodChatGPT {
+					t.Fatal("completed export was not recovered")
+				}
+			} else if job.AuthorizationMethod != jobs.AuthorizationMethodUnsupported {
+				t.Fatal("incompatible grant was relabeled")
+			}
+		})
 	}
 }
 

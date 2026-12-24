@@ -32,7 +32,7 @@ func insightAccountsFixture(expiry any) string {
 }
 
 func TestInsightsOnlyFixedReadsAndIdentityHeaders(t *testing.T) {
-	for _, method := range []string{"chatgpt", "bps"} {
+	for _, method := range []string{"chatgpt", ""} {
 		t.Run(method, func(t *testing.T) {
 			creds := insightTestCredentials()
 			creds.AuthorizationMethod = method
@@ -55,11 +55,6 @@ func TestInsightsOnlyFixedReadsAndIdentityHeaders(t *testing.T) {
 				switch r.URL {
 				case insightUsageURL:
 					return insightResponse(200, "{\"account_id\":\"workspace\",\"email\":\"owner@example.test\",\"rate_limit\":{\"allowed\":true,\"limit_reached\":false,\"primary_window\":{\"used_percent\":0,\"limit_window_seconds\":18000,\"reset_after_seconds\":0}},\"credits\":{\"has_credits\":true,\"unlimited\":false,\"balance\":\"0.000000000000000001\"}}"), nil
-				case insightBPSAccessURL:
-					if r.Headers.Get("X-Openai-Account-Id") != creds.AccountID || r.Headers.Get("X-Basispoints-Auth-Mode") != "chatgpt" || r.Headers.Get("Openai-Beta") != "" {
-						t.Fatal("BPS headers mixed authorization routes")
-					}
-					return insightResponse(200, "{\"allowed\":true,\"model_catalog\":{\"models\":[]}}"), nil
 				case insightAccountsURL:
 					return insightResponse(200, insightAccountsFixture("2030-01-01T00:00:00Z")), nil
 				case insightResetCreditsURL:
@@ -72,9 +67,6 @@ func TestInsightsOnlyFixedReadsAndIdentityHeaders(t *testing.T) {
 			result := client.Query(context.Background(), creds, InsightsOptions{IncludeResetCredits: true})
 			if len(result.Errors) != 0 || result.Usage == nil || result.Subscription == nil || !result.Subscription.IdentityVerified {
 				t.Fatalf("query did not produce verified results: %+v", result.Errors)
-			}
-			if (result.BPS != nil) != (method == "bps") {
-				t.Fatal("BPS query did not follow saved authorization method")
 			}
 			if result.Usage.Windows[0].UsedPercent == nil || *result.Usage.Windows[0].UsedPercent != 0 || result.Usage.ResetCredits.AvailableCount == nil || *result.Usage.ResetCredits.AvailableCount != 0 {
 				t.Fatal("valid zero was discarded")
@@ -95,20 +87,19 @@ func TestInsightsOnlyFixedReadsAndIdentityHeaders(t *testing.T) {
 	}
 }
 
-func TestInsightsBPSPartialSuccessDoesNotRefreshOrProbe(t *testing.T) {
+func TestInsightsPartialSuccessDoesNotRefreshOrProbe(t *testing.T) {
 	creds := insightTestCredentials()
-	creds.AuthorizationMethod = "bps"
 	client := &InsightsClient{Transport: insightFixtureDoer(func(_ context.Context, r transport.Request) (*transport.Response, error) {
 		if r.Method != "GET" || !insightAllowedURL(r.URL) {
 			t.Fatal("query attempted side effect")
 		}
-		if r.URL == insightBPSAccessURL {
-			return insightResponse(200, "{\"allowed\":false}"), nil
+		if r.URL == insightAccountsURL {
+			return insightResponse(200, insightAccountsFixture("2030-01-01T00:00:00Z")), nil
 		}
 		return insightResponse(403, "{\"error\":{\"message\":\"synthetic-access-secret cookie=secret\"}}"), nil
 	})}
 	r := client.Query(context.Background(), creds, InsightsOptions{})
-	if r.Usage != nil || r.BPS == nil || r.BPS.Allowed == nil || *r.BPS.Allowed || len(r.Errors) != 3 {
+	if r.Usage != nil || r.Subscription == nil || !r.Subscription.IdentityVerified || len(r.Errors) != 1 || r.Errors[0].Component != "usage" {
 		t.Fatalf("partial results collapsed: %+v", r)
 	}
 	b, _ := json.Marshal(r)
@@ -288,7 +279,6 @@ func FuzzAccountInsightsParsers(f *testing.F) {
 		now := time.Unix(1800000000, 0)
 		creds := insightTestCredentials()
 		_, _ = parseInsightUsage(b, creds, now)
-		_, _ = parseInsightBPS(b, creds, now)
 		_, _ = parseInsightResetDetails(b, now)
 		_, _ = parseInsightAccounts(b, creds, now)
 		_, _ = parseInsightSubscription(b, creds, false, now)

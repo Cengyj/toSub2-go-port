@@ -3,15 +3,13 @@ package sub2api
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
-
-	"tosub2-go-port/internal/protocol"
 )
 
 const scopedImportPath = "api/v1/admin/accounts/import/codex-session"
 
 var (
-	ErrScopedBPS               = errors.New("Sub2API 受限导入无法写入 BPS 路由设置，请在目标服务处理 BPS 授权")
 	errScopedConflictingGrants = errors.New("同批次包含同一身份的多份不同授权，请选定当前授权后上传")
 	errScopedLoadFactor        = errors.New("Sub2API 负载因子须为 1 到 10000 的整数，也可以留空")
 	errScopedBillingRate       = errors.New("Sub2API 受限导入新建账号仅支持计费倍率 1")
@@ -27,9 +25,6 @@ func BuildScopedCodexImport(row map[string]any, updateExisting bool) (map[string
 	}
 	if err := normalizeOAuthAuthorization(credentials, extra); err != nil {
 		return nil, err
-	}
-	if stringValue(credentials["client_id"]) == protocol.DefaultBPSClientID || extra["openai_excel_bps"] == true {
-		return nil, ErrScopedBPS
 	}
 	content := map[string]any{}
 	for _, key := range []string{"access_token", "refresh_token", "id_token", "client_id", "email", "chatgpt_account_id", "chatgpt_user_id", "account_id", "user_id", "plan_type", "organization_id"} {
@@ -50,8 +45,13 @@ func BuildScopedCodexImport(row map[string]any, updateExisting bool) (map[string
 	if err != nil {
 		return nil, err
 	}
-	body := map[string]any{"content": string(encoded), "update_existing": updateExisting, "group_ids": []int{}}
-	for _, key := range []string{"name", "group_ids", "proxy_id", "concurrency", "priority", "load_factor", "rate_multiplier", "auto_pause_on_expired", "expires_at"} {
+	body := map[string]any{
+		"name":            strings.ToLower(strings.TrimSpace(stringValue(credentials["email"]))),
+		"content":         string(encoded),
+		"update_existing": updateExisting,
+		"group_ids":       []int{},
+	}
+	for _, key := range []string{"group_ids", "proxy_id", "concurrency", "priority", "load_factor", "rate_multiplier", "auto_pause_on_expired", "expires_at"} {
 		if v := row[key]; v != nil {
 			body[key] = v
 		}

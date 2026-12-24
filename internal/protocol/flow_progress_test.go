@@ -3,6 +3,7 @@ package protocol
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"reflect"
 	"testing"
 )
@@ -15,7 +16,7 @@ func TestFlowProgressKeepsCurrentOAuthBindingInMemory(t *testing.T) {
 		"callbackUrl": "http://localhost:1455/auth/callback?state=current-state&code=synthetic-code",
 		"clientId":    "untrusted-client", "redirectUri": "https://unrelated.example.test/callback",
 	}
-	before := payloadCopy(oauth)
+	before := maps.Clone(oauth)
 	f.recordProgress("callback_ready", oauth)
 	if !reflect.DeepEqual(oauth, before) {
 		t.Fatal("progress binding mutated its caller's OAuth map")

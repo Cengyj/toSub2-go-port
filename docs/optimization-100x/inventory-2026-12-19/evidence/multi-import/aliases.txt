@@ -1,0 +1,23 @@
+=== RUN   TestWriteNextCases
+=== RUN   TestWriteNextCases/first-leaf-error/original
+    zz_alias_faults_test.go:210: visible=1 confirmed_leaf_syncs=0 seals=0 receipt=COMMIT_UNCERTAIN preflight_after_release=clear
+    zz_alias_faults_test.go:233: replay_writes=2 replay_existing_only_syncs=0 total_seals=1
+=== RUN   TestWriteNextCases/first-leaf-error/group-leaf
+    zz_alias_faults_test.go:210: visible=3 confirmed_leaf_syncs=0 seals=0 receipt=COMMIT_UNCERTAIN preflight_after_release=fenced
+    zz_alias_faults_test.go:233: replay_writes=0 replay_existing_only_syncs=1 total_seals=1
+=== RUN   TestWriteNextCases/second-rename-error/original
+    zz_alias_faults_test.go:210: visible=1 confirmed_leaf_syncs=1 seals=0 receipt=STORAGE_UNAVAILABLE preflight_after_release=
+=== RUN   TestWriteNextCases/second-rename-error/group-leaf
+    zz_alias_faults_test.go:210: visible=1 confirmed_leaf_syncs=0 seals=0 receipt=STORAGE_UNAVAILABLE preflight_after_release=
+=== RUN   TestWriteNextCases/recreated-parent-error/original
+    zz_alias_faults_test.go:210: visible=1 confirmed_leaf_syncs=1 seals=0 receipt=STORAGE_UNAVAILABLE preflight_after_release=
+=== RUN   TestWriteNextCases/recreated-parent-error/reuse-ancestry
+    zz_alias_faults_test.go:210: visible=3 confirmed_leaf_syncs=3 seals=1 receipt=SAVED_AVAILABLE preflight_after_release=
+--- PASS: TestWriteNextCases (0.47s)
+    --- PASS: TestWriteNextCases/first-leaf-error/original (0.11s)
+    --- PASS: TestWriteNextCases/first-leaf-error/group-leaf (0.11s)
+    --- PASS: TestWriteNextCases/second-rename-error/original (0.05s)
+    --- PASS: TestWriteNextCases/second-rename-error/group-leaf (0.05s)
+    --- PASS: TestWriteNextCases/recreated-parent-error/original (0.05s)
+    --- PASS: TestWriteNextCases/recreated-parent-error/reuse-ancestry (0.09s)
+PASS

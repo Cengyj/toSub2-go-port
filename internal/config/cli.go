@@ -28,7 +28,7 @@ func (c CLIConfig) Enabled() bool {
 }
 func registerCLIFlags(fs *flag.FlagSet, c *CLIConfig) {
 	fs.StringVar(&c.Email, "email", "", "run a single authorized account in terminal")
-	fs.StringVar(&c.AuthorizationMethod, "authorization-method", "", "OAuth authorization: chatgpt (default) or bps; local completion/refresh inherit saved method")
+	fs.StringVar(&c.AuthorizationMethod, "authorization-method", "", "OAuth authorization: chatgpt")
 	fs.StringVar(&c.Phone, "phone", "", "manual E.164 phone number")
 	fs.StringVar(&c.OutputMode, "output-mode", "sub2api", "CLI output mode: sub2api")
 	fs.StringVar(&c.Sub2APIOut, "sub2api-out", "", "OAuth import output; defaults to tmp/sub2api-import-oauth.json")
@@ -57,14 +57,8 @@ func (c CLIConfig) Validate() error {
 	if c.Checkpoint != "" || c.ResumeCheckpoint != "" || c.Out != "" || c.WebOnly || c.NoSub2APIExport {
 		return errors.New("login checkpoint recovery and session export options have been removed")
 	}
-	switch strings.ToLower(strings.TrimSpace(c.AuthorizationMethod)) {
-	case "", "chatgpt":
-	case "bps":
-		if c.SetupTOTP || c.AddPassword {
-			return errors.New("BPS cannot be combined with --setup-totp or --add-password")
-		}
-	default:
-		return errors.New("authorization-method must be chatgpt or bps")
+	if method := strings.TrimSpace(c.AuthorizationMethod); method != "" && !strings.EqualFold(method, "chatgpt") {
+		return errors.New("authorization-method must be chatgpt")
 	}
 	if c.Email != "" {
 		a, e := mail.ParseAddress(strings.TrimSpace(c.Email))

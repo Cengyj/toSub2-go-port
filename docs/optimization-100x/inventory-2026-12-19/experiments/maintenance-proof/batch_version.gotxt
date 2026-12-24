@@ -1,0 +1,171 @@
+package inventory
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+)
+
+// A complete response from the GET handler's Repository.Batch does not
+// establish that a writer has published a schema-1 batch file.
+func TestAuditBatchVersionAfterRecovery(t *testing.T) {
+	if os.Getenv("TOSUB2_INVENTORY_NATIVE") != "" {
+		t.Fatal("isolated fixture only")
+	}
+	for _, phase := range []string{"item-commit", "batch-commit"} {
+		t.Run(phase, func(t *testing.T) {
+			const id = "synthetic-version-check"
+			ctx, root := t.Context(), t.TempDir()
+			files := []File{wrapped(account(730)), wrapped(account(731))}
+			p := new(fixtureProtector)
+			reopen := func() *Repository { return New(root, p) }
+			r := reopen()
+			path := r.batchPath(id)
+			beforeItem := phase == "item-commit"
+			interrupted := false
+			write := r.writeFile
+			r.writeFile = func(ctx context.Context, name string, data []byte) error {
+				// Fail before publishing the second item's final state, or
+				// after both items are durable but before the final receipt.
+				stop := false
+				switch {
+				case beforeItem && filepath.Dir(name) == filepath.Dir(r.itemPath("x")):
+					var v record
+					if json.Unmarshal(data, &v) != nil {
+						t.Fatal("unreadable item write")
+					}
+					stop = v.Item.FileIndex == 2 && v.Item.State == "available"
+				case !beforeItem && name == path:
+					var v batchRecord
+					if json.Unmarshal(data, &v) != nil {
+						t.Fatal("unreadable batch write")
+					}
+					stop = v.Schema == 1 && v.Batch.Status == "complete"
+				}
+				if stop && !interrupted {
+					interrupted = true
+					return io.ErrClosedPipe
+				}
+				return write(ctx, name, data)
+			}
+			first, err := r.Import(ctx, id, files)
+			if !interrupted || p.sealCalls.Load() != 2 ||
+				beforeItem && (err != nil || first.Status != "partial") ||
+				!beforeItem && !errors.Is(err, ErrUnavailable) {
+				t.Fatal("missed intended interruption", first.Status, err)
+			}
+
+			readDisk := func() (batchRecord, []byte, os.FileInfo) {
+				t.Helper()
+				data, err := os.ReadFile(path)
+				var v batchRecord
+				if err != nil || json.Unmarshal(data, &v) != nil || v.Batch.ID != id || v.Batch.CreatedAt.IsZero() ||
+					!validID(v.Hash) || len(v.Batch.Results) != 2 || v.Batch.Results[0].ID == v.Batch.Results[1].ID {
+					t.Fatal("unreadable receipt or missing identity", err)
+				}
+				info, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return v, data, info
+			}
+			disk, original, origin := readDisk()
+			if disk.Schema != 2 || disk.Batch.Results[1].Status != "save_pending" ||
+				beforeItem && (!reflect.DeepEqual(first, disk.Batch) || disk.Batch.Results[0].Status != "saved") ||
+				!beforeItem && (disk.Batch.Status != "pending" || disk.Batch.Results[0].Status != "save_pending") {
+				t.Fatal("wrong initial batch state", disk.Schema, disk.Batch.Status)
+			}
+			unchanged := func(data []byte, info os.FileInfo) {
+				t.Helper()
+				_, current, now := readDisk()
+				if !bytes.Equal(data, current) || !os.SameFile(info, now) || !info.ModTime().Equal(now.ModTime()) {
+					t.Fatal("unexpected batch write")
+				}
+			}
+			complete := disk.Batch
+			complete.Results = append([]ImportResult(nil), disk.Batch.Results...)
+			complete.Status = "complete"
+			for n, x := range complete.Results {
+				if !validID(x.ID) || x.FileIndex != n+1 || x.ItemIndex != 1 {
+					t.Fatal("missing ordered identity", n)
+				}
+				complete.Results[n].Status, complete.Results[n].Code = "saved", "SAVED_AVAILABLE"
+			}
+
+			// Start with a fresh repository at every observation. Read the
+			// private fixture separately, after checking GET needs no opens.
+			check := func(label string, pending bool, data []byte, info os.FileInfo) Item {
+				t.Helper()
+				r := reopen()
+				opens := p.openCalls.Load()
+				b, err := r.Batch(ctx, id)
+				want := complete
+				if pending {
+					want = disk.Batch
+				}
+				if err != nil || !reflect.DeepEqual(b, want) || p.openCalls.Load() != opens {
+					t.Fatal("wrong GET receipt or private read", label, b.Status, err)
+				}
+				unchanged(data, info)
+				var last Item
+				users := [...]string{"user-730", "user-731"}
+				for n, x := range b.Results {
+					item, err := r.Get(ctx, x.ID)
+					if err != nil || item.ID != x.ID || item.BatchID != id || item.Generation != 1 ||
+						item.FileIndex != n+1 || item.ItemIndex != 1 || item.UserID != users[n] {
+						t.Fatal("lost identity or generation", label, n, err)
+					}
+					state, events := "available", 2
+					if pending && n == 1 {
+						state, events = "save_pending", 1
+					}
+					if item.State != state || len(item.History) != events || item.Revision != int64(events) ||
+						item.History[0].BatchID != id || item.History[0].FileIndex != n+1 || item.History[0].ItemIndex != 1 {
+						t.Fatal("lost or duplicated item event", label, n)
+					}
+					if _, err := r.readMaterial(ctx, x.ID, 1, id); err != nil {
+						t.Fatal("protected generation not readable", label, n, err)
+					}
+					last = item
+				}
+				if page, err := r.List(ctx, Query{}); err != nil || page.Total != 2 || p.sealCalls.Load() != 2 {
+					t.Fatal("missing or duplicate material or item", label, err)
+				}
+				v, _, _ := readDisk()
+				t.Logf("%s GET=%s disk=%s schema=%d protected_generations=2", label, b.Status, v.Batch.Status, v.Schema)
+				return last
+			}
+
+			last := check("reopen", beforeItem, original, origin)
+			confirmed, err := reopen().ConfirmImport(ctx, last.ID, last.Revision)
+			if beforeItem && (err != nil || confirmed.ID != last.ID || confirmed.State != "available") ||
+				!beforeItem && !errors.Is(err, ErrConflict) {
+				t.Fatal("unexpected single-item settlement", err)
+			}
+			unchanged(original, origin)
+			check("after-confirm", false, original, origin)
+			changed := files[1]
+			changed.Data = append(bytes.Clone(changed.Data), ' ')
+			for _, wrong := range [][]File{{files[1], files[0]}, {files[0], changed}} {
+				if _, err := reopen().Import(ctx, id, wrong); !errors.Is(err, ErrConflict) {
+					t.Fatal("different order or bytes accepted", err)
+				}
+				unchanged(original, origin)
+			}
+			check("after-conflicts", false, original, origin)
+			replay, err := reopen().Import(ctx, id, files)
+			final, data, info := readDisk()
+			if err != nil || !reflect.DeepEqual(replay, complete) || !reflect.DeepEqual(final.Batch, complete) ||
+				final.Schema != 1 || final.Hash != disk.Hash || final.RestoreRevision != nil {
+				t.Fatal("exact replay did not publish the original receipt as schema 1", err)
+			}
+			check("after-exact-replay", false, data, info)
+		})
+	}
+}

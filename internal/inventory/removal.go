@@ -19,15 +19,8 @@ func (r *Repository) Remove(ctx context.Context, selections []Selection) ([]Chan
 	if r == nil || r.root == "" {
 		return nil, ErrUnavailable
 	}
-	if len(selections) == 0 || len(selections) > MaxItems {
+	if !ValidSelections(selections) {
 		return nil, ErrInvalid
-	}
-	seen := map[string]bool{}
-	for _, s := range selections {
-		if !validID(s.ID) || s.Revision < 1 || seen[s.ID] {
-			return nil, ErrInvalid
-		}
-		seen[s.ID] = true
 	}
 	out := make([]Change, 0, len(selections))
 	for _, selection := range selections {
@@ -49,6 +42,26 @@ func (r *Repository) removeOne(ctx context.Context, selection Selection) (Item, 
 	}
 	i := &rec.Item
 	if !i.RemovedAt.IsZero() {
+		// A replay can refer to this tombstone, the intent immediately
+		// before it or the selection that created that intent. A later
+		// reimport and removal must not acknowledge an older request.
+		delta := i.Revision - selection.Revision
+		if delta < 0 || delta > 2 {
+			return *i, "REVISION_CONFLICT"
+		}
+		state := i.State
+		if delta > 0 && selection.ExpectedState != "" {
+			// Discarding an interrupted reimport can restore the prior
+			// state. Compare the state reviewed before the purge.
+			n := len(i.History)
+			if n < 2 || i.History[n-2].Code != "LOCAL_REMOVAL_PENDING" || i.History[n-1].Code != "LOCAL_REMOVED" {
+				return *i, ErrUnavailable.Error()
+			}
+			state = i.History[n-2].State
+		}
+		if !selection.matchesState(state) {
+			return *i, "STATE_CONFLICT"
+		}
 		if r.syncDirectory(filepath.Dir(r.itemPath(i.ID))) != nil {
 			return *i, ErrUncertain.Error()
 		}
@@ -57,6 +70,9 @@ func (r *Repository) removeOne(ctx context.Context, selection Selection) (Item, 
 	if i.Revision != selection.Revision {
 		return *i, "REVISION_CONFLICT"
 	}
+	if !selection.matchesState(i.State) {
+		return *i, "STATE_CONFLICT"
+	}
 	if i.RemovalRequestedAt.IsZero() {
 		if actions := i.ActionsForLocalMaterial(); !actions.Remove {
 			return *i, actions.RemoveReason
@@ -64,7 +80,10 @@ func (r *Repository) removeOne(ctx context.Context, selection Selection) (Item, 
 		// Older executables reject schema 3 instead of accidentally using an
 		// archived available grant after a binary-only rollback.
 		rec.Schema = 3
-		i.RemovalRequestedAt = r.clock()
+		i.RemovalRequestedAt = r.clock().UTC()
+		if i.RemovalRequestedAt.IsZero() {
+			return *i, ErrUnavailable.Error()
+		}
 		next, err := r.save(ctx, rec, i.State, "LOCAL_REMOVAL_PENDING")
 		if err != nil {
 			return Item{}, err.Error()
@@ -78,14 +97,28 @@ func (r *Repository) removeOne(ctx context.Context, selection Selection) (Item, 
 	}
 	// Drop an in-memory refresh receipt as well as the sealed files.
 	r.rotationCache.Delete(r.rotationPath(*i))
-	i.RemovedAt = r.clock()
+	// A clock correction during the purge must not turn a readable intent
+	// into a tombstone that every subsequent read will reject. Keep the
+	// request fenced and retryable until we can record a real completion.
+	finished := r.clock().UTC()
+	if finished.IsZero() || finished.Before(i.RemovalRequestedAt) {
+		return *i, ErrUncertain.Error()
+	}
+	i.RemovedAt = finished
 	state := i.State
 	if state == "save_pending" {
 		// An interrupted reimport kept the prior remote state on its previous
 		// tombstone. Removing that reservation must keep the same ownership.
+		replacing := false
 		for _, e := range slices.Backward(i.History) {
+			if e.Code == "LOCAL_REPLACEMENT_PENDING" {
+				replacing = true
+			}
 			if e.Code == "LOCAL_REMOVED" {
 				state = e.State
+				if replacing {
+					state = replacementState(state)
+				}
 				break
 			}
 		}

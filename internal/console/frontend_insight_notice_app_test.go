@@ -36,7 +36,7 @@ window.setTimeout=(fn,delay)=>{const id=++nextTimer;timers.set(id,{fn,delay,at:n
 function advanceNoticeTime(ms){noticeClock+=ms;for(const [id,timer] of [...timers])if(timer.at<=noticeClock){timers.delete(id);timer.fn();}}
 var document={hidden:false,addEventListener(){},removeEventListener(){}},navigator={onLine:true};
 window.addEventListener=()=>{};window.removeEventListener=()=>{};
-var noticeRows=[{id:"one",email:"notice@example.invalid",status:"completed",authorizationMethod:"chatgpt",canDownload:true}];
+var noticeRows=[{id:"one",email:"notice@example.invalid",status:"completed",authorizationMethod:"chatgpt",canDownload:true,createdAt:"2026-12-23T08:00:00Z",lastOperationAt:"2026-12-23T09:00:00Z"}];
 var fetchBeforeNoticeFixture=fetch;
 fetch=(url,options)=>url.startsWith("/api/jobs?selection=compact&page=")?Promise.resolve({ok:true,status:200,json:async()=>({jobs:noticeRows,selection:noticeRows,pagination:{page:1,pageSize:20,total:1,totalAll:1,totalPages:1},stats:{active:0,queued:0,completed:1}})}):fetchBeforeNoticeFixture(url,options);
 var noticeCalls=[],noticeReceipt={queryId:"synthetic-notice",accepted:["one"],merged:[],skipped:[]};

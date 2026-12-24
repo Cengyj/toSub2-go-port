@@ -1,0 +1,299 @@
+--- a/internal/replenish/run_index.go
++++ b/internal/replenish/run_index.go
+@@ -63,6 +63,7 @@
+ 			return ctx.Err()
+ 		}
+ 	}
++	expand := false
+ 	for range 3 {
+ 		if err := ctx.Err(); err != nil {
+ 			return err
+@@ -78,7 +79,17 @@
+ 			}
+ 		}
+ 		var views [len(historyTargets)]runTargetView
++		for i := range views {
++			views[i].full = expand
++		}
+ 		err := read(&views)
++		if errors.Is(err, errRunExpand) {
++			// An exact deep page or a tie needs information we deliberately
++			// released. Rebuild once inside these gates, subject to the same
++			// fences and overall retry limit as a concurrent replacement.
++			expand = true
++			continue
++		}
+ 		// A concurrent replacement can also make an individual open fail.
+ 		// Recheck membership before exposing that failure as corruption.
+ 		if errors.Is(err, errRunRetry) || s.runDirectoriesChanged(target, before) {
+@@ -135,14 +146,16 @@
+ 	index   *runIndex
+ 	sorted  []runSortKey
+ 	updated bool
+-}
+-
+-func (s *Service) observeRunTarget(ctx context.Context, group int, w *runWalk) (runTargetView, error) {
++	fresh   bool
++	full    bool
++}
++
++func (s *Service) observeRunTarget(ctx context.Context, group int, w *runWalk, full bool) (runTargetView, error) {
+ 	target := historyTargets[group]
+ 	s.mu.Lock()
+ 	old := s.history[target]
+ 	s.mu.Unlock()
+-	if old != nil && !old.valid(target) {
++	if old != nil && (!old.valid(target) || full && old.leadingOnly()) {
+ 		old = nil
+ 	}
+ 	err := walkRunFiles(ctx, s.runDir(target), func(name []byte, v runVersion) error {
+@@ -161,8 +174,13 @@
+ 	if err != nil {
+ 		return runTargetView{}, err
+ 	}
+-	view := runTargetView{walk: w, index: old, updated: changed}
+-	if reorder {
++	view := runTargetView{walk: w, index: old, updated: changed, fresh: old == nil && !full}
++	if reorder && old.leadingOnly() {
++		view.index, err = w.updateLeading(old)
++		if err != nil {
++			return runTargetView{}, err
++		}
++	} else if reorder {
+ 		view.sorted, view.index, err = w.sortPage(ctx, old, 0, w.total)
+ 		if err != nil {
+ 			return runTargetView{}, err
+@@ -171,7 +189,7 @@
+ 		// A new receipt may change ownership without changing order.
+ 		idx := *old
+ 		idx.groups, idx.owners = w.stamps, w.owners
+-		if idx.large != nil {
++		if idx.large != nil && !idx.leadingOnly() {
+ 			for i, data := range idx.large.byGroup {
+ 				if len(data) == 0 && idx.groups[i].count != 0 {
+ 					idx.groups[i].volatile = true
+@@ -209,7 +227,7 @@
+ 				return nil, 0, err
+ 			}
+ 		}
+-		view, err := s.observeRunTarget(ctx, i, &runWalk{query: id, keep: keep})
++		view, err := s.observeRunTarget(ctx, i, &runWalk{query: id, keep: keep}, views[i].full || id == "" && page*size > runHeadSize)
+ 		if err != nil {
+ 			return nil, 0, err
+ 		}
+@@ -231,6 +249,11 @@
+ 	if err != nil {
+ 		return nil, 0, err
+ 	}
++	if total > maxIndexedRuns && end <= runHeadSize {
++		for i := range views {
++			views[i].keepLeading(historyTargets[i])
++		}
++	}
+ 	return s.loadRunPage(ctx, "", keys, total)
+ }
+ 
+--- a/internal/replenish/run_order.go
++++ b/internal/replenish/run_order.go
+@@ -31,8 +31,16 @@
+ )
+ 
+ type runGroupTimes struct {
+-	byGroup [runGroups][]byte
+-	head    [runHeadSize]int // traversal positions, not file names
++	// Zero known means all group times are materialized, or marked
++	// volatile if the byte budget was exhausted. A nonzero value proves
++	// only the leading positions and the bound on the omitted records.
++	byGroup *[runGroups][]byte
++	head    [runWindowSize]int
++	known   int
++}
++
++func (idx *runIndex) leadingOnly() bool {
++	return idx != nil && idx.large != nil && idx.large.known != 0
+ }
+ 
+ func (idx *runIndex) valid(target string) bool {
+@@ -44,7 +52,10 @@
+ 			return false
+ 		}
+ 		count += g.count
+-		if !complete {
++		if !complete && !idx.leadingOnly() {
++			if idx.large.byGroup == nil {
++				return false
++			}
+ 			data := idx.large.byGroup[i]
+ 			budget -= cap(data)
+ 			if budget < 0 || !g.volatile && len(data) < g.count {
+@@ -58,6 +69,16 @@
+ 	if complete {
+ 		if count != len(idx.ranks) || cap(idx.ranks) > maxIndexedRuns || cap(idx.times) > (binary.MaxVarintLen64+4)*maxIndexedRuns {
+ 			return false
++		}
++	} else if idx.leadingOnly() {
++		n := idx.large.known
++		if n <= runHeadSize || n > runWindowSize || n > count || cap(idx.ranks) != 0 || idx.large.byGroup != nil || cap(idx.times) > (binary.MaxVarintLen64+4)*n {
++			return false
++		}
++		for _, pos := range idx.large.head[:n] {
++			if pos < 0 || pos >= count {
++				return false
++			}
+ 		}
+ 	} else if count <= maxIndexedRuns || cap(idx.ranks) != 0 || cap(idx.times) > (binary.MaxVarintLen64+4)*runHeadSize {
+ 		return false
+@@ -105,12 +126,16 @@
+ 	write(idx.times)
+ 	if idx.large != nil {
+ 		h.Write([]byte{1})
+-		for _, pos := range idx.large.head {
++		binary.LittleEndian.PutUint64(buf[:], uint64(idx.large.known))
++		h.Write(buf[:8])
++		for _, pos := range idx.large.head[:max(runHeadSize, idx.large.known)] {
+ 			binary.LittleEndian.PutUint64(buf[:], uint64(pos))
+ 			h.Write(buf[:8])
+ 		}
+-		for _, group := range idx.large.byGroup {
+-			write(group)
++		if idx.large.byGroup != nil {
++			for _, group := range idx.large.byGroup {
++				write(group)
++			}
+ 		}
+ 	}
+ 	if idx.owners != nil {
+@@ -205,7 +230,7 @@
+ 	return keys
+ }
+ 
+-// At most 101 positions are retained above the rank limit. Visit just the
++// At most 101 positions are requested from the head. Visit just the
+ // groups containing them, without a map lookup for every file in the walk.
+ func (w *runWalk) fillHead(positions []int, keys []runSortKey, times []time.Time) {
+ 	var ranks [runHeadSize]int
+@@ -245,6 +270,9 @@
+ // Rebuild traversal keys from unchanged groups and this request's verified
+ // bodies. A dense rank is only interpreted against the matching old walk.
+ func (w *runWalk) traversalKeys(ctx context.Context, old *runIndex) ([]runSortKey, error) {
++	if old.leadingOnly() {
++		return nil, errRunExpand
++	}
+ 	var previous []time.Time
+ 	if old != nil && old.large == nil {
+ 		previous = old.readTimes(0, len(old.ranks))
+@@ -315,7 +343,7 @@
+ }
+ 
+ func (idx *runIndex) packGroups(keys []runSortKey) {
+-	idx.large = new(runGroupTimes)
++	idx.large = &runGroupTimes{byGroup: new([runGroups][]byte)}
+ 	budget, offset := runTimeBudget, 0
+ 	var buf []byte
+ 	for i := range idx.groups {
+--- a/internal/replenish/run_recent.go
++++ b/internal/replenish/run_recent.go
+@@ -45,10 +45,11 @@
+ 				if name != target {
+ 					continue
+ 				}
+-				view, err := s.observeRunTarget(ctx, i, &runWalk{completionsOnly: true})
++				view, err := s.observeRunTarget(ctx, i, &runWalk{completionsOnly: true}, views[i].full)
+ 				if err != nil {
+ 					return err
+ 				}
++				view.keepLeading(target)
+ 				views[i] = view
+ 				latest, err = s.readLatestCompletion(ctx, view.walk)
+ 				return err
+--- /dev/null
++++ b/internal/replenish/run_window.go
+@@ -0,0 +1,88 @@
++package replenish
++
++import (
++	"errors"
++	"sort"
++)
++
++// Keep a spare prefix on a first, oversized read. A cold status check
++// needs just the completion stamps. Never downgrade an already-built
++// order when a later query changes target, ID, or page.
++const runWindowSize = 256
++
++var errRunExpand = errors.New("full run order required")
++
++func (v *runTargetView) keepLeading(target string) {
++	if !v.fresh || len(v.sorted) <= runWindowSize {
++		return
++	}
++	idx := v.walk.leadingIndex(v.sorted[:runWindowSize])
++	idx.seal = idx.checksum(target)
++	v.index = idx
++}
++
++func (w *runWalk) leadingIndex(prefix []runSortKey) *runIndex {
++	idx := &runIndex{groups: w.stamps, owners: w.owners, large: &runGroupTimes{known: len(prefix)}}
++	var previous int64
++	for i, k := range prefix {
++		idx.large.head[i] = k.position
++		idx.times = appendRunTime(idx.times, previous, k.at)
++		previous = k.at.Unix()
++	}
++	if cap(idx.times) > 14*len(prefix) {
++		idx.times = append([]byte(nil), idx.times...)
++	}
++	return idx
++}
++
++// No unseen timestamp can precede the old tail. Remap every surviving
++// position through the old and current group offsets and replace every
++// changed group in full. Keep the result only if it proves a strict prefix
++// including the successor just beyond the largest possible first page.
++func (w *runWalk) updateLeading(old *runIndex) (*runIndex, error) {
++	known := old.large.known
++	times := old.readTimes(0, known)
++	if times == nil {
++		return nil, errRunExpand
++	}
++	boundary := times[known-1]
++	var ends, current [runGroups]int
++	var prev, offset int
++	candidates := make([]runSortKey, 0, known)
++	for i, g := range w.groups {
++		prev += old.groups[i].count
++		ends[i], current[i] = prev, offset
++		for j, k := range g.loaded {
++			if !runBefore(boundary, k.at) {
++				candidates = append(candidates, runSortKey{position: offset + j, at: k.at})
++			}
++		}
++		offset += w.stamps[i].count
++	}
++	if prev > maxIndexedRuns && offset <= maxIndexedRuns {
++		return nil, errRunExpand
++	}
++	for i, pos := range old.large.head[:known] {
++		group := sort.Search(runGroups, func(j int) bool { return ends[j] > pos })
++		if group == runGroups {
++			return nil, errRunExpand
++		}
++		if w.groups[group].loaded == nil {
++			start := ends[group] - old.groups[group].count
++			candidates = append(candidates, runSortKey{position: current[group] + pos - start, at: times[i]})
++		}
++	}
++	if len(candidates) <= runHeadSize {
++		return nil, errRunExpand
++	}
++	sort.Slice(candidates, func(i, j int) bool { return runBefore(candidates[i].at, candidates[j].at) })
++	if !runBefore(candidates[runHeadSize-1].at, boundary) {
++		return nil, errRunExpand
++	}
++	for i := 1; i <= runHeadSize; i++ {
++		if candidates[i-1].at.Equal(candidates[i].at) {
++			return nil, errRunExpand
++		}
++	}
++	return w.leadingIndex(candidates[:min(runWindowSize, len(candidates))]), nil
++}

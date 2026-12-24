@@ -65,12 +65,11 @@ func TestInsightDiagnosticsRetainReceivedStatusAfterBodyFailures(t *testing.T) {
 }
 
 func TestInsightDiagnosticsParserFailuresRetainHTTP200(t *testing.T) {
-	for _, component := range []string{"usage", "bps", "resetCredits", "subscription"} {
+	for _, component := range []string{"usage", "resetCredits", "subscription"} {
 		t.Run(component, func(t *testing.T) {
 			creds := insightTestCredentials()
-			creds.AuthorizationMethod = AuthorizationMethodBPS
 			options := InsightsOptions{IncludeResetCredits: component == "resetCredits"}
-			for _, candidate := range []string{"usage", "bps", "resetCredits", "subscription"} {
+			for _, candidate := range []string{"usage", "resetCredits", "subscription"} {
 				if candidate != component && !(component == "resetCredits" && candidate == "usage") {
 					options.SkipComponents = append(options.SkipComponents, candidate)
 				}
@@ -99,7 +98,7 @@ func TestInsightDiagnosticsIdentityFailureRetainsHTTP200(t *testing.T) {
 	client := &InsightsClient{Transport: insightFixtureDoer(func(context.Context, transport.Request) (*transport.Response, error) {
 		return insightResponse(http.StatusOK, `{"account_id":"different-workspace","rate_limit":null}`), nil
 	})}
-	result := client.Query(t.Context(), insightTestCredentials(), InsightsOptions{SkipComponents: []string{"bps", "subscription", "resetCredits"}})
+	result := client.Query(t.Context(), insightTestCredentials(), InsightsOptions{SkipComponents: []string{"subscription", "resetCredits"}})
 	if len(result.Errors) != 1 || result.Errors[0].Code != "identity_mismatch" || result.Errors[0].HTTPStatus != http.StatusOK {
 		t.Fatalf("identity error lost response status: %+v", result.Errors)
 	}

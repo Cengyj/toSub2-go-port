@@ -1,0 +1,92 @@
+--- a/internal/inventoryremote/types.go
++++ b/internal/inventoryremote/types.go
+@@ -9,6 +9,7 @@
+ 	"encoding/json"
+ 	"errors"
+ 	"fmt"
++	"slices"
+ 	"time"
+ )
+ 
+@@ -155,6 +156,22 @@
+ 	body            []byte
+ }
+ 
++// ObserveSnapshot returns private row storage for a complete policy evaluation.
++// Both built-in adapters allocate a new slice on each Observe and finish all
++// workers before returning. Other adapters may reuse their slice. Nested
++// account settings are always read-only, even in a private snapshot.
++func ObserveSnapshot(ctx context.Context, a Adapter) (Observation, error) {
++	obs, err := a.Observe(ctx)
++	switch a.(type) {
++	case *cpaTarget, *subTarget:
++	default:
++		if obs.Complete {
++			obs.Records = slices.Clone(obs.Records)
++		}
++	}
++	return obs, err
++}
++
+ type Adapter interface {
+ 	Observe(ctx context.Context) (Observation, error)
+ 	Prepare(account map[string]any, operationID string) (Dispatch, error)
+--- a/internal/replenish/source.go
++++ b/internal/replenish/source.go
+@@ -52,6 +52,14 @@
+ 	if p.SourceScope != SourceProject {
+ 		return obs, nil
+ 	}
++	// Reconciliation can borrow an adapter's listing from another preflight.
++	obs.Records = slices.Clone(obs.Records)
++	return s.scopeProjectRows(ctx, target, c, obs, items)
++}
++
++// scopeProjectRows edits only InScope, retaining all rows for duplicate
++// checks. Its caller must own the top-level record slice.
++func (s *Service) scopeProjectRows(ctx context.Context, target string, c Connection, obs remote.Observation, items []inventory.Item) (remote.Observation, error) {
+ 	// An older restricted listing can hide the note on a known ID. A marker
+ 	// visible anywhere else in the listing cannot justify that fallback.
+ 	restricted := target == "sub2api" && obs.IdentitiesRedacted
+@@ -123,9 +131,6 @@
+ 	for marker, ref := range manualByMarker {
+ 		remember(ref.RemoteID, marker)
+ 	}
+-	// Keep the whole listing for duplicate/limit checks and reconciliation.
+-	// Adapters may share the observation slice with another preflight.
+-	obs.Records = slices.Clone(obs.Records)
+ 	seenMarker := make(map[string]bool)
+ 	for n := range obs.Records {
+ 		row := &obs.Records[n]
+--- a/internal/replenish/service.go
++++ b/internal/replenish/service.go
+@@ -735,7 +735,7 @@
+ 	if p.SourceScope == SourceProject {
+ 		readCtx = remote.WithProjectSources(readCtx)
+ 	}
+-	obs, e := c.Adapter.Observe(readCtx)
++	obs, e := remote.ObserveSnapshot(readCtx, c.Adapter)
+ 	if scheduled || reviewing {
+ 		if err := s.current(ctx, r, c); err != nil {
+ 			return Summary{}, inventory.TargetStock{}, err
+@@ -751,7 +751,7 @@
+ 			if inventoryErr != nil {
+ 				obs, e = remote.Observation{ObservedAt: obs.ObservedAt}, ErrProjectUploads
+ 			} else {
+-				obs, e = s.scopeObservation(ctx, t, p, c, obs, stock.Activity)
++				obs, e = s.scopeProjectRows(ctx, t, c, obs, stock.Activity)
+ 			}
+ 		}
+ 		if e == nil && r.Action == "manual-upload" {
+@@ -772,9 +772,8 @@
+ 		// An incomplete listing has no verified source membership.
+ 		obs = remote.Observation{ObservedAt: obs.ObservedAt}
+ 	}
+-	// Project scoping already cloned every row. Observations returned by
+-	// the adapter directly can still share their backing array.
+-	v := evaluate(p, obs, time.Now(), p.SourceScope == SourceProject)
++	// ObserveSnapshot owns the complete rows, including after project scoping.
++	v := evaluate(p, obs, time.Now(), true)
+ 	if e == nil && inventoryErr == nil && p.AdvanceEnabled && r.Action != "manual-upload" && r.Action != "delete-account" {
+ 		plan, err := s.evaluateAdvance(ctx, t, p, c, &v, stock.Activity, time.Now())
+ 		if err == nil && !reviewing && r.Action != "preview" && r.Action != "cleanup-preview" && plan != nil && plan.dirty {

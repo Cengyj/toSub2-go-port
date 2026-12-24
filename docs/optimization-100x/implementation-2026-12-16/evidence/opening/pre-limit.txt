@@ -1,0 +1,16 @@
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/replenish
+cpu: Apple M6
+BenchmarkLocalRunHistoryPage/rows-16384-12         	      40	  15396294 ns/op	  15404709 p50-ns	  16045333 p95-ns	  673463 B/op	    1650 allocs/op
+BenchmarkLocalRunHistoryPage/rows-16384-12         	      40	  15452931 ns/op	  15469375 p50-ns	  16134541 p95-ns	  674078 B/op	    1650 allocs/op
+BenchmarkLocalRunHistoryPage/rows-16384-12         	      40	  16552375 ns/op	  15783917 p50-ns	  22732750 p95-ns	  673160 B/op	    1649 allocs/op
+BenchmarkLocalRunHistoryPage/rows-16384-12         	      40	  15299858 ns/op	  15264458 p50-ns	  16042250 p95-ns	  673730 B/op	    1650 allocs/op
+BenchmarkLocalRunHistoryPage/rows-16384-12         	      40	  21136972 ns/op	  21104125 p50-ns	  21950708 p95-ns	  673646 B/op	    1650 allocs/op
+BenchmarkLocalRunHistoryPage/rows-16385-12         	      40	 396635747 ns/op	 385065000 p50-ns	 447573916 p95-ns	98624921 B/op	 1363682 allocs/op
+BenchmarkLocalRunHistoryPage/rows-16385-12         	      40	 406850270 ns/op	 387563375 p50-ns	 477125125 p95-ns	98628956 B/op	 1363686 allocs/op
+BenchmarkLocalRunHistoryPage/rows-16385-12         	      40	 396821717 ns/op	 395485584 p50-ns	 418721542 p95-ns	98630735 B/op	 1363689 allocs/op
+BenchmarkLocalRunHistoryPage/rows-16385-12         	      40	 391987810 ns/op	 393022459 p50-ns	 414852333 p95-ns	98618834 B/op	 1363673 allocs/op
+BenchmarkLocalRunHistoryPage/rows-16385-12         	      40	 396685276 ns/op	 390788833 p50-ns	 425047166 p95-ns	98628351 B/op	 1363686 allocs/op
+PASS
+ok  	tosub2-go-port/internal/replenish	104.876s

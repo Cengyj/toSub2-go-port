@@ -1,0 +1,159 @@
+--- /dev/null
++++ b/internal/replenish/run_overlap_darwin_test.go
+@@ -0,0 +1,156 @@
++package replenish
++
++import (
++	"context"
++	"errors"
++	"os"
++	"reflect"
++	"testing"
++)
++
++// Exercise the candidate without sleeping or requiring a slow disk.
++func overlapFixture(t *testing.T, s *Service, enabled bool) *runWalk {
++	t.Helper()
++	w := &runWalk{keep: 128, overlap: enabled}
++	err := walkRunFiles(t.Context(), s.runDir("sub2api"), func(name []byte, v runVersion) error {
++		w.add(nil, 1, name, v)
++		return nil
++	})
++	if errors.Is(err, errRunWalkUnsupported) {
++		t.Skip("requires trustworthy bulk versions")
++	}
++	if err != nil {
++		t.Fatal(err)
++	}
++	return w
++}
++
++func TestRunHistoryColdOverlapEquivalence(t *testing.T) {
++	_, s := seedHistoryPaths(t, 519)
++	const target = "sub2api"
++	for i := 0; i < 519; i += 5 {
++		r := historyRun(i)
++		r.At = historyRun(i % 7).At
++		r.FinishedAt = historyRun(i % 19).FinishedAt
++		r.Results = []UploadResult{{ID: r.OperationID, OperationID: "shared-child", State: "verified"}}
++		r.PolicySnapshot = &RunPolicy{GroupIDs: []int{i + 1}}
++		writeHistoryRun(t, s, r)
++	}
++	refresh := func(enable bool) *runWalk {
++		w := overlapFixture(t, s, enable)
++		release := w.prepareColdJournals(s.runDir(target))
++		if release == nil {
++			t.Fatal("no cold reader")
++		}
++		_, _, err := s.refreshRunGroups(t.Context(), w, nil)
++		active := len(runOverlapSlot) > 0
++		release()
++		if err != nil || active != enable || w.coldJournal != nil || len(runOverlapSlot) != 0 {
++			t.Fatal("reader activation or cleanup", enable, active, err)
++		}
++		return w
++	}
++	a, b := refresh(false), refresh(true)
++	if a.stamps != b.stamps || !reflect.DeepEqual(a.owners, b.owners) || a.keep != b.keep {
++		t.Fatal("membership, completion, ownership, or detail budget drift")
++	}
++	for i := range a.groups {
++		if !reflect.DeepEqual(a.groups[i].loaded, b.groups[i].loaded) {
++			t.Fatal("row order or decoded fields changed", i)
++		}
++	}
++}
++
++func TestRunHistoryColdOverlapFailureAndAdmission(t *testing.T) {
++	for _, mode := range []string{"cancel", "bad-first", "bad-next", "replace-next", "large-next", "permissions", "busy"} {
++		t.Run(mode, func(t *testing.T) {
++			_, s := seedHistoryPaths(t, 263)
++			const target = "sub2api"
++			w := overlapFixture(t, s, true)
++			i := 0
++			for i < runGroups && w.stamps[i].count < 2 {
++				i++
++			}
++			if i == runGroups {
++				t.Fatal("expected a group with a pair")
++			}
++			g := &w.groups[i]
++			w.stamps[i].digest = g.digest()
++			names := g.names.String()
++			first := firstRunName(names)
++			next := firstRunName(names[len(first):])
++			path := s.runPath(target, next.id())
++			ctx, cancel := context.WithCancel(t.Context())
++			defer cancel()
++			var want error
++			occupied := 0
++			switch mode {
++			case "busy":
++				select {
++				case runOverlapSlot <- struct{}{}:
++					occupied = 1
++					defer func() { <-runOverlapSlot }()
++				default:
++					t.Fatal("unexpected occupied slot")
++				}
++			case "cancel":
++				want = context.Canceled
++			case "bad-first", "bad-next":
++				if mode == "bad-first" {
++					path = s.runPath(target, first.id())
++				}
++				if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
++					t.Fatal(err)
++				}
++				want = ErrStorage
++			case "replace-next":
++				r, err := s.loadRun(target, next.id())
++				if err != nil {
++					t.Fatal(err)
++				}
++				r.Planned++
++				writeHistoryRun(t, s, r)
++				want = errRunRetry
++			case "large-next":
++				if err := os.Truncate(path, (8<<10)+1); err != nil {
++					t.Fatal(err)
++				}
++				want = errRunRetry
++			case "permissions":
++				if err := os.Chmod(path, 0644); err != nil {
++					t.Fatal(err)
++				}
++				want = ErrStorage
++			}
++			release := w.prepareColdJournals(s.runDir(target))
++			if release == nil {
++				t.Fatal("missing cold reader")
++			}
++			seen := 0
++			err := w.readGroup(ctx, i, func(_ int, _ runName, _ *Run, _ int64) error {
++				seen++
++				if mode == "cancel" {
++					cancel()
++				}
++				return nil
++			})
++			release()
++			if !errors.Is(err, want) || len(runOverlapSlot) != occupied || w.coldJournal != nil || len(s.history) != 0 {
++				t.Fatal("error, slot or publication mismatch", seen, err)
++			}
++			if mode == "cancel" && seen != 1 || mode == "busy" && (w.overlap || seen != w.stamps[i].count) {
++				t.Fatal("cancellation or serial fallback", seen)
++			}
++		})
++	}
++}
++
++func TestRunHistoryColdOverlapSizeGate(t *testing.T) {
++	var v runVersion
++	v.Size = (8 << 10) + 1
++	w := &runWalk{tryOverlap: true}
++	w.add(nil, 1, []byte("valid-run.json"), v)
++	if w.tryOverlap {
++		t.Fatal("large journal enabled helper")
++	}
++}

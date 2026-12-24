@@ -21,7 +21,7 @@ import (
 func TestInsightControllerRejectsBeforeOpeningTransportAndReleasesOwnership(t *testing.T) {
 	for _, scenario := range []string{"expired", "pool", "rotating", "identity", "canceled", "factory", "host-busy", "lock-unavailable", "superseded", "shared-reset", "shared-setup", "vault-unavailable"} {
 		t.Run(scenario, func(t *testing.T) {
-			f := newInsightGrantFixture(t, jobs.AuthorizationMethodChatGPT, nil)
+			f := newInsightGrantFixture(t, nil)
 			f.manager.UpdateResult(f.job.ID, true, "")
 			cfg := config.Config{OutputRoot: f.store.Root}
 			want := ""
@@ -114,7 +114,7 @@ func TestInsightControllerRejectsBeforeOpeningTransportAndReleasesOwnership(t *t
 }
 
 func TestInsightControllerFixedProxyReadOnlyAcquisition(t *testing.T) {
-	f := newInsightGrantFixture(t, jobs.AuthorizationMethodChatGPT, "")
+	f := newInsightGrantFixture(t, "")
 	f.manager.UpdateResult(f.job.ID, true, "")
 	c := NewAccountInsightController(config.Config{OutputRoot: f.store.Root, ProxyURL: "http://fallback.invalid:80", ProxyURLs: []string{"http://pool.invalid:80"}}, f.manager)
 	opened, closed, requests := 0, 0, 0
@@ -159,7 +159,7 @@ func TestInsightControllerFixedProxyReadOnlyAcquisition(t *testing.T) {
 func TestInsightControllerDropsStaleDispatchAndDiagnostics(t *testing.T) {
 	for _, moment := range []string{"before", "during"} {
 		t.Run(moment, func(t *testing.T) {
-			f := newInsightGrantFixture(t, jobs.AuthorizationMethodChatGPT, "")
+			f := newInsightGrantFixture(t, "")
 			f.manager.UpdateResult(f.job.ID, true, "")
 			if err := f.manager.BeginAccountRequest(f.job.ID, "usage").Complete(jobs.AccountRequestObservation{Status: "failed", HTTPStatus: 401}); err != nil {
 				t.Fatal(err)
@@ -189,7 +189,7 @@ func TestInsightControllerDropsStaleDispatchAndDiagnostics(t *testing.T) {
 			if moment == "before" {
 				replace()
 			}
-			result := lease.Query(lease.Context, protocol.InsightsOptions{SkipComponents: []string{"subscription", "bps", "resetCredits"}})
+			result := lease.Query(lease.Context, protocol.InsightsOptions{SkipComponents: []string{"subscription", "resetCredits"}})
 			if len(result.Errors) == 0 || lease.Validate() == nil {
 				t.Fatal("stale grant remained valid")
 			}
@@ -212,7 +212,7 @@ func TestReadOnlyTransportRequiresExplicitNativeMode(t *testing.T) {
 	// A native mode name in the fingerprint profile field is not permission to
 	// change transport. Unsupported exact profiles must fail without fallback.
 	for _, name := range []string{transport.NativeProfile, "synthetic-unsupported-profile"} {
-		f := newInsightGrantFixture(t, jobs.AuthorizationMethodChatGPT, "")
+		f := newInsightGrantFixture(t, "")
 		g := f.load(t)
 		cfg := config.Config{AuthTLSProfile: name}
 		doer, release, err := openReadOnlyTransport(cfg, g, nil)

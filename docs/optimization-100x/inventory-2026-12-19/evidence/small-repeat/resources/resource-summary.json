@@ -1,0 +1,18 @@
+{
+  "coverage_sha256": "256571cb433eac7175d2add1cfd74163a595576e4480d4da07fe70eccc78ce4d",
+  "csv_sha256": {
+    "resource-flags.csv": "bc4d6fd1e2102772f1f81d4849aa92a55d0c747f67b5a7caa00e70d54ff6ffe0",
+    "resource-skips.csv": "834be352f902b141cc97c47ff09ea460c10146f676828d39d2ae8eb82f4b2ad7",
+    "resources.csv": "b2aa39e06fea9bde249c6c854185d12785d6a81cfa0c4e0f28ebc2d855c6ac21"
+  },
+  "flags": 0,
+  "raw_sha256": "d95bfde070b151101be18661691214a02e1ad0cc74a8ff73f8bb68fad58c378c",
+  "rows": 28,
+  "series": "repeat19",
+  "skipped": {},
+  "statuses": {
+    "both_zero": 1,
+    "within_limit": 27
+  },
+  "subset": true
+}

@@ -1,0 +1,68 @@
+File: console.test
+Type: cpu
+Time: 2026-12-19 19:40:06 UTC
+Duration: 9.44s, Total samples = 8.89s (94.13%)
+Showing nodes accounting for 8.17s, 91.90% of 8.89s total
+Dropped 150 nodes (cum <= 0.04s)
+Showing top 60 nodes out of 84
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%      8.66s 97.41%  net/http.(*conn).serve
+         0     0%     0%      8.64s 97.19%  net/http.HandlerFunc.ServeHTTP
+         0     0%     0%      8.64s 97.19%  net/http.serverHandler.ServeHTTP
+         0     0%     0%      8.64s 97.19%  tosub2-go-port/internal/console.(*Server).api
+         0     0%     0%      8.64s 97.19%  tosub2-go-port/internal/console.(*Server).handle
+         0     0%     0%      8.64s 97.19%  tosub2-go-port/internal/console.(*Server).inventoryAPI
+         0     0%     0%      7.81s 87.85%  tosub2-go-port/internal/privatefile.WalkVersions
+     7.72s 86.84% 86.84%      7.72s 86.84%  syscall.Syscall6
+         0     0% 86.84%      5.15s 57.93%  tosub2-go-port/internal/inventory.(*Repository).scanDirectory
+         0     0% 86.84%      5.15s 57.93%  tosub2-go-port/internal/inventory.(*Repository).scanRecords
+     0.02s  0.22% 87.06%      3.48s 39.15%  tosub2-go-port/internal/inventory.(*Repository).List
+         0     0% 87.06%      2.81s 31.61%  tosub2-go-port/internal/replenish.(*Service).observeRunTarget
+         0     0% 87.06%      2.81s 31.61%  tosub2-go-port/internal/replenish.(*Service).withRunViews
+         0     0% 87.06%      2.66s 29.92%  tosub2-go-port/internal/replenish.walkRunFiles
+         0     0% 87.06%      2.31s 25.98%  tosub2-go-port/internal/replenish.(*Service).Act
+         0     0% 87.06%      2.31s 25.98%  tosub2-go-port/internal/replenish.(*Service).run
+         0     0% 87.06%      2.27s 25.53%  tosub2-go-port/internal/replenish.(*Service).perform
+         0     0% 87.06%      1.81s 20.36%  tosub2-go-port/internal/replenish.(*Service).observeStock
+         0     0% 87.06%      1.78s 20.02%  tosub2-go-port/internal/inventory.(*Repository).TargetStock
+         0     0% 87.06%      1.51s 16.99%  tosub2-go-port/internal/console.sendRunHistory
+         0     0% 87.06%      1.51s 16.99%  tosub2-go-port/internal/replenish.(*Service).RunsContext
+         0     0% 87.06%      1.51s 16.99%  tosub2-go-port/internal/replenish.(*Service).indexedRuns
+         0     0% 87.06%      1.51s 16.99%  tosub2-go-port/internal/replenish.(*Service).indexedRuns.func1
+         0     0% 87.06%      1.51s 16.99%  tosub2-go-port/internal/replenish.(*Service).queryRunPage
+         0     0% 87.06%      1.51s 16.99%  tosub2-go-port/internal/replenish.(*Service).readRunPage
+         0     0% 87.06%      1.30s 14.62%  tosub2-go-port/internal/replenish.(*Service).StatusContext
+         0     0% 87.06%      1.30s 14.62%  tosub2-go-port/internal/replenish.(*Service).recentRun
+         0     0% 87.06%      1.30s 14.62%  tosub2-go-port/internal/replenish.(*Service).recentRun.func1
+         0     0% 87.06%      1.30s 14.62%  tosub2-go-port/internal/replenish.(*Service).statusBase
+         0     0% 87.06%      0.46s  5.17%  tosub2-go-port/internal/replenish.(*Run).planCandidates
+     0.28s  3.15% 90.21%      0.28s  3.15%  syscall.rawsyscalln
+         0     0% 90.21%      0.28s  3.15%  syscall.syscall
+         0     0% 90.21%      0.28s  3.15%  syscall.syscalln
+         0     0% 90.21%      0.21s  2.36%  runtime.systemstack
+         0     0% 90.21%      0.20s  2.25%  tosub2-go-port/internal/inventory.TargetStock.Queue
+         0     0% 90.21%      0.19s  2.14%  os.ignoringEINTR (inline)
+         0     0% 90.21%      0.17s  1.91%  slices.SortFunc[go.shape.[]tosub2-go-port/internal/inventory.QueueEntry,go.shape.struct { tosub2-go-port/internal/inventory.item *tosub2-go-port/internal/inventory.Item }] (inline)
+         0     0% 90.21%      0.17s  1.91%  slices.pdqsortCmpFunc[go.shape.struct { tosub2-go-port/internal/inventory.item *tosub2-go-port/internal/inventory.Item }]
+     0.01s  0.11% 90.33%      0.16s  1.80%  tosub2-go-port/internal/inventory.(*Item).CompareCandidate
+         0     0% 90.33%      0.16s  1.80%  tosub2-go-port/internal/inventory.TargetStock.Queue.func2
+         0     0% 90.33%      0.15s  1.69%  runtime.gcBgMarkWorker.func2
+         0     0% 90.33%      0.15s  1.69%  runtime.gcDrain
+         0     0% 90.33%      0.15s  1.69%  tosub2-go-port/internal/replenish.(*Service).readJournal
+         0     0% 90.33%      0.15s  1.69%  tosub2-go-port/internal/replenish.(*Service).refreshRunGroups
+         0     0% 90.33%      0.15s  1.69%  tosub2-go-port/internal/replenish.(*runGroup).entries (inline)
+         0     0% 90.33%      0.15s  1.69%  tosub2-go-port/internal/replenish.(*runWalk).readGroup
+         0     0% 90.33%      0.15s  1.69%  tosub2-go-port/internal/replenish.(*runWalk).readGroup-range1 (inline)
+         0     0% 90.33%      0.15s  1.69%  tosub2-go-port/internal/replenish.readMetadataFile
+         0     0% 90.33%      0.14s  1.57%  tosub2-go-port/internal/inventoryremote.(*CandidateIndex).CheckAndAdd
+     0.01s  0.11% 90.44%      0.13s  1.46%  slices.partitionCmpFunc[go.shape.struct { tosub2-go-port/internal/inventory.item *tosub2-go-port/internal/inventory.Item }]
+         0     0% 90.44%      0.12s  1.35%  os.OpenFile
+         0     0% 90.44%      0.12s  1.35%  os.open (inline)
+         0     0% 90.44%      0.12s  1.35%  os.openFileNolog
+         0     0% 90.44%      0.12s  1.35%  os.openFileNolog.func1 (inline)
+         0     0% 90.44%      0.12s  1.35%  runtime.gcBgMarkWorker
+         0     0% 90.44%      0.12s  1.35%  runtime.gcDrainMarkWorkerIdle (inline)
+         0     0% 90.44%      0.12s  1.35%  syscall.Open
+         0     0% 90.44%      0.11s  1.24%  os.Open
+     0.04s  0.45% 90.89%      0.10s  1.12%  runtime.scanObject
+     0.09s  1.01% 91.90%      0.10s  1.12%  time.Time.Compare

@@ -95,9 +95,12 @@ func (f *Flow) addPasswordAttempt(ctx context.Context, newPassword, resultPath s
 		return e
 	}
 	ref := page.FinalURL
-	if pathOf(ref) == "/email-verification" {
-		f.emailOTPRequested(authRequestedAt)
-		validated, e := f.verifyEmail(ctx, ref)
+	if pathOf(ref) == emailVerificationPath {
+		if err := f.checkEmailPage(page); err != nil {
+			return err
+		}
+		f.emailOTPRequested(authRequestedAt, emailEnrollmentPrompt)
+		validated, e := f.verifyEmailCode(ctx, ref, emailEnrollmentPrompt)
 		if e != nil {
 			return e
 		}

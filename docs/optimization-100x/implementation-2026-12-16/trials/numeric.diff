@@ -1,0 +1,510 @@
+--- a/internal/replenish/run_groups.go
++++ b/internal/replenish/run_groups.go
+@@ -74,6 +74,7 @@
+ 	matches         []runSortKey
+ 	keep            int
+ 	completionsOnly bool
++	preferCompact   bool
+ }
+ 
+ func appendRunInstant(buf []byte, t time.Time) []byte {
+--- a/internal/replenish/run_index.go
++++ b/internal/replenish/run_index.go
+@@ -149,6 +149,7 @@
+ 	index   *runIndex
+ 	sorted  []runSortKey
+ 	updated bool
++	reorder bool
+ }
+ 
+ func (s *Service) observeRunTarget(ctx context.Context, group int, w *runWalk) (runTargetView, error) {
+@@ -175,17 +176,28 @@
+ 	if err != nil {
+ 		return runTargetView{}, err
+ 	}
+-	view := runTargetView{walk: w, index: old, updated: changed}
+-	if reorder {
+-		view.sorted, view.index, err = w.sortPage(ctx, old, 0, w.total)
+-		if err != nil {
+-			return runTargetView{}, err
+-		}
+-	} else if changed {
++	return runTargetView{walk: w, index: old, updated: changed, reorder: reorder}, nil
++}
++
++// Wait until both counts are known before choosing the representation.
++// A single small target keeps its dense order on the normal history path.
++func (view *runTargetView) finish(ctx context.Context, target string, oversize bool) error {
++	if !view.updated {
++		return nil
++	}
++	w := view.walk
++	if view.reorder {
++		w.preferCompact = oversize
++		var err error
++		view.sorted, view.index, err = w.sortPage(ctx, view.index, 0, w.total)
++		if err != nil {
++			return err
++		}
++	} else {
+ 		// A new receipt may change ownership without changing order.
+-		idx := *old
++		idx := *view.index
+ 		idx.groups, idx.owners = w.stamps, w.owners
+-		if idx.large != nil {
++		if idx.large != nil && idx.large.byGroup != nil {
+ 			for i, data := range idx.large.byGroup {
+ 				if len(data) == 0 && idx.groups[i].count != 0 {
+ 					idx.groups[i].volatile = true
+@@ -194,10 +206,8 @@
+ 		}
+ 		view.index = &idx
+ 	}
+-	if changed {
+-		view.index.seal = view.index.checksum(target)
+-	}
+-	return view, nil
++	view.index.seal = view.index.checksum(target)
++	return nil
+ }
+ 
+ func (s *Service) readRunPage(ctx context.Context, target, id string, page, size int, views *[len(historyTargets)]runTargetView) ([]Run, int, error) {
+@@ -232,8 +242,16 @@
+ 		keep = view.walk.keep
+ 		matches = append(matches, view.walk.matches...)
+ 	}
++	for i := range views {
++		if err := views[i].finish(ctx, historyTargets[i], total > maxIndexedRuns); err != nil {
++			return nil, 0, err
++		}
++	}
+ 	if id != "" {
+-		if err := sortRunKeys(ctx, matches); err != nil {
++		if err := sortRunNames(ctx, matches); err != nil {
++			return nil, 0, err
++		}
++		if err := sortRunTimes(ctx, matches); err != nil {
+ 			return nil, 0, err
+ 		}
+ 		start := min((page-1)*size, len(matches))
+--- a/internal/replenish/run_merge.go
++++ b/internal/replenish/run_merge.go
+@@ -2,7 +2,6 @@
+ 
+ import (
+ 	"context"
+-	"sort"
+ 	"time"
+ )
+ 
+@@ -11,11 +10,11 @@
+ 		return v.sorted[start:end], nil
+ 	}
+ 	if v.index.large != nil && end > runHeadSize {
+-		keys, err := v.walk.traversalKeys(ctx, v.index)
++		keys, err := v.walk.lexicalKeys(ctx, v.index)
+ 		if err != nil {
+ 			return nil, err
+ 		}
+-		if err := sortRunKeys(ctx, keys); err != nil {
++		if err := sortRunTimes(ctx, keys); err != nil {
+ 			return nil, err
+ 		}
+ 		return keys[start:end], nil
+@@ -86,24 +85,32 @@
+ 		}
+ 		keys = append(keys, part...)
+ 	}
+-	sort.Slice(keys, func(i, j int) bool { return runBefore(keys[i].at, keys[j].at) })
+-	return keys, ctx.Err()
++	if err := sortRunTimes(ctx, keys); err != nil {
++		return nil, err
++	}
++	return keys, nil
+ }
+ 
+ func replayRunOrder(ctx context.Context, views *[len(historyTargets)]runTargetView, start, end int) ([]runSortKey, error) {
+ 	keys := make([]runSortKey, 0, views[0].walk.total+views[1].walk.total)
+ 	for _, v := range views {
+ 		part := v.sorted
+-		if part == nil {
++		// If rebuilt, put this time-sorted target back in lexical order.
++		// Appending the two lexical sequences restores the full scan input.
++		if part != nil {
++			if err := sortRunNames(ctx, part); err != nil {
++				return nil, err
++			}
++		} else {
+ 			var err error
+-			part, err = v.walk.traversalKeys(ctx, v.index)
++			part, err = v.walk.lexicalKeys(ctx, v.index)
+ 			if err != nil {
+ 				return nil, err
+ 			}
+ 		}
+ 		keys = append(keys, part...)
+ 	}
+-	if err := sortRunKeys(ctx, keys); err != nil {
++	if err := sortRunTimes(ctx, keys); err != nil {
+ 		return nil, err
+ 	}
+ 	return keys[start:end], nil
+--- a/internal/replenish/run_order.go
++++ b/internal/replenish/run_order.go
+@@ -31,7 +31,10 @@
+ )
+ 
+ type runGroupTimes struct {
+-	byGroup [runGroups][]byte
++	// These are mutually exclusive. An immutable, lossless block can
++	// replace all the group streams only if it fits the same byte budget.
++	byGroup *[runGroups][]byte
++	packed  []byte
+ 	head    [runHeadSize]int // traversal positions, not file names
+ }
+ 
+@@ -44,7 +47,7 @@
+ 			return false
+ 		}
+ 		count += g.count
+-		if !complete {
++		if !complete && idx.large.byGroup != nil {
+ 			data := idx.large.byGroup[i]
+ 			budget -= cap(data)
+ 			if budget < 0 || !g.volatile && len(data) < g.count {
+@@ -59,8 +62,20 @@
+ 		if count != len(idx.ranks) || cap(idx.ranks) > maxIndexedRuns || cap(idx.times) > (binary.MaxVarintLen64+4)*maxIndexedRuns {
+ 			return false
+ 		}
+-	} else if count <= maxIndexedRuns || cap(idx.ranks) != 0 || cap(idx.times) > (binary.MaxVarintLen64+4)*runHeadSize {
+-		return false
++	} else {
++		large := idx.large
++		packed := large.byGroup == nil
++		if packed != (len(large.packed) > 0) || cap(large.packed) > runTimeBudget || cap(idx.ranks) != 0 || cap(idx.times) > (binary.MaxVarintLen64+4)*runHeadSize {
++			return false
++		}
++		if packed && (count < runHeadSize || count > runTimeBudget/2) || !packed && count <= maxIndexedRuns {
++			return false
++		}
++		for _, pos := range large.head {
++			if pos < 0 || pos >= count {
++				return false
++			}
++		}
+ 	}
+ 	return idx.checksum(target) == idx.seal
+ }
+@@ -109,8 +124,12 @@
+ 			binary.LittleEndian.PutUint64(buf[:], uint64(pos))
+ 			h.Write(buf[:8])
+ 		}
+-		for _, group := range idx.large.byGroup {
+-			write(group)
++		if idx.large.byGroup == nil {
++			write(idx.large.packed)
++		} else {
++			for _, group := range idx.large.byGroup {
++				write(group)
++			}
+ 		}
+ 	}
+ 	if idx.owners != nil {
+@@ -242,9 +261,9 @@
+ 	}
+ }
+ 
+-// Rebuild traversal keys from unchanged groups and this request's verified
++// Recreate the legacy input from unchanged groups and this request's verified
+ // bodies. A dense rank is only interpreted against the matching old walk.
+-func (w *runWalk) traversalKeys(ctx context.Context, old *runIndex) ([]runSortKey, error) {
++func (w *runWalk) lexicalKeys(ctx context.Context, old *runIndex) ([]runSortKey, error) {
+ 	var previous []time.Time
+ 	if old != nil && old.large == nil {
+ 		previous = old.readTimes(0, len(old.ranks))
+@@ -264,6 +283,11 @@
+ 			keys = append(keys, g.loaded...)
+ 		case old == nil:
+ 			return nil, errRunRetry
++		case old.large != nil && old.large.byGroup == nil:
++			// Assign the old block's instants after ordering the names.
++			for _, name := range g.entries {
++				keys = append(keys, runSortKey{name: name})
++			}
+ 		case old.large != nil:
+ 			times := decodeRunTimes(old.large.byGroup[i], 0, w.stamps[i].count)
+ 			if times == nil {
+@@ -284,6 +308,14 @@
+ 	for i := range keys {
+ 		keys[i].position = i
+ 	}
++	if err := sortRunNames(ctx, keys); err != nil {
++		return nil, err
++	}
++	if old != nil && old.large != nil && old.large.byGroup == nil {
++		if err := w.restoreTimes(keys, old); err != nil {
++			return nil, err
++		}
++	}
+ 	return keys, nil
+ }
+ 
+@@ -293,13 +325,12 @@
+ 
+ // Feed the original time-only unstable sort exactly the same lexical input
+ // as os.ReadDir, including suffixes and target order. Never add a tie breaker.
+-func sortRunKeys(ctx context.Context, keys []runSortKey) error {
+-	sort.Slice(keys, func(i, j int) bool {
+-		a, b := keys[i].name, keys[j].name
+-		if a[0] != b[0] {
+-			return a[0] < b[0]
+-		}
+-		return a.file() < b.file()
++func sortRunNames(ctx context.Context, keys []runSortKey) error {
++	slices.SortFunc(keys, func(a, b runSortKey) int {
++		if a.name[0] != b.name[0] {
++			return cmp.Compare(a.name[0], b.name[0])
++		}
++		return cmp.Compare(a.name.file(), b.name.file())
+ 	})
+ 	if err := ctx.Err(); err != nil {
+ 		return err
+@@ -310,12 +341,16 @@
+ 			return errRunRetry
+ 		}
+ 	}
++	return nil
++}
++
++func sortRunTimes(ctx context.Context, keys []runSortKey) error {
+ 	sort.Slice(keys, func(i, j int) bool { return runBefore(keys[i].at, keys[j].at) })
+ 	return ctx.Err()
+ }
+ 
+-func (idx *runIndex) packGroups(keys []runSortKey) {
+-	idx.large = new(runGroupTimes)
++func (idx *runIndex) packGroupInstants(keys []time.Time) {
++	idx.large = &runGroupTimes{byGroup: new([runGroups][]byte)}
+ 	budget, offset := runTimeBudget, 0
+ 	var buf []byte
+ 	for i := range idx.groups {
+@@ -325,11 +360,11 @@
+ 		buf = buf[:0]
+ 		var sec int64
+ 		for _, key := range group {
+-			buf = appendRunTime(buf, sec, key.at)
++			buf = appendRunTime(buf, sec, key)
+ 			if len(buf) > budget {
+ 				break
+ 			}
+-			sec = key.at.Unix()
++			sec = key.Unix()
+ 		}
+ 		if len(buf) > budget {
+ 			// Keep verifying this whole group on every request. Future
+@@ -345,17 +380,24 @@
+ }
+ 
+ func (w *runWalk) sortPage(ctx context.Context, old *runIndex, start, end int) ([]runSortKey, *runIndex, error) {
+-	keys, err := w.traversalKeys(ctx, old)
++	keys, err := w.lexicalKeys(ctx, old)
+ 	if err != nil {
+ 		return nil, nil, err
+ 	}
+ 	idx := &runIndex{groups: w.stamps, owners: w.owners}
+-	if w.total > maxIndexedRuns {
+-		idx.packGroups(keys)
+-	} else {
++	var block []byte
++	if w.total > maxIndexedRuns || w.preferCompact || w.completionsOnly {
++		block = w.packTimes(keys)
++	}
++	switch {
++	case block != nil:
++		idx.large = &runGroupTimes{packed: block}
++	case w.total > maxIndexedRuns:
++		idx.storeGroupTimes(keys)
++	default:
+ 		idx.ranks = make([]uint16, w.total)
+ 	}
+-	if err := sortRunKeys(ctx, keys); err != nil {
++	if err := sortRunTimes(ctx, keys); err != nil {
+ 		return nil, nil, err
+ 	}
+ 	retained := keys
+--- /dev/null
++++ b/internal/replenish/run_packed.go
+@@ -0,0 +1,133 @@
++package replenish
++
++import (
++	"bytes"
++	"time"
++
++	"github.com/klauspost/compress/s2"
++)
++
++// One byte per traversal position during a rebuild, never per file on a
++// warm page. Reuse the walk's partition instead of hashing filenames again.
++func (w *runWalk) positionsByGroup() []byte {
++	groups := make([]byte, w.total)
++	offset := 0
++	for i, stamp := range w.stamps {
++		for j := range stamp.count {
++			groups[offset+j] = byte(i)
++		}
++		offset += stamp.count
++	}
++	return groups
++}
++
++// Ordered by full filename, unchanged groups retain the same subsequence
++// even after another group gains or loses files. Only numeric group tags
++// and exact time deltas enter the block. Use the normal representation for
++// high-entropy data or when the saving would be small.
++func (w *runWalk) packTimes(lexical []runSortKey) []byte {
++	n := len(lexical)
++	// At least one byte per timestamp, plus two bytes per dense rank.
++	limit := n
++	if n <= maxIndexedRuns {
++		limit += 2 * n
++	}
++	if n < runHeadSize || n > runTimeBudget/2 || limit < 4096 {
++		return nil
++	}
++	groups := w.positionsByGroup()
++	data := make([]byte, n, 3*n)
++	var previous int64
++	for i, k := range lexical {
++		data[i] = groups[k.position]
++		data = appendRunTime(data, previous, k.at)
++		previous = k.at.Unix()
++	}
++	block := s2.Encode(nil, data)
++	// Include enough space for the head positions and their exact instants.
++	if len(block) > runTimeBudget || len(block)+runHeadSize*(8+14) > limit*3/4 {
++		return nil
++	}
++	return bytes.Clone(block)
++}
++
++// Rehydrate just the immutable instants. Group membership and order are
++// authenticated by the old seal and this walk's per-file observations.
++// Changed groups always supply their own complete set of fresh values.
++func (w *runWalk) restoreTimes(keys []runSortKey, idx *runIndex) error {
++	n := 0
++	for _, g := range idx.groups {
++		n += g.count
++	}
++	raw := idx.large.packed
++	size, err := s2.DecodedLen(raw)
++	if err != nil || n < runHeadSize || n > runTimeBudget/2 || size < 2*n || size > 15*n {
++		return errRunRetry
++	}
++	data, err := s2.Decode(nil, raw)
++	if err != nil {
++		return errRunRetry
++	}
++	ordered := decodeRunTimes(data[n:], 0, n)
++	if ordered == nil {
++		return errRunRetry
++	}
++	// With unchanged membership these names already have exactly the
++	// same lexical order. No per-group mapping is needed on a deep page.
++	unchanged := len(keys) == n
++	for i := range w.groups {
++		if w.groups[i].loaded != nil {
++			unchanged = false
++			break
++		}
++	}
++	if unchanged {
++		for i := range keys {
++			keys[i].at = ordered[i]
++		}
++		return nil
++	}
++	// Walk each verified group in lexical order. The numeric labels connect
++	// that order to the old stream without assuming stable global positions.
++	var next, end [runGroups]int
++	for i, g := range idx.groups {
++		if i > 0 {
++			next[i] = end[i-1]
++		}
++		end[i] = next[i] + g.count
++	}
++	slots := make([]int32, n)
++	for i, group := range data[:n] {
++		if int(group) >= runGroups || next[group] >= end[group] {
++			return errRunRetry
++		}
++		slots[next[group]] = int32(i)
++		next[group]++
++	}
++	groups := w.positionsByGroup()
++	for i := range idx.groups {
++		next[i] = end[i] - idx.groups[i].count
++	}
++	for i, k := range keys {
++		g := groups[k.position]
++		if w.groups[g].loaded != nil {
++			continue
++		}
++		if next[g] >= end[g] {
++			return errRunRetry
++		}
++		keys[i].at = ordered[slots[next[g]]]
++		next[g]++
++	}
++	return nil
++}
++
++// Time streams outside the compressed representation are stored in walk
++// order. Rebuild this temporary order only when a large block does not fit.
++func (idx *runIndex) storeGroupTimes(keys []runSortKey) {
++	ordered := make([]time.Time, len(keys))
++	for _, k := range keys {
++		ordered[k.position] = k.at
++	}
++	idx.packGroupInstants(ordered)
++}
+--- a/internal/replenish/run_recent.go
++++ b/internal/replenish/run_recent.go
+@@ -47,6 +47,9 @@
+ 				}
+ 				view, err := s.observeRunTarget(ctx, i, &runWalk{completionsOnly: true})
+ 				if err != nil {
++					return err
++				}
++				if err := view.finish(ctx, target, false); err != nil {
+ 					return err
+ 				}
+ 				views[i] = view
+--- a/internal/replenish/run_scope_test.go
++++ b/internal/replenish/run_scope_test.go
+@@ -185,13 +185,13 @@
+ 	const n = 32768
+ 	w := new(runWalk)
+ 	const rows = n / runGroups
+-	keys := make([]runSortKey, n)
++	keys := make([]time.Time, n)
+ 	for i := range keys {
+-		keys[i].at = time.Unix(1_700_000_000+int64(i%2)*1_000_000_000, int64(i+1)).UTC()
++		keys[i] = time.Unix(1_700_000_000+int64(i%2)*1_000_000_000, int64(i+1)).UTC()
+ 		w.stamps[i/rows].count++
+ 	}
+ 	idx := &runIndex{groups: w.stamps, owners: new(runOwnerHints)}
+-	idx.packGroups(keys)
++	idx.packGroupInstants(keys)
+ 	omitted, retained := 0, 0
+ 	for i, group := range idx.large.byGroup {
+ 		idx.owners[i] = make([]byte, ownerGroupBytes)
+@@ -205,7 +205,7 @@
+ 		retained += cap(group)
+ 		times := (&runIndex{times: group}).readTimes(0, rows)
+ 		for j := range rows {
+-			if !times[j].Equal(keys[i*rows+j].at) {
++			if !times[j].Equal(keys[i*rows+j]) {
+ 				t.Fatal("group instant changed", i, j)
+ 			}
+ 		}

@@ -1,0 +1,5 @@
+--- PASS: TestFrontendInventoryPolicyInBrowser (20.02s)
+    --- PASS: TestFrontendInventoryPolicyInBrowser/1440/light (4.93s)
+    --- PASS: TestFrontendInventoryPolicyInBrowser/1280/white (5.05s)
+    --- PASS: TestFrontendInventoryPolicyInBrowser/390/dark (4.96s)
+    --- PASS: TestFrontendInventoryPolicyInBrowser/320/light (5.03s)

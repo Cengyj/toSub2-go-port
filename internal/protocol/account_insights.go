@@ -28,7 +28,6 @@ type InsightsClient struct{ Transport Doer }
 
 type InsightResult struct {
 	Usage        *InsightUsage        `json:"usage,omitempty"`
-	BPS          *InsightBPS          `json:"bps,omitempty"`
 	Subscription *InsightSubscription `json:"subscription,omitempty"`
 	Errors       []InsightError       `json:"errors"`
 	// AttemptedComponents records actual transport dispatches, once per component.
@@ -73,7 +72,7 @@ type InsightFeature struct {
 	Windows        []InsightWindow `json:"windows"`
 }
 
-// Balance is upstream Codex credits, never dollars, tokens, or BPS credits.
+// Balance is upstream Codex credits, never dollars or tokens.
 type InsightCredits struct {
 	HasCredits *bool   `json:"hasCredits"`
 	Unlimited  *bool   `json:"unlimited"`
@@ -88,21 +87,6 @@ type InsightResetCredits struct {
 
 type InsightResetCredit struct {
 	ExpiresAt *time.Time `json:"expiresAt"`
-}
-
-type InsightBPS struct {
-	Source     string            `json:"source"`
-	ObservedAt time.Time         `json:"observedAt"`
-	Allowed    *bool             `json:"allowed"`
-	Models     []InsightBPSModel `json:"models"`
-}
-
-type InsightBPSModel struct {
-	ID               string   `json:"id"`
-	Label            string   `json:"label,omitempty"`
-	Available        *bool    `json:"available"`
-	Restricted       bool     `json:"restricted"`
-	ReasoningEfforts []string `json:"reasoningEfforts"`
 }
 
 type InsightSubscription struct {

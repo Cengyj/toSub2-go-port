@@ -1,0 +1,150 @@
+--- a/internal/replenish/run_owner.go
++++ b/internal/replenish/run_owner.go
+@@ -5,45 +5,14 @@
+ 	"hash/crc32"
+ )
+ 
+-// Sparse groups can use up to six 8-bit masks per position.
+-// At higher densities use fewer, folding positions only beyond 512 rows.
+-// A collision only adds reads. No ID, body or per-query answer is retained.
++// One byte per traversal position, folded for groups over 512 rows. No ID,
++// body or caller-specific answer is retained. A collision only adds reads.
+ // Absent hints mean that the entire verified group had no owned IDs.
+ const ownerGroupBytes = 512
+ 
+ type runOwnerHints [runGroups][]byte
+ 
+-type ownerMask [6]byte
+-
+-func ownerBits(id string) ownerMask {
+-	hash := crc32.ChecksumIEEE([]byte(id))
+-	var bits ownerMask
+-	for i := range bits {
+-		bits[i] = 1 << (hash & 7)
+-		hash >>= 3
+-	}
+-	return bits
+-}
+-
+-func ownerWidth(count int) int {
+-	return min(len(ownerMask{}), max(1, ownerGroupBytes/count))
+-}
+-
+-// Use the same width and folded position on writes and reads. Every owned
+-// ID sets one bit in each lane, so a single absent bit proves a miss.
+-func ownerSlot(data []byte, width, pos int) []byte {
+-	i := (pos % (len(data) / width)) * width
+-	return data[i : i+width]
+-}
+-
+-func (m ownerMask) matches(slot []byte) bool {
+-	for i, bits := range slot {
+-		if bits&m[i] == 0 {
+-			return false
+-		}
+-	}
+-	return true
+-}
++func ownerBit(id string) byte { return 1 << (crc32.ChecksumIEEE([]byte(id)) & 7) }
+ 
+ func (w *runWalk) recordOwners(group, pos int, r *Run) bool {
+ 	matched := false
+@@ -54,16 +23,11 @@
+ 		if w.owners == nil {
+ 			w.owners = new(runOwnerHints)
+ 		}
+-		count := w.stamps[group].count
+-		width := ownerWidth(count)
+ 		if w.owners[group] == nil {
+-			w.owners[group] = make([]byte, min(ownerGroupBytes, count*width))
++			w.owners[group] = make([]byte, min(ownerGroupBytes, w.stamps[group].count))
+ 		}
+-		mask := ownerBits(id)
+-		slot := ownerSlot(w.owners[group], width, pos)
+-		for i := range slot {
+-			slot[i] |= mask[i]
+-		}
++		bits := w.owners[group]
++		bits[pos%len(bits)] |= ownerBit(id)
+ 		matched = matched || id == w.query
+ 	}
+ 	return matched
+@@ -83,10 +47,9 @@
+ 	if w.query == "" {
+ 		return nil
+ 	}
+-	mask := ownerBits(w.query)
+-	width := ownerWidth(w.stamps[group].count)
++	bit := ownerBit(w.query)
+ 	for j, name := range w.groups[group].entries {
+-		if !mask.matches(ownerSlot(bits, width, j)) {
++		if bits[j%len(bits)]&bit == 0 {
+ 			continue
+ 		}
+ 		if err := ctx.Err(); err != nil {
+--- a/internal/replenish/run_matrix_test.go
++++ b/internal/replenish/run_matrix_test.go
+@@ -2,6 +2,7 @@
+ 
+ import (
+ 	"encoding/json"
++	"fmt"
+ 	"os"
+ 	"reflect"
+ 	"testing"
+@@ -97,8 +98,15 @@
+ func TestRunHistoryCandidateCollisionsNeedOriginalOwnership(t *testing.T) {
+ 	_, s := seedHistoryPaths(t, 40)
+ 	const owner = "owned-here"
+-	const collision = "unowned-172194"
+-	if ownerBits(collision) != ownerBits(owner) || owner == collision {
++	collision := ""
++	for i := range 1024 {
++		id := fmt.Sprintf("unowned-%04d", i)
++		if ownerBit(id) == ownerBit(owner) {
++			collision = id
++			break
++		}
++	}
++	if collision == "" {
+ 		t.Fatal("missing collision fixture")
+ 	}
+ 	for i := range 40 {
+--- a/internal/replenish/run_scope_test.go
++++ b/internal/replenish/run_scope_test.go
+@@ -253,7 +253,7 @@
+ 		t.Fatal("candidate size grew with history")
+ 	}
+ 	for i := range w.stamps[1].count {
+-		if !ownerBits(w.query).matches(ownerSlot(bits, ownerWidth(w.stamps[1].count), i)) {
++		if bits[i%len(bits)]&ownerBit(w.query) == 0 {
+ 			t.Fatal("false negative", i)
+ 		}
+ 	}
+@@ -375,26 +375,3 @@
+ 		}
+ 	}
+ }
+-
+-func TestRunHistoryOwnerWidthsAndCollisions(t *testing.T) {
+-	for _, count := range []int{1, 85, 86, 102, 103, 127, 128, 129, 170, 171, 255, 256, 257, 511, 512, 513, 1024} {
+-		w := &runWalk{}
+-		w.stamps[1].count = count
+-		for i := range count {
+-			row := Run{Claims: []ClaimRef{{OperationID: historyRun(i).OperationID}}, Results: []UploadResult{{OperationID: "shared"}}}
+-			w.recordOwners(1, i, &row)
+-		}
+-		bits := w.owners[1]
+-		if cap(bits) > ownerGroupBytes {
+-			t.Fatal("excess allocation", count)
+-		}
+-		for i := range count {
+-			slot := ownerSlot(bits, ownerWidth(count), i)
+-			for _, id := range []string{historyRun(i).OperationID, "shared"} {
+-				if !ownerBits(id).matches(slot) {
+-					t.Fatal("lost candidate", count, i)
+-				}
+-			}
+-		}
+-	}
+-}

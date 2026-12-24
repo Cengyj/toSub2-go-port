@@ -1,0 +1,103 @@
+// Test overlay only. Imports and the serial functions come from bulk_darwin.go.
+// All modes execute through one atomic dispatch in the same binary.
+var trialMode atomic.Int32
+var trialBusy atomic.Bool
+var trialBlocks, trialKernel, trialEntries atomic.Int64
+
+func TrialMode(mode int32) {
+	trialMode.Store(mode)
+	trialBlocks.Store(0)
+	trialKernel.Store(0)
+	trialEntries.Store(0)
+}
+
+func TrialProfile() (calls, kernel, entries int64) {
+	return trialBlocks.Load(), trialKernel.Load(), trialEntries.Load()
+}
+
+func WalkVersions(ctx context.Context, f *os.File, visit func([]byte, BulkVersion) error) error {
+	switch trialMode.Load() {
+	case 1:
+		return trialSerial32(ctx, f, visit)
+	case 2:
+		// No queue, extra handles, duplicate scans or unbounded reader pool.
+		if trialBusy.CompareAndSwap(false, true) {
+			defer trialBusy.Store(false)
+			return trialOverlap(ctx, f, visit)
+		}
+	case 3:
+		return trialProfile64(ctx, f, visit)
+	case 4:
+		return trialProfile32(ctx, f, visit)
+	}
+	return trialSerial64(ctx, f, visit)
+}
+
+type trialPage struct {
+	data []byte
+	n uintptr
+	err error
+}
+
+func trialOverlap(ctx context.Context, f *os.File, visit func([]byte, BulkVersion) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	const half = 32 << 10
+	buf := make([]byte, 2*half)
+	ready := make(chan trialPage)
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		a := unix.Attrlist{Bitmapcount: unix.ATTR_BIT_MAP_COUNT, Commonattr: bulkCommonAttrs | unix.ATTR_CMN_ERROR, Fileattr: bulkFileAttrs}
+		for pos := 0; ; pos = half-pos {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			// A handoff is synchronous. Only after the consumer has
+			// finished block A can it receive B and let us refill A.
+			data := buf[pos:pos+half:pos+half]
+			p := trialPage{data:data, err:ctx.Err()}
+			if p.err == nil {
+				count, _, errno := syscall.Syscall6(unix.SYS_GETATTRLISTBULK, f.Fd(), uintptr(unsafe.Pointer(&a)), uintptr(unsafe.Pointer(&data[0])), uintptr(len(data)), unix.FSOPT_ATTR_CMN_EXTENDED, 0)
+				if errno != 0 {
+					p.err = ErrBulkUnsupported
+				} else {
+					p.n = count
+				}
+			}
+			select {
+			case <-stop:
+				return
+			case ready <- p:
+			}
+			if p.err != nil || p.n == 0 {
+				return
+			}
+		}
+	}()
+	// The descriptor stays with the caller. On every exit, even visitor
+	// panics, join any in-flight syscall before the directory fence or Close.
+	defer func(){close(stop); <-done}()
+	for {
+		p := <-ready
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if p.err != nil || p.n == 0 {
+			return p.err
+		}
+		for range p.n {
+			name, v, rest, ok := bulkFile(p.data)
+			if !ok {
+				return ErrBulkUnsupported
+			}
+			if err := visit(name,v); err != nil {
+				return err
+			}
+			p.data=rest
+		}
+	}
+}

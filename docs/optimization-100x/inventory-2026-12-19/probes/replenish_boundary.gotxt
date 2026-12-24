@@ -1,0 +1,198 @@
+// Test-only overlay. Real local observation and status paths with no real
+// inventory, no daemon, no outbound request, and no remote credentials.
+package replenish
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"testing"
+	"time"
+
+	remote "tosub2-go-port/internal/inventoryremote"
+	"tosub2-go-port/internal/sub2api"
+)
+
+// Use the sanitized, public projection of a complete listing. All adapter
+// requests are in memory. The fixed timestamp makes byte counts repeatable.
+type auditBoundaryTarget struct {
+	*fixtureRemote
+	list  remote.Observation
+	reads int
+}
+
+func (a *auditBoundaryTarget) Observe(ctx context.Context) (remote.Observation, error) {
+	a.reads++
+	return a.list, ctx.Err()
+}
+
+type auditBoundarySink int64
+
+func (w *auditBoundarySink) Write(p []byte) (int, error) {
+	*w += auditBoundarySink(len(p))
+	return len(p), nil
+}
+
+func TestAuditBoundary(t *testing.T) {
+	for _, target := range []string{"sub2api", "cpa"} {
+		key := "boundary."
+		if target == "cpa" {
+			key = "boundary.cpa."
+		}
+		if !auditWant(key+"encode") && !auditWant(key+"status") {
+			continue
+		}
+		n := auditSize(t)
+		if n < 1 || n > 100000 {
+			t.Fatal("real adapters cap the complete listing at 100000 rows")
+		}
+		auditObservationBoundary(t, target, key, n)
+	}
+}
+
+func auditObservationBoundary(t *testing.T, target, key string, n int) {
+	t.Helper()
+	ctx, x := t.Context(), setup(t)
+	sub := target == "sub2api"
+	stamp := time.Now().UTC().Truncate(time.Second).Add(-time.Second)
+	a := &auditBoundaryTarget{fixtureRemote: x.f, list: remote.Observation{
+		ObservedAt: stamp, Complete: true, IdentitiesRedacted: sub, Records: make([]remote.Record, n),
+	}}
+	x.c.Adapter = a
+	if sub {
+		x.c.Sub2APIUpload = &sub2api.UploadOptions{GroupIDs: []int{1, 2}}
+	}
+	c := x.svc.deps.Connection(target)
+	p, err := x.svc.policy(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range a.list.Records {
+		id := strconv.Itoa(i + 1)
+		email := "member" + id + "@example.invalid"
+		r := &a.list.Records[i]
+		r.RemoteID, r.ObservedAt, r.InScope = id, stamp, true
+		if sub {
+			active, concurrency, priority := true, int64(3), int64(50)
+			r.Account = &remote.AccountSettings{Name: email, Email: email, GroupIDs: []int64{int64(1 + i%2)},
+				Status: "active", Schedulable: &active, Concurrency: &concurrency, Priority: &priority}
+			r.State, r.Reason, r.Source, r.CleanupStatus = remote.Unknown, "scoped_grant_redacted", "sub2_scoped_account", "unavailable"
+			r.Short = remote.Window{Status: "unknown", Source: r.Source}
+			r.Week = r.Short
+		} else {
+			r.RemoteID, r.QuotaID = "file-"+advanceKey("file-"+id), advanceKey("quota-"+id)
+			r.Email, r.AccountID, r.UserID, r.Plan = email, "workspace-"+id, "member-"+id, "plus"
+			r.State, r.Reason, r.Source = remote.Normal, "current_upstream_authorized", "cpa_codex_wham"
+			r.Short = remote.Window{Status: "known", RemainingBP: 8000, Source: r.Source, UpdatedAt: stamp, ValidUntil: stamp.Add(10 * time.Minute)}
+			r.Week = r.Short
+			r.Week.RemainingBP = 2000
+		}
+	}
+	check := func(v *Summary) {
+		if v == nil || !v.Complete || v.ObservedRecords == nil || *v.ObservedRecords != n ||
+			!v.At.Equal(stamp) || len(v.Records) != n || !v.CountComplete || v.policyCount() != n ||
+			v.Records[0].RemoteID != a.list.Records[0].RemoteID || v.Records[n-1].RemoteID != a.list.Records[n-1].RemoteID {
+			t.Fatal("missing, stale or truncated observation", target, n)
+		}
+		if sub {
+			if v.Normal != 0 || v.Unknown != n || v.QuotaComplete || v.QuotaAvailability != "unsupported" ||
+				v.AccountStatuses["active"] != n || v.Records[n-1].Account == nil || v.Records[n-1].Account.Email != a.list.Records[n-1].Account.Email {
+				t.Fatal("scoped account projection changed")
+			}
+		} else if !v.QuotaComplete || v.Percent != float64(n*20) || v.Normal != n || v.Plans["plus"] != n {
+			t.Fatal("verified quota projection changed")
+		}
+	}
+	// Measure the ordinary JSON size outside the timed operations, including
+	// the private selection map used by the real Sub2API observation.
+	reference := storedObservation{Schema: 1, Revision: c.Revision, Summary: Evaluate(p, a.list, time.Now())}
+	if sub {
+		reference.Schema, reference.ProjectMarkerDigests = 2, map[string]string{}
+	}
+	check(&reference.Summary)
+	raw, err := json.Marshal(reference)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainSize := len(raw)
+	raw, reference = nil, storedObservation{}
+	// Baseline contract. Set this only when retesting an implementation
+	// whose persistence format can fit the complete oversized observation.
+	rejected := plainSize > maxMetadataSize && os.Getenv("TOSUB2_AUDIT_BOUNDARY_EXPECT_OK") != "1"
+	path := x.svc.path(target, "observation")
+	persist := func(i int) int64 {
+		r := Run{Schema: 1, Target: target, Action: "observe", OperationID: "boundary-observation",
+			PolicyRevision: p.Revision, ConfigRevision: c.Revision}
+		before := a.reads
+		v, rows, err := x.svc.observe(ctx, target, p, c, &r)
+		if a.reads != before+1 || len(rows) != 0 || x.f.creates+x.f.deletes+x.calls != 0 {
+			t.Fatal("unexpected remote or local work", target, i)
+		}
+		check(&v)
+		if rejected {
+			if !errors.Is(err, ErrWrite) {
+				t.Fatalf("expected oversized write to fail closed, got %v", err)
+			}
+		} else if err != nil {
+			t.Fatal("observation save", target, n, err)
+		}
+		return 0
+	}
+	if auditWant(key + "encode") {
+		auditMeasure(t, key+"encode", n, persist)
+	} else {
+		persist(0)
+	}
+	st, err := os.Lstat(path)
+	var fileBytes, wireBytes int64
+	outcome := "saved"
+	if rejected {
+		outcome = "ErrWrite"
+		if !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("oversized observation unexpectedly published", err)
+		}
+		state, err := x.svc.StatusContext(ctx, target)
+		if err != nil || state.Observation != nil {
+			t.Fatal("failed observation was projected as available", err)
+		}
+	} else {
+		if err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+			t.Fatal("missing persisted observation", err)
+		}
+		fileBytes = st.Size()
+		status := func(i int) int64 {
+			before := a.reads
+			state, err := x.svc.StatusContext(ctx, target)
+			if err != nil || a.reads != before || state.Connection.Revision != c.Revision {
+				t.Fatal("status read", target, i, err)
+			}
+			check(state.Observation)
+			// Same encoder as console.writeJSON. No socket or browser time.
+			var sink auditBoundarySink
+			if err := json.NewEncoder(&sink).Encode(state); err != nil || sink <= 0 {
+				t.Fatal("status response", target, i, err)
+			}
+			if wireBytes != 0 && wireBytes != int64(sink) {
+				t.Fatal("status response size changed during stable reads")
+			}
+			wireBytes = int64(sink)
+			return wireBytes
+		}
+		if auditWant(key + "status") {
+			auditMeasure(t, key+"status", n, status)
+		} else {
+			status(0)
+		}
+	}
+	report, err := json.Marshal(map[string]any{
+		"target": target, "n": n, "limit_bytes": maxMetadataSize, "plain_bytes": plainSize,
+		"stored_bytes": fileBytes, "status_bytes": wireBytes, "outcome": outcome,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Println("AUDITLIMIT", string(report))
+}

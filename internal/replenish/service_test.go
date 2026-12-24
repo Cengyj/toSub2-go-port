@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -229,6 +230,29 @@ func (x *fixture) addWithExpiry(t *testing.T, n int, activate bool, expiry strin
 	}
 	return items
 }
+
+func (x *fixture) addDistinctStock(t *testing.T, suffix string) inventory.Item {
+	t.Helper()
+	rows := []any{map[string]any{"type": "oauth", "platform": "openai", "credentials": map[string]any{
+		"client_id": protocol.DefaultCodexClientID, "access_token": "synthetic-a-" + suffix, "refresh_token": "synthetic-r-" + suffix,
+		"email": "stock-" + suffix + "@example.invalid", "chatgpt_user_id": "stock-" + suffix,
+		"chatgpt_account_id": "workspace", "expires_at": "2099-01-01T00:00:00Z",
+	}}}
+	encoded, err := json.Marshal(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch, err := x.repo.Import(t.Context(), newID(), []inventory.File{{Name: "synthetic-" + suffix + ".json", Data: encoded}})
+	if err != nil || batch.Status != "complete" || len(batch.Results) != 1 {
+		t.Fatalf("import distinct stock: batch=%+v error=%v", batch, err)
+	}
+	item, err := x.repo.Get(t.Context(), batch.Results[0].ID)
+	if err != nil || item.State != "available" {
+		t.Fatalf("distinct stock unavailable: item=%+v error=%v", item, err)
+	}
+	return item
+}
+
 func (x *fixture) act(t *testing.T, action string) Run {
 	t.Helper()
 	r, e := x.svc.Act(t.Context(), "cpa", action, newID(), x.p.Revision, x.c.Revision)
@@ -236,6 +260,30 @@ func (x *fixture) act(t *testing.T, action string) Run {
 		t.Fatal(e)
 	}
 	return r
+}
+
+func TestRecoveryRechecksReadableItemRevision(t *testing.T) {
+	x := setup(t)
+	item := x.add(t, 1, true)[0]
+	claimed, err := x.repo.ClaimSelected(t.Context(), "cpa", x.c.BaseURL, x.c.Version, x.p.Revision, newID(), selections(item)[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := claimed
+	stale.Revision--
+	if _, err := x.svc.Recover(t.Context(), stale); !errors.Is(err, inventory.ErrConflict) {
+		t.Fatal("recovery accepted an outdated revision", err)
+	}
+	path := filepath.Join(x.svc.dataRoot, "credential-inventory", "v1", "items", item.ID+".json")
+	if err := os.WriteFile(path, []byte("unreadable"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := x.svc.Recover(t.Context(), claimed); !errors.Is(err, inventory.ErrUnavailable) {
+		t.Fatal("unreadable journal was treated as a changed revision", err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "unreadable" || x.f.creates+x.f.deletes != 0 {
+		t.Fatal("failed recovery mutated local or remote state", err)
+	}
 }
 func TestDemandAndExplicitActivation(t *testing.T) {
 	x := setup(t)
@@ -305,15 +353,20 @@ func TestUnresolvedDispatchSurvivesRestart(t *testing.T) {
 	if e != nil || again.Code != r.Code {
 		t.Fatal(again, e)
 	}
-	if r = x.act(t, "execute"); r.Code != "verification_pending" || x.f.creates != 1 {
+	if r = x.act(t, "execute"); r.Code != "count_incomplete" || x.f.creates != 1 {
 		t.Fatal(r)
 	}
 	x.f.rows[0].State = remote.Normal
+	x.f.rows[0].QuotaID = "recovered-quota"
 	x.f.rows[0].Week.Status = "missing"
 	// The known independent identity enters the count even though one
 	// quota window is missing. A separate available item can fill the gap.
 	r = x.act(t, "execute")
 	if r.Code != "upload_result_unknown" || x.f.creates != 2 || r.InitialObservation == nil || r.InitialObservation.Normal != 1 || r.InitialObservation.QuotaComplete {
+		if r.InitialObservation != nil {
+			t.Fatalf("code=%s creates=%d summary normal=%d count-complete=%v quota-complete=%v reason=%s rows=%+v", r.Code, x.f.creates,
+				r.InitialObservation.Normal, r.InitialObservation.CountComplete, r.InitialObservation.QuotaComplete, r.InitialObservation.Reason, r.InitialObservation.Records)
+		}
 		t.Fatal(r)
 	}
 }
@@ -388,6 +441,7 @@ type cleanupFixture struct {
 	*fixtureRemote
 	preflight, receipt, absenceErr error
 	reads, lookups                 int
+	present                        bool
 }
 
 func (f *cleanupFixture) Observe(ctx context.Context) (remote.Observation, error) {
@@ -407,6 +461,9 @@ func (f *cleanupFixture) Delete(ctx context.Context, record remote.Record) error
 
 func (f *cleanupFixture) Absent(context.Context, string) (bool, error) {
 	f.lookups++
+	if f.present {
+		return false, nil
+	}
 	return f.absenceErr == nil, f.absenceErr
 }
 
@@ -487,7 +544,7 @@ func TestUncertainCleanupRecoversViaSingleResourceWithoutRepeatingDelete(t *test
 	}
 	f.rows = nil
 	f.absenceErr = remote.ErrManagementForbidden
-	if checked := x.act(t, "observe"); checked.Code != "management_forbidden" || f.deletes != 1 || f.lookups != 1 {
+	if checked := x.act(t, "observe"); checked.Observation == nil || !checked.Observation.CountComplete || checked.Code != checked.Observation.Reason || checked.InspectionCode != "management_forbidden" || f.deletes != 1 || f.lookups != 1 {
 		t.Fatal(checked, f.deletes, f.lookups)
 	}
 	got, e := x.repo.Get(t.Context(), item.ID)
@@ -503,6 +560,34 @@ func TestUncertainCleanupRecoversViaSingleResourceWithoutRepeatingDelete(t *test
 	if e != nil || got.State != "deleted" || got.Code != "absence_confirmed" || f.deletes != 1 || f.lookups != 2 || got.CleanupOperationID != r.OperationID || got.CleanupConfigVersion != x.c.Version || got.CleanupPolicyVersion != x.p.Revision || got.ConfigVersion == x.c.Version {
 		t.Fatal("local recovery did not bind the exact deletion", got.State, got.Code, f.deletes, f.lookups, e)
 	}
+	checkReceipt := func(run Run) {
+		t.Helper()
+		if run.OperationID != r.OperationID || run.Code != "delete_result_unknown" || run.Pending != 1 ||
+			len(run.CleanupResults) != 1 || run.CleanupResults[0].Outcome != "unknown" || run.CleanupResults[0].VerificationCode != "absence_confirmed" {
+			t.Fatal("missing subsequent absence check or changed original delivery result", run.Code, run.CleanupResults)
+		}
+	}
+	for _, filter := range []string{r.OperationID, ""} {
+		runs, _, err := x.svc.Runs("cpa", filter, 1, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, run := range runs {
+			if run.OperationID == r.OperationID {
+				checkReceipt(run)
+				found = true
+			}
+		}
+		if !found {
+			t.Fatal("original cleanup missing from run history")
+		}
+	}
+	replay, err := x.svc.Act(t.Context(), "cpa", r.Action, r.OperationID, r.PolicyRevision, r.ConfigRevision)
+	if err != nil || f.deletes != 1 || f.lookups != 2 {
+		t.Fatal("original receipt required more remote I/O", err, f.deletes, f.lookups)
+	}
+	checkReceipt(replay)
 }
 
 func TestRunLookupFromAnotherProcess(t *testing.T) {
@@ -609,7 +694,7 @@ func TestQuotaUnknownIndependentCountAndExisting(t *testing.T) {
 		}
 	}
 	r = x.act(t, "execute")
-	if r.Code != "remote_exists" || r.Dispatched != 0 || x.f.creates != 1 {
+	if r.Code != "inventory_empty" || len(r.CandidateSkips) != 1 || r.CandidateSkips[0].Code != "remote_exists" || r.Dispatched != 0 || x.f.creates != 1 {
 		t.Fatal(r)
 	}
 }
@@ -642,5 +727,31 @@ func TestLateAcceptedDuringShutdownAndDrain(t *testing.T) {
 	rows, e := x.repo.Snapshot(context.Background())
 	if e != nil || rows[0].State != "accepted" || x.svc.Activity() != 0 {
 		t.Fatal(rows, e)
+	}
+}
+
+func TestManualReceiptInspectionOnlyReadsSelectedUploads(t *testing.T) {
+	x, old, f := prepareCleanup(t)
+	f.receipt = remote.ErrOutcomeUnknown
+	if run := x.act(t, "cleanup"); run.Pending != 1 || f.deletes != 1 {
+		t.Fatal(run, f.deletes)
+	}
+	f.rows = nil
+	f.absenceErr = remote.ErrManagementForbidden
+	items := x.add(t, 2, true)
+	var selected inventory.Item
+	for _, i := range items {
+		if i.ID != old.ID {
+			selected = i
+		}
+	}
+	run := x.manual(t, "cpa", newID(), selections(selected))
+	if run.Code != "manual_upload_complete" || run.InspectionCode != "" || run.Accepted != 1 || len(run.Results) != 1 ||
+		run.Results[0].ID != selected.ID || run.Results[0].State != "verified" || f.lookups != 0 || f.deletes != 1 || f.creates != 2 {
+		t.Fatalf("manual receipt crossed into another operation: code=%s inspection=%s results=%+v reads=%d deletes=%d creates=%d", run.Code, run.InspectionCode, run.Results, f.lookups, f.deletes, f.creates)
+	}
+	got, err := x.repo.Get(t.Context(), old.ID)
+	if err != nil || got.State != "delete_unknown" {
+		t.Fatal("unrelated delete receipt changed", got.State, err)
 	}
 }

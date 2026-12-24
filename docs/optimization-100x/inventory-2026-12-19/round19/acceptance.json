@@ -1,0 +1,106 @@
+{
+  "after_only": 0,
+  "all_four_pass": false,
+  "binaries": {
+    "after/console": "025c3198173110e46b04cf9d77444ef4fabc3a630aba68d690947b29a4fb2df7",
+    "before/console": "10f678399fc9a853aad29f236b221202f494fa8f621f6165d9c6d83a571a5379"
+  },
+  "goals": [
+    {
+      "after": {
+        "elapsed_ns": 9031322041,
+        "p50_ns": 77225000,
+        "p95_ns": 213311334,
+        "p99_ns": 250912667,
+        "samples": 100
+      },
+      "before": {
+        "elapsed_ns": 8972528624,
+        "p50_ns": 78392792,
+        "p95_ns": 171265167,
+        "p99_ns": 196682542,
+        "samples": 100
+      },
+      "both_pass": false,
+      "p95_pass": false,
+      "p95_ratio": "0.802888",
+      "pairs_at_least_100x_throughput": 0,
+      "size": 100,
+      "throughput_pass": false,
+      "throughput_ratio": "0.993490"
+    },
+    {
+      "after": {
+        "elapsed_ns": 9725103375,
+        "p50_ns": 98268625,
+        "p95_ns": 145923083,
+        "p99_ns": 156856000,
+        "samples": 100
+      },
+      "before": {
+        "elapsed_ns": 10626275501,
+        "p50_ns": 112261042,
+        "p95_ns": 147152625,
+        "p99_ns": 158926375,
+        "samples": 100
+      },
+      "both_pass": false,
+      "p95_pass": false,
+      "p95_ratio": "1.008425",
+      "pairs_at_least_100x_throughput": 0,
+      "size": 1000,
+      "throughput_pass": false,
+      "throughput_ratio": "1.092664"
+    },
+    {
+      "after": {
+        "elapsed_ns": 9772601874,
+        "p50_ns": 87440000,
+        "p95_ns": 149187125,
+        "p99_ns": 160834041,
+        "samples": 100
+      },
+      "before": {
+        "elapsed_ns": 70515010875,
+        "p50_ns": 702443042,
+        "p95_ns": 761823125,
+        "p99_ns": 848586833,
+        "samples": 100
+      },
+      "both_pass": false,
+      "p95_pass": false,
+      "p95_ratio": "5.106493",
+      "pairs_at_least_100x_throughput": 0,
+      "size": 10000,
+      "throughput_pass": false,
+      "throughput_ratio": "7.215582"
+    },
+    {
+      "after": {
+        "elapsed_ns": 92094031708,
+        "p50_ns": 932862416,
+        "p95_ns": 1107819959,
+        "p99_ns": 1202839166,
+        "samples": 100
+      },
+      "before": {
+        "elapsed_ns": 7409497954042,
+        "p50_ns": 71741999375,
+        "p95_ns": 90596560083,
+        "p99_ns": 95071437000,
+        "samples": 100
+      },
+      "both_pass": false,
+      "p95_pass": false,
+      "p95_ratio": "81.779136",
+      "pairs_at_least_100x_throughput": 2,
+      "size": 100000,
+      "throughput_pass": false,
+      "throughput_ratio": "80.455788"
+    }
+  ],
+  "ordered_pairs": 40,
+  "processes": 80,
+  "raw_sha256": "01eb377c6dc017466e836cb949242abf3ed48454beb356df878bf5bd5dd703c6",
+  "scope": "workflow_only"
+}

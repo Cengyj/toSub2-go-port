@@ -24,8 +24,8 @@ import (
 	"tosub2-go-port/internal/store"
 )
 
-// Simulates the protected store without touching the user's OS keychain.
-// A new manager reuses this store to exercise process restart recovery.
+// Simulates credential commits and failures in an isolated in-memory store.
+// A new manager reuses this store to exercise restart recovery.
 type resetRunnerVault struct {
 	*credentials.MemoryStore
 	failCommit atomic.Bool

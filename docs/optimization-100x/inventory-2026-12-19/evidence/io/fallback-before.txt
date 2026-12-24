@@ -1,0 +1,25 @@
+=== RUN   TestAuditFallback
+=== RUN   TestAuditFallback/exact
+    zz_io_fallback_test.go:61: runs reads=1 bytes=304 sync=0 bulk=2 dirList=0 last reads=1 bytes=304 open=1 fstat=2
+=== RUN   TestAuditFallback/whitespace
+    zz_io_fallback_test.go:61: runs reads=1 bytes=304 sync=0 bulk=2 dirList=0 last reads=1 bytes=305 open=1 fstat=2
+=== RUN   TestAuditFallback/corrupt
+    zz_io_fallback_test.go:61: runs reads=1 bytes=304 sync=1 bulk=2 dirList=0 last reads=1 bytes=1 open=1 fstat=2
+=== RUN   TestAuditFallback/missing
+    zz_io_fallback_test.go:61: runs reads=1 bytes=304 sync=1 bulk=2 dirList=0 last reads=0 bytes=0 open=0 fstat=0
+=== RUN   TestAuditFallback/wrong-mode
+    zz_io_fallback_test.go:61: runs reads=1 bytes=304 sync=1 bulk=2 dirList=0 last reads=0 bytes=0 open=1 fstat=2
+=== RUN   TestAuditFallback/unreadable-journal
+    zz_io_fallback_test.go:61: runs reads=0 bytes=0 sync=0 bulk=2 dirList=0 last reads=1 bytes=304 open=1 fstat=2
+=== RUN   TestAuditFallback/directory-fallback
+    zz_io_fallback_test.go:61: runs reads=1 bytes=304 sync=1 bulk=1 dirList=1 last reads=1 bytes=304 open=1 fstat=2
+--- PASS: TestAuditFallback (0.56s)
+    --- PASS: TestAuditFallback/exact (0.09s)
+    --- PASS: TestAuditFallback/whitespace (0.08s)
+    --- PASS: TestAuditFallback/corrupt (0.11s)
+    --- PASS: TestAuditFallback/missing (0.07s)
+    --- PASS: TestAuditFallback/wrong-mode (0.08s)
+    --- PASS: TestAuditFallback/unreadable-journal (0.08s)
+    --- PASS: TestAuditFallback/directory-fallback (0.06s)
+PASS
+ok  	tosub2-go-port/internal/replenish	1.065s

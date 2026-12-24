@@ -13,12 +13,57 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"tosub2-go-port/internal/accountlock"
 	"tosub2-go-port/internal/inventory"
 	remote "tosub2-go-port/internal/inventoryremote"
 	"tosub2-go-port/internal/sub2api"
 )
 
 const syntheticAdminKey = "adm_sc_aaaaaaaaaaaaaaaaaaaaaaaa_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+func TestManagementRefusalSurvivesBusyLocalProjection(t *testing.T) {
+	x := setup(t)
+	item := x.add(t, 1, true)[0]
+	namespace, err := accountlock.DirectoryIdentity(x.svc.dataRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var attempts atomic.Int32
+	held := make(chan func() error, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		attempts.Add(1)
+		unlock, err := accountlock.Acquire("https://credential-inventory.invalid", namespace+"/item/"+item.ID)
+		if err != nil {
+			t.Error(err)
+		}
+		held <- unlock
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer server.Close()
+	x.c.Adapter, err = remote.NewSub2API(sub2api.Config{BaseURL: server.URL, APIKey: syntheticAdminKey}, sub2api.UploadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	op := newID()
+	run := x.manual(t, "sub2api", op, selections(item))
+	if release := <-held; release != nil {
+		if err := release(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	row := run.Results[0]
+	if run.Code != "local_commit_pending" || row.Code != "management_forbidden" || row.Outcome != "rejected" || row.HTTPStatus != 403 || run.Accepted != 0 || attempts.Load() != 1 {
+		t.Fatalf("manager response lost while releasing claim: run=%s row=%+v", run.Code, row)
+	}
+	busy, err := x.repo.Get(t.Context(), item.ID)
+	if err != nil || busy.State != "dispatching" {
+		t.Fatal("item should still need its projection committed", busy.State, err)
+	}
+	restored, err := x.svc.Recover(t.Context(), busy)
+	if err != nil || restored.State != "available" || restored.Code != "management_forbidden" || attempts.Load() != 1 {
+		t.Fatal("local recovery did not restore original queue", restored.State, restored.Code, err)
+	}
+}
 
 func TestSub2ManualBatchRefusalRestoresSelectionAndCanRetry(t *testing.T) {
 	for _, state := range []string{"pending", "paused", "available"} {
@@ -136,7 +181,7 @@ func TestSub2UploadOutcomeByEndpointAndStage(t *testing.T) {
 	}
 }
 
-func TestScopedAutomaticUsesVisibleCountAfterKeyChange(t *testing.T) {
+func TestScopedAutomaticUsesEligibleCountAfterKeyChange(t *testing.T) {
 	x := setup(t)
 	items := x.add(t, 4, true)
 	var writes int
@@ -209,7 +254,7 @@ func TestScopedAutomaticUsesVisibleCountAfterKeyChange(t *testing.T) {
 	}
 	configure(correctKey, fixedRevision)
 	r := act("automatic")
-	if r.Accepted != 2 || r.Code != "satisfied" || r.Observation.Normal != 0 || r.Observation.CountBasis != "visible_oauth_records" || !r.Observation.CountComplete || r.Observation.QuotaComplete || *r.Observation.ObservedRecords != 3 {
+	if r.Accepted != 2 || r.Code != "satisfied" || r.Observation.Normal != 0 || r.Observation.CountBasis != "eligible_oauth_records" || !r.Observation.CountComplete || r.Observation.QuotaComplete || *r.Observation.ObservedRecords != 3 {
 		t.Fatal("scoped count or grant health was misrepresented", r, r.Observation)
 	}
 	if again := act("automatic"); again.Accepted != 0 || again.Code != "satisfied" {
@@ -384,11 +429,86 @@ func TestInterruptedBatchPreservesDeliveryAfterLocalRemoval(t *testing.T) {
 			if err != nil || removed[0].Code != "LOCAL_REMOVED" {
 				t.Fatal(removed, err)
 			}
+			old := x.svc
+			if err := old.Close(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			// Receipt lookup has no vault key and no live management client.
+			x.repo = inventory.NewMetadata(old.dataRoot)
+			x.svc, err = New(old.dataRoot, x.repo, old.deps)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows, _, err := x.svc.Runs("sub2api", op, 1, 1)
+			if err != nil || len(rows) != 1 || rows[0].Results[0].Outcome != tc.outcome || posts.Load() != 1 {
+				t.Fatal("read-only lookup did not restore the original outcome", rows, err)
+			}
+			if _, err := x.repo.Download(t.Context(), item.ID, true); !errors.Is(err, inventory.ErrNotFound) {
+				t.Fatal("deleted material returned", err)
+			}
 			replay := x.manual(t, "sub2api", op, selected)
 			row := replay.Results[0]
 			if row.Code != tc.code || row.Outcome != tc.outcome || replay.Dispatched != 1 || replay.Pending != tc.pending || replay.Remaining != 0 || posts.Load() != 1 {
 				t.Fatalf("after removal: code=%s outcome=%s dispatched=%d pending=%d remaining=%d posts=%d", row.Code, row.Outcome, replay.Dispatched, replay.Pending, replay.Remaining, posts.Load())
 			}
 		})
+	}
+}
+
+func TestRefusedCrossTargetRetryKeepsOriginalProjectAndBothReceipts(t *testing.T) {
+	x := setup(t)
+	item := x.add(t, 1, true)[0]
+	ctx := t.Context()
+	firstID, secondID := newID(), newID()
+	first := x.manual(t, "cpa", firstID, selections(item))
+	if first.Accepted != 1 || x.f.creates != 1 {
+		t.Fatal(first)
+	}
+	item, err := x.repo.Get(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := x.c
+	var attempts atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			t.Error(r.Method)
+		}
+		attempts.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer target.Close()
+	x.c.BaseURL = target.URL
+	x.c.Adapter, err = remote.NewSub2API(sub2api.Config{BaseURL: target.URL, APIKey: syntheticAdminKey}, sub2api.UploadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry := x.manual(t, "sub2api", secondID, selections(item))
+	if retry.Code != "management_forbidden" || retry.Results[0].Outcome != "rejected" || attempts.Load() != 1 {
+		t.Fatal(retry)
+	}
+	old := x.svc
+	if err := old.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	x.c = original
+	x.svc, err = New(old.dataRoot, inventory.NewMetadata(old.dataRoot), old.deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []Run{first, retry} {
+		got, _, err := x.svc.Runs(r.Target, r.OperationID, 1, 1)
+		if err != nil || len(got) != 1 || got[0].Results[0] != r.Results[0] {
+			t.Fatal(got, err)
+		}
+	}
+	owner, err := x.svc.repo.Get(ctx, item.ID)
+	if err != nil || owner.OperationID != first.Results[0].OperationID || owner.RemoteID != first.Results[0].RemoteID || owner.Target != "cpa" || owner.Actions.Activate {
+		t.Fatal(owner.State, owner.Target, err)
+	}
+	saveSource(t, x, SourceProject)
+	obs := x.act(t, "observe")
+	if obs.Observation == nil || obs.Observation.Normal != 1 || x.f.creates != 1 || attempts.Load() != 1 {
+		t.Fatal(obs, attempts.Load())
 	}
 }

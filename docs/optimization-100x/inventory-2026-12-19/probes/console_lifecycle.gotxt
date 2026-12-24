@@ -1,0 +1,666 @@
+package console
+
+import (
+	"bytes"
+	"context"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"tosub2-go-port/internal/config"
+	"tosub2-go-port/internal/credentials"
+	"tosub2-go-port/internal/inventory"
+	"tosub2-go-port/internal/jobs"
+	"tosub2-go-port/internal/protocol"
+	"tosub2-go-port/internal/replenish"
+	"tosub2-go-port/internal/store"
+)
+
+// Size is the selected batch length, not an unrelated inventory population.
+// This exercises the normal HTTP, persistence, job gates and management adapters.
+// Only synthetic accounts, a transient memory protector and loopback endpoints
+// are used. The app and manager restart, without reusing their repository caches.
+// No background scheduler, OS credential provider or OAuth refresh is started.
+func TestAuditLifecycle(t *testing.T) {
+	n, samples := auditSize(t), auditSamples(t)
+	if n > replenish.MaxManualUpload || n*samples > 2000 {
+		t.Fatal("requires 1..100 rows and at most 2,000 rows per scenario")
+	}
+	t.Setenv("SUB2API_BASE_URL", "")
+	t.Setenv("SUB2API_ADMIN_API_KEY", "")
+	protector, err := credentials.NewMemoryStateProtector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &auditLife{t: t, n: n, root: t.TempDir(), vault: &inventoryBrowserVault{&lockedSMSVault{values: map[string]credentials.Credentials{}}, protector}}
+	f.remote.t = t
+	sub := httptest.NewServer(http.HandlerFunc(f.remote.sub2))
+	defer sub.Close()
+	cpa := httptest.NewServer(http.HandlerFunc(f.remote.cpa))
+	defer cpa.Close()
+	f.origin = cpa.URL
+	f.open()
+	defer f.close()
+	cfg := map[string]any{"baseUrl": sub.URL, "adminApiKey": fixtureScopedKey, "groupIds": []string{"17"}, "concurrency": "6", "priority": "0"}
+	if r := frontendRequest(f.app, http.MethodPut, "/api/integration-settings/sub2api", map[string]any{"revision": 0, "config": cfg}, "test"); r.Code != 200 {
+		t.Fatal("local test configuration", r.Code)
+	}
+	saveCPAFixture(t, f.app, cpa.URL)
+	for _, target := range []string{"sub2api", "cpa"} {
+		c := f.app.inventoryConnection(target)
+		if !c.Configured || c.Revision == "" || c.Adapter == nil || (target == "sub2api" && c.BaseURL != sub.URL) || (target == "cpa" && c.BaseURL != cpa.URL) {
+			t.Fatal("bad local connection", target)
+		}
+	}
+
+	if auditWant("life.switch") {
+		f.measure("life.switch", func(i int) {
+			target := "cpa"
+			if i%2 == 1 {
+				target = "sub2api"
+			}
+			var a, b replenish.AutomaticTarget
+			f.json("PUT", "automatic-target", map[string]any{"target": target, "revision": i}, 200, &a)
+			f.json("GET", "automatic-target", nil, 200, &b)
+			if a.Target != target || a.Revision != int64(i+1) || a != b {
+				t.Fatal("selection not durable")
+			}
+		})
+		f.checkRemote(0, 0, 0, 0)
+	}
+	for _, name := range []string{"life.import", "life.replay", "life.duplicate", "life.pause", "life.activate", "life.download", "life.remove", "life.restore"} {
+		if auditWant(name) {
+			f.local()
+			break
+		}
+	}
+	for _, name := range []string{"life.manual", "life.cpa", "life.unknown"} {
+		if auditWant(name) || name == "life.unknown" && auditWant("life.restart") {
+			f.upload(name)
+		}
+	}
+	// Audit on-disk files only in the newly created test directory, outside timing.
+	if err := filepath.WalkDir(f.root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if auditLifeLeak(b) {
+			t.Fatal("plaintext synthetic token in on-disk state")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type auditLife struct {
+	t                        *testing.T
+	root, origin             string
+	n                        int
+	vault                    *inventoryBrowserVault
+	manager                  *jobs.Manager
+	app                      *Server
+	api                      *httptest.Server
+	client                   *http.Client
+	requests, sent, received int64
+	remote                   auditLifeRemote
+}
+
+func (f *auditLife) open() {
+	d, err := store.New(f.root)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.manager = jobs.NewManager(f.t.Context(), 1, d, nil)
+	f.manager.SetCredentialStore(f.vault)
+	if err := f.manager.Restore(f.t.Context()); err != nil {
+		f.t.Fatal(err)
+	}
+	f.app = NewServer(config.Config{Host: "127.0.0.1", ChatGPTBase: f.origin, OutputRoot: f.root, StartupToken: "test"}, f.manager, embed.FS{}, nil, f.vault)
+	if err := f.app.InitializationError(); err != nil || !f.app.inventory.Available() {
+		f.t.Fatal("console init", err)
+	}
+	q, err := f.app.quality.Service.SettingsContext(f.t.Context())
+	if err != nil || q.Enabled && q.BeforeUpload {
+		f.t.Fatal("unexpected external quality policy", err)
+	}
+	f.api = httptest.NewServer(f.app.Handler())
+	f.client = f.api.Client()
+	f.client.Timeout = 3 * time.Minute
+	f.client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+}
+func (f *auditLife) close() {
+	if f.api == nil {
+		return
+	}
+	f.api.Close()
+	f.api = nil
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := errors.Join(f.app.CloseContext(ctx), f.manager.Shutdown(ctx)); err != nil {
+		f.t.Fatal("server shutdown", err)
+	}
+}
+func (f *auditLife) measure(name string, fn func(int)) {
+	if !auditWant(name) {
+		return
+	}
+	f.requests, f.sent, f.received = 0, 0, 0
+	before := f.remote.counts()
+	auditMeasure(f.t, name, f.n, func(i int) int64 {
+		b := f.received
+		fn(i)
+		return f.received - b
+	})
+	after := f.remote.counts()
+	extra, _ := json.Marshal(map[string]any{"case": name, "samples": auditSamples(f.t), "requests": f.requests, "request_bytes": f.sent, "response_bytes": f.received,
+		"remote_requests": after.calls - before.calls, "remote_request_bytes": after.sent - before.sent, "remote_response_bytes": after.received - before.received,
+		"sub2_posts": after.sub2Posts - before.sub2Posts, "cpa_posts": after.cpaPosts - before.cpaPosts, "cpa_checks": after.checks - before.checks, "cpa_lists": after.lists - before.lists})
+	fmt.Println("AUDITHTTP", string(extra))
+}
+func auditLifeLeak(b []byte) bool {
+	for _, key := range []string{"audit-synthetic-access-", "audit-synthetic-refresh-", fixtureScopedKey, "cpa-private-admin-canary"} {
+		if bytes.Contains(b, []byte(key)) {
+			return true
+		}
+	}
+	return false
+}
+func (f *auditLife) call(method, path, mime string, b []byte, status int, out any) {
+	f.t.Helper()
+	req, err := http.NewRequestWithContext(f.t.Context(), method, f.api.URL+"/api/inventory/"+path, bytes.NewReader(b))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	req.Header.Set("Origin", f.api.URL)
+	req.Header.Set("X-Console-Token", "test")
+	if mime != "" {
+		req.Header.Set("Content-Type", mime)
+	}
+	res, err := f.client.Do(req)
+	if err != nil {
+		f.t.Fatal("loopback console request", err)
+	}
+	body, err := io.ReadAll(io.LimitReader(res.Body, 4<<20))
+	err = errors.Join(err, res.Body.Close())
+	if err != nil || res.StatusCode != status || res.Header.Get("Cache-Control") != "no-store" || len(body) >= 4<<20 {
+		f.t.Fatalf("HTTP %s %s status=%d want=%d err=%v", method, path, res.StatusCode, status, err)
+	}
+	if status == 200 && strings.Contains(path, "/download") {
+		if !strings.HasPrefix(res.Header.Get("Content-Disposition"), "attachment;") {
+			f.t.Fatal("download was not an attachment")
+		}
+	} else if auditLifeLeak(body) {
+		f.t.Fatal("secret in public response")
+	}
+	if json.Unmarshal(body, out) != nil {
+		f.t.Fatal("invalid console JSON")
+	}
+	f.requests++
+	f.sent += int64(len(b))
+	f.received += int64(len(body))
+}
+func (f *auditLife) json(method, path string, in any, status int, out any) {
+	f.t.Helper()
+	var b []byte
+	var err error
+	mime := ""
+	if in != nil {
+		mime = "application/json"
+		b, err = json.Marshal(in)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	f.call(method, path, mime, b, status, out)
+}
+
+type auditLifeBatch struct {
+	key     string
+	data    []byte
+	rows    []inventory.Selection
+	receipt inventory.Batch
+}
+
+func auditLifeUser(key string, k int) string { return fmt.Sprintf("%s-%04d", key, k) }
+func (f *auditLife) fixture(key string) *auditLifeBatch {
+	b := &auditLifeBatch{key: key}
+	accounts := make([]map[string]any, f.n)
+	for i := range accounts {
+		user := auditLifeUser(key, i)
+		email := user + "@example.invalid"
+		id := inventory.IdentityID(protocol.DefaultCodexClientID, user, "test-workspace", email)
+		b.rows = append(b.rows, inventory.Selection{ID: id, Revision: 2})
+		cred := map[string]any{"client_id": protocol.DefaultCodexClientID, "email": email, "chatgpt_user_id": user, "chatgpt_account_id": "test-workspace",
+			"access_token": "audit-synthetic-access-" + user, "refresh_token": "audit-synthetic-refresh-" + user, "expires_at": "2099-01-01T00:00:00Z"}
+		accounts[i] = map[string]any{"platform": "openai", "type": "oauth", "concurrency": 6, "priority": 0, "credentials": cred}
+	}
+	var err error
+	b.data, err = json.Marshal(map[string]any{"type": "sub2api-data", "version": 1, "accounts": accounts})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return b
+}
+func (f *auditLife) submit(b *auditLifeBatch, key string) inventory.Batch {
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	if err := w.WriteField("operationId", key); err != nil {
+		f.t.Fatal(err)
+	}
+	p, err := w.CreateFormFile("files", "audit-fixture.json")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	_, err = p.Write(b.data)
+	if err = errors.Join(err, w.Close()); err != nil {
+		f.t.Fatal(err)
+	}
+	var got inventory.Batch
+	f.call("POST", "imports", w.FormDataContentType(), buf.Bytes(), 200, &got)
+	if got.ID != key || got.CreatedAt.IsZero() || got.Status != "complete" || len(got.Results) != f.n {
+		f.t.Fatal("rejected protected import", got.Status)
+	}
+	status, code := "saved", "SAVED_AVAILABLE"
+	if key == "duplicate-"+b.key {
+		status, code = "duplicate", "DUPLICATE_GRANT"
+	}
+	for k, row := range got.Results {
+		if row.ID != b.rows[k].ID || row.Status != status || row.Code != code || row.FileIndex != 1 || row.ItemIndex != k+1 {
+			f.t.Fatal("import mismatch", k, row.Status, row.Code)
+		}
+	}
+	return got
+}
+func (f *auditLife) detail(id string) inventory.Item {
+	var got inventory.Item
+	f.json("GET", "items/"+id, nil, 200, &got)
+	if got.ID != id || got.Generation != 1 || len(got.History) < 2 {
+		f.t.Fatal("detail mismatch")
+	}
+	return got
+}
+func (f *auditLife) change(b *auditLifeBatch, path string, enabled bool) {
+	body := map[string]any{"ids": b.rows}
+	code, state, delta := "PAUSED_BY_USER", "paused", int64(1)
+	if path == "activation" {
+		body["enabled"] = enabled
+		if enabled {
+			code, state = "ENABLED_BY_USER", "available"
+		}
+	} else {
+		code, state, delta = "LOCAL_REMOVED", "available", 2
+	}
+	var got struct{ Results []inventory.Change }
+	f.json("POST", path, body, 200, &got)
+	if len(got.Results) != f.n {
+		f.t.Fatal("change count")
+	}
+	for k, row := range got.Results {
+		old := b.rows[k]
+		if row.ID != old.ID || row.Code != code || row.State != state || row.Revision != old.Revision+delta {
+			f.t.Fatal("change mismatch", k, row.State, row.Code)
+		}
+		b.rows[k].Revision = row.Revision
+	}
+}
+func (f *auditLife) download(b *auditLifeBatch, k int) {
+	user := auditLifeUser(b.key, k)
+	path := "items/" + b.rows[k].ID + "/download"
+	var source struct {
+		Accounts []struct{ Credentials map[string]any }
+	}
+	f.json("GET", path+"?version=source", nil, 200, &source)
+	var cpa map[string]any
+	f.json("GET", path+"?version=current&format=cpa", nil, 200, &cpa)
+	if len(source.Accounts) != 1 {
+		f.t.Fatal("wrong source export count")
+	}
+	for _, row := range []map[string]any{source.Accounts[0].Credentials, cpa} {
+		if row["email"] != user+"@example.invalid" || row["access_token"] != "audit-synthetic-access-"+user || row["refresh_token"] != "audit-synthetic-refresh-"+user {
+			f.t.Fatal("download mismatch", k)
+		}
+	}
+}
+func (f *auditLife) local() {
+	batches := make([]*auditLifeBatch, auditSamples(f.t))
+	for i := range batches {
+		batches[i] = f.fixture(fmt.Sprintf("local-%06d", i))
+	}
+	stage := func(name string, required bool, fn func(*auditLifeBatch)) {
+		if auditWant(name) {
+			f.measure(name, func(i int) { fn(batches[i]) })
+		} else if required {
+			for _, b := range batches {
+				fn(b)
+			}
+		}
+	}
+	stage("life.import", true, func(b *auditLifeBatch) { b.receipt = f.submit(b, b.key) })
+	stage("life.replay", false, func(b *auditLifeBatch) {
+		if !reflect.DeepEqual(f.submit(b, b.key), b.receipt) {
+			f.t.Fatal("same operation changed receipt")
+		}
+	})
+	stage("life.duplicate", false, func(b *auditLifeBatch) { f.submit(b, "duplicate-"+b.key) })
+	stage("life.pause", auditWant("life.activate"), func(b *auditLifeBatch) { f.change(b, "activation", false) })
+	stage("life.activate", auditWant("life.pause") && (auditWant("life.remove") || auditWant("life.restore")), func(b *auditLifeBatch) { f.change(b, "activation", true) })
+	stage("life.download", false, func(b *auditLifeBatch) {
+		for k := range b.rows {
+			f.download(b, k)
+		}
+	})
+	stage("life.remove", auditWant("life.restore"), func(b *auditLifeBatch) { f.change(b, "removal", false) })
+	if auditWant("life.remove") || auditWant("life.restore") {
+		for _, b := range batches {
+			for _, r := range b.rows {
+				var missing struct{ Code string }
+				f.json("GET", "items/"+r.ID+"/download", nil, 404, &missing)
+				if missing.Code != "not_found" {
+					f.t.Fatal("download after removal")
+				}
+			}
+		}
+	}
+	stage("life.restore", false, func(b *auditLifeBatch) { f.submit(b, "restored-"+b.key) })
+	if auditWant("life.restore") {
+		for _, b := range batches {
+			var old inventory.Batch
+			f.json("GET", "imports/"+b.key, nil, 200, &old)
+			if !reflect.DeepEqual(old, b.receipt) {
+				f.t.Fatal("old import receipt changed")
+			}
+			for _, r := range b.rows {
+				row := f.detail(r.ID)
+				if row.BatchID != "restored-"+b.key || row.Revision != r.Revision+2 || row.State != "available" || !row.Actions.Download || row.History[len(row.History)-3].Code != "LOCAL_REMOVED" {
+					f.t.Fatal("restored history or revision")
+				}
+			}
+			f.download(b, 0)
+		}
+	}
+	f.checkRemote(0, 0, 0, 0)
+}
+
+type auditLifeTraffic struct {
+	calls, sent, received              int64
+	sub2Posts, cpaPosts, checks, lists int
+}
+type auditLifeRemote struct {
+	t               *testing.T
+	mu              sync.Mutex
+	traffic         auditLifeTraffic
+	target, key     string
+	pos, stop, base int
+}
+
+func (m *auditLifeRemote) counts() auditLifeTraffic {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.traffic
+}
+func (m *auditLifeRemote) begin(target, key string, stop int) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.target, m.key, m.pos, m.stop, m.base = target, key, 0, stop, m.traffic.sub2Posts
+	return m.base
+}
+func (m *auditLifeRemote) exchange(w http.ResponseWriter, r *http.Request, target string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.traffic.calls++
+	reject := func() {
+		m.t.Error("unexpected loopback management request", target, r.Method, r.URL.Path)
+		w.WriteHeader(400)
+	}
+	b, err := io.ReadAll(io.LimitReader(r.Body, 128<<10))
+	if err != nil || len(b) >= 128<<10 || m.target != target {
+		reject()
+		return
+	}
+	m.traffic.sent += int64(len(b))
+	recorder := httptest.NewRecorder()
+	recorder.Header().Set("Content-Type", "application/json")
+	user := auditLifeUser(m.key, m.pos)
+	check := func(v map[string]any) bool {
+		return v["email"] == user+"@example.invalid" && v["access_token"] == "audit-synthetic-access-"+user && v["refresh_token"] == "audit-synthetic-refresh-"+user
+	}
+	if target == "sub2api" {
+		var payload struct {
+			Update         *bool `json:"update_existing"`
+			Groups         []int `json:"group_ids"`
+			Notes, Content string
+		}
+		var grant map[string]any
+		if r.Method != "POST" || r.URL.Path != scopedImportEndpoint || r.Header.Get("x-api-key") != fixtureScopedKey || r.Header.Get("Authorization") != "" ||
+			json.Unmarshal(b, &payload) != nil || payload.Notes == "" || payload.Update == nil || *payload.Update || !slices.Equal(payload.Groups, []int{17}) ||
+			json.Unmarshal([]byte(payload.Content), &grant) != nil || !check(grant) {
+			reject()
+			return
+		}
+		m.traffic.sub2Posts++
+		m.pos++
+		if m.pos == m.stop {
+			// The request arrived, then the reply ended before Content-Length.
+			// No retry can interpret this as affirmative evidence of a save.
+			recorder.Header().Set("Content-Length", "80")
+			recorder.WriteString("{")
+		} else {
+			writeScopedReceipt(recorder, "created", m.traffic.sub2Posts)
+		}
+	} else {
+		if r.Header.Get("Authorization") != "Bearer cpa-private-admin-canary" || r.Header.Get("x-api-key") != "" {
+			reject()
+			return
+		}
+		const endpoint = "/v8/management/credentials"
+		switch r.Method + " " + r.URL.Path {
+		case "GET " + endpoint + "/download":
+			if r.URL.Query().Get("name") != user+"@example.invalid.json" || len(b) != 0 {
+				reject()
+				return
+			}
+			m.traffic.checks++
+			recorder.WriteHeader(404)
+			recorder.WriteString(`{"error":"file not found"}`)
+		case "POST " + endpoint:
+			var file map[string]any
+			if json.Unmarshal(b, &file) != nil || !check(file) || file["note"] == nil || r.URL.Query().Get("name") != user+"@example.invalid.json" {
+				reject()
+				return
+			}
+			m.traffic.cpaPosts++
+			m.pos++
+			recorder.WriteString(`{"status":"ok"}`)
+		case "GET " + endpoint:
+			// The writes are accepted but not yet visible to the health listing.
+			if r.URL.Query().Get("page") != "1" || r.URL.Query().Get("page_size") != "100" || len(b) != 0 {
+				reject()
+				return
+			}
+			m.traffic.lists++
+			_ = json.NewEncoder(recorder).Encode(map[string]any{"page": 1, "page_size": 100, "total": 0, "has_more": false, "observed_at": time.Now().UTC(), "files": []any{}})
+		default:
+			reject()
+			return
+		}
+	}
+	for k, values := range recorder.Header() {
+		for _, v := range values {
+			w.Header().Add(k, v)
+		}
+	}
+	w.WriteHeader(recorder.Code)
+	n, err := w.Write(recorder.Body.Bytes())
+	if err != nil {
+		m.t.Error("writing response", err)
+	}
+	m.traffic.received += int64(n)
+}
+func (m *auditLifeRemote) sub2(w http.ResponseWriter, r *http.Request) { m.exchange(w, r, "sub2api") }
+func (m *auditLifeRemote) cpa(w http.ResponseWriter, r *http.Request)  { m.exchange(w, r, "cpa") }
+func (f *auditLife) checkRemote(sub, cpa, checks, lists int) {
+	u := f.remote.counts()
+	if u.sub2Posts != sub || u.cpaPosts != cpa || u.checks != checks || u.lists != lists || u.calls != int64(sub+cpa+checks+lists) {
+		f.t.Fatalf("management calls %d/%d/%d/%d want %d/%d/%d/%d", u.sub2Posts, u.cpaPosts, u.checks, u.lists, sub, cpa, checks, lists)
+	}
+}
+func (f *auditLife) upload(name string) {
+	target, key := "sub2api", strings.TrimPrefix(name, "life.")
+	if name == "life.cpa" {
+		target = "cpa"
+	}
+	unknown := name == "life.unknown"
+	count := auditSamples(f.t)
+	if !auditWant(name) {
+		count = 1
+	}
+	sets := make([]*auditLifeBatch, count)
+	for i := range sets {
+		b := f.fixture(fmt.Sprintf("%s-%06d", key, i))
+		b.receipt = f.submit(b, b.key)
+		sets[i] = b
+	}
+	rev := f.app.inventoryConnection(target).Revision
+	post := func(b *auditLifeBatch, status int) replenish.Run {
+		var result replenish.Run
+		f.json("POST", "targets/"+target+"/manual-upload", map[string]any{"operationId": "op-" + b.key, "configRevision": rev, "policyRevision": 0, "ids": b.rows}, status, &result)
+		if status == 409 && result.Code != "revision_changed" {
+			f.t.Fatal("unexpected duplicate command response")
+		}
+		return result
+	}
+	read := func(b *auditLifeBatch, want replenish.Run) {
+		var found struct {
+			Items []replenish.Run
+			Total int
+		}
+		f.json("GET", "runs?target="+target+"&operationId=op-"+b.key, nil, 200, &found)
+		if found.Total != 1 || len(found.Items) != 1 || !reflect.DeepEqual(found.Items[0], want) {
+			f.t.Fatal("exact manual receipt mismatch", found.Total)
+		}
+	}
+	stop, code := 0, "manual_upload_complete"
+	accepted, dispatched := f.n, f.n
+	if unknown {
+		stop, code = 1, "upload_result_unknown"
+		if f.n >= 3 {
+			stop = 2
+		}
+		accepted, dispatched = stop-1, stop
+	}
+	receipts := make([]replenish.Run, count)
+	attempt := func(i int) {
+		b := sets[i]
+		start := f.remote.counts()
+		base := f.remote.begin(target, b.key, stop)
+		got := post(b, 200)
+		if got.OperationID != "op-"+b.key || got.Target != target || got.Action != "manual-upload" || got.FinishedAt.IsZero() || got.ConfigRevision != rev ||
+			got.Code != code || !slices.Equal(got.Selections, b.rows) || len(got.Results) != f.n || got.Planned != f.n || got.Accepted != accepted || got.Dispatched != dispatched || got.Pending != dispatched || got.Remaining != f.n-dispatched || len(got.Claims) != dispatched {
+			f.t.Fatalf("manual %s receipt %s planned=%d accepted=%d dispatched=%d pending=%d remaining=%d", target, got.Code, got.Planned, got.Accepted, got.Dispatched, got.Pending, got.Remaining)
+		}
+		for k, row := range got.Results {
+			state, outcome, id := "not_attempted", "not_sent", ""
+			if k < accepted {
+				state, outcome, id = "accepted", "saved", strconv.Itoa(base+k+1)
+				if target == "cpa" {
+					id = auditLifeUser(b.key, k) + "@example.invalid.json"
+				}
+			} else if k < dispatched {
+				state, outcome = "upload_unknown", "unknown"
+			}
+			if row.ID != b.rows[k].ID || row.State != state || row.Outcome != outcome || row.RemoteID != id ||
+				k < dispatched && (row.OperationID == "" || got.Claims[k].OperationID != row.OperationID || got.Claims[k].ID != row.ID || got.Claims[k].Generation != 1) || k >= dispatched && row.OperationID != "" {
+				f.t.Fatal("manual receipt row", target, k, row.State, row.Outcome, row.Code)
+			}
+		}
+		read(b, got)
+		if !reflect.DeepEqual(post(b, 200), got) {
+			f.t.Fatal("same operation changed manual receipt")
+		}
+		if target == "cpa" {
+			f.checkRemote(start.sub2Posts, start.cpaPosts+f.n, start.checks+f.n, start.lists+1)
+		} else {
+			f.checkRemote(start.sub2Posts+dispatched, start.cpaPosts, start.checks, start.lists)
+		}
+		receipts[i] = got
+	}
+	if auditWant(name) {
+		f.measure(name, attempt)
+	} else {
+		attempt(0)
+	}
+	checkRows := func(i int) {
+		b, got := sets[i], receipts[i]
+		for k, r := range b.rows {
+			row := f.detail(r.ID)
+			if k >= dispatched {
+				if row.State != "available" || row.Revision != r.Revision || row.OperationID != "" {
+					f.t.Fatal("unattempted row mutated")
+				}
+			} else if row.State != got.Results[k].State || row.OperationID != got.Results[k].OperationID || row.Target != target || row.Binding == "" || row.RemoteID != got.Results[k].RemoteID ||
+				(k < accepted) == row.UploadedAt.IsZero() {
+				f.t.Fatal("item and batch receipt disagree", k, row.State)
+			}
+		}
+	}
+	finished := f.remote.counts()
+	for i, b := range sets {
+		checkRows(i)
+		b.rows[0].Revision++
+		post(b, 409)
+		b.rows[0].Revision--
+	}
+	if unknown && auditWant("life.restart") {
+		f.measure("life.restart", func(i int) {
+			// Rebuild all service objects, reread each receipt and item, replay
+			// the same command and decrypt the previously imported material.
+			j := i % len(sets)
+			b, got := sets[j], receipts[j]
+			f.close()
+			f.open()
+			if c := f.app.inventoryConnection(target); !c.Configured || c.Revision != rev {
+				f.t.Fatal("saved connection did not survive restart")
+			}
+			read(b, got)
+			if !reflect.DeepEqual(post(b, 200), got) {
+				f.t.Fatal("restart changed response")
+			}
+			checkRows(j)
+			var orig inventory.Batch
+			f.json("GET", "imports/"+b.key, nil, 200, &orig)
+			if !reflect.DeepEqual(b.receipt, orig) {
+				f.t.Fatal("restart lost import receipt")
+			}
+			f.download(b, 0)
+			if f.remote.counts() != finished {
+				f.t.Fatal("restart repeated a remote call")
+			}
+		})
+	}
+	if f.remote.counts() != finished {
+		f.t.Fatal("readback or conflict repeated a remote call")
+	}
+}

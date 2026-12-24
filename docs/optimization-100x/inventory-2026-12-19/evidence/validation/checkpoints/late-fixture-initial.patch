@@ -1,0 +1,45 @@
+--- a/web/test/inventory-manual-progress.jsx
++++ b/web/test/inventory-manual-progress.jsx
+@@ -102,37 +102,28 @@
+   const saved = runAt("accepted", "remote_accepted", "saved", true);
+   const conflict = {...saved,claims:[{...saved.claims[0],generation:2}]};
+   const snapshots = [{...pending,claims:undefined}, pending, conflict, conflict, conflict, saved];
+-  let cleared = false, resolved, parsed = 0;
++  let cleared = false, resolved;
+   window.fetch = async (raw, options) => {
+     const url = new URL(raw,location.href);
+     if (options.method !== "GET") writes++;
+     check(options.method === "GET" && url.origin === location.origin && url.pathname === "/api/inventory/runs" &&
+       url.searchParams.get("target") === record.target && url.searchParams.get("operationId") === operation &&
+       options.headers["X-Console-Token"] === "fixture" && options.cache === "no-store", "late claim left local readback");
+-    // The first read already paints “claimed”. A second fetch starting
+-    // does not imply its body was decoded before the user stopped waiting.
+-    const response = json({items:[snapshots[reads++]]});
+-    const decode = response.json.bind(response);
+-    response.json = async () => {
+-      const data = await decode();
+-      parsed++;
+-      return data;
+-    };
+-    return response;
++    return json({items:[snapshots[reads++]]});
+   };
+   root.render(<ManualUploadDialog token="fixture" initialRecord={record} selection={items} pendingUploads={{[record.id]:record}}
+     onPending={(_, value) => { cleared = !value; }} onReceipt={value => { resolved = value; }} onClose={() => {}}/>);
+   const retry = () => button("核对上传回执");
+-  await until(() => reads === 2 && parsed === 2 && text().includes("已领取凭证"),"claim did not reach the same visible step");
++  await until(() => reads === 2 && text().includes("已领取凭证"),"claim did not reach the same visible step");
+   if (stop) {
+     button("结束等待").click();
+     (await until(retry,"cannot recheck after ending the wait")).click();
+   }
+   await until(() => resolved || retry() && text().includes("逐条回执尚不完整"),"late claim check remained busy");
+-  check(!resolved && !cleared && reads === 5 && parsed === 5 && !text().includes("上传成功"),"unchanged progress lost a newly observed generation");
++  check(!resolved && !cleared && reads === 5 && !text().includes("上传成功"),"unchanged progress lost a newly observed generation");
+   retry().click();
+   await until(() => cleared && resolved && text().includes("上传成功"),"matching generation did not settle");
+-  check(reads === 6 && parsed === 6 && resolved.claims[0].generation === 1 && writes === 0,"late claim verification changed request or evidence");
++  check(reads === 6 && resolved.claims[0].generation === 1 && writes === 0,"late claim verification changed request or evidence");
+ }
+ 
+ async function verifyInterrupted(root) {

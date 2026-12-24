@@ -1,0 +1,78 @@
+--- a/internal/replenish/run_version_darwin.go
++++ b/internal/replenish/run_version_darwin.go
+@@ -35,20 +35,55 @@
+ 	}
+ 	defer f.Close()
+ 	a := unix.Attrlist{Bitmapcount: unix.ATTR_BIT_MAP_COUNT, Commonattr: runCommonAttrs | unix.ATTR_CMN_ERROR, Fileattr: runFileAttrs}
+-	buf := make([]byte, 64<<10)
+-	for {
++	// Experiment only. Overlap one in-flight enumeration with validation
++	// of a different batch. Each buffer has exactly one owner.
++	type batch struct {
++		buf   []byte
++		count uintptr
++		err   error
++	}
++	slots := make(chan []byte, 2)
++	ready := make(chan batch, 1)
++	stop := make(chan struct{})
++	done := make(chan struct{})
++	defer func() { close(stop); <-done }()
++	pair := make([]byte, 64<<10)
++	slots <- pair[:32<<10]
++	slots <- pair[32<<10:]
++	go func() {
++		defer close(done)
++		defer close(ready)
++		for {
++			var buf []byte
++			select {
++			case <-stop:
++				return
++			case buf = <-slots:
++			}
++			count, _, errno := syscall.Syscall6(unix.SYS_GETATTRLISTBULK, f.Fd(), uintptr(unsafe.Pointer(&a)), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), unix.FSOPT_ATTR_CMN_EXTENDED, 0)
++			var failure error
++			if errno != 0 {
++				failure = errRunWalkUnsupported
++			}
++			select {
++			case <-stop:
++				return
++			case ready <- batch{buf, count, failure}:
++			}
++			if failure != nil || count == 0 {
++				return
++			}
++		}
++	}()
++	for x := range ready {
+ 		if err := ctx.Err(); err != nil {
+ 			return err
+ 		}
+-		count, _, errno := syscall.Syscall6(unix.SYS_GETATTRLISTBULK, f.Fd(), uintptr(unsafe.Pointer(&a)), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), unix.FSOPT_ATTR_CMN_EXTENDED, 0)
+-		if errno != 0 {
+-			return errRunWalkUnsupported
++		if x.err != nil || x.count == 0 {
++			return x.err
+ 		}
+-		if count == 0 {
+-			return nil
+-		}
+-		data := buf
+-		for range count {
++		data := x.buf
++		for range x.count {
+ 			name, v, rest, ok := bulkRunFile(data)
+ 			if !ok {
+ 				return errRunWalkUnsupported
+@@ -58,7 +93,9 @@
+ 			}
+ 			data = rest
+ 		}
++		slots <- x.buf
+ 	}
++	return errRunWalkUnsupported
+ }
+ 
+ func bulkRunFile(data []byte) ([]byte, runVersion, []byte, bool) {

@@ -128,7 +128,7 @@ func candyHistoryEntry(attempt Attempt, result *modelprobe.Result, model string)
 	}
 	if attempt.HTTPStatus == 0 {
 		switch attempt.ErrorCode {
-		case "authorization_unavailable", "authorization_expired", "invalid_credentials", "invalid_options", "proxy_selection_required", "transport_unavailable", "unsafe_transport", "unsupported", "settings_unavailable", "account_busy", "closed", "superseded":
+		case "authorization_unavailable", "authorization_expired", "invalid_credentials", "invalid_options", "proxy_selection_required", "transport_unavailable", "unsafe_transport", "unsupported", "settings_unavailable", "accounts_unavailable", "account_busy", "closed", "superseded":
 			return nil
 		}
 	}
@@ -169,16 +169,30 @@ func (s *Service) RecordProbeHistory(ctx context.Context, id, accountRevision st
 	if s == nil || validate == nil || item.Kind != "pelican" || len(normalizeProbeHistory(ProbeHistory{item})) != 1 {
 		return ErrSuperseded
 	}
+	accounts, retained, err := s.selectionView([]string{id}, false)
+	if err != nil {
+		return err
+	}
+	s.loadRows(accounts, retained)
 	if err := s.lockWrite(ctx); err != nil {
 		return err
 	}
 	defer s.unlockWrite()
-	current := func() bool {
-		account, exists := accountMap(s.provider.Accounts())[id]
-		return exists && account.CanCheck && account.Revision == accountRevision && validate() == nil
+	current := func() error {
+		account, exists, err := s.account(id)
+		if err != nil {
+			return err
+		}
+		if !exists || !account.CanCheck || account.Revision != accountRevision || validate() != nil {
+			return ErrSuperseded
+		}
+		return nil
 	}
-	if ctx.Err() != nil || !current() {
-		return ErrSuperseded
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := current(); err != nil {
+		return err
 	}
 	s.mu.Lock()
 	if s.closed {
@@ -197,23 +211,44 @@ func (s *Service) RecordProbeHistory(ctx context.Context, id, accountRevision st
 		// original row must remain missing instead of acquiring business state.
 		rollbackCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
+		var err error
 		if !hadRow {
-			return privatefile.Remove(rollbackCtx, s.disk.Path(snapshotFile(id)))
+			err = privatefile.Remove(rollbackCtx, s.disk.Path(snapshotFile(id)))
+		} else {
+			err = s.persist(rollbackCtx, snapshotFile(id), previous)
 		}
-		return s.persist(rollbackCtx, snapshotFile(id), previous)
+		if err == nil {
+			err = s.clearSnapshotCheckpoint(rollbackCtx, id)
+		}
+		if err != nil {
+			s.markSnapshotUnconfirmed(id)
+		}
+		return err
 	}
-	if !current() {
-		return ErrSuperseded
+	if err := current(); err != nil {
+		return err
+	}
+	var prior *storedRow
+	if hadRow {
+		prior = &previous
+	}
+	if err := s.checkpointSnapshot(ctx, id, prior); err != nil {
+		s.markSnapshotUnconfirmed(id)
+		return err
 	}
 	if err := s.persist(ctx, snapshotFile(id), row); err != nil {
 		_ = rollback()
 		return ErrCachePersistence
 	}
-	if !current() {
+	if currentErr := current(); currentErr != nil {
 		if err := rollback(); err != nil {
 			return ErrCachePersistence
 		}
-		return ErrSuperseded
+		return currentErr
+	}
+	if err := s.clearSnapshotCheckpoint(ctx, id); err != nil {
+		s.markSnapshotUnconfirmed(id)
+		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -221,6 +256,7 @@ func (s *Service) RecordProbeHistory(ctx context.Context, id, accountRevision st
 	latest.SchemaVersion, latest.Snapshot.ID = 1, id
 	latest.Snapshot.ProbeHistory = normalizeProbeHistory(row.Snapshot.ProbeHistory)
 	s.rows[id] = latest
+	s.loaded[id] = true
 	s.version++
 	return nil
 }

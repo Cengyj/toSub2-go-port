@@ -1,0 +1,23 @@
+{
+  "container": "tosub2-go-console-1",
+  "id": "771faeccaeafc30d531a48466868e50ac28184b6c2460da33ffc266baf213308",
+  "image": "sha256:a119baaf6cfefee5c7f498c241ddb9807b224d16f1666b03f38eaca18ae504e4",
+  "port": 4399,
+  "health": "healthy",
+  "volumes": {
+    "data": "tosub2-go_console-data",
+    "key": "tosub2-go_console-key"
+  },
+  "candidateImage": "sha256:5486e15927c653b815e0d1aa4762924bd7e6c6f73ee1c2a067284d43feb92956",
+  "rollbackTag": "tosub2-go:rollback-20261223-credential-observations",
+  "backupVolumes": {
+    "data": "tosub2-go-backup-20261223-credential-observations-data",
+    "key": "tosub2-go-backup-20261223-credential-observations-key"
+  },
+  "helperImage": "sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab",
+  "sourceManifestVerified": true,
+  "sourceFileCount": 621,
+  "binarySHA256": "3dd529af70476ae104bda5e44845cfe36ca46d9968bb84a744eabee687e0cb8d",
+  "probeSHA256": "84046ece55322c57ca6ae3e325d84d1f3db6b1ed9f6ba8b398ec039aaed7ad8a",
+  "composeSHA256": "0c3df2417fce8dbc100c45a020f4a03bc45e23a2f6d5ff61c7e5cd7d95262094"
+}

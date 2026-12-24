@@ -1,0 +1,53 @@
+{
+  "checks": 4,
+  "errors": 0,
+  "pages": 82,
+  "samples": [
+    {
+      "edit": {
+        "commit": 12,
+        "render": 12,
+        "scans": 0,
+        "visits": 0
+      },
+      "size": 0,
+      "toggle": {
+        "commit": 2,
+        "render": 2,
+        "scans": 16,
+        "visits": 8
+      }
+    },
+    {
+      "edit": {
+        "commit": 12,
+        "render": 12,
+        "scans": 0,
+        "visits": 0
+      },
+      "size": 25,
+      "toggle": {
+        "commit": 2,
+        "render": 2,
+        "scans": 16,
+        "visits": 345
+      }
+    },
+    {
+      "edit": {
+        "commit": 12,
+        "render": 12,
+        "scans": 0,
+        "visits": 0
+      },
+      "size": 2000,
+      "toggle": {
+        "commit": 2,
+        "render": 2,
+        "scans": 16,
+        "visits": 27995
+      }
+    }
+  ],
+  "writes": 0
+}

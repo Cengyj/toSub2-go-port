@@ -6,8 +6,8 @@ import (
 	"sync"
 )
 
-// MemoryStore enables non-persistent workflows where no protected OS service is
-// available. No password, TOTP seed or proxy credential is written to disk.
+// MemoryStore enables non-persistent workflows. No password, TOTP seed or proxy
+// credential is written to disk.
 type MemoryStore struct {
 	mu     sync.Mutex
 	values map[string]Credentials

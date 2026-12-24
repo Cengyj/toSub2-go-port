@@ -1,0 +1,53 @@
+{
+  "base": {
+    "internal/replenish/run_groups.go": "0b447f05488acfc4cea3d5bd03e68efd6f7cf69496a05d0d3bb9f2ff969267b4",
+    "internal/replenish/run_index.go": "073fa457dc2aa76dfdf9cc0a7fce08c4748f27d1c830b3abd585faaffbbc6b10",
+    "internal/replenish/run_version_darwin.go": "e8df5ac296832722d3ccc01859915f2ec9f16d1c8492aead2b193d854bde3a91",
+    "internal/replenish/storage.go": "2f3554cc95a5adc8f4c45bb5c386cfc2cd5af4534e757950255578fa870cd526",
+    "internal/privatefile/privatefile_unix.go": "fa4034691b1888860903a07258442c965acebfe9ab6a455e74bd0e8b391341bf",
+    "internal/privatefile/read.go": "8337a5a24fc78e8e79643849f26ea8d5dd178c02067da7976c4e350bb524b317",
+    "internal/privatefile/version_darwin.go": "307ad7aa50fcd9aa819e8b1d373e2475306fa8541d4e7a6d0dc028663800bdb5"
+  },
+  "slim": {
+    "internal/replenish/run_cold_darwin_test.go": "adfe45dc354c08717f7145f9138ec76ff30b6ae7395f57f51f09d4a0cd843f89",
+    "internal/replenish/run_cold_test.go": "3d81745d84864022c39a3e7a4873fd18c50f9012089fedc2690ca09f1431e417",
+    "internal/replenish/run_group_read_other.go": "51a8836afa10a0d59b9cfa90556e867c5790fa6ef6b238724701fd316609786f",
+    "internal/replenish/run_groups.go": "0e992f37b29149529e4382ed49a1e2d7d496ad5a6a5a4a92c8daf47c70873964",
+    "internal/replenish/run_index.go": "86d8d0c2090c3dc5a6b5df83f834d6ea4575a515b5c9358631d4b05ac5f2fe26",
+    "internal/replenish/run_version_darwin.go": "e350c8f8e170c818d25f5cdb29f941a73aac2fefc9e120aa27c5035d802403f2",
+    "internal/replenish/storage.go": "a19b38e9bc452f48bf33c48d5bd2caeacb1b70a29af9e3934e6d9d65664e1adc",
+    "internal/privatefile/direct_read_darwin_test.go": "3eb5c3dfe0684a12aa554b55f58351568dc3cff9c1ebeeae26819f84f0a3c177",
+    "internal/privatefile/privatefile_unix.go": "e5dd84b3b98bbf03be79f89fb7f5cd6db05ed718bd885589a481aad444ff7a33",
+    "internal/privatefile/read.go": "47c8b0ccecb5950ff2614195935db45747c155b8895c5569a7b5d29c205556a7",
+    "internal/privatefile/read_darwin.go": "5373935e333dcde3aa2ef0cc7740a17ca44b366aa1a7613e5322b417cefe676c",
+    "internal/privatefile/version_darwin.go": "110a821fb871be199871da3485b632ba848bfe8e7d57655349a8304ff3ed2f99"
+  },
+  "groupwise": {
+    "internal/replenish/run_cold_darwin_test.go": "adfe45dc354c08717f7145f9138ec76ff30b6ae7395f57f51f09d4a0cd843f89",
+    "internal/replenish/run_cold_test.go": "3d81745d84864022c39a3e7a4873fd18c50f9012089fedc2690ca09f1431e417",
+    "internal/replenish/run_group_read_other.go": "51a8836afa10a0d59b9cfa90556e867c5790fa6ef6b238724701fd316609786f",
+    "internal/replenish/run_groups.go": "07f90e0319dca8d6112f9bb6367b99a5d588f64322bb3a750f35b915d1fc3be5",
+    "internal/replenish/run_index.go": "86d8d0c2090c3dc5a6b5df83f834d6ea4575a515b5c9358631d4b05ac5f2fe26",
+    "internal/replenish/run_version_darwin.go": "e350c8f8e170c818d25f5cdb29f941a73aac2fefc9e120aa27c5035d802403f2",
+    "internal/replenish/storage.go": "a19b38e9bc452f48bf33c48d5bd2caeacb1b70a29af9e3934e6d9d65664e1adc",
+    "internal/privatefile/direct_read_darwin_test.go": "3eb5c3dfe0684a12aa554b55f58351568dc3cff9c1ebeeae26819f84f0a3c177",
+    "internal/privatefile/privatefile_unix.go": "e5dd84b3b98bbf03be79f89fb7f5cd6db05ed718bd885589a481aad444ff7a33",
+    "internal/privatefile/read.go": "47c8b0ccecb5950ff2614195935db45747c155b8895c5569a7b5d29c205556a7",
+    "internal/privatefile/read_darwin.go": "5373935e333dcde3aa2ef0cc7740a17ca44b366aa1a7613e5322b417cefe676c",
+    "internal/privatefile/version_darwin.go": "110a821fb871be199871da3485b632ba848bfe8e7d57655349a8304ff3ed2f99"
+  },
+  "allcold": {
+    "internal/replenish/run_cold_darwin_test.go": "adfe45dc354c08717f7145f9138ec76ff30b6ae7395f57f51f09d4a0cd843f89",
+    "internal/replenish/run_cold_test.go": "3d81745d84864022c39a3e7a4873fd18c50f9012089fedc2690ca09f1431e417",
+    "internal/replenish/run_group_read_other.go": "51a8836afa10a0d59b9cfa90556e867c5790fa6ef6b238724701fd316609786f",
+    "internal/replenish/run_groups.go": "07f90e0319dca8d6112f9bb6367b99a5d588f64322bb3a750f35b915d1fc3be5",
+    "internal/replenish/run_index.go": "3da4e272e571fd7a03da5e58cc8491426fbbc1ee6e532e4de02cae71b2125da6",
+    "internal/replenish/run_version_darwin.go": "e350c8f8e170c818d25f5cdb29f941a73aac2fefc9e120aa27c5035d802403f2",
+    "internal/replenish/storage.go": "a19b38e9bc452f48bf33c48d5bd2caeacb1b70a29af9e3934e6d9d65664e1adc",
+    "internal/privatefile/direct_read_darwin_test.go": "3eb5c3dfe0684a12aa554b55f58351568dc3cff9c1ebeeae26819f84f0a3c177",
+    "internal/privatefile/privatefile_unix.go": "e5dd84b3b98bbf03be79f89fb7f5cd6db05ed718bd885589a481aad444ff7a33",
+    "internal/privatefile/read.go": "47c8b0ccecb5950ff2614195935db45747c155b8895c5569a7b5d29c205556a7",
+    "internal/privatefile/read_darwin.go": "5373935e333dcde3aa2ef0cc7740a17ca44b366aa1a7613e5322b417cefe676c",
+    "internal/privatefile/version_darwin.go": "110a821fb871be199871da3485b632ba848bfe8e7d57655349a8304ff3ed2f99"
+  }
+}

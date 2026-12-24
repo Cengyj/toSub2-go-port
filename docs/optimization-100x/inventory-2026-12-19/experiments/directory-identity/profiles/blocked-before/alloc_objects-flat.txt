@@ -1,0 +1,52 @@
+File: profile.test
+Type: alloc_objects
+Time: 2026-12-19 21:52:37 UTC
+Showing nodes accounting for 689496, 95.25% of 723896 total
+Dropped 245 nodes (cum <= 3619)
+Showing top 45 nodes out of 103
+      flat  flat%   sum%        cum   cum%
+    150447 20.78% 20.78%     300568 41.52%  os.(*File).readdir
+    150121 20.74% 41.52%     150121 20.74%  os.newUnixDirent
+    111989 15.47% 56.99%     111989 15.47%  syscall.ByteSliceFromString
+    103288 14.27% 71.26%     203822 28.16%  os.lstatNolog
+     82435 11.39% 82.65%     260004 35.92%  os.(*unixDirent).Info
+     16939  2.34% 84.99%      16939  2.34%  os.newFile
+     15120  2.09% 87.08%      26078  3.60%  encoding/json.(*Decoder).Token
+     13045  1.80% 88.88%      13045  1.80%  internal/bytealg.MakeNoZero
+      9062  1.25% 90.13%      18922  2.61%  path/filepath.walkSymlinks
+      8745  1.21% 91.34%       8745  1.21%  golang.org/x/sys/unix.ByteSliceFromString
+      7516  1.04% 92.38%       7516  1.04%  encoding/json/jsontext.Token.String (inline)
+      7195  0.99% 93.37%      14167  1.96%  tosub2-go-port/internal/replenish.(*Service).refreshRunGroups
+      5478  0.76% 94.13%       5478  0.76%  golang.org/x/text/transform.String
+      1931  0.27% 94.39%      15435  2.13%  tosub2-go-port/internal/accountlock.acquireMode
+      1824  0.25% 94.65%      27751  3.83%  tosub2-go-port/internal/authmaterial.inspectValue
+      1282  0.18% 94.82%     628954 86.88%  tosub2-go-port/internal/accountlock.DirectoryIdentity
+       520 0.072% 94.89%       5970  0.82%  tosub2-go-port/internal/privatefile.ensureDurableParent
+       513 0.071% 94.97%     117105 16.18%  tosub2-go-port/internal/replenish.soakOpen
+       384 0.053% 95.02%       7458  1.03%  tosub2-go-port/internal/replenish.(*Service).readAutomaticTarget
+       342 0.047% 95.07%       3949  0.55%  tosub2-go-port/internal/privatefile.CreateTemp
+       317 0.044% 95.11%      19148  2.65%  tosub2-go-port/internal/replenish.(*Service).readPolicy
+       288  0.04% 95.15%     318898 44.05%  tosub2-go-port/internal/replenish.(*Service).run
+       277 0.038% 95.19%     376005 51.94%  tosub2-go-port/internal/replenish.(*Service).lock
+       103 0.014% 95.20%       6972  0.96%  tosub2-go-port/internal/replenish.(*Service).refreshRunGroups-range1
+        99 0.014% 95.22%       5150  0.71%  tosub2-go-port/internal/replenish.(*Service).loadRun (inline)
+        64 0.0088% 95.22%     114703 15.85%  tosub2-go-port/internal/inventory.NewMetadata
+        61 0.0084% 95.23%     554775 76.64%  tosub2-go-port/internal/replenish.soakSchedule
+        44 0.0061% 95.24%       9035  1.25%  tosub2-go-port/internal/replenish.(*Service).maintain
+        37 0.0051% 95.24%      39986  5.52%  tosub2-go-port/internal/replenish.(*Service).Save
+        30 0.0041% 95.25%      14883  2.06%  tosub2-go-port/internal/replenish.(*Service).readRunPage
+         0     0% 95.25%       8745  1.21%  golang.org/x/sys/unix.BytePtrFromString (inline)
+         0     0% 95.25%       4368   0.6%  golang.org/x/sys/unix.Pathconf
+         0     0% 95.25%       4377   0.6%  golang.org/x/sys/unix.Statfs
+         0     0% 95.25%       5478  0.76%  golang.org/x/text/cases.Caser.String (inline)
+         0     0% 95.25%     299783 41.41%  os.(*File).ReadDir
+         0     0% 95.25%     203822 28.16%  os.Lstat
+         0     0% 95.25%       9710  1.34%  os.Open (partial-inline)
+         0     0% 95.25%      13153  1.82%  os.OpenFile
+         0     0% 95.25%     311651 43.05%  os.ReadDir
+         0     0% 95.25%     111989 15.47%  os.ignoringEINTR (inline)
+         0     0% 95.25%     100534 13.89%  os.lstatNolog.func1 (inline)
+         0     0% 95.25%       8168  1.13%  os.open (inline)
+         0     0% 95.25%      11868  1.64%  os.openDir
+         0     0% 95.25%      11868  1.64%  os.openDirNolog
+         0     0% 95.25%       4574  0.63%  os.openDirNolog.func1 (inline)

@@ -98,16 +98,8 @@ func (m *Manager) reserveAccountQueryLocked(ctx context.Context, id string) (*Ac
 		return nil, osErrNotFound(id)
 	}
 	key := emailKey(job.Email)
-	if key == "" || m.deleting[key] || m.importing[key] || m.emailUse[key] != "" || m.accountQueries[key] != nil {
-		return nil, ErrAccountQueryBusy
-	}
-	for _, candidate := range m.jobs {
-		if emailKey(candidate.Email) == key && (m.active[candidate.ID] != nil || containsPending(m.pending, candidate.ID) || candidate.Status == StatusQueued) {
-			return nil, ErrAccountQueryBusy
-		}
-	}
-	if m.totpBlockedLocked(job.Email) || m.unresolvedTOTPJournalLocked(job.Email) {
-		return nil, ErrTOTPRecoveryPending
+	if err := m.accountQueryAdmissionLocked(ctx, key); err != nil {
+		return nil, err
 	}
 	proxyValue, proxyOverride := job.Input["proxyUrl"]
 	proxyURL, validProxy := proxyValue.(string)
@@ -122,7 +114,7 @@ func (m *Manager) reserveAccountQueryLocked(ctx context.Context, id string) (*Ac
 	lease := &AccountQueryLease{manager: m, job: SanitizeJobForPublic(job), key: key, ctx: queryCtx, cancel: cancel, proxyURL: proxyURL, proxyOverride: proxyOverride}
 	lease.stopRoot = context.AfterFunc(m.rootCtx, cancel)
 	if m.accountQueries == nil {
-		m.accountQueries = make(map[string]*AccountQueryLease)
+		m.accountQueries = make(map[string]accountQueryReservation)
 	}
 	m.accountQueries[key] = lease
 	m.queryWG.Add(1)
@@ -212,6 +204,8 @@ func (l *AccountQueryLease) tryBorrowAccountLock() func() error {
 // Call while holding m.mu before changing account inputs or admitting work.
 func (m *Manager) cancelAccountQueryLocked(email string) {
 	if lease := m.accountQueries[emailKey(email)]; lease != nil {
-		lease.cancel()
+		lease.cancelQuery()
 	}
 }
+
+func (l *AccountQueryLease) cancelQuery() { l.cancel() }

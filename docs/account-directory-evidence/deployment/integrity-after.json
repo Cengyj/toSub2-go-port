@@ -1,0 +1,6 @@
+{
+  "pool-monitor.json": "byte-identical",
+  "credential.key": "byte-identical",
+  "binarySHA256": "8d733c0f96ae914b3abb03d4c79987f542874e1f58966d5d46a1e4a04adc59a5",
+  "image": "sha256:029d6fab33823afe8437c6a9793b14a97e03e44a0888bf549dd0db197f8090b7"
+}

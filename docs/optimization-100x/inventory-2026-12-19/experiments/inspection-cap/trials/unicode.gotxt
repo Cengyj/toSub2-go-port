@@ -1,0 +1,52 @@
+package authmaterial
+
+import (
+	"encoding/json"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// Exercise both the well-formed path and v1 replacement semantics. The
+// leading array forces the journal pre-scan without approaching depth 64.
+func TestAuditUnicodeJournals(t *testing.T) {
+	type row struct {
+		Value string `json:"s"`
+	}
+	type journal struct {
+		Items map[string]row  `json:"items"`
+		Raw   json.RawMessage `json:"raw"`
+	}
+	prefix := `{"pad":[` + strings.Repeat(`{},`, 70) + `null],"items":`
+	keys := []string{"simple", "Simple", `\u0073imple`, `\\u0073imple`, "☃", "电", `\u96fb`, "é", `e\u0301`, "ſ", `\u017f`, "\xff", "\xc0", "\xed\xa0\x80", `\uD800`, `\udfff`, `\uD800\uDfff`, "�", `\ufffd`, `\\"`, `\/`, "/"}
+	for i, one := range keys {
+		for j, two := range keys {
+			for k, text := range []string{
+				`{"` + one + `":{"s":"` + two + `"},"` + two + `":{"S":"` + one + `"}},"raw":{"a":1}`,
+				`{"` + one + `":{"s":"` + two + `","ſ":"duplicate"}}`,
+				`{},"unknown":{"` + one + `":true,"` + two + `":null}`,
+				`{"ok":{"s":"` + two + `"}},"raw":{"` + one + `":1,"` + two + `":null}`,
+			} {
+				b := []byte(prefix + text + `}`)
+				var want journal
+				reference := decodePortableMetadata(b, &want, 64, nil)
+				for mode := range 2 {
+					var got journal
+					var err error
+					if mode == 0 {
+						err = DecodeMetadata(b, &got)
+					} else {
+						err = DecodeMetadataCollection(b, &got, []string{"items"}, 100, func(n int) {
+							if n > 0 {
+								got.Items = make(map[string]row, n)
+							}
+						})
+					}
+					if err != reference || err == nil && !reflect.DeepEqual(got, want) {
+						t.Fatalf("mismatch %d %d %d %d  got=%v want=%v", i, j, k, mode, err, reference)
+					}
+				}
+			}
+		}
+	}
+}

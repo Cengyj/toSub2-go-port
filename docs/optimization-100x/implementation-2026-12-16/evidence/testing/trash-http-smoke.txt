@@ -1,0 +1,9 @@
+fault=confirmed http=200 writes=2 replacements=2 syncs=2 live=0 archived=1 cleanups=0 restarts=1
+fault=directory http=503 writes=2 replacements=2 syncs=2 live=0 archived=1 cleanups=0 restarts=1
+fault=disconnect http=200 writes=2 replacements=2 syncs=2 live=0 archived=1 cleanups=0 restarts=1
+fault=file-sync http=503 writes=2 replacements=1 syncs=1 live=1 archived=0 cleanups=0 restarts=1
+fault=full http=503 writes=2 replacements=1 syncs=1 live=1 archived=0 cleanups=0 restarts=1
+fault=lost-reply http=200 writes=2 replacements=2 syncs=2 live=0 archived=1 cleanups=0 restarts=1
+fault=rename http=503 writes=2 replacements=1 syncs=1 live=1 archived=0 cleanups=0 restarts=1
+fault=short http=503 writes=2 replacements=1 syncs=1 live=1 archived=0 cleanups=0 restarts=1
+checks=8 failed=0 restarts=8 duplicate_publications=0 race=False

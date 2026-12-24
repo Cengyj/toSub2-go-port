@@ -1,0 +1,26 @@
+{
+  "method": "mocked control flow only; no Docker commands or HTTP requests executed",
+  "cases": [
+    {
+      "originalMaintenanceEnabled": false,
+      "injectCountMismatch": false,
+      "resumed": true,
+      "result": "passed",
+      "expectedFailure": null
+    },
+    {
+      "originalMaintenanceEnabled": true,
+      "injectCountMismatch": false,
+      "resumed": false,
+      "result": "passed",
+      "expectedFailure": null
+    },
+    {
+      "originalMaintenanceEnabled": false,
+      "injectCountMismatch": true,
+      "resumed": false,
+      "result": "passed",
+      "expectedFailure": "paused candidate differs from fresh baseline: accountSummary"
+    }
+  ]
+}

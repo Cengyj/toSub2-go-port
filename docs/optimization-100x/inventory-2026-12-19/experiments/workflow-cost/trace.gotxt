@@ -1,0 +1,100 @@
+// Test-only overlay. No file names, credentials, or request bodies leave the fixture.
+package privatefile
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+)
+
+type costTrace struct {
+	start   time.Time
+	mu      sync.Mutex
+	entries [][5]int64 // kind, start offset ns, elapsed ns, count or directory depth, error
+}
+
+var activeCost atomic.Pointer[costTrace]
+
+func AuditCostBegin(size int) time.Time {
+	c := &costTrace{entries: make([][5]int64, 0, 128+size/50)}
+	c.start = time.Now()
+	if !activeCost.CompareAndSwap(nil, c) {
+		panic("overlapping workflows")
+	}
+	return c.start
+}
+
+func AuditCostEnd() [][5]int64 {
+	c := activeCost.Swap(nil)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.entries
+}
+
+func costRecord(kind int64, start time.Time, elapsed time.Duration, count, failed int64) {
+	if c := activeCost.Load(); c != nil {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if activeCost.Load() == c {
+			c.entries = append(c.entries, [5]int64{kind, start.Sub(c.start).Nanoseconds(), elapsed.Nanoseconds(), count, failed})
+		}
+	}
+}
+
+func costBulk(file *os.File, start time.Time, elapsed time.Duration, n uintptr, errno syscall.Errno) {
+	var kind int64
+	switch filepath.Base(file.Name()) {
+	case "items":
+		kind = 1
+	case "runs":
+		kind = 2
+	}
+	if errno != 0 {
+		n = 0
+	}
+	costRecord(kind, start, elapsed, int64(n), int64(errno))
+}
+
+func costSync(file *os.File, kind int64) error {
+	start := time.Now()
+	err := file.Sync()
+	elapsed := time.Since(start)
+	var depth, failed int64
+	if kind == 4 && file.Name() != "/" {
+		depth = int64(strings.Count(filepath.Clean(file.Name()), "/"))
+	}
+	if err != nil {
+		failed = 1
+	}
+	costRecord(kind, start, elapsed, depth, failed)
+	return err
+}
+
+func AuditCostRequest(path string, post bool) func() {
+	if activeCost.Load() == nil {
+		return func() {}
+	}
+	var kind int64
+	switch {
+	case !post && path == "items?page=1&pageSize=25":
+		kind = 10
+	case !post && strings.HasPrefix(path, "items?page=1&pageSize=25&state=available&q="):
+		kind = 11
+	case !post && strings.HasPrefix(path, "items/"):
+		kind = 12
+	case !post && path == "targets/cpa":
+		kind = 13
+	case post && path == "targets/cpa/preview":
+		kind = 14
+	case !post && strings.HasPrefix(path, "runs?target=cpa&operationId="):
+		kind = 15
+	case !post && path == "runs?target=&operationId=&page=1&pageSize=15":
+		kind = 16
+	}
+	start := time.Now()
+	return func() { costRecord(kind, start, time.Since(start), 0, 0) }
+}

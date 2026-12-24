@@ -1,0 +1,126 @@
+    run_matrix_test.go:90: matrix scope=one files=16383 key=all pages=169 rows=16383
+    run_matrix_test.go:90: matrix scope=one files=16383 key=owner pages=6 rows=84
+    run_matrix_test.go:90: matrix scope=one files=16383 key=mention pages=2 rows=0
+    run_matrix_test.go:90: matrix scope=one files=16384 key=all pages=169 rows=16384
+    run_matrix_test.go:90: matrix scope=one files=16384 key=owner pages=6 rows=84
+    run_matrix_test.go:90: matrix scope=one files=16384 key=mention pages=2 rows=0
+    run_matrix_test.go:90: matrix scope=one files=16385 key=all pages=169 rows=16385
+    run_matrix_test.go:90: matrix scope=one files=16385 key=owner pages=6 rows=84
+    run_matrix_test.go:90: matrix scope=one files=16385 key=mention pages=2 rows=0
+    run_matrix_test.go:90: matrix scope=one files=32768 key=all pages=333 rows=32768
+    run_matrix_test.go:90: matrix scope=one files=32768 key=owner pages=7 rows=169
+    run_matrix_test.go:90: matrix scope=one files=32768 key=mention pages=2 rows=0
+    run_matrix_test.go:90: matrix scope=one files=65537 key=all pages=661 rows=65537
+    run_matrix_test.go:90: matrix scope=one files=65537 key=owner pages=9 rows=339
+    run_matrix_test.go:90: matrix scope=one files=65537 key=mention pages=2 rows=0
+    run_matrix_test.go:90: matrix scope=empty files=16383 key=all pages=169 rows=16383
+    run_matrix_test.go:90: matrix scope=empty files=16383 key=owner pages=6 rows=84
+    run_matrix_test.go:90: matrix scope=empty files=16383 key=mention pages=2 rows=0
+    run_matrix_test.go:90: matrix scope=empty files=16384 key=all pages=169 rows=16384
+    run_matrix_test.go:90: matrix scope=empty files=16384 key=owner pages=6 rows=84
+    run_matrix_test.go:90: matrix scope=empty files=16384 key=mention pages=2 rows=0
+    run_matrix_test.go:90: matrix scope=empty files=16385 key=all pages=169 rows=16385
+    run_matrix_test.go:90: matrix scope=empty files=16385 key=owner pages=6 rows=84
+    run_matrix_test.go:90: matrix scope=empty files=16385 key=mention pages=2 rows=0
+    run_matrix_test.go:90: matrix scope=empty files=32768 key=all pages=333 rows=32768
+    run_matrix_test.go:90: matrix scope=empty files=32768 key=owner pages=7 rows=169
+    run_matrix_test.go:90: matrix scope=empty files=32768 key=mention pages=2 rows=0
+    run_matrix_test.go:90: matrix scope=empty files=65537 key=all pages=661 rows=65537
+    run_matrix_test.go:90: matrix scope=empty files=65537 key=owner pages=9 rows=339
+    run_matrix_test.go:90: matrix scope=empty files=65537 key=mention pages=2 rows=0
+    run_matrix_test.go:90: matrix scope=split files=16383 key=all pages=169 rows=16383
+    run_matrix_test.go:90: matrix scope=split files=16383 key=owner pages=6 rows=84
+    run_matrix_test.go:90: matrix scope=split files=16383 key=mention pages=2 rows=0
+    run_matrix_test.go:90: matrix scope=split files=16384 key=all pages=169 rows=16384
+    run_matrix_test.go:90: matrix scope=split files=16384 key=owner pages=6 rows=84
+    run_matrix_test.go:90: matrix scope=split files=16384 key=mention pages=2 rows=0
+    run_matrix_test.go:90: matrix scope=split files=16385 key=all pages=169 rows=16385
+    run_matrix_test.go:90: matrix scope=split files=16385 key=owner pages=6 rows=84
+    run_matrix_test.go:90: matrix scope=split files=16385 key=mention pages=2 rows=0
+    run_matrix_test.go:90: matrix scope=split files=32768 key=all pages=333 rows=32768
+    run_matrix_test.go:90: matrix scope=split files=32768 key=owner pages=7 rows=169
+    run_matrix_test.go:90: matrix scope=split files=32768 key=mention pages=2 rows=0
+    run_matrix_test.go:90: matrix scope=split files=65537 key=all pages=661 rows=65537
+    run_matrix_test.go:90: matrix scope=split files=65537 key=owner pages=9 rows=339
+    run_matrix_test.go:90: matrix scope=split files=65537 key=mention pages=2 rows=0
+    run_matrix_test.go:90: matrix scope=skew files=16383 key=all pages=169 rows=16383
+    run_matrix_test.go:90: matrix scope=skew files=16383 key=owner pages=6 rows=84
+    run_matrix_test.go:90: matrix scope=skew files=16383 key=mention pages=2 rows=0
+    run_matrix_test.go:90: matrix scope=skew files=16384 key=all pages=169 rows=16384
+    run_matrix_test.go:90: matrix scope=skew files=16384 key=owner pages=6 rows=84
+    run_matrix_test.go:90: matrix scope=skew files=16384 key=mention pages=2 rows=0
+    run_matrix_test.go:90: matrix scope=skew files=16385 key=all pages=169 rows=16385
+    run_matrix_test.go:90: matrix scope=skew files=16385 key=owner pages=6 rows=84
+    run_matrix_test.go:90: matrix scope=skew files=16385 key=mention pages=2 rows=0
+    run_matrix_test.go:90: matrix scope=skew files=32768 key=all pages=333 rows=32768
+    run_matrix_test.go:90: matrix scope=skew files=32768 key=owner pages=7 rows=169
+    run_matrix_test.go:90: matrix scope=skew files=32768 key=mention pages=2 rows=0
+    run_matrix_test.go:90: matrix scope=skew files=65537 key=all pages=661 rows=65537
+    run_matrix_test.go:90: matrix scope=skew files=65537 key=owner pages=9 rows=339
+    run_matrix_test.go:90: matrix scope=skew files=65537 key=mention pages=2 rows=0
+--- PASS: TestRunHistoryCapacityMatrix (597.95s)
+    --- PASS: TestRunHistoryCapacityMatrix/one (136.82s)
+    --- PASS: TestRunHistoryCapacityMatrix/empty (142.30s)
+    --- PASS: TestRunHistoryCapacityMatrix/split (145.41s)
+    --- PASS: TestRunHistoryCapacityMatrix/skew (173.42s)
+PASS
+ok  	tosub2-go-port/internal/replenish	598.341s
+--- PASS: TestRunHistoryEdgeOrder (7.10s)
+    --- PASS: TestRunHistoryEdgeOrder/even (0.73s)
+    --- PASS: TestRunHistoryEdgeOrder/few (0.37s)
+    --- PASS: TestRunHistoryEdgeOrder/single (0.28s)
+    --- PASS: TestRunHistoryEdgeOrder/ties (1.44s)
+    --- PASS: TestRunHistoryEdgeOrder/boundary (1.37s)
+    --- PASS: TestRunHistoryEdgeOrder/suffix (1.46s)
+    --- PASS: TestRunHistoryEdgeOrder/random (1.47s)
+--- PASS: TestRunHistoryFallbackObservesOnePublication (1.21s)
+    --- PASS: TestRunHistoryFallbackObservesOnePublication/single (0.26s)
+    --- PASS: TestRunHistoryFallbackObservesOnePublication/combined (0.56s)
+    --- PASS: TestRunHistoryFallbackObservesOnePublication/completion (0.39s)
+--- PASS: TestRunHistoryFallbackWaitCancellation (0.00s)
+--- PASS: TestRunHistoryFallbackRejectsContinuousChanges (0.03s)
+--- PASS: TestRunHistoryFallbackRestoredDirectoryTime (0.43s)
+--- PASS: TestRunHistoryEqualTimes (1.06s)
+--- PASS: TestRunHistoryConcurrentReadersAndReplacement (0.62s)
+--- PASS: TestRunHistoryInteriorOrder (3.39s)
+--- PASS: TestRunHistoryTimeBlockEquivalence (0.52s)
+    --- PASS: TestRunHistoryTimeBlockEquivalence/ordered (0.13s)
+    --- PASS: TestRunHistoryTimeBlockEquivalence/opaque (0.12s)
+    --- PASS: TestRunHistoryTimeBlockEquivalence/fraction (0.13s)
+    --- PASS: TestRunHistoryTimeBlockEquivalence/ties (0.14s)
+--- PASS: TestRunHistoryPartialOrderQueries (0.46s)
+--- PASS: TestRunHistoryPartialOrderPrepend (0.58s)
+--- PASS: TestRunHistoryRangePages (1.80s)
+    run_ranges_test.go:270: positionBytes=65024 totalIndexBytes=359428
+--- PASS: TestRunHistoryRangeFootprint (0.01s)
+--- PASS: TestRunHistoryRangeDensityTransitions (0.00s)
+--- PASS: TestRunHistoryRangeMixedDensities (0.62s)
+--- PASS: TestRunHistoryRangePrefixInsertions (0.20s)
+--- PASS: TestRunHistoryRangeOversizedGroups (0.00s)
+--- PASS: TestRunHistoryCombinedUsesValidatedTargetOrders (0.88s)
+--- PASS: TestRunHistoryBudgetAndUnretainedGroups (0.01s)
+--- PASS: TestRunHistoryOversizePageTransitions (15.51s)
+--- PASS: TestRunHistoryLargeHeadUsesTraversalPositions (0.04s)
+--- PASS: TestRunHistoryRechecksSelectionBeforeProjection (0.17s)
+    --- PASS: TestRunHistoryRechecksSelectionBeforeProjection/page/owner (0.07s)
+    --- PASS: TestRunHistoryRechecksSelectionBeforeProjection/page/time (0.01s)
+    --- PASS: TestRunHistoryRechecksSelectionBeforeProjection/page/finish (0.01s)
+    --- PASS: TestRunHistoryRechecksSelectionBeforeProjection/group/owner (0.01s)
+    --- PASS: TestRunHistoryRechecksSelectionBeforeProjection/group/time (0.01s)
+    --- PASS: TestRunHistoryRechecksSelectionBeforeProjection/group/finish (0.01s)
+    --- PASS: TestRunHistoryRechecksSelectionBeforeProjection/scan/owner (0.01s)
+    --- PASS: TestRunHistoryRechecksSelectionBeforeProjection/scan/time (0.01s)
+    --- PASS: TestRunHistoryRechecksSelectionBeforeProjection/scan/finish (0.01s)
+--- PASS: TestRunHistoryStreamOrder (1.59s)
+--- PASS: TestRunHistoryWorkingSet (24.83s)
+    --- PASS: TestRunHistoryWorkingSet/split-false (12.38s)
+    --- PASS: TestRunHistoryWorkingSet/split-true (12.44s)
+PASS
+ok  	tosub2-go-port/internal/replenish	62.454s
+    scale_test.go:110: darwin/arm64 go1.27.4 CPUs=12 workers=4 n=100 import_wall=7.724s batch10_p50/p95=2.957981s/3.196019s durable_commits=620 material_opens=100 list_p50/p95=143µs/169µs filter_p50/p95=155µs/178µs uncontended_lock_p50/p95=90µs/98µs busy_lock_p50/p95=87µs/95µs heap_after_gc=701408 heap_sys=12156928
+    scale_test.go:110: darwin/arm64 go1.27.4 CPUs=12 workers=4 n=1000 import_wall=1m20.074s batch10_p50/p95=3.08688s/3.913325s durable_commits=6200 material_opens=1000 list_p50/p95=553µs/677µs filter_p50/p95=646µs/713µs uncontended_lock_p50/p95=51µs/58µs busy_lock_p50/p95=45µs/53µs heap_after_gc=2260704 heap_sys=12189696
+--- PASS: TestInventoryScale (88.36s)
+    --- PASS: TestInventoryScale/100 (7.82s)
+    --- PASS: TestInventoryScale/1000 (80.54s)
+PASS
+ok  	tosub2-go-port/internal/inventory	89.214s

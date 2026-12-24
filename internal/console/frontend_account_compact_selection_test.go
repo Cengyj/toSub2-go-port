@@ -45,7 +45,7 @@ for(const key of [...compactStrings,"attempt",...compactBooleans]){
  invalidSnapshots.push(compactSnapshot([{...compactRow("obsolete"),[key]:null}]));
  invalidSnapshots.push(compactSnapshot([{...compactRow("obsolete"),[key]:compactBooleans.includes(key)?"false":key==="attempt"?"0":false}]));
 }
-for(const patch of [{attempt:-1},{attempt:0.5},{attempt:9007199254740992},{id:""},{status:""},{authorizationMethod:"unsupported"},{createdAt:""},{createdAt:"not-a-date"},{lastOperationAt:"2026-11-24"}])invalidSnapshots.push(compactSnapshot([{...compactRow("obsolete"),...patch}]));
+for(const patch of [{attempt:-1},{attempt:0.5},{attempt:9007199254740992},{id:""},{status:""},{authorizationMethod:"unrecognized"},{createdAt:""},{createdAt:"not-a-date"},{lastOperationAt:"2026-11-24"}])invalidSnapshots.push(compactSnapshot([{...compactRow("obsolete"),...patch}]));
 invalidSnapshots.push({...compactSnapshot(),selectionMode:null},{...compactSnapshot(),selectionMode:"future-mode"},{...compactSnapshot(),selection:undefined},{...compactSnapshot(),selection:null});
 var invalidCount=invalidSnapshots.length;
 `)
@@ -113,10 +113,11 @@ func TestFrontendAccountPollingAcceptsActualCompactHTTPProjection(t *testing.T) 
 		t.Fatal(err)
 	}
 	frontendPollingRun(t, vm, accountPollingScopeFixture)
-	frontendPollingRun(t, vm, `const data=JSON.parse(actualSnapshot);assert(data.selectionMode==="compact"&&Object.keys(data.selection[0]).length===22,"server did not produce the reviewed compact contract");ok(requests[0],data);`)
+	frontendPollingRun(t, vm, `const data=JSON.parse(actualSnapshot);assert(data.selectionMode==="compact"&&Object.keys(data.selection[0]).length===23,"server did not produce the reviewed compact contract");ok(requests[0],data);`)
 	frontendPollingRun(t, vm, `
 assert(presented.connected&&!presented.error&&presented.jobs[0].id==="compact-empty-email"&&presented.selection[0].email==="","actual compact HTTP projection was rejected or changed identity");
 assert(presented.selection[0].canCompleteTotp===false&&typeof presented.selection[0].lastOperationAt==="string","actual compact index omitted a command generation or explicit safety capability");
+assert(presented.selection[0].loginMode===presented.jobs[0].loginMode,"actual compact index lost the public login mode used for authorization choices");
 unmount();
 `)
 }
@@ -137,6 +138,8 @@ var inconsistent=[
  {...complete,jobs:complete.jobs.slice(0,1)},
  {...complete,jobs:rows},
  {...complete,jobs:[compactRow("outside"),rows[1]]},
+ {...complete,jobs:[rows[1],rows[0]]},
+ {...complete,jobs:[rows[2],rows[1]]},
  {...complete,pagination:undefined},
  ...[{page:3},{totalPages:1},{totalPages:3},{total:2},{totalAll:2},{page:2}].map(patch=>({...complete,pagination:{...complete.pagination,...patch}})),
  ...[...compactStrings,"attempt",...compactBooleans].map(key=>({...complete,jobs:complete.jobs.map((row,index)=>index?row:{...row,[key]:compactBooleans.includes(key)?!row[key]:key==="attempt"?row[key]+1:row[key]+"-different"})})),

@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,7 +19,7 @@ func TestCPAIncompatibleTOTPRequestDoesNotCancelPhoneOrReleaseSMS(t *testing.T) 
 			s, manager := newMonitorTestServer(t)
 			manager.SetCredentialStore(credentials.NewMemoryStore())
 			saveCPAFixture(t, s, "https://cpa.example.test")
-			job, err := manager.Submit(jobs.Spec{ID: "bps-phone", Email: "bps-phone@example.test", ImportOnly: true, Input: map[string]any{"authorizationMethod": "bps"}})
+			job, err := manager.Submit(jobs.Spec{ID: "existing-phone", Email: "existing-phone@example.test", ImportOnly: true})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -61,19 +60,19 @@ func TestCPAIncompatibleTOTPRequestDoesNotCancelPhoneOrReleaseSMS(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			body := map[string]any{"reloginAfterTotp": true, "uploadAfterTotp": true, "uploadTarget": "cpa"}
+			body := map[string]any{"reloginAfterTotp": true, "uploadAfterTotp": true, "uploadTarget": "cpa", "authorizationMethod": "unsupported"}
 			path := "/api/jobs/" + job.ID + "/setup-2fa"
 			if batch {
 				path, body["ids"] = "/api/jobs/setup-2fa-batch", []string{compatible.ID, job.ID}
 			}
 			response := frontendRequest(s, http.MethodPost, path, body, "test")
-			if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "BPS") {
-				t.Fatal("incompatible inherited authorization was not rejected", response.Code, response.Body.String())
+			if response.Code != http.StatusBadRequest {
+				t.Fatal("incompatible explicit authorization was not rejected", response.Code, response.Body.String())
 			}
 			state, _ := manager.Get(job.ID)
 			other, _ := manager.Get(compatible.ID)
 			after, err := os.ReadFile(filepath.Join(s.cfg.OutputRoot, "job-meta.json"))
-			if err != nil || string(before) != string(after) || state.Status != "phone_otp" || state.Operation != "relogin" || state.AuthorizationMethod != "bps" || other.Status != jobs.StatusImported || manager.QueuePosition(compatible.ID) != 0 {
+			if err != nil || string(before) != string(after) || state.Status != "phone_otp" || state.Operation != "relogin" || state.AuthorizationMethod != jobs.AuthorizationMethodChatGPT || other.Status != jobs.StatusImported || manager.QueuePosition(compatible.ID) != 0 {
 				t.Fatal("CPA preflight changed an existing task or partially admitted the batch", err)
 			}
 			if cancellations.Load() != 0 || provider.releases.Load() != 0 || leaseCtx.Err() != nil {

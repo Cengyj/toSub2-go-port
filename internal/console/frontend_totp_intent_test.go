@@ -15,7 +15,9 @@ find(tree,'form').props.onSubmit({preventDefault(){}});assert(submitted===1&&req
 }
 
 func TestFrontendTOTPIntentSurvivesLostResponseAndDialogRetry(t *testing.T) {
-	vm := frontendAppVM(t)
+	// This fixture supplies a verified account across explicit retries. The
+	// production command hook still owns the intent and response-loss handling.
+	vm := frontendAppCommandVM(t)
 	frontendPollingRun(t, vm, `
 var tree=prepareBatch(), handlerErrors=[];
 var recoveryJob={id:"intent",email:"intent@synthetic.invalid",status:"failed",operationStatus:"failed",canResetTotp:true,totpKnownEnabled:true};

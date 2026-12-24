@@ -1,0 +1,66 @@
+{
+  "cross": [
+    "AUTH_RUNTIME_THIRD_PARTY_NOTICES.txt",
+    "tosub2-darwin-amd64",
+    "tosub2-darwin-arm64",
+    "tosub2-linux-amd64",
+    "tosub2-linux-arm64",
+    "tosub2-windows-amd64.exe",
+    "tosub2-windows-arm64.exe"
+  ],
+  "lease": {
+    "packagePassLines": 1,
+    "topLevelPassLines": 30
+  },
+  "legacy-lease": {
+    "packagePassLines": 3,
+    "topLevelPassLines": 0
+  },
+  "maintenance-tests": {
+    "packagePassLines": 3,
+    "topLevelPassLines": 16
+  },
+  "old-lease": {
+    "packagePassLines": 3,
+    "topLevelPassLines": 0
+  },
+  "sourceHashes47to48": {
+    "docs/inventory-storage.md": [
+      "ad5a55ba69e3694260cf0aab4d97f6d22589c37929ba82b98b438c3458f3f234",
+      "a99878b27e130e656bd74995596caea862cf9b1a4dd8c6859e483b036ad58879"
+    ],
+    "internal/console/maintenance.go": [
+      "edb29d8f28ac7fe2ba6447a80fdd4bd21b1585ddd2ff89c5feaba099f5e578ed",
+      "bf4ecbea2577f1f5d44fcffe7a8d59538a60d9d86c5f795ace77bc02a73591ae"
+    ],
+    "internal/console/maintenance_test.go": [
+      "678b20227087914ade16464586b9e47374ff89e6f31596229f6b393a266d0b06",
+      "c0b302eeb1b6808f93260ddf7db024bc88a5dc629cec7a34cd5e87bbacb4a9c2"
+    ],
+    "internal/maintenance/coordinator.go": [
+      "490cad8e1681c7007d90df1c2595361de1a5999c49c7bad7f798e137e97ab5e2",
+      "b2eca32fbf54cfc3e6f3cc517d67b317114d25f752c30d112634fafabb1b07ae"
+    ],
+    "internal/maintenance/coordinator_test.go": [
+      "30ebf102a57bb91fd108dad0c2473a862bdd7a04c4ed995c7511cd94db5dd995",
+      "b8dd34e20b2dc670126515d44abbb19e5cb633913738ca32e8d90dbf67ad70f9"
+    ],
+    "internal/replenish/automatic_target.go": [
+      "6ecae65c610c87a255b26770cfb519ed0ec8812ca44743a06edeac79fcc97b5b",
+      "a06f8da12afc0da348e0400d03744c9a76143939afda04084c2aea45048f1968"
+    ],
+    "internal/replenish/scheduler_test.go": [
+      "1a5cf35284e200bd70b27f31b56a032a0ea6c7eff617bcf037398bb714a782ae",
+      "90dd0288f1b4bdd32d02a3ed46b6b719d5a4baee524508e11cdba448df7627ac"
+    ],
+    "internal/replenish/service.go": [
+      "88853a7709fd0b418cd299f9515c8cd39e43533ede7377f1d109a39b6bb38ffc",
+      "a3aa011f1cec2e1dcf97fd9f534977531ea1739e595e078b34de7723094786ff"
+    ]
+  },
+  "sourceManifestSHA256": "23363903bf5a6bc6c0453b67ac4fdc71a51ee159824c925c4872bdc2d8016a38",
+  "verify": {
+    "packagePassLines": 73,
+    "topLevelPassLines": 0
+  }
+}

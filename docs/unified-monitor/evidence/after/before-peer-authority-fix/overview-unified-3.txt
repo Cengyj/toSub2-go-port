@@ -1,0 +1,7 @@
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/console
+cpu: Apple M6
+BenchmarkUnifiedMonitorSavedRead/unified-2         	    1000	     38263 ns/op	      1135 body-B	     41762 cpu-ns/op	       166.0 cs/1k	     32125 p50-ns	     76250 p95-ns	        27.59 peak-MiB	   21276 B/op	     159 allocs/op
+PASS
+ok  	tosub2-go-port/internal/console	0.415s

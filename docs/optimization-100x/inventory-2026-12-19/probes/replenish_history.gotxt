@@ -1,0 +1,215 @@
+package replenish
+
+import (
+	"encoding/json"
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"testing"
+	"time"
+)
+
+// Synthetic on-disk journals, never an existing data root. New Service means
+// a cold process index on a primed OS cache, not a machine cold boot.
+// The optional split alternates targets without changing the row count.
+func TestAuditHistory(t *testing.T) {
+	scenarios := []string{"history.cold", "history.first", "history.last", "history.deep", "history.child", "history.miss", "history.status", "history.direct", "history.after-write", "history.append"}
+	selected, warm := false, false
+	for _, name := range scenarios {
+		if auditWant(name) {
+			selected = true
+			warm = warm || name != "history.cold" && name != "history.direct"
+		}
+	}
+	if !selected {
+		return
+	}
+	n := auditSize(t)
+	const size = 15
+	if n < size {
+		t.Fatalf("need at least %d synthetic rows", size)
+	}
+	split := os.Getenv("TOSUB2_AUDIT_HISTORY_SPLIT") == "1"
+	target := "sub2api"
+	if split {
+		target = ""
+	}
+	ctx, root := t.Context(), t.TempDir()
+	deps := Dependencies{Connection: func(string) Connection { return Connection{} }}
+	s, err := New(root, nil, deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := s.Close(ctx); err != nil {
+			t.Error(err)
+		}
+	}()
+	for _, name := range historyTargets {
+		if target != "" && target != name {
+			continue
+		}
+		if err := os.MkdirAll(s.runDir(name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const child = "audit-child-00000000"
+	const miss = "audit-mention-only"
+	// Independent per-row seed permits checking the expected page without a
+	// second O(n) in-memory table. Roll forward five minutes between runs.
+	row := func(i int) Run {
+		rnd := rand.New(rand.NewPCG(20261219, uint64(i+1)))
+		id := fmt.Sprintf("%016x%016x", rnd.Uint64(), rnd.Uint64())
+		at := time.Unix(1700000000+int64(i)*300, rnd.Int64N(999999999)+1).UTC()
+		r := Run{Schema: 1, Target: "sub2api", OperationID: id, At: at, FinishedAt: at.Add(time.Second),
+			Action: "preview", Code: "plan_ready", ConfigRevision: "123456789abcdef", PolicyRevision: 1,
+			PolicySnapshot: &RunPolicy{GroupIDs: []int{2, 3}, SourceScope: SourceAll, CountEnabled: true, TargetCount: 10,
+				ThresholdPercent: 30, IntervalMinutes: 5, RoundLimit: 5, TotalLimit: 100, CooldownMinutes: 5, CleanupLimit: 5}}
+		if split && i%2 == 1 {
+			r.Target = "cpa"
+			r.PolicySnapshot.GroupIDs = nil
+		}
+		if i%97 == 0 {
+			owner := fmt.Sprintf("audit-child-%08d", i)
+			r.Action, r.Code, r.Planned, r.Dispatched, r.Accepted = "execute", "satisfied", 1, 1, 1
+			r.Claims = []ClaimRef{{ID: "synthetic-item", OperationID: owner, Generation: 1}}
+			r.Results = []UploadResult{{ID: "synthetic-item", OperationID: owner, State: "verified", Code: "verified", Outcome: "saved"}}
+		}
+		if i == 1 {
+			r.ReceiptChecks = []ReceiptCheck{{ID: "synthetic-item", OperationID: miss, ObservedAt: at}}
+		}
+		return r
+	}
+	var fixtureBytes int64
+	for i := range n {
+		r := row(i)
+		raw, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(s.runPath(r.Target, r.OperationID), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		fixtureBytes += int64(len(raw))
+	}
+	latest := row(n - 1)
+	if err := commit(ctx, s.path(latest.Target, "last"), latest); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("synthetic history rows=%d split=%t journal_bytes=%d seed=20261219", n, split, fixtureBytes)
+
+	expected := func(count, page int) []Run {
+		first := count - 1 - (page-1)*size
+		rows := make([]Run, min(size, first+1))
+		for j := range rows {
+			rows[j] = row(first - j)
+		}
+		return rows
+	}
+	// No extra oracle sorting, hashing, or fixture generation in the timed path. Validate IDs,
+	// timestamps, ownership, target, outcome and the field changed by writes.
+	check := func(got, want *Run) {
+		if got.OperationID != want.OperationID || got.Target != want.Target || got.Schema != 1 ||
+			got.Action != want.Action || got.Code != want.Code || !got.At.Equal(want.At) ||
+			!got.FinishedAt.Equal(want.FinishedAt) || got.Planned != want.Planned || got.Accepted != want.Accepted ||
+			got.PolicySnapshot == nil || got.PolicySnapshot.TargetCount != 10 ||
+			len(got.Claims) != len(want.Claims) || len(got.Results) != len(want.Results) ||
+			len(want.Claims) > 0 && (got.Claims[0] != want.Claims[0] || got.Results[0] != want.Results[0]) {
+			t.Fatalf("unexpected synthetic history row for %s", want.OperationID)
+		}
+	}
+	read := func(service *Service, scope, id string, page, count int, want []Run) {
+		got, total, err := service.RunsContext(ctx, scope, id, page, size)
+		if err != nil || total != count || got == nil || len(got) != len(want) {
+			t.Fatalf("history scope=%q page=%d rows=%d/%d total=%d/%d err=%v", scope, page, len(got), len(want), total, count, err)
+		}
+		for j := range want {
+			check(&got[j], &want[j])
+		}
+	}
+	first := expected(n, 1)
+	if auditWant("history.cold") {
+		auditMeasure(t, "history.cold", n, func(int) int64 {
+			fresh, err := New(root, nil, deps)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if err := fresh.Close(ctx); err != nil {
+					t.Error(err)
+				}
+			}()
+			read(fresh, target, "", 1, n, first)
+			return 0
+		})
+	}
+	if warm {
+		read(s, target, "", 1, n, first)
+	}
+	lastPage, deepPage := (n+size-1)/size, 1+n/2/size
+	for _, q := range []struct {
+		name, scope, id string
+		page, total     int
+		want            []Run
+	}{
+		{"history.first", target, "", 1, n, first},
+		{"history.last", target, "", lastPage, n, expected(n, lastPage)},
+		{"history.deep", target, "", deepPage, n, expected(n, deepPage)},
+		{"history.child", target, child, 1, 1, []Run{row(0)}},
+		{"history.miss", target, miss, 1, 0, []Run{}},
+		{"history.direct", latest.Target, latest.OperationID, 1, 1, []Run{latest}},
+	} {
+		if !auditWant(q.name) {
+			continue
+		}
+		auditMeasure(t, q.name, n, func(int) int64 {
+			read(s, q.scope, q.id, q.page, q.total, q.want)
+			return 0
+		})
+	}
+	if auditWant("history.status") {
+		auditMeasure(t, "history.status", n, func(int) int64 {
+			got, err := s.StatusContext(ctx, latest.Target)
+			if err != nil || got.Running || got.LastRun == nil {
+				t.Fatalf("history status err=%v", err)
+			}
+			check(got.LastRun, &latest)
+			return 0
+		})
+	}
+	// Both write scenarios include normal serialization, private publication,
+	// durability and the first full local page read after that publication.
+	write := func(r Run) {
+		if err := commit(ctx, s.runPath(r.Target, r.OperationID), r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if auditWant("history.after-write") {
+		auditMeasure(t, "history.after-write", n, func(i int) int64 {
+			first[0].Planned = i + 2
+			write(first[0])
+			read(s, target, "", 1, n, first)
+			return 0
+		})
+		if auditWant("history.append") {
+			first[0] = latest
+			write(latest)
+			read(s, target, "", 1, n, first)
+		}
+	}
+	if auditWant("history.append") {
+		// Precompute just the newly appended records and the previous head.
+		samples := auditSamples(t)
+		heads := make([]Run, samples+size)
+		copy(heads[samples:], first)
+		for i := range samples {
+			heads[samples-i-1] = row(n + i)
+		}
+		auditMeasure(t, "history.append", n, func(i int) int64 {
+			pos := samples - i - 1
+			write(heads[pos])
+			read(s, target, "", 1, n+i+1, heads[pos:pos+size])
+			return 0
+		})
+	}
+}

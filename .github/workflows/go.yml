@@ -43,8 +43,7 @@ jobs:
         env:
           CGO_ENABLED: '0'
         run: go build ./cmd/tosub2
-      # Native Windows DPAPI tests run with the ordinary suite above.
-      # An unlocked macOS login Keychain is tested explicitly on a user host.
+      # Native Windows checks cover private files and process cleanup.
       - name: Native Windows credentials and process cleanup
         if: runner.os == 'Windows'
         shell: pwsh

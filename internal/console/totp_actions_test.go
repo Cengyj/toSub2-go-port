@@ -41,7 +41,7 @@ func TestTOTPActionAPIRejectsNonBooleanOptionsBeforeMutation(t *testing.T) {
 		if batch {
 			mode = "batch"
 		}
-		for _, field := range []string{"resetTotp", "logoutAllDevicesAfterTotp", "reloginAfterTotp", "uploadAfterTotp"} {
+		for _, field := range []string{"resetTotp", "logoutAllDevicesAfterTotp", "reloginAfterTotp", "uploadAfterTotp", "requirePasswordLogin"} {
 			for _, value := range invalid {
 				t.Run(mode+"/"+field+"/"+value.name, func(t *testing.T) {
 					s, m := newMonitorTestServer(t)

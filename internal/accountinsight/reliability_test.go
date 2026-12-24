@@ -35,7 +35,7 @@ func reliabilityRefresh(t *testing.T, s *Service) {
 	}
 }
 
-func TestInsightReliabilityComponentCooldownLeavesBPSFresh(t *testing.T) {
+func TestInsightReliabilityComponentCooldownLeavesSubscriptionFresh(t *testing.T) {
 	s, f := newFixture(t)
 	clock := newReliabilityClock(s)
 	baseAcquire := s.provider.Acquire
@@ -48,8 +48,7 @@ func TestInsightReliabilityComponentCooldownLeavesBPSFresh(t *testing.T) {
 		}
 		lease.Query = func(_ context.Context, opts protocol.InsightsOptions) protocol.InsightResult {
 			options <- opts
-			yes := true
-			result := protocol.InsightResult{BPS: &protocol.InsightBPS{Source: "bps_access", ObservedAt: clock.now(), Allowed: &yes}, AttemptedComponents: []string{"bps"}}
+			result := protocol.InsightResult{Subscription: &protocol.InsightSubscription{Source: "subscription", ObservedAt: clock.now(), IdentityVerified: true}, AttemptedComponents: []string{"subscription"}}
 			if rounds.Add(1) == 1 {
 				result.AttemptedComponents = append(result.AttemptedComponents, "usage")
 				result.Errors = []protocol.InsightError{{Component: "usage", Code: "unsupported_authorization", Message: "当前授权不支持额度查询"}}
@@ -71,11 +70,11 @@ func TestInsightReliabilityComponentCooldownLeavesBPSFresh(t *testing.T) {
 	waitFor(t, func() bool { return rounds.Load() == 2 && s.Status().Active == 0 })
 	second, _ := s.Snapshot("synthetic")
 	opts := <-options
-	if !slices.Contains(opts.SkipComponents, "usage") || slices.Contains(opts.SkipComponents, "bps") {
-		t.Fatalf("component cooldown blocked a healthy BPS source: %+v", opts)
+	if !slices.Contains(opts.SkipComponents, "usage") || slices.Contains(opts.SkipComponents, "subscription") {
+		t.Fatalf("component cooldown blocked a healthy subscription source: %+v", opts)
 	}
-	if f.calls.Load() != 2 || second.BPS == nil || !second.BPS.ObservedAt.Equal(clock.now()) || !second.BPS.ObservedAt.After(first.BPS.ObservedAt) {
-		t.Fatalf("BPS was not independently refreshed: %+v", second)
+	if f.calls.Load() != 2 || second.Subscription == nil || !second.Subscription.ObservedAt.Equal(clock.now()) || !second.Subscription.ObservedAt.After(first.Subscription.ObservedAt) {
+		t.Fatalf("subscription was not independently refreshed: %+v", second)
 	}
 	if state := second.Components["usage"]; state.NextAllowedAt == nil || !state.NextAllowedAt.Equal(*usageState.NextAllowedAt) || state.ConsecutiveFailures != usageState.ConsecutiveFailures {
 		t.Fatal("skipped quota component extended or cleared its existing cooldown")
@@ -195,7 +194,7 @@ func TestInsightReliabilityAutoCancelDoesNotImmediatelyRequeue(t *testing.T) {
 			enable(t, s, false)
 			finished := clock.now().Add(-16 * time.Minute)
 			s.mu.Lock()
-			s.snapshots["synthetic"] = storedSnapshot{SchemaVersion: 1, AccountRevision: "one", Snapshot: Snapshot{ID: "synthetic", AuthorizationMethod: "bps", LastAttempt: Attempt{Status: "success", FinishedAt: &finished}}}
+			s.snapshots["synthetic"] = storedSnapshot{SchemaVersion: 1, AccountRevision: "one", Snapshot: Snapshot{ID: "synthetic", AuthorizationMethod: "chatgpt", LastAttempt: Attempt{Status: "success", FinishedAt: &finished}}}
 			if queued {
 				s.nextAdmission = clock.now().Add(time.Hour)
 			}

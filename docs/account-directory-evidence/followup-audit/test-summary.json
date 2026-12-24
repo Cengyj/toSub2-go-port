@@ -1,0 +1,41 @@
+{
+  "existingTargetedBackendTestAndSubtestResults": {
+    "pass": 155
+  },
+  "packages": [
+    {
+      "package": "tosub2-go-port/internal/inventory",
+      "result": "pass",
+      "elapsed": 2.763
+    },
+    {
+      "package": "tosub2-go-port/internal/jobs",
+      "result": "pass",
+      "elapsed": 1.5939999999999999
+    },
+    {
+      "package": "tosub2-go-port/internal/replenish",
+      "result": "pass",
+      "elapsed": 1.046
+    },
+    {
+      "package": "tosub2-go-port/internal/application",
+      "result": "pass",
+      "elapsed": 2.848
+    },
+    {
+      "package": "tosub2-go-port/internal/console",
+      "result": "pass",
+      "elapsed": 9.987
+    },
+    {
+      "package": "tosub2-go-port/cmd/tosub2",
+      "result": "pass",
+      "elapsed": 1.413
+    }
+  ],
+  "newPlanProjectionCounterexample": "Confirmed defect; desired-contract assertion intentionally fails (exit 1).",
+  "browser": "First run page reported ok but Chrome output drain timed out; unchanged rerun passed, package 10.353 s.",
+  "noProductChanges": true,
+  "noDeployment": true
+}

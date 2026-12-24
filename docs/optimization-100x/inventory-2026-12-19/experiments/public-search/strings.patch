@@ -1,0 +1,55 @@
+--- a/measure.py
++++ b/measure.py
+@@ -26,10 +26,10 @@
+     src = (pkg/'list.go').read_text()
+     trial = src[src.index('func (r *Repository) List('):src.index('func compareRows(')]
+     trial = once(trial, 'Repository) List(', 'Repository) listSearchTrial(')
+-    trial = once(trial, 'var scratch []byte', 'matchHex := !cross && searchTrialHex(match)\n\tvar scratch []byte')
+-    trial = once(trial, 'matchesSearch(i, match, cross, &scratch)', 'matchesSearchTrial(i, match, cross, &scratch, true, matchHex)')
++    trial = once(trial, 'var scratch []byte', 'idTerm := searchTrialTerm(match)\n\tvar scratch []byte')
++    trial = once(trial, 'matchesSearch(i, match, cross, &scratch)', 'matchesSearchTrial(i, match, cross, &scratch, true, idTerm)')
+     trial = once(trial, 'func matchesSearch(i *Item, match []byte, cross bool, scratch *[]byte)',
+-                 'func matchesSearchTrial(i *Item, match []byte, cross bool, scratch *[]byte, canonicalID, matchHex bool)')
++                 'func matchesSearchTrial(i *Item, match []byte, cross bool, scratch *[]byte, canonicalID bool, idTerm string)')
+     marker = '\t\tif !cross {\n\t\t\tbuf = buf[:0]\n'
+     trial = once(trial, marker, marker + (HERE/'shortcut.gotxt').read_text())
+     tests = (pkg/'list_order_test.go').read_text()
+@@ -37,7 +37,7 @@
+     parity = once(once(parity, PARITY, PARITY+'Trial'), 'r.List(ctx, q)', 'r.listSearchTrial(ctx, q)')
+     buffer = tests[tests.index('func '+BUFFER):]
+     buffer = once(buffer, 'matchesSearch(&item, []byte(term), strings.Contains(term, " "), &scratch)',
+-                  'matchesSearchTrial(&item, []byte(term), strings.Contains(term, " "), &scratch, validID(item.ID), searchTrialHex([]byte(term)))')
++                  'matchesSearchTrial(&item, []byte(term), strings.Contains(term, " "), &scratch, validID(item.ID), searchTrialTerm([]byte(term)))')
+     canonical = once(buffer, ' ID: field(),', ' ID: fmt.Sprintf("%064x", n),')
+     canonical = once(canonical, '"k", "absent"', '"k", "absent", item.ID, item.ID[54:], "a", "1", item.ID+"a"')
+     shared = once((probes/'shared.gotxt').read_text(), 'package audit', 'package inventory')
+--- a/matcher.gotxt
++++ b/matcher.gotxt
+@@ -1,14 +1,14 @@
+ // List sees only canonical IDs checked by the repository's projection.
+-func searchTrialHex(match []byte) bool {
++func searchTrialTerm(match []byte) string {
+ 	if len(match) > 64 {
+-		return false
++		return ""
+ 	}
+ 	for _, c := range match {
+ 		if !(c >= 'a' && c <= 'f' || c >= '0' && c <= '9') {
+-			return false
++			return ""
+ 		}
+ 	}
+-	return true
++	return string(match)
+ }
+ 
+ func searchTrialASCII(s string) bool {
+--- a/shortcut.gotxt
++++ b/shortcut.gotxt
+@@ -1,5 +1,5 @@
+ 			if n == 1 && canonicalID {
+-				if matchHex && bytes.Contains([]byte(field), match) {
++				if idTerm != "" && strings.Contains(field, idTerm) {
+ 					*scratch = buf
+ 					return true
+ 				}

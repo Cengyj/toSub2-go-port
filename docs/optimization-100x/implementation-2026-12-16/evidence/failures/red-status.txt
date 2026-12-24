@@ -1,0 +1,7 @@
+--- FAIL: TestRunHistoryStatusReadsJournalBehindHint (0.06s)
+    run_status_test.go:23: a stale hint was returned instead of the committed run: <nil>
+    run_status_test.go:30: a hint hid a damaged journal: <nil>
+    run_status_test.go:36: a hint invented a missing completion: <nil>
+FAIL
+FAIL	tosub2-go-port/internal/replenish	0.461s
+FAIL

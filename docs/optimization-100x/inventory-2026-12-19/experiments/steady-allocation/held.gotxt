@@ -1,0 +1,116 @@
+package privatefile
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// Hold each walker inside its first callback. Sample the whole process at
+// fixed barriers with identical goroutines, file handles and input files.
+func TestHeldVersionBuffers(t *testing.T) {
+	n, err := strconv.Atoi(os.Getenv("HELD_COUNT"))
+	if err != nil || (n != 1 && n != 4 && n != 16 && n != 64) {
+		t.Fatal("invalid count")
+	}
+	dir := t.TempDir()
+	leaf := strings.Repeat("b", 64) + ".json"
+	if err := os.WriteFile(filepath.Join(dir, leaf), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sample := func(stage string) {
+		runtime.GC()
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		msg, err := json.Marshal(map[string]any{
+			"stage": stage, "n": n, "heap_alloc": m.HeapAlloc, "heap_in_use": m.HeapInuse, "stack_in_use": m.StackInuse,
+			"stack_sys": m.StackSys, "heap_sys": m.HeapSys, "released": m.HeapReleased,
+			"total_alloc": m.TotalAlloc, "procs": runtime.GOMAXPROCS(0), "goroutines": runtime.NumGoroutine(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Printf("HELD %s\n", msg)
+		var b [1]byte
+		if _, err := io.ReadFull(os.Stdin, b[:]); err != nil || b[0] != '!' {
+			t.Fatal("missing barrier")
+		}
+	}
+	files := make([]*os.File, n)
+	for i := range files {
+		files[i], err = os.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer files[i].Close()
+	}
+	ready, held := make(chan struct{}, n), make(chan struct{}, n)
+	start, release := make(chan struct{}), make(chan struct{})
+	result := make(chan error, n)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	for _, f := range files {
+		wg.Go(func() {
+			ready <- struct{}{}
+			select {
+			case <-start:
+			case <-ctx.Done():
+				return
+			}
+			calls := 0
+			e := WalkVersions(ctx, f, func(name []byte, version BulkVersion) error {
+				calls++
+				if calls != 1 || string(name) != leaf || version.Size != 2 {
+					return fmt.Errorf("unexpected leaf")
+				}
+				held <- struct{}{}
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				if string(name) != leaf {
+					return fmt.Errorf("leaf changed in callback")
+				}
+				return nil
+			})
+			if e == nil && calls != 1 {
+				e = fmt.Errorf("incomplete walk")
+			}
+			result <- e
+		})
+	}
+	for range n {
+		<-ready
+	}
+	sample("ready")
+	close(start)
+	for range n {
+		select {
+		case <-held:
+		case e := <-result:
+			t.Fatalf("early return %v", e)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	sample("held")
+	close(release)
+	wg.Wait()
+	for range n {
+		if e := <-result; e != nil {
+			t.Fatal(e)
+		}
+	}
+	sample("released")
+}

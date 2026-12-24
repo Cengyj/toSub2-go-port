@@ -32,6 +32,12 @@ func TestInventoryUsesSavedSub2UploadSettingsAfterRestart(t *testing.T) {
 				switch r.Method + " " + r.URL.Path {
 				case "GET /api/v1/admin/accounts":
 					writeScopedList(w)
+				case "GET /api/v1/admin/accounts/12":
+					// The saved account exists in scope while the synthetic list
+					// has not caught up. Reconciliation must still wait.
+					_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{
+						"id": 12, "platform": "openai", "type": "oauth", "status": "active", "group_ids": []int{7, 19},
+					}})
 				case "POST " + scopedImportEndpoint:
 					writes.Add(1)
 					var payload struct {
@@ -92,10 +98,10 @@ func TestInventoryUsesSavedSub2UploadSettingsAfterRestart(t *testing.T) {
 			}
 			p := status.Policy
 			p.Enabled, p.ConfigRevision = true, status.Connection.Revision
-			resp = frontendRequest(restarted, http.MethodPut, path+"/policy", p, "test")
-			if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &p) != nil {
-				t.Fatalf("policy save status %d", resp.Code)
-			}
+			body := unifiedPoolPolicyBody(t, restarted, "inventory", "sub2api")
+			body["inventoryPolicy"] = p
+			applyUnifiedPool(t, restarted, body)
+			p = restarted.poolMonitor.InventoryPolicies["sub2api"]
 			selected := []inventory.Selection{{ID: item.ID, Revision: item.Revision}}
 			input := map[string]any{"operationId": "service-options-" + action, "policyRevision": p.Revision, "configRevision": p.ConfigRevision}
 			if action == "manual-upload" {
@@ -112,11 +118,13 @@ func TestInventoryUsesSavedSub2UploadSettingsAfterRestart(t *testing.T) {
 				t.Fatalf("inventory action status %d", resp.Code)
 			}
 			if action != "preview" {
-				wantCode := "verification_pending"
+				// The confirmed upload fills one slot. The remaining current
+				// deficit ends because this fixture has no independent stock.
+				wantCode := "inventory_empty"
 				if action == "manual-upload" {
 					wantCode = "manual_upload_complete"
 				}
-				if writes.Load() != 1 || run.Accepted != 1 || run.Code != wantCode {
+				if writes.Load() != 1 || run.Accepted != 1 || run.Code != wantCode || action == "execute" && run.Pending != 0 {
 					t.Fatalf("receipts %d, writes %d, outcome %s", run.Accepted, writes.Load(), run.Code)
 				}
 			} else if writes.Load() != 0 || len(run.Claims) != 0 || run.Planned != 1 || run.Code != "inventory_limited" {
@@ -260,6 +268,12 @@ func TestInventoryFollowsSavedSub2ConnectionWithoutPolicyRebind(t *testing.T) {
 				switch r.Method + " " + r.URL.Path {
 				case "GET /api/v1/admin/accounts":
 					writeScopedList(w)
+				case "GET /api/v1/admin/accounts/83":
+					// The saved account exists in scope while the synthetic list
+					// has not caught up. Reconciliation must still wait.
+					_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{
+						"id": 83, "platform": "openai", "type": "oauth", "status": "active", "group_ids": []int{7, 19},
+					}})
 				case "POST " + scopedImportEndpoint:
 					writes.Add(1)
 					var payload struct {
@@ -367,7 +381,7 @@ func TestInventoryFollowsSavedSub2ConnectionWithoutPolicyRebind(t *testing.T) {
 				if writes.Load() != 0 || run.Planned != 1 || run.Code != "plan_ready" || len(run.Claims) != 0 {
 					t.Fatalf("preview changed inventory or lost its plan: code %s, writes %d", run.Code, writes.Load())
 				}
-			} else if writes.Load() != 1 || run.Accepted != 1 || (action == "execute" && run.Code != "verification_pending") || (action == "manual-upload" && run.Code != "manual_upload_complete") {
+			} else if writes.Load() != 1 || run.Accepted != 1 || (action == "execute" && (run.Code != "count_satisfied_pending_visibility" || run.Pending != 0)) || (action == "manual-upload" && run.Code != "manual_upload_complete") {
 				t.Fatalf("current service connection did not receive one upload: code %s, writes %d", run.Code, writes.Load())
 			}
 			if action != "manual-upload" && (run.PolicySnapshot == nil || !slices.Equal(run.PolicySnapshot.GroupIDs, []int{7, 19})) {

@@ -20,6 +20,9 @@ func (s *Server) subscriptionRefreshUnavailable(j *jobs.Job) string {
 	if j == nil || !j.ResultSaved {
 		return "尚无可用的已保存授权，不能查询套餐；不会自动登录"
 	}
+	if _, err := jobs.NormalizeAuthorizationMethod(j.AuthorizationMethod); err != nil {
+		return err.Error()
+	}
 	if j.TOTPRecoveryPending || j.TOTPCredentialInvalidated {
 		return "2FA 尚未完成，套餐查询保持暂停"
 	}

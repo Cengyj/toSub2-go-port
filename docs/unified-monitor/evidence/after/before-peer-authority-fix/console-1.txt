@@ -1,0 +1,17 @@
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/console
+cpu: Apple M6
+BenchmarkMonitorLocalRead/0/sub2api/monitor-2         	     100	      5478 ns/op	       342.0 body-B	      5400 cpu-ns/op	       130.0 cs/1k	      3917 p50-ns	     12125 p95-ns	        25.55 peak-MiB	    9787 B/op	      84 allocs/op
+BenchmarkMonitorLocalRead/0/pool-monitor-2            	     100	     29065 ns/op	      1131 body-B	     29270 cpu-ns/op	        50.00 cs/1k	     25834 p50-ns	     40333 p95-ns	        26.16 peak-MiB	   18248 B/op	     164 allocs/op
+BenchmarkMonitorLocalRead/1000/sub2api/monitor-2      	     100	      6538 ns/op	       342.0 body-B	      6890 cpu-ns/op	        50.00 cs/1k	      7166 p50-ns	      9083 p95-ns	        26.80 peak-MiB	    9787 B/op	      84 allocs/op
+BenchmarkMonitorLocalRead/1000/pool-monitor-2         	     100	     49260 ns/op	      1131 body-B	     49360 cpu-ns/op	       100.0 cs/1k	     50250 p50-ns	     62458 p95-ns	        27.00 peak-MiB	   18283 B/op	     164 allocs/op
+BenchmarkMonitorLocalRead/10000/sub2api/monitor-2     	     100	      7362 ns/op	       342.0 body-B	      7570 cpu-ns/op	        30.00 cs/1k	      7000 p50-ns	      8500 p95-ns	        29.58 peak-MiB	    9784 B/op	      84 allocs/op
+BenchmarkMonitorLocalRead/10000/pool-monitor-2        	     100	     55253 ns/op	      1131 body-B	     56130 cpu-ns/op	       200.0 cs/1k	     50958 p50-ns	     78125 p95-ns	        29.73 peak-MiB	   18328 B/op	     164 allocs/op
+BenchmarkMonitorLocalRead/50000/sub2api/monitor-2     	     100	      5515 ns/op	       342.0 body-B	      5730 cpu-ns/op	        30.00 cs/1k	      5125 p50-ns	      6000 p95-ns	        40.31 peak-MiB	    9800 B/op	      84 allocs/op
+BenchmarkMonitorLocalRead/50000/pool-monitor-2        	     100	     32757 ns/op	      1131 body-B	     33740 cpu-ns/op	        60.00 cs/1k	     32042 p50-ns	     37750 p95-ns	        40.36 peak-MiB	   18299 B/op	     164 allocs/op
+BenchmarkMonitorSavedRead-2                           	     100	    121874 ns/op	      1132 body-B	    126390 cpu-ns/op	       380.0 cs/1k	    111542 p50-ns	    141708 p95-ns	        40.72 peak-MiB	   21288 B/op	     195 allocs/op
+BenchmarkMonitorHistoryRead/full-2                    	     100	    424885 ns/op	      4599 body-B	    453450 cpu-ns/op	      1340 cs/1k	    404500 p50-ns	    539667 p95-ns	        41.31 peak-MiB	  176640 B/op	     540 allocs/op
+BenchmarkMonitorHistoryRead/summary-2                 	     100	    421082 ns/op	      1536 body-B	    446370 cpu-ns/op	      1270 cs/1k	    406875 p50-ns	    519500 p95-ns	        41.50 peak-MiB	  170949 B/op	     528 allocs/op
+PASS
+ok  	tosub2-go-port/internal/console	1.196s

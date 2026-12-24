@@ -1,0 +1,4 @@
+    lifecycle_privacy_test.go:33: lifecycle diagnostics included a private value
+--- FAIL: TestConsoleLifecycleDoesNotLogPrivateRoot (0.03s)
+    shutdown_admitted_test.go:41: the closing checkpoint hid an admitted write failure 2 <nil>
+--- FAIL: TestShutdownPreservesFailureWhileWaitingForManagerLock (0.02s)

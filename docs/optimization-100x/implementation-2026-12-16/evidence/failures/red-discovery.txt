@@ -1,0 +1,8 @@
+--- FAIL: TestPublicAccountsSummaryDoesNotHideFailedDiscoveryDuringThrottle (0.03s)
+    account_summary_test.go:123: failed discovery was reported as a current account count
+    account_summary_test.go:123: failed discovery was reported as a current account count
+--- FAIL: TestFrontendAccountPollingKeepsDiscoveryWarningSeparateFromConnection (0.02s)
+    frontend_account_summary_test.go:123: Error: usable rows and incomplete discovery were conflated at assert (<eval>:38:52(6))
+FAIL
+FAIL	tosub2-go-port/internal/console	0.536s
+FAIL

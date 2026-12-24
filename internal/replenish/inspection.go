@@ -2,26 +2,39 @@ package replenish
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"iter"
 	"maps"
 	"os"
 	"time"
+	"unicode/utf8"
 
+	"tosub2-go-port/internal/authmaterial"
 	"tosub2-go-port/internal/inventory"
 	remote "tosub2-go-port/internal/inventoryremote"
+	"tosub2-go-port/internal/privatefile"
 )
 
 // Inspection evidence is separate from eligibility, item revisions and the
 // per-grant journal. One target run holds the OS lease across the update.
 type inspectionEntry struct {
 	inventory.AutoInspection
-	Instance    string    `json:"instance"`
-	OperationID string    `json:"operationId"`
-	Binding     string    `json:"binding,omitempty"`
-	RemoteID    string    `json:"remoteId"`
-	Generation  int64     `json:"generation"`
-	ProblemOpen bool      `json:"problemOpen,omitempty"`
+	Instance    string `json:"instance"`
+	OperationID string `json:"operationId"`
+	Binding     string `json:"binding,omitempty"`
+	RemoteID    string `json:"remoteId"`
+	Generation  int64  `json:"generation"`
+	ProblemOpen bool   `json:"problemOpen,omitempty"`
+	// FirstSeenAt records a complete listing independently of scheduled
+	// health inspection. An old scheduled observation also proves presence.
+	FirstSeenAt time.Time `json:"firstSeenAt,omitzero"`
 	EvidenceAt  time.Time `json:"evidenceAt,omitzero"`
+	// Preserve visibility fields written by earlier releases when updating
+	// this index. Current Sub2API admission uses the current listing.
+	OutsideScopeAt time.Time `json:"outsideScopeAt,omitzero"`
+	ScopeRevision  string    `json:"scopeRevision,omitempty"`
+	SourceScope    string    `json:"sourceScope,omitempty"`
 }
 
 func (e inspectionEntry) matches(i inventory.Item) bool {
@@ -35,9 +48,80 @@ type inspectionIndex struct {
 	Items  map[string]inspectionEntry `json:"items"`
 }
 
+// The index spans multiple observations and can contain more than 100,000
+// uploads. Bound the typed map as well as the expanded JSON. Only newly
+// supported oversized files use this limit. Never drop earlier bindings.
+const maxPackedInspections = 1 << 19
+
+func decodeInspections(data []byte, dst *inspectionIndex) error {
+	plain, err := unpackMetadata(data, packedInspectionSchema)
+	if err != nil || dst == nil {
+		return ErrStorage
+	}
+	if len(plain) <= maxMetadataSize {
+		return authmaterial.DecodeMetadata(plain, dst)
+	}
+	var index inspectionIndex
+	var count int
+	prepare := func(n int) {
+		count = n
+		if n > 0 {
+			index.Items = make(map[string]inspectionEntry, n)
+		}
+	}
+	if authmaterial.DecodeMetadataCollection(plain, &index, []string{"items"}, maxPackedInspections, prepare) != nil ||
+		len(index.Items) != count {
+		return ErrStorage
+	}
+	*dst = index
+	return nil
+}
+
+// Early indexes kept only the latest inspection for an item. New entries
+// are keyed by both item and upload so observing a retry cannot erase proof
+// that an earlier account reached the listing.
+func (idx inspectionIndex) lookup(i inventory.Item) inspectionEntry {
+	for _, key := range []string{i.ID + "/" + i.OperationID, i.ID} {
+		if entry := idx.Items[key]; entry.matches(i) {
+			return entry
+		}
+	}
+	return inspectionEntry{}
+}
+
+// These bindings no longer have a live material operation to transition.
+// Count and observation can still use their independent delivery evidence.
+func detachedUploads(i inventory.Item, target, instance string) iter.Seq[inventory.Item] {
+	return func(yield func(inventory.Item) bool) {
+		var filename string
+		var seenFile bool
+		for owner := range uploadBindings(i, target, instance) {
+			if target == "cpa" && filename == "" {
+				filename = authmaterial.EmailFilename(i.Email)
+			}
+			if filename != "" && owner.RemoteID == filename {
+				// Unanswered reuploads can have several possible bindings, but
+				// only the newest such operation can reserve this physical file.
+				if seenFile {
+					continue
+				}
+				seenFile = true
+			}
+			if owner.OperationID == i.OperationID && i.RemovalRequestedAt.IsZero() && i.State != "save_pending" && i.State != "quarantined" {
+				continue
+			}
+			if !yield(owner) {
+				return
+			}
+		}
+	}
+}
+
 type cachedInspections struct {
-	info os.FileInfo
-	data inspectionIndex
+	version privatefile.Version
+	data    inspectionIndex
+	// Unversioned writer hints never authorize a stat-only cache hit.
+	digest [sha256.Size]byte
 }
 
 // Each published map is immutable. File identity lets another local process
@@ -51,18 +135,35 @@ func (s *Service) inspectionIndex(target string) (inspectionIndex, error) {
 	if err != nil || !info.Mode().IsRegular() {
 		return inspectionIndex{}, ErrStorage
 	}
+	version := privatefile.VersionOf(info)
+	var cached cachedInspections
 	if value, ok := s.inspections.Load(target); ok {
-		cached := value.(cachedInspections)
-		if os.SameFile(info, cached.info) && info.Mode() == cached.info.Mode() && info.Size() == cached.info.Size() && info.ModTime().Equal(cached.info.ModTime()) {
+		cached = value.(cachedInspections)
+		if cached.version.Matches(version) {
 			return cached.data, nil
 		}
 	}
-	var index inspectionIndex
-	opened, err := readWithInfo(path, &index)
-	if err != nil || index.Schema != 1 || index.Target != target || index.Items == nil {
+	data, opened, err := readMetadataFile(path, os.Open)
+	if err != nil {
 		return inspectionIndex{}, ErrStorage
 	}
-	s.inspections.Store(target, cachedInspections{opened, index})
+	// A content match is useful only when the checked file is itself
+	// versionable. Coarse or unsupported filesystems always decode on read.
+	verified := version.Matches(privatefile.VersionOf(opened))
+	var index inspectionIndex
+	if verified && cached.version.Inode == 0 && cached.data.Items != nil && sha256.Sum256(data) == cached.digest {
+		index = cached.data
+	} else if decodeInspections(data, &index) != nil {
+		return inspectionIndex{}, ErrStorage
+	}
+	if index.Schema != 1 || index.Target != target || index.Items == nil {
+		return inspectionIndex{}, ErrStorage
+	}
+	if verified {
+		s.inspections.Store(target, cachedInspections{version: version, data: index})
+	} else if cached.data.Items != nil {
+		s.inspections.Delete(target)
+	}
 	return index, nil
 }
 
@@ -88,7 +189,7 @@ func (s *Service) AnnotateAutoInspections(ctx context.Context, items []inventory
 		}
 		if index.Items == nil {
 			i.AutoInspection = &inventory.AutoInspection{State: "unavailable", Reason: "inspection_read_failed"}
-		} else if entry, found := index.Items[i.ID]; found && entry.matches(*i) {
+		} else if entry := index.lookup(*i); !entry.ObservedAt.IsZero() {
 			i.AutoInspection = &entry.AutoInspection
 		}
 	}
@@ -122,27 +223,14 @@ func indexRemoteRecords(records []remote.Record) remoteRecordIndex {
 	return idx
 }
 
-func (idx remoteRecordIndex) matchBinding(i inventory.Item) *remote.Record {
+// CPA exposes the grant identity. A redacted Sub2API listing confirms only
+// the original operation marker and remote ID. Both require a unique row.
+func (idx remoteRecordIndex) matchUpload(i inventory.Item, redacted bool) *remote.Record {
 	row := idx.byBinding[i.Binding]
-	if row == nil || !bound(i, *row) || idx.byID[row.RemoteID] != row {
+	if row == nil || idx.byID[row.RemoteID] != row || i.RemoteID != "" && row.RemoteID != i.RemoteID {
 		return nil
 	}
-	return row
-}
-
-func (idx remoteRecordIndex) matchInspection(i inventory.Item) *remote.Record {
-	var row *remote.Record
-	if i.Binding != "" {
-		row = idx.matchBinding(i)
-	} else if i.State == "existing" {
-		// A pre-existing identity has no upload marker. Its known remote ID
-		// and full identity can support a read-only inspection.
-		row = idx.byID[i.RemoteID]
-		if row == nil || !identity(i, *row) {
-			return nil
-		}
-	}
-	if row == nil || !row.InScope {
+	if !redacted && !identity(i, *row) {
 		return nil
 	}
 	return row
@@ -177,34 +265,48 @@ func (e *inspectionEntry) observe(r *remote.Record, inspectedAt, now time.Time) 
 	e.ProblemOpen, e.EvidenceAt = problem, r.ObservedAt
 }
 
-func (s *Service) recordAutoInspections(ctx context.Context, target string, c Connection, items []inventory.Item, o Summary) error {
+func (s *Service) recordInspections(ctx context.Context, target string, c Connection, items []inventory.Item, o Summary, scheduled bool) error {
 	now := time.Now()
 	if !o.Complete || !freshHealth(o.At, now) || len(items) == 0 {
 		return nil
 	}
+	// Neither a first listing nor a health result can be recorded when
+	// there are no remote rows to match, even for detached bindings.
+	if len(o.Records) == 0 {
+		return ctx.Err()
+	}
 	records := indexRemoteRecords(o.Records)
 	var index inspectionIndex
 	var updated map[string]inspectionEntry
-	for _, i := range items {
+	// New bindings can carry strings that have not been through JSON.
+	existingOnly := true
+	record := func(i inventory.Item, scheduled bool) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if i.Target != target || i.Instance != c.BaseURL || i.OperationID == "" || i.State == "deleted" {
-			continue
+			return nil
 		}
-		r := records.matchInspection(i)
-		if r == nil && o.IdentitiesRedacted && i.Binding != "" && i.RemoteID != "" {
-			// The receipt ID and unique operation note can identify the record
-			// we inspected, but cannot identify the OAuth grant currently in it.
-			row := records.byBinding[i.Binding]
-			if row != nil && row.RemoteID == i.RemoteID && records.byID[i.RemoteID] == row && row.InScope {
-				value := *row
+		presence := records.matchUpload(i, o.IdentitiesRedacted)
+		var health *remote.Record
+		if scheduled {
+			switch {
+			case presence != nil && presence.InScope && o.IdentitiesRedacted:
+				value := *presence
 				value.State, value.Reason = remote.Unknown, "scoped_grant_redacted"
-				r = &value
+				health = &value
+			case presence != nil && presence.InScope:
+				health = presence
+			case i.Binding == "" && i.State == "existing" && !o.IdentitiesRedacted:
+				// A discovered account's ID and grant identity can support
+				// a health inspection without claiming an upload.
+				if row := records.byID[i.RemoteID]; row != nil && row.InScope && identity(i, *row) {
+					health = row
+				}
 			}
 		}
-		if r == nil {
-			continue
+		if health == nil && presence == nil {
+			return nil
 		}
 		if index.Items == nil {
 			var err error
@@ -213,22 +315,83 @@ func (s *Service) recordAutoInspections(ctx context.Context, target string, c Co
 				return err
 			}
 		}
-		entry := index.Items[i.ID]
-		if !entry.matches(i) || entry.RemoteID != r.RemoteID {
-			entry = inspectionEntry{Instance: i.Instance, OperationID: i.OperationID, Binding: i.Binding, RemoteID: r.RemoteID, Generation: i.Generation}
+		row := presence
+		if row == nil {
+			row = health
 		}
-		if !o.At.After(entry.ObservedAt) {
-			continue
+		entry := index.lookup(i)
+		if entry.RemoteID != row.RemoteID {
+			existingOnly = false
+			entry = inspectionEntry{Instance: i.Instance, OperationID: i.OperationID, Binding: i.Binding, RemoteID: row.RemoteID, Generation: i.Generation}
 		}
-		entry.observe(r, o.At, now)
+		firstSeen := presence != nil && entry.FirstSeenAt.IsZero()
+		inspected := health != nil && o.At.After(entry.ObservedAt)
+		if !firstSeen && !inspected {
+			return nil
+		}
+		if firstSeen {
+			entry.FirstSeenAt = o.At
+		}
+		if inspected {
+			entry.observe(health, o.At, now)
+		}
 		if updated == nil {
 			updated = maps.Clone(index.Items)
 		}
-		updated[i.ID] = entry
+		updated[i.ID+"/"+i.OperationID] = entry
+		return nil
+	}
+	for _, i := range items {
+		if i.RemovalRequestedAt.IsZero() && i.State != "save_pending" && i.State != "quarantined" {
+			if err := record(i, scheduled); err != nil {
+				return err
+			}
+		}
+		if len(i.History) == 0 {
+			continue
+		}
+		for old := range detachedUploads(i, target, c.BaseURL) {
+			if !requiresListingEvidence(old) {
+				continue
+			}
+			if err := record(old, false); err != nil {
+				return err
+			}
+		}
 	}
 	if updated == nil {
 		return nil
 	}
+	sameSize := len(index.Items) == len(updated)
 	index.Items = updated
-	return commit(ctx, s.path(target, "auto-inspections"), index)
+	path := s.path(target, "auto-inspections")
+	encoded, err := encodeAndCommit(ctx, path, index)
+	if err == nil && existingOnly && sameSize {
+		s.rememberInspectionUpdate(target, index, encoded)
+	}
+	return err
+}
+
+// Replace only a versioned snapshot of the same size. Keep neither a
+// second generation nor a copy of the wire bytes. The next read must
+// still verify the private file and its full contents.
+func (s *Service) rememberInspectionUpdate(target string, index inspectionIndex, encoded []byte) {
+	old, ok := s.inspections.Load(target)
+	if !ok {
+		return
+	}
+	prior := old.(cachedInspections)
+	if prior.version.Inode == 0 || len(prior.data.Items) != len(index.Items) {
+		return
+	}
+	// Even an untouched legacy time such as +00:00 can normalize to Z.
+	// Only state and reason may have changed among the decoded strings.
+	for _, e := range index.Items {
+		if e.ObservedAt != e.ObservedAt.UTC() || e.LastProblemAt != e.LastProblemAt.UTC() ||
+			e.FirstSeenAt != e.FirstSeenAt.UTC() || e.EvidenceAt != e.EvidenceAt.UTC() ||
+			e.OutsideScopeAt != e.OutsideScopeAt.UTC() || !utf8.ValidString(e.State) || !utf8.ValidString(e.Reason) {
+			return
+		}
+	}
+	s.inspections.Store(target, cachedInspections{data: index, digest: sha256.Sum256(encoded)})
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/mail"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -37,15 +38,23 @@ func object(raw []byte) (map[string]any, error) {
 	}
 	return value, nil
 }
-func rejected(file, idx int, code string) planned {
-	return planned{ImportResult: ImportResult{FileIndex: file, ItemIndex: idx, Status: "rejected", Code: code}}
-}
 
-func parseFiles(files []File) ([]planned, error) {
+type importPart struct {
+	fileIndex, itemIndex int
+	name, rejection      string
+	entry, container     json.RawMessage
+	scoped               bool
+}
+type importParts []importPart
+
+// splitImport checks request limits, wrapper semantics and the exact set of
+// file/item ordinals before acquiring a batch lease. It never builds a grant.
+// Raw values are request-local, including the shared Sub2API wrapper.
+func splitImport(files []File) (importParts, error) {
 	if len(files) == 0 || len(files) > MaxFiles {
 		return nil, ErrInvalid
 	}
-	var result []planned
+	var result importParts
 	total := 0
 	for i, file := range files {
 		total += len(file.Data)
@@ -54,9 +63,12 @@ func parseFiles(files []File) ([]planned, error) {
 		if total > MaxBatchBytes || len(result) >= MaxItems {
 			return nil, ErrInvalid
 		}
+		rejectFile := func(code string) {
+			result = append(result, importPart{fileIndex: i + 1, rejection: code})
+		}
 		raw := bytes.TrimSpace(file.Data)
 		if len(raw) == 0 || len(file.Data) > MaxFileBytes || !utf8.Valid(raw) || !json.Valid(file.Data) {
-			result = append(result, rejected(i+1, 0, "INVALID_FILE"))
+			rejectFile("INVALID_FILE")
 			continue
 		}
 		// Arrays are split before item validation so one ambiguous item cannot
@@ -71,18 +83,18 @@ func parseFiles(files []File) ([]planned, error) {
 				return nil, ErrInvalid
 			}
 		case '{':
-			var envelope map[string]json.RawMessage
-			if json.Unmarshal(raw, &envelope) != nil {
-				return nil, ErrInvalid
+			envelope, unique, err := importObject(raw)
+			if err != nil {
+				return nil, err
 			}
 			if _, ok := envelope["accounts"]; !ok {
-				entries = []json.RawMessage{raw}
+				entries = []json.RawMessage{slices.Clip(raw)}
 				break
 			}
-			// Validate all wrapper keys separately from its items. Rebuild the
-			// top level with an empty account list for exact key/depth checking.
-			if !uniqueTop(raw) {
-				result = append(result, rejected(i+1, 0, "AMBIGUOUS_WRAPPER"))
+			// Validate wrapper keys separately. Each account still gets
+			// its own duplicate-field and depth check.
+			if !unique {
+				rejectFile("AMBIGUOUS_WRAPPER")
 				continue
 			}
 			list := envelope["accounts"]
@@ -90,45 +102,79 @@ func parseFiles(files []File) ([]planned, error) {
 			container, _ = json.Marshal(envelope)
 			if !supportedSub2Envelope(envelope) ||
 				len(container) > MaxItemBytes || authmaterial.ContainsLoginSessionJSON(container) || !validProxies(envelope["proxies"]) || len(list) == 0 || list[0] != '[' {
-				result = append(result, rejected(i+1, 0, "UNSUPPORTED_WRAPPER"))
+				rejectFile("UNSUPPORTED_WRAPPER")
 				continue
 			}
 			wrapperFields, _ := object(container)
-			if ambiguousFields(wrapperFields) {
-				result = append(result, rejected(i+1, 0, "AMBIGUOUS_WRAPPER"))
+			var ambiguous bool
+			wrapperScoped, ambiguous = inspectImportFields(wrapperFields)
+			if ambiguous {
+				rejectFile("AMBIGUOUS_WRAPPER")
 				continue
 			}
-			wrapperScoped = sourceRefs(wrapperFields)
 			if entries, err = entryList(list, MaxItems-len(result)); err != nil {
 				return nil, err
 			}
 		default:
-			result = append(result, rejected(i+1, 0, "UNSUPPORTED_FORMAT"))
+			rejectFile("UNSUPPORTED_FORMAT")
 			continue
 		}
 		if len(entries) == 0 {
-			result = append(result, rejected(i+1, 0, "EMPTY_FILE"))
+			rejectFile("EMPTY_FILE")
 			continue
 		}
-		if len(result)+len(entries) > MaxItems {
-			return nil, ErrInvalid
-		}
+		// entryList already enforced the residual limit for both array forms.
+		result = slices.Grow(result, len(entries))
 		for j, entry := range entries {
-			p := rejected(i+1, j+1, "INVALID_ITEM")
-			if len(entry) <= MaxItemBytes && !authmaterial.ContainsLoginSessionJSON(entry) {
-				value, code := parseEntry(entry, container)
-				p.Code = code
-				if value != nil {
-					value.item.ScopedReferences = value.item.ScopedReferences || wrapperScoped
-					value.material.Name = file.Name
-					value.item.FileIndex, value.item.ItemIndex = i+1, j+1
-					p.ID, p.Status, p.candidate = value.item.ID, "save_pending", value
-				}
-			}
-			result = append(result, p)
+			result = append(result, importPart{fileIndex: i + 1, itemIndex: j + 1, name: file.Name, entry: entry, container: container, scoped: wrapperScoped})
 		}
 	}
 	return result, nil
+}
+
+// The same ordered bytes can never authorize a different set of ordinals.
+// File-level rejections occupy a single row with item index zero.
+func (parts importParts) matches(results []ImportResult) bool {
+	if len(parts) != len(results) {
+		return false
+	}
+	for k, p := range parts {
+		x := results[k]
+		if x.FileIndex != p.fileIndex || x.ItemIndex != p.itemIndex || len(p.entry) > MaxItemBytes && x.Status != "rejected" {
+			return false
+		}
+	}
+	return true
+}
+
+// Each new or unfinished ordinal gets complete validation before the first
+// write. A settled row can only return its stored result. It is never sent to
+// importOne, even if a later parser would accept more formats.
+func (parts importParts) plan(previous []ImportResult) []planned {
+	out := make([]planned, len(parts))
+	for k, p := range parts {
+		if previous != nil && previous[k].Status != "save_pending" {
+			out[k].ImportResult = previous[k]
+			continue
+		}
+		x := &out[k]
+		x.FileIndex, x.ItemIndex, x.Status, x.Code = p.fileIndex, p.itemIndex, "rejected", p.rejection
+		if p.itemIndex == 0 {
+			continue
+		}
+		x.Code = "INVALID_ITEM"
+		if len(p.entry) > MaxItemBytes || authmaterial.ContainsLoginSessionJSON(p.entry) {
+			continue
+		}
+		x.candidate, x.Code = parseEntry(p.entry, p.container)
+		if v := x.candidate; v != nil {
+			v.item.ScopedReferences = v.item.ScopedReferences || p.scoped
+			v.material.Name = p.name
+			v.item.FileIndex, v.item.ItemIndex = p.fileIndex, p.itemIndex
+			x.ID, x.Status = v.item.ID, "save_pending"
+		}
+	}
+	return out
 }
 
 // Sub2API 2.24.3 ExportData emits exported_at/proxies/accounts, omitting its
@@ -151,6 +197,29 @@ func supportedSub2Envelope(envelope map[string]json.RawMessage) bool {
 	return err == nil
 }
 
+// Keep the exact value within the request, without retaining decoder-owned
+// storage or copying the accounts array and each of its members. Decode
+// supplies the length without delimiters or whitespace. InputOffset supplies
+// its end in the original input. Limit the slice capacity to this value.
+type importValueSize int
+
+func (n *importValueSize) UnmarshalJSON(raw []byte) error {
+	*n = importValueSize(len(raw))
+	return nil
+}
+
+func importValue(d *json.Decoder, raw []byte) (json.RawMessage, error) {
+	var size importValueSize
+	if err := d.Decode(&size); err != nil {
+		return nil, ErrInvalid
+	}
+	end := int(d.InputOffset())
+	if size <= 0 || int(size) > end || end > len(raw) {
+		return nil, ErrInvalid
+	}
+	return raw[end-int(size) : end : end], nil
+}
+
 func entryList(raw []byte, maximum int) ([]json.RawMessage, error) {
 	d := json.NewDecoder(bytes.NewReader(raw))
 	if _, err := d.Token(); err != nil {
@@ -161,38 +230,50 @@ func entryList(raw []byte, maximum int) ([]json.RawMessage, error) {
 		if len(result) >= maximum {
 			return nil, ErrInvalid
 		}
-		var item json.RawMessage
-		if d.Decode(&item) != nil {
-			return nil, ErrInvalid
+		item, err := importValue(d, raw)
+		if err != nil {
+			return nil, err
 		}
 		result = append(result, item)
 	}
 	return result, nil
 }
-func uniqueTop(raw []byte) bool {
+
+// Check duplicate keys while collecting fields. A native account uses the
+// per-entry rules even if it has duplicates, so read through the last key
+// before deciding whether the object is a wrapper.
+func importObject(raw []byte) (map[string]json.RawMessage, bool, error) {
 	d := json.NewDecoder(bytes.NewReader(raw))
 	if _, err := d.Token(); err != nil {
-		return false
+		return nil, false, ErrInvalid
 	}
-	seen := map[string]bool{}
+	// fields itself detects literal duplicates. Only recognized alternate
+	// spellings need a second entry, even for a large vendor extension.
+	aliases := map[string]bool{}
+	fields := map[string]json.RawMessage{}
+	unique := true
 	for d.More() {
 		t, err := d.Token()
 		k, ok := t.(string)
 		if err != nil || !ok {
-			return false
+			return nil, false, ErrInvalid
 		}
-		name := semanticKey(k)
-		if seen[name] {
-			return false
+		name, _ := importKeys(k)
+		if _, found := fields[name]; found || aliases[name] {
+			unique = false
 		}
-		seen[name] = true
-		var discard json.RawMessage
-		if d.Decode(&discard) != nil {
-			return false
+		if name != k {
+			aliases[name] = true
 		}
+		value, err := importValue(d, raw)
+		if err != nil {
+			return nil, false, err
+		}
+		fields[k] = value
 	}
-	return true
+	return fields, unique, nil
 }
+
 func validProxies(raw json.RawMessage) bool {
 	if raw == nil {
 		return true
@@ -223,64 +304,61 @@ func pick(src map[string]any, keys ...string) map[string]any {
 // Unknown extension keys retain their exact spelling and JSON values.
 var separators = strings.NewReplacer("_", "", "-", "")
 
-func semanticKey(key string) string {
-	fold := strings.ToLower(separators.Replace(key))
+func importKeys(key string) (canonical, fold string) {
+	fold = strings.ToLower(separators.Replace(key))
 	switch fold {
 	case "type", "version", "exportedat", "platform", "provider", "accounts", "proxies", "credentials", "extra", "clientid", "email", "accountid", "chatgptaccountid", "chatgptuserid", "accesstoken", "refreshtoken", "idtoken", "expiresat", "priority", "concurrency", "loadfactor", "ratemultiplier", "autopauseonexpired", "proxykey", "proxyid", "proxyurl", "groupid", "groupids", "groupnames":
-		return fold
+		return fold, fold
 	}
-	return key
+	return key, fold
 }
-func ambiguousFields(value any) bool {
+
+// Inspect both rules on the same walk. Preserve exact extension keys, and
+// keep examining aliases after finding a non-empty source reference.
+func inspectImportFields(value any) (scoped, ambiguous bool) {
 	switch fields := value.(type) {
 	case []any:
 		for _, v := range fields {
-			if ambiguousFields(v) {
-				return true
+			child, conflict := inspectImportFields(v)
+			if conflict {
+				return false, true
 			}
+			scoped = scoped || child
 		}
 	case map[string]any:
-		seen := make(map[string]bool, len(fields))
-		for k, v := range fields {
-			name := semanticKey(k)
-			if seen[name] || ambiguousFields(v) {
-				return true
-			}
-			seen[name] = true
-		}
-	}
-	return false
-}
-func sourceRefs(value any) bool {
-	switch fields := value.(type) {
-	case []any:
-		for _, v := range fields {
-			if sourceRefs(v) {
-				return true
-			}
-		}
-	case map[string]any:
-		for k, v := range fields {
-			switch strings.ToLower(separators.Replace(k)) {
-			case "proxy", "proxies", "proxyref", "proxykey", "proxyid", "proxyurl", "group", "groups", "groupid", "groupids", "groupref", "groupkey", "groupkeys", "groupnames":
-				switch x := v.(type) {
-				case nil:
-					continue
-				case []any:
-					if len(x) == 0 {
-						continue
-					}
-				case string:
-					if strings.TrimSpace(x) == "" {
-						continue
-					}
+		// The decoded map already distinguishes exact names. Only known alternate
+		// spellings can collide with a canonical field or with another alias.
+		aliases := map[string]bool{}
+		for key, v := range fields {
+			canonical, fold := importKeys(key)
+			if key != canonical {
+				if _, ok := fields[canonical]; ok || aliases[canonical] {
+					return false, true
 				}
-				return true
+				aliases[canonical] = true
 			}
-			if sourceRefs(v) {
-				return true
+			child, conflict := inspectImportFields(v)
+			if conflict {
+				return false, true
 			}
+			scoped = scoped || child || sourceReference(fold, v)
 		}
+	}
+	return scoped, false
+}
+
+func sourceReference(fold string, value any) bool {
+	switch fold {
+	case "proxy", "proxies", "proxyref", "proxykey", "proxyid", "proxyurl", "group", "groups", "groupid", "groupids", "groupref", "groupkey", "groupkeys", "groupnames":
+		switch x := value.(type) {
+		case nil:
+			return false
+		case []any:
+			return len(x) > 0
+		case string:
+			return strings.TrimSpace(x) != ""
+		}
+		return true
 	}
 	return false
 }
@@ -368,7 +446,8 @@ func parseEntry(raw, container json.RawMessage) (*candidate, string) {
 	if err != nil {
 		return nil, "UNSUPPORTED_FORMAT"
 	}
-	if ambiguousFields(doc) {
+	scoped, ambiguous := inspectImportFields(doc)
+	if ambiguous {
 		return nil, "AMBIGUOUS_FIELDS"
 	}
 	for _, key := range []string{"platform", "provider"} {
@@ -387,7 +466,7 @@ func parseEntry(raw, container json.RawMessage) (*candidate, string) {
 	switch {
 	case doc["type"] == "codex" && len(container) == 0:
 		source = "cpa"
-		cred = pick(doc, "access_token", "refresh_token", "id_token", "email", "account_id", "chatgpt_account_id", "chatgpt_user_id", "client_id", "plan_type", "last_refresh", "openai_excel_bps")
+		cred = pick(doc, "access_token", "refresh_token", "id_token", "email", "account_id", "chatgpt_account_id", "chatgpt_user_id", "client_id", "plan_type", "subscription_expires_at", "last_refresh")
 		if v, ok := doc["expired"]; ok {
 			cred["expires_at"] = v
 		}
@@ -402,9 +481,9 @@ func parseEntry(raw, container json.RawMessage) (*candidate, string) {
 	default:
 		return nil, "UNSUPPORTED_PROVIDER_OR_FORMAT"
 	}
-	if cred == nil || !validateTypes(cred, []string{"access_token", "refresh_token", "id_token", "email", "client_id", "account_id", "chatgpt_account_id", "chatgpt_user_id", "plan_type", "last_refresh", "organization_id", "subscription_expires_at"}, nil, []string{"openai_excel_bps"}) ||
+	if cred == nil || !validateTypes(cred, []string{"access_token", "refresh_token", "id_token", "email", "client_id", "account_id", "chatgpt_account_id", "chatgpt_user_id", "plan_type", "last_refresh", "organization_id", "subscription_expires_at"}, nil, nil) ||
 		!validateTypes(doc, []string{"name"}, []string{"concurrency", "priority", "rate_multiplier", "weight"}, []string{"auto_pause_on_expired", "disabled"}) ||
-		!validateTypes(extra, []string{"chatgpt_user_id", "organization_id", "plan_type", "openai_oauth_responses_websockets_v2_mode", "privacy_mode"}, nil, []string{"openai_long_context_billing_enabled", "openai_oauth_responses_websockets_v2_enabled", "openai_excel_bps"}) {
+		!validateTypes(extra, []string{"chatgpt_user_id", "organization_id", "plan_type", "openai_oauth_responses_websockets_v2_mode", "privacy_mode"}, nil, []string{"openai_long_context_billing_enabled", "openai_oauth_responses_websockets_v2_enabled"}) {
 		return nil, "INVALID_FIELD_TYPE"
 	}
 	if value := account["load_factor"]; value != nil {
@@ -434,14 +513,15 @@ func parseEntry(raw, container json.RawMessage) (*candidate, string) {
 	}
 	// Existing converter independently checks grant/client evidence including
 	// ID-token audiences and conflicting user-supplied provider declarations.
-	if _, err = cpa.BuildAuthFile(account); err != nil {
+	evidence, err := cpa.InspectAuthFile(account)
+	if err != nil {
 		if errors.Is(err, cpa.ErrUnsupportedAuthorization) {
 			return nil, "INCOMPATIBLE_OAUTH_CLIENT"
 		}
 		return nil, "INVALID_GRANT_OR_IDENTITY"
 	}
 	tokens := protocol.TokenSet{AccessToken: textField(cred, "access_token"), RefreshToken: textField(cred, "refresh_token"), IDToken: textField(cred, "id_token")}
-	meta := protocol.ExtractOAuthTokenMetadata(tokens)
+	meta := evidence.Metadata
 	email, ok := identifiers(true, cred["email"], extra["email"], meta.Email)
 	if !ok {
 		return nil, "IDENTITY_CONFLICT"
@@ -456,8 +536,7 @@ func parseEntry(raw, container json.RawMessage) (*candidate, string) {
 	}
 	// Compare explicitly named person claims in each token. OIDC sub and
 	// generic user_id are separate namespaces from chatgpt_user_id.
-	for _, token := range []string{tokens.AccessToken, tokens.IDToken} {
-		claims, _ := protocol.DecodeJWTClaims(token)
+	for _, claims := range []map[string]any{evidence.Access, evidence.ID} {
 		for _, scope := range []string{"", "auth", "https://api.openai.com/auth"} {
 			fields := claims
 			if scope != "" {
@@ -505,8 +584,7 @@ func parseEntry(raw, container json.RawMessage) (*candidate, string) {
 	if err != nil {
 		return nil, "INVALID_ITEM"
 	}
-	scoped := sourceRefs(doc)
-	i := Item{ID: id, ClientID: client, Email: email, UserID: user, Workspace: workspace, Plan: accountplan.FromAccount(account), Source: source, Compatible: []string{"cpa", "sub2api"}, ScopedReferences: scoped, ExpiresAt: expires}
+	i := Item{ID: id, ClientID: client, Email: email, UserID: user, Workspace: workspace, Plan: accountplan.FromAccount(account), Source: source, Compatible: []string{"cpa", "sub2api"}, ScopedReferences: scoped, ExpiresAt: expires, SubscriptionExpiresAt: importedSubscriptionExpiry(account)}
 	return &candidate{item: i, material: Material{Schema: 1, ID: id, Generation: 1, Format: source, Source: raw, Container: container, Current: current}, fingerprint: fingerprint, aliases: []string{
 		hashParts("email", client, workspace, email),
 		hashParts("access", tokens.AccessToken),

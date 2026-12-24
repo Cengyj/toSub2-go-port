@@ -1,0 +1,22 @@
+--- PASS: TestRunHistoryFallbackObservesOnePublication (1.56s)
+    --- PASS: TestRunHistoryFallbackObservesOnePublication/single (0.29s)
+    --- PASS: TestRunHistoryFallbackObservesOnePublication/combined (0.38s)
+    --- PASS: TestRunHistoryFallbackObservesOnePublication/completion (0.88s)
+--- PASS: TestRunHistoryFallbackWaitCancellation (0.00s)
+--- PASS: TestRunHistoryFallbackRejectsContinuousChanges (0.03s)
+--- PASS: TestRunHistoryFallbackRestoredDirectoryTime (1.24s)
+--- PASS: TestRunHistoryEqualTimes (2.06s)
+--- PASS: TestRunHistoryConcurrentReadersAndReplacement (0.88s)
+--- PASS: TestRunHistoryPartialOrderQueries (0.37s)
+--- PASS: TestRunHistoryPartialOrderPrepend (0.66s)
+--- PASS: TestRunHistoryRangePages (1.96s)
+    run_ranges_test.go:270: positionBytes=65024 totalIndexBytes=359428
+--- PASS: TestRunHistoryRangeFootprint (0.01s)
+--- PASS: TestRunHistoryRangeDensityTransitions (0.00s)
+--- PASS: TestRunHistoryRangeMixedDensities (0.66s)
+--- PASS: TestRunHistoryRangePrefixInsertions (0.23s)
+--- PASS: TestRunHistoryRangeOversizedGroups (0.00s)
+--- PASS: TestRunHistoryCombinedUsesValidatedTargetOrders (0.53s)
+--- PASS: TestRunHistoryBudgetAndUnretainedGroups (0.01s)
+PASS
+ok  	tosub2-go-port/internal/replenish	11.588s

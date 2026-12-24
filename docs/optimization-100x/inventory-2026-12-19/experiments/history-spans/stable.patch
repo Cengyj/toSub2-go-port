@@ -1,0 +1,323 @@
+--- a/internal/replenish/run_order.go
++++ b/internal/replenish/run_order.go
+@@ -46,6 +46,7 @@
+ 	complete := idx.large == nil
+ 	count := 0
+ 	budget := runTimeBudget
++	rangeBudget := runGroups * runRangeBytes
+ 	for i, g := range idx.groups {
+ 		if g.last < 0 || g.last > g.count || g.nanos >= 1e9 || g.count < 0 || g.bytes < 0 || g.bytes > (runNamePrefix+255)*g.count {
+ 			return false
+@@ -53,9 +54,14 @@
+ 		count += g.count
+ 		if !complete && idx.large.byGroup != nil {
+ 			if hints := idx.large.ranges; hints != nil {
+-				width, size := runRangeShape(g.count)
++				quota := int(hints.quota[i])
++				rangeBudget -= quota
++				if quota < runRangeReserve || rangeBudget < 0 {
++					return false
++				}
++				width, size := runRangeShape(g.count, quota)
+ 				ids := hints.byGroup[i]
+-				if ids.width != width || len(ids.data) != size || cap(ids.data) > runRangeBytes {
++				if ids.width != width || len(ids.data) != size || cap(ids.data) > quota {
+ 					return false
+ 				}
+ 			}
+--- a/internal/replenish/run_ranges.go
++++ b/internal/replenish/run_ranges.go
+@@ -9,16 +9,18 @@
+ 
+ // When some exact time streams do not fit, keep only high bits of the
+ // time range at each traversal position. Ranges never depend on the page
+-// requested. At most 128 * 512 B of assignments fit alongside the existing
++// requested. The combined labels fit in 64 KiB alongside the existing
+ // exact time streams and owner hints within the 352 KiB target budget.
+ const (
+-	runRangeBits  = 5
+-	runRangeCount = 1 << runRangeBits
+-	runRangeBytes = 512
++	runRangeBits    = 6
++	runRangeCount   = 1 << runRangeBits
++	runRangeBytes   = 512
++	runRangeReserve = 128
+ )
+ 
+ type runRanges struct {
+ 	byGroup [runGroups]runRangeIDs
++	quota   [runGroups]uint16 // frozen across prepends so widths can only decrease
+ 	spans   [runRangeCount]runSpan
+ }
+ 
+@@ -30,9 +32,9 @@
+ // A final padding byte lets every slot use the same 16-bit window.
+ // Denser groups discard low bits, widening the candidates for a span.
+ // At width zero the group must be read in full.
+-func runRangeShape(n int) (width, size int) {
++func runRangeShape(n, budget int) (width, size int) {
+ 	if n > 0 {
+-		width = min(runRangeBits, (runRangeBytes-1)*8/n)
++		width = min(runRangeBits, (budget-1)*8/n)
+ 		if width > 0 {
+ 			size = (n*width+7)/8 + 1
+ 		}
+@@ -40,8 +42,8 @@
+ 	return
+ }
+ 
+-func newRunRangeIDs(n int) runRangeIDs {
+-	width, size := runRangeShape(n)
++func newRunRangeIDs(n, budget int) runRangeIDs {
++	width, size := runRangeShape(n, budget)
+ 	return runRangeIDs{make([]byte, size), width}
+ }
+ 
+@@ -93,20 +95,45 @@
+ 	if order.byGroup == nil {
+ 		return nil
+ 	}
++	// Groups with exact instants do not need fine labels. Keep a prefix
++	// even there, as a later prepend can evict a stream. Do not reduce
++	// their budget if even one bit per position would no longer fit.
++	var budget [runGroups]uint16
++	var starts [runGroups]int
++	pos, saved, recipients := 0, 0, 0
+ 	missing := false
+-	var starts [runGroups]int
+-	pos := 0
+ 	for i, g := range w.stamps {
+-		width, _ := runRangeShape(g.count)
+-		missing = missing || (width > 0 && len(order.byGroup[i]) == 0)
+ 		starts[i], pos = pos, pos+g.count
++		budget[i] = runRangeBytes
++		if len(order.byGroup[i]) != 0 {
++			if g.count <= (runRangeReserve-1)*8 {
++				budget[i] = runRangeReserve
++				saved += runRangeBytes - runRangeReserve
++			}
++		} else if g.count > 0 {
++			missing = true
++			if g.count > (runRangeBytes-1)*8/runRangeBits {
++				budget[i] = 0
++				recipients++
++			}
++		}
+ 	}
+ 	if !missing {
+ 		return nil
+ 	}
+ 	ranges := new(runRanges)
++	useful := false
+ 	for i, g := range w.stamps {
+-		ranges.byGroup[i] = newRunRangeIDs(g.count)
++		if budget[i] == 0 {
++			budget[i] = uint16(runRangeBytes + saved/recipients)
++		}
++		ranges.quota[i] = budget[i]
++		ids := newRunRangeIDs(g.count, int(budget[i]))
++		ranges.byGroup[i] = ids
++		useful = useful || (ids.width > 0 && len(order.byGroup[i]) == 0)
++	}
++	if !useful {
++		return nil
+ 	}
+ 	groups := w.positionsByGroup()
+ 	for i := len(keys) - 1; i >= 0; i-- {
+@@ -127,7 +154,7 @@
+ 		return nil
+ 	}
+ 	next := *r
+-	ids := newRunRangeIDs(n)
++	ids := newRunRangeIDs(n, int(r.quota[group]))
+ 	for j := 0; j < n; j++ {
+ 		if j < pos {
+ 			ids.put(j, r.byGroup[group].get(j))
+@@ -142,9 +169,12 @@
+ }
+ 
+ func (r *runRanges) seal(write func([]byte)) {
+-	for _, ids := range r.byGroup {
++	var quotas [2 * runGroups]byte
++	for i, ids := range r.byGroup {
++		binary.LittleEndian.PutUint16(quotas[2*i:], r.quota[i])
+ 		write(ids.data)
+ 	}
++	write(quotas[:])
+ 	var n [8]byte
+ 	for i := range r.spans {
+ 		b := &r.spans[i]
+--- a/internal/replenish/run_ranges_test.go
++++ b/internal/replenish/run_ranges_test.go
+@@ -126,7 +126,8 @@
+ 		}
+ 		for j, name := range g.entries {
+ 			span := ranges.byGroup[i].get(j)
+-			if span < 8 || span > 16 {
++			// Keep the same interior quartile when the span count changes.
++			if span < runRangeCount/4 || span > runRangeCount/2 {
+ 				continue
+ 			}
+ 			run, err := s.loadRun(name.target(), name.id())
+@@ -136,6 +137,9 @@
+ 			run.At = historyRun(50000).At
+ 			writeHistoryRun(t, s, run)
+ 			rank := (span*now.walk.total + runRangeCount - 1) / runRangeCount
++			if rank < runHeadSize || rank >= now.walk.total-runHeadSize {
++				t.Fatal("fixture did not reach the interior range", span, rank)
++			}
+ 			if _, err := now.pageKeys(t.Context(), rank, rank+1); !errors.Is(err, errRunRetry) {
+ 				t.Fatal("accepted stale range", err)
+ 			}
+@@ -158,7 +162,7 @@
+ 		idx.groups[i].count = n
+ 		idx.owners[i] = make([]byte, ownerGroupBytes)
+ 		idx.large.byGroup[i] = make([]byte, runTimeBudget/runGroups)
+-		ids := newRunRangeIDs(n)
++		ids := newRunRangeIDs(n, runRangeBytes)
+ 		for j := range n {
+ 			ids.put(j, (j*7+i)%runRangeCount)
+ 		}
+@@ -168,6 +172,7 @@
+ 			}
+ 		}
+ 		idx.large.ranges.byGroup[i] = ids
++		idx.large.ranges.quota[i] = runRangeBytes
+ 		used += cap(ids.data)
+ 	}
+ 	if used > 64<<10 || historyFootprint(t, idx) > 352<<10 {
+@@ -195,7 +200,7 @@
+ 	for width := runRangeBits; width > 0; width-- {
+ 		n := (runRangeBytes - 1) * 8 / width
+ 		before := new(runRanges)
+-		ids := newRunRangeIDs(n)
++		ids := newRunRangeIDs(n, runRangeBytes)
+ 		if ids.width != width || cap(ids.data) > runRangeBytes {
+ 			t.Fatal("invalid width", width)
+ 		}
+@@ -203,6 +208,7 @@
+ 			ids.put(i, (i*11)%runRangeCount)
+ 		}
+ 		before.byGroup[0] = ids
++		before.quota[0] = runRangeBytes
+ 		pos := n / 2
+ 		next := before.prepend(0, pos, n+1, runSortKey{name: runName("\x00\x0d\x00\x00\x00\x00append00.json")})
+ 		after := next.byGroup[0]
+@@ -234,7 +240,7 @@
+ // in the coarse groups, but only exact instants belong in the result.
+ func TestRunHistoryRangeMixedDensities(t *testing.T) {
+ 	w := new(runWalk)
+-	want := []int{4089, 2060, 1450, 1220, 920, 300}
++	want := []int{4089, 2060, 1450, 1220, 920, 710, 300}
+ 	total := 0
+ 	for _, n := range want {
+ 		total += n
+@@ -251,7 +257,7 @@
+ 		g := &w.groups[i]
+ 		g.loaded = make([]runSortKey, 0, w.stamps[i].count)
+ 		for _, name := range g.entries {
+-			// Interleave fast and slow groups through all 32 spans.
++			// Interleave fast and slow groups through all 64 spans.
+ 			at := time.Unix(int64(pos*7919%total), int64(pos+1)).UTC()
+ 			g.loaded = append(g.loaded, runSortKey{name: name, at: at})
+ 			pos++
+--- a/internal/replenish/run_scope_test.go
++++ b/internal/replenish/run_scope_test.go
+@@ -39,7 +39,7 @@
+ 			default:
+ 				t.Fatalf("unexpected index buffer: %s", v.Type())
+ 			}
+-		case reflect.Int, reflect.Uint32, reflect.Uint64, reflect.Bool:
++		case reflect.Int, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Bool:
+ 		default:
+ 			t.Fatalf("unexpected retained state: %s", v.Type())
+ 		}
+--- /dev/null
++++ b/internal/replenish/zz_range_quota_test.go
+@@ -0,0 +1,86 @@
++package replenish
++
++import (
++	"fmt"
++	"testing"
++	"time"
++)
++
++// Synthetic traversal order. One precise group can donate, one must keep its
++// full quota, and one missing group benefits from the additional bit.
++func TestRunHistoryRangeQuota(t *testing.T) {
++	const target = "sub2api"
++	w := new(runWalk)
++	order := &runGroupTimes{byGroup: new([runGroups][]byte), strictEdges: true}
++	for g := range w.stamps {
++		n := 780
++		switch g {
++		case 0:
++			n = 1016
++		case 1:
++			n = 1560
++		}
++		w.stamps[g].count = n
++		w.total += n
++		if g < 32 {
++			order.byGroup[g] = make([]byte, 7*n)
++		}
++	}
++	makeKey := func(pos, rank int) runSortKey {
++		return runSortKey{
++			name:     runName(fmt.Sprintf("\x01\x0D\x00\x00\x00\x00%08d.json", pos)),
++			at:       time.Unix(1700000000-int64(rank), 1).UTC(),
++			position: pos,
++		}
++	}
++	keys := make([]runSortKey, w.total)
++	for rank := range keys {
++		keys[rank] = makeKey(rank, rank)
++	}
++	r := w.buildRanges(order, keys)
++	if r == nil || r.byGroup[0].width != 1 || r.byGroup[1].width != 2 || r.byGroup[32].width != 6 {
++		t.Fatal("unexpected precision")
++	}
++	// A retained group of 1,560 rows exceeds the one-bit reserve. A later
++	// stream eviction must not lose the baseline precision of that group.
++	if r.quota[0] != runRangeReserve || r.quota[1] != runRangeBytes || r.quota[32] <= runRangeBytes {
++		t.Fatal("wrong donated capacity")
++	}
++	order.ranges = r
++	idx := &runIndex{groups: w.stamps, large: order}
++	idx.seal = idx.checksum(target)
++	if !idx.valid(target) || historyFootprint(t, idx) > 352<<10 {
++		t.Fatal("bad index or budget")
++	}
++	r.quota[32]--
++	if idx.valid(target) {
++		t.Fatal("tampered quota accepted")
++	}
++	r.quota[32]++
++	for _, g := range []int{0, 1, 32} {
++		n := w.stamps[g].count
++		pos := n / 2
++		next := r.prepend(g, pos, n+1, makeKey(w.total, -1))
++		if next == nil || next.quota != r.quota || !idx.valid(target) || next.byGroup[g].width > r.byGroup[g].width {
++			t.Fatal("insert mutated an old quota or widened a label", g)
++		}
++		offset := 0
++		for i := 0; i < g; i++ {
++			offset += w.stamps[i].count
++		}
++		for i := 0; i < n; i++ {
++			j := i
++			if i >= pos {
++				j++
++			}
++			oldSpan := (offset + i) * runRangeCount / w.total
++			lo := next.byGroup[g].get(j)
++			if lo > oldSpan || lo+1<<(runRangeBits-next.byGroup[g].width) <= oldSpan {
++				t.Fatal("narrowing lost an original span", g, i)
++			}
++		}
++	}
++	if r.prepend(0, 17, 1017, makeKey(w.total, -1)).byGroup[0].width != 0 {
++		t.Fatal("exhausted reserve must reopen the whole group")
++	}
++}

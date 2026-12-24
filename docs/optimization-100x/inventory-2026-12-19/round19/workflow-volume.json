@@ -1,0 +1,191 @@
+{
+  "ageBoundInconclusive": [],
+  "checkedMeasurements": 80,
+  "rows": [
+    {
+      "case": "http.workflow",
+      "expectedLowerBytes": 3765690,
+      "expectedUpperBytes": 3800190,
+      "group": "flow",
+      "maxAdjacentUpperBoundNs": 470035915,
+      "observedBytes": 3789411,
+      "rounds": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10
+      ],
+      "samples": 100,
+      "side": "after",
+      "size": 100
+    },
+    {
+      "case": "http.workflow",
+      "expectedLowerBytes": 3765690,
+      "expectedUpperBytes": 3800190,
+      "group": "flow",
+      "maxAdjacentUpperBoundNs": 424007166,
+      "observedBytes": 3789449,
+      "rounds": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10
+      ],
+      "samples": 100,
+      "side": "before",
+      "size": 100
+    },
+    {
+      "case": "http.workflow",
+      "expectedLowerBytes": 3767450,
+      "expectedUpperBytes": 3801950,
+      "group": "flow",
+      "maxAdjacentUpperBoundNs": 313160209,
+      "observedBytes": 3791086,
+      "rounds": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10
+      ],
+      "samples": 100,
+      "side": "after",
+      "size": 1000
+    },
+    {
+      "case": "http.workflow",
+      "expectedLowerBytes": 3767450,
+      "expectedUpperBytes": 3801950,
+      "group": "flow",
+      "maxAdjacentUpperBoundNs": 306665085,
+      "observedBytes": 3791183,
+      "rounds": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10
+      ],
+      "samples": 100,
+      "side": "before",
+      "size": 1000
+    },
+    {
+      "case": "http.workflow",
+      "expectedLowerBytes": 3768410,
+      "expectedUpperBytes": 3802910,
+      "group": "flow",
+      "maxAdjacentUpperBoundNs": 308173668,
+      "observedBytes": 3792183,
+      "rounds": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10
+      ],
+      "samples": 100,
+      "side": "after",
+      "size": 10000
+    },
+    {
+      "case": "http.workflow",
+      "expectedLowerBytes": 3768410,
+      "expectedUpperBytes": 3802910,
+      "group": "flow",
+      "maxAdjacentUpperBoundNs": 1702299876,
+      "observedBytes": 3792249,
+      "rounds": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10
+      ],
+      "samples": 100,
+      "side": "before",
+      "size": 10000
+    },
+    {
+      "case": "http.workflow",
+      "expectedLowerBytes": 3769730,
+      "expectedUpperBytes": 3804230,
+      "group": "flow",
+      "maxAdjacentUpperBoundNs": 2440825458,
+      "observedBytes": 3793520,
+      "rounds": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10
+      ],
+      "samples": 100,
+      "side": "after",
+      "size": 100000
+    },
+    {
+      "case": "http.workflow",
+      "expectedLowerBytes": 3769730,
+      "expectedUpperBytes": 3804230,
+      "group": "flow",
+      "maxAdjacentUpperBoundNs": 191207659543,
+      "observedBytes": 3793479,
+      "rounds": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10
+      ],
+      "samples": 100,
+      "side": "before",
+      "size": 100000
+    }
+  ],
+  "type": "HTTP body volume and adjacent observation age bounds, no timing comparison"
+}

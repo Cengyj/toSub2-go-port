@@ -30,9 +30,13 @@ export function createRemovalFocusGuard(trigger, getFallback, owner = trigger?.o
       if (disposed) return true;
       if (trigger.isConnected && !settled) return false;
       const focused = owner.activeElement;
-      const lost = !focused || focused === owner.body || focused === owner.documentElement || !focused.isConnected;
+      const available = element => element?.isConnected && !element.disabled &&
+        !element.closest?.("[inert]") && element.getClientRects?.().length;
+      // A disabled or inert control can remain active until the browser
+      // runs its deferred blur. Move only the initiating control's focus.
+      const lost = !focused || focused === owner.body || focused === owner.documentElement || !focused.isConnected ||
+        (focused === trigger && !available(trigger));
       if (lost) {
-        const available = element => element?.isConnected && !element.disabled && element.getClientRects?.().length;
         const target = available(trigger) ? trigger : getFallback();
         if (available(target)) target.focus();
       }

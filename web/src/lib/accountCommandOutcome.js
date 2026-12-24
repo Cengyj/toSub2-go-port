@@ -145,6 +145,11 @@ export function decodeUploadReceipt(value, requestedIds, target) {
   const unconfirmed = optionalCount(counts, "recovery_unconfirmed");
   requireReceipt(success <= created + updated && created + updated <= selected);
   requireReceipt(restored + unconfirmed <= updated && restored <= success && success + unconfirmed <= created + updated);
+  // A cleared error can still have scheduling off. Both counts describe
+  // confirmed updates only. Legacy receipts have neither field.
+  requireReceipt(own(counts, "scheduling_on") === own(counts, "scheduling_off"));
+  const schedulingKnown = optionalCount(counts, "scheduling_on") + optionalCount(counts, "scheduling_off");
+  requireReceipt(schedulingKnown <= success && schedulingKnown + unconfirmed <= updated);
   const uploaded = optionalCount(value, "uploaded", selected - skipped);
   requireReceipt(uploaded + skipped === selected);
   if (own(counts, "total")) requireReceipt(count(counts.total) && counts.total === uploaded);

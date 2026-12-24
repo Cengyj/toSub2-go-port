@@ -114,7 +114,7 @@ func TestLocalRemovalPurgesMaterialPreservesReceiptAndAllowsExplicitUnusedReimpo
 	if _, err = restarted.Claim(t.Context(), "cpa", instance, 1, 1, "after-remove"); !errors.Is(err, ErrEmpty) {
 		t.Fatal("removed grant claimed", err)
 	}
-	if _, err = restarted.Export(t.Context(), i.ID, i.Generation); !errors.Is(err, ErrNotFound) {
+	if _, err = restarted.Download(t.Context(), i.ID, false); !errors.Is(err, ErrNotFound) {
 		t.Fatal("removed grant exported", err)
 	}
 	if retry := removeItem(t, restarted, i); retry.Code != "LOCAL_REMOVED" {
@@ -352,6 +352,168 @@ func TestInterruptedReimportKeepsRestoredMaterialVisibleForRemoval(t *testing.T)
 			restored, err := restart.Get(ctx, i.ID)
 			if err != nil || restored.State != state || restored.RemoteID != i.RemoteID {
 				t.Fatal("interrupted reimport lost original remote state", restored, err)
+			}
+		})
+	}
+}
+
+func TestRestorePreservesUnpublishedImportReceiptAcrossBatches(t *testing.T) {
+	r, protector := setup(t)
+	ctx := t.Context()
+	file := wrapped(account(64))
+	item := importItem(t, r, 64)
+	// The per-item commits reached disk before the batch published its
+	// final receipt. Only the initial reservation survived the interruption.
+	old, err := r.readBatch(ctx, item.BatchID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.Batch.Results[0].Status, old.Batch.Results[0].Code = "save_pending", "SAVE_UNCONFIRMED"
+	if err := r.writeRecord(ctx, r.batchPath(item.BatchID), old); err != nil {
+		t.Fatal(err)
+	}
+	// A schema-1 reservation created before batch ordinals were kept in
+	// history must remain identifiable across an interrupted upgrade.
+	record, err := r.load(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for n := range record.Item.History {
+		e := &record.Item.History[n]
+		e.BatchID, e.FileIndex, e.ItemIndex = "", 0, 0
+	}
+	if err := r.writeRecord(ctx, r.itemPath(item.ID), record); err != nil {
+		t.Fatal(err)
+	}
+	if change := removeItem(t, r, item); change.Code != "LOCAL_REMOVED" {
+		t.Fatal(change)
+	}
+	write := r.writeFile
+	r.writeFile = func(ctx context.Context, path string, raw []byte) error {
+		if err := write(ctx, path, raw); err != nil {
+			return err
+		}
+		if path == r.itemPath(item.ID) {
+			// Directory flush lost after replacing the item with the new
+			// reservation. Its historical ordinal and new owner moved together.
+			return privatefile.ErrDurabilityUncertain
+		}
+		return nil
+	}
+	files := []File{file}
+	b, err := r.Import(ctx, "new-material-copy", files)
+	if err != nil || b.Results[0].Status != "save_pending" {
+		t.Fatal(b, err)
+	}
+	reopened := New(filepath.Dir(filepath.Dir(r.root)), protector)
+	for range 2 {
+		b, err = reopened.Import(ctx, "new-material-copy", files)
+		if err != nil || b.Results[0].Status != "saved" {
+			t.Fatal(b, err)
+		}
+	}
+	reads := protector.openCalls.Load()
+	receipt, err := reopened.Batch(ctx, item.BatchID)
+	if err != nil || receipt.Results[0].Status != "saved" || receipt.Results[0].Code != "SAVED_AVAILABLE" {
+		t.Fatal("original settlement was overwritten by reimport", receipt, err)
+	}
+	if replay, err := reopened.Import(ctx, item.BatchID, []File{file}); err != nil || replay.Results[0] != receipt.Results[0] {
+		t.Fatal(replay, err)
+	}
+	if reads != protector.openCalls.Load() {
+		t.Fatal("receipt recovery opened material")
+	}
+}
+
+func TestRemovedDuplicateCannotBeRestoredByUnpublishedBatch(t *testing.T) {
+	r, protector := setup(t)
+	ctx := t.Context()
+	files := []File{wrapped(account(65), account(65))}
+	const batchID = "lost-duplicate-batch"
+	write := r.writeFile
+	r.writeFile = func(ctx context.Context, path string, data []byte) error {
+		if path == r.batchPath(batchID) {
+			var b batchRecord
+			if err := json.Unmarshal(data, &b); err != nil {
+				return err
+			}
+			if b.Batch.Status == "complete" {
+				return io.ErrShortWrite
+			}
+		}
+		return write(ctx, path, data)
+	}
+	if _, err := r.Import(ctx, batchID, files); err == nil {
+		t.Fatal("final batch write was not interrupted")
+	}
+	page, err := r.List(ctx, Query{})
+	if err != nil || page.Total != 1 || removeItem(t, r, page.Items[0]).Code != "LOCAL_REMOVED" {
+		t.Fatal("unable to delete imported item", err)
+	}
+	reopened := New(filepath.Dir(filepath.Dir(r.root)), protector)
+	lookup, err := reopened.Batch(ctx, batchID)
+	if err != nil || lookup.Results[0].Status != "saved" || lookup.Results[1].Code != "LOCAL_REMOVED" {
+		t.Fatal("original receipt did not distinguish the unfinished duplicate", lookup, err)
+	}
+	batch, err := reopened.Import(ctx, batchID, files)
+	if err != nil || batch.Results[0].Status != "saved" || batch.Results[1].Code != "LOCAL_REMOVED" {
+		t.Fatal("original batch replay ignored the subsequent removal", batch, err)
+	}
+	if _, err := reopened.Download(ctx, page.Items[0].ID, false); !errors.Is(err, ErrNotFound) {
+		t.Fatal("old duplicate restored deleted material", err)
+	}
+	if newBatch, err := reopened.Import(ctx, "explicit-new-import", files); err != nil || newBatch.Results[0].Status != "saved" || newBatch.Results[1].Status != "duplicate" {
+		t.Fatal(newBatch, err)
+	}
+}
+
+func TestAdmittedRestoreChecksOriginalTombstoneRevisionAfterRestart(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		name := "same-removal"
+		if changed {
+			name = "later-removal"
+		}
+		t.Run(name, func(t *testing.T) {
+			r, p := setup(t)
+			ctx := t.Context()
+			i := importItem(t, r, 65)
+			if c := removeItem(t, r, i); c.Code != "LOCAL_REMOVED" {
+				t.Fatal(c)
+			}
+			// Interrupt the restore after its batch has been admitted but
+			// before the item can publish the new material reservation.
+			write := r.writeFile
+			r.writeFile = func(ctx context.Context, path string, data []byte) error {
+				if path == r.itemPath(i.ID) {
+					return io.ErrClosedPipe
+				}
+				return write(ctx, path, data)
+			}
+			files := []File{wrapped(account(65))}
+			b, err := r.Import(ctx, "admitted-restore", files)
+			if err != nil || b.Results[0].Status != "save_pending" {
+				t.Fatal(b, err)
+			}
+			r = New(filepath.Dir(filepath.Dir(r.root)), p)
+			if changed {
+				b, err = r.Import(ctx, "other-restore", files)
+				if err != nil || b.Results[0].Status != "saved" {
+					t.Fatal(b, err)
+				}
+				i, err = r.Get(ctx, i.ID)
+				if err != nil || removeItem(t, r, i).Code != "LOCAL_REMOVED" {
+					t.Fatal("second deletion", err)
+				}
+			}
+			for range 2 {
+				b, err = r.Import(ctx, "admitted-restore", files)
+				if err != nil || changed && b.Results[0].Code != "LOCAL_REMOVED" || !changed && b.Results[0].Status != "saved" {
+					t.Fatal(b, err)
+				}
+			}
+			_, err = r.Download(ctx, i.ID, true)
+			if changed && !errors.Is(err, ErrNotFound) || !changed && err != nil {
+				t.Fatal("restore did not respect the recorded tombstone", err)
 			}
 		})
 	}

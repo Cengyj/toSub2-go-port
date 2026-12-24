@@ -1,0 +1,100 @@
+package console
+
+import (
+	"encoding/json"
+	"net/http"
+	"reflect"
+	"strings"
+	"testing"
+
+	"tosub2-go-port/internal/inventory"
+	"tosub2-go-port/internal/replenish"
+)
+
+// Keep all activity inside the memory-backed test server. No network listeners,
+// target configuration, running scheduler or real credential store.
+func TestAuditMaintenanceInventoryReadback(t *testing.T) {
+	s := newManualInventoryTestServer(t)
+	item := importManualSub2Credential(t, s, "inventory-maintenance")
+	const prefix = "/api/inventory/"
+	const control = "/api/maintenance"
+	must := func(method, path string, input any, code int, out any) {
+		t.Helper()
+		reply := frontendRequest(s, method, path, input, "test")
+		body := reply.Body.String()
+		if reply.Code != code || !strings.Contains(reply.Header().Get("Cache-Control"), "no-store") ||
+			strings.Contains(body, "synthetic-access") || strings.Contains(body, "synthetic-refresh") ||
+			json.Unmarshal(reply.Body.Bytes(), out) != nil {
+			t.Fatalf("unexpected status or response for %s %s (HTTP %d)", method, path, reply.Code)
+		}
+	}
+	read := func() (inventory.Batch, inventory.Item, [2]replenish.Policy) {
+		t.Helper()
+		var batch inventory.Batch
+		var value inventory.Item
+		must(http.MethodGet, prefix+"imports/"+item.BatchID, nil, http.StatusOK, &batch)
+		must(http.MethodGet, prefix+"items/"+item.ID, nil, http.StatusOK, &value)
+		if batch.ID != item.BatchID || batch.Status != "complete" || len(batch.Results) != 1 ||
+			batch.Results[0].ID != item.ID || batch.Results[0].Status != "saved" ||
+			value.ID != item.ID || value.BatchID != item.BatchID || value.Revision != item.Revision || value.State != item.State {
+			t.Fatal("wrong receipt or item identity")
+		}
+		var policies [2]replenish.Policy
+		for i, target := range []string{"cpa", "sub2api"} {
+			var status replenish.Status
+			must(http.MethodGet, prefix+"targets/"+target, nil, http.StatusOK, &status)
+			if status.Connection.Configured || status.Running || status.Observation != nil ||
+				status.LastRun != nil || status.Policy.Enabled || status.Policy.CleanupEnabled {
+				t.Fatal("expected an inactive target")
+			}
+			policies[i] = status.Policy
+		}
+		return batch, value, policies
+	}
+	base, entry, policies := read()
+	compare := func() {
+		t.Helper()
+		got, current, targets := read()
+		if !reflect.DeepEqual(base, got) || !reflect.DeepEqual(entry, current) || !reflect.DeepEqual(policies, targets) {
+			t.Fatal("unexpected change in persisted properties")
+		}
+	}
+	var changed maintenanceStatus
+	must(http.MethodPost, control, map[string]any{"enabled": true, "revision": 0}, http.StatusOK, &changed)
+	check := func() {
+		t.Helper()
+		var status maintenanceStatus
+		must(http.MethodGet, control, nil, http.StatusOK, &status)
+		if !status.Enabled || status.Revision != 1 || !status.Drained || status.Uncertain ||
+			status.ActiveRequests != 0 || status.Inventory != 0 {
+			t.Fatal("maintenance state was not durably read back and drained")
+		}
+	}
+	check()
+	compare()
+	deny := func(method, path string, input any) {
+		t.Helper()
+		var result struct{ Code, Outcome string }
+		must(method, prefix+path, input, http.StatusServiceUnavailable, &result)
+		if result.Code != "MAINTENANCE_ACTIVE" || result.Outcome != "not_accepted" {
+			t.Fatal("admission failure did not precede the handler")
+		}
+	}
+	deny(http.MethodPost, "imports", map[string]any{})
+	deny(http.MethodPost, "items/"+item.ID+"/recover", map[string]any{"revision": item.Revision})
+	deny(http.MethodPut, "automatic-target", map[string]any{"target": "cpa", "revision": 0})
+	for _, target := range []string{"cpa", "sub2api"} {
+		deny(http.MethodPut, "targets/"+target+"/policy", map[string]any{})
+		deny(http.MethodPost, "targets/"+target+"/observe", map[string]any{})
+	}
+	compare()
+	check()
+	var selected struct {
+		Target   string
+		Revision int64
+	}
+	must(http.MethodGet, prefix+"automatic-target", nil, http.StatusOK, &selected)
+	if selected.Target != "" || selected.Revision != 0 {
+		t.Fatal("target switch was admitted")
+	}
+}

@@ -1,0 +1,12 @@
+=== RUN   TestAuditInspectionFlow
+INDEX {"case":"safety","result":"pass","target":"cpa"}
+INDEX {"case":"seed","disk_bytes":40937,"n":100,"post":{"elapsed_ns":8243209,"cpu_ns":8257000,"alloc_bytes":310584,"allocs":975,"gc":0},"target":"cpa","write":{"elapsed_ns":15260542,"cpu_ns":5741000,"alloc_bytes":2058896,"allocs":2337,"gc":0}}
+INDEX {"case":"update","cold":{"elapsed_ns":8310083,"cpu_ns":8309000,"alloc_bytes":327608,"allocs":984,"gc":0},"disk_bytes":54637,"hot":{"elapsed_ns":14666,"cpu_ns":21000,"alloc_bytes":536,"allocs":4,"gc":0},"n":100,"post":{"elapsed_ns":9796959,"cpu_ns":9787000,"alloc_bytes":327448,"allocs":983,"gc":0},"repeat":0,"target":"cpa","write":{"elapsed_ns":17047292,"cpu_ns":6577000,"alloc_bytes":2306608,"allocs":2337,"gc":0}}
+INDEX {"case":"update","cold":{"elapsed_ns":6700708,"cpu_ns":6660000,"alloc_bytes":327608,"allocs":984,"gc":0},"disk_bytes":54637,"hot":{"elapsed_ns":10333,"cpu_ns":15000,"alloc_bytes":536,"allocs":4,"gc":0},"n":100,"post":{"elapsed_ns":7302291,"cpu_ns":7307000,"alloc_bytes":327448,"allocs":983,"gc":0},"repeat":1,"target":"cpa","write":{"elapsed_ns":18008208,"cpu_ns":4902000,"alloc_bytes":2276968,"allocs":2348,"gc":0}}
+INDEX {"case":"safety","result":"pass","target":"sub2api"}
+INDEX {"case":"seed","disk_bytes":37733,"n":100,"post":{"elapsed_ns":3550167,"cpu_ns":3544000,"alloc_bytes":307256,"allocs":966,"gc":0},"target":"sub2api","write":{"elapsed_ns":11578833,"cpu_ns":1546000,"alloc_bytes":441784,"allocs":1237,"gc":0}}
+INDEX {"case":"update","cold":{"elapsed_ns":4076500,"cpu_ns":4069000,"alloc_bytes":316040,"allocs":974,"gc":0},"disk_bytes":46333,"hot":{"elapsed_ns":10208,"cpu_ns":13000,"alloc_bytes":552,"allocs":4,"gc":0},"n":100,"post":{"elapsed_ns":4118542,"cpu_ns":4116000,"alloc_bytes":315880,"allocs":973,"gc":0},"repeat":0,"target":"sub2api","write":{"elapsed_ns":12640000,"cpu_ns":1923000,"alloc_bytes":502744,"allocs":1218,"gc":0}}
+INDEX {"case":"update","cold":{"elapsed_ns":4108417,"cpu_ns":4176000,"alloc_bytes":316040,"allocs":974,"gc":0},"disk_bytes":46333,"hot":{"elapsed_ns":8250,"cpu_ns":16000,"alloc_bytes":552,"allocs":4,"gc":0},"n":100,"post":{"elapsed_ns":4105625,"cpu_ns":4109000,"alloc_bytes":315880,"allocs":973,"gc":0},"repeat":1,"target":"sub2api","write":{"elapsed_ns":16254916,"cpu_ns":1801000,"alloc_bytes":502744,"allocs":1218,"gc":0}}
+--- PASS: TestAuditInspectionFlow (0.42s)
+PASS
+ok  	tosub2-go-port/internal/replenish	1.839s

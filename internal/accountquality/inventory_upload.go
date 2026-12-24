@@ -2,10 +2,16 @@ package accountquality
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"time"
 
 	"tosub2-go-port/internal/modelprobe"
 )
+
+// ErrInventoryProbePaymentRequired identifies HTTP 402 from the inventory
+// credential's model probe before any upload is sent.
+var ErrInventoryProbePaymentRequired = errors.New("上传前模型检测收到上游 HTTP 402，请核实账号订阅或账单")
 
 // CheckInventoryUpload borrows the inventory's account lease and journal. Its
 // source has no scheduler job. Both sources use the same persisted policy,
@@ -25,8 +31,14 @@ func (s *Service) CheckInventoryUpload(ctx context.Context, probe UploadProbe, r
 		}
 		return nil
 	}
-	if !p.Enabled || !p.BeforeUpload {
+	if !p.ChecksBeforeUpload() {
 		return current, nil
+	}
+	validate := func() error {
+		if err := probe.Validate(); err != nil {
+			return err
+		}
+		return current()
 	}
 	if e = probe.Validate(); e != nil {
 		return nil, e
@@ -45,22 +57,19 @@ func (s *Service) CheckInventoryUpload(ctx context.Context, probe UploadProbe, r
 	}
 	// The queue and the durable intent write can outlive the inventory
 	// generation, its policy or the caller's admission.
-	if e = probe.Validate(); e != nil {
-		return nil, e
-	}
-	if e = current(); e != nil {
+	if e = validate(); e != nil {
 		return nil, e
 	}
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(p.TimeoutSeconds)*time.Second)
 	defer cancel()
 	result, probeErr := probe.Run(runCtx, options(p))
+	if err := runCtx.Err(); err != nil {
+		probeErr = errors.Join(err, probeErr)
+	}
 	if probeErr == nil && (!validResult(result, p) || result.CheckedAt.After(time.Now().Add(time.Minute))) {
 		probeErr = &modelprobe.Error{Code: "invalid_response"}
 	}
-	if e = probe.Validate(); e != nil {
-		return nil, e
-	}
-	if e = current(); e != nil {
+	if e = validate(); e != nil {
 		return nil, e
 	}
 	decision, e := uploadOutcome(p, &result, probeErr, false)
@@ -74,6 +83,13 @@ func (s *Service) CheckInventoryUpload(ctx context.Context, probe UploadProbe, r
 	}
 	if saveErr := record(outcome); saveErr != nil {
 		return nil, saveErr
+	}
+	if !decision.Allowed && decision.ErrorCode == "http_error" && modelprobe.DiagnoseFailure(probeErr).HTTPStatus == http.StatusPaymentRequired {
+		// The credential or policy may have changed during the journal write.
+		if err := validate(); err != nil {
+			return nil, err
+		}
+		return current, &GateError{Code: "payment_required", Cause: errors.Join(ErrInventoryProbePaymentRequired, e)}
 	}
 	return current, e
 }

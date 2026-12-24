@@ -46,7 +46,7 @@ func TestRefreshRotationSurvivesMissingOpaqueOrChangedIDToken(t *testing.T) {
 				json.NewEncoder(w).Encode(map[string]any{"access_token": "new-access", "refresh_token": "rotated-refresh"})
 			}))
 			defer server.Close()
-			if err := refreshExistingExport(context.Background(), transport.NewClient(nil), server.URL, "wrong-global-client", root, "job", ""); err != nil {
+			if err := refreshExistingExport(context.Background(), transport.NewClient(nil), server.URL, "per-account-client", root, "job", ""); err != nil {
 				t.Fatalf("successful rotation discarded: %v", err)
 			}
 			var result map[string]any
@@ -116,6 +116,7 @@ func testRefreshWithoutAuthenticationRuntime(t *testing.T) {
 			}))
 			defer server.Close()
 			cfg.AuthBase = server.URL
+			cfg.CodexClientID = "per-account-client"
 			path := filepath.Join(cfg.OutputRoot, "fixture", "sub2api-import-oauth.json")
 			refreshCompatibilityFixture(t, path, "opaque-id")
 			checkpoint := filepath.Join(cfg.OutputRoot, "fixture", "login-checkpoint.json")

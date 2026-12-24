@@ -1,0 +1,52 @@
+File: profile.test
+Type: alloc_objects
+Time: 2026-12-19 21:52:37 UTC
+Showing nodes accounting for 618063, 85.38% of 723896 total
+Dropped 245 nodes (cum <= 3619)
+Showing top 45 nodes out of 103
+      flat  flat%   sum%        cum   cum%
+      1282  0.18%  0.18%     628954 86.88%  tosub2-go-port/internal/accountlock.DirectoryIdentity
+         0     0%  0.18%     607525 83.92%  tosub2-go-port/internal/accountlock.existingDirectoryIdentity
+         0     0%  0.18%     560580 77.44%  testing.tRunner
+         0     0%  0.18%     560580 77.44%  tosub2-go-port/internal/replenish.TestInventoryAuditSoak
+        61 0.0084%  0.19%     554775 76.64%  tosub2-go-port/internal/replenish.soakSchedule
+       277 0.038%  0.22%     376005 51.94%  tosub2-go-port/internal/replenish.(*Service).lock
+       288  0.04%  0.26%     318898 44.05%  tosub2-go-port/internal/replenish.(*Service).run
+         0     0%  0.26%     311651 43.05%  os.ReadDir
+    150447 20.78% 21.05%     300568 41.52%  os.(*File).readdir
+         0     0% 21.05%     299783 41.41%  os.(*File).ReadDir
+         0     0% 21.05%     268944 37.15%  tosub2-go-port/internal/replenish.(*Service).runScheduled
+     82435 11.39% 32.43%     260004 35.92%  os.(*unixDirent).Info
+         0     0% 32.43%     203822 28.16%  os.Lstat
+    103288 14.27% 46.70%     203822 28.16%  os.lstatNolog
+         0     0% 46.70%     163280 22.56%  sync.(*WaitGroup).Go.func1
+         0     0% 46.70%     163280 22.56%  tosub2-go-port/internal/replenish.(*Service).Start.func1
+         0     0% 46.70%     163280 22.56%  tosub2-go-port/internal/replenish.(*Service).loop
+         0     0% 46.70%     156839 21.67%  tosub2-go-port/internal/maintenance.AcquireTask
+         0     0% 46.70%     156303 21.59%  tosub2-go-port/internal/maintenance.workLease
+         0     0% 46.70%     151165 20.88%  tosub2-go-port/internal/maintenance.rootIdentity (inline)
+    150121 20.74% 67.44%     150121 20.74%  os.newUnixDirent
+         0     0% 67.44%     120702 16.67%  tosub2-go-port/internal/replenish.(*Service).SelectAutomaticTarget
+       513 0.071% 67.51%     117105 16.18%  tosub2-go-port/internal/replenish.soakOpen
+         0     0% 67.51%     114703 15.85%  tosub2-go-port/internal/inventory.New
+        64 0.0088% 67.52%     114703 15.85%  tosub2-go-port/internal/inventory.NewMetadata
+         0     0% 67.52%     111989 15.47%  os.ignoringEINTR (inline)
+         0     0% 67.52%     111989 15.47%  syscall.BytePtrFromString (inline)
+    111989 15.47% 82.99%     111989 15.47%  syscall.ByteSliceFromString
+         0     0% 82.99%     100534 13.89%  os.lstatNolog.func1 (inline)
+         0     0% 82.99%     100534 13.89%  syscall.Lstat
+         0     0% 82.99%      93052 12.85%  tosub2-go-port/internal/replenish.soakRelease
+         0     0% 82.99%      75660 10.45%  tosub2-go-port/internal/replenish.(*Service).waitForLock
+         0     0% 82.99%      58987  8.15%  tosub2-go-port/internal/replenish.(*Service).Act
+        37 0.0051% 83.00%      39986  5.52%  tosub2-go-port/internal/replenish.(*Service).Save
+         0     0% 83.00%      36905  5.10%  tosub2-go-port/internal/replenish.readWithInfo (inline)
+         0     0% 83.00%      36905  5.10%  tosub2-go-port/internal/replenish.readWithInfoOpen
+         0     0% 83.00%      29884  4.13%  tosub2-go-port/internal/authmaterial.ValidateUnambiguousJSON (inline)
+         0     0% 83.00%      29884  4.13%  tosub2-go-port/internal/authmaterial.inspectDocument
+         0     0% 83.00%      29884  4.13%  tosub2-go-port/internal/authmaterial.inspectJSON (inline)
+      1824  0.25% 83.25%      27751  3.83%  tosub2-go-port/internal/authmaterial.inspectValue
+     15120  2.09% 85.34%      26078  3.60%  encoding/json.(*Decoder).Token
+         0     0% 85.34%      19260  2.66%  tosub2-go-port/internal/replenish.read
+       317 0.044% 85.38%      19148  2.65%  tosub2-go-port/internal/replenish.(*Service).readPolicy
+         0     0% 85.38%      19007  2.63%  tosub2-go-port/internal/replenish.(*Service).policy (inline)
+         0     0% 85.38%      18922  2.61%  path/filepath.EvalSymlinks

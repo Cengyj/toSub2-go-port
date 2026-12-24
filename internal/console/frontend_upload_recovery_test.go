@@ -31,7 +31,7 @@ func TestFrontendUploadShowsVerifiedRecoveryAndConfirmedWrites(t *testing.T) {
 	vm := frontendBrowserVM(t, "jobPresentation")
 	frontendPollingRun(t, vm, `
 const recovered = Browser.describeUpload({ok:true,result:{created:0,updated:2,success:2,restored:1,recovery_unconfirmed:0}});
-assert(recovered.tone==="success" && recovered.text.includes("更新 2 条") && recovered.text.includes("已恢复 1 个账号"),"verified recovery count missing");
+assert(recovered.label==="同步已完成" && recovered.tone==="warning" && recovered.text.includes("更新 2 条") && recovered.text.includes("已清除 1 个账号的错误") && recovered.text.includes("调度开关状态未核实"),"legacy recovery implied a scheduling decision");
 const cpa = Browser.describeUpload({ok:true,result:{success:2,updated:2,restored:1}},{target:"cpa"});
 assert(cpa.text==="确认推送 2 条","CPA push acquired a Sub2API repair outcome");
 const receipt = {created:0,updated:1,success:0,recovery_unconfirmed:1,failed:0,unknown:0};
@@ -39,7 +39,29 @@ const result = Browser.describeUpload({ok:false,outcome:"partial",uncertain:fals
 assert(result.label==="凭证已更新 · 状态待核实" && result.tone==="warning","lost confirmed credential overwrite");
 assert(result.text.includes("更新 1 条") && result.text.includes("1 个账号的状态待核实") && result.text.includes("无需重新上传") && !result.text.includes("重复创建") && !result.text.includes("失败 1 条") && !result.text.includes("结果未知 1 条"),"recovery uncertainty became a failed or unknown credential write");
 const mixed = Browser.describeUpload({ok:false,result:{created:1,updated:2,success:2,restored:1,recovery_unconfirmed:1}});
-assert(mixed.label==="部分同步 · 状态恢复待核实" && mixed.text.includes("新增 1 条") && mixed.text.includes("更新 2 条") && mixed.text.includes("已恢复 1 个账号") && mixed.text.includes("1 个账号的状态待核实"),"mixed result lost individual recovery outcomes");
+assert(mixed.label==="部分同步 · 状态恢复待核实" && mixed.text.includes("新增 1 条") && mixed.text.includes("更新 2 条") && mixed.text.includes("已清除 1 个账号的错误") && mixed.text.includes("1 个账号的状态待核实"),"mixed result lost individual recovery outcomes");
+`)
+}
+
+func TestFrontendUploadDistinguishesSchedulingFromErrorClearance(t *testing.T) {
+	vm := frontendBrowserVM(t, "jobPresentation")
+	frontendPollingRun(t, vm, `
+const base={created:0,updated:1,success:1,restored:1,recovery_unconfirmed:0,scheduling_on:0,scheduling_off:0};
+const cleared=(patch={})=>Browser.describeUpload({ok:true,result:{...base,...patch}});
+const paused=cleared({scheduling_off:1});
+assert(paused.label==="同步已完成" && paused.tone==="warning" && paused.text.includes("已清除 1 个账号的错误") && paused.text.includes("1 个账号的调度开关关闭") && !/已恢复|开关开启|重试|失败/.test(paused.text),"closed switch was hidden or treated as a failed upload");
+const open=cleared({scheduling_on:1});
+assert(open.tone==="success" && open.text.includes("调度开关开启") && !/可用|已恢复|关闭|未核实/.test(open.text),"switch setting became a health claim");
+const missing=cleared();
+assert(missing.tone==="warning" && missing.text.includes("调度开关状态未核实") && !/开关开启|开关关闭/.test(missing.text),"missing switch inferred from cleared error");
+const active=cleared({restored:0,scheduling_off:1});
+assert(active.tone==="warning" && active.text.includes("调度开关关闭") && !/已清除|管理员/.test(active.text),"active paused account acquired an invented cause");
+const mixed=cleared({created:1,updated:3,success:4,scheduling_on:1,scheduling_off:1});
+for(const suffix of ["开启","关闭","状态未核实"])assert(mixed.text.includes("1 个账号的调度开关"+suffix),"mixed settings count missing "+suffix);
+const denied=Browser.describeUpload({ok:false,result:{...base,success:0,restored:0,recovery_unconfirmed:1}});
+assert(denied.tone==="warning" && denied.text.includes("无需重新上传") && !denied.text.includes("调度开关"),"uncertain recovery counted twice");
+const cpa=Browser.describeUpload({ok:true,result:{...base,scheduling_off:1}},{target:"cpa"});
+assert(cpa.tone==="success" && cpa.text==="确认推送 1 条","Sub2API switch leaked into CPA presentation");
 `)
 }
 

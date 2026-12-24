@@ -16,17 +16,10 @@ func invalidResponse() *Error { return &Error{Code: "invalid_stream"} }
 // parseStream accepts only a fully terminated Responses stream. Individual
 // deltas and [DONE] are never sufficient evidence of a completed inference.
 func parseStream(body []byte, requestedModel string) (string, error) {
-	return parseStreamWithPolicy(body, requestedModel, false)
+	return parseStreamWithLimit(body, requestedModel, maxResponseBytes)
 }
 
-// Native BPS omits optional response.object and message.status fields in its
-// Responses contract. Only those absent fields may be inferred from a fully
-// validated response.completed; explicit contradictions remain invalid.
-func parseStreamWithPolicy(body []byte, requestedModel string, nativeBPS bool) (string, error) {
-	return parseStreamWithPolicyAndLimit(body, requestedModel, nativeBPS, maxResponseBytes)
-}
-
-func parseStreamWithPolicyAndLimit(body []byte, requestedModel string, nativeBPS bool, responseLimit int) (string, error) {
+func parseStreamWithLimit(body []byte, requestedModel string, responseLimit int) (string, error) {
 	if responseLimit < 1 || responseLimit > pelicanMaxResponseBytes {
 		return "", &Error{Code: "invalid_options"}
 	}
@@ -87,7 +80,7 @@ func parseStreamWithPolicyAndLimit(body []byte, requestedModel string, nativeBPS
 		case "response.refusal.delta", "response.refusal.done":
 			return &Error{Code: "refused"}
 		case "response.completed":
-			text, messageIndex, err := completedAnswer(event["response"], requestedModel, items, declared, nativeBPS)
+			text, messageIndex, err := completedAnswer(event["response"], requestedModel, items, declared)
 			if err != nil {
 				return err
 			}
@@ -254,7 +247,7 @@ func scanSSELines(data []byte, atEOF bool) (advance int, token []byte, err error
 	return 0, nil, nil
 }
 
-func completedAnswer(raw json.RawMessage, model string, doneItems map[int]json.RawMessage, declared map[int]string, nativeBPS bool) (string, int, error) {
+func completedAnswer(raw json.RawMessage, model string, doneItems map[int]json.RawMessage, declared map[int]string) (string, int, error) {
 	response, err := decodeObject(raw)
 	if err != nil {
 		return "", 0, invalidResponse()
@@ -271,9 +264,8 @@ func completedAnswer(raw json.RawMessage, model string, doneItems map[int]json.R
 	}
 	id, _ := stringField(response, "id")
 	object, _ := stringField(response, "object")
-	_, objectPresent := response["object"]
 	servedModel, _ := stringField(response, "model")
-	if status != "completed" || id == "" || object != "response" && (!nativeBPS || objectPresent) || servedModel == "" {
+	if status != "completed" || id == "" || object != "response" || servedModel == "" {
 		return "", 0, invalidResponse()
 	}
 	if !matchingModel(model, servedModel) {
@@ -328,12 +320,12 @@ func completedAnswer(raw json.RawMessage, model string, doneItems map[int]json.R
 			}
 			continue
 		}
-		text, err := messageAnswer(item, nativeBPS)
+		text, err := messageAnswer(item)
 		if err != nil {
 			return "", 0, err
 		}
 		if done != nil {
-			doneText, err := messageAnswer(done, nativeBPS)
+			doneText, err := messageAnswer(done)
 			if err != nil || doneText != text {
 				return "", 0, invalidResponse()
 			}
@@ -347,12 +339,11 @@ func completedAnswer(raw json.RawMessage, model string, doneItems map[int]json.R
 	return answer, messageIndex, nil
 }
 
-func messageAnswer(item map[string]json.RawMessage, nativeBPS bool) (string, error) {
+func messageAnswer(item map[string]json.RawMessage) (string, error) {
 	kind, _ := stringField(item, "type")
 	role, _ := stringField(item, "role")
 	status, _ := stringField(item, "status")
-	_, statusPresent := item["status"]
-	if kind != "message" || role != "assistant" || status != "completed" && (!nativeBPS || statusPresent) {
+	if kind != "message" || role != "assistant" || status != "completed" {
 		return "", invalidResponse()
 	}
 	var content []map[string]json.RawMessage

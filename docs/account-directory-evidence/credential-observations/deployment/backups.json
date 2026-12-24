@@ -1,0 +1,16 @@
+[
+  {
+    "source": "tosub2-go_console-data",
+    "backup": "tosub2-go-backup-20261223-credential-observations-data",
+    "byteComparison": "identical",
+    "copy": "cp -a",
+    "runID": "69fa92432e43"
+  },
+  {
+    "source": "tosub2-go_console-key",
+    "backup": "tosub2-go-backup-20261223-credential-observations-key",
+    "byteComparison": "identical",
+    "copy": "cp -a",
+    "runID": "69fa92432e43"
+  }
+]

@@ -1,0 +1,10 @@
+ok  	tosub2-go-port/internal/authmaterial	0.331s
+ok  	tosub2-go-port/internal/protocol	77.325s
+ok  	tosub2-go-port/internal/privatefile	0.350s
+ok  	tosub2-go-port/internal/credentials	1.963s
+ok  	tosub2-go-port/internal/cpa	0.340s
+ok  	tosub2-go-port/internal/jobs	106.268s
+ok  	tosub2-go-port/internal/inventory	90.846s
+ok  	tosub2-go-port/internal/inventoryremote	0.761s
+ok  	tosub2-go-port/internal/replenish	311.412s
+ok  	tosub2-go-port/internal/console	214.024s

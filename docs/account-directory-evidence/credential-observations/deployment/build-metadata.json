@@ -1,0 +1,40 @@
+{
+  "sourceRoot": "/Users/ceng/Downloads/toSub2-go-port-2026.11.17",
+  "startTimeUTC": "2026-12-22T18:12:53.597761+00:00",
+  "sourceFileCount": 621,
+  "target": "linux/arm64",
+  "GOMAXPROCS": 2,
+  "sourceManifestSHA256": "db5126fd064214a26b30240cb1793e7df660db9f1fd1d389f58123db99d0b44e",
+  "goVersion": "go version go1.27.4 darwin/arm64",
+  "buildToolSHA256": "0e91ca91af9f84bf6bd3925977ecd9050ac117d8edfa4348ea778880cc7e7308",
+  "frontendBuildExitCode": 0,
+  "resourceCheckExitCode": 0,
+  "linuxArm64BuildExitCode": 0,
+  "keyInitBuildExitCode": 0,
+  "sourcesUnchangedDuringBuild": true,
+  "artifacts": {
+    "tosub2": {
+      "sha256": "3dd529af70476ae104bda5e44845cfe36ca46d9968bb84a744eabee687e0cb8d",
+      "bytes": 30343328
+    },
+    "tosub2-key-init": {
+      "sha256": "ba2f0e359ba801f702b98bafe41574a6e572ed32e3013c25b513c62f751da6cb",
+      "bytes": 3014816
+    },
+    "AUTH_RUNTIME_THIRD_PARTY_NOTICES.txt": {
+      "sha256": "e1e87a17a785819e3bec3ab313e21acdfaa088fa39fabb22d9ed5d342a5dca4c",
+      "bytes": 157642
+    }
+  },
+  "frontendAssets": {
+    "web/dist/THIRD_PARTY_NOTICES.txt": "30f61fe33ee220a274a77a598b94d4d955ce3134d27c15e59f60cee9667f475b",
+    "web/dist/assets/index-91ccaf927695.css": "91ccaf9276958b6ea0d7a00ec9657d44c6d4b761a2369254e699d0e1da26ff8d",
+    "web/dist/assets/index-c405661583a1.js": "c405661583a1592525283556c908ba79e0412691c863a0f075be67484f6bb868",
+    "web/dist/index.html": "345e813ef8790b258a49a76cc6e38cdea4add26b8961d6c922b09a08d1c57507",
+    "cmd/tosub2/web/dist/THIRD_PARTY_NOTICES.txt": "30f61fe33ee220a274a77a598b94d4d955ce3134d27c15e59f60cee9667f475b",
+    "cmd/tosub2/web/dist/assets/index-91ccaf927695.css": "91ccaf9276958b6ea0d7a00ec9657d44c6d4b761a2369254e699d0e1da26ff8d",
+    "cmd/tosub2/web/dist/assets/index-c405661583a1.js": "c405661583a1592525283556c908ba79e0412691c863a0f075be67484f6bb868",
+    "cmd/tosub2/web/dist/index.html": "345e813ef8790b258a49a76cc6e38cdea4add26b8961d6c922b09a08d1c57507"
+  },
+  "finishedTimeUTC": "2026-12-22T18:12:55.934499+00:00"
+}

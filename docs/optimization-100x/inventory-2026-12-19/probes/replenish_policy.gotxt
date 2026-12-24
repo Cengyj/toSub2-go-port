@@ -1,0 +1,291 @@
+// Test-only Go overlay. All directories and public identities are synthetic.
+// No keychain, live target, scheduler goroutines or credential material.
+package replenish
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"tosub2-go-port/internal/inventory"
+	remote "tosub2-go-port/internal/inventoryremote"
+	"tosub2-go-port/internal/privatefile"
+)
+
+type auditPolicyRemote struct {
+	*fixtureRemote
+	reads int
+}
+
+func (a *auditPolicyRemote) Observe(ctx context.Context) (remote.Observation, error) {
+	a.reads++
+	return a.fixtureRemote.Observe(ctx)
+}
+
+// File order is hashed independently of the queue order. Every public
+// projection includes a history entry and both compatible destinations.
+func auditPolicyItem(k int) inventory.Item {
+	key := "policy-" + strconv.Itoa(k)
+	when := time.Unix(1700000000+int64(k), 0).UTC()
+	return inventory.Item{
+		ID: advanceKey(key), Revision: 2, Generation: 1, Email: key + "@example.invalid",
+		UserID: key, Workspace: "audit-workspace", State: "available", Code: "SAVED_AVAILABLE",
+		BatchID: "audit-batch", Source: "synthetic", Plan: "plus", Compatible: []string{"cpa", "sub2api"},
+		ImportedAt: when, EnabledAt: when, History: []inventory.Event{{At: when, State: "available", Code: "SAVED_AVAILABLE", Generation: 1}},
+	}
+}
+
+func auditPolicyInventory(t *testing.T, root string, n, limit int) []inventory.Selection {
+	t.Helper()
+	dir := filepath.Join(root, "credential-inventory", "v1", "items")
+	if err := privatefile.EnsureDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	var plan []inventory.Selection
+	for k := range n {
+		row := auditPolicyItem(k)
+		if k < limit {
+			plan = append(plan, inventory.Selection{ID: row.ID, Revision: row.Revision})
+		}
+		entry := struct {
+			Schema      int            `json:"schema"`
+			Item        inventory.Item `json:"item"`
+			Fingerprint string         `json:"fingerprint"`
+			Operation   string         `json:"materialOperation"`
+		}{1, row, advanceKey("fingerprint-" + row.ID), "audit-import"}
+		data, err := json.Marshal(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, row.ID+".json")
+		if runtime.GOOS == "windows" {
+			err = privatefile.Write(t.Context(), path, data)
+		} else {
+			err = os.WriteFile(path, data, 0600)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return plan
+}
+
+func TestAuditPolicy(t *testing.T) {
+	n := auditSize(t)
+	if auditWant("policy.preview") || auditWant("policy.observe") {
+		x := setup(t)
+		adapter := &auditPolicyRemote{fixtureRemote: x.f}
+		x.c.Adapter = adapter
+		x.p.QuotaEnabled, x.p.TargetCount, x.p.RoundLimit = false, 7, 5
+		var err error
+		x.p, err = x.svc.Save(t.Context(), "cpa", x.p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan := auditPolicyInventory(t, x.svc.dataRoot, n, x.p.RoundLimit)
+		if rows, err := x.repo.Snapshot(t.Context()); err != nil || len(rows) != n {
+			t.Fatal("inventory warmup", err)
+		}
+		for _, action := range []string{"preview", "observe"} {
+			name := "policy." + action
+			if !auditWant(name) {
+				continue
+			}
+			auditMeasure(t, name, n, func(i int) int64 {
+				before := adapter.reads
+				id := fmt.Sprintf("audit-%s-%09d", action, i)
+				run, err := x.svc.Act(t.Context(), "cpa", action, id, x.p.Revision, x.c.Revision)
+				if err != nil {
+					t.Fatal(err)
+				}
+				saved, err := x.svc.loadRun("cpa", id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, r := range []*Run{&run, &saved} {
+					if r.OperationID != id || r.Target != "cpa" || r.Action != action || r.FinishedAt.IsZero() ||
+						r.Dispatched != 0 || r.Accepted != 0 || r.Pending != 0 || len(r.Claims)+len(r.CandidateSkips) != 0 ||
+						r.Observation == nil || !r.Observation.Complete || r.Observation.ObservedRecords == nil ||
+						*r.Observation.ObservedRecords != 0 || !r.Observation.CountLow || r.Observation.Reason != "count_low" {
+						t.Fatalf("invalid %s receipt at %d: %s", action, i, r.Code)
+					}
+					if action == "preview" {
+						if r.Code != "plan_ready" || r.LocalCandidates == nil || *r.LocalCandidates != n || r.Planned != len(plan) || !slices.Equal(r.CandidatePlan, plan) {
+							t.Fatal("wrong preview count, order or projection", i, r.Code)
+						}
+					} else if r.Code != "count_low" || r.LocalCandidates != nil || r.Planned != 0 {
+						t.Fatal("observation unexpectedly planned a delivery", i, r.Code)
+					}
+				}
+				if adapter.reads != before+1 || adapter.creates+adapter.deletes != 0 || x.calls != 0 {
+					t.Fatal("unexpected remote work")
+				}
+				return 0
+			})
+		}
+	}
+	if auditWant("policy.candidates") {
+		auditPolicyCandidates(t, n)
+	}
+	for _, name := range []string{"policy.evaluate", "policy.sub2evaluate"} {
+		if auditWant(name) {
+			auditPolicyEvaluate(t, n, name)
+		}
+	}
+	if auditWant("policy.advance") {
+		auditPolicyAdvance(t, n)
+	}
+	if auditWant("policy.idle") || auditWant("policy.idle100") {
+		x := setup(t)
+		if _, err := x.svc.SelectAutomaticTarget(t.Context(), "cpa", 0); err != nil {
+			t.Fatal(err)
+		}
+		due := time.Now().Add(time.Hour)
+		schedule := targetSchedule{due: due}
+		for _, metric := range []struct {
+			name  string
+			ticks int
+		}{{"policy.idle", 1}, {"policy.idle100", 100}} {
+			auditMeasure(t, metric.name, n, func(i int) int64 {
+				for range metric.ticks {
+					x.svc.runScheduled(t.Context(), "cpa", &schedule)
+				}
+				if !schedule.due.Equal(due) || len(x.f.rows)+x.f.creates+x.f.deletes+x.calls != 0 {
+					t.Fatal("early tick changed work")
+				}
+				return 0
+			})
+		}
+	}
+}
+
+// Every ten local rows encounter one exact remote identity outside the selected
+// scope, one case-folded email, one local duplicate and two eligibility failures.
+func auditPolicyCandidates(t *testing.T, n int) {
+	items := make([]inventory.Item, n)
+	var want []string
+	var skips []UploadResult
+	var o Summary
+	for k := range items {
+		item := auditPolicyItem(k)
+		var reason string
+		switch k % 10 {
+		case 0:
+			o.Records = append(o.Records, remote.Record{UserID: item.UserID, Email: item.Email, AccountID: item.Workspace})
+			reason = "remote_exists"
+		case 2:
+			item.Email, reason = strings.ToUpper(items[k-1].Email), "identity_conflict"
+		case 4:
+			item.Email, item.UserID, reason = items[k-1].Email, items[k-1].UserID, "remote_exists"
+		case 6:
+			item.UserID, reason = "", "user_identity_unknown"
+		case 8:
+			item.Compatible, reason = []string{"sub2api"}, "target_incompatible"
+		}
+		items[k] = item
+		if reason == "" {
+			want = append(want, item.ID)
+		} else {
+			skips = append(skips, UploadResult{ID: item.ID, State: item.State, Code: reason, Outcome: "not_sent"})
+		}
+	}
+	rand.New(rand.NewPCG(29, 41)).Shuffle(len(items), func(i, j int) { items[i], items[j] = items[j], items[i] })
+	p := DefaultPolicy()
+	auditMeasure(t, "policy.candidates", n, func(i int) int64 {
+		var run Run
+		attempted := make(map[string]bool)
+		got := run.candidates("cpa", p, items, o, attempted)
+		if len(got) != len(want) || len(attempted) != len(skips) || !slices.Equal(run.CandidateSkips, skips) {
+			t.Fatal("conflict decisions changed", i)
+		}
+		for j := range got {
+			if got[j].ID != want[j] || attempted[want[j]] {
+				t.Fatal("candidate order changed", i, j)
+			}
+		}
+		return 0
+	})
+}
+
+func auditPolicyEvaluate(t *testing.T, n int, name string) {
+	now := time.Unix(1770000000, 0).UTC()
+	sub := name == "policy.sub2evaluate"
+	o := remote.Observation{Complete: true, ObservedAt: now, IdentitiesRedacted: sub, Records: make([]remote.Record, n)}
+	known := remote.Window{Status: "known", Source: "fixture", RemainingBP: 2500, UpdatedAt: now.Add(-time.Minute), ValidUntil: now.Add(time.Minute)}
+	on := true
+	if sub {
+		known.Source = remote.Sub2QuotaSnapshotSource
+	}
+	var visible, eligible, owners, disabled int
+	for k := range n {
+		id := strconv.Itoa(k + 1)
+		row := remote.Record{RemoteID: id, InScope: k%5 != 4, State: remote.Normal, ObservedAt: now, QuotaID: id, Short: known, Week: known, Plan: "plus"}
+		if sub {
+			row.State, row.Account = remote.Unknown, &remote.AccountSettings{Status: "active", Schedulable: &on}
+		}
+		if k%5 == 1 {
+			row.QuotaID = o.Records[k-1].QuotaID
+		}
+		if row.InScope {
+			visible++
+			if k%5 == 3 {
+				row.State = remote.Disabled
+				disabled++
+			} else {
+				eligible++
+				if k%5 != 1 {
+					owners++
+				}
+			}
+		}
+		o.Records[k] = row
+	}
+	p := DefaultPolicy()
+	p.QuotaEnabled = true
+	auditMeasure(t, name, n, func(i int) int64 {
+		v := Evaluate(p, o, now)
+		if !v.Complete || !v.CountComplete || !v.QuotaComplete || v.ObservedRecords == nil || *v.ObservedRecords != visible ||
+			v.Abnormal != disabled || len(v.Records) != n || v.Percent != float64(25*owners) || (!sub && v.Normal != owners) ||
+			(sub && (v.EligibleRecords == nil || *v.EligibleRecords != eligible || v.QuotaAvailability != "available")) {
+			t.Fatal("incorrect current evaluation", name, i)
+		}
+		return 0
+	})
+}
+
+// Model the first evaluation of an eligible batch. No upload reservations exist
+// and no run is allowed to checkpoint, claim, or send.
+func auditPolicyAdvance(t *testing.T, n int) {
+	x := setup(t)
+	now := time.Now().UTC()
+	items := make([]inventory.Item, n)
+	o := remote.Observation{Complete: true, ObservedAt: now, Records: make([]remote.Record, n)}
+	for k := range n {
+		items[k], o.Records[k] = advanceTestOwner("cpa", x.c, strconv.Itoa(k+1), now.Add(-110*time.Minute), now)
+	}
+	p := advanceTestPolicy()
+	p.TargetCount, p.TotalLimit = min(n, maxTargetCount), maxTargetCount
+	v := Evaluate(p, o, now)
+	want := max(0, min(p.TargetCount/2, p.TargetCount+p.TargetCount/2-n))
+	auditMeasure(t, "policy.advance", n, func(i int) int64 {
+		view := v
+		plan, err := x.svc.evaluateAdvance(t.Context(), "cpa", p, x.c, &view, items, now)
+		if err != nil || plan == nil || plan.dirty || view.Advance == nil || view.Advance.Used != 0 || view.Advance.Eligible != n ||
+			view.Advance.Remaining != want || view.AdvanceLow != (want > 0) || view.policyCount() != n || len(plan.state.Batch.Members) != n {
+			t.Fatal("inconsistent advance evaluation", i, err)
+		}
+		return 0
+	})
+	if _, err := os.Stat(x.svc.advancePath("cpa", x.c)); !os.IsNotExist(err) {
+		t.Fatal("read-only evaluation changed reservations", err)
+	}
+}

@@ -1,0 +1,121 @@
+--- a/internal/replenish/run_ranges_test.go
++++ b/internal/replenish/run_ranges_test.go
+@@ -23,7 +23,7 @@
+ 	}
+ 	s := historyService(t, t.TempDir())
+ 	var views [len(historyTargets)]runTargetView
+-	var dense runTargetView
++	var dense, complete runTargetView
+ 	for i, target := range historyTargets {
+ 		if err := os.MkdirAll(s.runDir(target), 0700); err != nil {
+ 			t.Fatal(err)
+@@ -71,6 +71,9 @@
+ 		partial.times = encodeRunEdge(keys[:runHeadSize], partial.large.head[:])
+ 		partial.large.tailTimes = encodeRunEdge(keys[n-runHeadSize:], partial.large.tail[:])
+ 		partial.large.strictEdges = strictRunEdges(keys)
++		if i == 0 {
++			complete = checkFirstRangeLoss(t, view.walk, partial, keys)
++		}
+ 		for g := range view.walk.groups {
+ 			if g%2 == 0 {
+ 				partial.large.byGroup[g] = nil
+@@ -78,8 +81,8 @@
+ 			view.walk.groups[g].loaded = nil
+ 		}
+ 		partial.large.ranges = view.walk.buildRanges(partial.large, keys)
+-		if partial.large.ranges == nil {
+-			t.Fatal("missing ranges")
++		if partial.large.ranges == nil || partial.large.singleOnly {
++			t.Fatal("missing cross-target ranges")
+ 		}
+ 		for i, stream := range partial.large.byGroup {
+ 			if len(stream) > 0 && cap(partial.large.ranges.byGroup[i].data) > 0 {
+@@ -89,12 +92,18 @@
+ 		partial.seal = partial.checksum(target)
+ 		views[i] = runTargetView{walk: view.walk, index: &partial}
+ 	}
+-	exercise := func(pair [len(historyTargets)]runTargetView, target string) {
++	combined := fullHistory(t, s, "", "")
++	exercise := func(pair [len(historyTargets)]runTargetView, target string, starts ...int) {
+ 		t.Helper()
+-		want := fullHistory(t, s, target, "")
++		want := combined
++		if target != "" {
++			want = fullHistory(t, s, target, "")
++		}
++		if len(starts) == 0 {
++			starts = []int{0, 100, 101, 149, 305, 498, 661, 746, 760, 761, 762, len(want) - 111, len(want) - 100, len(want) - 1}
++		}
+ 		for _, size := range []int{1, 15, 100} {
+-			// Rank 761/762 is the cross-target tie (two rows at t=366).
+-			for _, start := range []int{0, 100, 101, 149, 305, 498, 661, 746, 760, 761, 762, len(want) - 111, len(want) - 100, len(want) - 1} {
++			for _, start := range starts {
+ 				if start >= len(want) {
+ 					continue
+ 				}
+@@ -110,6 +119,8 @@
+ 			}
+ 		}
+ 	}
++	// The tie at ranks 761/762 must follow the original two-target sort.
++	exercise([2]runTargetView{complete, dense}, "", 761, 762)
+ 	exercise(views, "")
+ 	exercise([2]runTargetView{views[0], dense}, "")
+ 	exercise([2]runTargetView{views[0], {}}, "cpa")
+@@ -152,6 +163,44 @@
+ 		}
+ 	}
+ 	t.Fatal("fixture did not exercise a missing time")
++}
++
++// Keep a complete copy for the cross-target tie. Reserve the spare stream
++// capacity in a different group to force a first loss with one new leader.
++func checkFirstRangeLoss(t *testing.T, w *runWalk, idx runIndex, keys []runSortKey) runTargetView {
++	t.Helper()
++	large, streams := *idx.large, *idx.large.byGroup
++	idx.large, large.byGroup = &large, &streams
++	large.ranges = w.buildRanges(&large, keys)
++	if large.ranges == nil || !large.singleOnly {
++		t.Fatal("complete streams need single-target ranges")
++	}
++	const name = runName("\x00\x0d\x00\x00\x00\x00append00.json")
++	group := int(crc32.ChecksumIEEE([]byte(name.file())) % runGroups)
++	spare := runTimeBudget
++	for i, stream := range streams {
++		if len(stream) > 0 && cap(large.ranges.byGroup[i].data) != 0 {
++			t.Fatal("unexpected labels on an exact stream")
++		}
++		spare -= cap(stream)
++	}
++	other := (group + 1) % runGroups
++	data := streams[other]
++	streams[other] = make([]byte, len(data), cap(data)+spare)
++	copy(streams[other], data)
++	idx.seal = idx.checksum("cpa")
++
++	next := &runWalk{stamps: w.stamps}
++	next.stamps[group].count++
++	next.stamps[group].order[0] ^= 1
++	leader := runSortKey{name: name, at: keys[0].at.Add(time.Second)}
++	next.groups[group].loaded = append([]runSortKey{leader}, w.groups[group].loaded...)
++	got := next.prependRun(&idx)
++	if got == nil || !got.large.singleOnly || got.large.ranges == nil || len(got.large.byGroup[group]) != 0 ||
++		got.large.ranges.byGroup[group].width == 0 || len(streams[group]) == 0 || idx.seal != idx.checksum("cpa") {
++		t.Fatal("first loss discarded its ranges or mutated the prior order")
++	}
++	return runTargetView{walk: w, index: &idx}
+ }
+ 
+ // Cover every bit alignment, a full owner filter and the largest retained
+@@ -190,6 +239,11 @@
+ 	if !idx.valid(target) {
+ 		t.Fatal("invalid worst-case shape")
+ 	}
++	idx.large.singleOnly = true
++	if idx.valid(target) {
++		t.Fatal("range policy missing from seal")
++	}
++	idx.large.singleOnly = false
+ 	idx.large.byGroup[1] = make([]byte, idx.groups[1].count)
+ 	full := idx.large.byGroup[0]
+ 	idx.large.byGroup[0] = full[: len(full)-idx.groups[1].count : len(full)-idx.groups[1].count]

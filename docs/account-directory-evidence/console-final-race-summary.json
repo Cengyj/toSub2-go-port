@@ -1,0 +1,62 @@
+{
+  "command": "GOMAXPROCS=2 go test -p 2 -race -count=1 -timeout=20m -json ./internal/console",
+  "testAndSubtestResults": {
+    "pass": 3524,
+    "skip": 43
+  },
+  "failures": [],
+  "skipped": [
+    "TestFrontendAccountCommandsInBrowser",
+    "TestFrontendAccountDirectoryInBrowser",
+    "TestFrontendAccountPageScopeInBrowser",
+    "TestFrontendCompactAccountPollingInBrowser",
+    "TestFrontendAccountReturnInBrowser",
+    "TestFrontendAccountVisibilityInBrowser",
+    "TestFrontendInventoryBatchReadInBrowser",
+    "TestFrontendInventoryInBrowser",
+    "TestFrontendInventoryFreshnessInBrowser",
+    "TestFrontendInventoryManualProgressInBrowser",
+    "TestFrontendInventoryPolicyInBrowser",
+    "TestFrontendInventoryProtocolInBrowser/execute-review-interruption",
+    "TestFrontendInventoryProtocolInBrowser/advance-lifecycle",
+    "TestFrontendInventoryProtocolInBrowser/sub2-eligible-count",
+    "TestFrontendInventoryProtocolInBrowser/sub2-cleanup/confirmed",
+    "TestFrontendInventoryProtocolInBrowser/sub2-cleanup/response-lost",
+    "TestFrontendInventoryProtocolInBrowser/automatic-cycle",
+    "TestFrontendInventoryProtocolInBrowser/historical-receipt",
+    "TestFrontendInventoryProtocolInBrowser/observe-with-removed-receipt",
+    "TestFrontendInventoryProtocolInBrowser/import-reload",
+    "TestFrontendInventoryProtocolInBrowser/import-reload-missing",
+    "TestFrontendInventoryProtocolInBrowser/upload-reload",
+    "TestFrontendInventoryProtocolInBrowser/interrupted-receipt",
+    "TestFrontendInventoryProtocolInBrowser/maintenance-admission",
+    "TestFrontendInventoryProtocolInBrowser/saved-quota-unavailable",
+    "TestFrontendInventoryProtocolInBrowser/activation-reload",
+    "TestFrontendInventoryProtocolInBrowser/management-key-retry",
+    "TestFrontendInventoryProtocolInBrowser/inventory-workflow",
+    "TestFrontendInventoryRemovalInBrowser",
+    "TestFrontendInventoryReimportInBrowser",
+    "TestFrontendJobLogProgressInBrowser",
+    "TestFrontendMonitorBrowseInBrowser",
+    "TestFrontendMonitorOverviewInBrowser",
+    "TestFrontendPrivateInfoAndManualResultInBrowser",
+    "TestFrontendLocalReadTimingInBrowser",
+    "TestFrontendResetClipboardInBrowser",
+    "TestFrontendLocalResetClipboardInBrowser",
+    "TestFrontendProtectedSettingsInBrowser",
+    "TestFrontendTOTPActivityInBrowser",
+    "TestFrontendUnifiedMonitorBrowseInBrowser",
+    "TestFrontendUnifiedMonitorInBrowser",
+    "TestFrontendManualUploadInBrowser",
+    "TestFrontendInventoryConditionalInBrowser"
+  ],
+  "packages": [
+    {
+      "Time": "2026-12-22T22:49:01.4849+08:00",
+      "Action": "pass",
+      "Package": "tosub2-go-port/internal/console",
+      "Elapsed": 233.824
+    }
+  ],
+  "raceReports": 0
+}

@@ -46,8 +46,8 @@ func newAccountInsightAPIFixture(t *testing.T, query func(context.Context) proto
 		Accounts: func() []accountinsight.Account {
 			return []accountinsight.Account{
 				{ID: "synthetic-first", AuthorizationMethod: "chatgpt", Revision: "synthetic-first-v1", CanQuery: true},
-				{ID: "synthetic-second", AuthorizationMethod: "bps", Revision: "synthetic-second-v1", CanQuery: true},
-				{ID: "synthetic-busy", AuthorizationMethod: "bps", Revision: "synthetic-busy-v1", Reason: "账号操作进行中，查询暂缓"},
+				{ID: "synthetic-second", AuthorizationMethod: "chatgpt", Revision: "synthetic-second-v1", CanQuery: true},
+				{ID: "synthetic-busy", AuthorizationMethod: "chatgpt", Revision: "synthetic-busy-v1", Reason: "账号操作进行中，查询暂缓"},
 			}
 		},
 		Acquire: func(ctx context.Context, id string) (*accountinsight.Lease, error) {
@@ -130,12 +130,6 @@ func TestAccountInsightsAPIReadsAreLocalAndDisabledByDefault(t *testing.T) {
 		settings := f.server.insights.Settings()
 		if settings.Enabled != enabled {
 			t.Fatal("read unexpectedly changed enabled state")
-		}
-		if !enabled {
-			w := accountInsightAPIRequest(f.server, http.MethodPost, "/api/account-insights/refresh", `{"ids":["synthetic-first"]}`)
-			if w.Code != http.StatusConflict {
-				t.Fatal("disabled service admitted query", w.Code)
-			}
 		}
 		if f.calls.Load() != 0 || f.server.insights.Status().Active != 0 || f.server.insights.Status().Queued != 0 {
 			t.Fatal("GET or manual-mode settings update queried upstream")

@@ -46,7 +46,7 @@ func TestVisibleQueuedMetadataAfterUncertainWriteUsesRecoveryGuards(t *testing.T
 			}
 			const id, email = "uncertain-fixture", "uncertain@example.test"
 			now := time.Now().UTC()
-			job := &Job{ID: id, Email: email, Status: StatusQueued, Stage: "queued", Operation: "relogin", OperationStatus: "queued", AuthorizationMethod: AuthorizationMethodBPS, HasPassword: true, CreatedAt: now, QueuedAt: now, UpdatedAt: now}
+			job := &Job{ID: id, Email: email, Status: StatusQueued, Stage: "queued", Operation: "relogin", OperationStatus: "queued", AuthorizationMethod: AuthorizationMethodChatGPT, HasPassword: true, CreatedAt: now, QueuedAt: now, UpdatedAt: now}
 			if err := st.WriteJSON(t.Context(), "job-meta.json", map[string]any{"version": 1, "jobs": []any{jobMetadata(job)}}); err != nil {
 				t.Fatal(err)
 			}
@@ -77,7 +77,7 @@ func TestVisibleQueuedMetadataAfterUncertainWriteUsesRecoveryGuards(t *testing.T
 			}
 			restored, ok := m.Get(id)
 			want := map[string]string{"new-preflight": StatusFailed, "missing-credentials": "reauth_required", "prior-grant": StatusFailed, "prior-checkpoint": StatusFailed}[kind]
-			if !ok || restored.Status != want || restored.AuthorizationMethod != AuthorizationMethodBPS || restored.ResultSaved != (kind == "prior-grant") {
+			if !ok || restored.Status != want || restored.AuthorizationMethod != AuthorizationMethodChatGPT || restored.ResultSaved != (kind == "prior-grant") {
 				t.Fatalf("visible intent bypassed recovery guard: kind=%s status=%s want=%s", kind, restored.Status, want)
 			}
 			if len(m.pending) != 0 || len(m.active) != 0 {

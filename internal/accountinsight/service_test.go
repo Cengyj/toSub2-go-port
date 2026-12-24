@@ -37,7 +37,7 @@ func (f *fixture) provider() Provider {
 }
 func newFixture(t *testing.T) (*Service, *fixture) {
 	t.Helper()
-	f := &fixture{account: Account{ID: "synthetic", AuthorizationMethod: "bps", Revision: "one", CanQuery: true}}
+	f := &fixture{account: Account{ID: "synthetic", AuthorizationMethod: "chatgpt", Revision: "one", CanQuery: true}}
 	f.query = func(ctx context.Context) protocol.InsightResult {
 		used := 0.0
 		return protocol.InsightResult{Usage: &protocol.InsightUsage{Source: "codex", ObservedAt: time.Now().UTC(), Windows: []protocol.InsightWindow{{Name: "5h", UsedPercent: &used}}}, Errors: []protocol.InsightError{}}
@@ -89,9 +89,6 @@ func waitResult(t *testing.T, s *Service, status string) Snapshot {
 }
 func TestInsightDisabledAndCacheReadsNeverQuery(t *testing.T) {
 	s, f := newFixture(t)
-	if _, e := s.Refresh([]string{"synthetic"}); !errors.Is(e, ErrDisabled) {
-		t.Fatal(e)
-	}
 	for range 5 {
 		s.Snapshot("synthetic")
 		s.Status()
@@ -100,6 +97,12 @@ func TestInsightDisabledAndCacheReadsNeverQuery(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	if f.calls.Load() != 0 {
 		t.Fatal("read triggered upstream")
+	}
+	if r, err := s.Refresh([]string{"synthetic"}); err != nil || len(r.Accepted) != 1 {
+		t.Fatal("manual query required automatic collection", err)
+	}
+	if got := waitResult(t, s, "success"); !got.Persisted || got.Automatic || f.calls.Load() != 1 {
+		t.Fatal("explicit refresh changed timer state or failed to persist once")
 	}
 }
 func TestInsightManualDedupAndPersistentZero(t *testing.T) {
@@ -165,13 +168,12 @@ func TestInsightFailedAttemptRetainsLastObservation(t *testing.T) {
 func TestInsightPartialHasIndependentSources(t *testing.T) {
 	s, f := newFixture(t)
 	f.query = func(context.Context) protocol.InsightResult {
-		yes := true
-		return protocol.InsightResult{BPS: &protocol.InsightBPS{Source: "bps_access", ObservedAt: time.Now(), Allowed: &yes}, Errors: []protocol.InsightError{{Component: "usage", Code: "permission_denied", Message: "额度查询受限"}}}
+		return protocol.InsightResult{Subscription: &protocol.InsightSubscription{Source: "subscription", ObservedAt: time.Now(), IdentityVerified: true}, Errors: []protocol.InsightError{{Component: "usage", Code: "permission_denied", Message: "额度查询受限"}}}
 	}
 	enable(t, s, false)
 	s.Refresh([]string{"synthetic"})
 	v := waitResult(t, s, "partial")
-	if v.BPS == nil || v.Usage != nil || len(v.Errors) != 1 {
+	if v.Subscription == nil || v.Usage != nil || len(v.Errors) != 1 {
 		t.Fatal(v)
 	}
 }
@@ -256,5 +258,45 @@ func TestInsightAutomaticExclusionAndRestartCooldown(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	if f.calls.Load() != 0 {
 		t.Fatal("excluded account queried")
+	}
+}
+
+func TestInsightRestoreDoesNotReuseUnsupportedGrantObservation(t *testing.T) {
+	s, f := newFixture(t)
+	cooldown := time.Now().Add(time.Hour)
+	row := storedSnapshot{SchemaVersion: 1, AccountRevision: f.account.Revision, Snapshot: Snapshot{
+		ID: f.account.ID, AuthorizationMethod: "unsupported",
+		LastAttempt: Attempt{Status: "success"}, NextAllowedAt: &cooldown,
+		InsightResult: protocol.InsightResult{Usage: &protocol.InsightUsage{ObservedAt: time.Now()}},
+	}}
+	file := snapshotFile(f.account.ID)
+	if err := s.disk.WriteJSON(t.Context(), file, row); err != nil {
+		t.Fatal(err)
+	}
+	for _, unavailable := range []bool{false, true} {
+		provider := f.provider()
+		provider.ListAccounts = func() ([]Account, error) {
+			if unavailable {
+				return nil, ErrAccountsUnavailable
+			}
+			return provider.Accounts(), nil
+		}
+		restored, err := New(s.disk.Root+"/..", provider)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if unavailable {
+			if _, ok, err := restored.SnapshotWithError(f.account.ID); ok || !errors.Is(err, ErrAccountsUnavailable) {
+				t.Fatal("unconfirmed inventory exposed an incompatible observation")
+			}
+			unavailable = false
+		}
+		if got, ok := restored.Snapshot(f.account.ID); !ok || got.Usage != nil || got.LastAttempt.Status == "success" || got.NextAllowedAt != nil {
+			t.Fatal("old observation or cooldown reused for another grant")
+		}
+	}
+	var kept storedSnapshot
+	if err := s.readSnapshot(f.account.ID, &kept); err != nil || kept.Snapshot.Usage == nil {
+		t.Fatal("original history lost", err)
 	}
 }

@@ -1,0 +1,21 @@
+{
+  "base": {
+    "internal/replenish/run_recent.go": "512e129346e1b7a113f6905d5710b4d8c84375d31d053248efa190f0708f117e",
+    "internal/replenish/status_validation.go": "119ff01803da264dd47dc2093000da9772bb8c885ba2bfd35950ea7a77ac61e0",
+    "internal/replenish/target_status.go": "7c850558d6680a4bc681edde051498b50f78101d9aa94e9e7b05dd555b956f56",
+    "internal/replenish/completion_test.go": "5418c92c1269732927608bbca5adeb6a2228e9bcc7864e4d025cb99c299e874a",
+    "internal/replenish/run_partial_test.go": "2c552d64c59a4fe25bdceb927bf5afd312dfeb33c51b921ed33a6fc4c437d352",
+    "internal/replenish/status_validation_test.go": "86e93b5b539c7d067e7cb8a2ed8213cb5ceaafc9c2c5f092bfc1135dc1546506"
+  },
+  "candidate": {
+    "internal/replenish/run_recent.go": "31d581ebb3c9d7e8765c512e511f67f721585fd0c46b8fb7cd49ca2954abb565",
+    "internal/replenish/status_validation.go": "daccd82f4196a8dc742d65965c09a4cf156b0d51cfe01e612178c6290bce72c6",
+    "internal/replenish/target_status.go": "6ef8598ff51672dfa08e7628fd8ea627370c7a8f600425e1ca7f2b055f6f5957",
+    "internal/replenish/completion_test.go": "0748732af79effbb9d41512ef7523f6caa6398877e640c3fef3b9d3f80da8e75",
+    "internal/replenish/run_partial_test.go": "c9410f8da25efe030c4ca20348bf9ae4ae7e528ace33b3872ce15847751ef610",
+    "internal/replenish/status_validation_test.go": "c88e4e6b446ba96a78be21d044eb6c58b246a2f53811c61011cac8503d829047"
+  },
+  "GOOS": "darwin",
+  "GOARCH": "arm64",
+  "GOVERSION": "go1.27.4"
+}

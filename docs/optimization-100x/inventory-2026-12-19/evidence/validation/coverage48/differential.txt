@@ -1,0 +1,25 @@
+--- PASS: TestImportFieldsCheckEveryAliasAndReference (0.00s)
+--- PASS: TestAuditFieldReview (0.44s)
+PASS
+ok  	tosub2-go-port/internal/inventory	1.793s
+--- PASS: TestSub2ProjectScopeChecksHiddenMarkersAcrossWholeListing (0.03s)
+    --- PASS: TestSub2ProjectScopeChecksHiddenMarkersAcrossWholeListing/hidden_note (0.00s)
+    --- PASS: TestSub2ProjectScopeChecksHiddenMarkersAcrossWholeListing/marker_moved_outside_group (0.00s)
+    --- PASS: TestSub2ProjectScopeChecksHiddenMarkersAcrossWholeListing/marker_copied_outside_group (0.00s)
+    --- PASS: TestSub2ProjectScopeChecksHiddenMarkersAcrossWholeListing/marker_duplicated_in_another_group (0.00s)
+    --- PASS: TestSub2ProjectScopeChecksHiddenMarkersAcrossWholeListing/second_local_operation_has_no_conflict (0.00s)
+    --- PASS: TestSub2ProjectScopeChecksHiddenMarkersAcrossWholeListing/second_operation_is_visible (0.00s)
+    --- PASS: TestSub2ProjectScopeChecksHiddenMarkersAcrossWholeListing/both_operations_conflict (0.00s)
+--- PASS: TestSub2ProjectScopeSeparatesManualAndInventoryEvidence (0.07s)
+    --- PASS: TestSub2ProjectScopeSeparatesManualAndInventoryEvidence/manual_marker_confirms_account (0.00s)
+    --- PASS: TestSub2ProjectScopeSeparatesManualAndInventoryEvidence/stock_marker_confirms_account (0.00s)
+    --- PASS: TestSub2ProjectScopeSeparatesManualAndInventoryEvidence/manual_proof_supports_legacy_account (0.00s)
+    --- PASS: TestSub2ProjectScopeSeparatesManualAndInventoryEvidence/stock_receipt_supports_legacy_account (0.00s)
+    --- PASS: TestSub2ProjectScopeSeparatesManualAndInventoryEvidence/neither_proof_supports_legacy_account (0.00s)
+--- PASS: TestProjectScopeConflictingLocalBindingFailsOnlyForRelevantRows (0.02s)
+    --- PASS: TestProjectScopeConflictingLocalBindingFailsOnlyForRelevantRows/cpa (0.00s)
+    --- PASS: TestProjectScopeConflictingLocalBindingFailsOnlyForRelevantRows/sub2api (0.00s)
+--- PASS: TestSummaryReviewEquivalence (5.79s)
+--- PASS: TestSummaryReviewProjectOwnership (0.35s)
+PASS
+ok  	tosub2-go-port/internal/replenish	7.631s

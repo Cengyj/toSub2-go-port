@@ -133,6 +133,7 @@ func TestScopedInventoryCountsVisibleOAuthAcrossGroups(t *testing.T) {
 	rows[0]["group_ids"], rows[1]["group_ids"], rows[2]["group_ids"] = []int{7, 11}, []int{}, []int{11}
 	rows[3]["group_ids"], rows[4]["group_ids"], rows[5]["group_ids"] = []int{7}, []int{9}, []int{7}
 	rows[5]["type"] = "apikey"
+	rows[0]["notes"] = "edited by the target operator"
 
 	for _, tc := range []struct {
 		name   string
@@ -158,6 +159,9 @@ func TestScopedInventoryCountsVisibleOAuthAcrossGroups(t *testing.T) {
 			for _, row := range o.Records {
 				if row.RemoteID == "6" || row.State != Unknown || row.Short.Status != "unknown" || row.Week.Status != "unknown" {
 					t.Fatalf("remote ID %s: selection or health was misreported", row.RemoteID)
+				}
+				if row.UnrecognizedNote != (row.RemoteID == "1") {
+					t.Fatalf("remote ID %s: failed to distinguish a visible note from omitted notes", row.RemoteID)
 				}
 				if row.InScope {
 					matched = append(matched, row.RemoteID)
@@ -371,5 +375,42 @@ func TestScopedKeyAndMappingBoundaries(t *testing.T) {
 	}
 	if e := a.Delete(t.Context(), Record{State: Invalid, Binding: bindingPrefix + strings.Repeat("a", 64), RemoteID: "8"}); !errors.Is(e, ErrNotOwned) {
 		t.Fatal("unproven delete accepted")
+	}
+}
+
+func TestSub2TemporaryOAuth401ProvidesSelectedCleanupEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		expired      bool
+		state        string
+	}{
+		{"current OAuth 401", "OAuth 401: synthetic-sensitive-text", false, Rejected},
+		{"account HTTP rule", `{"status_code":401,"scope":"account"}`, false, Rejected},
+		{"expired cooldown", "OAuth 401: synthetic-sensitive-text", true, Unknown},
+		{"unrelated cooldown", "HTTP 429 mentions OAuth 401: synthetic-sensitive-text", false, Unknown},
+		{"ordinary error message is not evidence", "", false, Unknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := subRow(2)
+			until := time.Now().Add(time.Minute)
+			if tc.expired {
+				until = time.Now().Add(-time.Minute)
+			}
+			row["temp_unschedulable_until"], row["temp_unschedulable_reason"] = until.Format(time.RFC3339), tc.reason
+			row["error_message"] = "401 synthetic-sensitive-text"
+			a := subFixture(t, func(w http.ResponseWriter, r *http.Request) { subPage(t, w, r, []map[string]any{row}) }, 1)
+			o, err := a.Observe(t.Context())
+			if err != nil || len(o.Records) != 1 {
+				t.Fatal(o, err)
+			}
+			got := o.Records[0]
+			if got.State != tc.state || Sub2CleanupEligible(got, time.Now()) != (tc.state == Rejected) || (tc.state == Rejected && got.UpstreamStatus != 401) {
+				t.Fatal("wrong temporary rejection classification", got)
+			}
+			body, _ := json.Marshal(o)
+			if strings.Contains(string(body), "synthetic-sensitive-text") {
+				t.Fatal("remote diagnostic text leaked")
+			}
+		})
 	}
 }

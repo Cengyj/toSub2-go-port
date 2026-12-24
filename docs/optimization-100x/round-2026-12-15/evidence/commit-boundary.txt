@@ -1,0 +1,8 @@
+fault=cancel status=409 attempts=0 replacements=0 syncs=0 uncertain=false consistent=true
+fault=confirmed status=200 attempts=1 replacements=1 syncs=1 uncertain=false consistent=true
+fault=directory status=503 attempts=1 replacements=1 syncs=1 uncertain=true consistent=true
+fault=file-sync status=409 attempts=1 replacements=0 syncs=0 uncertain=false consistent=true
+fault=full status=409 attempts=1 replacements=0 syncs=0 uncertain=false consistent=true
+fault=rename status=409 attempts=1 replacements=0 syncs=0 uncertain=false consistent=true
+fault=short status=409 attempts=1 replacements=0 syncs=0 uncertain=false consistent=true
+21/21 checks passed, 42 restarts from captured metadata, 21 later edits, 0 duplicate writes

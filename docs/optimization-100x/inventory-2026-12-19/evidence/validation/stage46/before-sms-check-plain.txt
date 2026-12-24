@@ -1,0 +1,10 @@
+--- PASS: TestSMSZeroTimeoutKeepsManualResendAndCompletion (0.70s)
+    --- PASS: TestSMSZeroTimeoutKeepsManualResendAndCompletion/SMS_POLL_TIMEOUT_MS (0.31s)
+    --- PASS: TestSMSZeroTimeoutKeepsManualResendAndCompletion/LUBAN_SMS_POLL_TIMEOUT_MS (0.39s)
+--- PASS: TestSMSZeroTimeoutKeepsManualResendAndCompletion (0.65s)
+    --- PASS: TestSMSZeroTimeoutKeepsManualResendAndCompletion/SMS_POLL_TIMEOUT_MS (0.32s)
+    --- PASS: TestSMSZeroTimeoutKeepsManualResendAndCompletion/LUBAN_SMS_POLL_TIMEOUT_MS (0.33s)
+--- PASS: TestSMSZeroTimeoutKeepsManualResendAndCompletion (0.64s)
+    --- PASS: TestSMSZeroTimeoutKeepsManualResendAndCompletion/SMS_POLL_TIMEOUT_MS (0.33s)
+    --- PASS: TestSMSZeroTimeoutKeepsManualResendAndCompletion/LUBAN_SMS_POLL_TIMEOUT_MS (0.30s)
+ok  	tosub2-go-port/internal/console	2.494s

@@ -1,0 +1,60 @@
+// Test overlay only. Separate from the call-count overlays.
+package privatefile
+
+import (
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+type AuditStage struct {
+	Calls  int64 `json:"calls"`
+	NS     int64 `json:"ns"`
+	Errors int64 `json:"errors"`
+}
+type auditTimings struct {
+	mu     sync.Mutex
+	stages map[string]AuditStage
+}
+
+var auditMeasuring atomic.Pointer[auditTimings]
+
+func AuditTimingBegin() {
+	if !auditMeasuring.CompareAndSwap(nil, &auditTimings{stages: map[string]AuditStage{}}) {
+		panic("overlapping timing measurements")
+	}
+}
+func AuditTimingEnd() map[string]AuditStage {
+	c := auditMeasuring.Swap(nil)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.stages
+}
+
+// Use the monotonic clock. Record counters only after the measured call.
+// Parent stages include their children's instrumentation costs.
+func auditTimedValue[T any](name string, fn func() (T, error)) (T, error) {
+	c := auditMeasuring.Load()
+	if c == nil {
+		return fn()
+	}
+	start := time.Now()
+	v, err := fn()
+	elapsed := time.Since(start).Nanoseconds()
+	c.mu.Lock()
+	if auditMeasuring.Load() == c {
+		stage := c.stages[name]
+		stage.Calls++
+		stage.NS += elapsed
+		if err != nil {
+			stage.Errors++
+		}
+		c.stages[name] = stage
+	}
+	c.mu.Unlock()
+	return v, err
+}
+func auditTimed(name string, fn func() error) error {
+	_, err := auditTimedValue(name, func() (struct{}, error) { return struct{}{}, fn() })
+	return err
+}

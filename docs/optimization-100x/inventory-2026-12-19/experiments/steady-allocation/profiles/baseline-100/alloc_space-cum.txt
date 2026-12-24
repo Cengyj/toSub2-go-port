@@ -1,0 +1,52 @@
+File: profile.test
+Type: alloc_space
+Time: 2026-12-19 20:58:34 UTC
+Showing nodes accounting for 1194.98MB, 95.83% of 1246.95MB total
+Dropped 113 nodes (cum <= 6.23MB)
+Showing top 45 nodes out of 64
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%  1241.22MB 99.54%  sync.(*WaitGroup).Go.func1
+       1MB  0.08%  0.08%   849.89MB 68.16%  tosub2-go-port/internal/replenish.(*Service).withRunViews
+  756.09MB 60.64% 60.72%   810.62MB 65.01%  tosub2-go-port/internal/privatefile.WalkVersions
+         0     0% 60.72%   599.90MB 48.11%  tosub2-go-port/internal/replenish.soakReads.func3
+         0     0% 60.72%   598.77MB 48.02%  tosub2-go-port/internal/replenish.(*Service).RunsContext
+         0     0% 60.72%   598.77MB 48.02%  tosub2-go-port/internal/replenish.(*Service).indexedRuns
+         0     0% 60.72%   598.77MB 48.02%  tosub2-go-port/internal/replenish.(*Service).queryRunPage
+         0     0% 60.72%   593.02MB 47.56%  tosub2-go-port/internal/replenish.(*Service).indexedRuns.func1
+  112.41MB  9.01% 69.73%   593.02MB 47.56%  tosub2-go-port/internal/replenish.(*Service).readRunPage
+         0     0% 69.73%   535.20MB 42.92%  tosub2-go-port/internal/replenish.(*Service).observeRunTarget
+         0     0% 69.73%   505.57MB 40.54%  tosub2-go-port/internal/replenish.walkRunFiles
+       1MB  0.08% 69.81%   373.69MB 29.97%  tosub2-go-port/internal/inventory.(*Repository).List
+         0     0% 69.81%   328.07MB 26.31%  tosub2-go-port/internal/inventory.(*Repository).scanRecords
+    4.39MB  0.35% 70.16%   316.44MB 25.38%  tosub2-go-port/internal/inventory.(*Repository).scanDirectory
+         0     0% 70.16%   261.01MB 20.93%  tosub2-go-port/internal/replenish.soakReads.func4
+         0     0% 70.16%   260.88MB 20.92%  tosub2-go-port/internal/replenish.(*Service).StatusContext
+    1.50MB  0.12% 70.28%   258.88MB 20.76%  tosub2-go-port/internal/replenish.(*Service).statusBase
+         0     0% 70.28%   253.62MB 20.34%  tosub2-go-port/internal/replenish.(*Service).recentRun
+   55.79MB  4.47% 74.76%   249.87MB 20.04%  tosub2-go-port/internal/replenish.(*Service).recentRun.func1
+         0     0% 74.76%   215.63MB 17.29%  tosub2-go-port/internal/replenish.soakReads.func1
+         0     0% 74.76%   164.69MB 13.21%  tosub2-go-port/internal/replenish.soakReads.func2
+   24.64MB  1.98% 76.73%   124.58MB  9.99%  tosub2-go-port/internal/replenish.(*Service).loadRunPage
+   26.07MB  2.09% 78.82%    99.94MB  8.01%  tosub2-go-port/internal/replenish.(*Service).loadRun (inline)
+         0     0% 78.82%    78.50MB  6.30%  tosub2-go-port/internal/replenish.(*Service).readJournal
+         0     0% 78.82%    61.93MB  4.97%  tosub2-go-port/internal/replenish.readMetadataFile
+         0     0% 78.82%    54.52MB  4.37%  tosub2-go-port/internal/replenish.(*Service).observeRunTarget.func1
+         0     0% 78.82%    54.52MB  4.37%  tosub2-go-port/internal/replenish.(*runWalk).add
+         0     0% 78.82%    54.52MB  4.37%  tosub2-go-port/internal/replenish.walkRunFiles.func1
+   42.87MB  3.44% 82.26%    44.49MB  3.57%  tosub2-go-port/internal/inventory.publicItems
+   40.39MB  3.24% 85.50%    40.39MB  3.24%  internal/bytealg.MakeNoZero
+         0     0% 85.50%    40.39MB  3.24%  strings.(*Builder).Grow
+         0     0% 85.50%    40.39MB  3.24%  strings.(*Builder).grow
+   37.52MB  3.01% 88.51%    37.52MB  3.01%  crypto/internal/fips140/sha256.New (inline)
+         0     0% 88.51%    37.52MB  3.01%  crypto/sha256.New (inline)
+         0     0% 88.51%    32.65MB  2.62%  os.Lstat
+   19.27MB  1.54% 90.06%    32.65MB  2.62%  os.lstatNolog
+   28.13MB  2.26% 92.31%    28.13MB  2.26%  tosub2-go-port/internal/replenish.(*Service).refreshRunGroups
+         0     0% 92.31%    25.02MB  2.01%  path/filepath.Join (inline)
+         0     0% 92.31%    25.02MB  2.01%  path/filepath.join
+         0     0% 92.31%    25.02MB  2.01%  strings.Join
+         0     0% 92.31%    24.77MB  1.99%  os.ignoringEINTR (inline)
+         0     0% 92.31%    24.77MB  1.99%  syscall.BytePtrFromString (inline)
+   24.77MB  1.99% 94.30%    24.77MB  1.99%  syscall.ByteSliceFromString
+   17.14MB  1.37% 95.67%    17.14MB  1.37%  os.(*File).Stat
+       2MB  0.16% 95.83%    16.89MB  1.35%  tosub2-go-port/internal/replenish.(*Service).runPath

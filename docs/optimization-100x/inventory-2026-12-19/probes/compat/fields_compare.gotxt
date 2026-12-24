@@ -1,0 +1,55 @@
+package inventory
+
+import (
+	"fmt"
+	"math/rand/v2"
+	"strings"
+	"testing"
+)
+
+func TestAuditFieldReview(t *testing.T) {
+	keys := strings.Fields("type version exportedat platform provider accounts proxies credentials extra clientid email accountid chatgptaccountid chatgptuserid accesstoken refreshtoken idtoken expiresat priority concurrency loadfactor ratemultiplier autopauseonexpired proxykey proxyid proxyurl groupid groupids groupnames proxy proxyref groups group groupref groupkey groupkeys groupnames unknown vendor-field Kühl_Extra Kelvin 业务")
+	all := []string{"_", "-", "", "prOX_Y", "SUB-ACCOUNT", "g__r--OuP__s", "Access_Token", "proxy_KEY", "GroupRefs", "group_id", "groupIDS", "x_Key", "xKey"}
+	for _, k := range keys {
+		all = append(all, k, strings.ToUpper(k), "_-"+k+"-", strings.ReplaceAll(k, "o", "_O-"))
+	}
+	r := rand.New(rand.NewPCG(349, 73))
+	pick := func() string { return all[r.IntN(len(all))] }
+	vals := []any{nil, "", " \t ", "值", false, true, 0, []any{}, []any{nil}, map[string]any{}, map[string]any{"group_id": nil}, map[string]any{"credentials": 1, "Credentials": 2}}
+	cases, rejected, scoped := 0, 0, 0
+	check := func(obj any) {
+		s, a := inspectImportFields(obj)
+		if a != ambiguousFields(obj) || !a && s != sourceRefs(obj) {
+			t.Fatalf("case %d disagreed", cases)
+		}
+		if a {
+			rejected++
+		} else if s {
+			scoped++
+		}
+		cases++
+	}
+	for _, a := range all {
+		for _, b := range all {
+			check(map[string]any{a: 1, b: ""})
+		}
+	}
+	for range 24000 {
+		var val any = vals[r.IntN(len(vals))]
+		for range 1 + r.IntN(4) {
+			fields := map[string]any{}
+			for range r.IntN(17) {
+				fields[pick()] = vals[r.IntN(len(vals))]
+			}
+			fields[pick()] = val
+			val = []any{fields, vals[r.IntN(len(vals))]}
+		}
+		check(val)
+	}
+	wide := map[string]any{}
+	for i := range 20000 {
+		wide[fmt.Sprintf("vendor-Field_%05d", i)] = i
+	}
+	check(wide)
+	t.Logf("fields=%d ambiguous=%d scoped=%d", cases, rejected, scoped)
+}

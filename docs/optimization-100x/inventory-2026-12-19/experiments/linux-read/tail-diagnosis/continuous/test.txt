@@ -1,0 +1,6 @@
+=== RUN   TestTailSupervisor
+WARM control 10000
+WARM path 10000
+WARM candidate 10000
+--- PASS: TestTailSupervisor (33.92s)
+PASS

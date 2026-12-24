@@ -1,0 +1,138 @@
+diff --git a/internal/inventory/scan_darwin.go b/internal/inventory/scan_darwin.go
+--- a/internal/inventory/scan_darwin.go
++++ b/internal/inventory/scan_darwin.go
+@@ -4,6 +4,9 @@
+ 	"context"
+ 	"errors"
+ 	"os"
++	"runtime"
++	"sync"
++	"sync/atomic"
+ 
+ 	"golang.org/x/sys/unix"
+ 
+@@ -30,6 +33,12 @@
+ 	r.cacheMu.RUnlock()
+ 	rows := make([]*record, 0, hint)
+ 	var buf []byte
++	var cold *coldReads
++	defer func() {
++		if cold != nil {
++			coldReading.Store(false)
++		}
++	}()
+ 	err = privatefile.WalkVersions(ctx, f, func(name []byte, v privatefile.BulkVersion) error {
+ 		if err := ctx.Err(); err != nil {
+ 			return err
+@@ -51,12 +60,35 @@
+ 		if err != nil || id == "" {
+ 			return err
+ 		}
++		if hint == 0 && len(rows) >= 32 {
++			hint = -1 // Acquire once and never wait behind another request.
++			if runtime.GOMAXPROCS(0) > 1 && coldReading.CompareAndSwap(false, true) {
++				cold = new(coldReads)
++			}
++		}
++		if cold != nil {
++			if v.Size <= 16<<10 && v.Size >= 0 {
++				cold.batch[cold.n] = coldFile{name: filename, id: id, version: v.Version, index: len(rows)}
++				cold.n++
++				rows = append(rows, nil)
++				if cold.n == len(cold.batch) {
++					return cold.finish(ctx, r, f, rows, &buf)
++				}
++				return nil
++			}
++			if e := cold.finish(ctx, r, f, rows, &buf); e != nil {
++				return e
++			}
++		}
+ 		row, err := r.readDirectoryItem(ctx, f, filename, id, v.Version, &buf)
+ 		if err == nil {
+ 			rows = append(rows, row)
+ 		}
+ 		return err
+ 	})
++	if err == nil && cold != nil {
++		err = cold.finish(ctx, r, f, rows, &buf)
++	}
+ 	if ctx.Err() != nil {
+ 		return nil, ctx.Err()
+ 	}
+@@ -82,6 +114,13 @@
+ // replacement must never associate a different inode with the observed
+ // version. Discard the walk and revalidate the path if anything changed.
+ func (r *Repository) readDirectoryItem(ctx context.Context, dir *os.File, name, id string, expected privatefile.Version, buf *[]byte) (*record, error) {
++	saved, err := readVerifiedRecord(ctx, dir, name, expected, buf)
++	if err != nil {
++		return nil, err
++	}
++	return r.projectItem(ctx, id, saved, expected)
++}
++func readVerifiedRecord(ctx context.Context, dir *os.File, name string, expected privatefile.Version, buf *[]byte) (*record, error) {
+ 	if err := ctx.Err(); err != nil {
+ 		return nil, err
+ 	}
+@@ -110,5 +149,59 @@
+ 	if err != nil || !expected.Matches(privatefile.VersionOf(after)) {
+ 		return nil, privatefile.ErrBulkUnsupported
+ 	}
+-	return r.projectItem(ctx, id, &saved, expected)
+-}
++	return &saved, nil
++}
++
++// One additional reader for a cold request in this process. Keep directory
++// traversal, projections, receipt recovery and cache updates on the caller.
++var coldReading atomic.Bool
++
++type coldReads struct {
++	batch   [32]coldFile
++	n       int
++	scratch []byte
++}
++type coldFile struct {
++	name, id string
++	version  privatefile.Version
++	index    int
++	row      *record
++	err      error
++}
++
++func readColdFiles(ctx context.Context, dir *os.File, files []coldFile, buf *[]byte) {
++	for i := range files {
++		f := &files[i]
++		f.row, f.err = readVerifiedRecord(ctx, dir, f.name, f.version, buf)
++		if f.err != nil {
++			return
++		}
++	}
++}
++func (c *coldReads) finish(ctx context.Context, r *Repository, dir *os.File, rows []*record, main *[]byte) error {
++	if c.n == 0 {
++		return nil
++	}
++	files := c.batch[:c.n]
++	k := (len(files) + 1) / 2
++	var group sync.WaitGroup
++	if k < len(files) {
++		group.Go(func() { readColdFiles(ctx, dir, files[k:], &c.scratch) })
++	}
++	readColdFiles(ctx, dir, files[:k], main)
++	group.Wait()
++	for i := range files {
++		entry := &files[i]
++		if entry.err != nil {
++			return entry.err
++		}
++		row, err := r.projectItem(ctx, entry.id, entry.row, entry.version)
++		if err != nil {
++			return err
++		}
++		rows[entry.index] = row
++	}
++	clear(files)
++	c.n = 0
++	return nil
++}

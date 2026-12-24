@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -21,6 +22,19 @@ type frontendBrowserCDPFixture struct {
 	socket   *websocket.Conn
 	requests chan frontendBrowserCDPMessage
 	ctx      context.Context
+}
+
+func TestFrontendBrowserExitDiagnosticKeepsFailuresPrivate(t *testing.T) {
+	const marker = "synthetic-private-profile"
+	if err := frontendBrowserExitError(nil); err != nil {
+		t.Fatal("clean exit reported a failure")
+	}
+	for _, cause := range []error{errors.New(marker), exec.ErrWaitDelay, errFrontendBrowserCleanup} {
+		err := frontendBrowserExitError(errors.Join(cause, errors.New(marker)))
+		if err == nil || strings.Contains(err.Error(), marker) || errors.Is(err, errFrontendBrowserCleanup) != errors.Is(cause, errFrontendBrowserCleanup) {
+			t.Fatal("lost cleanup error or exposed private browser output")
+		}
+	}
 }
 
 func newFrontendBrowserCDPFixture(t *testing.T) *frontendBrowserCDPFixture {

@@ -10,9 +10,6 @@
 .insight-dialog { width: min(1000px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow-y: auto; }
 .insight-dialog .dialog-header { align-items: flex-start; gap: 12px; margin-bottom: 14px; }
 .insight-dialog .dialog-header > div { min-width: 0; flex: 1; display: block; }
-.insight-title-line { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
-.insight-title-line h2 { margin: 0; }
-.insight-method { padding: 3px 7px; border: 1px solid var(--border-color); border-radius: var(--radius-sm); color: var(--text-secondary); font-size: 10px; line-height: 1.4; font-weight: 500; }
 .insight-email { margin: 5px 0 0; color: var(--text-secondary); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 .insight-result { display: flex; align-items: baseline; flex-wrap: wrap; gap: 5px 12px; padding: 0 0 13px; margin: 0; border-bottom: 1px solid var(--border-color); }
 .insight-result strong { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 600; }
@@ -83,7 +80,6 @@
 .insight-block { min-width: 0; border: 1px solid var(--border-color); border-radius: var(--radius-md); padding: 16px; background: var(--surface); overflow-wrap: anywhere; }
 .insight-usage-block { border-color: var(--border-primary); }
 .insight-secondary-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; gap: 14px; min-width: 0; }
-.insight-secondary-grid.has-bps { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .insight-block-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; }
 .insight-block-heading h3 { display: flex; align-items: center; gap: 7px; margin: 0; font-size: 12px; font-weight: 600; color: var(--text-primary); }
 .insight-block-heading h3 svg { color: var(--text-secondary); flex-shrink: 0; }
@@ -108,13 +104,6 @@
 .insight-reset-credit-count { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; }
 .insight-reset-credit-count strong { font-size: 15px; font-weight: 600; color: var(--text-primary); font-variant-numeric: tabular-nums; }
 .insight-block .insight-credit-expiry { font-size: 10px; }
-.insight-model-list { margin-top: 12px; }
-.insight-model { display: flex; align-items: flex-start; gap: 8px; justify-content: space-between; font-size: 11px; line-height: 1.6; padding: 8px 0; border-bottom: 1px solid var(--border-color); }
-.insight-model:last-child { border-bottom: 0; padding-bottom: 0; }
-.insight-model span:first-child { min-width: 0; }
-.insight-model span:last-child { flex-shrink: 0; max-width: 50%; padding: 1px 5px; border-radius: 4px; background: var(--bg-primary); color: var(--text-secondary); font-size: 10px; }
-.insight-model span.is-restricted { color: var(--amber); }
-.insight-model span.is-available { color: var(--success); }
 .insight-facts { display: grid; grid-template-columns: 82px minmax(0, 1fr); gap: 10px 8px; margin: 12px 0; font-size: 10px; line-height: 1.7; }
 .insight-facts dt { color: var(--text-tertiary); }
 .insight-facts dd { min-width: 0; margin: 0; color: var(--text-primary); }
@@ -137,14 +126,10 @@
 .insight-counts > div { display: grid; gap: 5px; padding: 12px; background: var(--bg-tertiary); border: 1px solid var(--border-color); border-radius: var(--radius-sm); }
 .insight-counts strong { font-size: 20px; }
 .insight-counts span { font-size: 11px; color: var(--text-secondary); }
-@media (max-width: 840px) {
-  .insight-secondary-grid.has-bps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .insight-secondary-grid.has-bps .insight-subscription-block { grid-column: 1 / -1; }
-}
 @media (max-width: 640px) {
   .insight-dialog { --dialog-padding: 16px; width: calc(100vw - 20px); max-height: calc(100dvh - 20px); }
   .insight-dialog .dialog-header { margin-bottom: 12px; }
-  .insight-secondary-grid, .insight-secondary-grid.has-bps, .insight-window-grid { grid-template-columns: minmax(0, 1fr); }
+  .insight-secondary-grid, .insight-window-grid { grid-template-columns: minmax(0, 1fr); }
   .insight-controls { align-items: flex-start; gap: 12px; }
   .insight-auto-account { flex-basis: 100%; }
   .insight-error-source { grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 10px 12px; }

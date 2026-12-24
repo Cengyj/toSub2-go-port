@@ -1,0 +1,73 @@
+diff --git a/inventory_read.gotxt b/inventory_read.gotxt
+--- a/inventory_read.gotxt
++++ b/inventory_read.gotxt
+@@ -112,6 +112,8 @@
+ 			t.Fatal(err)
+ 		}
+ 	}
++	// All files see a stable Linux ctime before both cold and warm reads.
++	time.Sleep(1100 * time.Millisecond)
+ 	slices.SortFunc(visible, func(a, b key) int {
+ 		if a.ordinal/7 != b.ordinal/7 {
+ 			return b.ordinal/7 - a.ordinal/7
+@@ -191,6 +193,10 @@
+ 	}
+ 	if !checkPage(r, cases[0]) || !checkDetail() {
+ 		t.Fatal("warm-up mismatch")
++	}
++	t.Logf("WARM items=%d size=%d", len(r.cache), n)
++	if len(r.cache)*100 < n*95 {
++		t.Fatal("no reusable versions")
+ 	}
+ 	for _, section := range cases {
+ 		measure(section.name, func(int) bool { return checkPage(r, section) })
+diff --git a/replenish_history.gotxt b/replenish_history.gotxt
+--- a/replenish_history.gotxt
++++ b/replenish_history.gotxt
+@@ -92,6 +92,7 @@
+ 		}
+ 		fixtureBytes += int64(len(raw))
+ 	}
++	time.Sleep(1100 * time.Millisecond)
+ 	latest := row(n - 1)
+ 	if err := commit(ctx, s.path(latest.Target, "last"), latest); err != nil {
+ 		t.Fatal(err)
+@@ -145,6 +146,19 @@
+ 	}
+ 	if warm {
+ 		read(s, target, "", 1, n, first)
++		if s.history[target] == nil {
++			t.Fatal("missing warmed index")
++		}
++		stable := 0
++		for _, g := range s.history[target].groups {
++			if !g.volatile {
++				stable += g.count
++			}
++		}
++		t.Logf("WARM runs=%d size=%d", stable, n)
++		if stable*100 < n*95 {
++			t.Fatal("too many non-reusable groups")
++		}
+ 	}
+ 	lastPage, deepPage := (n+size-1)/size, 1+n/2/size
+ 	for _, q := range []struct {
+diff --git a/shared.gotxt b/shared.gotxt
+--- a/shared.gotxt
++++ b/shared.gotxt
+@@ -54,7 +54,14 @@
+ 	if size != auditSize(t) {
+ 		t.Fatalf("%s: unexpected fixture size", name)
+ 	}
+-	samples := make([]int64, auditSamples(t))
++	count := auditSamples(t)
++	if strings.HasSuffix(name, ".cold") {
++		count = auditInt(t, "COLD")
++	}
++	if name == "read.changed" || name == "history.after-write" {
++		count = auditInt(t, "CHANGED")
++	}
++	samples := make([]int64, count)
+ 	var body int64
+ 	if profile := os.Getenv("AUDIT_PROFILE"); profile != "" && os.Getenv("AUDIT_FOCUS") == name {
+ 		f, err := os.Create(profile)

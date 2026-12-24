@@ -46,25 +46,8 @@ func (g SavedOAuthGrant) validate(options FlowOptions) error {
 		strings.TrimRight(g.AuthBase, "/") != strings.TrimRight(options.AuthBase, "/") || strings.TrimRight(g.ChatGPTBase, "/") != strings.TrimRight(options.ChatGPTBase, "/") {
 		return invalid
 	}
-	if g.ClientID != DefaultBPSClientID && g.Tokens.Validate() != nil {
+	if _, err := g.Tokens.issuedClaims(g.ClientID, g.Email); err != nil {
 		return invalid
-	}
-	claims, err := DecodeJWTClaims(g.Tokens.IDToken)
-	if err != nil && g.ClientID == DefaultBPSClientID {
-		claims, err = DecodeJWTClaims(g.Tokens.AccessToken)
-	}
-	if err != nil {
-		return invalid
-	}
-	if email := claimsEmail(claims); email != "" && !strings.EqualFold(strings.TrimSpace(email), strings.TrimSpace(g.Email)) {
-		return invalid
-	}
-	// Access-token metadata takes precedence during export. An explicit email
-	// there must not silently change the account selected by this issued result.
-	if access, err := DecodeJWTClaims(g.Tokens.AccessToken); err == nil {
-		if email := claimsEmail(access); email != "" && !strings.EqualFold(strings.TrimSpace(email), strings.TrimSpace(g.Email)) {
-			return invalid
-		}
 	}
 	return nil
 }
@@ -240,6 +223,11 @@ func FinalizeSavedOAuthGrant(ctx context.Context, value any, options FlowOptions
 		}
 		if err := writeVerifiedOAuthJSON(options.OutputPath, result); err != nil {
 			return FlowResult{}, err
+		}
+		if options.CommitExport != nil {
+			if err := options.CommitExport(); err != nil {
+				return FlowResult{}, err
+			}
 		}
 		if options.GrantPath != "" {
 			if err := verifySavedOAuthGrant(options.GrantPath, grant); err != nil {

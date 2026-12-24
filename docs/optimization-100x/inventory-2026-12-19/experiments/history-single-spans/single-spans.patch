@@ -1,0 +1,98 @@
+--- a/internal/replenish/run_order.go
++++ b/internal/replenish/run_order.go
+@@ -39,6 +39,7 @@
+ 	head, tail  [runHeadSize]int // traversal positions, not file names
+ 	tailTimes   []byte
+ 	strictEdges bool // both edges and their first omitted neighbors are untied
++	singleOnly  bool // no filterable group at the last full sort
+ 	ranges      *runRanges
+ }
+ 
+@@ -76,7 +77,7 @@
+ 	} else {
+ 		large := idx.large
+ 		packed := large.byGroup == nil
+-		if packed && large.strictEdges || large.ranges != nil && !large.strictEdges {
++		if packed && large.strictEdges || large.ranges != nil && !large.strictEdges || large.singleOnly && large.ranges == nil {
+ 			return false
+ 		}
+ 		if packed != (len(large.packed) > 0) || cap(large.packed) > runTimeBudget || cap(idx.ranks) != 0 || max(cap(idx.times), cap(large.tailTimes)) > (binary.MaxVarintLen64+4)*runHeadSize {
+@@ -134,11 +135,14 @@
+ 	write(idx.times)
+ 	if idx.large != nil {
+ 		h.Write([]byte{1})
++		flags := byte(0)
+ 		if idx.large.strictEdges {
+-			h.Write([]byte{1})
+-		} else {
+-			h.Write([]byte{0})
+-		}
++			flags |= 1
++		}
++		if idx.large.singleOnly {
++			flags |= 2
++		}
++		h.Write([]byte{flags})
+ 		if idx.large.ranges != nil {
+ 			idx.large.ranges.seal(write)
+ 		}
+--- a/internal/replenish/run_ranges.go
++++ b/internal/replenish/run_ranges.go
+@@ -8,7 +8,7 @@
+ 	"time"
+ )
+ 
+-// When some exact time streams do not fit, keep only high bits of the
++// For groups whose exact time streams do not fit, keep high bits of the
+ // time range at each traversal position. Ranges never depend on the page
+ // requested. At most 128 * 512 B of assignments fit alongside the existing
+ // exact time streams and owner hints within the 352 KiB target budget.
+@@ -105,20 +105,18 @@
+ 	if order.byGroup == nil {
+ 		return nil
+ 	}
+-	missing := false
++	// Preserve the sorted intervals even before the first stream
++	// overflows. A later prepend can populate just the changed group.
++	ranges := new(runRanges)
+ 	var starts [runGroups]int
+ 	pos := 0
++	singleOnly := true
+ 	for i, g := range w.stamps {
+-		width, _, _ := runRangeShape(g.count, order.byGroup[i])
+-		missing = missing || width > 0
+ 		starts[i], pos = pos, pos+g.count
+-	}
+-	if !missing {
+-		return nil
+-	}
+-	ranges := new(runRanges)
+-	for i, g := range w.stamps {
+ 		ranges.byGroup[i] = newRunRangeIDs(g.count, order.byGroup[i])
++		if ranges.byGroup[i].width != 0 {
++			singleOnly = false
++		}
+ 	}
+ 	groups := w.positionsByGroup()
+ 	for i := len(keys) - 1; i >= 0; i-- {
+@@ -131,6 +129,7 @@
+ 		ranges.byGroup[g].put(k.position-starts[g], span)
+ 		ranges.spans[span].prepend(k)
+ 	}
++	order.singleOnly = singleOnly
+ 	return ranges
+ }
+ 
+--- a/internal/replenish/run_merge.go
++++ b/internal/replenish/run_merge.go
+@@ -160,7 +160,9 @@
+ func interiorRunPage(ctx context.Context, views *[len(historyTargets)]runTargetView, start, end int) ([]runSortKey, error) {
+ 	var ranges [2]*runRanges
+ 	for i, v := range views {
+-		if v.index.large != nil {
++		// A cross-target tie requires full replay. Do not start opening
++		// extra candidates just because a prepend lost the first stream.
++		if v.index.large != nil && !v.index.large.singleOnly {
+ 			ranges[i] = v.index.large.ranges
+ 		}
+ 	}

@@ -46,6 +46,15 @@ func TestCredentialPresentationTracksLatestSaveWarning(t *testing.T) {
 	if ended.OperationError != businessError {
 		t.Fatal("fixture did not retain its independent business outcome")
 	}
+	// Terminal status can be visible while the worker still owns the account.
+	// Start the independent edit only after that ownership has been released.
+	deadline := time.Now().Add(3 * time.Second)
+	for m.ActiveAccountOperation(job.ID) {
+		if time.Now().After(deadline) {
+			t.Fatal("failed operation did not release the account for editing")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	beforeWrites := vault.writes
 	vault.failure = credentials.ErrUnavailable
 	delta := map[string]any{"mailRequestBody": "synthetic-new-private-body"}

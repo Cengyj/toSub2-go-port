@@ -1,0 +1,124 @@
+package jobs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"tosub2-go-port/internal/credentials"
+	"tosub2-go-port/internal/store"
+)
+
+// Reproduce console.Server.inventoryGuard using its jobs calls. The console
+// package depends on jobs and cannot be imported back into this test binary.
+// This measures local admission only, never a dispatch or remote operation.
+func TestAuditGuard(t *testing.T) {
+	count := auditSize(t)
+	if count < 2 {
+		t.Fatal("guard fixture needs at least two retained jobs")
+	}
+	disk, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	m := NewManager(ctx, 1, disk, nil)
+	t.Cleanup(m.cancel)
+	vault := credentials.NewMemoryStore()
+	m.SetCredentialStore(vault)
+	const hit = "guard-owner@example.test"
+	const miss = "guard-absent@example.test"
+	if err := vault.Save(hit, credentials.Credentials{}); err != nil {
+		t.Fatal(err)
+	}
+	// Fixtures seed the live manager without measuring restore or unrelated
+	// per-job commits. The first and last retained jobs share an identity.
+	at := time.Unix(1700000000, 0).UTC()
+	var firstID, lastID string
+	for i := range count {
+		id := fmt.Sprintf("guard-%06d", i)
+		email := id + "@example.test"
+		if i == 0 {
+			firstID, email = id, "GUARD-owner@example.test"
+		}
+		if i == count-1 {
+			lastID, email = id, hit
+		}
+		when := at.Add(time.Duration(i) * time.Second)
+		m.jobs[id] = &Job{ID: id, Email: email, CreatedAt: when, UpdatedAt: when, Status: StatusImported,
+			Logs: []string{"synthetic local import", "synthetic import complete"}}
+	}
+	busy := errors.New("unexpected busy fixture")
+	check := func(email string) error {
+		if err := m.CheckTOTPExportEmailContext(ctx, email); err != nil {
+			return err
+		}
+		if j, ok := m.FindByEmail(email); ok {
+			if j.Status == "queued" || m.ActiveAccountOperation(j.ID) {
+				return busy
+			}
+			return m.CheckRefreshRecovery(email)
+		}
+		return nil
+	}
+	// This method replaces the calls above in newer consoles. Both versions
+	// still perform the TOTP and refresh checks on the same two identities.
+	if modern, ok := any(m).(interface {
+		CheckInventoryAccount(context.Context, string) (bool, error)
+	}); ok {
+		check = func(email string) error {
+			busyNow, err := modern.CheckInventoryAccount(ctx, email)
+			if busyNow {
+				return busy
+			}
+			return err
+		}
+	}
+	for _, tc := range []struct {
+		name, email string
+		read        func(string) error
+	}{
+		{"guard.hit", hit, check},
+		{"guard.miss", miss, check},
+		{"guard.refresh", hit, m.CheckRefreshRecovery},
+	} {
+		if !auditWant(tc.name) {
+			continue
+		}
+		auditMeasure(t, tc.name, count, func(i int) int64 {
+			if err := tc.read(tc.email); err != nil {
+				t.Fatal("clean admission failed", err)
+			}
+			return 0
+		})
+	}
+	if j, ok := m.FindByEmail(hit); !ok || j.ID != lastID {
+		t.Fatal("wrong newest retained job")
+	}
+	if _, ok := m.FindByEmail(miss); ok {
+		t.Fatal("absent account matched a job")
+	}
+	// An unrelated account is still admissible while only the *older* job
+	// has a refresh recovery marker. Neither read may modify that evidence.
+	dir := filepath.Join(disk.Root, firstID)
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, refreshRecoveryFilename)
+	if err := os.WriteFile(marker, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := check(hit); err == nil || errors.Is(err, busy) {
+		t.Fatal("older same-email recovery evidence did not block admission")
+	}
+	if err := check(miss); err != nil {
+		t.Fatal("unrelated recovery evidence blocked an external account", err)
+	}
+	if data, err := os.ReadFile(marker); err != nil || string(data) != "{}" {
+		t.Fatal("admission changed recovery evidence", err)
+	}
+}

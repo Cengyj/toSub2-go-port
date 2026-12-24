@@ -1,0 +1,5 @@
+{
+  "image": "sha256:029d6fab33823afe8437c6a9793b14a97e03e44a0888bf549dd0db197f8090b7",
+  "rollback": "tosub2-go:rollback-20261222-directory-ui",
+  "port": 4399
+}

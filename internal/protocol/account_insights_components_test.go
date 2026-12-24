@@ -19,13 +19,12 @@ func TestInsightsComponentSkipsNeverDispatchSkippedEndpoints(t *testing.T) {
 		skip []string
 		want []string
 	}{
-		{"default", nil, []string{"usage", "bps", "subscription", "resetCredits"}},
-		{"usage", []string{"usage"}, []string{"bps", "subscription"}},
-		{"bps", []string{"bps"}, []string{"usage", "subscription", "resetCredits"}},
-		{"subscription", []string{"subscription"}, []string{"usage", "bps", "resetCredits"}},
-		{"resetCredits", []string{"resetCredits"}, []string{"usage", "bps", "subscription"}},
-		{"unknown-ignored", []string{"futureComponent", "Usage"}, []string{"usage", "bps", "subscription", "resetCredits"}},
-		{"all", []string{"usage", "bps", "subscription", "resetCredits"}, []string{}},
+		{"default", nil, []string{"usage", "subscription", "resetCredits"}},
+		{"usage", []string{"usage"}, []string{"subscription"}},
+		{"subscription", []string{"subscription"}, []string{"usage", "resetCredits"}},
+		{"resetCredits", []string{"resetCredits"}, []string{"usage", "subscription"}},
+		{"unknown-ignored", []string{"futureComponent", "Usage"}, []string{"usage", "subscription", "resetCredits"}},
+		{"all", []string{"usage", "subscription", "resetCredits"}, []string{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := []string{}
@@ -34,8 +33,6 @@ func TestInsightsComponentSkipsNeverDispatchSkippedEndpoints(t *testing.T) {
 				switch request.URL {
 				case insightUsageURL:
 					component, body = "usage", `{"rate_limit":null}`
-				case insightBPSAccessURL:
-					component, body = "bps", `{"allowed":false}`
 				case insightAccountsURL:
 					component, body = "subscription", insightAccountsFixture("2030-01-01T00:00:00Z")
 				case insightResetCreditsURL:
@@ -50,12 +47,11 @@ func TestInsightsComponentSkipsNeverDispatchSkippedEndpoints(t *testing.T) {
 				return insightResponse(200, body), nil
 			})}
 			creds := insightTestCredentials()
-			creds.AuthorizationMethod = "bps"
 			result := client.Query(context.Background(), creds, InsightsOptions{IncludeResetCredits: true, SkipComponents: tc.skip})
 			if len(result.Errors) != 0 || !reflect.DeepEqual(calls, tc.want) || !reflect.DeepEqual(result.AttemptedComponents, tc.want) {
 				t.Fatalf("component dispatch changed: calls=%v attempted=%v want=%v errors=%+v", calls, result.AttemptedComponents, tc.want, result.Errors)
 			}
-			if (result.Usage != nil) != slices.Contains(tc.want, "usage") || (result.BPS != nil) != slices.Contains(tc.want, "bps") || (result.Subscription != nil) != slices.Contains(tc.want, "subscription") {
+			if (result.Usage != nil) != slices.Contains(tc.want, "usage") || (result.Subscription != nil) != slices.Contains(tc.want, "subscription") {
 				t.Fatal("skipped component manufactured a result")
 			}
 			if result.Usage != nil && (result.Usage.ResetCredits != nil) != slices.Contains(tc.want, "resetCredits") {
@@ -66,23 +62,6 @@ func TestInsightsComponentSkipsNeverDispatchSkippedEndpoints(t *testing.T) {
 				t.Fatal("internal dispatch bookkeeping entered public JSON")
 			}
 		})
-	}
-}
-
-func TestInsightsUsageCooldownLeavesHealthyBPSAvailable(t *testing.T) {
-	creds := insightTestCredentials()
-	creds.AuthorizationMethod = "bps"
-	calls := 0
-	client := &InsightsClient{Transport: insightFixtureDoer(func(_ context.Context, request transport.Request) (*transport.Response, error) {
-		calls++
-		if request.URL != insightBPSAccessURL {
-			t.Fatal("usage cooldown still dispatched quota, reset credits, or subscription")
-		}
-		return insightResponse(200, `{"allowed":true,"model_catalog":{"models":[]}}`), nil
-	})}
-	result := client.Query(context.Background(), creds, InsightsOptions{IncludeResetCredits: true, SkipComponents: []string{"usage", "subscription"}})
-	if calls != 1 || len(result.Errors) != 0 || result.BPS == nil || result.BPS.Allowed == nil || !*result.BPS.Allowed || result.Usage != nil || !reflect.DeepEqual(result.AttemptedComponents, []string{"bps"}) {
-		t.Fatalf("healthy BPS was blocked by quota cooldown: %+v", result)
 	}
 }
 
@@ -110,7 +89,6 @@ func TestInsightsAttemptedComponentsRecordActualDispatchOnly(t *testing.T) {
 			return nil, ctx.Err()
 		})}
 		creds := insightTestCredentials()
-		creds.AuthorizationMethod = "bps"
 		result := client.Query(ctx, creds, InsightsOptions{IncludeResetCredits: true})
 		if !reflect.DeepEqual(result.AttemptedComponents, []string{"usage"}) {
 			t.Fatalf("budget failure fabricated attempts: %v", result.AttemptedComponents)

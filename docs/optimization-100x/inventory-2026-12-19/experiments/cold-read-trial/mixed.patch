@@ -1,0 +1,390 @@
+diff --git a/internal/inventory/scan_darwin.go b/internal/inventory/scan_darwin.go
+--- a/internal/inventory/scan_darwin.go
++++ b/internal/inventory/scan_darwin.go
+@@ -4,9 +4,13 @@
+ 	"context"
+ 	"errors"
+ 	"os"
++	"runtime"
++	"sync"
++	"sync/atomic"
+ 
+ 	"golang.org/x/sys/unix"
+ 
++	"tosub2-go-port/internal/authmaterial"
+ 	"tosub2-go-port/internal/privatefile"
+ )
+ 
+@@ -30,6 +34,12 @@
+ 	r.cacheMu.RUnlock()
+ 	rows := make([]*record, 0, hint)
+ 	var buf []byte
++	var cold *coldReads
++	defer func() {
++		if cold != nil {
++			coldReading.Store(false)
++		}
++	}()
+ 	err = privatefile.WalkVersions(ctx, f, func(name []byte, v privatefile.BulkVersion) error {
+ 		if err := ctx.Err(); err != nil {
+ 			return err
+@@ -49,7 +59,32 @@
+ 		filename := string(name)
+ 		id, err := scannedID(filename)
+ 		if err != nil || id == "" {
++			if cold != nil && err != nil {
++				if pending := cold.finish(ctx, r, f, rows, &buf); pending != nil {
++					return pending
++				}
++			}
+ 			return err
++		}
++		if hint == 0 && len(rows) >= 32 {
++			hint = -1 // Acquire once and never wait behind another request.
++			if runtime.GOMAXPROCS(0) > 1 && coldReading.CompareAndSwap(false, true) {
++				cold = new(coldReads)
++			}
++		}
++		if cold != nil {
++			if v.Size <= 16<<10 && v.Size >= 0 {
++				cold.batch[cold.n] = coldFile{name: filename, id: id, version: v.Version, index: len(rows)}
++				cold.n++
++				rows = append(rows, nil)
++				if cold.n == len(cold.batch) {
++					return cold.finish(ctx, r, f, rows, &buf)
++				}
++				return nil
++			}
++			if e := cold.finish(ctx, r, f, rows, &buf); e != nil {
++				return e
++			}
+ 		}
+ 		row, err := r.readDirectoryItem(ctx, f, filename, id, v.Version, &buf)
+ 		if err == nil {
+@@ -57,6 +92,9 @@
+ 		}
+ 		return err
+ 	})
++	if err == nil && cold != nil {
++		err = cold.finish(ctx, r, f, rows, &buf)
++	}
+ 	if ctx.Err() != nil {
+ 		return nil, ctx.Err()
+ 	}
+@@ -82,33 +120,79 @@
+ // replacement must never associate a different inode with the observed
+ // version. Discard the walk and revalidate the path if anything changed.
+ func (r *Repository) readDirectoryItem(ctx context.Context, dir *os.File, name, id string, expected privatefile.Version, buf *[]byte) (*record, error) {
++	saved, err := readVerifiedRecord(ctx, dir, name, expected, buf)
++	if err != nil {
++		return nil, err
++	}
++	return r.projectItem(ctx, id, saved, expected)
++}
++func readVerifiedRecord(ctx context.Context, dir *os.File, name string, expected privatefile.Version, buf *[]byte) (*record, error) {
+ 	if err := ctx.Err(); err != nil {
+ 		return nil, err
+ 	}
+-	if expected.Size < 0 || expected.Size > maxRecordBytes {
++	var saved record
++	err := privatefile.ReadVersionAt(dir, name, expected, maxRecordBytes, buf, func(data []byte) error {
++		return authmaterial.DecodeInventoryMetadata(data, &saved)
++	})
++	if err != nil {
++		if errors.Is(err, privatefile.ErrBulkUnsupported) {
++			return nil, privatefile.ErrBulkUnsupported
++		}
+ 		return nil, ErrUnavailable
+ 	}
+-	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+-	if err != nil {
+-		return nil, privatefile.ErrBulkUnsupported
++	return &saved, nil
++}
++
++// One additional reader for a cold request in this process. Keep directory
++// traversal, projections, receipt recovery and cache updates on the caller.
++var coldReading atomic.Bool
++
++type coldReads struct {
++	batch   [32]coldFile
++	n       int
++	scratch []byte
++}
++type coldFile struct {
++	name, id string
++	version  privatefile.Version
++	index    int
++	row      *record
++	err      error
++}
++
++func readColdFiles(ctx context.Context, dir *os.File, files []coldFile, buf *[]byte) {
++	for i := range files {
++		f := &files[i]
++		f.row, f.err = readVerifiedRecord(ctx, dir, f.name, f.version, buf)
++		if f.err != nil {
++			return
++		}
+ 	}
+-	f := os.NewFile(uintptr(fd), name)
+-	defer f.Close()
+-	opened, err := f.Stat()
+-	if err != nil || !expected.Matches(privatefile.VersionOf(opened)) {
+-		return nil, privatefile.ErrBulkUnsupported
++}
++func (c *coldReads) finish(ctx context.Context, r *Repository, dir *os.File, rows []*record, main *[]byte) error {
++	if c.n == 0 {
++		return nil
+ 	}
+-	if privatefile.Verify(f) != nil {
+-		return nil, ErrUnavailable
++	files := c.batch[:c.n]
++	k := (len(files) + 1) / 2
++	var group sync.WaitGroup
++	if k < len(files) {
++		group.Go(func() { readColdFiles(ctx, dir, files[k:], &c.scratch) })
+ 	}
+-	var saved record
+-	if _, err := decodeOpenedRecord(f, opened, &saved, buf); err != nil {
+-		return nil, err
++	readColdFiles(ctx, dir, files[:k], main)
++	group.Wait()
++	for i := range files {
++		entry := &files[i]
++		if entry.err != nil {
++			return entry.err
++		}
++		row, err := r.projectItem(ctx, entry.id, entry.row, entry.version)
++		if err != nil {
++			return err
++		}
++		rows[entry.index] = row
+ 	}
+-	// A concurrent in-place change can preserve the exact byte count.
+-	after, err := f.Stat()
+-	if err != nil || !expected.Matches(privatefile.VersionOf(after)) {
+-		return nil, privatefile.ErrBulkUnsupported
+-	}
+-	return r.projectItem(ctx, id, &saved, expected)
++	clear(files)
++	c.n = 0
++	return nil
+ }
+diff --git a/internal/privatefile/direct_read_darwin_test.go b/internal/privatefile/direct_read_darwin_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/privatefile/direct_read_darwin_test.go
+@@ -0,0 +1,71 @@
++package privatefile
++
++import (
++	"bytes"
++	"errors"
++	"os"
++	"path/filepath"
++	"testing"
++	"time"
++)
++
++func TestReadVersionAt(t *testing.T) {
++	base := t.TempDir()
++	d, e := os.Open(base)
++	if e != nil {
++		t.Fatal(e)
++	}
++	defer d.Close()
++	const name = "staged.json"
++	f := filepath.Join(base, name)
++	put := func(x string) {
++		if err := os.WriteFile(f, []byte(x), 0600); err != nil {
++			t.Fatal(err)
++		}
++	}
++	version := func() Version {
++		fi, err := os.Lstat(f)
++		if err != nil {
++			t.Fatal(err)
++		}
++		return VersionOf(fi)
++	}
++	put("old")
++	v := version()
++	if v.Inode == 0 {
++		t.Skip("no trusted per-file version")
++	}
++	var scratch []byte
++	called := 0
++	check := func(name string, v Version, expected error, change bool) {
++		t.Helper()
++		err := ReadVersionAt(d, name, v, 20, &scratch, func(data []byte) error {
++			called++
++			if !bytes.Equal(data, []byte("old")) {
++				t.Fatal("wrong bytes")
++			}
++			if change {
++				put("new")
++				stamp := time.Unix(1200000000, 1)
++				if err := os.Chtimes(f, stamp, stamp); err != nil {
++					t.Fatal(err)
++				}
++			}
++			return nil
++		})
++		if !errors.Is(err, expected) {
++			t.Fatal(err, expected)
++		}
++	}
++	check(name, v, nil, false)
++	check(name, v, ErrBulkUnsupported, true)
++	check(name, v, ErrBulkUnsupported, false)
++	if err := os.Chmod(f, 0644); err != nil {
++		t.Fatal(err)
++	}
++	check(name, version(), ErrPermissions, false)
++	check("../staged.json", v, ErrPermissions, false)
++	if called != 2 {
++		t.Fatal("published unverified bytes", called)
++	}
++}
+diff --git a/internal/privatefile/privatefile_unix.go b/internal/privatefile/privatefile_unix.go
+--- a/internal/privatefile/privatefile_unix.go
++++ b/internal/privatefile/privatefile_unix.go
+@@ -59,7 +59,11 @@
+ 	if err != nil {
+ 		return err
+ 	}
+-	if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
++	return verifyUnixFile(info.Mode().IsRegular(), info.Mode().Perm())
++}
++
++func verifyUnixFile(regular bool, perm os.FileMode) error {
++	if !regular || perm != 0600 {
+ 		return errors.New("private file must be regular with mode 0600")
+ 	}
+ 	return nil
+diff --git a/internal/privatefile/read.go b/internal/privatefile/read.go
+--- a/internal/privatefile/read.go
++++ b/internal/privatefile/read.go
+@@ -13,6 +13,10 @@
+ // growing a buffer from scratch with each read. The caller owns scratch and
+ // may reuse it once the returned bytes are no longer needed.
+ func ReadSized(f *os.File, size int64, limit int, scratch []byte) ([]byte, error) {
++	return readSized(f, size, limit, scratch)
++}
++
++func readSized(f io.Reader, size int64, limit int, scratch []byte) ([]byte, error) {
+ 	if size < 0 || size > int64(limit) || int(size)+1 <= 0 {
+ 		return nil, errSizeChanged
+ 	}
+diff --git a/internal/privatefile/read_darwin.go b/internal/privatefile/read_darwin.go
+new file mode 100644
+--- /dev/null
++++ b/internal/privatefile/read_darwin.go
+@@ -0,0 +1,85 @@
++package privatefile
++
++import (
++	"golang.org/x/sys/unix"
++	"io"
++	"os"
++	"runtime"
++	"strings"
++	"syscall"
++)
++
++// ReadVersionAt opens one leaf observed in WalkVersions. Check the open
++// descriptor, read through EOF and validate its identity again after decode.
++// Decode must use fresh state. Discard the result on every error.
++func ReadVersionAt(dir *os.File, name string, expected Version, limit int, buf *[]byte, decode func([]byte) error) error {
++	if name == "" || name == "." || name == ".." || strings.ContainsRune(name, '/') {
++		return ErrPermissions
++	}
++	if expected.Size < 0 || expected.Size > int64(limit) {
++		return errSizeChanged
++	}
++	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
++	runtime.KeepAlive(dir)
++	if err != nil {
++		return ErrBulkUnsupported
++	}
++	defer unix.Close(fd)
++	if !expected.Matches(descriptorVersion(fd)) {
++		return ErrBulkUnsupported
++	}
++	if err := verifyUnixFile(expected.Mode&syscall.S_IFMT == syscall.S_IFREG, os.FileMode(expected.Mode).Perm()); err != nil {
++		return ErrPermissions
++	}
++	var scratch []byte
++	if buf != nil {
++		scratch = *buf
++	}
++	data, err := readSized(regularDescriptor(fd), expected.Size, limit, scratch)
++	if buf != nil {
++		*buf = data
++	}
++	if err != nil {
++		return err
++	}
++	if err := decode(data); err != nil {
++		return err
++	}
++	if !expected.Matches(descriptorVersion(fd)) {
++		return ErrBulkUnsupported
++	}
++	return nil
++}
++
++func descriptorVersion(fd int) Version {
++	var stat syscall.Stat_t
++	for {
++		err := syscall.Fstat(fd, &stat)
++		if err == syscall.EINTR {
++			continue
++		}
++		if err != nil {
++			return Version{}
++		}
++		return darwinVersion(&stat)
++	}
++}
++
++// A verified regular file needs neither a runtime poller nor a finalizer.
++type regularDescriptor int
++
++func (fd regularDescriptor) Read(p []byte) (int, error) {
++	for {
++		n, err := syscall.Read(int(fd), p)
++		if err == syscall.EINTR {
++			continue
++		}
++		if err != nil {
++			return 0, err
++		}
++		if n == 0 && len(p) != 0 {
++			return 0, io.EOF
++		}
++		return n, nil
++	}
++}
+diff --git a/internal/privatefile/version_darwin.go b/internal/privatefile/version_darwin.go
+--- a/internal/privatefile/version_darwin.go
++++ b/internal/privatefile/version_darwin.go
+@@ -10,8 +10,15 @@
+ 	st, ok := info.Sys().(*syscall.Stat_t)
+ 	// Whole-second change times cannot distinguish repeated writes with
+ 	// identical size and mtime on a coarse-grained volume.
+-	if !ok || !info.Mode().IsRegular() || st.Ctimespec.Nsec == 0 {
++	if !ok || !info.Mode().IsRegular() {
+ 		return Version{}
+ 	}
+-	return Version{uint64(st.Dev), st.Ino, st.Size, info.ModTime().UTC(), time.Unix(st.Ctimespec.Sec, st.Ctimespec.Nsec).UTC(), uint32(st.Mode)}
++	return darwinVersion(st)
+ }
++
++func darwinVersion(st *syscall.Stat_t) Version {
++	if st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Ctimespec.Nsec == 0 {
++		return Version{}
++	}
++	return Version{uint64(st.Dev), st.Ino, st.Size, time.Unix(st.Mtimespec.Sec, st.Mtimespec.Nsec).UTC(), time.Unix(st.Ctimespec.Sec, st.Ctimespec.Nsec).UTC(), uint32(st.Mode)}
++}

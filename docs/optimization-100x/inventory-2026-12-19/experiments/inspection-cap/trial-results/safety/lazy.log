@@ -1,0 +1,10 @@
+=== RUN   TestAuditInspectionSafety
+=== RUN   TestAuditInspectionSafety/cpa
+INDEX {"case":"safety","readers":4,"result":"pass","target":"cpa","updates":13}
+=== RUN   TestAuditInspectionSafety/sub2api
+INDEX {"case":"safety","readers":4,"result":"pass","target":"sub2api","updates":13}
+--- PASS: TestAuditInspectionSafety (0.68s)
+    --- PASS: TestAuditInspectionSafety/cpa (0.39s)
+    --- PASS: TestAuditInspectionSafety/sub2api (0.29s)
+PASS
+ok  	tosub2-go-port/internal/replenish	2.094s

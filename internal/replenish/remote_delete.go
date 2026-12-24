@@ -8,9 +8,9 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"strings"
 	"time"
 
-	"tosub2-go-port/internal/inventory"
 	remote "tosub2-go-port/internal/inventoryremote"
 )
 
@@ -22,38 +22,17 @@ func (s *Service) selectedDeletionPath(instance, id string) string {
 	return s.path("sub2api", "account-deletions/"+hex.EncodeToString(key[:]))
 }
 
-func (s *Service) selectedDeletionConfirmed(instance string, item inventory.Item) (bool, error) {
-	var operationID string
-	err := read(s.selectedDeletionPath(instance, item.RemoteID), &operationID)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil || !ValidID(operationID) {
-		return false, ErrStorage
-	}
-	var run Run
-	if err = read(s.runPath("sub2api", operationID), &run); err != nil {
-		return false, err
-	}
-	if run.Schema != 1 || run.Target != "sub2api" || run.Action != "delete-account" || run.OperationID != operationID || run.RemoteID != item.RemoteID {
-		return false, ErrStorage
-	}
-	return run.Code == "delete_confirmed" && run.Cleaned == 1 && !item.UploadedAt.IsZero() && !item.UploadedAt.After(run.SelectedAt), nil
-}
-
-// DeleteSub2Account acts on one observed remote account. Its own operation
-// journal is independent of any local credential and of automatic cleanup.
 func (s *Service) DeleteSub2Account(ctx context.Context, operationID string, rev int64, configRev, remoteID string, observedAt time.Time) (Run, error) {
 	if !remote.ValidSub2AccountID(remoteID) || rev < 0 || configRev == "" || observedAt.IsZero() {
 		return Run{}, ErrPolicy
 	}
-	return s.run(ctx, Run{Target: "sub2api", Action: "delete-account", OperationID: operationID, PolicyRevision: rev, ConfigRevision: configRev, RemoteID: remoteID, SelectedAt: observedAt.UTC()})
+	return s.run(ctx, Run{Target: "sub2api", Action: "delete-account", OperationID: operationID, PolicyRevision: rev, ConfigRevision: configRev, RemoteID: remoteID, SelectedAt: observedAt.UTC()}, nil)
 }
 
-func selectedRemoteAccount(observation Summary, id string) *remote.Record {
+func selectedRemoteAccount(records []remote.Record, id string) *remote.Record {
 	var found *remote.Record
-	for i := range observation.Records {
-		row := &observation.Records[i]
+	for i := range records {
+		row := &records[i]
 		if row.RemoteID == id {
 			if !row.InScope || found != nil {
 				return nil
@@ -64,7 +43,81 @@ func selectedRemoteAccount(observation Summary, id string) *remote.Record {
 	return found
 }
 
-func (s *Service) deleteSelectedAccount(ctx context.Context, p Policy, c Connection, r *Run) string {
+func projectMarkerDigest(marker string) string {
+	if marker == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(marker))
+	return hex.EncodeToString(sum[:])
+}
+
+// Do not expose creation metadata or free-form notes in the public account
+// DTO. A visible foreign note also prevents attributing a redacted row by ID
+// alone when an observation is reloaded to recompute advance eligibility.
+func selectionDigest(row *remote.Record) string {
+	digest := row.Sub2SelectionDigest()
+	if row.UnrecognizedNote {
+		return "n:" + digest
+	}
+	if digest != "" {
+		return "c:" + digest
+	}
+	return ""
+}
+
+func validSelectionHash(s string) bool {
+	if len(s) != sha256.Size*2 {
+		return false
+	}
+	for i := range len(s) {
+		if c := s[i]; !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func validSelectionStamp(stamp string) bool {
+	return (strings.HasPrefix(stamp, "c:") || strings.HasPrefix(stamp, "n:")) && validSelectionHash(stamp[2:])
+}
+
+func selectionHasUnknownNote(digest string) bool {
+	return digest != "" && (!validSelectionStamp(digest) || digest[0] == 'n')
+}
+
+// An empty checked map is affirmative evidence. An explicit empty or null
+// value for this ID cannot stand for a missing marker or note.
+func (s *storedObservation) selectionEvidence(id string) (string, string, bool) {
+	project, marked := s.ProjectMarkerDigests[id]
+	stamp, stamped := s.SelectionDigests[id]
+	if s.ProjectMarkerDigests == nil || s.SelectionDigests == nil || marked && !validSelectionHash(project) ||
+		stamped && !validSelectionStamp(stamp) {
+		return "", "", false
+	}
+	return project, stamp, true
+}
+
+func unsentDeletionCode(err error) string {
+	if reason := code(err); reason != "upload_unsent" {
+		return reason
+	}
+	return "delete_unsent"
+}
+
+func (s *Service) deleteSelectedAccount(ctx context.Context, p Policy, c Connection, r *Run) (resultCode string) {
+	r.CleanupResults = []CleanupResult{{OperationID: r.OperationID, RemoteID: r.RemoteID,
+		ObservedAt: r.SelectedAt, Outcome: "not_sent", Code: "not_attempted"}}
+	result := &r.CleanupResults[0]
+	defer func() {
+		result.Code = resultCode
+		cleanupTotals(r)
+	}()
+	if pending, err := s.pendingAccountDeletion(c.BaseURL, r.RemoteID); err != nil {
+		return code(err)
+	} else if pending != "" {
+		result.OperationID = pending
+		return "cleanup_verification_pending"
+	}
 	// The request identifies the account as displayed to the operator. Capture
 	// that record before the live preflight replaces the observation on disk.
 	var saved storedObservation
@@ -72,20 +125,31 @@ func (s *Service) deleteSelectedAccount(ctx context.Context, p Policy, c Connect
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return code(err)
 	}
-	if saved.Schema != 2 || saved.Revision != r.ConfigRevision || !saved.Summary.Complete ||
+	// An empty, present map confirms that the last observation checked for
+	// this evidence. Older public snapshots cannot disprove a cleared note
+	// or a replaced account and remain display-only until observed again.
+	project, stamp, confirmed := saved.selectionEvidence(r.RemoteID)
+	if !confirmed || saved.Schema != 2 || saved.Revision != r.ConfigRevision || !saved.Summary.Complete ||
 		sourceScope(saved.Summary.SourceScope) != p.SourceScope || !saved.Summary.At.Equal(r.SelectedAt) || !freshHealth(r.SelectedAt, time.Now()) {
 		return "delete_account_unavailable"
 	}
-	selected := selectedRemoteAccount(saved.Summary, r.RemoteID)
+	selected := selectedRemoteAccount(saved.Summary.Records, r.RemoteID)
 	if selected == nil {
 		return "delete_account_unavailable"
 	}
+	result.UpstreamStatus = selected.UpstreamStatus
+	if selected.Account != nil {
+		result.Email, result.AccountName = selected.Account.Email, selected.Account.Name
+	}
 	observed, _, err := s.observe(ctx, r.Target, p, c, r)
 	if err != nil {
+		result.HTTPStatus = httpStatus(err)
 		return code(err)
 	}
-	live := selectedRemoteAccount(observed, r.RemoteID)
-	if live == nil || live.Binding != selected.Binding || !reflect.DeepEqual(live.Account, selected.Account) {
+	live := selectedRemoteAccount(observed.Records, r.RemoteID)
+	if live == nil || live.Binding != selected.Binding || projectMarkerDigest(live.ProjectMarker) != project ||
+		selectionDigest(live) != stamp ||
+		!reflect.DeepEqual(live.Account, selected.Account) {
 		return "delete_account_unavailable"
 	}
 	target, ok := c.Adapter.(interface {
@@ -95,33 +159,27 @@ func (s *Service) deleteSelectedAccount(ctx context.Context, p Policy, c Connect
 		return "delete_unsent"
 	}
 	beforeSend := func() error {
-		if err := s.current(ctx, r, c); err != nil {
+		if err := s.publishDeletionIntent(ctx, c, r, result); err != nil {
 			return err
 		}
-		// A crashed owner after this point may have sent the request. Replays
-		// must return that uncertainty without a second mutation.
-		intent := *r
-		intent.Pending = 1
-		if err := commit(ctx, s.runPath(r.Target, r.OperationID), intent); err != nil {
-			return err
+		now := time.Now()
+		if !freshHealth(r.SelectedAt, now) || !freshHealth(observed.At, now) {
+			return conditionUnavailable("delete_account_unavailable")
 		}
-		if err := commit(ctx, s.selectedDeletionPath(c.BaseURL, r.RemoteID), r.OperationID); err != nil {
-			return err
-		}
-		return s.current(ctx, r, c)
+		return nil
 	}
 	err = target.DeleteAccount(remote.WithBeforeSend(ctx, beforeSend), r.RemoteID)
 	r.HTTPStatus = httpStatus(err)
+	result.HTTPStatus = r.HTTPStatus
 	if errors.Is(err, remote.ErrUnsent) {
-		if reason := code(err); reason != "upload_unsent" {
-			return reason
-		}
-		return "delete_unsent"
+		result.Outcome = "not_sent"
+		return unsentDeletionCode(err)
 	}
 	r.CleanupDispatched = 1
 	switch {
 	case err == nil:
-		r.Cleaned = 1
+		result.Outcome, result.Code = "deleted", "delete_confirmed"
+		cleanupTotals(r)
 		// A restart during the readback must still report the confirmed
 		// deletion, with the timestamp and account ID from this operation.
 		r.Code, r.FinishedAt = "delete_confirmed", time.Now().UTC()
@@ -134,13 +192,16 @@ func (s *Service) deleteSelectedAccount(ctx context.Context, p Policy, c Connect
 		}
 		return r.Code
 	case managementRefused(code(err)):
+		result.Outcome = "rejected"
 		return code(err)
 	case errors.Is(err, remote.ErrRejected):
+		result.Outcome = "rejected"
 		if r.HTTPStatus == http.StatusNotFound {
 			return "delete_account_not_found_or_forbidden"
 		}
 		return "delete_rejected"
 	default:
+		result.Outcome = "unknown"
 		r.Pending = 1
 		return "delete_unknown"
 	}

@@ -1,0 +1,7 @@
+suite,package,test,top_pass,top_fail,top_skip,sub_pass,sub_fail,sub_skip,pkg_pass,pkg_fail,pkg_skip
+interior,*,*,5,0,0,13,0,0,1,0,0
+interior,internal/replenish,TestRunHistoryEdgeOrder,1,0,0,7,0,0,0,0,0
+interior,internal/replenish,TestRunHistoryInteriorOrder,1,0,0,0,0,0,0,0,0
+interior,internal/replenish,TestRunHistoryOversizePageTransitions,1,0,0,0,0,0,0,0,0
+interior,internal/replenish,TestRunHistoryTimeBlockEquivalence,1,0,0,4,0,0,0,0,0
+interior,internal/replenish,TestRunHistoryWorkingSet,1,0,0,2,0,0,0,0,0

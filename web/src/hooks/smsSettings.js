@@ -13,10 +13,14 @@ export function useSmsSettings({ token, features, activePage, settingsTab }) {
   const session = identity.current, current = () => identity.current === session && session.active;
   const [smsSettings, setSmsSettings] = useState(readSmsProviderSettings);
   const [smsSettingsOpen, setSmsSettingsOpen] = useState(false);
-  const [smsSettingsDraft, updateSmsSettingsDraft] = useState(readSmsProviderSettings);
-  function setSmsSettingsDraft(value) { if (current()) updateSmsSettingsDraft(value); }
+  const [smsSettingsDraft, updateSmsSettingsDraft] = useState(smsSettings);
+  function setSmsSettingsDraft(value) {
+    if (!current()) return;
+    protection.markEdited();
+    updateSmsSettingsDraft(value);
+  }
   const [smsSettingsError, setSmsSettingsError] = useState("");
-  const [smsNumberOptions, setSmsNumberOptions] = useState([]);
+  const [prices, setPrices] = useState(null);
   const [smsOptionsLoading, setSmsOptionsLoading] = useState(false);
   const smsProviderDefinitions = Array.isArray(features.smsProviders) ? features.smsProviders : [];
   const activeSmsProvider = useMemo(
@@ -27,26 +31,36 @@ export function useSmsSettings({ token, features, activePage, settingsTab }) {
     () => resolveSmsProvider(smsProviderDefinitions, smsSettingsDraft),
     [smsProviderDefinitions, smsSettingsDraft],
   );
-  const readSmsOptions = useLatestRead(JSON.stringify([token, smsSettingsDraft, smsSettingsOpen, activePage, settingsTab]), setSmsOptionsLoading, SMS_OPTIONS_TIMEOUT_MS);
+  // An in-flight lookup may update only the draft it started with. Once
+  // loaded, prices survive a country selection but never a source change,
+  // even if the user switches back. Keep the source tag free of key data.
+  const priceSource = useMemo(() => ({}), [
+    session, smsSettingsOpen, activePage, settingsTab, draftSmsProvider.id, draftSmsProvider.definition?.optionsEndpoint,
+    draftSmsProvider.config.apiKey, draftSmsProvider.config.service, draftSmsProvider.config.baseUrl,
+  ]);
+  const smsNumberOptions = prices?.source === priceSource ? prices.options : [];
+  const readScope = useMemo(() => ({}), [priceSource, smsSettingsDraft]);
+  const readSmsOptions = useLatestRead(readScope, setSmsOptionsLoading, SMS_OPTIONS_TIMEOUT_MS);
   useEffect(() => { session.active = true; return () => { session.active = false; }; }, [session]);
   useEffect(() => {
     if (!protection.adopted?.config) return;
     const next = withSmsProviderDefaults(smsProviderDefinitions, protection.adopted.config);
-    setSmsSettingsDraft(draft => protection.adopted.explicit || JSON.stringify(withSmsProviderDefaults(smsProviderDefinitions, draft)) === JSON.stringify(withSmsProviderDefaults(smsProviderDefinitions, smsSettings)) ? next : draft);
+    const pristine = JSON.stringify(withSmsProviderDefaults(smsProviderDefinitions, smsSettingsDraft)) === JSON.stringify(withSmsProviderDefaults(smsProviderDefinitions, smsSettings));
+    if (protection.canReplaceDraft(pristine)) updateSmsSettingsDraft(next);
     setSmsSettings(next); setSmsSettingsError("");
   }, [protection.adopted]);
 
   function openSmsSettings() {
     if (!current()) return;
     const draft = withSmsProviderDefaults(smsProviderDefinitions, smsSettings);
-    setSmsSettingsDraft(draft);
+    updateSmsSettingsDraft(draft);
     setSmsSettingsError("");
     setSmsSettingsOpen(true);
   }
 
-  async function loadSmsNumberOptions(settings = smsSettingsDraft) {
-    const resolved = resolveSmsProvider(smsProviderDefinitions, settings);
-    if (!resolved.definition?.optionsEndpoint) return;
+  async function loadSmsNumberOptions() {
+    const resolved = draftSmsProvider;
+    if (!current() || !resolved.definition?.optionsEndpoint) return;
     if (!String(resolved.config.apiKey || "").trim()) {
       setSmsSettingsError("请先填写 API Key");
       return;
@@ -59,20 +73,21 @@ export function useSmsSettings({ token, features, activePage, settingsTab }) {
         method: "POST",
         body: JSON.stringify({ config: resolved.config }),
       }));
+      if (data.providerId !== undefined && data.providerId !== resolved.id) throw new Error("报价与当前接码平台不一致，请重新查询。");
       const options = Array.isArray(data.options) ? data.options : [];
-      setSmsNumberOptions(options);
-      const current = resolved.config.maxPrice
+      const selected = resolved.config.maxPrice
         ? options.find((option) => option.country === resolved.config.country) || options[0]
         : options[0];
-      if (!current) throw new Error("当前没有可购买的国家号码");
+      if (!selected) throw new Error("当前没有可购买的国家号码");
+      setPrices({ source: priceSource, options });
       updateSmsProviderConfig(resolved.id, {
-        country: current.country,
-        maxPrice: String(current.price),
-        countryLabel: formatSmsCountryName(current),
+        country: selected.country,
+        maxPrice: String(selected.price),
+        countryLabel: formatSmsCountryName(selected),
       });
     } catch (requestError) {
       if (requestError.name === "AbortError") return;
-      setSmsNumberOptions([]);
+      setPrices(null);
       setSmsSettingsError(requestError.message);
     }
   }
@@ -132,7 +147,7 @@ export function useSmsSettings({ token, features, activePage, settingsTab }) {
 
   function clear() {
     const next = withSmsProviderDefaults(smsProviderDefinitions, { selectedProviderId: "luban", configs: {} });
-    setSmsSettings(next); setSmsSettingsDraft(next); setSmsSettingsOpen(false); setSmsSettingsError(""); setSmsNumberOptions([]);
+    setSmsSettings(next); updateSmsSettingsDraft(next); setSmsSettingsOpen(false); setSmsSettingsError(""); setPrices(null);
   }
   return {
     settings: smsSettings, draft: smsSettingsDraft, provider: { ...activeSmsProvider, ready: activeSmsProvider.ready && protection.ready }, definitions: smsProviderDefinitions,

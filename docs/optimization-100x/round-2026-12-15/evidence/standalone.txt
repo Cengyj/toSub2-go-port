@@ -1,0 +1,61 @@
+==== delivery-accounts.txt ====
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/console
+cpu: Apple M6
+BenchmarkConsoleAccountPage/accounts-100/filter-false-12         	      60	   2180040 ns/op	   2203375 p50-ns	   2322917 p95-ns	    347704 response-B	 2298180 B/op	   29908 allocs/op
+BenchmarkConsoleAccountPage/accounts-100/filter-false-12         	      60	   2147869 ns/op	   2178791 p50-ns	   2347958 p95-ns	    347704 response-B	 2320149 B/op	   29908 allocs/op
+BenchmarkConsoleAccountPage/accounts-100/filter-false-12         	      60	   2157065 ns/op	   2208583 p50-ns	   2323458 p95-ns	    347704 response-B	 2143434 B/op	   29903 allocs/op
+BenchmarkConsoleAccountPage/accounts-100/filter-false-12         	      60	   2171849 ns/op	   2186250 p50-ns	   2332500 p95-ns	    347704 response-B	 2374969 B/op	   29909 allocs/op
+BenchmarkConsoleAccountPage/accounts-100/filter-false-12         	      60	   2169635 ns/op	   2194334 p50-ns	   2384542 p95-ns	    347704 response-B	 2474571 B/op	   29912 allocs/op
+BenchmarkConsoleAccountPage/accounts-100/filter-true-12          	      60	     87488 ns/op	     82833 p50-ns	     89125 p95-ns	     11921 response-B	   73079 B/op	    1190 allocs/op
+BenchmarkConsoleAccountPage/accounts-100/filter-true-12          	      60	     88451 ns/op	     80416 p50-ns	     89125 p95-ns	     11921 response-B	   72538 B/op	    1190 allocs/op
+BenchmarkConsoleAccountPage/accounts-100/filter-true-12          	      60	     86055 ns/op	     82042 p50-ns	     88667 p95-ns	     11921 response-B	   71644 B/op	    1190 allocs/op
+BenchmarkConsoleAccountPage/accounts-100/filter-true-12          	      60	     90725 ns/op	     81417 p50-ns	     89167 p95-ns	     11921 response-B	   74792 B/op	    1191 allocs/op
+BenchmarkConsoleAccountPage/accounts-100/filter-true-12          	      60	     85838 ns/op	     80667 p50-ns	     88459 p95-ns	     11921 response-B	   72958 B/op	    1190 allocs/op
+BenchmarkConsoleAccountPage/accounts-1000/filter-false-12        	      60	  18869124 ns/op	  19025166 p50-ns	  19636250 p95-ns	   2944210 response-B	24710557 B/op	  256740 allocs/op
+BenchmarkConsoleAccountPage/accounts-1000/filter-false-12        	      60	  19024726 ns/op	  19050416 p50-ns	  19919333 p95-ns	   2944210 response-B	21909668 B/op	  256731 allocs/op
+BenchmarkConsoleAccountPage/accounts-1000/filter-false-12        	      60	  18833951 ns/op	  18670417 p50-ns	  19998084 p95-ns	   2944210 response-B	21909786 B/op	  256731 allocs/op
+BenchmarkConsoleAccountPage/accounts-1000/filter-false-12        	      60	  18820379 ns/op	  18766167 p50-ns	  19692709 p95-ns	   2944210 response-B	21597733 B/op	  256730 allocs/op
+BenchmarkConsoleAccountPage/accounts-1000/filter-false-12        	      60	  18853962 ns/op	  18699958 p50-ns	  19863666 p95-ns	   2944210 response-B	21909731 B/op	  256731 allocs/op
+BenchmarkConsoleAccountPage/accounts-1000/filter-true-12         	      60	    154275 ns/op	    154958 p50-ns	    162917 p95-ns	     11922 response-B	   70757 B/op	    1191 allocs/op
+BenchmarkConsoleAccountPage/accounts-1000/filter-true-12         	      60	    151581 ns/op	    152167 p50-ns	    158792 p95-ns	     11922 response-B	   70821 B/op	    1191 allocs/op
+BenchmarkConsoleAccountPage/accounts-1000/filter-true-12         	      60	    153771 ns/op	    154375 p50-ns	    160958 p95-ns	     11922 response-B	   70821 B/op	    1191 allocs/op
+BenchmarkConsoleAccountPage/accounts-1000/filter-true-12         	      60	    156524 ns/op	    156500 p50-ns	    163833 p95-ns	     11922 response-B	   70821 B/op	    1191 allocs/op
+BenchmarkConsoleAccountPage/accounts-1000/filter-true-12         	      60	    152350 ns/op	    153167 p50-ns	    159000 p95-ns	     11922 response-B	   70821 B/op	    1191 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-100/filter-false-12  	      60	    675689 ns/op	    621125 p50-ns	    859209 p95-ns	    115930 response-B	  714520 B/op	    6530 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-100/filter-false-12  	      60	    675306 ns/op	    632125 p50-ns	    869500 p95-ns	    115930 response-B	  731558 B/op	    6531 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-100/filter-false-12  	      60	    674227 ns/op	    635584 p50-ns	    880583 p95-ns	    115930 response-B	  705612 B/op	    6529 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-100/filter-false-12  	      60	    672741 ns/op	    621208 p50-ns	    882875 p95-ns	    115930 response-B	  705369 B/op	    6529 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-100/filter-false-12  	      60	    670394 ns/op	    626167 p50-ns	    859959 p95-ns	    115930 response-B	  722878 B/op	    6530 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-100/filter-true-12   	      60	     61312 ns/op	     56458 p50-ns	     62334 p95-ns	      7311 response-B	   53789 B/op	     757 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-100/filter-true-12   	      60	     60995 ns/op	     55792 p50-ns	     64042 p95-ns	      7311 response-B	   54965 B/op	     758 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-100/filter-true-12   	      60	     62182 ns/op	     55542 p50-ns	     86417 p95-ns	      7311 response-B	   54501 B/op	     758 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-100/filter-true-12   	      60	     61786 ns/op	     55958 p50-ns	     65917 p95-ns	      7311 response-B	   53880 B/op	     758 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-100/filter-true-12   	      60	     60685 ns/op	     55833 p50-ns	     63084 p95-ns	      7311 response-B	   54462 B/op	     758 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-1000/filter-false-12 	      60	   3867292 ns/op	   3910334 p50-ns	   4190500 p95-ns	    626236 response-B	 5814540 B/op	   20062 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-1000/filter-false-12 	      60	   3819441 ns/op	   3717292 p50-ns	   4317917 p95-ns	    626236 response-B	 5218222 B/op	   20053 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-1000/filter-false-12 	      60	   3857412 ns/op	   3734958 p50-ns	   4420541 p95-ns	    626236 response-B	 5218256 B/op	   20053 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-1000/filter-false-12 	      60	   3866404 ns/op	   3691250 p50-ns	   4449792 p95-ns	    626236 response-B	 5272337 B/op	   20053 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-1000/filter-false-12 	      60	   3835148 ns/op	   3659834 p50-ns	   4341500 p95-ns	    626236 response-B	 5218280 B/op	   20053 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-1000/filter-true-12  	      60	    125129 ns/op	    124750 p50-ns	    129917 p95-ns	      7312 response-B	   52293 B/op	     758 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-1000/filter-true-12  	      60	    124125 ns/op	    123250 p50-ns	    127042 p95-ns	      7312 response-B	   52293 B/op	     758 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-1000/filter-true-12  	      60	    125026 ns/op	    124500 p50-ns	    131584 p95-ns	      7312 response-B	   52293 B/op	     758 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-1000/filter-true-12  	      60	    132775 ns/op	    131583 p50-ns	    148625 p95-ns	      7312 response-B	   52293 B/op	     758 allocs/op
+BenchmarkConsoleCompactAccountPage/accounts-1000/filter-true-12  	      60	    129776 ns/op	    122084 p50-ns	    126708 p95-ns	      7312 response-B	   53029 B/op	     758 allocs/op
+PASS
+ok  	tosub2-go-port/internal/console	16.636s
+
+==== delivery-metadata.txt ====
+goos: darwin
+goarch: arm64
+pkg: tosub2-go-port/internal/jobs
+cpu: Apple M6
+BenchmarkMetadataCommitLockWait/accounts-1000/readers-20-12         	      12	  13496746 ns/op	         1.000 commits/op	  14982625 lock-wait-max-ns	  13976167 lock-wait-p50-ns	  14980208 lock-wait-p95-ns	10981454 B/op	    4297 allocs/op
+BenchmarkMetadataCommitLockWait/accounts-1000/readers-20-12         	      12	  13081521 ns/op	         1.000 commits/op	  14075083 lock-wait-max-ns	  12994292 lock-wait-p50-ns	  14070792 lock-wait-p95-ns	10975526 B/op	    4292 allocs/op
+BenchmarkMetadataCommitLockWait/accounts-1000/readers-20-12         	      12	  13390097 ns/op	         1.000 commits/op	  14695625 lock-wait-max-ns	  13093792 lock-wait-p50-ns	  14684958 lock-wait-p95-ns	10980892 B/op	    4294 allocs/op
+BenchmarkScaleMetadataCommit/accounts-1000/logs-20-12               	      12	  13586587 ns/op	 852572166 cold-ns	         1.000 commits/op	   9020096 document-B	  14008584 p50-ns	  14162625 p95-ns	   8661096 retained-B	10964492 B/op	    4261 allocs/op
+BenchmarkScaleMetadataCommit/accounts-1000/logs-20-12               	      12	  14021149 ns/op	 853993875 cold-ns	         1.000 commits/op	   9020097 document-B	  14043542 p50-ns	  14988542 p95-ns	   8660568 retained-B	10968864 B/op	    4263 allocs/op
+BenchmarkScaleMetadataCommit/accounts-1000/logs-20-12               	      12	  18159128 ns/op	 849265709 cold-ns	         1.000 commits/op	   9020097 document-B	  20743209 p50-ns	  21629333 p95-ns	   8661288 retained-B	10968865 B/op	    4263 allocs/op
+PASS
+ok  	tosub2-go-port/internal/jobs	11.749s

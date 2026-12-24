@@ -24,8 +24,6 @@ const exhausted = Browser.describeInsightSummary({usage:{...usage,limitReached:t
 assert(exhausted.label === "当前额度已用尽" && !exhausted.label.includes("授权"), "quota exhaustion became authentication failure");
 const failed = Browser.describeInsightSummary({usage,lastAttempt:{status:"failed"}});
 assert(failed.label === "本次查询失败" && failed.text.includes("历史结果") && failed.observedAt === usage.observedAt, "failure erased or refreshed historic data");
-const bps = Browser.describeInsightSummary({bps:{observedAt:usage.observedAt,allowed:true}});
-assert(bps.label.includes("BPS 权限") && !bps.label.includes("余额"), "BPS access invented quota");
 const admission = Browser.describeInsightSubmission({accepted:["one"],merged:["two"],skipped:[{id:"three",reason:"未授权"}]});
 for (const value of ["已受理 1", "已合并在途查询 1", "已跳过 1", "受理不代表查询完成", "未授权"]) assert(admission.text.includes(value), "missing admission distinction: " + value);
 assert(Browser.describeInsightSubmission({skipped:{}}).text.includes("未受理"), "malformed response crashed presentation");
@@ -54,15 +52,15 @@ for (const receipt of [{skipped:[{id:"one",reason:"未授权"}]},{accepted:["one
 func TestFrontendInsightsExpirationUsesVerifiedIdentityAndPreservesManual(t *testing.T) {
 	vm := frontendBrowserVM(t, "accountInsights")
 	frontendPollingRun(t, vm, `
-const job = {id:"synthetic",authorizationMethod:"bps",manualExpiresAt:"2026-11-01T00:00:00Z",subscriptionExpiresAt:"2026-12-01T00:00:00Z",expiresAtSource:"subscription",expiresAt:"2026-12-01T00:00:00Z"};
-const snapshot = {id:job.id,authorizationMethod:"bps",subscription:{identityVerified:true,reported:true,expiresAt:"2027-01-01T00:00:00Z"}};
+const job = {id:"synthetic",authorizationMethod:"chatgpt",manualExpiresAt:"2026-11-01T00:00:00Z",subscriptionExpiresAt:"2026-12-01T00:00:00Z",expiresAtSource:"subscription",expiresAt:"2026-12-01T00:00:00Z"};
+const snapshot = {id:job.id,authorizationMethod:"chatgpt",subscription:{identityVerified:true,reported:true,expiresAt:"2027-01-01T00:00:00Z"}};
 const effective = Browser.getInsightExpirationJob(job,snapshot);
 assert(effective.manualExpiresAt === job.manualExpiresAt && effective.subscriptionExpiresAt === snapshot.subscription.expiresAt, "manual or queried date lost");
 assert(job.subscriptionExpiresAt === "2026-12-01T00:00:00Z", "presentation mutated persisted job");
-for (const invalid of [{...snapshot,id:"other"},{...snapshot,authorizationMethod:"chatgpt"},{...snapshot,subscription:{...snapshot.subscription,identityVerified:false}},{...snapshot,subscription:{...snapshot.subscription,expiresAt:"2026-02-30T00:00:00Z"}}]) assert(Browser.getInsightExpirationJob(job,invalid) === job, "untrusted query replaced known metadata");
+for (const invalid of [{...snapshot,id:"other"},{...snapshot,authorizationMethod:"unsupported"},{...snapshot,subscription:{...snapshot.subscription,identityVerified:false}},{...snapshot,subscription:{...snapshot.subscription,expiresAt:"2026-02-30T00:00:00Z"}}]) assert(Browser.getInsightExpirationJob(job,invalid) === job, "untrusted query replaced known metadata");
 const unknown = Browser.getInsightExpirationJob({...job,manualExpiresAt:""},{...snapshot,subscription:{...snapshot.subscription,expiresAt:null}});
 assert(unknown.subscriptionExpiresAt === "" && unknown.expiresAt === "" && unknown.expiresAtSource === "unknown", "explicit trusted unknown revived old subscription date");
-assert(!Browser.insightSnapshotForJob(job,{...snapshot,authorizationMethod:"chatgpt"}), "old authorization summary remained current");
+assert(!Browser.insightSnapshotForJob(job,{...snapshot,authorizationMethod:"unsupported"}), "old authorization summary remained current");
 `)
 }
 
@@ -84,6 +82,20 @@ func frontendInsightsVM(t *testing.T, entry string) *sobek.Runtime {
 		t.Fatalf("insights bundle: %v", built.Errors)
 	}
 	frontendPollingRun(t, vm, `
+// Supply the browser URLSearchParams operations used by observation reads.
+// Keep encoding and replacement semantics intact; requests use the real hook.
+var URLSearchParams=class {
+ constructor(value={}){this.values=Object.entries(value).map(([key,entry])=>[key,String(entry)]);}
+ append(name,value){this.values.push([String(name),String(value)]);}
+ get(name){return this.values.find(([key])=>key===String(name))?.[1]??null;}
+ set(name,value){name=String(name);value=String(value);const first=this.values.findIndex(([key])=>key===name);if(first<0)this.values.push([name,value]);else this.values=this.values.filter(([key],index)=>key!==name||index===first).map(([key,entry])=>[key,key===name?value:entry]);}
+ toString(){const encode=value=>encodeURIComponent(value).replace(/[!'()~]/g,character=>"%"+character.charCodeAt(0).toString(16).toUpperCase()).replace(/%20/g,"+");return this.values.map(([key,value])=>encode(key)+"="+encode(value)).join("&");}
+};
+{
+ const query=new URLSearchParams({id:"credential:a b+c%&=",authorizationRevision:"old",requestId:"keep"});
+ query.append("authorizationRevision","duplicate");query.set("authorizationRevision","new !'()~*");query.set("page",1);
+ assert(query.get("authorizationRevision")==="new !'()~*"&&query.get("absent")===null&&query.toString()==="id=credential%3Aa+b%2Bc%25%26%3D&authorizationRevision=new+%21%27%28%29%7E*&requestId=keep&page=1","URLSearchParams fixture changed browser form encoding or set replacement semantics");
+}
 hookSlots=[]; hookCursor=0; var effectQueue=[], events=new Map();
 function addEvent(prefix,name,fn){const key=prefix+name; if(!events.has(key))events.set(key,new Set()); events.get(key).add(fn);}
 function removeEvent(prefix,name,fn){events.get(prefix+name)?.delete(fn);}
@@ -176,8 +188,8 @@ func TestFrontendInsightsReadOnlyDialogKeepsActionsAndSourceDistinctions(t *test
 	vm := frontendInsightsVM(t, "components/account-insights.jsx")
 	frontendPollingRun(t, vm, `
 var submitted=[],canceled=[],automatic=[],closed=0;
-var job={id:"synthetic/insight",email:"long.synthetic@example.invalid",authorizationMethod:"bps",canDownload:true};
-var snapshot={id:job.id,authorizationMethod:"bps",canQuery:true,persisted:true,lastAttempt:{status:"partial"},bps:{observedAt:"2026-10-31T00:00:00Z",allowed:true,models:[]},errors:[{component:"usage",message:"额度查询受限"}]};
+var job={id:"synthetic/insight",email:"long.synthetic@example.invalid",authorizationMethod:"chatgpt",canDownload:true};
+var snapshot={id:job.id,authorizationMethod:"chatgpt",canQuery:true,persisted:true,lastAttempt:{status:"partial"},subscription:{observedAt:"2026-10-31T00:00:00Z"},errors:[{component:"usage",message:"额度查询受限"}]};
 var insights={settings:config,settingsLoaded:true,settingsLoading:false,settingsError:"",verificationRequired:false,actionBusy:false,saving:false,revision:0,submit:async ids=>{submitted.push(ids);return {accepted:ids,merged:[],skipped:[]};},cancel:async id=>{canceled.push(id);return {cancelled:true};},setAutomatic:async(id,v)=>{automatic.push([id,v]);return true;}};
 function view(){return renderComponent("AccountInsightsDialog",{job,token:"synthetic",initialSnapshot:snapshot,insights,onClose(){closed++;}});}
 var tree=view();
@@ -186,7 +198,7 @@ var tree=view();
 assert(requests.length===1&&requests[0].url==="/api/account-insights/synthetic%2Finsight","details read private credentials or wrong endpoint");ok(requests[0],snapshot);
 `)
 	frontendPollingRun(t, vm, `
-var tree=view();assert(content(tree).includes("查询结果不完整")&&content(tree).includes("额度查询受限")&&!content(tree).includes("BPS 模型权限已更新"),"partial result hidden or missing attempt timestamp invented a current source update");
+var tree=view();assert(content(tree).includes("查询结果不完整")&&content(tree).includes("额度查询受限")&&!content(tree).includes("账号与订阅已更新"),"partial result hidden or missing attempt timestamp invented a current source update");
 findButton(tree,"立即查询").props.onClick();find(tree,"input").props.onChange({target:{checked:false}});
 `)
 	frontendPollingRun(t, vm, `
@@ -202,12 +214,29 @@ func TestFrontendInsightsPartialResultsRetainIndependentFreshness(t *testing.T) 
 	vm := frontendBrowserVM(t, "accountInsights")
 	frontendPollingRun(t, vm, `
 const now="2026-10-31T10:00:00Z", old="2026-10-30T10:00:00Z";
-const snapshot={lastAttempt:{status:"partial",startedAt:now},usage:{observedAt:old},bps:{observedAt:now},subscription:{observedAt:now},errors:[{component:"usage",code:"permission_denied"},{component:"subscription",code:"subscription_scope_mismatch"}]};
-assert(Browser.insightSourceIsHistorical(snapshot,"usage"),"retained usage became current after BPS success");
-assert(!Browser.insightSourceIsHistorical(snapshot,"bps"),"healthy BPS became stale because usage failed");
+const snapshot={lastAttempt:{status:"partial",startedAt:now},usage:{observedAt:old},subscription:{observedAt:now},errors:[{component:"usage",code:"permission_denied"},{component:"subscription",code:"subscription_scope_mismatch"}]};
+assert(Browser.insightSourceIsHistorical(snapshot,"usage"),"retained usage became current after a partial subscription response");
 assert(!Browser.insightSourceIsHistorical(snapshot,"subscription"),"current partial subscription observation was described as old");
 assert(Browser.describeInsightSummary(snapshot).text.includes("历史结果"),"summary omitted retained usage age");
 assert(Browser.insightPercent(null)===null&&Browser.insightPercent("0")===null&&Browser.insightPercent(0)===0,"unknown and zero collapsed");
+`)
+}
+
+func TestFrontendInsightsUnsupportedGrantRetainsCancellationAndHistory(t *testing.T) {
+	vm := frontendInsightsVM(t, "components/account-insights.jsx")
+	frontendPollingRun(t, vm, `
+const job={id:"legacy",email:"legacy@example.invalid",authorizationMethod:"unsupported"};
+const snapshot={id:job.id,authorizationMethod:job.authorizationMethod,canQuery:true,persisted:true,usage:{windows:[{windowSeconds:18000,usedPercent:42}]},lastAttempt:{status:"running"}};
+const cancelled=[],insights={settings:config,settingsLoaded:true,actionBusy:false,revision:0,canAct(){return true;},cancel:async(id,receipt)=>{cancelled.push([id,receipt]);return {cancelled:true};}};
+function view(){return renderComponent("AccountInsightsDialog",{job,token:"synthetic",initialSnapshot:snapshot,insights,onClose(){}});}
+const tree=view();
+assert(findButton(tree,"立即查询").props.disabled&&find(tree,"input").props.disabled&&content(tree).includes("重新登录 ChatGPT"),"unsupported grant became eligible for more queries");
+assert(find(tree,"progress").props.value===42,"opening unsupported grant lost a matching historical measurement");
+const cancel=findButton(tree,"取消查询");
+assert(cancel&&!cancel.props.disabled,"unsupported grant blocked cancellation of an existing task");cancel.props.onClick();
+assert(cancelled.length===1&&cancelled[0][0]===job.id&&cancelled[0][1]===snapshot,"cancel lost the original query reference");
+assert(requests.every(r=>!r.options.method||r.options.method==="GET"),"reading retained observations started work");
+unmount();
 `)
 }
 
@@ -257,8 +286,9 @@ writes[0].reject(new Error("synthetic lost admission"));
 `)
 	frontendPollingRun(t, vm, `
 hook=renderHook(options);assert(errors.length===1&&errors[0].outcome==="unknown"&&!hook.actionBusy&&hook.refreshPending&&requests.filter(r=>r.options.method==="POST").length===1,"unknown admission retried or claimed success");
-hook.cancel("one");hook.cancel("one");writes=requests.filter(r=>r.options.method==="POST");
-assert(writes.length===2&&writes[1].url==="/api/account-insights/queries/one/cancel","reconciliation blocked cancellation or duplicated it");ok(writes[1],{cancelled:true});
+const observed={id:"one",lastAttempt:{queryId:"observed-attempt"}};
+hook.cancel("one",observed);hook.cancel("one",observed);writes=requests.filter(r=>r.options.method==="POST");
+assert(writes.length===2&&writes[1].url==="/api/account-insights/queries/one/cancel"&&JSON.parse(writes[1].options.body).queryId==="observed-attempt","reconciliation blocked cancellation, omitted its observed ID or duplicated it");ok(writes[1],{cancelled:true});
 `)
 	frontendPollingRun(t, vm, `hook=renderHook(options);hook.setAutomatic("one",false);var settingsWrite=requests.find(r=>r.options.method==="PUT");assert(settingsWrite&&JSON.parse(settingsWrite.options.body).excludedAccountIds.join()==="one","account exclusion was not saved server-side");ok(settingsWrite,{...config,automatic:false,revision:2,excludedAccountIds:["one"]});`)
 	frontendPollingRun(t, vm, `hook=renderHook(options);assert(hook.settings.excludedAccountIds.join()==="one"&&!hook.settings.automatic&&storage.size===1,"exclusion lost manual mode or wrote browser preferences");unmount();`)
@@ -298,4 +328,24 @@ tree=renderComponent("ConfigurationPage",{...props,unconfirmed:false});
 assert(content(tree).includes("无待保存更改")&&!content(tree).includes("保存待核实"),"confirmed configuration remained unresolved");
 unmount();
 `)
+}
+
+func TestFrontendInsightsAutomaticSettingPreservesLegacyCombinations(t *testing.T) {
+	vm := frontendInsightsVM(t, "components/account-insights.jsx")
+	frontendPollingRun(t, vm, frontendUsageTreeQueries)
+	frontendPollingRun(t, vm, `
+for(const [enabled,automatic,on] of [[false,false,false],[false,true,false],[true,false,false],[true,true,true]]){
+ const insights={draft:{...config,enabled,automatic},settingsLoaded:true,setDraft(update){this.draft=update(this.draft);}};
+ insights.setDraft=insights.setDraft.bind(insights);
+ const tree=renderComponent("AccountInsightsSettings",{insights});
+ const checks=usageNodes(tree,"input").filter(input=>input.props.type==="checkbox");
+ const interval=usageNodes(tree,"input").find(input=>input.props.type==="number");
+ assert(checks.length===2&&!checks[0].props.disabled&&checks[0].props.checked===on&&interval.props.disabled===!on,"automatic query switch diverged from saved flags");
+ assert(content(tree).includes("手动查询")&&!content(tree).includes("启用账号查询"),"editor still requires activation for manual queries");
+ checks[1].props.onChange({target:{checked:true}});
+ assert(insights.draft.enabled===enabled&&insights.draft.automatic===automatic,"unrelated edit changed existing timer state");
+ checks[0].props.onChange({target:{checked:!on}});
+ assert(insights.draft.enabled===!on&&insights.draft.automatic===!on&&insights.draft.includeResetCredits,"explicit edit lost query settings");
+}
+assert(requests.length===0,"editing a draft started work");unmount();`)
 }

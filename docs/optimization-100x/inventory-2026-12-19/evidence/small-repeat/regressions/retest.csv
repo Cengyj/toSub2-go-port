@@ -1,0 +1,3 @@
+﻿group,size,selection,paired,incomplete,unpaired,capacity_only,checked,over_5pct,from_zero,all_rounds_worse,pooled_max_rank,p50_ms,p95_ms,p99_ms,ops_s,cpu_ms,alloc_B,allocations
+flow,100,--groups flow --sizes 100,1,0,0,0,7,0,0,0,0,0,0,0,0,0,0,0
+flow,1000,--groups flow --sizes 1000,1,0,0,0,7,0,0,0,0,0,0,0,0,0,0,0

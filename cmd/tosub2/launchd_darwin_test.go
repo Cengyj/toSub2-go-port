@@ -37,7 +37,7 @@ func TestNativeLaunchdConsoleLifecycle(t *testing.T) {
 	if os.Getenv("TOSUB2_LAUNCHD_TEST") != "1" {
 		t.Skip("set TOSUB2_LAUNCHD_TEST=1 for isolated native launchd acceptance")
 	}
-	for _, path := range []string{"/bin/launchctl", "/usr/bin/plutil", "/usr/bin/sandbox-exec", "/usr/bin/security", "/usr/sbin/lsof", "/usr/bin/pgrep"} {
+	for _, path := range []string{"/bin/launchctl", "/usr/bin/plutil", "/usr/bin/sandbox-exec", "/usr/sbin/lsof", "/usr/bin/pgrep"} {
 		if _, err := os.Stat(path); err != nil {
 			t.Fatalf("explicit launchd acceptance requires %s: %v", path, err)
 		}
@@ -50,9 +50,8 @@ func TestNativeLaunchdConsoleLifecycle(t *testing.T) {
 		t.Fatal("native GUI user's home is unavailable", err)
 	}
 	// TestMain isolates ordinary tests by replacing HOME and publishing
-	// TOSUB2_TEST_CACHE_NAMESPACE. This serial opt-in must use the real GUI user's
-	// Keychain and cache namespace, matching its env -i launchd child. Keep the
-	// shared harness unchanged and restore its HOME when this test finishes.
+	// TOSUB2_TEST_CACHE_NAMESPACE. This serial opt-in uses the GUI user's cache
+	// namespace to match its env -i launchd child. Restore HOME when it finishes.
 	home := currentUser.HomeDir
 	t.Setenv("HOME", home)
 	root, err := os.MkdirTemp("/tmp", "tosub2-launchd-")
@@ -76,14 +75,13 @@ func TestNativeLaunchdConsoleLifecycle(t *testing.T) {
 	f := &launchdAcceptance{
 		root: root, rootInfo: rootInfo, home: home, label: "com.tosub2.test." + unique,
 		binary: filepath.Join(root, "tosub2"), plist: filepath.Join(root, "console.plist"),
-		data: filepath.Join(root, "data"), credentialRoot: filepath.Join(root, "credentials"),
-		service: "com.local.chatgpt-onboarding.credentials.local.launchd-test-" + unique,
-		email:   "launchd-" + unique + "@synthetic.invalid", token: "synthetic-launchd-" + unique,
+		data:  filepath.Join(root, "data"),
+		email: "launchd-" + unique + "@synthetic.invalid", token: "synthetic-launchd-" + unique,
 		pids: make(map[int]struct{}),
 	}
 	f.target = fmt.Sprintf("gui/%d/%s", os.Getuid(), f.label)
 	t.Cleanup(func() { f.cleanup(t) })
-	for _, dir := range []string{f.data, f.credentialRoot, filepath.Join(root, "tmp")} {
+	for _, dir := range []string{f.data, filepath.Join(root, "tmp")} {
 		if err := os.Mkdir(dir, 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -91,12 +89,6 @@ func TestNativeLaunchdConsoleLifecycle(t *testing.T) {
 	if _, exists, err := f.inspect(); err != nil || exists {
 		t.Fatal("unique launchd target is unavailable", err)
 	}
-	for _, item := range f.keychainItems() {
-		if err := f.keychainAbsent(item); err != nil {
-			t.Fatal("synthetic Keychain identity must be absent before acceptance", err)
-		}
-	}
-	f.keychainOwned = true
 	var requests atomic.Int64
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		requests.Add(1)
@@ -156,7 +148,6 @@ func TestNativeLaunchdConsoleLifecycle(t *testing.T) {
 	f.stopDeadline = time.Duration(exitSeconds)*time.Second + 5*time.Second
 	f.quietWindow = time.Duration(throttleSeconds)*time.Second + 500*time.Millisecond
 	profile := filepath.Join(root, "network.sb")
-	// Keep default file and Mach IPC access so the real user's Keychain works.
 	// Darwin's network filter accepts localhost, not a literal IP. Deny only
 	// external IP traffic; every application fixture URL remains 127.0.0.1.
 	if err := os.WriteFile(profile, []byte("(version 1)\n(allow default)\n(deny network-outbound (require-all (remote ip \"*:*\") (require-not (remote ip \"localhost:*\"))))\n"), 0600); err != nil {
@@ -169,7 +160,6 @@ func TestNativeLaunchdConsoleLifecycle(t *testing.T) {
 	plist["StandardOutPath"], plist["StandardErrorPath"] = filepath.Join(root, "stdout.log"), filepath.Join(root, "stderr.log")
 	plist["ProgramArguments"] = []string{
 		"/usr/bin/env", "-i", "HOME=" + home, "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "TMPDIR=" + filepath.Join(root, "tmp"),
-		"TOSUB2_MAC_CREDENTIAL_ROOT=" + f.credentialRoot, "TOSUB2_MAC_KEYCHAIN_SERVICE=" + f.service,
 		"TOSUB2_CONSOLE_TOKEN=" + f.token, "CHATGPT_BASE=" + upstream.URL, "AUTH_BASE=" + upstream.URL,
 		"TOSUB2_SENTINEL_SDK_URL=" + upstream.URL + "/sdk.js", "/usr/bin/sandbox-exec", "-f", profile, f.binary,
 		"--host=127.0.0.1", "--port=" + strconv.Itoa(f.port), "--output-root=" + f.data,
@@ -224,22 +214,16 @@ func TestNativeLaunchdConsoleLifecycle(t *testing.T) {
 	if requests.Load() != 0 {
 		t.Fatalf("save-only launchd acceptance issued %d forbidden account requests", requests.Load())
 	}
-	for _, item := range f.keychainItems() {
-		if err := f.keychainAbsent(item); err != nil {
-			t.Fatal("email-only import unexpectedly persisted a Keychain secret", err)
-		}
-	}
 	t.Logf("native launchd accepted: label=%s pids=%d,%d exit_codes=0,0 upstream_requests=0 binary_sha256=%x", f.label, firstPID, secondPID, binarySHA)
 }
 
 type launchdAcceptance struct {
-	root, home, binary, plist, data, credentialRoot, service, email, token, label, target, base string
-	rootInfo                                                                                    os.FileInfo
-	port                                                                                        int
-	completedStops                                                                              int
-	keychainOwned                                                                               bool
-	pids                                                                                        map[int]struct{}
-	stopDeadline, quietWindow                                                                   time.Duration
+	root, home, binary, plist, data, email, token, label, target, base string
+	rootInfo                                                           os.FileInfo
+	port                                                               int
+	completedStops                                                     int
+	pids                                                               map[int]struct{}
+	stopDeadline, quietWindow                                          time.Duration
 }
 
 func (f *launchdAcceptance) run(timeout time.Duration, program string, args ...string) ([]byte, error) {
@@ -435,28 +419,6 @@ func (f *launchdAcceptance) assertReleased(t *testing.T) {
 	}
 }
 
-type launchdKeychainItem struct{ account, service string }
-
-func (f *launchdAcceptance) keychainItems() []launchdKeychainItem {
-	return []launchdKeychainItem{
-		{f.email, f.service},
-		{f.email, fmt.Sprintf("com.local.chatgpt-onboarding.credential-migration-v1.%x", sha256.Sum256([]byte(f.service)))},
-		{fmt.Sprintf("%x", sha256.Sum256([]byte(f.email))), f.service + ".recovery-state-v1"},
-	}
-}
-
-func (f *launchdAcceptance) keychainAbsent(item launchdKeychainItem) error {
-	_, err := f.run(5*time.Second, "/usr/bin/security", "find-generic-password", "-a", item.account, "-s", item.service)
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() == 44 {
-		return nil
-	}
-	if err == nil {
-		return errors.New("exact synthetic Keychain item was unexpectedly present")
-	}
-	return fmt.Errorf("exact synthetic Keychain item was present or could not be checked: %w", err)
-}
-
 func (f *launchdAcceptance) cleanup(t *testing.T) {
 	t.Helper()
 	if t.Failed() {
@@ -499,36 +461,6 @@ func (f *launchdAcceptance) cleanup(t *testing.T) {
 		t.Errorf("retained %s: executable exit was not confirmed: %v", f.root, err)
 		return
 	}
-	if f.keychainOwned {
-		items := f.keychainItems()
-		// Recovery keys use hashed accounts recorded below this isolated root.
-		// Inspecting these filenames is not a Keychain namespace enumeration.
-		entries, err := os.ReadDir(filepath.Join(f.credentialRoot, "recovery-state-keyrefs"))
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("retained %s: cannot inspect synthetic key references: %v", f.root, err)
-			return
-		}
-		for _, entry := range entries {
-			account := strings.TrimSuffix(entry.Name(), ".json")
-			decoded, err := hex.DecodeString(account)
-			if !entry.Type().IsRegular() || err != nil || len(decoded) != sha256.Size || entry.Name() != account+".json" {
-				t.Errorf("retained %s: unknown synthetic recovery key reference", f.root)
-				return
-			}
-			items = append(items, launchdKeychainItem{account, f.service + ".recovery-state-v1"})
-		}
-		for _, item := range items {
-			_, err := f.run(5*time.Second, "/usr/bin/security", "delete-generic-password", "-a", item.account, "-s", item.service)
-			if err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 44) {
-				t.Errorf("retained %s: exact synthetic Keychain cleanup failed: %v", f.root, err)
-				return
-			}
-			if err := f.keychainAbsent(item); err != nil {
-				t.Errorf("retained %s: synthetic Keychain cleanup was not confirmed: %v", f.root, err)
-				return
-			}
-		}
-	}
 	current, err := os.Lstat(f.root)
 	if err != nil || !os.SameFile(f.rootInfo, current) || current.Mode()&os.ModeSymlink != 0 {
 		t.Errorf("retained %s: temporary directory ownership changed", f.root)
@@ -538,5 +470,5 @@ func (f *launchdAcceptance) cleanup(t *testing.T) {
 		t.Error("synthetic launchd directory cleanup failed", err)
 		return
 	}
-	t.Log("native launchd cleanup confirmed: exact job absent, executable exited, synthetic Keychain items absent, temporary directory removed; OS lock files retained")
+	t.Log("native launchd cleanup confirmed: exact job absent, executable exited, temporary directory removed; OS lock files retained")
 }

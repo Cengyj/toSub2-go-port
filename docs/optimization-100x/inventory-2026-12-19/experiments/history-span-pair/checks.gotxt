@@ -1,0 +1,31 @@
+			endReads := len(pairReads)
+			var extra int
+			for _, reads := range pairReads {
+				extra += reads - 1
+			}
+			variant := os.Getenv("PAIR_VARIANT")
+			hasRanges := variant != "sparse"
+			if (large.ranges != nil) != hasRanges {
+				t.Fatal("unexpected ranges", variant, size)
+			}
+			opened := endReads + extra
+			t.Logf("PAIR variant=%s count=%d size=%d single=%t start=%d end=%d ordered=%d unique=%d repeated=%d", variant, count, size, page.single, page.start, page.end, opened, endReads, extra)
+			switch {
+			case size == n:
+				if opened != 0 {
+					t.Fatal("complete streams reopened files", opened)
+				}
+			case page.single:
+				if extra != 0 || endReads < 1 || endReads > count || (endReads == count) != (variant == "sparse" || count > 4088) {
+					t.Fatal("unexpected single-target candidates", opened, endReads)
+				}
+			case variant == "spans":
+				if endReads != count || extra < 1 || extra > count || (extra == count) != (count > 4088) {
+					t.Fatal("missing cross-target replay witness", endReads, extra)
+				}
+			default:
+				if endReads != count || extra != 0 {
+					t.Fatal("cross-target tie reread candidates", endReads, extra)
+				}
+			}
+			pairReads = make(map[string]int)

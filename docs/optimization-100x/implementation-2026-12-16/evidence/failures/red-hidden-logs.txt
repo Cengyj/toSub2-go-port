@@ -1,0 +1,5 @@
+--- FAIL: TestFrontendAccountPollingPausesExpandedLogsWithoutLosingHistory (0.02s)
+    frontend_account_summary_test.go:102: Error: background log polling continued at assert (<eval>:38:52(6))
+FAIL
+FAIL	tosub2-go-port/internal/console	0.494s
+FAIL

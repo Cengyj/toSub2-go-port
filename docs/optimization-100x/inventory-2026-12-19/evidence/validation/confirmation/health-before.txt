@@ -1,0 +1,33 @@
+=== RUN   TestReadbackKeepsPreviouslyCheckpointedHealth
+=== RUN   TestReadbackKeepsPreviouslyCheckpointedHealth/execute/confirmed
+    run_prior_receipt_projection_test.go:125: history replaced a checkpointed receipt
+    run_prior_receipt_projection_test.go:128: completion rewrote the earlier result
+    run_prior_receipt_projection_test.go:141: history replaced a checkpointed receipt
+    run_prior_receipt_projection_test.go:160: history replaced a checkpointed receipt
+    run_prior_receipt_projection_test.go:161: history replaced a checkpointed receipt
+    run_prior_receipt_projection_test.go:186: completion rewrote the earlier result
+    run_prior_receipt_projection_test.go:186: completion rewrote the earlier result
+    run_prior_receipt_projection_test.go:196: history replaced a checkpointed receipt
+=== RUN   TestReadbackKeepsPreviouslyCheckpointedHealth/automatic/missing
+    run_prior_receipt_projection_test.go:160: history replaced a checkpointed receipt
+    run_prior_receipt_projection_test.go:161: history replaced a checkpointed receipt
+    run_prior_receipt_projection_test.go:186: completion rewrote the earlier result
+    run_prior_receipt_projection_test.go:186: completion rewrote the earlier result
+    run_prior_receipt_projection_test.go:196: history replaced a checkpointed receipt
+=== RUN   TestReadbackKeepsPreviouslyCheckpointedHealth/auto-maintain/confirmed
+    run_prior_receipt_projection_test.go:160: history replaced a checkpointed receipt
+    run_prior_receipt_projection_test.go:161: history replaced a checkpointed receipt
+    run_prior_receipt_projection_test.go:186: completion rewrote the earlier result
+    run_prior_receipt_projection_test.go:186: completion rewrote the earlier result
+    run_prior_receipt_projection_test.go:196: history replaced a checkpointed receipt
+=== RUN   TestReadbackKeepsPreviouslyCheckpointedHealth/auto-maintain/missing
+    run_prior_receipt_projection_test.go:160: history replaced a checkpointed receipt
+    run_prior_receipt_projection_test.go:161: history replaced a checkpointed receipt
+    run_prior_receipt_projection_test.go:186: completion rewrote the earlier result
+    run_prior_receipt_projection_test.go:186: completion rewrote the earlier result
+    run_prior_receipt_projection_test.go:196: history replaced a checkpointed receipt
+--- FAIL: TestReadbackKeepsPreviouslyCheckpointedHealth (2.41s)
+    --- FAIL: TestReadbackKeepsPreviouslyCheckpointedHealth/execute/confirmed (0.61s)
+    --- FAIL: TestReadbackKeepsPreviouslyCheckpointedHealth/automatic/missing (0.51s)
+    --- FAIL: TestReadbackKeepsPreviouslyCheckpointedHealth/auto-maintain/confirmed (0.74s)
+    --- FAIL: TestReadbackKeepsPreviouslyCheckpointedHealth/auto-maintain/missing (0.56s)

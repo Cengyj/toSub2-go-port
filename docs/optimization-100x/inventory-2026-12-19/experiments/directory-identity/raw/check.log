@@ -1,0 +1,4 @@
+=== RUN   TestDirectoryTrialAlias
+    zz_directory_trial_fixture_test.go:83: static alias cases agree; captured entry versus a fresh Lstat differs after replacement
+--- PASS: TestDirectoryTrialAlias (0.05s)
+PASS

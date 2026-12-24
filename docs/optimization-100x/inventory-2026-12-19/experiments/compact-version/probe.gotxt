@@ -1,0 +1,145 @@
+//go:build darwin
+
+package inventory
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"reflect"
+	"runtime"
+	"runtime/metrics"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"tosub2-go-port/internal/privatefile"
+)
+
+// Test overlay shared unchanged by both versions. All data comes from the
+// public-only temporary fixture and these synthetic timestamps.
+type projectionSnapshot struct {
+	HeapBytes, HeapObjects, AllocBytes, Mallocs, ScanBytes uint64
+	GC                                                   uint32
+	UserNS, SystemNS, MaxRSS                             int64
+}
+
+func projectionMemory(t *testing.T) projectionSnapshot {
+	t.Helper()
+	probe := []metrics.Sample{{Name: "/gc/scan/heap:bytes"}}
+	metrics.Read(probe)
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	var usage syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
+		t.Fatal(err)
+	}
+	return projectionSnapshot{
+		HeapBytes: m.HeapAlloc, HeapObjects: m.HeapObjects, AllocBytes: m.TotalAlloc, Mallocs: m.Mallocs,
+		ScanBytes: probe[0].Value.Uint64(), GC: m.NumGC,
+		UserNS: usage.Utime.Nano(), SystemNS: usage.Stime.Nano(), MaxRSS: int64(usage.Maxrss),
+	}
+}
+
+func TestProjectionCacheTrial(t *testing.T) {
+	if os.Getenv("PROJECTION_TRIAL") != "yes" {
+		t.Skip("isolated probe only")
+	}
+	n, err := strconv.Atoi(os.Getenv("PROJECTION_ROWS"))
+	if err != nil || (n != 100 && n != 1000 && n != 10000 && n != 100000) {
+		t.Fatal("select a fixture size")
+	}
+	rounds, err := strconv.Atoi(os.Getenv("PROJECTION_ROUNDS"))
+	if err != nil || rounds < 1 || rounds > 10000 {
+		t.Fatal("select a positive bounded round count")
+	}
+	r := publicListFixture(t, n)
+	ctx := t.Context()
+	first := make([]string, 0, 25)
+	for i := n - 2; len(first) < 25; i -= 2 {
+		for _, p := range []int{i, i + 1} {
+			if p%10 != 0 && len(first) < 25 {
+				first = append(first, fmt.Sprintf("%064x", p+1))
+			}
+		}
+	}
+	one := []string{fmt.Sprintf("%064x", 2)}
+	want := n - n/10
+	read := func(q Query, ids []string, total int) int64 {
+		start := time.Now()
+		page, err := r.List(ctx, q)
+		dt := time.Since(start).Nanoseconds()
+		if err != nil || page.Total != total || page.Counts["available"] != want ||
+			len(page.Items) != len(ids) || len(page.Counts) != 1 || len(r.cache) != n {
+			t.Fatal("invalid page or incomplete application cache", n, len(r.cache), err)
+		}
+		for i, item := range page.Items {
+			if item.ID != ids[i] || item.Revision != 1 || item.State != "available" || item.History != nil {
+				t.Fatalf("wrong public projection at %d", i)
+			}
+		}
+		return dt
+	}
+	home, filtered := make([]int64, rounds), make([]int64, rounds)
+	q := Query{State: "available", Search: "ROW-00001@"}
+	_ = projectionMemory(t) // initialize runtime metadata outside the samples
+	runtime.GC()
+	before := projectionMemory(t)
+	cold := read(Query{}, first, want)
+	afterFirst := projectionMemory(t)
+	runtime.GC()
+	warm := projectionMemory(t)
+	for i := range rounds {
+		if i%2 == 0 {
+			home[i], filtered[i] = read(Query{}, first, want), read(q, one, 1)
+		} else {
+			filtered[i], home[i] = read(q, one, 1), read(Query{}, first, want)
+		}
+	}
+	afterHot := projectionMemory(t)
+	runtime.GC()
+	retained := projectionMemory(t)
+	// No workers or readers exist here. The cache belongs solely to this
+	// temporary test. Keep the repository and sample slices alive throughout.
+	r.cache = nil
+	runtime.GC()
+	released := projectionMemory(t)
+	runtime.KeepAlive(r)
+	out := map[string]any{
+		"n": n, "rounds": rounds, "slot_bytes": reflect.TypeFor[cachedRecord]().Size(),
+		"before": before, "after_first": afterFirst, "warm": warm,
+		"after_hot": afterHot, "retained": retained, "released": released,
+		"cold_ns": cold, "home_ns": home, "filtered_ns": filtered,
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Println("PROJECTION", string(b))
+}
+
+// Isolate comparison CPU. This is neither a map lookup nor a request.
+func BenchmarkProjectionVersionComparison(b *testing.B) {
+	r := new(Repository)
+	id := strings.Repeat("a", 64)
+	v := privatefile.Version{
+		Device: 1, Inode: 2, Size: 1024, Mode: 0100600,
+		Modified: time.Unix(-1, 7).UTC(), Changed: time.Unix(11, 999999999).UTC(),
+	}
+	row := &record{
+		Schema: 1, Fingerprint: id, MaterialOp: "synthetic",
+		Item: Item{ID: id, Revision: 1, Generation: 1, Email: "test@example.invalid", State: "available"},
+	}
+	if _, err := r.projectItem(b.Context(), id, row, v); err != nil {
+		b.Fatal(err)
+	}
+	cached := r.cache[id]
+	b.ReportAllocs()
+	for b.Loop() {
+		if !cached.version.Matches(v) {
+			b.Fatal("stable version missed")
+		}
+	}
+}

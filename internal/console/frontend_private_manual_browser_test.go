@@ -52,8 +52,10 @@ func verifyPrivateManualBrowser(t *testing.T, assets map[string][]byte, width in
 	capture := newProtectedSettingsBrowserCapture()
 	var mu sync.Mutex
 	privateValid, probeState, requestID := false, "old", ""
-	privateReads, starts, forbidden := 0, 0, 0
-	job := map[string]any{"id": "info-one", "email": "info@example.invalid", "status": "completed", "authorizationMethod": "chatgpt", "manualExpiresAt": "", "subscriptionExpiresAt": "", "expiresAt": "", "expiresAtSource": ""}
+	privateReads, expiryWrites, starts, forbidden := 0, 0, 0, 0
+	replaced := false
+	createdAt := time.Date(2026, 11, 24, 0, 0, 0, 1, time.UTC)
+	const originalExpiry = "2031-01-01T00:00:00Z"
 	old := func() map[string]any {
 		return map[string]any{"id": "visual-one", "task": "pelican-svg", "requestId": "old-attempt", "state": "success", "svg": `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><text x="10" y="40">synthetic previous artwork</text></svg>`, "finishedAt": "2026-11-24T00:00:00Z"}
 	}
@@ -81,10 +83,42 @@ func verifyPrivateManualBrowser(t *testing.T, assets map[string][]byte, width in
 		case "GET /favicon.ico":
 			w.WriteHeader(http.StatusNoContent)
 		case "GET /api/jobs/info-one":
-			write(job)
+			mu.Lock()
+			creation := createdAt
+			if replaced {
+				creation = creation.Add(time.Nanosecond)
+			}
+			mu.Unlock()
+			write(map[string]any{"id": "info-one", "createdAt": creation, "email": "info@example.invalid", "status": "completed", "authorizationMethod": "chatgpt", "manualExpiresAt": originalExpiry, "subscriptionExpiresAt": "", "expiresAt": originalExpiry, "expiresAtSource": "manual"})
+		case "POST /api/jobs/info-one/expiration":
+			var body struct {
+				ExpiresAt *string `json:"expiresAt"`
+				TimeZone  string  `json:"timeZone"`
+				Account   struct {
+					ID, Email, ManualExpiresAt string
+					CreatedAt                  time.Time
+				} `json:"account"`
+			}
+			decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+			decoder.DisallowUnknownFields()
+			valid := decoder.Decode(&body) == nil && decoder.Decode(new(any)) == io.EOF && body.ExpiresAt != nil && *body.ExpiresAt == "" &&
+				body.Account.ID == "info-one" && body.Account.Email == "info@example.invalid" &&
+				body.Account.CreatedAt.Equal(createdAt) && body.Account.ManualExpiresAt == originalExpiry
+			mu.Lock()
+			expiryWrites++
+			replaced = true
+			if !valid {
+				forbidden++
+			}
+			mu.Unlock()
+			w.WriteHeader(http.StatusConflict)
+			write(map[string]any{"code": "ACCOUNT_SELECTION_CHANGED", "outcome": "failed", "uncertain": false, "error": "账号已变化，请刷新后重新确认"})
 		case "GET /api/jobs/info-one/account-info":
 			mu.Lock()
 			privateReads++
+			if r.Header.Get("X-Account-Created-At") != createdAt.Format(time.RFC3339Nano) {
+				forbidden++
+			}
 			valid := privateValid
 			mu.Unlock()
 			w.Header().Set("Cache-Control", "no-store")
@@ -98,7 +132,7 @@ func verifyPrivateManualBrowser(t *testing.T, assets map[string][]byte, width in
 				forbidden++
 				mu.Unlock()
 			}
-			write(accountInfoResponse{ID: "info-one", Email: "info@example.invalid", LoginMode: "email", Password: "  " + token + " private password  ", MailRequestHeaders: map[string]string{}, CredentialSource: "secure-store", TOTPStatus: "none"})
+			write(accountInfoResponse{ID: "info-one", CreatedAt: createdAt, Email: "info@example.invalid", LoginMode: "email", Password: "  " + token + " private password  ", MailRequestHeaders: map[string]string{}, CredentialSource: "local-store", TOTPStatus: "none"})
 		case "GET /api/account-quality/manual":
 			mu.Lock()
 			state, id := probeState, requestID
@@ -155,6 +189,8 @@ func verifyPrivateManualBrowser(t *testing.T, assets map[string][]byte, width in
 			switch body.Mode {
 			case "private-valid":
 				privateValid = true
+			case "original-record":
+				replaced = false
 			case "running", "success":
 				probeState = body.Mode
 			default:
@@ -196,8 +232,8 @@ func verifyPrivateManualBrowser(t *testing.T, assets map[string][]byte, width in
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if privateReads != 3 || starts != 1 || forbidden != 0 {
-		t.Fatalf("private/manual request ledger: private=%d starts=%d forbidden=%d", privateReads, starts, forbidden)
+	if privateReads != 4 || expiryWrites != 1 || starts != 1 || forbidden != 0 {
+		t.Fatalf("private/manual request ledger: private=%d expiry=%d starts=%d forbidden=%d", privateReads, expiryWrites, starts, forbidden)
 	}
 }
 
@@ -215,7 +251,7 @@ async function waitFor(test,message){for(let i=0;i<240;i++){if(test())return;awa
 const rawFetch=window.fetch.bind(window);let holdPrivate=false,releasePrivate,clipboard="";
 window.fetch=async(url,options)=>{const response=await rawFetch(url,options);if(holdPrivate&&String(url).endsWith("/account-info")){holdPrivate=false;const data=await response.json();Object.defineProperty(response,"json",{value:()=>new Promise(resolve=>releasePrivate=()=>resolve(data))})}return response;};
 Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async value=>{clipboard=value}}});
-const job={id:"info-one",email:"info@example.invalid",manualExpiresAt:"",subscriptionExpiresAt:"",expiresAt:"",expiresAtSource:""};
+const job={id:"info-one",createdAt:"2026-11-24T00:00:00.000000001Z",email:"info@example.invalid",manualExpiresAt:"",subscriptionExpiresAt:"",expiresAt:"",expiresAtSource:""};
 const quality={manualSession:{},settings:{enabled:true},settingsLoaded:true,status:{active:0,queued:0},reload(){},manualAPI:(suffix,options)=>apiFetch("synthetic-A","/api/account-quality/manual"+suffix,options)};
 function Fixture(){const [open,setOpen]=React.useState(false),[token,setToken]=React.useState("synthetic-A");React.useEffect(()=>{const change=()=>setToken("synthetic-B");window.addEventListener("synthetic-session",change);return()=>window.removeEventListener("synthetic-session",change)},[]);return <ConfirmationProvider><button type="button" onClick={()=>setOpen(true)}>打开账号资料</button><ManualProbePanel job={{id:"visual-one"}} quality={quality} options={{model:"synthetic-model",reasoningEffort:"high"}}/>{open&&<AccountInfoDialog key={JSON.stringify([token,job.id])} job={job} token={token} onClose={()=>setOpen(false)}/>}</ConfirmationProvider>}
 const root=createRoot(one("#root"));root.render(<Fixture/>);
@@ -229,6 +265,14 @@ const info=()=>one('[aria-labelledby="account-info-title"]');
  await control("private-valid");holdPrivate=true;trigger.click();await waitFor(()=>releasePrivate,"old-session private response was not held");window.dispatchEvent(new Event("synthetic-session"));
  await waitFor(()=>one('[aria-label="显示密码"]'),"new session private response did not render");one('[aria-label="显示密码"]').click();await waitFor(()=>info().textContent.includes("synthetic-B private password"),"new session secret did not reveal");releasePrivate();await pause();require(!info().textContent.includes("synthetic-A private password"),"late old-session secret replaced current data");
  one('[aria-label="复制账号串"]').click();await waitFor(()=>clipboard.includes("synthetic-B private password"),"current credentials could not be copied");require(clipboard==="info@example.invalid----  synthetic-B private password  ----","copy changed password whitespace or identity");
+ const clear=button("清除手动时间",info());clear.click();clear.click();
+ await waitFor(()=>button("重新读取到期时间",info()),"expired confirmation did not allow a safe readback");
+ require(clear.disabled&&info().textContent.includes("账号已变化")&&!info().textContent.includes("保存结果尚未确认"),"clear conflict allowed replay or appeared uncertain");
+ button("重新读取到期时间",info()).click();
+ await waitFor(()=>info().textContent.includes("到期资料未能刷新"),"a replacement inherited the manual date editor");
+ require(!one(".account-info-field")&&!one('[aria-label="复制账号串"]')&&one('input[type="datetime-local"]').disabled,"foreign record offered a private view or mutation");
+ await control("original-record");button("刷新",info()).click();
+ await waitFor(()=>one('[aria-label="显示密码"]')&&!one('input[type="datetime-local"]').disabled,"verified metadata did not reopen the editor");
  document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));await waitFor(()=>!info(),"new session private dialog did not close");require(!document.body.textContent.includes("private password"),"closed private dialog retained plaintext");
  const start=button("开始手动检测");start.click();start.click();await waitFor(()=>document.body.textContent.includes("本次操作结果待核实"),"wrong manual receipt was accepted");
  require(button("开始手动检测").disabled&&one(".manual-probe-canvas.is-pending")&&!one(".manual-probe-canvas iframe")&&one(".manual-probe-previous")?.textContent.includes("上次作品")&&!document.body.textContent.includes("绘制完成"),"new attempt displayed previous artwork as current success");

@@ -1,0 +1,8 @@
+--- FAIL: TestInventoryOwnedGrantBlocksAccountAndCLIRefresh (0.56s)
+    --- FAIL: TestInventoryOwnedGrantBlocksAccountAndCLIRefresh/console_after_upload (0.09s)
+        inventory_refresh_test.go:202: INVENTORY_INVALID
+    --- FAIL: TestInventoryOwnedGrantBlocksAccountAndCLIRefresh/unrelated_workspace (0.08s)
+        inventory_refresh_test.go:202: INVENTORY_INVALID
+--- FAIL: TestInventoryOwnedGrantStillAllowsPendingLocalRefreshCompletion (0.06s)
+    inventory_refresh_test.go:202: INVENTORY_INVALID
+FAIL	tosub2-go-port/cmd/tosub2	130.215s

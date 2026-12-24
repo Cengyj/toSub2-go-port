@@ -13,8 +13,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"tosub2-go-port/internal/protocol"
 )
 
 // Sub2API 2.24.3 ExportData omits the optional type/version headers. These
@@ -173,7 +171,7 @@ func TestSub2APIExportRejectsUnrecognizedAndAmbiguousWrappers(t *testing.T) {
 func TestSub2APIExportValidatesEachAccount(t *testing.T) {
 	r, _ := setup(t)
 	badClient := account(62)
-	badClient["credentials"].(map[string]any)["client_id"] = protocol.DefaultBPSClientID
+	badClient["credentials"].(map[string]any)["client_id"] = "foreign-client"
 	foreign := account(63)
 	foreign["platform"] = "anthropic"
 	b, err := r.Import(t.Context(), "mixed-sub2-export", []File{sub2ExportFixture(account(61), badClient, foreign, account(64))})
@@ -255,13 +253,17 @@ func (p *localImportProtector) SealContext(_ context.Context, _ string, plain, a
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, err
 	}
-	return p.aead.Seal(nonce, nonce, plain, aad), nil
+	return json.Marshal(p.aead.Seal(nonce, nonce, plain, aad))
 }
 
 func (p *localImportProtector) OpenContext(_ context.Context, _ string, encrypted, aad []byte) ([]byte, error) {
-	n := p.aead.NonceSize()
-	if len(encrypted) < n {
+	var data []byte
+	if err := json.Unmarshal(encrypted, &data); err != nil {
 		return nil, errors.New("invalid protected local fixture")
 	}
-	return p.aead.Open(nil, encrypted[:n], encrypted[n:], aad)
+	n := p.aead.NonceSize()
+	if len(data) < n {
+		return nil, errors.New("invalid protected local fixture")
+	}
+	return p.aead.Open(nil, data[:n], data[n:], aad)
 }

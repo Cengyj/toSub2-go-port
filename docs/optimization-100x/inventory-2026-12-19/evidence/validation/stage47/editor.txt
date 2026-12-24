@@ -1,0 +1,5 @@
+--- PASS: TestFrontendInventoryPassiveMonitorUpdates (0.03s)
+--- PASS: TestFrontendInventoryPassiveInsightUpdates (0.03s)
+--- PASS: TestFrontendInventoryPassiveSub2Editor (0.02s)
+PASS
+ok  	tosub2-go-port/internal/console	0.575s

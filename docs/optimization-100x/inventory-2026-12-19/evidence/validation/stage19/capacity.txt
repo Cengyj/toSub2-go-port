@@ -1,0 +1,14 @@
+=== RUN   TestRunHistoryInteriorOrder
+--- PASS: TestRunHistoryInteriorOrder (1.72s)
+=== RUN   TestRunHistoryOversizePageTransitions
+--- PASS: TestRunHistoryOversizePageTransitions (5.46s)
+=== RUN   TestRunHistoryWorkingSet
+=== RUN   TestRunHistoryWorkingSet/split-false
+    run_working_set_test.go:101: working-set split=false cold_bytes=19410 updated_bytes=22990
+=== RUN   TestRunHistoryWorkingSet/split-true
+    run_working_set_test.go:101: working-set split=true cold_bytes=35236 updated_bytes=38722
+--- PASS: TestRunHistoryWorkingSet (11.22s)
+    --- PASS: TestRunHistoryWorkingSet/split-false (5.41s)
+    --- PASS: TestRunHistoryWorkingSet/split-true (5.81s)
+PASS
+ok  	tosub2-go-port/internal/replenish	18.752s

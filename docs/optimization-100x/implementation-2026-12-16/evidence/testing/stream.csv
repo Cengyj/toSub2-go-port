@@ -1,0 +1,11 @@
+suite,package,test,top_pass,top_fail,top_skip,sub_pass,sub_fail,sub_skip,pkg_pass,pkg_fail,pkg_skip
+stream,*,*,18,0,0,28,0,0,1,0,0
+stream,internal/replenish,TestRunHistoryBoundedIndex,2,0,0,0,0,0,0,0,0
+stream,internal/replenish,TestRunHistoryEdgeOrder,2,0,0,14,0,0,0,0,0
+stream,internal/replenish,TestRunHistoryFallbackObservesOnePublication,2,0,0,6,0,0,0,0,0
+stream,internal/replenish,TestRunHistoryFallbackRejectsContinuousChanges,2,0,0,0,0,0,0,0,0
+stream,internal/replenish,TestRunHistoryFallbackRestoredDirectoryTime,2,0,0,0,0,0,0,0,0
+stream,internal/replenish,TestRunHistoryFallbackWaitCancellation,2,0,0,0,0,0,0,0,0
+stream,internal/replenish,TestRunHistoryGroupRefresh,2,0,0,0,0,0,0,0,0
+stream,internal/replenish,TestRunHistoryStreamOrder,2,0,0,0,0,0,0,0,0
+stream,internal/replenish,TestRunHistoryTimeBlockEquivalence,2,0,0,8,0,0,0,0,0

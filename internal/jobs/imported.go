@@ -16,6 +16,9 @@ func (m *Manager) prepareImportedActionLocked(j *Job, values map[string]any) (ma
 	if resolved == nil {
 		resolved = map[string]any{}
 	}
+	// Canceling a security action can return to imported status. Restore its
+	// credentials without reviving the obsolete password-login UI toggle.
+	delete(resolved, "requirePasswordLogin")
 	get := func(key string) string { value, _ := resolved[key].(string); return value }
 	missing := func() bool {
 		return (j.HasPassword && get("password") == "") || (j.HasTOTPKey && get("totpSecret") == "") || (j.ProxyConfigured && get("proxyUrl") == "")

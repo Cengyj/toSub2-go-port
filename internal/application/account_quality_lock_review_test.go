@@ -62,7 +62,7 @@ func strictUploadTempLocker(t *testing.T) func(string, string) (func() error, er
 func TestStrictUploadReviewSessionHoldsOSLockUntilCleanup(t *testing.T) {
 	for _, base := range []string{"", "https://STRICT-UPLOAD.example.test:443/settings"} {
 		t.Run(base, func(t *testing.T) {
-			f, controller := newQualityControllerFixture(t, jobs.AuthorizationMethodChatGPT)
+			f, controller := newQualityControllerFixture(t)
 			controller.cfg.ChatGPTBase = base
 			wantOrigin, peerOrigin := base, "https://strict-upload.example.test/other"
 			if base == "" {
@@ -136,7 +136,7 @@ func TestStrictUploadReviewSessionHoldsOSLockUntilCleanup(t *testing.T) {
 }
 
 func TestStrictUploadReviewOSLockBlocksPreflightWithoutLeakingQuery(t *testing.T) {
-	f, controller := newQualityControllerFixture(t, jobs.AuthorizationMethodChatGPT)
+	f, controller := newQualityControllerFixture(t)
 	controller.cfg.ChatGPTBase = "https://strict-upload.example.test"
 	locker := strictUploadTempLocker(t)
 	f.manager.SetAccountOperationLease(func(email string) (func() error, error) { return locker(controller.cfg.ChatGPTBase, email) })
@@ -170,7 +170,7 @@ func TestStrictUploadReviewOSLockBlocksPreflightWithoutLeakingQuery(t *testing.T
 }
 
 func TestStrictUploadReviewGrantLoadFailureRetainsBothLeases(t *testing.T) {
-	f, controller := newQualityControllerFixture(t, jobs.AuthorizationMethodChatGPT)
+	f, controller := newQualityControllerFixture(t)
 	enableQualityFixture(t, controller, nil)
 	controller.cfg.ChatGPTBase = "https://strict-upload.example.test"
 	locker := strictUploadTempLocker(t)

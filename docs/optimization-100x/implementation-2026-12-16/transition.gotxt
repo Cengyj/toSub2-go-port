@@ -1,0 +1,83 @@
+package replenish
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"reflect"
+	"testing"
+	"time"
+)
+
+// A user opens an oversized history and then requests the last page.
+// Each sample starts a new service over the same fixture, so both phases
+// reveal any cost transferred out of the initial request.
+func BenchmarkRunHistoryTransition(b *testing.B) {
+	const n = 16385
+	for _, target := range []string{"sub2api", ""} {
+		label := "single"
+		if target == "" {
+			label = "split"
+		}
+		b.Run(fmt.Sprintf("rows-%d/%s", n, label), func(b *testing.B) {
+			root := b.TempDir()
+			template := historyService(b, root)
+			for _, part := range historyTargets {
+				if err := os.MkdirAll(template.runDir(part), 0700); err != nil {
+					b.Fatal(err)
+				}
+			}
+			row := func(i int) Run {
+				r := historyRun(i)
+				if target == "" && i%2 == 0 {
+					r.Target = "cpa"
+				}
+				return r
+			}
+			for i := range n {
+				r := row(i)
+				data, err := json.Marshal(r)
+				if err != nil {
+					b.Fatal(err)
+				}
+				if err = os.WriteFile(template.runPath(r.Target, r.OperationID), data, 0600); err != nil {
+					b.Fatal(err)
+				}
+			}
+			read := func(s *Service, page int) int64 {
+				start := time.Now()
+				rows, count, err := s.Runs(target, "", page, 15)
+				elapsed := time.Since(start).Nanoseconds()
+				first := n - 1 - (page-1)*15
+				if count != n || err != nil || len(rows) != min(15, first+1) {
+					b.Fatal("invalid page", count, err)
+				}
+				for i, r := range rows {
+					if !reflect.DeepEqual(r, row(first-i)) {
+						b.Fatal("different content", page, i)
+					}
+				}
+				return elapsed
+			}
+			var cold, first, again, back []int64
+			b.ReportAllocs()
+			for b.Loop() {
+				s, err := New(root, nil, Dependencies{})
+				if err != nil {
+					b.Fatal(err)
+				}
+				cold = append(cold, read(s, 1))
+				first = append(first, read(s, (n+14)/15))
+				again = append(again, read(s, (n+14)/15))
+				back = append(back, read(s, 1))
+				if err := s.Close(b.Context()); err != nil {
+					b.Fatal(err)
+				}
+			}
+			historyQuantiles(b, cold, "open-")
+			historyQuantiles(b, first, "first-deep-")
+			historyQuantiles(b, again, "again-deep-")
+			historyQuantiles(b, back, "back-")
+		})
+	}
+}

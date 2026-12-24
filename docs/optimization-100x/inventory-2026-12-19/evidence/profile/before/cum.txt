@@ -1,0 +1,68 @@
+File: console.test
+Type: cpu
+Time: 2026-12-19 19:08:40 UTC
+Duration: 65.70s, Total samples = 51.03s (77.67%)
+Showing nodes accounting for 49.17s, 96.36% of 51.03s total
+Dropped 189 nodes (cum <= 0.26s)
+Showing top 60 nodes out of 76
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%     48.13s 94.32%  net/http.(*conn).serve
+         0     0%     0%     48.13s 94.32%  net/http.HandlerFunc.ServeHTTP
+         0     0%     0%     48.13s 94.32%  net/http.serverHandler.ServeHTTP
+         0     0%     0%     48.13s 94.32%  tosub2-go-port/internal/console.(*Server).api
+         0     0%     0%     48.13s 94.32%  tosub2-go-port/internal/console.(*Server).handle
+         0     0%     0%     48.13s 94.32%  tosub2-go-port/internal/console.(*Server).inventoryAPI
+         0     0%     0%     43.80s 85.83%  tosub2-go-port/internal/replenish.(*Service).Act
+         0     0%     0%     43.80s 85.83%  tosub2-go-port/internal/replenish.(*Service).perform
+         0     0%     0%     43.80s 85.83%  tosub2-go-port/internal/replenish.(*Service).run
+     8.14s 15.95% 15.95%     43.42s 85.09%  tosub2-go-port/internal/replenish.(*Run).candidates
+    16.01s 31.37% 47.33%     35.17s 68.92%  tosub2-go-port/internal/inventoryremote.CandidateConflict
+    13.06s 25.59% 72.92%     13.08s 25.63%  strings.EqualFold
+     6.05s 11.86% 84.77%      6.05s 11.86%  runtime.memequal
+     4.17s  8.17% 92.95%      4.17s  8.17%  syscall.rawsyscalln
+         0     0% 92.95%      4.17s  8.17%  syscall.syscall
+         0     0% 92.95%      4.17s  8.17%  syscall.syscalln
+         0     0% 92.95%      3.69s  7.23%  tosub2-go-port/internal/replenish.(*Service).withRunViews
+         0     0% 92.95%      3.68s  7.21%  tosub2-go-port/internal/replenish.(*Service).observeRunTarget
+         0     0% 92.95%      3.32s  6.51%  tosub2-go-port/internal/replenish.readWithInfo (inline)
+         0     0% 92.95%      3.32s  6.51%  tosub2-go-port/internal/replenish.readWithInfoOpen
+         0     0% 92.95%      3.31s  6.49%  tosub2-go-port/internal/replenish.(*Service).readJournal
+         0     0% 92.95%      3.31s  6.49%  tosub2-go-port/internal/replenish.(*Service).refreshRunGroups
+         0     0% 92.95%      3.31s  6.49%  tosub2-go-port/internal/replenish.(*Service).refreshRunGroups-range1
+         0     0% 92.95%      3.31s  6.49%  tosub2-go-port/internal/replenish.(*runGroup).entries (inline)
+         0     0% 92.95%      3.29s  6.45%  os.ignoringEINTR (inline)
+         0     0% 92.95%      1.99s  3.90%  tosub2-go-port/internal/console.sendRunHistory
+         0     0% 92.95%      1.99s  3.90%  tosub2-go-port/internal/replenish.(*Service).RunsContext
+         0     0% 92.95%      1.99s  3.90%  tosub2-go-port/internal/replenish.(*Service).indexedRuns
+         0     0% 92.95%      1.99s  3.90%  tosub2-go-port/internal/replenish.(*Service).indexedRuns.func1
+         0     0% 92.95%      1.99s  3.90%  tosub2-go-port/internal/replenish.(*Service).queryRunPage
+         0     0% 92.95%      1.99s  3.90%  tosub2-go-port/internal/replenish.(*Service).readRunPage
+         0     0% 92.95%      1.86s  3.64%  runtime.goschedImpl
+         0     0% 92.95%      1.84s  3.61%  runtime.gopreempt_m (inline)
+         0     0% 92.95%      1.84s  3.61%  runtime.newstack
+     0.01s  0.02% 92.96%      1.84s  3.61%  runtime.wakep
+         0     0% 92.96%      1.83s  3.59%  runtime.morestack
+     0.01s  0.02% 92.98%      1.78s  3.49%  runtime.startm
+     0.01s  0.02% 93.00%      1.75s  3.43%  runtime.notewakeup
+     0.01s  0.02% 93.02%      1.74s  3.41%  runtime.semawakeup
+         0     0% 93.02%      1.73s  3.39%  os.Open
+         0     0% 93.02%      1.73s  3.39%  os.OpenFile
+         0     0% 93.02%      1.73s  3.39%  os.open (inline)
+         0     0% 93.02%      1.73s  3.39%  os.openFileNolog
+         0     0% 93.02%      1.73s  3.39%  os.openFileNolog.func1 (inline)
+         0     0% 93.02%      1.73s  3.39%  syscall.Open
+         0     0% 93.02%      1.70s  3.33%  tosub2-go-port/internal/replenish.(*Service).StatusContext
+         0     0% 93.02%      1.70s  3.33%  tosub2-go-port/internal/replenish.(*Service).recentRun
+         0     0% 93.02%      1.70s  3.33%  tosub2-go-port/internal/replenish.(*Service).recentRun.func1
+     1.67s  3.27% 96.30%      1.68s  3.29%  runtime.pthread_cond_signal
+         0     0% 96.30%      1.56s  3.06%  os.Lstat
+         0     0% 96.30%      1.56s  3.06%  os.lstatNolog
+         0     0% 96.30%      1.56s  3.06%  os.lstatNolog.func1 (inline)
+         0     0% 96.30%      1.56s  3.06%  syscall.Lstat
+         0     0% 96.30%      0.95s  1.86%  runtime.systemstack
+         0     0% 96.30%      0.87s  1.70%  tosub2-go-port/internal/inventory.(*Repository).scanRecords
+         0     0% 96.30%      0.80s  1.57%  runtime.gcBgMarkWorker.func2
+     0.01s  0.02% 96.32%      0.80s  1.57%  runtime.gcDrain
+         0     0% 96.32%      0.74s  1.45%  tosub2-go-port/internal/inventory.(*Repository).cachedRecord
+         0     0% 96.32%      0.69s  1.35%  runtime.gcBgMarkWorker
+     0.02s 0.039% 96.36%      0.64s  1.25%  tosub2-go-port/internal/inventory.(*Repository).List

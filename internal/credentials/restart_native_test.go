@@ -1,5 +1,3 @@
-//go:build darwin || windows
-
 package credentials
 
 import (
@@ -9,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"reflect"
-	"runtime"
 	"testing"
 	"time"
 
@@ -25,8 +22,8 @@ func nativeRestartCredentials(updated bool) Credentials {
 	return value
 }
 
-// The child uses the real OS credential backend. No Store, key, or plaintext
-// is inherited from the parent's address space or passed through arguments.
+// The child uses local persistent JSON. No Store or credential material is
+// inherited from the parent's address space or passed through arguments.
 func TestNativeCredentialProcessHelper(t *testing.T) {
 	mode := os.Getenv("TOSUB2_CREDENTIAL_RESTART_HELPER")
 	if mode == "" {
@@ -54,11 +51,7 @@ func TestNativeCredentialProcessHelper(t *testing.T) {
 }
 
 func TestNativeCredentialStoreSurvivesProcessRestart(t *testing.T) {
-	if runtime.GOOS == "darwin" && os.Getenv("TOSUB2_KEYCHAIN_TEST") != "1" {
-		t.Skip("set TOSUB2_KEYCHAIN_TEST=1 for real Keychain reads across fresh processes")
-	}
 	root := t.TempDir()
-	t.Setenv("TOSUB2_MAC_CREDENTIAL_ROOT", root)
 	email := fmt.Sprintf("tosub2-restart-%d@example.invalid", time.Now().UnixNano())
 	store, err := NewSecureFileStore(root)
 	if err != nil {
@@ -95,13 +88,13 @@ func TestNativeCredentialStoreSurvivesProcessRestart(t *testing.T) {
 		t.Fatal("restarted credential store lost private permissions")
 	}
 	_ = file.Close()
-	encrypted, err := os.ReadFile(store.path(email))
+	stored, err := os.ReadFile(store.path(email))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, secret := range []string{got.Password, got.TOTPSecret, got.PendingTOTPSecret, got.ProxyURL, got.MailBody, got.MailHeaders["Authorization"]} {
-		if bytes.Contains(encrypted, []byte(secret)) {
-			t.Fatal("native restart persisted plaintext credential material")
+		if !bytes.Contains(stored, []byte(secret)) {
+			t.Fatal("restart did not persist readable JSON credential material")
 		}
 	}
 }

@@ -1,0 +1,4 @@
+--- PASS: TestInventoryOwnedGrantBlocksAccountAndCLIRefresh (0.58s)
+--- PASS: TestInventoryOwnedGrantStillAllowsPendingLocalRefreshCompletion (0.12s)
+PASS
+ok  	tosub2-go-port/cmd/tosub2	2.246s

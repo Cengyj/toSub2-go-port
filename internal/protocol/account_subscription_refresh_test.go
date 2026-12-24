@@ -24,7 +24,6 @@ func TestQuerySubscriptionReadsCurrentPlanWithoutChangingHistoricalCredentials(t
 		t.Run(tc.name, func(t *testing.T) {
 			creds := insightTestCredentials()
 			creds.PlanType = tc.savedPlan
-			creds.AuthorizationMethod = AuthorizationMethodBPS
 			saved := creds
 			options := InsightsOptions{IncludeResetCredits: true, SkipComponents: []string{"subscription"}}
 			calls := 0
@@ -43,7 +42,7 @@ func TestQuerySubscriptionReadsCurrentPlanWithoutChangingHistoricalCredentials(t
 			if len(got.Errors) != 0 || calls != 1 || got.Subscription == nil || got.Subscription.PlanType != tc.livePlan || !got.Subscription.IdentityVerified || got.Subscription.Scope != "account" || got.Subscription.AccountID != saved.AccountID {
 				t.Fatalf("live plan rejected because of stale token metadata: %+v", got)
 			}
-			if got.Subscription.Source != "chatgpt_accounts" || got.Subscription.ObservedAt.Before(started) || got.Subscription.ObservedAt.After(time.Now().UTC()) || got.Usage != nil || got.BPS != nil || !reflect.DeepEqual(got.AttemptedComponents, []string{"subscription"}) {
+			if got.Subscription.Source != "chatgpt_accounts" || got.Subscription.ObservedAt.Before(started) || got.Subscription.ObservedAt.After(time.Now().UTC()) || got.Usage != nil || !reflect.DeepEqual(got.AttemptedComponents, []string{"subscription"}) {
 				t.Fatalf("observation source, time, or component isolation lost: %+v", got)
 			}
 			if creds != saved || !options.IncludeResetCredits || !reflect.DeepEqual(options.SkipComponents, []string{"subscription"}) {
@@ -173,7 +172,7 @@ func TestQuerySubscriptionDoesNotRecoverRejectedAuthorizationOrAssumeFree(t *tes
 				return insightResponse(tc.status, tc.body), nil
 			})}
 			got := client.QuerySubscription(context.Background(), insightTestCredentials(), InsightsOptions{IncludeResetCredits: true})
-			if calls != 2 || !subscriptionRefreshHasCode(got, tc.wantCode) || got.Usage != nil || got.BPS != nil || got.Subscription != nil && got.Subscription.PlanType != "unknown" {
+			if calls != 2 || !subscriptionRefreshHasCode(got, tc.wantCode) || got.Usage != nil || got.Subscription != nil && got.Subscription.PlanType != "unknown" {
 				t.Fatalf("rejection was recovered or unknown became a known tier: %+v calls=%d", got, calls)
 			}
 			encoded, _ := json.Marshal(got)

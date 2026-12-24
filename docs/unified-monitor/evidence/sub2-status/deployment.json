@@ -1,0 +1,40 @@
+{
+  "architecture": "linux/arm64",
+  "assets": {
+    "/assets/index-62b0a41d6199.css": "62b0a41d61998a8f767594b56dcf37a7d07ff0ea5f2548e2759c0518318b3b90",
+    "/assets/index-8b57c2023998.js": "8b57c2023998d7d1b008ac885dc9c681f1afdbf801deac942406656813edac46"
+  },
+  "backupVerified": true,
+  "backupVolumes": {
+    "data": "tosub2-go-backup-20261223-sub2-status-data",
+    "key": "tosub2-go-backup-20261223-sub2-status-key"
+  },
+  "candidateTag": "tosub2-go:sub2-status-20261223",
+  "candidateVolumesVerified": true,
+  "completedAtUTC": "2026-12-23T02:21:20Z",
+  "console": "tosub2-go-console-1",
+  "consoleExecutableSHA256": "f0432e6451b2bd24579ad2fbbb82f18551c79c5ba2bb66671d2f200bef759ac4",
+  "countsUnchangedWhilePaused": true,
+  "freeze": "aaabc116f3c60c63bb70ee666b26cadb1ebffaf1c9e97fdecb154ae211fffbc4",
+  "healthy": true,
+  "hostHTTPVerified": true,
+  "image": "sha256:9ab20ee109e3b4aa31bfa5b8d5c0c7b13b32a4312dac7bdb4f348d937b99ed2c",
+  "isolatedSmoke": true,
+  "jobMetadataSemanticallyEqual": true,
+  "maintenanceAfter": false,
+  "maintenanceBefore": false,
+  "oldImage": "sha256:84fee462729082947d7f317178068ac84dc7a34f4aca8de825d4efd121f56376",
+  "onlyJobMetaChanged": true,
+  "port": 4399,
+  "productionDelta": [
+    "internal/application/upload.go",
+    "internal/sub2api/upload.go",
+    "internal/sub2api/upload_recovery.go",
+    "internal/sub2api/upsert.go",
+    "web/src/lib/accountCommandOutcome.js",
+    "web/src/lib/inventory.js",
+    "web/src/lib/jobPresentation.js"
+  ],
+  "rollback": "tosub2-go:rollback-20261223-sub2-status",
+  "smokeNetwork": "none"
+}

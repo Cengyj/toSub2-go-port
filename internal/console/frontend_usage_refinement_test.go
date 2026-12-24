@@ -112,8 +112,8 @@ for(const [extra,expected,tone] of [
   assert(usageClass(tree,"usage-query-slot").length===1&&usageClass(tree,"usage-reset-row").length===2&&usageNodes(tree,"button").length===1,"micro-pills added a flow row or another action");
   assert(JSON.stringify(snapshot)===before&&!content(tree).includes("Synthetic"),"micro-pills mutated data or exposed detailed failure text");
 }
-const empty=renderComponent("AccountInsightSummary",{snapshot:{bps:{allowed:false,observedAt},errors:[{component:"bps",httpStatus:403,code:"permission_denied"}]},onOpen(){},now});
-assert(content(empty).includes("BPS 权限受限")&&!find(empty,"progress")&&!usageClass(empty,"account-pill").length&&usageClass(empty,"usage-inline-status").map(content).join()==="HTTP 403"&&!usageClass(empty,"usage-empty-icon").length&&!usageClass(empty,"usage-reset-row").length,"empty permission observation lost its short error, added redundant rows or fabricated quota");
+const empty=renderComponent("AccountInsightSummary",{snapshot:{subscription:{observedAt},errors:[{component:"subscription",httpStatus:403,code:"permission_denied"}]},onOpen(){},now});
+assert(!find(empty,"progress")&&!usageClass(empty,"account-pill").length&&usageClass(empty,"usage-inline-status").map(content).join()==="HTTP 403"&&!usageClass(empty,"usage-empty-icon").length&&!usageClass(empty,"usage-reset-row").length,"empty usage observation lost its short error, added redundant rows or fabricated quota");
 const detailed=renderComponent("UsageMeter",{window:{windowSeconds:18000,usedPercent:61.25,resetsAt},now,extraWindows:3});
 assert(!usageClass(detailed,"account-pill").length&&content(detailed).includes("61.25%")&&!usageClass(detailed,"usage-extra-count").length&&!usageClass(detailed,"usage-window-heading").length,"compact styling or omitted-window count leaked into the detailed meter");
 assert(requests.length===0&&timers.size===0,"micro-pills submitted or retried work");
@@ -190,12 +190,12 @@ func TestFrontendUsageRefinementKeepsFullWidthStackedWindowsAndFlatEmptyContext(
 	vm := frontendUsageColumnVM(t)
 	frontendPollingRun(t, vm, `
 const observedAt="2026-11-04T01:02:03Z";let opens=0;
-for(const snapshot of [undefined,{lastAttempt:{status:"never"}},{refreshState:"active",lastAttempt:{status:"running"}},{bps:{allowed:false,observedAt},lastAttempt:{status:"failed"},errors:[{component:"bps",httpStatus:403,code:"permission_denied"}]}]){
+for(const snapshot of [undefined,{lastAttempt:{status:"never"}},{refreshState:"active",lastAttempt:{status:"running"}},{subscription:{observedAt},lastAttempt:{status:"failed"},errors:[{component:"subscription",httpStatus:403,code:"permission_denied"}]}]){
   const tree=renderComponent("AccountInsightSummary",{snapshot,onOpen(){opens++;}}),empty=usageClass(tree,"usage-empty")[0],footer=usageClass(tree,"usage-footer-line")[0];
   if(!snapshot||snapshot.lastAttempt?.status==="never")assertEmptyUsageTrack(tree,snapshot?.lastAttempt?.status==="never"?"尚未查询":undefined);
-  assert(footer&&!usageClass(tree,"usage-context-line").length&&usageClass(tree,"usage-footer-line").length===1&&(snapshot?.bps?content(empty)==="BPS 权限受限":!empty),"meaningful permission/query status disappeared or an empty quota label returned");
-  assert(!usageClass(tree,"usage-empty-status").length&&!content(tree).includes("未知"),"permission/activity restored unknown quota placeholders");
-  if(snapshot?.bps)assert(content(footer).includes("HTTP 403")&&!tree.props.title.includes("权限观察"),"permission failure lost its error or retained the permission-observation timestamp");
+  assert(footer&&!usageClass(tree,"usage-context-line").length&&usageClass(tree,"usage-footer-line").length===1&&!empty,"meaningful query status disappeared or an empty quota label returned");
+  assert(!usageClass(tree,"usage-empty-status").length&&!content(tree).includes("未知"),"query activity restored unknown quota placeholders");
+  if(snapshot?.subscription)assert(content(footer).includes("HTTP 403")&&!tree.props.title.includes("订阅观察"),"subscription failure lost its error or retained the observation timestamp");
   assert(!usageClass(footer,"usage-next-reset").length&&!find(footer,"time")&&!usageClass(tree,"usage-record-empty").length&&!usageClass(tree,"usage-observed").length,"unmeasured quota invented a reset time or retained observation metadata");
   assert(usageNodes(tree,"button").length===1&&!find(tree,"progress")&&!usageClass(tree,"usage-percent-number").length&&!content(tree).includes("0%")&&!tree.props.title.includes("重置时间未知"),"empty context invented a zero usage value or another action");
   tree.props.onClick();

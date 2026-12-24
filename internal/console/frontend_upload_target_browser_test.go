@@ -81,7 +81,7 @@ func verifyManualUploadBrowser(t *testing.T, assets map[string][]byte, width, he
 		if id == "first" {
 			email = manualUploadLongEmail
 		}
-		jobs = append(jobs, map[string]any{"id": id, "email": email, "status": "completed", "canDownload": true, "authorizationMethod": "chatgpt"})
+		jobs = append(jobs, map[string]any{"id": id, "email": email, "createdAt": "2026-12-18T10:00:00.123456789Z", "lastOperationAt": "2026-12-19T10:00:00.123456789Z", "status": "completed", "canDownload": true, "authorizationMethod": "chatgpt"})
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'")
@@ -117,14 +117,14 @@ func verifyManualUploadBrowser(t *testing.T, assets map[string][]byte, width, he
 			firstRead := cpaReads == 1
 			mu.Unlock()
 			if firstRead {
-				write(map[string]any{"baseUrl": "", "configured": false, "hasApiKey": false, "credentialPersistence": "secure", "revision": 0})
+				write(map[string]any{"baseUrl": "", "configured": false, "hasApiKey": false, "credentialPersistence": "plaintext", "revision": 0})
 				return
 			}
-			write(map[string]any{"baseUrl": "https://cpa.example.invalid", "configured": true, "hasApiKey": true, "priority": 13, "weight": 27, "credentialPersistence": "secure", "revision": 1})
+			write(map[string]any{"baseUrl": "https://cpa.example.invalid", "configured": true, "hasApiKey": true, "priority": 13, "weight": 27, "credentialPersistence": "plaintext", "revision": 1})
 		case "GET /api/pool-monitor":
 			write(map[string]any{"target": "sub2api", "enabled": false, "configured": true, "running": false, "intervalMinutes": 5, "cooldownMinutes": 5, "revision": 1})
 		case "GET /api/account-insights/settings":
-			write(map[string]any{"enabled": false, "automatic": false, "intervalMinutes": 5, "revision": 1})
+			write(map[string]any{"schemaVersion": 1, "enabled": false, "automatic": false, "intervalMinutes": 5, "revision": 1, "includeResetCredits": false, "excludedAccountIds": []string{}})
 		case "GET /api/account-insights":
 			write(map[string]any{"snapshots": map[string]any{}})
 		case "GET /api/account-insights/status":
@@ -134,12 +134,13 @@ func verifyManualUploadBrowser(t *testing.T, assets map[string][]byte, width, he
 			write(map[string]bool{"ok": true})
 		case "POST /api/cpa/upload", "POST /api/sub2api/upload":
 			var body struct {
-				IDs    []string        `json:"ids"`
-				Config json.RawMessage `json:"config"`
+				IDs      []string                `json:"ids"`
+				Accounts accountCommandSelection `json:"accounts"`
+				Config   json.RawMessage         `json:"config"`
 			}
 			decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
 			decoder.DisallowUnknownFields()
-			if decoder.Decode(&body) != nil || len(body.IDs) == 0 || r.URL.Path == "/api/cpa/upload" && len(body.Config) != 0 {
+			if decoder.Decode(&body) != nil || len(body.IDs) == 0 || len(body.Accounts) != len(body.IDs) || r.URL.Path == "/api/cpa/upload" && len(body.Config) != 0 {
 				mu.Lock()
 				unexpected = append(unexpected, "invalid upload body")
 				mu.Unlock()
@@ -154,6 +155,13 @@ func verifyManualUploadBrowser(t *testing.T, assets map[string][]byte, width, he
 			results := []map[string]string{}
 			for _, id := range body.IDs {
 				results = append(results, map[string]string{"id": id, "outcome": "succeeded"})
+			}
+			if target == "sub2api" {
+				write(map[string]any{"ok": true, "uploaded": len(body.IDs), "result": map[string]int{
+					"created": 1, "updated": 1, "success": 2, "restored": 1, "recovery_unconfirmed": 0,
+					"scheduling_on": 0, "scheduling_off": 1,
+				}})
+				return
 			}
 			write(map[string]any{"ok": true, "outcome": "completed", "uploaded": len(body.IDs), "result": map[string]int{"created": len(body.IDs), "updated": 0, "success": len(body.IDs)}, "results": results})
 		case "GET /ledger":
@@ -305,7 +313,8 @@ async function selectTarget(target) {
  require(!dialog().innerText.includes("密钥可管理的号池"), "the previous destination's action is still announced");
  button("取消").click();await waitFor(()=>!dialog(),"cancel did not close dialog");await ledger(0);require(!localStorage.getItem("tosub2.upload-target-v1"),"cancel saved an unconfirmed preference");
  await openRow();one('input[name="manual-upload-target"][value="cpa"]').click();const cpa=await waitFor(()=>button("上传到 CPA"),"CPA confirmation unavailable");await ledger(0);cpa.click();cpa.click();await waitFor(()=>!dialog()&&document.body.textContent.includes("CPA · 同步已完成"),"CPA upload did not complete");await ledger(1);
- one('input[aria-label="选择当前页全部任务"]').click();await sleep();
+ const selectPage=await waitFor(()=>one('input[aria-label="选择当前页全部记录"]'),"page selection unavailable");
+ selectPage.click();await sleep();
  const batch=one('button[aria-label="选择上传目标"]');require(batch&&!batch.disabled,"batch upload entry unavailable");batch.click();await waitFor(dialog,"batch did not open target dialog");checkLayout();require(/2\s*个账号/.test(dialog().textContent),"batch account count missing");await ledger(1);
  const selection = dialog().querySelector("details"), disclosure = selection?.querySelector("summary");
  require(disclosure && !selection.open, "bulk account selection must start with a collapsed disclosure");
@@ -315,6 +324,7 @@ async function selectTarget(target) {
  await ledger(1);
  disclosure.click();
  one('input[name="manual-upload-target"][value="sub2api"]').click();const sub2=await waitFor(()=>button("上传到 Sub2API"),"Sub2 confirmation unavailable");await ledger(1);sub2.click();sub2.click();await waitFor(()=>!dialog()&&document.body.textContent.includes("Sub2API · 同步已完成"),"Sub2 upload did not complete");await ledger(2);
+ require(document.body.textContent.includes("已清除 1 个账号的错误") && document.body.textContent.includes("1 个账号的调度开关关闭") && !document.body.textContent.includes("已恢复调度"),"cleared error concealed a closed scheduling switch");
  await fetch("/capture",{method:"POST",body:JSON.stringify({ok:true})});
 })().catch(async error=>{await fetch("/capture",{method:"POST",body:JSON.stringify({ok:false,error:error.message})});});
 `

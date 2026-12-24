@@ -1,0 +1,42 @@
+package console
+
+import (
+	"encoding/json"
+	"net/http"
+	"testing"
+)
+
+// Release the last pre-maintenance request after the server collected all
+// activity counters, just before HoldDrained checks the current count.
+func TestAuditDrainSnapshot(t *testing.T) {
+	s, _ := newMonitorTestServer(t)
+	finish, err := s.maintenance.Enter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer finish()
+	auditFinishRequest = finish
+	defer func() { auditFinishRequest = nil }()
+	read := func(method string, body any) maintenanceStatus {
+		t.Helper()
+		w := frontendRequest(s, method, "/api/maintenance", body, "test")
+		var status maintenanceStatus
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &status) != nil ||
+			!status.Enabled || status.Uncertain || status.Revision != 1 {
+			t.Fatal("unexpected response", w.Code)
+		}
+		t.Logf("%s active=%d drained=%t", method, status.ActiveRequests, status.Drained)
+		return status
+	}
+	first := read(http.MethodPost, map[string]any{"enabled": true, "revision": 0})
+	if first.ActiveRequests != 1 || s.maintenance.Status().ActiveRequests != 0 {
+		t.Fatal("request did not finish at the test boundary")
+	}
+	if first.Drained {
+		t.Error("drain on a busy snapshot")
+	}
+	next := read(http.MethodGet, nil)
+	if !next.Drained || next.ActiveRequests != 0 {
+		t.Error("fresh sample did not confirm drain")
+	}
+}

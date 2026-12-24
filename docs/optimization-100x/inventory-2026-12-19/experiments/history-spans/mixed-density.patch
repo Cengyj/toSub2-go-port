@@ -1,0 +1,42 @@
+--- a/internal/replenish/run_ranges_test.go
++++ b/internal/replenish/run_ranges_test.go
+@@ -276,10 +276,35 @@
+ 	if idx.large.ranges == nil {
+ 		t.Fatal("missing mixed-density ranges")
+ 	}
+-	for g := range want {
+-		if width := idx.large.ranges.byGroup[g].width; int(width) != g {
+-			t.Fatalf("group %d has unexpected width %d", g, width)
+-		}
++	// Loaded groups bypass the labels on page reads. Check the initial
++	// packed high bits in traversal order, independently of slot and get.
++	spans := make([]int, total)
++	for rank, key := range union {
++		spans[key.position] = rank * runRangeCount / total
++	}
++	for g, n := range want {
++		ids := idx.large.ranges.byGroup[g]
++		extra := 0
++		if g > 0 && g < runRangeBits {
++			extra = (runRangeBytes - 1) * 8 % n
++		}
++		if int(ids.width) != g || int(ids.extra) != extra || g == 0 && len(ids.data) != 0 {
++			t.Fatalf("group %d has unexpected layout: width %d, extra %d, bytes %d", g, ids.width, ids.extra, len(ids.data))
++		}
++		bit := 0
++		for j, span := range spans[:n] {
++			width := g
++			if j < extra {
++				width++
++			}
++			for b := runRangeBits - width; b < runRangeBits; b++ {
++				if ids.data[bit/8]>>(bit%8)&1 != byte(span>>b)&1 {
++					t.Fatalf("group %d row %d packed bit %d disagrees with span %d", g, j, bit, span)
++				}
++				bit++
++			}
++		}
++		spans = spans[n:]
+ 	}
+ 	v := runTargetView{walk: w, index: idx}
+ 	for start := runHeadSize; start < total-runHeadSize; start += 185 {

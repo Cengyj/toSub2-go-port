@@ -1,0 +1,12 @@
+old race=6 {"BodyBytes": 6237000, "BodyOpen": 10000, "BulkCalls": 0, "DirOpen": 0, "FileStat": 10000, "Lstat": 70004, "MaterialRead": 0, "ReadAll": 10000, "ReadDir": 1, "Stat": 0, "Verify": 10000}
+new race=6 {"BodyBytes": 6237000, "BodyOpen": 10000, "BulkCalls": 0, "DirOpen": 0, "FileStat": 10000, "Lstat": 70004, "MaterialRead": 0, "ReadAll": 10000, "ReadDir": 1, "Stat": 0, "Verify": 10000}
+old 1 rows=0 initial=629944 warm=646512 steady=653336 stopped=652296
+new 1 rows=0 initial=619144 warm=646352 steady=658272 stopped=657232
+new 2 rows=0 initial=619128 warm=646336 steady=659248 stopped=658432
+old 2 rows=0 initial=624576 warm=646240 steady=654248 stopped=653208
+old 3 rows=0 initial=624912 warm=646912 steady=654648 stopped=653608
+new 3 rows=0 initial=619480 warm=646800 steady=654408 stopped=653368
+new 4 rows=0 initial=624208 warm=645984 steady=652936 stopped=651896
+old 4 rows=0 initial=624688 warm=647136 steady=654504 stopped=653464
+old 5 rows=0 initial=624368 warm=652024 steady=660224 stopped=659184
+new 5 rows=0 initial=630040 warm=646720 steady=654088 stopped=653048

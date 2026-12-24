@@ -41,7 +41,7 @@ func cpaRepairFixture(t *testing.T, s *Server, m *jobs.Manager, id string) (*job
 	if err != nil {
 		t.Fatal(err)
 	}
-	return j, map[string]any{"name": prepared.file.Filename, "type": "codex", "email": j.Email,
+	return j, map[string]any{"name": prepared.file.Filename, "note": cpa.LegacyAuthFilename(j.Email, "account-"+id), "type": "codex", "email": j.Email,
 		"status": "error", "status_message": "invalid_grant", "id_token": map[string]any{"chatgpt_account_id": "account-" + id, "plan_type": "plus"}}
 }
 
@@ -111,12 +111,7 @@ func TestCPAMonitorQueuesOnlyOwnedEligibleNonexcludedAuthorizations(t *testing.T
 	_, limited := cpaRepairFixture(t, s, m, "cpa-monitor-limited")
 	limited["status_message"] = "429 quota_exceeded"
 	// An old workspace with the same email must not suppress the matching file.
-	old, err := cpa.BuildAuthFile(map[string]any{"platform": "openai", "type": "oauth", "credentials": map[string]any{
-		"email": ready.Email, "client_id": protocol.DefaultCodexClientID, "chatgpt_account_id": "old-workspace", "access_token": "old-access", "refresh_token": "old-refresh"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	wrong := map[string]any{"name": old.Filename, "type": "codex", "email": ready.Email, "status": "error", "status_message": "invalid_grant", "id_token": map[string]any{"chatgpt_account_id": "old-workspace"}}
+	wrong := map[string]any{"name": cpa.LegacyAuthFilename(ready.Email, "old-workspace"), "type": "codex", "email": ready.Email, "status": "error", "status_message": "invalid_grant", "id_token": map[string]any{"chatgpt_account_id": "old-workspace"}}
 	var calls atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -209,6 +204,10 @@ func TestCPAMonitorSchedulerAndExplicitCheckStopOnClose(t *testing.T) {
 			configureCPAMonitorFixture(t, s, remote.URL, true, nil)
 			finished := make(chan struct{})
 			if scheduled {
+				// Production's sole scheduler needs a real legacy authority;
+				// the standalone fixture otherwise removes that shared file.
+				s.poolMonitorGate.Store(&poolMonitorGate{})
+				s.initializePoolMonitor()
 				s.StartMonitor(context.Background())
 				close(finished)
 			} else {
@@ -250,6 +249,8 @@ func TestCPAMonitorScheduleReportsRealDeadlineAndClearsOnDisable(t *testing.T) {
 	if s.publicCPAMonitorState()["nextCheckAt"].(*time.Time) != nil {
 		t.Fatal("deadline invented before scheduler")
 	}
+	s.poolMonitorGate.Store(&poolMonitorGate{})
+	s.initializePoolMonitor()
 	s.StartMonitor(t.Context())
 	deadline := time.Now().Add(3 * time.Second)
 	for s.publicCPAMonitorState()["nextCheckAt"].(*time.Time) == nil && time.Now().Before(deadline) {
@@ -259,7 +260,7 @@ func TestCPAMonitorScheduleReportsRealDeadlineAndClearsOnDisable(t *testing.T) {
 	if next == nil || time.Until(*next) > 2*time.Minute || calls.Load() != 1 {
 		t.Fatal("scheduler not armed", next, calls.Load())
 	}
-	configureCPAMonitorFixture(t, s, remote.URL, false, nil)
+	savePoolPolicy(t, s, "cpa", false)
 	if s.publicCPAMonitorState()["nextCheckAt"].(*time.Time) != nil {
 		t.Fatal("disabled scheduler retained deadline")
 	}

@@ -22,13 +22,23 @@ const settingsName = "settings.json"
 const questionCount = modelprobe.TotalQuestions
 
 type storedRow struct {
+	Unconfirmed             bool             `json:"-"`
 	SchemaVersion           int              `json:"schemaVersion"`
 	AccountRevision         string           `json:"accountRevision"`
+	ResultRevision          string           `json:"resultRevision,omitempty"`
 	IdentityHash            string           `json:"identityHash,omitempty"`
 	OptionsHash             string           `json:"optionsHash,omitempty"`
 	HTTPObservation         *HTTPObservation `json:"httpObservation,omitempty"`
 	HTTPObservationRevision string           `json:"httpObservationRevision,omitempty"`
 	Snapshot                Snapshot         `json:"snapshot"`
+}
+
+func backfillResultRevision(row *storedRow) {
+	// Older versions also used AccountRevision for a later failed/running
+	// attempt. Only a confirmed success binds LastResult to that revision.
+	if row.Snapshot.LastResult != nil && row.ResultRevision == "" && row.Snapshot.LastAttempt.Status == "success" {
+		row.ResultRevision = row.AccountRevision
+	}
 }
 
 func digest(value string) string {

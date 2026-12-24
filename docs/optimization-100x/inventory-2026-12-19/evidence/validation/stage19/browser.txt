@@ -1,0 +1,239 @@
+=== RUN   TestFrontendAccountPageScopeInBrowser
+--- PASS: TestFrontendAccountPageScopeInBrowser (13.63s)
+=== RUN   TestFrontendCompactAccountPollingInBrowser
+--- PASS: TestFrontendCompactAccountPollingInBrowser (1.30s)
+=== RUN   TestFrontendAccountReturnInBrowser
+=== RUN   TestFrontendAccountReturnInBrowser/320/light
+    frontend_account_return_browser_test.go:74: inventory: virtual_ms=5250 wall_ms=6072
+=== RUN   TestFrontendAccountReturnInBrowser/320/dark
+    frontend_account_return_browser_test.go:74: inventory: virtual_ms=5250 wall_ms=6371
+=== RUN   TestFrontendAccountReturnInBrowser/390/light
+    frontend_account_return_browser_test.go:74: inventory: virtual_ms=5250 wall_ms=6406
+=== RUN   TestFrontendAccountReturnInBrowser/390/dark
+    frontend_account_return_browser_test.go:74: inventory: virtual_ms=5250 wall_ms=6257
+=== RUN   TestFrontendAccountReturnInBrowser/1280/light
+    frontend_account_return_browser_test.go:74: inventory: virtual_ms=5200 wall_ms=6380
+=== RUN   TestFrontendAccountReturnInBrowser/1280/dark
+    frontend_account_return_browser_test.go:74: inventory: virtual_ms=5200 wall_ms=6062
+=== RUN   TestFrontendAccountReturnInBrowser/1440/light
+    frontend_account_return_browser_test.go:74: inventory: virtual_ms=5200 wall_ms=6332
+=== RUN   TestFrontendAccountReturnInBrowser/1440/dark
+    frontend_account_return_browser_test.go:74: inventory: virtual_ms=5200 wall_ms=6201
+--- PASS: TestFrontendAccountReturnInBrowser (51.19s)
+    --- PASS: TestFrontendAccountReturnInBrowser/320/light (6.17s)
+    --- PASS: TestFrontendAccountReturnInBrowser/320/dark (6.47s)
+    --- PASS: TestFrontendAccountReturnInBrowser/390/light (6.51s)
+    --- PASS: TestFrontendAccountReturnInBrowser/390/dark (6.36s)
+    --- PASS: TestFrontendAccountReturnInBrowser/1280/light (6.59s)
+    --- PASS: TestFrontendAccountReturnInBrowser/1280/dark (6.29s)
+    --- PASS: TestFrontendAccountReturnInBrowser/1440/light (6.47s)
+    --- PASS: TestFrontendAccountReturnInBrowser/1440/dark (6.31s)
+=== RUN   TestFrontendAccountVisibilityInBrowser
+=== RUN   TestFrontendAccountVisibilityInBrowser/320/light
+    frontend_account_visibility_browser_test.go:49: inventory: virtual_ms=12750 wall_ms=14130
+=== RUN   TestFrontendAccountVisibilityInBrowser/320/dark
+    frontend_account_visibility_browser_test.go:49: inventory: virtual_ms=12750 wall_ms=14021
+=== RUN   TestFrontendAccountVisibilityInBrowser/390/light
+    frontend_account_visibility_browser_test.go:49: inventory: virtual_ms=12750 wall_ms=14001
+=== RUN   TestFrontendAccountVisibilityInBrowser/390/dark
+    frontend_account_visibility_browser_test.go:49: inventory: virtual_ms=12750 wall_ms=14098
+=== RUN   TestFrontendAccountVisibilityInBrowser/1280/light
+    frontend_account_visibility_browser_test.go:49: inventory: virtual_ms=12625 wall_ms=13932
+=== RUN   TestFrontendAccountVisibilityInBrowser/1280/dark
+    frontend_account_visibility_browser_test.go:49: inventory: virtual_ms=12625 wall_ms=13991
+=== RUN   TestFrontendAccountVisibilityInBrowser/1440/light
+    frontend_account_visibility_browser_test.go:49: inventory: virtual_ms=12625 wall_ms=13893
+=== RUN   TestFrontendAccountVisibilityInBrowser/1440/dark
+    frontend_account_visibility_browser_test.go:49: inventory: virtual_ms=12625 wall_ms=14041
+--- PASS: TestFrontendAccountVisibilityInBrowser (112.92s)
+    --- PASS: TestFrontendAccountVisibilityInBrowser/320/light (14.19s)
+    --- PASS: TestFrontendAccountVisibilityInBrowser/320/dark (14.08s)
+    --- PASS: TestFrontendAccountVisibilityInBrowser/390/light (14.06s)
+    --- PASS: TestFrontendAccountVisibilityInBrowser/390/dark (14.32s)
+    --- PASS: TestFrontendAccountVisibilityInBrowser/1280/light (14.04s)
+    --- PASS: TestFrontendAccountVisibilityInBrowser/1280/dark (14.15s)
+    --- PASS: TestFrontendAccountVisibilityInBrowser/1440/light (13.95s)
+    --- PASS: TestFrontendAccountVisibilityInBrowser/1440/dark (14.10s)
+=== RUN   TestFrontendInventoryBatchReadInBrowser
+    frontend_inventory_batch_read_browser_test.go:7: inventory: virtual_ms=600 wall_ms=1018
+--- PASS: TestFrontendInventoryBatchReadInBrowser (1.06s)
+=== RUN   TestFrontendInventoryInBrowser
+=== RUN   TestFrontendInventoryInBrowser/1440/dark
+    frontend_inventory_browser_test.go:31: inventory: virtual_ms=23375 wall_ms=25359
+=== RUN   TestFrontendInventoryInBrowser/1280/light
+    frontend_inventory_browser_test.go:31: inventory: virtual_ms=23375 wall_ms=25538
+=== RUN   TestFrontendInventoryInBrowser/390/dark
+    frontend_inventory_browser_test.go:31: inventory: virtual_ms=24175 wall_ms=26272
+=== RUN   TestFrontendInventoryInBrowser/320/light
+    frontend_inventory_browser_test.go:31: inventory: virtual_ms=24175 wall_ms=26241
+--- PASS: TestFrontendInventoryInBrowser (103.53s)
+    --- PASS: TestFrontendInventoryInBrowser/1440/dark (25.38s)
+    --- PASS: TestFrontendInventoryInBrowser/1280/light (25.56s)
+    --- PASS: TestFrontendInventoryInBrowser/390/dark (26.30s)
+    --- PASS: TestFrontendInventoryInBrowser/320/light (26.26s)
+=== RUN   TestFrontendInventoryFreshnessInBrowser
+=== RUN   TestFrontendInventoryFreshnessInBrowser/desktop
+    frontend_inventory_freshness_test.go:60: inventory: virtual_ms=675 wall_ms=1142
+=== RUN   TestFrontendInventoryFreshnessInBrowser/narrow
+    frontend_inventory_freshness_test.go:63: inventory: virtual_ms=675 wall_ms=1100
+--- PASS: TestFrontendInventoryFreshnessInBrowser (2.29s)
+    --- PASS: TestFrontendInventoryFreshnessInBrowser/desktop (1.15s)
+    --- PASS: TestFrontendInventoryFreshnessInBrowser/narrow (1.11s)
+=== RUN   TestFrontendInventoryManualProgressInBrowser
+=== RUN   TestFrontendInventoryManualProgressInBrowser/held-post
+    frontend_inventory_manual_progress_browser_test.go:12: inventory: virtual_ms=13300 wall_ms=14635
+=== RUN   TestFrontendInventoryManualProgressInBrowser/lost-response
+    frontend_inventory_manual_progress_browser_test.go:12: inventory: virtual_ms=11150 wall_ms=12373
+--- PASS: TestFrontendInventoryManualProgressInBrowser (27.16s)
+    --- PASS: TestFrontendInventoryManualProgressInBrowser/held-post (14.66s)
+    --- PASS: TestFrontendInventoryManualProgressInBrowser/lost-response (12.49s)
+=== RUN   TestFrontendInventoryPolicyInBrowser
+=== RUN   TestFrontendInventoryPolicyInBrowser/1440/light
+    frontend_inventory_policy_browser_test.go:22: inventory: virtual_ms=3325 wall_ms=4035
+=== RUN   TestFrontendInventoryPolicyInBrowser/1280/white
+    frontend_inventory_policy_browser_test.go:22: inventory: virtual_ms=3325 wall_ms=4046
+=== RUN   TestFrontendInventoryPolicyInBrowser/390/dark
+    frontend_inventory_policy_browser_test.go:22: inventory: virtual_ms=3325 wall_ms=4134
+=== RUN   TestFrontendInventoryPolicyInBrowser/320/light
+    frontend_inventory_policy_browser_test.go:22: inventory: virtual_ms=3325 wall_ms=4120
+=== RUN   TestFrontendInventoryPolicyInBrowser/remote-deletion-reload
+    frontend_inventory_policy_browser_test.go:62: inventory: virtual_ms=275 wall_ms=728
+=== RUN   TestFrontendInventoryPolicyInBrowser/remote-deletion-reload-unreadable-policy
+    frontend_inventory_policy_browser_test.go:62: inventory: virtual_ms=250 wall_ms=691
+=== RUN   TestFrontendInventoryPolicyInBrowser/switch-target-during-inspection
+    frontend_inventory_target_switch_browser_test.go:74: inventory: virtual_ms=200 wall_ms=626
+--- PASS: TestFrontendInventoryPolicyInBrowser (19.24s)
+    --- PASS: TestFrontendInventoryPolicyInBrowser/1440/light (4.06s)
+    --- PASS: TestFrontendInventoryPolicyInBrowser/1280/white (4.29s)
+    --- PASS: TestFrontendInventoryPolicyInBrowser/390/dark (4.27s)
+    --- PASS: TestFrontendInventoryPolicyInBrowser/320/light (4.21s)
+    --- PASS: TestFrontendInventoryPolicyInBrowser/remote-deletion-reload (0.80s)
+    --- PASS: TestFrontendInventoryPolicyInBrowser/remote-deletion-reload-unreadable-policy (0.75s)
+    --- PASS: TestFrontendInventoryPolicyInBrowser/switch-target-during-inspection (0.82s)
+=== RUN   TestFrontendInventoryProtocolInBrowser
+=== RUN   TestFrontendInventoryProtocolInBrowser/execute-review-interruption
+=== RUN   TestFrontendInventoryProtocolInBrowser/execute-review-interruption/cancel
+    frontend_inventory_review_browser_test.go:85: inventory: virtual_ms=1175 wall_ms=1675
+=== RUN   TestFrontendInventoryProtocolInBrowser/execute-review-interruption/switch
+    frontend_inventory_review_browser_test.go:85: inventory: virtual_ms=100 wall_ms=1572
+=== RUN   TestFrontendInventoryProtocolInBrowser/advance-lifecycle
+    frontend_inventory_advance_browser_test.go:438: inventory: virtual_ms=625 wall_ms=1387
+=== RUN   TestFrontendInventoryProtocolInBrowser/sub2-eligible-count
+    frontend_inventory_sub2_count_browser_test.go:89: inventory: virtual_ms=500 wall_ms=1041
+=== RUN   TestFrontendInventoryProtocolInBrowser/sub2-cleanup
+=== RUN   TestFrontendInventoryProtocolInBrowser/sub2-cleanup/confirmed
+    frontend_inventory_sub2_cleanup_browser_test.go:110: inventory: virtual_ms=325 wall_ms=898
+=== RUN   TestFrontendInventoryProtocolInBrowser/sub2-cleanup/response-lost
+    frontend_inventory_sub2_cleanup_browser_test.go:248: inventory: virtual_ms=250 wall_ms=626
+=== RUN   TestFrontendInventoryProtocolInBrowser/automatic-cycle
+    frontend_inventory_automatic_browser_test.go:134: inventory: virtual_ms=200 wall_ms=583
+=== RUN   TestFrontendInventoryProtocolInBrowser/historical-receipt
+=== RUN   TestFrontendInventoryProtocolInBrowser/historical-receipt/listed
+    frontend_inventory_receipt_check_browser_test.go:250: inventory: virtual_ms=225 wall_ms=650
+=== RUN   TestFrontendInventoryProtocolInBrowser/historical-receipt/listing-delayed
+    frontend_inventory_receipt_check_browser_test.go:250: inventory: virtual_ms=225 wall_ms=659
+=== RUN   TestFrontendInventoryProtocolInBrowser/observe-with-removed-receipt
+    frontend_inventory_receipt_check_browser_test.go:358: inventory: virtual_ms=225 wall_ms=655
+=== RUN   TestFrontendInventoryProtocolInBrowser/import-reload
+    frontend_inventory_protocol_browser_test.go:418: inventory: virtual_ms=200 wall_ms=646
+=== RUN   TestFrontendInventoryProtocolInBrowser/import-reload-missing
+    frontend_inventory_protocol_browser_test.go:418: inventory: virtual_ms=275 wall_ms=715
+=== RUN   TestFrontendInventoryProtocolInBrowser/upload-reload
+    frontend_inventory_recovery_browser_test.go:130: inventory: virtual_ms=200 wall_ms=670
+=== RUN   TestFrontendInventoryProtocolInBrowser/interrupted-receipt
+    frontend_inventory_recovery_browser_test.go:130: inventory: virtual_ms=275 wall_ms=732
+=== RUN   TestFrontendInventoryProtocolInBrowser/maintenance-admission
+    frontend_inventory_recovery_browser_test.go:130: inventory: virtual_ms=100 wall_ms=519
+=== RUN   TestFrontendInventoryProtocolInBrowser/saved-quota-unavailable
+    frontend_inventory_recovery_browser_test.go:65: inventory: virtual_ms=150 wall_ms=549
+=== RUN   TestFrontendInventoryProtocolInBrowser/activation-reload
+    frontend_inventory_recovery_browser_test.go:218: inventory: virtual_ms=225 wall_ms=615
+=== RUN   TestFrontendInventoryProtocolInBrowser/management-key-retry
+    frontend_inventory_protocol_browser_test.go:390: inventory: virtual_ms=600 wall_ms=1292
+=== RUN   TestFrontendInventoryProtocolInBrowser/inventory-workflow
+    frontend_inventory_protocol_browser_test.go:268: inventory: virtual_ms=2300 wall_ms=3302
+--- PASS: TestFrontendInventoryProtocolInBrowser (31.18s)
+    --- PASS: TestFrontendInventoryProtocolInBrowser/execute-review-interruption (3.53s)
+        --- PASS: TestFrontendInventoryProtocolInBrowser/execute-review-interruption/cancel (1.80s)
+        --- PASS: TestFrontendInventoryProtocolInBrowser/execute-review-interruption/switch (1.70s)
+    --- PASS: TestFrontendInventoryProtocolInBrowser/advance-lifecycle (2.09s)
+    --- PASS: TestFrontendInventoryProtocolInBrowser/sub2-eligible-count (1.25s)
+    --- PASS: TestFrontendInventoryProtocolInBrowser/sub2-cleanup (1.74s)
+        --- PASS: TestFrontendInventoryProtocolInBrowser/sub2-cleanup/confirmed (1.04s)
+        --- PASS: TestFrontendInventoryProtocolInBrowser/sub2-cleanup/response-lost (0.70s)
+    --- PASS: TestFrontendInventoryProtocolInBrowser/automatic-cycle (0.93s)
+    --- PASS: TestFrontendInventoryProtocolInBrowser/historical-receipt (8.27s)
+        --- PASS: TestFrontendInventoryProtocolInBrowser/historical-receipt/listed (4.26s)
+        --- PASS: TestFrontendInventoryProtocolInBrowser/historical-receipt/listing-delayed (3.98s)
+    --- PASS: TestFrontendInventoryProtocolInBrowser/observe-with-removed-receipt (0.90s)
+    --- PASS: TestFrontendInventoryProtocolInBrowser/import-reload (0.70s)
+    --- PASS: TestFrontendInventoryProtocolInBrowser/import-reload-missing (0.77s)
+    --- PASS: TestFrontendInventoryProtocolInBrowser/upload-reload (0.88s)
+    --- PASS: TestFrontendInventoryProtocolInBrowser/interrupted-receipt (0.86s)
+    --- PASS: TestFrontendInventoryProtocolInBrowser/maintenance-admission (0.65s)
+    --- PASS: TestFrontendInventoryProtocolInBrowser/saved-quota-unavailable (0.68s)
+    --- PASS: TestFrontendInventoryProtocolInBrowser/activation-reload (0.82s)
+    --- PASS: TestFrontendInventoryProtocolInBrowser/management-key-retry (3.73s)
+    --- PASS: TestFrontendInventoryProtocolInBrowser/inventory-workflow (3.39s)
+=== RUN   TestFrontendInventoryRemovalInBrowser
+=== RUN   TestFrontendInventoryRemovalInBrowser/1280/light
+    frontend_inventory_removal_browser_test.go:21: inventory: virtual_ms=875 wall_ms=1342
+=== RUN   TestFrontendInventoryRemovalInBrowser/390/dark
+    frontend_inventory_removal_browser_test.go:21: inventory: virtual_ms=875 wall_ms=1309
+=== RUN   TestFrontendInventoryRemovalInBrowser/reload-committed
+    frontend_inventory_removal_browser_test.go:59: inventory: virtual_ms=150 wall_ms=636
+=== RUN   TestFrontendInventoryRemovalInBrowser/reload-unsubmitted
+    frontend_inventory_removal_browser_test.go:59: inventory: virtual_ms=175 wall_ms=660
+--- PASS: TestFrontendInventoryRemovalInBrowser (4.40s)
+    --- PASS: TestFrontendInventoryRemovalInBrowser/1280/light (1.35s)
+    --- PASS: TestFrontendInventoryRemovalInBrowser/390/dark (1.33s)
+    --- PASS: TestFrontendInventoryRemovalInBrowser/reload-committed (0.81s)
+    --- PASS: TestFrontendInventoryRemovalInBrowser/reload-unsubmitted (0.84s)
+=== RUN   TestFrontendInventoryReimportInBrowser
+    frontend_inventory_removal_browser_test.go:34: inventory: virtual_ms=200 wall_ms=833
+--- PASS: TestFrontendInventoryReimportInBrowser (0.95s)
+=== RUN   TestFrontendJobLogProgressInBrowser
+=== RUN   TestFrontendJobLogProgressInBrowser/1280/light
+=== RUN   TestFrontendJobLogProgressInBrowser/390/light
+=== RUN   TestFrontendJobLogProgressInBrowser/390/dark
+--- PASS: TestFrontendJobLogProgressInBrowser (2.04s)
+    --- PASS: TestFrontendJobLogProgressInBrowser/1280/light (0.64s)
+    --- PASS: TestFrontendJobLogProgressInBrowser/390/light (0.67s)
+    --- PASS: TestFrontendJobLogProgressInBrowser/390/dark (0.71s)
+=== RUN   TestFrontendPrivateInfoAndManualResultInBrowser
+=== RUN   TestFrontendPrivateInfoAndManualResultInBrowser/1280/light
+=== RUN   TestFrontendPrivateInfoAndManualResultInBrowser/390/dark
+--- PASS: TestFrontendPrivateInfoAndManualResultInBrowser (4.82s)
+    --- PASS: TestFrontendPrivateInfoAndManualResultInBrowser/1280/light (2.39s)
+    --- PASS: TestFrontendPrivateInfoAndManualResultInBrowser/390/dark (2.40s)
+=== RUN   TestFrontendProtectedSettingsInBrowser
+=== RUN   TestFrontendProtectedSettingsInBrowser/1440/light
+=== RUN   TestFrontendProtectedSettingsInBrowser/1280/dark
+=== RUN   TestFrontendProtectedSettingsInBrowser/390/light
+=== RUN   TestFrontendProtectedSettingsInBrowser/390/dark
+=== RUN   TestFrontendProtectedSettingsInBrowser/320/light
+--- PASS: TestFrontendProtectedSettingsInBrowser (8.88s)
+    --- PASS: TestFrontendProtectedSettingsInBrowser/1440/light (1.70s)
+    --- PASS: TestFrontendProtectedSettingsInBrowser/1280/dark (1.69s)
+    --- PASS: TestFrontendProtectedSettingsInBrowser/390/light (1.91s)
+    --- PASS: TestFrontendProtectedSettingsInBrowser/390/dark (1.79s)
+    --- PASS: TestFrontendProtectedSettingsInBrowser/320/light (1.76s)
+=== RUN   TestFrontendManualUploadInBrowser
+=== RUN   TestFrontendManualUploadInBrowser/1440x844/light
+=== RUN   TestFrontendManualUploadInBrowser/1140x623/light
+=== RUN   TestFrontendManualUploadInBrowser/1140x623/white
+=== RUN   TestFrontendManualUploadInBrowser/390x844/light
+=== RUN   TestFrontendManualUploadInBrowser/390x844/dark
+=== RUN   TestFrontendManualUploadInBrowser/320x568/dark
+--- PASS: TestFrontendManualUploadInBrowser (3.05s)
+    --- PASS: TestFrontendManualUploadInBrowser/1440x844/light (0.52s)
+    --- PASS: TestFrontendManualUploadInBrowser/1140x623/light (0.50s)
+    --- PASS: TestFrontendManualUploadInBrowser/1140x623/white (0.50s)
+    --- PASS: TestFrontendManualUploadInBrowser/390x844/light (0.50s)
+    --- PASS: TestFrontendManualUploadInBrowser/390x844/dark (0.51s)
+    --- PASS: TestFrontendManualUploadInBrowser/320x568/dark (0.49s)
+=== RUN   TestFrontendInventoryConditionalInBrowser
+    inventory_conditional_test.go:140: inventory: virtual_ms=200 wall_ms=593
+--- PASS: TestFrontendInventoryConditionalInBrowser (0.65s)
+PASS
+ok  	tosub2-go-port/internal/console	388.828s

@@ -29,8 +29,8 @@ func (c *transferPlanCalls) total() int32 {
 
 func transferPlanAccount(method, plan string) map[string]any {
 	clientID := protocol.DefaultCodexClientID
-	if method == "bps" {
-		clientID = protocol.DefaultBPSClientID
+	if method == "foreign" {
+		clientID = "other-client"
 	}
 	return map[string]any{
 		"id": 61, "name": "oauth---transfer@example.test", "platform": "openai", "type": "oauth", "status": "error",
@@ -91,7 +91,7 @@ func assertTransferPaused(t *testing.T, manager *jobs.Manager, job *jobs.Job, ba
 }
 
 func TestManualUploadFreePlanRemainsAvailableWhileAutomaticTransferExcluded(t *testing.T) {
-	for _, method := range []string{"chatgpt", "bps"} {
+	for _, method := range []string{"chatgpt", "foreign"} {
 		t.Run(method, func(t *testing.T) {
 			srv, _ := newMonitorTestServer(t)
 			remote, calls := transferPlanRemote(t)
@@ -102,9 +102,9 @@ func TestManualUploadFreePlanRemainsAvailableWhileAutomaticTransferExcluded(t *t
 				"config":  map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey, "excludedPlanTypes": []string{"free"}},
 				"payload": map[string]any{"accounts": []any{transferPlanAccount(method, "free")}},
 			}, "test")
-			if method == "bps" {
-				if response.Code < 400 || calls.total() != 0 || !strings.Contains(response.Body.String(), "BPS") {
-					t.Fatal("unsafe BPS import reached restricted endpoint", response.Code, response.Body.String())
+			if method == "foreign" {
+				if response.Code < 400 || calls.total() != 0 {
+					t.Fatal("unsafe import reached restricted endpoint", response.Code, response.Body.String())
 				}
 				return
 			}
@@ -119,12 +119,22 @@ func TestManualUploadFreePlanRemainsAvailableWhileAutomaticTransferExcluded(t *t
 }
 
 func TestPausedManualUploadAcknowledgesConfirmedTargetsAndPreservesManualActions(t *testing.T) {
-	for _, method := range []string{"chatgpt", "bps"} {
-		t.Run(method, func(t *testing.T) {
+	for _, scenario := range []string{"chatgpt", "chatgpt-v3", "foreign"} {
+		t.Run(scenario, func(t *testing.T) {
+			method := scenario
+			if scenario == "chatgpt-v3" {
+				method = "chatgpt"
+			}
 			srv, manager := newMonitorTestServer(t)
 			remote, calls := transferPlanRemote(t)
 			backend := sub2api.BackendIdentity(remote.URL)
-			job := transferPlanJob(t, srv, manager, backend, method, "free", "free")
+			if scenario == "chatgpt-v3" {
+				backend = sub2api.RepairBackendIdentity(sub2api.Config{BaseURL: remote.URL, APIKey: fixtureScopedKey})
+			}
+			job := transferPlanJob(t, srv, manager, backend, "chatgpt", "free", "free")
+			if method == "foreign" {
+				writeMonitorOutputFixture(t, srv.cfg.OutputRoot, job.ID, []map[string]any{transferPlanAccount(method, "free")})
+			}
 			cfg := sub2api.Config{BaseURL: remote.URL, APIKey: fixtureScopedKey, ExcludedPlanTypes: []string{"free"}}
 			if err := srv.configureMonitor(cfg, true, false); err != nil {
 				t.Fatal(err)
@@ -141,9 +151,9 @@ func TestPausedManualUploadAcknowledgesConfirmedTargetsAndPreservesManualActions
 			response := frontendRequest(srv, http.MethodPost, "/api/sub2api/upload", map[string]any{
 				"ids": []string{job.ID}, "config": map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey},
 			}, "test")
-			if method == "bps" {
+			if method == "foreign" {
 				if response.Code < 400 || calls.total() != 0 {
-					t.Fatal("restricted import accepted BPS")
+					t.Fatal("restricted import accepted foreign grant")
 				}
 				assertTransferPaused(t, manager, job, backend)
 				return
@@ -157,6 +167,85 @@ func TestPausedManualUploadAcknowledgesConfirmedTargetsAndPreservesManualActions
 			}
 			if count := srv.monitorHooks(cfg).PausedPending(t.Context()); count != 0 || calls.total() != 2 {
 				t.Fatal("confirmed ID still pending", count)
+			}
+		})
+	}
+}
+
+func TestManualRepairRequiresOwnUpdatedReceipt(t *testing.T) {
+	for _, scenario := range []string{"updated", "crossed", "created", "later-failure"} {
+		t.Run(scenario, func(t *testing.T) {
+			srv, manager := newMonitorTestServer(t)
+			var posts atomic.Int32
+			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if serveActiveScopedAccount(w, r, 61) || serveActiveScopedAccount(w, r, 62) {
+					return
+				}
+				var body struct{ Name string }
+				if r.Method != http.MethodPost || r.URL.Path != scopedImportEndpoint || json.NewDecoder(r.Body).Decode(&body) != nil {
+					t.Error("unexpected manual upload request")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				posts.Add(1)
+				switch body.Name {
+				case "transfer@example.test":
+					switch scenario {
+					case "crossed":
+						writeScopedReceipt(w, "updated", 62)
+					case "created":
+						writeScopedReceipt(w, "created", 61)
+					default:
+						writeScopedReceipt(w, "updated", 61)
+					}
+				case "other@example.test":
+					switch scenario {
+					case "crossed":
+						writeScopedReceipt(w, "updated", 61)
+					case "later-failure":
+						w.WriteHeader(http.StatusForbidden)
+					default:
+						writeScopedReceipt(w, "updated", 62)
+					}
+				default:
+					t.Error("unknown grant")
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			}))
+			defer remote.Close()
+			cfg := sub2api.Config{BaseURL: remote.URL, APIKey: fixtureScopedKey}
+			backend := sub2api.RepairBackendIdentity(cfg)
+			job := transferPlanJob(t, srv, manager, backend, "chatgpt", "plus", "plus")
+			if _, err := manager.PauseAutoRepairTransfer(job, "synthetic pause"); err != nil {
+				t.Fatal(err)
+			}
+			other, err := manager.Submit(jobs.Spec{ID: "other-transfer", Email: "other@example.test"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			manager.Cancel(other.ID)
+			account := transferPlanAccount("chatgpt", "plus")
+			creds := account["credentials"].(map[string]any)
+			creds["email"], creds["chatgpt_account_id"] = other.Email, "other-workspace"
+			creds["access_token"], creds["refresh_token"] = "synthetic-other-access", "synthetic-other-refresh"
+			writeMonitorOutputFixture(t, srv.cfg.OutputRoot, other.ID, []map[string]any{account})
+			manager.UpdateResult(other.ID, true, "synthetic grant")
+			manager.Emit(jobs.JobEvent{JobID: other.ID, Status: jobs.StatusSucceeded})
+
+			response := frontendRequest(srv, http.MethodPost, "/api/sub2api/upload", map[string]any{
+				"ids": []string{job.ID, job.ID, other.ID}, "config": map[string]any{"baseUrl": cfg.BaseURL, "adminApiKey": cfg.APIKey},
+			}, "test")
+			want := http.StatusOK
+			if scenario == "later-failure" {
+				want = http.StatusBadGateway
+			}
+			if response.Code != want || posts.Load() != 2 || strings.Contains(response.Body.String(), "@example.test") {
+				t.Fatal("unexpected batch response, disclosure or duplicate write", response.Code, posts.Load())
+			}
+			if scenario != "updated" {
+				assertTransferPaused(t, manager, job, backend)
+			} else if current, _ := manager.Get(job.ID); len(current.AutoRepairPendingAccountIDs) != 0 || current.AutoRepairLastSuccessAt == nil {
+				t.Fatal("the matching update did not settle its repair")
 			}
 		})
 	}
@@ -220,7 +309,7 @@ func TestManualUploadDoesNotClearUnconfirmedOrUnrelatedPausedTransfers(t *testin
 				t.Fatal(err)
 			}
 			if scenario == "no-confirmed-ids" {
-				if err := srv.finishManualRepairTransfers([]*jobs.Job{paused}, map[string]any{"ok": true, "success": float64(1), "updated": float64(1)}); err != nil {
+				if err := srv.finishManualRepairTransfers([]*jobs.Job{paused}, nil); err != nil {
 					t.Fatal(err)
 				}
 				current := assertTransferPaused(t, manager, job, backend)

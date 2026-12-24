@@ -1,0 +1,147 @@
+package console
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strconv"
+	"testing"
+	"time"
+
+	"tosub2-go-port/internal/credentials"
+	"tosub2-go-port/internal/inventory"
+	remote "tosub2-go-port/internal/inventoryremote"
+	"tosub2-go-port/internal/replenish"
+	"tosub2-go-port/internal/sub2api"
+)
+
+type auditPollingRemote struct {
+	auditHTTPRemote
+	list remote.Observation
+}
+
+func (a *auditPollingRemote) Observe(ctx context.Context) (remote.Observation, error) {
+	a.observes.Add(1)
+	return a.list, ctx.Err()
+}
+
+// One complete observation, then regular local status GETs. The same decoded
+// result has to be available on the client after every call. No clock is faked
+// and no change can be inferred from the interval between two requests.
+func TestAuditPolling(t *testing.T) {
+	n := auditSize(t)
+	ctx := t.Context()
+	if n > 100000 {
+		t.Fatal("adapter ceiling")
+	}
+	s := localReadConsole(t, 0, 0)
+	if err := s.replenish.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	p, err := credentials.NewMemoryStateProtector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := s.cfg.OutputRoot
+	s.inventory = inventory.New(root, p)
+	stamp := time.Now().UTC().Truncate(time.Second).Add(-time.Second)
+	a := &auditPollingRemote{list: remote.Observation{ObservedAt: stamp, Complete: true, IdentitiesRedacted: true, Records: make([]remote.Record, n)}}
+	active := true
+	for i := range a.list.Records {
+		rid := strconv.Itoa(i + 1)
+		a.list.Records[i] = remote.Record{RemoteID: rid, ObservedAt: stamp, InScope: true, State: remote.Unknown, Reason: "scoped_grant_redacted", Source: "sub2_scoped_account",
+			Short: remote.Window{Status: "unknown", Source: "sub2_scoped_account"}, Week: remote.Window{Status: "unknown", Source: "sub2_scoped_account"},
+			Account: &remote.AccountSettings{Name: "person-" + rid, Email: "person-" + rid + "@example.invalid", Status: "active", Schedulable: &active, GroupIDs: []int64{7}}}
+	}
+	const rev = "beef0000ab12"
+	const target = "sub2api"
+	s.replenish, err = replenish.New(root, s.inventory, replenish.Dependencies{Origin: "https://audit.invalid", Connection: func(t string) replenish.Connection {
+		if t != target {
+			return replenish.Connection{}
+		}
+		return replenish.Connection{Configured: true, BaseURL: "https://audit.invalid", Revision: rev, Version: replenish.Version(rev), Adapter: a, Sub2APIUpload: &sub2api.UploadOptions{GroupIDs: []int{7}}}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	observe := func(id string) {
+		r, err := s.replenish.Act(ctx, target, "observe", id, 0, rev)
+		if err != nil || r.Observation == nil || r.Observation.ObservedRecords == nil || *r.Observation.ObservedRecords != n || !r.Observation.Complete || r.Dispatched != 0 {
+			t.Fatalf("observation %s: %v", r.Code, err)
+		}
+	}
+	observe("fixture-observe-1")
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+	client := srv.Client()
+	projected := os.Getenv("AUDIT_BATCH_READ") == "1"
+	var view replenish.Status
+	var validator string
+	var count304, requests int
+	read := func(stable bool) int64 {
+		req, err := http.NewRequestWithContext(ctx, "GET", srv.URL+"/api/inventory/targets/"+target, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Origin", srv.URL)
+		req.Header.Set("X-Console-Token", "synthetic-token")
+		if projected {
+			req.Header.Set("X-Inventory-Validate", "1")
+			if stable && validator != "" {
+				req.Header.Set("If-None-Match", validator)
+			}
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(resp.Body)
+		if resp.Body.Close() != nil || err != nil || resp.Header.Get("Cache-Control") != "no-store" {
+			t.Fatal("response boundary")
+		}
+		requests++
+		if resp.StatusCode == http.StatusNotModified {
+			if !stable || !projected || validator == "" || resp.Header.Get("ETag") != validator || len(data) != 0 {
+				t.Fatal("unverified 304")
+			}
+			count304++
+		} else {
+			view = replenish.Status{}
+			if resp.StatusCode != 200 || json.Unmarshal(data, &view) != nil {
+				t.Fatal("invalid status", resp.StatusCode)
+			}
+			validator = resp.Header.Get("ETag")
+			if projected && validator == "" {
+				t.Fatal("missing resource tag")
+			}
+		}
+		v := view.Observation
+		if view.Running || view.Connection.Revision != rev || v == nil || !v.Complete || !v.At.Equal(a.list.ObservedAt) || v.ObservedRecords == nil || *v.ObservedRecords != n || v.EligibleRecords == nil || *v.EligibleRecords != n || len(v.Records) != n || v.Records[n/2].Account.Name != a.list.Records[n/2].Account.Name || v.Records[n-1].RemoteID != strconv.Itoa(n) {
+			t.Fatal("stale, truncated or changed client state")
+		}
+		return int64(len(data))
+	}
+	first := read(false)
+	auditMeasure(t, "poll.open", n, func(int) int64 { return read(false) })
+	auditMeasure(t, "poll.stable", n, func(int) int64 { return read(true) })
+	if projected && auditWant("poll.stable") && count304 != auditSamples(t) {
+		t.Fatal("stable status changed unexpectedly")
+	}
+	if a.observes.Load() != 1 || a.forbidden.Load() != 0 {
+		t.Fatal("polling made remote requests")
+	}
+	// A replacement at the same second and with the same length must update the
+	// client. Ordinary GETs still return the complete resource without a tag.
+	a.list.Records[n/2].Account.Name = "update-" + strconv.Itoa(n/2+1)
+	observe("fixture-observe-2")
+	changed := read(true)
+	if changed == 0 || a.observes.Load() != 2 || a.forbidden.Load() != 0 {
+		t.Fatal("replacement was concealed")
+	}
+	data, _ := json.Marshal(map[string]any{"initial": first, "changed": changed, "status304": count304, "requests": requests, "observations": a.observes.Load()})
+	fmt.Println("AUDITHTTP", string(data))
+}

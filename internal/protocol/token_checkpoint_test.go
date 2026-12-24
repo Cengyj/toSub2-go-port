@@ -51,7 +51,7 @@ func TestIssuedGrantRejectsOldProgressAndAccountMismatch(t *testing.T) {
 	if _, err := FinalizeSavedOAuthGrant(t.Context(), grant, FlowOptions{Email: "another@example.test"}); err == nil {
 		t.Fatal("account mismatch accepted")
 	}
-	if _, err := FinalizeSavedOAuthGrant(t.Context(), grant, FlowOptions{Email: grant.Email, AuthorizationMethod: "bps"}); err == nil {
+	if _, err := FinalizeSavedOAuthGrant(t.Context(), grant, FlowOptions{Email: grant.Email, AuthorizationMethod: "unsupported"}); err == nil {
 		t.Fatal("client mismatch accepted")
 	}
 	path := filepath.Join(t.TempDir(), "grant.json")

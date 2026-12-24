@@ -16,7 +16,7 @@ func TestAuthorizationMethodPersistsAndAutomaticRepairRetainsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := NewManager(context.Background(), 1, st, nil)
-	job, err := m.Submit(Spec{Email: "bps@example.test", ImportOnly: true, Input: map[string]any{"authorizationMethod": "bps"}})
+	job, err := m.Submit(Spec{Email: "test@example.test", ImportOnly: true, Input: map[string]any{"authorizationMethod": "chatgpt"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,16 +25,16 @@ func TestAuthorizationMethodPersistsAndAutomaticRepairRetainsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	restored, _ := m.Get(job.ID)
-	if restored.AuthorizationMethod != "bps" {
+	if restored.AuthorizationMethod != "chatgpt" {
 		t.Fatal("restart lost authorization method")
 	}
 	queued, err := m.QueueAutoRepair(job.ID, []int{42}, "https://sub2.example.test")
-	if err != nil || queued.AuthorizationMethod != "bps" {
+	if err != nil || queued.AuthorizationMethod != "chatgpt" {
 		t.Fatal("monitor changed authorization method", err)
 	}
 	m.Cancel(job.ID)
 	retried, err := m.RetryWithValues(job.ID, nil)
-	if err != nil || retried.AuthorizationMethod != "bps" {
+	if err != nil || retried.AuthorizationMethod != "chatgpt" {
 		t.Fatal("retry changed authorization method", err)
 	}
 }
@@ -44,24 +44,15 @@ func TestDiscoveredAuthorizationMethodUsesGrantIdentity(t *testing.T) {
 		name               string
 		credentials, extra map[string]any
 		checkpoint         map[string]any
-		persisted          string
 		want               string
-		wantError          bool
 	}{
-		{name: "bps-credentials", credentials: map[string]any{"client_id": protocol.DefaultBPSClientID}, want: "bps"},
-		{name: "bps-extra-compatibility", extra: map[string]any{"client_id": protocol.DefaultBPSClientID}, want: "bps"},
 		{name: "chatgpt-client", credentials: map[string]any{"client_id": protocol.DefaultCodexClientID}, want: "chatgpt"},
 		{name: "old-no-client", want: "chatgpt"},
-		{name: "conflicting-clients", credentials: map[string]any{"client_id": protocol.DefaultBPSClientID}, extra: map[string]any{"client_id": protocol.DefaultCodexClientID}, wantError: true},
-		{name: "custom-chatgpt-client", credentials: map[string]any{"client_id": "custom-cli-client"}, want: "chatgpt"},
-		{name: "custom-chatgpt-client-extra", extra: map[string]any{"client_id": "custom-cli-client"}, want: "chatgpt"},
-		{name: "conflicting-custom-clients", credentials: map[string]any{"client_id": "custom-cli-client"}, extra: map[string]any{"client_id": "other-custom-client"}, wantError: true},
+		{name: "conflicting-clients", credentials: map[string]any{"client_id": "unrecognized-client"}, extra: map[string]any{"client_id": protocol.DefaultCodexClientID}, want: "unsupported"},
+		{name: "custom-chatgpt-client", credentials: map[string]any{"client_id": "custom-cli-client"}, want: "unsupported"},
+		{name: "custom-chatgpt-client-extra", extra: map[string]any{"client_id": "custom-cli-client"}, want: "unsupported"},
+		{name: "conflicting-custom-clients", credentials: map[string]any{"client_id": "custom-cli-client"}, extra: map[string]any{"client_id": "other-custom-client"}, want: "unsupported"},
 		{name: "custom-chatgpt-checkpoint", checkpoint: map[string]any{"oauth": map[string]any{"clientId": "custom-cli-client"}}, want: "chatgpt"},
-		{name: "custom-client-cannot-claim-bps", checkpoint: map[string]any{"authorization_method": "bps", "oauth": map[string]any{"clientId": "custom-cli-client"}}, wantError: true},
-		{name: "bps-checkpoint", checkpoint: map[string]any{"authorization_method": "bps", "oauth": map[string]any{"clientId": protocol.DefaultBPSClientID}}, want: "bps"},
-		{name: "bps-checkpoint-client-only", checkpoint: map[string]any{"oauth": map[string]any{"clientId": protocol.DefaultBPSClientID}}, want: "bps"},
-		{name: "conflicting-checkpoint", checkpoint: map[string]any{"authorization_method": "chatgpt", "oauth": map[string]any{"clientId": protocol.DefaultBPSClientID}}, wantError: true},
-		{name: "explicit-selection-with-old-export", credentials: map[string]any{"client_id": protocol.DefaultCodexClientID}, persisted: "bps", want: "bps"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -73,13 +64,10 @@ func TestDiscoveredAuthorizationMethodUsesGrantIdentity(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if tc.persisted != "" {
-				write("job-meta.json", map[string]any{"email": "imported@example.test", "authorization_method": tc.persisted})
-			}
 			artifactName := "sub2api-import-oauth.json"
 			if tc.checkpoint != nil {
 				artifactName = "login-checkpoint.json"
-				tc.checkpoint["version"], tc.checkpoint["email"], tc.checkpoint["stage"] = 1, "imported@example.test", "bps_continue"
+				tc.checkpoint["version"], tc.checkpoint["email"], tc.checkpoint["stage"] = 1, "imported@example.test", "oauth_continue"
 				write("login-checkpoint.json", tc.checkpoint)
 			} else {
 				if tc.credentials == nil {
@@ -100,21 +88,12 @@ func TestDiscoveredAuthorizationMethodUsesGrantIdentity(t *testing.T) {
 				}
 				return
 			}
-			if (err != nil) != tc.wantError {
-				t.Fatalf("discovery error=%v, wantError=%t", err, tc.wantError)
-			}
-			if tc.wantError {
-				if _, exists := m.Get("imported"); exists {
-					t.Fatal("conflicting grant was imported as a default provider")
-				}
-				return
+			if err != nil {
+				t.Fatal(err)
 			}
 			job, exists := m.Get("imported")
 			if !exists || job.AuthorizationMethod != tc.want {
 				t.Fatalf("discovered method: %+v", job)
-			}
-			if tc.checkpoint != nil && job.Status != "resume_available" {
-				t.Fatal("checkpoint no longer resumable")
 			}
 			restored := NewManager(ctx, 1, st, nil)
 			if err := restored.Restore(ctx); err != nil {
@@ -130,28 +109,6 @@ func TestDiscoveredAuthorizationMethodUsesGrantIdentity(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestAuthorizationMethodSwitchStartsNewLoginAndProtectsResume(t *testing.T) {
-	m := NewManager(context.Background(), 1, nil, nil)
-	job, err := m.Submit(Spec{Email: "switch@example.test", ImportOnly: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if job.AuthorizationMethod != "chatgpt" {
-		t.Fatal("default no longer uses ChatGPT")
-	}
-	queued, err := m.QueueOperation(job.ID, "regenerate", map[string]any{"authorizationMethod": "bps"})
-	if err != nil || queued.Operation != "relogin" || queued.AuthorizationMethod != "bps" {
-		t.Fatal("provider switch reused old refresh grant", err)
-	}
-	m.Cancel(job.ID)
-	m.Emit(JobEvent{JobID: job.ID, Status: "resume_available"})
-	continued, err := m.RetryWithValues(job.ID, map[string]any{"authorizationMethod": "chatgpt", "password": "new-explicit-password"})
-	if err != nil || continued.Operation != "relogin" || continued.AuthorizationMethod != "chatgpt" {
-		t.Fatal("historical resume status blocked an independent provider choice", err)
-	}
-
 }
 
 func TestInvalidAuthorizationMethodCannotEnterManager(t *testing.T) {
@@ -181,7 +138,7 @@ func TestInvalidAuthorizationMethodCannotEnterManager(t *testing.T) {
 	}
 }
 
-func TestRetryDifferentAuthorizationMethodDoesNotReuseOldCheckpoint(t *testing.T) {
+func TestRetryDoesNotReuseOldCheckpoint(t *testing.T) {
 	for _, status := range []string{StatusFailed, StatusCanceled} {
 		for _, security := range []bool{false, true} {
 			t.Run(string(status)+map[bool]string{false: "", true: "-security-check"}[security], func(t *testing.T) {
@@ -200,9 +157,9 @@ func TestRetryDifferentAuthorizationMethodDoesNotReuseOldCheckpoint(t *testing.T
 				if err := artifacts.WriteJSON(ctx, "login-checkpoint.json", map[string]any{"version": 1, "email": job.Email, "authorization_method": "chatgpt", "stage": "oauth_continue"}); err != nil {
 					t.Fatal(err)
 				}
-				queued, err := m.RetryWithValues(job.ID, map[string]any{"authorizationMethod": "bps"})
-				if err != nil || queued.Operation != "relogin" || queued.AuthorizationMethod != "bps" {
-					t.Fatalf("provider switch reused old checkpoint: job=%+v err=%v", queued, err)
+				queued, err := m.RetryWithValues(job.ID, map[string]any{"authorizationMethod": "chatgpt"})
+				if err != nil || queued.Operation != "full" || queued.AuthorizationMethod != "chatgpt" {
+					t.Fatalf("retry reused old checkpoint: job=%+v err=%v", queued, err)
 				}
 				if queued.LastOperationType != "initial_authorization" {
 					t.Fatal("first authorization lost its operation label")

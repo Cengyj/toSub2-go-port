@@ -1,0 +1,321 @@
+package inventory
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"tosub2-go-port/internal/privatefile"
+	"tosub2-go-port/internal/protocol"
+)
+
+const auditReadInstance = "https://audit.invalid"
+
+// Build real public JSON projections only. The synthetic rows contain no private
+// grants. Creation cost is outside the query measurement. Timestamp ties and
+// hashed IDs deliberately decouple directory order from page order.
+func auditReadRecord(k int) record {
+	at := time.Unix(1700000000+int64(k/7), 0).UTC()
+	email := fmt.Sprintf("Row-%08d@Example.invalid", k)
+	user := fmt.Sprintf("member-%08d", k)
+	workspace := fmt.Sprintf("workspace-%04d", k%997)
+	id := IdentityID(protocol.DefaultCodexClientID, user, workspace, email)
+	i := Item{
+		ID: id, Email: email, UserID: user, Workspace: workspace, ClientID: protocol.DefaultCodexClientID,
+		Generation: 1, ImportedAt: at, EnabledAt: at, State: "available", Code: "SAVED_AVAILABLE",
+		Source: []string{"cpa", "sub2api"}[k%2], BatchID: fmt.Sprintf("batch-%02d", k%7),
+		Compatible: []string{"cpa", "sub2api"}, ItemIndex: k % 100, Plan: "plus",
+	}
+	i.History = []Event{
+		{At: at, State: "save_pending", Code: "IMPORT_RESERVED", BatchID: i.BatchID, ItemIndex: i.ItemIndex, Generation: 1},
+		i.event(at, i.State, i.Code),
+	}
+	schema := 1
+	switch k % 10 {
+	case 0:
+		schema = 3
+		i.RemovalRequestedAt = at.Add(time.Second)
+		i.RemovedAt = at.Add(2 * time.Second)
+		i.Code = "LOCAL_REMOVED"
+		i.History = append(i.History, i.event(i.RemovalRequestedAt, i.State, "LOCAL_REMOVAL_PENDING"), i.event(i.RemovedAt, i.State, i.Code))
+	case 1:
+		i.State, i.Code = "paused", "PAUSED_BY_USER"
+		i.History = append(i.History, i.event(at.Add(time.Second), i.State, i.Code))
+	case 2, 3:
+		i.Target, i.Instance = i.Source, auditReadInstance
+		i.OperationID, i.ConfigVersion, i.PolicyVersion = fmt.Sprintf("upload-%08d", k), 1, 1
+		i.LastClaimAt = at.Add(time.Second)
+		i.History = append(i.History, i.event(i.LastClaimAt, "claimed", "CLAIMED"))
+		i.Binding, i.Digest = fmt.Sprintf("binding-%08d", k), hashParts("digest", id)
+		i.History = append(i.History, i.event(at.Add(2*time.Second), "dispatching", "upload_intent"))
+		i.State, i.Code, i.RemoteID = "accepted", "remote_accepted", fmt.Sprintf("remote-%08d", k)
+		i.UploadedAt, i.UploadTimeSource = at.Add(3*time.Second), "receipt"
+		event := i.event(i.UploadedAt, i.State, i.Code)
+		event.UploadedAt, event.UploadTimeSource = i.UploadedAt, i.UploadTimeSource
+		i.History = append(i.History, event)
+	}
+	i.Revision = int64(len(i.History))
+	return record{Schema: schema, Item: i, Fingerprint: hashParts("fingerprint", id), MaterialOp: "fixture"}
+}
+
+func TestAuditRead(t *testing.T) {
+	n := auditSize(t)
+	if n < 100 {
+		t.Fatal("read fixture requires at least 100 records")
+	}
+	ctx := t.Context()
+	root := t.TempDir()
+	r := NewMetadata(root)
+	if err := os.MkdirAll(filepath.Dir(r.itemPath("x")), 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Independent expected order uses the source row number, not the production
+	// list comparator or its output. No copy of the full journal is retained.
+	type key struct {
+		ordinal int
+		id      string
+	}
+	visible := make([]key, 0, n)
+	counts := map[string]int{}
+	var low, high string
+	for k := range n {
+		rec := auditReadRecord(k)
+		row := &rec.Item
+		if low == "" || row.ID < low {
+			low = row.ID
+		}
+		if row.ID > high {
+			high = row.ID
+		}
+		if k%10 != 0 {
+			visible = append(visible, key{k, row.ID})
+			counts[row.State]++
+		}
+		data, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS == "windows" {
+			err = privatefile.Write(ctx, r.itemPath(row.ID), data)
+		} else {
+			err = os.WriteFile(r.itemPath(row.ID), data, 0600)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	slices.SortFunc(visible, func(a, b key) int {
+		if a.ordinal/7 != b.ordinal/7 {
+			return b.ordinal/7 - a.ordinal/7
+		}
+		return strings.Compare(a.id, b.id)
+	})
+	var multi []key
+	for _, v := range visible {
+		k := v.ordinal
+		if k%10 >= 4 && k%2 == 1 && k%7 == 3 {
+			multi = append(multi, v)
+		}
+	}
+	if len(multi) == 0 {
+		t.Fatal("empty multi-filter fixture")
+	}
+	detail := auditReadRecord(2).Item
+	const size = 25
+	type readCase struct {
+		name string
+		q    Query
+		want []key
+	}
+	cases := []readCase{
+		{"read.first", Query{}, visible},
+		{"read.last", Query{Page: (len(visible) + size - 1) / size}, visible},
+		{"read.exact", Query{Search: strings.ToUpper(detail.Email)}, []key{{2, detail.ID}}},
+		{"read.broad", Query{Search: " @EXAMPLE.INVALID "}, visible},
+		{"read.multi", Query{Search: "rOw-", State: "available", Source: "sub2api", BatchID: "batch-03"}, multi},
+		{"read.cross", Query{Search: "example.invalid " + detail.ID[:16]}, []key{{2, detail.ID}}},
+	}
+	validPage := func(p Page, section readCase) bool {
+		page := max(section.q.Page, 1)
+		start := (page - 1) * size
+		want := section.want[start:min(start+size, len(section.want))]
+		if p.Page != page || p.PageSize != size || p.Total != len(section.want) || len(p.Items) != len(want) || !maps.Equal(p.Counts, counts) {
+			return false
+		}
+		for j, v := range want {
+			item := &p.Items[j]
+			if item.ID != v.id || item.History != nil || !item.Actions.Download || !item.RemovedAt.IsZero() {
+				return false
+			}
+		}
+		return true
+	}
+	checkPage := func(repo *Repository, section readCase) bool {
+		p, err := repo.List(ctx, section.q)
+		return err == nil && validPage(p, section)
+	}
+	checkDetail := func() bool {
+		i, err := r.Get(ctx, detail.ID)
+		return err == nil && i.ID == detail.ID && i.RemoteID == detail.RemoteID && i.Actions.RepeatUpload && i.Revision == detail.Revision && len(i.History) == len(detail.History)
+	}
+	measure := func(name string, f func(i int) bool) {
+		if !auditWant(name) {
+			return
+		}
+		auditMeasure(t, name, n, func(i int) int64 {
+			if !f(i) {
+				t.Fatalf("%s sample %d: result/ordering/integrity mismatch", name, i)
+			}
+			return 0
+		})
+	}
+	// Cold starts rebuild the repository, without pretending to clear OS pages.
+	measure("read.cold", func(int) bool { return checkPage(NewMetadata(root), cases[0]) })
+	warm := false
+	for _, name := range []string{"read.first", "read.last", "read.exact", "read.broad", "read.multi", "read.cross", "read.get", "read.snapshot", "read.owned", "read.mixed", "read.concurrent", "read.interleaved", "read.changed"} {
+		if auditWant(name) {
+			warm = true
+			break
+		}
+	}
+	if !warm {
+		return
+	}
+	if !checkPage(r, cases[0]) || !checkDetail() {
+		t.Fatal("warm-up mismatch")
+	}
+	for _, section := range cases {
+		measure(section.name, func(int) bool { return checkPage(r, section) })
+	}
+	measure("read.get", func(int) bool { return checkDetail() })
+	measure("read.snapshot", func(int) bool {
+		rows, err := r.Snapshot(ctx)
+		return err == nil && len(rows) == n && rows[0].ID == low && rows[n-1].ID == high && len(rows[n/2].History) >= 2
+	})
+	measure("read.owned", func(int) bool {
+		// Absent remote ID requires the whole public ownership check.
+		owned, err := r.Owned(ctx, "absent@example.invalid", "cpa", auditReadInstance, "absent.json")
+		return err == nil && !owned
+	})
+	measure("read.mixed", func(i int) bool {
+		// Exactly one request per sample, cycling between four pages and a detail.
+		if i%5 == 4 {
+			return checkDetail()
+		}
+		return checkPage(r, cases[i%5])
+	})
+	measure("read.concurrent", func(int) bool {
+		// One sample is the completion of four requests sharing one repository.
+		var ok [4]bool
+		var wg sync.WaitGroup
+		for j := range ok {
+			wg.Go(func() {
+				if j == 3 {
+					ok[j] = checkDetail()
+				} else {
+					ok[j] = checkPage(r, cases[j])
+				}
+			})
+		}
+		wg.Wait()
+		return ok[0] && ok[1] && ok[2] && ok[3]
+	})
+	// One writer races three full list requests. Each individual response
+	// must describe one side of the atomic replacement, including counts,
+	// revision, state, order and details. No snapshot across requests is
+	// assumed. The final read admitted after all four must see the new row.
+	if auditWant("read.interleaved") {
+		pos := slices.IndexFunc(visible[:size], func(v key) bool { return v.ordinal%10 >= 4 })
+		if pos < 0 {
+			t.Fatal("no replaceable fixture")
+		}
+		rec := auditReadRecord(visible[pos].ordinal)
+		queries := [3]readCase{cases[0], cases[1], {"selected", Query{Search: rec.Item.Email}, visible[pos : pos+1]}}
+		measure("read.interleaved", func(i int) bool {
+			before := rec.Item
+			state, code := "paused", "PAUSED_BY_USER"
+			if before.State == "paused" {
+				state, code = "available", "ENABLED_BY_USER"
+			}
+			var got [3]Page
+			var readErr [3]error
+			var next Item
+			var writeErr error
+			admit := make(chan struct{})
+			var wg sync.WaitGroup
+			for j := range queries {
+				wg.Go(func() { <-admit; got[j], readErr[j] = r.List(ctx, queries[j].q) })
+			}
+			wg.Go(func() { <-admit; next, writeErr = r.save(ctx, rec, state, code) })
+			close(admit)
+			wg.Wait()
+			if writeErr != nil || next.ID != before.ID || next.Revision != before.Revision+1 || next.State != state {
+				return false
+			}
+			old := counts
+			updated := maps.Clone(old)
+			updated[before.State]--
+			updated[next.State]++
+			for j, page := range got {
+				wanted := before
+				counts = old
+				if maps.Equal(page.Counts, updated) {
+					wanted, counts = next, updated
+				}
+				if readErr[j] != nil || !validPage(page, queries[j]) {
+					return false
+				}
+				if j == 1 {
+					continue
+				} // last page never contains the modified first-page row
+				row := page.Items[0]
+				if j == 0 {
+					row = page.Items[pos]
+				}
+				if row.ID != wanted.ID || row.Revision != wanted.Revision || row.State != wanted.State || row.Code != wanted.Code {
+					return false
+				}
+			}
+			counts = updated
+			rec.Item = next
+			fresh, err := r.Get(ctx, next.ID)
+			if err != nil || fresh.Revision != next.Revision || fresh.State != state || len(fresh.History) != len(next.History) {
+				return false
+			}
+			page, err := r.List(ctx, Query{})
+			return err == nil && validPage(page, cases[0]) && page.Items[pos].Revision == next.Revision && page.Items[pos].State == state
+		})
+	}
+	// Last scenario changes one visible row. Include the real atomic write,
+	// fsync and directory sync. No activation API, vault or remote I/O.
+	if auditWant("read.changed") {
+		pos := slices.IndexFunc(visible[:size], func(v key) bool { return v.ordinal%10 >= 4 })
+		if pos < 0 {
+			t.Fatal("missing mutable fixture")
+		}
+		rec := auditReadRecord(visible[pos].ordinal)
+		measure("read.changed", func(i int) bool {
+			state, code := "paused", "PAUSED_BY_USER"
+			if i%2 == 1 {
+				state, code = "available", "ENABLED_BY_USER"
+			}
+			counts[rec.Item.State]--
+			counts[state]++
+			next, err := r.save(ctx, rec, state, code)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec.Item = next
+			p, err := r.List(ctx, Query{})
+			return err == nil && validPage(p, cases[0]) && p.Items[pos].State == state && p.Items[pos].Revision == next.Revision
+		})
+	}
+}

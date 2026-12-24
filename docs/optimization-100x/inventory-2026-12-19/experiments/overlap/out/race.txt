@@ -1,0 +1,11 @@
+--- PASS: TestDarwinMalformedBulkRecord (0.00s)
+--- PASS: TestDarwinVersionRejectsCoarseTime (0.00s)
+--- PASS: TestDarwinBulkWalkCancellationAndErrors (0.00s)
+--- PASS: TestOverlapTrial (0.07s)
+ok  	tosub2-go-port/internal/privatefile	1.358s
+--- PASS: TestDirectoryItemNeedsMatchingPrivateFile (0.02s)
+--- PASS: TestAuditRead (0.46s)
+ok  	tosub2-go-port/internal/inventory	1.850s
+--- PASS: TestRunHistoryDarwinFileVersions (0.00s)
+--- PASS: TestAuditHistory (0.33s)
+ok  	tosub2-go-port/internal/replenish	1.755s

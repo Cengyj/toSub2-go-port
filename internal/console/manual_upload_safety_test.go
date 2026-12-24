@@ -114,7 +114,7 @@ func TestManualSub2APIUploadKeepsProgressWhenLaterGrantChanges(t *testing.T) {
 		}
 		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/admin/accounts/1/clear-error" {
 			clears.Add(1)
-			_, _ = w.Write([]byte(`{"code":0,"data":{"id":1,"status":"active"}}`))
+			_, _ = w.Write([]byte(`{"code":0,"data":{"id":1,"status":"active","schedulable":false}}`))
 			return
 		}
 		if r.Method != http.MethodPost || r.URL.Path != scopedImportEndpoint {
@@ -133,14 +133,19 @@ func TestManualSub2APIUploadKeepsProgressWhenLaterGrantChanges(t *testing.T) {
 	var receipt struct {
 		Outcome string `json:"outcome"`
 		Result  struct {
-			Updated      int `json:"updated"`
-			Restored     int `json:"restored"`
-			Success      int `json:"success"`
-			NotAttempted int `json:"not_attempted"`
+			Updated       int `json:"updated"`
+			Restored      int `json:"restored"`
+			SchedulingOff int `json:"scheduling_off"`
+			SchedulingOn  int `json:"scheduling_on"`
+			Success       int `json:"success"`
+			NotAttempted  int `json:"not_attempted"`
 		} `json:"result"`
 	}
 	if json.Unmarshal(w.Body.Bytes(), &receipt) != nil || w.Code != http.StatusBadGateway || writes.Load() != 1 || clears.Load() != 1 || receipt.Outcome != "partial" || receipt.Result.Updated != 1 || receipt.Result.Restored != 1 || receipt.Result.Success != 1 || receipt.Result.NotAttempted != 1 {
 		t.Fatalf("later block lost known progress: status=%d writes=%d receipt=%s", w.Code, writes.Load(), w.Body.String())
+	}
+	if receipt.Result.SchedulingOff != 1 || receipt.Result.SchedulingOn != 0 {
+		t.Fatal("partial result lost the final switch value or reused its pre-clear setting")
 	}
 }
 

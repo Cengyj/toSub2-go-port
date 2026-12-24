@@ -1,0 +1,11 @@
+suite,package,test,top_pass,top_fail,top_skip,sub_pass,sub_fail,sub_skip,pkg_pass,pkg_fail,pkg_skip
+close-current,*,*,9,0,0,4,0,0,2,0,0
+close-current,internal/console,TestCPAMonitorSchedulerAndExplicitCheckStopOnClose,1,0,0,2,0,0,0,0,0
+close-current,internal/console,TestConsoleCloseCancelsOtherWorkersBeforeWaitingForTrash,1,0,0,0,0,0,0,0,0
+close-current,internal/console,TestConsoleCloseFencesLocalDiscoveryBeforeWaitingForWorkers,1,0,0,0,0,0,0,0,0
+close-current,internal/console,TestConsoleClosePreservesEveryIncompleteComponent,1,0,0,0,0,0,0,0,0
+close-current,internal/console,TestConsoleClosePreventsMonitorRestart,1,0,0,0,0,0,0,0,0
+close-current,internal/console,TestConsoleCloseRetainsMonitorOwnershipAfterTimeout,1,0,0,0,0,0,0,0,0
+close-current,internal/console,TestMaintenanceHTTPClosesAdmissionAndDrainsExistingPrompt,1,0,0,0,0,0,0,0,0
+close-current,internal/maintenance,TestMaintenanceCloseIsTerminalAndDoesNotRewriteMode,1,0,0,2,0,0,0,0,0
+close-current,internal/maintenance,TestMaintenanceCloseOwnsExactlyOneRelease,1,0,0,0,0,0,0,0,0

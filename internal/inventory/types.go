@@ -1,4 +1,4 @@
-// Package inventory owns imported, explicitly activated OAuth grants and their
+// Package inventory owns imported OAuth grants, their automatic-queue selection and
 // local operation journal. It has no login, refresh or management HTTP client.
 package inventory
 
@@ -64,45 +64,50 @@ type LocalActions struct {
 }
 
 type Item struct {
-	Actions              LocalActions    `json:"actions,omitzero"`
-	ID                   string          `json:"id"`
-	Email                string          `json:"email"`
-	UserID               string          `json:"userId,omitempty"`
-	Workspace            string          `json:"workspace"`
-	ClientID             string          `json:"clientId"`
-	Plan                 string          `json:"plan"`
-	Source               string          `json:"source"`
-	BatchID              string          `json:"batchId"`
-	FileIndex            int             `json:"fileIndex"`
-	ItemIndex            int             `json:"itemIndex"`
-	State                string          `json:"state"`
-	Code                 string          `json:"code"`
-	Compatible           []string        `json:"compatible"`
-	ScopedReferences     bool            `json:"scopedReferences"`
-	UseTargetSettings    bool            `json:"useTargetSettings"`
-	OperationID          string          `json:"operationId,omitempty"`
-	Target               string          `json:"target,omitempty"`
-	Instance             string          `json:"instance,omitempty"`
-	RemoteID             string          `json:"remoteId,omitempty"`
-	Binding              string          `json:"binding,omitempty"`
-	CleanupOperationID   string          `json:"cleanupOperationId,omitempty"`
-	CleanupConfigVersion int64           `json:"cleanupConfigVersion,omitempty"`
-	CleanupPolicyVersion int64           `json:"cleanupPolicyVersion,omitempty"`
-	Digest               string          `json:"digest,omitempty"`
-	Revision             int64           `json:"revision"`
-	Generation           int64           `json:"generation"`
-	ConfigVersion        int64           `json:"configVersion,omitempty"`
-	PolicyVersion        int64           `json:"policyVersion,omitempty"`
-	ExpiresAt            time.Time       `json:"expiresAt,omitzero"`
-	ImportedAt           time.Time       `json:"importedAt"`
-	UploadedAt           time.Time       `json:"uploadedAt,omitzero"`
-	UploadTimeSource     string          `json:"uploadTimeSource,omitempty"`
-	EnabledAt            time.Time       `json:"enabledAt,omitzero"`
-	LastClaimAt          time.Time       `json:"lastClaimAt,omitzero"`
-	RemovalRequestedAt   time.Time       `json:"removalRequestedAt,omitzero"`
-	RemovedAt            time.Time       `json:"removedAt,omitzero"`
-	History              []Event         `json:"history,omitempty"`
-	AutoInspection       *AutoInspection `json:"autoInspection,omitempty"`
+	Actions                   LocalActions    `json:"actions,omitzero"`
+	ID                        string          `json:"id"`
+	Email                     string          `json:"email"`
+	UserID                    string          `json:"userId,omitempty"`
+	Workspace                 string          `json:"workspace"`
+	ClientID                  string          `json:"clientId"`
+	Plan                      string          `json:"plan"`
+	ManualExpiresAt           string          `json:"manualExpiresAt"`
+	SubscriptionExpiresAt     string          `json:"subscriptionExpiresAt"`
+	SubscriptionPlanCheckedAt time.Time       `json:"subscriptionPlanCheckedAt,omitzero"`
+	SubscriptionPlanSource    string          `json:"subscriptionPlanSource"`
+	SubscriptionPlanStale     bool            `json:"subscriptionPlanStale"`
+	Source                    string          `json:"source"`
+	BatchID                   string          `json:"batchId"`
+	FileIndex                 int             `json:"fileIndex"`
+	ItemIndex                 int             `json:"itemIndex"`
+	State                     string          `json:"state"`
+	Code                      string          `json:"code"`
+	Compatible                []string        `json:"compatible"`
+	ScopedReferences          bool            `json:"scopedReferences"`
+	UseTargetSettings         bool            `json:"useTargetSettings"`
+	OperationID               string          `json:"operationId,omitempty"`
+	Target                    string          `json:"target,omitempty"`
+	Instance                  string          `json:"instance,omitempty"`
+	RemoteID                  string          `json:"remoteId,omitempty"`
+	Binding                   string          `json:"binding,omitempty"`
+	CleanupOperationID        string          `json:"cleanupOperationId,omitempty"`
+	CleanupConfigVersion      int64           `json:"cleanupConfigVersion,omitempty"`
+	CleanupPolicyVersion      int64           `json:"cleanupPolicyVersion,omitempty"`
+	Digest                    string          `json:"digest,omitempty"`
+	Revision                  int64           `json:"revision"`
+	Generation                int64           `json:"generation"`
+	ConfigVersion             int64           `json:"configVersion,omitempty"`
+	PolicyVersion             int64           `json:"policyVersion,omitempty"`
+	ExpiresAt                 time.Time       `json:"expiresAt,omitzero"`
+	ImportedAt                time.Time       `json:"importedAt"`
+	UploadedAt                time.Time       `json:"uploadedAt,omitzero"`
+	UploadTimeSource          string          `json:"uploadTimeSource,omitempty"`
+	EnabledAt                 time.Time       `json:"enabledAt,omitzero"`
+	LastClaimAt               time.Time       `json:"lastClaimAt,omitzero"`
+	RemovalRequestedAt        time.Time       `json:"removalRequestedAt,omitzero"`
+	RemovedAt                 time.Time       `json:"removedAt,omitzero"`
+	History                   []Event         `json:"history,omitempty"`
+	AutoInspection            *AutoInspection `json:"autoInspection,omitempty"`
 }
 
 // AutoInspection is a read-only projection of a scheduled inventory inspection.
@@ -114,6 +119,10 @@ type AutoInspection struct {
 	LastProblemAt time.Time `json:"lastProblemAt,omitzero"`
 }
 type Event struct {
+	// Import reservations keep their original ordinal after removal and reimport.
+	BatchID              string    `json:"batchId,omitempty"`
+	FileIndex            int       `json:"fileIndex,omitempty"`
+	ItemIndex            int       `json:"itemIndex,omitempty"`
 	UploadedAt           time.Time `json:"uploadedAt,omitzero"`
 	UploadTimeSource     string    `json:"uploadTimeSource,omitempty"`
 	At                   time.Time `json:"at"`
@@ -147,7 +156,44 @@ type Selection struct {
 	ID                string `json:"id"`
 	Revision          int64  `json:"revision"`
 	UseTargetSettings bool   `json:"useTargetSettings"`
+	// A separate legacy receipt can change the displayed state at the
+	// same item revision. Older clients only supplied the revision.
+	ExpectedState string `json:"expectedState,omitempty"`
 }
+
+func (s Selection) valid() bool {
+	if !validID(s.ID) || s.Revision < 1 {
+		return false
+	}
+	// Selections become part of the durable manual-upload journal.
+	// Never copy arbitrary client text into it.
+	switch s.ExpectedState {
+	case "", "save_pending", "local_only", "needs_update", "refresh_unknown", "refresh_save_pending",
+		"claimed", "refreshing", "dispatching", "deleting":
+		return true
+	}
+	return manualClaimable(s.ExpectedState)
+}
+
+func (s Selection) matchesState(state string) bool {
+	return s.ExpectedState == "" || s.ExpectedState == state
+}
+
+// ValidSelections validates the whole command before reserving any row.
+func ValidSelections(selections []Selection) bool {
+	if len(selections) == 0 || len(selections) > MaxItems {
+		return false
+	}
+	seen := make(map[string]bool, len(selections))
+	for _, s := range selections {
+		if !s.valid() || seen[s.ID] {
+			return false
+		}
+		seen[s.ID] = true
+	}
+	return true
+}
+
 type Change struct {
 	ID       string `json:"id"`
 	State    string `json:"state,omitempty"`
@@ -219,12 +265,21 @@ func (m Material) Export() ([]byte, error) {
 
 var operationPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$`)
 
+// ValidItemID checks the canonical lowercase hexadecimal inventory key.
+func ValidItemID(s string) bool { return validID(s) }
+
 func validID(s string) bool {
 	if len(s) != 64 {
 		return false
 	}
-	_, err := hex.DecodeString(s)
-	return err == nil && s == strings.ToLower(s)
+	// IDs are exactly 32 bytes encoded as lower-case ASCII hex.
+	for n := range len(s) {
+		c := s[n]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
 }
 func hashParts(parts ...string) string {
 	data, _ := json.Marshal(parts)

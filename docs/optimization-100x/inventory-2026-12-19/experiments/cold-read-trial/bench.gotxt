@@ -1,0 +1,81 @@
+package inventory
+import (
+ "context"
+ "crypto/sha256"
+ "encoding/json"
+ "fmt"
+ "os"
+ "path/filepath"
+ "runtime"
+ "strconv"
+ "syscall"
+ "testing"
+ "time"
+ "sync"
+)
+var trialStage [12]int64
+func trialCPU() (int64,int64) {var u syscall.Rusage;if err:=syscall.Getrusage(syscall.RUSAGE_SELF,&u);err!=nil{panic(err)};return u.Utime.Nano(),u.Stime.Nano()}
+func trialID(i int) string{return fmt.Sprintf("%x",sha256.Sum256([]byte(fmt.Sprintf("audit-item-%09d",i))))}
+func trialFixture(i int) record{
+ at:=time.Unix(1600000000+int64(i),int64((i*976917)&0xfffffff)).UTC()
+ key:=trialID(i)
+ row:=Item{ID:key,Revision:2,Generation:1,ImportedAt:at,EnabledAt:at,State:"available",Code:"SAVED_AVAILABLE",Source:"sub2api",Email:fmt.Sprintf("item-%09d@example.invalid",i),UserID:fmt.Sprintf("user-%09d",i),Workspace:"workspace",BatchID:"audit-import",Compatible:[]string{"cpa","sub2api"},History:[]Event{{At:at,State:"save_pending",Code:"IMPORT_RESERVED",Generation:1},{At:at,State:"available",Code:"SAVED_AVAILABLE",Generation:1}}}
+ return record{Schema:1,Item:row,MaterialOp:"audit-import",Fingerprint:key}
+}
+func TestCold17(t *testing.T){
+ root:=os.Getenv("TEST_ROOT")
+ mode,side:=os.Getenv("MODE"),os.Getenv("SIDE")
+ n,_:=strconv.Atoi(os.Getenv("N"))
+ count,_:=strconv.Atoi(os.Getenv("COUNT"))
+ concurrent,_:=strconv.Atoi(os.Getenv("CONCURRENT"))
+ if n!=10000||root==""||count<1||concurrent<1 {t.Fatal("invalid test parameters")}
+ if mode=="seed"{
+  dir:=filepath.Join(root,"credential-inventory","v1","items")
+  if err:=os.MkdirAll(dir,0700);err!=nil{t.Fatal(err)}
+  var body int64
+  for i:=range n{
+   v:=trialFixture(i)
+   raw,err:=json.Marshal(map[string]any{"schema":1,"item":v.Item,"materialOperation":v.MaterialOp,"fingerprint":v.Fingerprint})
+   if err!=nil{t.Fatal(err)}
+   if err=os.WriteFile(filepath.Join(dir,v.Item.ID+".json"),raw,0600);err!=nil{t.Fatal(err)}
+   body+=int64(len(raw))
+  }
+  fmt.Printf("SEED %d %d\n",n,body)
+  return
+ }
+ var want [25]string
+ for j:=range want {want[j]=trialID(n-j-1)}
+ check:=func(r *Repository) error {
+  p,e:=r.List(context.Background(),Query{})
+  if e!=nil||len(p.Items)!=25||p.Total!=n||p.Counts["available"]!=n{return fmt.Errorf("bad page: %v",e)}
+  for j,it:=range p.Items{if it.ID!=want[j]||it.Revision!=2||it.History!=nil||len(it.Compatible)!=2||!it.Actions.Download{return fmt.Errorf("bad item")}}
+  return nil
+ }
+ warm:=NewMetadata(root)
+ if mode=="warm"{if err:=check(warm);err!=nil{t.Fatal(err)}}
+ for turn:=range count {
+  trialStage=[12]int64{}
+  runtime.GC()
+  var a,b runtime.MemStats
+  runtime.ReadMemStats(&a)
+  u0,s0:=trialCPU()
+  at:=time.Now()
+  r:=warm
+  if mode!="warm"{r=NewMetadata(root)}
+  if concurrent==1{
+   if err:=check(r);err!=nil{t.Fatal(err)}
+  }else{
+   var wg sync.WaitGroup
+   start:=make(chan struct{})
+   for range concurrent{wg.Go(func(){<-start;if err:=check(r);err!=nil{t.Error(err)}})}
+   close(start);wg.Wait()
+  }
+  elapsed:=time.Since(at).Nanoseconds()
+  u,s:=trialCPU()
+  runtime.ReadMemStats(&b)
+  runtime.KeepAlive(r)
+  out,err:=json.Marshal(map[string]any{"side":side,"mode":mode,"n":n,"concurrent":concurrent,"pass":os.Getenv("PASS"),"order":os.Getenv("ORDER"),"turn":turn,"ns":elapsed,"user":u-u0,"sys":s-s0,"bytes":b.TotalAlloc-a.TotalAlloc,"allocs":b.Mallocs-a.Mallocs,"gc":b.NumGC-a.NumGC,"stage":trialStage})
+  if err!=nil{t.Fatal(err)}
+  fmt.Println("POINT",string(out))
+ }
+}

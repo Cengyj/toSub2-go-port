@@ -1,0 +1,14 @@
+fallback race: 14 passed, 0 skipped, 0 failed
+history 100 {"BodyBytes": 30400, "BodyOpen": 100, "BulkCalls": 0, "DirOpen": 0, "FileStat": 100, "Lstat": 100, "MaterialRead": 0, "ReadAll": 100, "ReadDir": 1, "Stat": 0, "Verify": 100}
+history 1000 {"BodyBytes": 304000, "BodyOpen": 1000, "BulkCalls": 0, "DirOpen": 0, "FileStat": 1000, "Lstat": 1000, "MaterialRead": 0, "ReadAll": 1000, "ReadDir": 1, "Stat": 0, "Verify": 1000}
+history 10000 {"BodyBytes": 3040000, "BodyOpen": 10000, "BulkCalls": 0, "DirOpen": 0, "FileStat": 10000, "Lstat": 10000, "MaterialRead": 0, "ReadAll": 10000, "ReadDir": 1, "Stat": 0, "Verify": 10000}
+inventory 100 {"BodyBytes": 62370, "BodyOpen": 100, "BulkCalls": 0, "DirOpen": 0, "FileStat": 100, "Lstat": 704, "MaterialRead": 0, "ReadAll": 100, "ReadDir": 1, "Stat": 0, "Verify": 100}
+inventory 1000 {"BodyBytes": 623700, "BodyOpen": 1000, "BulkCalls": 0, "DirOpen": 0, "FileStat": 1000, "Lstat": 7004, "MaterialRead": 0, "ReadAll": 1000, "ReadDir": 1, "Stat": 0, "Verify": 1000}
+inventory 10000 {"BodyBytes": 6237000, "BodyOpen": 10000, "BulkCalls": 0, "DirOpen": 0, "FileStat": 10000, "Lstat": 70004, "MaterialRead": 0, "ReadAll": 10000, "ReadDir": 1, "Stat": 0, "Verify": 10000}
+both 1
+both 2
+both 3
+both 4
+both 5
+both 6
+both 7

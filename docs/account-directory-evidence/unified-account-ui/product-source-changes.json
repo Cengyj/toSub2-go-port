@@ -1,0 +1,61 @@
+{
+  "scope": "Product source compared with the previous deployed account-directory-ui-20261222 source; excludes tests, documents and generated assets.",
+  "priorImage": "sha256:e7f284724a96f6ae18130546ae1ee813414d3e8b7dbf175cf6f63b19b18e17ed",
+  "changes": [
+    {
+      "path": "web/src/app.jsx",
+      "beforeSha256": "2c0ad40565488dd185b44fe49fac33f68e774e77680d381d048e9af7fe8ae186",
+      "afterSha256": "78a3f3353b51ee82931f4bd4a47ce9c9aa8fa8985d8d34176211c8d0e081ec05"
+    },
+    {
+      "path": "web/src/components/AccountRowActions.jsx",
+      "beforeSha256": null,
+      "afterSha256": "62cdf5d96019ce0159c88a8bc4d3be6c6280b10a84f5646e191da92f35a3da7a"
+    },
+    {
+      "path": "web/src/components/accounts.jsx",
+      "beforeSha256": "d55f6b9e939539fd5f1bdb52c20d2fa6b0e9581be1a080594d330870f61b6e6c",
+      "afterSha256": "7588c77dc8a7c02eda7534bd16ce401d182841de2fa7eb63ed22b3340abc0230"
+    },
+    {
+      "path": "web/src/components/credential-row.css",
+      "beforeSha256": "33cd704d9a57f69dfd85b790985e1ba89e86799af3ddbea5ed3f755690b83295",
+      "afterSha256": "11b9a1d38cc82778cf981a981424f63542526de69c49da0640f6f4f3a96c7781"
+    },
+    {
+      "path": "web/src/components/credential-row.jsx",
+      "beforeSha256": "147f2f876f9c385ae57632b08f9e280fda7cfca5b916c61ee9686b77724859ce",
+      "afterSha256": "8060ae8fb8488796f848cc3ca1a03a770c420a47dcc20a8edffeda4c5fd87624"
+    },
+    {
+      "path": "web/src/components/inventory/import.css",
+      "beforeSha256": "c408d09246a4357b951a4f26141dfcf32eb92cee8da07ed06e3ab86d61efb728",
+      "afterSha256": "5d45c0b89180c47aabc8fc93830bbfd2f0204a4f3f3b16d3751dbb3757b36760"
+    },
+    {
+      "path": "web/src/components/inventory/import.jsx",
+      "beforeSha256": "04fa3023e868c41da5fc6ffff126cb1cc977b61f0b32b3ec8fd922c766edd8ae",
+      "afterSha256": "b89f7e519e2723aa11a58e8d718a17160004098387093fb5ad1d193731641f68"
+    },
+    {
+      "path": "web/src/components/inventory/warehouse.jsx",
+      "beforeSha256": "62330117bf56116c9ff69d59b97f37127f08897e4c00d6f7224f48099c4853ba",
+      "afterSha256": "68105ba237d719d1210606fffdb583e4eacf6d2119e71a41f4173b602e1c0ada"
+    },
+    {
+      "path": "web/src/hooks/accountCommands.js",
+      "beforeSha256": "0f1da060a625f13416bf0e2196b3218ebb2c51b27658a62f1df39f69ef0996cc",
+      "afterSha256": "dd80134712ce33e1ebf3e3ef7bc21ecfb82d4d58ae71e8a6530f1794b9b9767f"
+    },
+    {
+      "path": "web/src/hooks/serverState.js",
+      "beforeSha256": "b212fbaf9957d5c85785b9f5b23f188e948ba7c161f194d0320ab87fc7761801",
+      "afterSha256": "b5ed4a23e6431003c161321316af0cea85a0ac16213798d147d87666e5c05c09"
+    },
+    {
+      "path": "web/src/styles.css",
+      "beforeSha256": "fa6fbfc57eefdcbd09bd05346e5ae91934e1d1de6043dcca1d73c85a9f4f87da",
+      "afterSha256": "095001724ee12d41e47da8c7d650330c5f46010d827a5923f3c60eee9ad25856"
+    }
+  ]
+}

@@ -40,6 +40,13 @@
 .rf-section-heading h3 { margin: 0; color: var(--rf-ink); font-size: 13px; font-weight: 550; line-height: 1.6; }
 .rf-section-heading > span { font-size: 12px; }
 .rf-observation, .rf-upload-section { min-width: 0; }
+.rf-stages { display: grid; gap: 12px; min-width: 0; }
+.rf-stage { min-width: 0; padding: 10px 12px; border: 1px solid var(--detail-rule); border-radius: 6px; background: var(--floating-surface); }
+.rf-stage-reason { margin: 0 0 6px; }
+.rf-stage-note { margin: 5px 0 0; color: var(--rf-muted); }
+.rf-stage .rf-stage-status[data-tone="good"] { color: var(--success); }
+.rf-stage .rf-stage-status[data-tone="low"], .rf-stage .rf-stage-status[data-tone="danger"], .rf-stage .rf-stage-status[data-tone="unknown"] { color: var(--amber); }
+.rf-stage .rf-upload-section { margin-top: 8px; }
 .rf-obs-scroll {
   overflow-x: auto;
   overscroll-behavior-x: contain;
@@ -173,4 +180,75 @@
 @container run-detail (max-width: 420px) {
   .rf-detail-intro, .rf-obs-notes { column-gap: 10px; }
   .rf-obs-table th, .rf-obs-table td { padding-inline: 6px; }
+}
+.rf-advance { min-width: 0; padding-block: 14px; border-top: 1px solid var(--detail-rule); }
+.rf-advance h4 { margin: 12px 0 5px; font-size: 13px; font-weight: 500; color: var(--rf-heading-ink); }
+.rf-advance-members { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 8px; padding: 0; margin: 8px 0 0; list-style: none; }
+.rf-advance-members li { display: grid; min-width: 0; gap: 3px; padding: 9px 12px; border: 1px solid var(--detail-rule); border-radius: 6px; background: var(--floating-surface); overflow-wrap: anywhere; }
+.rf-advance-members small { color: var(--rf-muted); font-size: 12px; }
+.rf-pipeline-policy { padding: 10px 12px; border: 1px solid var(--detail-rule); border-radius: 6px; background: var(--floating-surface); }
+.rf-pipeline-policy .rf-diagnostic-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 20px; }
+.rf-pipeline-children { max-height: 360px; margin-top: 10px; overflow: auto; border: 1px solid var(--detail-rule); border-radius: 6px; }
+.rf-pipeline-children table { width: 100%; min-width: 0; border-collapse: collapse; table-layout: fixed; }
+.rf-pipeline-children th, .rf-pipeline-children td { padding: 8px 10px; height: auto; text-align: start; vertical-align: top; white-space: normal; border: 0; font-size: 12px; }
+.rf-pipeline-children th { color: var(--rf-muted); font-weight: 400; background: var(--detail-surface); }
+.rf-pipeline-children td { border-top: 1px solid var(--detail-rule); background: var(--floating-surface); }
+.rf-pipeline-children td > span, .rf-pipeline-children td > small, .rf-pipeline-children td > code { display: block; }
+.rf-pipeline-children td > small { margin-top: 4px; color: var(--rf-muted); }
+.rf-pipeline-children:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+.rf-pipeline-maintenance > .rf-body { margin: 10px -12px -10px; border-radius: 0 0 6px 6px; }
+@container run-detail (max-width: 720px) {
+  .rf-pipeline-policy .rf-diagnostic-facts { grid-template-columns: minmax(0, 1fr); }
+  .rf-pipeline-children table, .rf-pipeline-children tbody { display: block; }
+  .rf-pipeline-children thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .rf-pipeline-children tr { display: grid; padding: 8px 10px; }
+  .rf-pipeline-children tr + tr { border-top: 1px solid var(--detail-rule); }
+  .rf-pipeline-children td { display: grid; grid-template-columns: 5.5em minmax(0, 1fr); gap: 4px 8px; padding: 3px 0; border: 0; }
+  .rf-pipeline-children td::before { content: attr(data-label); color: var(--rf-muted); grid-column: 1; grid-row: 1 / 5; }
+  .rf-pipeline-children td > * { grid-column: 2; }
+}
+
+@container history (min-width: 700px) {
+  .monitor-page .rf-body {
+    --detail-surface: color-mix(in srgb, var(--bg-tertiary) 20%, var(--floating-surface));
+    grid-template-columns: minmax(0, 1fr); gap: 16px;
+    padding-block: 16px 10px; font-size: 13px;
+  }
+  .monitor-page .rf-detail-intro { gap: 4px 16px; }
+  .monitor-page .rf-body > p { margin: 0; }
+  .monitor-page .rf-section-heading { margin-bottom: 8px; }
+  .monitor-page .rf-section-heading h3 { font-size: 14px; font-weight: 600; }
+  .monitor-page .rf-stage-note, .monitor-page .rf-exec-facts dt,
+  .monitor-page .rf-obs-table :is(time, small), .monitor-page .rf-pipeline-children small { font-size: 12px; }
+  .monitor-page .rf-exec-facts { padding-block: 10px; }
+  .monitor-page .rf-exec-facts dd { font-weight: 600; }
+  .monitor-page .rf-stage-note + .inventory-upload-results { margin-top: 9px; }
+  .monitor-page .rf-upload-section .inventory-upload-results li { gap: 6px 16px; padding: 12px 14px; }
+  .monitor-page .rf-upload-section .inventory-upload-results li > div {
+    display: flex; flex: 1 0 100%; min-width: 0; justify-content: flex-start; gap: 4px 12px;
+    font-size: 13px;
+  }
+  .monitor-page .rf-upload-section li[data-child-id] > div + span { min-width: 0; }
+  .monitor-page .rf-upload-section li[data-child-id] > div:not(:first-child) {
+    margin-top: 4px; padding-top: 9px; border-top: 1px solid var(--detail-rule);
+  }
+  .monitor-page .rf-upload-section .inventory-upload-results :is(span, strong).rf-pending-count { color: var(--amber); }
+
+  /* Keep each reference label, wrap-safe identifier and its own copy control together. */
+  .monitor-page .rf-upload-section .inventory-upload-results li > span:has(> code),
+  .monitor-page .rf-stage-note:has(> .inventory-copy) {
+    display: grid; grid-template-columns: 5.5em minmax(0, max-content) fit-content(12em);
+    align-items: center; gap: 10px; flex-basis: 100%; min-width: 0;
+  }
+  .monitor-page .rf-body code { font: 12px/1.6 var(--mono); color: var(--text-primary); }
+  .monitor-page .rf-id-value code { white-space: normal; overflow: visible; }
+  .monitor-page .rf-body .inventory-copy { gap: 3px 7px; }
+  .monitor-page .rf-body .inventory-copy button {
+    display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+    min-width: 28px; min-height: 28px; padding-inline: 6px;
+    border-radius: var(--radius-sm); font-size: 12px; font-weight: 500;
+  }
+  .monitor-page .rf-body .inventory-copy button:hover { background: var(--bg-hover); text-decoration: none; }
+  .monitor-page .rf-id-value .inventory-copy { flex: 0 1 auto; min-width: 28px; }
+  .monitor-page .rf-id-value [role="status"] { font-size: 12px; }
 }

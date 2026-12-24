@@ -66,7 +66,7 @@ func TestProtectedSettingsConcurrentBrowsersAndProcessesConflict(t *testing.T) {
 	for err := range results {
 		if err == nil {
 			success++
-		} else if errors.Is(err, ErrConflict) {
+		} else if errors.Is(err, ErrBusy) || errors.Is(err, ErrConflict) {
 			conflicts++
 		} else {
 			t.Fatal(err)
@@ -92,13 +92,13 @@ func TestProtectedSettingsApplicationHoldsSavedGeneration(t *testing.T) {
 	if _, err := r.Save(ctx, Mail, 0, json.RawMessage(`{"method":"GET"}`)); err != nil {
 		t.Fatal(err)
 	}
-	release, err := r.HoldRevision(ctx, Mail, 1)
+	_, release, err := r.HoldRevision(ctx, Mail, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// A second repository represents another browser/process. No newer saved
 	// generation can become visible in the check-to-application interval.
-	if _, err := other.Save(ctx, Mail, 1, json.RawMessage(`{"method":"POST"}`)); !errors.Is(err, ErrConflict) {
+	if _, err := other.Save(ctx, Mail, 1, json.RawMessage(`{"method":"POST"}`)); !errors.Is(err, ErrBusy) {
 		t.Fatal("save raced with application", err)
 	}
 	if err := release(); err != nil {
@@ -107,14 +107,14 @@ func TestProtectedSettingsApplicationHoldsSavedGeneration(t *testing.T) {
 	if _, err := other.Save(ctx, Mail, 1, json.RawMessage(`{"method":"POST"}`)); err != nil {
 		t.Fatal(err)
 	}
-	if release, err := r.HoldRevision(ctx, Mail, 1); !errors.Is(err, ErrConflict) {
+	if _, release, err := r.HoldRevision(ctx, Mail, 1); !errors.Is(err, ErrConflict) {
 		if release != nil {
 			_ = release()
 		}
 		t.Fatal("stale application accepted", err)
 	}
 	// A rejected old application must release its lease for the current one.
-	release, err = r.HoldRevision(ctx, Mail, 2)
+	_, release, err = r.HoldRevision(ctx, Mail, 2)
 	if err != nil {
 		t.Fatal(err)
 	}

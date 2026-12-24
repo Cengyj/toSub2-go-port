@@ -1,0 +1,8 @@
+    frontend_inventory_manual_progress_browser_test.go:12: inventory: virtual_ms=13300 wall_ms=14186
+    frontend_inventory_manual_progress_browser_test.go:12: inventory: virtual_ms=11150 wall_ms=12018
+    frontend_inventory_manual_progress_browser_test.go:12: inventory: virtual_ms=3075 wall_ms=3624
+--- PASS: TestFrontendInventoryManualProgressInBrowser (29.96s)
+    --- PASS: TestFrontendInventoryManualProgressInBrowser/held-post (14.21s)
+    --- PASS: TestFrontendInventoryManualProgressInBrowser/lost-response (12.07s)
+    --- PASS: TestFrontendInventoryManualProgressInBrowser/interrupted-readback (3.65s)
+PASS

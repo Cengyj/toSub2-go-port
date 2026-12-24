@@ -2,8 +2,6 @@ package modelprobe
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -16,7 +14,6 @@ import (
 
 const (
 	codexResponsesURL = "https://chatgpt.com/backend-api/codex/responses"
-	bpsResponsesURL   = "https://bps.openai.com/basispoints/api/responses"
 	maxResponseBytes  = 1 << 20
 )
 
@@ -28,7 +25,7 @@ func (c *Client) Probe(ctx context.Context, creds protocol.InsightCredentials, o
 	if err != nil {
 		return Result{}, err
 	}
-	text, err := c.inferText(ctx, creds, opts, taskPrompt, taskInstructions, 0)
+	text, err := c.inferText(ctx, creds, opts, taskPrompt, taskInstructions, maxResponseBytes)
 	if err != nil {
 		return Result{}, err
 	}
@@ -51,11 +48,7 @@ func (c *Client) Probe(ctx context.Context, creds protocol.InsightCredentials, o
 
 // inferText shares the closed inference transport between scored and manual
 // prompts. It returns text only after the entire Responses stream has completed.
-func (c *Client) inferText(ctx context.Context, creds protocol.InsightCredentials, opts Options, prompt, instructions string, maxOutputTokens int) (string, error) {
-	return c.inferTextWithResponseLimit(ctx, creds, opts, prompt, instructions, maxOutputTokens, maxResponseBytes)
-}
-
-func (c *Client) inferTextWithResponseLimit(ctx context.Context, creds protocol.InsightCredentials, opts Options, prompt, instructions string, maxOutputTokens, responseLimit int) (string, error) {
+func (c *Client) inferText(ctx context.Context, creds protocol.InsightCredentials, opts Options, prompt, instructions string, responseLimit int) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -63,11 +56,10 @@ func (c *Client) inferTextWithResponseLimit(ctx context.Context, creds protocol.
 	if err != nil {
 		return "", err
 	}
-	if prompt == "" || maxOutputTokens < 0 || maxOutputTokens > 32768 || responseLimit < 1 || responseLimit > pelicanMaxResponseBytes {
+	if prompt == "" || responseLimit < 1 || responseLimit > pelicanMaxResponseBytes {
 		return "", &Error{Code: "invalid_options"}
 	}
-	method, err := protocol.NormalizeAuthorizationMethod(creds.AuthorizationMethod)
-	if err != nil {
+	if _, err := protocol.NormalizeAuthorizationMethod(creds.AuthorizationMethod); err != nil {
 		return "", &Error{Code: "invalid_credentials"}
 	}
 	if !validCredential(creds.AccessToken) || !validCredential(creds.AccountID) {
@@ -84,28 +76,34 @@ func (c *Client) inferTextWithResponseLimit(ctx context.Context, creds protocol.
 	if ctx.Err() != nil {
 		return "", contextFailure(ctx.Err())
 	}
-	endpoint, headers, payload, err := inferenceRequest(method, creds, opts, prompt, instructions, maxOutputTokens)
-	if err != nil {
-		return "", err
-	}
+	headers, payload := inferenceRequest(creds, opts, prompt, instructions)
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return "", &Error{Code: "invalid_options"}
 	}
 	deadline, _ := ctx.Deadline()
+	var paymentRequired *transport.Response
 	response, err := c.Transport.Do(ctx, transport.Request{
-		Method: http.MethodPost, URL: endpoint, Body: body, Headers: headers,
+		Method: http.MethodPost, URL: codexResponsesURL, Body: body, Headers: headers,
 		SingleAttempt: true, CaptureResponse: true, Timeout: time.Until(deadline), MaxResponseBytes: int64(responseLimit),
+		OnResponseHeaders: func(r *transport.Response) error {
+			if r.Status() == http.StatusPaymentRequired && ctx.Err() == nil {
+				// The refusal is complete at headers. Keep the URL for redirect
+				// validation and cancel this request to release a stalled body.
+				paymentRequired = &transport.Response{StatusCode: r.StatusCode, URL: r.URL}
+				cancel()
+			}
+			return nil
+		},
 	})
-	status := 0
-	if response != nil {
-		status = response.StatusCode
+	if paymentRequired != nil {
+		response, err = paymentRequired, nil
+	} else if cause := ctx.Err(); cause != nil {
+		return "", withHTTPStatus(contextFailure(cause), response.Status())
 	}
-	if ctx.Err() != nil {
-		return "", withHTTPStatus(contextFailure(ctx.Err()), status)
-	}
+	status := response.Status()
 	if response != nil {
-		if response.URL != nil && response.URL.String() != endpoint {
+		if response.URL != nil && response.URL.String() != codexResponsesURL {
 			return "", &Error{Code: "redirect_blocked", HTTPStatus: status}
 		}
 		if len(response.Body) > responseLimit {
@@ -140,55 +138,20 @@ func (c *Client) inferTextWithResponseLimit(ctx context.Context, creds protocol.
 	if contentType != "" && strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0])) != "text/event-stream" {
 		return "", &Error{Code: "unexpected_content_type", HTTPStatus: status}
 	}
-	text, err := parseStreamWithPolicyAndLimit(response.Body, opts.Model, method == protocol.AuthorizationMethodBPS, responseLimit)
+	text, err := parseStreamWithLimit(response.Body, opts.Model, responseLimit)
 	if ctx.Err() != nil {
 		return "", withHTTPStatus(contextFailure(ctx.Err()), status)
 	}
 	return text, withHTTPStatus(err, status)
 }
 
-func inferenceRequest(method string, creds protocol.InsightCredentials, opts Options, prompt, instructions string, maxOutputTokens int) (string, http.Header, map[string]any, error) {
+func inferenceRequest(creds protocol.InsightCredentials, opts Options, prompt, instructions string) (http.Header, map[string]any) {
 	headers := http.Header{
 		"Content-Type": {"application/json"}, "Accept": {"text/event-stream"},
 		"Authorization": {"Bearer " + creds.AccessToken}, "Chatgpt-Account-Id": {creds.AccountID},
 	}
 	message := func(role, text string) map[string]any {
 		return map[string]any{"type": "message", "role": role, "content": []any{map[string]any{"type": "input_text", "text": text}}}
-	}
-	if method == protocol.AuthorizationMethodBPS {
-		// Basispoints has a native request schema: use its text-only whitelist,
-		// not Codex's tools/reasoning/instructions fields. These wire identities
-		// match sub2api b50754c's newExcelBPSRequestTo and basispoints.Prepare.
-		headers.Set("X-Openai-Account-Id", creds.AccountID)
-		headers.Set("X-Basispoints-Auth-Mode", "chatgpt")
-		headers.Set("Origin", "https://bps.openai.com")
-		headers.Set("User-Agent", "Mozilla/5.0")
-		headers.Set("X-Openai-Internal-Basispoints-Client-Product", "basispoints-excel-plugin")
-		headers.Set("X-Openai-Internal-Basispoints-Client-Agent-Profile", "excel")
-		effort := opts.ReasoningEffort
-		switch effort {
-		case "", "medium":
-			effort = "medium"
-		case "none", "minimal":
-			effort = "low"
-		case "xhigh", "max", "ultra":
-			effort = "xhigh"
-		}
-		var nonce [32]byte
-		if _, err := rand.Read(nonce[:]); err != nil {
-			return "", nil, nil, &Error{Code: "transport_unavailable"}
-		}
-		input := []any{}
-		if instructions != "" {
-			input = append(input, message("developer", instructions))
-		}
-		input = append(input, message("developer", "Answer as assistant text. Do not call Excel, Office, workbook, connector, or other tools."), message("user", prompt))
-		return bpsResponsesURL, headers, map[string]any{
-			"model": opts.Model, "model_selection": "explicit", "stream": true, "store": false,
-			"input": input, "reasoning_effort": effort,
-			"context_management": []any{map[string]any{"type": "compaction", "compact_threshold": 920000}},
-			"metadata":           map[string]any{"task_id": hex.EncodeToString(nonce[:16]), "turn_id": hex.EncodeToString(nonce[16:]), "agent_iteration": "1"},
-		}, nil
 	}
 	headers.Set("Originator", "codex-tui")
 	payload := map[string]any{
@@ -198,10 +161,7 @@ func inferenceRequest(method string, creds protocol.InsightCredentials, opts Opt
 	if opts.ReasoningEffort != "" {
 		payload["reasoning"] = map[string]any{"effort": opts.ReasoningEffort}
 	}
-	if maxOutputTokens > 0 {
-		payload["max_output_tokens"] = maxOutputTokens
-	}
-	return codexResponsesURL, headers, payload, nil
+	return headers, payload
 }
 
 func normalizeOptions(opts Options) (Options, error) {

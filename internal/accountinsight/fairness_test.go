@@ -10,7 +10,7 @@ import (
 func TestInsightAutomaticQueueEventuallyAdmitsOldestUnqueriedAccount(t *testing.T) {
 	accounts := make([]Account, 1001)
 	for i := range accounts {
-		accounts[i] = Account{ID: fmt.Sprintf("synthetic-%04d", i), Revision: "one", AuthorizationMethod: "bps", CanQuery: true}
+		accounts[i] = Account{ID: fmt.Sprintf("synthetic-%04d", i), Revision: "one", AuthorizationMethod: "chatgpt", CanQuery: true}
 	}
 	s, err := New(t.TempDir(), Provider{Accounts: func() []Account { return accounts }, Acquire: func(context.Context, string) (*Lease, error) {
 		t.Fatal("no query should be admitted by this queue-only test")

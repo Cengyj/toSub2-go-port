@@ -1,0 +1,18 @@
+{
+  "container": "tosub2-go-console-1",
+  "id": "749c24a1cb5799c7e439e67045e42d2045cda5a83031a7500aa13b44f4836df0",
+  "image": "sha256:5486e15927c653b815e0d1aa4762924bd7e6c6f73ee1c2a067284d43feb92956",
+  "port": 4399,
+  "health": "healthy",
+  "volumes": {
+    "data": "tosub2-go_console-data",
+    "key": "tosub2-go_console-key"
+  },
+  "countsAndHistoryUnchanged": true,
+  "modeTargetVersionUnchanged": true,
+  "policyAndKeyByteIdentical": true,
+  "existingObservationDirectoriesByteIdentical": true,
+  "servedAssetsMatchBuild": true,
+  "binarySHA256": "3dd529af70476ae104bda5e44845cfe36ca46d9968bb84a744eabee687e0cb8d",
+  "originalMaintenanceEnabled": false
+}

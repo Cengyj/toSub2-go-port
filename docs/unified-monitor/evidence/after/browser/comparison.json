@@ -1,0 +1,65 @@
+{
+  "before": {
+    "domP50P95US": [
+      2200,
+      2400
+    ],
+    "frameP50P95US": [
+      15900,
+      16800
+    ],
+    "threadMS": 61.593,
+    "processMS": 90.27300000000002,
+    "heapPairsBytes": [
+      [
+        4806096,
+        6287232
+      ],
+      [
+        4803136,
+        6271388
+      ],
+      [
+        4838192,
+        6261088
+      ]
+    ],
+    "getPer20Browse": [
+      20,
+      20,
+      20
+    ]
+  },
+  "after": {
+    "domP50P95US": [
+      2200,
+      3000
+    ],
+    "frameP50P95US": [
+      15800,
+      16400
+    ],
+    "threadMS": 70.887,
+    "processMS": 103.89200000000001,
+    "heapPairsBytes": [
+      [
+        4615316,
+        6937584
+      ],
+      [
+        4389936,
+        8922700
+      ],
+      [
+        4572376,
+        6921252
+      ]
+    ],
+    "getPer20Browse": [
+      20,
+      20,
+      20
+    ]
+  },
+  "comparability": "Same 20 destination changes and meter, different UI and server workloads: before synthetic HTTP, after production Go API with full saved policies. Heap includes uncollected objects, not allocation rate. Instrumentation POST /capture is separate from zero API writes."
+}

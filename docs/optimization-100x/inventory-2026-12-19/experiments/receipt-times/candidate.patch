@@ -1,0 +1,148 @@
+--- a/web/src/lib/console.js
++++ b/web/src/lib/console.js
+@@ -146,19 +146,33 @@
+ }
+ 
+ export function formatDateTime(value) {
++  return localDateTime(value);
++}
++
++// An Intl formatter captures the default time zone. Share the two possible
++// formats within one render only, never across polls or a viewer zone change.
++export function createDateTimeFormatter() {
++  const formats = Object.create(null);
++  return value => localDateTime(value, formats);
++}
++
++function localDateTime(value, formats) {
+   const date = new Date(value);
+   if (Number.isNaN(date.getTime())) return "-";
+   const now = new Date();
+   const isToday = date.getFullYear() === now.getFullYear()
+     && date.getMonth() === now.getMonth()
+     && date.getDate() === now.getDate();
+-  return new Intl.DateTimeFormat("zh-CN", {
++  if (formats?.[isToday]) return formats[isToday].format(date);
++  const formatter = new Intl.DateTimeFormat("zh-CN", {
+     ...(isToday ? {} : { month: "2-digit", day: "2-digit" }),
+     hour: "2-digit",
+     minute: "2-digit",
+     second: "2-digit",
+     hour12: false,
+-  }).format(date);
++  });
++  if (formats) formats[isToday] = formatter;
++  return formatter.format(date);
+ }
+ 
+ export function operationLabel(type) {
+--- a/web/src/lib/inventory.js
++++ b/web/src/lib/inventory.js
+@@ -1,4 +1,4 @@
+-import { downloadFilename, formatDateTime } from "./console.js";
++import { createDateTimeFormatter, downloadFilename, formatDateTime } from "./console.js";
+ 
+ export const inventoryStates = {
+   pending: "已保存，待加入自动补充库存", available: "可领取", paused: "已暂停",
+@@ -36,7 +36,22 @@
+ };
+ export const remoteState = (state,reason) => state === "unknown" && reason === "scoped_grant_redacted"
+   ? {label:"授权健康未核实"} : Object.hasOwn(remoteStates, state) ? remoteStates[state] : remoteStates.unknown;
+-export const timeText = value => value && !String(value).startsWith("0001-") ? formatDateTime(value) : "—";
++const displayTime = (value, format) => value && !String(value).startsWith("0001-") ? format(value) : "—";
++export const timeText = value => displayTime(value, formatDateTime);
++
++export function createReceiptTimeText() {
++  const format = createDateTimeFormatter();
++  // Adjacent checks often share the exact timestamp of one observation.
++  let previous, text;
++  return value => {
++    if (text === undefined || value !== previous) {
++      text = displayTime(value, format);
++      previous = value;
++    }
++    return text;
++  };
++}
++
+ export function cpaCleanupModeText(mode) {
+   if (!mode || mode === "terminal") return "当前 401 且续期永久失败";
+   return mode === "upstream_status" ? "上游 HTTP 401、402、403、429" : "清理条件待核实";
+--- a/web/src/components/inventory/runExpanded.jsx
++++ b/web/src/components/inventory/runExpanded.jsx
+@@ -1,6 +1,6 @@
+ import React from "react";
+ import { ChevronDown, FileText } from "lucide-react";
+-import { codeText, cpaCleanupModeText, reasonText, remoteState, runInProgress, sourceScopes, timeText } from "../../lib/inventory.js";
++import { codeText, cpaCleanupModeText, createReceiptTimeText, reasonText, remoteState, runInProgress, sourceScopes, timeText } from "../../lib/inventory.js";
+ import {
+   advanceAmount, amount, cleanupActions, cleanupPreview, comparison, countMetric, deficitReasons, maintenanceStage, numberText,
+   observationBreakdown, observationValues, observedValue, outcome, quotaLabel, replenishPreview, reviewProgressText, reviewSettingText, runDate, runReason, scopeText, stockShortfallText
+@@ -57,16 +57,7 @@
+   const stoppedBeforeSend = cpa && run.code === "verification_pending" && run.dispatched === 0 && ["automatic","execute"].includes(run.action);
+   const hasUncertainSend = !cpa && run.receiptChecks.some(row => row.code === "upload_result_unknown");
+   const title = cpa ? "库存凭证回执核对" : "历史上传核对";
+-  // Adjacent checks often share the exact timestamp of one observation.
+-  // Keep one value for this render only. Later polls re-evaluate local time.
+-  let previous, formatted;
+-  function checkedAt(value) {
+-    if (value !== previous) {
+-      previous = value;
+-      formatted = timeText(value);
+-    }
+-    return formatted;
+-  }
++  const checkedAt = createReceiptTimeText();
+   return <section className="rf-upload-section" aria-label={title}>
+     <div className="rf-section-heading"><h3>{title}</h3><span>{amount(run.receiptChecks.length, "条")}</span></div>
+     {!cpa && <p className="rf-stage-note">{hasUncertainSend ? "含之前尚未取得交付结果的上传。可按原操作编号核对。" : "以下为当时的只读核对结果，未重新发送这些历史上传。"}</p>}
+--- /dev/null
++++ b/internal/console/frontend_inventory_receipt_time_test.go
+@@ -0,0 +1,47 @@
++package console
++
++import "testing"
++
++func TestFrontendInventoryReceiptLocalTimes(t *testing.T) {
++	vm := frontendBrowserVM(t, "inventory")
++	frontendPollingRun(t, vm, `
++const NativeDate = Date;
++const local = (year, month, day, hour) => new NativeDate(year, month-1, day, hour).toISOString();
++let now = local(2026,1,10,23), zone = "America/New_York", built = 0, formatted = 0;
++globalThis.Date = class extends NativeDate {
++  constructor(...args) { super(...(args.length ? args : [now])); }
++};
++Intl.DateTimeFormat = function(language, options) {
++  assert(language === "zh-CN" && options.hour12 === false &&
++    [options.hour,options.minute,options.second].every(v => v === "2-digit"), "clock format changed");
++  const dated = options.day !== undefined;
++  assert(options.month === options.day && (!dated || options.day === "2-digit"), "date format changed");
++  // New York and Lima agree in January but not in July. Intl captures the
++  // viewer zone when constructed, even when the current offset is unchanged.
++  const viewer = zone;
++  built++;
++  return {format(date) {
++    formatted++;
++    const delta = viewer === "America/Lima" && date.getMonth() === 6 ? -1 : 0;
++    return (dated ? "dated/" : "today/") + (date.getHours() + delta);
++  }};
++};
++const winter = local(2026,1,10,8), summer = local(2026,7,10,12), prior = local(2025,1,10,9);
++const render = Browser.createReceiptTimeText();
++for (const missing of [undefined, null, "", 0, "0001-01-01T00:00:00Z"]) {
++  assert(render(missing) === "—" && Browser.timeText(missing) === "—", "missing or zero timestamp");
++}
++assert(render("invalid") === "-" && Browser.timeText("invalid") === "-" && built === 0, "invalid time formatted");
++assert([winter,winter,summer,summer,prior,winter].map(render).join() ===
++  "today/8,today/8,dated/12,dated/12,dated/9,today/8", "wrong local day, month or year");
++assert(built === 2 && formatted === 4, "extra formats or adjacent reformatting");
++zone = "America/Lima";
++assert([winter,summer].map(Browser.createReceiptTimeText()).join() === "today/8,dated/11", "previous zone retained");
++now = local(2026,1,11,0);
++assert([winter,summer].map(Browser.createReceiptTimeText()).join() === "dated/8,dated/11", "previous day retained");
++assert(built === 5, "unused format was built or previous render was retained");
++assert([winter,summer].map(Browser.timeText).join() === "dated/8,dated/11", "single-value path");
++zone = "America/New_York";
++assert(Browser.timeText(summer) === "dated/12", "single-value path retained another zone");
++`)
++}

@@ -1,0 +1,10 @@
+    frontend_inventory_browser_test.go:31: inventory: virtual_ms=24000 wall_ms=25365
+    frontend_inventory_browser_test.go:31: inventory: virtual_ms=24000 wall_ms=25460
+    frontend_inventory_browser_test.go:31: inventory: virtual_ms=24800 wall_ms=26484
+    frontend_inventory_browser_test.go:31: inventory: virtual_ms=24800 wall_ms=26173
+--- PASS: TestFrontendInventoryInBrowser (103.65s)
+    --- PASS: TestFrontendInventoryInBrowser/1440/dark (25.39s)
+    --- PASS: TestFrontendInventoryInBrowser/1280/light (25.50s)
+    --- PASS: TestFrontendInventoryInBrowser/390/dark (26.51s)
+    --- PASS: TestFrontendInventoryInBrowser/320/light (26.20s)
+PASS

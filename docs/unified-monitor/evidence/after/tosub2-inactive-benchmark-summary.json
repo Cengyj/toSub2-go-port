@@ -1,0 +1,149 @@
+{
+  "samples": {
+    "legacy-disabled": {
+      "rounds": [
+        {
+          "ns/op": 31723.0,
+          "cpu-ns/op": 32008.0,
+          "p50-ns": 27500.0,
+          "p95-ns": 53458.0,
+          "peak-MiB": 19.58,
+          "B/op": 5893.0,
+          "allocs/op": 54.0,
+          "iterations": 5000,
+          "log": "/tmp/tosub2-inactive-1-legacy-disabled.log"
+        },
+        {
+          "ns/op": 31546.0,
+          "cpu-ns/op": 31888.0,
+          "p50-ns": 29041.0,
+          "p95-ns": 44333.0,
+          "peak-MiB": 19.25,
+          "B/op": 5898.0,
+          "allocs/op": 54.0,
+          "iterations": 5000,
+          "log": "/tmp/tosub2-inactive-2-legacy-disabled.log"
+        },
+        {
+          "ns/op": 32690.0,
+          "cpu-ns/op": 32946.0,
+          "p50-ns": 28125.0,
+          "p95-ns": 55166.0,
+          "peak-MiB": 19.34,
+          "B/op": 5896.0,
+          "allocs/op": 54.0,
+          "iterations": 5000,
+          "log": "/tmp/tosub2-inactive-3-legacy-disabled.log"
+        },
+        {
+          "ns/op": 32536.0,
+          "cpu-ns/op": 32806.0,
+          "p50-ns": 27708.0,
+          "p95-ns": 55375.0,
+          "peak-MiB": 19.45,
+          "B/op": 5896.0,
+          "allocs/op": 54.0,
+          "iterations": 5000,
+          "log": "/tmp/tosub2-inactive-4-legacy-disabled.log"
+        },
+        {
+          "ns/op": 31376.0,
+          "cpu-ns/op": 31608.0,
+          "p50-ns": 27917.0,
+          "p95-ns": 49000.0,
+          "peak-MiB": 19.19,
+          "B/op": 5896.0,
+          "allocs/op": 54.0,
+          "iterations": 5000,
+          "log": "/tmp/tosub2-inactive-5-legacy-disabled.log"
+        }
+      ],
+      "median": {
+        "ns/op": 31723.0,
+        "cpu-ns/op": 32008.0,
+        "p50-ns": 27917.0,
+        "p95-ns": 53458.0,
+        "peak-MiB": 19.34,
+        "B/op": 5896.0,
+        "allocs/op": 54.0,
+        "iterations": 5000
+      }
+    },
+    "unified-inactive": {
+      "rounds": [
+        {
+          "ns/op": 214.7,
+          "cpu-ns/op": 218.6,
+          "p50-ns": 167.0,
+          "p95-ns": 167.0,
+          "peak-MiB": 15.77,
+          "B/op": 0.0,
+          "allocs/op": 0.0,
+          "iterations": 5000,
+          "log": "/tmp/tosub2-inactive-1-unified-inactive.log"
+        },
+        {
+          "ns/op": 196.6,
+          "cpu-ns/op": 199.2,
+          "p50-ns": 166.0,
+          "p95-ns": 167.0,
+          "peak-MiB": 15.69,
+          "B/op": 0.0,
+          "allocs/op": 0.0,
+          "iterations": 5000,
+          "log": "/tmp/tosub2-inactive-2-unified-inactive.log"
+        },
+        {
+          "ns/op": 240.9,
+          "cpu-ns/op": 246.0,
+          "p50-ns": 167.0,
+          "p95-ns": 250.0,
+          "peak-MiB": 15.61,
+          "B/op": 0.0,
+          "allocs/op": 0.0,
+          "iterations": 5000,
+          "log": "/tmp/tosub2-inactive-3-unified-inactive.log"
+        },
+        {
+          "ns/op": 100.9,
+          "cpu-ns/op": 104.0,
+          "p50-ns": 83.0,
+          "p95-ns": 84.0,
+          "peak-MiB": 15.69,
+          "B/op": 0.0,
+          "allocs/op": 0.0,
+          "iterations": 5000,
+          "log": "/tmp/tosub2-inactive-4-unified-inactive.log"
+        },
+        {
+          "ns/op": 240.7,
+          "cpu-ns/op": 182.4,
+          "p50-ns": 125.0,
+          "p95-ns": 125.0,
+          "peak-MiB": 15.62,
+          "B/op": 0.0,
+          "allocs/op": 0.0,
+          "iterations": 5000,
+          "log": "/tmp/tosub2-inactive-5-unified-inactive.log"
+        }
+      ],
+      "median": {
+        "ns/op": 214.7,
+        "cpu-ns/op": 199.2,
+        "p50-ns": 166.0,
+        "p95-ns": 167.0,
+        "peak-MiB": 15.69,
+        "B/op": 0.0,
+        "allocs/op": 0.0,
+        "iterations": 5000
+      }
+    }
+  },
+  "speedup_ratios": {
+    "ns/op": 147.7550069864928,
+    "cpu-ns/op": 160.68273092369478,
+    "p50-ns": 168.17469879518072,
+    "p95-ns": 320.1077844311377
+  },
+  "scope": "One operation is both targets due checks with saved disabled policies; zero remote requests in both variants. Each round and variant is a separate process. GOMAXPROCS=2, 5000 iterations, five rounds."
+}

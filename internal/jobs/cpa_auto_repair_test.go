@@ -14,9 +14,6 @@ import (
 func cpaAutoRepairFixture(t *testing.T) (*Manager, *Job, map[string]any) {
 	t.Helper()
 	m, job := autoRepairPolicyFixture(t, "plus")
-	m.mu.Lock()
-	m.jobs[job.ID].AuthorizationMethod = AuthorizationMethodChatGPT
-	m.mu.Unlock()
 	m.SetCPAAutoRepairPolicy(AutoRepairPolicy{Enabled: true, Backend: "cpa-backend"})
 	return m, job, map[string]any{
 		"cpaRepairAccountId": "workspace-cpa",
@@ -88,14 +85,14 @@ func TestCPAAutoRepairExecutionUsesCurrentIndependentPolicy(t *testing.T) {
 	}
 }
 
-func TestCPAAutoRepairAdmissionRejectsBPSBlockedAndUnresolvedUpload(t *testing.T) {
-	for _, scenario := range []string{"bps", "blocked", "paused", "missing-identity"} {
+func TestCPAAutoRepairAdmissionRejectsUnsupportedBlockedAndUnresolvedUpload(t *testing.T) {
+	for _, scenario := range []string{"unsupported", "blocked", "paused", "missing-identity"} {
 		t.Run(scenario, func(t *testing.T) {
 			m, job, values := cpaAutoRepairFixture(t)
 			m.mu.Lock()
 			switch scenario {
-			case "bps":
-				m.jobs[job.ID].AuthorizationMethod = AuthorizationMethodBPS
+			case "unsupported":
+				m.jobs[job.ID].AuthorizationMethod = AuthorizationMethodUnsupported
 			case "blocked":
 				m.jobs[job.ID].AutoRepairBlocked = true
 			case "paused":

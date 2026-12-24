@@ -1,0 +1,53 @@
+package inventory
+
+import (
+	"testing"
+	"time"
+)
+
+func TestIndependentReceiptClocks(t *testing.T) {
+	for _, tc := range []struct{ code, source string }{
+		{"remote_accepted", "receipt"}, {"remote_binding_confirmed", "confirmation"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			r, _ := setup(t)
+			stamp := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			r.clock = func() time.Time { return stamp }
+			i := importItem(t, r, 10)
+			claim := take(t, r, "first-op")
+			in := move(t, r, claim, Update{State: "dispatching", Code: "upload_intent", Binding: "bound", Digest: hashParts("digest")})
+			move(t, r, in, Update{State: "quarantined", Code: "management_denied"})
+			stamp = stamp.Add(3 * time.Hour)
+			ack, err := r.publishReceipt(t.Context(), in, Update{State: "accepted", Code: tc.code, RemoteID: "42"})
+			if err != nil || !ack.ConfirmedAt.Equal(stamp) {
+				t.Fatal("fixture", err)
+			}
+			item, err := r.Get(t.Context(), i.ID)
+			if err != nil || item.State != "accepted" || !item.UploadedAt.Equal(stamp) {
+				t.Fatal("confirmation", err)
+			}
+			if item.UploadTimeSource != tc.source {
+				t.Errorf("item source %q expected %q", item.UploadTimeSource, tc.source)
+			}
+			op, err := r.ReadUploadAttempt(t.Context(), i.ID, claim.OperationID)
+			if err != nil || op.Result.State != "accepted" {
+				t.Fatal("missing operation", err)
+			}
+			if !op.Result.UploadedAt.Equal(stamp) || op.Result.UploadTimeSource != tc.source {
+				t.Errorf("operation clock delta %s, source %q", op.Result.UploadedAt.Sub(stamp), op.Result.UploadTimeSource)
+			}
+			seen := false
+			for use := range item.TargetUses("cpa", instance, false) {
+				if use.OperationID == claim.OperationID {
+					seen = true
+					if !use.UploadedAt.Equal(stamp) || use.UploadTimeSource != tc.source {
+						t.Errorf("advance clock delta %s, source %q", use.UploadedAt.Sub(stamp), use.UploadTimeSource)
+					}
+				}
+			}
+			if !seen {
+				t.Fatal("missing projected use")
+			}
+		})
+	}
+}

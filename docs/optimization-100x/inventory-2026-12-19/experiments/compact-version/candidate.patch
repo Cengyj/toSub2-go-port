@@ -1,0 +1,54 @@
+diff --git a/internal/inventory/repository.go b/internal/inventory/repository.go
+--- a/internal/inventory/repository.go
++++ b/internal/inventory/repository.go
+@@ -46,8 +46,34 @@
+ 	MaterialOp      string `json:"materialOperation"`
+ 	ManualClaimFrom string `json:"manualClaimFrom,omitempty"`
+ }
++
++// Only the public projection cache keeps this pointer-free key. All trusted
++// file versions use UTC without a monotonic reading. Reject other forms so
++// that equal instants with different time.Time representations cannot match.
++// Keep the seconds and fractions separate across the full timestamp range.
++type cacheVersion struct {
++	device, inode           uint64
++	size, modified, changed int64
++	modNS, changeNS, mode   uint32
++}
++
++func compactVersion(v privatefile.Version) cacheVersion {
++	if v.Inode == 0 || v.Modified != v.Modified.UTC() || v.Changed != v.Changed.UTC() {
++		return cacheVersion{}
++	}
++	return cacheVersion{
++		device: v.Device, inode: v.Inode, size: v.Size, mode: v.Mode,
++		modified: v.Modified.Unix(), modNS: uint32(v.Modified.Nanosecond()),
++		changed: v.Changed.Unix(), changeNS: uint32(v.Changed.Nanosecond()),
++	}
++}
++
++func (v cacheVersion) Matches(other privatefile.Version) bool {
++	return v.inode != 0 && v == compactVersion(other)
++}
++
+ type cachedRecord struct {
+-	version privatefile.Version
++	version cacheVersion
+ 	record  *record
+ }
+ type batchRecord struct {
+@@ -357,12 +383,12 @@
+ 			}
+ 		}
+ 	}
+-	if !needsReceipt && version.Inode != 0 {
++	if stamp := compactVersion(version); !needsReceipt && stamp.inode != 0 {
+ 		r.cacheMu.Lock()
+ 		if r.cache == nil {
+ 			r.cache = make(map[string]cachedRecord)
+ 		}
+-		r.cache[saved.Item.ID] = cachedRecord{version, saved}
++		r.cache[saved.Item.ID] = cachedRecord{stamp, saved}
+ 		r.cacheMu.Unlock()
+ 	}
+ 	return saved, nil

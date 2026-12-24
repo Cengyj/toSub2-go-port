@@ -12,10 +12,22 @@ import (
 	"testing"
 
 	"tosub2-go-port/internal/accountquality"
+	"tosub2-go-port/internal/cpa"
 	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/jobs"
 	"tosub2-go-port/internal/protocol"
 )
+
+// Inspect runtime state in isolation, including tests that deliberately break
+// storage. Production upload admission must also verify the disk generation.
+func (s *Server) configuredCPA() (cpa.Config, error) {
+	s.cpaMu.Lock()
+	defer s.cpaMu.Unlock()
+	if !s.cpaConfiguredLocked() {
+		return cpa.Config{}, errCPAConnectionUnconfirmed
+	}
+	return s.cpaConfigLocked(), nil
+}
 
 func saveCPAFixture(t *testing.T, s *Server, base string) {
 	t.Helper()
@@ -118,6 +130,11 @@ func TestCPAUploadRechecksChangedPolicyBeforeNextAccount(t *testing.T) {
 	s, m := newMonitorTestServer(t)
 	var requests atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/v0/management/auth-files/download" {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"file not found"}`))
+			return
+		}
 		requests.Add(1)
 		policy, err := s.quality.Service.Settings()
 		if err != nil {
@@ -151,8 +168,13 @@ func TestCPAUploadUsesSavedConfigurationAndProtectsWholeBatch(t *testing.T) {
 	s, m := newMonitorTestServer(t)
 	var requests atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/v0/management/auth-files/download") {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"file not found"}`))
+			return
+		}
 		requests.Add(1)
-		if r.Method != http.MethodPost || r.URL.Path != "/v0/management/auth-files" || r.Header.Get("Authorization") != "Bearer cpa-private-admin-canary" || !strings.HasPrefix(r.URL.Query().Get("name"), "tosub2-codex-") {
+		if r.Method != http.MethodPost || r.URL.Path != "/v0/management/auth-files" || r.Header.Get("Authorization") != "Bearer cpa-private-admin-canary" || r.URL.Query().Get("name") != "cpa-ready@example.test.json" {
 			t.Error("wrong CPA management request")
 		}
 		var doc map[string]any
@@ -164,9 +186,9 @@ func TestCPAUploadUsesSavedConfigurationAndProtectsWholeBatch(t *testing.T) {
 	defer remote.Close()
 	saveCPAFixture(t, s, remote.URL)
 	j := cpaAccountFixture(t, s, m, "cpa-ready", protocol.DefaultCodexClientID)
-	bps := cpaAccountFixture(t, s, m, "cpa-bps", protocol.DefaultBPSClientID)
-	w := frontendRequest(s, http.MethodPost, "/api/cpa/upload", map[string]any{"ids": []string{j.ID, bps.ID}}, "test")
-	if w.Code != http.StatusConflict || requests.Load() != 0 || !strings.Contains(w.Body.String(), "BPS") {
+	foreign := cpaAccountFixture(t, s, m, "cpa-foreign", "foreign-client")
+	w := frontendRequest(s, http.MethodPost, "/api/cpa/upload", map[string]any{"ids": []string{j.ID, foreign.ID}}, "test")
+	if w.Code != http.StatusConflict || requests.Load() != 0 || strings.Contains(w.Body.String(), "private-") {
 		t.Fatal("incompatible batch reached CPA", w.Code, w.Body.String(), requests.Load())
 	}
 	w = frontendRequest(s, http.MethodPost, "/api/cpa/upload", map[string]any{"ids": []string{j.ID, j.ID}}, "test")
@@ -185,6 +207,11 @@ func TestCPAUploadPreservesPartialUnknownAndStopsRemaining(t *testing.T) {
 	s, m := newMonitorTestServer(t)
 	var requests atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/v0/management/auth-files/download") {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"file not found"}`))
+			return
+		}
 		if requests.Add(1) == 1 {
 			_, _ = w.Write([]byte(`{"status":"ok"}`))
 			return

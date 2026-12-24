@@ -37,7 +37,7 @@ func TestHistoricalLoginMaterialsNeverRestoreOrBlockFreshOperations(t *testing.T
 				job.Operation = operation
 				path := filepath.Join(cfg.OutputRoot, job.ID, "login-checkpoint.json")
 				// A deliberately foreign historical transaction cannot bind a new action.
-				old := map[string]any{"version": 1, "stage": stage, "email": "foreign@example.test", "authorization_method": "bps", "cookies": []any{map[string]any{"name": "old-session", "value": "synthetic-canary"}}, "oauth": map[string]any{"callbackUrl": "http://localhost:1455/auth/callback?code=old&state=old", "codeVerifier": "old-verifier", "state": "old"}}
+				old := map[string]any{"version": 1, "stage": stage, "email": "foreign@example.test", "authorization_method": "retired-method", "cookies": []any{map[string]any{"name": "old-session", "value": "synthetic-canary"}}, "oauth": map[string]any{"callbackUrl": "http://localhost:1455/auth/callback?code=old&state=old", "codeVerifier": "old-verifier", "state": "old"}}
 				if err := protocol.WritePrivateJSON(path, old); err != nil {
 					t.Fatal(err)
 				}

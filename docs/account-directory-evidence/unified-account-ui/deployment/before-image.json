@@ -1,0 +1,5 @@
+{
+  "container": "tosub2-go-console-1",
+  "image": "sha256:e7f284724a96f6ae18130546ae1ee813414d3e8b7dbf175cf6f63b19b18e17ed",
+  "port": 4399
+}

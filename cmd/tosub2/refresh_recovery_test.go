@@ -35,7 +35,7 @@ func (f refreshRecoveryDoer) Do(ctx context.Context, r transport.Request) (*tran
 func refreshRotationFixture(t *testing.T, path string) []byte {
 	t.Helper()
 	raw := map[string]any{"type": "sub2api-data", "version": 1, "large_custom_id": json.Number("9007199254740993"), "proxies": []any{map[string]any{"name": "fixture-proxy"}}, "accounts": []any{
-		map[string]any{"name": "First custom name", "priority": 0, "extra": map[string]any{"client_id": "fixture-client", "custom": "keep"},
+		map[string]any{"name": "First custom name", "priority": 0, "extra": map[string]any{"client_id": protocol.DefaultCodexClientID, "custom": "keep"},
 			"credentials": map[string]any{"email": "first@example.test", "access_token": "fixture-old-access", "refresh_token": "fixture-old-refresh", "id_token": "fixture-opaque-id", "custom": "keep"}},
 		map[string]any{"name": "Second custom name", "custom": json.Number("9007199254740995"), "credentials": map[string]any{"email": "second@example.test", "refresh_token": "fixture-second-refresh"}},
 	}}
@@ -114,7 +114,7 @@ func TestRefreshRotationSurvivesOutputFailureAcrossProcesses(t *testing.T) {
 			return
 		}
 		r.ParseForm()
-		if r.Form.Get("refresh_token") != "fixture-old-refresh" || r.Form.Get("client_id") != "fixture-client" {
+		if r.Form.Get("refresh_token") != "fixture-old-refresh" || r.Form.Get("client_id") != protocol.DefaultCodexClientID {
 			t.Error("refresh used a later account or different OAuth client")
 		}
 		if err := os.Mkdir(target, 0700); err != nil {
@@ -265,6 +265,58 @@ func TestRefreshRecoveryUnsavedGrantStopsAutomaticRetry(t *testing.T) {
 	}
 }
 
+func TestRefreshUnknownResponseStopsAuthenticationFallback(t *testing.T) {
+	for _, scenario := range []string{"lost-response", "malformed-success", "server-error", "request-timeout", "unrecognized-4xx", "oauth-rejected"} {
+		t.Run(scenario, func(t *testing.T) {
+			root := t.TempDir()
+			source, target := filepath.Join(root, "source.json"), filepath.Join(root, "target.json")
+			original := refreshRotationFixture(t, source)
+			calls := 0
+			doer := refreshRecoveryDoer(func(_ context.Context, request transport.Request) (*transport.Response, error) {
+				calls++
+				if !request.SingleAttempt {
+					t.Error("one-use grant allowed transport or challenge replay")
+				}
+				switch scenario {
+				case "lost-response":
+					return nil, io.ErrUnexpectedEOF
+				case "malformed-success":
+					return &transport.Response{StatusCode: 200, Body: []byte(`{`)}, nil
+				case "server-error":
+					return &transport.Response{StatusCode: 503, Body: []byte(`{"error":"server_error"}`)}, nil
+				case "request-timeout":
+					return &transport.Response{StatusCode: 408, Body: []byte(`{"error":"invalid_request"}`)}, nil
+				case "unrecognized-4xx":
+					return &transport.Response{StatusCode: 400, Body: []byte(`{"error":"unrecognized_error"}`)}, nil
+				default:
+					return &transport.Response{StatusCode: 400, Body: []byte(`{"error":"invalid_grant"}`)}, nil
+				}
+			})
+			client := protocol.NewClient(doer, transport.NewCookieJar(), "fixture")
+			client.ConnectionRetries = 3
+			err := refreshExistingExportAt(t.Context(), client, "https://auth.example.test", "client", source, target, "first@example.test")
+			if err == nil || calls != 1 {
+				t.Fatal("failed refresh was repeated or reported saved", calls, err)
+			}
+			if scenario == "oauth-rejected" {
+				var rejection *protocol.TokenEndpointError
+				if isLocalRefreshFailure(err) || !errors.As(err, &rejection) || rejection.Code != "invalid_grant" {
+					t.Fatal("explicit rejection lost its authentication outcome", err)
+				}
+			} else if !isLocalRefreshFailure(err) || !strings.Contains(err.Error(), "REFRESH_RESULT_UNKNOWN") {
+				t.Fatal("unknown grant allowed automatic login fallback", err)
+			}
+			after, readErr := os.ReadFile(source)
+			if readErr != nil || !bytes.Equal(original, after) {
+				t.Fatal("failed refresh replaced the source", readErr)
+			}
+			if _, err := os.Stat(target); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("failed refresh published output", err)
+			}
+		})
+	}
+}
+
 func TestRefreshRecoveryFinishesAlreadyWrittenResult(t *testing.T) {
 	_, source, target := pendingRotationFixture(t)
 	original, _ := os.ReadFile(source)
@@ -331,12 +383,12 @@ func TestCLIRefreshSelectsOnlyFirstAccount(t *testing.T) {
 	source := filepath.Join(t.TempDir(), "source.json")
 	refreshRotationFixture(t, source)
 	for _, email := range []string{"", "FIRST@EXAMPLE.TEST"} {
-		got, err := cliAccountEmail(config.CLIConfig{RefreshSub2API: source, Email: email})
+		got, err := cliAccountEmail(config.CLIConfig{RefreshSub2API: source, Email: email}, protocol.DefaultCodexClientID)
 		if err != nil || got != "first@example.test" {
 			t.Fatal("multi-account refresh did not select its first account", err)
 		}
 	}
-	if _, err := cliAccountEmail(config.CLIConfig{RefreshSub2API: source, Email: "second@example.test"}); err == nil {
+	if _, err := cliAccountEmail(config.CLIConfig{RefreshSub2API: source, Email: "second@example.test"}, protocol.DefaultCodexClientID); err == nil {
 		t.Fatal("explicit later account incorrectly selected the first account's grant")
 	}
 }

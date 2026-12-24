@@ -1,0 +1,470 @@
+package replenish
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"reflect"
+	"slices"
+	"strconv"
+	"testing"
+	"time"
+
+	"tosub2-go-port/internal/inventory"
+	remote "tosub2-go-port/internal/inventoryremote"
+)
+
+var reviewNow = time.Date(2026, 12, 19, 8, 7, 6, 123456789, time.FixedZone("audit", 8*3600))
+
+func reviewPtr[T any](v T) *T { return &v }
+func reviewClonePtr[T any](v *T) *T {
+	if v == nil {
+		return nil
+	}
+	return reviewPtr(*v)
+}
+func reviewClone(o remote.Observation) remote.Observation {
+	o.Records = slices.Clone(o.Records)
+	for i := range o.Records {
+		r := &o.Records[i]
+		if r.Account == nil {
+			continue
+		}
+		a := *r.Account
+		a.Schedulable = reviewClonePtr(a.Schedulable)
+		a.Priority = reviewClonePtr(a.Priority)
+		a.LoadFactor = reviewClonePtr(a.LoadFactor)
+		a.Concurrency = reviewClonePtr(a.Concurrency)
+		a.GroupIDs = slices.Clone(a.GroupIDs)
+		r.Account = &a
+	}
+	return o
+}
+
+func reviewWindows(now time.Time) []remote.Window {
+	k := remote.Window{Source: remote.Sub2QuotaSnapshotSource, Status: "known", RemainingBP: 2500, UpdatedAt: now.Add(-time.Minute), ValidUntil: now.Add(time.Minute)}
+	out := []remote.Window{k, {}, {Status: "missing", Source: k.Source}, {Status: "failed"}, {Status: "not_applicable"}, {Status: "stale", Source: k.Source}, {Status: "unsupported"}, {Status: "unknown", Source: "legacy"}}
+	for _, v := range []int{-1, 0, 1, 2499, 2501, 9999, 10000, 10001} {
+		w := k
+		w.RemainingBP = v
+		out = append(out, w)
+	}
+	for _, t := range []time.Time{{}, now.Add(-1), now, now.Add(1), now.Add(30 * time.Second)} {
+		w := k
+		w.ValidUntil = t
+		out = append(out, w)
+		w = k
+		w.UpdatedAt = t
+		out = append(out, w)
+	}
+	for _, s := range []string{"", "cpa", "legacy"} {
+		w := k
+		w.Source = s
+		out = append(out, w)
+	}
+	w := k
+	w.UpdatedAt = k.UpdatedAt.UTC()
+	out = append(out, w)
+	return out
+}
+
+func reviewRow(k int) remote.Record {
+	id := strconv.Itoa(k)
+	w := remote.Window{Source: remote.Sub2QuotaSnapshotSource, Status: "known", RemainingBP: 2500, UpdatedAt: reviewNow.Add(-time.Minute), ValidUntil: reviewNow.Add(time.Minute)}
+	return remote.Record{RemoteID: id, InScope: true, Account: &remote.AccountSettings{Status: "active", Schedulable: reviewPtr(true), GroupIDs: []int64{3, 4}, Priority: reviewPtr(int64(5))},
+		Email: id + "@example.invalid", UserID: "u" + id, AccountID: "a" + id, QuotaID: "q" + id, Generation: "1", Plan: "plus", State: remote.Normal, Reason: "prior", Short: w, Week: w,
+		Source: "simulated", ObservedAt: reviewNow, Binding: "bind-" + id, ProjectMarker: "mark-" + id, UnrecognizedNote: k%3 == 0, CleanupProof: "test", CleanupStatus: "active", ProofAt: reviewNow}
+}
+
+func reviewDiff(t *testing.T, name string, expected, got Summary) {
+	t.Helper()
+	if reflect.DeepEqual(expected, got) {
+		return
+	}
+	a, b := reflect.ValueOf(expected), reflect.ValueOf(got)
+	for i := 0; i < a.NumField(); i++ {
+		left, right := a.Field(i).Interface(), b.Field(i).Interface()
+		if reflect.DeepEqual(left, right) {
+			continue
+		}
+		if a.Type().Field(i).Name == "Records" && len(expected.Records) == len(got.Records) {
+			for j := range expected.Records {
+				if !reflect.DeepEqual(expected.Records[j], got.Records[j]) {
+					t.Fatalf("%s Records[%d] expected=%+v got=%+v", name, j, expected.Records[j], got.Records[j])
+				}
+			}
+		}
+		t.Fatalf("%s %s expected=%+v got=%+v", name, a.Type().Field(i).Name, left, right)
+	}
+}
+
+type reviewCounts struct {
+	total, records, redacted, readings, nonempty, owned, detached int
+	reasons, quota                                                map[string]int
+}
+
+func (v *reviewCounts) check(t *testing.T, name string, p Policy, o remote.Observation) {
+	t.Helper()
+	if v.reasons == nil {
+		v.reasons = map[string]int{}
+		v.quota = map[string]int{}
+	}
+	v.total++
+	v.records += len(o.Records)
+	if o.IdentitiesRedacted {
+		v.redacted++
+	}
+	pristine := reviewClone(o)
+	before := frozenEvaluate(p, reviewClone(o), reviewNow)
+	after := Evaluate(p, o, reviewNow)
+	if !reflect.DeepEqual(pristine, o) {
+		t.Fatalf("%s mutated input records or nested fields", name)
+	}
+	reviewDiff(t, name, before, after)
+	if before.beforePolicyCount() != after.policyCount() {
+		t.Fatalf("%s changed policy count", name)
+	}
+	v.reasons[before.Reason]++
+	if o.IdentitiesRedacted {
+		v.quota[before.QuotaAvailability]++
+	}
+	if len(after.Records) > 0 && o.Complete && p.TargetCount > 0 && beforeFreshHealth(o.ObservedAt, reviewNow) {
+		if &after.Records[0] == &o.Records[0] {
+			t.Fatalf("%s public Evaluate returned a mutable alias to adapter records", name)
+		}
+		v.detached++
+	}
+	for _, flags := range [][2]bool{{before.QuotaLow, before.AdvanceLow}, {true, false}, {true, true}, {false, false}} {
+		a, b := before, after
+		a.QuotaLow, a.AdvanceLow = flags[0], flags[1]
+		b.QuotaLow, b.AdvanceLow = flags[0], flags[1]
+		left, right := a.beforeQuotaReadings(), b.quotaReadings()
+		if !reflect.DeepEqual(left, right) {
+			t.Fatalf("%s readings flags=%v expected=%v got=%v", name, flags, left, right)
+		}
+		v.readings++
+		if len(left) > 0 {
+			v.nonempty++
+		}
+	}
+	if !reflect.DeepEqual(pristine, o) {
+		t.Fatalf("%s quotaReadings changed input slice", name)
+	}
+	if v.total%7 == 0 {
+		a := Summary{Complete: o.Complete, At: o.ObservedAt, Records: reviewClone(o).Records, IdentitiesRedacted: o.IdentitiesRedacted, Reason: "kept_historical"}
+		b := a
+		b.Records = reviewClone(o).Records
+		expected := beforeDisplaySummary(p, a, reviewNow)
+		got := displaySummary(p, b, reviewNow)
+		reviewDiff(t, name+" display", *expected, *got)
+		v.owned++
+	}
+}
+
+func TestSummaryReviewEquivalence(t *testing.T) {
+	v := reviewCounts{}
+	w := reviewWindows(reviewNow)
+	times := []time.Time{{}, reviewNow, reviewNow.Add(-remote.ObservationTTL - 1), reviewNow.Add(-remote.ObservationTTL), reviewNow.Add(-remote.ObservationTTL + 1), reviewNow.Add(30 * time.Second), reviewNow.Add(30*time.Second + 1), reviewNow.Add(-1), reviewNow.UTC()}
+	states := []string{remote.Normal, remote.Invalid, remote.Rejected, remote.Disabled, remote.Limited, remote.Failed, remote.Stale, remote.Conflict, remote.Unknown, "", "unrecognized"}
+	statuses := []string{"active", "error", "expired", "inactive", "disabled", "", "unknown", "active "}
+	flags := []*bool{nil, reviewPtr(false), reviewPtr(true)}
+	for _, sub := range []bool{false, true} {
+		p := DefaultPolicy()
+		p.CountEnabled = true
+		p.QuotaEnabled = true
+		p.TargetCount = 2
+		p.ThresholdPercent = 25
+		check := func(group string, rows ...remote.Record) {
+			v.check(t, fmt.Sprintf("%s-%d", group, v.total), p, remote.Observation{Complete: true, ObservedAt: reviewNow, IdentitiesRedacted: sub, Records: rows})
+		}
+		for _, complete := range []bool{false, true} {
+			for _, stamp := range times {
+				for _, size := range []int{-1, 0, 1, 2} {
+					for _, target := range []int{-1, 0, 2} {
+						q := p
+						q.TargetCount = target
+						var rows []remote.Record
+						if size >= 0 {
+							rows = make([]remote.Record, size)
+							for i := range rows {
+								rows[i] = reviewRow(i)
+								rows[i].ObservedAt = stamp
+								rows[i].InScope = i == 0
+								rows[i].Short.ValidUntil = reviewNow
+							}
+						}
+						v.check(t, fmt.Sprintf("early-%d", v.total), q, remote.Observation{Complete: complete, ObservedAt: stamp, IdentitiesRedacted: sub, Records: rows})
+					}
+				}
+			}
+		}
+		for _, a := range w {
+			for _, b := range w {
+				r := reviewRow(1)
+				r.Short, r.Week = a, b
+				check("window", r)
+				other := reviewRow(2)
+				other.QuotaID = r.QuotaID
+				check("owner", r, other, other)
+			}
+		}
+		for _, state := range states {
+			for _, status := range statuses {
+				for _, flag := range flags {
+					r := reviewRow(1)
+					r.State = state
+					r.Account.Status = status
+					r.Account.Schedulable = flag
+					check("eligibility", r)
+					r.QuotaID = ""
+					check("owner-missing", r)
+					r.Account = nil
+					check("account-missing", r)
+				}
+			}
+		}
+		for _, stamp := range times {
+			for _, in := range []bool{false, true} {
+				r := reviewRow(1)
+				r.InScope = in
+				r.ObservedAt = stamp
+				r.Short.ValidUntil = reviewNow.Add(-1)
+				check("health", r)
+			}
+		}
+		for _, scope := range []string{"", SourceProject, SourceAll} {
+			p.SourceScope = scope
+			for _, change := range []string{"plan", "value", "age", "missing", "disabled", "unknown", "source", "out", "no-account", "conflict", "time-zone", "none"} {
+				original := reviewRow(1)
+				r := reviewRow(2)
+				r.QuotaID = original.QuotaID
+				switch change {
+				case "plan":
+					r.Plan = "enterprise"
+				case "value":
+					r.Short.RemainingBP = 2499
+				case "age":
+					r.Week.ValidUntil = reviewNow
+				case "missing":
+					r.Short.Status = "missing"
+				case "disabled":
+					r.State = remote.Disabled
+				case "unknown":
+					r.State = remote.Unknown
+				case "source":
+					r.Short.Source = "unexpected"
+					r.Week.Source = ""
+				case "out":
+					r.InScope = false
+				case "no-account":
+					r.Account = nil
+				case "conflict":
+					r.State = remote.Conflict
+				case "time-zone":
+					r.Short.UpdatedAt = r.Short.UpdatedAt.UTC()
+				}
+				for _, threshold := range []int{0, 24, 25, 26, maxSumThreshold} {
+					p.ThresholdPercent = threshold
+					check("duplicate-a-"+change, original, r, original)
+					check("duplicate-b-"+change, r, original, r)
+				}
+			}
+		}
+		inactive, live := reviewRow(1), reviewRow(2)
+		inactive.State = remote.Disabled
+		live.Short, live.Week = w[1], w[1]
+		check("disabled-only-evidence", inactive, live)
+		inactive.InScope = false
+		check("out-of-scope-only-evidence", inactive, live)
+	}
+	t.Logf("DETERMINISTIC summary=%d records=%d", v.total, v.records)
+	rng := rand.New(rand.NewPCG(19261219, 331567))
+	pick := func(n int) int { return rng.IntN(n) }
+	sizes := []int{0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 31}
+	for k := 0; k < 12000; k++ {
+		p := DefaultPolicy()
+		p.CountEnabled, p.QuotaEnabled = k%4 < 2, k%4%2 == 0
+		p.SourceScope = []string{"", SourceProject, SourceAll}[pick(3)]
+		p.TargetCount = []int{1, 2, 4, 7, 10, 100000}[pick(6)]
+		p.ThresholdPercent = []int{0, 1, 24, 25, 26, 50, 200, 1000000000}[pick(8)]
+		n := sizes[pick(len(sizes))]
+		o := remote.Observation{Complete: pick(13) != 0, ObservedAt: reviewNow, IdentitiesRedacted: pick(2) == 0, Records: make([]remote.Record, n)}
+		if pick(5) == 0 {
+			o.ObservedAt = times[pick(len(times))]
+		}
+		for i := range o.Records {
+			r := reviewRow(i)
+			if i > 0 && pick(3) == 0 {
+				r.QuotaID = o.Records[pick(i)].QuotaID
+			}
+			if pick(10) == 0 {
+				r.QuotaID = ""
+			}
+			if pick(4) == 0 {
+				r.Plan = []string{"", "free", "pro"}[pick(3)]
+			}
+			if pick(5) == 0 {
+				r.ObservedAt = times[pick(len(times))]
+			}
+			if pick(2) == 0 {
+				r.State = states[pick(len(states))]
+			}
+			if pick(4) == 0 {
+				r.Account = nil
+			} else {
+				if pick(2) == 0 {
+					r.Account.Status = statuses[pick(len(statuses))]
+				}
+				r.Account.Schedulable = flags[pick(len(flags))]
+			}
+			if pick(3) == 0 {
+				r.InScope = false
+			}
+			if pick(2) == 0 {
+				r.Short = w[pick(len(w))]
+			}
+			if pick(2) == 0 {
+				r.Week = w[pick(len(w))]
+			}
+			o.Records[i] = r
+		}
+		v.check(t, fmt.Sprintf("pcg-%d", k), p, o)
+	}
+	t.Logf("TOTAL seed=19261219/331567 summary=%d redacted=%d records=%d readings=%d nonempty=%d display=%d detached=%d", v.total, v.redacted, v.records, v.readings, v.nonempty, v.owned, v.detached)
+	t.Logf("REASONS %v", v.reasons)
+	t.Logf("SUB2_QUOTA %v", v.quota)
+}
+
+// The adapter deliberately returns the SAME slice on every call. Only the
+// scoped projection may be aged in place. Account pointers remain shared.
+type reviewBorrowedAdapter struct {
+	*fixtureRemote
+	reply remote.Observation
+	issue error
+	reads int
+}
+
+func (a *reviewBorrowedAdapter) Observe(context.Context) (remote.Observation, error) {
+	a.reads++
+	return a.reply, a.issue
+}
+
+func TestSummaryReviewProjectOwnership(t *testing.T) {
+	ctx := t.Context()
+	x := setup(t)
+	var totals, accepted, refused, reused int
+	for _, target := range []string{"cpa", "sub2api"} {
+		for _, redacted := range []bool{false, true} {
+			if target == "cpa" && redacted {
+				continue
+			}
+			p := x.p
+			p.SourceScope = SourceProject
+			owner, owned := advanceTestOwner(target, x.c, "77", reviewNow.Add(-time.Hour), reviewNow)
+			owned.Account = reviewRow(1).Account
+			owned.Short = reviewRow(1).Short
+			owned.Week = reviewRow(1).Week
+			owned.ObservedAt = reviewNow.Add(-remote.ObservationTTL)
+			owned.Short.ValidUntil = reviewNow
+			owner2, _ := advanceTestOwner(target, x.c, "78", reviewNow.Add(-time.Hour), reviewNow)
+			owner2.History[0].Binding = owner.Binding
+			hidden := owned
+			hidden.Binding = ""
+			unrecognized := hidden
+			unrecognized.UnrecognizedNote = true
+			outside := owned
+			outside.InScope = false
+			outside.RemoteID = "79"
+			other := reviewRow(4)
+			other.ObservedAt = reviewNow.Add(-2 * remote.ObservationTTL)
+			other.Week.ValidUntil = reviewNow
+			wrong := owned
+			wrong.UserID = "wrong-user"
+			badFile := owned
+			badFile.Reason = "file_identity_unconfirmed"
+			moved := owned
+			moved.RemoteID = "80"
+			for _, owners := range [][]inventory.Item{nil, {owner}, {owner, owner}, {owner, owner2}, {owner2, owner}} {
+				for _, rows := range [][]remote.Record{nil, {}, {owned}, {other}, {hidden}, {hidden, outside}, {owned, outside}, {outside, owned}, {hidden, other}, {unrecognized}, {wrong}, {badFile}, {moved}, {other, owned}, {outside, other}} {
+					raw := remote.Observation{Complete: true, ObservedAt: reviewNow, IdentitiesRedacted: redacted, Records: slices.Clone(rows)}
+					pristine := reviewClone(raw)
+					ref, refErr := x.svc.beforeScopeObservation(ctx, target, p, x.c, reviewClone(raw), owners)
+					result, err := x.svc.scopeObservation(ctx, target, p, x.c, raw, owners)
+					totals++
+					if !errors.Is(err, refErr) || !reflect.DeepEqual(ref, result) {
+						t.Fatalf("scope case %d mismatch err=%v expected=%v", totals, err, refErr)
+					}
+					if !reflect.DeepEqual(raw, pristine) {
+						t.Fatalf("scope case %d mutated input", totals)
+					}
+					if err != nil {
+						refused++
+						if result.Records != nil || result.Complete {
+							t.Fatalf("scope case %d exposed unverified result", totals)
+						}
+						continue
+					}
+					accepted++
+					if len(rows) > 0 && &raw.Records[0] == &result.Records[0] {
+						t.Fatalf("scope case %d shares row array", totals)
+					}
+					want := frozenEvaluate(p, ref, reviewNow)
+					got := evaluate(p, result, reviewNow, true)
+					reviewDiff(t, "scope "+strconv.Itoa(totals), want, got)
+					if !reflect.DeepEqual(raw, pristine) {
+						t.Fatalf("aging scope case %d mutated raw evidence", totals)
+					}
+				}
+			}
+			// Trusted SourceAll data remains borrowed. SourceProject always has to
+			// prove local membership or discard incomplete/error rows before aging.
+			for _, scope := range []string{SourceAll, SourceProject} {
+				p.SourceScope = scope
+				for _, scenario := range []string{"complete", "partial", "error"} {
+					now := time.Now().UTC()
+					borrowed := reviewRow(3)
+					borrowed.ObservedAt = now.Add(-2 * remote.ObservationTTL)
+					borrowed.Short.ValidUntil = now.Add(-time.Minute)
+					borrowed.Week.ValidUntil = now.Add(time.Minute)
+					reply := remote.Observation{Complete: scenario != "partial", ObservedAt: now, IdentitiesRedacted: redacted, Records: []remote.Record{borrowed}}
+					pristine := reviewClone(reply)
+					adapter := &reviewBorrowedAdapter{fixtureRemote: x.f, reply: reply}
+					if scenario == "error" {
+						adapter.issue = remote.ErrIncomplete
+					}
+					c := x.c
+					c.Adapter = adapter
+					for i := 1; i <= 2; i++ {
+						r := Run{Target: target, Action: "observe", PolicyRevision: p.Revision, ConfigRevision: c.Revision}
+						got, _, err := x.svc.observe(ctx, target, p, c, &r)
+						reused++
+						if adapter.reads != i || x.f.creates+x.f.deletes+x.calls != 0 || !reflect.DeepEqual(pristine, reply) {
+							t.Fatalf("%s %s %s input mutation or unexpected work", target, scope, scenario)
+						}
+						if scenario != "complete" {
+							if err == nil || got.Complete || scope == SourceProject && len(got.Records) != 0 {
+								t.Fatalf("%s %s %s retained unproved result", target, scope, scenario)
+							}
+							continue
+						}
+						if err != nil {
+							t.Fatalf("%s %s: %v", target, scope, err)
+						}
+						expected := reviewClone(pristine)
+						if scope == SourceProject {
+							expected.Records[0].InScope = false
+						}
+						want := frozenEvaluate(p, expected, now)
+						reviewDiff(t, "service observe "+target+scope, want, got)
+						got.Records[0].Reason = "caller-update"
+						if !reflect.DeepEqual(pristine, reply) {
+							t.Fatalf("obtained adapter slice after %s %s", target, scope)
+						}
+					}
+				}
+			}
+		}
+	}
+	t.Logf("PROJECT comparisons=%d success=%d refusal=%d service_observations=%d external_writes=0", totals, accepted, refused, reused)
+}

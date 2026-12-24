@@ -86,7 +86,7 @@ func TestFrontendManualProbeUnknownAdmissionNeverRetriesAndOnlyReadsStatus(t *te
 	vm := frontendInsightsVM(t, "components/manual-probe.jsx")
 	frontendPollingRun(t, vm, `
 var manualCalls=[],manualReloads=0,crypto={randomUUID:()=>"synthetic-request"};
-var manualJob={id:"manual-one",authorizationMethod:"bps"};
+var manualJob={id:"manual-one",authorizationMethod:"chatgpt"};
 var manualOptions={model:"selected-catalog-model",reasoningEffort:"medium"},manualActivity=[],reportManualActivity=value=>manualActivity.push(value);
 var manualQuality={manualSession:{},settings:{enabled:true,model:"synthetic-model"},settingsLoaded:true,status:{active:0,queued:0},reload(){manualReloads++;},manualAPI(suffix,options){return new Promise((resolve,reject)=>manualCalls.push({suffix,options,resolve,reject}));}};
 var panel=renderComponent("ManualProbePanel",{job:manualJob,quality:manualQuality,options:manualOptions,onActivityChange:reportManualActivity});
@@ -98,7 +98,7 @@ manualCalls[0].resolve({id:manualJob.id,task:"pelican-svg",state:"idle"});
 `)
 	frontendPollingRun(t, vm, `
 panel=renderComponent("ManualProbePanel",{job:manualJob,quality:manualQuality,options:manualOptions,onActivityChange:reportManualActivity});
-var start=findButton(panel,"开始手动检测");assert(start&&!start.props.disabled,"confirmed idle BPS account cannot start manual task");
+var start=findButton(panel,"开始手动检测");assert(start&&!start.props.disabled,"confirmed idle account cannot start manual task");
 start.props.onClick();start.props.onClick();
 assert(manualCalls.filter(c=>c.options.method==="POST").length===1,"manual double click submitted twice");
 var posted=manualCalls.find(c=>c.options.method==="POST");
@@ -165,13 +165,13 @@ for(const changes of [{html:"<html><body>truncated"},{html:"<html><body>"+"鹈".
 `)
 }
 
-func TestFrontendCandyProbeUsesSingleQuestionVerdictForBothAuthorizations(t *testing.T) {
+func TestFrontendCandyProbeUsesSingleQuestionVerdict(t *testing.T) {
 	vm := frontendInsightsVM(t, "components/account-quality.jsx")
 	frontendPollingRun(t, vm, frontendUsageTreeQueries)
 	frontendPollingRun(t, vm, `
-for (const authorizationMethod of ["chatgpt","bps"]) for(const [score,verdict,label] of [[1,"normal","糖果通过"],[0,"degraded","答案不符"]]) {
+for(const [score,verdict,label] of [[1,"normal","糖果通过"],[0,"degraded","答案不符"]]) {
  const snapshot={state:"eligible",persisted:true,lastAttempt:{status:"success"},lastResult:{model:"synthetic",ruleVersion:"candy-v1",total:1,score,verdict,checkedAt:"2026-11-05T00:00:00Z"}};
- const tree=renderComponent("AccountQualitySummary",{snapshot,authorizationMethod,onOpen(){}});
+ const tree=renderComponent("AccountQualitySummary",{snapshot,onOpen(){}});
  const cells=usageClass(tree,"quality-history-cell");
  assert(cells.length===1&&cells[0].props["data-tone"]===(verdict==="normal"?"success":"warning")&&!content(tree)&&!findMatching(tree,n=>n.type==="progress"),"single candy result gained visible text, a redundant score chart, or lost its historical verdict");
  assert(tree.props["aria-label"].includes(score+"/1 题正确"),"accessible description lost the measured result");
@@ -192,6 +192,34 @@ panel=renderComponent("ManualProbePanel",{job:manualJob,quality:manualQuality});
 assert(findButton(panel,"开始手动检测").props.disabled&&content(panel).includes("请选择模型与推理强度"),"missing selected model silently used global/default options");
 panel=renderComponent("ManualProbePanel",{job:manualJob,quality:manualQuality,options:{model:"catalog-model",reasoningEffort:"high"}});
 assert(!findButton(panel,"开始手动检测").props.disabled&&!content(panel).includes("global-model-must-not-be-used"),"explicit catalog selection could not enable manual task");unmount();
+`)
+}
+
+func TestFrontendManualProbeOffPolicyStillRequiresCurrentAuthorizationAndSettings(t *testing.T) {
+	vm := frontendInsightsVM(t, "components/manual-probe.jsx")
+	frontendPollingRun(t, vm, `
+var calls=[],crypto={randomUUID:()=>"request-manual"},job={id:"manual-off"};
+var quality={manualSession:{},settings:{enabled:false,model:""},settingsLoaded:true,status:{active:0,queued:0,enabled:false,running:true,settingsAvailable:true},
+ manualAPI(suffix,options){return new Promise(resolve=>calls.push({resolve,options}));},reload(){}};
+var options={model:"chosen",reasoningEffort:"high"},props={job,quality,options};
+renderComponent("ManualProbePanel",props);
+`)
+	frontendPollingRun(t, vm, `calls[0].resolve({id:job.id,task:"pelican-svg",state:"idle"});`)
+	frontendPollingRun(t, vm, `
+const ready=renderComponent("ManualProbePanel",props),start=findButton(ready,"开始手动检测");
+assert(!start.props.disabled&&!content(ready).includes("启用推理探针"),"upload policy blocked a manual pelican check");
+for(const patch of [{settingsLoaded:false},{saving:true},{settingsVerificationRequired:true},{uncertain:true},{verificationRequired:true},{error:"unavailable"},
+ {status:null},{status:{...quality.status,running:false}},{status:{...quality.status,settingsAvailable:false}},{status:{...quality.status,queued:1}},{canAct:()=>false}]){
+ const disabled=renderComponent("ManualProbePanel",{...props,quality:{...quality,...patch}});
+ assert(findButton(disabled,"开始手动检测").props.disabled,"unconfirmed state admitted manual probe: "+JSON.stringify(patch));
+ start.props.onClick();assert(calls.length===1,"retained button submitted after state became unavailable");
+}
+for(const invalid of [{...options,model:""},{...options,model:"bad model"},{...options,reasoningEffort:"unknown"}]){
+ const invalidTree=renderComponent("ManualProbePanel",{...props,options:invalid});
+ assert(findButton(invalidTree,"开始手动检测").props.disabled&&content(invalidTree).includes("请选择模型与推理强度"),"invalid model offered for manual check");
+}
+const run=findButton(renderComponent("ManualProbePanel",props),"开始手动检测");run.props.onClick();run.props.onClick();
+assert(calls.length===2&&calls[1].options.method==="POST"&&JSON.parse(calls[1].options.body).options.model==="chosen","manual check reconfigured policy or ran twice");unmount();
 `)
 }
 

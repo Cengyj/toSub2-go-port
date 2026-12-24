@@ -1,0 +1,19 @@
+--- a/internal/replenish/run_span_pair_test.go
++++ b/internal/replenish/run_span_pair_test.go
+@@ -120,8 +120,14 @@
+ 		if large == nil || large.byGroup == nil || (len(large.byGroup[0]) == 0) != (size > n) {
+ 			t.Fatal("fixture missed first stream loss", size)
+ 		}
+-		if previous != nil && previous.large.ranges != nil && large.ranges == nil {
+-			t.Fatal("lost the retained order on prepend")
++		if large.ranges == nil || !large.singleOnly {
++			t.Fatal("initially complete streams must retain single-target spans across the first loss")
++		}
++		copyIndex, copyLarge := *right.index, *large
++		copyLarge.singleOnly = false
++		copyIndex.large = &copyLarge
++		if copyIndex.valid("sub2api") {
++			t.Fatal("seal did not protect the cross-target replay decision")
+ 		}
+ 		previous = right.index
+ 		// CPA first, followed by Sub2API in ascending filename order.

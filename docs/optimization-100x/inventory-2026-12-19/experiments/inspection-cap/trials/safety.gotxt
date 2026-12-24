@@ -1,0 +1,167 @@
+package replenish
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"runtime"
+	"sync"
+	"testing"
+	"time"
+	"tosub2-go-port/internal/inventory"
+)
+
+func TestAuditInspectionSafety(t *testing.T) {
+	for _, target := range []string{"cpa", "sub2api"} {
+		t.Run(target, func(t *testing.T) {
+			root := t.TempDir()
+			writer := auditInspectionService(t, root)
+			external := auditInspectionService(t, root)
+			path := writer.path(target, "auto-inspections")
+			stamp := time.Now().UTC().Truncate(time.Second).Add(-time.Minute + 123456789*time.Nanosecond)
+			c, items, o := auditInspectionFixture(target, 128, stamp)
+			save := func(i int) {
+				t.Helper()
+				o.At = stamp.Add(time.Duration(i) * time.Second)
+				if err := writer.recordInspections(t.Context(), target, c, items, o, true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			read := func(s *Service, at time.Time) {
+				t.Helper()
+				index, err := s.inspectionIndex(target)
+				if err != nil || len(index.Items) != len(items) {
+					t.Fatal("readback", err)
+				}
+				if !index.lookup(items[0]).ObservedAt.Equal(at) {
+					t.Fatal("unexpected timestamp")
+				}
+			}
+			save(0)
+			read(writer, stamp)
+			original := auditReadIndexRaw(t, path)
+			save(1)
+			newest := auditReadIndexRaw(t, path)
+			stat, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(newest) != len(original) || bytes.Equal(newest, original) {
+				t.Fatal("need different, same-size snapshots")
+			}
+			auditCopy(t, path, original)
+			if os.Chtimes(path, stat.ModTime(), stat.ModTime()) != nil {
+				t.Fatal("mtime")
+			}
+			read(writer, stamp)
+			save(2)
+			if runtime.GOOS != "windows" {
+				if os.Chmod(path, 0644) != nil {
+					t.Fatal("chmod")
+				}
+				if _, err = writer.inspectionIndex(target); !errors.Is(err, ErrStorage) {
+					t.Fatal("cached despite lost private permissions")
+				}
+				if os.Chmod(path, 0600) != nil {
+					t.Fatal("chmod")
+				}
+			}
+			save(3)
+			corrupt := auditReadIndexRaw(t, path)
+			corrupt[len(corrupt)-1] = '!'
+			if os.WriteFile(path, corrupt, 0600) != nil {
+				t.Fatal("corrupt")
+			}
+			if _, err = writer.inspectionIndex(target); !errors.Is(err, ErrStorage) {
+				t.Fatal("cached despite changed bytes")
+			}
+			auditCopy(t, path, original)
+			save(4)
+			auditCopy(t, path, []byte(`{"schema":1,"target":"`+target+`","items":{},"ITEMS":{}}`))
+			if _, err = writer.inspectionIndex(target); !errors.Is(err, ErrStorage) {
+				t.Fatal("accepted duplicate fields")
+			}
+			auditCopy(t, path, original)
+			save(5)
+			if os.Remove(path) != nil {
+				t.Fatal("remove")
+			}
+			if idx, err := writer.inspectionIndex(target); err != nil || len(idx.Items) != 0 {
+				t.Fatal("missing file", err)
+			}
+			auditCopy(t, path, original)
+			first, err := writer.inspectionIndex(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var readers sync.WaitGroup
+			done := make(chan struct{})
+			failures := make(chan string, 4)
+			for k := range 4 {
+				s := writer
+				if k >= 2 {
+					s = external
+				}
+				readers.Add(1)
+				go func() {
+					defer readers.Done()
+					for {
+						select {
+						case <-done:
+							return
+						default:
+						}
+						index, err := s.inspectionIndex(target)
+						if err != nil || len(index.Items) != len(items) {
+							failures <- fmt.Sprintf("partial size %d error %v", len(index.Items), err)
+							return
+						}
+						at := index.lookup(items[0]).ObservedAt
+						if at.Before(stamp) || at.After(stamp.Add(18*time.Second)) {
+							failures <- "out of range"
+							return
+						}
+						for j := range items {
+							if !index.lookup(items[j]).ObservedAt.Equal(at) {
+								failures <- "mixed observations"
+								return
+							}
+						}
+						if !first.lookup(items[0]).ObservedAt.Equal(stamp) {
+							failures <- "prior immutable map changed"
+							return
+						}
+						runtime.Gosched()
+					}
+				}()
+			}
+			for r := 6; r <= 18; r++ {
+				save(r)
+			}
+			close(done)
+			readers.Wait()
+			close(failures)
+			for msg := range failures {
+				t.Error(msg)
+			}
+			read(writer, stamp.Add(18*time.Second))
+			read(external, stamp.Add(18*time.Second))
+			// Mismatched bindings on equal-sized snapshots must still use the
+			// new identity. Old entries cannot be used as evidence.
+			changed := append([]inventory.Item(nil), items...)
+			for k := range changed {
+				changed[k].Generation++
+			}
+			o.At = stamp.Add(19 * time.Second)
+			if err := writer.recordInspections(t.Context(), target, c, changed, o, true); err != nil {
+				t.Fatal(err)
+			}
+			changedIndex, err := writer.inspectionIndex(target)
+			if err != nil || changedIndex.lookup(items[0]).RemoteID != "" || changedIndex.lookup(changed[0]).Generation != 2 {
+				t.Fatal("identity mismatch", err)
+			}
+			auditIndexLog(t, map[string]any{"case": "safety", "target": target, "readers": 4, "updates": 13, "result": "pass"})
+		})
+	}
+}

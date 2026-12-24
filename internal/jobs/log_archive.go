@@ -132,7 +132,7 @@ func (m *Manager) logDirectory(id string, create bool) (string, error) {
 	if m.store == nil {
 		return "", nil
 	}
-	if !safeID(id) {
+	if !safeAccountID(id) {
 		return "", errors.New("invalid log identity")
 	}
 	root := m.store.Root

@@ -3,11 +3,15 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"tosub2-go-port/internal/config"
+	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/jobs"
 	"tosub2-go-port/internal/store"
 )
@@ -74,21 +78,49 @@ func TestCLIOperationPrivateDefaultsAndExplicitPaths(t *testing.T) {
 	}
 }
 
-func TestCLICredentialDeliveryCannotDiscardGeneratedSecrets(t *testing.T) {
-	for _, c := range []config.CLIConfig{{SetupTOTP: true}, {AddPassword: true}, {AddPassword: true, PasswordAddResult: "private.json"}, {SetupTOTP: true, TOTPResult: "private.json"}} {
-		if err := validateCLICredentialDelivery(c, "linux", ""); err == nil {
-			t.Fatal("CLI would lose generated credential or write plaintext")
-		}
-		for _, platform := range []string{"darwin", "windows"} {
-			if err := validateCLICredentialDelivery(c, platform, ""); err != nil {
-				t.Fatalf("secure platform %s: %v", platform, err)
+func TestCLICredentialDeliveryPersistsInLocalFiles(t *testing.T) {
+	clearCLISensitiveEnvironment(t)
+	t.Setenv("CHATGPT_LOGIN_PASSWORD", "synthetic-cli-password")
+	for _, test := range []struct {
+		name, operation, resultFlag string
+	}{
+		{"totp-default", "--setup-totp", ""},
+		{"password-default", "--add-password", ""},
+		{"totp-explicit", "--setup-totp", "--totp-result="},
+		{"password-explicit", "--add-password", "--password-add-result="},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			args := []string{"--email=cli-persistence@example.test", "--output-root=" + filepath.Join(root, "jobs"), test.operation}
+			if test.resultFlag != "" {
+				args = append(args, test.resultFlag+filepath.Join(root, "result.json"))
 			}
-		}
-	}
-	if err := validateCLICredentialDelivery(config.CLIConfig{AddPassword: true}, "linux", "Known-Strong-Password9!"); err != nil {
-		t.Fatal(err)
-	}
-	if err := validateCLICredentialDelivery(config.CLIConfig{}, "linux", ""); err != nil {
-		t.Fatal(err)
+			cfg, err := config.Parse(args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			const stopped = "fixture stopped before authentication"
+			handled, err := runCLIWithRunnerFactory(ctx, cfg, nil, strings.NewReader(""), io.Discard, func(cfg config.Config, manager *jobs.Manager, logger *slog.Logger) jobs.Runner {
+				if _, err := makeJobRunner(cfg, manager, logger); err != nil {
+					return func(context.Context, *jobs.Job, func(jobs.JobEvent)) error { return err }
+				}
+				// The real factory installs its persistent store. Stop the job
+				// after submission, before any authentication can take place.
+				return func(context.Context, *jobs.Job, func(jobs.JobEvent)) error { return errors.New(stopped) }
+			})
+			if !handled || err == nil || !strings.Contains(err.Error(), stopped) {
+				t.Fatal("CLI rejected the operation before persistent runner admission", err)
+			}
+			fresh, err := credentials.NewSecureFileStore(filepath.Join(cfg.OutputRoot, "credentials"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved, err := fresh.Load("cli-persistence@example.test")
+			if err != nil || saved.Password != "synthetic-cli-password" {
+				t.Fatal("CLI submission lost its credential instead of persisting it in its private file root", err)
+			}
+		})
 	}
 }

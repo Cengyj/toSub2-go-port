@@ -1,0 +1,12 @@
+=== RUN   TestAuditCancelledPauseReadback
+    zz_check_pause_test.go:39: cancelled enabled=true revision=0 uncertain=false drained=true
+    zz_check_pause_test.go:39: unexpected maintenance readback cancelled
+    zz_check_pause_test.go:46: read enabled=true revision=0 uncertain=false drained=true
+    zz_check_pause_test.go:46: unexpected maintenance readback read
+    zz_check_pause_test.go:46: read enabled=true revision=0 uncertain=false drained=true
+    zz_check_pause_test.go:46: unexpected maintenance readback read
+    zz_check_pause_test.go:57: confirmed enabled=true revision=1 uncertain=false drained=true
+--- FAIL: TestAuditCancelledPauseReadback (0.04s)
+FAIL
+FAIL	tosub2-go-port/internal/console	0.558s
+FAIL

@@ -1,0 +1,20 @@
+{
+  "health": true,
+  "port": 4399,
+  "image": "sha256:c610fd429d3e053d269b35dc7f389d8777f9c0baa5140cb2470aa47e05c65649",
+  "binarySHA256": "a378e3f2362ee6e9b933458cf8aadb7fa18b3403a7d2471e166d3690405d3968",
+  "assets": {
+    "/assets/index-2608484e91bb.js": "2608484e91bbf79200e290d4eb20b69f245ff5aa946dcab0aabc00cadf8c403f",
+    "/assets/index-2e16a122eaa1.css": "2e16a122eaa1e6603075491de08fdb7a2b5173839f086a57b2860636dca0d6fa"
+  },
+  "accountSummary": {
+    "total": 7
+  },
+  "historyCounts": {
+    "cpa": 1766,
+    "sub2api": 10286
+  },
+  "maintenanceDrained": true,
+  "policyVersion": 1,
+  "mode": "accounts"
+}

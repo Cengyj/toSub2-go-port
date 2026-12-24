@@ -1,0 +1,27 @@
+--- PASS: TestMaintenanceCloseIsTerminalAndDoesNotRewriteMode (0.04s)
+    --- PASS: TestMaintenanceCloseIsTerminalAndDoesNotRewriteMode/running (0.00s)
+    --- PASS: TestMaintenanceCloseIsTerminalAndDoesNotRewriteMode/drained (0.04s)
+--- PASS: TestMaintenanceCloseOwnsExactlyOneRelease (0.00s)
+--- PASS: TestMaintenanceDrainsAcceptedRequestsAndLocalCLITasks (0.08s)
+--- PASS: TestMaintenancePersistenceFailuresKeepAdmissionPaused (0.10s)
+--- PASS: TestMaintenanceLocalPauseRequiresDurableConfirmation (0.24s)
+    --- PASS: TestMaintenanceLocalPauseRequiresDurableConfirmation/first-entry (0.04s)
+    --- PASS: TestMaintenanceLocalPauseRequiresDurableConfirmation/reentry (0.10s)
+    --- PASS: TestMaintenanceLocalPauseRequiresDurableConfirmation/release (0.10s)
+--- PASS: TestMaintenanceCorruptOrIncompleteModeFailsClosed (0.01s)
+--- PASS: TestMaintenanceInstanceAndSharedLeaseIdentity (0.01s)
+--- PASS: TestOfflineMaintenanceExcludesOnlineWritersAndRetainsPause (0.06s)
+--- PASS: TestMaintenanceMissingRootAliasRetainsLeaseIdentity (0.00s)
+--- PASS: TestMaintenanceSharedLeaseProcessExit (1.06s)
+PASS
+ok  	tosub2-go-port/internal/maintenance	2.699s
+--- PASS: TestFrontendMaintenanceUnknownWriteNeedsExplicitReadback (0.12s)
+--- PASS: TestFrontendMaintenanceSuspendsReadPollingAndRejectsOldToken (0.12s)
+--- PASS: TestFrontendMaintenanceRejectsIncompleteSnapshot (0.11s)
+--- PASS: TestMaintenanceHTTPClosesAdmissionAndDrainsExistingPrompt (0.20s)
+--- PASS: TestMaintenanceDrainNeedsIdleSampleAndIdleLease (0.04s)
+PASS
+ok  	tosub2-go-port/internal/console	2.128s
+--- PASS: TestInventoryBackupRestoreAcrossInterruptedDispatch (1.69s)
+PASS
+ok  	tosub2-go-port/internal/inventory	3.039s

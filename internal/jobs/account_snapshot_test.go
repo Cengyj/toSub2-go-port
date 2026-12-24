@@ -16,6 +16,46 @@ import (
 	"tosub2-go-port/internal/store"
 )
 
+func TestMatchesAccountOperationSeparatesMetadataAndReplacement(t *testing.T) {
+	m := NewManager(t.Context(), 1, nil, nil)
+	defer m.cancel()
+	at := time.Date(2026, 12, 21, 0, 0, 0, 123, time.UTC)
+	original := Job{ID: "selected-account", Email: "user@example.invalid", CreatedAt: at, LastOperationAt: at.Add(time.Minute), OAuthResultID: "operation-one", ResultSaved: true}
+	if m.MatchesAccountOperation(nil) || m.MatchesAccountOperation(&original) {
+		t.Fatal("missing job was current")
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(*Job)
+		want bool
+	}{
+		{"same", func(*Job) {}, true},
+		{"normalized email", func(j *Job) { j.Email = " User@example.invalid " }, true},
+		{"metadata", func(j *Job) { j.UpdatedAt = at.Add(time.Hour); j.PlanType = "plus" }, true},
+		{"different email", func(j *Job) { j.Email = "another@example.invalid" }, false},
+		{"reimport", func(j *Job) { j.CreatedAt = at.Add(time.Nanosecond) }, false},
+		{"operation", func(j *Job) { j.LastOperationAt = j.LastOperationAt.Add(time.Nanosecond) }, false},
+		{"grant", func(j *Job) { j.OAuthResultID = "operation-two" }, false},
+		{"withdrawn", func(j *Job) { j.ResultSaved = false }, false},
+	} {
+		current := original
+		tc.edit(&current)
+		m.jobs[original.ID] = &current
+		if m.MatchesAccountOperation(&original) != tc.want {
+			t.Errorf("wrong decision for %s", tc.name)
+		}
+	}
+	m.jobs[original.ID] = &original
+	m.deleting[original.Email] = true
+	if m.MatchesAccountOperation(&original) {
+		t.Fatal("private result released during removal")
+	}
+	delete(m.deleting, original.Email)
+	if !m.MatchesAccountOperation(&original) {
+		t.Fatal("a refused removal permanently blocked an unchanged job")
+	}
+}
+
 func TestPublicAccountsSelectsLatestAndDetachesPublicSnapshot(t *testing.T) {
 	m := NewManager(t.Context(), 2, nil, nil)
 	defer m.cancel()

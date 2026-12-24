@@ -16,12 +16,15 @@ import (
 
 	"tosub2-go-port/internal/authmaterial"
 	"tosub2-go-port/internal/cpa"
+	"tosub2-go-port/internal/inventory"
 	"tosub2-go-port/internal/protocol"
 	"tosub2-go-port/internal/sub2api"
 	"tosub2-go-port/internal/transport"
 )
 
-const observationTTL = 10 * time.Minute
+// ObservationTTL bounds the age of both live and persisted measurements.
+// A provider's own reset can shorten a quota window.
+const ObservationTTL = 10 * time.Minute
 const whamUsageURL = "https://chatgpt.com/backend-api/wham/usage"
 const bindingPrefix = "tosub2-stock-"
 
@@ -39,7 +42,7 @@ type manager struct {
 type observationCheckKey struct{}
 
 // WithObservationCheck lets the controller recompute demand, membership and
-// caps with the final complete observation before a creation can be sent.
+// caps from the final listing before creation or Sub2API cleanup.
 func WithObservationCheck(ctx context.Context, check func(Observation) error) context.Context {
 	return context.WithValue(ctx, observationCheckKey{}, check)
 }
@@ -51,6 +54,15 @@ func validateObservation(ctx context.Context, o Observation) error {
 		}
 	}
 	return nil
+}
+
+type deliveryContextKey struct{}
+
+// WithDeliveryContext lets an automatic target switch cancel read-only preflight.
+// A mutation that passes CheckBeforeSend uses the original operation context
+// through its one physical attempt so the caller can retain its actual receipt.
+func WithDeliveryContext(preflight, delivery context.Context) context.Context {
+	return context.WithValue(preflight, deliveryContextKey{}, delivery)
 }
 
 type beforeSendKey struct{}
@@ -113,6 +125,9 @@ func (m manager) request(ctx context.Context, method, path string, body []byte, 
 	if mutation {
 		if err := CheckBeforeSend(ctx); err != nil {
 			return nil, 0, err
+		}
+		if delivery, ok := ctx.Value(deliveryContextKey{}).(context.Context); ok {
+			ctx = delivery
 		}
 	}
 	r, err := transport.DoHTTPWithRetry(ctx, m.client, transport.Request{Method: method, URL: m.base + path, Headers: h, Body: body, Timeout: m.timeout, SingleAttempt: true}, maxBody, 0, 0, nil)
@@ -190,7 +205,7 @@ func quotaID(userID, accountID string) string {
 	return hash("openai", protocol.DefaultCodexClientID, userID, accountID)
 }
 func provedTime(t, now time.Time) bool {
-	return !t.IsZero() && !t.After(now.Add(30*time.Second)) && now.Before(t.Add(observationTTL))
+	return !t.IsZero() && !t.After(now.Add(30*time.Second)) && now.Before(t.Add(ObservationTTL))
 }
 func emptyWindows(status, source string) (Window, Window) {
 	w := Window{Status: status, Source: source}
@@ -224,7 +239,7 @@ func boundedWindow(value any, stamp, reset, now time.Time, src string) Window {
 		return w
 	}
 	w.RemainingBP = bp
-	w.ValidUntil = stamp.Add(observationTTL)
+	w.ValidUntil = stamp.Add(ObservationTTL)
 	if !reset.IsZero() && reset.Before(w.ValidUntil) {
 		w.ValidUntil = reset
 	}
@@ -236,21 +251,32 @@ func boundedWindow(value any, stamp, reset, now time.Time, src string) Window {
 	return w
 }
 
+// Redacted remote listings can omit the client. A contradictory explicit
+// client must never identify a quota owner or authorize remote cleanup.
+func codexGrantClaims(creds, extra map[string]any) (protocol.OAuthExportClaims, bool) {
+	claims, err := protocol.InspectCodexExport(creds, extra, "")
+	return claims, err == nil
+}
+
 func identity(account map[string]any) (email, user, workspace string, ok bool) {
-	creds, extra := mapping(account["credentials"]), mapping(account["extra"])
-	if protocol.ValidateOAuthExportIdentity(creds, extra, "") != nil {
+	claims, valid := codexGrantClaims(mapping(account["credentials"]), mapping(account["extra"]))
+	if !valid {
 		return
 	}
-	meta := protocol.ExtractOAuthTokenMetadata(protocol.TokenSet{AccessToken: str(creds["access_token"]), IDToken: str(creds["id_token"])})
+	return grantIdentity(account, claims)
+}
+
+func grantIdentity(account map[string]any, claims protocol.OAuthExportClaims) (email, user, workspace string, ok bool) {
+	creds, extra := mapping(account["credentials"]), mapping(account["extra"])
+	meta := claims.Metadata
 	email = safeEmail(first(str(creds["email"]), str(extra["email"]), meta.Email))
 	workspace = safeID(first(str(creds["chatgpt_account_id"]), str(creds["account_id"]), str(extra["chatgpt_account_id"]), str(extra["account_id"]), meta.ChatGPTAccountID))
 	// The general export metadata also falls back to OIDC sub and user_id.
 	// These are distinct namespaces from a ChatGPT quota owner. Only combine
 	// explicitly named person claims, just as the local inventory does.
 	identifiers := []any{creds["chatgpt_user_id"], extra["chatgpt_user_id"]}
-	for _, key := range []string{"access_token", "id_token"} {
-		claims, _ := protocol.DecodeJWTClaims(str(creds[key]))
-		for _, section := range []map[string]any{claims, mapping(claims["auth"]), mapping(claims["https://api.openai.com/auth"])} {
+	for _, token := range []map[string]any{claims.Access, claims.ID} {
+		for _, section := range []map[string]any{token, mapping(token["auth"]), mapping(token["https://api.openai.com/auth"])} {
 			identifiers = append(identifiers, section["chatgpt_user_id"])
 		}
 	}
@@ -283,28 +309,60 @@ func dispatchIdentity(account map[string]any, op string) (Dispatch, error) {
 	if !operationPattern.MatchString(op) {
 		return Dispatch{}, ErrIncompatible
 	}
-	// BuildAuthFile verifies the Codex client, grant structure and account
-	// identity even for the other target. No network or file access occurs.
-	if _, err := cpa.BuildAuthFile(account); err != nil {
+	// Both targets require positive client evidence for local uploads.
+	claims, err := cpa.InspectAuthFile(account)
+	if err != nil {
 		return Dispatch{}, ErrIncompatible
 	}
-	email, user, workspace, ok := identity(account)
+	email, user, workspace, ok := grantIdentity(account, claims)
 	if !ok || user == "" {
 		return Dispatch{}, ErrIncompatible
 	}
 	return Dispatch{Email: email, UserID: user, AccountID: workspace, Binding: bindingPrefix + hash("stock-dispatch-v1", op)}, nil
 }
+
+func accountDispatchIdentity(account map[string]any, op, projectMarker string) (Dispatch, error) {
+	if !inventory.ValidProjectMarker(projectMarker) {
+		return Dispatch{}, ErrIncompatible
+	}
+	d, err := dispatchIdentity(account, op)
+	if err != nil {
+		return Dispatch{}, err
+	}
+	d.Source, d.Binding = DispatchSourceAccount, projectMarker
+	return d, nil
+}
+
 func validateDispatch(d Dispatch) bool {
-	return bindingPattern.MatchString(d.Binding) && d.Digest != "" && d.Digest == digest(d.body) && safeEmail(d.Email) != "" && safeID(d.UserID) != "" && safeID(d.AccountID) != ""
+	validBinding := d.Source == "" && bindingPattern.MatchString(d.Binding) || d.Source == DispatchSourceAccount && inventory.ValidProjectMarker(d.Binding)
+	return validBinding && d.Digest != "" && d.Digest == digest(d.body) && safeEmail(d.Email) != "" && safeID(d.UserID) != "" && safeID(d.AccountID) != ""
+}
+
+// CandidateConflict is the single-candidate check for the final adapter
+// preflight and the reference for CandidateIndex. Scope does not narrow duplicate detection.
+// Restricted Sub2API rows cannot prove grant identity from a display name.
+func CandidateConflict(target, email, user, account string, records []Record) string {
+	for _, r := range records {
+		if user != "" && user == r.UserID && account != "" && account == r.AccountID && email != "" && strings.EqualFold(email, r.Email) {
+			return "remote_exists"
+		}
+		if r.UserID != "" && r.UserID == user && (account == r.AccountID || r.AccountID == "") ||
+			r.Email != "" && strings.EqualFold(email, r.Email) ||
+			target == "cpa" && r.UserID == "" && r.Email == "" && (r.AccountID == "" || account == r.AccountID) {
+			return "identity_conflict"
+		}
+	}
+	return ""
 }
 
 func checkCollision(records []Record, d Dispatch) error {
 	for _, r := range records {
-		if d.Binding == r.Binding || (d.RemoteID != "" && d.RemoteID == r.RemoteID) ||
-			(r.UserID != "" && r.UserID == d.UserID && (d.AccountID == r.AccountID || r.AccountID == "")) ||
-			(r.Email != "" && strings.EqualFold(d.Email, r.Email)) || (r.UserID == "" && r.Email == "" && (r.AccountID == "" || d.AccountID == r.AccountID)) {
+		if d.Binding == r.Binding || d.Binding == r.ProjectMarker || d.RemoteID != "" && d.RemoteID == r.RemoteID {
 			return ErrConflict
 		}
+	}
+	if CandidateConflict("cpa", d.Email, d.UserID, d.AccountID, records) != "" {
+		return ErrConflict
 	}
 	return nil
 }

@@ -1,0 +1,5 @@
+    frontend_inventory_browser_test.go:31: inventory: virtual_ms=1025 wall_ms=2554
+    frontend_inventory_browser_test.go:31: inventory behavior: read-only history lookup created a pending import or blocked another batch
+--- FAIL: TestFrontendInventoryInBrowser (2.63s)
+    --- FAIL: TestFrontendInventoryInBrowser/1280/light (2.57s)
+FAIL

@@ -1,0 +1,74 @@
+package replenish
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func auditInt(t *testing.T, key string) int {
+	n, e := strconv.Atoi(os.Getenv("AUDIT_" + key))
+	if e != nil || n < 1 {
+		t.Fatal("positive AUDIT_" + key + " required")
+	}
+	return n
+}
+func auditSize(t *testing.T) int    { return auditInt(t, "SIZE") }
+func auditSamples(t *testing.T) int { return auditInt(t, "SAMPLES") }
+func auditWant(name string) bool {
+	for _, part := range strings.Split(os.Getenv("AUDIT_CASES"), ",") {
+		if part == "" || name == part || strings.HasSuffix(part, ".*") && strings.HasPrefix(name, strings.TrimSuffix(part, "*")) {
+			return true
+		}
+	}
+	return false
+}
+func auditUsage(t *testing.T) syscall.Rusage {
+	var r syscall.Rusage
+	if syscall.Getrusage(syscall.RUSAGE_SELF, &r) != nil {
+		t.Fatal("getrusage failed")
+	}
+	return r
+}
+func auditMeasure(t *testing.T, name string, size int, fn func(int) int64) {
+	if !auditWant(name) {
+		return
+	}
+	if size != auditSize(t) {
+		t.Fatalf("%s: unexpected fixture size", name)
+	}
+	samples := make([]int64, auditSamples(t))
+	var body int64
+	runtime.GC()
+	var a, b, c runtime.MemStats
+	runtime.ReadMemStats(&a)
+	u := auditUsage(t)
+	started := time.Now()
+	for i := range samples {
+		start := time.Now()
+		body += fn(i)
+		samples[i] = time.Since(start).Nanoseconds()
+	}
+	wall := time.Since(started).Nanoseconds()
+	v := auditUsage(t)
+	runtime.ReadMemStats(&b)
+	runtime.GC()
+	runtime.ReadMemStats(&c)
+	runtime.KeepAlive(fn)
+	out := map[string]any{"case": name, "size": size, "ns": samples, "elapsed_ns": wall, "body_bytes": body,
+		"alloc_bytes": b.TotalAlloc - a.TotalAlloc, "allocs": b.Mallocs - a.Mallocs, "gc": b.NumGC - a.NumGC,
+		"heap_before": a.HeapAlloc, "heap_after": c.HeapAlloc, "gc_pause_ns": b.PauseTotalNs - a.PauseTotalNs,
+		"user_ns": v.Utime.Nano() - u.Utime.Nano(), "system_ns": v.Stime.Nano() - u.Stime.Nano(), "maxrss": v.Maxrss,
+		"voluntary_switches": v.Nvcsw - u.Nvcsw, "involuntary_switches": v.Nivcsw - u.Nivcsw}
+	raw, e := json.Marshal(out)
+	if e != nil {
+		t.Fatal(e)
+	}
+	fmt.Println("AUDIT", string(raw))
+}

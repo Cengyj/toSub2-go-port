@@ -1,0 +1,42 @@
+// Execute the unmodified main fixtures against one warmed repository.
+// Every block starts after runtime.GC() via auditOne (original auditMeasure).
+func auditMeasure(t *testing.T, name string, size int, fn func(int) int64) {
+	if !auditWant(name) {
+		return
+	}
+	if runtime.GOMAXPROCS(0) != 4 {
+		t.Fatal("expected GOMAXPROCS=4")
+	}
+	if name!="read.first" && name!="read.concurrent" && name!="history.first" {
+		t.Fatal("non-repeatable case")
+	}
+	// Independent diagnostic modes only. No per-syscall timer or block
+	// counters run while collecting the three primary latency populations.
+	if name!="read.concurrent" {
+		for _, mode := range []int32{3,4,4,3} {
+			privatefile.TrialMode(mode)
+			start:=time.Now()
+			fn(0)
+			elapsed:=time.Since(start).Nanoseconds()
+			blocks,kernel,entries:=privatefile.TrialProfile()
+			if blocks<2 || kernel<=0 || entries!=int64(size) {
+				t.Fatal("missing directory reads",name,size,blocks,kernel,entries)
+			}
+			raw,_:=json.Marshal(map[string]any{"case":name,"size":size,"mode":mode,"bulk_calls":blocks,"syscall_ns":kernel,"elapsed_ns":elapsed,"entries":entries})
+			fmt.Println("PROFILE",string(raw))
+		}
+	}
+	// Warm both code paths, not just the baseline router.
+	for _, mode := range []int32{2,1,0} {
+		privatefile.TrialMode(mode)
+		fn(0)
+	}
+	for round, seq := range [][3]int32{{0,1,2},{2,1,0},{1,2,0},{0,2,1},{2,0,1},{1,0,2}} {
+		for slot,mode:=range seq {
+			privatefile.TrialMode(mode)
+			fmt.Println("MODE",mode,round,slot)
+			auditOne(t,name,size,fn)
+		}
+	}
+	privatefile.TrialMode(0)
+}

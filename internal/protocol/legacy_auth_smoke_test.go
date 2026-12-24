@@ -91,7 +91,7 @@ func (s *legacyAuthFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	s.counts[path]++
 	if r.Method == http.MethodGet {
-		s.check(strings.Contains(r.Header.Get("Accept"), "text/html") || strings.HasPrefix(path, "/api/auth/"), "navigation must advertise HTML")
+		s.check(strings.Contains(r.Header.Get("Accept"), "text/html") || strings.HasPrefix(path, "/api/auth/") || path == "/api/accounts/client_auth_session_dump", "navigation must advertise HTML")
 	}
 	switch path {
 	case "/":
@@ -125,6 +125,9 @@ func (s *legacyAuthFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, s.base+next, 302)
 	case "/log-in/password", "/email-verification":
 		_, _ = w.Write([]byte("fixture verification"))
+	case "/api/accounts/client_auth_session_dump":
+		s.check(s.mode.email, "login methods should only be queried for email-first login")
+		s.json(w, 200, emailOnlySessionFixture("authenticated@example.test"))
 	case "/api/accounts/password/verify":
 		body := s.post(r, nil, "/log-in/password", "password_verify")
 		s.check(len(body) == 1, "password request contains unrelated fields")

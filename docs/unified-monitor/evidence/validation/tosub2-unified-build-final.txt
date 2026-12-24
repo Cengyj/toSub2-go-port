@@ -1,0 +1,1 @@
+built /Users/ceng/Downloads/toSub2-go-port-2026.11.17/web/dist and /Users/ceng/Downloads/toSub2-go-port-2026.11.17/cmd/tosub2/web/dist

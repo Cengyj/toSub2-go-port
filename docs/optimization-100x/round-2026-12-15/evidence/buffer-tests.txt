@@ -1,0 +1,181 @@
+==== buffer-cases.txt ====
+before
+-test.shuffle 20261215
+=== RUN   TestPublicInventoryListReadLimitAndRecovery
+--- PASS: TestPublicInventoryListReadLimitAndRecovery (0.12s)
+=== RUN   TestPublicInventoryListKeepsCountsOrderAndDetails
+--- PASS: TestPublicInventoryListKeepsCountsOrderAndDetails (0.03s)
+=== RUN   TestPublicInventoryListOwnsMixedSizeRows
+--- PASS: TestPublicInventoryListOwnsMixedSizeRows (0.08s)
+=== RUN   TestPublicInventoryListRejectsDamagedCachedRecord
+--- PASS: TestPublicInventoryListRejectsDamagedCachedRecord (0.01s)
+=== RUN   TestPublicInventoryListReadLimitAndRecovery
+--- PASS: TestPublicInventoryListReadLimitAndRecovery (0.09s)
+=== RUN   TestPublicInventoryListKeepsCountsOrderAndDetails
+--- PASS: TestPublicInventoryListKeepsCountsOrderAndDetails (0.03s)
+=== RUN   TestPublicInventoryListOwnsMixedSizeRows
+--- PASS: TestPublicInventoryListOwnsMixedSizeRows (0.08s)
+=== RUN   TestPublicInventoryListRejectsDamagedCachedRecord
+--- PASS: TestPublicInventoryListRejectsDamagedCachedRecord (0.01s)
+=== RUN   TestPublicInventoryListReadLimitAndRecovery
+--- PASS: TestPublicInventoryListReadLimitAndRecovery (0.09s)
+=== RUN   TestPublicInventoryListKeepsCountsOrderAndDetails
+--- PASS: TestPublicInventoryListKeepsCountsOrderAndDetails (0.03s)
+=== RUN   TestPublicInventoryListOwnsMixedSizeRows
+--- PASS: TestPublicInventoryListOwnsMixedSizeRows (0.08s)
+=== RUN   TestPublicInventoryListRejectsDamagedCachedRecord
+--- PASS: TestPublicInventoryListRejectsDamagedCachedRecord (0.01s)
+PASS
+ok  	tosub2-go-port/internal/inventory	2.070s
+after
+-test.shuffle 20261215
+=== RUN   TestPublicInventoryListReadLimitAndRecovery
+--- PASS: TestPublicInventoryListReadLimitAndRecovery (0.12s)
+=== RUN   TestPublicInventoryListKeepsCountsOrderAndDetails
+--- PASS: TestPublicInventoryListKeepsCountsOrderAndDetails (0.03s)
+=== RUN   TestPublicInventoryListOwnsMixedSizeRows
+--- PASS: TestPublicInventoryListOwnsMixedSizeRows (0.08s)
+=== RUN   TestPublicInventoryListRejectsDamagedCachedRecord
+--- PASS: TestPublicInventoryListRejectsDamagedCachedRecord (0.01s)
+=== RUN   TestPublicInventoryListReadLimitAndRecovery
+--- PASS: TestPublicInventoryListReadLimitAndRecovery (0.18s)
+=== RUN   TestPublicInventoryListKeepsCountsOrderAndDetails
+--- PASS: TestPublicInventoryListKeepsCountsOrderAndDetails (0.04s)
+=== RUN   TestPublicInventoryListOwnsMixedSizeRows
+--- PASS: TestPublicInventoryListOwnsMixedSizeRows (0.10s)
+=== RUN   TestPublicInventoryListRejectsDamagedCachedRecord
+--- PASS: TestPublicInventoryListRejectsDamagedCachedRecord (0.01s)
+=== RUN   TestPublicInventoryListReadLimitAndRecovery
+--- PASS: TestPublicInventoryListReadLimitAndRecovery (0.10s)
+=== RUN   TestPublicInventoryListKeepsCountsOrderAndDetails
+--- PASS: TestPublicInventoryListKeepsCountsOrderAndDetails (0.03s)
+=== RUN   TestPublicInventoryListOwnsMixedSizeRows
+--- PASS: TestPublicInventoryListOwnsMixedSizeRows (0.08s)
+=== RUN   TestPublicInventoryListRejectsDamagedCachedRecord
+--- PASS: TestPublicInventoryListRejectsDamagedCachedRecord (0.01s)
+PASS
+ok  	tosub2-go-port/internal/inventory	2.231s
+fallback
+-test.shuffle 20261215
+=== RUN   TestPublicInventoryListReadLimitAndRecovery
+--- PASS: TestPublicInventoryListReadLimitAndRecovery (0.13s)
+=== RUN   TestPublicInventoryListKeepsCountsOrderAndDetails
+--- PASS: TestPublicInventoryListKeepsCountsOrderAndDetails (0.08s)
+=== RUN   TestPublicInventoryListOwnsMixedSizeRows
+--- PASS: TestPublicInventoryListOwnsMixedSizeRows (0.10s)
+=== RUN   TestPublicInventoryListRejectsDamagedCachedRecord
+--- PASS: TestPublicInventoryListRejectsDamagedCachedRecord (0.01s)
+=== RUN   TestPublicInventoryListReadLimitAndRecovery
+--- PASS: TestPublicInventoryListReadLimitAndRecovery (0.10s)
+=== RUN   TestPublicInventoryListKeepsCountsOrderAndDetails
+--- PASS: TestPublicInventoryListKeepsCountsOrderAndDetails (0.08s)
+=== RUN   TestPublicInventoryListOwnsMixedSizeRows
+--- PASS: TestPublicInventoryListOwnsMixedSizeRows (0.10s)
+=== RUN   TestPublicInventoryListRejectsDamagedCachedRecord
+--- PASS: TestPublicInventoryListRejectsDamagedCachedRecord (0.01s)
+=== RUN   TestPublicInventoryListReadLimitAndRecovery
+--- PASS: TestPublicInventoryListReadLimitAndRecovery (0.09s)
+=== RUN   TestPublicInventoryListKeepsCountsOrderAndDetails
+--- PASS: TestPublicInventoryListKeepsCountsOrderAndDetails (0.08s)
+=== RUN   TestPublicInventoryListOwnsMixedSizeRows
+--- PASS: TestPublicInventoryListOwnsMixedSizeRows (0.15s)
+=== RUN   TestPublicInventoryListRejectsDamagedCachedRecord
+--- PASS: TestPublicInventoryListRejectsDamagedCachedRecord (0.01s)
+PASS
+ok  	tosub2-go-port/internal/inventory	2.416s
+
+==== post-buffer-smoke.txt ====
+=== RUN   TestPublicInventoryListOwnsMixedSizeRows
+--- PASS: TestPublicInventoryListOwnsMixedSizeRows (0.10s)
+=== RUN   TestPublicInventoryListReadLimitAndRecovery
+--- PASS: TestPublicInventoryListReadLimitAndRecovery (0.05s)
+=== RUN   TestPublicInventoryListKeepsCountsOrderAndDetails
+--- PASS: TestPublicInventoryListKeepsCountsOrderAndDetails (0.01s)
+=== RUN   TestPublicInventoryListRejectsDamagedCachedRecord
+--- PASS: TestPublicInventoryListRejectsDamagedCachedRecord (0.00s)
+PASS
+ok  	tosub2-go-port/internal/inventory	0.518s
+-test.shuffle 20261215
+=== RUN   TestPublicInventoryListReadLimitAndRecovery
+--- PASS: TestPublicInventoryListReadLimitAndRecovery (0.10s)
+=== RUN   TestPublicInventoryListKeepsCountsOrderAndDetails
+--- PASS: TestPublicInventoryListKeepsCountsOrderAndDetails (0.03s)
+=== RUN   TestPublicInventoryListOwnsMixedSizeRows
+--- PASS: TestPublicInventoryListOwnsMixedSizeRows (0.07s)
+=== RUN   TestPublicInventoryListRejectsDamagedCachedRecord
+--- PASS: TestPublicInventoryListRejectsDamagedCachedRecord (0.01s)
+=== RUN   TestPublicInventoryListReadLimitAndRecovery
+--- PASS: TestPublicInventoryListReadLimitAndRecovery (0.10s)
+=== RUN   TestPublicInventoryListKeepsCountsOrderAndDetails
+--- PASS: TestPublicInventoryListKeepsCountsOrderAndDetails (0.03s)
+=== RUN   TestPublicInventoryListOwnsMixedSizeRows
+--- PASS: TestPublicInventoryListOwnsMixedSizeRows (0.08s)
+=== RUN   TestPublicInventoryListRejectsDamagedCachedRecord
+--- PASS: TestPublicInventoryListRejectsDamagedCachedRecord (0.01s)
+=== RUN   TestPublicInventoryListReadLimitAndRecovery
+--- PASS: TestPublicInventoryListReadLimitAndRecovery (0.09s)
+=== RUN   TestPublicInventoryListKeepsCountsOrderAndDetails
+--- PASS: TestPublicInventoryListKeepsCountsOrderAndDetails (0.03s)
+=== RUN   TestPublicInventoryListOwnsMixedSizeRows
+--- PASS: TestPublicInventoryListOwnsMixedSizeRows (0.08s)
+=== RUN   TestPublicInventoryListRejectsDamagedCachedRecord
+--- PASS: TestPublicInventoryListRejectsDamagedCachedRecord (0.01s)
+PASS
+ok  	tosub2-go-port/internal/inventory	1.793s
+
+==== post-buffer-measure.txt ====
+Tue Dec 15 17:50:09 UTC 2026 start full
+Tue Dec 15 17:57:58 UTC 2026 complete full
+Tue Dec 15 17:57:58 UTC 2026 start extend-main
+Tue Dec 15 17:59:22 UTC 2026 complete extend-main
+Tue Dec 15 17:59:22 UTC 2026 start review-variance
+Tue Dec 15 18:02:11 UTC 2026 complete review-variance
+Tue Dec 15 18:02:11 UTC 2026 standalone requested measurements
+Tue Dec 15 18:02:41 UTC 2026 standalone invocations complete
+
+==== pre-buffer-replay.txt ====
+before-buffer verified, 76 paths
+Restored pre-buffer source, list fixture and final repository match measured revisions.
+
+==== post-buffer-next.txt ====
+Tue Dec 15 18:02:49 UTC 2026 before-buffer replay
+Tue Dec 15 18:02:50 UTC 2026 force no version
+Tue Dec 15 18:08:13 UTC 2026 review native buffer
+Tue Dec 15 18:09:06 UTC 2026 review native buffer
+Tue Dec 15 18:13:29 UTC 2026 paired long control
+Tue Dec 15 18:20:03 UTC 2026 complete
+
+==== overlay-path-rejected.txt ====
+old 6 race checks passed
+new 6 race checks passed
+incomplete list workload
+
+==== overlay-replay-repro.txt ====
+shell alias differs from physical working directory: True
+inherited fixture matches 0
+resolved fixture matches 1
+
+==== alias-verified.txt ====
+Temporary copy entered through alias, using canonical working path for overlays.
+variant 10000 opens, checks and complete reads, 0 protected body reads
+buffered 10000 opens, checks and complete reads, 0 protected body reads
+directory diagnostic old verified CPU metric, no samples included in report
+directory diagnostic new verified CPU metric, no samples included in report
+
+==== post-buffer-review.txt ====
+Tue Dec 15 18:20:05 UTC 2026 start medium native cold review
+Tue Dec 15 18:22:01 UTC 2026 end medium native cold review
+Tue Dec 15 18:22:01 UTC 2026 start both full reads for extended review
+Tue Dec 15 18:28:16 UTC 2026 end both full reads for extended review
+Tue Dec 15 18:28:16 UTC 2026 start small full reads for extended review
+Tue Dec 15 18:29:13 UTC 2026 end small full reads for extended review
+Tue Dec 15 18:29:13 UTC 2026 start review-first
+Tue Dec 15 18:33:06 UTC 2026 complete review-first
+Tue Dec 15 18:33:06 UTC 2026 start review-transport
+Tue Dec 15 18:35:05 UTC 2026 complete review-transport
+Tue Dec 15 18:35:05 UTC 2026 start review-publication
+Tue Dec 15 18:36:13 UTC 2026 complete review-publication
+Tue Dec 15 18:36:13 UTC 2026 start review-recovery
+Tue Dec 15 18:38:38 UTC 2026 complete review-recovery
+Tue Dec 15 18:38:38 UTC 2026 start cold recheck
+Tue Dec 15 18:42:28 UTC 2026 complete cold recheck

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"tosub2-go-port/internal/authmaterial"
+	"tosub2-go-port/internal/protocol"
 	"tosub2-go-port/internal/transport"
 )
 
@@ -39,6 +40,9 @@ type Config struct {
 	BeforeScopedImport  func(context.Context, map[string]any) error                                `json:"-"`
 	StartGrantTransfer  func(context.Context, map[string]any) (func(uploadErr error) error, error) `json:"-"`
 	ProjectUploadMarker func(context.Context, map[string]any, string) (string, error)              `json:"-"`
+	// OnAccountUpdated correlates each confirmed update with its local grant
+	// after transfer and recovery. The binding stays out of public batch data.
+	OnAccountUpdated func(email string, id int64) `json:"-"`
 	// BeforeRepairMutation lets the monitor persist its restart fence only
 	// after read-only preparation has passed. It runs before each actual repair
 	// write, including lifecycle requests when credentials already match.
@@ -83,8 +87,8 @@ func SafeError(err error) string {
 	if errors.As(err, &gate) {
 		return gate.Error()
 	}
-	if errors.Is(err, ErrScopedBPS) {
-		return ErrScopedBPS.Error()
+	if errors.Is(err, protocol.ErrOAuthExportIdentity) {
+		return protocol.ErrOAuthExportIdentity.Error()
 	}
 	if errors.Is(err, errScopedLoadFactor) {
 		return errScopedLoadFactor.Error()

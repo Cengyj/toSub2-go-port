@@ -31,9 +31,13 @@ func startSub2APILifecycleConsole(t *testing.T) *sub2APILifecycleConsole {
 	t.Helper()
 	t.Setenv("SUB2API_BASE_URL", "")
 	t.Setenv("SUB2API_ADMIN_API_KEY", "")
-	t.Setenv("TOSUB2_MAC_CREDENTIAL_ROOT", t.TempDir())
+	return startLifecycleConsole(t, lifecycleConfig(t))
+}
+
+func startLifecycleConsole(t *testing.T, cfg config.Config) *sub2APILifecycleConsole {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	p := &sub2APILifecycleConsole{cfg: lifecycleConfig(t), cancel: cancel, done: make(chan struct{})}
+	p := &sub2APILifecycleConsole{cfg: cfg, cancel: cancel, done: make(chan struct{})}
 	ready := make(chan struct{})
 	go func() {
 		p.err = runConsole(ctx, p.cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), func() { close(ready) })
@@ -133,7 +137,7 @@ func TestConsoleLongSub2APIResponseKeepsLegacyTimeout(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, "{\"data\":[{\"id\":7,\"name\":\"fixture group\",\"status\":\"active\"}]}")
+		_, _ = io.WriteString(w, `{"code":0,"data":[{"id":7,"name":"fixture group","status":"active"}]}`)
 	}))
 	defer remote.Close()
 	p := startSub2APILifecycleConsole(t)

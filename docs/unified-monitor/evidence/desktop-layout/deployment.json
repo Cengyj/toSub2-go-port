@@ -1,0 +1,47 @@
+{
+  "architecture": "linux/arm64",
+  "assets": {
+    "/assets/index-5b1cee61dbac.js": "5b1cee61dbac0a228c15121f688c03f715092b422b109490b20de3fc69da761f",
+    "/assets/index-62b0a41d6199.css": "62b0a41d61998a8f767594b56dcf37a7d07ff0ea5f2548e2759c0518318b3b90"
+  },
+  "backendAndComposeUnchanged": true,
+  "backupVerified": true,
+  "backupVolumes": {
+    "data": "tosub2-go-backup-20261223-monitor-desktop-data",
+    "key": "tosub2-go-backup-20261223-monitor-desktop-key"
+  },
+  "bothTargetsChecked": [
+    "sub2api",
+    "cpa"
+  ],
+  "candidateTag": "tosub2-go:monitor-desktop-20261223",
+  "candidateVolumesVerified": true,
+  "checkedCounts": [
+    "accounts",
+    "inventory",
+    "directory",
+    "inventoryHistory",
+    "inspectionHistory"
+  ],
+  "completedAtUTC": "2026-12-23T01:38:49Z",
+  "composeTag": "tosub2-go:local",
+  "console": "tosub2-go-console-1",
+  "consoleExecutableSHA256": "a6a1fd70e505e54846fad69bdeed7c489f027f76fd72e9090b784670b1e6839a",
+  "countsUnchangedWhilePaused": true,
+  "healthy": true,
+  "hostHTTPVerified": true,
+  "image": "sha256:84fee462729082947d7f317178068ac84dc7a34f4aca8de825d4efd121f56376",
+  "jobMetadataSemanticallyEqual": true,
+  "jobMetadataUpdatedAtChanged": true,
+  "keyVolumeMatchesBackup": true,
+  "maintenanceAfter": false,
+  "maintenanceBefore": false,
+  "oldImage": "sha256:b77b21295ff2b4e0920f09e0b07ea738b492a5981918cfe7dfbc7391649c4b74",
+  "onlyJobMetaChanged": true,
+  "originalInitializerUnchanged": true,
+  "port": 4399,
+  "rollback": "tosub2-go:rollback-20261223-monitor-desktop",
+  "smokeNetwork": "none",
+  "temporaryStorageSmokePassed": true,
+  "trashEquivalent": true
+}

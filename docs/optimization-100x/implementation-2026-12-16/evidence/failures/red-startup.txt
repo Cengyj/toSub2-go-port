@@ -1,0 +1,5 @@
+    lifecycle_failures_test.go:51: startup error disclosed a private value
+--- FAIL: TestConsoleLifecycleFailureKeepsStageAndHidesSource/store (0.00s)
+    lifecycle_failures_test.go:51: startup error disclosed a private value
+--- FAIL: TestConsoleLifecycleFailureKeepsStageAndHidesSource/component (0.03s)
+--- FAIL: TestConsoleLifecycleFailureKeepsStageAndHidesSource (0.04s)

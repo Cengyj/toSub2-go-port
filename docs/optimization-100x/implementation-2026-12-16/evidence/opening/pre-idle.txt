@@ -1,0 +1,14 @@
+=== RUN   TestLocalAccountReadsWhileInventoryVisible
+    local_idle_account_read_test.go:113: inventory: virtual_ms=10050 wall_ms=11153
+    local_idle_account_read_test.go:119: inventory after initial sync: virtual_window_ms=10000 compact_jobs_gets=11 body_bytes=6888596
+--- PASS: TestLocalAccountReadsWhileInventoryVisible (11.43s)
+=== RUN   TestLocalAccountReadsWhileInventoryVisible
+    local_idle_account_read_test.go:113: inventory: virtual_ms=10050 wall_ms=10884
+    local_idle_account_read_test.go:119: inventory after initial sync: virtual_window_ms=10000 compact_jobs_gets=11 body_bytes=6888596
+--- PASS: TestLocalAccountReadsWhileInventoryVisible (11.12s)
+=== RUN   TestLocalAccountReadsWhileInventoryVisible
+    local_idle_account_read_test.go:113: inventory: virtual_ms=10050 wall_ms=10935
+    local_idle_account_read_test.go:119: inventory after initial sync: virtual_window_ms=10000 compact_jobs_gets=11 body_bytes=6888596
+--- PASS: TestLocalAccountReadsWhileInventoryVisible (11.19s)
+PASS
+ok  	tosub2-go-port/internal/console	34.209s

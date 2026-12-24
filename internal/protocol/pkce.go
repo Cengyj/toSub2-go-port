@@ -15,15 +15,11 @@ type PKCE struct {
 }
 
 func NewPKCE() (PKCE, error) {
-	return newPKCE(48, 24)
-}
-
-func newPKCE(verifierBytes, stateBytes int) (PKCE, error) {
-	v := make([]byte, verifierBytes)
+	v := make([]byte, 48)
 	if _, e := rand.Read(v); e != nil {
 		return PKCE{}, e
 	}
-	s := make([]byte, stateBytes)
+	s := make([]byte, 24)
 	if _, e := rand.Read(s); e != nil {
 		return PKCE{}, e
 	}

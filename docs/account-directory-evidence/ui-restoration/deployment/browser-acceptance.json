@@ -1,0 +1,24 @@
+{
+  "url": "http://127.0.0.1:4399/#accounts",
+  "health": "healthy",
+  "verified": [
+    "Original account overview/card wording and account information heading restored.",
+    "Original batch import and account filter buttons visible in original toolbar.",
+    "No permanent directory filter or extra stock-count strip on main page.",
+    "Both pure credentials remain in the unified table with email, plan and expiry."
+  ],
+  "directoryCounts": {
+    "accounts": 0,
+    "credentials": 2,
+    "total": 2
+  },
+  "historyCounts": {
+    "cpa": 1766,
+    "sub2api": 10286
+  },
+  "policyMode": "accounts",
+  "policyTarget": "sub2api",
+  "policyVersion": 1,
+  "maintenanceRestored": true,
+  "userDataMutationsDuringBrowserVerification": false
+}

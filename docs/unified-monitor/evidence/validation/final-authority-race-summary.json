@@ -1,0 +1,18 @@
+{
+  "passed_tests_including_subtests": 129,
+  "failed_tests": [],
+  "packages": [
+    {
+      "Time": "2026-12-22T21:13:53.977573+08:00",
+      "Action": "pass",
+      "Package": "tosub2-go-port/cmd/tosub2",
+      "Elapsed": 3.045
+    },
+    {
+      "Time": "2026-12-22T21:14:02.844779+08:00",
+      "Action": "pass",
+      "Package": "tosub2-go-port/internal/console",
+      "Elapsed": 11.913
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "checks.gotxt": "296000f4ca3ac6a42e40d955ba43d5c4dca56226ab17d34562e825f5b0caf7dc",
+  "harness.gotxt": "f724b8e89a2a13ce50775e9c85820c97c1e79c4074479fdc252dcfb093cffa87",
+  "internal/inventory/scan_darwin.go": "85c8591d54b307d59ef02b60a7b51d23848479f7e43c2f970518ba8cb1f93c87",
+  "internal/privatefile/bulk_darwin.go": "af43fbde3bd7e7b480163135e49bf4fc979c8a150af4925744ce1301497e5cab",
+  "internal/replenish/run_version_darwin.go": "e8df5ac296832722d3ccc01859915f2ec9f16d1c8492aead2b193d854bde3a91",
+  "inventory_read.gotxt": "9771ac46f5bad351fc66944ae08a2d6cae22fad83297b7813a935af583fac82b",
+  "overlap.gotxt": "880e1be547f493f838b2421f3fca7c8213c60c75af03d503b271a0d6e92b4312",
+  "replenish_history.gotxt": "6d5ca0742a11b6dce2a368318e5c0452b1d18b07328fe814abfed1cfac2d6947",
+  "shared.gotxt": "ccad361e87c54a5a475e6c69285af24a06ebafc17c48c8177d1f1111884302c9",
+  "trial.py": "2abc536018cba188697368d260e79d02ade63de5e1b921d7fc4087a2aa11acd8"
+}

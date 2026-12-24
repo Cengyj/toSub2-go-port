@@ -1,5 +1,5 @@
 // Poll only read operations. Mutations must never be retried by this scheduler.
-export function createPollingTask({ request, onData, onError, onStart, intervalMs, timeoutMs = 10000, maxIntervalMs = 30000, environment }) {
+export function createPollingTask({ request, onData, onError, onStart, onSuspend, intervalMs, timeoutMs = 10000, maxIntervalMs = 30000, environment }) {
   const env = environment || { window, document, navigator, AbortController };
   let stopped = false;
   let timer;
@@ -76,6 +76,7 @@ export function createPollingTask({ request, onData, onError, onStart, intervalM
     if (stopped) return;
     if (!available()) {
       suspend();
+      onSuspend?.();
       if (env.navigator.onLine === false) report(new Error("浏览器已离线，联网后自动恢复"), "availability");
     } else {
       failures = 0;

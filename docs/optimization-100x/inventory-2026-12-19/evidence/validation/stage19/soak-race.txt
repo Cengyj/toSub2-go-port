@@ -1,0 +1,50 @@
+=== RUN   TestInventoryAuditSoak
+race baseline 0 fd 4 goroutines 2 heap 896696 rss 57982976
+race warm 0 fd 4 goroutines 4 heap 1099664 rss 58425344
+race steady 1 fd 4 goroutines 4 heap 1095384 rss 60522496
+race steady 2 fd 4 goroutines 4 heap 1107960 rss 61407232
+race steady 3 fd 4 goroutines 4 heap 1103352 rss 61603840
+race steady 4 fd 4 goroutines 4 heap 1116552 rss 61997056
+race steady 5 fd 4 goroutines 4 heap 1122888 rss 62373888
+race steady 6 fd 4 goroutines 4 heap 1117128 rss 62439424
+race restart 1 fd 4 goroutines 4 heap 1126568 rss 62586880
+race restart 2 fd 4 goroutines 4 heap 1126344 rss 62603264
+race restart 3 fd 4 goroutines 4 heap 1120344 rss 62603264
+race restart 4 fd 4 goroutines 4 heap 1127144 rss 62652416
+race restart 5 fd 4 goroutines 4 heap 1127760 rss 62668800
+race restart 6 fd 4 goroutines 4 heap 1129448 rss 62701568
+race restart 7 fd 4 goroutines 4 heap 1132192 rss 62717952
+race restart 8 fd 4 goroutines 4 heap 1139144 rss 62783488
+race restart 9 fd 4 goroutines 4 heap 1130056 rss 62799872
+race restart 10 fd 4 goroutines 4 heap 1123896 rss 62816256
+race blocked 1 fd 4 goroutines 2 heap 963352 rss 63176704
+race blocked 2 fd 4 goroutines 2 heap 980272 rss 63258624
+race blocked 3 fd 4 goroutines 2 heap 963704 rss 63291392
+race blocked 4 fd 4 goroutines 2 heap 966536 rss 63307776
+race blocked 5 fd 4 goroutines 2 heap 959112 rss 63340544
+race blocked 6 fd 4 goroutines 2 heap 958528 rss 63340544
+race blocked 7 fd 4 goroutines 2 heap 965760 rss 63356928
+race blocked 8 fd 4 goroutines 2 heap 974904 rss 63389696
+race blocked 9 fd 4 goroutines 2 heap 959464 rss 63422464
+race blocked 10 fd 4 goroutines 2 heap 971144 rss 63455232
+race closed 0 fd 4 goroutines 2 heap 951320 rss 63455232
+--- PASS: TestInventoryAuditSoak (5.71s)
+PASS
+warm.first_reads n=1 P50/P95/P99 ms 22.830958 22.830958 22.830958
+steady.cancel_wait n=6 P50/P95/P99 ms 0.007667 0.009041 0.009041
+steady.five_reads n=120 P50/P95/P99 ms 1.850167 2.437041 2.969750
+restart.first_reads n=10 P50/P95/P99 ms 12.226542 12.698792 12.698792
+restart.idle_close n=10 P50/P95/P99 ms 0.025833 0.039750 0.039750
+restart.local_change n=10 P50/P95/P99 ms 26.877000 37.959333 37.959333
+restart.new_start n=10 P50/P95/P99 ms 0.837583 0.998208 0.998208
+restart.new_to_ready n=10 P50/P95/P99 ms 13.188000 13.579250 13.579250
+blocked.cancel_read n=10 P50/P95/P99 ms 0.072042 0.128416 0.128416
+blocked.drain_and_commit n=10 P50/P95/P99 ms 60.130917 82.681125 82.681125
+blocked.reopen_and_verify n=10 P50/P95/P99 ms 19.400750 24.905500 24.905500
+blocked.start_to_observe n=10 P50/P95/P99 ms 139.846750 156.202958 156.202958
+fd baseline / steady first..last (range) / closed 4 4 4 (4, 4) 4
+goroutines baseline / steady first..last (range) / closed 2 4 4 (4, 4) 2
+heap_after_gc baseline / steady first..last (range) / closed 896696 1095384 1117128 (1095384, 1122888) 951320
+rss baseline / steady first..last (range) / closed 57982976 60522496 62439424 (60522496, 62439424) 63455232
+maxrss baseline / steady first..last (range) / closed 56803328 60522496 62439424 (60522496, 62439424) 63455232
+steady wall s 0.232 cpu s 0.328

@@ -132,8 +132,13 @@ func TestMonitorShutdownCancelsRequest(t *testing.T) {
 	if err := srv.configureMonitor(sub2api.Config{BaseURL: remote.URL, APIKey: fixtureScopedKey}, true, false); err != nil {
 		t.Fatal(err)
 	}
+	srv.initializePoolMonitor()
 	srv.StartMonitor(context.Background())
-	<-started
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("monitor request did not start")
+	}
 	done := make(chan struct{})
 	go func() { srv.Close(); close(done) }()
 	select {

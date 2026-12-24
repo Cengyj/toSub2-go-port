@@ -1,0 +1,13 @@
+compile control
+compile path
+compile candidate
+start alternating blocks
+=== RUN   TestTailSupervisor
+WARM control 10000
+WARM path 10000
+WARM candidate 10000
+--- PASS: TestTailSupervisor (33.78s)
+PASS
+
+temporary test image removed
+total seconds 42.81

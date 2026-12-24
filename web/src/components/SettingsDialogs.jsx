@@ -26,7 +26,7 @@ export function SmsSettingsDialog({
         <div className="dialog-header">
           <div>
             <h2 id="sms-settings-title">接码平台配置</h2>
-            <span>{protection?.enabled ? "接码配置加密保存在本机服务" : "配置保存在当前浏览器"}</span>
+            <span>{protection?.enabled ? "接码配置保存在本机服务" : "配置保存在当前浏览器"}</span>
           </div>
           <button type="button" className="icon-button" onClick={() => setSmsSettingsOpen(false)} title="关闭" disabled={protection?.saving}>
             <X size={18} />

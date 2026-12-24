@@ -1,0 +1,45 @@
+package jobs
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"tosub2-go-port/internal/store"
+)
+
+func BenchmarkSyntheticCommitStages(b *testing.B) {
+	m := scaleFixture(b, 1000, 20, true)
+	m.persistLocked()
+	if m.lastPersistError != nil {
+		b.Fatal(m.lastPersistError)
+	}
+	tags := []string{"projection", "compare", "copy", "json", "write", "sync", "rename", "directory", "all"}
+	samples := make(map[string][]int64)
+	for b.Loop() {
+		clear(store.StageTotals)
+		start := time.Now()
+		m.mu.Lock()
+		j := m.jobs["scale-0000"]
+		j.UpdatedAt = j.UpdatedAt.Add(time.Second)
+		m.persistLocked()
+		m.mu.Unlock()
+		store.StageTotals["all"] = time.Since(start).Nanoseconds()
+		if m.lastPersistError != nil {
+			b.Fatal(m.lastPersistError)
+		}
+		for _, tag := range tags {
+			if tag != "copy" && store.StageTotals[tag] <= 0 {
+				b.Fatal(tag)
+			}
+			samples[tag] = append(samples[tag], store.StageTotals[tag])
+		}
+	}
+	for _, tag := range tags {
+		v := samples[tag]
+		saveRoundSamples(b, tag+"-", v)
+		slices.Sort(v)
+		b.ReportMetric(float64(v[len(v)/2]), tag+"-p50-ns")
+		b.ReportMetric(float64(v[(len(v)-1)*95/100]), tag+"-p95-ns")
+	}
+}

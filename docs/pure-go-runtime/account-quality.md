@@ -2,7 +2,7 @@
 
 2026-11-09 补充：[糖果题实际调用故障诊断与兼容修复](candy-probe-diagnostic-2026-11-09.md)，包含完整响应缺 Content-Type、metadata 事件、账号占用和单次实调结果。
 
-更新日期：2026-11-05。本文说明当前代码的检测规则、操作语义和维护方式，不表示现有运行实例已经升级。完整工程回归、浏览器交互、平台原生验证和部署状态以本轮交付记录为准。文中路径、账号和模型名称均为示例。
+本文说明当前代码的检测规则、操作语义和维护方式，不表示现有运行实例已经升级。完整工程回归、浏览器交互、平台原生验证和部署状态以本轮交付记录为准。文中路径、账号和模型名称均为示例。
 
 ## “推理探针”列表示什么
 
@@ -24,20 +24,13 @@
 
 回答必须是完整、规范的非负十进制整数，仅允许前后空白。`21` 为 `1/1`，`29` 等其他整数为 `0/1`。解释、JSON、Markdown、前导零、负数、空串、拒答、超时或未完成输出属于失败或未知，**没有分数**，不会伪装成 `0/1`。旧六题结果保留历史，但因规则版本与配置摘要变化不能作为新规则的通过缓存；读取旧策略时将原 1–6 的阈值在内存中归一为 1，不改原开关、不自动写文件或递增 revision。
 
-支持两条独立授权路径：
+推理探针只使用已保存的 ChatGPT/Codex 授权，通过 `POST https://chatgpt.com/backend-api/codex/responses` 调用模型。
 
-| 已保存授权 | 固定推理端点 |
-| --- | --- |
-| ChatGPT / Codex | `POST https://chatgpt.com/backend-api/codex/responses` |
-| BPS | `POST https://bps.openai.com/basispoints/api/responses` |
+服务读取与当前账号匹配的 OAuth access token 和账号 ID，不登录、不刷新令牌、不修改 2FA，不转用其他授权。一次请求提交一道糖果题，`stream=true`、`store=false`，不启用工具。只有确认 SSE 完整结束、终态为 completed、返回模型与所选模型相符、输出结构有效且流式片段相互一致后，才评分。HTTP 200、`[DONE]`、一段文字或部分输出均不足以判定完成。日期版本模型名可匹配所选基础名称；其他模型被拒绝。
 
-两者均读取与当前账号匹配的 OAuth access token 和账号 ID，不登录、不刷新令牌、不修改 2FA，不转用其他授权。一次请求提交一道糖果题，`stream=true`、`store=false`，不启用工具。只有确认 SSE 完整结束、终态为 completed、返回模型与所选模型相符、输出结构有效且流式片段相互一致后，才评分。HTTP 200、`[DONE]`、一段文字或部分输出均不足以判定完成。日期版本模型名可匹配所选基础名称；其他模型被拒绝。
+网络层使用现有 Go transport，每次 POST 标记为 `SingleAttempt`。不重试、不跟随重定向、不重放 challenge、不跨账号或跨授权端点降级；调用受 context、超时和响应上限约束，糖果题为 1 MiB，手动绘图为 16 MiB。取消或结果未知后再次检测属于新的推理请求，可能再次消耗额度。
 
-BPS 使用其原生白名单字段：明确模型 `model_selection=explicit`、developer/user 消息、`reasoning_effort`、独立请求标识和上下文配置。它带选中 BPS 授权的 Bearer、两个账号 ID 头、`X-Basispoints-Auth-Mode=chatgpt`、BPS Origin 及 Excel 产品／profile 头；不携带 Codex Cookie、Originator、工具声明、函数 schema 或 Codex `reasoning` 字段。`none/minimal` 映射为 `low`，`max/ultra` 映射为 `xhigh`，空值按 `medium`；其他已支持等级保持。 原生 BPS 可省略 `response.object` 与消息 `status`；仅允许缺省，显式字段仍须分别为 `response`／`completed`，终态事件、响应 status、id、model 和文本一致性检查保持。BPS 单账号、所选、全部和上传前检查均使用相同资格、租约与缓存规则，不再按授权类型直接标为“不支持”。
-
-网络层使用现有 Go transport，每次 POST 标记为 `SingleAttempt`。不重试、不跟随重定向、不重放 challenge、不跨账号或跨授权端点降级；调用受 context、超时和响应上限约束，糖果题为 1 MiB，手动绘图为 16 MiB。BPS 原生 schema 不发送 `max_output_tokens`。取消或结果未知后再次检测属于新的推理请求，可能再次消耗额度。
-
-上述实现不保证每个账号拥有填写的模型及推理强度权限；401、403、限流、网络和未完成输出按真实失败显示。探针模型与 BPS 上传模型配置、映射和“对所有模型启用”语义独立，不修改上游权限。
+上述实现不保证每个账号拥有填写的模型及推理强度权限；401、403、限流、网络和未完成输出按真实失败显示。探针不会修改上传模型映射或上游权限。
 
 ## 账号列表与探针入口（2026-11-07）
 
@@ -49,20 +42,19 @@ BPS 使用其原生白名单字段：明确模型 `model_selection=explicit`、d
 
 ## 账号模型目录（只读）
 
-`GET /api/account-quality/models?id=<账号ID>` 按所选账号的已保存授权读取当次模型目录。此接口在探针总开关关闭时也可使用；它只发送一次 GET，不发起糖果题或绘图，不登录、不刷新 token，不写账号操作历史、检测结果、设置、授权文件或上传模型映射。读取期间使用现有账号查询租约，授权或代理改变后丢弃过期响应。
+`GET /api/account-quality/models?id=<账号ID>` 按所选账号的已保存授权读取当次模型目录。此接口在上传前检查关闭时也可使用；它只发送一次 GET，不发起糖果题或绘图，不登录、不刷新 token，不写账号操作历史、检测结果、设置、授权文件或上传模型映射。读取期间使用现有账号查询租约，授权或代理改变后丢弃过期响应。
 
 | 已保存授权 | 官方目录 | 响应 `source` |
 | --- | --- | --- |
 | ChatGPT / Codex | `GET https://chatgpt.com/backend-api/codex/models?client_version=0.155.0` | `codex-models` |
-| BPS | `GET https://bps.openai.com/basispoints/api/responses/access?include_models=true` | `bps-access` |
 
-成功响应包含 `models`、`source` 和 `fetchedAt`；每个模型提供 `id`、`displayName` 与上游声明的 `reasoningEfforts`。BPS 复用账号用量查询的目录解析器，排除受限制、明确不可用、picker 关闭或策略禁用的模型。Codex 保留目录返回的有效模型，包括 `visibility: hide` 或 `model_picker_enabled: false` 的条目；这两个字段控制官方客户端选择器展示，不代表调用权限。只排除明确 `available: false`／`enabled: false` 的条目，转换方式参考 [sub2api 的 Codex manifest 投影](https://github.com/ranxi2001/sub2api/blob/b50754c0facddce08ef13900dfc1302061d1710b/backend/internal/service/openai_models_list.go#L114)。实时条目没有声明推理强度时返回空数组，不凭模型名称推测账号权限。
+成功响应包含 `models`、`source` 和 `fetchedAt`；每个模型提供 `id`、`displayName` 与上游声明的 `reasoningEfforts`。Codex 保留目录返回的有效模型，包括 `visibility: hide` 或 `model_picker_enabled: false` 的条目；这两个字段控制官方客户端选择器展示，不代表调用权限。只排除明确 `available: false`／`enabled: false` 的条目，转换方式参考 [sub2api 的 Codex manifest 投影](https://github.com/ranxi2001/sub2api/blob/b50754c0facddce08ef13900dfc1302061d1710b/backend/internal/service/openai_models_list.go#L114)。实时条目没有声明推理强度时返回空数组，不凭模型名称推测账号权限。
 
 目录请求的 `client_version`、`Version` 与 `User-Agent` 版本统一采用 `0.155.0` 兼容基线。[官方模型描述](https://github.com/openai/codex/blob/b1e72963c3b71a9265a551e54beff078384efed9/codex-rs/models-manager/models.json) 中 GPT-6.1 Sol／Astra 声明最低客户端版本 `0.153.0`，GPT-6 Sol／Luna 声明 `0.155.0`；先前固定的 `0.146.0` 低于这些要求。目录版本协商与展示字段过滤分别处理，不改变已保存账号授权或模型配置。
 
-Codex 成功响应另有可选 `suggestedModels`，提供账号目录未列出的常用模型；两类在 API 与页面状态中分别保存。选项参考 [sub2 默认模型](https://github.com/ranxi2001/sub2api/blob/b50754c0facddce08ef13900dfc1302061d1710b/backend/internal/pkg/openai/constants.go#L23) 与用户指定模型清单，包含 GPT-6.1 Sol／Terra 等。实时条目排前，常用条目带来源标记，选中后说明未列入账号目录；不要求用户手输 ID。按所有已返回 ID 去重，因此明确禁用的模型也不会被常用选项重新加入。GPT-6.1 Sol 的强度参考嵌入官方描述（low／medium／high／xhigh／max／ultra），Terra 参考 sub2 的配置选择（none／low／medium／high／xhigh／max）；这些是模型预设能力，不是账号权限验证。BPS 不提供这组补充项。
+Codex 成功响应另有可选 `suggestedModels`，提供账号目录未列出的常用模型；两类在 API 与页面状态中分别保存。选项参考 [sub2 默认模型](https://github.com/ranxi2001/sub2api/blob/b50754c0facddce08ef13900dfc1302061d1710b/backend/internal/pkg/openai/constants.go#L23) 与用户指定模型清单，包含 GPT-6.1 Sol／Terra 等。实时条目排前，常用条目带来源标记，选中后说明未列入账号目录；不要求用户手输 ID。按所有已返回 ID 去重，因此明确禁用的模型也不会被常用选项重新加入。GPT-6.1 Sol 的强度参考嵌入官方描述（low／medium／high／xhigh／max／ultra），Terra 参考 sub2 的配置选择（none／low／medium／high／xhigh／max）；这些是模型预设能力，不是账号权限验证。
 
-有效的空目录返回 HTTP 200、`models: []` 和空目录说明，Codex 的常用选项仍独立可选；查询失败返回非 200、安全错误说明、稳定 `code`，必要时附上游 `httpStatus`，并清空旧实时与常用选项，不以预设伪装成读取成功。不使用 BPS 上传映射或旧目录补充权限。模型目录与常用选项均不等于已经验证推理成功，实际调用仍按提交时的上游结果处理。请求有独立超时和 1 MiB 上限，不重试、不跟随重定向、不跨授权路径降级。
+有效的空目录返回 HTTP 200、`models: []` 和空目录说明，Codex 的常用选项仍独立可选；查询失败返回非 200、安全错误说明、稳定 `code`，必要时附上游 `httpStatus`，并清空旧实时与常用选项，不以预设伪装成读取成功。不使用旧目录补充权限。模型目录与常用选项均不等于已经验证推理成功，实际调用仍按提交时的上游结果处理。请求有独立超时和 1 MiB 上限，不重试、不跟随重定向、不跨授权路径降级。
 
 ## 探针卡片交互（2026-11-05）
 
@@ -86,13 +78,15 @@ Codex 成功响应另有可选 `suggestedModels`，提供账号目录未列出�
 
 ## 使用入口与配置
 
+若本地写入失败，先重新读取配置。只有服务仍能核实原策略且明确允许重新保存时，页面才会保留草稿供手动修复。修复前探针仍暂停。文件损坏、版本倒退或同版内容不一致时，请先检查私有数据目录，页面不能用默认值覆盖原文件。保存成功须核实新版本及提交内容。保存期间继续编辑的值保留在草稿中，保存和重新读取均不发起模型检测。
+
 在“服务配置 → 推理探针”选择模型目录来源账号，再搜索选择检测模型并保存。未提供目录时可切换账号或使用“输入模型”手动指定。配置属于本地服务，由使用该服务的浏览器共享；刷新、关闭网页或更换浏览器不会清除已保存策略。“清除网页设置”只处理浏览器偏好，不删除这份服务端策略。未保存草稿不影响运行；读取冲突或保存结果待核实时，应先重新读取、核对，再明确保存。
 
 | 配置 | 默认值 | 含义与范围 |
 | --- | --- | --- |
-| 启用推理探针 `enabled` | 关闭 | 未启用时不发起新检测，历史测量仍可查看 |
-| 上传前检查 `beforeUpload` | 关闭 | 只有它与总开关同时开启，上传才进入检测策略 |
-| 检测模型 `model` | 空 | 启用时必须明确选择或输入账号可调用的模型名称，最长 128 字符 |
+| 上传策略兼容字段 `enabled` | 关闭 | 仅参与上传前检查，不限制主动检测 |
+| 上传前检查 `beforeUpload` | 关闭 | 只有它与 `enabled` 同时开启，上传才进入检测策略 |
+| 检测模型 `model` | 空 | 批量和上传前检查需要已保存模型，单条可临时选择模型名称，最长 128 字符 |
 | 推理强度 `reasoningEffort` | `high` | 支持 `none/minimal/low/medium/high/xhigh/max/ultra`；目录声明了强度时按模型筛选，是否可用由上游模型决定 |
 | 通过阈值 `minimumScore` | `1` | 固定为一道糖果题答对；不再提供六题阈值 |
 | 糖果题超时 `timeoutSeconds` | `90` 秒 | 1–300 秒，外层任务更短的取消期限仍有效；手动绘图独立使用 300 秒 |
@@ -101,23 +95,27 @@ Codex 成功响应另有可选 `suggestedModels`，提供账号目录未列出�
 | 低于阈值时不上传 `blockDegraded` | 开启 | 仅对得到有效分数但低于阈值的结果生效 |
 | 检测失败或结果未知时不上传 `blockFailed` | 开启 | 对允许按失败策略处理的探针错误生效 |
 
-默认总开关和上传前检查均关闭，因此不会因为新增功能自动推理，也不会仅因两个阻止策略的默认值为开启就改变旧上传行为。启用后没有定时模型检测；网页读取状态和轮询不会自行产生推理请求。
+页面只显示“上传前检查探针结果”一个开关。明确切换时才同步 `enabled` 与 `beforeUpload`，其他编辑保留原组合。关闭时，手动糖果题和鹈鹕绘图仍可使用。没有默认模型时，“发起推理探针”会先打开详情供选择模型和强度，点击开始才运行，单次选择不会改写全局策略。批量检测需先保存默认模型。没有定时模型检测，页面读取状态和轮询不会自行发起推理。
 
-主动检测入口保留在详情中的“发起推理探针”、账号“更多”以及工具栏的“所选账号探针”和“全部账号探针”；账号列内不重复放置发起按钮。点击结果只打开详情，不产生推理请求；关闭、冷却、排队、失败和 BPS 账号仍可查看详情。只读结果区域为单一原生按钮，保留不少于 28px 高的交互范围与键盘焦点反馈；Escape 关闭详情后回到原入口。“所选”使用当前选择的账号 ID；“全部”覆盖活动账号，不受当前分页或筛选限制，仍由后端按资格、账号互斥、去重和冷却受理。提交回执中的 accepted、merged、skipped 分别表示新受理、合并已有请求和跳过，不能当作检测完成。
+主动检测入口保留在详情中的“发起推理探针”、账号“更多”以及工具栏的“所选账号探针”和“全部账号探针”；账号列内不重复放置发起按钮。点击结果只打开详情，不产生推理请求；冷却、排队或检测失败时仍可查看详情。只读结果区域为单一原生按钮，保留不少于 28px 高的交互范围与键盘焦点反馈；Escape 关闭详情后回到原入口。“所选”使用当前选择的账号 ID；“全部”覆盖活动账号，不受当前分页或筛选限制，仍由后端按资格、账号互斥、去重和冷却受理。提交回执中的 accepted、merged、skipped 分别表示新受理、合并已有请求和跳过，不能当作检测完成。
 
 详情区区分未检测、排队、检测中、完成、失败、取消和跳过，并展示最新尝试原因。关闭详情只关闭界面，已经受理的检测继续执行；需要停止时使用“取消检测”。失败或取消后，最近有效测量作为历史保留，并同时说明最新尝试的真实状态。
 
+同一邮箱的历史记录可能共用一个检测任务。快照的 `flightCheckId` 和 `flightAuthorizationRevision` 对应当前任务，`lastAttempt` 保留本条历史。当前页面的 `POST /api/account-quality/cancel` 按所见任务提交 `checkIds` 和已有的 `authorizationRevisions`。任一确认与当前任务不符时整批拒绝，不会先取消其中一项。多个历史编号指向同一任务只取消一次。请重新读取再决定是否取消。维护时已有任务仍可取消，实际收尾后才计为排空。
+
+启动检查时，显式提供的授权版本也须符合当前主体。旧客户端可以省略账号的确认字段，纯凭证仍要求授权版本，取消还要求任务编号。列表读取失败时保留可查看的结果，旧状态不能放行新检测。
+
 ## 手动检测：鹈鹕骑自行车
 
-打开账号的推理探针详情后，在“检测题目”中选择“鹈鹕骑自行车 · 2D 动画”，选择模型与强度，再点击“开始手动检测”。该固定题与目标 sub2api 项目一致，要求创建以 SVG 绘制的鹈鹕骑自行车 HTML 2D 动画，直接交付无外部依赖的独立 HTML。ChatGPT 与 BPS 均使用本次选择的模型和推理强度，以及全局冷却和已保存授权。绘图使用独立的 300 秒（5 分钟）超时，不沿用糖果题默认的 90 秒；页面提示绘图通常约需 3 分钟。主动取消、服务关闭和授权失效仍可提前终止，超时不自动重试。打开详情、切换题目和读取结果均不发送推理请求。
+打开账号的推理探针详情后，在“检测题目”中选择“鹈鹕骑自行车 · 2D 动画”，选择模型与强度，再点击“开始手动检测”。该固定题与目标 sub2api 项目一致，要求创建以 SVG 绘制的鹈鹕骑自行车 HTML 2D 动画，直接交付无外部依赖的独立 HTML。探针使用本次选择的模型和推理强度，以及全局冷却和已保存授权。绘图使用独立的 300 秒（5 分钟）超时，不沿用糖果题默认的 90 秒；页面提示绘图通常约需 3 分钟。主动取消、服务关闭和授权失效仍可提前终止，超时不自动重试。打开详情、切换题目和读取结果均不发送推理请求。
 
-手动结果与糖果题评分、上传前缓存完全独立，不会将绘图成功当作推理通过。最多一个手动任务同时执行；请求 ID 在 24 小时内去重，失败或响应丢失不自动重试。任务受账号租约与服务生命周期管理，取消、回收账号或关闭探针会结束活动任务；关闭详情窗口只停止页面读取。聚合探针状态包含手动活动数，部署前须一并排空。
+手动结果与糖果题评分、上传前缓存完全独立，不会将绘图成功当作推理通过。最多一个手动任务同时执行；请求 ID 在 24 小时内去重，失败或响应丢失不自动重试。任务受账号租约与服务生命周期管理，取消、回收账号或停止服务会结束活动任务，修改上传前检查开关不会取消已提交的绘图；关闭详情窗口只停止页面读取。聚合探针状态包含手动活动数，部署前须一并排空。
 
 绘图 SSE 流有独立的 16 MiB 响应预算，覆盖传输读取、返回体检查、解析器和单行扫描，容纳推理事件、文本增量及终态重复文本。仍须收到完整且一致的 completed 终态；超限或截断不会截取部分 HTML，也不会自动重试。最终 HTML／SVG 文档上限为 2 MiB，旧静态 SVG 兼容字段保持 256 KiB 上限，糖果题仍使用 1 MiB。
 
 生成作品仅保存在当前服务内存，每账号保留最近一份；重启后不保留。后端校验完整文档边界与大小，保留动画所需的内联 CSS 和脚本。前端使用 `sandbox="allow-scripts"` 的独立 `iframe/srcdoc`，不允许同源访问，CSP 禁止外部网络资源。作品按比例适应预览区域，并提供放大、原始大小、查看源码和下载原始 HTML。旧静态 SVG 只作为兼容输入，刷新页面不会把它改成动画，需要用户明确重新检测。手动开始／读取／取消分别使用 `POST /api/account-quality/manual`、`GET /api/account-quality/manual?id=...` 和 `POST /api/account-quality/manual/cancel`。
 
-早期静态 SVG 的合成验证见 `ui/candy-bps-20261105-*`；HTML 动画预览的合成验证见 `ui/pelican-html-20261105-*`。两者属于不同展示版本，不能以旧版静态图片证明当前动画实现通过。
+HTML 动画预览的合成验证见 `ui/pelican-html-20261105-*`。
 
 ## 上传前的两项独立策略
 
@@ -190,7 +188,7 @@ Codex 成功响应另有可选 `suggestedModels`，提供账号目录未列出�
 
 ## 参考来源与验证边界
 
-本轮协议与题目参考 [ranxi2001/sub2api](https://github.com/ranxi2001/sub2api/tree/b50754c0facddce08ef13900dfc1302061d1710b) 固定提交 `b50754c0facddce08ef13900dfc1302061d1710b`。BPS 端点与白名单见 [basispoints/request.go](https://github.com/ranxi2001/sub2api/blob/b50754c0facddce08ef13900dfc1302061d1710b/backend/internal/service/basispoints/request.go#L232)，授权头见 [openai_excel_bps.go](https://github.com/ranxi2001/sub2api/blob/b50754c0facddce08ef13900dfc1302061d1710b/backend/internal/service/openai_excel_bps.go#L205)，糖果题与答案参考其 `pelican_scheduled.go` 和 `candy_answer.go`。本项目独立实现单次文本请求与本地判题，没有引入上游工具桥接、自动修复重试或运行依赖。
+本轮协议与题目参考 [ranxi2001/sub2api](https://github.com/ranxi2001/sub2api/tree/b50754c0facddce08ef13900dfc1302061d1710b) 固定提交 `b50754c0facddce08ef13900dfc1302061d1710b`。糖果题与答案参考其 `pelican_scheduled.go` 和 `candy_answer.go`。本项目独立实现单次文本请求与本地判题，没有引入上游工具桥接、自动修复重试或运行依赖。
 
 此前核对的参考为 `basketikun/infinite-canvas` 固定提交 `9cd3deacbcc598361807afc16c059a80dd18b6f9`。检查了完整文件树、README、许可证和全部 173 份 `web/src` TS/TSX/JSON 文件，并检索智商、降智、intelligence、benchmark、IQ test、模型检测/测试、评分等术语；在该范围未找到题库、评分算法或阈值实现。
 
@@ -208,7 +206,7 @@ Codex 成功响应另有可选 `suggestedModels`，提供账号目录未列出�
 | 控制台接口与关闭 | [console/account_quality.go](../../internal/console/account_quality.go) |
 | 单账号、批量和详情展示、服务端策略表单 | [account-quality.jsx](../../web/src/components/account-quality.jsx) |
 
-合成回归覆盖答案自校验、重复 JSON 字段、SSE 截断和矛盾输出、无重试、取消、凭据脱敏、BPS 原生请求格式与失败不跨路由、授权替换、有效传输身份变化、并发 cleanup、工作流借锁、到期缓存不得绕过门禁，以及失败批次不触发 Sub2API 请求。解析器另有模糊测试入口。可以在独立开发环境运行：
+合成回归覆盖答案自校验、重复 JSON 字段、SSE 截断和矛盾输出、无重试、取消、凭据脱敏、授权替换、有效传输身份变化、并发 cleanup、工作流借锁、到期缓存不得绕过门禁，以及失败批次不触发 Sub2API 请求。解析器另有模糊测试入口。可以在独立开发环境运行：
 
 ```sh
 go test ./internal/modelprobe ./internal/accountquality ./internal/application ./internal/sub2api

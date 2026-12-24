@@ -1,0 +1,4 @@
+pair,side,group,n,mean_ms,user_ms,system_ms,voluntary,involuntary,minor,major,at_least_one_gc,preempted
+control-candidate,control,le12ms,1996,8.993609869739478,7.983413326653307,3.0209919839679356,12.884268537074147,0.045090180360721446,8.847194388777556,0.0,737,86
+control-candidate,control,gt12ms,4,12.5473645,9.7985,6.263,25.25,0.0,390.75,0.0,2,0
+control-candidate,candidate,le12ms,2000,7.022184563,5.1228485,2.8674875,10.0695,0.0355,9.4585,0.0,427,60

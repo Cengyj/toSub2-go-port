@@ -1,0 +1,310 @@
+package console
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+	"tosub2-go-port/internal/credentials"
+	"tosub2-go-port/internal/inventory"
+	remote "tosub2-go-port/internal/inventoryremote"
+	"tosub2-go-port/internal/replenish"
+)
+
+// Synthetic public metadata only. The observation adapter never opens a socket
+// and cannot issue a mutation. Only the console itself uses loopback HTTP.
+type auditHTTPRemote struct{ observes, forbidden atomic.Int64 }
+
+func (a *auditHTTPRemote) Observe(ctx context.Context) (remote.Observation, error) {
+	a.observes.Add(1)
+	return remote.Observation{ObservedAt: time.Now().UTC(), Complete: true, Records: []remote.Record{}}, ctx.Err()
+}
+func (a *auditHTTPRemote) Prepare(map[string]any, string) (remote.Dispatch, error) {
+	a.forbidden.Add(1)
+	return remote.Dispatch{}, remote.ErrUnsent
+}
+func (a *auditHTTPRemote) Create(context.Context, remote.Dispatch) (string, error) {
+	a.forbidden.Add(1)
+	return "", remote.ErrUnsent
+}
+func (a *auditHTTPRemote) Delete(context.Context, remote.Record) error {
+	a.forbidden.Add(1)
+	return remote.ErrUnsent
+}
+
+func TestAuditHTTP(t *testing.T) {
+	n := auditSize(t)
+	if n < 100 {
+		t.Fatal("requires >=100")
+	}
+	s := localReadConsole(t, 0, 0)
+	ctx := t.Context()
+	if err := s.replenish.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	p, err := credentials.NewMemoryStateProtector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := s.cfg.OutputRoot
+	s.inventory = inventory.New(root, p)
+	a := &auditHTTPRemote{}
+	const revision = "beef0000ab12"
+	const instance = "https://audit.invalid"
+	s.replenish, err = replenish.New(root, s.inventory, replenish.Dependencies{Origin: instance, Connection: func(target string) replenish.Connection {
+		if target != "cpa" {
+			return replenish.Connection{}
+		}
+		return replenish.Connection{Configured: true, BaseURL: instance, Revision: revision, Version: replenish.Version(revision), Adapter: a}
+	}})
+	if err != nil || !s.inventory.Available() {
+		t.Fatal("fixture initialization", err)
+	}
+	inventoryDir := filepath.Join(root, "credential-inventory", "v1", "items")
+	historyDir := filepath.Join(root, "inventory-control-v1", "cpa", "runs")
+	needItems := false
+	for _, k := range []string{"http.first", "http.lookup", "http.workflow", "http.read", "http.preview", "http.recheck"} {
+		needItems = needItems || auditWant(k)
+	}
+	needRuns := false
+	for _, k := range []string{"http.history", "http.manual", "http.target", "http.workflow", "http.read"} {
+		needRuns = needRuns || auditWant(k)
+	}
+	id := func(i int) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("audit-item-%09d", i)))) }
+	email := func(i int) string { return fmt.Sprintf("item-%09d@example.invalid", i) }
+	save := func(file string, v any) {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, b, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, dir := range []string{inventoryDir, historyDir} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var plan []inventory.Selection
+	for i := range n {
+		at := time.Unix(1600000000+int64(i), int64((i*976917)&0xfffffff)).UTC()
+		key := id(i)
+		if needItems {
+			row := inventory.Item{ID: key, Revision: 2, Generation: 1, ImportedAt: at, EnabledAt: at, State: "available", Code: "SAVED_AVAILABLE", Source: "sub2api", Email: email(i), UserID: fmt.Sprintf("user-%09d", i), Workspace: "workspace", BatchID: "audit-import", Compatible: []string{"cpa", "sub2api"}, History: []inventory.Event{{At: at, State: "save_pending", Code: "IMPORT_RESERVED", Generation: 1}, {At: at, State: "available", Code: "SAVED_AVAILABLE", Generation: 1}}}
+			save(filepath.Join(inventoryDir, key+".json"), map[string]any{"schema": 1, "item": row, "materialOperation": "audit-import", "fingerprint": key})
+			if i < 5 {
+				plan = append(plan, inventory.Selection{ID: key, Revision: 2})
+			}
+		}
+		if needRuns {
+			r := replenish.Run{Schema: 1, Target: "cpa", Action: "preview", OperationID: key[:32], At: at, FinishedAt: at.Add(time.Second), Code: "plan_ready", ConfigRevision: revision}
+			save(filepath.Join(historyDir, r.OperationID+".json"), r)
+			if i == n-1 {
+				save(filepath.Join(filepath.Dir(historyDir), "last.json"), r)
+			}
+		}
+	}
+	server := httptest.NewServer(s.Handler())
+	defer server.Close()
+	client := server.Client()
+	// The old selection check sends eight concurrent GETs. Reuse exactly that
+	// many loopback connections on both sides to avoid ephemeral port churn.
+	transport := client.Transport.(*http.Transport)
+	transport.MaxIdleConnsPerHost = 8
+	transport.MaxConnsPerHost = 8
+	client.Timeout = 11 * time.Minute
+	call := func(path string, input any, out any) (int64, error) {
+		var b []byte
+		var err error
+		method := "GET"
+		if input != nil {
+			method = "POST"
+			b, err = json.Marshal(input)
+			if err != nil {
+				return 0, err
+			}
+		}
+		req, err := http.NewRequestWithContext(ctx, method, server.URL+"/api/inventory/"+path, bytes.NewReader(b))
+		if err != nil {
+			return 0, err
+		}
+		req.Header.Set("Origin", server.URL)
+		req.Header.Set("X-Console-Token", "synthetic-token")
+		if input != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			return 0, err
+		}
+		outBody, err := io.ReadAll(res.Body)
+		err = errors.Join(err, res.Body.Close())
+		if res.StatusCode != 200 || res.Header.Get("Cache-Control") != "no-store" || err != nil {
+			return 0, fmt.Errorf("response status=%d, err=%w", res.StatusCode, err)
+		}
+		return int64(len(outBody)), json.Unmarshal(outBody, out)
+	}
+	read := func(path string, out any) int64 {
+		b, e := call(path, nil, out)
+		if e != nil {
+			t.Fatal("read failure", e)
+		}
+		return b
+	}
+	first := func() int64 {
+		var p inventory.Page
+		b := read("items?page=1&pageSize=25", &p)
+		if len(p.Items) != 25 || p.Total != n || p.Counts["available"] != n || p.Items[0].ID != id(n-1) || p.Items[24].ID != id(n-25) || len(p.Items[0].History) > 0 {
+			t.Fatal("page mismatch")
+		}
+		return b
+	}
+	lookup := func() int64 {
+		var p inventory.Page
+		key := id(n / 2)
+		b := read("items?page=1&pageSize=25&state=available&q="+email(n/2), &p)
+		if len(p.Items) != 1 || p.Total != 1 || p.Counts["available"] != n || p.Items[0].ID != key {
+			t.Fatal("filter mismatch")
+		}
+		var row inventory.Item
+		b += read("items/"+key, &row)
+		if len(row.History) != 2 || row.ID != key || row.Email != email(n/2) || !row.Actions.Download {
+			t.Fatal("detail mismatch")
+		}
+		return b
+	}
+	status := func(path string) int64 {
+		var out replenish.Status
+		b := read(path, &out)
+		if out.Running || out.Policy.Revision != 0 || !out.Connection.Configured || out.Connection.BaseURL != instance || out.Connection.Revision != revision {
+			t.Fatal("target mismatch")
+		}
+		if path == "targets/cpa" && (out.LastRun == nil || out.LastRun.Target != "cpa" || out.LastRun.Code != "plan_ready") {
+			t.Fatal("recent run missing")
+		}
+		return b
+	}
+	type history struct {
+		Items []replenish.Run
+		Total int
+	}
+	runCount := n
+	lastID := id(n - 1)[:32]
+	historyPage := func() int64 {
+		var out history
+		b := read("runs?target=&operationId=&page=1&pageSize=15", &out)
+		if out.Total != runCount || len(out.Items) != 15 || out.Items[0].OperationID != lastID || out.Items[0].Target != "cpa" || out.Items[0].Code != "plan_ready" {
+			t.Fatal("history mismatch", out.Total, runCount)
+		}
+		return b
+	}
+	preview := func() int64 {
+		op := fmt.Sprintf("preview-%09d", runCount)
+		before := a.observes.Load()
+		var result replenish.Run
+		b, err := call("targets/cpa/preview", map[string]any{"operationId": op, "policyRevision": 0, "configRevision": revision}, &result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var exact history
+		b += read("runs?target=cpa&operationId="+op+"&page=1&pageSize=15", &exact)
+		if exact.Total != 1 || len(exact.Items) != 1 {
+			t.Fatal("missing receipt")
+		}
+		for _, r := range []*replenish.Run{&result, &exact.Items[0]} {
+			if r.Code != "plan_ready" || r.OperationID != op || r.Target != "cpa" || r.Action != "preview" || r.LocalCandidates == nil || *r.LocalCandidates != n || r.Planned != 5 || r.Dispatched != 0 || r.Accepted != 0 || r.Pending != 0 || r.FinishedAt.IsZero() || !slices.Equal(r.CandidatePlan, plan) {
+				t.Fatal("preview mismatch", r.Code)
+			}
+		}
+		if a.forbidden.Load() != 0 || a.observes.Load() != before+1 {
+			t.Fatal("unexpected remote work")
+		}
+		runCount++
+		lastID = op
+		return b
+	}
+	if needItems {
+		first()
+	}
+	if needRuns {
+		historyPage()
+	}
+	for _, tc := range []struct {
+		name string
+		run  func() int64
+	}{
+		{"http.first", first}, {"http.lookup", lookup}, {"http.history", historyPage},
+		{"http.target", func() int64 { return status("targets/cpa") }},
+		{"http.manual", func() int64 { return status("targets/cpa?view=manual") }},
+		{"http.read", func() int64 { return first() + lookup() + status("targets/cpa") + historyPage() }},
+		{"http.preview", preview},
+		{"http.workflow", func() int64 { return first() + lookup() + status("targets/cpa") + preview() + historyPage() }},
+	} {
+		if auditWant(tc.name) {
+			auditMeasure(t, tc.name, n, func(int) int64 { return tc.run() })
+		}
+	}
+	if auditWant("http.recheck") {
+		ids := make([]string, min(n, inventory.MaxItems))
+		for i := range ids {
+			ids[i] = id(i)
+		}
+		grouped := os.Getenv("AUDIT_BATCH_READ") == "1"
+		auditMeasure(t, "http.recheck", n, func(int) int64 {
+			var total int64
+			check := func(i int, r inventory.Item) bool {
+				return r.ID == ids[i] && r.Revision == 2 && r.Generation == 1 && r.Email == email(i) && r.State == "available" && r.Actions.Download && r.Actions.Remove && r.Actions.Activate
+			}
+			if grouped {
+				for off := 0; off < len(ids); off += 100 {
+					group := ids[off:min(off+100, len(ids))]
+					var resp struct{ Items []inventory.Item }
+					b, err := call("item-states?ids="+strings.Join(group, ","), nil, &resp)
+					if err != nil || len(resp.Items) != len(group) {
+						t.Fatal("group read", err)
+					}
+					total += b
+					for j, r := range resp.Items {
+						if !check(off+j, r) {
+							t.Fatal("group mismatch")
+						}
+					}
+				}
+			} else {
+				for off := 0; off < len(ids); off += 8 {
+					var wg sync.WaitGroup
+					var sizes [8]int64
+					for j := range min(8, len(ids)-off) {
+						wg.Go(func() {
+							var row inventory.Item
+							b, e := call("items/"+ids[off+j], nil, &row)
+							if e != nil || !check(off+j, row) {
+								t.Error("detail mismatch", e)
+							}
+							sizes[j] = b
+						})
+					}
+					wg.Wait()
+					for _, b := range sizes {
+						total += b
+					}
+				}
+			}
+			return total
+		})
+	}
+}

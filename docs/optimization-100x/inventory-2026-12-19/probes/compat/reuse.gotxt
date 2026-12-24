@@ -1,0 +1,29 @@
+package credentials
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// The overlay creates a new marker only after the temporary hard link
+// has been removed. The test never opens or exports the synthetic key.
+func TestAuditReleasedKeyName(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private")
+	if err := createFileKey(filepath.Join(dir, "fixture.key")); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".tmp") {
+			if b, err := os.ReadFile(filepath.Join(dir, entry.Name())); err == nil && string(b) == "independent" {
+				return
+			}
+		}
+	}
+	t.Fatal("removed a reused initialization path")
+}

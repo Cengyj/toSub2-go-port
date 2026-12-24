@@ -18,8 +18,11 @@ type shutdownTrashRepository struct {
 	once    sync.Once
 }
 
-func (r *shutdownTrashRepository) ListTrash() []*jobs.TrashEntry {
-	return []*jobs.TrashEntry{{ID: "synthetic-purge", State: jobs.TrashStatePurging}}
+func (r *shutdownTrashRepository) ListTrashForSweep() []jobs.TrashSweepEntry {
+	return []jobs.TrashSweepEntry{{ID: "synthetic-purge", State: jobs.TrashStatePurging}}
+}
+func (r *shutdownTrashRepository) HasAnyTrash(ids ...string) bool {
+	return len(ids) == 1 && ids[0] == "synthetic-purge"
 }
 func (r *shutdownTrashRepository) PurgeTrash(context.Context, []string) (int, error) {
 	r.once.Do(func() { close(r.entered) })

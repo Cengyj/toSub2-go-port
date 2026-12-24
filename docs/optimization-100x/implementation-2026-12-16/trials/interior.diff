@@ -1,0 +1,46 @@
+--- a/internal/replenish/run_index.go
++++ b/internal/replenish/run_index.go
+@@ -242,8 +242,19 @@
+ 		keep = view.walk.keep
+ 		matches = append(matches, view.walk.matches...)
+ 	}
++	start := min((page-1)*size, total)
++	end := min(start+size, total)
++	// A status or oversized combined read can seed a smaller target with
++	// an order that only has cheap edges. On the first interior request
++	// replace it with dense ranks if they fit. The same validation fence
++	// publishes the replacement. Never keep both orders for one target.
++	interior := id == "" && start < end && end > runHeadSize && total-start > runHeadSize
+ 	for i := range views {
+-		if err := views[i].finish(ctx, historyTargets[i], total > maxIndexedRuns); err != nil {
++		v := &views[i]
++		if interior && v.index != nil && v.index.large != nil && v.walk.total <= maxIndexedRuns {
++			v.updated, v.reorder = true, true
++		}
++		if err := v.finish(ctx, historyTargets[i], !interior && total > maxIndexedRuns); err != nil {
+ 			return nil, 0, err
+ 		}
+ 	}
+@@ -257,8 +268,6 @@
+ 		start := min((page-1)*size, len(matches))
+ 		return s.loadRunPage(ctx, id, matches[start:min(start+size, len(matches))], len(matches))
+ 	}
+-	start := min((page-1)*size, total)
+-	end := min(start+size, total)
+ 	keys, err := globalRunPage(ctx, views, start, end)
+ 	if err != nil {
+ 		return nil, 0, err
+--- a/internal/replenish/run_order.go
++++ b/internal/replenish/run_order.go
+@@ -416,7 +416,10 @@
+ 	}
+ 	idx := &runIndex{groups: w.stamps, owners: w.owners}
+ 	var block []byte
+-	if w.total > maxIndexedRuns || w.preferCompact || w.completionsOnly {
++	// Preserve the user's dense order across subsequent status reads.
++	// This avoids repeatedly switching back on each changed journal.
++	dense := old != nil && len(old.ranks) > 0
++	if w.total > maxIndexedRuns || !dense && (w.preferCompact || w.completionsOnly) {
+ 		block = w.packTimes(keys)
+ 	}
+ 	switch {

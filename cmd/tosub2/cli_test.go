@@ -55,19 +55,19 @@ func TestCLIInputPreservesPrivatePathsAndModes(t *testing.T) {
 func TestCLICheckpointAndRefreshAccountMatching(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "checkpoint.json")
-	if err := protocol.WriteSavedOAuthGrant(path, cliTestGrant("owner@example.test", "chatgpt")); err != nil {
+	if err := protocol.WriteSavedOAuthGrant(path, cliTestGrant("owner@example.test")); err != nil {
 		t.Fatal(err)
 	}
-	got, err := cliAccountEmail(config.CLIConfig{CompleteOAuthGrant: path})
+	got, err := cliAccountEmail(config.CLIConfig{CompleteOAuthGrant: path}, protocol.DefaultCodexClientID)
 	if err != nil || got != "owner@example.test" {
 		t.Fatalf("resume: %q %v", got, err)
 	}
-	if _, err = cliAccountEmail(config.CLIConfig{Email: "someone-else@example.test", CompleteOAuthGrant: path}); err == nil {
+	if _, err = cliAccountEmail(config.CLIConfig{Email: "someone-else@example.test", CompleteOAuthGrant: path}, protocol.DefaultCodexClientID); err == nil {
 		t.Fatal("cross-account checkpoint accepted")
 	}
 	source := filepath.Join(dir, "source.json")
 	writeCLIRefreshFixture(t, source)
-	if _, err = cliAccountEmail(config.CLIConfig{Email: "someone-else@example.test", RefreshSub2API: source}); err == nil {
+	if _, err = cliAccountEmail(config.CLIConfig{Email: "someone-else@example.test", RefreshSub2API: source}, protocol.DefaultCodexClientID); err == nil {
 		t.Fatal("cross-account refresh accepted")
 	}
 }
@@ -227,13 +227,6 @@ func clearCLISensitiveEnvironment(t *testing.T) {
 	}
 }
 
-func cliTestGrant(email, method string) protocol.SavedOAuthGrant {
-	if method == "" {
-		method = "chatgpt"
-	}
-	client, redirect := protocol.DefaultCodexClientID, protocol.DefaultCodexRedirectURI
-	if method == "bps" {
-		client, redirect = protocol.DefaultBPSClientID, protocol.DefaultBPSRedirectURI
-	}
-	return protocol.SavedOAuthGrant{Version: 1, Email: email, AuthorizationMethod: method, AuthBase: "https://auth.openai.com", ChatGPTBase: "https://chatgpt.com", ClientID: client, RedirectURI: redirect, Tokens: protocol.TokenSet{AccessToken: "synthetic-access", RefreshToken: "synthetic-refresh", IDToken: "e30." + base64.RawURLEncoding.EncodeToString([]byte(`{"email":"`+email+`","sid":"synthetic-account"}`)) + ".fixture"}}
+func cliTestGrant(email string) protocol.SavedOAuthGrant {
+	return protocol.SavedOAuthGrant{Version: 1, Email: email, AuthorizationMethod: protocol.AuthorizationMethodChatGPT, AuthBase: "https://auth.openai.com", ChatGPTBase: "https://chatgpt.com", ClientID: protocol.DefaultCodexClientID, RedirectURI: protocol.DefaultCodexRedirectURI, Tokens: protocol.TokenSet{AccessToken: "synthetic-access", RefreshToken: "synthetic-refresh", IDToken: "e30." + base64.RawURLEncoding.EncodeToString([]byte(`{"email":"`+email+`","sid":"synthetic-account"}`)) + ".fixture"}}
 }

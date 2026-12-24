@@ -1,0 +1,7 @@
+--- FAIL: TestRunHistoryCombinedUsesValidatedTargetOrders (0.30s)
+    run_scope_test.go:87: unbounded or invalid scope ""
+--- FAIL: TestRunHistoryChildWaitIsCancelableAndDirectBypassesScan (0.00s)
+    run_scope_test.go:178: child lookup did not respect read admission 1 <nil>
+FAIL
+FAIL	tosub2-go-port/internal/replenish	1.362s
+FAIL

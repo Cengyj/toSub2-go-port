@@ -1,0 +1,23 @@
+    run_saved_settlement_test.go:90: later health replaced the original save verified remote_accepted
+    run_saved_settlement_test.go:93: the service rejected its own settled receipt INVENTORY_INVALID
+    run_saved_settlement_test.go:90: later health replaced the original save verified remote_accepted
+    run_saved_settlement_test.go:93: the service rejected its own settled receipt INVENTORY_INVALID
+    run_saved_settlement_test.go:90: later health replaced the original save quota_pending remote_accepted
+    run_saved_settlement_test.go:93: the service rejected its own settled receipt INVENTORY_INVALID
+    run_saved_settlement_test.go:90: later health replaced the original save quota_pending remote_accepted
+    run_saved_settlement_test.go:93: the service rejected its own settled receipt INVENTORY_INVALID
+    run_saved_settlement_test.go:90: later health replaced the original save verified remote_accepted
+    run_saved_settlement_test.go:93: the service rejected its own settled receipt INVENTORY_INVALID
+    run_saved_settlement_test.go:90: later health replaced the original save verified remote_accepted
+    run_saved_settlement_test.go:93: the service rejected its own settled receipt INVENTORY_INVALID
+    run_saved_settlement_test.go:90: later health replaced the original save quota_pending remote_accepted
+    run_saved_settlement_test.go:93: the service rejected its own settled receipt INVENTORY_INVALID
+    run_saved_settlement_test.go:90: later health replaced the original save quota_pending remote_accepted
+    run_saved_settlement_test.go:93: the service rejected its own settled receipt INVENTORY_INVALID
+--- FAIL: TestScheduledSavedCheckpointKeepsOriginalDelivery (1.80s)
+    --- FAIL: TestScheduledSavedCheckpointKeepsOriginalDelivery/execute/verified (0.34s)
+    --- FAIL: TestScheduledSavedCheckpointKeepsOriginalDelivery/automatic/quota_pending (0.39s)
+    --- FAIL: TestScheduledSavedCheckpointKeepsOriginalDelivery/auto-maintain/verified (0.52s)
+    --- FAIL: TestScheduledSavedCheckpointKeepsOriginalDelivery/auto-maintain/quota_pending (0.56s)
+FAIL
+FAIL

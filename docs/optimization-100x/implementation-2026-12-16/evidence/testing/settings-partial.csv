@@ -1,0 +1,7 @@
+round,side,observed_exit,test_final_line,windows,idle_account_B_p95,idle_all_B_p95,frame_us_p95,verified_us_p95,used_for_target
+1,old,0,PASS,40,6888735,6890217,20400,933600,0
+1,new,0,PASS,40,304,1786,27000,50400,0
+2,new,0,PASS,40,304,1786,22900,49700,0
+2,old,0,PASS,40,6888735,6890217,19700,932300,0
+3,old,0,PASS,40,6888596,6890078,23800,933100,0
+3,new,,PASS,40,304,1786,23800,49000,0

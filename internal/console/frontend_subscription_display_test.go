@@ -83,7 +83,7 @@ func TestFrontendSubscriptionDisplayBindsLocalFailureToAccountAndOperation(t *te
 const job={id:"synthetic",email:"synthetic@example.invalid",authorizationMethod:"chatgpt",createdAt:"2026-11-01T01:00:00Z",attempt:1,lastOperationAt:"2026-11-02T01:00:00Z",planType:"plus",subscriptionPlanCheckedAt:"2026-11-06T01:00:00.123456701Z"};
 const state={requestJob:{...job},checkedAt:job.subscriptionPlanCheckedAt,failed:true,error:"synthetic timeout"};
 assert(Browser.subscriptionDisplayPlan(job,state)==="unknown","current local query failure did not show Unknown immediately");
-for(const change of [{id:"replacement"},{email:"replacement@example.invalid"},{authorizationMethod:"bps"},{createdAt:"2026-11-03T01:00:00Z"},{attempt:2},{lastOperationAt:"2026-11-04T01:00:00Z"}]) {
+for(const change of [{id:"replacement"},{email:"replacement@example.invalid"},{authorizationMethod:"unsupported"},{createdAt:"2026-11-03T01:00:00Z"},{attempt:2},{lastOperationAt:"2026-11-04T01:00:00Z"}]) {
  assert(Browser.subscriptionDisplayPlan({...job,...change},state)==="plus","old local failure contaminated changed account/operation: "+JSON.stringify(change));
 }
 assert(Browser.subscriptionDisplayPlan({...job,email:" SYNTHETIC@EXAMPLE.INVALID "},state)==="unknown","email normalization detached an otherwise identical request");
@@ -157,7 +157,7 @@ subscriptionJob={...subscriptionJob,createdAt:"2026-11-01T00:00:00Z",attempt:1,l
 subscriptionOptions={...subscriptionOptions,jobs:[subscriptionJob]};var hook=renderSubscription();hook.refresh(subscriptionJob);
 var latest={...subscriptionJob,planType:"plus"};
 if(scenario==="email")latest.email="replacement@example.invalid";
-if(scenario==="authorization")latest.authorizationMethod="bps";
+if(scenario==="authorization")latest.authorizationMethod="unsupported";
 if(scenario==="createdAt")latest.createdAt="2026-11-04T00:00:00Z";
 if(scenario==="attempt")latest.attempt=2;
 if(scenario==="operation")latest.lastOperationAt="2026-11-04T00:00:00Z";
@@ -179,7 +179,7 @@ var hook=renderSubscription();hook.refresh(subscriptionJob);requests[0].reject(n
 `)
 	frontendPollingRun(t, vm, `
 hook=renderSubscription();assert(Browser.subscriptionDisplayPlan(subscriptionJob,hook.states[subscriptionJob.id])==="unknown","fixture did not record the original failed query");
-var replaced={...subscriptionJob,authorizationMethod:"bps",planType:"plus"};subscriptionOptions={...subscriptionOptions,jobs:[replaced]};
+var replaced={...subscriptionJob,authorizationMethod:"unsupported",planType:"plus"};subscriptionOptions={...subscriptionOptions,jobs:[replaced]};
 hook=renderSubscription();assert(Browser.subscriptionDisplayPlan(replaced,hook.states[subscriptionJob.id])==="plus","old authorization error polluted the replacement before querying");
 hook.refresh(replaced);hook=renderSubscription();
 assert(hook.states[replaced.id].busy&&Browser.subscriptionDisplayPlan(replaced,hook.states[replaced.id])==="plus","query start rebound prior failed state onto a new authorization");

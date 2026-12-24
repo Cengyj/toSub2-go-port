@@ -1,0 +1,150 @@
+package replenish
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"tosub2-go-port/internal/credentials"
+	"tosub2-go-port/internal/inventory"
+)
+
+// A local status read cannot reserve the next write. Exercise a real second
+// process, with no material and a preview held in a synthetic observation.
+func TestInventoryStatusAcrossProcesses(t *testing.T) {
+	const key = "INVENTORY_STATUS_TEST_PEER"
+	if input := os.Getenv(key); input != "" {
+		args := strings.Split(input, "|")
+		if len(args) != 4 || !validTarget(args[1]) || !ValidID(args[2]) || !ValidID(args[3]) {
+			t.Fatal("invalid child context")
+		}
+		root, target, op, latest := args[0], args[1], args[2], args[3]
+		// Refuse to open a root that was not created for this private trial.
+		if !filepath.IsAbs(root) || !strings.HasPrefix(filepath.Base(filepath.Dir(root)), "TestInventoryStatusAcrossProcesses") {
+			t.Fatal("unexpected test directory")
+		}
+		x := setup(t)
+		protector, err := credentials.NewMemoryStateProtector()
+		if err != nil {
+			t.Fatal(err)
+		}
+		service, err := New(root, inventory.New(root, protector), x.svc.deps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer service.Close(t.Context())
+		view, err := service.ManualTargetContext(t.Context(), target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state, err := service.Status(target)
+		if err != nil || state.LastRun == nil || state.LastRun.OperationID != latest {
+			t.Fatal("idle peer lost previous completion", err)
+		}
+		run, err := service.readRun(target, op)
+		if err != nil || run.Code != "started" || !run.FinishedAt.IsZero() {
+			t.Fatal("writer's numbered journal was treated as abandoned", err)
+		}
+		other := newID()
+		_, err = service.Act(t.Context(), target, "preview", other, view.Policy.Revision, view.Connection.Revision)
+		if !errors.Is(err, ErrBusy) {
+			t.Fatal("a conflicting operation entered the same target", err)
+		}
+		if _, err = service.loadRun(target, other); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("conflict created a journal", err)
+		}
+		fmt.Printf("PEER target=%s manual.running=%t status.running=%t last=B numbered=started blocked=true extra_journal=false\n", target, view.Running, state.Running)
+		return
+	}
+	for _, target := range []string{"cpa", "sub2api"} {
+		t.Run(target, func(t *testing.T) {
+			x := setup(t)
+			policy, err := x.svc.policy(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			preview := func(id string) (Run, error) {
+				return x.svc.Act(t.Context(), target, "preview", id, policy.Revision, x.c.Revision)
+			}
+			a, err := preview(newID())
+			if err != nil || a.FinishedAt.IsZero() {
+				t.Fatal("initial run", err)
+			}
+			// B is authoritative, but the last hint still points at A.
+			hint := x.svc.path(target, "last")
+			backup := filepath.Join(t.TempDir(), "older-hint.json")
+			if err := os.Rename(hint, backup); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(hint, 0700); err != nil {
+				t.Fatal(err)
+			}
+			b, err := preview(newID())
+			if !errors.Is(err, ErrRunIndex) || !b.FinishedAt.After(a.FinishedAt) {
+				t.Fatal("missing index failure", err)
+			}
+			if err := os.Remove(hint); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(backup, hint); err != nil {
+				t.Fatal(err)
+			}
+			active := newID()
+			started, release := make(chan struct{}), make(chan struct{})
+			x.f.started, x.f.release = started, release
+			result := make(chan error, 1)
+			go func() { _, err := preview(active); result <- err }()
+			var released bool
+			defer func() {
+				if !released {
+					close(release)
+				}
+			}()
+			select {
+			case <-started:
+			case err := <-result:
+				t.Fatal("preview ended too early", err)
+			case <-time.After(20 * time.Second):
+				t.Fatal("preview did not reach the observation")
+			}
+			state, err := x.svc.Status(target)
+			if err != nil || !state.Running || state.ActiveInspection == nil || state.ActiveInspection.OperationID != active || state.LastRun == nil {
+				t.Fatal("writer state", err)
+			}
+			positions := map[string]string{a.OperationID: "A", b.OperationID: "B"}
+			local, ok := positions[state.LastRun.OperationID]
+			if !ok {
+				t.Fatal("invented completion")
+			}
+			if row, err := x.svc.readRun(target, b.OperationID); err != nil || !row.FinishedAt.Equal(b.FinishedAt) {
+				t.Fatal("B not readable by ID", err)
+			}
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestInventoryStatusAcrossProcesses$", "-test.timeout=45s")
+			cmd.Env = append(os.Environ(), key+"="+strings.Join([]string{x.svc.dataRoot, target, active, b.OperationID}, "|"))
+			output, err := cmd.CombinedOutput()
+			if err != nil || !strings.Contains(string(output), "blocked=true extra_journal=false") {
+				t.Fatalf("peer: %v %s", err, output)
+			}
+			for _, line := range strings.Split(string(output), "\n") {
+				if strings.HasPrefix(line, "PEER ") {
+					fmt.Println(line)
+				}
+			}
+			close(release)
+			released = true
+			if err := <-result; err != nil {
+				t.Fatal(err)
+			}
+			state, err = x.svc.Status(target)
+			if err != nil || state.Running || state.LastRun == nil || state.LastRun.OperationID != active || x.calls+x.f.creates+x.f.deletes != 0 {
+				t.Fatal("release did not restore completed status", err)
+			}
+			fmt.Printf("WRITER target=%s last_while_active=%s B_readable=true last_when_idle=C remote_mutations=0\n", target, local)
+		})
+	}
+}

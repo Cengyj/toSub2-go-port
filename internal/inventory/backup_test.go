@@ -3,7 +3,6 @@ package inventory
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"errors"
 	"io"
@@ -13,7 +12,6 @@ import (
 	"reflect"
 	"testing"
 
-	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/maintenance"
 	"tosub2-go-port/internal/privatefile"
 )
@@ -93,22 +91,9 @@ func backupQuiesced(t *testing.T, root string, c *maintenance.Coordinator) strin
 func TestInventoryBackupRestoreAcrossInterruptedDispatch(t *testing.T) {
 	ctx := t.Context()
 	root := t.TempDir()
-	var p credentials.StateProtector
+	withoutInventoryKeyServices(t)
+	p := plaintextInventoryVault(t, root)
 	var err error
-	if os.Getenv("TOSUB2_INVENTORY_BACKUP_LINUX") == "1" {
-		key := filepath.Join(t.TempDir(), "keys", "fixture.key")
-		vaultRoot := filepath.Join(root, "credentials")
-		if err := credentials.InitializeFileKey(key, vaultRoot); err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv("TOSUB2_CREDENTIAL_KEY_FILE", key)
-		p, err = credentials.NewSecureFileStore(vaultRoot)
-	} else {
-		p, err = credentials.NewMemoryStateProtector()
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
 	r := New(root, p)
 	c := maintenance.New(root)
 	t.Cleanup(func() { _ = c.Close() })
@@ -160,49 +145,26 @@ func TestInventoryBackupRestoreAcrossInterruptedDispatch(t *testing.T) {
 	restoredRoot := t.TempDir()
 	copyBackup(t, current, restoredRoot)
 	before := backupChecksums(t, restoredRoot)
-	noKey := New(restoredRoot, nil)
-	if _, err = noKey.Material(ctx, unused.ID, 1); !errors.Is(err, ErrUnavailable) {
-		t.Fatal("missing protection did not fail closed", err)
+	noStore := New(restoredRoot, nil)
+	if _, err = noStore.Material(ctx, unused.ID, 1); !errors.Is(err, ErrUnavailable) {
+		t.Fatal("missing storage service was accepted", err)
 	}
-	wrong, err := credentials.NewMemoryStateProtector()
-	if err != nil {
-		t.Fatal(err)
+	// Restore only the data directory, without any original key material.
+	// Both absent and stale key settings are irrelevant to the current format.
+	t.Setenv("TOSUB2_CREDENTIAL_KEY_FILE", "")
+	p = plaintextInventoryVault(t, restoredRoot)
+	if _, err := New(restoredRoot, p).Material(ctx, unused.ID, 1); err != nil {
+		t.Fatal("data-only restore unexpectedly required a key", err)
 	}
-	if _, err = New(restoredRoot, wrong).Material(ctx, unused.ID, 1); !errors.Is(err, ErrDecrypt) {
-		t.Fatal("mismatched key authenticated", err)
-	}
-	if os.Getenv("TOSUB2_INVENTORY_BACKUP_LINUX") == "1" {
-		vaultRoot := filepath.Join(restoredRoot, "credentials")
-		key := os.Getenv("TOSUB2_CREDENTIAL_KEY_FILE")
-		t.Setenv("TOSUB2_CREDENTIAL_KEY_FILE", "")
-		if _, err := credentials.NewSecureFileStore(vaultRoot); err == nil {
-			t.Fatal("missing native key accepted")
-		}
-		otherPath := filepath.Join(t.TempDir(), "wrong.key")
-		var data [32]byte
-		if _, err := rand.Read(data[:]); err != nil {
-			t.Fatal(err)
-		}
-		if err := privatefile.Write(ctx, otherPath, data[:]); err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv("TOSUB2_CREDENTIAL_KEY_FILE", otherPath)
-		if _, err := credentials.NewSecureFileStore(vaultRoot); err == nil {
-			t.Fatal("native key fingerprint check failed")
-		}
-		t.Setenv("TOSUB2_CREDENTIAL_KEY_FILE", key)
-		p, err = credentials.NewSecureFileStore(vaultRoot)
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
+	t.Setenv("TOSUB2_CREDENTIAL_KEY_FILE", filepath.Join(t.TempDir(), "stale.key"))
+	p = plaintextInventoryVault(t, restoredRoot)
 	if !reflect.DeepEqual(before, backupChecksums(t, restoredRoot)) {
-		t.Fatal("failed key checks changed backup")
+		t.Fatal("read-only storage checks changed backup")
 	}
 	restored := New(restoredRoot, p)
 	m, e := restored.Material(ctx, unused.ID, 1)
 	if e != nil || !bytes.Contains(m.Source, []byte("private-synthetic-refresh-0003")) {
-		t.Fatal("relocated protected materials failed verification")
+		t.Fatal("relocated materials failed verification")
 	}
 	beforeRecover, e := restored.Get(ctx, a.ID)
 	if e != nil || beforeRecover.State != "dispatching" {

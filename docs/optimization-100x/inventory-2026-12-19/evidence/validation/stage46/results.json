@@ -1,0 +1,115 @@
+{
+  "before-sms-check-plain": {
+    "assertedSubtests": 6,
+    "passes": 3
+  },
+  "before-sms-check-race": {
+    "assertedSubtests": 6,
+    "passes": 3
+  },
+  "browser": {
+    "allPassedLines": 90,
+    "passed": 17,
+    "skipped": 0
+  },
+  "cross": [
+    "AUTH_RUNTIME_THIRD_PARTY_NOTICES.txt",
+    "tosub2-darwin-amd64",
+    "tosub2-darwin-arm64",
+    "tosub2-linux-amd64",
+    "tosub2-linux-arm64",
+    "tosub2-windows-amd64.exe",
+    "tosub2-windows-arm64.exe"
+  ],
+  "differential": {
+    "allPassedLines": 21,
+    "passed": 7,
+    "skipped": 0
+  },
+  "editor": {
+    "allPassedLines": 3,
+    "passed": 3,
+    "skipped": 0
+  },
+  "fixtures": {
+    "allPassedLines": 255,
+    "passed": 52,
+    "skipped": 0
+  },
+  "http": {
+    "responses": 2597
+  },
+  "interchange": {
+    "allPassedLines": 66,
+    "passed": 14,
+    "skipped": 0
+  },
+  "linux-amd64": {
+    "credentials": {
+      "passed": 57,
+      "skipped": 1
+    },
+    "inventory": {
+      "passed": 125,
+      "skipped": 4
+    },
+    "inventoryremote": {
+      "passed": 39,
+      "skipped": 2
+    },
+    "privatefile": {
+      "passed": 16,
+      "skipped": 0
+    },
+    "replenish": {
+      "passed": 315,
+      "skipped": 4
+    }
+  },
+  "linux-arm64": {
+    "credentials": {
+      "passed": 57,
+      "skipped": 1
+    },
+    "inventory": {
+      "passed": 125,
+      "skipped": 4
+    },
+    "inventoryremote": {
+      "passed": 39,
+      "skipped": 2
+    },
+    "privatefile": {
+      "passed": 16,
+      "skipped": 0
+    },
+    "replenish": {
+      "passed": 315,
+      "skipped": 4
+    }
+  },
+  "nojsonv2-recheck": {
+    "packagePassLines": 4
+  },
+  "stage46-sms-check-plain": {
+    "assertedSubtests": 6,
+    "passes": 3
+  },
+  "stage46-sms-check-race": {
+    "assertedSubtests": 6,
+    "passes": 3
+  },
+  "v126-recheck": {
+    "packagePassLines": 4
+  },
+  "verify": {
+    "failedTest": "TestSMSZeroTimeoutKeepsManualResendAndCompletion",
+    "packagePassLines": 34,
+    "passed": false,
+    "stoppedAt": "go test -count=1 ./..."
+  },
+  "web": {
+    "filesPerTree": 4,
+    "sameContents": true
+  }
+}

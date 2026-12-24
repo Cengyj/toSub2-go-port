@@ -1,0 +1,5 @@
+    frontend_inventory_policy_browser_test.go:22: inventory: virtual_ms=3500 wall_ms=4563
+    frontend_inventory_policy_browser_test.go:22: inventory behavior: history lost the completion boundary for legacy
+--- FAIL: TestFrontendInventoryPolicyInBrowser (4.63s)
+    --- FAIL: TestFrontendInventoryPolicyInBrowser/1280/white (4.59s)
+FAIL

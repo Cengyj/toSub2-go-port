@@ -33,10 +33,10 @@ func (e *UploadRecoveryError) Error() string {
 
 func (e *UploadRecoveryError) Unwrap() error { return e.cause }
 
-// A full-access account DTO also exposes temporary OAuth 401 cooldowns while
+// TemporaryOAuth401 recognizes a full-access account's temporary OAuth 401 cooldown while
 // status is active. Restricted keys omit these fields. Inspect only the
 // server's recognized reason formats; unrelated cooldowns should expire normally.
-func temporaryOAuth401(account map[string]any, now time.Time) bool {
+func TemporaryOAuth401(account map[string]any, now time.Time) bool {
 	until, err := time.Parse(time.RFC3339, stringValue(account["temp_unschedulable_until"]))
 	if err != nil || !until.After(now) {
 		return false
@@ -53,49 +53,65 @@ func temporaryOAuth401(account map[string]any, now time.Time) bool {
 		rule.StatusCode == http.StatusUnauthorized && (rule.Scope == "" || rule.Scope == "account")
 }
 
+// Error clearance and the persistent scheduling switch are independent.
+// Only the last confirmed response describes the switch after a clear. An
+// omitted or malformed field must not inherit the earlier detail's value.
+type accountRecovery struct {
+	cleared     bool
+	schedulable *bool
+}
+
+func observedRecovery(row map[string]any, cleared bool) accountRecovery {
+	result := accountRecovery{cleared: cleared}
+	if on, ok := row["schedulable"].(bool); ok {
+		result.schedulable = &on
+	}
+	return result
+}
+
 // Only the validated updated receipt identifies the account. A normal scoped
 // clear-error receipt is returned after commit. If it is lost or malformed,
 // reconcile the status by ID without sending the import or clear again.
-func (c *Client) recoverUpdatedAccount(ctx context.Context, id string) (bool, error) {
+func (c *Client) recoverUpdatedAccount(ctx context.Context, id string) (accountRecovery, error) {
 	account, err := c.openAIOAuthDetail(ctx, id)
 	if err != nil {
-		return false, &UploadRecoveryError{stage: "lookup", cause: err}
+		return accountRecovery{}, &UploadRecoveryError{stage: "lookup", cause: err}
 	}
 	switch account["status"] {
 	case "active":
-		if !temporaryOAuth401(account, time.Now()) {
-			return false, nil
+		if !TemporaryOAuth401(account, time.Now()) {
+			return observedRecovery(account, false), nil
 		}
 	case "inactive", "disabled", "expired":
-		return false, nil
+		return observedRecovery(account, false), nil
 	case "error":
 	default:
-		return false, &UploadRecoveryError{stage: "status"}
+		return accountRecovery{}, &UploadRecoveryError{stage: "status"}
 	}
 
 	wasTemporary := account["status"] == "active"
 	var raw any
 	err = c.request(ctx, http.MethodPost, "api/v1/admin/accounts/"+id+"/clear-error", nil, &raw)
 	if err == nil {
-		if row, ok := ScopedAccountData(raw, id); ok && row["status"] == "active" && !temporaryOAuth401(row, time.Now()) {
-			return true, nil
+		if row, ok := ScopedAccountData(raw, id); ok && row["status"] == "active" && !TemporaryOAuth401(row, time.Now()) {
+			return observedRecovery(row, true), nil
 		}
 		err = ErrMutationOutcomeUnknown
 	}
 	if !IsMutationOutcomeUnknown(err) {
-		return false, &UploadRecoveryError{stage: "clear", cause: err}
+		return accountRecovery{}, &UploadRecoveryError{stage: "clear", cause: err}
 	}
 	account, readErr := c.openAIOAuthDetail(ctx, id)
 	if readErr == nil {
 		switch account["status"] {
 		case "active":
 			until, visible := account["temp_unschedulable_until"]
-			if !temporaryOAuth401(account, time.Now()) && (!wasTemporary || visible && until == nil) {
-				return true, nil
+			if !TemporaryOAuth401(account, time.Now()) && (!wasTemporary || visible && until == nil) {
+				return observedRecovery(account, true), nil
 			}
 		case "error":
-			return false, &UploadRecoveryError{stage: "still_error", cause: err}
+			return accountRecovery{}, &UploadRecoveryError{stage: "still_error", cause: err}
 		}
 	}
-	return false, &UploadRecoveryError{stage: "verify", cause: errors.Join(err, readErr)}
+	return accountRecovery{}, &UploadRecoveryError{stage: "verify", cause: errors.Join(err, readErr)}
 }

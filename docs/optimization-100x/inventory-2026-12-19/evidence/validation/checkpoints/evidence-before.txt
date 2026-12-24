@@ -1,0 +1,7 @@
+--- PASS: TestFrontendInventoryItemStates (0.05s)
+--- PASS: TestFrontendInventorySelectedDeletionMatchesObservation (0.01s)
+--- PASS: TestFrontendInventoryLocalReceiptRequiresEveryImportPosition (0.01s)
+--- PASS: TestFrontendInventoryLocalReceiptSeparatesActivationFromObservation (0.01s)
+    frontend_inventory_manual_receipt_test.go:9: Error: restored tab accepted contradictory or missing evidence at assert (<eval>:1:68(6))
+--- FAIL: TestFrontendInventoryManualReceiptBindsSelectionAndClaims (0.01s)
+FAIL

@@ -46,6 +46,9 @@ func TestMonitorFiveMinuteDefaultAndConfiguredTimerCancellation(t *testing.T) {
 		if cfg := srv.monitor.Configuration(); cfg.Interval != time.Second || cfg.Cooldown != 120*time.Millisecond {
 			t.Fatal("first configuration lost environment timing", cfg.Interval, cfg.Cooldown)
 		}
+		// Restore the production authority before starting its single
+		// coordinator; the shared helper otherwise isolates legacy services.
+		srv.initializePoolMonitor()
 		// Isolate the actual repeating timer from the configuration wakeup.
 		select {
 		case <-srv.monitorWake:

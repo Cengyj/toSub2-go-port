@@ -5,6 +5,9 @@
   max-height: calc(100dvh - 48px);
   overflow: hidden;
 }
+.inventory-import-panel.inventory-dialog { display: flex; flex-direction: column; min-height: 0; width: 100%; max-height: none; overflow: visible; }
+.inventory-import-panel[hidden] { display: none; }
+.inventory-import-panel .inventory-import-body { overflow: visible; }
 .inventory-import-dialog .dialog-header,
 .inventory-import-dialog .dialog-footer { position: static; }
 .inventory-import-dialog .dialog-header > div { display: grid; gap: 5px; }

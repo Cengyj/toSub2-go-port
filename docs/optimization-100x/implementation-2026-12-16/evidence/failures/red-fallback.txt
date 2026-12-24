@@ -1,0 +1,12 @@
+    run_fallback_test.go:54: impossible page at boundary 3: A0 B1
+--- FAIL: TestRunHistoryFallbackObservesOnePublication/single (0.10s)
+    run_fallback_test.go:54: impossible page at boundary 3: A0 B1
+--- FAIL: TestRunHistoryFallbackObservesOnePublication/combined (0.11s)
+    run_fallback_test.go:46: impossible completion at boundary 2: local-00000001 v0, err=<nil>
+--- FAIL: TestRunHistoryFallbackObservesOnePublication/completion (0.08s)
+--- FAIL: TestRunHistoryFallbackObservesOnePublication (0.29s)
+    run_fallback_test.go:80: fallback failed to release first permit 0 <nil> 0
+--- FAIL: TestRunHistoryFallbackWaitCancellation (0.00s)
+
+    run_fallback_test.go:132: restored mtime hid a torn page at boundary 4
+--- FAIL: TestRunHistoryFallbackRestoredDirectoryTime (0.15s)

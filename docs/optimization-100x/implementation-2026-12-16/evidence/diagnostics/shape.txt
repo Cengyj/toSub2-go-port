@@ -1,0 +1,16 @@
+rows=8192 native_descents=4099 index_bytes=41128
+rows=8192 stream=rank bytes=16384 s2=16390 flate=16391
+rows=8192 stream=head bytes=8196 s2=15 flate=34
+rows=8192 stream=varints bytes=18366 s2=18372 flate=18373
+rows=10000 native_descents=5005 index_bytes=46565
+rows=10000 stream=rank bytes=20000 s2=20006 flate=20007
+rows=10000 stream=head bytes=10004 s2=15 flate=36
+rows=10000 stream=varints bytes=22284 s2=22290 flate=22291
+rows=16385 native_descents=8203 index_bytes=63608
+rows=16385 stream=head bytes=105 s2=13 flate=35
+rows=16385 stream=varints bytes=42690 s2=42696 flate=42697
+rows=16385 stream=groups bytes=43012 s2=43018 flate=43019
+rows=32768 native_descents=16398 index_bytes=110293
+rows=32768 stream=head bytes=105 s2=13 flate=35
+rows=32768 stream=varints bytes=89297 s2=89304 flate=72937
+rows=32768 stream=groups bytes=89571 s2=89578 flate=89583

@@ -1,0 +1,52 @@
+=== RUN   TestImportFieldsCheckEveryAliasAndReference
+--- PASS: TestImportFieldsCheckEveryAliasAndReference (0.00s)
+=== RUN   TestAuditFieldReview
+    zz_compare_fields_compare_test.go:54: fields=56762 ambiguous=21028 scoped=14090
+--- PASS: TestAuditFieldReview (0.40s)
+PASS
+ok  	tosub2-go-port/internal/inventory	1.748s
+=== RUN   TestSub2ProjectScopeChecksHiddenMarkersAcrossWholeListing
+=== RUN   TestSub2ProjectScopeChecksHiddenMarkersAcrossWholeListing/hidden_note
+=== RUN   TestSub2ProjectScopeChecksHiddenMarkersAcrossWholeListing/marker_moved_outside_group
+=== RUN   TestSub2ProjectScopeChecksHiddenMarkersAcrossWholeListing/marker_copied_outside_group
+=== RUN   TestSub2ProjectScopeChecksHiddenMarkersAcrossWholeListing/marker_duplicated_in_another_group
+=== RUN   TestSub2ProjectScopeChecksHiddenMarkersAcrossWholeListing/second_local_operation_has_no_conflict
+=== RUN   TestSub2ProjectScopeChecksHiddenMarkersAcrossWholeListing/second_operation_is_visible
+=== RUN   TestSub2ProjectScopeChecksHiddenMarkersAcrossWholeListing/both_operations_conflict
+--- PASS: TestSub2ProjectScopeChecksHiddenMarkersAcrossWholeListing (0.03s)
+    --- PASS: TestSub2ProjectScopeChecksHiddenMarkersAcrossWholeListing/hidden_note (0.00s)
+    --- PASS: TestSub2ProjectScopeChecksHiddenMarkersAcrossWholeListing/marker_moved_outside_group (0.00s)
+    --- PASS: TestSub2ProjectScopeChecksHiddenMarkersAcrossWholeListing/marker_copied_outside_group (0.00s)
+    --- PASS: TestSub2ProjectScopeChecksHiddenMarkersAcrossWholeListing/marker_duplicated_in_another_group (0.00s)
+    --- PASS: TestSub2ProjectScopeChecksHiddenMarkersAcrossWholeListing/second_local_operation_has_no_conflict (0.00s)
+    --- PASS: TestSub2ProjectScopeChecksHiddenMarkersAcrossWholeListing/second_operation_is_visible (0.00s)
+    --- PASS: TestSub2ProjectScopeChecksHiddenMarkersAcrossWholeListing/both_operations_conflict (0.00s)
+=== RUN   TestSub2ProjectScopeSeparatesManualAndInventoryEvidence
+=== RUN   TestSub2ProjectScopeSeparatesManualAndInventoryEvidence/manual_marker_confirms_account
+=== RUN   TestSub2ProjectScopeSeparatesManualAndInventoryEvidence/stock_marker_confirms_account
+=== RUN   TestSub2ProjectScopeSeparatesManualAndInventoryEvidence/manual_proof_supports_legacy_account
+=== RUN   TestSub2ProjectScopeSeparatesManualAndInventoryEvidence/stock_receipt_supports_legacy_account
+=== RUN   TestSub2ProjectScopeSeparatesManualAndInventoryEvidence/neither_proof_supports_legacy_account
+--- PASS: TestSub2ProjectScopeSeparatesManualAndInventoryEvidence (0.04s)
+    --- PASS: TestSub2ProjectScopeSeparatesManualAndInventoryEvidence/manual_marker_confirms_account (0.00s)
+    --- PASS: TestSub2ProjectScopeSeparatesManualAndInventoryEvidence/stock_marker_confirms_account (0.00s)
+    --- PASS: TestSub2ProjectScopeSeparatesManualAndInventoryEvidence/manual_proof_supports_legacy_account (0.00s)
+    --- PASS: TestSub2ProjectScopeSeparatesManualAndInventoryEvidence/stock_receipt_supports_legacy_account (0.00s)
+    --- PASS: TestSub2ProjectScopeSeparatesManualAndInventoryEvidence/neither_proof_supports_legacy_account (0.00s)
+=== RUN   TestProjectScopeConflictingLocalBindingFailsOnlyForRelevantRows
+=== RUN   TestProjectScopeConflictingLocalBindingFailsOnlyForRelevantRows/cpa
+=== RUN   TestProjectScopeConflictingLocalBindingFailsOnlyForRelevantRows/sub2api
+--- PASS: TestProjectScopeConflictingLocalBindingFailsOnlyForRelevantRows (0.02s)
+    --- PASS: TestProjectScopeConflictingLocalBindingFailsOnlyForRelevantRows/cpa (0.00s)
+    --- PASS: TestProjectScopeConflictingLocalBindingFailsOnlyForRelevantRows/sub2api (0.00s)
+=== RUN   TestSummaryReviewEquivalence
+    zz_compare_policy_compare_test.go:281: DETERMINISTIC summary=6376 records=11312
+    zz_compare_policy_compare_test.go:334: TOTAL seed=19261219/331567 summary=18376 redacted=9223 records=123558 readings=73504 nonempty=12612 display=2625 detached=15231
+    zz_compare_policy_compare_test.go:335: REASONS map[count_and_quota_low:1428 count_incomplete:4254 count_low:4027 observation_stale:970 quota_incomplete:2905 quota_low:399 quota_unsupported:159 range_incomplete:1281 satisfied:2953]
+    zz_compare_policy_compare_test.go:336: SUB2_QUOTA map[:1121 available:1740 incomplete:5627 unsupported:735]
+--- PASS: TestSummaryReviewEquivalence (5.11s)
+=== RUN   TestSummaryReviewProjectOwnership
+    zz_compare_policy_compare_test.go:469: PROJECT comparisons=225 success=157 refusal=68 service_observations=36 external_writes=0
+--- PASS: TestSummaryReviewProjectOwnership (0.34s)
+PASS
+ok  	tosub2-go-port/internal/replenish	6.979s

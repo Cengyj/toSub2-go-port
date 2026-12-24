@@ -1,0 +1,4 @@
+ok  	tosub2-go-port/internal/inventory	0.335s
+ok  	tosub2-go-port/internal/replenish	61.679s
+ok  	tosub2-go-port/internal/console	1.559s
+ok  	tosub2-go-port/cmd/tosub2	2.316s

@@ -1,0 +1,140 @@
+package replenish
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"reflect"
+	"testing"
+	"time"
+)
+
+// Synthetic on-disk journals, never an existing data root. New Service means
+// a cold process index on a primed OS cache, not a machine cold boot.
+// Use the same CPA file contents and item keys as the browser fixture.
+func TestAuditHistory(t *testing.T) {
+	n := auditSize(t)
+	const size = 15
+	const target = "cpa"
+	ctx, root := t.Context(), os.Getenv("COLD_FIXTURE")
+	if root == "" {
+		t.Fatal("exclusive test fixture required")
+	}
+	seed := os.Getenv("CREATE_FIXTURE") == "1"
+	if seed {
+		if err := os.Mkdir(root, 0700); err != nil {
+			t.Fatal(err)
+		}
+	} else if marker, err := os.ReadFile(root + "/done"); err != nil || string(marker) != fmt.Sprint(n) {
+		t.Fatal("unexpected synthetic fixture")
+	}
+	deps := Dependencies{Connection: func(string) Connection { return Connection{} }}
+	s, err := New(root, nil, deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := s.Close(ctx); err != nil {
+			t.Error(err)
+		}
+	}()
+	for _, name := range historyTargets {
+		if target != name {
+			continue
+		}
+		if err := os.MkdirAll(s.runDir(name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	row := func(i int) Run {
+		key := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("audit-item-%09d", i))))
+		at := time.Unix(1600000000+int64(i), int64((i*976917)&0xfffffff)).UTC()
+		return Run{Schema: 1, Target: "cpa", Action: "preview", OperationID: key[:32], At: at, FinishedAt: at.Add(time.Second), Code: "plan_ready", ConfigRevision: "beef0000ab12"}
+	}
+	if seed {
+		var fixtureBytes int64
+		for i := range n {
+			r := row(i)
+			raw, err := json.Marshal(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(s.runPath(r.Target, r.OperationID), raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			fixtureBytes += int64(len(raw))
+		}
+		latest := row(n - 1)
+		if err := commit(ctx, s.path(latest.Target, "last"), latest); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("synthetic history rows=%d journal_bytes=%d", n, fixtureBytes)
+
+		if err := os.WriteFile(root+"/done", []byte(fmt.Sprint(n)), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	first := make([]Run, size)
+	for i := range first {
+		first[i] = row(n - 1 - i)
+	}
+	read := func(service *Service, scope, id string, page, count int, want []Run) {
+		got, total, err := service.RunsContext(ctx, scope, id, page, size)
+		if err != nil || total != count || got == nil || len(got) != len(want) {
+			t.Fatalf("history scope=%q page=%d rows=%d/%d total=%d/%d err=%v", scope, page, len(got), len(want), total, count, err)
+		}
+		for j := range want {
+			if !reflect.DeepEqual(got[j], want[j]) {
+				t.Fatal("unexpected history row")
+			}
+		}
+	}
+	if auditWant("history.cold") {
+		auditMeasure(t, "history.cold", n, func(int) int64 {
+			fresh, err := New(root, nil, deps)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if err := fresh.Close(ctx); err != nil {
+					t.Error(err)
+				}
+			}()
+			read(fresh, "", "", 1, n, first)
+			return 0
+		})
+	}
+	if auditWant("history.cold-three") {
+		auditMeasure(t, "history.cold-three", n, func(int) int64 {
+			fresh, err := New(root, nil, deps)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer fresh.Close(ctx)
+			done := make(chan error, 3)
+			for range 3 {
+				go func() {
+					got, total, err := fresh.RunsContext(ctx, "", "", 1, size)
+					if err != nil || total != n || !reflect.DeepEqual(got, first) {
+						done <- errors.New("invalid concurrent page")
+						return
+					}
+					done <- nil
+				}()
+			}
+			var all error
+			for range 3 {
+				all = errors.Join(all, <-done)
+			}
+			if all != nil {
+				t.Fatal(all)
+			}
+			return 0
+		})
+	}
+	read(s, target, "", 1, n, first)
+	auditMeasure(t, "history.first", n, func(int) int64 { read(s, target, "", 1, n, first); return 0 })
+}

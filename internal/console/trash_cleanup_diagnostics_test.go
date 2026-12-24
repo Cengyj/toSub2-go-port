@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +23,7 @@ type failingTrashSMSStore struct {
 func (s failingTrashSMSStore) Delete(string) error { return s.err }
 
 func TestTrashCleanupHTTPPreservesSafeFailureStage(t *testing.T) {
-	for _, stage := range []string{"insights", "quality", "sms"} {
+	for _, stage := range []string{"insights", "quality", "sms", "busy-with-cleanup-failure"} {
 		t.Run(stage, func(t *testing.T) {
 			s, manager, _ := trashConsole(t)
 			job, err := manager.Submit(jobs.Spec{ID: "cleanup-diagnostic", Email: "cleanup@example.invalid", ImportOnly: true})
@@ -43,6 +45,11 @@ func TestTrashCleanupHTTPPreservesSafeFailureStage(t *testing.T) {
 				original := s.quality
 				t.Cleanup(func() { s.quality = original })
 				s.quality = nil
+				expected = jobs.ErrTrashQualityCleanup
+			case "busy-with-cleanup-failure":
+				manager.SetTrashPurgeHook(func(context.Context, *jobs.TrashEntry) error {
+					return errors.Join(jobs.ErrTrashBusy, jobs.ErrTrashQualityCleanup, errors.New("/private/synthetic"))
+				})
 				expected = jobs.ErrTrashQualityCleanup
 			case "sms":
 				original := s.monitorVault
@@ -110,5 +117,73 @@ func TestTrashSMSCleanupPreservesTimeoutWithoutPrivateDetails(t *testing.T) {
 	err := s.purgeTrashSMS(t.Context(), &jobs.TrashEntry{State: jobs.TrashStatePurging, Jobs: []*jobs.Job{{ID: "synthetic-sms"}}})
 	if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, jobs.ErrTrashSMSCleanup) || !errors.Is(err, errSMSTrashPurge) || strings.Contains(err.Error(), "/private/") {
 		t.Fatalf("SMS timeout lost its category or exposed private data: %v", err)
+	}
+}
+
+func TestTrashHTTPConflictDuringBusyPurge(t *testing.T) {
+	s, manager, root := trashConsole(t)
+	const id = "retained"
+	if _, err := manager.Submit(jobs.Spec{ID: id, Email: "retained@example.test", ImportOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, id)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "job-meta.json"), []byte(`{"email":"retained@example.test","status":"imported"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.TrashAccounts(t.Context(), []string{id}); err != nil {
+		t.Fatal(err)
+	}
+	group := manager.ListTrash()[0].ID
+	saved := filepath.Join(t.TempDir(), "original")
+	calls := 0
+	manager.SetTrashPurgeHook(func(context.Context, *jobs.TrashEntry) error {
+		calls++
+		if err := os.Rename(dir, saved); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		return jobs.ErrTrashBusy
+	})
+	purge := func() {
+		t.Helper()
+		response := trashRequest(s, http.MethodPost, "/api/account-trash/purge", accountInsightJSON(t, map[string]any{"ids": []string{group}, "confirmPermanent": true}))
+		var receipt struct {
+			Outcome, Error string
+			PurgePending   bool
+			Purged         int
+		}
+		if response.Code != http.StatusConflict || json.Unmarshal(response.Body.Bytes(), &receipt) != nil ||
+			receipt.Outcome != "partial" || !receipt.PurgePending || receipt.Purged != 0 || !strings.Contains(receipt.Error, "不可恢复") {
+			t.Fatal("missing committed but incomplete cleanup")
+		}
+		if !strings.Contains(receipt.Error, jobs.ErrTrashConflict.Error()) || strings.Contains(receipt.Error, jobs.ErrTrashBusy.Error()) {
+			t.Error("retry-only hint hides the directory conflict")
+		}
+		if entry, ok := manager.GetTrash(group); !ok || entry.State != jobs.TrashStatePurging || entry.LastError != jobs.ErrTrashConflict.Error() {
+			t.Error("retained record did not show the conflict")
+		}
+	}
+	purge()
+	if err := s.recycleBin.Sweep(t.Context(), time.Now()); !errors.Is(err, jobs.ErrTrashConflict) || s.recycleBin.Status().LastError != jobs.ErrTrashConflict.Error() {
+		t.Fatal("automatic cleanup did not preserve the conflict")
+	}
+	purge()
+	if calls != 1 {
+		t.Fatal("conflict replayed external cleanup")
+	}
+	if err := os.Rename(dir, filepath.Join(t.TempDir(), "preserved")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(saved, dir); err != nil {
+		t.Fatal(err)
+	}
+	manager.SetTrashPurgeHook(nil)
+	if err := s.recycleBin.Sweep(t.Context(), time.Now()); err != nil || len(manager.ListTrash()) != 0 {
+		t.Fatal("resolved ownership did not release cleanup")
 	}
 }

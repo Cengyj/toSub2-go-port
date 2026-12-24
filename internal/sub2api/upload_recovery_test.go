@@ -130,6 +130,72 @@ func TestUpdatedUploadRecoversOnlyConfirmedOAuthAccount(t *testing.T) {
 				result["failed"] != float64(0) || result["unknown"] != float64(0) || strings.Contains(SafeError(err), "secret-echo") {
 				t.Fatalf("incorrect public outcome %v %v", result, err)
 			}
+			// A 200 clear reply omits the switch even though the pre-clear
+			// detail says false. Only a verified final row can confirm it.
+			wantOff := float64(0)
+			if !tc.wantPartial && (tc.clearStatus == 0 || tc.clearStatus == http.StatusBadGateway) {
+				wantOff = 1
+			}
+			if result["scheduling_on"] != float64(0) || result["scheduling_off"] != wantOff {
+				t.Fatal("switch evidence did not match the final confirmed response", result)
+			}
 		})
+	}
+}
+
+func TestUpdatedUploadCountsSwitchesSeparatelyFromClearedErrors(t *testing.T) {
+	var calls []string
+	next := int64(0)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimPrefix(r.URL.Path, "/api/v1/admin/accounts/")
+		calls = append(calls, r.Method+" "+path)
+		switch r.Method + " " + path {
+		case "POST import/codex-session":
+			next++
+			action := "updated"
+			if next == 5 {
+				action = "created"
+			}
+			writeUploadFixture(t, w, scopedResult(action, int(next), ""))
+		case "GET 1", "GET 2":
+			writeUploadFixture(t, w, map[string]any{"code": 0, "data": map[string]any{
+				"id": next, "platform": "openai", "type": "oauth", "status": "error", "schedulable": next == 1,
+			}})
+		case "POST 1/clear-error", "POST 2/clear-error":
+			writeUploadFixture(t, w, map[string]any{"code": 0, "data": map[string]any{
+				"id": next, "status": "active", "schedulable": next == 2,
+			}})
+		case "GET 3", "GET 4":
+			var setting any = false
+			if next == 4 {
+				setting = "true"
+			}
+			writeUploadFixture(t, w, map[string]any{"code": 0, "data": map[string]any{
+				"id": next, "platform": "openai", "type": "oauth", "status": "active", "schedulable": setting,
+			}})
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, path)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+	var accounts []map[string]any
+	for _, name := range []string{"one", "two", "three", "four", "five"} {
+		accounts = append(accounts, uploadFixtureAccount(name+"@example.test", "synthetic-"+name))
+	}
+	raw, err := New(Config{BaseURL: server.URL, APIKey: testScopedKey}).Upload(t.Context(), uploadFixturePayload(accounts...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const submit = "POST import/codex-session"
+	want := []string{submit, "GET 1", "POST 1/clear-error", submit, "GET 2", "POST 2/clear-error", submit, "GET 3", submit, "GET 4", submit}
+	if !reflect.DeepEqual(calls, want) {
+		t.Fatalf("switch reporting changed the request sequence: %v", calls)
+	}
+	result := PublicUploadResult(raw)
+	for key, count := range map[string]float64{"success": 5, "created": 1, "updated": 4, "restored": 2, "scheduling_on": 1, "scheduling_off": 2} {
+		if result[key] != count {
+			t.Fatalf("incorrect %s count: %v", key, result[key])
+		}
 	}
 }

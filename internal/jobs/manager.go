@@ -9,9 +9,11 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"log/slog"
+	"os"
 
 	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/resetlog"
@@ -30,19 +32,22 @@ const (
 )
 
 type Job struct {
-	passwordCleanup   bool
-	totpSetupCleanup  bool
-	recoveryCleanup   *privateResultCleanup
-	ID                string    `json:"id"`
-	Email             string    `json:"email,omitempty"`
-	Operation         string    `json:"operation,omitempty"`
-	LastOperationType string    `json:"lastOperationType,omitempty"`
-	LastOperationAt   time.Time `json:"lastOperationAt,omitempty"`
-	OperationStatus   string    `json:"operationStatus,omitempty"`
-	OperationError    string    `json:"operationError,omitempty"`
-	Status            string    `json:"status"`
-	Stage             string    `json:"stage,omitempty"`
-	Error             string    `json:"error,omitempty"`
+	passwordCleanup       bool
+	totpSetupCleanup      bool
+	recoveryCleanup       *privateResultCleanup
+	automaticReceiptFinal bool
+	Automation            AutomationRef `json:"automation,omitzero"`
+	AutomationResultSaved bool          `json:"automationResultSaved,omitempty"`
+	ID                    string        `json:"id"`
+	Email                 string        `json:"email,omitempty"`
+	Operation             string        `json:"operation,omitempty"`
+	LastOperationType     string        `json:"lastOperationType,omitempty"`
+	LastOperationAt       time.Time     `json:"lastOperationAt,omitempty"`
+	OperationStatus       string        `json:"operationStatus,omitempty"`
+	OperationError        string        `json:"operationError,omitempty"`
+	Status                string        `json:"status"`
+	Stage                 string        `json:"stage,omitempty"`
+	Error                 string        `json:"error,omitempty"`
 	// Prompt is a user-facing description of the current input requested by
 	// the protocol. It is intentionally metadata only; sensitive values live
 	// in Input and are never serialized.
@@ -69,6 +74,7 @@ type Job struct {
 	subscriptionPlanAccountID  string
 	LoginMode                  string `json:"loginMode,omitempty"`
 	AuthorizationMethod        string `json:"authorizationMethod,omitempty"`
+	unsupportedOutput          bool   // previous export remains blocked until an independent grant is saved
 	OAuthResultID              string `json:"-"`
 	MailAPIURL                 string `json:"-"`
 	MailStatus                 string `json:"mailStatus,omitempty"`
@@ -166,6 +172,7 @@ type Runner func(context.Context, *Job, func(JobEvent)) error
 type Manager struct {
 	mu                     sync.Mutex
 	jobs                   map[string]*Job
+	accountScratch         map[string]*Job // empty between account reads, guarded by mu
 	trash                  map[string]*TrashEntry
 	trashPauseHook         func(context.Context, []*Job) error
 	trashPurgeHook         func(context.Context, *TrashEntry) error
@@ -175,13 +182,15 @@ type Manager struct {
 	active                 map[string]*executionAttempt
 	inputPreparing         map[string]*inputPreparation
 	emailUse               map[string]string
-	accountQueries         map[string]*AccountQueryLease
+	accountQueries         map[string]accountQueryReservation
 	queryWG                sync.WaitGroup
 	restart                map[string]bool
 	deleting               map[string]bool
 	importing              map[string]bool
 	importGate             chan struct{}
 	lastOutputSyncAt       time.Time
+	outputSyncIncomplete   bool
+	discoveryUnconfirmed   bool // only another durable v2 commit can confirm this replacement
 	max                    int
 	runner                 Runner
 	rootCtx                context.Context
@@ -194,13 +203,23 @@ type Manager struct {
 	vaultGeneration        uint64
 	startOnce              sync.Once
 	closing                bool
+	drained                chan struct{} // one waiter after admission closes, even on timeout
 	admissionPaused        bool
-	lastPersistError       error
+	lastPersistError       error                         // latest result for legacy callers and explicit save retries
+	lastPersistFailure     atomic.Pointer[jobStageError] // bounded diagnostic, survives a later success
+	restorePending         bool
 	accountRequestClock    time.Time
 	metadataWriter         func(context.Context, string, any) error
 	metadataProjection     metadataProjectionCache
+	directoryOwners        map[ownerFileName]*ownerFileProjection
 	autoRepairPolicy       *AutoRepairPolicy
 	cpaAutoRepairPolicy    *AutoRepairPolicy
+	autoRepairGuard        func(context.Context, string) (func(), error)
+	automaticChildGuard    func(context.Context, AutomationRef) (func(), error)
+	automaticChildWriter   func(context.Context, string, []byte) error
+	automaticChildProofs   map[string]os.FileInfo
+	autoRepairPauses       int
+	autoRepairResume       chan struct{}
 	wg                     sync.WaitGroup
 }
 
@@ -219,7 +238,7 @@ func (m *Manager) SetCredentialStore(v credentials.Store) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, lease := range m.accountQueries {
-		lease.cancel()
+		lease.cancelQuery()
 	}
 	m.vault = v
 	m.vaultGeneration++
@@ -230,6 +249,11 @@ func (m *Manager) Submit(spec Spec) (*Job, error) {
 	return m.submitLocked(spec)
 }
 func (m *Manager) submitLocked(spec Spec) (result *Job, err error) {
+	if m.restorePending {
+		// Any unconfirmed publication belongs to the previous recovery.
+		// This new request has not reached the store.
+		return nil, ErrAdmissionPersistence
+	}
 	if m.admissionPaused {
 		return nil, ErrAdmissionPaused
 	}
@@ -239,6 +263,9 @@ func (m *Manager) submitLocked(spec Spec) (result *Job, err error) {
 	if m.trashContainsLocked(spec.ID, spec.Email) {
 		return nil, ErrAccountInTrash
 	}
+	if err := m.checkSubmissionDirectoryLocked(spec); err != nil {
+		return nil, err
+	}
 	manualExpiry, _, err := manualExpiryForValues("", spec.Input)
 	if err != nil {
 		return nil, err
@@ -247,7 +274,7 @@ func (m *Manager) submitLocked(spec Spec) (result *Job, err error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := validateUploadTargetForOperation(spec.Input, method); err != nil {
+	if err := validateUploadTargetForOperation(spec.Input); err != nil {
 		return nil, err
 	}
 	releaseEdit, err := m.acquireCredentialEditLeaseLocked(spec.Email, spec.Input)
@@ -271,9 +298,6 @@ func (m *Manager) submitLocked(spec Spec) (result *Job, err error) {
 		return nil, errors.New("job manager is shutting down")
 	}
 	id := spec.ID
-	if id != "" && !safeID(id) {
-		return nil, fmt.Errorf("invalid job id")
-	}
 	if id == "" {
 		id = newID()
 	}
@@ -339,22 +363,26 @@ func (m *Manager) List() []*Job {
 // comparisons follow the legacy console semantics (trimmed, case-insensitive)
 // and the result is a defensive copy.
 func (m *Manager) FindByEmail(email string) (*Job, bool) {
-	key := emailKey(email)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var found *Job
-	for _, j := range m.jobs {
-		if emailKey(j.Email) != key {
-			continue
-		}
-		if found == nil || j.CreatedAt.After(found.CreatedAt) || (j.CreatedAt.Equal(found.CreatedAt) && j.ID > found.ID) {
-			found = j
-		}
-	}
+	found := m.findByEmailLocked(email)
 	if found == nil {
 		return nil, false
 	}
 	return cloneJob(found), true
+}
+
+// Keep the live pointer under m.mu so automatic admission and dispatch can
+// check the same owner as the directory without cloning another account.
+func (m *Manager) findByEmailLocked(email string) *Job {
+	key := emailKey(email)
+	var found *Job
+	for _, j := range m.jobs {
+		if (found == nil || newerAccountRecord(j, found)) && emailKey(j.Email) == key {
+			found = j
+		}
+	}
+	return found
 }
 
 // Update merges non-persistent input and optional metadata into a job. This is
@@ -383,15 +411,15 @@ func (m *Manager) updateLocked(id string, values map[string]any) (result *Job, e
 	if onlyManualExpiryValues(values) {
 		return m.setManualExpiryLocked(m.rootCtx, id, manualExpiry)
 	}
+	if attempt := m.active[id]; attempt != nil && attempt.finalizing {
+		return nil, ErrAccountQueryBusy
+	}
 	method, err := AuthorizationMethodForValues(j.AuthorizationMethod, values)
 	if err != nil {
 		return nil, err
 	}
-	if err := validateUploadTargetForOperation(values, method); err != nil {
+	if err := validateUploadTargetForOperation(values); err != nil {
 		return nil, err
-	}
-	if method != j.AuthorizationMethod && j.AuthorizationMethod != "" && (m.active[id] != nil || containsPending(m.pending, id)) {
-		return nil, errors.New("任务进行中，不能更改授权方式")
 	}
 	if email, ok := values["email"].(string); ok && strings.TrimSpace(email) != "" && emailKey(email) != emailKey(j.Email) {
 		return nil, errors.New("a job email identity cannot be changed")
@@ -413,6 +441,11 @@ func (m *Manager) updateLocked(id string, values map[string]any) (result *Job, e
 	}
 	if m.deleting[emailKey(j.Email)] || m.importing[emailKey(j.Email)] {
 		return nil, errors.New("account is being deleted or restored")
+	}
+	if m.active[id] == nil && !containsPending(m.pending, id) {
+		if err := m.archiveAutomaticChildLocked(j); err != nil {
+			return nil, err
+		}
 	}
 	m.cancelAccountQueryLocked(j.Email)
 	before := cloneJob(j)
@@ -437,6 +470,7 @@ func (m *Manager) updateLocked(id string, values map[string]any) (result *Job, e
 		}
 	}
 	if op, ok := values["operation"].(string); ok && strings.TrimSpace(op) != "" {
+		j.Automation, j.AutomationResultSaved, j.automaticReceiptFinal = AutomationRef{}, false, false
 		j.Operation = strings.TrimSpace(op)
 		j.ResetTOTP = resetOperation(j.Operation)
 		initializeTOTPWorkflow(j, values)
@@ -661,6 +695,12 @@ func (m *Manager) UpdateResult(id string, saved bool, prompt string) {
 	if j, ok := m.jobs[id]; ok {
 		m.cancelAccountQueryLocked(j.Email)
 		j.ResultSaved = saved
+		if saved {
+			j.unsupportedOutput = false
+		}
+		if j.Automation.ChildID != "" {
+			j.AutomationResultSaved = saved
+		}
 		if j.Operation == "relogin" && j.UploadAfterRelogin && j.ReloginUploadStatus == "pending" {
 			j.ReloginAuthorizationSaved = saved
 		}
@@ -878,6 +918,9 @@ func (m *Manager) Delete(ids []string) int {
 		if !ok || m.deleting[emailKey(job.Email)] || m.importing[emailKey(job.Email)] {
 			continue
 		}
+		if err := m.archiveAutomaticChildLocked(job); err != nil {
+			continue
+		}
 		m.cancelAccountQueryLocked(job.Email)
 		delete(m.jobs, id)
 		m.removePendingLocked(id)
@@ -896,6 +939,9 @@ func (m *Manager) Retry(id string) (*Job, error) {
 // RetryWithValues validates eligibility and applies edited credentials under
 // the same lock, so a rejected retry cannot mutate a completed account.
 func (m *Manager) RetryWithValues(id string, values map[string]any) (result *Job, err error) {
+	if hasSub2RepairInput(values) {
+		return nil, ErrAutomaticChildInvalid
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.admissionPaused {
@@ -912,15 +958,13 @@ func (m *Manager) RetryWithValues(id string, values map[string]any) (result *Job
 	if err != nil {
 		return nil, err
 	}
-	previousMethod, _ := NormalizeAuthorizationMethod(job.AuthorizationMethod)
-	if method != previousMethod && (m.store != nil && savedOAuthGrantAvailable(m.store.Root, id, job.Email, job.OAuthResultID) || m.pendingRefreshOperation(job) != "") {
-		return nil, errors.New("请先完成当前授权的本地恢复，或使用重登授权选择其他方式")
-	}
 	// Retry starts authentication (or completes an issued grant); a previous
 	// setup operation must not make that new intent look like re-enrollment.
 	localCandidate := &Job{ID: job.ID, Email: job.Email, Operation: "full"}
 	if m.store != nil && savedOAuthGrantAvailable(m.store.Root, id, job.Email, job.OAuthResultID) {
 		localCandidate = &Job{ID: id, Email: job.Email, Operation: "resume"}
+	} else if job.unsupportedOutput {
+		return nil, errUnknownAuthorizationClient
 	}
 	if err := m.checkTOTPActionLocked(job.Email, localCandidate); err != nil {
 		return nil, err
@@ -963,9 +1007,8 @@ func (m *Manager) RetryWithValues(id string, values map[string]any) (result *Job
 	before := cloneJob(job)
 	now := time.Now().UTC()
 	resume := m.store != nil && savedOAuthGrantAvailable(m.store.Root, id, job.Email, job.OAuthResultID)
-	if method != previousMethod {
-		// A new provider starts an independent authorization transaction.
-		resume = false
+	if job.unsupportedOutput && !resume {
+		return nil, errUnknownAuthorizationClient
 	}
 	pendingRefresh := m.pendingRefreshOperation(job)
 	finalizingRepair := before.LastOperationType == "automatic_relogin" && len(before.AutoRepairPendingAccountIDs) > 0 && before.AutoRepairBackend != "" && (pendingRefresh != "" || (resume && m.store != nil && savedOAuthGrantAvailable(m.store.Root, id, job.Email, job.OAuthResultID)))
@@ -977,9 +1020,6 @@ func (m *Manager) RetryWithValues(id string, values map[string]any) (result *Job
 		job.LastOperationType = "resume"
 	} else {
 		job.Operation = "full"
-		if method != previousMethod {
-			job.Operation = "relogin"
-		}
 		job.LastOperationType = "reauthorize"
 		if job.Attempts == 0 {
 			job.LastOperationType = "initial_authorization"
@@ -1111,6 +1151,10 @@ func (m *Manager) inputForStageWithPreparation(id, stage string, expected *Input
 		m.mu.Unlock()
 		return false
 	}
+	if attempt := m.active[id]; attempt != nil && attempt.finalizing {
+		m.mu.Unlock()
+		return false
+	}
 	if m.admissionPaused && m.active[id] == nil && !containsPending(m.pending, id) {
 		m.mu.Unlock()
 		return false
@@ -1159,6 +1203,9 @@ func (m *Manager) inputLocked(id, stage string, values map[string]any) (accepted
 	if !ok {
 		return false
 	}
+	if _, err := AuthorizationMethodForValues(job.AuthorizationMethod, values); err != nil {
+		return false
+	}
 	if IsRemovedAuthenticationOperation(job.Operation) {
 		return false
 	}
@@ -1170,6 +1217,9 @@ func (m *Manager) inputLocked(id, stage string, values map[string]any) (accepted
 	}
 	_, active := m.active[id]
 	if m.active[id].canceled() {
+		return false
+	}
+	if attempt := m.active[id]; attempt != nil && attempt.finalizing {
 		return false
 	}
 	// A compatibility input can start a new operation on an inactive account
@@ -1188,7 +1238,7 @@ func (m *Manager) inputLocked(id, stage string, values map[string]any) (accepted
 		}
 	}
 	freshOperation := !active && !containsPending(m.pending, id)
-	if freshOperation && m.admissionPaused {
+	if freshOperation && (m.admissionPaused || job.unsupportedOutput) {
 		return false
 	}
 	if !active {
@@ -1226,6 +1276,10 @@ func (m *Manager) inputLocked(id, stage string, values map[string]any) (accepted
 	if freshOperation {
 		clearAuthenticationInputCandidates(job)
 		beginOperationState(job)
+		// A compatibility input on an inactive account explicitly starts a
+		// new operation, including a local resume that reuses its grant ID.
+		// It must not borrow an ended automatic child's guard or receipt.
+		job.LastOperationType, job.LastOperationAt = job.Operation, time.Now().UTC()
 	}
 	for k, v := range values {
 		// Input is process-local and excluded from JSON persistence. Keep all
@@ -1339,8 +1393,11 @@ func (m *Manager) Requeue(id, operation string) (*Job, error) {
 	if IsRemovedAuthenticationOperation(operation) {
 		return nil, errors.New("旧的远端恢复操作已移除")
 	}
-	if totpOperation(operation) {
+	if totpOperation(operation) || j.AuthorizationMethod == AuthorizationMethodUnsupported || j.unsupportedOutput {
 		return m.queueOperationLocked(id, operation, nil)
+	}
+	if _, err := NormalizeAuthorizationMethod(j.AuthorizationMethod); err != nil {
+		return nil, err
 	}
 	if err := m.checkTOTPActionLocked(j.Email, &Job{ID: j.ID, Operation: operation}); err != nil {
 		return nil, err
@@ -1399,6 +1456,10 @@ func (m *Manager) QueueOperation(id, operation string, values map[string]any) (*
 }
 
 func (m *Manager) queueOperationLocked(id, operation string, values map[string]any) (queued *Job, err error) {
+	return m.queueOperationAutomaticLocked(id, operation, values, nil)
+}
+
+func (m *Manager) queueOperationAutomaticLocked(id, operation string, values map[string]any, automation *AutomationRef) (queued *Job, err error) {
 	if m.admissionPaused {
 		return nil, ErrAdmissionPaused
 	}
@@ -1425,16 +1486,12 @@ func (m *Manager) queueOperationLocked(id, operation string, values map[string]a
 	if IsRemovedAuthenticationOperation(operation) {
 		return nil, errors.New("旧的远端恢复操作已移除")
 	}
-	method, err := AuthorizationMethodForValues(j.AuthorizationMethod, values)
+	method, err := j.authorizationForOperation(operation, values, automation == nil)
 	if err != nil {
 		return nil, err
 	}
-	if err := validateUploadTargetForOperation(values, method); err != nil {
+	if err := validateUploadTargetForOperation(values); err != nil {
 		return nil, err
-	}
-	previousMethod, _ := NormalizeAuthorizationMethod(j.AuthorizationMethod)
-	if method != previousMethod && (operation == "regenerate" || operation == "reauthorize" || operation == "refresh") {
-		operation = "relogin"
 	}
 	if err := m.checkTOTPActionLocked(j.Email, &Job{ID: j.ID, Operation: operation}); err != nil {
 		return nil, err
@@ -1481,6 +1538,9 @@ func (m *Manager) queueOperationLocked(id, operation string, values map[string]a
 			return nil, err
 		}
 	}
+	if automation != nil && automation.Purpose == AutomaticPurposeReplenishAccount {
+		values = deferredAutomaticLoginValues(values)
+	}
 	archiveCommitted := false
 	if operation == "reset-2fa" {
 		rollback, release, archiveErr := m.archiveCompletedTOTPResetLocked(j, values, releaseEdit != nil)
@@ -1504,6 +1564,13 @@ func (m *Manager) queueOperationLocked(id, operation string, values map[string]a
 	before := cloneJob(j)
 	if j.Input == nil {
 		j.Input = map[string]any{}
+	}
+	if automation != nil && automation.Purpose == AutomaticPurposeReplenishAccount {
+		j.Input = deferredAutomaticLoginValues(j.Input)
+	}
+	if _, err := NormalizeAuthorizationMethod(j.AuthorizationMethod); err != nil {
+		j.unsupportedOutput = true
+		j.ResultSaved = false
 	}
 	j.AuthorizationMethod = method
 	clearAuthenticationInputCandidates(j)
@@ -1562,7 +1629,7 @@ func (m *Manager) queueOperationLocked(id, operation string, values map[string]a
 	j.Error, j.LastError = "", ""
 	j.FinishedAt = nil
 	j.UpdatedAt = time.Now().UTC()
-	if err := m.commitAdmissionLocked(j, before, JobEvent{JobID: id, Status: StatusQueued, Stage: "queued", Prompt: j.Prompt, At: j.UpdatedAt}); err != nil {
+	if err := m.commitAdmissionLocked(j, before, JobEvent{JobID: id, Status: StatusQueued, Stage: "queued", Prompt: j.Prompt, At: j.UpdatedAt}, automation); err != nil {
 		return nil, err
 	}
 	archiveCommitted = true
@@ -1696,6 +1763,13 @@ func (m *Manager) applyEventLocked(e JobEvent) JobEvent {
 				}
 			}
 		}
+		// During a fresh login the method denotes the active transaction.
+		// If it ends without issuing a new grant, expose the previous export's
+		// restriction again, including cancellation before worker startup.
+		if job.unsupportedOutput && job.FinishedAt != nil && automaticTerminalStatus(job.OperationStatus) &&
+			(m.store == nil || !savedOAuthGrantAvailable(m.store.Root, job.ID, job.Email, job.OAuthResultID)) {
+			job.AuthorizationMethod = AuthorizationMethodUnsupported
+		}
 		if e.Prompt != "" {
 			job.Prompt = e.Prompt
 		} else if e.Status != "" && job.FinishedAt == nil && (wasWaiting || !preserveSubmittedPrompt) {
@@ -1774,26 +1848,46 @@ func publicStatus(stage, status string) string {
 }
 
 func (m *Manager) Shutdown(ctx context.Context) error {
+	// A writer admitted before shutdown may still own mu. Capture failures
+	// across cancellation and lock acquisition, before our own checkpoint
+	// can replace the diagnostic. A later close starts a fresh interval.
+	atStart := m.lastPersistFailure.Load()
 	m.cancel()
 	m.mu.Lock()
+	beforeCommit := m.lastPersistFailure.Load()
 	m.closing = true
+	m.accountScratch = nil
+	m.directoryOwners = nil
 	for _, attempt := range m.active {
 		attempt.cancel()
 	}
-	m.persistLocked()
-	persistErr := m.lastPersistError
+	persistErr := m.persistLocked()
+	atCommit := m.lastPersistFailure.Load()
+	if errors.Is(persistErr, errRecoveryPending) && atCommit != nil {
+		// Closing is not a new application write. Include the earlier recovery
+		// failure as well as this refusal to overwrite the source.
+		persistErr = errors.Join(persistErr, atCommit)
+	}
+	if beforeCommit != atStart && !errors.Is(persistErr, beforeCommit) {
+		persistErr = errors.Join(persistErr, beforeCommit)
+	}
+	if m.drained == nil {
+		m.drained = make(chan struct{})
+		go func() { m.wg.Wait(); m.queryWG.Wait(); close(m.drained) }()
+	}
+	done := m.drained
 	m.mu.Unlock()
-	done := make(chan struct{})
-	go func() { m.wg.Wait(); m.queryWG.Wait(); close(done) }()
 	select {
 	case <-done:
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		return m.lastPersistError
 	case <-ctx.Done():
-		// A deadline does not supersede an already failed metadata commit.
-		return errors.Join(persistErr, ctx.Err())
 	}
+	// The diagnostic is immutable. At a deadline another committer can
+	// still hold mu inside Sync. Read the last failure without waiting for
+	// that lock. A later success cannot erase a failure during this drain.
+	if failure := m.lastPersistFailure.Load(); failure != atCommit {
+		persistErr = errors.Join(persistErr, failure)
+	}
+	return errors.Join(persistErr, ctx.Err())
 }
 func (m *Manager) removePendingLocked(id string) {
 	for i, j := range m.pending {
@@ -1863,6 +1957,8 @@ func cloneValue(v any) any {
 		return out
 	case []string:
 		return append([]string(nil), x...)
+	case []int:
+		return append([]int(nil), x...)
 	default:
 		return v
 	}
@@ -1898,6 +1994,9 @@ func osErrNotFound(id string) error { return fmt.Errorf("job %s not found", id) 
 // One-time codes belong to the live operation that requested them. Starting a
 // new action retains account credentials but cannot replay an old prompt input.
 func clearAuthenticationInputCandidates(job *Job) {
+	// Discard the obsolete UI toggle from older process-local inputs. Login
+	// now selects the password method from the current credentials itself.
+	delete(job.Input, "requirePasswordLogin")
 	for _, key := range []string{"code", "value", "email_otp", "emailOtp", "mfa_otp", "totp", "totpCode", "totp_setup", "totp_setup_otp", "sms_otp", "phone_otp"} {
 		delete(job.Input, key)
 	}

@@ -23,6 +23,9 @@ func TestCPAProjectMarkerSurvivesOrdinaryUploadAndReading(t *testing.T) {
 	var downloads atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/v0/management/auth-files/download":
+			w.WriteHeader(http.StatusNotFound)
+			sendJSON(w, map[string]string{"error": "file not found"})
 		case "/v0/management/auth-files":
 			if r.Method != http.MethodPost || r.URL.Query().Get("name") != file.Filename || json.NewDecoder(r.Body).Decode(&saved) != nil {
 				t.Error("invalid credential upload")
@@ -46,17 +49,11 @@ func TestCPAProjectMarkerSurvivesOrdinaryUploadAndReading(t *testing.T) {
 	}))
 	defer server.Close()
 	ctx := t.Context()
-	finish, err := application.BeginCPAUpload(ctx, repo, server.URL+"/v0/management", account, &file)
-	if err != nil {
-		t.Fatal(err)
+	cfg := cpa.Config{BaseURL: server.URL + "/v0/management", APIKey: "fixture-admin"}
+	if sent, err, savedErr := application.UploadCPAAccount(ctx, repo, cfg, account, file, nil); !sent || err != nil || savedErr != nil {
+		t.Fatal("project upload", sent, err, savedErr)
 	}
-	cfg := cpa.Config{BaseURL: server.URL, APIKey: "fixture-admin"}
-	if err = cpa.New(cfg).Upload(ctx, file); err != nil {
-		t.Fatal(err)
-	}
-	if err := finish(nil); err != nil {
-		t.Fatal(err)
-	}
+	cfg.BaseURL = server.URL
 	adapter, _ := NewCPA(cfg)
 	if _, err = adapter.Observe(ctx); err != nil || downloads.Load() != 0 {
 		t.Fatal("unrestricted statistics downloaded an ordinary account file")
@@ -69,6 +66,14 @@ func TestCPAProjectMarkerSurvivesOrdinaryUploadAndReading(t *testing.T) {
 	row := o.Records[0]
 	if err != nil || len(proofs) != 1 || row.ProjectMarker == "" || row.ProjectMarker != proofs[0].Marker || row.Binding != "" || row.RemoteID != proofs[0].RemoteID || row.Email != proofs[0].Email || row.UserID != proofs[0].UserID || row.AccountID != proofs[0].AccountID || row.State != Normal || row.CleanupProof != "" {
 		t.Fatal("project readback failed or acquired cleanup authority")
+	}
+	listed := cpa.RemoteAuthFile{Filename: file.Filename, Note: row.ProjectMarker, Email: row.Email, AccountID: row.AccountID}
+	if ok, err := application.MatchCPARepair(ctx, repo, server.URL, account, listed, row.Email, row.AccountID); err != nil || !ok {
+		t.Fatal("monitor lost the project-owned email file", err)
+	}
+	foreign := inventory.New(t.TempDir(), nil)
+	if ok, err := application.MatchCPARepair(ctx, foreign, server.URL, account, listed, row.Email, row.AccountID); err != nil || ok {
+		t.Fatal("monitor accepted another project's upload", err)
 	}
 }
 

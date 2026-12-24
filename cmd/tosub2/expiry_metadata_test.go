@@ -60,7 +60,7 @@ func TestRefreshUpdatesSubscriptionExpiryWithoutChangingManualOverride(t *testin
 			if err != nil {
 				t.Fatal(err)
 			}
-			updateRefreshedDocument(document, protocol.TokenSet{AccessToken: metadataFixtureToken(string(claims)), RefreshToken: "synthetic-new-refresh"}, protocol.DefaultBPSClientID)
+			updateRefreshedDocument(document, protocol.TokenSet{AccessToken: metadataFixtureToken(string(claims)), RefreshToken: "synthetic-new-refresh"}, protocol.DefaultCodexClientID)
 			if err := private.WriteJSON(t.Context(), "sub2api-import-oauth.json", document); err != nil {
 				t.Fatal(err)
 			}
@@ -84,7 +84,7 @@ func TestRefreshClearsSubscriptionWhenImportedWorkspaceAliasChanges(t *testing.T
 				extra := map[string]any{"subscription_expires_at": "2030-01-01T00:00:00Z", "organization_id": "old-org"}
 				account := map[string]any{"credentials": credentials, "extra": extra}
 				account[location].(map[string]any)[key] = " old-workspace "
-				updateRefreshedDocument(map[string]any{"accounts": []any{account}}, protocol.TokenSet{AccessToken: metadataFixtureToken(`{"auth":{"chatgpt_account_id":"new-workspace"}}`), RefreshToken: "synthetic-rotated-refresh"}, protocol.DefaultBPSClientID)
+				updateRefreshedDocument(map[string]any{"accounts": []any{account}}, protocol.TokenSet{AccessToken: metadataFixtureToken(`{"auth":{"chatgpt_account_id":"new-workspace"}}`), RefreshToken: "synthetic-rotated-refresh"}, protocol.DefaultCodexClientID)
 				for _, fields := range []map[string]any{credentials, extra} {
 					for _, field := range []string{"subscription_expires_at", "organization_id"} {
 						if _, exists := fields[field]; exists {
@@ -112,7 +112,7 @@ func TestRefreshDoesNotBorrowSubscriptionFromOldIDPlan(t *testing.T) {
 		IDToken:      metadataFixtureToken(`{"auth":{"chatgpt_account_id":"workspace","chatgpt_plan_type":"plus","chatgpt_subscription_active_until":"2031-01-01T00:00:00Z"}}`),
 		RefreshToken: "synthetic-refresh",
 	}
-	updateRefreshedDocument(map[string]any{"accounts": []any{account}}, tokens, protocol.DefaultBPSClientID)
+	updateRefreshedDocument(map[string]any{"accounts": []any{account}}, tokens, protocol.DefaultCodexClientID)
 	for _, fields := range []map[string]any{credentials, extra} {
 		if _, exists := fields["subscription_expires_at"]; exists {
 			t.Fatal("new plan inherited the old ID-token subscription expiry")
@@ -132,7 +132,7 @@ func TestRefreshSubscriptionMetadataSurvivesCanceledRotationRecovery(t *testing.
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "sub2api-import-oauth.json")
-			before := map[string]any{"type": "sub2api-data", "version": 1, "accounts": []any{map[string]any{"credentials": map[string]any{"email": "owner@example.test", "client_id": protocol.DefaultBPSClientID, "chatgpt_account_id": "workspace", "plan_type": "plus", "refresh_token": "synthetic-old-refresh", "subscription_expires_at": "2030-01-01T00:00:00Z"}}}}
+			before := map[string]any{"type": "sub2api-data", "version": 1, "accounts": []any{map[string]any{"credentials": map[string]any{"email": "owner@example.test", "client_id": protocol.DefaultCodexClientID, "chatgpt_account_id": "workspace", "plan_type": "plus", "refresh_token": "synthetic-old-refresh", "subscription_expires_at": "2030-01-01T00:00:00Z"}}}}
 			if err := protocol.WritePrivateJSON(path, before); err != nil {
 				t.Fatal(err)
 			}
@@ -152,13 +152,13 @@ func TestRefreshSubscriptionMetadataSurvivesCanceledRotationRecovery(t *testing.
 				cancel()
 				return &transport.Response{StatusCode: 200, Body: response}, nil
 			})
-			if err := refreshExistingFile(ctx, doer, "https://auth.example.test", protocol.DefaultBPSClientID, path, "owner@example.test"); !errors.Is(err, context.Canceled) || !isLocalRefreshFailure(err) {
+			if err := refreshExistingFile(ctx, doer, "https://auth.example.test", protocol.DefaultCodexClientID, path, "owner@example.test"); !errors.Is(err, context.Canceled) || !isLocalRefreshFailure(err) {
 				t.Fatal("accepted refresh did not retain recoverable cancellation", err)
 			}
 			if _, err := os.Stat(refreshRecoveryPath(path)); err != nil {
 				t.Fatal("cancellation lost the accepted refresh journal", err)
 			}
-			if err := refreshExistingFile(t.Context(), doer, "https://auth.example.test", protocol.DefaultBPSClientID, path, "owner@example.test"); err != nil {
+			if err := refreshExistingFile(t.Context(), doer, "https://auth.example.test", protocol.DefaultCodexClientID, path, "owner@example.test"); err != nil {
 				t.Fatal("local refresh recovery rejected optional metadata", err)
 			}
 			data, err := os.ReadFile(path)

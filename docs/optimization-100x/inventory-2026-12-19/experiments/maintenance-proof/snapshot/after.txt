@@ -1,0 +1,6 @@
+=== RUN   TestAuditDrainSnapshot
+    zz_drain_check_test.go:31: POST active=1 drained=false
+    zz_drain_check_test.go:38: GET active=0 drained=true
+--- PASS: TestAuditDrainSnapshot (0.07s)
+PASS
+ok  	tosub2-go-port/internal/console	1.619s

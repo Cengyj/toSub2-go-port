@@ -20,9 +20,9 @@ function operationElements(tree,type){return operationNodes(tree,node=>node.type
 function assertOperationHierarchy(tree){
  const heading=operationClass(tree,"operation-summary-heading"),metadata=operationClass(tree,"operation-summary-meta");
  assert(heading.length===1&&metadata.length===1&&operationNodes(tree,node=>node===heading[0]||node===metadata[0])[0]===heading[0],"operation name and status context lost their two-row order");
- const name=operationClass(heading[0],"operation-name"),pills=operationClass(metadata[0],"operation-status-pill"),methods=operationClass(heading[0],"operation-method");
- assert(name.length===1&&pills.length===1&&methods.length===1&&!operationClass(heading[0],"operation-status-pill").length&&!operationClass(metadata[0],"operation-method").length&&!operationClass(metadata[0],"operation-name").length,"operation identity and decisive outcome lost their separate rows");
- assert(operationNodes(heading[0],node=>node===name[0]||node===methods[0])[0]===name[0]&&!operationClass(methods[0],"account-pill").length&&operationClass(tree,"account-pill").length===1,"saved authorization identity displaced the operation name or duplicated the status");
+ const name=operationClass(heading[0],"operation-name"),pills=operationClass(metadata[0],"operation-status-pill");
+ assert(name.length===1&&pills.length===1&&!operationClass(heading[0],"operation-status-pill").length&&!operationClass(metadata[0],"operation-name").length,"operation identity and decisive outcome lost their separate rows");
+ assert(operationClass(tree,"account-pill").length===1,"operation status duplicated");
  assert(operationElements(tree,"button").length===1&&tree.type==="button"&&tree.props.type==="button","two-row operation added another hit target");
  for(const node of operationNodes(tree,node=>node!==tree)){
   const props=node.props||{};
@@ -107,18 +107,12 @@ assert(requests.length===0&&timers.size===0,"presenting failed synchronization r
 `)
 }
 
-func TestFrontendAccountOperationUsesSavedMethodAndAccessibleLogCallback(t *testing.T) {
+func TestFrontendAccountOperationHasAccessibleLogCallback(t *testing.T) {
 	vm := frontendAutoRepairComponentVM(t, "account-operation")
 	frontendPollingRun(t, vm, frontendAccountOperationTreeQueries)
 	frontendPollingRun(t, vm, `
 let opened=0;
 const job={id:"synthetic-logs",email:"long.synthetic.account+layout@example.invalid",status:"completed"};
-for(const [method,label,preference] of [["chatgpt","ChatGPT","bps"],["bps","BPS","chatgpt"],[undefined,"ChatGPT","bps"]]){
- storage.set("tosub2.authorization-method-v1",preference);
- const tree=RepairUI.AccountOperationSummary({job:{...job,authorizationMethod:method},onToggleLogs(){opened++;}}),saved=operationClass(tree,"operation-method")[0];
- assertOperationHierarchy(tree);
- assert(content(saved)===label&&saved.props.title==="此账号保存的授权方式："+label&&saved.props["aria-label"]==="授权方式："+label,"browser preference replaced saved account identity");
-}
 const summary="Synthetic full outcome. "+"Saved authorization remains available; remote synchronization is unknown. ".repeat(20);
 const presentation={operation:{type:"relogin",label:"重登授权"},status:{code:"relogin_upload_unknown",label:"授权成功 · 同步待核实",tone:"warning",icon:"CircleAlert",spinning:false},summary};
 for(const expanded of [false,true]){
@@ -146,10 +140,10 @@ assert(requests.length===0&&timers.size===0,"status click performed an account r
 		}
 		return match[1]
 	}
-	name, method := declarations(".operation-name"), declarations(".operation-method")
+	name := declarations(".operation-name")
 	status, metadata := declarations(".account-pill.operation-status-pill"), declarations(".operation-summary-meta")
-	if !strings.Contains(name, "font-size: 12px") || !strings.Contains(method, "font-size: 11px") || !strings.Contains(status, "min-height: 18px") || !strings.Contains(metadata, "flex-wrap: wrap") {
-		t.Fatal("operation name, compact status and saved method lost their readable relative hierarchy")
+	if !strings.Contains(name, "font-size: 12px") || !strings.Contains(status, "min-height: 18px") || !strings.Contains(metadata, "flex-wrap: wrap") {
+		t.Fatal("operation name and compact status lost their readable relative hierarchy")
 	}
 	if !strings.Contains(status, "height: auto") || !strings.Contains(status, "white-space: normal") || strings.Contains(status, "text-overflow") || strings.Contains(status, "overflow: hidden") {
 		t.Fatal("compound authorization/synchronization outcomes must wrap without clipping their meaning")
@@ -194,7 +188,7 @@ func TestFrontendAccountOperationRowRetainsHistoryAndColumnAlignment(t *testing.
 	vm := frontendAutoRepairComponentVM(t, "accounts")
 	frontendPollingRun(t, vm, frontendAccountOperationTreeQueries)
 	frontendPollingRun(t, vm, `
-const job={id:"synthetic-history",email:"synthetic-history@example.invalid",authorizationMethod:"bps",status:"completed",operationStatus:"failed",operationError:"Synthetic current password failure",lastOperationType:"add_password",canDownload:true,canResume:false,totpSetupError:"Synthetic previous 2FA failure",mailApiError:"Synthetic previous mail failure"};
+const job={id:"synthetic-history",email:"synthetic-history@example.invalid",authorizationMethod:"chatgpt",status:"completed",operationStatus:"failed",operationError:"Synthetic current password failure",lastOperationType:"add_password",canDownload:true,canResume:false,totpSetupError:"Synthetic previous 2FA failure",mailApiError:"Synthetic previous mail failure"};
 let toggles=0;
 for(const qualityAvailable of [false,true]){
  hookCursor=0;

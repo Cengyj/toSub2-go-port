@@ -1,0 +1,52 @@
+File: profile.test
+Type: alloc_space
+Time: 2026-12-19 20:58:37 UTC
+Showing nodes accounting for 1204.82MB, 97.68% of 1233.40MB total
+Dropped 102 nodes (cum <= 6.17MB)
+Showing top 45 nodes out of 59
+      flat  flat%   sum%        cum   cum%
+  623.62MB 50.56% 50.56%   857.03MB 69.49%  tosub2-go-port/internal/privatefile.WalkVersions
+  150.50MB 12.20% 62.76%   150.50MB 12.20%  internal/bytealg.MakeNoZero
+   99.55MB  8.07% 70.83%    99.55MB  8.07%  crypto/internal/fips140/sha256.New (inline)
+   91.85MB  7.45% 78.28%   616.77MB 50.01%  tosub2-go-port/internal/replenish.(*Service).readRunPage
+      44MB  3.57% 81.85%   266.54MB 21.61%  tosub2-go-port/internal/replenish.(*Service).recentRun.func1
+   33.27MB  2.70% 84.55%   287.37MB 23.30%  tosub2-go-port/internal/inventory.(*Repository).scanDirectory
+   29.06MB  2.36% 86.90%    31.19MB  2.53%  tosub2-go-port/internal/inventory.publicItems
+   22.18MB  1.80% 88.70%    80.27MB  6.51%  tosub2-go-port/internal/replenish.(*Service).loadRun (inline)
+   22.01MB  1.78% 90.49%    22.01MB  1.78%  syscall.ByteSliceFromString
+   21.38MB  1.73% 92.22%    21.38MB  1.73%  tosub2-go-port/internal/replenish.(*Service).refreshRunGroups
+   19.97MB  1.62% 93.84%   100.24MB  8.13%  tosub2-go-port/internal/replenish.(*Service).loadRunPage
+   14.89MB  1.21% 95.04%    26.02MB  2.11%  os.lstatNolog
+   14.51MB  1.18% 96.22%    14.51MB  1.18%  os.(*File).Stat
+   11.77MB  0.95% 97.18%    11.77MB  0.95%  tosub2-go-port/internal/privatefile.readSized
+    2.13MB  0.17% 97.35%     9.66MB  0.78%  tosub2-go-port/internal/replenish.(*Service).readLatestCompletion
+    1.63MB  0.13% 97.48%    12.13MB  0.98%  tosub2-go-port/internal/replenish.(*Service).runPath
+    1.25MB   0.1% 97.58%   274.93MB 22.29%  tosub2-go-port/internal/replenish.(*Service).statusBase
+    0.63MB 0.051% 97.63%   325.31MB 26.38%  tosub2-go-port/internal/inventory.(*Repository).List
+    0.63MB 0.051% 97.68%   889.44MB 72.11%  tosub2-go-port/internal/replenish.(*Service).withRunViews
+         0     0% 97.68%    99.55MB  8.07%  crypto/sha256.New (inline)
+         0     0% 97.68%    26.02MB  2.11%  os.Lstat
+         0     0% 97.68%    10.38MB  0.84%  os.Open
+         0     0% 97.68%    11.51MB  0.93%  os.OpenFile
+         0     0% 97.68%    22.01MB  1.78%  os.ignoringEINTR (inline)
+         0     0% 97.68%    11.13MB   0.9%  os.lstatNolog.func1 (inline)
+         0     0% 97.68%     8.38MB  0.68%  os.open (inline)
+         0     0% 97.68%    11.51MB  0.93%  os.openFileNolog
+         0     0% 97.68%     8.38MB  0.68%  os.openFileNolog.func1 (inline)
+         0     0% 97.68%    17.64MB  1.43%  path/filepath.Join (inline)
+         0     0% 97.68%    17.64MB  1.43%  path/filepath.join
+         0     0% 97.68%   150.50MB 12.20%  strings.(*Builder).Grow
+         0     0% 97.68%   150.50MB 12.20%  strings.(*Builder).grow
+         0     0% 97.68%    17.64MB  1.43%  strings.Join
+         0     0% 97.68%  1229.52MB 99.69%  sync.(*WaitGroup).Go.func1
+         0     0% 97.68%    22.01MB  1.78%  syscall.BytePtrFromString (inline)
+         0     0% 97.68%    11.13MB   0.9%  syscall.Lstat
+         0     0% 97.68%     8.38MB  0.68%  syscall.Open
+         0     0% 97.68%   293.25MB 23.78%  tosub2-go-port/internal/inventory.(*Repository).scanRecords
+         0     0% 97.68%    11.77MB  0.95%  tosub2-go-port/internal/privatefile.ReadSized (inline)
+         0     0% 97.68%     6.88MB  0.56%  tosub2-go-port/internal/privatefile.Verify
+         0     0% 97.68%     6.88MB  0.56%  tosub2-go-port/internal/privatefile.verifyPrivate
+         0     0% 97.68%   620.40MB 50.30%  tosub2-go-port/internal/replenish.(*Service).RunsContext
+         0     0% 97.68%   276.68MB 22.43%  tosub2-go-port/internal/replenish.(*Service).StatusContext
+         0     0% 97.68%   620.40MB 50.30%  tosub2-go-port/internal/replenish.(*Service).indexedRuns
+         0     0% 97.68%   616.77MB 50.01%  tosub2-go-port/internal/replenish.(*Service).indexedRuns.func1

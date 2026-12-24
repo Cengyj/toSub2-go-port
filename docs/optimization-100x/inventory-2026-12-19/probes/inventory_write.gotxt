@@ -1,0 +1,292 @@
+package inventory
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"tosub2-go-port/internal/protocol"
+)
+
+// Every sample is N entries. Parsing larger inputs uses separate legal batches.
+// No sample includes JSON fixture generation, seed writes or directory cleanup.
+func TestAuditWrite(t *testing.T) {
+	n := auditSize(t)
+	if n <= 0 || os.Getenv("TOSUB2_INVENTORY_NATIVE") == "1" {
+		t.Fatal("positive fixture size and isolated lock namespace required")
+	}
+	ctx := t.Context()
+	if auditWant("write.parse") {
+		var parts []auditWriteInput
+		for off := 0; off < n; off += MaxItems {
+			parts = append(parts, auditMakeWriteInput(off, min(n-off, MaxItems)))
+		}
+		auditMeasure(t, "write.parse", n, func(int) int64 {
+			for _, part := range parts {
+				plan, err := parseFiles(part.files)
+				if err != nil || len(plan) != len(part.ids) {
+					t.Fatal("parse", err, len(plan))
+				}
+				for k, p := range plan {
+					if p.candidate == nil || p.ID != part.ids[k] || p.Status != "save_pending" || p.Code != "PARSED" {
+						t.Fatal("parsed result", k, p.Status, p.Code)
+					}
+				}
+			}
+			return 0
+		})
+	}
+	if n > MaxItems {
+		t.Log("writes require one legal request; only write.parse supports sizes over MaxItems")
+		return
+	}
+	real := auditWant("write.replay_real") || auditWant("write.duplicate") || auditWant("write.download") || auditWant("write.current")
+	activation := auditWant("write.pause") || auditWant("write.activate")
+	removal := auditWant("write.remove") || auditWant("write.reimport")
+	if !real && !activation && !removal && !auditWant("write.replay") && !auditWant("write.fresh") {
+		return
+	}
+	in := auditMakeWriteInput(0, n)
+	if auditWant("write.replay") {
+		// Replaying a settled batch consumes only its receipt. Write the same
+		// schema-1 record a successful import publishes. The distinct real
+		// replay case below also creates aliases, item journals and ciphertext.
+		r, p := setup(t)
+		b := in.receipt(r)
+		if err := r.writeRecord(ctx, r.batchPath(b.Batch.ID), b); err != nil {
+			t.Fatal(err)
+		}
+		r = New(filepath.Dir(filepath.Dir(r.root)), p)
+		in.replay(t, r, p, b.Batch, "write.replay")
+	}
+	if real {
+		r, p := setup(t)
+		batch := in.save(t, r, "initial")
+		stored, err := r.readBatch(ctx, batch.ID)
+		if err != nil || stored.Schema != 1 || stored.Hash != in.receipt(r).Hash || stored.RestoreRevision != nil {
+			t.Fatal("receipt format", err)
+		}
+		r = New(filepath.Dir(filepath.Dir(r.root)), p)
+		if auditWant("write.replay_real") {
+			in.replay(t, r, p, batch, "write.replay_real")
+		}
+		if auditWant("write.duplicate") {
+			seals, opens := p.sealCalls.Load(), p.openCalls.Load()
+			auditMeasure(t, "write.duplicate", n, func(i int) int64 {
+				id := fmt.Sprintf("duplicate-%d", i)
+				b, err := r.Import(ctx, id, in.files)
+				in.checkBatch(t, id, b, err, "duplicate", "DUPLICATE_GRANT")
+				return 0
+			})
+			if p.sealCalls.Load() != seals || p.openCalls.Load() != opens {
+				t.Fatal("duplicate opened private material")
+			}
+		}
+		for _, name := range []string{"write.download", "write.current"} {
+			if !auditWant(name) {
+				continue
+			}
+			opens := p.openCalls.Load()
+			auditMeasure(t, name, n, func(int) int64 {
+				for j, id := range in.ids {
+					data, err := r.Download(ctx, id, name == "write.current")
+					if err != nil || !bytes.Contains(data, in.emails[j]) {
+						t.Fatal("download", j, err)
+					}
+				}
+				return 0
+			})
+			if p.openCalls.Load()-opens != int64(n)*int64(auditSamples(t)) {
+				t.Fatal("download read count")
+			}
+		}
+	}
+	if auditWant("write.fresh") {
+		stores := in.stores(t, false)
+		auditMeasure(t, "write.fresh", n, func(i int) int64 {
+			in.save(t, stores[i].r, "initial")
+			return 0
+		})
+		for _, s := range stores {
+			if s.p.sealCalls.Load() != int64(n) || s.p.openCalls.Load() != int64(n) {
+				t.Fatal("fresh import must seal and authenticate each item")
+			}
+		}
+	}
+	if activation {
+		stores := in.stores(t, true)
+		pause := func(i int) int64 {
+			s := &stores[i]
+			out, err := s.r.Activate(ctx, s.ids, false)
+			s.checkChanges(t, out, err, "paused", "PAUSED_BY_USER", 1)
+			return 0
+		}
+		if auditWant("write.pause") {
+			auditMeasure(t, "write.pause", n, pause)
+		} else {
+			for i := range stores {
+				pause(i)
+			}
+		}
+		if auditWant("write.activate") {
+			auditMeasure(t, "write.activate", n, func(i int) int64 {
+				s := &stores[i]
+				out, err := s.r.Activate(ctx, s.ids, true)
+				s.checkChanges(t, out, err, "available", "ENABLED_BY_USER", 1)
+				return 0
+			})
+		}
+		for _, s := range stores {
+			opens := int64(n)
+			if auditWant("write.activate") {
+				opens += int64(n)
+			}
+			if s.p.openCalls.Load() != opens || s.p.sealCalls.Load() != int64(n) {
+				t.Fatal("activation material access count")
+			}
+		}
+	}
+	if removal {
+		stores := in.stores(t, true)
+		remove := func(i int) int64 {
+			s := &stores[i]
+			out, err := s.r.Remove(ctx, s.ids)
+			s.checkChanges(t, out, err, "available", "LOCAL_REMOVED", 2)
+			return 0
+		}
+		if auditWant("write.remove") {
+			auditMeasure(t, "write.remove", n, remove)
+		} else {
+			for i := range stores {
+				remove(i)
+			}
+		}
+		for _, s := range stores {
+			if s.p.openCalls.Load() != int64(n) || s.p.sealCalls.Load() != int64(n) {
+				t.Fatal("removal accessed private material")
+			}
+			for _, id := range in.ids {
+				if _, err := os.Lstat(s.r.materialPath(id, 1)); !os.IsNotExist(err) {
+					t.Fatal("removal did not purge generation")
+				}
+			}
+		}
+		if auditWant("write.reimport") {
+			auditMeasure(t, "write.reimport", n, func(i int) int64 {
+				in.save(t, stores[i].r, "restored")
+				return 0
+			})
+			for _, s := range stores {
+				if s.p.openCalls.Load() != 2*int64(n) || s.p.sealCalls.Load() != 2*int64(n) {
+					t.Fatal("reimport must seal and authenticate each item")
+				}
+				old, err := s.r.Batch(ctx, "initial")
+				in.checkBatch(t, "initial", old, err, "saved", "SAVED_AVAILABLE")
+			}
+		}
+	}
+}
+
+type auditWriteInput struct {
+	files  []File
+	ids    []string
+	emails [][]byte
+}
+
+func auditMakeWriteInput(start, n int) auditWriteInput {
+	rows := make([]map[string]any, n)
+	in := auditWriteInput{ids: make([]string, n), emails: make([][]byte, n)}
+	for i := range rows {
+		row := account(start + i + 1)
+		cred := row["credentials"].(map[string]any)
+		email := cred["email"].(string)
+		in.ids[i] = IdentityID(protocol.DefaultCodexClientID, cred["chatgpt_user_id"].(string), cred["chatgpt_account_id"].(string), email)
+		in.emails[i] = []byte(email)
+		rows[i] = row
+	}
+	in.files = []File{wrapped(rows...)}
+	return in
+}
+
+func (in auditWriteInput) receipt(r *Repository) batchRecord {
+	h := sha256.New()
+	for _, f := range in.files {
+		fmt.Fprintf(h, "%d:", len(f.Data))
+		h.Write(f.Data)
+	}
+	b := Batch{ID: "initial", Status: "complete", CreatedAt: r.clock(), Results: make([]ImportResult, len(in.ids))}
+	for k, id := range in.ids {
+		b.Results[k] = ImportResult{FileIndex: 1, ItemIndex: k + 1, ID: id, Status: "saved", Code: "SAVED_AVAILABLE"}
+	}
+	return batchRecord{Schema: 1, Hash: hex.EncodeToString(h.Sum(nil)), Batch: b}
+}
+
+func (in auditWriteInput) replay(t *testing.T, r *Repository, p *fixtureProtector, initial Batch, name string) {
+	seals, opens := p.sealCalls.Load(), p.openCalls.Load()
+	auditMeasure(t, name, len(in.ids), func(int) int64 {
+		b, err := r.Import(t.Context(), initial.ID, in.files)
+		in.checkBatch(t, initial.ID, b, err, "saved", "SAVED_AVAILABLE")
+		if b.CreatedAt != initial.CreatedAt {
+			t.Fatal("replay replaced receipt")
+		}
+		return 0
+	})
+	if p.sealCalls.Load() != seals || p.openCalls.Load() != opens {
+		t.Fatal("settled replay accessed private material")
+	}
+}
+
+func (in auditWriteInput) checkBatch(t *testing.T, id string, b Batch, err error, status, code string) {
+	if err != nil || b.ID != id || b.Status != "complete" || len(b.Results) != len(in.ids) {
+		t.Fatal("batch", err, b.Status, len(b.Results))
+	}
+	for k, x := range b.Results {
+		if x.ID != in.ids[k] || x.Status != status || x.Code != code || x.FileIndex != 1 || x.ItemIndex != k+1 {
+			t.Fatal("entry", k, x.Status, x.Code)
+		}
+	}
+}
+
+func (in auditWriteInput) save(t *testing.T, r *Repository, id string) Batch {
+	b, err := r.Import(t.Context(), id, in.files)
+	in.checkBatch(t, id, b, err, "saved", "SAVED_AVAILABLE")
+	return b
+}
+
+type auditWriteStore struct {
+	r   *Repository
+	p   *fixtureProtector
+	ids []Selection
+}
+
+func (in auditWriteInput) stores(t *testing.T, seed bool) []auditWriteStore {
+	out := make([]auditWriteStore, auditSamples(t))
+	for j := range out {
+		s := &out[j]
+		s.r, s.p = setup(t)
+		if seed {
+			in.save(t, s.r, "initial")
+			s.ids = make([]Selection, len(in.ids))
+			for k, id := range in.ids {
+				s.ids[k] = Selection{ID: id, Revision: 2}
+			}
+		}
+	}
+	return out
+}
+
+func (s *auditWriteStore) checkChanges(t *testing.T, out []Change, err error, state, code string, delta int64) {
+	if err != nil || len(out) != len(s.ids) {
+		t.Fatal("change", err, len(out))
+	}
+	for j, x := range out {
+		if x.ID != s.ids[j].ID || x.State != state || x.Code != code || x.Revision != s.ids[j].Revision+delta {
+			t.Fatal("change at", j, x.State, x.Code, x.Revision)
+		}
+		s.ids[j].Revision = x.Revision
+	}
+}

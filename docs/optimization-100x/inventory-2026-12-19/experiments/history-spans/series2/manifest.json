@@ -1,0 +1,21 @@
+{
+  "base": {
+    "binary_sha256": "182292ba2d757781e774632d1b342b3c3342ac826be83c4f3063fba6a19443b7",
+    "edited_files": {}
+  },
+  "extra": {
+    "binary_sha256": "c7832f56e5c71331419f4cdb0326fa907c365157f3e1641a04819db82c9d85fa",
+    "edited_files": {
+      "run_order.go": "380dc3b3d5004b94e9a840272f2c1b7dccd956dc9b09caac9f7f15a2fc40b460",
+      "run_ranges.go": "fca40115d1dff93b6227343704ef8a8e24a210af4229a9903d0eaa1a1f512961",
+      "run_ranges_test.go": "321fb7b8a352b63e104608d6b2b05544878cc08166fc99a562dc2675a04e917d"
+    }
+  },
+  "fixed": {
+    "binary_sha256": "3bcf6d64e6407b3702cdcf085de59fb494a311351ea01246f01927ebac0f3888",
+    "edited_files": {
+      "run_ranges.go": "c3e27ed973c03e1dcbccc930a235cbca81f73e0cd5a3275cb7658157689fc14b",
+      "run_ranges_test.go": "ccb62f6659da86b352939dec2a2b04c6cad7d8be234e42794a1d1b9ba38579d5"
+    }
+  }
+}

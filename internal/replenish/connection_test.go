@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"testing"
-	"time"
 
 	"tosub2-go-port/internal/inventory"
 	remote "tosub2-go-port/internal/inventoryremote"
@@ -75,14 +74,14 @@ func TestScheduledChecksFollowConfirmedServiceConfiguration(t *testing.T) {
 			x.add(t, 1, true)
 			newTarget := &fixtureRemote{}
 			x.c.Revision, x.c.Version, x.c.Adapter = "fed234", Version("fed234"), newTarget
-			due := map[string]time.Time{}
-			x.svc.runScheduled(t.Context(), target, p, due)
+			var schedule targetSchedule
+			x.svc.runScheduled(t.Context(), target, &schedule)
 			runs, total, err := x.svc.Runs(target, "", 1, 10)
-			if err != nil || total != 2 || newTarget.creates != 1 || x.f.creates != 0 || due["automatic"].IsZero() || due["auto-cleanup"].IsZero() {
-				t.Fatalf("new service configuration did not run both schedules: total=%d new=%d due=%v err=%v", total, newTarget.creates, due, err)
+			if err != nil || total != 1 || newTarget.creates != 1 || x.f.creates != 0 || schedule.due.IsZero() {
+				t.Fatalf("new service configuration did not run both phases: total=%d new=%d due=%v err=%v", total, newTarget.creates, schedule.due, err)
 			}
 			for _, run := range runs {
-				if run.ConfigRevision != x.c.Revision || run.PolicyRevision != p.Revision {
+				if run.ConfigRevision != x.c.Revision || run.PolicyRevision != p.Revision || run.CleanupStage == nil || run.ReplenishStage == nil {
 					t.Fatal("scheduled receipt lost admission revisions", run)
 				}
 			}

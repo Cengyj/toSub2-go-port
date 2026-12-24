@@ -4,7 +4,7 @@ import "context"
 
 // QuerySubscription reads the selected account's current subscription using
 // only the supplied access token. It never logs in, refreshes that token, or
-// dispatches usage, BPS, or reset-credit requests. Known token expiry is the
+// dispatches usage or reset-credit requests. Known token expiry is the
 // caller's admission check; an upstream rejection is returned without fallback
 // authentication.
 //
@@ -15,7 +15,7 @@ import "context"
 func (c *InsightsClient) QuerySubscription(ctx context.Context, creds InsightCredentials, options InsightsOptions) InsightResult {
 	creds.PlanType = "unknown"
 	options.IncludeResetCredits = false
-	options.SkipComponents = []string{"usage", "bps", "resetCredits"}
+	options.SkipComponents = []string{"usage", "resetCredits"}
 	options.subscriptionRefresh = true
 	return c.Query(ctx, creds, options)
 }

@@ -11,7 +11,7 @@ import (
 
 func TestAuthorizationMethodRejectsInvalidInputBeforeAnyMutation(t *testing.T) {
 	for _, route := range []string{"create", "batch", "retry", "regenerate", "relogin", "relogin-batch", "reauthorize-batch", "setup-2fa", "setup-2fa-batch"} {
-		for _, invalid := range []any{nil, true, 1, "BPS", "unknown", map[string]any{"method": "bps"}} {
+		for _, invalid := range []any{nil, true, 1, "CHATGPT", "unknown", "unsupported", map[string]any{"method": "chatgpt"}} {
 			t.Run(route+"/"+reflect.TypeOf(struct{ V any }{invalid}).String(), func(t *testing.T) {
 				s, m := newMonitorTestServer(t)
 				m.SetCredentialStore(credentials.NewMemoryStore())
@@ -50,7 +50,7 @@ func TestAuthorizationMethodSupportedByEveryAuthorizationEntry(t *testing.T) {
 				m.UpdateResult(job.ID, true, "fixture result")
 				m.Emit(jobs.JobEvent{JobID: job.ID, Status: jobs.StatusSucceeded})
 			}
-			body := map[string]any{"authorizationMethod": "bps"}
+			body := map[string]any{"authorizationMethod": "chatgpt"}
 			path := "/api/jobs/" + job.ID + "/" + route
 			switch route {
 			case "create":
@@ -69,11 +69,11 @@ func TestAuthorizationMethodSupportedByEveryAuthorizationEntry(t *testing.T) {
 			if route == "create" {
 				current, _ = m.FindByEmail("new@example.test")
 			}
-			if current.AuthorizationMethod != "bps" || s.publicJob(current)["authorizationMethod"] != "bps" || s.publicSelectionJob(current)["authorizationMethod"] != "bps" {
+			if current.AuthorizationMethod != "chatgpt" || s.publicJob(current)["authorizationMethod"] != "chatgpt" || s.publicSelectionJob(current)["authorizationMethod"] != "chatgpt" {
 				t.Fatal("authorization selection lost at scheduler or public boundary")
 			}
-			if route == "regenerate" && current.Operation != "relogin" {
-				t.Fatal("switching authorization method attempted refresh with the old client")
+			if route == "regenerate" && current.Operation != "regenerate" {
+				t.Fatal("explicit ChatGPT method did not retain the requested operation")
 			}
 		})
 	}
@@ -81,7 +81,7 @@ func TestAuthorizationMethodSupportedByEveryAuthorizationEntry(t *testing.T) {
 
 func TestSecurityOnlyActionsDoNotChangeAuthorizationMethod(t *testing.T) {
 	for _, action := range []string{"setup-2fa", "add-password", "delete"} {
-		if _, err := normalizeTOTPAction(action, map[string]any{"authorizationMethod": "bps"}); err == nil {
+		if _, err := normalizeTOTPAction(action, map[string]any{"authorizationMethod": "chatgpt"}); err == nil {
 			t.Fatal("security-only operation silently changed authorization method", action)
 		}
 	}

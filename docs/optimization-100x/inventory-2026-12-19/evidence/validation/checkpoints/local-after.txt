@@ -1,0 +1,6 @@
+--- PASS: TestFrontendInventoryItemStates (0.05s)
+--- PASS: TestFrontendInventorySelectedDeletionMatchesObservation (0.01s)
+--- PASS: TestFrontendInventoryLocalReceiptRequiresEveryImportPosition (0.01s)
+--- PASS: TestFrontendInventoryLocalReceiptSeparatesActivationFromObservation (0.00s)
+--- PASS: TestFrontendInventoryManualReceiptBindsSelectionAndClaims (0.01s)
+PASS

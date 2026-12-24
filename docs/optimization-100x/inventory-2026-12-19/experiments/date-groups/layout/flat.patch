@@ -1,0 +1,24 @@
+--- a/web/src/components/inventory/runs.jsx
++++ b/web/src/components/inventory/runs.jsx
+@@ -53 +53 @@
+-function RunFeedRow({run, unverified, open, onToggle, clockText}) {
++function RunFeedRow({run, unverified, open, onToggle, clockText, dayID}) {
+@@ -57 +57 @@
+-    <button type="button" className="rf-row" id={id + "-heading"} aria-expanded={open} aria-controls={id + "-detail"} onClick={onToggle}>
++    <button type="button" className="rf-row" aria-describedby={dayID} id={id + "-heading"} aria-expanded={open} aria-controls={id + "-detail"} onClick={onToggle}>
+@@ -84,0 +85 @@
++  const dayPrefix=useId();
+@@ -137,3 +138,3 @@
+-        {groups.map(group => <section key={group.day} aria-label={group.day}>
+-          <div className="rf-columns"><h3 className="rf-day">{group.day}</h3><span>目标</span><span>运行摘要</span><span>结果</span><span>操作</span></div>
+-          {group.items.map(run => {
++        {groups.flatMap(group => [
++          <div key={"date/"+group.day} className="rf-columns"><h3 id={dayPrefix+group.day} className="rf-day">{group.day}</h3><span>目标</span><span>运行摘要</span><span>结果</span><span>操作</span></div>,
++           ...group.items.map(run => {
+@@ -141,3 +142,3 @@
+-            return <RunFeedRow key={key} run={run} clockText={clockText} unverified={unverified.has(run)} open={openKey === key} onToggle={() => setOpenKey(prev => prev === key ? null : key)}/>;
+-          })}
+-        </section>)}
++            return <RunFeedRow dayID={dayPrefix+group.day} key={key} run={run} clockText={clockText} unverified={unverified.has(run)} open={openKey === key} onToggle={() => setOpenKey(prev => prev === key ? null : key)}/>;
++          })
++        ])}

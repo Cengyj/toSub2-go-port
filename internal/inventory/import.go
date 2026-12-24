@@ -26,28 +26,75 @@ func (r *Repository) readBatch(ctx context.Context, id string) (batchRecord, err
 	if err != nil {
 		return batchRecord{}, err
 	}
-	if saved.Schema != 1 || saved.Batch.ID != id || !validID(saved.Hash) || len(saved.Batch.Results) > MaxItems {
+	if (saved.Schema != 1 && saved.Schema != 2) || saved.Batch.ID != id || !validID(saved.Hash) || len(saved.Batch.Results) == 0 || len(saved.Batch.Results) > MaxItems {
 		return batchRecord{}, ErrUnavailable
 	}
-	// Older versions used the same receipt code for lease contention and
-	// conflicting aliases. Recheck those rows when the original bytes return.
+	var previous ImportResult
 	for n := range saved.Batch.Results {
 		result := &saved.Batch.Results[n]
+		// Older versions used the same receipt code for lease contention
+		// and conflicting aliases. Only the former may be retried.
 		if result.Status == "conflict" && result.Code == "CONCURRENT_OPERATION" {
 			result.Status = "save_pending"
 		}
+		if !result.validAfter(previous) {
+			return batchRecord{}, ErrUnavailable
+		}
+		previous = *result
 	}
 	return saved, nil
 }
+
+// Every file contributes either one file-level rejection at ordinal zero
+// or a nonempty sequence starting at one. Never project missing/duplicated
+// positions or an unconfirmed result code as a successful receipt.
+func (x ImportResult) validAfter(prev ImportResult) bool {
+	if x.FileIndex > MaxFiles || x.Code == "" || x.ID != "" && !validID(x.ID) {
+		return false
+	}
+	switch x.FileIndex {
+	case prev.FileIndex + 1:
+		if x.ItemIndex == 0 {
+			return x.Status == "rejected"
+		}
+		if x.ItemIndex != 1 {
+			return false
+		}
+	case prev.FileIndex:
+		if prev.ItemIndex == 0 || x.ItemIndex != prev.ItemIndex+1 {
+			return false
+		}
+	default:
+		return false
+	}
+	switch x.Status {
+	case "saved":
+		return x.ID != "" && importSaved(x.Code)
+	case "duplicate":
+		return x.ID != "" && (x.Code == "DUPLICATE_GRANT" || x.Code == "REMOVED_GRANT_RETAINED")
+	case "save_pending":
+		return x.ID != ""
+	case "conflict", "rejected":
+		return true
+	}
+	return false
+}
+
+func importSaved(code string) bool {
+	switch code {
+	case "SAVED_AVAILABLE", "SAVED_PENDING_ACTIVATION", "LOCAL_MATERIAL_RESTORED", "LOCAL_GRANT_REPLACED", "refresh_rejected", "LEGACY_UPLOAD_INTENT", "LEGACY_UPLOAD_SAVED":
+		return true
+	}
+	return false
+}
+
 func (r *Repository) Batch(ctx context.Context, id string) (Batch, error) {
 	saved, err := r.readBatch(ctx, id)
 	if err != nil {
 		return Batch{}, err
 	}
-	// A response can be lost after rename but before the batch directory has
-	// been flushed. Only a confirmed directory entry is a durable receipt.
-	if err := r.syncDirectory(filepath.Dir(r.batchPath(id))); err != nil {
-		return Batch{}, ErrUncertain
+	if err := r.confirmBatch(id); err != nil {
+		return Batch{}, err
 	}
 	// A crash between the per-item commit and publishing the final batch
 	// receipt is recoverable by the item's batch and ordinal. No decryption.
@@ -57,7 +104,7 @@ func (r *Repository) Batch(ctx context.Context, id string) (Batch, error) {
 		}
 		rec, err := r.load(ctx, x.ID)
 		if err == nil {
-			if recovered, ok := r.settledImport(rec.Item, id, x); ok {
+			if recovered, ok := r.settledImport(rec.Item, saved, x); ok {
 				saved.Batch.Results[k] = recovered
 			}
 		}
@@ -66,42 +113,67 @@ func (r *Repository) Batch(ctx context.Context, id string) (Batch, error) {
 	return saved.Batch, nil
 }
 
-// After a lost batch commit, recover the outcome of this reservation. A
-// subsequent activation, upload or removal may already have changed the item.
-func (r *Repository) settledImport(i Item, batch string, x ImportResult) (ImportResult, bool) {
-	if i.BatchID != batch || i.FileIndex != x.FileIndex || i.ItemIndex != x.ItemIndex {
-		return x, false
+// A reply may be lost between rename and directory synchronization. A
+// visible receipt alone is insufficient for both readback and exact replay.
+func (r *Repository) confirmBatch(id string) error {
+	if err := r.syncDirectory(filepath.Dir(r.batchPath(id))); err != nil {
+		return ErrUncertain
 	}
-	for n := len(i.History) - 1; n >= 0; n-- {
-		e := i.History[n]
-		if e.State != "save_pending" {
+	return nil
+}
+
+func (e Event) importReservation() bool {
+	return e.State == "save_pending" && (e.Code == "IMPORT_RESERVED" || e.Code == "LOCAL_RESTORE_PENDING" || e.Code == "LOCAL_REPLACEMENT_PENDING" ||
+		e.Code == "LEGACY_UPLOAD_INTENT" || e.Code == "LEGACY_UPLOAD_SAVED")
+}
+
+// Match the ordinal as well as the batch: two copies in one file have
+// distinct results. A subsequent removal fences every unfinished ordinal.
+func (r *Repository) settledImport(i Item, saved batchRecord, x ImportResult) (ImportResult, bool) {
+	batch := saved.Batch.ID
+	current := i.BatchID == batch && i.FileIndex == x.FileIndex && i.ItemIndex == x.ItemIndex
+	end := len(i.History)
+	for n, e := range slices.Backward(i.History) {
+		if !e.importReservation() {
 			continue
 		}
-		switch e.Code {
-		case "IMPORT_RESERVED", "LOCAL_RESTORE_PENDING", "LEGACY_UPLOAD_INTENT", "LEGACY_UPLOAD_SAVED":
-		default:
+		tagMatches := e.BatchID == batch && e.FileIndex == x.FileIndex && e.ItemIndex == x.ItemIndex
+		if !tagMatches && !(end == len(i.History) && e.BatchID == "" && current) {
+			end = n
 			continue
 		}
-		for _, entry := range i.History[n+1:] {
-			switch entry.Code {
-			case "SAVED_AVAILABLE", "SAVED_PENDING_ACTIVATION", "LOCAL_MATERIAL_RESTORED", "refresh_rejected", "LEGACY_UPLOAD_INTENT", "LEGACY_UPLOAD_SAVED":
-				x.Status, x.Code = "saved", entry.Code
-			case "LOCAL_REMOVAL_PENDING", "LOCAL_REMOVED":
-				x.Status, x.Code = "rejected", entry.Code
+		for _, e := range i.History[n+1 : end] {
+			switch {
+			case importSaved(e.Code):
+				x.Status, x.Code = "saved", e.Code
+			case e.Code == "LOCAL_REMOVAL_PENDING" || e.Code == "LOCAL_REMOVED":
+				x.Status, x.Code = "rejected", e.Code
+				if e.Code == "LOCAL_REMOVAL_PENDING" {
+					continue // The completion may also be present in this reservation.
+				}
 			default:
 				continue
 			}
-			if x.Code == "LOCAL_REMOVAL_PENDING" && !i.RemovedAt.IsZero() {
-				x.Code = "LOCAL_REMOVED"
-			}
-			if err := r.syncDirectory(filepath.Dir(r.itemPath(i.ID))); err != nil {
-				x.Status, x.Code = "save_pending", "COMMIT_UNCERTAIN"
-			}
-			return x, true
+			break
 		}
-		return x, false
+		break
+	}
+	if x.Status == "save_pending" && !i.RemovedAt.IsZero() && saved.RestoreRevision[i.ID] != i.Revision {
+		// Schema 1 had no restore snapshot. Its unknown rows cannot authorize
+		// resurrection. A published reservation above can still be settled.
+		x.Status, x.Code = "rejected", "LOCAL_REMOVED"
+	}
+	if x.Status != "save_pending" {
+		if r.syncDirectory(filepath.Dir(r.itemPath(i.ID))) != nil {
+			x.Status, x.Code = "save_pending", "COMMIT_UNCERTAIN"
+		}
+		return x, true
 	}
 	return x, false
+}
+
+func (b Batch) pending() bool {
+	return slices.ContainsFunc(b.Results, func(x ImportResult) bool { return x.Status == "save_pending" })
 }
 
 func batchStatus(xs []ImportResult) string {
@@ -143,7 +215,7 @@ func (r *Repository) Import(ctx context.Context, batchID string, files []File) (
 			return Batch{}, ErrInvalid
 		}
 	}
-	plan, err := parseFiles(files)
+	parts, err := splitImport(files)
 	if err != nil {
 		return Batch{}, err
 	}
@@ -159,19 +231,54 @@ func (r *Repository) Import(ctx context.Context, batchID string, files []File) (
 	}
 	defer release()
 	stored, err := r.readBatch(ctx, batchID)
-	switch {
-	case errors.Is(err, ErrNotFound):
-		stored = batchRecord{Schema: 1, Hash: hash, Batch: Batch{ID: batchID, Status: "pending", CreatedAt: r.clock(), Results: make([]ImportResult, len(plan))}}
+	newBatch := errors.Is(err, ErrNotFound)
+	if !newBatch {
+		if err != nil {
+			return Batch{}, err
+		}
+		if stored.Hash != hash || !parts.matches(stored.Batch.Results) {
+			return Batch{}, ErrConflict
+		}
+		if err := ctx.Err(); err != nil {
+			return Batch{}, err
+		}
+		// The original admission may have failed after rename. Make its
+		// restore revision fence durable before resuming any item commits.
+		if err := r.confirmBatch(batchID); err != nil {
+			return Batch{}, err
+		}
+		if stored.Schema == 1 && !stored.Batch.pending() {
+			// Only immutable results remain. The digest binds lengths, file
+			// boundaries and ordered bytes, independent of local file names.
+			stored.Batch.Status = batchStatus(stored.Batch.Results)
+			return stored.Batch, nil
+		}
+	}
+	plan := parts.plan(stored.Batch.Results)
+	if newBatch {
+		stored = batchRecord{Schema: 2, Hash: hash, Batch: Batch{ID: batchID, Status: "pending", CreatedAt: r.clock(), Results: make([]ImportResult, len(plan))}}
 		for i, p := range plan {
 			stored.Batch.Results[i] = p.ImportResult
+			if p.candidate == nil {
+				continue
+			}
+			// An explicit restore applies only to the tombstone that existed at
+			// admission. Replaying this batch cannot undo a later local deletion.
+			id, _, err := r.resolveAliases(ctx, p.candidate)
+			if err != nil {
+				continue // importOne reports the individual error under the alias locks.
+			}
+			stored.Batch.Results[i].ID = id
+			if rec, err := r.load(ctx, id); err == nil && !rec.Item.RemovedAt.IsZero() {
+				if stored.RestoreRevision == nil {
+					stored.RestoreRevision = make(map[string]int64)
+				}
+				stored.RestoreRevision[id] = rec.Item.Revision
+			}
 		}
 		if err = r.writeRecord(ctx, r.batchPath(batchID), stored); err != nil {
 			return Batch{}, err
 		}
-	case err != nil:
-		return Batch{}, err
-	case stored.Hash != hash || len(stored.Batch.Results) != len(plan):
-		return Batch{}, ErrConflict
 	}
 	for i, p := range plan {
 		if ctx.Err() != nil {
@@ -180,9 +287,14 @@ func (r *Repository) Import(ctx context.Context, batchID string, files []File) (
 		if p.candidate == nil || stored.Batch.Results[i].Status != "save_pending" {
 			continue
 		}
-		stored.Batch.Results[i] = r.importOne(ctx, batchID, p)
+		stored.Batch.Results[i] = r.importOne(ctx, stored, p)
 	}
 	stored.Batch.Status = batchStatus(stored.Batch.Results)
+	if !stored.Batch.pending() {
+		// Settled rows can never restore anything on replay. Their receipt
+		// remains readable by clients predating revision-bound restores.
+		stored.Schema, stored.RestoreRevision = 1, nil
+	}
 	if err = r.writeRecord(ctx, r.batchPath(batchID), stored); err != nil {
 		return Batch{}, err
 	}
@@ -271,8 +383,16 @@ func (r *Repository) recordAliases(ctx context.Context, id string, keys []string
 	}
 	return r.syncDirectory(filepath.Dir(r.aliasPath("x")))
 }
-func (r *Repository) importOne(ctx context.Context, batchID string, p planned) ImportResult {
+func (r *Repository) importOne(ctx context.Context, batch batchRecord, p planned) ImportResult {
+	batchID := batch.Batch.ID
 	c, result := p.candidate, p.ImportResult
+	// Independent imports for one mailbox can still proceed concurrently.
+	// An absence check holds this mailbox exclusively across its final use.
+	leave, err := r.lockMode(cleanupMailbox(c.item.Email), true)
+	if err != nil {
+		return importLockError(result, err)
+	}
+	defer leave()
 	unlock, err := r.aliasLocks(c.aliases)
 	if err != nil {
 		return importLockError(result, err)
@@ -320,12 +440,11 @@ func (r *Repository) importOne(ctx context.Context, batchID string, p planned) I
 		return resultError(result, err)
 	default:
 		result.ID = id
-		if recovered, settled := r.settledImport(rec.Item, batchID, result); settled {
+		if recovered, settled := r.settledImport(rec.Item, batch, result); settled {
 			return recovered
 		}
-		samePerson := rec.Item.Workspace == c.item.Workspace &&
-			(rec.Item.UserID == c.item.UserID && c.item.UserID != "" || rec.Item.Email == c.item.Email && (rec.Item.UserID == "" || c.item.UserID == ""))
-		if rec.Fingerprint != c.fingerprint || !samePerson {
+		replacing := rec.Fingerprint != c.fingerprint
+		if !sameImportOwner(rec.Item, c.item) || replacing && rec.Item.RemovalRequestedAt.IsZero() {
 			return resultError(result, ErrConflict)
 		}
 		if !rec.Item.RemovalRequestedAt.IsZero() {
@@ -337,12 +456,33 @@ func (r *Repository) importOne(ctx context.Context, batchID string, p planned) I
 			// interrupted restore can be completed or removed after a restart.
 			rec.Schema, rec.MaterialOp = 1, batchID
 			i := &rec.Item
-			i.RemovalRequestedAt, i.RemovedAt = c.item.RemovalRequestedAt, c.item.RemovedAt
+			// Before replacing a legacy projection, retain its last
+			// untagged reservation under the same atomic item commit.
+			for index, event := range slices.Backward(i.History) {
+				if event.importReservation() {
+					if event.BatchID == "" {
+						i.History[index].BatchID, i.History[index].FileIndex, i.History[index].ItemIndex = i.BatchID, i.FileIndex, i.ItemIndex
+					}
+					break
+				}
+			}
+			reservation := "LOCAL_RESTORE_PENDING"
+			if replacing {
+				if err := r.prepareReplacement(ctx, &rec, c, fresh); err != nil {
+					return resultError(result, err)
+				}
+				reservation = "LOCAL_REPLACEMENT_PENDING"
+			} else {
+				i.RemovalRequestedAt, i.RemovedAt = c.item.RemovalRequestedAt, c.item.RemovedAt
+				i.Source, i.ScopedReferences = c.item.Source, c.item.ScopedReferences
+				i.Compatible, i.ExpiresAt = c.item.Compatible, c.item.ExpiresAt
+				if rec.SubscriptionGeneration != i.Generation || rec.SubscriptionFingerprint != rec.Fingerprint {
+					invalidateSubscription(&rec, c.item)
+				}
+				i.UseTargetSettings = i.ScopedReferences && i.UseTargetSettings
+			}
 			i.BatchID, i.FileIndex, i.ItemIndex = batchID, result.FileIndex, result.ItemIndex
-			i.Source, i.ScopedReferences = c.item.Source, c.item.ScopedReferences
-			i.Compatible, i.ExpiresAt, i.Plan = c.item.Compatible, c.item.ExpiresAt, c.item.Plan
-			i.UseTargetSettings = i.ScopedReferences && i.UseTargetSettings
-			saved, err := r.save(ctx, rec, "save_pending", "LOCAL_RESTORE_PENDING")
+			saved, err := r.save(ctx, rec, "save_pending", reservation)
 			if err != nil {
 				return resultError(result, err)
 			}
@@ -376,10 +516,65 @@ func (r *Repository) importOne(ctx context.Context, batchID string, p planned) I
 	return result
 }
 
+// An identical token pair cannot override conflicting identity evidence.
+// Legacy copies can omit a member, but email and workspace must agree.
+// prepareReplacement separately requires two known, identical members.
+func sameImportOwner(old, next Item) bool {
+	return old.ClientID == next.ClientID && old.Workspace == next.Workspace && old.Email == next.Email &&
+		(old.UserID == "" || next.UserID == "" || old.UserID == next.UserID)
+}
+
+// The batch's removal revision was checked under the item lease by settledImport.
+// Only the identity alias may already exist. Neither half of a previous grant
+// may be combined with new material, even after multiple delete/import cycles.
+func (r *Repository) prepareReplacement(ctx context.Context, rec *record, c *candidate, fresh []string) error {
+	old := rec.Item
+	next := c.item
+	if old.RemovedAt.IsZero() || old.Code != "LOCAL_REMOVED" || old.ID != next.ID || old.ClientID != next.ClientID ||
+		old.UserID == "" || old.UserID != next.UserID || old.Workspace != next.Workspace || old.Email != next.Email ||
+		len(fresh) != 2 || slices.Contains(fresh, hashParts("email", next.ClientID, next.Workspace, next.Email)) {
+		return ErrConflict
+	}
+	prior, err := r.priorMaterialUse(ctx, next, c.material)
+	if err != nil {
+		return err
+	}
+	if prior == "LEGACY_REFRESH_INTENT" {
+		return ErrConflict
+	}
+	// The identity may be known to another sender even when its final
+	// projection was interrupted. Keep its use out of the automatic queue.
+	if prior != "" && queueState(old.State) {
+		return ErrConflict
+	}
+	// A new local grant has no current remote binding. Keep evidence of
+	// earlier deliveries in History, including any unresolved operations.
+	next.Generation, next.Revision = old.Generation+1, old.Revision
+	next.ImportedAt, next.History = r.clock(), old.History
+	next.ManualExpiresAt = old.ManualExpiresAt
+	next.SubscriptionPlanStale = !old.SubscriptionPlanCheckedAt.IsZero() || old.SubscriptionPlanStale
+	rec.Item, rec.Fingerprint = next, c.fingerprint
+	rec.SubscriptionGeneration, rec.SubscriptionFingerprint = 0, ""
+	return nil
+}
+
+// Replacing a local file never resumes automatic use. A previously delivered
+// identity remains outside the queue, even if a later import is interrupted.
+func replacementState(previous string) string {
+	switch previous {
+	case "paused":
+		return "paused"
+	case "pending", "available", "needs_update":
+		return "pending"
+	default:
+		return "local_only"
+	}
+}
+
 // ConfirmImport rechecks only a previously reserved, protected local material.
 // Missing material can be supplied only by replaying the original batch.
-func (r *Repository) ConfirmImport(ctx context.Context, id string) (Item, error) {
-	if !validID(id) {
+func (r *Repository) ConfirmImport(ctx context.Context, id string, revision int64) (Item, error) {
+	if !validID(id) || revision < 1 {
 		return Item{}, ErrInvalid
 	}
 	unlock, err := r.lock("item/" + id)
@@ -391,10 +586,10 @@ func (r *Repository) ConfirmImport(ctx context.Context, id string) (Item, error)
 	if err != nil {
 		return Item{}, err
 	}
-	if rec.Item.State != "save_pending" || !rec.Item.RemovalRequestedAt.IsZero() {
+	if rec.Item.Revision != revision || rec.Item.State != "save_pending" || !rec.Item.RemovalRequestedAt.IsZero() {
 		return Item{}, ErrConflict
 	}
-	m, err := r.readMaterial(ctx, id, rec.Item.Generation, rec.MaterialOp)
+	m, err := r.currentMaterial(ctx, rec)
 	if err != nil {
 		return Item{}, err
 	}
@@ -411,15 +606,8 @@ func (r *Repository) Activate(ctx context.Context, selections []Selection, enabl
 	if !r.Available() {
 		return nil, ErrUnavailable
 	}
-	if len(selections) == 0 || len(selections) > MaxItems {
+	if !ValidSelections(selections) {
 		return nil, ErrInvalid
-	}
-	seen := map[string]bool{}
-	for _, s := range selections {
-		if !validID(s.ID) || s.Revision < 1 || seen[s.ID] {
-			return nil, ErrInvalid
-		}
-		seen[s.ID] = true
 	}
 	out := make([]Change, 0, len(selections))
 	for _, s := range selections {
@@ -442,10 +630,7 @@ func (r *Repository) activateOne(ctx context.Context, s Selection, enabled bool)
 	if i.Revision != s.Revision {
 		return *i, "REVISION_CONFLICT"
 	}
-	if !i.RemovalRequestedAt.IsZero() {
-		return *i, "STATE_CONFLICT"
-	}
-	if !i.ActionsForLocalMaterial().Activate {
+	if !s.matchesState(i.State) || !i.ActionsForLocalMaterial().Activate {
 		return *i, "STATE_CONFLICT"
 	}
 	next, code := "paused", "PAUSED_BY_USER"
@@ -455,7 +640,7 @@ func (r *Repository) activateOne(ctx context.Context, s Selection, enabled bool)
 		}
 		// Check readability before activation. Dispatch independently checks
 		// the selected generation again immediately before using it.
-		material, err := r.readMaterial(ctx, i.ID, i.Generation, rec.MaterialOp)
+		material, err := r.currentMaterial(ctx, rec)
 		if err != nil {
 			return *i, err.Error()
 		}
@@ -486,36 +671,9 @@ func (r *Repository) activateOne(ctx context.Context, s Selection, enabled bool)
 	return updated, code
 }
 
-// Marshal explicit source material for private export, preserving JSON number
-// spelling, extension values and target-scoped references.
-func (r *Repository) Export(ctx context.Context, id string, generation int64) (json.RawMessage, error) {
-	m, err := r.Material(ctx, id, generation)
-	if err != nil {
-		return nil, err
-	}
-	return m.Export()
-}
-
-// Download reads one local generation under the item lease so a concurrent
-// removal or rotation cannot invalidate the exported bytes. Current is the
-// normalized dispatch account. Source retains the exact imported grant.
+// Download returns the native source or normalized current account.
 func (r *Repository) Download(ctx context.Context, id string, current bool) (json.RawMessage, error) {
-	if !validID(id) {
-		return nil, ErrInvalid
-	}
-	release, err := r.lock("item/" + id)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	rec, err := r.load(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	if !rec.Item.RemovalRequestedAt.IsZero() {
-		return nil, ErrNotFound
-	}
-	m, err := r.readMaterial(ctx, id, rec.Item.Generation, rec.MaterialOp)
+	m, _, err := r.DownloadMaterial(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -525,8 +683,40 @@ func (r *Repository) Download(ctx context.Context, id string, current bool) (jso
 	return m.Export()
 }
 
+// DownloadMaterial snapshots one local generation and its email under the
+// item lease, including for downloads concurrent with removal or rotation.
+func (r *Repository) DownloadMaterial(ctx context.Context, id string) (Material, string, error) {
+	if !validID(id) {
+		return Material{}, "", ErrInvalid
+	}
+	release, err := r.lock("item/" + id)
+	if err != nil {
+		return Material{}, "", err
+	}
+	defer release()
+	rec, err := r.load(ctx, id)
+	if err != nil {
+		return Material{}, "", err
+	}
+	if !rec.Item.RemovalRequestedAt.IsZero() {
+		return Material{}, "", ErrNotFound
+	}
+	m, err := r.currentMaterial(ctx, rec)
+	if err != nil {
+		return Material{}, "", err
+	}
+	return m, rec.Item.Email, nil
+}
+
 func (r *Repository) finishImport(ctx context.Context, rec record) (Item, error) {
 	switch rec.Item.Code {
+	case "LOCAL_REPLACEMENT_PENDING":
+		events := rec.Item.History
+		if len(events) < 2 || events[len(events)-2].Code != "LOCAL_REMOVED" ||
+			events[len(events)-2].Generation+1 != rec.Item.Generation {
+			return Item{}, ErrConflict
+		}
+		return r.save(ctx, rec, replacementState(events[len(events)-2].State), "LOCAL_GRANT_REPLACED")
 	case "LOCAL_RESTORE_PENDING":
 		events := rec.Item.History
 		if len(events) < 2 {

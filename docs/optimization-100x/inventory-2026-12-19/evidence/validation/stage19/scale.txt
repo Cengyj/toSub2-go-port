@@ -1,0 +1,10 @@
+=== RUN   TestInventoryScale
+=== RUN   TestInventoryScale/100
+    scale_test.go:110: darwin/arm64 go1.27.4 CPUs=12 workers=4 n=100 import_wall=8.94s batch10_p50/p95=3.538895s/3.848914s durable_commits=620 material_opens=100 list_p50/p95=154µs/276µs filter_p50/p95=167µs/290µs uncontended_lock_p50/p95=102µs/163µs busy_lock_p50/p95=95µs/153µs heap_after_gc=700888 heap_sys=12156928
+=== RUN   TestInventoryScale/1000
+    scale_test.go:110: darwin/arm64 go1.27.4 CPUs=12 workers=4 n=1000 import_wall=1m26.792s batch10_p50/p95=3.305603s/4.344578s durable_commits=6200 material_opens=1000 list_p50/p95=492µs/665µs filter_p50/p95=584µs/764µs uncontended_lock_p50/p95=49µs/68µs busy_lock_p50/p95=44µs/64µs heap_after_gc=2259960 heap_sys=12156928
+--- PASS: TestInventoryScale (96.28s)
+    --- PASS: TestInventoryScale/100 (9.02s)
+    --- PASS: TestInventoryScale/1000 (87.27s)
+PASS
+ok  	tosub2-go-port/internal/inventory	96.814s

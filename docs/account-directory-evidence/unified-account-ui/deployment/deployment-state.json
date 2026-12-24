@@ -1,0 +1,35 @@
+{
+  "runID": "60f4e99b80bf",
+  "oldImage": "sha256:e7f284724a96f6ae18130546ae1ee813414d3e8b7dbf175cf6f63b19b18e17ed",
+  "candidateImage": "sha256:a119baaf6cfefee5c7f498c241ddb9807b224d16f1666b03f38eaca18ae504e4",
+  "rollbackTag": "tosub2-go:rollback-20261223-shared-account-ui",
+  "backups": {
+    "data": "tosub2-go-backup-20261223-shared-account-ui-data",
+    "key": "tosub2-go-backup-20261223-shared-account-ui-key"
+  },
+  "completed": true,
+  "stage": "complete",
+  "originalMaintenanceEnabled": false,
+  "baseline": {
+    "accountSummary": {
+      "total": 2
+    },
+    "inventoryTotal": 3,
+    "inventoryCounts": {
+      "available": 2,
+      "quota_pending": 1
+    },
+    "directoryCounts": {
+      "accounts": 2,
+      "credentials": 3,
+      "total": 5
+    },
+    "historyCounts": {
+      "cpa": 1766,
+      "sub2api": 10286
+    },
+    "mode": "accounts",
+    "target": "sub2api",
+    "policyVersion": 1
+  }
+}

@@ -1,0 +1,42 @@
+ok  	tosub2-go-port/cmd/build-web	1.949s
+?   	tosub2-go-port/cmd/credential-key	[no test files]
+ok  	tosub2-go-port/cmd/tosub2	334.416s
+ok  	tosub2-go-port/internal/accountexpiry	0.319s
+ok  	tosub2-go-port/internal/accountinsight	4.277s
+ok  	tosub2-go-port/internal/accountlock	0.622s
+ok  	tosub2-go-port/internal/accountplan	0.316s
+ok  	tosub2-go-port/internal/accountquality	16.891s
+ok  	tosub2-go-port/internal/application	55.493s
+ok  	tosub2-go-port/internal/authmaterial	0.291s
+ok  	tosub2-go-port/internal/config	0.299s
+ok  	tosub2-go-port/internal/cpa	0.526s
+ok  	tosub2-go-port/internal/credentials	7.542s
+ok  	tosub2-go-port/internal/inventory	210.655s
+ok  	tosub2-go-port/internal/inventoryremote	1.078s
+ok  	tosub2-go-port/internal/jobs	150.985s
+ok  	tosub2-go-port/internal/jshost	3.107s
+ok  	tosub2-go-port/internal/legacyruntime	10.715s
+ok  	tosub2-go-port/internal/logging	0.334s
+ok  	tosub2-go-port/internal/mail	4.367s
+ok  	tosub2-go-port/internal/maintenance	0.764s
+ok  	tosub2-go-port/internal/modelprobe	0.480s
+ok  	tosub2-go-port/internal/privatefile	0.691s
+ok  	tosub2-go-port/internal/privatestate	0.832s
+ok  	tosub2-go-port/internal/protocol	139.581s
+ok  	tosub2-go-port/internal/providers	3.414s
+ok  	tosub2-go-port/internal/recyclebin	2.392s
+ok  	tosub2-go-port/internal/replenish	560.001s
+ok  	tosub2-go-port/internal/resetlog	0.420s
+ok  	tosub2-go-port/internal/settings	2.114s
+ok  	tosub2-go-port/internal/store	3.346s
+ok  	tosub2-go-port/internal/sub2api	9.866s
+?   	tosub2-go-port/internal/testsupport	[no test files]
+ok  	tosub2-go-port/internal/transport	2.754s
+ok  	tosub2-go-port/scripts	73.873s
+ok  	tosub2-go-port/scripts/session-cleanup	0.439s
+--- FAIL: TestSMSZeroTimeoutKeepsManualResendAndCompletion (4.64s)
+    --- FAIL: TestSMSZeroTimeoutKeepsManualResendAndCompletion/LUBAN_SMS_POLL_TIMEOUT_MS (4.15s)
+FAIL
+FAIL	tosub2-go-port/internal/console	384.091s
+FAIL
+        sms_zero_settings_test.go:95: Post "[loopback]/api/jobs/zero-timeout/input": context deadline exceeded

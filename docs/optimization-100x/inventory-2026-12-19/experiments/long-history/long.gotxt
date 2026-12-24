@@ -1,0 +1,195 @@
+package console
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// The isolated loopback fixture can request three physical keys and two local
+// time zones, exclusively for the newly created browser target.
+type longKey struct {
+	name string
+	done chan error
+}
+
+var longKeys = make(chan longKey)
+
+func dispatchLongKeys(ctx context.Context, client *frontendBrowserCDP, session string) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case key := <-longKeys:
+			if key.name == "Lima" || key.name == "New_York" {
+				key.done <- client.call(ctx, session, "Emulation.setTimezoneOverride", map[string]any{"timezoneId": "America/" + key.name}, nil)
+				continue
+			}
+			code := map[string]int{"Enter": 13, "Space": 32, "Tab": 9}[key.name]
+			name := key.name
+			if name == "Space" {
+				name = " "
+			}
+			var err error
+			for _, state := range []string{"keyDown", "keyUp"} {
+				args := map[string]any{"type": state, "key": name, "code": key.name, "windowsVirtualKeyCode": code}
+				if state == "keyDown" && key.name == "Enter" {
+					args["text"] = "\r"
+					args["unmodifiedText"] = "\r"
+				}
+				err = client.call(ctx, session, "Input.dispatchKeyEvent", args, nil)
+				if err != nil {
+					break
+				}
+			}
+			key.done <- err
+		}
+	}
+}
+
+func TestAuditLongDetail(t *testing.T) {
+	n, _ := strconv.Atoi(os.Getenv("CHECK_N"))
+	scenario := os.Getenv("CHECK_KIND")
+	search := os.Getenv("CHECK_FIND")
+	if search != "" && search != "window" && search != "fragment" && search != "native" {
+		t.Fatal("invalid search mode")
+	}
+	count, _ := strconv.Atoi(os.Getenv("CHECK_SAMPLES"))
+	if n < 2 || n > 10000 || count < 1 || count > 50 || !(scenario == "history" || scenario == "receipt" || scenario == "claim" || scenario == "vary") {
+		t.Fatal("invalid fixture")
+	}
+	testDir, err := filepath.Abs("../../web/test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := filepath.Rel(testDir, os.Getenv("CHECK_ENTRY"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assets := inventoryBrowserAssets(t, entry)
+	var result struct {
+		Problem   string           `json:"problem,omitempty"`
+		N         int              `json:"n"`
+		Kind      string           `json:"kind"`
+		Bytes     int              `json:"bytes"`
+		Steps     []map[string]any `json:"steps"`
+		ChildNS   int64            `json:"child_cpu_ns"`
+		MaxRSS    int64            `json:"child_max_rss"`
+		Wall      int64            `json:"wall_ms"`
+		UserAgent string           `json:"userAgent"`
+	}
+	done := make(chan struct{})
+	var received atomic.Bool
+	var redirected atomic.Bool
+	page := "/"
+	if search != "" {
+		page = "/fixture?kind=" + scenario + "&search=" + search
+	}
+	var unexpected atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'")
+		switch r.Method + " " + r.URL.Path {
+		case "GET /":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><iframe width="1280" height="850" title="Synthesis" src="/fixture?n=%d&amp;kind=%s&amp;samples=%d"></iframe>`, n, scenario, count)
+		case "GET /fixture":
+			// Use exactly the requested path and query. Fragment directives
+			// do not alter the top document identity or cross an origin.
+			if (search == "native" || search == "fragment") && redirected.CompareAndSwap(false, true) {
+				http.Redirect(w, r, page+"#:~:text=syntheticlookup12345", http.StatusFound)
+				return
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			if search == "native" {
+				io.WriteString(w, `<!doctype html><meta charset="utf-8"><div id="root"><details><summary>First</summary><details><summary>Second</summary><code>syntheticlookup12345</code></details></details></div><script src="/app.js"></script>`)
+				return
+			}
+			io.WriteString(w, `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/app.css"><div class="inventory-page" id="root"></div><script src="/app.js"></script>`)
+		case "GET /app.js", "GET /app.css":
+			k := strings.TrimPrefix(r.URL.Path, "/")
+			w.Header().Set("Content-Type", map[string]string{"app.js": "application/javascript", "app.css": "text/css"}[k])
+			w.Write(assets[k])
+		case "GET /favicon.ico":
+			w.WriteHeader(http.StatusNoContent)
+		case "POST /key/Enter", "POST /key/Space", "POST /key/Tab", "POST /key/Lima", "POST /key/New_York":
+			key := longKey{strings.TrimPrefix(r.URL.Path, "/key/"), make(chan error, 1)}
+			select {
+			case longKeys <- key:
+			case <-r.Context().Done():
+				return
+			}
+			select {
+			case err := <-key.done:
+				if err != nil {
+					unexpected.Add(1)
+					w.WriteHeader(500)
+					return
+				}
+			case <-r.Context().Done():
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case "POST /capture":
+			if !received.CompareAndSwap(false, true) {
+				unexpected.Add(1)
+				w.WriteHeader(409)
+				return
+			}
+			dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
+			dec.DisallowUnknownFields()
+			if dec.Decode(&result) != nil || dec.Decode(new(any)) != io.EOF {
+				unexpected.Add(1)
+			}
+			w.WriteHeader(204)
+			close(done)
+		default:
+			unexpected.Add(1)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 55*time.Second)
+	defer cancel()
+	var a, b syscall.Rusage
+	if syscall.Getrusage(syscall.RUSAGE_CHILDREN, &a) != nil {
+		t.Fatal("rusage")
+	}
+	report, err := runFrontendBrowserPaced(ctx, frontendBrowserPacedOptions{Executable: *uploadBrowser, Profile: t.TempDir(), URL: srv.URL + page, RealTime: true, Terminal: done, Stdout: io.Discard, Stderr: io.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	default:
+		t.Fatal("absent capture")
+	}
+	if result.Problem != "" || unexpected.Load() != 0 || result.N != n || result.Kind != scenario || len(result.Steps) != count || report.ExpiredMS != 0 {
+		t.Fatalf("failed at %q, steps %d unexpected %d", result.Problem, len(result.Steps), unexpected.Load())
+	}
+	if syscall.Getrusage(syscall.RUSAGE_CHILDREN, &b) != nil {
+		t.Fatal("rusage")
+	}
+	result.ChildNS = b.Utime.Nano() + b.Stime.Nano() - a.Utime.Nano() - a.Stime.Nano()
+	result.MaxRSS = b.Maxrss
+	if runtime.GOOS == "linux" {
+		result.MaxRSS *= 1024
+	}
+	result.Wall = report.WallMS
+	raw, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Println("LONGDETAIL", string(raw))
+}
