@@ -1,5 +1,6 @@
 import { normalizeAccountPlan } from "./console.js";
 import { formatInsightDate } from "./accountInsights.js";
+import { parseNonzeroRFC3339 } from "./accountExpiration.js";
 import { compareRequestTime, describeAccountRequestStatuses } from "./accountHTTP.js";
 import { credentialResponseIsCurrent, inventorySubject, isCredentialSubject, sameAccountOperation } from "./accountSubject.js";
 
@@ -32,6 +33,7 @@ export function describeSubscriptionObservation(job) {
 export function subscriptionJobMatches(job, expected) {
   const sameEmail = typeof job?.email === "string" && job.email.trim().toLowerCase() === String(expected.email || "").trim().toLowerCase();
   return Boolean(job && job.id === expected.id && sameEmail && job.authorizationMethod === expected.authorizationMethod
+    && job.accountVersion === expected.accountVersion
     && (!isCredentialSubject(expected) || isCredentialSubject(job) && job.generation === expected.generation
       && job.workspace === expected.workspace && job.userId === expected.userId
       && typeof expected.authorizationRevision === "string" && Boolean(expected.authorizationRevision) && job.authorizationRevision === expected.authorizationRevision));
@@ -59,14 +61,22 @@ export function subscriptionWarnings(values) {
   });
 }
 
+function sameObservationTime(checkedAt, observedAt) {
+  return parseNonzeroRFC3339(checkedAt) && parseNonzeroRFC3339(observedAt)
+    && compareRequestTime(checkedAt, observedAt) === 0;
+}
+
 export function validateSubscriptionRefresh(data, expected) {
+  if (!data || data.error || data.uncertain !== undefined && data.uncertain !== false
+    || data.ok !== undefined && data.ok !== true || data.outcome !== undefined && data.outcome !== "completed") {
+    throw Object.assign(new Error("套餐刷新回执未确认，请重新读取本地状态。"), { outcome: "unknown" });
+  }
   if (isCredentialSubject(expected)) {
     const item = data?.item, subscription = data?.subscription;
     const plan = normalizeAccountPlan(subscription?.planType);
     if (!credentialResponseIsCurrent(item, expected) || subscription?.identityVerified !== true || !expected.workspace || subscription.accountId !== expected.workspace
       || plan === "unknown" || normalizeAccountPlan(item.plan) !== plan
-      || !subscription.observedAt || !Number.isFinite(Date.parse(subscription.observedAt))
-      || Date.parse(item.subscriptionPlanCheckedAt) !== Date.parse(subscription.observedAt)
+      || !sameObservationTime(item.subscriptionPlanCheckedAt, subscription.observedAt)
       || typeof subscription.source !== "string" || !subscription.source.trim()
       || item.subscriptionPlanSource !== subscription.source || !Array.isArray(data.warnings)) {
       throw new Error("套餐刷新响应未能核实凭证身份、授权代际或查询时间，已保留上次结果。");
@@ -77,9 +87,7 @@ export function validateSubscriptionRefresh(data, expected) {
   const plan = normalizeAccountPlan(subscription?.planType);
   if (!subscriptionJobMatches(job, expected)
     || subscription?.identityVerified !== true || !subscription.accountId || plan === "unknown"
-    || normalizeAccountPlan(job.planType) !== plan || !describeSubscriptionObservation(job).observedAt
-    || !subscription.observedAt || !Number.isFinite(Date.parse(subscription.observedAt))
-    || Date.parse(job.subscriptionPlanCheckedAt) !== Date.parse(subscription.observedAt)
+    || normalizeAccountPlan(job.planType) !== plan || !sameObservationTime(job.subscriptionPlanCheckedAt, subscription.observedAt)
     || typeof subscription.source !== "string" || !subscription.source.trim()
     || job.subscriptionPlanSource !== subscription.source || !Array.isArray(data.warnings)) {
     throw new Error("套餐刷新响应未能核实账号、套餐或查询时间，已保留上次结果。");

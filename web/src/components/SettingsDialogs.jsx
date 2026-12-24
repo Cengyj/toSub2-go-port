@@ -252,6 +252,7 @@ export function Sub2ApiSettingsDialog({
   setSub2ApiGroupChecked,
   sub2apiProxies,
   sub2apiSettingsError,
+  sub2apiKeyNotice,
   sub2apiOptionsWarning,
   loadSub2ApiOptions,
   sub2apiGroupsLoading,
@@ -261,7 +262,7 @@ export function Sub2ApiSettingsDialog({
   sub2apiSettingsVerifying = false,
   verifySub2ApiSettings,
   onOpenQuality,
-  protection, applied = true, applySaved,
+  protection, applied = true, applyOnly = false, applySaved,
 }) {
   return (
     <DialogFrame inline={inline} onClose={() => setSub2apiSettingsOpen(false)} busy={sub2apiSettingsSaving}>
@@ -295,7 +296,7 @@ export function Sub2ApiSettingsDialog({
               spellCheck="false"
               aria-describedby="sub2api-key-help"
             />
-            <small id="sub2api-key-help" className="settings-field-help">{sub2ApiKeyHelp}{!protection?.enabled && " 当前会话使用此密钥，刷新页面后请重新输入。"}</small>
+            <small id="sub2api-key-help" className="settings-field-help" role="status">{sub2apiKeyNotice || sub2ApiKeyHelp}{!protection?.enabled && " 当前会话使用此密钥，刷新页面后请重新输入。"}</small>
           </label>
           <Sub2ApiGroupPicker groups={sub2apiGroups} selected={sub2apiSettingsDraft.groupIds} loaded={sub2apiGroupsLoaded}
             onToggle={setSub2ApiGroupChecked} onChange={groupIds => setSub2apiSettingsDraft(current => ({...current, groupIds}))}/>
@@ -380,12 +381,12 @@ export function Sub2ApiSettingsDialog({
           {sub2apiSettingsVerificationRequired && <button type="button" className="secondary-button" onClick={verifySub2ApiSettings} disabled={sub2apiSettingsVerifying || sub2apiSettingsSaving}>
             {sub2apiSettingsVerifying ? <LoaderCircle className="spin" size={16} /> : <RefreshCw size={16} />}核对保存结果
           </button>}
-          <button type="button" className="secondary-button" onClick={() => loadSub2ApiOptions()} disabled={sub2apiGroupsLoading || !token}>
+          <button type="button" className="secondary-button" onClick={() => loadSub2ApiOptions()} disabled={Boolean(sub2apiKeyNotice) || sub2apiGroupsLoading || !token}>
             {sub2apiGroupsLoading ? <LoaderCircle className="spin" size={16} /> : <RotateCcw size={16} />}读取配置
           </button>
           <span className="dialog-actions-spacer" />
           <button type="button" className="cancel-button" onClick={() => setSub2apiSettingsOpen(false)} disabled={sub2apiSettingsSaving}>取消</button>
-          <button type="submit" className="primary-button" disabled={sub2apiSettingsSaving || sub2apiSettingsVerificationRequired || sub2apiSettingsVerifying || protection?.enabled && !protection.canSave}>
+          <button type="submit" className="primary-button" disabled={Boolean(sub2apiKeyNotice) || applyOnly || sub2apiSettingsSaving || sub2apiSettingsVerificationRequired || sub2apiSettingsVerifying || protection?.enabled && !protection.canSave}>
             {sub2apiSettingsSaving ? <LoaderCircle className="spin" size={16} /> : <Check size={16} />}保存配置
           </button>
         </div>

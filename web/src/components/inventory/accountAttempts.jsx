@@ -1,6 +1,7 @@
 import React from "react";
 import { CopyButton } from "./common.jsx";
 import { accountDeliveryBinding, inventoryTime, reasonText, terminalAccountPreparation, terminalPreparationStatus, timeText } from "../../lib/inventory.js";
+import { accountUploadStop, originalAccountSave } from "../../lib/replenishmentReceipt.js";
 import { validJobId } from "../../lib/poolPipeline.js";
 
 const preparationStates = {
@@ -25,9 +26,12 @@ function preparation(attempt) {
 function deliveryResult(run, attempt) {
   const delivery = attempt.delivery;
   if (!accountDeliveryBinding(run,attempt)) return {label:"原上传绑定待核实", attention:true};
+  const stop = accountUploadStop(run,attempt);
+  if (stop) return {...stop,attention:true};
   if (delivery.outcome === "saved" && !publicText(delivery.remoteId)) return {label:"原上传目标记录待核实", attention:true};
-  if (delivery.outcome === "saved") return inventoryTime(delivery.uploadedAt)
-    ? {label:"原上传已确认保存", attention:false} : {label:"原上传保存时间待核实", attention:true};
+  if (delivery.outcome === "saved" && !inventoryTime(delivery.uploadedAt)) return {label:"原上传保存时间待核实", attention:true};
+  if (delivery.outcome === "saved") return originalAccountSave(run,delivery)
+    ? {label:"原上传已确认保存", attention:false} : {label:"原上传结果待核实", attention:true, conflict:true};
   if (delivery.outcome === "unknown") return {label:"原上传结果待核实", attention:true};
   if (delivery.outcome === "rejected") return {label:"原上传已拒绝", attention:true};
   if (delivery.outcome === "not_sent") return {label:"未发送上传", attention:attempt.needsReview === true || delivery.code === "account_wait_ended_review"};
@@ -47,6 +51,7 @@ export function AccountSourceAttempts({run}) {
       const prepared = preparation(attempt);
       const delivery = deliveryResult(run,attempt);
       const receipt = attempt.delivery || {};
+      const unconfirmedGrant = receipt.code === "account_authorization_unconfirmed";
       const childId = publicText(attempt.childId), jobId = publicText(attempt.jobId);
       const uploadId = publicText(receipt.operationId), remoteId = publicText(receipt.remoteId), readbackId = publicText(attempt.readbackRemoteId);
       const readback = accountDeliveryBinding(run,attempt) && inventoryTime(attempt.readbackAt);
@@ -54,10 +59,10 @@ export function AccountSourceAttempts({run}) {
         <div><bdi>{publicText(attempt.candidate?.email) || "原账号任务"}</bdi><strong>{prepared.label}</strong></div>
         <span>账号任务 <code>{jobId || "待核实"}</code>{validJobId(jobId) && <CopyButton value={jobId}/>}</span>
         <span>准备子任务 <code>{childId || "待核实"}</code>{identifier(childId) && <CopyButton value={childId}/>}</span>
-        <span>{attempt.executionDone === true ? "执行已退出" : "执行尚未确认退出"} · {attempt.persistenceConfirmed === true ? "本地持久化已确认" : "本地持久化待核实"} · {attempt.authorizationSaved === true ? "授权已保存" : "授权保存未确认"}</span>
-        {attempt.code && <span>准备记录：{reasonText(attempt.code,run.target)}</span>}
+        <span>{attempt.executionDone === true ? "执行已退出" : "执行尚未确认退出"} · {attempt.persistenceConfirmed === true ? "本地持久化已确认" : "本地持久化待核实"} · {unconfirmedGrant ? "本次授权待核实" : attempt.authorizationSaved === true ? "授权已保存" : "授权保存未确认"}</span>
+        {attempt.code && !unconfirmedGrant && <span>准备记录：{reasonText(attempt.code,run.target)}</span>}
         <div><span>原上传响应</span><strong className={delivery.attention || prepared.attention ? "rf-pending-count" : undefined}>{delivery.label}</strong></div>
-        {receipt.code && <span>{reasonText(receipt.code,run.target)}</span>}
+        {receipt.code && !delivery.conflict && !unconfirmedGrant && <span>{reasonText(receipt.code,run.target)}</span>}
         {uploadId && <span>原上传操作 <code>{uploadId}</code><CopyButton value={uploadId}/></span>}
         {remoteId && <span>原远端记录 <bdi>{remoteId}</bdi></span>}
         {inventoryTime(receipt.uploadedAt) && <span>原保存时间 {timeText(receipt.uploadedAt)}</span>}

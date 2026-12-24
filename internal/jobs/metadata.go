@@ -131,6 +131,7 @@ func jobMetadataWithLogProjection(j *Job, projectLog func(string) string) map[st
 		return map[string]any{}
 	}
 	subscriptionDigest, subscriptionAccountID := j.subscriptionPlanDigest, j.subscriptionPlanAccountID
+	exportBinding := j.replenishExportBinding
 	receipts, operationID, oauthResultID := j.TOTPIntentReceipts, j.TOTPResetOperationID, j.OAuthResultID
 	j = sanitizeJobForPublic(j, projectLog)
 
@@ -139,6 +140,9 @@ func jobMetadataWithLogProjection(j *Job, projectLog func(string) string) map[st
 	if j.Automation.ChildID != "" {
 		m["automation"] = j.Automation
 		m["automation_result_saved"] = j.AutomationResultSaved
+		if j.Automation.Purpose == AutomaticPurposeReplenishAccount && j.AutomationResultSaved && exportBinding != "" {
+			m["replenish_export_binding"] = exportBinding
+		}
 	}
 	m["password_add_outcome"] = j.PasswordAddOutcome
 	m["account_request_observations"] = j.AccountRequestObservations
@@ -148,6 +152,12 @@ func jobMetadataWithLogProjection(j *Job, projectLog func(string) string) map[st
 	m["totp_reset_committed"] = j.TOTPResetCommitted
 	m["totp_activation_verified"] = j.TOTPActivationVerified
 	m["plan_type"] = j.PlanType
+	if !j.queryUpdatedAt().Equal(j.UpdatedAt) {
+		m["display_update"] = j.displayUpdate
+	}
+	if j.logArchiveOrigin != nil {
+		m["log_archive_origin"] = j.logArchiveOrigin
+	}
 	if j.SubscriptionPlanCheckedAt != nil {
 		m["subscription_plan_checked_at"] = j.SubscriptionPlanCheckedAt
 	}

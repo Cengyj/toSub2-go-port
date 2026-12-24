@@ -356,6 +356,54 @@ func TestInsightExpectedRevisionRejectsWholeSelectionAndLateLease(t *testing.T) 
 	}
 }
 
+func TestInsightOwnerChangeDoesNotReuseEqualGrantRevision(t *testing.T) {
+	for _, when := range []string{"admission", "queued", "acquiring", "unchanged"} {
+		t.Run(when, func(t *testing.T) {
+			a := Account{ID: "reused", Revision: "unchanged", AccountVersion: "first", CanQuery: true}
+			accounts := []Account{a}
+			s := newRefreshAllQueueFixture(t, accounts)
+			var calls, releases atomic.Int32
+			s.provider.Acquire = func(ctx context.Context, id string) (*Lease, error) {
+				version := a.AccountVersion
+				if when == "acquiring" {
+					version = "second"
+				}
+				return &Lease{Context: ctx, AccountVersion: version, AuthorizationRevision: a.Revision, Validate: ctx.Err,
+					Release: func() { releases.Add(1) }, Query: func(context.Context, protocol.InsightsOptions) protocol.InsightResult {
+						calls.Add(1)
+						return protocol.InsightResult{}
+					}}, nil
+			}
+			if when == "admission" {
+				accounts[0].AccountVersion = "second"
+			}
+			r, err := s.RefreshSelection([]string{a.ID}, map[string]string{a.ID: a.AccountVersion}, map[string]string{a.ID: a.Revision})
+			if when == "admission" {
+				if !errors.Is(err, ErrAuthorizationChanged) || r.QueryID != "" || len(s.pending) > 0 {
+					t.Fatal("accepted changed account", err)
+				}
+			} else if err != nil || len(r.Accepted) != 1 {
+				t.Fatal("original selection not accepted", err)
+			}
+			if when == "queued" {
+				accounts[0].AccountVersion = "second"
+			}
+			s.dispatch()
+			s.wg.Wait()
+			wantCalls, wantReleases := int32(0), int32(0)
+			if when == "acquiring" || when == "unchanged" {
+				wantReleases = 1
+			}
+			if when == "unchanged" {
+				wantCalls = 1
+			}
+			if calls.Load() != wantCalls || releases.Load() != wantReleases || len(s.flights) != 0 {
+				t.Fatalf("calls=%d releases=%d flights=%d", calls.Load(), releases.Load(), len(s.flights))
+			}
+		})
+	}
+}
+
 func TestInsightExplicitSelectionIgnoresUnrelatedInventoryFailure(t *testing.T) {
 	a := Account{ID: "independent-account", Revision: "one", CanQuery: true}
 	s := newRefreshAllQueueFixture(t, []Account{a})

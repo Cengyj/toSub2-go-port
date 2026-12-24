@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"path/filepath"
 	"time"
 )
@@ -27,6 +28,13 @@ func legacyUploadAliases(account map[string]any) (keys []string, id string) {
 
 func legacyUploadCandidate(account map[string]any) (*candidate, string) {
 	credentials, _ := account["credentials"].(map[string]any)
+	// Manual uploads accept null to clear a prior subscription date. Omit
+	// only that optional display field from the identity check, preserving
+	// the sender's payload and the stricter inventory import contract.
+	if value, present := credentials["subscription_expires_at"]; present && value == nil {
+		credentials = maps.Clone(credentials)
+		delete(credentials, "subscription_expires_at")
+	}
 	extra, _ := account["extra"].(map[string]any)
 	projected := map[string]any{"platform": "openai", "type": "oauth", "credentials": credentials}
 	if extra != nil {
@@ -212,6 +220,11 @@ func (r *Repository) accountUpload(ctx context.Context, account map[string]any, 
 	}
 	if i := rec.Item; i.ID != "" {
 		if !i.RemovalRequestedAt.IsZero() || i.Generation != 1 {
+			return nil, ErrGrantOwned
+		}
+		// An older transfer may have found this item by token alone,
+		// without writing a member marker visible to a fresh token pair.
+		if automatic && i.Code == "LEGACY_UPLOAD_INTENT" {
 			return nil, ErrGrantOwned
 		}
 		switch i.State {

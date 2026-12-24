@@ -199,7 +199,7 @@ func TestPrivateAccountSelectionChecksBeforeReadingOrSending(t *testing.T) {
 				}
 				return frontendRequest(s, http.MethodPost, path, body, s.token)
 			}
-			for field, value := range map[string]any{"email": "other@example.invalid", "createdAt": job.CreatedAt.Add(-time.Nanosecond), "lastOperationAt": stamp.Add(-time.Nanosecond), "canDownload": false} {
+			for field, value := range map[string]any{"accountVersion": "previous-version", "email": "other@example.invalid", "createdAt": job.CreatedAt.Add(-time.Nanosecond), "lastOperationAt": stamp.Add(-time.Nanosecond), "canDownload": false} {
 				entry := maps.Clone(confirmed)
 				entry[field] = value
 				got := submit([]any{entry})
@@ -212,11 +212,20 @@ func TestPrivateAccountSelectionChecksBeforeReadingOrSending(t *testing.T) {
 					t.Errorf("incomplete or ambiguous selection reached operation: HTTP %d", got.Code)
 				}
 			}
+			for _, version := range []any{nil, "", " ", 1, false} {
+				invalid := maps.Clone(confirmed)
+				invalid["accountVersion"] = version
+				if got := submit([]any{invalid}); got.Code != 400 {
+					t.Errorf("invalid operation version accepted: HTTP %d", got.Code)
+				}
+			}
 			if requests.Load() != 0 {
 				t.Fatalf("unexpected requests before confirmation: %d", requests.Load())
 			}
 			if path == "/api/jobs/download-batch?format=sub2api" || path == "/api/sub2api/upload" {
-				if got := submit([]any{confirmed}); got.Code != 200 {
+				current := maps.Clone(confirmed)
+				current["accountVersion"] = job.AccountVersion()
+				if got := submit([]any{current}); got.Code != 200 {
 					t.Errorf("current selection refused: HTTP %d", got.Code)
 				}
 			}
@@ -224,5 +233,48 @@ func TestPrivateAccountSelectionChecksBeforeReadingOrSending(t *testing.T) {
 	}
 	if requests.Load() != 1 {
 		t.Errorf("fresh confirmation sent %d requests, want 1", requests.Load())
+	}
+}
+
+func TestPrivateSelectionTracksResultChangesButNotExpiry(t *testing.T) {
+	s, manager := newMonitorTestServer(t)
+	seed := savedManualUploadFixture(t, s, manager, "result-version")
+	job, _ := manager.Get(seed.ID)
+	row := map[string]any{"id": job.ID, "email": job.Email, "createdAt": job.CreatedAt, "lastOperationAt": job.AccountOperationTime(), "canDownload": true}
+	submit := func() int {
+		return frontendRequest(s, http.MethodPost, "/api/jobs/download-batch?format=sub2api", map[string]any{"ids": []string{job.ID}, "accounts": []any{row}}, s.token).Code
+	}
+	if got := submit(); got != 200 {
+		t.Fatalf("complete legacy selection: %d", got)
+	}
+	row["accountVersion"] = job.AccountVersion()
+	other := maps.Clone(row)
+	other["id"] = "missing-version"
+	delete(other, "accountVersion")
+	for _, pair := range [][]map[string]any{{row, other}, {other, row}} {
+		body := map[string]any{"ids": []any{pair[0]["id"], pair[1]["id"]}, "accounts": pair}
+		if got := frontendRequest(s, http.MethodPost, "/api/jobs/download-batch?format=sub2api", body, s.token); got.Code != 400 {
+			t.Errorf("partial binding reached lookup: %d", got.Code)
+		}
+	}
+	expiry := time.Now().UTC().Add(24 * time.Hour)
+	afterEdit, err := manager.SetManualExpiryContext(t.Context(), job.ID, &expiry)
+	if err != nil || afterEdit.AccountVersion() != job.AccountVersion() {
+		t.Fatal("expiry edit did not preserve operation version")
+	}
+	if got := submit(); got != 200 {
+		t.Errorf("expiry invalidated unchanged grant: %d", got)
+	}
+	manager.UpdateResult(job.ID, true, "")
+	updated, _ := manager.Get(job.ID)
+	if updated.AccountVersion() == job.AccountVersion() || !updated.AccountOperationTime().Equal(job.AccountOperationTime()) {
+		t.Fatal("fixture did not isolate version change")
+	}
+	if got := submit(); got != 409 {
+		t.Errorf("changed result with same identity and last operation: %d", got)
+	}
+	row["accountVersion"] = updated.AccountVersion()
+	if got := submit(); got != 200 {
+		t.Errorf("refreshed selection refused: %d", got)
 	}
 }

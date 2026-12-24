@@ -1332,9 +1332,15 @@ async function run() {
   const healthCheck={id:"saved-stock",operationId:"saved-earlier",remoteId:"owned-codex.json",email:"previous@example.invalid",
     state:"pending",code:"cpa_saved_health_pending",observationState:"quota_or_rate_limited",observationReason:"remote_quota_blocked",observedAt:fixedTime};
   const healthRun={...combinedRun,target:"cpa",operationId:"cpa-saved-quota",code:"automatic_attention",planned:0,dispatched:0,accepted:0,pending:1,
+    cleanupDispatched:0,cleaned:0,
     cleanupStage:{code:"cleanup_complete",planned:0,dispatched:0,cleaned:0,pending:0,remaining:0},
     replenishStage:{code:"verification_pending",planned:0,dispatched:0,accepted:0,pending:1,remaining:0},
     cleanupResults:[],results:[],receiptChecks:[healthCheck]};
+  const conflicting=await combinedHistory({...healthRun,operationId:"cpa-saved-quota-conflict",cleanupDispatched:1,cleaned:1});
+  check(conflicting.querySelector(".rf-status").textContent==="清理回执待核实" &&
+    !conflicting.querySelector(".rf-metrics").textContent.includes("已清理1 条") &&
+    conflicting.querySelector('[aria-label="清理阶段"]').textContent.includes("勿重复删除"),
+    "a previous health check concealed a conflicting cleanup total");
   const paused=await combinedHistory(healthRun);
   const phase=paused.querySelector('[aria-label="补号阶段"]');
   const checkList=parent=>parent.querySelector('[aria-label="逐条库存凭证回执核对"]');

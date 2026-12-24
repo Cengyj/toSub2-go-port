@@ -10,7 +10,12 @@ import (
 )
 
 func (child *poolPipelineChild) matches(state jobs.AutomaticChildState) bool {
-	return child.Ref == state.Ref && child.Candidate.JobID == state.JobID
+	// Older admission checkpoints may lack either field. Once observed,
+	// neither may disappear or change while polling this child.
+	prior := &child.State
+	return child.Ref == state.Ref && child.Candidate.JobID == state.JobID &&
+		(prior.OperationAt.IsZero() || prior.OperationAt.Equal(state.OperationAt)) &&
+		(prior.OAuthResultID == "" || prior.OAuthResultID == state.OAuthResultID)
 }
 
 // Only a local refusal has no Jobs receipt to reconcile.
@@ -32,7 +37,7 @@ func (child *poolPipelineChild) applyReceipt(state jobs.AutomaticChildState, err
 	}
 	if !child.matches(state) || err != nil && !(definiteRepairRefusal(err) && !state.Admitted && state.ConfirmedTerminal()) ||
 		state.Settled && !state.ConfirmedTerminal() || child.Admission == "admitted" && !state.Admitted ||
-		child.State.ConfirmedTerminal() && child.State != state {
+		child.finalReceipt() && child.State != state {
 		child.Code = "child_unconfirmed"
 		return
 	}
@@ -145,7 +150,7 @@ func (p *poolPipeline) reconcileCheckpoints(ctx context.Context, document *poolP
 		}
 		before := *child
 		read := p.deps.ChildState
-		if !child.State.ConfirmedTerminal() && p.deps.ConfirmChild != nil {
+		if !child.finalReceipt() && p.deps.ConfirmChild != nil {
 			read = p.deps.ConfirmChild
 		}
 		state, err := read(ctx, child.Ref)

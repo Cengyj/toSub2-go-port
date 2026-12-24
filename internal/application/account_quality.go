@@ -53,11 +53,15 @@ func (c *AccountQualityController) listAccounts() ([]accountquality.Account, err
 	}
 	out := make([]accountquality.Account, 0, len(subjects))
 	for _, subject := range subjects {
-		// Inventory identity includes the complete workspace-specific typed ID.
-		// Reusing an email key would merge independent grants and cooldowns.
-		out = append(out, accountquality.Account{ID: subject.ID, Key: subject.Key, Revision: subject.Revision, CanCheck: subject.CanQuery, Reason: subject.Reason})
+		out = append(out, qualitySubject(subject))
 	}
 	return out, nil
+}
+
+func qualitySubject(subject ObservationSubject) accountquality.Account {
+	// Preserve the workspace-specific typed ID for credential cooldowns.
+	return accountquality.Account{ID: subject.ID, Key: subject.Key, AccountVersion: subject.AccountVersion,
+		Revision: subject.Revision, CanCheck: subject.CanQuery, Reason: subject.Reason}
 }
 
 func (c *AccountQualityController) retainedIDs() ([]string, error) {
@@ -69,7 +73,7 @@ func (c *AccountQualityController) lookupAccount(id string) (accountquality.Acco
 	if err != nil || !exists {
 		return accountquality.Account{}, exists, err
 	}
-	return accountquality.Account{ID: subject.ID, Key: subject.Key, Revision: subject.Revision, CanCheck: subject.CanQuery, Reason: subject.Reason}, true, nil
+	return qualitySubject(subject), true, nil
 }
 
 // SetInventoryProvider installs the inventory lookup before the controller is
@@ -122,21 +126,18 @@ func (c *AccountQualityController) acquire(ctx context.Context, id string) (*acc
 		g.Release()
 		return nil, err
 	}
-	return &accountquality.Lease{Context: g.Context(), Identity: c.qualityIdentity(g), AuthorizationRevision: g.AuthorizationRevision, Validate: g.Validate, Release: func() { closeTransport(); g.Release() }, Probe: run}, nil
+	return &accountquality.Lease{Context: g.Context(), Identity: c.qualityIdentity(g), AccountVersion: g.AccountVersion, AuthorizationRevision: g.AuthorizationRevision, Validate: g.Validate, Release: func() { closeTransport(); g.Release() }, Probe: run}, nil
 }
 
 func (c *AccountQualityController) validateSubjectGrant(id, revision string, grant *AccountInsightGrant) error {
 	if err := grant.Validate(); err != nil {
 		return err
 	}
-	if _, credential := ParseCredentialSubject(id); !credential {
-		return nil
-	}
 	current, exists, err := c.subjects.Lookup(id)
 	if err != nil {
 		return accountquality.ErrAccountsUnavailable
 	}
-	if !exists || !current.CanQuery || current.Revision != revision || grant.AuthorizationRevision != revision {
+	if !exists || !current.CanQuery || current.AccountVersion != grant.AccountVersion || current.Revision != revision || grant.AuthorizationRevision != revision {
 		return accountquality.ErrSuperseded
 	}
 	return nil

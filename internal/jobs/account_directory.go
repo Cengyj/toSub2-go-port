@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"time"
 
 	"tosub2-go-port/internal/authmaterial"
 )
@@ -33,9 +34,23 @@ func safeAccountID(id string) bool {
 }
 
 type accountDirectory struct {
-	id, email  string
-	info       os.FileInfo
-	identified bool
+	// Only scalar record identity follows a discovered history into the
+	// purge tombstone. Never retain the directory's decoded private data.
+	createdAt     time.Time
+	archiveOrigin *time.Time
+	id, email     string
+	info          os.FileInfo
+	identified    bool
+	marker        string
+	otherFiles    bool
+	// A retained directory without owner metadata can instead be tied to
+	// its archived log or legacy purge marker. Recheck after external hooks.
+	verify        func() error
+	verifyArchive func() error
+}
+
+func (d accountDirectory) history() *Job {
+	return &Job{ID: d.id, Email: d.email, CreatedAt: d.createdAt, logArchiveOrigin: d.archiveOrigin}
 }
 
 // Probe the already published aggregate instead of writing a test file or
@@ -194,6 +209,7 @@ func (m *Manager) inspectDirectoryRecord(id, email string) (accountDirectory, er
 			return dir, ErrTrashConflict
 		}
 		dir.identified = true
+		dir.createdAt, dir.archiveOrigin = owners[0].CreatedAt, owners[0].logArchiveOrigin
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return dir, TrashCleanupFailure(ErrTrashInspection, err)
 	}
@@ -203,6 +219,15 @@ func (m *Manager) inspectDirectoryRecord(id, email string) (accountDirectory, er
 // A whole-directory action must account for all discoverable owners, even
 // when there is no per-job metadata. Logs alone are valid retained history.
 func (m *Manager) inspectAccountDirectory(id, email string, removing bool) (accountDirectory, error) {
+	dir, err := m.inspectRetainedDirectory(id, email, removing)
+	if err == nil && dir.marker != "" {
+		err = ErrTrashConflict
+	}
+	return dir, err
+}
+
+// Only a retained group can validate and use its own private purge marker.
+func (m *Manager) inspectRetainedDirectory(id, email string, removing bool) (accountDirectory, error) {
 	dir, err := m.inspectDirectoryRecord(id, email)
 	if err != nil || dir.info == nil {
 		return dir, err
@@ -269,38 +294,60 @@ func issuedResultCandidate(name string) bool {
 // Fixed legacy files and all operation results share the same enumeration.
 // Readdirnames bounds scratch space without opening logs or their contents.
 func (refs *issuedResultIndex) walkAccountArtifacts(ctx context.Context, dir string, visit func(string) error) error {
+	return refs.walkAccountDirectory(ctx, dir, nil, visit)
+}
+
+func (refs *issuedResultIndex) walkAccountDirectory(ctx context.Context, dir string, owner *accountDirectory, visit func(string) error) error {
 	for _, name := range []string{"sub2api-import-oauth.json", "sub2api-data.json", "oauth-grant.json", "totp-setup-result.json"} {
 		if err := visit(name); err != nil {
 			return err
 		}
 	}
+	var historical map[string]bool
+	return walkDirectoryNames(ctx, dir, func(name string) error {
+		if owner != nil {
+			switch {
+			case name == "operation-logs":
+			case strings.HasPrefix(name, ".purge-"):
+				if owner.marker != "" {
+					return ErrTrashConflict
+				}
+				owner.marker = name
+			default:
+				owner.otherFiles = true
+			}
+		}
+		if !issuedResultCandidate(name) {
+			return nil
+		}
+		if !issuedResultName.MatchString(name) {
+			if historical == nil {
+				var lookupErr error
+				historical, lookupErr = refs.historicalNames(ctx, dir)
+				if lookupErr != nil {
+					return lookupErr
+				}
+			}
+			if !historical[name] {
+				return nil
+			}
+		}
+		return visit(name)
+	})
+}
+
+func walkDirectoryNames(ctx context.Context, dir string, visit func(string) error) error {
 	f, err := os.Open(dir)
 	if err != nil {
 		return TrashCleanupFailure(ErrTrashInspection, err)
 	}
 	defer f.Close()
-	var historical map[string]bool
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		names, err := f.Readdirnames(64)
 		for _, name := range names {
-			if !issuedResultCandidate(name) {
-				continue
-			}
-			if !issuedResultName.MatchString(name) {
-				if historical == nil {
-					var lookupErr error
-					historical, lookupErr = refs.historicalNames(ctx, dir)
-					if lookupErr != nil {
-						return lookupErr
-					}
-				}
-				if !historical[name] {
-					continue
-				}
-			}
 			if err := visit(name); err != nil {
 				return err
 			}
@@ -314,6 +361,21 @@ func (refs *issuedResultIndex) walkAccountArtifacts(ctx context.Context, dir str
 	}
 }
 
+// An active directory cannot have a pending purge. Check only names here:
+// keeping a soft-deleted history does not grant permission to erase its files.
+func (m *Manager) checkNoPurgeMarker(ctx context.Context, id string) error {
+	info, err := m.accountDirectoryInfo(id)
+	if err != nil || info == nil {
+		return err
+	}
+	return walkDirectoryNames(ctx, m.store.Path(id), func(name string) error {
+		if strings.HasPrefix(name, ".purge-") {
+			return ErrTrashConflict
+		}
+		return nil
+	})
+}
+
 func (d *accountDirectory) checkArtifacts(dir string, removing bool) error {
 	key := emailKey(d.email)
 	visit := func(owner string, primary bool, _ *outputAccountIdentity) error {
@@ -324,7 +386,7 @@ func (d *accountDirectory) checkArtifacts(dir string, removing bool) error {
 		return nil
 	}
 	var refs issuedResultIndex
-	return refs.walkAccountArtifacts(context.Background(), dir, func(name string) error {
+	return refs.walkAccountDirectory(context.Background(), dir, d, func(name string) error {
 		raw, err := readRegularJSON(filepath.Join(dir, name))
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
@@ -382,20 +444,52 @@ func (m *Manager) checkSubmissionDirectoryLocked(spec Spec) error {
 	if other := m.jobs[id]; other != nil && emailKey(other.Email) != emailKey(email) || m.accountAliasLocked(id) {
 		return errors.New("invalid job id")
 	}
+	var dir accountDirectory
 	var err error
 	if spec.ImportOnly {
-		_, err = m.inspectAccountDirectory(id, email, false)
+		dir, err = m.inspectAccountDirectory(id, email, false)
 	} else {
-		_, err = m.inspectDirectoryRecord(id, email)
+		dir, err = m.inspectDirectoryRecord(id, email)
+		if err == nil && dir.info != nil {
+			err = m.checkNoPurgeMarker(m.rootCtx, id)
+		}
 	}
 	if err != nil {
 		return errors.New("invalid job id")
 	}
+	if dir.info != nil {
+		// A fresh record has no claim to any previously bound archive,
+		// including one with the same email or a legacy zero creation time.
+		archive, err := m.inspectLogArchive(&Job{ID: id, Email: email})
+		if err != nil || archive.bound {
+			return errors.New("invalid job id")
+		}
+	}
 	return nil
 }
 
+func (dir accountDirectory) pathReplaced(info os.FileInfo) bool {
+	return info != nil && (dir.info == nil || !os.SameFile(info, dir.info))
+}
+
 func (dir accountDirectory) replacedBy(current accountDirectory) bool {
-	return current.info != nil && (dir.info == nil || !os.SameFile(current.info, dir.info) || dir.identified && !current.identified)
+	return dir.pathReplaced(current.info) || current.info != nil && (dir.marker != current.marker ||
+		!current.identified && (dir.identified || dir.verify != nil && current.otherFiles))
+}
+
+func (dir accountDirectory) recheck(current accountDirectory) error {
+	if dir.replacedBy(current) {
+		return ErrTrashConflict
+	}
+	if current.info != nil && dir.verifyArchive != nil {
+		if err := dir.verifyArchive(); err != nil {
+			return err
+		}
+	}
+	if current.info != nil && dir.verify != nil {
+		return dir.verify()
+	}
+	return nil
 }
 
 // Recheck the whole group after external cleanup and before deleting its
@@ -407,12 +501,12 @@ func (m *Manager) removeAccountDirectories(ctx context.Context, dirs []accountDi
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		current, err := m.inspectAccountDirectory(dir.id, dir.email, true)
+		current, err := m.inspectRetainedDirectory(dir.id, dir.email, true)
 		if err != nil {
 			return err
 		}
-		if dir.replacedBy(current) {
-			return ErrTrashConflict
+		if err := dir.recheck(current); err != nil {
+			return err
 		}
 	}
 	for _, dir := range dirs {
@@ -426,8 +520,13 @@ func (m *Manager) removeAccountDirectories(ctx context.Context, dirs []accountDi
 		if current == nil {
 			continue
 		}
-		if dir.info == nil || !os.SameFile(current, dir.info) {
+		if dir.pathReplaced(current) {
 			return ErrTrashConflict
+		}
+		if dir.verifyArchive != nil {
+			if err := dir.verifyArchive(); err != nil {
+				return err
+			}
 		}
 		if err := os.RemoveAll(filepath.Join(m.store.Root, dir.id)); err != nil {
 			return TrashCleanupFailure(ErrTrashDirectoryCleanup, err)

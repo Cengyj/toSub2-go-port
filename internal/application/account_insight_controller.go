@@ -49,7 +49,7 @@ func (c *AccountInsightController) accounts() []accountinsight.Account {
 
 func insightSubject(subject ObservationSubject) accountinsight.Account {
 	return accountinsight.Account{ID: subject.ID, AuthorizationMethod: subject.AuthorizationMethod,
-		Revision: subject.Revision, CanQuery: subject.CanQuery, Reason: subject.Reason}
+		AccountVersion: subject.AccountVersion, Revision: subject.Revision, CanQuery: subject.CanQuery, Reason: subject.Reason}
 }
 
 func (c *AccountInsightController) listAccounts() ([]accountinsight.Account, error) {
@@ -73,7 +73,7 @@ func (c *AccountInsightController) acquire(ctx context.Context, id string) (*acc
 	if err != nil {
 		return nil, err
 	}
-	return &accountinsight.Lease{Context: g.Context(), Identity: g.IdentityKey, AuthorizationRevision: g.AuthorizationRevision, Validate: g.Validate, Release: release, Query: func(ctx context.Context, opts protocol.InsightsOptions) protocol.InsightResult {
+	return &accountinsight.Lease{Context: g.Context(), Identity: g.IdentityKey, AccountVersion: g.AccountVersion, AuthorizationRevision: g.AuthorizationRevision, Validate: g.Validate, Release: release, Query: func(ctx context.Context, opts protocol.InsightsOptions) protocol.InsightResult {
 		if ctx.Err() != nil || g.Validate() != nil {
 			return protocol.InsightResult{Errors: []protocol.InsightError{{Component: "query", Code: "query_superseded", Message: "账号或授权已改变，本次未发起查询"}}}
 		}
@@ -132,6 +132,27 @@ func completeInsightRequestObservations(ctx context.Context, validate func() err
 		// Display persistence never changes the query outcome or starts a retry.
 		_ = recorder.Complete(observations...)
 	}
+}
+
+// A plan refresh does not go through the scheduled query runner. Bind its
+// preflight account and grant to the reservation before issuing any request.
+func (c *AccountInsightController) AcquireAccountSubscription(ctx context.Context, selected *jobs.Job) (*AccountInsightGrant, *protocol.InsightsClient, func(), error) {
+	if selected == nil || !c.manager.MatchesAccountOperation(selected) {
+		return nil, nil, nil, jobs.ErrAccountQuerySuperseded
+	}
+	subject, ok, err := c.subjects.Lookup(selected.ID)
+	if err != nil || !ok || subject.AccountVersion != selected.AccountVersion() {
+		return nil, nil, nil, jobs.ErrAccountQuerySuperseded
+	}
+	g, client, release, err := c.AcquireSavedQuery(ctx, selected.ID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if g.AccountVersion != subject.AccountVersion || g.AuthorizationRevision != subject.Revision || !c.manager.MatchesAccountOperation(selected) {
+		release()
+		return nil, nil, nil, jobs.ErrAccountQuerySuperseded
+	}
+	return g, client, release, nil
 }
 
 // Both scheduled observations and an explicit plan refresh use the same

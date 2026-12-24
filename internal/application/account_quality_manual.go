@@ -17,6 +17,7 @@ import (
 // from the scored quality snapshots used by the authorization upload gate.
 type ManualProbeRecord struct {
 	ID                    string     `json:"id"`
+	AccountVersion        string     `json:"accountVersion,omitempty"`
 	AuthorizationRevision string     `json:"authorizationRevision,omitempty"`
 	Stale                 bool       `json:"stale,omitempty"`
 	RequestID             string     `json:"requestId,omitempty"`
@@ -123,20 +124,26 @@ func (c *AccountQualityController) ManualProbe(id string) ManualProbeRecord {
 // distinct from an absent subject, and cannot promote an older drawing into
 // the current authorization generation.
 func (c *AccountQualityController) ManualProbeChecked(id string) (ManualProbeRecord, error) {
-	return c.manualProbeChecked(id, "", "")
+	return c.manualProbeChecked(id, "", "", "")
 }
 
 func (c *AccountQualityController) ManualProbeWithAuthorization(id, requestID, authorizationRevision string) (ManualProbeRecord, error) {
-	if !ValidObservationSubject(id) || requestID != "" && !validManualRequestID(requestID) {
-		return ManualProbeRecord{}, &modelprobe.Error{Code: "invalid_options"}
-	}
-	if _, credential := ParseCredentialSubject(id); credential && authorizationRevision == "" {
-		return ManualProbeRecord{}, accountquality.ErrSuperseded
-	}
-	return c.manualProbeChecked(id, requestID, authorizationRevision)
+	return c.ManualProbeForSelection(id, requestID, "", authorizationRevision)
 }
 
-func (c *AccountQualityController) manualProbeChecked(id, requestID, authorizationRevision string) (ManualProbeRecord, error) {
+// A current read may establish the first known authorization for a directory
+// row. Exact receipts remain bound to their original request and grant.
+func (c *AccountQualityController) ManualProbeForSelection(id, requestID, accountVersion, authorizationRevision string) (ManualProbeRecord, error) {
+	if !ValidObservationSubject(id) || requestID != "" && (!validManualRequestID(requestID) || accountVersion != "") {
+		return ManualProbeRecord{}, &modelprobe.Error{Code: "invalid_options"}
+	}
+	if _, credential := ParseCredentialSubject(id); credential && (authorizationRevision == "" || accountVersion != "") {
+		return ManualProbeRecord{}, accountquality.ErrSuperseded
+	}
+	return c.manualProbeChecked(id, requestID, accountVersion, authorizationRevision)
+}
+
+func (c *AccountQualityController) manualProbeChecked(id, requestID, accountVersion, authorizationRevision string) (ManualProbeRecord, error) {
 	subject, exists, err := c.subjects.Lookup(id)
 	m := c.manual
 	m.mu.Lock()
@@ -144,9 +151,11 @@ func (c *AccountQualityController) manualProbeChecked(id, requestID, authorizati
 	attempt := m.records[id]
 	if requestID != "" {
 		attempt = m.seen[id+"|"+requestID]
-	}
-	if attempt != nil && authorizationRevision != "" && authorizationRevision != attempt.accountRevision {
-		return staleManualRecord(manualVisibleRecord(attempt)), accountquality.ErrSuperseded
+		// An exact receipt belongs to its original revision, even after a
+		// later operation replaces the directory's current authorization.
+		if attempt != nil && authorizationRevision != "" && authorizationRevision != attempt.accountRevision {
+			return staleManualRecord(manualVisibleRecord(attempt)), accountquality.ErrSuperseded
+		}
 	}
 	if err != nil {
 		record := ManualProbeRecord{ID: id, Task: modelprobe.PelicanTask, State: "idle", Stale: true}
@@ -155,19 +164,32 @@ func (c *AccountQualityController) manualProbeChecked(id, requestID, authorizati
 		}
 		return record, accountquality.ErrAccountsUnavailable
 	}
-	if exists {
-		if attempt != nil {
-			if attempt.accountRevision != subject.Revision || !subject.CanQuery {
-				return staleManualRecord(manualVisibleRecord(attempt)), nil
-			}
-			return manualVisibleRecord(attempt), nil
-		}
-		if authorizationRevision != "" && authorizationRevision != subject.Revision {
-			return ManualProbeRecord{ID: id, AuthorizationRevision: authorizationRevision, Task: modelprobe.PelicanTask, State: "idle", Stale: true}, accountquality.ErrSuperseded
-		}
-		return ManualProbeRecord{ID: id, AuthorizationRevision: subject.Revision, Task: modelprobe.PelicanTask, State: "idle"}, nil
+	// An ordinary versioned read is about the current subject. Never use
+	// the last attempt as its version authority or adopt an unrelated receipt.
+	if accountVersion != "" && (!exists || accountVersion != subject.AccountVersion) ||
+		authorizationRevision != "" && (requestID == "" || attempt == nil) && (!exists || authorizationRevision != subject.Revision) {
+		return ManualProbeRecord{ID: id, AuthorizationRevision: authorizationRevision, Task: modelprobe.PelicanTask, State: "idle", Stale: true}, accountquality.ErrSuperseded
 	}
-	if _, credential := ParseCredentialSubject(id); credential && attempt != nil {
+	if exists {
+		idle := ManualProbeRecord{ID: id, AccountVersion: subject.AccountVersion, AuthorizationRevision: subject.Revision, Task: modelprobe.PelicanTask, State: "idle"}
+		if attempt == nil {
+			return idle, nil
+		}
+		same := attempt.accountRevision == subject.Revision && attempt.record.AccountVersion == subject.AccountVersion
+		if requestID == "" && (accountVersion != "" || authorizationRevision != "") && !same {
+			if attempt.cancel != nil || attempt.record.State == "running" {
+				return ManualProbeRecord{}, accountquality.ErrBusy
+			}
+			// Cooldown is scoped to the subject ID, unlike the drawing.
+			idle.NextAllowedAt = attempt.record.NextAllowedAt
+			return idle, nil
+		}
+		if !same || !subject.CanQuery {
+			return staleManualRecord(manualVisibleRecord(attempt)), nil
+		}
+		return manualVisibleRecord(attempt), nil
+	}
+	if _, credential := ParseCredentialSubject(id); (credential || requestID != "") && attempt != nil {
 		return staleManualRecord(manualVisibleRecord(attempt)), nil
 	}
 	return ManualProbeRecord{ID: id, Task: modelprobe.PelicanTask, State: "idle"}, nil
@@ -202,6 +224,24 @@ func (c *AccountQualityController) StartManualProbeWithOptions(ctx context.Conte
 }
 
 func (c *AccountQualityController) StartManualProbeWithAuthorization(ctx context.Context, id, requestID, task string, selected *accountquality.RunOptions, authorizationRevision string) (ManualProbeRecord, error) {
+	return c.StartManualProbeForSelection(ctx, id, requestID, task, selected, "", authorizationRevision)
+}
+
+// A directory row or its grant can change while waiting for ownership.
+// Compare both before opening a transport or recording any request.
+func (c *AccountQualityController) acquireManualProbeGrant(ctx context.Context, subject ObservationSubject) (*AccountInsightGrant, error) {
+	grant, err := c.subjects.Acquire(ctx, subject.ID)
+	if err != nil {
+		return nil, qualityGrantError(err)
+	}
+	if grant.AccountVersion != subject.AccountVersion || grant.AuthorizationRevision != subject.Revision {
+		grant.Release()
+		return nil, accountquality.ErrSuperseded
+	}
+	return grant, nil
+}
+
+func (c *AccountQualityController) StartManualProbeForSelection(ctx context.Context, id, requestID, task string, selected *accountquality.RunOptions, accountVersion, authorizationRevision string) (ManualProbeRecord, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -246,15 +286,16 @@ func (c *AccountQualityController) StartManualProbeWithAuthorization(ctx context
 		return ManualProbeRecord{}, &modelprobe.Error{Code: "authorization_unavailable"}
 	}
 	_, credential := ParseCredentialSubject(id)
-	if credential && authorizationRevision == "" || authorizationRevision != "" && authorizationRevision != subject.Revision {
+	if (credential || accountVersion != "") && authorizationRevision == "" || authorizationRevision != "" && authorizationRevision != subject.Revision ||
+		accountVersion != "" && accountVersion != subject.AccountVersion {
 		return ManualProbeRecord{}, accountquality.ErrSuperseded
 	}
 	if prior := m.seen[key]; prior != nil {
 		if prior.selection != selection {
 			return ManualProbeRecord{}, accountquality.ErrConflict
 		}
-		if prior.accountRevision != subject.Revision {
-			return staleManualRecord(prior.record), accountquality.ErrSuperseded
+		if prior.accountRevision != subject.Revision || prior.record.AccountVersion != subject.AccountVersion {
+			return staleManualRecord(manualVisibleRecord(prior)), accountquality.ErrSuperseded
 		}
 		if !subject.CanQuery {
 			return staleManualRecord(manualVisibleRecord(prior)), nil
@@ -277,13 +318,9 @@ func (c *AccountQualityController) StartManualProbeWithAuthorization(ctx context
 		return ManualProbeRecord{}, &modelprobe.Error{Code: "authorization_unavailable"}
 	}
 	accountRevision := subject.Revision
-	grant, err := c.subjects.Acquire(m.ctx, id)
+	grant, err := c.acquireManualProbeGrant(m.ctx, subject)
 	if err != nil {
-		return ManualProbeRecord{}, qualityGrantError(err)
-	}
-	if grant.AuthorizationRevision != "" && grant.AuthorizationRevision != accountRevision {
-		grant.Release()
-		return ManualProbeRecord{}, accountquality.ErrSuperseded
+		return ManualProbeRecord{}, err
 	}
 	recorder := beginGrantRequest(grant, "pelican")
 	client, closeTransport, err := c.newProbeClient(grant)
@@ -295,7 +332,11 @@ func (c *AccountQualityController) StartManualProbeWithAuthorization(ctx context
 	runCtx, cancel := context.WithCancel(m.ctx)
 	stopGrant := context.AfterFunc(grant.Context(), cancel)
 	now := time.Now().UTC()
-	attempt := &manualProbeAttempt{record: ManualProbeRecord{ID: id, AuthorizationRevision: accountRevision, RequestID: requestID, Task: task, State: "running", Model: settings.Model, ReasoningEffort: settings.ReasoningEffort, StartedAt: &now}, cancel: cancel, selection: selection, accountRevision: accountRevision}
+	attempt := &manualProbeAttempt{
+		record: ManualProbeRecord{ID: id, AccountVersion: subject.AccountVersion, AuthorizationRevision: accountRevision,
+			RequestID: requestID, Task: task, State: "running", Model: settings.Model, ReasoningEffort: settings.ReasoningEffort, StartedAt: &now},
+		cancel: cancel, selection: selection, accountRevision: accountRevision,
+	}
 	if previous := m.records[id]; previous != nil && (previous.record.HTML != "" || previous.record.SVG != "") {
 		previous.record.HTML, previous.record.SVG = "", ""
 		previous.record.State, previous.record.ErrorCode, previous.record.Message = "failed", "result_replaced", "画面已被后一次手动检测替代；本请求未重复调用模型。"
@@ -441,6 +482,10 @@ func (c *AccountQualityController) CancelManualProbeWithAuthorization(ctx contex
 		if err != nil || !exists || !current.CanQuery || current.Revision != attempt.accountRevision {
 			return staleManualRecord(manualVisibleRecord(attempt)), nil
 		}
+	} else if current, exists := c.manager.QueryAccount(id); !exists || current.AccountVersion() != attempt.record.AccountVersion {
+		// The original request stays cancellable even after ID reuse. This
+		// in-memory projection needs no filesystem or authorization reads.
+		return staleManualRecord(manualVisibleRecord(attempt)), nil
 	}
 	return manualVisibleRecord(attempt), nil
 }

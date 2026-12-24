@@ -29,6 +29,11 @@ const page=find(render(),"ConfigurationPage");
 assert(page.props.dirty&&!page.props.saving,"newer unsaved input lost its navigation protection");
 assert(draftSection==="mail"?!page.props.mail.headersText.includes("later-edit"):page.props.sub2api.baseUrl==="https://synthetic.invalid","unsaved edits were advertised as active configuration");
 assert(requests.length===1,"preserving later input automatically resubmitted configuration");
+if(draftSection==="sub2api"){
+ dialog.props.saveSub2ApiSettings({preventDefault(){}});
+ assert(!draft.adminApiKey&&dialog.props.sub2apiKeyNotice&&requests.length===1,"late success rebound the original key to a newer address");
+ dialog.props.setSub2apiSettingsDraft(d=>({...d,adminApiKey:"`+rotatedScopedKey+`"}));dialog=find(render(),dialogType);
+}
 (draftSection==="mail"?dialog.props.saveMailRequestSettings:dialog.props.saveSub2ApiSettings)({preventDefault(){}});
 assert(requests.length===2,"preserved draft could not be explicitly saved");
 const submitted=JSON.parse(requests[1].options.body).config;
@@ -56,6 +61,7 @@ function renderSettings(){const tree=render();for(const run of settingsEffects.s
 find(renderSettings(),"ConfigurationPage").props.onSectionChange("sub2api");
 var dialog=find(renderSettings(),"Sub2ApiSettingsDialog"), originalDraft={...dialog.props.sub2apiSettingsDraft};
 dialog.props.setSub2apiSettingsDraft(current=>({...current,baseUrl:"https://submitted-change.invalid"}));
+dialog.props.setSub2apiSettingsDraft(current=>({...current,adminApiKey:"`+rotatedScopedKey+`"}));
 dialog=find(renderSettings(),"Sub2ApiSettingsDialog");dialog.props.saveSub2ApiSettings({preventDefault(){}});
 dialog.props.setSub2apiSettingsDraft(originalDraft);
 requests[0].resolve({ok:true,status:200,json:async()=>({configured:true})});

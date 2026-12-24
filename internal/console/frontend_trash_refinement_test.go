@@ -168,7 +168,7 @@ assert(verificationReads===1&&settingsSaves.length===0&&mutations.length===0,"re
 }
 
 func TestFrontendTrashRefinementSettingsRechecksOperationsAfterConfirmation(t *testing.T) {
-	for _, flag := range []string{"verificationRequired", "actionBusy"} {
+	for _, flag := range []string{"verificationRequired", "actionBusy", "settingsReadFailed"} {
 		t.Run(flag, func(t *testing.T) {
 			vm := frontendInsightsVM(t, "components/account-trash.jsx")
 			frontendPollingRun(t, vm, frontendTrashRefinementHarness)
@@ -245,6 +245,23 @@ findButton(tree,"清除筛选").props.onClick();tree=renderRefinementPage();
 assert(refinementRows(tree).length===20&&refinementAria(tree,"筛选回收状态").props.value==="all"&&refinementAria(tree,"搜索回收账号或记录 ID").props.value==="","clear filters did not restore first-page scope");
 assert(mutations.length===0,"filter or selection initiated a mutation");unmount();
 `)
+}
+
+func TestFrontendTrashPolicyReadFailureKeepsListAndDefersDeadlines(t *testing.T) {
+	vm := frontendInsightsVM(t, "components/trash-records.jsx")
+	frontendPollingRun(t, vm, frontendTrashRefinementHarness)
+	frontendPollingRun(t, vm, `
+pageTrash.entries=[refinementEntry(1,{expiresAt:"2030-01-02T00:00:00Z"})];
+pageTrash.settings.retentionDays=12;
+pageTrash.settingsReadFailed=true;
+var tree=renderRefinementPage(),row=refinementRows(tree)[0];
+assert(content(row).includes("清理时间待核实")&&content(tree).includes("保留策略待核实"),"old automatic deadline still presented as current");
+findButton(row,"详情与日志").props.onClick({currentTarget:{isConnected:true}});
+tree=renderRefinementPage();
+assert(refinementComponent(tree,"AccountTrashDetails").props.uncertain,"detail did not share the deadline warning");
+pageTrash.settingsReadFailed=false;tree=renderRefinementPage();
+assert(!refinementComponent(tree,"AccountTrashDetails").props.uncertain&&!content(refinementRows(tree)[0]).includes("清理时间待核实"),"successful read did not release presentation");
+assert(!mutations.length&&!requests.length,"deadline refresh initiated account work");unmount();`)
 }
 
 func TestFrontendTrashRefinementDetailsAreIndependentAndKeepMissingIdentityVisible(t *testing.T) {

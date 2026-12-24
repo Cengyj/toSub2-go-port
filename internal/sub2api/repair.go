@@ -524,17 +524,51 @@ func (c *Client) RepairAccountCredentials(ctx context.Context, expected RepairAc
 	if readErr != nil || finishErr != nil {
 		return &UploadRecoveryError{stage: "verify", cause: errors.Join(readErr, finishErr)}
 	}
-	if !repairReceiptMatches(row, current, fields) || row["status"] != "active" ||
-		stringValue(row["error_message"]) != "" || TemporaryOAuth401(row, time.Now()) {
+	saved, ok := recoveredRepairAccount(row, current, fields)
+	if !ok {
 		return &UploadRecoveryError{stage: "verify"}
+	}
+	on, known := row["schedulable"].(bool)
+	if !known {
+		return &UploadRecoveryError{stage: "schedule_verify"}
+	}
+	if on {
+		return nil
+	}
+	// The grant is already committed. Revalidate ownership and policy under
+	// the same target lock, without starting a second grant transfer or probe.
+	if guard != nil {
+		if err := guard(saved); err != nil {
+			return &UploadRecoveryError{stage: "schedule_blocked"}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return &UploadRecoveryError{stage: "schedule_blocked", cause: err}
+	}
+	// Only the fresh detail can confirm the switch. Even a lost POST
+	// response can be reconciled this way without replaying either write.
+	err = c.request(ctx, http.MethodPost, "api/v1/admin/accounts/"+id+"/schedulable", map[string]bool{"schedulable": true}, nil)
+	if err != nil && !IsMutationOutcomeUnknown(err) {
+		return &UploadRecoveryError{stage: "schedule_refused", cause: err}
+	}
+	row, readErr = c.openAIOAuthDetail(ctx, id)
+	if _, ok := recoveredRepairAccount(row, current, fields); readErr != nil || !ok || row["schedulable"] != true {
+		return &UploadRecoveryError{stage: "schedule_verify", cause: errors.Join(err, readErr)}
 	}
 	return nil
 }
 
-func repairReceiptMatches(row map[string]any, current RepairAccount, fields map[string]any) bool {
+func recoveredRepairAccount(row map[string]any, current RepairAccount, fields map[string]any) (RepairAccount, bool) {
+	if row["status"] != "active" || stringValue(row["error_message"]) != "" || TemporaryOAuth401(row, time.Now()) {
+		return RepairAccount{}, false
+	}
+	return matchRepairReceipt(row, current, fields)
+}
+
+func matchRepairReceipt(row map[string]any, current RepairAccount, fields map[string]any) (RepairAccount, bool) {
 	saved, err := InspectRepairAccount(row)
 	if err != nil || saved.ID != current.ID || saved.Identity != current.Identity || !slices.Equal(saved.GroupIDs, current.GroupIDs) {
-		return false
+		return RepairAccount{}, false
 	}
 	creds, _ := row["credentials"].(map[string]any)
 	for _, key := range repairTokenFields {
@@ -544,10 +578,10 @@ func repairReceiptMatches(row map[string]any, current RepairAccount, fields map[
 		}
 		got, ok := creds[key].(string)
 		if !ok || got != want && !repairTokenMasked(got) {
-			return false
+			return RepairAccount{}, false
 		}
 	}
-	return true
+	return saved, true
 }
 
 func (c *Client) applyRepair(ctx context.Context, id string, fields map[string]any, current RepairAccount) error {
@@ -560,7 +594,7 @@ func (c *Client) applyRepair(ctx context.Context, id string, fields map[string]a
 		return classifyMutationError(err)
 	}
 	row, ok := ScopedAccountData(raw, id)
-	if !ok || !repairReceiptMatches(row, current, fields) {
+	if _, matches := matchRepairReceipt(row, current, fields); !ok || !matches {
 		return ErrMutationOutcomeUnknown
 	}
 	return nil

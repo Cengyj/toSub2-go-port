@@ -21,6 +21,9 @@ type ProjectUpload struct {
 	UserID    string `json:"userId"`
 	AccountID string `json:"accountId"`
 	RemoteID  string `json:"remoteId,omitempty"`
+	// Empty on older records and on a marker issued before admission.
+	// This field can veto replenishment, never authorize cleanup.
+	Delivery string `json:"delivery,omitempty"`
 }
 
 const projectUploadPrefix = "tosub2-upload-v1-"
@@ -100,22 +103,88 @@ func (r *Repository) projectUploadMarker(ctx context.Context, target, instance s
 
 func (p ProjectUpload) matches(targetKey, key string) bool {
 	return p.Schema == 1 && p.TargetKey == targetKey && p.Email != "" && p.UserID != "" && p.AccountID != "" &&
+		(p.Delivery == "" || p.Delivery == "pending" || p.Delivery == "saved") &&
 		ValidProjectMarker(p.Marker) && key == projectUploadKey(p.Email, p.UserID, p.AccountID, p.RemoteID)
 }
 
-func (r *Repository) ProjectUploads(ctx context.Context, target, instance string) ([]ProjectUpload, error) {
-	dir, key, err := r.projectUploadDir(target, instance)
+// StartProjectUpload adds destination-specific evidence to the existing
+// token and identity intent. The caller has already issued the project
+// marker. The alias lease spans both journals and the single remote write.
+func (r *Repository) StartProjectUpload(ctx context.Context, target, instance string, account map[string]any, remoteID string) (func(LegacyUploadOutcome) error, error) {
+	if r == nil {
+		return r.StartLegacyUpload(ctx, account)
+	}
+	c, _ := legacyUploadCandidate(account)
+	if c == nil || c.item.UserID == "" {
+		return r.StartLegacyUpload(ctx, account)
+	}
+	dir, targetKey, err := r.projectUploadDir(target, instance)
 	if err != nil {
 		return nil, err
 	}
+	key := projectUploadKey(c.item.Email, c.item.UserID, c.item.Workspace, remoteID)
+	release, err := r.lock("project-upload/" + targetKey + "/" + key)
+	if err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, key+".json")
+	var proof ProjectUpload
+	if _, err = r.readRecord(ctx, path, &proof); err != nil || !proof.matches(targetKey, key) {
+		_ = release()
+		return nil, ErrUnavailable
+	}
+	finish, err := r.StartLegacyUpload(ctx, account)
+	if err != nil {
+		_ = release()
+		return nil, err
+	}
+	previous := proof.Delivery
+	proof.Delivery = "pending"
+	if err = r.writeRecord(ctx, path, proof); err != nil {
+		defer release()
+		// No request was sent. Restore even an uncertain replacement.
+		if errors.Is(err, ErrUncertain) {
+			proof.Delivery = previous
+			err = errors.Join(err, r.writeRecord(context.WithoutCancel(ctx), path, proof))
+		}
+		return nil, errors.Join(err, finish(LegacyUploadRejected))
+	}
+	return func(outcome LegacyUploadOutcome) error {
+		defer release()
+		switch outcome {
+		case LegacyUploadSaved:
+			proof.Delivery = "saved"
+		case LegacyUploadRejected:
+			proof.Delivery = previous
+		default:
+			return finish(LegacyUploadUnknown)
+		}
+		// A failed receipt leaves the pending fence. Never reinterpret a
+		// confirmed network result as an unattempted transfer.
+		saveErr := r.writeRecord(context.WithoutCancel(ctx), path, proof)
+		return errors.Join(saveErr, finish(outcome))
+	}, nil
+}
+
+func (r *Repository) ProjectUploads(ctx context.Context, target, instance string) ([]ProjectUpload, error) {
 	var proofs []ProjectUpload
-	err = r.visitProjectUploads(ctx, dir, key, func(p ProjectUpload) {
+	err := r.VisitProjectUploads(ctx, target, instance, func(p ProjectUpload) {
 		proofs = append(proofs, p)
 	})
 	if err != nil {
 		return nil, err
 	}
 	return proofs, nil
+}
+
+// VisitProjectUploads streams a single target's local evidence without
+// retaining a second copy of the complete journal during replenishment.
+func (r *Repository) VisitProjectUploads(ctx context.Context, target, instance string, visit func(ProjectUpload)) error {
+	dir, key, err := r.projectUploadDir(target, instance)
+	if err != nil {
+		return err
+	}
+	return r.visitProjectUploads(ctx, dir, key, visit)
 }
 
 // ForeignProjectMarkers checks only exact marker collisions. A remote ID,

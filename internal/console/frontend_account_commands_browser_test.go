@@ -65,7 +65,7 @@ export function useConsoleConnection(){const state=actual();useEffect(()=>{const
 		theme string
 	}{{1440, "light"}, {1280, "dark"}, {390, "dark"}, {320, "light"}} {
 		t.Run(fmt.Sprintf("%d/%s", test.width, test.theme), func(t *testing.T) {
-			for _, scenario := range []string{"commands", "navigation"} {
+			for _, scenario := range []string{"commands", "navigation", "stop"} {
 				t.Run(scenario, func(t *testing.T) {
 					verifyAccountCommandsBrowser(t, assets, test.width, test.theme, scenario)
 				})
@@ -85,7 +85,7 @@ func verifyAccountCommandsBrowser(t *testing.T, assets map[string][]byte, width 
 	}, 1)
 	jobs := []map[string]any{}
 	for _, id := range []string{"first", "second"} {
-		jobs = append(jobs, map[string]any{"id": id, "email": id + "@example.invalid", "createdAt": "2026-12-18T10:00:00.123456789Z", "lastOperationAt": "2026-12-19T10:00:00.123456789Z", "status": "completed", "canForceRelogin": true, "canResetTotp": true, "canDownload": true, "authorizationMethod": "chatgpt"})
+		jobs = append(jobs, map[string]any{"id": id, "email": id + "@example.invalid", "createdAt": "2026-12-18T10:00:00.123456789Z", "lastOperationAt": "2026-12-19T10:00:00.123456789Z", "status": "completed", "canForceRelogin": true, "canResetTotp": true, "canDownload": true, "authorizationMethod": "chatgpt", "accountVersion": "seen-" + id, "accountRecordVersion": "record-" + id})
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'")
@@ -126,7 +126,8 @@ func verifyAccountCommandsBrowser(t *testing.T, assets map[string][]byte, width 
 		case "GET /api/jobs":
 			// A synthetic queued history entry outside the visible account rows
 			// enables the independent global cancellation command.
-			write(map[string]any{"jobs": jobs, "selection": jobs, "stats": map[string]int{"active": 0, "queued": 1, "completed": 2}})
+			write(map[string]any{"jobs": jobs, "selection": jobs, "stats": map[string]int{"active": 0, "queued": 0, "completed": 2},
+				"cancellation": map[string]any{"count": 1, "version": "hidden-queue"}})
 		case "GET /api/account-insights/settings":
 			write(map[string]any{"schemaVersion": 1, "enabled": false, "automatic": false, "intervalMinutes": 5, "revision": 1, "includeResetCredits": false, "excludedAccountIds": []string{}})
 		case "GET /api/account-insights":
@@ -149,7 +150,7 @@ func verifyAccountCommandsBrowser(t *testing.T, assets map[string][]byte, width 
 			mu.Lock()
 			counts["totp"]++
 			number := counts["totp"]
-			if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&body) != nil || !body.Reset || body.Intent == "" || r.Header.Get("x-console-token") != "A" {
+			if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&body) != nil || !body.Reset || body.Intent == "" || r.Header.Get("x-console-token") != "A" || r.Header.Get("X-Account-Version") != "seen-first" {
 				unexpected = append(unexpected, "invalid single TOTP request")
 			}
 			mu.Unlock()
@@ -166,11 +167,19 @@ func verifyAccountCommandsBrowser(t *testing.T, assets map[string][]byte, width 
 		case "POST /api/jobs/cancel-all":
 			mu.Lock()
 			counts["cancel"]++
+			if r.Header.Get("X-Account-Cancellation-Version") != "hidden-queue" {
+				unexpected = append(unexpected, "missing cancellation scope")
+			}
 			mu.Unlock()
-			write(map[string]any{"canceled": 1, "outcome": "unknown"})
+			if scenario == "stop" {
+				write(map[string]any{"canceled": 1, "cancellationVersion": "hidden-queue"})
+			} else {
+				write(map[string]any{"canceled": 1, "cancellationVersion": "hidden-queue", "outcome": "unknown"})
+			}
 		case "POST /api/jobs/relogin-batch", "POST /api/sub2api/upload", "POST /api/jobs/batch":
 			kind := map[string]string{"/api/jobs/relogin-batch": "relogin", "/api/sub2api/upload": "upload", "/api/jobs/batch": "import"}[r.URL.Path]
 			var body struct {
+				Versions map[string]string       `json:"accountVersions"`
 				IDs      []string                `json:"ids"`
 				Accounts accountCommandSelection `json:"accounts"`
 				Text     string                  `json:"text"`
@@ -184,6 +193,9 @@ func verifyAccountCommandsBrowser(t *testing.T, assets map[string][]byte, width 
 				return
 			}
 			mu.Lock()
+			if kind == "relogin" && !maps.Equal(body.Versions, map[string]string{"first": "seen-first", "second": "seen-second"}) {
+				unexpected = append(unexpected, "incomplete account operation versions")
+			}
 			counts[kind]++
 			n := counts[kind]
 			mu.Unlock()
@@ -255,6 +267,8 @@ func verifyAccountCommandsBrowser(t *testing.T, assets map[string][]byte, width 
 	expected := map[string]int{"relogin": 3, "upload": 2, "import": 1, "totp": 1, "cancel": 1}
 	if scenario == "navigation" {
 		expected = map[string]int{"totp": 3, "cancel": 1}
+	} else if scenario == "stop" {
+		expected = map[string]int{"cancel": 1}
 	}
 	if len(unexpected) > 0 || !maps.Equal(counts, expected) {
 		t.Fatalf("unexpected requests or mutation replay: counts=%v, unexpected=%v", counts, unexpected)
@@ -413,6 +427,15 @@ async function checkNavigationFeedback() {
  await import("./src/main.jsx");await waitFor(()=>selected("first"),"accounts missing");require(innerWidth===Number(params.get("width")),"wrong viewport");
  if (params.get("scenario") === "navigation") {
    await checkNavigationFeedback();
+   await fetch("/capture",{method:"POST",body:JSON.stringify({ok:true})});
+   return;
+ }
+ if (params.get("scenario") === "stop") {
+   one('input[aria-label="选择当前页全部记录"]').click();
+   await waitFor(()=>selected("first").checked && selected("second").checked, "initial selection missing");
+   await submitCancelAll();
+   await waitFor(()=>feedback("status", "已提交 1 条停止请求。执行中的任务还需等待收尾。"), "stop receipt missing");
+   require(selected("first").checked && selected("second").checked, "stopping hidden work cleared other account selections");
    await fetch("/capture",{method:"POST",body:JSON.stringify({ok:true})});
    return;
  }

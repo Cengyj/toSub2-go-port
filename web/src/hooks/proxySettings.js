@@ -12,8 +12,7 @@ export function useProxySettings({ token, protectedStorage = false }) {
   const draftRef = useRef(draft);
   function replaceDraft(next) { draftRef.current = next; updateDraft(next); }
   function setDraft(next) {
-    if (!current() || next === draftRef.current) return;
-    protection.markEdited();
+    if (!current() || next === draftRef.current || !protection.markEdited()) return;
     replaceDraft(next);
   }
   useEffect(() => { session.active = true; return () => { session.active = false; }; }, [session]);
@@ -23,20 +22,19 @@ export function useProxySettings({ token, protectedStorage = false }) {
     if (protection.canReplaceDraft(draftRef.current === value)) replaceDraft(next);
     setValue(next);
   }, [protection.adopted]);
-  function apply(next, submitted) {
+  function apply(next) {
     if (!current()) return false;
     setValue(next);
-    if (draftRef.current === submitted) replaceDraft(next);
+    if (protection.editIsCurrent()) replaceDraft(next);
     return true;
   }
   function save(next) {
     if (!current()) return false;
-    const submitted = draftRef.current;
-    if (!protection.enabled) return writeLocalTextSetting(ACCOUNT_PROXY_STORAGE_KEY, next) && apply(next, submitted);
+    if (!protection.enabled) return protection.editIsCurrent() && writeLocalTextSetting(ACCOUNT_PROXY_STORAGE_KEY, next) && apply(next);
     if (!protection.canSave) return Promise.resolve(false);
-    return protection.save({ ...(protection.snapshot?.config || {}), url: next }).then(result => Boolean(result) && apply(next, submitted));
+    return protection.save({ ...(protection.snapshot?.config || {}), url: next }).then(result => Boolean(result) && apply(next));
   }
-  function clear() { if (current()) { setValue(""); replaceDraft(""); } }
+  function clear() { if (current() && protection.changeEditor()) { setValue(""); replaceDraft(""); } }
   const commandOptions = protectedStorage
     ? { useSavedProxy: true, ...(!protection.snapshot?.config && protection.migrationRequired ? { proxyUrl: readLocalTextSetting(ACCOUNT_PROXY_STORAGE_KEY).trim() } : {}) }
     : { proxyUrl: value.trim() };

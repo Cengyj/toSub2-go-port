@@ -342,12 +342,24 @@ func validateDispatch(d Dispatch) bool {
 // preflight and the reference for CandidateIndex. Scope does not narrow duplicate detection.
 // Restricted Sub2API rows cannot prove grant identity from a display name.
 func CandidateConflict(target, email, user, account string, records []Record) string {
+	var member string
 	for _, r := range records {
 		if user != "" && user == r.UserID && account != "" && account == r.AccountID && email != "" && strings.EqualFold(email, r.Email) {
 			return "remote_exists"
 		}
+		// Full Sub2API rows can identify a member without exposing grant
+		// fields. This is only a veto on a create, never ownership evidence.
+		mail, veto := r.candidateKeys(target)
+		if veto != "" {
+			if member == "" {
+				member = quotaID(user, account)
+			}
+			if member == veto {
+				return "identity_conflict"
+			}
+		}
 		if r.UserID != "" && r.UserID == user && (account == r.AccountID || r.AccountID == "") ||
-			r.Email != "" && strings.EqualFold(email, r.Email) ||
+			mail != "" && strings.EqualFold(email, mail) ||
 			target == "cpa" && r.UserID == "" && r.Email == "" && (r.AccountID == "" || account == r.AccountID) {
 			return "identity_conflict"
 		}

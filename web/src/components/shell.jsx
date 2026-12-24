@@ -16,7 +16,7 @@ import { describeMonitor } from "../lib/jobPresentation.js";
 import { describeCPAMonitor } from "../lib/cpaMonitorPresentation.js";
 import { MonitorResultNotice } from "./MonitorResultNotice.jsx";
 import { ProtectedSettingsNotice } from "./protected-settings.jsx";
-import { canResolvePipeline, pipelineReasonText, pipelineStateLabels, pipelinePhaseLabels, pipelineRepairMetrics } from "../lib/poolPipeline.js";
+import { canResolvePipeline, closedPipelineWaiting, closedWaitingNote, pipelineChildSummary, pipelineReasonText, pipelineStateLabels, pipelinePhaseLabels, pipelineRepairMetrics } from "../lib/poolPipeline.js";
 import "./monitor.css";
 
 const themes = [
@@ -246,15 +246,53 @@ const sections = [
   { id: "appearance", label: "外观与数据", icon: Palette },
 ];
 
-function ConfigurationCard({ icon: Icon, title, description, summary, ready, tone, onOpen }) {
+// A saved value may still be visible during reconciliation. Use the same
+// evidence for its badge and the toolbar, without blocking unrelated forms.
+function connectionNotice(state) {
+  if (!state?.enabled) return "";
+  if (state.uncertain) return "保存待核实";
+  if (state.conflict) return state.verificationRequired ? "版本已变化" : "请选择版本";
+  if (state.verificationRequired) return "配置待核实";
+  if (state.readFailed) return "读取失败";
+  if (state.repairRequired) return "配置需修复";
+  if (state.loading || !state.loaded) return "正在读取";
+  if (state.migrationRequired && !state.snapshot?.config) return "仅浏览器";
+  return "";
+}
+
+function policyNotice(state, needsReadback) {
+  if (state?.uncertain || state?.persistenceWarning || state?.persistenceUnconfirmed) return "保存待核实";
+  if (needsReadback) return "配置待核实";
+  if (state?.settingsReadFailed || state?.settingsError && (state.settingsLoaded === false || !state.settings)) return "读取失败";
+  return "";
+}
+
+function cpaNotice(state) {
+  if (state?.uncertain) return "保存待核实";
+  if (state?.conflict) return "版本已变化";
+  if (state?.readFailed) return "读取失败";
+  if (state?.settings?.error) return "配置待核实";
+  if (state?.loading) return "正在读取";
+  if (state?.configured && state.settings?.credentialPersistence === "memory_only") return "仅本次运行";
+  return "";
+}
+
+function overviewNotice(notices) {
+  const present = Object.values(notices);
+  return ["保存待核实", "应用待核实", "维护待核实", "排空待核实", "版本已变化", "请选择版本", "配置待核实",
+    "读取失败", "配置需修复", "待应用", "仅浏览器", "仅本次运行", "正在读取"].find(label => present.includes(label)) || present.find(Boolean);
+}
+
+function ConfigurationCard({ icon: Icon, title, description, summary, ready, notice, tone, onOpen }) {
+  const confirmed = ready && !notice;
   return (
     <article className={`config-card tone-${tone}`}>
       <div className="config-card-head">
         <div className="config-card-icon"><Icon size={21} aria-hidden="true" /></div>
         <h2>{title}</h2>
-        <span className={`config-card-status ${ready ? "ready" : "incomplete"}`}>
-          {ready ? <Check size={12} /> : <CircleAlert size={12} />}
-          {ready ? "已配置" : "待配置"}
+        <span className={`config-card-status ${confirmed ? "ready" : "incomplete"}`}>
+          {confirmed ? <Check size={12} /> : <CircleAlert size={12} />}
+          {notice || (confirmed ? "已配置" : "待配置")}
         </span>
       </div>
       <div className="config-card-body">
@@ -272,13 +310,29 @@ function ConfigurationCard({ icon: Icon, title, description, summary, ready, ton
 
 export function ConfigurationPage({
   section, onSectionChange, dirty, saving, sms, mail, sub2api, cpaAvailable = false, cpa,
-  proxy, proxyDraft, onProxyDraftChange, onProxySave, proxyProtection, theme, onThemeChange,
-  onClear, clearDisabled, clearError, children, insightSettings, insightSettingsLoaded, insightSettingsError, unconfirmed = false, trashAvailable = false, trashSettings, qualityAvailable = false, quality,
+  proxy, proxyDraft, onProxyDraftChange, onProxySave, theme, onThemeChange,
+  onClear, clearDisabled, clearError, children, insights, trashAvailable = false, trash, qualityAvailable = false, quality,
+  connections = {}, sub2apiApplyPending, sub2apiVerificationRequired, maintenance,
 }) {
   const [proxyError, setProxyError] = useState("");
   const [savedNotice, setSavedNotice] = useState(false);
+  const proxyProtection = connections.network;
   const proxyContext = useRef(null);
   proxyContext.current = proxyProtection?.context;
+  const notices = {
+    sms: connectionNotice(connections.sms),
+    mail: connectionNotice(connections.mail),
+    network: connectionNotice(connections.network),
+    sub2api: connectionNotice(connections.sub2api) || (sub2apiVerificationRequired ? "应用待核实" : sub2apiApplyPending ? "待应用" : ""),
+    cpa: cpaAvailable && cpaNotice(cpa),
+    insights: policyNotice(insights, insights?.verificationRequired),
+    quality: qualityAvailable && policyNotice(quality, quality?.settingsVerificationRequired),
+    trash: trashAvailable && policyNotice(trash),
+    maintenance: maintenance?.enabled && (maintenance.verificationRequired || maintenance.status?.uncertain || maintenance.error
+      ? "维护待核实" : maintenance.status?.drainUnavailable && "排空待核实"),
+  };
+  const notice = section === "overview" ? overviewNotice(notices) : notices[section];
+  const insightSettings = insights?.settings;
 
   async function saveProxy(event) {
     event.preventDefault();
@@ -311,21 +365,22 @@ export function ConfigurationPage({
             key={item.id}
             className={section === item.id ? "active" : ""}
             aria-current={section === item.id ? "page" : undefined}
+            title={notices[item.id] || undefined}
             disabled={saving}
             onClick={() => onSectionChange(item.id)}
           >
             <Icon size={15} aria-hidden="true" /><span>{item.label}</span>
-            {section === item.id && dirty && <i className="dirty-dot" />}
+            {(section === item.id && dirty || notices[item.id]) && <i className="dirty-dot" aria-hidden="true" />}
           </button>
         ))}
       </nav>
-        <span className={`configuration-state ${saving ? "saving" : dirty || unconfirmed ? "dirty" : "synced"}`} role="status">
+        <span className={`configuration-state ${saving ? "saving" : dirty || notice ? "dirty" : "synced"}`} role="status">
           {saving
             ? <LoaderCircle size={14} className="spin" aria-hidden="true" />
-            : dirty || unconfirmed
+            : dirty || notice
               ? <CircleAlert size={14} aria-hidden="true" />
               : <CheckCircle2 size={14} aria-hidden="true" />}
-          {saving ? "正在保存…" : unconfirmed ? "保存待核实" : dirty ? "有未保存的更改" : "无待保存更改"}
+          {saving ? "正在保存…" : notice || (dirty ? "有未保存的更改" : "无待保存更改")}
         </span>
       </div>
       {section === "overview" && (
@@ -342,6 +397,7 @@ export function ConfigurationPage({
               description="配置服务商、号码资源与短信验证码获取方式。"
               summary={sms.name || "尚未选择服务商"}
               ready={sms.ready}
+              notice={notices.sms}
               onOpen={() => onSectionChange("sms")}
             />
             <ConfigurationCard
@@ -351,6 +407,7 @@ export function ConfigurationPage({
               description="通过邮箱接口自动获取登录验证码。"
               summary={`${mail.method} · ${formatMailRequestSummary(mail)}`}
               ready={Boolean(mail.url || mail.headersText !== "{}" || mail.method === "POST")}
+              notice={notices.mail}
               onOpen={() => onSectionChange("mail")}
             />
             <ConfigurationCard
@@ -360,9 +417,10 @@ export function ConfigurationPage({
               description="上传授权结果，设置目标号池与账号参数。"
               summary={sub2api.baseUrl || "尚未配置上传目标"}
               ready={hasSub2ApiConnection(sub2api)}
+              notice={notices.sub2api}
               onOpen={() => onSectionChange("sub2api")}
             />
-            {cpaAvailable && <ConfigurationCard icon={Send} tone="sub2api" title="CPA" description="推送 ChatGPT / Codex 授权到 CLIProxyAPI。" summary={cpa?.loaded ? cpa.settings?.baseUrl || "尚未配置推送目标" : "请读取服务端配置"} ready={Boolean(cpa?.configured)} onOpen={() => onSectionChange("cpa")} />}
+            {cpaAvailable && <ConfigurationCard icon={Send} tone="sub2api" title="CPA" description="推送 ChatGPT / Codex 授权到 CLIProxyAPI。" summary={cpa?.loaded ? cpa.settings?.baseUrl || "尚未配置推送目标" : "请读取服务端配置"} ready={Boolean(cpa?.configured)} notice={notices.cpa} onOpen={() => onSectionChange("cpa")} />}
             <ConfigurationCard
               icon={Network}
               tone="network"
@@ -370,10 +428,11 @@ export function ConfigurationPage({
               description="为新任务指定出口，支持 HTTP 与 SOCKS 代理。"
               summary={proxy ? "已保存账号代理" : "当前使用本地网络"}
               ready={Boolean(proxy)}
+              notice={notices.network}
               onOpen={() => onSectionChange("network")}
             />
-            <ConfigurationCard icon={Activity} tone="sub2api" title="账号用量与状态" description="独立查询额度和订阅信息，不触发重新登录。" summary={!insightSettingsLoaded ? insightSettingsError ? "配置暂不可读，请进入核对" : "正在读取服务端配置…" : insightSettings?.enabled && insightSettings.automatic ? `自动查询 · 每 ${insightSettings.intervalMinutes} 分钟` : "仅手动查询"} ready={insightSettingsLoaded && !insightSettingsError} onOpen={() => onSectionChange("insights")} />
-            {qualityAvailable && <ConfigurationCard icon={Activity} tone="sub2api" title="推理探针" description="主动发送一道糖果推理题（candy-v1），检测模型表现并设置上传前策略。会消耗额度。" summary={!quality?.settingsLoaded ? quality?.settingsError ? "配置待核实" : "正在读取服务端配置…" : quality.settings.enabled && quality.settings.beforeUpload ? "手动检测和上传前检查" : "仅手动检测"} ready={quality?.settingsLoaded && !quality.settingsVerificationRequired} onOpen={() => onSectionChange("quality")} />}
+            <ConfigurationCard icon={Activity} tone="sub2api" title="账号用量与状态" description="独立查询额度和订阅信息，不触发重新登录。" summary={!insights?.settingsLoaded ? insights?.settingsError ? "配置暂不可读，请进入核对" : "正在读取服务端配置…" : insightSettings?.enabled && insightSettings.automatic ? `自动查询 · 每 ${insightSettings.intervalMinutes} 分钟` : "仅手动查询"} ready={insights?.settingsLoaded} notice={notices.insights} onOpen={() => onSectionChange("insights")} />
+            {qualityAvailable && <ConfigurationCard icon={Activity} tone="sub2api" title="推理探针" description="主动发送一道糖果推理题（candy-v1），检测模型表现并设置上传前策略。会消耗额度。" summary={!quality?.settingsLoaded ? quality?.settingsError ? "配置待核实" : "正在读取服务端配置…" : quality.settings.enabled && quality.settings.beforeUpload ? "手动检测和上传前检查" : "仅手动检测"} ready={quality?.settingsLoaded} notice={notices.quality} onOpen={() => onSectionChange("quality")} />}
           </div>
         </>
       )}
@@ -421,7 +480,7 @@ export function ConfigurationPage({
             >
               放弃更改
             </button>
-            <button type="submit" className="primary-button" disabled={proxyProtection?.enabled ? !proxyProtection.canSave || proxyDraft === proxy && !proxyProtection.migrationRequired : proxyDraft === proxy}>
+            <button type="submit" className="primary-button" disabled={proxyProtection?.enabled ? !proxyProtection.canSave || proxyDraft === proxy && !proxyProtection.migrationRequired && !proxyProtection.conflict : proxyDraft === proxy}>
               <Check size={15} />保存配置
             </button>
           </div>
@@ -507,7 +566,7 @@ function MonitorAutomationFields({target, policy, status, children}) {
           <label className="inventory-rule-number"><span>重登冷却</span><span className="inventory-rule-value">
             <input type="number" name="pool-monitor-cooldown" aria-label="重登冷却（分钟）" min="0" max="1440" step="1" required value={draft.cooldownMinutes}
               onChange={event => edit("cooldownMinutes",event.target.value)}/><span aria-hidden="true">分钟</span>
-          </span><small>0 表示不限制同一账号再次自动重登。与 429 限流和补充间隔无关。</small></label>
+          </span><small>同一账号从本次重登和回传结束后计时。0 表示不限制冷却，任务进行中仍不会重复派发。</small></label>
           <fieldset className="monitor-plan-picker" aria-labelledby="monitor-plan-title" aria-describedby="monitor-plan-help">
             <legend id="monitor-plan-title">自动重登排除套餐</legend>
             <div className="monitor-plan-toolbar"><span>{excludedPlans.length ? `已排除 ${excludedPlans.length} 类套餐` : "未选择，不排除任何套餐"}</span>
@@ -552,23 +611,23 @@ function MonitorPipeline({pipeline, target, appliedHere, enabled, loading, unver
   const inProgress = selected && (active || ["queued", "running", "waiting_input", "finalizing"].includes(state));
   const unknown = unverified || globalBlocked;
   const initialRead = !unknown && loading && !pipeline;
-  const review = selected && (pipeline.needsReview || state === "attention");
-  const attention = unknown || warning || review || recoveryBlocked || legacyFailure;
+  const closed = selected && closedPipelineWaiting(pipeline);
+  const review = selected && !closed && (pipeline.needsReview || state === "attention");
+  const {settled,pending,loginFailed,syncFailed,unstarted} = pipelineChildSummary(selected ? pipeline.children : [],closed);
+  const attention = unknown || warning || review || recoveryBlocked || legacyFailure || loginFailed > 0 || syncFailed > 0;
   const spinning = !attention && (initialRead || inProgress && state !== "waiting_input");
   const StatusIcon = attention ? CircleAlert : spinning ? LoaderCircle : inProgress ? Hourglass : enabled ? ShieldCheck : Pause;
   const phaseLabel = pipelinePhaseLabels[pipeline?.phase];
   const label = unknown ? "运行状态待核实" : initialRead ? "正在读取"
     : inProgress || review ? [phaseLabel, pipelineStateLabels[state]].filter(Boolean).join(" · ")
     : recoveryBlocked ? "回执待核实" : legacyFailure ? "上次巡检未完成"
-    : warning ? "自动任务已暂停" : !appliedHere ? "当前目标未应用" : !enabled ? "自动巡检已暂停"
+    : warning ? "自动任务已暂停" : closed ? "本轮等待已结束" : !appliedHere ? "当前目标未应用" : !enabled ? "自动巡检已暂停"
     : state === "settled" ? "本轮已结案" : "等待下一轮";
   const unavailable = unknown ? "待核实" : initialRead ? "读取中" : "";
   const startTime = selected && pipeline.startedAt ? formatDateTime(pipeline.startedAt) : unavailable || (selected ? "尚未执行" : "暂无本轮数据");
   const endTime = selected && pipeline.finishedAt ? formatDateTime(pipeline.finishedAt) : unavailable || (inProgress ? "等待全部任务结案" : "—");
   const nextTime = unavailable || (warning || recoveryBlocked || review && !pipeline.resolvedAt ? "待核实" : inProgress ? "本轮结案后计时"
     : !enabled ? "未安排" : selected && pipeline.nextInspectionAt ? formatDateTime(pipeline.nextInspectionAt) : "等待调度");
-  const pending = selected ? pipeline.children.filter(child => child.needsReview || child.state !== "settled" || !child.settled || !child.persistenceConfirmed) : [];
-  const settled = selected ? pipeline.children.length - pending.length : 0;
   return <section className="monitor-pipeline" aria-label="自动巡检运行状态">
     <div className="monitor-live-heading"><span className="monitor-live-label">巡检状态</span>
       <span className={`monitor-live-state ${attention ? "warning" : enabled && !inProgress && !initialRead ? "enabled" : ""}`}><StatusIcon size={15} className={spinning ? "spin" : ""} aria-hidden="true"/><strong>{label}</strong></span>
@@ -585,10 +644,15 @@ function MonitorPipeline({pipeline, target, appliedHere, enabled, loading, unver
       <dl className="monitor-repair-metrics">{Object.entries(pipelineRepairMetrics).map(([key,name]) => <div key={key}><dt>{name}</dt><dd>{pipeline.repairSummary[key]}</dd></div>)}</dl>
       <p className="monitor-field-help">排队和筛选统计不代表重登或上传成功，执行结果以逐项结案和原回执为准。</p>
     </details>}
-    {selected && pipeline.children.length > 0 && <p className="monitor-pipeline-children">本轮重登：{settled} 项已完整结案，{pending.length} 项{pending.some(child => child.needsReview || child.state === "attention") ? "仍待核实" : "等待完成"}。{pending.some(child => child.state === "waiting_input") && "部分账号等待人工输入，请在账号管理处理。"}</p>}
+    {selected && pipeline.children.length > 0 && <p className="monitor-pipeline-children">本轮重登：{settled} 项已完整结案。
+      {loginFailed > 0 && <>{loginFailed} 项重登失败，未上传。</>}
+      {syncFailed > 0 && <>{syncFailed} 项回传失败或未执行。</>}
+      {unstarted > 0 && <>{unstarted} 项未执行。</>}
+      {pending.length > 0 && <>{pending.length} 项{pending.some(child => child.needsReview || child.state === "attention") ? "仍待核实" : "等待完成"}。</>}
+      {pending.some(child => child.state === "waiting_input") && "部分账号等待人工输入，请在账号管理处理。"}</p>}
     {globalBlocked && <p className="monitor-capability-note" role="status"><CircleAlert size={15} aria-hidden="true"/>自动巡检运行记录无法核实，新的自动任务与策略应用已暂停。请检查本地状态后重新读取，原任务与回执保持保留。</p>}
     {(recoveryBlocked || legacyFailure) && <p className="monitor-capability-note" role="status"><CircleAlert size={15} aria-hidden="true"/>{pipelineReasonText(pipeline.reason)}</p>}
-    {selected && pipeline.resolvedAt && <p className="monitor-field-help">已于 {formatDateTime(pipeline.resolvedAt)} 结束本轮等待。原待核实结果仍保留，未视为成功。</p>}
+    {selected && pipeline.resolvedAt && <p className="monitor-field-help">已于 {formatDateTime(pipeline.resolvedAt)} 结束本轮等待。{closed ? closedWaitingNote : "原待核实结果仍保留，未视为成功。"}</p>}
     {selected && pipeline.saveBlocked && !attention && <p className="monitor-field-help">本轮按已保存策略执行，完整结案后可应用新策略。当前可以浏览目标和编辑草稿。</p>}
     {review && !pipeline.resolvedAt && <p className="monitor-capability-note" role="status"><CircleAlert size={15} aria-hidden="true"/>存在尚未确认的执行或持久化结果，新任务与策略应用已暂停。请核对本轮原操作与上传回执，读取状态不会重试远端写入。</p>}
     {canResolvePipeline(pipeline,target) && <div className="inventory-actions"><button type="button" className="secondary-button"

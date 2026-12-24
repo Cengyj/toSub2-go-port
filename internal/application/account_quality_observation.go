@@ -8,6 +8,7 @@ import (
 )
 
 type manualHTTPObservation struct {
+	accountVersion  string
 	accountRevision string
 	value           accountquality.HTTPObservation
 }
@@ -31,7 +32,7 @@ func (m *manualProbeState) observeHTTP(attempt *manualProbeAttempt) {
 	default:
 		return
 	}
-	m.observations[r.ID] = manualHTTPObservation{accountRevision: attempt.accountRevision, value: observation}
+	m.observations[r.ID] = manualHTTPObservation{accountVersion: r.AccountVersion, accountRevision: attempt.accountRevision, value: observation}
 	m.observationRevision++
 }
 
@@ -52,7 +53,7 @@ func (c *AccountQualityController) SnapshotsChecked(ids []string) (map[string]ac
 	for id, snapshot := range rows {
 		if err != nil || !snapshot.AuthorizationAvailable {
 			snapshot.HTTPObservation = nil
-		} else if manual, exists := m.observations[id]; exists && manual.accountRevision == snapshot.AuthorizationRevision {
+		} else if manual, exists := m.observations[id]; exists && manual.accountVersion == snapshot.AccountVersion && manual.accountRevision == snapshot.AuthorizationRevision {
 			candidate := manual.value
 			current := snapshot.HTTPObservation
 			if current == nil || candidate.FinishedAt.After(current.FinishedAt) || candidate.FinishedAt.Equal(current.FinishedAt) && candidate.Status == "success" && current.Status != "success" {

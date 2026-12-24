@@ -75,8 +75,8 @@ func TestMaintenanceStopsNewAdmissionAndDrainsAcceptedWork(t *testing.T) {
 		t.Fatal("maintenance prevented completing accepted work")
 	}
 	close(release)
-	waitForStatus(t, m, first.ID, StatusSucceeded)
-	waitForStatus(t, m, second.ID, StatusSucceeded)
+	waitForSettledStatus(t, m, first.ID, StatusSucceeded)
+	waitForSettledStatus(t, m, second.ID, StatusSucceeded)
 	if state = m.ActivitySnapshot(); !state.Drained || calls.Load() != 2 {
 		t.Fatalf("accepted queue failed to drain: %+v calls=%d", state, calls.Load())
 	}

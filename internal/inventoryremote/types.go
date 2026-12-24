@@ -75,9 +75,10 @@ func (w Window) MarshalJSON() ([]byte, error) {
 }
 
 type Record struct {
-	RemoteID         string           `json:"remoteId"`
-	InScope          bool             `json:"inScope"`
-	UnrecognizedNote bool             `json:"-"`
+	RemoteID         string `json:"remoteId"`
+	InScope          bool   `json:"inScope"`
+	UnrecognizedNote bool   `json:"-"`
+	sub2ExplicitMail bool
 	Account          *AccountSettings `json:"account,omitempty"`
 	Email            string           `json:"email,omitempty"`
 	UserID           string           `json:"userId,omitempty"`
@@ -88,16 +89,20 @@ type Record struct {
 	State            string           `json:"state"`
 	Reason           string           `json:"reason"`
 	UpstreamStatus   int              `json:"upstreamStatus,omitempty"`
-	Short            Window           `json:"short"`
-	Week             Window           `json:"week"`
-	Source           string           `json:"source"`
-	ObservedAt       time.Time        `json:"observedAt"`
+	// A temporary scheduling block is useful only until this instant.
+	// Cleanup requires separate, live adapter evidence.
+	SchedulingBlockUntil *time.Time `json:"schedulingBlockUntil,omitempty"`
+	Short                Window     `json:"short"`
+	Week                 Window     `json:"week"`
+	Source               string     `json:"source"`
+	ObservedAt           time.Time  `json:"observedAt"`
 	// Binding is the inventory upload's unguessable operation marker.
 	Binding       string `json:"binding,omitempty"`
 	ProjectMarker string `json:"-"`
 	// Selection and temporary cleanup evidence belong to the live adapter.
 	// The service saves only the private selection digest for manual review.
 	sub2SelectionDigest *[sha256.Size]byte
+	sub2CandidateID     string // private collision check, never quota or delivery proof
 	sub2CleanupUntil    *time.Time
 	sub2RepairEvidence  *sub2RepairGuard // only this cycle's live observation
 	sub2Absent          *inventory.Sub2CleanupIdentity

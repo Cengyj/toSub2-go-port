@@ -81,9 +81,8 @@ func (s *Server) smsVaultDelete(id string) error {
 	return s.monitorVault.Delete(id)
 }
 func (s *Server) snapshotSMSLocked(id string, l *smsLease) (privateSMSState, error) {
-	state := privateSMSState{Version: 1, JobID: id, Lease: l.lease, Deadline: l.deadline, PollStopped: l.pollStopped, Action: l.action}
-	if j, ok := s.jobs.Get(id); ok {
-		state.Email = j.Email
+	state := privateSMSState{Version: 1, JobID: id, Email: l.owner.Email, Lease: l.lease, Deadline: l.deadline, PollStopped: l.pollStopped, Action: l.action}
+	if j, ok := s.jobs.Get(id); ok && l.owner.Matches(j) {
 		state.ServiceLabel = j.SMSServiceLabel
 		if j.SMSStatus == "verified" {
 			state.Action = "complete"
@@ -161,7 +160,7 @@ func (s *Server) suspendSMS(id string, l *smsLease) {
 		err = s.writeSMSState(state)
 	}
 	if err != nil {
-		s.jobs.UpdateSMS(id, l.lease.Provider, l.lease.Provider, l.lease.Number, "interrupted", "当前系统无法安全恢复接码订单，请重新配置接码或手动输入")
+		s.jobs.UpdateSMSForAttempt(l.owner, l.lease.Provider, l.lease.Provider, &l.lease.Number, "interrupted", "当前系统无法安全恢复接码订单，请重新配置接码或手动输入")
 	}
 }
 func (s *Server) smsRestoreFailed(job *jobs.Job, reason string) {

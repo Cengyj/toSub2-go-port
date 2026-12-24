@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -55,6 +56,19 @@ func newPoolAccountSourceFixture(t *testing.T, target string) (*Server, replenis
 }
 
 func runPoolSourceAccount(ctx context.Context, s *Server, job *jobs.Job) error {
+	return runPoolSourceAccountCommit(ctx, s, job, nil)
+}
+
+func runPoolSourceAccountCommit(ctx context.Context, s *Server, job *jobs.Job, commit func() error) error {
+	if job.Automation.Purpose == jobs.AutomaticPurposeReplenishAccount {
+		before, err := os.ReadFile(filepath.Join(s.cfg.OutputRoot, job.ID, "sub2api-import-oauth.json"))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := s.jobs.BeginReplenishExport(job, before); err != nil {
+			return err
+		}
+	}
 	claims, err := json.Marshal(map[string]any{"email": job.Email, "client_id": protocol.DefaultCodexClientID, "aud": protocol.DefaultCodexClientID,
 		"exp": time.Now().Add(24 * time.Hour).Unix(), "jti": job.OAuthResultID,
 		"https://api.openai.com/auth": map[string]any{"chatgpt_account_id": "synthetic-source-workspace", "chatgpt_user_id": "member-" + job.ID, "chatgpt_plan_type": "plus"}})
@@ -69,12 +83,15 @@ func runPoolSourceAccount(ctx context.Context, s *Server, job *jobs.Job) error {
 	if err := protocol.WriteSavedOAuthGrant(grantPath, grant); err != nil {
 		return err
 	}
-	_, err = protocol.FinalizeSavedOAuthGrant(ctx, grant, protocol.FlowOptions{Email: job.Email, AuthorizationMethod: jobs.AuthorizationMethodChatGPT,
-		GrantPath: grantPath, OutputPath: filepath.Join(s.cfg.OutputRoot, job.ID, "sub2api-import-oauth.json")})
+	result, err := protocol.FinalizeSavedOAuthGrant(ctx, grant, protocol.FlowOptions{Email: job.Email, AuthorizationMethod: jobs.AuthorizationMethodChatGPT,
+		GrantPath: grantPath, OutputPath: filepath.Join(s.cfg.OutputRoot, job.ID, "sub2api-import-oauth.json"), CommitExport: commit})
 	if err != nil {
 		return err
 	}
 	s.jobs.RecordAuthorization(job.ID, true, "synthetic automated login", map[string]bool{"password": true})
+	if job.Automation.Purpose == jobs.AutomaticPurposeReplenishAccount {
+		return s.jobs.UpdateReplenishResult(job, result.VerifiedExport(), "synthetic issued grant finalized")
+	}
 	s.jobs.UpdateResult(job.ID, true, "synthetic issued grant finalized")
 	return nil
 }

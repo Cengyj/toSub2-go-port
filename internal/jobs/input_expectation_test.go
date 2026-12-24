@@ -133,3 +133,49 @@ func TestExpectedInputPreparationCannotCrossOperationWithSameAttemptCount(t *tes
 		t.Fatal("prepared response crossed operation identity")
 	}
 }
+
+func TestExpectedInputChecksStableRecordBeforeAndAfterPreparation(t *testing.T) {
+	for _, phase := range []string{"direct", "before", "during", "progress"} {
+		t.Run(phase, func(t *testing.T) {
+			m := NewManager(t.Context(), 1, nil, nil)
+			defer m.cancel()
+			at := time.Now().UTC()
+			job := &Job{ID: "waiting", Email: "first@example.invalid", Status: "phone", Stage: "phone", CreatedAt: at.Add(-time.Hour), LastOperationAt: at, Input: map[string]any{}}
+			m.jobs[job.ID] = job
+			expected := InputExpectation{OperationAt: at, Stage: "phone", RecordVersion: job.AccountRecordVersion()}
+			if phase == "direct" || phase == "before" {
+				job.Email = "second@example.invalid"
+			}
+			prepared := 0
+			input := map[string]any{"syntheticField": "fixture"}
+			var accepted bool
+			if phase == "direct" {
+				accepted = m.InputForStageExpected(job.ID, expected, input)
+			} else {
+				accepted = m.InputForStageWithPreparationExpected(job.ID, expected, input, func() {
+					prepared++
+					m.mu.Lock()
+					defer m.mu.Unlock()
+					job.UpdatedAt = at.Add(time.Minute)
+					if phase == "during" {
+						job.CreatedAt = job.CreatedAt.Add(time.Nanosecond)
+					}
+				})
+			}
+			if phase == "progress" {
+				if !accepted || prepared != 1 || job.Input["syntheticField"] != "fixture" || len(m.pending) != 1 {
+					t.Fatal("normal progress disarmed the original input")
+				}
+				return
+			}
+			wantPrepared := 0
+			if phase == "during" {
+				wantPrepared = 1
+			}
+			if accepted || prepared != wantPrepared || job.Input["syntheticField"] != nil || len(m.pending) != 0 ||
+				len(m.inputPreparing) != 0 || wantPrepared == 0 && job.Status != "phone" {
+				t.Fatal("input crossed a record or prepared for another owner")
+			}
+		})
+	}
+}

@@ -2,6 +2,7 @@ package replenish
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"os"
 	"sort"
@@ -28,9 +29,12 @@ const (
 	archiveVerify
 )
 
-// A later CPA confirmation lives outside the journal. Its current proof
-// must not be cached under the immutable journal's file version.
+// A later CPA confirmation or recovered local rotation lives outside the
+// journal. Never cache that proof under the immutable journal's version.
 func (r *Run) archiveEvidence() archiveEvidence {
+	if last := len(r.Results) - 1; last >= 0 && r.Results[last].State == "refresh_save_pending" {
+		return archiveVerify
+	}
 	if r.Target == "cpa" {
 		for i := range r.CleanupResults {
 			if r.CleanupResults[i].Outcome == "unknown" {
@@ -38,14 +42,22 @@ func (r *Run) archiveEvidence() archiveEvidence {
 			}
 		}
 	}
-	if !r.Settled() {
+	if !r.archiveConfirmed() {
 		return archiveBlocked
 	}
 	return archiveSettled
 }
 
+// InspectArchiveReceipt checks later inventory evidence only when deciding
+// whether a receipt can be hidden or a parent still has its original result.
+// It never continues the run or republishes either journal.
+func (s *Service) InspectArchiveReceipt(ctx context.Context, target, id string) (Run, bool, error) {
+	run, err := s.lookupRunReceipt(ctx, target, id, s.loadRun, s.checkCompletionEvidence)
+	return run, err == nil && run.archiveConfirmed(), err
+}
+
 // ArchiveSettled is for list visibility only. Call after an exact
-// manifest match. A folded position or later CPA proof needs a fresh
+// manifest match. A folded position or later inventory proof needs a fresh
 // receipt. Neither an unavailable result nor a changed head may hide it.
 func (s *Service) ArchiveSettled(ctx context.Context, head RunHistoryHead) bool {
 	if ctx.Err() != nil || head.At.IsZero() {
@@ -55,8 +67,8 @@ func (s *Service) ArchiveSettled(ctx context.Context, head RunHistoryHead) bool 
 	case archiveSettled:
 		return true
 	case archiveVerify:
-		run, err := s.InspectRunReceipt(ctx, head.Target, head.OperationID)
-		return err == nil && run.Target == head.Target && run.OperationID == head.OperationID && run.At.Equal(head.At) && run.Settled()
+		run, confirmed, err := s.InspectArchiveReceipt(ctx, head.Target, head.OperationID)
+		return err == nil && confirmed && run.Target == head.Target && run.OperationID == head.OperationID && run.At.Equal(head.At)
 	}
 	return false
 }
@@ -100,7 +112,7 @@ func historyHints(views *[len(historyTargets)]runTargetView, filter RunActivity)
 				var hints runHeadHints
 				if masks.open.contains(pos) {
 					hints.archive = archiveBlocked
-					if stamp.checkCPA || folded {
+					if stamp.checkInventory || folded {
 						hints.archive = archiveVerify
 					}
 					if stamp.volatile && filter != 0 {
@@ -137,16 +149,47 @@ func (s *Service) RunHistoryHeads(ctx context.Context, target string) ([]RunHist
 // RunHistoryActivityHeads keeps all owners, including nonmatching runs.
 // MatchesActivity is only valid for the filter supplied to this read.
 func (s *Service) RunHistoryActivityHeads(ctx context.Context, target string, filter RunActivity) ([]RunHistoryHead, error) {
+	result, err := s.RunHistorySnapshot(ctx, target, filter)
+	return result.Heads, err
+}
+
+// RunHistorySnapshot borrows the immutable indexes of this read only.
+// A parent can reuse a verified journal binding without storing a digest
+// for every head or reading a newer index after the publication fence.
+type RunHistorySnapshot struct {
+	Heads   []RunHistoryHead
+	indexes [len(historyTargets)]*runIndex
+}
+
+// GroupVersion is nonzero only for stable groups in this snapshot. It
+// binds file versions, never a later independent inventory confirmation.
+func (snapshot *RunHistorySnapshot) GroupVersion(head RunHistoryHead) [sha256.Size]byte {
+	for i, target := range historyTargets {
+		if idx := snapshot.indexes[i]; target == head.Target && idx != nil {
+			group := &idx.groups[runGroupNumber([]byte(head.OperationID+".json"))]
+			if !group.volatile {
+				return group.digest
+			}
+		}
+	}
+	return [sha256.Size]byte{}
+}
+
+func (s *Service) RunHistorySnapshot(ctx context.Context, target string, filter RunActivity) (RunHistorySnapshot, error) {
+	var snapshot RunHistorySnapshot
 	if target != "" && !validTarget(target) || filter&^ActivityAny != 0 {
-		return nil, ErrPolicy
+		return snapshot, ErrPolicy
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return snapshot, err
+	}
+	scan := func() (RunHistorySnapshot, error) {
+		heads, err := s.scanRunHistoryHeads(ctx, target)
+		return RunHistorySnapshot{Heads: heads}, err
 	}
 	if !historyVersions {
-		return s.scanRunHistoryHeads(ctx, target)
+		return scan()
 	}
-	var heads []RunHistoryHead
 	err := s.withRunViews(ctx, target, runIndexed, func(views *[len(historyTargets)]runTargetView) error {
 		total := 0
 		for i, name := range historyTargets {
@@ -166,32 +209,33 @@ func (s *Service) RunHistoryActivityHeads(ctx context.Context, target string, fi
 			if err := views[i].finish(ctx, historyTargets[i], total > maxIndexedRuns); err != nil {
 				return err
 			}
+			snapshot.indexes[i] = views[i].index
 		}
 		keys, err := globalRunPage(ctx, views, 0, total)
 		if err != nil {
 			return err
 		}
 		exceptions := historyHints(views, filter)
-		heads = make([]RunHistoryHead, len(keys))
+		snapshot.Heads = make([]RunHistoryHead, len(keys))
 		for i, key := range keys {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			hint := exceptions[key.name]
-			heads[i] = RunHistoryHead{OperationID: key.name.id(), Target: key.name.target(), At: key.at, archive: hint.archive, activity: hint.activity, verifyActivity: hint.verifyActivity}
+			snapshot.Heads[i] = RunHistoryHead{OperationID: key.name.id(), Target: key.name.target(), At: key.at, archive: hint.archive, activity: hint.activity, verifyActivity: hint.verifyActivity}
 		}
 		return nil
 	})
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return RunHistorySnapshot{}, ctx.Err()
 	}
 	if errors.Is(err, errRunRetry) || errors.Is(err, errRunWalkUnsupported) {
-		return s.scanRunHistoryHeads(ctx, target)
+		return scan()
 	}
 	if err != nil {
-		return nil, err
+		return RunHistorySnapshot{}, err
 	}
-	return heads, nil
+	return snapshot, nil
 }
 
 // Filesystems without reliable versions still validate every raw journal and

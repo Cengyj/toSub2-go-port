@@ -37,7 +37,10 @@ func (r jobOperationRunner) checkPoolAccountLogin(ctx context.Context, job *jobs
 		if job.Automation.Purpose == jobs.AutomaticPurposeRepair401 {
 			return application.ErrInsightGrantUnavailable
 		}
-		return ctx.Err() // A new import has no previous authorization to reuse.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return r.manager.BeginReplenishExport(job, nil)
 	} else if err != nil {
 		return application.ErrInsightGrantUnavailable
 	}
@@ -72,6 +75,12 @@ func (r jobOperationRunner) checkPoolAccountLogin(ctx context.Context, job *jobs
 	}
 	if err := r.inventory.CheckAutomaticLogin(ctx, account); err != nil {
 		return errors.Join(inventory.ErrGrantOwned, err)
+	}
+	if job.Automation.Purpose == jobs.AutomaticPurposeReplenishAccount {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return r.manager.BeginReplenishExport(job, data)
 	}
 	if job.Automation.Purpose == jobs.AutomaticPurposeRepair401 {
 		values := current.Input

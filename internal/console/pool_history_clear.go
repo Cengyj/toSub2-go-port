@@ -89,16 +89,16 @@ func (s *Server) archivePoolHistory(ctx context.Context, scope string) (poolHist
 	if err != nil {
 		return result, err
 	}
-	heads, err := s.replenish.RunHistoryHeads(ctx, target)
+	runs, err := s.replenish.RunHistorySnapshot(ctx, target, 0)
 	if err != nil {
 		return result, err
 	}
 	// A maintenance receipt belongs to its parent. Archive both or neither,
 	// counting one row in the unified list.
 	linked := make([]*replenish.RunHistoryHead, len(snapshot.rows))
-	for i, head := range heads {
+	for i, head := range runs.Heads {
 		if n, ok := owners[head.Target+"/"+head.OperationID]; ok {
-			linked[n] = &heads[i]
+			linked[n] = &runs.Heads[i]
 			continue
 		}
 		if !s.replenish.ArchiveSettled(ctx, head) {
@@ -115,28 +115,37 @@ func (s *Server) archivePoolHistory(ctx context.Context, scope string) (poolHist
 	}
 	for i, row := range snapshot.rows {
 		head := linked[i]
-		if !row.settled || row.needsReceipt != (head != nil) || head != nil && !s.replenish.ArchiveSettled(ctx, *head) {
+		kind := row.archiveKind()
+		if kind == "" || row.needsReceipt != (head != nil) {
 			result.Retained++
 			continue
 		}
-		key := poolArchiveKey("cycle", row.Target, row.ID, row.At)
-		if _, exists := archive[key]; exists && (head == nil || archive.includes("run", head.Target, head.OperationID, head.At)) {
-			continue
-		}
+		key := poolArchiveKey(kind, row.Target, row.ID, row.At)
+		_, archived := archive[key]
 		if head != nil {
-			cycle, err := p.hydrateHistoryCycle(ctx, row)
+			confirmed, err := s.confirmedHistoryMaintenance(ctx, row, *head, &runs)
 			if err != nil {
 				return result, err
 			}
-			run, err := s.inspectHistoryHead(ctx, *head)
-			if err != nil {
-				return result, err
-			}
-			if !ownsMaintenanceRun(cycle.Configuration, cycle.Maintenance, &run) || !cycle.Maintenance.preservesResult(poolMaintenanceProjection(run)) {
+			if !confirmed {
 				result.Retained++
 				continue
 			}
-			archive[poolArchiveKey("run", head.Target, head.OperationID, head.At)] = struct{}{}
+			runKey := poolArchiveKey("run", head.Target, head.OperationID, head.At)
+			_, runArchived := archive[runKey]
+			archived = archived && runArchived
+			archive[runKey] = struct{}{}
+		}
+		if archived {
+			continue
+		}
+		// A recent archive may have no reliable filesystem version. For
+		// unlinked rows there was no maintenance check to re-read the
+		// parent's outcome. Never clear on identity and start time alone.
+		if head == nil && row.live == nil && row.Version == (poolHistoryFileVersion{}) {
+			if _, err := p.hydrateHistoryCycle(ctx, row); err != nil {
+				return result, err
+			}
 		}
 		archive[key] = struct{}{}
 		result.Cleared++

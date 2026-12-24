@@ -44,6 +44,40 @@ if(clearOutcome==="accepted") {
 	}
 }
 
+func TestFrontendBrowserSettingsClearRechecksScopeAcrossConfirmation(t *testing.T) {
+	for _, change := range []string{"stale-button", "changed-storage", "round-trip", "session"} {
+		t.Run(change, func(t *testing.T) {
+			vm := frontendAppVM(t)
+			if err := vm.Set("change", change); err != nil {
+				t.Fatal(err)
+			}
+			frontendPollingRun(t, vm, `
+const proxyKey="chatgpt-onboarding.account-proxy-v1",themeKey="tosub2.console.theme";
+storage.set(proxyKey,"http://synthetic.invalid");storage.set(themeKey,"dark");
+var acceptClear,clearDone=false,old=find(render(),"ConfigurationPage").props.onClear;
+confirmAccepted=new Promise(resolve=>{acceptClear=resolve});
+function switchStorage(enabled){appState.setFeatures({protectedIntegrationSettings:enabled});render();}
+if(change==="stale-button")switchStorage(true);
+old().then(()=>{clearDone=true;});
+if(change==="session"){appState.setToken("synthetic-other");render();appState.setToken("synthetic-console-token");render();}
+if(change==="changed-storage"||change==="round-trip")switchStorage(true);
+if(change==="round-trip")switchStorage(false);
+acceptClear(true);
+`)
+			frontendPollingRun(t, vm, `
+assert(clearDone&&storage.has(proxyKey)&&storage.has(themeKey),"an old confirmation cleared a new scope");
+assert(!content(render()).includes("已清除当前浏览器"),"an obsolete action displayed success");
+switchStorage(true);confirmAccepted=true;
+find(render(),"ConfigurationPage").props.onClear();
+`)
+			frontendPollingRun(t, vm, `
+assert(storage.has(proxyKey)&&!storage.has(themeKey),"fresh confirmation did not match the protected scope");
+assert(requests.length===0,"local cleanup touched the service");
+`)
+		})
+	}
+}
+
 func TestFrontendBrowserSettingsClearRejectsPendingConnectionOptions(t *testing.T) {
 	for _, result := range []string{"success", "failure"} {
 		t.Run(result, func(t *testing.T) {
@@ -72,4 +106,69 @@ assert(requests.length===1&&timers.size===0,"clear or late result repeated reque
 `)
 		})
 	}
+}
+
+func TestFrontendBrowserHistoryClosesCurrentEditor(t *testing.T) {
+	for _, section := range []string{"sub2api", "mail", "sms"} {
+		t.Run(section, func(t *testing.T) {
+			vm := frontendAppVM(t)
+			if err := vm.Set("section", section); err != nil {
+				t.Fatal(err)
+			}
+			frontendPollingRun(t, vm, `
+// Install the actual App navigation effect with React dependency semantics.
+// Other effects remain suspended, as in the ordinary App harness.
+const events=new Map();
+window.addEventListener=(name,fn)=>{events.set(name,fn);};
+window.removeEventListener=(name,fn)=>{if(events.get(name)===fn)events.delete(name);};
+React.useEffect=(run,deps)=>{
+ if(!String(run).includes("hashchange"))return;
+ const id=hookCursor++,before=hookSlots[id];
+ if(!before||!deps||deps.some((value,i)=>!Object.is(value,before.deps[i]))){
+   before?.cleanup?.();hookSlots[id]={deps,cleanup:run()};
+ }
+};
+function follow(hash){location.hash=hash;events.get("hashchange")();return render();}
+const [component,command]={
+ sub2api:["Sub2ApiSettingsDialog","saveSub2ApiSettings"],mail:["MailSettingsDialog","saveMailRequestSettings"],sms:["SmsSettingsDialog","saveSmsSettings"]
+}[section];
+const overview=find(render(),"ConfigurationPage");
+overview.props.onSectionChange(section);
+let tree=render(),form=find(tree,component);
+assert(form&&!find(tree,"ConfigurationPage").props.dirty&&events.has("hashchange"),"missing clean editor");
+const oldSave=form.props[command],before=JSON.stringify([...storage]);
+tree=follow("#accounts");
+assert(find(tree,"AppShell").props.page==="accounts","browser history did not leave settings");
+oldSave({preventDefault(){}});
+`)
+			frontendPollingRun(t, vm, `
+assert(requests.length===0&&JSON.stringify([...storage])===before,"old settings editor was able to save after history navigation");
+tree=follow("#settings");
+assert(find(tree,"ConfigurationPage").props.section==="overview"&&!find(tree,component),"history navigation retained a stale connection editor");
+`)
+		})
+	}
+}
+
+func TestFrontendBrowserDiscardRequiresOriginalDecision(t *testing.T) {
+	vm := frontendAppVM(t)
+	frontendPollingRun(t, vm, `
+find(render(), "ConfigurationPage").props.onSectionChange("sub2api");
+const edit=baseUrl=>find(render(),"Sub2ApiSettingsDialog").props.setSub2apiSettingsDraft(value=>({...value,baseUrl}));
+edit("https://earlier.invalid");
+find(render(),"AppShell").props.onNavigate("accounts");
+let tree=render();
+const former=findButton(tree,"放弃更改并离开");
+findButton(tree,"继续编辑").props.onClick();
+edit("https://later.invalid");
+find(render(),"AppShell").props.onNavigate("monitor");
+tree=render();
+const active=findButton(tree,"放弃更改并离开");
+former.props.onClick();
+tree=render();
+assert(find(tree,"AppShell").props.page==="settings"&&find(tree,"Sub2ApiSettingsDialog")?.props.sub2apiSettingsDraft.baseUrl==="https://later.invalid"&&findButton(tree,"放弃更改并离开"),"old discarded decision affected the current navigation or draft");
+active.props.onClick();
+tree=render();
+assert(find(tree,"AppShell").props.page==="monitor"&&!find(tree,"DialogFrame")&&requests.length===0,"the current decision did not leave cleanly");
+`)
 }

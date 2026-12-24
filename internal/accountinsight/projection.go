@@ -75,6 +75,7 @@ func (s *Service) snapshotLockedAt(a Account, now time.Time, automatic bool) Sna
 		snap = Snapshot{ID: a.ID, AuthorizationMethod: a.AuthorizationMethod, LastAttempt: Attempt{Status: "never", Message: "当前授权尚未查询"}, Stale: true}
 	}
 	snap.ID = a.ID
+	snap.AccountVersion = a.AccountVersion
 	snap.AuthorizationMethod = a.AuthorizationMethod
 	snap.AuthorizationRevision = a.Revision
 	s.projectFlightLocked(&snap)
@@ -155,6 +156,18 @@ func (s *Service) status(ids []string, selected bool) (Status, error) {
 	if selected && selectionErr == nil {
 		selection := s.refreshAvailabilityLocked(selectionAccounts, ids, now)
 		out.Selection = &selection
+		// Reuse the exact inventory that produced the counts. Credentials
+		// already have a typed authorization revision in the directory.
+		for _, id := range ids {
+			a := selectionAccounts[id]
+			if a.AccountVersion == "" || a.Revision == "" {
+				continue
+			}
+			if out.SelectionAccounts == nil {
+				out.SelectionAccounts = make(map[string]SelectionAccount)
+			}
+			out.SelectionAccounts[id] = SelectionAccount{AccountVersion: a.AccountVersion, AuthorizationRevision: a.Revision}
+		}
 	}
 	for _, a := range byID {
 		v := s.snapshotLockedAt(a, now, automatic[a.ID])

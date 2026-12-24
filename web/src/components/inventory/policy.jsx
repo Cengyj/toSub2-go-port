@@ -3,7 +3,8 @@ import { Check, ChevronDown, CircleHelp, FileText, RefreshCw, Send, Settings2, S
 import { useInventoryAction, useInventoryRead } from "../../hooks/inventory.js";
 import { useConfirmation } from "../ui.jsx";
 import { actionNames, canReviewAccountWait, cpaCleanupModeText, hasPendingAccountTransfer, interruptedAccountTransfer, inventoryRequest, inventoryTime, isAccountWaitEnd, isLegacyWaitAction, matchesRun, operationId, readInventoryReceipt, reasonText, runFinished, runInProgress, sameAccountWait, sourceScopes, targetName, timeText, validAccountWaitReference, validSub2AccountId } from "../../lib/inventory.js";
-import { amount, cleanupActions, cleanupPreview, outcome, quotaUnsupported, replenishPreview, reviewProgressText, reviewSettingText, stockShortfallText } from "../../lib/inventoryRunPresentation.js";
+import { pendingReplenishmentReason } from "../../lib/replenishmentReceipt.js";
+import { amount, cleanupActions, cleanupPreview, inconsistentCleanup, outcome, quotaUnsupported, replenishPreview, replenishmentNotice, reviewProgressText, reviewSettingText, stockShortfallText } from "../../lib/inventoryRunPresentation.js";
 import { CleanupResults, CopyButton, Notice, Pager } from "./common.jsx";
 import { Observation, QuotaFormula } from "./observation.jsx";
 import { CandidatePlan } from "./candidatePlan.jsx";
@@ -60,6 +61,20 @@ function InspectionProgress({status, onViewRun}) {
 function runFeedbackArea(action) {
   if (action === "preview") return "preview";
   return cleanupActions.has(action) ? "removal" : "run";
+}
+
+// The POST and original-ID read use the same evidence as history. A finish
+// time cannot settle a conflicting total or a still unconfirmed delivery.
+function policyResult(run) {
+  if (!run) return {finished:false};
+  const notice = replenishmentNotice(run);
+  const unresolved = pendingReplenishmentReason(run);
+  const cleanup = cleanupActions.has(run.action);
+  const finished = runFinished(run) && !notice?.conflict && !unresolved && (!cleanup || !inconsistentCleanup(run));
+  const detail = notice?.detail || (unresolved ? reasonText(unresolved,run.target) : "");
+  const warning = Boolean(notice) || run.code === "account_wait_ended_review" ||
+    (run.action === "delete-account" ? run.code !== "delete_confirmed" : cleanup && !["cleanup_complete","cleanup_limit","cleanup_plan_ready"].includes(run.code));
+  return {finished,detail,warning};
 }
 
 function storedPendingRun(run, target) {
@@ -271,6 +286,13 @@ export function InventoryPolicy({token,target,automaticTarget,automaticRevision,
   const [cancelRequested, setCancelRequested] = useState(false);
   const cancelling = cancelRequested || executions[target]?.cancelRequested === true;
   const receiptRead = useRef(null);
+  // A request can settle between its click and a status refresh. An old
+  // button must not submit again using its captured, pre-receipt state.
+  const currentAction = useRef(null);
+  useLayoutEffect(() => {
+    currentAction.current = active ? run : null;
+    return () => { currentAction.current = null; };
+  }, [active,run]);
   // A completed check stays cleared in this view even when the browser
   // refuses to delete the older session entry.
   function pendingFor(name) {
@@ -454,10 +476,10 @@ export function InventoryPolicy({token,target,automaticTarget,automaticRevision,
     }, value => {
       if (!matchesRun(value,expected)) {
         setPending(originalRun || expected);
-        setProblem(true); setMessage("回执与本次操作的编号或版本不符，请读取本地回执。");
+        setProblem(true); setMessage(cleanupActions.has(kind) ? "清理回执与原操作或逐项结果不符，请按原操作编号核对本地回执。" : "回执与本次操作的编号或版本不符，请读取本地回执。");
         status.reload(); return;
       }
-      const finished = runFinished(value);
+      const {finished,detail,warning} = policyResult(value);
       const waiting = !originalRun && value.code === "waiting_account" && waitingAccountRun(value,expected);
       // Only an original account wait needs its unfinished receipt for the
       // recovery control. Other unverified results must not imply completion.
@@ -467,7 +489,7 @@ export function InventoryPolicy({token,target,automaticTarget,automaticRevision,
         const running = runInProgress(value) && (value.code !== "waiting_account" || waiting);
         setPending(originalRun || expected); setProblem(!running);
         setMessage(interruptedAccountTransfer(value) ? "账号上传的本地交接未完成，请按原操作编号核对本地回执。" :
-          !running ? "未能核实操作完成状态，请读取本地回执。" :
+          !running ? detail || "未能核实操作完成状态，请读取本地回执。" :
           originalRun ? "已提交远端观察。原操作仍可按编号核对。" : value.code === "waiting_account" ? reasonText(value.code,target) : "已提交操作，正在等候对应的最终回执。");
       } else if (originalRun) {
         const observed = value.observation?.complete === true && value.code === value.observation.reason;
@@ -475,10 +497,8 @@ export function InventoryPolicy({token,target,automaticTarget,automaticRevision,
         setProblem(!observed);
       } else {
         setPending(null,expected.id);
-        const deletion = kind === "delete-account";
-        const cleanup = cleanupActions.has(kind);
-        setProblem(value.code === "account_wait_ended_review" || (deletion ? value.code !== "delete_confirmed" : cleanup && !["cleanup_complete","cleanup_limit","cleanup_plan_ready"].includes(value.code)));
-        setMessage(cleanup ? reasonText(value.code,target) + (value.inspectionCode ? "刷新远端观察失败，可稍后重新读取。" : "") : stockShortfallText(value) || outcome(value).label + "。");
+        setProblem(warning);
+        setMessage(cleanupActions.has(kind) ? reasonText(value.code,target) + (value.inspectionCode ? "刷新远端观察失败，可稍后重新读取。" : "") : detail || stockShortfallText(value) || outcome(value).label + "。");
       }
       status.reload();
     }, e => {
@@ -514,14 +534,15 @@ export function InventoryPolicy({token,target,automaticTarget,automaticRevision,
       return readInventoryReceipt(token,checking,signal);
     }, result => {
       const verified = matchesRun(result,checking) ? result : null;
+      const {finished,detail,warning} = policyResult(verified);
       const submitted = recovery.waitEvidence?.get(target + "/" + id);
       if (submitted && (isAccountWaitEnd(verified?.code) || verified?.finishedAt && hasPendingAccountTransfer(submitted)) &&
           !sameAccountWait(submitted,verified)) {
         setProblem(true); setMessage("结束等待的回执与原账号任务或上传证据不符，请按原操作编号重新核对。");
-      } else if (runFinished(verified)) {
+      } else if (finished) {
         setPending(null,id); setFeedbackRun({id,receipt:verified});
-        setMessage(cleanupActions.has(verified.action) || isAccountWaitEnd(verified.code) ? "已核对本次操作回执。" + reasonText(verified.code,target) : "已核对本次操作回执。");
-        setProblem(verified.code === "account_wait_ended_review" || (verified.action === "delete-account" ? verified.code !== "delete_confirmed" : cleanupActions.has(verified.action) && !["cleanup_complete","cleanup_limit","cleanup_plan_ready"].includes(verified.code)));
+        setMessage("已核对本次操作回执。" + (cleanupActions.has(verified.action) || isAccountWaitEnd(verified.code) ? reasonText(verified.code,target) : detail));
+        setProblem(warning);
       } else if (verified) {
         const waiting = waitingAccountRun(verified,checking,allowLegacyWait);
         setFeedbackRun(waiting ? {id,receipt:verified} : {id});
@@ -540,7 +561,7 @@ export function InventoryPolicy({token,target,automaticTarget,automaticRevision,
           transfer ? "账号上传的本地交接未完成。结束本轮等待后，原上传结果和本地交接仍需核实，不会重新发送。" :
           undated ? "旧回执缺少完成时间。请核对原记录和远端账号，确认后可结束核对，勿重复删除。" :
           interrupted ? "运行中断。请在本次记录中核对逐项结果。" :
-          running ? verified.code === "waiting_account" ? reasonText(verified.code,target) : "操作已受理，等待最终回执。" : "未能核实操作完成状态，请读取本地回执。");
+          running ? verified.code === "waiting_account" ? reasonText(verified.code,target) : "操作已受理，等待最终回执。" : detail || "未能核实操作完成状态，请读取本地回执。");
       } else {
         setPending({...checking,canEnd:result === null}); setProblem(true);
         setMessage(result ? "本地回执与原操作的编号或版本不符，结果待核实。" : "尚未找到原操作编号。可稍后再读本地回执，或选择“结束核对”。");
@@ -659,7 +680,11 @@ export function InventoryPolicy({token,target,automaticTarget,automaticRevision,
       (kind === "cleanup" && !saved?.cleanupEnabled);
     const hint = kind === "execute" ? "按已保存策略补充。启用上传质量探测时可能消耗额度。"
       : kind === "observe" ? actionNames.observe : undefined;
-    return <button type="button" className={style} title={hint} aria-controls={kind === "preview" ? "policy-preview-feedback" : undefined} disabled={!!locked} onClick={() => run(kind)}>
+    return <button type="button" className={style} title={hint} aria-controls={kind === "preview" ? "policy-preview-feedback" : undefined} disabled={!!locked} onClick={() => {
+      if (locked || currentAction.current !== run) return;
+      currentAction.current = null;
+      run(kind);
+    }}>
       <Icon size={15} aria-hidden="true"/>{actionNames[kind]}
     </button>;
   }
@@ -904,7 +929,9 @@ export function InventoryPolicy({token,target,automaticTarget,automaticRevision,
             {feedbackArea === "removal" && record?.action === "cleanup-preview" && <Notice>{cleanupPreview(record).title}。本次预览未执行删除。</Notice>}
             {feedbackArea === "removal" && record?.cleanupResults?.length > 0 && runFinished(record) && <CleanupResults run={record}/>}
             {cleanupActions.has(pending?.action) && pendingReceipt}
-            {target === "sub2api" && <Sub2AccountRemoval key={[connection?.revision,saved.revision,status.data?.observation?.at].join("/")}
+            {/* Remount on a new observation or scope, even when every visible account field is unchanged. */}
+            {target === "sub2api" && <Sub2AccountRemoval key={JSON.stringify([connection?.revision,connection?.baseUrl,groups,
+              saved.revision,saved.sourceScope,status.data?.observation?.sourceScope,status.data?.observation?.at])}
               observation={status.data?.observation} address={connection?.baseUrl} disabled={blocked || !!pending}
               onInvalidated={() => {
                 setFeedbackArea("removal"); setFeedbackRun(null); setProblem(true);

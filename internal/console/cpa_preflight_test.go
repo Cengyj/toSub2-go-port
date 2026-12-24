@@ -53,8 +53,9 @@ func TestCPAIncompatibleTOTPRequestDoesNotCancelPhoneOrReleaseSMS(t *testing.T) 
 			lease, _ := provider.GetNumber(t.Context())
 			leaseCtx, cancelLease := context.WithCancel(t.Context())
 			defer cancelLease()
+			current, _ := manager.Get(job.ID)
 			s.smsMu.Lock()
-			s.smsLeases[job.ID] = &smsLease{provider: provider, lease: lease, cancel: cancelLease, seen: map[string]bool{}}
+			s.smsLeases[job.ID] = &smsLease{owner: current.AccountAttempt(), provider: provider, lease: lease, cancel: cancelLease, seen: map[string]bool{}}
 			s.smsMu.Unlock()
 			before, err := os.ReadFile(filepath.Join(s.cfg.OutputRoot, "job-meta.json"))
 			if err != nil {

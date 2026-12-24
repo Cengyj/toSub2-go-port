@@ -201,7 +201,7 @@ func TestRepairAccountCredentialsOriginalIDAndOutcome(t *testing.T) {
 							return
 						}
 					} else {
-						row["status"], row["error_message"] = "active", ""
+						row["status"], row["error_message"], row["schedulable"] = "active", "", true
 						switch scenario {
 						case "still-error":
 							row = repairFixture(7)
@@ -487,5 +487,130 @@ func TestRepairCooldownVetoExpiresAtDeadline(t *testing.T) {
 		if code, until := AccountDiagnostic(row, now); code != 0 || !until.IsZero() {
 			t.Fatal("expired cooldown became a current account diagnostic")
 		}
+	}
+}
+
+func TestRepairRestoresSchedulingOnOriginalAccount(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		reads, switches int32
+		success         bool
+	}{
+		{"off", 3, 1, true},
+		{"on", 2, 0, true},
+		{"missing", 2, 0, false},
+		{"null", 2, 0, false},
+		{"invalid", 2, 0, false},
+		{"disabled", 2, 0, false},
+		{"changed-group", 2, 0, false},
+		{"policy-revoked", 2, 0, false},
+		{"canceled", 2, 0, false},
+		{"refused", 2, 1, false},
+		{"lost-but-on", 3, 1, true},
+		{"lost-still-off", 3, 1, false},
+		{"still-off", 3, 1, false},
+		{"read-failed", 3, 1, false},
+		{"changed-identity", 3, 1, false},
+		{"changed-grant", 3, 1, false},
+		{"new-error", 3, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const path = "/api/v1/admin/accounts/7"
+			var reads, grants, switches atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				row := repairFixture(7)
+				if grants.Load() > 0 {
+					row["status"], row["error_message"] = "active", ""
+				}
+				switch r.Method + " " + r.URL.Path {
+				case "GET " + path:
+					switch reads.Add(1) {
+					case 2:
+						switch tc.name {
+						case "on":
+							row["schedulable"] = true
+						case "missing":
+							delete(row, "schedulable")
+						case "null":
+							row["schedulable"] = nil
+						case "invalid":
+							row["schedulable"] = "false"
+						case "disabled":
+							row["status"] = "inactive"
+						case "changed-group":
+							row["group_ids"] = []int{2}
+						}
+					case 3:
+						row["schedulable"] = true
+						switch tc.name {
+						case "still-off", "lost-still-off":
+							row["schedulable"] = false
+						case "read-failed":
+							w.WriteHeader(403)
+							return
+						case "changed-identity":
+							row["credentials"].(map[string]any)["chatgpt_user_id"] = "other"
+						case "changed-grant":
+							row["credentials"].(map[string]any)["refresh_token"] = "different"
+						case "new-error":
+							row["error_message"] = "new error"
+						}
+					}
+				case "POST " + path + "/apply-oauth-credentials":
+					if grants.Add(1) != 1 || reads.Load() != 1 {
+						t.Error("unexpected grant write")
+					}
+					row["status"], row["error_message"] = "active", ""
+				case "POST " + path + "/schedulable":
+					var body map[string]any
+					if switches.Add(1) != 1 || grants.Load() != 1 || reads.Load() != 2 || json.NewDecoder(r.Body).Decode(&body) != nil || len(body) != 1 || body["schedulable"] != true {
+						t.Error("unexpected scheduling write")
+					}
+					switch tc.name {
+					case "refused":
+						http.Error(w, "private-detail", 403)
+						return
+					case "lost-but-on", "lost-still-off":
+						http.Error(w, "private-detail", 503)
+						return
+					}
+					row["schedulable"] = true
+				default:
+					t.Error("unexpected operation")
+					w.WriteHeader(404)
+					return
+				}
+				writeUploadFixture(t, w, map[string]any{"code": 0, "data": row})
+			}))
+			defer srv.Close()
+			expected, err := InspectRepairAccount(repairFixture(7))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			client := New(Config{BaseURL: srv.URL, APIKey: testScopedKey, GroupIDs: []int{2}})
+			err = client.RepairAccountCredentials(ctx, expected, repairLocal(), func(account RepairAccount) error {
+				if grants.Load() > 0 {
+					if account.NeedsRelogin || account.ID != 7 {
+						t.Error("guard used stale account")
+					}
+					switch tc.name {
+					case "policy-revoked":
+						return errors.New("private-detail")
+					case "canceled":
+						cancel()
+					}
+				}
+				return nil
+			})
+			if grants.Load() != 1 || reads.Load() != tc.reads || switches.Load() != tc.switches || (err == nil) != tc.success {
+				t.Fatalf("reads=%d grants=%d switches=%d err=%v", reads.Load(), grants.Load(), switches.Load(), err)
+			}
+			var recovery *UploadRecoveryError
+			if err != nil && (!errors.As(err, &recovery) || IsRepairNotSent(err) || IsMutationOutcomeUnknown(err) || strings.Contains(SafeError(err), "private-detail")) {
+				t.Fatal("lost confirmed grant or leaked response")
+			}
+		})
 	}
 }

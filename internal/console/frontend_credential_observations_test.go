@@ -65,7 +65,7 @@ assert(insight.snapshots[observationAccount].usage.windows[0].usedPercent===31&&
 assert(insight.snapshots[observationCredential].workspace!==insight.snapshots[observationOther].workspace,"separate workspaces were collapsed by email");
 var insightResults=[];insight.submit([...observationIDs,observationCredential]).then(value=>insightResults.push(value));insight.submit(observationIDs).then(value=>insightResults.push(value));
 assert(observationWrites().length===1&&observationWrites()[0].url==="/api/account-insights/refresh"&&sameObservationIDs(JSON.parse(observationWrites()[0].options.body).ids),"mixed insight refresh duplicated a write or changed typed subject identity");
-var sentInsight=JSON.parse(observationWrites()[0].options.body);assert(sentInsight.authorizationRevisions[observationCredential]===observationItem.authorizationRevision&&sentInsight.authorizationRevisions[observationOther]===observationOtherItem.authorizationRevision,"credential insight admission omitted its current authorization compare-and-set evidence");
+var sentInsight=JSON.parse(observationWrites()[0].options.body);assert(sentInsight.authorizationRevisions[observationAccount]==="account-grant"&&sentInsight.authorizationRevisions[observationCredential]===observationItem.authorizationRevision&&sentInsight.authorizationRevisions[observationOther]===observationOtherItem.authorizationRevision,"credential insight admission omitted its current authorization compare-and-set evidence");
 ok(observationWrites()[0],{queryId:"typed-insight",accepted:observationIDs,merged:[],skipped:[]});
 `)
 	frontendPollingRun(t, vm, `
@@ -87,7 +87,7 @@ ok(requests[0],qualityConfig);ok(requests[1],observationQualityList(observationI
 quality=renderQuality(qualityOptions);assert(quality.canSubmit(observationIDs)&&Object.keys(quality.snapshots).length===3,"credential quality subjects were omitted from eligibility or replaced by same-ID account evidence");
 var qualityResults=[];quality.submit([...observationIDs,observationCredential]).then(value=>qualityResults.push(value));quality.submit(observationIDs).then(value=>qualityResults.push(value));
 assert(observationWrites().length===1&&observationWrites()[0].url==="/api/account-quality/refresh"&&sameObservationIDs(JSON.parse(observationWrites()[0].options.body).ids),"mixed probe refresh duplicated work or stripped credential subject prefixes");
-var sentProbe=JSON.parse(observationWrites()[0].options.body);assert(sentProbe.authorizationRevisions[observationCredential]===observationItem.authorizationRevision&&sentProbe.authorizationRevisions[observationOther]===observationOtherItem.authorizationRevision,"credential probe admission omitted its current authorization compare-and-set evidence");
+var sentProbe=JSON.parse(observationWrites()[0].options.body);assert(sentProbe.authorizationRevisions[observationAccount]==="account-grant"&&sentProbe.authorizationRevisions[observationCredential]===observationItem.authorizationRevision&&sentProbe.authorizationRevisions[observationOther]===observationOtherItem.authorizationRevision,"credential probe admission omitted its current authorization compare-and-set evidence");
 ok(observationWrites()[0],{checkId:"typed-probe",accepted:observationIDs,merged:[],skipped:[]});
 `)
 	frontendPollingRun(t, vm, `
@@ -304,7 +304,7 @@ assert(!subscription.states[observationCredential].busy&&subscription.states[obs
 }
 
 func TestFrontendCredentialObservationsSubscriptionRejectsChangedIdentityAndGeneration(t *testing.T) {
-	for _, change := range []string{"generation", "workspace", "metadata", "subscription_workspace", "missing_authorization", "response_authorization", "latest_authorization"} {
+	for _, change := range []string{"generation", "workspace", "metadata", "subscription_workspace", "missing_authorization", "response_authorization", "latest_authorization", "nanoseconds", "unknown"} {
 		t.Run(change, func(t *testing.T) {
 			vm := frontendCredentialObservationVM(t, "hooks/accountSubscription.js")
 			if err := vm.Set("subscriptionSubjectChange", change); err != nil {
@@ -317,6 +317,8 @@ if(subscriptionSubjectChange==="generation")credentialSubscriptionOptions={...cr
 else if(subscriptionSubjectChange==="workspace")lateReply.item={...lateReply.item,workspace:observationOtherItem.workspace};
 else if(subscriptionSubjectChange==="subscription_workspace")lateReply.subscription={...lateReply.subscription,accountId:observationOtherItem.workspace};
 else if(subscriptionSubjectChange==="missing_authorization")delete lateReply.item.authorizationRevision;
+else if(subscriptionSubjectChange==="nanoseconds"){lateReply.item.subscriptionPlanCheckedAt="2026-11-06T01:02:03.000000001Z";lateReply.subscription.observedAt="2026-11-06T01:02:03.000000002Z";}
+else if(subscriptionSubjectChange==="unknown")lateReply.outcome="unknown";
 else if(subscriptionSubjectChange==="response_authorization")lateReply.item={...lateReply.item,authorizationRevision:"another-grant"};
 else if(subscriptionSubjectChange==="latest_authorization")credentialSubscriptionOptions={...credentialSubscriptionOptions,subjects:observationSubjects.map(subject=>subject.id===observationCredential?{...subject,authorizationRevision:"another-grant"}:subject)};
 else credentialSubscriptionOptions={...credentialSubscriptionOptions,subjects:observationSubjects.map(subject=>subject.id===observationCredential?{...subject,revision:10}:subject)};
@@ -579,6 +581,43 @@ assert(!observationAppScope()&&requests.length===0,"read-only credential observa
 `)
 }
 
+func TestFrontendSelectedObservationRechecksTheChoiceBeforeDispatch(t *testing.T) {
+	for _, change := range []string{"account", "credential", "back-to-original"} {
+		t.Run(change, func(t *testing.T) {
+			vm := frontendCredentialObservationAppVM(t)
+			if err := vm.Set("selectionChange", change); err != nil {
+				t.Fatal(err)
+			}
+			frontendPollingRun(t, vm, `
+function observeSelection(tree) {
+ for(const title of ["刷新所选用量","所选账号探针"]){
+   const button=findButton(tree,title);
+   assert(button&&!button.props.disabled,"missing eligible selection operation "+title);
+   button.props.onClick();
+ }
+}
+const accountID=observationAppAccount.account.id;
+if(selectionChange==="credential"){
+ inventoryWorkspace.setSelected(new Map([[observationAppOther.credential.id,observationAppOther.credential]]));
+}else{
+ appState.setSelectedJobIds(new Set());
+ if(selectionChange==="back-to-original"){render();appState.setSelectedJobIds(new Set([accountID]));}
+}
+const next=render();
+observeSelection(observationAppTree);
+assert(observationAppCalls.length===0,"old selection dispatched "+observationAppCalls.length+" observation(s)");
+observeSelection(next);
+const expected=selectionChange==="account"?[observationAppCredential.id,observationAppOther.id]:
+ selectionChange==="credential"?[accountID,observationAppOther.id]:observationAppIDs;
+assert(observationAppCalls.length===2&&observationAppCalls.every(call=>observationAppSameIDs(call.ids,expected)),"new selection lost or widened");
+const row=findMatching(next,node=>node.type==="CredentialRow"&&node.props.item.id===observationAppCredential.credential.id);
+row.props.onRefreshInsights();row.props.onCheckQuality();
+assert(observationAppCalls.length===4&&observationAppCalls.slice(2).every(call=>observationAppSameIDs(call.ids,[observationAppCredential.id])),"independent row inherited selection");
+`)
+		})
+	}
+}
+
 func TestFrontendCredentialObservationsAppPureCredentialsKeepQueriesAndRejectStaleAuthority(t *testing.T) {
 	vm := frontendCredentialObservationAppVM(t)
 	frontendPollingRun(t, vm, `
@@ -606,7 +645,8 @@ ok(requests[0],config);ok(requests[1],{snapshots:observationSnapshots()});reques
 	frontendPollingRun(t, vm, `
 insight=renderHook(options);assert(insight.statusError&&insight.selectedRefreshControl.disabled&&insight.refreshSummary.disabled,"unreadable mixed selection retained bulk admission");
 var oldIndependentRow=insight,independentRowResults=[];insight.submit([observationAccount]).then(value=>independentRowResults.push(value),error=>independentRowResults.push({error}));
-assert(observationWrites().length===1&&JSON.parse(observationWrites()[0].options.body).ids.join()===observationAccount&&!Object.hasOwn(JSON.parse(observationWrites()[0].options.body),"authorizationRevisions"),"independently verified account row borrowed unrelated credential failure or sent a typed account ID");
+var independentBody=JSON.parse(observationWrites()[0].options.body);
+assert(observationWrites().length===1&&independentBody.ids.join()===observationAccount&&Object.keys(independentBody.authorizationRevisions).join()===observationAccount&&independentBody.authorizationRevisions[observationAccount]==="account-grant","independent account refresh used unrelated credentials or lost its own current revision");
 ok(observationWrites()[0],{queryId:"independent-account-query",accepted:[observationAccount],merged:[],skipped:[]});
 `)
 	frontendPollingRun(t, vm, `

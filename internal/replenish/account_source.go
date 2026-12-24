@@ -11,6 +11,10 @@ import (
 // Neither a missing receipt on recovery nor an uncertain write qualifies.
 var ErrAccountNotStarted = errors.New("账号准备未受理")
 
+// ErrAccountAuthorizationUnconfirmed is a candidate-local refusal. A saved
+// login flag alone does not establish that the current export is its result.
+var ErrAccountAuthorizationUnconfirmed = errors.New("无法核实本次登录的新授权")
+
 // Only Prepare may admit a login. Once its intent has been checkpointed a
 // resumed run may Inspect the exact child or Confirm its local terminal
 // receipt, never retry admission. None of these steps may upload.
@@ -35,6 +39,8 @@ func (s *Service) activeAccountSource() *AccountSourceHooks {
 }
 
 type AccountSourceRequest struct {
+	owners                  *uploadOwners
+	tried                   map[string]bool
 	Target                  string
 	OperationID             string
 	PolicyRevision          int64

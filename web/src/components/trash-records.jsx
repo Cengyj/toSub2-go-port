@@ -14,6 +14,7 @@ export function AccountTrashPage({ token, trash, available }) {
   const [selected, setSelected] = useState(() => new Set()), [detailId, setDetailId] = useState(null);
   const [query, setQuery] = useState(""), [filter, setFilter] = useState("all"), [order, setOrder] = useState("newest"), [page, setPage] = useState(1);
   const [actionError, setActionError] = useState("");
+  const deadlineUncertain = trash.uncertain || trash.settingsReadFailed;
   const blocked = !available || !trash.loaded || Boolean(trash.error) || Boolean(trash.actionBusy) || trash.saving || trash.verificationRequired || trash.status?.running === true;
   latest.current = { trash, blocked, token };
   const removalFocus = useRemovedRowFocus(trash.entries, listHeadingRef, blocked);
@@ -76,7 +77,7 @@ export function AccountTrashPage({ token, trash, available }) {
     {!available ? <div className="section-card trash-empty" role="status">当前服务尚未提供回收站，请更新服务后使用。不会调用旧版永久删除接口。</div> : <>
       {trash.saving && <p className="dialog-hint" role="status">正在保存保留策略，请稍后再操作回收记录。</p>}
       {trash.persistenceUnconfirmed ? <p className="dialog-hint" role="status">自动清理已暂停，保留策略待确认，请在服务配置中核实。</p>
-        : trash.uncertain && <p className="dialog-hint" role="status">保留策略待核实，自动清理可能仍会执行。请在服务配置中重新读取。</p>}
+        : deadlineUncertain && <p className="dialog-hint" role="status">保留策略待核实，自动清理可能仍会执行。请在服务配置中重新读取。</p>}
       {trash.status?.lastError && <div className="global-notice warning" role="status"><CircleAlert size={16} /><span>上次自动清理未完成：{trash.status.lastError}</span><button type="button" className="trash-status-refresh" onClick={trash.reloadList} disabled={trash.loading || Boolean(trash.actionBusy)}>刷新状态</button></div>}
       {trash.error && <div className="global-notice warning" role="status"><CircleAlert size={16} /><span>{trash.loaded ? "回收站暂未更新，保留上次列表并暂停操作。" : "暂时无法读取回收站。"}{trash.error}</span></div>}
       {trash.verificationRequired && <p className="dialog-hint" role="status">操作已返回，正在重新读取回收站核实。读取完成前暂停新的操作。</p>}
@@ -90,7 +91,7 @@ export function AccountTrashPage({ token, trash, available }) {
         </div>
         <div className="trash-selection"><label><input ref={selectPageRef} type="checkbox" aria-label="选择本页回收记录" checked={scope.allVisibleSelected} disabled={blocked || !view.rows.length} onChange={togglePage} />选择本页</label><span role="status">已选 {scope.selectedEntries.length} 个{scope.hiddenCount > 0 && <strong> · 其中 {scope.hiddenCount} 个不在当前页</strong>}</span><button type="button" className="cancel-button" disabled={!scope.selectedEntries.length} onClick={() => setSelected(new Set())}>清空选择</button><div className="trash-tools"><button type="button" className="secondary-button" disabled={blocked || !scope.selectedEntries.length || scope.restorableCount !== scope.selectedEntries.length} onClick={() => perform("restore", scope.selectedEntries)}><RotateCcw size={15} />恢复所选</button><button type="button" className="secondary-button danger-outline" disabled={blocked || !scope.selectedEntries.length} onClick={() => perform("purge", scope.selectedEntries)}><Trash2 size={15} />彻底删除所选</button></div>{scope.selectedEntries.length > scope.restorableCount && <small>所选包含不可恢复记录；可清空后筛选“可恢复”重新选择。</small>}</div>
         <div className="trash-table-frame"><table className="trash-table"><thead><tr><th className="select-heading"><span className="trash-sr-only">选择</span></th><th>账号与历史</th><th>移入时间</th><th>保留与清理</th><th>操作</th></tr></thead><tbody>
-          {view.rows.map(entry => { const deadline = describeTrashDeadline(entry, trash.settings, { uncertain: trash.uncertain }); return <tr key={entry.id} data-trash-id={entry.id}>
+          {view.rows.map(entry => { const deadline = describeTrashDeadline(entry, trash.settings, { uncertain: deadlineUncertain }); return <tr key={entry.id} data-trash-id={entry.id}>
             <td className="select-cell"><input type="checkbox" checked={selected.has(entry.id)} disabled={blocked} aria-label={"选择回收账号 " + entry.email} onChange={() => toggle(entry.id)} /></td>
             <td className="trash-account-cell"><strong className="trash-email">{entry.email || "未记录邮箱"}</strong><small>{entry.recordCount} 条历史记录 · <span className={entry.state === "purging" ? "trash-danger" : undefined}>{canRestoreTrash(entry) ? "可恢复" : entry.state === "purging" ? "清理未完成 · 不可恢复" : "暂不可恢复"}</span></small>{entry.lastError && <p className="trash-row-error">{entry.lastError}</p>}</td>
             <td className="trash-time-cell" data-label="移入时间"><time dateTime={entry.deletedAt}>{trashDate(entry.deletedAt)}</time></td>
@@ -102,6 +103,6 @@ export function AccountTrashPage({ token, trash, available }) {
         <nav className="trash-pagination" aria-label="回收站分页"><span>{view.total ? "显示 " + view.start + "–" + view.end + " / " + view.total + " 个账号" : "0 个匹配账号"}</span><div><button type="button" className="secondary-button" aria-label="上一页回收记录" disabled={view.page <= 1} onClick={() => setPage(view.page - 1)}><ChevronLeft size={16} /></button><span>{view.page} / {view.totalPages}</span><button type="button" className="secondary-button" aria-label="下一页回收记录" disabled={view.page >= view.totalPages} onClick={() => setPage(view.page + 1)}><ChevronRight size={16} /></button></div></nav>
       </div>
     </>}
-    {detailId && <AccountTrashDetails key={detailId} token={token} entry={trash.entries.find(entry => entry.id === detailId)} settings={trash.settings} uncertain={trash.uncertain} readError={trash.error} onClose={closeDetails} />}
+    {detailId && <AccountTrashDetails key={detailId} token={token} entry={trash.entries.find(entry => entry.id === detailId)} settings={trash.settings} uncertain={deadlineUncertain} readError={trash.error} onClose={closeDetails} />}
   </section>;
 }

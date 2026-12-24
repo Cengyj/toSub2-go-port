@@ -6,7 +6,12 @@ import { createLatestRead } from "../lib/latestRead.js";
 
 const selectionStrings = ["id", "email", "createdAt", "lastOperationAt", "authorizationMethod", "status", "operationStatus", "totpWorkflowStatus"];
 const selectionBooleans = ["canResume", "canDownload", "canRegenerate", "canRetry", "canForceRelogin", "canSetupTotp", "canResetTotp", "canAddPassword", "canCompleteTotp", "totpExportBlocked", "totpRecoveryPending", "totpCredentialInvalidated", "totpCompletionPending"];
-const selectionFields = [...selectionStrings, "attempt", ...selectionBooleans];
+const selectionFields = [...selectionStrings, "attempt", "accountVersion", ...selectionBooleans];
+// Older directories omit this field. Once one row includes it, an
+// unversioned off-page row cannot be treated as a legacy selection.
+const validAccountVersion = (item, required) => item.accountVersion === undefined
+  ? !required
+  : typeof item.accountVersion === "string" && Boolean(item.accountVersion.trim());
 const selectionTimestamp = value => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(value) && Number.isFinite(Date.parse(value));
 
 const invalidSnapshot = message => { throw Object.assign(new Error(message), { outcome: "invalid_snapshot" }); };
@@ -37,8 +42,9 @@ function validateAccountSnapshot(data, page) {
     const validMode = item => item.loginMode === undefined || typeof item.loginMode === "string";
     // The compact contract includes statistics. Legacy omission alone
     // may use the older defaults above. Never publish a spurious zero.
+    const versioned = selection.some(item => item.accountVersion !== undefined);
     if (!object(data.stats) || !Array.isArray(data.selection) || !selection.every(item =>
-      selectionStrings.every(key => typeof item[key] === "string") && validMode(item)
+      selectionStrings.every(key => typeof item[key] === "string") && validMode(item) && validAccountVersion(item, versioned)
       && selectionBooleans.every(key => typeof item[key] === "boolean")
       && item.status && ["chatgpt", "unsupported"].includes(item.authorizationMethod)
       && validCount(item.attempt) && selectionTimestamp(item.createdAt) && selectionTimestamp(item.lastOperationAt))) invalid();
@@ -63,19 +69,21 @@ export function validateAccountDirectory(data) {
   const fail = () => invalidSnapshot("账号与凭证目录响应不完整");
   const capabilities = ["canQuery", "canCheck", "canRefreshSubscription", "canEditExpiration"];
   const reasons = ["queryUnavailableReason", "checkUnavailableReason", "subscriptionRefreshUnavailableReason", "expirationEditUnavailableReason"];
-  const observationFields = ["authorizationMethod", "authorizationRevision", ...capabilities, ...reasons];
+  const observationFields = ["authorizationMethod", "authorizationRevision", "operationEvents", ...capabilities, ...reasons];
   const observations = item => capabilities.every(key => item[key] === undefined || typeof item[key] === "boolean")
     && reasons.every(key => item[key] === undefined || typeof item[key] === "string")
     && (item.authorizationMethod === undefined || item.authorizationMethod === "chatgpt")
     && (item.authorizationRevision === undefined || typeof item.authorizationRevision === "string" && Boolean(item.authorizationRevision.trim()))
     && (!capabilities.some(key => item[key] === true) || item.authorizationMethod === "chatgpt" && typeof item.authorizationRevision === "string" && Boolean(item.authorizationRevision.trim()));
-  const account = item => object(item) && selectionStrings.every(key => typeof item[key] === "string") &&
+  const versioned = Array.isArray(data?.selection) && data.selection.some(row => row?.account?.accountVersion !== undefined);
+  const account = item => object(item) && validAccountVersion(item, versioned) && selectionStrings.every(key => typeof item[key] === "string") &&
     selectionBooleans.every(key => typeof item[key] === "boolean") && validAccountId(item.id) && item.status &&
     ["chatgpt", "unsupported"].includes(item.authorizationMethod) && validCount(item.attempt) &&
     selectionTimestamp(item.createdAt) && selectionTimestamp(item.lastOperationAt) &&
     (item.loginMode === undefined || typeof item.loginMode === "string");
   const credential = item => object(item) && validItemId(item.id) && typeof item.email === "string" &&
     validCount(item.revision) && item.revision > 0 && validCount(item.generation) && item.generation > 0 &&
+    (item.operationEvents === undefined || validCount(item.operationEvents) && item.operationEvents > 0) &&
     Object.hasOwn(inventoryStates, item.state) && typeof item.workspace === "string" && (item.userId === undefined || typeof item.userId === "string") && selectionTimestamp(item.importedAt) &&
     object(item.actions) && ["upload", "repeatUpload", "download", "remove", "activate"].every(key => typeof item.actions[key] === "boolean") &&
     Array.isArray(item.compatible) && item.compatible.every(value => ["cpa", "sub2api"].includes(value)) &&
@@ -245,7 +253,12 @@ export function useAccountPolling({ token, page, emailFilter, summaryOnly = fals
           setJobSelectionIndex(directoryRead ? snapshot.accountSelection : snapshot.selection);
           setDirectory?.(directoryRead ? snapshot : null);
           setPagination(snapshot.pagination);
-          setStats(snapshot.stats);
+          // An incomplete cancellation scope blocks only stop-all. A new
+          // versioned directory cannot fall back to representative counts.
+          const rows = directoryRead ? snapshot.accountSelection : snapshot.selection;
+          const cancellation = data.cancellation === undefined && rows.some(row => row.accountVersion !== undefined)
+            ? null : data.cancellation;
+          setStats(cancellation === undefined ? snapshot.stats : { ...snapshot.stats, cancellation });
           setTotal?.(total);
           if (snapshot.pagination.page !== page) setPage(snapshot.pagination.page);
         }

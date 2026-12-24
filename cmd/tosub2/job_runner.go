@@ -565,6 +565,9 @@ func (r jobOperationRunner) run(ctx context.Context, job *jobs.Job, emit func(jo
 			reason = "上次授权需要人工输入或没有可恢复登录资料"
 		}
 		manager.RecordAuthorization(job.ID, automated, reason, interaction.requirements)
+		if job.Automation.Purpose == jobs.AutomaticPurposeReplenishAccount {
+			return manager.UpdateReplenishResult(job, result.VerifiedExport(), "输出文件已生成")
+		}
 		manager.UpdateResult(job.ID, len(result.Export.Accounts) > 0, "输出文件已生成")
 	}
 	var authErr *protocol.HTTPError

@@ -43,6 +43,7 @@ func (m *Manager) commitAdmissionLocked(job, before *Job, event JobEvent, automa
 		job.Automation = AutomationRef{}
 		job.automaticReceiptFinal = false
 		job.AutomationResultSaved = false
+		job.replenishExportBinding = ""
 		if len(automatic) > 0 && automatic[0] != nil {
 			job.Automation = *automatic[0]
 		}

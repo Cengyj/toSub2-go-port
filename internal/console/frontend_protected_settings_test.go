@@ -41,6 +41,59 @@ assert(requests.length===4,"migration contacted provider or retried");unmount();
 `)
 }
 
+func TestFrontendProtectedSettingsCleanOnlyReviewedCopies(t *testing.T) {
+	for _, scope := range []string{"mail", "proxy", "sub2api", "sms"} {
+		t.Run(scope, func(t *testing.T) {
+			for _, change := range []string{"same", "changed", "new", "read-failure", "lost-reply"} {
+				t.Run(change, func(t *testing.T) {
+					vm := frontendInsightsVM(t, "hooks/protectedIntegrationSettings.js")
+					if err := vm.Set("integration", scope); err != nil {
+						t.Fatal(err)
+					}
+					if err := vm.Set("concurrentEdit", change); err != nil {
+						t.Fatal(err)
+					}
+					frontendPollingRun(t, vm, protectedSettingsHarness+`
+protectedOptions.scope=integration;
+protectedOptions.legacyKeys=integration==="sms"?["legacy-sms","legacy-key","legacy-service"]:["legacy-"+integration];
+const keys=protectedOptions.legacyKeys,lastKey=keys[keys.length-1],configured={method:"GET"};
+if(concurrentEdit!=="new")keys.forEach((key,i)=>storage.set(key,"before-"+i));
+const read=window.localStorage.getItem.bind(window.localStorage);
+const remove=window.localStorage.removeItem.bind(window.localStorage);
+let removed=0;
+window.localStorage.removeItem=key=>{removed++;remove(key)};
+renderProtected();ok(requests[0],protectedSnapshot(null));
+`)
+					frontendPollingRun(t, vm, `
+renderProtected().save(configured);
+if(concurrentEdit==="lost-reply") requests[1].reject(new Error("synthetic"));
+else {
+ if(concurrentEdit==="changed"||concurrentEdit==="new")storage.set(lastKey,"later-private");
+ if(concurrentEdit==="read-failure")window.localStorage.getItem=key=>{if(key===lastKey)throw new Error("denied");return read(key)};
+ ok(requests[1],protectedSnapshot(configured,1,true));
+}`)
+					if change == "lost-reply" {
+						frontendPollingRun(t, vm, `renderProtected().confirm();ok(requests[2],protectedSnapshot(configured,1));`)
+						frontendPollingRun(t, vm, `storage.set(lastKey,"later-private");ok(requests[3],protectedSnapshot(configured,1,true));`)
+					}
+					frontendPollingRun(t, vm, `
+const protectedState=renderProtected();
+assert(protectedState.ready&&protectedState.snapshot.verified&&!protectedState.error,"browser cleanup changed the confirmed service receipt");
+assert(requests.filter(r=>r.options.method==="PUT").length===1,"confirmation replayed the settings write");
+if(concurrentEdit==="same"){
+ assert(removed===keys.length&&!keys.some(key=>storage.has(key))&&!protectedState.migrationRequired,"unchanged browser copy was not cleaned");
+}else{
+ assert(!removed&&storage.has(lastKey),"another tab's copy was erased after "+concurrentEdit);
+ assert(protectedState.migrationRequired&&protectedState.notice.includes("浏览器")&&!protectedState.notice.includes("later-private"),"preserved copy needs a private, actionable warning");
+ assert(!JSON.stringify(protectedState).includes("before-")&&!JSON.stringify(protectedState).includes("later-private"),"legacy content entered the public hook state");
+}
+unmount();`)
+				})
+			}
+		})
+	}
+}
+
 func TestFrontendProtectedSettingsConflictRequiresExplicitChoice(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/protectedIntegrationSettings.js")
 	frontendPollingRun(t, vm, protectedSettingsHarness+`

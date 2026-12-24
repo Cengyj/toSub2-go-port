@@ -127,9 +127,10 @@ func (s *Service) dispatch() {
 	cfg := s.settings.detached()
 	s.version++
 	s.wg.Add(1)
-	go s.run(ctx, t, cfg, row.AccountRevision)
+	go s.run(ctx, t, cfg)
 }
-func (s *Service) run(ctx context.Context, t *ticket, cfg Settings, accountRevision string) {
+func (s *Service) run(ctx context.Context, t *ticket, cfg Settings) {
+	accountRevision := t.accountRevision
 	defer s.wg.Done()
 	defer t.cancel()
 	requeued := false
@@ -166,7 +167,7 @@ func (s *Service) run(ctx context.Context, t *ticket, cfg Settings, accountRevis
 		}
 	}()
 	var err error
-	if current, ok, lookupErr := s.lookupAccount(t.id); lookupErr != nil || !ok || current.Revision != accountRevision {
+	if current, ok, lookupErr := s.lookupAccount(t.id); lookupErr != nil || !ok || !t.matches(current) {
 		code, message := "superseded", "账号或授权已改变，本次查询未执行"
 		if lookupErr != nil {
 			code, message = "accounts_unavailable", ErrAccountsUnavailable.Error()
@@ -227,7 +228,7 @@ func (s *Service) run(ctx context.Context, t *ticket, cfg Settings, accountRevis
 		return
 	}
 	commitCtx, validate = lease.Context, lease.Validate
-	if lease.AuthorizationRevision != "" && lease.AuthorizationRevision != accountRevision {
+	if lease.AccountVersion != t.accountVersion || lease.AuthorizationRevision != "" && lease.AuthorizationRevision != accountRevision {
 		s.complete(commitCtx, t, cfg, accountRevision, protocol.InsightResult{}, "superseded", ErrAuthorizationChanged.Error(), validate)
 		finished = true
 		return
@@ -252,7 +253,7 @@ func (s *Service) run(ctx context.Context, t *ticket, cfg Settings, accountRevis
 		result = protocol.InsightResult{}
 		code, message = "cancelled", "账号操作或授权已改变，本次查询结果已丢弃"
 	}
-	if current, ok, lookupErr := s.lookupAccount(t.id); lookupErr != nil || !ok || current.Revision != accountRevision {
+	if current, ok, lookupErr := s.lookupAccount(t.id); lookupErr != nil || !ok || !t.matches(current) {
 		result = protocol.InsightResult{}
 		code, message = "superseded", "账号或授权已改变，本次查询结果已丢弃"
 		if lookupErr != nil {
@@ -272,7 +273,7 @@ func (s *Service) complete(ctx context.Context, t *ticket, cfg Settings, account
 		}
 		a, ok, err := s.lookupAccount(t.id)
 		lookupErr = err
-		return err == nil && ok && a.Revision == accountRevision
+		return err == nil && ok && t.matches(a)
 	}
 	if !valid() {
 		code, message = "superseded", "账号操作或授权已改变，本次查询结果已丢弃"

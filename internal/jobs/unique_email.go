@@ -3,6 +3,7 @@ package jobs
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"time"
 )
 
@@ -41,33 +42,35 @@ func (m *Manager) SubmitUniqueEmail(spec Spec) (job *Job, created bool, err erro
 	if m.deleting[key] || m.importing[key] {
 		return nil, false, errors.New("account is being deleted or restored")
 	}
-	var existing *Job
-	for _, candidate := range m.jobs {
-		if emailKey(candidate.Email) == key && (existing == nil || candidate.CreatedAt.After(existing.CreatedAt) || (candidate.CreatedAt.Equal(existing.CreatedAt) && candidate.ID > existing.ID)) {
-			existing = candidate
-		}
-	}
+	existing := m.findByEmailLocked(key)
 	if existing != nil {
 		if err := m.checkSubmissionDirectoryLocked(spec); err != nil {
 			return nil, false, err
 		}
-		if onlyManualExpiryValues(spec.Input) {
-			updated, err := m.setManualExpiryLocked(m.rootCtx, existing.ID, manualExpiry)
-			return updated, false, err
-		}
 		if len(spec.Input) == 0 {
 			return cloneJob(existing), false, nil
 		}
-		changed := false
-		for _, key := range []string{"password", "totpSecret", "proxyUrl", "mailApiUrl", "mailRequestBody", "mailRequestMethod", "mailRequestHeaders", "authorizationMethod"} {
-			value, present := spec.Input[key]
-			previous := existing.Input[key]
-			if value == "" && previous == nil {
-				previous = ""
+		// A batch may repeat profile values alongside a new expiry. Only a
+		// display edit can keep the current operation and query. Additional
+		// changed inputs must still go through normal update validation.
+		changed, displayOnly := false, expiryProvided
+		for name, value := range spec.Input {
+			if name == "manualExpiresAt" {
+				continue
 			}
-			if present && !reflect.DeepEqual(value, previous) {
+			previous := existing.Input[name]
+			if value == "" && previous == nil || reflect.DeepEqual(value, previous) {
+				continue
+			}
+			displayOnly = false
+			if name == "authorizationMethod" || slices.Contains(credentialInputKeys, name) {
 				changed = true
+				break
 			}
+		}
+		if onlyManualExpiryValues(spec.Input) || spec.ImportOnly && displayOnly {
+			updated, err := m.setManualExpiryLocked(m.rootCtx, existing.ID, manualExpiry)
+			return updated, false, err
 		}
 		var beforeImport *Job
 		if spec.ImportOnly {
@@ -75,7 +78,7 @@ func (m *Manager) SubmitUniqueEmail(spec Spec) (job *Job, created bool, err erro
 				return cloneJob(existing), false, nil
 			}
 			for _, related := range m.jobs {
-				if changed && emailKey(related.Email) == key && (related.Status == StatusQueued || m.active[related.ID] != nil || containsPending(m.pending, related.ID)) {
+				if emailKey(related.Email) == key && (related.Status == StatusQueued || m.active[related.ID] != nil || containsPending(m.pending, related.ID)) {
 					return nil, false, errors.New("账号正在执行或排队，请等待任务结束后再导入修改资料")
 				}
 			}
@@ -94,6 +97,10 @@ func (m *Manager) SubmitUniqueEmail(spec Spec) (job *Job, created bool, err erro
 			if cancel, active := m.active[existing.ID]; active {
 				// Requeue only after the previous runner has released its browser,
 				// transport and email lock; no two identities overlap.
+				// Until then the operation timestamp still belongs to the old
+				// runner. Every accepted change supersedes older stop selections.
+				existing.restartRevision++
+				updated.restartRevision = existing.restartRevision
 				m.restart[existing.ID] = true
 				cancel.cancel()
 			}

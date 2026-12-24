@@ -8,6 +8,22 @@ function renderMaintenance(){hookCursor=0;const value=Insights.useMaintenance(ma
 function maintenanceSnapshot(enabled=false,revision=0,uncertain=false){return {schema:1,revision,enabled,uncertain,activeRequests:0,jobs:{admissionPaused:enabled,queued:0,running:0,queries:0,accountChanges:0,drained:true},insights:0,probes:0,sms:0,recycleRunning:false,inventory:0,pipeline:0,drained:enabled&&!uncertain};}
 `
 
+func TestFrontendMaintenanceUnknownTakesPriorityOverConflict(t *testing.T) {
+	vm := frontendInsightsVM(t, "hooks/maintenance.js")
+	frontendPollingRun(t, vm, maintenanceHarness+`renderMaintenance();`)
+	frontendPollingRun(t, vm, `ok(requests[0],maintenanceSnapshot());`)
+	frontendPollingRun(t, vm, `
+var hook=renderMaintenance();hook.change(true);
+requests[1].resolve({ok:false,status:409,json:async()=>({code:"MAINTENANCE_CONFLICT",outcome:"failed",uncertain:true})});
+`)
+	frontendPollingRun(t, vm, `
+hook=renderMaintenance();hook.change(true);
+assert(!hook.canChange&&hook.verificationRequired&&hook.error.includes("未确认")&&!hook.error.includes("未应用"),"unknown result was presented as a refusal");
+assert(requests.length===2,"replayed uncertain change");hook.reload();ok(requests[2],maintenanceSnapshot(true,1));
+`)
+	frontendPollingRun(t, vm, `hook=renderMaintenance();assert(hook.canChange&&hook.status.enabled&&requests.length===3,"readback failed to recover");unmount();`)
+}
+
 func TestFrontendMaintenanceUnknownWriteNeedsExplicitReadback(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/maintenance.js")
 	frontendPollingRun(t, vm, maintenanceHarness+`renderMaintenance();`)
@@ -51,6 +67,10 @@ for(let mask=0;mask<2048;mask++){
   state.drained=false;assert(!validate(state).drained,"browser inferred a drain without server confirmation");
 }
 for(const patch of [{enabled:false},{uncertain:true},{revision:0},{error:"unavailable"},{ok:false},{outcome:"failed"},{outcome:"unknown"}])invalid({...maintenanceSnapshot(true,1),...patch});
+for(const drainUnavailable of [true,"false",null,1])invalid({...maintenanceSnapshot(true,1),drainUnavailable});
+invalid({...maintenanceSnapshot(false,2),drainUnavailable:true});
+const noLease=validate({...maintenanceSnapshot(true,1),drainUnavailable:true,drained:false});
+assert(noLease.enabled&&!noLease.drained&&!noLease.uncertain,"lease failure hid the confirmed maintenance setting");
 for(const key of ["inventory","pipeline"])for(const value of [null,"0",false,-1,1.5,Number.MAX_SAFE_INTEGER+1])invalid({...maintenanceSnapshot(true,1),[key]:value});
 for(const patch of [{admissionPaused:false},{admissionPaused:null},{queued:1},{running:1},{queries:1},{accountChanges:1},{drained:false}]){
   const current=maintenanceSnapshot(true,1);Object.assign(current.jobs,patch);invalid(current);
@@ -66,6 +86,7 @@ func TestFrontendMaintenanceWriteChecksExactAcknowledgementBeforeAdoption(t *tes
 	for _, tc := range []struct{ name, patch string }{
 		{"stale", "revision:0"}, {"jump", "revision:7"}, {"error", "error:'unavailable'"}, {"refused", "ok:false"},
 		{"contradiction", "outcome:'unknown'"}, {"active", "pipeline:1"}, {"unconfirmed", "uncertain:true,drained:false"},
+		{"conflict", "code:'MAINTENANCE_CONFLICT'"}, {"storage", "code:'MAINTENANCE_UNAVAILABLE'"}, {"unknown", "code:'MAINTENANCE_UNCERTAIN'"},
 		{"opposite", "enabled:false,jobs:maintenanceSnapshot().jobs,drained:false"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -157,6 +178,9 @@ const state=maintenanceSnapshot(true,5);
 let maintenance={enabled:true,status:state,canChange:true};
 const view=()=>content(renderComponent("MaintenanceSettings",{maintenance}));
 assert(view().includes("当前工作已排空"),"confirmed drain hidden");
+maintenance={enabled:true,canChange:true,status:{...state,drained:false,drainUnavailable:true}};
+assert(view().includes("无法核实排空")&&view().includes("退出维护并恢复准入")&&!view().includes("等待已受理工作排空"),"lease failure looked like running work or blocked exit");
+maintenance={enabled:true,status:state,canChange:true};
 maintenance={...maintenance,saving:true,canChange:false};assert(!view().includes("当前工作已排空"),"in-flight exit continued to claim a drain");
 maintenance={enabled:true,canChange:true,status:{...state,drained:false,inventory:2,pipeline:1,insights:3,jobs:{...state.jobs,drained:false,queries:1,accountChanges:4}}};
 const busy=view();assert(busy.includes("库存 2")&&busy.includes("号池巡检 1")&&busy.includes("账号变更 4")&&busy.includes("用量查询 3")&&busy.includes("查询占用 1")&&!busy.includes("当前工作已排空"),"independent activity was hidden or the same query counted twice");

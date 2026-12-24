@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, LoaderCircle, RefreshCw, Filter } from "lucide-react";
-import { QUALITY_REASONING_EFFORTS } from "../lib/accountQuality.js";
+import { matchesProbeGrant, QUALITY_REASONING_EFFORTS } from "../lib/accountQuality.js";
 import { subjectAuthorizationKey } from "../lib/accountSubject.js";
 
 export const PROBE_EFFORTS = QUALITY_REASONING_EFFORTS;
@@ -32,39 +32,52 @@ const emptyCatalog = (accountId, loading = false) => ({ accountId, models: [], s
 
 export function useProbeModels(quality, accountId) {
   const [state, setState] = useState(() => emptyCatalog(""));
-  const [revision, setRevision] = useState(0), api = useRef(quality.modelsAPI);
+  const [revision, setRevision] = useState(0), latest = useRef(quality);
   const authority = useRef(null);
   const subject = quality.subjectContext?.(accountId);
   const context = subjectAuthorizationKey(subject);
+  // The account snapshot may arrive after the directory. If it confirms
+  // exactly the same operation and grant, do not fetch the models twice.
+  const reuse = state.loaded && state.scope === authority.current && state.revision === revision
+    && state.accountId === accountId && state.scope.session === quality.manualSession
+    && state.scope.context !== context && state.verifiedContext === context;
   if (!authority.current || authority.current.accountId !== accountId || authority.current.session !== quality.manualSession || authority.current.context !== context) {
     authority.current = { accountId, session: quality.manualSession, context, authorizationRevision: subject?.authorizationRevision };
   }
   const scope = authority.current;
-  api.current = quality.modelsAPI;
+  latest.current = quality;
+  const isCurrent = () => authority.current === scope && subjectAuthorizationKey(latest.current.subjectContext?.(accountId)) === scope.context;
   useEffect(() => {
+    if (reuse) { setState({ ...state, scope }); return; }
     if (!accountId) { setState({ ...emptyCatalog(""), scope }); return; }
     let current = true;
-    const readModels = api.current;
+    const readModels = latest.current.modelsAPI;
     const controller = new AbortController(), timer = window.setTimeout(() => controller.abort(), 20000);
     setState({ ...emptyCatalog(accountId, true), scope });
-    Promise.resolve().then(() => current && readModels(accountId, { signal: controller.signal, cache: "no-store" })).then(data => {
-      if (!current || authority.current !== scope) return;
+    Promise.resolve().then(() => current && isCurrent() && readModels(accountId, { signal: controller.signal, cache: "no-store" })).then(data => {
+      if (!current || !isCurrent()) return;
       const suggestedModels = data?.suggestedModels === undefined ? [] : data.suggestedModels;
       const validModels = models => Array.isArray(models) && models.every(model => model && typeof model.id === "string" && model.id.trim() && Array.isArray(model.reasoningEfforts));
       if (!data || !validModels(data.models) || !validModels(suggestedModels)) throw new Error("模型列表不完整，请重试。");
-      if (accountId.startsWith("credential:") && (!scope.authorizationRevision || data.authorizationRevision !== scope.authorizationRevision)) throw new Error("授权已变化，模型目录未能核实，请重新读取。");
-      setState({ accountId, scope, models: data.models, suggestedModels, loading: false, loaded: true, error: "" });
-    }).catch(error => { if (current && authority.current === scope) setState({ ...emptyCatalog(accountId), scope, error: error.name === "AbortError" ? "读取模型超时，请重试。" : error.message || "暂时无法读取模型。" }); }).finally(() => window.clearTimeout(timer));
+      if (accountId.startsWith("credential:") && !scope.authorizationRevision || data.stale || !matchesProbeGrant(data, scope.authorizationRevision)) throw new Error("模型目录与当前授权未能核实，请重新读取。");
+      const verifiedContext = subject && data.authorizationRevision && subjectAuthorizationKey({ ...subject, authorizationRevision: data.authorizationRevision });
+      setState({ accountId, scope, revision, verifiedContext, models: data.models, suggestedModels, loading: false, loaded: true, error: "" });
+    }).catch(error => { if (current && isCurrent()) setState({ ...emptyCatalog(accountId), scope, error: error.name === "AbortError" ? "读取模型超时，请重试。" : error.message || "暂时无法读取模型。" }); }).finally(() => window.clearTimeout(timer));
     return () => { current = false; controller.abort(); window.clearTimeout(timer); };
   }, [scope, revision]);
-  const current = state.scope === scope ? state : emptyCatalog(accountId, Boolean(accountId));
-  return { ...current, reload: () => { if (authority.current === scope) setRevision(value => value + 1); } };
+  const current = state.scope === scope || reuse ? state : emptyCatalog(accountId, Boolean(accountId));
+  return { ...current, scope, isCurrent, reload: () => { if (isCurrent()) setRevision(value => value + 1); } };
 }
 
 export function ProbeModelSelect({ id, value, onChange, catalog, disabled = false, onManualChange }) {
   const [open, setOpen] = useState(false), [manual, setManual] = useState(false), [query, setQuery] = useState(""), [active, setActive] = useState(0);
   const [menuLayout, setMenuLayout] = useState({ above: false, height: 195 });
   const search = useRef(null), trigger = useRef(null), list = useRef(null);
+  const source = useRef(null);
+  const scope = catalog.scope || catalog.accountId;
+  if (source.current?.scope !== scope || source.current?.disabled !== disabled) source.current = { scope, disabled };
+  const displayed = source.current;
+  const canChange = () => !disabled && source.current === displayed && catalog.isCurrent?.() !== false;
   const choices = probeModelChoices(catalog);
   const models = choices.filter(model => `${model.id} ${model.displayName || ""}`.toLowerCase().includes(query.trim().toLowerCase()));
   const selected = choices.find(model => model.id === value);
@@ -81,16 +94,16 @@ export function ProbeModelSelect({ id, value, onChange, catalog, disabled = fals
     return () => { window.removeEventListener("resize", place); window.visualViewport?.removeEventListener("resize", place); };
   }, [open]);
   useEffect(() => { if (open) list.current?.children[active]?.scrollIntoView?.({ block: "nearest" }); }, [open, active, query]);
-  useEffect(() => { setOpen(false); setQuery(""); setActive(0); }, [catalog.accountId, disabled]);
-  function choose(model) { onChange(model.id); setOpen(false); setQuery(""); trigger.current?.focus(); }
+  useEffect(() => { setOpen(false); setQuery(""); setActive(0); }, [scope, disabled]);
+  function choose(model) { if (!canChange()) return; onChange(model.id); setOpen(false); setQuery(""); trigger.current?.focus(); }
   function keys(event) {
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setOpen(false); trigger.current?.focus(); }
     else if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); setActive(index => Math.max(0, Math.min(models.length - 1, index + (event.key === "ArrowDown" ? 1 : -1)))); }
     else if (event.key === "Enter") { event.preventDefault(); if (models[active]) choose(models[active]); }
   }
   return <div className="probe-model-field" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}>
-    <div className="probe-field-heading"><label htmlFor={id}>模型</label><button type="button" className="text-action" disabled={disabled} onClick={() => { setManual(!manual); setOpen(false); onManualChange?.(!manual); }}>{manual ? "从列表选择" : "输入模型"}</button></div>
-    {manual ? <input id={id} className="probe-input" aria-label="自定义模型 ID" value={value} maxLength={128} disabled={disabled} onChange={event => onChange(event.target.value)} placeholder="输入模型 ID" autoComplete="off" spellCheck="false" /> : <div className="probe-model-picker">
+    <div className="probe-field-heading"><label htmlFor={id}>模型</label><button type="button" className="text-action" disabled={disabled} onClick={() => { if (!canChange()) return; setManual(!manual); setOpen(false); onManualChange?.(!manual); }}>{manual ? "从列表选择" : "输入模型"}</button></div>
+    {manual ? <input id={id} className="probe-input" aria-label="自定义模型 ID" value={value} maxLength={128} disabled={disabled} onChange={event => canChange() && onChange(event.target.value)} placeholder="输入模型 ID" autoComplete="off" spellCheck="false" /> : <div className="probe-model-picker">
       <button ref={trigger} id={id} type="button" className="probe-model-trigger" aria-haspopup="listbox" aria-expanded={open} aria-controls={`${id}-list`} disabled={disabled} onClick={() => { setOpen(!open); setQuery(""); setActive(0); }} onKeyDown={event => { if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); setOpen(true); } }}>
         <span className={value ? "" : "is-placeholder"} title={value}>{selected?.displayName || value || (catalog.loading ? "正在读取模型…" : "选择模型")}</span>{catalog.loading ? <LoaderCircle size={14} className="spin" /> : <ChevronDown size={14} />}
       </button>

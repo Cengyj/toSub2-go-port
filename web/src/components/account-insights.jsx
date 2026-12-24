@@ -36,7 +36,7 @@ export function AccountInsightsSettings({ insights }) {
       {(settingsError || verificationRequired || uncertain) && <button type="button" className="secondary-button" disabled={saving || settingsLoading} onClick={() => { setSaved(false); void insights.reloadSettings(); }}><RefreshCw size={14} />重新读取配置（放弃草稿）</button>}
       {saved && !dirty && !uncertain && !verificationRequired && !settingsError && !persistenceWarning && <p className="provider-ready" role="status"><Check size={14} />账号查询配置已保存</p>}
     </div>
-    <div className="dialog-footer"><button type="button" className="cancel-button" disabled={saving || !dirty} onClick={() => { insights.resetDraft(); setSaved(false); }}>放弃更改</button><button type="submit" className="primary-button" disabled={blocked || (!dirty && !uncertain)}>{saving ? <LoaderCircle size={15} className="spin" /> : <Check size={15} />}保存查询配置</button></div>
+    <div className="dialog-footer"><button type="button" className="cancel-button" disabled={saving || !dirty} onClick={() => { insights.resetDraft(); setSaved(false); }}>放弃更改</button><button type="submit" className="primary-button" disabled={blocked || insights.settingsReadFailed || (!dirty && !uncertain)}>{saving ? <LoaderCircle size={15} className="spin" /> : <Check size={15} />}保存查询配置</button></div>
   </form>;
 }
 
@@ -45,6 +45,7 @@ export function AccountInsightsDialog({ job: legacyJob, subject, token, initialS
   const authorizationKey = subjectAuthorizationKey(record);
   const [snapshotData, setSnapshot] = useState(initialSnapshot || null);
   const snapshot = insightSnapshotForJob(record, snapshotData);
+  const verifiedDetail = useRef(snapshot);
   const [loading, setLoading] = useState(true);
   const [readError, setReadError] = useState("");
   const [actionError, setActionError] = useState("");
@@ -57,8 +58,12 @@ export function AccountInsightsDialog({ job: legacyJob, subject, token, initialS
     const task = createPollingTask({
       intervalMs: 5000,
       request: signal => apiFetch(token, `/api/account-insights/${encodeURIComponent(record.id)}`, { signal, cache: "no-store" }),
-      onData: data => { if (!insightSnapshotForJob(record, data)) { setReadError("查询详情身份不匹配，请重新打开后核实。"); setLoading(false); return; } setSnapshot(data); setReadError(""); setLoading(false); setNow(Date.now()); },
-      onError: error => { setReadError(error.message); setLoading(false); setNow(Date.now()); },
+      onData: data => {
+        verifiedDetail.current = insightSnapshotForJob(record, data);
+        if (!verifiedDetail.current) { setReadError("查询详情身份不匹配，请重新打开后核实。"); setLoading(false); return; }
+        setSnapshot(data); setReadError(""); setLoading(false); setNow(Date.now());
+      },
+      onError: error => { verifiedDetail.current = null; setReadError(error.message); setLoading(false); setNow(Date.now()); },
     });
     return task.stop;
   }, [record.id, authorizationKey, token, insights.revision]);
@@ -67,11 +72,15 @@ export function AccountInsightsDialog({ job: legacyJob, subject, token, initialS
   const attemptMessage = attempt.status === "partial" && attempt.message === "部分信息已更新，请查看各来源结果" ? "" : attempt.message;
   const running = describeInsightQueryActivity(snapshot).active;
   const actionsAvailable = !unsupportedGrant(record) && insights.canAct?.([record.id]) !== false;
+  const canChangeExclusion = actionsAvailable && insights.settingsLoaded && !insights.saving && !insights.settingsLoading
+    && !insights.verificationRequired && !insights.uncertain && !insights.persistenceWarning && !insights.settingsReadFailed;
   const canQuery = insights.settingsLoaded && !insights.settingsLoading && !insights.verificationRequired && !insights.uncertain && !insights.saving
+    && (record.accountVersion === undefined || snapshot && !readError && insights.canQuery?.(record.id, snapshot) !== false)
     && (record.type === "credential" ? record.canQuery === true && snapshot?.canQuery === true : snapshot?.canQuery !== false) && actionsAvailable;
   const excluded = insights.settings.excludedAccountIds.includes(record.id);
   const {queryErrors: errors, probeStatus, requestErrors} = describeAccountRequestStatuses({querySnapshot: snapshot, queryErrors: describeInsightErrors(snapshot, now), qualitySnapshot, requestObservations: record.accountRequestObservations});
   async function refresh() {
+    if (!mounted.current || !canQuery || record.accountVersion !== undefined && verifiedDetail.current !== snapshot) return;
     setActionError(""); setNotice("");
     try { const data = await insights.submit([record.id]); if (mounted.current && data) setNotice(describeInsightSubmission(data).text); }
     catch (error) { if (mounted.current) setActionError(error.message); }
@@ -91,7 +100,7 @@ export function AccountInsightsDialog({ job: legacyJob, subject, token, initialS
       <div className={"insight-result is-" + summary.tone} role="status"><strong>{summary.label}</strong><span>{summary.text}</span></div>
       <div className="insight-controls" aria-label="账号查询操作">
         <div className="insight-control-actions"><button type="button" className="primary-button" disabled={!canQuery || insights.actionBusy || insights.refreshPending || running} onClick={refresh}>{insights.actionBusy || insights.refreshPending || running ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={15} />}立即查询</button>{running && <button type="button" className="secondary-button" disabled={insights.actionBusy} onClick={cancel}><Ban size={15} />取消查询</button>}</div>
-        <label className="insight-check insight-auto-account"><input type="checkbox" checked={!excluded} disabled={!actionsAvailable || insights.saving || !insights.settingsLoaded || insights.settingsLoading || insights.verificationRequired} onChange={event => void automatic(event.target.checked)} /><span>此账号参加自动查询<small>在服务配置中开启自动查询后生效</small></span></label>
+        <label className="insight-check insight-auto-account"><input type="checkbox" checked={!excluded} disabled={!canChangeExclusion} onChange={event => void automatic(event.target.checked)} /><span>此账号参加自动查询<small>在服务配置中开启自动查询后生效</small></span></label>
       </div>
       <p className="insight-control-hint">{unsupportedGrant(record) ? "当前授权不受支持，请先重新登录 ChatGPT。" : snapshot?.unavailableReason || "查询不会重新登录、刷新授权或上传。"}</p>
       {loading && !snapshot && <p className="insight-loading" role="status"><LoaderCircle size={18} className="spin" />正在读取缓存详情…</p>}

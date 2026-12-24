@@ -70,6 +70,33 @@ func Sub2CleanupEligible(r Record, now time.Time) bool {
 		(strings.HasPrefix(r.CleanupProof, "sub2_account_error:") || r.sub2CleanupUntil != nil && now.Before(*r.sub2CleanupUntil))
 }
 
+// Older observations retained the temporary error but lost its cutoff.
+// Only explicit cooldowns and rate limits need this evidence. A permanent
+// account error or independent scheduling setting follows the listing.
+func (r *Record) Sub2SchedulingExpired(now time.Time) bool {
+	// An older identity veto returned before projecting the diagnostic.
+	// These account errors on an active row came from a cooldown, but
+	// that cache omitted its cutoff. Ordinary restricted rows have no code.
+	if r.State == Unknown {
+		switch r.UpstreamStatus {
+		case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden:
+			return r.SchedulingBlockUntil == nil && r.CleanupStatus == "unavailable" &&
+				r.Source == scopedAccountSource && r.Reason == "scoped_grant_redacted" &&
+				r.Account != nil && r.Account.Status == "active" && (r.Account.Schedulable == nil || *r.Account.Schedulable)
+		}
+		return false
+	}
+	if r.State != Rejected && r.State != Limited {
+		return false
+	}
+	if r.SchedulingBlockUntil != nil {
+		return !now.Before(*r.SchedulingBlockUntil)
+	}
+	return r.Reason == "remote_oauth_401_cooldown" ||
+		r.Reason == "upstream_429" && r.UpstreamStatus == http.StatusTooManyRequests && r.Account != nil && r.Account.Status == "active" ||
+		strings.HasPrefix(r.CleanupProof, "sub2_account_cooldown:") || strings.HasPrefix(r.CleanupProof, "sub2_account_quota:")
+}
+
 // The response fields are current account state, not the management request's
 // HTTP status. Original messages stay in memory; only a fingerprint is retained
 // so the final preflight can detect a changed failure or a replacement account.
@@ -105,6 +132,11 @@ func readSub2CleanupEvidence(r *Record, account map[string]any, now time.Time) {
 		return
 	}
 	r.UpstreamStatus = status
+	// The manager's scheduling block can outlast the stricter proof needed
+	// for cleanup. Do not share a mutable timestamp with the private guard.
+	if r.sub2CleanupUntil != nil {
+		r.SchedulingBlockUntil = new(*r.sub2CleanupUntil)
+	}
 	if status == http.StatusTooManyRequests {
 		proof, deadline := sub2QuotaCleanupEvidence(r, account, source, now)
 		if proof == "" || !now.Before(deadline) {
@@ -113,6 +145,11 @@ func readSub2CleanupEvidence(r *Record, account map[string]any, now time.Time) {
 		}
 		source, evidence, r.sub2CleanupUntil = "quota", evidence+"\x00"+proof, &deadline
 	} else if _, valid := codexGrantClaims(sub2api.RemoteCredentialEvidence(mapping(account["credentials"])), mapping(account["extra"])); !valid {
+		// A conflicting grant vetoes cleanup. It cannot cancel an
+		// independently observed block on an otherwise active account.
+		if source == "cooldown" && r.State != Disabled && r.Account != nil && r.Account.Status == "active" {
+			r.setSub2Diagnostic(status, source)
+		}
 		r.CleanupStatus = "unavailable"
 		return
 	}
@@ -122,6 +159,10 @@ func readSub2CleanupEvidence(r *Record, account map[string]any, now time.Time) {
 	// actual error evidence and explicit settings below fence the deletion;
 	// an unrelated timestamp must not indefinitely postpone an unchanged 401.
 	r.CleanupProof = "sub2_account_" + source + ":" + digest([]byte(evidence+"\x00"+str(account["created_at"])))
+	r.setSub2Diagnostic(status, source)
+}
+
+func (r *Record) setSub2Diagnostic(status int, source string) {
 	r.State, r.Reason = Rejected, "remote_account_http_error"
 	if status == 402 || status == 429 {
 		r.State = Limited

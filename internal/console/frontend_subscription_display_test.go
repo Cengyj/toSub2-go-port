@@ -146,14 +146,14 @@ assert(subscriptionJob.planType==="free"&&requests.length===2&&timers.size===0&&
 }
 
 func TestFrontendSubscriptionRefreshOldFailureCannotHideNewAccountPlan(t *testing.T) {
-	for _, scenario := range []string{"email", "authorization", "createdAt", "attempt", "operation", "new-observation"} {
+	for _, scenario := range []string{"email", "authorization", "createdAt", "attempt", "operation", "version", "new-observation"} {
 		t.Run(scenario, func(t *testing.T) {
 			vm := frontendSubscriptionHookVM(t)
 			if err := vm.Set("scenario", scenario); err != nil {
 				t.Fatal(err)
 			}
 			frontendPollingRun(t, vm, `
-subscriptionJob={...subscriptionJob,createdAt:"2026-11-01T00:00:00Z",attempt:1,lastOperationAt:"2026-11-02T00:00:00Z",subscriptionPlanCheckedAt:"2026-11-03T00:00:00Z"};
+subscriptionJob={...subscriptionJob,createdAt:"2026-11-01T00:00:00Z",attempt:1,lastOperationAt:"2026-11-02T00:00:00Z",subscriptionPlanCheckedAt:"2026-11-03T00:00:00Z",accountVersion:"operation-A"};
 subscriptionOptions={...subscriptionOptions,jobs:[subscriptionJob]};var hook=renderSubscription();hook.refresh(subscriptionJob);
 var latest={...subscriptionJob,planType:"plus"};
 if(scenario==="email")latest.email="replacement@example.invalid";
@@ -161,11 +161,13 @@ if(scenario==="authorization")latest.authorizationMethod="unsupported";
 if(scenario==="createdAt")latest.createdAt="2026-11-04T00:00:00Z";
 if(scenario==="attempt")latest.attempt=2;
 if(scenario==="operation")latest.lastOperationAt="2026-11-04T00:00:00Z";
+if(scenario==="version")latest.accountVersion="operation-B";
 if(scenario==="new-observation")latest.subscriptionPlanCheckedAt="2026-11-04T00:00:00Z";
 subscriptionOptions={...subscriptionOptions,jobs:[latest]};renderSubscription();requests[0].reject(new Error("synthetic old connection failure"));
 `)
 			frontendPollingRun(t, vm, `
 hook=renderSubscription();assert(Browser.subscriptionDisplayPlan(latest,hook.states[subscriptionJob.id])==="plus","late old failure hid the new account/operation plan");
+if(scenario==="version")assert(!hook.states[subscriptionJob.id]?.error&&!hook.states[subscriptionJob.id]?.failed,"old failure surfaced in replacement details");
 assert(updates.length===0&&requests.length===1&&latest.planType==="plus"&&subscriptionJob.planType==="free"&&timers.size===0,"old failure modified current data or started another request");unmount();
 `)
 		})
@@ -185,4 +187,24 @@ hook.refresh(replaced);hook=renderSubscription();
 assert(hook.states[replaced.id].busy&&Browser.subscriptionDisplayPlan(replaced,hook.states[replaced.id])==="plus","query start rebound prior failed state onto a new authorization");
 assert(requests.length===2&&updates.length===0,"replacement query made an unexpected extra request or result update");unmount();
 `)
+}
+
+func TestFrontendSubscriptionRefreshNeverRebindsOldDetailsToNewOperation(t *testing.T) {
+	vm := frontendSubscriptionHookVM(t)
+	frontendPollingRun(t, vm, `
+subscriptionJob={...subscriptionJob,createdAt:"2026-12-01T00:00:00Z",attempt:1,lastOperationAt:"2026-12-01T01:00:00Z",accountVersion:"operation-A"};
+subscriptionOptions={...subscriptionOptions,jobs:[subscriptionJob]};renderSubscription().refresh(subscriptionJob);
+ok(requests[0],{...subscriptionReply(),warnings:["synthetic warning"]});`)
+	frontendPollingRun(t, vm, `
+var original=renderSubscription().states[subscriptionJob.id];assert(original.subscription&&original.warnings.length===1,"missing control");
+var next={...updates[0],accountVersion:"operation-B"};
+subscriptionOptions={...subscriptionOptions,jobs:[next]};
+var hook=renderSubscription(),record=hook.states[next.id];
+assert(!record?.subscription&&!record?.warnings?.length,"replacement displayed old details");
+hook.refresh(next);record=renderSubscription().states[next.id];
+assert(record.busy&&!record.subscription&&!record.warnings?.length,"new click rebound old details to the current selection");
+requests[1].reject(new Error("synthetic failure"));`)
+	frontendPollingRun(t, vm, `
+record=renderSubscription().states[next.id];
+assert(!record.busy&&!record.subscription&&record.error&&requests.length===2,"failed refresh revived previous details or retried");unmount();`)
 }

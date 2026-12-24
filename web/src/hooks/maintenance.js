@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { apiFetch } from "../lib/console.js";
 import { createPollingTask } from "../lib/polling.js";
-import { assertSettingsReceipt } from "../lib/settingsOutcome.js";
+import { assertSettingsReceipt, revisionedSettingsFailure } from "../lib/settingsOutcome.js";
 
 const count = value => Number.isSafeInteger(value) && value >= 0;
 const jobCounts = ["queued", "running", "queries", "accountChanges"];
@@ -11,15 +11,18 @@ export function validateMaintenanceStatus(value, previous) {
   // Schema 1 gained inventory, then pipeline. A connection that has
   // reported a counter must keep reporting it, including when it is zero.
   if (!value || value.schema !== 1 || !count(value.revision) || typeof value.enabled !== "boolean" || typeof value.uncertain !== "boolean"
-    || typeof value.drained !== "boolean" || typeof value.recycleRunning !== "boolean" || !value.jobs || typeof value.jobs.drained !== "boolean"
+    || typeof value.drained !== "boolean" || value.drainUnavailable !== undefined && typeof value.drainUnavailable !== "boolean"
+    || typeof value.recycleRunning !== "boolean" || !value.jobs || typeof value.jobs.drained !== "boolean"
     || typeof value.jobs.admissionPaused !== "boolean" || !jobCounts.every(key => count(value.jobs[key]))
     || !serviceCounts.every(key => count(value[key]))
     || (value.inventory !== undefined || previous?.inventory !== undefined || value.pipeline !== undefined) && !count(value.inventory)
     || (value.pipeline !== undefined || previous?.pipeline !== undefined) && !count(value.pipeline)) throw new Error("维护状态响应不完整，请重新核实。");
   // The exclusive lease is server-owned. Zero local counters can never
   // establish a drain on their own, but any positive count disproves one.
-  if (value.error || value.ok !== undefined && value.ok !== true || value.outcome !== undefined && value.outcome !== "completed"
+  if (value.error || ["MAINTENANCE_CONFLICT", "MAINTENANCE_UNAVAILABLE", "MAINTENANCE_UNCERTAIN", "MAINTENANCE_ACTIVE"].includes(value.code)
+    || value.ok !== undefined && value.ok !== true || value.outcome !== undefined && value.outcome !== "completed"
     || value.jobs.admissionPaused !== value.enabled || value.uncertain && !value.enabled
+    || value.drainUnavailable && (!value.enabled || value.drained)
     || value.enabled && !value.uncertain && value.revision === 0
     || value.jobs.drained && jobCounts.some(key => value.jobs[key] !== 0)
     || value.drained && (!value.enabled || value.uncertain || !value.jobs.drained || value.recycleRunning
@@ -82,7 +85,8 @@ export function useMaintenance({ token, enabled = false, active = false }) {
     } catch (error) {
       if (alive()) {
         session.required = true;
-        const conflict = error.status === 409 && error.data?.code === "MAINTENANCE_CONFLICT" && error.data.outcome === "failed";
+        const conflict = error.status === 409 && error.data?.code === "MAINTENANCE_CONFLICT" && error.data.outcome === "failed"
+          && revisionedSettingsFailure(error) !== "unknown";
         publish({ error: conflict ? "维护配置已变化，本次操作未应用，请重新读取核实。" : "维护修改未确认，新操作可能仍被暂停。请先读取核实，页面不会自动重试。" });
       }
       return false;

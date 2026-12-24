@@ -21,7 +21,7 @@ const (
 	poolRepairCapabilityCPA      = "supported"
 	poolRepairCapabilitySub2     = "account_evidence_required"
 	poolRepairCapabilityDisabled = "disabled"
-	poolRepairSub2Reason         = "逐个核实账号的 401 错误和 OAuth 身份后重登，仅回写原账号；资料不足的账号跳过"
+	poolRepairSub2Reason         = "核实 401 和 OAuth 身份后仅更新原账号。清错后会开启调度，即使此前手动关闭。资料不足的账号跳过。"
 )
 
 // A definite rejection is different from an unconfirmed admission receipt.
@@ -185,6 +185,21 @@ func (s *Server) poolRepairPlanForFiles(ctx context.Context, configuration poolP
 	return plan, nil
 }
 
+// Older v3 records kept the enqueue time even after a slow repair. Only
+// use FinishedAt when it still belongs to that automatic repair, never a
+// later manual action on the same reusable job.
+func (cfg poolPipelineConfiguration) repairCoolingDown(job *jobs.Job, now time.Time) bool {
+	if cfg.ReloginCooldownMinutes <= 0 || job.AutoRepairLastAttemptAt == nil {
+		return false
+	}
+	at := *job.AutoRepairLastAttemptAt
+	if job.Automation.Purpose == jobs.AutomaticPurposeRepair401 && job.LastOperationType == "automatic_relogin" &&
+		job.FinishedAt != nil && job.FinishedAt.After(at) {
+		at = *job.FinishedAt
+	}
+	return now.Before(at.Add(time.Duration(cfg.ReloginCooldownMinutes) * time.Minute))
+}
+
 func (s *Server) poolCPARepairAccount(ctx context.Context, configuration poolPipelineConfiguration, cfg cpa.Config, job *jobs.Job, remote cpa.RemoteAuthFile) (cpaPreparedUpload, string) {
 	if ctx.Err() != nil || job == nil || job.LastOperationAt.IsZero() || !remote.NeedsRelogin ||
 		application.CheckInventoryOwnership(ctx, s.inventory, "cpa", cfg.BaseURL, job.Email, remote.Filename) != nil {
@@ -199,8 +214,7 @@ func (s *Server) poolCPARepairAccount(ctx context.Context, configuration poolPip
 	if job.AutoRepairSyncPaused || job.RecoveryPaused || job.SecurityCheckRequired {
 		return cpaPreparedUpload{}, "ineligible"
 	}
-	if configuration.ReloginCooldownMinutes > 0 && job.AutoRepairLastAttemptAt != nil &&
-		time.Since(*job.AutoRepairLastAttemptAt) < time.Duration(configuration.ReloginCooldownMinutes)*time.Minute {
+	if configuration.repairCoolingDown(job, time.Now()) {
 		return cpaPreparedUpload{}, "cooldown"
 	}
 	if !s.accountAutoRepairEligible(ctx, job) {

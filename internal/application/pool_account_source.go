@@ -106,6 +106,10 @@ func (c *AccountQualityController) AcquirePreparedAccount(ctx context.Context, i
 	if job == nil || job.ID != id || !job.LastOperationAt.Equal(operationAt) || job.OAuthResultID != authorizationID || job.Status != jobs.StatusSucceeded || !job.ResultSaved || job.AuthorizationMethod != jobs.AuthorizationMethodChatGPT {
 		return nil, jobs.ErrAccountQuerySuperseded
 	}
+	lease, ok := grant.Lease.(*jobs.AccountQueryLease)
+	if !ok || !lease.MatchesReplenishExport(grant.digest) {
+		return nil, errors.Join(jobs.ErrAutomaticChildChanged, ErrInsightGrantIdentity)
+	}
 	account, err := preparedAccountMaterial(grant, c.cfg.OutputRoot, id)
 	if err != nil {
 		return nil, err
@@ -170,13 +174,18 @@ func (c *AccountQualityController) AcquirePreparedAccount(ctx context.Context, i
 		if err := guard(); err != nil {
 			return nil, err
 		}
+		var probeErr error
 		if settings.ChecksBeforeUpload() {
-			if err := c.checkGrant(ctx, id, grant, account); err != nil {
-				return nil, err
-			}
+			probeErr = c.checkGrant(ctx, id, grant, account)
 		}
+		// A policy update can cancel the probe. Recheck the original policy
+		// before treating any failure as local to this candidate and falling
+		// back to another source under different settings.
 		if err := guard(); err != nil {
 			return nil, err
+		}
+		if probeErr != nil {
+			return nil, probeErr
 		}
 		return guard, nil
 	}

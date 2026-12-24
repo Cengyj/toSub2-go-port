@@ -2,7 +2,9 @@ package application
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +13,42 @@ import (
 
 	"tosub2-go-port/internal/jobs"
 )
+
+// The same grant must still match on-disk observations and queued work
+// created by a previous build, including before a result file exists.
+func TestReadOnlyGrantRevisionMatchesStoredFormat(t *testing.T) {
+	root := t.TempDir()
+	at := time.Date(2026, 8, 1, 12, 3, 4, 327, time.FixedZone("fixture", -7*3600))
+	for _, withFile := range []bool{false, true} {
+		for _, method := range []string{"", "chatgpt", "unsupported"} {
+			j := jobs.QueryAccount{ID: "current-" + method, CreatedAt: at, UpdatedAt: at.Add(2 * time.Hour), Attempts: 20,
+				AuthorizationMethod: method, ProxyConfigured: !withFile, ResultSaved: withFile}
+			if withFile {
+				j.LastOperationAt = at.Add(time.Hour)
+			}
+			before := fmt.Sprintf("%s|%s|%d|%s|%s|%t|%t", j.CreatedAt.UTC().Format(time.RFC3339Nano), j.AuthorizationMethod, j.Attempts, j.LastOperationAt.UTC().Format(time.RFC3339Nano), j.UpdatedAt.UTC().Format(time.RFC3339Nano), j.ResultSaved, j.ProxyConfigured)
+			if withFile {
+				dir := filepath.Join(root, j.ID)
+				if err := os.Mkdir(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				path := filepath.Join(dir, "sub2api-import-oauth.json")
+				if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				info, err := os.Lstat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				before += fmt.Sprintf("|%d|%d", info.Size(), info.ModTime().UnixNano())
+			}
+			got := readOnlyAccountEntry(root, j)
+			if got.Revision != fmt.Sprintf("%x", sha256.Sum256([]byte(before))) || got.ExportRegular != withFile {
+				t.Errorf("file=%v method=%q: stored grant revision changed", withFile, method)
+			}
+		}
+	}
+}
 
 func TestReadOnlyInventoryKeepsVersionFencesWithoutPrivateHistory(t *testing.T) {
 	root := t.TempDir()
@@ -46,5 +84,34 @@ func TestReadOnlyInventoryKeepsVersionFencesWithoutPrivateHistory(t *testing.T) 
 	third := ReadOnlyAccountInventory(root, manager)
 	if third[0].Revision == second[0].Revision {
 		t.Fatal("external file replacement fence was removed")
+	}
+}
+
+func TestObservationVersionSeparatesLocalExpiryFromProxyUpdates(t *testing.T) {
+	root := t.TempDir()
+	manager := jobs.NewManager(t.Context(), 1, nil, nil)
+	job, err := manager.Submit(jobs.Spec{ID: "observe-metadata", Email: "metadata@synthetic.invalid", ImportOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	revision := func() string { return ReadOnlyAccountInventory(root, manager)[0].Revision }
+	for _, proxy := range []string{"http://proxy-a.invalid:8080", "http://proxy-b.invalid:8080"} {
+		before := revision()
+		if _, err := manager.Update(job.ID, map[string]any{"proxyUrl": proxy}); err != nil {
+			t.Fatal(err)
+		}
+		current := revision()
+		if before == current {
+			t.Fatal("the transport changed without invalidating prior observations")
+		}
+		when := time.Date(2031, 2, 3, 4, 5, 0, 0, time.UTC)
+		for _, next := range []*time.Time{&when, nil} {
+			if _, err := manager.SetManualExpiryContext(t.Context(), job.ID, next); err != nil {
+				t.Fatal(err)
+			}
+			if current != revision() {
+				t.Error("manual expiry invalidated the independent authorization revision")
+			}
+		}
 	}
 }

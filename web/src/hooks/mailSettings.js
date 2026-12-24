@@ -17,8 +17,7 @@ export function useMailSettings({ token, onError, protectedStorage = false }) {
     updateMailRequestSettingsDraft(next);
   }
   function setMailRequestSettingsDraft(value) {
-    protection.markEdited();
-    replaceMailDraft(value);
+    if (protection.markEdited()) replaceMailDraft(value);
   }
   const [mailRequestSettingsOpen, setMailRequestSettingsOpen] = useState(false);
   const [mailRequestSettingsError, setMailRequestSettingsError] = useState("");
@@ -40,15 +39,18 @@ export function useMailSettings({ token, onError, protectedStorage = false }) {
   }, [session, protectedStorage]);
 
   function openMailRequestSettings() {
-    if (!current()) return;
+    if (!current() || !protection.changeEditor()) return;
     replaceMailDraft({ ...mailRequestSettings });
     setMailRequestSettingsError("");
     setMailRequestSettingsOpen(true);
   }
+  function closeMailRequestSettings() {
+    if (mailRequestSettingsOpen && protection.changeEditor()) setMailRequestSettingsOpen(false);
+  }
 
   async function saveMailRequestSettings(event) {
     event.preventDefault();
-    if (!current() || session.writing || protection.enabled && !protection.canSave) return;
+    if (!current() || session.writing || !protection.editIsCurrent() || protection.enabled && !protection.canSave) return;
     let config;
     try {
       config = buildMailRequestConfig(mailRequestSettingsDraft);
@@ -63,7 +65,10 @@ export function useMailSettings({ token, onError, protectedStorage = false }) {
       const nextSettings = normalizeMailRequestSettings(mailRequestSettingsDraft);
       if (protection.enabled) {
         const stored = await protection.save(nextSettings);
-        if (stored && current()) setMailRequestSettings(nextSettings);
+        if (stored && current()) {
+          setMailRequestSettings(nextSettings);
+          if (protection.editIsCurrent()) replaceMailDraft(nextSettings);
+        }
         return;
       }
       await apiFetch(token, "/api/mail-request-config", { method: "POST", body: JSON.stringify({ config }) });
@@ -75,7 +80,7 @@ export function useMailSettings({ token, onError, protectedStorage = false }) {
       }
       // A successful save confirms only its submitted draft. Keep edits made
       // while it was in flight visible and protected by the dirty-state guard.
-      if (JSON.stringify(mailRequestDraft.current) === JSON.stringify(mailRequestSettingsDraft)) setMailRequestSettingsOpen(false);
+      if (protection.editIsCurrent()) closeMailRequestSettings();
     } catch (requestError) {
       if (current()) setMailRequestSettingsError(requestError.message);
     } finally {
@@ -85,11 +90,12 @@ export function useMailSettings({ token, onError, protectedStorage = false }) {
   }
 
   function clear() {
+    if (!protection.changeEditor()) return;
     const next = normalizeMailRequestSettings({});
     setMailRequestSettings(next); replaceMailDraft(next); setMailRequestSettingsOpen(false); setMailRequestSettingsError("");
   }
   return {
-    settings: mailRequestSettings, isOpen: mailRequestSettingsOpen, open: openMailRequestSettings, close: () => setMailRequestSettingsOpen(false), clear,
+    settings: mailRequestSettings, isOpen: mailRequestSettingsOpen, open: openMailRequestSettings, close: closeMailRequestSettings, clear,
     dirty: JSON.stringify(mailRequestSettingsDraft) !== JSON.stringify(mailRequestSettings),
     saving: mailRequestSettingsSaving || protection.saving, isSaving: () => session.writing || protection.isWriting(), protection,
     legacyConfig: protectedStorage && protection.migrationRequired && !protection.snapshot?.config ? readMailRequestSettings() : undefined,

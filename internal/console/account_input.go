@@ -48,6 +48,19 @@ func (s *Server) submitAccountInput(w http.ResponseWriter, r *http.Request, id s
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	record, at, err := readRunningAccountHeaders(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if record != "" {
+		if expected == nil || !expected.OperationAt.Equal(at) {
+			writeError(w, http.StatusBadRequest, "账号记录与输入需要同一操作时间和完整阶段")
+			return
+		}
+		expected.RecordVersion = record
+		expected.PromptVersion = r.Header.Get("X-Account-Prompt-Version")
+	}
 	delete(body, "expectation")
 
 	inputStage, inputValue, inputAction := "", "", ""
@@ -104,14 +117,21 @@ func (s *Server) submitAccountInput(w http.ResponseWriter, r *http.Request, id s
 	if inputStage != "" {
 		var prepare func()
 		if inputStage == "phone" || inputStage == "phone_otp" {
+			// Jobs claims the displayed prompt before calling prepare outside
+			// its lock. Never resolve the lease again by ID during that gap.
+			s.smsMu.Lock()
+			lease := s.smsLeases[id]
+			s.smsMu.Unlock()
 			prepare = func() {
-				if inputStage == "phone" {
-					s.prepareSMSPhoneInput(id, inputValue)
-				} else if inputAction == "change_phone" {
-					s.releaseSMS(id)
+				if lease == nil {
+					return
 				}
-				if inputStage == "phone_otp" {
-					s.pauseSMSSubmission(id, inputValue)
+				if inputStage == "phone" {
+					s.prepareSMSPhoneInput(id, lease, inputValue)
+				} else if inputAction == "change_phone" {
+					s.finishSMS(id, lease, false, "")
+				} else {
+					s.pauseSMSSubmission(id, lease, inputValue)
 				}
 			}
 		}
@@ -138,6 +158,26 @@ func (s *Server) submitAccountInput(w http.ResponseWriter, r *http.Request, id s
 		writeError(w, 404, "job not found")
 		return
 	}
+	s.writeAcceptedInput(w, id, expected)
+}
+
+// Acceptance precedes the optional public snapshot. Do not return a later
+// owner's data, or invite a replay if the view changed after submission.
+func (s *Server) writeAcceptedInput(w http.ResponseWriter, id string, expected *jobs.InputExpectation) {
 	j, _ := s.jobs.Get(id)
-	writeJSON(w, 200, map[string]any{"ok": true, "job": s.publicJob(j)})
+	if expected == nil || expected.RecordVersion == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": s.publicJob(j)})
+		return
+	}
+	if j != nil && j.AccountRecordVersion() == expected.RecordVersion && j.LastOperationAt.Equal(expected.OperationAt) {
+		// publicJob also reads queue and availability state by ID.
+		row := s.publicJob(j)
+		current, ok := s.jobs.QueryAccount(id)
+		if ok && j.MatchesAccountIdentity(current.ID, current.Email, current.CreatedAt) && current.LastOperationAt.Equal(expected.OperationAt) {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": row})
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "outcome": "accepted", "job": nil,
+		"message": "输入已受理，账号记录或操作已变化，请刷新核对，不要重复提交。"})
 }

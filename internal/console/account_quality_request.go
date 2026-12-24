@@ -4,21 +4,30 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
-	"strings"
+	"reflect"
 
 	"tosub2-go-port/internal/application"
 )
 
-// Probe actions are explicit user submissions. Do not silently accept a second
-// options object, a misspelled option, or duplicate account/selection fields.
-func decodeQualityProbeJSON(w http.ResponseWriter, r *http.Request, out any, fields ...string) bool {
+// The all-record and explicit selections are exclusive. Check the original
+// JSON slice before deduplication so an explicit [] cannot become "all".
+func validObservationScope(all bool, ids []string, hasRevisions bool) bool {
+	if all {
+		return ids == nil && !hasRevisions
+	}
+	return len(ids) > 0
+}
+
+// Both observations use explicit fields. Unknown keys and nulls cannot
+// silently drop a selection or an authorization precondition.
+func decodeObservationJSON(w http.ResponseWriter, r *http.Request, out any, fields ...string) bool {
 	var raw json.RawMessage
 	if !decodeJSON(w, r, &raw) {
 		return false
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
-		writeError(w, 400, "检测请求必须是完整对象")
+		writeError(w, 400, "查询或检测请求必须是完整对象")
 		return false
 	}
 	allowed, seen := map[string]bool{}, map[string]bool{}
@@ -29,18 +38,22 @@ func decodeQualityProbeJSON(w http.ResponseWriter, r *http.Request, out any, fie
 		token, err := decoder.Token()
 		key, ok := token.(string)
 		if err != nil || !ok || !allowed[key] || seen[key] {
-			writeError(w, 400, "检测请求包含未知或重复字段")
+			writeError(w, 400, "查询或检测请求包含未知或重复字段")
 			return false
 		}
 		seen[key] = true
 		var value json.RawMessage
 		if decoder.Decode(&value) != nil || bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
-			writeError(w, 400, "检测请求字段不能为 null")
+			writeError(w, 400, "查询或检测请求字段不能为 null")
 			return false
 		}
 	}
-	if _, err := decoder.Token(); err != nil || json.Unmarshal(raw, out) != nil {
-		writeError(w, 400, "检测请求字段无效")
+	// The first decode used RawMessage, so restore decodeJSON's schema check
+	// for typed nested fields such as the usage query's revision map.
+	typed := json.NewDecoder(bytes.NewReader(raw))
+	typed.DisallowUnknownFields()
+	if _, err := decoder.Token(); err != nil || rejectNestedRequestFieldAliases(raw, reflect.TypeOf(out)) != nil || typed.Decode(out) != nil {
+		writeError(w, 400, "查询或检测请求字段无效")
 		return false
 	}
 	return true
@@ -51,7 +64,34 @@ func qualityAuthorizationRevisionValid(id, revision string) bool {
 	if revision == "" {
 		return !credential
 	}
-	return len(revision) <= 256 && strings.TrimSpace(revision) == revision && !strings.ContainsAny(revision, "\r\n\x00")
+	return validAccountRevision(revision)
+}
+
+func validObservationAccountVersion(id, value string) bool {
+	_, credential := application.ParseCredentialSubject(id)
+	return !credential && validAccountRevision(value)
+}
+
+// A versioned selection covers exactly its account rows. The validated
+// authorization map already excludes IDs outside the requested scope.
+func validObservationAccounts(ids []string, versions, revisions map[string]string) bool {
+	if versions == nil {
+		return true // legacy request
+	}
+	if len(versions) == 0 {
+		return false
+	}
+	for id, version := range versions {
+		if revisions[id] == "" || !validObservationAccountVersion(id, version) {
+			return false
+		}
+	}
+	for _, id := range ids {
+		if _, credential := application.ParseCredentialSubject(id); !credential && versions[id] == "" {
+			return false
+		}
+	}
+	return true
 }
 
 // Revision maps are explicit admission conditions, so ambiguous duplicate

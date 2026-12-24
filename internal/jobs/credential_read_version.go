@@ -12,6 +12,8 @@ var ErrCredentialReadSuperseded = errors.New("账号或安全凭据在读取期�
 // delayed vault read from a completed password/TOTP replacement on that job.
 // Input comparison also covers historical same-email rows whose current seed
 // is replaced while retaining their old operation ID and timestamps.
+// Use the same update version as account observations so changing only an
+// expiry or subscription label cannot supersede a pending read.
 type credentialReadVersion struct {
 	email, operation, resetOperation string
 	created, operationAt, updated    time.Time
@@ -23,7 +25,7 @@ type credentialReadVersion struct {
 func captureCredentialReadVersion(job *Job) credentialReadVersion {
 	return credentialReadVersion{
 		email: job.Email, operation: job.Operation, resetOperation: job.TOTPResetOperationID,
-		created: job.CreatedAt, operationAt: job.LastOperationAt, updated: job.UpdatedAt,
+		created: job.CreatedAt, operationAt: job.LastOperationAt, updated: job.queryUpdatedAt(),
 		resetCommitted: job.TOTPResetCommitted, resetPending: job.TOTPRecoveryPending, invalidated: job.TOTPCredentialInvalidated,
 		input: cloneMap(job.Input),
 	}
@@ -31,7 +33,7 @@ func captureCredentialReadVersion(job *Job) credentialReadVersion {
 
 func (v credentialReadVersion) matches(job *Job) bool {
 	return job != nil && job.Email == v.email && job.Operation == v.operation && job.TOTPResetOperationID == v.resetOperation &&
-		job.CreatedAt.Equal(v.created) && job.LastOperationAt.Equal(v.operationAt) && job.UpdatedAt.Equal(v.updated) &&
+		job.CreatedAt.Equal(v.created) && job.LastOperationAt.Equal(v.operationAt) && job.queryUpdatedAt().Equal(v.updated) &&
 		job.TOTPResetCommitted == v.resetCommitted && job.TOTPRecoveryPending == v.resetPending && job.TOTPCredentialInvalidated == v.invalidated &&
 		reflect.DeepEqual(job.Input, v.input)
 }

@@ -32,7 +32,7 @@ import {
   readLocalSetting,
 } from "./lib/console.js";
 import { browserTimeZone } from "./lib/accountExpiration.js";
-import { inventorySubject, isCredentialSubject, sameAccountOperation, sameAccountRecord, subjectAuthorizationKey, unsupportedGrant } from "./lib/accountSubject.js";
+import { inventorySubject, isCredentialSubject, sameAccountDetail, sameAccountOperation, sameAccountRecord, subjectAuthorizationKey, unsupportedGrant } from "./lib/accountSubject.js";
 import { cpaUploadEffect, sub2UploadEffect, uploadTargetLabel } from "./lib/uploadTarget.js";
 import { CPASettings } from "./components/cpa-settings.jsx";
 import { DownloadFormatDialog, ManualUploadDialog } from "./components/upload-target.jsx";
@@ -101,7 +101,7 @@ export function App() {
   const confirm = useConfirmation();
   const { connected, setConnected, token, features, connectionError, setConnectionError } = useConsoleConnection();
   const accounts = useAccountCollection();
-  const { jobs, setJobs, expandedJobId, setExpandedJobId, selectedJobIds, setSelectedJobIds, setJobSelectionIndex, page, setPage, pagination, setPagination, stats, setStats,
+  const { jobs, setJobs, expandedLogRecord, setExpandedLogRecord, selectedJobIds, setSelectedJobIds, setJobSelectionIndex, page, setPage, pagination, setPagination, stats, setStats,
     downloadableSelectedCount, canDownloadSelected, canReauthorizeSelected, hasImportedSelected, forceReloginSelectedCount, canForceReloginSelected, uploadBlockedSelected, canUploadSelected, totpSetupSelectedCount, canSetupTotpSelected, totpResetSelectedCount, canResetTotpSelected, canAddPasswordSelected, toggleJobSelection } = accounts;
   const { uploadTarget, setUploadTarget, uploadTargetSaved, setUploadTargetSaved, selectUploadTarget } = useUploadPreference();
   const [activePage, setActivePage] = useState(() => ["accounts", "trash", "settings", "monitor"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "accounts");
@@ -139,6 +139,8 @@ export function App() {
     setInventoryGuard(next);
   }, []);
   const [pendingNavigation, setPendingNavigation] = useState(null);
+  const pendingDecision = useRef(null);
+  const currentNavigation = useRef(null);
   const [theme, setTheme, themeStorageError] = useTheme();
   const [monitorView, setMonitorView] = useState("config");
   function selectMonitorTarget(value) {
@@ -169,28 +171,6 @@ export function App() {
   const proxy = useProxySettings({ token, protectedStorage });
   const { value: accountProxyUrl, draft: proxyDraft, setDraft: setProxyDraft, save: saveAccountProxy } = proxy;
   const [browserSettingsError, setBrowserSettingsError] = useState("");
-  async function clearBrowserSettings() {
-    if (!await confirm(protectedStorage ? "确定清除当前浏览器的主题和账号操作偏好吗？" : "请先备份需要保留的配置。确定清除当前浏览器保存的接码平台、邮件 API、Sub2API、代理、主题和账号操作偏好吗？服务端任务及号池监控配置需通过本地服务清理操作删除。")) return;
-    try {
-      for (const key of BROWSER_SETTINGS_KEYS) if (!protectedStorage || !BROWSER_SECRET_SETTINGS_KEYS.includes(key)) window.localStorage.removeItem(key);
-      sessionStorage.removeItem(directoryPreference);
-    } catch {
-      setBrowserSettingsError("网页配置未能全部清除，请检查浏览器的站点存储权限后重试。");
-      return;
-    }
-    if (!protectedStorage) { sms.clear(); mail.clear(); sub2api.clear(); proxy.clear(); }
-    setUploadTarget("sub2api");
-    setInventoryTarget("cpa");
-    setDirectoryFilter(emptyDirectoryFilter("all")); setDirectoryDraft(emptyDirectoryFilter("all"));
-    setUploadTargetSaved(true);
-    setTheme("light", false);
-    commands.clearDrafts();
-    setAccountInfoJob(null);
-    setExpandedJobId(null);
-    setBrowserSettingsError("");
-    settingsFeedback.showNotice(protectedStorage ? "已清除当前浏览器的主题和操作偏好；服务端配置、账号与后台功能保持不变。" : "已清除当前浏览器保存的网页配置及账号操作偏好。服务端数据请通过本地服务清理操作删除。", "success");
-  }
-
   const settingsSection = sms.isOpen ? "sms" : mail.isOpen ? "mail" : sub2api.isOpen ? "sub2api" : settingsTab;
   const [accountTotal, setAccountTotal] = useState(0);
   // The quality editor uses the current rows for its model catalog selector.
@@ -209,7 +189,7 @@ export function App() {
         setJobs(current => current.filter(job => !affected.has(job.id)));
         setJobSelectionIndex(current => current.filter(job => !affected.has(job.id)));
         setSelectedJobIds(current => new Set([...current].filter(id => !affected.has(id))));
-        setExpandedJobId(current => affected.has(current) ? null : current);
+        setExpandedLogRecord(current => current && affected.has(current.id) ? null : current);
         setAccountInfoJob(current => current && affected.has(current.id) ? null : current);
         setInsightJob(current => current && affected.has(current.id) ? null : current);
         setQualityJob(current => current && affected.has(current.id) ? null : current);
@@ -222,7 +202,7 @@ export function App() {
   const uploadConfigured = uploadTarget === "cpa" ? cpa.configured : sub2Configured;
   const uploadTargets = { sub2api: { available: Boolean(features.sub2apiUpload), configured: sub2Configured }, cpa: { available: features.cpaUpload === true, configured: cpa.configured } };
   uploadTargets.sub2api.ready = uploadTargets.sub2api.configured && sub2api.ready && !sub2api.saving;
-  uploadTargets.sub2api.status = sub2api.saving ? "正在保存配置" : !sub2api.ready ? "配置待核实" : uploadTargets.sub2api.configured ? "已配置" : "未配置";
+  uploadTargets.sub2api.status = sub2api.saving ? "正在保存配置" : sub2api.protection?.repairRequired ? "配置需修复" : !sub2api.ready ? "配置待核实" : uploadTargets.sub2api.configured ? "已配置" : "未配置";
   uploadTargets.cpa.ready = cpa.configured && !cpa.loading && !cpa.saving && !cpa.readFailed;
   uploadTargets.cpa.detail = uploadTargets.cpa.ready ? `优先级 ${cpa.settings.priority} · 权重 ${cpa.settings.weight}` : "";
   uploadTargets.cpa.status = cpa.loading ? "正在读取配置" : cpa.saving ? "正在保存配置" : cpa.uncertain || cpa.conflict || cpa.readFailed || cpa.settings?.error ? "配置待核实" : !cpa.loaded ? "尚未读取配置" : cpa.configured ? "已配置" : "未配置";
@@ -304,6 +284,13 @@ export function App() {
     return current.session === directorySession && current.active && latestAccountRefresh.current.verified &&
       sameAccountOperation(job, current.visible.get(job.id));
   }
+  const sameLogRecord = (left, right) => sameAccountRecord(left, right) && left.accountRecordVersion === right.accountRecordVersion;
+  function toggleJobLogs(job) {
+    const current = observationAuthority.current;
+    if (current.session !== directorySession || !current.active || !sameLogRecord(job, current.visible.get(job.id))) return;
+    const { id, email, createdAt, accountRecordVersion } = job;
+    setExpandedLogRecord(previous => sameLogRecord(previous, job) ? null : { id, email, createdAt, accountRecordVersion });
+  }
   function observationsCurrent(ids, operation) {
     const current = observationAuthority.current;
     if (current.session !== directorySession || !(current.active || operation === "models" && current.modelSettings) || !latestAccountRefresh.current.verified
@@ -376,7 +363,7 @@ export function App() {
   const currentInsightSubject = currentDetail(insightJob);
   const currentQualitySubject = currentDetail(qualityJob);
   const infoRecordChanged = Boolean(accountInfoJob && (refreshAccounts.verified || subjectIndex.has(accountInfoJob.id))
-    && !sameAccountRecord(accountInfoJob, subjectIndex.get(accountInfoJob.id)));
+    && !sameAccountDetail(accountInfoJob, subjectIndex.get(accountInfoJob.id)));
   useEffect(() => {
     if (insightJob && !currentInsightSubject || qualityJob && !currentQualitySubject) {
       if (!currentInsightSubject) setInsightJob(null);
@@ -469,7 +456,7 @@ export function App() {
     const next = {...directoryFilter, ...change};
     if (change.type && change.type !== "credentials") next.source = next.state = next.batchId = "";
     if (next.source || next.state || next.batchId) next.type = "credentials";
-    setDirectoryFilter(next); setDirectoryDraft(next); setPage(1); setExpandedJobId(null); clearDirectorySelection();
+    setDirectoryFilter(next); setDirectoryDraft(next); setPage(1); setExpandedLogRecord(null); clearDirectorySelection();
     return true;
   }
   function changeDirectoryDraft(change) {
@@ -484,7 +471,7 @@ export function App() {
     // guard is closing. Clear prior filters so the saved domain is visible.
     if (directoryAvailable) setDirectoryFilter(emptyDirectoryFilter("all"));
     setDirectoryDraft(emptyDirectoryFilter("all")); setEmailFilter([]); setFilterText(""); setFilterError("");
-    setPage(1); setExpandedJobId(null); setSelectedJobIds(new Set());
+    setPage(1); setExpandedLogRecord(null); setSelectedJobIds(new Set());
     if (inventoryController.current) inventoryController.current.setSelected(new Map());
     inventoryRecovery.current.uploadSelection = null;
     reloadDirectory();
@@ -506,14 +493,58 @@ export function App() {
   function settingsWritePending() {
     return inventoryGuardRef.current.busy || settingsSaving || sms.isSaving() || proxy.isSaving() || mail.isSaving() || sub2api.isSaving() || maintenance.isSaving() || cpa.isSaving() || poolMonitor.isSaving();
   }
+  // The set of keys covered by a browser-only confirmation changes when
+  // protected storage becomes available, even on the same settings page.
+  const clearDisabled = batchBusy || Boolean(batchAction) || settingsSaving;
+  const editorScope = useMemo(() => ({}), [directorySession, protectedStorage, activePage, settingsSection]);
+  const clearScope = useMemo(() => ({}), [editorScope, clearDisabled]);
+  const latestClearScope = useRef(clearScope);
+  latestClearScope.current = clearScope;
+  const canClear = () => latestClearScope.current === clearScope && activePage === "settings" && !clearDisabled && !settingsWritePending();
+  async function clearBrowserSettings() {
+    if (!canClear()) return;
+    if (!await confirm(protectedStorage ? "确定清除当前浏览器的主题和账号操作偏好吗？" : "请先备份需要保留的配置。确定清除当前浏览器保存的接码平台、邮件 API、Sub2API、代理、主题和账号操作偏好吗？服务端任务及号池监控配置需通过本地服务清理操作删除。")) return;
+    if (!canClear()) return;
+    try {
+      for (const key of BROWSER_SETTINGS_KEYS) if (!protectedStorage || !BROWSER_SECRET_SETTINGS_KEYS.includes(key)) window.localStorage.removeItem(key);
+      sessionStorage.removeItem(directoryPreference);
+    } catch {
+      setBrowserSettingsError("网页配置未能全部清除，请检查浏览器的站点存储权限后重试。");
+      return;
+    }
+    if (!protectedStorage) { sms.clear(); mail.clear(); sub2api.clear(); proxy.clear(); }
+    setUploadTarget("sub2api");
+    setInventoryTarget("cpa");
+    setDirectoryFilter(emptyDirectoryFilter("all")); setDirectoryDraft(emptyDirectoryFilter("all"));
+    setUploadTargetSaved(true);
+    setTheme("light", false);
+    commands.clearDrafts();
+    setAccountInfoJob(null);
+    setExpandedLogRecord(null);
+    setBrowserSettingsError("");
+    settingsFeedback.showNotice(protectedStorage ? "已清除当前浏览器的主题和操作偏好；服务端配置、账号与后台功能保持不变。" : "已清除当前浏览器保存的网页配置及账号操作偏好。服务端数据请通过本地服务清理操作删除。", "success");
+  }
+
   function leaveSettings(action) {
     if (settingsWritePending()) return false;
     if (inventoryGuardRef.current.dirty || settingsDirty || poolMonitor.isDirty?.()) {
-      setPendingNavigation(() => action);
+      pendingDecision.current = { action, editorScope };
+      setPendingNavigation(pendingDecision.current);
       return false;
+    }
+    if (pendingDecision.current) {
+      pendingDecision.current = null;
+      setPendingNavigation(null);
     }
     action();
     return true;
+  }
+  function decideNavigation(discard) {
+    if (!pendingNavigation || pendingDecision.current !== pendingNavigation) return;
+    pendingDecision.current = null;
+    setPendingNavigation(null);
+    const current = currentNavigation.current;
+    if (discard && pendingNavigation.editorScope === current.editorScope && !current.settingsWritePending()) pendingNavigation.action();
   }
   function resetSettingsEditors() {
     insights.resetDraft();
@@ -542,7 +573,7 @@ export function App() {
       return true;
     }
     // Restore the current route while a draft decision is pending.
-    if (fromHistory && (settingsDirty || settingsSaving || poolMonitor.isDirty?.())) history.replaceState(null, "", `#${activePage}`);
+    if (fromHistory && (settingsDirty || settingsWritePending() || inventoryGuardRef.current.dirty || poolMonitor.isDirty?.())) history.replaceState(null, "", `#${activePage}`);
     return leaveSettings(() => {
       resetSettingsEditors();
       setActivePage(next);
@@ -591,12 +622,15 @@ export function App() {
       window.scrollTo({ top: 0 });
     });
   }
+  // Opening a clean editor doesn't change the dirty flag. The browser's
+  // retained listener still needs to close that editor and retire its buttons.
+  currentNavigation.current = { navigatePage, editorScope, settingsWritePending };
   useEffect(() => {
     const onHash = () => {
       const requested = location.hash.slice(1);
-      navigatePage(["accounts", "trash", "settings", "monitor", "inventory"].includes(requested) ? requested : "accounts", true);
+      currentNavigation.current.navigatePage(["accounts", "trash", "settings", "monitor", "inventory"].includes(requested) ? requested : "accounts", true);
     };
-    const onUnload = (event) => { if (settingsDirty || settingsSaving || poolMonitor.isDirty?.() || poolMonitor.isSaving()) { event.preventDefault(); event.returnValue = ""; } };
+    const onUnload = (event) => { if (settingsDirty || currentNavigation.current.settingsWritePending() || inventoryGuardRef.current.dirty || poolMonitor.isDirty?.()) { event.preventDefault(); event.returnValue = ""; } };
     window.addEventListener("hashchange", onHash);
     window.addEventListener("beforeunload", onUnload);
     return () => { window.removeEventListener("hashchange", onHash); window.removeEventListener("beforeunload", onUnload); };
@@ -610,7 +644,7 @@ export function App() {
       if (directoryAvailable && changeDirectoryFilter({...directoryDraft, q:directoryDraft.q.trim(), batchId:directoryDraft.batchId.trim()}) === false) return;
       setEmailFilter(emails);
       clearDirectorySelection();
-      setExpandedJobId(null);
+      setExpandedLogRecord(null);
       setPage(1);
       setFilterError("");
       setFilterOpen(false);
@@ -625,7 +659,7 @@ export function App() {
     setEmailFilter([]);
     setFilterText("");
     clearDirectorySelection();
-    setExpandedJobId(null);
+    setExpandedLogRecord(null);
     setPage(1);
     setFilterError("");
   }
@@ -746,13 +780,13 @@ export function App() {
                 {batchAction === "delete" ? <LoaderCircle className="spin" size={15} /> : <Trash2 size={15} />}
                 删除
               </button>}
-              <button type="button" className="secondary-button bulk-button" aria-label="刷新所选账号用量" aria-describedby="selected-insights-refresh-description" aria-busy={insights.selectedRefreshControl?.busy === true} disabled={!token || !connected || !selectedSubjectIDs.length || !querySettingsReady || insights.actionBusy || (insights.selectedRefreshControl?.disabled ?? true)} onClick={() => refreshInsights(selectedSubjectIDs)} title={insights.selectedRefreshControl?.description || "刷新所选账号的用量与状态；仅查询勾选账号，不触发授权或上传"}>{insights.selectedRefreshControl?.busy ? <LoaderCircle size={15} className="spin" aria-hidden="true" /> : <RefreshCw size={15} aria-hidden="true" />}{insights.selectedRefreshControl?.label || "刷新所选用量"}</button>
+              <button type="button" className="secondary-button bulk-button" aria-label="刷新所选账号用量" aria-describedby="selected-insights-refresh-description" aria-busy={insights.selectedRefreshControl?.busy === true} disabled={!token || !connected || !selectedSubjectIDs.length || !querySettingsReady || insights.actionBusy || (insights.selectedRefreshControl?.disabled ?? true)} onClick={() => batchViewIsCurrent() && refreshInsights(selectedSubjectIDs)} title={insights.selectedRefreshControl?.description || "刷新所选账号的用量与状态；仅查询勾选账号，不触发授权或上传"}>{insights.selectedRefreshControl?.busy ? <LoaderCircle size={15} className="spin" aria-hidden="true" /> : <RefreshCw size={15} aria-hidden="true" />}{insights.selectedRefreshControl?.label || "刷新所选用量"}</button>
               <span id="selected-insights-refresh-description" className="sr-only" hidden={!selectedSubjectIDs.length}>{insights.selectedRefreshControl?.description}</span>
               <ActionMenu label="更多" ariaLabel="打开其他批量操作菜单">
               <p className="action-menu-note">已选 {totalSelected} 条 · 可批量下载 {downloadableSelectedCount} 条账号{selectedCredentialCount > 0 && ` · ${selectedCredentialCount} 条纯凭证可在各行更多中下载`}</p>
               {features.accountQuality === true && <>
                 <button type="button" className="secondary-button" disabled={!token || !connected || !quality.canSubmit(null) || accountTotal === 0 || directoryBusy} onClick={() => checkQuality()} title="检测全部账号，不受筛选或分页限制；发送合成提示并消耗模型额度">全部账号探针</button>
-                <button type="button" className="secondary-button" disabled={!token || !connected || !quality.canSubmit(selectedSubjectIDs) || directoryBusy} onClick={() => checkQuality(selectedSubjectIDs)}>所选账号探针</button>
+                <button type="button" className="secondary-button" disabled={!token || !connected || !quality.canSubmit(selectedSubjectIDs) || directoryBusy} onClick={() => batchViewIsCurrent() && checkQuality(selectedSubjectIDs)}>所选账号探针</button>
                 <button type="button" className="secondary-button" onClick={() => { if (navigatePage("settings") !== false) selectSettingsSection("quality"); }}>探针设置</button>
                 <p className="action-menu-note" role="status">{quality.actionBusy ? "正在提交检测操作…" : quality.verificationRequired ? "正在核对受理结果…" : quality.status?.active || quality.status?.queued ? `${quality.status.active} 个检测中 · ${quality.status.queued} 个排队` : quality.settingsLoaded ? needsProbeModel ? "批量检测请先在探针设置中选择默认模型，单条检测可在详情中选择。" : "推理探针 · 非标准 IQ · 消耗模型额度" : quality.settingsError ? "检测配置待核实" : "正在读取检测配置…"}</p>
                 {(quality.error || quality.settingsVerificationRequired) && <><p className="action-menu-note">{quality.error || quality.settingsError}</p><button type="button" className="secondary-button" disabled={Boolean(quality.actionBusy)} onClick={() => quality.settingsVerificationRequired ? void quality.reloadSettings() : void quality.reload()}>核对状态</button></>}
@@ -767,7 +801,8 @@ export function App() {
                   type="button"
                   className="stop-all-button"
                   onClick={cancelAllRunningJobs}
-                  disabled={!(stats.active || stats.queued) || Boolean(batchAction)}
+                  disabled={!commands.stopScope?.count || Boolean(batchAction)}
+                  title={commands.stopScope === null ? "停止范围待核实，请重新读取账号列表" : undefined}
                 >
                   {batchAction === "cancel-all" ? <LoaderCircle className="spin" size={16} /> : <Ban size={16} />}
                   停止全部
@@ -855,14 +890,15 @@ export function App() {
                     onRefreshSubscription={() => { if (observationsCurrent([subject.id])) void subscriptions.refresh(subject); }}/>;
                 }
                 const job = displayedJobs.get(row.account.id);
+                const logsExpanded = sameLogRecord(expandedLogRecord, job);
                 return <React.Fragment key={JSON.stringify([row.id, job.createdAt, job.email])}>
                   <JobRow
                     job={job}
                     token={token}
                     stateVerified={refreshAccounts.verified}
                     isStateVerified={() => accountRowCurrent(job)}
-                    expanded={expandedJobId === job.id}
-                    onToggleLogs={() => setExpandedJobId((current) => current === job.id ? null : job.id)}
+                    expanded={logsExpanded}
+                    onToggleLogs={() => toggleJobLogs(job)}
                     onError={accountFeedback.setError}
                     selected={selectedJobIds.has(job.id)}
                     onToggleSelected={() => { if (accountRowCurrent(job)) toggleJobSelection(job.id); }}
@@ -900,7 +936,7 @@ export function App() {
                     qualityStateUncertain={Boolean(quality.verificationRequired || quality.uncertain || quality.error || quality.status?.active > 0)}
                     {...rowProbeActions(job)}
                   />
-                  {expandedJobId === job.id && (
+                  {logsExpanded && (
                     <tr className="log-row">
                       <td colSpan={features.accountQuality === true ? 9 : 8}><JobLogs token={token} jobId={job.id} job={job} active={accountsActive && refreshAccounts.verified} /></td>
                     </tr>
@@ -939,17 +975,13 @@ export function App() {
       </DialogFrame>}
       {activePage === "trash" && <AccountTrashPage token={token} trash={trash} available={features.accountTrash === true} />}
       {pendingNavigation && (
-        <DialogFrame onClose={() => setPendingNavigation(null)}>
+        <DialogFrame onClose={() => decideNavigation(false)}>
           <section className="batch-dialog" role="dialog" aria-modal="true" aria-labelledby="unsaved-title">
             <div className="dialog-header"><h2 id="unsaved-title">放弃未保存的更改？</h2></div>
             <p className="dialog-hint">当前配置尚未保存。离开后，这些更改会丢失。</p>
             <div className="dialog-footer">
-              <button type="button" className="cancel-button" onClick={() => setPendingNavigation(null)}>继续编辑</button>
-              <button type="button" className="primary-button" onClick={() => {
-                const navigate = pendingNavigation;
-                setPendingNavigation(null);
-                navigate();
-              }}>放弃更改并离开</button>
+              <button type="button" className="cancel-button" onClick={() => decideNavigation(false)}>继续编辑</button>
+              <button type="button" className="primary-button" onClick={() => decideNavigation(true)}>放弃更改并离开</button>
             </div>
           </section>
         </DialogFrame>
@@ -961,7 +993,7 @@ export function App() {
         onSubmit={submitDownload} onClose={closeDownload} />}
       {accountsActive && manualUploadAction && <ManualUploadDialog action={manualUploadAction} targets={uploadTargets} problem={manualUploadProblem(manualUploadAction.ids, manualUploadAction.target)} onTargetChange={setManualUploadTarget} onSubmit={submitManualUpload} onClose={() => setManualUploadAction(null)} onConfigure={target => { setManualUploadAction(null); if (navigatePage("settings") !== false) selectSettingsSection(target); }} onReloadCPA={cpa.reload} cpaLoading={cpa.loading || cpa.saving} />}
       {reloginAction && <ReloginActionDialog visible={accountsActive} uploadTarget={uploadTarget} onUploadTargetChange={selectUploadTarget} uploadTargets={uploadTargets} uploadTargetSaved={uploadTargetSaved} action={reloginAction} uploadAvailable={Boolean(features.reloginAutoUpload && uploadAvailable)} uploadConfigured={uploadConfigured} onConfigureUpload={(target = uploadTarget) => { setReloginAction(null); if (navigatePage("settings") !== false) selectSettingsSection(target); }} onSubmit={submitReloginAction} onClose={() => setReloginAction(null)} />}
-      {accountsActive && accountInfoJob && <AccountInfoDialog key={JSON.stringify([token, accountInfoJob.id, accountInfoJob.createdAt, accountInfoJob.email])} job={accountInfoJob} token={token} recordChanged={infoRecordChanged} insightSnapshot={infoRecordChanged ? undefined : insights.snapshots[accountInfoJob.id]} onExpirationSaved={(updatedJob) => {
+      {accountsActive && accountInfoJob && <AccountInfoDialog key={JSON.stringify([token, accountInfoJob.id, accountInfoJob.createdAt, accountInfoJob.email, accountInfoJob.accountVersion])} job={accountInfoJob} token={token} recordChanged={infoRecordChanged} insightSnapshot={infoRecordChanged ? undefined : insights.snapshots[accountInfoJob.id]} onExpirationSaved={(updatedJob) => {
         refreshAccounts.invalidate?.();
         const adopt = current => current?.id === updatedJob.id && subscriptionResponseIsCurrent(updatedJob, accountInfoJob, current) ? { ...current, ...updatedJob } : current;
         setJobs(current => current.map(adopt));
@@ -971,7 +1003,16 @@ export function App() {
       }} onClose={() => setAccountInfoJob(null)} />}
       {accountsActive && currentInsightSubject && <AccountInsightsDialog key={subjectAuthorizationKey(currentInsightSubject)} subject={currentInsightSubject} token={token} initialSnapshot={insights.snapshots[insightJob.id]} qualitySnapshot={features.accountQuality === true ? quality.snapshots[insightJob.id] : undefined} insights={insights} subscriptionAvailable={features.accountSubscription === true} subscriptionRefreshState={subscriptions.states[insightJob.id]} onRefreshSubscription={() => subscriptions.refresh(currentInsightSubject)} onClose={() => setInsightJob(null)} />}
       {accountsActive && currentQualitySubject && features.accountQuality === true && <AccountQualityDialog key={subjectAuthorizationKey(currentQualitySubject)} subject={currentQualitySubject} quality={quality} onClose={() => setQualityJob(null)} onCheck={options => checkQuality([qualityJob.id], options)} />}
-      {activePage === "settings" && <ConfigurationPage cpaAvailable={features.cpaUpload === true} cpa={cpa} qualityAvailable={features.accountQuality === true} quality={quality} trashAvailable={features.accountTrash === true} trashSettings={trash.settings} section={settingsSection} onSectionChange={selectSettingsSection} dirty={settingsDirty} saving={settingsSaving} sms={sms.provider} mail={mail.settings} sub2api={sub2api.settings} proxy={accountProxyUrl} proxyDraft={proxyDraft} onProxyDraftChange={setProxyDraft} onProxySave={saveAccountProxy} proxyProtection={proxy.protection} theme={theme} onThemeChange={setTheme} onClear={clearBrowserSettings} clearDisabled={batchBusy || Boolean(batchAction) || settingsSaving} clearError={browserSettingsError} insightSettings={insights.settings} insightSettingsLoaded={insights.settingsLoaded} insightSettingsError={insights.settingsError} unconfirmed={settingsSection === "insights" && insights.uncertain || settingsSection === "trash" && (trash.uncertain || trash.persistenceUnconfirmed) || settingsSection === "quality" && quality.uncertain || settingsSection === "cpa" && cpa.uncertain}>
+      {activePage === "settings" && <ConfigurationPage
+        section={settingsSection} onSectionChange={selectSettingsSection} dirty={settingsDirty} saving={settingsSaving}
+        cpaAvailable={features.cpaUpload === true} cpa={cpa} qualityAvailable={features.accountQuality === true} quality={quality}
+        trashAvailable={features.accountTrash === true} trash={trash} insights={insights} maintenance={maintenance}
+        sms={sms.provider} mail={mail.settings} sub2api={sub2api.settings}
+        connections={{sms:sms.protection, mail:mail.protection, sub2api:sub2api.protection, network:proxy.protection}}
+        sub2apiApplyPending={sub2api.applyPending} sub2apiVerificationRequired={sub2api.verificationRequired}
+        proxy={accountProxyUrl} proxyDraft={proxyDraft} onProxyDraftChange={setProxyDraft} onProxySave={saveAccountProxy}
+        theme={theme} onThemeChange={setTheme} onClear={clearBrowserSettings}
+        clearDisabled={clearDisabled} clearError={browserSettingsError}>
         {settingsSection === "overview" && <MaintenanceSettings maintenance={maintenance} />}
         {settingsSection === "cpa" && features.cpaUpload === true && <CPASettings cpa={cpa} />}
         {settingsSection === "insights" && <AccountInsightsSettings insights={insights} />}

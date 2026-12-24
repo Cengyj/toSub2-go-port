@@ -115,6 +115,8 @@ type poolPipelineChildStatus struct {
 	Settled              bool   `json:"settled"`
 	PersistenceConfirmed bool   `json:"persistenceConfirmed"`
 	NeedsReview          bool   `json:"needsReview"`
+	LoginFailed          bool   `json:"loginFailed,omitempty"`
+	SyncFailed           bool   `json:"syncFailed,omitempty"`
 	Code                 string `json:"code,omitempty"`
 }
 
@@ -129,6 +131,7 @@ type poolPipelineStatus struct {
 	StartedAt              time.Time                 `json:"startedAt,omitzero"`
 	FinishedAt             time.Time                 `json:"finishedAt,omitzero"`
 	ResolvedAt             time.Time                 `json:"resolvedAt,omitzero"`
+	ClosedWaiting          bool                      `json:"closedWaiting,omitempty"`
 	NextInspectionAt       time.Time                 `json:"nextInspectionAt,omitzero"`
 	RepairCapability       string                    `json:"repairCapability,omitempty"`
 	RepairSummary          cpaMonitorSummary         `json:"repairSummary"`

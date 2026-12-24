@@ -61,6 +61,16 @@ func directoryPath(path string) (string, error) {
 	return absolute, nil
 }
 
+// CreateExclusive creates an empty private file in an existing directory.
+// It never replaces an existing entry. The caller owns Sync and Close, and
+// must confirm the directory entry with SyncDirectory before relying on it.
+func CreateExclusive(path string) (*os.File, error) {
+	if err := validateDirectory(filepath.Dir(path)); err != nil {
+		return nil, fmt.Errorf("%w: validate file directory: %w", ErrPermissions, err)
+	}
+	return createPrivate(path)
+}
+
 // CreateTemp has os.CreateTemp's pattern convention. The Windows descriptor is
 // applied by CreateFile itself (before the file can contain data), then read back
 // and verified through its handle. Caller owns closing/removing the returned file.

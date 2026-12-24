@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -163,4 +164,151 @@ func TestPoolHistoryClearUnconfirmedPublication(t *testing.T) {
 	}
 	assertArchivePage(t, s, "/api/pool-monitor/runs", 0)
 	assertArchivePage(t, s, "/api/pool-monitor/runs?operationId=local-00000000", 1, "local-00000000")
+}
+
+// An archive key binds the original time and identity. It cannot authenticate
+// a replacement journal that still looks terminal but belongs to another run.
+func TestPoolHistoryClearRechecksArchivedMaintenanceOwnership(t *testing.T) {
+	s := localReadConsole(t, 0, 0)
+	at := time.Unix(1700000000, 0).UTC()
+	parent := historyPoolCycle("original-parent", "sub2api", at)
+	run := replenish.Run{Schema: 1, Target: "sub2api", OperationID: parent.Maintenance.OperationID, At: at,
+		FinishedAt: parent.FinishedAt, Action: "observe", Code: "observed",
+		PolicyRevision: parent.Configuration.Policy.Revision, ConfigRevision: parent.Configuration.ConfigRevision}
+	parent.Maintenance = poolMaintenanceProjection(run)
+	path := filepath.Join(s.cfg.OutputRoot, "inventory-control-v1", run.Target, "runs", run.OperationID+".json")
+	writeSafetyDocument(t, path, run)
+	writePoolHistoryCycle(t, s, parent)
+	// The Linux version fence intentionally refuses a recent inode.
+	if runtime.GOOS == "linux" {
+		time.Sleep(1100 * time.Millisecond)
+	}
+	assertClearHistory(t, s, "all", 1, 0)
+	const list = "/api/pool-monitor/runs?target=sub2api"
+	cache := &s.poolPipeline.history
+	cache.mu.Lock()
+	before, verified := cache.cycleLoads, cache.cycles[parent.ID].receiptVersion
+	cache.mu.Unlock()
+	assertArchivePage(t, s, list, 0)
+	assertClearHistory(t, s, "all", 0, 0)
+	cache.mu.Lock()
+	after := cache.cycleLoads
+	cache.mu.Unlock()
+	if verified != ([32]byte{}) && after != before {
+		t.Errorf("unchanged archive reloaded %d parent bodies", after-before)
+	}
+	for _, conflict := range []string{"connection", "action", "policy", "parent"} {
+		t.Run(conflict, func(t *testing.T) {
+			defer func() {
+				writeSafetyDocument(t, path, run)
+				writePoolHistoryCycle(t, s, parent)
+				assertArchivePage(t, s, list, 0)
+			}()
+			replacement, owner := run, parent
+			switch conflict {
+			case "connection":
+				replacement.ConfigRevision = "another-synthetic-config"
+			case "action":
+				replacement.Action = "execute"
+			case "policy":
+				replacement.PolicyRevision++
+			case "parent":
+				owner.Configuration.ConfigRevision = "another-synthetic-config"
+				owner.Maintenance.ConfigRevision = owner.Configuration.ConfigRevision
+			}
+			if conflict == "parent" {
+				writePoolHistoryCycle(t, s, owner)
+			} else {
+				writeSafetyDocument(t, path, replacement)
+			}
+			for _, suffix := range []string{"", "&operationId=" + parent.ID, "&operationId=" + run.OperationID} {
+				w := frontendRequest(s, http.MethodGet, list+suffix, nil, s.token)
+				if w.Code < 500 {
+					t.Errorf("archived ownership conflict hidden for %q: HTTP %d", suffix, w.Code)
+				}
+			}
+			assertClearHistory(t, s, run.Target, 0, 1)
+		})
+	}
+}
+
+func TestPoolHistoryClearRequiresOriginalMaintenanceResult(t *testing.T) {
+	s := localReadConsole(t, 0, 0)
+	at := time.Unix(1700000000, 0).UTC()
+	parent := historyPoolCycle("completed-owner", "sub2api", at)
+	run := replenish.Run{Schema: 1, Target: "sub2api", OperationID: parent.Maintenance.OperationID, At: at,
+		FinishedAt: parent.FinishedAt, Action: "observe", Code: "observed",
+		PolicyRevision: parent.Configuration.Policy.Revision, ConfigRevision: parent.Configuration.ConfigRevision}
+	parent.Maintenance = poolMaintenanceProjection(run)
+	path := filepath.Join(s.cfg.OutputRoot, "inventory-control-v1", run.Target, "runs", run.OperationID+".json")
+	writeSafetyDocument(t, path, run)
+	writePoolHistoryCycle(t, s, parent)
+	assertClearHistory(t, s, "all", 1, 0)
+	assertArchivePage(t, s, "/api/pool-monitor/runs", 0)
+	for _, conflict := range []string{"code", "finished", "missing", "pending"} {
+		t.Run(conflict, func(t *testing.T) {
+			defer func() {
+				writeSafetyDocument(t, path, run)
+				assertArchivePage(t, s, "/api/pool-monitor/runs", 0)
+			}()
+			changed := run
+			switch conflict {
+			case "code":
+				changed.Code = "observation_failed"
+			case "finished":
+				changed.FinishedAt = changed.FinishedAt.Add(time.Millisecond)
+			case "pending":
+				changed.Code = "local_commit_pending"
+			}
+			if conflict == "missing" {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				writeSafetyDocument(t, path, changed)
+			}
+			for _, query := range []string{"target=sub2api", "operationId=" + parent.ID} {
+				rows, count, _ := readPoolHistoryPage(t, s, query)
+				if count != 1 || len(rows) != 1 || rows[0].Pipeline == nil || rows[0].Pipeline.State != "attention" {
+					t.Errorf("lost or conflicting receipt presented as settled, %s: %d rows", query, count)
+				}
+			}
+			assertClearHistory(t, s, run.Target, 0, 1)
+		})
+	}
+}
+
+func TestPoolHistoryClearKeepsAdoptedLegacyDueTime(t *testing.T) {
+	s := localReadConsole(t, 0, 0)
+	at := time.Unix(1700000000, 0).UTC()
+	parent := historyPoolCycle("legacy-owner", "cpa", at)
+	run := replenish.Run{Schema: 1, OperationID: "legacy-schedule", Target: "cpa", Action: "auto-maintain",
+		At: at.Add(-time.Hour), FinishedAt: parent.FinishedAt, Code: "automatic_complete",
+		PolicyRevision: 1, ConfigRevision: "historical-connection"}
+	root := filepath.Join(s.cfg.OutputRoot, "inventory-control-v1", run.Target)
+	path := filepath.Join(root, "runs", run.OperationID+".json")
+	pointer := filepath.Join(root, "scheduled-operation.json")
+	writeSafetyDocument(t, path, run)
+	writeSafetyDocument(t, pointer, map[string]any{"operationId": run.OperationID, "intervalMinutes": 7})
+	adopted, err := s.replenish.ScheduleState(t.Context(), run.Target)
+	if err != nil || !adopted.NextInspectionAt.Equal(run.FinishedAt.Add(7*time.Minute)) {
+		t.Fatal("could not reproduce legacy due time", err)
+	}
+	parent.Maintenance = poolMaintenanceProjection(adopted)
+	writePoolHistoryCycle(t, s, parent)
+	writeSafetyDocument(t, pointer, map[string]any{"operationId": "moved-schedule", "intervalMinutes": 9})
+	exact := "target=cpa&operationId=" + parent.ID
+	rows, count, _ := readPoolHistoryPage(t, s, exact)
+	if count != 1 || len(rows) != 1 || rows[0].Pipeline == nil || rows[0].Pipeline.State != "settled" {
+		t.Error("legacy due time absent from run was treated as a conflict")
+	}
+	assertClearHistory(t, s, "cpa", 1, 0)
+	assertArchivePage(t, s, "/api/pool-monitor/runs", 0)
+	run.NextInspectionAt = run.FinishedAt.Add(9 * time.Minute)
+	writeSafetyDocument(t, path, run)
+	rows, count, _ = readPoolHistoryPage(t, s, exact)
+	if count != 1 || len(rows) != 1 || rows[0].Pipeline == nil || rows[0].Pipeline.State != "attention" {
+		t.Fatal("conflicting due time accepted as a missing field")
+	}
+	assertClearHistory(t, s, "cpa", 0, 1)
 }

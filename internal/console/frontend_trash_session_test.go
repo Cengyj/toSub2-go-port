@@ -107,3 +107,140 @@ func TestFrontendTrashVerificationBlocksCleanupPolicyWrite(t *testing.T) {
 	frontendPollingRun(t, vm, `hook=renderTrash();assert(hook.verificationRequired,"unknown mutation did not require read verification");hook.setRetentionDraft("7");hook=renderTrash();hook.saveSettings({draft:"7",revision:1});assert(requests.length===3&&requests[2].options.method===undefined,"unverified destructive result allowed cleanup-policy write");ok(requests[2],trashList());`)
 	frontendPollingRun(t, vm, `hook=renderTrash();hook.saveSettings({draft:"7",revision:1});assert(requests.length===4&&requests[3].options.method==="PUT","verified state permanently blocked intended policy save");unmount();`)
 }
+
+func TestFrontendTrashDeadlineUsesCurrentPolicyAcrossReadOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name, initial, updated, expected string
+	}{
+		{"shorten", "30", "1", "2026-03-09T04:30:00.123456789Z"},
+		{"enable", "0", "1", "2026-03-09T04:30:00.123456789Z"},
+		{"stop", "30", "0", ""},
+	} {
+		for _, order := range []string{"settings-first", "list-first"} {
+			t.Run(tc.name+"/"+order, func(t *testing.T) {
+				vm := frontendInsightsVM(t, "hooks/accountTrash.js")
+				frontendPollingRun(t, vm, frontendTrashHarness+`
+var older={...trashSettings,retentionDays:`+tc.initial+`},current={...trashSettings,revision:2,retentionDays:`+tc.updated+`};
+var entry={...trashEntry(),deletedAt:"2026-03-07T23:30:00.123456789-05:00"};
+if(older.retentionDays)entry.expiresAt="2026-04-07T04:30:00.123456789Z";
+var initial=JSON.stringify(entry),hook=renderTrash();hook.reloadList();
+`)
+				settings, list := `ok(requests[0],current);`, `ok(requests[1],trashList([entry],older));`
+				if order == "list-first" {
+					settings, list = list, settings
+				}
+				frontendPollingRun(t, vm, settings)
+				frontendPollingRun(t, vm, `hook=renderTrash();`+list)
+				frontendPollingRun(t, vm, `
+hook=renderTrash();assert(hook.settings.revision===2&&hook.loaded&&!hook.error&&hook.entries[0].id===entry.id,"late read discarded the latest policy or list");
+assert((hook.entries[0].expiresAt||"")==="`+tc.expected+`","stale deadline "+hook.entries[0].expiresAt+" after policy revision "+hook.settings.revision);
+assert(JSON.stringify(entry)===initial&&requests.length===2&&!starts,"deadline reconciliation mutated old confirmation or sent work");unmount();
+`)
+			})
+		}
+	}
+}
+
+func TestFrontendTrashDeadlineAfterSaveWhenListReloadFails(t *testing.T) {
+	vm := frontendInsightsVM(t, "hooks/accountTrash.js")
+	frontendPollingRun(t, vm, frontendTrashHarness+`
+var hook=renderTrash();hook.reloadList();ok(requests[0],trashSettings);ok(requests[1],trashList([trashEntry()]));
+`)
+	frontendPollingRun(t, vm, `
+hook=renderTrash();hook.setRetentionDraft("7");hook=renderTrash();hook.saveSettings();ok(requests[2],{...trashSettings,revision:2,retentionDays:7});
+`)
+	frontendPollingRun(t, vm, `requests[3].reject(new Error("synthetic list unavailable"));`)
+	frontendPollingRun(t, vm, `
+hook=renderTrash();assert(hook.error&&hook.settings.revision===2&&!hook.uncertain,"successful save lost its own evidence");
+assert(Date.parse(hook.entries[0].expiresAt)===Date.parse("2026-11-10T10:00:00Z"),"stale list hid new deadline after confirmed save");
+assert(requests.length===4&&requests.filter(r=>r.options.method==="PUT").length===1,"policy save was repeated");unmount();
+`)
+}
+
+func TestFrontendTrashDeadlineDoesNotGuessLegacyTimeZone(t *testing.T) {
+	vm := frontendInsightsVM(t, "hooks/accountTrash.js")
+	frontendPollingRun(t, vm, frontendTrashHarness+`
+var hook=renderTrash();hook.reloadList();ok(requests[0],{...trashSettings,revision:2,retentionDays:1});
+`)
+	frontendPollingRun(t, vm, `
+var legacy={...trashEntry(),deletedAt:"2026-03-07",expiresAt:"2026-04-06T00:00:00Z"};
+ok(requests[1],trashList([legacy],{...trashSettings,retentionDays:30}));
+`)
+	frontendPollingRun(t, vm, `
+hook=renderTrash();assert(hook.loaded&&!hook.entries[0].expiresAt&&hook.entries[0].deletedAt===legacy.deletedAt,"unverified date became a current deadline");unmount();
+`)
+}
+
+func TestFrontendTrashPolicyReadFailureBlocksOnlyDependentSaves(t *testing.T) {
+	for _, tc := range []struct{ name, read string }{
+		{"transport", `requests[2].reject(new Error("synthetic policy read failure"));`},
+		{"missing-policy", `ok(requests[2],{settings:null});`},
+		{"same-revision", `ok(requests[2],{...trashSettings,retentionDays:5});`},
+		{"list-same-revision", `ok(requests[2],trashList([entry],{...trashSettings,retentionDays:5}));`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			vm := frontendInsightsVM(t, "hooks/accountTrash.js")
+			frontendPollingRun(t, vm, frontendTrashHarness+`
+var hook=renderTrash(), entry=trashEntry();hook.reloadList();ok(requests[0],trashSettings);ok(requests[1],trashList([entry]));
+`)
+			read := "hook.reloadSettings();"
+			if tc.name == "list-same-revision" {
+				read = "hook.reloadList();"
+			}
+			frontendPollingRun(t, vm, `
+hook=renderTrash();hook.setRetentionDraft("7");var old=renderTrash();`+read+tc.read)
+			frontendPollingRun(t, vm, `
+hook=renderTrash();assert(hook.settings.retentionDays===0&&hook.dirty&&hook.retentionDraft==="7","failed policy read changed effective settings or discarded draft");
+assert(hook.settingsReadFailed&&hook.settingsError&&!hook.error,"read failure disabled the wrong surface");
+old.saveSettings();hook.saveSettings();assert(requests.length===3,"stale policy was saved");
+hook.mutate("restore",[entry.id]);assert(requests.length===4&&requests[3].url.endsWith("/restore"),"independent restore blocked");
+ok(requests[3],{restored:1,affectedIds:["one"],outcome:"completed"});
+`)
+			frontendPollingRun(t, vm, `ok(requests[4],trashList());`)
+			frontendPollingRun(t, vm, `
+hook=renderTrash();hook.saveSettings();assert(hook.settingsReadFailed&&requests.length===5,"passive listing unlocked unverified policy");
+hook.reloadSettings();ok(requests[5],trashSettings);
+`)
+			frontendPollingRun(t, vm, `
+hook=renderTrash();assert(!hook.settingsReadFailed&&!hook.settingsError,"explicit reread did not release policy guard");
+hook.setRetentionDraft("7");hook=renderTrash();hook.saveSettings();assert(requests.length===7&&requests[6].options.method==="PUT","verified policy could not be submitted");unmount();
+`)
+		})
+	}
+}
+
+func TestFrontendTrashPolicyWarningAndDraftGeneration(t *testing.T) {
+	t.Run("outer-warning", func(t *testing.T) {
+		vm := frontendInsightsVM(t, "hooks/accountTrash.js")
+		frontendPollingRun(t, vm, frontendTrashHarness+`
+var nested={...trashSettings,persistenceWarning:""},warning="仅外层的合成持久性警告";
+const direct=Insights.validateTrashSettings({settings:nested,persistenceWarning:warning});
+const list=Insights.validateTrashList({...trashList([],nested),persistenceWarning:warning});
+assert(direct.persistenceWarning===warning&&list.settings.persistenceWarning===warning,"empty inner warning hid durability uncertainty");
+`)
+	})
+	t.Run("editing-before-confirmation", func(t *testing.T) {
+		vm := frontendInsightsVM(t, "hooks/accountTrash.js")
+		frontendPollingRun(t, vm, frontendTrashHarness+`var hook=renderTrash();ok(requests[0],trashSettings);`)
+		frontendPollingRun(t, vm, `
+hook=renderTrash();hook.setRetentionDraft("7");var old=renderTrash();
+old.setRetentionDraft("3");hook=renderTrash();hook.setRetentionDraft("7");hook=renderTrash();
+old.saveSettings({draft:"7",revision:1});assert(requests.length===1,"A-B-A revived stale confirmation");
+hook.saveSettings({draft:"7",revision:1});assert(requests.length===2&&requests[1].options.method==="PUT","fresh confirmation remained blocked");unmount();
+`)
+	})
+	t.Run("editing-after-submit", func(t *testing.T) {
+		vm := frontendInsightsVM(t, "hooks/accountTrash.js")
+		frontendPollingRun(t, vm, frontendTrashHarness+`var hook=renderTrash();ok(requests[0],trashSettings);`)
+		frontendPollingRun(t, vm, `
+hook=renderTrash();hook.setRetentionDraft("007");hook=renderTrash();hook.saveSettings({draft:"007",revision:1});
+hook.setRetentionDraft("3");hook=renderTrash();hook.setRetentionDraft("007");hook=renderTrash();
+var saved={...trashSettings,revision:2,retentionDays:7};ok(requests[1],saved);
+`)
+		frontendPollingRun(t, vm, `ok(requests[2],trashList([],saved));`)
+		frontendPollingRun(t, vm, `
+hook=renderTrash();assert(hook.retentionDraft==="007"&&hook.settings.retentionDays===7,"late receipt replaced edited draft after A-B-A");
+assert(requests.length===3&&requests.filter(r=>r.options.method==="PUT").length===1,"edit replayed policy save");unmount();
+`)
+	})
+}

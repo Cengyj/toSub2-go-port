@@ -85,15 +85,17 @@ func (l *AccountQueryLease) CommitSubscription(ctx context.Context, observation 
 	j.PlanType, j.SubscriptionExpiresAt = plan, expires
 	j.SubscriptionPlanCheckedAt, j.SubscriptionPlanSource, j.SubscriptionPlanStale = &observedAt, observation.Source, false
 	j.subscriptionPlanDigest, j.subscriptionPlanAccountID = digest, accountID
-	j.UpdatedAt = time.Now().UTC()
+	j.markDisplayUpdate()
 	m.persistLocked()
 	if m.lastPersistError != nil {
 		if errors.Is(m.lastPersistError, store.ErrDurabilityUncertain) {
+			l.committed = true
 			return nil, ErrSubscriptionPersistenceUncertain
 		}
 		*j = *before
 		return nil, ErrSubscriptionPersistence
 	}
+	l.committed = true
 	return SanitizeJobForPublic(j), nil
 }
 

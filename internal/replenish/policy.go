@@ -4,6 +4,7 @@ package replenish
 import (
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	remote "tosub2-go-port/internal/inventoryremote"
@@ -192,6 +193,11 @@ func sub2Eligible(row *remote.Record) (eligible, known bool) {
 	}
 	switch row.Account.Status {
 	case "active":
+		// A cooldown ending does not prove the active row has recovered.
+		// Only a fresh listing can settle its eligibility.
+		if row.State == remote.Stale && row.Reason == "health_observation_stale" && (row.SchedulingBlockUntil != nil || row.UpstreamStatus != 0) {
+			return false, false
+		}
 		return true, true
 	case "error", "expired", "inactive", "disabled":
 		return false, true
@@ -203,6 +209,7 @@ func sub2Eligible(row *remote.Record) (eligible, known bool) {
 func known(w *remote.Window, now time.Time) bool {
 	return w.Status == "known" && w.RemainingBP >= 0 && w.RemainingBP <= 10000 && !w.UpdatedAt.IsZero() && !w.UpdatedAt.After(now) && now.Before(w.ValidUntil)
 }
+
 func effective(r *remote.Record, now time.Time) (int, bool) {
 	if known(&r.Short, now) && known(&r.Week, now) {
 		return min(r.Short.RemainingBP, r.Week.RemainingBP), true
@@ -216,23 +223,158 @@ func effective(r *remote.Record, now time.Time) (int, bool) {
 	return 0, false
 }
 
+// A cached CPA response can predate the listing. Its negative health evidence
+// ages just like a successful probe. Manager blocks and Sub2API settings come
+// from the listing itself, even if an optional CPA cleanup probe was stale.
+func independentHealth(row *remote.Record, redacted bool) bool {
+	switch row.State {
+	case remote.Normal:
+		return true
+	case remote.Rejected, remote.Invalid:
+		return !redacted
+	case remote.Limited:
+		return !redacted && row.Reason != "remote_quota_blocked"
+	}
+	return false
+}
+
+// A measured zero can be the sole reason CPA excluded an otherwise normal
+// account. Once that window resets, another live zero can still prove the
+// block. A manager flag or an independent rejection has its own evidence.
+func expiredQuotaBlock(row *remote.Record, now time.Time) bool {
+	if row.State != remote.Limited || row.Reason != "upstream_quota_exhausted" {
+		return false
+	}
+	expired := false
+	for _, w := range []*remote.Window{&row.Short, &row.Week} {
+		if w.RemainingBP != 0 || w.Status != "known" && w.Status != "stale" || !w.ValidUntil.After(row.ObservedAt) {
+			continue
+		}
+		if known(w, now) {
+			return false
+		}
+		expired = true
+	}
+	return expired
+}
+
+// Repeated rows can have different cache ages and the same usable minimum.
+// At a single measurement time each window must still have a unique value.
+func conflictingSamples(a, b *remote.Window) bool {
+	return a.UpdatedAt.Equal(b.UpdatedAt) &&
+		(a.Status != b.Status || a.Status == "known" && a.RemainingBP != b.RemainingBP)
+}
+
+type quotaOwners struct {
+	rows    []remote.Record
+	first   map[string]int // index of the first row, or -1 for conflicting evidence
+	aliases []int          // only rows with a different measurement time
+}
+
+// Count the owner once regardless of the completeness of its quota.
+func (q *quotaOwners) add(index int, now time.Time, requirePlan bool) bool {
+	row := &q.rows[index]
+	prior, found := q.first[row.QuotaID]
+	if !found {
+		q.first[row.QuotaID] = index
+		return true
+	}
+	if prior < 0 {
+		return false
+	}
+	first := &q.rows[prior]
+	a, knownA := effective(first, now)
+	b, knownB := effective(row, now)
+	if !knownA || !knownB || a != b || requirePlan && first.Plan != row.Plan ||
+		conflictingSamples(&first.Short, &row.Short) || conflictingSamples(&first.Week, &row.Week) {
+		q.first[row.QuotaID] = -1
+	} else if !first.Short.UpdatedAt.Equal(row.Short.UpdatedAt) || !first.Week.UpdatedAt.Equal(row.Week.UpdatedAt) {
+		q.aliases = append(q.aliases, index)
+	}
+	return false
+}
+
+// Two later aliases may contradict each other without contradicting the
+// first sample. Order only the additional indices, never the original list.
+func (q *quotaOwners) checkAliases(window func(*remote.Record) *remote.Window) {
+	slices.SortFunc(q.aliases, func(i, j int) int {
+		a, b := &q.rows[i], &q.rows[j]
+		if order := strings.Compare(a.QuotaID, b.QuotaID); order != 0 {
+			return order
+		}
+		return window(a).UpdatedAt.Compare(window(b).UpdatedAt)
+	})
+	for n := 1; n < len(q.aliases); n++ {
+		a, b := &q.rows[q.aliases[n-1]], &q.rows[q.aliases[n]]
+		if a.QuotaID == b.QuotaID && conflictingSamples(window(a), window(b)) {
+			q.first[a.QuotaID] = -1
+		}
+	}
+}
+
+func (q *quotaOwners) total(now time.Time) (int64, bool) {
+	if len(q.aliases) > 1 {
+		q.checkAliases(func(r *remote.Record) *remote.Window { return &r.Short })
+		q.checkAliases(func(r *remote.Record) *remote.Window { return &r.Week })
+	}
+	var sum int64
+	complete := true
+	for _, i := range q.first {
+		if i < 0 {
+			complete = false
+			continue
+		}
+		value, ok := effective(&q.rows[i], now)
+		sum += int64(value)
+		complete = complete && ok
+	}
+	return sum, complete
+}
+
 // Identify the source windows behind a quota-only decision. Multiple remote
 // accounts can show the same owner's snapshot. Neither the list-fetch time nor
 // the local cache expiry is evidence that the upstream supplied a new reading.
-type quotaReading struct {
+type quotaWindow struct {
 	owner, source string
 	window        int // 0 is the short window, 1 is the week
-	updated       time.Time
-	remainingBP   int
 }
 
-func (s Summary) quotaReadings() map[quotaReading]bool {
+type quotaReading struct {
+	updated     time.Time
+	remainingBP int
+}
+
+type quotaBaseline map[quotaWindow]quotaReading
+
+func (b quotaBaseline) retainLatest(key quotaWindow, reading quotaReading) {
+	if previous, ok := b[key]; !ok || reading.updated.After(previous.updated) {
+		b[key] = reading
+	}
+}
+
+func (s Summary) quotaReadings() quotaBaseline {
+	return s.quotaReadingsSince(nil)
+}
+
+func (s Summary) quotaReadingsSince(before quotaBaseline) quotaBaseline {
 	// Quota takes precedence over advance. An eligible advance cohort
 	// does not turn a cached quota window into a new reading.
 	if !s.QuotaLow {
 		return nil
 	}
-	readings := make(map[quotaReading]bool)
+	readings := make(quotaBaseline)
+	for key, reading := range s.quotaSamples {
+		// Capture only progress. The run merges it after a confirmed save,
+		// so a preflight alone never consumes a reading.
+		if old, ok := before[key]; ok && !reading.updated.After(old.updated) {
+			continue
+		}
+		readings.retainLatest(key, reading)
+	}
+	return readings
+}
+
+func (s Summary) quotaSamples(yield func(quotaWindow, quotaReading) bool) {
 	for i := range s.Records {
 		row := &s.Records[i]
 		if !row.InScope || row.QuotaID == "" {
@@ -246,12 +388,11 @@ func (s Summary) quotaReadings() map[quotaReading]bool {
 			continue
 		}
 		for n, w := range [...]*remote.Window{&row.Short, &row.Week} {
-			if w.Status == "known" {
-				readings[quotaReading{row.QuotaID, w.Source, n, w.UpdatedAt.UTC(), w.RemainingBP}] = true
+			if w.Status == "known" && !yield(quotaWindow{row.QuotaID, w.Source, n}, quotaReading{w.UpdatedAt.UTC(), w.RemainingBP}) {
+				return
 			}
 		}
 	}
-	return readings
 }
 
 // Count eligible Sub2API accounts independently of their cached quota.
@@ -260,8 +401,7 @@ func (s Summary) quotaReadings() map[quotaReading]bool {
 func (s *Summary) sub2Totals(now time.Time) (int64, string) {
 	eligibleCount := 0
 	s.CountComplete = true
-	owners := make(map[string]int)
-	var sum int64
+	owners := quotaOwners{rows: s.Records, first: make(map[string]int)}
 	var hasSnapshots, missing bool
 	for i := range s.Records {
 		row := &s.Records[i]
@@ -282,25 +422,14 @@ func (s *Summary) sub2Totals(now time.Time) (int64, string) {
 			missing = true
 			continue
 		}
-		value, ok := effective(row, now)
-		if !ok {
-			missing = true
-			continue
-		}
-		if prior, found := owners[row.QuotaID]; found {
-			if prior != value {
-				missing = true
-			}
-			continue
-		}
-		owners[row.QuotaID] = value
-		sum += int64(value)
+		owners.add(i, now, false)
 	}
 	s.EligibleRecords = &eligibleCount
+	sum, complete := owners.total(now)
 	switch {
 	case !hasSnapshots:
 		return 0, "unsupported"
-	case missing:
+	case missing || !complete:
 		return 0, "incomplete"
 	default:
 		return sum, "available"
@@ -314,6 +443,12 @@ func Evaluate(p Policy, o remote.Observation, now time.Time) Summary {
 // Only an observation owned by this request may be aged in place.
 // Adapters and other callers retain their unchanged evidence.
 func evaluate(p Policy, o remote.Observation, now time.Time, owned bool) Summary {
+	return evaluateUntil(p, o, now, owned, nil)
+}
+
+// The final upload preflight also needs the next time its demand can
+// change. Collect that boundary during the existing pass over scoped rows.
+func evaluateUntil(p Policy, o remote.Observation, now time.Time, owned bool, until *time.Time) Summary {
 	s := Summary{SourceScope: sourceScope(p.SourceScope), QuotaBasis: sumQuotaBasis, At: o.ObservedAt, Complete: o.Complete, IdentitiesRedacted: o.IdentitiesRedacted, CountComplete: o.Complete, QuotaComplete: o.Complete, Plans: map[string]int{}, Records: o.Records}
 	s.CountBasis = "verified_identities"
 	if o.IdentitiesRedacted {
@@ -345,18 +480,17 @@ func evaluate(p Policy, o remote.Observation, now time.Time, owned bool) Summary
 		s.Reason = "observation_stale"
 		return s
 	}
-	type contribution struct {
-		plan  string
-		value int
-		known bool
-	}
-	identities := map[string]contribution{}
 	if !owned {
 		s.Records = slices.Clone(o.Records)
 	}
+	if until != nil {
+		*until = o.ObservedAt.Add(remote.ObservationTTL)
+	}
+	identities := quotaOwners{rows: s.Records, first: make(map[string]int)}
 	for index := range s.Records {
 		r := &s.Records[index]
-		if r.State == remote.Normal && !freshHealth(r.ObservedAt, now) {
+		if independentHealth(r, o.IdentitiesRedacted) && (!freshHealth(r.ObservedAt, now) || expiredQuotaBlock(r, now)) ||
+			o.IdentitiesRedacted && r.Sub2SchedulingExpired(now) {
 			r.State, r.Reason = remote.Stale, "health_observation_stale"
 		}
 		for _, w := range []*remote.Window{&r.Short, &r.Week} {
@@ -367,6 +501,9 @@ func evaluate(p Policy, o remote.Observation, now time.Time, owned bool) Summary
 		if !r.InScope {
 			continue
 		}
+		if until != nil {
+			*until = rowDeadline(r, o.IdentitiesRedacted, now, *until)
+		}
 		switch r.State {
 		case remote.Normal:
 			if r.QuotaID == "" {
@@ -375,13 +512,9 @@ func evaluate(p Policy, o remote.Observation, now time.Time, owned bool) Summary
 				s.Unknown++
 				continue
 			}
-			value, ok := effective(r, now)
-			if prior, dup := identities[r.QuotaID]; dup {
-				// Repeated remote grants can report different cache ages. Any uncertainty
-				// keeps the normalized total incomplete; a consistent lower bound is safe.
-				identities[r.QuotaID] = contribution{prior.plan, min(value, prior.value), prior.known && ok && prior.value == value && prior.plan == r.Plan}
-			} else {
-				identities[r.QuotaID] = contribution{r.Plan, value, ok}
+			if identities.add(index, now, true) {
+				s.Normal++
+				s.Plans[r.Plan]++
 			}
 		case remote.Invalid, remote.Rejected, remote.Disabled, remote.Limited:
 			s.Abnormal++
@@ -391,16 +524,8 @@ func evaluate(p Policy, o remote.Observation, now time.Time, owned bool) Summary
 			s.QuotaComplete = false
 		}
 	}
-	var sum int64
-	for _, v := range identities {
-		s.Normal++
-		s.Plans[v.plan]++
-		if v.known {
-			sum += int64(v.value)
-		} else {
-			s.QuotaComplete = false
-		}
-	}
+	sum, complete := identities.total(now)
+	s.QuotaComplete = s.QuotaComplete && complete
 	if o.IdentitiesRedacted {
 		sum, s.QuotaAvailability = s.sub2Totals(now)
 		s.QuotaComplete = s.QuotaAvailability == "available"

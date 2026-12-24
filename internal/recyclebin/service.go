@@ -4,15 +4,16 @@ package recyclebin
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"sync"
 	"time"
 
 	"tosub2-go-port/internal/authmaterial"
 	"tosub2-go-port/internal/jobs"
+	"tosub2-go-port/internal/privatefile"
 	"tosub2-go-port/internal/store"
 )
 
@@ -22,6 +23,7 @@ var ErrConflict = errors.New("回收站设置已被其他页面修改，请重�
 var ErrClosed = errors.New("回收站服务正在关闭")
 var ErrUncertain = errors.New("回收站设置保存结果待核实，当前进程已暂停自动到期清理；请修复存储后重新确认保存，勿立即重启")
 var ErrPersistence = errors.New("回收站设置未保存，请检查本地存储后重试")
+var errInvalidPolicy = errors.New("回收站设置格式无效，未启用自动清理")
 
 type Settings struct {
 	SchemaVersion      int    `json:"schemaVersion"`
@@ -83,12 +85,49 @@ func New(root string, repo Repository) (*Service, error) {
 	return s, nil
 }
 
+// A decoder can stop at a syntax error before discovering a read failure.
+// Only a complete, bounded read can establish that a policy is malformed.
+// After the initial lookup, disappearance is a new conflict, not absence.
+func readPolicyFile(ctx context.Context, path string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	before, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !before.Mode().IsRegular() {
+		return nil, store.ErrSourceChanged
+	}
+	file, err := os.Open(path)
+	if store.IsNotFound(err) {
+		return nil, store.ErrSourceChanged
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil || !os.SameFile(before, opened) {
+		return nil, store.ErrSourceChanged
+	}
+	raw, err := privatefile.ReadSized(file, opened.Size(), int(store.DefaultJSONLimit), nil)
+	if err != nil {
+		return nil, err
+	}
+	after, err := os.Lstat(path)
+	if err != nil || !os.SameFile(opened, after) || opened.Size() != after.Size() || !opened.ModTime().Equal(after.ModTime()) {
+		return nil, store.ErrSourceChanged
+	}
+	return raw, ctx.Err()
+}
+
 // A duplicate field or case alias must not turn a disabled policy into a
 // deletion order. Only legacy reads may default omitted days to zero. Schema
 // and revision never get defaults in an existing document.
 func readPolicy(ctx context.Context, disk *store.Store, allowOmittedDays bool) (Settings, error) {
-	var raw json.RawMessage
-	if err := disk.ReadJSON(ctx, settingsFile, &raw); err != nil {
+	raw, err := readPolicyFile(ctx, disk.Path(settingsFile))
+	if err != nil {
 		return Settings{}, err
 	}
 	var policy Settings
@@ -97,7 +136,7 @@ func readPolicy(ctx context.Context, disk *store.Store, allowOmittedDays bool) (
 	}
 	if authmaterial.DecodeMetadata(raw, &policy) != nil || policy.SchemaVersion != 1 || policy.Revision == 0 ||
 		policy.RetentionDays < 0 || policy.RetentionDays > 3650 {
-		return Settings{}, errors.New("回收站设置格式无效，未启用自动清理")
+		return Settings{}, errInvalidPolicy
 	}
 	return policy, nil
 }
@@ -186,7 +225,13 @@ func (s *Service) persistSettings(ctx context.Context, next Settings, repair boo
 	// After an unconfirmed write, a newer policy can become readable while
 	// storage is being repaired. Require the user to review that version.
 	if repair {
-		if current, err := readPolicy(ctx, s.disk, true); err == nil && current.Revision >= next.Revision {
+		current, err := readPolicy(ctx, s.disk, true)
+		if err != nil && !store.IsNotFound(err) && !errors.Is(err, errInvalidPolicy) {
+			// Reject this attempt before writing. The earlier unconfirmed
+			// revision and its automatic cleanup pause remain in force.
+			return Settings{}, ErrPersistence
+		}
+		if err == nil && current.Revision >= next.Revision {
 			return current, ErrConflict
 		}
 	}

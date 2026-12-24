@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
@@ -149,26 +150,63 @@ func TestPoolAccountRunnerEphemeralStoreStillOwnsAccountLock(t *testing.T) {
 }
 
 func TestPoolAccountRunnerPreviousGrantVersionCompatibility(t *testing.T) {
-	for _, version := range []int{0, 1, 2} {
+	for _, version := range []int{-1, 0, 1, 2} {
 		t.Run(fmt.Sprint(version), func(t *testing.T) {
 			cfg := sessionAuditConfig(t.TempDir(), "")
 			vault := credentials.NewMemoryStore()
 			manager, _, logger := sessionAuditManager(t, cfg, vault)
-			job, _ := queuePoolLoginFixture(t, manager, "legacy-pool-grant")
-			document := sourceGrant("legacy-workspace", "synthetic-legacy-refresh")
-			document["version"] = version
-			if err := protocol.WritePrivateJSON(filepath.Join(cfg.OutputRoot, job.ID, "sub2api-import-oauth.json"), document); err != nil {
-				t.Fatal(err)
+			job, ref := queuePoolLoginFixture(t, manager, "legacy-pool-grant")
+			path := filepath.Join(cfg.OutputRoot, job.ID, "sub2api-import-oauth.json")
+			if version >= 0 { // A new import has no prior export.
+				document := sourceGrant("legacy-workspace", "synthetic-legacy-refresh")
+				document["version"] = version
+				if err := protocol.WritePrivateJSON(path, document); err != nil {
+					t.Fatal(err)
+				}
 			}
-			unlock, err := acquireOperationAccountLock(cfg.ChatGPTBase, job.Email)
+			runner := jobOperationRunner{cfg: cfg, manager: manager, logger: logger, inventory: inventory.NewMetadata(cfg.OutputRoot), credStore: vault}
+			manager.SetRunner(func(ctx context.Context, worker *jobs.Job, _ func(jobs.JobEvent)) error {
+				unlock, err := acquireOperationAccountLock(cfg.ChatGPTBase, worker.Email)
+				if err != nil {
+					return err
+				}
+				defer unlock()
+				if err := runner.checkPoolAccountLogin(ctx, worker, "relogin", jobs.AuthorizationMethodChatGPT); err != nil {
+					return err
+				}
+				grant := cliTestGrant(worker.Email)
+				grantPath := jobs.OAuthGrantPath(cfg.OutputRoot, worker)
+				if err := protocol.WriteSavedOAuthGrant(grantPath, grant); err != nil {
+					return err
+				}
+				result, err := protocol.FinalizeSavedOAuthGrant(ctx, grant, protocol.FlowOptions{Email: worker.Email, GrantPath: grantPath, OutputPath: path})
+				if err != nil {
+					return err
+				}
+				return manager.UpdateReplenishResult(worker, result.VerifiedExport(), "saved synthetic grant")
+			})
+			manager.Start()
+			for until := time.Now().Add(5 * time.Second); ; {
+				state, err := manager.AutomaticChild(t.Context(), ref)
+				if err != nil || time.Now().After(until) {
+					t.Fatal("account preflight did not finish", err)
+				}
+				if state.ConfirmedTerminal() {
+					if state.AuthorizationSaved != (version <= 1) {
+						t.Fatal("runner disagreed with committed account grant version compatibility")
+					}
+					break
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			lease, err := manager.ReserveAccountQuery(t.Context(), job.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer unlock()
-			runner := jobOperationRunner{cfg: cfg, manager: manager, logger: logger, inventory: inventory.NewMetadata(cfg.OutputRoot), credStore: vault}
-			err = runner.checkPoolAccountLogin(t.Context(), job, "relogin", jobs.AuthorizationMethodChatGPT)
-			if version <= 1 && err != nil || version > 1 && err == nil {
-				t.Fatal("runner disagreed with committed account grant version compatibility", err)
+			defer lease.Release()
+			data, err := os.ReadFile(path)
+			if err != nil || lease.MatchesReplenishExport(sha256.Sum256(data)) != (version <= 1) {
+				t.Fatal("account preflight did not bind the new export", err)
 			}
 		})
 	}

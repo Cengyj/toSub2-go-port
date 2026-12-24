@@ -55,6 +55,9 @@ func TestSub2AdmissionWaitsForExplicitLocalConfirmation(t *testing.T) {
 			if recovery, err := r.Load(ctx, Sub2API); err != nil || !equal(recovery, saved) {
 				t.Fatal("private recovery view unavailable", err)
 			}
+			if pending, replace := r.Sub2Review(saved.Revision); !pending || replace {
+				t.Fatal("pending publication was invisible to the next private reader")
+			}
 			assertSub2Blocked(t, r, 2)
 			r.syncDir = func(string) error { return errors.New("synthetic directory failure") }
 			if _, err := r.Confirm(ctx, Sub2API, 2); !errors.Is(err, ErrUncertain) {
@@ -69,6 +72,9 @@ func TestSub2AdmissionWaitsForExplicitLocalConfirmation(t *testing.T) {
 			}
 			if err != nil {
 				t.Fatal(err)
+			}
+			if pending, replace := r.Sub2Review(saved.Revision); pending || replace {
+				t.Fatal("successful confirmation or replacement retained an old barrier")
 			}
 			if raw, err := r.LoadOptional(ctx, Sub2API); err != nil || !json.Valid(raw) {
 				t.Fatal("confirmed revision was not available", err)
@@ -98,6 +104,9 @@ func TestSub2AdmissionConfirmsEachExternalPublication(t *testing.T) {
 		}
 		reader.syncDir = func(string) error { return errors.New("synthetic directory failure") }
 		assertSub2Blocked(t, reader, rev)
+		if pending, replace := reader.Sub2Review(rev); pending || replace {
+			t.Fatal("first use of an external publication was mistaken for an unconfirmed local save")
+		}
 		syncs := 0
 		reader.syncDir = func(path string) error {
 			syncs++
@@ -166,6 +175,9 @@ func TestSub2AdmissionRollbackRequiresNewSave(t *testing.T) {
 	reader.syncDir = privatefile.SyncDirectory
 	for _, repo := range []*Repository{reader, private} {
 		assertSub2Blocked(t, repo, 1)
+		if pending, replace := repo.Sub2Review(1); pending || !replace {
+			t.Fatal("a restored version cannot be recovered by confirmation")
+		}
 		if _, err := repo.Confirm(ctx, Sub2API, 1); !errors.Is(err, ErrConflict) {
 			t.Fatal("confirmation authorized a rollback", err)
 		}

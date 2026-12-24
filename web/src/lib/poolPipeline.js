@@ -34,6 +34,7 @@ export function pipelineCapabilityText(value) {
 }
 
 const reasons = {
+  recovery_pending:"该账号仍受保护，请在账号管理中核对原任务。",
   child_unconfirmed:"子任务的受理或保存结果待核实，请核对原任务。",
   operation_unconfirmed:"清理与补充的原操作结果待核实。",
   repair_observed:"已完成本轮新的号池观察，本阶段未派发清理或补号。",
@@ -61,10 +62,49 @@ export function canResolvePipeline(pipeline, target) {
     revision(pipeline.revision) && pipeline.needsReview && pipeline.saveBlocked && !pipeline.finishedAt && !pipeline.resolvedAt);
 }
 
-export function pipelineChildOutcome(child) {
+// Live status projects a resolved history phase as "settled". Neither
+// phase alone proves that the original wait is closed and archivable.
+export function closedPipelineWaiting(pipeline) {
+  return pipeline?.closedWaiting === true && Boolean(pipeline.resolvedAt) && pipeline.finishedAt === pipeline.resolvedAt &&
+    pipeline.state === "attention" && (pipeline.phase === "resolved" || pipeline.phase === "settled") &&
+    Array.isArray(pipeline.children) && pipeline.children.every(child => settledChild(child) || unstartedChild(child, true));
+}
+export const closedWaitingNote = "未执行的阶段不会补跑。请在账号管理中核对原任务和账号状态。";
+
+function settledChild(child) {
+  return child.state === "settled" && child.settled && child.persistenceConfirmed && !child.needsReview;
+}
+
+function childFailure(child) {
+  if (child.code === "not_admitted" || child.loginFailed === child.syncFailed) return "";
+  return child.loginFailed === true ? "loginFailed" : child.syncFailed === true ? "syncFailed" : "";
+}
+
+// Only a closed parent rules out an in-flight admission for a queued plan.
+function unstartedChild(child, closed) {
+  return closed && child.state === "queued" && !child.code && !child.needsReview && !child.settled && !child.persistenceConfirmed;
+}
+
+export function pipelineChildSummary(children, closed = false) {
+  const summary = {settled:0,loginFailed:0,syncFailed:0,unstarted:0,pending:[]};
+  for (const child of children) {
+    if (unstartedChild(child,closed)) { summary.unstarted++; continue; }
+    if (!settledChild(child)) { summary.pending.push(child); continue; }
+    summary.settled++;
+    const failure = childFailure(child);
+    if (failure) summary[failure]++;
+  }
+  return summary;
+}
+
+export function pipelineChildOutcome(child, closed = false) {
+  if (unstartedChild(child,closed)) return {label:"本轮未执行", tone:"neutral", unstarted:true};
   if (child.needsReview || child.state === "attention") return {label:"结果待核实", tone:"low"};
   if (!Object.hasOwn(pipelineStateLabels, child.state)) return {label:"状态待核实", tone:"unknown"};
-  if (child.state === "settled" && child.settled && child.persistenceConfirmed) {
+  if (settledChild(child)) {
+    const failure = childFailure(child);
+    if (failure === "loginFailed") return {label:"重登失败，未上传", tone:"low"};
+    if (failure === "syncFailed") return {label:"回传失败或未执行", tone:"low"};
     return {label:child.code === "not_admitted" ? "未受理，已结案" : "已完整结案", tone:"neutral"};
   }
   if (child.settled || child.state === "settled" || child.state === "finalizing") return {label:"等待完整结案", tone:"low"};
@@ -84,6 +124,7 @@ export function pipelineOutcome(run) {
   if (!pipeline || !historyPhases.has(pipeline.phase) || !Object.hasOwn(pipelineStateLabels, pipeline.state)) {
     return {label:"阶段待核实", tone:"unknown"};
   }
+  if (closedPipelineWaiting(pipeline)) return {label:"本轮等待已结束", tone:"neutral"};
   if (pipeline.phase === "resolved" || pipeline.resolvedAt || pipeline.resolution === "finish-waiting") return {label:"等待已结束，原结果待核实", tone:"low"};
   if (pipeline.needsReview || pipeline.state === "attention" || pipeline.children.some(child => child.needsReview || child.state === "attention" || !Object.hasOwn(pipelineStateLabels, child.state))) {
     return {label:"本轮结果待核实", tone:"low"};

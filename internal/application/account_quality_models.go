@@ -21,6 +21,12 @@ func (c *AccountQualityController) AccountModels(ctx context.Context, id string)
 }
 
 func (c *AccountQualityController) AccountModelsWithAuthorization(ctx context.Context, id, authorizationRevision string) (protocol.AccountModelCatalog, error) {
+	return c.AccountModelsForSelection(ctx, id, "", authorizationRevision)
+}
+
+// The settings editor can select a directory row before any probe summary
+// exists. Check that row even if there was no observed grant to echo.
+func (c *AccountQualityController) AccountModelsForSelection(ctx context.Context, id, accountVersion, authorizationRevision string) (protocol.AccountModelCatalog, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -51,10 +57,11 @@ func (c *AccountQualityController) AccountModelsWithAuthorization(ctx context.Co
 		return fail("not_found")
 	}
 	_, credential := ParseCredentialSubject(id)
-	if credential && authorizationRevision == "" || authorizationRevision != "" && authorizationRevision != subject.Revision {
+	if credential && authorizationRevision == "" || authorizationRevision != "" && authorizationRevision != subject.Revision ||
+		accountVersion != "" && accountVersion != subject.AccountVersion {
 		return fail("superseded")
 	}
-	if _, credential := ParseCredentialSubject(id); !credential {
+	if !credential {
 		job, exists := c.manager.Get(id)
 		if !exists {
 			return fail("not_found")
@@ -100,7 +107,7 @@ func (c *AccountQualityController) AccountModelsWithAuthorization(ctx context.Co
 		}
 	}
 	observationGrant = grant
-	if credential && grant.AuthorizationRevision != authorizationRevision {
+	if grant.AccountVersion != subject.AccountVersion || grant.AuthorizationRevision != subject.Revision {
 		grant.Release()
 		return fail("superseded")
 	}

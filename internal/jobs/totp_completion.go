@@ -254,29 +254,30 @@ func (m *Manager) totpResetCommittedLocked(j *Job) bool {
 // Unknown private records continue to block new operations, even if old public
 // metadata did not preserve the quarantine. Nothing is resumed from them.
 func (m *Manager) unresolvedTOTPJournalLocked(email string) bool {
-	return m.unresolvedTOTPJournalForJobsLocked(email, m.totpRelatedJobsLocked(email))
-}
-
-func (m *Manager) unresolvedTOTPJournalForJobsLocked(email string, relatedJobs []*Job) bool {
-	if m.store == nil {
-		return false
-	}
-	for _, j := range relatedJobs {
-		if emailKey(j.Email) != emailKey(email) || !safeID(j.ID) {
-			continue
-		}
-		p := filepath.Join(m.store.Root, j.ID, "totp-setup-result.json")
-		if _, err := os.Lstat(p); errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if m.totpResetHistoricallyCommittedLocked(j) {
-			continue
-		}
-		if protocol.ValidateTOTPResetStart(p, email) != nil {
+	for _, j := range m.totpRelatedJobsLocked(email) {
+		if m.unresolvedTOTPJournalAtLocked(j, email, m.totpJournalToCheckLocked(j)) {
 			return true
 		}
 	}
 	return false
+}
+
+// Only definite absence skips both journal readers in a list snapshot. A
+// read error or a non-regular entry still goes through the full checks.
+// Nothing here is retained across calls or used to authorize a later command.
+func (m *Manager) totpJournalToCheckLocked(j *Job) string {
+	if m.store == nil || !safeID(j.ID) {
+		return ""
+	}
+	path := filepath.Join(m.store.Root, j.ID, "totp-setup-result.json")
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	return path
+}
+
+func (m *Manager) unresolvedTOTPJournalAtLocked(j *Job, email, path string) bool {
+	return path != "" && !m.totpResetHistoricallyCommittedLocked(j) && protocol.ValidateTOTPResetStart(path, email) != nil
 }
 
 // Historical completion remains true when a later operation changes the vault.

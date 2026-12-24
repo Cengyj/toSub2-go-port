@@ -38,58 +38,65 @@ func (m *Manager) totpRelatedJobsLocked(email string) []*Job {
 func (m *Manager) TOTPListStates(ids []string) map[string]TOTPListState {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	wantedEmails := make(map[string]bool, len(ids))
+	// A group's presence is the filter. Record a requested ID once in the
+	// result, even if the page repeats it or another history shares its email.
+	groups := make(map[string][]*Job, len(ids))
+	states := make(map[string]TOTPListState, len(ids))
 	for _, id := range ids {
 		if job := m.jobs[id]; job != nil {
-			wantedEmails[emailKey(job.Email)] = true
+			groups[emailKey(job.Email)] = nil
+			states[id] = TOTPListState{}
 		}
 	}
-	groups := make(map[string][]*Job, len(wantedEmails))
+	if len(states) == 0 {
+		return states
+	}
 	for _, job := range m.jobs {
-		if key := emailKey(job.Email); wantedEmails[key] {
-			groups[key] = append(groups[key], job)
+		key := emailKey(job.Email)
+		if related, wanted := groups[key]; wanted {
+			groups[key] = append(related, job)
 		}
 	}
 	pendingIDs := make(map[string]bool, len(m.pending))
 	for _, job := range m.pending {
 		pendingIDs[job.ID] = true
 	}
-	completion := make(map[string]bool, len(ids))
-	blocked := make(map[string]bool, len(groups))
-	inFlight := make(map[string]bool, len(groups))
 	for email, related := range groups {
+		var blocked, inFlight bool
 		for _, job := range related {
-			pending := m.totpResetCompletionPendingLocked(job)
-			completion[job.ID] = pending
+			path := m.totpJournalToCheckLocked(job)
+			pending := path != "" && m.totpResetCompletionPendingLocked(job)
 			owned := pendingIDs[job.ID] || m.active[job.ID] != nil
-			if totpOperation(job.Operation) && owned {
-				inFlight[email] = true
+			ownOperation := owned && totpOperation(job.Operation)
+			inFlight = inFlight || ownOperation
+			if state, wanted := states[job.ID]; wanted && (pending || ownOperation) {
+				state.CompletionPending = pending
+				if ownOperation {
+					state.OwnOperationAt = job.LastOperationAt
+				}
+				states[job.ID] = state
 			}
 			// Setup ownership explains an existing journal gate, but does not
 			// introduce the reset-only export gate before such evidence exists.
 			if pending || job.TOTPRecoveryPending || job.TOTPCredentialInvalidated || resetOperation(job.Operation) && owned {
-				blocked[email] = true
+				blocked = true
 			}
+			blocked = blocked || m.unresolvedTOTPJournalAtLocked(job, email, path)
 		}
-		if !blocked[email] {
-			blocked[email] = m.unresolvedTOTPJournalForJobsLocked(email, related)
-		}
-	}
-	states := make(map[string]TOTPListState, len(ids))
-	for _, id := range ids {
-		job := m.jobs[id]
-		if job == nil {
+		if !blocked && !inFlight {
 			continue
 		}
-		key := emailKey(job.Email)
-		state := TOTPListState{CompletionPending: completion[id], ExportPending: blocked[key], OperationInFlight: inFlight[key]}
-		if totpOperation(job.Operation) && (pendingIDs[id] || m.active[id] != nil) {
-			state.OwnOperationAt = job.LastOperationAt
+		for _, job := range related {
+			state, wanted := states[job.ID]
+			if !wanted {
+				continue
+			}
+			state.ExportPending, state.OperationInFlight = blocked, inFlight
+			if state.CompletionPending {
+				state.CompletionError = m.canCompleteTOTPResetForJobsLocked(job.ID, true, related, pendingIDs)
+			}
+			states[job.ID] = state
 		}
-		if state.CompletionPending {
-			state.CompletionError = m.canCompleteTOTPResetForJobsLocked(id, true, groups[key], pendingIDs)
-		}
-		states[id] = state
 	}
 	return states
 }

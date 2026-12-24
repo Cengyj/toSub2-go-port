@@ -28,6 +28,14 @@ ok(requests[2],trashList([],{...trashSettings,revision:2,retentionDays:30}));
 hook=renderTrash();assert(hook.uncertain&&hook.retentionDraft==="7","passive refresh cleared the readback requirement");hook.reloadSettings();
 ok(requests[3],{...trashSettings,revision:2,retentionDays:30});
 `)
+			if tc.name == "warning" {
+				// The warning explicitly identified revision 2 as seven days.
+				// Thirty days cannot become authoritative at that same revision.
+				frontendPollingRun(t, vm, `
+hook=renderTrash();assert(hook.uncertain&&hook.settingsReadFailed&&hook.settings.retentionDays===7&&hook.retentionDraft==="7","same revision with different days confirmed a disputed policy");
+hook.reloadSettings();ok(requests[4],{...trashSettings,revision:3,retentionDays:30});
+`)
+			}
 			frontendPollingRun(t, vm, `hook=renderTrash();assert(!hook.uncertain&&hook.retentionDraft==="30","explicit read did not resolve the policy");unmount();`)
 		})
 	}

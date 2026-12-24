@@ -86,7 +86,9 @@ func (m *Manager) archiveOverflowLogsLocked(j *Job) error {
 	if len(j.LogEntries) > 200 {
 		snapshot.LogEntries = j.LogEntries[:len(j.LogEntries)-200]
 	}
-	return m.archiveRetainedLogsLocked(&snapshot)
+	err := m.archiveRetainedLogsLocked(&snapshot)
+	j.logArchiveOrigin = snapshot.logArchiveOrigin
+	return err
 }
 
 func logRecords(j *Job) map[string]archivedLogRecord {
@@ -136,9 +138,23 @@ func (m *Manager) logDirectory(id string, create bool) (string, error) {
 		return "", errors.New("invalid log identity")
 	}
 	root := m.store.Root
-	for _, p := range []string{root, filepath.Join(root, id), filepath.Join(root, id, "operation-logs")} {
+	archive := filepath.Join(root, id, "operation-logs")
+	for _, p := range []string{root, filepath.Join(root, id), archive} {
+		if create && p == archive {
+			// EnsureDir alone accepts an existing directory. The leaf
+			// must be ours before the first binding can be published.
+			if err := os.Mkdir(p, 0700); err != nil {
+				if errors.Is(err, os.ErrExist) {
+					return "", ErrTrashConflict
+				}
+				return "", err
+			}
+			if err := privatefile.EnsureDir(p); err != nil {
+				return "", err
+			}
+		}
 		info, err := os.Lstat(p)
-		if errors.Is(err, os.ErrNotExist) && create {
+		if errors.Is(err, os.ErrNotExist) && create && p != archive {
 			if err = privatefile.EnsureDir(p); err != nil {
 				return "", err
 			}
@@ -151,7 +167,7 @@ func (m *Manager) logDirectory(id string, create bool) (string, error) {
 			return "", errors.New("unsafe log directory")
 		}
 	}
-	return filepath.Join(root, id, "operation-logs"), nil
+	return archive, nil
 }
 
 // Called under the manager lock before trimming or archiving an account.
@@ -170,10 +186,26 @@ func (m *Manager) archiveRetainedLogsLocked(j *Job, contexts ...context.Context)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	dir, err := m.logDirectory(j.ID, true)
+	if _, moving := m.trashArchives[j.ID]; moving {
+		if err := m.checkNoPurgeMarker(ctx, j.ID); err != nil {
+			return err
+		}
+	}
+	dir, err := m.logDirectory(j.ID, false)
+	created := errors.Is(err, os.ErrNotExist)
+	if created {
+		if m.trashArchives[j.ID].info != nil {
+			return ErrTrashConflict
+		}
+		dir, err = m.logDirectory(j.ID, true)
+	}
 	if err != nil {
 		return err
 	}
+	if err := m.bindLogArchive(ctx, j, dir, created); err != nil {
+		return err
+	}
+	archive, moving := m.trashArchives[j.ID]
 	disk := &store.Store{Root: dir}
 	records := logRecords(j)
 	names := make([]string, 0, len(records))
@@ -197,6 +229,11 @@ func (m *Manager) archiveRetainedLogsLocked(j *Job, contexts ...context.Context)
 		}
 		if !errors.Is(err, os.ErrNotExist) {
 			return err
+		}
+		if moving {
+			if err := archive.verifyDirectory(dir); err != nil {
+				return err
+			}
 		}
 		if err = disk.WriteJSON(ctx, name, records[name]); err != nil {
 			return err
@@ -266,11 +303,28 @@ func readLogRecord(ctx context.Context, dir, name string) (archivedLogRecord, er
 // ReadLogPage is read-only and bounded to 500 records per page. The opaque
 // content-address cursor keeps older pages stable as newer events arrive.
 func (m *Manager) ReadLogPage(ctx context.Context, j *Job, before string) (LogPage, error) {
+	return m.readLogPage(ctx, j, before, false)
+}
+
+// ReadTrashLogPage can rely on the move having archived every nonempty
+// summary. Active rows can gain new events before their first archive.
+func (m *Manager) ReadTrashLogPage(ctx context.Context, j *Job, before string) (LogPage, error) {
+	return m.readLogPage(ctx, j, before, true)
+}
+
+func (m *Manager) readLogPage(ctx context.Context, j *Job, before string, retained bool) (LogPage, error) {
 	page := LogPage{ID: j.ID, Entries: []LogPageEntry{}}
 	if before != "" && !logRecordName.MatchString(before) {
 		return page, errors.New("invalid log cursor")
 	}
+	archive, err := m.inspectLogArchive(j)
+	if err != nil {
+		return page, err
+	}
 	records := logRecords(j)
+	if retained && archive.info == nil && len(records) > 0 && j.logArchiveOrigin != nil {
+		page.Warning = "回收历史的日志目录缺失，仅显示保留的摘要。请核对原目录和备份。"
+	}
 	dir, err := m.logDirectory(j.ID, false)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return page, err
@@ -357,6 +411,9 @@ func (m *Manager) ReadLogPage(ctx context.Context, j *Job, before string) (LogPa
 			page.Warning = operationLogArchiveWarning
 			break
 		}
+	}
+	if err := archive.verify(m, j); err != nil {
+		return LogPage{}, err
 	}
 	return page, nil
 }

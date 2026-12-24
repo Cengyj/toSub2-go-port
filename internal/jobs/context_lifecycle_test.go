@@ -40,7 +40,7 @@ func TestCompletedAttemptReleasesContextWithoutChangingOutcome(t *testing.T) {
 			m.Start()
 			firstContext := receiveAttemptContext(t, attempts)
 			close(release)
-			finished := waitForStatus(t, m, first.ID, test.status)
+			finished := waitForSettledStatus(t, m, first.ID, test.status)
 			if finished.OperationStatus != test.outcome {
 				t.Fatalf("operation outcome = %q, want %q", finished.OperationStatus, test.outcome)
 			}
@@ -63,7 +63,7 @@ func TestCompletedAttemptReleasesContextWithoutChangingOutcome(t *testing.T) {
 			if firstContext == secondContext {
 				t.Fatal("follow-up operation reused a completed attempt context")
 			}
-			finished = waitForStatus(t, m, second.ID, test.status)
+			finished = waitForSettledStatus(t, m, second.ID, test.status)
 			if finished.OperationStatus != test.outcome || finished.Attempts != 2 {
 				t.Fatalf("follow-up outcome = %q, attempts = %d", finished.OperationStatus, finished.Attempts)
 			}

@@ -321,10 +321,10 @@ settingsView={...settingsView,settingsLoaded:true,settingsLoading:false,dirty:tr
 func TestFrontendInsightsConfigurationHeaderKeepsUnconfirmedSaveVisible(t *testing.T) {
 	vm := frontendInsightsVM(t, "components/shell.jsx")
 	frontendPollingRun(t, vm, `
-var props={section:"insights",dirty:false,saving:false,unconfirmed:true};
+var props={section:"insights",dirty:false,saving:false,insights:{uncertain:true}};
 var tree=renderComponent("ConfigurationPage",props);
 assert(content(tree).includes("保存待核实")&&!content(tree).includes("无待保存更改"),"configuration header contradicted unresolved persistence");
-tree=renderComponent("ConfigurationPage",{...props,unconfirmed:false});
+tree=renderComponent("ConfigurationPage",{...props,insights:{uncertain:false}});
 assert(content(tree).includes("无待保存更改")&&!content(tree).includes("保存待核实"),"confirmed configuration remained unresolved");
 unmount();
 `)

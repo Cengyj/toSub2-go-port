@@ -86,7 +86,7 @@ export function PolicyFields({target, policy, noQuotaReadings, disabled, onChang
       {Object.entries(sourceScopes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
     </select>
   </label>;
-  const interval = <NumberField {...props} name="intervalMinutes" hint={automation ? "从本轮结束时计时" : "统一巡检间隔，从整轮巡检结案时开始计时。自动清理和补充都开启时先清理，再补充。"}/>;
+  const interval = <NumberField {...props} name="intervalMinutes" hint={automation ? "整轮结束后计时，错过的轮次不补跑" : "统一巡检间隔，从整轮巡检结案时开始计时。自动清理和补充都开启时先清理，再补充。"}/>;
   return <fieldset className="inventory-rule-fields" disabled={disabled}>
     <legend className="sr-only">{automation ? "自动巡检、账号重登与补号规则" : "触发规则与运行限制"}</legend>
     {automation ? React.cloneElement(automation, null, interval) :

@@ -147,13 +147,14 @@ func (s *Server) accountQualityAPI(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"snapshots": snapshots, "status": s.quality.Status(), "revision": revision})
 	case (path == "/refresh" || path == "/cancel") && r.Method == http.MethodPost:
 		var req struct {
-			IDs                    []string        `json:"ids"`
-			All                    bool            `json:"all"`
-			Options                json.RawMessage `json:"options"`
-			AuthorizationRevisions json.RawMessage `json:"authorizationRevisions"`
-			CheckIDs               json.RawMessage `json:"checkIds"`
+			IDs                    []string          `json:"ids"`
+			All                    bool              `json:"all"`
+			Options                json.RawMessage   `json:"options"`
+			AccountVersions        map[string]string `json:"accountVersions"`
+			AuthorizationRevisions json.RawMessage   `json:"authorizationRevisions"`
+			CheckIDs               json.RawMessage   `json:"checkIds"`
 		}
-		if !decodeQualityProbeJSON(w, r, &req, "ids", "all", "options", "authorizationRevisions", "checkIds") {
+		if !decodeObservationJSON(w, r, &req, "ids", "all", "options", "authorizationRevisions", "accountVersions", "checkIds") {
 			return
 		}
 		selected, optionsErr := accountquality.DecodeRunOptions(req.Options)
@@ -162,12 +163,13 @@ func (s *Server) accountQualityAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ids, ok := qualityRequestIDs(req.IDs)
-		if !ok || req.All && len(ids) > 0 || !req.All && len(ids) == 0 || path == "/cancel" && req.All {
+		if !ok || !validObservationScope(req.All, req.IDs, req.AuthorizationRevisions != nil || req.AccountVersions != nil) ||
+			path == "/cancel" && (req.All || req.AccountVersions != nil) {
 			writeError(w, http.StatusBadRequest, "请选择检测账号；全部检测不能同时指定账号")
 			return
 		}
 		revisions, ok := qualityAuthorizationRevisions(req.AuthorizationRevisions, ids, req.All)
-		if !ok {
+		if !ok || !validObservationAccounts(ids, req.AccountVersions, revisions) {
 			writeError(w, http.StatusBadRequest, "凭证授权版本无效或缺失，请重新读取后操作")
 			return
 		}
@@ -190,7 +192,7 @@ func (s *Server) accountQualityAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		receipt, err := s.admitQualityProbe(r.Context(), func() (any, error) {
-			return service.RefreshWithAuthorizations(r.Context(), ids, req.All, selected, revisions)
+			return service.RefreshSelection(r.Context(), ids, req.All, selected, req.AccountVersions, revisions)
 		})
 		if err != nil {
 			writeError(w, qualityAPIStatus(err), err.Error())

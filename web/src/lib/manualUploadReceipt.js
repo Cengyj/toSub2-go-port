@@ -30,7 +30,7 @@ function matchesSelection(pick, row, item) {
 
 // A manager can confirm a save before its local projection is repaired. A
 // later CPA health or quota check is separate from that delivery result.
-function consistentSave(row, target) {
+export function consistentSave(row, target) {
   if (row.httpStatus !== undefined && row.httpStatus !== 0 && row.httpStatus !== 200) return false;
   if (row.remoteId !== undefined && (typeof row.remoteId !== "string" || !row.remoteId ||
       target === "sub2api" && !validSub2AccountId(row.remoteId))) return false;

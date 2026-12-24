@@ -45,6 +45,7 @@ func ValidObservationSubject(id string) bool {
 // capability. Revision tracks the grant, independently of editable metadata.
 type ObservationSubject struct {
 	ID, Key, AuthorizationMethod, Revision string
+	AccountVersion                         string
 	CanQuery                               bool
 	Reason                                 string
 }
@@ -60,7 +61,7 @@ func NewObservationSubjects(cfg config.Config, manager *jobs.Manager, repository
 }
 
 func accountObservation(j AccountInventoryEntry) ObservationSubject {
-	a := ObservationSubject{ID: j.ID, AuthorizationMethod: j.AuthorizationMethod, Revision: j.Revision, CanQuery: true}
+	a := ObservationSubject{ID: j.ID, AccountVersion: j.AccountVersion(), AuthorizationMethod: j.AuthorizationMethod, Revision: j.Revision, CanQuery: true}
 	a.Key = strings.ToLower(strings.TrimSpace(j.Email))
 	if a.Key == "" {
 		a.Key = j.ID
@@ -150,12 +151,11 @@ func (s *ObservationSubjects) Lookup(id string) (ObservationSubject, bool, error
 		}
 		return credentialObservation(subject.Item), true, nil
 	}
-	for _, account := range ReadOnlyAccountInventory(s.cfg.OutputRoot, s.manager) {
-		if account.ID == id {
-			return accountObservation(account), true, nil
-		}
+	account, ok := s.manager.QueryAccount(id)
+	if !ok {
+		return ObservationSubject{}, false, nil
 	}
-	return ObservationSubject{}, false, nil
+	return accountObservation(readOnlyAccountEntry(s.cfg.OutputRoot, account)), true, nil
 }
 
 func (s *ObservationSubjects) RetainedIDs() ([]string, error) {

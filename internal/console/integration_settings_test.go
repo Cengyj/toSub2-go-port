@@ -118,3 +118,62 @@ func TestIntegrationSettingsRejectsUnavailableProtectionAndAmbiguousJSON(t *test
 		}
 	}
 }
+
+func TestIntegrationSettingsRejectsUnusableSub2ConnectionBeforeSave(t *testing.T) {
+	const endpoint = "/api/integration-settings/sub2api"
+	const original = "https://valid.synthetic.invalid/sub"
+	for _, tc := range []struct {
+		name, key string
+		value     any
+	}{
+		{"query", "baseUrl", original + "?bad=1"},
+		{"empty_query", "baseUrl", original + "?"},
+		{"fragment", "baseUrl", original + "#section"},
+		{"userinfo", "baseUrl", "https://ignored@valid.synthetic.invalid"},
+		{"null", "baseUrl", nil},
+		{"empty", "baseUrl", ""},
+		{"type", "baseUrl", 1},
+		{"groups", "groupIds", []any{2, json.Number("3.0000000000000001")}},
+		{"load_factor", "loadFactor", 0},
+		{"priority", "priority", -1},
+		{"timezone", "openaiRequestTimezone", "Invalid/Synthetic"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := credentials.NewMemoryStateProtector()
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := &Server{token: "test", integrationSettings: settings.New(t.TempDir(), p)}
+			cfg := map[string]any{"baseUrl": original, "adminApiKey": fixtureScopedKey, "groupIds": []string{"02", "2"}, "priority": 0}
+			save := func(version int) *httptest.ResponseRecorder {
+				return frontendRequest(s, http.MethodPut, endpoint, map[string]any{"revision": version, "config": cfg}, s.token)
+			}
+			if w := save(0); w.Code != http.StatusOK {
+				t.Fatalf("initial connection: HTTP %d", w.Code)
+			}
+			previous, err := s.integrationSettings.Load(t.Context(), settings.Sub2API)
+			if err != nil || previous.Revision != 1 {
+				t.Fatal("could not read initial connection")
+			}
+			cfg[tc.key] = tc.value
+			w := save(1)
+			var result struct {
+				Code      string
+				Uncertain *bool
+			}
+			if w.Code != http.StatusBadRequest || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Code != "SETTINGS_INVALID" || result.Uncertain == nil || *result.Uncertain ||
+				strings.Contains(w.Body.String(), fixtureScopedKey) || strings.Contains(w.Body.String(), "synthetic.invalid") {
+				t.Errorf("invalid connection passed admission or did not give a safe refusal: HTTP %d", w.Code)
+			}
+			now, err := s.integrationSettings.Load(t.Context(), settings.Sub2API)
+			if err != nil || now.Revision != previous.Revision || string(now.Config) != string(previous.Config) {
+				t.Error("a rejected edit overwrote the saved connection")
+			}
+			delete(cfg, tc.key)
+			cfg["baseUrl"] = "HTTPS://valid.synthetic.invalid/sub/%3F/%23/"
+			if w := save(1); w.Code != http.StatusOK {
+				t.Errorf("corrected connection could not commit against the original revision: HTTP %d", w.Code)
+			}
+		})
+	}
+}

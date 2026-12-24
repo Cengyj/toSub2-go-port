@@ -5,7 +5,7 @@ import { PlanBadge } from "./PlanBadge.jsx";
 import { DialogFrame, useConfirmation } from "./ui.jsx";
 import { AccountExpirationEditor } from "./account-expiration.jsx";
 import { getInsightExpirationJob } from "../lib/accountInsights.js";
-import { sameAccountRecord } from "../lib/accountSubject.js";
+import { sameAccountDetail, sameAccountRecord } from "../lib/accountSubject.js";
 import { hasAccountExpirationMetadata } from "../lib/accountExpiration.js";
 import "./account-actions.css";
 
@@ -13,7 +13,7 @@ function validateAccountInfo(value, job) {
   const object = item => item !== null && typeof item === "object" && !Array.isArray(item);
   const textFields = ["id", "email", "password", "totpSecret", "mailApiUrl", "mailRequestMethod", "mailRequestBody", "proxyUrl"];
   if (!object(value) || textFields.some(key => typeof value[key] !== "string")
-    || !sameAccountRecord(value, job)
+    || !sameAccountRecord(value, job) || value.accountVersion !== job.accountVersion
     || !["local-store", "none"].includes(value.credentialSource)
     || value.totpStatus !== (value.totpSecret ? "saved" : "none")
     || !object(value.mailRequestHeaders) || Object.values(value.mailRequestHeaders).some(header => typeof header !== "string")
@@ -103,7 +103,7 @@ function AccountCredentialCopyButton({ value, onCopyError }) {
 export function AccountInfoDialog({ job, token, onClose, onExpirationSaved, insightSnapshot, recordChanged = false }) {
   const confirm = useConfirmation();
   const [privateInfo, setInfo] = useState(null);
-  const info = recordChanged ? null : privateInfo;
+  const info = recordChanged || privateInfo?.accountVersion !== job.accountVersion ? null : privateInfo;
   const [error, setError] = useState("");
   const [copyError, setCopyError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -138,7 +138,7 @@ export function AccountInfoDialog({ job, token, onClose, onExpirationSaved, insi
     void (async () => {
       try {
         const current = await apiFetch(token, `/api/jobs/${encodeURIComponent(job.id)}`, { signal: controller.signal, cache: "no-store" });
-        if (!hasAccountExpirationMetadata(current) || !sameAccountRecord(current, job)) {
+        if (!hasAccountExpirationMetadata(current) || !sameAccountDetail(current, job)) {
           throw new Error("账号记录已变化或到期资料不完整，请重新读取。");
         }
         if (active && !closed.current) {
@@ -160,7 +160,8 @@ export function AccountInfoDialog({ job, token, onClose, onExpirationSaved, insi
       if (!active || closed.current) return;
       try {
         const data = await apiFetch(token, `/api/jobs/${encodeURIComponent(job.id)}/account-info`, {
-          signal: controller.signal, cache: "no-store", headers: { "X-Account-Created-At": job.createdAt },
+          signal: controller.signal, cache: "no-store",
+          headers: { "X-Account-Created-At": job.createdAt, ...(job.accountVersion ? { "X-Account-Version": job.accountVersion } : {}) },
         });
         if (active && !closed.current) setInfo(validateAccountInfo(data, job));
       } catch (requestError) {
@@ -171,7 +172,7 @@ export function AccountInfoDialog({ job, token, onClose, onExpirationSaved, insi
       }
     })();
     return () => { active = false; clearTimeout(timeout); controller.abort(); };
-  }, [job.id, job.email, job.createdAt, token, revision, recordChanged]);
+  }, [job.id, job.email, job.createdAt, job.accountVersion, token, revision, recordChanged]);
 
   async function discardExpiration() {
     return !expirationDirty || await confirm("到期时间的修改尚未保存，确认放弃本次修改吗？", {title: "放弃未保存的到期时间？", confirmLabel: "放弃更改"});

@@ -79,5 +79,5 @@ func (e *workflowUploadError) Unwrap() error                { return e.cause }
 func (e *workflowUploadError) UploadOutcomeUncertain() bool { return e.uncertain }
 func (e *workflowUploadError) UploadRecoveryUnconfirmed() bool {
 	var recovery *sub2api.UploadRecoveryError
-	return errors.As(e.cause, &recovery)
+	return errors.As(e.cause, &recovery) && recovery.RecoveryUnconfirmed()
 }

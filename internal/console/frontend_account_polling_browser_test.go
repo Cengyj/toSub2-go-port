@@ -179,13 +179,19 @@ import {createRoot} from "react-dom/client";
 import {useAccountCollection} from "./src/hooks/accountCollection.js";
 import {useAccountPolling} from "./src/hooks/serverState.js";
 import {useAccountCommands} from "./src/hooks/accountCommands.js";
-const rawFetch=window.fetch.bind(window),reads=[],held=new Map();let holdNext="",filterTarget="",failure="",replacedID="";
+const rawFetch=window.fetch.bind(window),reads=[],held=new Map();let holdNext="",filterTarget="",failure="",replacedID="",revisedID="";
 window.fetch=async(url,options={})=>{
  const response=await rawFetch(url,options);
  if(url.startsWith("/api/jobs?selection=")||url.startsWith("/api/jobs/query?selection=")){
   const data=await response.json(),entry={url,token:options.headers?.["x-console-token"],signal:options.signal};reads.push(entry);
-  if(data.selectionMode!=="compact"||!data.selection.every(row=>Object.keys(row).length===23))throw new Error("actual Go compact response missing its contract");
-  if(replacedID)for(const row of [...data.selection,...data.jobs])if(row.id===replacedID)row.createdAt="2026-12-23T02:01:00.123456789Z";
+  if(data.selectionMode!=="compact"||!data.selection.every(row=>Object.keys(row).length===24&&typeof row.accountVersion==="string"&&row.accountVersion)
+    ||!data.jobs.every(job=>data.selection.some(row=>row.id===job.id&&row.accountVersion===job.accountVersion))){
+    failure="actual Go compact response missing its versioned contract";throw new Error(failure);
+  }
+  for(const row of [...data.selection,...data.jobs]){
+   if(row.id===replacedID){row.createdAt="2026-12-23T02:01:00.123456789Z";row.accountVersion="synthetic-replacement";}
+   if(row.id===revisedID)row.accountVersion="synthetic-revision";
+  }
   if(holdNext){const key=holdNext;holdNext="";Object.defineProperty(response,"json",{value:()=>new Promise(resolve=>held.set(key,()=>resolve(data)))})}
   else Object.defineProperty(response,"json",{value:async()=>data});
  }
@@ -193,7 +199,7 @@ window.fetch=async(url,options={})=>{
 };
 const pause=()=>new Promise(resolve=>setTimeout(resolve,25));
 const require=(value,message)=>{if(!value)throw new Error(message)};
-async function waitFor(test,message){for(let i=0;i<240;i++){if(test())return;await pause()}throw new Error(message)}
+async function waitFor(test,message){for(let i=0;i<240;i++){if(failure)throw new Error(failure);if(test())return;await pause()}throw new Error(message)}
 const one=selector=>document.querySelector(selector),click=id=>one("#"+id).click();
 let current;
 function Fixture(){
@@ -236,6 +242,11 @@ async function release(label){held.get(label)();held.delete(label);await pause()
  click("refresh");await release("hidden-read");await pause();require(reads.length===hiddenCount&&current.accounts.jobs[0].id===first,"hidden page dispatched or applied an obsolete read");
  online=false;window.dispatchEvent(new Event("offline"));hidden=false;document.dispatchEvent(new Event("visibilitychange"));await pause();require(reads.length===hiddenCount&&!current.connected&&current.error.includes("离线"),"offline recovery dispatched or concealed disconnection");
  online=true;window.dispatchEvent(new Event("online"));await waitFor(()=>reads.length===hiddenCount+1&&current.connected&&!current.error,"online recovery was not one current-scope read");
+ click("relogin");await waitFor(()=>one("#submit"),"versioned confirmation missing");
+ revisedID=first;click("refresh");await waitFor(()=>current.accounts.jobs[0].accountVersion==="synthetic-revision","operation change did not arrive");
+ require(current.accounts.forceReloginSelectedCount===1,"an operation change replaced the record selection");
+ click("submit");await waitFor(()=>one('[role="alert"]')?.textContent.includes("重新选择"),"old confirmation ignored the changed operation");
+ click("close");revisedID="";click("refresh");await waitFor(()=>current.accounts.jobs[0].accountVersion!=="synthetic-revision","original operation did not return");
  click("relogin");await waitFor(()=>one('[role="dialog"]'),"cross-page command confirmation missing");await rawFetch("/fixture/disable",{method:"POST",body:JSON.stringify({ID:first})});click("refresh");await waitFor(()=>current.accounts.forceReloginSelectedCount===0,"new compact capability did not arrive");click("submit");await waitFor(()=>one('[role="alert"]').textContent.includes("重新选择"),"confirmation failed to recheck compact capabilities");
  click("close");await rawFetch("/fixture/disable",{method:"POST",body:JSON.stringify({ID:""})});click("refresh");await waitFor(()=>current.accounts.forceReloginSelectedCount===1,"restored compact capability did not arrive");click("relogin");await waitFor(()=>one("#submit"),"second command confirmation missing");click("submit");click("submit");await waitFor(()=>one('[role="alert"]')?.textContent.includes("操作回执不完整"),"unknown command receipt was accepted");
  require(one('[role="dialog"]')&&current.accounts.selectedJobIds.has(first),"unknown command cleared confirmation or selection");

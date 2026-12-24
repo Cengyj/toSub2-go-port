@@ -337,7 +337,7 @@ export function JobLogs({ token, jobId, job, archiveId = "", active = true }) {
     mountedRef.current = true; generationRef.current += 1;
     setFilter("progress"); setScope(archiveId ? "history" : "current"); setFollowLatest(true); setCopyStatus("");
     return () => { mountedRef.current = false; generationRef.current += 1; window.clearTimeout(copyTimerRef.current); };
-  }, [jobId, token, archiveId]);
+  }, [current.key]);
 
   useEffect(() => {
     if (followLatest && viewportRef.current) viewportRef.current.scrollTop = viewportRef.current.scrollHeight;
@@ -354,6 +354,7 @@ export function JobLogs({ token, jobId, job, archiveId = "", active = true }) {
   }
 
   async function copy(readable = false) {
+    if (!mountedRef.current || !current.ownsPage()) return;
     const generation = generationRef.current;
     try {
       const range = canScope && scope === "current" ? "本次" : "已加载历史";
@@ -363,10 +364,10 @@ export function JobLogs({ token, jobId, job, archiveId = "", active = true }) {
       const format = readable ? `；可读摘要；当前范围 ${scoped.length} 条，筛选未显示 ${scoped.length - visible.length} 条` : "";
       const header = `复制范围：${range}；筛选：${LOG_FILTER_LABELS[filter]}；${visible.length} 条；${pages}${note}${omitted}${format}；界面和请求详情为北京时间（UTC+08:00），原始 at 的 Z 表示 UTC。未显示不等于未发生。`;
       await copyText([header, ...visible.map(entry => readable ? readableLogLine(entry) : entry.raw)].join("\n"));
-      if (!mountedRef.current || generation !== generationRef.current) return;
+      if (!mountedRef.current || generation !== generationRef.current || !current.ownsPage()) return;
       setCopyStatus(readable ? "已复制可读日志" : "已复制当前显示日志");
     } catch (error) {
-      if (!mountedRef.current || generation !== generationRef.current) return;
+      if (!mountedRef.current || generation !== generationRef.current || !current.ownsPage()) return;
       setCopyStatus(error.message || "复制失败");
     }
     window.clearTimeout(copyTimerRef.current);

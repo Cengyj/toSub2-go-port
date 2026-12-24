@@ -1,9 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import { assertSettingsReceipt, requestConnectionSettings, settingsFailure } from "../lib/settingsOutcome.js";
+import { assertSettingsReceipt, connectionBaseAddress, requestConnectionSettings, settingsFailure } from "../lib/settingsOutcome.js";
 import { ACCOUNT_PLAN_OPTIONS, normalizeExcludedPlanTypes } from "../lib/console.js";
 
 const validMinutes = (value, minimum = 1) => Number.isInteger(value) && value >= minimum && value <= 1440;
 const validPlans = value => Array.isArray(value) && value.every(plan => ACCOUNT_PLAN_OPTIONS.some(option => option.value === plan));
+
+// The server accepts this management-root suffix as a shorthand. Compare
+// against its already normalized address, without changing port or path case.
+function cpaDestination(value) {
+  return connectionBaseAddress(value).replace(/\/v0\/management$/, "").replace(/\/+$/, "");
+}
 
 export function validateCPASettings(data) {
   const priority = data?.priority === undefined ? 0 : data.priority, weight = data?.weight === undefined ? 1 : data.weight;
@@ -11,7 +17,8 @@ export function validateCPASettings(data) {
   const excludedPlanTypes = data?.excludedPlanTypes === undefined ? [] : data.excludedPlanTypes;
   const intervalMinutes = data?.intervalMinutes === undefined ? 5 : data.intervalMinutes, cooldownMinutes = data?.cooldownMinutes === undefined ? 5 : data.cooldownMinutes;
   if (!data || typeof data.baseUrl !== "string" || typeof data.configured !== "boolean" || typeof data.hasApiKey !== "boolean"
-    || data.configured && (!data.baseUrl || !data.hasApiKey)
+    || data.configured && !data.hasApiKey || data.hasApiKey && !data.baseUrl.trim()
+    || !data.configured && data.hasApiKey && !(typeof data.error === "string" && data.error.trim())
     || !Number.isInteger(priority) || priority < -2147483648 || priority > 2147483647
     || !Number.isInteger(weight) || weight < 0 || weight > 1000000
     || typeof monitorEnabled !== "boolean" || !validPlans(excludedPlanTypes) || !validMinutes(intervalMinutes) || !validMinutes(cooldownMinutes, 0)
@@ -32,18 +39,30 @@ export function useCPASettings({ token, enabled }) {
   const [view, setView] = useState({});
   const current = view.session === session ? view : {};
   const alive = () => mounted.current && identity.current === session;
+  // Every edit creates a new draft, including a round trip to the original
+  // values. A read may retain the draft while changing the reviewed server
+  // version. Save and discard must still own both.
+  const ownsDraft = () => alive() && !session.busy && current.settings === session.settings && current.draft === session.draft;
   function publish(values) { if (alive()) setView(previous => ({ ...(previous.session === session ? previous : {}), session, ...values })); }
   const request = options => requestConnectionSettings(token, "/api/cpa/settings", options);
   function adopt(data, submitted) {
     const settings = validateCPASettings(data);
-    if (session.settings && settings.revision < session.settings.revision) throw new Error("CPA 配置响应已过期，请重新读取核实。");
+    // A public GET can describe a disconnected destination needing repair.
+    // Only that diagnostic is allowed alongside a valid read, never a
+    // contradictory success or a failed/uncertain response envelope.
+    const diagnostic = !submitted && !settings.configured && typeof data.error === "string";
+    assertSettingsReceipt(diagnostic ? { ...data, error: "" } : data);
+    const previous = session.settings;
+    if (data.persistenceWarning || previous && (settings.revision < previous.revision
+      || settings.revision === previous.revision && (settings.baseUrl !== previous.baseUrl || settings.priority !== previous.priority || settings.weight !== previous.weight))) {
+      throw new Error("CPA 配置版本或内容无法核实，请重新读取。");
+    }
     if (submitted) {
-      assertSettingsReceipt(data);
       // Match the server’s accepted management-root shorthand. A public
       // receipt can attest to the saved generation, never to the key value.
-      const expectedBase = submitted.baseUrl.replace(/\/v0\/management$/, "").replace(/\/+$/, "");
+      const expectedBase = cpaDestination(submitted.baseUrl);
       if (settings.revision !== submitted.revision + 1 || settings.baseUrl !== expectedBase
-        || settings.priority !== submitted.priority || settings.weight !== submitted.weight || data.persistenceWarning
+        || settings.priority !== submitted.priority || settings.weight !== submitted.weight
         || settings.configured !== Boolean(expectedBase) || settings.hasApiKey !== Boolean(expectedBase)) {
         throw new Error("CPA 保存回执与提交不符，请读取当前配置。");
       }
@@ -77,7 +96,7 @@ export function useCPASettings({ token, enabled }) {
     publish({ draft: session.draft, notice: "" });
   }
   function resetDraft() {
-    if (!alive() || session.busy) return;
+    if (!ownsDraft()) return;
     session.draft = settingsDraft(session.settings);
     publish({ draft: session.draft, notice: "", review: false });
   }
@@ -88,10 +107,13 @@ export function useCPASettings({ token, enabled }) {
   }
   async function save(event) {
     event?.preventDefault();
-    if (!alive() || !token || !enabled || !session.settings || current.settings !== session.settings || session.busy || session.uncertain || session.conflict || session.readFailed) return false;
-    const baseUrl = session.draft.baseUrl.trim().replace(/\/+$/, ""), adminApiKey = session.draft.adminApiKey.trim();
-    if (baseUrl && (!/^https?:\/\/[^\s]+$/i.test(baseUrl) || /[?#]/.test(baseUrl))) { publish({ error: "请输入 http:// 或 https:// 开头的 CPA 管理地址，不含查询参数或片段。" }); return false; }
-    if (baseUrl && !adminApiKey && (!session.settings.hasApiKey || baseUrl !== session.settings.baseUrl.replace(/\/+$/, ""))) { publish({ error: "首次配置或更换 CPA 地址时，请填写管理密钥。" }); return false; }
+    if (!ownsDraft() || !token || !enabled || !session.settings || session.uncertain || session.conflict || session.readFailed) return false;
+    const address = session.draft.baseUrl.trim(), adminApiKey = session.draft.adminApiKey.trim();
+    const baseUrl = address.replace(/\/+$/, "");
+    // A path without a host is invalid. Removing trailing slashes must
+    // never turn that input into the empty-address disconnect command.
+    if (address && (!/^https?:\/\/[^\s]+$/i.test(baseUrl) || /[?#]/.test(baseUrl))) { publish({ error: "请输入 http:// 或 https:// 开头的 CPA 管理地址，不含查询参数或片段。" }); return false; }
+    if (baseUrl && !adminApiKey && (!session.settings.hasApiKey || cpaDestination(baseUrl) !== session.settings.baseUrl)) { publish({ error: "首次配置或更换 CPA 地址时，请填写管理密钥。" }); return false; }
     const priorityText = session.draft.priority.trim() || "0", weightText = session.draft.weight.trim() || "1";
     const priority = baseUrl ? Number(priorityText) : 0, weight = baseUrl ? Number(weightText) : 1;
     if (baseUrl && (!/^-?\d+$/.test(priorityText) || !Number.isInteger(priority) || priority < -2147483648 || priority > 2147483647)) { publish({ error: "CPA 优先级必须为 -2147483648 至 2147483647 的整数。" }); return false; }

@@ -23,6 +23,8 @@ function expirationDate(value) {
   return date;
 }
 
+export { expirationDate as parseNonzeroRFC3339 };
+
 export function browserTimeZone() {
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || "";

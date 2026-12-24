@@ -61,7 +61,13 @@ func (s *Server) readCPAConnectionAuthority(ctx context.Context) (cpaStoredSetti
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&saved) != nil || saved.Version != 1 || saved.Revision < 0 || saved.UploadOptions.Validate() != nil ||
-		saved.CredentialRef != "" && !cpaCredentialReference.MatchString(saved.CredentialRef) || saved.cpaMonitorOptions.normalize() != nil {
+		saved.cpaMonitorOptions.normalize() != nil {
+		return saved, errCPAConnectionUnconfirmed
+	}
+	// A memory-only connection may keep its address after restart, but
+	// clearing a destination always removes the reference from metadata.
+	// Never load or later delete a reference with no known destination.
+	if saved.CredentialRef != "" && (saved.BaseURL == "" || !cpaCredentialReference.MatchString(saved.CredentialRef)) {
 		return saved, errCPAConnectionUnconfirmed
 	}
 	if saved.BaseURL != "" {

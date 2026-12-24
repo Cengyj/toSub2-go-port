@@ -102,6 +102,7 @@ func (s *Server) sendAccountPage(w http.ResponseWriter, r *http.Request, q accou
 	response := map[string]any{"jobs": visible, "total": len(matched), "page": q.Page, "pageSize": q.PageSize, "pages": pages,
 		"pagination": map[string]any{"page": q.Page, "pageSize": q.PageSize, "total": len(matched), "totalPages": pages, "totalAll": list.Total},
 		"stats":      stats, "selection": fullSelection, "filter": map[string]any{"active": q.FilterActive, "requested": len(q.Emails), "matched": len(matched)}}
+	response["cancellation"] = list.Cancellation
 	if list.DiscoveryIncomplete {
 		response["discoveryIncomplete"] = true
 	}

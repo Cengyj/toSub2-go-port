@@ -89,9 +89,10 @@ type Flow struct {
 	resetLog         *resetDiagnostics // display only; never read by mutation/recovery decisions
 }
 type FlowResult struct {
-	Web    map[string]any
-	OAuth  map[string]any
-	Export Sub2APIOAuthExport
+	Web            map[string]any
+	OAuth          map[string]any
+	Export         Sub2APIOAuthExport
+	verifiedExport *ExportReceipt
 }
 type authPayload map[string]any
 

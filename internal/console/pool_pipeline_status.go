@@ -20,8 +20,33 @@ func (p *poolPipeline) Status() poolPipelineStatus {
 	return p.withRecovery(status)
 }
 
+// A local account hold is independent of the outcome of this attempt.
+// Keep the original Jobs receipt (and any protected target) intact. Only a
+// durable, exited repair with an explicit negative delivery outcome can
+// release the pool. In particular, recovery_pending alone proves nothing.
+func (child *poolPipelineChild) failedHeldRepair() bool {
+	s := child.State
+	if child.Admission != "admitted" || !s.Admitted || !child.matches(s) || child.Ref.Purpose != jobs.AutomaticPurposeRepair401 ||
+		s.Code != "recovery_pending" || !s.NeedsReview || s.Settled ||
+		!s.ExecutionDone || !s.PersistenceConfirmed || s.FinishedAt.IsZero() || s.OperationAt.IsZero() ||
+		s.OAuthResultID == "" || s.RejectedRepairRevision != "" {
+		return false
+	}
+	if s.AuthorizationSaved {
+		// AutomaticChildState carries OperationStatus ("succeeded"). The
+		// reusable Job's display status ("completed") is not a receipt.
+		return s.Status == "succeeded" && (s.UploadStatus == "failed" || s.UploadStatus == "skipped")
+	}
+	return (s.Status == jobs.StatusFailed || s.Status == jobs.StatusCanceled) && s.UploadStatus == "skipped"
+}
+
+// A temporary read failure changes child.Code, never the prior receipt.
+func (child *poolPipelineChild) finalReceipt() bool {
+	return child.State.ConfirmedTerminal() || child.failedHeldRepair()
+}
+
 func (child *poolPipelineChild) needsReview() bool {
-	return child.Code == "child_unconfirmed" || child.State.NeedsReview
+	return child.Code == "child_unconfirmed" || child.State.NeedsReview && (child.Code != child.State.Code || !child.failedHeldRepair())
 }
 
 func (child *poolPipelineChild) settled() bool {
@@ -31,7 +56,32 @@ func (child *poolPipelineChild) settled() bool {
 	if child.Admission == "not_admitted" {
 		return child.localRefusal() || !child.State.Admitted && child.State.ConfirmedTerminal()
 	}
-	return child.Admission == "admitted" && child.State.Admitted && child.State.ConfirmedTerminal()
+	return child.Admission == "admitted" && child.State.Admitted && child.finalReceipt()
+}
+
+// An explicit end never runs skipped stages. For old journals, a review
+// flag can be entirely due to a failed repair's account-local hold. Never
+// override a possible maintenance conflict or hide an unconfirmed intent.
+func (cycle *poolPipelineCycle) closedWaiting() bool {
+	if cycle.Phase != "resolved" || cycle.Resolution != "finish-waiting" || cycle.ResolvedAt.IsZero() ||
+		!cycle.ResolvedAt.Equal(cycle.FinishedAt) || pipelineNeedsReview(cycle) {
+		return false
+	}
+	held := false
+	for i := range cycle.Children {
+		child := &cycle.Children[i]
+		if child.Admission == "planned" {
+			continue
+		}
+		if !child.settled() {
+			return false
+		}
+		held = held || child.failedHeldRepair()
+	}
+	if cycle.Maintenance == (poolPipelineMaintenance{}) && !cycle.MaintenanceDone {
+		return !cycle.NeedsReview || held
+	}
+	return !cycle.NeedsReview && cycle.maintenanceComplete()
 }
 
 func (child *poolPipelineChild) status() poolPipelineChildStatus {
@@ -46,6 +96,10 @@ func (child *poolPipelineChild) status() poolPipelineChildStatus {
 		out.State = "attention"
 	case out.Settled:
 		out.State = "settled"
+		if s.Admitted {
+			out.LoginFailed = s.Status == jobs.StatusFailed && !s.AuthorizationSaved && s.UploadStatus == "skipped"
+			out.SyncFailed = s.AuthorizationSaved && (s.UploadStatus == "skipped" || s.UploadStatus == "failed")
+		}
 	case s.ExecutionDone || s.Status == "finalizing":
 		out.State = "finalizing"
 	case s.Status == jobs.StatusWaitingInput:
@@ -128,7 +182,7 @@ func (p *poolPipeline) withRecovery(status poolPipelineStatus) poolPipelineStatu
 }
 
 func pipelineStatus(document poolPipelineDocument, target string, err error) poolPipelineStatus {
-	status := poolPipelineStatus{Available: true, State: "idle", Revision: document.Revision, Target: target, NextInspectionAt: document.Next[target]}
+	status := poolPipelineStatus{Available: true, State: "idle", Revision: document.Revision, Target: target}
 	cycle := document.Current
 	// The most recent archive may belong to a different target. Its clock
 	// and child state never override the newly selected target's next time.
@@ -145,7 +199,6 @@ func pipelineStatus(document poolPipelineDocument, target string, err error) poo
 		}
 		status.MaintenanceOperationID, status.MaintenanceCode = cycle.Maintenance.OperationID, cycle.Maintenance.Code
 		status.NeedsReview, status.SaveBlocked = cycle.NeedsReview, document.Current != nil
-		status.NextInspectionAt = document.Next[status.Target]
 		status.State, status.Children = cycle.progress()
 		switch cycle.Phase {
 		case "repair_plan":
@@ -160,9 +213,15 @@ func pipelineStatus(document poolPipelineDocument, target string, err error) poo
 		switch {
 		case cycle.Phase == "resolved":
 			status.Reason = "waiting_explicitly_ended"
+			status.ClosedWaiting = cycle.closedWaiting()
 		case cycle.NeedsReview:
 			status.Reason = "outcome_unconfirmed"
 		}
+	}
+	// While a cycle owns the pool, Next still describes the prior deadline.
+	// The next automatic admission is calculated only at archive commit.
+	if document.Current == nil {
+		status.NextInspectionAt = document.Next[status.Target]
 	}
 	switch {
 	case errors.Is(err, errMonitorInterlock), errors.Is(err, errPoolMonitorInactive):

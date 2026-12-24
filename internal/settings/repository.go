@@ -127,6 +127,20 @@ func (r *Repository) Load(ctx context.Context, scope Scope) (Snapshot, error) {
 	return r.load(ctx, scope)
 }
 
+// Sub2Review reports only barriers already known to this process. A private
+// read must not synchronize a directory, clear a pending confirmation, or
+// certify a connection for use. HoldRevision checks again at admission.
+func (r *Repository) Sub2Review(revision int64) (needsConfirmation, needsReplacement bool) {
+	r.sub2.Lock()
+	defer r.sub2.Unlock()
+	return r.sub2ReviewLocked(revision)
+}
+
+func (r *Repository) sub2ReviewLocked(revision int64) (needsConfirmation, needsReplacement bool) {
+	state := &r.sub2
+	return revision == state.revision && state.pending, revision < state.revision || revision == 0 && state.seen.Load()
+}
+
 // An absent preference uses the local defaults. An existing document that the
 // server cannot read is a configuration error, not a request to use defaults.
 func (repo *Repository) LoadOptional(ctx context.Context, scope Scope) (json.RawMessage, error) {
@@ -202,13 +216,10 @@ func (r *Repository) loadForUse(ctx context.Context, scope Scope, expected int64
 	state := &r.sub2
 	state.Lock()
 	defer state.Unlock()
-	if saved.Revision < state.revision || saved.Revision == state.revision && state.pending {
+	if pending, replace := r.sub2ReviewLocked(saved.Revision); pending || replace {
 		return Snapshot{}, ErrUncertain
 	}
 	if saved.Revision == 0 && before == nil {
-		if state.seen.Load() {
-			return Snapshot{}, ErrUncertain
-		}
 		return saved, nil // Only installations without protected settings may use legacy defaults.
 	}
 	if before == nil || saved.Revision == 0 || !r.sameSub2File(before, version) {

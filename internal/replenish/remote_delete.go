@@ -90,7 +90,7 @@ func selectionHasUnknownNote(digest string) bool {
 func (s *storedObservation) selectionEvidence(id string) (string, string, bool) {
 	project, marked := s.ProjectMarkerDigests[id]
 	stamp, stamped := s.SelectionDigests[id]
-	if s.ProjectMarkerDigests == nil || s.SelectionDigests == nil || marked && !validSelectionHash(project) ||
+	if !s.SelectionIdentityChecked || s.ProjectMarkerDigests == nil || s.SelectionDigests == nil || marked && !validSelectionHash(project) ||
 		stamped && !validSelectionStamp(stamp) {
 		return "", "", false
 	}

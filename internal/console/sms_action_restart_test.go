@@ -60,6 +60,7 @@ func TestSMSFinalizationRestartNeverReplaysUnconfirmedAction(t *testing.T) {
 				jm.UpdateSMS(job.ID, "smsbower", "SMSBower", "+12025550123", "submitted", "")
 				provider := providers.NewSMSBowerProvider("fixture-key", remote.URL, "dr", "1")
 				lease := &smsLease{provider: provider, lease: providers.NumberLease{ID: "fixture-order", Number: "+12025550123", Provider: "smsbower"}, cancel: func() {}}
+				lease.owner = job.AccountAttempt()
 				srv.smsMu.Lock()
 				srv.smsLeases[job.ID] = lease
 				srv.smsMu.Unlock()

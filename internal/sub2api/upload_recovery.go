@@ -26,12 +26,24 @@ func (e *UploadRecoveryError) Error() string {
 		return saved + "原账号错误状态未恢复，请检查该账号的 accounts.recover 权限。" + SafeError(e.cause)
 	case "still_error":
 		return saved + "Sub2API 复查时原账号仍为错误状态"
+	case "schedule_blocked":
+		return saved + "任务已取消或账号复核未通过，未开启原账号调度"
+	case "schedule_refused":
+		return saved + "原账号调度开启失败，请在 Sub2API 核实开关和权限。" + SafeError(e.cause)
+	case "schedule_verify":
+		return saved + "未能确认原账号已恢复调度，请在 Sub2API 核实账号状态和调度开关"
 	default:
 		return saved + "原账号的恢复结果待核实，请在 Sub2API 查看当前状态"
 	}
 }
 
 func (e *UploadRecoveryError) Unwrap() error { return e.cause }
+
+// A refused or blocked switch is a definite failure. Keep the account's
+// repair hold, but let the parent finish observing the rest of the pool.
+func (e *UploadRecoveryError) RecoveryUnconfirmed() bool {
+	return e.stage != "schedule_refused" && e.stage != "schedule_blocked"
+}
 
 // TemporaryOAuth401 recognizes a full-access account's temporary OAuth 401 cooldown while
 // status is active. Restricted keys omit these fields. Inspect only the

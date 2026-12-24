@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 
+	"tosub2-go-port/internal/application"
 	"tosub2-go-port/internal/inventory"
 	"tosub2-go-port/internal/inventoryremote"
 	"tosub2-go-port/internal/jobs"
@@ -91,21 +92,15 @@ func (s *Server) poolAccountCandidates(ctx context.Context, request replenish.Ac
 	if err != nil {
 		return nil, err
 	}
-	accounts := s.jobs.QueryAccounts()
+	accounts := s.jobs.ReplenishmentAccounts(request.Target)
 	out := make([]replenish.AccountCandidate, 0)
-	seen := make(map[string]bool, len(accounts))
-	// Only the newest account for an email can authorize automated login.
-	// An ineligible newest row never falls back to an older account operation.
-	for index := len(accounts) - 1; index >= 0; index-- {
+	for _, account := range accounts {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		account := accounts[index]
-		key := strings.ToLower(strings.TrimSpace(account.Email))
-		if key == "" || seen[key] {
+		if strings.TrimSpace(account.Email) == "" || request.SkipAccount(account.ID, account.Email) {
 			continue
 		}
-		seen[key] = true
 		if blocked[account.ID] || blocked["account:"+account.ID] || account.Executing || account.RecoveryBlocked || account.Status == jobs.StatusQueued || jobs.IsActiveStatus(account.Status) || account.AuthorizationMethod != jobs.AuthorizationMethodChatGPT {
 			continue
 		}
@@ -247,6 +242,9 @@ func (s *Server) acquirePoolAccount(ctx context.Context, request replenish.Accou
 	if !validPoolAccountChild(prepared) || !prepared.Settled || !prepared.AuthorizationSaved || prepared.NeedsReview || prepared.AuthorizationID == "" || prepared.OperationAt.IsZero() {
 		return nil, jobs.ErrAutomaticChildChanged
 	}
+	if prepared.AuthorizationID == prepared.Candidate.AuthorizationID {
+		return nil, errors.Join(jobs.ErrAutomaticChildChanged, replenish.ErrAccountAuthorizationUnconfirmed)
+	}
 	ref := poolAccountRef(request, prepared.ChildID)
 	currentChild := func() error {
 		state, err := s.jobs.AutomaticChild(ctx, ref)
@@ -269,6 +267,14 @@ func (s *Server) acquirePoolAccount(ctx context.Context, request replenish.Accou
 	}
 	authorization, err := s.quality.AcquirePreparedAccount(ctx, prepared.JobID, prepared.OperationAt, prepared.AuthorizationID, currentChild)
 	if err != nil {
+		// A query can take this email after the child settles. Only plain
+		// contention is candidate-local; lock or storage failures stop the run.
+		if err == jobs.ErrAccountQueryBusy {
+			return nil, errors.Join(replenish.ErrBusy, err)
+		}
+		if errors.Is(err, application.ErrInsightGrantIdentity) {
+			return nil, errors.Join(replenish.ErrAccountAuthorizationUnconfirmed, err)
+		}
 		return nil, err
 	}
 	repository := s.inventory

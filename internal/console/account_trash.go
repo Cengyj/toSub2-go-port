@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -268,15 +269,20 @@ func (s *Server) accountTrashAPI(w http.ResponseWriter, r *http.Request) {
 		s.writeTrashOutcome(w, key, result.Count, result.AffectedIDs, err, result.PurgePending)
 	case strings.HasSuffix(path, "/logs") && r.Method == http.MethodGet:
 		id := strings.TrimSuffix(strings.TrimPrefix(path, "/"), "/logs")
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil || len(query["jobId"]) != 1 || len(query["before"]) > 1 {
+			writeError(w, http.StatusBadRequest, "请选择一条回收历史和一个日志分页位置")
+			return
+		}
 		entry, ok := s.jobs.GetTrash(id)
 		if !ok {
 			writeError(w, 404, "回收记录不存在")
 			return
 		}
-		jobID := r.URL.Query().Get("jobId")
+		jobID := query.Get("jobId")
 		for _, j := range entry.Jobs {
 			if j.ID == jobID {
-				s.sendRetainedLogs(w, r, j)
+				s.sendRetainedLogs(w, r, j, id, query.Get("before"))
 				return
 			}
 		}
@@ -416,11 +422,48 @@ func (s *Server) writeTrashOutcome(w http.ResponseWriter, key string, count int,
 	out["error"] = message
 	writeJSON(w, code, out)
 }
-func (s *Server) sendRetainedLogs(w http.ResponseWriter, r *http.Request, j *jobs.Job) {
-	page, err := s.jobs.ReadLogPage(r.Context(), j, r.URL.Query().Get("before"))
+
+func (s *Server) sendRetainedLogs(w http.ResponseWriter, r *http.Request, j *jobs.Job, archiveID, before string) {
+	w.Header().Set("Cache-Control", "no-store")
+	const changed = "日志所属账号或回收记录已变化，请刷新列表后重新打开"
+	recordVersion := ""
+	if archiveID == "" {
+		recordVersion = j.AccountRecordVersion()
+	}
+	if versions := r.Header.Values("X-Account-Record-Version"); len(versions) != 0 {
+		if archiveID != "" || len(versions) != 1 || !validAccountRevision(versions[0]) {
+			writeError(w, http.StatusBadRequest, "日志所属账号版本无效")
+			return
+		}
+		if versions[0] != recordVersion {
+			writeError(w, http.StatusConflict, changed)
+			return
+		}
+	}
+	read := s.jobs.ReadLogPage
+	if archiveID != "" {
+		read = s.jobs.ReadTrashLogPage
+	}
+	page, err := read(r.Context(), j, before)
+	// Ownership may change during unlocked archive I/O. Recheck the exact
+	// record (and original group), allowing live progress on the same job.
+	var matches bool
+	if archiveID != "" {
+		matches = s.jobs.MatchesTrashJob(archiveID, j)
+	} else if current, found := s.jobs.QueryAccount(j.ID); found {
+		matches = j.MatchesAccountIdentity(current.ID, current.Email, current.CreatedAt)
+	}
+	if !matches {
+		writeError(w, http.StatusConflict, changed)
+		return
+	}
 	if err != nil {
 		writeError(w, 503, "完整日志暂不可读取，历史文件仍保留；请检查本地存储后重试")
 		return
 	}
-	writeJSON(w, 200, page)
+	writeJSON(w, http.StatusOK, struct {
+		jobs.LogPage
+		AccountRecordVersion string `json:"accountRecordVersion,omitempty"`
+		ArchiveID            string `json:"archiveId,omitempty"`
+	}{LogPage: page, AccountRecordVersion: recordVersion, ArchiveID: archiveID})
 }

@@ -16,16 +16,23 @@ import (
 )
 
 type flight struct {
-	id, key, accountRevision, checkID, source, executor, identity string
-	settings                                                      Settings
-	ctx                                                           context.Context
-	cancel                                                        context.CancelFunc
-	done                                                          chan struct{}
-	doneOnce                                                      sync.Once
-	running                                                       bool
-	probed                                                        bool
-	result                                                        *modelprobe.Result
-	err                                                           error
+	id, key, accountVersion, accountRevision string
+	checkID, source, executor, identity      string
+	settings                                 Settings
+	ctx                                      context.Context
+	cancel                                   context.CancelFunc
+	done                                     chan struct{}
+	doneOnce                                 sync.Once
+	running                                  bool
+	probed                                   bool
+	result                                   *modelprobe.Result
+	err                                      error
+}
+
+// A reservation may be shared by different entry points only for the
+// captured operation. Neither executor may rebind it to a newer grant.
+func (f *flight) matches(a Account) bool {
+	return f.id == a.ID && f.key == a.Key && f.accountVersion == a.AccountVersion && f.accountRevision == a.Revision
 }
 
 type Service struct {
@@ -304,7 +311,7 @@ func (s *Service) Close(ctx context.Context) error {
 func (s *Service) newFlightLocked(a Account, c Settings, source string) *flight {
 	s.sequence++
 	ctx, cancel := context.WithCancel(s.ctx)
-	f := &flight{id: a.ID, key: a.Key, accountRevision: a.Revision, checkID: fmt.Sprintf("quality-%d-%d", s.now().UnixNano(), s.sequence), source: source, executor: source, settings: c, ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	f := &flight{id: a.ID, key: a.Key, accountVersion: a.AccountVersion, accountRevision: a.Revision, checkID: fmt.Sprintf("quality-%d-%d", s.now().UnixNano(), s.sequence), source: source, executor: source, settings: c, ctx: ctx, cancel: cancel, done: make(chan struct{})}
 	s.flights[a.Key] = f
 	row := s.rows[a.ID]
 	backfillResultRevision(&row)
@@ -330,6 +337,12 @@ func (s *Service) RefreshWithOptions(ctx context.Context, ids []string, all bool
 // Every supplied revision binds the selection to the grant shown by the
 // caller. Credential selections always require one, legacy accounts may omit it.
 func (s *Service) RefreshWithAuthorizations(ctx context.Context, ids []string, all bool, selected *RunOptions, revisions map[string]string) (Receipt, error) {
+	return s.RefreshSelection(ctx, ids, all, selected, nil, revisions)
+}
+
+// RefreshSelection rejects any changed directory owner before dispatching
+// the first subject, even when its previous grant cache key still matches.
+func (s *Service) RefreshSelection(ctx context.Context, ids []string, all bool, selected *RunOptions, versions, revisions map[string]string) (Receipt, error) {
 	out := Receipt{Accepted: []string{}, Merged: []string{}, Skipped: []Skip{}}
 	if ctx == nil {
 		ctx = context.Background()
@@ -337,7 +350,7 @@ func (s *Service) RefreshWithAuthorizations(ctx context.Context, ids []string, a
 	if err := ctx.Err(); err != nil {
 		return out, err
 	}
-	if all && len(ids) > 0 || !all && (len(ids) == 0 || len(ids) > 1000) {
+	if all && (len(ids) > 0 || len(versions) > 0 || len(revisions) > 0) || !all && (len(ids) == 0 || len(ids) > 1000) {
 		return out, errors.New("请选择1–1000个账号，或单独使用全部账号")
 	}
 	if _, err := s.settingsContext(ctx); err != nil {
@@ -366,6 +379,9 @@ func (s *Service) RefreshWithAuthorizations(ctx context.Context, ids []string, a
 	if !all {
 		for _, id := range ids {
 			revision, supplied := revisions[id]
+			if version, ok := versions[id]; ok && (version == "" || !supplied || accounts[id].AccountVersion != version) {
+				return out, ErrSuperseded
+			}
 			if (supplied || strings.HasPrefix(id, "credential:")) && (revision == "" || accounts[id].Revision != revision) {
 				return out, ErrSuperseded
 			}
@@ -388,7 +404,7 @@ func (s *Service) RefreshWithAuthorizations(ctx context.Context, ids []string, a
 			continue
 		}
 		if f := s.flights[a.Key]; f != nil {
-			if (revisions[id] != "" || strings.HasPrefix(id, "credential:")) && (f.id != id || f.accountRevision != a.Revision) {
+			if (revisions[id] != "" || strings.HasPrefix(id, "credential:")) && !f.matches(a) {
 				out.Skipped = append(out.Skipped, Skip{id, ErrSuperseded.Error()})
 				continue
 			}
@@ -592,6 +608,7 @@ func (s *Service) SnapshotsChecked(ids []string) (map[string]Snapshot, uint64, e
 		snap := cloneSnapshot(row.Snapshot)
 		snap.ID = id
 		snap.Revision = s.version
+		snap.AccountVersion = a.AccountVersion
 		snap.AuthorizationRevision = a.Revision
 		flight := s.observedFlightLocked(id, a)
 		snap.FlightAuthorizationRevision, snap.FlightCheckID = "", ""

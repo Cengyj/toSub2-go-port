@@ -8,14 +8,28 @@ import (
 
 type candidateOwner struct{ user, account string }
 
+// Extra evidence on a live restricted listing can only prevent a create.
+// Display-only names, saved settings and CPA quota keys cannot opt into it.
+func (r *Record) candidateKeys(target string) (email, member string) {
+	if target != "sub2api" {
+		return r.Email, ""
+	}
+	email = r.Email
+	if email == "" && r.sub2ExplicitMail && r.Account != nil {
+		email = r.Account.Email
+	}
+	return email, first(r.QuotaID, r.sub2CandidateID)
+}
+
 // CandidateIndex applies CandidateConflict to an ordered batch. Positions are
 // one-based so a missing key is distinct from the first remote record. It lives
 // for one plan only. An adapter still checks its own fresh listing before send.
 type CandidateIndex struct {
-	cpa     bool
-	count   int
-	byEmail map[string]int
-	byOwner map[candidateOwner]int
+	cpa      bool
+	count    int
+	byEmail  map[string]int
+	byOwner  map[candidateOwner]int
+	byMember map[string]int
 }
 
 // NewCandidateIndex includes out-of-scope records. Limited Sub2API responses
@@ -29,7 +43,14 @@ func NewCandidateIndex(target string, records []Record, candidates int) *Candida
 	x := &CandidateIndex{cpa: target == "cpa", byEmail: make(map[string]int, size), byOwner: make(map[candidateOwner]int, size)}
 	for i := range records {
 		r := &records[i]
-		x.remember(foldCandidateEmail(r.Email), candidateOwner{r.UserID, r.AccountID})
+		email, member := r.candidateKeys(target)
+		x.remember(foldCandidateEmail(email), candidateOwner{r.UserID, r.AccountID})
+		if member != "" && x.byMember[member] == 0 {
+			if x.byMember == nil {
+				x.byMember = make(map[string]int)
+			}
+			x.byMember[member] = x.count
+		}
 	}
 	return x
 }
@@ -48,8 +69,35 @@ func (x *CandidateIndex) remember(email string, owner candidateOwner) {
 // CheckAndAdd returns the first conflicting row's reason. Only an accepted
 // candidate participates in the checks for subsequent local queue entries.
 func (x *CandidateIndex) CheckAndAdd(email, user, account string) string {
-	email = foldCandidateEmail(email)
+	key := foldCandidateEmail(email)
 	owner := candidateOwner{user, account}
+	if reason := x.conflict(key, owner); reason != "" {
+		return reason
+	}
+	x.remember(key, owner)
+	return ""
+}
+
+// Reserve excludes an identity from this plan without admitting a new
+// candidate. A row with only a member key never reserves a mailbox.
+func (x *CandidateIndex) Reserve(email, user, workspace string) {
+	x.remember(foldCandidateEmail(email), candidateOwner{user, workspace})
+}
+
+// HasEmail checks only the known part of a login candidate. A negative
+// answer cannot authorize sending the resulting grant.
+func (x *CandidateIndex) HasEmail(email string) bool {
+	return x != nil && x.byEmail[foldCandidateEmail(email)] != 0
+}
+
+// Conflict performs the same lookup without admitting a candidate. An
+// unsent login or a blocked probe is not evidence of a saved upload.
+func (x *CandidateIndex) Conflict(email, user, workspace string) string {
+	return x.conflict(foldCandidateEmail(email), candidateOwner{user, workspace})
+}
+
+func (x *CandidateIndex) conflict(email string, owner candidateOwner) string {
+	user, account := owner.user, owner.account
 	mailHit, ownerHit := x.byEmail[email], x.byOwner[owner]
 	first := x.count + 1
 	consider := func(pos int) {
@@ -60,12 +108,14 @@ func (x *CandidateIndex) CheckAndAdd(email, user, account string) string {
 	consider(mailHit)
 	consider(ownerHit)
 	consider(x.byOwner[candidateOwner{user, ""}]) // user's workspace is missing
+	if x.byMember != nil {
+		consider(x.byMember[quotaID(user, account)])
+	}
 	if x.cpa {
 		consider(x.byOwner[candidateOwner{"", account}])
 		consider(x.byOwner[candidateOwner{}])
 	}
 	if first > x.count {
-		x.remember(email, owner)
 		return ""
 	}
 	// A complete match must be the first hit on both keys. An earlier

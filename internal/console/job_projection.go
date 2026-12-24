@@ -50,7 +50,8 @@ func (s *Server) publicAccount(snapshot jobs.AccountSnapshot, presentation accou
 	p := map[string]any{
 		"autoRepairEligible": autoRepairEligible, "autoRepairEligibilityReason": autoRepairReason,
 		"queuePosition": position, "completedAt": j.FinishedAt, "restartRequired": j.Status == "reauth_required",
-		"id": a.ID, "email": a.Email, "status": a.Status, "prompt": prompt, "createdAt": a.CreatedAt, "updatedAt": j.UpdatedAt,
+		"id": a.ID, "accountVersion": a.AccountVersion, "accountRecordVersion": j.AccountRecordVersion(),
+		"email": a.Email, "status": a.Status, "prompt": prompt, "createdAt": a.CreatedAt, "updatedAt": j.UpdatedAt,
 		"lastOperationAt": a.LastOperationAt, "lastOperationType": publicOperationType(j), "lastError": firstNonEmpty(j.LastError, j.Error),
 		"canDownload": a.CanDownload, "planType": j.PlanType, "loginMode": a.LoginMode, "hasTotpKey": j.HasTOTPKey,
 		"autoEmailOtp": autoEmailOTP, "mailStatus": j.MailStatus, "mailApiError": j.MailAPIError,
@@ -69,6 +70,12 @@ func (s *Server) publicAccount(snapshot jobs.AccountSnapshot, presentation accou
 		"autoRepairQueuedPlanType": j.AutoRepairQueuedPlanType, "autoRepairQueuedRemotePlanTypes": j.AutoRepairQueuedRemotePlanTypes,
 		"operationError": firstNonEmpty(j.OperationError, j.Error), "credentialWarning": j.LastError,
 		"manualExpiresAt": j.ManualExpiresAt, "subscriptionExpiresAt": j.SubscriptionExpiresAt,
+	}
+	if version := j.RestartVersion(); version != "" {
+		p["restartVersion"] = version
+	}
+	if version := j.PromptVersion(); version != "" {
+		p["promptVersion"] = version
 	}
 	presentation.addTOTPDetails(j, p)
 	s.addSubscriptionRefreshState(p, j)

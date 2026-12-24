@@ -352,9 +352,7 @@ func mixedSourceMaterial(name string) map[string]any {
 	}}
 }
 
-func newMixedSourceFixture(t *testing.T, target, preference string, accountCount, credentialCount, need, roundLimit, totalLimit int) *mixedSourceFixture {
-	t.Helper()
-	x := setup(t)
+func newMixedSourceUpstream(target string, accountCount int) *mixedSourceUpstream {
 	a := &mixedPreparedAccounts{material: make(map[string]map[string]any), preparations: make(map[string]AccountPreparation),
 		prepareCalls: make(map[string]int), busy: make(map[string]bool), failed: make(map[string]bool), active: make(map[string]bool), beforeSend: make(map[string]int)}
 	u := &mixedSourceUpstream{target: target, accounts: a, sources: make(map[string]string), files: make(map[string]map[string]any),
@@ -367,6 +365,14 @@ func newMixedSourceFixture(t *testing.T, target, preference string, accountCount
 		a.material[candidate.SourceID] = mixedSourceMaterial(name)
 		u.sources[candidate.Email] = "account"
 	}
+	return u
+}
+
+func newMixedSourceFixture(t *testing.T, target, preference string, accountCount, credentialCount, need, roundLimit, totalLimit int) *mixedSourceFixture {
+	t.Helper()
+	x := setup(t)
+	u := newMixedSourceUpstream(target, accountCount)
+	a := u.accounts
 	for index := range credentialCount {
 		name := fmt.Sprintf("credential-%02d", index)
 		body, err := json.Marshal(mixedSourceMaterial(name))

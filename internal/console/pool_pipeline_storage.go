@@ -129,7 +129,7 @@ func (cycle *poolPipelineCycle) validPhase() bool {
 			child := &cycle.Children[i]
 			// Old journals may have lost a child receipt after handing
 			// off. Retain the completed checkpoint only for review.
-			if !child.settled() && !(cycle.NeedsReview && child.Code == "child_unconfirmed" && child.State.ConfirmedTerminal()) {
+			if !child.settled() && !(cycle.NeedsReview && child.Code == "child_unconfirmed" && child.finalReceipt()) {
 				return false
 			}
 		}

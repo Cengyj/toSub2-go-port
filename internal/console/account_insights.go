@@ -2,7 +2,6 @@ package console
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -113,15 +112,16 @@ func (s *Server) accountInsightsAPI(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, status)
 	case path == "/refresh" && r.Method == http.MethodPost:
 		var body struct {
-			IDs                    json.RawMessage   `json:"ids"`
+			IDs                    []string          `json:"ids"`
 			All                    bool              `json:"all"`
+			AccountVersions        map[string]string `json:"accountVersions"`
 			AuthorizationRevisions map[string]string `json:"authorizationRevisions"`
 		}
-		if !decodeJSON(w, r, &body) {
+		if !decodeObservationJSON(w, r, &body, "ids", "all", "authorizationRevisions", "accountVersions") {
 			return
 		}
-		if body.All && (body.IDs != nil || len(body.AuthorizationRevisions) != 0) {
-			writeError(w, 400, "查询全部账号时不能同时指定账号列表")
+		if !validObservationScope(body.All, body.IDs, body.AuthorizationRevisions != nil || body.AccountVersions != nil) {
+			writeError(w, 400, "请选择查询账号，或单独使用全部账号")
 			return
 		}
 		var receipt accountinsight.Receipt
@@ -129,15 +129,14 @@ func (s *Server) accountInsightsAPI(w http.ResponseWriter, r *http.Request) {
 		if body.All {
 			receipt, err = s.insights.RefreshAll()
 		} else {
-			var ids []string
-			if body.IDs != nil && json.Unmarshal(body.IDs, &ids) != nil {
-				writeError(w, 400, "账号列表格式无效")
+			if !validateInsightExpected(w, body.IDs, body.AuthorizationRevisions) {
 				return
 			}
-			if !validateInsightExpected(w, ids, body.AuthorizationRevisions) {
+			if !validObservationAccounts(body.IDs, body.AccountVersions, body.AuthorizationRevisions) {
+				writeError(w, 400, "账号版本与所选记录不一致，请重新读取")
 				return
 			}
-			receipt, err = s.insights.RefreshExpected(ids, body.AuthorizationRevisions)
+			receipt, err = s.insights.RefreshSelection(body.IDs, body.AccountVersions, body.AuthorizationRevisions)
 		}
 		if err != nil {
 			status := 400

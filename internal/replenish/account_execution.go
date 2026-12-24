@@ -18,18 +18,44 @@ func accountRequest(r *Run, p Policy, c Connection) AccountSourceRequest {
 		ConfigRevision: r.ConfigRevision, AutomaticTargetRevision: r.AutomaticTargetRevision, BaseURL: c.BaseURL, Limit: p.RoundLimit}
 }
 
-func (s *Service) planAccounts(ctx context.Context, r *Run, p Policy, c Connection) ([]AccountCandidate, error) {
+func (s *Service) planAccounts(ctx context.Context, r *Run, p Policy, c Connection, view *roundObservation) ([]AccountCandidate, error) {
 	hooks := s.activeAccountSource()
 	if hooks == nil || hooks.Candidates == nil || hooks.Prepare == nil || hooks.Acquire == nil {
 		return nil, nil
 	}
-	if !r.accountCandidatesLoaded {
-		rows, err := hooks.Candidates(ctx, accountRequest(r, p, c))
+	owners, err := s.accountOwners(ctx, r, c, view)
+	if err != nil {
+		return nil, err
+	}
+	request := accountRequest(r, p, c)
+	request.owners = owners
+	request.tried = r.accountExclusions
+	if request.tried == nil {
+		request.tried = make(map[string]bool, len(r.AccountAttempts))
+	}
+	for i := range r.AccountAttempts {
+		request.tried[r.AccountAttempts[i].JobID] = true
+	}
+	if r.accountExclusions == nil {
+		// Filter before the directory applies its limit so unrelated
+		// accounts keep their places in the original selection order.
+		if err := s.excludeWaitingAccounts(ctx, r, request.tried); err != nil {
+			return nil, err
+		}
+		rows, err := hooks.Candidates(ctx, request)
 		if err != nil {
 			return nil, err
 		}
+		// The other target can finish a login during discovery. Such a
+		// candidate already carries the new generation, so the admission
+		// CAS alone cannot detect it. Later changes invalidate that CAS.
+		if len(rows) != 0 && r.Action != "preview" {
+			if err := s.excludeWaitingAccounts(ctx, r, request.tried); err != nil {
+				return nil, err
+			}
+		}
 		r.accountCandidates = rows
-		r.accountCandidatesLoaded = true
+		r.accountExclusions = request.tried
 	}
 	rows := r.accountCandidates
 	seen := make(map[string]bool, len(rows)+len(r.AccountAttempts))
@@ -39,7 +65,7 @@ func (s *Service) planAccounts(ctx context.Context, r *Run, p Policy, c Connecti
 	result := make([]AccountCandidate, 0, min(len(rows), p.RoundLimit))
 	for _, row := range rows {
 		if row.SourceID == "" || row.JobID == "" || row.AccountID == "" || row.Email == "" ||
-			len(row.SourceID) > 256 || len(row.JobID) > 256 || len(row.AccountID) > 256 || len(row.Email) > 320 || seen[row.SourceID] {
+			len(row.SourceID) > 256 || len(row.JobID) > 256 || len(row.AccountID) > 256 || len(row.Email) > 320 || seen[row.SourceID] || request.SkipAccount(row.JobID, row.Email) {
 			continue
 		}
 		seen[row.SourceID] = true
@@ -117,7 +143,7 @@ func (s *Service) tryAccountSource(ctx context.Context, r *Run, p Policy, c Conn
 			if len(r.AccountAttempts) >= p.RoundLimit {
 				return ""
 			}
-			candidates, err := s.planAccounts(ctx, r, p, c)
+			candidates, err := s.planAccounts(ctx, r, p, c, view)
 			if err != nil {
 				return code(err)
 			}
@@ -173,7 +199,7 @@ func (s *Service) tryAccountSource(ctx context.Context, r *Run, p Policy, c Conn
 			}
 		}
 		before := r.Dispatched
-		reason := s.dispatchAccount(ctx, r, p, c, view.summary, index)
+		reason := s.dispatchAccount(ctx, r, p, c, view, index)
 		if reason != "" && !candidateDispatchFailure(reason) && reason != "account_login_failed" {
 			return reason
 		}
@@ -185,7 +211,7 @@ func (s *Service) tryAccountSource(ctx context.Context, r *Run, p Policy, c Conn
 	}
 }
 
-func (s *Service) dispatchAccount(ctx context.Context, r *Run, p Policy, c Connection, o Summary, index int) string {
+func (s *Service) dispatchAccount(ctx context.Context, r *Run, p Policy, c Connection, view *roundObservation, index int) string {
 	attempt := &r.AccountAttempts[index]
 	setUnsent := func(reason string) string {
 		attempt.Delivery.Outcome, attempt.Delivery.Code = "not_sent", reason
@@ -228,6 +254,9 @@ func (s *Service) dispatchAccount(ctx context.Context, r *Run, p Policy, c Conne
 	if !strings.EqualFold(d.Email, attempt.Candidate.Email) {
 		return setUnsent("dispatch_identity_mismatch")
 	}
+	if err := s.checkAccountOwner(ctx, r, c, view, d); err != nil {
+		return setUnsent(code(err))
+	}
 	checkCtx := r.observationContext(inspectionContext(ctx), p, attempt.Delivery.Marker)
 	qualityGuard, err := lease.Quality(checkCtx, validate)
 	if err != nil {
@@ -243,8 +272,20 @@ func (s *Service) dispatchAccount(ctx context.Context, r *Run, p Policy, c Conne
 	if qualityGuard == nil {
 		return setUnsent("quality_settings_unavailable")
 	}
-	condition := s.newDeliveryCondition(ctx, r.Target, p, c, r, o)
-	checkCtx = remote.WithObservationCheck(checkCtx, condition.check)
+	condition := s.newDeliveryCondition(ctx, r.Target, p, c, r, view.summary)
+	var final roundObservation
+	checkCtx = remote.WithObservationCheck(checkCtx, func(live remote.Observation) error {
+		if err := condition.check(live); err != nil {
+			return err
+		}
+		final = roundObservation{summary: Summary{Records: live.Records}, stock: view.stock}
+		if r.Target == "cpa" {
+			// Manual CPA transfers do not share the Sub2API target lease.
+			// Re-read local receipts once the alias lease is held below.
+			return nil
+		}
+		return s.checkAccountOwner(ctx, r, c, &final, d)
+	})
 	intent := false
 	remoteID, uploadErr := c.Adapter.Create(remote.WithBeforeSend(checkCtx, func() error {
 		if err := validate(); err != nil {
@@ -271,6 +312,11 @@ func (s *Service) dispatchAccount(ctx context.Context, r *Run, p Policy, c Conne
 		// intent and the first response checkpoint. An exit at Complete
 		// must not leave a settled-looking response on disk.
 		attempt.TransferPending = true
+		if r.Target == "cpa" {
+			if err := s.checkAccountOwner(ctx, r, c, &final, d); err != nil {
+				return err
+			}
+		}
 		attempt.Delivery.Outcome, attempt.Delivery.Code = "dispatching", "upload_intent"
 		if err := s.saveAccountDelivery(ctx, attempt.Delivery); err != nil {
 			return err
@@ -280,6 +326,14 @@ func (s *Service) dispatchAccount(ctx context.Context, r *Run, p Policy, c Conne
 			return err
 		}
 		if err := validate(); err != nil {
+			return err
+		}
+		// Writing the transfer, delivery and parent intents can outlive the
+		// original probe policy. Its guard is read-only and never probes again.
+		if err := qualityGuard(); err != nil {
+			return err
+		}
+		if err := condition.beforeSend(p, r, lease.ExpiresAt); err != nil {
 			return err
 		}
 		intent = true

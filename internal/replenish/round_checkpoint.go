@@ -46,6 +46,11 @@ func (d *AccountDelivery) roundSave() RoundSave {
 	return RoundSave{"account", d.OperationID, d.RemoteID, d.Marker, d.Email, d.UserID, d.WorkspaceID}
 }
 
+func credentialRoundSave(item *inventory.Item) RoundSave {
+	return RoundSave{Source: "credentials", OperationID: item.OperationID, RemoteID: item.RemoteID,
+		Marker: item.Binding, Email: item.Email, UserID: item.UserID, WorkspaceID: item.Workspace}
+}
+
 // Only a continuation capable of dispatching needs to reconstruct capacity.
 // The waiting parent predates Results. Every claim has exactly one save or
 // skip, and every prior account delivery already has its own receipt.
@@ -168,19 +173,71 @@ type RoundQuotaReading struct {
 	RemainingBP int       `json:"remainingBP"`
 }
 
-// Only a confirmed save supersedes its predecessor's quota comparison.
-// A waiting worker can update its receipt before the round is restored.
-// That checkpoint must retain the saved comparison, even if it is empty.
-func (r *Run) recordQuotaBaseline(readings map[quotaReading]bool) {
-	r.quotaBeforeSend = readings
+// Each built-in window occupies at most 182 bytes in the run journal.
+// Leave room for receipts and avoid collecting an entire list per save.
+const maxQuotaCheckpointKeys = maxMetadataSize / 256
+
+// Only confirmed deliveries consume quota readings. A temporarily hidden
+// owner can return with the same cached measurement later in this round.
+func (r *Run) recordQuotaBaseline(readings quotaBaseline) {
+	r.mergeQuotaReadings(readings, maxQuotaCheckpointKeys)
+}
+
+func (b quotaBaseline) fitsUpdate(readings quotaBaseline, limit int) bool {
+	remaining := limit - len(b)
+	if len(readings) <= remaining {
+		return true
+	}
+	for key := range readings {
+		if _, known := b[key]; !known {
+			if remaining <= 0 {
+				return false
+			}
+			remaining--
+		}
+	}
+	return true
+}
+
+func (r *Run) mergeQuotaReadings(readings quotaBaseline, limit int) {
 	r.QuotaCheckpoint = nil
+	if readings == nil {
+		r.quotaBeforeSend, r.QuotaOmittedThrough = nil, nil
+		return
+	}
+	if r.quotaBeforeSend == nil && len(readings) <= limit && r.QuotaOmittedThrough == nil {
+		r.quotaBeforeSend = readings
+		return
+	}
+	// If the complete update cannot fit, keep the existing exact entries
+	// and one cutoff for the rest. Never evict an arbitrary owner and then
+	// treat its reappearance as new evidence. Update known keys as usual.
+	if r.quotaBeforeSend == nil {
+		r.quotaBeforeSend = make(quotaBaseline)
+	}
+	complete := r.QuotaOmittedThrough == nil && r.quotaBeforeSend.fitsUpdate(readings, limit)
+	var omitted time.Time
+	for key, value := range readings {
+		if !complete {
+			if _, saved := r.quotaBeforeSend[key]; !saved {
+				if value.updated.After(omitted) {
+					omitted = value.updated
+				}
+				continue
+			}
+		}
+		r.quotaBeforeSend.retainLatest(key, value)
+	}
+	if !omitted.IsZero() && (r.QuotaOmittedThrough == nil || omitted.After(*r.QuotaOmittedThrough)) {
+		r.QuotaOmittedThrough = new(omitted)
+	}
 }
 
 func (r *Run) checkpointRound() {
 	if r.quotaBeforeSend != nil && r.QuotaCheckpoint == nil {
 		r.QuotaCheckpoint = make([]RoundQuotaReading, 0, len(r.quotaBeforeSend))
-		for q := range r.quotaBeforeSend {
-			r.QuotaCheckpoint = append(r.QuotaCheckpoint, RoundQuotaReading{q.owner, q.source, q.window, q.updated, q.remainingBP})
+		for k, q := range r.quotaBeforeSend {
+			r.QuotaCheckpoint = append(r.QuotaCheckpoint, RoundQuotaReading{k.owner, k.source, k.window, q.updated, q.remainingBP})
 		}
 	}
 	if len(r.savedThisRound) == 0 {
@@ -190,10 +247,10 @@ func (r *Run) checkpointRound() {
 	for _, saved := range r.RoundSaves {
 		seen[saved.OperationID] = true
 	}
-	for _, saved := range r.savedThisRound {
+	for n := range r.savedThisRound {
+		saved := credentialRoundSave(&r.savedThisRound[n])
 		if !seen[saved.OperationID] {
-			r.RoundSaves = append(r.RoundSaves, RoundSave{Source: "credentials", OperationID: saved.OperationID, RemoteID: saved.RemoteID,
-				Marker: saved.Binding, Email: saved.Email, UserID: saved.UserID, WorkspaceID: saved.Workspace})
+			r.RoundSaves = append(r.RoundSaves, saved)
 			seen[saved.OperationID] = true
 		}
 	}
@@ -201,32 +258,17 @@ func (r *Run) checkpointRound() {
 
 func (r *Run) restoreRound() {
 	if r.QuotaCheckpoint != nil {
-		r.quotaBeforeSend = make(map[quotaReading]bool, len(r.QuotaCheckpoint))
+		r.quotaBeforeSend = make(quotaBaseline, len(r.QuotaCheckpoint))
 		for _, q := range r.QuotaCheckpoint {
-			r.quotaBeforeSend[quotaReading{q.Owner, q.Source, q.Window, q.Updated, q.RemainingBP}] = true
+			// Earlier checkpoints included older aliases in arbitrary order.
+			r.quotaBeforeSend.retainLatest(quotaWindow{q.Owner, q.Source, q.Window}, quotaReading{q.Updated.UTC(), q.RemainingBP})
 		}
 	}
 }
 
-func (saved RoundSave) listed(records []remote.Record, redacted bool) bool {
-	var match *remote.Record
-	for n := range records {
-		row := &records[n]
-		if row.RemoteID == saved.RemoteID {
-			if match != nil {
-				return false
-			}
-			match = row
-		}
-		marker := row.Binding
-		if saved.Source == "account" {
-			marker = row.ProjectMarker
-		}
-		if marker == saved.Marker && row.RemoteID != saved.RemoteID {
-			return false
-		}
-	}
-	if match == nil || match.UnrecognizedNote {
+// Callers first require a unique ID with no copy of the marker elsewhere.
+func (saved RoundSave) matchesListing(match *remote.Record, redacted bool) bool {
+	if saved.Marker == "" || match.UnrecognizedNote {
 		return false
 	}
 	marker := match.Binding
@@ -240,5 +282,6 @@ func (saved RoundSave) listed(records []remote.Record, redacted bool) bool {
 	if redacted {
 		return true
 	}
-	return marker == saved.Marker && strings.EqualFold(match.Email, saved.Email) && match.UserID == saved.UserID && match.AccountID == saved.WorkspaceID
+	return marker == saved.Marker && saved.Email != "" && strings.EqualFold(match.Email, saved.Email) &&
+		saved.UserID != "" && match.UserID == saved.UserID && saved.WorkspaceID != "" && match.AccountID == saved.WorkspaceID
 }

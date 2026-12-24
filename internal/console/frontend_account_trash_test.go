@@ -85,12 +85,12 @@ func TestFrontendTrashUnknownSettingsNeedsExplicitReReadAndNeverReplays(t *testi
 	frontendPollingRun(t, vm, `hook=renderTrash();assert(!hook.uncertain&&!hook.dirty&&hook.retentionDraft==="7","policy re-read did not reconcile durable value");unmount();assert(timers.size===0,"trash settings leaked timers");`)
 }
 
-func TestFrontendTrashMutationsKeepPartialReceiptAndGateRepetition(t *testing.T) {
+func TestFrontendTrashAtomicMoveRejectsPartialReceiptAndGatesRepetition(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/accountTrash.js")
 	frontendPollingRun(t, vm, frontendTrashHarness)
 	frontendPollingRun(t, vm, `var hook=renderTrash();ok(requests[0],{settings:trashSettings});`)
 	frontendPollingRun(t, vm, `hook=renderTrash();hook.mutate("move",["one","one","two"]);hook.mutate("move",["one"]);assert(starts===1&&requests.length===2,"duplicate move before rerender");assert(requests[1].url==="/api/account-trash/move"&&JSON.parse(requests[1].options.body).ids.join()==="one,two","move used old permanent-delete route");requests[1].resolve({ok:false,status:503,json:async()=>({moved:1,affectedIds:["one"],outcome:"partial",error:"synthetic second item failed"})});`)
-	frontendPollingRun(t, vm, `hook=renderTrash();assert(receipts.length===1&&receipts[0].affectedIds.join()==="one"&&hook.notice.outcome==="partial","partial receipt hid confirmed identities");assert(hook.verificationRequired&&requests.length===3,"partial write was not followed by authoritative read");hook.mutate("restore",["archive-one"]);assert(requests.length===3,"unverified write was repeated");ok(requests[2],trashList([trashEntry()]));`)
+	frontendPollingRun(t, vm, `hook=renderTrash();assert(receipts.length===1&&receipts[0].affectedIds.length===0&&hook.notice.count===0&&hook.notice.outcome==="unknown","an atomic move cannot confirm only one group");assert(hook.verificationRequired&&requests.length===3,"partial receipt was not followed by authoritative read");hook.mutate("restore",["archive-one"]);assert(requests.length===3,"unverified write was repeated");ok(requests[2],trashList([trashEntry()]));`)
 	frontendPollingRun(t, vm, `hook=renderTrash();assert(!hook.verificationRequired&&hook.entries.length===1,"verified recycle snapshot not adopted");hook.mutate("purge",["archive-one"]);assert(JSON.parse(requests[3].options.body).confirmPermanent===true,"purge omitted explicit permanent flag");requests[3].reject(new Error("synthetic response lost"));`)
 	frontendPollingRun(t, vm, `hook=renderTrash();assert(hook.notice.outcome==="unknown"&&hook.entries.length===1&&requests[4].options.method===undefined,"unknown purge erased cache or replayed mutation");ok(requests[4],trashList());`)
 	frontendPollingRun(t, vm, `hook=renderTrash();assert(hook.entries.length===0&&!hook.verificationRequired,"read-after-unknown did not reconcile");unmount();assert(timers.size===0,"mutation leaked timers");`)

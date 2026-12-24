@@ -46,6 +46,7 @@ type AccountInsightGrant struct {
 	ProxyURL              string                      `json:"-"`
 	ProxyOverride         bool                        `json:"-"`
 	IdentityKey           string                      `json:"-"`
+	AccountVersion        string                      `json:"-"`
 	AuthorizationRevision string                      `json:"-"`
 	TokenExpiresAt        int64                       `json:"-"`
 	InventoryLease        *inventory.QueryLease       `json:"-"`
@@ -132,10 +133,16 @@ func LoadAccountInsightGrant(ctx context.Context, root string, manager *jobs.Man
 		return nil, err
 	}
 	g.checkCredentialSafety = true
-	if !g.Lease.Valid() {
+	// The file may have been replaced while waiting for the host lock.
+	// Echo the same projection that usage, probes and the model list selected.
+	// Borrowed workflow grants have a separate owner and do not pass here.
+	account, ok := manager.QueryAccount(id)
+	if !ok || !g.Lease.Valid() {
 		g.Release()
 		return nil, jobs.ErrAccountQuerySuperseded
 	}
+	g.AccountVersion = account.AccountVersion()
+	g.AuthorizationRevision = readOnlyAccountEntry(root, account).Revision
 	return g, nil
 }
 

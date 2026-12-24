@@ -26,11 +26,15 @@ func readSub2QuotaSnapshot(r *Record, account map[string]any, fullList bool, now
 	r.Week = sub2QuotaWindow(extra, "codex_7d_", now)
 	// Spark children can store model-specific windows for their parent's
 	// grant. Only directly identified owners enter the ordinary Codex total.
-	dimension := str(account["quota_dimension"])
-	if account["parent_account_id"] == nil && (dimension == "" || dimension == "global") {
+	if primarySub2Member(account) {
 		_, user, workspace, _ := identity(account)
 		r.QuotaID = quotaID(user, workspace)
 	}
+}
+
+func primarySub2Member(account map[string]any) bool {
+	dimension := str(account["quota_dimension"])
+	return account["parent_account_id"] == nil && (dimension == "" || dimension == "global")
 }
 
 func sub2QuotaWindow(extra map[string]any, prefix string, now time.Time) Window {

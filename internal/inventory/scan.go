@@ -106,6 +106,10 @@ func publicItems(records []*record, includeHistory bool) []Item {
 	for n, saved := range records {
 		item := saved.Item
 		if !includeHistory {
+			// save always appends events, including when the state returns to
+			// its prior value. Only saveDisplayMetadata advances the revision
+			// without appending. The entire record is limited to 4 MiB.
+			item.OperationEvents = uint32(len(item.History))
 			item.History = nil
 		}
 		item.Actions = item.ActionsForLocalMaterial()

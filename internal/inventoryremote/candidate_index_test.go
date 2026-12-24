@@ -25,10 +25,19 @@ func TestCandidateIndexFirstConflict(t *testing.T) {
 		{"anonymous another workspace", "cpa", []Record{{AccountID: "elsewhere"}, exact}, "remote_exists"},
 		{"anonymous after exact", "cpa", []Record{exact, {}}, "remote_exists"},
 		{"no match from display", "sub2api", []Record{{Account: &AccountSettings{Name: exact.Email, Email: exact.Email}}}, ""},
+		{"same Sub2 member", "sub2api", []Record{{QuotaID: quotaID("u", "team")}}, "identity_conflict"},
+		{"same Sub2 member first", "sub2api", []Record{{QuotaID: quotaID("u", "team")}, exact}, "identity_conflict"},
+		{"same Sub2 member last", "sub2api", []Record{exact, {QuotaID: quotaID("u", "team")}}, "remote_exists"},
+		{"another member", "sub2api", []Record{{QuotaID: quotaID("other", "team")}}, ""},
+		{"another team", "sub2api", []Record{{QuotaID: quotaID("u", "elsewhere")}}, ""},
+		{"CPA file evidence is independent", "cpa", []Record{{QuotaID: quotaID("u", "team"), Email: "another@example.invalid"}}, ""},
 		{"different workspace", "cpa", []Record{{UserID: "u", AccountID: "other"}}, ""},
 		{"email with no user", "cpa", []Record{{Email: "other@example.invalid", AccountID: "team"}}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if got := CandidateConflict(tc.target, "s@example.invalid", "u", "team", tc.records); got != tc.want {
+				t.Errorf("adapter got %q, want %q", got, tc.want)
+			}
 			x := NewCandidateIndex(tc.target, tc.records, 1)
 			if got := x.CheckAndAdd("s@example.invalid", "u", "team"); got != tc.want {
 				t.Fatalf("got %q, want %q", got, tc.want)

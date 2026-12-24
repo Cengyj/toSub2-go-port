@@ -105,6 +105,24 @@ func TestTrashHTTPLegacyDeleteRetainsHistoryAndRequiresPurgeConfirmation(t *test
 	if w.Code != 400 || len(m.ListTrash()) != 1 {
 		t.Fatal("unconfirmed purge")
 	}
+	// A matching directory name does not establish ownership of arbitrary
+	// files. Both histories must be accounted for before either is restored.
+	for _, id := range []string{"old-job", "new-job"} {
+		w = trashRequest(s, http.MethodPost, "/api/account-trash/restore", string(body))
+		if w.Code != http.StatusConflict || len(m.List()) != 0 || len(m.ListTrash()) != 1 {
+			t.Fatal("restored an unverified group", w.Code)
+		}
+		if raw, err := os.ReadFile(filepath.Join(root, id, "synthetic-artifact")); err != nil || string(raw) != "retained synthetic data" {
+			t.Fatal("unverified data changed", err)
+		}
+		owner, err := json.Marshal(map[string]string{"id": id, "email": "archive@example.test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, id, "job-meta.json"), owner, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	w = trashRequest(s, http.MethodPost, "/api/account-trash/restore", string(body))
 	if w.Code != 200 || len(m.List()) != 2 {
 		t.Fatal(w.Code, w.Body.String())

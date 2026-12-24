@@ -18,6 +18,7 @@ const initialFilter = {q: "", source: "", state: "", batchId: ""};
 const pageSize = 25;
 const selectable = item => item.actions?.upload || item.actions?.activate || item.actions?.remove || item.canQuery || item.canCheck;
 export const inventorySelectionItem = item => ({id:item.id, revision:item.revision, generation:item.generation, authorizationRevision:item.authorizationRevision,
+  operationEvents:item.operationEvents, importedAt:item.importedAt,
   canQuery:item.canQuery === true, canCheck:item.canCheck === true, canRefreshSubscription:item.canRefreshSubscription === true,
   state:item.state, actions:item.actions, label:item.email || item.userId || item.id, workspace:item.workspace, userId:item.userId,
   compatible:item.compatible || [], removalRequestedAt:item.removalRequestedAt,
@@ -42,22 +43,36 @@ export function sameCredentialSelection(previous, current) {
   return previous.id === current.id && !changedSelection(inventorySelectionItem(previous), current);
 }
 
+// A newer item revision with the same nonempty journal can be a display
+// edit. Only the checkbox follows it. Open dialogs keep their original CAS,
+// including when an edit was undone before the next directory read.
+function metadataOnlySelection(pick, item) {
+  return Number.isSafeInteger(item.revision) && item.revision > pick.revision &&
+    Number.isSafeInteger(pick.operationEvents) && pick.operationEvents > 0 && pick.operationEvents === item.operationEvents &&
+    !!pick.importedAt && pick.importedAt === item.importedAt && !!pick.authorizationRevision &&
+    pick.compatible.length === item.compatible?.length && pick.compatible.every(target => item.compatible.includes(target)) &&
+    !changedSelection({...pick, revision:item.revision}, item);
+}
+
 // Only the directory's complete matching index proves absence. The legacy
 // page lists visible items alone. Keep receipt readbacks independent of both.
 function checkSelections(picks, data, kind) {
   const missing = data.selection && new Set(picks.keys());
   const compatible = kind === "upload" ? new Set(["cpa","sub2api"]) : null;
-  const changed = [];
+  const changed = [], updated = [];
   for (const item of data.selection || data.items) {
     const pick = picks.get(item.id);
     if (!pick) continue;
     missing?.delete(item.id);
     if (compatible) for (const target of compatible) if (!item.compatible?.includes(target)) compatible.delete(target);
-    if (changedSelection(pick, item, kind)) changed.push(item.id);
+    if (changedSelection(pick, item, kind)) {
+      if (!kind && metadataOnlySelection(pick, item)) updated.push(inventorySelectionItem(item));
+      else changed.push(item.id);
+    }
     if (missing?.size === 0) break;
   }
   if (missing) for (const id of missing) if (!picks.get(id).recheckUpload) changed.push(id);
-  return {changed, compatible};
+  return {changed, updated, compatible};
 }
 const cardGroups = inventoryGroups.filter(([label]) => ["待启用", "可领取", "已使用", "待核实"].includes(label));
 const groupCount = (counts, states) => counts ? states.reduce((sum, state) => sum + (counts[state] ?? 0), 0) : "—";
@@ -355,12 +370,18 @@ export function useInventoryWorkspace({token, onActivity, onConfigure, preferred
       update({...confirmation, selectionChanged:true});
     }
     if (!selected.size) return;
-    const {changed} = checkSelections(selected, list.data);
-    if (!changed.length) return;
+    const {changed, updated} = checkSelections(selected, list.data);
+    if (!changed.length && !updated.length) return;
     const next = new Map(selected);
+    for (const pick of updated) {
+      next.set(pick.id, pick);
+      if (recovery.uploadSelection?.has(pick.id)) recovery.uploadSelection.set(pick.id, pick);
+    }
     for (const id of changed) { next.delete(id); recovery.uploadSelection?.delete(id); }
-    setMapSettings(false);
-    setChangedSelections(count => count + changed.length);
+    if (changed.length) {
+      setMapSettings(false);
+      setChangedSelections(count => count + changed.length);
+    }
     setSelected(next);
   }, [ready, active, list.data, list.fresh, selected, confirmation, upload, invalidConfirmation]);
   // Check the live view again on click. A failed read can invalidate a

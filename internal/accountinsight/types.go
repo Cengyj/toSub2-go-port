@@ -35,6 +35,7 @@ func DefaultSettings() Settings {
 
 type Account struct {
 	ID, AuthorizationMethod, Revision string
+	AccountVersion                    string
 	CanQuery                          bool
 	Reason                            string
 }
@@ -44,6 +45,7 @@ type Account struct {
 type Lease struct {
 	Context               context.Context
 	Identity              string
+	AccountVersion        string
 	AuthorizationRevision string
 	Validate              func() error
 	Release               func()
@@ -78,6 +80,7 @@ type Attempt struct {
 type Snapshot struct {
 	protocol.InsightResult
 	ID                    string `json:"id"`
+	AccountVersion        string `json:"accountVersion,omitempty"`
 	AuthorizationMethod   string `json:"authorizationMethod"`
 	AuthorizationRevision string `json:"authorizationRevision"`
 	// FlightAuthorizationRevision identifies reserved work, which can belong to
@@ -143,17 +146,26 @@ type RefreshAvailability struct {
 	NextAllowedAt     *time.Time `json:"nextAllowedAt,omitempty"`
 	RetryAfterSeconds int        `json:"retryAfterSeconds"`
 }
+
+// SelectionAccount binds a potentially off-page account to both its
+// directory row and the grant used to compute selection availability.
+type SelectionAccount struct {
+	AccountVersion        string `json:"accountVersion"`
+	AuthorizationRevision string `json:"authorizationRevision"`
+}
+
 type Status struct {
-	Enabled          bool                 `json:"enabled"`
-	Automatic        bool                 `json:"automatic"`
-	Running          bool                 `json:"running"`
-	Queued           int                  `json:"queued"`
-	Active           int                  `json:"active"`
-	NextCheckAt      *time.Time           `json:"nextCheckAt,omitempty"`
-	LastError        string               `json:"lastError,omitempty"`
-	Counts           Counts               `json:"counts"`
-	Revision         uint64               `json:"revision"`
-	Refresh          RefreshAvailability  `json:"refresh"`
-	RefreshAvailable bool                 `json:"refreshAvailable"`
-	Selection        *RefreshAvailability `json:"selection,omitempty"`
+	Enabled           bool                        `json:"enabled"`
+	Automatic         bool                        `json:"automatic"`
+	Running           bool                        `json:"running"`
+	Queued            int                         `json:"queued"`
+	Active            int                         `json:"active"`
+	NextCheckAt       *time.Time                  `json:"nextCheckAt,omitempty"`
+	LastError         string                      `json:"lastError,omitempty"`
+	Counts            Counts                      `json:"counts"`
+	Revision          uint64                      `json:"revision"`
+	Refresh           RefreshAvailability         `json:"refresh"`
+	RefreshAvailable  bool                        `json:"refreshAvailable"`
+	Selection         *RefreshAvailability        `json:"selection,omitempty"`
+	SelectionAccounts map[string]SelectionAccount `json:"selectionAccounts,omitempty"`
 }

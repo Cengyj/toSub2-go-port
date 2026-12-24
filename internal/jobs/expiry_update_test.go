@@ -69,7 +69,10 @@ func TestManualExpiryMetadataEditsDoNotTouchCredentialsOrExecution(t *testing.T)
 			if expires, source := EffectiveExpiry(after); expires != "2031-02-02T20:05:00Z" || source != "manual" {
 				t.Fatal("manual expiry precedence was not applied")
 			}
-			after.ManualExpiresAt, after.UpdatedAt = before.ManualExpiresAt, before.UpdatedAt
+			if !after.queryUpdatedAt().Equal(before.queryUpdatedAt()) {
+				t.Fatal("metadata edit changed the observation version")
+			}
+			after.ManualExpiresAt, after.UpdatedAt, after.displayUpdate = before.ManualExpiresAt, before.UpdatedAt, before.displayUpdate
 			if !reflect.DeepEqual(after, before) || !reflect.DeepEqual(m.pending, pending) || canceled || m.restart[job.ID] || len(events) != 0 || len(m.wake) != 0 || vault.calls != 0 {
 				t.Fatal("metadata edit touched credentials, eligibility, queue, or active authentication")
 			}

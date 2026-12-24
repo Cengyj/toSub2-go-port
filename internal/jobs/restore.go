@@ -164,7 +164,29 @@ func decodeJobRecord(b []byte, fallbackID string, aggregateV2 bool) (*Job, bool)
 	_ = json.Unmarshal(normalized["totpintentreceipts"], &j.TOTPIntentReceipts)
 	_ = json.Unmarshal(normalized["totpresetoperationid"], &j.TOTPResetOperationID)
 	_ = json.Unmarshal(normalized["oauthresultid"], &j.OAuthResultID)
+	if j.Automation.Purpose == AutomaticPurposeReplenishAccount && j.AutomationResultSaved {
+		var binding string
+		if json.Unmarshal(normalized["replenishexportbinding"], &binding) == nil && subscriptionDigestValid(binding) {
+			j.replenishExportBinding = binding
+		}
+	}
 	restoreSubscriptionBinding(normalized["subscriptionplanbinding"], &j)
+	// A legacy job may have acquired its creation timestamp from a local
+	// result only after the original archive was bound to a zero timestamp.
+	if raw := normalized["logarchiveorigin"]; raw != nil {
+		if json.Unmarshal(raw, &j.logArchiveOrigin) != nil || j.logArchiveOrigin == nil ||
+			!j.logArchiveOrigin.IsZero() && !j.logArchiveOrigin.Equal(j.CreatedAt) {
+			return nil, false
+		}
+	}
+	// Old records have only updated_at. A missing or unusable display edit
+	// must not let an old query version outlive an ordinary row update.
+	if raw := normalized["displayupdate"]; raw != nil {
+		var edit struct{ At, QueryAt *time.Time }
+		if json.Unmarshal(raw, &edit) == nil && edit.At != nil && edit.QueryAt != nil && edit.At.Equal(j.UpdatedAt) {
+			j.displayUpdate = &displayUpdate{At: *edit.At, QueryAt: *edit.QueryAt}
+		}
+	}
 	// last_error historically stores the action failure, not a credential
 	// storage warning. New warnings have a separate persisted field.
 	j.LastError = ""
@@ -805,7 +827,31 @@ func (a outputAccountIdentity) email() string {
 // Keep ownership visible even when the grant is not usable. Discovery and
 // trash protection need the original email independently of client support.
 func recoveryArtifactsForEmail(root, id, expectedEmail, resultID string) (email string, output, grantAvailable, incompatible bool) {
-	if b, e := readRegularJSON(filepath.Join(root, id, "sub2api-import-oauth.json")); e == nil {
+	// Startup may use another available source. Purge must also know whether
+	// the scan left a potentially recoverable owner unread.
+	email, output, grantAvailable, incompatible, _ = inspectRecoveryArtifacts(root, id, expectedEmail, resultID)
+	return
+}
+
+// Neither a missing file nor a symlink is a recovery source. Propagate real
+// read errors, including failures opening protected recovery journals.
+func optionalRecoveryJSON(path string) ([]byte, error) {
+	raw, err := readRegularJSON(path)
+	if err == nil {
+		return raw, nil
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if info, statErr := os.Lstat(path); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+		return nil, nil
+	}
+	return nil, err
+}
+
+func inspectRecoveryArtifacts(root, id, expectedEmail, resultID string) (email string, output, grantAvailable, incompatible bool, readErr error) {
+	b, readErr := optionalRecoveryJSON(filepath.Join(root, id, "sub2api-import-oauth.json"))
+	if b != nil {
 		var doc struct {
 			Type     string `json:"type"`
 			Accounts []struct {
@@ -827,8 +873,25 @@ func recoveryArtifactsForEmail(root, id, expectedEmail, resultID string) (email 
 			}
 		}
 	}
-	if grant, e := protocol.ReadSavedOAuthGrant(OAuthGrantPath(root, &Job{ID: id, OAuthResultID: resultID})); e == nil &&
-		(expectedEmail == "" || strings.EqualFold(expectedEmail, grant.Email)) && (email == "" || strings.EqualFold(email, grant.Email)) {
+	path := OAuthGrantPath(root, &Job{ID: id, OAuthResultID: resultID})
+	info, err := os.Lstat(path)
+	if err == nil && !info.Mode().IsRegular() {
+		return
+	}
+	var grant protocol.SavedOAuthGrant
+	if err == nil {
+		grant, err = protocol.ReadSavedOAuthGrant(path)
+	}
+	// A readable but unsupported grant has no recovery authority. A storage
+	// failure matters when no primary export already established the owner.
+	if err != nil {
+		var pathErr *os.PathError
+		if readErr == nil && !output && !errors.Is(err, os.ErrNotExist) && errors.As(err, &pathErr) {
+			readErr = err
+		}
+		return
+	}
+	if (expectedEmail == "" || strings.EqualFold(expectedEmail, grant.Email)) && (email == "" || strings.EqualFold(email, grant.Email)) {
 		email = grant.Email
 		grantAvailable = grant.ClientID == protocol.DefaultCodexClientID && grant.AuthorizationMethod == AuthorizationMethodChatGPT
 	}

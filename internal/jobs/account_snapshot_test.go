@@ -31,10 +31,17 @@ func TestMatchesAccountOperationSeparatesMetadataAndReplacement(t *testing.T) {
 	}{
 		{"same", func(*Job) {}, true},
 		{"normalized email", func(j *Job) { j.Email = " User@example.invalid " }, true},
-		{"metadata", func(j *Job) { j.UpdatedAt = at.Add(time.Hour); j.PlanType = "plus" }, true},
+		{"published plan", func(j *Job) { j.markDisplayUpdate(); j.PlanType = "plus" }, true},
+		{"result rewritten", func(j *Job) { j.UpdatedAt = at.Add(time.Hour) }, false},
+		{"proxy changed", func(j *Job) { j.ProxyConfigured = true }, false},
 		{"different email", func(j *Job) { j.Email = "another@example.invalid" }, false},
 		{"reimport", func(j *Job) { j.CreatedAt = at.Add(time.Nanosecond) }, false},
 		{"operation", func(j *Job) { j.LastOperationAt = j.LastOperationAt.Add(time.Nanosecond) }, false},
+		{"attempt", func(j *Job) { j.Attempts++ }, false},
+		{"legacy default method", func(j *Job) { j.AuthorizationMethod = AuthorizationMethodChatGPT }, true},
+		{"unsupported method", func(j *Job) { j.AuthorizationMethod = AuthorizationMethodUnsupported }, false},
+		{"pending recovery", func(j *Job) { j.TOTPRecoveryPending = true }, false},
+		{"invalidated", func(j *Job) { j.TOTPCredentialInvalidated = true }, false},
 		{"grant", func(j *Job) { j.OAuthResultID = "operation-two" }, false},
 		{"withdrawn", func(j *Job) { j.ResultSaved = false }, false},
 	} {
@@ -53,6 +60,22 @@ func TestMatchesAccountOperationSeparatesMetadataAndReplacement(t *testing.T) {
 	delete(m.deleting, original.Email)
 	if !m.MatchesAccountOperation(&original) {
 		t.Fatal("a refused removal permanently blocked an unchanged job")
+	}
+}
+
+func TestMatchesAccountOperationRetainsLegacyFallbackDuringDisplayChanges(t *testing.T) {
+	m := NewManager(t.Context(), 1, nil, nil)
+	defer m.cancel()
+	job := Job{ID: "legacy", Email: "old@example.invalid", UpdatedAt: time.Unix(1500, 10), ResultSaved: true}
+	original := job
+	m.jobs[job.ID] = &job
+	job.markDisplayUpdate()
+	if !m.MatchesAccountOperation(&original) {
+		t.Fatal("display-only update invalidated legacy selection")
+	}
+	job.UpdatedAt = job.UpdatedAt.Add(time.Nanosecond)
+	if m.MatchesAccountOperation(&original) {
+		t.Fatal("different fallback operation still released the old selection")
 	}
 }
 

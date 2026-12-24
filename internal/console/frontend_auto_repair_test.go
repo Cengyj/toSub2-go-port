@@ -121,11 +121,16 @@ const notice=findMatching(tree,node=>typeof node.type==="function"&&node.type.na
 
 func TestFrontendSub2RepairCapabilityUsesServerContract(t *testing.T) {
 	vm := frontendAutoRepairComponentVM(t, "shell")
+	if err := vm.Set("sub2RepairReason", poolRepairSub2Reason); err != nil {
+		t.Fatal(err)
+	}
 	frontendPollingRun(t, vm, frontendPoolReady+`
 const base={target:"sub2api",status:sub2PoolReady,available:true,policy:{loaded:true,draft:{target:"sub2api",enabled:true,autoReloginEnabled:false,reloginFirst:true,excludedPlanTypes:[],cooldownMinutes:"5"},setDraft(){}},inventorySettings:{type:"synthetic-policy",props:{}}};
 function renderCapability(capability){hookCursor=0;return monitorControls(RepairUI.MonitorPage({...base,status:{...base.status,repairCapabilities:{sub2api:capability}}}));}
 var fields=renderCapability({supported:true,code:"account_evidence_required",reason:"合成逐账号核实说明"});
 assert(!findMatching(fields,node=>node.props?.name==="autoReloginEnabled").props.disabled&&content(fields).includes("合成逐账号核实说明"),"full-access contract was overridden by target name or hardcoded text");
+fields=renderCapability({supported:true,code:"account_evidence_required",reason:sub2RepairReason});
+assert(content(fields).includes("开启调度")&&content(fields).includes("手动关闭"),"missing automatic scheduling notice");
 fields=renderCapability({supported:false,code:"unsupported_scoped_identity",reason:"合成旧服务端限制"});
 assert(findMatching(fields,node=>node.props?.name==="autoReloginEnabled").props.disabled&&content(fields).includes("合成旧服务端限制"),"explicit unsupported server contract was ignored");
 assert(!content(fields).includes("受限接口不能核实账号身份"),"frontend invented a remote capability diagnosis");

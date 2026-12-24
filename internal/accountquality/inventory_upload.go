@@ -84,12 +84,16 @@ func (s *Service) CheckInventoryUpload(ctx context.Context, probe UploadProbe, r
 	if saveErr := record(outcome); saveErr != nil {
 		return nil, saveErr
 	}
-	if !decision.Allowed && decision.ErrorCode == "http_error" && modelprobe.DiagnoseFailure(probeErr).HTTPStatus == http.StatusPaymentRequired {
-		// The credential or policy may have changed during the journal write.
+	if !decision.Allowed {
+		// A policy change during the journal write must stop this round.
+		// A candidate-only failure could otherwise bypass the original gate
+		// on a fallback, even if no billing decision is needed.
 		if err := validate(); err != nil {
 			return nil, err
 		}
-		return current, &GateError{Code: "payment_required", Cause: errors.Join(ErrInventoryProbePaymentRequired, e)}
+		if decision.ErrorCode == "http_error" && modelprobe.DiagnoseFailure(probeErr).HTTPStatus == http.StatusPaymentRequired {
+			return current, &GateError{Code: "payment_required", Cause: errors.Join(ErrInventoryProbePaymentRequired, e)}
+		}
 	}
 	return current, e
 }

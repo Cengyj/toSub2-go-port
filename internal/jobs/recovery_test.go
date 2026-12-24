@@ -179,7 +179,7 @@ func TestSuboperationCancelsCheckpointedWaitAndResumes(t *testing.T) {
 	if _, err := m.SwitchOperation(ctx, j.ID, "setup-2fa", nil); err != nil {
 		t.Fatal(err)
 	}
-	waitForStatus(t, m, j.ID, "reauth_required")
+	waitForSettledStatus(t, m, j.ID, "reauth_required")
 	next, err := m.Retry(j.ID)
 	if err != nil {
 		t.Fatal(err)

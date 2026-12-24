@@ -117,7 +117,8 @@ func (m *Manager) setManualExpiryLocked(ctx context.Context, id, expires string)
 		return cloneJob(job), nil
 	}
 	before := cloneJob(job)
-	job.ManualExpiresAt, job.UpdatedAt = expires, time.Now().UTC()
+	job.ManualExpiresAt = expires
+	job.markDisplayUpdate()
 	if err := applyManualExpiryCommitResult(job, before, m.persistLocked()); err != nil {
 		return nil, err
 	}

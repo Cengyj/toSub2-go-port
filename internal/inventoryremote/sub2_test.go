@@ -128,6 +128,74 @@ func TestScopedAccountObservation(t *testing.T) {
 	}
 }
 
+func TestSub2CandidateEvidenceOnlyVetoesAutomaticCreate(t *testing.T) {
+	for _, field := range []string{"credentials", "extra", "row", "member", "contradictory-workspace", "different-client", "child", "display-only"} {
+		t.Run(field, func(t *testing.T) {
+			row := subRow(1)
+			member := map[string]any{"chatgpt_user_id": "fixture-user-1", "account_id": "shared-fixture"}
+			want := "identity_conflict"
+			switch field {
+			case "credentials", "extra":
+				row[field] = map[string]any{"email": "MEMBER1@example.test"}
+			case "row":
+				row["email"] = "member1@example.test"
+			case "display-only":
+				want = ""
+			default:
+				row["credentials"] = member
+				switch field {
+				case "contradictory-workspace":
+					member["chatgpt_account_id"] = "different"
+					want = ""
+				case "different-client":
+					member["client_id"] = "different"
+					want = ""
+				case "child":
+					row["parent_account_id"] = 4
+					want = ""
+				}
+			}
+			var reads, writes atomic.Int32
+			a := subFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					writes.Add(1)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				reads.Add(1)
+				subPage(t, w, r, []map[string]any{row})
+			}, 7)
+			d, err := a.Prepare(syntheticAccount(1), "test-duplicate")
+			if err != nil {
+				t.Fatal(err)
+			}
+			obs, err := a.Observe(t.Context())
+			if err != nil || len(obs.Records) != 1 {
+				t.Fatal("observation", err)
+			}
+			item := obs.Records[0]
+			if item.InScope || item.UserID != "" || item.Email != "" || item.QuotaID != "" || item.AccountID != "" || item.CleanupProof != "" {
+				t.Fatal("a collision key established unrelated identity evidence")
+			}
+			data, err := json.Marshal(item)
+			if err != nil || strings.Contains(string(data), d.UserID) || strings.Contains(string(data), quotaID(d.UserID, d.AccountID)) {
+				t.Fatal("private collision key in projection")
+			}
+			x := NewCandidateIndex("sub2api", obs.Records, 1)
+			if x.Conflict(d.Email, d.UserID, d.AccountID) != want ||
+				CandidateConflict("sub2api", d.Email, d.UserID, d.AccountID, obs.Records) != want {
+				t.Fatal("plan and final read disagree")
+			}
+			if want != "" {
+				_, err = a.Create(t.Context(), d)
+				if !errors.Is(err, ErrUnsent) || !errors.Is(err, ErrConflict) || reads.Load() != 2 || writes.Load() != 0 {
+					t.Fatal("fresh out-of-scope collision did not prevent dispatch", err)
+				}
+			}
+		})
+	}
+}
+
 func TestScopedInventoryCountsVisibleOAuthAcrossGroups(t *testing.T) {
 	rows := []map[string]any{subRow(1), subRow(2), subRow(3), subRow(4), subRow(5), subRow(6)}
 	rows[0]["group_ids"], rows[1]["group_ids"], rows[2]["group_ids"] = []int{7, 11}, []int{}, []int{11}

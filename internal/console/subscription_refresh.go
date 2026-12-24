@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"tosub2-go-port/internal/accountinsight"
@@ -48,16 +49,37 @@ func (s *Server) addSubscriptionRefreshState(out map[string]any, j *jobs.Job) {
 	out["subscriptionPlanCheckedAt"], out["subscriptionPlanSource"], out["subscriptionPlanStale"] = j.SubscriptionPlanCheckedAt, j.SubscriptionPlanSource, j.SubscriptionPlanStale
 }
 
+// Older consoles sent {}. If an account is supplied every part of the
+// operation is required, including explicit zero times and a zero attempt.
+type subscriptionSelection struct {
+	accountIdentityRequest
+	AccountVersion      accountOperationVersion `json:"accountVersion,omitempty"`
+	Attempt             *int                    `json:"attempt"`
+	LastOperationAt     *time.Time              `json:"lastOperationAt"`
+	AuthorizationMethod string                  `json:"authorizationMethod"`
+}
+
 func (s *Server) refreshSubscription(w http.ResponseWriter, r *http.Request, id string) {
-	var body map[string]any
-	if !decodeJSON(w, r, &body) {
+	var body struct {
+		Account *subscriptionSelection `json:"account"`
+	}
+	if !decodeObservationJSON(w, r, &body, "account") {
 		return
 	}
-	if body == nil || len(body) != 0 {
-		writeError(w, http.StatusBadRequest, "刷新套餐仅接受空对象，使用当前已保存授权")
+	a := body.Account
+	if a != nil && (!safePathID(a.ID) || strings.TrimSpace(a.Email) == "" || a.CreatedAt == nil || a.LastOperationAt == nil ||
+		a.Attempt == nil || *a.Attempt < 0 || a.AuthorizationMethod == "") {
+		writeError(w, http.StatusBadRequest, "账号确认信息不完整")
 		return
 	}
 	j, exists := s.jobs.Get(id)
+	if a != nil && (!exists || !j.MatchesAccountIdentity(a.ID, a.Email, *a.CreatedAt) || j.Attempts != *a.Attempt ||
+		a.AccountVersion != "" && string(a.AccountVersion) != j.AccountVersion() ||
+		!j.AccountOperationTime().Equal(*a.LastOperationAt) || j.AuthorizationMethod != a.AuthorizationMethod) {
+		writeJSON(w, http.StatusConflict, map[string]any{"code": "ACCOUNT_SELECTION_CHANGED", "outcome": "not_accepted",
+			"error": "账号或操作已变化，请刷新后重新选择。"})
+		return
+	}
 	if !exists {
 		writeError(w, http.StatusNotFound, "账号不存在")
 		return
@@ -68,9 +90,9 @@ func (s *Server) refreshSubscription(w http.ResponseWriter, r *http.Request, id 
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	grant, client, release, err := s.insightController.AcquireSavedQuery(ctx, id)
+	grant, client, release, err := s.insightController.AcquireAccountSubscription(ctx, j)
 	if err != nil {
-		s.subscriptionRefreshError(w, id, err)
+		s.subscriptionRefreshError(w, j, err)
 		return
 	}
 	defer release()
@@ -79,7 +101,7 @@ func (s *Server) refreshSubscription(w http.ResponseWriter, r *http.Request, id 
 	s.monitorMu.Unlock()
 	updated, result, err := application.RefreshAccountSubscription(ctx, grant, client, protocol.InsightsOptions{Timezone: timezone})
 	if err != nil {
-		s.subscriptionRefreshError(w, id, err)
+		s.subscriptionRefreshError(w, j, err)
 		return
 	}
 	if result.Errors == nil {
@@ -87,13 +109,16 @@ func (s *Server) refreshSubscription(w http.ResponseWriter, r *http.Request, id 
 	}
 	// Commit returns a sanitized value. Re-read the current job so publicJob
 	// derives credential-availability flags exactly as the ordinary list does.
-	if current, ok := s.jobs.Get(id); ok {
-		updated = current
+	current, ok := s.jobs.Get(id)
+	if !ok || !current.SameAccountOperation(j) ||
+		updated.SubscriptionPlanCheckedAt == nil || current.SubscriptionPlanCheckedAt == nil || !current.SubscriptionPlanCheckedAt.Equal(*updated.SubscriptionPlanCheckedAt) {
+		s.subscriptionRefreshError(w, j, jobs.ErrAccountQuerySuperseded)
+		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"job": s.publicJob(updated), "subscription": result.Subscription, "warnings": result.Errors})
+	writeJSON(w, http.StatusOK, map[string]any{"job": s.publicJob(current), "subscription": result.Subscription, "warnings": result.Errors})
 }
 
-func (s *Server) subscriptionRefreshError(w http.ResponseWriter, id string, err error) {
+func (s *Server) subscriptionRefreshError(w http.ResponseWriter, selected *jobs.Job, err error) {
 	status := http.StatusServiceUnavailable
 	result := map[string]any{"error": "套餐结果未能可靠保存，请重新读取账号状态；未重新登录", "code": "subscription_persistence_failed", "outcome": "failed"}
 	var acquisition *accountinsight.QueryError
@@ -101,7 +126,7 @@ func (s *Server) subscriptionRefreshError(w http.ResponseWriter, id string, err 
 	switch {
 	case errors.Is(err, jobs.ErrSubscriptionPersistenceUncertain):
 		result["error"], result["code"], result["outcome"] = "套餐已查询，本地保存结果待核实；请重新读取账号状态", "persistence_uncertain", "unknown"
-		if current, ok := s.jobs.Get(id); ok {
+		if current, ok := s.jobs.Get(selected.ID); ok && current.SameAccountOperation(selected) {
 			result["job"] = s.publicJob(current)
 		}
 	case errors.As(err, &acquisition):

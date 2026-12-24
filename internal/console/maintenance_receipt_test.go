@@ -5,9 +5,64 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"tosub2-go-port/internal/jobs"
+	"tosub2-go-port/internal/maintenance"
 )
+
+func TestMaintenanceDrainDistinguishesBusyFromUnavailableLease(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "output")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{jobs: jobs.NewManager(t.Context(), 1, nil, nil), maintenance: maintenance.New(root)}
+	defer s.maintenance.Close()
+	release, err := maintenance.AcquireTask(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.maintenance.Change(t.Context(), true, 0); err != nil {
+		t.Fatal(err)
+	}
+	s.applyMaintenance()
+	check := func(drained, unavailable bool) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.maintenanceAPI(w, httptest.NewRequest(http.MethodGet, "/api/maintenance", nil))
+		var current struct {
+			maintenanceStatus
+			Unavailable bool `json:"drainUnavailable"`
+		}
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &current) != nil ||
+			!current.Enabled || current.Revision != 1 || current.Uncertain || !current.locallyIdle() ||
+			current.Drained != drained || current.Unavailable != unavailable {
+			t.Fatalf("drain state mismatch, drained=%v unavailable=%v", current.Drained, current.Unavailable)
+		}
+	}
+	check(false, false)
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+	// Keep the saved policy intact and make only the lease lookup fail.
+	if err := os.Rename(root, root+".held"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(root, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(false, true)
+	if err := os.Remove(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(root+".held", root); err != nil {
+		t.Fatal(err)
+	}
+	check(true, false)
+}
 
 func TestMaintenanceResponseReleasesDecisionLockBeforeWriting(t *testing.T) {
 	for _, method := range []string{http.MethodGet, http.MethodPost} {

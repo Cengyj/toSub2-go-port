@@ -113,6 +113,9 @@ func (m *Manager) DeleteAccounts(ctx context.Context, ids []string) (int, error)
 		if err != nil {
 			return 0, err
 		}
+		if err := m.retainLogArchive(ctx, m.jobs[id], &dir); err != nil {
+			return 0, err
+		}
 		directories = append(directories, dir)
 	}
 	for _, id := range targets {

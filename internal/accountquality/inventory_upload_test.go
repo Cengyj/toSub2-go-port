@@ -117,3 +117,21 @@ func TestInventoryUpload402RequiresCurrentAdmissionAndJournal(t *testing.T) {
 		})
 	}
 }
+
+func TestInventoryProbeDenialRechecksPolicyAfterJournal(t *testing.T) {
+	s, _, _ := newFixture(t)
+	probe := upload("inventory-grant", func(context.Context, modelprobe.Options) (modelprobe.Result, error) {
+		return modelprobe.Result{}, &modelprobe.Error{Code: "http_error", HTTPStatus: http.StatusUnauthorized}
+	})
+	var events []string
+	_, err := s.CheckInventoryUpload(t.Context(), probe, func(code string) error {
+		events = append(events, code)
+		if code == "quality_probe_blocked" {
+			enable(t, s, func(p *Settings) { p.BlockFailed = false })
+		}
+		return nil
+	})
+	if !errors.Is(err, ErrSuperseded) || !slices.Equal(events, []string{"quality_probe_started", "quality_probe_blocked"}) {
+		t.Fatal("policy change was hidden by an individual probe denial", events, err)
+	}
+}

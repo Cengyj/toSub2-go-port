@@ -1,4 +1,6 @@
 import { describeInsightQueryActivity } from "./accountInsights.js";
+import { validItemId } from "./inventory.js";
+import { validJobId } from "./poolPipeline.js";
 
 const countFields = ["total", "eligible", "queued", "active", "coolingDown", "unavailable", "retryAfterSeconds"];
 
@@ -45,22 +47,45 @@ export function validateInsightRefreshStatus(data, selectionRequested) {
   return data;
 }
 
-export function validateInsightRefreshReceipt(data) {
-  const ids = value => Array.isArray(value) && value.every(id => typeof id === "string" && id);
-  if (!data || typeof data !== "object" || Array.isArray(data) || typeof data.queryId !== "string" || !data.queryId
-    || !ids(data.accepted) || !ids(data.merged) || !Array.isArray(data.skipped)
-    || !data.skipped.every(item => item && typeof item.id === "string" && item.id && typeof item.reason === "string")) {
-    const error = new Error("查询受理回执不完整，无法确认本次是否受理；未自动重试，请查看最新查询状态。");
+const refusedObservations = new Set(["MAINTENANCE_ACTIVE", "authorization_changed", "observation_changed", "observation_subjects_unavailable"]);
+const credentialPrefix = "credential:";
+
+// Both refresh APIs partition the original selection into exactly three
+// disjoint groups. Only the server knows the membership of an all-record run.
+export function validateObservationReceipt(data, requestedIds, idField) {
+  function unconfirmed() {
+    const error = new Error("受理回执不完整或与本次请求不符，结果尚未确认。未自动重试，请核对最新状态。");
     error.outcome = "unknown";
     throw error;
   }
-  const allIds = [...data.accepted, ...data.merged, ...data.skipped.map(item => item.id)];
-  if (new Set(allIds).size !== allIds.length) {
-    const error = new Error("查询受理回执包含冲突账号，结果尚未确认；请重新核对状态。");
-    error.outcome = "unknown";
-    throw error;
+  if (!data || typeof data !== "object" || Array.isArray(data) || data.error || refusedObservations.has(data.code)
+    || data.ok !== undefined && data.ok !== true || data.uncertain !== undefined && data.uncertain !== false
+    || data.outcome !== undefined && data.outcome !== "accepted"
+    || !Array.isArray(data.accepted) || !Array.isArray(data.merged) || !Array.isArray(data.skipped)) unconfirmed();
+  // Usage always assigns a query ID. A probe may skip or merge every
+  // subject without creating a new check.
+  if (!validJobId(data[idField]) && !(idField === "checkId" && data.checkId === "" && !data.accepted.length)) unconfirmed();
+  const seen = new Set();
+  function record(id) {
+    const credential = typeof id === "string" && id.startsWith(credentialPrefix) && validItemId(id.slice(credentialPrefix.length));
+    if (seen.has(id) || !credential && !validJobId(id)) unconfirmed();
+    seen.add(id);
+  }
+  for (const id of data.accepted) record(id);
+  for (const id of data.merged) record(id);
+  for (const row of data.skipped) {
+    if (typeof row?.reason !== "string" || !row.reason.trim()) unconfirmed();
+    record(row.id);
+  }
+  if (requestedIds != null) {
+    if (!Array.isArray(requestedIds) || !requestedIds.length || requestedIds.length !== seen.size) unconfirmed();
+    for (const id of requestedIds) if (!seen.delete(id)) unconfirmed();
   }
   return data;
+}
+
+export function validateInsightRefreshReceipt(data, requestedIds) {
+  return validateObservationReceipt(data, requestedIds, "queryId");
 }
 
 export function describeInsightRefreshControl({ selected = false, selectionCount = 0, token, configured, configurationPending, online = true, statusKnown, statusLoading, statusError, aggregate, pending, actionBusy }) {

@@ -79,10 +79,19 @@ func (s *Server) updateIntegrationSettings(ctx context.Context, scope settings.S
 			_, err = storedProxyURL(config)
 		case settings.Sub2API:
 			var cfg struct {
-				Key string `json:"adminApiKey"`
+				Key     string          `json:"adminApiKey"`
+				BaseURL json.RawMessage `json:"baseUrl"`
 			}
 			if json.Unmarshal(config, &cfg) != nil || sub2api.ValidateScopedAdminKey(cfg.Key) != nil {
 				return http.StatusBadRequest, map[string]any{"code": "SUB2API_SCOPED_KEY_REQUIRED", "error": sub2api.ErrScopedAdminKey.Error(), "uncertain": false}
+			}
+			// A legacy key-only document is still valid for storage. Once a
+			// destination is specified, validate the same complete connection
+			// that application and upload would consume, before replacing it.
+			if cfg.BaseURL != nil {
+				if _, _, parseErr := parseSavedUploadSettings(config); parseErr != nil {
+					return integrationSettingsError(settings.ErrInvalid)
+				}
 			}
 		}
 		if err != nil {
@@ -104,12 +113,24 @@ func (s *Server) integrationSettingsReceipt(scope settings.Scope, snapshot setti
 	if err != nil {
 		return integrationSettingsError(err)
 	}
+	// GET normally has verified=false. Publish separate, process-local
+	// evidence when the document is readable but not available for use.
+	var pending, repair bool
+	if scope == settings.Sub2API && !verified {
+		pending, repair = s.integrationSettings.Sub2Review(snapshot.Revision)
+	}
 	return http.StatusOK, struct {
 		settings.Snapshot
-		Persistence string `json:"credentialPersistence"`
-		Verified    bool   `json:"verified"`
-		Applied     bool   `json:"applied"`
-	}{snapshot, "plaintext", verified, scope == settings.Mail || scope == settings.Sub2API && s.sub2SettingsApplied(snapshot)}
+		Persistence          string `json:"credentialPersistence"`
+		Verified             bool   `json:"verified"`
+		Applied              bool   `json:"applied"`
+		VerificationRequired bool   `json:"verificationRequired,omitempty"`
+		RepairRequired       bool   `json:"repairRequired,omitempty"`
+	}{
+		Snapshot: snapshot, Persistence: "plaintext", Verified: verified,
+		Applied:              scope == settings.Mail || scope == settings.Sub2API && !pending && !repair && s.sub2SettingsApplied(snapshot),
+		VerificationRequired: pending, RepairRequired: repair,
+	}
 }
 
 func writeIntegrationSettingsError(w http.ResponseWriter, err error) {

@@ -201,6 +201,40 @@ assert(find(render(),"TotpActionDialog").props.action.totpIntentId===intent&&req
 	}
 }
 
+func TestFrontendCancellationBindsActualScopeAndCount(t *testing.T) {
+	for _, mode := range []string{"other-history", "changed", "count", "receipt", "malformed", "same"} {
+		t.Run(mode, func(t *testing.T) {
+			vm := frontendAppCommandVM(t)
+			vm.Set("mode", mode)
+			frontendPollingRun(t, vm, `
+prepareBatch();appState.setFeatures({...appState.features,cancelAll:true});
+var stopStats={active:0,queued:mode==="other-history"?0:1,completed:1,cancellation:mode==="malformed"?null:{count:1,version:"one"}};
+appState.setStats(stopStats);
+var stop=findButton(render(),"停止全部");
+assert(stop.props.disabled===(mode==="malformed"),"stop action followed visible row stats or ignored a malformed scope");
+stop.props.onClick();
+if(mode==="changed"||mode==="same"){
+ appState.setStats({...stopStats,cancellation:{count:1,version:mode==="same"?"one":"two"}});render();
+}
+`)
+			frontendPollingRun(t, vm, `
+if(mode==="changed"||mode==="malformed"){
+ assert(!requests.length,"confirmation switched to a different queue with the same size");
+}else{
+ assert(requests.length===1&&requests[0].options.headers["X-Account-Cancellation-Version"]==="one","original cancellation scope was lost");
+ requests[0].resolve({ok:true,status:200,json:async()=>({canceled:mode==="count"?0:1,cancellationVersion:mode==="receipt"?"different":"one"})});
+}
+`)
+			frontendPollingRun(t, vm, `
+if(mode==="count"||mode==="receipt")assert(content(render()).includes("操作回执不完整")&&appState.selectedJobIds.size===3&&requests.length===1,"contradictory stop receipt cleared the selection or retried");
+if(mode==="same"||mode==="other-history")assert(!content(render()).includes("操作回执不完整")&&requests.length===1,"matching cancellation was rejected");
+if(mode==="same"||mode==="other-history")assert([...appState.selectedJobIds].join()==="queued,failed,skipped","global cancellation cleared unrelated selections without a receipt for their IDs");
+if(mode==="same"||mode==="other-history")assert(content(render()).includes("已提交 1 条停止请求。执行中的任务还需等待收尾。"),"stop request receipt was presented as completed work or not shown");
+`)
+		})
+	}
+}
+
 func TestFrontendCancellationReceiptRejectsUnconfirmedOutcome(t *testing.T) {
 	for _, outcome := range []string{"unknown", "failed", "partial", "future_status", "queued"} {
 		for _, reselection := range []bool{false, true} {
@@ -278,6 +312,37 @@ else requests[0].resolve({ok:true,status:200,json:async()=>({selected:3,queued:3
 assert(find(render(),"ReloginActionDialog").props.action===fresh&&appState.selectedJobIds.size===3&&errors.length===0,"A-B-A response changed the current dialog, selection, or error");
 assert(!content(render()).includes("已排队 3 个")&&requests.length===1,"old command was reported or replayed");
 `)
+	}
+}
+
+func TestFrontendAccountCommandsEchoOnlyConfirmedVersions(t *testing.T) {
+	for _, mode := range []string{"single", "batch", "reset", "password", "partial"} {
+		t.Run(mode, func(t *testing.T) {
+			vm := frontendAppCommandVM(t)
+			vm.Set("mode", mode)
+			frontendPollingRun(t, vm, `
+prepareBatch();var errors=[];
+const rows=appState.jobs.map((job,i)=>({...job,accountVersion:mode==="partial"&&i===1?undefined:"seen-"+job.id}));
+appState.setJobs(rows);appState.setJobSelectionIndex(rows);
+if(mode==="password")findButton(render(),"批量添加密码").props.onClick();
+else{
+ if(mode==="single")find(render(),"JobRow").props.onRelogin();
+ else findButton(render(),mode==="reset"?"重置 2FA":"重登授权").props.onClick();
+ find(render(),mode==="reset"?"TotpActionDialog":"ReloginActionDialog").props.onSubmit({}).catch(error=>errors.push(error));
+}
+`)
+			frontendPollingRun(t, vm, `
+if(mode==="partial"){
+ assert(requests.length===0&&errors.length===1,"partial account versions downgraded a batch");
+}else{
+ assert(requests.length===1,"expected exactly one versioned command");
+ const {headers,body}=requests[0].options, data=JSON.parse(body);
+ if(mode==="single")assert(headers["X-Account-Version"]==="seen-queued"&&data.accountVersions===undefined,"single action lost the original operation");
+ else assert(data.ids.length===3&&Object.keys(data.accountVersions||{}).length===3&&data.ids.every(id=>data.accountVersions[id]==="seen-"+id),"batch lost the confirmed scope");
+ assert(!body.includes("@synthetic.invalid"),"command sent private account details");
+}
+`)
+		})
 	}
 }
 

@@ -21,6 +21,9 @@ type storedObservation struct {
 	// Keep only a digest of the selected resource and the kind of note
 	// visible at observation time. A nil map predates this evidence.
 	SelectionDigests map[string]string `json:"selectionDigests,omitzero"`
+	// Older observations skipped visible member and workspace fields. A
+	// restricted list can legitimately produce an empty map in either version.
+	SelectionIdentityChecked bool `json:"selectionIdentityChecked,omitempty"`
 }
 
 // A review only reads its live observation. Build private evidence for
@@ -41,6 +44,7 @@ func newStoredObservation(target, revision string, summary Summary, cpaMarkers m
 	}
 	saved.ProjectMarkerDigests = make(map[string]string)
 	saved.SelectionDigests = make(map[string]string)
+	saved.SelectionIdentityChecked = true
 	for i := range summary.Records {
 		row := &summary.Records[i]
 		if row.ProjectMarker != "" {

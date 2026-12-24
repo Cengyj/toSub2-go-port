@@ -24,8 +24,14 @@ type ticket struct {
 	automatic       bool
 	manualRequested bool
 	accountRevision string
+	accountVersion  string
 	cancel          context.CancelFunc
 }
+
+func (t *ticket) matches(a Account) bool {
+	return t.id == a.ID && t.accountRevision == a.Revision && t.accountVersion == a.AccountVersion
+}
+
 type Service struct {
 	mu                sync.Mutex
 	writeMu           sync.Mutex
@@ -402,6 +408,12 @@ func (s *Service) Refresh(ids []string) (Receipt, error) {
 // RefreshExpected binds a selection to the authorization revisions displayed
 // by its caller. Validate the entire selection before admitting any target.
 func (s *Service) RefreshExpected(ids []string, expected map[string]string) (Receipt, error) {
+	return s.RefreshSelection(ids, nil, expected)
+}
+
+// RefreshSelection checks the owner and grant in the same snapshot. A
+// reused ID can have identical file attributes without being the same row.
+func (s *Service) RefreshSelection(ids []string, versions, expected map[string]string) (Receipt, error) {
 	if len(ids) == 0 || len(ids) > 1000 {
 		return Receipt{Accepted: []string{}, Merged: []string{}, Skipped: []Skip{}}, errors.New("请选择 1–1000 个账号")
 	}
@@ -412,6 +424,11 @@ func (s *Service) RefreshExpected(ids []string, expected map[string]string) (Rec
 	selected := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		selected[id] = true
+	}
+	for id, version := range versions {
+		if version == "" || expected[id] == "" || accounts[id].AccountVersion != version {
+			return Receipt{Accepted: []string{}, Merged: []string{}, Skipped: []Skip{}}, ErrAuthorizationChanged
+		}
 	}
 	for id, revision := range expected {
 		a, ok := accounts[id]
@@ -459,7 +476,7 @@ func (s *Service) refresh(ids []string, accounts map[string]Account, expected ..
 			continue
 		}
 		if flight := s.flights[id]; flight != nil {
-			if flight.accountRevision != "" && flight.accountRevision != a.Revision {
+			if !flight.matches(a) {
 				if len(expected) > 0 && expected[0][id] != "" {
 					out.Skipped = append(out.Skipped, Skip{id, "旧授权的查询尚未结束，请等待后重新选择"})
 				} else {
@@ -497,7 +514,7 @@ func (s *Service) enqueueLocked(a Account, qid string, automatic bool) {
 	row.Snapshot.LastAttempt = Attempt{QueryID: qid, Status: "queued"}
 	row.Snapshot.Persisted = false
 	s.snapshots[a.ID] = row
-	t := &ticket{id: a.ID, queryID: qid, revision: s.settings.Revision, automatic: automatic, accountRevision: a.Revision}
+	t := &ticket{id: a.ID, queryID: qid, revision: s.settings.Revision, automatic: automatic, accountRevision: a.Revision, accountVersion: a.AccountVersion}
 	s.flights[a.ID] = t
 	s.pending = append(s.pending, t)
 	s.version++

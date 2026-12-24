@@ -46,6 +46,20 @@ func TestSub2LegacySelectionWithoutNoteEvidenceIsDisplayOnly(t *testing.T) {
 			t.Fatal("public-only legacy selection authorized deletion", run.Code, err)
 		}
 	}
+	// More recent schema-2 files included complete note maps, but did not
+	// record which grant identity, if any, was visible to the operator.
+	legacy := map[string]any{"Schema": 2, "Revision": saved.Revision, "Summary": saved.Summary,
+		"projectMarkerDigests": map[string]string{}, "selectionDigests": map[string]string{}}
+	if err := commit(ctx, path, legacy); err != nil {
+		t.Fatal(err)
+	}
+	status, err := x.svc.Status("sub2api")
+	if err != nil || status.Observation == nil || !status.Observation.At.Equal(at) || len(status.Observation.Records) != 1 {
+		t.Fatal("legacy identity snapshot was lost", err)
+	}
+	if run, err := x.svc.DeleteSub2Account(ctx, newID(), 0, x.c.Revision, "42", at); err != nil || run.Code != "delete_account_unavailable" || run.CleanupDispatched != 0 || x.f.deletes != 0 {
+		t.Fatal("missing identity evidence authorized deletion", run.Code, err)
+	}
 	at = observedSub2Selection(t, x, DefaultPolicy())
 	run, err := x.svc.DeleteSub2Account(ctx, newID(), 0, x.c.Revision, "42", at)
 	if err != nil || run.Code != "delete_confirmed" || run.Cleaned != 1 || x.f.deletes != 1 {
@@ -149,15 +163,19 @@ func TestSub2AutomaticCleanupRechecksProjectScope(t *testing.T) {
 
 func TestSub2ManualDeletePreservesSelectedIdentity(t *testing.T) {
 	for _, tc := range []struct {
-		name                  string
-		nextCreated, nextNote string
-		wantDelete            bool
+		name                     string
+		nextCreated, nextNote    string
+		workspace, nextWorkspace string
+		wantDelete               bool
 	}{
-		{"same identity, new last update", "2026-01-01T00:00:00Z", "private-note-a", true},
-		{"replacement under same id", "2026-01-02T00:00:00Z", "private-note-a", false},
-		{"creation evidence withheld", "", "private-note-a", false},
-		{"unrecognized note changed", "2026-01-01T00:00:00Z", "private-note-b", false},
-		{"unrecognized note removed", "2026-01-01T00:00:00Z", "", false},
+		{"same identity, new last update", "2026-01-01T00:00:00Z", "private-note-a", "", "", true},
+		{"replacement under same id", "2026-01-02T00:00:00Z", "private-note-a", "", "", false},
+		{"creation evidence withheld", "", "private-note-a", "", "", false},
+		{"unrecognized note changed", "2026-01-01T00:00:00Z", "private-note-b", "", "", false},
+		{"unrecognized note removed", "2026-01-01T00:00:00Z", "", "", "", false},
+		{"same workspace", "2026-01-01T00:00:00Z", "private-note-a", "private-workspace-a", "private-workspace-a", true},
+		{"workspace replaced", "2026-01-01T00:00:00Z", "private-note-a", "private-workspace-a", "private-workspace-b", false},
+		{"workspace hidden", "2026-01-01T00:00:00Z", "private-note-a", "private-workspace-a", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			x := setup(t)
@@ -173,9 +191,9 @@ func TestSub2ManualDeletePreservesSelectedIdentity(t *testing.T) {
 					w.WriteHeader(http.StatusBadRequest)
 					return
 				}
-				created, note := "2026-01-01T00:00:00Z", "private-note-a"
+				created, note, workspace := "2026-01-01T00:00:00Z", "private-note-a", tc.workspace
 				if reads.Add(1) > 1 {
-					created, note = tc.nextCreated, tc.nextNote
+					created, note, workspace = tc.nextCreated, tc.nextNote, tc.nextWorkspace
 				}
 				row := map[string]any{"id": 42, "type": "oauth", "platform": "openai", "group_ids": []int{}, "name": "same@example.invalid", "status": "active", "schedulable": true, "updated_at": time.Now().UTC()}
 				if created != "" {
@@ -183,6 +201,9 @@ func TestSub2ManualDeletePreservesSelectedIdentity(t *testing.T) {
 				}
 				if note != "" {
 					row["notes"] = note
+				}
+				if workspace != "" {
+					row["credentials"] = map[string]any{"email": "same@example.invalid", "chatgpt_account_id": workspace}
 				}
 				rows := []map[string]any{row}
 				if writes.Load() > 0 {
@@ -198,7 +219,7 @@ func TestSub2ManualDeletePreservesSelectedIdentity(t *testing.T) {
 			x.c.Adapter, x.c.BaseURL = a, srv.URL
 			at := observedSub2Selection(t, x, DefaultPolicy())
 			saved, err := os.ReadFile(x.svc.path("sub2api", "observation"))
-			if err != nil || bytes.Contains(saved, []byte("private-note")) || bytes.Contains(saved, []byte("2026-01-01T00:00:00Z")) {
+			if err != nil || bytes.Contains(saved, []byte("private-note")) || bytes.Contains(saved, []byte("private-workspace")) || bytes.Contains(saved, []byte("2026-01-01T00:00:00Z")) {
 				t.Fatal("raw selection evidence reached disk", err)
 			}
 			operation := newID()

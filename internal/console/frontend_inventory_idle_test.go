@@ -43,18 +43,19 @@ first=settings;fire(5000);`)
 func TestFrontendInventoryPassiveInsightUpdates(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/accountInsights.js")
 	frontendPollingRun(t, vm, `options={...options,active:false};var hook=renderHook(options);
-var configured={...config,excludedAccountIds:["one","two"]};`)
+var configured={...config,excludedAccountIds:["two","one"]};`)
 	frontendPollingRun(t, vm, `ok(requests[0],configured);`)
 	frontendPollingRun(t, vm, `hook=renderHook(options);var first=hook.settings, draft=hook.draft;fire(30000);`)
-	frontendPollingRun(t, vm, `ok(requests[1],{...configured,excludedAccountIds:["one","two","one"]});`)
+	frontendPollingRun(t, vm, `ok(requests[1],{...configured,excludedAccountIds:["two","one","two"]});`)
 	frontendPollingRun(t, vm, `
 hook=renderHook(options);
 assert(hook.settings===first && hook.draft===draft && !hook.dirty,"normalized settings changed identity");
 hook.setDraft({...hook.draft,intervalMinutes:25});hook=renderHook(options);fire(30000);`)
-	frontendPollingRun(t, vm, `ok(requests[2],{...configured,excludedAccountIds:["two","one"]});`)
+	// A subsequent save canonicalizes the exclusion order and advances the revision.
+	frontendPollingRun(t, vm, `ok(requests[2],{...configured,revision:configured.revision+1,excludedAccountIds:["one","two"]});`)
 	frontendPollingRun(t, vm, `
 hook=renderHook(options);
-assert(hook.settings!==first && hook.settings.excludedAccountIds.join()==="two,one" && hook.draft.intervalMinutes===25 && hook.dirty,"changed exclusion order lost or draft overwritten");
+assert(hook.settings!==first && hook.settings.excludedAccountIds.join()==="one,two" && hook.draft.intervalMinutes===25 && hook.dirty&&!hook.settingsReadFailed,"changed exclusion order lost or draft overwritten");
 first=hook.settings;fire(30000);`)
 	frontendPollingRun(t, vm, `ok(requests[3],{settings:first,persistenceWarning:"unconfirmed"});`)
 	frontendPollingRun(t, vm, `
@@ -101,11 +102,15 @@ fire(5000);
 renderSub2();hook=renderSub2();draft=hook.editor.sub2apiSettingsDraft;
 assert(!hook.settings.monitorEnabled&&hook.settings.excludedPlanTypes.join()==="plus","changed policy was ignored");
 assert(hook.dirty&&draft.baseUrl==="https://edited.synthetic.invalid"&&draft.groupIds.join()==="7","passive monitor update erased unsaved edits");
+hook.editor.loadSub2ApiOptions();hook.editor.saveSub2ApiSettings({preventDefault(){}});
+assert(!draft.adminApiKey&&hook.editor.sub2apiKeyNotice&&requests.length===3,"passive policy update authorized another destination");
+hook.editor.setSub2apiSettingsDraft(d=>({...d,adminApiKey:"`+rotatedScopedKey+`"}));hook=renderSub2();
 failStorage=true;
 hook.editor.saveSub2ApiSettings({preventDefault(){}});
 assert(requests.length===4&&requests[3].url==="/api/sub2api/monitor"&&requests[3].options.method==="POST","expected one explicit connection save");
 var sent=JSON.parse(requests[3].options.body).config;
 assert(sent.baseUrl===draft.baseUrl&&sent.groupIds.join()==="7"&&!("monitorEnabled" in sent)&&!("excludedPlanTypes" in sent),"save lost edits or overwrote monitor policy");
+assert(sent.adminApiKey==="`+rotatedScopedKey+`","save used the previous destination's key");
 ok(requests[3],updated);
 `)
 	frontendPollingRun(t, vm, `renderSub2();fire(5000);`)

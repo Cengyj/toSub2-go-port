@@ -53,6 +53,12 @@ func TestFrontendTrashReceiptChecksTransportAndConfirmedGroups(t *testing.T) {
 		status, count                     int
 	}{
 		{"http-error", "move", "['one']", `{moved:1,affectedIds:['one'],outcome:'completed'}`, "unknown", 503, 0},
+		{"maintenance", "move", "['one']", `{outcome:'not_accepted',code:'MAINTENANCE_ACTIVE',error:'维护中'}`, "not_accepted", 503, 0},
+		{"maintenance-unknown", "move", "['one']", `{outcome:'not_accepted',code:'MAINTENANCE_ACTIVE',uncertain:true}`, "unknown", 503, 0},
+		{"maintenance-positive", "move", "['one']", `{outcome:'not_accepted',moved:1,affectedIds:['one']}`, "unknown", 503, 0},
+		{"maintenance-ok", "move", "['one']", `{outcome:'not_accepted',ok:true}`, "unknown", 503, 0},
+		{"gate-timeout", "restore", "['a']", `{outcome:'failed',error:'等待回收站操作结束超时，本次请求尚未执行'}`, "failed", 503, 0},
+		{"failed-with-history", "restore", "['a']", `{outcome:'failed',affectedIds:['one']}`, "unknown", 409, 0},
 		{"error-on-success", "move", "['one']", `{moved:1,affectedIds:['one'],outcome:'completed',error:'failed'}`, "unknown", 200, 0},
 		{"null-ok", "move", "['one']", `{moved:1,affectedIds:['one'],outcome:'completed',ok:null}`, "unknown", 200, 0},
 		{"wrong-legacy-count", "move", "['one']", `{moved:1,deleted:0,affectedIds:['one'],outcome:'completed'}`, "unknown", 200, 0},
@@ -66,23 +72,32 @@ func TestFrontendTrashReceiptChecksTransportAndConfirmedGroups(t *testing.T) {
 		{"move-multiple-jobs", "move", "['one','old']", `{moved:1,affectedIds:['one','old','older'],outcome:'completed'}`, "completed", 200, 1},
 		{"restore-wrong-group", "restore", "['a']", `{restored:1,affectedIds:['two'],outcome:'completed'}`, "unknown", 200, 0},
 		{"restore-incomplete", "restore", "['a','b']", `{restored:1,affectedIds:['one','old'],outcome:'completed'}`, "unknown", 200, 0},
+		{"restore-partial", "restore", "['a','b']", `{restored:1,affectedIds:['one','old'],outcome:'partial'}`, "unknown", 409, 0},
+		{"restore-failed-with-count", "restore", "['a']", `{restored:1,affectedIds:['one','old'],outcome:'failed'}`, "unknown", 409, 0},
 		{"restore-duplicate", "restore", "['b']", `{restored:1,affectedIds:['two','two'],outcome:'completed'}`, "unknown", 200, 0},
 		{"restore-history", "restore", "['a']", `{restored:1,affectedIds:['old','one'],outcome:'completed'}`, "completed", 200, 1},
 		{"purge-foreign-member", "purge", "['a']", `{purged:1,affectedIds:['one','old','two'],outcome:'completed'}`, "unknown", 200, 0},
 		{"purge-missing-history", "purge", "['a']", `{purged:1,affectedIds:['one'],outcome:'completed'}`, "unknown", 200, 0},
 		{"purge-pending-completed", "purge", "['a']", `{purged:1,affectedIds:['one','old'],outcome:'completed',purgePending:true}`, "unknown", 200, 0},
 		{"purge-pending-all", "purge", "['a']", `{purged:1,affectedIds:['one','old'],outcome:'partial',purgePending:true}`, "unknown", 409, 0},
+		{"purge-partial-all", "purge", "['a']", `{purged:1,affectedIds:['one','old'],outcome:'partial'}`, "unknown", 409, 0},
+		{"purge-unknown-all", "purge", "['a']", `{purged:1,affectedIds:['one','old'],outcome:'unknown',uncertain:true}`, "unknown", 503, 0},
 		{"purge-pending-refused", "purge", "['a']", `{purged:0,affectedIds:[],outcome:'failed',purgePending:true}`, "unknown", 409, 0},
+		{"purge-no-progress", "purge", "['a']", `{purged:0,affectedIds:[],outcome:'partial'}`, "unknown", 409, 0},
 		{"purge-pending-move", "move", "['one']", `{moved:0,affectedIds:[],outcome:'partial',purgePending:true}`, "unknown", 409, 0},
 		{"purge-over-count", "purge", "['a']", `{purged:2,affectedIds:['one','old'],outcome:'partial'}`, "unknown", 409, 0},
 		{"purge-partial", "purge", "['a','b']", `{purged:1,affectedIds:['old','one'],outcome:'partial',purgePending:true}`, "partial", 409, 1},
+		{"purge-skipped-first", "purge", "['a','b']", `{purged:1,affectedIds:['two'],outcome:'partial',purgePending:true}`, "unknown", 409, 0},
+		{"purge-skipped-first-unknown", "purge", "['a','b']", `{purged:1,affectedIds:['two'],outcome:'unknown',uncertain:true,purgePending:true}`, "unknown", 503, 0},
+		{"purge-reverse", "purge", "['b','a']", `{purged:1,affectedIds:['two'],outcome:'partial',purgePending:true}`, "partial", 409, 1},
+		{"purge-reverse-unknown", "purge", "['b','a']", `{purged:1,affectedIds:['two'],outcome:'unknown',uncertain:true,purgePending:true}`, "unknown", 503, 1},
 		{"purge-unconfirmed", "purge", "['a','b']", `{purged:1,affectedIds:['old','one'],outcome:'unknown',purgePending:true,uncertain:true}`, "unknown", 503, 1},
 		{"purge-pending", "purge", "['a']", `{purged:0,affectedIds:[],outcome:'partial',purgePending:true}`, "partial", 409, 0},
 		{"purge-complete", "purge", "['a','b']", `{purged:2,affectedIds:['two','one','old'],outcome:'completed'}`, "completed", 200, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			vm := frontendInsightsVM(t, "hooks/accountTrash.js")
-			pending := tc.name == "purge-pending" || tc.name == "purge-partial" || tc.name == "purge-unconfirmed"
+			pending := tc.name == "purge-pending" || tc.action == "purge" && tc.count > 0 && tc.outcome != "completed"
 			if err := vm.Set("expected", map[string]any{"status": tc.status, "count": tc.count, "outcome": tc.outcome, "pending": pending}); err != nil {
 				t.Fatal(err)
 			}
@@ -94,6 +109,7 @@ hook.mutate(action,ids);requests[2].resolve({ok:expected.status===200,status:exp
 `)
 			frontendPollingRun(t, vm, `
 hook=renderTrash();const receipt=receipts[0];assert(receipt.outcome===expected.outcome&&receipt.count===expected.count,"receipt contradicted HTTP status or the confirmed group scope");
+assert(receipt.message.includes("未受理")===(expected.outcome==="not_accepted"),"contradictory receipt claimed no admission or maintenance refusal was hidden");
 assert((receipt.tone==="success")===(expected.outcome==="completed")&&(receipt.affectedIds.length>0)===(expected.count>0),"unverified identities used for optimistic removal or valid history hidden");
 if(reply.purgePending===true){
  assert(receipt.purgePending===expected.pending,"invalid receipt announced an irreversible change");
@@ -128,7 +144,7 @@ func TestFrontendTrashCheckedMoveCountsDirectoryRepresentatives(t *testing.T) {
 	}{
 		{"two groups with three histories", "", "completed", "first-representative,second", 200},
 		{"underreported groups", "moved:1,deleted:1", "unknown", "", 200},
-		{"one confirmed group", "outcome:'partial',moved:1,deleted:1,affectedIds:['first-old','first-representative']", "partial", "first-representative", 409},
+		{"partial group contradicts atomic move", "outcome:'partial',moved:1,deleted:1,affectedIds:['first-old','first-representative']", "unknown", "", 409},
 		{"partial with two representatives", "outcome:'partial',moved:1,deleted:1", "unknown", "", 409},
 		{"conflicting deleted alias", "deleted:1", "unknown", "", 200},
 		{"unconfirmed replacement", "outcome:'unknown',uncertain:true", "unknown", "", 503},

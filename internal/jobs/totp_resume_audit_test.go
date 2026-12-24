@@ -72,7 +72,7 @@ func TestTOTPResumeAuditRetryCannotContinueUnverifiedReset(t *testing.T) {
 			}
 			m.Start()
 			t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
-			waitForStatus(t, m, job.ID, StatusFailed)
+			waitForSettledStatus(t, m, job.ID, StatusFailed)
 			for _, id := range []string{job.ID, peer.ID} {
 				if _, err := m.QueueOperation(id, "reset-2fa", nil); !errors.Is(err, ErrTOTPRecoveryRequired) {
 					t.Fatal("second click unexpectedly admitted a fresh reset", err)

@@ -105,21 +105,28 @@ func (s *Server) readPoolHistoryPage(ctx context.Context, target, id string, pag
 	if id == "" {
 		// Use the existing version-checked inventory index before decoding a
 		// page. Skipping parent-owned rows must not scan all large receipts.
-		heads, err := s.replenish.RunHistoryActivityHeads(ctx, target, filter)
+		runs, err := s.replenish.RunHistorySnapshot(ctx, target, filter)
 		if err != nil {
 			return nil, 0, err
 		}
 		archive = s.readPoolHistoryArchive(ctx)
-		for _, head := range heads {
+		for _, head := range runs.Heads {
 			key := head.Target + "/" + head.OperationID
 			if owner, linked := owners[key]; linked {
 				cycle, match := cycles[owner], &matches[owner]
 				match.sawReceipt = true
 				// Neither an unexpected receipt after rejected admission nor
 				// a changed receipt can be hidden by an earlier archive.
-				if cycle.needsReceipt && cycle.settled && archive.includes("cycle", cycle.Target, cycle.ID, cycle.At) && s.archivedRun(ctx, archive, head) {
-					match.selected = false
-					continue
+				if cycle.needsReceipt && cycle.archived(archive) &&
+					archive.includes("run", head.Target, head.OperationID, head.At) {
+					confirmed, err := s.confirmedHistoryMaintenance(ctx, cycle, head, &runs)
+					if err != nil {
+						return nil, 0, err
+					}
+					if confirmed {
+						match.selected = false
+						continue
+					}
 				}
 				if !match.activity {
 					match.activity, err = s.historyHeadMatches(ctx, head, filter)
@@ -161,7 +168,7 @@ func (s *Server) readPoolHistoryPage(ctx context.Context, target, id string, pag
 			continue
 		}
 		cycle := cycles[n]
-		if !match.sawReceipt && !cycle.needsReceipt && cycle.settled && archive.includes("cycle", cycle.Target, cycle.ID, cycle.At) {
+		if !match.sawReceipt && !cycle.needsReceipt && cycle.archived(archive) {
 			continue
 		}
 		if !match.activity {
@@ -174,7 +181,7 @@ func (s *Server) readPoolHistoryPage(ctx context.Context, target, id string, pag
 			if err != nil {
 				return nil, 0, err
 			}
-			run, err := s.historyMaintenance(ctx, full)
+			run, _, err := s.historyMaintenance(ctx, full)
 			if err != nil {
 				return nil, 0, err
 			}
@@ -251,28 +258,58 @@ func (s *Server) projectPoolCycleHistory(ctx context.Context, cycle poolPipeline
 	if cycle.Phase == "resolved" {
 		detail["resolution"], detail["resolvedAt"] = cycle.Resolution, cycle.ResolvedAt
 	}
-	run, err := s.historyMaintenance(ctx, cycle)
+	run, confirmed, err := s.historyMaintenance(ctx, cycle)
 	if err != nil {
 		return nil, err
 	}
 	if run.OperationID != "" {
 		result["maintenanceRun"] = run
 	}
+	closedWaiting := cycle.closedWaiting()
+	if (cycle.Phase == "settled" || closedWaiting) && cycle.Maintenance.OperationID != "" && cycle.Maintenance.Code != "not_started" &&
+		(!confirmed || !matchesHistoryResult(cycle.Maintenance, run)) {
+		// Keep the original parent and all surviving evidence available,
+		// without turning a missing or changed child into confirmed work.
+		detail["state"], detail["needsReview"] = "attention", true
+	} else if closedWaiting {
+		detail["closedWaiting"] = true
+	}
 	return result, nil
 }
 
-func (s *Server) historyMaintenance(ctx context.Context, cycle poolPipelineCycle) (replenish.Run, error) {
+func (s *Server) historyMaintenance(ctx context.Context, cycle poolPipelineCycle) (replenish.Run, bool, error) {
 	if cycle.Maintenance.OperationID == "" {
-		return replenish.Run{}, nil
+		return replenish.Run{}, false, nil
 	}
-	run, err := s.replenish.InspectRunReceipt(ctx, cycle.Configuration.Target, cycle.Maintenance.OperationID)
+	var run replenish.Run
+	var confirmed bool
+	var err error
+	if cycle.Phase == "settled" || cycle.closedWaiting() {
+		run, confirmed, err = s.replenish.InspectArchiveReceipt(ctx, cycle.Configuration.Target, cycle.Maintenance.OperationID)
+	} else {
+		run, err = s.replenish.InspectRunReceipt(ctx, cycle.Configuration.Target, cycle.Maintenance.OperationID)
+	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return replenish.Run{}, err
+		return replenish.Run{}, false, err
 	}
 	if run.OperationID != "" && !ownsMaintenanceRun(cycle.Configuration, cycle.Maintenance, &run) {
-		return replenish.Run{}, errPoolPipelineStorage
+		return replenish.Run{}, false, errPoolPipelineStorage
 	}
-	return run, nil
+	return run, confirmed, nil
+}
+
+func matchesHistoryResult(prior poolPipelineMaintenance, run replenish.Run) bool {
+	state := poolMaintenanceProjection(run)
+	// Early schedulers derived due time from the side file at adoption.
+	// That pointer can now belong to another run. Keep the parent's recorded
+	// interval only for a missing value, never over a contradictory journal.
+	if run.IsScheduledMaintenance() && state.NextAt.IsZero() && !prior.NextAt.IsZero() {
+		interval := prior.NextAt.Sub(state.FinishedAt)
+		if interval >= time.Minute && interval <= 7*24*time.Hour && interval%time.Minute == 0 {
+			state.NextAt = prior.NextAt
+		}
+	}
+	return prior.preservesResult(state)
 }
 
 // Check the immutable binding stored by the parent. An adopted scheduled

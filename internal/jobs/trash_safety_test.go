@@ -796,7 +796,7 @@ func TestTrashExtraDirectoryOwnershipIsRecheckedAtRetentionCommit(t *testing.T) 
 			if owner == "other-trash" {
 				trashOne(t, m, newer.ID)
 			}
-			if err := m.retainPurgeDirectories(target, directories); !errors.Is(err, ErrTrashConflict) {
+			if err := m.retainPurgeDirectories(t.Context(), target, directories, nil); !errors.Is(err, ErrTrashConflict) {
 				t.Fatal("late ownership conflict was committed into the purge tombstone")
 			}
 			got, _ := m.GetTrash(entry.ID)

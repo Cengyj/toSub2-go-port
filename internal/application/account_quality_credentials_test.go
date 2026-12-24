@@ -251,6 +251,25 @@ func TestCredentialQualityGenerationAndMetadataFences(t *testing.T) {
 	if !record.Stale || record.HTML != "" || record.SVG != "" || record.AuthorizationRevision != revision || record.ErrorCode != "superseded" {
 		t.Fatal("old generation was displayed as a current drawing", record)
 	}
+	currentRevision := inventory.QueryRevision(replacement)
+	current, err := f.c.ManualProbeWithAuthorization(id, "", currentRevision)
+	if err != nil || current.State != "idle" || current.Stale || current.AuthorizationRevision != currentRevision ||
+		current.RequestID != "" || current.HTML != "" || current.SVG != "" || current.NextAllowedAt == nil || record.NextAllowedAt == nil || !current.NextAllowedAt.Equal(*record.NextAllowedAt) {
+		t.Fatalf("ordinary read blocked by a completed prior generation: state=%s stale=%t err=%v", current.State, current.Stale, err)
+	}
+	original, err := f.c.ManualProbeWithAuthorization(id, "generation-manual-01", revision)
+	if err != nil || !reflect.DeepEqual(original, record) {
+		t.Fatal("ordinary read replaced the original receipt", err)
+	}
+	if _, err := f.c.ManualProbeWithAuthorization(id, "generation-manual-01", currentRevision); !errors.Is(err, accountquality.ErrSuperseded) {
+		t.Fatal("original receipt was rebound to the new generation", err)
+	}
+	f.current.Store(nil)
+	unavailable, err := f.c.ManualProbeWithAuthorization(id, "", currentRevision)
+	f.current.Store(f.repo)
+	if !errors.Is(err, accountquality.ErrAccountsUnavailable) || !unavailable.Stale || unavailable.HTML != "" || unavailable.SVG != "" {
+		t.Fatal("unavailable inventory was mistaken for a new idle generation", err)
+	}
 	if _, err := f.c.StartManualProbeWithAuthorization(t.Context(), id, "generation-manual-02", modelprobe.PelicanTask, nil, revision); !errors.Is(err, accountquality.ErrSuperseded) {
 		t.Fatal("stale UI intent dispatched against a new credential", err)
 	}

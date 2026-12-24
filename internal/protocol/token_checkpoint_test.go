@@ -1,7 +1,9 @@
 package protocol
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"os"
@@ -14,6 +16,50 @@ func testIssuedGrant() SavedOAuthGrant {
 	claims, _ := json.Marshal(map[string]any{"email": "issued@example.test", "sid": "account-fixture"})
 	return SavedOAuthGrant{Version: 1, Email: "issued@example.test", AuthorizationMethod: "chatgpt", ClientID: DefaultCodexClientID, RedirectURI: DefaultCodexRedirectURI, ChatGPTBase: "https://chatgpt.com", AuthBase: "https://auth.openai.com", Tokens: TokenSet{AccessToken: "issued-access", RefreshToken: "issued-refresh", IDToken: "header." + base64.RawURLEncoding.EncodeToString(claims) + ".signature"}}
 }
+
+func TestIssuedGrantExportReceiptMatchesOnlyVerifiedWrite(t *testing.T) {
+	dir := t.TempDir()
+	path, out := filepath.Join(dir, "grant.json"), filepath.Join(dir, "export.json")
+	grant := testIssuedGrant()
+	if err := WriteSavedOAuthGrant(path, grant); err != nil {
+		t.Fatal(err)
+	}
+	var original []byte
+	result, err := FinalizeSavedOAuthGrant(t.Context(), grant, FlowOptions{Email: grant.Email, GrantPath: path, OutputPath: out, CommitExport: func() error {
+		data, err := os.ReadFile(out)
+		if err != nil {
+			return err
+		}
+		original = data
+		return os.WriteFile(out, append([]byte("\n"), data...), 0600)
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := os.ReadFile(out)
+	if err != nil || len(original) == 0 || bytes.Equal(original, current) {
+		t.Fatal("fixture did not change the already verified file", err)
+	}
+	digest := sha256.Sum256(original)
+	receipt := result.VerifiedExport()
+	if !receipt.Matches(path, out, digest) || receipt.Matches(path, out, sha256.Sum256(current)) ||
+		receipt.Matches(path+"-other", out, digest) || receipt.Matches(path, out+"-other", digest) {
+		t.Fatal("receipt did not identify the original operation, destination and exact bytes")
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var projection FlowResult
+	if err := json.Unmarshal(encoded, &projection); err != nil || projection.VerifiedExport() != nil || bytes.Contains(encoded, []byte(dir)) {
+		t.Fatal("writer evidence escaped the private result", err)
+	}
+	withoutOutput, err := FinalizeSavedOAuthGrant(t.Context(), grant, FlowOptions{Email: grant.Email})
+	if err != nil || withoutOutput.VerifiedExport() != nil {
+		t.Fatal("in-memory export acquired a writer receipt", err)
+	}
+}
+
 func TestIssuedGrantFinalizationIsLocalAndContainsNoLoginProgress(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "oauth-grant.json")

@@ -5,20 +5,25 @@ import (
 	"slices"
 	"time"
 
+	"tosub2-go-port/internal/inventory"
 	remote "tosub2-go-port/internal/inventoryremote"
 )
 
 // Both credential and account uploads use this exact final observation. No
 // source can maintain its own count, quota, advance or total-capacity budget.
 type deliveryCondition struct {
-	advance *advancePlan
-	quota   map[quotaReading]bool
-	checked bool
-	check   func(remote.Observation) error
+	advance  *advancePlan
+	quota    quotaBaseline
+	checked  bool
+	countGap bool
+	check    func(remote.Observation) error
+	rows     []remote.Record
+	at       time.Time
+	until    time.Time
 }
 
 func (s *Service) newDeliveryCondition(ctx context.Context, target string, p Policy, c Connection, r *Run, initial Summary) *deliveryCondition {
-	condition := &deliveryCondition{quota: initial.quotaReadings()}
+	condition := &deliveryCondition{quota: initial.quotaReadingsSince(r.quotaBeforeSend)}
 	condition.check = func(live remote.Observation) error {
 		if !live.Complete || !freshHealth(live.ObservedAt, time.Now()) {
 			return remote.ErrIncomplete
@@ -40,7 +45,8 @@ func (s *Service) newDeliveryCondition(ctx context.Context, target string, p Pol
 				return err
 			}
 		}
-		v := evaluate(p, live, time.Now(), true)
+		condition.at = time.Now().UTC()
+		v := evaluateUntil(p, live, condition.at, true, &condition.until)
 		var err error
 		condition.advance, err = s.evaluateAdvance(ctx, target, p, c, &v, evidence, time.Now())
 		slots := r.capacity(p, v)
@@ -67,8 +73,64 @@ func (s *Service) newDeliveryCondition(ctx context.Context, target string, p Pol
 		if slots.waitingForQuota(v, r.quotaBeforeSend) {
 			return errSameQuotaReading
 		}
-		condition.quota = v.quotaReadings()
+		condition.rows = v.Records
+		condition.countGap = slots.countGap > 0
+		condition.quota = v.quotaReadingsSince(r.quotaBeforeSend)
 		return nil
 	}
 	return condition
+}
+
+// A local guard or durable intent can outlive a temporary block, cached
+// probe or quota reading. Only at that boundary age the very same scoped
+// rows. No replacement listing, source, advance reservation or new attempt
+// can be admitted by this check.
+func (c *deliveryCondition) beforeSend(p Policy, r *Run, expiresAt time.Time) error {
+	rows := c.rows
+	c.rows = nil
+	now := time.Now().UTC()
+	if !expiresAt.IsZero() && !now.Before(expiresAt) {
+		return inventory.ErrConflict
+	}
+	if !c.checked {
+		return nil // Explicit selection has no policy demand preflight.
+	}
+	if now.Before(c.at) {
+		return conditionUnavailable("observation_stale")
+	}
+	if now.Before(c.until) {
+		return nil
+	}
+	prior := *r.Observation
+	prior.Records = rows
+	v := displaySummary(p, prior, now)
+	v.Records = nil
+	r.Observation = v
+	if !v.Complete {
+		return conditionUnavailable(v.Reason)
+	}
+	if v.CountComplete && v.policyCount() == prior.policyCount() {
+		v.Advance, v.AdvanceLow = prior.Advance, prior.AdvanceLow
+	}
+	if c.advance != nil {
+		if !v.AdvanceLow {
+			v.Reason = "advance_count_incomplete"
+			return conditionUnavailable(v.Reason)
+		}
+		v.Reason = prior.Reason
+		return nil
+	}
+	if prior.QuotaLow && v.QuotaLow {
+		return nil
+	}
+	if prior.CountLow && v.CountLow {
+		// A count deficit can already be covered by this round's hidden
+		// saves. Only an actual remaining slot can replace expired quota.
+		if !c.countGap {
+			return conditionUnavailable("count_satisfied_pending_visibility")
+		}
+		c.quota = nil
+		return nil
+	}
+	return conditionUnavailable(v.Reason)
 }

@@ -1,4 +1,5 @@
-import { codeText, consistentSelectedDeletion, hasPendingAccountTransfer, interruptedAccountTransfer, inventoryTime, isAccountWaitEnd, reasonText, runInProgress, validAccountWaitReceipt } from "./inventory.js";
+import { codeText, consistentSelectedDeletion, hasPendingAccountTransfer, inconsistentCleanupRow, interruptedAccountTransfer, inventoryTime, isAccountWaitEnd, reasonText, runInProgress, uncertainCleanupReceipt, validAccountWaitReceipt } from "./inventory.js";
+import { accountUploadStop, isAccountUploadStop, pendingReplenishmentReason, replenishmentEvidence } from "./replenishmentReceipt.js";
 import { pipelineOutcome } from "./poolPipeline.js";
 
 export const numberText = new Intl.NumberFormat("zh-CN", {maximumFractionDigits: 4});
@@ -34,6 +35,29 @@ export function advanceAmount(advance, field) {
 }
 
 export const cleanupActions = new Set(["cleanup", "cleanup-preview", "auto-cleanup", "delete-account"]);
+
+// Reconcile only counters for the original cleanup stage. Later CPA evidence
+// and pending work from earlier runs cannot change those historical counts.
+export function inconsistentCleanup(run) {
+  if (run.action === "delete-account" || run.action !== "auto-maintain" && !cleanupActions.has(run.action)) return false;
+  const {cleanupResults:rows = [],cleanupStage:stage} = run;
+  if (run.cleanupConflict || uncertainCleanupReceipt(run) || uncertainCleanupReceipt(stage) || !Array.isArray(rows)) return true;
+  let sent = 0, deleted = 0;
+  const seen = rows.length > 1 ? new Set() : null;
+  for (const row of rows) {
+    if (inconsistentCleanupRow(run,row)) return true;
+    if (row.outcome !== "deleted" && row.outcome !== "rejected" && row.outcome !== "unknown") continue;
+    if (run.action === "cleanup-preview" || row.outcome === "unknown" && (stage?.code ?? run.code) === "cleanup_complete") return true;
+    if (seen?.has(row.remoteId)) return true;
+    seen?.add(row.remoteId);
+    sent++;
+    if (row.outcome === "deleted") deleted++;
+  }
+  return run.cleaned !== undefined && run.cleaned !== deleted ||
+    run.cleanupDispatched !== undefined && run.cleanupDispatched !== sent ||
+    stage?.code !== "started" && (stage?.cleaned !== undefined && stage.cleaned !== deleted ||
+      stage?.dispatched !== undefined && stage.dispatched !== sent);
+}
 export const deficitReasons = new Set(["count_low", "quota_low", "count_and_quota_low", "advance_ready"]);
 export const observationValues = ["at","observedRecords","eligibleRecords","complete","countBasis","countComplete","quotaComplete","quotaAvailability","normal","abnormal","unknown","percent","reason","advanceLow"];
 
@@ -116,7 +140,36 @@ function limitedPreviewWithAccounts(run) {
   return run.action === "preview" && run.code === "inventory_limited" && Array.isArray(run.accountPlan) && run.accountPlan.length > 0;
 }
 
+export function replenishmentNotice(run) {
+  const evidence = replenishmentEvidence(run);
+  if (!evidence) return null;
+  const {blocked, conflict} = evidence;
+  if (conflict) return {label:"补号回执待核实", tone:"unknown", conflict:true,
+    detail:"补号回执不完整或存在冲突，请按原操作编号核对，勿重复上传。"};
+  const code = runReason(run);
+  const unconfirmed = pendingReplenishmentReason(run);
+  const other = run.accepted > 0 ? "已补充 " + amount(run.accepted,"条") : "";
+  const explanation = (blocked ? accountUploadStop(run,blocked).label : "") + (other ? (blocked ? "其他候选" : "") + other + "。" : "");
+  if (unconfirmed && (code === unconfirmed || code === "automatic_attention" || unconfirmed === "local_commit_pending")) {
+    const reason = reasonText(unconfirmed,run.target);
+    return {label:"补号结果待核实", tone:"unknown",
+      detail:"补号结果待核实。" + reason + (reason.endsWith("。") ? "" : "。") + explanation};
+  }
+  // A later target-wide failure keeps its own status. The individual
+  // account row still explains why its preparation did not lead to a send.
+  if (!blocked || !isAccountUploadStop(code) && !settledAdvanceCodes.has(code) &&
+      !["automatic_complete","automatic_attention","inventory_empty","inventory_limited","satisfied","remote_binding_confirmed",
+        "count_satisfied_quota_unsupported","count_satisfied_pending_visibility","saved_waiting_quota_reading","round_limit","total_limit","gap_rechecked"].includes(code)) return null;
+  const pending = run.pending > 0 || run.replenishStage?.pending > 0 || run.action === "auto-maintain" && run.cleanupStage?.pending > 0;
+  const note = settledAdvanceCodes.has(code) || ["round_limit","total_limit","saved_waiting_quota_reading","count_satisfied_pending_visibility","count_satisfied_quota_unsupported"].includes(code)
+    ? reasonText(code,run.target) : "";
+  return {label:pending ? "补号结果待核实" : other ? other + "，另有账号未上传" : "账号未上传", tone:"low",
+    detail:(pending ? "仍有结果待核实。" : "") + explanation + note};
+}
+
 export function stockShortfallText(run) {
+  const notice = replenishmentNotice(run);
+  if (notice) return notice.detail;
   if (run.code !== "inventory_empty" && run.code !== "inventory_limited") return "";
   const stock = run.stockShortfall;
   const partialPlan = limitedPreviewWithAccounts(run) ? "本次候选只能补足部分缺口。" : "";
@@ -133,8 +186,10 @@ export function stockShortfallText(run) {
 // to fill a missing cleanup-stage counter or to replace that stage's failure.
 export function maintenanceStage(run, cleanup) {
   const stage = (cleanup ? run.cleanupStage : run.replenishStage) || {};
-  return {...run, ...stage, action:cleanup ? "auto-cleanup" : "automatic", code:stage.code || "not_attempted",
-    planned:stage.planned, dispatched:stage.dispatched, accepted:stage.accepted, cleaned:stage.cleaned,
+  const conflict = cleanup && inconsistentCleanup(run);
+  return {...run, ...stage, action:cleanup ? "auto-cleanup" : "automatic", code:stage.code || "not_attempted", cleanupConflict:conflict,
+    replenishmentConflict:!cleanup && replenishmentNotice(run)?.conflict,
+    planned:stage.planned, dispatched:stage.dispatched, accepted:stage.accepted, cleaned:conflict ? undefined : stage.cleaned,
     cleanupDispatched:stage.dispatched, pending:stage.pending, remaining:stage.remaining,
     httpStatus:stage.httpStatus, inspectionCode:stage.inspectionCode};
 }
@@ -156,8 +211,10 @@ export function accountWaitWarning(run) {
 export function outcome(run) {
   if (run?.action === "pool-inspection") {
     const result = pipelineOutcome(run);
-    if (run.pipeline?.phase === "settled" && result.tone === "neutral" && run.maintenanceRun && ["low", "danger", "unknown"].includes(outcome(run.maintenanceRun).tone)) {
-      return {label:"本轮已结案，需关注", tone:"low"};
+    if (run.pipeline?.phase === "settled" && result.tone === "neutral" && run.maintenanceRun) {
+      const child = outcome(run.maintenanceRun);
+      if (child.detail) return {label:"本轮已结案，" + child.label, tone:child.tone};
+      if (["low", "danger", "unknown"].includes(child.tone)) return {label:"本轮已结案，需关注", tone:"low"};
     }
     return result;
   }
@@ -177,6 +234,7 @@ export function outcome(run) {
     const undatedDeletion = run.finishedAt === undefined;
     return {label:"所选远端账号已删除", tone:undatedDeletion ? "low" : "good", undatedDeletion};
   }
+  if (inconsistentCleanup(run)) return {label:"清理回执待核实", tone:"unknown"};
   const code = runReason(run);
   if (isAccountWaitEnd(code)) {
     return code === "account_wait_ended_review"
@@ -188,6 +246,8 @@ export function outcome(run) {
       ? {label:"账号回执已恢复，结果待核实", tone:"low"}
       : {label:"账号回执已恢复", tone:"neutral"};
   }
+  const notice = replenishmentNotice(run);
+  if (notice) return notice;
   if (code === "saved_waiting_quota_reading") return {label:"已保存，等待新额度读数", tone:"neutral"};
   if (code === "count_satisfied_pending_visibility") return {label:"已保存，等待列表更新", tone:"neutral"};
   if (code === "remote_binding_confirmed" && run.uploadReadback?.code === code) {

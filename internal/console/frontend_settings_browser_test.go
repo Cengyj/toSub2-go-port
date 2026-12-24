@@ -442,6 +442,12 @@ function layout(node){const rect=node.getBoundingClientRect();require(innerWidth
  await import("./src/main.jsx");await waitFor(()=>tab("Sub2API"),"sub2 tab missing");tab("Sub2API").click();
  await waitFor(()=>one(".sub2api-settings-dialog"),"Sub2API editor missing");
  require(!button("应用已保存配置"),"missing config offered unsaved process apply");
+ // A clean editor does not change the dirty flag. Browser history must
+ // still close that exact editor and leave no connection write behind.
+ location.hash="accounts";await waitFor(()=>one(".accounts-section:not([hidden]) .account-add-form")&&!one(".settings-tabs"),"history did not leave the clean editor");
+ location.hash="settings";await waitFor(()=>tab("配置概览")&&one('[aria-label="维护与排空"]'),"history reopened a stale editor");
+ const navigationWrites=await ledger();
+ require(!one(".sub2api-settings-dialog")&&!navigationWrites["PUT /api/integration-settings/sub2api"]&&!navigationWrites["POST /api/sub2api/monitor"],"history changed the Sub2API connection");
  tab("CPA").click();
  const cpaForm=await waitFor(()=>one(".cpa-settings"),"CPA editor missing");
  const weight=await waitFor(()=>one('input[name="cpa-weight"]:enabled'),"CPA read did not settle");
@@ -468,6 +474,7 @@ function layout(node){const rect=node.getBoundingClientRect();require(innerWidth
  require(!button("应用已保存配置"),"mail asked for a second application");
  await fetch("/fixture/mail-advance",{method:"POST"});save.click();
  await waitFor(()=>button("核对保存结果"),"cross-browser conflict missing");require(one(".settings-textarea").value.includes("later"),"conflict erased unsaved draft");
+ require(!button("使用服务端版本")&&save.disabled,"an unseen service version could be adopted or overwritten");
  button("核对保存结果").click();await waitFor(()=>document.body.textContent.includes("服务端当前配置与上次提交不同"),"conflict did not allow choosing a version");
  button("使用服务端版本").click();await waitFor(()=>one(".settings-textarea").value.includes("Other"),"server version not adopted");
  counts=await ledger();require(!counts["POST /api/mail-request-config"]&&counts["PUT /api/integration-settings/mail"]===3,"recovery performed another write");

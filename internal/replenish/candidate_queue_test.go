@@ -66,7 +66,7 @@ func TestCandidateQueueKeepsOrderAndSkippedReceipts(t *testing.T) {
 			before := slices.Clone(items)
 			attempted := map[string]bool{"tried": true}
 			var run Run
-			got := run.planCandidates("cpa", p, inventory.TargetStock{Activity: items}, listing, attempted)
+			got := run.planCandidates("cpa", p, inventory.TargetStock{Activity: items}, &uploadOwners{live: remote.NewCandidateIndex("cpa", listing.Records, 0)}, attempted)
 			if len(got) != len(expected) || !slices.Equal(skips, run.CandidateSkips) || !maps.Equal(attempted, seen) || !reflect.DeepEqual(before, items) {
 				t.Fatalf("refresh %t: queue changed input or receipts, selected %d, skips %v", refresh, len(got), run.CandidateSkips)
 			}

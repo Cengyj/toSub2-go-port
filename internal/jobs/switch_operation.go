@@ -6,9 +6,13 @@ import (
 	"time"
 )
 
-// SwitchOperation cancels the current current phone wait and waits for its
+// SwitchOperation cancels the current phone wait and waits for its
 // runner to release all resources before scheduling the requested suboperation.
 func (m *Manager) SwitchOperation(ctx context.Context, id, operation string, values map[string]any) (*Job, error) {
+	return m.switchOperation(ctx, id, operation, values, nil, nil)
+}
+
+func (m *Manager) switchOperation(ctx context.Context, id, operation string, values map[string]any, selected *Job, release func()) (*Job, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -24,6 +28,10 @@ func (m *Manager) SwitchOperation(ctx context.Context, id, operation string, val
 		return nil, err
 	}
 	j, ok := m.jobs[id]
+	if selected != nil && !j.matchesSelectedAction(selected) {
+		m.mu.Unlock()
+		return nil, ErrAccountActionChanged
+	}
 	if !ok {
 		m.mu.Unlock()
 		return nil, osErrNotFound(id)
@@ -53,7 +61,20 @@ func (m *Manager) SwitchOperation(ctx context.Context, id, operation string, val
 		m.mu.Unlock()
 		return nil, errors.New("job is busy outside a current phone step")
 	}
+	if !active && release == nil {
+		defer m.mu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return m.queueOperationLocked(id, operation, values)
+	}
+	// Keep the exact attempt while releasing the phone lease and waiting
+	// for the original runner. Either step can overlap removal or a new run.
+	original := Job{ID: id, Email: j.Email, CreatedAt: j.CreatedAt, LastOperationAt: j.LastOperationAt, Attempts: j.Attempts}
 	m.mu.Unlock()
+	if release != nil {
+		release()
+	}
 	if active {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -63,7 +84,7 @@ func (m *Manager) SwitchOperation(ctx context.Context, id, operation string, val
 		defer ticker.Stop()
 		for {
 			m.mu.Lock()
-			_, running := m.active[id]
+			running := m.active[id] == cancel
 			m.mu.Unlock()
 			if !running {
 				break
@@ -80,6 +101,9 @@ func (m *Manager) SwitchOperation(ctx context.Context, id, operation string, val
 	defer m.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if m.jobs[id] != j || !j.SameAccountAttempt(&original) || m.active[id] != nil {
+		return nil, ErrAccountActionChanged
 	}
 	return m.queueOperationLocked(id, operation, values)
 }

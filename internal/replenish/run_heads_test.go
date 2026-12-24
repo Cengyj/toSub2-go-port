@@ -259,7 +259,7 @@ func TestRunHistoryArchiveAndAccountPositionsTrackValidatedGroups(t *testing.T) 
 		case "missing":
 			bad.groups[0].positions = nil
 		case "cpa":
-			bad.groups[0].checkCPA = !bad.groups[0].checkCPA
+			bad.groups[0].checkInventory = !bad.groups[0].checkInventory
 		}
 		if bad.valid("sub2api") {
 			t.Fatal("unsealed evidence", field)

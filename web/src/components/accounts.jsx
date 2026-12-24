@@ -3,7 +3,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { UploadTargetPicker } from "./upload-target.jsx";
 import { cpaUploadEffect, sub2UploadEffect, uploadTargetLabel } from "../lib/uploadTarget.js";
 import { PlanBadge } from "./PlanBadge.jsx";
-import { unsupportedGrant } from "../lib/accountSubject.js";
+import { accountCommandHeaders, runningAccountHeaders, sameAccountRecord, unsupportedGrant } from "../lib/accountSubject.js";
 import { AccountExpiration } from "./account-expiration.jsx";
 import { AccountInsightSummary } from "./account-insights.jsx";
 import { AccountQualityStatus } from "./account-quality.jsx";
@@ -206,45 +206,64 @@ export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, 
   const [input, setInput] = useState(null);
   const [submission, setSubmission] = useState(null);
   const authority = useRef(null);
-  if (!authority.current || authority.current.token !== token || authority.current.jobId !== job.id
-    || authority.current.operationAt !== job.lastOperationAt || authority.current.stage !== job.status) {
-    authority.current = { token, jobId: job.id, operationAt: job.lastOperationAt, stage: job.status, pending: false, active: true };
+  if (!authority.current || authority.current.token !== token || !sameAccountRecord(authority.current, job)
+    || authority.current.accountRecordVersion !== job.accountRecordVersion
+    || authority.current.operationAt !== job.lastOperationAt || authority.current.stage !== job.status
+    || authority.current.promptVersion !== job.promptVersion) {
+    authority.current = { token, id: job.id, email: job.email, createdAt: job.createdAt, accountRecordVersion: job.accountRecordVersion,
+      operationAt: job.lastOperationAt, stage: job.status, promptVersion: job.promptVersion, pending: false, active: true };
   }
   const scope = authority.current;
-  const value = input?.scope === scope && input.status === job.status && input.operationAt === job.lastOperationAt ? input.value : "";
-  const setValue = value => setInput({ scope, status: job.status, operationAt: job.lastOperationAt, value });
-  const submitting = submission === scope;
+  // Progress can invalidate a new command without changing the waiting prompt.
+  if (!scope.command || scope.command.version !== job.accountVersion) scope.command = { version: job.accountVersion };
+  const command = scope.command;
+  // A queued restart changes the target of a stop, independently of a draft.
+  if (!scope.stop || scope.stop.version !== job.restartVersion) scope.stop = { version: job.restartVersion, pending: false };
+  const stop = scope.stop;
   const isCurrent = () => authority.current === scope && scope.active;
+  const isCurrentCommand = () => isCurrent() && scope.command === command;
+  const isCurrentStop = () => isCurrent() && scope.stop === stop;
+  const hasSubmission = () => scope.pending || scope.stop.pending;
+  const value = input?.scope === scope && input.status === job.status && input.operationAt === job.lastOperationAt ? input.value : "";
+  const setValue = value => { if (isCurrent()) setInput({ scope, status: job.status, operationAt: job.lastOperationAt, value }); };
+  const submitting = submission === scope || submission === stop;
   useEffect(() => {
     scope.active = true;
     return () => { scope.active = false; };
   }, [scope]);
-  function beginSubmission() {
-    if (!isCurrent() || scope.pending || accountActionsBusy || !stateVerified || isStateVerified && !isStateVerified()) return false;
-    scope.pending = true;
-    setSubmission(scope);
+  function beginSubmission(owner = scope) {
+    if (!isCurrent() || hasSubmission() || accountActionsBusy || !stateVerified || isStateVerified && !isStateVerified()) return false;
+    owner.pending = true;
+    setSubmission(owner);
     return true;
   }
-  function finishSubmission() {
-    scope.pending = false;
-    if (isCurrent()) setSubmission(null);
+  function finishSubmission(owner = scope) {
+    owner.pending = false;
+    if (isCurrent()) setSubmission(current => current === owner ? null : current);
+  }
+  function showInputReceipt(receipt) {
+    if (isCurrent()) onError(receipt?.outcome === "accepted" && receipt.job === null
+      ? "原任务已受理，账号记录或操作已变化，请刷新核对，不要重复提交。" : "");
   }
   const today = new Date().toDateString();
   const added = useActivityTime(job.createdAt, today);
   const operated = useActivityTime(job.lastOperationAt || job.createdAt, today);
   const presentation = describeJob(job);
-  const { secret: totpSetupSecret, error: totpSetupError, retry: retryTotpSetupRead } = useTotpSetupSecret({
+  const { secret: totpSetupSecret, error: totpSetupError, retry: retryTotpSetupRead, isCurrent: isCurrentTotpRead } = useTotpSetupSecret({
     token, jobId: job.id, status: job.status, lastOperationAt: job.lastOperationAt, terminal: presentation.terminal || !presentation.totp.acceptsInput,
+    email: job.email, createdAt: job.createdAt, accountRecordVersion: job.accountRecordVersion, accountVersion: job.accountVersion,
   });
 
   async function sendInput(action, submittedValue = value) {
     if (!beginSubmission()) return;
     try {
-      await apiFetch(token, `/api/jobs/${job.id}/input`, {
+      const receipt = await apiFetch(token, `/api/jobs/${job.id}/input`, {
         method: "POST",
+        headers: runningAccountHeaders(job, "input"),
         body: JSON.stringify({ action, value: submittedValue, expectation: { operationAt: job.lastOperationAt, stage: job.status } }),
       });
-      if (isCurrent()) { setValue(""); onError(""); }
+      if (isCurrent()) setInput(current => current === input ? null : current);
+      showInputReceipt(receipt);
     } catch (requestError) {
       if (isCurrent()) onError(requestError.message);
     } finally {
@@ -253,23 +272,24 @@ export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, 
   }
 
   async function cancel() {
-    if (!beginSubmission()) return;
+    if (!isCurrentStop() || !beginSubmission(stop)) return;
     try {
-      await apiFetch(token, `/api/jobs/${job.id}/cancel`, { method: "POST" });
+      await apiFetch(token, `/api/jobs/${job.id}/cancel`, { method: "POST", headers: runningAccountHeaders(job, "cancel") });
     } catch (requestError) {
-      if (isCurrent()) onError(requestError.message);
+      if (isCurrentStop()) onError(requestError.message);
     } finally {
-      finishSubmission();
+      finishSubmission(stop);
     }
   }
 
   async function retry() {
-    if (unsupported) return;
-    if (onAuthorize) { if (isCurrent() && !scope.pending && !accountActionsBusy) onAuthorize("retry"); return; }
+    if (unsupported || !isCurrentCommand()) return;
+    if (onAuthorize) { if (!hasSubmission() && !accountActionsBusy) onAuthorize("retry"); return; }
     if (!beginSubmission()) return;
     try {
       await apiFetch(token, `/api/jobs/${job.id}/retry`, {
         method: "POST",
+        headers: accountCommandHeaders(job),
         body: JSON.stringify(accountProxyOptions || {}),
       });
       if (isCurrent()) onError("");
@@ -281,12 +301,13 @@ export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, 
   }
 
   async function regenerate() {
-    if (unsupported) return;
-    if (onAuthorize) { if (isCurrent() && !scope.pending && !accountActionsBusy) onAuthorize("regenerate"); return; }
+    if (unsupported || !isCurrentCommand()) return;
+    if (onAuthorize) { if (!hasSubmission() && !accountActionsBusy) onAuthorize("regenerate"); return; }
     if (!beginSubmission()) return;
     try {
       await apiFetch(token, `/api/jobs/${job.id}/regenerate`, {
         method: "POST",
+        headers: accountCommandHeaders(job),
         body: JSON.stringify(accountProxyOptions || {}),
       });
       if (isCurrent()) onError("");
@@ -298,12 +319,13 @@ export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, 
   }
 
   async function addPassword() {
-    if (!beginSubmission()) return;
+    if (!isCurrentCommand() || !beginSubmission()) return;
     try {
       if (!await confirm("确定为该账号生成并添加随机强密码吗？成功后会自动更新账号原始信息。") || !isCurrent()) return;
-      if (isStateVerified && !isStateVerified()) throw new Error("账号状态待核实，本次操作未提交。请重新读取后再确认。");
+      if (!isCurrentCommand() || isStateVerified && !isStateVerified()) throw new Error("账号状态待核实，本次操作未提交。请重新读取后再确认。");
       await apiFetch(token, `/api/jobs/${job.id}/add-password`, {
         method: "POST",
+        headers: accountCommandHeaders(job),
         body: JSON.stringify(accountProxyOptions || {}),
       });
       if (isCurrent()) onError("");
@@ -315,22 +337,24 @@ export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, 
   }
 
   async function copyTotpSecret() {
+    if (!totpSetupSecret || !isCurrent() || !isCurrentTotpRead()) return;
     try {
-      await navigator.clipboard.writeText(totpSetupSecret || "");
-      onError("");
+      await navigator.clipboard.writeText(totpSetupSecret);
+      if (isCurrent() && isCurrentTotpRead()) onError("");
     } catch {
-      onError("无法自动复制，请手动选择 2FA 密钥");
+      if (isCurrent() && isCurrentTotpRead()) onError("无法自动复制，请手动选择 2FA 密钥");
     }
   }
 
   async function requestSmsNumber() {
     if (!smsProvider.ready || !beginSubmission()) return;
     try {
-      await apiFetch(token, `/api/jobs/${job.id}/sms-number`, {
+      const receipt = await apiFetch(token, `/api/jobs/${job.id}/sms-number`, {
         method: "POST",
+        headers: runningAccountHeaders(job, "sms-number"),
         body: JSON.stringify({ providerId: smsProvider.id, config: smsProvider.config }),
       });
-      if (isCurrent()) onError("");
+      showInputReceipt(receipt);
     } catch (requestError) {
       if (isCurrent()) onError(requestError.message);
     } finally {
@@ -393,7 +417,7 @@ export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, 
         {presentation.historyNotices.length > 0 && <details className="job-history-notices"><summary>历史提醒 <span>{presentation.historyNotices.length}</span></summary>{presentation.historyNotices.map((notice) => <JobNotice key={notice.key} notice={notice} />)}</details>}
         {!terminal && job.status === "totp_setup_otp" && totpSetupError && <div className="totp-read-error" role="status">
           <span>2FA 密钥暂未读取：{totpSetupError}</span>
-          <button type="button" className="text-action" onClick={retryTotpSetupRead}><RefreshCw size={12} aria-hidden="true" />重新读取密钥</button>
+          {retryTotpSetupRead && <button type="button" className="text-action" onClick={retryTotpSetupRead}><RefreshCw size={12} aria-hidden="true" />重新读取密钥</button>}
         </div>}
         {!terminal && job.status === "totp_setup_otp" && totpSetupSecret && (
           <div className="totp-setup-secret">

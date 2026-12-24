@@ -113,11 +113,12 @@ func TestFrontendAccountPollingAcceptsActualCompactHTTPProjection(t *testing.T) 
 		t.Fatal(err)
 	}
 	frontendPollingRun(t, vm, accountPollingScopeFixture)
-	frontendPollingRun(t, vm, `const data=JSON.parse(actualSnapshot);assert(data.selectionMode==="compact"&&Object.keys(data.selection[0]).length===23,"server did not produce the reviewed compact contract");ok(requests[0],data);`)
+	frontendPollingRun(t, vm, `const data=JSON.parse(actualSnapshot);assert(data.selectionMode==="compact"&&Object.keys(data.selection[0]).length===24,"server did not produce the reviewed compact contract");ok(requests[0],data);`)
 	frontendPollingRun(t, vm, `
 assert(presented.connected&&!presented.error&&presented.jobs[0].id==="compact-empty-email"&&presented.selection[0].email==="","actual compact HTTP projection was rejected or changed identity");
 assert(presented.selection[0].canCompleteTotp===false&&typeof presented.selection[0].lastOperationAt==="string","actual compact index omitted a command generation or explicit safety capability");
 assert(presented.selection[0].loginMode===presented.jobs[0].loginMode,"actual compact index lost the public login mode used for authorization choices");
+assert(presented.selection[0].accountVersion&&presented.selection[0].accountVersion===presented.jobs[0].accountVersion,"actual compact index did not bind observations to the current row");
 unmount();
 `)
 }
@@ -140,6 +141,9 @@ var inconsistent=[
  {...complete,jobs:[compactRow("outside"),rows[1]]},
  {...complete,jobs:[rows[1],rows[0]]},
  {...complete,jobs:[rows[2],rows[1]]},
+ {...complete,jobs:[{...rows[0],accountVersion:"new"},rows[1]]},
+ {...complete,selection:[rows[0],rows[1],{...rows[2],accountVersion:null}]},
+ {...complete,selection:[rows[0],rows[1],{...rows[2],accountVersion:"partial"}]},
  {...complete,pagination:undefined},
  ...[{page:3},{totalPages:1},{totalPages:3},{total:2},{totalAll:2},{page:2}].map(patch=>({...complete,pagination:{...complete.pagination,...patch}})),
  ...[...compactStrings,"attempt",...compactBooleans].map(key=>({...complete,jobs:complete.jobs.map((row,index)=>index?row:{...row,[key]:compactBooleans.includes(key)?!row[key]:key==="attempt"?row[key]+1:row[key]+"-different"})})),

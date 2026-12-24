@@ -2,23 +2,26 @@ import React from "react";
 import { ChevronDown, FileText } from "lucide-react";
 import { canReviewAccountWait, codeText, cpaCleanupModeText, createReceiptTimeText, interruptedAccountTransfer, reasonText, remoteState, runInProgress, sourceScopes, timeText } from "../../lib/inventory.js";
 import {
-  accountWaitWarning, advanceAmount, amount, cleanupActions, cleanupPreview, comparison, countMetric, deficitReasons, maintenanceStage, numberText,
-  observationBreakdown, observationValues, observedValue, outcome, quotaLabel, replenishPreview, reviewProgressText, reviewSettingText, runDate, runReason, scopeText, stockShortfallText
+  accountWaitWarning, advanceAmount, amount, cleanupActions, cleanupPreview, comparison, countMetric, deficitReasons, inconsistentCleanup, maintenanceStage, numberText,
+  observationBreakdown, observationValues, observedValue, outcome, quotaLabel, replenishPreview, replenishmentNotice, reviewProgressText, reviewSettingText, runDate, runReason, scopeText, stockShortfallText
 } from "../../lib/inventoryRunPresentation.js";
 import { CleanupResults, CopyButton, UploadResults } from "./common.jsx";
 import { CandidatePlan } from "./candidatePlan.jsx";
 import { AccountSourceAttempts } from "./accountAttempts.jsx";
 import { fields, sourcePreferences } from "../../lib/inventoryPolicy.js";
-import { pipelineCapabilityText, pipelineChildOutcome, pipelinePhaseLabels, pipelineReasonText, pipelineRepairMetrics } from "../../lib/poolPipeline.js";
+import { closedPipelineWaiting, closedWaitingNote, pipelineCapabilityText, pipelineChildOutcome, pipelinePhaseLabels, pipelineReasonText, pipelineRepairMetrics } from "../../lib/poolPipeline.js";
 import "./runExpanded.css";
+
+const cleanupConflictNote = "本轮清理回执不完整或存在冲突，请按原操作编号核对远端记录，勿重复删除。";
 
 function ExecutionFacts({run, cleanup, manual}) {
   const healthPending = runReason(run) === "cpa_saved_health_pending";
+  const conflict = !cleanup && replenishmentNotice(run)?.conflict;
   const pendingLabel = healthPending ? "待核实凭证健康" : "待核实操作";
   const counts = [
     [manual ? "选中凭证" : "计划", run.planned],
-    ...(cleanup ? [["清理已派发", run.cleanupDispatched], ["已清理", run.cleaned]]
-      : [["实际派发", run.dispatched], ["确认保存", run.accepted]]),
+    ...(cleanup ? [["清理已派发", run.cleanupDispatched], ["已清理", inconsistentCleanup(run) ? undefined : run.cleaned]]
+      : [["实际派发", conflict ? undefined : run.dispatched], ["确认保存", conflict ? undefined : run.accepted]]),
     [pendingLabel, run.pending], ["未执行", run.remaining]
   ];
   return <div>
@@ -115,7 +118,7 @@ function MaintenanceStages({run, running}) {
       const status = outcome(stage);
       const idle = stage.code === "automatic_disabled" || stage.code === "not_attempted";
       const reasonCode = runReason(stage);
-      const reason = stage.code === "not_attempted"
+      const reason = stage.cleanupConflict ? cleanupConflictNote : stage.code === "not_attempted"
         ? running ? "本阶段尚未执行。" : "本阶段未执行，请查看本轮其他阶段的结果。"
         : runInProgress(stage) ? "本阶段正在运行，结果将自动更新。"
         : reasonCode === "cpa_saved_health_pending" && stage.dispatched === 0 ? "CPA 已确认保存这些凭证，当前健康仍待核实，本轮未派发。"
@@ -338,6 +341,7 @@ function RunDiagnostics({run, running, cleanup}) {
 
 function PipelineRepair({pipeline, index}) {
   const {configuration, children} = pipeline;
+  const closed = closedPipelineWaiting(pipeline);
   return <section className="rf-stage rf-pipeline-repair" aria-label="自动重登阶段">
     <div className="rf-section-heading"><h3>{index}. 账号重登与上传</h3><span>{configuration.autoReloginEnabled ? "当时已开启" : "当时已关闭"}</span></div>
     <p className="rf-stage-reason">{pipelineCapabilityText(pipeline.repairCapability)}</p>
@@ -350,13 +354,13 @@ function PipelineRepair({pipeline, index}) {
       <div className="rf-pipeline-children" role="region" aria-label="重登子任务结案记录" tabIndex={0}>
         <table><thead><tr><th scope="col">原任务</th><th scope="col">任务状态</th><th scope="col">持久化</th><th scope="col">结果</th></tr></thead>
           <tbody>{children.map(child => {
-            const result = pipelineChildOutcome(child);
+            const result = pipelineChildOutcome(child,closed);
             const purpose = child.purpose === "repair401" ? "401 修复重登" : child.purpose === "replenish-account" ? "补号前账号准备" : "用途待核实";
             return <tr key={child.childId} data-child-id={child.childId} data-job-id={child.jobId}>
               <td data-label="原任务"><span>{purpose}</span><DiagnosticId value={child.jobId} label="复制账号任务编号"/><small>子任务 <code>{child.childId}</code></small></td>
               <td data-label="任务状态"><span className="rf-stage-status" data-tone={result.tone}>{result.label}</span></td>
-              <td data-label="持久化">{child.persistenceConfirmed ? "已确认" : "待核实"}</td>
-              <td data-label="结果">{child.code ? <><span>{pipelineReasonText(child.code)}</span><code>{codeText(child.code)}</code></> : "未记录最终结果码"}</td>
+              <td data-label="持久化">{result.unstarted ? "—" : child.persistenceConfirmed ? "已确认" : "待核实"}</td>
+              <td data-label="结果">{result.unstarted ? "未派发" : child.code ? <><span>{pipelineReasonText(child.code)}</span><code>{codeText(child.code)}</code></> : "未记录最终结果码"}</td>
             </tr>;
           })}</tbody>
         </table>
@@ -368,14 +372,15 @@ function PipelineRepair({pipeline, index}) {
 function PipelineMaintenance({run, id, headingId, clockText, index, repairFirst}) {
   const {pipeline, maintenanceRun} = run;
   const repairPending = pipeline.children.some(child => !child.settled || !child.persistenceConfirmed || child.needsReview);
+  const skipped = closedPipelineWaiting(pipeline) && !maintenanceRun && (!pipeline.maintenanceOperationId || pipeline.maintenanceCode === "not_started");
   return <section className="rf-stage rf-pipeline-maintenance" aria-label="清理与补充阶段">
-    <div className="rf-section-heading"><h3>{index}. 清理与补充</h3><span>{maintenanceRun ? outcome(maintenanceRun).label : pipeline.maintenanceOperationId ? "原回执尚未取得" : "尚未派发维护"}</span></div>
+    <div className="rf-section-heading"><h3>{index}. 清理与补充</h3><span>{maintenanceRun ? outcome(maintenanceRun).label : skipped ? "本轮未执行" : pipeline.maintenanceOperationId ? "原回执尚未取得" : "尚未派发维护"}</span></div>
     {repairFirst && <p className="rf-stage-note">{pipeline.configuration.repairBeforeCleanup
       ? "本轮先处理重登。自动删除前须复查仍为同一 401。是否删除及保留原因请查看逐条清理结果。"
       : "当时设置为重登优先。"}补号前重新检查号池，重登结案本身不代表数量或额度已恢复。</p>}
     {pipeline.maintenanceOperationId && <p className="rf-stage-note">原维护操作 <code>{pipeline.maintenanceOperationId}</code> <CopyButton value={pipeline.maintenanceOperationId}/></p>}
     {maintenanceRun ? <RunExpandedBody run={maintenanceRun} id={id + "-maintenance"} headingId={headingId} clockText={clockText}/>
-      : <p className="rf-stage-note">{repairFirst && repairPending
+      : <p className="rf-stage-note">{skipped ? "本轮等待已结束，不会补跑清理与补充。" : repairFirst && repairPending
         ? "重登子任务仍未完整结案，尚未取得本阶段回执。"
         : pipeline.maintenanceCode ? pipelineReasonText(pipeline.maintenanceCode) : "尚未取得本阶段的执行结果。"}</p>}
   </section>;
@@ -388,13 +393,16 @@ function PipelineExpandedBody({run, id, headingId, clockText}) {
   const current = outcome(run);
   const review = pipeline.needsReview || pipeline.children.some(child => child.needsReview);
   const resolved = pipeline.phase === "resolved" || pipeline.resolvedAt || pipeline.resolution === "finish-waiting";
+  const closed = closedPipelineWaiting(pipeline);
   const repairFirst = configuration.repairBeforeCleanup === true || configuration.reloginFirst;
   const phases = repairFirst ? ["repair", "maintain"] : ["maintain", "repair"];
   return <div className="rf-body rf-pipeline-body" id={id} role="region" aria-labelledby={headingId} data-operation-id={run.operationId}>
-    <div className="rf-detail-intro"><strong>{current.label}</strong><span>{pipelinePhaseLabels[pipeline.phase] || "阶段待核实"}</span>
-      {run.code && <span>{pipelineReasonText(run.code)}</span>}</div>
+    <div className="rf-detail-intro"><strong>{current.label}</strong>
+      {!closed && <span>{pipelinePhaseLabels[pipeline.phase] || "阶段待核实"}</span>}
+      {!closed && run.code && <span>{pipelineReasonText(run.code)}</span>}</div>
     {!Object.hasOwn(pipelinePhaseLabels, pipeline.phase) && <p className="rf-stage-note">未识别的阶段 <code>{codeText(pipeline.phase)}</code>，请核对本轮原记录。</p>}
-    {resolved ? <p className="rf-pending-count" role="status">已明确结束本轮等待，原操作结果仍待核实。这不代表重登、上传或删除成功，也不会重新发送原请求。</p>
+    {closed ? <p className="rf-stage-note" role="status">{closedWaitingNote}</p>
+      : resolved ? <p className="rf-pending-count" role="status">已明确结束本轮等待，原操作结果仍待核实。这不代表重登、上传或删除成功，也不会重新发送原请求。</p>
       : review && <p className="rf-pending-count" role="status">本轮仍有执行或持久化结果待核实。读取历史不会重发重登、上传或删除请求。</p>}
     <dl className="rf-exec-facts" aria-label="本轮时间">
       <div><dt>开始</dt><dd><DiagnosticTime value={run.at}/></dd></div>
@@ -458,7 +466,7 @@ export const RunExpandedBody = React.memo(function RunExpandedBody({run, id, hea
       {preview && <strong className="rf-plan-amount">{preview.title}</strong>}
       <span className="rf-reason">
         {run.action === "delete-account" && run.remoteId && <>远端账号 <bdi>#{run.remoteId}</bdi> · </>}
-        {accountWaitWarning(run) || (interruptedAccountTransfer(run) ? "账号上传的本地交接未完成。请按原操作编号核对上传回执，勿重复发送。" :
+        {accountWaitWarning(run) || (inconsistentCleanup(run) ? cleanupConflictNote : interruptedAccountTransfer(run) ? "账号上传的本地交接未完成。请按原操作编号核对上传回执，勿重复发送。" :
           running ? run.code === "waiting_account" ? reasonText(run.code,run.target) : run.reviewProgress ? reviewProgressText(run.reviewProgress) : "本轮正在运行，结果将自动更新。" : stockShortfallText(run) || reasonText(reason, run.target))}
       </span>
       {undatedDeletion && <span className="rf-pending-count">旧回执缺少完成时间。请按原操作编号核对远端账号，勿重复删除。</span>}
@@ -472,7 +480,7 @@ export const RunExpandedBody = React.memo(function RunExpandedBody({run, id, hea
     {onReviewWaiting && canReviewAccountWait(run,allowLegacyWait) && <button type="button" className="secondary-button" onClick={() => onReviewWaiting(run)}>核对本轮补号等待</button>}
     {run.uploadReadback && <section className="rf-upload-section" aria-label="上传结果核对">
       <h3>上传结果核对</h3>
-      <p>创建请求已发出，原响应未确认。{run.uploadReadback.code === "remote_binding_confirmed" ? "本轮只读核对已确认保存。"
+      <p>创建请求已发出，原响应未确认。{run.uploadReadback.code === "remote_binding_confirmed" && !replenishmentNotice(run)?.conflict ? "本轮只读核对已确认保存。"
         : running ? "正在核对原操作。" : "本轮已结束，该条结果仍待核实。"}</p>
       <p>原上传操作 <code>{run.uploadReadback.operationId}</code> · 材料代际 {run.uploadReadback.generation}
         {run.uploadReadback.remoteId && <> · 远端记录 <bdi>{run.uploadReadback.remoteId}</bdi></>}</p>

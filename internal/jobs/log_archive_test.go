@@ -37,7 +37,7 @@ func TestLegacyResetLogoutPageKeepsArchiveButDoesNotInventEvidence(t *testing.T)
 		t.Fatal(err)
 	}
 	names, err := os.ReadDir(dir)
-	if err != nil || len(names) != 1 {
+	if err != nil || len(names) != 2 || names[1].Name() != logOwnerName {
 		t.Fatal("unexpected archive contents", err)
 	}
 	rec, err := readLogRecord(t.Context(), dir, names[0].Name())

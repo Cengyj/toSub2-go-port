@@ -14,7 +14,7 @@ func TestFrontendManualUploadChoosesDestinationBeforeSending(t *testing.T) {
 				frontendPollingRun(t, vm, `cpaState().reload();respondCPA(0,{...cpaReady,priority:-3,weight:0});`)
 				frontendPollingRun(t, vm, `
 find(render(),"AppShell").props.onNavigate("accounts");
-const jobs=["first","second"].map(id=>({id,email:id+"@example.invalid",status:"completed",createdAt:"2026-12-18T10:00:00.123456789Z",lastOperationAt:"2026-12-19T10:00:00.123456789Z",canDownload:true,authorizationMethod:"chatgpt"}));
+const jobs=["first","second"].map(id=>({id,accountVersion:"v-"+id,email:id+"@example.invalid",status:"completed",createdAt:"2026-12-18T10:00:00.123456789Z",lastOperationAt:"2026-12-19T10:00:00.123456789Z",canDownload:true,authorizationMethod:"chatgpt"}));
 appState.setJobs(entry==="batch"?jobs.slice(0,1):jobs);appState.setJobSelectionIndex(jobs);appState.setSelectedJobIds(new Set(jobs.map(job=>job.id)));
 const open=entry==="row"?find(render(),"JobRow").props.onUpload:findMatching(render(),node=>node.type==="button"&&node.props["aria-label"]==="选择上传目标").props.onClick;
 open();open();
@@ -31,7 +31,8 @@ const submit=dialog.props.onSubmit;submit();submit();
 assert(requests.length===2&&requests[1].url==="/api/"+destination+"/upload","confirmation sent a duplicate or wrong-destination request");
 const body=JSON.parse(requests[1].options.body);
 assert(JSON.stringify(body.ids)===JSON.stringify(entry==="row"?["first"]:["first","second"]),"selection changes retargeted the open upload");
-assert(destination!=="cpa"||Object.keys(body).join() === "ids,accounts"&&body.accounts.every((entry,i)=>entry.id===body.ids[i]&&Object.keys(entry).sort().join()==="canDownload,createdAt,email,id,lastOperationAt"),"CPA upload received another provider's credentials or an unbound selection");
+assert(body.accounts.every(entry=>entry.accountVersion==="v-"+entry.id),"upload omitted the reviewed operation version");
+assert(destination!=="cpa"||Object.keys(body).join() === "ids,accounts"&&body.accounts.every((entry,i)=>entry.id===body.ids[i]&&Object.keys(entry).sort().join()==="accountVersion,canDownload,createdAt,email,id,lastOperationAt"),"CPA upload received another provider's credentials or an unbound selection");
 assert(destination!=="sub2api"||body.config.groupIds.join()==="7,19","Sub2API upload lost the saved group IDs");
 assert(!find(render(),"ManualUploadDialog"),"submitted dialog remained actionable");
 respondCPA(1,{ok:true,outcome:"completed",result:{created:destination==="cpa"?0:body.ids.length,updated:0,success:body.ids.length},results:body.ids.map(id=>({id,outcome:"succeeded"}))});
@@ -74,7 +75,7 @@ assert(requests.length===2&&JSON.parse(requests[1].options.body).ids.join()===cu
 }
 
 func TestFrontendManualUploadRechecksPendingAccount(t *testing.T) {
-	for _, change := range []string{"missing", "recovery", "unavailable", "unsupported"} {
+	for _, change := range []string{"missing", "recovery", "unavailable", "unsupported", "replaced-version"} {
 		t.Run(change, func(t *testing.T) {
 			vm := frontendAppCommandVM(t)
 			vm.Set("accountChange", change)
@@ -82,10 +83,10 @@ func TestFrontendManualUploadRechecksPendingAccount(t *testing.T) {
 			frontendPollingRun(t, vm, `cpaState().reload();respondCPA(0,cpaReady);`)
 			frontendPollingRun(t, vm, `
 find(render(),"AppShell").props.onNavigate("accounts");
-const job={id:"first",email:"first@example.invalid",status:"completed",createdAt:"2026-12-18T10:00:00.123456789Z",lastOperationAt:"2026-12-19T10:00:00.123456789Z",canDownload:true,authorizationMethod:"chatgpt"};
+const job={id:"first",accountVersion:"first-version",email:"first@example.invalid",status:"completed",createdAt:"2026-12-18T10:00:00.123456789Z",lastOperationAt:"2026-12-19T10:00:00.123456789Z",canDownload:true,authorizationMethod:"chatgpt"};
 appState.setJobs([job]);appState.setJobSelectionIndex([job]);appState.setUploadTarget("cpa");
 find(render(),"JobRow").props.onUpload();
-const changed=accountChange==="missing"?[]:[{...job,...(accountChange==="recovery"?{totpRecoveryPending:true}:accountChange==="unavailable"?{canDownload:false}:{authorizationMethod:"unsupported"})}];
+const changed=accountChange==="missing"?[]:[{...job,...(accountChange==="replaced-version"?{accountVersion:"second-version"}:accountChange==="recovery"?{totpRecoveryPending:true}:accountChange==="unavailable"?{canDownload:false}:{authorizationMethod:"unsupported"})}];
 appState.setJobs(changed);appState.setJobSelectionIndex(changed);
 const dialog=find(render(),"ManualUploadDialog");assert(dialog.props.problem,"pending account change left confirmation enabled");
 dialog.props.onSubmit();assert(requests.length===1,"confirmation bypassed current account safety checks");
@@ -120,7 +121,7 @@ func TestFrontendManualUploadCPARequiresKnownConfiguration(t *testing.T) {
 			vm.Set("configurationState", state)
 			frontendPollingRun(t, vm, frontendCPASetup)
 			frontendPollingRun(t, vm, `
-if(configurationState!=="unread") { cpaState().reload(); if(configurationState!=="loading") respondCPA(0,configurationState==="unconfigured"?{...cpaReady,configured:false,hasApiKey:false,baseUrl:""}:cpaReady); }
+if(configurationState!=="unread") { cpaState().reload(); if(configurationState!=="loading") respondCPA(0,configurationState==="unconfigured"?{...cpaReady,revision:0,configured:false,hasApiKey:false,baseUrl:""}:cpaReady); }
 `)
 			frontendPollingRun(t, vm, `
 if(configurationState==="failed-read") {cpaState().reload();requests[1].reject(new Error("synthetic read failure"));}

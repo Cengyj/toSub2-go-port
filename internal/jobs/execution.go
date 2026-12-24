@@ -16,6 +16,7 @@ type executionAttempt struct {
 	cancel          context.CancelFunc
 	credentialEdits map[string]any
 	finalizing      bool
+	replenishBefore *replenishMaterial
 }
 
 func (a *executionAttempt) canceled() bool {
@@ -250,6 +251,13 @@ func (m *Manager) run(ctx context.Context, cancel context.CancelFunc, job *Job) 
 	now := time.Now().UTC()
 	job.UpdatedAt = now
 	job.FinishedAt = &now
+	// A v3 repair may spend the entire cooldown in the queue, in login or
+	// waiting for the upload check. Keep the admission timestamp in
+	// LastOperationAt and commit the cooldown with the runner's outcome.
+	if isAutomaticRepair(job) && job.Automation.Purpose == AutomaticPurposeRepair401 &&
+		(job.AutoRepairLastAttemptAt == nil || now.After(*job.AutoRepairLastAttemptAt)) {
+		job.AutoRepairLastAttemptAt = &now
+	}
 	restartAfterCleanup = m.restart[job.ID] && !errors.Is(err, ErrRunnerPanic) && credentialEditErr == nil && !m.closing && m.rootCtx.Err() == nil
 	// An automatic child's outcome must become independently durable before
 	// a credential edit replaces this Job with a new manual operation. Delay
@@ -344,9 +352,10 @@ func (m *Manager) run(ctx context.Context, cancel context.CancelFunc, job *Job) 
 		job.Prompt = job.OperationError
 	}
 	if isAutomaticRepair(job) && !m.deleting[emailKey(job.Email)] && (job.OperationStatus == "canceled" || job.OperationStatus == "interrupted") {
-		if isSub2RepairChild(job) {
+		if isSub2RepairChild(job) || isCPAAutomaticRepair(job) {
 			// Cancellation during the worker's policy guard can prevent the
 			// runner (including its normal upload finalizer) from starting.
+			// A pending upload was skipped. An in-flight upload stays unknown.
 			interruptReloginUpload(job, "自动重登已中断，未确认的上传不会自动重试")
 		}
 		clearAutoRepairTargets(job)
@@ -408,6 +417,7 @@ func (m *Manager) finishExecutionAttempt(id string, restartAfterCleanup bool, re
 	if job == nil {
 		return
 	}
+	job.restartRevision = 0
 	delete(m.emailUse, emailKey(job.Email))
 	if err := m.archiveChildOutcomeLocked(job, rejectedRevision); err != nil {
 		if restartAfterCleanup {

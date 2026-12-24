@@ -30,6 +30,7 @@ type AccountQueryLease struct {
 	proxyOverride      bool
 	releaseAccountLock func() error
 	accountLockMu      sync.Mutex
+	committed          bool // guarded by manager.mu, terminal subscription commit
 }
 
 // ReserveAccountQuery holds the same host-wide account lock as login and
@@ -152,11 +153,11 @@ func (l *AccountQueryLease) validLocked() bool {
 	currentProxy, currentHasProxy := current.Input["proxyUrl"]
 	proxy, validProxy := currentProxy.(string)
 	proxyMatches := currentHasProxy == l.proxyOverride && (!currentHasProxy || validProxy && proxy == l.proxyURL)
-	return exists && !m.closing && m.rootCtx.Err() == nil && l.ctx.Err() == nil &&
+	return !l.committed && !m.closing && m.rootCtx.Err() == nil && l.ctx.Err() == nil &&
 		m.accountQueries[l.key] == l && !m.deleting[l.key] && !m.importing[l.key] &&
 		current.Email == l.job.Email && current.CreatedAt.Equal(l.job.CreatedAt) &&
 		current.Attempts == l.job.Attempts && current.AuthorizationMethod == l.job.AuthorizationMethod &&
-		current.LastOperationAt.Equal(l.job.LastOperationAt) && current.UpdatedAt.Equal(l.job.UpdatedAt) &&
+		current.LastOperationAt.Equal(l.job.LastOperationAt) && current.queryUpdatedAt().Equal(l.job.queryUpdatedAt()) &&
 		current.ProxyConfigured == l.job.ProxyConfigured && current.ResultSaved == l.job.ResultSaved && proxyMatches
 }
 

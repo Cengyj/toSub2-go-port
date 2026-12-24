@@ -142,7 +142,7 @@ func (idx *runIndex) checksum(target string) [sha256.Size]byte {
 		} else {
 			chunk = append(chunk, 0)
 		}
-		if g.checkCPA {
+		if g.checkInventory {
 			chunk = append(chunk, 1)
 		} else {
 			chunk = append(chunk, 0)

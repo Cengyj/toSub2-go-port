@@ -85,6 +85,7 @@ type Item struct {
 	Compatible                []string        `json:"compatible"`
 	ScopedReferences          bool            `json:"scopedReferences"`
 	UseTargetSettings         bool            `json:"useTargetSettings"`
+	OperationEvents           uint32          `json:"-"` // List projection only, never an admission revision.
 	OperationID               string          `json:"operationId,omitempty"`
 	Target                    string          `json:"target,omitempty"`
 	Instance                  string          `json:"instance,omitempty"`

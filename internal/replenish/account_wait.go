@@ -95,6 +95,33 @@ func (s *Service) indexedAccountRuns(ctx context.Context) ([]Run, error) {
 	return runs, nil
 }
 
+// A finished child can be idle in the directory while its parent still
+// owns the grant. Only an open, unsent preparation holds this reservation.
+// A resumed parent may already have entered "started" before dispatch.
+func (s *Service) excludeWaitingAccounts(ctx context.Context, current *Run, excluded map[string]bool) error {
+	runs, err := s.indexedAccountRuns(ctx)
+	if err != nil {
+		return err
+	}
+	for i := range runs {
+		r := &runs[i]
+		if !r.FinishedAt.IsZero() || r.Target == current.Target && r.OperationID == current.OperationID {
+			continue
+		}
+		if r.Code == "started" && len(r.AccountAttempts) == 0 {
+			continue // index published before the first preparation
+		}
+		last, err := r.lastAccountCheckpoint()
+		if err != nil {
+			return err
+		}
+		if last.Delivery.beforeDispatch() {
+			excluded[last.JobID] = true
+		}
+	}
+	return nil
+}
+
 // ContinuePendingManual is called by the one console scheduler, including
 // when future automatic work is disabled. It never creates a new operation ID.
 func (s *Service) ContinuePendingManual(ctx context.Context) error {

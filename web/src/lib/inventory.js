@@ -300,10 +300,37 @@ export function inventoryTime(value) {
   return time === "0001-01-01T00:00:00.000000000" ? "" : time;
 }
 
+// These are flags on the receipt itself. A legitimate partial result can
+// still contain individual failed or pending rows with precise outcomes.
+export function uncertainCleanupReceipt(run) {
+  return run?.uncertain === true || run?.outcome === "unknown" || run?.outcome === "not_accepted" ||
+    run?.ok === false || run?.success === false;
+}
+
+// Selection evidence (including an earlier 401) is never a deletion receipt.
+// Old rows can omit the operation reference. A supplied reference must match
+// unless CPA explicitly skipped work because of a previous deletion.
+export function inconsistentCleanupRow(run, row) {
+  if (!row || typeof row.remoteId !== "string" || !row.remoteId) return true;
+  if (uncertainCleanupReceipt(run) || uncertainCleanupReceipt(run.cleanupStage)) return true;
+  if (run.action === "delete-account") return !consistentSelectedDeletion(run);
+  if (row.outcome !== "deleted" && row.code !== "delete_confirmed" && row.code !== "absence_confirmed") return false;
+  if (run.target === "cpa" && row.outcome === "not_sent" && row.code === "delete_confirmed" &&
+      row.operationId && row.operationId !== run.operationId) return false;
+  if (run.action === "cleanup-preview" || row.outcome !== "deleted" ||
+      row.operationId !== undefined && row.operationId !== run.operationId ||
+      row.verificationCode !== undefined && row.verificationCode !== row.code) return true;
+  if (run.target === "cpa" && row.code === "absence_confirmed") return false;
+  if (row.code !== "delete_confirmed" || row.httpStatus !== undefined && row.httpStatus !== 0 && row.httpStatus !== 200) return true;
+  if (run.target === "cpa") return false;
+  return run.target !== "sub2api" || !validSub2AccountId(row.remoteId) ||
+    row.repairDecision === "local_absence" && (!row.operationId || row.upstreamStatus !== 401 || !inventoryTime(row.observedAt));
+}
+
 // History must stand on its own evidence. A pending request additionally
 // pins the account and the observation to the original selection.
 export function consistentSelectedDeletion(run, expected) {
-  if (run.target !== "sub2api" || !validSub2AccountId(run.remoteId) || expected && run.remoteId !== expected.remoteId) return false;
+  if (uncertainCleanupReceipt(run) || run.target !== "sub2api" || !validSub2AccountId(run.remoteId) || expected && run.remoteId !== expected.remoteId) return false;
   const observed = inventoryTime(expected ? expected.observedAt : run.selectedAt ?? run.cleanupResults?.[0]?.observedAt);
   const matchesTime = value => value === undefined || Boolean(observed && inventoryTime(value) === observed);
   if (!matchesTime(run.selectedAt)) return false;
@@ -485,6 +512,7 @@ export const validManualAccountWait = run => canReviewAccountWait(run);
 export const runInProgress = run => run?.action === "pool-inspection" ? pipelineInProgress(run) : run?.code === "started" || run?.code === "running" || run?.code === "waiting_account";
 
 export function runFinished(run) {
+  if (run?.action === "delete-account" && !consistentSelectedDeletion(run)) return false;
   if (isAccountWaitEnd(run?.code)) return validAccountWaitReceipt(run);
   if (hasPendingAccountTransfer(run)) return false;
   // An interrupted selected deletion is terminal when its local operation
@@ -636,7 +664,7 @@ export async function inventoryRequest(token, path, { method = "GET", body, sign
 
 function requestError(status, write, receipt) {
   const code = codeText(receipt?.code || receipt?.error?.code);
-  const notAccepted = receipt?.outcome === "not_accepted";
+  const notAccepted = receipt?.outcome === "not_accepted" && receipt?.uncertain !== true;
   const uncertain = write && !notAccepted && (receipt?.uncertain === true || receipt?.outcome === "unknown" ||
     !status || status < 400 || status >= 500 || status === 408);
   const messages = {401: "控制台授权已过期，请重新连接。", 403: "控制台拒绝了此请求，请核对访问权限。", 404: "暂未找到这条记录。", 413: "本批材料超过大小或条数上限。", 422: "提交内容未通过校验。"};

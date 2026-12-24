@@ -16,17 +16,19 @@ func (s *Server) accountQualityModelsAPI(w http.ResponseWriter, r *http.Request)
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	ids, valid := qualityRequestIDs([]string{query.Get("id")})
 	revision := query.Get("authorizationRevision")
-	if err != nil || len(query) < 1 || len(query) > 2 || len(query["id"]) != 1 || !valid || len(ids) != 1 || len(query["authorizationRevision"]) > 1 || !qualityAuthorizationRevisionValid(query.Get("id"), revision) {
+	version := query.Get("accountVersion")
+	if err != nil || len(query["id"]) != 1 || !valid || len(ids) != 1 || !qualityAuthorizationRevisionValid(query.Get("id"), revision) ||
+		query.Has("accountVersion") && !validObservationAccountVersion(query.Get("id"), version) {
 		writeError(w, http.StatusBadRequest, "请选择一个模型目录来源账号")
 		return
 	}
-	for key := range query {
-		if key != "id" && key != "authorizationRevision" {
+	for key, values := range query {
+		if len(values) != 1 || values[0] == "" || key != "id" && key != "authorizationRevision" && key != "accountVersion" {
 			writeError(w, http.StatusBadRequest, "模型目录查询字段无效")
 			return
 		}
 	}
-	catalog, err := s.quality.AccountModelsWithAuthorization(r.Context(), ids[0], revision)
+	catalog, err := s.quality.AccountModelsForSelection(r.Context(), ids[0], version, revision)
 	if err == nil {
 		writeJSON(w, http.StatusOK, catalog)
 		return

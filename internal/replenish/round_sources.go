@@ -14,6 +14,7 @@ import (
 type roundObservation struct {
 	summary  Summary
 	stock    inventory.TargetStock
+	owners   *uploadOwners
 	limit    int // slots available at this observation
 	reviewed bool
 }
@@ -168,19 +169,27 @@ func (s *Service) checkCooldown(r *Run, p Policy, items []inventory.Item) string
 	return "cooldown"
 }
 
-func (r *Run) credentialCandidates(p Policy, view *roundObservation, attempted map[string]bool) []inventory.QueueEntry {
-	candidates := r.planCandidates(r.Target, p, view.stock, view.summary, attempted)
+func (s *Service) credentialCandidates(ctx context.Context, r *Run, p Policy, c Connection, view *roundObservation, attempted map[string]bool) ([]inventory.QueueEntry, error) {
+	owners, err := s.accountOwners(ctx, r, c, view)
+	if err != nil {
+		return nil, err
+	}
+	candidates := r.planCandidates(r.Target, p, view.stock, owners, attempted)
 	if r.LocalCandidates == nil {
 		count := len(candidates)
 		r.LocalCandidates = &count
 	}
-	return candidates
+	return candidates, nil
 }
 
 func (s *Service) previewSources(ctx context.Context, r *Run, p Policy, c Connection, view *roundObservation, attempted map[string]bool) string {
 	var candidates []inventory.QueueEntry
 	if s.repo.Available() {
-		candidates = r.credentialCandidates(p, view, attempted)
+		var err error
+		candidates, err = s.credentialCandidates(ctx, r, p, c, view, attempted)
+		if err != nil {
+			return code(err)
+		}
 	} else {
 		r.LocalCandidates = new(int)
 	}
@@ -193,7 +202,7 @@ func (s *Service) previewSources(ctx context.Context, r *Run, p Policy, c Connec
 		}
 		switch source {
 		case "account":
-			rows, err := s.planAccounts(ctx, r, p, c)
+			rows, err := s.planAccounts(ctx, r, p, c, view)
 			if err != nil {
 				return code(err)
 			}
@@ -220,7 +229,10 @@ func (s *Service) previewSources(ctx context.Context, r *Run, p Policy, c Connec
 }
 
 func (s *Service) tryCredentialSource(ctx context.Context, r *Run, p Policy, c Connection, view *roundObservation, attempted map[string]bool) string {
-	candidates := r.credentialCandidates(p, view, attempted)
+	candidates, err := s.credentialCandidates(ctx, r, p, c, view, attempted)
+	if err != nil {
+		return code(err)
+	}
 	if len(candidates) == 0 {
 		return ""
 	}
@@ -232,7 +244,10 @@ func (s *Service) tryCredentialSource(ctx context.Context, r *Run, p Policy, c C
 		if reason := s.confirmBeforeDelivery(ctx, r, p, c, view); reason != "" {
 			return reason
 		}
-		candidates = r.credentialCandidates(p, view, attempted)
+		candidates, err = s.credentialCandidates(ctx, r, p, c, view, attempted)
+		if err != nil {
+			return code(err)
+		}
 	}
 	// A refused local candidate does not spend the slot or repeat its
 	// pre-upload review. Each actual send retains a final admission check.

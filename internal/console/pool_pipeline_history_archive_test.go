@@ -403,9 +403,20 @@ func TestPoolHistoryArchiveNeverHidesPendingRunOnSameKey(t *testing.T) {
 		}
 		// A positive pending count can refer exclusively to older holds.
 		confirmed := run
-		confirmed.Pending, confirmed.Code = 33, "automatic_attention"
+		confirmed.Pending = 33
 		writeSafetyDocument(t, path, confirmed)
 		assertArchivePage(t, s, pool, 0)
+		assertArchivePage(t, s, inventory, 0)
+		assertArchivePage(t, s, summary, 0)
+		// The same older holds with a different final code still settle
+		// this run, but conflict with an existing parent's original result.
+		confirmed.Code = "automatic_attention"
+		writeSafetyDocument(t, path, confirmed)
+		if nested {
+			assertArchivePage(t, s, pool, 1, id)
+		} else {
+			assertArchivePage(t, s, pool, 0)
+		}
 		assertArchivePage(t, s, inventory, 0)
 		assertArchivePage(t, s, summary, 0)
 	}

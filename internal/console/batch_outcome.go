@@ -97,6 +97,8 @@ type batchSubmissionResult struct {
 
 func batchSubmissionMessage(err error) string {
 	switch {
+	case errors.Is(err, jobs.ErrAccountActionChanged):
+		return jobs.ErrAccountActionChanged.Error()
 	case errors.Is(err, jobs.ErrAdmissionUncertain):
 		return "本地保存结果待核实；当前进程未启动新操作，重启也不会自动执行旧排队，请先核实记录，避免重复提交"
 	case errors.Is(err, jobs.ErrTOTPRecoveryPending), errors.Is(err, jobs.ErrTOTPRecoveryRequired):

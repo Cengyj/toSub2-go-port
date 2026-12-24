@@ -16,6 +16,7 @@ import (
 	"os"
 
 	"tosub2-go-port/internal/credentials"
+	"tosub2-go-port/internal/protocol"
 	"tosub2-go-port/internal/resetlog"
 	"tosub2-go-port/internal/store"
 )
@@ -32,6 +33,8 @@ const (
 )
 
 type Job struct {
+	restartRevision       uint64
+	promptRevision        uint64
 	passwordCleanup       bool
 	totpSetupCleanup      bool
 	recoveryCleanup       *privateResultCleanup
@@ -72,16 +75,19 @@ type Job struct {
 	SubscriptionPlanStale      bool                        `json:"subscriptionPlanStale,omitempty"`
 	subscriptionPlanDigest     string
 	subscriptionPlanAccountID  string
-	LoginMode                  string `json:"loginMode,omitempty"`
-	AuthorizationMethod        string `json:"authorizationMethod,omitempty"`
-	unsupportedOutput          bool   // previous export remains blocked until an independent grant is saved
-	OAuthResultID              string `json:"-"`
-	MailAPIURL                 string `json:"-"`
-	MailStatus                 string `json:"mailStatus,omitempty"`
-	MailAPIError               string `json:"mailApiError,omitempty"`
-	CurrentPhone               string `json:"currentPhone,omitempty"`
-	PhoneError                 string `json:"phoneError,omitempty"`
-	PhoneRetryRequired         bool   `json:"phoneRetryRequired,omitempty"`
+	replenishExportBinding     string
+	displayUpdate              *displayUpdate
+	logArchiveOrigin           *time.Time // immutable creation time at archive binding, even for legacy zero times
+	LoginMode                  string     `json:"loginMode,omitempty"`
+	AuthorizationMethod        string     `json:"authorizationMethod,omitempty"`
+	unsupportedOutput          bool       // previous export remains blocked until an independent grant is saved
+	OAuthResultID              string     `json:"-"`
+	MailAPIURL                 string     `json:"-"`
+	MailStatus                 string     `json:"mailStatus,omitempty"`
+	MailAPIError               string     `json:"mailApiError,omitempty"`
+	CurrentPhone               string     `json:"currentPhone,omitempty"`
+	PhoneError                 string     `json:"phoneError,omitempty"`
+	PhoneRetryRequired         bool       `json:"phoneRetryRequired,omitempty"`
 	// TOTP setup material is process-local. It must never be written to the
 	// ordinary job metadata file; an authorized one-time operation may expose
 	// it through a dedicated flow if the UI needs to display it.
@@ -174,6 +180,7 @@ type Manager struct {
 	jobs                   map[string]*Job
 	accountScratch         map[string]*Job // empty between account reads, guarded by mu
 	trash                  map[string]*TrashEntry
+	trashArchives          map[string]logArchiveSnapshot
 	trashPauseHook         func(context.Context, []*Job) error
 	trashPurgeHook         func(context.Context, *TrashEntry) error
 	authorizationSyncCheck func(context.Context, string, map[string]any) error
@@ -471,6 +478,7 @@ func (m *Manager) updateLocked(id string, values map[string]any) (result *Job, e
 	}
 	if op, ok := values["operation"].(string); ok && strings.TrimSpace(op) != "" {
 		j.Automation, j.AutomationResultSaved, j.automaticReceiptFinal = AutomationRef{}, false, false
+		j.replenishExportBinding = ""
 		j.Operation = strings.TrimSpace(op)
 		j.ResetTOTP = resetOperation(j.Operation)
 		initializeTOTPWorkflow(j, values)
@@ -668,8 +676,43 @@ func (m *Manager) ClearAutoRepair(id string, success bool) bool {
 func (m *Manager) UpdateSMS(id, providerID, providerName, number, status, smsError string, serviceLabel ...string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	j, ok := m.jobs[id]
-	if !ok {
+	return m.updateSMSLocked(m.jobs[id], providerID, providerName, number, status, smsError, serviceLabel...)
+}
+
+// UpdateSMSForPrompt never publishes an asynchronous provider response to a
+// later prompt, even when the same worker asks for the same kind of input.
+func (m *Manager) UpdateSMSForPrompt(selected *Job, providerID, providerName, number, status, smsError string, serviceLabel ...string) bool {
+	if selected == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	j := m.jobs[selected.ID]
+	if !j.SameAccountPrompt(selected) || m.active[selected.ID].canceled() {
+		return false
+	}
+	return m.updateSMSLocked(j, providerID, providerName, number, status, smsError, serviceLabel...)
+}
+
+// UpdateSMSForAttempt publishes order bookkeeping even after the original
+// prompt closes, but never on the next attempt. A release preserves the
+// current number (nil) under the same lock as the ownership check.
+func (m *Manager) UpdateSMSForAttempt(owner AccountAttempt, providerID, providerName string, number *string, status, smsError string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	j := m.jobs[owner.ID]
+	if !owner.Matches(j) {
+		return false
+	}
+	current := j.CurrentPhone
+	if number != nil {
+		current = *number
+	}
+	return m.updateSMSLocked(j, providerID, providerName, current, status, smsError)
+}
+
+func (m *Manager) updateSMSLocked(j *Job, providerID, providerName, number, status, smsError string, serviceLabel ...string) bool {
+	if j == nil {
 		return false
 	}
 	if j.SMSProviderID != providerID || status == "idle" {
@@ -692,6 +735,10 @@ func (m *Manager) UpdateSMS(id, providerID, providerName, number, status, smsErr
 func (m *Manager) UpdateResult(id string, saved bool, prompt string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.updateResultLocked(id, saved, prompt, nil)
+}
+
+func (m *Manager) updateResultLocked(id string, saved bool, prompt string, receipt *protocol.ExportReceipt) {
 	if j, ok := m.jobs[id]; ok {
 		m.cancelAccountQueryLocked(j.Email)
 		j.ResultSaved = saved
@@ -699,6 +746,9 @@ func (m *Manager) UpdateResult(id string, saved bool, prompt string) {
 			j.unsupportedOutput = false
 		}
 		if j.Automation.ChildID != "" {
+			if j.Automation.Purpose == AutomaticPurposeReplenishAccount {
+				m.bindReplenishExportLocked(j, saved, receipt)
+			}
 			j.AutomationResultSaved = saved
 		}
 		if j.Operation == "relogin" && j.UploadAfterRelogin && j.ReloginUploadStatus == "pending" {
@@ -809,13 +859,34 @@ func (m *Manager) Cancel(id string) bool {
 func (m *Manager) CancelWithError(id string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.cancelLocked(id)
+}
+
+// A canceled or returning runner still owns its resources, but a second
+// stop cannot act on it. An edit can request a restart during this window.
+// That intent remains cancelable until finishExecutionAttempt consumes it.
+func (m *Manager) canStopAttemptLocked(id string, attempt *executionAttempt) bool {
+	return attempt != nil && (m.restart[id] || !attempt.finalizing && !attempt.canceled())
+}
+
+func (m *Manager) signalStopLocked(id string) {
+	delete(m.restart, id)
+	delete(m.inputPreparing, id)
+	if attempt := m.active[id]; attempt != nil && !attempt.canceled() {
+		attempt.cancel()
+	}
+}
+
+func (m *Manager) cancelLocked(id string) (bool, error) {
 	if job := m.jobs[id]; job != nil && m.deleting[emailKey(job.Email)] {
 		return false, errors.New("account is being deleted or restored")
 	}
-	delete(m.restart, id)
-	delete(m.inputPreparing, id)
-	if cancel, ok := m.active[id]; ok {
-		cancel.cancel()
+	attempt := m.active[id]
+	if attempt != nil && !m.canStopAttemptLocked(id, attempt) {
+		return false, nil
+	}
+	m.signalStopLocked(id)
+	if attempt != nil {
 		return true, nil
 	}
 	if job, ok := m.jobs[id]; ok && job.Status == StatusQueued {
@@ -842,7 +913,7 @@ func (m *Manager) CancelWithError(id string) (bool, error) {
 	}
 	// A previous stop may have removed the queue entry but failed to save.
 	// Allow explicit confirmation after disk repair without re-admitting work.
-	if job, ok := m.jobs[id]; ok && job.OperationStatus == "canceled" {
+	if job, ok := m.jobs[id]; ok && job.OperationStatus == "canceled" && m.lastPersistError != nil {
 		m.persistLocked()
 		if m.lastPersistError != nil {
 			return false, ErrCancellationPersistence
@@ -860,18 +931,37 @@ func (m *Manager) CancelAll() int {
 func (m *Manager) CancelAllWithError() (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, job := range m.jobs {
-		if m.deleting[emailKey(job.Email)] && (m.active[job.ID] != nil || containsPending(m.pending, job.ID)) {
-			return 0, errors.New("account is being deleted or restored")
+	ids, err := m.cancelAllLocked(m.stoppableIDsLocked())
+	return len(ids), err
+}
+
+func (m *Manager) stoppableIDsLocked() []string {
+	ids := make([]string, 0, len(m.active)+len(m.pending))
+	for id, attempt := range m.active {
+		if m.canStopAttemptLocked(id, attempt) {
+			ids = append(ids, id)
 		}
 	}
-	count := 0
-	for id, cancel := range m.active {
-		delete(m.restart, id)
-		delete(m.inputPreparing, id)
-		cancel.cancel()
-		_ = id
-		count++
+	for _, job := range m.pending {
+		ids = append(ids, job.ID)
+	}
+	return ids
+}
+
+// Use exactly the IDs confirmed under mu, including the entire pending
+// queue. The same list decides the count and which orders may be released.
+func (m *Manager) cancelAllLocked(ids []string) ([]string, error) {
+	if len(ids) == 0 && m.lastPersistError == nil {
+		return nil, nil
+	}
+	for _, id := range ids {
+		job := m.jobs[id]
+		if job == nil || m.deleting[emailKey(job.Email)] {
+			return nil, errors.New("account is being deleted or restored")
+		}
+	}
+	for _, id := range ids {
+		m.signalStopLocked(id)
 	}
 	now := time.Now().UTC()
 	events := make([]JobEvent, 0, len(m.pending))
@@ -888,17 +978,16 @@ func (m *Manager) CancelAllWithError() (int, error) {
 		job.UpdatedAt = now
 		job.FinishedAt = &now
 		events = append(events, m.applyEventLocked(JobEvent{JobID: job.ID, Status: job.Status, Stage: "cancel", Prompt: job.Prompt, At: now}))
-		count++
 	}
 	m.pending = nil
 	m.persistLocked()
 	if m.lastPersistError != nil {
-		return count, ErrCancellationPersistence
+		return ids, ErrCancellationPersistence
 	}
 	for _, event := range events {
 		m.publishEventLocked(event)
 	}
-	return count, nil
+	return ids, nil
 }
 
 // Delete removes jobs that are not currently running and returns the number removed.
@@ -938,12 +1027,19 @@ func (m *Manager) Retry(id string) (*Job, error) {
 
 // RetryWithValues validates eligibility and applies edited credentials under
 // the same lock, so a rejected retry cannot mutate a completed account.
-func (m *Manager) RetryWithValues(id string, values map[string]any) (result *Job, err error) {
+func (m *Manager) RetryWithValues(id string, values map[string]any) (*Job, error) {
+	return m.retryWithValues(id, values, nil)
+}
+
+func (m *Manager) retryWithValues(id string, values map[string]any, selected *Job) (result *Job, err error) {
 	if hasSub2RepairInput(values) {
 		return nil, ErrAutomaticChildInvalid
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if selected != nil && !m.jobs[id].matchesSelectedAction(selected) {
+		return nil, ErrAccountActionChanged
+	}
 	if m.admissionPaused {
 		return nil, ErrAdmissionPaused
 	}
@@ -1111,10 +1207,14 @@ func (m *Manager) InputForStage(id, stage string, values map[string]any) bool {
 // the code. Subscriber delivery may lag behind a deferred protocol event, so
 // a console-side snapshot alone must never authorize an automatic submission.
 func (m *Manager) InputAutomaticSMS(id, code string) bool {
+	return m.InputAutomaticSMSForPrompt(id, code, nil)
+}
+
+func (m *Manager) InputAutomaticSMSForPrompt(id, code string, selected *Job) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	job, ok := m.jobs[id]
-	if !ok || job.PhoneRetryRequired {
+	if !ok || job.PhoneRetryRequired || selected != nil && !job.SameAccountPrompt(selected) {
 		return false
 	}
 	return m.inputLocked(id, "phone_otp", map[string]any{"phone_otp": code})
@@ -1179,7 +1279,8 @@ func (m *Manager) inputForStageWithPreparation(id, stage string, expected *Input
 	}
 	delete(m.inputPreparing, id)
 	current, ok := m.jobs[id]
-	if !ok || current != job || current.Attempts != ticket.attempts || !current.LastOperationAt.Equal(ticket.operationAt) || current.Status != "working" || current.Stage != "working" {
+	if !ok || current != job || current.Attempts != ticket.attempts || !current.LastOperationAt.Equal(ticket.operationAt) ||
+		expected != nil && !expected.matchesRecord(current) || current.Status != "working" || current.Stage != "working" {
 		return false
 	}
 	if !m.inputLocked(id, "", values) {
@@ -1754,7 +1855,11 @@ func (m *Manager) applyEventLocked(e JobEvent) JobEvent {
 		}
 		if e.Status != "" {
 			delete(m.inputPreparing, e.JobID)
-			job.Status = publicStatus(e.Stage, e.Status)
+			next := publicStatus(e.Stage, e.Status)
+			if next != job.Status && operationStatusForEvent(next) == "waiting" {
+				job.promptRevision++
+			}
+			job.Status = next
 			// run already classified a terminal outcome. A completed account
 			// state must not overwrite a failed/canceled security action.
 			if job.FinishedAt == nil || job.OperationStatus == "" {

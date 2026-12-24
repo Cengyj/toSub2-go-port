@@ -4,7 +4,14 @@ import { createPollingTask } from "../lib/polling.js";
 import { normalizeInsightSettings } from "../lib/accountInsights.js";
 import { assertSettingsReceipt, revisionedSettingsFailure } from "../lib/settingsOutcome.js";
 import { describeInsightRefreshControl, summarizeInsightRefreshTargets, insightRefreshIds, validateInsightRefreshReceipt, validateInsightRefreshStatus } from "../lib/insightRefresh.js";
-import { subjectAuthorizationKey, subjectAuthorizationRevisions, subjectSnapshots } from "../lib/accountSubject.js";
+import { indexSubjects, matchesAccountVersion, sameObservationRevisions, subjectAuthorizationKey, subjectRefreshConditions, subjectSnapshots } from "../lib/accountSubject.js";
+
+function completeInsightSettings(value) {
+  return value?.schemaVersion === 1 && Number.isSafeInteger(value.revision) && value.revision >= 0
+    && typeof value.enabled === "boolean" && typeof value.automatic === "boolean" && typeof value.includeResetCredits === "boolean"
+    && Number.isInteger(value.intervalMinutes) && value.intervalMinutes >= 1 && value.intervalMinutes <= 1440
+    && Array.isArray(value.excludedAccountIds) && value.excludedAccountIds.every(id => typeof id === "string" && id.trim());
+}
 
 // The service sorts and de-duplicates the exclusion set at commit. Other
 // independent switches and the exact next revision must all match.
@@ -18,16 +25,17 @@ function confirmsInsightSettings(next, submitted) {
 // This hook only reads the local service cache. Upstream collection belongs to
 // the server scheduler; the browser never derives its interval from settings.
 export function useAccountInsights({ token, ids = [], selectedIds = [], subjects = [], isCurrent, active = false, monitorActive = false }) {
-  const identity = useRef({ token });
-  if (identity.current.token !== token) identity.current = { token };
+  const identity = useRef({ token, editVersion: 0 });
+  if (identity.current.token !== token) identity.current = { token, editVersion: 0 };
   const session = identity.current, published = useRef(session);
+  const renderedEdit = session.editVersion;
   const [settings, setSettings] = useState(normalizeInsightSettings);
   const [draft, setDraft] = useState(normalizeInsightSettings);
   const [settingsLoading, updateSettingsLoading] = useState(true);
   const [settingsLoaded, updateSettingsLoaded] = useState(false);
   const [settingsError, setSettingsError] = useState("");
   const [persistenceWarning, setPersistenceWarning] = useState("");
-  const [uncertain, setUncertain] = useState(false);
+  const [uncertain, updateUncertain] = useState(false);
   const [verificationRequired, updateVerificationRequired] = useState(false);
   const [saving, setSaving] = useState(false);
   const [snapshots, setSnapshots] = useState({});
@@ -54,11 +62,13 @@ export function useAccountInsights({ token, ids = [], selectedIds = [], subjects
   const cachedSnapshots = useRef({});
   const snapshotAuthority = useRef({known:false});
   const currentView = useRef(null);
-  const idsKey = JSON.stringify([...new Set(ids.filter(id => typeof id === "string" && id))]);
+  const page = new Set(ids.filter(id => typeof id === "string" && id));
+  const idsKey = JSON.stringify([...page]);
   const selection = insightRefreshIds(selectedIds);
   const selectionKey = JSON.stringify(selection);
   const subjectKey = JSON.stringify(subjects.map(subjectAuthorizationKey).sort());
-  currentView.current = { token, session, selection, selectionKey, subjectKey, subjects, isCurrent };
+  const index = indexSubjects(subjects);
+  currentView.current = { token, session, selection, selectionKey, subjectKey, subjects: index, isCurrent };
   const current = published.current === session;
   // A token round trip is a new connection; old handlers and responses must
   // not adopt its settings or release its in-flight mutation guards.
@@ -67,23 +77,36 @@ export function useAccountInsights({ token, ids = [], selectedIds = [], subjects
   const dirty = current && settings !== draft && JSON.stringify(settings) !== JSON.stringify(draft);
   function setSettingsLoading(value) { settingsAuthority.current.loading = value; updateSettingsLoading(value); }
   function setSettingsLoaded(value) { settingsAuthority.current.loaded = value; updateSettingsLoaded(value); }
+  function setUncertain(value) { settingsAuthority.current.uncertain = value; updateUncertain(value); }
+  function editDraft(value) {
+    if (!alive()) return;
+    session.editVersion++;
+    setDraft(value);
+  }
+  function settingsReadFailed(error) {
+    settingsAuthority.current.readFailed = true;
+    setSettingsError(error.message || "查询配置读取失败，请重新读取后再更改。");
+  }
   function setVerificationRequired(value) { settingsAuthority.current.verificationRequired = value; updateVerificationRequired(value); }
 
   function adoptSettings(data, { resetDraft = false, submitted, exclusionOnly = false } = {}) {
     assertSettingsReceipt(data);
     const raw = data?.settings || data;
-    if (!raw || raw.schemaVersion !== 1 || !Number.isSafeInteger(raw.revision) || raw.revision < 0
-      || typeof raw.enabled !== "boolean" || typeof raw.automatic !== "boolean" || typeof raw.includeResetCredits !== "boolean"
-      || !Number.isInteger(raw.intervalMinutes) || raw.intervalMinutes < 1 || raw.intervalMinutes > 1440
-      || !Array.isArray(raw.excludedAccountIds) || raw.excludedAccountIds.some(id => typeof id !== "string" || !id.trim())) {
+    if (!completeInsightSettings(raw)) {
       throw new Error("账号查询配置响应不完整，请重新读取核实。");
     }
     const next = normalizeInsightSettings(raw);
     const previous = currentSettings.current;
+    const warning = raw.persistenceWarning || data.persistenceWarning || "";
     if (next.revision < previous.revision || submitted && !confirmsInsightSettings(next, submitted)) return false;
-    // A repeated response can still carry a new persistence warning.
-    // Compare the entire normalized value, including ordered exclusions.
     const changed = next.revision !== previous.revision || JSON.stringify(next) !== JSON.stringify(previous);
+    // After a failed disable the service can stop collection in memory
+    // without advancing the durable revision. No other silent replacement
+    // of a previously read revision is valid.
+    if (changed && settingsAuthority.current.loaded && next.revision === previous.revision
+      && !(warning && !next.enabled && JSON.stringify(next) === JSON.stringify({ ...previous, enabled: false }))) {
+      throw new Error("同一版本的查询配置内容已变化，请重新读取核实。");
+    }
     if (changed) {
       currentSettings.current = next;
       setSettings(next);
@@ -91,19 +114,21 @@ export function useAccountInsights({ token, ids = [], selectedIds = [], subjects
     // A poll can observe the commit before its PUT receipt. Only that receipt
     // may advance a draft based on the submitted revision. Updating a row's
     // exclusion must not publish or discard edits in the settings form.
-    if (submitted || resetDraft || changed && !writePending.current) {
+    const editedLater = renderedEdit !== session.editVersion;
+    if (submitted || (resetDraft ? !editedLater : changed && !writePending.current)) {
       const accepted = changed ? next : previous;
+      if (resetDraft) session.editVersion++;
       setDraft(current => {
         if (submitted) {
           if (current.revision !== submitted.revision) return current;
-          if (current !== draft || exclusionOnly && current !== previous) return { ...current, revision: accepted.revision, excludedAccountIds: accepted.excludedAccountIds };
+          if (editedLater || current !== draft || exclusionOnly && current !== previous) return { ...current, revision: accepted.revision, excludedAccountIds: accepted.excludedAccountIds };
           return accepted;
         }
         return resetDraft || current === previous || JSON.stringify(current) === JSON.stringify(previous) ? accepted : current;
       });
     }
     setSettingsLoaded(true);
-    const warning = typeof raw.persistenceWarning === "string" ? raw.persistenceWarning : typeof data?.persistenceWarning === "string" ? data.persistenceWarning : "";
+    settingsAuthority.current.readFailed = false;
     setPersistenceWarning(warning);
     if (warning) setUncertain(true);
     return true;
@@ -117,6 +142,7 @@ export function useAccountInsights({ token, ids = [], selectedIds = [], subjects
       published.current = session;
       const defaults = normalizeInsightSettings();
       currentSettings.current = defaults;
+      settingsAuthority.current.readFailed = false;
       cachedSnapshots.current = {};
       snapshotAuthority.current = {known:false};
       writePending.current = false; readPending.current = false; actionPending.current = false;
@@ -133,15 +159,26 @@ export function useAccountInsights({ token, ids = [], selectedIds = [], subjects
   useEffect(() => {
     if (!token) return;
     setSettingsLoading(true);
-    let readVersion = configVersion.current;
+    let readVersion = configVersion.current, readSettings = currentSettings.current;
     const task = createPollingTask({
       intervalMs: 30000,
       request: async signal => {
         const version = readVersion = configVersion.current;
+        readSettings = currentSettings.current;
         return { version, data: await apiFetch(token, "/api/account-insights/settings", { signal, cache: "no-store" }) };
       },
-      onData: ({ version, data }) => { if (!alive() || version !== configVersion.current) return; adoptSettings(data); setSettingsLoading(false); setSettingsError(""); },
-      onError: error => { if (!alive() || readVersion !== configVersion.current) return; setSettingsLoading(false); setSettingsError(error.message); },
+      onData: ({ version, data }) => {
+        if (!alive() || version !== configVersion.current) return;
+        // A read started during a PUT can arrive after its receipt. Only a
+        // read started against the latest policy can invalidate that policy.
+        if (!adoptSettings(data)) throw new Error("配置响应已过期，请重新读取核实。");
+        setSettingsLoading(false);
+        if (!settingsAuthority.current.verificationRequired) setSettingsError("");
+      },
+      onError: (error, source) => {
+        if (!alive() || source !== "availability" && (readVersion !== configVersion.current || readSettings !== currentSettings.current)) return;
+        setSettingsLoading(false); settingsReadFailed(error);
+      },
     });
     return task.stop;
   }, [token]);
@@ -243,7 +280,8 @@ export function useAccountInsights({ token, ids = [], selectedIds = [], subjects
     setRevision(value => value + 1);
   }
   async function reloadSettings() {
-    if (!alive() || writePending.current || readPending.current) return;
+    if (!alive() || writePending.current || readPending.current || renderedEdit !== session.editVersion
+      || settingsAuthority.current.loaded && settings !== currentSettings.current) return;
     readPending.current = true;
     configVersion.current += 1;
     setSettingsLoading(true); setSettingsError("");
@@ -252,13 +290,17 @@ export function useAccountInsights({ token, ids = [], selectedIds = [], subjects
       if (!alive()) return;
       if (!adoptSettings(data, { resetDraft: true })) throw new Error("配置响应已过期，请重新读取核实。");
       setVerificationRequired(false);
-    } catch (error) { if (alive()) setSettingsError(error.message); }
+    } catch (error) { if (alive()) settingsReadFailed(error); }
     finally { if (alive()) { readPending.current = false; setSettingsLoading(false); } }
   }
   async function saveSettings(value = draft, { exclusionOnly = false } = {}) {
-    if (!alive() || writePending.current || readPending.current || settingsAuthority.current.verificationRequired || settingsAuthority.current.loading || !settingsAuthority.current.loaded) return false;
-    const minutes = Number(value.intervalMinutes);
+    const policy = settingsAuthority.current;
+    if (!alive() || writePending.current || readPending.current || settings !== currentSettings.current || policy.readFailed
+      || policy.verificationRequired || policy.loading || !policy.loaded || !settingsLoaded
+      || (exclusionOnly ? policy.uncertain : renderedEdit !== session.editVersion)) return false;
+    const minutes = typeof value?.intervalMinutes === "string" ? Number(value.intervalMinutes) : value?.intervalMinutes;
     if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) { setSettingsError("更新间隔须为 1–1440 的整数分钟。"); return false; }
+    if (!completeInsightSettings({ ...value, intervalMinutes: minutes })) { setSettingsError("查询配置不完整，请核对全部设置后再保存。"); return false; }
     writePending.current = true; configVersion.current += 1;
     setSaving(true); setSettingsError("");
     try {
@@ -273,10 +315,10 @@ export function useAccountInsights({ token, ids = [], selectedIds = [], subjects
       if (alive()) {
         const warning = error.data?.settings?.persistenceWarning;
         const result = revisionedSettingsFailure(error);
-        if (warning) {
+        if (typeof warning === "string" && warning) {
           // A failed disable may still stop collection in memory. Reflect that
           // safe server state without claiming that the disk write succeeded.
-          try { adoptSettings(error.data.settings); } catch { setPersistenceWarning(warning); }
+          try { adoptSettings(error.data.settings); } catch { setPersistenceWarning(warning); setUncertain(true); }
         }
         setSettingsError(result === "conflict" ? "配置已被其他页面修改，请重新读取后确认更改。" : result === "unknown" ? "保存结果尚未确认，请重新读取配置核对，再明确保存。" : error.message);
         if (result === "unknown") setUncertain(true);
@@ -288,15 +330,19 @@ export function useAccountInsights({ token, ids = [], selectedIds = [], subjects
   async function submit(ids) {
     if (!alive() || currentView.current.subjectKey !== subjectKey || currentView.current.isCurrent?.(ids) === false || actionPending.current || refreshOperation.current) return null;
     const requestedIds = insightRefreshIds(ids);
+    if (!sameObservationRevisions(requestedIds, view.snapshots, cachedSnapshots.current)) return null;
+    const requestedKey = JSON.stringify(requestedIds), selected = requestedKey === selectionKey;
+    if (selected !== (requestedKey === currentView.current.selectionKey)) return null;
+    if (selected && !sameObservationRevisions(requestedIds, view.status?.selectionAccounts || {}, statusAuthority.current.data?.selectionAccounts || {})) return null;
     const control = refreshControl(true, requestedIds);
     if (control.disabled) throw new Error(control.description);
+    const conditions = subjectRefreshConditions(index, requestedIds, view.snapshots, selected ? view.status?.selectionAccounts : undefined);
     const operation = { phase: "submitting" };
     refreshOperation.current = operation; statusVersion.current += 1;
     actionPending.current = true; setActionBusy(true); setRefreshPending(true);
     try {
-      const result = await request("/api/account-insights/refresh", { method: "POST", body: JSON.stringify({ ids: requestedIds,
-        ...subjectAuthorizationRevisions(currentView.current.subjects, requestedIds) }) });
-      return alive() ? validateInsightRefreshReceipt(result) : null;
+      const result = await request("/api/account-insights/refresh", { method: "POST", body: JSON.stringify({ ids: requestedIds, ...conditions }) });
+      return alive() ? validateInsightRefreshReceipt(result, requestedIds) : null;
     } catch (error) {
       if (!alive()) return null;
       throw error;
@@ -349,29 +395,51 @@ export function useAccountInsights({ token, ids = [], selectedIds = [], subjects
     let aggregate = selected ? authority.data?.selection : authority.data?.refresh;
     let statusLoading = !currentScope || authority.loading, statusError = currentScope ? authority.error : "";
     if (!selected && authority.data?.refreshAvailable === false) { known = false; aggregate = null; statusError = authority.data.lastError || "全量查询状态尚未核实"; }
-    if (selected && JSON.stringify(targetIds) !== view.selectionKey) {
+    const selectionScope = selected && JSON.stringify(targetIds) === view.selectionKey;
+    const evidence = snapshotAuthority.current;
+    const summaryKnown = evidence.known && evidence.session === session && evidence.subjectKey === view.subjectKey && evidence.idsKey === idsKey;
+    if (selected && !selectionScope) {
       // Row/detail actions may address a different scope from the selection.
       // Use only already-read account snapshots, never another scope's counts.
       const targets = summarizeInsightRefreshTargets(cachedSnapshots.current, targetIds);
-      const evidence = snapshotAuthority.current;
-      known = targets.known && evidence.known && evidence.session === session && evidence.subjectKey === view.subjectKey && evidence.idsKey === idsKey;
+      known = targets.known && summaryKnown;
       aggregate = targets.aggregate;
       statusLoading = !known;
       statusError = known ? "" : summaryError;
     }
+    // A selection can be larger than the page. Only the scoped status knows
+    // every selected grant; a visible row must also agree with its summary.
+    if (selected && known) {
+      const accounts = currentScope && authority.known ? authority.data?.selectionAccounts : undefined;
+      for (const id of targetIds) {
+        const subject = index.get(id);
+        if (subject?.accountVersion === undefined) continue;
+        const proof = accounts?.[id], snapshot = cachedSnapshots.current[id];
+        if ((selectionScope || proof !== undefined) && !matchesAccountVersion(subject, proof)
+          || (!selectionScope || page.has(id)) && (!summaryKnown || !matchesAccountVersion(subject, snapshot))
+          || proof && snapshot && proof.authorizationRevision !== snapshot.authorizationRevision) {
+          known = false;
+          break;
+        }
+      }
+    }
     return describeInsightRefreshControl({ selected, selectionCount: targetIds.length, token: view.token,
       configured: current && settingsAuthority.current.loaded,
-      configurationPending: uncertain || !!persistenceWarning || settingsAuthority.current.loading || settingsAuthority.current.verificationRequired || writePending.current || readPending.current,
+      configurationPending: settingsAuthority.current.uncertain || settingsAuthority.current.loading || settingsAuthority.current.verificationRequired || writePending.current || readPending.current,
       online: typeof navigator === "undefined" || navigator.onLine !== false,
       statusKnown: known, statusLoading, statusError, aggregate,
       pending: refreshOperation.current?.phase, actionBusy: actionPending.current });
   }
+  function canQuery(id, detail) {
+    return index.get(id)?.accountVersion === undefined || matchesAccountVersion(index.get(id), detail)
+      && detail.authorizationRevision === cachedSnapshots.current[id]?.authorizationRevision && !refreshControl(true, [id]).disabled;
+  }
   const view = current ? { settings, draft, dirty, settingsLoading, settingsLoaded, settingsError, persistenceWarning, uncertain, verificationRequired, saving,
-    snapshots: subjectSnapshots(subjects, snapshots, {requireAuthorizationMethod:true}), summaryError, status, statusError, statusLoading, actionBusy, refreshPending }
+    snapshots: subjectSnapshots(index, snapshots, {requireAuthorizationMethod:true}), summaryError, status, statusError, statusLoading, actionBusy, refreshPending }
     : { settings: normalizeInsightSettings(), draft: normalizeInsightSettings(), dirty: false, settingsLoading: Boolean(token), settingsLoaded: false, settingsError: "", persistenceWarning: "", uncertain: false, verificationRequired: false, saving: false,
       snapshots: {}, summaryError: "", status: null, statusError: "", statusLoading: Boolean(token), actionBusy: false, refreshPending: false };
-  return { ...view, setDraft: value => { if (alive()) setDraft(value); }, revision,
-    canAct,
+  return { ...view, settingsReadFailed: current && Boolean(settingsAuthority.current.readFailed), setDraft: editDraft, revision,
+    canAct, canQuery,
     refreshSummary: refreshControl(false), selectedRefreshControl: refreshControl(true), reloadStatus,
-    resetDraft: () => { if (alive()) setDraft(currentSettings.current); }, reloadSettings, saveSettings, submit, cancel, setAutomatic };
+    resetDraft: () => editDraft(currentSettings.current), reloadSettings, saveSettings, submit, cancel, setAutomatic };
 }

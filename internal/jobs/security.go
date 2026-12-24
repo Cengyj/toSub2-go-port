@@ -145,6 +145,7 @@ func sanitizePublicJobSnapshot(out *Job, known []string, projectLog func(string)
 		out.SubscriptionPlanSource, out.SubscriptionPlanCheckedAt = "", nil
 	}
 	out.subscriptionPlanDigest, out.subscriptionPlanAccountID = "", ""
+	out.replenishExportBinding = ""
 	for _, field := range []*string{&out.Error, &out.LastError, &out.OperationError, &out.Prompt, &out.MailAPIError, &out.PhoneError, &out.TOTPSetupError, &out.TOTPResetError, &out.LogoutAllDevicesError, &out.TOTPWorkflowError, &out.ReloginUploadError, &out.PasswordAddError, &out.SMSError, &out.AutoRepairBlockedReason, &out.AutoRepairLastError, &out.LastAuthAutomationReason} {
 		// Empty text cannot contain a secret. Keep the complete protection
 		// chain for every nonempty diagnostic, including ordinary plain text.
@@ -176,7 +177,10 @@ func jobKnownSecrets(job *Job) []string {
 	if job == nil {
 		return nil
 	}
-	known := []string{job.TOTPSetupSecret, job.TOTPSetupURI}
+	var known []string
+	if job.TOTPSetupSecret != "" || job.TOTPSetupURI != "" {
+		known = []string{job.TOTPSetupSecret, job.TOTPSetupURI}
+	}
 	known = credentialURLSecrets(known, job.MailAPIURL)
 	var collect func(map[string]any, int)
 	collect = func(values map[string]any, depth int) {

@@ -20,7 +20,7 @@ import (
 // These are command inputs, not a copy of the row presentation schema. In
 // particular, false flags and the operation generation must survive compaction.
 var compactSelectionFields = []string{
-	"id", "email", "createdAt", "lastOperationAt", "attempt", "authorizationMethod", "loginMode", "status", "operationStatus",
+	"id", "accountVersion", "email", "createdAt", "lastOperationAt", "attempt", "authorizationMethod", "loginMode", "status", "operationStatus",
 	"canResume", "canDownload", "canRegenerate", "canRetry", "canForceRelogin", "canSetupTotp", "canResetTotp", "canAddPassword", "canCompleteTotp",
 	"totpExportBlocked", "totpRecoveryPending", "totpCredentialInvalidated", "totpCompletionPending", "totpWorkflowStatus",
 }

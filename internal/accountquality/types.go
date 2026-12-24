@@ -71,6 +71,7 @@ func DefaultSettings() Settings {
 // must not contain credentials and is never emitted or persisted by the service.
 type Account struct {
 	ID, Key, Revision string
+	AccountVersion    string
 	CanCheck          bool
 	// Reason is a public-safe eligibility message supplied by the application.
 	Reason string
@@ -79,6 +80,7 @@ type Account struct {
 type Lease struct {
 	Context               context.Context
 	Identity              string
+	AccountVersion        string
 	AuthorizationRevision string
 	Validate              func() error
 	Release               func()
@@ -134,6 +136,7 @@ type HTTPObservation struct {
 // A failed or cancelled latest attempt never silently becomes a passing result.
 type Snapshot struct {
 	ID                          string             `json:"id"`
+	AccountVersion              string             `json:"accountVersion,omitempty"`
 	AuthorizationRevision       string             `json:"authorizationRevision,omitempty"`
 	FlightAuthorizationRevision string             `json:"flightAuthorizationRevision,omitempty"`
 	FlightCheckID               string             `json:"flightCheckId,omitempty"`

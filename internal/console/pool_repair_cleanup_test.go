@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -17,8 +18,13 @@ import (
 	"tosub2-go-port/internal/replenish"
 )
 
+type repairProbeBlocked struct{}
+
+func (repairProbeBlocked) Error() string                { return "synthetic upload check blocked" }
+func (repairProbeBlocked) UploadOutcomeUncertain() bool { return false }
+
 func TestPoolSub2RepairPrecedesAutomaticCleanup(t *testing.T) {
-	for _, scenario := range []string{"rejected", "success", "preflight", "inferred", "multiple-errors", "provider-limit", "timeout", "new401", "changed", "changed-at-delete", "excluded", "cleanup-only", "priority-on"} {
+	for _, scenario := range []string{"rejected", "success", "probe-blocked", "preflight", "inferred", "multiple-errors", "provider-limit", "timeout", "new401", "changed", "changed-at-delete", "excluded", "cleanup-only", "priority-on"} {
 		t.Run(scenario, func(t *testing.T) {
 			s, manager := sharedMonitorFixture(t)
 			job, row := poolSub2RepairFixture(t, s, manager, "cleanup-priority", 61)
@@ -78,7 +84,7 @@ func TestPoolSub2RepairPrecedesAutomaticCleanup(t *testing.T) {
 			manager.SetRunner(application.ReloginUploadRunner(manager, func(ctx context.Context, j *jobs.Job, _ func(jobs.JobEvent)) error {
 				defer done.Store(true)
 				switch scenario {
-				case "success":
+				case "success", "probe-blocked":
 					manager.UpdateResult(j.ID, true, "synthetic")
 					return nil
 				case "preflight":
@@ -95,7 +101,12 @@ func TestPoolSub2RepairPrecedesAutomaticCleanup(t *testing.T) {
 					manager.UpdateAutoRepair(j.ID, j.AutoRepairPendingAccountIDs, j.AutoRepairBackend, "account_deactivated", true)
 					return &protocol.HTTPError{StatusCode: 403, Code: "account_deactivated", LoginRejected: true}
 				}
-			}, func(context.Context, *jobs.Job, func(jobs.JobEvent)) error { return nil }))
+			}, func(context.Context, *jobs.Job, func(jobs.JobEvent)) error {
+				if scenario == "probe-blocked" {
+					return repairProbeBlocked{}
+				}
+				return nil
+			}))
 			if err := s.poolPipeline.Tick(t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -116,22 +127,127 @@ func TestPoolSub2RepairPrecedesAutomaticCleanup(t *testing.T) {
 			if scenario == "rejected" || scenario == "priority-on" || scenario == "cleanup-only" {
 				want = 1
 			}
-			if deletes.Load() != want || (observations.Load() == 0) != (scenario == "timeout") || done.Load() != attempt {
+			if deletes.Load() != want || observations.Load() == 0 || done.Load() != attempt {
 				t.Fatal("unexpected cleanup decision", deletes.Load(), observations.Load(), done.Load())
 			}
 			cfg, err := s.pipelineConfiguration(t.Context())
 			if err != nil || cfg.ReloginFirst != a.ReloginFirst || cfg.AutoReloginEnabled != a.AutoReloginEnabled {
 				t.Fatal("effective priority rewrote the saved policy", err)
 			}
-			if scenario != "timeout" && s.poolPipeline.Status().SaveBlocked {
+			if s.poolPipeline.Status().SaveBlocked {
 				t.Fatal("repair or cleanup did not settle")
+			}
+			if scenario == "probe-blocked" {
+				status := s.poolPipeline.Status()
+				if len(status.Children) != 1 || !status.Children[0].SyncFailed || status.Children[0].LoginFailed {
+					t.Fatal("delivery refusal mistaken for successful upload or failed login")
+				}
 			}
 		})
 	}
 }
 
+func TestPoolSub2RepairPrecedesAutomaticCleanupTimeoutRechecksDemand(t *testing.T) {
+	s := newMissingSub2Pool(t)
+	manager := s.jobs
+	job, row := poolSub2RepairFixture(t, s, manager, "timeout-recheck", 61)
+	healthy := maps.Clone(row)
+	healthy["status"], healthy["error_message"], healthy["schedulable"] = "active", "", true
+	healthy["updated_at"] = "2026-12-02T00:00:00Z"
+	var plans, observations, attempts, writes atomic.Int32
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v1/admin/accounts":
+			if r.URL.Query().Get("status") == "error" {
+				plans.Add(1)
+			} else if observations.Add(1) == 4 {
+				// Only the next cycle's replenishment observation sees recovery.
+				writeScopedList(w, healthy)
+				return
+			}
+			writeScopedList(w, row)
+		case "GET /api/v1/admin/accounts/61":
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": row})
+		default:
+			writes.Add(1)
+			t.Error("unexpected management request", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer remote.Close()
+	connectSharedMonitors(t, s, remote.URL, remote.URL)
+	body := pipelinePoolPolicyBody(t, s, "sub2api", true)
+	a := body["automationPolicy"].(poolAutomationPolicy)
+	a.AutoReloginEnabled, a.ReloginFirst, a.ExcludedPlanTypes = true, true, []string{}
+	p := body["inventoryPolicy"].(replenish.Policy)
+	p.Enabled, p.CleanupEnabled, p.CountEnabled, p.QuotaEnabled, p.AdvanceEnabled = true, true, true, false, false
+	p.TargetCount, p.RoundLimit, p.TotalLimit, p.CooldownMinutes = 1, 1, 1, 0
+	body["automationPolicy"], body["inventoryPolicy"] = a, p
+	applyUnifiedPool(t, s, body)
+	manager.SetRunner(application.ReloginUploadRunner(manager, func(_ context.Context, j *jobs.Job, _ func(jobs.JobEvent)) error {
+		if j.ID != job.ID || j.Automation.Purpose != jobs.AutomaticPurposeRepair401 || attempts.Add(1) != 1 {
+			t.Error("replayed or unrelated child")
+		}
+		return context.DeadlineExceeded
+	}, func(context.Context, *jobs.Job, func(jobs.JobEvent)) error {
+		t.Error("timeout before authorization reached upload")
+		return errors.New("unexpected upload")
+	}))
+	if err := s.poolPipeline.Tick(t.Context()); err != nil || observations.Load() != 0 || writes.Load() != 0 {
+		t.Fatal("maintenance ran before repair settled", err)
+	}
+	manager.Start()
+	waitConsoleState(t, manager, job.ID, func(j *jobs.Job) bool {
+		return attempts.Load() > 0 && j.FinishedAt != nil && !manager.ActiveAccountOperation(j.ID)
+	})
+	if err := s.poolPipeline.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := s.poolPipeline.readDocument(t.Context())
+	status := s.poolPipeline.Status()
+	if err != nil || doc.Current != nil || doc.Last == nil || len(doc.Last.Children) != 1 || status.SaveBlocked || status.NeedsReview ||
+		len(status.Children) != 1 || !status.Children[0].Settled || !status.Children[0].LoginFailed || status.Children[0].SyncFailed {
+		t.Fatal("timeout kept the parent waiting", err)
+	}
+	child := doc.Last.Children[0].State
+	paused, ok := manager.Get(job.ID)
+	if !child.ExecutionDone || !child.PersistenceConfirmed || !child.NeedsReview || child.Code != "recovery_pending" ||
+		child.Status != jobs.StatusFailed || child.AuthorizationSaved || child.UploadStatus != "skipped" ||
+		child.RejectedRepairRevision != "" || !ok || !paused.AutoRepairSyncPaused {
+		t.Fatal("timeout lost its local hold or became a confirmed rejection", child.Status, child.UploadStatus)
+	}
+	run, err := s.replenish.RunReceipt(t.Context(), "sub2api", doc.Last.Maintenance.OperationID)
+	if err != nil || !run.Settled() || len(run.CleanupResults) != 1 || run.CleanupDispatched != 0 || run.Cleaned != 0 ||
+		run.ReplenishStage == nil || run.ReplenishStage.Code != "total_limit" || run.Trigger != "count_low" ||
+		run.Dispatched != 0 || run.Accepted != 0 || plans.Load() != 1 || observations.Load() != 2 || writes.Load() != 0 {
+		t.Fatal("timeout did not recheck demand against the retained row", err, run.Code, run.Trigger, run.ReplenishStage, plans.Load(), observations.Load())
+	}
+	if kept := run.CleanupResults[0]; kept.RemoteID != "61" || kept.Outcome != "retained" || kept.Code != "cleanup_relogin_not_failed" {
+		t.Fatal("unconfirmed 401 lost deletion protection", kept.Code)
+	}
+
+	check, confirm := poolCheckFromPage(t, s)
+	reply := frontendRequest(s, http.MethodPost, "/api/pool-monitor/check", check, s.token)
+	next := s.poolPipeline.Status()
+	if reply.Code != http.StatusOK || next.SaveBlocked || next.CycleID == doc.Last.ID || next.MaintenanceOperationID == run.OperationID {
+		t.Fatal("new user check did not complete independently", reply.Code, next.Phase)
+	}
+	confirm(reply)
+	fresh, err := s.replenish.RunReceipt(t.Context(), "sub2api", next.MaintenanceOperationID)
+	if err != nil || !fresh.Settled() || fresh.ReplenishStage == nil || fresh.ReplenishStage.Code != "satisfied" ||
+		fresh.CleanupDispatched != 0 || fresh.Dispatched != 0 || plans.Load() != 2 || observations.Load() != 4 || attempts.Load() != 1 || writes.Load() != 0 {
+		t.Fatal("new cycle replayed repair or reused stale demand", err, fresh.Code, fresh.ReplenishStage, plans.Load(), observations.Load(), attempts.Load())
+	}
+}
+
 func TestPoolSub2RepairAndRateLimitAreIndependent(t *testing.T) {
-	s, manager := sharedMonitorFixture(t)
+	t.Run("provider-limit", func(t *testing.T) { checkIndependentRepair(t, false) })
+	t.Run("timeout-clean-and-replenish", func(t *testing.T) { checkIndependentRepair(t, true) })
+}
+
+func checkIndependentRepair(t *testing.T, replenishAfterTimeout bool) {
+	s := newMissingSub2Pool(t)
+	manager := s.jobs
 	job, unauthorized := poolSub2RepairFixture(t, s, manager, "blocked401", 61)
 	_, limited := poolSub2RepairFixture(t, s, manager, "limited429", 62)
 	setExhaustedSub2Window(limited)
@@ -141,9 +257,14 @@ func TestPoolSub2RepairAndRateLimitAreIndependent(t *testing.T) {
 	cooling["status"], cooling["error_message"] = "active", ""
 	cooling["temp_unschedulable_reason"] = "OAuth 401: synthetic"
 	cooling["temp_unschedulable_until"] = time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
-	var deletes, attempts atomic.Int32
+	var deletes, attempts, uploads atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case replenishAfterTimeout && r.Method == http.MethodPost && r.URL.Path == scopedImportEndpoint:
+			if deletes.Load() != 1 || uploads.Add(1) != 1 {
+				t.Error("replenishment repeated or preceded cleanup")
+			}
+			writeScopedReceipt(w, "created", 65)
 		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/admin/accounts/62":
 			deletes.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"id": 62, "status": "error"}})
@@ -169,6 +290,13 @@ func TestPoolSub2RepairAndRateLimitAreIndependent(t *testing.T) {
 	a.AutoReloginEnabled, a.ReloginFirst, a.ExcludedPlanTypes = true, false, []string{}
 	policy := body["inventoryPolicy"].(replenish.Policy)
 	policy.Enabled, policy.CleanupEnabled, policy.CleanupLimit = false, true, 1
+	var fallbackID string
+	if replenishAfterTimeout {
+		fallbackID = importManualSub2Credential(t, s, "independent").ID
+		policy.Enabled, policy.CountEnabled, policy.AdvanceEnabled, policy.QuotaEnabled = true, true, false, false
+		policy.TotalLimit, policy.RoundLimit, policy.TargetCount = 5, 1, 2
+		policy.SourceScope, policy.SourcePreference = replenish.SourceAll, replenish.CredentialsFirst
+	}
 	body["automationPolicy"], body["inventoryPolicy"] = a, policy
 	applyUnifiedPool(t, s, body)
 	manager.SetRunner(application.ReloginUploadRunner(manager, func(ctx context.Context, j *jobs.Job, _ func(jobs.JobEvent)) error {
@@ -176,6 +304,9 @@ func TestPoolSub2RepairAndRateLimitAreIndependent(t *testing.T) {
 			t.Error("attempted login for rate limit or temporary cooldown")
 		}
 		attempts.Add(1)
+		if replenishAfterTimeout {
+			return context.DeadlineExceeded
+		}
 		return &protocol.HTTPError{StatusCode: 429}
 	}, func(context.Context, *jobs.Job, func(jobs.JobEvent)) error {
 		t.Error("rate limit reached upload")
@@ -199,6 +330,10 @@ func TestPoolSub2RepairAndRateLimitAreIndependent(t *testing.T) {
 	run, err := s.replenish.RunReceipt(t.Context(), "sub2api", doc.Last.Maintenance.OperationID)
 	if err != nil || run.Pending != 0 || len(run.CleanupResults) != 4 {
 		t.Fatal("missing settled cleanup receipt", err, run.Code, len(run.CleanupResults))
+	}
+	if replenishAfterTimeout && (uploads.Load() != 1 || run.Dispatched != 1 || run.Accepted != 1 ||
+		len(run.Claims) != 1 || run.Claims[0].ID != fallbackID || run.Cleaned != 1 || !run.Settled()) {
+		t.Fatal("independent cleanup and replenishment did not settle once", run.Code, run.Trigger, run.Cleaned, run.Accepted, uploads.Load())
 	}
 	for _, row := range run.CleanupResults {
 		switch row.RemoteID {

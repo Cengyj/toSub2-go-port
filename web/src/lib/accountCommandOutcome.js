@@ -167,11 +167,11 @@ export function decodeUploadReceipt(value, requestedIds, target) {
   return { receipt: value, confirmedIds: complete ? [...requested] : [] };
 }
 
-export function decodeCancellationReceipt(value) {
+export function decodeCancellationReceipt(value, scope) {
   envelope(value);
   requireReceipt(count(value.canceled) && value.ok !== false && value.uncertain !== true);
-  // Current cancel-all success carries only canceled. If an outcome is supplied,
-  // acceptance or partial progress does not confirm that cancellation completed.
+  if (scope?.version) requireReceipt(value.canceled === scope.count && value.cancellationVersion === scope.version);
+  // This confirms stop requests, not that the workers have exited.
   if (own(value, "outcome")) requireReceipt(["completed", "succeeded"].includes(value.outcome));
   return value;
 }

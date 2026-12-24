@@ -3,9 +3,9 @@ package application
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"tosub2-go-port/internal/jobs"
@@ -26,13 +26,29 @@ func ReadOnlyAccountInventory(root string, manager *jobs.Manager) []AccountInven
 	list := manager.QueryAccounts()
 	out := make([]AccountInventoryEntry, 0, len(list))
 	for _, j := range list {
-		revision := fmt.Sprintf("%s|%s|%d|%s|%s|%t|%t", j.CreatedAt.UTC().Format(time.RFC3339Nano), j.AuthorizationMethod, j.Attempts, j.LastOperationAt.UTC().Format(time.RFC3339Nano), j.UpdatedAt.UTC().Format(time.RFC3339Nano), j.ResultSaved, j.ProxyConfigured)
-		info, err := os.Lstat(filepath.Join(root, j.ID, "sub2api-import-oauth.json"))
-		if err == nil {
-			revision += fmt.Sprintf("|%d|%d", info.Size(), info.ModTime().UnixNano())
-		}
-		sum := sha256.Sum256([]byte(revision))
-		out = append(out, AccountInventoryEntry{QueryAccount: j, Revision: hex.EncodeToString(sum[:]), ExportRegular: err == nil && info.Mode().IsRegular()})
+		out = append(out, readOnlyAccountEntry(root, j))
 	}
 	return out
+}
+
+func readOnlyAccountEntry(root string, j jobs.QueryAccount) AccountInventoryEntry {
+	// Preserve the stored format while avoiding formatted string temporaries
+	// for every row of a usage or quality snapshot.
+	var buf [192]byte
+	revision := j.CreatedAt.UTC().AppendFormat(buf[:0], time.RFC3339Nano)
+	revision = append(append(revision, '|'), j.AuthorizationMethod...)
+	revision = strconv.AppendInt(append(revision, '|'), int64(j.Attempts), 10)
+	revision = j.LastOperationAt.UTC().AppendFormat(append(revision, '|'), time.RFC3339Nano)
+	revision = j.UpdatedAt.UTC().AppendFormat(append(revision, '|'), time.RFC3339Nano)
+	revision = strconv.AppendBool(append(revision, '|'), j.ResultSaved)
+	revision = strconv.AppendBool(append(revision, '|'), j.ProxyConfigured)
+	info, err := os.Lstat(filepath.Join(root, j.ID, "sub2api-import-oauth.json"))
+	if err == nil {
+		revision = strconv.AppendInt(append(revision, '|'), info.Size(), 10)
+		revision = strconv.AppendInt(append(revision, '|'), info.ModTime().UnixNano(), 10)
+	}
+	sum := sha256.Sum256(revision)
+	var dst [sha256.Size * 2]byte
+	hex.Encode(dst[:], sum[:])
+	return AccountInventoryEntry{QueryAccount: j, Revision: string(dst[:]), ExportRegular: err == nil && info.Mode().IsRegular()}
 }

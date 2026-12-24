@@ -6,7 +6,8 @@ import { useConfirmation } from "../ui.jsx";
 import { CopyButton, Notice, Pager } from "./common.jsx";
 import { actionNames, historyActivities, runInProgress, targetName, timeText } from "../../lib/inventory.js";
 import { consistentManualReceipt } from "../../lib/manualUploadReceipt.js";
-import { amount, cleanupActions, cleanupPreview, comparison, countMetric, numberText, outcome, quotaLabel, replenishPreview, runCalendar } from "../../lib/inventoryRunPresentation.js";
+import { closedPipelineWaiting, pipelineChildSummary } from "../../lib/poolPipeline.js";
+import { amount, cleanupActions, cleanupPreview, comparison, countMetric, inconsistentCleanup, numberText, outcome, quotaLabel, replenishPreview, replenishmentNotice, runCalendar } from "../../lib/inventoryRunPresentation.js";
 import { RunExpandedBody } from "./runExpanded.jsx";
 import "./runs.css";
 
@@ -24,13 +25,17 @@ function RunMetrics({run, undatedDeletion}) {
     if (Number.isInteger(value)) facts.push([label, amount(value, "条"), value > 0 ? kind : undefined]);
   }
   function maintenanceCounts(receipt) {
-    count("已清理", receipt.cleanupStage?.cleaned ?? receipt.cleaned, "cleanup");
-    count("已补充", receipt.replenishStage?.accepted ?? receipt.accepted, "replenish");
+    if (!inconsistentCleanup(receipt)) count("已清理", receipt.cleanupStage?.cleaned ?? receipt.cleaned, "cleanup");
+    if (!replenishmentNotice(receipt)?.conflict) count("已补充", receipt.replenishStage?.accepted ?? receipt.accepted, "replenish");
   }
   if (run.action === "pool-inspection") {
     const children = run.pipeline.children;
+    const summary = pipelineChildSummary(children,closedPipelineWaiting(run.pipeline));
     count("重登子任务", children.length, "relogin");
-    count("已完整结案", children.filter(child => child.state === "settled" && child.settled && child.persistenceConfirmed && !child.needsReview).length, "settled");
+    count("已完整结案", summary.settled, "settled");
+    if (summary.loginFailed) count("重登失败", summary.loginFailed);
+    if (summary.syncFailed) count("回传失败或未执行", summary.syncFailed);
+    if (summary.unstarted) count("未执行", summary.unstarted);
     if (run.maintenanceRun) maintenanceCounts(run.maintenanceRun);
   } else if (run.action === "auto-maintain") {
     maintenanceCounts(run);
@@ -45,9 +50,9 @@ function RunMetrics({run, undatedDeletion}) {
     else count(cleanup ? "预计清理" : "预计补充", preview.planned);
   } else if (cleanupActions.has(run.action)) {
     if (run.action === "delete-account" && run.remoteId) facts.push(["账号", "#" + run.remoteId]);
-    else if (run.cleaned > 0 || run.code === "cleanup_complete" || run.code === "cleanup_limit") count("已清理", run.cleaned, "cleanup");
+    else if (!inconsistentCleanup(run) && (run.cleaned > 0 || run.code === "cleanup_complete" || run.code === "cleanup_limit")) count("已清理", run.cleaned, "cleanup");
   } else {
-    if (run.dispatched > 0) count("已保存", run.accepted, "replenish");
+    if (run.dispatched > 0 && !replenishmentNotice(run)?.conflict) count("已保存", run.accepted, "replenish");
     if (observation) {
       const visible = observation.countBasis === "visible_oauth_records";
       facts.push([visible ? "可见账号" : countMetric(observation).label, comparison(observation,run.policySnapshot,"count").value]);
@@ -136,7 +141,7 @@ export function InventoryRuns({token, initialRun, fixedTarget, allowAllTargets =
     const scope = target || "all";
     const name = target ? targetName(target) : "全部目标（Sub2API 和 CPA）";
     const accepted = await confirm(
-      `将清空 ${name} 所有页的已结案记录，保留运行中和待核实的记录。清空后仍可按原操作编号查询，不会删除账号或影响巡检任务。`,
+      `将清空 ${name} 所有页的已结案记录，保留运行中和待核实的记录。重登失败且未发起上传的记录结案后可归档，上传结果未确认的记录仍保留。清空后仍可按原操作编号查询，不会删除账号或影响巡检任务。`,
       {title:"清空巡检记录？", confirmLabel:"确认清空", danger:true});
     if (!accepted || !trigger.isConnected || trigger.disabled) return;
     // perform checks the initiating scope again after the confirmation.
@@ -146,7 +151,10 @@ export function InventoryRuns({token, initialRun, fixedTarget, allowAllTargets =
         method:"POST", body:JSON.stringify({target:scope}), redirect:"error",
         signal:AbortSignal.any ? AbortSignal.any([signal, AbortSignal.timeout(130000)]) : signal,
       });
-      if (result.target !== scope || ![result.cleared,result.retained].every(value => Number.isSafeInteger(value) && value >= 0)) {
+      if (result.target !== scope || ![result.cleared,result.retained].every(value => Number.isSafeInteger(value) && value >= 0) ||
+          result.uncertain !== undefined && result.uncertain !== false || result.ok !== undefined && result.ok !== true ||
+          result.success !== undefined && result.success !== true || result.outcome !== undefined && result.outcome !== "completed" ||
+          result.error || result.code) {
         throw new Error("清空回执不完整");
       }
       return result;
@@ -158,9 +166,11 @@ export function InventoryRuns({token, initialRun, fixedTarget, allowAllTargets =
     }, error => {
       const {status,data} = error;
       let message = "清空结果待核实，请核对刷新后的记录。未自动重试。";
-      if (status === 503 && data?.code === "MAINTENANCE_ACTIVE" && data.outcome === "not_accepted") {
+      const refused = error.outcome !== "unknown" && (data?.outcome === undefined || data.outcome === "not_accepted") &&
+        (data?.uncertain === undefined || data.uncertain === false);
+      if (refused && status === 503 && data?.code === "MAINTENANCE_ACTIVE" && data.outcome === "not_accepted") {
         message = "维护期间未清空记录，请在维护结束后重试。";
-      } else if (status >= 400 && status < 500 && error.outcome !== "unknown" && data?.outcome !== "unknown" && !data?.uncertain) {
+      } else if (refused && status >= 400 && status < 500) {
         message = [400,409].includes(status) && data?.error ? error.message : "清空请求被拒绝，请刷新记录后再试。";
       }
       setFeedback({warning:true, message});

@@ -3,6 +3,7 @@ package protocol
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
@@ -89,7 +90,8 @@ func WriteSavedOAuthGrant(path string, grant SavedOAuthGrant) error {
 	if err := grant.validate(options); err != nil {
 		return err
 	}
-	return writeVerifiedOAuthJSON(path, grant)
+	_, err := writeVerifiedOAuthJSON(path, grant)
+	return err
 }
 
 // encoding/json accepts case-insensitive aliases for struct fields. A saved
@@ -163,25 +165,39 @@ func verifySavedOAuthGrant(path string, expected SavedOAuthGrant) error {
 
 // A grant is retired only after the final result was durably written and the
 // exact bytes were read back. A failure retains the already-issued tokens.
-func writeVerifiedOAuthJSON(path string, value any) error {
+func writeVerifiedOAuthJSON(path string, value any) ([]byte, error) {
 	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	data = append(data, '\n')
 	ctx, cancel := privateStateSaveContext()
 	defer cancel()
 	if err := privatefile.Write(ctx, path, data); err != nil {
-		return err
+		return nil, err
 	}
 	stored, err := os.ReadFile(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !bytes.Equal(stored, data) {
-		return errors.New("OAUTH_RESULT_READBACK_FAILED: local authorization result did not match its write")
+		return nil, errors.New("OAUTH_RESULT_READBACK_FAILED: local authorization result did not match its write")
 	}
-	return nil
+	return data, nil
+}
+
+// ExportReceipt identifies only the verified write. The caller can match a
+// later read without passing the whole protocol result to the job manager.
+type ExportReceipt struct {
+	grantPath, outputPath string
+	digest                [sha256.Size]byte
+}
+
+func (result FlowResult) VerifiedExport() *ExportReceipt { return result.verifiedExport }
+
+func (r *ExportReceipt) Matches(grantPath, outputPath string, digest [sha256.Size]byte) bool {
+	return r != nil && grantPath != "" && outputPath != "" &&
+		r.grantPath == grantPath && r.outputPath == outputPath && r.digest == digest
 }
 
 // FinalizeSavedOAuthGrant has no transport and can only save an issued result.
@@ -217,13 +233,18 @@ func FinalizeSavedOAuthGrant(ctx context.Context, value any, options FlowOptions
 	if err != nil {
 		return FlowResult{}, err
 	}
+	final := FlowResult{Export: result}
 	if options.OutputPath != "" {
 		if err := verifySavedOAuthGrant(options.GrantPath, grant); err != nil {
 			return FlowResult{}, err
 		}
-		if err := writeVerifiedOAuthJSON(options.OutputPath, result); err != nil {
+		data, err := writeVerifiedOAuthJSON(options.OutputPath, result)
+		if err != nil {
 			return FlowResult{}, err
 		}
+		// CommitExport and later result bookkeeping can outlive this file.
+		// Bind the bytes the writer verified, never a subsequent read.
+		final.verifiedExport = &ExportReceipt{options.GrantPath, options.OutputPath, sha256.Sum256(data)}
 		if options.CommitExport != nil {
 			if err := options.CommitExport(); err != nil {
 				return FlowResult{}, err
@@ -238,7 +259,7 @@ func FinalizeSavedOAuthGrant(ctx context.Context, value any, options FlowOptions
 			}
 		}
 	}
-	return FlowResult{Export: result}, nil
+	return final, nil
 }
 
 func (f *Flow) oauthGrant(tokens TokenSet) SavedOAuthGrant {

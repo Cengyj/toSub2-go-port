@@ -146,6 +146,7 @@ assert(content(running).includes("Sub2API 有尚未结案的巡检")&&!content(r
 findButton(running,"查看原目标状态").props.onClick();assert(browsedTarget==="sub2api"&&requests.length===0,"original-cycle navigation targeted the draft or mutated work");
 const cooldown=findMatching(fields,node=>node.type==="input"&&node.props["aria-label"]==="重登冷却（分钟）");
 assert(cooldown.props.value==="27"&&!cooldown.props.disabled&&!findMatching(fields,node=>node.props?.name==="pool-monitor-interval"),"target controls lost independent cooldown or added second clock");
+assert(content(fields).includes("从本次重登和回传结束后计时")&&content(fields).includes("0 表示不限制")&&content(fields).includes("不会重复派发"),"missing cooldown and in-flight rules");
 assert(findButton(tree,"执行已保存巡检").props.disabled,"pending target exposed check");
 `)
 }

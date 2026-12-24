@@ -295,15 +295,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && r.URL.Path == "/api/jobs/export-source":
 		s.exportSource(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/api/jobs/cancel-all":
-		n, err := s.jobs.CancelAllWithError()
-		for _, j := range s.jobs.List() {
-			s.releaseSMS(j.ID)
-		}
-		if err != nil {
-			writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "canceled": n, "uncertain": true, "error": err.Error()})
-			return
-		}
-		writeJSON(w, 200, map[string]any{"canceled": n})
+		s.cancelAllSelected(w, r)
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/jobs/") && strings.HasSuffix(r.URL.Path, "-batch"):
 		s.batchAction(w, r, strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/jobs/"), "-batch"))
 	case strings.HasPrefix(r.URL.Path, "/api/sub2api/"):
@@ -502,23 +494,24 @@ func isTOTPSecret(v string) bool {
 }
 
 type batchActionRequest struct {
-	Accounts                trashAccountIdentities `json:"accounts"`
-	IDs                     []string               `json:"ids"`
-	TOTPIntentID            json.RawMessage        `json:"totpIntentId"`
-	JobIDs                  []string               `json:"jobIds"`
-	ProxyURL                *string                `json:"proxyUrl"`
-	UseSavedProxy           bool                   `json:"useSavedProxy"`
-	ResetTOTP               json.RawMessage        `json:"resetTotp"`
-	LogoutAllDevices        json.RawMessage        `json:"logoutAllDevicesAfterTotp"`
-	ReloginAfterTOTP        json.RawMessage        `json:"reloginAfterTotp"`
-	UploadAfterTOTP         json.RawMessage        `json:"uploadAfterTotp"`
-	UploadAfterRelogin      json.RawMessage        `json:"uploadAfterRelogin"`
-	LegacyPasswordLogin     json.RawMessage        `json:"requirePasswordLogin"`
-	Sub2APIConfig           json.RawMessage        `json:"sub2apiConfig"`
-	UploadTarget            json.RawMessage        `json:"uploadTarget"`
-	CPAConfig               json.RawMessage        `json:"cpaConfig"`
-	AuthorizationMethod     json.RawMessage        `json:"authorizationMethod"`
-	RemovedReauthentication json.RawMessage        `json:"reauthenticate"`
+	AccountVersions         map[string]accountOperationVersion `json:"accountVersions"`
+	Accounts                trashAccountIdentities             `json:"accounts"`
+	IDs                     []string                           `json:"ids"`
+	TOTPIntentID            json.RawMessage                    `json:"totpIntentId"`
+	JobIDs                  []string                           `json:"jobIds"`
+	ProxyURL                *string                            `json:"proxyUrl"`
+	UseSavedProxy           bool                               `json:"useSavedProxy"`
+	ResetTOTP               json.RawMessage                    `json:"resetTotp"`
+	LogoutAllDevices        json.RawMessage                    `json:"logoutAllDevicesAfterTotp"`
+	ReloginAfterTOTP        json.RawMessage                    `json:"reloginAfterTotp"`
+	UploadAfterTOTP         json.RawMessage                    `json:"uploadAfterTotp"`
+	UploadAfterRelogin      json.RawMessage                    `json:"uploadAfterRelogin"`
+	LegacyPasswordLogin     json.RawMessage                    `json:"requirePasswordLogin"`
+	Sub2APIConfig           json.RawMessage                    `json:"sub2apiConfig"`
+	UploadTarget            json.RawMessage                    `json:"uploadTarget"`
+	CPAConfig               json.RawMessage                    `json:"cpaConfig"`
+	AuthorizationMethod     json.RawMessage                    `json:"authorizationMethod"`
+	RemovedReauthentication json.RawMessage                    `json:"reauthenticate"`
 }
 
 func (r *batchActionRequest) UnmarshalJSON(b []byte) error {
@@ -540,6 +533,11 @@ func (r *batchActionRequest) UnmarshalJSON(b []byte) error {
 	if err := checkAccountSelection(fields); err != nil {
 		return err
 	}
+	for name := range fields {
+		if strings.EqualFold(name, "accountVersions") && len(value.AccountVersions) == 0 {
+			return errors.New("账号操作版本不完整")
+		}
+	}
 	*r = batchActionRequest(value)
 	return nil
 }
@@ -553,6 +551,11 @@ func (s *Server) batchAction(w http.ResponseWriter, r *http.Request, action stri
 	}
 	var req batchActionRequest
 	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if hasRunningAccountHeaders(r) || len(r.Header.Values("X-Account-Version")) > 0 ||
+		len(r.Header.Values("X-Account-Cancellation-Version")) > 0 || action == "delete" && req.AccountVersions != nil {
+		writeError(w, http.StatusBadRequest, "账号确认与本次操作不一致")
 		return
 	}
 	if req.Accounts != nil && action != "delete" {
@@ -595,7 +598,7 @@ func (s *Server) batchAction(w http.ResponseWriter, r *http.Request, action stri
 		ids = req.JobIDs
 	}
 	selectedJobs, ok := s.resolveSelectedJobs(w, ids)
-	if !ok {
+	if !ok || !checkActionVersions(w, ids, selectedJobs, req.AccountVersions) {
 		return
 	}
 	if action == "delete" {
@@ -643,6 +646,10 @@ func (s *Server) batchAction(w http.ResponseWriter, r *http.Request, action stri
 				failures = append(failures, batchSubmissionFailure{ID: id, Error: batchSubmissionMessage(err)})
 				continue
 			} else if ok {
+				if !replay.MatchesAccountIdentity(id, job.Email, job.CreatedAt) {
+					failures = append(failures, batchSubmissionFailure{ID: id, Error: jobs.ErrAccountActionChanged.Error()})
+					continue
+				}
 				out = append(out, s.publicJob(replay))
 				continue
 			}
@@ -664,16 +671,11 @@ func (s *Server) batchAction(w http.ResponseWriter, r *http.Request, action stri
 			skipped++
 			continue
 		}
-		var next *jobs.Job
-		var err error
+		command := operation
 		if action == "reauthorize" && job.Status != jobs.StatusSucceeded {
-			next, err = s.jobs.RetryWithValues(id, values)
-		} else if action == "setup-2fa" || action == "add-password" {
-			s.releaseSMS(id)
-			next, err = s.jobs.SwitchOperation(r.Context(), id, operation, values)
-		} else {
-			next, err = s.jobs.QueueOperation(id, action, values)
+			command = "retry"
 		}
+		next, err := s.submitSelectedAction(r, job, command, values)
 		if err == nil {
 			out = append(out, s.publicJob(next))
 		} else {
@@ -1057,6 +1059,11 @@ func (s *Server) jobAction(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 405, "method not allowed")
 		return
 	}
+	if len(r.Header.Values("X-Account-Restart-Version")) != 0 && action != "cancel" ||
+		len(r.Header.Values("X-Account-Prompt-Version")) != 0 && action != "input" && action != "sms-number" && action != "luban-number" {
+		writeError(w, http.StatusBadRequest, "任务版本与操作不匹配，请重新读取")
+		return
+	}
 	switch action {
 	case "account-info":
 		s.accountInfo(w, r, id)
@@ -1067,23 +1074,35 @@ func (s *Server) jobAction(w http.ResponseWriter, r *http.Request) {
 	case "input":
 		s.submitAccountInput(w, r, id)
 	case "cancel":
-		if _, ok := s.jobs.Get(id); !ok {
+		current, ok := s.jobs.Get(id)
+		if !ok {
 			writeError(w, 404, "job not found")
 			return
 		}
-		canceled, err := s.jobs.CancelWithError(id)
-		if canceled {
-			s.releaseSMS(id)
+		if !checkRunningAccount(w, r, current) {
+			return
 		}
-		j, _ := s.jobs.Get(id)
+		if hasRunningAccountHeaders(r) && r.Header.Get("X-Account-Restart-Version") != current.RestartVersion() {
+			writeError(w, http.StatusConflict, jobs.ErrAccountActionChanged.Error())
+			return
+		}
+		release := s.selectedSMSRelease(id)
+		j, canceled, err := s.jobs.CancelSelected(current)
+		if errors.Is(err, jobs.ErrAccountActionChanged) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		if canceled && release != nil {
+			release()
+		}
 		if err != nil {
 			writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "job": s.publicJob(j), "uncertain": true, "error": err.Error()})
 			return
 		}
 		writeJSON(w, 200, map[string]any{"ok": true, "job": s.publicJob(j)})
 	case "retry":
-		if _, ok := s.jobs.Get(id); !ok {
-			writeError(w, 404, "job not found")
+		current, ok := s.selectedActionJob(w, r, id)
+		if !ok {
 			return
 		}
 		var body map[string]any
@@ -1104,13 +1123,17 @@ func (s *Server) jobAction(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		j, err := s.jobs.RetryWithValues(id, body)
+		j, err := s.submitSelectedAction(r, current, action, body)
 		if err != nil {
 			writeError(w, 409, err.Error())
 			return
 		}
 		writeJSON(w, 200, map[string]any{"ok": true, "job": s.publicJob(j)})
 	case "regenerate", "relogin", "setup-2fa", "complete-2fa", "add-password":
+		current, ok := s.selectedActionJob(w, r, id)
+		if !ok {
+			return
+		}
 		var body map[string]any
 		if r.Body != nil && r.ContentLength != 0 {
 			if !decodeJSON(w, r, &body) {
@@ -1131,14 +1154,13 @@ func (s *Server) jobAction(w http.ResponseWriter, r *http.Request) {
 				writeError(w, 400, err.Error())
 				return
 			} else if ok {
+				if !replay.MatchesAccountIdentity(id, current.Email, current.CreatedAt) {
+					writeError(w, http.StatusConflict, jobs.ErrAccountActionChanged.Error())
+					return
+				}
 				writeJSON(w, 200, map[string]any{"ok": true, "job": s.publicJob(replay)})
 				return
 			}
-		}
-		current, ok := s.jobs.Get(id)
-		if !ok {
-			writeError(w, 404, "job not found")
-			return
 		}
 		flags := s.publicJob(current)
 		key := map[string]string{"regenerate": "canRegenerate", "relogin": "canForceRelogin", "setup-2fa": "canSetupTotp", "complete-2fa": "canCompleteTotp", "add-password": "canAddPassword"}[action]
@@ -1164,14 +1186,7 @@ func (s *Server) jobAction(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		var next *jobs.Job
-		var err error
-		if action == "setup-2fa" || action == "add-password" {
-			s.releaseSMS(id)
-			next, err = s.jobs.SwitchOperation(r.Context(), id, operation, body)
-		} else {
-			next, err = s.jobs.QueueOperation(id, action, body)
-		}
+		next, err := s.submitSelectedAction(r, current, operation, body)
 		if err != nil {
 			writeError(w, 409, err.Error())
 			return
@@ -1185,24 +1200,37 @@ func (s *Server) jobAction(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "job not found")
 			return
 		}
+		if !checkRunningAccount(w, r, j) {
+			return
+		}
 		if j.Status != "totp_setup_otp" || j.TOTPSetupSecret == "" {
 			writeError(w, http.StatusNotFound, "TOTP setup secret is unavailable")
 			return
 		}
 		// This is a dedicated, token-authenticated one-time operation response;
 		// the secret is excluded from job listings, metadata and logs.
-		writeJSON(w, http.StatusOK, map[string]any{"secret": j.TOTPSetupSecret, "uri": j.TOTPSetupURI})
+		reply := map[string]any{"secret": j.TOTPSetupSecret, "uri": j.TOTPSetupURI}
+		if hasRunningAccountHeaders(r) {
+			reply["accountRecordVersion"] = j.AccountRecordVersion()
+			reply["lastOperationAt"] = j.AccountOperationTime()
+		}
+		writeJSON(w, http.StatusOK, reply)
 	case "download":
 		s.downloadJob(w, r, id)
 	case "luban-number":
 		s.acquireSMSNumber(w, r, id)
 	case "logs":
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil || len(query["before"]) > 1 || query.Has("jobId") {
+			writeError(w, http.StatusBadRequest, "账号或日志分页位置无效")
+			return
+		}
 		j, ok := s.jobs.Get(id)
 		if !ok {
 			writeError(w, 404, "job not found")
 			return
 		}
-		s.sendRetainedLogs(w, r, j)
+		s.sendRetainedLogs(w, r, j, "", query.Get("before"))
 	default:
 		writeError(w, 404, "unknown job action")
 	}

@@ -46,7 +46,7 @@ func maintenanceAdmissionRequired(r *http.Request) bool {
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		// The model catalogue is the only GET console endpoint which may
 		// contact an upstream. Local status/download reads remain available.
-		return strings.Contains(r.URL.Path, "/models")
+		return r.URL.Path == "/api/account-quality/models"
 	}
 	if r.Method == http.MethodPost {
 		if r.URL.Path == "/api/account-directory/query" {
@@ -67,14 +67,15 @@ func maintenanceAdmissionRequired(r *http.Request) bool {
 
 type maintenanceStatus struct {
 	maintenance.Status
-	Jobs           jobs.ActivitySnapshot `json:"jobs"`
-	Insights       int                   `json:"insights"`
-	Probes         int                   `json:"probes"`
-	SMS            int                   `json:"sms"`
-	RecycleRunning bool                  `json:"recycleRunning"`
-	Inventory      int                   `json:"inventory"`
-	Pipeline       int                   `json:"pipeline"`
-	Drained        bool                  `json:"drained"`
+	Jobs             jobs.ActivitySnapshot `json:"jobs"`
+	Insights         int                   `json:"insights"`
+	Probes           int                   `json:"probes"`
+	SMS              int                   `json:"sms"`
+	RecycleRunning   bool                  `json:"recycleRunning"`
+	Inventory        int                   `json:"inventory"`
+	Pipeline         int                   `json:"pipeline"`
+	Drained          bool                  `json:"drained"`
+	DrainUnavailable bool                  `json:"drainUnavailable,omitempty"`
 }
 
 func (s *Server) maintenanceStatus() maintenanceStatus {
@@ -103,7 +104,10 @@ func (s *Server) maintenanceStatus() maintenanceStatus {
 	if s.poolPipeline != nil {
 		state.Pipeline = s.poolPipeline.Activity()
 	}
-	state.Drained, _ = s.maintenance.HoldDrained(state.locallyIdle())
+	// A busy CLI is normal work in progress. Failure to inspect the lease
+	// leaves only the drain unconfirmed, not a previously saved policy.
+	drained, err := s.maintenance.HoldDrained(state.locallyIdle())
+	state.Drained, state.DrainUnavailable = drained, err != nil
 	return state
 }
 

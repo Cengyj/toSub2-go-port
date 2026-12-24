@@ -252,24 +252,62 @@ func TestSub2FullAndScopedDeletionReceipts(t *testing.T) {
 	}{
 		{"full", `{"code":0,"data":{"message":"Account deleted successfully"}}`, true},
 		{"scoped", `{"code":0,"data":{"id":7,"status":"error"}}`, true},
+		{"active", `{"code":0,"message":"success","data":{"id":7,"status":"active","deleted":true}}`, true},
+		{"inactive", `{"code":0,"data":{"id":7,"status":"inactive"}}`, true},
+		{"disabled", `{"code":0,"data":{"id":7,"status":"disabled"}}`, true},
+		{"expired", `{"code":0,"data":{"id":7,"status":"expired"}}`, true},
+		{"account error is not a refusal", `{"code":0,"success":true,"error":null,"data":{"id":7,"status":"error","error_message":"synthetic account diagnostic"}}`, true},
+		{"settled despite account error", `{"code":0,"status":"success","pending":false,"data":{"id":7,"status":"error","error_message":"failed","pending":false}}`, true},
+		{"deleted full", `{"code":0,"status":"deleted","data":{"message":"Account deleted successfully"}}`, true},
+		{"completed full", `{"code":0,"status":"completed","data":{"message":"Account deleted successfully"}}`, true},
+		{"succeeded scoped", `{"code":0,"status":"succeeded","data":{"id":7,"status":"disabled"}}`, true},
+		{"ok scoped", `{"code":0,"status":" OK ","data":{"id":7,"status":"active"}}`, true},
+		{"processing scoped", `{"code":0,"status":"processing","data":{"id":7,"status":"active"}}`, false},
+		{"queued full", `{"code":0,"status":"queued","data":{"message":"Account deleted successfully"}}`, false},
+		{"in progress despite success flag", `{"code":0,"status":"in_progress","success":true,"data":{"id":7,"status":"error"}}`, false},
+		{"accepted full", `{"code":0,"status":"accepted","data":{"message":"Account deleted successfully"}}`, false},
+		{"null operation status", `{"code":0,"status":null,"data":{"id":7,"status":"disabled"}}`, false},
+		{"numeric operation status", `{"code":0,"status":200,"data":{"message":"Account deleted successfully"}}`, false},
+		{"empty operation status", `{"code":0,"status":" ","data":{"id":7,"status":"active"}}`, false},
+		{"account status in envelope", `{"code":0,"status":"active","data":{"id":7,"status":"active"}}`, false},
+		{"pending full", `{"code":0,"pending":true,"data":{"message":"Account deleted successfully"}}`, false},
+		{"pending scoped", `{"code":0,"data":{"id":7,"status":"error","pending":true}}`, false},
+		{"failed full status", `{"code":0,"status":"failed","data":{"message":"Account deleted successfully"}}`, false},
+		{"failed scoped status", `{"code":0,"status":"failed","data":{"id":7,"status":"error"}}`, false},
+		{"outer error status", `{"code":0,"status":"error","data":{"id":7,"status":"error"}}`, false},
+		{"pending status", `{"code":0,"status":"pending","data":{"id":7,"status":"active"}}`, false},
+		{"nested failure flag", `{"code":0,"data":{"id":7,"status":"error","failed":true}}`, false},
+		{"outer rejection flag", `{"code":0,"rejected":true,"data":{"id":7,"status":"active"}}`, false},
+		{"blank status", `{"code":0,"data":{"id":7,"status":"  "}}`, false},
+		{"unrecognized status", `{"code":0,"data":{"id":7,"status":"failed"}}`, false},
+		{"unknown delivery", `{"code":0,"outcome":"unknown","data":{"id":7,"status":"active"}}`, false},
+		{"contradictory full", `{"code":0,"ok":false,"data":{"message":"Account deleted successfully"}}`, false},
+		{"contradictory scoped", `{"code":0,"data":{"id":7,"status":"active","deleted":false}}`, false},
+		{"scoped failure", `{"code":0,"data":{"id":7,"status":"active","success":false}}`, false},
+		{"explicit error", `{"code":0,"error":"synthetic failure","data":{"id":7,"status":"error"}}`, false},
+		{"uncertain", `{"code":0,"data":{"id":7,"status":"error","uncertain":true}}`, false},
+		{"invalid flag", `{"code":0,"data":{"id":7,"status":"error","deleted":null}}`, false},
 		{"wrong account", `{"code":0,"data":{"id":8,"status":"error"}}`, false},
 		{"ambiguous message", `{"code":0,"data":{"message":"ok"}}`, false},
 		{"failure code", `{"code":1,"data":{"message":"Account deleted successfully"}}`, false},
 		{"conflicting receipt", `{"code":0,"data":{"id":8,"message":"Account deleted successfully"}}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var sends atomic.Int32
 			a := subFixture(t, func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodDelete || r.URL.Path != "/api/v1/admin/accounts/7" {
-					t.Fatal("unexpected request")
+					t.Error("unexpected request")
+					return
 				}
+				sends.Add(1)
 				_, _ = w.Write([]byte(tc.body))
 			})
 			deleter := a.(interface {
 				DeleteAccount(context.Context, string) error
 			})
 			err := deleter.DeleteAccount(t.Context(), "7")
-			if (err == nil) != tc.ok || !tc.ok && !errors.Is(err, ErrOutcomeUnknown) {
-				t.Fatal(err)
+			if sends.Load() != 1 || (err == nil) != tc.ok || !tc.ok && (!errors.Is(err, ErrOutcomeUnknown) || errors.Is(err, ErrUnsent) || errors.Is(err, ErrRejected)) {
+				t.Fatalf("delete requests=%d, error=%v", sends.Load(), err)
 			}
 		})
 	}

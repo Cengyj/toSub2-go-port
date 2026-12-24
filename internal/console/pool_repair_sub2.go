@@ -157,8 +157,7 @@ func (s *Server) poolSub2RepairAccount(ctx context.Context, configuration poolPi
 	if job.AutoRepairSyncPaused || job.RecoveryPaused || job.SecurityCheckRequired || !job.ResultSaved || !s.accountAutoRepairEligible(ctx, job) {
 		return "", "ineligible"
 	}
-	if configuration.ReloginCooldownMinutes > 0 && job.AutoRepairLastAttemptAt != nil &&
-		time.Since(*job.AutoRepairLastAttemptAt) < time.Duration(configuration.ReloginCooldownMinutes)*time.Minute {
+	if configuration.repairCoolingDown(job, time.Now()) {
 		return "", "cooldown"
 	}
 	if s.jobs.CheckTOTPExportContext(ctx, job.ID) != nil {

@@ -148,3 +148,69 @@ assert(calls[0].url==="/api/pool-monitor/runs?target=cpa&operationId=original-ch
 assert(calls.every(call=>call.options.method==="GET"&&call.options.headers["X-Console-Token"]==="synthetic"&&call.options.cache==="no-store"),"history changed local authentication or admitted a mutation");
 `)
 }
+
+func TestFrontendMonitorHistoryCleanupRequiresBoundConfirmation(t *testing.T) {
+	vm := frontendAutoRepairComponentVM(t, "inventory/common")
+	frontendPollingRun(t, vm, `
+const selected={operationId:"cleanup-receipt",remoteId:"51",upstreamStatus:401,repairDecision:"local_absence",
+ observedAt:"2026-12-20T00:00:00Z",outcome:"deleted",code:"delete_confirmed"};
+const other={...selected,remoteId:"52"};
+const cleanupRows=(change={},extra={})=>{
+ const run={target:"sub2api",action:"auto-maintain",operationId:selected.operationId,cleaned:2,cleanupDispatched:2,code:"automatic_complete",
+   cleanupResults:[{...selected,...change},other],...extra};
+ const before=JSON.stringify(run);
+ const tree=RepairUI.CleanupResults({run});
+ assert(JSON.stringify(run)===before,"presentation modified a saved receipt");
+ return [51,52].map(id=>content(findMatching(tree,n=>n?.props?.["data-remote-id"]===String(id))));
+};
+assert(cleanupRows().every(row=>row.includes("已删除")),"lost matching confirmations");
+for (const flag of [{uncertain:true},{outcome:"unknown"},{outcome:"not_accepted"},{success:false},{ok:false}]) {
+ assert(cleanupRows({},flag).every(row=>row.includes("待核实")&&!row.includes("已删除")),"top-level conflict certified a deletion "+JSON.stringify(flag));
+}
+for(const change of [{code:"delete_unknown"},{code:""},{outcome:"not_sent"},{outcome:"retained"},{outcome:"unknown"},
+  {operationId:"other-operation"},{operationId:undefined},{verificationCode:"delete_rejected"},{httpStatus:502},
+  {httpStatus:null},{observedAt:null},{upstreamStatus:429}]){
+ const [invalid,confirmed]=cleanupRows(change);
+ assert(!invalid.includes("已删除")&&invalid.includes("待核实"),"conflict confirmed a deletion "+JSON.stringify(change));
+ assert(confirmed.includes("已删除"),"an unrelated valid deletion lost its own receipt");
+}
+const historical={remoteId:"51",upstreamStatus:429,outcome:"deleted",code:"delete_confirmed"};
+assert(cleanupRows({}, {cleanupResults:[historical,other]})[0].includes("已删除"),"old explicit receipt lost its outcome");
+const later={...historical,outcome:"unknown",code:"delete_unknown",verificationCode:"absence_confirmed"};
+assert(cleanupRows({}, {target:"cpa",cleanupResults:[later]})[0].includes("后续已核实"),"CPA follow-up was discarded");
+assert(!cleanupRows({}, {cleanupResults:[later]})[0].includes("后续已核实"),"Sub2API treated later absence as a deletion receipt");
+const cpaHttp=code=>cleanupRows({}, {target:"cpa",cleanupResults:[{...historical,code,httpStatus:500}]})[0];
+assert(!cpaHttp("delete_confirmed").includes("已删除")&&cpaHttp("delete_confirmed").includes("待核实"),"failed HTTP confirmed CPA delivery");
+assert(cpaHttp("absence_confirmed").includes("不存在")&&!cpaHttp("absence_confirmed").includes("已删除"),"independent CPA proof was lost or promoted to a deletion receipt");
+assert(requests.length===0,"reading a deletion receipt sent work");
+`)
+}
+
+func TestFrontendMonitorHistoryCleanupSummaryRejectsConflictingTotals(t *testing.T) {
+	vm := frontendAutoRepairComponentVM(t, "inventory/runExpanded")
+	frontendPollingRun(t, vm, `
+const row={remoteId:"51",operationId:"cleanup-receipt",upstreamStatus:401,observedAt:"2026-12-20T00:00:00Z",outcome:"deleted",code:"delete_confirmed"};
+const run={target:"sub2api",action:"auto-maintain",operationId:row.operationId,cleaned:1,cleanupDispatched:1,code:"automatic_complete",
+  cleanupStage:{code:"cleanup_complete",cleaned:1,dispatched:1,pending:0},replenishStage:{code:"automatic_disabled",pending:0},cleanupResults:[row]};
+function cleanupFacts(receipt){
+ const tree=RepairUI.RunExpandedBody({run:receipt,id:"history-detail",headingId:"history-heading",clockText:()=>"00:00"});
+ const stage=findMatching(tree,n=>n.type?.name==="MaintenanceStages");
+ const cleanup=findMatching(stage.type(stage.props),n=>n.props?.["aria-label"]==="清理阶段");
+ return {status:content(findMatching(cleanup,n=>n.props?.className==="rf-stage-status")),facts:findMatching(cleanup,n=>n.type?.name==="ExecutionFacts").props.run};
+}
+assert(cleanupFacts(run).facts.cleaned===1,"lost a confirmed cleanup");
+for (const pending of [0,1]) {
+ const result=cleanupFacts({...run,cleaned:0,cleanupStage:{...run.cleanupStage,pending,cleaned:0},
+   cleanupResults:[{...row,outcome:"unknown",code:"delete_unknown"}]});
+ assert(result.status.includes("待核实")&&result.facts.cleaned===undefined,"cleanup_complete masked an unconfirmed deletion");
+}
+for(const change of [{uncertain:true},{success:false},{cleanupStage:{...run.cleanupStage,ok:false}},
+ {cleaned:2},{cleanupStage:{...run.cleanupStage,cleaned:2}},{cleanupDispatched:0},{cleanupResults:[{...row,code:"delete_unknown"}]},
+ {cleanupResults:[{...row,operationId:"other"}]},{cleanupResults:[row,row]}, {cleanupResults:[null]}]){
+ const current={...run,...change};
+ const result=cleanupFacts(current);
+ assert(result.status.includes("待核实"),"unreliable cleanup counted as completed "+JSON.stringify(change));
+ assert(result.facts.cleaned===undefined,"unverified cleanup count reached stage facts");
+}
+`)
+}

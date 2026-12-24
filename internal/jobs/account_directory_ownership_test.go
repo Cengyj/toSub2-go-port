@@ -167,6 +167,9 @@ func TestAccountDirectoryOwnershipRecheckedBeforeRemoval(t *testing.T) {
 				if err := os.Mkdir(st.Path("first"), 0700); err != nil {
 					t.Fatal(err)
 				}
+				// Keep this a valid first history. Without an owner, its
+				// unrelated sentinel would itself block admission.
+				discoveryFixture(t, st.Root, "first", email, StatusImported, false, false)
 				defer putDirectorySentinel(t, filepath.Join(st.Root, "first", "retained"))()
 				var group string
 				if action != "legacy-delete" {
@@ -713,7 +716,13 @@ func TestTrashDirectoryReplacementWithUnreadableMetadata(t *testing.T) {
 					if err := os.Mkdir(block, 0700); err != nil {
 						t.Fatal(err)
 					}
-					check = putDirectorySentinel(t, filepath.Join(st.Path("target"), "marker"))
+					sentinelDir := st.Path("target")
+					if replacements == 0 {
+						// Preserve the log-only control: an unrelated new root
+						// sibling would now independently require review.
+						sentinelDir = filepath.Join(sentinelDir, "operation-logs")
+					}
+					check = putDirectorySentinel(t, filepath.Join(sentinelDir, "marker"))
 					return ErrTrashBusy
 				})
 				purge := func() (int, error) { return m.PurgeTrash(t.Context(), []string{entry.ID}) }
@@ -843,7 +852,7 @@ func TestTrashPurgeRejectsForeignDetachedIssuedGrant(t *testing.T) {
 }
 
 func TestAccountDirectoryOwnershipExistingIssuedPath(t *testing.T) {
-	for _, source := range []string{"root record", "directory record", "unbound copy"} {
+	for _, source := range []string{"root record", "directory record", "unbound copy", "unbound copy with local owner"} {
 		t.Run(source, func(t *testing.T) {
 			m, st, _ := trashManager(t)
 			defer m.cancel()
@@ -870,6 +879,8 @@ func TestAccountDirectoryOwnershipExistingIssuedPath(t *testing.T) {
 				if err := dir.WriteJSON(t.Context(), "job-meta.json", jobMetadata(historical)); err != nil {
 					t.Fatal(err)
 				}
+			case "unbound copy with local owner":
+				discoveryFixture(t, st.Root, id, primary, StatusImported, false, false)
 			}
 			path := OAuthGrantPath(st.Root, historical)
 			if err := protocol.WriteSavedOAuthGrant(path, issuedGrantFixture(foreign, "")); err != nil {
@@ -877,7 +888,7 @@ func TestAccountDirectoryOwnershipExistingIssuedPath(t *testing.T) {
 			}
 			subject := AccountSubject{Email: foreign}
 			want := AccountOutputMatch
-			if source == "unbound copy" {
+			if strings.HasPrefix(source, "unbound copy") {
 				want = AccountAbsent
 			}
 			if got, err := m.AccountAbsence(t.Context(), []AccountSubject{subject}); err != nil || got[subject] != want {
@@ -885,17 +896,17 @@ func TestAccountDirectoryOwnershipExistingIssuedPath(t *testing.T) {
 			}
 			entry := trashOne(t, m, id)
 			n, err := m.PurgeTrash(t.Context(), []string{entry.ID})
-			if source == "unbound copy" {
+			if source == "unbound copy with local owner" {
 				if err != nil || n != 1 {
 					t.Fatal("unreferenced non-operation name blocked cleanup", n, err)
 				}
 				return
 			}
 			if n != 0 || !errors.Is(err, ErrTrashConflict) {
-				t.Fatal("referenced grant was ignored", n, err)
+				t.Fatal("conflicting or unowned contents were ignored", n, err)
 			}
 			if _, err := os.Stat(path); err != nil {
-				t.Fatal("referenced grant was changed", err)
+				t.Fatal("conflicting or unowned contents were changed", err)
 			}
 		})
 	}

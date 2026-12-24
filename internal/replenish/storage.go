@@ -218,17 +218,18 @@ type StockShortfall struct {
 }
 
 type Run struct {
-	recoveredRotation       *ClaimRef // read-only evidence, never copied into the original journal
-	accountWaitIndexed      bool      // the first attempt may be withdrawn before admission
-	accountCandidatesLoaded bool
+	recoveredRotation       *ClaimRef       // read-only evidence, never copied into the original journal
+	accountWaitIndexed      bool            // the first attempt may be withdrawn before admission
+	accountExclusions       map[string]bool // non-nil once the candidate snapshot is loaded
 	accountCandidates       []AccountCandidate
 	AccountAttempts         []AccountAttempt      `json:"accountAttempts,omitempty"`
 	AccountPlan             []AccountCandidate    `json:"accountPlan,omitempty"`
 	RoundSaves              []RoundSave           `json:"roundSaves,omitempty"`
-	QuotaCheckpoint         []RoundQuotaReading   `json:"quotaCheckpoint,omitzero"` // [] is a measured empty pool, nil means no quota decision
+	QuotaCheckpoint         []RoundQuotaReading   `json:"quotaCheckpoint,omitzero"` // nil means no quota decision
+	QuotaOmittedThrough     *time.Time            `json:"quotaOmittedThrough,omitempty"`
 	CredentialAttempts      []string              `json:"credentialAttempts,omitempty"`
 	savedThisRound          []inventory.Item      // confirmed creations to account for until they appear in a listing
-	quotaBeforeSend         map[quotaReading]bool // source windows before the most recent confirmed save
+	quotaBeforeSend         quotaBaseline         // latest readings used by consecutive confirmed quota saves
 	pendingUploadHealth     map[string]string     // inventory ID to upload operation awaiting health in this observation
 	Schema                  int                   `json:"schema"`
 	OperationID             string                `json:"operationId"`

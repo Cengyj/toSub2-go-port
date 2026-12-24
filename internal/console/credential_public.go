@@ -6,6 +6,7 @@ import "tosub2-go-port/internal/inventory"
 // upload/activation actions. They never confer login or Job capabilities.
 // Admission still resolves and validates the current protected material.
 type credentialObservationCapabilities struct {
+	OperationEvents                      uint32 `json:"operationEvents,omitempty"`
 	AuthorizationMethod                  string `json:"authorizationMethod"`
 	AuthorizationRevision                string `json:"authorizationRevision"`
 	CanQuery                             bool   `json:"canQuery"`
@@ -27,6 +28,7 @@ func credentialCapabilities(item inventory.Item) credentialObservationCapabiliti
 	reason := inventory.QueryUnavailableReason(item)
 	expiryReason := inventory.ExpirationUnavailableReason(item)
 	return credentialObservationCapabilities{
+		OperationEvents:     item.OperationEvents,
 		AuthorizationMethod: "chatgpt", AuthorizationRevision: inventory.QueryRevision(item),
 		CanQuery: reason == "", QueryUnavailableReason: credentialObservationReason(reason),
 		CanCheck: reason == "", CheckUnavailableReason: credentialObservationReason(reason),

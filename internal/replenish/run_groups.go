@@ -17,17 +17,21 @@ import (
 // and versions permits reuse. Group collisions merely cause more validation.
 const runGroups = 128
 
+func runGroupNumber(name []byte) uint32 {
+	return crc32.ChecksumIEEE(name) % runGroups
+}
+
 type runGroupStamp struct {
 	digest, order [sha256.Size]byte
 	positions     *runPositionMasks
 	bytes, count  int
 	// One-based position of the latest finished journal. Its completion
 	// order is independent of the At ranks used by history pagination.
-	last     int
-	seconds  uint64
-	nanos    uint32
-	volatile bool // started journal or unavailable file version, independent of rank storage
-	checkCPA bool // at least one unknown deletion needs independent inventory evidence
+	last           int
+	seconds        uint64
+	nanos          uint32
+	volatile       bool // started journal or unavailable file version, independent of rank storage
+	checkInventory bool // a deletion or rotation needs independent inventory evidence
 }
 
 // Groups of settled, read-only runs require no hints. An unchanged
@@ -135,7 +139,7 @@ func (w *runWalk) sign(g *runGroup, name runName, v privatefile.Version) {
 }
 
 func (w *runWalk) add(old *runIndex, target int, name []byte, v runVersion) {
-	bucket := crc32.ChecksumIEEE(name) % runGroups
+	bucket := runGroupNumber(name)
 	g, stamp := &w.groups[bucket], &w.stamps[bucket]
 	if g.hash == nil {
 		g.hash = sha256.New()
@@ -242,7 +246,7 @@ func (s *Service) refreshRunGroups(ctx context.Context, w *runWalk, old *runInde
 			}
 			switch evidence {
 			case archiveVerify:
-				stamp.checkCPA = true
+				stamp.checkInventory = true
 				fallthrough
 			case archiveBlocked:
 				stamp.positions.open.mark(j)

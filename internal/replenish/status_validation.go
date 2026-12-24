@@ -114,25 +114,39 @@ func statusDeadline(summary *Summary, now time.Time) time.Time {
 		return time.Time{}
 	}
 	for i := range summary.Records {
-		row := &summary.Records[i]
-		if row.ObservedAt.After(now) {
+		end = rowDeadline(&summary.Records[i], summary.IdentitiesRedacted, now, end)
+		if end.IsZero() {
+			break
+		}
+	}
+	return end
+}
+
+// A conditional read and the final delivery guard must both stop relying
+// on the old projection when any contributing evidence can change.
+func rowDeadline(row *remote.Record, redacted bool, now, end time.Time) time.Time {
+	if row.ObservedAt.After(now) {
+		return time.Time{}
+	}
+	if independentHealth(row, redacted) {
+		if deadline := row.ObservedAt.Add(remote.ObservationTTL); deadline.Before(end) {
+			end = deadline
+		}
+	}
+	if redacted && (row.State == remote.Rejected || row.State == remote.Limited) {
+		if until := row.SchedulingBlockUntil; until != nil && until.Before(end) {
+			end = *until
+		}
+	}
+	for _, w := range []*remote.Window{&row.Short, &row.Week} {
+		if w.Status != "known" {
+			continue
+		}
+		if w.UpdatedAt.After(now) {
 			return time.Time{}
 		}
-		if row.State == remote.Normal {
-			if deadline := row.ObservedAt.Add(remote.ObservationTTL); deadline.Before(end) {
-				end = deadline
-			}
-		}
-		for _, w := range []*remote.Window{&row.Short, &row.Week} {
-			if w.Status != "known" {
-				continue
-			}
-			if w.UpdatedAt.After(now) {
-				return time.Time{}
-			}
-			if w.ValidUntil.Before(end) {
-				end = w.ValidUntil
-			}
+		if w.ValidUntil.Before(end) {
+			end = w.ValidUntil
 		}
 	}
 	return end

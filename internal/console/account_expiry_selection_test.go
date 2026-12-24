@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"tosub2-go-port/internal/jobs"
+	"tosub2-go-port/internal/store"
 )
 
 func expiryAccountFixture(job *jobs.Job) map[string]any {
@@ -166,5 +167,21 @@ func TestAccountExpirySelectionAcceptsExplicitLegacyZeroCreation(t *testing.T) {
 	}
 	if current, ok := m.Get("old"); !ok || !current.CreatedAt.IsZero() || !current.RecoveryPaused || current.Attempts != 0 {
 		t.Fatal("expiry edit reactivated the paused record")
+	}
+	for _, restart := range []bool{false, true} {
+		if restart {
+			st, err := store.New(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m = jobs.NewManager(t.Context(), 1, st, nil)
+			if err := m.Restore(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		current, ok := m.Get("old")
+		if !ok || current.UpdatedAt.IsZero() || !current.AccountOperationTime().IsZero() {
+			t.Errorf("restart=%t: local date invented an operation on a paused history", restart)
+		}
 	}
 }

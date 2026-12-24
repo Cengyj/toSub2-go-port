@@ -12,6 +12,39 @@ func (j *Job) MatchesAccountIdentity(id, email string, createdAt time.Time) bool
 	return j != nil && j.ID == id && emailKey(j.Email) == emailKey(email) && j.CreatedAt.Equal(createdAt)
 }
 
+// AccountOperationTime preserves the legacy fallback when the operation
+// timestamp was omitted. A later expiry edit did not start a new operation.
+func (j *Job) AccountOperationTime() time.Time {
+	if j.LastOperationAt.IsZero() {
+		return j.queryUpdatedAt()
+	}
+	return j.LastOperationAt
+}
+
+// SameAccountOperation compares a returned snapshot with the account selected
+// before an asynchronous read. A method omitted in an old job denotes the
+// default. A different method, attempt or recovery state is never a display edit.
+func (j *Job) SameAccountOperation(expected *Job) bool {
+	if expected == nil || !j.MatchesAccountIdentity(expected.ID, expected.Email, expected.CreatedAt) {
+		return false
+	}
+	if j.AuthorizationMethod != expected.AuthorizationMethod {
+		if _, err := NormalizeAuthorizationMethod(j.AuthorizationMethod); err != nil {
+			return false
+		}
+		if _, err := NormalizeAuthorizationMethod(expected.AuthorizationMethod); err != nil {
+			return false
+		}
+	}
+	// Publishing another result need not advance LastOperationAt, and a
+	// display edit need not invalidate an ongoing private read. Use the same
+	// metadata exception as the directory and query leases, even on new jobs.
+	return j.Attempts == expected.Attempts && j.LastOperationAt.Equal(expected.LastOperationAt) &&
+		j.queryUpdatedAt().Equal(expected.queryUpdatedAt()) && j.ProxyConfigured == expected.ProxyConfigured &&
+		j.OAuthResultID == expected.OAuthResultID && j.ResultSaved == expected.ResultSaved &&
+		j.TOTPRecoveryPending == expected.TOTPRecoveryPending && j.TOTPCredentialInvalidated == expected.TOTPCredentialInvalidated
+}
+
 // MatchesAccountOperation checks a retained job immediately before releasing
 // private results. It needs no history, logs or copies of the input. Display
 // metadata can change independently of the account and its operation.
@@ -22,9 +55,7 @@ func (m *Manager) MatchesAccountOperation(expected *Job) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	current := m.jobs[expected.ID]
-	return current.MatchesAccountIdentity(expected.ID, expected.Email, expected.CreatedAt) &&
-		!m.deleting[emailKey(current.Email)] && current.OAuthResultID == expected.OAuthResultID &&
-		current.LastOperationAt.Equal(expected.LastOperationAt) && current.ResultSaved == expected.ResultSaved
+	return current.SameAccountOperation(expected) && !m.deleting[emailKey(current.Email)]
 }
 
 // AccountSnapshot is a read-only account-list projection. Availability and
@@ -58,7 +89,8 @@ type AccountSummary struct {
 type AccountListSnapshot struct {
 	Accounts []AccountSnapshot
 	AccountSummary
-	Stats AccountStatistics
+	Stats        AccountStatistics
+	Cancellation CancellationScope
 }
 
 // PublicAccounts selects the newest record per normalized email without
@@ -136,6 +168,7 @@ func (m *Manager) PublicAccountsFiltered(emails []string) AccountListSnapshot {
 		capacity = min(capacity, len(wanted))
 	}
 	result := AccountListSnapshot{Accounts: make([]AccountSnapshot, 0, capacity), AccountSummary: m.accountSummaryLocked(latest)}
+	result.Cancellation, _ = m.cancellationScopeLocked()
 	knownSecrets := make([][]string, 0, capacity)
 	for email, job := range latest {
 		if job.ResultSaved && !job.TOTPRecoveryPending && !job.TOTPCredentialInvalidated {

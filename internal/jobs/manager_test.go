@@ -112,14 +112,31 @@ func TestRestoreRecoversPrivatePasswordAndTOTPResults(t *testing.T) {
 
 func waitForStatus(t *testing.T, m *Manager, id, want string) *Job {
 	t.Helper()
+	return waitForJobState(t, m, id, want, false)
+}
+
+// A final result and even a canceled context can precede the release of
+// execution ownership. Tests about follow-up admission must await both.
+func waitForSettledStatus(t *testing.T, m *Manager, id, want string) *Job {
+	t.Helper()
+	return waitForJobState(t, m, id, want, true)
+}
+
+func waitForJobState(t *testing.T, m *Manager, id, want string, requireRelease bool) *Job {
+	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if j, ok := m.Get(id); ok && j.Status == want {
-			return j
+		m.mu.Lock()
+		j := m.jobs[id]
+		if j != nil && j.Status == want && (!requireRelease || m.active[id] == nil) {
+			result := cloneJob(j)
+			m.mu.Unlock()
+			return result
 		}
-		time.Sleep(5 * time.Millisecond)
+		m.mu.Unlock()
+		time.Sleep(time.Millisecond)
 	}
-	t.Fatalf("job %s did not reach %s", id, want)
+	t.Fatalf("job %s did not reach %s (require worker release: %t)", id, want, requireRelease)
 	return nil
 }
 

@@ -26,7 +26,7 @@ function replaceSelectionIndex(current, index) {
 // current selection, including accounts outside the visible page.
 export function useAccountCollection() {
   const [jobs, setJobs] = useState([]);
-  const [expandedJobId, setExpandedJobId] = useState(null);
+  const [expandedLogRecord, setExpandedLogRecord] = useState(null);
   const [selection, setSelection] = useState(() => ({
     selectedJobIds: new Set(), jobSelectionIndex: [], selectionRevision: 0, replacedSelections: 0,
   }));
@@ -71,7 +71,7 @@ export function useAccountCollection() {
   const canAddPasswordSelected = selectedJobs.length > 0 && selectedJobs.length === selectedJobIds.size
     && passwordAddSelectedCount > 0;
   useEffect(() => {
-    setExpandedJobId(null);
+    setExpandedLogRecord(null);
   }, [page]);
 
   function toggleJobSelection(jobId) {
@@ -94,6 +94,6 @@ export function useAccountCollection() {
     });
   }
 
-  return { jobs, setJobs, expandedJobId, setExpandedJobId, selectedJobIds, setSelectedJobIds, jobSelectionIndex, setJobSelectionIndex, selectionRevision, replacedSelections, page, setPage, pagination, setPagination, stats, setStats,
+  return { jobs, setJobs, expandedLogRecord, setExpandedLogRecord, selectedJobIds, setSelectedJobIds, jobSelectionIndex, setJobSelectionIndex, selectionRevision, replacedSelections, page, setPage, pagination, setPagination, stats, setStats,
     pageJobIds, selectedJobs, downloadableSelectedCount, allPageSelected, canDownloadSelected, canReauthorizeSelected, hasImportedSelected, forceReloginSelectedCount, canForceReloginSelected, uploadBlockedSelected, canUploadSelected, totpSetupSelectedCount, canSetupTotpSelected, totpResetSelectedCount, canResetTotpSelected, passwordAddSelectedCount, canAddPasswordSelected, toggleJobSelection, toggleAllOnPage };
 }

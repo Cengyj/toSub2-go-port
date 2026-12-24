@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
@@ -34,12 +35,33 @@ const maxPoolHistoryCachedCycles = 16384
 const maxPoolHistoryCachedRefs = 65536
 
 type poolHistoryCycleHead struct {
-	ID, Target, MaintenanceID string
-	At                        time.Time
-	ChildIDs                  []string
-	Version                   privatefile.Version
-	settled, needsReceipt     bool
-	activity                  replenish.RunActivity
+	ID, Target, MaintenanceID            string
+	At                                   time.Time
+	ChildIDs                             []string
+	Version                              poolHistoryFileVersion
+	receiptVersion                       [sha256.Size]byte
+	settled, closedWaiting, needsReceipt bool
+	activity                             replenish.RunActivity
+}
+
+// Keep both sides of a verified binding within the original head budget.
+// privatefile.Version timestamps are UTC. Preserve seconds and nanoseconds
+// separately, including times outside the UnixNano range.
+type poolHistoryFileVersion [52]byte
+
+func historyFileVersion(v privatefile.Version) (key poolHistoryFileVersion) {
+	if v.Inode == 0 {
+		return
+	}
+	buf := binary.LittleEndian.AppendUint64(key[:0], v.Device)
+	buf = binary.LittleEndian.AppendUint64(buf, v.Inode)
+	buf = binary.LittleEndian.AppendUint64(buf, uint64(v.Size))
+	for _, date := range [...]time.Time{v.Modified, v.Changed} {
+		buf = binary.LittleEndian.AppendUint64(buf, uint64(date.Unix()))
+		buf = binary.LittleEndian.AppendUint32(buf, uint32(date.Nanosecond()))
+	}
+	binary.LittleEndian.PutUint32(key[len(buf):], v.Mode)
+	return
 }
 
 type poolHistoryCycleRow struct {
@@ -67,8 +89,26 @@ func poolHistoryHead(cycle poolPipelineCycle, version privatefile.Version) poolH
 		}
 	}
 	return poolHistoryCycleHead{ID: cycle.ID, Target: cycle.Configuration.Target, MaintenanceID: cycle.Maintenance.OperationID,
-		At: cycle.StartedAt, ChildIDs: ids, Version: version, activity: activity, settled: cycle.Phase == "settled",
-		needsReceipt: cycle.Maintenance.OperationID != "" && cycle.Maintenance.Code != "not_started"}
+		At: cycle.StartedAt, ChildIDs: ids, Version: historyFileVersion(version), activity: activity, settled: cycle.Phase == "settled",
+		closedWaiting: cycle.closedWaiting(),
+		needsReceipt:  cycle.Maintenance.OperationID != "" && cycle.Maintenance.Code != "not_started"}
+}
+
+// Ending a wait and completing every planned phase are distinct outcomes.
+// A previous clear of one must never hide the other under a reused ID.
+func (head *poolHistoryCycleHead) archiveKind() string {
+	if head.settled {
+		return "cycle"
+	}
+	if head.closedWaiting {
+		return "resolved-cycle"
+	}
+	return ""
+}
+
+func (head *poolHistoryCycleHead) archived(archive poolHistoryArchive) bool {
+	kind := head.archiveKind()
+	return kind != "" && archive.includes(kind, head.Target, head.ID, head.At)
 }
 
 func samePoolHistoryHead(a, b poolHistoryCycleHead) bool {
@@ -201,14 +241,14 @@ func (p *poolPipeline) historyCycles(ctx context.Context, target string) (poolHi
 		}
 		version := privatefile.VersionOf(info)
 		head, cached := p.history.cycles[id]
-		if !cached || !head.Version.Matches(version) {
+		if !cached || head.Version != historyFileVersion(version) {
 			cycle, checked, err := p.loadHistoryCycle(ctx, id)
 			if err != nil {
 				return snapshot, err
 			}
 			head = poolHistoryHead(cycle, checked)
 		}
-		if head.Version.Inode != 0 && len(next) < maxPoolHistoryCachedCycles && cachedRefs+len(head.ChildIDs) <= maxPoolHistoryCachedRefs {
+		if head.Version != (poolHistoryFileVersion{}) && len(next) < maxPoolHistoryCachedCycles && cachedRefs+len(head.ChildIDs) <= maxPoolHistoryCachedRefs {
 			next[id] = head
 			cachedRefs += len(head.ChildIDs)
 		}
@@ -247,10 +287,46 @@ func (p *poolPipeline) hydrateHistoryCycle(ctx context.Context, row poolHistoryC
 	if err != nil {
 		return cycle, err
 	}
-	if !samePoolHistoryHead(row.poolHistoryCycleHead, poolHistoryHead(cycle, version)) || row.Version.Inode != 0 && !row.Version.Matches(version) {
+	current := poolHistoryHead(cycle, version)
+	if !samePoolHistoryHead(row.poolHistoryCycleHead, current) || row.archiveKind() != current.archiveKind() ||
+		row.needsReceipt != current.needsReceipt || row.Version != (poolHistoryFileVersion{}) && row.Version != current.Version {
 		return cycle, errPoolHistoryChanged
 	}
 	return cycle, nil
+}
+
+// Manifest keys bind identity and start time only. A parent and its receipt
+// must still agree on ownership and terminal result, for reads and clears.
+// Independent inventory evidence is checked on every read, even for cached pairs.
+func (s *Server) confirmedHistoryMaintenance(ctx context.Context, row poolHistoryCycleRow, head replenish.RunHistoryHead, runs *replenish.RunHistorySnapshot) (bool, error) {
+	version := runs.GroupVersion(head)
+	if version != ([sha256.Size]byte{}) && version == row.receiptVersion {
+		return s.replenish.ArchiveSettled(ctx, head), nil
+	}
+	p := s.poolPipeline
+	cycle, err := p.hydrateHistoryCycle(ctx, row)
+	if err != nil {
+		return false, err
+	}
+	run, confirmed, err := s.replenish.InspectArchiveReceipt(ctx, head.Target, head.OperationID)
+	if err != nil {
+		return false, err
+	}
+	if run.Target != head.Target || run.OperationID != head.OperationID || !run.At.Equal(head.At) {
+		return false, errPoolHistoryChanged
+	}
+	if !confirmed || !ownsMaintenanceRun(cycle.Configuration, cycle.Maintenance, &run) || !matchesHistoryResult(cycle.Maintenance, run) {
+		return false, nil
+	}
+	if version != ([sha256.Size]byte{}) && row.Version != (poolHistoryFileVersion{}) {
+		p.history.mu.Lock()
+		if cached, ok := p.history.cycles[row.ID]; ok && cached.Version == row.Version {
+			cached.receiptVersion = version
+			p.history.cycles[row.ID] = cached
+		}
+		p.history.mu.Unlock()
+	}
+	return true, nil
 }
 
 // A parent can claim a maintenance operation while a history page is
@@ -281,7 +357,7 @@ func (p *poolPipeline) verifyHistorySnapshot(ctx context.Context, snapshot poolH
 		if err != nil || !info.Mode().IsRegular() {
 			return errPoolHistoryChanged
 		}
-		if head.Version.Inode != 0 && !head.Version.Matches(privatefile.VersionOf(info)) {
+		if head.Version != (poolHistoryFileVersion{}) && head.Version != historyFileVersion(privatefile.VersionOf(info)) {
 			return errPoolHistoryChanged
 		}
 	}

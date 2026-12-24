@@ -16,6 +16,25 @@ import (
 	"tosub2-go-port/internal/store"
 )
 
+func TestMetadataProjectionCollectsSecretsWithoutSetupFields(t *testing.T) {
+	const marker = "synthetic-private-context"
+	for _, job := range []*Job{
+		{Input: map[string]any{"nested": map[string]string{"password": marker}}},
+		{MailAPIURL: "https://synthetic:" + marker + "@example.invalid/"},
+		{TOTPSetupSecret: marker},
+		{TOTPSetupURI: marker},
+	} {
+		job.Logs = []string{"visible " + marker}
+		got := SanitizeJobForPublic(job)
+		if len(got.Logs) != 1 || strings.Contains(got.Logs[0], marker) || !strings.Contains(got.Logs[0], "visible") {
+			t.Fatal("an independent redaction source was dropped")
+		}
+	}
+	if len(jobKnownSecrets(&Job{})) != 0 {
+		t.Fatal("empty job gained a redaction context")
+	}
+}
+
 func TestMetadataProjectionTracksInPlaceChangesAndSecretContext(t *testing.T) {
 	st, err := store.New(t.TempDir())
 	if err != nil {

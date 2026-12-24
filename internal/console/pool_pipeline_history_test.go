@@ -32,9 +32,10 @@ type poolHistoryTestRow struct {
 }
 
 type poolHistoryTestPipeline struct {
-	CycleID  string                    `json:"cycleId"`
-	State    string                    `json:"state"`
-	Children []poolPipelineChildStatus `json:"children"`
+	CycleID       string                    `json:"cycleId"`
+	State         string                    `json:"state"`
+	ClosedWaiting bool                      `json:"closedWaiting"`
+	Children      []poolPipelineChildStatus `json:"children"`
 }
 
 func historyPoolCycle(id, target string, at time.Time) poolPipelineCycle {

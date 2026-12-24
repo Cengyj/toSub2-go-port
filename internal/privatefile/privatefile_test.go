@@ -8,6 +8,35 @@ import (
 	"testing"
 )
 
+func TestPrivateExclusiveFileDoesNotReplaceExistingEntries(t *testing.T) {
+	dir := t.TempDir()
+	if err := EnsureDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "private-marker")
+	f, err := CreateExclusive(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Verify(f); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	_, writeErr := f.WriteString("original")
+	if err := errors.Join(writeErr, f.Sync(), f.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if other, err := CreateExclusive(path); err == nil || other != nil {
+		t.Fatal("exclusive creation accepted an existing entry")
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "original" {
+		t.Fatal("original entry changed", err)
+	}
+	if f, err := CreateExclusive(filepath.Join(dir, "absent", "marker")); err == nil || f != nil {
+		t.Fatal("exclusive creation manufactured a missing directory")
+	}
+}
+
 func TestPrivateTemporaryFileExistsEmptyAndPrivateBeforeWriting(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "private", "nested")
 	if err := EnsureDir(dir); err != nil {

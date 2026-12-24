@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,9 +16,11 @@ import (
 	"testing"
 	"time"
 
+	"tosub2-go-port/internal/accountlock"
 	"tosub2-go-port/internal/application"
 	"tosub2-go-port/internal/jobs"
 	"tosub2-go-port/internal/protocol"
+	"tosub2-go-port/internal/transport"
 )
 
 func subscriptionAPIFixture(t *testing.T) (*Server, *jobs.Manager, *jobs.Job, map[string]any, string, *atomic.Int32) {
@@ -99,7 +102,91 @@ func TestSubscriptionRefreshAPIRejectsUnusableAuthorizationWithoutNetwork(t *tes
 	}
 }
 
-func TestSubscriptionRefreshAPIRequiresExplicitEmptyObject(t *testing.T) {
+func TestSubscriptionRefreshAPIRechecksTheGrantAfterReservation(t *testing.T) {
+	srv, manager, job, _, path, calls := subscriptionAPIFixture(t)
+	var releases atomic.Int32
+	manager.SetAccountOperationLease(func(string) (func() error, error) {
+		stamp := time.Unix(1800000000, 0)
+		if err := os.Chtimes(path, stamp, stamp); err != nil {
+			return nil, err
+		}
+		return func() error { releases.Add(1); return nil }, nil
+	})
+	w := accountInsightAPIRequest(srv, http.MethodPost, "/api/jobs/"+job.ID+"/refresh-subscription", "{}")
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "query_superseded") || calls.Load() != 0 || releases.Load() != 1 {
+		t.Fatalf("replacement during reservation: HTTP %d, calls %d, releases %d", w.Code, calls.Load(), releases.Load())
+	}
+}
+
+func TestSubscriptionRefreshAPIRechecksThePresentedOperation(t *testing.T) {
+	srv, manager, initial, _, _, calls := subscriptionAPIFixture(t)
+	path := "/api/jobs/" + initial.ID + "/refresh-subscription"
+	var leases atomic.Int32
+	manager.SetAccountOperationLease(func(string) (func() error, error) {
+		leases.Add(1)
+		return nil, accountlock.ErrBusy
+	})
+	job, _ := manager.Get(initial.ID)
+	base := map[string]any{"id": job.ID, "email": job.Email, "createdAt": job.CreatedAt, "lastOperationAt": job.AccountOperationTime(), "attempt": job.Attempts, "authorizationMethod": "chatgpt"}
+	for field, value := range map[string]any{"id": "other", "email": "other@synthetic.invalid", "createdAt": job.CreatedAt.Add(time.Nanosecond), "lastOperationAt": job.AccountOperationTime().Add(time.Nanosecond), "attempt": job.Attempts + 1, "authorizationMethod": "unsupported"} {
+		expect := maps.Clone(base)
+		expect[field] = value
+		w := frontendRequest(srv, http.MethodPost, path, map[string]any{"account": expect}, srv.token)
+		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "ACCOUNT_SELECTION_CHANGED") || strings.Contains(w.Body.String(), "@") {
+			t.Errorf("stale %s: HTTP %d", field, w.Code)
+		}
+		for _, drop := range []bool{false, true} {
+			expect[field] = nil
+			if drop {
+				delete(expect, field)
+			}
+			w = frontendRequest(srv, http.MethodPost, path, map[string]any{"account": expect}, srv.token)
+			if w.Code != http.StatusBadRequest {
+				t.Errorf("missing/null %s accepted", field)
+			}
+		}
+	}
+	for _, bad := range []any{nil, []any{}, map[string]any{}, map[string]any{"extra": "unexpected"}} {
+		if w := frontendRequest(srv, http.MethodPost, path, map[string]any{"account": bad}, srv.token); w.Code != http.StatusBadRequest {
+			t.Error("malformed account accepted")
+		}
+	}
+	extended := maps.Clone(base)
+	extended["proxyUrl"] = "http://fixture.invalid"
+	if w := frontendRequest(srv, http.MethodPost, path, map[string]any{"account": extended}, srv.token); w.Code != http.StatusBadRequest {
+		t.Error("unexpected operation option accepted")
+	}
+	if leases.Load() != 0 || calls.Load() != 0 {
+		t.Fatal("invalid selection acquired an account or contacted a provider")
+	}
+	for _, bad := range []any{nil, "", " bad", false, []string{"operation"}} {
+		req := maps.Clone(base)
+		req["accountVersion"] = bad
+		if w := frontendRequest(srv, http.MethodPost, path, map[string]any{"account": req}, srv.token); w.Code != http.StatusBadRequest {
+			t.Errorf("malformed accountVersion returned HTTP %d", w.Code)
+		}
+	}
+	versioned := maps.Clone(base)
+	versioned["accountVersion"] = "retired-operation"
+	w := frontendRequest(srv, http.MethodPost, path, map[string]any{"account": versioned}, srv.token)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "ACCOUNT_SELECTION_CHANGED") || leases.Load() != 0 || calls.Load() != 0 {
+		t.Errorf("retired version reached an account or lost conflict status: HTTP %d, leases %d, calls %d", w.Code, leases.Load(), calls.Load())
+	}
+	versioned["accountVersion"] = job.AccountVersion()
+	// Unrelated display metadata cannot take away a valid operation.
+	date := time.Date(2030, 2, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := manager.SetManualExpiryContext(t.Context(), initial.ID, &date); err != nil {
+		t.Fatal(err)
+	}
+	for index, body := range []any{map[string]any{"account": base}, map[string]any{}, map[string]any{"account": versioned}} {
+		w := frontendRequest(srv, http.MethodPost, path, body, srv.token)
+		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "account_busy") || leases.Load() != int32(index+1) || calls.Load() != 0 {
+			t.Errorf("valid revision or legacy request did not reach the account guard once: HTTP %d", w.Code)
+		}
+	}
+}
+
+func TestSubscriptionRefreshAPIRejectsUnsupportedOptions(t *testing.T) {
 	srv, _, job, _, _, calls := subscriptionAPIFixture(t)
 	path := "/api/jobs/" + job.ID + "/refresh-subscription"
 	for _, body := range []string{"null", "[]", "", `{"access_token":"injected"}`, `{"proxyUrl":"http://injected"}`, `{"relogin":true}`, "{} {}"} {
@@ -150,11 +237,76 @@ func TestSubscriptionRefreshPublicObservationIsCachedAndIndependentOfInsightsSwi
 }
 
 func TestSubscriptionRefreshPersistenceUncertaintyIsNotReportedAsOldState(t *testing.T) {
-	srv, _, job, _, _, calls := subscriptionAPIFixture(t)
+	srv, manager, initial, _, _, calls := subscriptionAPIFixture(t)
+	job, _ := manager.Get(initial.ID)
 	w := httptest.NewRecorder()
-	srv.subscriptionRefreshError(w, job.ID, jobs.ErrSubscriptionPersistenceUncertain)
+	srv.subscriptionRefreshError(w, job, jobs.ErrSubscriptionPersistenceUncertain)
 	var result map[string]any
 	if w.Code != http.StatusServiceUnavailable || json.Unmarshal(w.Body.Bytes(), &result) != nil || result["outcome"] != "unknown" || result["code"] != "persistence_uncertain" || result["job"] == nil || calls.Load() != 0 {
 		t.Fatal("uncertain publication presented as a definite failure", w.Body.String())
+	}
+	manager.UpdateResult(job.ID, false, "withdrawn")
+	w = httptest.NewRecorder()
+	srv.subscriptionRefreshError(w, job, jobs.ErrSubscriptionPersistenceUncertain)
+	result = nil
+	if w.Code != http.StatusServiceUnavailable || json.Unmarshal(w.Body.Bytes(), &result) != nil || result["outcome"] != "unknown" || result["job"] != nil || calls.Load() != 0 {
+		t.Fatal("old uncertain publication included a different operation")
+	}
+}
+
+func TestSubscriptionRefreshAPICommitsOnlyThePresentedOperation(t *testing.T) {
+	for _, name := range []string{"current", "legacy", "versioned"} {
+		t.Run(name, func(t *testing.T) {
+			srv, manager, initial, _, _, proxyCalls := subscriptionAPIFixture(t)
+			job, _ := manager.Get(initial.ID)
+			before := srv.publicJob(job)
+			body := map[string]any{}
+			if name != "legacy" {
+				selection := map[string]any{}
+				for _, key := range []string{"id", "email", "createdAt", "lastOperationAt", "attempt", "authorizationMethod"} {
+					selection[key] = before[key]
+				}
+				if name == "versioned" {
+					selection["accountVersion"] = before["accountVersion"]
+				}
+				body["account"] = selection
+			}
+			var requests, releases atomic.Int32
+			srv.insightController.SetReadOnlyTransportFactory(func(string) (protocol.Doer, func(), error) {
+				return credentialObservationHTTPDoer(func(_ context.Context, req transport.Request) (*transport.Response, error) {
+					if requests.Add(1) != 1 || req.Method != http.MethodGet || !strings.HasSuffix(req.URL, "/accounts/check/v4-2023-04-27") {
+						return nil, errors.New("unexpected request")
+					}
+					if name == "versioned" {
+						date := time.Date(2031, 1, 2, 0, 0, 0, 0, time.UTC)
+						if _, err := manager.SetManualExpiryContext(t.Context(), job.ID, &date); err != nil {
+							return nil, err
+						}
+					}
+					const reply = `{"accounts":{"subscription-workspace":{"account":{"account_id":"subscription-workspace","plan_type":"pro"},"entitlement":{"expires_at":"2030-01-01T00:00:00Z"}}}}`
+					return &transport.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: []byte(reply)}, nil
+				}), func() { releases.Add(1) }, nil
+			})
+			w := frontendRequest(srv, http.MethodPost, "/api/jobs/"+job.ID+"/refresh-subscription", body, srv.token)
+			var reply struct {
+				Job          map[string]any
+				Subscription map[string]any
+				Warnings     []any
+			}
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &reply) != nil || reply.Warnings == nil ||
+				reply.Job["id"] != job.ID || reply.Job["planType"] != "pro" || reply.Subscription["identityVerified"] != true ||
+				reply.Job["subscriptionPlanCheckedAt"] != reply.Subscription["observedAt"] || reply.Job["subscriptionPlanSource"] != reply.Subscription["source"] ||
+				requests.Load() != 1 || releases.Load() != 1 || proxyCalls.Load() != 0 || strings.Contains(w.Body.String(), "synthetic-subscription-access") {
+				t.Fatalf("inconsistent read-only refresh: http=%d requests=%d releases=%d", w.Code, requests.Load(), releases.Load())
+			}
+			after, _ := manager.Get(job.ID)
+			if after.PlanType != "pro" || after.SubscriptionExpiresAt != "2030-01-01T00:00:00Z" || !manager.MatchesAccountOperation(job) ||
+				reply.Job["accountVersion"] != job.AccountVersion() || after.AccountVersion() != job.AccountVersion() {
+				t.Fatal("plan was not saved or a new operation was fabricated")
+			}
+			if name == "versioned" && (after.ManualExpiresAt != "2031-01-02T00:00:00Z" || reply.Job["expiresAt"] != after.ManualExpiresAt) {
+				t.Fatal("late plan query overwrote a concurrent manual expiry")
+			}
+		})
 	}
 }

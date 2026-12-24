@@ -56,7 +56,7 @@ func TestStockSeesReconciledRejection(t *testing.T) {
 			if err != nil || restored.State != "available" || restored.Revision <= intent.Revision {
 				t.Fatal(restored.State, err)
 			}
-			after := r.planCandidates(target, x.p, stock, Summary{}, map[string]bool{})
+			after := r.planCandidates(target, x.p, stock, &uploadOwners{live: remote.NewCandidateIndex(target, nil, 0)}, map[string]bool{})
 			if len(after) != 2 || !slices.ContainsFunc(after, func(q inventory.QueueEntry) bool {
 				return q.ID() == intent.ID && q.Selection().Revision == restored.Revision
 			}) {
@@ -167,7 +167,7 @@ func TestTargetStockDifferential(t *testing.T) {
 				next := maps.Clone(prior)
 				var before, after Run
 				want := before.referenceCandidates(target, p, original, o, prior)
-				got := after.planCandidates(target, p, stock, o, next)
+				got := after.planCandidates(target, p, stock, &uploadOwners{live: remote.NewCandidateIndex(target, o.Records, 0)}, next)
 				if len(got) != len(want) || !slices.Equal(before.CandidateSkips, after.CandidateSkips) || !maps.Equal(prior, next) {
 					t.Fatal("changed skip reason, order or count")
 				}

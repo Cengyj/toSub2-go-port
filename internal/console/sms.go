@@ -17,6 +17,7 @@ import (
 )
 
 type smsLease struct {
+	owner       jobs.AccountAttempt
 	provider    providers.SmsProvider
 	lease       providers.NumberLease
 	cancel      context.CancelFunc
@@ -156,7 +157,11 @@ func (s *Server) acquireSMSNumber(w http.ResponseWriter, r *http.Request, id str
 		writeError(w, 404, "job not found")
 		return
 	}
-	if job.Status != "phone" {
+	if !checkRunningAccount(w, r, job) {
+		return
+	}
+	selected := job
+	if version := r.Header.Get("X-Account-Prompt-Version"); job.Status != "phone" || version != "" && version != job.PromptVersion() {
 		writeError(w, 409, "只能在输入手机号阶段取号")
 		return
 	}
@@ -208,11 +213,12 @@ func (s *Server) acquireSMSNumber(w http.ResponseWriter, r *http.Request, id str
 	}
 	// Recheck after acquiring the SMS gate; the HTTP request may have read an
 	// active job before a concurrent recycle-bin operation completed.
-	if current, exists := s.jobs.Get(id); !exists || current.Status != "phone" {
+	if current, exists := s.jobs.Get(id); !exists || !current.SameAccountPrompt(selected) {
 		s.smsMu.Unlock()
 		writeError(w, 409, "任务已离开手机号输入阶段")
 		return
 	}
+	previous := s.smsLeases[id]
 	s.smsAcquiring[id] = true
 	s.smsWG.Add(1)
 	s.smsMu.Unlock()
@@ -221,14 +227,22 @@ func (s *Server) acquireSMSNumber(w http.ResponseWriter, r *http.Request, id str
 	defer cancel()
 	stop := context.AfterFunc(s.smsCtx, cancel)
 	defer stop()
-	s.releaseSMS(id)
-	s.jobs.UpdateSMS(id, req.ProviderID, smsProviderName(req.ProviderID), "", "requesting", "", jobs.SanitizeSMSServiceLabel(serviceLabel, req.Config.APIKey))
+	if previous != nil {
+		s.finishSMS(id, previous, false, "")
+	}
+	if ctx.Err() != nil || !s.jobs.UpdateSMSForPrompt(selected, req.ProviderID, smsProviderName(req.ProviderID), "", "requesting", "", jobs.SanitizeSMSServiceLabel(serviceLabel, req.Config.APIKey)) {
+		writeError(w, http.StatusConflict, "取号前账号或操作已变化，请重新读取")
+		return
+	}
 	lease, err := p.GetNumber(ctx)
 	if pool, ok := p.(*providers.CustomPool); ok {
 		_ = s.saveCustomSMSPool(pool)
 	}
 	if err != nil {
-		s.jobs.UpdateSMS(id, req.ProviderID, smsProviderName(req.ProviderID), "", "error", safeProviderError(err))
+		if !s.jobs.UpdateSMSForPrompt(selected, req.ProviderID, smsProviderName(req.ProviderID), "", "error", safeProviderError(err)) {
+			writeError(w, http.StatusConflict, "手机号输入请求已变化，请重新读取")
+			return
+		}
 		writeError(w, 502, safeProviderError(err))
 		return
 	}
@@ -238,62 +252,92 @@ func (s *Server) acquireSMSNumber(w http.ResponseWriter, r *http.Request, id str
 		_ = p.Release(cleanup, lease)
 	}
 	job, ok = s.jobs.Get(id)
-	if !ok || job.Status != "phone" || ctx.Err() != nil {
+	if !ok || !job.SameAccountPrompt(selected) || ctx.Err() != nil {
 		release()
 		writeError(w, 409, "任务已离开手机号输入阶段")
 		return
 	}
-	if !s.installSMSLease(id, p, lease) {
+	installed, accepted := s.startSMSLease(id, p, lease, selected)
+	if installed == nil {
 		release()
 		writeError(w, 503, "服务正在关闭")
 		return
 	}
-	// Subscribe to state events before handing the number to the protocol.
-	s.smsMu.Lock()
-	installed := s.smsLeases[id]
-	accepted := installed != nil && installed.lease.ID == lease.ID && s.jobs.InputForStage(id, "phone", map[string]any{"phone": lease.Number})
-	if accepted {
-		if current, exists := s.jobs.Get(id); exists {
-			s.jobs.UpdateSMS(id, lease.Provider, smsProviderName(lease.Provider), current.CurrentPhone, "number_acquired", current.SMSError)
-		}
-	}
-	s.smsMu.Unlock()
 	if !accepted {
-		s.releaseSMS(id)
+		s.finishSMS(id, installed, false, "")
 		writeError(w, 409, "任务已离开手机号输入阶段")
 		return
 	}
 	job, _ = s.jobs.Get(id)
+	if !job.SameAccountAttempt(selected) {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "outcome": "accepted", "job": nil,
+			"message": "原任务已受理，账号记录或操作已变化，请刷新核对，不要重复提交。"})
+		return
+	}
 	writeJSON(w, 200, map[string]any{"job": s.publicJob(job), "number": lease.Number})
 }
 func (s *Server) installSMSLease(id string, p providers.SmsProvider, lease providers.NumberLease) bool {
+	_, accepted := s.startSMSLease(id, p, lease, nil)
+	return accepted
+}
+
+// Subscribe before handing off the number so a fast worker cannot lose a
+// verification event. Poll only once the original prompt has accepted it.
+func (s *Server) startSMSLease(id string, p providers.SmsProvider, lease providers.NumberLease, selected *jobs.Job) (*smsLease, bool) {
 	// A polling timeout pauses the attempt, not ownership of the number.
 	// Manual input, resend, replacement and completion remain available.
 	ctx, cancel := context.WithCancel(s.smsCtx)
 	events, unsubscribe := s.jobs.Subscribe(512)
 	l := &smsLease{provider: p, lease: lease, cancel: cancel, seen: map[string]bool{}}
-	if job, exists := s.jobs.Get(id); exists && job.PhoneRetryRequired {
+	prompt := selected
+	if prompt == nil {
+		prompt, _ = s.jobs.Get(id)
+	}
+	if prompt == nil || prompt.ID != id {
+		cancel()
+		unsubscribe()
+		return nil, false
+	}
+	l.owner = prompt.AccountAttempt()
+	if prompt.PhoneRetryRequired {
 		// A persisted uncertain write never authorizes replay of a saved OTP,
 		// even if the protocol resumes before the event subscriber catches up.
 		l.retryPaused = true
 		l.pendingCode = ""
-		s.jobs.UpdateSMS(id, lease.Provider, smsProviderName(lease.Provider), lease.Number, "error", "手机号请求已暂停，请手动重试、输入验证码或更换号码")
+		s.jobs.UpdateSMSForPrompt(prompt, lease.Provider, smsProviderName(lease.Provider), lease.Number, "error", "手机号请求已暂停，请手动重试、输入验证码或更换号码")
 	}
 	s.smsMu.Lock()
-	if s.smsClosed || s.smsTrashing[id] || s.smsCompleting[id] {
+	if s.smsClosed || s.smsTrashing[id] || s.smsCompleting[id] || s.smsLeases[id] != nil {
 		s.smsMu.Unlock()
 		cancel()
 		unsubscribe()
-		return false
+		return nil, false
 	}
 	s.smsLeases[id] = l
 	s.smsWG.Add(1)
 	s.smsMu.Unlock()
 	if err := s.saveSMSLease(id, l); err != nil && lease.Provider != "fake" {
-		s.jobs.UpdateSMS(id, lease.Provider, smsProviderName(lease.Provider), lease.Number, "number_acquired", "接码订单仅在本次运行中可用，无法安全持久保存")
+		s.jobs.UpdateSMSForPrompt(prompt, lease.Provider, smsProviderName(lease.Provider), lease.Number, "number_acquired", "接码订单仅在本次运行中可用，无法安全持久保存")
+	}
+	if selected != nil {
+		expected := jobs.InputExpectation{Stage: "phone", RecordVersion: selected.AccountRecordVersion(), OperationAt: selected.LastOperationAt, PromptVersion: selected.PromptVersion()}
+		s.smsMu.Lock()
+		accepted := s.smsLeases[id] == l && !s.smsClosed && s.jobs.InputForStageExpected(id, expected, map[string]any{"phone": lease.Number})
+		if accepted {
+			if current, exists := s.jobs.Get(id); exists && current.SameAccountAttempt(selected) {
+				s.jobs.UpdateSMSForPrompt(current, lease.Provider, smsProviderName(lease.Provider), current.CurrentPhone, "number_acquired", current.SMSError)
+			}
+		}
+		s.smsMu.Unlock()
+		if !accepted {
+			cancel()
+			unsubscribe()
+			s.smsWG.Done()
+			return l, false
+		}
 	}
 	go func() { defer s.smsWG.Done(); defer unsubscribe(); defer cancel(); s.runSMSLease(ctx, id, l, events) }()
-	return true
+	return l, true
 }
 func smsInputEvent(event jobs.JobEvent) bool {
 	switch event.Status {
@@ -332,13 +376,17 @@ func (s *Server) runSMSLease(ctx context.Context, id string, l *smsLease, events
 			if event.JobID != id {
 				continue
 			}
-			if event.Stage == "phone_verified" {
-				s.finishSMS(id, l, true, "")
-				return
-			}
-			if event.Stage == "phone" && smsInputEvent(event) {
+			if event.Stage == "phone_verified" || event.Stage == "phone" && smsInputEvent(event) {
 				current, exists := s.jobs.Get(id)
-				if !exists || current.CurrentPhone != l.lease.Number || (!current.PhoneRetryRequired && current.Status == "phone") {
+				if !exists || !l.owner.Matches(current) {
+					s.finishSMS(id, l, false, "")
+					return
+				}
+				if event.Stage == "phone_verified" {
+					s.finishSMS(id, l, true, "")
+					return
+				}
+				if current.CurrentPhone != l.lease.Number || (!current.PhoneRetryRequired && current.Status == "phone") {
 					s.finishSMS(id, l, false, "手机号未被接受，请选择其他号码")
 					return
 				}
@@ -360,7 +408,7 @@ func (s *Server) runSMSLease(ctx context.Context, id string, l *smsLease, events
 		case <-timer.C:
 		}
 		job, ok := s.jobs.Get(id)
-		if !ok {
+		if !ok || !l.owner.Matches(job) {
 			s.finishSMS(id, l, false, "")
 			return
 		}
@@ -403,7 +451,7 @@ func (s *Server) runSMSLease(ctx context.Context, id string, l *smsLease, events
 			code := l.pendingCode
 			l.submitted = true
 			l.submittedAt = time.Now().UTC()
-			accepted := s.jobs.InputAutomaticSMS(id, code)
+			accepted := s.jobs.InputAutomaticSMSForPrompt(id, code, job)
 			if !accepted {
 				if current, exists := s.jobs.Get(id); !exists || !current.PhoneRetryRequired {
 					delete(l.seen, code)
@@ -421,7 +469,7 @@ func (s *Server) runSMSLease(ctx context.Context, id string, l *smsLease, events
 			s.smsMu.Unlock()
 			continue
 		}
-		if current, exists := s.jobs.Get(id); !exists || current.PhoneRetryRequired || current.Status != "phone_otp" {
+		if current, exists := s.jobs.Get(id); !exists || current.PhoneRetryRequired || !current.SameAccountPrompt(job) {
 			s.smsMu.Unlock()
 			continue
 		}
@@ -431,7 +479,7 @@ func (s *Server) runSMSLease(ctx context.Context, id string, l *smsLease, events
 		}
 		if !time.Now().Before(l.deadline) {
 			l.pollStopped = true
-			s.jobs.UpdateSMS(id, l.lease.Provider, smsProviderName(l.lease.Provider), l.lease.Number, "error", "等待平台短信超时，可以手动输入验证码、重新发送或更换手机号")
+			s.jobs.UpdateSMSForPrompt(job, l.lease.Provider, smsProviderName(l.lease.Provider), l.lease.Number, "error", "等待平台短信超时，可以手动输入验证码、重新发送或更换手机号")
 			s.smsMu.Unlock()
 			_ = s.saveSMSLease(id, l)
 			continue
@@ -448,7 +496,7 @@ func (s *Server) runSMSLease(ctx context.Context, id string, l *smsLease, events
 		markReady := !l.ready
 		l.ready = true
 		if markReady {
-			s.jobs.UpdateSMS(id, l.lease.Provider, smsProviderName(l.lease.Provider), l.lease.Number, "waiting_sms", "")
+			s.jobs.UpdateSMSForPrompt(job, l.lease.Provider, smsProviderName(l.lease.Provider), l.lease.Number, "waiting_sms", "")
 		}
 		s.smsMu.Unlock()
 		if markReady {
@@ -464,7 +512,7 @@ func (s *Server) runSMSLease(ctx context.Context, id string, l *smsLease, events
 		l.pollCancel = nil
 		owned = s.smsLeases[id] == l
 		current, exists := s.jobs.Get(id)
-		eligible := owned && !s.smsTrashing[id] && l.generation == generation && !l.submitted && pollErr == nil && exists && !current.PhoneRetryRequired && current.Status == "phone_otp"
+		eligible := owned && !s.smsTrashing[id] && l.generation == generation && !l.submitted && pollErr == nil && exists && !current.PhoneRetryRequired && current.SameAccountPrompt(job)
 		duplicate := eligible && err == nil && code != "" && l.seen[code]
 		if eligible && err == nil && code != "" && !duplicate {
 			l.seen[code] = true
@@ -477,22 +525,22 @@ func (s *Server) runSMSLease(ctx context.Context, id string, l *smsLease, events
 		stateChanged := code != ""
 		if eligible {
 			current, exists := s.jobs.Get(id)
-			if exists && current.Status == "phone_otp" && current.SMSStatus != "verified" {
+			if exists && current.SameAccountPrompt(job) && current.SMSStatus != "verified" {
 				switch {
 				case code != "":
 					// Keep input only in this operation; persist provider order bookkeeping.
 				case duplicate:
 					l.pollStopped = true
 					stateChanged = true
-					s.jobs.UpdateSMS(id, l.lease.Provider, smsProviderName(l.lease.Provider), l.lease.Number, "error", "接码平台仍返回已提交过的验证码，已停止重复提交")
+					s.jobs.UpdateSMSForPrompt(job, l.lease.Provider, smsProviderName(l.lease.Provider), l.lease.Number, "error", "接码平台仍返回已提交过的验证码，已停止重复提交")
 				case providers.IsTerminal(err):
 					l.pollStopped = true
 					stateChanged = true
-					s.jobs.UpdateSMS(id, l.lease.Provider, smsProviderName(l.lease.Provider), l.lease.Number, "error", "接码平台已停止轮询，请检查配置、手动输入验证码或更换号码")
+					s.jobs.UpdateSMSForPrompt(job, l.lease.Provider, smsProviderName(l.lease.Provider), l.lease.Number, "error", "接码平台已停止轮询，请检查配置、手动输入验证码或更换号码")
 				case err != nil && !errors.Is(err, providers.ErrWaiting) && !errors.Is(err, context.Canceled):
-					s.jobs.UpdateSMS(id, l.lease.Provider, smsProviderName(l.lease.Provider), l.lease.Number, "waiting_sms", "短信暂未可用，正在重试")
+					s.jobs.UpdateSMSForPrompt(job, l.lease.Provider, smsProviderName(l.lease.Provider), l.lease.Number, "waiting_sms", "短信暂未可用，正在重试")
 				case err == nil || errors.Is(err, providers.ErrWaiting):
-					s.jobs.UpdateSMS(id, l.lease.Provider, smsProviderName(l.lease.Provider), l.lease.Number, "waiting_sms", "")
+					s.jobs.UpdateSMSForPrompt(job, l.lease.Provider, smsProviderName(l.lease.Provider), l.lease.Number, "waiting_sms", "")
 				}
 			}
 		}
@@ -510,8 +558,8 @@ func (s *Server) runSMSLease(ctx context.Context, id string, l *smsLease, events
 			rejected := false
 			s.smsMu.Lock()
 			if s.smsLeases[id] == l && !s.smsTrashing[id] && l.generation == generation && l.pendingCode == code {
-				if s.jobs.InputAutomaticSMS(id, code) {
-					s.jobs.UpdateSMS(id, l.lease.Provider, smsProviderName(l.lease.Provider), l.lease.Number, "submitted", "")
+				if s.jobs.InputAutomaticSMSForPrompt(id, code, job) {
+					s.jobs.UpdateSMSForAttempt(l.owner, l.lease.Provider, smsProviderName(l.lease.Provider), &l.lease.Number, "submitted", "")
 				} else {
 					if current, exists := s.jobs.Get(id); !exists || !current.PhoneRetryRequired {
 						delete(l.seen, code)
@@ -549,7 +597,7 @@ func (s *Server) syncSMSPhoneRetry(id string, l *smsLease, job *jobs.Job) bool {
 			if l.pollCancel != nil {
 				l.pollCancel()
 			}
-			s.jobs.UpdateSMS(id, l.lease.Provider, smsProviderName(l.lease.Provider), l.lease.Number, "error", "手机号请求已暂停，请手动重试、输入验证码或更换号码")
+			s.jobs.UpdateSMSForPrompt(job, l.lease.Provider, smsProviderName(l.lease.Provider), l.lease.Number, "error", "手机号请求已暂停，请手动重试、输入验证码或更换号码")
 			changed = true
 		}
 	} else if l.retryPaused {
@@ -559,7 +607,7 @@ func (s *Server) syncSMSPhoneRetry(id string, l *smsLease, job *jobs.Job) bool {
 		l.pollStopped = false
 		l.deadline = time.Time{}
 		l.ready = false
-		s.jobs.UpdateSMS(id, l.lease.Provider, smsProviderName(l.lease.Provider), l.lease.Number, "number_acquired", "")
+		s.jobs.UpdateSMSForPrompt(job, l.lease.Provider, smsProviderName(l.lease.Provider), l.lease.Number, "number_acquired", "")
 		changed = true
 	}
 	s.smsMu.Unlock()
@@ -569,22 +617,22 @@ func (s *Server) syncSMSPhoneRetry(id string, l *smsLease, job *jobs.Job) bool {
 	return job.PhoneRetryRequired
 }
 
-func (s *Server) prepareSMSPhoneInput(id, number string) {
-	s.smsMu.Lock()
-	lease := s.smsLeases[id]
+func (s *Server) prepareSMSPhoneInput(id string, lease *smsLease, number string) {
 	job, exists := s.jobs.Get(id)
-	retain := lease != nil && exists && job.PhoneRetryRequired && job.CurrentPhone == number && lease.lease.Number == number
-	s.smsMu.Unlock()
-	if retain {
-		s.pauseSMSSubmission(id, "r")
+	if exists && job.PhoneRetryRequired && job.CurrentPhone == number && lease.lease.Number == number {
+		s.pauseSMSSubmission(id, lease, "r")
 		return
 	}
-	s.releaseSMS(id)
+	s.finishSMS(id, lease, false, "")
 }
 
-func (s *Server) pauseSMSSubmission(id, value string) {
+func (s *Server) pauseSMSSubmission(id string, selected *smsLease, value string) {
 	s.smsMu.Lock()
 	l := s.smsLeases[id]
+	if l != selected {
+		s.smsMu.Unlock()
+		return
+	}
 	if l != nil {
 		l.submitted = true
 		l.submittedAt = time.Now().UTC()
@@ -594,9 +642,9 @@ func (s *Server) pauseSMSSubmission(id, value string) {
 			l.pollStopped = false
 			l.ready = false
 			l.deadline = time.Time{}
-			s.jobs.UpdateSMS(id, l.lease.Provider, smsProviderName(l.lease.Provider), l.lease.Number, "number_acquired", "")
+			s.jobs.UpdateSMSForAttempt(l.owner, l.lease.Provider, smsProviderName(l.lease.Provider), &l.lease.Number, "number_acquired", "")
 		} else if value != "p" {
-			s.jobs.UpdateSMS(id, l.lease.Provider, smsProviderName(l.lease.Provider), l.lease.Number, "manual_submitted", "")
+			s.jobs.UpdateSMSForAttempt(l.owner, l.lease.Provider, smsProviderName(l.lease.Provider), &l.lease.Number, "manual_submitted", "")
 		}
 		if value != "r" && value != "p" {
 			l.seen[value] = true
@@ -664,25 +712,31 @@ func (s *Server) finishSMS(id string, l *smsLease, complete bool, message string
 	}
 	s.smsMu.Lock()
 	if s.smsLeases[id] == nil {
-		providerID, providerName, number := l.lease.Provider, smsProviderName(l.lease.Provider), l.lease.Number
-		if !complete {
-			if job, exists := s.jobs.Get(id); exists {
-				number = job.CurrentPhone
-			}
+		providerID, providerName := l.lease.Provider, smsProviderName(l.lease.Provider)
+		var number *string
+		if complete {
+			number = &l.lease.Number
 		}
 		if status == "idle" {
 			providerID, providerName = "", ""
 		}
-		s.jobs.UpdateSMS(id, providerID, providerName, number, status, message)
+		s.jobs.UpdateSMSForAttempt(l.owner, providerID, providerName, number, status, message)
 	}
 	s.smsMu.Unlock()
 }
-func (s *Server) releaseSMS(id string) {
+func (s *Server) selectedSMSRelease(id string) func() {
 	s.smsMu.Lock()
 	l := s.smsLeases[id]
 	s.smsMu.Unlock()
-	if l != nil {
-		s.finishSMS(id, l, false, "")
+	if l == nil {
+		return nil
+	}
+	return func() { s.finishSMS(id, l, false, "") }
+}
+
+func (s *Server) releaseSMS(id string) {
+	if release := s.selectedSMSRelease(id); release != nil {
+		release()
 	}
 }
 func (s *Server) closeSMS() {

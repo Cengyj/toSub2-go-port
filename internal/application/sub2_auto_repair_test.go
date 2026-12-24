@@ -78,8 +78,10 @@ func TestSub2AutomaticRepairUsesBoundAccountOnly(t *testing.T) {
 		name, outcome string
 		reads, writes int32
 	}{
-		{"confirmed", "succeeded", 2, 1},
+		{"confirmed", "succeeded", 3, 1},
 		{"new-grant-after-confirmed", "succeeded", 2, 1},
+		{"schedule-rejected", "failed", 2, 1},
+		{"unconfirmed-scheduling", "recovery_unconfirmed", 3, 1},
 		{"reused-grant", "skipped", 0, 0},
 		{"previous-unknown", "skipped", 0, 0},
 		{"stale-operation", "failed", 0, 0},
@@ -106,7 +108,8 @@ func TestSub2AutomaticRepairUsesBoundAccountOnly(t *testing.T) {
 			}
 			account := sub2RepairTestGrant(initial.Email, "new")
 			repo := inventory.NewMetadata(root)
-			var reads, writes, gates, probes atomic.Int32
+			var reads, writes, schedules, gates, probes atomic.Int32
+			restoreScheduling := tc.name == "confirmed" || tc.name == "unconfirmed-scheduling" || tc.name == "schedule-rejected"
 			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				row := sub2RepairTestRow(initial.Email)
@@ -128,6 +131,7 @@ func TestSub2AutomaticRepairUsesBoundAccountOnly(t *testing.T) {
 						}
 					} else if tc.name != "unconfirmed-recovery" {
 						row["status"], row["error_message"] = "active", ""
+						row["schedulable"] = !restoreScheduling || schedules.Load() == 1 && tc.name == "confirmed"
 					}
 				case "POST /api/v1/admin/accounts/41/apply-oauth-credentials":
 					if writes.Add(1) != 1 || reads.Load() != 1 || gates.Load() != 2 {
@@ -143,6 +147,18 @@ func TestSub2AutomaticRepairUsesBoundAccountOnly(t *testing.T) {
 						return
 					}
 					row["status"], row["error_message"] = "active", ""
+				case "POST /api/v1/admin/accounts/41/schedulable":
+					var payload map[string]any
+					if !restoreScheduling || schedules.Add(1) != 1 || reads.Load() != 2 || writes.Load() != 1 ||
+						json.NewDecoder(r.Body).Decode(&payload) != nil || len(payload) != 1 || payload["schedulable"] != true {
+						t.Error("unexpected scheduling request, payload, or order")
+					}
+					if tc.name == "schedule-rejected" {
+						w.WriteHeader(http.StatusForbidden)
+						_, _ = w.Write([]byte(`{"message":"private-upstream"}`))
+						return
+					}
+					row["status"], row["error_message"], row["schedulable"] = "active", "", true
 				default:
 					t.Error("repair attempted import, creation, or another target")
 					w.WriteHeader(http.StatusNotFound)
@@ -259,7 +275,15 @@ func TestSub2AutomaticRepairUsesBoundAccountOnly(t *testing.T) {
 				time.Sleep(5 * time.Millisecond)
 			}
 			current, _ := manager.Get(initial.ID)
+			if restoreScheduling && schedules.Load() != 1 {
+				t.Fatalf("expected one scheduling update, got %d", schedules.Load())
+			}
 			done := tc.outcome == "succeeded"
+			if restoreScheduling && ((current.AutoRepairLastSuccessAt != nil) != done ||
+				done && len(current.AutoRepairPendingAccountIDs) != 0 ||
+				!done && (len(current.AutoRepairPendingAccountIDs) != 1 || current.AutoRepairPendingAccountIDs[0] != expected.ID)) {
+				t.Fatal("scheduling result did not preserve the original target or complete its repair")
+			}
 			if reads.Load() != tc.reads || writes.Load() != tc.writes || state.UploadStatus != tc.outcome ||
 				state.ConfirmedTerminal() != done || state.NeedsReview == done || !state.AuthorizationSaved ||
 				current.AutoRepairSyncPaused == done || current.ReloginUploadStatus != tc.outcome {

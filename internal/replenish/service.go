@@ -947,7 +947,9 @@ func code(e error) string {
 		return "identity_conflict"
 	case errors.Is(e, ErrStorage), errors.Is(e, inventory.ErrUncertain):
 		return "local_commit_pending"
-	case errors.Is(e, errAccountGuardBlocked), errors.Is(e, ErrAccountNotStarted):
+	case errors.Is(e, ErrAccountAuthorizationUnconfirmed):
+		return "account_authorization_unconfirmed"
+	case errors.Is(e, errAccountGuardBlocked), errors.Is(e, ErrAccountNotStarted), errors.Is(e, inventory.ErrGrantOwned):
 		return "account_guard_blocked"
 	case errors.Is(e, remote.ErrUnsent):
 		return "upload_unsent"

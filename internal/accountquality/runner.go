@@ -134,7 +134,10 @@ func (s *Service) execute(f *flight, upload *UploadProbe) {
 			s.complete(f, result, errors.New("invalid lease"), nil)
 			return
 		}
-		if strings.HasPrefix(f.id, "credential:") && lease.AuthorizationRevision != f.accountRevision {
+		// Legacy account providers can omit a version. A supplied revision
+		// always binds the lease, even if the listing still has the old row.
+		if lease.AccountVersion != f.accountVersion ||
+			(lease.AuthorizationRevision != "" || strings.HasPrefix(f.id, "credential:")) && lease.AuthorizationRevision != f.accountRevision {
 			s.complete(f, result, ErrSuperseded, nil)
 			return
 		}
@@ -151,7 +154,7 @@ func (s *Service) execute(f *flight, upload *UploadProbe) {
 		s.complete(f, result, listErr, nil)
 		return
 	}
-	if !exists || a.Key != f.key || a.Revision != f.accountRevision {
+	if !exists || !f.matches(a) {
 		s.complete(f, result, ErrSuperseded, nil)
 		return
 	}
@@ -191,7 +194,7 @@ func (s *Service) flightCurrent(f *flight, validate func() error) error {
 	if err != nil {
 		return err
 	}
-	if !exists || a.Key != f.key || a.Revision != f.accountRevision || validate == nil || validate() != nil {
+	if !exists || !f.matches(a) || validate == nil || validate() != nil {
 		return ErrSuperseded
 	}
 	s.mu.Lock()
@@ -269,7 +272,7 @@ func (s *Service) complete(f *flight, result modelprobe.Result, runErr error, va
 	if listErr != nil {
 		runErr = errors.Join(listErr, runErr)
 	}
-	if runErr == nil && (!exists || a.Key != f.key || a.Revision != f.accountRevision || validate == nil || validate() != nil) {
+	if runErr == nil && (!exists || !f.matches(a) || validate == nil || validate() != nil) {
 		runErr = ErrSuperseded
 	}
 	s.mu.Lock()
@@ -312,7 +315,7 @@ func (s *Service) complete(f *flight, result modelprobe.Result, runErr error, va
 	}
 	row.Snapshot.HTTPObservation = nil
 	previousHistory := normalizeProbeHistory(row.Snapshot.ProbeHistory)
-	if f.probed && exists && a.Key == f.key && a.Revision == f.accountRevision {
+	if f.probed && exists && f.matches(a) {
 		if item := candyHistoryEntry(row.Snapshot.LastAttempt, row.Snapshot.LastResult, f.settings.Model); item != nil {
 			row.Snapshot.ProbeHistory = normalizeProbeHistory(append(row.Snapshot.ProbeHistory, *item))
 		}
@@ -481,7 +484,7 @@ func (s *Service) CheckForUpload(ctx context.Context, id string, probe UploadPro
 	f := s.flights[a.Key]
 	execute := false
 	if f != nil {
-		if strings.HasPrefix(id, "credential:") && f.accountRevision != a.Revision {
+		if f.id == id && !f.matches(a) {
 			s.mu.Unlock()
 			return blocked("superseded", ErrSuperseded)
 		}
@@ -489,7 +492,6 @@ func (s *Service) CheckForUpload(ctx context.Context, id string, probe UploadPro
 			f.executor = "upload"
 			f.source = "upload"
 			f.settings = c
-			f.accountRevision = a.Revision
 			f.identity = digest(probe.Identity)
 			execute = true
 		} else if f.id != id || f.identity != digest(probe.Identity) || optionsHash(f.settings) != optionsHash(c) {

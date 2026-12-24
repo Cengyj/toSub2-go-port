@@ -71,22 +71,26 @@ func (s *subTarget) Observe(ctx context.Context) (Observation, error) {
 		}
 		// Read only the explicit email field, never tokens or error text. Some
 		// restricted lists expose the email solely as the account's name.
-		for _, value := range []string{str(mapping(a["credentials"])["email"]), str(mapping(a["extra"])["email"]), str(a["email"]), account.Name} {
+		for _, value := range []string{str(mapping(a["credentials"])["email"]), str(mapping(a["extra"])["email"]), str(a["email"])} {
 			if email := safeEmail(logging.RedactText(strings.TrimSpace(value))); email != "" {
 				account.Email = email
 				break
 			}
 		}
-		switch status := str(a["status"]); status {
-		case "active", "inactive", "disabled", "error", "expired":
-			account.Status = status
-		}
+		account.Status = sub2AccountStatus(a)
 		if schedulable, ok := a["schedulable"].(bool); ok {
 			account.Schedulable = &schedulable
 		}
 		r := Record{RemoteID: strconv.FormatInt(id, 10), InScope: inScope, Account: account, State: Unknown, Reason: "scoped_grant_redacted", Source: scopedAccountSource, ObservedAt: now}
+		r.sub2ExplicitMail = account.Email != ""
+		if !r.sub2ExplicitMail {
+			account.Email = safeEmail(account.Name)
+		}
 		r.Short, r.Week = emptyWindows("unknown", scopedAccountSource)
 		readSub2QuotaSnapshot(&r, a, fullList, now)
+		if r.QuotaID == "" {
+			r.sub2CandidateID = explicitSub2Member(a)
+		}
 		if err := readSub2Selection(&r, a); err != nil {
 			return Observation{}, err
 		}
@@ -105,9 +109,45 @@ func (s *subTarget) Observe(ctx context.Context) (Observation, error) {
 	return o, nil
 }
 
-// Restricted responses can omit notes and creation time. Preserve the
-// distinction between an absent marker and an unrecognized value, including a
-// changed DTO shape. Neither the free text nor credentials are retained.
+// A restricted row can have explicit member fields without usage windows.
+// Inspect only those fields. Never infer a grant from a display name or
+// publish these private collision keys as an observed quota identity.
+func explicitSub2Member(row map[string]any) string {
+	creds, extra := mapping(row["credentials"]), mapping(row["extra"])
+	if !primarySub2Member(row) || creds["chatgpt_user_id"] == nil && extra["chatgpt_user_id"] == nil {
+		return ""
+	}
+	fields := func(m map[string]any) map[string]any {
+		return copyFields(m, "client_id", "chatgpt_user_id", "chatgpt_account_id", "account_id")
+	}
+	_, user, workspace, _ := identity(map[string]any{"credentials": fields(creds), "extra": fields(extra)})
+	return quotaID(user, workspace)
+}
+
+// A scoped deletion reports the former account state, using the same
+// vocabulary as the list. In particular "error" is a valid account state.
+func sub2AccountStatus(account map[string]any) string {
+	switch status := str(account["status"]); status {
+	case "active", "inactive", "disabled", "error", "expired":
+		return status
+	}
+	return ""
+}
+
+// Only compare explicit identity fields, keeping the two workspace aliases
+// separate so one cannot conceal a change to the other. Restricted lists can
+// omit all of them. Do not fingerprint tokens or unrelated usage metadata.
+func sub2SelectionIdentity(fields map[string]any) any {
+	client, member := fields["client_id"], fields["chatgpt_user_id"]
+	workspace, alias := fields["chatgpt_account_id"], fields["account_id"]
+	if client == nil && member == nil && workspace == nil && alias == nil {
+		return nil
+	}
+	return [4]any{client, member, workspace, alias}
+}
+
+// A changed grant can retain the same row ID, email, note and creation time.
+// Both manual selection and automatic cleanup use this private fingerprint.
 func readSub2Selection(r *Record, account map[string]any) error {
 	note, text := account["notes"].(string)
 	var foreign any
@@ -119,9 +159,10 @@ func readSub2Selection(r *Record, account map[string]any) error {
 	case note != "" || !text && account["notes"] != nil:
 		r.UnrecognizedNote, foreign = true, account["notes"]
 	}
-	if created := account["created_at"]; created != nil || foreign != nil {
-		// A structured pair keeps arbitrary note contents unambiguous.
-		raw, err := json.Marshal([2]any{created, foreign})
+	credentials := sub2SelectionIdentity(mapping(account["credentials"]))
+	extra := sub2SelectionIdentity(mapping(account["extra"]))
+	if created := account["created_at"]; created != nil || foreign != nil || credentials != nil || extra != nil {
+		raw, err := json.Marshal([4]any{created, foreign, credentials, extra})
 		if err != nil {
 			return ErrIncomplete
 		}
@@ -314,15 +355,49 @@ func (s *subTarget) DeleteAccount(ctx context.Context, id string) error {
 		return err
 	}
 	env, err := object(body)
-	_, scoped := sub2api.ScopedAccountData(env, id)
-	data := mapping(env["data"])
-	// Full-access keys use the normal handler's exact success acknowledgement.
-	// Do not accept an arbitrary message or a mismatched scoped account receipt.
-	full := env["code"] == json.Number("0") && len(data) == 1 && data["message"] == "Account deleted successfully"
-	if err != nil || status != http.StatusOK || !scoped && !full {
+	if err != nil || status != http.StatusOK || !confirmedSub2Deletion(env, id) {
 		return &HTTPError{status, ErrOutcomeUnknown}
 	}
 	return nil
+}
+
+func confirmedSub2Deletion(env map[string]any, id string) bool {
+	data, scoped := sub2api.ScopedAccountData(env, id)
+	// Both response formats can omit the operation status. When present it
+	// must confirm completion. The nested status and error_message describe
+	// the account before deletion, including an account in the error state.
+	if status, present := env["status"]; present {
+		switch strings.ToLower(strings.TrimSpace(str(status))) {
+		case "success", "succeeded", "ok", "completed", "deleted":
+		default:
+			return false
+		}
+	}
+	// Never combine an ambiguous result with one positive field to release
+	// the original operation.
+	for _, fields := range [...]map[string]any{env, data} {
+		for _, key := range [...]string{"ok", "success", "deleted"} {
+			if value, present := fields[key]; present && value != true {
+				return false
+			}
+		}
+		for _, key := range [...]string{"uncertain", "pending", "failed", "rejected"} {
+			if value, present := fields[key]; present && value != false {
+				return false
+			}
+		}
+		if value := fields["error"]; value != nil && value != "" {
+			return false
+		}
+		if value, present := fields["outcome"]; present && value != "deleted" && value != "completed" {
+			return false
+		}
+	}
+	// Full-access keys return an exact, message-only acknowledgement.
+	if len(data) == 1 && data["message"] == "Account deleted successfully" {
+		return env["code"] == json.Number("0")
+	}
+	return scoped && sub2AccountStatus(data) != ""
 }
 
 // Only the full list response may omit group_ids for an ungrouped account.

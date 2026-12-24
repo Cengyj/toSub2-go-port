@@ -31,20 +31,6 @@ func assertTOTPListMatchesIndividual(t *testing.T, manager *Manager, ids ...stri
 	return states
 }
 
-func waitForTOTPListOperationEnd(t *testing.T, manager *Manager, id, status string) {
-	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		// A terminal display status precedes guard/context cleanup. These
-		// assertions concern ownership after that cleanup, not its window.
-		if job, ok := manager.Get(id); ok && job.Status == status && !manager.ActiveAccountOperation(id) {
-			return
-		}
-		time.Sleep(time.Millisecond)
-	}
-	t.Fatalf("TOTP operation %s did not release ownership with status %s", id, status)
-}
-
 func TestTOTPListStatesReadNewJournalAndCoverEntireEmailHistory(t *testing.T) {
 	m, vault, owner, peer := resetManagerFixture(t)
 	counted := &strictReviewCountingVault{Store: vault}
@@ -74,6 +60,37 @@ func TestTOTPListStatesReadNewJournalAndCoverEntireEmailHistory(t *testing.T) {
 	}
 	if !assertTOTPListMatchesIndividual(t, m, peer.ID)[peer.ID].ExportPending {
 		t.Fatal("sibling queued reset did not block list export")
+	}
+}
+
+func TestTOTPListDoesNotTreatUnreadableHistoryAsMissing(t *testing.T) {
+	m, vault, owner, peer := resetManagerFixture(t)
+	defer m.cancel()
+	other, err := m.Submit(Spec{ID: "other", Email: "other@example.test", ImportOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	counted := &strictReviewCountingVault{Store: vault}
+	m.SetCredentialStore(counted)
+	path := filepath.Join(m.store.Root, owner.ID, "totp-setup-result.json")
+	// A directory at the journal path is present but unreadable, even when
+	// running as a privileged user. Only its same-email siblings are blocked.
+	for _, present := range []bool{false, true, false} {
+		if present {
+			if err := os.MkdirAll(path, 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		states := assertTOTPListMatchesIndividual(t, m, peer.ID, other.ID, peer.ID)
+		if len(states) != 2 || states[peer.ID].ExportPending != present || states[peer.ID].CompletionPending ||
+			states[other.ID].ExportPending || counted.loads != 0 {
+			t.Fatalf("incorrect independent list gates for journal present=%v", present)
+		}
+		if present {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }
 
@@ -193,7 +210,7 @@ func TestTOTPListOperationInFlightFollowsSameEmailOwnership(t *testing.T) {
 			// A stop request does not release the runner while it is cleaning up.
 			assertOwned(true)
 			release()
-			waitForTOTPListOperationEnd(t, m, owner.ID, StatusFailed)
+			waitForSettledStatus(t, m, owner.ID, StatusFailed)
 			assertOwned(false)
 			// Retained metadata must not invent an owner, even if its display
 			// status is stale. The unknown/confirmed evidence stays protected.
@@ -310,7 +327,7 @@ func TestTOTPListSetupOwnershipDoesNotChangeExistingJournalGate(t *testing.T) {
 			}
 			assertState(true, true)
 			release()
-			waitForTOTPListOperationEnd(t, m, owner.ID, StatusImported)
+			waitForSettledStatus(t, m, owner.ID, StatusImported)
 			assertState(false, true)
 			after, err := os.ReadFile(path)
 			if err != nil || !bytes.Equal(before, after) {
@@ -349,5 +366,63 @@ func TestTOTPListOwnOperationAtFollowsNewAttemptOnSameJob(t *testing.T) {
 	}
 	if !firstState.OwnOperationAt.Equal(first.LastOperationAt) {
 		t.Fatal("a later admission mutated the earlier detached presentation snapshot")
+	}
+}
+
+// This is a read-only directory projection. All rows of a requested email
+// contribute to ownership, but only the explicitly requested IDs are output.
+func TestTOTPListStateSubsetMatrix(t *testing.T) {
+	m := NewManager(t.Context(), 1, nil, nil)
+	defer m.cancel()
+	at := time.Unix(20, 309).UTC()
+	owner := &Job{ID: "owner", Email: "Case@example.test", LastOperationAt: at}
+	peer := &Job{ID: "peer", Email: " case@example.test "}
+	other := &Job{ID: "other", Email: "unrelated@example.test"}
+	m.jobs[owner.ID], m.jobs[peer.ID], m.jobs[other.ID] = owner, peer, other
+	for _, operation := range []string{"ordinary", "setup-2fa", "reset-2fa", "complete-2fa"} {
+		owner.Operation = operation
+		for mask := 0; mask < 32; mask++ {
+			m.pending = nil
+			delete(m.active, owner.ID)
+			if mask&1 != 0 {
+				m.pending = []*Job{owner}
+			}
+			if mask&2 != 0 {
+				m.active[owner.ID] = &executionAttempt{}
+			}
+			peer.TOTPRecoveryPending = mask&4 != 0
+			owner.TOTPCredentialInvalidated = mask&8 != 0
+			other.TOTPRecoveryPending = mask&16 != 0
+			owned := mask&3 != 0
+			inFlight := owned && operation != "ordinary"
+			blocked := mask&12 != 0 || owned && (operation == "reset-2fa" || operation == "complete-2fa")
+			for scope := 0; scope < 8; scope++ {
+				ids := []string{"missing"}
+				want := make(map[string]TOTPListState)
+				for i, id := range []string{owner.ID, peer.ID, other.ID} {
+					if scope&(1<<i) == 0 {
+						continue
+					}
+					ids = append(ids, id, id)
+					state := TOTPListState{ExportPending: blocked, OperationInFlight: inFlight}
+					if id == owner.ID && inFlight {
+						state.OwnOperationAt = at
+					}
+					if id == other.ID {
+						state = TOTPListState{ExportPending: mask&16 != 0}
+					}
+					want[id] = state
+				}
+				got := m.TOTPListStates(ids)
+				if len(got) != len(want) {
+					t.Fatalf("scope %d emitted %d records, want %d", scope, len(got), len(want))
+				}
+				for id, expected := range want {
+					if current, ok := got[id]; !ok || current != expected {
+						t.Fatalf("operation=%s mask=%d scope=%d id=%s: got %+v want %+v", operation, mask, scope, id, current, expected)
+					}
+				}
+			}
+		}
 	}
 }

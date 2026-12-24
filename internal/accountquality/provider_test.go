@@ -302,7 +302,86 @@ func TestTypedRefreshAndCancelUseCapturedAuthorizationRevision(t *testing.T) {
 }
 
 func TestTypedLeaseCannotExecuteReplacementGrant(t *testing.T) {
-	id := "credential:" + strings.Repeat("b", 64)
+	checkReplacementLease(t, "credential:"+strings.Repeat("b", 64))
+}
+
+func TestAccountLeaseCannotExecuteReplacementGrant(t *testing.T) {
+	checkReplacementLease(t, "account")
+}
+
+func TestAccountProbeRejectsAnotherOwnerWithSameGrantRevision(t *testing.T) {
+	a := Account{ID: "reused", Key: "mail", Revision: "fixed", AccountVersion: "original", CanCheck: true}
+	s, f, _, _, _ := newCheckedFixture(t, []Account{a})
+	acquire := s.provider.Acquire
+	var probes atomic.Int32
+	s.provider.Acquire = func(ctx context.Context, id string) (*Lease, error) {
+		lease, err := acquire(ctx, id)
+		if err == nil {
+			lease.AccountVersion, lease.AuthorizationRevision = "other", a.Revision
+			lease.Probe = func(ctx context.Context, o modelprobe.Options) (modelprobe.Result, error) {
+				probes.Add(1)
+				return good(ctx, o)
+			}
+		}
+		return lease, err
+	}
+	r, err := s.RefreshSelection(t.Context(), []string{a.ID}, false, nil, map[string]string{a.ID: a.AccountVersion}, map[string]string{a.ID: a.Revision})
+	if err != nil || len(r.Accepted) != 1 {
+		t.Fatal(r, err)
+	}
+	idle(t, s)
+	rows, _, err := s.SnapshotsChecked([]string{a.ID})
+	if err != nil || probes.Load() != 0 || f.released.Load() != 1 || rows[a.ID].LastAttempt.ErrorCode != "superseded" {
+		t.Fatal("wrong owner was allowed to run or its reservation was not released", probes.Load(), f.released.Load(), err)
+	}
+}
+
+func TestAccountUploadCannotRetargetQueuedProbe(t *testing.T) {
+	for _, changed := range []string{"grant", "operation"} {
+		t.Run(changed, func(t *testing.T) {
+			s, f, _ := newFixture(t)
+			s.runGate <- struct{}{}
+			if r, err := s.Refresh(t.Context(), []string{"a"}, false); err != nil || len(r.Accepted) != 1 {
+				<-s.runGate
+				t.Fatal("queue", err)
+			}
+			f.mu.Lock()
+			if changed == "grant" {
+				f.accounts[0].Revision = "next"
+			} else {
+				f.accounts[0].AccountVersion = "next"
+			}
+			f.mu.Unlock()
+			var calls atomic.Int32
+			probe := upload("replacement", func(ctx context.Context, o modelprobe.Options) (modelprobe.Result, error) {
+				calls.Add(1)
+				return good(ctx, o)
+			})
+			done := make(chan error, 1)
+			go func() {
+				_, err := s.CheckForUpload(t.Context(), "a", probe)
+				done <- err
+			}()
+			waitFor(t, func() bool {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				return len(done) > 0 || s.flights["email-a"] != nil && s.flights["email-a"].executor == "upload"
+			})
+			<-s.runGate
+			err := <-done
+			idle(t, s)
+			if !errors.Is(err, ErrSuperseded) || calls.Load() != 0 {
+				t.Fatalf("a previous manual check was rebound to the current upload, calls=%d error=%v", calls.Load(), err)
+			}
+			if decision, err := s.CheckForUpload(t.Context(), "a", probe); err != nil || !decision.Allowed || calls.Load() != 1 {
+				t.Fatal("a new independent admission should be possible after cleanup", err, calls.Load())
+			}
+		})
+	}
+}
+
+func checkReplacementLease(t *testing.T, id string) {
+	t.Helper()
 	s, f, _, _, _ := newCheckedFixture(t, []Account{{ID: id, Key: id, Revision: "g1", CanCheck: true}})
 	acquire := s.provider.Acquire
 	var probes atomic.Int32

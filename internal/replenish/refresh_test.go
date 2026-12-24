@@ -409,6 +409,11 @@ func TestSettlementRequiresLocalRotationConfirmation(t *testing.T) {
 					got.Dispatched != 0 || got.Accepted != 0 || *attempts != 1 || x.calls+x.f.creates+x.f.deletes != 0 {
 					t.Errorf("rotation evidence: settled=%v, want %v; attempts=%d, err=%v", got.Settled(), want, *attempts, err)
 				}
+				heads, err := x.svc.RunHistoryHeads(t.Context(), target)
+				if err != nil || len(heads) != 1 || heads[0].OperationID != r.OperationID ||
+					x.svc.ArchiveSettled(t.Context(), heads[0]) != want {
+					t.Errorf("archive lost the original rotation evidence: want settled=%v, err=%v", want, err)
+				}
 			}
 			assertReceipt(false)
 			protector.fail = false

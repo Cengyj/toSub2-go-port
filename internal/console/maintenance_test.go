@@ -4,11 +4,35 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"tosub2-go-port/internal/jobs"
 )
+
+func TestMaintenanceLocalJobNameDoesNotSelectTheModelCatalogue(t *testing.T) {
+	s, m := newMonitorTestServer(t)
+	for _, id := range []string{"models", "models-local", "ordinary"} {
+		if _, err := m.Submit(jobs.Spec{ID: id, Email: id + "@synthetic.invalid"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.maintenance.Change(t.Context(), true, 0); err != nil {
+		t.Fatal(err)
+	}
+	s.applyMaintenance()
+	for _, id := range []string{"models", "models-local", "ordinary"} {
+		w := frontendRequest(s, http.MethodGet, "/api/jobs/"+id, nil, s.token)
+		if w.Code != http.StatusOK {
+			t.Errorf("read %s during maintenance returned %d", id, w.Code)
+		}
+	}
+	w := frontendRequest(s, http.MethodGet, "/api/account-quality/models", nil, s.token)
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "MAINTENANCE_ACTIVE") {
+		t.Fatal("catalogue was not fenced before provider access")
+	}
+}
 
 func TestMaintenanceHTTPClosesAdmissionAndDrainsExistingPrompt(t *testing.T) {
 	s, m := newMonitorTestServer(t)

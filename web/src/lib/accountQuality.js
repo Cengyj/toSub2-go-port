@@ -1,4 +1,5 @@
 import { compareRequestTime, isRateLimited } from "./accountHTTP.js";
+import { validateObservationReceipt } from "./insightRefresh.js";
 export const QUALITY_REASONING_EFFORTS = Object.freeze(["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
 export const DEFAULT_QUALITY_SETTINGS = Object.freeze({ schemaVersion: 1, revision: 1, enabled: false, beforeUpload: false, blockDegraded: true, blockFailed: true, model: "", reasoningEffort: "high", minimumScore: 1, timeoutSeconds: 90, cooldownSeconds: 60, resultTTLSeconds: 900 });
 const object = value => value && typeof value === "object" && !Array.isArray(value);
@@ -27,9 +28,8 @@ export function validateQualityList(data) {
   if (!object(data) || !object(data.snapshots) || Object.entries(data.snapshots).some(([id, item]) => !object(item) || item.id !== id || !id || !object(item.lastAttempt) || typeof item.state !== "string" || typeof item.canCheck !== "boolean" || !count(item.revision))) throw new Error("推理探针列表响应不完整，保留最近结果。");
   return { snapshots: data.snapshots, status: validateQualityStatus(data.status) };
 }
-export function validateQualityReceipt(data) {
-  if (!object(data) || typeof data.checkId !== "string" || !Array.isArray(data.accepted) || !Array.isArray(data.merged) || !Array.isArray(data.skipped) || [...data.accepted, ...data.merged].some(id => typeof id !== "string" || !id) || data.skipped.some(item => !object(item) || typeof item.id !== "string" || typeof item.reason !== "string")) throw new Error("检测受理结果尚未确认，请核对状态，勿重复提交。");
-  return data;
+export function validateQualityReceipt(data, requestedIds) {
+  return validateObservationReceipt(data, requestedIds, "checkId");
 }
 export function describeQualityReceipt(data) {
   const receipt = validateQualityReceipt(data);
@@ -149,4 +149,14 @@ export function qualityCanSubmit(context, snapshots, ids, options) {
   if (!qualityTargetsReady(context, snapshots, ids)) return false;
   if (options !== undefined) return ids?.length === 1 && validQualityOptions(options);
   return typeof context.settings.model === "string" && Boolean(context.settings.model.trim());
+}
+
+// Legacy accounts may acquire a revision on their first read. Once known,
+// only the exact grant can confirm a catalog or a manual probe receipt.
+export function matchesProbeGrant(value, revision) {
+  const grant = value?.authorizationRevision;
+  return object(value) && !value.error && !value.code && (value.ok === undefined || value.ok === true)
+    && (value.uncertain === undefined || value.uncertain === false)
+    && (value.outcome === undefined || value.outcome === "accepted" || value.outcome === "confirmed")
+    && (grant === undefined || typeof grant === "string" && Boolean(grant.trim())) && (!revision || grant === revision);
 }

@@ -49,7 +49,15 @@ func trackSub2GrantTransfers(repo *inventory.Repository, cfg *sub2api.Config, au
 	if repo == nil {
 		return
 	}
-	check, start := repo.CheckLegacyUpload, repo.StartLegacyUpload
+	base := cfg.BaseURL
+	check := repo.CheckLegacyUpload
+	start := func(ctx context.Context, account map[string]any) (func(inventory.LegacyUploadOutcome) error, error) {
+		instance, err := InventoryInstance("sub2api", base)
+		if err != nil {
+			return nil, err
+		}
+		return repo.StartProjectUpload(ctx, "sub2api", instance, account, "")
+	}
 	if autoRepair {
 		// Manual resubmission is explicit. A repair cannot replay a used
 		// token or replace an unresolved transfer for the same identity.
@@ -83,7 +91,6 @@ func trackSub2GrantTransfers(repo *inventory.Repository, cfg *sub2api.Config, au
 	if autoRepair {
 		return
 	}
-	base := cfg.BaseURL
 	cfg.BeforeScopedImport = func(ctx context.Context, account map[string]any) error {
 		// These are the normalized credential fields sent by BuildScopedCodexImport.
 		// Access-only grants match by exact token, even with a workspace in the DTO.
@@ -189,7 +196,7 @@ func UploadCPAAccount(ctx context.Context, repo *inventory.Repository, cfg cpa.C
 				return err
 			}
 		}
-		finish, err = repo.StartLegacyUpload(ctx, account)
+		finish, err = repo.StartProjectUpload(ctx, "cpa", instance, account, file.Filename)
 		return err
 	})
 	if finish == nil {

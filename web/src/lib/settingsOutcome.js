@@ -1,5 +1,11 @@
 import { apiFetch } from "./console.js";
 
+// Go's net/url lowercases the scheme. Keep the authority and path exact,
+// including explicit ports and the case of reverse-proxy prefixes.
+export function connectionBaseAddress(value) {
+  return value.trim().replace(/^https?:\/\//i, scheme => scheme.toLowerCase()).replace(/\/+$/, "");
+}
+
 // Local connection storage and application have the same response budget.
 // A deadline ends the client's wait without implying rollback on the server.
 export async function requestConnectionSettings(token, path, options, pending) {
@@ -23,9 +29,13 @@ export async function requestConnectionSettings(token, path, options, pending) {
 export const settingsFailure = error => classifyFailure(error, false);
 export const revisionedSettingsFailure = error => classifyFailure(error, true);
 
+const refusalCodes = new Set(["SETTINGS_BUSY", "SETTINGS_CONFLICT", "SETTINGS_UNCERTAIN", "SETTINGS_INVALID", "SETTINGS_UNAVAILABLE", "SETTINGS_POLICY_MOVED", "MAINTENANCE_ACTIVE"]);
+const unconfirmed = value => value?.outcome === "unknown" || value?.code === "SETTINGS_UNCERTAIN"
+  || value?.uncertain !== undefined && value.uncertain !== false;
+
 function classifyFailure(error, localPolicy) {
   const { code, outcome, uncertain } = error.data || {};
-  if (error.outcome === "unknown" || outcome === "unknown" || uncertain === true || code === "SETTINGS_UNCERTAIN") return "unknown";
+  if (unconfirmed(error) || unconfirmed(error.data) || unconfirmed(error.data?.settings)) return "unknown";
   if (error.status === 409 && (code === "SETTINGS_CONFLICT" || localPolicy && !code)) return "conflict";
   if (code === "MAINTENANCE_ACTIVE" && outcome === "not_accepted") return "refused";
   if (outcome === "failed" && (uncertain === false || localPolicy && uncertain === undefined)) return "refused";
@@ -40,7 +50,8 @@ export function assertSettingsReceipt(data) {
   for (const value of [data, data?.settings]) {
     if (value === undefined) continue;
     if (!value || typeof value !== "object" || Array.isArray(value)
-      || value.uncertain !== undefined && value.uncertain !== false
+      || refusalCodes.has(value.code) || unconfirmed(value)
+      || value.persistenceWarning != null && typeof value.persistenceWarning !== "string"
       || value.ok !== undefined && value.ok !== true
       || value.settingsAvailable !== undefined && value.settingsAvailable !== true
       || value.outcome !== undefined && value.outcome !== "completed"

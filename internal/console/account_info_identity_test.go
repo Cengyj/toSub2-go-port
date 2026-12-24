@@ -51,6 +51,45 @@ func TestAccountInfoBindsDirectoryCreationTime(t *testing.T) {
 	}
 }
 
+func TestAccountInfoChecksPresentedVersionWithoutInvalidatingExpiryMetadata(t *testing.T) {
+	s, m, _ := trashConsole(t)
+	j := submitTrashIdentityFixture(t, m, "details-operation", "identity@example.invalid")
+	v := j.AccountVersion()
+	date := time.Date(2030, 1, 2, 0, 0, 0, 0, time.UTC)
+	if _, err := m.SetManualExpiryContext(t.Context(), j.ID, &date); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		values []string
+		want   int
+	}{
+		{[]string{v}, 200}, {[]string{"replaced-operation"}, 409},
+		{[]string{""}, 400}, {[]string{" invalid"}, 400}, {[]string{v, v}, 400},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/api/jobs/"+j.ID+"/account-info", nil)
+		req.Host = "127.0.0.1"
+		req.Header.Set("X-Console-Token", s.token)
+		req.Header.Set("X-Account-Created-At", j.CreatedAt.Format(time.RFC3339Nano))
+		for _, version := range tc.values {
+			req.Header.Add("X-Account-Version", version)
+		}
+		res := httptest.NewRecorder()
+		s.Handler().ServeHTTP(res, req)
+		var reply map[string]any
+		if res.Code != tc.want || res.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(res.Body.Bytes(), &reply) != nil {
+			t.Errorf("private selection HTTP %d, want %d", res.Code, tc.want)
+			continue
+		}
+		if tc.want == 200 {
+			if reply["accountVersion"] != v || reply["manualExpiresAt"] != date.Format(time.RFC3339Nano) {
+				t.Error("expiry-only edit changed the version or its value was lost")
+			}
+		} else if reply["id"] != nil || reply["email"] != nil || reply["password"] != nil || reply["accountVersion"] != nil {
+			t.Error("refused read exposed private fields")
+		}
+	}
+}
+
 func TestFrontendAccountMetadataMustMatchBeforeFurtherAction(t *testing.T) {
 	for _, change := range []string{"failed", "created", "email", "missing-creation", "missing-date", "invalid-date", "current"} {
 		t.Run(change, func(t *testing.T) {
@@ -61,7 +100,8 @@ func TestFrontendAccountMetadataMustMatchBeforeFurtherAction(t *testing.T) {
 			frontendPollingRun(t, vm, `
 editorJob={...editorJob,createdAt:"2026-12-24T00:00:00.000000001Z"};
 renderInfo();
-const meta={...editorJob,...({created:{createdAt:"2026-12-24T00:00:00.000000002Z"},email:{email:"another@example.invalid"},"missing-creation":{createdAt:undefined},"missing-date":{manualExpiresAt:undefined},"invalid-date":{manualExpiresAt:null}}[change]||{})};
+// A legacy directory can omit operation fields present in the metadata GET.
+const meta={...editorJob,authorizationMethod:"chatgpt",...({created:{createdAt:"2026-12-24T00:00:00.000000002Z"},email:{email:"another@example.invalid"},"missing-creation":{createdAt:undefined},"missing-date":{manualExpiresAt:undefined},"invalid-date":{manualExpiresAt:null}}[change]||{})};
 requests[0].resolve(change==="failed"?{ok:false,status:503,json:async()=>({error:"synthetic failure"})}:{ok:true,status:200,json:async()=>meta});`)
 			frontendPollingRun(t, vm, `
 var tree=renderInfo(), editor=findMatching(tree,node=>typeof node.type==="function"&&node.type.name==="AccountExpirationEditor");
@@ -75,6 +115,35 @@ if(change==="current"){
 			frontendPollingRun(t, vm, `
 assert(!findMatching(renderInfo(),node=>typeof node.type==="function"&&node.type.name==="AccountCredentialCopyButton"),"private data was published on a different record");
 unmount();assert(timers.size===0,"metadata read leaked its deadline");`)
+		})
+	}
+}
+
+func TestFrontendAccountInfoBindsVersionAcrossMetadataAndPrivateReply(t *testing.T) {
+	for _, change := range []string{"metadata", "missing", "reply", "expiry"} {
+		t.Run(change, func(t *testing.T) {
+			vm := frontendExpirationComponentVM(t, "account-info-dialog")
+			if err := vm.Set("change", change); err != nil {
+				t.Fatal(err)
+			}
+			frontendPollingRun(t, vm, `
+editorJob={...editorJob,accountVersion:"operation-A"};
+renderInfo();
+const current={...editorJob,manualExpiresAt:"",accountVersion:change==="metadata"?"operation-B":"operation-A"};
+requests[0].resolve({ok:true,status:200,json:async()=>current});`)
+			frontendPollingRun(t, vm, `
+var tree=renderInfo();
+if(change==="metadata"){
+ assert(requests.length===1&&!saved.length&&!findButton(tree,"刷新").props.disabled,"changed metadata permitted a private read or blocked verification");
+}else{
+ assert(requests.length===2&&requests[1].options.headers["X-Account-Version"]==="operation-A","private read did not echo the confirmed directory operation");
+ const version=change==="missing"?undefined:change==="reply"?"operation-B":"operation-A";
+ requests[1].resolve({ok:true,status:200,json:async()=>privateInfo(editorJob,{accountVersion:version})});
+}`)
+			frontendPollingRun(t, vm, `
+const copy=findMatching(renderInfo(),node=>typeof node.type==="function"&&node.type.name==="AccountCredentialCopyButton");
+assert(Boolean(copy)===(change==="expiry"),"unverified detail was displayed or an expiry-only change blocked it");
+unmount();assert(!timers.size,"account information leaked a request timer");`)
 		})
 	}
 }

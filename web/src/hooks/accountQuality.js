@@ -3,18 +3,31 @@ import { assertSettingsReceipt, revisionedSettingsFailure } from "../lib/setting
 import { apiFetch } from "../lib/console.js";
 import { createPollingTask } from "../lib/polling.js";
 import { DEFAULT_QUALITY_SETTINGS, qualitySettingsPayload, validateQualitySettings, validateQualityList, validateQualityReceipt, qualityCanSubmit, qualityTargetsReady } from "../lib/accountQuality.js";
-import { subjectAuthorizationKey, subjectAuthorizationRevisions, subjectSnapshots } from "../lib/accountSubject.js";
+import { indexSubjects, matchesAccountVersion, sameObservationRevisions, subjectAuthorizationKey, subjectRefreshConditions, subjectSnapshots, subjectWithObservation } from "../lib/accountSubject.js";
 
 const idsOf = values => [...new Set((values || []).filter(value => typeof value === "string" && value))].sort();
 const sameSettings = (a, b) => JSON.stringify(qualitySettingsPayload(a)) === JSON.stringify(qualitySettingsPayload(b));
 
+// Only the timing controls produce numeric text. Validate the original
+// switches and revision before normalization can turn missing values into
+// false, an empty string or zero.
+function qualityDraftPayload(draft) {
+  const value = { ...draft };
+  for (const key of ["timeoutSeconds", "cooldownSeconds", "resultTTLSeconds"]) {
+    if (typeof value[key] === "string" && /^\d+$/.test(value[key])) value[key] = Number(value[key]);
+  }
+  return qualitySettingsPayload(validateQualitySettings({ settings: value }));
+}
+
 export function useAccountQuality({ token, enabled = false, ids = [], selectedIds = [], subjects = [], isCurrent, detailId = "", active = false, context = "" }) {
-  const identity = useRef({ token, enabled });
-  if (identity.current.token !== token || identity.current.enabled !== enabled) identity.current = { token, enabled };
+  const identity = useRef({ token, enabled, editVersion: 0 });
+  if (identity.current.token !== token || identity.current.enabled !== enabled) identity.current = { token, enabled, editVersion: 0 };
   const session = identity.current, published = useRef(session);
+  const renderedEdit = session.editVersion;
   const idsKey = idsOf([...ids, ...selectedIds, detailId]).join(",");
   const subjectKey = JSON.stringify(subjects.map(subjectAuthorizationKey).sort());
-  const subjectsRef = useRef(null); subjectsRef.current = { subjects, isCurrent };
+  const index = indexSubjects(subjects);
+  const subjectsRef = useRef(null); subjectsRef.current = { subjects: index, isCurrent };
   const scopeRef = useRef({ session, active, context, idsKey, subjectKey });
   if (scopeRef.current.session !== session || scopeRef.current.active !== active || scopeRef.current.context !== context || scopeRef.current.idsKey !== idsKey || scopeRef.current.subjectKey !== subjectKey) scopeRef.current = { session, active, context, idsKey, subjectKey };
   const scope = scopeRef.current;
@@ -35,7 +48,7 @@ export function useAccountQuality({ token, enabled = false, ids = [], selectedId
   const dirty = current && settingsLoaded && !sameSettings(draft, settings);
   // Project once per render. All row buttons and retained callbacks must
   // consult the same current list, not rebuild the page from a past closure.
-  const visibleSnapshots = current ? subjectSnapshots(subjects, snapshots) : {};
+  const visibleSnapshots = current ? subjectSnapshots(index, snapshots) : {};
   latest.current = { settings, settingsLoaded, settingsLoading, verificationRequired, settingsVerificationRequired, uncertain, saving, actionBusy, status, error, snapshots: visibleSnapshots };
 
   async function request(path, options = {}, requestScope = null) {
@@ -53,23 +66,27 @@ export function useAccountQuality({ token, enabled = false, ids = [], selectedId
   // Admission must change before React publishes the next render: a retained
   // save handler must not replay a write whose result is already unknown.
   function requireSettingsVerification(value) { settingsVerify.current = value; setSettingsVerificationRequired(value); }
-  function adoptSettings(data, submitted = null, originalDraft = null) {
+  function adoptSettings(data, submitted = null) {
     const next = validateQualitySettings(assertSettingsReceipt(data)), previous = authority.current;
-    if (previous && (next.revision < previous.revision || next.revision === previous.revision && !sameSettings(next, previous))) {
+    if (next.revision < (session.minimumSettingsRevision || 0) || previous && (next.revision < previous.revision || next.revision === previous.revision && !sameSettings(next, previous))) {
       throw new Error("配置版本或内容冲突，请重新读取核实。");
     }
+    if (data.persistenceWarning) next.persistenceWarning = data.persistenceWarning;
     if (submitted && !sameSettings(next, { ...submitted, revision: submitted.revision + 1 })) {
       throw new Error("探针设置回执与提交的版本或内容不符。");
     }
     authority.current = next; setSettings(next); setSettingsLoaded(true);
-    // Explicit reload discards the draft. A PUT only settles the edit it sent.
-    draftRef.current = submitted && draftRef.current !== originalDraft ? { ...draftRef.current, revision: next.revision } : next;
+    // A reload discards only its original draft. A successful PUT can
+    // advance the revision of later edits, even if they return to A.
+    if (renderedEdit === session.editVersion) draftRef.current = next;
+    else if (submitted) draftRef.current = { ...draftRef.current, revision: next.revision };
     setDraft(draftRef.current);
     if (next.persistenceWarning) setUncertain(true);
     return next;
   }
   async function reloadSettings() {
-    if (!alive() || !token || readingSettings.current || writing.current) return false;
+    if (!alive() || !token || readingSettings.current || writing.current || renderedEdit !== session.editVersion
+      || authority.current && settings !== authority.current) return false;
     readingSettings.current = true; const version = ++settingsVersion.current;
     setSettingsLoading(true); setSettingsError("");
     try {
@@ -83,6 +100,7 @@ export function useAccountQuality({ token, enabled = false, ids = [], selectedId
         data = response.settings;
       }
       if (!alive() || version !== settingsVersion.current) return false;
+      if (session.unavailableDuringRead === version) throw new Error("读取期间检测设置变为不可用，请重新读取核实。");
       adoptSettings(data); requireSettingsVerification(false); return true;
     } catch (failure) { if (alive() && version === settingsVersion.current) { setSettingsError(failure.message); requireSettingsVerification(true); } return false; }
     finally { if (alive() && version === settingsVersion.current) { readingSettings.current = false; setSettingsLoading(false); } }
@@ -93,8 +111,15 @@ export function useAccountQuality({ token, enabled = false, ids = [], selectedId
     // Retire the previous eligibility immediately, including the interval
     // between the response and React publishing the replacement rows.
     latest.current.verificationRequired = true;
-    setSnapshots(subjectSnapshots(subjectsRef.current.subjects, next.snapshots)); setStatus(next.status); setError(""); requireVerification(false);
-    if (!next.status.settingsAvailable) { requireSettingsVerification(true); setSettingsError(next.status.lastError || "检测设置暂不可用，请重新读取核实。"); }
+    latest.current.snapshots = subjectSnapshots(subjectsRef.current.subjects, next.snapshots);
+    setSnapshots(latest.current.snapshots); setStatus(next.status); setError(""); requireVerification(false);
+    // The list and the policy GET can arrive in either order. A late GET
+    // must not clear a newer policy revision or a storage failure.
+    session.minimumSettingsRevision = Math.max(session.minimumSettingsRevision || 0, next.status.settingsRevision);
+    if (!next.status.settingsAvailable) {
+      if (readingSettings.current) session.unavailableDuringRead = settingsVersion.current;
+      requireSettingsVerification(true); setSettingsError(next.status.lastError || "检测设置暂不可用，请重新读取核实。");
+    }
     // A settings revision changed in another browser must not silently replace
     // this browser's unsaved policy or continue using obsolete eligibility.
     if (authority.current && next.status.settingsRevision > authority.current.revision) { requireSettingsVerification(true); setSettingsError("检测配置已在其他页面更新，请重新读取核对。"); }
@@ -114,16 +139,20 @@ export function useAccountQuality({ token, enabled = false, ids = [], selectedId
     catch (failure) { listFailed(failure, version); }
   }
   async function saveSettings() {
-    if (!alive() || !token || !authority.current || writing.current || readingSettings.current || mutation.current || settingsVerify.current) return false;
+    if (!alive() || !token || !authority.current || settings !== authority.current || renderedEdit !== session.editVersion
+      || writing.current || readingSettings.current || mutation.current || settingsVerify.current) return false;
     const originalDraft = draftRef.current;
     let payload;
-    try { payload = qualitySettingsPayload({ ...originalDraft, revision: authority.current.revision }); validateQualitySettings(payload); }
+    try {
+      payload = qualityDraftPayload(originalDraft);
+      if (payload.revision !== authority.current.revision) throw new Error("探针配置版本已变化，请重新读取核实。");
+    }
     catch (failure) { setSettingsError(failure.message); return false; }
     writing.current = true; ++settingsVersion.current; ++listVersion.current; setSaving(true); setSettingsError("");
     try {
       const data = await request("/api/account-quality/settings", { method: "PUT", body: JSON.stringify(payload) });
       if (!alive()) return false;
-      const next = adoptSettings(data, payload, originalDraft); setUncertain(Boolean(next.persistenceWarning)); requireSettingsVerification(Boolean(next.persistenceWarning));
+      const next = adoptSettings(data, payload); setUncertain(Boolean(next.persistenceWarning)); requireSettingsVerification(Boolean(next.persistenceWarning));
       return !next.persistenceWarning;
     } catch (failure) {
       if (alive()) {
@@ -137,6 +166,7 @@ export function useAccountQuality({ token, enabled = false, ids = [], selectedId
   }
   function canAct(values) {
     return visible() && active && !readingSettings.current && !writing.current && !mutation.current && !verify.current && !settingsVerify.current
+      && (!values || values.every(id => matchesAccountVersion(index.get(id), latest.current.snapshots[id])))
       && subjectsRef.current.isCurrent?.(values) !== false;
   }
   function canChooseModel(id) {
@@ -164,14 +194,15 @@ export function useAccountQuality({ token, enabled = false, ids = [], selectedId
       }
       target = { ids: selected, checkIds: Object.fromEntries(checks), authorizationRevisions: revisions.length ? Object.fromEntries(revisions) : undefined };
     } else {
-      target = selected === null ? { all: true } : { ids: selected, ...subjectAuthorizationRevisions(subjectsRef.current.subjects, selected) };
+      if (!sameObservationRevisions(selected, visibleSnapshots, latest.current.snapshots)) return null;
+      target = selected === null ? { all: true } : { ids: selected, ...subjectRefreshConditions(index, selected, visibleSnapshots) };
       if (options) target.options = options;
     }
     mutation.current = true; ++listVersion.current; setActionBusy(action); setError(""); requireVerification(true);
     try {
       const data = await request(`/api/account-quality/${action}`, { method: "POST", body: JSON.stringify(target) }, scope);
       if (!visible()) return null;
-      if (action === "refresh") return validateQualityReceipt(data);
+      if (action === "refresh") return validateQualityReceipt(data, selected);
       if (!data || !Array.isArray(data.cancelled) || !Array.isArray(data.unchanged)) throw new Error("取消结果尚未确认，请核对检测状态。");
       return data;
     } catch (failure) {
@@ -206,19 +237,27 @@ export function useAccountQuality({ token, enabled = false, ids = [], selectedId
     poll.current = task;
     return () => { task.stop(); if (poll.current === task) poll.current = null; ++listVersion.current; for (const pending of requests.current) if (pending.scope === scope) pending.cancel(); };
   }, [scope]);
-  const resetDraft = () => { if (alive()) { const next = authority.current || { ...DEFAULT_QUALITY_SETTINGS }; draftRef.current = next; setDraft(next); } };
   const updateDraft = update => {
     if (!alive()) return;
+    session.editVersion++;
     draftRef.current = typeof update === "function" ? update(draftRef.current) : update;
     setDraft(draftRef.current);
   };
+  const resetDraft = () => updateDraft(authority.current || { ...DEFAULT_QUALITY_SETTINGS });
   return { settings: current ? settings : { ...DEFAULT_QUALITY_SETTINGS }, draft: current ? draft : { ...DEFAULT_QUALITY_SETTINGS }, setDraft: updateDraft, settingsLoaded: current && settingsLoaded, settingsLoading, settingsError, saving, uncertain, settingsVerificationRequired, dirty,
-    manualSession: session, subjectContext: id => subjectsRef.current.subjects.find(subject => subject.id === id),
+    manualSession: session, subjectContext: id => subjectWithObservation(subjectsRef.current.subjects.get(id), latest.current.snapshots[id]),
     canAct, canChooseModel,
     modelsAPI: (id, options = {}) => { if (!alive() || scopeRef.current.subjectKey !== subjectKey) return Promise.reject(new Error("当前连接或授权已变化，请重新读取模型。"));
       if (subjectsRef.current.isCurrent?.([id], "models") === false) return Promise.reject(new Error("账号状态尚未核实，请先重新读取列表后查询模型。"));
-      const revision = subjectAuthorizationRevisions(subjectsRef.current.subjects, [id]).authorizationRevisions?.[id];
-      return apiFetch(token, `/api/account-quality/models?id=${encodeURIComponent(id)}${revision ? `&authorizationRevision=${encodeURIComponent(revision)}` : ""}`, options); },
+      if (!sameObservationRevisions([id], visibleSnapshots, latest.current.snapshots)) return Promise.reject(new Error("账号授权已变化，请重新读取模型。"));
+      const accountVersion = id.startsWith("credential:") ? undefined : index.get(id)?.accountVersion;
+      if (accountVersion !== undefined && (typeof accountVersion !== "string" || !accountVersion.trim() || active && !matchesAccountVersion(index.get(id), visibleSnapshots[id]))) return Promise.reject(new Error("账号身份尚未核实，请重新读取后查询模型。"));
+      const revision = subjectWithObservation(index.get(id), visibleSnapshots[id])?.authorizationRevision;
+      if (id.startsWith("credential:") && (typeof revision !== "string" || !revision.trim())) return Promise.reject(new Error("凭证授权版本尚未核实，请先重新读取列表。"));
+      const query = new URLSearchParams({id});
+      if (accountVersion) query.set("accountVersion", accountVersion);
+      if (revision) query.set("authorizationRevision", revision);
+      return apiFetch(token, `/api/account-quality/models?${query}`, options); },
     manualAPI: (suffix = "", options = {}) => { if (!alive()) return Promise.reject(new Error("当前连接已失效，请重新打开检测。")); return apiFetch(token, `/api/account-quality/manual${suffix}`, options); },
     snapshots: visibleSnapshots, status: current ? status : null, error, actionBusy, verificationRequired, reloadSettings, saveSettings, resetDraft, reload, canSubmit, submit: (values, options) => mutate("refresh", values, options), submitAll: () => mutate("refresh", null), cancel: (values, observations) => mutate("cancel", values, observations) };
 }

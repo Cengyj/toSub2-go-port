@@ -39,6 +39,7 @@ func TestRunnerEventsCannotOutliveTheirAttempt(t *testing.T) {
 	if got, _ := m.Get(j.ID); got.Status != StatusSucceeded || got.Stage != "complete" || got.MailStatus == "polling" {
 		t.Fatalf("completed attempt accepted a late event: status=%s stage=%s", got.Status, got.Stage)
 	}
+	waitForSettledStatus(t, m, j.ID, StatusSucceeded)
 	if _, err := m.QueueOperation(j.ID, "relogin", nil); err != nil {
 		t.Fatal(err)
 	}

@@ -152,6 +152,7 @@ type directorySnapshot struct {
 	credentialCounts map[string]int
 	sources          map[string]directorySource
 	stats            map[string]int
+	cancellation     jobs.CancellationScope
 	discovery        bool
 }
 
@@ -173,6 +174,7 @@ func (s *Server) readAccountDirectory(r *http.Request, q directoryQuery, summary
 			out.counts.Accounts, out.discovery = &accounts.Total, accounts.DiscoveryIncomplete
 		} else {
 			accounts := s.jobs.PublicAccountsFiltered(q.Emails)
+			out.cancellation = accounts.Cancellation
 			out.counts.Accounts, out.discovery = &accounts.Total, accounts.DiscoveryIncomplete
 			out.stats = map[string]int{"active": accounts.Stats.Active, "queued": accounts.Stats.Queued,
 				"completed": accounts.Stats.Completed, "available": accounts.Stats.Available}
@@ -457,6 +459,9 @@ func (s *Server) accountDirectoryAPI(w http.ResponseWriter, r *http.Request) {
 	response["total"] = len(snapshot.rows)
 	response["pagination"] = map[string]int{"page": q.Page, "pageSize": q.PageSize, "total": len(snapshot.rows), "totalPages": pages, "totalAll": snapshot.counts.Total}
 	response["stats"] = snapshot.stats
+	if snapshot.sources["accounts"].Included {
+		response["cancellation"] = snapshot.cancellation
+	}
 	response["credentialCounts"] = snapshot.credentialCounts
 	response["filter"] = map[string]any{"active": len(q.Emails) > 0 || q.Search != "" || q.Source != "" || q.State != "" || q.BatchID != "", "requested": len(q.Emails), "matched": len(snapshot.rows)}
 	writeJSON(w, http.StatusOK, response)

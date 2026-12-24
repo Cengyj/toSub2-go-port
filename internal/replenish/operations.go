@@ -523,6 +523,9 @@ func (s *Service) dispatch(ctx context.Context, t string, p Policy, c Connection
 		}
 		return mark("available", "quality_gate_blocked")
 	}
+	if qualityGuard == nil {
+		return mark("available", "quality_settings_unavailable")
+	}
 	if e = validate(); e != nil {
 		return blocked(e)
 	}
@@ -557,7 +560,16 @@ func (s *Service) dispatch(ctx context.Context, t string, p Policy, c Connection
 		}
 		i = next
 		// Policy may be disabled while the durable intent is being committed.
-		return s.current(ctx, r, c)
+		if err := s.current(ctx, r, c); err != nil {
+			return err
+		}
+		if err := qualityGuard(); err != nil {
+			if reason := code(err); reason == "quality_settings_unavailable" {
+				return conditionUnavailable(reason)
+			}
+			return err
+		}
+		return condition.beforeSend(p, r, i.ExpiresAt)
 	}), d)
 	e = preflightError(checkCtx, e)
 	r.HTTPStatus = httpStatus(e)
@@ -570,6 +582,15 @@ func (s *Service) dispatch(ctx context.Context, t string, p Policy, c Connection
 		}
 		if errors.Is(e, ErrGapClosed) {
 			return mark("available", "gap_rechecked")
+		}
+		var expired conditionUnavailable
+		if i.State == "dispatching" && errors.Is(e, remote.ErrUnsent) && errors.As(e, &expired) {
+			// Only the transport's definite no-send releases a durable
+			// intent. The parent retains the reason for the lost evidence.
+			if reason := mark("available", "upload_unsent"); reason != "upload_unsent" {
+				return reason
+			}
+			return string(expired)
 		}
 		return mark("available", code(e))
 	}

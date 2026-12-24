@@ -61,6 +61,18 @@ assert(subscriptionJob.planType==="free"&&requests.length===1&&timers.size===0,"
 `)
 }
 
+func TestFrontendSubscriptionRefreshSendsOnlyTheCurrentAccountOperation(t *testing.T) {
+	vm := frontendSubscriptionHookVM(t)
+	frontendPollingRun(t, vm, `
+const identity={id:subscriptionJob.id,email:subscriptionJob.email,authorizationMethod:"chatgpt",createdAt:"0001-01-01T00:00:00Z",attempt:0,lastOperationAt:"2026-12-01T02:03:04.123456789Z"};
+const full={...subscriptionJob,...identity,manualExpiresAt:"2034-01-01T00:00:00Z",prompt:"synthetic-extra"};
+subscriptionOptions={...subscriptionOptions,jobs:[full]};
+var hook=renderSubscription();hook.refresh(full);hook.refresh(full);
+const body=JSON.parse(requests[0].options.body);
+assert(requests.length===1&&Object.keys(body).join()==="account"&&Object.keys(body.account).length===Object.keys(identity).length&&Object.keys(identity).every(key=>body.account[key]===identity[key]),"request lost the displayed operation or leaked unrelated fields");
+unmount();`)
+}
+
 func TestFrontendSubscriptionRefreshFailureAndTimeoutNeverRelogin(t *testing.T) {
 	for _, scenario := range []string{"unauthorized", "timeout", "network", "unmount"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -86,7 +98,7 @@ if(scenario==="timeout"||scenario==="unmount")assert(requests[0].options.signal.
 }
 
 func TestFrontendSubscriptionRefreshRejectsUnverifiedOrMismatchingResponses(t *testing.T) {
-	for _, scenario := range []string{"account", "email", "method", "unverified", "unknown-plan", "conflicting-plan", "time", "source"} {
+	for _, scenario := range []string{"account", "email", "method", "unverified", "unknown-plan", "conflicting-plan", "time", "source", "nanoseconds", "uncertain", "rejected", "failed"} {
 		t.Run(scenario, func(t *testing.T) {
 			vm := frontendSubscriptionHookVM(t)
 			if err := vm.Set("scenario", scenario); err != nil {
@@ -101,6 +113,10 @@ if(scenario==="unverified")result.subscription.identityVerified=false;
 if(scenario==="unknown-plan")result.subscription.planType="unrecognized";
 if(scenario==="conflicting-plan")result.job.planType="free";
 if(scenario==="time")result.job.subscriptionPlanCheckedAt="2026-11-01T00:00:00Z";
+if(scenario==="nanoseconds"){result.job.subscriptionPlanCheckedAt="2026-11-06T01:02:03.123456788Z";result.subscription.observedAt="2026-11-06T01:02:03.123456789Z";}
+if(scenario==="uncertain")result.uncertain=true;
+if(scenario==="rejected")result.outcome="not_accepted";
+if(scenario==="failed")result.ok=false;
 if(scenario==="source")result.job.subscriptionPlanSource="unrelated-source";ok(requests[0],result);
 `)
 			frontendPollingRun(t, vm, `assert(updates.length===0&&renderSubscription().states[subscriptionJob.id].error&&requests.length===1,"untrusted response replaced known plan or retried");assert(subscriptionJob.planType==="free"&&Browser.subscriptionDisplayPlan(subscriptionJob,renderSubscription().states[subscriptionJob.id])==="unknown","HTTP 200 semantic failure changed saved metadata or retained the displayed plan");unmount();`)
