@@ -24,9 +24,13 @@ type accountExpiryRequest struct {
 
 func (body *accountExpiryRequest) UnmarshalJSON(data []byte) error {
 	type plain accountExpiryRequest
+	return unmarshalDisplayEdit(data, (*plain)(body))
+}
+
+func unmarshalDisplayEdit(data []byte, dst any) error {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
-	return decoder.Decode((*plain)(body))
+	return decoder.Decode(dst)
 }
 
 // setAccountExpiry changes local display metadata without touching credentials,
@@ -65,18 +69,22 @@ func (s *Server) setAccountExpiry(w http.ResponseWriter, r *http.Request, id str
 		expires = &value
 	}
 	updated, err := s.jobs.SetManualExpiryChecked(r.Context(), id, expires, &expected)
+	s.writeAccountDisplayEdit(w, updated, err, "到期时间", jobs.ErrManualExpiryChanged)
+}
+
+func (s *Server) writeAccountDisplayEdit(w http.ResponseWriter, updated *jobs.Job, err error, label string, changed error) {
 	if err != nil {
-		if errors.Is(err, jobs.ErrManualExpiryChanged) {
-			writeJSON(w, http.StatusConflict, map[string]any{"code": "ACCOUNT_SELECTION_CHANGED", "outcome": "failed", "uncertain": false, "error": jobs.ErrManualExpiryChanged.Error()})
+		if errors.Is(err, changed) {
+			writeJSON(w, http.StatusConflict, map[string]any{"code": "ACCOUNT_SELECTION_CHANGED", "outcome": "failed", "uncertain": false, "error": changed.Error()})
 			return
 		}
 		if errors.Is(err, jobs.ErrAdmissionUncertain) {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "到期时间已写入，但未能确认持久保存；请重新读取并核实，避免重复提交", "uncertain": true})
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": label + "已写入，但未能确认持久保存。请重新读取并核实，避免重复提交", "uncertain": true})
 			return
 		}
-		message := "到期时间保存失败，请检查本地存储并重试"
+		message := label + "保存失败，请检查本地存储并重试"
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			message = "请求已取消或超时，请重新读取到期时间后核实"
+			message = "请求已取消或超时，请重新读取" + label + "后核实"
 		}
 		writeError(w, http.StatusConflict, message)
 		return

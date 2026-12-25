@@ -2,6 +2,7 @@ import { AccountRowActions } from "./AccountRowActions.jsx";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { UploadTargetPicker } from "./upload-target.jsx";
 import { cpaUploadEffect, sub2UploadEffect, uploadTargetLabel } from "../lib/uploadTarget.js";
+import { PlanLabels } from "./plan-labels.jsx";
 import { PlanBadge } from "./PlanBadge.jsx";
 import { accountCommandHeaders, runningAccountHeaders, sameAccountRecord, unsupportedGrant, validAccountVersion } from "../lib/accountSubject.js";
 import { decodeSingleSubmission, unverifiedCommandReceipt } from "../lib/accountCommandOutcome.js";
@@ -216,7 +217,7 @@ function accountRowReceipt(receipt, job, action) {
   return row;
 }
 
-export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, onToggleSelected, selectionSupported, smsProviderAvailable, smsProvider, onUpload, onDownload, onRelogin, onAuthorize, onDelete, onViewAccount, deleteSupported = true, accountInfoAvailable = true, sub2apiUploadAvailable, uploadTarget = "sub2api", chooseUploadTarget = false, totpSetupAvailable, totpResetAvailable, onSetupTotp, passwordAddAvailable, forceReloginAvailable, accountActionsBusy, accountProxyOptions, stateVerified = true, isStateVerified, insightSnapshot, onViewInsights, onRefreshInsights, insightEnabled = false, insightBusy = false, subscriptionAvailable = false, subscriptionRefreshState = {}, onRefreshSubscription, qualityAvailable = false, qualitySnapshot, qualityStateUncertain = false, onViewQuality, onCheckQuality, qualityCanCheck = false }) {
+export function JobRow({ job, planLabels, token, expanded, onToggleLogs, onError, selected, onToggleSelected, selectionSupported, smsProviderAvailable, smsProvider, onUpload, onDownload, onRelogin, onAuthorize, onDelete, onViewAccount, deleteSupported = true, accountInfoAvailable = true, sub2apiUploadAvailable, uploadTarget = "sub2api", chooseUploadTarget = false, totpSetupAvailable, totpResetAvailable, onSetupTotp, passwordAddAvailable, forceReloginAvailable, accountActionsBusy, accountProxyOptions, stateVerified = true, isStateVerified, insightSnapshot, onViewInsights, onRefreshInsights, insightEnabled = false, insightBusy = false, subscriptionAvailable = false, subscriptionRefreshState = {}, onRefreshSubscription, qualityAvailable = false, qualitySnapshot, qualityStateUncertain = false, onViewQuality, onCheckQuality, qualityCanCheck = false }) {
   const confirm = useConfirmation();
   const [input, setInput] = useState(null);
   const [submission, setSubmission] = useState(null);
@@ -387,10 +388,13 @@ export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, 
           <strong title={job.email}>{job.email}</strong>
           <div className="account-meta">
             <LoginMethodBadge job={job} totp={totpView} />
-            <PlanBadge value={subscriptionDisplayPlan(job, subscriptionRefreshState)} short
-              onRefresh={subscriptionAvailable ? onRefreshSubscription : undefined}
-              refreshDisabled={subscriptionBlocked} refreshing={subscriptionRefreshState.busy} accountLabel={job.email}
-              refreshHint={job.canRefreshSubscription !== true ? job.subscriptionRefreshUnavailableReason || "当前账号暂不可刷新套餐" : actionBusy ? "账号操作进行中，暂不可刷新套餐" : ""} />
+            <div className="account-plans">
+              <PlanBadge value={subscriptionDisplayPlan(job, subscriptionRefreshState)} short
+                onRefresh={subscriptionAvailable ? onRefreshSubscription : undefined}
+                refreshDisabled={subscriptionBlocked} refreshing={subscriptionRefreshState.busy} accountLabel={job.email}
+                refreshHint={job.canRefreshSubscription !== true ? job.subscriptionRefreshUnavailableReason || "当前账号暂不可刷新套餐" : actionBusy ? "账号操作进行中，暂不可刷新套餐" : ""} />
+              <PlanLabels subject={job} actions={planLabels} disabled={!stateVerified || actionBusy || subscriptionRefreshState.busy} />
+            </div>
           </div>
         </div>
       </td>

@@ -153,6 +153,12 @@ func jobMetadataWithLogProjection(j *Job, projectLog func(string) string) map[st
 	m["totp_reset_committed"] = j.TOTPResetCommitted
 	m["totp_activation_verified"] = j.TOTPActivationVerified
 	m["plan_type"] = j.PlanType
+	if j.RotationAt != "" {
+		m["rotation_at"] = j.RotationAt
+	}
+	if j.PlanDegraded {
+		m["plan_degraded"] = true
+	}
 	if !j.queryUpdatedAt().Equal(j.UpdatedAt) {
 		m["display_update"] = j.displayUpdate
 	}

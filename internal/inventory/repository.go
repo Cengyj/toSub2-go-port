@@ -309,6 +309,9 @@ func (r *Repository) projectItem(ctx context.Context, id string, saved *record, 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	// Only a valid local reminder may reach the public directory. An old
+	// record without this field stays long-term regardless of its expiries.
+	saved.Item.RotationAt, _ = subscriptionExpiry(saved.Item.RotationAt)
 	i := saved.Item
 	if i.ID != id || i.Revision < 1 || i.Generation < 1 || !validID(saved.Fingerprint) || i.State == "" || i.Email == "" || !operationPattern.MatchString(saved.MaterialOp) {
 		return nil, ErrUnavailable

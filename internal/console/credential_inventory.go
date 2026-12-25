@@ -397,6 +397,12 @@ func (s *Server) inventoryAPI(w http.ResponseWriter, r *http.Request) {
 	case len(parts) == 3 && parts[0] == "items" && parts[2] == "expiration" && r.Method == http.MethodPost:
 		s.setInventoryExpiry(w, r, parts[1])
 		return
+	case len(parts) == 3 && parts[0] == "items" && parts[2] == "rotation" && r.Method == http.MethodPost:
+		s.setInventoryRotation(w, r, parts[1])
+		return
+	case len(parts) == 3 && parts[0] == "items" && parts[2] == "plan-degradation" && r.Method == http.MethodPost:
+		s.setInventoryPlanDegradation(w, r, parts[1])
+		return
 	case len(parts) == 3 && parts[0] == "items" && parts[2] == "download" && r.Method == http.MethodGet:
 		s.downloadInventoryCredential(w, r, parts[1])
 		return

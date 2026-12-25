@@ -102,12 +102,15 @@ func restoreOperationOutcome(j *Job, savedStatus, savedOperationStatus string, r
 		j.OperationStatus, j.OperationError = "canceled", ""
 		return
 	}
-	if j.Operation == "relogin" && j.UploadAfterRelogin && j.ReloginAuthorizationSaved && j.ResultSaved && (j.ReloginUploadStatus == "succeeded" || j.ReloginUploadStatus == "failed" || j.ReloginUploadStatus == "unknown" || j.ReloginUploadStatus == "recovery_unconfirmed" || j.ReloginUploadStatus == "skipped") {
-		// The durable new grant confirms authorization independently of a
-		// server interruption while optional synchronization was in progress.
-		j.Status, j.OperationStatus, j.OperationError, j.Error = StatusSucceeded, "succeeded", "", ""
-		j.Stage, j.Prompt = "complete", operationCompletionPrompt(j)
-		return
+	if j.Operation == "relogin" && j.UploadAfterRelogin && j.ReloginAuthorizationSaved && j.ResultSaved {
+		switch j.ReloginUploadStatus {
+		case "succeeded", "failed", "unknown", "recovery_unconfirmed", "scheduling_failed", "skipped":
+			// The durable new grant confirms authorization independently of a
+			// server interruption while optional synchronization was in progress.
+			j.Status, j.OperationStatus, j.OperationError, j.Error = StatusSucceeded, "succeeded", "", ""
+			j.Stage, j.Prompt = "complete", operationCompletionPrompt(j)
+			return
+		}
 	}
 	if j.TOTPWorkflowStatus == "failed" || j.TOTPWorkflowStatus == "interrupted" {
 		j.OperationStatus, j.OperationError = j.TOTPWorkflowStatus, j.TOTPWorkflowError
@@ -184,6 +187,8 @@ func operationCompletionPrompt(j *Job) string {
 				return "新授权已保存，" + uploadTargetLabel(j) + " 同步结果待核实"
 			case "recovery_unconfirmed":
 				return "Sub2API 已更新凭证，账号状态恢复待核实"
+			case "scheduling_failed":
+				return "Sub2API 已更新凭证，调度开启失败"
 			case "skipped":
 				return "新授权已保存，" + uploadTargetLabel(j) + " 同步未执行"
 			}

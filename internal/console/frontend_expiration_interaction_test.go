@@ -246,7 +246,7 @@ requests[0].reject(new Error("synthetic abort"));
 	frontendPollingRun(t, vm, `assert(timers.size === 0 && saved.length === 0, "unmounted editor applied late response or leaked deadline");`)
 }
 
-func TestFrontendExpirationBatchImportSendsTimezoneWithoutStartingLogin(t *testing.T) {
+func TestFrontendBatchImportOmitsLocalExpirationAndTimezone(t *testing.T) {
 	vm := frontendAppVM(t)
 	frontendPollingRun(t, vm, `
 Intl.DateTimeFormat = function() {return {resolvedOptions() {return {timeZone:"Asia/Shanghai"};}};};
@@ -256,17 +256,17 @@ storage.set("chatgpt-onboarding.account-proxy-v1","https://proxy.synthetic.inval
 storage.set("chatgpt-onboarding.mail-request-settings-v1",JSON.stringify({method:"POST",url:"https://mail.synthetic.invalid",headersText:"{}"}));
 findButton(render(), "批量导入").props.onClick();
 var tree = render();
-const help = content(tree);
-for (const text of ["16.30", "7-18 08:00", "7-18 8:00", "导入当年", "不顺延到明天或明年", "完整日期时间", "真实套餐到期时间", "邮箱收码 API", "保留原手动值"]) assert(help.includes(text), "import help lost contract: " + text);
-const raw = "synthetic@example.invalid----synthetic-password----JBSWY3DPEHPK3PXP----16.30";
+const raw = "synthetic@example.invalid----synthetic-password----JBSWY3DPEHPK3PXP";
 const form = findMatching(tree, node => node.type === "form" && node.props["aria-label"] === "账号资料导入");
 assert(form && !form.props.hidden, "account import pane was not visible inside the shared shell");
+const help = content(form) + find(form, "textarea").props.placeholder;
+assert(help.includes("邮箱收码 API") && help.includes("2FA") && !/到期|16[.:]30|时区|轮转/.test(help), "account import still suggests a time suffix or lacks input guidance");
 find(form, "textarea").props.onChange({target:{value:raw}});
 tree = render();
 findMatching(tree, node => node.type === "form" && node.props["aria-label"] === "账号资料导入").props.onSubmit({preventDefault() {}});
 assert(requests.length === 1 && requests[0].url === "/api/jobs/batch", "import triggered an authorization side effect");
 const body = JSON.parse(requests[0].options.body);
-assert(Object.keys(body).length === 2 && body.timeZone === "Asia/Shanghai" && body.text === raw, "import guessed expiry or changed raw source before backend parsing");
+assert(Object.keys(body).length === 1 && body.text === raw, "import sent display settings or changed raw source before backend parsing");
 `)
 }
 

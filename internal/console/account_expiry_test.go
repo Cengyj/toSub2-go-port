@@ -60,14 +60,22 @@ func TestAccountExpiryHTTPFailureAndCancellationLeavePreviousMetadata(t *testing
 func TestAccountExpiryHTTPPersistsEditsAndExplicitClearWithoutAuthorization(t *testing.T) {
 	s, m := newMonitorTestServer(t)
 	m.SetCredentialStore(credentials.NewMemoryStore())
-	response := frontendRequest(s, http.MethodPost, "/api/jobs/batch", map[string]any{"text": "expiry@example.test----synthetic-password----JBSWY3DPEHPK3PXP----2030-10-20 16:30", "timeZone": "Asia/Shanghai"}, "test")
+	response := frontendRequest(s, http.MethodPost, "/api/jobs/batch", map[string]any{"text": "expiry@example.test----synthetic-password----JBSWY3DPEHPK3PXP"}, "test")
 	if response.Code != http.StatusCreated || len(m.List()) != 1 {
-		t.Fatal("expiry import failed", response.Code)
+		t.Fatal("account import failed", response.Code)
 	}
 	job := m.List()[0]
 	path := "/api/jobs/" + job.ID + "/expiration"
+	if job.ManualExpiresAt != "" || job.Status != jobs.StatusImported || job.Attempts != 0 {
+		t.Fatal("import changed authorization or set an expiry")
+	}
+	response = frontendRequest(s, http.MethodPost, path, map[string]any{"expiresAt": "2030-10-20 16:30", "timeZone": "Asia/Shanghai", "account": expiryAccountFixture(job)}, "test")
+	if response.Code != http.StatusOK {
+		t.Fatal("post-import expiry edit failed", response.Code)
+	}
+	job, _ = m.Get(job.ID)
 	if job.ManualExpiresAt != "2030-10-20T08:30:00Z" || job.Status != jobs.StatusImported || job.Attempts != 0 {
-		t.Fatal("import changed authorization or lost expiry")
+		t.Fatal("post-import edit changed authorization or lost expiry")
 	}
 	for _, token := range []string{"", "invalid"} {
 		if w := frontendRequest(s, http.MethodPost, path, map[string]any{"expiresAt": "", "account": expiryAccountFixture(job)}, token); w.Code != http.StatusForbidden {

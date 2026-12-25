@@ -18,6 +18,44 @@ func ExpirationUnavailableReason(item Item) string {
 }
 
 func (r *Repository) SetManualExpiry(ctx context.Context, id string, revision, generation int64, value *time.Time) (Item, error) {
+	expires := ""
+	if value != nil {
+		var ok bool
+		expires, ok = subscriptionExpiry(value.UTC().Format(time.RFC3339Nano))
+		if !ok {
+			return Item{}, ErrInvalid
+		}
+	}
+	return r.editLocalDisplay(ctx, id, revision, generation, func(item *Item) {
+		item.ManualExpiresAt = expires
+	})
+}
+
+// SetRotation only edits the user's reminder. It never rotates a credential
+// or changes the account, subscription, or token expiry.
+func (r *Repository) SetRotation(ctx context.Context, id string, revision, generation int64, value *time.Time) (Item, error) {
+	rotationAt := ""
+	if value != nil {
+		var ok bool
+		rotationAt, ok = subscriptionExpiry(value.UTC().Format(time.RFC3339Nano))
+		if !ok {
+			return Item{}, ErrInvalid
+		}
+	}
+	return r.editLocalDisplay(ctx, id, revision, generation, func(item *Item) {
+		item.RotationAt = rotationAt
+	})
+}
+
+// SetPlanDegraded stores a manual label without reading the protected material
+// or changing the grant, probe results, operation history, or queue state.
+func (r *Repository) SetPlanDegraded(ctx context.Context, id string, revision, generation int64, degraded bool) (Item, error) {
+	return r.editLocalDisplay(ctx, id, revision, generation, func(item *Item) {
+		item.PlanDegraded = degraded
+	})
+}
+
+func (r *Repository) editLocalDisplay(ctx context.Context, id string, revision, generation int64, update func(*Item)) (Item, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -26,14 +64,6 @@ func (r *Repository) SetManualExpiry(ctx context.Context, id string, revision, g
 	}
 	if !validID(id) || revision < 1 || generation < 1 {
 		return Item{}, ErrInvalid
-	}
-	expires := ""
-	if value != nil {
-		var ok bool
-		expires, ok = subscriptionExpiry(value.UTC().Format(time.RFC3339Nano))
-		if !ok {
-			return Item{}, ErrInvalid
-		}
 	}
 	release, err := r.lock("item/" + id)
 	if err != nil {
@@ -47,6 +77,6 @@ func (r *Repository) SetManualExpiry(ctx context.Context, id string, revision, g
 	if rec.Item.Revision != revision || rec.Item.Generation != generation || ExpirationUnavailableReason(rec.Item) != "" {
 		return Item{}, ErrConflict
 	}
-	rec.Item.ManualExpiresAt = expires
+	update(&rec.Item)
 	return r.saveDisplayMetadata(ctx, rec)
 }

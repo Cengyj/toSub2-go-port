@@ -1,6 +1,6 @@
 # 性能附录：范围、数据和复现
 
-本页仅是 2026-12-22 双模式阶段的历史测量。无模式 v3 已部署至本地 4399，但本轮没有可比较的前后性能基准，不声明任何性能倍率。浏览目标的单次隔离采样见[新阶段汇总](evidence/pipeline-v3/testing-summary.json)，其中浏览器 CPU／JS 堆不是服务器 CPU 或常驻内存；不能将下列旧倍率归入 v3。[当前阶段状态](README.md#本阶段验证状态)及[部署记录](evidence/deployment/pipeline-v3-completion.json)。
+本页仅是 2026-12-22 双模式阶段的历史测量。无模式 v3 首发时已部署至本地 4399。该阶段没有可比较的前后性能基准，不声明任何性能倍率。浏览目标的单次隔离采样见[新阶段汇总](evidence/pipeline-v3/testing-summary.json)，其中浏览器 CPU／JS 堆不是服务器 CPU 或常驻内存；不能将下列旧倍率归入 v3。[v3 首发验证范围](README.md#历史验证范围)及[部署记录](evidence/deployment/pipeline-v3-completion.json)。
 
 交付重点按用户最新要求放在架构、功能和 UI。以下仅保留已经完成的测量与限制，不作为继续优化的目标。
 

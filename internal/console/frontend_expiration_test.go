@@ -144,4 +144,18 @@ for (const value of ["2026-02-30T08:30:00Z", "2026-07-18T08:00:00", "2026-03-08T
 }
 if (testZone === "UTC") assert(Browser.expirationInputValue("0099-01-01T00:00:00Z") === "0099-01-01T00:00", "editor lost four-digit year");
 `)
+	frontendPollingRun(t, frontendBrowserVM(t, "planLabels"), `
+// An elapsed hour can jump from 01:30 to 03:30 or repeat 01:30 in Los Angeles.
+for (const [start, end] of [
+  ["2026-03-08T01:30:08.123-08:00", "2026-03-08T10:30:08.123Z"],
+  ["2026-11-01T01:30:00-07:00", "2026-11-01T09:30:00.000Z"],
+  ["2026-12-31T23:30:00Z", "2027-01-01T00:30:00.000Z"],
+]) {
+  assert(Browser.rotationAfterHours("1", Date.parse(start)) === end, "elapsed hour changed across a clock boundary");
+}
+for (const invalid of ["", "-1", "0", "0.25", "Infinity", "NaN", "999999999999"]) {
+  assert(Browser.rotationAfterHours(invalid, Date.now()) === "", "invalid duration was accepted");
+}
+assert(Browser.rotationAfterHours(24, Date.parse("9999-12-31T18:00:00Z")) === "", "rotation exceeded the storage year range");
+`)
 }

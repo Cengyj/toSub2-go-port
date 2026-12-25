@@ -191,7 +191,8 @@ export function getInsightExpirationJob(job, snapshot) {
   if (job.subscriptionPlanStale !== true && Number.isFinite(planCheckedAt)
     && (!Number.isFinite(subscriptionObservedAt) || planCheckedAt >= subscriptionObservedAt)) return job;
   if (job.subscriptionPlanStale === true && !Number.isFinite(planCheckedAt)) {
-    const authorizationChangedAt = Date.parse(job.updatedAt);
+    // A later local label edit must not invalidate a verified subscription.
+    const authorizationChangedAt = Date.parse(job.queryUpdatedAt ?? job.updatedAt);
     if (!Number.isFinite(authorizationChangedAt) || !Number.isFinite(subscriptionObservedAt)
       || subscriptionObservedAt <= authorizationChangedAt) return job;
   }

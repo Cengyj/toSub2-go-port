@@ -139,6 +139,7 @@ func sanitizePublicJobSnapshot(out *Job, known []string, projectLog func(string)
 		out.AutoRepairSkippedReason = logging.RedactKnown(out.AutoRepairSkippedReason, known...)
 	}
 	out.AutoRepairQueuedRemotePlanTypes = normalizedRepairPlans(out.AutoRepairQueuedRemotePlanTypes)
+	out.RotationAt, _ = NormalizeExpiry(out.RotationAt)
 	out.ManualExpiresAt, _ = NormalizeExpiry(out.ManualExpiresAt)
 	out.SubscriptionExpiresAt, _ = NormalizeExpiry(out.SubscriptionExpiresAt)
 	if !subscriptionPlanSource(out.SubscriptionPlanSource) || out.SubscriptionPlanCheckedAt == nil || out.SubscriptionPlanCheckedAt.IsZero() {

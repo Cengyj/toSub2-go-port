@@ -71,6 +71,8 @@ type Item struct {
 	Workspace                 string          `json:"workspace"`
 	ClientID                  string          `json:"clientId"`
 	Plan                      string          `json:"plan"`
+	RotationAt                string          `json:"rotationAt"`
+	PlanDegraded              bool            `json:"planDegraded"`
 	ManualExpiresAt           string          `json:"manualExpiresAt"`
 	SubscriptionExpiresAt     string          `json:"subscriptionExpiresAt"`
 	SubscriptionPlanCheckedAt time.Time       `json:"subscriptionPlanCheckedAt,omitzero"`

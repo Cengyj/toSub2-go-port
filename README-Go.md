@@ -1,6 +1,6 @@
 # toSub2 Go
 
-[统一号池监控 v3](docs/unified-monitor/README.md)按 Sub2API 和 CPA 分别保存策略，只有已应用的目标参与自动巡检。切换服务不写入配置，显式保存时才迁移旧格式。控制台静态资源嵌入 Go 程序，发布时需要使用同一版生成资源重新编译。参见[桌面界面及发布验证](docs/unified-monitor/evidence/desktop-layout/README.md)和[v3 原始测试记录](docs/unified-monitor/evidence/pipeline-v3/testing-summary.json)。
+[统一号池监控 v3](docs/unified-monitor/README.md)按 Sub2API 和 CPA 分别保存策略，只有已应用的目标参与自动巡检。切换服务只修改页面草稿。只支持完整的 v3 文件，旧版策略不能运行、迁移或覆盖当前配置。控制台静态资源嵌入 Go 程序，发布时需要使用同一版生成资源重新编译。参见[桌面界面及发布验证](docs/unified-monitor/evidence/desktop-layout/README.md)和[v3 原始测试记录](docs/unified-monitor/evidence/pipeline-v3/testing-summary.json)。
 
 [登录后重置 2FA](docs/pure-go-runtime/totp-reset.md)：保留本次密钥与因子绑定；网站明确确认激活后直接保存，不额外查询验证器列表。激活结果不明才只读核对，不重发激活。
 
@@ -51,7 +51,7 @@ TOSUB2_LOCAL_REBUILD=1 ./scripts/local-legacy-macos.sh restart
 
 ```sh
 ./bin/tosub2 --email you@example.com --output-mode sub2api
-./bin/tosub2 --complete-oauth-grant private/oauth-grant.json
+./bin/tosub2 --complete-oauth-grant private/oauth-grant-job-0123456789abcdef0123.json
 ./bin/tosub2 --refresh-sub2api private/sub2api-import-oauth.json
 ./bin/tosub2 --email you@example.com --setup-totp
 ./bin/tosub2 --email you@example.com --add-password
@@ -59,7 +59,7 @@ TOSUB2_LOCAL_REBUILD=1 ./scripts/local-legacy-macos.sh restart
 
 默认仅输出 OAuth 授权文件，支持 `--output-mode sub2api`、`--sub2api-out`、`--complete-oauth-grant`、`--totp-result`、`--password-add-result`、`--workspace-id` 等参数；完整列表见 `--help`。登录 checkpoint、旧会话续接、session 和 WebOnly 导出入口已经移除。TOTP 和添加密码的私有结果默认保存到 `tmp/chatgpt-totp-setup.json`、`tmp/chatgpt-password-add-result.json`。
 
-密码、TOTP、新密码和邮箱 API 可通过 `CHATGPT_LOGIN_PASSWORD`、`CHATGPT_TOTP_SECRET`、`CHATGPT_NEW_PASSWORD`、`CHATGPT_MAIL_API_URL` 提供。手动验证码和手机号从标准输入读取，输入 `q` 取消。密码保留首尾空白；验证码和手机号去除首尾空白。输入接受后任务转为 working，重复提交返回 409。自动邮箱轮询期间网页允许人工覆盖，CLI 仅在明确人工提示时读取输入。
+密码、TOTP、新密码和邮箱 API 可通过 `CHATGPT_LOGIN_PASSWORD`、`CHATGPT_TOTP_SECRET`、`CHATGPT_NEW_PASSWORD`、`CHATGPT_MAIL_API_URL` 提供。手动验证码和手机号从标准输入读取，输入 `q` 取消。密码保留首尾空白；验证码和手机号去除首尾空白。输入接受后任务转为 working，重复提交返回 409。自动邮箱轮询期间网页允许人工覆盖，CLI 仅在明确人工提示时读取输入。输入只属于显示时的账号、操作和提示。读取期间提示已经变化时，CLI 会停止任务并丢弃这行输入。已结束的任务不能用补交输入重新启动。
 
 ## 批量导入、凭据与恢复
 
@@ -77,7 +77,9 @@ TOSUB2_LOCAL_REBUILD=1 ./scripts/local-legacy-macos.sh restart
 
 若验证页面来源不符、步骤互相矛盾或提交后仍停在邮箱验证页，任务会停止，不会自动重发或把该步骤记为通过。排查时只需提供操作时间、阶段和脱敏提示，勿发送密码、验证码或 2FA 密钥。
 
-可在末尾 2FA 后添加本地到期时间：`邮箱----密码----2FA----16.30`。`16.30` / `16:30` 表示浏览器时区的导入当天 16:30；`7-18 08:00` / `7-18 8:00` 表示同一时区导入当年的 7 月 18 日 08:00，也支持 `2026-12-31 16:30` 或带时区偏移的完整时间。已经过去的时间直接标记为已到期，不顺延到明天或明年。手动时间优先于已知套餐／订阅到期时间，不使用 Token 到期时间推算。重复导入未填写时间时保留原手动值，在账号信息中可编辑或清除并回退套餐时间。POST 收码格式、时区、未知值和恢复边界见 [账号到期时间](docs/pure-go-runtime/account-actions.md#账号到期时间)。这项本地提醒不会自动踢人、停用、删除或上传账号。
+账号文本可写为 `邮箱----密码----2FA`。导入不再接收到期时间或套餐标记。检测到旧格式的时间尾缀时会提示行号，整批不会写入。移除末尾时间字段后再导入。重复导入会保留已设置的轮转时间和降智标记。
+
+新账号从创建时起、新纯凭证从首次入库时起，默认在 5 小时后提醒轮转。已有记录保持原设置。点击套餐旁的“轮转”或“长效”，可按浏览器时区指定日期和时分，也可选“按小时”从保存时刻重新计时，默认选中 5 小时。切回长效只清除轮转提醒。右侧到期时间始终独立，已有的手动到期时间不会转成轮转提醒。点击胶囊中的星芒可在实心双星（不降智）与带向下箭头的橙色星芒（降智）之间切换。这些本地标记不触发探针、登录、上传或自动停用。详见[轮转提醒与导入说明](docs/pure-go-runtime/account-actions.md#轮转提醒)。
 
 账号行直接提供重登授权、重置 2FA、删除、上传和日志按钮，“更多”中可查看账号资料卡、下载授权等；批量操作位于顶部工具栏。重登授权可选择成功后自动上传 Sub2API。账号资料卡展示当前保存的邮箱、密码、2FA 和收码配置，敏感字段默认隐藏。
 
@@ -103,7 +105,7 @@ Cookie 仅保留于当次操作的内存 CookieJar；取消、结束或退出后
 
 当次 Go 认证保留代理、TLS profile、UA、设备和 OAuth state/PKCE/client/redirect 绑定。等待密码、邮箱验证码、TOTP 和兑换回调码都在当前内存流程中完成；进程重启后必须发起新登录，不加载已保存的 callback code 或登录阶段。
 
-OAuth code 换取 token 后先保存不含 Cookie、回调码及 PKCE 的纯 token 结果，再写最终导出。新任务操作使用独立的 `oauth-grant-<结果标识>.json`，旧结果不会被新登录覆盖或误认为新登录成功；历史 `oauth-grant.json` 与明确指定的 CLI 结果仍支持本地完成。输出失败使用 `--complete-oauth-grant <结果文件>` 只做本地保存，不再次消费 code。refresh token 轮换成功后先写目标旁的 `.<文件名>.refresh-grant-recovery.json`；重复命令验证源和目标身份后保存已经取得的结果，不重复 grant。多账号 JSON 只刷新首项，保留其他账号、业务字段与大整数。`REFRESH_GRANT_UNSAVED` 表示连结果文件也无法保存，此时不能保证补保存，程序不会自动重复 grant。
+OAuth code 换取 token 后先保存不含 Cookie、回调码及 PKCE 的纯 token 结果，再写最终导出。控制台只会恢复与任务结果标识匹配的 `oauth-grant-<结果标识>.json`。固定名文件不会触发自动建号、恢复或重试，清理时仍会核实文件归属。CLI 可显式指定当前格式的结果文件。输出失败使用 `--complete-oauth-grant <结果文件>` 只做本地保存，不再次消费 code。refresh token 轮换成功后先写目标旁的 `.<文件名>.refresh-grant-recovery.json`；重复命令验证源和目标身份后保存已经取得的结果，不重复 grant。多账号 JSON 只刷新首项，保留其他账号、业务字段与大整数。`REFRESH_GRANT_UNSAVED` 表示连结果文件也无法保存，此时不能保证补保存，程序不会自动重复 grant。
 
 ## 配置和网络
 
@@ -130,10 +132,11 @@ Sub2API 在目标的「系统设置 → 安全」创建管理密钥，然后在�
 ### 保存服务配置后怎样核实
 
 - 显示“尚未结案”且明确拒绝了提交时，保留草稿，等在途工作结束再手动保存。若提示版本变化，先读取服务端版本，再决定采用哪一份。写入超时、结果未知或回执矛盾时，请先点“核对保存结果”或分项中的读取按钮。核对前不要重复提交。
-- 在 Sub2API 编辑器中更换目标地址后，原密钥会暂时隐藏。请明确填写该目标的管理密钥后再读取选项或保存。尚未重填时改回原地址，可继续使用原密钥。显式保存会移除已由新字段替代的旧密钥别名。
+- 在 Sub2API 编辑器中更换目标地址后，原密钥会暂时隐藏。请明确填写该目标的管理密钥后再读取选项或保存。尚未重填时改回原地址，可继续使用原密钥。保存时只能使用 `adminApiKey` 和 `groupIds`。重登开关和排除套餐在号池监控单独保存。
 - Sub2API 已保存但尚未生效时，核实版本后点“应用已保存配置”。它只应用已保存的版本。若已有其他页面改过连接，请重新读取。配置已保存或已应用都不能证明远端当前可用。
 - CPA 保持原地址时可留空密钥。换地址需要填写新密钥。要断开请清空整个地址，单独输入斜线会被拒绝。读取当前配置只能核对公开参数及有无密钥。仅本次运行的配置重启后需要重设。
-- 浏览器偏好和服务端配置分开保存。迁移后只清除已核实且仍与迁移时相同的本地副本。若另一页面又改了副本，请先核对再处理。
+- 浏览器只保留界面偏好。接码、邮件、代理及上传连接从服务端读取，不读取或迁移旧浏览器配置。遇到未配置提示，请在服务配置中明确保存。
+- 自定义号码池重启后只恢复已用位置，旧订单不会恢复轮询。旧格式、损坏或无法读取的记录会阻止使用对应号码池。不要删除进度文件来解除提示，否则可能再次使用已分配的号码。
 - 维护时可继续输入和取消已受理任务。“排空待核实”表示暂时无法检查本机工作占用，请检查数据目录与权限后重新读取。计数全为零也应等到显示“当前工作已排空”，再正常停服、备份或升级。
 
 ## 测试与边界

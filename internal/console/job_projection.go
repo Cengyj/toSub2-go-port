@@ -50,7 +50,7 @@ func (s *Server) publicAccount(snapshot jobs.AccountSnapshot, presentation accou
 		"autoRepairEligible": autoRepairEligible, "autoRepairEligibilityReason": autoRepairReason,
 		"queuePosition": position, "completedAt": j.FinishedAt, "restartRequired": j.Status == "reauth_required",
 		"id": a.ID, "accountVersion": a.AccountVersion, "accountRecordVersion": j.AccountRecordVersion(),
-		"email": a.Email, "status": a.Status, "prompt": prompt, "createdAt": a.CreatedAt, "updatedAt": j.UpdatedAt,
+		"email": a.Email, "status": a.Status, "prompt": prompt, "createdAt": a.CreatedAt, "updatedAt": j.UpdatedAt, "queryUpdatedAt": j.QueryUpdatedAt(),
 		"lastOperationAt": a.LastOperationAt, "lastOperationType": publicOperationType(j),
 		"canDownload": a.CanDownload, "planType": j.PlanType, "loginMode": a.LoginMode, "hasTotpKey": j.HasTOTPKey,
 		"autoEmailOtp": autoEmailOTP, "mailStatus": j.MailStatus, "mailApiError": j.MailAPIError,
@@ -68,6 +68,7 @@ func (s *Server) publicAccount(snapshot jobs.AccountSnapshot, presentation accou
 		"autoRepairSyncPaused": j.AutoRepairSyncPaused, "recoveryPaused": j.RecoveryPaused,
 		"autoRepairQueuedPlanType": j.AutoRepairQueuedPlanType, "autoRepairQueuedRemotePlanTypes": j.AutoRepairQueuedRemotePlanTypes,
 		"operationError": firstNonEmpty(j.OperationError, j.Error), "credentialWarning": j.LastError,
+		"planDegraded": j.PlanDegraded, "rotationAt": j.RotationAt,
 		"manualExpiresAt": j.ManualExpiresAt, "subscriptionExpiresAt": j.SubscriptionExpiresAt,
 	}
 	if version := j.RestartVersion(); version != "" {

@@ -151,7 +151,7 @@ func TestAccountSelectionCompactPreservesDefaultContractAndCompleteRows(t *testi
 		if _, merged := row["lastError"]; merged {
 			t.Fatal("full row exposed a combined operation and credential error")
 		}
-		for _, field := range []string{"prompt", "updatedAt", "operationError", "credentialWarning", "queuePosition", "accountRequestObservations", "canRefreshSubscription", "totpCompletionHint"} {
+		for _, field := range []string{"prompt", "updatedAt", "operationError", "credentialWarning", "queuePosition", "accountRequestObservations", "canRefreshSubscription", "totpCompletionHint", "queryUpdatedAt", "rotationAt", "planDegraded"} {
 			if _, present := row[field]; !present {
 				t.Fatalf("full row lost existing field %s", field)
 			}

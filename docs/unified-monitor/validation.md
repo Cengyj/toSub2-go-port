@@ -1,6 +1,6 @@
 # 功能验收与复测
 
-本页保留 2026-12-22 双模式统一入口及历史入口整合阶段的实际验证。无模式 v3 已完成实现、验证并部署至本地 4399；新结果为 38 包、10,661 个叶测试通过、76 项条件跳过，71 个真实 Chrome 场景全部通过。准确覆盖、失败修复和跳过条件见[新阶段汇总](evidence/pipeline-v3/testing-summary.json)及[主文档](README.md#本阶段验证状态)，部署事实见[部署完成记录](evidence/deployment/pipeline-v3-completion.json)，新旧日志范围见[证据索引](evidence/README.md)。以下计数和历史阶段部署事实保持原样，不与 v3 相加。
+本页保留 2026-12-22 双模式统一入口及历史入口整合阶段的实际验证。首次发布的无模式 v3 当时已部署至本地 4399，历史结果为 38 包、10,661 个叶测试通过、76 项条件跳过，71 个真实 Chrome 场景全部通过。准确覆盖、失败修复和跳过条件见[新阶段汇总](evidence/pipeline-v3/testing-summary.json)及[主文档](README.md#历史验证范围)，部署事实见[部署完成记录](evidence/deployment/pipeline-v3-completion.json)，新旧日志范围见[证据索引](evidence/README.md)。以下计数和历史阶段部署事实保持原样，不与 v3 相加。
 
 全部业务验证使用临时数据根、合成凭证、模拟 Sub2API/CPA、内存保护密钥和回环 HTTP。浏览器使用临时 Chrome profile，实际运行生产 React；核心端到端还经过生产 Go API、持久化及调度器。未调用真实账号或生产服务。
 

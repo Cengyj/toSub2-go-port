@@ -37,6 +37,8 @@ import { useCPASettings } from "./hooks/cpaSettings.js";
 import { usePoolMonitor } from "./hooks/poolMonitor.js";
 import { useAccountPolling } from "./hooks/serverState.js";
 import { useAccountInsights } from "./hooks/accountInsights.js";
+import { usePlanLabels } from "./hooks/planLabels.js";
+import { RotationDialog } from "./components/plan-labels.jsx";
 import { useAccountSubscription } from "./hooks/accountSubscription.js";
 import { subscriptionResponseIsCurrent } from "./lib/accountSubscription.js";
 import { useAccountQuality } from "./hooks/accountQuality.js";
@@ -414,6 +416,12 @@ export function App() {
   const pageAllSelected = checkableCount > 0 && pageAccounts.every(job => selectedJobIds.has(job.id)) && inventory.checkable.every(item => inventory.selected.has(item.id));
   const pageExceedsSlots = !pageAllSelected && inventory.checkable.filter(item => !inventory.selected.has(item.id)).length > inventory.slots;
   const directoryBusy = inventoryGuard.busy || accountCommandBusy || Boolean(batchScopeAction);
+  const planLabels = usePlanLabels({token, active:accountsActive, subjects:subjectIndex, refresh:refreshAccounts,
+    blocked:subject => {
+      if (directoryBusy || commands.isBusy() || inventory.isBusy() || subscriptions.states[subject.id]?.busy) return "请等待当前操作完成。";
+      return isCredentialSubject(subject) ? inventory.pendingReason(subject.recordId) : "";
+    },
+  });
   const pageSelectionDisabled = !refreshAccounts.verified || directoryBusy || !checkableCount || pageExceedsSlots;
   const selectionPage = useRef(null);
   selectionPage.current = {page, accounts:pageAccounts, credentials:inventory.checkable, disabled:pageSelectionDisabled};
@@ -860,7 +868,7 @@ export function App() {
                     qualityAvailable={features.accountQuality === true} forceReloginAvailable={Boolean(features.forceRelogin)} totpResetAvailable={Boolean(features.totpReset)} totpSetupAvailable={Boolean(features.totpSetup)} passwordAddAvailable={Boolean(features.passwordAdd)} uploadAvailable={anyUploadAvailable} timeZone={credentialList.timeZone} pendingReason={inventory.pendingReason(item.id)}
                     onUpload={event => inventory.openUpload(event,[inventorySelectionItem(item)])} onRemove={event => inventory.openRemoval(event,[inventorySelectionItem(item)])}
                     onDetails={event => inventory.openItem(event,item.id)}
-                    subject={subject} insightSnapshot={insightSnapshotForJob(subject, insights.snapshots[subject.id])}
+                    subject={subject} planLabels={planLabels.forRow(subject)} insightSnapshot={insightSnapshotForJob(subject, insights.snapshots[subject.id])}
                     onViewInsights={() => viewDetails(subject, setInsightJob)} onRefreshInsights={() => refreshInsights([subject.id])}
                     insightEnabled={querySettingsReady}
                     insightBusy={insights.actionBusy || insights.refreshPending}
@@ -874,6 +882,7 @@ export function App() {
                 return <React.Fragment key={JSON.stringify([row.id, job.createdAt, job.email])}>
                   <JobRow
                     job={job}
+                    planLabels={planLabels.forRow(job)}
                     token={token}
                     stateVerified={refreshAccounts.verified}
                     isStateVerified={() => accountRowCurrent(job)}
@@ -939,6 +948,7 @@ export function App() {
         )}
         </div>
       </section>
+      {planLabels.rotation && <RotationDialog {...planLabels.rotation} />}
       {accountsActive && directoryAvailable && inventory.dialogs}
       {accountsActive && batchScopeAction && <DialogFrame onClose={closeBatchScope}>
         <section className="batch-dialog" role="dialog" aria-modal="true" aria-labelledby="batch-scope-title">
@@ -1036,14 +1046,12 @@ export function App() {
                 {directoryAvailable && <option value="credential-json">凭证 JSON 文件</option>}
               </select>
             </label>
-            <form onSubmit={createBatch} hidden={credentialImportActive} aria-label="账号资料导入">
+            <form className="account-import-form" onSubmit={createBatch} hidden={credentialImportActive} aria-label="账号资料导入">
             <label className="batch-label" htmlFor="batch-input">
-              {batchFormat === "mail-post" ? "每行填写邮箱和请求体，可附带密码" : "每行一个账号，可填写邮箱、密码、2FA 和到期时间"}
+              {batchFormat === "mail-post" ? "每行填写邮箱和请求体，可附带密码" : "每行一个账号，可填写邮箱、密码和 2FA 密钥"}
             </label>
-            <p className="batch-expiration-help" id="batch-expiration-help">
-              <span><code>16.30</code> 或 <code>16:30</code> 表示导入当天 16:30；<code>7-18 08:00</code> 或 <code>7-18 8:00</code> 表示导入当年 7 月 18 日 08:00。已过则显示已到期，不顺延到明天或明年。也支持 <code>2026-12-31 16:30</code> 等完整日期时间。</span>
-              <span>按当前浏览器时区{browserTimeZone() ? ` ${browserTimeZone()}` : "（暂未识别）"}解析。手动时间优先；未填时使用真实套餐到期时间，未知则如实显示。</span>
-              <span>支持邮箱收码 API 和编码请求体，可在末尾的 2FA 后追加到期时间。重复导入未填到期时间时保留原手动值，清除请在账号信息中操作。</span>
+            <p className="batch-format-help" id="batch-format-help">
+              用 <code>----</code> 分隔字段。{batchFormat === "mail-post" ? "支持原始或编码后的 POST 请求体。" : "支持邮箱收码 API 和编码请求体。只填邮箱可沿用已保存的资料。"}
             </p>
             <textarea
               id="batch-input"
@@ -1051,8 +1059,8 @@ export function App() {
               onChange={(event) => setBatchText(event.target.value)}
               placeholder={batchFormat === "mail-post"
                 ? "a@example.com----eyJtYWlsYm94X2lkIjoiaWQtYSJ9\nb@example.com----账号密码----mailbox_id%3Did-b"
-                : "name@example.com----账号密码----BASE32二步验证密钥----16.30\nname2@example.com----账号密码----BASE32二步验证密钥----2026-12-31 16:30\nname3@example.com----https://mail.example/messages/name3----账号密码----BASE32二步验证密钥----2026-12-31T16:30"}
-              aria-describedby="batch-expiration-help"
+                : "name@example.com\nname2@example.com----账号密码----BASE32二步验证密钥\nname3@example.com----https://mail.example/inbox----账号密码----2FA密钥"}
+              aria-describedby="batch-format-help"
               spellCheck="false"
               autoFocus
             />

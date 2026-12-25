@@ -292,6 +292,9 @@ assert(Browser.getInsightExpirationJob(job,newer).manualExpiresAt===job.manualEx
 var replaced={...job,subscriptionPlanCheckedAt:"",subscriptionPlanSource:"",subscriptionPlanStale:true,updatedAt:"2026-11-06T01:02:03Z"};
 assert(Browser.getInsightExpirationJob(replaced,snapshot)===replaced,"old same-method snapshot revived expiry after grant replacement");
 assert(Browser.getInsightExpirationJob(replaced,newer).subscriptionExpiresAt===snapshot.subscription.expiresAt,"grant replacement fence rejected a newer trusted observation");
+var labeled={...replaced,manualExpiresAt:"",rotationAt:"2026-11-15T12:00:00Z",planDegraded:true,queryUpdatedAt:replaced.updatedAt,updatedAt:"2026-11-08T00:00:00Z"};
+assert(Browser.getInsightExpirationJob(labeled,newer).subscriptionExpiresAt===snapshot.subscription.expiresAt,"display-only label edit hid a newer verified expiration");
+assert(Browser.getInsightExpirationJob(labeled,snapshot)===labeled,"display-only label edit revived an outdated expiration");
 `)
 }
 

@@ -590,8 +590,9 @@ tbody tr:last-child td { border-bottom: 0; }
 .account-expiration.is-expired .expiration-detail > span:last-child { color: var(--danger); }
 .account-expiration.is-soon .expiration-detail > span:last-child { color: var(--amber); }
 .expiration-unknown { color: var(--text-tertiary); }
-.batch-expiration-help { display: grid; gap: 5px; margin: 0 0 12px; color: var(--text-tertiary); font-size: 11px; line-height: 1.7; overflow-wrap: anywhere; }
-.batch-expiration-help code { color: var(--text-secondary); font: 10.5px/1.5 var(--mono); }
+.account-import-form { margin-top: 14px; }
+.batch-format-help { margin: 0 0 12px; color: var(--text-secondary); font-size: 11px; line-height: 1.7; overflow-wrap: anywhere; }
+.batch-format-help code { font: 11px var(--mono); }
 .row-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: nowrap; gap: 6px; }
 .row-actions > button { flex: 0 0 auto; }
 .row-actions .action-menu-trigger { min-height: 31px; padding: 6px 9px; font-size: 11px; }

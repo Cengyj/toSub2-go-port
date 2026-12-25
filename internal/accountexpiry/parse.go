@@ -30,8 +30,8 @@ func Location(zone string) (*time.Location, error) {
 	return loc, nil
 }
 
-// ParseManual resolves short wall-clock times and month/day dates against one
-// captured import date in the browser's timezone. Past times stay expired;
+// ParseManual resolves short wall-clock times and month/day dates against the
+// current date in the browser's timezone. Past times stay expired;
 // neither the day nor the year is rolled forward.
 func ParseManual(raw, zone string, now time.Time) (time.Time, error) {
 	value := strings.TrimSpace(raw)
@@ -80,7 +80,7 @@ func ParseManual(raw, zone string, now time.Time) (time.Time, error) {
 		for _, delta := range []time.Duration{-48 * time.Hour, 48 * time.Hour} {
 			_, adjacent := parsed.Add(delta).Zone()
 			if adjacent != offset && parsed.Add(time.Duration(offset-adjacent)*time.Second).In(loc).Format(layout) == value {
-				return time.Time{}, errors.New("到期时间处于夏令时重复时段，请填写带时区偏移的完整时间")
+				return time.Time{}, errors.New("到期时间处于夏令时重复时段，请另选时间或提供带时区偏移的完整时间")
 			}
 		}
 		return parsed.UTC(), nil
@@ -89,5 +89,5 @@ func ParseManual(raw, zone string, now time.Time) (time.Time, error) {
 }
 
 func invalidTime() error {
-	return errors.New("到期时间无效，请使用 16.30、16:30、7-18 8:00 或 2026-10-20 16:30；未写年份使用浏览器时区的导入当年，不顺延；也可填写带时区的完整时间")
+	return errors.New("到期时间无效，请选择有效的日期和时间，或填写带时区的完整时间")
 }

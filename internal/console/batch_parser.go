@@ -9,9 +9,6 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"time"
-
-	"tosub2-go-port/internal/accountexpiry"
 )
 
 type accountSplit struct{ segments, separators []string }
@@ -484,12 +481,9 @@ func postMailAccount(line string, explicit bool) (createRequest, error) {
 	return createRequest{Email: email, Input: in}, nil
 }
 
-// Keep one import date for the complete batch, including imports across midnight.
-func parseBatchEntriesAt(raw, operation string, common map[string]any, format string, zone string, now time.Time) ([]createRequest, error) {
-	if zone != "" {
-		if _, err := accountexpiry.Location(zone); err != nil {
-			return nil, err
-		}
+func parseBatchEntries(raw, operation string, common map[string]any, format string) ([]createRequest, error) {
+	if err := rejectImportedPlanMetadata(common); err != nil {
+		return nil, err
 	}
 	out := []createRequest{}
 	seen := map[string]int{}
@@ -506,9 +500,8 @@ func parseBatchEntriesAt(raw, operation string, common map[string]any, format st
 		var entry createRequest
 		var err error
 		postBody := format == "mail-post" || format != "account" && hasEncodedMailboxBody(line)
-		line, expiry, err := accountExpirySuffix(line, postBody, zone, now)
-		if err != nil {
-			return nil, fmt.Errorf("第%d行%s", index+1, err.Error())
+		if hasLegacyExpirySuffix(line, postBody) {
+			return nil, fmt.Errorf("请移除第%d行末尾的时间字段。导入后，在右侧编辑到期时间，在套餐旁设置轮转时间", index+1)
 		}
 		if postBody && !isEmail(strings.TrimSpace(line)) {
 			entry, err = postMailAccount(line, format == "mail-post")
@@ -530,9 +523,6 @@ func parseBatchEntriesAt(raw, operation string, common map[string]any, format st
 		for k, v := range entry.Input {
 			merged[k] = v
 		}
-		if expiry != "" {
-			merged["manualExpiresAt"] = expiry
-		}
 		entry.Input = merged
 		key := strings.ToLower(entry.Email)
 		if i, exists := seen[key]; exists {
@@ -550,31 +540,21 @@ func parseBatchEntriesAt(raw, operation string, common map[string]any, format st
 
 var expirySuffixShape = regexp.MustCompile(`^(?:[0-9]{1,2}[.:/-]|[0-9]{4}[-/])`)
 
-// The new field is explicitly appended after TOTP using ----. Preserve the
-// existing flexible credential grammar and never consume a two-field password
-// that happens to look like a time. POST mail imports still require their body.
-func accountExpirySuffix(line string, postBody bool, zone string, now time.Time) (string, string, error) {
+// Reject removed date fields before the flexible grammar can fold them into
+// a password or mail body. A two-field password and a four-field POST body
+// may legitimately look like a time.
+func hasLegacyExpirySuffix(line string, postBody bool) bool {
 	fields := strings.Split(line, "----")
-	if len(fields) < 4 || (postBody && len(fields) < 5) {
-		return line, "", nil
+	if len(fields) < 4 || postBody && len(fields) < 5 || !expirySuffixShape.MatchString(strings.TrimSpace(fields[len(fields)-1])) {
+		return false
 	}
-	last := strings.TrimSpace(fields[len(fields)-1])
-	prior := strings.TrimSpace(fields[len(fields)-2])
-	// Split consumes the first four hyphens, leaving a password's trailing
-	// hyphen on the factor. Only adjust the date check, never the original row.
-	if !postBody && len(fields) == 4 && isEmail(strings.TrimSpace(fields[0])) {
-		prior = strings.TrimPrefix(prior, "-")
+	// The original four-field account form also accepted an empty factor.
+	// Keep malformed factors in that position from becoming part of a password.
+	if len(fields) == 4 && isEmail(strings.TrimSpace(fields[0])) {
+		return true
 	}
-	emptyTOTP := len(fields) == 4 && prior == "" && isEmail(strings.TrimSpace(fields[0]))
-	if !postBody && len(fields) == 4 && isEmail(strings.TrimSpace(fields[0])) && expirySuffixShape.MatchString(last) && !isTOTPSecret(prior) && !emptyTOTP {
-		return "", "", fmt.Errorf("到期时间前的 2FA 密钥无效；无密钥时请保留空字段")
-	}
-	if (!isTOTPSecret(prior) && !emptyTOTP) || !expirySuffixShape.MatchString(last) {
-		return line, "", nil
-	}
-	expiry, err := accountexpiry.ParseManual(last, zone, now)
-	if err != nil {
-		return "", "", err
-	}
-	return strings.Join(fields[:len(fields)-1], "----"), expiry.Format(time.RFC3339Nano), nil
+	// A trailing password hyphen can touch the delimiter before the factor.
+	// Split leaves it on the factor when another field precedes the password.
+	factor := strings.TrimSpace(fields[len(fields)-2])
+	return isTOTPSecret(factor) || !postBody && isTOTPSecret(strings.TrimPrefix(factor, "-"))
 }

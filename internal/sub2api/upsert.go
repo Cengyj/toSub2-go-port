@@ -241,7 +241,7 @@ func (c *Client) upsertOAuthAccounts(ctx context.Context, payload any, key strin
 			return result, finishErr
 		}
 		if action == "updated" {
-			recovery, recoveryErr := c.recoverUpdatedAccount(ctx, strconv.FormatInt(id, 10))
+			recovery, recoveryErr := c.recoverUpdatedAccount(ctx, strconv.FormatInt(id, 10), local)
 			if recoveryErr != nil {
 				result["recovery_unconfirmed"] = float64(1)
 				result["ok"] = false

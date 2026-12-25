@@ -87,6 +87,8 @@ for(const [upload,operation,code,label,tone,summary] of [
  ["succeeded","succeeded","relogin_upload_succeeded","授权并同步成功","success","同步至 Sub2API"],
  ["failed","succeeded","relogin_upload_failed","授权成功 · 同步失败","warning","新授权文件可下载"],
  ["unknown","succeeded","relogin_upload_unknown","授权成功 · 同步待核实","warning","同步结果待核实"],
+ ["scheduling_failed","succeeded","relogin_upload_scheduling_failed","凭证已更新 · 调度开启失败","warning","Sub2API 已更新凭证，调度开启失败"],
+ ["recovery_unconfirmed","succeeded","relogin_upload_recovery_unconfirmed","凭证已更新 · 状态待核实","warning","Sub2API 已更新凭证，账号状态恢复待核实"],
  ["skipped","succeeded","relogin_upload_skipped","授权成功 · 同步未执行","warning","同步未执行"],
 ]){
  const tree=RepairUI.AccountOperationSummary({job:{...grant,operationStatus:operation,reloginUploadStatus:upload},onToggleLogs(){}}),button=operationClass(tree,"operation-status")[0];

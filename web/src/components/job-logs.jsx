@@ -9,7 +9,7 @@ import {
   LoaderCircle,
   RefreshCw,
 } from "lucide-react";
-import { jobOperation } from "../lib/jobPresentation.js";
+import { describeSub2UploadRecovery, jobOperation } from "../lib/jobPresentation.js";
 import { verificationScriptFailureMessage } from "../lib/authorizationFailure.js";
 import { useJobLogPages } from "../hooks/jobLogs.js";
 import { OPERATION_STAGES } from "../lib/operationStage.js";
@@ -183,6 +183,11 @@ function parseRecord(raw) {
   // A separate step may report an outcome while the operation continues or
   // keeps its saved authorization. On other stages status can be account state.
   const stepOutcome = WORKFLOW_STEP_STAGES.has(stage) ? eventStatus : "";
+  const suppliedMessage = textField(record?.message) || textField(record?.prompt) || textField(record?.msg);
+  // Keep a server-supplied Chinese explanation, with the original record
+  // available for long technical messages in other languages.
+  const humanMessage = suppliedMessage && /[\u3400-\u9fff]/.test(suppliedMessage);
+  const recovery = stage === "relogin_upload" && describeSub2UploadRecovery(stepOutcome, humanMessage ? suppliedMessage : "");
   const stamp = record?.time || record?.at || record?.timestamp;
   const date = stamp ? new Date(stamp) : null;
   const validDate = date && !Number.isNaN(date.getTime()) && !String(stamp).startsWith("0001-");
@@ -191,7 +196,7 @@ function parseRecord(raw) {
   if (["failed", "error"].includes(status)) kind = "error";
   else if (["canceled", "interrupted", "unknown"].includes(status)) kind = "warning";
   else if (stepOutcome === "failed" || ["failed", "totp_logout_failed", "totp_logout_save_failed"].includes(stage)) kind = "error";
-  else if (["unknown", "skipped", "not_attempted"].includes(stepOutcome) || stage === "mail_status" && ["error", "timeout"].includes(eventStatus)) kind = "warning";
+  else if (recovery || ["unknown", "skipped", "not_attempted"].includes(stepOutcome) || stage === "mail_status" && ["error", "timeout"].includes(eventStatus)) kind = "warning";
   else if (["error", "fatal"].includes(level)) kind = "error";
   else if (["warn", "warning"].includes(level) || WARNINGS.has(stage) || ["cancel", "canceled"].includes(stage)) kind = "warning";
   else if (WAITING.has(status)) kind = "waiting";
@@ -201,10 +206,6 @@ function parseRecord(raw) {
   if (diagnostic.requestObservation && kind === "success") kind = "info";
 
   const knownStage = own(STAGES, stage) ? STAGES[stage] : "";
-  const suppliedMessage = textField(record?.message) || textField(record?.prompt) || textField(record?.msg);
-  // Protocol prompts can contain long English technical details. Use a known
-  // Chinese stage summary while leaving the exact server record available.
-  const humanMessage = suppliedMessage && /[\u3400-\u9fff]/.test(suppliedMessage);
   const requestTimedOut = /context deadline exceeded|(?:request|proxy connection) timed out/i.test(suppliedMessage);
   let message = humanMessage ? suppliedMessage : knownStage || suppliedMessage || raw;
   if (stage === "totp_reset_complete" && !record?.reset_diagnostic && kind === "success") {
@@ -244,6 +245,7 @@ function parseRecord(raw) {
     if (stepOutcome === "unknown") message = `${step}结果待核实`;
     if (["skipped", "not_attempted"].includes(stepOutcome)) message = `${step}未执行`;
   }
+  if (recovery) message = humanMessage ? recovery.notice : recovery.summary + "。" + recovery.notice;
   if (diagnostic.message) message = diagnostic.message;
   return {
     raw,

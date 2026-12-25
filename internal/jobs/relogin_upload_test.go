@@ -59,7 +59,7 @@ func TestReloginUploadRequiresFreshAuthorizationAndErasesPrivateConfig(t *testin
 }
 
 func TestReloginUploadRestartNeverReplaysQueuedOrUncertainSync(t *testing.T) {
-	for _, step := range []string{"queued", "authorized", "upload", "recovery"} {
+	for _, step := range []string{"queued", "authorized", "upload", "recovery", "scheduling"} {
 		t.Run(step, func(t *testing.T) {
 			m, vault, job, _ := resetManagerFixture(t)
 			job = queueReloginUploadFixture(t, m, job)
@@ -74,13 +74,18 @@ func TestReloginUploadRestartNeverReplaysQueuedOrUncertainSync(t *testing.T) {
 				m.Emit(JobEvent{JobID: job.ID, Stage: "authorization", Status: StatusRunning})
 				m.UpdateResult(job.ID, true, "new authorization saved")
 			}
-			if step == "upload" || step == "recovery" {
+			if step == "upload" || step == "recovery" || step == "scheduling" {
 				if err := m.StartReloginUpload(t.Context(), job.ID); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if step == "recovery" {
 				if err := m.FinishReloginUpload(job.ID, unconfirmedRecoveryFixture{}, true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if step == "scheduling" {
+				if err := m.FinishReloginUpload(job.ID, refusedSchedulingFixture{}, false); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -93,6 +98,11 @@ func TestReloginUploadRestartNeverReplaysQueuedOrUncertainSync(t *testing.T) {
 			want := "skipped"
 			if step == "upload" {
 				want = "unknown"
+			} else if step == "scheduling" {
+				want = "scheduling_failed"
+				if !strings.Contains(state.Prompt, "已更新凭证") || !strings.Contains(state.ReloginUploadError, "调度开启失败") {
+					t.Fatal("restart discarded the confirmed credential write and scheduling failure")
+				}
 			} else if step == "recovery" {
 				want = "recovery_unconfirmed"
 				if !strings.Contains(state.Prompt, "已更新凭证") || !strings.Contains(state.ReloginUploadError, "状态恢复待核实") {
@@ -118,6 +128,11 @@ func (unconfirmedRecoveryFixture) Error() string {
 	return "远端凭证已更新，账号状态恢复待核实"
 }
 func (unconfirmedRecoveryFixture) UploadRecoveryUnconfirmed() bool { return true }
+
+type refusedSchedulingFixture struct{}
+
+func (refusedSchedulingFixture) Error() string                { return "凭证已更新，调度开启失败" }
+func (refusedSchedulingFixture) UploadSchedulingFailed() bool { return true }
 
 func TestQueuedReloginUploadCancellationDoesNotResumeAfterRestart(t *testing.T) {
 	m, vault, job, _ := resetManagerFixture(t)

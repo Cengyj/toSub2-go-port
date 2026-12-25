@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"os"
 
+	"tosub2-go-port/internal/accountplan"
 	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/protocol"
 	"tosub2-go-port/internal/resetlog"
@@ -69,6 +70,8 @@ type Job struct {
 	LastError                  string                      `json:"lastError,omitempty"`
 	ResultSaved                bool                        `json:"resultSaved,omitempty"`
 	PlanType                   string                      `json:"planType,omitempty"`
+	RotationAt                 string                      `json:"rotationAt"`
+	PlanDegraded               bool                        `json:"planDegraded"`
 	ManualExpiresAt            string                      `json:"manualExpiresAt,omitempty"`
 	SubscriptionExpiresAt      string                      `json:"subscriptionExpiresAt,omitempty"`
 	SubscriptionPlanCheckedAt  *time.Time                  `json:"subscriptionPlanCheckedAt,omitempty"`
@@ -319,6 +322,9 @@ func (m *Manager) submitLocked(spec Spec) (result *Job, err error) {
 	now := time.Now().UTC()
 	job := &Job{ID: id, Email: spec.Email, Operation: spec.Operation, Status: StatusQueued, QueuedAt: now, CreatedAt: now, UpdatedAt: now, LastOperationAt: now, Input: cloneMap(spec.Input), LoginMode: "email_otp"}
 	job.AuthorizationMethod = method
+	// Set the default once. An empty reminder on an existing record is an
+	// intentional long-term choice, including after reimport or restart.
+	job.RotationAt = accountplan.DefaultRotationAt(job.CreatedAt)
 	job.ManualExpiresAt = manualExpiry
 	delete(job.Input, "manualExpiresAt")
 	beginOperationState(job)

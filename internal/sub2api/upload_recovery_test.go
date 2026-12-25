@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -197,5 +198,192 @@ func TestUpdatedUploadCountsSwitchesSeparatelyFromClearedErrors(t *testing.T) {
 		if result[key] != count {
 			t.Fatalf("incorrect %s count: %v", key, result[key])
 		}
+	}
+}
+
+func TestReloginUploadRestoresSchedulingForConfirmed401Only(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		reads, clears, switches int32
+		stage                   string
+	}{
+		{"ordinary-upload", 1, 1, 0, ""},
+		{"created", 0, 0, 0, ""},
+		{"active-paused", 1, 0, 0, ""},
+		{"disabled", 1, 0, 0, ""},
+		{"expired", 1, 0, 0, ""},
+		{"temporary-401", 1, 1, 0, ""},
+		{"unrelated-error", 1, 1, 0, ""},
+		{"management-401", 1, 0, 0, "lookup"},
+		{"wrong-account", 1, 0, 0, "identity"},
+		{"wrong-workspace", 1, 0, 0, "identity"},
+		{"clear-refused", 1, 1, 0, "clear"},
+		{"still-error", 2, 1, 0, "still_error"},
+		{"residual-error", 2, 1, 0, "verify"},
+		{"new-cooldown", 2, 1, 0, "verify"},
+		{"disabled-after-clear", 2, 1, 0, "verify"},
+		{"wrong-id", 2, 1, 0, "verify"},
+		{"moved-group", 2, 1, 0, "verify"},
+		{"partial-identity-changed", 2, 1, 0, "verify"},
+		{"identity-disappeared", 2, 1, 0, "verify"},
+		{"account-replaced", 2, 1, 0, "verify"},
+		{"missing-switch", 2, 1, 0, "schedule_verify"},
+		{"malformed-switch", 2, 1, 0, "schedule_verify"},
+		{"already-on", 2, 1, 0, ""},
+		{"ownership-changed", 2, 1, 0, "schedule_blocked"},
+		{"canceled", 2, 1, 0, "schedule_blocked"},
+		{"off", 3, 1, 1, ""},
+		{"optional-fields-omitted", 3, 1, 1, ""},
+		{"lost-clear", 3, 1, 1, ""},
+		{"lost-switch-on", 3, 1, 1, ""},
+		{"lost-switch-off", 3, 1, 1, "schedule_off"},
+		{"new-error", 3, 1, 1, "schedule_verify"},
+		{"changed-grant", 3, 1, 1, "schedule_verify"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const path = "/api/v1/admin/accounts/7"
+			var imports, reads, clears, switches, guards atomic.Int32
+			cooldown := func(row map[string]any) {
+				row["temp_unschedulable_reason"] = "OAuth 401: expired"
+				row["temp_unschedulable_until"] = time.Now().Add(time.Hour).Format(time.RFC3339)
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				row := repairFixture(7)
+				switch r.Method + " " + r.URL.Path {
+				case "POST /" + scopedImportPath:
+					imports.Add(1)
+					action := "updated"
+					if tc.name == "created" {
+						action = "created"
+					}
+					writeUploadFixture(t, w, scopedResult(action, 7, ""))
+					return
+				case "GET " + path:
+					n := reads.Add(1)
+					if tc.name == "optional-fields-omitted" {
+						row["email"] = ""
+						row["credentials"].(map[string]any)["id_token"] = "previous-optional-field"
+					}
+					if tc.name == "partial-identity-changed" {
+						delete(row, "updated_at")
+					}
+					if n == 1 {
+						switch tc.name {
+						case "active-paused":
+							row["status"], row["error_message"] = "active", ""
+						case "disabled", "expired":
+							row["status"] = tc.name
+						case "temporary-401":
+							row["status"], row["error_message"] = "active", ""
+							cooldown(row)
+						case "unrelated-error":
+							row["error_message"] = "Access forbidden (403): upstream mentions 401"
+						case "management-401":
+							http.Error(w, "private-detail", http.StatusUnauthorized)
+							return
+						case "wrong-account":
+							row["credentials"].(map[string]any)["email"] = "other@example.invalid"
+						case "wrong-workspace":
+							row["credentials"].(map[string]any)["chatgpt_account_id"] = "other"
+						}
+					} else {
+						row["status"], row["error_message"] = "active", ""
+						row["schedulable"] = tc.name == "already-on" || n == 3 && tc.name != "lost-switch-off"
+						switch tc.name {
+						case "still-error":
+							row["status"] = "error"
+						case "residual-error":
+							row["error_message"] = "private-detail"
+						case "new-cooldown":
+							cooldown(row)
+						case "disabled-after-clear":
+							row["status"] = "inactive"
+						case "wrong-id":
+							row["id"] = 8
+						case "moved-group":
+							row["group_ids"] = []int{5}
+						case "partial-identity-changed":
+							row["credentials"].(map[string]any)["chatgpt_user_id"] = "other"
+						case "identity-disappeared":
+							delete(row, "credentials")
+						case "account-replaced":
+							row["created_at"] = "2026-11-01T01:00:00Z"
+						case "missing-switch":
+							delete(row, "schedulable")
+						case "malformed-switch":
+							row["schedulable"] = "false"
+						case "new-error":
+							if n == 3 {
+								row["error_message"] = "private-detail"
+							}
+						case "changed-grant":
+							if n == 3 {
+								row["credentials"].(map[string]any)["access_token"] = "other"
+							}
+						}
+					}
+				case "POST " + path + "/clear-error":
+					clears.Add(1)
+					if tc.name == "clear-refused" {
+						http.Error(w, "private-detail", http.StatusForbidden)
+						return
+					}
+					if tc.name == "lost-clear" {
+						http.Error(w, "private-detail", http.StatusBadGateway)
+						return
+					}
+					// This receipt alone must never trigger a scheduling write.
+					row["status"], row["error_message"] = "active", ""
+				case "POST " + path + "/schedulable":
+					if switches.Add(1) != 1 || guards.Load() != 1 || reads.Load() != 2 || clears.Load() != 1 {
+						t.Error("scheduling write was replayed or missed a guard")
+					}
+					if strings.HasPrefix(tc.name, "lost-switch-") {
+						http.Error(w, "private-detail", http.StatusBadGateway)
+						return
+					}
+					w.WriteHeader(http.StatusNoContent)
+					return
+				default:
+					t.Error("unexpected endpoint")
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				writeUploadFixture(t, w, map[string]any{"code": 0, "data": row})
+			}))
+			defer server.Close()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			cfg := Config{BaseURL: server.URL, APIKey: testScopedKey}
+			if tc.name != "ordinary-upload" {
+				cfg.BeforeReloginSchedule = func(_ context.Context, id string) error {
+					if guards.Add(1) != 1 || id != "7" || imports.Load() != 1 || reads.Load() != 2 {
+						t.Error("incorrect relogin scheduling guard")
+					}
+					if tc.name == "ownership-changed" {
+						return errors.New("private-detail")
+					}
+					if tc.name == "canceled" {
+						cancel()
+					}
+					return nil
+				}
+			}
+			local := repairLocal()
+			if tc.name == "optional-fields-omitted" {
+				local["credentials"].(map[string]any)["id_token"] = ""
+			}
+			raw, err := New(cfg).Upload(ctx, uploadFixturePayload(local))
+			var recovery *UploadRecoveryError
+			if imports.Load() != 1 || reads.Load() != tc.reads || clears.Load() != tc.clears || switches.Load() != tc.switches ||
+				(err == nil) != (tc.stage == "") || err != nil && (!errors.As(err, &recovery) || recovery.stage != tc.stage) {
+				t.Fatalf("imports=%d reads=%d clears=%d switches=%d err=%v", imports.Load(), reads.Load(), clears.Load(), switches.Load(), err)
+			}
+			result := PublicUploadResult(raw)
+			if IsMutationOutcomeUnknown(err) || strings.Contains(SafeError(err), "private-detail") ||
+				(result["success"] == float64(1)) != (err == nil) || (result["scheduling_on"] == float64(1)) != (err == nil && tc.reads >= 2) {
+				t.Fatal("credential and scheduling receipts were conflated or private details escaped")
+			}
+		})
 	}
 }

@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -91,9 +92,32 @@ func TestUploadApplicationRetainsMutationEvidence(t *testing.T) {
 }
 
 func TestReloginUploadRecordsSub2APIRecoveryOutcome(t *testing.T) {
-	for _, scenario := range []string{"restored", "cleared-but-off", "switch-omitted", "recovery-permission-denied"} {
-		t.Run(scenario, func(t *testing.T) {
-			var imports, clears atomic.Int32
+	for _, tc := range []struct {
+		name           string
+		permanent401   bool
+		wantStatus     string
+		wantSwitchText string
+	}{
+		{"restored", false, "succeeded", "调度开关处于开启状态"},
+		{"cleared-but-off", false, "succeeded", "调度开关处于关闭状态"},
+		{"switch-omitted", false, "succeeded", "调度开关状态未核实"},
+		{"recovery-permission-denied", false, "recovery_unconfirmed", ""},
+		{"401-restored", true, "succeeded", "调度开关处于开启状态"},
+		{"401-schedule-refused", true, "scheduling_failed", ""},
+		{"401-schedule-still-off", true, "recovery_unconfirmed", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var imports, clears, switches atomic.Int32
+			var sawError, readAfterSwitch atomic.Bool
+			writeDetail := func(w http.ResponseWriter, status, message string, on bool) {
+				row := map[string]any{"id": 9, "platform": "openai", "type": "oauth", "status": status, "error_message": message}
+				if status != "active" || tc.name != "switch-omitted" {
+					row["schedulable"] = on
+				}
+				if err := json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": row}); err != nil {
+					t.Error(err)
+				}
+			}
 			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch r.Method + " " + r.URL.Path {
@@ -101,26 +125,48 @@ func TestReloginUploadRecordsSub2APIRecoveryOutcome(t *testing.T) {
 					imports.Add(1)
 					fmt.Fprint(w, `{"code":0,"data":{"total":1,"created":0,"updated":1,"skipped":0,"failed":0,"items":[{"index":1,"action":"updated","account_id":9}]}}`)
 				case "GET /api/v1/admin/accounts/9":
-					status := "error"
-					if scenario == "restored" && clears.Load() > 0 {
-						status = "active"
+					if imports.Load() != 1 {
+						t.Error("account lookup did not follow a confirmed update")
 					}
-					fmt.Fprintf(w, `{"code":0,"data":{"id":9,"platform":"openai","type":"oauth","status":"%s","schedulable":true}}`, status)
+					if clears.Load() == 0 {
+						sawError.Store(true)
+						message := ""
+						if tc.permanent401 {
+							message = "Unauthorized (401): private-upstream-error"
+						}
+						writeDetail(w, "error", message, !tc.permanent401)
+						return
+					}
+					if switches.Load() > 0 {
+						readAfterSwitch.Store(true)
+						writeDetail(w, "active", "", tc.name == "401-restored")
+						return
+					}
+					writeDetail(w, "active", "", tc.name == "restored")
 				case "POST /api/v1/admin/accounts/9/clear-error":
 					clears.Add(1)
-					if scenario == "recovery-permission-denied" {
+					if !sawError.Load() {
+						t.Error("cleared an unverified error")
+					}
+					if tc.name == "recovery-permission-denied" {
 						w.WriteHeader(http.StatusForbidden)
 						fmt.Fprint(w, `{"code":403,"message":"private-upstream-error"}`)
 						return
 					}
-					switch scenario {
-					case "cleared-but-off":
-						fmt.Fprint(w, `{"code":0,"data":{"id":9,"platform":"openai","type":"oauth","status":"active","schedulable":false}}`)
-					case "switch-omitted":
-						fmt.Fprint(w, `{"code":0,"data":{"id":9,"platform":"openai","type":"oauth","status":"active"}}`)
-					default:
-						fmt.Fprint(w, `{"code":0,"data":{"id":9,"platform":"openai","type":"oauth","status":"active","schedulable":true}}`)
+					writeDetail(w, "active", "", tc.name == "restored")
+				case "POST /api/v1/admin/accounts/9/schedulable":
+					var body map[string]any
+					if switches.Add(1) != 1 || !tc.permanent401 || clears.Load() != 1 ||
+						json.NewDecoder(r.Body).Decode(&body) != nil || len(body) != 1 || body["schedulable"] != true {
+						t.Error("unexpected scheduling write")
 					}
+					if tc.name == "401-schedule-refused" {
+						w.WriteHeader(http.StatusForbidden)
+						fmt.Fprint(w, `{"code":403,"message":"private-upstream-error"}`)
+						return
+					}
+					// A positive POST receipt alone cannot prove the switch stayed on.
+					writeDetail(w, "active", "", true)
 				default:
 					t.Errorf("unexpected upstream request %s %s", r.Method, r.URL.Path)
 					w.WriteHeader(http.StatusNotFound)
@@ -132,9 +178,12 @@ func TestReloginUploadRecordsSub2APIRecoveryOutcome(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			grantPath := filepath.Join(root, job.ID, "sub2api-import-oauth.json")
+			grant := fmt.Sprintf(`{"type":"sub2api-data","accounts":[{"platform":"openai","type":"oauth","credentials":{"email":%q,"access_token":"new-test-grant"}}]}`, job.Email)
+			authorizations := 0
 			authorize := func(_ context.Context, active *jobs.Job, _ func(jobs.JobEvent)) error {
-				grant := fmt.Sprintf(`{"type":"sub2api-data","accounts":[{"platform":"openai","type":"oauth","credentials":{"email":%q,"access_token":"new-test-grant"}}]}`, active.Email)
-				writePrivateGrantFixture(t, filepath.Join(root, active.ID, "sub2api-import-oauth.json"), grant)
+				authorizations++
+				writePrivateGrantFixture(t, grantPath, grant)
 				manager.UpdateResult(active.ID, true, "new authorization saved")
 				return nil
 			}
@@ -144,23 +193,44 @@ func TestReloginUploadRecordsSub2APIRecoveryOutcome(t *testing.T) {
 			if err := ReloginUploadRunner(manager, authorize, upload)(t.Context(), job, func(jobs.JobEvent) {}); err != nil {
 				t.Fatal(err)
 			}
-			current, _ := manager.Get(job.ID)
-			if !current.ResultSaved || !current.ReloginAuthorizationSaved || imports.Load() != 1 || clears.Load() != 1 {
-				t.Fatalf("new authorization or remote write count lost: saved=%t imports=%d recoveries=%d", current.ResultSaved, imports.Load(), clears.Load())
+			current, ok := manager.Get(job.ID)
+			saved, err := os.ReadFile(grantPath)
+			if authorizations != 1 || !ok || err != nil || string(saved) != grant || !current.ResultSaved || !current.ReloginAuthorizationSaved {
+				t.Fatal("new authorization was repeated or not retained")
 			}
-			if scenario == "recovery-permission-denied" {
-				if current.ReloginUploadStatus != "recovery_unconfirmed" || !strings.Contains(current.ReloginUploadError, "凭证已更新") || strings.Contains(current.ReloginUploadError, "private-upstream-error") {
-					t.Fatalf("failed state recovery lost the confirmed write: %s %s", current.ReloginUploadStatus, current.ReloginUploadError)
+			wantSwitches := int32(0)
+			if tc.permanent401 {
+				wantSwitches = 1
+				if tc.name != "401-schedule-refused" && !readAfterSwitch.Load() {
+					t.Fatal("scheduling write was not checked against the original account")
+				}
+			}
+			if imports.Load() != 1 || clears.Load() != 1 || switches.Load() != wantSwitches {
+				t.Fatalf("unexpected remote writes: imports=%d clears=%d switches=%d", imports.Load(), clears.Load(), switches.Load())
+			}
+			logs := strings.Join(current.Logs, "\n")
+			for _, marker := range []string{"private-upstream-error", "new-test-grant", testSub2Key} {
+				if strings.Contains(current.ReloginUploadError, marker) || strings.Contains(logs, marker) {
+					t.Fatal("recovery exposed private material")
+				}
+			}
+			if current.ReloginUploadStatus != tc.wantStatus {
+				t.Fatalf("relogin upload status = %s, want %s", current.ReloginUploadStatus, tc.wantStatus)
+			}
+			if tc.wantStatus != "succeeded" {
+				if !strings.Contains(current.ReloginUploadError, "凭证已更新") || tc.permanent401 && !strings.Contains(current.ReloginUploadError, "调度") {
+					t.Fatal("recovery failure lost the confirmed update or scheduling outcome")
+				}
+				if tc.name == "401-schedule-still-off" && !strings.Contains(current.ReloginUploadError, "调用开关仍关闭") ||
+					tc.name == "401-schedule-refused" && !strings.Contains(current.ReloginUploadError, "权限不足") {
+					t.Fatal("scheduling response did not explain the failed or unconfirmed switch")
 				}
 				return
 			}
-			want := map[string]string{
-				"restored":        "调度开关处于开启状态",
-				"cleared-but-off": "调度开关处于关闭状态",
-				"switch-omitted":  "调度开关状态未核实",
-			}[scenario]
-			logs := strings.Join(current.Logs, "\n")
-			if current.ReloginUploadStatus != "succeeded" || !strings.Contains(logs, "凭证已更新，错误已清除，"+want) ||
+			if tc.name == "cleared-but-off" && !strings.Contains(logs, "未确认账号级 401") {
+				t.Fatal("missing reason for preserving the switch")
+			}
+			if current.ReloginUploadError != "" || !strings.Contains(logs, "凭证已更新，错误已清除，"+tc.wantSwitchText) ||
 				strings.Contains(logs, "账号状态已恢复") || strings.Contains(logs, "已恢复调度") {
 				t.Fatalf("successful credential update did not distinguish the switch from error clearance: %s", current.ReloginUploadStatus)
 			}

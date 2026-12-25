@@ -7,6 +7,59 @@ import (
 
 const frontendVerificationFailure = "LEGACY_RUNTIME_CHALLENGE: challenge execution failed [stage=parent_execution frame=false child=false init=false extraParams=false execute=false requests=2 last_http=200 parent_errors=1 child_errors=0]: GO_JS_RUNTIME: SCRIPT_EXCEPTION [phase=timer_callback]"
 
+func TestFrontendReloginExplainsSub2Scheduling(t *testing.T) {
+	vm := frontendAutoRepairComponentVM(t, "relogin-action-dialog")
+	frontendPollingRun(t, vm, `
+storage.set("tosub2.relogin-workflow-preferences-v1",JSON.stringify({uploadAfterRelogin:true}));
+function optionCopy(target,batch) {
+ hookSlots=[];hookCursor=0;
+ const tree=RepairUI.ReloginActionDialog({action:{kind:"relogin",batch,eligibleCount:2,email:"synthetic@example.invalid"},
+   uploadTarget:target,uploadAvailable:true,uploadConfigured:true});
+ return content(findMatching(tree,node=>node.type==="label"&&content(node).includes("成功后自动上传")));
+}
+for (const batch of [false,true]) {
+ const sub2=optionCopy("sub2api",batch), cpa=optionCopy("cpa",batch);
+ for (const text of ["更新授权","密钥可管理的号池","账号级 401","开启调度","手动关闭"]) assert(sub2.includes(text),"missing Sub2API upload effect: "+text);
+ assert(cpa.includes("CPA")&&!/401|调度/.test(cpa),"Sub2API scheduling warning leaked to CPA");
+}
+assert(requests.length===0,"previewing a destination submitted a command");
+`)
+}
+
+func TestFrontendReloginSub2RecoveryGuidance(t *testing.T) {
+	vm := frontendBrowserVM(t, "jobPresentation")
+	frontendPollingRun(t, vm, `
+const grant={status:"completed",operationStatus:"succeeded",lastOperationType:"relogin",uploadTarget:"sub2api",
+ uploadAfterRelogin:true,reloginAuthorizationSaved:true,canDownload:true};
+for (const [outcome,summary] of [["scheduling_failed","调度开启失败"],["recovery_unconfirmed","账号状态恢复待核实"]]) {
+ for (const cause of ["","请核对权限（HTTP 403）。","请核对权限（HTTP 403）。无需重新上传凭证。"]) {
+  const job={...grant,reloginUploadStatus:outcome,reloginUploadError:cause};
+  const result=Browser.describeJob(job), notices=result.notices.filter(item=>item.key==="relogin-upload");
+  assert(result.status.code==="relogin_upload_"+outcome && result.status.tone==="warning" && result.terminal &&
+   result.summary.includes("已更新凭证") && result.summary.includes(summary),"scheduling outcome hid the confirmed credential update");
+  assert(notices.length===1 && notices[0].tone==="warning" && notices[0].text.includes(cause||"Sub2API") &&
+   notices[0].text.split("无需重新上传").length===2 && !/重试|可手动上传/.test(notices[0].text),"lost the cause or gave conflicting upload guidance");
+  for (const patch of [{uploadAfterRelogin:false},{uploadTarget:"cpa"},{lastOperationType:"add_password"}])
+   assert(!Browser.describeJob({...job,...patch}).notices.some(item=>item.key==="relogin-upload"),"stale Sub2API notice leaked to another action");
+ }
+}
+`)
+}
+
+func TestJobLogsSub2RecoveryWarnings(t *testing.T) {
+	vm := jobLogsVM(t)
+	for outcome, summary := range map[string]string{"scheduling_failed": "调度开启失败", "recovery_unconfirmed": "账号状态恢复待核实"} {
+		for _, cause := range []string{"", "凭证已更新，请核对权限（HTTP 403）。无需重新上传凭证。"} {
+			entry := map[string]any{"stage": "relogin_upload", "status": outcome, "operationStatus": "succeeded", "message": cause}
+			got := parseLogsFixture(t, vm, "", []map[string]any{entry})
+			if len(got) != 1 || got[0].Kind != "warning" || !got[0].Abnormal || strings.Count(got[0].Message, "无需重新上传") != 1 ||
+				!strings.Contains(got[0].Message, cause) || cause == "" && !strings.Contains(got[0].Message, summary) {
+				t.Fatalf("%s lost its independent warning or recovery guidance: %+v", outcome, got)
+			}
+		}
+	}
+}
+
 func TestFrontendInitialAuthorizationShowsOptionalUploadOutcome(t *testing.T) {
 	vm := frontendBrowserVM(t, "jobPresentation")
 	frontendPollingRun(t, vm, `

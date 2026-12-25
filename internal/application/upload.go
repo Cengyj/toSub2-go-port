@@ -187,6 +187,25 @@ func UploadSavedAuthorizationAtOrigin(ctx context.Context, root, origin string, 
 	if job.Automation != (jobs.AutomationRef{}) || job.LastOperationType == "automatic_relogin" || values["sub2RepairID"] != nil {
 		return uploadSub2AutoRepair(ctx, manager, job, repo, cfg, values, document.Accounts[0])
 	}
+	if job.Operation == "relogin" && job.UploadAfterRelogin {
+		cfg.BeforeReloginSchedule = func(ctx context.Context, id string) error {
+			// Only the import receipt identifies the remote account. Check its
+			// ownership and the live workflow without repeating a model probe.
+			if err := CheckInventoryOwnership(ctx, repo, jobs.UploadTargetSub2API, base, job.Email, id); err != nil {
+				return err
+			}
+			if err := manager.CheckTOTPWorkflowExportContext(ctx, job.ID); err != nil {
+				return err
+			}
+			current, ok := manager.Get(job.ID)
+			if !ok || current.Operation != "relogin" || !current.UploadAfterRelogin ||
+				!current.LastOperationAt.Equal(job.LastOperationAt) || current.ReloginUploadStatus != "running" ||
+				!current.ReloginAuthorizationSaved || !current.ResultSaved {
+				return errors.New("重登上传任务已变更")
+			}
+			return nil
+		}
+	}
 	TrackSub2GrantTransfers(repo, &cfg)
 	payload, err := sub2api.BuildUploadPayload(document.Accounts, settings.options)
 	if err != nil {
@@ -204,6 +223,9 @@ func UploadSavedAuthorizationAtOrigin(ctx context.Context, root, origin string, 
 		switch {
 		case receipt["scheduling_off"] == float64(1):
 			prompt += "，调度开关处于关闭状态"
+			if cfg.BeforeReloginSchedule != nil && receipt["restored"] == float64(1) {
+				prompt += "。未确认账号级 401，已保留原开关"
+			}
 		case receipt["scheduling_on"] == float64(1):
 			prompt += "，调度开关处于开启状态"
 		default:

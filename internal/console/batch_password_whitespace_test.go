@@ -3,7 +3,6 @@ package console
 import (
 	"net/http"
 	"testing"
-	"time"
 
 	"tosub2-go-port/internal/credentials"
 )
@@ -16,7 +15,7 @@ func TestBatchPasswordsRetainExactWhitespaceAcrossParsersAndVault(t *testing.T) 
 	}{
 		{name: "last-field", line: email + "----  Synthetic-password9!  ", password: "  Synthetic-password9!  "},
 		{name: "middle-field", line: email + "----  Synthetic-password9!  ----JBSWY3DPEHPK3PXP", password: "  Synthetic-password9!  "},
-		{name: "expiry", line: email + "----  Synthetic-password9!  ----JBSWY3DPEHPK3PXP----2026-10-01 12:00", password: "  Synthetic-password9!  "},
+		{name: "time-shaped-password", line: email + "----  16.30  ", password: "  16.30  "},
 		{name: "whitespace-only", line: email + "----  ", password: "  "},
 		{name: "post-body-last", line: email + "----  Synthetic-password9!  ----  {\"mailbox\":\"synthetic\"}  ", password: "  Synthetic-password9!  ", body: "  {\"mailbox\":\"synthetic\"}  ", post: true},
 		{name: "post-password-last", line: email + "----mailbox=synthetic----  Synthetic-password9!  ", password: "  Synthetic-password9!  ", body: "mailbox=synthetic", post: true},
@@ -26,14 +25,14 @@ func TestBatchPasswordsRetainExactWhitespaceAcrossParsersAndVault(t *testing.T) 
 			if tc.post {
 				format = "mail-post"
 			}
-			entries, err := parseBatchEntriesAt(tc.line, "", nil, format, "Asia/Shanghai", time.Date(2026, 11, 23, 0, 0, 0, 0, time.UTC))
+			entries, err := parseBatchEntries(tc.line, "", nil, format)
 			if err != nil || len(entries) != 1 || entries[0].Input["password"] != tc.password {
 				t.Fatal("batch parser changed password whitespace", err)
 			}
 			s, manager := newMonitorTestServer(t)
 			vault := credentials.NewMemoryStore()
 			manager.SetCredentialStore(vault)
-			response := frontendRequest(s, http.MethodPost, "/api/jobs/batch", map[string]any{"text": tc.line, "timeZone": "Asia/Shanghai"}, "test")
+			response := frontendRequest(s, http.MethodPost, "/api/jobs/batch", map[string]any{"text": tc.line}, "test")
 			if response.Code != http.StatusCreated {
 				t.Fatal(response.Code, response.Body.String())
 			}

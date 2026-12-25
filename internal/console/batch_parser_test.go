@@ -4,15 +4,10 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/jobs"
 )
-
-func parseBatchEntries(raw, operation string, common map[string]any, format string) ([]createRequest, error) {
-	return parseBatchEntriesAt(raw, operation, common, format, "UTC", time.Now())
-}
 
 func TestLegacyConsoleSmokeAccountFormats(t *testing.T) {
 	mail := "http://127.0.0.1:4399/api/bootstrap"

@@ -1,0 +1,151 @@
+/* Independent buttons, one uninterrupted surface beside the existing plan. */
+.account-plans { min-width: 0; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.plan-labels { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; min-width: 0; }
+.plan-capsule {
+  --spark: light-dark(#107a67, #78e1c5);
+  --ink: light-dark(#1f6256, #a0eddb);
+  --rim: light-dark(#b3ddcf, #325f56);
+  --glow: light-dark(#d4f3e9, #1b4941);
+  --surface: light-dark(#f4faf7, #1c302c);
+  display: inline-flex; align-items: stretch; flex: 0 0 auto; min-height: 23px;
+  border: 1px solid var(--rim); border-radius: 999px; color: var(--ink);
+  background: radial-gradient(ellipse at 15% 100%, var(--glow), transparent 78%), var(--surface);
+  box-shadow: inset 0 1px 0 var(--plan-highlight), 0 1px 2px rgb(35 26 14 / 5%);
+}
+.plan-capsule[data-mode="rotation"] {
+  --spark: light-dark(#7950cc, #c1a7ff);
+  --ink: light-dark(#5d42a2, #d9caff);
+  --rim: light-dark(#d1c6f3, #59467e);
+  --glow: light-dark(#e6dcff, #433265);
+  --surface: light-dark(#f8f6ff, #2d243e);
+}
+.plan-capsule[data-due="true"] {
+  --ink: var(--danger);
+  --rim: var(--danger-border); --glow: var(--danger-soft); --surface: var(--bg-secondary);
+}
+.plan-capsule[data-due="true"] .plan-lifetime { text-decoration: underline dotted; text-underline-offset: 2px; }
+.plan-capsule > button {
+  display: inline-flex; align-items: center; justify-content: center; min-height: 21px; border: 0; margin: 0;
+  background: transparent; color: inherit; cursor: pointer; box-shadow: none; white-space: nowrap;
+  font: inherit; font-size: 11px; font-weight: 580; line-height: 1.2; letter-spacing: .025em;
+}
+.plan-capsule .plan-degradation { width: 24px; padding: 0 2px 0 5px; color: var(--spark); border-radius: 99px 0 0 99px; }
+.plan-capsule .plan-lifetime { padding: 0 9px 0 2px; border-radius: 0 99px 99px 0; }
+.plan-spark { display: block; flex-shrink: 0; }
+.plan-spark .spark-companion { color: color-mix(in srgb, currentColor 78%, white); }
+.plan-spark[data-degraded="true"] { color: light-dark(#d36821, #ffb47e); }
+.plan-spark .spark-arrow { color: light-dark(#b74a19, #ff9e63); }
+.plan-capsule .plan-degradation[aria-pressed="true"] {
+  background-image: radial-gradient(ellipse 95% 124% at 4% 62%, light-dark(#fff0db, #4d3325), transparent);
+}
+.plan-capsule > button:enabled:hover { background-color: color-mix(in srgb, var(--spark) 10%, transparent); }
+.plan-capsule > button:focus-visible { outline: 2px solid var(--spark); outline-offset: -1px; }
+.plan-capsule > button:disabled { cursor: not-allowed; }
+.plan-capsule > button[aria-busy="true"] { cursor: wait; opacity: .58; }
+@media (prefers-reduced-motion: no-preference) {
+  .plan-capsule .plan-spark { transition: transform .16s ease; }
+  .plan-degradation:enabled:hover .plan-spark { transform: scale(1.08); }
+  .plan-degradation:enabled:active .plan-spark { transform: scale(.9); }
+}
+.plan-icon-status, .account-cell .plan-icon-status { display: inline-flex; vertical-align: middle; margin: 0; color: var(--text-primary); }
+.plan-labels small { flex: 1 0 100%; min-width: 0; color: var(--danger); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+
+.batch-dialog.rotation-dialog {
+  --rotation-ink: color-mix(in srgb, var(--success) 75%, var(--text-primary));
+  --rotation-soft: color-mix(in srgb, var(--rotation-ink) 7%, var(--floating-surface));
+  --rotation-border: color-mix(in srgb, var(--rotation-ink) 32%, var(--border-color));
+  --action-bg: var(--text-primary); --action-hover: color-mix(in srgb, var(--text-primary) 82%, var(--floating-surface));
+  --primary-contrast: var(--floating-surface);
+  width: min(433px, 100%); min-width: 0; font-variant-numeric: tabular-nums;
+}
+.rotation-dialog .dialog-header { border: 0; padding-bottom: 18px; }
+.rotation-dialog .dialog-header .account-dialog-icon { background: var(--rotation-soft); color: var(--rotation-ink); border-color: var(--rotation-border); }
+.rotation-dialog fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.rotation-dialog fieldset button {
+  min-width: 0; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 0 5px; border: 1px solid transparent; border-radius: 7px; background: transparent;
+  color: var(--text-secondary); font-size: 12px; cursor: pointer;
+}
+.rotation-dialog fieldset button:disabled { cursor: not-allowed; }
+.rotation-dialog fieldset button:enabled:hover { background-color: var(--bg-tertiary); color: var(--text-primary); }
+.rotation-dialog :is(input, select):focus-visible { outline: 2px solid var(--rotation-ink); outline-offset: 1px; }
+.rotation-modes { display: grid; grid-template-columns: 1fr 1fr; padding: 3px; border-radius: 10px; background: var(--bg-tertiary); }
+.rotation-dialog .rotation-modes > button { min-height: 34px; font-weight: 550; }
+.rotation-dialog .rotation-modes > button[aria-pressed="true"] { color: var(--text-primary); background: var(--floating-surface); box-shadow: 0 1px 4px rgb(0 0 0 / 10%); }
+.rotation-hours, .rotation-at { display: grid; align-content: space-between; gap: 14px; min-height: 132px; margin: 18px 0; }
+.rotation-presets, .rotation-days { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; }
+.rotation-days { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.rotation-dialog :is(.rotation-presets, .rotation-days) button { min-height: 36px; color: var(--text-primary); border-color: var(--border-primary); }
+.rotation-dialog .rotation-days button { min-height: 45px; flex-wrap: wrap; gap: 1px 6px; }
+.rotation-days span { font-size: 11px; color: var(--text-secondary); }
+.rotation-dialog :is(.rotation-presets, .rotation-days) button[aria-pressed="true"] {
+  color: var(--rotation-ink); background: var(--rotation-soft); border-color: var(--rotation-ink); font-weight: 600;
+}
+.rotation-custom, .rotation-fields { display: flex; gap: 12px; align-items: center; justify-content: space-between; color: var(--text-secondary); font-size: 12px; }
+.rotation-stepper, .rotation-fields input, .rotation-clock {
+  display: flex; align-items: center; justify-content: space-between; gap: 4px; min-height: 39px; min-width: 0;
+  color: var(--text-primary); border: 1px solid var(--border-primary); border-radius: var(--radius-md); background: var(--bg-input);
+}
+.rotation-stepper { padding: 2px; }
+.rotation-dialog .rotation-stepper button { width: 32px; height: 32px; padding: 0; color: var(--text-primary); }
+.rotation-stepper input { appearance: textfield; width: 56px; height: 30px; padding: 0 2px; background: transparent; color: var(--text-primary); border: 0; border-radius: 4px; font-size: 15px; font-weight: 600; text-align: center; }
+.rotation-stepper input::-webkit-inner-spin-button, .rotation-stepper input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.rotation-stepper span { color: var(--text-secondary); font-size: 11px; }
+.rotation-fields > * { flex: 1 1 0; min-width: 0; display: grid; gap: 6px; }
+.rotation-fields input { width: 100%; padding: 0 9px; font-size: 13px; }
+.rotation-fields input::-webkit-calendar-picker-indicator { cursor: pointer; }
+.rotation-clock { gap: 0; }
+.rotation-clock-part { flex: 1; min-width: 0; position: relative; }
+.rotation-clock-part select { display: block; width: 100%; min-height: 37px; padding: 0 18px 0 4px; border: 0; border-radius: 7px; color: inherit; text-align: center; font-size: 14px; background-color: transparent; appearance: none; cursor: pointer; }
+.rotation-clock-part select:hover { background-color: var(--bg-hover); }
+.rotation-clock-part svg { position: absolute; top: 50%; right: 7px; transform: translateY(-50%); color: var(--text-secondary); pointer-events: none; }
+
+.rotation-preview { padding: 12px 14px; border: 1px solid var(--rotation-border); border-radius: 10px; color: var(--rotation-ink); background: var(--rotation-soft); }
+.rotation-preview[data-expired="true"] { color: var(--amber); border-color: var(--amber-border); background: var(--amber-soft); }
+.rotation-preview > div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 3px 9px; font-size: 11px; overflow-wrap: anywhere; }
+.rotation-preview > div:first-child { margin-bottom: 4px; color: var(--text-secondary); }
+.rotation-preview time { color: var(--text-primary); font-size: 19px; font-weight: 600; letter-spacing: -.03em; }
+.rotation-preview strong { font-size: 12px; font-weight: 500; color: var(--amber); }
+.rotation-note { margin: 10px 0 0; color: var(--text-secondary); font-size: 11px; line-height: 1.7; }
+.rotation-dialog .dialog-footer { margin-top: 16px; }
+.rotation-dialog .dialog-error { flex-wrap: wrap; }
+.rotation-dialog .rotation-reset { margin-right: auto; color: var(--rotation-ink); padding: 6px 0; font-size: 12px; }
+@media (max-width: 490px) {
+  .rotation-dialog fieldset button { min-height: 40px; }
+  .rotation-dialog .rotation-modes button { min-height: 38px; }
+  .rotation-dialog .rotation-stepper button { width: 36px; min-height: 36px; }
+  .rotation-presets, .rotation-days { gap: 5px; }
+  .rotation-dialog .dialog-footer > button:not(.rotation-reset) { padding: 8px 10px; }
+  .rotation-fields { gap: 8px; }
+  .rotation-fields input { padding: 0 5px; font-size: 12px; }
+  .rotation-preview time { font-size: 17px; }
+}
+@media (max-width: 360px) {
+  .batch-dialog.rotation-dialog { --dialog-padding: 14px; }
+  .rotation-dialog .dialog-footer { gap: 5px; }
+  .rotation-dialog .rotation-reset { font-size: 11px; }
+  .rotation-dialog .rotation-days button { flex-direction: column; min-height: 50px; }
+  .rotation-fields { flex-wrap: wrap; }
+  .rotation-fields > * { flex-basis: 100%; }
+  .rotation-dialog .dialog-footer > button:not(.rotation-reset) { padding: 8px; }
+}
+@media (pointer: coarse) {
+  .plan-capsule > button { min-height: 32px; }
+  .plan-capsule .plan-degradation { width: 32px; padding: 0 2px 0 6px; }
+  .plan-capsule .plan-lifetime { padding: 0 11px 0 3px; font-size: 12px; }
+  .plan-capsule .plan-spark { width: 17px; height: 17px; }
+}
+@media (max-height: 480px) {
+  .rotation-dialog .dialog-header, .rotation-dialog .dialog-footer { position: static; }
+  .rotation-dialog .dialog-header { padding-bottom: 10px; }
+  .rotation-hours, .rotation-at { margin-block: 12px; }
+}
+
+.plan-verification {
+  display: grid; gap: 4px; min-width: 0; padding: 10px; border-radius: var(--radius-md); border: 1px solid var(--amber-border);
+  background: var(--amber-soft); color: var(--text-secondary); font-size: 11px; line-height: 1.6; overflow-wrap: anywhere;
+}
+.rotation-dialog .plan-verification { margin-top: 10px; }
+.plan-verification > strong, .account-cell .plan-verification > strong { color: var(--amber); font-size: 11px; white-space: normal; }
+.plan-verification-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.plan-verification-actions button { font-size: 11px; padding: 3px 0; }

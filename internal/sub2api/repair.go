@@ -528,34 +528,15 @@ func (c *Client) RepairAccountCredentials(ctx context.Context, expected RepairAc
 	if !ok {
 		return &UploadRecoveryError{stage: "verify"}
 	}
-	on, known := row["schedulable"].(bool)
-	if !known {
-		return &UploadRecoveryError{stage: "schedule_verify"}
-	}
-	if on {
-		return nil
-	}
-	// The grant is already committed. Revalidate ownership and policy under
-	// the same target lock, without starting a second grant transfer or probe.
-	if guard != nil {
-		if err := guard(saved); err != nil {
-			return &UploadRecoveryError{stage: "schedule_blocked"}
+	return c.ensureScheduling(ctx, id, row, func() error {
+		if guard != nil {
+			return guard(saved)
 		}
-	}
-	if err := ctx.Err(); err != nil {
-		return &UploadRecoveryError{stage: "schedule_blocked", cause: err}
-	}
-	// Only the fresh detail can confirm the switch. Even a lost POST
-	// response can be reconciled this way without replaying either write.
-	err = c.request(ctx, http.MethodPost, "api/v1/admin/accounts/"+id+"/schedulable", map[string]bool{"schedulable": true}, nil)
-	if err != nil && !IsMutationOutcomeUnknown(err) {
-		return &UploadRecoveryError{stage: "schedule_refused", cause: err}
-	}
-	row, readErr = c.openAIOAuthDetail(ctx, id)
-	if _, ok := recoveredRepairAccount(row, current, fields); readErr != nil || !ok || row["schedulable"] != true {
-		return &UploadRecoveryError{stage: "schedule_verify", cause: errors.Join(err, readErr)}
-	}
-	return nil
+		return nil
+	}, func(detail map[string]any) bool {
+		_, ok := recoveredRepairAccount(detail, current, fields)
+		return ok
+	})
 }
 
 func recoveredRepairAccount(row map[string]any, current RepairAccount, fields map[string]any) (RepairAccount, bool) {
@@ -571,17 +552,24 @@ func matchRepairReceipt(row map[string]any, current RepairAccount, fields map[st
 		return RepairAccount{}, false
 	}
 	creds, _ := row["credentials"].(map[string]any)
+	if !matchingVisibleGrant(creds, fields) {
+		return RepairAccount{}, false
+	}
+	return saved, true
+}
+
+func matchingVisibleGrant(creds, fields map[string]any) bool {
 	for _, key := range repairTokenFields {
 		want, submitted := fields[key].(string)
-		if !submitted || creds[key] == nil {
+		if !submitted || want == "" || creds[key] == nil {
 			continue
 		}
 		got, ok := creds[key].(string)
 		if !ok || got != want && !repairTokenMasked(got) {
-			return RepairAccount{}, false
+			return false
 		}
 	}
-	return saved, true
+	return true
 }
 
 func (c *Client) applyRepair(ctx context.Context, id string, fields map[string]any, current RepairAccount) error {

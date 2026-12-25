@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { apiFetch, countBatchLines, credentialFilename, localTimestamp, mergeJobs, saveDownloadResponse, sub2ApiConnectionSettings } from "../lib/console.js";
 import { accountCommandHeaders, cancellationScope, confirmedAccountVersions, unsupportedGrant, validAccountVersion } from "../lib/accountSubject.js";
-import { browserTimeZone } from "../lib/accountExpiration.js";
 import { pendingTotpIntent, acknowledgeTotpIntent } from "../lib/totpIntent.js";
 import { normalizeUploadTarget, uploadTargetLabel } from "../lib/uploadTarget.js";
 import { describeBatchSubmission, describeUpload, uploadBlockedJob } from "../lib/jobPresentation.js";
@@ -287,7 +286,7 @@ export function useAccountCommands({ token, features, accounts, settings, feedba
     }
     try {
       sending();
-      const data = await apiFetch(token, "/api/jobs/batch", { method: "POST", body: JSON.stringify({ text, timeZone: browserTimeZone(), ...(batchFormat !== "auto" ? { importFormat: batchFormat } : {}) }) });
+      const data = await apiFetch(token, "/api/jobs/batch", { method: "POST", body: JSON.stringify({ text, ...(batchFormat !== "auto" ? { importFormat: batchFormat } : {}) }) });
       if (!owns(attempt)) return;
       const receipt = decodeImportReceipt(data, countBatchLines(text));
       adopt(receipt);

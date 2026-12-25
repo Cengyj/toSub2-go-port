@@ -43,6 +43,10 @@ type Config struct {
 	// OnAccountUpdated correlates each confirmed update with its local grant
 	// after transfer and recovery. The binding stays out of public batch data.
 	OnAccountUpdated func(email string, id int64) `json:"-"`
+	// BeforeReloginSchedule opts a manual relogin into restoring scheduling
+	// after a confirmed account 401. Recheck the server-selected ID under
+	// the upload lock. Ordinary imports leave this nil and preserve the switch.
+	BeforeReloginSchedule func(ctx context.Context, id string) error `json:"-"`
 	// BeforeRepairMutation lets the monitor persist its restart fence only
 	// after read-only preparation has passed. It runs before each actual repair
 	// write, including lifecycle requests when credentials already match.

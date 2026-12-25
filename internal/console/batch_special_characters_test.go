@@ -30,6 +30,12 @@ func TestBatchSpecialCharactersRemainPasswords(t *testing.T) {
 		t.Run(fmt.Sprintf("case-%02d", i), func(t *testing.T) {
 			for _, suffix := range []string{"", "----" + factor, "----" + factor + "----2030-07-18 08:00"} {
 				entries, err := parseBatchEntries(email+"----"+password+suffix, "", nil, "")
+				if strings.Contains(suffix, "2030") {
+					if err == nil || !strings.Contains(err.Error(), "轮转") || len(entries) != 0 {
+						t.Fatal("old expiry field was not rejected before parsing the password")
+					}
+					continue
+				}
 				if err != nil || len(entries) != 1 {
 					t.Fatalf("unexpected parse error with suffix length %d: %v", len(suffix), err)
 				}
@@ -37,7 +43,7 @@ func TestBatchSpecialCharactersRemainPasswords(t *testing.T) {
 				if entries[0].Email != email || in["password"] != password || in["mailRequestBody"] != "" || in["mailRequestMethod"] == http.MethodPost {
 					t.Fatalf("password changed or routed to mailbox with suffix length %d", len(suffix))
 				}
-				if suffix != "" && in["totpSecret"] != factor || strings.Contains(suffix, "2030") && in["manualExpiresAt"] == nil {
+				if suffix != "" && in["totpSecret"] != factor {
 					t.Fatal("neighboring fields changed")
 				}
 			}

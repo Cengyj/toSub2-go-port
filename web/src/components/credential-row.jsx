@@ -1,6 +1,7 @@
 import React from "react";
 import { Download, FileText, KeyRound, LogIn, RefreshCw, ShieldCheck, UserRound } from "lucide-react";
 import { inventoryRemovalBlocked, inventoryStates, reasonText } from "../lib/inventory.js";
+import { PlanLabels } from "./plan-labels.jsx";
 import { PlanBadge } from "./PlanBadge.jsx";
 import { InspectionState, InventoryStateBadge, InventoryTime } from "./inventory/item.jsx";
 import { AccountRowActions } from "./AccountRowActions.jsx";
@@ -14,7 +15,7 @@ import "./credential-row.css";
 
 // Inventory has its own identity and operations. Keep this row independent of
 // JobRow so rendering a saved grant never starts an account workflow.
-export function CredentialRow({item, selected, onToggleSelected, selectionSupported, busy, fresh,
+export function CredentialRow({item, planLabels, selected, onToggleSelected, selectionSupported, busy, fresh,
   qualityAvailable, timeZone, pendingReason, onUpload, onRemove, onDetails,
   subject: suppliedSubject, insightSnapshot, onViewInsights, onRefreshInsights, insightEnabled = false, insightBusy = false,
   qualitySnapshot, qualityStateUncertain = false, onViewQuality, onCheckQuality, qualityCanCheck = false,
@@ -33,10 +34,16 @@ export function CredentialRow({item, selected, onToggleSelected, selectionSuppor
       disabled={!selectionSupported || busy || !fresh || !checkable} aria-label={"选择纯凭证 " + label}/></td>
     <td><div className="account-cell">
       <strong title={label} dir="auto">{label}</strong>
-      <div className="account-meta"><span className="credential-type"><KeyRound size={12} aria-hidden="true"/>纯凭证</span><PlanBadge value={subscriptionDisplayPlan(subject, subscriptionRefreshState)} short
-        onRefresh={subscriptionAvailable ? onRefreshSubscription : undefined} refreshing={subscriptionRefreshState.busy}
-        refreshDisabled={Boolean(blocked) || !subject.canRefreshSubscription} accountLabel={label}
-        refreshHint={blocked || subscriptionRefreshState.error || subject.subscriptionRefreshUnavailableReason}/></div>
+      <div className="account-meta">
+        <span className="credential-type"><KeyRound size={12} aria-hidden="true"/>纯凭证</span>
+        <div className="account-plans">
+          <PlanBadge value={subscriptionDisplayPlan(subject, subscriptionRefreshState)} short
+            onRefresh={subscriptionAvailable ? onRefreshSubscription : undefined} refreshing={subscriptionRefreshState.busy}
+            refreshDisabled={Boolean(blocked) || !subject.canRefreshSubscription} accountLabel={label}
+            refreshHint={blocked || subscriptionRefreshState.error || subject.subscriptionRefreshUnavailableReason}/>
+          <PlanLabels subject={subject} actions={planLabels} disabled={!!blocked || subscriptionRefreshState.busy} />
+        </div>
+      </div>
     </div></td>
     <td className="usage-cell"><AccountInsightSummary snapshot={insightSnapshot} qualitySnapshot={qualityAvailable ? qualitySnapshot : undefined} requestObservations={subject.accountRequestObservations} onOpen={onViewInsights} accountLabel={label}/></td>
     {qualityAvailable && <td className="quality-cell"><AccountQualityStatus snapshot={qualitySnapshot} onOpen={onViewQuality} accountLabel={label} stateUncertain={qualityStateUncertain}/></td>}

@@ -6,7 +6,7 @@
 
 ## 构建、运行、清理
 
-需要 Go 1.26.0 或更高版本，生产工具链固定 Go 1.27.3。新增账号信息查询的使用与安全边界见 [账号用量与状态查询](account-insights.md)。
+需要 Go 1.26.0 或更高版本，生产工具链按 [go.mod](../../go.mod) 选择 Go 1.27.4。新增账号信息查询的使用与安全边界见 [账号用量与状态查询](account-insights.md)。
 
 ```sh
 make build
@@ -20,15 +20,15 @@ macOS 隔离本地实例：
 ```sh
 ./scripts/local-legacy-macos.sh start
 ./scripts/local-legacy-macos.sh status
-# 更新同一实例二进制，保留数据和 Keychain：
+# 更新同一实例二进制，保留运行目录中的数据
 make frontend
 TOSUB2_LOCAL_REBUILD=1 ./scripts/local-legacy-macos.sh restart
 ./scripts/local-legacy-macos.sh stop
-# 永久删除此实例数据、日志和专属 Keychain 项：
+# 永久删除此实例运行目录中的数据和日志
 ./scripts/local-legacy-macos.sh clean --yes
 ```
 
-默认地址为 `http://127.0.0.1:4401`。脚本名仅沿用现有实例命名空间，不选择运行分支。停止保留数据；clean 删除本实例及专属 Keychain，保留其他实例、源码和外部备份。浏览器站点配置不属于服务目录。详细范围见 [本地部署](../local-macos.md)，实际服务更新另记在 [部署记录](local-deployment.md)。
+默认地址为 `http://127.0.0.1:4401`。脚本名仅沿用现有实例命名空间，不选择运行分支。`stop` 保留数据。`clean --yes` 删除本实例整个运行目录，不操作系统钥匙串、其他实例、源码和外部备份。私有明文文件按输出目录隔离，旧密文不会导入或转换。浏览器站点配置不属于服务目录。详细范围见 [本地部署](../local-macos.md)，实际服务更新另记在 [部署记录](local-deployment.md)。
 
 ## 执行与会话边界
 
@@ -71,4 +71,4 @@ TOSUB2_LEGACY_RUNTIME_TEST=1 \
   go test -race ./internal/jshost ./internal/legacyruntime ./cmd/tosub2 -count=1
 ```
 
-所有测试凭据和模拟 token 都仅存在于合成 fixture。系统 Keychain、长时测试及子进程 helper 有明确启用条件；不能把 skip 算作通过。本地测试不执行真实账号登录。
+所有测试凭据和模拟 token 都仅存在于合成 fixture。长时测试、原生服务测试及子进程辅助用例有各自的启用条件。跳过项单独记录。本地测试不执行真实账号登录。

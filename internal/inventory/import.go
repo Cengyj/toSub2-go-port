@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"tosub2-go-port/internal/accountplan"
 )
 
 const batchSchema = 2
@@ -423,6 +425,9 @@ func (r *Repository) importOne(ctx context.Context, batch batchRecord, p planned
 		}
 		i := c.item
 		i.BatchID, i.ImportedAt, i.Generation = batchID, r.clock(), 1
+		// Only a new identity gets the default. A retry resumes the original
+		// reservation, and a replacement retains any explicit long-term choice.
+		i.RotationAt = accountplan.DefaultRotationAt(i.ImportedAt)
 		rec = record{Schema: 1, Item: i, Fingerprint: c.fingerprint, MaterialOp: batchID}
 		// The dormant reservation precedes aliases and protected material.
 		saved, e := r.save(ctx, rec, "save_pending", reservation)
@@ -536,6 +541,8 @@ func (r *Repository) prepareReplacement(ctx context.Context, rec *record, c *can
 	next.Generation, next.Revision = old.Generation+1, old.Revision
 	next.ImportedAt, next.History = r.clock(), old.History
 	next.ManualExpiresAt = old.ManualExpiresAt
+	next.RotationAt = old.RotationAt
+	next.PlanDegraded = old.PlanDegraded
 	next.SubscriptionPlanStale = !old.SubscriptionPlanCheckedAt.IsZero() || old.SubscriptionPlanStale
 	rec.Item, rec.Fingerprint = next, c.fingerprint
 	rec.SubscriptionGeneration, rec.SubscriptionFingerprint = 0, ""

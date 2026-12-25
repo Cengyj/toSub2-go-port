@@ -122,7 +122,7 @@ func verifyAccountCommandsBrowser(t *testing.T, assets map[string][]byte, width 
 		write := func(value any) { _ = json.NewEncoder(w).Encode(value) }
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/bootstrap":
-			write(map[string]any{"token": "A", "features": map[string]bool{"sub2apiUpload": true, "bulkActions": true, "forceRelogin": true, "totpReset": true, "cancelAll": true, "credentialInventory": true}})
+			write(map[string]any{"token": "A", "features": map[string]bool{"sub2apiUpload": true, "bulkActions": true, "forceRelogin": true, "reloginAutoUpload": true, "totpReset": true, "cancelAll": true, "credentialInventory": true}})
 		case "GET /api/inventory/items":
 			write(map[string]any{"items": []any{}, "total": 0, "counts": map[string]int{}, "page": 1, "pageSize": 25})
 		case "GET /api/pool-monitor":
@@ -182,10 +182,11 @@ func verifyAccountCommandsBrowser(t *testing.T, assets map[string][]byte, width 
 		case "POST /api/jobs/relogin-batch", "POST /api/sub2api/upload", "POST /api/jobs/batch":
 			kind := map[string]string{"/api/jobs/relogin-batch": "relogin", "/api/sub2api/upload": "upload", "/api/jobs/batch": "import"}[r.URL.Path]
 			var body struct {
-				Versions map[string]string       `json:"accountVersions"`
-				IDs      []string                `json:"ids"`
-				Accounts accountCommandSelection `json:"accounts"`
-				Text     string                  `json:"text"`
+				Versions           map[string]string       `json:"accountVersions"`
+				IDs                []string                `json:"ids"`
+				Accounts           accountCommandSelection `json:"accounts"`
+				Text               string                  `json:"text"`
+				UploadAfterRelogin bool                    `json:"uploadAfterRelogin"`
 			}
 			if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&body) != nil || kind == "upload" && (len(body.Accounts) != 2 || r.Header.Get("X-Sub2API-Revision") != "1") || r.Header.Get("x-console-token") != "A" || kind != "import" && strings.Join(body.IDs, ",") != "first,second" && strings.Join(body.IDs, ",") != "second,first" {
 				mu.Lock()
@@ -208,6 +209,9 @@ func verifyAccountCommandsBrowser(t *testing.T, assets map[string][]byte, width 
 			}
 			counts[kind]++
 			n := counts[kind]
+			if kind == "relogin" && n == 1 && (!body.UploadAfterRelogin || r.Header.Get("X-Sub2API-Revision") != "1") {
+				unexpected = append(unexpected, "missing confirmed relogin upload or connection revision")
+			}
 			mu.Unlock()
 			switch kind {
 			case "relogin":
@@ -449,7 +453,12 @@ async function checkNavigationFeedback() {
    await fetch("/capture",{method:"POST",body:JSON.stringify({ok:true})});
    return;
  }
- one('input[aria-label="选择当前页全部记录"]').click();await sleep();await openRelogin();await submitRelogin();
+ one('input[aria-label="选择当前页全部记录"]').click();await sleep();await openRelogin();
+ const syncOption=await waitFor(()=>dialog()?.querySelector('input[aria-label="成功后自动上传 Sub2API"]:enabled')?.closest("label"),"Sub2API relogin option unavailable");
+ require(syncOption.innerText.includes("401")&&syncOption.innerText.includes("手动关闭")&&syncOption.innerText.includes("调用开关"),"relogin did not explain scheduling before submission");
+ require(syncOption.scrollWidth<=syncOption.clientWidth+1&&dialog().scrollWidth<=dialog().clientWidth+1,"scheduling notice overflows the dialog");
+ syncOption.click();await waitFor(()=>syncOption.querySelector("input").checked,"relogin sync not selected");
+ await submitRelogin();
  await waitFor(()=>!dialog()&&document.body.textContent.includes("结果待核实"),"partial batch result not presented");require(!selected("first").checked&&selected("second").checked,"partial receipt lost an unconfirmed selection");await ledger("relogin",1);
  selected("first").click();await sleep();one('button[aria-label="上传 Sub2API"]').click();await ledger("upload",1);
  selected("first").click();await sleep();selected("first").click();await sleep();

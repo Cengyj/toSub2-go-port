@@ -174,7 +174,10 @@ func decodeJobRecord(b []byte) (*Job, bool) {
 				}
 			}
 			j.AccountRequestObservations = sanitizeAccountRequestObservations(j.AccountRequestObservations)
-		case "manual_expires_at", "subscription_expires_at":
+		case "plan_degraded":
+			// A missing or unusable optional label must not invalidate the account.
+			j.PlanDegraded = string(b) == "true"
+		case "rotation_at", "manual_expires_at", "subscription_expires_at":
 			// An unusable optional display value does not invalidate the job.
 			var text string
 			if json.Unmarshal(b, &text) == nil {
@@ -509,6 +512,7 @@ func (m *Manager) prepareRestoredJob(ctx context.Context, id string, j *Job, vau
 		j.Error, j.OperationError, j.Prompt = "本地授权结果标识无效，请重新发起独立操作", "本地授权结果标识无效，请重新发起独立操作", "未读取旧授权结果或连接远端"
 		return ctx.Err()
 	}
+	j.RotationAt, _ = NormalizeExpiry(j.RotationAt)
 	j.ManualExpiresAt, _ = NormalizeExpiry(j.ManualExpiresAt)
 	j.SubscriptionExpiresAt, _ = NormalizeExpiry(j.SubscriptionExpiresAt)
 	savedStatus, savedOperationStatus := j.Status, j.OperationStatus

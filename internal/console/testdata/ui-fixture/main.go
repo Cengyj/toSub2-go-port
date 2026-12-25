@@ -146,6 +146,9 @@ func fixtureAccountSelection(job map[string]any) map[string]any {
 	if _, present := job["updatedAt"]; !present {
 		job["updatedAt"] = job["lastOperationAt"]
 	}
+	if _, present := job["rotationAt"]; !present {
+		job["rotationAt"] = ""
+	}
 	return selection
 }
 
@@ -164,11 +167,12 @@ func main() {
 	offline := false
 	hold, batchOutcome := "", "partial"
 	var promptVersion uint64
-	expirationOutcome, infoOutcome := "success", "success"
+	expirationOutcome, rotationOutcome, infoOutcome := "success", "success", "success"
 	release := make(chan struct{})
 	pending, canceled := map[string]int{}, map[string]int{}
 	batchRequests := []map[string]any{}
 	expirationRequests := []map[string]any{}
+	rotationRequests := []map[string]any{}
 	requests := map[string]int{}
 	cpaSettings := map[string]any{"baseUrl": "", "hasApiKey": false, "configured": false, "revision": 0, "credentialPersistence": "memory_only", "priority": 0, "weight": 1, "monitorEnabled": false, "excludedPlanTypes": []string{}, "intervalMinutes": 5, "cooldownMinutes": 5}
 	cpaMonitor := map[string]any{"revision": 0, "credentialPersistence": "memory_only", "configurationError": "", "configured": false, "enabled": false, "running": false, "intervalMinutes": 5, "cooldownMinutes": 5, "excludedPlanTypes": []string{}, "lastResult": map[string]any{"checked": 0, "started": 0, "excludedPlan": 0, "busy": 0, "cooldown": 0, "ineligible": 0, "missing": 0, "failed": 0}}
@@ -222,13 +226,16 @@ func main() {
 		}
 		j := map[string]any{"id": fmt.Sprintf("fixture-%d", i+1), "email": email, "status": state, "authorizationMethod": "chatgpt", "planType": []string{"business_premium", "unknown", "prolite", "enterprise", "team", "pro"}[i], "createdAt": "2026-10-12T08:00:00Z", "lastOperationAt": "2026-10-13T03:00:00Z", "canForceRelogin": true, "canResetTotp": true, "canSetupTotp": true, "canRetry": true, "canRegenerate": true, "canAddPassword": true, "canDownload": state == "completed", "hasTotpKey": true, "hasPassword": true, "mailRequestMethod": "GET", "lastOperationType": "relogin", "operationStatus": "succeeded"}
 		j["manualExpiresAt"], j["subscriptionExpiresAt"], j["expiresAt"], j["expiresAtSource"] = "", "", "", "unknown"
+		j["planDegraded"] = i == 3
 		switch i {
 		case 0:
 			j["manualExpiresAt"] = time.Now().Add(-24 * time.Hour).UTC().Format(time.RFC3339)
 			j["subscriptionExpiresAt"] = time.Now().Add(30 * 24 * time.Hour).UTC().Format(time.RFC3339)
 		case 2:
+			j["rotationAt"] = time.Now().Add(6 * time.Hour).UTC().Format(time.RFC3339)
 			j["subscriptionExpiresAt"] = time.Now().Add(7 * 24 * time.Hour).UTC().Format(time.RFC3339)
 		case 3:
+			j["rotationAt"] = time.Now().Add(-15 * time.Minute).UTC().Format(time.RFC3339)
 			j["manualExpiresAt"] = time.Now().Add(90 * time.Minute).UTC().Format(time.RFC3339)
 		case 4:
 			// This token expiry must never become an account subscription expiry.
@@ -316,6 +323,9 @@ func main() {
 			if query.Has("expiration") {
 				expirationOutcome = query.Get("expiration")
 			}
+			if query.Has("rotation") {
+				rotationOutcome = query.Get("rotation")
+			}
 			if query.Has("info") {
 				infoOutcome = query.Get("info")
 			}
@@ -375,7 +385,13 @@ func main() {
 				}
 			}
 		}
-		write(w, 200, map[string]any{"offline": offline, "requests": requests, "hold": hold, "pending": pending, "canceled": canceled, "batchOutcome": batchOutcome, "batchRequests": batchRequests, "expirationOutcome": expirationOutcome, "infoOutcome": infoOutcome, "expirationRequests": expirationRequests, "insights": insights.state(), "quality": quality.state(), "trash": trash.state()})
+		write(w, 200, map[string]any{
+			"offline": offline, "requests": requests, "hold": hold, "pending": pending, "canceled": canceled,
+			"batchOutcome": batchOutcome, "batchRequests": batchRequests, "infoOutcome": infoOutcome,
+			"expirationOutcome": expirationOutcome, "expirationRequests": expirationRequests,
+			"rotationOutcome": rotationOutcome, "rotationRequests": rotationRequests,
+			"insights": insights.state(), "quality": quality.state(), "trash": trash.state(),
+		})
 	})
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -400,6 +416,9 @@ func main() {
 		}
 		if strings.HasSuffix(r.URL.Path, "/expiration") {
 			readType = "expiration"
+		}
+		if strings.HasSuffix(r.URL.Path, "/rotation") {
+			readType = "rotation"
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/account-insights") && r.Method == http.MethodGet {
 			readType = "insights"
@@ -781,6 +800,77 @@ func main() {
 					}
 					if len(parts) == 2 && r.Method == http.MethodPost {
 						switch parts[1] {
+						case "rotation":
+							var body struct {
+								RotationAt *string `json:"rotationAt"`
+								TimeZone   string  `json:"timeZone"`
+								Account    struct {
+									ID, Email, CreatedAt string
+									RotationAt           *string `json:"rotationAt"`
+								} `json:"account"`
+							}
+							decoder := json.NewDecoder(r.Body)
+							decoder.DisallowUnknownFields()
+							if decoder.Decode(&body) != nil || body.RotationAt == nil || body.Account.RotationAt == nil ||
+								body.Account.ID == "" || body.Account.Email == "" || body.Account.CreatedAt == "" {
+								write(w, 400, map[string]any{"error": "合成轮转时间请求缺少明确值或账号确认"})
+								return
+							}
+							expected := body.Account
+							previous := *expected.RotationAt
+							if previous != "" {
+								parsed, err := time.Parse(time.RFC3339Nano, previous)
+								if err != nil || parsed.IsZero() {
+									write(w, 400, map[string]any{"error": "原轮转时间无效"})
+									return
+								}
+								previous = parsed.UTC().Format(time.RFC3339Nano)
+							}
+							if expected.ID != job["id"] || expected.Email != job["email"] || expected.CreatedAt != job["createdAt"] || previous != job["rotationAt"] {
+								write(w, 409, map[string]any{"error": "合成账号或原轮转时间已变化", "code": "ACCOUNT_SELECTION_CHANGED", "outcome": "failed", "uncertain": false})
+								return
+							}
+							next := ""
+							if *body.RotationAt != "" {
+								parsed, err := accountexpiry.ParseManual(*body.RotationAt, body.TimeZone, time.Now())
+								if err != nil {
+									write(w, 400, map[string]any{"error": strings.ReplaceAll(err.Error(), "到期时间", "轮转时间")})
+									return
+								}
+								next = parsed.UTC().Format(time.RFC3339Nano)
+							}
+							rotationRequests = append(rotationRequests, map[string]any{"id": parts[0], "rotationAt": *body.RotationAt, "timeZone": body.TimeZone})
+							if rotationOutcome == "failed" {
+								write(w, 409, map[string]any{"error": "合成轮转时间保存失败，已保留原值"})
+								return
+							}
+							job["rotationAt"] = next
+							if rotationOutcome == "unknown" {
+								write(w, 503, map[string]any{"error": "合成轮转时间保存结果未知", "uncertain": true})
+								return
+							}
+							write(w, 200, map[string]any{"job": job})
+							return
+						case "plan-degradation":
+							var body struct {
+								PlanDegraded *bool `json:"planDegraded"`
+								Account      struct {
+									ID, Email, CreatedAt string
+									PlanDegraded         *bool `json:"planDegraded"`
+								} `json:"account"`
+							}
+							if json.NewDecoder(r.Body).Decode(&body) != nil || body.PlanDegraded == nil || body.Account.PlanDegraded == nil {
+								write(w, 400, map[string]any{"error": "合成标记缺少明确值"})
+								return
+							}
+							expected := body.Account
+							if expected.ID != job["id"] || expected.Email != job["email"] || expected.CreatedAt != job["createdAt"] || *expected.PlanDegraded != job["planDegraded"] {
+								write(w, 409, map[string]any{"error": "合成账号或原标记已变化"})
+								return
+							}
+							job["planDegraded"] = *body.PlanDegraded
+							write(w, 200, map[string]any{"job": job})
+							return
 						case "input", "sms-number", "cancel":
 							if !fixtureRunningRequest(r, job, parts[1]) {
 								write(w, 409, map[string]any{"error": "合成账号操作或等待输入已变化"})

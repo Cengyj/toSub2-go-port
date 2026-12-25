@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// Only the two metadata-only setters may carry a query version forward.
+// Only display metadata edits may carry a query version forward.
 // Match the exact row timestamp so any other mutation automatically retires
 // the exception. Snapshots can share the immutable pair.
 type displayUpdate struct {
@@ -22,6 +22,10 @@ func (j *Job) queryUpdatedAt() time.Time {
 	}
 	return j.UpdatedAt
 }
+
+// QueryUpdatedAt excludes display-only changes when comparing the row to a
+// previously verified subscription observation.
+func (j *Job) QueryUpdatedAt() time.Time { return j.queryUpdatedAt() }
 
 func (j *Job) markDisplayUpdate() {
 	edit := &displayUpdate{At: time.Now().UTC(), QueryAt: j.queryUpdatedAt()}

@@ -97,6 +97,16 @@ func (m *Manager) SetManualExpiryChecked(ctx context.Context, id string, value *
 }
 
 func (m *Manager) setManualExpiryLocked(ctx context.Context, id, expires string) (*Job, error) {
+	return m.editLocalDisplayLocked(ctx, id, func(job *Job) bool {
+		changed := job.ManualExpiresAt != expires
+		job.ManualExpiresAt = expires
+		return changed
+	})
+}
+
+// editLocalDisplayLocked allows a local label or reminder to be edited while a
+// query is in flight. The update returns whether its own value changed.
+func (m *Manager) editLocalDisplayLocked(ctx context.Context, id string, update func(*Job) bool) (*Job, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -110,12 +120,11 @@ func (m *Manager) setManualExpiryLocked(ctx context.Context, id, expires string)
 	if m.deleting[emailKey(job.Email)] || m.importing[emailKey(job.Email)] {
 		return nil, errors.New("account is being deleted or restored")
 	}
-	// An explicit same-value retry must flush any unresolved persistence error.
-	if job.ManualExpiresAt == expires && m.lastPersistError == nil {
-		return cloneJob(job), nil
-	}
 	before := cloneJob(job)
-	job.ManualExpiresAt = expires
+	// An explicit same-value retry must flush any unresolved persistence error.
+	if !update(job) && m.lastPersistError == nil {
+		return before, nil
+	}
 	job.markDisplayUpdate()
 	if err := applyManualExpiryCommitResult(job, before, m.persistLocked()); err != nil {
 		return nil, err
@@ -125,7 +134,7 @@ func (m *Manager) setManualExpiryLocked(ctx context.Context, id, expires string)
 
 // Pure metadata does not admit execution. Keep an already visible replacement
 // on directory-sync failure, otherwise a later unrelated write would silently
-// replace it with the old date. Its crash durability remains explicitly unknown.
+// replace it with the old value. Its crash durability remains explicitly unknown.
 func applyManualExpiryCommitResult(job, before *Job, err error) error {
 	if err == nil {
 		return nil

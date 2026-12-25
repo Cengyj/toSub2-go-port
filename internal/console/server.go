@@ -663,7 +663,6 @@ type createRequest struct {
 	Input               map[string]any  `json:"input"`
 	Jobs                []createRequest `json:"jobs"`
 	Text                string          `json:"text,omitempty"`
-	TimeZone            string          `json:"timeZone,omitempty"`
 	Password            string          `json:"password,omitempty"`
 	TOTPSecret          string          `json:"totpSecret,omitempty"`
 	Phone               string          `json:"phone,omitempty"`
@@ -675,6 +674,22 @@ type createRequest struct {
 	Page                int             `json:"page,omitempty"`
 	PageSize            int             `json:"pageSize,omitempty"`
 	provided            map[string]bool
+}
+
+var errImportedPlanMetadata = errors.New("请移除导入资料中的时间和套餐标记。导入后，在右侧编辑到期时间，在套餐旁设置轮转时间和降智标记")
+
+// Display metadata has its own identity-checked editors. Reject the field
+// even when null or empty so a reimport cannot clear an existing choice.
+func rejectImportedPlanMetadata[V any](fields map[string]V) error {
+	for key := range fields {
+		name := removedAuthenticationInputKeyNormalizer.Replace(key)
+		for _, reserved := range []string{"manualExpiresAt", "expiresAt", "subscriptionExpiresAt", "rotationAt", "planDegraded"} {
+			if strings.EqualFold(name, reserved) {
+				return errImportedPlanMetadata
+			}
+		}
+	}
+	return nil
 }
 
 // Keep absent fields distinct from explicit empty strings so changing a job
@@ -690,6 +705,12 @@ func (r *createRequest) UnmarshalJSON(b []byte) error {
 		return err
 	}
 	if err := rejectAmbiguousRequestFieldAliases(fields); err != nil {
+		return err
+	}
+	if err := rejectImportedPlanMetadata(fields); err != nil {
+		return err
+	}
+	if err := rejectImportedPlanMetadata(value.Input); err != nil {
 		return err
 	}
 	if err := directoryIdentityInAccountInput(fields); err != nil {
@@ -760,16 +781,8 @@ func validateAccountInput(values map[string]any) error {
 	if _, err := jobs.AuthorizationMethodForValues("", values); err != nil {
 		return err
 	}
-	if value, present := values["manualExpiresAt"]; present {
-		text, ok := value.(string)
-		if !ok {
-			return fmt.Errorf("手动到期时间必须是日期时间字符串")
-		}
-		normalized, err := jobs.NormalizeExpiry(text)
-		if err != nil {
-			return err
-		}
-		values["manualExpiresAt"] = normalized
+	if err := rejectImportedPlanMetadata(values); err != nil {
+		return err
 	}
 	for _, key := range []string{"password", "totpSecret", "proxyUrl", "mailApiUrl", "mailRequestBody"} {
 		value, exists := values[key]
@@ -908,7 +921,7 @@ func (s *Server) createBatch(w http.ResponseWriter, r *http.Request) {
 	specs := req.Jobs
 	if len(specs) == 0 && strings.TrimSpace(req.Text) != "" {
 		var err error
-		specs, err = parseBatchEntriesAt(req.Text, req.Operation, req.inputValues(), req.ImportFormat, req.TimeZone, time.Now())
+		specs, err = parseBatchEntries(req.Text, req.Operation, req.inputValues(), req.ImportFormat)
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return
@@ -1009,6 +1022,10 @@ func (s *Server) jobAction(w http.ResponseWriter, r *http.Request) {
 		s.refreshSubscription(w, r, id)
 	case "expiration":
 		s.setAccountExpiry(w, r, id)
+	case "rotation":
+		s.setAccountRotation(w, r, id)
+	case "plan-degradation":
+		s.setAccountPlanDegradation(w, r, id)
 	case "input":
 		s.submitAccountInput(w, r, id)
 	case "cancel":
@@ -1663,7 +1680,7 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 	}
 	if err := json.Unmarshal(raw, v); err != nil {
 		message := "invalid JSON"
-		if errors.Is(err, errRemovedSettings) || errors.Is(err, errRemovedAuthenticationInputs) || errors.Is(err, errRemovedRemoteAuthentication) || errors.Is(err, errRemovedAuthenticationOperation) {
+		if errors.Is(err, errImportedPlanMetadata) || errors.Is(err, errRemovedSettings) || errors.Is(err, errRemovedAuthenticationInputs) || errors.Is(err, errRemovedRemoteAuthentication) || errors.Is(err, errRemovedAuthenticationOperation) {
 			message = err.Error()
 		}
 		writeError(w, 400, message)

@@ -258,6 +258,19 @@ export function isJobTerminal(job = {}) {
   return OPERATION_TERMINAL.has(operationStatus) ? true : OPERATION_ACTIVE.has(operationStatus) ? false : TERMINAL_STATUSES.has(job.status);
 }
 
+// Only these outcomes confirm the credential update independently of the
+// remaining recovery step. Keep the same advice in the row and its log.
+export function describeSub2UploadRecovery(outcome, error) {
+  const failed = outcome === "scheduling_failed";
+  if (!failed && outcome !== "recovery_unconfirmed") return null;
+  const reason = message(error) || (failed ? "请在 Sub2API 核对调度开关和权限" : "请在 Sub2API 核实账号状态");
+  return {
+    label: failed ? "凭证已更新 · 调度开启失败" : "凭证已更新 · 状态待核实",
+    summary: failed ? "Sub2API 已更新凭证，调度开启失败" : "Sub2API 已更新凭证，账号状态恢复待核实",
+    notice: /无需(?:重新上传|再次上传|重传)/.test(reason) ? reason : reason.replace(/[，。；.!！]+$/, "") + "。无需重新上传凭证。",
+  };
+}
+
 export function describeJob(job = {}) {
   const targetName = uploadTargetLabel(job.uploadTarget);
   const operation = jobOperation(job);
@@ -359,6 +372,7 @@ export function describeJob(job = {}) {
   const cpaAutomaticGrantSaved = cpaAutomaticRelogin && job.reloginAuthorizationSaved && Boolean(job.canDownload || job.resultSaved);
   const manualRelogin = ["initial_authorization", "relogin"].includes(operation.type);
   const reloginUpload = (manualRelogin || cpaAutomaticGrantSaved) && job.uploadAfterRelogin ? text(job.reloginUploadStatus) : "";
+  const sub2Recovery = job.uploadTarget !== "cpa" && describeSub2UploadRecovery(reloginUpload, job.reloginUploadError);
   if (!blocked && reloginUpload === "running" && !terminal) {
     status = { code: "relogin_upload_running", label: `同步 ${targetName}`, tone: "active", icon: "LoaderCircle", spinning: true };
     summary = job.uploadTarget === "cpa" ? "新授权已保存，正在推送 CPA 授权文件" : "新授权已保存，正在更新 Sub2API 账号";
@@ -366,9 +380,9 @@ export function describeJob(job = {}) {
     if (reloginUpload === "succeeded") {
       status = { code: "relogin_upload_succeeded", label: "授权并同步成功", tone: "success", icon: "CheckCircle2", spinning: false };
       summary = `新授权已保存并同步至 ${targetName}`;
-    } else if (reloginUpload === "recovery_unconfirmed") {
-      status = { code: "relogin_upload_recovery_unconfirmed", label: "凭证已更新 · 状态待核实", tone: "warning", icon: "CircleAlert", spinning: false };
-      summary = "Sub2API 已更新凭证，账号状态恢复待核实。新授权文件可下载";
+    } else if (sub2Recovery) {
+      status = { code: `relogin_upload_${reloginUpload}`, label: sub2Recovery.label, tone: "warning", icon: "CircleAlert", spinning: false };
+      summary = sub2Recovery.summary + "。新授权文件可下载";
     } else if (["failed", "unknown", "skipped"].includes(reloginUpload)) {
       status = { code: `relogin_upload_${reloginUpload}`, label: reloginUpload === "unknown" ? "授权成功 · 同步待核实" : reloginUpload === "skipped" ? "授权成功 · 同步未执行" : "授权成功 · 同步失败", tone: "warning", icon: "CircleAlert", spinning: false };
       summary = `重登授权已完成，${targetName} ${reloginUpload === "unknown" ? "同步结果待核实" : reloginUpload === "skipped" ? "同步未执行" : "同步未完成"}；新授权文件可下载`;
@@ -435,7 +449,7 @@ export function describeJob(job = {}) {
     if (verificationFailure) seen.add(operationError.replace(/\s+/g, " ").toLowerCase());
   }
   add("credential", "凭据保存", credentialWarning, "warning", "account", "KeyRound");
-  if (reloginUpload === "recovery_unconfirmed") add("relogin-upload", "Sub2API 账号状态", job.reloginUploadError || "请在 Sub2API 核实账号状态，无需重新上传凭证。", "warning", "current", "Send");
+  if (sub2Recovery) add("relogin-upload", "Sub2API 账号状态", sub2Recovery.notice, "warning", "current", "Send");
   if (["failed", "unknown", "skipped"].includes(reloginUpload)) add("relogin-upload", reloginUpload === "unknown" ? "同步待核实" : `${targetName} 同步`, message(job.reloginUploadError) || (reloginUpload === "skipped" ? job.reloginAuthorizationSaved ? "新授权已保存，自动上传未执行，可手动上传新授权。" : "本次授权未完成，未执行上传。请先完成重新授权。" : job.uploadTarget === "cpa" ? "请查看日志并核实 CPA 授权文件，避免重复推送。" : "请查看日志并手动确认 Sub2API 中的账号授权。"), "warning", "current", "Send");
   if (cpaAutomaticUploadPaused) add("cpa-auto-upload-paused", "CPA 自动修复暂停", "新授权已保留，自动重登和回传已暂停；请先核实 CPA 授权文件，再手动上传。", "warning", "monitor", "Send");
   if (totpAction && operationStatus !== "succeeded" && !workflowDetails) {

@@ -8,14 +8,21 @@ import (
 	"tosub2-go-port/internal/inventory"
 )
 
+type inventoryExpiryRequest struct {
+	Revision   *int64  `json:"revision"`
+	Generation *int64  `json:"generation"`
+	ExpiresAt  *string `json:"expiresAt"`
+	TimeZone   string  `json:"timeZone"`
+}
+
+func (body *inventoryExpiryRequest) UnmarshalJSON(data []byte) error {
+	type plain inventoryExpiryRequest
+	return unmarshalDisplayEdit(data, (*plain)(body))
+}
+
 func (s *Server) setInventoryExpiry(w http.ResponseWriter, r *http.Request, id string) {
 	w.Header().Set("Cache-Control", "no-store")
-	var request struct {
-		Revision   *int64  `json:"revision"`
-		Generation *int64  `json:"generation"`
-		ExpiresAt  *string `json:"expiresAt"`
-		TimeZone   string  `json:"timeZone"`
-	}
+	var request inventoryExpiryRequest
 	if !decodeJSON(w, r, &request) {
 		return
 	}

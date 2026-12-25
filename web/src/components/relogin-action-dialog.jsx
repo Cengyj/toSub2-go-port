@@ -23,6 +23,8 @@ export function ReloginActionDialog({ action, visible = true, uploadAvailable, u
   const [uploadPreferenceSaved, setUploadPreferenceSaved] = useState(true);
   const saved = uploadPreferenceSaved && uploadTargetSaved;
   const targetName = uploadTargetLabel(uploadTarget);
+  const uploadEffect = uploadTarget === "cpa" ? cpaUploadEffect :
+    sub2UploadEffect + "修复账号级 401 后会重新开启调度，即使此前手动关闭了调用开关。";
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const submitting = useRef(false);
@@ -73,7 +75,7 @@ export function ReloginActionDialog({ action, visible = true, uploadAvailable, u
           {onUploadTargetChange && <UploadTargetPicker value={uploadTarget} onChange={onUploadTargetChange} disabled={busy} sub2apiAvailable={uploadTargets?.sub2api?.available} cpaAvailable={uploadTargets?.cpa?.available} />}
           <label className={`totp-workflow-option ${uploadAfterRelogin ? "is-selected" : ""} ${!uploadAvailable || !uploadConfigured ? "is-disabled" : ""}`}>
             <span className="totp-option-icon" aria-hidden="true"><Send size={18} /></span>
-            <span className="totp-option-copy"><strong>成功后自动上传 {targetName}</strong><span>{!uploadAvailable ? `当前服务暂不支持 ${targetName} 上传。` : !uploadConfigured ? uploadTarget === "cpa" ? "请先读取并保存 CPA 管理地址和管理密钥。" : "请先配置 Sub2API 地址和管理员 API Key。" : uploadTarget === "cpa" ? cpaUploadEffect : sub2UploadEffect}</span></span>
+            <span className="totp-option-copy"><strong>成功后自动上传 {targetName}</strong><span>{!uploadAvailable ? `当前服务暂不支持 ${targetName} 上传。` : !uploadConfigured ? uploadTarget === "cpa" ? "请先读取并保存 CPA 管理地址和管理密钥。" : "请先配置 Sub2API 地址和管理员 API Key。" : uploadEffect}</span></span>
             <span className="totp-option-switch"><input type="checkbox" role="switch" aria-label={`成功后自动上传 ${targetName}`} checked={uploadAfterRelogin} disabled={busy || !uploadAvailable || !uploadConfigured} onChange={(event) => changeUpload(event.target.checked)} /><span aria-hidden="true" /></span>
           </label>
           {uploadAvailable && !uploadConfigured && <button type="button" className="totp-configure-link" disabled={busy} onClick={() => onConfigureUpload(uploadTarget)}><Settings2 size={13} />配置 {targetName}<ChevronRight size={13} /></button>}

@@ -10,7 +10,7 @@ export function inventorySubject(item) {
     email: item.email || "", userId: item.userId || "", workspace: item.workspace || "",
     authorizationMethod: item.authorizationMethod,
     revision: item.revision, generation: item.generation, authorizationRevision: item.authorizationRevision,
-    planType: item.plan, manualExpiresAt: item.manualExpiresAt,
+    planType: item.plan, planDegraded: item.planDegraded, rotationAt: item.rotationAt, manualExpiresAt: item.manualExpiresAt,
     subscriptionExpiresAt: item.subscriptionExpiresAt,
     subscriptionPlanCheckedAt: item.subscriptionPlanCheckedAt,
     subscriptionPlanSource: item.subscriptionPlanSource, subscriptionPlanStale: item.subscriptionPlanStale,
