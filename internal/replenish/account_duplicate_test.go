@@ -261,14 +261,10 @@ func TestAccountReplenishmentRechecksReceiptAfterAdmission(t *testing.T) {
 			if err != nil || f.accounts.preparationCount() != 1 || len(final.AccountAttempts) != 1 {
 				t.Fatal("continuation replayed or lost a login", err)
 			}
-			if when == "other-instance" {
-				f.assertWrites(t, final, []string{a.Email}, 1)
-			} else {
-				f.assertWrites(t, final, nil, 0)
-				d := final.AccountAttempts[0].Delivery
-				if d.Outcome != "not_sent" || d.Code != "identity_conflict" || len(f.accounts.beforeSend) != 0 {
-					t.Fatal("new matching receipt did not veto the send", d.Code)
-				}
+			f.assertWrites(t, final, nil, 0)
+			d := final.AccountAttempts[0].Delivery
+			if d.Outcome != "not_sent" || d.Code != "identity_conflict" || len(f.accounts.beforeSend) != 0 {
+				t.Fatal("new matching receipt did not veto the send", d.Code)
 			}
 		})
 	}

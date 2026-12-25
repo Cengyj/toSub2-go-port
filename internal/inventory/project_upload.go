@@ -187,42 +187,66 @@ func (r *Repository) VisitProjectUploads(ctx context.Context, target, instance s
 	return r.visitProjectUploads(ctx, dir, key, visit)
 }
 
+// VisitProjectUploadIdentities exposes only local replenishment vetoes.
+// Marker issuance alone does not imply a write. As with VisitProjectUploads,
+// the caller must discard the accumulated snapshot on error.
+func (r *Repository) VisitProjectUploadIdentities(ctx context.Context, visit func(email, user, workspace string)) error {
+	return r.visitProjectUploadDirs(ctx, "", func(p ProjectUpload) {
+		if p.Delivery == "saved" || p.Delivery == "pending" {
+			visit(p.Email, p.UserID, p.AccountID)
+		}
+	})
+}
+
 // ForeignProjectMarkers checks only exact marker collisions. A remote ID,
 // mailbox or workspace in a different installation has no authority here.
 func (r *Repository) ForeignProjectMarkers(ctx context.Context, target, instance string, markers map[string]string) (map[string]bool, error) {
-	dir, current, err := r.projectUploadDir(target, instance)
+	_, current, err := r.projectUploadDir(target, instance)
 	if err != nil {
 		return nil, err
 	}
-	root := filepath.Dir(dir)
-	if err := r.checkPath(root); err != nil {
+	blocked := make(map[string]bool)
+	err = r.visitProjectUploadDirs(ctx, current, func(p ProjectUpload) {
+		if id := markers[p.Marker]; id != "" {
+			blocked[id] = true
+		}
+	})
+	if err != nil {
 		return nil, err
+	}
+	return blocked, nil
+}
+
+func (r *Repository) visitProjectUploadDirs(ctx context.Context, skip string, visit func(ProjectUpload)) error {
+	if r == nil || r.root == "" {
+		return ErrInvalid
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	root := filepath.Join(r.root, "project-uploads")
+	if err := r.checkPath(root); err != nil {
+		return err
 	}
 	dirs, err := os.ReadDir(root)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return nil
 	}
 	if err != nil {
-		return nil, ErrUnavailable
+		return ErrUnavailable
 	}
-	blocked := make(map[string]bool)
 	for _, d := range dirs {
-		if d.Name() == current {
+		if d.Name() == skip {
 			continue
 		}
 		if !d.IsDir() || !validID(d.Name()) {
-			return nil, ErrUnavailable
+			return ErrUnavailable
 		}
-		err := r.visitProjectUploads(ctx, filepath.Join(root, d.Name()), d.Name(), func(p ProjectUpload) {
-			if id := markers[p.Marker]; id != "" {
-				blocked[id] = true
-			}
-		})
-		if err != nil {
-			return nil, err
+		if err := r.visitProjectUploads(ctx, filepath.Join(root, d.Name()), d.Name(), visit); err != nil {
+			return err
 		}
 	}
-	return blocked, ctx.Err()
+	return ctx.Err()
 }
 
 func (r *Repository) visitProjectUploads(ctx context.Context, dir, key string, visit func(ProjectUpload)) error {

@@ -45,6 +45,15 @@ func queuePoolLoginFixture(t *testing.T, manager *jobs.Manager, id string) (*job
 }
 
 func TestPoolAccountRunnerRechecksManualUnknownAfterQueueBeforeAnyNetwork(t *testing.T) {
+	testPoolAccountRunnerRechecksTransfer(t, inventory.LegacyUploadUnknown)
+}
+
+func TestPoolAccountRunnerRechecksManualSaveAfterQueueBeforeAnyNetwork(t *testing.T) {
+	testPoolAccountRunnerRechecksTransfer(t, inventory.LegacyUploadSaved)
+}
+
+func testPoolAccountRunnerRechecksTransfer(t *testing.T, outcome inventory.LegacyUploadOutcome) {
+	t.Helper()
 	for _, durable := range []bool{false, true} {
 		t.Run(map[bool]string{false: "ephemeral", true: "durable"}[durable], func(t *testing.T) {
 			clearCLISensitiveEnvironment(t)
@@ -71,11 +80,11 @@ func TestPoolAccountRunnerRechecksManualUnknownAfterQueueBeforeAnyNetwork(t *tes
 			}
 			repo := inventory.NewMetadata(cfg.OutputRoot)
 			account := document["accounts"].([]any)[0].(map[string]any)
-			if err := repo.CheckAutomaticLogin(t.Context(), account); err != nil {
+			if err := repo.CheckReplenishmentLogin(t.Context(), account); err != nil {
 				t.Fatal("pre-queue transfer fixture was not initially clear", err)
 			}
-			// The account was already queued when a mature manual transfer
-			// acquired the real account lock and lost its remote response.
+			// The child is queued but the manual transfer gets the account
+			// lock first. The worker must recheck its result before login.
 			unlock, err := acquireOperationAccountLock(cfg.ChatGPTBase, job.Email)
 			if err != nil {
 				t.Fatal(err)
@@ -85,7 +94,7 @@ func TestPoolAccountRunnerRechecksManualUnknownAfterQueueBeforeAnyNetwork(t *tes
 				_ = unlock()
 				t.Fatal(err)
 			}
-			if err := finish(inventory.LegacyUploadUnknown); err != nil {
+			if err := finish(outcome); err != nil {
 				_ = unlock()
 				t.Fatal(err)
 			}
@@ -107,14 +116,18 @@ func TestPoolAccountRunnerRechecksManualUnknownAfterQueueBeforeAnyNetwork(t *tes
 				time.Sleep(5 * time.Millisecond)
 			}
 			if !state.ExecutionDone || !state.PersistenceConfirmed || state.AuthorizationSaved || state.Status != "failed" || network.Load() != 0 {
-				t.Fatalf("unresolved pre-existing grant entered production login: status=%s done=%v confirmed=%v network=%d", state.Status, state.ExecutionDone, state.PersistenceConfirmed, network.Load())
+				t.Fatalf("previous transfer entered production login: status=%s done=%v confirmed=%v network=%d", state.Status, state.ExecutionDone, state.PersistenceConfirmed, network.Load())
 			}
 			after, err := os.ReadFile(path)
 			if err != nil || string(after) != string(before) {
 				t.Fatal("blocked worker replaced the original authorization", err)
 			}
-			if err := repo.CheckAutomaticLogin(t.Context(), account); !errors.Is(err, inventory.ErrGrantOwned) {
-				t.Fatal("blocked worker released unresolved transfer evidence", err)
+			if err := repo.CheckReplenishmentLogin(t.Context(), account); !errors.Is(err, inventory.ErrGrantOwned) {
+				t.Fatal("blocked worker released transfer evidence", err)
+			}
+			err = repo.CheckAutomaticLogin(t.Context(), account)
+			if outcome == inventory.LegacyUploadUnknown && !errors.Is(err, inventory.ErrGrantOwned) || outcome == inventory.LegacyUploadSaved && err != nil {
+				t.Fatal("repair eligibility changed", err)
 			}
 			unlock, err = acquireOperationAccountLock(cfg.ChatGPTBase, job.Email)
 			if err != nil {

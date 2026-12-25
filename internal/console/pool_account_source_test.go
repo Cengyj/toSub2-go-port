@@ -201,9 +201,14 @@ func TestPoolAccountSourceImportedAccountUsesRealChildAndCommittedGrant(t *testi
 			if err != nil || stock.Total != 0 {
 				t.Fatal("account bridge created a fake inventory item", err)
 			}
+			// There is no parent delivery or project marker in this bridge
+			// fixture. Only the confirmed legacy identity is available.
 			rows, err = s.poolAccountCandidates(t.Context(), request)
-			if err != nil || len(rows) != 1 {
-				t.Fatal("confirmed prior transfer blocked a future fresh login", err)
+			if err != nil || len(rows) != 0 || calls.Load() != 1 {
+				t.Fatal("confirmed identity was still eligible for replenishment", err)
+			}
+			if err := s.inventory.CheckAutomaticLogin(t.Context(), lease.Account); err != nil {
+				t.Fatal("replenishment history blocked a separate repair login", err)
 			}
 		})
 	}

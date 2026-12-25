@@ -73,7 +73,13 @@ func (r jobOperationRunner) checkPoolAccountLogin(ctx context.Context, job *jobs
 			return application.ErrInsightGrantIdentity
 		}
 	}
-	if err := r.inventory.CheckAutomaticLogin(ctx, account); err != nil {
+	// A manual transfer may have settled while this child was queued.
+	// Only an in-place repair can log in again for a confirmed member.
+	check := r.inventory.CheckAutomaticLogin
+	if job.Automation.Purpose == jobs.AutomaticPurposeReplenishAccount {
+		check = r.inventory.CheckReplenishmentLogin
+	}
+	if err := check(ctx, account); err != nil {
 		return errors.Join(inventory.ErrGrantOwned, err)
 	}
 	if job.Automation.Purpose == jobs.AutomaticPurposeReplenishAccount {

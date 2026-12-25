@@ -1,6 +1,7 @@
 package inventory
 
 import (
+	"context"
 	"iter"
 
 	"tosub2-go-port/internal/authmaterial"
@@ -167,4 +168,97 @@ func (i Item) TargetUses(target, instance string, includeHistorical bool) iter.S
 			}
 		}
 	}
+}
+
+// VisitUploadIdentities rechecks the latest local evidence before creating
+// a remote entry. No scoped copy, sorting or material access is needed.
+func (r *Repository) VisitUploadIdentities(ctx context.Context, visit func(email, user, workspace string)) error {
+	rows, err := r.scanRecords(ctx)
+	if err != nil {
+		return err
+	}
+	TargetStock{local: rows}.VisitUploadIdentities(visit)
+	return ctx.Err()
+}
+
+// VisitUploadIdentities projects vetoes for replenishment from the whole
+// validated scan. Activity remains scoped to the original target for receipt
+// reconciliation, capacity, and cleanup.
+func (s TargetStock) VisitUploadIdentities(visit func(email, user, workspace string)) {
+	s.each(func(i *Item) {
+		if !i.hasUploadEvidence() {
+			return
+		}
+		if i.UserID != "" && i.Workspace != "" {
+			visit(i.Email, i.UserID, i.Workspace)
+		} else if i.Email != "" {
+			// An incomplete legacy identity can only reserve its own mailbox.
+			visit(i.Email, "", "")
+		}
+	})
+}
+
+func (i *Item) hasUploadEvidence() bool {
+	// The current projection can predate the journal. Legacy account
+	// transfers also leave entries without a target or operation ID.
+	legacy := func(code string) bool { return code == "LEGACY_UPLOAD_SAVED" || code == "LEGACY_UPLOAD_INTENT" }
+	if legacy(i.Code) || uploadVeto(i.State) {
+		return true
+	}
+
+	// A save is permanent. Only outstanding writes need tracking, even
+	// when local removal, retries and different destinations interleave.
+	// Refer to immutable events instead of copying a journal per attempt.
+	type operation struct {
+		target, instance, id       string
+		generation, config, policy int64
+	}
+	pending := make(map[operation]*Event)
+	for n := range i.History {
+		e := &i.History[n]
+		if legacy(e.Code) {
+			return true
+		}
+		if e.OperationID == "" || e.Target != "sub2api" && e.Target != "cpa" {
+			continue
+		}
+		key := operation{e.Target, e.Instance, e.OperationID, e.Generation, e.ConfigVersion, e.PolicyVersion}
+		switch e.State {
+		case "accepted", "verified", "quota_pending":
+			return true
+		case "dispatching", "upload_unknown":
+			pending[key] = e
+		default:
+			if intent := pending[key]; intent != nil && e.settlesUnsuccessfulUpload(intent) {
+				delete(pending, key)
+			}
+		}
+	}
+	return len(pending) != 0
+}
+
+func (e *Event) settlesUnsuccessfulUpload(intent *Event) bool {
+	switch {
+	case e.State == "upload_failed":
+		// Recovery records a definite negative receipt under its original
+		// binding before restoring the previous queue state.
+		return sameIntentIdentity(*intent, *e) && (UploadRejected(e.Code) || unsent(e.Code, false))
+	case intent.State != "dispatching":
+		return false
+	case queueState(e.State):
+		// A direct release restores the pre-claim binding and digest.
+		return UploadRejected(e.Code) || unsent(e.Code, false)
+	case e.State == "quarantined":
+		// An ambiguous quarantine after dispatch is still outstanding.
+		return sameIntentIdentity(*intent, *e) && UploadRejected(e.Code)
+	}
+	return false
+}
+
+func uploadVeto(state string) bool {
+	switch state {
+	case "accepted", "quota_pending", "verified", "dispatching", "upload_unknown":
+		return true
+	}
+	return false
 }

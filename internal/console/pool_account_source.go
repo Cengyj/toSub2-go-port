@@ -81,7 +81,7 @@ func (s *Server) poolAccountLoginEligible(ctx context.Context, job *jobs.Job) bo
 		(job.HasTOTPKey || job.TOTPKnownEnabled || job.LastAuthRequirements["mfa"]) && totp == "" || job.ProxyConfigured && proxy == "" {
 		return false
 	}
-	return s.quality.CheckAccountLoginTransfer(ctx, job.ID, s.inventory.CheckAutomaticLogin) == nil
+	return s.quality.CheckAccountLoginTransfer(ctx, job.ID, s.inventory.CheckReplenishmentLogin) == nil
 }
 
 func (s *Server) poolAccountCandidates(ctx context.Context, request replenish.AccountSourceRequest) ([]replenish.AccountCandidate, error) {
@@ -283,7 +283,7 @@ func (s *Server) acquirePoolAccount(ctx context.Context, request replenish.Accou
 		authorization.Release()
 		return nil, jobs.ErrAutomaticChildChanged
 	}
-	if err := repository.CheckAutomaticUpload(ctx, authorization.Account); err != nil {
+	if err := repository.CheckReplenishmentUpload(ctx, authorization.Account); err != nil {
 		authorization.Release()
 		return nil, err
 	}
@@ -307,7 +307,7 @@ func (s *Server) acquirePoolAccount(ctx context.Context, request replenish.Accou
 		if err := validate(); err != nil {
 			return nil, err
 		}
-		if err := repository.CheckAutomaticUpload(ctx, authorization.Account); err != nil {
+		if err := repository.CheckReplenishmentUpload(ctx, authorization.Account); err != nil {
 			return nil, err
 		}
 		guard, err := authorization.Quality(ctx, func() error {
@@ -343,7 +343,7 @@ func (s *Server) acquirePoolAccount(ctx context.Context, request replenish.Accou
 			return err
 		}
 		var err error
-		finish, err = repository.StartAutomaticUpload(ctx, authorization.Account)
+		finish, err = repository.StartReplenishmentUpload(ctx, authorization.Account)
 		return err
 	}
 	lease.Complete = func(_ context.Context, delivery replenish.AccountDelivery) error {

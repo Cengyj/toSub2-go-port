@@ -148,7 +148,13 @@ const (
 	accountUploadManual accountUploadMode = iota
 	accountUploadAutomatic
 	accountUploadLogin
+	accountReplenishmentLogin
+	accountReplenishmentUpload
 )
+
+func (m accountUploadMode) replenishing() bool {
+	return m == accountReplenishmentLogin || m == accountReplenishmentUpload
+}
 
 func (r *Repository) accountUpload(ctx context.Context, account map[string]any, sending bool, mode accountUploadMode) (func(LegacyUploadOutcome) error, error) {
 	automatic := mode != accountUploadManual
@@ -236,9 +242,12 @@ func (r *Repository) accountUpload(ctx context.Context, account map[string]any, 
 				return nil, ErrGrantOwned
 			}
 		}
+		if mode.replenishing() && i.hasUploadEvidence() {
+			return nil, ErrGrantOwned
+		}
 	}
 	if automatic {
-		if err := r.checkAutomaticUploadIntents(ctx, keys, id, mode == accountUploadLogin); err != nil {
+		if err := r.checkAutomaticUploadIntents(ctx, keys, id, mode); err != nil {
 			return nil, err
 		}
 	}

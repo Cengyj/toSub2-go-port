@@ -100,4 +100,31 @@ func TestLegacyUploadWeakCPAHonorsPendingInventory(t *testing.T) {
 	if err := reopened.CheckAutomaticUpload(ctx, next); err != nil || !errors.Is(reopened.CheckAutomaticUpload(ctx, original), ErrGrantOwned) {
 		t.Fatal("manual confirmation did not permit exactly the independent new grant", err)
 	}
+	for _, err := range []error{reopened.CheckReplenishmentLogin(ctx, next), reopened.CheckReplenishmentUpload(ctx, next)} {
+		if !errors.Is(err, ErrGrantOwned) {
+			t.Error("replenishment overlooked a saved inventory member after rotation", err)
+		}
+	}
+}
+
+func TestReplenishmentLoginHonorsTokenOnlyUpload(t *testing.T) {
+	ctx := t.Context()
+	r, protector := setup(t)
+	original := automaticFreshGrant(1, "original")
+	credentials := original["credentials"].(map[string]any)
+	weak := map[string]any{"credentials": map[string]any{"access_token": credentials["access_token"]}}
+	finish, err := r.StartLegacyUpload(ctx, weak)
+	if err != nil || finish(LegacyUploadSaved) != nil {
+		t.Fatal("failed to save legacy upload", err)
+	}
+	reopened := New(filepath.Dir(filepath.Dir(r.root)), protector)
+	if err := reopened.CheckReplenishmentLogin(ctx, original); !errors.Is(err, ErrGrantOwned) {
+		t.Error("the committed grant matched the legacy transfer before login", err)
+	}
+	if err := reopened.CheckAutomaticLogin(ctx, original); err != nil {
+		t.Error("confirmed transfer blocked an in-place repair", err)
+	}
+	if err := reopened.CheckReplenishmentLogin(ctx, account(2)); err != nil {
+		t.Error("unrelated token blocked", err)
+	}
 }

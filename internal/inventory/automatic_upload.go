@@ -26,10 +26,30 @@ func (r *Repository) StartAutomaticUpload(ctx context.Context, account map[strin
 	return r.accountUpload(ctx, account, true, accountUploadAutomatic)
 }
 
-// The caller owns all token aliases and the optional identity lease. A saved
-// identity alone may be reused only with a genuinely new token pair: fresh
-// remote duplicate/capacity checks still belong to the unified parent run.
-func (r *Repository) checkAutomaticUploadIntents(ctx context.Context, keys []string, id string, login bool) error {
+// CheckReplenishmentLogin applies the additional no-repeat rule when a
+// prior committed authorization already identifies a potential candidate.
+func (r *Repository) CheckReplenishmentLogin(ctx context.Context, account map[string]any) error {
+	_, err := r.accountUpload(ctx, account, false, accountReplenishmentLogin)
+	return err
+}
+
+// CheckReplenishmentUpload checks the newly prepared identity before a probe.
+func (r *Repository) CheckReplenishmentUpload(ctx context.Context, account map[string]any) error {
+	_, err := r.accountUpload(ctx, account, false, accountReplenishmentUpload)
+	return err
+}
+
+// StartReplenishmentUpload repeats the check while acquiring the transfer
+// leases. A confirmed legacy member digest alone can veto a creation even
+// if there is no inventory row or project marker for the original operation.
+func (r *Repository) StartReplenishmentUpload(ctx context.Context, account map[string]any) (func(LegacyUploadOutcome) error, error) {
+	return r.accountUpload(ctx, account, true, accountReplenishmentUpload)
+}
+
+// The caller owns the token and identity leases. A repair can use a fresh
+// authorization for its original member. Replenishment cannot create it again.
+func (r *Repository) checkAutomaticUploadIntents(ctx context.Context, keys []string, id string, mode accountUploadMode) error {
+	login := mode == accountUploadLogin || mode == accountReplenishmentLogin
 	identityKey := ""
 	if id != "" {
 		identityKey = hashParts("legacy-identity", id)
@@ -39,7 +59,9 @@ func (r *Repository) checkAutomaticUploadIntents(ctx context.Context, keys []str
 		if err != nil {
 			return err
 		}
-		if intent.Schema != 0 && (!intent.Confirmed || !login && key != identityKey) {
+		// A legacy sender may have known only a token. The previous
+		// authorization is then our last chance to match before login.
+		if intent.Schema != 0 && (mode.replenishing() || !intent.Confirmed || !login && key != identityKey) {
 			return ErrGrantOwned
 		}
 		refresh, err := r.readLegacyIntent(ctx, r.legacyRefreshPath(key), key)

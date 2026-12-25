@@ -139,7 +139,7 @@ func TestManualSub2UploadGuardsReplenishment(t *testing.T) {
 				return
 			}
 			want := b
-			if mode == "marker-only" || mode == "refused" || mode == "other-instance" || mode == "alias" {
+			if mode == "marker-only" || mode == "refused" || mode == "alias" {
 				want = a
 			}
 			preview := f.accountAction(t, "preview")

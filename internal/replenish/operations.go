@@ -544,8 +544,14 @@ func (s *Service) dispatch(ctx context.Context, t string, p Policy, c Connection
 		if err := qualityGuard(); err != nil {
 			return err
 		}
-		if r.Action != "manual-upload" && p.AdvanceEnabled && !condition.checked {
-			return remote.ErrIncomplete
+		if r.Action != "manual-upload" {
+			if p.AdvanceEnabled && !condition.checked {
+				return remote.ErrIncomplete
+			}
+			// The candidate snapshot predates the claim and quality checks.
+			if err := s.recheckLocalUpload(ctx, d, true); err != nil {
+				return err
+			}
 		}
 		if condition.advance != nil {
 			if err := s.reserveAdvance(ctx, t, c, p, condition.advance, i, r); err != nil {

@@ -261,3 +261,47 @@ func TestAutomaticUploadLoginAllowsOnlyConfirmedPriorRefresh(t *testing.T) {
 		})
 	}
 }
+
+// A confirmed in-place repair can leave only a member digest. Preserve
+// unrelated repair and manual checks while vetoing another pool creation.
+func TestReplenishmentHonorsLegacyIdentityInsideLease(t *testing.T) {
+	for _, outcome := range []LegacyUploadOutcome{LegacyUploadSaved, LegacyUploadUnknown, LegacyUploadRejected} {
+		t.Run(map[LegacyUploadOutcome]string{LegacyUploadSaved: "saved", LegacyUploadUnknown: "unknown", LegacyUploadRejected: "rejected"}[outcome], func(t *testing.T) {
+			ctx := t.Context()
+			r, protector := setup(t)
+			other := New(filepath.Dir(filepath.Dir(r.root)), protector)
+			fresh := automaticFreshGrant(1, "replenishment")
+			if err := other.CheckReplenishmentUpload(ctx, fresh); err != nil {
+				t.Fatal("unused identity was refused", err)
+			}
+			finish, err := r.StartAutomaticUpload(ctx, account(1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if done, err := other.StartReplenishmentUpload(ctx, fresh); done != nil || !errors.Is(err, ErrConflict) {
+				t.Fatal("contending creation bypassed the current transfer", err)
+			}
+			if err := finish(outcome); err != nil {
+				t.Fatal(err)
+			}
+			loginErr := other.CheckReplenishmentLogin(ctx, account(1))
+			preflightErr := other.CheckReplenishmentUpload(ctx, fresh)
+			done, err := other.StartReplenishmentUpload(ctx, fresh)
+			if outcome == LegacyUploadRejected {
+				if loginErr != nil || preflightErr != nil || err != nil || done == nil || done(LegacyUploadRejected) != nil {
+					t.Fatal("definite refusal left a historical veto", loginErr, preflightErr, err)
+				}
+			} else if done != nil || !errors.Is(err, ErrGrantOwned) || !errors.Is(loginErr, ErrGrantOwned) || !errors.Is(preflightErr, ErrGrantOwned) {
+				t.Fatal("replenishment ignored saved or pending identity", loginErr, preflightErr, err)
+			}
+			if err := other.CheckReplenishmentUpload(ctx, account(2)); err != nil {
+				t.Fatal("independent identity was blocked", err)
+			}
+			if outcome == LegacyUploadSaved {
+				if other.CheckAutomaticUpload(ctx, fresh) != nil || other.CheckLegacyUpload(ctx, fresh) != nil {
+					t.Fatal("replenishment veto changed repair or manual transfer eligibility")
+				}
+			}
+		})
+	}
+}

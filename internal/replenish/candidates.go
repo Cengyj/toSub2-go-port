@@ -39,7 +39,10 @@ func (r *Run) reserveRoundMembers(index *remote.CandidateIndex, activity []inven
 // The preview and executor use this same public queue. Material stays sealed
 // until ClaimCandidate revalidates the selected revision under the item lease.
 func (r *Run) planCandidates(target string, p Policy, stock inventory.TargetStock, owners *uploadOwners, attempted map[string]bool) []inventory.QueueEntry {
-	ordered := stock.Queue()
+	return r.filterCandidates(target, p, stock.Queue(), owners, attempted)
+}
+
+func (r *Run) filterCandidates(target string, p Policy, ordered []inventory.QueueEntry, owners *uploadOwners, attempted map[string]bool) []inventory.QueueEntry {
 	candidates := ordered[:0]
 	var identities *remote.CandidateIndex
 	now := time.Now()

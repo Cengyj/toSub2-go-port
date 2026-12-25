@@ -184,34 +184,40 @@ func (s *Service) credentialCandidates(ctx context.Context, r *Run, p Policy, c 
 
 func (s *Service) previewSources(ctx context.Context, r *Run, p Policy, c Connection, view *roundObservation, attempted map[string]bool) string {
 	var candidates []inventory.QueueEntry
-	if s.repo.Available() {
-		var err error
-		candidates, err = s.credentialCandidates(ctx, r, p, c, view, attempted)
-		if err != nil {
-			return code(err)
-		}
-	} else {
-		r.LocalCandidates = new(int)
-	}
-	var credentials []inventory.Selection
 	var accounts []AccountCandidate
 	for _, source := range p.sourceOrder() {
-		left := view.limit - len(accounts) - len(credentials)
-		if left == 0 {
-			break
-		}
 		switch source {
 		case "account":
+			if len(candidates) >= view.limit {
+				continue
+			}
 			rows, err := s.planAccounts(ctx, r, p, c, view)
 			if err != nil {
 				return code(err)
 			}
-			accounts = rows[:min(len(rows), left)]
+			// With credentials first, directory discovery may have added
+			// new vetoes. Only the short, already selected queue needs a
+			// second look. Keep the plan, skips and local count consistent.
+			if len(candidates) > 0 {
+				candidates = r.filterCandidates(r.Target, p, candidates, view.owners, attempted)
+				*r.LocalCandidates = len(candidates)
+			}
+			accounts = rows[:min(len(rows), view.limit-len(candidates))]
 		case "credentials":
-			for _, item := range candidates[:min(len(candidates), left)] {
-				credentials = append(credentials, item.Selection())
+			if !s.repo.Available() {
+				r.LocalCandidates = new(int)
+				continue
+			}
+			var err error
+			candidates, err = s.credentialCandidates(ctx, r, p, c, view, attempted)
+			if err != nil {
+				return code(err)
 			}
 		}
+	}
+	var credentials []inventory.Selection
+	for _, item := range candidates[:min(len(candidates), view.limit-len(accounts))] {
+		credentials = append(credentials, item.Selection())
 	}
 	r.AccountPlan, r.CandidatePlan = accounts, credentials
 	r.Planned = len(accounts) + len(credentials)

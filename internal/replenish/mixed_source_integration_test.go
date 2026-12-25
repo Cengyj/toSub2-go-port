@@ -368,6 +368,22 @@ func newMixedSourceUpstream(target string, accountCount int) *mixedSourceUpstrea
 	return u
 }
 
+func (u *mixedSourceUpstream) connect(t *testing.T, c *Connection) {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { u.serve(t, w, r) }))
+	t.Cleanup(server.Close)
+	c.BaseURL = server.URL
+	var err error
+	if u.target == "cpa" {
+		c.Adapter, err = remote.NewCPA(cpa.Config{BaseURL: server.URL, APIKey: "fixture-cpa"})
+	} else {
+		c.Adapter, err = remote.NewSub2API(sub2api.Config{BaseURL: server.URL, APIKey: syntheticAdminKey}, sub2api.UploadOptions{})
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func newMixedSourceFixture(t *testing.T, target, preference string, accountCount, credentialCount, need, roundLimit, totalLimit int) *mixedSourceFixture {
 	t.Helper()
 	x := setup(t)
@@ -386,18 +402,7 @@ func newMixedSourceFixture(t *testing.T, target, preference string, accountCount
 		u.sources[name+"@example.invalid"] = "credential"
 	}
 	x.svc.deps.AccountSource = a.hooks(t)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { u.serve(t, w, r) }))
-	t.Cleanup(server.Close)
-	x.c.BaseURL = server.URL
-	var err error
-	if target == "cpa" {
-		x.c.Adapter, err = remote.NewCPA(cpa.Config{BaseURL: server.URL, APIKey: "fixture-cpa"})
-	} else {
-		x.c.Adapter, err = remote.NewSub2API(sub2api.Config{BaseURL: server.URL, APIKey: syntheticAdminKey}, sub2api.UploadOptions{})
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
+	u.connect(t, &x.c)
 	p, err := x.svc.policy(target)
 	if err != nil {
 		t.Fatal(err)

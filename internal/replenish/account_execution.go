@@ -42,27 +42,47 @@ func (s *Service) planAccounts(ctx context.Context, r *Run, p Policy, c Connecti
 		if err := s.excludeWaitingAccounts(ctx, r, request.tried); err != nil {
 			return nil, err
 		}
-		rows, err := hooks.Candidates(ctx, request)
+		r.accountCandidates, err = hooks.Candidates(ctx, request)
 		if err != nil {
 			return nil, err
 		}
-		// The other target can finish a login during discovery. Such a
-		// candidate already carries the new generation, so the admission
-		// CAS alone cannot detect it. Later changes invalidate that CAS.
-		if len(rows) != 0 && r.Action != "preview" {
-			if err := s.excludeWaitingAccounts(ctx, r, request.tried); err != nil {
-				return nil, err
-			}
-		}
-		r.accountCandidates = rows
 		r.accountExclusions = request.tried
 	}
+	// A login or a transfer on the other service can settle during a
+	// directory lookup or a previous preparation. Recheck before spending
+	// a slot. Refill a truncated directory at most once per admission.
+	for pass := 0; ; pass++ {
+		// Even an empty directory can leave a credential fallback.
+		if len(r.accountCandidates) == 0 {
+			if view.stock.Len() > 0 {
+				return nil, s.visitLocalUploads(ctx, true, owners.local.Reserve)
+			}
+			return nil, nil
+		}
+		if err := s.excludeWaitingAccounts(ctx, r, request.tried); err != nil {
+			return nil, err
+		}
+		if err := s.visitLocalUploads(ctx, true, owners.local.Reserve); err != nil {
+			return nil, err
+		}
+		rows := r.eligibleAccounts(request)
+		if pass > 0 || len(r.accountCandidates) != request.Limit || len(rows)+len(r.AccountAttempts) >= request.Limit {
+			return rows, nil
+		}
+		r.accountCandidates, err = hooks.Candidates(ctx, request)
+		if err != nil {
+			return nil, err
+		}
+	}
+}
+
+func (r *Run) eligibleAccounts(request AccountSourceRequest) []AccountCandidate {
 	rows := r.accountCandidates
 	seen := make(map[string]bool, len(rows)+len(r.AccountAttempts))
 	for _, attempt := range r.AccountAttempts {
 		seen[attempt.Candidate.SourceID] = true
 	}
-	result := make([]AccountCandidate, 0, min(len(rows), p.RoundLimit))
+	result := make([]AccountCandidate, 0, min(len(rows), request.Limit))
 	for _, row := range rows {
 		if row.SourceID == "" || row.JobID == "" || row.AccountID == "" || row.Email == "" ||
 			len(row.SourceID) > 256 || len(row.JobID) > 256 || len(row.AccountID) > 256 || len(row.Email) > 320 || seen[row.SourceID] || request.SkipAccount(row.JobID, row.Email) {
@@ -70,11 +90,11 @@ func (s *Service) planAccounts(ctx context.Context, r *Run, p Policy, c Connecti
 		}
 		seen[row.SourceID] = true
 		result = append(result, row)
-		if len(result)+len(r.AccountAttempts) >= p.RoundLimit {
+		if len(result)+len(r.AccountAttempts) >= request.Limit {
 			break
 		}
 	}
-	return result, nil
+	return result
 }
 
 // Admission belongs only to a new attempt. Continue has already verified the
@@ -273,18 +293,16 @@ func (s *Service) dispatchAccount(ctx context.Context, r *Run, p Policy, c Conne
 		return setUnsent("quality_settings_unavailable")
 	}
 	condition := s.newDeliveryCondition(ctx, r.Target, p, c, r, view.summary)
-	var final roundObservation
 	checkCtx = remote.WithObservationCheck(checkCtx, func(live remote.Observation) error {
 		if err := condition.check(live); err != nil {
 			return err
 		}
-		final = roundObservation{summary: Summary{Records: live.Records}, stock: view.stock}
-		if r.Target == "cpa" {
-			// Manual CPA transfers do not share the Sub2API target lease.
-			// Re-read local receipts once the alias lease is held below.
-			return nil
+		// The same prepared candidate already passed the round exclusions.
+		// Check the fresh listing without building another full index.
+		if remote.CandidateConflict(r.Target, d.Email, d.UserID, d.AccountID, live.Records) != "" {
+			return remote.ErrConflict
 		}
-		return s.checkAccountOwner(ctx, r, c, &final, d)
+		return s.recheckLocalUpload(ctx, d, false)
 	})
 	intent := false
 	remoteID, uploadErr := c.Adapter.Create(remote.WithBeforeSend(checkCtx, func() error {
@@ -312,10 +330,10 @@ func (s *Service) dispatchAccount(ctx context.Context, r *Run, p Policy, c Conne
 		// intent and the first response checkpoint. An exit at Complete
 		// must not leave a settled-looking response on disk.
 		attempt.TransferPending = true
-		if r.Target == "cpa" {
-			if err := s.checkAccountOwner(ctx, r, c, &final, d); err != nil {
-				return err
-			}
+		// A transfer to the other service can settle between the final
+		// listing and acquisition of the alias lease on either target.
+		if err := s.recheckLocalUpload(ctx, d, true); err != nil {
+			return err
 		}
 		attempt.Delivery.Outcome, attempt.Delivery.Code = "dispatching", "upload_intent"
 		if err := s.saveAccountDelivery(ctx, attempt.Delivery); err != nil {

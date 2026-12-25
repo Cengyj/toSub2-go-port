@@ -114,7 +114,15 @@ func TestManualCPAUploadStaysExcludedAfterFileDeletion(t *testing.T) {
 // A manual CPA transfer can complete after the last observation but before
 // the account lease is acquired. Its receipt must win even if hidden forever.
 func TestLocalUploadCPAChecksNewManualReceiptInsideLease(t *testing.T) {
-	f := newMixedSourceFixture(t, "cpa", AccountsFirst, 1, 0, 1, 1, 3)
+	for _, target := range []string{"cpa", "sub2api"} {
+		t.Run(target, func(t *testing.T) {
+			testLateManualCPAReceipt(t, target)
+		})
+	}
+}
+
+func testLateManualCPAReceipt(t *testing.T, target string) {
+	f := newMixedSourceFixture(t, target, AccountsFirst, 1, 0, 1, 1, 3)
 	hooks := f.x.svc.deps.AccountSource
 	acquire := hooks.Acquire
 	var submitted int
