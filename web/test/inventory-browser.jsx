@@ -1,9 +1,9 @@
 // Opt-in browser acceptance. Only /capture reaches this loopback test server.
 import React from "react";
 import { createRoot } from "react-dom/client";
-import { App } from "../src/app.jsx";
+import { App } from "./inventory-components.jsx";
 import { ConfirmationProvider } from "../src/components/ui.jsx";
-import { INVENTORY_TARGET_PREFERENCE_KEY } from "../src/lib/console.js";
+import { checkTarget, monitorTransport, policyEditor, policySummary, scopeSelect, targetChoice, targetSelect } from "./monitor-fixture.js";
 
 const secret = "SYNTHETIC-PRIVATE-MATERIAL";
 const fixedTime = "2026-11-24T01:00:00Z";
@@ -138,21 +138,6 @@ function moveFocus(key, expected) {
   document.activeElement.dispatchEvent(event);
   check(event.defaultPrevented && document.activeElement === expected, "tab keyboard focus did not move with " + key);
 }
-const targetSelect = () => byLabel("管理目标");
-const scopeSelect = () => byLabel("统计数据来源");
-const policySummary = () => one('[aria-label="已保存的补充策略"]');
-const policyEditor = () => one('[aria-label="补充规则"]');
-function checkTarget(label) {
-  const select = targetSelect();
-  check(select instanceof HTMLSelectElement && select.offsetWidth > 0 && select.closest(".inventory-policy-card"), "management target dropdown missing in policy");
-  check([...select.options].map(choice => choice.textContent).join() === "CPA,Sub2API" && select.selectedOptions[0].textContent === label, "wrong management target selection");
-}
-function targetChoice(name) {
-  const select = targetSelect();
-  check(select && !select.disabled, "management target selector unavailable");
-  select.focus();
-  inputValue(select, name.toLowerCase());
-}
 function dropFiles(target, files) {
   const transfer = new DataTransfer();
   files.forEach(file => transfer.items.add(file));
@@ -180,7 +165,7 @@ function openFilePicker() {
   return dialog()?.querySelector('input[type="file"]:enabled');
 }
 const calls = [], mutations = [], downloads = [];
-let automaticTarget = {target:"",revision:0};
+
 const availableActions = {upload:true, remove:true, download:true, activate:true};
 const usedActions = {...availableActions, repeatUpload:true, activate:false};
 const items = Array.from({length:26},(_,n) => ({id:String(n+1).padStart(64,"0"),email:"identity-" + (n+1) + "@synthetic.invalid",state:"pending",actions:availableActions, source:"sub2api",batchId:"synthetic-initial",revision:1,scopedReferences:n === 0,compatible:["cpa","sub2api"], importedAt:fixedTime,userId:"user" + (n+1),workspace:"workspace",generation:1}));
@@ -201,7 +186,7 @@ items[4].scopedReferences = true;
 items[24].email = "";
 items[4].email = "manual-" + "x".repeat(200) + "@example.invalid";
 const rowUploadItem = items[7];
-const defaultPolicy = {quotaBasis:"sum",revision:1,enabled:false,countEnabled:true,quotaEnabled:true,targetCount:10,thresholdPercent:30,intervalMinutes:5,roundLimit:5,totalLimit:100,cooldownMinutes:5,refreshEnabled:false,cleanupEnabled:false,cleanupLimit:5,groupId:0};
+const defaultPolicy = {quotaBasis:"sum",revision:1,enabled:false,countEnabled:true,quotaEnabled:true,targetCount:10,thresholdPercent:30,intervalMinutes:5,roundLimit:5,totalLimit:100,cooldownMinutes:5,refreshEnabled:false,cleanupEnabled:false,cleanupLimit:5};
 const policies = {cpa:{...defaultPolicy,configRevision:"saved-cpa-old"}, sub2api:{...defaultPolicy,configRevision:"saved-sub2api-old"}};
 let cpaAddressGeneration = 1;
 const connection = target => {
@@ -209,6 +194,7 @@ const connection = target => {
   return {configured:true, baseUrl:"https://" + target + suffix + ".synthetic.invalid",revision:"saved-"+target+suffix,
     ...(target === "sub2api" ? {sub2apiUpload:{groupIds:[7,8]}} : {})};
 };
+const monitor = monitorTransport({target:"cpa",policies,connection});
 const runs = [], batches = new Map();
 let sub2ObservationOverride = null;
 let downloaded = "", copied = "", delayedTarget = "", releaseRead = null, showStarted = true;
@@ -243,23 +229,26 @@ localStorage.setItem("tosub2.console.theme",theme);
 window.fetch = async (raw, options = {}) => {
   const u = new URL(raw,location.href), method = options.method || "GET";
   if (u.pathname === "/api/bootstrap") return json({token:"synthetic",features:{credentialInventory:true}});
-  if (u.pathname === "/api/jobs") return json({jobs:[],pagination:{total:0,page:1,pageSize:20,totalPages:1},selection:[]});
-  if (!u.pathname.startsWith("/api/inventory/")) {
+  if (u.pathname === "/api/jobs") return json({jobs:[],selection:[],selectionMode:"compact",
+    pagination:{total:0,totalAll:0,page:1,pageSize:20,totalPages:1},stats:{active:0,queued:0,completed:0,available:0},
+    cancellation:{count:0,version:"empty"}});
+  if (u.pathname === "/api/pool-monitor") {
+    calls.push(method+" pool-monitor");
+    if (method === "GET") return json(monitor.read());
+    check(method==="POST","unexpected monitor method");
+    mutations.push("POST pool-monitor");
+    return json(monitor.save(JSON.parse(options.body)));
+  }
+  const history = u.pathname === "/api/pool-monitor/runs";
+  if (!history && !u.pathname.startsWith("/api/inventory/")) {
     check(u.origin === location.origin && u.pathname.startsWith("/api/") && method === "GET","unexpected system request");
     return json({});
   }
-  const path = u.pathname.slice("/api/inventory/".length);
+  const path = history ? "runs" : u.pathname.slice("/api/inventory/".length);
   check(options.headers["X-Console-Token"] === "synthetic" && options.cache === "no-store","missing private request boundary");
   calls.push(method + " " + path);
   if (method !== "GET") mutations.push(method + " " + path);
-  if (path === "automatic-target") {
-    if (method === "PUT") {
-      const selected=JSON.parse(options.body);
-      check(["cpa","sub2api"].includes(selected.target) && selected.revision===automaticTarget.revision,"stale automatic target");
-      automaticTarget={target:selected.target,revision:selected.revision+1};
-    }
-    return json(automaticTarget);
-  }
+  if (path === "runs") check(history === (u.searchParams.get("pageSize") === "15"),"wrong history or exact receipt endpoint");
   if (path === "items") {
     await firstListRead;
     if (failList) { failList=false; return new Response(null,{status:503}); }
@@ -288,19 +277,19 @@ window.fetch = async (raw, options = {}) => {
       if (!pendingImportId) {
         check(!batches.has(id),"explicit next batch reused a settled batch ID");
         pendingImportId=id;
-        const batch={id,status:"pending",results:[{fileIndex:1,itemIndex:0,status:"save_pending",code:"inventory_commit_uncertain"}]};
+        const batch={id,status:"pending",results:[1,2].map(n=>({fileIndex:1,itemIndex:n,id:items[n-1].id,status:"save_pending",code:"SAVE_UNCONFIRMED"}))};
         batches.set(id,batch);
         return json(batch);
       }
       check(id===pendingImportId,"pending local save continued under a new batch ID");
-      const batch={id,status:"complete",results:[{fileIndex:1,itemIndex:1,id:items[0].id,status:"saved"},
-        {fileIndex:1,itemIndex:2,id:items[1].id,status:"duplicate",code:"duplicate"}]};
+      const batch={id,status:"complete",results:[{fileIndex:1,itemIndex:1,id:items[0].id,status:"saved",code:"SAVED_AVAILABLE"},
+        {fileIndex:1,itemIndex:2,id:items[1].id,status:"duplicate",code:"DUPLICATE_GRANT"}]};
       batches.set(id,batch);
       return json(batch);
     }
     check(files.length===2 && (await files[0].text()).includes("9007199254740993") && (await files[1].text()).includes(secret),"import changed original file bytes");
-    batches.set(id,{id,status:"partial",results:[{fileIndex:1,itemIndex:1,id:items[0].id,status:"duplicate",code:"duplicate"},
-      {fileIndex:1,itemIndex:2,id:items[1].id,status:"duplicate",code:"duplicate"},
+    batches.set(id,{id,status:"partial",results:[{fileIndex:1,itemIndex:1,id:items[0].id,status:"duplicate",code:"DUPLICATE_GRANT"},
+      {fileIndex:1,itemIndex:2,id:items[1].id,status:"duplicate",code:"DUPLICATE_GRANT"},
       {fileIndex:2,itemIndex:1,status:"rejected",code:"invalid_client"}]});
     await new Promise(resolve=>{releaseLostImport=resolve;});
     throw new DOMException(secret, "AbortError");
@@ -329,7 +318,9 @@ window.fetch = async (raw, options = {}) => {
   if (path.startsWith("targets/")) {
     const [,target,action]=path.split("/"), config=connection(target);
     if (method==="GET") {
-      const observation = {at:fixedTime,sourceScope:policies[target].sourceScope,complete:true,observedRecords:11,countComplete:true,quotaComplete:true,quotaBasis:"sum",normal:11,percent:110,capacity:1.1,abnormal:0,unknown:0,plans:{plus:11},reason:"satisfied",records:[]};
+      const observation = {at:fixedTime,sourceScope:policies[target].sourceScope,complete:true,observedRecords:11,countComplete:true,quotaComplete:true,quotaBasis:"sum",
+        ...target==="sub2api" ? {countBasis:"eligible_oauth_records",eligibleRecords:11,identitiesRedacted:true,quotaAvailability:"available"} : {countBasis:"verified_identities",normal:11},
+        percent:110,capacity:1.1,abnormal:0,unknown:0,plans:{plus:11},reason:"satisfied",records:[]};
       const response=json({policy:policies[target],connection:config,observation:target==="sub2api" ? sub2ObservationOverride ?? observation : observation,lastRun:runs.findLast(row=>row.target===target)});
       if (delayedTarget===target) {
         delayedTarget="";
@@ -340,12 +331,7 @@ window.fetch = async (raw, options = {}) => {
     }
     const payload=JSON.parse(options.body);
     check(payload.configRevision===config.revision,"old target configuration");
-    if (action==="policy") {
-      check(payload.revision===policies[target].revision,"stale policy save");
-      check(!Object.hasOwn(payload,"groupId") && !Object.hasOwn(payload,"groupIds"),"saving a policy resubmitted service-owned groups");
-      policies[target]={...payload,revision:payload.revision+1};
-      return json(policies[target]);
-    }
+    check(method==="POST" && action!=="policy","standalone policy write");
     check((action==="manual-upload" || payload.policyRevision===policies[target].revision) && !!payload.operationId,"operation not bound to versions");
     // A policy edit can land after a manual selection was confirmed.
     const receipt={operationId:payload.operationId,target,action,policyRevision:action==="manual-upload" ? ++policies[target].revision : payload.policyRevision,configRevision:payload.configRevision,at:fixedTime,finishedAt:fixedTime,code:action==="execute"?"verification_pending":"plan_ready",planned:1,dispatched:action==="execute"?1:0,accepted:0,pending:action==="execute"?1:0,cleaned:0,remaining:0};
@@ -354,8 +340,10 @@ window.fetch = async (raw, options = {}) => {
         const [pick] = payload.ids;
         check(payload.ids.length === 1 && pick.id === rowUploadItem.id && pick.revision === rowUploadItem.revision &&
           pick.expectedState === rowUploadItem.state && pick.useTargetSettings === false, "row upload included other selections or sent a stale revision or state");
-        Object.assign(rowUploadItem, {state:"verified",actions:usedActions,target,revision:rowUploadItem.revision+1});
-        Object.assign(receipt, {code:"manual_upload_complete",dispatched:1,accepted:1,results:[{id:pick.id,state:"verified",code:"remote_verified"}]});
+        Object.assign(rowUploadItem, {state:"accepted",actions:usedActions,target,revision:rowUploadItem.revision+1});
+        Object.assign(receipt, {code:"manual_upload_complete",dispatched:1,accepted:1,pending:1,selections:payload.ids,
+          claims:[{id:pick.id,operationId:"sub2-row-child",generation:rowUploadItem.generation}],
+          results:[{id:pick.id,operationId:"sub2-row-child",remoteId:"123",state:"accepted",outcome:"saved",code:"remote_accepted"}]});
         rowReceipt = receipt;
         runs.push(receipt);
         if (innerWidth >= 600) await new Promise(resolve => { releaseRowPost = resolve; });
@@ -367,19 +355,20 @@ window.fetch = async (raw, options = {}) => {
           pick.useTargetSettings === (index === 1) && pick.expectedState === selected[index].state &&
           Object.keys(pick).sort().join() === "expectedState,id,revision,useTargetSettings"),
         "manual request lost selection order, revisions, reviewed connection or mapping");
-      Object.assign(receipt,{code:"manual_upload_partial",planned:2,dispatched:1,accepted:1,pending:1,remaining:1,results:[
-        {id:selected[0].id,state:"quota_pending",outcome:"saved",code:"remote_quota_pending"},
-        innerWidth < 600 ? {id:selected[1].id,state:"paused",outcome:"not_sent",code:"quality_probe_http_402"} :
-          {id:selected[1].id,state:"available",outcome:"not_sent",code:"cpa_filename_conflict"},
+      Object.assign(receipt,{code:"manual_upload_partial",planned:2,dispatched:1,accepted:1,pending:1,remaining:1,selections:payload.ids,
+        claims:selected.map(({id,generation},i)=>({id,generation,operationId:"cpa-manual-child-"+i})),results:[
+        {id:selected[0].id,operationId:"cpa-manual-child-0",remoteId:"saved.json",state:"quota_pending",outcome:"saved",code:"remote_quota_pending"},
+        innerWidth < 600 ? {id:selected[1].id,operationId:"cpa-manual-child-1",state:"paused",outcome:"not_sent",code:"quality_probe_http_402"} :
+          {id:selected[1].id,operationId:"cpa-manual-child-1",state:"available",outcome:"not_sent",code:"cpa_filename_conflict"},
       ]});
       Object.assign(selected[0],{state:"quota_pending", actions:usedActions, target, revision:selected[0].revision+1});
       manualReceipt = receipt;
       manualJournal = {...receipt,code:"started",finishedAt:undefined,results:[receipt.results[0],
-        {id:selected[1].id,state:"claimed",outcome:"not_sent",code:"quality_probe_started"}]};
+        {id:selected[1].id,operationId:"cpa-manual-child-1",state:"claimed",outcome:"not_sent",code:"quality_probe_started"}]};
       runs.push({...receipt,operationId:"conflicting-cpa-manual",code:"manual_upload_complete"},
-        {...receipt,operationId:"earlier-cpa-manual",dispatched:0,accepted:0,pending:0,remaining:2,results:[
-        {id:selected[0].id,state:"not_attempted",code:"revision_conflict"},
-        {id:selected[1].id,state:"available",outcome:"not_sent",code:"identity_conflict"},
+        {...receipt,operationId:"earlier-cpa-manual",claims:undefined,dispatched:0,accepted:0,pending:0,remaining:2,results:[
+        {id:selected[0].id,state:"not_attempted",outcome:"not_sent",code:"revision_conflict"},
+        {id:selected[1].id,state:"not_attempted",outcome:"not_sent",code:"identity_conflict"},
       ]},manualJournal);
       manualPostAt = performance.now();
       manualUploadSignal = options.signal;
@@ -478,7 +467,7 @@ async function run() {
   check(bounds.every(box=>box.width>0 && box.height>0 && box.right<=innerWidth+1) &&
     (innerWidth<600 ? bounds[0].bottom<=bounds[1].top && bounds[1].bottom<=bounds[2].top :
       bounds[0].right<=bounds[1].left+1 && bounds[1].right<=bounds[2].left+1),"inspection cells overlap or spill outside the inventory");
-  check(one('[data-test-legacy-inventory-components]'),"standalone component host missing");
+  check(one('[data-test-inventory-components]'),"inventory component host missing");
   const [stockTab, policyTab, runsTab] = checkTabs("库存");
   check(!targetSelect() && !scopeSelect(),"stock exposes target-specific policy controls");
   check(![...one(".inventory-page").querySelectorAll("h1,h2,h3,dt")].some(node => ["凭证管理","需要更新"].includes(node.textContent.trim())),
@@ -712,7 +701,7 @@ async function run() {
   // receipt must restore all ordinals without another read or a repeated save.
   const archiveId="historical-import";
   batches.set(archiveId,{id:archiveId,status:"complete",results:Array.from({length:2000},(_,index) => ({
-    fileIndex:1,itemIndex:index+1,id:items[0].id,status:"duplicate",code:index ? "DUPLICATE_GRANT" : "REMOVED_GRANT_RETAINED",
+    fileIndex:1,itemIndex:index+1,id:items[0].id,status:index ? "duplicate" : "saved",code:index ? "DUPLICATE_GRANT" : "LOCAL_MATERIAL_RESTORED",
   }))});
   hit("导入凭证",stock());
   await until(()=>dialog(),"historical import lookup did not open");
@@ -731,7 +720,7 @@ async function run() {
     "read-only history lookup created a pending import or blocked another batch");
   // A valid historical pending result may be followed by an incomplete
   // response. Exiting that lookup must not authorize resubmission.
-  batches.set(malformedId,{id:malformedId,status:"pending",results:[{fileIndex:1,itemIndex:1,status:"save_pending"}]});
+  batches.set(malformedId,{id:malformedId,status:"pending",results:[{fileIndex:1,itemIndex:1,id:items[0].id,status:"save_pending",code:"SAVE_UNCONFIRMED"}]});
   hit("读取批次回执",dialog());
   await until(()=>dialog()?.textContent.includes("批次待核实") && openFilePicker(),"valid pending history not displayed");
   const historyKey="tosub2.inventory.pending-import";
@@ -759,9 +748,9 @@ async function run() {
     "closed import receipt built hidden rows");
   archived.querySelector("summary").click();
   await until(()=>archived.querySelectorAll("li").length===2000,"expanded import receipt missed rows");
-  check(archived.querySelector("li:first-child").textContent.includes("本地材料已删除") &&
+  check(archived.querySelector("li:first-child").textContent.includes("已恢复本地材料") &&
     [...archived.querySelectorAll("li")].every((row,i)=>row.querySelector("span").textContent.includes("第 "+(i+1)+" 项")),
-    "historical import lost a tombstone or changed ordinal order");
+    "historical import lost the material restore or changed ordinal order");
   archived.querySelector("summary").click();
   await until(()=>!archived.querySelector("li"),"closed import receipt retained hidden rows");
   check(mutations.length===3 && calls.filter(path=>path.endsWith("imports/"+archiveId)).length===1,
@@ -987,9 +976,9 @@ async function run() {
   const historicalRows = () => oldHistory.querySelector('[aria-label="逐条上传结果"]');
   await until(()=>historicalRows()?.children.length===2,"older terminal receipt missing from history");
   releaseManual(); await delay();
-  check(historicalRows().children[0].textContent.includes("未执行") && historicalRows().children[0].textContent.includes("库存版本已变化") &&
-    ["身份冲突","未发送","同名邮箱文件"].every(text=>historicalRows().children[1].textContent.includes(text)) &&
-    pendingManual() && !button("库存").disabled, "late POST replaced older history or lost the historical reasons");
+  check(historicalRows().children[0].textContent.includes("尚未发送") && historicalRows().children[0].textContent.includes("库存版本已变化") &&
+    ["身份","冲突","未发送"].every(text=>historicalRows().children[1].textContent.includes(text)) &&
+    !historicalRows().children[1].textContent.includes("同名邮箱文件") && pendingManual() && !button("库存").disabled, "late POST replaced older history or lost the historical reasons");
   hit("库存"); await until(()=>button("查看上传回执",stock()),"manual recovery lost across tabs");
   hit("查看上传回执",stock());
   const reopened = await nextManualRead(2,"viewing a pending receipt did not start reading automatically");
@@ -1028,25 +1017,25 @@ async function run() {
   hit("策略设置"); await until(()=>releaseRead,"first target read was not issued");
   checkTarget("CPA");
   const beforePolicyBrowse=mutations.length;
-  const initialPreference=localStorage.getItem(INVENTORY_TARGET_PREFERENCE_KEY);
+  const initialPreference=localStorage.getItem("tosub2.inventory-target-v1");
   targetChoice("Sub2API");
   await until(()=>one(".inventory-connection")?.textContent.includes("sub2api.synthetic"),"new target missing");
   checkTarget("Sub2API");
   const pools = one('[aria-label="服务配置号池"]');
   check(pools?.textContent.includes("#7") && pools.textContent.includes("#8") && !pools.querySelector("input,select"),"saved groups were editable or missing from policy");
   check(document.activeElement === targetSelect(), "policy target switch lost keyboard focus");
-  check(mutations.length===beforePolicyBrowse && !automaticTarget.target &&
-    localStorage.getItem(INVENTORY_TARGET_PREFERENCE_KEY)===initialPreference,"browsing persisted a new scheduled or manual target");
-  check(button("编辑策略")?.getAttribute("aria-expanded")==="false" && policyEditor()?.id===button("编辑策略")?.getAttribute("aria-controls") && !policyEditor().getClientRects().length &&
-    policySummary()?.textContent.includes("不限来源"), "saved strategy should be readable before entering edit mode");
+  check(mutations.length===beforePolicyBrowse && monitor.state.target==="cpa" &&
+    localStorage.getItem("tosub2.inventory-target-v1")===initialPreference,"browsing persisted a new scheduled or manual target");
+  check(policyEditor()?.offsetWidth > 0 && scopeSelect()?.value==="all" && button("保存并应用") &&
+    !button("保存策略") && !byLabel("管理目标"), "v3 editor was replaced by a second policy form");
   releaseRead(); await delay(); check(!one(".inventory-connection").textContent.includes(connection("cpa").baseUrl),"old target read overwrote new");
   check(one(".inventory-page").textContent.includes("110%"),"capacity incorrectly clamped");
   const readCount = () => one('[aria-label="OAuth 凭证统计"] dt')?.nextElementSibling?.textContent;
-  sub2ObservationOverride = {at:fixedTime,complete:false,reason:"management_denied"};
+  sub2ObservationOverride = {at:fixedTime,complete:false,reason:"management_forbidden"};
   hit("读取本地状态");
-  await until(()=>readCount()==="待核实" && one(".inventory-observation")?.textContent.includes("目标拒绝管理请求"),"denied account list appeared empty");
+  await until(()=>readCount()==="待核实" && one(".inventory-observation")?.textContent.includes("管理密钥权限不足"),"denied account list appeared empty");
   const observedRows = Array.from({length:27},(_,i)=>({remoteId:String(i+1),state:"unknown",inScope:true,observedAt:fixedTime}));
-  sub2ObservationOverride = {at:fixedTime,complete:false,countBasis:"visible_oauth_records",observedRecords:2,
+  sub2ObservationOverride = {at:fixedTime,complete:false,countBasis:"eligible_oauth_records",observedRecords:2,
     reason:"observation_stale",records:observedRows.slice(0,2)};
   hit("读取本地状态");
   await until(()=>readCount()==="2 条" && one('[aria-label="OAuth 凭证统计"]').textContent.includes("上次观察值"),"expired observation appeared fresh");
@@ -1062,10 +1051,10 @@ async function run() {
   check(staleAccounts?.querySelectorAll("details > summary").length===2 && !staleAccounts.innerText.includes("OAuth 账号明细") &&
     !/共\s*2\s*条/.test(staleAccounts.innerText) && !button("查看全部",staleAccounts),
     "two observed accounts should follow the column labels without a repeated heading, count or expand-all button");
-  sub2ObservationOverride = {at:fixedTime,complete:true,observedRecords:0,normal:0,abnormal:0,unknown:0,percent:0,countComplete:true,quotaComplete:true,reason:"count_low"};
+  sub2ObservationOverride = {at:fixedTime,complete:true,countBasis:"eligible_oauth_records",eligibleRecords:0,observedRecords:0,normal:0,abnormal:0,unknown:0,percent:0,countComplete:true,quotaComplete:true,reason:"count_low"};
   hit("读取本地状态"); await until(()=>readCount()==="0 条","empty scoped OAuth list was presented as unreadable");
   check(!observationCard.innerText.includes(staleMessage),"fresh observation retained a stale warning");
-  sub2ObservationOverride = {at:fixedTime,complete:true,observedRecords:27,countComplete:false,quotaComplete:false,
+  sub2ObservationOverride = {at:fixedTime,complete:true,countBasis:"eligible_oauth_records",observedRecords:27,countComplete:false,quotaComplete:false,
     normal:0,abnormal:0,unknown:27,reason:"count_incomplete",records:observedRows};
   hit("读取本地状态");
   const accounts=await until(()=>one('[aria-label="OAuth 账号明细"]'),"observation did not show the account list");
@@ -1091,31 +1080,23 @@ async function run() {
   hit("读取本地状态"); await until(()=>readCount()==="11 条","fresh OAuth count did not replace previous snapshot");
   const quantity = () => document.querySelector('input[name="targetCount"]');
   const beforeEditing=mutations.length;
-  hit("编辑策略");
-  await until(()=>button("收起编辑")?.getAttribute("aria-expanded")==="true" && scopeSelect()?.offsetWidth>0 && quantity()?.offsetWidth>0,
-    "opening the strategy editor did not reveal its source and threshold controls");
-  check(scopeSelect()?.value === "all" && one(".inventory-observation-header").textContent.includes("不限来源"),"legacy policy or observation did not default to all sources");
+  await until(()=>scopeSelect()?.offsetWidth>0 && quantity()?.offsetWidth>0,"policy fields unavailable");
+  check(scopeSelect().value==="all" && one(".inventory-observation-header").textContent.includes("不限来源"),"saved source not shown");
   inputValue(scopeSelect(),"project");
-  inputValue(quantity(),"15"); await until(()=>!button("保存策略").disabled,"policy remains pristine");
-  check(one(".inventory-observation-header").textContent.includes("不限来源"),"unsaved source draft relabeled historical data");
-  hit("收起编辑");
-  await until(()=>!policyEditor()?.getClientRects().length && policySummary()?.textContent.includes("有未保存的修改"),"collapsed editor lost its unsaved feedback");
-  check(policySummary().textContent.includes("不限来源") && !policySummary().textContent.includes("仅当前项目上传") && button("执行补充").disabled,
-    "closing a draft changed the saved scope or allowed dispatch");
-  hit("编辑策略");
-  await until(()=>quantity()?.offsetWidth>0 && quantity().value==="15" && scopeSelect().value==="project","reopening did not restore the draft");
-  check(mutations.length===beforeEditing,"opening, editing or closing a draft sent a mutation");
+  inputValue(quantity(),"15"); await until(()=>button("放弃草稿") && !button("保存并应用").disabled,"policy remains pristine");
+  check(one(".inventory-observation-header").textContent.includes("不限来源") && button("执行补充").disabled &&
+    one("#monitor-target-help").textContent.includes("未应用的草稿") && mutations.length===beforeEditing,"draft changed saved scope or allowed dispatch");
   checkTabs("策略设置");
   targetChoice("CPA");
-  await until(()=>quantity()?.value==="10" && policySummary()?.querySelector("h3")?.textContent.includes("CPA"),
+  await until(()=>quantity()?.value==="10" && targetSelect()?.value==="cpa",
     "browsing another target lost access to the saved policy");
-  check(!dialog() && one("#policy-target-hint")?.textContent.includes("已保留 Sub2API 草稿"),"target browse discarded a hidden draft");
+  check(!dialog() && one("#monitor-target-help")?.textContent.includes("Sub2API 的草稿已保留"),"target browse discarded a hidden draft");
   targetChoice("Sub2API");
   await until(()=>quantity()?.value==="15" && scopeSelect()?.value==="project","returning to the original target discarded the draft");
   checkTarget("Sub2API");
-  check(localStorage.getItem(INVENTORY_TARGET_PREFERENCE_KEY)===initialPreference && !automaticTarget.target && mutations.length===beforeEditing,
+  check(localStorage.getItem("tosub2.inventory-target-v1")===initialPreference && monitor.state.target==="cpa" && mutations.length===beforeEditing,
     "changing views with a draft touched local preferences or the server");
-  check(!button("保存策略").disabled, "the retained draft was not editable");
+  await until(()=>!button("保存并应用").disabled, "the retained draft was not editable");
   policyTab.focus();
   moveFocus("ArrowRight",runsTab);
   check(!dialog() && quantity().value === "15", "focus navigation interrupted the policy draft");
@@ -1125,51 +1106,43 @@ async function run() {
   hit("取消", dialog());
   await until(()=>!dialog() && document.activeElement === policyTab, "cancelled tab switch lost active-tab focus");
   checkTabs("策略设置");
-  check(quantity().value === "15" && !button("保存策略").disabled, "cancelled tab switch lost the edited value");
-  policies.sub2api.revision++; policies.sub2api.targetCount=12;
-  hit("读取本地状态"); await until(()=>one(".inventory-page").textContent.includes("草稿已保留"),"stale draft conflict lost");
-  check(quantity().value==="15" && button("保存策略").disabled,"polling overwrote draft or allowed stale save");
+  check(quantity().value === "15" && !button("保存并应用").disabled, "cancelled tab switch lost the edited value");
+  policies.sub2api.revision++; policies.sub2api.targetCount=12; monitor.state.revision++;
+  hit("读取状态"); await until(()=>one(".inventory-page").textContent.includes("草稿已保留"),"stale draft conflict lost");
+  check(quantity().value==="15" && button("保存并应用").disabled,"polling overwrote draft or allowed stale save");
   hit("放弃草稿"); await until(()=>quantity().value==="12" && scopeSelect().value==="all","discard did not adopt durable version");
   inputValue(scopeSelect(),"project");
-  inputValue(quantity(),"14"); await until(()=>!button("保存策略").disabled,"save not available");
+  inputValue(quantity(),"14"); await until(()=>button("放弃草稿") && !button("保存并应用").disabled,"save not available");
   const beforeSave=calls.length;
   delayedTarget="sub2api"; releaseRead=null;
-  hit("保存策略");
-  await until(()=>releaseRead && button("核对本地回执"),"saved policy did not request confirmation");
-  check(button("核对本地回执").disabled && button("读取本地状态").disabled &&
-    !one(".inventory-page").textContent.includes("策略已保存并读回确认"),"in-flight readback offered duplicate requests or claimed success");
-  button("核对本地回执").click();
+  hit("保存并应用");
+  await until(()=>releaseRead && button("读取本地状态").disabled,"target status refresh was not requested");
+  check(monitor.state.target==="sub2api" && one(".monitor-page").textContent.includes("策略已保存并读回确认") &&
+    button("保存并应用").disabled && button("执行补充").disabled,"complete policy receipt did not guard against stale target data");
+  button("读取本地状态").click();
   await delay();
-  check(calls.slice(beforeSave).filter(path=>path.includes("targets/")).join()==="PUT targets/sub2api/policy,GET targets/sub2api",
-    "saved policy issued duplicate reads or writes");
+  check(calls.slice(beforeSave).join()==="POST pool-monitor,GET targets/sub2api","save used another policy endpoint or duplicate request");
   releaseRead(503);
-  await until(()=>one(".inventory-page").textContent.includes("HTTP 503"),
-    "local status read failure disappeared");
-  check(policyEditor().textContent.includes("策略回读失败") && !policyEditor().textContent.includes("正在读回") &&
-    !button("核对本地回执").disabled && button("保存策略").disabled,"failed policy readback still claimed progress");
-  hit("收起编辑");
-  await until(()=>policySummary().innerText.includes("策略回读失败") && !policySummary().innerText.includes("正在读回"),
-    "collapsed policy summary hid the failure");
-  hit("编辑策略");
-  await until(()=>policyEditor().offsetWidth && button("核对本地回执"),"retry lost the editor");
-  hit("核对本地回执");
-  await until(()=>one(".inventory-page").textContent.includes("策略已保存并读回确认"),"save not read back");
-  check(calls.slice(beforeSave).filter(path=>path.includes("targets/")).join()==="PUT targets/sub2api/policy,GET targets/sub2api,GET targets/sub2api",
-    "retrying readback resubmitted the policy or repeated its GET");
+  await until(()=>one(".inventory-page").textContent.includes("HTTP 503"),"local status read failure disappeared");
+  check(button("保存并应用").disabled && button("执行补充").disabled && !button("核对本地回执"),
+    "failed local read allowed a replay or invented a numbered policy operation");
+  hit("读取本地状态");
+  await until(()=>!button("执行补充").disabled,"fresh target read did not restore manual actions");
+  check(calls.slice(beforeSave).join()==="POST pool-monitor,GET targets/sub2api,GET targets/sub2api",
+    "retrying local status resubmitted the monitor transaction or repeated its GET");
   check(policies.sub2api.sourceScope === "project" && one(".inventory-observation-header").textContent.includes("仅当前项目上传"),"source scope was not committed or labeled");
   targetChoice("CPA");
-  await until(()=>one(".inventory-connection")?.textContent.includes(connection("cpa").baseUrl) && policySummary()?.textContent.includes("不限来源"),"Sub2API scope leaked into CPA");
+  await until(()=>one(".inventory-connection")?.textContent.includes(connection("cpa").baseUrl) && scopeSelect()?.value==="all","Sub2API scope leaked into CPA");
   hit("预览补充计划"); await until(()=>button("查看本次记录") && runs.at(-1)?.target==="cpa","CPA preview did not offer its history");
   targetChoice("Sub2API");
-  await until(()=>one(".inventory-connection")?.textContent.includes("sub2api.synthetic") && policySummary()?.textContent.includes("仅当前项目上传"),"Sub2API scope lost on target switch");
+  await until(()=>one(".inventory-connection")?.textContent.includes("sub2api.synthetic") && scopeSelect()?.value==="project","Sub2API scope lost on target switch");
   check(!byLabel("本次补充预览") && !button("查看本次记录"),"switching to Sub2API carried over the CPA preview");
 
   const previewSubmit = button("预览补充计划"), prematureExecute = button("执行补充");
   previewSubmit.click(); prematureExecute.click();
   await until(()=>button("查看本次记录") && runs.at(-1)?.target==="sub2api","preview did not offer its history");
   check(!mutations.some(path=>path.endsWith("/execute")),"preview dispatched");
-  hit("编辑策略");
-  await until(()=>scopeSelect()?.offsetWidth>0,"cannot check scope during dispatch");
+  await until(()=>scopeSelect()?.offsetWidth>0 && !button("执行补充").disabled && !button("预览补充计划").disabled,"preview did not release dispatch controls");
   const beforeExecute = mutations.length, executeSubmit = button("执行补充"), prematurePreview = button("预览补充计划");
   holdExecute=true; executeSubmit.click(); prematurePreview.click();
   await until(()=>releaseExecute,"execution did not start");
@@ -1181,7 +1154,7 @@ async function run() {
     "execution blocked target selection, local draft editing, or cancellation");
   inputValue(scopeSelect(),"all");
   await until(()=>scopeSelect().value==="all" && button("放弃草稿"),"could not edit a draft during execution");
-  check(button("保存策略").disabled && button("执行补充").disabled,"an in-flight execution allowed saving its draft or replaying");
+  check(button("保存并应用").disabled && button("执行补充").disabled,"an in-flight execution allowed saving its draft or replaying");
   policyEditor().querySelector("form").dispatchEvent(new Event("submit",{bubbles:true,cancelable:true}));
   await delay();
   check(mutations.length===executingWrites && policies.sub2api.revision===executingRevision &&
@@ -1254,7 +1227,7 @@ async function run() {
   hit("查找记录"); await until(()=>one(".rf-item")?.dataset.operationId===runID,"saved operation ID not searchable");
   check(document.querySelectorAll(".rf-item").length===1,"operation search returned unrelated runs");
   check(one('.rf-heading [role="status"][aria-atomic="true"]')?.textContent.includes("共 1 条，第 1–1 条") &&
-    !one(".rf-item .rf-row").hasAttribute("aria-controls"),"missing history result announcement or dangling detail relation");
+    one(".rf-item .rf-row").getAttribute("aria-expanded")==="true" && document.getElementById(one(".rf-item .rf-row").getAttribute("aria-controls"))===one(".rf-item .rf-body"),"missing history result announcement or dangling detail relation");
   checkHistoryToolbar();
   const historyWrites=mutations.length;
   const historyRows=()=>[...document.querySelectorAll(".rf-page .rf-item")];
@@ -1328,12 +1301,13 @@ async function run() {
     operationId:"ab19".repeat(8),configRevision:"9a8b7c6d".repeat(8),policyRevision:23,
     policySnapshot:{...defaultPolicy,roundLimit:1,totalLimit:100,cooldownMinutes:1}};
   runs.unshift(firstHistory, ...Array.from({length:18},(_,index)=>({...firstHistory,operationId:"fixture-history-page-"+index,code:"satisfied",finishedAt:fixedTime})));
-  const observation = {at:fixedTime, complete:true, countBasis:"visible_oauth_records", observedRecords:4,
-    countComplete:true, quotaComplete:true, quotaBasis:"sum", percent:72.5};
+  const observation = {at:fixedTime, complete:true, countBasis:"eligible_oauth_records", observedRecords:4,eligibleRecords:4,
+    countComplete:true, quotaComplete:true, quotaBasis:"sum", quotaAvailability:"available",percent:72.5};
   Object.assign(runs[1], {action:"observe",code:"verification_pending",pending:2,
-    observation:{...observation, complete:false, countComplete:false, quotaComplete:false, observedRecords:2}});
+    observation:{...observation, complete:false, countComplete:false, quotaComplete:false, observedRecords:2,eligibleRecords:undefined,quotaAvailability:undefined}});
   const claims = [1, 2].map(n => ({id:String(n).repeat(64),operationId:("de" + n).repeat(12),generation:n}));
-  Object.assign(runs[2], {action:"execute", planned:2, dispatched:2, accepted:2, claims, observation});
+  const results=claims.map(({id,operationId},i)=>({id,operationId,outcome:"saved",state:"accepted",code:"remote_accepted",remoteId:String(i+1)}));
+  Object.assign(runs[2], {action:"execute", planned:2, dispatched:2, accepted:2, claims, results, observation});
   Object.assign(runs[14], {at:"2026-02-30T00:00:00Z",finishedAt:"2026-02-30T01:00:00Z"});
   Object.assign(runs[17], {code:"running", finishedAt:undefined});
   inputValue(runTarget,"");
@@ -1454,8 +1428,8 @@ async function run() {
   check(historyDetail().querySelector(".rf-pending-count")?.textContent==="待核实操作 2 条" &&
     !historyDetail().querySelector('[aria-label="执行结果"]'),"read-only observation hid pending operations or invented dispatch counts");
   const partialCount = historyDetail().querySelector('[data-metric="count"] td');
-  check(partialCount?.querySelector("span")?.textContent==="已读 2 条" && partialCount.textContent.includes("范围待核实") &&
-    !historyDetail().querySelector('[data-metric="records"]'), "partial OAuth history duplicated or confirmed an incomplete count");
+  check(partialCount?.querySelector("span")?.textContent==="待核实" && historyDetail().textContent.includes("范围待核实") &&
+    historyDetail().querySelector('[data-metric="records"] td')?.textContent==="2 条", "partial OAuth history conflated visible records with eligible accounts");
   historyDetail().querySelector(".rf-diagnostics summary").click();
   const callsBeforeSelectionReload=calls.length;
   hit("读取本地记录");
@@ -1500,12 +1474,10 @@ async function run() {
   await until(()=>stock()?.querySelector("tbody tr"), "shared inventory did not remount");
   check(!targetSelect(),"restoring inventory shows a policy selector");
   hit("策略设置"); await until(()=>policySummary(),"the policy view did not reload");
-  checkTarget("CPA");
-  check(!automaticTarget.target && localStorage.getItem(INVENTORY_TARGET_PREFERENCE_KEY)===initialPreference,
-    "the browsing target crossed a reload or changed the manual preference");
-  targetChoice("Sub2API");
-  await until(()=>policySummary()?.textContent.includes("仅当前项目上传"),"saved target source lost after reload");
   checkTarget("Sub2API");
+  check(monitor.state.target==="sub2api" && localStorage.getItem("tosub2.inventory-target-v1")===initialPreference,
+    "the saved target did not survive reload or replaced the manual preference");
+  await until(()=>scopeSelect()?.value==="project","saved target source lost after reload");
   check(mutations.length===writes, "restoring the selected management target wrote to the server");
 
   hit("库存");

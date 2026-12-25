@@ -20,7 +20,7 @@ func TestRestartRetainsAccountsWithoutExecutingOldIntents(t *testing.T) {
 				}
 				const id, email = "old-intent", "restart@example.test"
 				job := &Job{ID: id, Email: email, Status: status, Operation: operation, Stage: "start", OperationStatus: "queued", HasPassword: true, CreatedAt: time.Now().UTC()}
-				if err := st.WriteJSON(t.Context(), "job-meta.json", map[string]any{"version": 1, "jobs": []any{jobMetadata(job)}}); err != nil {
+				if err := st.WriteJSON(t.Context(), "job-meta.json", jobMetadataFixture(jobMetadata(job))); err != nil {
 					t.Fatal(err)
 				}
 				vault := credentials.NewMemoryStore()

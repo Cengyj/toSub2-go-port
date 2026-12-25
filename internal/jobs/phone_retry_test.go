@@ -35,7 +35,7 @@ func TestPhoneRetryPauseAtomicallyDiscardsAutomaticInputs(t *testing.T) {
 	if !current.PhoneRetryRequired || current.CurrentPhone != "+12025550123" || len(events) != 1 {
 		t.Fatal("retry pause was not applied before subscriber delivery")
 	}
-	if m.InputAutomaticSMS(j.ID, "112233") {
+	if m.InputAutomaticSMSForPrompt(j.ID, "112233", current) {
 		t.Fatal("automatic SMS was accepted while protocol requires manual recovery")
 	}
 	if _, exists := m.ConsumeInput(j.ID, "phone", "phone_otp", "sms_otp", "code", "value"); exists {
@@ -44,7 +44,7 @@ func TestPhoneRetryPauseAtomicallyDiscardsAutomaticInputs(t *testing.T) {
 	if password, exists := m.ConsumeInput(j.ID, "password"); !exists || password != "private-password-canary" {
 		t.Fatal("retry pause removed an unrelated login credential")
 	}
-	if !m.InputForStage(j.ID, "phone_otp", map[string]any{"phone_otp": "112233"}) {
+	if !m.InputForStageExpected(j.ID, currentTestPrompt(m, j.ID, "phone_otp"), map[string]any{"phone_otp": "112233"}) {
 		t.Fatal("explicit manual recovery input was rejected")
 	}
 	if code, exists := m.ConsumeInput(j.ID, "phone_otp"); !exists || code != "112233" {
@@ -64,13 +64,17 @@ func TestPhoneRetryPauseAtomicallyDiscardsAutomaticInputs(t *testing.T) {
 	}
 	m.Emit(JobEvent{JobID: j.ID, Stage: "sms_resent", Status: StatusRunning, Data: map[string]any{"phoneRetryRequired": false}})
 	m.Emit(JobEvent{JobID: j.ID, Stage: "sms_otp", Status: StatusWaitingInput})
-	if !m.InputAutomaticSMS(j.ID, "445566") {
+	current, _ = m.Get(j.ID)
+	if m.InputAutomaticSMSForPrompt(j.ID, "445566", nil) {
+		t.Fatal("unbound automatic response was accepted")
+	}
+	if !m.InputAutomaticSMSForPrompt(j.ID, "445566", current) {
 		t.Fatal("successful explicit resend did not allow fresh automatic SMS")
 	}
 }
 
 func TestPhoneRetryPauseRestoresFromMetadataAndCheckpoint(t *testing.T) {
-	for _, source := range []string{"snake_metadata", "camel_metadata", "checkpoint"} {
+	for _, source := range []string{"metadata", "checkpoint"} {
 		t.Run(source, func(t *testing.T) {
 			const id, email, phone = "phone-restart", "owner@example.test", "+12025550123"
 			st, err := store.New(t.TempDir())
@@ -78,13 +82,10 @@ func TestPhoneRetryPauseRestoresFromMetadataAndCheckpoint(t *testing.T) {
 				t.Fatal(err)
 			}
 			record := map[string]any{"id": id, "email": email, "status": "phone_otp", "current_phone": phone}
-			switch source {
-			case "snake_metadata":
+			if source == "metadata" {
 				record["phone_retry_required"] = true
-			case "camel_metadata":
-				record["phoneRetryRequired"] = true
 			}
-			if err := st.WriteJSON(context.Background(), "job-meta.json", map[string]any{"jobs": []any{record}}); err != nil {
+			if err := st.WriteJSON(context.Background(), "job-meta.json", jobMetadataFixture(record)); err != nil {
 				t.Fatal(err)
 			}
 			jobStore, err := store.New(filepath.Join(st.Root, id))
@@ -108,7 +109,7 @@ func TestPhoneRetryPauseRestoresFromMetadataAndCheckpoint(t *testing.T) {
 				return
 			} // Legacy progress is never imported.
 			m.Emit(JobEvent{JobID: id, Stage: "sms_otp", Status: StatusWaitingInput})
-			if m.InputAutomaticSMS(id, "654321") {
+			if m.InputAutomaticSMSForPrompt(id, "654321", j) {
 				t.Fatal("restored retry pause accepted automatic SMS")
 			}
 			// prepareRestoredJob also handles existing in-memory private input
@@ -153,7 +154,7 @@ func TestPhoneRejectionDiscardsConfiguredPhoneCandidates(t *testing.T) {
 	if password, exists := m.ConsumeInput(j.ID, "password"); !exists || password != "preserve-login-password" {
 		t.Fatal("phone rejection discarded unrelated login password")
 	}
-	if !m.InputForStage(j.ID, "phone", map[string]any{"phone": "+12025550999"}) {
+	if !m.InputForStageExpected(j.ID, currentTestPrompt(m, j.ID, "phone"), map[string]any{"phone": "+12025550999"}) {
 		t.Fatal("phone rejection prevented explicit replacement input")
 	}
 }

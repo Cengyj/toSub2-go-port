@@ -3,7 +3,7 @@ package console
 import "testing"
 
 const activeTOTPFixture = `
-var currentReset={id:"reset-current",email:"reset-current@example.invalid",lastOperationType:"reset_2fa",lastOperationAt:"2026-11-24T02:00:00.123456789Z",totpActiveOperationAt:"2026-11-24T02:00:00.123456789Z",operation:"reset-2fa",operationStatus:"running",status:"working",stage:"totp_reset_enroll",prompt:"正在创建新的 2FA 密钥",totpWorkflowStatus:"running",totpWorkflowStep:"totp",totpResetStatus:"running",totpRecoveryPending:true,totpCredentialInvalidated:true,totpExportBlocked:true,totpOperationInFlight:true,canResetTotp:false,canSetupTotp:false,canCompleteTotp:false,canDownload:false,loginMode:"password",hasTotpKey:true};
+var currentReset={id:"reset-current",accountRecordVersion:"reset-record",accountVersion:"reset-operation",attempt:1,createdAt:"2026-11-24T01:00:00Z",authorizationMethod:"chatgpt",email:"reset-current@example.invalid",lastOperationType:"reset_2fa",lastOperationAt:"2026-11-24T02:00:00.123456789Z",totpActiveOperationAt:"2026-11-24T02:00:00.123456789Z",operation:"reset-2fa",operationStatus:"running",status:"working",stage:"totp_reset_enroll",prompt:"正在创建新的 2FA 密钥",totpWorkflowStatus:"running",totpWorkflowStep:"totp",totpResetStatus:"running",totpRecoveryPending:true,totpCredentialInvalidated:true,totpExportBlocked:true,totpOperationInFlight:true,canResetTotp:false,canSetupTotp:false,canCompleteTotp:false,canDownload:false,loginMode:"password",hasTotpKey:true};
 `
 
 func TestFrontendTOTPActiveProtectionDoesNotAskForManualRecovery(t *testing.T) {

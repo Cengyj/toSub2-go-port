@@ -55,13 +55,13 @@ func TestFrontendUsagePresentationShowsOnlyCreditsAndSubscriptionBesideUsage(t *
 	frontendPollingRun(t, vm, `
 const now=Date.parse("2026-10-31T12:00:00Z"), job={id:"synthetic-detail",email:"synthetic@example.invalid",authorizationMethod:"chatgpt",canDownload:true};
 const observedAt="2026-10-31T12:00:00Z";
-const chatgpt=renderComponent("InsightDataSections",{job,snapshot:{usage:{observedAt,windows:[{windowSeconds:18000,usedPercent:45}]},lastAttempt:{status:"success",startedAt:observedAt}},now});
+const chatgpt=renderComponent("InsightDataSections",{subject:job,snapshot:{usage:{observedAt,windows:[{windowSeconds:18000,usedPercent:45}]},lastAttempt:{status:"success",startedAt:observedAt}},now});
 const sections=chatgpt.props.children.flat(Infinity).filter(Boolean), secondary=usageClass(chatgpt,"insight-secondary-grid")[0];
 assert(sections[0]===usageClass(chatgpt,"insight-usage-block")[0]&&sections[1]===secondary&&sections[2]===usageClass(chatgpt,"insight-remote-block")[0],"detail layout did not prioritize quota before supporting observations and independent Sub2 status");
 assert(usageClass(secondary,"insight-block").length===2,"supporting cards must include only credits and subscription");
 assert(usageNodes(chatgpt,"progress").length===1&&find(chatgpt,"progress").props.value===45,"supporting cards changed valid Codex usage");
 const snapshot={subscription:{observedAt},lastAttempt:{status:"partial",startedAt:observedAt}}, before=JSON.stringify(snapshot);
-const tree=renderComponent("InsightDataSections",{job,snapshot,now});
+const tree=renderComponent("InsightDataSections",{subject:job,snapshot,now});
 assert(!find(tree,"progress")&&!content(tree).includes("0%")&&!content(tree).includes("100%")&&content(tree).includes("暂无可用的额度结果"),"subscription-only data invented numeric usage");
 assert(JSON.stringify(snapshot)===before,"detail view mutated a saved observation");
 assert(requests.length===0&&timers.size===0,"supporting cards triggered a query or recovery side effect");
@@ -292,7 +292,7 @@ func TestFrontendUsagePresentationDetailsRetainAttemptAndDurabilitySemantics(t *
 				t.Fatal(err)
 			}
 			frontendPollingRun(t, vm, `
-const tree=errorDialog({persisted:false,lastAttempt:{status:attemptStatus},usage:{observedAt:"2026-10-30T12:00:00Z",windows:[{windowSeconds:18000,usedPercent:17}]}});
+const tree=errorDialog({persisted:false,refreshState:attemptStatus==="running"?"active":attemptStatus==="queued"?"queued":"eligible",lastAttempt:{status:attemptStatus},usage:{observedAt:"2026-10-30T12:00:00Z",windows:[{windowSeconds:18000,usedPercent:17}]}});
 const result=errorClass(tree,"insight-result")[0];
 assert(result&&result.props.role==="status"&&content(result).includes(attemptLabel),"detail layout removed the actual query lifecycle outcome: "+attemptStatus);
 assert(content(result).includes("保存未确认")&&find(tree,"progress").props.value===17,"unconfirmed durability erased observed usage or was presented as confirmed");

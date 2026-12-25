@@ -87,7 +87,7 @@ func TestTerminalSMSErrorStopsPollingButKeepsManualVerification(t *testing.T) {
 	if provider.polls.Load() != 1 || provider.releases.Load() != 0 {
 		t.Fatal("permanent failure kept polling or released a manually usable number")
 	}
-	w := frontendRequest(srv, "POST", "/api/jobs/"+j.ID+"/input", map[string]any{"action": "phone_otp", "value": "654321"}, "test")
+	w := currentAccountRequest(srv, http.MethodPost, "/api/jobs/"+j.ID+"/input", map[string]any{"action": "phone_otp", "value": "654321"}, "test")
 	if w.Code != http.StatusOK {
 		t.Fatal("manual code rejected after terminal provider error", w.Code)
 	}
@@ -188,7 +188,7 @@ func TestCustomPoolSharedAcrossJobsAndFormats(t *testing.T) {
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(`{"messages":[]}`)) }))
 	defer remote.Close()
 	entries := []string{"+12025550123----" + remote.URL, "+12025550124----" + remote.URL}
-	first, err := srv.customSMSPool(strings.Join(entries, "\r\n"))
+	first, err := srv.customSMSPool(strings.Split(strings.Join(entries, "\r\n"), "\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,6 +222,8 @@ func TestConsoleLogsRetryValidationAndDownloadIsolation(t *testing.T) {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
 		r.Host = "127.0.0.1"
 		r.Header.Set("X-Console-Token", "test")
+		current, _ := jm.Get(j.ID)
+		r.Header.Set("X-Account-Version", current.AccountVersion())
 		w := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(w, r)
 		return w
@@ -234,13 +236,14 @@ func TestConsoleLogsRetryValidationAndDownloadIsolation(t *testing.T) {
 	if job.Status != jobs.StatusCanceled {
 		t.Fatal("invalid retry request scheduled job")
 	}
-	w = request("GET", "/api/jobs/"+j.ID+"/logs", "")
+	w = currentAccountRequest(srv, http.MethodGet, "/api/jobs/"+j.ID+"/logs", nil, srv.token)
 	if !strings.Contains(w.Body.String(), `"logs":"`) {
 		t.Fatal("logs are not text", w.Body.String())
 	}
 	_ = os.WriteFile(filepath.Join(srv.cfg.OutputRoot, "sub2api-import-oauth.json"), []byte(`{"accounts":[{"email":"wrong@example.com"}]}`), 0600)
-	w = request("GET", "/api/jobs/"+j.ID+"/download", "")
-	if w.Code != 404 || strings.Contains(w.Body.String(), "wrong@example.com") {
+	jm.UpdateResult(j.ID, true, "saved result missing from job directory")
+	w = frontendRequest(srv, http.MethodPost, localReadPath, confirmedPrivateSelection(srv, j.ID), srv.token)
+	if w.Code != http.StatusConflict || strings.Contains(w.Body.String(), "wrong@example.com") {
 		t.Fatal("download escaped job directory")
 	}
 }

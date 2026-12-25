@@ -20,6 +20,23 @@ func selectedJobFixture(t *testing.T, queued bool) (*Manager, *Job) {
 	return m, j
 }
 
+func TestCancelAllRequiresCurrentScopeAndPendingBulkSave(t *testing.T) {
+	m, j := selectedJobFixture(t, true)
+	if ids, err := m.CancelAllSelected(""); !errors.Is(err, ErrAccountActionChanged) || len(ids) != 0 || m.QueuePosition(j.ID) == 0 {
+		t.Fatal("an unversioned stop affected the queue")
+	}
+	scope := m.PublicAccountsFiltered(nil).Cancellation
+	if ids, err := m.CancelAllSelected(scope.Version); err != nil || len(ids) != 1 || ids[0] != j.ID {
+		t.Fatal("the current stop confirmation was not honored")
+	}
+	m.mu.Lock()
+	m.recordMetadataResultLocked(errors.New("unrelated save failed"))
+	m.mu.Unlock()
+	if ids, err := m.CancelAllSelected("empty"); !errors.Is(err, ErrAccountActionChanged) || len(ids) != 0 {
+		t.Fatal("unrelated save failure authorized an empty bulk stop")
+	}
+}
+
 func TestSelectedCommandRechecksInsideAdmission(t *testing.T) {
 	for _, op := range []string{"retry", "relogin", "setup-2fa", "add-password", "complete-2fa"} {
 		t.Run(op, func(t *testing.T) {

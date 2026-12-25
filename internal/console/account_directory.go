@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -253,9 +252,8 @@ func credentialDirectorySelection(i inventory.Item) directoryCredentialSelection
 
 func directoryIdentityInAccountInput[V any](fields map[string]V) error {
 	for key := range fields {
-		// These identify the new union projection. Legacy account inputs
-		// never consumed them, so refusing them prevents an accidental typed
-		// row from being converted into a login by copying its email.
+		// Do not let a typed directory row become a login account by copying
+		// its email into a command that expects a plain account input.
 		for _, reserved := range []string{"type", "entryType", "inventoryId", "credentialId", "account", "credential"} {
 			if strings.EqualFold(key, reserved) {
 				return errors.New("目录类型与凭证标识不能用于账号操作，请使用该类型的独立操作")
@@ -265,39 +263,20 @@ func directoryIdentityInAccountInput[V any](fields map[string]V) error {
 	return nil
 }
 
-// The legacy account actions accept raw job IDs. A credential with the
+// Account actions accept raw job IDs. A credential with the
 // same raw ID must never be reinterpreted as an account by dropping its type.
 type accountIDsRequest struct {
 	IDs      []string                `json:"ids"`
-	JobIDs   []string                `json:"jobIds"`
 	Accounts accountCommandSelection `json:"accounts,omitempty"`
 }
 
-type accountSub2UploadRequest sub2APIRequest
-
-// Older commands call the same selection jobIds. If a client supplies both,
-// the lists must describe the same work in the same execution order. In
-// particular, an explicit empty selection cannot fall back to a stale list.
 func checkAccountSelection(fields map[string]json.RawMessage) error {
-	if err := directoryIdentityInAccountInput(fields); err != nil {
-		return err
-	}
-	var ids, jobIDs json.RawMessage
-	for name, raw := range fields {
-		switch {
-		case strings.EqualFold(name, "ids"):
-			ids = raw
-		case strings.EqualFold(name, "jobIds"):
-			jobIDs = raw
+	for name := range fields {
+		if strings.EqualFold(name, "jobIds") {
+			return errors.New("请通过 ids 选择账号")
 		}
 	}
-	if ids != nil && jobIDs != nil {
-		var current, legacy []string
-		if json.Unmarshal(ids, &current) != nil || json.Unmarshal(jobIDs, &legacy) != nil || !slices.Equal(current, legacy) {
-			return errors.New("账号选择不一致，请刷新后重新选择")
-		}
-	}
-	return nil
+	return directoryIdentityInAccountInput(fields)
 }
 
 func decodeAccountOnlyRequest(raw []byte, request any) error {
@@ -314,10 +293,6 @@ func decodeAccountOnlyRequest(raw []byte, request any) error {
 func (req *accountIDsRequest) UnmarshalJSON(raw []byte) error {
 	type plain accountIDsRequest
 	return decodeAccountOnlyRequest(raw, (*plain)(req))
-}
-
-func (req *accountSub2UploadRequest) UnmarshalJSON(raw []byte) error {
-	return decodeAccountOnlyRequest(raw, (*sub2APIRequest)(req))
 }
 
 func (s *Server) annotateDirectoryPage(ctx context.Context, rows []directoryRow) error {

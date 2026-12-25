@@ -24,7 +24,7 @@ func TestDisplayMetadataRequiresTheExactSavedEdit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		current, ok := decodeJobRecord(encoded, "", true)
+		current, ok := decodeJobRecord(encoded)
 		if !ok || !current.queryUpdatedAt().Equal(want) {
 			t.Errorf("changed=%v: stale or lost observation version", changed)
 		}

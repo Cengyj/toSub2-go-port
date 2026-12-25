@@ -15,6 +15,7 @@ import (
 
 	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/jobs"
+	"tosub2-go-port/internal/protocol"
 )
 
 func assertTOTPAuthorizationExportsBlocked(t *testing.T, s *Server, m *jobs.Manager, job *jobs.Job) {
@@ -34,17 +35,23 @@ func assertTOTPAuthorizationExportsBlocked(t *testing.T, s *Server, m *jobs.Mana
 		writeScopedReceipt(w, "created", 2)
 	}))
 	t.Cleanup(remote.Close)
+	config := manualSub2UploadConfig(t, s, remote.URL)
 	requests := []struct {
 		method, path string
 		body         any
 	}{
-		{http.MethodGet, "/api/jobs/" + job.ID + "/download", nil},
-		{http.MethodPost, "/api/jobs/download-batch", map[string]any{"ids": []string{job.ID}}},
-		{http.MethodPost, "/api/jobs/export-source", map[string]any{"ids": []string{job.ID}}},
-		{http.MethodPost, "/api/sub2api/upload", map[string]any{"ids": []string{job.ID}, "config": map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey}}},
+		{http.MethodPost, "/api/jobs/download-batch?format=cpa", confirmedPrivateSelection(s, job.ID)},
+		{http.MethodPost, localReadPath, confirmedPrivateSelection(s, job.ID)},
+		{http.MethodPost, "/api/jobs/export-source", confirmedPrivateSelection(s, job.ID)},
+		{http.MethodPost, "/api/sub2api/upload", map[string]any{"ids": []string{job.ID}, "config": config}},
 	}
 	for _, req := range requests {
-		response := frontendRequest(s, req.method, req.path, req.body, "test")
+		var response *httptest.ResponseRecorder
+		if req.path == "/api/sub2api/upload" {
+			response = postWithUploadRevision(s, req.path, req.body, sub2TestHeader, "1")
+		} else {
+			response = frontendRequest(s, req.method, req.path, req.body, s.token)
+		}
 		if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "2FA") || strings.Contains(response.Body.String(), "synthetic-access") {
 			t.Errorf("recovery exported authorization through %s: status=%d body=%s", req.path, response.Code, response.Body.String())
 		}
@@ -94,21 +101,18 @@ func TestTOTPQueuedPeerBlocksHistoricalAuthorizationExports(t *testing.T) {
 
 func TestTOTPExportGatePreservesOrdinaryHistoricalAuthorization(t *testing.T) {
 	s, m := newMonitorTestServer(t)
-	job := importTOTPActionFixture(t, m, "ordinary-export", false)
-	if err := writeFlowExport(s.cfg.OutputRoot, job.ID, job.Email); err != nil {
-		t.Fatal(err)
-	}
-	m.UpdateResult(job.ID, true, "historical authorization")
+	saveDownloadGrant(t, s, m, "ordinary-export", "ordinary-export@example.test", protocol.DefaultCodexClientID)
+	job, _ := m.Get("ordinary-export")
 	for _, req := range []struct {
 		method, path string
 		body         any
 	}{
-		{http.MethodGet, "/api/jobs/" + job.ID + "/download", nil},
-		{http.MethodPost, "/api/jobs/download-batch", map[string]any{"ids": []string{job.ID}}},
+		{http.MethodPost, "/api/jobs/download-batch?format=cpa", confirmedPrivateSelection(s, job.ID)},
+		{http.MethodPost, localReadPath, confirmedPrivateSelection(s, job.ID)},
 	} {
 		response := frontendRequest(s, req.method, req.path, req.body, "test")
-		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "synthetic-access") {
-			t.Fatal("ordinary historical export was blocked", response.Code, response.Body.String())
+		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "fixture-access-ordinary-export") {
+			t.Fatal("ordinary historical export was blocked", response.Code)
 		}
 	}
 	current, _ := m.Get(job.ID)
@@ -117,10 +121,10 @@ func TestTOTPExportGatePreservesOrdinaryHistoricalAuthorization(t *testing.T) {
 	}
 }
 
-func TestTOTPManualPayloadUploadChecksKnownAccountRecovery(t *testing.T) {
+func TestTOTPManualUploadRequiresCommittedGrantAndChecksAccountRecovery(t *testing.T) {
 	for _, known := range []bool{true, false} {
-		t.Run(map[bool]string{true: "pending-known-account", false: "unrelated-external-account"}[known], func(t *testing.T) {
-			s, _, job, _ := recoveryAPIWithVault(t)
+		t.Run(map[bool]string{true: "pending-known-account", false: "unrelated-account"}[known], func(t *testing.T) {
+			s, m, job, _ := recoveryAPIWithVault(t)
 			var calls atomic.Int32
 			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
@@ -132,25 +136,38 @@ func TestTOTPManualPayloadUploadChecksKnownAccountRecovery(t *testing.T) {
 				writeScopedReceipt(w, "created", 2)
 			}))
 			defer remote.Close()
-			email := job.Email
+			config := manualSub2UploadConfig(t, s, remote.URL)
 			if !known {
-				email = "external@example.test"
+				job = savedManualUploadFixture(t, s, m, "unrelated")
+			} else {
+				if err := writeFlowExport(s.cfg.OutputRoot, job.ID, job.Email); err != nil {
+					t.Fatal(err)
+				}
+				m.UpdateResult(job.ID, true, "historical authorization")
 			}
-			payload := map[string]any{"accounts": []any{map[string]any{"name": email, "platform": "openai", "type": "oauth", "credentials": map[string]any{"email": email, "access_token": "synthetic-access", "refresh_token": "synthetic-refresh"}}}}
-			response := frontendRequest(s, http.MethodPost, "/api/sub2api/upload", map[string]any{"payload": payload, "baseUrl": remote.URL, "adminApiKey": fixtureScopedKey}, "test")
+			// A raw grant is never an alternative to selecting a committed account.
+			raw := map[string]any{"payload": strictReviewUploadPayload(job.Email), "config": config}
+			refusal := postWithUploadRevision(s, "/api/sub2api/upload", raw, sub2TestHeader, "1")
+			if refusal.Code != http.StatusBadRequest || calls.Load() != 0 || strings.Contains(refusal.Body.String(), "strict-review-") {
+				t.Fatalf("raw authorization accepted or exposed, HTTP %d", refusal.Code)
+			}
+			response := postWithUploadRevision(s, "/api/sub2api/upload", map[string]any{"ids": []string{job.ID}, "config": config}, sub2TestHeader, "1")
 			if !known {
 				if response.Code != http.StatusOK || calls.Load() != 1 {
-					t.Fatal("external account upload required a local account", response.Code, response.Body.String())
+					t.Fatal("unrelated committed account was blocked", response.Code)
 				}
 				return
 			}
 			var result struct {
-				Outcome   string
-				Uploaded  int
-				Uncertain bool
+				Outcome           string
+				Selected, Skipped int
+				Uploaded          *int
+				Uncertain         *bool
 			}
-			if json.Unmarshal(response.Body.Bytes(), &result) != nil || response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "2FA") || result.Outcome != "blocked" || result.Uploaded != 0 || result.Uncertain || calls.Load() != 0 {
-				t.Fatal("manual payload bypassed account recovery or misreported a write", response.Code, response.Body.String(), calls.Load())
+			if json.Unmarshal(response.Body.Bytes(), &result) != nil || response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "2FA") ||
+				result.Outcome != "blocked" || result.Selected != 1 || result.Skipped != 1 || result.Uploaded == nil || *result.Uploaded != 0 ||
+				result.Uncertain == nil || *result.Uncertain || calls.Load() != 0 {
+				t.Fatal("manual upload bypassed account recovery or misreported a write", response.Code, response.Body.String(), calls.Load())
 			}
 		})
 	}
@@ -185,7 +202,7 @@ func TestTOTPDownloadRejectsHistoricalGrantAfterCompletedLogout(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		credential.TOTPSecret, credential.TOTPResetPending = "GEZDGNBVGY3TQOJQ", false
+		credential.TOTPSecret, credential.TOTPFactorID, credential.TOTPResetPending = "GEZDGNBVGY3TQOJQ", "fixture-new", false
 		if err := vault.Save(active.Email, credential); err != nil {
 			return err
 		}
@@ -217,35 +234,41 @@ func TestTOTPDownloadRejectsHistoricalGrantAfterCompletedLogout(t *testing.T) {
 	if current.OperationStatus != "succeeded" || current.TOTPWorkflowStatus != "succeeded" || current.LogoutAllDevicesStatus != "succeeded" || current.ResultSaved || current.TOTPRecoveryPending || m.CheckTOTPExport(job.ID) != nil {
 		t.Fatal("fixture did not isolate an invalidated grant after completed logout")
 	}
-	response := frontendRequest(s, http.MethodGet, "/api/jobs/"+job.ID+"/download", nil, "test")
+	response := frontendRequest(s, http.MethodPost, localReadPath, confirmedPrivateSelection(s, job.ID), s.token)
 	if response.Code != http.StatusConflict || strings.Contains(response.Body.String(), "synthetic-access") || response.Header().Get("Content-Disposition") != "" {
 		t.Fatal("completed logout allowed stale authorization download", response.Code, response.Body.String())
 	}
 }
 
-type invalidatingDownloadResponse struct {
-	*httptest.ResponseRecorder
+type invalidatingDownloadVault struct {
+	credentials.Store
 	once       sync.Once
 	invalidate func()
 }
 
-func (w *invalidatingDownloadResponse) Header() http.Header {
-	w.once.Do(w.invalidate)
-	return w.ResponseRecorder.Header()
+func (v *invalidatingDownloadVault) Load(email string) (credentials.Credentials, error) {
+	v.once.Do(v.invalidate)
+	return v.Store.Load(email)
 }
 
 func TestTOTPDownloadRechecksGrantValidityAfterAdmission(t *testing.T) {
 	s, m := newMonitorTestServer(t)
+	vault := credentials.NewMemoryStore()
+	m.SetCredentialStore(vault)
 	job := importTOTPActionFixture(t, m, "invalidated-during-download", false)
 	if err := writeFlowExport(s.cfg.OutputRoot, job.ID, job.Email); err != nil {
 		t.Fatal(err)
 	}
 	m.UpdateResult(job.ID, true, "historical authorization")
-	// Header preparation starts only after initial admission. Invalidate the
-	// grant there so the check after reading must reject the captured bytes.
-	w := &invalidatingDownloadResponse{ResponseRecorder: httptest.NewRecorder(), invalidate: func() { m.UpdateResult(job.ID, false, "authorization invalidated") }}
-	s.downloadJob(w, httptest.NewRequest(http.MethodGet, "/api/jobs/"+job.ID+"/download", nil), job.ID)
-	if w.Code != http.StatusConflict || strings.Contains(w.Body.String(), "synthetic-access") || w.ResponseRecorder.Header().Get("Content-Disposition") != "" {
+	// The first credential check follows selection admission. Invalidate the
+	// grant there so the final check must reject the captured bytes.
+	selection := confirmedPrivateSelection(s, job.ID)
+	m.SetCredentialStore(&invalidatingDownloadVault{Store: vault, invalidate: func() {
+		m.UpdateResult(job.ID, false, "authorization invalidated")
+	}})
+	w := frontendRequest(s, http.MethodPost, localReadPath, selection, s.token)
+	current, _ := m.Get(job.ID)
+	if current.ResultSaved || w.Code != http.StatusConflict || strings.Contains(w.Body.String(), "synthetic-access") || w.Header().Get("Content-Disposition") != "" {
 		t.Fatal("download returned authorization invalidated after initial admission", w.Code, w.Body.String())
 	}
 }

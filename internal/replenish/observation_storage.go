@@ -26,6 +26,24 @@ type storedObservation struct {
 	SelectionIdentityChecked bool `json:"selectionIdentityChecked,omitempty"`
 }
 
+// Only a cache from this connection and the current measurement model
+// can be displayed or used as the starting point of a delete review.
+func (saved *storedObservation) current(target, revision, scope string) bool {
+	if revision == "" || saved.Revision != revision || saved.Summary.SourceScope != scope || saved.Summary.QuotaBasis != sumQuotaBasis {
+		return false
+	}
+	if !(target == "cpa" && saved.Schema == 1 || target == "sub2api" && saved.Schema == 2) {
+		return false
+	}
+	if target == "sub2api" && saved.Summary.Complete && (!saved.SelectionIdentityChecked || saved.ProjectMarkerDigests == nil || saved.SelectionDigests == nil) {
+		return false
+	}
+	if saved.Summary.IdentitiesRedacted {
+		return saved.Summary.CountBasis == "eligible_oauth_records" && (!saved.Summary.Complete || saved.Summary.EligibleRecords != nil)
+	}
+	return saved.Summary.CountBasis == "verified_identities"
+}
+
 // A review only reads its live observation. Build private evidence for
 // persisted snapshots, including when advance is enabled after the read.
 func newStoredObservation(target, revision string, summary Summary, cpaMarkers map[string]string) storedObservation {
@@ -153,9 +171,8 @@ func (saved *storedObservation) normalizeRows() bool {
 	if !v.Complete {
 		return true
 	}
-	// Unversioned journals predate the explicit in-scope row count. New
-	// snapshots with a count basis always include the corresponding total.
-	if v.ObservedRecords == nil && saved.Schema != 0 && v.CountBasis != "" || v.ObservedRecords != nil && *v.ObservedRecords != inScope {
+	// A published count basis always has an explicit measured total.
+	if v.ObservedRecords == nil && v.CountBasis != "" || v.ObservedRecords != nil && *v.ObservedRecords != inScope {
 		return false
 	}
 	if v.EligibleRecords != nil && (*v.EligibleRecords < 0 || *v.EligibleRecords > inScope) {

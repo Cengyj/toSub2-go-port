@@ -54,6 +54,9 @@ func TestJobsHTTPDiscoversOutputAndIgnoresOldLoginCheckpoint(t *testing.T) {
 				defer cancel()
 				req, _ := http.NewRequestWithContext(ctx, method, server.URL+path, bytes.NewReader(body))
 				req.Header.Set("X-Console-Token", "discovery-token")
+				if path == "/api/jobs/late-checkpoint/retry" {
+					req.Header.Set("X-Account-Version", "stale-test-record")
+				}
 				req.Header.Set("Content-Type", "application/json")
 				resp, err := server.Client().Do(req)
 				if err != nil {
@@ -93,7 +96,11 @@ func TestJobsHTTPDiscoversOutputAndIgnoresOldLoginCheckpoint(t *testing.T) {
 				t.Fatal("historical login created a resumable job")
 			}
 
-			status, b, headers := request(http.MethodGet, "/api/jobs/late-output/download", nil)
+			selection, err := json.Marshal(confirmedPrivateSelection(s, "late-output"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			status, b, headers := request(http.MethodPost, localReadPath, selection)
 			if status != 200 || headers.Get("Content-Disposition") == "" || !json.Valid(b) || !strings.Contains(string(b), "Synthetic-private-token") {
 				t.Fatal("late CLI output is not downloadable")
 			}

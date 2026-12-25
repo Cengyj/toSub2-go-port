@@ -31,7 +31,7 @@ func TestInventoryConditionalReadsVerifyCurrentRepresentation(t *testing.T) {
 		}
 		return w
 	}
-	for _, path := range []string{historyReadPath, "/api/inventory/items", "/api/inventory/targets/sub2api", "/api/inventory/automatic-target", "/api/inventory/targets/sub2api?view=manual"} {
+	for _, path := range []string{historyReadPath, "/api/inventory/items", "/api/inventory/targets/sub2api", "/api/inventory/targets/sub2api?view=manual"} {
 		full := frontendRequest(s, http.MethodGet, path, nil, token)
 		first := call(path, token)
 		tag := first.Header().Get("ETag")
@@ -124,11 +124,11 @@ assert(data===original&&!problem&&calls.at(-1)["If-None-Match"]===tag,"canceled 
 run(read,200,null,"no-store",{items:[4]});
 `)
 	frontendPollingRun(t, vm, `
-assert(data?.items?.[0]===4,"older server failed");
+assert(data?.items?.[0]===4,"fresh response without a validator was lost");
 run(read,304,tag,"no-store");
 `)
 	frontendPollingRun(t, vm, `
-assert(!data&&problem&&!calls.at(-1)["If-None-Match"],"old response retained a stale tag");
+assert(!data&&problem&&!calls.at(-1)["If-None-Match"],"untagged response retained a stale tag");
 `)
 }
 

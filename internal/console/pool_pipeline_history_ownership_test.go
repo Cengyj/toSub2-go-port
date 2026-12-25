@@ -76,7 +76,8 @@ func TestPoolPipelineHistoryKeepsAdoptedScheduleAfterPointerMoves(t *testing.T) 
 	cycle := historyPoolCycle("adopting-parent", "cpa", time.Unix(1700001100, 0).UTC())
 	run := replenish.Run{Schema: 1, OperationID: "previous-schedule", Target: cycle.Configuration.Target,
 		At: cycle.StartedAt.Add(-time.Hour), FinishedAt: cycle.FinishedAt, Scheduled: true, Action: "auto-maintain", Code: "automatic_complete",
-		PolicySnapshot: &replenish.RunPolicy{IntervalMinutes: 5},
+		CleanupStage: &replenish.RunStage{Code: "disabled"}, ReplenishStage: &replenish.RunStage{Code: "disabled"},
+		PolicySnapshot: &replenish.RunPolicy{IntervalMinutes: 5}, NextInspectionAt: cycle.FinishedAt.Add(5 * time.Minute),
 		PolicyRevision: 1, ConfigRevision: "historical-connection"}
 	cycle.Maintenance = poolMaintenanceProjection(run)
 	root := filepath.Join(s.cfg.OutputRoot, "inventory-control-v1", run.Target)
@@ -93,6 +94,12 @@ func TestPoolPipelineHistoryKeepsAdoptedScheduleAfterPointerMoves(t *testing.T) 
 			}
 			writeSafetyDocument(t, filepath.Join(root, "runs", run.OperationID+".json"), original)
 			writeSafetyDocument(t, schedule, map[string]any{"operationId": run.OperationID, "intervalMinutes": 5})
+			if !original.Scheduled {
+				if _, err := s.readOwnedMaintenance(t.Context(), cycle.Configuration, cycle.Maintenance); !errors.Is(err, errPoolPipelineStorage) {
+					t.Fatal("an unmarked schedule was adopted", err)
+				}
+				return
+			}
 			if current, err := s.readOwnedMaintenance(t.Context(), cycle.Configuration, cycle.Maintenance); err != nil || current.OperationID != run.OperationID {
 				t.Fatal("original schedule not recognized", err)
 			}
@@ -116,36 +123,36 @@ func TestPoolPipelineHistoryKeepsAdoptedScheduleAfterPointerMoves(t *testing.T) 
 	}
 }
 
-func TestPoolPipelineHistoryHidesLegacyWaitWhileAnyParentIsLive(t *testing.T) {
-	s := localReadConsole(t, 0, 0)
+func TestPoolPipelineHistoryNeverOffersIndependentAutomaticResolution(t *testing.T) {
+	s, _ := newMonitorTestServer(t)
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		t.Error("history contacted the target")
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	defer remote.Close()
 	config := map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey, "groupIds": []int{7}}
-	if w := frontendRequest(s, http.MethodPost, "/api/sub2api/monitor", map[string]any{"config": config}, s.token); w.Code != http.StatusOK {
+	if w := applyTestSub2Connection(t, s, config); w.Code != http.StatusOK {
 		t.Fatal("cannot configure isolated legacy connection", w.Code)
 	}
 	run := poolWaitingRun(t, s, "automatic", false)
-	if !poolLegacyWaitVisible(t, s, run) {
-		t.Fatal("independent legacy wait missing before any live cycle")
+	check := func() {
+		t.Helper()
+		for _, id := range []string{"", run.OperationID} {
+			rows, total, _ := readPoolHistoryPage(t, s, "target=sub2api&operationId="+id)
+			if total != 1 || len(rows) != 1 || rows[0].OperationID != run.OperationID || rows[0].LegacyWait {
+				t.Fatal("history offered an unavailable resolution or hid the independent row", id)
+			}
+		}
 	}
+	check()
 	// Simulate a peer publishing the other target's parent without touching
 	// this server's in-memory status. The write barrier spans both targets.
 	last := historyPoolCycle("previous-parent", "cpa", run.At.Add(-time.Hour))
 	doc := poolPipelineDocument{SchemaVersion: 1, Revision: 1, Next: map[string]time.Time{}, Last: &last, Current: s.poolPipeline.newCycle(last.Configuration)}
 	writeSafetyDocument(t, filepath.Join(s.poolPipeline.root, "state.json"), doc)
-	for _, id := range []string{"", run.OperationID} {
-		rows, total, _ := readPoolHistoryPage(t, s, "target=sub2api&operationId="+id)
-		if total != 1 || len(rows) != 1 || rows[0].OperationID != run.OperationID || rows[0].LegacyWait {
-			t.Fatal("history offered an unavailable legacy resolution or hid the independent row", id)
-		}
-	}
+	check()
 	doc.Revision++
 	doc.Current = nil
 	writeSafetyDocument(t, filepath.Join(s.poolPipeline.root, "state.json"), doc)
-	if !poolLegacyWaitVisible(t, s, run) {
-		t.Fatal("a completed parent suppressed an unrelated independent wait")
-	}
+	check()
 }

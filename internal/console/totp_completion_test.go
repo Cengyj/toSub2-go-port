@@ -3,6 +3,7 @@ package console
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,14 +27,14 @@ func completionAPIFixture(t *testing.T, source string) (*Server, *jobs.Manager, 
 	t.Helper()
 	s, m, j, vault := recoveryAPIWithVault(t)
 	result := completionFixtureResult(j.Email, "fixture-operation", completedResetSeed, source, false)
-	if err := protocol.WritePrivateJSON(filepath.Join(s.cfg.OutputRoot, j.ID, "totp-setup-result.json"), result); err != nil {
+	if err := writeResetJournalFixture(t.Context(), filepath.Join(s.cfg.OutputRoot, j.ID, "totp-setup-result.json"), j.Email, result); err != nil {
 		t.Fatal(err)
 	}
 	c, err := vault.Load(j.Email)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.PendingTOTPSecret = completedResetSeed
+	c.PendingTOTPSecret, c.PendingTOTPFactorID = completedResetSeed, "fixture-new"
 	if err := vault.Save(j.Email, c); err != nil {
 		t.Fatal(err)
 	}
@@ -59,12 +60,12 @@ func TestTOTPCompletionAPIUsesOnlyBoundActivationEvidence(t *testing.T) {
 			if !strings.Contains(public["totpCompletionHint"].(string), "不连接远端") {
 				t.Fatal("local completion boundary missing")
 			}
-			response := frontendRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/complete-2fa", map[string]any{}, "test")
+			response := currentAccountRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/complete-2fa", map[string]any{}, "test")
 			queued, _ := m.Get(j.ID)
 			if response.Code != http.StatusOK || queued.Operation != "complete-2fa" || m.QueuePosition(j.ID) != 1 || queued.LogoutAllDevicesAfterTOTP || queued.ReloginAfterTOTP || queued.UploadAfterTOTP {
 				t.Fatalf("local completion incorrectly queued: %d", response.Code)
 			}
-			if again := frontendRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/complete-2fa", map[string]any{}, "test"); again.Code != http.StatusConflict || m.QueuePosition(j.ID) != 1 {
+			if again := currentAccountRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/complete-2fa", map[string]any{}, "test"); again.Code != http.StatusConflict || m.QueuePosition(j.ID) != 1 {
 				t.Fatal("duplicate completion admitted")
 			}
 		})
@@ -90,7 +91,7 @@ func TestTOTPLegacyRoutesNeverFallbackToResetOrCompletion(t *testing.T) {
 					t.Fatalf("removed route admitted: %s %d", route, r.Code)
 				}
 			}
-			reset := frontendRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/setup-2fa", map[string]any{"resetTotp": true}, "test")
+			reset := currentAccountRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/setup-2fa", map[string]any{"resetTotp": true}, "test")
 			if reset.Code != http.StatusConflict {
 				t.Fatal("ordinary reset became a completion or remote recovery alias", reset.Code)
 			}
@@ -103,7 +104,7 @@ func TestTOTPLegacyRoutesNeverFallbackToResetOrCompletion(t *testing.T) {
 				if public["canCompleteTotp"] != false || public["canResetTotp"] != false || public["canSetupTotp"] != false || public["canForceRelogin"] != false {
 					t.Fatal("unknown state acquired action", public)
 				}
-				if r := frontendRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/complete-2fa", map[string]any{}, "test"); r.Code != http.StatusConflict {
+				if r := currentAccountRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/complete-2fa", map[string]any{}, "test"); r.Code != http.StatusConflict {
 					t.Fatal("unknown state admitted completion", r.Code)
 				}
 			}
@@ -114,19 +115,19 @@ func TestTOTPLegacyRoutesNeverFallbackToResetOrCompletion(t *testing.T) {
 func TestTOTPCompletionAPIRejectsInputsAndContradictoryEvidence(t *testing.T) {
 	s, m, j := completionAPIFixture(t, "business_receipt")
 	for _, key := range []string{"password", "totpSecret", "totpCode", "proxyUrl", "resetTotp", "logoutAllDevicesAfterTotp", "reloginAfterTotp", "uploadAfterTotp", "sub2apiConfig", "reauthenticate"} {
-		r := frontendRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/complete-2fa", map[string]any{key: true}, "test")
+		r := currentAccountRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/complete-2fa", map[string]any{key: true}, "test")
 		if r.Code != http.StatusBadRequest || m.QueuePosition(j.ID) != 0 {
 			t.Fatalf("completion accepted %s: %d", key, r.Code)
 		}
 	}
 	for _, value := range []any{nil, true, 123, []any{"intent"}} {
-		r := frontendRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/complete-2fa", map[string]any{"totpIntentId": value}, "test")
+		r := currentAccountRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/complete-2fa", map[string]any{"totpIntentId": value}, "test")
 		if r.Code != http.StatusBadRequest {
 			t.Fatalf("completion accepted invalid intent: %d", r.Code)
 		}
 	}
 	for _, action := range []string{"setup-2fa", "relogin", "regenerate", "add-password"} {
-		if r := frontendRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/"+action, map[string]any{"reauthenticate": true}, "test"); r.Code != http.StatusBadRequest {
+		if r := currentAccountRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/"+action, map[string]any{"reauthenticate": true}, "test"); r.Code != http.StatusBadRequest {
 			t.Fatal("removed authentication option was accepted", action, r.Code)
 		}
 	}
@@ -148,13 +149,13 @@ func TestTOTPCompletionAPIRejectsInputsAndContradictoryEvidence(t *testing.T) {
 			case "wrong-account":
 				result["email"] = "other@synthetic.invalid"
 			}
-			if err := protocol.WritePrivateJSON(path, result); err != nil {
+			if err := writeResetJournalFixture(t.Context(), path, j.Email, result); err != nil {
 				t.Fatal(err)
 			}
 			if public := completionPublicJob(t, s, j.ID); public["canCompleteTotp"] != false {
 				t.Fatal("invalid evidence offered completion", scenario)
 			}
-			r := frontendRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/complete-2fa", map[string]any{}, "test")
+			r := currentAccountRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/complete-2fa", map[string]any{}, "test")
 			if r.Code != http.StatusConflict || m.QueuePosition(j.ID) != 0 {
 				t.Fatal("invalid evidence admitted", scenario, r.Code)
 			}
@@ -165,11 +166,19 @@ func TestTOTPCompletionAPIRejectsInputsAndContradictoryEvidence(t *testing.T) {
 func TestTOTPCompletionIntentReplayPrecedesCapabilityGate(t *testing.T) {
 	s, m, j := completionAPIFixture(t, "business_receipt")
 	body := map[string]any{"totpIntentId": "synthetic-local-completion-intent"}
+	path := "/api/jobs/" + j.ID + "/complete-2fa"
+	stale := currentAccountCommand(s, http.MethodPost, path, body, "test")
 	for i := 0; i < 2; i++ {
-		response := frontendRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/complete-2fa", body, "test")
+		response := currentAccountRequest(s, http.MethodPost, path, body, "test")
 		if response.Code != http.StatusOK || m.QueuePosition(j.ID) != 1 {
 			t.Fatalf("completion intent was not replayed without duplicate queue: %d", response.Code)
 		}
+	}
+	// A matching intent cannot authorize replay of a stale account selection.
+	replay := httptest.NewRecorder()
+	s.Handler().ServeHTTP(replay, stale)
+	if replay.Code != http.StatusConflict || m.QueuePosition(j.ID) != 1 {
+		t.Fatalf("stale version was accepted for the same completion intent: %d", replay.Code)
 	}
 	current, _ := m.Get(j.ID)
 	if current.Operation != "complete-2fa" {

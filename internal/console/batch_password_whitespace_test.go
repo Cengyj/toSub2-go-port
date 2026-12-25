@@ -33,7 +33,6 @@ func TestBatchPasswordsRetainExactWhitespaceAcrossParsersAndVault(t *testing.T) 
 			s, manager := newMonitorTestServer(t)
 			vault := credentials.NewMemoryStore()
 			manager.SetCredentialStore(vault)
-			s.mail = mailRequestConfig{Method: http.MethodGet}
 			response := frontendRequest(s, http.MethodPost, "/api/jobs/batch", map[string]any{"text": tc.line, "timeZone": "Asia/Shanghai"}, "test")
 			if response.Code != http.StatusCreated {
 				t.Fatal(response.Code, response.Body.String())

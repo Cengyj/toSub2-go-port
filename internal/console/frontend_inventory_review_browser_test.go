@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"tosub2-go-port/internal/replenish"
-	"tosub2-go-port/internal/sub2api"
 )
 
 type inventoryReviewFinishGate struct {
@@ -51,21 +50,12 @@ func testInventoryReviewInterruptionBrowser(t *testing.T) {
 				}
 			}))
 			defer target.Close()
-			if err := s.configureMonitor(sub2api.Config{BaseURL: target.URL, APIKey: fixtureScopedKey}, false, true); err != nil {
-				t.Fatal(err)
-			}
+			configureInventorySub2(t, s, target.URL, fixtureScopedKey)
 			p := replenish.DefaultPolicy()
 			p.TargetCount, p.RoundLimit, p.CooldownMinutes = 1, 1, 0
 			p.PreUploadReview = replenish.PreUploadReview{Enabled: true, Count: 2, IntervalSeconds: 10}
 			p.ConfigRevision = s.inventoryConnection("sub2api").Revision
-			if reply := frontendRequest(s, http.MethodPut, "/api/inventory/targets/sub2api/policy", p, "test"); reply.Code != http.StatusOK {
-				t.Fatal("review policy setup", reply.Code)
-			}
-			if reply := frontendRequest(s, http.MethodPut, inventoryAutomaticTargetPath, map[string]any{"target": "sub2api", "revision": 0}, "test"); reply.Code != http.StatusOK {
-				t.Fatal("automatic target setup", reply.Code)
-			}
-			s.initializePoolMonitor()
-			applyUnifiedPool(t, s, pipelinePoolPolicyBody(t, s, "sub2api", false))
+			saveInventoryPolicyV3(t, s, "sub2api", false, p)
 			var receiptRead atomic.Bool
 			var closingStatusReads atomic.Int32
 			finish := make(chan struct{})
@@ -134,12 +124,9 @@ func testInventoryReviewInterruptionBrowser(t *testing.T) {
 					if err != nil {
 						t.Error(err)
 					}
-					selection, err := s.replenish.AutomaticTarget()
-					if err != nil {
-						t.Error(err)
-					}
+					appliedTarget := s.publicPoolMonitorState()["target"]
 					_ = json.NewEncoder(w).Encode(map[string]any{"mode": mode, "running": state.Running, "active": state.ActiveInspection, "last": state.LastRun,
-						"creates": creates.Load(), "deletes": deletes.Load(), "target": selection.Target, "applies": applies.Load(), "rejected": rejected.Load()})
+						"creates": creates.Load(), "deletes": deletes.Load(), "target": appliedTarget, "applies": applies.Load(), "rejected": rejected.Load()})
 					return
 				}
 				handler.ServeHTTP(w, r)

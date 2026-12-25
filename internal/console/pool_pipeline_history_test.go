@@ -39,8 +39,10 @@ type poolHistoryTestPipeline struct {
 }
 
 func historyPoolCycle(id, target string, at time.Time) poolPipelineCycle {
+	policy := replenish.DefaultPolicyForTarget(target)
+	policy.Revision = 2
 	cfg := poolPipelineConfiguration{Version: 3, Revision: 3, Target: target, Enabled: true, ConfigRevision: "synthetic-connection-revision",
-		Policy: replenish.Policy{Revision: 2, IntervalMinutes: 5}, AutoReloginEnabled: true, ReloginFirst: true}
+		Policy: policy, AutoReloginEnabled: true, ReloginFirst: true}
 	return poolPipelineCycle{ID: id, StartedAt: at, FinishedAt: at.Add(time.Second), Phase: "settled", RepairsDone: true, MaintenanceDone: true,
 		Configuration: cfg, Maintenance: poolPipelineMaintenance{OperationID: id + "-maintenance", Found: true, Settled: true, FinishedAt: at.Add(time.Second),
 			PolicyRevision: cfg.Policy.Revision, ConfigRevision: cfg.ConfigRevision}}
@@ -324,30 +326,30 @@ func TestPoolPipelineHistoryWarmPagesLoadOnlySelectedCycleBodies(t *testing.T) {
 	}
 }
 
-func TestPoolPipelineLegacyWhitespaceMigrationRoundTrips(t *testing.T) {
+func TestPoolPipelineV3SaveDoesNotArchivePriorWhitespace(t *testing.T) {
 	s, _ := sharedMonitorFixture(t)
 	data, err := s.readPoolMonitor()
 	if err != nil || len(data) >= 60<<10 {
-		t.Fatal("invalid legacy authority fixture", err)
+		t.Fatal("invalid v3 authority fixture", err)
 	}
-	legacy := append(bytes.Clone(data), bytes.Repeat([]byte(" "), (60<<10)-len(data))...)
-	if err := privatefile.Write(t.Context(), s.poolMonitorFile(), legacy); err != nil {
+	padded := append(bytes.Clone(data), bytes.Repeat([]byte(" "), (60<<10)-len(data))...)
+	if err := privatefile.Write(t.Context(), s.poolMonitorFile(), padded); err != nil {
 		t.Fatal(err)
 	}
 	s.initializePoolMonitor()
 	if !s.poolMonitorSchemaKnown || s.poolMonitorError != "" {
-		t.Fatal("valid whitespace-heavy legacy authority was unreadable")
+		t.Fatal("valid whitespace-heavy v3 authority was unreadable")
 	}
 	body := pipelinePoolPolicyBody(t, s, "sub2api", false)
-	applyUnifiedPool(t, s, body)
+	applyPoolV3(t, s, body)
 	upgraded, err := s.readPoolMonitor()
-	if err != nil || len(upgraded) <= 64<<10 || !bytes.Equal(s.poolMonitor.LegacyConfiguration, legacy) {
-		t.Fatal("migration did not round-trip the byte-exact legacy archive", len(upgraded), err)
+	if err != nil || len(upgraded) >= 60<<10 || bytes.Contains(upgraded, []byte("legacyConfiguration")) {
+		t.Fatal("save retained obsolete configuration bytes", len(upgraded), err)
 	}
 	restored := NewServer(s.cfg, s.jobs, embed.FS{}, nil, s.monitorVault)
 	t.Cleanup(restored.Close)
 	if !restored.poolMonitorSchemaKnown || restored.poolMonitorError != "" || restored.poolMonitor.Version != 3 || restored.poolMonitor.Enabled ||
-		!bytes.Equal(restored.poolMonitor.LegacyConfiguration, legacy) {
-		t.Fatal("self-written migration exceeded restart bounds or activated automation")
+		!reflect.DeepEqual(restored.poolMonitor, s.poolMonitor) {
+		t.Fatal("new configuration exceeded restart bounds or activated automation")
 	}
 }

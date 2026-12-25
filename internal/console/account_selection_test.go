@@ -143,18 +143,20 @@ func TestAccountSelectionCompactPreservesDefaultContractAndCompleteRows(t *testi
 	if index["plain"]["canAddPassword"] != true || index["plain"]["canSetupTotp"] != true || index["private"]["canResetTotp"] != true || index["saved"]["canRegenerate"] != true || index["canceled"]["canRetry"] != true || index["explicit"]["authorizationMethod"] != "chatgpt" || index["queued"]["canForceRelogin"] != false || index["workflow"]["totpWorkflowStatus"] != "pending" || index["workflow"]["totpExportBlocked"] != true {
 		t.Fatal("fixture did not retain the distinct final command capabilities")
 	}
-	// Every default selection item still has the complete existing row contract
-	// apart from its four historically omitted fields, even outside the page.
+	// Selection keeps both scoped diagnostics, even outside the page.
 	all := readAccountSelectionPage(t, s, http.MethodGet, "/api/jobs?pageSize=100", nil)
 	allRows := accountSelectionRows(t, all, "jobs")
 	defaultSelection := accountSelectionRows(t, full, "selection")
 	for i, row := range allRows {
-		for _, field := range []string{"prompt", "updatedAt", "lastError", "queuePosition", "accountRequestObservations", "canRefreshSubscription", "totpCompletionHint"} {
+		if _, merged := row["lastError"]; merged {
+			t.Fatal("full row exposed a combined operation and credential error")
+		}
+		for _, field := range []string{"prompt", "updatedAt", "operationError", "credentialWarning", "queuePosition", "accountRequestObservations", "canRefreshSubscription", "totpCompletionHint"} {
 			if _, present := row[field]; !present {
 				t.Fatalf("full row lost existing field %s", field)
 			}
 		}
-		for _, field := range []string{"prompt", "updatedAt", "lastError", "logs"} {
+		for _, field := range []string{"prompt", "updatedAt", "logs"} {
 			delete(row, field)
 		}
 		if !reflect.DeepEqual(row, defaultSelection[i]) {
@@ -316,7 +318,7 @@ func TestAccountSelectionCompactRechecksNewHistoricalJournalAndCommandGate(t *te
 		t.Fatal("journal evidence leaked into list projection", err)
 	}
 	assertTOTPAuthorizationExportsBlocked(t, s, m, peer)
-	w := frontendRequest(s, http.MethodPost, "/api/jobs/"+peer.ID+"/setup-2fa", map[string]any{"resetTotp": true}, "test")
+	w := currentAccountRequest(s, http.MethodPost, "/api/jobs/"+peer.ID+"/setup-2fa", map[string]any{"resetTotp": true}, "test")
 	if w.Code != http.StatusConflict || m.QueuePosition(peer.ID) != 0 || m.QueuePosition(owner.ID) != 0 {
 		t.Fatal("an old eligible list result bypassed the execution gate", w.Code)
 	}
@@ -360,7 +362,7 @@ func TestAccountSelectionCompactKeepsBoundLocalCompletionDistinctFromUnknown(t *
 			if err != nil || bytes.Contains(raw, []byte(resetAPISeed)) || bytes.Contains(raw, []byte(completedResetSeed)) {
 				t.Fatal("compact completion exposed a seed", err)
 			}
-			response := frontendRequest(s, http.MethodPost, "/api/jobs/"+job.ID+"/complete-2fa", map[string]any{}, "test")
+			response := currentAccountRequest(s, http.MethodPost, "/api/jobs/"+job.ID+"/complete-2fa", map[string]any{}, "test")
 			if confirmed {
 				queued, _ := m.Get(job.ID)
 				if response.Code != http.StatusOK || queued.Operation != "complete-2fa" || m.QueuePosition(job.ID) != 1 {

@@ -164,25 +164,11 @@ func (m *Manager) accountDirectoryInfo(id string) (os.FileInfo, error) {
 
 // CLI stores a v2 aggregate in its own directory. Its rows are evidence for
 // every owner, but only one active row with the directory ID and no retained
-// history proves exclusive ownership. A top-level identity belongs to the
-// older single-record format and must not be hidden by an aggregate.
+// history proves exclusive ownership.
 func decodeDirectoryOwners(ctx context.Context, id string, data []byte) ([]*Job, bool, error) {
 	var doc recoveryDocument
 	if json.Unmarshal(data, &doc) != nil {
 		return nil, false, ErrTrashConflict
-	}
-	if doc["jobs"] == nil && doc["trash"] == nil {
-		// recoveryDocument already checked duplicate fields.
-		job, ok := decodeJobRecord(data, id, false)
-		if !ok {
-			return nil, false, ErrTrashConflict
-		}
-		return []*Job{job}, true, nil
-	}
-	for k := range doc {
-		if key := metadataKey(k); key == "email" || key == "id" {
-			return nil, false, ErrTrashConflict
-		}
 	}
 	rows, err := decodeRetainedMetadata(ctx, doc)
 	if err != nil || len(rows) != 1 || rows[0].ID != id {
@@ -193,9 +179,8 @@ func decodeDirectoryOwners(ctx context.Context, id string, data []byte) ([]*Job,
 	return rows, exclusive, nil
 }
 
-// Registering a task claims its own ID and optional directory record. Legacy
-// multi-account documents can require a local recovery step that checks the
-// selected row. Registration must not assume it owns every row for deletion.
+// A task can claim its directory only when the optional CLI metadata
+// confirms its exclusive ownership.
 func (m *Manager) inspectDirectoryRecord(id, email string) (accountDirectory, error) {
 	info, err := m.accountDirectoryInfo(id)
 	dir := accountDirectory{id: id, email: email, info: info}
@@ -291,20 +276,25 @@ func issuedResultCandidate(name string) bool {
 	return ok && safeID(id)
 }
 
-// Fixed legacy files and all operation results share the same enumeration.
+// Fixed account files and all operation results share the same enumeration.
 // Readdirnames bounds scratch space without opening logs or their contents.
 func (refs *issuedResultIndex) walkAccountArtifacts(ctx context.Context, dir string, visit func(string) error) error {
 	return refs.walkAccountDirectory(ctx, dir, nil, visit)
 }
 
 func (refs *issuedResultIndex) walkAccountDirectory(ctx context.Context, dir string, owner *accountDirectory, visit func(string) error) error {
-	for _, name := range []string{"sub2api-import-oauth.json", "sub2api-data.json", "oauth-grant.json", "totp-setup-result.json"} {
+	for _, name := range []string{"sub2api-import-oauth.json", "oauth-grant.json", "totp-setup-result.json"} {
 		if err := visit(name); err != nil {
 			return err
 		}
 	}
 	var historical map[string]bool
 	return walkDirectoryNames(ctx, dir, func(name string) error {
+		// An unsupported export cannot establish ownership, absence or
+		// permission to remove the directory. Never open it as a grant.
+		if strings.EqualFold(name, "sub2api-data.json") {
+			return ErrTrashConflict
+		}
 		if owner != nil {
 			switch {
 			case name == "operation-logs":
@@ -403,7 +393,7 @@ func (d *accountDirectory) checkArtifacts(dir string, removing bool) error {
 // owner is never silently skipped.
 func visitAccountArtifact(name string, raw []byte, visit func(owner string, primary bool, row *outputAccountIdentity) error) error {
 	switch {
-	case name == "sub2api-import-oauth.json" || name == "sub2api-data.json":
+	case name == "sub2api-import-oauth.json":
 		var output outputIdentity
 		if authmaterial.DecodeInventoryMetadata(raw, &output) != nil || output.Type != "sub2api-data" || len(output.Accounts) == 0 {
 			return ErrTrashConflict

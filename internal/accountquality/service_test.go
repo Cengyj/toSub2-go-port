@@ -26,14 +26,34 @@ type fixture struct {
 }
 
 func fixtureProvider(f *fixture) Provider {
-	return Provider{Accounts: func() []Account { f.mu.Lock(); defer f.mu.Unlock(); return append([]Account(nil), f.accounts...) }, RetainedIDs: func() []string { f.mu.Lock(); defer f.mu.Unlock(); return append([]string(nil), f.retained...) }, Acquire: func(ctx context.Context, id string) (*Lease, error) {
-		f.calls.Add(1)
-		f.mu.Lock()
-		run := f.probe
-		f.mu.Unlock()
-		return &Lease{Context: ctx, Identity: "grant-" + id, Validate: func() error { return nil }, Release: func() { f.released.Add(1) }, Probe: run}, nil
-	}}
+	return Provider{
+		ListAccounts: func() ([]Account, error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return append([]Account(nil), f.accounts...), nil
+		},
+		ListRetainedIDs: func() ([]string, error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return append([]string(nil), f.retained...), nil
+		},
+		Acquire: func(ctx context.Context, id string) (*Lease, error) {
+			f.calls.Add(1)
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			for _, a := range f.accounts {
+				if a.ID == id {
+					return &Lease{
+						Context: ctx, Identity: "grant-" + id, AccountVersion: a.AccountVersion, AuthorizationRevision: a.Revision,
+						Validate: func() error { return nil }, Release: func() { f.released.Add(1) }, Probe: f.probe,
+					}, nil
+				}
+			}
+			return nil, ErrSuperseded
+		},
+	}
 }
+
 func resultFor(c modelprobe.Options, score int) modelprobe.Result {
 	verdict := "normal"
 	if score < c.MinimumScore {

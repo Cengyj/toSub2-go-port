@@ -318,8 +318,10 @@ func (r *Repository) readOutcome(ctx context.Context, id string, event Event, st
 	if _, err := r.readRecord(ctx, path, &ev); err != nil {
 		return receipt{}, err
 	}
+	uploadAccepted := state == "accepted" && event.CleanupOperationID == ""
+	hasConfirmation := !ev.ConfirmedAt.IsZero()
 	if ev.Update.State != state || !matchesReceiptEvent(id, event, ev) || !validReceiptUpdate(event, ev.Update) ||
-		!ev.ConfirmedAt.IsZero() && (state != "accepted" || event.CleanupOperationID != "") {
+		uploadAccepted != hasConfirmation {
 		return receipt{}, ErrConflict
 	}
 	if err := r.syncDirectory(filepath.Dir(path)); err != nil {
@@ -510,12 +512,7 @@ func (r *Repository) applyReceipt(ctx context.Context, rec record, ev receipt, o
 		return r.releaseClaim(ctx, rec, origin, ev.Update)
 	}
 	if ev.Update.State == "accepted" {
-		var fallback time.Time
-		if ev.ConfirmedAt.IsZero() {
-			// A legacy receipt proves acceptance but has no response timestamp.
-			fallback = r.clock()
-		}
-		rec.Item.UploadedAt, rec.Item.UploadTimeSource = ev.uploadClock(fallback)
+		rec.Item.UploadedAt, rec.Item.UploadTimeSource = ev.uploadClock()
 	}
 	return r.apply(ctx, rec, ev.Update)
 }
@@ -592,7 +589,7 @@ func (r *Repository) readUploadAttempt(ctx context.Context, id, operation string
 		attempt.Result.State = "upload_failed"
 	} else {
 		attempt.Result.RemoteID = ev.Update.RemoteID
-		attempt.Result.UploadedAt, attempt.Result.UploadTimeSource = ev.uploadClock(time.Time{})
+		attempt.Result.UploadedAt, attempt.Result.UploadTimeSource = ev.uploadClock()
 	}
 	return attempt, nil
 }
@@ -820,12 +817,11 @@ func (r *Repository) releaseClaim(ctx context.Context, rec record, origin Event,
 	return r.save(ctx, rec, state, u.Code)
 }
 
-// Earlier releases used the same quarantine codes for upload and cleanup.
-// Restore only an identified upload, and give a matching success receipt
-// precedence over the legacy error. Ambiguous events keep their original state.
-func (r *Repository) restoreRejectedUpload(ctx context.Context, rec *record) {
+// An upload intent and a matching independent acceptance can confirm a
+// disputed result. A missing or negative receipt leaves quarantine in place.
+func (r *Repository) confirmQuarantinedUpload(ctx context.Context, rec *record) {
 	i := &rec.Item
-	if !validClaim(i.Target, i.Instance, i.ConfigVersion, i.PolicyVersion, i.OperationID) || i.CleanupOperationID != "" {
+	if !ManagementRejected(i.Code) || !validClaim(i.Target, i.Instance, i.ConfigVersion, i.PolicyVersion, i.OperationID) || i.CleanupOperationID != "" {
 		return
 	}
 	events := i.History
@@ -842,16 +838,11 @@ func (r *Repository) restoreRejectedUpload(ctx context.Context, rec *record) {
 	if !queueState(origin.State) || origin.Generation != i.Generation || origin.Binding != "" || origin.RemoteID != "" {
 		return
 	}
-	switch {
-	case err == nil && ev.Update.State == "accepted":
-		i.State, i.Code, i.RemoteID = "accepted", ev.Update.Code, ev.Update.RemoteID
-		i.UploadedAt, i.UploadTimeSource = ev.uploadClock(last.At)
-	case errors.Is(err, ErrNotFound), err == nil && ev.Update.State == "available" && ev.Update.Code == i.Code:
-		i.State = origin.State
-		i.Binding, i.Digest, i.RemoteID = "", "", ""
-	default:
+	if err != nil || ev.Update.State != "accepted" {
 		return
 	}
+	i.State, i.Code, i.RemoteID = "accepted", ev.Update.Code, ev.Update.RemoteID
+	i.UploadedAt, i.UploadTimeSource = ev.uploadClock()
 	restored := i.event(last.At, i.State, i.Code)
 	restored.UploadedAt, restored.UploadTimeSource = i.UploadedAt, i.UploadTimeSource
 	i.History = append(i.History, restored)

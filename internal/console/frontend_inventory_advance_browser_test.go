@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -18,7 +19,6 @@ import (
 	"tosub2-go-port/internal/inventory"
 	"tosub2-go-port/internal/privatefile"
 	"tosub2-go-port/internal/replenish"
-	"tosub2-go-port/internal/sub2api"
 )
 
 func TestInventoryAdvancePolicyAdmission(t *testing.T) {
@@ -26,24 +26,26 @@ func TestInventoryAdvancePolicyAdmission(t *testing.T) {
 	p := replenish.DefaultPolicy()
 	p.ConfigRevision = s.inventoryConnection("sub2api").Revision
 	for _, tc := range []struct {
-		name, code string
-		status     int
-		change     func(*replenish.Policy)
+		name   string
+		cause  error
+		change func(*replenish.Policy)
 	}{
-		{"version", "advance_version_changed", 409, func(p *replenish.Policy) { p.AdvanceVersion = 2 }},
-		{"missing time", "advance_policy_invalid", 400, func(p *replenish.Policy) { p.AdvanceEnabled = true }},
-		{"invalid lead", "advance_policy_invalid", 400, func(p *replenish.Policy) {
+		{"version", replenish.ErrAdvanceVersion, func(p *replenish.Policy) { p.AdvanceVersion = 2 }},
+		{"missing time", errors.Join(replenish.ErrPolicy, replenish.ErrAdvancePolicy), func(p *replenish.Policy) { p.AdvanceEnabled = true }},
+		{"invalid lead", errors.Join(replenish.ErrPolicy, replenish.ErrAdvancePolicy), func(p *replenish.Policy) {
 			p.AdvanceEnabled, p.LifetimeMinutes, p.LeadMinutes = true, 120, 120
 		}},
-		{"invalid percent", "advance_policy_invalid", 400, func(p *replenish.Policy) { p.AdvancePercent = 101 }},
+		{"invalid percent", errors.Join(replenish.ErrPolicy, replenish.ErrAdvancePolicy), func(p *replenish.Policy) { p.AdvancePercent = 101 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bad := p
 			tc.change(&bad)
-			reply := frontendRequest(s, http.MethodPut, "/api/inventory/targets/sub2api/policy", bad, "test")
+			body := pipelinePoolPolicyBody(t, s, "sub2api", false)
+			body["inventoryPolicy"] = bad
+			reply := frontendRequest(s, http.MethodPost, "/api/pool-monitor", body, "test")
 			var receipt struct{ Code, Outcome, Error string }
-			if reply.Code != tc.status || json.Unmarshal(reply.Body.Bytes(), &receipt) != nil || receipt.Code != tc.code || receipt.Outcome != "not_accepted" || receipt.Error == "" {
-				t.Fatalf("policy admission did not give a definite actionable rejection: %d %s", reply.Code, reply.Body.String())
+			if reply.Code != http.StatusConflict || json.Unmarshal(reply.Body.Bytes(), &receipt) != nil || receipt.Code != "policy_invalid" || receipt.Outcome != "failed" || receipt.Error != tc.cause.Error() {
+				t.Fatalf("unexpected policy rejection: HTTP %d, code %q, outcome %q, error %q", reply.Code, receipt.Code, receipt.Outcome, receipt.Error)
 			}
 		})
 	}
@@ -129,9 +131,7 @@ func newAdvanceProtocolFixture(t *testing.T) *advanceProtocolFixture {
 		}
 	}))
 	t.Cleanup(target.Close)
-	if err := f.app.configureMonitor(sub2api.Config{BaseURL: target.URL, APIKey: fixtureScopedKey, GroupIDs: []int{7}}, false, true); err != nil {
-		t.Fatal(err)
-	}
+	configureInventorySub2(t, f.app, target.URL, fixtureScopedKey, 7)
 	var selections []inventory.Selection
 	for _, item := range f.originals {
 		selections = append(selections, inventory.Selection{ID: item.ID, Revision: item.Revision})
@@ -153,10 +153,7 @@ func newAdvanceProtocolFixture(t *testing.T) *advanceProtocolFixture {
 	p.TargetCount, p.CooldownMinutes, p.QuotaEnabled = 2, 0, false
 	p.AdvanceEnabled, p.LifetimeMinutes, p.LeadMinutes, p.AdvancePercent = true, 120, 30, 50
 	p.ConfigRevision = f.app.inventoryConnection("sub2api").Revision
-	reply = frontendRequest(f.app, http.MethodPut, "/api/inventory/targets/sub2api/policy", p, "test")
-	if reply.Code != http.StatusOK || json.Unmarshal(reply.Body.Bytes(), &f.policy) != nil {
-		t.Fatalf("prepare advance policy: %d %s", reply.Code, reply.Body.String())
-	}
+	f.policy = saveInventoryPolicyV3(t, f.app, "sub2api", false, p)
 	return f
 }
 
@@ -390,10 +387,7 @@ func TestInventoryAdvanceAutomaticCycle(t *testing.T) {
 				f.rows = append(f.rows, row)
 				f.mu.Unlock()
 			}
-			reply := frontendRequest(f.app, http.MethodPut, "/api/inventory/targets/sub2api/policy", p, "test")
-			if reply.Code != http.StatusOK || json.Unmarshal(reply.Body.Bytes(), &f.policy) != nil {
-				t.Fatal("could not enable the synthetic automatic policy", reply.Code)
-			}
+			f.policy = saveInventoryPolicyV3(t, f.app, "sub2api", true, p)
 			// Invoke one scheduler cycle directly. No timer or second loop is
 			// started, so every admitted cycle must own exactly one journal.
 			cycle := func(id string, accepted int) replenish.Run {
@@ -434,7 +428,6 @@ func TestInventoryAdvanceAutomaticCycle(t *testing.T) {
 func testInventoryAdvanceBrowser(t *testing.T) {
 	assets := inventoryBrowserAssets(t, "inventory-advance.jsx")
 	f := newAdvanceProtocolFixture(t)
-	f.app.initializePoolMonitor()
 	handler := f.app.Handler()
 	inventoryBrowserScenario(t, assets, 390, "dark", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Serialize fixture clock mutations with application requests. The real

@@ -5,8 +5,19 @@ export const maxManualUpload = 100;
 const positive = value => Number.isSafeInteger(value) && value > 0;
 const savedStates = new Set(["accepted","verified","quota_pending"]);
 const acceptedCodes = new Set(["remote_accepted","remote_binding_confirmed"]);
-const rejectedCodes = new Set(["management_unauthorized","management_forbidden","management_locked","management_denied",
-  "upload_rejected","upload_bad_request","upload_unprocessable","upload_rate_limited"]);
+const refusalStatuses = {
+  management_unauthorized:[401], management_forbidden:[403], management_locked:[423],
+  upload_rejected:[200,400,422,429], upload_bad_request:[400], upload_unprocessable:[422], upload_rate_limited:[429],
+};
+const rejectedCodes = new Set(Object.keys(refusalStatuses));
+const validOperation = id => typeof id === "string" && /^[A-Za-z0-9_-]{8,96}$/.test(id);
+
+function consistentRefusal(row, target) {
+  const status = row.httpStatus ?? 0;
+  return ["dispatching","unconfirmed","upload_failed","available","paused","pending","needs_update"].includes(row.state) &&
+    rejectedCodes.has(row.code) && (status === 0 || refusalStatuses[row.code].includes(status)) &&
+    (target !== "cpa" || row.code.startsWith("management_") || row.code === "upload_rejected" && status === 0);
+}
 // The shared inventory dictionary also contains successes for imports,
 // automatic plans, health checks and cleanup. None can settle a manual run.
 const manualRunCodes = new Set([...rejectedCodes,
@@ -17,117 +28,105 @@ const manualRunCodes = new Set([...rejectedCodes,
   "material_invalid","incompatible_material","dispatch_identity_mismatch","authorization_expired",
   "quality_settings_unavailable","quality_probe_http_402","quality_gate_blocked","cpa_filename_conflict",
   "observation_failed","range_incomplete","upload_unsent","upload_result_unknown"]);
-const saved = row => row.outcome === "saved" || (!row.outcome && savedStates.has(row.state));
+const saved = row => row.outcome === "saved";
+
+export function validUploadSelection(item) {
+  return validItemId(item?.id) && positive(item.revision) && positive(item.generation) &&
+    typeof item.state === "string" && Object.hasOwn(inventoryStates,item.state) && typeof item.scoped === "boolean";
+}
 
 function matchesSelection(pick, row, item) {
-  return pick?.id === row.id && positive(pick.revision) &&
-    (item?.revision === undefined || item.revision === pick.revision) &&
-    (pick.useTargetSettings === undefined || typeof pick.useTargetSettings === "boolean") &&
-    (item?.scoped === undefined || item.scoped === (pick.useTargetSettings ?? false)) &&
-    (pick.expectedState === undefined || typeof pick.expectedState === "string" && Object.hasOwn(inventoryStates,pick.expectedState) &&
-      (item?.state === undefined || item.state === pick.expectedState));
+  return pick?.id === row.id && positive(pick.revision) && typeof pick.useTargetSettings === "boolean" &&
+    (pick.expectedState === undefined || typeof pick.expectedState === "string" && Object.hasOwn(inventoryStates,pick.expectedState)) &&
+    (!item || validUploadSelection(item) && item.id === pick.id && item.revision === pick.revision &&
+      item.scoped === pick.useTargetSettings && item.state === pick.expectedState);
 }
 
 // A manager can confirm a save before its local projection is repaired. A
 // later CPA health or quota check is separate from that delivery result.
 export function consistentSave(row, target) {
   if (row.httpStatus !== undefined && row.httpStatus !== 0 && row.httpStatus !== 200) return false;
-  if (row.remoteId !== undefined && (typeof row.remoteId !== "string" || !row.remoteId ||
-      target === "sub2api" && !validSub2AccountId(row.remoteId))) return false;
+  if (typeof row.remoteId !== "string" || !row.remoteId || target === "sub2api" && !validSub2AccountId(row.remoteId)) return false;
   switch (row.state) {
     case "accepted": case "dispatching": case "unconfirmed": return acceptedCodes.has(row.code);
-    case "verified": return row.code === "remote_verified";
-    case "quota_pending": return row.code === "remote_quota_pending";
+    case "verified": return target === "cpa" && row.code === "remote_verified";
+    case "quota_pending": return target === "cpa" && row.code === "remote_quota_pending";
     default: return false;
   }
 }
 
-// Current journals bind every selection and every claimed upload to a child
-// operation. Older receipts and restored tabs may only have ordered item IDs.
-// Check all evidence that is present, including counters, before accepting a
-// POST response, a subsequent GET, or the corresponding history entry.
+// A manual selection is fixed at admission. A claim is appended only after
+// the item has been acquired, so a preflight refusal can have no claim.
 export function consistentManualReceipt(run, items, prior) {
-  if (run?.action !== "manual-upload" || !["cpa","sub2api"].includes(run.target)) return false;
-  const {results, selections, claims, planned, dispatched, accepted, pending, remaining, code} = run;
-  const count = results?.length ?? planned;
-  if (!manualRunCodes.has(code) ||
-      run.inspectionCode !== undefined && !knownInventoryReason(run.inspectionCode) ||
-      !positive(count) || count > maxManualUpload || planned !== undefined && planned !== count ||
-      !Number.isInteger(dispatched) || dispatched < 0 || dispatched > count ||
+  if (run?.action !== "manual-upload" || !validOperation(run.operationId) || !["cpa","sub2api"].includes(run.target)) return false;
+  const {results, selections, claims = [], planned, dispatched, accepted, pending, remaining, code} = run;
+  if (!manualRunCodes.has(code) || run.inspectionCode !== undefined && !knownInventoryReason(run.inspectionCode) ||
+      !positive(planned) || planned > maxManualUpload || !Array.isArray(results) || results.length !== planned ||
+      !Array.isArray(selections) || selections.length !== planned || !Array.isArray(claims) || claims.length > planned ||
+      items !== undefined && (!Array.isArray(items) || items.length !== planned) ||
+      !Number.isInteger(dispatched) || dispatched < 0 || dispatched > planned ||
       !Number.isInteger(accepted) || accepted < 0 || accepted > dispatched ||
-      pending !== undefined && (!Number.isInteger(pending) || pending < 0 || pending > count) ||
-      remaining !== undefined && (!Number.isInteger(remaining) || remaining < 0 || remaining > count - dispatched)) return false;
+      !Number.isInteger(pending) || pending < 0 || pending > planned ||
+      !Number.isInteger(remaining) || remaining < 0 || remaining > planned - dispatched) return false;
   const running = runInProgress(run);
   const interrupted = code === "interrupted_check_receipts";
-  // Interrupted receipts may omit a completion time. An explicit malformed
-  // time cannot confirm an interrupted or a still-running operation.
   if (run.finishedAt !== undefined && (running || !inventoryTime(run.finishedAt))) return false;
-  if (!running && !interrupted && (run.finishedAt === undefined ||
-      remaining !== undefined && remaining !== count - dispatched)) return false;
-  if (code === "manual_upload_complete" && accepted !== count ||
-      accepted === count && (code === "manual_upload_partial" || code === "upload_unsent" || code === "upload_result_unknown" || rejectedCodes.has(code))) return false;
-  // An aggregate-only legacy history entry can still be displayed. It cannot
-  // settle a pending selection, which requires one result per original item.
-  if (results === undefined && !items && selections === undefined && claims === undefined) return true;
-  if (!Array.isArray(results) || items && count !== items.length ||
-      selections !== undefined && (!Array.isArray(selections) || selections.length !== count) ||
-      claims !== undefined && (!Array.isArray(claims) || claims.length > count)) return false;
-  // A restored tab can have IDs only. The journal fixes the selections
-  // once and appends claims in order. Never lose that evidence on a retry.
-  if (prior?.selections?.some((old,i) => old.revision !== selections?.[i]?.revision ||
-      (old.useTargetSettings ?? false) !== (selections[i].useTargetSettings ?? false) ||
-      old.expectedState !== undefined && old.expectedState !== selections[i].expectedState) ||
-      prior?.claims?.some((old,i) => old.id !== claims?.[i]?.id || old.generation !== claims[i].generation)) return false;
-  const byId = new Map(), operations = new Set([run.operationId]);
-  let confirmed = 0, rejected = 0, unknown = 0, legacy = 0, awaitingHealth = 0;
+  if (!running && !interrupted && (run.finishedAt === undefined || remaining !== planned - dispatched)) return false;
+  if (code === "manual_upload_complete" && accepted !== planned ||
+      accepted === planned && (code === "manual_upload_partial" || code === "upload_unsent" || code === "upload_result_unknown" || rejectedCodes.has(code))) return false;
+  if (prior?.selections?.some((old,i) => old.id !== selections[i]?.id || old.revision !== selections[i].revision ||
+      old.useTargetSettings !== selections[i].useTargetSettings || old.expectedState !== selections[i].expectedState) ||
+      prior?.claims?.some((old,i) => old.id !== claims[i]?.id || old.generation !== claims[i].generation ||
+        old.operationId !== claims[i].operationId)) return false;
+  const ids = new Set(), operations = new Set([run.operationId]);
+  let claimed = 0, confirmed = 0, rejected = 0, unknown = 0, awaitingHealth = 0;
   for (const [index,row] of results.entries()) {
     const item = items?.[index];
-    if (!validItemId(row?.id) || byId.has(row.id) || items && item?.id !== row.id ||
-        selections && !matchesSelection(selections[index],row,item) ||
-        typeof row.state !== "string" || !row.state || !knownInventoryReason(row.code) ||
-        row.outcome !== undefined && !["saved","rejected","not_sent","unknown"].includes(row.outcome)) return false;
+    if (!validItemId(row?.id) || ids.has(row.id) || items && !item || !matchesSelection(selections[index],row,item) ||
+        typeof row.state !== "string" || !row.state || !knownInventoryReason(row.code)) return false;
+    ids.add(row.id);
     const old = prior?.results[index];
     if (old && (old.id !== row.id || old.operationId && old.operationId !== row.operationId ||
-        saved(old) && (!saved(row) || old.remoteId && old.remoteId !== row.remoteId))) return false;
-    byId.set(row.id,index);
+        saved(old) && (!saved(row) || old.remoteId !== row.remoteId))) return false;
     if (row.operationId !== undefined) {
-      if (typeof row.operationId !== "string" || !/^[A-Za-z0-9_-]{1,96}$/.test(row.operationId) || operations.has(row.operationId)) return false;
+      if (!validOperation(row.operationId) || operations.has(row.operationId)) return false;
       operations.add(row.operationId);
     }
+    const claim = claims[claimed];
+    if (claim?.id === row.id) {
+      if (!row.operationId || row.operationId !== claim.operationId || !positive(claim.generation) ||
+          item && item.generation !== claim.generation) return false;
+      claimed++;
+    } else if (row.outcome !== "not_sent") return false;
     if (saved(row)) {
-      if (!consistentSave(row,run.target) || selections && !row.operationId) return false;
+      if (!consistentSave(row,run.target)) return false;
       confirmed++;
       if (row.state !== "verified") awaitingHealth++;
-    } else {
-      const reason = row.code.toLowerCase();
-      if (savedStates.has(row.state) || acceptedCodes.has(reason) || reason === "remote_verified" ||
-          reason === "remote_quota_pending" || reason === "manual_upload_complete" || row.remoteId) return false;
-      if (row.outcome === "rejected") {
-        if (row.state === "upload_unknown" || !rejectedCodes.has(reason)) return false;
+      continue;
+    }
+    const reason = row.code.toLowerCase();
+    if (savedStates.has(row.state) || acceptedCodes.has(reason) || reason === "remote_verified" ||
+        reason === "remote_quota_pending" || reason === "manual_upload_complete" || row.remoteId) return false;
+    switch (row.outcome) {
+      case "rejected":
+        if (!consistentRefusal(row,run.target)) return false;
         rejected++;
-      } else if (row.outcome === "not_sent") {
-        if (row.state === "upload_unknown" || reason === "upload_result_unknown") return false;
-      } else if (row.outcome === "unknown") unknown++;
-      else legacy++;
+        break;
+      case "not_sent":
+        if (["upload_unknown","dispatching"].includes(row.state) || reason === "upload_result_unknown") return false;
+        break;
+      case "unknown":
+        unknown++;
+        break;
+      default:
+        // The intent is committed while the request is still in flight.
+        if (row.outcome !== undefined || code !== "started" || row.state !== "dispatching" || reason !== "upload_intent") return false;
     }
   }
-  if (claims) {
-    let last = -1;
-    for (const claim of claims) {
-      const index = byId.get(claim?.id);
-      if (index === undefined || index <= last || !claim.operationId || claim.operationId !== results[index].operationId ||
-          !positive(claim.generation) || items?.[index].generation !== undefined && items[index].generation !== claim.generation) return false;
-      last = index;
-      byId.delete(claim.id);
-    }
-    if (results.some(row => saved(row) && byId.has(row.id))) return false;
-  }
-  // An interrupted before-send intent may be pending without a confirmed
-  // dispatch. A saved CPA item can still await a separate health reading.
+  // An interrupted before-send intent can be pending without a confirmed dispatch.
   const delivered = confirmed + rejected;
-  const awaiting = awaitingHealth + unknown;
-  return confirmed === accepted && dispatched >= delivered && dispatched <= delivered + unknown + legacy &&
-    (pending === undefined || pending >= awaiting && pending <= awaiting + legacy);
+  return claimed === claims.length && confirmed === accepted && dispatched >= delivered && dispatched <= delivered + unknown &&
+    pending === awaitingHealth + unknown;
 }
 
 export function manualRunEnded(run) {

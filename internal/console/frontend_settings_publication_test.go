@@ -46,24 +46,28 @@ assert(done.ready&&done.applied&&done.dirty&&done.editor.sub2apiSettingsDraft.pr
 }
 
 func TestFrontendSub2SettingsRefusedUploadChecksOnlyOriginalSnapshot(t *testing.T) {
-	for _, phase := range []string{"current", "newer", "reread", "local", "unavailable"} {
+	for _, phase := range []string{"current", "newer", "reread", "unavailable"} {
 		t.Run(phase, func(t *testing.T) {
 			vm := frontendAppCommandVM(t)
 			frontendPollingRun(t, vm, `
-render();appState.setFeatures({protectedIntegrationSettings:true,cpaUpload:true,sub2apiUpload:true});
-const phase="`+phase+`",key="chatgpt-onboarding.sub2api-upload-settings-v1",config=JSON.parse(storage.get(key));
+render();appState.setFeatures({cpaUpload:true,sub2apiUpload:true});
+const phase="`+phase+`",key="chatgpt-onboarding.sub2api-upload-settings-v1",config={baseUrl:"https://synthetic.invalid",adminApiKey:"`+fixtureScopedKey+`"};
 const connection=()=>find(render(),"ConfigurationPage").props.connections.sub2api;
 const respond=(index,data,status=200)=>requests[index].resolve({ok:status<400,status,json:async()=>data});
 const saved={scope:"sub2api",version:1,revision:5,config,credentialPersistence:"plaintext",verified:false,applied:true};
-connection().reload();respond(0,phase==="local"?{...saved,revision:0,config:null,applied:false}:saved);`)
+connection().reload();respond(0,saved);`)
+			frontendPollingRun(t, vm, `
+const realEffect=React.useEffect;
+React.useEffect=(run,deps)=>{if(deps?.[0]?.config===config)run();};
+render();React.useEffect=realEffect;`)
 			frontendPollingRun(t, vm, `
 const before=connection();assert(before.ready,"missing initial proof");
 find(render(),"AppShell").props.onNavigate("accounts");
-const job={id:"one",email:"one@example.invalid",status:"completed",createdAt:"2026-12-18T10:00:00Z",lastOperationAt:"2026-12-19T10:00:00Z",authorizationMethod:"chatgpt",canDownload:true};
+const job={id:"one",accountVersion:"observed-one",email:"one@example.invalid",status:"completed",createdAt:"2026-12-18T10:00:00Z",lastOperationAt:"2026-12-19T10:00:00Z",authorizationMethod:"chatgpt",canDownload:true};
 appState.setJobs([job]);appState.setJobSelectionIndex([job]);appState.setUploadTarget("sub2api");
 const open=()=>find(render(),"JobRow").props.onUpload();open();
 const submit=find(render(),"ManualUploadDialog").props.onSubmit;submit();submit();
-assert(requests.length===2&&requests[1].url==="/api/sub2api/upload"&&requests[1].options.headers["X-Sub2API-Revision"]===(phase==="local"?"0":"5"),"initial command duplicated or unbound");
+assert(requests.length===2&&requests[1].url==="/api/sub2api/upload"&&requests[1].options.headers["X-Sub2API-Revision"]==="5","initial command duplicated or unbound");
 if(phase==="newer"||phase==="reread"){before.reload();respond(2,{...saved,revision:phase==="newer"?6:5});}`)
 			frontendPollingRun(t, vm, `
 render();
@@ -82,13 +86,13 @@ else{
  assert(!rejected.ready&&rejected.verificationRequired&&rejected.uncertain&&!rejected.canSave,"authorization of the original storage snapshot survived rejection");
  rejected.confirm();rejected.confirm();
  assert(requests.length===3&&requests[2].url.endsWith("/integration-settings/sub2api")&&!requests[2].options.method,"recovery did not start with a single read");
- respond(2,phase==="local"?{...saved,revision:0,config:null,applied:false,repairRequired:true}:{...saved,applied:false,verificationRequired:true});
+ respond(2,{...saved,applied:false,verificationRequired:true});
 }`)
 			frontendPollingRun(t, vm, `
 if(phase==="current"){
  assert(requests.length===4&&requests[3].url.endsWith("/confirm")&&requests[3].options.body==='{"revision":5}',"failed admission confirmed the wrong generation");
  respond(3,{...saved,verified:true});
-}else if(phase==="local")assert(requests.length===3&&connection().repairRequired&&connection().canSave&&!connection().ready,"the missing original allowed legacy fallback or a confirmation of revision zero");`)
+}`)
 			frontendPollingRun(t, vm, `
 if(phase==="current")assert(connection().ready&&storage.has(key)&&requests.length===4,"confirmed storage still blocked or removed this tab's copy");
 assert(requests.filter(r=>r.url.endsWith("/upload")).length===1&&!requests.some(r=>r.options.method==="PUT"||r.url==="/api/sub2api/monitor"),"checking storage repeated an unrelated operation");`)

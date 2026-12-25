@@ -10,6 +10,12 @@ import (
 	"tosub2-go-port/internal/modelprobe"
 )
 
+func selectedQualityRequestWithOptions() map[string]any {
+	body := selectedObservationRequest("normal-10")
+	body["options"] = map[string]string{"model": "synthetic-selected", "reasoningEffort": "low"}
+	return body
+}
+
 func TestQualityRefreshAPIUsesSingleRunModelWithoutSavingGlobalSettings(t *testing.T) {
 	observed := make(chan modelprobe.Options, 1)
 	server, calls := qualityAPIFixture(t, func(_ context.Context, opts modelprobe.Options) (modelprobe.Result, error) {
@@ -17,7 +23,7 @@ func TestQualityRefreshAPIUsesSingleRunModelWithoutSavingGlobalSettings(t *testi
 		return modelprobe.Result{Model: opts.Model, RuleVersion: modelprobe.RuleVersion, Verdict: "normal", Score: 1, Total: 1, CheckedAt: time.Now().UTC()}, nil
 	})
 	before := enableQualityAPI(t, server)
-	response := accountInsightAPIRequest(server, http.MethodPost, "/api/account-quality/refresh", `{"ids":["normal-10"],"options":{"model":"synthetic-selected","reasoningEffort":"low"}}`)
+	response := accountInsightAPIRequest(server, http.MethodPost, "/api/account-quality/refresh", accountInsightJSON(t, selectedQualityRequestWithOptions()))
 	if response.Code != http.StatusAccepted {
 		t.Fatalf("single-run submission rejected: %d %s", response.Code, response.Body.String())
 	}
@@ -51,9 +57,9 @@ func TestQualityProbeAPIsRejectAmbiguousOptionsBeforeDispatch(t *testing.T) {
 			`{"model":"synthetic","reasoningEffort":"high","\u0072easoningEffort":"low"}`,
 			`{"model":"synthetic\nheader","reasoningEffort":"high"}`,
 		} {
-			base := `"ids":["normal-10"]`
+			base := `"ids":["normal-10"],"authorizationRevisions":{"normal-10":"r1"},"accountVersions":{"normal-10":"normal-10-row"}`
 			if strings.HasSuffix(path, "/manual") {
-				base = `"id":"normal-10","requestId":"synthetic-options-0001","task":"pelican-svg"`
+				base = `"id":"normal-10","requestId":"synthetic-options-0001","task":"pelican-svg","accountVersion":"normal-10-row","authorizationRevision":"r1"`
 			}
 			body := `{` + base + `,"options":` + options + `}`
 			response := accountInsightAPIRequest(server, http.MethodPost, path, body)

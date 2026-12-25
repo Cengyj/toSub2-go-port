@@ -1,36 +1,39 @@
 import { useEffect, useRef, useState } from "react";
 import { apiFetch } from "../lib/console.js";
+import { validAccountVersion } from "../lib/accountSubject.js";
 import { createPollingTask } from "../lib/polling.js";
 import { createLatestRead } from "../lib/latestRead.js";
 
 function matchesLogOwner(data, jobId, archiveId, recordVersion) {
-  if (data.id !== undefined && data.id !== jobId) return false;
-  // Legacy pages omit both owner fields. A typed receipt must belong to
-  // exactly one route, even if the two histories happen to share a job ID.
-  if (archiveId) return data.accountRecordVersion === undefined &&
-    (data.archiveId === undefined || data.id === jobId && data.archiveId === archiveId);
-  if (data.archiveId !== undefined) return false;
-  if (data.accountRecordVersion === undefined) return recordVersion === undefined;
-  return data.id === jobId && typeof data.accountRecordVersion === "string" && Boolean(data.accountRecordVersion.trim()) &&
-    (recordVersion === undefined || data.accountRecordVersion === recordVersion);
+  if (typeof jobId !== "string" || !jobId || data.id !== jobId) return false;
+  if (archiveId) return validAccountVersion(archiveId) && data.archiveId === archiveId && data.accountRecordVersion === undefined;
+  return validAccountVersion(recordVersion) && data.accountRecordVersion === recordVersion && data.archiveId === undefined;
+}
+
+function validLogEntry(entry) {
+  return typeof entry?.at === "string" && typeof entry.level === "string" && typeof entry.message === "string" &&
+    (entry.legacyText === undefined || typeof entry.legacyText === "boolean");
 }
 
 export function validateLogPage(data, jobId, archiveId, recordVersion) {
-  if (data && jobId && !matchesLogOwner(data, jobId, archiveId, recordVersion)) {
+  if (data && !matchesLogOwner(data, jobId, archiveId, recordVersion)) {
     throw new Error("日志所属账号或回收记录不一致，请刷新列表后重新打开。");
   }
-  if (!data || data.error || data.uncertain === true || data.ok === false || typeof data.logs !== "string" || data.entries != null && !Array.isArray(data.entries)
-    || data.hasMore !== undefined && typeof data.hasMore !== "boolean"
-    || data.hasMore === true && (typeof data.nextBefore !== "string" || !data.nextBefore)) throw new Error("日志响应不完整，保留已读取内容。");
-  return { logs: data.logs, entries: data.entries || [], hasMore: data.hasMore ?? null, nextBefore: data.nextBefore || "", warning: typeof data.warning === "string" ? data.warning : "" };
+  if (!data || data.error || data.uncertain === true || data.ok === false || typeof data.logs !== "string"
+    || !Array.isArray(data.entries) || !data.entries.every(validLogEntry)
+    || typeof data.hasMore !== "boolean" || data.warning !== undefined && typeof data.warning !== "string"
+    || (data.hasMore ? typeof data.nextBefore !== "string" || !data.nextBefore.trim() : data.nextBefore !== undefined)) {
+    throw new Error("日志响应不完整，保留已读取内容。");
+  }
+  return { logs: data.logs, entries: data.entries, hasMore: data.hasMore, nextBefore: data.nextBefore || "", warning: data.warning || "" };
 }
 const emptyPage = key => ({ key, logs: "", entries: [], loaded: false, loading: true, loadingEarlier: false, error: "", warning: "", hasMore: null, nextBefore: "", historyLoaded: false, pollingPaused: false, updatedAt: null });
 
 export function useJobLogPages({ token, jobId, archiveId = "", job, active = true }) {
   // An account operation, including live progress, may advance independently
-  // of the record whose history is open. Older rows lack an opaque version.
+  // of the record whose history is open.
   const recordVersion = archiveId ? undefined : job?.accountRecordVersion;
-  const key = JSON.stringify([token, archiveId, jobId, recordVersion, job?.createdAt, job?.email?.trim().toLowerCase()]);
+  const key = JSON.stringify([token, archiveId, jobId, job?.id, recordVersion, job?.createdAt, job?.email?.trim().toLowerCase()]);
   const identity = useRef(null);
   if (identity.current?.key !== key || identity.current.active !== active) identity.current = { key, active };
   const scope = identity.current;
@@ -43,14 +46,16 @@ export function useJobLogPages({ token, jobId, archiveId = "", job, active = tru
   const isCurrent = () => ownsPage() && active && Boolean(earlier.current);
   function read(path, signal) {
     if (signal.aborted || !isCurrent()) throw Object.assign(new Error("日志读取已取消"), { name: "AbortError" });
-    if (job?.id !== undefined && job.id !== jobId ||
-      recordVersion !== undefined && (typeof recordVersion !== "string" || !recordVersion.trim())) throw new Error("日志所属账号版本无效，请重新读取列表。");
     return apiFetch(token, path, { signal, cache: "no-store", headers: recordVersion ? { "X-Account-Record-Version": recordVersion } : {} });
   }
   useEffect(() => {
     const version = ++generation.current;
     olderPending.current = false;
     if (!active) return;
+    if (typeof jobId !== "string" || !jobId || job?.id !== jobId || !validAccountVersion(archiveId || recordVersion)) {
+      setState({ ...emptyPage(key), loading: false, error: "日志所属账号或回收记录无效，请重新读取列表。" });
+      return;
+    }
     if (stateRef.current.key !== key) stateRef.current = emptyPage(key);
     // Earlier pages deliberately pause the live tail. Navigation must keep
     // those rows and their cursor until the reader explicitly returns to live.

@@ -53,37 +53,59 @@ func TestConsoleInventoryPolicyFailureIsIsolated(t *testing.T) {
 			if err != nil || len(batch.Results) != 1 || batch.Results[0].Status != "saved" {
 				t.Fatal("synthetic credential was not saved", err, batch)
 			}
-			// Use an enabled policy from the previous launch. A damaged
-			// policy must never admit another check after restart.
-			service, err := replenish.New(cfg.OutputRoot, repo, replenish.Dependencies{Connection: func(string) replenish.Connection {
-				return replenish.Connection{Configured: true, Revision: "fixture-connection"}
-			}})
+			healthy := "sub2api"
+			if damaged == healthy {
+				healthy = "cpa"
+			}
+			var reads, writes atomic.Int32
+			target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					writes.Add(1)
+					w.WriteHeader(http.StatusMethodNotAllowed)
+					return
+				}
+				reads.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/api/v1/admin/accounts":
+					_, _ = io.WriteString(w, scopedEmptyAccounts)
+				case "/v8/management/credentials":
+					_ = json.NewEncoder(w).Encode(map[string]any{"files": []any{}, "page": 1, "page_size": 100, "total": 0, "has_more": false, "observed_at": time.Now().UTC()})
+				default:
+					t.Error("unexpected target request", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			t.Cleanup(target.Close)
+			// Both targets now share a single policy document. A leftover
+			// standalone file cannot override it or block the other target.
+			var saved fixturePoolView
+			seedConsolePolicy(t, cfg, func(request consoleFixtureRequest) {
+				request.applySub2(t, map[string]any{"baseUrl": target.URL, "adminApiKey": testSub2Key})
+				request(http.MethodPost, "/api/cpa/settings", map[string]any{
+					"revision": 0, "baseUrl": target.URL, "adminApiKey": "fixture-cpa", "priority": 0, "weight": 1,
+				}, http.StatusOK)
+				view := fixturePoolState(t, request(http.MethodGet, "/api/pool-monitor", nil, http.StatusOK))
+				p := view.InventoryPolicies[damaged]
+				p.Enabled, p.CleanupEnabled, p.TargetCount = true, true, 23
+				view.InventoryPolicies[damaged] = p
+				saved = fixturePoolState(t, request(http.MethodPost, "/api/pool-monitor", view.draft(damaged, false), http.StatusOK))
+			})
+			monitorFile := filepath.Join(cfg.OutputRoot, "pool-monitor.json")
+			central, err := os.ReadFile(monitorFile)
 			if err != nil {
 				t.Fatal(err)
-			}
-			saved := replenish.DefaultPolicy()
-			saved.TargetCount = 23
-			saved.Enabled, saved.CleanupEnabled, saved.ConfigRevision = true, true, "fixture-connection"
-			saved, err = service.Save(t.Context(), damaged, saved)
-			if closeErr := service.Close(t.Context()); err != nil || closeErr != nil {
-				t.Fatal("save initial target policy", err, closeErr)
 			}
 			file := filepath.Join(cfg.OutputRoot, "inventory-control-v1", damaged, "policy.json")
-			backup, err := os.ReadFile(file)
-			if err != nil {
+			obsolete := []byte(`{"schema":2,"policy":{"enabled":true`)
+			if err := privatefile.Write(t.Context(), file, obsolete); err != nil {
 				t.Fatal(err)
 			}
-			corrupt := []byte(`{"schema":2,"policy":{"enabled":true`)
-			if err := privatefile.Write(t.Context(), file, corrupt); err != nil {
-				t.Fatal(err)
-			}
-			startLifecycleConsole(t, cfg)
+			server := startLifecycleConsole(t, cfg)
+			httpRequest := fixtureConsoleHTTP(t, cfg)
 			request := func(method, path string, input any, status int, result any) []byte {
 				t.Helper()
-				got, headers, data := requestConsoleHTTP(t, "http://"+cfg.Addr(), cfg.StartupToken, method, "/api/"+path, input)
-				if got != status || headers.Get("Cache-Control") != "no-store" {
-					t.Fatalf("%s %s: HTTP %d, cache control %q", method, path, got, headers.Get("Cache-Control"))
-				}
+				data := httpRequest(method, "/api/"+path, input, status)
 				if result != nil {
 					if err := json.Unmarshal(data, result); err != nil {
 						t.Fatal(path, err)
@@ -120,65 +142,22 @@ func TestConsoleInventoryPolicyFailureIsIsolated(t *testing.T) {
 				Code, Error, Outcome string
 			}
 			policyPath := "inventory/targets/" + damaged
-			request("GET", policyPath, nil, 503, &problem)
-			if problem.Code != "policy_unreadable" || !strings.Contains(problem.Error, "策略") {
-				t.Fatal("target status did not identify its unreadable policy")
+			var restored replenish.Status
+			verifySaved := func() {
+				t.Helper()
+				request("GET", policyPath, nil, 200, &restored)
+				p := restored.Policy
+				if p != saved.InventoryPolicies[damaged] || !p.Enabled || !p.CleanupEnabled || p.TargetCount != 23 {
+					t.Fatal("standalone settings changed the target's saved switches or limits")
+				}
 			}
-			// The old editor must not bypass the unified controller, including
-			// while a legacy policy is unreadable. A unified migration cannot
-			// replace that unreadable policy with defaults either.
-			request("PUT", policyPath+"/policy", replenish.DefaultPolicy(), 409, &problem)
-			if !strings.Contains(problem.Error, "号池监控") {
-				t.Fatal("legacy policy write did not identify the unified entry point")
-			}
-			var monitor struct {
-				Version, Revision int64
-				Mode              string
-			}
-			request("GET", "pool-monitor", nil, 200, &monitor)
-			monitorFile := filepath.Join(cfg.OutputRoot, "pool-monitor.json")
-			monitorBefore, err := os.ReadFile(monitorFile)
-			if err != nil {
-				t.Fatal(err)
-			}
+			verifySaved()
+			request("PUT", policyPath+"/policy", replenish.DefaultPolicyForTarget(damaged), 404, nil)
 			request("POST", "pool-monitor", map[string]any{
-				"mode": "inventory", "target": damaged, "revision": monitor.Revision,
-				"inventoryPolicy": replenish.DefaultPolicy(),
-			}, 409, &problem)
-			if problem.Code != "conflict" || problem.Outcome != "failed" {
-				t.Fatal("unreadable legacy policy was accepted for migration")
-			}
-			if after, err := os.ReadFile(monitorFile); err != nil || !bytes.Equal(after, monitorBefore) {
-				t.Fatal("failed migration changed the authoritative monitor configuration", err)
-			}
-			healthy := "sub2api"
-			if damaged == healthy {
-				healthy = "cpa"
-			}
-			var reads, writes atomic.Int32
-			target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet {
-					writes.Add(1)
-					w.WriteHeader(http.StatusMethodNotAllowed)
-					return
-				}
-				reads.Add(1)
-				w.Header().Set("Content-Type", "application/json")
-				switch r.URL.Path {
-				case "/api/v1/admin/accounts":
-					_, _ = io.WriteString(w, scopedEmptyAccounts)
-				case "/v8/management/credentials":
-					_ = json.NewEncoder(w).Encode(map[string]any{"files": []any{}, "page": 1, "page_size": 100, "total": 0, "has_more": false, "observed_at": time.Now().UTC()})
-				default:
-					t.Error("unexpected target request", r.Method, r.URL.Path)
-					w.WriteHeader(http.StatusNotFound)
-				}
-			}))
-			t.Cleanup(target.Close)
-			if healthy == "cpa" {
-				request("POST", "cpa/settings", map[string]any{"revision": 0, "baseUrl": target.URL, "adminApiKey": "fixture-cpa"}, 200, nil)
-			} else {
-				request("PUT", "integration-settings/sub2api", map[string]any{"revision": 0, "config": map[string]any{"baseUrl": target.URL, "adminApiKey": testSub2Key}}, 200, nil)
+				"mode": "inventory", "target": damaged, "revision": saved.Revision, "inventoryPolicy": restored.Policy,
+			}, 400, nil)
+			if after, err := os.ReadFile(monitorFile); err != nil || !bytes.Equal(after, central) || reads.Load()+writes.Load() != 0 {
+				t.Fatal("a retired editor changed the policy or started a remote operation", err)
 			}
 			var state replenish.Status
 			request("GET", "inventory/targets/"+healthy, nil, 200, &state)
@@ -191,69 +170,92 @@ func TestConsoleInventoryPolicyFailureIsIsolated(t *testing.T) {
 			if run.Target != healthy || run.Observation == nil || !run.Observation.Complete || reads.Load() == 0 || writes.Load() != 0 {
 				t.Fatal("healthy target observation did not complete", run.Code)
 			}
-			request("POST", policyPath+"/execute", op, 503, &problem)
-			var runs struct{ Total int }
-			request("GET", "inventory/runs?target="+damaged, nil, 200, &runs)
-			kept, err := os.ReadFile(file)
-			if problem.Code != "policy_unreadable" || runs.Total != 0 || err != nil || !bytes.Equal(kept, corrupt) {
-				t.Fatal("damaged target created a run or changed its original evidence")
-			}
-			if err := privatefile.Write(t.Context(), file, backup); err != nil {
+			// An enabled document missing one target switch must fail closed
+			// for both targets, including before the first pass after restart.
+			var broken map[string]any
+			if err := json.Unmarshal(central, &broken); err != nil {
 				t.Fatal(err)
 			}
-			var restored replenish.Status
-			request("GET", policyPath, nil, 200, &restored)
-			if restored.Policy != saved {
-				t.Fatal("repaired policy could not be reloaded without restarting the console")
-			}
-			// Once explicitly applied, v2 owns both policies. Legacy files are
-			// preserved as migration evidence and cannot silently supersede it.
-			request("GET", "pool-monitor", nil, 200, &monitor)
-			policy := state.Policy
-			policy.ConfigRevision = state.Connection.Revision
-			request("POST", "pool-monitor", map[string]any{
-				"mode": "inventory", "target": healthy, "revision": monitor.Revision,
-				"inventoryPolicy": policy,
-			}, 200, &monitor)
-			if monitor.Version != 2 || monitor.Mode != "inventory" {
-				t.Fatal("explicit policy apply did not install the unified authority")
-			}
-			if after, err := os.ReadFile(file); err != nil || !bytes.Equal(after, backup) {
-				t.Fatal("migration modified the legacy policy evidence", err)
-			}
-			if err := privatefile.Write(t.Context(), file, corrupt); err != nil {
-				t.Fatal(err)
-			}
-			request("GET", policyPath, nil, 200, &restored)
-			if restored.Policy != saved {
-				t.Fatal("legacy policy replaced the unified saved policy")
-			}
-			central, err := os.ReadFile(monitorFile)
+			broken["enabled"] = true
+			delete(broken["inventoryPolicies"].(map[string]any)[damaged].(map[string]any), "cleanupEnabled")
+			corrupt, err := json.Marshal(broken)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := privatefile.Write(t.Context(), monitorFile, []byte(`{"version":2,"mode":"inventory"`)); err != nil {
-				t.Fatal(err)
-			}
-			for _, target := range []string{damaged, healthy} {
-				request("GET", "inventory/targets/"+target, nil, 503, &problem)
-				if problem.Code != "policy_unreadable" {
-					t.Fatal("unreadable central policy fell back to an old target policy")
+			replace := func(data []byte) {
+				t.Helper()
+				if err := privatefile.Write(t.Context(), monitorFile, data); err != nil {
+					t.Fatal(err)
 				}
 			}
-			request("GET", "inventory/items", nil, 200, &list)
-			request("GET", "inventory/imports/"+batch.ID, nil, 200, &receipt)
-			request("GET", "inventory/runs?target="+healthy, nil, 200, &runs)
-			if list.Total != 1 || !reflect.DeepEqual(receipt, batch) || runs.Total != 1 ||
-				!bytes.Equal(request("GET", "inventory/items/"+id+"/download?version=current", nil, 200, nil), current) {
-				t.Fatal("central policy failure blocked independent inventory, history or download")
+			restart := func() {
+				t.Helper()
+				server.cancel()
+				select {
+				case <-server.done:
+					if server.err != nil {
+						t.Fatal("console failed to stop", server.err)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("console shutdown timed out")
+				}
+				server = startLifecycleConsole(t, cfg)
 			}
-			if err := privatefile.Write(t.Context(), monitorFile, central); err != nil {
-				t.Fatal(err)
+			priorReads := reads.Load()
+			verifyBlocked := func() {
+				t.Helper()
+				for _, name := range []string{damaged, healthy} {
+					request("GET", "inventory/targets/"+name, nil, 503, &problem)
+					if problem.Code != "policy_unreadable" || !strings.Contains(problem.Error, "策略") {
+						t.Fatal("unreadable central policy did not stop both targets")
+					}
+				}
+				// Execution checks the current selection before loading the
+				// target policy. Preview reads only the latter.
+				for action, code := range map[string]string{"execute": "automatic_target_unreadable", "preview": "policy_unreadable"} {
+					request("POST", policyPath+"/"+action, map[string]any{"operationId": "isolation-rejected-" + action,
+						"policyRevision": restored.Policy.Revision, "configRevision": restored.Connection.Revision}, 503, &problem)
+					if problem.Code != code || problem.Outcome != "not_accepted" {
+						t.Fatal("unexpected response to an unreadable policy", action, problem.Code, problem.Outcome)
+					}
+				}
+				request("POST", "pool-monitor", saved.draft(damaged, false), 409, &problem)
+				if problem.Outcome != "failed" {
+					t.Fatal("a stale editor replaced a damaged authority")
+				}
+				var runs struct{ Total int }
+				request("GET", "inventory/runs?target="+damaged, nil, 200, &runs)
+				if runs.Total != 0 {
+					t.Fatal("a blocked operation created a local run")
+				}
+				request("GET", "inventory/items", nil, 200, &list)
+				request("GET", "inventory/imports/"+batch.ID, nil, 200, &receipt)
+				request("GET", "inventory/runs?target="+healthy, nil, 200, &runs)
+				if list.Total != 1 || !reflect.DeepEqual(receipt, batch) || runs.Total != 1 ||
+					!bytes.Equal(request("GET", "inventory/items/"+id+"/download?version=current", nil, 200, nil), current) {
+					t.Fatal("central policy failure blocked independent inventory, history or download")
+				}
+				for name, expected := range map[string][]byte{monitorFile: corrupt, file: obsolete} {
+					if after, err := os.ReadFile(name); err != nil || !bytes.Equal(after, expected) {
+						t.Fatal("an unreadable file was silently replaced", filepath.Base(name), err)
+					}
+				}
+				if reads.Load() != priorReads || writes.Load() != 0 {
+					t.Fatal("an unconfirmed policy reached the target")
+				}
 			}
-			request("GET", policyPath, nil, 200, &restored)
-			if restored.Policy != saved || writes.Load() != 0 {
-				t.Fatal("restoring the exact central document lost policy or issued a remote mutation")
+			replace(corrupt)
+			verifyBlocked()
+			replace(central)
+			verifySaved()
+			replace(corrupt)
+			restart()
+			verifyBlocked()
+			replace(central)
+			restart()
+			verifySaved()
+			if reads.Load() != priorReads || writes.Load() != 0 {
+				t.Fatal("restoring a paused policy issued remote requests")
 			}
 		})
 	}

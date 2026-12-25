@@ -28,6 +28,7 @@ func TestTrashStateRecoveryRejectsConflictingPurgeEvidence(t *testing.T) {
 			"alias-state":        `"state":"purging","State":"trashed"`,
 			"duplicate-start":    `"state":"trashed","purgeStartedAt":` + started + `,"purgeStart\u0065dAt":null`,
 			"alias-start":        `"state":"trashed","purgeStartedAt":` + started + `,"PurgeStartedAt":null`,
+			"case-purging":       `"State":"purging","PurgeStartedAt":` + started,
 		} {
 			t.Run(fmt.Sprintf("v%d/%s", version, name), func(t *testing.T) {
 				m, disk, _ := trashManager(t)
@@ -60,42 +61,41 @@ func TestTrashStateRecoveryRejectsConflictingPurgeEvidence(t *testing.T) {
 }
 
 func TestTrashStateRecoveryRoundTripsSupportedMarkers(t *testing.T) {
-	for _, version := range []int{1, 2} {
-		for _, tc := range []struct{ name, fields, state, marker string }{
-			{"omitted", `"state":"trashed"`, "trashed", "null"},
-			{"null", `"state":"trashed","purgeStartedAt":null`, "trashed", "null"},
-			{"started", `"State":"purging","PurgeStartedAt":"2026-11-02T00:00:00Z"`, "purging", `"2026-11-02T00:00:00Z"`},
-		} {
-			t.Run(fmt.Sprintf("v%d/%s", version, tc.name), func(t *testing.T) {
-				m, disk, _ := trashManager(t)
-				defer m.cancel()
-				if err := disk.WriteBytes(t.Context(), "job-meta.json", trashStateDocument(version, tc.fields)); err != nil {
-					t.Fatal(err)
+	const version = 2
+	for _, tc := range []struct{ name, fields, state, marker string }{
+		{"omitted", `"state":"trashed"`, "trashed", "null"},
+		{"null", `"state":"trashed","purgeStartedAt":null`, "trashed", "null"},
+		{"started", `"state":"purging","purgeStartedAt":"2026-11-02T00:00:00Z"`, "purging", `"2026-11-02T00:00:00Z"`},
+	} {
+		t.Run(fmt.Sprintf("v%d/%s", version, tc.name), func(t *testing.T) {
+			m, disk, _ := trashManager(t)
+			defer m.cancel()
+			if err := disk.WriteBytes(t.Context(), "job-meta.json", trashStateDocument(version, tc.fields)); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.Restore(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			var saved struct {
+				Version int
+				Trash   []struct {
+					State          string
+					PurgeStartedAt json.RawMessage
 				}
-				if err := m.Restore(t.Context()); err != nil {
-					t.Fatal(err)
+			}
+			if err := disk.ReadJSON(t.Context(), "job-meta.json", &saved); err != nil || saved.Version != 2 || len(saved.Trash) != 1 ||
+				saved.Trash[0].State != tc.state || string(saved.Trash[0].PurgeStartedAt) != tc.marker {
+				t.Fatal("purge marker changed on disk")
+			}
+			n, err := m.RestoreTrash(t.Context(), []string{"group"})
+			if tc.state == "purging" {
+				if n != 0 || !errors.Is(err, ErrTrashPurging) || len(m.List()) != 0 {
+					t.Fatal("started purge became restorable")
 				}
-				var saved struct {
-					Version int
-					Trash   []struct {
-						State          string
-						PurgeStartedAt json.RawMessage
-					}
-				}
-				if err := disk.ReadJSON(t.Context(), "job-meta.json", &saved); err != nil || saved.Version != 2 || len(saved.Trash) != 1 ||
-					saved.Trash[0].State != tc.state || string(saved.Trash[0].PurgeStartedAt) != tc.marker {
-					t.Fatal("purge marker changed on disk")
-				}
-				n, err := m.RestoreTrash(t.Context(), []string{"group"})
-				if tc.state == "purging" {
-					if n != 0 || !errors.Is(err, ErrTrashPurging) || len(m.List()) != 0 {
-						t.Fatal("started purge became restorable")
-					}
-				} else if n != 1 || err != nil || len(m.List()) != 1 || len(m.pending) != 0 {
-					t.Fatal("valid group was not restored without replay")
-				}
-			})
-		}
+			} else if n != 1 || err != nil || len(m.List()) != 1 || len(m.pending) != 0 {
+				t.Fatal("valid group was not restored without replay")
+			}
+		})
 	}
 }
 

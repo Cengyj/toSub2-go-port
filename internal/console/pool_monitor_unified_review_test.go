@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -19,117 +20,46 @@ import (
 	"tosub2-go-port/internal/replenish"
 )
 
-func reviewUnifiedRequest(t *testing.T, s *Server, mode, target string) map[string]any {
-	t.Helper()
-	if mode == "accounts" {
-		body := poolPolicyBody(s, target, s.poolMonitor.Enabled)
-		body["mode"] = mode
-		return body
-	}
-	p, err := s.replenish.ExportPolicy(target)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p.ConfigRevision = s.inventoryConnection(target).Revision
-	return map[string]any{"mode": mode, "target": target, "revision": s.poolMonitor.Revision, "inventoryPolicy": p}
-}
-
-func reviewApply(t *testing.T, s *Server, body map[string]any) {
-	t.Helper()
-	w := frontendRequest(s, http.MethodPost, "/api/pool-monitor", body, s.token)
-	if w.Code != http.StatusOK {
-		t.Fatalf("unified apply failed: %d %s", w.Code, w.Body.String())
-	}
-}
-
 // Every authoritative scalar and both policy slots are required. A missing
 // switch is not an instruction to disable it, and a damaged document must
 // never revive an independently enabled legacy policy.
 func TestPoolMonitorUnifiedReviewRejectsPartialSnapshots(t *testing.T) {
-	for _, version := range []int{2, 3} {
-		name := "legacy-v2"
-		if version == 3 {
-			name = "pipeline-v3"
-		}
-		t.Run(name, func(t *testing.T) { testPoolMonitorRejectsPartialSnapshots(t, version) })
-	}
-}
-
-func testPoolMonitorRejectsPartialSnapshots(t *testing.T, version int) {
-	t.Helper()
 	s, _ := sharedMonitorFixture(t)
 	connectSharedMonitors(t, s, "https://sub2.synthetic.invalid", "https://cpa.synthetic.invalid")
 	safetyInventoryPolicy(t, s, "cpa", true, true)
-	body := reviewUnifiedRequest(t, s, "accounts", "cpa")
-	body["enabled"] = true
-	if version == 3 {
-		body = pipelinePoolPolicyBody(t, s, "cpa", true)
-	}
-	reviewApply(t, s, body)
+	applyPoolV3(t, s, pipelinePoolPolicyBody(t, s, "cpa", true))
 	original, err := os.ReadFile(s.poolMonitorFile())
 	if err != nil {
 		t.Fatal(err)
 	}
-	var cases []struct {
-		name string
-		path []string
-	}
-	keys := []string{"version", "revision", "target", "enabled", "excludedPlanTypes", "intervalMinutes", "cooldownMinutes", "inventoryTarget", "inventoryTargetRevision", "inventoryPolicies"}
-	if version == 3 {
-		keys = append(keys, "automationPolicies")
-	} else {
-		keys = append(keys, "mode")
-	}
-	for _, key := range keys {
-		cases = append(cases, struct {
-			name string
-			path []string
-		}{key, []string{key}})
-	}
+	paths := []string{"version", "revision", "target", "enabled", "excludedPlanTypes", "intervalMinutes", "cooldownMinutes",
+		"inventoryTarget", "inventoryTargetRevision", "inventoryPolicies", "automationPolicies"}
 	for _, target := range []string{"sub2api", "cpa"} {
-		cases = append(cases, struct {
-			name string
-			path []string
-		}{target, []string{"inventoryPolicies", target}})
-		policyKeys := []string{"enabled", "cleanupEnabled", "refreshEnabled", "countEnabled", "quotaEnabled", "advanceEnabled", "preUploadReview"}
-		if version == 3 {
-			policyKeys = append(policyKeys, "sourcePreference")
+		paths = append(paths, "inventoryPolicies."+target, "automationPolicies."+target)
+		for _, key := range []string{"enabled", "cleanupEnabled", "refreshEnabled", "countEnabled", "quotaEnabled", "advanceEnabled", "preUploadReview", "sourcePreference", "preUploadReview.enabled", "preUploadReview.count", "preUploadReview.intervalSeconds"} {
+			paths = append(paths, "inventoryPolicies."+target+"."+key)
 		}
-		for _, key := range policyKeys {
-			cases = append(cases, struct {
-				name string
-				path []string
-			}{target + "/" + key, []string{"inventoryPolicies", target, key}})
-		}
-		if version == 3 {
-			cases = append(cases, struct {
-				name string
-				path []string
-			}{target + "/automation", []string{"automationPolicies", target}})
-			for _, key := range []string{"autoReloginEnabled", "reloginFirst", "excludedPlanTypes", "cooldownMinutes"} {
-				cases = append(cases, struct {
-					name string
-					path []string
-				}{target + "/automation/" + key, []string{"automationPolicies", target, key}})
-			}
+		for _, key := range []string{"autoReloginEnabled", "reloginFirst", "excludedPlanTypes", "cooldownMinutes"} {
+			paths = append(paths, "automationPolicies."+target+"."+key)
 		}
 	}
-	for _, tc := range cases {
+	for _, path := range paths {
+		fields := strings.Split(path, ".")
 		for _, null := range []bool{false, true} {
-			name := tc.name + "/missing"
+			name := path + "/missing"
 			if null {
-				name = tc.name + "/null"
+				name = path + "/null"
 			}
 			t.Run(name, func(t *testing.T) {
-				var value map[string]any
-				if err := json.Unmarshal(original, &value); err != nil {
+				var parent map[string]any
+				if err := json.Unmarshal(original, &parent); err != nil {
 					t.Fatal(err)
 				}
-				parent := value
-				for _, key := range tc.path[:len(tc.path)-1] {
-					parent = parent[key].(map[string]any)
+				value := parent
+				for _, field := range fields[:len(fields)-1] {
+					parent = parent[field].(map[string]any)
 				}
-				key := tc.path[len(tc.path)-1]
+				key := fields[len(fields)-1]
 				if null {
 					parent[key] = nil
 				} else {
@@ -171,14 +101,14 @@ func testPoolMonitorRejectsPartialSnapshots(t *testing.T, version int) {
 func TestPoolMonitorUnifiedReviewRejectsIncompletePolicyRequests(t *testing.T) {
 	s, _ := sharedMonitorFixture(t)
 	connectSharedMonitors(t, s, "https://sub2.synthetic.invalid", "https://cpa.synthetic.invalid")
-	reviewApply(t, s, reviewUnifiedRequest(t, s, "inventory", "cpa"))
+	applyPoolV3(t, s, pipelinePoolPolicyBody(t, s, "cpa", true))
 	original, err := os.ReadFile(s.poolMonitorFile())
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, key := range []string{"enabled", "cleanupEnabled", "refreshEnabled", "countEnabled", "quotaEnabled", "advanceEnabled"} {
 		t.Run(key, func(t *testing.T) {
-			payload, err := json.Marshal(reviewUnifiedRequest(t, s, "inventory", "cpa"))
+			payload, err := json.Marshal(pipelinePoolPolicyBody(t, s, "cpa", true))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -197,28 +127,62 @@ func TestPoolMonitorUnifiedReviewRejectsIncompletePolicyRequests(t *testing.T) {
 			}
 		})
 	}
-	// Omitting the newly introduced mode can preserve old account clients,
-	// but an explicit null must not be interpreted as a mode change.
+	// Retired fields are rejected even when sent with null values.
 	t.Run("null-mode", func(t *testing.T) {
-		body := reviewUnifiedRequest(t, s, "accounts", "cpa")
+		body := pipelinePoolPolicyBody(t, s, "cpa", true)
 		body["mode"] = nil
 		w := frontendRequest(s, http.MethodPost, "/api/pool-monitor", body, s.token)
 		after, err := os.ReadFile(s.poolMonitorFile())
 		if w.Code != http.StatusBadRequest || err != nil || !bytes.Equal(original, after) {
-			t.Fatal("null mode silently selected accounts", w.Code, err)
+			t.Fatal("accepted a retired mode field", w.Code, err)
 		}
 	})
+}
+
+func TestPoolMonitorUnifiedReviewRequiresOnlySelectedCPARevision(t *testing.T) {
+	s, _ := sharedMonitorFixture(t)
+	connectSharedMonitors(t, s, "https://sub2.synthetic.invalid", "https://cpa.synthetic.invalid")
+	applyPoolV3(t, s, pipelinePoolPolicyBody(t, s, "sub2api", false))
+	before := s.poolMonitor.clone()
+	original, err := os.ReadFile(s.poolMonitorFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, target string
+		revision     any
+		want         int
+	}{
+		{"missing-cpa-revision", "cpa", nil, http.StatusBadRequest},
+		{"unsafe-cpa-revision", "cpa", int64(1 << 53), http.StatusBadRequest},
+		{"stale-cpa-revision", "cpa", s.cpa.Revision - 1, http.StatusConflict},
+		{"unrelated-cpa-revision", "sub2api", s.cpa.Revision, http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := pipelinePoolPolicyBody(t, s, tc.target, false)
+			if tc.revision == nil {
+				delete(body, "cpaRevision")
+			} else {
+				body["cpaRevision"] = tc.revision
+			}
+			reply := frontendRequest(s, http.MethodPost, "/api/pool-monitor", body, s.token)
+			after, err := os.ReadFile(s.poolMonitorFile())
+			if reply.Code != tc.want || err != nil || !bytes.Equal(original, after) || !reflect.DeepEqual(before, s.poolMonitor) {
+				t.Fatalf("wrong revision handling for %s: got HTTP %d, want %d, read error %v", tc.target, reply.Code, tc.want, err)
+			}
+		})
+	}
 }
 
 func TestPoolMonitorUnifiedReviewCorruptAuthorityNeverRevivesLegacyPolicy(t *testing.T) {
 	s, _ := sharedMonitorFixture(t)
 	connectSharedMonitors(t, s, "https://sub2.synthetic.invalid", "https://cpa.synthetic.invalid")
 	safetyInventoryPolicy(t, s, "cpa", true, true)
-	body := reviewUnifiedRequest(t, s, "inventory", "cpa")
+	body := pipelinePoolPolicyBody(t, s, "cpa", true)
 	p := body["inventoryPolicy"].(replenish.Policy)
 	p.Enabled, p.CleanupEnabled, p.TargetCount = false, false, 83
 	body["inventoryPolicy"] = p
-	reviewApply(t, s, body)
+	applyPoolV3(t, s, body)
 	for _, raw := range []string{"{", "null", "{}", `{"version":2}`, `{"version":999,"enabled":true}`} {
 		t.Run(raw, func(t *testing.T) {
 			if err := os.WriteFile(s.poolMonitorFile(), []byte(raw), 0600); err != nil {
@@ -235,34 +199,57 @@ func TestPoolMonitorUnifiedReviewCorruptAuthorityNeverRevivesLegacyPolicy(t *tes
 	}
 }
 
-func TestPoolMonitorUnifiedReviewRejectsNestedPolicyAliases(t *testing.T) {
-	for _, version := range []int{2, 3} {
-		name := "legacy-v2"
-		if version == 3 {
-			name = "pipeline-v3"
-		}
-		t.Run(name, func(t *testing.T) { testPoolMonitorRejectsNestedPolicyAliases(t, version) })
+func TestPoolMonitorUnifiedReviewRejectsRequestFieldAliases(t *testing.T) {
+	s, _ := sharedMonitorFixture(t)
+	connectSharedMonitors(t, s, "https://sub2.synthetic.invalid", "https://cpa.synthetic.invalid")
+	canonical, err := json.Marshal(pipelinePoolPolicyBody(t, s, "cpa", true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(s.poolMonitorFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"version", "revision", "cpaRevision", "target", "enabled", "automationPolicy", "inventoryPolicy",
+		"automationPolicy.autoReloginEnabled", "automationPolicy.excludedPlanTypes", "inventoryPolicy.sourcePreference",
+		"inventoryPolicy.cleanupEnabled", "inventoryPolicy.preUploadReview.enabled"} {
+		t.Run(path, func(t *testing.T) {
+			fields := strings.Split(path, ".")
+			var body map[string]any
+			if err := json.Unmarshal(canonical, &body); err != nil {
+				t.Fatal(err)
+			}
+			parent := body
+			for _, field := range fields[:len(fields)-1] {
+				parent = parent[field].(map[string]any)
+			}
+			key := fields[len(fields)-1]
+			if _, ok := parent[key]; !ok {
+				t.Fatal("canonical fixture omitted required field", path)
+			}
+			alias := strings.ToUpper(key[:1]) + key[1:]
+			parent[alias] = parent[key]
+			delete(parent, key)
+			reply := frontendRequest(s, http.MethodPost, "/api/pool-monitor", body, s.token)
+			after, err := os.ReadFile(s.poolMonitorFile())
+			if reply.Code != http.StatusBadRequest || err != nil || !bytes.Equal(before, after) {
+				t.Fatal("case alias replaced a required field", reply.Code, err)
+			}
+		})
 	}
 }
 
-func testPoolMonitorRejectsNestedPolicyAliases(t *testing.T, version int) {
-	t.Helper()
+func TestPoolMonitorUnifiedReviewRejectsNestedPolicyAliases(t *testing.T) {
 	s, _ := sharedMonitorFixture(t)
 	connectSharedMonitors(t, s, "https://sub2.synthetic.invalid", "https://cpa.synthetic.invalid")
-	body := reviewUnifiedRequest(t, s, "inventory", "cpa")
-	if version == 3 {
-		body = pipelinePoolPolicyBody(t, s, "cpa", true)
-	}
-	reviewApply(t, s, body)
+	applyPoolV3(t, s, pipelinePoolPolicyBody(t, s, "cpa", true))
 	original, err := os.ReadFile(s.poolMonitorFile())
 	if err != nil {
 		t.Fatal(err)
 	}
 	aliases := map[string]map[string]string{
-		"inventoryPolicies": {"enabled": "Enabled", "cleanupEnabled": "CleanupEnabled", "refreshEnabled": "RefreshEnabled"},
-	}
-	if version == 3 {
-		aliases["automationPolicies"] = map[string]string{"autoReloginEnabled": "AutoReloginEnabled", "reloginFirst": "ReloginFirst"}
+		"inventoryPolicies":  {"enabled": "Enabled", "cleanupEnabled": "CleanupEnabled", "refreshEnabled": "RefreshEnabled"},
+		"automationPolicies": {"autoReloginEnabled": "AutoReloginEnabled", "reloginFirst": "ReloginFirst"},
 	}
 	for _, target := range []string{"sub2api", "cpa"} {
 		for container, fields := range aliases {
@@ -291,22 +278,14 @@ func testPoolMonitorRejectsNestedPolicyAliases(t *testing.T, version int) {
 func TestPoolMonitorUnifiedReviewWaitingWorkerKeepsItsLease(t *testing.T) {
 	s, manager := sharedMonitorFixture(t)
 	connectSharedMonitors(t, s, "https://sub2.synthetic.invalid", "https://cpa.synthetic.invalid")
-	body := reviewUnifiedRequest(t, s, "accounts", "cpa")
-	body["enabled"] = true
-	reviewApply(t, s, body)
+	body := repairAdmissionBody(t, s, "cpa")
+	applyPoolV3(t, s, body)
 	job, err := manager.Submit(jobs.Spec{ID: "unified-waiting", Email: "unified-waiting@example.invalid", ImportOnly: true,
 		Input: map[string]any{"authorizationMethod": jobs.AuthorizationMethodChatGPT}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.cpaMu.Lock()
-	cfg := s.cpaConfigLocked()
-	s.cpaMu.Unlock()
-	if _, err := manager.QueueCPAAutoRepair(job.ID, cpaAutoRepairBackend(cfg), map[string]any{
-		"cpaRepairAccountId": "synthetic-account", "cpaConfig": map[string]any{"baseUrl": cfg.BaseURL, "adminApiKey": cfg.APIKey},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	ref := queuePublicationChild(t, s, manager, job)
 	waiting, finish, released := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var finishOnce sync.Once
 	end := func() { finishOnce.Do(func() { close(finish) }) }
@@ -318,8 +297,11 @@ func TestPoolMonitorUnifiedReviewWaitingWorkerKeepsItsLease(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	manager.SetAutoRepairGuard(func(ctx context.Context, target string) (func(), error) {
-		release, err := s.guardAccountMonitor(ctx, target)
+	manager.SetAutomaticChildGuard(func(ctx context.Context, got jobs.AutomationRef) (func(), error) {
+		if got != ref {
+			return nil, jobs.ErrAutomaticChildChanged
+		}
+		release, err := s.guardAccountMonitor(ctx, got.Target)
 		if err != nil {
 			return nil, err
 		}
@@ -353,8 +335,8 @@ func TestPoolMonitorUnifiedReviewWaitingWorkerKeepsItsLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	switchMode := reviewUnifiedRequest(t, s, "inventory", "sub2api")
-	w := frontendRequest(s, http.MethodPost, "/api/pool-monitor", switchMode, s.token)
+	switchTarget := pipelinePoolPolicyBody(t, s, "sub2api", true)
+	w := frontendRequest(s, http.MethodPost, "/api/pool-monitor", switchTarget, s.token)
 	after, _ := manager.Get(job.ID)
 	file, readErr := os.ReadFile(s.poolMonitorFile())
 	if w.Code != http.StatusConflict || !reflect.DeepEqual(before, after) || readErr != nil || !bytes.Equal(original, file) {
@@ -371,19 +353,18 @@ func TestPoolMonitorUnifiedReviewWaitingWorkerKeepsItsLease(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("automatic worker failed to release after finishing")
 	}
-	reviewApply(t, s, switchMode)
+	applyPoolV3(t, s, switchTarget)
 }
 
 func TestPoolMonitorUnifiedReviewStaleInstanceCannotOverwriteOrRun(t *testing.T) {
 	s, _ := sharedMonitorFixture(t)
 	connectSharedMonitors(t, s, "https://sub2.synthetic.invalid", "https://cpa.synthetic.invalid")
-	body := reviewUnifiedRequest(t, s, "accounts", "cpa")
-	body["enabled"] = true
-	reviewApply(t, s, body)
+	body := repairAdmissionBody(t, s, "cpa")
+	applyPoolV3(t, s, body)
 	stale := NewServer(s.cfg, s.jobs, embed.FS{}, nil, s.monitorVault)
 	t.Cleanup(stale.Close)
-	staleEdit := reviewUnifiedRequest(t, stale, "accounts", "cpa")
-	reviewApply(t, s, reviewUnifiedRequest(t, s, "inventory", "sub2api"))
+	staleEdit := pipelinePoolPolicyBody(t, stale, "cpa", true)
+	applyPoolV3(t, s, pipelinePoolPolicyBody(t, s, "sub2api", true))
 	authoritative, err := os.ReadFile(s.poolMonitorFile())
 	if err != nil {
 		t.Fatal(err)
@@ -403,8 +384,8 @@ func TestPoolMonitorUnifiedReviewStaleInstanceCannotOverwriteOrRun(t *testing.T)
 	// An explicit restart adopts the same complete snapshot. Reading must not
 	// recover an enabled legacy file or rewrite history while doing so.
 	stale.initializePoolMonitor()
-	if stale.poolMonitor.Mode != "inventory" || stale.poolMonitor.InventoryTarget != "sub2api" || stale.poolMonitorAllows("cpa") {
-		t.Fatal("reinitialization did not adopt the committed mode")
+	if stale.poolMonitor.Target != "sub2api" || stale.poolMonitor.InventoryTarget != "sub2api" || stale.inventoryAutomaticAllowed("cpa") || !stale.inventoryAutomaticAllowed("sub2api") {
+		t.Fatal("reinitialization did not adopt the committed target")
 	}
 	if _, err := stale.replenish.ExportPolicy("cpa"); err != nil {
 		t.Fatal("confirmed snapshot could not read retained inactive policy", err)
@@ -412,24 +393,9 @@ func TestPoolMonitorUnifiedReviewStaleInstanceCannotOverwriteOrRun(t *testing.T)
 }
 
 func TestPoolMonitorUnifiedReviewUnrelatedSaveKeepsInventoryReadsConsistent(t *testing.T) {
-	for _, version := range []int{2, 3} {
-		name := "legacy-v2"
-		if version == 3 {
-			name = "pipeline-v3"
-		}
-		t.Run(name, func(t *testing.T) { testPoolMonitorUnrelatedSaveKeepsInventoryReadsConsistent(t, version) })
-	}
-}
-
-func testPoolMonitorUnrelatedSaveKeepsInventoryReadsConsistent(t *testing.T, version int) {
-	t.Helper()
 	s, _ := sharedMonitorFixture(t)
 	connectSharedMonitors(t, s, "https://sub2.synthetic.invalid", "https://cpa.synthetic.invalid")
-	initial := reviewUnifiedRequest(t, s, "inventory", "cpa")
-	if version == 3 {
-		initial = pipelinePoolPolicyBody(t, s, "cpa", false)
-	}
-	reviewApply(t, s, initial)
+	applyPoolV3(t, s, pipelinePoolPolicyBody(t, s, "cpa", false))
 	policy, err := s.replenish.ExportPolicy("cpa")
 	if err != nil {
 		t.Fatal(err)
@@ -453,13 +419,10 @@ func testPoolMonitorUnrelatedSaveKeepsInventoryReadsConsistent(t *testing.T, ver
 		<-publish
 		return nil
 	}
-	request := reviewUnifiedRequest(t, s, "accounts", "cpa")
-	if version == 3 {
-		request = pipelinePoolPolicyBody(t, s, "cpa", false)
-		automation := request["automationPolicy"].(poolAutomationPolicy)
-		automation.ReloginFirst = !automation.ReloginFirst
-		request["automationPolicy"] = automation
-	}
+	request := pipelinePoolPolicyBody(t, s, "cpa", false)
+	automation := request["automationPolicy"].(poolAutomationPolicy)
+	automation.ReloginFirst = !automation.ReloginFirst
+	request["automationPolicy"] = automation
 	saved := make(chan *httptest.ResponseRecorder, 1)
 	go func() { saved <- frontendRequest(s, http.MethodPost, "/api/pool-monitor", request, s.token) }()
 	select {
@@ -505,18 +468,16 @@ func testPoolMonitorUnrelatedSaveKeepsInventoryReadsConsistent(t *testing.T, ver
 		}
 	}
 	expectedPolicy := policy
-	if version == 3 {
-		// A complete v3 transaction advances the selected inventory policy's
-		// revision even for an automation-only edit. Its consumer must receive
-		// the committed snapshot, with all retained inventory values intact.
-		committed, err := s.replenish.ExportPolicy("cpa")
-		if err != nil {
-			t.Fatal("committed inventory policy unavailable", err)
-		}
-		expectedPolicy.Revision = committed.Revision
-		if committed != expectedPolicy || committed.Revision != policy.Revision+1 {
-			t.Fatal("automation-only save changed independent inventory fields")
-		}
+	// A complete v3 transaction advances the selected inventory policy's
+	// revision even for an automation-only edit. Its consumer must receive
+	// the committed snapshot, with all retained inventory values intact.
+	committed, err := s.replenish.ExportPolicy("cpa")
+	if err != nil {
+		t.Fatal("committed inventory policy unavailable", err)
+	}
+	expectedPolicy.Revision = committed.Revision
+	if committed != expectedPolicy || committed.Revision != policy.Revision+1 {
+		t.Fatal("automation-only save changed independent inventory fields")
 	}
 	if result.err != nil || result.policy != expectedPolicy {
 		t.Fatal("unrelated save changed or invalidated the inventory policy", result.err)

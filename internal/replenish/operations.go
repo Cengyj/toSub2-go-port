@@ -246,11 +246,7 @@ func (s *Service) reviewCurrentReceipts(ctx context.Context, t string, c Connect
 				current.unlisted = append(current.unlisted, i)
 				continue
 			}
-			cleanupVersion := i.CleanupConfigVersion
-			if cleanupVersion == 0 { // v1 intents predating a separate cleanup generation
-				cleanupVersion = i.ConfigVersion
-			}
-			if !seenID && i.RemoteID != "" && o.Complete && cleanupVersion == c.Version {
+			if !seenID && i.RemoteID != "" && o.Complete && i.CleanupConfigVersion != 0 && i.CleanupConfigVersion == c.Version {
 				// Eligible-only listings can omit a replaced record whose provider changed.
 				// Require single-resource absence proof from the adapter when available.
 				if checker, ok := c.Adapter.(interface {
@@ -642,7 +638,7 @@ func (s *Service) dispatch(ctx context.Context, t string, p Policy, c Connection
 		r.savedThisRound = append(r.savedThisRound, saved)
 		r.recordQuotaBaseline(condition.quota)
 		// A refused request cannot start cooldown on a repaired connection.
-		if err := s.ensureDispatchTime(context.WithoutCancel(ctx), t, saved.UploadedAt, nil); err != nil {
+		if err := s.ensureDispatchTime(context.WithoutCancel(ctx), t, saved.UploadedAt); err != nil {
 			// A known receipt with an unconfirmed cooldown remains recoverable
 			// under its original ID. Do not publish it as a finished failure.
 			return preserveResponse("local_commit_pending", "saved", "remote_accepted", id)

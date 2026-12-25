@@ -17,8 +17,8 @@ import (
 	"time"
 
 	"tosub2-go-port/internal/inventory"
+	"tosub2-go-port/internal/privatefile"
 	"tosub2-go-port/internal/replenish"
-	"tosub2-go-port/internal/sub2api"
 )
 
 // Both automatic cycles start from one available remote account, two usable
@@ -117,9 +117,7 @@ func testHistoricalReceiptCycle(t *testing.T, assets map[string][]byte, listNew 
 		}
 	}))
 	defer target.Close()
-	if err := s.configureMonitor(sub2api.Config{BaseURL: target.URL, APIKey: fixtureScopedKey, GroupIDs: []int{7}}, false, true); err != nil {
-		t.Fatal(err)
-	}
+	configureInventorySub2(t, s, target.URL, fixtureScopedKey, 7)
 
 	const original = "historical-saved-upload"
 	const endpoint = "/api/inventory/targets/sub2api/"
@@ -149,40 +147,34 @@ func testHistoricalReceiptCycle(t *testing.T, assets map[string][]byte, listNew 
 	if err != nil || len(changes) != 1 || changes[0].Code != "LOCAL_REMOVED" {
 		t.Fatal("historical local removal", changes, err)
 	}
-	// Reopen the pre-inspection item format, which only has Event.At for an
-	// acceptance. An old run still has its original historical scope checks.
-	itemPath := filepath.Join(s.cfg.OutputRoot, "credential-inventory", "v1", "items", old.ID+".json")
-	data, err := os.ReadFile(itemPath)
-	var envelope map[string]any
-	if err != nil || json.Unmarshal(data, &envelope) != nil {
-		t.Fatal("read synthetic historical item", err)
+	// Encode a separate read-only scope check with the current journal type.
+	// A check dispatched no uploads, so its explicit counters are all zero.
+	const scopeCheck = "prior-scope-check"
+	checkedAt := time.Now().UTC()
+	scope := replenish.Run{
+		Schema: 1, OperationID: scopeCheck, Target: prior.Target, Action: "execute", Code: "satisfied",
+		At: prior.FinishedAt, FinishedAt: checkedAt, PolicyRevision: prior.PolicyRevision, ConfigRevision: prior.ConfigRevision,
+		ReceiptChecks: []replenish.ReceiptCheck{{
+			ID: old.ID, OperationID: prior.Results[0].OperationID, Email: old.Email, RemoteID: prior.Results[0].RemoteID,
+			State: "accounted", Code: "saved_outside_scope", ObservedAt: checkedAt,
+		}},
 	}
-	item := envelope["item"].(map[string]any)
-	delete(item, "uploadedAt")
-	delete(item, "uploadTimeSource")
-	for _, raw := range item["history"].([]any) {
-		event := raw.(map[string]any)
-		delete(event, "uploadedAt")
-		delete(event, "uploadTimeSource")
-	}
-	data, err = json.Marshal(envelope)
+	scopeJSON, err := json.Marshal(scope)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(itemPath, data, 0600); err != nil {
-		t.Fatal(err)
-	}
-	const legacy = "prior-scope-check"
-	legacyJSON := fmt.Sprintf(`{"schema":1,"operationId":%q,"target":"sub2api","action":"automatic","at":"2025-01-01T00:00:00Z","finishedAt":"2025-01-01T00:00:01Z","code":"satisfied",
-		"receiptChecks":[{"id":%q,"operationId":%q,"email":%q,"remoteId":"101","state":"accounted","code":"saved_outside_scope","observedAt":"2025-01-01T00:00:01Z"}]}`,
-		legacy, old.ID, prior.Results[0].OperationID, old.Email)
-	if err := os.WriteFile(filepath.Join(s.cfg.OutputRoot, "inventory-control-v1", "sub2api", "runs", legacy+".json"), []byte(legacyJSON), 0600); err != nil {
+	if err := privatefile.Write(t.Context(), filepath.Join(s.cfg.OutputRoot, "inventory-control-v1", scope.Target, "runs", scopeCheck+".json"), scopeJSON); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.replenish.Close(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	s.initializeInventory()
+	s.initializePoolMonitor()
+	if saved, err := s.replenish.InspectRunReceipt(t.Context(), scope.Target, scopeCheck); err != nil ||
+		saved.OperationID != scopeCheck || !slices.Equal(saved.ReceiptChecks, scope.ReceiptChecks) {
+		t.Fatal("scope check did not survive restart", err)
+	}
 	mu.Lock()
 	beforeReplay := targetRequests
 	mu.Unlock()
@@ -199,12 +191,9 @@ func testHistoricalReceiptCycle(t *testing.T, assets map[string][]byte, listNew 
 	p.Enabled, p.CleanupEnabled, p.TargetCount = true, true, 2
 	p.QuotaEnabled, p.CooldownMinutes, p.IntervalMinutes = false, 0, 60
 	p.ConfigRevision = s.inventoryConnection("sub2api").Revision
-	if response := frontendRequest(s, http.MethodPut, endpoint+"policy", p, "test"); response.Code != http.StatusOK {
-		t.Fatal("automatic policy setup", response.Code)
-	}
+	saveInventoryPolicyV3(t, s, "sub2api", true, p)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	s.initializePoolMonitor()
 	s.StartInventory(ctx)
 	select {
 	case <-listStarted:
@@ -212,7 +201,7 @@ func testHistoricalReceiptCycle(t *testing.T, assets map[string][]byte, listNew 
 		t.Fatal("automatic cycle did not read the target")
 	}
 	deadline := time.Now().Add(15 * time.Second)
-	for s.replenish.Activity() > 0 {
+	for s.poolPipeline.Activity() > 0 || s.replenish.Activity() > 0 {
 		if time.Now().After(deadline) {
 			t.Fatal("automatic cycle did not finish")
 		}
@@ -247,14 +236,15 @@ func testHistoricalReceiptCycle(t *testing.T, assets map[string][]byte, listNew 
 		run.Observation == nil || run.Observation.EligibleRecords == nil || *run.Observation.EligibleRecords != wantEligible {
 		t.Fatalf("wrong automatic receipt, stage=%+v, pending=%d, historical checks=%d, items=%d", run.ReplenishStage, run.Pending, len(run.ReceiptChecks), len(run.Results))
 	}
+	cycleID := inventoryInspectionID(t, s, *run)
 	handler := s.Handler()
 	inventoryBrowserScenario(t, assets, 390, "dark", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/fixture/counts" {
 			mu.Lock()
 			defer mu.Unlock()
-			_ = json.NewEncoder(w).Encode(map[string]any{"operationId": run.OperationID, "pending": wantPending, "replacement": sentID,
+			_ = json.NewEncoder(w).Encode(map[string]any{"operationId": run.OperationID, "cycleId": cycleID, "pending": wantPending, "replacement": sentID,
 				"original": original, "oldItem": old.ID, "oldAttempt": prior.Results[0].OperationID, "email": old.Email,
-				"legacy": legacy, "priorCount": priorCount, "priorCreates": priorCreates, "creates": newCreates,
+				"scopeCheck": scopeCheck, "priorCount": priorCount, "priorCreates": priorCreates, "creates": newCreates,
 				"scopeReads": detailReads, "requests": targetRequests, "browserWrites": browserWrites})
 			return
 		}
@@ -325,9 +315,7 @@ func testInventoryHistoricalObservationBrowser(t *testing.T) {
 		}
 	}))
 	defer target.Close()
-	if err := s.configureMonitor(sub2api.Config{BaseURL: target.URL, APIKey: fixtureScopedKey, GroupIDs: []int{7}}, false, true); err != nil {
-		t.Fatal(err)
-	}
+	configureInventorySub2(t, s, target.URL, fixtureScopedKey, 7)
 	const original = "removed-before-observation"
 	const endpoint = "/api/inventory/targets/sub2api/"
 	reply := frontendRequest(s, http.MethodPost, endpoint+"manual-upload", map[string]any{
@@ -350,12 +338,10 @@ func testInventoryHistoricalObservationBrowser(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.initializeInventory()
+	s.initializePoolMonitor()
 	p := replenish.DefaultPolicy()
 	p.TargetCount, p.QuotaEnabled, p.ConfigRevision = 2, false, s.inventoryConnection("sub2api").Revision
-	if response := frontendRequest(s, http.MethodPut, endpoint+"policy", p, "test"); response.Code != http.StatusOK {
-		t.Fatal("observation policy setup", response.Code)
-	}
-	s.initializePoolMonitor()
+	saveInventoryPolicyV3(t, s, "sub2api", false, p)
 	handler := s.Handler()
 	inventoryBrowserScenario(t, assets, 390, "dark", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/fixture/counts" {

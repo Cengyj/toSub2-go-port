@@ -4,10 +4,15 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/jobs"
 )
+
+func parseBatchEntries(raw, operation string, common map[string]any, format string) ([]createRequest, error) {
+	return parseBatchEntriesAt(raw, operation, common, format, "UTC", time.Now())
+}
 
 func TestLegacyConsoleSmokeAccountFormats(t *testing.T) {
 	mail := "http://127.0.0.1:4399/api/bootstrap"
@@ -117,10 +122,7 @@ func TestBatchStructuredReimportReplacesCredentials(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.postURL != "" {
-				w := frontendRequest(s, http.MethodPost, "/api/mail-request-config", map[string]any{"config": map[string]any{"method": http.MethodPost, "url": tc.postURL}}, "test")
-				if w.Code != http.StatusOK {
-					t.Fatal("POST mail configuration failed", w.Code)
-				}
+				saveTestMailSettings(t, s, http.MethodPost, tc.postURL, "{}")
 			}
 			w := frontendRequest(s, http.MethodPost, "/api/jobs/batch", map[string]any{"text": tc.line, "proxyUrl": newProxy}, "test")
 			if w.Code != http.StatusCreated || len(m.List()) != 1 {

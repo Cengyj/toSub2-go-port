@@ -183,7 +183,7 @@ func setupWithProtector(t *testing.T, prot credentials.StateProtector) *fixture 
 	if e != nil {
 		t.Fatal(e)
 	}
-	x.p = DefaultPolicy()
+	x.p = DefaultPolicyForTarget("cpa")
 	x.p.Enabled = true
 	x.p.QuotaEnabled = true
 	x.p.CooldownMinutes = 0

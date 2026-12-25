@@ -21,15 +21,15 @@ const (
 )
 
 var (
-	ErrInvalid         = errors.New("INVENTORY_INVALID")
-	ErrNotFound        = errors.New("INVENTORY_NOT_FOUND")
-	ErrEmpty           = errors.New("INVENTORY_EMPTY")
-	ErrConflict        = errors.New("INVENTORY_CONFLICT")
-	ErrUnavailable     = errors.New("INVENTORY_STORAGE_UNAVAILABLE")
-	ErrDecrypt         = errors.New("INVENTORY_MATERIAL_UNREADABLE")
-	ErrMaterialMissing = errors.New("INVENTORY_MATERIAL_MISSING")
-	ErrUncertain       = errors.New("INVENTORY_COMMIT_UNCERTAIN")
-	ErrRefreshUnsent   = errors.New("INVENTORY_REFRESH_UNSENT")
+	ErrInvalid            = errors.New("INVENTORY_INVALID")
+	ErrNotFound           = errors.New("INVENTORY_NOT_FOUND")
+	ErrEmpty              = errors.New("INVENTORY_EMPTY")
+	ErrConflict           = errors.New("INVENTORY_CONFLICT")
+	ErrUnavailable        = errors.New("INVENTORY_STORAGE_UNAVAILABLE")
+	ErrMaterialUnreadable = errors.New("INVENTORY_MATERIAL_UNREADABLE")
+	ErrMaterialMissing    = errors.New("INVENTORY_MATERIAL_MISSING")
+	ErrUncertain          = errors.New("INVENTORY_COMMIT_UNCERTAIN")
+	ErrRefreshUnsent      = errors.New("INVENTORY_REFRESH_UNSENT")
 )
 
 type File struct {
@@ -157,8 +157,8 @@ type Selection struct {
 	ID                string `json:"id"`
 	Revision          int64  `json:"revision"`
 	UseTargetSettings bool   `json:"useTargetSettings"`
-	// A separate legacy receipt can change the displayed state at the
-	// same item revision. Older clients only supplied the revision.
+	// A separately committed receipt can change the visible state
+	// without changing the item revision.
 	ExpectedState string `json:"expectedState,omitempty"`
 }
 
@@ -221,25 +221,10 @@ type Material struct {
 	Current     json.RawMessage `json:"current"`
 }
 
+// Account uses the canonical dispatch material for the current generation.
+// The original source is reserved for explicit export.
 func (m Material) Account() (map[string]any, error) {
-	account, err := object(m.Current)
-	if err != nil || m.Format != "sub2api" || len(m.Source) == 0 {
-		return account, err
-	}
-	if _, known := account["load_factor"]; !known {
-		// Early inventory versions kept the optional load factor only in the
-		// protected original. Read just this option, never an older grant.
-		var original struct {
-			LoadFactor json.RawMessage `json:"load_factor"`
-		}
-		if err := json.Unmarshal(m.Source, &original); err != nil {
-			return nil, ErrDecrypt
-		}
-		if number := json.Number(original.LoadFactor); validLoadFactor(number) {
-			account["load_factor"] = number
-		}
-	}
-	return account, nil
+	return object(m.Current)
 }
 
 // Export returns a single native source record, including wrapper metadata
@@ -250,7 +235,7 @@ func (m Material) Export() ([]byte, error) {
 	}
 	doc := map[string]json.RawMessage{}
 	if len(m.Container) > 0 && json.Unmarshal(m.Container, &doc) != nil {
-		return nil, ErrDecrypt
+		return nil, ErrMaterialUnreadable
 	}
 	if len(doc) == 0 {
 		doc["type"] = json.RawMessage(`"sub2api-data"`)
@@ -258,7 +243,7 @@ func (m Material) Export() ([]byte, error) {
 	}
 	accounts, err := json.Marshal([]json.RawMessage{m.Source})
 	if err != nil {
-		return nil, ErrDecrypt
+		return nil, ErrMaterialUnreadable
 	}
 	doc["accounts"] = accounts
 	return json.Marshal(doc)

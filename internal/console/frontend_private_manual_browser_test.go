@@ -56,8 +56,9 @@ func verifyPrivateManualBrowser(t *testing.T, assets map[string][]byte, width in
 	replaced := false
 	createdAt := time.Date(2026, 11, 24, 0, 0, 0, 1, time.UTC)
 	const originalExpiry = "2031-01-01T00:00:00Z"
+	const probeAccount, probeGrant = "observed-visual-one", "grant-visual-one"
 	old := func() map[string]any {
-		return map[string]any{"id": "visual-one", "task": "pelican-svg", "requestId": "old-attempt", "state": "success", "svg": `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><text x="10" y="40">synthetic previous artwork</text></svg>`, "finishedAt": "2026-11-24T00:00:00Z"}
+		return map[string]any{"id": "visual-one", "accountVersion": probeAccount, "authorizationRevision": probeGrant, "task": "pelican-svg", "requestId": "old-attempt", "state": "success", "html": `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><text x="10" y="40">synthetic previous artwork</text></svg>`, "finishedAt": "2026-11-24T00:00:00Z"}
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'")
@@ -89,7 +90,7 @@ func verifyPrivateManualBrowser(t *testing.T, assets map[string][]byte, width in
 				creation = creation.Add(time.Nanosecond)
 			}
 			mu.Unlock()
-			write(map[string]any{"id": "info-one", "createdAt": creation, "email": "info@example.invalid", "status": "completed", "authorizationMethod": "chatgpt", "manualExpiresAt": originalExpiry, "subscriptionExpiresAt": "", "expiresAt": originalExpiry, "expiresAtSource": "manual"})
+			write(map[string]any{"id": "info-one", "accountVersion": "operation-A", "attempt": 0, "lastOperationAt": createdAt, "updatedAt": createdAt, "createdAt": creation, "email": "info@example.invalid", "status": "completed", "authorizationMethod": "chatgpt", "manualExpiresAt": originalExpiry, "subscriptionExpiresAt": "", "expiresAt": originalExpiry, "expiresAtSource": "manual"})
 		case "POST /api/jobs/info-one/expiration":
 			var body struct {
 				ExpiresAt *string `json:"expiresAt"`
@@ -116,7 +117,7 @@ func verifyPrivateManualBrowser(t *testing.T, assets map[string][]byte, width in
 		case "GET /api/jobs/info-one/account-info":
 			mu.Lock()
 			privateReads++
-			if r.Header.Get("X-Account-Created-At") != createdAt.Format(time.RFC3339Nano) {
+			if r.Header.Get("X-Account-Created-At") != createdAt.Format(time.RFC3339Nano) || r.Header.Get("X-Account-Version") != "operation-A" {
 				forbidden++
 			}
 			valid := privateValid
@@ -132,12 +133,15 @@ func verifyPrivateManualBrowser(t *testing.T, assets map[string][]byte, width in
 				forbidden++
 				mu.Unlock()
 			}
-			write(accountInfoResponse{ID: "info-one", CreatedAt: createdAt, Email: "info@example.invalid", LoginMode: "email", Password: "  " + token + " private password  ", MailRequestHeaders: map[string]string{}, CredentialSource: "local-store", TOTPStatus: "none"})
+			write(accountInfoResponse{ID: "info-one", AccountVersion: "operation-A", CreatedAt: createdAt, Email: "info@example.invalid", LoginMode: "email", Password: "  " + token + " private password  ", MailRequestHeaders: map[string]string{}, CredentialSource: "local-store", TOTPStatus: "none"})
 		case "GET /api/account-quality/manual":
 			mu.Lock()
 			state, id := probeState, requestID
 			mu.Unlock()
-			if r.URL.Query().Get("id") != "visual-one" {
+			query := r.URL.Query()
+			selection := query.Get("accountVersion") == probeAccount && !query.Has("requestId") && !query.Has("authorizationRevision")
+			receipt := id != "" && query.Get("requestId") == id && query.Get("authorizationRevision") == probeGrant && !query.Has("accountVersion")
+			if query.Get("id") != "visual-one" || !(selection || receipt) {
 				mu.Lock()
 				forbidden++
 				mu.Unlock()
@@ -147,27 +151,29 @@ func verifyPrivateManualBrowser(t *testing.T, assets map[string][]byte, width in
 				value["requestId"] = id
 				value["state"] = state
 				if state == "running" {
-					delete(value, "svg")
+					delete(value, "html")
 					delete(value, "finishedAt")
 				} else {
 					value["finishedAt"] = "2026-11-24T00:01:00Z"
-					value["svg"] = `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><text x="10" y="40">synthetic current artwork</text></svg>`
+					value["html"] = `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><text x="10" y="40">synthetic current artwork</text></svg>`
 				}
 			}
 			write(value)
 		case "POST /api/account-quality/manual":
 			var body struct {
-				ID        string `json:"id"`
-				Task      string `json:"task"`
-				RequestID string `json:"requestId"`
-				Options   struct {
+				AccountVersion        string `json:"accountVersion"`
+				AuthorizationRevision string `json:"authorizationRevision"`
+				ID                    string `json:"id"`
+				Task                  string `json:"task"`
+				RequestID             string `json:"requestId"`
+				Options               struct {
 					Model  string `json:"model"`
 					Effort string `json:"reasoningEffort"`
 				} `json:"options"`
 			}
 			decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 			decoder.DisallowUnknownFields()
-			valid := decoder.Decode(&body) == nil && decoder.Decode(new(any)) == io.EOF && body.ID == "visual-one" && body.Task == "pelican-svg" && body.RequestID != "" && body.RequestID != "old-attempt" && body.Options.Model == "synthetic-model" && body.Options.Effort == "high"
+			valid := decoder.Decode(&body) == nil && decoder.Decode(new(any)) == io.EOF && body.ID == "visual-one" && body.AccountVersion == probeAccount && body.AuthorizationRevision == probeGrant && body.Task == "pelican-svg" && body.RequestID != "" && body.RequestID != "old-attempt" && body.Options.Model == "synthetic-model" && body.Options.Effort == "high"
 			mu.Lock()
 			starts++
 			requestID = body.RequestID
@@ -251,9 +257,9 @@ async function waitFor(test,message){for(let i=0;i<240;i++){if(test())return;awa
 const rawFetch=window.fetch.bind(window);let holdPrivate=false,releasePrivate,clipboard="";
 window.fetch=async(url,options)=>{const response=await rawFetch(url,options);if(holdPrivate&&String(url).endsWith("/account-info")){holdPrivate=false;const data=await response.json();Object.defineProperty(response,"json",{value:()=>new Promise(resolve=>releasePrivate=()=>resolve(data))})}return response;};
 Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async value=>{clipboard=value}}});
-const job={id:"info-one",createdAt:"2026-11-24T00:00:00.000000001Z",email:"info@example.invalid",manualExpiresAt:"",subscriptionExpiresAt:"",expiresAt:"",expiresAtSource:""};
+const job={id:"info-one",accountVersion:"operation-A",authorizationMethod:"chatgpt",attempt:0,lastOperationAt:"2026-11-24T00:00:00.000000001Z",updatedAt:"2026-11-24T00:00:00.000000001Z",createdAt:"2026-11-24T00:00:00.000000001Z",email:"info@example.invalid",manualExpiresAt:"",subscriptionExpiresAt:"",expiresAt:"",expiresAtSource:""};
 const quality={manualSession:{},settings:{enabled:true},settingsLoaded:true,status:{active:0,queued:0},reload(){},manualAPI:(suffix,options)=>apiFetch("synthetic-A","/api/account-quality/manual"+suffix,options)};
-function Fixture(){const [open,setOpen]=React.useState(false),[token,setToken]=React.useState("synthetic-A");React.useEffect(()=>{const change=()=>setToken("synthetic-B");window.addEventListener("synthetic-session",change);return()=>window.removeEventListener("synthetic-session",change)},[]);return <ConfirmationProvider><button type="button" onClick={()=>setOpen(true)}>打开账号资料</button><ManualProbePanel job={{id:"visual-one"}} quality={quality} options={{model:"synthetic-model",reasoningEffort:"high"}}/>{open&&<AccountInfoDialog key={JSON.stringify([token,job.id])} job={job} token={token} onClose={()=>setOpen(false)}/>}</ConfirmationProvider>}
+function Fixture(){const [open,setOpen]=React.useState(false),[token,setToken]=React.useState("synthetic-A");React.useEffect(()=>{const change=()=>setToken("synthetic-B");window.addEventListener("synthetic-session",change);return()=>window.removeEventListener("synthetic-session",change)},[]);return <ConfirmationProvider><button type="button" onClick={()=>setOpen(true)}>打开账号资料</button><ManualProbePanel subject={{id:"visual-one",authorizationMethod:"chatgpt",accountVersion:"observed-visual-one"}} quality={quality} options={{model:"synthetic-model",reasoningEffort:"high"}}/>{open&&<AccountInfoDialog key={JSON.stringify([token,job.id])} job={job} token={token} onClose={()=>setOpen(false)}/>}</ConfirmationProvider>}
 const root=createRoot(one("#root"));root.render(<Fixture/>);
 async function control(mode){await fetch("/control",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({mode})})}
 function layout(node){const rect=node.getBoundingClientRect();require(rect.width>0&&rect.left>=-1&&rect.right<=innerWidth+1,"dialog overflowed or disappeared")}

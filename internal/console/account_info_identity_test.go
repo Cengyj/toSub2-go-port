@@ -4,48 +4,73 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"tosub2-go-port/internal/credentials"
 )
+
+type accountInfoReadCounter struct {
+	credentials.Store
+	reads atomic.Int32
+}
+
+func (v *accountInfoReadCounter) Load(id string) (credentials.Credentials, error) {
+	v.reads.Add(1)
+	return v.Store.Load(id)
+}
 
 func TestAccountInfoBindsDirectoryCreationTime(t *testing.T) {
 	s, m, _ := trashConsole(t)
 	j := submitTrashIdentityFixture(t, m, "stale-details", "details@example.invalid")
+	vault := &accountInfoReadCounter{Store: credentials.NewMemoryStore()}
+	m.SetCredentialStore(vault)
 	created := j.CreatedAt.Format(time.RFC3339Nano)
 	for _, tc := range []struct {
-		name   string
-		values []string
-		want   int
+		name    string
+		values  []string
+		version string
+		want    int
 	}{
-		{"legacy", nil, 200}, {"current", []string{created}, 200},
-		{"changed", []string{j.CreatedAt.Add(-time.Nanosecond).Format(time.RFC3339Nano)}, 409},
-		{"invalid", []string{"invalid"}, 400}, {"empty", []string{""}, 400},
-		{"ambiguous", []string{created, created}, 400},
+		{"no-headers", nil, "", 400},
+		{"creation-only", []string{created}, "", 400},
+		{"version-only", nil, j.AccountVersion(), 400},
+		{"current", []string{created}, j.AccountVersion(), 200},
+		{"zero", []string{"0001-01-01T00:00:00Z"}, j.AccountVersion(), 409},
+		{"stale-version", []string{created}, "retired-operation", 409},
+		{"changed", []string{j.CreatedAt.Add(-time.Nanosecond).Format(time.RFC3339Nano)}, j.AccountVersion(), 409},
+		{"invalid", []string{"invalid"}, j.AccountVersion(), 400},
+		{"empty", []string{""}, j.AccountVersion(), 400},
+		{"ambiguous", []string{created, created}, j.AccountVersion(), 400},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/api/jobs/"+j.ID+"/account-info", nil)
 			req.Host = "127.0.0.1"
 			req.Header.Set("X-Console-Token", s.token)
+			if tc.version != "" {
+				req.Header.Set("X-Account-Version", tc.version)
+			}
 			for _, v := range tc.values {
 				req.Header.Add("X-Account-Created-At", v)
 			}
 			res := httptest.NewRecorder()
+			before := vault.reads.Load()
 			s.Handler().ServeHTTP(res, req)
+			reads := vault.reads.Load() - before
 			var reply map[string]json.RawMessage
 			if res.Code != tc.want || res.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(res.Body.Bytes(), &reply) != nil {
 				t.Fatalf("unexpected private read status=%d", res.Code)
 			}
 			if tc.want != 200 {
-				for _, key := range []string{"id", "email", "password", "totpSecret", "createdAt"} {
-					if reply[key] != nil {
-						t.Fatal("refused read returned account fields")
-					}
+				if reads != 0 || len(reply) != 1 || reply["error"] == nil {
+					t.Fatal("refused request read credentials or returned account fields")
 				}
 				return
 			}
 			var when time.Time
-			if json.Unmarshal(reply["createdAt"], &when) != nil || !when.Equal(j.CreatedAt) {
-				t.Fatal("accepted response missing record identity")
+			if reads != 1 || json.Unmarshal(reply["createdAt"], &when) != nil || !when.Equal(j.CreatedAt) {
+				t.Fatal("confirmed request did not read the selected account once")
 			}
 		})
 	}
@@ -91,7 +116,7 @@ func TestAccountInfoChecksPresentedVersionWithoutInvalidatingExpiryMetadata(t *t
 }
 
 func TestFrontendAccountMetadataMustMatchBeforeFurtherAction(t *testing.T) {
-	for _, change := range []string{"failed", "created", "email", "missing-creation", "missing-date", "invalid-date", "current"} {
+	for _, change := range []string{"failed", "created", "email", "missing-creation", "missing-date", "invalid-date", "missing-version", "current"} {
 		t.Run(change, func(t *testing.T) {
 			vm := frontendExpirationComponentVM(t, "account-info-dialog")
 			if err := vm.Set("change", change); err != nil {
@@ -100,13 +125,12 @@ func TestFrontendAccountMetadataMustMatchBeforeFurtherAction(t *testing.T) {
 			frontendPollingRun(t, vm, `
 editorJob={...editorJob,createdAt:"2026-12-24T00:00:00.000000001Z"};
 renderInfo();
-// A legacy directory can omit operation fields present in the metadata GET.
-const meta={...editorJob,authorizationMethod:"chatgpt",...({created:{createdAt:"2026-12-24T00:00:00.000000002Z"},email:{email:"another@example.invalid"},"missing-creation":{createdAt:undefined},"missing-date":{manualExpiresAt:undefined},"invalid-date":{manualExpiresAt:null}}[change]||{})};
+const meta={...editorJob,...({created:{createdAt:"2026-12-24T00:00:00.000000002Z"},email:{email:"another@example.invalid"},"missing-creation":{createdAt:undefined},"missing-date":{manualExpiresAt:undefined},"invalid-date":{manualExpiresAt:null},"missing-version":{accountVersion:undefined}}[change]||{})};
 requests[0].resolve(change==="failed"?{ok:false,status:503,json:async()=>({error:"synthetic failure"})}:{ok:true,status:200,json:async()=>meta});`)
 			frontendPollingRun(t, vm, `
 var tree=renderInfo(), editor=findMatching(tree,node=>typeof node.type==="function"&&node.type.name==="AccountExpirationEditor");
 if(change==="current"){
- assert(!editor.props.refreshing&&requests.length===2&&requests[1].options.headers["X-Account-Created-At"]===editorJob.createdAt,"verified details were not bound to this record");
+ assert(!editor.props.refreshing&&requests.length===2&&requests[1].options.headers["X-Account-Created-At"]===editorJob.createdAt&&requests[1].options.headers["X-Account-Version"]===editorJob.accountVersion,"verified details were not bound to this record");
  requests[1].resolve({ok:true,status:200,json:async()=>privateInfo(editorJob,{createdAt:"2026-12-24T00:00:00.000000002Z"})});
 }else{
  assert(requests.length===1&&!saved.length&&editor.props.refreshing,"failed or foreign metadata allowed a private read or edit");

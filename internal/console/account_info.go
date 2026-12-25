@@ -16,7 +16,7 @@ import (
 // rather than included in the public account list or its polling responses.
 type accountInfoResponse struct {
 	ID                    string            `json:"id"`
-	AccountVersion        string            `json:"accountVersion,omitempty"`
+	AccountVersion        string            `json:"accountVersion"`
 	Email                 string            `json:"email"`
 	CreatedAt             time.Time         `json:"createdAt"`
 	LoginMode             string            `json:"loginMode"`
@@ -37,34 +37,18 @@ type accountInfoResponse struct {
 
 func (s *Server) accountInfo(w http.ResponseWriter, r *http.Request, id string) {
 	w.Header().Set("Cache-Control", "no-store")
-	j, exists := s.jobs.Get(id)
-	if !exists {
-		writeError(w, http.StatusNotFound, "job not found")
+	createdAt, err := time.Parse(time.RFC3339Nano, r.Header.Get("X-Account-Created-At"))
+	if err != nil || len(r.Header.Values("X-Account-Created-At")) != 1 {
+		writeError(w, http.StatusBadRequest, "账号确认信息不完整，请重新读取")
 		return
 	}
-	// Older clients send either no header or the creation time alone.
-	// New selections also bind the operation before any private read.
-	if values := r.Header.Values("X-Account-Created-At"); len(values) != 0 {
-		createdAt, err := time.Parse(time.RFC3339Nano, values[0])
-		if len(values) != 1 || err != nil {
-			writeError(w, http.StatusBadRequest, "账号确认信息不完整，请重新读取")
-			return
-		}
-		if !createdAt.Equal(j.CreatedAt) {
-			writeError(w, http.StatusConflict, "账号记录已变化，请从列表重新打开账号信息")
-			return
-		}
+	j, ok := s.selectedActionJob(w, r, id)
+	if !ok {
+		return
 	}
-	version := j.AccountVersion()
-	if values := r.Header.Values("X-Account-Version"); len(values) != 0 {
-		if len(values) != 1 || !validAccountRevision(values[0]) || r.Header.Get("X-Account-Created-At") == "" {
-			writeError(w, http.StatusBadRequest, "账号操作版本无效，请重新读取")
-			return
-		}
-		if values[0] != version {
-			writeError(w, http.StatusConflict, "账号记录或操作已变化，请从列表重新打开账号信息")
-			return
-		}
+	if !createdAt.Equal(j.CreatedAt) {
+		writeError(w, http.StatusConflict, "账号记录已变化，请从列表重新打开账号信息")
+		return
 	}
 	if totpRecoveryBlocked(j) || (j.ResetTOTP && (j.Status == jobs.StatusQueued || isActiveStatus(j.Status))) {
 		writeError(w, http.StatusConflict, "2FA 密钥正在修改或恢复未完成，暂不能查看账号资料")
@@ -89,7 +73,7 @@ func (s *Server) accountInfo(w http.ResponseWriter, r *http.Request, id string) 
 		return
 	}
 	writeJSON(w, http.StatusOK, accountInfoResponse{
-		ID: j.ID, AccountVersion: version, Email: j.Email, CreatedAt: j.CreatedAt, LoginMode: j.LoginMode,
+		ID: j.ID, AccountVersion: j.AccountVersion(), Email: j.Email, CreatedAt: j.CreatedAt, LoginMode: j.LoginMode,
 		Password: c.Password, TOTPSecret: c.TOTPSecret, ProxyURL: c.ProxyURL,
 		MailAPIURL: c.MailAPIURL, MailRequestMethod: c.MailMethod,
 		MailRequestBody: c.MailBody, MailRequestHeaders: headers,

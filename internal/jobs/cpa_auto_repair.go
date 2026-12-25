@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"tosub2-go-port/internal/accountplan"
+	"tosub2-go-port/internal/authmaterial"
 )
 
 // SetCPAAutoRepairPolicy keeps CPA execution decisions independent of Sub2API.
@@ -22,17 +23,6 @@ func isCPAAutomaticRepair(job *Job) bool {
 	return isAutomaticRepair(job) && job.UploadTarget == UploadTargetCPA
 }
 
-// QueueCPAAutoRepair freezes one matching remote identity and the prepared CPA
-// configuration for a relogin/upload workflow under the scheduler lock. The
-// console must verify the remote file, recoverable login and current settings.
-func (m *Manager) QueueCPAAutoRepair(id, backend string, values map[string]any, remotePlans ...string) (*Job, error) {
-	frozen, err := freezeCPAAutoRepairValues(values)
-	if err != nil {
-		return nil, err
-	}
-	return m.queueAutoRepair(id, nil, backend, frozen, remotePlans...)
-}
-
 func freezeCPAAutoRepairValues(values map[string]any) (map[string]any, error) {
 	if _, err := AuthorizationMethodForValues("", values); err != nil {
 		return nil, err
@@ -40,6 +30,10 @@ func freezeCPAAutoRepairValues(values map[string]any) (map[string]any, error) {
 	accountID, _ := values["cpaRepairAccountId"].(string)
 	if accountID == "" || accountID != strings.TrimSpace(accountID) || len(accountID) > 512 {
 		return nil, errors.New("CPA 自动修复缺少已核对的远端账号身份")
+	}
+	filename, _ := values["cpaRepairFilename"].(string)
+	if !authmaterial.IsEmailFilename(filename) {
+		return nil, errors.New("CPA 自动修复缺少已核对的原始文件名")
 	}
 	if values["cpaConfig"] == nil {
 		return nil, errors.New("CPA 自动修复缺少上传配置")
@@ -49,9 +43,7 @@ func freezeCPAAutoRepairValues(values map[string]any) (map[string]any, error) {
 		"uploadTarget":       UploadTargetCPA,
 		"cpaConfig":          cloneValue(values["cpaConfig"]),
 		"cpaRepairAccountId": accountID,
-	}
-	if filename, ok := values["cpaRepairFilename"].(string); ok {
-		frozen["cpaRepairFilename"] = filename
+		"cpaRepairFilename":  filename,
 	}
 	return frozen, nil
 }

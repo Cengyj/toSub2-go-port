@@ -50,11 +50,11 @@ for(const retained of [false,true])for(const [errorCode,httpStatus,message,expec
  ["invalid_stream",200,"","响应数据流格式异常，未取得完整有效结果。","结果未知"],
  ["invalid_answer_format",200,"","模型答案格式不符合要求，本次没有评分。","结果未知"],
 ]){
- const job={id:"failed-probe",email:"failure@synthetic.invalid",authorizationMethod:"chatgpt"};
- const snapshot={id:job.id,state:"eligible",persisted:true,lastAttempt:{status:"failed",errorCode,httpStatus,message,finishedAt},lastResult:retained?oldResult:undefined};
+ const job={...observedAccount("failed-probe"),email:"failure@synthetic.invalid"};
+ const snapshot={id:job.id,...observationProof(job.id),state:"eligible",persisted:true,lastAttempt:{status:"failed",errorCode,httpStatus,message,finishedAt},lastResult:retained?oldResult:undefined};
  const before=JSON.stringify(snapshot);
- const quality={settings:{enabled:true,model:"selected-model",reasoningEffort:"high"},settingsLoaded:true,snapshots:{[job.id]:snapshot},modelsAPI:async()=>({models:[]}),canSubmit(){return false;},cancel(){cancels++;}};
- const dialog=renderComponent("AccountQualityDialog",{job,quality,onClose(){},onCheck(){checks++;}});
+ const quality={settings:{enabled:true,model:"selected-model",reasoningEffort:"high"},settingsLoaded:true,snapshots:{[job.id]:snapshot},modelsAPI:async id=>({authorizationRevision:observationProof(id).authorizationRevision,models:[]}),canSubmit(){return false;},cancel(){cancels++;}};
+ const dialog=renderComponent("AccountQualityDialog",{subject:job,quality,onClose(){},onCheck(){checks++;}});
  const card=usageClass(dialog,"probe-result-area")[0],failure=usageClass(card,"probe-failure")[0],retainedResult=usageClass(card,"probe-retained-result");
  assert(failure&&usageClass(dialog,"probe-failure").length===1&&content(failure).includes(expected)&&content(failure).includes(errorCode)&&content(usageNodes(failure,"strong")[0])===title,"latest failure was hidden outside the result card or replaced by retained passing evidence");
  assert(content(failure).includes("响应 HTTP "+httpStatus)===(httpStatus>0)&&!usageNodes(card,"details").length,"HTTP response or reason required opening another disclosure");
@@ -85,16 +85,16 @@ func TestFrontendManualProbeFailureNeverFallsBackToEmptyGuidanceOrOldImage(t *te
 			vm := frontendInsightsVM(t, "components/manual-probe.jsx")
 			frontendPollingRun(t, vm, frontendUsageTreeQueries)
 			frontendPollingRun(t, vm, `
-var manualCalls=[],manualActivity=[],manualJob={id:"manual-failure"},manualOptions={model:"selected-model",reasoningEffort:"high"};
+var manualCalls=[],manualActivity=[],manualJob=observedAccount("manual-failure"),manualOptions={model:"selected-model",reasoningEffort:"high"};
 var manualQuality={manualSession:{},settings:{enabled:true},settingsLoaded:true,status:{active:0,queued:0},manualAPI(suffix,options){return new Promise(resolve=>manualCalls.push({suffix,options,resolve}));}};
-var panel=renderComponent("ManualProbePanel",{job:manualJob,quality:manualQuality,options:manualOptions,onActivityChange:value=>manualActivity.push(value)});
+var panel=renderComponent("ManualProbePanel",{subject:manualJob,quality:manualQuality,options:manualOptions,onActivityChange:value=>manualActivity.push(value)});
 `)
 			frontendPollingRun(t, vm, fmt.Sprintf(`
 assert(manualCalls.length===1&&!manualCalls[0].options.method,"opening a failed drawing replayed inference");
-manualCalls[0].resolve({id:manualJob.id,task:"pelican-svg",requestId:"failed-request",state:"failed",message:%q,errorCode:%q,httpStatus:%d,svg:'<svg xmlns="http://www.w3.org/2000/svg"/>',finishedAt:"2026-11-05T12:34:00Z"});
+manualCalls[0].resolve({id:manualJob.id,...observationProof(manualJob.id),task:"pelican-svg",requestId:"failed-request",state:"failed",message:%q,errorCode:%q,httpStatus:%d,html:'<svg xmlns="http://www.w3.org/2000/svg"/>',finishedAt:"2026-11-05T12:34:00Z"});
 `, tc.message, tc.code, tc.status))
 			frontendPollingRun(t, vm, fmt.Sprintf(`
-panel=renderComponent("ManualProbePanel",{job:manualJob,quality:manualQuality,options:manualOptions,onActivityChange:value=>manualActivity.push(value)});
+panel=renderComponent("ManualProbePanel",{subject:manualJob,quality:manualQuality,options:manualOptions,onActivityChange:value=>manualActivity.push(value)});
 const card=usageClass(panel,"probe-result-area")[0],canvas=usageClass(card,"manual-probe-canvas")[0],failure=usageClass(canvas,"probe-failure")[0];
 assert(failure&&failure.props.role==="status"&&content(failure).includes(%q)&&content(usageNodes(failure,"code")[0])===%q,"manual failure hid its reason or error code outside the drawing result");
 assert(content(failure).includes("响应 HTTP "+%d)===(%d>0),"manual failure lost or invented an HTTP response");

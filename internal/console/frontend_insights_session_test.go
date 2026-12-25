@@ -52,7 +52,7 @@ func TestFrontendInsightsOutdatedReadbackCannotClearConflict(t *testing.T) {
 func TestFrontendInsightsObsoleteAdmissionSettlesWithoutReceipt(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/accountInsights.js")
 	frontendPollingRun(t, vm, `options={...options,selectedIds:["one"]};var hook=renderHook(options);`)
-	frontendPollingRun(t, vm, `ok(requests[0],config);ok(requests[1],{snapshots:{}});ok(requests[2],availableRefreshStatus(1));`)
+	frontendPollingRun(t, vm, `ok(requests[0],config);ok(requests[1],{snapshots:{one:usageObservation("one")}});ok(requests[2],selectedRefreshStatus("one"));`)
 	frontendPollingRun(t, vm, `hook=renderHook(options);var outcomes=[];hook.submit(["one"]).then(value=>outcomes.push({value}),error=>outcomes.push({error}));options={...options,token:"synthetic-next",active:false};hook=renderHook(options);`)
 	frontendPollingRun(t, vm, `assert(outcomes.length===1&&outcomes[0].value===null&&!outcomes[0].error,"obsolete admission published a receipt or error into another connection");hook=renderHook(options);assert(!hook.actionBusy&&!hook.refreshPending,"old admission kept new connection pending");assert(requests.filter(r=>r.options.method==="POST").length===1,"identity change replayed admission");unmount();`)
 }

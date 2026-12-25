@@ -18,11 +18,13 @@ for(const conflicting of [{...payload,uncertain:true},{...payload,uploaded:1,res
 
 func TestFrontendAccountQualityUploadHTTP409KeepsSelectionAndShowsWarning(t *testing.T) {
 	vm := frontendInsightNoticeAppVM(t)
+	loadAppSettings(t, vm, "sub2api")
 	frontendPollingRun(t, vm, `
-const upload=findMatching(tree,node=>node.type==="button"&&node.props["aria-label"]==="上传 Sub2API");assert(upload&&!upload.props.disabled,"synthetic upload not actionable");upload.props.onClick();
+const upload=findMatching(render(),node=>node.type==="button"&&node.props["aria-label"]==="上传 Sub2API");assert(upload&&!upload.props.disabled,"synthetic upload not actionable");upload.props.onClick();
 `)
 	frontendPollingRun(t, vm, `
 assert(requests.length===1&&requests[0].url==="/api/sub2api/upload","upload route changed");
+assert(requests[0].options.headers["X-Sub2API-Revision"]==="1"&&JSON.parse(requests[0].options.body).accounts[0].accountVersion===noticeRows[0].accountVersion,"upload lost the confirmed destination or account version");
 requests[0].resolve({ok:false,status:409,json:async()=>({ok:false,outcome:"blocked",qualityBlocked:true,uncertain:false,selected:1,uploaded:0,skipped:1,result:{success:0,created:0,updated:0},error:"合成检测未通过，未开始上传"})});
 `)
 	frontendPollingRun(t, vm, `

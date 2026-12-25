@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"embed"
+	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
@@ -13,11 +14,40 @@ import (
 	"tosub2-go-port/internal/store"
 )
 
+// Browser fixtures serve the same compact fields as the console, including
+// false capabilities and zero attempts. Only the visible rows own log reads.
+func browserCompletedAccount(id, email string) accountSelection {
+	created := time.Date(2026, time.December, 18, 10, 0, 0, 123456789, time.UTC)
+	return accountSelection{
+		ID: id, Email: email, AccountVersion: "seen-" + id,
+		CreatedAt: created, LastOperationAt: created.Add(24 * time.Hour), AuthorizationMethod: "chatgpt", LoginMode: "email_otp",
+		Status: "completed", OperationStatus: "succeeded", CanDownload: true,
+	}
+}
+
+func browserCompletedAccountPage(selection []accountSelection) map[string]any {
+	type visibleRow struct {
+		accountSelection
+		AccountRecordVersion string `json:"accountRecordVersion"`
+	}
+	rows := make([]visibleRow, len(selection))
+	for i, account := range selection {
+		rows[i] = visibleRow{account, "record-" + account.ID}
+	}
+	return map[string]any{
+		"jobs": rows, "selection": selection, "selectionMode": "compact",
+		"pagination":   map[string]int{"page": 1, "pageSize": 20, "total": len(rows), "totalAll": len(rows), "totalPages": 1},
+		"stats":        map[string]int{"active": 0, "queued": 0, "completed": len(rows), "available": len(rows)},
+		"cancellation": map[string]any{"count": 0, "version": "empty"},
+	}
+}
+
 const compactAccountSelectionFixture = `
-const compactStrings=["id","email","createdAt","lastOperationAt","authorizationMethod","status","operationStatus","totpWorkflowStatus"];
+const compactStrings=["id","email","accountVersion","loginMode","createdAt","lastOperationAt","authorizationMethod","status","operationStatus","totpWorkflowStatus"];
 const compactBooleans=["canResume","canDownload","canRegenerate","canRetry","canForceRelogin","canSetupTotp","canResetTotp","canAddPassword","canCompleteTotp","totpExportBlocked","totpRecoveryPending","totpCredentialInvalidated","totpCompletionPending"];
-function compactRow(id="saved"){return {id,email:id+"@example.invalid",createdAt:"0001-01-01T00:00:00Z",lastOperationAt:"2026-11-24T00:00:00.123456789Z",attempt:0,authorizationMethod:"chatgpt",status:"completed",operationStatus:"succeeded",totpWorkflowStatus:"",...Object.fromEntries(compactBooleans.map(key=>[key,false]))};}
-function compactSnapshot(rows=[compactRow()]){return {selectionMode:"compact",jobs:rows.map(row=>({...row,prompt:"visible row detail"})),selection:rows,pagination:{page:1,pageSize:20,total:rows.length,totalPages:1},stats:{active:0,queued:0,completed:rows.length}};}
+function compactRow(id="saved"){return {id,email:id+"@example.invalid",accountVersion:"account-"+id,loginMode:"email_otp",createdAt:"0001-01-01T00:00:00Z",lastOperationAt:"2026-11-24T00:00:00.123456789Z",attempt:0,authorizationMethod:"chatgpt",status:"completed",operationStatus:"succeeded",totpWorkflowStatus:"",...Object.fromEntries(compactBooleans.map(key=>[key,false]))};}
+function visibleAccount(row){return {...row,accountRecordVersion:"record-"+row.id,prompt:"visible row detail"};}
+function compactSnapshot(rows=[compactRow()]){return {selectionMode:"compact",jobs:rows.map(visibleAccount),selection:rows,pagination:{page:1,pageSize:20,total:rows.length,totalPages:1,totalAll:rows.length},stats:{active:0,queued:0,completed:rows.length,available:0},cancellation:{version:"empty",count:0}};}
 `
 
 func TestFrontendAccountPollingRequestsCompactSelectionForBothReadRoutes(t *testing.T) {
@@ -34,9 +64,30 @@ unmount();assert(timers.size===0,"compact read negotiation leaked request timers
 `)
 }
 
+func TestFrontendAccountPollingReadsBrowserFixtureScope(t *testing.T) {
+	page := browserCompletedAccountPage([]accountSelection{browserCompletedAccount("selected", "selected@example.invalid")})
+	page["cancellation"] = map[string]any{"count": 1, "version": "hidden-queue"}
+	fixtures, err := json.Marshal([]map[string]any{page, browserCompletedAccountPage([]accountSelection{})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vm := frontendInsightsVM(t, "hooks/serverState.js")
+	if err := vm.Set("browserFixtures", string(fixtures)); err != nil {
+		t.Fatal(err)
+	}
+	frontendPollingRun(t, vm, accountPollingScopeFixture)
+	frontendPollingRun(t, vm, `const [populated,empty]=JSON.parse(browserFixtures);ok(requests[0],populated);`)
+	frontendPollingRun(t, vm, `
+assert(presented.connected&&presented.jobs[0].accountRecordVersion==="record-selected"&&presented.selection[0].accountVersion==="seen-selected","browser fixture lost account identity");
+assert(presented.stats.cancellation.version==="hidden-queue"&&presented.stats.queued===0,"hidden cancellation scope was replaced by page totals");
+refresh();`)
+	frontendPollingRun(t, vm, `ok(requests[1],empty);`)
+	frontendPollingRun(t, vm, `assert(presented.connected&&!presented.jobs.length&&presented.stats.cancellation.version==="empty","empty fixture retained earlier rows");unmount();`)
+}
+
 func TestFrontendAccountPollingValidatesEveryCompactSelectionFieldBeforePublishing(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/serverState.js")
-	frontendPollingRun(t, vm, compactAccountSelectionFixture+accountPollingScopeFixture)
+	frontendPollingRun(t, vm, accountPollingScopeFixture)
 	frontendPollingRun(t, vm, `ok(requests[0],compactSnapshot());`)
 	frontendPollingRun(t, vm, `
 var kept={jobs:presented.jobs,selection:presented.selection,pagination:presented.pagination,stats:presented.stats},invalidSnapshots=[];
@@ -45,8 +96,9 @@ for(const key of [...compactStrings,"attempt",...compactBooleans]){
  invalidSnapshots.push(compactSnapshot([{...compactRow("obsolete"),[key]:null}]));
  invalidSnapshots.push(compactSnapshot([{...compactRow("obsolete"),[key]:compactBooleans.includes(key)?"false":key==="attempt"?"0":false}]));
 }
-for(const patch of [{attempt:-1},{attempt:0.5},{attempt:9007199254740992},{id:""},{status:""},{authorizationMethod:"unrecognized"},{createdAt:""},{createdAt:"not-a-date"},{lastOperationAt:"2026-11-24"}])invalidSnapshots.push(compactSnapshot([{...compactRow("obsolete"),...patch}]));
-invalidSnapshots.push({...compactSnapshot(),selectionMode:null},{...compactSnapshot(),selectionMode:"future-mode"},{...compactSnapshot(),selection:undefined},{...compactSnapshot(),selection:null});
+for(const patch of [{accountVersion:""},{accountVersion:" "},{accountVersion:" x"},{accountVersion:"x".repeat(257)},{attempt:-1},{attempt:0.5},{attempt:9007199254740992},{id:""},{status:""},{authorizationMethod:"unrecognized"},{createdAt:""},{createdAt:"not-a-date"},{lastOperationAt:"2026-11-24"}])invalidSnapshots.push(compactSnapshot([{...compactRow("obsolete"),...patch}]));
+invalidSnapshots.push({...compactSnapshot(),selectionMode:undefined},{...compactSnapshot(),selectionMode:null},{...compactSnapshot(),selectionMode:"future-mode"},{...compactSnapshot(),selection:undefined},{...compactSnapshot(),selection:null});
+invalidSnapshots.push(compactSnapshot([compactRow("duplicate"),compactRow("duplicate")]));
 var invalidCount=invalidSnapshots.length;
 `)
 	count := vm.Get("invalidCount").ToInteger()
@@ -75,7 +127,7 @@ refresh();
 `)
 	frontendPollingRun(t, vm, `const legacy={jobs:[{id:"legacy",email:""}],stats:{active:0,queued:0,completed:0}};ok(requests.at(-1),legacy);`)
 	frontendPollingRun(t, vm, `
-assert(presented.connected&&presented.jobs[0].id==="legacy"&&presented.selection[0]===presented.jobs[0],"legacy full response without marker lost compatibility");
+assert(!presented.connected&&presented.jobs[0].id==="empty-email"&&presented.selection[0].id==="empty-email","unmarked response replaced a verified compact page");
 refresh();
 `)
 	frontendPollingRun(t, vm, `ok(requests.at(-1),compactSnapshot([]));`)
@@ -125,10 +177,10 @@ unmount();
 
 func TestFrontendAccountPollingRejectsInconsistentCompactPage(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/serverState.js")
-	frontendPollingRun(t, vm, compactAccountSelectionFixture+accountPollingScopeFixture)
+	frontendPollingRun(t, vm, accountPollingScopeFixture)
 	frontendPollingRun(t, vm, `
 var rows=[compactRow("first"),compactRow("second"),compactRow("third")];
-var complete={...compactSnapshot(rows),jobs:rows.slice(0,2).map(row=>({...row,prompt:"visible detail"})),pagination:{page:1,pageSize:2,total:3,totalPages:2,totalAll:9}};
+var complete={...compactSnapshot(rows),jobs:rows.slice(0,2).map(visibleAccount),pagination:{page:1,pageSize:2,total:3,totalPages:2,totalAll:9}};
 ok(requests[0],complete);
 `)
 	frontendPollingRun(t, vm, `
@@ -138,14 +190,16 @@ var inconsistent=[
  {...complete,selection:rows.slice(0,2)},
  {...complete,jobs:complete.jobs.slice(0,1)},
  {...complete,jobs:rows},
- {...complete,jobs:[compactRow("outside"),rows[1]]},
- {...complete,jobs:[rows[1],rows[0]]},
- {...complete,jobs:[rows[2],rows[1]]},
- {...complete,jobs:[{...rows[0],accountVersion:"new"},rows[1]]},
+ {...complete,jobs:[visibleAccount(compactRow("outside")),complete.jobs[1]]},
+ {...complete,jobs:[complete.jobs[1],complete.jobs[0]]},
+ {...complete,jobs:[visibleAccount(rows[2]),complete.jobs[1]]},
+ {...complete,jobs:[{...complete.jobs[0],accountVersion:"new"},complete.jobs[1]]},
+ ...[undefined,null," "," x","x".repeat(257)].map(accountRecordVersion=>({...complete,jobs:[{...complete.jobs[0],accountRecordVersion},complete.jobs[1]]})),
  {...complete,selection:[rows[0],rows[1],{...rows[2],accountVersion:null}]},
- {...complete,selection:[rows[0],rows[1],{...rows[2],accountVersion:"partial"}]},
+ {...complete,selection:[rows[0],rows[1],{...rows[2],accountVersion:undefined}]},
  {...complete,pagination:undefined},
- ...[{page:3},{totalPages:1},{totalPages:3},{total:2},{totalAll:2},{page:2}].map(patch=>({...complete,pagination:{...complete.pagination,...patch}})),
+ {...complete,stats:{...complete.stats,available:undefined}},
+ ...[{page:3},{totalPages:1},{totalPages:3},{total:2},{totalAll:2},{totalAll:undefined},{page:2}].map(patch=>({...complete,pagination:{...complete.pagination,...patch}})),
  ...[...compactStrings,"attempt",...compactBooleans].map(key=>({...complete,jobs:complete.jobs.map((row,index)=>index?row:{...row,[key]:compactBooleans.includes(key)?!row[key]:key==="attempt"?row[key]+1:row[key]+"-different"})})),
 ];
 var inconsistentCount=inconsistent.length;
@@ -162,7 +216,7 @@ for(const key of Object.keys(retained))assert(presented[key]===retained[key],"in
 `)
 	}
 	frontendPollingRun(t, vm, `refresh();`)
-	frontendPollingRun(t, vm, `ok(requests.at(-1),{...complete,jobs:[{...rows[2],prompt:"last-page detail"}],pagination:{...complete.pagination,page:2}});`)
+	frontendPollingRun(t, vm, `ok(requests.at(-1),{...complete,jobs:[visibleAccount(rows[2])],pagination:{...complete.pagination,page:2}});`)
 	frontendPollingRun(t, vm, `assert(presented.connected&&presented.jobs[0].id==="third"&&presented.selection.length===3&&presented.page===2,"valid final compact page or server page correction was rejected");unmount();assert(timers.size===0,"compact page consistency validation leaked timers");`)
 }
 

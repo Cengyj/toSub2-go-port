@@ -2,7 +2,7 @@ package providers
 
 import (
 	"context"
-	"errors"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -58,7 +58,7 @@ func TestCustomPoolAcceptsTextareaAndFiltersOldCode(t *testing.T) {
 		_, _ = w.Write([]byte(`{"messages":[{"id":"old","body":"code 111111","received_at":"2020-01-01T00:00:00Z"},{"id":"new","body":"code 222222"}]}`))
 	}))
 	defer s.Close()
-	p := NewCustomPoolValue("+12025550123----" + s.URL)
+	p := NewCustomPool([]string{"+12025550123----" + s.URL})
 	l, err := p.GetNumber(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -70,7 +70,7 @@ func TestCustomPoolAcceptsTextareaAndFiltersOldCode(t *testing.T) {
 }
 
 func TestCustomPoolDeduplicatesPhoneAndCaps(t *testing.T) {
-	p := NewCustomPoolValue("+12025550123----https://a.example\n+12025550123----https://b.example")
+	p := NewCustomPool([]string{"+12025550123----https://a.example", "+12025550123----https://b.example"})
 	if err := p.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -81,33 +81,39 @@ func TestCustomPoolDeduplicatesPhoneAndCaps(t *testing.T) {
 	}
 }
 
-func TestCustomPoolPrivateStatePreservesOldMessageBaseline(t *testing.T) {
-	var fresh atomic.Bool
+func TestCustomPoolPrivateStateNeverResumesLeases(t *testing.T) {
+	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if fresh.Load() {
-			_, _ = w.Write([]byte(`{"messages":[{"id":"new","text":"code 654321"},{"id":"old","text":"code 123456"}]}`))
-		} else {
-			_, _ = w.Write([]byte(`{"messages":[{"id":"old","text":"code 123456"}]}`))
-		}
+		calls.Add(1)
+		_, _ = w.Write([]byte(`{"messages":[{"id":"old","text":"code 123456"}]}`))
 	}))
 	defer server.Close()
 	entries := []string{"+12025550123----" + server.URL}
 	original := NewCustomPool(entries)
-	lease, err := original.GetNumber(context.Background())
+	lease, err := original.GetNumber(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := original.PrivateState()
+	raw, err := json.Marshal(original.PrivateState())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || len(fields) != 3 || fields["entries"] == nil || fields["version"] == nil || fields["next"] == nil || strings.Contains(string(raw), lease.ID) {
+		t.Fatal("private snapshot persisted live lease data")
+	}
+	var state CustomPoolState
+	if err := json.Unmarshal(raw, &state); err != nil {
+		t.Fatal(err)
+	}
 	restored := NewCustomPool(entries)
 	if err := restored.RestorePrivateState(state); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := restored.GetCode(context.Background(), lease); !errors.Is(err, ErrWaiting) {
-		t.Fatal("old SMS accepted after restore", err)
+	if code, err := restored.GetCode(t.Context(), lease); !IsTerminal(err) || code != "" {
+		t.Fatal("old order remained available")
 	}
-	fresh.Store(true)
-	code, err := restored.GetCode(context.Background(), lease)
-	if err != nil || code != "654321" {
-		t.Fatal(code, err)
+	if _, err := restored.GetNumber(t.Context()); !IsTerminal(err) || calls.Load() != 1 {
+		t.Fatal("restoration contacted the provider or reused a number")
 	}
 }

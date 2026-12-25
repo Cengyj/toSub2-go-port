@@ -1,8 +1,10 @@
 package replenish
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"os"
 	"sync/atomic"
 	"testing"
 
@@ -198,7 +200,8 @@ func TestAccountWaitRefusesIncompleteRoundBudget(t *testing.T) {
 					bad := run
 					bad.RoundSaves = []RoundSave{run.RoundSaves[0]}
 					test.breakCheckpoint(&bad)
-					if err := commit(t.Context(), path, bad); err != nil {
+					original, err := encodeAndCommit(t.Context(), path, bad)
+					if err != nil {
 						t.Fatal(err)
 					}
 					got, err := s.Continue(t.Context(), target, run.OperationID)
@@ -206,10 +209,22 @@ func TestAccountWaitRefusesIncompleteRoundBudget(t *testing.T) {
 					if !errors.Is(err, ErrStorage) || got.Code != "waiting_account" || len(writes) != 1 || after != reads || f.accounts.preparationCount() != 1 {
 						t.Fatalf("invalid checkpoint resumed: code=%s err=%v writes=%d additional reads=%d", got.Code, err, len(writes), after-reads)
 					}
+					raw, _, err := readMetadataFile(path, os.Open)
+					if err != nil || !bytes.Equal(raw, original) {
+						t.Fatal("failed admission rewrote the checkpoint", err)
+					}
+					if indexed, err := s.HasAccountWait(target, run.OperationID); err != nil || !indexed {
+						t.Fatal("failed admission retired the wait index", err)
+					}
 					stored, err := s.loadRun(target, run.OperationID)
-					if indexed, indexErr := s.HasAccountWait(target, run.OperationID); err != nil || indexErr != nil || !indexed ||
-						stored.Code != "waiting_account" || !stored.FinishedAt.IsZero() {
-						t.Fatal("failed admission retired the wait", err, indexErr, indexed, stored.Code)
+					if test.name == "negative" {
+						// Negative counters are rejected at decode, before the
+						// round's independent evidence can be reconciled.
+						if !errors.Is(err, ErrStorage) {
+							t.Fatal("negative dispatch count became readable", err)
+						}
+					} else if err != nil || stored.Code != "waiting_account" || !stored.FinishedAt.IsZero() {
+						t.Fatal("failed admission retired the wait", err, stored.Code)
 					}
 				})
 				if t.Failed() {

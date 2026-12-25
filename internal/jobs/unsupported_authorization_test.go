@@ -33,7 +33,7 @@ func TestUnsupportedAuthorizationKeptInDirectoryWithoutGrantReuse(t *testing.T) 
 			}
 			j := &Job{ID: "old", Email: email, Status: StatusSucceeded, AuthorizationMethod: method, ResultSaved: true}
 			good := &Job{ID: "unrelated", Email: "other@example.test", Status: StatusImported, AuthorizationMethod: "chatgpt"}
-			if err := st.WriteJSON(t.Context(), "job-meta.json", map[string]any{"version": 1, "jobs": []any{jobMetadata(j), jobMetadata(good)}}); err != nil {
+			if err := st.WriteJSON(t.Context(), "job-meta.json", jobMetadataFixture(jobMetadata(j), jobMetadata(good))); err != nil {
 				t.Fatal(err)
 			}
 			artifacts, _ := store.New(st.Path(j.ID))
@@ -66,7 +66,7 @@ func TestUnsupportedAuthorizationKeptInDirectoryWithoutGrantReuse(t *testing.T) 
 				if _, err := m.Update(j.ID, requested); err == nil {
 					t.Fatal("metadata update relabeled unknown grant")
 				}
-				if m.Input(j.ID, requested) {
+				if applyJobTestInput(m, j.ID, requested) {
 					t.Fatal("compatibility input relabeled unknown grant")
 				}
 				if after, _ := m.Get(j.ID); !reflect.DeepEqual(old, after) {
@@ -109,7 +109,7 @@ func TestUnknownAuthorizationRejectedBeforePromptMutation(t *testing.T) {
 	j := &Job{ID: "old", Email: "old@example.test", Status: "phone", AuthorizationMethod: "chatgpt"}
 	m.jobs[j.ID] = j
 	bad := map[string]any{"authorizationMethod": "retired"}
-	if m.Input(j.ID, bad) {
+	if applyJobTestInput(m, j.ID, bad) {
 		t.Fatal("inactive input accepted unsupported authorization")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -124,7 +124,7 @@ func TestUnsupportedOldExportCannotSuppressFreshGrantRecovery(t *testing.T) {
 	st, _ := store.New(t.TempDir())
 	j := &Job{ID: "renewed", Email: "new@example.test", Status: StatusRunning, Operation: "relogin", AuthorizationMethod: "chatgpt"}
 	beginOAuthResult(j)
-	if err := st.WriteJSON(t.Context(), "job-meta.json", map[string]any{"version": 1, "jobs": []any{jobMetadata(j)}}); err != nil {
+	if err := st.WriteJSON(t.Context(), "job-meta.json", jobMetadataFixture(jobMetadata(j))); err != nil {
 		t.Fatal(err)
 	}
 	artifacts, _ := store.New(st.Path(j.ID))

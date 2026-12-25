@@ -15,7 +15,7 @@ import (
 	"tosub2-go-port/internal/maintenance"
 )
 
-// Build requests as both generations of the policy client do. In particular,
+// Build complete and partial requests. In particular,
 // omission of the entire object is distinct from an explicit disabled setting.
 func reviewRequest(t *testing.T, p Policy, fields map[string]any) Policy {
 	t.Helper()
@@ -46,7 +46,7 @@ func reviewFields(enabled bool, count, seconds int) map[string]any {
 	return map[string]any{"enabled": enabled, "count": count, "intervalSeconds": seconds}
 }
 
-func TestPreUploadReviewPolicyCompatibility(t *testing.T) {
+func TestPreUploadReviewPolicyRequiresExplicitObject(t *testing.T) {
 	x := setup(t)
 	for _, target := range []string{"cpa", "sub2api"} {
 		path := x.svc.path(target, "policy")
@@ -55,25 +55,8 @@ func TestPreUploadReviewPolicyCompatibility(t *testing.T) {
 			t.Fatal(err)
 		}
 		p.ConfigRevision = x.c.Revision
-		legacy := reviewRequest(t, p, nil)
-		schema := 2
-		if target == "sub2api" {
-			schema = 4
-		}
-		if err := commit(t.Context(), path, storedPolicy{schema, legacy}); err != nil {
-			t.Fatal(err)
-		}
-		before, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		p, version, err := x.svc.readPolicy(target)
-		encoded, _ := json.Marshal(p)
-		if err != nil || version != schema || !bytes.Contains(encoded, []byte(`"preUploadReview":{"enabled":false,"count":1,"intervalSeconds":10}`)) {
-			t.Fatalf("%s legacy defaults or schema missing: %s, %v", target, encoded, err)
-		}
-		if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
-			t.Fatal("reading legacy policy changed its bytes", err)
+		if p.PreUploadReview != defaultPreUploadReview() {
+			t.Fatal("new installation lost the default review")
 		}
 		p.RoundLimit = 5
 		p, err = x.svc.Save(t.Context(), target, reviewRequest(t, p, reviewFields(true, 3, 20)))
@@ -82,13 +65,19 @@ func TestPreUploadReviewPolicyCompatibility(t *testing.T) {
 		}
 		oldClient := reviewRequest(t, p, nil)
 		oldClient.IntervalMinutes++
-		p, err = x.svc.Save(t.Context(), target, oldClient)
+		before, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
+		if _, err = x.svc.Save(t.Context(), target, oldClient); !errors.Is(err, ErrPreUploadReview) {
+			t.Fatal("omitted review was accepted", err)
+		}
+		if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
+			t.Fatal("rejected edit changed policy bytes", err)
+		}
 		saved, version, err := x.svc.readPolicy(target)
 		raw, _ := json.Marshal(saved)
-		if err != nil || version != 7 || saved != p || !bytes.Contains(raw, []byte(`"preUploadReview":{"enabled":true,"count":3,"intervalSeconds":20}`)) {
+		if err != nil || version != policySchema || saved != p || !bytes.Contains(raw, []byte(`"preUploadReview":{"enabled":true,"count":3,"intervalSeconds":20}`)) {
 			t.Fatalf("%s omitted setting changed the review: schema=%d %s, %v", target, version, raw, err)
 		}
 		for _, fields := range []map[string]any{reviewFields(true, 11, 1), reviewFields(true, 1, 61), reviewFields(true, 3, 21), reviewFields(false, -1, 10)} {

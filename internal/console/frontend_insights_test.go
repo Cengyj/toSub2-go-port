@@ -52,8 +52,8 @@ for (const receipt of [{skipped:[{id:"one",reason:"未授权"}]},{accepted:["one
 func TestFrontendInsightsExpirationUsesVerifiedIdentityAndPreservesManual(t *testing.T) {
 	vm := frontendBrowserVM(t, "accountInsights")
 	frontendPollingRun(t, vm, `
-const job = {id:"synthetic",authorizationMethod:"chatgpt",manualExpiresAt:"2026-11-01T00:00:00Z",subscriptionExpiresAt:"2026-12-01T00:00:00Z",expiresAtSource:"subscription",expiresAt:"2026-12-01T00:00:00Z"};
-const snapshot = {id:job.id,authorizationMethod:"chatgpt",subscription:{identityVerified:true,reported:true,expiresAt:"2027-01-01T00:00:00Z"}};
+const job = {id:"synthetic",accountVersion:"observed-synthetic",authorizationMethod:"chatgpt",manualExpiresAt:"2026-11-01T00:00:00Z",subscriptionExpiresAt:"2026-12-01T00:00:00Z",expiresAtSource:"subscription",expiresAt:"2026-12-01T00:00:00Z"};
+const snapshot = {id:job.id,accountVersion:job.accountVersion,authorizationRevision:"grant-synthetic",authorizationMethod:"chatgpt",subscription:{identityVerified:true,reported:true,expiresAt:"2027-01-01T00:00:00Z"}};
 const effective = Browser.getInsightExpirationJob(job,snapshot);
 assert(effective.manualExpiresAt === job.manualExpiresAt && effective.subscriptionExpiresAt === snapshot.subscription.expiresAt, "manual or queried date lost");
 assert(job.subscriptionExpiresAt === "2026-12-01T00:00:00Z", "presentation mutated persisted job");
@@ -116,11 +116,14 @@ function unmount(){for(const slot of hookSlots)slot?.cleanup?.();}
 function fire(delay){const entry=[...timers].find(([,value])=>value.delay===delay);assert(entry,"missing timer "+delay);timers.delete(entry[0]);entry[1].fn();}
 function fireEvent(name){for(const fn of [...(events.get(name)||[])])fn();}
 function ok(request,data){request.resolve({ok:true,status:200,json:async()=>data});}
-var options={token:"synthetic",ids:["one","two","one"],active:true,monitorActive:false};
+var options={token:"synthetic",ids:["one","two","one"],subjects:["one","two","three"].map(observedAccount),active:true,monitorActive:false};
 var config={schemaVersion:1,revision:1,enabled:true,automatic:true,intervalMinutes:15,includeResetCredits:false,excludedAccountIds:[]};
+function selectedRefreshStatus(...ids) {
+  return {...availableRefreshStatus(ids.length),selectionAccounts:Object.fromEntries(ids.map(id=>[id,observationProof(id)]))};
+}
 function availableRefreshStatus(selectionCount=0) {
   const aggregate={total:2,eligible:2,queued:0,active:0,coolingDown:0,unavailable:0,retryAfterSeconds:0};
-  return {enabled:true,automatic:true,running:true,queued:0,active:0,counts:{},revision:1,refresh:aggregate,...(selectionCount?{selection:{...aggregate,total:selectionCount,eligible:selectionCount}}:{})};
+  return {enabled:true,automatic:true,running:true,queued:0,active:0,counts:{},revision:1,refreshAvailable:true,refresh:aggregate,...(selectionCount?{selection:{...aggregate,total:selectionCount,eligible:selectionCount}}:{})};
 }
 `)
 	frontendPollingRun(t, vm, string(built.OutputFiles[0].Contents))
@@ -132,7 +135,7 @@ func TestFrontendInsightsPollsOnlyCurrentPageCacheAndReleasesReads(t *testing.T)
 	frontendPollingRun(t, vm, `var hook=renderHook(options);`)
 	frontendPollingRun(t, vm, `
 assert(requests.length===3 && requests[0].url.endsWith("/settings") && requests[1].url === "/api/account-insights?ids=one%2Ctwo" && requests[2].url==="/api/account-insights/status", "initial reads were not scoped cache and aggregate-status GETs");
-ok(requests[0],config);ok(requests[1],{snapshots:{one:{id:"one"}},revision:1});ok(requests[2],availableRefreshStatus());
+ok(requests[0],config);ok(requests[1],{snapshots:{one:usageObservation("one")},revision:1});ok(requests[2],availableRefreshStatus());
 `)
 	frontendPollingRun(t, vm, `
 hook=renderHook({...options,ids:["one","two"]});assert(hook.settingsLoaded&&hook.settings.intervalMinutes===15,"settings not adopted");
@@ -143,7 +146,7 @@ assert(requests.length===4 && requests[3].url.includes("ids=one%2Ctwo"),"summary
 options={...options,ids:["three"]};renderHook(options);assert(requests[3].options.signal.aborted,"page switch did not cancel old read");
 `)
 	frontendPollingRun(t, vm, `
-assert(requests[4].url.endsWith("ids=three"),"page switch kept old accounts");ok(requests[4],{snapshots:{three:{id:"three"}}});ok(requests[3],{snapshots:{one:{id:"obsolete"}}});
+assert(requests[4].url.endsWith("ids=three"),"page switch kept old accounts");ok(requests[4],{snapshots:{three:usageObservation("three")}});ok(requests[3],{snapshots:{one:{id:"obsolete"}}});
 `)
 	frontendPollingRun(t, vm, `
 hook=renderHook(options);assert(hook.snapshots.three && !hook.snapshots.one,"late response replaced current page");
@@ -188,10 +191,10 @@ func TestFrontendInsightsReadOnlyDialogKeepsActionsAndSourceDistinctions(t *test
 	vm := frontendInsightsVM(t, "components/account-insights.jsx")
 	frontendPollingRun(t, vm, `
 var submitted=[],canceled=[],automatic=[],closed=0;
-var job={id:"synthetic/insight",email:"long.synthetic@example.invalid",authorizationMethod:"chatgpt",canDownload:true};
-var snapshot={id:job.id,authorizationMethod:"chatgpt",canQuery:true,persisted:true,lastAttempt:{status:"partial"},subscription:{observedAt:"2026-10-31T00:00:00Z"},errors:[{component:"usage",message:"额度查询受限"}]};
+var job={...observedAccount("synthetic/insight"),email:"long.synthetic@example.invalid",authorizationMethod:"chatgpt",canDownload:true};
+var snapshot={id:job.id,...observationProof(job.id),authorizationMethod:"chatgpt",canQuery:true,refreshState:"eligible",persisted:true,lastAttempt:{status:"partial"},subscription:{observedAt:"2026-10-31T00:00:00Z"},errors:[{component:"usage",message:"额度查询受限"}]};
 var insights={settings:config,settingsLoaded:true,settingsLoading:false,settingsError:"",verificationRequired:false,actionBusy:false,saving:false,revision:0,submit:async ids=>{submitted.push(ids);return {accepted:ids,merged:[],skipped:[]};},cancel:async id=>{canceled.push(id);return {cancelled:true};},setAutomatic:async(id,v)=>{automatic.push([id,v]);return true;}};
-function view(){return renderComponent("AccountInsightsDialog",{job,token:"synthetic",initialSnapshot:snapshot,insights,onClose(){closed++;}});}
+function view(){return renderComponent("AccountInsightsDialog",{subject:job,token:"synthetic",initialSnapshot:snapshot,insights,onClose(){closed++;}});}
 var tree=view();
 `)
 	frontendPollingRun(t, vm, `
@@ -225,10 +228,10 @@ assert(Browser.insightPercent(null)===null&&Browser.insightPercent("0")===null&&
 func TestFrontendInsightsUnsupportedGrantRetainsCancellationAndHistory(t *testing.T) {
 	vm := frontendInsightsVM(t, "components/account-insights.jsx")
 	frontendPollingRun(t, vm, `
-const job={id:"legacy",email:"legacy@example.invalid",authorizationMethod:"unsupported"};
-const snapshot={id:job.id,authorizationMethod:job.authorizationMethod,canQuery:true,persisted:true,usage:{windows:[{windowSeconds:18000,usedPercent:42}]},lastAttempt:{status:"running"}};
+const job={...observedAccount("legacy"),email:"legacy@example.invalid",authorizationMethod:"unsupported"};
+const snapshot={id:job.id,...observationProof(job.id),authorizationMethod:job.authorizationMethod,refreshState:"active",canQuery:false,persisted:true,usage:{windows:[{windowSeconds:18000,usedPercent:42}]},lastAttempt:{status:"running"}};
 const cancelled=[],insights={settings:config,settingsLoaded:true,actionBusy:false,revision:0,canAct(){return true;},cancel:async(id,receipt)=>{cancelled.push([id,receipt]);return {cancelled:true};}};
-function view(){return renderComponent("AccountInsightsDialog",{job,token:"synthetic",initialSnapshot:snapshot,insights,onClose(){}});}
+function view(){return renderComponent("AccountInsightsDialog",{subject:job,token:"synthetic",initialSnapshot:snapshot,insights,onClose(){}});}
 const tree=view();
 assert(findButton(tree,"立即查询").props.disabled&&find(tree,"input").props.disabled&&content(tree).includes("重新登录 ChatGPT"),"unsupported grant became eligible for more queries");
 assert(find(tree,"progress").props.value===42,"opening unsupported grant lost a matching historical measurement");
@@ -277,7 +280,7 @@ var errors=[];hook.submit(["one"]).catch(error=>errors.push(error));
 func TestFrontendInsightsMutationsDoNotReplayAndExclusionsStayServerSide(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/accountInsights.js")
 	frontendPollingRun(t, vm, `options={...options,selectedIds:["one"]};var hook=renderHook(options);var errors=[];`)
-	frontendPollingRun(t, vm, `ok(requests[0],{...config,automatic:false});ok(requests[1],{snapshots:{},revision:1});ok(requests[2],availableRefreshStatus(1));`)
+	frontendPollingRun(t, vm, `ok(requests[0],{...config,automatic:false});ok(requests[1],{snapshots:{one:usageObservation("one")},revision:1});ok(requests[2],selectedRefreshStatus("one"));`)
 	frontendPollingRun(t, vm, `
 hook=renderHook(options);hook.submit(["one","one"]).catch(error=>errors.push(error));hook.submit(["one"]);
 var writes=requests.filter(r=>r.options.method==="POST");

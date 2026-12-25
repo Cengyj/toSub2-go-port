@@ -33,6 +33,8 @@ func TestCredentialQualityAPIRejectsAmbiguousScopesBeforeAdmission(t *testing.T)
 	for _, query := range []string{
 		"id=" + id,
 		"id=" + id + "&authorizationRevision=",
+		"id=" + id + "&authorizationRevision=stale-generation",
+		"id=" + id + "&authorizationRevision=" + strings.Repeat("A", 64),
 		"id=" + id + "&authorizationRevision=r1&authorizationRevision=r2",
 		"id=" + id + "&authorizationRevision=r1&unknown=true",
 		"id=" + id + "&authorizationRevision=%20r1",
@@ -85,8 +87,20 @@ func TestCredentialQualityAPIModelsUseSavedGeneration(t *testing.T) {
 			return &transport.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: []byte(`{"models":[{"slug":"synthetic-model","supported_reasoning_levels":[{"effort":"high"}]}]}`)}, nil
 		}), func() {}, nil
 	})
+	manual := "/api/account-quality/manual?id=" + url.QueryEscape(id) + "&authorizationRevision="
+	w := accountInsightAPIRequest(s, http.MethodGet, manual+revision, "")
+	var idle application.ManualProbeRecord
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &idle) != nil || idle.State != "idle" ||
+		idle.AuthorizationRevision != revision || idle.AccountVersion != "" || calls.Load() != 0 {
+		t.Fatal("first credential probe read lost its original grant or attempted a model request", w.Code)
+	}
+	if w := accountInsightAPIRequest(s, http.MethodGet, manual+revision+"&accountVersion=unexpected", ""); w.Code != http.StatusBadRequest {
+		t.Fatal("a credential read accepted account-only evidence", w.Code)
+	}
 	path := "/api/account-quality/models?id=" + url.QueryEscape(id) + "&authorizationRevision="
-	w := accountInsightAPIRequest(s, http.MethodGet, path+"stale-generation", "")
+	stale := item
+	stale.Generation++
+	w = accountInsightAPIRequest(s, http.MethodGet, path+inventory.QueryRevision(stale), "")
 	if w.Code != http.StatusConflict || calls.Load() != 0 {
 		t.Fatal("stale catalog intent reached the network", w.Code, calls.Load())
 	}

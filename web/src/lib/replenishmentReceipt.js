@@ -10,7 +10,7 @@ const accountStops = {
 };
 export const isAccountUploadStop = code => Object.hasOwn(accountStops,codeText(code));
 const stopReason = d => isAccountUploadStop(d?.code) ? accountStops[d.code] : "";
-const validDestination = (target,id) => typeof id === "string" && id.trim() && (target !== "sub2api" || validSub2AccountId(id));
+const validDestination = (target,id) => typeof id === "string" && id.trim() && (target === "cpa" || target === "sub2api" && validSub2AccountId(id));
 const successfulHTTP = row => row.httpStatus === undefined || row.httpStatus === 0 || row.httpStatus === 200;
 function insideRun(run,time) {
   const at = inventoryTime(time), start = inventoryTime(run.at);
@@ -31,7 +31,7 @@ export function accountUploadStop(run,a) {
 }
 
 export function originalAccountSave(run,d) {
-  return d.outcome === "saved" && (d.code === undefined || d.code === "remote_accepted") &&
+  return d.outcome === "saved" && d.code === "remote_accepted" &&
     successfulHTTP(d) && validDestination(run.target,d.remoteId) && insideRun(run,d.uploadedAt) &&
     d.confirmedAt === undefined && d.confirmedRemoteId === undefined;
 }
@@ -40,9 +40,8 @@ function laterAccountSave(run,a) {
   const d = a.delivery;
   return ["unknown","dispatching"].includes(d.outcome) && !d.uploadedAt && insideRun(run,d.confirmedAt) &&
     validDestination(run.target,d.confirmedRemoteId) && (!d.remoteId || d.remoteId === d.confirmedRemoteId) &&
-    (a.readbackCode === undefined && a.readbackAt === undefined && a.readbackRemoteId === undefined ||
-      a.readbackCode === "remote_binding_confirmed" && inventoryTime(a.readbackAt) === inventoryTime(d.confirmedAt) &&
-      a.readbackRemoteId === d.confirmedRemoteId);
+    a.readbackCode === "remote_binding_confirmed" && inventoryTime(a.readbackAt) === inventoryTime(d.confirmedAt) &&
+    a.readbackRemoteId === d.confirmedRemoteId;
 }
 
 const replenishing = run => ["execute","automatic","auto-maintain"].includes(run.action);
@@ -56,15 +55,26 @@ function matchesClaim(row,claim) {
 
 export function conflictingUploadSave(run,row,index) {
   if (!replenishing(run) || !reportsSave(row)) return false;
-  const claim = run.claims?.[index];
-  // Compact histories could retain remote_accepted when the displayed
-  // health state changed. A claim-bearing reply uses the precise wire code.
-  const compact = run.claims === undefined && row.operationId === undefined;
-  const oldQuota = compact && row.state === "quota_pending" && row.code === "remote_accepted" &&
-    successfulHTTP(row) && row.remoteId === undefined;
-  return row.outcome !== undefined && row.outcome !== "saved" || !oldQuota && !consistentSave(row,run.target) ||
-    !compact && run.target !== "cpa" && ["verified","quota_pending"].includes(row.state) ||
-    run.claims !== undefined && (!matchesClaim(row,claim) || !validDestination(run.target,row.remoteId));
+  return row.outcome !== "saved" || !consistentSave(row,run.target) || !validDestination(run.target,row.remoteId) ||
+    !Array.isArray(run.claims) || !matchesClaim(row,run.claims[index]);
+}
+
+// Advance entries mirror a subset of the deliveries. Their position in that
+// subset does not identify the original account or credential operation.
+export function conflictingAdvanceSave(run,row) {
+  if (!reportsSave(row)) return false;
+  if (row.source === "account") {
+    const a = Array.isArray(run.accountAttempts) && run.accountAttempts.find(a => a?.childId === row.operationId);
+    if (!accountDeliveryBinding(run,a) || row.id !== a.delivery.sourceId || row.accountId !== a.delivery.accountId ||
+        row.jobId !== a.jobId || row.email !== a.delivery.email || row.outcome !== a.delivery.outcome) return true;
+    return row.outcome === "saved" ? !originalAccountSave(run,a.delivery) || row.remoteId !== a.delivery.remoteId
+      : !laterAccountSave(run,a) || row.remoteId !== a.delivery.confirmedRemoteId;
+  }
+  if (row.source !== undefined && row.source !== "credentials" || !Array.isArray(run.results)) return true;
+  const i = run.results.findIndex(result => result?.operationId === row.operationId);
+  const result = run.results[i];
+  return result?.outcome !== "saved" || result.remoteId !== row.remoteId ||
+    conflictingUploadSave(run,result,i) || conflictingUploadSave(run,row,i);
 }
 
 // Only account deliveries and credential claims own uploads. Advance
@@ -74,7 +84,7 @@ function consistentReplenishment(run) {
   if (!Array.isArray(accountAttempts) || !Array.isArray(claims) || !Array.isArray(results) || claims.length !== results.length) return false;
   const owners = new Set([run.operationId]), items = new Set(), saved = new Set();
   const stage = run.replenishStage || run;
-  let sent = 0, checked = false;
+  let sent = 0, checked = false, confirmed = false;
   // A bounded read can end the round without confirming the last send.
   // It consumes one dispatch, not a save, and leaves earlier receipts intact.
   function unresolved(code,readCode,at) {
@@ -101,7 +111,9 @@ function consistentReplenishment(run) {
     if (a === accountAttempts.at(-1) && d.outcome === "unknown" && d.code === "account_upload_unknown" &&
         d.uploadedAt === undefined && d.confirmedAt === undefined && d.confirmedRemoteId === undefined &&
         a.readbackRemoteId === undefined && unresolved(d.code,a.readbackCode,a.readbackAt)) continue;
-    const id = originalAccountSave(run,d) ? d.remoteId : laterAccountSave(run,a) ? d.confirmedRemoteId : "";
+    const later = laterAccountSave(run,a);
+    if (later) confirmed = true;
+    const id = originalAccountSave(run,d) ? d.remoteId : later ? d.confirmedRemoteId : "";
     if (!id || !remember(id)) return false;
   }
   for (const [i,c] of claims.entries()) {
@@ -118,6 +130,7 @@ function consistentReplenishment(run) {
       if (check.code === "remote_binding_confirmed") {
         if (!insideRun(run,check.checkedAt) || !successfulHTTP(check) ||
             !validDestination(run.target,check.remoteId) || !remember(check.remoteId)) return false;
+        confirmed = true;
       } else if (row.code !== "upload_result_unknown" || check.remoteId !== undefined ||
           !unresolved(row.code,check.code,check.checkedAt)) return false;
       checked = true;
@@ -126,6 +139,8 @@ function consistentReplenishment(run) {
     sent++;
   }
   return (check === undefined || checked) && [run,run.replenishStage].every(stage => !stage ||
+    (stage.code !== "remote_binding_confirmed" || confirmed) &&
+    (!["saved_waiting_quota_reading","count_satisfied_pending_visibility"].includes(stage.code) || saved.size > 0) &&
     (stage.pending === undefined || Number.isSafeInteger(stage.pending) && stage.pending >= 0) &&
     (stage.accepted === undefined ? !saved.size : stage.accepted === saved.size) &&
     (stage.dispatched === undefined ? !sent : stage.dispatched === sent));
@@ -145,10 +160,12 @@ export function replenishmentEvidence(run) {
   if (!replenishing(run) || runInProgress(run) || isAccountWaitEnd(run.code)) return null;
   const attempts = Array.isArray(run.accountAttempts) ? run.accountAttempts : [];
   const blocked = attempts.find(a => a?.delivery?.code === "account_authorization_unconfirmed") || attempts.find(a => stopReason(a?.delivery));
-  const bound = attempts.some(a => a?.delivery?.outcome === "saved" || a?.delivery?.confirmedAt) ||
-    run.claims?.length && Array.isArray(run.results) && run.results.some(reportsSave);
+  const bound = [run,run.replenishStage].some(stage => stage && (stage.accepted > 0 ||
+    ["remote_binding_confirmed","saved_waiting_quota_reading","count_satisfied_pending_visibility"].includes(stage.code))) ||
+    attempts.some(a => a?.delivery?.outcome === "saved" || a?.delivery?.confirmedAt || a?.readbackCode === "remote_binding_confirmed") ||
+    run.uploadReadback?.code === "remote_binding_confirmed" || Array.isArray(run.results) && run.results.some(reportsSave);
   const conflict = run.replenishmentConflict || uncertainCleanupReceipt(run) || uncertainCleanupReceipt(run.replenishStage) ||
-    (blocked || bound ? !consistentReplenishment(run) :
-    Array.isArray(run.results) && run.results.some((row,i) => conflictingUploadSave(run,row,i)));
+    (blocked || bound) && !consistentReplenishment(run) ||
+    Array.isArray(run.advanceUploads) && run.advanceUploads.some(row => conflictingAdvanceSave(run,row));
   return conflict || blocked || bound ? {blocked,conflict} : null;
 }

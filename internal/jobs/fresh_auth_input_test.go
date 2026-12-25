@@ -3,11 +3,28 @@ package jobs
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 )
 
+func assertInactiveInputRejected(t *testing.T, m *Manager, id string, values map[string]any) {
+	t.Helper()
+	before, ok := m.Get(id)
+	if !ok {
+		t.Fatal("missing inactive account")
+	}
+	activity := m.ActivitySnapshot()
+	if applyJobTestInput(m, id, values) {
+		t.Fatal("input restarted an inactive account")
+	}
+	after, ok := m.Get(id)
+	if !ok || !reflect.DeepEqual(before, after) || m.ActivitySnapshot() != activity {
+		t.Fatal("rejected input changed the account, operation or queue")
+	}
+}
+
 func TestNewOperationDiscardsPriorOneTimeInputsAndKeepsCredentials(t *testing.T) {
-	for _, action := range []string{"retry", "queue", "requeue", "input", "auto-repair"} {
+	for _, action := range []string{"retry", "queue", "requeue", "auto-repair"} {
 		t.Run(action, func(t *testing.T) {
 			m := NewManager(context.Background(), 1, nil, nil)
 			defer m.Shutdown(context.Background())
@@ -24,10 +41,6 @@ func TestNewOperationDiscardsPriorOneTimeInputsAndKeepsCredentials(t *testing.T)
 				_, err = m.QueueOperation(job.ID, "relogin", values)
 			case "requeue":
 				_, err = m.Requeue(job.ID, "relogin")
-			case "input":
-				if !m.Input(job.ID, values) {
-					t.Fatal("explicit new input was rejected")
-				}
 			case "auto-repair":
 				_, err = m.QueueAutoRepair(job.ID, []int{1}, "synthetic-backend")
 			}
@@ -53,7 +66,7 @@ func TestNewOperationDiscardsPriorOneTimeInputsAndKeepsCredentials(t *testing.T)
 	}
 }
 
-func TestCompatibilityInputRestartsWithoutReplayingPriorCodes(t *testing.T) {
+func TestInactiveInputCannotRestartOrSeedExplicitRetry(t *testing.T) {
 	m := NewManager(context.Background(), 1, nil, nil)
 	m.SetRunner(func(ctx context.Context, job *Job, emit func(JobEvent)) error {
 		if _, ok := m.ConsumeInput(job.ID, "email_otp", "emailOtp", "code", "value"); ok {
@@ -68,24 +81,24 @@ func TestCompatibilityInputRestartsWithoutReplayingPriorCodes(t *testing.T) {
 		return nil
 	})
 	defer m.Shutdown(context.Background())
-	job, err := m.Submit(Spec{ID: "compat-input", Email: "owner@example.test", Input: map[string]any{
+	job, err := m.Submit(Spec{ID: "ended-input", Email: "owner@example.test", Input: map[string]any{
 		"password": "keep-password", "emailOtp": "old-email", "totp": "old-mfa", "code": "old-code", "value": "old-value",
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	m.Cancel(job.ID)
-	if !m.Input(job.ID, map[string]any{"mfa_otp": "new-mfa"}) {
-		t.Fatal("explicit new input was rejected")
+	assertInactiveInputRejected(t, m, job.ID, map[string]any{"email_otp": "delayed", "password": "delayed-password"})
+	if _, err = m.RetryWithValues(job.ID, map[string]any{"mfa_otp": "new-mfa"}); err != nil {
+		t.Fatal(err)
 	}
-	// A second edit before the restarted operation is dispatched still belongs
-	// to that queued operation and must not erase its explicitly supplied code.
-	if !m.Input(job.ID, map[string]any{"phone": "+12025550123"}) {
-		t.Fatal("queued operation input was rejected")
+	// A queued edit belongs to the explicit retry and must preserve its input.
+	if !applyJobTestInput(m, job.ID, map[string]any{"phone": "+12025550123"}) || m.ActivitySnapshot().Queued != 1 {
+		t.Fatal("queued operation input was rejected or duplicated the retry")
 	}
 	m.Start()
 	completed := waitForStatus(t, m, job.ID, StatusCompleted)
 	if completed.Attempts != 1 || completed.Error != "" {
-		t.Fatal("compatibility input did not complete exactly one fresh operation")
+		t.Fatal("explicit retry did not complete exactly one fresh operation")
 	}
 }

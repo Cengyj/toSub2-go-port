@@ -195,7 +195,7 @@ func TestAutomaticChildGuardRechecksAtDispatchAndSkipsWithoutLogin(t *testing.T)
 
 func useCPARepairRequest(m *Manager, request *AutomaticChildRequest) {
 	request.Ref.Purpose, request.DeferUpload, request.Backend = AutomaticPurposeRepair401, false, "cpa-backend"
-	request.Values = map[string]any{"cpaRepairAccountId": "workspace", "cpaConfig": map[string]any{"baseUrl": "https://synthetic.invalid", "adminApiKey": "synthetic-private-key"}}
+	request.Values = map[string]any{"cpaRepairAccountId": "workspace", "cpaRepairFilename": "pipeline-child@example.test.json", "cpaConfig": map[string]any{"baseUrl": "https://synthetic.invalid", "adminApiKey": "synthetic-private-key"}}
 	m.SetCPAAutoRepairPolicy(AutoRepairPolicy{Enabled: true, Backend: request.Backend})
 }
 

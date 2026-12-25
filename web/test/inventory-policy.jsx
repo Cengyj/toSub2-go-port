@@ -1,7 +1,8 @@
 // Isolated policy acceptance: synthetic transport; no remote service is contacted.
 import React from "react";
 import { createRoot } from "react-dom/client";
-import { App } from "../src/app.jsx";
+import { App } from "./inventory-components.jsx";
+import { checkTarget, monitorTransport, policyEditor, policySummary, scopeSelect, targetChoice, targetSelect } from "./monitor-fixture.js";
 import { maintenanceStage, outcome } from "../src/lib/inventoryRunPresentation.js";
 import { ConfirmationProvider } from "../src/components/ui.jsx";
 const secret="SYNTHETIC-PRIVATE-MATERIAL";
@@ -17,37 +18,16 @@ function check(value,message){if(!value)throw new Error(message);}
 const delay=()=>new Promise(resolve=>setTimeout(resolve,20));
 async function until(predicate,message){for(let i=0;i<300;i++){const value=predicate();if(value)return value;await delay();}throw new Error(message);}
 function inputValue(node,value){const proto=node instanceof HTMLSelectElement?HTMLSelectElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(proto,"value").set.call(node,value);node.dispatchEvent(new Event(node instanceof HTMLSelectElement?"change":"input",{bubbles:true}));}
-function hit(label,parent=document){const node=button(label,parent);check(node&&!node.disabled,"control unavailable: "+label);node.focus();node.click();return node;}
-const targetSelect=()=>byLabel("管理目标");
-const scopeSelect=()=>byLabel("统计数据来源");
-const policySummary=()=>one('[aria-label="已保存的补充策略"]');
-function savedCount(title) {
-  const label=[...(policySummary()?.querySelectorAll(".policy-rule dt") || [])].find(node=>node.textContent===title);
-  return label?.nextElementSibling?.querySelector("strong")?.textContent;
-}
-const policyEditor=()=>one('[aria-label="补充规则"]');
+function hit(label,parent=document){const node=button(label,parent);check(node&&!node.disabled,"control unavailable: "+label+" reads="+monitorReads+" actions="+mutations.length);node.focus();node.click();return node;}
 const previewFeedback=()=>policySummary()?.querySelector("#policy-preview-feedback");
 const inlinePreview=()=>previewFeedback()?.querySelector('[role="status"][aria-label="本次补充预览"]');
-function checkTarget(label){check(targetSelect()?.selectedOptions[0].textContent===label,"wrong target");}
-function targetChoice(label){targetSelect().focus();inputValue(targetSelect(),label.toLowerCase());}
-async function applyTarget(label, accept=true) {
-  const before=mutations.length;
-  const name="将 "+label+" 设为自动巡检目标";
-  await until(()=>button(name) && !button(name).disabled,"missing explicit confirmation for "+label);
-  hit(name);
-  await until(()=>dialog()?.textContent.includes(label) && button("保存并应用",dialog()),"target confirmation did not name "+label);
-  check(mutations.length===before,"opening the target prompt performed a write");
-  hit(accept?"保存并应用":"取消",dialog());
-  await until(()=>!dialog(),"target confirmation stayed open");
-}
 const defaultPolicy={quotaBasis:"sum",revision:1,enabled:false,countEnabled:true,quotaEnabled:true,targetCount:10,thresholdPercent:30,intervalMinutes:5,roundLimit:5,totalLimit:100,cooldownMinutes:5,refreshEnabled:false,cleanupEnabled:false,cleanupLimit:5};
 const policies={cpa:{...defaultPolicy,targetCount:1,configRevision:"cpa-old"},sub2api:{...defaultPolicy,enabled:true,targetCount:2,thresholdPercent:10,cleanupEnabled:true,configRevision:"sub2api-old"}};
 let cpaAddressGeneration=1,sub2AddressGeneration=1,sub2ObservationOverride=null,cpaObservationOverride=null,holdExecute=false,releaseExecute,receiptReads=0;
 let nextPreview, nextCleanup, loseCleanupResponse=false, losePreviewResponse=false, loseExecuteBeforeCommit=false, losePolicyResponse=false;
 let omitCPACleanupModeOnSave=false;
-let automaticTarget={target:"",revision:0}, selectionFailure="", holdSelection=false, releaseSelection;
 let holdReceipt = false, delayedReceipt;
-let selectionReads=0, failNextRead=false, damagedSelection=true, holdTargetRead=false, releaseTargetRead;
+let monitorReads = 0, monitorVersion = 2, holdMonitorSave = false, releaseMonitorSave;
 let sub2Schedule = {};
 const extendedSub2Connection={
   baseUrl:"https://sub2api.synthetic.invalid/"+"deployment".repeat(12),
@@ -59,6 +39,7 @@ function connection(target) {
   if(!sub2) return config;
   return {...config,...(sub2AddressGeneration===1?{sub2apiUpload:{groupIds:[7,8]}}:extendedSub2Connection)};
 }
+const monitor = monitorTransport({target:"sub2api",policies,connection});
 const historicalRun={target:"cpa",operationId:"earlier-policy-run",action:"observe",code:"satisfied",at:fixedTime,finishedAt:fixedTime,
   policyRevision:policies.cpa.revision,configRevision:connection("cpa").revision};
 const runs=[historicalRun],mutations=[],statusReads={cpa:0,sub2api:0};
@@ -67,54 +48,43 @@ window.fetch=async(raw,options={})=>{
  const url=new URL(raw,location.href),method=options.method||"GET";
  if(url.pathname==="/api/bootstrap")return json({token:"synthetic",features:{credentialInventory:true}});
  if(url.pathname==="/api/inventory/items")return json({items:[],total:0,counts:{},page:1,pageSize:25});
- if(!url.pathname.startsWith("/api/inventory/")){check(method==="GET","unexpected system write");return json({});}
- const path=url.pathname.slice("/api/inventory/".length);
- if(method!=="GET")mutations.push(method+" "+path);
- if(path==="automatic-target"){
-   const failure=(status,body)=>new Response(JSON.stringify(body),{status,headers:{"Content-Type":"application/json"}});
-   if(method==="GET"){
-     selectionReads++;
-     if(damagedSelection)return failure(503,{code:"automatic_target_unreadable"});
-     if(failNextRead){failNextRead=false;return failure(503,{});}
-     if(holdTargetRead){holdTargetRead=false;await new Promise(resolve=>{releaseTargetRead=resolve;});}
-     return json(automaticTarget);
-   }
+ if(url.pathname==="/api/pool-monitor"){
+   if(method==="GET") { monitorReads++; return json({...monitor.read(),version:monitorVersion}); }
+   check(method==="POST","only an explicit monitor transaction can change policy");
+   mutations.push(method+" pool-monitor");
    const body=JSON.parse(options.body);
-   check(method==="PUT" && ["cpa","sub2api"].includes(body.target),"invalid automatic target submission");
-   if(holdSelection){holdSelection=false;await new Promise(resolve=>{releaseSelection=resolve;});}
-   if(selectionFailure==="conflict"){selectionFailure="";automaticTarget={...automaticTarget,revision:automaticTarget.revision+2};}
-   if(body.target===automaticTarget.target)return json(automaticTarget);
-   if(body.revision!==automaticTarget.revision)return failure(409,{code:"revision_changed"});
-   if(selectionFailure==="maintenance"){selectionFailure="";return failure(503,{code:"MAINTENANCE_ACTIVE",outcome:"not_accepted"});}
-   automaticTarget={target:body.target,revision:body.revision+1};
-   if(selectionFailure==="lost"){selectionFailure="";failNextRead=true;throw new Error(secret);}
-   return json(automaticTarget);
+   if(holdMonitorSave){holdMonitorSave=false;await new Promise(resolve=>{releaseMonitorSave=resolve;});}
+   const response=monitor.save(body);
+   if(omitCPACleanupModeOnSave){
+     omitCPACleanupModeOnSave=false;
+     response.inventoryPolicy={...response.inventoryPolicy};
+     delete response.inventoryPolicy.cpaCleanupMode;
+   }
+   if(losePolicyResponse){losePolicyResponse=false;throw new Error(secret);}
+   return json(response);
  }
+ const history = url.pathname==="/api/pool-monitor/runs";
+ if(!history && !url.pathname.startsWith("/api/inventory/")){check(method==="GET","unexpected system write");return json({});}
+ const path=history ? "runs" : url.pathname.slice("/api/inventory/".length);
+ if(method!=="GET")mutations.push(method+" "+path);
  if(path.startsWith("targets/")){
   const [,target,action]=path.split("/"),config=connection(target);
   if(!action){
     statusReads[target]++;
     const observation=(target==="sub2api"?sub2ObservationOverride:cpaObservationOverride) ??
-      {at:fixedTime,sourceScope:policies[target].sourceScope,complete:true,observedRecords:11,countComplete:true,quotaComplete:true,normal:11,percent:110,abnormal:0,unknown:0,reason:"satisfied",records:[]};
+      {at:fixedTime,sourceScope:policies[target].sourceScope,complete:true,observedRecords:11,countComplete:true,quotaComplete:true,
+        ...target==="sub2api" ? {countBasis:"eligible_oauth_records",eligibleRecords:11,identitiesRedacted:true,quotaAvailability:"available"} : {countBasis:"verified_identities",normal:11},
+        percent:110,abnormal:0,unknown:0,reason:"satisfied",records:[]};
     return json({policy:policies[target],connection:config,observation,lastRun:runs.findLast(row=>row.target===target),
       ...(target === "sub2api" ? sub2Schedule : {})});
   }
   const body=JSON.parse(options.body);check(body.configRevision===config.revision,"old connection revision");
-  if(action==="policy"){
-    check(body.revision===policies[target].revision,"stale policy save");
-    check(body.advanceVersion===1,"policy save omitted the advance feature contract");
-    check(target==="cpa" ? ["terminal","upstream_status"].includes(body.cpaCleanupMode) : !Object.hasOwn(body,"cpaCleanupMode"),
-      "cleanup rule was missing from CPA or leaked into Sub2API");
-    policies[target]={...body,revision:body.revision+1};
-    if(omitCPACleanupModeOnSave){omitCPACleanupModeOnSave=false;delete policies[target].cpaCleanupMode;}
-    if(losePolicyResponse){losePolicyResponse=false;throw new Error(secret);}
-    return json(policies[target]);
-  }
+  check(method==="POST" && action!=="policy","retired single-policy mutation");
   check(body.policyRevision===policies[target].revision&&body.operationId,"unbound action");
   const receipt={...body,target,action,at:fixedTime,finishedAt:fixedTime,code:action==="execute"?"verification_pending":"plan_ready",planned:1,pending:action==="execute"?1:0};
   if (action==="delete-account") {
     check(target==="sub2api" && body.remoteId==="31" && body.observedAt===fixedTime, "delete did not bind the selected account and observation");
-    receipt.code="delete_confirmed"; receipt.cleaned=1; sub2ObservationOverride=null;
+    receipt.code="delete_confirmed"; receipt.cleaned=1; receipt.cleanupDispatched=1; sub2ObservationOverride=null;
     receipt.selectedAt=body.observedAt;
     receipt.cleanupResults=[{operationId:body.operationId,remoteId:body.remoteId,observedAt:body.observedAt,
       code:"delete_confirmed",outcome:"deleted"}];
@@ -125,6 +95,7 @@ window.fetch=async(raw,options={})=>{
   }
   if (action==="cleanup-preview" || action==="cleanup") {
     Object.assign(receipt,nextCleanup); nextCleanup=null;
+    if(receipt.cleanupResults) receipt.cleanupResults=receipt.cleanupResults.map(row=>({operationId:receipt.operationId,observedAt:fixedTime,...row}));
   }
   if (action==="observe") {
     receipt.code="satisfied";
@@ -145,13 +116,14 @@ window.fetch=async(raw,options={})=>{
   return json(receipt);
  }
  if(path==="runs"){
+   check(method==="GET" && history===(url.searchParams.get("pageSize")==="15"),"wrong history or receipt authority");
    const id=url.searchParams.get("operationId"), target=url.searchParams.get("target");
    const matches=runs.filter(row=>(!id||row.operationId===id)&&(!target||row.target===target));
-   if (id && holdReceipt) {
+   if (!history && id && holdReceipt) {
      holdReceipt = false;
      return new Promise(resolve => { delayedReceipt = {resolve,signal:options.signal}; });
    }
-   if (id && matches[0]?.action==="execute") {
+   if (!history && id && matches[0]?.action==="execute") {
      receiptReads++;
      if (receiptReads===1) return json({items:[{...matches[0],finishedAt:undefined,code:"started"}],total:1});
      if (receiptReads===2) return json({items:[matches[0],matches[0]],total:2});
@@ -173,7 +145,7 @@ function checkTargetToolbar(mayWrap = false) {
   const toolbar = byLabel("目标连接");
   const address = toolbar.querySelector(".policy-target-url");
   const scope = toolbar.querySelector(".policy-target-scope");
-  const controls = [toolbar.querySelector("h2"), targetSelect(), toolbar.querySelector(".policy-connection-status"),
+  const controls = [toolbar.querySelector("h2"), toolbar.querySelector(".policy-connection-status"),
     address, scope, button("服务配置", toolbar), button("读取本地状态", toolbar)];
   const bounds = toolbar.getBoundingClientRect();
   const fits = (rect, outer) => rect.left >= outer.left-1 && rect.right <= outer.right+1 &&
@@ -185,9 +157,14 @@ function checkTargetToolbar(mayWrap = false) {
     range.selectNodeContents(node);
     check([...range.getClientRects()].every(rect => fits(rect, node.getBoundingClientRect())), "service address or scope is clipped");
   }
+  for (const [index,box] of boxes.entries()) for (const next of boxes.slice(index+1)) {
+    check(box.right <= next.left+1 || next.right <= box.left+1 || box.bottom <= next.top+1 || next.bottom <= box.top+1,
+      "policy toolbar labels and controls overlap");
+  }
   if (!mayWrap && innerWidth >= 1200) {
-    const top = Math.max(...boxes.map(box => box.top)), bottom = Math.min(...boxes.map(box => box.bottom));
-    check(top < bottom && boxes.slice(1).every((box,i) => box.left >= boxes[i].right-1), "desktop policy toolbar is split into rows or overlaps");
+    const [title, status, address, scope, configure, refresh] = boxes;
+    check(title.right <= configure.left+1 && configure.right <= refresh.left+1 && title.bottom <= status.top+1 &&
+      title.bottom <= scope.top+1 && address.top >= status.bottom-1,"desktop connection details did not wrap under the actions");
   }
 }
 function checkObservationLayout() {
@@ -199,7 +176,7 @@ function checkObservationLayout() {
   const context = header.querySelector(".observation-context");
   const result = header.querySelector(".observation-result");
   const refresh = button("刷新远端观察",header);
-  check(header.contains(readings) && result && refresh, "the observed count, policy result and refresh must be in the header");
+  check(card.contains(readings) && result && refresh, "observation metrics, policy result or refresh missing");
   const textBox = node => {
     const range = document.createRange();
     range.selectNodeContents(node);
@@ -208,19 +185,22 @@ function checkObservationLayout() {
   const inside = (box, outer) => box.width > 0 && box.height > 0 && box.left >= outer.left - 1 &&
     box.right <= outer.right + 1 && box.top >= outer.top - 1 && box.bottom <= outer.bottom + 1;
   const headerBox = header.getBoundingClientRect();
-  const boxes = [textBox(heading), ...facts.map(textBox), context.getBoundingClientRect(), result.getBoundingClientRect(), refresh.getBoundingClientRect()];
-  check(facts.length > 0 && boxes.every(box => inside(box, headerBox)) &&
-    document.documentElement.scrollWidth <= innerWidth + 1, "the header clips its metrics or controls");
-  const sameLine = boxes => Math.max(...boxes.map(box => box.top)) < Math.min(...boxes.map(box => box.bottom));
-  const count = textBox(readings.querySelector(".observation-record-count dt"));
-  check(count.left >= boxes[0].right - 1 && sameLine([boxes[0],count]),
-    "the visible OAuth count did not move beside the observation title");
-  if (innerWidth >= 1200) {
-    check(sameLine(boxes) && boxes.slice(1).every((box,i) => box.left >= boxes[i].right - 1),
-      "the desktop observation header has wrapped or overlapping content");
+  const boxes = [textBox(heading), context.getBoundingClientRect(), result.getBoundingClientRect(), refresh.getBoundingClientRect()];
+  const metrics = facts.map(textBox);
+  check(metrics.length > 0 && boxes.every(box => inside(box, headerBox)) &&
+    metrics.every(box=>inside(box,readings.getBoundingClientRect())) && readings.getBoundingClientRect().top>=headerBox.bottom-1 &&
+    document.documentElement.scrollWidth <= innerWidth + 1, "observation metrics or header controls are clipped");
+  for (const set of [boxes,metrics]) for (const [index,box] of set.entries()) for (const other of set.slice(index+1)) {
+    check(box.right<=other.left+1 || other.right<=box.left+1 || box.bottom<=other.top+1 || other.bottom<=box.top+1,
+      "observation metrics or header controls overlap");
   }
 }
 async function reloadStatus(target) {
+  const refresh = () => button("读取状态") || button("读取并核实");
+  await until(()=>refresh() && !refresh().disabled,"monitor refresh remained blocked");
+  const reads = monitorReads;
+  refresh().click();
+  await until(()=>monitorReads > reads && refresh() && !refresh().disabled,"monitor refresh did not settle");
   await until(()=>button("读取本地状态") && !button("读取本地状态").disabled,"current local status did not finish reading");
   const before=statusReads[target];
   hit("读取本地状态");
@@ -228,11 +208,15 @@ async function reloadStatus(target) {
 }
 function checkRecoveredMaintenance() {
   const code = "remote_binding_confirmed";
-  const receipt = {action:"auto-maintain", target:"cpa", code, pending:1, finishedAt:fixedTime,
-    cleanupStage:{code:"delete_unknown",pending:1}, replenishStage:{code,pending:0,accepted:1},
-    uploadReadback:{code,checkedAt:fixedTime,remoteId:"synthetic.json"}};
+  const claim = {id:"b".repeat(64),operationId:"readback-claim",generation:1};
+  const earlier = {id:"a".repeat(64),operationId:"earlier-claim",generation:1};
+  const receipt = {action:"auto-maintain", target:"cpa", operationId:"maintenance-parent", code, pending:1,
+    at:fixedTime,finishedAt:fixedTime,dispatched:1,accepted:1,
+    cleanupStage:{code:"delete_unknown",pending:1}, replenishStage:{code,pending:0,accepted:1,dispatched:1},
+    claims:[claim],results:[{id:claim.id,operationId:claim.operationId,state:"upload_unknown",outcome:"unknown",code:"upload_result_unknown"}],
+    uploadReadback:{...claim,code,checkedAt:fixedTime,remoteId:"synthetic.json"}};
   for (const row of [receipt,{...receipt,pending:0},{...receipt,cleanupStage:undefined},
-    {...receipt,pending:0,cleanupStage:undefined,replenishStage:{code,pending:1}}]) {
+    {...receipt,pending:0,cleanupStage:undefined,replenishStage:{...receipt.replenishStage,pending:1}}]) {
     check(outcome(row).label === "部分完成，待核实", "one delivery cleared an unrelated pending stage");
   }
   for (const cleanupStage of [{code:"delete_rejected",httpStatus:400},
@@ -240,8 +224,9 @@ function checkRecoveredMaintenance() {
     check(outcome({...receipt,pending:0,cleanupStage}).label === "巡检完成，需关注", "readback hid cleanup failure");
   }
   for (const action of ["execute","automatic"]) {
-    const direct = {action, target:"cpa", code, finishedAt:fixedTime, pending:1, accepted:2, dispatched:2,
-      uploadReadback:receipt.uploadReadback, receiptChecks:[{state:"pending",code:"cpa_saved_waiting_listing"}]};
+    const direct = {...receipt,action,cleanupStage:undefined,replenishStage:undefined,accepted:2,dispatched:2,claims:[earlier,claim],
+      results:[{id:earlier.id,operationId:earlier.operationId,state:"accepted",outcome:"saved",code:"remote_accepted",remoteId:"earlier.json"},...receipt.results],
+      receiptChecks:[{state:"pending",code:"cpa_saved_waiting_listing"}]};
     check(outcome(direct).label === "部分完成，待核实" && outcome(direct).tone === "low",
       "one confirmed result hid another pending receipt on direct execution");
     check(outcome({...direct,pending:0,receiptChecks:[]}).label === "已核实保存",
@@ -263,68 +248,34 @@ async function run() {
   let root=mount();
   await until(()=>stock(),"inventory did not load");
   hit("策略设置");
-  await until(()=>policySummary(),"policy did not load");
-  checkTarget("CPA");
-  check(savedCount("正常凭证数量")==="1","CPA did not display its saved quantity target");
-  const cpaRule=()=>policyEditor()?.querySelector('[name="cpaCleanupMode"]');
-  const savedCPARule=()=>[...(policySummary()?.querySelectorAll("dt") || [])].find(node=>node.textContent==="CPA 清理条件")?.nextElementSibling?.textContent;
-  check(cpaRule()?.checked===false && savedCPARule()?.includes("续期永久失败"),
-    "an older CPA policy did not retain terminal-only cleanup");
-  check(targetSelect().disabled && one(".inventory-page").innerText.includes("自动巡检已暂停"),"damaged selection looked like an active scheduler choice");
-  hit("仅查看 Sub2API 策略");
-  await until(()=>savedCount("可用 OAuth 账号数")==="2" && !button("执行补充").disabled,"unreadable automatic selection blocked manual policy access");
-  damagedSelection=false;
-  automaticTarget={target:"",revision:"0"};
-  hit("重新读取自动巡检目标");
-  await until(()=>one(".inventory-page").textContent.includes("记录格式未能确认"),"malformed selection looked valid");
-  check(document.activeElement===button("重新读取自动巡检目标"),"a malformed response lost the retry focus");
-  holdTargetRead=true;
-  hit("重新读取自动巡检目标");
-  await until(()=>releaseTargetRead,"readback did not start before changing views");
-  hit("运行记录");
-  await until(()=>byLabel("记录目标"),"could not leave during a read-only retry");
-  releaseTargetRead(); releaseTargetRead=null;
-  hit("策略设置");
-  await until(()=>button("重新读取自动巡检目标") && savedCount("可用 OAuth 账号数")==="2","policy fallback did not reopen");
-  check(document.activeElement===button("策略设置"),"an abandoned readback reclaimed focus after returning");
-  hit("编辑策略");
-  const fallbackCount=()=>policyEditor()?.querySelector('input[name="targetCount"]');
-  await until(()=>fallbackCount()?.offsetWidth,"manual editor unavailable after malformed selection");
-  inputValue(fallbackCount(),"4");
-  await until(()=>button("放弃草稿"),"manual draft was not tracked");
-  automaticTarget={target:"",revision:0};
-  holdTargetRead=true;
-  hit("重新读取自动巡检目标");
-  await until(()=>releaseTargetRead,"selection retry did not start");
-  check(fallbackCount()?.value==="4" && targetSelect().disabled && button("正在读取自动巡检目标…")?.disabled,
-    "retrying an invalid automatic selection discarded the draft or allowed target changes");
-  releaseTargetRead();
-  await until(()=>targetSelect() && !targetSelect().disabled,"automatic selection did not recover");
-  check(document.activeElement===targetSelect(),"read-only repair did not restore focus to the available selector");
-  check(targetSelect().value==="sub2api" && fallbackCount()?.value==="4" && !mutations.length,
-    "recovering automatic selection moved the draft or wrote it");
-  hit("放弃草稿");
-  await until(()=>!button("放弃草稿"),"the fallback draft was not discarded");
+  const monitorText = () => one(".monitor-page")?.textContent || "";
+  const quantity = () => policyEditor()?.querySelector('[name="targetCount"]');
+  const cpaRule = () => policyEditor()?.querySelector('[name="cpaCleanupMode"]');
+  const savedRule = name => [...(policySummary()?.querySelectorAll(".policy-saved-rule dt") || [])]
+    .find(node => node.textContent === name)?.nextElementSibling?.textContent;
+  const savedCPARule = () => cpaRule() && byLabel("远端清理")?.textContent;
+  const policyReady = name => targetSelect()?.value===name && policyEditor()?.dataset.fresh==="true";
+  for (const version of [2,1]) {
+    await until(()=>monitorReads===3-version && monitorText().includes("号池策略版本不受支持") && button("读取状态") && !button("读取状态").disabled,"old monitor state was not rejected");
+    check(!policyEditor() && !button("保存并应用") && !button("执行补充") && button("执行已保存巡检").disabled && !mutations.length,
+      "rejected policy still allowed execution, editing or a write");
+    monitorVersion=version===2?1:3;
+    hit("读取状态");
+    await delay();
+  }
+  await until(()=>policyReady("sub2api"),"current v3 monitor did not recover");
   checkTarget("Sub2API");
+  check(quantity().value==="2" && !button("执行补充").disabled && !button("将 CPA 设为自动巡检目标"),
+    "manual execution incorrectly follows the disabled master switch");
   targetChoice("CPA");
-  await until(()=>button("将 CPA 设为自动巡检目标") && !targetSelect().disabled,"legacy selection did not return after repair");
-  check(!automaticTarget.target && mutations.length===0 && byLabel("管理目标").getAttribute("aria-describedby")==="policy-target-hint",
-    "opening the legacy policy selected a scheduler target");
-  await applyTarget("CPA",false);
-  check(!automaticTarget.target && !mutations.length && document.activeElement===button("将 CPA 设为自动巡检目标"),
-    "cancelling the prompt changed the target, wrote data or lost keyboard focus");
-  await applyTarget("CPA");
-  await until(()=>automaticTarget.target==="cpa" && !button("将 CPA 设为自动巡检目标"),"could not confirm the currently displayed target");
-  check(document.activeElement===targetSelect(),"confirming the displayed target removed the focused button without a fallback");
-  check(policies.cpa.enabled===false && mutations.join()==="PUT automatic-target","confirming the current target enabled or rewrote its policy");
-  check(!inlinePreview() && !byLabel("最近操作回执") && !one(".inventory-run") && !button("查看本次记录"),"an earlier target receipt appeared in policy settings");
-  checkTargetToolbar();
-  check(policySummary().textContent.includes("自动补充已关闭") && policySummary().textContent.includes("不限来源"),"saved summary missing");
-  check(!policyEditor().getClientRects().length && !button("执行补充").disabled,"manual execution incorrectly follows automatic toggle");
+  await until(()=>policyReady("cpa") && quantity()?.value==="1","CPA did not display its own quantity");
+  checkTarget("CPA");
+  check(!cpaRule().checked && savedCPARule().includes("续期永久失败") && !mutations.length,
+    "CPA terminal-only cleanup changed while browsing");
   check(document.querySelectorAll('[aria-label="OAuth 凭证统计"]').length===1 && !one(".policy-metric-strip"),"duplicated observation metrics");
   const observed=()=>byLabel("OAuth 凭证统计");
   const reading=label=>[...observed().querySelectorAll("dt")].find(node=>node.textContent===label)?.nextElementSibling?.textContent;
-  cpaObservationOverride={at:fixedTime,complete:true,observedRecords:11,countComplete:true,quotaComplete:false,normal:10,unknown:0,abnormal:1,reason:"quota_incomplete",
+  cpaObservationOverride={at:fixedTime,complete:true,countBasis:"verified_identities",observedRecords:11,countComplete:true,quotaComplete:false,normal:10,unknown:0,abnormal:1,reason:"quota_incomplete",
     records:[{remoteId:"payment.json",email:"payment@example.invalid",inScope:true,state:"query_failed",reason:"upstream_402",upstreamStatus:402,observedAt:fixedTime}]};
   await reloadStatus("cpa");
   check(reading("合计剩余额度")==="待核实" && byLabel("远端观察").querySelector('.observation-result[data-tone="attention"]'),
@@ -339,41 +290,15 @@ async function run() {
   cpaObservationOverride=null;
   const beforeTargetSwitch=mutations.length;
   targetChoice("Sub2API");
-  await until(()=>savedCount("可用 OAuth 账号数")==="2","the Sub2API view did not open");
-  check(automaticTarget.target==="cpa" && mutations.length===beforeTargetSwitch && document.activeElement===targetSelect(),
-    "browsing another target changed the scheduler or lost keyboard focus");
-  check(one(".policy-automation-state")?.textContent==="本目标自动巡检已暂停",
-    "browsing a configured but paused target implied it was running");
-  const beforePromptRead=selectionReads;
-  hit("将 Sub2API 设为自动巡检目标");
-  await until(()=>button("保存并应用",dialog()),"stale prompt did not open");
-  automaticTarget={...automaticTarget,revision:automaticTarget.revision+1};
-  window.dispatchEvent(new Event("online"));
-  await until(()=>selectionReads>beforePromptRead,"another tab's update was not read during confirmation");
-  await delay();
-  hit("保存并应用",dialog());
-  await until(()=>!dialog() && one(".inventory-page").textContent.includes("未切换自动巡检目标"),"stale confirmation was not invalidated");
-  check(automaticTarget.target==="cpa" && mutations.length===beforeTargetSwitch,"an invalidated confirmation performed a write");
-  holdSelection=true;
-  await applyTarget("Sub2API");
-  await until(()=>releaseSelection,"target selection was not submitted");
-  checkTarget("Sub2API");
-  check(savedCount("可用 OAuth 账号数")==="2" && automaticTarget.target==="cpa" && targetSelect().disabled,
-    "unconfirmed target appeared active or allowed another switch");
-  const themeControl=byLabel("外观主题");
-  themeControl.focus();
-  releaseSelection();
-  await until(()=>automaticTarget.target==="sub2api" && !targetSelect().disabled &&
-    one("#policy-target-hint").textContent.includes("当前自动巡检目标为 Sub2API"),"target did not change");
-  check(!localStorage.getItem("tosub2.inventory-target-v1"),"automatic target changed the independent manual preference");
-  check(document.activeElement===themeControl,"a delayed selection stole focus from another control");
-  check(savedCount("可用 OAuth 账号数")==="2","Sub2API showed another target's quantity");
+  await until(()=>policyReady("sub2api") && quantity().value==="2","the Sub2API view did not open");
+  check(document.activeElement===targetSelect() && monitor.state.target==="sub2api" && mutations.length===beforeTargetSwitch,
+    "browsing switched the active policy or lost keyboard focus");
   const due = new Date(Date.now() + 60000).toISOString();
-  sub2Schedule = {nextInspectionAt:due};
-  await reloadStatus("sub2api");
   const schedule = () => policySummary()?.querySelector('[aria-label="自动巡检进度"]');
-  check(schedule()?.querySelector("time")?.dateTime === due && schedule().textContent.includes("后到期"),
-    "policy did not show the due time from the scheduled receipt");
+  sub2Schedule={nextInspectionAt:due};
+  await reloadStatus("sub2api");
+  check(!schedule() && !policySummary().querySelector('time[datetime="'+due+'"]'),
+    "an inventory scheduling hint replaced the disabled master switch");
   sub2Schedule = {running:true,activeInspection:{operationId:"scheduled-phase",cleanupStage:{code:"started"}}};
   await reloadStatus("sub2api");
   check(schedule()?.textContent.includes("正在清理") && !schedule().querySelector("time"),"active phase showed a countdown");
@@ -400,126 +325,40 @@ async function run() {
     schedule()?.textContent.includes("回执待核对") && button("查看操作记录",manual) && button("查看本轮记录",schedule()),
     "a manual action replaced an interrupted inspection or looked like its recovery");
   const beforeView = mutations.length;
-  damagedSelection = true;
-  window.dispatchEvent(new Event("online"));
-  await until(()=>button("仅查看 CPA 策略") && targetSelect()?.disabled,"automatic selection failure did not allow local viewing");
-  hit("仅查看 CPA 策略");
-  await until(()=>savedCount("正常凭证数量")==="1" && button("仅查看 Sub2API 策略"),"CPA local view did not load");
-  check(!currentOperation() && !schedule(),"Sub2API progress leaked into CPA local view");
-  const interrupted = sub2Schedule;
-  sub2Schedule = {nextInspectionAt:due};
-  hit("仅查看 Sub2API 策略");
-  await until(()=>savedCount("可用 OAuth 账号数")==="2" && targetSelect()?.disabled,"Sub2API local view did not load");
-  check(!schedule(),"a local view inferred a countdown without a confirmed automatic target");
-  sub2Schedule = interrupted;
-  await reloadStatus("sub2api");
-  for (const [progress,label,id] of [[currentOperation,"查看操作记录","manual-current"],[schedule,"查看本轮记录","scheduled-phase"]]) {
-    await until(()=>currentOperation() && schedule() && targetSelect()?.disabled,"a local view lost active or interrupted progress");
-    hit(label,progress());
-    await until(()=>one(".rf-active-filter code")?.textContent===id && byLabel("记录目标")?.value==="sub2api",
-      "progress opened the wrong operation or target: "+id);
-    hit("策略设置");
-  }
-  await until(()=>button("重新读取自动巡检目标") && currentOperation() && schedule(),"local view did not recover after viewing history");
-  damagedSelection = false;
-  hit("重新读取自动巡检目标");
-  await until(()=>targetSelect()?.value==="sub2api" && !targetSelect().disabled,"automatic selection did not recover after local viewing");
-  check(mutations.length===beforeView && automaticTarget.target==="sub2api","viewing progress changed the automatic target or wrote data");
-  sub2Schedule = {running:true,activeInspection:{operationId:"policy-execute",action:"execute",code:"started"}};
-  await reloadStatus("sub2api");
-  check(currentOperation()?.textContent.includes("按策略执行") && currentOperation().textContent.includes("正在检查补充条件与库存") &&
-    !currentOperation().querySelector("time") && !schedule(),"active execution was mislabeled as an inspection or saving its final result");
-  sub2Schedule = {};
-  await reloadStatus("sub2api");
-  check(!schedule() && !currentOperation(),"a legacy target invented a due date or retained an active operation");
-  const beforeConflict=selectionReads;
-  selectionFailure="conflict"; // another tab changes away and back before this PUT
   targetChoice("CPA");
-  await applyTarget("CPA");
-  await until(()=>selectionReads>beforeConflict && one(".inventory-page").textContent.includes("已读回当前自动巡检目标 Sub2API") && !targetSelect().disabled,
-    "revision conflict did not read the server's current selection");
-  checkTarget("CPA");
-  check(document.activeElement===button("将 CPA 设为自动巡检目标"),"a conflict left focus behind while retaining the intended target");
-  selectionFailure="maintenance";
-  holdTargetRead=true; releaseTargetRead=null;
-  await applyTarget("CPA");
-  await until(()=>releaseTargetRead && !button("策略设置").disabled,"maintenance readback did not start");
-  button("策略设置").focus();
-  button("策略设置").dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowRight",bubbles:true,cancelable:true}));
-  check(document.activeElement===button("运行记录"),"the tab list was not usable during readback");
-  releaseTargetRead();
-  await until(()=>one(".inventory-page").textContent.includes("本次操作未受理") && !targetSelect().disabled,
-    "maintenance did not explain that selection was refused");
-  checkTarget("CPA");
-  check(document.activeElement===button("运行记录"),"readback replaced the user's keyboard focus");
-  selectionFailure="lost";
-  await applyTarget("CPA");
-  await until(()=>button("重新读取自动巡检目标"),"lost reply and unavailable readback did not offer a read-only retry");
-  checkTarget("CPA");
-  check(document.activeElement===button("重新读取自动巡检目标"),"unavailable readback did not focus the safe retry");
-  const beforeRetry=selectionReads;
-  failNextRead=true;
-  hit("重新读取自动巡检目标");
-  await until(()=>selectionReads>beforeRetry && button("重新读取自动巡检目标"),"the read-only retry did not settle");
-  check(document.activeElement===button("重新读取自动巡检目标"),"a failed retry stranded focus in the inactive editor");
-  hit("重新读取自动巡检目标");
-  await until(()=>savedCount("正常凭证数量")==="1" && !targetSelect().disabled && !button("将 CPA 设为自动巡检目标"),
-    "readback lost CPA's saved quantity or did not confirm the intended target");
-  check(document.activeElement===targetSelect(),"readback did not wait for the new target selector to become usable");
+  await until(()=>policyReady("cpa") && !schedule() && !currentOperation(),"other target inherited progress");
   targetChoice("Sub2API");
-  await until(()=>savedCount("可用 OAuth 账号数")==="2","switching back lost Sub2API's saved quantity");
-  await applyTarget("Sub2API");
-  await until(()=>!targetSelect().disabled && automaticTarget.target==="sub2api","target was not explicitly restored");
-  hit("编辑策略");
-  const openCount=()=>policyEditor()?.querySelector('input[name="targetCount"]');
-  await until(()=>openCount()?.offsetWidth,"policy editor did not open");
-  inputValue(openCount(),"3");
-  await until(()=>!button("保存策略").disabled,"test draft did not become editable");
-  automaticTarget={target:"cpa",revision:automaticTarget.revision+1};
-  window.dispatchEvent(new Event("online"));
-  await until(()=>one("#policy-target-hint")?.textContent.includes("当前自动巡检目标为 CPA"),"selection changed in another tab was not read");
-  check(targetSelect().value==="sub2api" && openCount().value==="3","another tab erased the open draft");
-  const beforeBrowsing=mutations.length;
+  await until(()=>policyReady("sub2api") && schedule() && currentOperation(),"browsing lost ongoing and interrupted work");
+  sub2Schedule={}; await reloadStatus("sub2api");
+  check(!schedule() && !currentOperation() && mutations.length===beforeView,"viewing progress changed an operation");
+
+  inputValue(quantity(),"3");
+  await until(()=>button("放弃草稿"),"first draft missing");
   targetChoice("CPA");
-  await until(()=>savedCount("正常凭证数量")==="1" && one("#policy-target-hint").textContent.includes("已保留 Sub2API 草稿"),
-    "browsing another tab's selection lost the saved policy or the hidden draft");
-  check(document.activeElement===targetSelect() && !dialog(),"a browse opened a dialog or lost target focus");
-  hit("编辑策略");
-  await until(()=>openCount()?.offsetWidth,"second draft editor did not open");
-  inputValue(openCount(),"8");
+  await until(()=>policyReady("cpa") && quantity().value==="1" && monitorText().includes("Sub2API 的草稿已保留"),"first draft lost on browse");
+  inputValue(quantity(),"8");
   await until(()=>button("放弃草稿"),"second draft not tracked");
-  sub2AddressGeneration++;
   targetChoice("Sub2API");
-  await until(()=>openCount()?.value==="3" && one("#policy-target-hint").textContent.includes("已保留 CPA 草稿"),
-    "the second draft overwrote the first");
-  check(button("将 Sub2API 设为自动巡检目标").disabled,"unsaved rules allowed a target change");
-  check(button("保存策略").disabled && button("已核对当前连接") && mutations.length === beforeBrowsing,
-    "returning to a draft silently adopted another connection");
-  sub2AddressGeneration--;
+  await until(()=>policyReady("sub2api") && quantity().value==="3" && monitorText().includes("CPA 的草稿已保留"),"second draft replaced first");
   hit("运行记录");await until(()=>dialog(),"leaving with two drafts did not prompt");
   hit("取消",dialog());await until(()=>!dialog(),"draft confirmation stayed open");
-  check(openCount().value==="3","canceling discarded the draft");
+  check(quantity().value==="3" && document.activeElement===button("策略设置"),"cancelling navigation lost draft or focus");
   targetChoice("CPA");
-  await until(()=>openCount()?.value==="8","cancelling navigation discarded a hidden draft");
+  await until(()=>policyReady("cpa") && quantity().value==="8","cancelling navigation discarded a hidden draft");
   hit("放弃草稿");
-  await until(()=>openCount()?.value==="1","the CPA draft was committed");
+  await until(()=>quantity()?.value==="1" && !button("放弃草稿"),"CPA discard wrote a draft");
   hit("库存");await until(()=>dialog(),"a hidden draft failed to guard navigation");
   hit("取消",dialog());
   await until(()=>!dialog() && document.activeElement===button("策略设置"),"cancelling navigation with a hidden draft lost focus");
   targetChoice("Sub2API");
-  await until(()=>openCount()?.value==="3" && savedCount("可用 OAuth 账号数")==="2","discarding the CPA draft lost the Sub2API draft");
-  check(mutations.length===beforeBrowsing,"browsing or discarding a draft wrote data");
+  await until(()=>policyReady("sub2api") && quantity().value==="3","discarding CPA lost Sub2API draft");
   hit("运行记录");await until(()=>dialog(),"leaving with the remaining draft did not prompt");
-  hit("放弃并切换",dialog());await until(()=>byLabel("记录目标"),"confirmed draft discard did not open history");
+  hit("放弃并切换",dialog());await until(()=>byLabel("记录目标"),"discard did not open history");
   hit("策略设置");
-  await until(()=>openCount()?.value==="2" && !button("放弃草稿"),"the Sub2API draft was committed or survived an explicit discard");
-  check(mutations.length===beforeBrowsing,"discarding the draft from navigation performed a write");
-  await applyTarget("Sub2API");
-  await until(()=>automaticTarget.target==="sub2api" && !targetSelect().disabled,"explicit target confirmation was lost");
+  await until(()=>policyReady("sub2api") && quantity().value==="2" && !button("放弃草稿"),"discarded draft survived navigation");
   const afterTargetSwitch=mutations.length;
-  check(mutations.slice(beforeTargetSwitch).length===6 && mutations.slice(beforeTargetSwitch).every(value=>value==="PUT automatic-target") &&
-    policies.cpa.enabled===false && policies.sub2api.enabled===true,"selection rewrote a policy or retried a write");
-  check(document.activeElement===targetSelect(),"target switch lost focus");
+  check(afterTargetSwitch===beforeTargetSwitch && monitor.state.target==="sub2api" && policies.cpa.enabled===false && policies.sub2api.enabled,
+    "browsing, editing or discarding rewrote a policy");
   check(one('[aria-label="服务配置号池"]').textContent.includes("#8"),"saved groups missing");
   checkTargetToolbar();
   checkNoConnectionRebind();
@@ -535,7 +374,7 @@ async function run() {
   formula.querySelector("summary").click();
   check(formula.open && formula.innerText.includes("23%"),"quota formula is unavailable");
   formula.querySelector("summary").click();
-  check(policySummary().textContent.includes("自动补充已开启") && !button("执行补充").disabled && mutations.length===afterTargetSwitch,
+  check(savedRule("自动补充")==="开启" && !button("执行补充").disabled && mutations.length===afterTargetSwitch,
     "stale policy connection disabled configured Sub2API or silently saved it");
   await reloadStatus("sub2api");
   checkNoConnectionRebind();
@@ -544,30 +383,34 @@ async function run() {
   root.unmount();localStorage.setItem("tosub2.inventory-target-v1","cpa");root=mount();
   await until(()=>stock(),"inventory did not remount");
   hit("策略设置");
-  await until(()=>policySummary() && targetSelect()?.value==="sub2api","saved target did not return after remount");
+  await until(()=>policyReady("sub2api"),"saved target did not return after remount");
   checkNoConnectionRebind();
-  check(policySummary().textContent.includes("自动补充已开启") && !button("执行补充").disabled && mutations.length===afterTargetSwitch,
+  check(savedRule("自动补充")==="开启" && !button("执行补充").disabled && mutations.length===afterTargetSwitch,
     "page remount required policy connection approval or triggered a write");
-  check([...policySummary().querySelectorAll("dt")].find(node=>node.textContent==="自动清理")?.nextElementSibling?.textContent==="已开启" &&
+  check(savedRule("远端清理")==="开启" &&
     policies.sub2api.cleanupEnabled===true,"saved Sub2API cleanup switch was not honored");
-  const scopedObservation={at:fixedTime,complete:true,countBasis:"visible_oauth_records",identitiesRedacted:true,observedRecords:3,
+  const scopedObservation={at:fixedTime,complete:true,countBasis:"eligible_oauth_records",eligibleRecords:3,identitiesRedacted:true,observedRecords:3,
     countComplete:true,quotaComplete:false,normal:0,percent:0,abnormal:0,unknown:3,accountStatuses:{active:3},records:[]};
   sub2ObservationOverride={...scopedObservation,quotaAvailability:"unsupported",reason:"count_satisfied_quota_unsupported"};
   await reloadStatus("sub2api");
-  check(reading("可见 OAuth 账号")==="3 条" && reading("已启用")==="3" && reading("合计剩余额度")==="接口未提供" &&
+  check(reading("可见 OAuth 账号")==="3 条" && reading("可用 OAuth 账号")==="3" && reading("已启用")==="3" && reading("合计剩余额度")==="接口未提供" &&
     !reading("可见 OAuth 数量") && !reading("远端 OAuth 记录") && observed().textContent.includes("2 条") && observed().textContent.includes("10%") &&
     byLabel("远端观察").innerText.includes("达标") && !byLabel("远端观察").querySelector('.observation-result[data-tone="attention"]'),
-    "3 enabled accounts at a target of 2 with no quota API did not get a single confirmed quantity and a separate quota state");
-  sub2ObservationOverride={...scopedObservation,observedRecords:2,unknown:2,accountStatuses:{active:2},quotaComplete:true,percent:151,reason:"satisfied"};
+    "enabled accounts at a target of 2 with no quota API did not retain a separate quota state");
+  sub2ObservationOverride={...scopedObservation,observedRecords:2,eligibleRecords:2,unknown:2,accountStatuses:{active:2},quotaComplete:true,quotaAvailability:"available",percent:151,reason:"satisfied"};
   await reloadStatus("sub2api");
   check(reading("可见 OAuth 账号")==="2 条" && reading("合计剩余额度")==="151%" && reading("已启用")==="2" &&
-    observed().querySelector(".observation-count-target")?.innerText.includes("目标 2 条") && observed().textContent.includes("10%"),
+    reading("可用 OAuth 账号")==="2" && observed().textContent.includes("数量目标 2 条") && observed().textContent.includes("10%"),
     "measured summary lost an account status, target or quota");
   checkObservationLayout();
   sub2ObservationOverride={...scopedObservation,reason:"quota_incomplete"};
   await reloadStatus("sub2api");
-  check(reading("合计剩余额度")==="接口未提供" && byLabel("远端观察").innerText.includes("达标") &&
-    !byLabel("远端观察").innerText.includes("汇总额度无法确认"),"older scoped observations were mislabeled as failed quota queries");
+  check(reading("合计剩余额度")==="待核实" && !byLabel("远端观察").innerText.includes("达标") &&
+    byLabel("远端观察").innerText.includes("额度读数不完整"),"missing quota availability was treated as unsupported");
+  sub2ObservationOverride={...scopedObservation,countBasis:"visible_oauth_records",eligibleRecords:undefined,reason:"satisfied"};
+  await reloadStatus("sub2api");
+  check(reading("策略计数")==="待核实" && !byLabel("远端观察").innerText.includes("达标"),
+    "obsolete visible count was used to satisfy the quantity target");
   const eligibleObservation={...scopedObservation,countBasis:"eligible_oauth_records",observedRecords:2,eligibleRecords:1,
     countLow:true,quotaAvailability:"unsupported",unknown:2,accountStatuses:{active:1,error:1},reason:"count_low",records:[
       {remoteId:"31",inScope:true,account:{status:"active",schedulable:true},state:"unknown"},
@@ -583,9 +426,9 @@ async function run() {
   const availableBoxes=[...observed().querySelectorAll("dt, dd")].map(node=>node.getBoundingClientRect());
   check(availableBoxes.every(box=>box.width>0 && box.height>0 && box.left>=0 && box.right<=innerWidth+1) &&
     document.documentElement.scrollWidth<=innerWidth+1,"available and visible counts overflowed the policy page");
-  sub2ObservationOverride={at:fixedTime,complete:true,countComplete:false,quotaComplete:false,observedRecords:2,normal:0,percent:0,abnormal:0,unknown:2,reason:"count_incomplete"};
+  sub2ObservationOverride={at:fixedTime,complete:true,countBasis:"eligible_oauth_records",countComplete:false,quotaComplete:false,observedRecords:2,normal:0,percent:0,abnormal:0,unknown:2,reason:"count_incomplete"};
   hit("读取本地状态");
-  await until(()=>observed()?.textContent.includes("待核实"),"incomplete metrics reported zero");
+  await until(()=>reading("可见 OAuth 账号")==="2 条" && observed()?.textContent.includes("待核实"),"incomplete metrics reported zero");
   check([...observed().querySelectorAll(".observation-condition-value")].every(node=>node.textContent==="待核实"),"unverified metrics displayed as measured");
   sub2ObservationOverride={...sub2ObservationOverride,records:[
     {remoteId:"31",inScope:true,account:{name:"测试账号"},state:"unknown"},
@@ -608,15 +451,21 @@ async function run() {
     one(".policy-pending-id code")?.textContent===runs.at(-1).operationId,"unverified response claimed a deletion");
   const undatedReceipt = runs.at(-1);
   delete undatedReceipt.finishedAt;
+  await until(()=>button("核对本地回执",removal) && !button("核对本地回执",removal).disabled,"deletion review remained blocked");
   hit("核对本地回执",removal);
-  await until(()=>button("结束核对",removal) && removal.textContent.includes("旧回执缺少完成时间"),"undated legacy deletion locked the target");
+  await delay();
+  await until(()=>!button("结束核对",removal) && removal.textContent.includes("勿重复删除") && !button("核对本地回执",removal).disabled,"undated confirmation released the deletion");
   check(!removal.textContent.includes("已删除") && removal.textContent.includes("勿重复删除"),"undated receipt settled automatically");
   undatedReceipt.finishedAt="2026-02-30T00:00:00Z";
+  await until(()=>button("核对本地回执",removal) && !button("核对本地回执",removal).disabled,"deletion review remained blocked");
   hit("核对本地回执",removal);
+  await delay();
   await until(()=>!button("核对本地回执",removal).disabled && removal.textContent.includes("未能核实操作完成状态"),"invalid completion lost during readback");
   check(!button("结束核对",removal),"old permission survived contradictory evidence");
   undatedReceipt.finishedAt=fixedTime;
+  await until(()=>button("核对本地回执",removal) && !button("核对本地回执",removal).disabled,"deletion review remained blocked");
   hit("核对本地回执",removal);
+  await delay();
   await until(()=>removal.textContent.includes("所选远端账号已删除"),"remote deletion outcome missing");
   check(removal.querySelector('[aria-label="逐条清理结果"]')?.textContent.includes("已删除") &&
     !one(".policy-pending-id"),"confirmed receipt lost its account result");
@@ -625,8 +474,6 @@ async function run() {
   sub2ObservationOverride=null; await reloadStatus("sub2api");
   await until(()=>observed()?.textContent.includes("110%"),"sum over 100% not displayed");
   const beforeDraft=mutations.length;
-  hit("编辑策略");
-  const quantity=()=>document.querySelector('input[name="targetCount"]');
   await until(()=>quantity()?.offsetWidth>0,"editor did not open");
   check(quantity().getAttribute("aria-label")==="目标可用 OAuth 账号数" && policyEditor().querySelector('[name="cleanupEnabled"]')?.checked &&
     policyEditor().textContent.includes("HTTP 401、402、403 或 429") && !policyEditor().textContent.includes("含停用记录"),
@@ -634,18 +481,19 @@ async function run() {
   const advanceInput = name => policyEditor().querySelector('[name="' + name + '"]');
   check(!advanceInput("advanceEnabled").checked && advanceInput("lifetimeMinutes").value === "" &&
     advanceInput("leadMinutes").value === "" && advanceInput("advancePercent").value === "50" &&
-    advanceInput("lifetimeMinutes").disabled, "old policy acquired an enabled prediction or invented a lifetime");
+    advanceInput("lifetimeMinutes").disabled, "disabled rule acquired an enabled prediction or invented a lifetime");
   inputValue(scopeSelect(),"project"); inputValue(quantity(),"15");
-  await until(()=>!button("保存策略").disabled,"draft not editable");
-  hit("收起编辑"); await until(()=>button("编辑策略"),"editor did not collapse");
-  check(policySummary().textContent.includes("有未保存的修改") && policySummary().textContent.includes("不限来源") && !policySummary().textContent.includes("仅当前项目上传"),"collapsed draft relabeled saved summary");
+  await until(()=>!button("保存并应用").disabled,"draft not editable");
+  check(policyEditor().textContent.includes("有未保存的修改") && one(".inventory-observation-header").textContent.includes("不限来源") &&
+    !one(".inventory-observation-header").textContent.includes("仅当前项目上传"),"draft relabeled saved scope");
   check(button("执行补充").disabled && mutations.length===beforeDraft,"editing triggered remote work");
-  hit("库存"); await until(()=>dialog(),"leaving the policy view did not guard the collapsed draft"); hit("取消",dialog());
+  hit("库存"); await until(()=>dialog(),"leaving the policy view did not guard the active draft"); hit("取消",dialog());
   await until(()=>!dialog(),"draft guard did not close"); checkTarget("Sub2API");
-  hit("编辑策略"); await until(()=>quantity()?.value==="15","draft was lost");
-  policies.sub2api.revision++; policies.sub2api.targetCount=12;
-  hit("读取本地状态"); await until(()=>policyEditor().textContent.includes("草稿已保留"),"conflict missing");
-  check(quantity().value==="15" && button("保存策略").disabled,"conflicting draft could save");
+  await until(()=>quantity()?.value==="15","draft was lost");
+  policies.sub2api.revision++; policies.sub2api.targetCount=12; monitor.state.revision++;
+  await until(()=>button("读取状态") && !button("读取状态").disabled,"conflict read unavailable");
+  hit("读取状态"); await until(()=>monitorText().includes("草稿已保留"),"conflict missing");
+  check(quantity().value==="15" && button("保存并应用").disabled,"conflicting draft could save");
   hit("放弃草稿"); await until(()=>quantity().value==="12","discard did not load latest");
   const cooldown = byLabel("两轮补充间隔");
   const limits = cooldown.closest("details");
@@ -654,12 +502,12 @@ async function run() {
   check(limits.open && cooldown.offsetWidth > 0, "schedule limit cannot be edited");
   const reviewToggle = byLabel("上传前复核"), reviewCount = byLabel("额外复核次数"), reviewInterval = byLabel("复核间隔");
   check(reviewToggle && !reviewToggle.checked && reviewCount?.value === "1" && reviewInterval?.value === "10" && reviewCount.disabled,
-    "older policy did not retain the disabled default review");
+    "disabled review did not retain its settings");
   reviewToggle.click();
   inputValue(reviewCount, "10"); inputValue(reviewInterval, "60");
-  await until(()=>button("保存策略").disabled && policyEditor().textContent.includes("300 秒"),"review wait budget was not enforced");
+  await until(()=>button("保存并应用").disabled && policyEditor().textContent.includes("300 秒"),"review wait budget was not enforced");
   inputValue(reviewCount, "2"); inputValue(reviewInterval, "10");
-  await until(()=>!button("保存策略").disabled,"valid per-upload review was rejected");
+  await until(()=>!button("保存并应用").disabled,"valid per-upload review was rejected");
   inputValue(scopeSelect(),"project"); inputValue(cooldown,"0"); inputValue(quantity(),"14");
   const beforeConnectionRead=mutations.length;
   sub2AddressGeneration++;
@@ -668,25 +516,34 @@ async function run() {
   check(byLabel("服务配置号池").textContent.includes("#10019"),"long group list is incomplete");
   checkTargetToolbar(true);
   checkNoConnectionRebind();
-  check(quantity().value==="14" && button("保存策略").disabled && policyEditor().textContent.includes("草稿已保留") && mutations.length===beforeConnectionRead,
+  check(quantity().value==="14" && button("保存并应用").disabled && policyEditor().textContent.includes("草稿已保留") && mutations.length===beforeConnectionRead,
     "service configuration change lost the draft or silently rebound it");
   hit("已核对当前连接");
-  await until(()=>!button("保存策略").disabled && !button("已核对当前连接"),"connection review did not keep the draft editable");
+  await until(()=>!button("保存并应用").disabled && !button("已核对当前连接"),"connection review did not keep the draft editable");
   check(mutations.length===beforeConnectionRead && quantity().value==="14","connection review submitted or changed the draft");
-  hit("保存策略"); await until(()=>policyEditor().textContent.includes("策略已保存并读回确认"),"save readback missing");
+  const writesBeforeSave=mutations.length;
+  holdMonitorSave=true;
+  hit("保存并应用");
+  await until(()=>releaseMonitorSave && targetSelect().disabled && button("正在保存并应用…")?.disabled,"in-flight save allowed another transaction");
+  const themeControl=byLabel("外观主题");
+  themeControl.focus();
+  releaseMonitorSave();
+  await until(()=>monitorText().includes("策略已保存并读回确认") && !button("执行补充").disabled,"save readback missing");
+  check(document.activeElement===themeControl && mutations.slice(writesBeforeSave).join()==="POST pool-monitor",
+    "delayed atomic save stole focus or repeated a mutation");
   check(policies.sub2api.preUploadReview?.enabled && policies.sub2api.preUploadReview.count === 2 &&
-    policies.sub2api.preUploadReview.intervalSeconds === 10 && !policies.cpa.preUploadReview &&
-    policySummary().textContent.includes("每条额外复核 2 次，每次间隔 10 秒"),"review settings were not saved per target");
+    policies.sub2api.preUploadReview.intervalSeconds === 10 && !policies.cpa.preUploadReview.enabled &&
+    reviewToggle.checked && reviewCount.value==="2" && reviewInterval.value==="10","review settings were not saved per target");
   check(policies.sub2api.cooldownMinutes===0 && policies.sub2api.sourceScope==="project" && policies.sub2api.targetCount===14 &&
-    policies.sub2api.configRevision===connection("sub2api").revision && policies.sub2api.cleanupEnabled===true && policySummary().textContent.includes("无冷却"),"saved rules did not use the current service configuration or preserve cleanup selection");
+    policies.sub2api.configRevision===connection("sub2api").revision && policies.sub2api.cleanupEnabled===true && cooldown.value==="0","saved rules did not use the current service configuration or preserve cleanup selection");
   check(policies.sub2api.advanceEnabled === false && policies.sub2api.lifetimeMinutes === 0 &&
     policies.sub2api.leadMinutes === 0 && policies.sub2api.advancePercent === 50,
-    "saving an older policy was blocked by unset lifetime or lost the default percentage");
+    "saving the policy was blocked by unset lifetime or lost the default percentage");
 
   // This condition stands on its own, keeps a shared floored limit, and recovers
   // a committed save without resubmitting when its acknowledgement is lost.
   advanceInput("advanceEnabled").click();
-  await until(() => !advanceInput("lifetimeMinutes").disabled && button("保存策略").disabled,
+  await until(() => !advanceInput("lifetimeMinutes").disabled && button("保存并应用").disabled,
     "enabling advance accepted an unspecified lifetime");
   check(advanceInput("lifetimeMinutes").validity.valueMissing && advanceInput("leadMinutes").validity.valueMissing,
     "the custom time inputs are not required when enabled");
@@ -695,11 +552,11 @@ async function run() {
   inputValue(advanceInput("lifetimeMinutes"), "120");
   inputValue(advanceInput("leadMinutes"), "120");
   await until(() => policyEditor().textContent.includes("小于预计存活时长"), "invalid lead time has no explanation");
-  check(button("保存策略").disabled, "lead time equal to lifetime was accepted");
+  check(button("保存并应用").disabled, "lead time equal to lifetime was accepted");
   inputValue(advanceInput("leadMinutes"), "20");
   inputValue(quantity(), "2");
   advanceInput("countEnabled").click(); advanceInput("quotaEnabled").click();
-  await until(() => !button("保存策略").disabled && one(".inventory-rule-advance-limit strong")?.textContent === "1",
+  await until(() => !button("保存并应用").disabled && one(".inventory-rule-advance-limit strong")?.textContent === "1",
     "advance-only condition or the 2 × 50% shared limit is wrong");
   inputValue(quantity(), "1");
   await until(() => one(".inventory-rule-advance-limit").textContent.includes("当前设置不会提前上传") &&
@@ -707,27 +564,29 @@ async function run() {
   inputValue(quantity(), "2");
   const beforeAdvanceSave = mutations.length;
   losePolicyResponse = true;
-  hit("保存策略");
+  hit("保存并应用");
+  await until(()=>button("读取并核实") && button("执行补充").disabled && button("保存并应用").disabled,
+    "a lost policy response did not require explicit verification");
+  hit("读取并核实");
   await until(() => policies.sub2api.advanceEnabled && !button("执行补充").disabled &&
-    policyEditor().textContent.includes("策略已保存并读回确认"), "committed advance settings were not recovered");
-  check(mutations.slice(beforeAdvanceSave).join() === "PUT targets/sub2api/policy" &&
+    monitorText().includes("策略已保存并读回确认"), "committed advance settings were not recovered");
+  check(mutations.slice(beforeAdvanceSave).join() === "POST pool-monitor" &&
     policies.sub2api.lifetimeMinutes === 120 && policies.sub2api.leadMinutes === 20 &&
     policies.sub2api.advancePercent === 50 && policies.sub2api.countEnabled === false && policies.sub2api.quotaEnabled === false &&
-    savedCount("按上传时间提前补充") === "1", "advance save was replayed or did not preserve the requested fields");
+    one(".inventory-rule-advance-limit strong")?.textContent === "1", "advance save was replayed or did not preserve the requested fields");
   root.unmount(); root = mount();
   await until(() => stock(), "inventory did not remount after advance policy save");
   hit("策略设置");
-  await until(() => savedCount("按上传时间提前补充") === "1", "saved advance summary did not survive remount");
-  check(policySummary().textContent.includes("预计存活 120 分钟") && policySummary().textContent.includes("提前 20 分钟") &&
+  await until(() => one(".inventory-rule-advance-limit strong")?.textContent === "1", "saved advance summary did not survive remount");
+  check(advanceInput("lifetimeMinutes").value==="120" && advanceInput("leadMinutes").value==="20" &&
     !byLabel("远端观察").textContent.includes("补充条件均已关闭") && document.documentElement.scrollWidth <= innerWidth + 1,
     "advance-only policy appeared disabled or the saved policy overflowed");
-  hit("编辑策略");
   await until(() => advanceInput("advanceEnabled")?.checked && advanceInput("lifetimeMinutes").value === "120",
     "advance draft did not load the saved policy");
   advanceInput("advanceEnabled").click(); advanceInput("countEnabled").click(); advanceInput("quotaEnabled").click();
   inputValue(quantity(), "14");
-  await until(() => !button("保存策略").disabled, "advance could not be disabled");
-  hit("保存策略");
+  await until(() => !button("保存并应用").disabled, "advance could not be disabled");
+  hit("保存并应用");
   await until(() => policies.sub2api.advanceEnabled === false && !button("执行补充").disabled,
     "disabling advance did not settle");
   check(policies.sub2api.lifetimeMinutes === 120 && policies.sub2api.leadMinutes === 20 &&
@@ -735,21 +594,21 @@ async function run() {
   const cleanupSwitch=policyEditor().querySelector('[name="cleanupEnabled"]');
   cleanupSwitch.closest("details").querySelector("summary").click();
   cleanupSwitch.click();
-  await until(()=>!button("保存策略").disabled,"cleanup switch could not be edited");
-  hit("保存策略"); await until(()=>policies.sub2api.cleanupEnabled===false && policyEditor().textContent.includes("策略已保存并读回确认"),"cleanup disable was not saved");
+  await until(()=>!button("保存并应用").disabled,"cleanup switch could not be edited");
+  hit("保存并应用"); await until(()=>policies.sub2api.cleanupEnabled===false && monitorText().includes("策略已保存并读回确认"),"cleanup disable was not saved");
   check(button("执行清理").disabled,"disabled cleanup still allowed an execution");
   cleanupSwitch.click();
-  await until(()=>!button("保存策略").disabled,"cleanup enable draft unavailable");
-  hit("保存策略"); await until(()=>policies.sub2api.cleanupEnabled===true && !button("执行清理").disabled,"cleanup enable was not saved");
-  hit("收起编辑");
+  await until(()=>!button("保存并应用").disabled,"cleanup enable draft unavailable");
+  hit("保存并应用"); await until(()=>policies.sub2api.cleanupEnabled===true && !button("执行清理").disabled,"cleanup enable was not saved");
   const automaticCleanup=byLabel("远端清理");
   if (!automaticCleanup.open) automaticCleanup.querySelector("summary").click();
   const cleanupRows=[401,402,403,429].map((upstreamStatus,index)=>({remoteId:String(51+index),upstreamStatus,outcome:"planned",code:"cleanup_plan_ready"}));
   const cleanupEmail="cleanup-"+"x".repeat(180)+"@example.invalid";
   Object.assign(cleanupRows[0],{email:cleanupEmail,accountName:"editable display name"});
   cleanupRows[1].accountName="named-cleanup-account";
-  const cleanupObservation={records:[{remoteId:"53",email:"historical-cleanup@example.invalid",account:{name:"older display name"}}]};
-  const cleanupIdentities=[cleanupEmail,"named-cleanup-account","historical-cleanup@example.invalid","远端账号 #54"];
+  cleanupRows[2].email="third-cleanup@example.invalid";
+  const cleanupObservation={records:[{remoteId:"54",email:"unbound@example.invalid",account:{name:"unbound name"}}]};
+  const cleanupIdentities=[cleanupEmail,"named-cleanup-account",cleanupRows[2].email,"远端账号 #54"];
   function checkCleanupIdentities(container) {
     cleanupRows.forEach((row,index)=>{
       const item=container.querySelector('[data-remote-id="'+row.remoteId+'"]');
@@ -817,11 +676,12 @@ async function run() {
     const feedback = previewFeedback();
     check(document.activeElement === feedback && one("#inventory-tab-policies").getAttribute("aria-selected") === "true",
       "preview did not move focus to its result in policy settings");
-    check(policySummary().querySelector(".policy-saved-heading").getBoundingClientRect().bottom <= feedback.getBoundingClientRect().top + 1 &&
-      feedback.getBoundingClientRect().bottom <= policySummary().querySelector(".policy-saved-grid").getBoundingClientRect().top + 1,
-      "preview did not appear between the saved policy heading and rules");
-    check(!button("预览补充计划",byLabel("手动操作")) && !byLabel("手动操作").querySelector('[aria-label="本次补充预览"]'),
-      "manual operations duplicated the preview controls or result");
+    const manual=byLabel("手动操作");
+    check(manual.contains(feedback) && manual.contains(result) &&
+      button("预览补充计划",manual).getBoundingClientRect().bottom <= feedback.getBoundingClientRect().top + 1,
+      "preview did not appear beneath its action");
+    check([...policySummary().querySelectorAll("button")].filter(control=>control.textContent.trim()==="预览补充计划").length===1 &&
+      policySummary().querySelectorAll('[aria-label="本次补充预览"]').length===1,"duplicate preview control or result");
     return result;
   }
   let result = await previewResult({code:"inventory_limited", planned:2, trigger:"count_low"}, /2\s*条/);
@@ -852,7 +712,7 @@ async function run() {
   check(!/0\s*条/.test(result.innerText),"failed observation displayed a calculated zero");
   result = await previewResult({code:"plan_ready", planned:undefined, trigger:"count_low"}, /\S/);
   check(!/\d+\s*条/.test(result.innerText) && !result.innerText.includes("管理密钥"),"missing preview quantity was invented or the previous failure persisted");
-  policies.sub2api.revision++;
+  policies.sub2api.revision++; monitor.state.revision++;
   await reloadStatus("sub2api");
   await until(()=>!inlinePreview(),"old preview survived a saved policy revision change");
   nextPreview = {code:"plan_ready", planned:3, trigger:"count_low"};
@@ -870,7 +730,7 @@ async function run() {
   check(!mutations.some(path=>path.endsWith("/execute")),"preview dispatched");
   holdExecute=true; hit("执行补充"); await until(()=>releaseExecute,"execute did not begin");
   check(!inlinePreview(),"starting execution retained the preview of an earlier operation");
-  check(!targetSelect().disabled && !button("编辑策略").disabled && button("取消本轮执行"),
+  check(!targetSelect().disabled && !quantity().matches(":disabled") && button("取消本轮执行"),
     "policy execution prevented cancellation, target switching, or draft editing");
   hit("取消本轮执行");
   await until(()=>button("核对本地回执"),"lost response not isolated");
@@ -947,14 +807,14 @@ async function run() {
   check(one(".rf-active-filter code").textContent===observedRunId && observerId!==observedRunId &&
     mutations.slice(beforeObserver).join()==="POST targets/sub2api/observe","observation replaced the execution's original receipt ID");
   hit("策略设置"); await until(()=>policySummary() && targetSelect().value==="sub2api","return to policy failed after checking original history");
-  targetChoice("CPA"); await until(()=>policySummary()?.textContent.includes("不限来源"),"target scope leaked");
+  targetChoice("CPA"); await until(()=>policyReady("cpa") && scopeSelect()?.value==="all","target scope leaked");
   check(!one(".policy-pending-id") && !button("执行补充").disabled,"missing Sub2API receipt blocked CPA");
   const beforeOtherReceipt=mutations.length;
   hit("查看 Sub2API 待核实回执");
   await until(()=>one(".rf-active-filter code")?.textContent===observedRunId,"other target's pending receipt did not open");
   hit("策略设置");
-  await until(()=>savedCount("正常凭证数量")==="1","reading the other receipt switched the automatic target");
-  check(automaticTarget.target==="sub2api" && mutations.length===beforeOtherReceipt,"reading another target's evidence changed the selection");
+  await until(()=>policyReady("cpa") && quantity()?.value==="1","reading the other receipt switched the automatic target");
+  check(monitor.state.target==="sub2api" && mutations.length===beforeOtherReceipt,"reading another target's evidence changed the selection");
   targetChoice("Sub2API"); await until(()=>one(".policy-pending-id code")?.textContent===observedRunId,"target switch lost the original missing execution");
   root.unmount(); root=mount();
   await until(()=>stock(),"stock did not remount after observation");
@@ -963,7 +823,7 @@ async function run() {
   const storedRun = JSON.parse(sessionStorage.getItem(pendingKey));
   check(storedRun?.id===observedRunId && storedRun.canEnd===true,"missing receipt was not persisted");
   for (const [fields,canEnd] of [[{canEnd:false,missing:true},false],[{canEnd:"true"},false],
-      [{canEnd:undefined,interrupted:true},true],[{canEnd:undefined,missing:true},true]]) {
+      [{canEnd:undefined,interrupted:true},false],[{canEnd:undefined,missing:true},false],[{canEnd:true},true]]) {
     root.unmount();
     sessionStorage.setItem(pendingKey,JSON.stringify({...storedRun,...fields}));
     root=mount();
@@ -989,33 +849,32 @@ async function run() {
   sessionStorage.removeItem(pendingKey);
   check(mutations.slice(beforeObserver).join()==="POST targets/sub2api/observe",
     "checking or ending the original operation caused an extra write");
-  targetChoice("CPA"); await until(()=>policySummary()?.textContent.includes("不限来源"),"CPA policy did not reopen");
+  targetChoice("CPA"); await until(()=>policyReady("cpa") && scopeSelect()?.value==="all","CPA policy did not reopen");
   const beforeCPARead=mutations.length;
   cpaAddressGeneration=2; await reloadStatus("cpa");
   checkNoConnectionRebind();
   check(!button("执行补充").disabled && !button("刷新远端观察").disabled && mutations.length===beforeCPARead,
     "configured CPA required a second connection save");
-  hit("编辑策略"); await until(()=>scopeSelect()?.offsetWidth>0,"editor unavailable");
+  await until(()=>scopeSelect()?.offsetWidth>0,"editor unavailable");
   const cleanupMaster=()=>policyEditor().querySelector('[name="cleanupEnabled"]');
   cpaRule().closest("details").querySelector("summary").click();
   check(!cleanupMaster().checked && !cpaRule().checked && !cpaRule().disabled,"CPA cleanup mode depended on the master switch");
   inputValue(quantity(),"9"); cpaRule().click();
-  await until(()=>!button("保存策略").disabled,"rules save unavailable");
-  // An older server may accept the document while omitting the new selection.
+  await until(()=>!button("保存并应用").disabled,"rules save unavailable");
+  // Even a successful POST must include the selected cleanup mode in its
+  // receipt. A following, complete GET may confirm the committed write.
+  const beforeCPASave=mutations.length;
   omitCPACleanupModeOnSave=true;
-  hit("保存策略");
-  const adopt=await until(()=>button("采用当前保存版本 "+policies.cpa.revision),"missing cleanup mode was falsely accepted as a readback");
-  check(!policyEditor().textContent.includes("策略已保存并读回确认") && !policies.cpa.cpaCleanupMode,
-    "a missing CPA mode confirmed upstream-status cleanup");
-  check(!policyEditor().textContent.includes("正在读回") && policyEditor().textContent.includes("当前保存版本与提交内容不符"),
-    "mismatched policy readback still claimed progress");
-  adopt.click();
-  await until(()=>!cpaRule().checked && !cpaRule().disabled,"could not adopt the terminal-only server policy");
-  cpaRule().click();
-  await until(()=>!button("保存策略").disabled,"CPA cleanup switch did not enable a save");
-  hit("保存策略");
-  await until(()=>policyEditor().textContent.includes("策略已保存并读回确认") && policies.cpa.cpaCleanupMode==="upstream_status" &&
-    savedCPARule()?.includes("401、402、403、429"),"CPA upstream-status rule was not saved and read back");
+  hit("保存并应用");
+  await until(()=>button("读取并核实") && button("执行补充").disabled && button("保存并应用").disabled,
+    "missing cleanup mode was accepted as a readback");
+  check(!monitorText().includes("策略已保存并读回确认") && cpaRule().checked && quantity().value==="9",
+    "a missing CPA mode confirmed or discarded the submitted draft");
+  hit("读取并核实");
+  await until(()=>monitorText().includes("策略已保存并读回确认") && policies.cpa.cpaCleanupMode==="upstream_status" &&
+    savedCPARule()?.includes("401、402、403 或 429"),"CPA upstream-status rule not verified");
+  check(mutations.slice(beforeCPASave).join()==="POST pool-monitor" && monitor.state.target==="cpa",
+    "verification replayed the CPA policy or failed to select the target");
   const cpaCleanup=byLabel("远端清理");
   cpaCleanup.querySelector("summary").click();
   check(cpaCleanup.open && button("执行清理",cpaCleanup).disabled && !button("预览清理",cpaCleanup).disabled &&
@@ -1033,16 +892,15 @@ async function run() {
   root.unmount(); root=mount();
   await until(()=>stock(),"inventory did not remount for the CPA policy read");
   hit("策略设置");
-  await until(()=>targetSelect()?.value==="sub2api" && !targetSelect().disabled,"browsing CPA silently saved a new target");
-  targetChoice("CPA");
-  await until(()=>savedCPARule()?.includes("401、402、403、429") && statusReads.cpa>priorCPAReads,"remount lost the saved CPA cleanup rule");
-  hit("编辑策略"); await until(()=>scopeSelect()?.offsetWidth>0,"CPA editor did not reopen");
+  await until(()=>policyReady("cpa") && savedCPARule()?.includes("401、402、403 或 429") && statusReads.cpa>priorCPAReads,
+    "remount lost the saved CPA target or cleanup rule");
+  await until(()=>scopeSelect()?.offsetWidth>0,"CPA editor did not reopen");
   cpaRule().closest("details").querySelector("summary").click();
   check(cpaRule().checked && !cleanupMaster().checked && button("执行清理").disabled && mutations.length===beforeCPARemount,
     "reading CPA cleanup settings changed the master switch or wrote remotely");
-  cleanupMaster().click(); await until(()=>!button("保存策略").disabled,"CPA cleanup master switch did not enable a save");
-  hit("保存策略");
-  await until(()=>policyEditor().textContent.includes("策略已保存并读回确认") && !button("执行清理").disabled,
+  cleanupMaster().click(); await until(()=>!button("保存并应用").disabled,"CPA cleanup master switch did not enable a save");
+  hit("保存并应用");
+  await until(()=>monitorText().includes("策略已保存并读回确认") && !button("执行清理").disabled,
     "saved CPA master switch did not enable execution");
   await previewResult({code:"plan_ready", planned:4, trigger:"count_low"}, /4\s*条/);
   const savedCPA={...policies.cpa}, beforeChangedCPARead=mutations.length;
@@ -1052,13 +910,12 @@ async function run() {
   check(!button("执行补充").disabled && !button("刷新远端观察").disabled && mutations.length===beforeChangedCPARead &&
     policies.cpa.revision===savedCPA.revision && policies.cpa.configRevision===savedCPA.configRevision,
     "new service configuration required rebinding or silently changed the saved rule");
-  hit("收起编辑"); await until(()=>button("编辑策略"),"final collapse pending");
   await previewResult({code:"plan_ready", planned:1, trigger:"count_low"}, /1\s*条/);
   await until(()=>runs.at(-1)?.target==="cpa" && runs.at(-1)?.configRevision===connection("cpa").revision && !button("预览补充计划").disabled,
     "explicit preview did not use the current service connection");
   check(mutations.slice(beforeChangedCPARead).join()==="POST targets/cpa/preview","connection refresh performed unexpected writes");
   check(document.documentElement.scrollWidth<=innerWidth+1,"policy page overflows viewport");
-  hit("编辑策略"); await until(()=>scopeSelect()?.offsetWidth>0,"final editor not visible");
+  await until(()=>scopeSelect()?.offsetWidth>0,"final editor not visible");
   check(document.documentElement.scrollWidth<=innerWidth+1,"policy editor overflows viewport");
   check(!document.body.textContent.includes(secret),"private diagnostics disclosed");
   const latest=runs.at(-1), beforeHistory=mutations.length;
@@ -1076,7 +933,7 @@ async function run() {
   inputValue(byLabel("记录目标"),"sub2api");
   inputValue(byLabel("按操作编号查找"),eligibleRun.operationId); hit("查找记录");
   const eligibleRow=await until(()=>one('.rf-item[data-operation-id="'+eligibleRun.operationId+'"]'),"new availability receipt did not load");
-  eligibleRow.querySelector(".rf-row").click();
+  if (eligibleRow.querySelector(".rf-row").getAttribute("aria-expanded")!=="true") eligibleRow.querySelector(".rf-row").click();
   const eligibleDetail=await until(()=>eligibleRow.querySelector(".rf-body"),"availability receipt did not open");
   const metricCells=kind=>[...eligibleDetail.querySelectorAll('[data-metric="'+kind+'"] td')];
   check(eligibleRow.querySelector(".rf-metrics").textContent.includes("可用 OAuth 账号2 条") &&
@@ -1089,14 +946,14 @@ async function run() {
   runs.push({...eligibleRun,operationId:"unsupported-cleanup-run",action:"cleanup-preview",code:"cleanup_unsupported",planned:0});
   inputValue(byLabel("按操作编号查找"),"unsupported-cleanup-run"); hit("查找记录");
   const unsupportedRow=await until(()=>one('.rf-item[data-operation-id="unsupported-cleanup-run"]'),"unsupported cleanup receipt did not load");
-  unsupportedRow.querySelector(".rf-row").click();
+  if (unsupportedRow.querySelector(".rf-row").getAttribute("aria-expanded")!=="true") unsupportedRow.querySelector(".rf-row").click();
   await until(()=>unsupportedRow.querySelector(".rf-body"),"unsupported cleanup receipt did not open");
   check(unsupportedRow.textContent.includes("自动清理不支持") && unsupportedRow.textContent.includes("手动删除所选账号") &&
     !unsupportedRow.textContent.includes("预计清理 0 条"),"unsupported cleanup was presented as a successful zero-item plan");
   const cleanupHistory=runs.findLast(row=>row.action==="cleanup");
   inputValue(byLabel("按操作编号查找"),cleanupHistory.operationId); hit("查找记录");
   const cleanupHistoryRow=await until(()=>one('.rf-item[data-operation-id="'+cleanupHistory.operationId+'"]'),"cleanup history not found");
-  cleanupHistoryRow.querySelector(".rf-row").click();
+  if (cleanupHistoryRow.querySelector(".rf-row").getAttribute("aria-expanded")!=="true") cleanupHistoryRow.querySelector(".rf-row").click();
   const cleanupDetail=await until(()=>cleanupHistoryRow.querySelector('[aria-label="本轮清理回执"]'),"cleanup history per-account receipts missing");
   checkCleanupIdentities(cleanupDetail);
   check(cleanupDetail.querySelectorAll("li").length===4 && cleanupRows.every(row=>cleanupDetail.textContent.includes("账号错误 HTTP "+row.upstreamStatus)) &&
@@ -1110,7 +967,7 @@ async function run() {
       ["dated",{}],["invalid-date",{finishedAt:"2026-02-30T00:00:00Z"}],
       ["unknown",{finishedAt:undefined,cleaned:0,pending:1,code:"delete_unknown",
         cleanupResults:[{...deletion.cleanupResults[0],outcome:"unknown",code:"delete_unknown"}]}],
-      ["unsent",{finishedAt:undefined,cleaned:0,code:"delete_unsent",
+      ["unsent",{finishedAt:undefined,cleaned:0,cleanupDispatched:0,code:"delete_unsent",
         cleanupResults:[{...deletion.cleanupResults[0],outcome:"not_sent",code:"not_attempted"}]}]]) {
     const operationId="selected-deletion-"+name;
     const sample={...deletion,...changes,operationId};
@@ -1118,20 +975,14 @@ async function run() {
     runs.push(sample);
     inputValue(byLabel("按操作编号查找"),operationId); hit("查找记录");
     const row=await until(()=>one('.rf-item[data-operation-id="'+operationId+'"]'),"selected deletion did not load");
-    row.querySelector(".rf-row").click();
+    if (row.querySelector(".rf-row").getAttribute("aria-expanded")!=="true") row.querySelector(".rf-row").click();
     const detail=await until(()=>row.querySelector(".rf-body"),"selected deletion did not open");
     const result=row.querySelector(".rf-status");
-    if (["legacy","legacy-dated","undated","dated"].includes(name)) {
-      check(result.textContent==="所选远端账号已删除" &&
-        detail.textContent.includes("远端账号 #31"),"legacy deletion no longer readable");
-      const undated=sample.finishedAt===undefined;
-      check(result.dataset.tone===(undated ? "low" : "good") &&
-        row.querySelector(".rf-metrics").textContent.includes("完成时间待核实")===undated &&
-        detail.textContent.includes("旧回执缺少完成时间")===undated &&
-        detail.textContent.includes("勿重复删除")===undated && detail.textContent.includes(operationId),
-        "history lost the completion boundary for "+name);
-      if (sample.cleanupResults) check(detail.querySelector('[aria-label="逐条清理结果"]')?.textContent.includes("已删除"),
-        "recovered cleanup evidence disappeared");
+    if (name==="dated") {
+      check(result.textContent==="所选远端账号已删除" && result.dataset.tone==="good" &&
+        detail.textContent.includes("远端账号 #31") && detail.textContent.includes(operationId) &&
+        detail.querySelector('[aria-label="逐条清理结果"]')?.textContent.includes("已删除"),
+        "complete deletion proof lost its account, operation or outcome");
     } else if (name==="unknown" || name==="unsent") {
       check(result.textContent===(name==="unknown" ? "删除结果待核实" : "删除请求未发送") &&
         result.dataset.tone==="low" && !row.textContent.includes("已删除") &&
@@ -1148,17 +999,22 @@ async function run() {
     }
   }
   check(mutations.length===beforeHistory,"reading availability or cleanup receipts performed a write");
+  const replacement={id:"b".repeat(64),operationId:"replacement-claim",generation:1};
+  const replacementResult={id:replacement.id,operationId:replacement.operationId,state:"accepted",outcome:"saved",code:"remote_accepted",remoteId:"92"};
   const combinedRun={...eligibleRun,action:"auto-maintain",operationId:"combined-success-run",code:"automatic_complete",nextInspectionAt:"2026-11-24T01:05:00Z",
     planned:1,dispatched:1,accepted:1,pending:0,remaining:0,cleanupDispatched:1,cleaned:1,
     cleanupStage:{code:"cleanup_complete",planned:1,dispatched:1,accepted:0,cleaned:1,pending:0,remaining:0},
     replenishStage:{code:"satisfied",planned:1,dispatched:1,accepted:1,cleaned:0,pending:0,remaining:0},
     cleanupResults:[{remoteId:"91",email:"removed@example.invalid",upstreamStatus:429,outcome:"deleted",code:"delete_confirmed"}],
-    results:[{id:"replacement-local-id",state:"verified",outcome:"saved",code:"remote_verified"}]};
+    claims:[replacement],results:[replacementResult]};
   async function combinedHistory(receipt) {
+    if (receipt.cleanupResults) receipt={...receipt,cleanupResults:receipt.cleanupResults.map(row=>({
+      operationId:receipt.operationId,observedAt:fixedTime,...row
+    }))};
     runs.push(receipt);
     inputValue(byLabel("按操作编号查找"),receipt.operationId); hit("查找记录");
     const row=await until(()=>one('.rf-item[data-operation-id="'+receipt.operationId+'"]'),"combined receipt did not load");
-    row.querySelector(".rf-row").click();
+    if (row.querySelector(".rf-row").getAttribute("aria-expanded")!=="true") row.querySelector(".rf-row").click();
     await until(()=>row.querySelector('[aria-label="本轮清理与补号"]'),"combined stages did not open");
     check(document.querySelectorAll(".rf-item").length===1 && row.querySelector(".rf-action").textContent==="自动巡检" &&
       row.querySelectorAll('[aria-label="清理阶段"]').length===1 && row.querySelectorAll('[aria-label="补号阶段"]').length===1 &&
@@ -1173,7 +1029,7 @@ async function run() {
     combined.querySelector(".rf-metrics").textContent.includes("已补充1 条") &&
     combined.querySelector('[aria-label="清理阶段"]').textContent.includes("removed@example.invalid") &&
     combined.querySelector('[aria-label="清理阶段"]').textContent.includes("账号错误 HTTP 429") &&
-    combined.querySelector('[aria-label="补号阶段"]').textContent.includes("replacement-local-id") &&
+    combined.querySelector('[aria-label="补号阶段"]').textContent.includes(replacement.id) &&
     stageFact(combined.querySelector('[aria-label="清理阶段"]'),"已清理")==="1" &&
     stageFact(combined.querySelector('[aria-label="补号阶段"]'),"确认保存")==="1",
     "combined receipt lost cleanup identity or replenishment delivery");
@@ -1200,28 +1056,29 @@ async function run() {
     !combined.querySelector('[aria-label="清理阶段"] [aria-label="执行结果"]') &&
     combined.querySelector('[aria-label="补号阶段"] .rf-stage-status').textContent==="补充后达标",
     "disabled cleanup was shown as a failed or executed stage");
-  combined=await combinedHistory({...combinedRun,operationId:"combined-interrupted-run",code:"interrupted_check_receipts",replenishStage:{code:"not_attempted"},results:[],accepted:0,dispatched:0});
+  combined=await combinedHistory({...combinedRun,operationId:"combined-interrupted-run",code:"interrupted_check_receipts",replenishStage:{code:"not_attempted"},claims:[],results:[],accepted:0,dispatched:0});
   check(combined.querySelector(".rf-status").textContent==="运行已中断" &&
     combined.querySelector('[aria-label="清理阶段"]').textContent.includes("已删除") &&
     combined.querySelector('[aria-label="补号阶段"]').textContent.includes("本阶段未执行") &&
     !combined.querySelector('[aria-label="补号阶段"] [aria-label="执行结果"]'),
     "interrupted cycle lost the completed cleanup or invented a replenishment result");
   combined=await combinedHistory({...combinedRun,operationId:"combined-target-switch",code:"automatic_target_changed",
-    replenishStage:{code:"automatic_target_changed"},results:[],accepted:0,dispatched:0});
+    replenishStage:{code:"automatic_target_changed"},claims:[],results:[],accepted:0,dispatched:0});
   check(combined.querySelector(".rf-status").textContent.includes("本轮已停止") &&
     combined.querySelector('[aria-label="补号阶段"]').innerText.includes("自动巡检目标已切换"),"target-switch interruption missing from the run or its stage");
   const advanceEmail="advance-"+"x".repeat(180)+"@example.invalid";
   const advanceSummary={limit:1,used:1,eligible:1,unknownTime:2,remaining:0,batchId:"advance-batch-fixture",reason:"advance_verification_pending"};
+  const advanceClaim={id:"c".repeat(64),operationId:"advance-upload-fixture",generation:1};
+  const advanceResult={id:advanceClaim.id,operationId:advanceClaim.operationId,outcome:"unknown",state:"upload_unknown",code:"upload_result_unknown"};
   const pendingAdvance={...combinedRun,operationId:"combined-advance-pending",code:"automatic_attention",accepted:0,pending:1,
-    results:[],cleanupResults:[],cleaned:0,cleanupDispatched:0,cleanupStage:{code:"automatic_disabled"},
+    claims:[advanceClaim],results:[advanceResult],cleanupResults:[],cleaned:0,cleanupDispatched:0,cleanupStage:{code:"automatic_disabled"},
     policySnapshot:{...defaultPolicy,advanceEnabled:true,lifetimeMinutes:120,leadMinutes:20,advancePercent:50,targetCount:2},
     replenishStage:{...combinedRun.replenishStage,code:"advance_verification_pending",accepted:0,pending:1},
     observation:{...eligibleObservation,advance:advanceSummary},
     advanceBatch:{id:advanceSummary.batchId,limit:1,members:[
       {remoteId:"201",email:advanceEmail,uploadedAt:fixedTime,estimatedAt:"2026-11-24T03:00:00Z"},
       {remoteId:"202",email:"advance-b@example.invalid",uploadedAt:fixedTime,estimatedAt:"2026-11-24T03:00:00Z"}]},
-    advanceUploads:[{id:"advance-local-id",operationId:"advance-upload-fixture",sourceRemoteId:"201",email:"reserve@example.invalid",
-      outcome:"unknown",state:"upload_unknown",code:"upload_result_unknown"}]};
+    advanceUploads:[{...advanceResult,sourceRemoteId:"201",email:"reserve@example.invalid"}]};
   combined=await combinedHistory(pendingAdvance);
   let advanceDetail=combined.querySelector('[aria-label="本次提前补充"]');
   check(advanceDetail && advanceDetail.querySelectorAll('[aria-label="本批标记账号"] li').length===2 &&
@@ -1231,10 +1088,11 @@ async function run() {
     stageFact(advanceDetail,"已用名额")==="1 条" && stageFact(advanceDetail,"上传时间未知")==="2 条" &&
     combined.querySelector(".rf-status").textContent==="部分完成，待核实" && document.documentElement.scrollWidth<=innerWidth+1,
     "advance uncertainty lost the shared slot, the two original identities, or a safe next step");
-  combined=await combinedHistory({...pendingAdvance,operationId:"combined-advance-saved",code:"automatic_complete",accepted:1,pending:0,
+  const savedAdvance={...advanceResult,outcome:"saved",state:"accepted",code:"remote_accepted",remoteId:"203"};
+  combined=await combinedHistory({...pendingAdvance,operationId:"combined-advance-saved",code:"automatic_complete",accepted:1,pending:0,results:[savedAdvance],
     replenishStage:{...pendingAdvance.replenishStage,code:"advance_batch_limit",accepted:1,pending:0},
     observation:{...pendingAdvance.observation,advance:{...advanceSummary,reason:"advance_batch_limit"}},
-    advanceUploads:[{...pendingAdvance.advanceUploads[0],outcome:"saved",state:"accepted",code:"remote_accepted",remoteId:"203"}]});
+    advanceUploads:[{...pendingAdvance.advanceUploads[0],...savedAdvance}]});
   advanceDetail=combined.querySelector('[aria-label="本次提前补充"]');
   check(combined.querySelector('[aria-label="补号阶段"] .rf-stage-status').textContent==="补充已完成" &&
     advanceDetail.querySelector('[aria-label="提前上传回执"]').textContent.includes("上传成功") &&
@@ -1335,7 +1193,7 @@ async function run() {
     cleanupDispatched:0,cleaned:0,
     cleanupStage:{code:"cleanup_complete",planned:0,dispatched:0,cleaned:0,pending:0,remaining:0},
     replenishStage:{code:"verification_pending",planned:0,dispatched:0,accepted:0,pending:1,remaining:0},
-    cleanupResults:[],results:[],receiptChecks:[healthCheck]};
+    cleanupResults:[],claims:[],results:[],receiptChecks:[healthCheck]};
   const conflicting=await combinedHistory({...healthRun,operationId:"cpa-saved-quota-conflict",cleanupDispatched:1,cleaned:1});
   check(conflicting.querySelector(".rf-status").textContent==="清理回执待核实" &&
     !conflicting.querySelector(".rf-metrics").textContent.includes("已清理1 条") &&
@@ -1380,16 +1238,16 @@ async function run() {
     replenishStage:{...healthRun.replenishStage,pending:2}});
   check(!partial.querySelector(".rf-status").textContent.includes("健康") && stageFact(partial.querySelector('[aria-label="补号阶段"]'),"待核实操作")==="2",
     "one recorded health check was attributed to every pending operation");
-  const didSend=await combinedHistory({...healthRun,operationId:"cpa-previous-dispatch",dispatched:1,accepted:1,
+  const didSend=await combinedHistory({...healthRun,operationId:"cpa-previous-dispatch",dispatched:1,accepted:1,claims:[replacement],results:[replacementResult],
     replenishStage:{...healthRun.replenishStage,planned:1,dispatched:1,accepted:1}});
   check(stageFact(didSend.querySelector('[aria-label="补号阶段"]'),"实际派发")==="1" &&
     !didSend.querySelector('[aria-label="补号阶段"]').textContent.includes("本轮未派发"),
     "a pause after a new delivery was described as zero dispatches");
   const currentReceipt = await combinedHistory({...combinedRun,target:"cpa",operationId:"independent-candidate-completed",localCandidates:2,
-    candidatePlan:[{id:"candidate-b",version:2},{id:"candidate-c",version:1}],
+    candidatePlan:[{id:replacement.id,version:2},{id:"candidate-c",version:1}],
     candidateSkips:[{id:"candidate-a",state:"unsent",outcome:"not_sent",code:"remote_exists"},
       {id:"candidate-busy",state:"unsent",outcome:"not_sent",code:"account_busy"}],
-    receiptChecks:[healthCheck],results:[{id:"candidate-b",state:"quota_pending",outcome:"saved",code:"remote_accepted"}],
+    receiptChecks:[healthCheck],results:[{...replacementResult,state:"quota_pending",code:"remote_quota_pending"}],
     replenishStage:{...combinedRun.replenishStage,code:"saved_waiting_quota_reading"}});
   const currentPhase=currentReceipt.querySelector('[aria-label="补号阶段"]');
   const skips=currentPhase.querySelector('[aria-label="本轮候选跳过原因"]');
@@ -1399,22 +1257,26 @@ async function run() {
     currentPhase.querySelector(".rf-stage-status").textContent==="已保存，等待新额度读数" &&
     checkList(currentPhase)?.textContent.includes("saved-earlier") && !currentPhase.textContent.includes("本轮未派发"),
     "independent candidate result lost skipped accounts, saved count, or the separate historical receipt");
-  const rejectedCandidate = await combinedHistory({...combinedRun,target:"cpa",operationId:"candidate-request-rejected",dispatched:2,
-    candidateSkips:[{id:"rejected-material",outcome:"rejected",code:"upload_bad_request",httpStatus:400}],
+  const rejectedClaim={id:"d".repeat(64),operationId:"rejected-claim",generation:1};
+  const rejection={id:rejectedClaim.id,operationId:rejectedClaim.operationId,state:"upload_failed",outcome:"rejected",code:"upload_bad_request",httpStatus:400};
+  inputValue(byLabel("记录目标"),"sub2api");
+  const rejectedCandidate = await combinedHistory({...combinedRun,operationId:"candidate-request-rejected",dispatched:2,
+    claims:[rejectedClaim,replacement],results:[rejection,replacementResult],candidateSkips:[rejection],
     replenishStage:{...combinedRun.replenishStage,dispatched:2}});
   const rejectedCandidateRows = rejectedCandidate.querySelector('[aria-label="本轮候选跳过原因"]');
   check(rejectedCandidateRows?.textContent.includes("已发送，远端拒绝") &&
     rejectedCandidateRows.textContent.includes("上传接口 HTTP 400") &&
     stageFact(rejectedCandidate.querySelector('[aria-label="补号阶段"]'),"实际派发")==="2",
     "a sent rejection was incorrectly described as an unsent candidate skip");
-  const previewCandidates={...combinedRun,target:"cpa",action:"preview",operationId:"ordered-preview-candidates",code:"plan_ready",
+  inputValue(byLabel("记录目标"),"cpa");
+  const previewCandidates={...combinedRun,target:"cpa",action:"preview",operationId:"ordered-preview-candidates",code:"plan_ready",claims:[],
     planned:2,dispatched:0,accepted:0,cleanupStage:undefined,replenishStage:undefined,results:[],cleanupResults:[],
     localCandidates:2,candidatePlan:[{id:"candidate-b",version:2},{id:"candidate-c",version:1}],
     policySnapshot:{...combinedRun.policySnapshot,preUploadReview:{enabled:true,count:2,intervalSeconds:10}}};
   runs.push(previewCandidates);
   inputValue(byLabel("按操作编号查找"),previewCandidates.operationId); hit("查找记录");
   const plannedRow=await until(()=>one('.rf-item[data-operation-id="'+previewCandidates.operationId+'"]'),"candidate preview did not load");
-  plannedRow.querySelector(".rf-row").click();
+  if (plannedRow.querySelector(".rf-row").getAttribute("aria-expanded")!=="true") plannedRow.querySelector(".rf-row").click();
   const plannedList=await until(()=>plannedRow.querySelector('[aria-label="补充候选顺序"]'),"preview candidate order is missing");
   check([...plannedList.querySelectorAll("li")].map(node=>node.dataset.candidateId).join(",")==="candidate-b,candidate-c" &&
     plannedRow.textContent.includes("每条额外复核 2 次，每次间隔 10 秒") && plannedRow.textContent.includes("本次预览未执行上传"),
@@ -1425,7 +1287,7 @@ async function run() {
   runs.push(mixedPlan);
   inputValue(byLabel("按操作编号查找"),mixedPlan.operationId); hit("查找记录");
   const mixedRow=await until(()=>one('.rf-item[data-operation-id="'+mixedPlan.operationId+'"]'),"mixed preview did not load");
-  mixedRow.querySelector(".rf-row").click();
+  if (mixedRow.querySelector(".rf-row").getAttribute("aria-expanded")!=="true") mixedRow.querySelector(".rf-row").click();
   const ordered=await until(()=>mixedRow.querySelector('[aria-label="补充候选顺序"]'),"mixed preview is missing");
   const items=[...ordered.querySelectorAll("li")];
   check(items.length===3 && items[0].textContent.includes("账号 1") && !ordered.outerHTML.includes("private-preview") &&

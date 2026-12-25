@@ -18,7 +18,7 @@ const (
 // states are recorded by 401 repair and deferred account preparation.
 func LoginActivity(status string, saved bool) RunActivity {
 	switch status {
-	case "running", "waiting_input", "finalizing", "succeeded", "completed", "failed":
+	case "running", "waiting_input", "finalizing", "succeeded", "failed":
 		return ActivityRelogin
 	}
 	if saved {
@@ -47,7 +47,11 @@ func (r *Run) HistoryActivity() RunActivity {
 		}
 	}
 	for i := 0; !upload && i < len(r.Results); i++ {
-		upload = r.Results[i].uploadAttempted()
+		row := &r.Results[i]
+		// runningManualUpload exposes the current send intent before a
+		// response exists. Never infer a completed outcome from a state.
+		upload = row.uploadAttempted() || r.Action == "manual-upload" && r.Code == "started" &&
+			row.OperationID != "" && row.State == "dispatching" && row.Code == "upload_intent" && row.Outcome == ""
 	}
 	for i := 0; !upload && i < len(r.AdvanceUploads); i++ {
 		upload = r.AdvanceUploads[i].uploadAttempted()
@@ -62,14 +66,10 @@ func (r *Run) HistoryActivity() RunActivity {
 	return activity
 }
 
-// Older journals may have only per-item replies. A preflight refusal
-// can use the same error code as a rejected POST, so not_sent wins.
+// Only the recorded outcome distinguishes a preflight refusal from a
+// rejected POST when both carry the same management code.
 func (row *UploadResult) uploadAttempted() bool {
-	outcome := row.Outcome
-	if outcome == "" {
-		outcome = deliveryOutcome(row.State, row.Code)
-	}
-	switch outcome {
+	switch row.Outcome {
 	case "saved", "rejected", "dispatching":
 		return true
 	case "unknown":
@@ -92,13 +92,6 @@ func (r *Run) cleanupAttempted() bool {
 		}
 		switch row.Outcome {
 		case "deleted", "rejected", "unknown":
-			return true
-		}
-	}
-	// Original single-account deletions predate per-item receipts.
-	if r.Action == "delete-account" && len(r.CleanupResults) == 0 {
-		switch r.Code {
-		case "delete_confirmed", "delete_unknown", "delete_rejected", "delete_account_not_found_or_forbidden":
 			return true
 		}
 	}

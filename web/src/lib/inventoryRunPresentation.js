@@ -1,4 +1,5 @@
-import { codeText, consistentSelectedDeletion, hasPendingAccountTransfer, inconsistentCleanupRow, interruptedAccountTransfer, inventoryTime, isAccountWaitEnd, reasonText, runInProgress, uncertainCleanupReceipt, validAccountWaitReceipt } from "./inventory.js";
+import { codeText, consistentSelectedDeletion, currentInventoryReceipt, hasPendingAccountTransfer, inconsistentCleanupRow, interruptedAccountTransfer, inventoryTime, isAccountWaitEnd, reasonText, runInProgress, uncertainCleanupReceipt, validAccountWaitReceipt } from "./inventory.js";
+import { consistentManualReceipt } from "./manualUploadReceipt.js";
 import { accountUploadStop, isAccountUploadStop, pendingReplenishmentReason, replenishmentEvidence } from "./replenishmentReceipt.js";
 import { pipelineOutcome } from "./poolPipeline.js";
 
@@ -84,28 +85,21 @@ export function countMetric(observation) {
   if (observation?.countBasis === "eligible_oauth_records") {
     return {label:"可用 OAuth 账号", value:observation.eligibleRecords};
   }
-  const visible = observation?.countBasis === "visible_oauth_records";
-  return {label:visible ? "可见 OAuth 数量" : "正常凭证", value:visible ? observation.observedRecords : observation?.normal};
+  if (observation?.countBasis === "verified_identities") return {label:"正常凭证",value:observation.normal};
+  return {label:"策略计数",value:undefined};
 }
 
 export function quotaUnsupported(observation) {
-  if (!observation?.complete || observation.quotaComplete) return false;
-  if (observation.quotaAvailability) return observation.quotaAvailability === "unsupported";
-  return observation.identitiesRedacted === true || ["visible_oauth_records", "eligible_oauth_records"].includes(observation.countBasis);
+  return observation?.complete === true && observation.quotaComplete === false && observation.quotaAvailability === "unsupported";
 }
 
-// Older receipts used quota_incomplete for both an unavailable API field and a failed measurement.
 export function runReason(run) {
   if (run.target === "cpa" && run.code === "verification_pending" && ["automatic","execute","preview"].includes(run.action) &&
       run.pending > 0 && run.receiptChecks?.length === run.pending &&
       run.receiptChecks.every(row => row.state === "pending" && row.code === "cpa_saved_health_pending")) {
     return "cpa_saved_health_pending";
   }
-  if (run.code !== "quota_incomplete" || run.target !== "sub2api") return run.code;
-  const observation = run.observation || run.initialObservation;
-  if (!quotaUnsupported(observation)) return run.code;
-  return run.policySnapshot?.countEnabled && observation.countComplete && observation.countLow === false
-    ? "count_satisfied_quota_unsupported" : "quota_unsupported";
+  return run.code;
 }
 
 const settledAdvanceCodes = new Set(["advance_limit_zero", "advance_batch_limit", "advance_waiting", "advance_time_unknown", "advance_already_handled", "advance_headroom_full", "advance_waiting_for_count", "advance_next_cycle"]);
@@ -209,6 +203,10 @@ export function accountWaitWarning(run) {
 }
 
 export function outcome(run) {
+  if (!currentInventoryReceipt(run))
+    return {label:"回执待核实",tone:"unknown",warning:"目标范围或管理响应无法核实。请按原操作编号重新读取，勿重复提交。"};
+  if (run.action === "manual-upload" && !consistentManualReceipt(run))
+    return {label:"上传回执待核实", tone:"unknown", warning:"手动上传回执不完整或存在冲突。请按原操作编号重新读取并核对远端记录，勿重复上传。"};
   if (run?.action === "pool-inspection") {
     const result = pipelineOutcome(run);
     if (run.pipeline?.phase === "settled" && result.tone === "neutral" && run.maintenanceRun) {
@@ -224,15 +222,13 @@ export function outcome(run) {
   if (warning) return {label:isAccountWaitEnd(run.code) ? "结束等待的结果待核实" : "账号等待状态待核实", tone:"unknown", warning};
   if (interruptedAccountTransfer(run)) return {label:"本地交接待核实",tone:"low"};
   if (runInProgress(run)) return {label:run.code === "waiting_account" ? "等待账号结案" : "运行中", tone:"running"};
-  // Older histories may omit the timestamp. Do not normalize impossible
-  // completion dates into evidence for a successful outcome.
+  // Do not normalize impossible dates into evidence for a successful outcome.
   if (run.finishedAt !== undefined && !inventoryTime(run.finishedAt))
     return {label:"完成时间待核实", tone:"unknown", warning:"记录的完成时间无效，操作结果待核实。请按原操作编号重新读取。"};
-  // Restart can preserve a matching deletion receipt without a finish time.
-  // Keep the recorded result and account, but flag the missing completion.
   if (run.action === "delete-account" && run.code === "delete_confirmed") {
-    const undatedDeletion = run.finishedAt === undefined;
-    return {label:"所选远端账号已删除", tone:undatedDeletion ? "low" : "good", undatedDeletion};
+    if (!inventoryTime(run.finishedAt)) return {label:"删除回执待核实",tone:"unknown",
+      warning:"删除回执缺少完成时间，请按原操作编号重新读取并核对远端账号，勿重复删除。"};
+    return {label:"所选远端账号已删除", tone:"good"};
   }
   if (inconsistentCleanup(run)) return {label:"清理回执待核实", tone:"unknown"};
   const code = runReason(run);
@@ -306,7 +302,7 @@ export function outcome(run) {
     cooldown:["冷却中","neutral"], disabled:["策略已关闭","neutral"],
     automatic_disabled:["已关闭","neutral"], automatic_target_changed:["已切换目标，本轮已停止","neutral"], not_attempted:["未执行","low"],
     maintenance:["维护中","neutral"], paused:["已暂停","neutral"],
-    management_denied:["管理连接被拒绝","danger"], management_unauthorized:["管理密钥无效","danger"],
+    management_unauthorized:["管理密钥无效","danger"],
     management_forbidden:["管理权限不足","danger"], management_locked:["管理服务已锁定","danger"], observation_failed:["观察失败","danger"],
     upload_rejected:["上传被拒绝","danger"], cleanup_blocked:["清理未执行","low"], cleanup_unsupported:["自动清理不支持","neutral"],
     cleanup_local_unavailable:["本地资料无法核实，已停止清理","danger"],
@@ -366,16 +362,10 @@ export function observedValue(observation) {
   return "未取得";
 }
 
-export function quotaLabel(observation, policy) {
-  return policy || observation?.quotaBasis === "sum" || !observation
-    ? "合计剩余额度" : "剩余额度占目标比例（旧规则）";
-}
-
 export function scopeText(target, policy) {
   if (target === "cpa") return "整个 CPA 实例";
   if (target === "sub2api" && Array.isArray(policy?.groupIds)) {
     return policy.groupIds.length ? "Sub2API 号池 " + policy.groupIds.map(id => "#" + id).join("、") : "Sub2API 未分组账号";
   }
-  if (target !== "sub2api" || !Number.isInteger(policy?.groupId)) return "目标范围未记录";
-  return policy.groupId > 0 ? "Sub2API 号池 " + policy.groupId : "Sub2API 密钥可见的全部号池及未分组账号";
+  return "目标范围未记录";
 }

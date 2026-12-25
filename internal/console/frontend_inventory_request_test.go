@@ -2,6 +2,34 @@ package console
 
 import "testing"
 
+func TestFrontendInventoryRequiresCurrentScopeAndReceiptCount(t *testing.T) {
+	vm := frontendInsightsVM(t, "lib/inventory.js")
+	frontendPollingRun(t, vm, `
+const expected={target:"sub2api",action:"execute",id:"current-request",policyRevision:4,configRevision:"current-connection"};
+const row={...expected,operationId:expected.id,code:"satisfied",finishedAt:"2026-12-24T12:30:00Z",policySnapshot:{groupIds:[7,8]}};
+assert(Insights.matchesRun(row,expected) && Insights.runFinished(row),"current multi-group scope rejected");
+for(const patch of [{policySnapshot:{groupId:7}}, {policySnapshot:{groupIds:[7,8],groupId:7}},
+ {observation:{scopeMismatch:{visible:2,realtime:3}}},{initialObservation:{scopeMismatch:{}}},
+ {code:"management_denied"},{replenishStage:{code:"management_denied"}}]) {
+ const value={...row,...patch};
+ assert(!Insights.matchesRun(value,expected) && !Insights.runFinished(value),"obsolete projection settled a request");
+}
+const current={connection:{configured:true,sub2apiUpload:{groupIds:[]}},policy:{revision:4}};
+const cases=[current,{...current,policy:{groupId:7}},{...current,connection:{sub2apiUpload:{groupId:7}}},
+ {...current,observation:{scopeMismatch:{}}},{items:[row]},{items:[row],total:1}];
+const results=[];
+for(const index of cases.keys()){
+ const operation=index<4?Insights.inventoryRequest("synthetic","targets/sub2api"):Insights.readInventoryReceipt("synthetic",expected);
+ operation.then(value=>results[index]=value,()=>results[index]=null);
+ ok(requests[index],cases[index]);
+}
+`)
+	frontendPollingRun(t, vm, `
+assert(requests.length===cases.length && results.length===cases.length && results[0]===current && results[5]===row &&
+  [1,2,3,4].every(index=>results[index]===null),"unverified target or receipt used, or a read was retried");
+`)
+}
+
 // Exercise the production fetch boundary. The same transport status can mean
 // rejection before admission or an unresolved commit; only the API receipt
 // distinguishes them, and arbitrary response text must never become a message.

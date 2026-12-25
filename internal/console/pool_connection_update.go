@@ -47,10 +47,6 @@ func (s *Server) holdPoolConnectionUpdate(ctx context.Context) (func(), error) {
 	}
 	s.poolMonitorMu.Lock()
 	releaseBase := func() { s.poolMonitorMu.Unlock(); releaseWriter() }
-	if s.poolMonitorChecking {
-		releaseBase()
-		return nil, errPoolMonitorBusy
-	}
 	if err := s.poolPipelineSaveBarrier(ctx); err != nil {
 		releaseBase()
 		return nil, err
@@ -67,8 +63,6 @@ func (s *Server) holdPoolConnectionUpdate(ctx context.Context) (func(), error) {
 	return sync.OnceFunc(func() { control(); releaseBase() }), nil
 }
 
-// A plaintext monitor migration happens before local controllers exist.
-// It still must respect maintenance and every peer's admission lease.
 func (s *Server) holdPoolConnectionWriter() (func(), error) {
 	identity, err := accountlock.DirectoryIdentity(s.cfg.OutputRoot)
 	if err != nil {

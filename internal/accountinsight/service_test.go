@@ -20,12 +20,12 @@ type fixture struct {
 }
 
 func (f *fixture) provider() Provider {
-	return Provider{Accounts: func() []Account { f.mu.Lock(); defer f.mu.Unlock(); return []Account{f.account} }, Acquire: func(ctx context.Context, id string) (*Lease, error) {
+	return Provider{ListRetainedIDs: noRetainedAccounts, ListAccounts: func() ([]Account, error) { f.mu.Lock(); defer f.mu.Unlock(); return []Account{f.account}, nil }, Acquire: func(ctx context.Context, id string) (*Lease, error) {
 		f.calls.Add(1)
 		f.mu.Lock()
 		revision := f.account.Revision
 		f.mu.Unlock()
-		return &Lease{Context: ctx, Validate: func() error {
+		return &Lease{Context: ctx, AuthorizationRevision: revision, Validate: func() error {
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			if revision != f.account.Revision {
@@ -262,10 +262,24 @@ func TestInsightAutomaticExclusionAndRestartCooldown(t *testing.T) {
 }
 
 func TestInsightRestoreDoesNotReuseUnsupportedGrantObservation(t *testing.T) {
+	for _, tc := range []struct{ name, method, revision string }{
+		{"unsupported", "unsupported", "one"},
+		{"missing method", "", "one"},
+		{"noncanonical method", " ChatGPT ", "one"},
+		{"missing revision", "chatgpt", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkUnboundInsightSnapshot(t, tc.method, tc.revision)
+		})
+	}
+}
+
+func checkUnboundInsightSnapshot(t *testing.T, method, revision string) {
+	t.Helper()
 	s, f := newFixture(t)
 	cooldown := time.Now().Add(time.Hour)
-	row := storedSnapshot{SchemaVersion: 1, AccountRevision: f.account.Revision, Snapshot: Snapshot{
-		ID: f.account.ID, AuthorizationMethod: "unsupported",
+	row := storedSnapshot{SchemaVersion: 1, AccountRevision: revision, Snapshot: Snapshot{
+		ID: f.account.ID, AuthorizationMethod: method,
 		LastAttempt: Attempt{Status: "success"}, NextAllowedAt: &cooldown,
 		InsightResult: protocol.InsightResult{Usage: &protocol.InsightUsage{ObservedAt: time.Now()}},
 	}}
@@ -275,11 +289,12 @@ func TestInsightRestoreDoesNotReuseUnsupportedGrantObservation(t *testing.T) {
 	}
 	for _, unavailable := range []bool{false, true} {
 		provider := f.provider()
+		list := provider.ListAccounts
 		provider.ListAccounts = func() ([]Account, error) {
 			if unavailable {
 				return nil, ErrAccountsUnavailable
 			}
-			return provider.Accounts(), nil
+			return list()
 		}
 		restored, err := New(s.disk.Root+"/..", provider)
 		if err != nil {

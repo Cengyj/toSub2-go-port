@@ -26,9 +26,6 @@ func (s *Server) initializePoolPipeline() {
 		ResolveMaintenance:    s.holdPoolPipelineResolution,
 		ObserveRepairOnly:     s.observePoolRepairOnly,
 		ContinuePendingManual: s.replenish.ContinuePendingManual,
-		LegacyTick:            s.legacyPoolPipelineTick,
-		LegacyScheduleDelay:   s.poolLegacyScheduleDelay,
-		ResetLegacySchedule:   s.resetPoolLegacySchedule,
 	})
 	s.poolPipeline, s.poolPipelineInitErr = pipeline, err
 	if err == nil {
@@ -159,7 +156,7 @@ func (cfg poolPipelineConfiguration) maintenanceAction() string {
 	return "observe"
 }
 
-// The schedule bridge may own a legacy operation under an older revision.
+// An independently scheduled operation can belong to a prior policy revision.
 // It never lets a new policy take over a different operation, manual action,
 // or connection just because an ID appeared in history.
 func (s *Server) readOwnedMaintenance(ctx context.Context, cfg poolPipelineConfiguration, prior poolPipelineMaintenance) (replenish.Run, error) {
@@ -173,12 +170,8 @@ func (s *Server) readOwnedMaintenance(ctx context.Context, cfg poolPipelineConfi
 	if !run.IsScheduledMaintenance() {
 		return run, nil
 	}
-	next, err := s.replenish.ConfirmSchedule(ctx, &run)
-	if err != nil {
+	if _, err := s.replenish.ConfirmSchedule(ctx, &run); err != nil {
 		return replenish.Run{}, errors.Join(errPoolPipelineStorage, err)
-	}
-	if run.NextInspectionAt.IsZero() && !prior.NextAt.IsZero() {
-		run.NextInspectionAt = next
 	}
 	return run, nil
 }

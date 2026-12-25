@@ -4,13 +4,25 @@ package replenish
 // contain an uncertain mutation. Conversely, health checks on an accepted
 // upload and holds belonging to earlier operations do not reopen this one.
 func (r Run) Settled() bool {
-	if r.At.IsZero() || r.FinishedAt.Before(r.At) || r.openReceipt(r.Code) || r.InspectionCode == "local_commit_pending" {
+	if r.At.IsZero() || r.FinishedAt.Before(r.At) || r.Pending < 0 || r.openReceipt(r.Code) || r.InspectionCode == "local_commit_pending" {
 		return false
 	}
-	for _, stage := range []*RunStage{r.CleanupStage, r.ReplenishStage} {
-		if stage != nil && (r.openReceipt(stage.Code) || stage.InspectionCode == "local_commit_pending") {
+	// Both the standalone scheduler and a monitor-owned maintenance
+	// operation publish the two stages, even when one stage is disabled.
+	if r.Action == "auto-maintain" {
+		if !r.validMaintenance() || r.CleanupStage.Accepted != 0 || r.ReplenishStage.Cleaned != 0 {
 			return false
 		}
+		for _, stage := range []*RunStage{r.CleanupStage, r.ReplenishStage} {
+			if stage.Pending < 0 || r.openReceipt(stage.Code) || stage.InspectionCode == "local_commit_pending" {
+				return false
+			}
+		}
+		if r.Pending != maintenancePending(&r) {
+			return false
+		}
+	} else if r.Scheduled || r.CleanupStage != nil || r.ReplenishStage != nil {
+		return false
 	}
 	return r.settledAccounts() && r.settledUploads() && r.settledCleanup()
 }
@@ -25,7 +37,7 @@ func (r *Run) openReceipt(code string) bool {
 		return r.UploadReadback == nil
 	case "account_upload_unknown", "remote_binding_confirmed":
 		// Either source can finish on a confirmed readback. Its full
-		// identity is checked below, including for a legacy projection.
+		// identity is checked below.
 		if code == "remote_binding_confirmed" && r.UploadReadback != nil {
 			return false
 		}
@@ -83,7 +95,7 @@ func (r *Run) settledAccount(a *AccountAttempt) bool {
 			}
 			status = d.HTTPStatus
 		}
-		if at.After(r.FinishedAt) || !acceptedUpload(r.Target, id, status) {
+		if at.Before(r.At) || at.After(r.FinishedAt) || !acceptedUpload(r.Target, id, status) {
 			return false
 		}
 	case "rejected":
@@ -94,12 +106,12 @@ func (r *Run) settledAccount(a *AccountAttempt) bool {
 	default:
 		return false
 	}
-	// Older projections can omit the readback fields. If present,
-	// validateAccountReceipts binds a positive check to this delivery.
-	if (!a.ReadbackAt.IsZero() || a.ReadbackRemoteID != "" || a.ReadbackCode != "") && a.ReadbackCode != "remote_binding_confirmed" {
-		return false
+	// Recovery can complete either journal first. By settlement, a later
+	// confirmation must also be bound to the preparation by validateAccountReceipts.
+	if !d.ConfirmedAt.IsZero() {
+		return a.ReadbackCode == "remote_binding_confirmed"
 	}
-	return true
+	return a.ReadbackAt.IsZero() && a.ReadbackRemoteID == "" && a.ReadbackCode == ""
 }
 
 // Policy uploads store the replies in claim order. An operation and an
@@ -126,7 +138,7 @@ func (r *Run) validClaimReplies() bool {
 			continue // validateAccountReceipts checks the preparation owner.
 		}
 		row := operations[a.OperationID]
-		if row == nil || a.ID != row.ID || !a.agreesWithClaim(row, r.UploadReadback) {
+		if row == nil || a.ID != row.ID || !a.agreesWithClaim(row) {
 			return false
 		}
 		delete(operations, a.OperationID)
@@ -134,17 +146,12 @@ func (r *Run) validClaimReplies() bool {
 	return true
 }
 
-func (a *AdvanceUpload) agreesWithClaim(row *UploadResult, check *UploadReadback) bool {
+func (a *AdvanceUpload) agreesWithClaim(row *UploadResult) bool {
 	if a.Source != "" && a.Source != "credentials" {
 		return false
 	}
 	switch a.Outcome {
 	case "saved":
-		// Old journals may already project the positive readback while
-		// retaining the original transport failure in Results.
-		if row.unanswered() {
-			return check != nil && check.OperationID == a.OperationID && check.RemoteID == a.RemoteID && check.Code == "remote_binding_confirmed"
-		}
 		return deliveryOutcome(row.State, row.Code) == "saved" && a.RemoteID == row.RemoteID
 	case "rejected":
 		return deliveryOutcome(row.State, row.Code) == "rejected" && row.Outcome != "not_sent" && a.RemoteID == ""
@@ -165,7 +172,7 @@ func (r *Run) settledUploads() bool {
 	confirmed := false
 	for i := range r.Results {
 		row := &r.Results[i]
-		if row.State == "" || row.Code == "local_commit_pending" {
+		if row.State == "" || row.Code == "" || row.Code == "local_commit_pending" {
 			return false
 		}
 		if row.State == "refresh_save_pending" && (r.recoveredRotation == nil || i != len(r.Claims)-1 || *r.recoveredRotation != r.Claims[i]) {
@@ -174,7 +181,7 @@ func (r *Run) settledUploads() bool {
 		outcome := deliveryOutcome(row.State, row.Code)
 		// In a preflight refusal no dispatch intent exists. Both that
 		// refusal and a rejected POST can carry the same management code.
-		if row.Outcome != "" && row.Outcome != outcome && !(row.Outcome == "not_sent" && outcome == "rejected") {
+		if row.Outcome == "" || row.Outcome != outcome && !(row.Outcome == "not_sent" && outcome == "rejected") {
 			return false
 		}
 		switch outcome {
@@ -209,10 +216,8 @@ func (r *Run) settledUploads() bool {
 			}
 		}
 	}
-	// Older journals may omit counters. A positive count, however, cannot
-	// refer to a delivery for which all item evidence is missing.
-	return (r.UploadReadback == nil || confirmed) && r.Dispatched <= sent && r.Accepted <= saved &&
-		(r.ReplenishStage == nil || r.ReplenishStage.Dispatched <= sent && r.ReplenishStage.Accepted <= saved)
+	return (r.UploadReadback == nil || confirmed) && r.Dispatched == sent && r.Accepted == saved &&
+		(r.ReplenishStage == nil || r.ReplenishStage.Dispatched == sent && r.ReplenishStage.Accepted == saved)
 }
 
 func (r *Run) settledCleanup() bool {
@@ -237,10 +242,10 @@ func (r *Run) settledCleanup() bool {
 			if r.Target != "cpa" || row.OperationID != r.OperationID || row.InventoryID == "" || row.RemoteID == "" {
 				return false
 			}
+			// A proof obtained after publication can resolve the uncertainty.
+			// Cleaned still counts only this run's original deletion receipts.
 			switch row.VerificationCode {
-			case "delete_confirmed", "absence_confirmed":
-				deleted++
-			case "management_unauthorized", "management_forbidden", "management_locked", "management_denied", "delete_rejected":
+			case "delete_confirmed", "absence_confirmed", "management_unauthorized", "management_forbidden", "management_locked", "delete_rejected":
 			default:
 				return false
 			}
@@ -249,8 +254,8 @@ func (r *Run) settledCleanup() bool {
 			return false
 		}
 	}
-	return r.CleanupDispatched <= sent && r.Cleaned <= deleted &&
-		(r.CleanupStage == nil || r.CleanupStage.Dispatched <= sent && r.CleanupStage.Cleaned <= deleted)
+	return r.CleanupDispatched == sent && r.Cleaned == deleted &&
+		(r.CleanupStage == nil || r.CleanupStage.Dispatched == sent && r.CleanupStage.Cleaned == deleted)
 }
 
 func (row *CleanupResult) confirmedDeletionResponse(target string) bool {

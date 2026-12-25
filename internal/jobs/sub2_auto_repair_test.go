@@ -57,7 +57,7 @@ func TestSub2RepairChildFreezesPrivateTarget(t *testing.T) {
 	req.Values["sub2RepairID"] = 99
 	req.RemoteAccountIDs[0] = 99
 	for _, key := range []string{"sub2RepairID", "SUB2_REPAIR_IDENTITY", "sub2-repair-revision"} {
-		if m.Input(job.ID, map[string]any{key: "replaced"}) {
+		if applyJobTestInput(m, job.ID, map[string]any{key: "replaced"}) {
 			t.Fatal("authentication input rewrote the repair binding", key)
 		}
 		if _, err := m.Update(job.ID, map[string]any{key: "replaced"}); err == nil {

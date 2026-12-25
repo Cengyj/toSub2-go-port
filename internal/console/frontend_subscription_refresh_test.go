@@ -13,7 +13,7 @@ func frontendSubscriptionHookVM(t *testing.T) *sobek.Runtime {
 	vm := frontendInsightsVM(t, "hooks/accountSubscription.js")
 	frontendSubscriptionDisplayIntoVM(t, vm)
 	frontendPollingRun(t, vm, `
-var subscriptionJob={id:"synthetic-subscription",email:"synthetic@example.invalid",authorizationMethod:"chatgpt",planType:"free",canDownload:true,canRefreshSubscription:true};
+var subscriptionJob={id:"synthetic-subscription",updatedAt:"2026-11-06T01:00:00Z",accountVersion:"operation-A",createdAt:"2026-11-01T00:00:00Z",attempt:0,lastOperationAt:"2026-11-01T00:00:00Z",email:"synthetic@example.invalid",authorizationMethod:"chatgpt",planType:"free",canDownload:true,canRefreshSubscription:true};
 var updates=[],verifications=0;
 var subscriptionOptions={token:"synthetic-token",enabled:true,jobs:[subscriptionJob],onUpdated(job){updates.push(job);},onVerify(){verifications++;}};
 function renderSubscription(value=subscriptionOptions){hookCursor=0;const result=Insights.useAccountSubscription(value);for(const run of effectQueue.splice(0))run();return result;}
@@ -49,8 +49,9 @@ func TestFrontendSubscriptionRefreshDeduplicatesAndAdoptsVerifiedResult(t *testi
 	frontendPollingRun(t, vm, `
 var hook=renderSubscription(),result,duplicate;hook.refresh(subscriptionJob).then(value=>result=value);hook.refresh(subscriptionJob).then(value=>duplicate=value);
 assert(requests.length===1&&requests[0].url==="/api/jobs/synthetic-subscription/refresh-subscription","double click submitted twice or used a login/insights endpoint");
-assert(requests[0].options.method==="POST"&&requests[0].options.body==="{}","action sent credentials or extra workflow options");
-assert(renderSubscription().states[subscriptionJob.id].busy,"query did not expose its in-flight state");ok(requests[0],{...subscriptionReply(),warnings:["合成本地提醒",{component:"subscription",message:"套餐已读取，到期接口暂不可用",code:"upstream_error",privateResponse:"must-not-display"},{code:"expiry_unavailable"}]});
+const sent=JSON.parse(requests[0].options.body);
+assert(requests[0].options.method==="POST"&&Object.keys(sent).join()==="account"&&sent.account.accountVersion===subscriptionJob.accountVersion,"action lost the confirmed operation");
+assert(renderSubscription().states[subscriptionJob.id].busy,"query did not expose its in-flight state");ok(requests[0],{...subscriptionReply(),warnings:["must-not-display",{component:"subscription",code:"partial",message:"合成本地提醒"},{component:"subscription",message:"套餐已读取，到期接口暂不可用",code:"upstream_error",privateResponse:"must-not-display"},{component:"subscription",message:"",code:"expiry_unavailable"}]});
 `)
 	frontendPollingRun(t, vm, `
 hook=renderSubscription();assert(updates.length===1&&updates[0].planType==="plus"&&result.subscription.identityVerified&&duplicate===null,"verified result was lost or duplicated");
@@ -64,12 +65,46 @@ assert(subscriptionJob.planType==="free"&&requests.length===1&&timers.size===0,"
 func TestFrontendSubscriptionRefreshSendsOnlyTheCurrentAccountOperation(t *testing.T) {
 	vm := frontendSubscriptionHookVM(t)
 	frontendPollingRun(t, vm, `
-const identity={id:subscriptionJob.id,email:subscriptionJob.email,authorizationMethod:"chatgpt",createdAt:"0001-01-01T00:00:00Z",attempt:0,lastOperationAt:"2026-12-01T02:03:04.123456789Z"};
+const identity={id:subscriptionJob.id,email:subscriptionJob.email,accountVersion:subscriptionJob.accountVersion,authorizationMethod:"chatgpt",createdAt:"0001-01-01T00:00:00Z",attempt:0,lastOperationAt:"2026-12-01T02:03:04.123456789Z"};
 const full={...subscriptionJob,...identity,manualExpiresAt:"2034-01-01T00:00:00Z",prompt:"synthetic-extra"};
 subscriptionOptions={...subscriptionOptions,jobs:[full]};
 var hook=renderSubscription();hook.refresh(full);hook.refresh(full);
 const body=JSON.parse(requests[0].options.body);
 assert(requests.length===1&&Object.keys(body).join()==="account"&&Object.keys(body.account).length===Object.keys(identity).length&&Object.keys(identity).every(key=>body.account[key]===identity[key]),"request lost the displayed operation or leaked unrelated fields");
+unmount();`)
+}
+
+func TestFrontendSubscriptionRefreshRequiresCompleteAccountConfirmation(t *testing.T) {
+	vm := frontendSubscriptionHookVM(t)
+	frontendPollingRun(t, vm, `
+for(const patch of [
+ {accountVersion:undefined,createdAt:undefined,lastOperationAt:undefined,attempt:undefined},
+ {accountVersion:undefined},{accountVersion:" "},{createdAt:undefined},{lastOperationAt:undefined},
+ {attempt:undefined},{attempt:-1},{attempt:0.5},{email:" "},{authorizationMethod:undefined},{authorizationMethod:"unsupported"}
+]) {
+ const incomplete={...subscriptionJob,...patch};
+ renderSubscription({...subscriptionOptions,jobs:[incomplete]}).refresh(incomplete);
+ assert(requests.length===0&&!timers.size,"incomplete account started a subscription request");
+}
+const zero={...subscriptionJob,createdAt:"0001-01-01T00:00:00Z",lastOperationAt:"0001-01-01T00:00:00Z",attempt:0};
+renderSubscription({...subscriptionOptions,jobs:[zero]}).refresh(zero);
+assert(requests.length===1,"explicit zero time or attempt rejected");
+const sent=JSON.parse(requests[0].options.body).account;
+assert(sent.createdAt===zero.createdAt&&sent.lastOperationAt===zero.lastOperationAt&&sent.attempt===0,"explicit zero values disappeared");
+unmount();`)
+}
+
+func TestFrontendSubscriptionResponseRequiresAccountOrderingEvidence(t *testing.T) {
+	vm := frontendSubscriptionHookVM(t)
+	frontendPollingRun(t, vm, `
+const updated=subscriptionReply().job;
+for(const updatedAt of [undefined,null,"","invalid"]) {
+ const missing={...subscriptionJob,updatedAt};
+ assert(!Browser.subscriptionResponseIsCurrent(updated,missing,missing),"matching object reference replaced a missing update time");
+ assert(!Browser.subscriptionResponseIsCurrent(updated,missing,{...missing}),"matching payload replaced a missing update time");
+ assert(!Browser.subscriptionResponseIsCurrent({...updated,updatedAt},subscriptionJob,subscriptionJob),"missing receipt update time accepted");
+}
+assert(Browser.subscriptionResponseIsCurrent(updated,subscriptionJob,subscriptionJob),"current operation was rejected");
 unmount();`)
 }
 
@@ -98,7 +133,7 @@ if(scenario==="timeout"||scenario==="unmount")assert(requests[0].options.signal.
 }
 
 func TestFrontendSubscriptionRefreshRejectsUnverifiedOrMismatchingResponses(t *testing.T) {
-	for _, scenario := range []string{"account", "email", "method", "unverified", "unknown-plan", "conflicting-plan", "time", "source", "nanoseconds", "uncertain", "rejected", "failed"} {
+	for _, scenario := range []string{"account", "email", "method", "missing-version", "changed-version", "operation", "unverified", "unknown-plan", "conflicting-plan", "time", "source", "nanoseconds", "uncertain", "rejected", "failed"} {
 		t.Run(scenario, func(t *testing.T) {
 			vm := frontendSubscriptionHookVM(t)
 			if err := vm.Set("scenario", scenario); err != nil {
@@ -109,6 +144,9 @@ var hook=renderSubscription();hook.refresh(subscriptionJob);var result=subscript
 if(scenario==="account")result.job.id="different-account";
 if(scenario==="email")result.job.email="different@example.invalid";
 if(scenario==="method")result.job.authorizationMethod="unsupported";
+if(scenario==="missing-version")delete result.job.accountVersion;
+if(scenario==="changed-version")result.job.accountVersion="operation-B";
+if(scenario==="operation")result.job.lastOperationAt="2026-11-01T00:00:00.000000001Z";
 if(scenario==="unverified")result.subscription.identityVerified=false;
 if(scenario==="unknown-plan")result.subscription.planType="unrecognized";
 if(scenario==="conflicting-plan")result.job.planType="free";
@@ -147,8 +185,9 @@ assert(requests.length===1&&timers.size===0,"uncertain persistence repeated the 
 func TestFrontendSubscriptionRowKeepsColumnsAndUsesIndependentAction(t *testing.T) {
 	vm := frontendSubscriptionComponentVM(t, "accounts")
 	frontendPollingRun(t, vm, `
+Intl.DateTimeFormat=function(){return {format(date){return date.toISOString();}}};
 var refreshes=0,relogins=0,insightRefreshes=0;
-var job={id:"synthetic-subscription",email:"synthetic@example.invalid",authorizationMethod:"chatgpt",planType:"free",status:"completed",canDownload:true,canRefreshSubscription:true};
+var job={id:"synthetic-subscription",updatedAt:"2026-11-06T01:00:00Z",accountVersion:"operation-A",createdAt:"2026-11-01T00:00:00Z",attempt:0,lastOperationAt:"2026-11-01T00:00:00Z",email:"synthetic@example.invalid",authorizationMethod:"chatgpt",planType:"free",status:"completed",canDownload:true,canRefreshSubscription:true};
 var props={job,token:"synthetic",subscriptionAvailable:true,insightEnabled:false,onRefreshSubscription(){refreshes++;},onRelogin(){relogins++;},onRefreshInsights(){insightRefreshes++;}};
 var tree=renderSubscriptionComponent("JobRow",props),button=findPlanBadge(tree);
 assert(button?.type==="button"&&!button.props.disabled&&button.props["aria-label"].includes(job.email)&&content(button)==="Free","plan capsule depends on insights enablement or lost its plan/account label");
@@ -171,20 +210,20 @@ assert(refreshes===1&&relogins===0&&insightRefreshes===0&&requests.length===0,"r
 func TestFrontendSubscriptionDetailsPreferNewObservedJobOverOldInsight(t *testing.T) {
 	vm := frontendSubscriptionComponentVM(t, "account-insight-details")
 	frontendPollingRun(t, vm, `
-var refreshed=0,job={id:"synthetic",email:"synthetic@example.invalid",authorizationMethod:"chatgpt",planType:"plus",canDownload:true,canRefreshSubscription:true,subscriptionPlanCheckedAt:"2026-11-06T01:02:03Z",subscriptionPlanSource:"fresh-source"};
-var snapshot={id:job.id,authorizationMethod:job.authorizationMethod,subscription:{planType:"free",observedAt:"2026-11-01T00:00:00Z",identityVerified:true,reported:false,expiresAt:null}};
-var tree=renderSubscriptionComponent("InsightDataSections",{job,snapshot,now:Date.now(),subscriptionAvailable:true,onRefreshSubscription(){refreshed++;}});
+var refreshed=0,job={id:"synthetic",accountVersion:"operation-A",createdAt:"2026-11-01T00:00:00Z",attempt:0,lastOperationAt:"2026-11-01T00:00:00Z",email:"synthetic@example.invalid",authorizationMethod:"chatgpt",planType:"plus",canDownload:true,canRefreshSubscription:true,subscriptionPlanCheckedAt:"2026-11-06T01:02:03Z",subscriptionPlanSource:"fresh-source"};
+var snapshot={id:job.id,authorizationMethod:job.authorizationMethod,authorizationRevision:"grant-A",accountVersion:job.accountVersion,subscription:{planType:"free",observedAt:"2026-11-01T00:00:00Z",identityVerified:true,reported:false,expiresAt:null}};
+var tree=renderSubscriptionComponent("InsightDataSections",{subject:job,snapshot,now:Date.now(),subscriptionAvailable:true,onRefreshSubscription(){refreshed++;}});
 var block=findMatching(tree,node=>node.props?.className?.includes("insight-subscription-block"));
 assert(content(findPlanBadge(block))==="Plus"&&!content(block).includes("Free")&&content(block).includes("fresh-source"),"older insight snapshot overrode freshly observed plan");
 assert(!content(block).includes("上次查询")&&!findButton(block,"刷新套餐")&&!findMatching(block,node=>node.props?.className==="subscription-refresh-actions"),"details retained the last-query line or independent refresh button");
 findPlanBadge(block).props.onClick();assert(refreshed===1&&requests.length===0,"subscription details bypassed explicit callback");
 assert(content(block).includes("无需开启用量查询")&&content(block).includes("不会重新登录"),"independent safe scope was hidden");
-tree=renderSubscriptionComponent("InsightDataSections",{job,snapshot,subscriptionAvailable:true,subscriptionRefreshState:{requestJob:{...job},checkedAt:job.subscriptionPlanCheckedAt,failed:true,uncertain:true,error:"套餐已查询，本地保存待核实"}});
+tree=renderSubscriptionComponent("InsightDataSections",{subject:job,snapshot,subscriptionAvailable:true,subscriptionRefreshState:{requestJob:{...job},checkedAt:job.subscriptionPlanCheckedAt,failed:true,uncertain:true,error:"套餐已查询，本地保存待核实"}});
 block=findMatching(tree,node=>node.props?.className?.includes("insight-subscription-block"));
 assert(content(findPlanBadge(block))==="Unknown"&&!content(block).includes("Plus")&&!content(block).includes("上次套餐已保留"),"uncertain persistence presented a confirmed current plan");
 assert(content(findMatching(block,node=>node.props?.role==="alert"))==="套餐已查询，本地保存待核实"&&content(block).split("套餐已查询，本地保存待核实").length===2,"subscription details hid or duplicated the unknown-save diagnostic");
-for(const extra of [{subscriptionAvailable:false},{job:{...job,canRefreshSubscription:false}},{subscriptionRefreshState:{busy:true}}]) {
- tree=renderSubscriptionComponent("InsightDataSections",{job,snapshot,subscriptionAvailable:true,onRefreshSubscription(){refreshed++;},...extra});
+for(const extra of [{subscriptionAvailable:false},{subject:{...job,canRefreshSubscription:false}},{subscriptionRefreshState:{busy:true}}]) {
+ tree=renderSubscriptionComponent("InsightDataSections",{subject:job,snapshot,subscriptionAvailable:true,onRefreshSubscription(){refreshed++;},...extra});
  block=findMatching(tree,node=>node.props?.className?.includes("insight-subscription-block"));const badge=findPlanBadge(block);
  assert(extra.subscriptionAvailable===false?badge.type==="span"&&!badge.props.onClick:badge.type==="button"&&badge.props.disabled&&!badge.props.onClick,"details capsule bypassed feature, capability, or busy restriction");
 }
@@ -220,7 +259,7 @@ func TestFrontendSubscriptionAppMergesReturnedJobImmediately(t *testing.T) {
 	vm := frontendSubscriptionAppLifecycleVM(t)
 	frontendPollingRun(t, vm, `
 location.hash="#accounts";render();
-var job={id:"synthetic-subscription",email:"synthetic@example.invalid",authorizationMethod:"chatgpt",planType:"free",canDownload:true,canRefreshSubscription:true,status:"completed"};
+var job={id:"synthetic-subscription",updatedAt:"2026-11-06T01:00:00Z",accountVersion:"operation-A",createdAt:"2026-11-01T00:00:00Z",attempt:0,lastOperationAt:"2026-11-01T00:00:00Z",email:"synthetic@example.invalid",authorizationMethod:"chatgpt",planType:"free",canDownload:true,canRefreshSubscription:true,status:"completed"};
 appState.setFeatures({accountSubscription:true});appState.setToken("synthetic");appState.setJobs([job]);appState.setJobSelectionIndex([job]);
 var tree=render(),row=find(tree,"JobRow");assert(row.props.stateVerified&&row.props.subscriptionAvailable&&typeof row.props.onRefreshSubscription==="function","App did not wire an independent row action for the verified account projection");
 row.props.onRefreshSubscription();row.props.onRefreshSubscription();
@@ -239,8 +278,8 @@ row.props.onViewInsights();tree=render();var detail=find(tree,"AccountInsightsDi
 func TestFrontendSubscriptionNewObservationFencesOldExpirationCache(t *testing.T) {
 	vm := frontendBrowserVM(t, "accountInsights")
 	frontendPollingRun(t, vm, `
-var job={id:"synthetic",authorizationMethod:"chatgpt",planType:"plus",subscriptionPlanCheckedAt:"2026-11-06T01:02:03Z",subscriptionPlanStale:false,subscriptionExpiresAt:"",manualExpiresAt:"2027-01-01T00:00:00Z"};
-var snapshot={id:job.id,authorizationMethod:job.authorizationMethod,subscription:{identityVerified:true,reported:true,observedAt:"2026-11-01T00:00:00Z",expiresAt:"2026-12-01T00:00:00Z"}};
+var job={id:"synthetic",authorizationMethod:"chatgpt",accountVersion:"operation-A",planType:"plus",subscriptionPlanCheckedAt:"2026-11-06T01:02:03Z",subscriptionPlanStale:false,subscriptionExpiresAt:"",manualExpiresAt:"2027-01-01T00:00:00Z"};
+var snapshot={id:job.id,authorizationMethod:job.authorizationMethod,authorizationRevision:"grant-A",accountVersion:job.accountVersion,subscription:{identityVerified:true,reported:true,observedAt:"2026-11-01T00:00:00Z",expiresAt:"2026-12-01T00:00:00Z"}};
 for(const observedAt of [snapshot.subscription.observedAt,job.subscriptionPlanCheckedAt,undefined]) {
  const historical={...snapshot,subscription:{...snapshot.subscription,observedAt}};
  assert(Browser.getInsightExpirationJob(job,historical)===job,"older or undated insights resurrected expiry cleared by newer subscription query");
@@ -297,7 +336,7 @@ func TestFrontendSubscriptionAppFunctionalMergePreservesUnrenderedNewerState(t *
 	vm := frontendAppCommandVM(t)
 	frontendPollingRun(t, vm, `
 location.hash="#accounts";render();
-var job={id:"synthetic-subscription",email:"synthetic@example.invalid",authorizationMethod:"chatgpt",planType:"free",canDownload:true,canRefreshSubscription:true,status:"completed",updatedAt:"2026-11-06T01:00:00Z"};
+var job={id:"synthetic-subscription",updatedAt:"2026-11-06T01:00:00Z",accountVersion:"operation-A",createdAt:"2026-11-01T00:00:00Z",attempt:0,lastOperationAt:"2026-11-01T00:00:00Z",email:"synthetic@example.invalid",authorizationMethod:"chatgpt",planType:"free",canDownload:true,canRefreshSubscription:true,status:"completed"};
 appState.setFeatures({accountSubscription:true});appState.setToken("synthetic");appState.setJobs([job]);appState.setJobSelectionIndex([job]);
 var row=find(render(),"JobRow");row.props.onRefreshSubscription();
 assert(row.props.stateVerified&&requests.length===1&&requests[0].url.endsWith("/refresh-subscription"),"verified account projection did not admit exactly one subscription query");

@@ -76,7 +76,7 @@ function pendingLastUpload(run, source) {
 // The execute request may first return a waiting receipt. In either order,
 // keep the original operation until its individual deliveries agree.
 func TestFrontendMonitorProbeFollowupPolicy(t *testing.T) {
-	for _, mode := range []string{"immediate", "wait", "conflict", "pending", "commit", "legacy"} {
+	for _, mode := range []string{"immediate", "wait", "conflict", "pending", "commit", "totalsOnly"} {
 		t.Run(mode, func(t *testing.T) {
 			vm := frontendMonitorEditorVM(t)
 			run := frontendProbeReceipt("probe-followup", true)
@@ -104,7 +104,7 @@ function check(receipt){
    "unresolved receipt lost original id or allowed a second execute");
  submit.props.onClick();
  assert(posts().length===1,"old execute callback bypassed the pending operation");
- if(mode==="conflict")assert(content(tree).includes("补号回执不完整")&&!content(tree).includes("已核对本次操作回执"),"conflict claimed settlement");
+if(mode==="conflict"||mode==="totalsOnly")assert(content(tree).includes("补号回执不完整")&&!content(tree).includes("已核对本次操作回执"),"conflict claimed settlement");
  if(mode==="pending")assert(content(tree).includes("待核实")&&content(tree).includes("1 条")&&!content(tree).includes("已核对本次操作回执"),"pending delivery lost earlier confirmation");
  if(mode==="commit")assert(content(tree).includes("本地记录待恢复")&&!content(tree).includes("已核对本次操作回执"),"local commit claimed settlement");
  button.props.onClick();
@@ -125,10 +125,10 @@ const req=JSON.parse(posts()[0].options.body);
 assert(req.operationId===final.operationId&&req.policyRevision===final.policyRevision&&req.configRevision===final.configRevision,"fixture version");
 const waiting=waitingEvidence({...req,target:"cpa",action:"execute",code:"waiting_account"});
 const conflict={...final,accepted:2};
-const legacy={...final,accountAttempts:undefined,claims:undefined,results:undefined};
+const totalsOnly={...final,accountAttempts:undefined,claims:undefined,results:undefined};
 const pending=pendingLastUpload(JSON.parse(probeFinal),"credential");
 const commit={...final,code:"local_commit_pending"};
-ok(posts()[0],{immediate:final,conflict,wait:waiting,pending,commit,legacy}[mode]);
+ok(posts()[0],{immediate:final,conflict,wait:waiting,pending,commit,totalsOnly}[mode]);
 `)
 			switch mode {
 			case "conflict":
@@ -143,17 +143,15 @@ check({...pending,code:"remote_binding_confirmed",accepted:2,pending:0,
  uploadReadback:{...pending.uploadReadback,code:"remote_binding_confirmed",remoteId:"last.json"}});
 `)
 			}
-			if mode == "wait" || mode == "conflict" || mode == "commit" {
+			if mode == "wait" || mode == "conflict" || mode == "commit" || mode == "totalsOnly" {
 				frontendPollingRun(t, vm, `check(final);`)
 			}
 			frontendPollingRun(t, vm, `
 const tree=editor();
 assert(posts().length===1&&!recovery.runs.cpa&&!findButton(tree,"核对本地回执"),"final evidence did not settle exactly once");
-if(mode!=="legacy"){
- const note=findMatching(tree,n=>n.type?.name==="Notice"&&content(n).includes("未上传"));
- assert(note?.props.warning&&content(note).includes("登录授权已保存")&&content(note).includes("检查未通过")&&content(note).includes(mode==="pending"?"2 条":"1 条"),
-   "policy lost the account warning or another confirmed upload: "+content(note));
-}
+const note=findMatching(tree,n=>n.type?.name==="Notice"&&content(n).includes("未上传"));
+assert(note?.props.warning&&content(note).includes("登录授权已保存")&&content(note).includes("检查未通过")&&content(note).includes(mode==="pending"?"2 条":"1 条"),
+  "policy lost the account warning or another confirmed upload: "+content(note));
 `)
 			frontendPollingRun(t, vm, `
 assert(requests.at(-1).url==="/api/inventory/targets/cpa","no status refresh after final evidence");

@@ -145,14 +145,14 @@ func (r jobOperationRunner) run(ctx context.Context, job *jobs.Job, emit func(jo
 		return errors.New("TOTP_SETUP_PERSISTENCE_REQUIRED: 设置 2FA 需要可用的持久凭据存储")
 	}
 	grantPath := jobs.OAuthGrantPath(cfg.OutputRoot, job)
+	if explicit := cfg.CLI.CompleteOAuthGrant; op == "complete-oauth-grant" && job.OAuthResultID == "" && explicit != "" && vals["grantPath"] == explicit {
+		grantPath = explicit
+	}
 	if grantPath == "" {
 		return errors.New("OAUTH_RESULT_ID_INVALID: 本地授权结果标识无效，未读取旧结果或连接远端")
 	}
 	outputPath := filepath.Join(cfg.OutputRoot, job.ID, "sub2api-import-oauth.json")
 	if cfg.CLI.Enabled() {
-		if v, ok := vals["grantPath"].(string); cfg.CLI.CompleteOAuthGrant != "" && ok && v != "" {
-			grantPath = v
-		}
 		if v, ok := vals["outputPath"].(string); ok && v != "" {
 			outputPath = v
 		}

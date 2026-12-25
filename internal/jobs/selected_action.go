@@ -138,7 +138,9 @@ func (m *Manager) CancelAllSelected(version string) ([]string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	scope, ids := m.cancellationScopeLocked()
-	if scope.Version == "" || version != "" && (scope.Version != version || scope.Count == 0) {
+	// With an empty queue only a failed bulk save may be retried. The
+	// original nonempty selection can never authorize the retry.
+	if version == "" || scope.Version != version || scope.Count == 0 && !m.cancelAllSavePending {
 		return nil, ErrAccountActionChanged
 	}
 	return m.cancelAllLocked(ids)

@@ -195,7 +195,6 @@ func (cfg poolPipelineConfiguration) protectSub2Repairs() bool {
 
 // Keep every original 401 protected even if it now reports another
 // diagnostic. Rejected children and locally absent records use distinct proofs.
-// A pre-upgrade cycle still carries the IDs of its planned children.
 func (cycle *poolPipelineCycle) cleanupContext(ctx context.Context) context.Context {
 	if !cycle.Configuration.protectSub2Repairs() {
 		return ctx

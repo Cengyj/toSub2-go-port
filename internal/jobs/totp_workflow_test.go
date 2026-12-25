@@ -97,7 +97,7 @@ func persistWorkflowFactor(t *testing.T, m *Manager, vault *memoryVault, job *Jo
 		t.Fatal(err)
 	}
 	c, _ := vault.Load(job.Email)
-	c.TOTPSecret, c.TOTPResetPending = completionFixtureSeed, false
+	c.TOTPSecret, c.TOTPFactorID, c.TOTPResetPending = completionFixtureSeed, "fixture-new", false
 	if err := vault.Save(job.Email, c); err != nil {
 		t.Fatal(err)
 	}

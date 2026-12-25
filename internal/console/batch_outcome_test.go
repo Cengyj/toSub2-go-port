@@ -89,7 +89,7 @@ func TestBatchSubmissionPersistenceFailureDoesNotClaimQueued(t *testing.T) {
 	if err := os.Mkdir(metadata, 0700); err != nil {
 		t.Fatal(err)
 	}
-	w := frontendRequest(s, http.MethodPost, "/api/jobs/relogin-batch", map[string]any{"ids": []string{j.ID}}, "test")
+	w := currentAccountRequest(s, http.MethodPost, "/api/jobs/relogin-batch", map[string]any{"ids": []string{j.ID}}, "test")
 	var result batchSubmissionResult
 	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
@@ -113,7 +113,7 @@ func TestBatchReauthorizationPrevalidatesEntireSelection(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	w := frontendRequest(s, http.MethodPost, "/api/jobs/reauthorize-batch", map[string]any{"ids": []string{"ready", "busy"}}, "test")
+	w := currentAccountRequest(s, http.MethodPost, "/api/jobs/reauthorize-batch", map[string]any{"ids": []string{"ready", "busy"}}, "test")
 	if w.Code != http.StatusConflict || m.QueuePosition("ready") != 0 {
 		t.Fatal("ineligible selection was partially queued before prevalidation")
 	}
@@ -225,11 +225,11 @@ func TestBatchSubmissionSeparatesQueuedFailedAndSkipped(t *testing.T) {
 				if err := vault.Save("blocked@example.test", credentials.Credentials{TOTPResetPending: true}); err != nil {
 					t.Fatal(err)
 				}
-				ids := []string{"ready", "blocked", "busy", "ready"}
+				ids := []string{"ready", "blocked", "busy"}
 				wantStatus, wantQueued, wantFailed, wantSkipped := http.StatusOK, 1, 1, 1
 				if action == "reauthorize" {
 					// Reauthorization intentionally prevalidates every selection.
-					ids, wantSkipped = []string{"ready", "blocked", "ready"}, 0
+					ids, wantSkipped = []string{"ready", "blocked"}, 0
 				}
 				switch scenario {
 				case "failed":
@@ -239,12 +239,12 @@ func TestBatchSubmissionSeparatesQueuedFailedAndSkipped(t *testing.T) {
 				case "queued":
 					ids, wantQueued, wantFailed, wantSkipped = []string{"ready"}, 1, 0, 0
 				}
-				w := frontendRequest(s, http.MethodPost, "/api/jobs/"+action+"-batch", map[string]any{"ids": ids}, "test")
+				w := currentAccountRequest(s, http.MethodPost, "/api/jobs/"+action+"-batch", map[string]any{"ids": ids}, "test")
 				var got struct {
-					OK                                         bool   `json:"ok"`
-					Outcome                                    string `json:"outcome"`
-					Selected, Started, Queued, Failed, Skipped int
-					Jobs                                       []struct {
+					OK                                bool   `json:"ok"`
+					Outcome                           string `json:"outcome"`
+					Selected, Queued, Failed, Skipped int
+					Jobs                              []struct {
 						ID string `json:"id"`
 					} `json:"jobs"`
 					Failures []struct {
@@ -258,7 +258,7 @@ func TestBatchSubmissionSeparatesQueuedFailedAndSkipped(t *testing.T) {
 				if w.Code != wantStatus || got.Queued != wantQueued || got.Failed != wantFailed || got.Skipped != wantSkipped || got.Outcome != scenario {
 					t.Fatalf("status=%d outcome=%q queued=%d failed=%d skipped=%d; want %d/%s/%d/%d/%d", w.Code, got.Outcome, got.Queued, got.Failed, got.Skipped, wantStatus, scenario, wantQueued, wantFailed, wantSkipped)
 				}
-				if got.Selected != wantQueued+wantFailed+wantSkipped || got.Started != got.Queued || len(got.Jobs) != got.Queued || len(got.Failures) != got.Failed || got.OK != (wantFailed == 0 && wantQueued > 0) {
+				if got.Selected != wantQueued+wantFailed+wantSkipped || len(got.Jobs) != got.Queued || len(got.Failures) != got.Failed || got.OK != (wantFailed == 0 && wantQueued > 0) {
 					t.Fatal("batch outcome counts or success flag are inconsistent")
 				}
 				if wantFailed > 0 && (got.Failures[0].ID != "blocked" || got.Failures[0].Error == "") {

@@ -11,7 +11,7 @@ import (
 	"tosub2-go-port/internal/jobs"
 )
 
-func TestPasswordLoginLegacyToggleIsIgnoredForEveryAuthorizationRoute(t *testing.T) {
+func TestPasswordLoginRejectsLegacyToggleForEveryAuthorizationRoute(t *testing.T) {
 	for _, action := range []string{"retry", "relogin", "relogin-batch", "reauthorize-batch", "regenerate"} {
 		for _, method := range []string{"chatgpt", ""} {
 			for _, legacy := range []bool{true, false} {
@@ -43,9 +43,15 @@ func TestPasswordLoginLegacyToggleIsIgnoredForEveryAuthorizationRoute(t *testing
 						path = "/api/jobs/" + action
 						body["ids"] = ids
 					}
-					w := frontendRequest(s, http.MethodPost, path, body, "test")
+					before := m.List()
+					w := currentAccountRequest(s, http.MethodPost, path, body, "test")
+					if w.Code != http.StatusBadRequest || !reflect.DeepEqual(before, m.List()) || strings.Contains(w.Body.String(), "synthetic-primary-password") || strings.Contains(w.Body.String(), "synthetic-second-password") {
+						t.Fatalf("obsolete toggle was accepted, changed jobs or leaked credentials: status=%d", w.Code)
+					}
+					delete(body, "requirePasswordLogin")
+					w = currentAccountRequest(s, http.MethodPost, path, body, "test")
 					if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "synthetic-primary-password") || strings.Contains(w.Body.String(), "synthetic-second-password") {
-						t.Fatalf("legacy client was rejected or leaked credentials: status=%d", w.Code)
+						t.Fatalf("current command rejected or leaked credentials: status=%d", w.Code)
 					}
 					for _, id := range ids {
 						in, _ := m.InputCopy(id)
@@ -86,7 +92,7 @@ func TestPasswordLoginRejectsAmbiguousOrUnrelatedChoices(t *testing.T) {
 		} else if tc.action == "create" {
 			path = "/api/jobs"
 		}
-		w := frontendRequest(s, http.MethodPost, path, tc.values, "test")
+		w := currentAccountRequest(s, http.MethodPost, path, tc.values, "test")
 		after, _ := m.Get(j.ID)
 		if w.Code != http.StatusBadRequest || !reflect.DeepEqual(before, after) || len(m.List()) != 2 {
 			t.Errorf("invalid selection mutated a job: %s status=%d", tc.action, w.Code)
@@ -101,12 +107,15 @@ func TestFrontendAuthorizationNeverRequiresPasswordToggle(t *testing.T) {
 			vm.Set("entry", entry)
 			frontendPollingRun(t, vm, `
 prepareBatch();
-const index={id:"test-login",email:"demo@synthetic.invalid",status:entry==="local"?"resume_available":"canceled",canResume:entry==="local",operationStatus:"canceled",authorizationMethod:entry==="unsupported"?"unsupported":"chatgpt",canRetry:entry!=="unsupported",canForceRelogin:true};
+const index={id:"test-login",email:"demo@synthetic.invalid",accountVersion:"seen-login",accountRecordVersion:"record-login",
+  createdAt:"2026-12-10T00:00:00Z",lastOperationAt:"2026-12-11T00:00:00Z",attempt:1,
+  status:entry==="local"?"resume_available":"canceled",canResume:entry==="local",operationStatus:"canceled",
+  authorizationMethod:entry==="unsupported"?"unsupported":"chatgpt",canRetry:entry!=="unsupported",canForceRelogin:true};
 const withoutPassword=entry.includes("without-password"),offPage=entry.startsWith("batch-off-page");
 const row={...index,loginMode:withoutPassword?"email_otp":"password"};
 if(offPage)index.loginMode=row.loginMode;
 const multiple=entry==="batch-many";
-const other={...row,id:"other",email:"other@synthetic.invalid"};
+const other={...row,id:"other",email:"other@synthetic.invalid",accountVersion:"seen-other",accountRecordVersion:"record-other"};
 appState.setJobs(offPage?[other]:[row]);appState.setJobSelectionIndex(multiple||offPage?[index,other]:[index]);
 appState.setSelectedJobIds(new Set(multiple?["test-login","other"]:["test-login"]));
 const tree=render(),single=find(tree,"JobRow");
@@ -119,6 +128,10 @@ assert(!("passwordLogin" in dialog.props.action),"authorization still exposed a 
 dialog.props.onSubmit(entry==="explicit-off"?{requirePasswordLogin:false}:{});
 assert(requests.length===1,"missing or repeated confirmation");
 const body=JSON.parse(requests[0].options.body);
+if(entry.startsWith("batch")){
+  assert(body.accountVersions?.["test-login"]==="seen-login"&&Object.keys(body.accountVersions).length===(multiple?2:1)
+    &&(!multiple||body.accountVersions.other==="seen-other"),"batch lost the confirmed account versions");
+}else assert(requests[0].options.headers["X-Account-Version"]==="seen-login","row lost the confirmed account version");
 assert(!("authorizationMethod" in body),"obsolete method selector submitted");
 assert(!("requirePasswordLogin" in body),"authorization sent a password toggle for "+entry);
 assert(!("password" in body)&&!("totpSecret" in body)&&!("email_otp" in body),"UI sent credentials with a mode choice");

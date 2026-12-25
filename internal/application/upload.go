@@ -83,8 +83,8 @@ func UploadSavedAuthorizationAtOrigin(ctx context.Context, root, origin string, 
 			}
 			return manager.CheckTOTPWorkflowExportContext(ctx, job.ID)
 		}
-		// Standalone callers must not silently bypass a policy saved by the
-		// console. They may keep the legacy path only when gating is disabled.
+		// Standalone callers without a controller must still honor the saved
+		// policy. An unreadable policy or a required check blocks the upload.
 		settings, err := accountquality.ReadSettings(root)
 		if err != nil || settings.ChecksBeforeUpload() {
 			return &sub2api.AuthorizationGateError{Reason: "settings"}
@@ -132,9 +132,8 @@ func UploadSavedAuthorizationAtOrigin(ctx context.Context, root, origin string, 
 		var currentRemotePlans []string
 		if job.Operation == "relogin" && job.LastOperationType == "automatic_relogin" {
 			filename, _ := values["cpaRepairFilename"].(string)
-			if filename == "" {
-				// Repairs queued before email filenames always addressed the old file.
-				filename = cpa.LegacyAuthFilename(job.Email, file.AccountID)
+			if filename == "" || filename != file.Filename {
+				return manager.PauseCPAAutoRepairUpload(job.ID, "无法核实 CPA 原授权文件名，已保留新授权并停止自动覆盖")
 			}
 			files, err := client.ListAuthFiles(ctx)
 			if err != nil {
@@ -149,7 +148,6 @@ func UploadSavedAuthorizationAtOrigin(ctx context.Context, root, origin string, 
 				if err != nil || !matches {
 					continue
 				}
-				file.Filename = remote.Filename
 				file.RequireExisting = true
 				currentRemotePlans = []string{remote.PlanType}
 				matched = true

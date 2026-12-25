@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"math"
 	"os"
@@ -36,7 +37,7 @@ type Dependencies struct {
 	AccountSource *AccountSourceHooks
 	Connection    func(string) Connection
 	// Unified providers return normalized, durably confirmed configuration.
-	// A false handled result preserves the standalone legacy file readers.
+	// Once bound, unavailable providers stop work without falling back to disk.
 	// Providers must not call back into Service while its locks are held.
 	UnifiedPolicy func(string) (Policy, bool, error)
 	UnifiedTarget func() (AutomaticTarget, bool, error)
@@ -121,6 +122,12 @@ func (s *Service) controlLease(t, kind string, acquire func(string, string) (fun
 	return release, e
 }
 
+func (d Dependencies) unified() bool {
+	return d.UnifiedPolicy != nil || d.UnifiedTarget != nil || d.UnifiedOverview != nil
+}
+
+const policySchema = 7
+
 type storedPolicy struct {
 	Schema int
 	Policy Policy
@@ -135,126 +142,35 @@ func (s *Service) readPolicy(t string) (Policy, int, error) {
 	if !validTarget(t) {
 		return Policy{}, 0, ErrPolicy
 	}
-	if provider := s.deps.UnifiedPolicy; provider != nil {
-		p, handled, err := provider(t)
-		if err != nil {
+	if s.deps.unified() {
+		if s.deps.UnifiedPolicy == nil {
+			return Policy{}, 0, ErrPolicyUnreadable
+		}
+		p, handled, err := s.deps.UnifiedPolicy(t)
+		if err != nil || !handled || ValidateUnifiedPolicy(t, p) != nil {
 			return Policy{}, 0, errors.Join(ErrPolicyUnreadable, err)
 		}
-		if handled {
-			if err := ValidateUnifiedPolicy(t, p); err != nil {
-				return Policy{}, 0, err
-			}
-			p.SourcePreference = sourcePreference(p.SourcePreference)
-			return p, 7, nil
-		}
+		return p, policySchema, nil
 	}
-	return s.readLegacyPolicy(t)
-}
-
-func (s *Service) readLegacyPolicy(t string) (Policy, int, error) {
-	// All persisted schema versions include these fields. A missing file
-	// denotes defaults, but a missing or null switch in an existing file
-	// cannot establish that the other monitor is safe to run.
 	var disk struct {
 		Schema int
-		Policy struct {
-			Policy
-			Revision       *int64 `json:"revision"`
-			Enabled        *bool  `json:"enabled"`
-			CleanupEnabled *bool  `json:"cleanupEnabled"`
-			RefreshEnabled *bool  `json:"refreshEnabled"`
-		}
+		Policy json.RawMessage
 	}
-	e := read(s.path(t, "policy"), &disk)
-	if errors.Is(e, os.ErrNotExist) {
-		p := DefaultPolicy()
-		if t == "cpa" {
-			p.CPACleanupMode = CPACleanupTerminal
-		}
-		return p, 0, nil
+	err := read(s.path(t, "policy"), &disk)
+	if errors.Is(err, os.ErrNotExist) {
+		return DefaultPolicyForTarget(t), 0, nil
 	}
-	fields := disk.Policy
-	if e != nil || fields.Revision == nil || fields.Enabled == nil || fields.CleanupEnabled == nil || fields.RefreshEnabled == nil {
+	if err != nil || disk.Schema != policySchema {
 		return Policy{}, 0, ErrPolicyUnreadable
 	}
-	envelope := storedPolicy{Schema: disk.Schema, Policy: fields.Policy}
-	envelope.Policy.Revision, envelope.Policy.Enabled = *fields.Revision, *fields.Enabled
-	envelope.Policy.CleanupEnabled, envelope.Policy.RefreshEnabled = *fields.CleanupEnabled, *fields.RefreshEnabled
-	envelope.Policy.SourceScope = sourceScope(envelope.Policy.SourceScope)
-	envelope.Policy.SourcePreference = sourcePreference(envelope.Policy.SourcePreference)
-	if envelope.Schema < 7 {
-		if envelope.Policy.PreUploadReview.Enabled {
-			return Policy{}, 0, ErrPolicyUnreadable
-		}
-		if envelope.Policy.PreUploadReview == (PreUploadReview{}) {
-			envelope.Policy.PreUploadReview = defaultPreUploadReview()
-		}
-	}
-	if t == "cpa" && envelope.Schema < 6 && envelope.Policy.CPACleanupMode == "" {
-		envelope.Policy.CPACleanupMode = CPACleanupTerminal
-	}
-	if envelope.Schema < 6 && envelope.Policy.CPACleanupMode == CPACleanupUpstream {
+	p, err := DecodePolicy(disk.Policy)
+	if err != nil || ValidateUnifiedPolicy(t, p) != nil {
 		return Policy{}, 0, ErrPolicyUnreadable
 	}
-	if envelope.Schema >= 1 && envelope.Schema <= 4 && envelope.Policy.AdvanceVersion == 0 {
-		// Legacy files have no advance settings. Reading supplies defaults in
-		// memory only; neither their bytes nor policy revision are changed.
-		if envelope.Policy.AdvanceEnabled || envelope.Policy.LifetimeMinutes != 0 || envelope.Policy.LeadMinutes != 0 || envelope.Policy.AdvancePercent != 0 {
-			return Policy{}, 0, ErrPolicyUnreadable
-		}
-		envelope.Policy.AdvanceVersion, envelope.Policy.AdvancePercent = 1, 50
-	}
-	if !envelope.Policy.valid(t) {
-		return Policy{}, 0, ErrPolicyUnreadable
-	}
-	if envelope.Schema < 5 && envelope.Policy.AdvanceEnabled {
-		return Policy{}, 0, ErrPolicyUnreadable
-	}
-	switch envelope.Schema {
-	case 1:
-		// Keep the same trigger until the user edits this policy. Reads never
-		// rewrite the policy or its revision, even across multiple restarts.
-		if envelope.Policy.SourceScope != SourceAll || envelope.Policy.QuotaBasis != "" || envelope.Policy.ThresholdPercent > legacyMaxThreshold {
-			return Policy{}, 0, ErrPolicyUnreadable
-		}
-		envelope.Policy.ThresholdPercent *= envelope.Policy.TargetCount
-		envelope.Policy.QuotaBasis = sumQuotaBasis
-	case 2:
-		if envelope.Policy.SourceScope != SourceAll || envelope.Policy.QuotaBasis != sumQuotaBasis {
-			return Policy{}, 0, ErrPolicyUnreadable
-		}
-	case 3:
-		if envelope.Policy.SourceScope != SourceProject || envelope.Policy.QuotaBasis != sumQuotaBasis {
-			return Policy{}, 0, ErrPolicyUnreadable
-		}
-	case 4:
-		if t != "sub2api" || envelope.Policy.GroupID != 0 || envelope.Policy.QuotaBasis != sumQuotaBasis {
-			return Policy{}, 0, ErrPolicyUnreadable
-		}
-	case 5:
-		if envelope.Policy.GroupID != 0 || envelope.Policy.QuotaBasis != sumQuotaBasis {
-			return Policy{}, 0, ErrPolicyUnreadable
-		}
-	case 6:
-		if t != "cpa" || envelope.Policy.CPACleanupMode == "" || envelope.Policy.GroupID != 0 || envelope.Policy.QuotaBasis != sumQuotaBasis {
-			return Policy{}, 0, ErrPolicyUnreadable
-		}
-	case 7:
-		if t == "cpa" && envelope.Policy.CPACleanupMode == "" || envelope.Policy.GroupID != 0 || envelope.Policy.QuotaBasis != sumQuotaBasis {
-			return Policy{}, 0, ErrPolicyUnreadable
-		}
-	default:
-		return Policy{}, 0, ErrPolicyUnreadable
-	}
-	// Current Sub2API groups come from the bound service configuration.
-	// Preserve old on-disk evidence until the next explicit policy save.
-	envelope.Policy.GroupID = 0
-	return envelope.Policy, envelope.Schema, nil
+	return p, policySchema, nil
 }
 
-// ExportPolicy reads the effective normalized policy without changing legacy
-// documents, revisions or independent switches. The controller can migrate both
-// targets into one atomic configuration publication.
+// ExportPolicy reads the effective policy without changing the active revision.
 func (s *Service) ExportPolicy(target string) (Policy, error) { return s.policy(target) }
 
 // TryHoldControlUpdate prevents a configuration publication from superseding
@@ -328,8 +244,7 @@ func (s *Service) TryHoldControlResolution(ctx context.Context) (func(), error) 
 // current connection, but does not publish it. The caller must hold its unified
 // configuration writer lock through preparation and durable publication.
 func (s *Service) PreparePolicy(ctx context.Context, target string, p Policy) (Policy, error) {
-	p, _, err := s.preparePolicy(ctx, target, p, true)
-	return p, err
+	return s.preparePolicy(ctx, target, p, true)
 }
 
 // PreparePausedPolicy lets a unified editor pause the master switch when
@@ -337,119 +252,65 @@ func (s *Service) PreparePolicy(ctx context.Context, target string, p Policy) (P
 // The full policy and both revisions must still match. Saving a standalone
 // policy or enabling automation continues to require a usable connection.
 func (s *Service) PreparePausedPolicy(ctx context.Context, target string, p Policy) (Policy, error) {
-	p, _, err := s.preparePolicy(ctx, target, p, false)
-	return p, err
+	return s.preparePolicy(ctx, target, p, false)
 }
 
+// Save writes the standalone service's policy. A unified controller owns
+// publication for both services, even while its configuration is unavailable.
 func (s *Service) Save(ctx context.Context, t string, p Policy) (Policy, error) {
 	if !validTarget(t) {
 		return Policy{}, ErrPolicy
+	}
+	if s.deps.unified() {
+		return Policy{}, ErrUnifiedControl
 	}
 	unlock, err := s.lock(t, "policy")
 	if err != nil {
 		return Policy{}, err
 	}
 	defer unlock()
-	if provider := s.deps.UnifiedPolicy; provider != nil {
-		_, handled, err := provider(t)
-		if err != nil {
-			return Policy{}, errors.Join(ErrPolicyUnreadable, err)
-		}
-		if handled {
-			return Policy{}, ErrUnifiedControl
-		}
-	}
-	p, schema, err := s.preparePolicy(ctx, t, p, true)
+	p, err = s.PreparePolicy(ctx, t, p)
 	if err != nil {
 		return Policy{}, err
 	}
-	return p, commit(ctx, s.path(t, "policy"), storedPolicy{Schema: schema, Policy: p})
+	return p, commit(ctx, s.path(t, "policy"), storedPolicy{Schema: policySchema, Policy: p})
 }
 
-func (s *Service) preparePolicy(ctx context.Context, t string, p Policy, requireConnection bool) (Policy, int, error) {
+func (s *Service) preparePolicy(ctx context.Context, t string, p Policy, requireConnection bool) (Policy, error) {
 	if err := ctx.Err(); err != nil {
-		return Policy{}, 0, err
+		return Policy{}, err
 	}
 	if p.QuotaBasis != sumQuotaBasis {
-		return Policy{}, 0, ErrQuotaBasis
+		return Policy{}, ErrQuotaBasis
 	}
-	missingScope := p.SourceScope == ""
-	p.SourceScope = sourceScope(p.SourceScope)
-	if !validTarget(t) || p.GroupID != 0 {
-		return Policy{}, 0, ErrPolicy
-	}
-	if p.AdvanceVersion < 0 || p.AdvanceVersion > 1 {
-		return Policy{}, 0, ErrAdvanceVersion
-	}
-	old, oldSchema, e := s.readPolicy(t)
-	if e != nil {
-		return Policy{}, 0, e
-	}
-	if p.SourcePreference == "" {
-		p.SourcePreference = old.SourcePreference
-	}
-	p.SourcePreference = sourcePreference(p.SourcePreference)
-	if old.Revision != p.Revision || p.Revision == math.MaxInt64 {
-		return Policy{}, 0, ErrRevision
-	}
-	if p.PreUploadReview == (PreUploadReview{}) {
-		p.PreUploadReview = old.PreUploadReview
+	if p.AdvanceVersion != 1 {
+		return Policy{}, ErrAdvanceVersion
 	}
 	if !p.PreUploadReview.valid(p.RoundLimit) {
-		return Policy{}, 0, errors.Join(ErrPolicy, ErrPreUploadReview)
-	}
-	// A client predating the scope selector must preserve the saved choice.
-	if missingScope {
-		p.SourceScope = old.SourceScope
-	}
-	// Older clients have no CPA mode selector. Only an explicit selection
-	// changes the operator's saved cleanup rule.
-	if t == "cpa" && p.CPACleanupMode == "" {
-		p.CPACleanupMode = old.CPACleanupMode
-	}
-	// A client predating this condition cannot clear it by omitting its
-	// fields, including when it edits an advance-only enabled policy.
-	if p.AdvanceVersion == 0 {
-		p.AdvanceVersion = 1
-		p.AdvanceEnabled, p.LifetimeMinutes = old.AdvanceEnabled, old.LifetimeMinutes
-		p.LeadMinutes, p.AdvancePercent = old.LeadMinutes, old.AdvancePercent
+		return Policy{}, errors.Join(ErrPolicy, ErrPreUploadReview)
 	}
 	if !p.advanceValid() {
-		return Policy{}, 0, errors.Join(ErrPolicy, ErrAdvancePolicy)
+		return Policy{}, errors.Join(ErrPolicy, ErrAdvancePolicy)
 	}
-	if !p.valid(t) {
-		return Policy{}, 0, ErrPolicy
+	if ValidateUnifiedPolicy(t, p) != nil {
+		return Policy{}, ErrPolicy
+	}
+	old, err := s.policy(t)
+	if err != nil {
+		return Policy{}, err
+	}
+	if old.Revision != p.Revision || p.Revision == math.MaxInt64 {
+		return Policy{}, ErrRevision
 	}
 	c := s.deps.Connection(t)
 	if p.ConfigRevision != c.Revision {
-		return Policy{}, 0, ErrRevision
+		return Policy{}, ErrRevision
 	}
 	if requireConnection && (p.Enabled || p.CleanupEnabled) && !c.Configured {
-		return Policy{}, 0, ErrConnection
+		return Policy{}, ErrConnection
 	}
 	p.Revision++
-	p.ConfigRevision = c.Revision
-	schema := 2
-	if t == "sub2api" {
-		// Older clients cannot execute a saved service-group policy correctly.
-		schema = 4
-	} else if p.SourceScope == SourceProject {
-		// Older binaries must reject a policy they would otherwise run unscoped.
-		schema = 3
-	}
-	if p.AdvanceEnabled || oldSchema == 5 {
-		// Once used, batch evidence survives disabling the condition. Older
-		// binaries must stop rather than silently forget that protection.
-		schema = 5
-	}
-	if p.CPACleanupMode == CPACleanupUpstream || oldSchema == 6 {
-		schema = 6
-	}
-	if p.PreUploadReview.Enabled || oldSchema == 7 {
-		// Earlier binaries cannot enforce the pre-upload wait.
-		schema = 7
-	}
-	return p, schema, ctx.Err()
+	return p, ctx.Err()
 }
 
 func (s *Service) Pause(v bool)  { s.mu.Lock(); s.paused = v; s.mu.Unlock() }
@@ -479,10 +340,13 @@ func (s *Service) Close(ctx context.Context) error {
 		return ctx.Err()
 	}
 }
+
+// Start owns both timers for a standalone service. With unified settings
+// the console pipeline alone schedules work and invokes Act explicitly.
 func (s *Service) Start(parent context.Context) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.started || s.closed {
+	if s.started || s.closed || s.deps.unified() {
 		return
 	}
 	s.started = true
@@ -522,8 +386,11 @@ func (s *Service) runScheduled(ctx context.Context, target string, schedule *tar
 	}
 }
 
-// ScheduledStep performs one legacy due check without starting another loop.
+// ScheduledStep performs one standalone due check without starting another loop.
 func (s *Service) ScheduledStep(ctx context.Context, target string) (Run, error) {
+	if s.deps.unified() {
+		return Run{}, ErrUnifiedControl
+	}
 	if ctx.Err() != nil || s.isPaused() {
 		return Run{}, ErrPaused
 	}
@@ -544,7 +411,7 @@ func (s *Service) ScheduledStep(ctx context.Context, target string) (Run, error)
 	if !p.Enabled && !p.CleanupEnabled {
 		return Run{}, ErrPaused
 	}
-	// Legacy timing needs the original deadline and any live account
+	// Standalone timing needs the original deadline and any live account
 	// checkpoint. No parent is deciding settlement on this path.
 	prior, err := s.scheduleJournal(ctx, target)
 	if err != nil || !prior.FinishedAt.IsZero() && time.Now().Before(prior.NextInspectionAt) {
@@ -776,7 +643,7 @@ func (s *Service) startRun(ctx context.Context, request Run, scheduledBy *Automa
 		return r, ErrPaused
 	}
 	if scheduledBy != nil {
-		previous, err := s.previousInspection(ctx, t, p.IntervalMinutes)
+		previous, err := s.previousInspection(ctx, t)
 		if err != nil || time.Now().Before(previous.NextInspectionAt) {
 			return previous, err
 		}
@@ -806,7 +673,7 @@ func (s *Service) startRun(ctx context.Context, request Run, scheduledBy *Automa
 		}
 	} else {
 		r.PolicySnapshot = &RunPolicy{
-			SourcePreference: sourcePreference(p.SourcePreference),
+			SourcePreference: p.SourcePreference,
 			SourceScope:      p.SourceScope,
 			CountEnabled:     p.CountEnabled, TargetCount: p.TargetCount,
 			QuotaEnabled: p.QuotaEnabled, ThresholdPercent: p.ThresholdPercent,
@@ -855,9 +722,6 @@ func uploadRefused(code string) bool {
 	return inventory.UploadRejected(code)
 }
 
-func obsoleteSub2Scope(code string) bool {
-	return code == "management_scope_unconfirmed" || code == "scoped_ops_required" || code == "scoped_dispatch_scope_unconfirmed"
-}
 func httpStatus(err error) int {
 	var response *remote.HTTPError
 	if errors.As(err, &response) {
@@ -929,7 +793,7 @@ func code(e error) string {
 		return "inventory_unavailable"
 	case errors.Is(e, inventory.ErrMaterialMissing):
 		return "material_missing"
-	case errors.Is(e, inventory.ErrDecrypt):
+	case errors.Is(e, inventory.ErrMaterialUnreadable):
 		return "material_unreadable"
 	case errors.Is(e, inventory.ErrConflict):
 		return "inventory_conflict"

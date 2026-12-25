@@ -1,7 +1,6 @@
 package console
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -72,13 +71,13 @@ func TestCPASettingsKeepSecretPrivateAndBindItToDestination(t *testing.T) {
 	}
 	data, err := os.ReadFile(filepath.Join(s.cfg.OutputRoot, "cpa-settings.json"))
 	if err != nil || strings.Contains(string(data), "cpa-private-admin-canary") || strings.Contains(string(data), "adminApiKey") {
-		t.Fatal("plaintext key persisted", err)
+		t.Fatal("key leaked into the public connection record", err)
 	}
 	restored := &Server{cfg: s.cfg, monitorVault: s.monitorVault}
 	restored.initializeCPA()
 	cfg, err := restored.configuredCPA()
 	if err != nil || cfg.APIKey != "cpa-private-admin-canary" || cfg.BaseURL != "https://cpa.example.test" {
-		t.Fatal("secure settings did not restore", err)
+		t.Fatal("saved connection did not restore", err)
 	}
 	for _, request := range []map[string]any{
 		{"baseUrl": "https://cpa.example.test", "adminApiKey": "replacement", "revision": 0},
@@ -112,7 +111,7 @@ func TestCPASettingsMemoryOnlyAndFailedSave(t *testing.T) {
 	restored := &Server{cfg: s.cfg}
 	restored.initializeCPA()
 	if _, err := restored.configuredCPA(); err == nil {
-		t.Fatal("secret survived restart without a secure store")
+		t.Fatal("secret survived restart without a credential store")
 	}
 	// Force a real atomic replacement failure without touching the old file.
 	s.cfg.OutputRoot = t.TempDir()
@@ -154,7 +153,7 @@ func TestCPAUploadRechecksChangedPolicyBeforeNextAccount(t *testing.T) {
 	}
 	// The saved token fixtures intentionally lack the valid JWT required by
 	// the enabled probe policy; enabling it must reject before any inference.
-	w := frontendRequest(s, http.MethodPost, "/api/cpa/upload", map[string]any{"ids": []string{"cpa-policy-first", "cpa-policy-second"}}, "test")
+	w := postWithCPARevision(s, "/api/cpa/upload", map[string]any{"ids": []string{"cpa-policy-first", "cpa-policy-second"}}, "1")
 	if w.Code != http.StatusBadGateway || requests.Load() != 1 || !strings.Contains(w.Body.String(), `"outcome":"partial"`) || !strings.Contains(w.Body.String(), `"uploaded":1`) {
 		t.Fatal("batch ignored a policy change between writes", w.Code, w.Body.String(), requests.Load())
 	}
@@ -187,13 +186,17 @@ func TestCPAUploadUsesSavedConfigurationAndProtectsWholeBatch(t *testing.T) {
 	saveCPAFixture(t, s, remote.URL)
 	j := cpaAccountFixture(t, s, m, "cpa-ready", protocol.DefaultCodexClientID)
 	foreign := cpaAccountFixture(t, s, m, "cpa-foreign", "foreign-client")
-	w := frontendRequest(s, http.MethodPost, "/api/cpa/upload", map[string]any{"ids": []string{j.ID, foreign.ID}}, "test")
+	w := postWithCPARevision(s, "/api/cpa/upload", map[string]any{"ids": []string{j.ID, foreign.ID}}, "1")
 	if w.Code != http.StatusConflict || requests.Load() != 0 || strings.Contains(w.Body.String(), "private-") {
 		t.Fatal("incompatible batch reached CPA", w.Code, w.Body.String(), requests.Load())
 	}
-	w = frontendRequest(s, http.MethodPost, "/api/cpa/upload", map[string]any{"ids": []string{j.ID, j.ID}}, "test")
+	w = postWithCPARevision(s, "/api/cpa/upload", map[string]any{"ids": []string{j.ID, j.ID}}, "1")
+	if w.Code != http.StatusBadRequest || requests.Load() != 0 {
+		t.Fatal("duplicate confirmation rows reached CPA", w.Code, requests.Load())
+	}
+	w = postWithCPARevision(s, "/api/cpa/upload", map[string]any{"ids": []string{j.ID}}, "1")
 	if w.Code != http.StatusOK || requests.Load() != 1 || !strings.Contains(w.Body.String(), `"success":1`) || strings.Contains(w.Body.String(), "private-") {
-		t.Fatal("deduplicated upload failed or leaked secrets", w.Code, w.Body.String())
+		t.Fatal("confirmed upload failed or leaked secrets", w.Code, w.Body.String())
 	}
 	for _, route := range []string{"/api/cpa/settings", "/api/cpa/upload"} {
 		w = frontendRequest(s, http.MethodPost, route, map[string]any{"ids": []string{j.ID}}, "wrong-token")
@@ -225,7 +228,7 @@ func TestCPAUploadPreservesPartialUnknownAndStopsRemaining(t *testing.T) {
 	for _, id := range ids {
 		cpaAccountFixture(t, s, m, id, protocol.DefaultCodexClientID)
 	}
-	w := frontendRequest(s, http.MethodPost, "/api/cpa/upload", map[string]any{"ids": ids}, "test")
+	w := postWithCPARevision(s, "/api/cpa/upload", map[string]any{"ids": ids}, "1")
 	var reply struct {
 		Outcome   string                         `json:"outcome"`
 		Uncertain bool                           `json:"uncertain"`
@@ -258,7 +261,7 @@ func TestCPAAutomaticUploadSnapshotsSavedTargetAndKeepsSecretsPrivate(t *testing
 				if batch {
 					path, body["ids"] = "/api/jobs/"+operation+"-batch", []string{j.ID}
 				}
-				w := frontendRequest(s, http.MethodPost, path, body, "test")
+				w := postWithCPARevision(s, path, body, "1")
 				if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"uploadTarget":"cpa"`) {
 					t.Fatal("CPA workflow not admitted/projected", w.Code, w.Body.String())
 				}
@@ -268,7 +271,7 @@ func TestCPAAutomaticUploadSnapshotsSavedTargetAndKeepsSecretsPrivate(t *testing
 					t.Fatal("queued operation lost or mixed private destination")
 				}
 				priority, weight := 10, 0
-				if _, err := s.commitCPASettings(context.Background(), "https://changed.example.test", "replacement-key", 1, cpaSchedulingUpdate{Priority: &priority, Weight: &weight}); err != nil {
+				if _, err := s.commitCPASettings(t.Context(), cpaSettingsRequest{BaseURL: "https://changed.example.test", AdminAPIKey: "replacement-key", Revision: 1, Priority: &priority, Weight: &weight}); err != nil {
 					t.Fatal(err)
 				}
 				values, _ = m.InputCopy(j.ID)

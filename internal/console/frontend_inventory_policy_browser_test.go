@@ -5,11 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"sync/atomic"
 	"testing"
-
-	"tosub2-go-port/internal/sub2api"
 )
 
 func TestFrontendInventoryPolicyInBrowser(t *testing.T) {
@@ -54,11 +51,8 @@ func testPolicyDeletionReload(t *testing.T, corruptPolicy bool) {
 		}
 	}))
 	t.Cleanup(target.Close)
-	if err := app.configureMonitor(sub2api.Config{BaseURL: target.URL, APIKey: fixtureScopedKey, GroupIDs: []int{7}}, false, true); err != nil {
-		t.Fatal(err)
-	}
+	configureInventorySub2(t, app, target.URL, fixtureScopedKey, 7)
 	var submissions, lookups atomic.Int32
-	app.initializePoolMonitor()
 	handler := app.Handler()
 	inventoryBrowserScenario(t, assets, 390, "dark", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -69,7 +63,7 @@ func testPolicyDeletionReload(t *testing.T, corruptPolicy bool) {
 				// read it even if this target's policy no longer loads.
 				reply := httptest.NewRecorder()
 				handler.ServeHTTP(reply, r)
-				path := filepath.Join(app.cfg.OutputRoot, "inventory-control-v1", "sub2api", "policy.json")
+				path := app.poolMonitorFile()
 				if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
 					t.Error(err)
 				}
@@ -87,7 +81,7 @@ func testPolicyDeletionReload(t *testing.T, corruptPolicy bool) {
 		// An unreadable editor response is not a browser-side proof that
 		// background work stopped. Verify the actual server admission state.
 		safety := app.monitorSafety(t.Context())
-		if safety.Reason != "inventory_unconfirmed" || safety.Inventory.Targets["sub2api"].Readable {
+		if safety.Reason != "account_unconfirmed" || !safety.SaveBlocked {
 			t.Fatal("damaged policy did not block new automatic work")
 		}
 	}

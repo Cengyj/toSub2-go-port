@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Activity, Ban, Check, CircleAlert, Clock3, LoaderCircle, RefreshCw, X } from "lucide-react";
+import { Activity, Ban, Check, CircleAlert, LoaderCircle, RefreshCw, X } from "lucide-react";
 import { describeQuality, qualityDate, qualityNeverChecked, qualityProbeBlock, qualityProbeHistory, validQualityOptions } from "../lib/accountQuality.js";
 import { compareRequestTime } from "../lib/accountHTTP.js";
 import { DialogFrame } from "./ui.jsx";
@@ -32,21 +32,21 @@ export function AccountQualityStatus({ snapshot, onOpen, accountLabel = "", stat
     label = "尚未检测";
     detail = "当前授权尚无检测记录";
   } else if (snapshot) {
-    if (view.result?.total > 1 && attempt.status === "success") { label = history.length ? "历史记录" : "暂无糖果结果"; detail = "旧版多题测量保留在详情中，不作为糖果题结果"; }
-    else if (view.persistenceWarning) { label = "保存待核实"; tone = "warning"; detail = "检测记录的保存状态待确认"; }
+    if (view.persistenceWarning) { label = "保存待核实"; tone = "warning"; detail = "检测记录的保存状态待确认"; }
     else if (historyIsLatest) {
       const historical = latest.kind === "candy" && latest.status === "success" && view.stale;
       label = historical ? "历史记录" : latest.label;
       tone = historical ? "neutral" : latest.tone;
       detail = historical ? [view.staleLabel, latest.title].filter(Boolean).join("；") : latest.title;
     } else {
-      label = ({ "结果未知": "结果待确认", "未检测": "暂无有效结果" })[view.label] || view.label;
+      label = view.stale && attempt.status === "success" && view.label === view.staleLabel ? "历史记录"
+        : ({ "结果未知": "结果待确认", "未检测": "暂无有效结果", "糖果通过": "通过" })[view.label] || view.label;
       tone = ["success", "warning", "danger"].includes(view.tone) ? view.tone : "neutral";
       detail = view.summary || (view.result ? "已有测量记录，查看检测详情" : "查看检测详情");
     }
   }
   const stateLabel = stateUncertain ? "状态待同步" : label;
-  const outcome = stateUncertain ? "unknown" : view.running ? "running" : view.queued ? "queued" : ["通过", "糖果通过"].includes(label) ? "passed" : label === "答案不符" ? "incorrect" : label === "检测失败" ? "failed" : "unknown";
+  const outcome = stateUncertain ? "unknown" : view.running ? "running" : view.queued ? "queued" : label === "通过" ? "passed" : label === "答案不符" ? "incorrect" : label === "检测失败" ? "failed" : "unknown";
   const historyNotice = stateUncertain ? "状态待同步；保留已取得的历史结果" : view.persistenceWarning ? "记录保存待核实" : view.stale ? view.staleLabel : "";
   const title = ["糖果题当前状态：" + stateLabel, detail, `固定 5 个位置，${history.length} 条糖果探针记录，${5 - history.length} 个空位；每条记录代表一次探针，左旧右新；空位表示暂无可显示记录`, ...history.map(item => item.title), historyNotice, "点击查看详情，不会自动发起检测"].filter(Boolean).join("；");
   const emptyHint = ["空位 · 暂无可显示记录", !history.length && stateLabel, historyNotice].filter(Boolean).join("\n");
@@ -64,27 +64,12 @@ export function AccountQualityStatus({ snapshot, onOpen, accountLabel = "", stat
   </button>;
 }
 
-// A row opens read-only details. Probe invocation remains in the dialog.
-// Only actual completed attempts occupy history cells, ordered oldest to newest.
-export function AccountQualitySummary({ snapshot, onOpen, accountLabel = "" }) {
-  const view = describeQuality(snapshot);
-  const history = qualityProbeHistory(snapshot);
-  if (!history.length && !view.active) return null;
-  const ActivityIcon = view.running ? LoaderCircle : Clock3;
-  const activityLabel = view.running ? "检测中" : "排队中";
-  const context = [history.length && `最近 ${history.length} 次探针，左旧右新`, view.active && activityLabel, view.stale && view.staleLabel, view.persistenceWarning && "保存未确认"].filter(Boolean).join("；");
-  const detailsHint = [context, ...history.map(item => item.title), "查看推理探针详情；不代表标准 IQ"].filter(Boolean).join("；");
-  return <button type="button" className="account-quality quality-history-summary" onClick={onOpen} title={detailsHint} aria-label={[accountLabel, detailsHint].filter(Boolean).join("，")} aria-busy={view.running}>
-    {history.length > 0 && <span className="quality-history-grid">{history.map(item => <span key={item.kind + ":" + item.id} className="quality-history-cell" data-tone={item.tone} data-kind={item.kind} title={item.title} role="img" aria-label={item.title} />)}</span>}
-    {view.active && <span className="quality-history-activity"><ActivityIcon size={11} className={view.running ? "spin" : undefined} aria-hidden="true" />{activityLabel}</span>}
-  </button>;
-}
 const numericSettings = [
   { key: "timeoutSeconds", label: "糖果题超时", unit: "秒", min: 1, max: 300 },
   { key: "cooldownSeconds", label: "检测间隔", unit: "秒", min: 0, max: 86400 },
   { key: "resultTTLSeconds", label: "结果有效期", unit: "秒", min: 1, max: 86400 },
 ];
-export function AccountQualitySettings({ quality, jobs = [], subjects = jobs }) {
+export function AccountQualitySettings({ quality, subjects = [] }) {
   const { draft, setDraft, settingsLoaded, settingsLoading, saving, dirty, settingsError, uncertain, settingsVerificationRequired } = quality;
   const [saved, setSaved] = useState(false), [sourceId, setSourceId] = useState("");
   const sources = subjects.filter(job => job.authorizationMethod === "chatgpt" && (job.type !== "credential" || job.canCheck === true));
@@ -95,7 +80,7 @@ export function AccountQualitySettings({ quality, jobs = [], subjects = jobs }) 
   const checkBeforeUpload = draft.enabled && draft.beforeUpload;
   const change = (key, value) => { setSaved(false); setDraft(current => ({ ...current, [key]: value })); };
   function changeUploadCheck(checked) {
-    // Keep legacy combinations intact when editing unrelated fields.
+    // Editing other fields leaves the two independent switches intact.
     setSaved(false);
     setDraft(current => ({ ...current, enabled: checked, beforeUpload: checked }));
   }
@@ -130,10 +115,8 @@ export function AccountQualitySettings({ quality, jobs = [], subjects = jobs }) 
     <div className="dialog-footer"><button type="button" className="cancel-button" disabled={saving || !dirty} onClick={() => { quality.resetDraft(); setSaved(false); }}>放弃更改</button><button type="submit" className="primary-button" disabled={blocked || !dirty && !uncertain}>{saving ? <LoaderCircle size={15} className="spin" /> : <Check size={15} />}保存探针配置</button></div>
   </form>;
 }
-export function AccountQualityDialog({ job: legacyJob, subject, quality, onClose, onCheck }) {
-  const record = subject || legacyJob;
+export function AccountQualityDialog({ subject: record, quality, onClose, onCheck }) {
   const snapshot = quality.snapshots[record.id], view = describeQuality(snapshot), result = view.result, attempt = snapshot?.lastAttempt || {};
-  const statusLabel = ["历史通过", "历史低分"].includes(view.label) ? "已过期" : view.label;
   const [error, setError] = useState(""), [question, setQuestion] = useState("candy"), [model, setModel] = useState(quality.settings.model || ""), [effort, setEffort] = useState(quality.settings.reasoningEffort || "high"), [manualBusy, setManualBusy] = useState(false);
   const mounted = useRef(true), modelChosen = useRef(false), catalog = useProbeModels(quality, record.id);
   const choices = probeModelChoices(catalog);
@@ -158,7 +141,7 @@ export function AccountQualityDialog({ job: legacyJob, subject, quality, onClose
   const ResultIcon = view.running ? LoaderCircle : measuredResult ? result.verdict === "normal" ? Check : CircleAlert : view.tone === "danger" || view.tone === "warning" ? CircleAlert : Activity;
   const hasFailure = !view.active && (attempt.status === "failed" || view.label === "结果未知");
   const resultTime = hasFailure ? attempt.finishedAt || attempt.startedAt : result?.checkedAt;
-  const resultTitle = view.active ? statusLabel : measuredResult ? result.total === 1 ? result.score === 1 ? "糖果题通过" : "答案不符" : `${result.score}/${result.total} 题正确` : statusLabel;
+  const resultTitle = measuredResult ? result.score === 1 ? "糖果题通过" : "答案不符" : view.label;
   return <DialogFrame onClose={onClose}><section className="batch-dialog quality-dialog" role="dialog" aria-modal="true" aria-labelledby="account-quality-title">
     <div className="dialog-header probe-dialog-header"><div className="probe-dialog-identity"><span className="probe-dialog-icon"><Activity size={19} /></span><div><h2 id="account-quality-title">推理探针</h2><p className="quality-email" title={record.email}>{record.email}</p></div></div><button type="button" className="icon-button" aria-label="关闭推理探针" onClick={onClose}><X size={18} /></button></div>
     <div className="probe-parameters">
@@ -167,20 +150,20 @@ export function AccountQualityDialog({ job: legacyJob, subject, quality, onClose
       <label className="probe-effort-field settings-field"><span>推理强度</span><select value={effort} disabled={locked} aria-label="推理强度" onChange={event => setEffort(event.target.value)}>{efforts.map(value => <option key={value} value={value}>{effortLabel(value)}</option>)}</select></label>
     </div>
     {question === "pelican" ? <ManualProbePanel subject={record} quality={quality} options={selectionReady ? options : undefined} onActivityChange={setManualBusy} /> : <div className="probe-candy-panel">
-      <div className="probe-runbar"><p>答对即通过<span>{catalog.loading ? "正在读取模型，完成后可开始" : "本次选择仅用于当前检测"}</span></p><div><button type="button" className="primary-button" disabled={!selectionReady || !quality.canSubmit([record.id], options)} onClick={() => onCheck(options)}>{view.running ? <LoaderCircle size={14} className="spin" /> : <Activity size={14} />}{view.active ? statusLabel : "开始检测"}</button>{view.active && <button type="button" className="secondary-button" disabled={Boolean(quality.actionBusy)} onClick={cancel}><Ban size={14} />取消</button>}</div></div>
+      <div className="probe-runbar"><p>答对即通过<span>{catalog.loading ? "正在读取模型，完成后可开始" : "本次选择仅用于当前检测"}</span></p><div><button type="button" className="primary-button" disabled={!selectionReady || !quality.canSubmit([record.id], options)} onClick={() => onCheck(options)}>{view.running ? <LoaderCircle size={14} className="spin" /> : <Activity size={14} />}{view.active ? view.label : "开始检测"}</button>{view.active && <button type="button" className="secondary-button" disabled={Boolean(quality.actionBusy)} onClick={cancel}><Ban size={14} />取消</button>}</div></div>
       {blockedReason && <p className="dialog-hint">{blockedReason}</p>}
       {(error || quality.error) && <p className="dialog-error" role="alert">{error || quality.error}</p>}
       {quality.verificationRequired && <p className="quality-warning" role="status">操作结果待核实。<button type="button" className="text-action" onClick={() => void quality.reload()}>核对检测状态</button></p>}
       <div className={`probe-result-area probe-candy-result is-${independentResult ? result.verdict === "normal" ? "success" : "warning" : view.tone}`} aria-busy={view.running}>
         <div className="probe-result-heading"><span>检测结果</span>{resultTime && <time dateTime={resultTime}>{qualityDate(resultTime, true)}</time>}</div>
         {hasFailure ? <div className="probe-failed-result"><ProbeFailure message={view.message} code={attempt.errorCode} httpStatus={attempt.httpStatus} title={resultTitle} tone={view.tone} />{result && <p className="probe-retained-result">上次有效测量：{result.score}/{result.total}<span>{qualityDate(result.checkedAt, true)} · {result.model}</span></p>}</div> :
-        <div className="probe-result-content"><span className="probe-result-icon"><ResultIcon size={22} className={view.running ? "spin" : undefined} /></span><strong>{resultTitle}</strong><p>{view.active ? view.running ? "正在等待模型回答…" : "任务已受理，等待执行" : result ? independentResult ? "本次参数与默认配置不同，不用于默认上传策略" : view.historical ? `保留测量 ${result.score}/${result.total} · ${view.stale ? view.staleLabel : "请查看最新尝试说明"}` : result.total === 1 ? result.score === 1 ? "答案符合糖果题判定规则" : "已取得完整答案，与标准答案不符" : "保留此前规则的测量结果" : "选择题目与模型，开始一次检测"}</p>{result?.model && <small title={result.model}>{result.model}</small>}</div>}
+        <div className="probe-result-content"><span className="probe-result-icon"><ResultIcon size={22} className={view.running ? "spin" : undefined} /></span><strong>{resultTitle}</strong><p>{view.active ? view.running ? "正在等待模型回答…" : "任务已受理，等待执行" : result ? independentResult ? "本次参数与默认配置不同，不用于默认上传策略" : view.historical ? `保留测量 ${result.score}/${result.total} · ${view.stale ? view.staleLabel : "请查看最新尝试说明"}` : result.score === 1 ? "答案符合糖果题判定规则" : "已取得完整答案，与标准答案不符" : "选择题目与模型，开始一次检测"}</p>{result?.model && <small title={result.model}>{result.model}</small>}</div>}
       </div>
       {!hasFailure && (view.message || attempt.errorCode) && <div className="quality-diagnostic"><strong>最新尝试说明{attempt.errorCode ? ` · ${attempt.errorCode}` : ""}</strong><p>{view.message || "服务未返回详细原因。"}</p></div>}
       {view.persistenceWarning && <p className="quality-warning" role="status">检测结果保存未确认，上传前检查需要重新核实。</p>}
     </div>}
     <details className="probe-disclosure quality-question"><summary>题目与判定<span>{question === "candy" ? "糖果题" : "2D 动画"}</span></summary>{question === "candy" ? <div><p>黑袋中有三种口味、两种形状的糖果。圆形与五角星形可以凭手感分辨，口味无法分辨。最少取出多少颗，才能保证同时拿到形状不同的苹果味和桃子味糖果？</p><table><thead><tr><th scope="col">形状</th><th scope="col">苹果</th><th scope="col">桃子</th><th scope="col">西瓜</th></tr></thead><tbody><tr><th scope="row">圆形</th><td>7</td><td>9</td><td>8</td></tr><tr><th scope="row">五角星</th><td>7</td><td>6</td><td>4</td></tr></tbody></table><p>标准答案为 21。答对通过，完整整数答案不符时标记低分；不完整输出不计分。</p></div> : <p>创建一个 HTML，内容是 SVG 绘制一个鹈鹕骑自行车的 2D 动画，你不需要任何测试。生成结果可直接预览、放大、查看源码和下载，不参与糖果题评分。</p>}</details>
-    {question === "candy" && <details className="probe-disclosure"><summary>检测详情<span>{result ? `${result.total === 1 ? "糖果题" : "此前测量"} · ${result.score}/${result.total}` : "暂无测量"}</span></summary><dl className="quality-detail-grid">{details.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl></details>}
+    {question === "candy" && <details className="probe-disclosure"><summary>检测详情<span>{result ? `糖果题 · ${result.score}/${result.total}` : "暂无测量"}</span></summary><dl className="quality-detail-grid">{details.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl></details>}
     <p className="probe-dialog-note">检测消耗模型额度，结果仅供参考。关闭窗口后，已受理的任务继续执行。</p>
   </section></DialogFrame>;
 }

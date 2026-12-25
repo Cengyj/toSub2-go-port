@@ -8,11 +8,11 @@ import (
 func TestFrontendAccountQualitySeparatesVerdictAttemptAndHistoricalResult(t *testing.T) {
 	vm := frontendBrowserVM(t, "accountQuality")
 	frontendPollingRun(t, vm, `
-const lastResult={model:"synthetic-model",ruleVersion:"reasoning-six-v1",verdict:"normal",score:5,total:6,checkedAt:"2026-11-03T00:00:00Z",durationMs:3200};
+const lastResult={model:"synthetic-model",ruleVersion:"candy-v1",verdict:"normal",score:1,total:1,checkedAt:"2026-11-03T00:00:00Z",durationMs:3200};
 for(const state of ["eligible","queued","active","coolingDown","unavailable"]) {
   const snapshot={state,lastResult,lastAttempt:{status:"failed",message:"synthetic timeout"},stale:false,persisted:true};
   const before=JSON.stringify(snapshot),view=Browser.describeQuality(snapshot);
-  assert(view.label===(state==="active"?"检测中":state==="queued"?"排队中":"检测失败")&&view.tone!=="success"&&view.result.score===5,"latest attempt was hidden by historical success or old score was erased");
+  assert(view.label===(state==="active"?"检测中":state==="queued"?"排队中":"检测失败")&&view.tone!=="success"&&view.result.score===1,"latest attempt was hidden by historical success or old score was erased");
   assert(view.running===(state==="active")&&view.queued===(state==="queued"),"queue falsely claimed execution");
   assert(view.historical&&JSON.stringify(snapshot)===before,"history lost or input mutated");
 }
@@ -23,15 +23,15 @@ assert(Browser.describeQuality({lastAttempt:{status:"failed",errorCode:"timeout"
 assert(Browser.describeQuality({lastAttempt:{status:"unrecognized"}}).label==="结果未知","unknown became a passing score");
 assert(Browser.describeQuality({lastAttempt:{status:"failed",errorCode:"invalid_response"}}).label==="结果未知","invalid response falsely became measured zero");
 assert(Browser.describeQuality({lastResult:{...lastResult,score:null},lastAttempt:{status:"failed"}}).result===null,"missing score became zero");
-assert(Browser.describeQuality({lastResult:{...lastResult,score:0,verdict:"degraded"}}).label==="低于阈值","real zero score became missing");
-const stale=Browser.describeQuality({lastResult,stale:true});assert(stale.label==="已过期"&&stale.tone==="muted"&&stale.phase==="历史5/6·已过期","stale observation looked current");
-for(const [status,errorCode,label,suffix] of [["failed","timeout","检测失败","本次失败"],["failed","invalid_response","结果未知","本次未知"],["cancelled","","已取消","本次取消"],["skipped","","已跳过","本次跳过"]]) {
+assert(Browser.describeQuality({lastResult:{...lastResult,score:0,verdict:"degraded"}}).label==="答案不符","real zero score became missing");
+const stale=Browser.describeQuality({lastResult,stale:true});assert(stale.label==="已过期"&&stale.tone==="muted"&&stale.phase==="历史1/1·已过期","stale observation looked current");
+for(const [status,errorCode,label,suffix] of [["failed","timeout","检测失败","本次失败"],["failed","invalid_response","结果未知","本次未知"],["cancelled","canceled","已取消","本次取消"],["canceled","","结果未知","本次未知"],["skipped","","已跳过","本次跳过"]]) {
   const snapshot={lastResult,lastAttempt:{status,errorCode},state:"eligible",persisted:true};
   const view=Browser.describeQuality(snapshot);
-  assert(view.label===label&&view.tone!=="success"&&view.phase==="历史5/6·"+suffix,"latest terminal attempt appeared as a passing upload check");
+  assert(view.label===label&&view.tone!=="success"&&view.phase==="历史1/1·"+suffix,"latest terminal attempt appeared as a passing upload check");
   assert(view.result===lastResult&&view.timestamp===lastResult.checkedAt&&view.historical,"tightening latest status destroyed historical measurement");
 }
-const current=Browser.describeQuality({lastResult,lastAttempt:{status:"success"},stale:false});assert(current.label==="通过阈值"&&current.tone==="success"&&!current.historical,"fresh confirmed success regressed");
+const current=Browser.describeQuality({lastResult,lastAttempt:{status:"success"},stale:false});assert(current.label==="糖果通过"&&current.tone==="success"&&!current.historical,"fresh confirmed success regressed");
 const notice=Browser.describeQualityReceipt({checkId:"synthetic",accepted:["one"],merged:[],skipped:[]});
 assert(notice.tone==="info"&&notice.text.includes("受理不代表检测通过")&&notice.dismissAfterMs===6000,"admission became successful measurement");
 `)
@@ -70,18 +70,21 @@ func TestFrontendAccountQualityCellHasCompactReadOnlyDetails(t *testing.T) {
 	frontendPollingRun(t, vm, frontendUsageTreeQueries)
 	frontendPollingRun(t, vm, `
 let opened=0;const observed="2026-11-03T00:00:00Z";
-const result={model:"synthetic-long-model-name",ruleVersion:"reasoning-six-v1",verdict:"normal",score:5,total:6,checkedAt:observed,durationMs:3200};
+const result={model:"synthetic-long-model-name",ruleVersion:"candy-v1",verdict:"normal",score:1,total:1,checkedAt:observed,durationMs:3200};
 for(const [state,status] of [["eligible","never"],["queued","queued"],["active","running"],["eligible","success"],["unavailable","failed"],["eligible","cancelled"]]){
  const snapshot={state,lastAttempt:{status,message:"synthetic long failure ".repeat(20),httpStatus:status==="failed"?503:undefined,startedAt:status==="failed"?"2026-11-03T00:59:00Z":undefined,finishedAt:status==="failed"?"2026-11-03T01:00:00Z":undefined},lastResult:status==="never"?undefined:result,persisted:true};
- const tree=renderComponent("AccountQualitySummary",{snapshot,onOpen(){opened++;},accountLabel:"synthetic@example.invalid"});
- if(status==="never"){assert(tree===null,"unmeasured probe invented an empty action or placeholder");continue;}
+ if(status!=="never")snapshot.probeHistory=[status==="failed"
+  ? {id:"failure",kind:"candy",status,httpStatus:503,finishedAt:snapshot.lastAttempt.finishedAt}
+  : {...result,id:"measurement",kind:"candy",status:"success",finishedAt:observed}];
+ const tree=renderComponent("AccountQualityStatus",{snapshot,onOpen(){opened++;},accountLabel:"synthetic@example.invalid"});
+ if(status==="never"){assert(!usageClass(tree,"quality-run-bar").length&&usageClass(tree,"quality-run-placeholder").length===5,"unmeasured probe invented a measured result");continue;}
  assert(tree.type==="button"&&tree.props.type==="button"&&usageNodes(tree,"button").length===1&&!tree.props.disabled,"history lost its single native read-only button");
  assert(tree.props["aria-busy"]===(state==="active"),"queue falsely announced execution");
- const cells=usageClass(tree,"quality-history-cell");
- assert(cells.length===1&&cells[0].props["data-tone"]===(status==="failed"?"danger":"success"),"legacy snapshot fabricated multiple history records or failure became pass");
+ const cells=usageClass(tree,"quality-run-bar");
+ assert(cells.length===1&&cells[0].props["data-outcome"]===(status==="failed"?"failed":"passed"),"current snapshot fabricated multiple history records or failure became pass");
  assert(!usageNodes(tree,"time").length&&!usageNodes(tree,"progress").length&&!usageClass(tree,"quality-meta-line").length&&!content(tree).includes(result.model)&&!content(tree).includes("100%"),"row repeated metadata or invented progress");
- assert(tree.props["aria-label"].includes("synthetic@example.invalid")&&tree.props.title.includes("查看推理探针详情")&&!tree.props.title.includes("synthetic long failure"),"read-only entry lost account context or exposed diagnostic prose");
- if(status==="success")assert(cells[0].props.title.includes("5/6 题正确")&&cells[0].props.title.includes(result.model),"history tooltip lost the exact measured score or model");
+ assert(tree.props["aria-label"].includes("synthetic@example.invalid")&&tree.props["aria-label"].includes("点击查看详情")&&!tree.props["aria-label"].includes("synthetic long failure"),"read-only entry lost account context or exposed diagnostic prose");
+ if(status==="success")assert(cells[0].props["aria-label"].includes("1/1 题正确")&&cells[0].props["aria-label"].includes(result.model),"history tooltip lost the exact measured score or model");
  tree.props.onClick();
 }
 assert(opened===5&&requests.length===0&&timers.size===0,"opening history scheduled probe work");
@@ -92,8 +95,8 @@ const qualityHookSetup = `
 function renderQuality(options){hookCursor=0;const value=Insights.useAccountQuality(options);for(const run of effectQueue.splice(0))run();return value;}
 const qualityConfig={schemaVersion:1,revision:1,enabled:true,beforeUpload:false,blockDegraded:true,blockFailed:true,model:"synthetic-model",reasoningEffort:"high",minimumScore:1,timeoutSeconds:90,cooldownSeconds:60,resultTTLSeconds:900};
 const qualityStatus={enabled:true,beforeUpload:false,running:true,queued:0,active:0,settingsAvailable:true,revision:1,settingsRevision:1};
-const qualitySnapshot=id=>({id,state:"eligible",canCheck:true,stale:false,persisted:true,revision:1,lastAttempt:{checkId:"",source:"",status:"never"}});
-var qualityOptions={token:"synthetic-token",enabled:true,active:true,context:"accounts",ids:["one"],selectedIds:[]};
+const qualitySnapshot=id=>({id,...(id.startsWith("credential:")?{}:observationProof(id)),state:"eligible",canCheck:true,stale:false,persisted:true,revision:1,lastAttempt:{checkId:"",source:"",status:"never"}});
+var qualityOptions={token:"synthetic-token",enabled:true,active:true,context:"accounts",ids:["one"],subjects:["one","two","three"].map(observedAccount),selectedIds:[]};
 function qualityList(ids=["one"]){return {snapshots:Object.fromEntries(ids.map(id=>[id,qualitySnapshot(id)])),status:qualityStatus};}
 `
 
@@ -144,9 +147,9 @@ if(manualScope==="single"){
  assert(quality.canChooseModel("one")&&!quality.canChooseModel("missing")&&quality.canSubmit(["one"],options),"model selection unavailable for an eligible account without defaults");
  quality.submitAll();quality.submit(qualityOptions.ids);quality.submit(["one"],null);
  assert(requests.length===2,"invalid or missing options still dispatched");
- expected={ids:["one"],options};quality.submit(expected.ids,options);quality.submit(expected.ids,options);
+ expected={ids:["one"],...observationVersions(["one"]),options};quality.submit(expected.ids,options);quality.submit(expected.ids,options);
 }else if(manualScope==="selected"){
- expected={ids:["one","two"]};quality.submit(expected.ids);quality.submit(expected.ids);
+ expected={ids:["one","two"],...observationVersions(["one","two"])};quality.submit(expected.ids);quality.submit(expected.ids);
 }else{
  expected={all:true};quality.submitAll();quality.submitAll();
 }
@@ -246,9 +249,9 @@ func TestFrontendAccountQualitySettingsShowsCostAndExplicitServerPolicy(t *testi
 	vm := frontendInsightsVM(t, "components/account-quality.jsx")
 	frontendPollingRun(t, vm, qualityHookSetup)
 	frontendPollingRun(t, vm, `
-var updates=[],saved=0,modelReads=[],quality={draft:qualityConfig,settings:qualityConfig,settingsLoaded:true,settingsLoading:false,saving:false,dirty:true,settingsError:"",uncertain:false,settingsVerificationRequired:false,manualSession:{},modelsAPI:async(id,options)=>{modelReads.push({id,options});return {models:[]};},setDraft(update){updates.push(update(qualityConfig));},saveSettings:async()=>{saved++;return true;},resetDraft(){},reloadSettings(){}};
+var updates=[],saved=0,modelReads=[],quality={draft:qualityConfig,settings:qualityConfig,settingsLoaded:true,settingsLoading:false,saving:false,dirty:true,settingsError:"",uncertain:false,settingsVerificationRequired:false,manualSession:{},modelsAPI:async(id,options)=>{modelReads.push({id,options});return {authorizationRevision:observationProof(id).authorizationRevision,models:[]};},setDraft(update){updates.push(update(qualityConfig));},saveSettings:async()=>{saved++;return true;},resetDraft(){},reloadSettings(){}};
 const jobs=[{id:"codex-source",email:"codex@synthetic.invalid",authorizationMethod:"chatgpt"},{id:"next-source",email:"next@synthetic.invalid",authorizationMethod:"chatgpt"},{id:"unsupported-source",authorizationMethod:"other"}];
-const original=JSON.stringify(qualityConfig),tree=renderComponent("AccountQualitySettings",{quality,jobs});
+const original=JSON.stringify(qualityConfig),tree=renderComponent("AccountQualitySettings",{quality,subjects:jobs});
 for(const label of ["消耗模型额度","保存在本地服务","仅主动检测或上传前策略","上传前检查探针结果","答案不符时阻止上传","失败或未知时阻止上传","任一账号未通过时整批不上传"])assert(content(tree).includes(label),"missing product contract: "+label);
 assert(!content(tree).includes("少量"),"settings promised an unmeasured quota cost");
 const model=findMatching(tree,node=>typeof node.type==="function"&&node.type.name==="ProbeModelSelect");
@@ -257,12 +260,12 @@ const source=findMatching(tree,node=>node.type==="select"&&node.props["aria-labe
 assert(source&&content(source).includes("codex@synthetic.invalid")&&content(source).includes("next@synthetic.invalid")&&!content(source).includes("unsupported-source"),"model directory source omitted a supported identity or exposed unsupported one");
 model.props.onChange("synthetic-catalog-model");assert(updates[0].model==="synthetic-catalog-model"&&JSON.stringify(qualityConfig)===original,"model choice ignored explicit draft or mutated saved policy");
 tree.props.onSubmit({preventDefault(){}});assert(saved===1&&requests.length===0,"settings presentation wrote outside server hook");
-quality.settingsVerificationRequired=true;const blocked=renderComponent("AccountQualitySettings",{quality,jobs});assert(findMatching(blocked,node=>node.type==="button"&&node.props.type==="submit").props.disabled,"unconfirmed policy could be saved without reread");
+quality.settingsVerificationRequired=true;const blocked=renderComponent("AccountQualitySettings",{quality,subjects:jobs});assert(findMatching(blocked,node=>node.type==="button"&&node.props.type==="submit").props.disabled,"unconfirmed policy could be saved without reread");
 unmount();assert(timers.size===0,"settings model directory timer survived close");
 `)
 }
 
-func TestFrontendAccountQualitySettingsPreserveLegacyFlagsUntilExplicitToggle(t *testing.T) {
+func TestFrontendAccountQualitySettingsPreserveIndependentFlagsUntilExplicitToggle(t *testing.T) {
 	vm := frontendInsightsVM(t, "components/account-quality.jsx")
 	frontendPollingRun(t, vm, qualityHookSetup)
 	frontendPollingRun(t, vm, frontendUsageTreeQueries)
@@ -276,7 +279,7 @@ for(const [enabled,beforeUpload,checked] of [[false,false,false],[false,true,fal
  assert(checks.slice(1).every(input=>input.props.disabled===!checked),"failure switches did not follow upload policy");
  assert(!content(tree).includes("启用推理探针")&&content(tree).includes("手动检测")&&content(tree).includes("默认模型"),"upload switch still claims control over manual checks");
  findMatching(tree,node=>typeof node.type==="function"&&node.type.name==="ProbeModelSelect").props.onChange("edited-model");
- assert(quality.draft.enabled===enabled&&quality.draft.beforeUpload===beforeUpload,"unrelated edit normalized legacy switches");
+ assert(quality.draft.enabled===enabled&&quality.draft.beforeUpload===beforeUpload,"unrelated edit changed independent switches");
  checks[0].props.onChange({target:{checked:!checked}});
  assert(quality.draft.enabled===!checked&&quality.draft.beforeUpload===!checked&&quality.draft.blockDegraded&&!quality.draft.blockFailed&&quality.draft.model==="edited-model","explicit toggle lost an independent setting");
  assert(settings.enabled===enabled&&settings.beforeUpload===beforeUpload&&requests.length===0,"draft editing altered the applied policy or contacted a service");
@@ -289,11 +292,11 @@ func TestFrontendAccountQualityDialogAllowsExplicitModelWithChecksOff(t *testing
 	vm := frontendInsightsVM(t, "components/account-quality.jsx")
 	frontendPollingRun(t, vm, qualityHookSetup)
 	frontendPollingRun(t, vm, `
-var checks=[],catalogReads=0,job={id:"one",authorizationMethod:"chatgpt"};
+var checks=[],catalogReads=0,job=observedAccount("one");
 var quality={manualSession:{},settings:{...qualityConfig,model:"",enabled:false},settingsLoaded:true,snapshots:qualityList().snapshots,
  canSubmit(ids,options){return ids.join()==="one"&&options?.model==="chosen"&&options.reasoningEffort==="high";},
- modelsAPI:async()=>{catalogReads++;return {models:[]};}};
-var props={job,quality,onClose(){},onCheck(options){checks.push(options);}},tree=renderComponent("AccountQualityDialog",props);
+ modelsAPI:async id=>{catalogReads++;return {authorizationRevision:observationProof(id).authorizationRevision,models:[]};}};
+var props={subject:job,quality,onClose(){},onCheck(options){checks.push(options);}},tree=renderComponent("AccountQualityDialog",props);
 `)
 	frontendPollingRun(t, vm, `
 tree=renderComponent("AccountQualityDialog",props);
@@ -396,11 +399,12 @@ func TestFrontendAccountQualityOneOffMeasurementIsNotExpiredOrDefaultPolicyAppro
 	vm := frontendInsightsVM(t, "components/account-quality.jsx")
 	frontendPollingRun(t, vm, `
 var result={model:"one-off-model",ruleVersion:"candy-v1",score:1,total:1,verdict:"normal",checkedAt:"2026-11-05T00:00:00Z",durationMs:2100};
-var snapshot={id:"independent-measurement",state:"eligible",canCheck:true,stale:true,staleReason:"options_changed",persisted:true,lastAttempt:{status:"success"},lastResult:result};
-var summary=renderComponent("AccountQualitySummary",{snapshot,onOpen(){}});
-assert(summary.props.title.includes("参数不同")&&!summary.props.title.includes("已过期")&&!content(summary),"historical one-off measurement claimed expiry or showed current upload-policy approval");
-var quality={settings:{enabled:true,model:"default-model",reasoningEffort:"high"},settingsLoaded:true,snapshots:{[snapshot.id]:snapshot},modelsAPI:async()=>({models:[]}),canSubmit(){return false;}};
-var tree=renderComponent("AccountQualityDialog",{job:{id:snapshot.id,email:"independent@synthetic.invalid",authorizationMethod:"chatgpt"},quality,onCheck(){},onClose(){}});
+var snapshot={id:"independent-measurement",...observationProof("independent-measurement"),state:"eligible",canCheck:true,stale:true,staleReason:"options_changed",persisted:true,lastAttempt:{status:"success"},lastResult:result};
+snapshot.probeHistory=[{...result,id:"one-off",kind:"candy",status:"success",finishedAt:result.checkedAt}];
+var summary=renderComponent("AccountQualityStatus",{snapshot,onOpen(){}});
+assert(summary.props["aria-label"].includes("参数不同")&&!summary.props["aria-label"].includes("已过期")&&!content(summary),"historical one-off measurement claimed expiry or showed current upload-policy approval");
+var quality={settings:{enabled:true,model:"default-model",reasoningEffort:"high"},settingsLoaded:true,snapshots:{[snapshot.id]:snapshot},modelsAPI:async id=>({authorizationRevision:observationProof(id).authorizationRevision,models:[]}),canSubmit(){return false;}};
+var tree=renderComponent("AccountQualityDialog",{subject:{...observedAccount(snapshot.id),email:"independent@synthetic.invalid"},quality,onCheck(){},onClose(){}});
 assert(content(tree).includes("糖果题通过")&&content(tree).includes("本次参数与默认配置不同，不用于默认上传策略")&&!content(tree).includes("已过期"),"detail erased passing single-run evidence or presented it as default upload approval");
 unmount();
 `)
@@ -541,7 +545,9 @@ for(const state of ["active","queued"]){
 }
 const unsynced=assertRecords({probeHistory:[pass,fail]},[pass.id,fail.id],["passed","failed"],{stateUncertain:true});
 assert(usageClass(unsynced,"quality-run-track")[0].props["data-unconfirmed"]===true&&unsynced.props["aria-label"].includes("状态待同步"),"unconfirmed current state was hidden behind historical passes");
-assertRecords({lastResult:result,lastAttempt:{status:"success"},persisted:true,stale:true},["legacy:"+result.checkedAt],["passed"]);
+assertRecords({lastResult:result,lastAttempt:{status:"success"},persisted:true,stale:true},[],[]);
+assertState(assertRecords({lastResult:result,lastAttempt:{status:"success"},persisted:true},[],[]),"passed");
+assertState(assertRecords({lastResult:result,lastAttempt:{status:"failed",httpStatus:503,startedAt:at(5),finishedAt:at(6)},persisted:true},[],[]),"failed");
 assert(opened===cases.length&&requests.length===0&&timers.size===0,"history details opening invoked a probe, query or retry");
 `)
 }

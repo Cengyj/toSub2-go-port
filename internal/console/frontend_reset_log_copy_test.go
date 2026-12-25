@@ -23,7 +23,7 @@ func copyResetPage(t *testing.T, page string) (string, string) {
 		t.Fatal(e)
 	}
 	frontendPollingRun(t, vm, `Intl.DateTimeFormat=function(){return {format(date){return date.toISOString()}}};`)
-	frontendPollingRun(t, vm, `var copied=""; var navigator={clipboard:{async writeText(text){copied=text;}}};var page=JSON.parse(apiBody);var last=page.entries.filter(e=>e.reset_diagnostic?.terminal).pop();var jobStatus=page.entries.filter(e=>e.operationAt===last.operationAt&&e.status).pop()?.status;var props={jobId:page.id,token:"fixture",job:{status:jobStatus || "failed",lastOperationAt:last.operationAt}};var tree=renderComponent("JobLogs",props);`)
+	frontendPollingRun(t, vm, `var copied=""; var navigator={clipboard:{async writeText(text){copied=text;}}};var page=JSON.parse(apiBody);var last=page.entries.filter(e=>e.reset_diagnostic?.terminal).pop();var jobStatus=page.entries.filter(e=>e.operationAt===last.operationAt&&e.status).pop()?.status;var props={jobId:page.id,token:"fixture",job:{id:page.id,accountRecordVersion:page.accountRecordVersion,status:jobStatus || "failed",lastOperationAt:last.operationAt}};var tree=renderComponent("JobLogs",props);`)
 	frontendPollingRun(t, vm, `assert(requests.length===1,"log page not fetched");ok(requests[0],page);`)
 	frontendPollingRun(t, vm, `tree=renderComponent("JobLogs",props);findButton(tree,"全部").props.onClick();tree=renderComponent("JobLogs",props);var copyButton=()=>findMatching(tree,n=>n.props?.["aria-label"]==="复制当前显示的日志");copyButton().props.onClick();`)
 	full := vm.Get("copied").String()
@@ -47,7 +47,7 @@ func TestFrontendResetClipboardKeyAvailability(t *testing.T) {
 		event := jobs.SanitizeJobEvent(jobs.JobEvent{Prompt: marker, Data: map[string]any{resetlog.DataKey: &detail, "secret": marker}})
 		entries = append(entries, jobs.LogEntry{At: at.Add(time.Duration(i) * time.Second), OperationAt: at, Stage: event.Stage, Message: event.Prompt, Level: detail.Level(), Diagnostic: event.Data[resetlog.DataKey].(*resetlog.Detail)})
 	}
-	page, err := json.Marshal(map[string]any{"id": "key-availability", "logs": "", "entries": entries, "hasMore": false})
+	page, err := json.Marshal(map[string]any{"id": "key-availability", "accountRecordVersion": "record-B", "logs": "", "entries": entries, "hasMore": false})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestFrontendResetClipboardKeyAvailability(t *testing.T) {
 // Exercise the real component, fetch hook, filter and clipboard button. No
 // journal, HAR or vault is input to this side of the test.
 func TestFrontendResetClipboard(t *testing.T) {
-	page := `{"id":"one","logs":"","entries":[{"at":"2026-11-18T01:00:00Z","operationAt":"2026-11-18T00:59:59Z","stage":"totp_reset_diagnostic","level":"warning","message":"当前查询未匹配本次因子","reset_diagnostic":{"op_ref":"O0123456789abcdef","seq":12,"reason_code":"EXPECTED_FACTOR_NOT_VISIBLE","terminal":true,"last_trusted_step":"activation","activation_receipt":"accepted","factor_match":"not_visible","pending_readback":"verified","next_action":"review_binding","expected_factor":"F2","visible_factor":"F3","writes_this_run":{"activate":{"received":1,"possible":0}}}}],"hasMore":true,"nextBefore":"older"}`
+	page := `{"id":"one","accountRecordVersion":"record-A","logs":"","entries":[{"at":"2026-11-18T01:00:00Z","operationAt":"2026-11-18T00:59:59Z","stage":"totp_reset_diagnostic","level":"warning","message":"当前查询未匹配本次因子","reset_diagnostic":{"op_ref":"O0123456789abcdef","seq":12,"reason_code":"EXPECTED_FACTOR_NOT_VISIBLE","terminal":true,"last_trusted_step":"activation","activation_receipt":"accepted","factor_match":"not_visible","pending_readback":"verified","next_action":"review_binding","expected_factor":"F2","visible_factor":"F3","writes_this_run":{"activate":{"received":1,"possible":0}}}}],"hasMore":true,"nextBefore":"older"}`
 	if *resetPages != "" {
 		b, e := os.ReadFile(filepath.Join(*resetPages, "new-not-visible.json"))
 		if e != nil {
@@ -180,7 +180,7 @@ func TestFrontendResetClipboard(t *testing.T) {
 							t.Fatal("copy turned ambiguous state into a removal", p)
 						}
 					}
-					if strings.HasPrefix(filepath.Base(p), "local-only") || filepath.Base(p) == "legacy-binding-write.json" || filepath.Base(p) == "legacy-binding-read.json" {
+					if strings.HasPrefix(filepath.Base(p), "local-only") || filepath.Base(p) == "pending-binding-write.json" || filepath.Base(p) == "pending-binding-read.json" {
 						for _, step := range []string{"remove", "initial_enroll", "enroll", "activate", "logout"} {
 							for _, kind := range []string{"received", "possible", "unsent"} {
 								if n, ok := rec.Detail.Writes[step][kind]; !ok || n != 0 {
@@ -190,9 +190,9 @@ func TestFrontendResetClipboard(t *testing.T) {
 						}
 					}
 					switch filepath.Base(p) {
-					case "legacy-binding-write.json", "legacy-binding-read.json", "active-read.json", "final-metadata.json":
+					case "pending-binding-write.json", "pending-binding-read.json", "active-read.json", "final-metadata.json":
 						want := "STORAGE_WRITE_FAILED"
-						if filepath.Base(p) == "legacy-binding-read.json" || filepath.Base(p) == "active-read.json" {
+						if filepath.Base(p) == "pending-binding-read.json" || filepath.Base(p) == "active-read.json" {
 							want = "STORAGE_READBACK_FAILED"
 						} else if filepath.Base(p) == "final-metadata.json" {
 							want = "STORAGE_COMMIT_FAILED"
@@ -207,7 +207,7 @@ func TestFrontendResetClipboard(t *testing.T) {
 						if rec.Detail.Reason != "EXPECTED_FACTOR_NOT_VISIBLE" || rec.Detail.Receipt != "unknown" || rec.Detail.Commit == "committed" || rec.Detail.Logout != "not_performed" || !strings.Contains(line, `"last_write_issue":"CONTRADICTORY_RECEIPT"`) || !strings.Contains(warnings, "回包同时表示激活和停用") {
 							t.Fatal("clipboard lost the contradictory write receipt or claimed commit/logout", p)
 						}
-					case "old.json", "empty.json", "verified-old-logout.json", "removed-conflict-then-disabled.json", "conflict-then-disabled.json", "local-only.json", "local-only-active-read.json", "local-only-final-metadata.json", "checkpoint-only.json", "already-bound.json", "legacy-binding.json":
+					case "old.json", "empty.json", "verified-old-logout.json", "removed-conflict-then-disabled.json", "conflict-then-disabled.json", "local-only.json", "local-only-active-read.json", "local-only-final-metadata.json", "already-bound.json", "pending-binding.json":
 						if rec.Detail.Match != "skipped" || rec.Detail.Receipt != "accepted" || rec.Detail.Commit != "committed" || !strings.Contains(rec.Message, "网站已确认激活，新密钥已保存；未另查验证器列表") || strings.Contains(text, `"stage":"verify_factor"`) {
 							t.Fatal("copy invented a list match or lost receipt-only completion", p)
 						}
@@ -249,7 +249,7 @@ func TestFrontendResetClipboard(t *testing.T) {
 				warningFile = "clipboard-removed-target-uncertain.txt"
 			case "activation-mixed-signals-logout.json":
 				warningFile = "clipboard-mixed-signals.txt"
-			case "legacy-binding-read.json":
+			case "pending-binding-read.json":
 				warningFile = "clipboard-local-readback.txt"
 			}
 			if warningFile != "" {

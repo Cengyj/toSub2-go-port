@@ -4,7 +4,7 @@ import React from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "../src/app.jsx";
 import { ConfirmationProvider } from "../src/components/ui.jsx";
-import { openCredentialInventory, credentialStock, openDirectoryFilters, closeDirectoryFilters, applyDirectoryFilters, assertDirectoryType, accountBulkActions, openAccountBulkMenu, closeAccountBulkMenu, openCredentialDetails } from "./unified-monitor-controls.js";
+import { openCredentialInventory, credentialStock, openDirectoryFilters, closeDirectoryFilters, applyDirectoryFilters, assertDirectoryType, accountBulkActions, openAccountBulkMenu, closeAccountBulkMenu, openCredentialDetails, waitForMenuLayout } from "./unified-monitor-controls.js";
 
 const native=window.fetch.bind(window);
 const one=selector=>document.querySelector(selector);
@@ -31,9 +31,26 @@ async function until(test,label) {
   for(let n=0;n<300;n++){const value=test();if(value)return value;await pause(20);}
   throw new Error(label);
 }
-function press(node) {
+function press(node,focusOptions) {
   check(node&&!node.disabled&&!node.closest("[inert]"),"unavailable control during "+step);
-  node.focus();node.click();
+  node.focus(focusOptions);node.click();
+}
+async function credentialSelectionMenu(trigger) {
+  let opened=false;
+  const changes=new MutationObserver(records=>{
+    opened ||= trigger.getAttribute("aria-expanded")==="true" || records.some(record=>record.oldValue==="true");
+  });
+  changes.observe(trigger,{attributes:true,attributeFilter:["aria-expanded"],attributeOldValue:true});
+  try {
+    const menu=await openAccountBulkMenu();
+    await waitForMenuLayout();
+    check(menu.isConnected&&trigger.getAttribute("aria-expanded")==="true","shared bulk menu closed before interaction");
+    return menu;
+  } catch(error) {
+    throw new Error(error.message+"; opened="+opened+" connected="+trigger.isConnected+" focus="+document.activeElement?.tagName);
+  } finally {
+    changes.disconnect();
+  }
 }
 function edit(node,value) {
   check(node&&!node.disabled,"unavailable field during "+step);
@@ -75,15 +92,14 @@ async function verifyRead() {
 }
 async function run() {
   localStorage.setItem("tosub2.console.theme",new URL(location.href).searchParams.get("theme"));
-  sessionStorage.removeItem("tosub2.account-directory-type");
-  history.replaceState(null,"","#inventory");
+  history.replaceState(null,"","#accounts");
   let root=createRoot(one("#root"));
   const mount=()=>root.render(<ConfirmationProvider><App/></ConfirmationProvider>);
   mount();
   const fixture=await native("/fixture/counts").then(response=>response.json());
-  await until(()=>ready()&&rows().length===20,"legacy route opens credentials");
+  await until(()=>ready()&&rows().length===20,"account directory did not load");
   await assertDirectoryType("all");
-  check(location.hash==="#accounts"&&new Set(rows().map(row=>row.dataset.entryType)).size===2,"legacy route did not open the unified account list");
+  check(location.hash==="#accounts"&&new Set(rows().map(row=>row.dataset.entryType)).size===2,"account directory did not show both entry types");
   layout();
 
   // The familiar filter dialog owns all new draft fields. Editing or cancelling
@@ -129,13 +145,19 @@ async function run() {
   const credentials=rows().filter(row=>row.dataset.entryType==="credential");
   check(account&&credentials.length===2&&new Set(credentials.map(row=>row.dataset.credentialId)).size===2,"same-email identities were merged");
   check(account.dataset.entryKey==="account:"+fixture.sharedRawId&&credentials.some(row=>row.dataset.credentialId===fixture.sharedRawId),"raw ID collision fixture not represented");
-  press(credentials[0].querySelector('input[type="checkbox"]'));
-  await until(()=>selected()===1,"credential-only selection");
+  // Moving focus to the row must not queue a scroll behind the toolbar click.
+  const choice=credentials[0].querySelector('input[type="checkbox"]');
+  press(choice,{preventScroll:true});
+  const trigger=await until(()=>{
+    const tools=accountBulkActions(), node=tools?.querySelector('[aria-label="打开其他批量操作菜单"]:enabled');
+    return ready()&&choice.isConnected&&choice.checked&&selected()===1&&node?.checkVisibility()&&!node.closest("[inert]")&&
+      tools.querySelector('[aria-label="刷新所选账号用量"][aria-busy="false"]')&&node;
+  },"credential-only selection");
   check(!account.querySelector('input[type="checkbox"]').checked,"credential raw ID selected an account");
   const accountActions=accountBulkActions();
   check(accountActions&&button("重登授权",accountActions)?.disabled&&button("重置 2FA",accountActions)?.disabled&&button("删除",accountActions)&&button("上传",accountActions),
     "credential selection changed the shared toolbar or enabled an account-only command");
-  const more=await openAccountBulkMenu();
+  const more=await credentialSelectionMenu(trigger);
   for(const name of ["批量下载","导出原始信息","批量重新授权","批量设置 2FA","批量添加密码"]){
     const action=button(name,more);
     if(action)check(action.disabled,"credential enabled "+name);

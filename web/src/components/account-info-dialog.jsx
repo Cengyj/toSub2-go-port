@@ -5,7 +5,7 @@ import { PlanBadge } from "./PlanBadge.jsx";
 import { DialogFrame, useConfirmation } from "./ui.jsx";
 import { AccountExpirationEditor } from "./account-expiration.jsx";
 import { getInsightExpirationJob } from "../lib/accountInsights.js";
-import { sameAccountDetail, sameAccountRecord } from "../lib/accountSubject.js";
+import { accountCommandHeaders, sameAccountDetail, sameAccountRecord } from "../lib/accountSubject.js";
 import { hasAccountExpirationMetadata } from "../lib/accountExpiration.js";
 import "./account-actions.css";
 
@@ -161,7 +161,7 @@ export function AccountInfoDialog({ job, token, onClose, onExpirationSaved, insi
       try {
         const data = await apiFetch(token, `/api/jobs/${encodeURIComponent(job.id)}/account-info`, {
           signal: controller.signal, cache: "no-store",
-          headers: { "X-Account-Created-At": job.createdAt, ...(job.accountVersion ? { "X-Account-Version": job.accountVersion } : {}) },
+          headers: { "X-Account-Created-At": job.createdAt, ...accountCommandHeaders(job) },
         });
         if (active && !closed.current) setInfo(validateAccountInfo(data, job));
       } catch (requestError) {

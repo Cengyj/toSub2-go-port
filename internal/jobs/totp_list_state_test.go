@@ -309,7 +309,7 @@ func TestTOTPListSetupOwnershipDoesNotChangeExistingJournalGate(t *testing.T) {
 				"activation_mode": "automatic", "activation_succeeded": false, "seed_verified": false,
 				"secret": completionFixtureSeed, "session_id": "setup-list-session", "new_totp_factor_id": "setup-list-factor",
 			}
-			if err := protocol.WritePrivateJSON(path, candidate); err != nil {
+			if err := writeResetJournalFixture(t.Context(), path, owner.Email, candidate); err != nil {
 				t.Fatal(err)
 			}
 			before, err := os.ReadFile(path)

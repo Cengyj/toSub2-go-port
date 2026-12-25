@@ -100,7 +100,7 @@ func TestCanceledOperationLogRetainsIndependentCredentialWarning(t *testing.T) {
 			m.Start()
 			waitDeferredSignal(t, ready, "waiting operation")
 			beforeWrites := vault.writes.Load()
-			if !m.InputForStage(job.ID, "password", map[string]any{"mailRequestBody": "synthetic-private-draft"}) {
+			if !m.InputForStageExpected(job.ID, currentTestPrompt(m, job.ID, "password"), map[string]any{"mailRequestBody": "synthetic-private-draft"}) {
 				t.Fatal("fixture credential draft was rejected")
 			}
 			vault.mu.Lock()

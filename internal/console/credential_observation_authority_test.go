@@ -6,6 +6,7 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"reflect"
@@ -31,19 +32,6 @@ func observationAuthorityFixture(t *testing.T) *Server {
 	return s
 }
 
-func observationModeBody(t *testing.T, s *Server, mode, target string) map[string]any {
-	t.Helper()
-	body := unifiedPoolPolicyBody(t, s, mode, target)
-	if mode == "accounts" {
-		body["enabled"] = false
-	} else {
-		policy := body["inventoryPolicy"].(replenish.Policy)
-		policy.Enabled, policy.CleanupEnabled, policy.RefreshEnabled = false, false, false
-		body["inventoryPolicy"] = policy
-	}
-	return body
-}
-
 func observationPipelineBody(t *testing.T, s *Server, target string, enabled bool) map[string]any {
 	t.Helper()
 	body := pipelinePoolPolicyBody(t, s, target, enabled)
@@ -61,8 +49,8 @@ func TestCredentialObservationAuthorityUnifiedTargetsKeepIndependentSwitches(t *
 	before := s.insights.Settings()
 	for _, target := range []string{"sub2api", "cpa"} {
 		for _, enabled := range []bool{false, true} {
-			applyUnifiedPool(t, s, observationPipelineBody(t, s, target, enabled))
-			if s.poolMonitor.Version != 3 || s.poolMonitor.Mode != "" || s.poolMonitor.Target != target {
+			applyPoolV3(t, s, observationPipelineBody(t, s, target, enabled))
+			if s.poolMonitor.Version != 3 || s.poolMonitor.Target != target {
 				t.Fatal("fixture did not publish the unified target policy")
 			}
 			var releases []func()
@@ -90,7 +78,7 @@ func TestCredentialObservationAuthorityUnifiedTargetsKeepIndependentSwitches(t *
 
 func TestCredentialObservationAuthorityUnifiedLeaseHeldThroughCancellationAndTargetSave(t *testing.T) {
 	s := observationAuthorityFixture(t)
-	applyUnifiedPool(t, s, observationPipelineBody(t, s, "cpa", false))
+	applyPoolV3(t, s, observationPipelineBody(t, s, "cpa", false))
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	account, err := s.guardAutomaticObservation(ctx, "running-account")
@@ -122,7 +110,7 @@ func TestCredentialObservationAuthorityUnifiedLeaseHeldThroughCancellationAndTar
 	account()
 	assertBusy()
 	credential()
-	applyUnifiedPool(t, s, body)
+	applyPoolV3(t, s, body)
 	for _, id := range []string{"running-account", observationCredentialFixture} {
 		release, err := s.guardAutomaticObservation(t.Context(), id)
 		if err != nil {
@@ -143,7 +131,7 @@ func TestCredentialObservationAuthorityUnifiedLeaseHeldThroughCancellationAndTar
 
 func TestCredentialObservationAuthorityUnifiedDurabilityRestartAndPeerChange(t *testing.T) {
 	s := observationAuthorityFixture(t)
-	applyUnifiedPool(t, s, observationPipelineBody(t, s, "cpa", false))
+	applyPoolV3(t, s, observationPipelineBody(t, s, "cpa", false))
 	before, err := os.ReadFile(s.poolMonitorFile())
 	if err != nil {
 		t.Fatal(err)
@@ -192,7 +180,7 @@ func TestCredentialObservationAuthorityUnifiedDurabilityRestartAndPeerChange(t *
 		}
 		release()
 	}
-	applyUnifiedPool(t, s, observationPipelineBody(t, s, "sub2api", true))
+	applyPoolV3(t, s, observationPipelineBody(t, s, "sub2api", true))
 	assertDenied(restored)
 	for _, id := range []string{"queued-account", observationCredentialFixture} {
 		release, err := s.guardAutomaticObservation(t.Context(), id)
@@ -203,37 +191,8 @@ func TestCredentialObservationAuthorityUnifiedDurabilityRestartAndPeerChange(t *
 	}
 }
 
-func TestCredentialObservationAuthorityFourCombinationsKeepIndependentSwitches(t *testing.T) {
+func TestCredentialObservationAuthorityRejectsInvalidSubjects(t *testing.T) {
 	s := observationAuthorityFixture(t)
-	before := s.insights.Settings()
-	for _, mode := range []string{"accounts", "inventory"} {
-		for _, target := range []string{"sub2api", "cpa"} {
-			applyUnifiedPool(t, s, observationModeBody(t, s, mode, target))
-			if s.poolMonitorGate.Load().Enabled {
-				t.Fatal("fixture unexpectedly enabled a pool automation switch")
-			}
-			for _, subject := range []struct{ id, mode string }{{"existing-account.1", "accounts"}, {observationCredentialFixture, "inventory"}} {
-				want := subject.mode == mode
-				if got := s.observationAutomaticAllowed(subject.id); got != want {
-					t.Fatalf("cheap veto for %s/%s/%s: got %v", mode, target, subject.mode, got)
-				}
-				release, err := s.guardAutomaticObservation(t.Context(), subject.id)
-				if (err == nil) != want || (release != nil) != want {
-					if release != nil {
-						release()
-					}
-					t.Fatalf("durable guard for %s/%s/%s: %v", mode, target, subject.mode, err)
-				}
-				if release != nil {
-					release()
-					release()
-				}
-			}
-		}
-	}
-	if !reflect.DeepEqual(before, s.insights.Settings()) {
-		t.Fatal("mode admission changed independent observation settings")
-	}
 	for _, invalid := range []string{"", ".", "..", "account:existing", "credential:a", "credential:" + strings.Repeat("A", 64), "credential:" + strings.Repeat("g", 64), "../existing", "unknown:existing"} {
 		if s.observationAutomaticAllowed(invalid) {
 			t.Fatalf("invalid subject gained admission: %q", invalid)
@@ -247,114 +206,9 @@ func TestCredentialObservationAuthorityFourCombinationsKeepIndependentSwitches(t
 	}
 }
 
-func TestCredentialObservationAuthorityRunningLeasePreventsModeSaveUntilRelease(t *testing.T) {
-	s := observationAuthorityFixture(t)
-	applyUnifiedPool(t, s, observationModeBody(t, s, "accounts", "cpa"))
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	one, err := s.guardAutomaticObservation(ctx, "running-one")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer one()
-	two, err := s.guardAutomaticObservation(t.Context(), "running-two")
-	if err != nil {
-		t.Fatal("same-mode bounded workers could not share admission", err)
-	}
-	defer two()
-	before, err := os.ReadFile(s.poolMonitorFile())
-	if err != nil {
-		t.Fatal(err)
-	}
-	body := observationModeBody(t, s, "inventory", "sub2api")
-	assertBusy := func() {
-		t.Helper()
-		response := frontendRequest(s, http.MethodPost, "/api/pool-monitor", body, s.token)
-		after, err := os.ReadFile(s.poolMonitorFile())
-		if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code":"busy"`) || err != nil || !bytes.Equal(before, after) {
-			t.Fatal("mode save changed an admitted query's authority", response.Code, response.Body.String(), err)
-		}
-	}
-	assertBusy()
-	cancel()
-	assertBusy() // A cancelled transport may still be using its grant.
-	one()
-	assertBusy() // Its independent sibling still owns the old mode.
-	two()
-	applyUnifiedPool(t, s, body)
-	if s.maintenance.Status().ActiveRequests != 0 {
-		t.Fatal("observation release leaked maintenance admission")
-	}
-	if release, err := s.guardAutomaticObservation(t.Context(), "running-one"); err == nil || release != nil {
-		if release != nil {
-			release()
-		}
-		t.Fatal("old mode regained admission after release")
-	}
-	if release, err := s.guardAutomaticObservation(ctx, observationCredentialFixture); !errors.Is(err, context.Canceled) || release != nil {
-		t.Fatal("cancelled queued query acquired a lease", err)
-	}
-}
-
-func TestCredentialObservationAuthorityQueuedWorkUsesAppliedModeAndDurableFile(t *testing.T) {
-	s := observationAuthorityFixture(t)
-	applyUnifiedPool(t, s, observationModeBody(t, s, "accounts", "sub2api"))
-	if !s.observationAutomaticAllowed("queued-account") {
-		t.Fatal("initial account queue was not eligible")
-	}
-	applyUnifiedPool(t, s, observationModeBody(t, s, "inventory", "cpa"))
-	if release, err := s.guardAutomaticObservation(t.Context(), "queued-account"); err == nil || release != nil {
-		if release != nil {
-			release()
-		}
-		t.Fatal("queued account used its pre-switch eligibility")
-	}
-	before, err := os.ReadFile(s.poolMonitorFile())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, damage := range [][]byte{[]byte("{"), append(bytes.Clone(before), []byte("{}")...)} {
-		if err := privatefile.Write(t.Context(), s.poolMonitorFile(), damage); err != nil {
-			t.Fatal(err)
-		}
-		if !s.observationAutomaticAllowed(observationCredentialFixture) {
-			t.Fatal("cheap gate unexpectedly performed a durable read")
-		}
-		if release, err := s.guardAutomaticObservation(t.Context(), observationCredentialFixture); err == nil || release != nil {
-			if release != nil {
-				release()
-			}
-			t.Fatal("unconfirmed authority admitted a credential query")
-		}
-	}
-	if err := privatefile.Write(t.Context(), s.poolMonitorFile(), before); err != nil {
-		t.Fatal(err)
-	}
-	s.poolMonitorMu.Lock()
-	s.poolMonitorUncertain = true
-	s.poolMonitorMu.Unlock()
-	if release, err := s.guardAutomaticObservation(t.Context(), observationCredentialFixture); err == nil || release != nil {
-		if release != nil {
-			release()
-		}
-		t.Fatal("visible but unconfirmed policy admitted a query")
-	}
-	s.poolMonitorMu.Lock()
-	s.poolMonitorUncertain = false
-	s.poolMonitorMu.Unlock()
-	release, err := s.guardAutomaticObservation(t.Context(), observationCredentialFixture)
-	if err != nil {
-		t.Fatal("failed authority read leaked its lease", err)
-	}
-	release()
-	if s.maintenance.Status().ActiveRequests != 0 {
-		t.Fatal("failed authority read leaked maintenance admission")
-	}
-}
-
 func TestCredentialObservationAuthorityTemporaryWriterDoesNotRevokeQueuedIntent(t *testing.T) {
 	s := observationAuthorityFixture(t)
-	applyUnifiedPool(t, s, observationModeBody(t, s, "inventory", "sub2api"))
+	applyPoolV3(t, s, observationPipelineBody(t, s, "sub2api", false))
 	identity, err := accountlock.DirectoryIdentity(s.cfg.OutputRoot)
 	if err != nil {
 		t.Fatal(err)
@@ -365,13 +219,13 @@ func TestCredentialObservationAuthorityTemporaryWriterDoesNotRevokeQueuedIntent(
 	}
 	defer writer()
 	previousGate := s.poolMonitorGate.Load()
-	s.poolMonitorGate.Store(&poolMonitorGate{Unified: true})
+	s.poolMonitorGate.Store(&poolMonitorGate{})
 	defer s.poolMonitorGate.Store(previousGate)
 	if release, err := s.guardAutomaticObservation(t.Context(), observationCredentialFixture); !errors.Is(err, accountinsight.ErrAutomaticAdmissionBusy) || release != nil {
 		if release != nil {
 			release()
 		}
-		t.Fatal("temporary writer was treated as a permanent mode denial", err)
+		t.Fatal("temporary writer was treated as a permanent denial", err)
 	}
 	if !s.observationAutomaticAllowed(observationCredentialFixture) || s.maintenance.Status().ActiveRequests != 0 {
 		t.Fatal("temporary writer changed eligibility or leaked admission")
@@ -387,59 +241,37 @@ func TestCredentialObservationAuthorityTemporaryWriterDoesNotRevokeQueuedIntent(
 	release()
 }
 
-func TestCredentialObservationAuthorityRestartAndLegacyModeBoundary(t *testing.T) {
-	s := observationAuthorityFixture(t)
-	legacy := s.poolMonitor.clone()
-	legacy.Version, legacy.Enabled, legacy.Mode = 1, false, "accounts"
-	writeSafetyDocument(t, s.poolMonitorFile(), legacy)
-	s.initializePoolMonitor()
-	release, err := s.guardAutomaticObservation(t.Context(), "legacy-account")
-	if err != nil {
-		t.Fatal("legacy account observations lost their independent switch", err)
-	}
-	release()
-	if s.observationAutomaticAllowed(observationCredentialFixture) {
-		t.Fatal("legacy policy silently added credential periodic traffic")
-	}
-	safetyInventoryPolicy(t, s, "cpa", true, false)
-	s.initializePoolMonitor()
-	if s.poolMonitor.Mode != "inventory" {
-		t.Fatal("fixture did not restore the sole legacy inventory mode")
-	}
-	for _, id := range []string{"legacy-account", observationCredentialFixture} {
-		if release, err := s.guardAutomaticObservation(t.Context(), id); err == nil || release != nil {
-			if release != nil {
-				release()
+func TestCredentialObservationAuthorityRejectsRetiredPoliciesAfterRestart(t *testing.T) {
+	for _, version := range []int{1, 2} {
+		t.Run(fmt.Sprint(version), func(t *testing.T) {
+			s := observationAuthorityFixture(t)
+			safetyInventoryPolicy(t, s, "cpa", true, false)
+			before := retiredMonitorDocument(t, s, version, "cpa")
+			restored := NewServer(s.cfg, s.jobs, embed.FS{}, nil, s.monitorVault)
+			defer restored.Close()
+			for _, id := range []string{"legacy-account", observationCredentialFixture} {
+				if restored.observationAutomaticAllowed(id) {
+					t.Fatal("retired policy passed the observation veto", id)
+				}
+				if release, err := restored.guardAutomaticObservation(t.Context(), id); err == nil || release != nil {
+					if release != nil {
+						release()
+					}
+					t.Fatal("retired policy admitted an automatic observation", id)
+				}
 			}
-			t.Fatal("legacy inferred mode admitted the wrong or new source")
-		}
-	}
-	applyUnifiedPool(t, s, observationModeBody(t, s, "inventory", "cpa"))
-	restored := NewServer(s.cfg, s.jobs, embed.FS{}, nil, s.monitorVault)
-	defer restored.Close()
-	release, err = restored.guardAutomaticObservation(t.Context(), observationCredentialFixture)
-	if err != nil {
-		t.Fatal("restart lost the explicitly saved credential mode", err)
-	}
-	release()
-	applyUnifiedPool(t, s, observationModeBody(t, s, "accounts", "sub2api"))
-	if release, err := restored.guardAutomaticObservation(t.Context(), observationCredentialFixture); err == nil || release != nil {
-		if release != nil {
-			release()
-		}
-		t.Fatal("stale process reused authority changed by its peer")
+			if after, err := os.ReadFile(s.poolMonitorFile()); err != nil || !bytes.Equal(before, after) {
+				t.Fatal("observation admission rewrote a retired policy", err)
+			}
+		})
 	}
 }
 
-func TestCredentialObservationAuthorityManualRequestsIgnoreModeButRespectMaintenance(t *testing.T) {
-	for _, version := range []string{"legacy", "unified"} {
-		t.Run(version, func(t *testing.T) {
+func TestCredentialObservationAuthorityManualRequestsRespectMaintenance(t *testing.T) {
+	for _, target := range []string{"sub2api", "cpa"} {
+		t.Run(target, func(t *testing.T) {
 			s := observationAuthorityFixture(t)
-			if version == "unified" {
-				applyUnifiedPool(t, s, observationPipelineBody(t, s, "sub2api", false))
-			} else {
-				applyUnifiedPool(t, s, observationModeBody(t, s, "accounts", "sub2api"))
-			}
+			applyPoolV3(t, s, observationPipelineBody(t, s, target, false))
 			testCredentialObservationManualMaintenance(t, s)
 		})
 	}
@@ -457,8 +289,9 @@ func testCredentialObservationManualMaintenance(t *testing.T, s *Server) {
 		Email: "authority-observation@example.test", ClientID: protocol.DefaultCodexClientID, Workspace: "synthetic-workspace", UserID: "synthetic-user",
 	})
 	service, err := accountinsight.New(t.TempDir(), accountinsight.Provider{
-		Accounts: func() []accountinsight.Account {
-			return []accountinsight.Account{{ID: observationCredentialFixture, AuthorizationMethod: "chatgpt", Revision: revision, CanQuery: true}}
+		ListRetainedIDs: func() ([]string, error) { return nil, nil },
+		ListAccounts: func() ([]accountinsight.Account, error) {
+			return []accountinsight.Account{{ID: observationCredentialFixture, AuthorizationMethod: "chatgpt", Revision: revision, CanQuery: true}}, nil
 		},
 		AutomaticAllowed: s.observationAutomaticAllowed,
 		AcquireAutomatic: func(ctx context.Context, id string) (func(), error) {
@@ -466,7 +299,7 @@ func testCredentialObservationManualMaintenance(t *testing.T, s *Server) {
 			return s.guardAutomaticObservation(ctx, id)
 		},
 		Acquire: func(ctx context.Context, id string) (*accountinsight.Lease, error) {
-			return &accountinsight.Lease{Context: ctx, Identity: "synthetic-grant", Validate: ctx.Err, Release: func() {},
+			return &accountinsight.Lease{Context: ctx, Identity: "synthetic-grant", AuthorizationRevision: revision, Validate: ctx.Err, Release: func() {},
 				Query: func(context.Context, protocol.InsightsOptions) protocol.InsightResult {
 					queried <- id
 					return protocol.InsightResult{Usage: &protocol.InsightUsage{Source: "synthetic", ObservedAt: time.Now().UTC()}}
@@ -487,12 +320,12 @@ func testCredentialObservationManualMaintenance(t *testing.T, s *Server) {
 	response := frontendRequest(s, http.MethodPost, "/api/account-insights/refresh", request, s.token)
 	var receipt accountinsight.Receipt
 	if response.Code != http.StatusAccepted || json.Unmarshal(response.Body.Bytes(), &receipt) != nil || len(receipt.Accepted) != 1 {
-		t.Fatal("explicit credential query was blocked by account monitor mode", response.Code, response.Body.String())
+		t.Fatal("explicit credential query was blocked by a paused monitor", response.Code, response.Body.String())
 	}
 	select {
 	case id := <-queried:
 		if id != observationCredentialFixture || automaticAcquisitions.Load() != 0 {
-			t.Fatal("manual query acquired automatic mode authority")
+			t.Fatal("manual query acquired automatic authority")
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("accepted manual credential query never ran")

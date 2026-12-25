@@ -61,8 +61,10 @@ async function run() {
   check(fixture.priorCreates===fixture.priorCount && fixture.creates===1 && fixture.scopeReads===0 && fixture.browserWrites===0,
     "old receipts or a stale listing caused extra calls");
   await openInventoryRecords();
-  const current=await openRun(fixture.operationId);
-  const phase=await until(()=>current.querySelector('[aria-label="补号阶段"]'),"missing replenishment stage");
+  const current=await openRun(fixture.operationId,fixture.cycleId);
+  check(current.dataset.action==="pool-inspection","maintenance search returned a standalone operation");
+  const child=await until(()=>current.querySelector('.rf-body[data-operation-id="'+fixture.operationId+'"]'),"wrong original maintenance operation");
+  const phase=await until(()=>child.querySelector('[aria-label="补号阶段"]'),"missing replenishment stage");
   check(!phase.querySelector('[aria-label="逐条历史上传核对"]') && phase.textContent.includes("确认保存1") &&
     phase.textContent.includes("待核实操作"+fixture.pending),"the cycle mixed historical receipts with its own delivery");
   const results=phase.querySelectorAll('[aria-label="逐条上传结果"] li');
@@ -73,7 +75,7 @@ async function run() {
   const items=await until(()=>original.querySelector('[aria-label="逐条上传结果"]'),"prior upload receipt not readable");
   check(items.querySelectorAll("li").length===fixture.priorCount && items.textContent.includes(fixture.oldItem) &&
     [...items.querySelectorAll("strong")].every(node=>node.textContent==="上传成功"),"original saved deliveries changed");
-  const archive=await openRun(fixture.legacy);
+  const archive=await openRun(fixture.scopeCheck);
   const previous=await until(()=>archive.querySelector('[aria-label="逐条历史上传核对"] [data-operation-id="'+fixture.oldAttempt+'"]'),
     "archived scope check unreadable");
   check(previous.dataset.checkState==="accounted" && previous.textContent.includes(fixture.email) &&

@@ -42,20 +42,21 @@ function observationReason(observation, policy) {
   const reason = observation?.reason;
   if (reason !== "satisfied" && reason !== "count_satisfied_quota_unsupported") return reason;
   if (observation.complete !== true) return "range_incomplete";
-  if (policy.countEnabled && !observation.countComplete) return "count_incomplete";
+  if (policy.countEnabled && (!observation.countComplete || !Number.isInteger(countMetric(observation).value))) return "count_incomplete";
+  if (reason === "count_satisfied_quota_unsupported" && !quotaUnsupported(observation)) return "quota_incomplete";
   if (reason === "satisfied" && policy.quotaEnabled && !observation.quotaComplete) return "quota_incomplete";
   return reason;
 }
 
 function ObservationResult({reason, policy, target, noQuotaReadings}) {
   if (!reason) return null;
-  if (noQuotaReadings && ["quota_incomplete","count_satisfied_quota_unsupported","quota_unsupported"].includes(reason)) return null;
+  if (noQuotaReadings && reason === "quota_unsupported") return null;
   let detail = "";
-  if (["management_denied", "management_forbidden", "management_unauthorized"].includes(reason)) {
+  if (["management_locked", "management_forbidden", "management_unauthorized"].includes(reason)) {
     detail = "请在服务配置中核对管理密钥，再刷新观察。";
   }
   const conditionsOff = reason === "satisfied" && !policy.countEnabled && !policy.quotaEnabled && !policy.advanceEnabled;
-  const tone = conditionsOff ? "neutral" : reason === "satisfied" ? "good" : "attention";
+  const tone = conditionsOff ? "neutral" : ["satisfied","count_satisfied_quota_unsupported"].includes(reason) ? "good" : "attention";
   const Icon = conditionsOff ? Activity : tone === "good" ? CheckCircle2 : CircleAlert;
   const label = conditionsOff ? "补充条件均已关闭" : reason === "satisfied" ? "策略已达标" : reasonText(reason,target);
   return <div className="observation-result" data-tone={tone}>
@@ -138,7 +139,7 @@ function AdvanceReading({advance, previous}) {
 }
 
 export function Observation({observation, policy, target, refreshButton, configured = true, fresh = true}) {
-  const asOf = observation?.at || observation?.observedAt;
+  const asOf = observation?.at;
   const observed = typeof asOf === "string" && !asOf.startsWith("0001-") && Number.isFinite(Date.parse(asOf));
   const source = sourceScopes[(observed ? observation.sourceScope : policy.sourceScope) || "all"];
   const records = observation?.records;
@@ -150,8 +151,6 @@ export function Observation({observation, policy, target, refreshButton, configu
   const expired = observation?.reason === "observation_stale";
   const previous = expired || !fresh;
   const current = !previous && observation?.complete === true;
-  const visibleCount = target === "sub2api" && (observation?.countBasis === "visible_oauth_records" ||
-    !observation?.countBasis && observation?.identitiesRedacted === true);
   const noQuotaReadings = target === "sub2api" && quotaUnsupported(observation);
   const reason = observationReason(observation,policy);
   const resultInHeader = current && reason === "satisfied";
@@ -159,25 +158,17 @@ export function Observation({observation, policy, target, refreshButton, configu
   const breakdown = observed ? observationBreakdown(observation,target) : [];
   const countNote = previous ? "上次观察值"
     : hasCount && !observation.complete ? "已读条目，范围待核实" : "";
-  const inlineReadings = observed && visibleCount;
-  const context = <div className="observation-context">
-    <span>{inlineReadings ? <span className="sr-only">OpenAI OAuth · </span> : target === "sub2api" ? "OpenAI OAuth · " : "Codex OAuth · "}{source || "来源待核实"}</span>
-    {observed && <span className="observation-timestamp"><Clock3 size={12} aria-hidden="true"/><span className="sr-only">观察时间</span><time dateTime={asOf} title={new Date(asOf).toLocaleString("zh-CN")}>{timeText(asOf)}</time></span>}
-    {observed && previous && <span className="observation-stale">{expired ? reasonText(observation.reason, target) : "上次读取，等待核对本地状态"}</span>}
-  </div>;
-  const readings = observed && <div className="observation-readings" data-visible-count={visibleCount} role="group" aria-label="OAuth 凭证统计">
+  const readings = observed && <div className="observation-readings" role="group" aria-label="OAuth 凭证统计">
     <div className="observation-overview">
       <dl className="observation-record-count">
         <dt>{target === "sub2api" ? "可见 OAuth 账号" : "远端 OAuth 记录"}</dt>
         <dd data-measured={hasCount}>{hasCount ? <>{metric(count)}<small> 条</small></> : "待核实"}</dd>
-        {visibleCount && <dd className="observation-count-target">{policy.countEnabled
-          ? <>目标 <bdi>{metric(policy.targetCount)} 条</bdi>{current && !resultInHeader && hasCount && observation.countComplete && !observation.countLow && count >= policy.targetCount && <span> · 已达标</span>}</> : "数量条件已关闭"}</dd>}
         {countNote && <dd className={previous ? "sr-only" : "observation-count-note"}>{countNote}</dd>}
       </dl>
     </div>
     <dl className="observation-conditions">
-      {!visibleCount && <ConditionReading title={ruleCount.label} value={ruleCount.value} unit="条" measured={Boolean(current && observation.countComplete && Number.isFinite(ruleCount.value))}
-        enabled={policy.countEnabled} goal={policy.targetCount} goalLabel="数量目标" inactiveLabel="数量条件已关闭" low={observation.countLow}/>}
+      <ConditionReading title={ruleCount.label} value={ruleCount.value} unit="条" measured={Boolean(current && observation.countComplete && Number.isInteger(ruleCount.value))}
+        enabled={policy.countEnabled} goal={policy.targetCount} goalLabel="数量目标" inactiveLabel="数量条件已关闭" low={observation.countLow}/>
       <ConditionReading title="合计剩余额度" value={observation.percent} unit="%" measured={Boolean(current && observation.quotaComplete && Number.isFinite(observation.percent))}
         missing={noQuotaReadings ? "接口未提供" : observation.quotaAvailability === "failed" ? "查询失败" : "待核实"}
         note={noQuotaReadings ? (policy.countEnabled ? "本轮未评估" : "无法按额度补充") : undefined}
@@ -190,19 +181,21 @@ export function Observation({observation, policy, target, refreshButton, configu
     </dl>}
   </div>;
   return <section className="inventory-observation" aria-label="远端观察">
-    <header className="inventory-observation-header" data-inline-readings={inlineReadings} data-stale={previous}>
+    <header className="inventory-observation-header">
       <div className="observation-heading">
         <h2>{observed ? "远端观察" : fresh ? "尚无远端观察" : "远端观察待核实"}</h2>
-        {!inlineReadings && context}
+        <div className="observation-context">
+          <span>{target === "sub2api" ? "OpenAI OAuth · " : "Codex OAuth · "}{source || "来源待核实"}</span>
+          {observed && <span className="observation-timestamp"><Clock3 size={12} aria-hidden="true"/><span className="sr-only">观察时间</span><time dateTime={asOf} title={new Date(asOf).toLocaleString("zh-CN")}>{timeText(asOf)}</time></span>}
+          {observed && previous && <span className="observation-stale">{expired ? reasonText(observation.reason, target) : "上次读取，等待核对本地状态"}</span>}
+        </div>
       </div>
-      {inlineReadings && readings}
-      {inlineReadings && context}
       {resultInHeader && result}
       {refreshButton}
     </header>
     {!observed && fresh && !configured && <p className="observation-connection-hint">在服务配置中保存连接后即可刷新观察。</p>}
     {observed && <div className="observation-content">
-      {!inlineReadings && readings}
+      {readings}
       {!resultInHeader && result}
       {policy.advanceEnabled && <AdvanceReading advance={observation.advance} previous={previous}/>}
       {plans.length > 0 && <div className="observation-plans"><span>套餐构成</span>{plans.map(([plan,count]) => <bdi key={plan}>{plan || "未知套餐"} × {metric(count)}</bdi>)}</div>}

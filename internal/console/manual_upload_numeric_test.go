@@ -21,7 +21,12 @@ func TestManualUploadBrowserNumericOptions(t *testing.T) {
 			name = "populated-browser-settings"
 		}
 		t.Run(name, func(t *testing.T) {
-			srv, manager, base := prepareSMSFlow(t, 2000)
+			srv, manager := newMonitorTestServer(t)
+			t.Cleanup(func() {
+				if err := manager.Shutdown(context.Background()); err != nil {
+					t.Error(err)
+				}
+			})
 			var accepted atomic.Int32
 			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodPost || r.URL.Path != scopedImportEndpoint {
@@ -67,9 +72,11 @@ func TestManualUploadBrowserNumericOptions(t *testing.T) {
 				settings["groupIds"], settings["proxyId"] = []string{"7"}, "4"
 				settings["concurrency"], settings["loadFactor"], settings["priority"] = "2", "8", "3"
 			}
-			status, response := consoleHTTPPost(t, base, "/api/sub2api/upload", map[string]any{"ids": []string{job.ID}, "config": settings})
-			if status != http.StatusOK || accepted.Load() != 1 || response["uploaded"] != float64(1) {
-				t.Fatalf("first manual upload rejected: status=%d accepted=%d receipt=%v", status, accepted.Load(), response)
+			configureManualSub2Upload(t, srv, settings)
+			response := postWithUploadRevision(srv, "/api/sub2api/upload", map[string]any{"ids": []string{job.ID}, "config": settings}, sub2TestHeader, "1")
+			var result struct{ Uploaded int }
+			if response.Code != http.StatusOK || accepted.Load() != 1 || json.Unmarshal(response.Body.Bytes(), &result) != nil || result.Uploaded != 1 {
+				t.Fatalf("first manual upload rejected: status=%d accepted=%d uploaded=%d", response.Code, accepted.Load(), result.Uploaded)
 			}
 		})
 	}

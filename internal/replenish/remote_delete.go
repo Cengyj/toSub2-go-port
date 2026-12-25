@@ -125,12 +125,11 @@ func (s *Service) deleteSelectedAccount(ctx context.Context, p Policy, c Connect
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return code(err)
 	}
-	// An empty, present map confirms that the last observation checked for
-	// this evidence. Older public snapshots cannot disprove a cleared note
-	// or a replaced account and remain display-only until observed again.
+	// Even an empty map must be present. A missing check cannot disprove
+	// a cleared note or a replaced account.
 	project, stamp, confirmed := saved.selectionEvidence(r.RemoteID)
-	if !confirmed || saved.Schema != 2 || saved.Revision != r.ConfigRevision || !saved.Summary.Complete ||
-		sourceScope(saved.Summary.SourceScope) != p.SourceScope || !saved.Summary.At.Equal(r.SelectedAt) || !freshHealth(r.SelectedAt, time.Now()) {
+	if !confirmed || !saved.current(r.Target, r.ConfigRevision, p.SourceScope) || !saved.Summary.Complete ||
+		!saved.Summary.At.Equal(r.SelectedAt) || !freshHealth(r.SelectedAt, time.Now()) {
 		return "delete_account_unavailable"
 	}
 	selected := selectedRemoteAccount(saved.Summary.Records, r.RemoteID)

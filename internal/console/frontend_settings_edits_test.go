@@ -33,8 +33,8 @@ const forms={
    draft:h=>h.editor.sub2apiSettingsDraft,read:v=>v.priority,save:h=>h.editor.saveSub2ApiSettings(event)}
 };
 const form=forms[scope],key="chatgpt-onboarding."+form.key,event={preventDefault(){}};
-const editorOptions={token:"A",enabled:false,activePage:"settings",settingsTab:scope,protectedStorage:true,
- features:{protectedIntegrationSettings:true,smsProviders:[{id:"luban",fields:[{key:"serviceId"}]}]}};
+const editorOptions={token:"A",enabled:false,activePage:"settings",settingsTab:scope,
+ features:{smsProviders:[{id:"luban",fields:[{key:"serviceId"}]}]}};
 storage.set(key,scope==="proxy"?form.value("9").url:JSON.stringify(form.value("9")));
 function snapshot(config,revision,verified=false){return {scope,config,revision,verified,version:1,credentialPersistence:"plaintext",applied:scope==="mail"};}
 function renderEditor(){
@@ -97,7 +97,7 @@ assert(last.url.endsWith("/confirm")&&storage.has(key),"legacy copy removed befo
 ok(last,snapshot(stored,2,true));`)
 				frontendPollingRun(t, vm, `
 checkEditor(choice?"4":"2",choice?(scenario==="adopt"?"4":"3"):(scenario==="confirmed"?"2":"1"));
-assert(!storage.has(key)&&requests.length===(choice?5:4)&&requests.filter(r=>r.options.method==="PUT").length===1,"unconfirmed migration or automatic replay");
+assert(storage.has(key)&&requests.length===(choice?5:4)&&requests.filter(r=>r.options.method==="PUT").length===1,"browser mutation or automatic replay");
 unmount();assert(timers.size===0,"editor deadline leaked");`)
 			})
 		}

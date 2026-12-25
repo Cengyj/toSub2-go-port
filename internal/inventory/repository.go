@@ -333,38 +333,14 @@ func (r *Repository) projectItem(ctx context.Context, id string, saved *record, 
 	default:
 		return nil, ErrUnavailable
 	}
-	// Upgrade the read projection without a separate migration write. The next
-	// ordinary item commit persists it under the same revision check and lease.
-	// The legacy rejection projection also depends on a separately published
-	// receipt, including whether its directory can be synced. The item version
-	// alone can never certify this projection, even when the receipt is absent.
-	needsReceipt := i.State == "quarantined" && (i.Code == "management_denied" || i.Code == "management_locked") && i.RemovalRequestedAt.IsZero()
+	// A separately committed acceptance can still arrive while a disputed
+	// upload is quarantined. Never return the item to the queue on a read.
+	// The item file version alone cannot certify the independent receipt.
+	needsReceipt := i.State == "quarantined" && i.Binding != "" && i.RemovalRequestedAt.IsZero()
 	if needsReceipt {
-		r.restoreRejectedUpload(ctx, saved)
+		r.confirmQuarantinedUpload(ctx, saved)
 		if err := ctx.Err(); err != nil {
 			return nil, err
-		}
-		i = saved.Item
-	}
-	if i.LastClaimAt.IsZero() {
-		// Earlier schema-1 files only recorded claim time in the event list.
-		for _, event := range slices.Backward(i.History) {
-			if event.State == "claimed" && event.Code == "CLAIMED" {
-				saved.Item.LastClaimAt = event.At
-				break
-			}
-		}
-	}
-	if i.UploadedAt.IsZero() && i.OperationID != "" && i.Binding != "" {
-		// Schema-1 history records the committed local confirmation. A receipt
-		// could already have been saved before a restart delayed that event.
-		for _, event := range i.History {
-			if event.State == "accepted" && event.OperationID == i.OperationID && event.Binding == i.Binding &&
-				event.Target == i.Target && event.Instance == i.Instance && event.Generation == i.Generation && !event.At.IsZero() {
-				saved.Item.UploadedAt = event.At
-				saved.Item.UploadTimeSource = "confirmation"
-				break
-			}
 		}
 	}
 	if !needsReceipt && version.Inode != 0 {
@@ -455,12 +431,12 @@ func (r *Repository) readMaterial(ctx context.Context, id string, generation int
 		case ctx.Err() != nil:
 			return Material{}, ctx.Err()
 		default:
-			return Material{}, ErrDecrypt
+			return Material{}, ErrMaterialUnreadable
 		}
 	}
 	var m Material
 	if b.Schema != privatestate.Schema || b.Identity != privatestate.Identity(id) || b.Operation != operation || json.Unmarshal(raw, &m) != nil || m.Schema != 1 || m.ID != id || m.Generation != generation || m.OperationID != operation {
-		return Material{}, ErrDecrypt
+		return Material{}, ErrMaterialUnreadable
 	}
 	return m, nil
 }
@@ -479,12 +455,9 @@ func (r *Repository) Material(ctx context.Context, id string, generation int64) 
 	return r.currentMaterial(ctx, rec)
 }
 
-// readMaterial authenticates the envelope, including the generation and
-// operation. Older versions could still seal a restored grant under the
-// previous owner's ID even after an email change. Check the canonical
-// fields written by every v1 importer before exposing or using a grant.
-// Rotation keeps Source at the original generation; only Current carries
-// the active token fingerprint.
+// readMaterial checks the document's identity, generation and operation.
+// Also verify its canonical owner and active token fingerprint before use.
+// Rotation keeps Source at the original generation and updates only Current.
 func (r *Repository) currentMaterial(ctx context.Context, rec record) (Material, error) {
 	i := rec.Item
 	m, err := r.readMaterial(ctx, i.ID, i.Generation, rec.MaterialOp)
@@ -502,7 +475,7 @@ func (r *Repository) currentMaterial(ctx context.Context, rec record) (Material,
 		} `json:"credentials"`
 	}
 	if json.Unmarshal(m.Current, &current) != nil {
-		return Material{}, ErrDecrypt
+		return Material{}, ErrMaterialUnreadable
 	}
 	c := current.Credentials
 	owner := Item{ClientID: c.Client, UserID: c.User, Workspace: c.Workspace, Email: c.Email}
@@ -528,14 +501,14 @@ func sameMaterial(x, y Material) bool {
 	return x.ID == y.ID && x.Generation == y.Generation && x.Format == y.Format && x.OperationID == y.OperationID && x.Name == y.Name &&
 		compactEqual(x.Source, y.Source) && compactEqual(x.Current, y.Current) && (len(x.Container) == 0 && len(y.Container) == 0 || compactEqual(x.Container, y.Container))
 }
-func (r *Repository) seal(ctx context.Context, m Material) error {
+func (r *Repository) writeMaterial(ctx context.Context, m Material) error {
 	// A replay may only confirm the same immutable generation.
 	existing, err := r.readMaterial(ctx, m.ID, m.Generation, m.OperationID)
 	path := r.materialPath(m.ID, m.Generation)
 	switch {
 	case err == nil:
 		// Import replays bind the ordered file contents. A renamed local
-		// copy can confirm those bytes, retaining the first protected name.
+		// copy can confirm those bytes, retaining the original file name.
 		m.Name = existing.Name
 		if !sameMaterial(existing, m) {
 			return ErrConflict

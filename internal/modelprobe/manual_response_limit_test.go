@@ -40,7 +40,7 @@ func TestPelicanResponseBudgetAcceptsLargeCompleteStreams(t *testing.T) {
 				return drawingStreamResponse(body), nil
 			})}
 			result, err := client.Pelican(t.Context(), creds, Options{Model: "synthetic-model"})
-			if err != nil || result.SVG != safeDrawing || calls != 1 {
+			if err != nil || result.HTML != safeDrawing || calls != 1 {
 				t.Fatal("large complete drawing stream rejected", err)
 			}
 			client.Transport = fixtureDoer(func(_ context.Context, r transport.Request) (*transport.Response, error) {
@@ -140,7 +140,7 @@ func TestPelicanDocumentBudgetAllowsAnimationLargerThanLegacyStaticImage(t *test
 		return drawingStreamResponse(eventBytes(completedFixture(largeDocument))), nil
 	})}
 	result, err := client.Pelican(t.Context(), testCredentials(), Options{Model: "synthetic-model"})
-	if err != nil || result.HTML != largeDocument || result.SVG != "" {
+	if err != nil || result.HTML != largeDocument {
 		t.Fatal("HTML animation retained the old static image budget", err)
 	}
 }

@@ -30,14 +30,13 @@ type RemoteAuthFile struct {
 	NeedsRelogin bool
 }
 
-// MatchesIdentity requires the old workspace-bound name or a known upload
-// marker on an email-named file. Every additional identity claim must agree.
+// MatchesIdentity requires an email filename and a known origin marker.
+// Every additional identity claim must agree.
 func (f RemoteAuthFile) MatchesIdentity(email, accountID string, projectMarker string) bool {
 	email, accountID = strings.TrimSpace(email), strings.TrimSpace(accountID)
-	legacy := LegacyAuthFilename(email, accountID)
 	return validEmail(email) && validIdentifier(accountID) &&
-		(f.Filename == legacy || (f.Filename == authmaterial.EmailFilename(email) &&
-			(f.Note == legacy || projectMarker != "" && f.Note == projectMarker))) &&
+		f.Filename == authmaterial.EmailFilename(email) &&
+		(f.Note == WorkspaceMarker(email, accountID) || projectMarker != "" && f.Note == projectMarker) &&
 		(f.Email == "" || strings.EqualFold(f.Email, email)) &&
 		(f.AccountID == "" || f.AccountID == accountID)
 }
@@ -172,8 +171,8 @@ func parseAuthList(data []byte) ([]RemoteAuthFile, error) {
 			return nil, ErrInvalidAuthList
 		}
 		note, _ := fields["note"].(string)
-		if !IsLegacyAuthFilename(header.Name) && !(authmaterial.IsEmailFilename(header.Name) &&
-			(IsLegacyAuthFilename(note) || strings.HasPrefix(note, "tosub2-upload-v1-"))) {
+		if !authmaterial.IsEmailFilename(header.Name) ||
+			!isWorkspaceMarker(note) && !strings.HasPrefix(note, "tosub2-upload-v1-") {
 			continue
 		}
 		if seen[header.Name] {
@@ -226,9 +225,9 @@ func uniqueFoldedKeys[T any](fields map[string]T) bool {
 	return true
 }
 
-// IsLegacyAuthFilename checks only the legacy application's filename format.
+// isWorkspaceMarker checks only the shape of the workspace note.
 // An identity and local upload record are required to establish provenance.
-func IsLegacyAuthFilename(name string) bool {
+func isWorkspaceMarker(name string) bool {
 	const prefix = "tosub2-codex-"
 	if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ".json") || len(name) != len(prefix)+64+len(".json") {
 		return false

@@ -248,13 +248,13 @@ func TestCredentialQualityGenerationAndMetadataFences(t *testing.T) {
 		t.Fatal("replacement fixture did not advance the same credential")
 	}
 	record := f.c.ManualProbe(id)
-	if !record.Stale || record.HTML != "" || record.SVG != "" || record.AuthorizationRevision != revision || record.ErrorCode != "superseded" {
+	if !record.Stale || record.HTML != "" || record.AuthorizationRevision != revision || record.ErrorCode != "superseded" {
 		t.Fatal("old generation was displayed as a current drawing", record)
 	}
 	currentRevision := inventory.QueryRevision(replacement)
 	current, err := f.c.ManualProbeWithAuthorization(id, "", currentRevision)
 	if err != nil || current.State != "idle" || current.Stale || current.AuthorizationRevision != currentRevision ||
-		current.RequestID != "" || current.HTML != "" || current.SVG != "" || current.NextAllowedAt == nil || record.NextAllowedAt == nil || !current.NextAllowedAt.Equal(*record.NextAllowedAt) {
+		current.RequestID != "" || current.HTML != "" || current.NextAllowedAt == nil || record.NextAllowedAt == nil || !current.NextAllowedAt.Equal(*record.NextAllowedAt) {
 		t.Fatalf("ordinary read blocked by a completed prior generation: state=%s stale=%t err=%v", current.State, current.Stale, err)
 	}
 	original, err := f.c.ManualProbeWithAuthorization(id, "generation-manual-01", revision)
@@ -267,7 +267,7 @@ func TestCredentialQualityGenerationAndMetadataFences(t *testing.T) {
 	f.current.Store(nil)
 	unavailable, err := f.c.ManualProbeWithAuthorization(id, "", currentRevision)
 	f.current.Store(f.repo)
-	if !errors.Is(err, accountquality.ErrAccountsUnavailable) || !unavailable.Stale || unavailable.HTML != "" || unavailable.SVG != "" {
+	if !errors.Is(err, accountquality.ErrAccountsUnavailable) || !unavailable.Stale || unavailable.HTML != "" {
 		t.Fatal("unavailable inventory was mistaken for a new idle generation", err)
 	}
 	if _, err := f.c.StartManualProbeWithAuthorization(t.Context(), id, "generation-manual-02", modelprobe.PelicanTask, nil, revision); !errors.Is(err, accountquality.ErrSuperseded) {
@@ -283,7 +283,7 @@ func TestCredentialQualityGenerationAndMetadataFences(t *testing.T) {
 		t.Fatal("stale commands reached the network", f.calls.Load())
 	}
 	canceled, err := f.c.CancelManualProbeWithAuthorization(t.Context(), id, "generation-manual-01", revision)
-	if err != nil || !canceled.Stale || canceled.SVG != "" || canceled.HTML != "" {
+	if err != nil || !canceled.Stale || canceled.HTML != "" {
 		t.Fatal("old exact receipt cancellation exposed a stale drawing", canceled, err)
 	}
 }
@@ -331,7 +331,7 @@ func TestCredentialQualityRejectsLateResultsAfterInventoryUnavailable(t *testing
 				waitCredentialManual(t, f.c)
 				f.current.Store(f.repo)
 				record, err := f.c.ManualProbeChecked(id)
-				if err != nil || record.State == "success" || record.HTML != "" || record.SVG != "" || record.ErrorCode != "superseded" {
+				if err != nil || record.State == "success" || record.HTML != "" || record.ErrorCode != "superseded" {
 					t.Fatal("late drawing did not retain the invalidated ownership fence", record, err)
 				}
 			}
@@ -421,11 +421,11 @@ func TestCredentialQualityManualReplayHidesUnavailableSameGeneration(t *testing.
 		t.Fatal("same-generation claimed fixture failed", claimed.State, err)
 	}
 	read, err := f.c.ManualProbeChecked(id)
-	if err != nil || !read.Stale || read.SVG != "" || read.HTML != "" {
+	if err != nil || !read.Stale || read.HTML != "" {
 		t.Fatal("read exposed an unavailable grant's drawing", read, err)
 	}
 	replayed, err := f.c.StartManualProbeWithAuthorization(t.Context(), id, "unavailable-replay-01", modelprobe.PelicanTask, nil, revision)
-	if err != nil || !replayed.Stale || replayed.SVG != "" || replayed.HTML != "" || replayed.ErrorCode != "superseded" || f.calls.Load() != 1 {
+	if err != nil || !replayed.Stale || replayed.HTML != "" || replayed.ErrorCode != "superseded" || f.calls.Load() != 1 {
 		t.Fatal("idempotent POST bypassed unavailable-grant display protection", replayed, err, f.calls.Load())
 	}
 }

@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"tosub2-go-port/internal/transport"
 )
@@ -34,18 +33,6 @@ func TestTOTPVector(t *testing.T) { // RFC 6238 SHA-1 vector (secret "1234567890
 		t.Fatalf("got %s", got)
 	}
 }
-func TestMailboxOTPExtraction(t *testing.T) {
-	raw := `{"messages":[{"id":"a","received_at":"2026-09-25T10:00:00Z","subject":"OpenAI verification code","body":"Your code is 123456"},{"id":"b","received_at":"2026-09-25T11:00:00Z","subject":"verification code","body":"Your code is 654321"}]}`
-	got := ExtractMailboxOTPCandidates(raw)
-	if len(got) < 2 || got[0].Code != "654321" {
-		t.Fatalf("candidates=%#v", got)
-	}
-	filtered := FilterMailboxCandidatesByRequestTime(got, time.Date(2026, 9, 25, 10, 30, 0, 0, time.UTC).UnixMilli())
-	if len(filtered) != 1 || filtered[0].Code != "654321" {
-		t.Fatalf("filtered=%#v", filtered)
-	}
-}
-
 func TestOAuthTokenExchangeAndSub2APIShape(t *testing.T) {
 	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none"}`))
 	claims := base64.RawURLEncoding.EncodeToString([]byte(`{"sid":"acct","email":"a@example.com","sub":"user","https://api.openai.com/auth":{"user_id":"user"}}`))

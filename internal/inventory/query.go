@@ -11,7 +11,7 @@ import (
 // QueryRevision describes the committed authorization, not the inventory's
 // presentation or operation revision. A generation is immutable; metadata
 // changes and pausing an automatic queue must not invalidate an observation.
-// Acquisition separately authenticates the protected material and fingerprint.
+// Acquisition separately checks the saved material and its fingerprint.
 func QueryRevision(item Item) string {
 	if !validID(item.ID) || item.Generation < 1 {
 		return ""
@@ -180,10 +180,10 @@ func (r *Repository) queryRefreshSafety(ctx context.Context, material Material) 
 	}
 	credentials, ok := account["credentials"].(map[string]any)
 	if !ok || textField(credentials, "refresh_token") == "" {
-		return ErrDecrypt
+		return ErrMaterialUnreadable
 	}
 	key := hashParts("refresh", textField(credentials, "refresh_token"))
-	intent, err := r.readLegacyIntent(ctx, r.legacyRefreshPath(key), key)
+	intent, err := r.readRefreshIntent(ctx, key)
 	if err != nil {
 		return err
 	}

@@ -95,7 +95,7 @@ func (r *Repository) removeOne(ctx context.Context, selection Selection) (Item, 
 	if err := r.purgeLocalMaterial(ctx, i.ID); err != nil {
 		return *i, err.Error()
 	}
-	// Drop an in-memory refresh receipt as well as the sealed files.
+	// Drop any in-memory refresh receipt along with the local material files.
 	r.rotationCache.Delete(r.rotationPath(*i))
 	// A clock correction during the purge must not turn a readable intent
 	// into a tombstone that every subsequent read will reject. Keep the

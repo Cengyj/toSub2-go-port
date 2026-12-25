@@ -8,11 +8,12 @@ import (
 
 func accountRecoveryRun(t *testing.T, x *fixture, d AccountDelivery) Run {
 	t.Helper()
-	r := Run{Schema: 1, Target: d.Target, Action: "execute", OperationID: d.ParentOperationID, At: time.Now().UTC(),
+	r := Run{Schema: 1, Target: d.Target, Action: "execute", OperationID: d.ParentOperationID, At: time.Now().UTC().Add(-time.Minute),
 		PolicyRevision: d.PolicyRevision, ConfigRevision: d.ConfigRevision, Code: "started", Planned: 1,
+		PolicySnapshot: &RunPolicy{IntervalMinutes: x.p.IntervalMinutes},
 		AccountAttempts: []AccountAttempt{{AccountPreparation: AccountPreparation{
 			Candidate: AccountCandidate{SourceID: d.SourceID, AccountID: d.AccountID, JobID: d.JobID, Email: d.Email},
-			ChildID:   d.OperationID, JobID: d.JobID, Settled: true, ExecutionDone: true, PersistenceConfirmed: true, AuthorizationSaved: true, Status: "completed"}, Delivery: d}}}
+			ChildID:   d.OperationID, JobID: d.JobID, Settled: true, ExecutionDone: true, PersistenceConfirmed: true, AuthorizationSaved: true, Status: "succeeded"}, Delivery: d}}}
 	if err := commit(t.Context(), x.svc.runPath(d.Target, r.OperationID), r); err != nil {
 		t.Fatal(err)
 	}

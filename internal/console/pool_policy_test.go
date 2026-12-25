@@ -14,58 +14,6 @@ import (
 	"tosub2-go-port/internal/replenish"
 )
 
-// V1 could schedule a single active inventory policy without an explicit
-// selection file. Display that target, but don't manufacture a saved selection
-// before the first explicit apply.
-func TestPoolPolicyV1ImplicitInventorySelection(t *testing.T) {
-	for _, target := range []string{"cpa", "sub2api"} {
-		t.Run(target, func(t *testing.T) {
-			s, _ := sharedMonitorFixture(t)
-			connectSharedMonitors(t, s, "https://sub2.synthetic.invalid", "https://cpa.synthetic.invalid")
-			account := "sub2api"
-			if target == "sub2api" {
-				account = "cpa"
-			}
-			path, policyBytes := safetyInventoryPolicy(t, s, target, target == "cpa", target == "sub2api")
-			legacy := s.poolMonitor.clone()
-			legacy.Target, legacy.Enabled, legacy.IntervalMinutes = account, false, 41
-			before := writeSafetyDocument(t, s.poolMonitorFile(), legacy)
-			s.initializePoolMonitor()
-			if s.poolMonitor.Mode != "inventory" || s.poolMonitor.InventoryTarget != target {
-				t.Fatal("sole active v1 inventory target was not inferred")
-			}
-			view := readPoolV3Editor(t, s)
-			if view.Target != target || !view.Enabled || !view.MigrationRequired || view.AutomationPolicies[target].AutoReloginEnabled {
-				t.Errorf("editor changed v1 intent: target=%q enabled=%t", view.Target, view.Enabled)
-			}
-			selection, err := s.replenish.AutomaticTarget()
-			if err != nil || selection != (replenish.AutomaticTarget{}) || !bytes.Equal(before, poolV3FileBytes(t, s.poolMonitorFile())) {
-				t.Fatal("reading an implicit selection published a target or changed the v1 authority")
-			}
-			applyPoolV3(t, s, pipelinePoolPolicyBody(t, s, target, true))
-			selection, err = s.replenish.AutomaticTarget()
-			if err != nil || selection != (replenish.AutomaticTarget{Target: target, Revision: 1}) {
-				t.Fatal("first explicit choice did not advance the stored selection revision", selection, err)
-			}
-			p := s.poolMonitor.InventoryPolicies[target]
-			if !s.poolMonitor.Enabled || p.Enabled != (target == "cpa") || p.CleanupEnabled != (target == "sub2api") ||
-				!p.RefreshEnabled || p.IntervalMinutes == legacy.IntervalMinutes || p.Revision != 19 {
-				t.Fatal("migration changed independent inventory settings")
-			}
-			if !bytes.Equal(before, s.poolMonitor.LegacyConfiguration) || !bytes.Equal(policyBytes, poolV3FileBytes(t, path)) {
-				t.Fatal("migration lost historical evidence")
-			}
-			restored := NewServer(s.cfg, s.jobs, embed.FS{}, nil, s.monitorVault)
-			defer restored.Close()
-			if !reflect.DeepEqual(restored.poolMonitor, s.poolMonitor) {
-				t.Fatal("restart changed the migrated authority")
-			}
-		})
-	}
-}
-
-// V3 inventory intervals allow a full week. The legacy CPA connection file
-// only accepts 1-1440 minutes, even when its own scheduler is disabled.
 func TestPoolPolicyWeeklyIntervalDoesNotInvalidateCPAConnection(t *testing.T) {
 	for _, target := range []string{"sub2api", "cpa"} {
 		t.Run(target, func(t *testing.T) {
@@ -78,8 +26,8 @@ func TestPoolPolicyWeeklyIntervalDoesNotInvalidateCPAConnection(t *testing.T) {
 			applyPoolV3(t, s, body)
 			before := s.poolMonitor.clone()
 			settings := s.publicCPASettings()
-			if interval := settings["intervalMinutes"].(int); interval < 1 || interval > 1440 {
-				t.Errorf("v3 interval escaped into the legacy CPA connection: %d", interval)
+			if _, present := settings["intervalMinutes"]; present {
+				t.Error("CPA connection response included a schedule")
 			}
 			response := frontendRequest(s, http.MethodPost, "/api/cpa/settings", map[string]any{
 				"baseUrl": settings["baseUrl"], "revision": settings["revision"], "priority": 2,
@@ -92,7 +40,7 @@ func TestPoolPolicyWeeklyIntervalDoesNotInvalidateCPAConnection(t *testing.T) {
 			for _, server := range []*Server{s, restored} {
 				cfg, err := server.pipelineConfiguration(t.Context())
 				if err != nil || !reflect.DeepEqual(server.poolMonitor, before) || cfg.Policy.IntervalMinutes != 10080 ||
-					cfg.Target != target || server.cpa.Priority != 2 || server.cpa.MonitorEnabled {
+					cfg.Target != target || server.cpa.Priority != 2 {
 					t.Fatal("connection save altered the v3 schedule or activated the legacy scheduler", err)
 				}
 			}
@@ -118,8 +66,8 @@ func TestPoolPolicyTargetSpecificRepairProjection(t *testing.T) {
 		t.Helper()
 		sub2 := s.monitor.Configuration()
 		if sub2.Enabled || sub2.Cooldown != 0 || !reflect.DeepEqual(sub2.ExcludedPlanTypes, []string{"free"}) ||
-			s.cpa.MonitorEnabled || s.cpa.CooldownMinutes != 7 || !reflect.DeepEqual(s.cpa.ExcludedPlanTypes, []string{"team"}) {
-			t.Error("legacy account views mixed the two targets' independent repair rules")
+			s.poolMonitor.AutomationPolicies["cpa"].CooldownMinutes != 7 || !reflect.DeepEqual(s.poolMonitor.AutomationPolicies["cpa"].ExcludedPlanTypes, []string{"team"}) {
+			t.Error("account views mixed the two targets' independent repair rules")
 		}
 	}
 	check()
@@ -159,7 +107,7 @@ func TestPoolPolicyIncompleteRequestsCannotUseLegacyDefaults(t *testing.T) {
 func TestPoolPolicyNullVersionIsNotALegacyClient(t *testing.T) {
 	s, _ := sharedMonitorFixture(t)
 	before, data := s.poolMonitor.clone(), poolV3FileBytes(t, s.poolMonitorFile())
-	body := poolPolicyBody(s, "sub2api", false)
+	body := pipelinePoolPolicyBody(t, s, "sub2api", false)
 	body["version"] = nil
 	reply := frontendRequest(s, http.MethodPost, "/api/pool-monitor", body, s.token)
 	if reply.Code != http.StatusBadRequest {
@@ -168,12 +116,12 @@ func TestPoolPolicyNullVersionIsNotALegacyClient(t *testing.T) {
 	assertPoolV3Unchanged(t, s, before, data)
 }
 
-func TestPoolPolicyLegacyCPAEnableRequiresCurrentBinding(t *testing.T) {
+func TestPoolPolicyCPAEnableRequiresCurrentBinding(t *testing.T) {
 	s := isolatedPoolPolicyFixture(t)
 	connectSharedMonitors(t, s, "https://sub2.synthetic.invalid", "https://cpa.synthetic.invalid")
 	savePoolPolicy(t, s, "cpa", false)
 	before, data := s.poolMonitor.clone(), poolV3FileBytes(t, s.poolMonitorFile())
-	draft := poolPolicyBody(s, "cpa", true)
+	draft := pipelinePoolPolicyBody(t, s, "cpa", true)
 	peer := NewServer(s.cfg, s.jobs, embed.FS{}, nil, s.monitorVault)
 	defer peer.Close()
 	w := frontendRequest(peer, http.MethodPost, "/api/cpa/settings", map[string]any{
@@ -183,11 +131,11 @@ func TestPoolPolicyLegacyCPAEnableRequiresCurrentBinding(t *testing.T) {
 		t.Fatal("peer could not replace CPA settings", w.Code)
 	}
 	if s.publicPoolMonitorState()["configured"] != false {
-		t.Error("legacy CPA reported superseded binding as usable")
+		t.Error("CPA reported superseded binding as usable")
 	}
 	w = frontendRequest(s, http.MethodPost, "/api/pool-monitor", draft, s.token)
 	if w.Code < 400 {
-		t.Fatal("legacy enable ignored the superseded connection")
+		t.Fatal("enable ignored the superseded connection")
 	}
 	assertPoolV3Unchanged(t, s, before, data)
 }
@@ -232,7 +180,11 @@ func TestPoolPolicyCPADraftRevision(t *testing.T) {
 	}
 	assertPoolV3Unchanged(t, s, before, data)
 	applyPoolV3(t, s, draft(true))
-	applyPoolV3(t, s, pipelinePoolPolicyBody(t, s, "cpa", false)) // older client
+	withoutRevision := pipelinePoolPolicyBody(t, s, "cpa", false)
+	delete(withoutRevision, "cpaRevision")
+	if w := frontendRequest(s, http.MethodPost, "/api/pool-monitor", withoutRevision, s.token); w.Code != http.StatusBadRequest {
+		t.Fatal("client omitted the CPA generation", w.Code)
+	}
 
 	// A peer can publish a new generation without updating this process.
 	// A disabled save must still compare the original draft to disk.
@@ -258,10 +210,19 @@ func TestPoolPolicyInventoryRevisionMustRoundTripAfterSave(t *testing.T) {
 	applyPoolV3(t, s, pipelinePoolPolicyBody(t, s, "cpa", false))
 	p := s.poolMonitor.clone()
 	i := p.InventoryPolicies["cpa"]
-	i.Revision = 1<<53 - 1
+	const maxExact = 1<<53 - 1
+	p.Revision = maxExact - 1
+	i.Revision = p.Revision
 	p.InventoryPolicies["cpa"] = i
-	data := writeSafetyDocument(t, s.poolMonitorFile(), p)
+	writeSafetyDocument(t, s.poolMonitorFile(), p)
 	s.initializePoolMonitor()
+	last := applyPoolV3(t, s, pipelinePoolPolicyBody(t, s, "cpa", false))
+	if last.Revision != maxExact || last.InventoryPolicies["cpa"].Revision != maxExact {
+		t.Fatal("last exact document and policy revisions did not round trip")
+	}
+	s.initializePoolMonitor()
+	p = s.poolMonitor.clone()
+	data := poolV3FileBytes(t, s.poolMonitorFile())
 	body := pipelinePoolPolicyBody(t, s, "cpa", false)
 	w := frontendRequest(s, http.MethodPost, "/api/pool-monitor", body, s.token)
 	if w.Code < 400 {
@@ -283,33 +244,31 @@ func (w *poolPolicyResponseProbe) WriteHeader(status int) {
 // A client receiving the first response can no longer hold up other saves.
 // The earlier receipt must remain detached from the second commit.
 func TestPoolPolicyReleasesWriterBeforeSendingReceipt(t *testing.T) {
-	runPoolEditorVariants(t, func(t *testing.T, build poolPolicyBodyFactory) {
-		s, _ := sharedMonitorFixture(t)
-		revision := s.poolMonitor.Revision
-		data, err := json.Marshal(build(s, "cpa", false))
-		if err != nil {
-			t.Fatal(err)
+	s, _ := sharedMonitorFixture(t)
+	revision := s.poolMonitor.Revision
+	data, err := json.Marshal(pipelinePoolPolicyBody(t, s, "cpa", false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/pool-monitor", bytes.NewReader(data))
+	req.Host = "127.0.0.1"
+	req.Header.Set("X-Console-Token", s.token)
+	w := &poolPolicyResponseProbe{ResponseRecorder: httptest.NewRecorder(), onHeader: func() {
+		if !s.poolMonitorMu.TryLock() {
+			t.Fatal("HTTP response held the monitor publication mutex")
 		}
-		req := httptest.NewRequest(http.MethodPost, "/api/pool-monitor", bytes.NewReader(data))
-		req.Host = "127.0.0.1"
-		req.Header.Set("X-Console-Token", s.token)
-		w := &poolPolicyResponseProbe{ResponseRecorder: httptest.NewRecorder(), onHeader: func() {
-			if !s.poolMonitorMu.TryLock() {
-				t.Fatal("HTTP response held the monitor publication mutex")
-			}
-			s.poolMonitorMu.Unlock()
-			next := frontendRequest(s, http.MethodPost, "/api/pool-monitor", build(s, "sub2api", false), s.token)
-			if next.Code != http.StatusOK {
-				t.Fatal("an earlier HTTP response held a policy or target lease", next.Code)
-			}
-		}}
-		s.Handler().ServeHTTP(w, req)
-		var response poolV3EditorFixture
-		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &response) != nil || response.Revision != revision+1 ||
-			response.Target != "cpa" || s.poolMonitor.Target != "sub2api" || s.poolMonitor.Revision != revision+2 {
-			t.Fatal("the later commit changed an in-flight response")
+		s.poolMonitorMu.Unlock()
+		next := frontendRequest(s, http.MethodPost, "/api/pool-monitor", pipelinePoolPolicyBody(t, s, "sub2api", false), s.token)
+		if next.Code != http.StatusOK {
+			t.Fatal("an earlier HTTP response held a policy or target lease", next.Code)
 		}
-	})
+	}}
+	s.Handler().ServeHTTP(w, req)
+	var response poolV3EditorFixture
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &response) != nil || response.Revision != revision+1 ||
+		response.Target != "cpa" || s.poolMonitor.Target != "sub2api" || s.poolMonitor.Revision != revision+2 {
+		t.Fatal("the later commit changed an in-flight response")
+	}
 }
 
 // A second instance can lose access to the saved connection while the shared
@@ -341,7 +300,11 @@ func TestPoolPolicyDisconnectedMasterPause(t *testing.T) {
 			}
 			checkWarning := func(server *Server, want bool) {
 				t.Helper()
-				for _, endpoint := range []string{"/api/pool-monitor", "/api/" + target + "/monitor"} {
+				endpoints := []string{"/api/pool-monitor"}
+				if target == "sub2api" {
+					endpoints = append(endpoints, "/api/sub2api/monitor")
+				}
+				for _, endpoint := range endpoints {
 					w := frontendRequest(server, http.MethodGet, endpoint, nil, server.token)
 					var state struct{ ConfigurationError string }
 					if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &state) != nil || (state.ConfigurationError != "") != want {
@@ -382,7 +345,7 @@ func TestPoolPolicyDisconnectedMasterPause(t *testing.T) {
 			}
 			for _, server := range []*Server{peer, restored} {
 				if !reflect.DeepEqual(server.poolMonitor, want) || server.poolMonitorGate.Load().Enabled {
-					t.Fatal("pause changed independent switches, target selection or historical archive")
+					t.Fatal("pause changed independent switches or target selection")
 				}
 			}
 			if !bytes.Equal(connection, poolV3FileBytes(t, path)) {
@@ -390,6 +353,10 @@ func TestPoolPolicyDisconnectedMasterPause(t *testing.T) {
 			}
 			checkWarning(peer, true)
 			checkWarning(restored, false)
+			// Restore access to the original private settings before explicitly
+			// reconnecting. Saving only the master never creates credentials.
+			peer.monitorVault = s.monitorVault
+			peer.initializeIntegrationSettings()
 			connectSharedMonitors(t, peer, "https://sub2.synthetic.invalid", "https://cpa.synthetic.invalid")
 			checkWarning(peer, false)
 			if peer.poolMonitorGate.Load().Enabled {

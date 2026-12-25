@@ -2,13 +2,11 @@ import React from "react";
 import { CircleAlert, RefreshCw } from "lucide-react";
 
 export function ProtectedSettingsNotice({ state, onApply, applyPending = false, applied = true }) {
-  if (!state?.enabled) return null;
+  if (!state) return null;
   const busy = state.loading || state.saving || applyPending;
   const needsApply = onApply && state.snapshot?.config && !applied && !busy && state.ready;
-  const legacyDraft = state.loaded && state.migrationRequired && !state.snapshot?.config;
-  if (!state.error && !state.notice && !state.uncertain && !state.conflict && !legacyDraft && !needsApply) return null;
+  if (!state.error && !state.notice && !state.uncertain && !state.conflict && !needsApply) return null;
   return <section className="protected-settings-notice" aria-label="配置状态">
-    {legacyDraft && <p className="dialog-hint">已载入此浏览器的旧配置。点击保存后可在其他浏览器使用。</p>}
     {state.error && <p className="dialog-error" role="alert"><CircleAlert size={14} />{state.error}</p>}
     {state.notice && <p className="provider-ready" role="status">{state.notice}</p>}
     {needsApply && <p className="dialog-hint">当前服务尚未使用这份配置。</p>}

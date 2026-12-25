@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
 	"tosub2-go-port/internal/accountinsight"
 	"tosub2-go-port/internal/application"
 	"tosub2-go-port/internal/inventory"
@@ -129,14 +130,12 @@ func (s *Server) accountInsightsAPI(w http.ResponseWriter, r *http.Request) {
 		if body.All {
 			receipt, err = s.insights.RefreshAll()
 		} else {
-			if !validateInsightExpected(w, body.IDs, body.AuthorizationRevisions) {
+			ids, ok := observationRequestIDs(body.IDs)
+			if !ok || !validObservationAccounts(ids, body.AccountVersions, body.AuthorizationRevisions) {
+				writeError(w, 400, "账号或授权版本与所选记录不一致，请重新读取")
 				return
 			}
-			if !validObservationAccounts(body.IDs, body.AccountVersions, body.AuthorizationRevisions) {
-				writeError(w, 400, "账号版本与所选记录不一致，请重新读取")
-				return
-			}
-			receipt, err = s.insights.RefreshSelection(body.IDs, body.AccountVersions, body.AuthorizationRevisions)
+			receipt, err = s.insights.RefreshSelection(ids, body.AccountVersions, body.AuthorizationRevisions)
 		}
 		if err != nil {
 			status := 400
@@ -161,25 +160,22 @@ func (s *Server) accountInsightsAPI(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 400, "invalid query identifier")
 			return
 		}
-		// Older account clients sent an empty body or {}. An explicit field
-		// must never be ignored or decoded as a missing condition.
-		var body map[string]string
-		if r.Body != nil && r.ContentLength != 0 && !decodeJSON(w, r, &body) {
+		var body struct {
+			QueryID               string  `json:"queryId"`
+			AuthorizationRevision *string `json:"authorizationRevision"`
+		}
+		if !decodeObservationJSON(w, r, &body, "authorizationRevision", "queryId") {
 			return
 		}
-		for key, value := range body {
-			if value == "" || key != "authorizationRevision" && key != "queryId" ||
-				key == "queryId" && !safePathID(value) || key == "authorizationRevision" && !qualityAuthorizationRevisionValid(id, value) {
-				writeError(w, http.StatusBadRequest, "查询取消回执无效，请重新读取后核对")
-				return
-			}
+		var revision string
+		if body.AuthorizationRevision != nil {
+			revision = *body.AuthorizationRevision
 		}
-		revision, queryID := body["authorizationRevision"], body["queryId"]
-		if _, credential := application.ParseCredentialSubject(id); credential && (!inventory.ValidItemID(revision) || queryID == "") {
-			writeError(w, http.StatusBadRequest, "凭证查询取消需要原授权版本和查询编号")
+		if !validObservationReceipt(id, body.QueryID, revision, body.AuthorizationRevision != nil) {
+			writeError(w, http.StatusBadRequest, "查询取消回执无效，请重新读取后核对")
 			return
 		}
-		cancelled, err := s.insights.CancelExpected(id, revision, queryID)
+		cancelled, err := s.insights.CancelExpected(id, revision, body.QueryID)
 		if err != nil {
 			writeJSON(w, http.StatusConflict, map[string]any{"error": "查询任务或授权已变化，未取消，请重新读取后核对", "code": "authorization_changed", "outcome": "not_accepted"})
 			return
@@ -229,28 +225,6 @@ func (s *Server) accountInsightsAPI(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeError(w, 404, "unknown account query route")
 	}
-}
-
-func validateInsightExpected(w http.ResponseWriter, ids []string, expected map[string]string) bool {
-	selected := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		if !application.ValidObservationSubject(id) {
-			writeError(w, http.StatusBadRequest, "查询账号列表包含无效标识")
-			return false
-		}
-		selected[id] = true
-		if _, credential := application.ParseCredentialSubject(id); credential && !inventory.ValidItemID(expected[id]) {
-			writeError(w, http.StatusBadRequest, "凭证查询需要已核实的授权版本")
-			return false
-		}
-	}
-	for id, revision := range expected {
-		if !selected[id] || revision == "" || len(revision) > 256 {
-			writeError(w, http.StatusBadRequest, "查询授权版本与所选记录不一致")
-			return false
-		}
-	}
-	return true
 }
 
 func writeInsightReadError(w http.ResponseWriter, err error) {

@@ -8,13 +8,10 @@ import {
 import {
   ACCOUNT_PLAN_OPTIONS, formatDateTime, formatMailRequestSummary,
   hasSub2ApiConnection, normalizeExcludedPlanTypes,
-  readLocalTextSetting, writeLocalTextSetting, THEME_STORAGE_KEY,
+  readLocalSetting, writeLocalTextSetting, THEME_STORAGE_KEY,
 } from "../lib/console.js";
 import { StatCard, useConfirmation } from "./ui.jsx";
 import { PlanOptionLabel } from "./PlanBadge.jsx";
-import { describeMonitor } from "../lib/jobPresentation.js";
-import { describeCPAMonitor } from "../lib/cpaMonitorPresentation.js";
-import { MonitorResultNotice } from "./MonitorResultNotice.jsx";
 import { ProtectedSettingsNotice } from "./protected-settings.jsx";
 import { canResolvePipeline, closedPipelineWaiting, closedWaitingNote, pipelineChildSummary, pipelineReasonText, pipelineStateLabels, pipelinePhaseLabels, pipelineRepairMetrics } from "../lib/poolPipeline.js";
 import "./monitor.css";
@@ -34,7 +31,7 @@ const pages = [
 
 export function useTheme() {
   const [theme, setTheme] = useState(() => {
-    const value = readLocalTextSetting(THEME_STORAGE_KEY);
+    const value = readLocalSetting(THEME_STORAGE_KEY);
     return themes.some((item) => item.id === value) ? value : "light";
   });
   const [error, setError] = useState("");
@@ -249,14 +246,13 @@ const sections = [
 // A saved value may still be visible during reconciliation. Use the same
 // evidence for its badge and the toolbar, without blocking unrelated forms.
 function connectionNotice(state) {
-  if (!state?.enabled) return "";
+  if (!state) return "";
   if (state.uncertain) return "保存待核实";
   if (state.conflict) return state.verificationRequired ? "版本已变化" : "请选择版本";
   if (state.verificationRequired) return "配置待核实";
   if (state.readFailed) return "读取失败";
   if (state.repairRequired) return "配置需修复";
   if (state.loading || !state.loaded) return "正在读取";
-  if (state.migrationRequired && !state.snapshot?.config) return "仅浏览器";
   return "";
 }
 
@@ -280,7 +276,7 @@ function cpaNotice(state) {
 function overviewNotice(notices) {
   const present = Object.values(notices);
   return ["保存待核实", "应用待核实", "维护待核实", "排空待核实", "版本已变化", "请选择版本", "配置待核实",
-    "读取失败", "配置需修复", "待应用", "仅浏览器", "仅本次运行", "正在读取"].find(label => present.includes(label)) || present.find(Boolean);
+    "读取失败", "配置需修复", "待应用", "仅本次运行", "正在读取"].find(label => present.includes(label)) || present.find(Boolean);
 }
 
 function ConfigurationCard({ icon: Icon, title, description, summary, ready, notice, tone, onOpen }) {
@@ -315,10 +311,7 @@ export function ConfigurationPage({
   connections = {}, sub2apiApplyPending, sub2apiVerificationRequired, maintenance,
 }) {
   const [proxyError, setProxyError] = useState("");
-  const [savedNotice, setSavedNotice] = useState(false);
   const proxyProtection = connections.network;
-  const proxyContext = useRef(null);
-  proxyContext.current = proxyProtection?.context;
   const notices = {
     sms: connectionNotice(connections.sms),
     mail: connectionNotice(connections.mail),
@@ -336,7 +329,6 @@ export function ConfigurationPage({
 
   async function saveProxy(event) {
     event.preventDefault();
-    const context = proxyContext.current;
     const value = proxyDraft.trim();
     try {
       if (value && !["http:", "https:", "socks5:", "socks5h:"].includes(new URL(value).protocol)) throw new Error();
@@ -344,15 +336,8 @@ export function ConfigurationPage({
       setProxyError("请输入有效的 HTTP、HTTPS、SOCKS5 或 SOCKS5H 代理地址。");
       return;
     }
-    const saved = await onProxySave(value);
-    if (context !== proxyContext.current || proxyProtection?.enabled) return;
-    if (!saved) {
-      setProxyError("浏览器未能保存代理配置，请检查站点存储权限后重试。现有配置未变更。");
-      setSavedNotice(false);
-      return;
-    }
     setProxyError("");
-    setSavedNotice(true);
+    await onProxySave(value);
   }
 
   return (
@@ -451,7 +436,7 @@ export function ConfigurationPage({
                 value={proxyDraft}
                 onChange={(event) => {
                   onProxyDraftChange(event.target.value);
-                  setSavedNotice(false);
+                  setProxyError("");
                 }}
                 placeholder="socks5h://用户名:密码@主机:端口"
                 autoComplete="off"
@@ -464,9 +449,6 @@ export function ConfigurationPage({
             </p>
             {proxyError && <p className="dialog-error" role="alert">{proxyError}</p>}
             <ProtectedSettingsNotice state={proxyProtection} />
-            {savedNotice && (
-              <p className="provider-ready" role="status"><Check size={14} />代理配置已保存</p>
-            )}
           </div>
           <div className="dialog-footer">
             <button
@@ -480,7 +462,7 @@ export function ConfigurationPage({
             >
               放弃更改
             </button>
-            <button type="submit" className="primary-button" disabled={proxyProtection?.enabled ? !proxyProtection.canSave || proxyDraft === proxy && !proxyProtection.migrationRequired && !proxyProtection.conflict : proxyDraft === proxy}>
+            <button type="submit" className="primary-button" disabled={!proxyProtection?.canSave || proxyDraft === proxy && !proxyProtection.conflict}>
               <Check size={15} />保存配置
             </button>
           </div>
@@ -511,11 +493,11 @@ export function ConfigurationPage({
           <section className="section-card">
             <div className="card-header">
               <h2>本地配置</h2>
-              <p>{proxyProtection?.enabled ? "清除当前浏览器的主题和账号操作偏好。服务端配置、任务和凭据，以及尚未迁移的浏览器秘密均会保留。" : "清除当前浏览器保存的接码平台、邮件 API、Sub2API、代理、主题和账号操作偏好。服务端任务与凭据需通过本地服务清理。"}</p>
+              <p>清除当前浏览器的主题和账号操作偏好。服务端配置、任务和凭据保持不变。</p>
             </div>
             <div className="card-body">
               <button type="button" className="secondary-button danger-outline" onClick={onClear} disabled={clearDisabled}>
-                <Trash2 size={16} />{proxyProtection?.enabled ? "清除浏览器偏好" : "清除本机网页配置"}
+                <Trash2 size={16} />清除浏览器偏好
               </button>
               {clearError && <p className="dialog-error" role="alert">{clearError}</p>}
             </div>
@@ -604,7 +586,6 @@ function MonitorPipeline({pipeline, target, appliedHere, enabled, loading, unver
   }
   const selected = pipeline?.target === target;
   const recoveryBlocked = pipeline?.reason === "recovery_unconfirmed";
-  const legacyFailure = pipeline?.reason === "legacy_check_failed";
   const globalBlocked = Boolean(pipeline && (!pipeline.available || !pipeline.target && pipeline.saveBlocked && !recoveryBlocked));
   const state = selected ? pipeline.state : "idle";
   const active = selected && pipeline.active;
@@ -614,13 +595,13 @@ function MonitorPipeline({pipeline, target, appliedHere, enabled, loading, unver
   const closed = selected && closedPipelineWaiting(pipeline);
   const review = selected && !closed && (pipeline.needsReview || state === "attention");
   const {settled,pending,loginFailed,syncFailed,unstarted} = pipelineChildSummary(selected ? pipeline.children : [],closed);
-  const attention = unknown || warning || review || recoveryBlocked || legacyFailure || loginFailed > 0 || syncFailed > 0;
+  const attention = unknown || warning || review || recoveryBlocked || loginFailed > 0 || syncFailed > 0;
   const spinning = !attention && (initialRead || inProgress && state !== "waiting_input");
   const StatusIcon = attention ? CircleAlert : spinning ? LoaderCircle : inProgress ? Hourglass : enabled ? ShieldCheck : Pause;
   const phaseLabel = pipelinePhaseLabels[pipeline?.phase];
   const label = unknown ? "运行状态待核实" : initialRead ? "正在读取"
     : inProgress || review ? [phaseLabel, pipelineStateLabels[state]].filter(Boolean).join(" · ")
-    : recoveryBlocked ? "回执待核实" : legacyFailure ? "上次巡检未完成"
+    : recoveryBlocked ? "回执待核实"
     : warning ? "自动任务已暂停" : closed ? "本轮等待已结束" : !appliedHere ? "当前目标未应用" : !enabled ? "自动巡检已暂停"
     : state === "settled" ? "本轮已结案" : "等待下一轮";
   const unavailable = unknown ? "待核实" : initialRead ? "读取中" : "";
@@ -651,7 +632,7 @@ function MonitorPipeline({pipeline, target, appliedHere, enabled, loading, unver
       {pending.length > 0 && <>{pending.length} 项{pending.some(child => child.needsReview || child.state === "attention") ? "仍待核实" : "等待完成"}。</>}
       {pending.some(child => child.state === "waiting_input") && "部分账号等待人工输入，请在账号管理处理。"}</p>}
     {globalBlocked && <p className="monitor-capability-note" role="status"><CircleAlert size={15} aria-hidden="true"/>自动巡检运行记录无法核实，新的自动任务与策略应用已暂停。请检查本地状态后重新读取，原任务与回执保持保留。</p>}
-    {(recoveryBlocked || legacyFailure) && <p className="monitor-capability-note" role="status"><CircleAlert size={15} aria-hidden="true"/>{pipelineReasonText(pipeline.reason)}</p>}
+    {recoveryBlocked && <p className="monitor-capability-note" role="status"><CircleAlert size={15} aria-hidden="true"/>{pipelineReasonText(pipeline.reason)}</p>}
     {selected && pipeline.resolvedAt && <p className="monitor-field-help">已于 {formatDateTime(pipeline.resolvedAt)} 结束本轮等待。{closed ? closedWaitingNote : "原待核实结果仍保留，未视为成功。"}</p>}
     {selected && pipeline.saveBlocked && !attention && <p className="monitor-field-help">本轮按已保存策略执行，完整结案后可应用新策略。当前可以浏览目标和编辑草稿。</p>}
     {review && !pipeline.resolvedAt && <p className="monitor-capability-note" role="status"><CircleAlert size={15} aria-hidden="true"/>存在尚未确认的执行或持久化结果，新任务与策略应用已暂停。请核对本轮原操作与上传回执，读取状态不会重试远端写入。</p>}
@@ -661,23 +642,6 @@ function MonitorPipeline({pipeline, target, appliedHere, enabled, loading, unver
       <button type="button" className="text-action" disabled={resolving} onClick={() => onBrowseTarget?.(pipeline.target)}>查看原目标状态</button></p>}
     {children}
   </section>;
-}
-
-function LegacyMonitorResult({target, snapshot}) {
-  if (!snapshot?.lastResult && !snapshot?.lastError) return null;
-  const isCPA = target === "cpa";
-  const presentation = (isCPA ? describeCPAMonitor : describeMonitor)(snapshot);
-  const metrics = isCPA ? [["checked","已检查授权文件"],["started","已排队重登"],["excludedPlan","按套餐跳过"],["cooldown","冷却中"],["busy","正在处理"],["ineligible","不符合重登条件"],["missing","未匹配本地账号"],["failed","入队失败"]]
-    : [["checked","已检查异常记录"],["ineligible","身份待核实"],["outsideGroups","号池范围外"],["autoUploadPaused","历史回传暂停"]];
-  return <details className="monitor-legacy-result section-card">
-    <summary>历史账号巡检摘要<span>{snapshot.lastCheckAt ? formatDateTime(snapshot.lastCheckAt) : "原有最近一次结果"}</span><ChevronDown size={15}/></summary>
-    <div className="monitor-record-section"><p className="monitor-field-help">保留整合前的最近一次统计。已排队不代表登录或上传已结案；完整运行记录从统一巡检启用后开始。</p>
-      <MonitorResultNotice presentation={presentation.resultPresentation}/>
-      {snapshot.lastResult && <div className={`monitor-metrics${isCPA ? " cpa-monitor-metrics" : ""}`} aria-label="历史账号巡检统计">
-        {metrics.map(([key,label]) => <div key={key}><strong>{Number(snapshot.lastResult[key] || 0)}</strong><span>{label}</span></div>)}
-      </div>}
-    </div>
-  </details>;
 }
 
 export function MonitorPage({target = "sub2api", onTargetChange, status, onCheck, checking, available, loading = false, error = "", notice = "", onRefresh,
@@ -778,10 +742,7 @@ export function MonitorPage({target = "sub2api", onTargetChange, status, onCheck
               前往策略配置核实<ChevronRight size={14} aria-hidden="true"/>
             </button>
           </div>}
-        <div className="monitor-record-overview">
-          {queryOverview}
-          <LegacyMonitorResult target={target} snapshot={status?.targets?.[target]}/>
-        </div>
+        {queryOverview && <div className="monitor-record-overview">{queryOverview}</div>}
         {inventoryHistory}
       </>}
     </div>

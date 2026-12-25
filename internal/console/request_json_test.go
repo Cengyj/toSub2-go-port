@@ -8,29 +8,44 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/privatefile"
+	"tosub2-go-port/internal/settings"
 )
 
 func TestMailConfigurationRejectsAmbiguousOrNonObjectRequestsWithoutMutation(t *testing.T) {
-	for _, body := range []string{
-		`null`, `[]`, `true`,
-		`{"config":{"method":"POST","Method":"GET","url":"https://synthetic.invalid/mail"}}`,
-		`{"config":{"method":"POST","url":"https://synthetic.invalid/mail","headers":{"X-Key":"one","x-key":"two"}}}`,
-		`{"config":{"method":"POST","url":"https://synthetic.invalid/mail"},"Config":{"method":"GET"}}`,
+	s, _ := newMonitorTestServer(t)
+	const path = "/api/integration-settings/mail"
+	seed := map[string]any{"method": http.MethodPost, "url": "https://retained.invalid/mail", "body": "retained", "headersText": `{"X-Key":"synthetic-secret"}`}
+	w := frontendRequest(s, http.MethodPut, path, map[string]any{"revision": 0, "config": seed}, s.token)
+	if w.Code != http.StatusOK {
+		t.Fatal("cannot seed mail preferences", w.Code)
+	}
+	for name, body := range map[string]string{
+		"null": `null`, "array": `[]`, "boolean": `true`,
+		"method_alias":         `{"revision":1,"config":{"method":"POST","Method":"GET","url":"https://synthetic.invalid/mail"}}`,
+		"headers_map":          `{"revision":1,"config":{"method":"GET","headers":{"X-Key":"one"}}}`,
+		"mixed_header_formats": `{"revision":1,"config":{"method":"GET","headers":{"X-Key":"one"},"headersText":"{}"}}`,
+		"header_alias":         `{"revision":1,"config":{"method":"GET","headersText":"{\"X-Key\":\"one\",\"x-key\":\"two\"}"}}`,
+		"repeated_header":      `{"revision":1,"config":{"method":"GET","headersText":"{\"X-Key\":\"one\",\"X-Key\":\"two\"}"}}`,
+		"config_alias":         `{"revision":1,"config":{"method":"POST","url":"https://synthetic.invalid/mail"},"Config":{"method":"GET"}}`,
 	} {
-		t.Run(body, func(t *testing.T) {
-			s := &Server{mail: mailRequestConfig{Method: http.MethodPost, URL: "https://retained.invalid/mail", Body: "retained", Headers: map[string]string{"X-Key": "synthetic-secret"}}}
-			req := httptest.NewRequest(http.MethodPost, "/api/mail-request-config", strings.NewReader(body))
+		t.Run(name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPut, path, strings.NewReader(body))
+			req.Host = "127.0.0.1"
+			req.Header.Set("X-Console-Token", s.token)
 			response := httptest.NewRecorder()
-			s.mailRequestConfig(response, req)
+			s.Handler().ServeHTTP(response, req)
 			if response.Code != http.StatusBadRequest {
 				t.Fatalf("invalid request returned %d", response.Code)
 			}
-			if s.mail.Method != http.MethodPost || s.mail.URL != "https://retained.invalid/mail" || s.mail.Body != "retained" || s.mail.Headers["X-Key"] != "synthetic-secret" {
+			mail, err := s.accountMailConfig(t.Context())
+			saved, loadErr := s.integrationSettings.Load(t.Context(), settings.Mail)
+			if err != nil || loadErr != nil || saved.Revision != 1 || mail.Method != http.MethodPost || mail.URL != seed["url"] || mail.Body != seed["body"] || mail.Headers["X-Key"] != "synthetic-secret" {
 				t.Fatal("invalid request changed mail configuration")
 			}
 			if strings.Contains(response.Body.String(), "synthetic-secret") {
@@ -44,6 +59,16 @@ func TestAccountImportCaseInsensitiveExplicitClearsMatchTypedDecoding(t *testing
 	s, m := newMonitorTestServer(t)
 	m.SetCredentialStore(credentials.NewMemoryStore())
 	seed := map[string]any{"email": "case-clear@example.invalid", "password": "Synthetic-password9!", "totpSecret": "JBSWY3DPEHPK3PXP", "mailApiUrl": "https://synthetic.invalid/mail", "mailRequestBody": "synthetic-body", "proxyUrl": "http://synthetic.invalid:8080"}
+	for _, method := range []string{"", http.MethodGet} {
+		if method != "" {
+			seed["input"] = map[string]any{"mailRequestMethod": method}
+		}
+		bad := frontendRequest(s, http.MethodPost, "/api/jobs/batch", map[string]any{"jobs": []any{map[string]any{"email": "other@example.test"}, seed}}, "test")
+		if bad.Code != http.StatusBadRequest || len(m.List()) != 0 {
+			t.Fatal("ambiguous mailbox body admitted part of a batch", bad.Code)
+		}
+	}
+	seed["input"] = map[string]any{"mailRequestMethod": http.MethodPost}
 	created := frontendRequest(s, http.MethodPost, "/api/jobs/batch", map[string]any{"jobs": []any{seed}}, "test")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("fixture import returned %d", created.Code)
@@ -101,9 +126,18 @@ func TestScopedUploadAcceptsLocalExtensionsAndOmitsUnsupportedRemoteFields(t *te
 				writeScopedReceipt(w, "created", 7)
 			}))
 			defer remote.Close()
-			s, _ := newMonitorTestServer(t)
-			payload := json.RawMessage(`{"accounts":[{"platform":"openai","type":"oauth","credentials":{"email":"vendor@example.invalid","access_token":"synthetic-access"},"extra":{` + metadata + `}}]}`)
-			w := frontendRequest(s, http.MethodPost, "/api/sub2api/upload", map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey, "payload": payload}, "test")
+			s, manager := newMonitorTestServer(t)
+			job := savedManualUploadFixture(t, s, manager, "vendor")
+			config := manualSub2UploadConfig(t, s, remote.URL)
+			payload := []byte(`{"type":"sub2api-data","version":1,"proxies":[],"accounts":[{"name":"vendor@example.test","platform":"openai","type":"oauth","credentials":{"email":"vendor@example.test","access_token":"synthetic-access","refresh_token":"synthetic-refresh","id_token":"synthetic-id"},"extra":{` + metadata + `}}]}`)
+			if err := privatefile.Write(t.Context(), filepath.Join(s.cfg.OutputRoot, job.ID, "sub2api-import-oauth.json"), payload); err != nil {
+				t.Fatal(err)
+			}
+			inline := map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey, "payload": json.RawMessage(payload)}
+			if denied := postWithUploadRevision(s, "/api/sub2api/upload", inline, sub2TestHeader, "1"); denied.Code != http.StatusBadRequest || len(calls) != 0 {
+				t.Fatal("inline credentials reached the upload path")
+			}
+			w := postWithUploadRevision(s, "/api/sub2api/upload", map[string]any{"ids": []string{job.ID}, "config": config}, sub2TestHeader, "1")
 			if w.Code != http.StatusOK || len(calls) != 1 {
 				t.Fatalf("legal opaque upload rejected: status=%d calls=%v", w.Code, calls)
 			}

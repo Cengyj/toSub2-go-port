@@ -10,21 +10,15 @@ import (
 	"tosub2-go-port/internal/transport"
 )
 
-// Older browsers may still submit an unsaved local preference with a command.
-func (s *Server) accountMailConfig(ctx context.Context, legacy json.RawMessage) (mailRequestConfig, error) {
+func (s *Server) accountMailConfig(ctx context.Context) (mailRequestConfig, error) {
 	raw, err := s.integrationSettings.LoadOptional(ctx, settings.Mail)
 	if err != nil {
 		return mailRequestConfig{}, errors.New("无法读取已保存的邮件配置，请检查邮件 API 配置和本机凭据存储")
 	}
-	if len(raw) == 0 {
-		raw = legacy
-	}
 	if len(raw) != 0 {
 		return settings.ParseMailRequest(raw)
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.mail, nil
+	return mailRequestConfig{}.Normalize()
 }
 
 func storedProxyURL(raw json.RawMessage) (string, error) {

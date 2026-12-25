@@ -198,16 +198,22 @@ func TestPoolCheckRequiresCompleteV3Scope(t *testing.T) {
 
 func TestPoolCheckCannotFallBackToLegacyAfterDowngrade(t *testing.T) {
 	for _, version := range []int{1, 2} {
-		f := newPoolV3LegacyFixture(t, version, "accounts", "cpa")
+		f := newPoolV3Fixture(t, "cpa")
 		s := f.server
-		view := readPoolV3Editor(t, s)
+		view := applyPoolV3(t, s, pipelinePoolPolicyBody(t, s, "cpa", true))
+		changed := s.poolMonitor.clone()
+		changed.Version = version
+		data := writeSafetyDocument(t, s.poolMonitorFile(), changed)
+		s.initializePoolMonitor()
 		w := frontendRequest(s, http.MethodPost, "/api/pool-monitor/check", map[string]any{
 			"revision": view.Revision, "target": "cpa", "configRevision": view.InventoryPolicies["cpa"].ConfigRevision, "pipelineRevision": 0,
 		}, s.token)
 		if w.Code != http.StatusConflict || f.remoteRequests.Load() != 0 || s.poolPipeline.Status().Revision != 0 {
 			t.Fatal("v3 request reached legacy runtime", version, w.Code)
 		}
-		assertPoolV3HistoricalFiles(t, f, true)
+		if string(data) != string(poolV3FileBytes(t, s.poolMonitorFile())) {
+			t.Fatal("obsolete policy was rewritten")
+		}
 	}
 }
 
@@ -222,7 +228,7 @@ func TestFrontendPoolCheckCanRecoverMissingExecutionScope(t *testing.T) {
 hook.reload();replyPool(0,missing);`)
 		frontendPollingRun(t, vm, `
 hook=renderPool();hook.check();
-assert(hook.loaded&&hook.checkUnavailable&&requests.length===1,"incomplete view authorized a check or hid the reason");
+assert((missing.cpaRevision===undefined?!hook.loaded&&hook.readError:hook.loaded&&hook.checkUnavailable)&&requests.length===1,"incomplete view authorized a check or hid the reason");
 const complete=missing.target==="cpa"?poolReady:sub2PoolReady;
 hook.refresh();replyPool(1,complete);`)
 		frontendPollingRun(t, vm, `

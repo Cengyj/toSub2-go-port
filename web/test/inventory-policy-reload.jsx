@@ -61,30 +61,27 @@ async function run() {
     await click("确认删除", await waitFor(() => document.querySelector('[role="dialog"]'), "missing confirmation"));
     return;
   }
-  await waitFor(() => policy() || [...document.querySelectorAll(".inventory-policy-card [role=alert]")].some(
-    alert => alert.textContent.includes("policy.json")
-  ), "missing policy status");
-  const panel = policy() ? removal() : document.querySelector(".inventory-policy-card");
-  if (!policy()) {
-    // A rejected configuration response blocks this page, but cannot prove
-    // that a background scheduler stopped. Keep that distinction explicit;
-    // the Go fixture checks the damaged policy's actual admission state.
-    await waitFor(() => [...document.querySelectorAll(".monitor-page [role=alert]")].some(
-      alert => alert.textContent.includes("本页已阻止保存策略和发起执行") &&
-        alert.textContent.includes("原草稿与待核实操作编号仍保留") &&
-        alert.textContent.includes("后台可能继续按原已保存规则运行")
-    ), "unreadable policy lost the page admission warning");
-    const save = button("保存并应用");
-    if (!button("执行已保存巡检")?.matches(":disabled") || save && !save.matches(":disabled")) {
-      throw new Error("unreadable policy enabled a new automatic run or policy write");
-    }
-  }
-  if (panel.querySelector(".policy-pending-id code")?.textContent !== id || policy() && (!removal().open || !button("执行补充").disabled)) {
-    throw new Error("reload lost the pending deletion while its original HTTP request was still open");
+  const blocked = () => [...document.querySelectorAll(".monitor-page [role=alert]")].some(
+    alert => alert.textContent.includes("已阻止保存和新的自动任务") || alert.textContent.includes("自动任务状态无法核实")
+  );
+  const card = await waitFor(() => document.querySelector(".inventory-policy-card"), "missing policy card");
+  await waitFor(() => (policy() || blocked()) && card.querySelector(".policy-pending-id code")?.textContent === id,
+    "reload lost the pending deletion or the current monitor guard");
+  const panel = removal() || card;
+  if (blocked()) {
+    // The server reports a specific admission block on the damaged policy.
+    // The numbered local receipt must still be readable through this block.
+    const locked = label => !button(label) || button(label).matches(":disabled");
+    if (!locked("执行已保存巡检") || !locked("保存并应用") || !locked("执行补充"))
+      throw new Error("unreadable policy enabled a new run or policy write");
+  } else if (!removal()?.open || !button("执行补充")?.disabled) {
+    throw new Error("original deletion did not block a second write");
   }
   await click("核对本地回执", panel);
   await waitFor(() => panel.textContent.includes("所选远端账号已删除") && button("查看本次记录",panel) &&
-    (!policy() || !button("执行补充").disabled) && !panel.querySelector(".policy-pending-id"), "old deletion receipt was not recovered");
+    (blocked() || !button("执行补充").disabled) && !panel.querySelector(".policy-pending-id"), "original deletion receipt was not recovered");
+  if (blocked() && button("执行补充") && !button("执行补充").disabled)
+    throw new Error("receipt read lifted the damaged policy guard");
   await capture({ok:true});
 }
 run().catch(error => capture({ok:false,error:error.message}));

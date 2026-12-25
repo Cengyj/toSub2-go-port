@@ -211,6 +211,6 @@ assert(content(current).includes("补号或调度回执")&&findButton(current,"�
 const previous=renderRecovery({...review,finishedAt:"2026-12-20T00:00:00Z"});
 assert(!findButton(previous,"结束本轮等待"),"a completed parent acquired a resolution from an unrelated recovery");
 const legacy=renderRecovery({available:true,active:false,target:"cpa",revision:0,saveBlocked:false,state:"idle",children:[],reason:"legacy_check_failed"});
-assert(content(legacy).includes("旧版巡检未完成")&&!content(legacy).includes("运行记录无法核实")&&!findButton(legacy,"结束本轮等待"),"legacy observation error blocked the journal");
+assert(!content(legacy).includes("旧版巡检未完成")&&!findButton(legacy,"结束本轮等待"),"obsolete scheduler error created an action");
 `)
 }

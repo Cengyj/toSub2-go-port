@@ -81,18 +81,13 @@ func TestFrontendAccountPageScopeInBrowser(t *testing.T) {
 		t.Fatal("bad window count")
 	}
 	names := strings.Split(pages, ",")
-	for i, name := range names {
+	for _, name := range names {
 		switch name {
-		case "inventory":
-			// The separate inventory route now redirects to accounts. Keep
-			// old invocations usable, reporting the real history tab tested.
-			names[i] = "records"
 		case "records", "settings", "monitor", "trash":
 		default:
 			t.Fatal("unsupported page")
 		}
 	}
-	pages = strings.Join(names, ",")
 	initial := names[0]
 	if initial == "records" {
 		initial = "monitor"
@@ -162,7 +157,7 @@ func TestFrontendAccountPageScopeInBrowser(t *testing.T) {
 			case 0:
 				dir := filepath.Join(s.cfg.OutputRoot, id)
 				if err = os.Mkdir(dir, 0700); err == nil {
-					err = os.WriteFile(filepath.Join(dir, "job-meta.json"), []byte(fmt.Sprintf(`{"id":"%s","email":"%s@example.test","status":"imported","created_at":"2026-12-01T00:00:%02dZ"}`, id, id, changed/3)), 0600)
+					err = os.WriteFile(filepath.Join(dir, "job-meta.json"), []byte(fmt.Sprintf(`{"version":2,"jobs":[{"id":"%s","email":"%s@example.test","status":"imported","created_at":"2026-12-01T00:00:%02dZ"}],"trash":[]}`, id, id, changed/3)), 0600)
 				}
 			case 1:
 				n, err = s.jobs.TrashAccounts(r.Context(), []string{id})

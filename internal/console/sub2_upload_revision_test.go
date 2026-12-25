@@ -61,14 +61,15 @@ func TestManualSub2APIUploadBindsProtectedRevision(t *testing.T) {
 	post := func(config map[string]any, revision ...string) *httptest.ResponseRecorder {
 		return postWithUploadRevision(s, "/api/sub2api/upload", map[string]any{"ids": []string{job.ID}, "config": config}, sub2TestHeader, revision...)
 	}
-	// A protected-capable page can still use the legacy local choice until
-	// another page explicitly creates a server-side document.
-	if got := post(current, "0"); got.Code != http.StatusOK || requests.Load() != 1 {
-		t.Fatalf("no protected document: status=%d requests=%d", got.Code, requests.Load())
+	for _, revision := range [][]string{nil, {"0"}} {
+		if got := post(current, revision...); got.Code != http.StatusBadRequest || requests.Load() != 0 {
+			t.Fatalf("unverified upload: status=%d requests=%d", got.Code, requests.Load())
+		}
 	}
+	assertSub2UploadDenied(t, post(current, "1"), "SETTINGS_CONFLICT")
 	saveSub2UploadSettings(t, peer, 0, current)
 	saveSub2UploadSettings(t, peer, 1, current)
-	for _, revision := range []string{"0", "1", "3"} {
+	for _, revision := range []string{"1", "3"} {
 		t.Run("revision-"+revision, func(t *testing.T) { assertSub2UploadDenied(t, post(current, revision), "SETTINGS_CONFLICT") })
 	}
 	for key, value := range map[string]any{"baseUrl": remote.URL + "/changed", "adminApiKey": rotatedScopedKey, "groupIds": []int{8}, "priority": nil, "proxyId": 12, "loadFactor": 2, "concurrency": 4, "codexFingerprintMode": "off", "modelWhitelist": []string{"another"}, "openaiRequestTimezone": "Asia/Shanghai"} {
@@ -78,14 +79,18 @@ func TestManualSub2APIUploadBindsProtectedRevision(t *testing.T) {
 			assertSub2UploadDenied(t, post(changed, "2"), "SETTINGS_CONFLICT")
 		})
 	}
-	for _, invalid := range [][]string{{""}, {"-1"}, {"2.0"}, {"2", "2"}, {"2", "3"}, {"9223372036854775808"}} {
+	for _, invalid := range [][]string{nil, {"0"}, {""}, {"-1"}, {"9007199254740992"}, {"2.0"}, {"2", "2"}, {"2", "3"}, {"9223372036854775808"}} {
 		if w := post(current, invalid...); w.Code != http.StatusBadRequest {
 			t.Errorf("malformed revision %q returned %d", invalid, w.Code)
 		}
 	}
-	mixed := map[string]any{"config": current, "payload": map[string]any{"accounts": []any{}}}
-	if w := postWithUploadRevision(s, "/api/sub2api/upload", mixed, sub2TestHeader, "2"); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "版本") {
-		t.Errorf("raw payload silently ignored the account selection version, status=%d", w.Code)
+	for _, extra := range []string{"payload", "baseUrl", "adminApiKey", "apiKey", "groupIds", "jobIds"} {
+		for _, revision := range [][]string{nil, {"2"}} {
+			mixed := map[string]any{"ids": []string{job.ID}, "config": current, extra: map[string]any{"accounts": []any{}}}
+			if w := postWithUploadRevision(s, "/api/sub2api/upload", mixed, sub2TestHeader, revision...); w.Code != http.StatusBadRequest {
+				t.Errorf("unsupported field %q: status=%d", extra, w.Code)
+			}
+		}
 	}
 	_, release, err := peer.HoldRevision(t.Context(), settings.Sub2API, 2)
 	if err != nil {
@@ -96,21 +101,17 @@ func TestManualSub2APIUploadBindsProtectedRevision(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertSub2UploadDenied(t, blocked, "SETTINGS_BUSY")
-	if requests.Load() != 1 {
-		t.Fatalf("denied uploads reached the network: %d requests", requests.Load()-1)
+	if requests.Load() != 0 {
+		t.Fatalf("denied uploads reached the network: %d requests", requests.Load())
 	}
 	// Manual admission uses saved settings even if the monitor has not yet
 	// applied them. Numeric text and an equivalent integer have one meaning.
 	equivalent := maps.Clone(current)
 	equivalent["priority"] = 0
-	if got := post(equivalent, "2"); got.Code != http.StatusOK || requests.Load() != 2 {
+	if got := post(equivalent, "2"); got.Code != http.StatusOK || requests.Load() != 1 {
 		t.Fatalf("saved unapplied revision was rejected: status=%d requests=%d", got.Code, requests.Load())
 	}
-	legacy := maps.Clone(current)
-	legacy["groupIds"] = []int{9}
-	if got := post(legacy); got.Code != http.StatusOK || requests.Load() != 3 {
-		t.Fatalf("legacy explicit connection changed: status=%d requests=%d", got.Code, requests.Load())
-	}
+
 }
 
 func TestManualSub2APIUploadReleasesSettingsAtAdmission(t *testing.T) {
@@ -171,13 +172,18 @@ func TestManualSub2APIUploadMissingOrUnreadableSettingsFailClosed(t *testing.T) 
 		}
 	}
 	denied(post("1"), "SETTINGS_UNAVAILABLE")
-	denied(post("0"), "SETTINGS_UNAVAILABLE")
+	if got := post("0"); got.Code != http.StatusBadRequest || writes.Load() != 0 {
+		t.Fatalf("zero version accepted: status=%d", got.Code)
+	}
 	s.integrationSettings = store
 	file := filepath.Join(root, "console-settings", "sub2api.json")
 	if err := os.Rename(file, file+".hold"); err != nil {
 		t.Fatal(err)
 	}
-	denied(post("0"), "SETTINGS_UNCERTAIN")
+	assertSub2UploadDenied(t, post("1"), "SETTINGS_CONFLICT")
+	if writes.Load() != 0 {
+		t.Fatal("missing connection sent an upload")
+	}
 	if err := os.Rename(file+".hold", file); err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +241,7 @@ func TestTaskSub2APIUploadBindsProtectedRevision(t *testing.T) {
 
 func TestFrontendAccountSub2ProtectedUploadRevision(t *testing.T) {
 	for _, route := range []string{"manual", "relogin", "totp"} {
-		for _, variation := range []string{"conflict", "busy", "newer", "local", "unverified", "legacy", "saving", "no-upload"} {
+		for _, variation := range []string{"conflict", "busy", "newer", "unsaved", "unverified", "missing", "saving", "no-upload"} {
 			if route == "manual" && variation == "no-upload" {
 				continue
 			}
@@ -250,15 +256,15 @@ func TestFrontendAccountSub2ProtectedUploadRevision(t *testing.T) {
 				frontendPollingRun(t, vm, `
 var dismissed=0;
 {
-const account={id:"approved",email:"approved@example.invalid",createdAt:"2026-12-18T10:00:00Z",lastOperationAt:"2026-12-19T10:00:00Z",status:"completed",authorizationMethod:"chatgpt",canDownload:true,canForceRelogin:true,canSetupTotp:true};
+const account={id:"approved",accountVersion:"approved-version",email:"approved@example.invalid",createdAt:"2026-12-18T10:00:00Z",lastOperationAt:"2026-12-19T10:00:00Z",status:"completed",authorizationMethod:"chatgpt",canDownload:true,canForceRelogin:true,canSetupTotp:true};
 const selected={available:true,configured:true,ready:true};
-const revision=variation==="local"?0:["unverified","no-upload"].includes(variation)?null:5;
+const revision=variation==="unsaved"?0:["unverified","no-upload"].includes(variation)?null:5;
 let ready=true;
-const protection={enabled:variation!=="legacy",snapshot:{revision},invalidateRevision:()=>dismissed++,isReady:()=>ready};
+const protection=variation==="missing"?undefined:{snapshot:{revision},invalidateRevision:()=>dismissed++,isReady:()=>ready};
 const props={token:"test",accounts:{jobs:[account],jobSelectionIndex:[account],selectedJobIds:new Set([account.id]),refresh(){ }},
  features:{cpaUpload:true,sub2apiUpload:true,reloginAutoUpload:true,forceRelogin:true,totpSetup:true},
  settings:{proxy:{commandOptions:{}},uploadTarget:"sub2api",selectUploadTarget:()=>true,uploadTargets:{sub2api:selected,cpa:selected},
- sub2api:{settings:{baseUrl:"https://saved.example.invalid"},protection}},feedback:{showNotice(){},setError(){}},headingRef:{current:null},trash:{},navigation:{}};
+ sub2api:{settings:{baseUrl:"https://saved.example.invalid",monitorEnabled:true,excludedPlanTypes:["free"]},protection}},feedback:{showNotice(){},setError(){}},headingRef:{current:null},trash:{},navigation:{}};
 function commands(){hookCursor=0;const value=Insights.useAccountCommands(props);for(const run of effectQueue.splice(0))run();return value}
 const first=commands();
 if(route==="manual")first.requestManualUpload([account.id]);
@@ -266,10 +272,13 @@ else if(route==="relogin")first.forceReloginAccount(account);else first.setupTot
 const view=commands();
 const input={uploadTarget:"sub2api",authorizationMethod:"chatgpt",uploadAfterRelogin:variation!=="no-upload",uploadAfterTotp:variation!=="no-upload",reloginAfterTotp:true};
 (route==="manual"?view.submitManualUpload():route==="relogin"?view.submitReloginAction(input):view.submitTotpAction(input))?.catch(()=>{});
-assert(requests.length===(variation==="unverified"?0:1),"missing version sent an unbound write or a verified upload was blocked");
+assert(requests.length===(["unverified","unsaved","missing"].includes(variation)?0:1),"missing version sent an unbound write or a verified upload was blocked");
 if(requests.length){
- const headers=requests[0].options.headers;
- assert(!Object.hasOwn(headers,"X-CPA-Revision")&&headers["X-Sub2API-Revision"]===(["legacy","no-upload"].includes(variation)?undefined:String(revision)),"version did not belong only to the chosen saved connection");
+ const headers=requests[0].options.headers, body=JSON.parse(requests[0].options.body);
+ const connection=body.config||body.sub2apiConfig;
+ if(variation==="no-upload")assert(!connection,"non-upload included private connection options");
+ else assert(connection?.baseUrl==="https://saved.example.invalid"&&!Object.hasOwn(connection,"monitorEnabled")&&!Object.hasOwn(connection,"excludedPlanTypes"),"upload mixed monitor policy and connection settings");
+ assert(!Object.hasOwn(headers,"X-CPA-Revision")&&headers["X-Sub2API-Revision"]===(variation==="no-upload"?undefined:String(revision)),"version did not belong only to the chosen saved connection");
  if(variation==="saving")ready=false;
  if(variation==="newer"){
    props.settings={...props.settings,sub2api:{...props.settings.sub2api,protection:{...protection,snapshot:{revision:6}}}};
@@ -280,7 +289,7 @@ if(requests.length){
 }
 `)
 				frontendPollingRun(t, vm, `
-assert(dismissed===(["conflict","local"].includes(variation)?1:0),"conflict misclassified or stale refusal invalidated a newer scope");
+assert(dismissed===(variation==="conflict"?1:0),"conflict misclassified or stale refusal invalidated a newer scope");
 assert(requests.length<2,"configuration refusal replayed the upload");unmount();
 `)
 			})

@@ -220,7 +220,7 @@ func (s *Service) restorePreparationDelivery(ctx context.Context, r *Run, a *Acc
 		return err
 	}
 	if _, at := accountDeliveryClock(a.Delivery); !at.IsZero() {
-		return s.ensureDispatchTime(ctx, r.Target, at, nil)
+		return s.ensureDispatchTime(ctx, r.Target, at)
 	}
 	return nil
 }
@@ -292,11 +292,11 @@ func (s *Service) recoverAccountDeliveries(ctx context.Context, r *Run) error {
 			return ErrStorage
 		}
 		if d.Outcome == "saved" {
-			if err := s.ensureDispatchTime(ctx, r.Target, d.UploadedAt, nil); err != nil {
+			if err := s.ensureDispatchTime(ctx, r.Target, d.UploadedAt); err != nil {
 				return err
 			}
 		} else if !d.ConfirmedAt.IsZero() {
-			if err := s.ensureDispatchTime(ctx, r.Target, d.ConfirmedAt, nil); err != nil {
+			if err := s.ensureDispatchTime(ctx, r.Target, d.ConfirmedAt); err != nil {
 				return err
 			}
 		} else if d.Outcome == "unknown" && attempt.ReadbackAt.IsZero() {

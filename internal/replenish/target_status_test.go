@@ -48,7 +48,8 @@ func TestManualTargetSharesAdmissionEvidence(t *testing.T) {
 	}
 	// A peer can hold a scheduled operation without a local active entry.
 	id := newID()
-	r := Run{Schema: 1, Target: "cpa", OperationID: id, Action: "auto-maintain", At: time.Now().UTC(), Code: "started", Scheduled: true}
+	r := Run{Schema: 1, Target: "cpa", OperationID: id, Action: "auto-maintain", At: time.Now().UTC(), Code: "started", Scheduled: true,
+		PolicySnapshot: &RunPolicy{IntervalMinutes: 5}, CleanupStage: automaticStage(false), ReplenishStage: &RunStage{Code: "started"}}
 	unlock, err := x.svc.lock("cpa", "operation/"+id)
 	if err != nil {
 		t.Fatal(err)
@@ -82,6 +83,7 @@ func TestManualTargetSharesAdmissionEvidence(t *testing.T) {
 func TestStatusAdvanceKeepsObservationFailure(t *testing.T) {
 	x := setup(t)
 	p := advanceTestPolicy()
+	p.CPACleanupMode = CPACleanupTerminal
 	p.Revision, p.ConfigRevision = x.p.Revision, x.c.Revision
 	if _, err := x.svc.Save(t.Context(), "cpa", p); err != nil {
 		t.Fatal(err)
@@ -106,6 +108,10 @@ func TestStatusAdvanceKeepsObservationFailure(t *testing.T) {
 		{Summary{At: now, Complete: true}, "count_low", "advance_state_unavailable"},
 		{Summary{At: now, Complete: true, Records: []remote.Record{record("a", 10000), record("b", 10000)}}, "advance_state_unavailable", "advance_state_unavailable"},
 	} {
+		tc.prior.SourceScope, tc.prior.QuotaBasis, tc.prior.CountBasis = p.SourceScope, p.QuotaBasis, "verified_identities"
+		if tc.prior.Complete {
+			tc.prior.ObservedRecords = new(len(tc.prior.Records))
+		}
 		obs := storedObservation{Schema: 1, Revision: x.c.Revision, Summary: tc.prior}
 		if err := commit(t.Context(), x.svc.path("cpa", "observation"), obs); err != nil {
 			t.Fatal(err)
@@ -144,7 +150,8 @@ func TestStatusAdvanceRetainsPrivateSub2SelectionEvidence(t *testing.T) {
 		marker, stamp *string
 		old, want     bool
 	}{
-		{"exact old", i.Binding, nil, nil, true, true},
+		{"exact old", i.Binding, nil, nil, true, false},
+		{"exact current", i.Binding, nil, nil, false, true},
 		{"hidden old", "", nil, nil, true, false},
 		{"no note", "", nil, nil, false, true},
 		{"timestamp", "", nil, entry("c:" + private), false, true},
@@ -161,6 +168,7 @@ func TestStatusAdvanceRetainsPrivateSub2SelectionEvidence(t *testing.T) {
 			o := remote.Observation{Complete: true, ObservedAt: now, IdentitiesRedacted: true, Records: []remote.Record{r}}
 			saved := storedObservation{Schema: 2, Revision: x.c.Revision, Summary: Evaluate(p, o, now), ProjectMarkerDigests: map[string]string{}}
 			if !tc.old {
+				saved.SelectionIdentityChecked = true
 				saved.SelectionDigests = map[string]string{}
 			}
 			if tc.marker != nil {
@@ -179,6 +187,12 @@ func TestStatusAdvanceRetainsPrivateSub2SelectionEvidence(t *testing.T) {
 			defer s.Close(context.Background())
 			state, err := s.Status("sub2api")
 			got := state.Observation
+			if tc.old {
+				if err != nil || got != nil {
+					t.Fatal("obsolete selection evidence reached live status", err)
+				}
+				return
+			}
 			if err != nil || got == nil || got.Advance == nil || got.AdvanceLow != tc.want || (got.Advance.Eligible == 1) != tc.want {
 				t.Fatalf("wrong clock after reload: %+v, %v", got, err)
 			}
@@ -188,7 +202,7 @@ func TestStatusAdvanceRetainsPrivateSub2SelectionEvidence(t *testing.T) {
 			}
 			// Earlier snapshots checked stock bindings across all groups.
 			// Missing project-note coverage affects only account receipts.
-			if tc.want && !tc.old {
+			if tc.want {
 				o.Records = append(o.Records, remote.Record{RemoteID: "43", InScope: false})
 				saved.Summary = Evaluate(p, o, now)
 				if err := commit(ctx, x.svc.path("sub2api", "observation"), saved); err != nil {

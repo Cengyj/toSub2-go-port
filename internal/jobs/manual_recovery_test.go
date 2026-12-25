@@ -70,7 +70,7 @@ func TestSecurityOperationCancellationRetainsAuthorization(t *testing.T) {
 func TestStructuredPhoneMetadataAndManualNumberUpdates(t *testing.T) {
 	m := NewManager(context.Background(), 1, nil, nil)
 	j, _ := m.Submit(Spec{Email: "owner@example.test"})
-	m.Input(j.ID, map[string]any{"phone": "+12025550123"})
+	applyJobTestInput(m, j.ID, map[string]any{"phone": "+12025550123"})
 	current, _ := m.Get(j.ID)
 	if current.CurrentPhone != "+12025550123" {
 		t.Fatal("manual number not reflected in job metadata")
@@ -81,7 +81,7 @@ func TestStructuredPhoneMetadataAndManualNumberUpdates(t *testing.T) {
 	if strings.Contains(string(data), "fixture-sensitive-value") || current.PhoneError == "" || !current.SecurityCheckRequired {
 		t.Fatal("structured phone metadata missing or private data exposed")
 	}
-	m.Input(j.ID, map[string]any{"phone_otp": "p"})
+	applyJobTestInput(m, j.ID, map[string]any{"phone_otp": "p"})
 	current, _ = m.Get(j.ID)
 	if current.CurrentPhone != "" {
 		t.Fatal("change-phone kept obsolete current number")

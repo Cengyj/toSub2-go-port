@@ -346,7 +346,7 @@ func TestSourceScopedOverrideAndReadback(t *testing.T) {
 		t.Fatal("source IDs leaked")
 	}
 	p.failOpen.Store(true)
-	if _, e = r.Material(ctx, i.ID, 1); !errors.Is(e, ErrDecrypt) {
+	if _, e = r.Material(ctx, i.ID, 1); !errors.Is(e, ErrMaterialUnreadable) {
 		t.Fatal(e)
 	}
 	if _, e = New(filepath.Dir(filepath.Dir(r.root)), nil).Material(ctx, i.ID, 1); !errors.Is(e, ErrUnavailable) {
@@ -720,14 +720,8 @@ func TestUnsentClaimYieldsToNextEnabledIdentity(t *testing.T) {
 				t.Fatal("first claim timestamp", i.ID, i.LastClaimAt)
 			}
 			i = move(t, r, i, Update{State: state, Code: "request_unsent"})
-			// Simulate an older schema-1 file lacking the dedicated timestamp.
-			rec, err := r.load(t.Context(), i.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			rec.Item.LastClaimAt = time.Time{}
-			if err := r.writeRecord(t.Context(), r.itemPath(i.ID), rec); err != nil {
-				t.Fatal(err)
+			if i.LastClaimAt.IsZero() {
+				t.Fatal("claim timestamp was lost before restart")
 			}
 			restart := New(filepath.Dir(filepath.Dir(r.root)), p)
 			next, err := restart.Claim(t.Context(), "sub2api", instance, 1, 1, "next-attempt", true)

@@ -41,7 +41,7 @@ func savePoolRecoveryParent(t *testing.T, s *Server, r replenish.Run) poolPipeli
 func TestPoolPipelineNeverOrphansIndexedRecovery(t *testing.T) {
 	for _, stage := range []string{"before-first-attempt", "after-preparation", "missing-run", "unreadable-index"} {
 		t.Run(stage, func(t *testing.T) {
-			f := newPoolV3LegacyFixture(t, 2, "inventory", "sub2api")
+			f := newPoolV3Fixture(t, "sub2api")
 			s := f.server
 			applyPoolV3(t, s, pipelinePoolPolicyBody(t, s, "sub2api", true))
 			r := poolWaitingRun(t, s, "auto-maintain", false)
@@ -94,7 +94,7 @@ func TestPoolPipelineNeverOrphansIndexedRecovery(t *testing.T) {
 func TestPoolAccountWorkerRequiresOriginalWaitIndex(t *testing.T) {
 	for _, action := range []string{"execute", "auto-maintain"} {
 		t.Run(action, func(t *testing.T) {
-			f := newPoolV3LegacyFixture(t, 2, "inventory", "sub2api")
+			f := newPoolV3Fixture(t, "sub2api")
 			s := f.server
 			applyPoolV3(t, s, pipelinePoolPolicyBody(t, s, "sub2api", action == "auto-maintain"))
 			r := poolWaitingRun(t, s, action, false)
@@ -123,18 +123,16 @@ func TestPoolAccountWorkerRequiresOriginalWaitIndex(t *testing.T) {
 }
 
 func TestPoolTransferEndHTTPKeepsIndependentAccountFence(t *testing.T) {
-	for _, owner := range []string{"manual", "legacy", "pipeline"} {
+	for _, owner := range []string{"manual", "pipeline"} {
 		t.Run(owner, func(t *testing.T) {
-			f := newPoolV3LegacyFixture(t, 2, "inventory", "sub2api")
+			f := newPoolV3Fixture(t, "sub2api")
 			s := f.server
-			if owner != "legacy" {
-				applyPoolV3(t, s, pipelinePoolPolicyBody(t, s, "sub2api", owner == "pipeline"))
-			}
+			applyPoolV3(t, s, pipelinePoolPolicyBody(t, s, "sub2api", owner == "pipeline"))
 			action := "auto-maintain"
 			if owner == "manual" {
 				action = "execute"
 			}
-			r := poolWaitingRun(t, s, action, owner == "legacy")
+			r := poolWaitingRun(t, s, action, false)
 			r.Code = "started"
 			r.PolicySnapshot = &replenish.RunPolicy{IntervalMinutes: 5}
 			if r.ReplenishStage != nil {
@@ -151,9 +149,7 @@ func TestPoolTransferEndHTTPKeepsIndependentAccountFence(t *testing.T) {
 			writeSafetyDocument(t, filepath.Join(base, "account-deliveries", a.ChildID+".json"), map[string]any{"schema": 1, "delivery": a.Delivery})
 			path := "/api/inventory/targets/" + r.Target + "/finish-waiting"
 			body := map[string]any{"operationId": r.OperationID, "configRevision": r.ConfigRevision, "policyRevision": r.PolicyRevision}
-			if owner != "manual" {
-				body["expectedAction"] = action
-			}
+			body["expectedAction"] = action
 			if owner == "pipeline" {
 				d := savePoolRecoveryParent(t, s, r)
 				if w := frontendRequest(s, http.MethodPost, path, body, s.token); w.Code != http.StatusConflict {
@@ -161,8 +157,6 @@ func TestPoolTransferEndHTTPKeepsIndependentAccountFence(t *testing.T) {
 				}
 				path = "/api/pool-monitor/resolve"
 				body = map[string]any{"cycleId": d.Current.ID, "revision": d.Revision, "action": "finish-waiting"}
-			} else if owner == "legacy" && !poolLegacyWaitVisible(t, s, r) {
-				t.Fatal("missing legacy transfer hint")
 			}
 			if w := frontendRequest(s, http.MethodPost, path, body, s.token); w.Code < 400 {
 				t.Fatal("no worker exit proof", w.Code)
@@ -197,7 +191,7 @@ func TestPoolTransferEndHTTPKeepsIndependentAccountFence(t *testing.T) {
 }
 
 func TestPoolPipelineResolutionReturnsConflictOnControlContention(t *testing.T) {
-	f := newPoolV3LegacyFixture(t, 2, "inventory", "sub2api")
+	f := newPoolV3Fixture(t, "sub2api")
 	s := f.server
 	applyPoolV3(t, s, pipelinePoolPolicyBody(t, s, "sub2api", true))
 	d := savePoolRecoveryParent(t, s, poolWaitingRun(t, s, "auto-maintain", false))
@@ -212,41 +206,6 @@ func TestPoolPipelineResolutionReturnsConflictOnControlContention(t *testing.T) 
 	if w.Code != http.StatusConflict || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Code != "busy" ||
 		err != nil || after.Current == nil || after.Revision != d.Revision || f.remoteRequests.Load() != 0 {
 		t.Fatal("busy resolution did not retain the current revision", w.Code, err)
-	}
-}
-
-func TestPoolLegacyScheduleBindingBeforeScheduledMarker(t *testing.T) {
-	for _, ref := range []string{"absent", "original", "other", "unreadable"} {
-		t.Run(ref, func(t *testing.T) {
-			f := newPoolV3LegacyFixture(t, 2, "inventory", "sub2api")
-			s := f.server
-			r := poolWaitingRun(t, s, "auto-maintain", false)
-			base := filepath.Join(s.cfg.OutputRoot, "inventory-control-v1", r.Target)
-			if ref != "absent" {
-				id := r.OperationID
-				if ref != "original" {
-					id = "different-operation"
-				}
-				if ref == "other" {
-					other := r
-					other.OperationID, other.Code, other.FinishedAt = id, "satisfied", time.Now().UTC()
-					other.AccountAttempts = nil
-					writeSafetyDocument(t, filepath.Join(base, "runs", id+".json"), other)
-				}
-				writeSafetyDocument(t, filepath.Join(base, "scheduled-operation.json"), map[string]any{"operationId": id, "intervalMinutes": 11})
-			}
-			j, err := s.jobs.Submit(jobs.Spec{ID: "original-job", Email: "original@example.invalid"})
-			if err != nil || !s.jobs.Cancel(j.ID) {
-				t.Fatal(err)
-			}
-			want := ref == "absent" || ref == "original"
-			visible := s.legacyPoolWait(t.Context(), &r)
-			end, err := s.finishIndependentPoolWait(t.Context(), r.Target, r.OperationID, r.PolicyRevision, r.ConfigRevision, r.Action)
-			indexed, indexErr := s.replenish.HasAccountWait(r.Target, r.OperationID)
-			if visible != want || (err == nil) != want || !end.FinishedAt.IsZero() != want || indexed == want || indexErr != nil || f.remoteRequests.Load() != 0 {
-				t.Fatal("legacy pointer ownership mismatch", visible, indexed, err, indexErr)
-			}
-		})
 	}
 }
 
@@ -280,8 +239,9 @@ func pipelineCPACleanupFixture(t *testing.T) (*pipelineFixture, *Server, repleni
 		Schema: 1, Target: "cpa", OperationID: op, At: f.clock.Add(-time.Minute), FinishedAt: f.clock, Scheduled: true,
 		Action: "auto-maintain", Code: "automatic_attention", ConfigRevision: f.cfg.ConfigRevision, PolicyRevision: f.cfg.Policy.Revision,
 		CleanupDispatched: 1, Pending: 1, NextInspectionAt: f.clock.Add(5 * time.Minute),
+		PolicySnapshot: &replenish.RunPolicy{IntervalMinutes: 5},
 		CleanupResults: []replenish.CleanupResult{{InventoryID: stock.ID, OperationID: op, RemoteID: remote, Code: "delete_result_unknown", Outcome: "unknown"}},
-		CleanupStage:   &replenish.RunStage{Code: "delete_result_unknown", Pending: 1},
+		CleanupStage:   &replenish.RunStage{Code: "delete_result_unknown", Planned: 1, Dispatched: 1, Pending: 1},
 		ReplenishStage: &replenish.RunStage{Code: "automatic_disabled"},
 	}
 	root := filepath.Join(s.cfg.OutputRoot, "inventory-control-v1", "cpa")
@@ -303,6 +263,13 @@ func TestPoolPipelineConfirmedCPAScheduleKeepsOriginalDeadline(t *testing.T) {
 	current, err := s.replenish.RunReceipt(ctx, "cpa", run.OperationID)
 	if err != nil || !current.Settled() || current.CleanupResults[0].VerificationCode != "absence_confirmed" || run.Settled() {
 		t.Fatal("fixture did not establish later local confirmation", err)
+	}
+	if current.Cleaned != 0 || current.CleanupStage.Cleaned != 0 {
+		t.Fatal("later inventory proof changed the original deletion count")
+	}
+	current.Cleaned, current.CleanupStage.Cleaned = 1, 1
+	if current.Settled() {
+		t.Fatal("a later inventory proof cannot certify a fabricated immediate deletion")
 	}
 	for range 3 {
 		if err := f.p.Tick(ctx); err != nil {
@@ -558,16 +525,14 @@ func TestPoolPipelineRefusesPreexistingSecondParentAfterRestart(t *testing.T) {
 	}
 }
 
-func TestPoolPipelineLegacyInventoryFailureIsVisible(t *testing.T) {
-	f := newPoolV3LegacyFixture(t, 2, "inventory", "sub2api")
+func TestPoolPipelineInvalidScheduleBlocksRemoteWork(t *testing.T) {
+	f := newPoolV3Fixture(t, "sub2api")
 	s := f.server
+	applyPoolV3(t, s, pipelinePoolPolicyBody(t, s, "sub2api", true))
 	path := filepath.Join(s.cfg.OutputRoot, "inventory-control-v1", "sub2api", "scheduled-operation.json")
 	writeSafetyDocument(t, path, map[string]any{"operationId": "invalid operation id", "intervalMinutes": 10})
-	if _, err := s.replenish.ScheduledStep(t.Context(), "sub2api"); !errors.Is(err, replenish.ErrStorage) {
-		t.Fatal("fixture must reject pointer", err)
-	}
-	if err := s.poolPipeline.Tick(t.Context()); !errors.Is(err, replenish.ErrStorage) || s.poolPipeline.Status().Reason != "legacy_check_failed" || f.remoteRequests.Load() != 0 {
-		t.Errorf("legacy scheduler discarded a durable failure, requests=%d, err=%v", f.remoteRequests.Load(), err)
+	if err := s.poolPipeline.Tick(t.Context()); !errors.Is(err, errPoolRecovery) || !s.poolPipeline.Status().SaveBlocked || f.remoteRequests.Load() != 0 {
+		t.Fatal("invalid schedule failed to block new work", err)
 	}
 }
 

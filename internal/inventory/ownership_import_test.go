@@ -202,7 +202,7 @@ func TestRenamedReplayCompletesProtectedReadback(t *testing.T) {
 }
 
 func TestImportResumesItemsWithBusyLeases(t *testing.T) {
-	for _, lease := range []string{"alias", "item", "legacy"} {
+	for _, lease := range []string{"alias", "item"} {
 		t.Run(lease, func(t *testing.T) {
 			r, protector := setup(t)
 			ctx := t.Context()
@@ -230,17 +230,6 @@ func TestImportResumesItemsWithBusyLeases(t *testing.T) {
 			}
 			if err := release(); err != nil {
 				t.Fatal(err)
-			}
-			if lease == "legacy" {
-				// Previous binaries recorded ordinary lease contention as a conflict.
-				stored, err := r.readBatch(ctx, id)
-				if err != nil {
-					t.Fatal(err)
-				}
-				stored.Batch.Results[1].Status = "conflict"
-				if err := r.writeRecord(ctx, r.batchPath(id), stored); err != nil {
-					t.Fatal(err)
-				}
 			}
 			readback, err := other.Batch(ctx, id)
 			if err != nil || readback.Status != "partial" || readback.Results[1].Status != "save_pending" {
@@ -481,7 +470,7 @@ func TestReplayingInterruptedImportAfterUserRemovalKeepsMaterialRemoved(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	old.Schema, old.Batch.Results[0].Status = 1, "save_pending"
+	old.Batch.Results[0].Status = "save_pending"
 	if err := r.writeRecord(ctx, r.batchPath(old.Batch.ID), old); err != nil {
 		t.Fatal(err)
 	}

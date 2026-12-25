@@ -186,10 +186,9 @@ func journalFailure(stage, cause error) error {
 }
 
 // RunPolicy records the thresholds in force when the operation was admitted.
-// Old run files omit it. The current policy cannot explain a historical run.
+// The current policy cannot explain a historical run.
 type RunPolicy struct {
 	SourcePreference string          `json:"sourcePreference,omitempty"`
-	GroupID          *int64          `json:"groupId,omitempty"` // pre-service-group history; zero meant all
 	GroupIDs         []int           `json:"groupIds,omitzero"` // saved groups; a non-nil empty list means ungrouped
 	SourceScope      string          `json:"sourceScope"`
 	CountEnabled     bool            `json:"countEnabled"`
@@ -270,7 +269,6 @@ type Run struct {
 	CleanupResults          []CleanupResult       `json:"cleanupResults,omitempty"`
 	CleanupStage            *RunStage             `json:"cleanupStage,omitempty"`
 	ReplenishStage          *RunStage             `json:"replenishStage,omitempty"`
-	PendingOverlap          int                   `json:"pendingOverlap,omitempty"` // same deletion also counted by replenishment reconciliation
 	ReceiptChecks           []ReceiptCheck        `json:"receiptChecks,omitempty"`
 	AdvanceBatch            *AdvanceBatch         `json:"advanceBatch,omitempty"`
 	AdvanceUploads          []AdvanceUpload       `json:"advanceUploads,omitempty"`
@@ -304,6 +302,18 @@ type RunStage struct {
 	Remaining      int    `json:"remaining"`
 	HTTPStatus     int    `json:"httpStatus,omitempty"`
 	InspectionCode string `json:"inspectionCode,omitempty"`
+}
+
+// Stage counters are always written, including for a disabled stage.
+// Encoding/json leaves integers unchanged for absent and null fields.
+func (s *RunStage) UnmarshalJSON(data []byte) error {
+	type stage RunStage
+	v := stage{Planned: -1, Dispatched: -1, Accepted: -1, Cleaned: -1, Pending: -1, Remaining: -1}
+	if authmaterial.DecodeMetadata(data, &v) != nil || min(v.Planned, v.Dispatched, v.Accepted, v.Cleaned, v.Pending, v.Remaining) < 0 {
+		return ErrStorage
+	}
+	*s = RunStage(v)
+	return nil
 }
 
 // CleanupResult preserves each account's trigger and delivery outcome. It is
@@ -368,7 +378,11 @@ func (s *Service) readJournal(target, id string, r *Run) ([]byte, os.FileInfo, e
 }
 
 func decodeJournal(data []byte, target, id string, r *Run) error {
-	if authmaterial.DecodeMetadata(data, r) != nil || r.Schema != 1 || r.OperationID != id || r.Target != target {
+	// Require explicit counters even when the operation selected no work.
+	// Check totals against individual evidence only after final publication.
+	*r = Run{Planned: -1, Dispatched: -1, Accepted: -1, Pending: -1, CleanupDispatched: -1, Cleaned: -1, Remaining: -1}
+	if authmaterial.DecodeMetadata(data, r) != nil || r.Schema != 1 || r.OperationID != id || r.Target != target ||
+		min(r.Planned, r.Dispatched, r.Accepted, r.Pending, r.CleanupDispatched, r.Cleaned, r.Remaining) < 0 {
 		return ErrStorage
 	}
 	return nil

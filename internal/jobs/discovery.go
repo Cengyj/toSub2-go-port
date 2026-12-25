@@ -1,14 +1,64 @@
 package jobs
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"time"
+
+	"tosub2-go-port/internal/accountlock"
 )
 
-// SyncOutputs mirrors the legacy console's periodic discovery of CLI output
-// directories. Existing live records are authoritative and are never reloaded.
+// An existing directory manifest must identify one active v2 job matching
+// the directory. Unsupported or ambiguous metadata never authorizes an
+// import, including through an otherwise recoverable file beside it.
+func discoverDirectoryJob(ctx context.Context, root, id string, startup bool) *Job {
+	path := filepath.Join(root, id, "job-meta.json")
+	raw, err := readRegularJSON(path)
+	if err == nil {
+		rows, exclusive, err := decodeDirectoryOwners(ctx, id, raw)
+		if err != nil || !exclusive || emailKey(rows[0].Email) == "" {
+			return nil
+		}
+		// A CLI command publishes its aggregate before doing any work.
+		// Wait for a later scan if that command is still updating the result.
+		identity, err := accountlock.DirectoryIdentity(root)
+		if err != nil {
+			return nil
+		}
+		unlock, err := accountlock.Acquire(accountPublicationOrigin, identity+"/"+emailKey(rows[0].Email))
+		if err != nil {
+			return nil
+		}
+		current, err := readRegularJSON(path)
+		if unlock() != nil || err != nil || !bytes.Equal(raw, current) {
+			return nil
+		}
+		return rows[0]
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if email, _, _ := inspectRecoveryExport(root, id, ""); email != "" {
+		return &Job{ID: id, Email: email}
+	}
+	// Startup also recovers interrupted reset evidence without an export.
+	if startup {
+		b, err := readRegularJSON(filepath.Join(root, id, "totp-setup-result.json"))
+		var result map[string]any
+		if err == nil && json.Unmarshal(b, &result) == nil && resultBool(result, "reset_totp_requested") {
+			if email := resultString(result, "email"); email != "" {
+				return &Job{ID: id, Email: email}
+			}
+		}
+	}
+	return nil
+}
+
+// SyncOutputs discovers CLI outputs without reloading existing live records.
 // Disk and credential reads run without holding the scheduler's global lock.
 func (m *Manager) SyncOutputs(ctx context.Context, force bool) (scanErr error) {
 	if err := ctx.Err(); err != nil {
@@ -79,15 +129,11 @@ func (m *Manager) SyncOutputs(ctx context.Context, force bool) (scanErr error) {
 		if exists || retained {
 			continue
 		}
-		raw, _ := readRegularJSON(filepath.Join(m.store.Root, id, "job-meta.json"))
-		job, valid := decodeLegacyJob(raw, id)
-		if !valid {
-			email, output, grantAvailable := recoveryArtifacts(m.store.Root, id)
-			if email == "" || (!output && !grantAvailable) {
-				continue
-			}
-			job = &Job{ID: id, Email: email}
+		job := discoverDirectoryJob(ctx, m.store.Root, id, false)
+		if job == nil {
+			continue
 		}
+		restoreCredentialPresentation(job)
 		key := emailKey(job.Email)
 		m.mu.Lock()
 		_, exists = m.jobs[id]

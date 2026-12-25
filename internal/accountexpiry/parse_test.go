@@ -30,6 +30,21 @@ func TestParseManualExpiryUsesImportDateAndExplicitTimezone(t *testing.T) {
 	}
 }
 
+func TestManualExpiryCannotUseServerZone(t *testing.T) {
+	now := time.Date(2026, 10, 18, 1, 0, 0, 0, time.UTC)
+	for _, zone := range []string{"", "  ", "Local", " Local "} {
+		for _, local := range []string{"16:30", "7-18 8:00", "2026-10-20 16:30"} {
+			if _, err := ParseManual(local, zone, now); err == nil {
+				t.Errorf("local value %q with zone %q used the server timezone", local, zone)
+			}
+		}
+	}
+	got, err := ParseManual("2026-10-20T16:30:00+08:00", "", now)
+	if err != nil || got.Format(time.RFC3339) != "2026-10-20T08:30:00Z" {
+		t.Fatal("explicit offset must be self-contained", got, err)
+	}
+}
+
 func TestParseMonthDayExpiryUsesBrowserImportYearWithoutRollover(t *testing.T) {
 	for _, tc := range []struct {
 		input, zone, now, want string

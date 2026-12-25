@@ -56,7 +56,7 @@ func TestCredentialReadRejectsCompletedInPlaceTOTPReplacement(t *testing.T) {
 				t.Fatal(err)
 			}
 			current, _ := vault.Load(owner.Email)
-			current.TOTPSecret, current.TOTPResetPending = completionFixtureSeed, false
+			current.TOTPSecret, current.TOTPFactorID, current.TOTPResetPending = completionFixtureSeed, "fixture-new", false
 			if err := vault.Save(owner.Email, current); err != nil {
 				t.Fatal(err)
 			}

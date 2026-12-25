@@ -222,22 +222,15 @@ func (s *Service) pruneDeleted(ctx context.Context, remove func(string) error) (
 	return nil
 }
 
-// A missing retention provider preserves the previous active-inventory policy.
-// Always include active accounts even if the optional retention inventory lags.
+// Active accounts remain protected even if the retention inventory lags.
 func (s *Service) retainedAccountIDs(active map[string]Account) (map[string]bool, error) {
 	ids := make(map[string]bool, len(active))
 	for id := range active {
 		ids[id] = true
 	}
-	var retained []string
-	if s.provider.ListRetainedIDs != nil {
-		var err error
-		retained, err = s.provider.ListRetainedIDs()
-		if err != nil {
-			return nil, ErrAccountsUnavailable
-		}
-	} else if s.provider.RetainedIDs != nil {
-		retained = s.provider.RetainedIDs()
+	retained, err := s.provider.ListRetainedIDs()
+	if err != nil {
+		return nil, ErrAccountsUnavailable
 	}
 	for _, id := range retained {
 		if id != "" {

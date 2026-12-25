@@ -136,33 +136,18 @@ func (p *poolPipeline) schedule(ctx context.Context, cancel context.CancelFunc, 
 	defer func() {
 		stop()
 		cancel()
-		if p.deps.ResetLegacySchedule != nil {
-			p.deps.ResetLegacySchedule()
-		}
 		p.mu.Lock()
 		p.started, p.schedulerContext, p.schedulerCancel, p.schedulerDone = false, nil, nil, nil
 		close(done)
 		p.notifyDrainedLocked()
 		p.mu.Unlock()
 	}()
-	if p.deps.ResetLegacySchedule != nil {
-		p.deps.ResetLegacySchedule()
-	}
 	timer := time.NewTimer(time.Hour)
 	timer.Stop()
 	defer timer.Stop()
 	for ctx.Err() == nil {
 		_ = p.Tick(ctx)
-		delay := 5 * time.Second
-		if p.deps.LegacyScheduleDelay != nil {
-			// An expired deadline can survive paused/failed observation.
-			// Never spin on that stale value: the regular poll remains the
-			// bounded recovery path. V3 retains its persisted due semantics.
-			if legacy := p.deps.LegacyScheduleDelay(); legacy > 0 && legacy < delay {
-				delay = legacy
-			}
-		}
-		timer.Reset(delay)
+		timer.Reset(5 * time.Second)
 		select {
 		case <-ctx.Done():
 			return
@@ -406,7 +391,7 @@ func (p *poolPipeline) tick(parent context.Context, requested *poolCheckSnapshot
 			p.publish(document, nil)
 			return
 		}
-		if requested == nil && (returned == nil || errors.Is(returned, errPoolMonitorInactive) || errors.Is(returned, errPoolLegacyCheck)) {
+		if requested == nil && (returned == nil || errors.Is(returned, errPoolMonitorInactive)) {
 			p.manualPending.Store(false)
 		}
 		p.publish(document, returned)
@@ -422,7 +407,7 @@ func (p *poolPipeline) tick(parent context.Context, requested *poolCheckSnapshot
 	// or changed policy cannot adopt it. An idle result permits repair,
 	// but another target's schedule cannot stand in for the original one.
 	if pending := p.schedulePending.Load(); pending != nil && document.Current == nil &&
-		(configErr != nil || configuration.Target != pending.Target || configuration.Version < 3 || !configuration.Enabled) {
+		(configErr != nil || configuration.Target != pending.Target || configuration.Version != 3 || !configuration.Enabled) {
 		previous, err := p.deps.Schedule(ctx, pending.Target)
 		if err != nil || document.needsAdoption(pending.Target, previous) {
 			return errors.Join(configErr, errPoolRecovery, err)
@@ -432,13 +417,8 @@ func (p *poolPipeline) tick(parent context.Context, requested *poolCheckSnapshot
 	if configErr != nil {
 		return configErr
 	}
-	if configuration.Version < 3 && document.Current == nil {
-		if p.deps.LegacyTick != nil {
-			if err := p.deps.LegacyTick(ctx); err != nil {
-				return errors.Join(errPoolLegacyCheck, err)
-			}
-		}
-		return nil
+	if configuration.Version != 3 {
+		return errMonitorInterlock
 	}
 	if document.Current != nil {
 		if !samePipelineConfiguration(document.Current.Configuration, configuration) {

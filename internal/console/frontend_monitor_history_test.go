@@ -164,6 +164,10 @@ const cleanupRows=(change={},extra={})=>{
  return [51,52].map(id=>content(findMatching(tree,n=>n?.props?.["data-remote-id"]===String(id))));
 };
 assert(cleanupRows().every(row=>row.includes("已删除")),"lost matching confirmations");
+for(const field of ["initialObservation","observation"]){
+ const info=cleanupRows({}, {[field]:{records:[{remoteId:"51",email:"unbound@example.invalid",account:{name:"unbound name"}}]}})[0];
+ assert(info.includes("远端账号 #51")&&!info.includes("unbound"),"observation supplied an unrecorded cleanup identity");
+}
 for (const flag of [{uncertain:true},{outcome:"unknown"},{outcome:"not_accepted"},{success:false},{ok:false}]) {
  assert(cleanupRows({},flag).every(row=>row.includes("待核实")&&!row.includes("已删除")),"top-level conflict certified a deletion "+JSON.stringify(flag));
 }
@@ -175,11 +179,11 @@ for(const change of [{code:"delete_unknown"},{code:""},{outcome:"not_sent"},{out
  assert(confirmed.includes("已删除"),"an unrelated valid deletion lost its own receipt");
 }
 const historical={remoteId:"51",upstreamStatus:429,outcome:"deleted",code:"delete_confirmed"};
-assert(cleanupRows({}, {cleanupResults:[historical,other]})[0].includes("已删除"),"old explicit receipt lost its outcome");
-const later={...historical,outcome:"unknown",code:"delete_unknown",verificationCode:"absence_confirmed"};
+assert(cleanupRows({}, {cleanupResults:[historical,other]})[0].includes("待核实"),"unbound cleanup row claimed a deletion");
+const later={...historical,operationId:selected.operationId,outcome:"unknown",code:"delete_unknown",verificationCode:"absence_confirmed"};
 assert(cleanupRows({}, {target:"cpa",cleanupResults:[later]})[0].includes("后续已核实"),"CPA follow-up was discarded");
 assert(!cleanupRows({}, {cleanupResults:[later]})[0].includes("后续已核实"),"Sub2API treated later absence as a deletion receipt");
-const cpaHttp=code=>cleanupRows({}, {target:"cpa",cleanupResults:[{...historical,code,httpStatus:500}]})[0];
+const cpaHttp=code=>cleanupRows({}, {target:"cpa",cleanupResults:[{...historical,operationId:selected.operationId,code,httpStatus:500}]})[0];
 assert(!cpaHttp("delete_confirmed").includes("已删除")&&cpaHttp("delete_confirmed").includes("待核实"),"failed HTTP confirmed CPA delivery");
 assert(cpaHttp("absence_confirmed").includes("不存在")&&!cpaHttp("absence_confirmed").includes("已删除"),"independent CPA proof was lost or promoted to a deletion receipt");
 assert(requests.length===0,"reading a deletion receipt sent work");

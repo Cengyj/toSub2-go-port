@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"hash/fnv"
 	"net"
 	"net/http"
 	"os"
@@ -16,6 +17,137 @@ import (
 
 	"tosub2-go-port/internal/accountexpiry"
 )
+
+func fixtureAccountVersion(id string) string        { return "account-" + id }
+func fixtureAuthorizationRevision(id string) string { return "grant-" + id }
+
+func fixtureVersionsMatch(ids []string, versions map[string]string, expected func(string) string) bool {
+	if len(ids) == 0 || len(versions) != len(ids) {
+		return false
+	}
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if id == "" || seen[id] || versions[id] == "" || versions[id] != expected(id) {
+			return false
+		}
+		seen[id] = true
+	}
+	return true
+}
+
+func fixtureAccountHeaders(r *http.Request, expected map[string]any) bool {
+	for _, name := range []string{"X-Account-Version", "X-Account-Cancellation-Version", "X-Account-Record-Version", "X-Account-Operation-At", "X-Account-Prompt-Version", "X-Account-Restart-Version"} {
+		values := r.Header.Values(name)
+		value, required := expected[name]
+		if required && (len(values) != 1 || values[0] == "" || values[0] != value) || !required && len(values) != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func fixtureRunningRequest(r *http.Request, job map[string]any, action string) bool {
+	expected := map[string]any{"X-Account-Record-Version": job["accountRecordVersion"], "X-Account-Operation-At": job["lastOperationAt"]}
+	switch action {
+	case "cancel":
+		if version := job["restartVersion"]; version != nil {
+			expected["X-Account-Restart-Version"] = version
+		}
+	case "input", "sms-number":
+		if job["operationStatus"] != "waiting" {
+			return false
+		}
+		expected["X-Account-Prompt-Version"] = job["promptVersion"]
+	default:
+		return false
+	}
+	if !fixtureAccountHeaders(r, expected) {
+		return false
+	}
+	if action == "sms-number" {
+		return job["status"] == "phone"
+	}
+	if action == "cancel" {
+		return fixtureJobActive(job)
+	}
+	var input struct {
+		Action      string `json:"action"`
+		Value       string `json:"value"`
+		Expectation struct {
+			OperationAt string `json:"operationAt"`
+			Stage       string `json:"stage"`
+		} `json:"expectation"`
+	}
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&input) != nil || input.Expectation.OperationAt != job["lastOperationAt"] || input.Expectation.Stage != job["status"] {
+		return false
+	}
+	switch input.Action {
+	case "resend_email":
+		return job["status"] == "email_otp"
+	case "resend_phone", "change_phone":
+		return job["status"] == "phone_otp"
+	default:
+		return input.Action != "" && input.Action == job["status"] && input.Value != ""
+	}
+}
+
+func fixtureJobActive(job map[string]any) bool {
+	return job["operationStatus"] == "queued" || job["operationStatus"] == "running" || job["operationStatus"] == "waiting"
+}
+
+func fixtureCancellationScope(jobs []map[string]any) (active, queued int, version string) {
+	digest := fnv.New64a()
+	for _, job := range jobs {
+		if !fixtureJobActive(job) {
+			continue
+		}
+		if job["operationStatus"] == "queued" {
+			queued++
+		} else {
+			active++
+		}
+		fmt.Fprintf(digest, "%v/%v/%v\n", job["id"], job["lastOperationAt"], job["restartVersion"])
+	}
+	version = "empty"
+	if queued+active != 0 {
+		version = fmt.Sprintf("synthetic-%x", digest.Sum64())
+	}
+	return
+}
+
+func fixtureStopJob(job map[string]any) {
+	job["status"], job["operationStatus"], job["prompt"] = "canceled", "canceled", ""
+	delete(job, "promptVersion")
+	delete(job, "restartVersion")
+}
+
+// The visible job and its compact index share immutable synthetic identities.
+// Restored trash entries can be sparse. Fill absent capabilities as false.
+func fixtureAccountSelection(job map[string]any) map[string]any {
+	id := job["id"].(string)
+	job["accountRecordVersion"] = "record-" + id
+	selection := map[string]any{
+		"id": id, "email": job["email"], "createdAt": job["createdAt"], "lastOperationAt": job["createdAt"],
+		"accountVersion": fixtureAccountVersion(id), "attempt": 0, "authorizationMethod": "chatgpt", "loginMode": "email_otp",
+		"status": job["status"], "operationStatus": "", "totpWorkflowStatus": "",
+		"canResume": false, "canDownload": false, "canRegenerate": false, "canRetry": false, "canForceRelogin": false,
+		"canSetupTotp": false, "canResetTotp": false, "canAddPassword": false, "canCompleteTotp": false,
+		"totpExportBlocked": false, "totpRecoveryPending": false, "totpCredentialInvalidated": false, "totpCompletionPending": false,
+	}
+	for field, fallback := range selection {
+		if value, present := job[field]; present {
+			selection[field] = value
+		} else {
+			job[field] = fallback
+		}
+	}
+	if _, present := job["updatedAt"]; !present {
+		job["updatedAt"] = job["lastOperationAt"]
+	}
+	return selection
+}
 
 func main() {
 	assets := flag.String("assets", "web/dist", "built browser assets")
@@ -31,6 +163,7 @@ func main() {
 	var mu sync.Mutex
 	offline := false
 	hold, batchOutcome := "", "partial"
+	var promptVersion uint64
 	expirationOutcome, infoOutcome := "success", "success"
 	release := make(chan struct{})
 	pending, canceled := map[string]int{}, map[string]int{}
@@ -186,8 +319,13 @@ func main() {
 			if query.Has("info") {
 				infoOutcome = query.Get("info")
 			}
-			if query.Has("operationRow1") {
+			if query.Has("operationRow1") && len(jobs) > 0 {
 				setTableOperation(jobs[0], query.Get("operationRow1"))
+				delete(jobs[0], "promptVersion")
+				if jobs[0]["operationStatus"] == "waiting" {
+					promptVersion++
+					jobs[0]["promptVersion"] = strconv.FormatUint(promptVersion, 10)
+				}
 			}
 			if mode := query.Get("accountRequests"); mode == "multi" || mode == "recovered" {
 				at := time.Now().UTC().Format(time.RFC3339Nano)
@@ -297,6 +435,7 @@ func main() {
 		switch r.URL.Path {
 		case "/api/bootstrap":
 			features := map[string]any{}
+			features["accountSummary"] = true
 			features["accountInsights"] = true
 			features["accountQuality"] = true
 			features["accountTrash"] = true
@@ -305,6 +444,8 @@ func main() {
 			}
 			features["smsProviders"] = []any{map[string]any{"id": "luban", "name": "合成接码平台", "description": "仅用于 UI 验收，不产生外部请求", "fields": []any{map[string]any{"key": "apiKey", "label": "API Key"}}}, map[string]any{"id": "smsbower", "name": "合成 SMSBower", "description": "仅查询内存合成价格", "optionsEndpoint": "/api/sms-providers/smsbower/options", "fields": []any{map[string]any{"key": "apiKey", "label": "API Key", "type": "password"}, map[string]any{"key": "country", "label": "国家与价格", "type": "price-select", "defaultValue": "999"}, map[string]any{"key": "maxPrice", "type": "hidden", "defaultValue": "0.1", "required": false}}}}
 			write(w, 200, map[string]any{"token": "synthetic-console-token", "features": features})
+		case "/api/account-summary":
+			write(w, 200, map[string]any{"total": len(jobs)})
 		case "/api/jobs", "/api/jobs/query":
 			page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 			filtered := jobs
@@ -333,14 +474,9 @@ func main() {
 			totalPages := max(1, (len(filtered)+*pageSize-1) / *pageSize)
 			page = min(max(1, page), totalPages)
 			start := (page - 1) * *pageSize
-			activeCount, queuedCount, completedCount, availableCount := 0, 0, 0, 0
+			activeCount, queuedCount, version := fixtureCancellationScope(jobs)
+			completedCount, availableCount := 0, 0
 			for _, job := range jobs {
-				if job["status"] == "queued" {
-					queuedCount++
-				}
-				if job["operationStatus"] == "running" {
-					activeCount++
-				}
 				if job["status"] == "completed" {
 					completedCount++
 				}
@@ -348,7 +484,16 @@ func main() {
 					availableCount++
 				}
 			}
-			write(w, 200, map[string]any{"jobs": filtered[start:min(start+*pageSize, len(filtered))], "selection": filtered, "pagination": map[string]any{"page": page, "pageSize": *pageSize, "total": len(filtered), "totalAll": len(jobs), "totalPages": totalPages}, "stats": map[string]any{"active": activeCount, "queued": queuedCount, "completed": completedCount, "available": availableCount}})
+			selection := make([]map[string]any, len(filtered))
+			for index, job := range filtered {
+				selection[index] = fixtureAccountSelection(job)
+			}
+			write(w, 200, map[string]any{
+				"jobs": filtered[start:min(start+*pageSize, len(filtered))], "selection": selection, "selectionMode": "compact",
+				"pagination":   map[string]any{"page": page, "pageSize": *pageSize, "total": len(filtered), "totalAll": len(jobs), "totalPages": totalPages},
+				"stats":        map[string]any{"active": activeCount, "queued": queuedCount, "completed": completedCount, "available": availableCount},
+				"cancellation": map[string]any{"count": activeCount + queuedCount, "version": version},
+			})
 		case "/api/mail-request-config":
 			write(w, 200, map[string]any{"ok": true})
 		case "/api/pool-monitor":
@@ -458,12 +603,31 @@ func main() {
 				name = "Synthetic stale delayed country"
 			}
 			write(w, 200, map[string]any{"options": []any{map[string]any{"country": "999", "name": name, "price": 0.1, "count": 10}}})
-		case "/api/jobs/relogin-batch", "/api/jobs/setup-2fa-batch", "/api/jobs/add-password-batch":
-			var body struct {
-				IDs []string `json:"ids"`
+		case "/api/jobs/cancel-all":
+			active, queued, version := fixtureCancellationScope(jobs)
+			if r.Method != http.MethodPost || !fixtureAccountHeaders(r, map[string]any{"X-Account-Cancellation-Version": version}) {
+				write(w, 409, map[string]any{"error": "合成任务停止范围已变化"})
+				return
 			}
-			if json.NewDecoder(r.Body).Decode(&body) != nil || len(body.IDs) == 0 {
-				write(w, 400, map[string]any{"error": "empty synthetic batch"})
+			for _, job := range jobs {
+				if fixtureJobActive(job) {
+					fixtureStopJob(job)
+				}
+			}
+			write(w, 200, map[string]any{"ok": true, "canceled": active + queued, "cancellationVersion": version})
+		case "/api/jobs/relogin-batch", "/api/jobs/reauthorize-batch", "/api/jobs/setup-2fa-batch", "/api/jobs/add-password-batch":
+			var body struct {
+				IDs             []string          `json:"ids"`
+				AccountVersions map[string]string `json:"accountVersions"`
+			}
+			current := make(map[string]string, len(jobs))
+			for _, job := range jobs {
+				row := fixtureAccountSelection(job)
+				current[row["id"].(string)] = row["accountVersion"].(string)
+			}
+			if r.Method != http.MethodPost || !fixtureAccountHeaders(r, nil) || json.NewDecoder(r.Body).Decode(&body) != nil ||
+				!fixtureVersionsMatch(body.IDs, body.AccountVersions, func(id string) string { return current[id] }) {
+				write(w, 400, map[string]any{"error": "合成批量操作的账号版本不完整或已变化"})
 				return
 			}
 			batchRequests = append(batchRequests, map[string]any{"path": r.URL.Path, "ids": body.IDs})
@@ -478,7 +642,6 @@ func main() {
 				switch index {
 				case 0:
 					queued++
-					accepted = append(accepted, map[string]any{"id": id})
 					for _, job := range jobs {
 						if job["id"] == id {
 							job["status"] = "queued"
@@ -486,6 +649,7 @@ func main() {
 							job["canForceRelogin"] = false
 							job["canResetTotp"] = false
 							job["canAddPassword"] = false
+							accepted = append(accepted, job)
 						}
 					}
 				case 1:
@@ -499,10 +663,18 @@ func main() {
 				}
 			}
 			status, outcome := 200, "partial"
+			ok := queued > 0 && failed == 0 && unknown == 0
+			if ok {
+				outcome = "queued"
+			}
 			if batchOutcome == "unknown" {
 				status, outcome = 409, "unknown"
 			}
-			write(w, status, map[string]any{"ok": false, "selected": len(body.IDs), "queued": queued, "started": queued, "failed": failed, "unknown": unknown, "skipped": skipped, "uncertain": unknown > 0, "outcome": outcome, "jobs": accepted, "failures": failures, "error": "合成批量提交未完全确认"})
+			receipt := map[string]any{"ok": ok, "selected": len(body.IDs), "queued": queued, "failed": failed, "unknown": unknown, "skipped": skipped, "uncertain": unknown > 0, "outcome": outcome, "jobs": accepted, "failures": failures}
+			if !ok {
+				receipt["error"] = "合成批量提交未完全确认"
+			}
+			write(w, status, receipt)
 		case "/api/cpa/settings":
 			if r.Method == http.MethodPost {
 				var body struct {
@@ -602,20 +774,73 @@ func main() {
 					if job["id"] != parts[0] {
 						continue
 					}
+					fixtureAccountSelection(job)
 					if len(parts) == 1 && r.Method == http.MethodGet {
 						write(w, 200, job)
 						return
 					}
+					if len(parts) == 2 && r.Method == http.MethodPost {
+						switch parts[1] {
+						case "input", "sms-number", "cancel":
+							if !fixtureRunningRequest(r, job, parts[1]) {
+								write(w, 409, map[string]any{"error": "合成账号操作或等待输入已变化"})
+								return
+							}
+							if parts[1] == "cancel" {
+								fixtureStopJob(job)
+							} else {
+								delete(job, "promptVersion")
+								job["status"], job["operationStatus"], job["prompt"] = "running", "running", ""
+							}
+							write(w, 200, map[string]any{"ok": true, "job": job})
+							return
+						case "retry", "regenerate", "relogin", "setup-2fa", "complete-2fa", "add-password":
+							if !fixtureAccountHeaders(r, map[string]any{"X-Account-Version": job["accountVersion"]}) {
+								write(w, 409, map[string]any{"error": "合成账号版本已变化"})
+								return
+							}
+							job["status"], job["operationStatus"] = "queued", "queued"
+							write(w, 200, map[string]any{"ok": true, "job": job})
+							return
+						}
+					}
+					if len(parts) == 2 && parts[1] == "logs" && r.Method == http.MethodGet {
+						versions := r.Header.Values("X-Account-Record-Version")
+						query := r.URL.Query()
+						if len(versions) != 1 || versions[0] == "" || query.Has("jobId") || len(query["before"]) > 1 {
+							write(w, 400, map[string]any{"error": "合成日志所属账号不完整"})
+							return
+						}
+						if versions[0] != job["accountRecordVersion"] {
+							write(w, 409, map[string]any{"error": "合成日志所属账号已变化"})
+							return
+						}
+						trash.writeLogs(w, r, parts[0], "", write)
+						return
+					}
 					if len(parts) == 2 && parts[1] == "account-info" && r.Method == http.MethodGet {
+						w.Header().Set("Cache-Control", "no-store")
+						created, versions := r.Header.Values("X-Account-Created-At"), r.Header.Values("X-Account-Version")
+						if len(created) != 1 || len(versions) != 1 || created[0] == "" || versions[0] == "" {
+							write(w, 400, map[string]any{"error": "合成账号确认信息不完整"})
+							return
+						}
+						if created[0] != job["createdAt"] || versions[0] != job["accountVersion"] {
+							write(w, 409, map[string]any{"error": "合成账号或操作已变化"})
+							return
+						}
 						if infoOutcome != "success" || parts[0] == "fixture-5" {
 							write(w, 409, map[string]any{"error": "合成凭据暂不可读；到期资料仍可独立编辑"})
 							return
 						}
-						info := map[string]any{}
-						for key, value := range job {
-							info[key] = value
+						info := map[string]any{
+							"credentialSource": "local-store", "totpStatus": "saved",
+							"password": "synthetic-password-only", "totpSecret": "JBSWY3DPEHPK3PXP",
+							"mailApiUrl": "", "mailRequestMethod": "GET", "mailRequestBody": "", "mailRequestHeaders": map[string]string{}, "proxyUrl": "",
 						}
-						info["password"], info["totpSecret"] = "synthetic-password-only", "JBSWY3DPEHPK3PXP"
+						for _, key := range []string{"id", "email", "accountVersion", "createdAt", "loginMode", "manualExpiresAt", "subscriptionExpiresAt", "expiresAt", "expiresAtSource"} {
+							info[key] = job[key]
+						}
 						write(w, 200, info)
 						return
 					}
@@ -623,9 +848,21 @@ func main() {
 						var body struct {
 							ExpiresAt *string `json:"expiresAt"`
 							TimeZone  string  `json:"timeZone"`
+							Account   struct {
+								ID              string  `json:"id"`
+								Email           string  `json:"email"`
+								CreatedAt       string  `json:"createdAt"`
+								ManualExpiresAt *string `json:"manualExpiresAt"`
+							} `json:"account"`
 						}
-						if json.NewDecoder(r.Body).Decode(&body) != nil || body.ExpiresAt == nil {
-							write(w, 400, map[string]any{"error": "合成到期时间请求缺少明确值"})
+						if json.NewDecoder(r.Body).Decode(&body) != nil || body.ExpiresAt == nil || body.Account.ID == "" ||
+							body.Account.Email == "" || body.Account.CreatedAt == "" || body.Account.ManualExpiresAt == nil {
+							write(w, 400, map[string]any{"error": "合成到期时间请求缺少明确值或账号确认"})
+							return
+						}
+						expected := body.Account
+						if expected.ID != job["id"] || expected.Email != job["email"] || expected.CreatedAt != job["createdAt"] || *expected.ManualExpiresAt != job["manualExpiresAt"] {
+							write(w, 409, map[string]any{"error": "合成账号或原到期时间已变化"})
 							return
 						}
 						expirationRequests = append(expirationRequests, map[string]any{"id": parts[0], "expiresAt": *body.ExpiresAt, "timeZone": body.TimeZone})
@@ -658,7 +895,11 @@ func main() {
 				}
 			}
 			if strings.HasSuffix(r.URL.Path, "/logs") {
-				trash.writeLogs(w, r, parts[0], write)
+				write(w, 404, map[string]any{"error": "合成日志不存在"})
+				return
+			}
+			if strings.HasPrefix(r.URL.Path, "/api/jobs/") {
+				write(w, 404, map[string]any{"error": "合成账号或操作不存在"})
 				return
 			}
 			write(w, 200, map[string]any{"ok": true, "started": 1, "skipped": 0})

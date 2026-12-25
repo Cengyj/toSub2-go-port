@@ -66,18 +66,16 @@ export function AccountRequestErrors({ errors }) {
   </section>;
 }
 
-export function InsightDataSections({ job: legacyJob, subject, snapshot, now, actionsAvailable = true, subscriptionAvailable = false, subscriptionRefreshState = {}, onRefreshSubscription }) {
-  const record = subject || legacyJob;
+export function InsightDataSections({ subject: record, snapshot, now, actionsAvailable = true, subscriptionAvailable = false, subscriptionRefreshState = {}, onRefreshSubscription }) {
   const usage = snapshot?.usage, subscription = snapshot?.subscription, remote = snapshot?.remote;
   const planObservation = describeSubscriptionObservation(record);
   const hasPlanObservation = Boolean(planObservation.observedAt);
   const displayPlan = subscriptionDisplayPlan(hasPlanObservation || subscriptionAvailable ? record : { ...record, planType: subscription?.planType }, subscriptionRefreshState);
   const stateSubject = subscriptionRefreshState.requestJob;
-  const stateMatches = stateSubject ? subscriptionJobMatches(record, stateSubject)
-    && ["createdAt", "attempt", "lastOperationAt"].every(key => (record[key] ?? "") === (stateSubject[key] ?? "")) : record.type !== "credential";
+  const stateMatches = stateSubject ? subscriptionJobMatches(record, stateSubject) : record.type !== "credential";
   const observedSubscription = stateMatches ? subscriptionRefreshState.subscription : undefined;
   const currentSubscription = observedSubscription?.identityVerified === true && Date.parse(observedSubscription.observedAt) === Date.parse(planObservation.observedAt) ? observedSubscription : subscription;
-  const expirationSnapshot = currentSubscription === subscription ? snapshot : { ...snapshot, id: record.id, authorizationMethod: record.authorizationMethod, authorizationRevision: record.authorizationRevision, subscription: currentSubscription };
+  const expirationSnapshot = currentSubscription === subscription ? snapshot : { ...snapshot, subscription: currentSubscription };
   const credits = usage?.credits;
   const windows = insightWindows(snapshot).filter(window => window && typeof window === "object");
   const historicalUsage = insightSourceIsHistorical(snapshot, "usage");

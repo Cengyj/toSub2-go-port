@@ -162,7 +162,7 @@ func (s *Service) interruptedMaintenance(ctx context.Context, checkpoint Run) Ru
 }
 
 func maintenancePending(r *Run) int {
-	overlap := r.PendingOverlap // legacy journals without per-operation checks
+	overlap := 0
 	if r.Target == "cpa" && r.CleanupStage.Pending > 0 && r.ReplenishStage.Pending > 0 && len(r.ReceiptChecks) > 0 {
 		// Use this cycle's two receipts even if reconciliation stopped early.
 		// A later inventory projection cannot establish what either stage saw.
@@ -172,7 +172,6 @@ func maintenancePending(r *Run) int {
 				pendingDeletes[row.InventoryID] = true
 			}
 		}
-		overlap = 0
 		for _, check := range r.ReceiptChecks {
 			if check.Code == "cpa_delete_verification_pending" && check.OperationID == r.OperationID && pendingDeletes[check.ID] {
 				overlap++

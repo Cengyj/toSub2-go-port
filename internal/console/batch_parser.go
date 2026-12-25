@@ -327,7 +327,7 @@ func parseAccountSplit(s accountSplit, name string, priority int) parseCandidate
 	if password == "" && len(urls) == 0 && totp == "" {
 		return parseCandidate{}
 	}
-	// Structured legacy imports replace the account's login credentials. Empty
+	// Structured imports replace the account's login credentials. Empty
 	// values must remain explicit so an OTP-only row clears an older password,
 	// TOTP seed, or mailbox body instead of silently preserving it. Bare-email
 	// imports return an empty map in smartAccount and keep their old credentials.
@@ -483,14 +483,13 @@ func postMailAccount(line string, explicit bool) (createRequest, error) {
 	}
 	return createRequest{Email: email, Input: in}, nil
 }
-func parseBatchEntries(raw, operation string, common map[string]any, format string) ([]createRequest, error) {
-	return parseBatchEntriesAt(raw, operation, common, format, "", time.Now())
-}
 
 // Keep one import date for the complete batch, including imports across midnight.
 func parseBatchEntriesAt(raw, operation string, common map[string]any, format string, zone string, now time.Time) ([]createRequest, error) {
-	if _, err := accountexpiry.Location(zone); err != nil {
-		return nil, err
+	if zone != "" {
+		if _, err := accountexpiry.Location(zone); err != nil {
+			return nil, err
+		}
 	}
 	out := []createRequest{}
 	seen := map[string]int{}

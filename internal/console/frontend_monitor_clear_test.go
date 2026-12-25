@@ -29,7 +29,7 @@ confirmAccepted=true;
 	frontendPollingRun(t, vm, `
 const renderHistory=()=>{
  hookCursor=0;
- const tree=Ledger.InventoryRuns({token:"synthetic",unified:true,fixedTarget:"cpa",allowAllTargets:true});
+ const tree=Ledger.InventoryRuns({token:"synthetic",fixedTarget:"cpa"});
  for(const run of effectQueue.splice(0))run();
  return tree;
 };

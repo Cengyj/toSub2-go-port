@@ -225,18 +225,6 @@ export function describeSMS(job = {}) {
   };
 }
 
-function selectedOperationError(job, operation, workflow) {
-  if (job.operationStatus === "succeeded") return "";
-  const distinct = Object.prototype.hasOwnProperty.call(job, "operationError") || Object.prototype.hasOwnProperty.call(job, "error");
-  if (distinct) return message(job.operationError || job.error);
-  if (workflow?.error) return workflow.error;
-  if (["setup_2fa", "reset_2fa"].includes(operation.type)) return message(job.totpResetError || job.totpSetupError || job.logoutAllDevicesError);
-  if (operation.type === "add_password") return message(job.passwordAddError);
-  // The legacy field merges operation errors with credential warnings. A
-  // successful action with only this field is a reminder, not proven failure.
-  return ["failed", "canceled", "interrupted"].includes(job.status) ? message(job.lastError) : "";
-}
-
 function workflowSummary(job, workflow, operation) {
   const targetName = uploadTargetLabel(job.uploadTarget);
   if (!workflow) return "";
@@ -280,10 +268,8 @@ export function describeJob(job = {}) {
   const recovery = Boolean(job.totpRecoveryPending || job.totpCredentialInvalidated);
   const totpAction = ["setup_2fa", "reset_2fa", "complete_2fa"].includes(operation.type);
   const passwordAction = operation.type === "add_password";
-  const operationError = selectedOperationError(job, operation, workflow);
+  const operationError = operationStatus === "succeeded" ? "" : message(job.operationError);
   const credentialWarning = message(job.credentialWarning);
-  const hasDistinctError = Object.prototype.hasOwnProperty.call(job, "operationError") || Object.prototype.hasOwnProperty.call(job, "credentialWarning");
-  const legacyReminder = !hasDistinctError && !operationError && !credentialWarning ? message(job.lastError) : "";
   const phoneActive = !terminal && (PHONE_STATUSES.has(job.status) || /(?:phone|sms)/.test(text(job.stage)));
   let status = describeStatus(job.status);
   let summary = text(job.prompt);
@@ -323,7 +309,6 @@ export function describeJob(job = {}) {
     }
   } else if (job.status === "completed") {
     summary = totpAction || passwordAction ? `${operation.label}已完成${job.canDownload ? "，授权文件可下载" : ""}` : job.canDownload || job.resultSaved ? "授权文件已保存，可下载或选择目标推送" : "本次操作已完成，尚无可下载的授权文件";
-    if (legacyReminder) status = { code: "completed_warning", label: "完成 · 有提醒", tone: "warning", icon: "CircleAlert", spinning: false };
   } else if (job.status === "failed") {
     summary = `${operation.label}未完成${job.canDownload ? "，已有授权文件仍可下载" : "，请查看错误后重试"}`;
   } else if (job.status === "canceled") {
@@ -450,7 +435,6 @@ export function describeJob(job = {}) {
     if (verificationFailure) seen.add(operationError.replace(/\s+/g, " ").toLowerCase());
   }
   add("credential", "凭据保存", credentialWarning, "warning", "account", "KeyRound");
-  if (legacyReminder) add("legacy-reminder", terminal ? "操作提醒" : "当前提醒", legacyReminder);
   if (reloginUpload === "recovery_unconfirmed") add("relogin-upload", "Sub2API 账号状态", job.reloginUploadError || "请在 Sub2API 核实账号状态，无需重新上传凭证。", "warning", "current", "Send");
   if (["failed", "unknown", "skipped"].includes(reloginUpload)) add("relogin-upload", reloginUpload === "unknown" ? "同步待核实" : `${targetName} 同步`, message(job.reloginUploadError) || (reloginUpload === "skipped" ? job.reloginAuthorizationSaved ? "新授权已保存，自动上传未执行，可手动上传新授权。" : "本次授权未完成，未执行上传。请先完成重新授权。" : job.uploadTarget === "cpa" ? "请查看日志并核实 CPA 授权文件，避免重复推送。" : "请查看日志并手动确认 Sub2API 中的账号授权。"), "warning", "current", "Send");
   if (cpaAutomaticUploadPaused) add("cpa-auto-upload-paused", "CPA 自动修复暂停", "新授权已保留，自动重登和回传已暂停；请先核实 CPA 授权文件，再手动上传。", "warning", "monitor", "Send");
@@ -515,74 +499,9 @@ export function uploadBlockedJob(job = {}) {
     || ["pending", "running"].includes(job.totpWorkflowStatus);
 }
 
-// A completed inspection can skip every account. Only completed credential
-// updates are a success; queued re-logins still have work left to do.
-export function describeMonitorResult(result = null, error = "") {
-  const data = result && typeof result === "object" ? result : null;
-  const failure = message(error) || message(data?.error);
-  const count = (key) => {
-    const value = Number(data?.[key] || 0);
-    return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
-  };
-  const checked = count("checked");
-  const started = count("started");
-  const updated = count("updated");
-  const excluded = count("excludedPlan");
-  const autoUploadPaused = count("autoUploadPaused");
-  const attention = ["blocked", "ineligible", "missingTask", "missingEmail"].some((key) => count(key) > 0);
-  const deferred = count("busy") + count("cooldown");
-  const skipped = excluded + deferred + count("outsideGroups");
-  const parts = data ? [`检查 ${checked} 条异常记录`] : [];
-  for (const [key, label] of [
-    ["started", "已排队自动重登"], ["updated", "已更新账号"],
-    ["excludedPlan", "按套餐跳过"], ["autoUploadPaused", "自动回传暂停"], ["blocked", "永久跳过"],
-    ["ineligible", "不符合自动重登条件"], ["missingTask", "本地无任务"],
-    ["missingEmail", "缺少邮箱"], ["busy", "正在处理"],
-    ["cooldown", "冷却中"], ["outsideGroups", "不在监控分组"],
-  ]) {
-    if (count(key)) parts.push(`${label} ${count(key)} 条`);
-  }
-  if (excluded && !started && !updated && !autoUploadPaused) parts.push("未启动自动重登");
-  if (autoUploadPaused) parts.push("新授权与待处理记录已保留，请在目标控制台核实，或在账号列表手动同步");
-  if (started) parts.push("授权和上传结果请在账号列表查看");
-  if (message(data?.repairLimitation)) parts.push(message(data.repairLimitation));
-  if (failure) parts.push(failure);
-  const outcome = (code, label, tone, icon) => ({
-    code, label, tone, icon, spinning: false, text: parts.join("，") || label,
-  });
-  if (failure) return outcome("error", "巡检未完成", "warning", "CircleAlert");
-  if (!data) return outcome("empty", "尚未执行号池巡检", "neutral", "History");
-  if (autoUploadPaused) return outcome("upload_paused", attention ? "自动回传暂停 · 有记录需关注" : started || updated ? "部分处理 · 自动回传暂停" : "自动回传暂停", "warning", "CircleAlert");
-  if (attention) return outcome("attention", "有记录需关注", "warning", "CircleAlert");
-  if (started) return outcome("queued", skipped ? "已排队 · 部分跳过或暂缓" : "已排队自动重登", "info", "LogIn");
-  if (updated) return outcome(skipped ? "partial" : "updated", skipped ? "部分已更新 · 部分跳过或暂缓" : "账号已更新", skipped ? "info" : "success", skipped ? "FileText" : "CheckCircle2");
-  if (excluded) return outcome("excluded", "已按套餐跳过", "neutral", "Filter");
-  if (deferred) return outcome("deferred", "暂缓处理", "neutral", "Clock3");
-  if (skipped) return outcome("skipped", "已按分组跳过", "neutral", "Filter");
-  return outcome(checked ? "no_action" : "clear", checked ? "本次未执行自动重登" : "暂无待处理异常", "neutral", "FileText");
-}
-
-export function describeMonitor(state = {}) {
-  const running = Boolean(state.running);
-  const enabled = Boolean(state.enabled);
-  const configured = Boolean(state.configured);
-  const error = message(state.lastError) || message(state.lastResult?.error);
-  return {
-    status: running ? { code: "running", label: "正在巡检", tone: "active", icon: "LoaderCircle", spinning: true }
-      : !configured ? { code: "unconfigured", label: "未配置", tone: "neutral", icon: "Settings2", spinning: false }
-      : !enabled ? { code: "disabled", label: "未启用", tone: "neutral", icon: "Pause", spinning: false }
-      : error ? { code: "error", label: "上次巡检异常", tone: "warning", icon: "CircleAlert", spinning: false }
-      : { code: "enabled", label: "已启用", tone: "success", icon: "ShieldCheck", spinning: false },
-    error, errorTitle: running ? "上次巡检提醒" : "巡检提醒",
-    result: state.lastResult || null,
-    resultPresentation: describeMonitorResult(state.lastResult, error),
-    resultTitle: running ? "上次巡检结果" : "最近巡检结果",
-  };
-}
-
 export function describeBatchSubmission(result = {}, operation = "账号操作") {
   const count = (value) => Number.isFinite(Number(value)) ? Math.max(0, Math.floor(Number(value))) : 0;
-  const queued = count(result.queued ?? result.started), failed = count(result.failed), skipped = count(result.skipped);
+  const queued = count(result.queued), failed = count(result.failed), skipped = count(result.skipped);
   const unknown = count(result.unknown);
   const uncertain = unknown > 0 || result.uncertain === true || result.outcome === "unknown";
   const parts = [operation, `已排队 ${queued} 个`];

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -52,8 +53,12 @@ func TestTOTPActionAPIRejectsNonBooleanOptionsBeforeMutation(t *testing.T) {
 					if batch {
 						path, body["ids"] = "/api/jobs/setup-2fa-batch", []string{j.ID}
 					}
-					w := frontendRequest(s, http.MethodPost, path, body, "test")
-					if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), field) {
+					w := currentAccountRequest(s, http.MethodPost, path, body, "test")
+					want := field
+					if field == "requirePasswordLogin" {
+						want = errRemovedSettings.Error()
+					}
+					if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), want) {
 						t.Fatalf("malformed boolean was not rejected: status=%d body=%s", w.Code, w.Body.String())
 					}
 					got, _ := m.Get(j.ID)
@@ -75,6 +80,7 @@ func TestTOTPWorkflowAPIValidatesDependenciesBeforeQueueing(t *testing.T) {
 				j := importTOTPActionFixture(t, m, "workflow-options", true)
 				body := map[string]any{"resetTotp": true, "logoutAllDevicesAfterTotp": true, "reloginAfterTotp": true, "uploadAfterTotp": true}
 				cfg := map[string]any{"baseUrl": "https://workflow-sub2.example.test", "adminApiKey": fixtureScopedKey, "groupIds": []string{"11"}, "priority": "0"}
+				configureManualSub2Upload(t, s, cfg)
 				body["sub2apiConfig"] = cfg
 				switch scenario {
 				case "upload-without-relogin":
@@ -88,7 +94,7 @@ func TestTOTPWorkflowAPIValidatesDependenciesBeforeQueueing(t *testing.T) {
 				if batch {
 					path, body["ids"] = "/api/jobs/setup-2fa-batch", []string{j.ID}
 				}
-				w := frontendRequest(s, http.MethodPost, path, body, "test")
+				w := postWithUploadRevision(s, path, body, sub2TestHeader, "1")
 				got, _ := m.Get(j.ID)
 				if scenario != "valid-followups" {
 					if w.Code != http.StatusBadRequest || got.Status != jobs.StatusImported || got.ResetTOTP || got.ReloginAfterTOTP || got.UploadAfterTOTP || m.QueuePosition(j.ID) != 0 {
@@ -131,7 +137,7 @@ func TestTOTPActionAPIRejectsLogoutWithoutExplicitReset(t *testing.T) {
 				if batch {
 					path, body["ids"] = "/api/jobs/"+action+"-batch", []string{j.ID}
 				}
-				w := frontendRequest(s, http.MethodPost, path, body, "test")
+				w := currentAccountRequest(s, http.MethodPost, path, body, "test")
 				if w.Code != http.StatusBadRequest {
 					t.Fatalf("logout outside reset accepted: %d %s", w.Code, w.Body.String())
 				}
@@ -196,7 +202,7 @@ func TestTOTPActionAPIAdvertisesSeparateSetupAndResetEligibility(t *testing.T) {
 			if reset && tc.resetOK || !reset && tc.setupOK {
 				continue
 			}
-			w = frontendRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/setup-2fa", map[string]any{"resetTotp": reset}, "test")
+			w = currentAccountRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/setup-2fa", map[string]any{"resetTotp": reset}, "test")
 			if w.Code != http.StatusConflict {
 				t.Fatalf("ineligible operation accepted for %s reset=%v: %d", tc.id, reset, w.Code)
 			}
@@ -238,7 +244,14 @@ func TestTOTPActionAPIQueuesAndPersistsExplicitOperation(t *testing.T) {
 			if !tc.omit {
 				body["resetTotp"], body["logoutAllDevicesAfterTotp"] = tc.reset, tc.logout
 			}
-			w := frontendRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/setup-2fa", body, "test")
+			path := "/api/jobs/" + j.ID + "/setup-2fa"
+			before, _ := m.Get(j.ID)
+			unbound := frontendRequest(s, http.MethodPost, path, body, "test")
+			after, _ := m.Get(j.ID)
+			if unbound.Code != http.StatusBadRequest || m.QueuePosition(j.ID) != 0 || !reflect.DeepEqual(before, after) {
+				t.Fatal("unversioned 2FA command admitted or changed the job")
+			}
+			w := currentAccountRequest(s, http.MethodPost, path, body, "test")
 			if w.Code != http.StatusOK {
 				t.Fatalf("operation rejected: %d %s", w.Code, w.Body.String())
 			}
@@ -287,15 +300,26 @@ func TestTOTPActionAPIBatchSkipsIneligibleAccounts(t *testing.T) {
 			if _, err := m.QueueOperation(busy.ID, "relogin", nil); err != nil {
 				t.Fatal(err)
 			}
-			w := frontendRequest(s, http.MethodPost, "/api/jobs/setup-2fa-batch", map[string]any{
-				"ids": []string{fresh.ID, enabled.ID, busy.ID, enabled.ID}, "resetTotp": reset, "logoutAllDevicesAfterTotp": reset,
-			}, "test")
+			path := "/api/jobs/setup-2fa-batch"
+			body := map[string]any{
+				"ids": []string{fresh.ID, enabled.ID, busy.ID}, "resetTotp": reset, "logoutAllDevicesAfterTotp": reset,
+			}
+			before := m.List()
+			if w := frontendRequest(s, http.MethodPost, path, body, "test"); w.Code != http.StatusBadRequest || !reflect.DeepEqual(before, m.List()) {
+				t.Fatal("unversioned 2FA selection admitted or changed jobs")
+			}
+			body["ids"] = []string{fresh.ID, enabled.ID, busy.ID, enabled.ID}
+			if w := currentAccountRequest(s, http.MethodPost, path, body, "test"); w.Code != http.StatusBadRequest || !reflect.DeepEqual(before, m.List()) {
+				t.Fatal("ambiguous 2FA selection admitted or changed jobs")
+			}
+			body["ids"] = []string{fresh.ID, enabled.ID, busy.ID}
+			w := currentAccountRequest(s, http.MethodPost, path, body, "test")
 			var result struct {
-				Started int              `json:"started"`
+				Queued  int              `json:"queued"`
 				Skipped int              `json:"skipped"`
 				Jobs    []map[string]any `json:"jobs"`
 			}
-			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != http.StatusOK || result.Started != 1 || result.Skipped != 2 || len(result.Jobs) != 1 {
+			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != http.StatusOK || result.Queued != 1 || result.Skipped != 2 || len(result.Jobs) != 1 {
 				t.Fatalf("batch did not select exactly one eligible account: %d %s", w.Code, w.Body.String())
 			}
 			selected, skipped := fresh.ID, enabled.ID
@@ -323,7 +347,7 @@ func TestTOTPActionAPIRecoveryBlocksActionsAndSecretExport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := frontendRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/setup-2fa", map[string]any{"resetTotp": true, "logoutAllDevicesAfterTotp": true}, "test")
+	w := currentAccountRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/setup-2fa", map[string]any{"resetTotp": true, "logoutAllDevicesAfterTotp": true}, "test")
 	if w.Code != http.StatusOK {
 		t.Fatal(w.Code, w.Body.String())
 	}
@@ -359,12 +383,12 @@ func TestTOTPActionAPIRecoveryBlocksActionsAndSecretExport(t *testing.T) {
 			if action == "setup-2fa" {
 				body["resetTotp"] = true
 			}
-			blocked := frontendRequest(s, http.MethodPost, "/api/jobs/"+id+"/"+action, body, "test")
+			blocked := currentAccountRequest(s, http.MethodPost, "/api/jobs/"+id+"/"+action, body, "test")
 			if blocked.Code != http.StatusConflict {
 				t.Fatal("recovery account accepted action", id, action, blocked.Code)
 			}
 		}
-		if secret := frontendRequest(s, http.MethodGet, "/api/jobs/"+id+"/totp-setup", nil, "test"); secret.Code != http.StatusNotFound {
+		if secret := currentAccountRequest(s, http.MethodGet, "/api/jobs/"+id+"/totp-setup", nil, "test"); secret.Code != http.StatusNotFound {
 			t.Fatal("recovery secret remains available through setup route")
 		}
 		for _, secrets := range []string{resetAPISeed, newSeed, uri, "Reset-api-fixture9!"} {
@@ -375,7 +399,7 @@ func TestTOTPActionAPIRecoveryBlocksActionsAndSecretExport(t *testing.T) {
 	}
 	fresh := importTOTPActionFixture(t, m, "safe-export-first", false)
 	for _, ids := range [][]string{{j.ID}, {peer.ID}, {fresh.ID, j.ID}} {
-		w := frontendRequest(s, http.MethodPost, "/api/jobs/export-source", map[string]any{"ids": ids}, "test")
+		w := frontendRequest(s, http.MethodPost, "/api/jobs/export-source", confirmedPrivateSelection(s, ids...), "test")
 		if w.Code != http.StatusConflict || w.Header().Get("Content-Disposition") != "" {
 			t.Fatal("recovery export was not rejected atomically", w.Code)
 		}

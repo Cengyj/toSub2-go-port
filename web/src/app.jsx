@@ -24,12 +24,9 @@ import {
 import "./styles.css";
 import {
   BROWSER_SETTINGS_KEYS,
-  BROWSER_SECRET_SETTINGS_KEYS,
-  INVENTORY_TARGET_PREFERENCE_KEY,
   countBatchLines,
   hasSub2ApiConnection,
   parseEmailFilter,
-  readLocalSetting,
 } from "./lib/console.js";
 import { browserTimeZone } from "./lib/accountExpiration.js";
 import { inventorySubject, isCredentialSubject, sameAccountDetail, sameAccountOperation, sameAccountRecord, subjectAuthorizationKey, unsupportedGrant } from "./lib/accountSubject.js";
@@ -91,10 +88,11 @@ import { CredentialRow } from "./components/credential-row.jsx";
 import { canReviewAccountWait, inventoryGroups, inventoryStates } from "./lib/inventory.js";
 import { MonitorInventoryHistory, MonitorInventorySettings } from "./components/monitorInventory.jsx";
 
-const directoryPreference = "tosub2.account-directory-type";
+const defaultInventoryTarget = "cpa";
 const emptyDirectoryFilter = type => ({type, q:"", source:"", state:"", batchId:""});
-function initialDirectoryType() {
-  return "all";
+function pageFromHash() {
+  const page = location.hash.slice(1);
+  return ["accounts", "trash", "settings", "monitor"].includes(page) ? page : "accounts";
 }
 
 export function App() {
@@ -104,8 +102,8 @@ export function App() {
   const { jobs, setJobs, expandedLogRecord, setExpandedLogRecord, selectedJobIds, setSelectedJobIds, setJobSelectionIndex, page, setPage, pagination, setPagination, stats, setStats,
     downloadableSelectedCount, canDownloadSelected, canReauthorizeSelected, hasImportedSelected, forceReloginSelectedCount, canForceReloginSelected, uploadBlockedSelected, canUploadSelected, totpSetupSelectedCount, canSetupTotpSelected, totpResetSelectedCount, canResetTotpSelected, canAddPasswordSelected, toggleJobSelection } = accounts;
   const { uploadTarget, setUploadTarget, uploadTargetSaved, setUploadTargetSaved, selectUploadTarget } = useUploadPreference();
-  const [activePage, setActivePage] = useState(() => ["accounts", "trash", "settings", "monitor"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "accounts");
-  const [directoryFilter, setDirectoryFilter] = useState(() => emptyDirectoryFilter(initialDirectoryType()));
+  const [activePage, setActivePage] = useState(pageFromHash);
+  const [directoryFilter, setDirectoryFilter] = useState(() => emptyDirectoryFilter("all"));
   const [directoryDraft, setDirectoryDraft] = useState(directoryFilter);
   const [credentialImportFiles, setCredentialImportFiles] = useState([]);
   const [credentialPaneScope, setCredentialPaneScope] = useState(null);
@@ -114,8 +112,6 @@ export function App() {
   const [batchScopeAction, setBatchScopeAction] = useState(null);
   const batchScopeRef = useRef(null);
   const directorySession = useMemo(() => ({token}), [token]);
-  useEffect(() => { try { sessionStorage.setItem(directoryPreference, directoryFilter.type); } catch {} }, [directoryFilter.type]);
-  useEffect(() => { if (location.hash === "#inventory") history.replaceState(null, "", "#accounts"); }, []);
   const accountFeedback = useNotice();
   const settingsFeedback = useNotice();
   const pageFeedback = { accounts: accountFeedback, settings: settingsFeedback }[activePage];
@@ -130,7 +126,6 @@ export function App() {
   if (inventoryRecovery.current.token !== token) inventoryRecovery.current = {token, runs:{}};
   const inventoryGuardRef = useRef({busy: false, dirty: false});
   const inventoryController = useRef(null);
-  const [inventoryTarget, setInventoryTarget] = useState(() => readLocalSetting(INVENTORY_TARGET_PREFERENCE_KEY) === "sub2api" ? "sub2api" : "cpa");
   const [inventoryGuard, setInventoryGuard] = useState(inventoryGuardRef.current);
   const updateInventoryGuard = useCallback(change => {
     const next = {...inventoryGuardRef.current, ...change};
@@ -165,10 +160,9 @@ export function App() {
   const [insightJob, setInsightJob] = useState(null);
   const [qualityJob, setQualityJob] = useState(null);
   const sms = useSmsSettings({ token, features, activePage, settingsTab });
-  const protectedStorage = features.protectedIntegrationSettings === true;
-  const mail = useMailSettings({ token, onError: settingsFeedback.setError, protectedStorage });
-  const sub2api = useSub2ApiSettings({ token, enabled: features.sub2apiMonitor, activePage, settingsTab, protectedStorage });
-  const proxy = useProxySettings({ token, protectedStorage });
+  const mail = useMailSettings({ token });
+  const sub2api = useSub2ApiSettings({ token, enabled: features.sub2apiMonitor, activePage, settingsTab });
+  const proxy = useProxySettings({ token });
   const { value: accountProxyUrl, draft: proxyDraft, setDraft: setProxyDraft, save: saveAccountProxy } = proxy;
   const [browserSettingsError, setBrowserSettingsError] = useState("");
   const settingsSection = sms.isOpen ? "sms" : mail.isOpen ? "mail" : sub2api.isOpen ? "sub2api" : settingsTab;
@@ -208,7 +202,7 @@ export function App() {
   uploadTargets.cpa.status = cpa.loading ? "正在读取配置" : cpa.saving ? "正在保存配置" : cpa.uncertain || cpa.conflict || cpa.readFailed || cpa.settings?.error ? "配置待核实" : !cpa.loaded ? "尚未读取配置" : cpa.configured ? "已配置" : "未配置";
 
   const commands = useAccountCommands({ token, features, accounts: { ...accounts, refresh: refreshAccounts },
-    settings: { proxy, mail, sub2api, cpa, uploadTargets, uploadTarget, selectUploadTarget },
+    settings: { proxy, sub2api, cpa, uploadTargets, uploadTarget, selectUploadTarget },
     feedback: accountFeedback, confirm, trash, headingRef: accountsHeadingRef,
     isBlocked: () => Boolean(batchScopeRef.current) || inventoryGuardRef.current.busy || inventoryController.current?.isBusy() || inventoryController.current?.isOpen?.(),
     navigation: { imported() { revealImportedRecords("accounts"); }, configure(target) { if (navigatePage("settings") !== false) selectSettingsSection(target); } },
@@ -242,7 +236,7 @@ export function App() {
     [credentialPage, directoryAvailable, accountsActive, refreshAccounts.verified, connectionError, reloadDirectory]);
   const accountCommandBusy = Boolean(batchAction || batchOpen || totpAction || reloginAction || manualUploadAction || downloadAction || trash.actionBusy || trash.verificationRequired);
   const inventory = useInventoryWorkspace({token, onActivity:value => updateInventoryGuard({busy:value}), onConfigure:configureTargetService,
-    preferredTarget:inventoryTarget, recovery:inventoryRecovery.current, active:accountsActive && directoryAvailable,
+    preferredTarget:defaultInventoryTarget, recovery:inventoryRecovery.current, active:accountsActive && directoryAvailable,
     list:credentialList, blocked:accountCommandBusy, isBlocked:() => Boolean(batchScopeRef.current) || commands.isBusy() || Boolean(trash.actionBusy || trash.verificationRequired),
     onOpenImport:openCredentialImport, onImported:() => revealImportedRecords(), onViewRun:(operationId, target) => openInventoryMonitor({operationId, target, records:true})});
   inventoryController.current = inventory;
@@ -493,28 +487,23 @@ export function App() {
   function settingsWritePending() {
     return inventoryGuardRef.current.busy || settingsSaving || sms.isSaving() || proxy.isSaving() || mail.isSaving() || sub2api.isSaving() || maintenance.isSaving() || cpa.isSaving() || poolMonitor.isSaving();
   }
-  // The set of keys covered by a browser-only confirmation changes when
-  // protected storage becomes available, even on the same settings page.
   const clearDisabled = batchBusy || Boolean(batchAction) || settingsSaving;
-  const editorScope = useMemo(() => ({}), [directorySession, protectedStorage, activePage, settingsSection]);
+  const editorScope = useMemo(() => ({}), [directorySession, activePage, settingsSection]);
   const clearScope = useMemo(() => ({}), [editorScope, clearDisabled]);
   const latestClearScope = useRef(clearScope);
   latestClearScope.current = clearScope;
   const canClear = () => latestClearScope.current === clearScope && activePage === "settings" && !clearDisabled && !settingsWritePending();
   async function clearBrowserSettings() {
     if (!canClear()) return;
-    if (!await confirm(protectedStorage ? "确定清除当前浏览器的主题和账号操作偏好吗？" : "请先备份需要保留的配置。确定清除当前浏览器保存的接码平台、邮件 API、Sub2API、代理、主题和账号操作偏好吗？服务端任务及号池监控配置需通过本地服务清理操作删除。")) return;
+    if (!await confirm("确定清除当前浏览器的主题和账号操作偏好吗？")) return;
     if (!canClear()) return;
     try {
-      for (const key of BROWSER_SETTINGS_KEYS) if (!protectedStorage || !BROWSER_SECRET_SETTINGS_KEYS.includes(key)) window.localStorage.removeItem(key);
-      sessionStorage.removeItem(directoryPreference);
+      for (const key of BROWSER_SETTINGS_KEYS) window.localStorage.removeItem(key);
     } catch {
       setBrowserSettingsError("网页配置未能全部清除，请检查浏览器的站点存储权限后重试。");
       return;
     }
-    if (!protectedStorage) { sms.clear(); mail.clear(); sub2api.clear(); proxy.clear(); }
     setUploadTarget("sub2api");
-    setInventoryTarget("cpa");
     setDirectoryFilter(emptyDirectoryFilter("all")); setDirectoryDraft(emptyDirectoryFilter("all"));
     setUploadTargetSaved(true);
     setTheme("light", false);
@@ -522,7 +511,7 @@ export function App() {
     setAccountInfoJob(null);
     setExpandedLogRecord(null);
     setBrowserSettingsError("");
-    settingsFeedback.showNotice(protectedStorage ? "已清除当前浏览器的主题和操作偏好；服务端配置、账号与后台功能保持不变。" : "已清除当前浏览器保存的网页配置及账号操作偏好。服务端数据请通过本地服务清理操作删除。", "success");
+    settingsFeedback.showNotice("已清除当前浏览器的主题和操作偏好。服务端配置、账号与后台功能保持不变。", "success");
   }
 
   function leaveSettings(action) {
@@ -559,11 +548,6 @@ export function App() {
     setProxyDraft(accountProxyUrl);
   }
   function navigatePage(next, fromHistory = false, onArrive) {
-    if (next === "inventory") return navigatePage("accounts", fromHistory, () => {
-      if (hasDirectoryFilter || emailFilter.length) changeDirectoryFilter(emptyDirectoryFilter("all")); setEmailFilter([]); setFilterText("");
-      onArrive?.();
-      if (location.hash !== "#accounts") history.replaceState(null, "", "#accounts");
-    });
     if (next === activePage) {
       if (onArrive && settingsWritePending()) {
         if (fromHistory) history.replaceState(null, "", `#${activePage}`);
@@ -583,18 +567,17 @@ export function App() {
       window.scrollTo({ top: 0 });
     });
   }
-  function openInventoryMonitor({target = inventoryTarget, operationId, records = false} = {}) {
+  function openInventoryMonitor({target = defaultInventoryTarget, operationId, records = false} = {}) {
     return navigatePage("monitor", false, () => {
       if (poolMonitor.browse(target) === false) return;
       setMonitorRun(records ? {target, operationId} : null);
     });
   }
-  const allowLegacyWait = Boolean(poolMonitor.status?.migrationRequired && !poolMonitor.readError && !poolMonitor.uncertain);
   function reviewMonitorWait(run) {
-    if (!canReviewAccountWait(run, allowLegacyWait)) return false;
+    if (!canReviewAccountWait(run)) return false;
     return navigatePage("monitor", false, () => {
       if (poolMonitor.browse(run.target) === false) return;
-      setMonitorRun({view:"config", target:run.target, operationId:run.operationId, action:run.action, legacyWait:run.legacyWait === true,
+      setMonitorRun({view:"config", target:run.target, operationId:run.operationId, action:run.action,
         policyRevision:run.policyRevision, configRevision:run.configRevision, reviewRequest:++monitorReviewRequest.current});
     });
   }
@@ -626,10 +609,7 @@ export function App() {
   // retained listener still needs to close that editor and retire its buttons.
   currentNavigation.current = { navigatePage, editorScope, settingsWritePending };
   useEffect(() => {
-    const onHash = () => {
-      const requested = location.hash.slice(1);
-      currentNavigation.current.navigatePage(["accounts", "trash", "settings", "monitor", "inventory"].includes(requested) ? requested : "accounts", true);
-    };
+    const onHash = () => currentNavigation.current.navigatePage(pageFromHash(), true);
     const onUnload = (event) => { if (settingsDirty || currentNavigation.current.settingsWritePending() || inventoryGuardRef.current.dirty || poolMonitor.isDirty?.()) { event.preventDefault(); event.returnValue = ""; } };
     window.addEventListener("hashchange", onHash);
     window.addEventListener("beforeunload", onUnload);
@@ -1028,7 +1008,7 @@ export function App() {
           onConfigure={configureTargetService}
           onViewStock={openCredentialInventory}
           onViewRun={(operationId, target = monitorTarget) => openInventoryMonitor({operationId, target, records:true})}/>}
-        inventoryHistory={<MonitorInventoryHistory token={token} target={monitorTarget} selectedRun={monitorRun} onReviewWaiting={reviewMonitorWait} allowLegacyWait={allowLegacyWait}/>}
+        inventoryHistory={<MonitorInventoryHistory token={token} target={monitorTarget} selectedRun={monitorRun} onReviewWaiting={reviewMonitorWait}/>}
         recordRequest={monitorRun}
         policy={poolMonitor} status={poolMonitor.status}
         onCheck={poolMonitor.check} onRefresh={poolMonitor.refresh} checking={poolMonitor.checking}
@@ -1063,7 +1043,7 @@ export function App() {
             <p className="batch-expiration-help" id="batch-expiration-help">
               <span><code>16.30</code> 或 <code>16:30</code> 表示导入当天 16:30；<code>7-18 08:00</code> 或 <code>7-18 8:00</code> 表示导入当年 7 月 18 日 08:00。已过则显示已到期，不顺延到明天或明年。也支持 <code>2026-12-31 16:30</code> 等完整日期时间。</span>
               <span>按当前浏览器时区{browserTimeZone() ? ` ${browserTimeZone()}` : "（暂未识别）"}解析。手动时间优先；未填时使用真实套餐到期时间，未知则如实显示。</span>
-              <span>仍兼容原有邮箱收码 API / 编码请求体格式，可在末尾的 2FA 后追加到期时间；重复导入未填到期时间时保留原手动值，清除请在账号信息中操作。</span>
+              <span>支持邮箱收码 API 和编码请求体，可在末尾的 2FA 后追加到期时间。重复导入未填到期时间时保留原手动值，清除请在账号信息中操作。</span>
             </p>
             <textarea
               id="batch-input"

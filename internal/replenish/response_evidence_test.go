@@ -34,8 +34,9 @@ func responseIntent(t *testing.T, target string) (*fixture, inventory.Item, Run)
 	}
 	r := Run{Schema: 1, Target: target, OperationID: newID(), Action: "execute", At: time.Now().UTC(), ConfigRevision: x.c.Revision,
 		PolicyRevision: item.PolicyVersion, Code: "local_commit_pending", Planned: 1, Dispatched: 1, Accepted: 1, Pending: 1,
-		Claims:  []ClaimRef{{ID: item.ID, OperationID: operation, Generation: item.Generation}},
-		Results: []UploadResult{{ID: item.ID, OperationID: operation, State: "unconfirmed", Code: "remote_accepted", Outcome: "saved", RemoteID: remoteID}}}
+		PolicySnapshot: &RunPolicy{IntervalMinutes: x.p.IntervalMinutes},
+		Claims:         []ClaimRef{{ID: item.ID, OperationID: operation, Generation: item.Generation}},
+		Results:        []UploadResult{{ID: item.ID, OperationID: operation, State: "unconfirmed", Code: "remote_accepted", Outcome: "saved", RemoteID: remoteID}}}
 	return x, item, r
 }
 
@@ -181,6 +182,8 @@ func TestSchedulerCannotSettleConflictingParent(t *testing.T) {
 	for _, otherParent := range []bool{false, true} {
 		x, item, run := responseIntent(t, "sub2api")
 		run.Scheduled, run.Action = true, "auto-maintain"
+		run.PolicySnapshot = &RunPolicy{IntervalMinutes: 5}
+		run.CleanupStage, run.ReplenishStage = automaticStage(false), stageResult(&run, run.Code, false)
 		if otherParent {
 			other := run
 			other.OperationID = newID()
@@ -192,7 +195,7 @@ func TestSchedulerCannotSettleConflictingParent(t *testing.T) {
 		if err := commit(t.Context(), x.svc.path(run.Target, "scheduled-operation"), inspectionReference{run.OperationID, 5}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := x.svc.previousInspection(t.Context(), item.Target, 5); err == nil {
+		if _, err := x.svc.previousInspection(t.Context(), item.Target); err == nil {
 			t.Error("closed an inspection with conflicting parent evidence")
 		}
 		checkPendingIntent(t, x, item)
@@ -270,12 +273,21 @@ func TestInterruptedRecoveryRequiresOriginalClaim(t *testing.T) {
 	x.c.Adapter = adapter
 	base.Code, base.Accepted = "interrupted_check_receipts", 0
 	base.Results[0].State, base.Results[0].Outcome, base.Results[0].Code, base.Results[0].RemoteID = "upload_unknown", "unknown", "upload_result_unknown", ""
-	for _, name := range []string{"duplicate claim", "duplicate result", "succeeded despite unknown", "other owner", "checked against another file", "unfinished read with a remote ID", "advance already saved", "two reservations"} {
+	for _, name := range []string{"missing outcome", "missing code", "duplicate claim", "duplicate result", "succeeded despite unknown", "other owner", "checked against another file", "unfinished read with a remote ID", "advance already saved", "two reservations"} {
 		t.Run(name, func(t *testing.T) {
 			r := base
 			r.Claims, r.Results = slices.Clone(base.Claims), slices.Clone(base.Results)
 			journal := &r
 			switch name {
+			case "missing outcome", "missing code":
+				raw := r
+				raw.Results = slices.Clone(r.Results)
+				if name == "missing outcome" {
+					raw.Results[0].Outcome = ""
+				} else {
+					raw.Results[0].Code = ""
+				}
+				journal = &raw
 			case "duplicate claim":
 				r.Claims = append(r.Claims, r.Claims[0])
 			case "duplicate result":

@@ -27,7 +27,8 @@ func frontendProbeReceipt(id string, backup bool) replenish.Run {
 	r := replenish.Run{Schema: 1, OperationID: id, Target: a.Delivery.Target, Action: "auto-maintain", PolicyRevision: a.Delivery.PolicyRevision,
 		ConfigRevision: a.Delivery.ConfigRevision, At: start, FinishedAt: start.Add(time.Minute), AccountAttempts: []replenish.AccountAttempt{a},
 		Code: "automatic_attention", Planned: 1, Remaining: 1, StockShortfall: &replenish.StockShortfall{},
-		CleanupStage: &replenish.RunStage{Code: "automatic_disabled"}, ReplenishStage: &replenish.RunStage{Code: "inventory_empty", Planned: 1, Remaining: 1}}
+		PolicySnapshot: &replenish.RunPolicy{IntervalMinutes: 5},
+		CleanupStage:   &replenish.RunStage{Code: "automatic_disabled"}, ReplenishStage: &replenish.RunStage{Code: "inventory_empty", Planned: 1, Remaining: 1}}
 	if backup {
 		c := replenish.ClaimRef{ID: strings.Repeat("a", 64), OperationID: "other-credential", Generation: 1}
 		r.Claims = []replenish.ClaimRef{c}
@@ -72,7 +73,7 @@ function fallback(run, source){
  const remoteId=run.target==="cpa"?"synthetic.json":"21";
  if(source==="account"){
   const other=waitingEvidence(run,"backup").accountAttempts[0];
-  Object.assign(other,{status:"completed",executionDone:true,persistenceConfirmed:true,settled:true,authorizationSaved:true});
+  Object.assign(other,{status:"succeeded",executionDone:true,persistenceConfirmed:true,settled:true,authorizationSaved:true});
   Object.assign(other.delivery,{outcome:"saved",code:"remote_accepted",uploadedAt:historyFinished,remoteId});
   run.accountAttempts.push(other);
  }else{
@@ -217,7 +218,7 @@ for(const source of ["account","credential"]) {
 `)
 }
 
-func TestFrontendMonitorProbeAccountKeepsOtherErrorsAndLegacyReceipts(t *testing.T) {
+func TestFrontendMonitorProbeAccountRequiresIndividualSaveEvidence(t *testing.T) {
 	vm := frontendProbeComponentVM(t)
 	frontendPollingRun(t, vm, `
 for(const [target,state,code] of [["sub2api","verified","remote_verified"],["cpa","quota_pending","remote_accepted"]]){
@@ -225,7 +226,33 @@ for(const [target,state,code] of [["sub2api","verified","remote_verified"],["cpa
  delete compact.accountAttempts;delete compact.claims;
  compact.results=[{id:"old-credential",state,outcome:"saved",code}];
  const old=inspectProbe(compact);
- assert(old.combined.includes("巡检完成")&&old.facts.includes("确认保存1")&&old.uploads.includes("上传成功"),"legacy aggregate lost its independent save: "+target);
+ assert(old.combined.includes("待核实")&&!old.facts.includes("确认保存1")&&!old.uploads.includes("上传成功"),"unbound aggregate confirmed a save: "+target);
+}
+for (const change of [
+ r=>delete r.claims,
+ r=>{delete r.claims;delete r.results},
+ r=>delete r.results[0].outcome,
+ r=>{r.results[0].state="quota_pending";r.results[0].code="remote_accepted"},
+ r=>{r.results[0].state="verified";r.results[0].code="remote_verified";r.target="sub2api";r.results[0].remoteId="21"},
+ r=>{r.uploadReadback={...r.claims[0],code:"remote_binding_confirmed",remoteId:"unrelated",checkedAt:historyFinished}},
+ r=>{r.replenishStage.code="remote_binding_confirmed"},
+ r=>{r.advanceUploads=[{...r.results[0],operationId:"different-owner"}]},
+]){
+ const run=fallback(probeRun(),"credential");
+ delete run.accountAttempts;
+ change(run);
+ const info=inspectProbe(run);
+ assert(info.label.includes("待核实")&&info.parent.includes("待核实")&&!info.facts.includes("确认保存1"),"incomplete or mismatched confirmation: "+change);
+}
+for(const source of ["account","credential"]){
+ const run=fallback(probeRun(),source);
+ const a=run.accountAttempts[1],d=a?.delivery;
+ const row=source==="account" ? {source,accountId:d.accountId,jobId:a.jobId,id:d.sourceId,operationId:d.operationId,
+   remoteId:d.remoteId,state:"accepted",outcome:"saved",code:d.code} : {...run.results[0]};
+ run.advanceUploads=[row];
+ assert(inspectProbe(run).facts.includes("确认保存1"),"advance did not share the original delivery: "+source);
+ row.remoteId="unrelated";
+ assert(inspectProbe(run).label.includes("待核实"),"advance used a different destination: "+source);
 }
 for(const source of ["account","credential"]){
  const run=fallback(probeRun(),source);

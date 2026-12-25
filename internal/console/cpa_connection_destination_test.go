@@ -80,14 +80,14 @@ func TestCPAConnectionUnboundReferenceRequiresExplicitRepair(t *testing.T) {
 	}
 }
 
-func TestCPAConnectionLegacyDisconnectedMetadataRemainsRepairable(t *testing.T) {
+func TestCPAConnectionDisconnectedMetadataRemainsRepairable(t *testing.T) {
 	for _, tc := range []struct{ name, base string }{
 		{"cleared", ""},
 		{"memory_only_restart", "https://memory.synthetic.invalid"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, _ := newMonitorTestServer(t)
-			data, err := json.Marshal(map[string]any{"version": 1, "revision": 7, "baseUrl": tc.base})
+			data, err := json.Marshal(map[string]any{"version": 1, "revision": 7, "baseUrl": tc.base, "priority": 0, "weight": 1})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -97,11 +97,11 @@ func TestCPAConnectionLegacyDisconnectedMetadataRemainsRepairable(t *testing.T) 
 			s.initializeCPA()
 			current := s.publicCPASettings()
 			if current["revision"] != int64(7) || current["baseUrl"] != tc.base || current["hasApiKey"] != false || current["configured"] != false || current["error"] != "" {
-				t.Fatal("legacy metadata without a stored reference was rejected")
+				t.Fatal("connection metadata without a stored reference was rejected")
 			}
 			w := frontendRequest(s, http.MethodPost, "/api/cpa/settings", map[string]any{"baseUrl": "https://repaired.synthetic.invalid", "revision": 7, "adminApiKey": "fixture-repair"}, s.token)
 			if w.Code != http.StatusOK || s.publicCPASettings()["configured"] != true || s.cpa.Revision != 8 {
-				t.Fatal("explicit replacement of legacy settings did not settle", w.Code)
+				t.Fatal("explicit replacement of disconnected settings did not settle", w.Code)
 			}
 		})
 	}

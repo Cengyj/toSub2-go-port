@@ -12,7 +12,7 @@ import (
 	"tosub2-go-port/internal/protocol"
 )
 
-func TestCPASchedulingSettingsPersistAndPreserveLegacyDefaults(t *testing.T) {
+func TestCPASchedulingSettingsPersistAndRejectMissingFields(t *testing.T) {
 	s, _ := newMonitorTestServer(t)
 	if defaults := s.publicCPASettings(); defaults["priority"] != 0 || defaults["weight"] != 1 {
 		t.Fatal("default routing options changed", defaults)
@@ -28,13 +28,16 @@ func TestCPASchedulingSettingsPersistAndPreserveLegacyDefaults(t *testing.T) {
 	if err != nil || cfg.Priority != -8 || cfg.EffectiveWeight() != 0 {
 		t.Fatal("routing options not restored", err)
 	}
-	// A legacy client that doesn't send these fields must not reset them.
+	// A connection-only update must preserve the saved routing fields.
 	w = frontendRequest(s, http.MethodPost, "/api/cpa/settings", map[string]any{"baseUrl": "https://cpa.example.test", "revision": 2}, "test")
 	if w.Code != http.StatusOK || s.publicCPASettings()["weight"] != 0 || s.publicCPASettings()["priority"] != -8 {
-		t.Fatal("legacy save reset scheduling")
+		t.Fatal("connection edit reset scheduling")
 	}
 	before, _ := os.ReadFile(filepath.Join(s.cfg.OutputRoot, "cpa-settings.json"))
-	for _, values := range []map[string]any{{"weight": -1}, {"weight": 1_000_001}, {"weight": 1.5}, {"priority": int64(2147483648)}, {"priority": "1"}} {
+	for _, values := range []map[string]any{
+		{"weight": -1}, {"weight": 1_000_001}, {"weight": 1.5}, {"priority": int64(2147483648)}, {"priority": "1"},
+		{"weight": nil}, {"priority": nil}, {"adminApiKey": nil}, {"Weight": 1}, {"unknown": true},
+	} {
 		values["baseUrl"], values["revision"] = "https://cpa.example.test", 3
 		w = frontendRequest(s, http.MethodPost, "/api/cpa/settings", values, "test")
 		after, _ := os.ReadFile(filepath.Join(s.cfg.OutputRoot, "cpa-settings.json"))
@@ -42,20 +45,22 @@ func TestCPASchedulingSettingsPersistAndPreserveLegacyDefaults(t *testing.T) {
 			t.Fatal("invalid options persisted", w.Code)
 		}
 	}
-	// Metadata written by the initial CPA integration has neither option.
-	var legacy map[string]any
-	if json.Unmarshal(before, &legacy) != nil {
-		t.Fatal("invalid fixture")
-	}
-	delete(legacy, "priority")
-	delete(legacy, "weight")
-	data, _ := json.Marshal(legacy)
-	if err := os.WriteFile(filepath.Join(s.cfg.OutputRoot, "cpa-settings.json"), data, 0600); err != nil {
-		t.Fatal(err)
-	}
-	restored.initializeCPA()
-	if got := restored.publicCPASettings(); got["priority"] != 0 || got["weight"] != 1 {
-		t.Fatal("legacy disk settings changed defaults")
+	// The writer always saves both fields. An incomplete file must not
+	// authorize an upload with inferred routing settings.
+	for _, key := range []string{"priority", "weight"} {
+		var document map[string]any
+		if json.Unmarshal(before, &document) != nil {
+			t.Fatal("invalid fixture")
+		}
+		delete(document, key)
+		data, _ := json.Marshal(document)
+		if err := os.WriteFile(filepath.Join(s.cfg.OutputRoot, "cpa-settings.json"), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		restored.initializeCPA()
+		if got := restored.publicCPASettings(); got["configured"] != false || got["error"] == "" {
+			t.Fatal("incomplete disk settings were accepted", key)
+		}
 	}
 }
 
@@ -79,7 +84,7 @@ func TestCPAManualUploadFreezesSchedulingForWholeBatch(t *testing.T) {
 			if err != nil {
 				t.Error(err)
 			}
-			if _, err := s.commitCPASettings(r.Context(), cfg.BaseURL, "", 1, cpaSchedulingUpdate{Priority: &priority, Weight: &weight}); err != nil {
+			if _, err := s.commitCPASettings(r.Context(), cpaSettingsRequest{BaseURL: cfg.BaseURL, Revision: 1, Priority: &priority, Weight: &weight}); err != nil {
 				t.Error(err)
 			}
 		}
@@ -93,7 +98,7 @@ func TestCPAManualUploadFreezesSchedulingForWholeBatch(t *testing.T) {
 	for _, id := range []string{"scheduled-first", "scheduled-second"} {
 		cpaAccountFixture(t, s, m, id, protocol.DefaultCodexClientID)
 	}
-	w = frontendRequest(s, http.MethodPost, "/api/cpa/upload", map[string]any{"ids": []string{"scheduled-first", "scheduled-second"}}, "test")
+	w = postWithCPARevision(s, "/api/cpa/upload", map[string]any{"ids": []string{"scheduled-first", "scheduled-second"}}, "1")
 	if w.Code != http.StatusOK || calls.Load() != 2 {
 		t.Fatal("scheduled batch failed", w.Code, calls.Load(), w.Body.String())
 	}

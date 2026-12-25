@@ -115,8 +115,8 @@ func (s *Server) StartRecycleBin(ctx context.Context) {
 	}
 }
 
-// Only omission selects the legacy ID-only contract. In particular, null
-// must not silently discard the identity check on a destructive request.
+// Moving an active account requires its exact identity. Restoring and
+// purging use the separately issued recycle-bin record IDs.
 type trashAccountIdentities []jobs.TrashAccountIdentity
 
 func (accounts *trashAccountIdentities) UnmarshalJSON(data []byte) error {
@@ -142,7 +142,7 @@ func (accounts *trashAccountIdentities) UnmarshalJSON(data []byte) error {
 type trashActionRequest struct {
 	IDs              []string               `json:"ids"`
 	Accounts         trashAccountIdentities `json:"accounts"`
-	ConfirmPermanent bool                   `json:"confirmPermanent"`
+	ConfirmPermanent json.RawMessage        `json:"confirmPermanent"`
 }
 
 func (req *trashActionRequest) UnmarshalJSON(data []byte) error {
@@ -214,16 +214,22 @@ func (s *Server) accountTrashAPI(w http.ResponseWriter, r *http.Request) {
 		if !decodeJSON(w, r, &req) {
 			return
 		}
+		if hasRunningAccountHeaders(r) || len(r.Header.Values("X-Account-Version")) > 0 ||
+			len(r.Header.Values("X-Account-Cancellation-Version")) > 0 ||
+			(path != "/purge" && req.ConfirmPermanent != nil) {
+			writeError(w, http.StatusBadRequest, "账号确认与回收站操作不一致")
+			return
+		}
 		if len(req.IDs) == 0 || len(req.IDs) > 1000 {
 			writeError(w, 400, "请选择 1–1000 个账号")
 			return
 		}
-		if req.Accounts != nil {
-			if path != "/move" {
-				writeError(w, 400, "恢复或彻底删除须使用回收记录编号")
-				return
-			}
+		if path == "/move" {
 			s.moveAccountsToTrashChecked(w, r, req.IDs, req.Accounts)
+			return
+		}
+		if req.Accounts != nil {
+			writeError(w, 400, "恢复或彻底删除须使用回收记录编号")
 			return
 		}
 		seen := map[string]bool{}
@@ -238,11 +244,7 @@ func (s *Server) accountTrashAPI(w http.ResponseWriter, r *http.Request) {
 				ids = append(ids, id)
 			}
 		}
-		if path == "/move" {
-			s.moveAccountsToTrash(w, r, ids)
-			return
-		}
-		if path == "/purge" && !req.ConfirmPermanent {
+		if path == "/purge" && string(req.ConfirmPermanent) != "true" {
 			writeError(w, 400, "彻底删除必须明确确认，无法撤销")
 			return
 		}
@@ -292,28 +294,15 @@ func (s *Server) accountTrashAPI(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) moveAccountsToTrash(w http.ResponseWriter, r *http.Request, ids []string) {
-	s.moveAccountsToTrashChecked(w, r, ids, nil)
-}
-
 func (s *Server) moveAccountsToTrashChecked(w http.ResponseWriter, r *http.Request, ids []string, accounts trashAccountIdentities) {
-	if s.recycleBin == nil {
-		writeError(w, 503, "回收站存储不可用，未删除任何账号")
+	if len(accounts) == 0 || len(accounts) != len(ids) {
+		writeError(w, http.StatusBadRequest, jobs.ErrTrashAccountScope.Error())
 		return
 	}
 	var move jobs.TrashMoveResult
 	var affected []string
 	var err error
 	if !s.runTrashAction(w, r, func(ctx context.Context) {
-		if accounts == nil {
-			// Keep the historical missing-ID response for ID-only clients.
-			for _, id := range ids {
-				if _, ok := s.jobs.Get(id); !ok {
-					err = jobs.ErrTrashNotFound
-					return
-				}
-			}
-		}
 		move, err = s.jobs.TrashAccountsChecked(ctx, ids, accounts)
 		// Only the manager knows which histories passed the pause hook. Release
 		// their SMS gates after the attempt, including post-pause failures.
@@ -329,10 +318,6 @@ func (s *Server) moveAccountsToTrashChecked(w http.ResponseWriter, r *http.Reque
 			}
 		}
 	}) {
-		return
-	}
-	if err == jobs.ErrTrashNotFound {
-		writeError(w, 404, "账号状态已变化，请刷新后核对")
 		return
 	}
 	s.writeTrashOutcome(w, "moved", move.Moved, affected, err)
@@ -364,10 +349,6 @@ func (s *Server) writeTrashOutcome(w http.ResponseWriter, key string, count int,
 	}
 	sort.Strings(ids)
 	out := map[string]any{key: count, "affectedIds": ids, "outcome": "completed"}
-	// Keep the old delete-batch receipt usable by already-open console pages.
-	if key == "moved" {
-		out["deleted"] = count
-	}
 	if err == nil {
 		writeJSON(w, 200, out)
 		return
@@ -426,15 +407,17 @@ func (s *Server) writeTrashOutcome(w http.ResponseWriter, key string, count int,
 func (s *Server) sendRetainedLogs(w http.ResponseWriter, r *http.Request, j *jobs.Job, archiveID, before string) {
 	w.Header().Set("Cache-Control", "no-store")
 	const changed = "日志所属账号或回收记录已变化，请刷新列表后重新打开"
+	versions := r.Header.Values("X-Account-Record-Version")
+	if len(r.Header.Values("X-Account-Version")) != 0 || len(r.Header.Values("X-Account-Operation-At")) != 0 ||
+		len(r.Header.Values("X-Account-Cancellation-Version")) != 0 || len(r.Header.Values("X-Account-Prompt-Version")) != 0 ||
+		len(r.Header.Values("X-Account-Restart-Version")) != 0 ||
+		archiveID != "" && len(versions) != 0 || archiveID == "" && (len(versions) != 1 || !validAccountRevision(versions[0])) {
+		writeError(w, http.StatusBadRequest, "日志所属账号版本无效")
+		return
+	}
 	recordVersion := ""
 	if archiveID == "" {
 		recordVersion = j.AccountRecordVersion()
-	}
-	if versions := r.Header.Values("X-Account-Record-Version"); len(versions) != 0 {
-		if archiveID != "" || len(versions) != 1 || !validAccountRevision(versions[0]) {
-			writeError(w, http.StatusBadRequest, "日志所属账号版本无效")
-			return
-		}
 		if versions[0] != recordVersion {
 			writeError(w, http.StatusConflict, changed)
 			return

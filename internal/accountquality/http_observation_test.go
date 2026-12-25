@@ -188,19 +188,22 @@ func TestHTTPObservationAuthorizationIsIndependentFromNewAdmission(t *testing.T)
 	}
 }
 
-func TestLegacyHTTPObservationBackfillIsBoundedAndReadOnly(t *testing.T) {
+func TestStoredHTTPObservationRequiresExplicitBoundResponse(t *testing.T) {
 	for _, tc := range []struct {
 		name, status, code, revision string
 		httpStatus                   int
 		finish                       string
+		observation                  bool
 		wantStatus                   string
 	}{
-		{name: "success", status: "success", wantStatus: "success"},
-		{name: "unauthorized", status: "failed", code: "unauthorized", httpStatus: 401, wantStatus: "failed"},
-		{name: "real unknown code", status: "failed", code: "synthetic-private", httpStatus: 503, wantStatus: "failed"},
-		{name: "legacy unauthorized", status: "failed", code: "unauthorized", wantStatus: "failed"},
-		{name: "legacy forbidden", status: "failed", code: "forbidden", wantStatus: "failed"},
-		{name: "legacy rate limit", status: "failed", code: "rate_limited", wantStatus: "failed"},
+		{name: "success attempt only", status: "success"},
+		{name: "failed attempt only", status: "failed", code: "unauthorized", httpStatus: 401},
+		{name: "explicit success", status: "success", httpStatus: 200, observation: true, revision: "r1", wantStatus: "success"},
+		{name: "explicit failure", status: "failed", code: "synthetic-private", httpStatus: 503, observation: true, revision: "r1", wantStatus: "failed"},
+		{name: "missing revision", status: "failed", code: "unauthorized", httpStatus: 401, observation: true},
+		{name: "missing unauthorized status", status: "failed", code: "unauthorized", observation: true, revision: "r1"},
+		{name: "missing forbidden status", status: "failed", code: "forbidden", observation: true, revision: "r1"},
+		{name: "missing rate limit status", status: "failed", code: "rate_limited", observation: true, revision: "r1"},
 		{name: "unknown", status: "failed", code: "network_error"},
 		{name: "invalid HTTP 200", status: "failed", code: "invalid_response", httpStatus: 200},
 		{name: "incomplete HTTP 200", status: "failed", code: "incomplete", httpStatus: 200},
@@ -210,7 +213,7 @@ func TestLegacyHTTPObservationBackfillIsBoundedAndReadOnly(t *testing.T) {
 		{name: "missing finish", status: "success", finish: "missing"},
 		{name: "zero finish", status: "success", finish: "zero"},
 		{name: "future finish", status: "success", finish: "future"},
-		{name: "changed authorization", status: "success", revision: "old"},
+		{name: "changed authorization", status: "success", revision: "old", httpStatus: 200, observation: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f, root := newFixture(t)
@@ -228,11 +231,11 @@ func TestLegacyHTTPObservationBackfillIsBoundedAndReadOnly(t *testing.T) {
 				future := time.Now().Add(time.Hour)
 				attempt.FinishedAt = &future
 			}
-			revision := tc.revision
-			if revision == "" {
-				revision = "r1"
+			row := storedRow{SchemaVersion: 1, AccountRevision: "r1", Snapshot: Snapshot{ID: "a", LastAttempt: attempt}}
+			if tc.observation {
+				row.HTTPObservationRevision = tc.revision
+				row.HTTPObservation = &HTTPObservation{Source: "candy", Status: tc.status, HTTPStatus: tc.httpStatus, ErrorCode: tc.code, FinishedAt: finished, Message: "synthetic-private"}
 			}
-			row := storedRow{SchemaVersion: 1, AccountRevision: revision, Snapshot: Snapshot{ID: "a", LastAttempt: attempt}}
 			if err := s.disk.WriteJSON(t.Context(), snapshotFile("a"), row); err != nil {
 				t.Fatal(err)
 			}
@@ -245,17 +248,14 @@ func TestLegacyHTTPObservationBackfillIsBoundedAndReadOnly(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			defer restored.Close(context.Background())
 			got := projectedHTTP(t, restored)
 			if tc.wantStatus == "" {
 				if got != nil {
 					t.Fatalf("non-evidence was backfilled: %+v", got)
 				}
 			} else {
-				status := tc.httpStatus
-				if tc.wantStatus == "success" {
-					status = 200
-				}
-				if got == nil || got.Status != tc.wantStatus || got.HTTPStatus != status || got.Source != "candy" || !got.FinishedAt.Equal(finished) || got.Model != "" || strings.Contains(got.Message, "synthetic-private") || strings.Contains(got.ErrorCode, "synthetic-private") {
+				if got == nil || got.Status != tc.wantStatus || got.HTTPStatus != tc.httpStatus || got.Source != "candy" || !got.FinishedAt.Equal(finished) || got.Model != "" || strings.Contains(got.Message, "synthetic-private") || strings.Contains(got.ErrorCode, "synthetic-private") {
 					t.Fatalf("terminal evidence was lost, invented, or unsafe: %+v", got)
 				}
 			}

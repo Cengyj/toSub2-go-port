@@ -22,16 +22,6 @@
   align-items: baseline; gap: 6px 18px;
   padding: 8px 0 10px; border-block: 1px solid var(--policy-rule);
 }
-.inventory-observation-header[data-inline-readings=true] {
-  flex-wrap: wrap; column-gap: clamp(10px, 1.2cqi, 20px); row-gap: 5px;
-  border-bottom: 1px solid var(--policy-rule);
-}
-.inventory-observation-header[data-inline-readings=true] .observation-heading { flex: none; }
-.inventory-observation-header .observation-readings {
-  display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px clamp(12px, 1.8cqi, 26px);
-  padding: 0; border: 0; min-width: 0;
-}
-.inventory-observation-header .observation-context { margin-inline-start: auto; }
 .observation-readings dl { margin: 0; min-width: 0; }
 .observation-record-count, .observation-condition, .observation-health {
   display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px;
@@ -47,7 +37,7 @@
 }
 .observation-condition[data-low=true] .observation-condition-value { color: var(--amber); }
 .observation-readings dd[data-measured=false] { color: var(--text-secondary); font-size: 13px; }
-.observation-readings small, .observation-count-target, .observation-condition-target, .observation-count-note {
+.observation-readings small, .observation-condition-target, .observation-count-note {
   color: var(--policy-muted); font-size: 12px; line-height: 1.6; font-weight: 400;
 }
 .observation-readings small { margin-inline-start: 2px; }
@@ -112,37 +102,6 @@
   .observation-readings { grid-template-columns: minmax(0,1fr); }
   .observation-conditions { gap: 4px; }
   .observation-record-count, .observation-condition { gap: 2px 7px; }
-}
-@container observation (max-width: 1100px) {
-  .policy-workspace .inventory-observation-header[data-inline-readings=true] > button {
-    width: 32px; padding: 5px; font-size: 0; gap: 0;
-  }
-}
-@container observation (max-width: 840px) {
-  .inventory-observation-header[data-inline-readings=true] {
-    display: grid; grid-template-columns: max-content minmax(0,1fr) auto auto;
-    grid-template-areas: "heading count result refresh" "quota quota health health" "context context context context";
-    align-items: center;
-  }
-  .inventory-observation-header[data-inline-readings=true] .observation-heading { display: block; grid-area: heading; }
-  .inventory-observation-header .observation-readings { display: contents; }
-  .inventory-observation-header .observation-overview { grid-area: count; }
-  .inventory-observation-header .observation-conditions { grid-area: quota; }
-  .inventory-observation-header .observation-health { grid-area: health; justify-content: flex-end; }
-  .inventory-observation-header[data-inline-readings=true] .observation-context { grid-area: context; margin: 0; }
-  .inventory-observation-header[data-inline-readings=true] .observation-result { grid-area: result; }
-  .inventory-observation-header[data-inline-readings=true] > button { grid-area: refresh; }
-}
-@container observation (max-width: 570px) {
-  .inventory-observation-header[data-inline-readings=true] {
-    grid-template-columns: auto minmax(0,1fr) auto;
-    grid-template-areas: "heading count refresh" "quota quota health" "context context result";
-    column-gap: 7px;
-  }
-  .inventory-observation-header[data-inline-readings=true][data-stale=true] {
-    grid-template-columns: max-content minmax(0, 1fr) 54px 32px;
-    grid-template-areas: "heading count count refresh" "quota quota health health" "context context context context";
-  }
 }
 .observation-advance { min-width: 0; padding: 12px 0; border-top: 1px solid var(--border-primary); }
 .observation-advance h3 { margin: 0 0 8px; color: var(--text-primary); font-size: 13px; font-weight: 500; }

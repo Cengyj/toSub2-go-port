@@ -8,8 +8,7 @@ import { credentialResponseIsCurrent, inventorySubject, isCredentialSubject, sam
 // workflows that require the last verified authorization or subscription.
 export function subscriptionDisplayPlan(job, state = {}) {
   const checkedAt = describeSubscriptionObservation(job).observedAt;
-  const sameRequest = !state.requestJob || subscriptionJobMatches(job, state.requestJob)
-    && ["createdAt", "attempt", "lastOperationAt"].every(key => (job?.[key] ?? "") === (state.requestJob[key] ?? ""));
+  const sameRequest = !state.requestJob || subscriptionJobMatches(job, state.requestJob);
   const newerPlan = checkedAt && state.requestJob && compareRequestTime(checkedAt, state.checkedAt) > 0;
   if (sameRequest && !newerPlan && state.failed !== false && (state.failed || state.error)) return "unknown";
   const observations = (Array.isArray(job?.accountRequestObservations) ? job.accountRequestObservations : [])
@@ -30,13 +29,19 @@ export function describeSubscriptionObservation(job) {
     text: observedAt ? `上次查询：${formatInsightDate(observedAt)}${job.subscriptionPlanStale === true ? " · 历史结果" : ""}` : "授权快照 · 尚未查询当前套餐" };
 }
 
+// Account operation timestamps include the explicit Go zero time.
+const accountTime = value => value === "0001-01-01T00:00:00Z" || !!parseNonzeroRFC3339(value);
+
 export function subscriptionJobMatches(job, expected) {
-  const sameEmail = typeof job?.email === "string" && job.email.trim().toLowerCase() === String(expected.email || "").trim().toLowerCase();
-  return Boolean(job && job.id === expected.id && sameEmail && job.authorizationMethod === expected.authorizationMethod
-    && job.accountVersion === expected.accountVersion
-    && (!isCredentialSubject(expected) || isCredentialSubject(job) && job.generation === expected.generation
-      && job.workspace === expected.workspace && job.userId === expected.userId
-      && typeof expected.authorizationRevision === "string" && Boolean(expected.authorizationRevision) && job.authorizationRevision === expected.authorizationRevision));
+  if (!job || !expected || typeof job.email !== "string" || typeof expected.email !== "string") return false;
+  if (isCredentialSubject(expected)) return isCredentialSubject(job) && job.id === expected.id
+    && job.email.trim().toLowerCase() === expected.email.trim().toLowerCase() && job.authorizationMethod === expected.authorizationMethod
+    && job.generation === expected.generation && job.workspace === expected.workspace && job.userId === expected.userId
+    && typeof expected.authorizationRevision === "string" && Boolean(expected.authorizationRevision) && job.authorizationRevision === expected.authorizationRevision;
+  return !isCredentialSubject(job) && typeof job.id === "string" && !!job.id && !!job.email.trim()
+    && typeof job.authorizationMethod === "string" && !!job.authorizationMethod
+    && Number.isSafeInteger(job.attempt) && job.attempt >= 0 && accountTime(job.createdAt) && accountTime(job.lastOperationAt)
+    && sameAccountOperation(job, expected);
 }
 
 export function subscriptionResponseIsCurrent(job, submitted, latest) {
@@ -44,17 +49,12 @@ export function subscriptionResponseIsCurrent(job, submitted, latest) {
   if (isCredentialSubject(submitted)) return isCredentialSubject(job) && job.generation === submitted.generation
     && job.authorizationRevision === submitted.authorizationRevision
     && Number.isSafeInteger(job.revision) && job.revision > submitted.revision && job.revision >= latest.revision;
-  if (!sameAccountOperation(job, latest) || !sameAccountOperation(submitted, latest)) return false;
-  const latestAt = Date.parse(latest.updatedAt), responseAt = Date.parse(job.updatedAt);
-  if (Number.isFinite(latestAt)) return Number.isFinite(responseAt) && compareRequestTime(job.updatedAt, latest.updatedAt) >= 0;
-  // Older servers may omit version times. Never overwrite a changed row when
-  // there is no reliable ordering evidence. A local GET can reconcile it.
-  return latest === submitted || JSON.stringify(latest) === JSON.stringify(submitted);
+  return sameAccountOperation(submitted, latest) && accountTime(latest.updatedAt) && accountTime(job.updatedAt)
+    && compareRequestTime(job.updatedAt, latest.updatedAt) >= 0;
 }
 
 export function subscriptionWarnings(values) {
   return values.flatMap(value => {
-    if (typeof value === "string") return value.trim() ? [value.trim()] : [];
     if (typeof value?.message === "string" && value.message.trim()) return [value.message.trim()];
     if (typeof value?.code === "string" && value.code.trim()) return ["部分订阅信息未更新：" + value.code.trim()];
     return [];

@@ -39,21 +39,15 @@ func (p *failSub2Readback) OpenContext(ctx context.Context, identity string, sea
 }
 
 func TestSub2SettingsPrivateReadReportsPendingPublication(t *testing.T) {
-	s, _ := newMonitorTestServer(t)
-	protector, err := credentials.NewMemoryStateProtector()
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := &failSub2Readback{StateProtector: protector}
-	root := t.TempDir()
+	s, manager := newMonitorTestServer(t)
+	job := savedManualUploadFixture(t, s, manager, "synthetic")
+	root := s.cfg.OutputRoot
+	p := &failSub2Readback{StateProtector: plaintextConsoleVault(t, root)}
 	s.integrationSettings = settings.New(root, p)
 	const endpoint = "/api/integration-settings/sub2api"
 	file := filepath.Join(root, "console-settings", "sub2api.json")
 	config := map[string]any{"baseUrl": "https://local.synthetic.invalid", "adminApiKey": fixtureScopedKey, "groupIds": []int{7}, "priority": "0"}
-	saveSub2UploadSettings(t, s.integrationSettings, 0, config)
-	if w := frontendRequest(s, http.MethodPost, "/api/sub2api/monitor", map[string]any{"protectedRevision": 1}, s.token); w.Code != 200 {
-		t.Fatal("seed runtime", w.Code)
-	}
+	configureManualSub2Upload(t, s, config)
 	read := func(revision int, applied, pending, repair bool) {
 		t.Helper()
 		w := frontendRequest(s, http.MethodGet, endpoint, nil, s.token)
@@ -88,7 +82,7 @@ func TestSub2SettingsPrivateReadReportsPendingPublication(t *testing.T) {
 	if _, release, err := s.integrationSettings.HoldRevision(t.Context(), settings.Sub2API, 2); !errors.Is(err, settings.ErrUncertain) || release != nil {
 		t.Fatal("a GET authorized the pending revision", err)
 	}
-	denied := postWithUploadRevision(s, "/api/sub2api/upload", map[string]any{"config": config, "ids": []string{"synthetic"}}, sub2TestHeader, "2")
+	denied := postWithUploadRevision(s, "/api/sub2api/upload", map[string]any{"config": config, "ids": []string{job.ID}}, sub2TestHeader, "2")
 	var refusal struct {
 		Code, Outcome string
 		Uncertain     *bool

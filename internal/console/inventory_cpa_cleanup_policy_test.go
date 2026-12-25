@@ -91,17 +91,12 @@ func testCPAOptInCleanup(t *testing.T, cleanupAction string) {
 	stock := importManualSub2Credential(t, s, "cpa-cleanup")
 	const api = "/api/inventory/targets/cpa/"
 	connection := s.inventoryConnection("cpa").Revision
-	policy := replenish.DefaultPolicy()
+	policy := replenish.DefaultPolicyForTarget("cpa")
 	policy.ConfigRevision = connection
 	policy.CleanupEnabled = true // Existing cleanup operator, replenishment disabled.
-	save := func(body any) {
+	save := func() {
 		t.Helper()
-		reply := frontendRequest(s, http.MethodPut, api+"policy", body, "test")
-		var saved replenish.Policy
-		if reply.Code != 200 || json.Unmarshal(reply.Body.Bytes(), &saved) != nil {
-			t.Fatalf("policy save returned %d", reply.Code)
-		}
-		policy = saved
+		policy = saveInventoryPolicyV3(t, s, "cpa", cleanupAction == "auto-maintain", policy)
 	}
 	action := func(action, id string, selections []inventory.Selection) replenish.Run {
 		t.Helper()
@@ -123,21 +118,28 @@ func testCPAOptInCleanup(t *testing.T, cleanupAction string) {
 	if got := action("manual-upload", "owned-cpa-upload", []inventory.Selection{{ID: stock.ID, Revision: stock.Revision}}); got.Accepted != 1 {
 		t.Fatal("CPA did not confirm the original upload", got.Code)
 	}
-	save(policy)
+	save()
 	if got := action("cleanup", "original-terminal-policy", nil); policy.CPACleanupMode != replenish.CPACleanupTerminal || got.CleanupDispatched != 0 {
 		t.Fatal("existing policy unexpectedly deleted a recoverable grant", got.Code)
 	}
 	policy.CPACleanupMode = replenish.CPACleanupUpstream
-	save(policy)
-	// A browser loaded before the upgrade can still edit the round limit.
-	b, _ := json.Marshal(policy)
-	var oldClient map[string]json.RawMessage
-	_ = json.Unmarshal(b, &oldClient)
-	delete(oldClient, "cpaCleanupMode")
-	oldClient["cleanupLimit"] = json.RawMessage("1")
-	save(oldClient)
+	save()
+	// Missing cleanup mode must reject the entire edit. An explicit change
+	// to the limit must preserve the opted-in upstream status check.
+	body := pipelinePoolPolicyBody(t, s, "cpa", cleanupAction == "auto-maintain")
+	incomplete := policy
+	incomplete.CPACleanupMode, incomplete.CleanupLimit = "", 1
+	body["inventoryPolicy"] = incomplete
+	if reply := frontendRequest(s, http.MethodPost, "/api/pool-monitor", body, s.token); reply.Code != http.StatusBadRequest {
+		t.Fatal("incomplete cleanup settings accepted", reply.Code)
+	}
+	if current, err := s.replenish.ExportPolicy("cpa"); err != nil || current != policy {
+		t.Fatal("incomplete settings changed the active CPA policy", err)
+	}
+	policy.CleanupLimit = 1
+	save()
 	if policy.CPACleanupMode != replenish.CPACleanupUpstream || policy.CleanupLimit != 1 {
-		t.Fatal("old client erased new policy")
+		t.Fatal("editing the cleanup limit lost the opted-in policy")
 	}
 	for _, method := range []string{"cleanup-preview", "cleanup"} {
 		got := action(method, "ordinary-rate-limit-"+method, nil)

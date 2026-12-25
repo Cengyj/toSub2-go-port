@@ -1,30 +1,11 @@
 import { UPLOAD_TARGET_PREFERENCE_KEY } from "./uploadTarget.js";
-import { MONITOR_TARGET_PREFERENCE_KEY } from "./monitorTarget.js";
 
 export const POLL_INTERVAL_MS = 900;
-export const LUBAN_API_KEY_STORAGE_KEY = "chatgpt-onboarding.luban-api-key";
-export const LUBAN_SERVICE_ID_STORAGE_KEY = "chatgpt-onboarding.luban-service-id";
-export const SMS_PROVIDER_SETTINGS_KEY = "chatgpt-onboarding.sms-provider-settings-v1";
-export const MAIL_REQUEST_SETTINGS_KEY = "chatgpt-onboarding.mail-request-settings-v1";
-export const SUB2API_UPLOAD_SETTINGS_KEY = "chatgpt-onboarding.sub2api-upload-settings-v1";
 export const DEFAULT_OPENAI_REQUEST_TIMEZONE = "America/Los_Angeles";
-export const ACCOUNT_PROXY_STORAGE_KEY = "chatgpt-onboarding.account-proxy-v1";
 export const TOTP_WORKFLOW_PREFERENCES_KEY = "tosub2.totp-workflow-preferences-v1";
 export const THEME_STORAGE_KEY = "tosub2.console.theme";
-export const INVENTORY_TARGET_PREFERENCE_KEY = "tosub2.inventory-target-v1";
-export const BROWSER_SECRET_SETTINGS_KEYS = [
-  LUBAN_API_KEY_STORAGE_KEY,
-  LUBAN_SERVICE_ID_STORAGE_KEY,
-  SMS_PROVIDER_SETTINGS_KEY,
-  MAIL_REQUEST_SETTINGS_KEY,
-  SUB2API_UPLOAD_SETTINGS_KEY,
-  ACCOUNT_PROXY_STORAGE_KEY,
-];
 export const BROWSER_SETTINGS_KEYS = [
-  ...BROWSER_SECRET_SETTINGS_KEYS,
   UPLOAD_TARGET_PREFERENCE_KEY,
-  MONITOR_TARGET_PREFERENCE_KEY,
-  INVENTORY_TARGET_PREFERENCE_KEY,
   TOTP_WORKFLOW_PREFERENCES_KEY,
   THEME_STORAGE_KEY,
   "tosub2.relogin-workflow-preferences-v1",
@@ -237,63 +218,18 @@ export function readLocalSetting(key) {
   }
 }
 
-export function readLocalTextSetting(key) {
-  let value = readLocalSetting(key).trim();
-  for (let attempt = 0; attempt < 4 && value; attempt += 1) {
-    if (!(value.startsWith('"') && value.endsWith('"'))) return value;
-    try {
-      const decoded = JSON.parse(value);
-      if (typeof decoded !== "string") return value;
-      value = decoded.trim();
-    } catch {
-      return value;
-    }
-  }
-  return value;
-}
-
-export function readSmsProviderSettings() {
-  try {
-    const stored = JSON.parse(window.localStorage.getItem(SMS_PROVIDER_SETTINGS_KEY) || "null");
-    if (stored && typeof stored === "object" && stored.configs && typeof stored.configs === "object") {
-      return stored;
-    }
-  } catch {}
-  return {
-    selectedProviderId: "luban",
-    configs: {
-      luban: {
-        apiKey: readLocalSetting(LUBAN_API_KEY_STORAGE_KEY),
-        serviceId: readLocalSetting(LUBAN_SERVICE_ID_STORAGE_KEY),
-      },
-    },
-  };
-}
-
 export function normalizeMailRequestSettings(value) {
   const stored = value && typeof value === "object" && !Array.isArray(value) ? value : {};
-  let headersText = typeof stored.headersText === "string" ? stored.headersText : "";
-  if (!headersText && stored.headers && typeof stored.headers === "object" && !Array.isArray(stored.headers)) {
-    headersText = JSON.stringify(stored.headers, null, 2);
-  }
+  const headersText = typeof stored.headersText === "string" ? stored.headersText : "";
   return {
-    ...stored,
     method: String(stored.method || "GET").toUpperCase() === "POST" ? "POST" : "GET",
     url: typeof stored.url === "string" ? stored.url.trim() : "",
     headersText: headersText.trim() || "{}",
+    ...(typeof stored.body === "string" ? { body: stored.body } : {}),
   };
 }
 
-export function readMailRequestSettings(value) {
-  try {
-    const stored = value || JSON.parse(window.localStorage.getItem(MAIL_REQUEST_SETTINGS_KEY) || "null");
-    return normalizeMailRequestSettings(stored);
-  } catch {
-    return normalizeMailRequestSettings({});
-  }
-}
-
-export function buildMailRequestConfig(settings) {
+export function validateMailRequestSettings(settings) {
   const normalized = normalizeMailRequestSettings(settings);
   let headers;
   try {
@@ -304,6 +240,9 @@ export function buildMailRequestConfig(settings) {
   if (!headers || typeof headers !== "object" || Array.isArray(headers)) {
     throw new Error("请求头必须是 JSON 对象，例如 {\"Authorization\":\"Bearer ...\"}");
   }
+  if (!Object.values(headers).every((value) => typeof value === "string")) {
+    throw new Error("请求头的值必须是字符串");
+  }
   if (normalized.method === "POST") {
     try {
       const parsedUrl = new URL(normalized.url);
@@ -312,18 +251,13 @@ export function buildMailRequestConfig(settings) {
       throw new Error("POST 模式必须填写有效的 HTTP 或 HTTPS 请求 URL");
     }
   }
-  return {
-    method: normalized.method,
-    url: normalized.method === "POST" ? normalized.url : "",
-    headers,
-  };
+  return { method: normalized.method, headerCount: Object.keys(headers).length };
 }
 
 export function formatMailRequestSummary(settings) {
   try {
-    const config = buildMailRequestConfig(settings);
-    const headerCount = Object.keys(config.headers).length;
-    return `${config.method === "POST" ? "已配置统一 URL · " : ""}${headerCount} 个请求头`;
+    const { method, headerCount } = validateMailRequestSettings(settings);
+    return `${method === "POST" ? "已配置统一 URL · " : ""}${headerCount} 个请求头`;
   } catch {
     return "配置需要检查";
   }
@@ -385,15 +319,10 @@ export function hasSub2ApiConnection(settings) {
   return Boolean(settings?.baseUrl?.trim() && isScopedSub2ApiKey(settings.adminApiKey));
 }
 
-export function normalizeSub2ApiSettings(value) {
+export function sub2ApiConnectionSettings(value) {
   const stored = value && typeof value === "object" && !Array.isArray(value) ? value : {};
-  const rawGroupIds = Array.isArray(stored.groupIds)
-    ? stored.groupIds
-    : String(stored.groupId || "").trim()
-      ? [stored.groupId]
-      : [];
+  const rawGroupIds = Array.isArray(stored.groupIds) ? stored.groupIds : [];
   return {
-    ...stored,
     baseUrl: String(stored.baseUrl || ""),
     adminApiKey: String(stored.adminApiKey || ""),
     groupIds: [...new Set(rawGroupIds.map((id) => String(id).trim()).filter(Boolean))],
@@ -406,17 +335,18 @@ export function normalizeSub2ApiSettings(value) {
     codexFingerprintMode: ["off", "device", "session", "full"].includes(stored.codexFingerprintMode)
       ? stored.codexFingerprintMode
       : "session",
-    monitorEnabled: stored.monitorEnabled === true,
-    excludedPlanTypes: normalizeExcludedPlanTypes(stored.excludedPlanTypes),
   };
 }
 
-export function readSub2ApiSettings(value) {
-  try {
-    const stored = value || JSON.parse(window.localStorage.getItem(SUB2API_UPLOAD_SETTINGS_KEY) || "null");
-    if (stored && typeof stored === "object") return normalizeSub2ApiSettings(stored);
-  } catch {}
-  return normalizeSub2ApiSettings({});
+export function normalizeSub2ApiSettings(value) {
+  // Preserve unrelated service extensions only in the private editor.
+  const { apiKey, groupId, ...stored } = value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  return {
+    ...stored,
+    ...sub2ApiConnectionSettings(stored),
+    monitorEnabled: stored.monitorEnabled === true,
+    excludedPlanTypes: normalizeExcludedPlanTypes(stored.excludedPlanTypes),
+  };
 }
 
 export function normalizeTotpWorkflowPreferences(value) {
@@ -533,15 +463,6 @@ export function formatSmsCountryName(option) {
 export function formatSmsPriceOption(option) {
   const name = formatSmsCountryName(option);
   return `${name} | 价格 ${option.price} | 库存 ${option.count}`;
-}
-
-export function writeLocalJson(key, value) {
-  try {
-    window.localStorage.setItem(key, JSON.stringify(value));
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 export function writeLocalTextSetting(key, value) {

@@ -157,8 +157,6 @@ func refusalStatusMatches(code string, status int) bool {
 		return status == http.StatusForbidden
 	case "management_locked":
 		return status == http.StatusLocked
-	case "management_denied":
-		return status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusLocked
 	case "upload_bad_request":
 		return status == http.StatusBadRequest
 	case "upload_unprocessable":
@@ -279,7 +277,7 @@ func (s *Service) recoverRunResponse(ctx context.Context, item inventory.Item) (
 }
 
 func (row *UploadResult) unanswered() bool {
-	if row.RemoteID != "" || row.Outcome != "" && row.Outcome != "unknown" {
+	if row.RemoteID != "" || row.Outcome != "unknown" {
 		return false
 	}
 	switch row.State {
@@ -288,7 +286,7 @@ func (row *UploadResult) unanswered() bool {
 		return false
 	}
 	switch row.Code {
-	case "", "upload_result_unknown", "interrupted_check_receipts", "local_commit_pending":
+	case "upload_result_unknown", "interrupted_check_receipts", "local_commit_pending":
 		return true
 	}
 	return false
@@ -303,7 +301,6 @@ func (s *Service) checkReadbackOwner(ctx context.Context, r *Run, claim ClaimRef
 		Version(owner.ConfigRevision) != intent.ConfigVersion || intent.Target != owner.Target || intent.OperationID != claim.OperationID {
 		return ErrStorage
 	}
-	s.alignLegacyAdvance(ctx, &owner, claim, intent)
 	reply, err := owner.claimResponse(claim)
 	if err != nil || reply != nil && !reply.unanswered() {
 		return ErrStorage

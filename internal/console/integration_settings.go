@@ -35,19 +35,23 @@ func (s *Server) integrationSettingsAPI(w http.ResponseWriter, r *http.Request) 
 	case !confirm && r.Method == http.MethodGet:
 		snapshot, err := s.integrationSettings.Load(r.Context(), scope)
 		status, receipt = s.integrationSettingsReceipt(scope, snapshot, false, err)
-	case !confirm && r.Method == http.MethodPut, confirm && r.Method == http.MethodPost:
+	case !confirm && r.Method == http.MethodPut:
 		var req struct {
-			Revision *int64          `json:"revision"`
+			Revision int64           `json:"revision"`
 			Config   json.RawMessage `json:"config"`
 		}
-		if !decodeJSON(w, r, &req) {
+		if !decodeSettingsReplacement(w, r, &req) {
 			return
 		}
-		if req.Revision == nil {
-			writeIntegrationSettingsError(w, settings.ErrInvalid)
+		status, receipt = s.updateIntegrationSettings(r.Context(), scope, req.Revision, req.Config, false)
+	case confirm && r.Method == http.MethodPost:
+		var req struct {
+			Revision protectedRevision `json:"revision"`
+		}
+		if !decodeSettingsReplacement(w, r, &req) {
 			return
 		}
-		status, receipt = s.updateIntegrationSettings(r.Context(), scope, *req.Revision, req.Config, confirm)
+		status, receipt = s.updateIntegrationSettings(r.Context(), scope, int64(req.Revision), nil, true)
 	default:
 		w.Header().Set("Allow", "GET, PUT")
 		if confirm {
@@ -79,19 +83,13 @@ func (s *Server) updateIntegrationSettings(ctx context.Context, scope settings.S
 			_, err = storedProxyURL(config)
 		case settings.Sub2API:
 			var cfg struct {
-				Key     string          `json:"adminApiKey"`
-				BaseURL json.RawMessage `json:"baseUrl"`
+				Key string `json:"adminApiKey"`
 			}
 			if json.Unmarshal(config, &cfg) != nil || sub2api.ValidateScopedAdminKey(cfg.Key) != nil {
 				return http.StatusBadRequest, map[string]any{"code": "SUB2API_SCOPED_KEY_REQUIRED", "error": sub2api.ErrScopedAdminKey.Error(), "uncertain": false}
 			}
-			// A legacy key-only document is still valid for storage. Once a
-			// destination is specified, validate the same complete connection
-			// that application and upload would consume, before replacing it.
-			if cfg.BaseURL != nil {
-				if _, _, parseErr := parseSavedUploadSettings(config); parseErr != nil {
-					return integrationSettingsError(settings.ErrInvalid)
-				}
+			if _, _, parseErr := parseSavedUploadSettings(config); parseErr != nil {
+				return integrationSettingsError(settings.ErrInvalid)
 			}
 		}
 		if err != nil {
@@ -131,11 +129,6 @@ func (s *Server) integrationSettingsReceipt(scope settings.Scope, snapshot setti
 		Applied:              scope == settings.Mail || scope == settings.Sub2API && !pending && !repair && s.sub2SettingsApplied(snapshot),
 		VerificationRequired: pending, RepairRequired: repair,
 	}
-}
-
-func writeIntegrationSettingsError(w http.ResponseWriter, err error) {
-	status, receipt := integrationSettingsError(err)
-	writeJSON(w, status, receipt)
 }
 
 func integrationSettingsError(err error) (int, map[string]any) {

@@ -450,9 +450,9 @@ func (i *Item) confirmedSub2Use(use Event) bool {
 			return false
 		}
 		for _, reply := range i.History[n+1:] {
-			// A legacy quarantine can precede restoreRejectedUpload's
-			// projection of the original successful receipt.
-			if reply.State == "upload_unknown" || reply.State == "quarantined" && (reply.Code == "management_denied" || reply.Code == "management_locked") {
+			// Independent receipt confirmation must still match the intent
+			// that entered quarantine.
+			if reply.State == "upload_unknown" || reply.State == "quarantined" && ManagementRejected(reply.Code) {
 				if !sameIntentIdentity(intent, reply) {
 					return false
 				}

@@ -50,7 +50,7 @@ function trashDeadlines(list, days) {
 
 // Counts refer to email groups. Affected IDs refer to every historical job
 // in those groups, so their number can exceed both the count and selection.
-function confirmedTrashIds(action, count, affectedIds, completed, selected, entries, checkedMove) {
+function confirmedTrashIds(action, count, affectedIds, completed, selected, entries) {
   if (!Number.isSafeInteger(count) || count < 0 || count > selected.length || completed && !count
     || !Array.isArray(affectedIds) || count > affectedIds.length || affectedIds.some(id => typeof id !== "string" || !id.trim())) return null;
   const remaining = new Set(affectedIds);
@@ -60,10 +60,8 @@ function confirmedTrashIds(action, count, affectedIds, completed, selected, entr
     // A selected job brings its whole email history with it. Only remove
     // selected rows immediately. Directory readback reconciles the rest.
     const matched = selected.filter(id => remaining.has(id));
-    // Checked selections carry exactly one representative per email. Only
-    // legacy ID-only requests can select several jobs from a single group.
-    if (checkedMove && matched.length !== count) return null;
-    return matched.length >= (completed ? selected.length : count) ? matched : null;
+    // Each confirmed directory row represents exactly one email group.
+    return matched.length === count && (!completed || count === selected.length) ? matched : null;
   }
   if (completed && count !== selected.length) return null;
   const pending = new Set(selected);
@@ -80,7 +78,7 @@ function confirmedTrashIds(action, count, affectedIds, completed, selected, entr
   return !pending.size && groups === count && !remaining.size ? affectedIds : null;
 }
 
-export function describeTrashReceipt(action, data, error, selected = [], entries = [], checkedMove = false) {
+export function describeTrashReceipt(action, data, error, selected = [], entries = []) {
   const key = { move: "moved", restore: "restored", purge: "purged" }[action];
   const label = { move: "移入回收站", restore: "恢复", purge: "彻底删除" }[action];
   const completed = data?.outcome === "completed";
@@ -96,13 +94,12 @@ export function describeTrashReceipt(action, data, error, selected = [], entries
     && (data.outcome !== "partial" || unfinishedPurge && (data.purged > 0 || pending))
     && (!stopped || (data[key] === undefined || data[key] === 0)
       && (data.affectedIds === undefined || Array.isArray(data.affectedIds) && !data.affectedIds.length))
-    && ["moved", "restored", "purged"].every(field => field === key || data[field] === undefined)
-    && (data.deleted === undefined || action === "move" && data.deleted === data.moved)
+    && ["moved", "restored", "purged", "deleted"].every(field => field === key || data[field] === undefined)
     && (data.ok === undefined || data.ok === completed)
     && (data.purgePending === undefined || data.purgePending === false || pending)
     && (!completed || !error && (data.error === undefined || data.error === ""))
     && (data.uncertain === undefined || typeof data.uncertain === "boolean");
-  const ids = valid && (stopped ? [] : confirmedTrashIds(action, data[key], data.affectedIds, completed, selected, entries, checkedMove));
+  const ids = valid && (stopped ? [] : confirmedTrashIds(action, data[key], data.affectedIds, completed, selected, entries));
   const outcome = ids && data.uncertain !== true ? data.outcome : "unknown";
   const refused = outcome === "not_accepted";
   // Move/restore replace all groups together. If that write is uncertain
@@ -247,16 +244,25 @@ export function useAccountTrash({ token, enabled = false, active = false, onMuta
   }
   async function mutate(action, ids, accounts) {
     if (!alive() || published.current !== session || !token || mutation.current || settingsWrite.current || verify.current || !["move", "restore", "purge"].includes(action)) return null;
-    const selected = [...new Set(ids.filter(id => typeof id === "string" && id))];
-    if (!selected.length) return null;
+    if (!Array.isArray(ids) || !ids.length) return null;
+    const selected = [...new Set(ids)];
+    if (selected.some(id => typeof id !== "string" || !id.trim())) return null;
+    if (action === "move") {
+      const remaining = new Set(selected);
+      if (ids.length !== selected.length || !Array.isArray(accounts) || accounts.length !== selected.length ||
+        accounts.some(row => !remaining.delete(row?.id) || typeof row.email !== "string" || !row.email.trim() ||
+          typeof row.createdAt !== "string" || !Number.isFinite(Date.parse(row.createdAt))) || remaining.size) {
+        setError("账号身份不完整，请刷新列表后再确认移入回收站。");
+        return null;
+      }
+    }
     mutation.current = true; listVersion.current += 1; setActionBusy(action); setNotice(null); setError("");
     latest.current.onMutationStart?.();
-    const checkedMove = action === "move" && accounts !== undefined;
     let receipt;
     try {
       const data = await request("/api/account-trash/" + action, { method: "POST", body: JSON.stringify({ ids: selected, ...(action === "move" ? { accounts } : {}), ...(action === "purge" ? { confirmPermanent: true } : {}) }) });
-      receipt = describeTrashReceipt(action, data, null, selected, entries, checkedMove);
-    } catch (failure) { receipt = describeTrashReceipt(action, failure.data, failure, selected, entries, checkedMove); }
+      receipt = describeTrashReceipt(action, data, null, selected, entries);
+    } catch (failure) { receipt = describeTrashReceipt(action, failure.data, failure, selected, entries); }
     finally {
       if (alive()) {
         mutation.current = false;

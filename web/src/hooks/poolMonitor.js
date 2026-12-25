@@ -3,7 +3,7 @@ import { ACCOUNT_PLAN_OPTIONS, apiFetch, normalizeExcludedPlanTypes } from "../l
 import { inventoryTime } from "../lib/inventory.js";
 import { fields as inventoryFields, matchesPolicy, policyBody, validUnifiedInventoryPolicy } from "../lib/inventoryPolicy.js";
 import { createPollingTask } from "../lib/polling.js";
-import { monitorPauseMessage, validMonitorSelection } from "../lib/monitorSafety.js";
+import { monitorPauseMessage } from "../lib/monitorSafety.js";
 import { canResolvePipeline, closedPipelineWaiting, closedWaitingNote, pipelineReasonText, validPipelineID, validResolutionTime } from "../lib/poolPipeline.js";
 import { assertSettingsReceipt, settingsFailure } from "../lib/settingsOutcome.js";
 
@@ -22,18 +22,15 @@ function policyDraft(status, target) {
 const states = ["idle", "queued", "running", "waiting_input", "finalizing", "settled", "attention"];
 const phases = ["", "observe", "repair", "maintain", "settled"];
 
-function readSafety({safety:value, version, inventoryTarget, inventoryTargetRevision, target:appliedTarget}) {
+function readSafety({safety:value, inventoryTarget, inventoryTargetRevision, target:appliedTarget}) {
   if (value === undefined) return null;
   const selection = value?.inventory?.selection;
-  // A legacy installation can start with one effective inventory target and
-  // no independent selection file. Unified storage permits that initial epoch
-  // when it agrees with the selection in the same authoritative document.
-  const initialSelection = version >= 2 && inventoryTargetRevision === 0 && selection?.revision === 0 &&
-    targets.includes(inventoryTarget) && inventoryTarget === selection.target && (version !== 3 || appliedTarget === inventoryTarget);
+  const matchingSelection = validVersion(inventoryTargetRevision) && inventoryTarget === appliedTarget &&
+    selection?.target === inventoryTarget && selection?.revision === inventoryTargetRevision;
   const invalid = {warning:"自动任务状态无法核实，请重新读取。", targets:{}, saveBlocked:true};
   const warning = monitorPauseMessage(value?.reason);
   if (!value || warning === null || value.saveBlocked !== undefined && typeof value.saveBlocked !== "boolean" ||
-    selection != null && !initialSelection && !validMonitorSelection(selection)) return invalid;
+    !matchingSelection && !(value.saveBlocked === true && selection == null)) return invalid;
   const result = {warning:value.saveBlocked ? "本地监控配置已变化或无法核实。为防止覆盖，已阻止保存和新的自动任务。" : warning,
     targets:{}, saveBlocked:value.saveBlocked === true, selection:selection && {target:selection.target, revision:selection.revision}};
   for (const target of targets) {
@@ -66,7 +63,7 @@ function readInventory(value, target) {
 }
 
 // Numeric controls return text. Compare against the complete, validated
-// original before policyBody can turn a blank into zero or fill defaults.
+// original before policyBody can turn a blank into zero.
 function sameInput(input, value) {
   return input === value || typeof value === "number" && typeof input === "string" && /^\d+$/.test(input) && Number(input) === value;
 }
@@ -159,23 +156,11 @@ function targetSnapshot(data, target) {
   const result = {configured:value.configured,
     repairOnly:target === "cpa" && value.configured && !data.inventoryPolicies.cpa.configRevision};
   if (typeof value?.repairCapability === "string") result.repairCapability = value.repairCapability;
-  if (typeof value?.running !== "boolean" || typeof value.hasError !== "boolean") return result;
-  const {lastCheckAt, lastResult, running, hasError} = value;
-  if (lastCheckAt != null && (typeof lastCheckAt !== "string" || !Number.isFinite(Date.parse(lastCheckAt)))) return result;
-  const counts = {};
-  const keys = target === "cpa" ? ["checked", "started", "excludedPlan", "busy", "cooldown", "ineligible", "missing", "failed"] :
-    ["checked", "ineligible", "outsideGroups", "autoUploadPaused"];
-  if (lastResult != null) {
-    for (const key of keys) {
-      if (!validVersion(lastResult[key])) return result;
-      counts[key] = lastResult[key];
-    }
-  }
-  return {...result, running, lastCheckAt:lastCheckAt || "", lastResult:lastResult ? counts : null, lastError:hasError ? "上次巡检需核实" : ""};
+  return result;
 }
 
 export function validatePoolMonitor(data, {submission = false} = {}) {
-  if (!data || data.editorVersion !== 3) throw new Error("当前服务尚未提供统一号池策略，请升级服务后重新读取。");
+  if (data?.version !== 3 || data.editorVersion !== 3) throw new Error("号池策略版本不受支持，请核对服务版本后重新读取。");
   // A status read can legitimately report an unconfirmed policy on disk.
   // Ending a wait has its own outcome and does not repair that policy.
   const {ok, error, outcome, code} = data;
@@ -183,13 +168,11 @@ export function validatePoolMonitor(data, {submission = false} = {}) {
   assertSettingsReceipt(submission ? data : {ok,error,code,outcome:outcome === "waiting_ended" ? undefined : outcome});
   const target = data.target;
   if (!["enabled", "configured", "running"].every(key => typeof data[key] === "boolean") || !targets.includes(target) ||
-    data.cpaRevision !== undefined && !validVersion(data.cpaRevision) || data.uncertain !== undefined && typeof data.uncertain !== "boolean" ||
-    !validVersion(data.revision) || ![1,2,3].includes(data.version) || targets.some(value => typeof data.targets?.[value]?.configured !== "boolean")) {
+    !validVersion(data.cpaRevision) || data.uncertain !== undefined && typeof data.uncertain !== "boolean" ||
+    !validVersion(data.revision) || targets.some(value => typeof data.targets?.[value]?.configured !== "boolean")) {
     throw new Error("监控状态响应不完整，请重新读取核实。");
   }
-  // The legacy runtime can use a different connection from its projected
-  // v3 editor. After migration the applied target has a single authority.
-  if (data.version === 3 && data.configured !== data.targets[target].configured) {
+  if (data.configured !== data.targets[target].configured) {
     throw new Error("巡检连接与已应用目标的状态不一致，请重新读取核实。");
   }
   const automationPolicies = {}, inventoryPolicies = {}, repairCapabilities = {};
@@ -208,17 +191,11 @@ export function validatePoolMonitor(data, {submission = false} = {}) {
   // unreadable journal state or an open cycle blocks that repair.
   const configurationError = (typeof data.configurationError === "string" && data.configurationError) ||
     (pipeline?.reason === "configuration_unconfirmed" ? pipelineReasonText(pipeline.reason) : "");
-  // Only public configuration enters drafts; integration keys and legacy file
-  // archives never enter browser state or a later save body.
-  return {target, version:data.version, editorVersion:3, unified:true, migrationRequired:data.version !== 3,
+  return {target, version:data.version,
     enabled:data.enabled, configured:data.configured, running:data.running, revision:data.revision,
     automationPolicies, inventoryPolicies, repairCapabilities, uncertain:data.uncertain === true,
     targets:Object.fromEntries(targets.map(value => [value,targetSnapshot(data,value)])), safety:readSafety(data),
-    pipeline, repairCapability:typeof data.repairCapability === "string" ? data.repairCapability : "",
-    cpaRevision:data.cpaRevision,
-    lastCheckAt:typeof data.lastCheckAt === "string" ? data.lastCheckAt : "", nextCheckAt:typeof data.nextCheckAt === "string" ? data.nextCheckAt : "",
-    lastError:typeof data.lastError === "string" ? data.lastError : "", configurationError,
-    credentialPersistence:data.credentialPersistence, groupIds:Array.isArray(data.groupIds) ? data.groupIds.map(String) : []};
+    pipeline, cpaRevision:data.cpaRevision, configurationError};
 }
 
 export function usePoolMonitor({token, enabled, active}) {
@@ -240,7 +217,7 @@ export function usePoolMonitor({token, enabled, active}) {
   const activeDirty = () => selectionDirty(currentTarget()) || Boolean(session.inventoryDrafts[currentTarget()] || session.targetConflicts[currentTarget()]);
   const dirty = () => Boolean(session.saved && currentTarget() !== session.saved.target || targets.some(configurationDirty) || Object.values(session.targetConflicts).some(Boolean));
   const conflict = name => session.conflict || Boolean(session.targetConflicts[name]);
-  const unverified = () => session.uncertain || session.view?.readError || offline();
+  const unverified = () => session.uncertain || session.view?.readError || session.view?.suspended || offline();
   const path = "/api/pool-monitor";
   function publish(values = {}) {
     session.view = {...session.view,...values};
@@ -295,7 +272,6 @@ export function usePoolMonitor({token, enabled, active}) {
   }
   function adopt(status, {explicit = false, discard = null, submitted = null} = {}) {
     if (session.status && status.revision < session.status.revision) throw new Error("监控配置响应已过期，请重新读取。");
-    if (session.status?.cpaRevision !== undefined && status.cpaRevision === undefined) throw new Error("监控响应缺少已知的 CPA 连接版本，请重新读取。");
     if (session.hasSafety && !status.safety) throw new Error("监控响应缺少已知的保护状态，请重新读取。");
     if (session.hasPipeline && !status.pipeline) throw new Error("监控响应缺少已知的运行状态，请重新读取。");
     // An unreadable journal publishes revision zero. Keep its warning, but
@@ -344,7 +320,7 @@ export function usePoolMonitor({token, enabled, active}) {
     }
     session.status = status;
     if (explicit && !status.safety?.saveBlocked) session.uncertain = false;
-    publish({status,loaded:true,...(!session.uncertain ? {error:""} : {}),readError:offline() ? session.view?.readError : ""});
+    publish({status,loaded:true,suspended:Boolean(globalThis.document?.hidden),...(!session.uncertain ? {error:""} : {}),readError:offline() ? session.view?.readError : ""});
     return status;
   }
   async function request(suffix = "", options = {}) {
@@ -520,12 +496,11 @@ export function usePoolMonitor({token, enabled, active}) {
     if (draft.enabled && !connection.configured) {
       const error = new Error("请先到服务配置填写所选目标的连接地址和管理密钥。"); error.status = 400; throw error;
     }
-    if (draft.enabled && connection.repairOnly && (session.saved.cpaRevision === undefined ||
-        checkedInventory.configRevision || checkedInventory.enabled || checkedInventory.cleanupEnabled)) {
+    if (draft.enabled && connection.repairOnly && (checkedInventory.enabled || checkedInventory.cleanupEnabled)) {
       const error = new Error("请核实 CPA 连接版本。仅内存连接只支持观察与账号修复，不能启用自动补充或清理。"); error.status = 400; throw error;
     }
     return await write({version:3,revision:session.saved.revision,target:name,enabled:draft.enabled,
-      ...(name === "cpa" && session.saved.cpaRevision !== undefined ? {cpaRevision:session.saved.cpaRevision} : {}),
+      ...(name === "cpa" ? {cpaRevision:session.saved.cpaRevision} : {}),
       automationPolicy:{autoReloginEnabled:draft.autoReloginEnabled,reloginFirst:true,
         excludedPlanTypes:draft.excludedPlanTypes,cooldownMinutes:Number(cooldown)},inventoryPolicy:checkedInventory});
   }
@@ -583,6 +558,9 @@ export function usePoolMonitor({token, enabled, active}) {
         readGeneration = session.generation;
         return {data:await apiFetch(token,path,{signal,cache:"no-store"}),generation:readGeneration};
       },
+      // A resumed tab must recheck both the pool and the target before
+      // prompting for destructive manual work on a stale observation.
+      onSuspend:() => { if (alive()) publish({suspended:true}); },
       onData:result => { if (result && alive() && !session.busy && result.generation === session.generation) {
         try { adopt(validatePoolMonitor(result.data)); } catch (error) { publish({readError:error.message}); }
       } },
@@ -608,11 +586,11 @@ export function usePoolMonitor({token, enabled, active}) {
     inventoryDrafts:session.inventoryDrafts,inventoryBusy:session.inventoryBusy,currentTargetPolicy,
     automationDirty:automationDirty(target),configurationDirty:configurationDirty(target),selectionDirty:selectionDirty(target),activeDirty:activeDirty(),
     targetDrafts:Object.fromEntries(targets.map(name => [name,configurationDirty(name) || Boolean(session.targetConflicts[name])])),
-    loaded:Boolean(session.saved),dirty:dirty(),loading:Boolean(view.loading),saving:Boolean(view.saving),checking:Boolean(view.checking),resolving:Boolean(view.resolving),
+    loaded:Boolean(session.saved),dirty:dirty(),loading:Boolean(view.loading || view.suspended && !view.readError),saving:Boolean(view.saving),checking:Boolean(view.checking),resolving:Boolean(view.resolving),
     uncertain:session.uncertain,conflict:conflict(target),targetConflict:Boolean(session.targetConflicts[target]),
     checkUnavailable:session.status?.version === 3 && session.status.enabled && session.status.configured &&
       session.status.pipeline?.available !== false && !renderedCheck ? "缺少巡检记录或连接版本，请刷新并核对后再执行。" : "",
-    repairRequired:Boolean(session.status?.uncertain || session.status?.configurationError || session.status?.migrationRequired),
+    repairRequired:Boolean(session.status?.uncertain || session.status?.configurationError),
     error:view.error || view.readError || (reviewConnection ? "目标连接已变更，原草稿已保留。请核对当前连接后再保存。"
       : session.targetConflicts[target] ? "当前目标策略已在其他位置修改，原草稿已保留。请放弃当前草稿并读取后重新编辑。"
       : session.conflict ? "监控配置已变化，草稿已保留。请读取当前策略并核对后再编辑。" : session.status?.configurationError || ""),

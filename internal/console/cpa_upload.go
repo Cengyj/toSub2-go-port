@@ -18,8 +18,7 @@ import (
 
 var errCPAUploadConfigChanged = errors.New("CPA 连接配置已变化或无法核实，本次未提交。请在服务配置的 CPA 页读取当前配置，核对后重新确认")
 
-// Bind a new command to a single verified connection snapshot. Legacy callers
-// omit the public revision and still require matching runtime and disk state.
+// Bind every new command to the confirmed connection and its disk generation.
 // No lock is held while preparing jobs, checking quality, or contacting CPA.
 func (s *Server) cpaUploadConfig(r *http.Request) (cpa.Config, error) {
 	expected, err := uploadRevision(r, cpaRevisionHeader)
@@ -28,7 +27,7 @@ func (s *Server) cpaUploadConfig(r *http.Request) (cpa.Config, error) {
 	}
 	s.cpaMu.Lock()
 	defer s.cpaMu.Unlock()
-	if (expected != nil && *expected != s.cpa.Revision) || !s.cpaConfiguredLocked() || !s.cpaConnectionConfirmedLocked(r.Context()) {
+	if expected != s.cpa.Revision || !s.cpaConfiguredLocked() || !s.cpaConnectionConfirmedLocked(r.Context()) {
 		return cpa.Config{}, errCPAUploadConfigChanged
 	}
 	return s.cpaConfigLocked(), nil

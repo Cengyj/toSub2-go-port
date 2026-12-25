@@ -12,6 +12,10 @@ import (
 	"tosub2-go-port/internal/store"
 )
 
+func jobMetadataFixture(rows ...map[string]any) map[string]any {
+	return map[string]any{"version": 2, "jobs": rows, "trash": []any{}}
+}
+
 func discoveryFixture(t *testing.T, root, id, email, status string, output, checkpoint bool) {
 	t.Helper()
 	st, err := store.New(filepath.Join(root, id))
@@ -24,7 +28,7 @@ func discoveryFixture(t *testing.T, root, id, email, status string, output, chec
 			t.Fatal(err)
 		}
 	}
-	write("job-meta.json", map[string]any{"email": email, "status": status})
+	write("job-meta.json", jobMetadataFixture(map[string]any{"id": id, "email": email, "status": status}))
 	if output {
 		write("sub2api-import-oauth.json", map[string]any{"type": "sub2api-data", "accounts": []any{map[string]any{"credentials": map[string]any{"email": email}}}})
 	}
@@ -159,7 +163,11 @@ func TestReceivedGrantRestoreBypassesCredentialsAndKeepsOldDownload(t *testing.T
 				st, _ := store.New(t.TempDir())
 				discoveryFixture(t, st.Root, "grant", "grant@example.test", "failed", output, false)
 				dir, _ := store.New(filepath.Join(st.Root, "grant"))
-				if err := dir.WriteJSON(context.Background(), "oauth-grant.json", issuedGrantFixture("grant@example.test", "chatgpt")); err != nil {
+				j := &Job{ID: "grant", Email: "grant@example.test", Status: StatusFailed, OAuthResultID: "issued-operation"}
+				if err := dir.WriteJSON(t.Context(), "job-meta.json", jobMetadataFixture(jobMetadata(j))); err != nil {
+					t.Fatal(err)
+				}
+				if err := dir.WriteJSON(t.Context(), filepath.Base(OAuthGrantPath(st.Root, j)), issuedGrantFixture(j.Email, "chatgpt")); err != nil {
 					t.Fatal(err)
 				}
 				vault := &rejectingGrantVault{}
@@ -187,5 +195,33 @@ func TestReceivedGrantRestoreBypassesCredentialsAndKeepsOldDownload(t *testing.T
 				}
 			})
 		}
+	}
+}
+
+func TestDiscoverCurrentCLIMetadataWaitsForPublication(t *testing.T) {
+	const id, email = "cli-publishing", "publishing@example.test"
+	m, st, _ := trashManager(t)
+	defer m.cancel()
+	finish, err := AcquireCLIAccount(t.Context(), st.Root, email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer finish()
+	discoveryFixture(t, st.Root, id, email, StatusQueued, false, false)
+	if err := m.Restore(t.Context()); err != nil || len(m.List()) != 0 {
+		t.Fatal("in-flight CLI command became an interrupted console job", err)
+	}
+	discoveryFixture(t, st.Root, id, email, StatusCompleted, true, false)
+	if err := m.SyncOutputs(t.Context(), true); err != nil || len(m.List()) != 0 {
+		t.Fatal("console adopted a result before worker cleanup", err)
+	}
+	if err := finish(); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SyncOutputs(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	if j, ok := m.Get(id); !ok || !j.ResultSaved || j.Status != StatusCompleted || len(m.pending) != 0 {
+		t.Fatal("published CLI result missing or replayed")
 	}
 }

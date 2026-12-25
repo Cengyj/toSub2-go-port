@@ -33,7 +33,7 @@ func TestDiscardInputIfEqualPreservesCredentialsAndNewValues(t *testing.T) {
 		t.Fatal("candidate consumption changed persistent credentials or flags", err)
 	}
 	const replacement = "Synthetic-New-Password9!"
-	if !m.Input(j.ID, map[string]any{"password": replacement}) {
+	if !applyJobTestInput(m, j.ID, map[string]any{"password": replacement}) {
 		t.Fatal("new password input rejected")
 	}
 	if m.DiscardInputIfEqual(j.ID, "password", original) {
@@ -53,7 +53,7 @@ func TestDiscardInputIfEqualRacingManualReplacement(t *testing.T) {
 	const original = "Synthetic-Old9!"
 	const replacement = "Synthetic-New9!"
 	for i := 0; i < 100; i++ {
-		if !m.Input(j.ID, map[string]any{"password": original}) {
+		if !applyJobTestInput(m, j.ID, map[string]any{"password": original}) {
 			t.Fatal("initial candidate input rejected")
 		}
 		start := make(chan struct{})
@@ -67,7 +67,7 @@ func TestDiscardInputIfEqualRacingManualReplacement(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			m.Input(j.ID, map[string]any{"password": replacement})
+			applyJobTestInput(m, j.ID, map[string]any{"password": replacement})
 		}()
 		close(start)
 		wg.Wait()

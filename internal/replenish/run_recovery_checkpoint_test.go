@@ -16,6 +16,7 @@ func confirmedCheckpoint(t *testing.T, target, code string) (*fixture, *interrup
 	remote := &interruptedReadCounter{fixtureRemote: x.f}
 	x.c.Adapter = remote
 	r.Action, r.Code, r.Scheduled = "auto-maintain", code, true
+	r.PolicySnapshot = &RunPolicy{IntervalMinutes: 7}
 	r.Pending = 0
 	r.Results[0].State, r.Results[0].Outcome, r.Results[0].Code, r.Results[0].RemoteID = "upload_unknown", "unknown", "upload_result_unknown", ""
 	r.Results[0].HTTPStatus = 502
@@ -88,7 +89,7 @@ func TestScheduledCheckedReadbackSurvivesRestart(t *testing.T) {
 				if tc.direct {
 					got, err = peer.Act(t.Context(), r.Target, r.Action, r.OperationID, r.PolicyRevision, r.ConfigRevision)
 				} else {
-					got, err = peer.previousInspection(t.Context(), r.Target, 7)
+					got, err = peer.previousInspection(t.Context(), r.Target)
 				}
 				if err != nil {
 					t.Fatal("readback did not close", err)
@@ -160,7 +161,7 @@ func TestScheduledCheckedReadbackStoppedOnInconsistentState(t *testing.T) {
 			if kind == "stale projection" {
 				err = s.checkInterruptedDelivery(t.Context(), &r)
 			} else {
-				_, err = s.previousInspection(t.Context(), r.Target, 7)
+				_, err = s.previousInspection(t.Context(), r.Target)
 			}
 			if !errors.Is(err, ErrStorage) {
 				t.Errorf("invalid checkpoint treated as settled: %v", err)
@@ -177,7 +178,7 @@ func TestScheduledCheckedReadbackStoppedOnInconsistentState(t *testing.T) {
 				if err := os.Remove(p); err != nil {
 					t.Fatal(err)
 				}
-				if repaired, err := s.previousInspection(t.Context(), r.Target, 7); err != nil || repaired.FinishedAt.IsZero() || remote.reads != 0 {
+				if repaired, err := s.previousInspection(t.Context(), r.Target); err != nil || repaired.FinishedAt.IsZero() || remote.reads != 0 {
 					t.Fatal("repair did not resume", err)
 				}
 			} else if !errors.Is(err, os.ErrNotExist) {
@@ -212,7 +213,7 @@ func TestScheduledCheckedReadbackRetainsPendingCleanupOverlap(t *testing.T) {
 	r.ReplenishStage.Pending = 2
 	r.Pending = 1
 	commitResponse(t, x, r)
-	got, err := x.svc.previousInspection(t.Context(), r.Target, 7)
+	got, err := x.svc.previousInspection(t.Context(), r.Target)
 	if err != nil || got.Code != "automatic_attention" || got.Pending != 1 || got.CleanupStage.Pending != 1 || got.ReplenishStage.Pending != 1 || maintenancePending(&got) != 1 ||
 		got.ReplenishStage.Accepted != 1 || remote.reads != 0 {
 		t.Fatal("unrelated pending receipt disappeared", err)
@@ -238,14 +239,18 @@ func TestScheduledCheckedReadbackAfterIntentOnly(t *testing.T) {
 	if err != nil || !checkpoint.FinishedAt.IsZero() || checkpoint.Dispatched != 1 {
 		t.Fatal("invalid durable counter", err)
 	}
-	// Older writers checkpointed Accepted=1 without adding this dispatch.
-	checkpoint.Dispatched = 0
+	incomplete := checkpoint
+	incomplete.Dispatched = 0
+	commitResponse(t, x, incomplete)
+	if got, err := x.svc.Act(t.Context(), r.Target, r.Action, r.OperationID, r.PolicyRevision, r.ConfigRevision); !errors.Is(err, ErrStorage) || !got.FinishedAt.IsZero() || remote.reads != 1 {
+		t.Fatal("an incomplete readback was accepted or repeated", err)
+	}
 	commitResponse(t, x, checkpoint)
 	for range 2 {
 		got, err := x.svc.Act(t.Context(), r.Target, r.Action, r.OperationID, r.PolicyRevision, r.ConfigRevision)
 		if err != nil || got.FinishedAt.IsZero() || got.Code != "remote_binding_confirmed" || got.Dispatched != 1 || got.Accepted != 1 || got.Pending != 0 || got.Remaining != 2 || remote.reads != 1 ||
 			x.f.creates+x.f.deletes+x.calls != 0 {
-			t.Fatal("legacy intent-only checkpoint did not recover exactly once", err, got.Dispatched, remote.reads)
+			t.Fatal("intent-only checkpoint did not recover exactly once", err, got.Dispatched, remote.reads)
 		}
 	}
 }
@@ -270,7 +275,7 @@ func TestScheduledCheckedReadbackPreservesPriorChecks(t *testing.T) {
 				if direct {
 					got, err = x.svc.Act(t.Context(), r.Target, r.Action, r.OperationID, r.PolicyRevision, r.ConfigRevision)
 				} else {
-					got, err = x.svc.previousInspection(t.Context(), r.Target, 7)
+					got, err = x.svc.previousInspection(t.Context(), r.Target)
 				}
 				if err != nil || got.Code != "automatic_attention" || got.ReplenishStage.Code != "remote_binding_confirmed" || got.Pending != want ||
 					got.ReplenishStage.Pending != 1 || got.Remaining != 2 || got.ReplenishStage.Remaining != 2 || !slices.Equal(got.Results, r.Results) ||
@@ -286,7 +291,7 @@ func TestScheduledCheckedReadbackDoesNotClearRejectedCleanup(t *testing.T) {
 	x, remote, r := confirmedCheckpoint(t, "cpa", "started")
 	r.CleanupStage = &RunStage{Code: "delete_rejected", HTTPStatus: 400}
 	commitResponse(t, x, r)
-	got, err := x.svc.previousInspection(t.Context(), r.Target, 7)
+	got, err := x.svc.previousInspection(t.Context(), r.Target)
 	if err != nil || got.Code != "automatic_attention" || got.CleanupStage.Code != "delete_rejected" || got.CleanupStage.HTTPStatus != 400 ||
 		got.ReplenishStage.Code != "remote_binding_confirmed" || got.Pending != 0 || remote.reads != 0 {
 		t.Fatal("confirmation hid cleanup failure", err)
@@ -303,7 +308,7 @@ func TestScheduledCheckedReadbackValidatesOriginalCounters(t *testing.T) {
 				r.Pending = -1
 			}
 			commitResponse(t, x, r)
-			if _, err := x.svc.previousInspection(t.Context(), r.Target, 7); !errors.Is(err, ErrStorage) || remote.reads != 0 {
+			if _, err := x.svc.previousInspection(t.Context(), r.Target); !errors.Is(err, ErrStorage) || remote.reads != 0 {
 				t.Fatal("repaired a contradictory raw counter", err)
 			}
 			if _, err := os.Stat(x.svc.path(r.Target, "dispatch-time")); !errors.Is(err, os.ErrNotExist) {

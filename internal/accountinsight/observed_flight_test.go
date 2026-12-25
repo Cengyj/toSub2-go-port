@@ -10,7 +10,7 @@ func TestObservedAccountQueryCancellationUsesCurrentTicket(t *testing.T) {
 	s := newRefreshAllQueueFixture(t, []Account{a})
 	first, err := s.Refresh([]string{a.ID})
 	if err != nil || len(first.Accepted) != 1 || !s.Cancel(a.ID) {
-		t.Fatal("legacy cancellation did not retire first query", err)
+		t.Fatal("internal cancellation did not retire first query", err)
 	}
 	second, err := s.Refresh([]string{a.ID})
 	if err != nil || len(second.Accepted) != 1 || first.QueryID == second.QueryID {

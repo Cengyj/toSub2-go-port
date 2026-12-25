@@ -24,6 +24,16 @@ func (r *Repository) legacyRefreshPath(key string) string {
 	return filepath.Join(r.root, "legacy-refreshes", key+".json")
 }
 
+// A refresh fence must identify the attempt whose receipt can release it.
+// Neither an upload marker nor an unbound confirmation permits a retry.
+func (r *Repository) readRefreshIntent(ctx context.Context, key string) (legacyUploadIntent, error) {
+	intent, err := r.readLegacyIntent(ctx, r.legacyRefreshPath(key), key)
+	if err == nil && intent.Schema != 0 && !operationPattern.MatchString(intent.Operation) {
+		return legacyUploadIntent{}, ErrUnavailable
+	}
+	return intent, err
+}
+
 // CheckLegacyRefresh is a read-only preflight for a runner about to initialize
 // its network transport. The sender performs StartLegacyRefresh again on the
 // actual material immediately before the token request.
@@ -36,7 +46,7 @@ func (r *Repository) CheckLegacyRefresh(ctx context.Context, email, token string
 }
 
 // StartLegacyRefresh is called with the account/email OS lease already held.
-// The short identity lookup does not require a material decryption key.
+// The short identity lookup does not open the grant material.
 // A per-token lease excludes simultaneous import. An explicitly requested old
 // workflow may consume an inactive original grant; isolate that copy before
 // the request so it cannot later enter auto-refresh, including after a crash.
@@ -62,16 +72,18 @@ func (r *Repository) ConfirmReusableLegacyRefresh(ctx context.Context, token, op
 		return err
 	}
 	defer release()
-	path := r.legacyRefreshPath(key)
-	intent, err := r.readLegacyIntent(ctx, path, key)
-	if err != nil || intent.Schema == 0 {
-		return err // Older accepted grant receipts may predate this marker.
+	intent, err := r.readRefreshIntent(ctx, key)
+	if err != nil {
+		return err
+	}
+	if intent.Schema == 0 {
+		return ErrUncertain
 	}
 	if intent.Operation != operation {
 		return nil // An older accepted grant cannot release a later attempt.
 	}
 	intent.Confirmed = true
-	return r.writeRecord(ctx, path, intent)
+	return r.writeRecord(ctx, r.legacyRefreshPath(key), intent)
 }
 
 func (r *Repository) legacyRefreshFence(ctx context.Context, email, token string, account map[string]any, operation string) (func(LegacyRefreshOutcome) error, error) {
@@ -85,7 +97,7 @@ func (r *Repository) legacyRefreshFence(ctx context.Context, email, token string
 		return nil, err
 	}
 	path := r.legacyRefreshPath(k)
-	previous, err := r.readLegacyIntent(ctx, path, k)
+	previous, err := r.readRefreshIntent(ctx, k)
 	if err != nil || previous.Schema != 0 && !previous.Confirmed {
 		release()
 		if err != nil {

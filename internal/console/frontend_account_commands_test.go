@@ -6,7 +6,7 @@ func TestFrontendAccountCommandsUnsupportedGrantRequiresFreshLogin(t *testing.T)
 	vm := frontendAppCommandVM(t)
 	frontendPollingRun(t, vm, `
 prepareBatch();
-const job={id:"legacy",email:"legacy@example.invalid",status:"completed",authorizationMethod:"unsupported",canRegenerate:true,canRetry:true,canForceRelogin:true};
+const job={id:"legacy",email:"legacy@example.invalid",accountVersion:"seen-legacy",status:"completed",authorizationMethod:"unsupported",canRegenerate:true,canRetry:true,canForceRelogin:true};
 appState.setJobs([job]);appState.setJobSelectionIndex([job]);appState.setSelectedJobIds(new Set());
 for(const kind of ["regenerate","retry"]){
  find(render(),"JobRow").props.onAuthorize(kind);
@@ -26,7 +26,7 @@ func TestFrontendAccountCommandRowUnsupportedGrantKeepsHistoryAndRecovery(t *tes
 	vm := frontendAutoRepairComponentVM(t, "accounts")
 	frontendPollingRun(t, vm, `
 // A stale, permissive capability bit must not make an unsupported grant usable.
-const job={id:"legacy",email:"legacy@example.invalid",authorizationMethod:"unsupported",status:"completed",canDownload:true,canForceRelogin:true,canRetry:true};
+const job={id:"legacy",email:"legacy@example.invalid",accountVersion:"seen-legacy",authorizationMethod:"unsupported",status:"completed",canDownload:true,canForceRelogin:true,canRetry:true};
 for(const patch of [{},{canRegenerate:true},{status:"imported"}]){
  hookCursor=0;
  const row=RepairUI.JobRow({job:{...job,...patch},token:"synthetic",sub2apiUploadAvailable:true,forceReloginAvailable:true,insightEnabled:true,qualityAvailable:true,qualityCanCheck:true,onViewInsights(){},onRefreshInsights(){}});
@@ -69,9 +69,9 @@ func TestFrontendAccountCommandsRecheckFreshnessAfterConfirmation(t *testing.T) 
 			}
 			frontendPollingRun(t, vm, `
 var fresh=true,invalidations=0,confirmations=[],commandErrors=[],trashMutations=[];
-var commandJob={id:"confirmation-account",email:"confirmation@example.invalid",createdAt:"2026-11-22T18:21:05.123456789Z",status:"completed",canAddPassword:true};
+var commandJob={id:"confirmation-account",accountVersion:"confirmed",email:"confirmation@example.invalid",createdAt:"2026-11-22T18:21:05.123456789Z",status:"completed",canAddPassword:true};
 var commandRefresh=()=>{};Object.defineProperty(commandRefresh,"verified",{get:()=>fresh});commandRefresh.invalidate=()=>{invalidations++;fresh=false;};
-var commandAccounts={jobs:[commandJob],jobSelectionIndex:[commandJob],selectedJobIds:new Set([commandJob.id]),canAddPasswordSelected:true,stats:{active:1,queued:1},refresh:commandRefresh,
+var commandAccounts={jobs:[commandJob],jobSelectionIndex:[commandJob],selectedJobIds:new Set([commandJob.id]),canAddPasswordSelected:true,stats:{active:1,queued:1,cancellation:{count:2,version:"confirmed-queue"}},refresh:commandRefresh,
  setSelectedJobIds(value){commandAccounts.selectedJobIds=typeof value==="function"?value(commandAccounts.selectedJobIds):value;}};
 var commandOptions={token:"confirmation-token",features:{passwordAdd:true,accountTrash:true,cancelAll:true},accounts:commandAccounts,settings:{proxy:{commandOptions:{}}},
  feedback:{setError:value=>commandErrors.push(value),showNotice(){}},navigation:{},headingRef:{current:null},isBlocked:()=>false,
@@ -99,7 +99,7 @@ if(confirmedOperation==="delete"){
  const path=confirmedOperation==="add-password"?"/api/jobs/add-password-batch":"/api/jobs/cancel-all";
  assert(requests.length===1&&requests[0].url===path&&requests[0].options.method==="POST"&&trashMutations.length===0,"fresh retry dispatched a duplicate or different command");
  if(confirmedOperation==="add-password")assert(JSON.parse(requests[0].options.body).ids.join()===commandJob.id,"fresh password retry changed account scope");
- ok(requests[0],confirmedOperation==="add-password"?{ok:true,outcome:"queued",selected:1,queued:1,started:1,skipped:0,failed:0,unknown:0,uncertain:false,jobs:[{id:commandJob.id}],failures:[]}:{canceled:2});
+ ok(requests[0],confirmedOperation==="add-password"?{ok:true,outcome:"queued",selected:1,queued:1,skipped:0,failed:0,unknown:0,uncertain:false,jobs:[{id:commandJob.id}],failures:[]}:{canceled:2,cancellationVersion:"confirmed-queue"});
 }
 `)
 			frontendPollingRun(t, vm, `commands=renderCommands();assert(!commands.isBusy()&&invalidations===1,"settled retry failed to release command ownership");unmount();assert(!timers.size,"confirmation guard leaked a timer");`)
@@ -112,7 +112,7 @@ func TestFrontendAccountCommandRowPasswordRechecksFreshnessAfterConfirmation(t *
 	frontendPollingRun(t, vm, `
 var rowFresh=true,rowConfirm,rowErrors=[];
 confirmAccepted=new Promise(resolve=>{rowConfirm=resolve;});
-var passwordProps={job:{id:"row-confirmation",email:"row-confirmation@example.invalid",status:"completed",canAddPassword:true},token:"row-token",passwordAddAvailable:true,stateVerified:true,
+var passwordProps={job:{id:"row-confirmation",accountVersion:"row-version",accountRecordVersion:"row-record",lastOperationAt:"2026-11-01T10:00:00Z",authorizationMethod:"chatgpt",email:"row-confirmation@example.invalid",status:"completed",canAddPassword:true},token:"row-token",passwordAddAvailable:true,stateVerified:true,
  isStateVerified:()=>rowFresh,onError:message=>rowErrors.push(message)};
 function renderPasswordRow(){hookCursor=0;return RepairUI.JobRow(passwordProps);}
 var passwordRow=renderPasswordRow(),passwordButton=findMatching(passwordRow,node=>node.type==="button"&&node.props.title==="添加密码");
@@ -129,7 +129,7 @@ confirmAccepted=new Promise(resolve=>{rowConfirm=resolve;});passwordButton.props
 `)
 	frontendPollingRun(t, vm, `
 assert(requests.length===1&&requests[0].url==="/api/jobs/row-confirmation/add-password"&&requests[0].options.method==="POST","fresh row confirmation did not submit exactly one intentional retry");
-requests[0].resolve({ok:true,status:200,json:async()=>({ok:true})});
+requests[0].resolve({ok:true,status:200,json:async()=>({ok:true,job:{...passwordProps.job,accountVersion:"row-queued",lastOperationAt:"2026-11-02T10:00:00Z",status:"queued"}})});
 `)
 	frontendPollingRun(t, vm, `assert(!findMatching(renderPasswordRow(),node=>node.type==="button"&&node.props.title==="添加密码").props.disabled&&rowErrors.at(-1)===""&&requests.length===1,"settled row retry kept busy or replayed the write");`)
 }
@@ -138,26 +138,29 @@ func TestFrontendAccountCommandReceiptBoundary(t *testing.T) {
 	vm := frontendBrowserVM(t, "accountCommandOutcome")
 	frontendPollingRun(t, vm, `
 function unverified(run,label){let caught;try{run()}catch(error){caught=error}assert(caught?.code==="ACCOUNT_RECEIPT_UNVERIFIED"&&caught.outcome==="unknown","invalid receipt accepted: "+label);}
-const ids=["one","two"],good={ok:true,outcome:"queued",selected:2,queued:1,started:1,skipped:1,failed:0,unknown:0,uncertain:false,jobs:[{id:"one"}],failures:[]};
+const ids=["one","two"],good={ok:true,outcome:"queued",selected:2,queued:1,skipped:1,failed:0,unknown:0,uncertain:false,jobs:[{id:"one"}],failures:[]};
 assert(Browser.decodeBatchSubmission(good,ids).confirmedIds.join()==="one","queued receipt did not confirm exactly the accepted ID");
-assert(Browser.decodeBatchSubmission({started:1,skipped:1,jobs:[{id:"one"}]},ids).queued===1,"legacy started alias was lost");
-for(const patch of [{queued:2},{started:0},{skipped:"1"},{selected:3},{outcome:"completed"},{jobs:[{id:"outside"}]},{jobs:[{id:"one"},{id:"one"}],queued:2,started:2,skipped:0},{failures:[{id:"one",error:"contradiction"}],failed:1,skipped:0,ok:false,outcome:"partial"},{unknown:1,skipped:0,uncertain:false,ok:false,outcome:"partial"}])unverified(()=>Browser.decodeBatchSubmission({...good,...patch},ids),JSON.stringify(patch));
+unverified(()=>Browser.decodeBatchSubmission({started:1,skipped:1,jobs:[{id:"one"}]},ids),"started-only reply accepted");
+for(const patch of [{queued:2},{queued:undefined},{skipped:"1"},{selected:3},{outcome:"completed"},{jobs:[{id:"outside"}]},{jobs:[{id:"one"},{id:"one"}],queued:2,skipped:0},{failures:[{id:"one",error:"contradiction"}],failed:1,skipped:0,ok:false,outcome:"partial"},{unknown:1,skipped:0,uncertain:false,ok:false,outcome:"partial"}])unverified(()=>Browser.decodeBatchSubmission({...good,...patch},ids),JSON.stringify(patch));
 unverified(()=>Browser.decodeSingleSubmission({ok:true,job:{id:"other"}},{id:"one"}),"single identity");
 unverified(()=>Browser.decodeSingleSubmission({ok:true},{id:"one"}),"empty single receipt");
 for(const outcome of ["unknown","failed","partial","future_status",null,0]){
  unverified(()=>Browser.decodeSingleSubmission({job:{id:"one"},outcome},{id:"one"}),"single explicit outcome");
- unverified(()=>Browser.decodeCancellationReceipt({canceled:1,outcome}),"cancellation explicit outcome");
+ unverified(()=>Browser.decodeCancellationReceipt({canceled:1,outcome,cancellationVersion:"one"},{count:1,version:"one"}),"cancellation explicit outcome");
 }
-unverified(()=>Browser.decodeCancellationReceipt({canceled:1,outcome:"queued"}),"cancellation only accepted");
-assert(Browser.decodeCancellationReceipt({canceled:0}).canceled===0,"current zero-cancellation success changed");
+unverified(()=>Browser.decodeCancellationReceipt({canceled:1,outcome:"queued",cancellationVersion:"one"},{count:1,version:"one"}),"cancellation only accepted");
+unverified(()=>Browser.decodeCancellationReceipt({canceled:0}),"missing queue revision");
+assert(Browser.decodeCancellationReceipt({canceled:0,cancellationVersion:"empty"},{count:0,version:"empty"}).canceled===0,"current zero-cancellation success changed");
 assert(Browser.decodeSingleSubmission({job:{id:"one"}},{id:"one"}).id==="one","current single success contract changed");
 unverified(()=>Browser.decodeImportReceipt({created:1,updated:0,jobs:[{id:"one",email:"one@example.invalid"}]},2),"import lost row");
-const repeated=Browser.decodeImportReceipt({created:1,updated:1,jobs:[{id:"one",email:"one@example.invalid"},{id:"one",email:"one@example.invalid"}]},2);
+unverified(()=>Browser.decodeImportReceipt({created:1,updated:0,jobs:[{id:"one",email:"one@example.invalid"}]},1),"incomplete import receipt");
+const repeated=Browser.decodeImportReceipt({ok:true,outcome:"completed",selected:2,completed:2,created:1,updated:1,failed:0,unknown:0,unprocessed:0,uncertain:false,jobs:[{id:"one",email:"one@example.invalid"},{id:"one",email:"one@example.invalid"}]},2);
 assert(repeated.completed===2,"repeated email updates were incorrectly rejected");
 const cpa={ok:false,outcome:"partial",uncertain:true,selected:2,uploaded:1,attempted:2,skipped:0,result:{success:1},results:[{id:"one",outcome:"succeeded"},{id:"two",outcome:"unknown"}]};
 assert(Browser.decodeUploadReceipt(cpa,ids,"cpa").confirmedIds.join()==="one","CPA partial confirmation lost exact success");
 for(const patch of [{ok:true},{outcome:"completed"},{uncertain:false},{uploaded:2},{skipped:1},{results:[{id:"one",outcome:"succeeded"},{id:"one",outcome:"unknown"}]},{result:{success:1,unknown:0}},{result:{success:1,failed:1}},{result:{success:1,not_attempted:1}}])unverified(()=>Browser.decodeUploadReceipt({...cpa,...patch},ids,"cpa"),JSON.stringify(patch));
-assert(Browser.decodeUploadReceipt({ok:true,result:{success:2},uploaded:2},ids,"cpa").confirmedIds.length===0,"old aggregate CPA receipt fabricated per-ID proof");
+unverified(()=>Browser.decodeUploadReceipt({ok:true,result:{success:2},uploaded:2},ids,"cpa"),"CPA success without per-ID evidence");
+assert(!Browser.decodeUploadReceipt({ok:false,outcome:"blocked",result:{success:0},uploaded:0},ids,"cpa").confirmedIds.length,"blocked CPA preflight invented successful uploads");
 for(const outcome of ["partial","unknown"]){const result=Browser.decodeUploadReceipt({ok:false,outcome,uncertain:outcome==="unknown",selected:2,uploaded:2,skipped:0,result:{created:1,updated:0,success:1,failed:outcome==="partial"?1:0,unknown:outcome==="unknown"?1:0}},ids,"sub2api");assert(result.confirmedIds.length===0,"Sub2 aggregate receipt invented local success IDs");}
 assert(Browser.decodeUploadReceipt({ok:true,selected:2,uploaded:2,skipped:0,result:{created:1,updated:1,success:2}},ids,"sub2api").confirmedIds.join()==="one,two","complete Sub2 receipt did not confirm the batch");
 const counts={created:0,updated:2,success:1,restored:1,recovery_unconfirmed:1,unknown:0};
@@ -202,23 +205,24 @@ assert(find(render(),"TotpActionDialog").props.action.totpIntentId===intent&&req
 }
 
 func TestFrontendCancellationBindsActualScopeAndCount(t *testing.T) {
-	for _, mode := range []string{"other-history", "changed", "count", "receipt", "malformed", "same"} {
+	for _, mode := range []string{"other-history", "changed", "count", "receipt", "malformed", "absent", "same"} {
 		t.Run(mode, func(t *testing.T) {
 			vm := frontendAppCommandVM(t)
 			vm.Set("mode", mode)
 			frontendPollingRun(t, vm, `
 prepareBatch();appState.setFeatures({...appState.features,cancelAll:true});
 var stopStats={active:0,queued:mode==="other-history"?0:1,completed:1,cancellation:mode==="malformed"?null:{count:1,version:"one"}};
+if(mode==="absent")delete stopStats.cancellation;
 appState.setStats(stopStats);
 var stop=findButton(render(),"停止全部");
-assert(stop.props.disabled===(mode==="malformed"),"stop action followed visible row stats or ignored a malformed scope");
+assert(stop.props.disabled===(mode==="malformed"||mode==="absent"),"stop action followed visible row stats or ignored a malformed scope");
 stop.props.onClick();
 if(mode==="changed"||mode==="same"){
  appState.setStats({...stopStats,cancellation:{count:1,version:mode==="same"?"one":"two"}});render();
 }
 `)
 			frontendPollingRun(t, vm, `
-if(mode==="changed"||mode==="malformed"){
+if(mode==="changed"||mode==="malformed"||mode==="absent"){
  assert(!requests.length,"confirmation switched to a different queue with the same size");
 }else{
  assert(requests.length===1&&requests[0].options.headers["X-Account-Cancellation-Version"]==="one","original cancellation scope was lost");
@@ -242,13 +246,13 @@ func TestFrontendCancellationReceiptRejectsUnconfirmedOutcome(t *testing.T) {
 			vm.Set("receiptOutcome", outcome)
 			vm.Set("reselection", reselection)
 			frontendPollingRun(t, vm, `
-prepareBatch();appState.setFeatures({...appState.features,cancelAll:true});appState.setStats({active:1,queued:1,completed:1});
+prepareBatch();appState.setFeatures({...appState.features,cancelAll:true});appState.setStats({active:1,queued:1,completed:1,cancellation:{count:2,version:"selected-queue"}});
 findButton(render(),"停止全部").props.onClick();
 `)
 			frontendPollingRun(t, vm, `
 assert(requests.length===1&&requests[0].url==="/api/jobs/cancel-all","cancel command was not submitted once");
 if(reselection){appState.setSelectedJobIds(new Set(["queued"]));render();}
-requests[0].resolve({ok:true,status:200,json:async()=>({canceled:1,outcome:receiptOutcome,...(reselection?{ok:true,uncertain:false}:{})})});
+requests[0].resolve({ok:true,status:200,json:async()=>({canceled:2,cancellationVersion:"selected-queue",outcome:receiptOutcome,...(reselection?{ok:true,uncertain:false}:{})})});
 `)
 			frontendPollingRun(t, vm, `
 assert(content(render()).includes("操作回执不完整")&&appState.selectedJobIds.size===(reselection?1:3)&&appState.selectedJobIds.has("queued"),"unconfirmed cancellation cleared selection or suppressed uncertainty");
@@ -268,11 +272,11 @@ prepareBatch();var errors=[];
 findButton(render(),"重置 2FA").props.onClick();
 var action=find(render(),"TotpActionDialog"),intent=action.props.action.totpIntentId;
 action.props.onSubmit({}).catch(error=>errors.push(error));
-const receipt={ok:true,outcome:"queued",selected:3,queued:3,started:3,skipped:0,failed:0,unknown:0,uncertain:false,jobs:[{id:"queued"},{id:"failed"},{id:"skipped"}],failures:[]};
+const receipt={ok:true,outcome:"queued",selected:3,queued:3,skipped:0,failed:0,unknown:0,uncertain:false,jobs:[{id:"queued"},{id:"failed"},{id:"skipped"}],failures:[]};
 if(mode==="foreign")receipt.jobs[0]={id:"foreign"};
 if(mode==="duplicate")receipt.jobs[1]={id:"queued"};
-if(mode==="count")receipt.started=0;
-if(mode==="unknown"){Object.assign(receipt,{ok:false,outcome:"partial",queued:1,started:1,unknown:2,uncertain:true,jobs:[{id:"queued"}]});}
+if(mode==="count")receipt.queued=0;
+if(mode==="unknown"){Object.assign(receipt,{ok:false,outcome:"partial",queued:1,unknown:2,uncertain:true,jobs:[{id:"queued"}]});}
 requests[0].resolve({ok:true,status:200,json:async()=>receipt});
 `)
 			frontendPollingRun(t, vm, `
@@ -306,7 +310,7 @@ var fresh=find(render(),"ReloginActionDialog").props.action;
 old.props.onClose();old.props.onSubmit({});
 assert(find(render(),"ReloginActionDialog").props.action===fresh&&requests.length===1,"stale callback closed or submitted a new dialog");
 if(failure)requests[0].reject(new Error("synthetic lost old response"));
-else requests[0].resolve({ok:true,status:200,json:async()=>({selected:3,queued:3,started:3,skipped:0,jobs:[{id:"queued"},{id:"failed"},{id:"skipped"}]})});
+else requests[0].resolve({ok:true,status:200,json:async()=>({ok:true,outcome:"queued",selected:3,queued:3,skipped:0,failed:0,unknown:0,uncertain:false,jobs:[{id:"queued"},{id:"failed"},{id:"skipped"}]})});
 `)
 		frontendPollingRun(t, vm, `
 assert(find(render(),"ReloginActionDialog").props.action===fresh&&appState.selectedJobIds.size===3&&errors.length===0,"A-B-A response changed the current dialog, selection, or error");
@@ -316,13 +320,13 @@ assert(!content(render()).includes("已排队 3 个")&&requests.length===1,"old 
 }
 
 func TestFrontendAccountCommandsEchoOnlyConfirmedVersions(t *testing.T) {
-	for _, mode := range []string{"single", "batch", "reset", "password", "partial"} {
+	for _, mode := range []string{"single", "batch", "reset", "password", "partial", "missing", "invalid"} {
 		t.Run(mode, func(t *testing.T) {
 			vm := frontendAppCommandVM(t)
 			vm.Set("mode", mode)
 			frontendPollingRun(t, vm, `
 prepareBatch();var errors=[];
-const rows=appState.jobs.map((job,i)=>({...job,accountVersion:mode==="partial"&&i===1?undefined:"seen-"+job.id}));
+const rows=appState.jobs.map((job,i)=>({...job,accountVersion:mode==="missing"||mode==="partial"&&i===1?undefined:mode==="invalid"?" invalid ":"seen-"+job.id}));
 appState.setJobs(rows);appState.setJobSelectionIndex(rows);
 if(mode==="password")findButton(render(),"批量添加密码").props.onClick();
 else{
@@ -332,8 +336,8 @@ else{
 }
 `)
 			frontendPollingRun(t, vm, `
-if(mode==="partial"){
- assert(requests.length===0&&errors.length===1,"partial account versions downgraded a batch");
+if(["partial","missing","invalid"].includes(mode)){
+ assert(requests.length===0&&errors.length===1,"invalid account versions downgraded a batch");
 }else{
  assert(requests.length===1,"expected exactly one versioned command");
  const {headers,body}=requests[0].options, data=JSON.parse(body);
@@ -342,6 +346,71 @@ if(mode==="partial"){
  assert(!body.includes("@synthetic.invalid"),"command sent private account details");
 }
 `)
+		})
+	}
+}
+
+func TestFrontendAuthorizationChoicesRequireConfirmedVersions(t *testing.T) {
+	for _, kind := range []string{"retry", "regenerate"} {
+		t.Run(kind, func(t *testing.T) {
+			vm := frontendAppCommandVM(t)
+			if err := vm.Set("kind", kind); err != nil {
+				t.Fatal(err)
+			}
+			frontendPollingRun(t, vm, `
+prepareBatch();
+const job={...appState.jobs[0],canRetry:true,canRegenerate:true};
+appState.setJobs([job]);appState.setJobSelectionIndex([job]);
+find(render(),"JobRow").props.onAuthorize(kind);
+const confirmation=find(render(),"ReloginActionDialog");
+assert(confirmation&&!requests.length,"authorization started without a confirmation");
+confirmation.props.onSubmit({});
+assert(requests.length===1&&requests[0].url==="/api/jobs/queued/"+kind&&requests[0].options.headers["X-Account-Version"]===job.accountVersion,"confirmed authorization lost its version");
+`)
+		})
+	}
+}
+
+func TestFrontendAccountCommandsRequireIndexEvidence(t *testing.T) {
+	vm := frontendAppCommandVM(t)
+	frontendPollingRun(t, vm, `location.hash="#accounts";`)
+	loadAppSettings(t, vm, "sub2api")
+	frontendPollingRun(t, vm, `
+prepareBatch();
+appState.setFeatures({...appState.features,sub2apiUpload:true});
+const visible=appState.jobs;
+appState.setJobSelectionIndex(visible.slice(1));
+const missing=find(render(),"JobRow").props;
+missing.onUpload();missing.onDownload();missing.onRelogin();
+assert(!requests.length&&!find(render(),"DownloadFormatDialog")&&!find(render(),"ReloginActionDialog"),"page-only account started an operation without command evidence");
+appState.setJobSelectionIndex(visible);
+find(render(),"JobRow").props.onUpload();
+assert(requests.length===1&&JSON.parse(requests[0].options.body).accounts[0].accountVersion===visible[0].accountVersion,"current version did not restore the command");
+`)
+}
+
+func TestFrontendPrivateCommandsRejectMissingVersions(t *testing.T) {
+	for _, operation := range []string{"download", "source", "upload"} {
+		t.Run(operation, func(t *testing.T) {
+			vm := frontendAppCommandVM(t)
+			if err := vm.Set("operation", operation); err != nil {
+				t.Fatal(err)
+			}
+			frontendPollingRun(t, vm, `location.hash="#accounts";`)
+			loadAppSettings(t, vm, "sub2api")
+			frontendPollingRun(t, vm, `
+prepareBatch();
+const visible=appState.jobs;
+const missing=visible.map(job=>({...job,accountVersion:undefined}));
+appState.setJobSelectionIndex(missing);
+appState.setFeatures({bulkActions:true,sub2apiUpload:true,sourceExport:true});
+if(operation==="download"){
+ findButton(render(),"批量下载").props.onClick();
+ find(render(),"DownloadFormatDialog").props.onSubmit("sub2api");
+}else if(operation==="source")findButton(render(),"导出原始信息").props.onClick();
+else findMatching(render(),node=>node.type==="button"&&node.props["aria-label"]==="上传 Sub2API").props.onClick();
+`)
+			frontendPollingRun(t, vm, `assert(!requests.length&&appState.selectedJobIds.size===3,"an unversioned selection dispatched a private command or lost its selection");`)
 		})
 	}
 }
@@ -372,7 +441,7 @@ appState.setToken("new-session");render();resolveConfirm(true);
 assert(requests.length===0,"confirmation from an earlier session sent a password mutation");
 confirmAccepted=true;findButton(render(),"重登授权").props.onClick();find(render(),"ReloginActionDialog").props.onSubmit({});
 appState.setSelectedJobIds(new Set());render();appState.setSelectedJobIds(new Set(["queued","failed"]));render();
-requests[0].resolve({ok:true,status:200,json:async()=>({selected:3,queued:3,started:3,skipped:0,jobs:[{id:"queued"},{id:"failed"},{id:"skipped"}]})});
+requests[0].resolve({ok:true,status:200,json:async()=>({ok:true,outcome:"queued",selected:3,queued:3,skipped:0,failed:0,unknown:0,uncertain:false,jobs:[{id:"queued"},{id:"failed"},{id:"skipped"}]})});
 `)
 	frontendPollingRun(t, vm, `render();assert(appState.selectedJobIds.size===2&&appState.selectedJobIds.has("queued")&&appState.selectedJobIds.has("failed"),"old receipt cleared new selection of the same account IDs");`)
 }
@@ -380,6 +449,8 @@ requests[0].resolve({ok:true,status:200,json:async()=>({selected:3,queued:3,star
 func TestFrontendSub2PartialHTTP200PreservesSelection(t *testing.T) {
 	for _, unknown := range []bool{false, true} {
 		vm := frontendAppCommandVM(t)
+		frontendPollingRun(t, vm, `location.hash="#accounts";`)
+		loadAppSettings(t, vm, "sub2api")
 		vm.Set("unknown", unknown)
 		frontendPollingRun(t, vm, `
 prepareBatch();appState.setFeatures({sub2apiUpload:true,bulkActions:true});render();
@@ -398,7 +469,7 @@ findMatching(render(),node=>node.props?.id==="batch-input").props.onChange({targ
 findMatching(render(),node=>node.type==="form"&&node.props["aria-label"]==="账号资料导入").props.onSubmit({preventDefault(){}});
 appState.setToken("B");render();appState.setToken("synthetic-console-token");render();findButton(render(),"批量导入").props.onClick();
 const draft="new@example.invalid----  new password  ";findMatching(render(),node=>node.props?.id==="batch-input").props.onChange({target:{value:draft}});
-requests[0].resolve({ok:true,status:201,json:async()=>({created:1,updated:0,jobs:[{id:"old",email:"old@example.invalid",status:"imported"}]})});
+requests[0].resolve({ok:true,status:201,json:async()=>({ok:true,outcome:"completed",selected:1,completed:1,created:1,updated:0,failed:0,unknown:0,unprocessed:0,uncertain:false,jobs:[{id:"old",email:"old@example.invalid",status:"imported"}]})});
 `)
 	frontendPollingRun(t, vm, `assert(findMatching(render(),node=>node.props?.id==="batch-input").props.value===draft&&!appState.jobs.some(job=>job.id==="old")&&requests.length===1,"old import response cleared a new secret draft or inserted stale account data");`)
 }
@@ -423,7 +494,7 @@ prepareBatch();findButton(render(),"批量导入").props.onClick();
 findMatching(render(),node=>node.props?.id==="batch-input").props.onChange({target:{value:"queued@synthetic.invalid"}});
 findMatching(render(),node=>node.type==="form"&&node.props["aria-label"]==="账号资料导入").props.onSubmit({preventDefault(){}});
 const newer=appState.jobs.map(job=>({...job,lastOperationAt:"newer-operation",status:"running"}));appState.setJobs(newer);render();
-requests[0].resolve({ok:true,status:201,json:async()=>({created:0,updated:1,jobs:[{id:"queued",email:"queued@synthetic.invalid",status:"imported"}]})});
+requests[0].resolve({ok:true,status:201,json:async()=>({ok:true,outcome:"completed",selected:1,completed:1,created:0,updated:1,failed:0,unknown:0,unprocessed:0,uncertain:false,jobs:[{id:"queued",email:"queued@synthetic.invalid",status:"imported"}]})});
 `)
 	frontendPollingRun(t, vm, `render();assert(appState.jobs.find(job=>job.id==="queued").lastOperationAt==="newer-operation"&&appState.jobs.find(job=>job.id==="queued").status==="running","old import receipt overwrote a newer authoritative account read");`)
 }
@@ -443,6 +514,10 @@ func TestFrontendPrivateCommandsSendOnlyConfirmedRows(t *testing.T) {
 	for _, operation := range []string{"row", "batch", "source", "upload"} {
 		t.Run(operation, func(t *testing.T) {
 			vm := frontendAppCommandVM(t)
+			if operation == "upload" {
+				frontendPollingRun(t, vm, `location.hash="#accounts";`)
+				loadAppSettings(t, vm, "sub2api")
+			}
 			vm.Set("operation", operation)
 			frontendPollingRun(t, vm, `
 prepareBatch();
@@ -460,7 +535,7 @@ assert(requests.length===1&&requests[0].options.method==="POST","missing private
 const body=JSON.parse(requests[0].options.body);
 const expected=operation==="batch"?[rows[0],rows[2]]:operation==="source"?rows:[rows[0]];
 assert(body.ids.join()===expected.map(job=>job.id).join()&&body.accounts?.length===expected.length,"selection lost confirmed identities or included a newly eligible row");
-assert(body.accounts.every((entry,i)=>entry.createdAt===at&&entry.lastOperationAt===opAt&&entry.email===expected[i].email&&entry.id===expected[i].id&&entry.canDownload===expected[i].canDownload),"selection lost identity or generation");`)
+assert(body.accounts.every((entry,i)=>entry.createdAt===at&&entry.lastOperationAt===opAt&&entry.email===expected[i].email&&entry.id===expected[i].id&&entry.accountVersion===expected[i].accountVersion&&entry.canDownload===expected[i].canDownload),"selection lost identity or generation");`)
 		})
 	}
 }

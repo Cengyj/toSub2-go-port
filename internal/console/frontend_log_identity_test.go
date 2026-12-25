@@ -44,7 +44,7 @@ assert(requests.length===3&&!requests[2].options.signal.aborted&&requests[2].opt
 ok(requests[2],ownedLog("record-B","current"));ok(requests[1],ownedLog("record-A","late history"));`)
 	frontendPollingRun(t, vm, `
 hook=renderPages();assert(hook.logs==="current"&&!hook.historyLoaded,"late page crossed into replacement record");hook.loadEarlier();`)
-	frontendPollingRun(t, vm, `ok(requests[3],{...ownedLog("record-A","wrong account"),hasMore:false,nextBefore:""});`)
+	frontendPollingRun(t, vm, `ok(requests[3],{...ownedLog("record-A","wrong account"),hasMore:false,nextBefore:undefined});`)
 	frontendPollingRun(t, vm, `
 hook=renderPages();assert(hook.error&&hook.logs==="current"&&!hook.historyLoaded,"unrelated page was merged");
 hook.refresh();renderPages();`)
@@ -54,35 +54,48 @@ hook=renderPages();assert(hook.error&&hook.logs==="current","reply for another I
 unmount();assert(!timers.size,"log timer leaked");`)
 }
 
-func TestFrontendLegacyLogIdentityIncludesCreationTimeAndEmail(t *testing.T) {
+func TestFrontendLogReadRequiresDisplayedAccountAndStableVersion(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/jobLogs.js")
 	frontendPollingRun(t, vm, frontendLogPagesHarness+`
-options={...options,archiveId:"",job:{email:"old@example.invalid",createdAt:"2026-12-01T00:00:00.000000001Z"}};
-var hook=renderPages();`)
+options={...options,archiveId:"",job:{id:"one",email:"old@example.invalid",createdAt:"2026-12-01T00:00:00.000000001Z"}};
+for(const bad of [undefined, null, "", " ", " record-A", "a".repeat(257)]) {
+ options.job={...options.job,accountRecordVersion:bad};
+ renderPages();const current=renderPages();
+ assert(!requests.length&&!timers.size&&current.error&&!current.logs,"incomplete account version authorized a log read");
+}
+options.job={...options.job,id:"other",accountRecordVersion:"record-A"};renderPages();
+assert(!requests.length&&renderPages().error,"a different displayed job authorized this read");
+options.job={...options.job,id:"one"};renderPages();`)
 	frontendPollingRun(t, vm, `ok(requests[0],logPage("old"));`)
 	frontendPollingRun(t, vm, `
+assert(renderPages().logs==="old","valid owner did not open");
 options.job={...options.job,createdAt:"2026-12-01T00:00:00.000000002Z"};
-assert(!renderPages().logs,"legacy timestamp change kept old data");`)
+assert(!renderPages().logs,"timestamp change kept old data");`)
 	frontendPollingRun(t, vm, `
 options.job={...options.job,email:"different@example.invalid"};renderPages();
-assert(requests[1].options.signal.aborted,"legacy account replacement did not retire first read");`)
+assert(requests[1].options.signal.aborted,"account replacement did not retire first read");`)
+	frontendPollingRun(t, vm, `ok(requests[2],logPage("new"));ok(requests[1],logPage("late"));`)
 	frontendPollingRun(t, vm, `
-ok(requests[2],logPage("new"));ok(requests[1],logPage("late"));`)
-	frontendPollingRun(t, vm, `
-assert(renderPages().logs==="new","legacy late read was adopted");unmount();`)
+assert(renderPages().logs==="new","late account read was adopted");
+options.job={...options.job,accountRecordVersion:undefined};renderPages();
+const incomplete=renderPages();assert(!incomplete.logs&&incomplete.error&&!timers.size&&requests.length===3,"unverified row kept earlier logs or polling");unmount();`)
 }
 
-func TestFrontendArchivedLogsRejectExplicitWrongOwnerAndAcceptLegacyPages(t *testing.T) {
+func TestFrontendLogsRejectIncompleteOrMismatchedReceipts(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/jobLogs.js")
 	frontendPollingRun(t, vm, frontendLogPagesHarness+`
-const active={id:"one",accountRecordVersion:"record-A",logs:"current"};
-const archive={id:"one",archiveId:"archive-one",logs:"archived"};
+const active={id:"one",accountRecordVersion:"record-A",logs:"current",entries:[],hasMore:false};
+const archive={id:"one",archiveId:"archive-one",logs:"archived",entries:[],hasMore:false};
 const mixed={...active,...archive};
 for(const [row,selected,expected] of [
   [active,false,true],[archive,true,true],[active,true,false],[archive,false,false],[mixed,true,false],[mixed,false,false],
   [{...active,id:undefined},false,false],[{...archive,id:undefined},true,false],
   [{...active,accountRecordVersion:undefined},false,false],[{...active,accountRecordVersion:null},false,false],
   [{...archive,archiveId:"archive-two"},true,false],[{...archive,archiveId:null},true,false],
+  [{...archive,archiveId:undefined},true,false],[{...active,accountRecordVersion:"record-B"},false,false],
+  [{...active,entries:null},false,false],[{...active,entries:[null]},false,false],[{...archive,entries:[{message:"unverified"}]},true,false],
+  [{...archive,hasMore:undefined},true,false],[{...active,hasMore:true},false,false],
+  [{...active,nextBefore:"stale"},false,false],[{...archive,warning:1},true,false],
 ]){
  let accepted=true;
  try {Insights.validateLogPage(row,"one",selected?"archive-one":"",selected?undefined:"record-A")} catch {accepted=false}
@@ -99,14 +112,14 @@ hook=renderPages();assert(hook.error&&!hook.logs,"another recycle group was disp
 hook.refresh();renderPages();`)
 	frontendPollingRun(t, vm, `ok(requests[2],{...logPage("current",[],true,"older"),archiveId:"archive-one"});`)
 	frontendPollingRun(t, vm, `hook=renderPages();assert(!hook.error&&hook.logs==="current","correct group was not accepted");hook.loadEarlier();`)
-	frontendPollingRun(t, vm, `ok(requests[3],logPage("legacy"));`)
-	frontendPollingRun(t, vm, `assert(renderPages().logs==="legacy\ncurrent","compatible earlier page was dropped");unmount();`)
+	frontendPollingRun(t, vm, `ok(requests[3],{...logPage("unbound"),archiveId:undefined});`)
+	frontendPollingRun(t, vm, `hook=renderPages();assert(hook.logs==="current"&&hook.error&&hook.hasMore&&!hook.historyLoaded,"unbound earlier page changed confirmed logs");unmount();`)
 }
 
 func TestFrontendJobLogsStaleCopyHandlerCannotCopyOldAccount(t *testing.T) {
 	vm := frontendInsightsVM(t, "components/job-logs.jsx")
 	frontendPollingRun(t, vm, logProgressComponentFixture)
-	frontendPollingRun(t, vm, `ok(requests[0],{id:"one",logs:"old owner",entries:[],hasMore:false});`)
+	frontendPollingRun(t, vm, `ok(requests[0],{id:"one",accountRecordVersion:"record-A",logs:"old owner",entries:[],hasMore:false});`)
 	frontendPollingRun(t, vm, `
 rerender();var oldCopy=findMatching(tree,n=>n.props?.["aria-label"]==="复制当前显示的日志").props.onClick;
 props.job={...props.job,email:"new@example.invalid",accountRecordVersion:"new-record"};rerender();oldCopy();

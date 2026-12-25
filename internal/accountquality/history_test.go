@@ -297,7 +297,7 @@ func TestProbeHistoryDeduplicatesNewestByKindAndID(t *testing.T) {
 	}
 }
 
-func TestProbeHistoryToleratesMalformedOptionalDataAndBackfillsOnlyEvidence(t *testing.T) {
+func TestProbeHistoryToleratesMalformedDataWithoutInferringEntries(t *testing.T) {
 	for _, raw := range []string{`"bad"`, `[{"finishedAt":"bad"}]`, `[{"kind":"PRIVATE-CANARY"}]`} {
 		var snapshot Snapshot
 		if err := json.Unmarshal([]byte(`{"id":"a","lastAttempt":{"status":"never"},"probeHistory":`+raw+`}`), &snapshot); err != nil || len(snapshot.ProbeHistory) != 0 || snapshot.ID != "a" {
@@ -314,8 +314,8 @@ func TestProbeHistoryToleratesMalformedOptionalDataAndBackfillsOnlyEvidence(t *t
 		t.Fatal(err)
 	}
 	n, err := New(root, fixtureProvider(f))
-	if err != nil || len(historyFor(t, n)) != 1 {
-		t.Fatal("confirmed legacy completion was not backfilled exactly once", err)
+	if err != nil || len(historyFor(t, n)) != 0 {
+		t.Fatal("startup inferred a history entry from a successful attempt", err)
 	}
 	row.Snapshot.LastAttempt.Status = "running"
 	if err := s.disk.WriteJSON(t.Context(), snapshotFile("a"), row); err != nil {

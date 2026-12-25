@@ -2,11 +2,15 @@
 package replenish
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
 
+	"tosub2-go-port/internal/authmaterial"
 	remote "tosub2-go-port/internal/inventoryremote"
 )
 
@@ -18,16 +22,14 @@ const (
 	CPACleanupTerminal = "terminal"
 	CPACleanupUpstream = "upstream_status"
 	sumQuotaBasis      = "sum"
-	legacyMaxThreshold = 10000
 	maxTargetCount     = 100000
-	// The largest valid legacy threshold must survive conversion to a direct sum.
-	maxSumThreshold    = legacyMaxThreshold * maxTargetCount
+	maxSumThreshold    = 1_000_000_000
 	maxLifetimeMinutes = 5256000
 )
 
 type Policy struct {
 	SourceScope      string          `json:"sourceScope"`
-	SourcePreference string          `json:"sourcePreference,omitempty"`
+	SourcePreference string          `json:"sourcePreference"`
 	QuotaBasis       string          `json:"quotaBasis"`
 	Revision         int64           `json:"revision"`
 	ConfigRevision   string          `json:"configRevision,omitempty"` // connection at last policy save; not an execution binding
@@ -44,43 +46,67 @@ type Policy struct {
 	IntervalMinutes  int             `json:"intervalMinutes"`
 	RoundLimit       int             `json:"roundLimit"`
 	TotalLimit       int             `json:"totalLimit"`
-	PreUploadReview  PreUploadReview `json:"preUploadReview,omitzero"`
+	PreUploadReview  PreUploadReview `json:"preUploadReview"`
 	CooldownMinutes  int             `json:"cooldownMinutes"`
 	RefreshEnabled   bool            `json:"refreshEnabled"`
 	CleanupEnabled   bool            `json:"cleanupEnabled"`
 	CPACleanupMode   string          `json:"cpaCleanupMode,omitempty"`
 	CleanupLimit     int             `json:"cleanupLimit"`
-	GroupID          int64           `json:"groupId,omitempty"` // historical Sub2API policy files
 }
 
 func DefaultPolicy() Policy {
 	return Policy{SourceScope: SourceAll, SourcePreference: CredentialsFirst, QuotaBasis: sumQuotaBasis, TargetCount: 10, CountEnabled: true, AdvanceVersion: 1, AdvancePercent: 50, ThresholdPercent: 30, IntervalMinutes: 5, RoundLimit: 5, TotalLimit: 100, CooldownMinutes: 5, CleanupLimit: 5, PreUploadReview: defaultPreUploadReview()}
 }
 
-// NormalizeSourcePreference supplies the legacy order without changing either
-// source's eligibility or independent automatic switches. Invalid nonempty
-// values remain invalid so callers cannot silently enable a different order.
-func NormalizeSourcePreference(value string) string {
-	if value == "" {
-		return CredentialsFirst
+// DefaultPolicyForTarget initializes a new installation only. A persisted
+// or submitted policy must state every switch and threshold explicitly.
+func DefaultPolicyForTarget(target string) Policy {
+	p := DefaultPolicy()
+	if target == "cpa" {
+		p.CPACleanupMode = CPACleanupTerminal
 	}
-	return value
+	return p
 }
 
-func sourcePreference(value string) string { return NormalizeSourcePreference(value) }
-
-func sourceScope(value string) string {
-	if value == "" {
-		return SourceAll
+// DecodePolicy checks the complete wire shape shared by the monitor editor
+// and storage. Target-specific values are checked by ValidateUnifiedPolicy.
+func DecodePolicy(data []byte) (Policy, error) {
+	var p Policy
+	if authmaterial.DecodeMetadata(data, &p) != nil || !completePolicyFields(data, reflect.TypeFor[Policy]()) {
+		return Policy{}, ErrPolicyUnreadable
 	}
-	return value
+	return p, nil
+}
+
+// Reject nulls, case aliases and unknown fields before a missing switch
+// can be confused with an explicit false or zero.
+func completePolicyFields(data []byte, schema reflect.Type) bool {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(data, &fields) != nil || fields == nil {
+		return false
+	}
+	for i := range schema.NumField() {
+		name, options, _ := strings.Cut(schema.Field(i).Tag.Get("json"), ",")
+		raw, ok := fields[name]
+		if !ok {
+			if options == "omitempty" {
+				continue
+			}
+			return false
+		}
+		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			return false
+		}
+		delete(fields, name)
+	}
+	return len(fields) == 0
 }
 
 var ErrQuotaBasis = errors.New("额度计算方式已更新，请重新加载控制台")
 var ErrAdvanceVersion = errors.New("提前补充规则版本不受支持，请重新加载控制台")
 var ErrAdvancePolicy = errors.New("预计存活时长和提前分钟须在 0–5256000 分钟内；启用时均须大于 0，且提前分钟小于预计存活时长；提前补充比例须在 0–100% 内")
 var ErrPolicy = errors.New("策略参数或目标范围无效")
-var ErrPolicyUnreadable = errors.New("此目标策略不可读，请检查统一号池配置 pool-monitor.json 或对应历史 policy.json 的权限，必要时恢复完整备份，再读取本地状态")
+var ErrPolicyUnreadable = errors.New("此目标策略不可读，请核对号池配置的格式和权限后重新读取")
 var ErrRevision = errors.New("目标连接或策略已变化，请重新读取当前状态后操作")
 var ErrWrite = errors.New("写入未提交，已停止操作")
 var ErrStorage = errors.New("本地持久化或读回未确认，请核对操作记录")
@@ -90,36 +116,33 @@ var ErrPaused = errors.New("新操作已暂停")
 var ErrConnection = errors.New("请在服务配置中确认并保存目标连接")
 var ErrUnifiedControl = errors.New("策略已由号池监控统一管理，请使用保存并应用")
 
-// ValidateUnifiedPolicy checks a normalized snapshot without consulting a
-// connection, changing revisions or applying legacy defaults. Unified storage
-// must preserve every policy field even when its mode is inactive.
+// ValidateUnifiedPolicy checks a complete snapshot without consulting a
+// connection or changing revisions, including when automation is disabled.
 func ValidateUnifiedPolicy(target string, p Policy) error {
-	if !validTarget(target) || !p.valid(target) || p.QuotaBasis != sumQuotaBasis || p.GroupID != 0 || target == "cpa" && p.CPACleanupMode == "" {
+	if !validTarget(target) || !p.valid(target) {
 		return ErrPolicyUnreadable
 	}
 	return nil
 }
 
 func (p Policy) valid(target string) bool {
-	switch p.CPACleanupMode {
-	case "": // legacy files and Sub2API
-	case CPACleanupTerminal, CPACleanupUpstream:
-		if target != "cpa" {
+	if target == "cpa" {
+		if p.CPACleanupMode != CPACleanupTerminal && p.CPACleanupMode != CPACleanupUpstream {
 			return false
 		}
-	default:
+	} else if p.CPACleanupMode != "" {
 		return false
 	}
-	if p.SourceScope != SourceAll && p.SourceScope != SourceProject {
+	if p.QuotaBasis != sumQuotaBasis || p.SourceScope != SourceAll && p.SourceScope != SourceProject {
 		return false
 	}
-	if order := sourcePreference(p.SourcePreference); order != CredentialsFirst && order != AccountsFirst {
+	if p.SourcePreference != CredentialsFirst && p.SourcePreference != AccountsFirst {
 		return false
 	}
 	if p.AdvanceVersion != 1 || !p.advanceValid() || !p.PreUploadReview.valid(p.RoundLimit) {
 		return false
 	}
-	return p.Revision >= 0 && p.TargetCount > 0 && p.TargetCount <= maxTargetCount && p.ThresholdPercent >= 0 && p.ThresholdPercent <= maxSumThreshold && p.IntervalMinutes >= 1 && p.IntervalMinutes <= 10080 && p.RoundLimit >= 1 && p.RoundLimit <= 100 && p.TotalLimit >= 1 && p.TotalLimit <= 100000 && p.CooldownMinutes >= 0 && p.CooldownMinutes <= 10080 && p.CleanupLimit >= 1 && p.CleanupLimit <= 100 && p.GroupID >= 0 && (target == "sub2api" || p.GroupID == 0) && (!p.Enabled || p.CountEnabled || p.QuotaEnabled || p.AdvanceEnabled)
+	return p.Revision >= 0 && p.TargetCount > 0 && p.TargetCount <= maxTargetCount && p.ThresholdPercent >= 0 && p.ThresholdPercent <= maxSumThreshold && p.IntervalMinutes >= 1 && p.IntervalMinutes <= 10080 && p.RoundLimit >= 1 && p.RoundLimit <= 100 && p.TotalLimit >= 1 && p.TotalLimit <= 100000 && p.CooldownMinutes >= 0 && p.CooldownMinutes <= 10080 && p.CleanupLimit >= 1 && p.CleanupLimit <= 100 && (!p.Enabled || p.CountEnabled || p.QuotaEnabled || p.AdvanceEnabled)
 }
 
 func (p Policy) advanceValid() bool {
@@ -128,42 +151,31 @@ func (p Policy) advanceValid() bool {
 		(!p.AdvanceEnabled || p.LifetimeMinutes > 0 && p.LeadMinutes > 0 && p.LeadMinutes < p.LifetimeMinutes)
 }
 
-// Previous Sub2API receipts compared a heterogeneous operations feed to the
-// account listing. Keep the original counts when reading historical runs.
-type legacyScopeMismatch struct {
-	GroupID      int64 `json:"groupId,omitempty"`
-	Visible      int   `json:"visible"`
-	Realtime     int   `json:"realtime"`
-	RealtimeOnly int   `json:"realtimeOnly"`
-	VisibleOnly  int   `json:"visibleOnly"`
-}
-
 type Summary struct {
-	SourceScope        string               `json:"sourceScope,omitempty"`
-	QuotaBasis         string               `json:"quotaBasis,omitempty"`
-	At                 time.Time            `json:"at"`
-	Complete           bool                 `json:"complete"`
-	ScopeMismatch      *legacyScopeMismatch `json:"scopeMismatch,omitempty"`
-	IdentitiesRedacted bool                 `json:"identitiesRedacted,omitempty"`
-	ObservedRecords    *int                 `json:"observedRecords,omitempty"`
-	EligibleRecords    *int                 `json:"eligibleRecords,omitempty"`
-	AccountStatuses    map[string]int       `json:"accountStatuses,omitempty"`
-	CountBasis         string               `json:"countBasis,omitempty"`
-	CountComplete      bool                 `json:"countComplete"`
-	QuotaComplete      bool                 `json:"quotaComplete"`
-	QuotaAvailability  string               `json:"quotaAvailability,omitempty"`
-	Normal             int                  `json:"normal"`
-	Abnormal           int                  `json:"abnormal"`
-	Unknown            int                  `json:"unknown"`
-	Capacity           float64              `json:"capacity"`
-	Percent            float64              `json:"percent"`
-	CountLow           bool                 `json:"countLow"`
-	QuotaLow           bool                 `json:"quotaLow"`
-	AdvanceLow         bool                 `json:"advanceLow,omitempty"`
-	Advance            *AdvanceSummary      `json:"advance,omitempty"`
-	Reason             string               `json:"reason"`
-	Plans              map[string]int       `json:"plans"`
-	Records            []remote.Record      `json:"records,omitempty"`
+	SourceScope        string          `json:"sourceScope,omitempty"`
+	QuotaBasis         string          `json:"quotaBasis,omitempty"`
+	At                 time.Time       `json:"at"`
+	Complete           bool            `json:"complete"`
+	IdentitiesRedacted bool            `json:"identitiesRedacted,omitempty"`
+	ObservedRecords    *int            `json:"observedRecords,omitempty"`
+	EligibleRecords    *int            `json:"eligibleRecords,omitempty"`
+	AccountStatuses    map[string]int  `json:"accountStatuses,omitempty"`
+	CountBasis         string          `json:"countBasis,omitempty"`
+	CountComplete      bool            `json:"countComplete"`
+	QuotaComplete      bool            `json:"quotaComplete"`
+	QuotaAvailability  string          `json:"quotaAvailability,omitempty"`
+	Normal             int             `json:"normal"`
+	Abnormal           int             `json:"abnormal"`
+	Unknown            int             `json:"unknown"`
+	Capacity           float64         `json:"capacity"`
+	Percent            float64         `json:"percent"`
+	CountLow           bool            `json:"countLow"`
+	QuotaLow           bool            `json:"quotaLow"`
+	AdvanceLow         bool            `json:"advanceLow,omitempty"`
+	Advance            *AdvanceSummary `json:"advance,omitempty"`
+	Reason             string          `json:"reason"`
+	Plans              map[string]int  `json:"plans"`
+	Records            []remote.Record `json:"records,omitempty"`
 }
 
 func (s Summary) needsUpload() bool { return s.CountLow || s.QuotaLow || s.AdvanceLow }
@@ -171,9 +183,6 @@ func (s Summary) needsUpload() bool { return s.CountLow || s.QuotaLow || s.Advan
 func (s Summary) policyCount() int {
 	if s.CountBasis == "eligible_oauth_records" && s.EligibleRecords != nil {
 		return *s.EligibleRecords
-	}
-	if s.CountBasis == "visible_oauth_records" && s.ObservedRecords != nil {
-		return *s.ObservedRecords
 	}
 	return s.Normal
 }
@@ -449,7 +458,7 @@ func evaluate(p Policy, o remote.Observation, now time.Time, owned bool) Summary
 // The final upload preflight also needs the next time its demand can
 // change. Collect that boundary during the existing pass over scoped rows.
 func evaluateUntil(p Policy, o remote.Observation, now time.Time, owned bool, until *time.Time) Summary {
-	s := Summary{SourceScope: sourceScope(p.SourceScope), QuotaBasis: sumQuotaBasis, At: o.ObservedAt, Complete: o.Complete, IdentitiesRedacted: o.IdentitiesRedacted, CountComplete: o.Complete, QuotaComplete: o.Complete, Plans: map[string]int{}, Records: o.Records}
+	s := Summary{SourceScope: p.SourceScope, QuotaBasis: sumQuotaBasis, At: o.ObservedAt, Complete: o.Complete, IdentitiesRedacted: o.IdentitiesRedacted, CountComplete: o.Complete, QuotaComplete: o.Complete, Plans: map[string]int{}, Records: o.Records}
 	s.CountBasis = "verified_identities"
 	if o.IdentitiesRedacted {
 		s.CountBasis = "eligible_oauth_records"

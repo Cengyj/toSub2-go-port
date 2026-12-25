@@ -210,7 +210,8 @@ func TestFrontendUsageColumnKeepsAttemptAndPersistenceOutcomesAccessible(t *test
 	vm := frontendUsageColumnVM(t)
 	frontendPollingRun(t, vm, `
 for (const [status,label] of [["queued","查询已排队"],["running","正在查询"],["failed","本次查询失败"],["partial","查询结果不完整"],["skipped","本次查询已跳过"],["canceled","查询已取消或中断"]]) {
-  const tree = renderComponent("AccountInsightSummary",{snapshot:{lastAttempt:{status}},onOpen(){}});
+  const refreshState=status==="running"?"active":status==="queued"?"queued":"eligible";
+  const tree = renderComponent("AccountInsightSummary",{snapshot:{refreshState,lastAttempt:{status}},onOpen(){}});
   if(["skipped","canceled"].includes(status))assertEmptyUsageTrack(tree);
   else assert(tree.props["aria-label"].includes(label), "active or failed request lost accessible details: " + status);
   // Empty observations share the same fixed footer as measured observations.
@@ -221,7 +222,7 @@ for (const [status,label] of [["queued","查询已排队"],["running","正在查
   } else assert(!content(tree).includes(label), "terminal process notice was duplicated in the compact row: " + status);
   assert(!tree?.props.title.includes(label), "hover repeated the visible process notice: " + status);
   assert(!find(tree,"progress") && !content(tree).includes("已获取") && !content(tree).includes("查询成功"), "attempt without data claimed acquired quota");
-  const retained=renderComponent("AccountInsightSummary",{snapshot:{lastAttempt:{status},usage:{observedAt:"2026-10-30T12:00:00Z",windows:[{windowSeconds:18000,usedPercent:37}]}},onOpen(){}});
+  const retained=renderComponent("AccountInsightSummary",{snapshot:{refreshState,lastAttempt:{status},usage:{observedAt:"2026-10-30T12:00:00Z",windows:[{windowSeconds:18000,usedPercent:37}]}},onOpen(){}});
   assert(find(retained,"progress").props.value===37&&!usageClass(retained,"usage-next-reset").length&&!usageNodes(retained,"time").length, "process feedback changed an existing quota or invented a reset from its observation time");
 }
 for (const snapshot of [{persisted:false,lastAttempt:{status:"failed"}},{persisted:false,lastAttempt:{status:"partial"},usage:{observedAt:"2026-10-31T12:00:00Z",windows:[{windowSeconds:18000,usedPercent:27}]}}]) {
@@ -343,10 +344,10 @@ assert(Number(find(findMatching(tree,node=>node.type==="tr"&&node.props.classNam
 func TestFrontendUsageColumnIdentityFilterRejectsOtherAuthorizationSnapshots(t *testing.T) {
 	vm := frontendBrowserVM(t, "accountInsights")
 	frontendPollingRun(t, vm, `
-const job = {id:"synthetic-usage",authorizationMethod:"chatgpt"};
-const current = {id:job.id,authorizationMethod:"chatgpt",usage:{windows:[{windowSeconds:18000,usedPercent:61}]}};
+const job = {id:"synthetic-usage",authorizationMethod:"chatgpt",accountVersion:"observed-usage"};
+const current = {id:job.id,authorizationMethod:"chatgpt",accountVersion:job.accountVersion,authorizationRevision:"grant-usage",usage:{windows:[{windowSeconds:18000,usedPercent:61}]}};
 assert(Browser.insightSnapshotForJob(job,current) === current, "matching usage snapshot was copied or discarded");
-for (const candidate of [undefined,null,{...current,id:"other-synthetic"},{...current,authorizationMethod:"unsupported"},{...current,authorizationMethod:undefined}]) {
+for (const candidate of [undefined,null,{...current,accountVersion:undefined},{...current,authorizationRevision:undefined},{...current,accountVersion:"other-version"},{...current,id:"other-synthetic"},{...current,authorizationMethod:"unsupported"},{...current,authorizationMethod:undefined}]) {
   assert(Browser.insightSnapshotForJob(job,candidate) === undefined, "another account or authorization method leaked into the usage column");
 }
 assert(Browser.insightSnapshotForJob({...job,authorizationMethod:"unsupported"},current) === undefined, "authorization switch retained the previous identity's usage");

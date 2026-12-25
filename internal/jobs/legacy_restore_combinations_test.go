@@ -12,10 +12,9 @@ import (
 	"tosub2-go-port/internal/store"
 )
 
-// These combinations follow syncCompletedOutputs/restoredOutputOperationState
-// in the original console for private results. Restored login intent now requires
-// explicit user admission even when the old record had not reached the network.
-func TestLegacyRestoreArtifactAndOperationCombinations(t *testing.T) {
+// Restored login intent requires explicit user admission even when the
+// interrupted operation had not reached the network.
+func TestRestoreArtifactAndOperationCombinations(t *testing.T) {
 	cases := []struct {
 		name, status, operation, result, want string
 		output, checkpoint                    bool
@@ -26,12 +25,12 @@ func TestLegacyRestoreArtifactAndOperationCombinations(t *testing.T) {
 		{name: "old_output_checkpoint_interrupted_login", status: "phone_otp", operation: "relogin", output: true, checkpoint: true, want: StatusFailed},
 		{name: "old_output_no_metadata_state", output: true, checkpoint: true, want: StatusSucceeded},
 		{name: "old_output_queued_refresh", status: StatusQueued, operation: "refresh", output: true, want: StatusFailed},
-		{name: "old_output_interrupted_password", status: "password_add_starting", operation: "add_password", output: true, want: StatusSucceeded},
-		{name: "old_output_password_result", status: "password_add_starting", operation: "add_password", result: "password", output: true, want: StatusSucceeded},
-		{name: "old_output_totp_result", status: "totp_starting", operation: "setup_2fa", result: "totp", output: true, want: StatusSucceeded},
-		{name: "checkpoint_password_result", status: "password_add_starting", operation: "add_password", result: "password", checkpoint: true, want: StatusFailed},
-		{name: "checkpoint_totp_result", status: "totp_starting", operation: "setup_2fa", result: "totp", checkpoint: true, want: StatusFailed},
-		{name: "checkpoint_failed_private_result", status: StatusFailed, operation: "setup_2fa", result: "totp", checkpoint: true, want: StatusFailed},
+		{name: "old_output_interrupted_password", status: "password_add_starting", operation: "add-password", output: true, want: StatusSucceeded},
+		{name: "old_output_password_result", status: "password_add_starting", operation: "add-password", result: "password", output: true, want: StatusSucceeded},
+		{name: "old_output_totp_result", status: "totp_starting", operation: "setup-2fa", result: "totp", output: true, want: StatusSucceeded},
+		{name: "checkpoint_password_result", status: "password_add_starting", operation: "add-password", result: "password", checkpoint: true, want: StatusFailed},
+		{name: "checkpoint_totp_result", status: "totp_starting", operation: "setup-2fa", result: "totp", checkpoint: true, want: StatusFailed},
+		{name: "checkpoint_failed_private_result", status: StatusFailed, operation: "setup-2fa", result: "totp", checkpoint: true, want: StatusFailed},
 		{name: "checkpoint_queued_login", status: StatusQueued, checkpoint: true, want: StatusFailed},
 		{name: "checkpoint_old_totp_stage", status: "totp_starting", checkpoint: true, want: StatusFailed},
 		{name: "checkpoint_failed_login", status: StatusFailed, checkpoint: true, want: StatusFailed},
@@ -58,29 +57,39 @@ func TestLegacyRestoreArtifactAndOperationCombinations(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			write("job-meta.json", map[string]any{"email": email, "status": tc.status, "last_operation_type": tc.operation, "prompt": "old prompt", "last_error": "old safe error"})
+			write("job-meta.json", jobMetadataFixture(map[string]any{"id": tc.name, "email": email, "status": tc.status, "operation": tc.operation, "last_operation_type": tc.operation, "prompt": "old prompt", "last_error": "old safe error"}))
 			if tc.output {
-				// The old restore smoke deliberately accepts a valid v1 envelope
-				// without asserting that usable credentials remain in its output.
+				// An export is evidence of a result, not proof of current usability.
 				write("sub2api-import-oauth.json", map[string]any{"type": "sub2api-data", "version": 1, "accounts": []any{map[string]any{"name": "oauth---" + email, "credentials": map[string]any{"email": email}}}})
 			}
 			if tc.checkpoint {
 				write("login-checkpoint.json", map[string]any{"version": 1, "email": email, "stage": "email_verified", "oauth": map[string]any{"phone": "+12025550171"}})
 			}
+			vault := credentials.NewMemoryStore()
 			if tc.result == "password" {
-				write("password-add-result.json", map[string]any{"version": 1, "email": email, "password": "Synthetic-Password9!", "added_at": "2026-09-25T12:00:00Z"})
+				const candidate = "Synthetic-Password9!"
+				if err := vault.Save(email, credentials.Credentials{PendingPassword: candidate}); err != nil {
+					t.Fatal(err)
+				}
+				writePasswordResultFixture(t, dir.Path("password-add-result.json"), email, candidate)
 			}
 			if tc.result == "totp" {
-				write("totp-setup-result.json", map[string]any{"version": 1, "email": email, "secret": "JBSWY3DPEHPK3PXP", "activation_succeeded": true})
+				var candidate credentials.Credentials
+				writeSetupResultFixture(t, dir.Path("totp-setup-result.json"), email, "JBSWY3DPEHPK3PXP", &candidate)
+				if err := vault.Save(email, candidate); err != nil {
+					t.Fatal(err)
+				}
 			}
 			m := NewManager(context.Background(), 1, root, nil)
-			vault := credentials.NewMemoryStore()
 			m.SetCredentialStore(vault)
 			if err := m.Restore(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 			j, ok := m.Get(tc.name)
-			if !ok || j.Status != tc.want || j.ResultSaved != tc.output {
+			if !ok {
+				t.Fatal("CLI record missing")
+			}
+			if j.Status != tc.want || j.ResultSaved != tc.output {
 				t.Fatalf("got present=%v status=%s downloadable=%v, want %s/%v", ok, j.Status, j.ResultSaved, tc.want, tc.output)
 			}
 			if len(m.pending) != 0 {
@@ -102,13 +111,13 @@ func TestLegacyRestoreArtifactAndOperationCombinations(t *testing.T) {
 	}
 }
 
-func TestLegacyRestorePreservesOperationTimestampAndArtifactTimes(t *testing.T) {
+func TestRestorePreservesOperationTimestampAndArtifactTimes(t *testing.T) {
 	root, _ := store.New(t.TempDir())
 	dir, _ := store.New(filepath.Join(root.Root, "historical"))
 	completed := time.Date(2026, 8, 12, 8, 0, 0, 0, time.UTC)
 	operation := completed.Add(time.Hour)
 	updated := operation.Add(time.Minute)
-	if err := dir.WriteJSON(context.Background(), "job-meta.json", map[string]any{"email": "historical@example.test", "status": StatusFailed, "updated_at": updated, "last_operation_at": operation, "last_operation_type": "relogin"}); err != nil {
+	if err := dir.WriteJSON(context.Background(), "job-meta.json", jobMetadataFixture(map[string]any{"id": "historical", "email": "historical@example.test", "status": StatusFailed, "updated_at": updated, "last_operation_at": operation, "operation": "relogin", "last_operation_type": "relogin"})); err != nil {
 		t.Fatal(err)
 	}
 	if err := dir.WriteJSON(context.Background(), "sub2api-import-oauth.json", map[string]any{"type": "sub2api-data", "version": 1, "accounts": []any{map[string]any{"credentials": map[string]any{"email": "historical@example.test"}}}}); err != nil {

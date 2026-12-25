@@ -18,15 +18,34 @@ import (
 	"tosub2-go-port/internal/sub2api"
 )
 
+// The parent here is a synthetic cycle. Its child must still be admitted
+// and persisted by the same manager used for a scheduled repair.
+func queueCPAWorkflowFixture(t *testing.T, manager *jobs.Manager, initial *jobs.Job, input map[string]any, plans ...string) *jobs.Job {
+	t.Helper()
+	ref := jobs.AutomationRef{CycleID: "cycle", ChildID: "repair-cpa", Target: jobs.UploadTargetCPA, Purpose: jobs.AutomaticPurposeRepair401, PolicyRevision: 3, ConfigRevision: "connection"}
+	manager.SetAutomaticChildGuard(func(_ context.Context, got jobs.AutomationRef) (func(), error) {
+		if got != ref {
+			return nil, jobs.ErrAutomaticChildChanged
+		}
+		return func() {}, nil
+	})
+	child, err := manager.QueueAutomaticChild(t.Context(), jobs.AutomaticChildRequest{
+		Ref: ref, JobID: initial.ID, Backend: "cpa-backend", Values: input, RemotePlanTypes: plans,
+		ExpectedOperationAt: initial.LastOperationAt, ExpectedOAuthResultID: initial.OAuthResultID,
+	})
+	job, ok := manager.Get(initial.ID)
+	if err != nil || !child.Admitted || !child.PersistenceConfirmed || !ok || job.Automation != ref {
+		t.Fatal("fixture failed to confirm the selected child", err)
+	}
+	return job
+}
+
 func TestCPAAutomaticReloginRetainsGrantAndRechecksUploadPolicy(t *testing.T) {
 	for _, scenario := range []string{"success", "disabled", "new-plan", "gate-policy-change", "identity", "unknown", "permanent-auth", "remote-disabled", "remote-missing", "remote-removed-during-gate", "remote-recovered", "remote-plan", "remote-identity", "remote-read-failed", "read-policy-change", "read-quality-change"} {
 		t.Run(scenario, func(t *testing.T) {
 			manager, _, initial, root := workflowPanicFixture(t)
-			legacy := cpa.LegacyAuthFilename(initial.Email, "workspace-cpa")
-			filename := legacy
-			if scenario == "success" {
-				filename = initial.Email + ".json"
-			}
+			marker := cpa.WorkspaceMarker(initial.Email, "workspace-cpa")
+			filename := initial.Email + ".json"
 			var writes, reads atomic.Int32
 			var qualityRequired, removed atomic.Bool
 			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -38,7 +57,7 @@ func TestCPAAutomaticReloginRetainsGrantAndRechecksUploadPolicy(t *testing.T) {
 						_, _ = w.Write([]byte(`{"error":"private-remote-status-canary"}`))
 						return
 					}
-					entry := map[string]any{"name": filename, "note": legacy, "type": "codex", "status": "error", "status_message": "invalid_grant", "email": initial.Email, "account_id": "workspace-cpa", "plan_type": "plus"}
+					entry := map[string]any{"name": filename, "note": marker, "type": "codex", "status": "error", "status_message": "invalid_grant", "email": initial.Email, "account_id": "workspace-cpa", "plan_type": "plus"}
 					switch scenario {
 					case "remote-disabled":
 						entry["disabled"] = true
@@ -66,7 +85,7 @@ func TestCPAAutomaticReloginRetainsGrantAndRechecksUploadPolicy(t *testing.T) {
 						_, _ = w.Write([]byte(`{"error":"file not found"}`))
 						return
 					}
-					_ = json.NewEncoder(w).Encode(map[string]any{"type": "codex", "note": legacy, "email": initial.Email, "account_id": "workspace-cpa"})
+					_ = json.NewEncoder(w).Encode(map[string]any{"type": "codex", "note": marker, "email": initial.Email, "account_id": "workspace-cpa"})
 					return
 				}
 				writes.Add(1)
@@ -125,16 +144,10 @@ func TestCPAAutomaticReloginRetainsGrantAndRechecksUploadPolicy(t *testing.T) {
 			}
 			manager.SetRunner(ReloginUploadRunner(manager, operation, upload))
 			input := map[string]any{
-				"cpaRepairAccountId": "workspace-cpa",
-				"cpaConfig":          map[string]any{"baseUrl": remote.URL, "adminApiKey": "synthetic-cpa-key"},
+				"cpaRepairAccountId": "workspace-cpa", "cpaRepairFilename": initial.Email + ".json",
+				"cpaConfig": map[string]any{"baseUrl": remote.URL, "adminApiKey": "synthetic-cpa-key"},
 			}
-			if filename != legacy {
-				input["cpaRepairFilename"] = filename
-			}
-			_, err := manager.QueueCPAAutoRepair(initial.ID, "cpa-backend", input, "plus")
-			if err != nil {
-				t.Fatal(err)
-			}
+			queueCPAWorkflowFixture(t, manager, initial, input, "plus")
 			manager.Start()
 			var current *jobs.Job
 			deadline := time.Now().Add(3 * time.Second)
@@ -185,13 +198,10 @@ func TestCPAAutomaticReloginRetainsGrantAndRechecksUploadPolicy(t *testing.T) {
 func TestCPAAutomaticCancellationAfterAuthorizationPausesBeforeUpload(t *testing.T) {
 	manager, _, initial, _ := workflowPanicFixture(t)
 	manager.SetCPAAutoRepairPolicy(jobs.AutoRepairPolicy{Enabled: true, Backend: "cpa-backend"})
-	job, err := manager.QueueCPAAutoRepair(initial.ID, "cpa-backend", map[string]any{
-		"cpaRepairAccountId": "workspace-cpa",
-		"cpaConfig":          map[string]any{"baseUrl": "https://cpa.example.test", "adminApiKey": "synthetic-cpa-key"},
+	job := queueCPAWorkflowFixture(t, manager, initial, map[string]any{
+		"cpaRepairAccountId": "workspace-cpa", "cpaRepairFilename": initial.Email + ".json",
+		"cpaConfig": map[string]any{"baseUrl": "https://cpa.example.test", "adminApiKey": "synthetic-cpa-key"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	operation := func(context.Context, *jobs.Job, func(jobs.JobEvent)) error {
@@ -201,7 +211,7 @@ func TestCPAAutomaticCancellationAfterAuthorizationPausesBeforeUpload(t *testing
 	}
 	uploads := 0
 	upload := func(context.Context, *jobs.Job, func(jobs.JobEvent)) error { uploads++; return nil }
-	err = ReloginUploadRunner(manager, operation, upload)(ctx, job, func(jobs.JobEvent) {})
+	err := ReloginUploadRunner(manager, operation, upload)(ctx, job, func(jobs.JobEvent) {})
 	current, _ := manager.Get(job.ID)
 	if !errors.Is(err, context.Canceled) || uploads != 0 || !current.ResultSaved || !current.ReloginAuthorizationSaved || !current.AutoRepairSyncPaused || current.ReloginUploadStatus != "skipped" {
 		t.Fatal("cancellation between saving authorization and starting upload lost the pause fence")

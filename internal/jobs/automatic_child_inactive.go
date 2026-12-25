@@ -128,27 +128,19 @@ func readRetainedMetadata(ctx context.Context, path string) ([]*Job, error) {
 }
 
 func decodeRetainedMetadata(ctx context.Context, raw recoveryDocument) ([]*Job, error) {
-	if string(raw["version"]) != "2" || len(raw["jobs"]) == 0 || len(raw["trash"]) == 0 {
-		return nil, ErrAutomaticChildStorage
-	}
-	trash, trashedIDs, trashedEmails, err := decodeTrash(raw["trash"], true)
+	trash, trashedIDs, trashedEmails, err := decodeTrash(raw["trash"])
 	if err != nil {
 		return nil, ErrAutomaticChildStorage
 	}
-	var rows []json.RawMessage
-	if json.Unmarshal(raw["jobs"], &rows) != nil || rows == nil {
+	records, err := raw.activeJobs(ctx, trashedIDs, trashedEmails)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, ErrAutomaticChildStorage
 	}
-	jobs, seen := make([]*Job, 0, len(rows)), map[string]bool{}
-	for _, row := range rows {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		job, valid := decodeJobRecord(row, "", true)
-		if !valid || !safeAccountID(job.ID) || seen[job.ID] || trashedIDs[job.ID] || trashedEmails[emailKey(job.Email)] {
-			return nil, ErrAutomaticChildStorage
-		}
-		seen[job.ID] = true
+	jobs := make([]*Job, 0, len(records)+len(trashedIDs))
+	for _, job := range records {
 		jobs = append(jobs, job)
 	}
 	for _, entry := range trash {

@@ -32,10 +32,10 @@ func TestFrontendRefreshReconciliationKeepsCancellationAvailable(t *testing.T) {
 	vm := frontendInsightsVM(t, "components/account-insights.jsx")
 	frontendPollingRun(t, vm, `
 var canceled=0;
-var job={id:"one",email:"synthetic@example.invalid",authorizationMethod:"chatgpt"};
-var snapshot={id:"one",authorizationMethod:"chatgpt",canQuery:false,lastAttempt:{status:"running"}};
+var job={...observedAccount("one"),email:"synthetic@example.invalid"};
+var snapshot={...usageObservation("one"),canQuery:false,refreshState:"active",lastAttempt:{status:"running"}};
 var insights={settings:config,settingsLoaded:true,settingsLoading:false,verificationRequired:false,actionBusy:false,refreshPending:true,saving:false,revision:0,cancel:async()=>{canceled++;return {cancelled:true};}};
-var tree=renderComponent("AccountInsightsDialog",{job,token:"synthetic",initialSnapshot:snapshot,insights,onClose(){}});
+var tree=renderComponent("AccountInsightsDialog",{subject:job,token:"synthetic",initialSnapshot:snapshot,insights,onClose(){}});
 assert(findButton(tree,"立即查询").props.disabled,"pending reconciliation permits duplicate refresh");
 assert(!findButton(tree,"取消查询").props.disabled,"refresh lifecycle locked the cancellation control");
 findButton(tree,"取消查询").props.onClick();

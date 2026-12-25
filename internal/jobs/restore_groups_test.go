@@ -39,7 +39,7 @@ func TestRestoreQuarantineByNormalizedAccount(t *testing.T) {
 	write := func(id, email, op string, persisted bool) string {
 		path := filepath.Join(disk.Root, id, "totp-setup-result.json")
 		out := completionFixtureResult(email, op, completionFixtureSeed, "business_receipt", persisted)
-		if err := protocol.WritePrivateJSON(path, out); err != nil {
+		if err := writeResetJournalFixture(t.Context(), path, email, out); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := protocol.ReadTOTPResetCompletion(path, email); err != nil {

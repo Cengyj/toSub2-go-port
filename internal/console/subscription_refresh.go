@@ -49,11 +49,10 @@ func (s *Server) addSubscriptionRefreshState(out map[string]any, j *jobs.Job) {
 	out["subscriptionPlanCheckedAt"], out["subscriptionPlanSource"], out["subscriptionPlanStale"] = j.SubscriptionPlanCheckedAt, j.SubscriptionPlanSource, j.SubscriptionPlanStale
 }
 
-// Older consoles sent {}. If an account is supplied every part of the
-// operation is required, including explicit zero times and a zero attempt.
+// Pointers distinguish an explicit zero time or attempt from an omitted field.
 type subscriptionSelection struct {
 	accountIdentityRequest
-	AccountVersion      accountOperationVersion `json:"accountVersion,omitempty"`
+	AccountVersion      accountOperationVersion `json:"accountVersion"`
 	Attempt             *int                    `json:"attempt"`
 	LastOperationAt     *time.Time              `json:"lastOperationAt"`
 	AuthorizationMethod string                  `json:"authorizationMethod"`
@@ -61,27 +60,23 @@ type subscriptionSelection struct {
 
 func (s *Server) refreshSubscription(w http.ResponseWriter, r *http.Request, id string) {
 	var body struct {
-		Account *subscriptionSelection `json:"account"`
+		Account subscriptionSelection `json:"account"`
 	}
 	if !decodeObservationJSON(w, r, &body, "account") {
 		return
 	}
 	a := body.Account
-	if a != nil && (!safePathID(a.ID) || strings.TrimSpace(a.Email) == "" || a.CreatedAt == nil || a.LastOperationAt == nil ||
-		a.Attempt == nil || *a.Attempt < 0 || a.AuthorizationMethod == "") {
+	if !safePathID(a.ID) || strings.TrimSpace(a.Email) == "" || a.CreatedAt == nil || a.LastOperationAt == nil ||
+		a.Attempt == nil || *a.Attempt < 0 || a.AuthorizationMethod == "" || a.AccountVersion == "" {
 		writeError(w, http.StatusBadRequest, "账号确认信息不完整")
 		return
 	}
 	j, exists := s.jobs.Get(id)
-	if a != nil && (!exists || !j.MatchesAccountIdentity(a.ID, a.Email, *a.CreatedAt) || j.Attempts != *a.Attempt ||
-		a.AccountVersion != "" && string(a.AccountVersion) != j.AccountVersion() ||
-		!j.AccountOperationTime().Equal(*a.LastOperationAt) || j.AuthorizationMethod != a.AuthorizationMethod) {
+	if !exists || !j.MatchesAccountIdentity(a.ID, a.Email, *a.CreatedAt) || j.Attempts != *a.Attempt ||
+		string(a.AccountVersion) != j.AccountVersion() ||
+		!j.AccountOperationTime().Equal(*a.LastOperationAt) || j.AuthorizationMethod != a.AuthorizationMethod {
 		writeJSON(w, http.StatusConflict, map[string]any{"code": "ACCOUNT_SELECTION_CHANGED", "outcome": "not_accepted",
 			"error": "账号或操作已变化，请刷新后重新选择。"})
-		return
-	}
-	if !exists {
-		writeError(w, http.StatusNotFound, "账号不存在")
 		return
 	}
 	if reason := s.subscriptionRefreshUnavailable(j); reason != "" {

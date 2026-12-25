@@ -90,6 +90,50 @@ func insightJWT(t *testing.T, claims map[string]any) string {
 	return "e30." + base64.RawURLEncoding.EncodeToString(data) + ".synthetic"
 }
 
+func TestAuthorizationExportRequiresCurrentNameAndHonorsPendingRecovery(t *testing.T) {
+	f := newInsightGrantFixture(t, nil)
+	dir := filepath.Dir(f.path)
+	retired := filepath.Join(dir, "sub2api-data.json")
+	if err := os.Rename(f.path, retired); err != nil {
+		t.Fatal(err)
+	}
+	for _, read := range []func(context.Context, string, string, int64) ([]byte, error){ReadCommittedAuthorization, ReadSavedAuthorizationExport} {
+		if data, err := read(t.Context(), f.store.Root, f.job.ID, 1<<20); !errors.Is(err, ErrInsightGrantUnavailable) || data != nil {
+			t.Fatal("retired export was used as authorization", err)
+		}
+	}
+	f.account["credentials"].(map[string]any)["access_token"] = "synthetic-current-grant"
+	f.write(t)
+	current, err := os.ReadFile(f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := ReadCommittedAuthorization(t.Context(), f.store.Root, f.job.ID, 1<<20); err != nil || !bytes.Equal(data, current) {
+		t.Fatal("current export was not used", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".sub2api-data.json.refresh-grant-recovery.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := ReadCommittedAuthorization(t.Context(), f.store.Root, f.job.ID, 1<<20); !errors.Is(err, ErrInsightRecoveryPending) || data != nil {
+		t.Fatal("unfinished recovery permitted use of an active grant", err)
+	}
+	if data, err := ReadSavedAuthorizationExport(t.Context(), f.store.Root, f.job.ID, 1<<20); err != nil || !bytes.Equal(data, current) {
+		t.Fatal("pending rotation altered saved download", err)
+	}
+	if err := os.Remove(f.path); err != nil {
+		t.Fatal(err)
+	}
+	controller := &AccountQualityController{manager: f.manager}
+	controller.cfg.OutputRoot = f.store.Root
+	err = controller.CheckAccountLoginTransfer(t.Context(), f.job.ID, func(context.Context, map[string]any) error {
+		t.Fatal("pending rotation exposed the retired export")
+		return nil
+	})
+	if !errors.Is(err, ErrInsightRecoveryPending) {
+		t.Fatal("missing current export turned a pending rotation into a fresh account", err)
+	}
+}
+
 func TestAccountInsightGrantReadOnlyIdentityAndSerialization(t *testing.T) {
 	f := newInsightGrantFixture(t, "")
 	fields := f.account["credentials"].(map[string]any)
@@ -341,9 +385,7 @@ func TestAccountInsightGrantProxySourcesAndInvalidation(t *testing.T) {
 		if !grant.ProxyOverride || grant.ProxyURL != "http://synthetic-user:synthetic-pass@proxy.example.test:8080" || grant.proxyFromVault {
 			t.Fatal("captured proxy was replaced")
 		}
-		if _, err := f.manager.Update(f.job.ID, map[string]any{"proxyUrl": ""}); err != nil {
-			t.Fatal(err)
-		}
+		editTestAccountProxy(t, f.manager, f.job, "")
 		if grant.Context().Err() == nil || !errors.Is(grant.Validate(), jobs.ErrAccountQuerySuperseded) {
 			t.Fatal("proxy change did not invalidate the query")
 		}

@@ -23,13 +23,12 @@ var fetch = async (url, options) => {
   requests.push({url,options});
   if (url.startsWith("/api/inventory/items/")) {
     if (mode === "expired") return response(403, {code:"console_unauthorized",error:privateText});
-    if (mode === "origin" && requests.length===12) return response(403, {code:"console_origin_denied"});
+    if (mode === "origin" && requests.length===3) return response(403, {code:"console_origin_denied"});
     if (mode === "individual" && requests.length===4) return response(403, {error:privateText});
     return response(200, projected(url.split("/").pop()));
   }
-  if (["expired","origin","individual"].includes(mode)) return response(404, {});
   if (mode === "denied") return response(403, {code:"console_unauthorized",error:privateText});
-  if (mode === "legacy") return response(404, {error:"unknown inventory route"});
+  if (mode === "missing") return response(404, {error:"unknown inventory route"});
   if (mode === "offline") throw new Error(privateText);
   if (mode === "cancel") signal.aborted = true;
   if (mode === "shape") return response(200, {items:privateText});
@@ -81,29 +80,29 @@ verify(23,1);
 assert(settled.every((row,i)=>row.id===ids[i] && (!!row.readError === (i>=1 && i<=15 || i===18))),"ambiguous, malformed or conflicting row was accepted");
 assert(settled[1].readError.includes("未找到") && settled[16].removedAt && !settled[17].removedAt && settled[17].actions.remove,"individual read outcome lost");
 assert(settled.filter(row=>row.readError).every(row=>Object.keys(row).length===2),"unverified item retained actionable metadata");
-read("legacy",ids.slice(0,201));
+read("missing",ids.slice(0,201));
 `)
 	frontendPollingRun(t, vm, `
-verify(201,202);
-assert(requests[0].url.startsWith(prefix) && requests.slice(1).every(({url},i)=>url==="/api/inventory/items/"+ids[i]) &&
-  settled.every((row,i)=>row.id===ids[i] && !row.readError),"old console fallback repeated the probe or lost a selection");
-read("expired",ids);
+verify(201,3);
+assert(requests.every(({url})=>url.startsWith(prefix)) && settled.every((row,i)=>row.id===ids[i] &&
+  row.readError && Object.keys(row).length===2),"missing batch route triggered individual reads or promoted a selection");
+read("expired",ids.slice(0,8));
 `)
 	frontendPollingRun(t, vm, `
-verify(2000,9);
+verify(8,8);
 assert(settled.every((row,i)=>row.id===ids[i] && row.readError?.includes("授权") &&
-  Object.keys(row).length===2 && row.readError.includes("尚未读取")===(i>=8)),"console denial retried or exposed a pending item");
-read("origin",ids.slice(0,201));
+  Object.keys(row).length===2),"console denial exposed a pending item");
+read("origin",ids.slice(0,8));
 `)
 	frontendPollingRun(t, vm, `
-verify(201,17);
-assert(settled.every((row,i)=>row.id===ids[i] && (i===10 || i>=16 ? row.readError?.includes("访问来源") :
-  row.state==="paused" && !row.readError)), "denial dropped a sibling or sent a later group");
-read("individual",ids.slice(0,25));
+verify(8,8);
+assert(settled.every((row,i)=>row.id===ids[i] && (i===2 ? row.readError?.includes("访问来源") :
+  row.state==="paused" && !row.readError)), "denial dropped a sibling");
+read("individual",ids.slice(0,8));
 `)
 	frontendPollingRun(t, vm, `
-verify(25,26);
-assert(settled.every((row,i)=>row.id===ids[i] && !!row.readError===(i===2)), "an individual refusal stopped other reads");
+verify(8,8);
+assert(settled.every((row,i)=>row.id===ids[i] && !!row.readError===(i===3)), "an individual refusal stopped other reads");
 read("late404",ids.slice(0,201));
 `)
 	frontendPollingRun(t, vm, `
@@ -132,7 +131,7 @@ read("individual",ids.slice(0,8));
 `)
 	frontendPollingRun(t, vm, `
 verify(8,8);
-assert(requests.every(({url},i)=>url==="/api/inventory/items/"+ids[i]),"single group compatibility lost");
+assert(requests.every(({url},i)=>url==="/api/inventory/items/"+ids[i]),"small selection did not use the individual item route");
 read("malformed",["../targets/sub2api", ...ids.slice(0,8)]);
 `)
 	frontendPollingRun(t, vm, `
@@ -154,13 +153,18 @@ const expected = {id:"deletion-op",target:"sub2api",action:"delete-account",remo
 const selectedAt = "2026-12-19T23:59:59.123456700Z";
 const row = {operationId:expected.id, remoteId:expected.remoteId, observedAt:selectedAt, outcome:"deleted", code:"delete_confirmed"};
 const receipt = {operationId:expected.id, target:expected.target, action:expected.action, remoteId:expected.remoteId, selectedAt,
-  policyRevision:expected.policyRevision, configRevision:expected.configRevision, cleaned:1, pending:0, code:"delete_confirmed",
+  policyRevision:expected.policyRevision, configRevision:expected.configRevision, cleaned:1, cleanupDispatched:1, pending:0, code:"delete_confirmed",
   cleanupResults:[row], finishedAt:"2026-12-20T00:00:01.012345678Z"};
 const matches = (changes={}, original=expected) => Browser.matchesRun({...receipt,...changes},original);
 assert(matches() && Browser.runFinished(receipt),"UTC and offset representations of the same nanosecond disagree");
 assert(matches({selectedAt:"2026-12-19T19:59:59.12345670-04:00"}),"negative offset not normalized");
 const old = {...receipt}; delete old.selectedAt; delete old.cleanupResults; delete old.pending;
-assert(Browser.matchesRun(old,expected) && Browser.runFinished(old),"legacy counter-only receipt no longer matches");
+assert(!Browser.matchesRun(old,expected) && !Browser.runFinished(old),"a counter-only deletion receipt was accepted");
+for (const missing of ["cleanupDispatched","cleanupResults","selectedAt","pending","cleaned"]) {
+ const incomplete={...receipt};delete incomplete[missing];
+ assert(!Browser.matchesRun(incomplete,expected)&&!Browser.runFinished(incomplete),"missing "+missing+" confirmed a deletion");
+}
+assert(!matches({cleanupResults:[{...row,observedAt:undefined}]}),"missing per-account observation matched");
 assert(!matches({selectedAt:"2026-12-19T23:59:59.123456701Z"}),"different nanosecond within one millisecond matched");
 assert(!matches({selectedAt:"2026-12-19T23:59:59.123Z"}),"precision loss accepted as the same observation");
 assert(!matches({}, {...expected,observedAt:undefined}),"receipt timestamp ignored when the original was absent");
@@ -194,8 +198,12 @@ for (const code of ["delete_unknown","delete_unsent"]) {
     assert(Browser.matchesRun({...current,code:"cleanup_verification_pending",
       cleanupResults:[{...detail,operationId:"earlier-delete",code:"cleanup_verification_pending"}]},expected),"original operation reference rejected");
   }
-  assert(Browser.matchesRun(interrupted,expected) && Browser.runFinished(interrupted) &&
-    Browser.reasonText(code).includes(code==="delete_unknown" ? "待核实" : "尚未发送"),"interrupted deletion lost its qualified outcome");
+  assert(!Browser.matchesRun(interrupted,expected)&&!Browser.runFinished(interrupted),"counter-only interruption accepted as a row");
+  if (!pending) {
+    const beforeIntent={...interrupted,cleanupDispatched:0};
+    assert(Browser.matchesRun(beforeIntent,expected)&&Browser.runFinished(beforeIntent),"current pre-intent interruption lost");
+  }
+  assert(Browser.reasonText(code).includes(pending ? "待核实" : "尚未发送"),"interrupted deletion lost its qualified outcome");
 }
 for (const action of ["execute","preview","observe","cleanup","cleanup-preview","manual-upload"]) {
   const result = {action,code:"complete",finishedAt:receipt.finishedAt};
@@ -207,7 +215,7 @@ for (const action of ["execute","preview","observe","cleanup","cleanup-preview",
     assert(!Browser.runFinished({...result,code}),"non-final outcome considered complete");
   }
 }
-assert(Browser.consistentSelectedDeletion(old) && Browser.consistentSelectedDeletion(receipt),"valid historical deletion rejected");
+assert(!Browser.consistentSelectedDeletion(old) && Browser.consistentSelectedDeletion(receipt),"history trusted a counter-only deletion or rejected the complete evidence");
 assert(matches({httpStatus:200,cleanupResults:[{...row,httpStatus:200,upstreamStatus:401,verificationCode:"delete_confirmed"}]}),
   "prior account health status confused with the deletion response");
 for (const patch of [{cleaned:0},{pending:1},{cleanupDispatched:0},{code:"delete_unknown"},{httpStatus:500},

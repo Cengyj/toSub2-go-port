@@ -273,6 +273,7 @@ func TestAccountDirectoryAuthMaintenanceAndStrictReadRequests(t *testing.T) {
 
 func TestAccountDirectoryCredentialsCannotUseAccountCommands(t *testing.T) {
 	s, item, _, job := directoryFixture(t)
+	config := privateSelectionConnections(t, s)
 	typed := "credential:" + item.ID
 	before, _ := s.jobs.Get(job.ID)
 	type command struct {
@@ -283,14 +284,26 @@ func TestAccountDirectoryCredentialsCannotUseAccountCommands(t *testing.T) {
 	for _, action := range []string{"input", "retry", "regenerate", "relogin", "setup-2fa", "complete-2fa", "add-password", "sms-number", "luban-number", "cancel", "expiration", "refresh-subscription"} {
 		requests = append(requests, command{http.MethodPost, "/api/jobs/" + typed + "/" + action, map[string]any{"password": "cannot-change-account"}})
 	}
-	for _, action := range []string{"account-info", "totp-setup", "download", "logs"} {
+	for _, action := range []string{"account-info", "totp-setup", "logs"} {
 		requests = append(requests, command{http.MethodGet, "/api/jobs/" + typed + "/" + action, nil})
 	}
 	for _, ids := range [][]string{{job.ID, typed}, {typed, job.ID}} {
-		for _, action := range []string{"relogin-batch", "reauthorize-batch", "setup-2fa-batch", "add-password-batch", "delete-batch", "download-batch", "export-source"} {
+		for _, action := range []string{"relogin-batch", "reauthorize-batch", "setup-2fa-batch", "add-password-batch"} {
 			requests = append(requests, command{http.MethodPost, "/api/jobs/" + action, map[string]any{"ids": ids}})
 		}
-		requests = append(requests, command{http.MethodPost, "/api/cpa/upload", map[string]any{"ids": ids}})
+		requests = append(requests, command{http.MethodPost, "/api/account-trash/move", map[string]any{"ids": ids}})
+		rows := make([]map[string]any, len(ids))
+		for i, id := range ids {
+			rows[i] = localReadAccount(before)
+			rows[i]["id"] = id
+		}
+		for _, path := range []string{localReadPath, "/api/jobs/export-source", "/api/cpa/upload", "/api/sub2api/upload"} {
+			w := postPrivateSelection(s, path, map[string]any{"ids": ids, "accounts": rows}, config, "1")
+			current, _ := s.jobs.Get(job.ID)
+			if w.Code < 400 || !reflect.DeepEqual(before, current) || s.jobs.QueuePosition(job.ID) != 0 {
+				t.Fatalf("credential ID reached a private account command or changed the account, path=%s HTTP %d", path, w.Code)
+			}
+		}
 	}
 	for _, request := range requests {
 		w := frontendRequest(s, request.method, request.path, request.body, s.token)

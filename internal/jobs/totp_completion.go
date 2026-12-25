@@ -107,14 +107,11 @@ func totpCompletionMatchesVault(result map[string]any, c credentials.Credentials
 	if operation == "" || secret == "" || factorID == "" || c.TOTPResetOperationID != operation {
 		return false
 	}
-	// Older vaults omitted factor IDs. Only the already validated, operation-
-	// bound completion journal may supply that missing binding. A conflicting
-	// nonempty ID is never repaired by overwriting it.
 	if c.TOTPResetPending {
 		return c.PendingTOTPSecret == secret && c.PendingTOTPURI == resultString(result, "otpauth_uri") &&
-			(c.PendingTOTPFactorID == "" || c.PendingTOTPFactorID == factorID)
+			c.PendingTOTPFactorID == factorID
 	}
-	return c.TOTPSecret == secret && (c.TOTPFactorID == "" || c.TOTPFactorID == factorID) &&
+	return c.TOTPSecret == secret && c.TOTPFactorID == factorID &&
 		c.PendingTOTPSecret == "" && c.PendingTOTPURI == "" && c.PendingTOTPFactorID == ""
 }
 

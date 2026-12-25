@@ -6,19 +6,19 @@ import { ProbeFailure } from "./probe-failure.jsx";
 import { isRateLimited } from "../lib/accountHTTP.js";
 import { pelicanOutput, validPelicanOutput } from "../lib/pelicanPreview.js";
 import { PelicanPreview } from "./pelican-preview.jsx";
-import { isCredentialSubject, matchesAccountVersion, subjectAuthorizationKey } from "../lib/accountSubject.js";
+import { isCredentialSubject, matchesAccountVersion, subjectAuthorizationKey, validAccountVersion, validAuthorizationRevision } from "../lib/accountSubject.js";
 
 export function validateManualProbe(value, id, revision, accountVersion) {
-  if (!matchesProbeGrant(value, revision) || !matchesAccountVersion({ id, accountVersion }, value)) throw new Error("手动检测回执与授权版本待核实，请重新读取。");
-  if (value.id !== id || value.task !== "pelican-svg" || !["idle", "running", "success", "failed", "cancelled"].includes(value.state)
+  const subject = { id, type: id.startsWith("credential:") ? "credential" : "account", accountVersion, authorizationRevision: revision };
+  if (!matchesProbeGrant(value, revision) || !matchesAccountVersion(subject, value)) throw new Error("手动检测回执与授权版本待核实，请重新读取。");
+  if (value.id !== id || value.task !== "pelican-svg" || Object.hasOwn(value, "svg") || !["idle", "running", "success", "failed", "cancelled"].includes(value.state)
     || value.stale !== undefined && typeof value.stale !== "boolean"
     || (value.state === "idle" ? Boolean(value.requestId) : typeof value.requestId !== "string" || !value.requestId.trim())
     || value.state === "success" && value.stale !== true && !validPelicanOutput(value)) throw new Error("手动检测状态不完整，请重新核对。");
   return value;
 }
 
-export function ManualProbePanel({ job: legacyJob, subject, quality, options = {}, onActivityChange }) {
-  const target = subject || legacyJob;
+export function ManualProbePanel({ subject: target, quality, options = {}, onActivityChange }) {
   const identity = useRef({ id: target.id, session: quality.manualSession });
   if (identity.current.id !== target.id || identity.current.session !== quality.manualSession) identity.current = { id: target.id, session: quality.manualSession };
   const scope = identity.current;
@@ -35,8 +35,8 @@ export function ManualProbePanel({ job: legacyJob, subject, quality, options = {
   const context = subjectAuthorizationKey(active);
   const accountVersion = credential ? undefined : target.accountVersion;
   if (authority.current?.scope !== scope || authority.current.context !== context || authority.current.accountVersion !== accountVersion) {
-    const selected = credential || (active.accountVersion === accountVersion &&
-      (accountVersion === undefined || typeof accountVersion === "string" && Boolean(accountVersion.trim())));
+    const selected = credential ? validAuthorizationRevision(target.id, active.authorizationRevision)
+      : validAccountVersion(accountVersion) && active.accountVersion === accountVersion;
     authority.current = { scope, context, revision: active.authorizationRevision, accountVersion, selected };
   }
   const grant = authority.current;
@@ -110,8 +110,8 @@ export function ManualProbePanel({ job: legacyJob, subject, quality, options = {
     const timer = window.setTimeout(() => controller.abort(), 15000);
     try {
       const authorizationRevision = observed.authorizationRevision;
-      if (credential && (typeof authorizationRevision !== "string" || !authorizationRevision)) throw new Error("凭证授权版本尚未核实，请重新读取。");
-      const body = { ...(action === "start" ? { id: target.id, task: "pelican-svg", requestId: crypto.randomUUID(), options: selectedOptions } : { id: target.id, requestId: observed.requestId }), ...(authorizationRevision ? {authorizationRevision} : {}) };
+      if (!validAuthorizationRevision(target.id, authorizationRevision)) throw new Error("授权版本尚未核实，请重新读取。");
+      const body = { ...(action === "start" ? { id: target.id, task: "pelican-svg", requestId: crypto.randomUUID(), options: selectedOptions } : { id: target.id, requestId: observed.requestId }), authorizationRevision };
       const owner = currentRecord.current.grant;
       if (action === "start" && owner.accountVersion) body.accountVersion = owner.accountVersion;
       attempt.current = { scope, grant: owner, action, requestId: body.requestId, authorizationRevision, rejected: "" };

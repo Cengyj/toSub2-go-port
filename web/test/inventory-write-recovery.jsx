@@ -34,7 +34,7 @@ async function run() {
   await until(() => stock()?.getAttribute("aria-busy") === "false" && stock().querySelector('tbody tr[data-entry-type="credential"]'), "credential directory unavailable");
   await assertDirectoryType("all");
   check(location.hash === "#accounts" &&
-    !document.querySelector(".stock-table") && document.querySelectorAll(".accounts-table").length === 1, "legacy inventory route did not restore the typed directory");
+    !document.querySelector(".stock-table") && document.querySelectorAll(".accounts-table").length === 1, "account directory did not restore the typed directory");
   const phase = window.parent.writeRecoveryPhase || 0;
   const stored = JSON.stringify({...localStorage, ...sessionStorage});
   check(!/synthetic-(access|refresh)|adm_sc_|@example\.test|http:\/\/127\.0\.0\.1:\d+/.test(stored), "stored more than recovery identifiers");
@@ -101,9 +101,6 @@ async function run() {
         check(saved.id === window.parent.writeRecoveryID && saved.target === "sub2api" && selection.revision > 0 &&
           selection.generation === 1 && selection.state === "available" && selection.scoped === false &&
           Object.keys(selection).sort().join() === "generation,id,revision,scoped,state", "recovery did not retain only the submitted selection evidence");
-        // An older tab only recorded item IDs. It must still be able to
-        // resolve an interrupted operation without submitting it again.
-        if (fixture.mode === "interrupted-receipt") sessionStorage.setItem(key,JSON.stringify([{...saved,items:[{id:selection.id}]}]));
         return reload(1);
       }
     } else if (phase === 1 || (fixture.mode === "interrupted-receipt" && phase === 2)) {

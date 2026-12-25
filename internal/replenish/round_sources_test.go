@@ -100,7 +100,7 @@ func TestRoundSourceCooldownOnlyExemptsOriginalSave(t *testing.T) {
 					t.Fatal("missing initial save", a.Code, a.Dispatched, a.Accepted)
 				}
 				if clock == "newer" {
-					if err := f.x.svc.ensureDispatchTime(ctx, target, time.Now().UTC(), nil); err != nil {
+					if err := f.x.svc.ensureDispatchTime(ctx, target, time.Now().UTC()); err != nil {
 						t.Fatal(err)
 					}
 				}

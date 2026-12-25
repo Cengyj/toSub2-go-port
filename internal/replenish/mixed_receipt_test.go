@@ -91,8 +91,12 @@ func TestMixedReceiptReadbackCountsBothSourcesOnce(t *testing.T) {
 			if err != nil || !checkpoint.FinishedAt.IsZero() || checkpoint.Dispatched != 2 {
 				t.Fatal("confirmation checkpoint lost a dispatch", err)
 			}
-			// A prior writer omitted the intent-only credential from Dispatched.
-			checkpoint.Dispatched = 1
+			incomplete := checkpoint
+			incomplete.Dispatched--
+			commitResponse(t, x, incomplete)
+			if got, err := x.svc.Act(t.Context(), r.Target, action, r.OperationID, r.PolicyRevision, r.ConfigRevision); !errors.Is(err, ErrStorage) || !got.FinishedAt.IsZero() || remote.reads != 1 {
+				t.Fatal("undercounted mixed confirmation was accepted or repeated", err)
+			}
 			commitResponse(t, x, checkpoint)
 			for range 2 {
 				got, err := x.svc.Act(t.Context(), r.Target, action, r.OperationID, r.PolicyRevision, r.ConfigRevision)
@@ -349,7 +353,7 @@ func TestMixedReceiptRepeatedWaitCountsCleanupOnce(t *testing.T) {
 // The scheduler's first read can race a peer which suspends its own cycle
 // before this tick acquires the target lease. Check the actual locked journal.
 func TestMixedReceiptSchedulerKeepsNewlySuspendedAccount(t *testing.T) {
-	for _, mode := range []string{"scheduled", "legacy reference"} {
+	for _, mode := range []string{"scheduled", "lost reference"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newMixedSourceFixture(t, "sub2api", AccountsFirst, 1, 0, 1, 1, 2)
 			ready := suspendMixedAccounts(t, f)
@@ -358,13 +362,11 @@ func TestMixedReceiptSchedulerKeepsNewlySuspendedAccount(t *testing.T) {
 			if err != nil || r.Code != "waiting_account" || len(r.AccountAttempts) != 1 {
 				t.Fatal("expected a waiting inspection", err)
 			}
+			r.Scheduled = true
 			if mode == "scheduled" {
-				r.Scheduled = true
-				if err := commit(t.Context(), s.path(f.target, "scheduled-operation"), inspectionReference{r.OperationID, 7}); err != nil {
+				if err := commit(t.Context(), s.path(f.target, "scheduled-operation"), inspectionReference{r.OperationID, r.PolicySnapshot.IntervalMinutes}); err != nil {
 					t.Fatal(err)
 				}
-			} else {
-				r.PolicySnapshot.IntervalMinutes = 0 // pre-reference journal
 			}
 			commitResponse(t, f.x, r)
 			file := s.runPath(r.Target, r.OperationID)
@@ -377,7 +379,7 @@ func TestMixedReceiptSchedulerKeepsNewlySuspendedAccount(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			prior, err := s.previousInspection(t.Context(), r.Target, 7)
+			prior, err := s.previousInspection(t.Context(), r.Target)
 			release()
 			if !errors.Is(err, ErrBusy) || prior.Code != "waiting_account" || prior.OperationID != r.OperationID ||
 				!prior.FinishedAt.IsZero() || prior.AccountAttempts[0].Delivery.Outcome != "" {
@@ -389,7 +391,7 @@ func TestMixedReceiptSchedulerKeepsNewlySuspendedAccount(t *testing.T) {
 				t.Fatal("the due check changed the original checkpoint or repeated work", err)
 			}
 			ref, err := s.inspectionReference(r.Target)
-			if err != nil || ref.OperationID != r.OperationID || ref.IntervalMinutes != 7 {
+			if err != nil || ref.OperationID != r.OperationID || ref.IntervalMinutes != r.PolicySnapshot.IntervalMinutes {
 				t.Fatal("lost the schedule reference", err)
 			}
 			ready.Store(true)

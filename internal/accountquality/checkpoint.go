@@ -67,7 +67,6 @@ func (s *Service) pendingSnapshotRow(id string) (storedRow, bool) {
 	if err == nil && checkpoint.SchemaVersion == 1 && checkpoint.ID == id && checkpoint.Previous != nil && checkpoint.Previous.SchemaVersion == 1 && checkpoint.Previous.Snapshot.ID == id {
 		row = *checkpoint.Previous
 		row.Snapshot = cloneSnapshot(row.Snapshot)
-		backfillResultRevision(&row)
 	}
 	row.Unconfirmed = true
 	row.Snapshot.Persisted = false

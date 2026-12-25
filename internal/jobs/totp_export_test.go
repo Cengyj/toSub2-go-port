@@ -88,7 +88,7 @@ func TestTOTPExportGateAllowsFullyCompletedResetHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	current, _ := vault.Load(job.Email)
-	current.TOTPSecret, current.TOTPResetPending = completionFixtureSeed, false
+	current.TOTPSecret, current.TOTPFactorID, current.TOTPResetPending = completionFixtureSeed, "fixture-new", false
 	if err := vault.Save(job.Email, current); err != nil {
 		t.Fatal(err)
 	}

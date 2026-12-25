@@ -45,7 +45,7 @@ func TestManualPelicanWhenAutomaticChecksOff(t *testing.T) {
 	}
 	waitCredentialManual(t, c)
 	record, err := c.StartManualProbeWithOptions(t.Context(), id, request, modelprobe.PelicanTask, selected)
-	if err != nil || record.State != "success" || record.SVG != manualDrawing || record.NextAllowedAt == nil || calls.Load() != 1 {
+	if err != nil || record.State != "success" || record.HTML != manualDrawing || record.NextAllowedAt == nil || calls.Load() != 1 {
 		t.Fatal("missing or repeated drawing", record.State, calls.Load(), err)
 	}
 	var cooldown *accountquality.GateError

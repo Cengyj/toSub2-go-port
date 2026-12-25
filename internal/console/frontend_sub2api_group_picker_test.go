@@ -32,17 +32,18 @@ assert(boxes(tree).length===1&&content(tree).includes("已选 1 个"),"duplicate
 `)
 }
 
-const sub2GroupSettingsHarness = `
+const sub2GroupSettingsSetup = `
 // React preserves setter identity across renders. The generic component stub
 // does not, so stabilize it here to exercise an in-flight read across edits.
 React.useState=function(initial){const id=hookCursor++;if(!hookSlots[id])hookSlots[id]={value:typeof initial==="function"?initial():initial};const slot=hookSlots[id];if(!slot.setter)slot.setter=value=>{slot.value=typeof value==="function"?value(slot.value):value;};return [slot.value,slot.setter];};
 storage.delete("chatgpt-onboarding.sub2api-upload-settings-v1");
-var settingsOptions={token:"A",enabled:false,activePage:"settings",settingsTab:"sub2api",protectedStorage:true};
+var settingsOptions={token:"A",enabled:false,activePage:"settings",settingsTab:"sub2api"};
 function renderSub2(){hookCursor=0;const value=Insights.useSub2ApiSettings(settingsOptions);for(const run of effectQueue.splice(0))run();return value;}
 function groupSnapshot(config,revision=5){return {version:1,scope:"sub2api",revision,config,credentialPersistence:"plaintext",verified:true,applied:false};}
 var stored={baseUrl:"https://synthetic.invalid",adminApiKey:"` + fixtureScopedKey + `",groupIds:["3","2"],concurrency:"6",priority:"0"};
-renderSub2();ok(requests[0],groupSnapshot(stored));
 `
+
+const sub2GroupSettingsHarness = sub2GroupSettingsSetup + `renderSub2();ok(requests[0],groupSnapshot(stored));`
 
 func TestFrontendSub2ApiOptionsPreserveMissingGroupsUntilExplicitSave(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/sub2apiSettings.js")

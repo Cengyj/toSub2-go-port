@@ -81,16 +81,24 @@ func TestHistoryActivityParentUnionArchiveAndExactChildLookup(t *testing.T) {
 	base := time.Unix(1700000000, 0).UTC()
 	cycle := historyPoolCycle("many-actions", "sub2api", base)
 	cycle.Configuration.Policy.Enabled = true
+	cycle.Configuration.Policy.CleanupEnabled = true
 	child := historyPoolChild(cycle, "repair-attempt", "admitted")
 	child.State = jobs.AutomaticChildState{Ref: child.Ref, JobID: child.Candidate.JobID, Admitted: true, ExecutionDone: true, PersistenceConfirmed: true, Settled: true, Status: "failed", FinishedAt: cycle.FinishedAt}
 	cycle.Children = []poolPipelineChild{child}
 	claim := replenish.ClaimRef{ID: strings.Repeat("a", 64), OperationID: "upload-attempt", Generation: 1}
 	run := replenish.Run{Schema: 1, OperationID: "many-receipts", Target: "sub2api", Action: "auto-maintain", At: base, FinishedAt: cycle.FinishedAt, Code: "automatic_complete",
 		PolicyRevision: cycle.Configuration.Policy.Revision, ConfigRevision: cycle.Configuration.ConfigRevision,
-		PolicySnapshot: &replenish.RunPolicy{IntervalMinutes: 5}, Claims: []replenish.ClaimRef{claim},
+		PolicySnapshot: &replenish.RunPolicy{IntervalMinutes: 5, CleanupEnabled: true}, Claims: []replenish.ClaimRef{claim},
+		Planned: 1, Dispatched: 1, Accepted: 1, CleanupDispatched: 1, Cleaned: 1,
+		CleanupStage:   &replenish.RunStage{Code: "cleanup_complete", Planned: 1, Dispatched: 1, Cleaned: 1},
+		ReplenishStage: &replenish.RunStage{Code: "satisfied", Planned: 1, Dispatched: 1, Accepted: 1},
 		Results:        []replenish.UploadResult{{ID: claim.ID, OperationID: claim.OperationID, Outcome: "saved", State: "accepted", Code: "remote_accepted", RemoteID: "1"}},
 		CleanupResults: []replenish.CleanupResult{{OperationID: "many-receipts", RemoteID: "2", Outcome: "deleted", Code: "delete_confirmed"}}}
 	cycle.Maintenance = poolMaintenanceProjection(run)
+	if cycle.valid() {
+		t.Fatal("settled history accepted an ambiguous repair and cleanup order")
+	}
+	cycle.RepairBeforeCleanup = true
 	writeSafetyDocument(t, filepath.Join(s.cfg.OutputRoot, "inventory-control-v1", "sub2api", "runs", run.OperationID+".json"), run)
 	writePoolHistoryCycle(t, s, cycle)
 	for _, status := range []string{"canceled", "skipped", "not_admitted"} {

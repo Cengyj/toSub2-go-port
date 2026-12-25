@@ -171,9 +171,7 @@ func TestAccountQualityModelsHonorCancellationAndAccountMutations(t *testing.T) 
 				t.Fatal("model read not started")
 			}
 			if mutate {
-				if _, err := f.manager.Update(f.job.ID, map[string]any{"proxyUrl": "http://synthetic-proxy.example.test:8080"}); err != nil {
-					t.Fatal(err)
-				}
+				editTestAccountProxy(t, f.manager, f.job, "http://synthetic-proxy.example.test:8080")
 			} else {
 				cancel()
 			}

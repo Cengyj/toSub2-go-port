@@ -62,7 +62,7 @@ func TestManualSetupActivationDoesNotCommitUnverifiedSeedOrReplayAtRestart(t *te
 	go func() {
 		for event := range events {
 			if (event.Stage == "totp_setup" || event.Stage == "totp_setup_otp") && event.Status == jobs.StatusWaitingInput {
-				inputDone <- m.InputForStage(sessionAuditJobID, "totp_setup_otp", map[string]any{"totp_setup_otp": "123456"})
+				inputDone <- m.InputForStageExpected(sessionAuditJobID, event.Expectation, map[string]any{"totp_setup_otp": "123456"})
 				return
 			}
 		}

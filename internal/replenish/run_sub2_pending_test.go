@@ -16,7 +16,7 @@ import (
 // Run the normal admission, preflight, inventory and journaling paths. The
 // first A rows are visible in the next complete redacted list. The last
 // response (B) is lost. No request leaves this in-memory adapter.
-type legacyVisibleRemote struct {
+type visibleRemote struct {
 	sub2QuotaFixture
 	service       *Service
 	operation     string
@@ -27,7 +27,7 @@ type legacyVisibleRemote struct {
 	priorDeletion inventory.Item
 }
 
-func (f *legacyVisibleRemote) Create(ctx context.Context, d remote.Dispatch) (string, error) {
+func (f *visibleRemote) Create(ctx context.Context, d remote.Dispatch) (string, error) {
 	if f.creates < f.saves {
 		return f.sub2QuotaFixture.Create(ctx, d)
 	}
@@ -38,7 +38,7 @@ func (f *legacyVisibleRemote) Create(ctx context.Context, d remote.Dispatch) (st
 	return "", &remote.HTTPError{Status: 502, Cause: remote.ErrOutcomeUnknown}
 }
 
-func (f *legacyVisibleRemote) Observe(ctx context.Context) (remote.Observation, error) {
+func (f *visibleRemote) Observe(ctx context.Context) (remote.Observation, error) {
 	f.reads++
 	if f.creates == f.saves+1 && !f.captured {
 		// checkUnknownUpload has committed the response, but the manager has
@@ -49,14 +49,14 @@ func (f *legacyVisibleRemote) Observe(ctx context.Context) (remote.Observation, 
 	return f.sub2QuotaFixture.Observe(ctx)
 }
 
-func legacyVisibleCheckpoint(t *testing.T, action string, saves, older int) (*fixture, *legacyVisibleRemote, Run) {
+func visibleCheckpoint(t *testing.T, action string, saves, older int) (*fixture, *visibleRemote, Run) {
 	t.Helper()
-	return legacyVisibleWithDeletion(t, action, saves, older, "")
+	return visibleWithDeletion(t, action, saves, older, "")
 }
 
 // These are accepted historical inventory states, not the current Sub2API
 // cleanup writer. That writer records account deletions in the run journal.
-func seedLegacyDeletion(t *testing.T, x *fixture, policy Policy, phase string) inventory.Item {
+func seedPendingDeletion(t *testing.T, x *fixture, policy Policy, phase string) inventory.Item {
 	t.Helper()
 	ctx := t.Context()
 	stock := x.addDistinctStock(t, "old-cleanup")
@@ -94,7 +94,7 @@ func seedLegacyDeletion(t *testing.T, x *fixture, policy Policy, phase string) i
 
 // Each change keeps the old cleanup in the journal. Only the projection that
 // owned the item at reconciliation contributes to the old run's pending count.
-func changeLegacyDeletion(t *testing.T, x *fixture, old inventory.Item, change string) inventory.Item {
+func changePendingDeletion(t *testing.T, x *fixture, old inventory.Item, change string) inventory.Item {
 	t.Helper()
 	ctx := t.Context()
 	if old.State != "delete_unknown" || old.Target != "sub2api" || old.CleanupOperationID == "" {
@@ -150,11 +150,11 @@ func changeLegacyDeletion(t *testing.T, x *fixture, old inventory.Item, change s
 	return i
 }
 
-func legacyVisibleWithDeletion(t *testing.T, action string, saves, older int, phase string) (*fixture, *legacyVisibleRemote, Run) {
+func visibleWithDeletion(t *testing.T, action string, saves, older int, phase string) (*fixture, *visibleRemote, Run) {
 	t.Helper()
 	ctx := t.Context()
 	x := setup(t)
-	f := &legacyVisibleRemote{sub2QuotaFixture: sub2QuotaFixture{x.f}, service: x.svc, operation: newID(), saves: saves}
+	f := &visibleRemote{sub2QuotaFixture: sub2QuotaFixture{x.f}, service: x.svc, operation: newID(), saves: saves}
 	x.c.Adapter = f
 	policy := DefaultPolicy()
 	policy.Enabled, policy.TargetCount, policy.CooldownMinutes, policy.ConfigRevision = true, saves+1, 0, x.c.Revision
@@ -166,10 +166,10 @@ func legacyVisibleWithDeletion(t *testing.T, action string, saves, older int, ph
 	if phase != "" {
 		switch phase {
 		case "remove-before", "cpa-before", "instance-before", "refused-cpa-before":
-			old := seedLegacyDeletion(t, x, policy, "delete-unknown")
-			f.priorDeletion = changeLegacyDeletion(t, x, old, strings.TrimSuffix(phase, "-before"))
+			old := seedPendingDeletion(t, x, policy, "delete-unknown")
+			f.priorDeletion = changePendingDeletion(t, x, old, strings.TrimSuffix(phase, "-before"))
 		default:
-			f.priorDeletion = seedLegacyDeletion(t, x, policy, phase)
+			f.priorDeletion = seedPendingDeletion(t, x, policy, phase)
 		}
 		if phase == "deleting" || phase == "delete-unknown" || phase == "settled-later" || phase == "refused-cpa-before" {
 			deletions = 1
@@ -245,11 +245,9 @@ func legacyVisibleWithDeletion(t *testing.T, action string, saves, older int, ph
 	return x, f, r
 }
 
-// The pre-fix restart discarded the prior reconciliation, counted each
-// accepted, non-verified A plus B, and committed this replacement before
-// checking B. A second possible crash is after saving the positive readback
-// and before fixing either the cooldown or the outstanding stage totals.
-func TestLegacySub2VisibleSavesDoNotReopenAfterReadback(t *testing.T) {
+// Earlier saves are already visible before the final unanswered dispatch.
+// Restart either before its readback or after the confirmation checkpoint.
+func TestSub2VisibleSavesDoNotReopenAfterReadback(t *testing.T) {
 	for _, tc := range []struct {
 		name, action, phase string
 		saves, older        int
@@ -266,16 +264,15 @@ func TestLegacySub2VisibleSavesDoNotReopenAfterReadback(t *testing.T) {
 		{"direct-A2-one-older-unresolved", "execute", "missing", 2, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			x, f, r := legacyVisibleCheckpoint(t, tc.action, tc.saves, tc.older)
-			verifyLegacyVisibleRecovery(t, x, f, r, tc.phase)
+			x, f, r := visibleCheckpoint(t, tc.action, tc.saves, tc.older)
+			verifyVisibleRecovery(t, x, f, r, tc.phase)
 		})
 	}
 }
 
 // A, B and each unrelated hold have distinct inventory and operation IDs.
-// Capture Pending from the real reconciliation before simulating a restart
-// that replaced its count with the current run's non-verified claims only.
-func TestLegacySub2InterruptedIndependentDeletion(t *testing.T) {
+// Preserve the pending count from the real reconciliation across restart.
+func TestSub2InterruptedIndependentDeletion(t *testing.T) {
 	for _, tc := range []struct {
 		name, action, deletion, readback string
 		saves, older                     int
@@ -299,7 +296,7 @@ func TestLegacySub2InterruptedIndependentDeletion(t *testing.T) {
 		{"A-B-other-instance", "auto-maintain", "other-instance", "confirmed", 1, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			x, f, r := legacyVisibleWithDeletion(t, tc.action, tc.saves, tc.older, tc.deletion)
+			x, f, r := visibleWithDeletion(t, tc.action, tc.saves, tc.older, tc.deletion)
 			if tc.deletion == "settled-later" {
 				i := f.priorDeletion
 				updated, err := x.repo.Transition(t.Context(), i.ID, i.OperationID, inventory.Update{State: "deleted", Code: "cleanup_accepted"})
@@ -308,12 +305,12 @@ func TestLegacySub2InterruptedIndependentDeletion(t *testing.T) {
 				}
 				f.priorDeletion = updated
 			}
-			verifyLegacyVisibleRecovery(t, x, f, r, tc.readback)
+			verifyVisibleRecovery(t, x, f, r, tc.readback)
 		})
 	}
 }
 
-func TestLegacySub2DeletionOwnershipAtReconciliation(t *testing.T) {
+func TestSub2DeletionOwnershipAtReconciliation(t *testing.T) {
 	for _, tc := range []struct {
 		change, readback string
 		saves, older     int
@@ -332,21 +329,21 @@ func TestLegacySub2DeletionOwnershipAtReconciliation(t *testing.T) {
 				if when == "before" {
 					phase = tc.change + "-before"
 				}
-				x, f, r := legacyVisibleWithDeletion(t, "auto-maintain", tc.saves, tc.older, phase)
+				x, f, r := visibleWithDeletion(t, "auto-maintain", tc.saves, tc.older, phase)
 				if when == "after" {
 					old := f.priorDeletion
-					f.priorDeletion = changeLegacyDeletion(t, x, old, tc.change)
+					f.priorDeletion = changePendingDeletion(t, x, old, tc.change)
 					if !f.priorDeletion.History[len(old.History)].At.After(r.Observation.At) {
 						t.Fatal("new owner must postdate the captured observation")
 					}
 				}
-				verifyLegacyVisibleRecovery(t, x, f, r, tc.readback)
+				verifyVisibleRecovery(t, x, f, r, tc.readback)
 			})
 		}
 	}
 }
 
-func verifyLegacyVisibleRecovery(t *testing.T, x *fixture, f *legacyVisibleRemote, r Run, phase string) {
+func verifyVisibleRecovery(t *testing.T, x *fixture, f *visibleRemote, r Run, phase string) {
 	t.Helper()
 	ctx := t.Context()
 	saves, originalPending := r.Accepted, r.Pending
@@ -356,7 +353,6 @@ func verifyLegacyVisibleRecovery(t *testing.T, x *fixture, f *legacyVisibleRemot
 		t.Fatal("initial cooldown inconsistent with the original saves", err)
 	}
 	r.Code = "interrupted_check_receipts"
-	r.Pending = saves + 1
 	r.Remaining = 0
 	if r.Scheduled {
 		r.ReplenishStage = stageResult(&r, r.Code, false)
@@ -399,7 +395,7 @@ func verifyLegacyVisibleRecovery(t *testing.T, x *fixture, f *legacyVisibleRemot
 	for attempt := range 2 {
 		var got Run
 		if attempt == 0 && r.Scheduled {
-			got, err = peer.previousInspection(ctx, r.Target, r.PolicySnapshot.IntervalMinutes)
+			got, err = peer.previousInspection(ctx, r.Target)
 		} else {
 			got, err = peer.Act(ctx, r.Target, r.Action, r.OperationID, r.PolicyRevision, r.ConfigRevision)
 		}
@@ -442,7 +438,7 @@ func verifyLegacyVisibleRecovery(t *testing.T, x *fixture, f *legacyVisibleRemot
 	}
 }
 
-func TestLegacySub2DeletionEvidence(t *testing.T) {
+func TestSub2DeletionEvidence(t *testing.T) {
 	now := time.Now().UTC()
 	event := func(at time.Time, state string) inventory.Event {
 		return inventory.Event{Target: "sub2api", Instance: "example", At: at, State: state}
@@ -468,7 +464,7 @@ func TestLegacySub2DeletionEvidence(t *testing.T) {
 		{"other-state", []inventory.Event{event(time.Time{}, "available")}, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			held, uncertain := legacyDeletionAt(&inventory.Item{History: tc.events}, "example", now, now)
+			held, uncertain := deletionAtReconciliation(&inventory.Item{History: tc.events}, "example", now, now)
 			if uncertain != tc.uncertain || !uncertain && held != tc.held {
 				t.Fatalf("held=%t uncertain=%t", held, uncertain)
 			}
@@ -476,7 +472,7 @@ func TestLegacySub2DeletionEvidence(t *testing.T) {
 	}
 }
 
-func TestLegacySub2DeletionSnapshotWindow(t *testing.T) {
+func TestSub2DeletionSnapshotWindow(t *testing.T) {
 	start := time.Now().UTC()
 	end := start.Add(time.Minute)
 	held := inventory.Event{At: start.Add(-time.Second), Target: "sub2api", Instance: "example", State: "delete_unknown"}
@@ -495,10 +491,38 @@ func TestLegacySub2DeletionSnapshotWindow(t *testing.T) {
 			removed := held
 			removed.At, removed.Code = tc.at, "LOCAL_REMOVAL_PENDING"
 			item := inventory.Item{History: []inventory.Event{held, removed}}
-			got, uncertain := legacyDeletionAt(&item, "example", start, end)
+			got, uncertain := deletionAtReconciliation(&item, "example", start, end)
 			if uncertain != tc.uncertain || !uncertain && got != tc.want {
 				t.Fatalf("held=%v uncertain=%v", got, uncertain)
 			}
 		})
+	}
+}
+
+func TestSub2RejectsRecountedPendingWithoutRewritingReceipts(t *testing.T) {
+	for _, delta := range []int{-1, 1} {
+		x, f, r := visibleWithDeletion(t, "auto-maintain", 1, 1, "delete-unknown")
+		r.Code = "interrupted_check_receipts"
+		r.Pending += delta
+		r.ReplenishStage = stageResult(&r, r.Code, false)
+		commitResponse(t, x, r)
+		path := x.svc.runPath(r.Target, r.OperationID)
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reads, creates, quality := f.reads, f.creates, x.calls
+		for attempt := range 2 {
+			if attempt == 0 {
+				_, err = x.svc.previousInspection(t.Context(), r.Target)
+			} else {
+				_, err = x.svc.Act(t.Context(), r.Target, r.Action, r.OperationID, r.PolicyRevision, r.ConfigRevision)
+			}
+			after, readErr := os.ReadFile(path)
+			if !errors.Is(err, ErrStorage) || readErr != nil || !slices.Equal(before, after) ||
+				reads != f.reads || creates != f.creates || quality != x.calls || f.deletes != 0 {
+				t.Fatal("recounted or replayed an inconsistent journal", delta, err, readErr)
+			}
+		}
 	}
 }

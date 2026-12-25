@@ -11,19 +11,6 @@ import (
 	"tosub2-go-port/internal/maintenance"
 )
 
-// observationMode identifies a legacy observation domain without converting a
-// credential into a login job. Invalid typed identifiers never fall back to
-// the account domain.
-func observationMode(id string) string {
-	if !application.ValidObservationSubject(id) {
-		return ""
-	}
-	if _, ok := application.ParseCredentialSubject(id); ok {
-		return "inventory"
-	}
-	return "accounts"
-}
-
 // observationAutomaticAllowed is only a cheap admission veto. The query
 // service still owns its enabled/automatic switches, exclusions and cooldowns;
 // the durable decision and lifecycle lease belong to guardAutomaticObservation.
@@ -31,23 +18,8 @@ func (s *Server) observationAutomaticAllowed(id string) bool {
 	if s == nil {
 		return false
 	}
-	mode := observationMode(id)
-	gate, snapshot := s.poolMonitorGate.Load(), s.poolSnapshot.Load()
-	if mode == "" || gate == nil || snapshot == nil || !snapshot.valid {
-		return false
-	}
-	if snapshot.settings.Version == 3 {
-		return true
-	}
-	if snapshot.settings.Mode != mode {
-		return false
-	}
-	// A save temporarily closes the runtime gate while holding the exclusive
-	// mode lease. Keep the last published intent eligible for a busy retry;
-	// a failed or same-mode save must not cancel an unstarted observation.
-	// V1 preserves existing account observations only. A new credential
-	// background query requires an explicit unified inventory-mode save.
-	return mode == "accounts" || snapshot.settings.Version == 2
+	snapshot := s.poolSnapshot.Load()
+	return application.ValidObservationSubject(id) && s.poolMonitorGate.Load() != nil && snapshot != nil && snapshot.valid
 }
 
 // guardAutomaticObservation is called for automatic queries only, before
@@ -104,7 +76,7 @@ func (s *Server) guardAutomaticObservation(ctx context.Context, id string) (func
 	// mutex. A matching in-memory mode cannot authorize a changed disk file.
 	s.poolMonitorMu.Lock()
 	state := s.monitorSafetyLocked(ctx)
-	allowed := state.Reason == "" && s.poolMonitorSchemaKnown && (s.poolMonitor.Version == 3 || s.poolMonitor.Mode == observationMode(id)) &&
+	allowed := state.Reason == "" && s.poolMonitorSchemaKnown && s.poolMonitor.Version == 3 &&
 		s.observationAutomaticAllowed(id) && ctx.Err() == nil
 	s.poolMonitorMu.Unlock()
 	if !allowed {

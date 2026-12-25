@@ -15,11 +15,11 @@ function errorNodes(tree,predicate) {
   return (predicate(tree) ? [tree] : []).concat((Array.isArray(tree) ? tree : tree.props?.children || []).flatMap(child => errorNodes(child,predicate)));
 }
 function errorClass(tree,name) {return errorNodes(tree,node => (node.props?.className || "").split(" ").includes(name));}
-var errorJob={id:"synthetic-errors",email:"synthetic-errors@example.invalid",authorizationMethod:"chatgpt",canDownload:true};
+var errorJob={...observedAccount("synthetic-errors"),email:"synthetic-errors@example.invalid",authorizationMethod:"chatgpt",canDownload:true};
 var errorMutations=0;
 var errorInsights={settings:config,settingsLoaded:true,settingsLoading:false,verificationRequired:false,actionBusy:false,saving:false,revision:0,
   submit:async()=>{errorMutations++;},cancel:async()=>{errorMutations++;},setAutomatic:async()=>{errorMutations++;}};
-function errorDialog(snapshot) {return renderComponent("AccountInsightsDialog",{job:errorJob,token:"synthetic",initialSnapshot:{id:errorJob.id,authorizationMethod:errorJob.authorizationMethod,...snapshot},insights:errorInsights,onClose(){}});}
+function errorDialog(snapshot) {return renderComponent("AccountInsightsDialog",{subject:errorJob,token:"synthetic",initialSnapshot:{id:errorJob.id,...observationProof(errorJob.id),authorizationMethod:errorJob.authorizationMethod,...snapshot},insights:errorInsights,onClose(){}});}
 `)
 	return vm
 }

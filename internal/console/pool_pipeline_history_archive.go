@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -122,31 +121,7 @@ func (s *Server) archivedRun(ctx context.Context, archive poolHistoryArchive, he
 	if archive.includes("run", head.Target, head.OperationID, head.At) {
 		return s.replenish.ArchiveSettled(ctx, head)
 	}
-	return s.reviewedLegacyRun(ctx, archive, head)
-}
-
-// An offline review can dismiss a specific old display receipt without
-// certifying its delivery. Neither normal clear nor recovery writes these
-// keys. Even a change under the same operation ID invalidates the review.
-func (s *Server) reviewedLegacyRun(ctx context.Context, archive poolHistoryArchive, head replenish.RunHistoryHead) bool {
-	if head.Target != "sub2api" || !archive.includes("legacy-review", head.Target, head.OperationID, head.At) {
-		return false
-	}
-	r, err := s.inspectHistoryHead(ctx, head)
-	if err != nil || r.Schema != 1 || r.FinishedAt.Before(r.At) || r.InspectionCode == "local_commit_pending" ||
-		len(r.AccountAttempts) != 0 || r.CleanupStage != nil || r.ReplenishStage != nil || r.CleanupDispatched != 0 {
-		return false
-	}
-	manual := r.Action == "manual-upload" && (r.Code == "verification_pending" || r.Code == "management_denied")
-	if !manual && !(r.Action == "automatic" && r.Code == "quota_incomplete") {
-		return false
-	}
-	data, err := json.Marshal(r)
-	if err != nil {
-		return false
-	}
-	_, reviewed := archive[sha256.Sum256(append([]byte("legacy-receipt\n"), data...))]
-	return reviewed
+	return false
 }
 
 func (s *Server) inspectHistoryHead(ctx context.Context, head replenish.RunHistoryHead) (replenish.Run, error) {
@@ -182,7 +157,7 @@ func (s *Server) walkExactHistory(ctx context.Context, target, id string, visit 
 	}
 }
 
-// Compatibility lists show raw inventory runs, including maintenance
+// Inventory lists show raw runs, including maintenance
 // receipts. Keep their original order and hydrate only the requested page.
 func (s *Server) readInventoryHistory(ctx context.Context, target, id string, page, size int, filter replenish.RunActivity) ([]replenish.Run, int, error) {
 	if id != "" {

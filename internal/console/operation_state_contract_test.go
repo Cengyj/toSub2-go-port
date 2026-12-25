@@ -33,7 +33,7 @@ func TestLogsEndpointIncludesStructuredOperationHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	manager.Emit(jobs.JobEvent{JobID: j.ID, Stage: "email_otp", Status: jobs.StatusWaitingInput, Prompt: "请输入邮箱验证码"})
-	w := frontendRequest(s, http.MethodGet, "/api/jobs/"+j.ID+"/logs", nil, "test")
+	w := currentAccountRequest(s, http.MethodGet, "/api/jobs/"+j.ID+"/logs", nil, "test")
 	var response struct {
 		ID      string          `json:"id"`
 		Logs    string          `json:"logs"`

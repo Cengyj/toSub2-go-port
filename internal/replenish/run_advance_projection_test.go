@@ -14,10 +14,11 @@ import (
 
 // The CPA intent already carries a destination. Its presence on a saved
 // warning cannot establish acceptance when the inventory remains unknown.
-func TestScheduledLegacyAdvanceWarningRequiresIndependentReceipt(t *testing.T) {
+func TestScheduledAdvanceWarningRequiresIndependentReceipt(t *testing.T) {
 	ctx := t.Context()
 	x, item, r := responseIntent(t, "cpa")
 	r.Action, r.Scheduled, r.Code, r.Accepted = "auto-maintain", true, "interrupted_check_receipts", 0
+	r.PolicySnapshot = &RunPolicy{IntervalMinutes: 7}
 	raw := UploadResult{ID: item.ID, OperationID: item.OperationID, State: "upload_unknown",
 		Code: "upload_result_unknown", Outcome: "unknown", HTTPStatus: 502}
 	r.Results[0], r.HTTPStatus = raw, raw.HTTPStatus
@@ -47,25 +48,26 @@ func TestScheduledLegacyAdvanceWarningRequiresIndependentReceipt(t *testing.T) {
 	checkPendingIntent(t, x, unknown)
 }
 
-// Older interrupted runs refreshed just the advance reservation from the
-// inventory, even when the parent already held an unanswered HTTP response.
-// The original delivery and a later independent confirmation both survive.
-func TestScheduledLegacyAdvanceProjection(t *testing.T) {
+// A later inventory observation can resolve the original request, but the
+// reservation and transport reply in its journal must still agree.
+func TestScheduledAdvanceProjection(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		checked  bool
 		conflict string
 	}{
 		{"before-readback", false, ""},
+		{"stale-projection", false, "stale"},
+		{"stale-confirmation", true, "stale"},
 		{"confirmed-on-disk", true, ""},
 		{"verified-on-disk", true, ""},
 		{"quota-on-disk", false, ""},
 		{"superseded-health", false, ""},
 		{"observed-after-checkpoint", true, ""},
-		{"warning-confirmed", false, ""},
-		{"warning-verified", true, ""},
-		{"warning-quota", false, ""},
-		{"warning-health-later", false, ""},
+		{"warning-confirmed", false, "stale"},
+		{"warning-verified", true, "stale"},
+		{"warning-quota", false, "stale"},
+		{"warning-health-later", false, "stale"},
 		{"warning-no-proof", false, "no-proof"},
 		{"warning-unproved-health", false, "no-proof"},
 		{"warning-wrong-owner", true, "item"},
@@ -89,6 +91,7 @@ func TestScheduledLegacyAdvanceProjection(t *testing.T) {
 			reader := &legacyPendingReader{fixtureRemote: x.f}
 			x.c.Adapter = reader
 			r.Action, r.Scheduled, r.Code, r.Accepted = "auto-maintain", true, "started", 0
+			r.PolicySnapshot = &RunPolicy{IntervalMinutes: 7}
 			r.CleanupStage, r.ReplenishStage = automaticStage(false), &RunStage{Code: "started"}
 			raw := UploadResult{ID: item.ID, OperationID: item.OperationID, State: "upload_unknown",
 				Code: "upload_result_unknown", Outcome: "unknown", HTTPStatus: 502}
@@ -156,6 +159,8 @@ func TestScheduledLegacyAdvanceProjection(t *testing.T) {
 				}
 			}
 			switch tc.conflict {
+			case "":
+				r.AdvanceUploads[0] = original
 			case "unproved-health":
 				r.AdvanceUploads[0].State = "verified"
 				r.AdvanceUploads[0].Code = "remote_verified"
@@ -194,7 +199,7 @@ func TestScheduledLegacyAdvanceProjection(t *testing.T) {
 			for attempt := range 2 {
 				var got Run
 				if attempt == 0 {
-					got, err = x.svc.previousInspection(ctx, r.Target, 7)
+					got, err = x.svc.previousInspection(ctx, r.Target)
 				} else {
 					got, err = x.svc.Act(ctx, r.Target, r.Action, r.OperationID, r.PolicyRevision, r.ConfigRevision)
 				}
@@ -214,7 +219,7 @@ func TestScheduledLegacyAdvanceProjection(t *testing.T) {
 					got.ReplenishStage.Pending != 0 || got.ReplenishStage.Accepted != 1 || !slices.Equal(got.Results, r.Results) ||
 					got.UploadReadback == nil || got.UploadReadback.ClaimRef != r.Claims[0] || got.UploadReadback.Code != "remote_binding_confirmed" ||
 					got.UploadReadback.RemoteID != item.RemoteID || !got.UploadReadback.CheckedAt.Equal(want) ||
-					len(got.AdvanceUploads) != 1 || got.AdvanceUploads[0] != projected && got.AdvanceUploads[0] != original {
+					len(got.AdvanceUploads) != 1 || got.AdvanceUploads[0] != original {
 					t.Fatal("lost the original transport reply or its independently confirmed owner", got.Code, err)
 				}
 				var actual time.Time

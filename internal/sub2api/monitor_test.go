@@ -90,44 +90,39 @@ func TestMonitorConfigRestoreAndPartialPendingCount(t *testing.T) {
 	}
 }
 
-func TestLegacyMonitorGoldenRequiresProtectedCredentialBeforeDroppingPlaintext(t *testing.T) {
-	fixture, err := os.ReadFile("../../docs/fixtures/go-port-golden/sub2api-monitor.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "sub2api-monitor.json")
-	if err := os.WriteFile(path, fixture, 0600); err != nil {
-		t.Fatal(err)
-	}
-	monitor := NewMonitorService(nil, MonitorConfig{}, MonitorHooks{}, path)
-	cfg := monitor.Configuration()
-	if !cfg.Enabled || cfg.BaseURL != "https://sub2api.example" || len(cfg.GroupIDs) != 1 || cfg.GroupIDs[0] != 7 {
-		t.Fatal(cfg)
-	}
-	if monitor.PublicState().LastResult == nil || monitor.PublicState().LastResult.Updated != 1 {
-		t.Fatal(monitor.PublicState())
-	}
-	key := monitor.TakeLegacyAPIKey()
-	if key != "fixture-admin-key" {
-		t.Fatal("legacy key unavailable for secure migration")
-	}
-	if monitor.TakeLegacyAPIKey() != "" {
-		t.Fatal("legacy key readable twice")
-	}
-	if err := monitor.Save(); !errors.Is(err, ErrLegacyMonitorCredentialPending) {
-		t.Fatal("unconfirmed credential migration replaced its only source", err)
-	}
-	preserved, err := os.ReadFile(path)
-	if err != nil || string(preserved) != string(fixture) {
-		t.Fatal("legacy source changed before secure migration")
-	}
-	cfg.Version = 2
-	cfg.CredentialRef = "sub2api-monitor-" + BackendIdentity(cfg.BaseURL) + "-00112233445566778899aabbccddeeff"
-	if err := monitor.Configure(New(Config{BaseURL: cfg.BaseURL, APIKey: key}), cfg, MonitorHooks{}); err != nil {
-		t.Fatal(err)
-	}
-	b, _ := os.ReadFile(path)
-	if strings.Contains(string(b), key) || strings.Contains(string(b), "adminApiKey") {
-		t.Fatal("key remained in normal monitor JSON")
+func TestMonitorRejectsRetiredAndMixedLayouts(t *testing.T) {
+	for name, raw := range map[string]string{
+		"unversioned":   `{"baseUrl":"https://obsolete.example","enabled":true}`,
+		"v1":            `{"version":1,"baseUrl":"https://obsolete.example","enabled":true}`,
+		"nested":        `{"version":1,"config":{"baseUrl":"https://obsolete.example","adminApiKey":"synthetic-only"}}`,
+		"v2_config":     `{"version":2,"config":{"baseUrl":"https://obsolete.example","apiKey":"synthetic-only"}}`,
+		"v2_state":      `{"version":2,"state":{"lastResult":{"updated":1}}}`,
+		"v2_direct_key": `{"version":2,"adminApiKey":"synthetic-only"}`,
+		"v2_key_alias":  `{"version":2,"apiKey":"synthetic-only"}`,
+		"v2_case_alias": `{"version":2,"CoNfIg":null}`,
+		"future":        `{"version":3,"baseUrl":"https://future.example"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "sub2api-monitor.json")
+			if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+				t.Fatal(err)
+			}
+			monitor := NewMonitorService(nil, MonitorConfig{}, MonitorHooks{}, path)
+			if !errors.Is(monitor.LoadError(), ErrMonitorStateUnavailable) || monitor.Configuration().BaseURL != "" || monitor.Configuration().Enabled {
+				t.Fatal("retired monitor state affected the active connection")
+			}
+			if _, err := monitor.Check(t.Context(), "manual"); !errors.Is(err, ErrMonitorStateUnavailable) {
+				t.Fatal("unreadable state did not block inspection", err)
+			}
+			if !errors.Is(monitor.Save(), ErrMonitorStateUnavailable) {
+				t.Fatal("background save replaced unreadable state")
+			}
+			if err := monitor.Configure(nil, MonitorConfig{Version: 1}, MonitorHooks{}); err == nil {
+				t.Fatal("obsolete binding was republished")
+			}
+			if data, err := os.ReadFile(path); err != nil || string(data) != raw {
+				t.Fatal("unsupported state was automatically rewritten", err)
+			}
+		})
 	}
 }

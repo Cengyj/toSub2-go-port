@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -67,7 +68,7 @@ func TestTOTPCompletionFailsClosedForUnknownOrConflictingEvidence(t *testing.T) 
 			}
 			record["credential_persisted"], record["reset_totp_phase"] = false, "activation_verified"
 			current, _ := vault.Load(job.Email)
-			current.PendingTOTPSecret = sessionAuditNew
+			current.PendingTOTPSecret, current.PendingTOTPFactorID = sessionAuditNew, runnerCompletionFactor
 			switch scenario {
 			case "unknown":
 				record["activation_verified"] = false
@@ -86,8 +87,15 @@ func TestTOTPCompletionFailsClosedForUnknownOrConflictingEvidence(t *testing.T) 
 			case "different-pending-uri":
 				current.PendingTOTPURI = "otpauth://totp/unrelated"
 			}
-			if err := protocol.WritePrivateJSON(path, record); err != nil {
+			if err := privatestate.WriteJSON(t.Context(), path, "totp-reset", job.Email, "completion-operation", record); err != nil {
 				t.Fatal(err)
+			}
+			if _, binding, err := privatestate.ReadJSONWithBinding(t.Context(), path, "totp-reset", 1<<20); err != nil ||
+				binding.Identity != privatestate.Identity(job.Email) || binding.Operation != "completion-operation" {
+				t.Fatal("fixture lost its original account or operation binding", err)
+			}
+			if _, err := protocol.ReadTOTPResetJournal(path); (err != nil) != (scenario == "different-account" || scenario == "different-operation") {
+				t.Fatal("a conflict was detected at the wrong validation stage", err)
 			}
 			if err := vault.Save(job.Email, current); err != nil {
 				t.Fatal(err)
@@ -104,7 +112,7 @@ func TestTOTPCompletionFailsClosedForUnknownOrConflictingEvidence(t *testing.T) 
 	}
 }
 
-func TestTOTPCompletionPreservesLegacyJournalWithoutNetwork(t *testing.T) {
+func TestTOTPCompletionRejectsRetiredSessionJournalWithoutNetwork(t *testing.T) {
 	clearCLISensitiveEnvironment(t)
 	remote := &sessionAuditRemote{t: t, sessionValid: true, factor: "old-factor"}
 	server := httptest.NewServer(http.HandlerFunc(remote.serveHTTP))
@@ -122,34 +130,63 @@ func TestTOTPCompletionPreservesLegacyJournalWithoutNetwork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	delete(record, "operation_scope")
-	record["recovery_schema"], record["recovery_checkpoint"] = 1, map[string]any{"stage": "email_verified", "cookies": []any{map[string]any{"name": "old", "value": "synthetic-old"}}}
 	operation, _ := record["operation_id"].(string)
+	calls := remote.snapshot()
+	pending, err := vault.Load(sessionAuditEmail)
+	if err != nil || !pending.TOTPResetPending || pending.PendingTOTPSecret != sessionAuditNew {
+		t.Fatal("fixture had no pending local completion", err)
+	}
+	for _, field := range []string{"recovery_schema", "recovery_checkpoint", "cookies", "retired-scope"} {
+		t.Run(field, func(t *testing.T) {
+			retired := maps.Clone(record)
+			switch field {
+			case "recovery_schema":
+				retired[field] = 1
+			case "recovery_checkpoint":
+				retired[field] = map[string]any{"stage": "email_verified"}
+			case "cookies":
+				retired[field] = []any{map[string]any{"name": "old", "value": "synthetic-old"}}
+			case "retired-scope":
+				delete(retired, "operation_scope")
+				retired["recovery_schema"] = 1
+			}
+			if err := privatestate.WriteJSON(t.Context(), path, "totp-reset", sessionAuditEmail, operation, retired); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := protocol.ReadTOTPResetCompletion(path, sessionAuditEmail); err == nil {
+				t.Fatal("retired session fields granted local completion")
+			}
+			if _, err := m.QueueOperation(sessionAuditJobID, "complete-2fa", nil); err == nil {
+				t.Fatal("retired journal entered the queue")
+			}
+			if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
+				t.Fatal("refusal changed the original receipt", err)
+			}
+			current, err := vault.Load(sessionAuditEmail)
+			job, _ := m.Get(sessionAuditJobID)
+			if err != nil || !reflect.DeepEqual(current, pending) || job.TOTPResetCommitted || remote.snapshot() != calls {
+				t.Fatal("retired evidence changed the credential, committed the reset or contacted the service", err)
+			}
+		})
+	}
+	// The same activation, in the current format, remains recoverable
+	// without any new authentication or factor operation.
 	if err := privatestate.WriteJSON(t.Context(), path, "totp-reset", sessionAuditEmail, operation, record); err != nil {
 		t.Fatal(err)
 	}
-	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	calls := remote.snapshot()
 	if _, err := m.QueueOperation(sessionAuditJobID, "complete-2fa", nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := sessionAuditWait(t, m); err != nil {
 		t.Fatal(err)
 	}
-	after, err := os.ReadFile(path)
-	if err != nil || !bytes.Equal(before, after) {
-		t.Fatal("local completion rewrote legacy Cookie provenance", err)
-	}
+	sessionAuditAssertCommitted(t, cfg, m, vault, remote)
 	if remote.snapshot() != calls {
-		t.Fatal("legacy local completion contacted the remote service")
-	}
-	current, err := vault.Load(sessionAuditEmail)
-	done, _ := m.Get(sessionAuditJobID)
-	if err != nil || current.TOTPSecret != sessionAuditNew || current.TOTPResetPending || !done.TOTPResetCommitted || done.TOTPRecoveryPending {
-		t.Fatal("legacy evidence did not permit reliable local key completion", err)
+		t.Fatal("local completion contacted the remote service")
 	}
 }
 

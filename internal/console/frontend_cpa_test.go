@@ -8,7 +8,7 @@ appState.setToken("synthetic-console-token");
 appState.setFeatures({cpaUpload:true,sub2apiUpload:true,reloginAutoUpload:true,forceRelogin:true,totpReset:true,totpSetup:true,bulkActions:true});
 function cpaState() { return find(render(), "ConfigurationPage").props.cpa; }
 function respondCPA(index, data, status = 200) { requests[index].resolve({ok:status<400,status,json:async()=>data}); }
-const cpaReady = {baseUrl:"https://cpa.synthetic.invalid",configured:true,hasApiKey:true,credentialPersistence:"plaintext",revision:1};
+const cpaReady = {baseUrl:"https://cpa.synthetic.invalid",configured:true,hasApiKey:true,priority:0,weight:1,credentialPersistence:"plaintext",revision:1};
 `
 
 func TestFrontendCPAPreferenceDefaultsAndNeverStoresConfiguration(t *testing.T) {
@@ -103,14 +103,14 @@ func TestFrontendCPAManualUploadRoutesWithoutSub2Secrets(t *testing.T) {
 	frontendPollingRun(t, vm, `cpaState().reload();respondCPA(0,cpaReady);`)
 	frontendPollingRun(t, vm, `
 find(render(),"AppShell").props.onNavigate("accounts");
-const job={id:"cpa-job",email:"cpa@example.invalid",createdAt:"2026-12-23T08:00:00Z",lastOperationAt:"2026-12-23T09:00:00Z",status:"completed",canDownload:true,authorizationMethod:"chatgpt"};
+const job={id:"cpa-job",accountVersion:"seen-cpa",email:"cpa@example.invalid",createdAt:"2026-12-23T08:00:00Z",lastOperationAt:"2026-12-23T09:00:00Z",status:"completed",canDownload:true,authorizationMethod:"chatgpt"};
 appState.setJobs([job]);appState.setJobSelectionIndex([job]);appState.setSelectedJobIds(new Set([job.id]));
 appState.setUploadTarget("cpa");
 let upload=findMatching(render(),node=>node.type==="button"&&node.props["aria-label"]==="选择上传目标");assert(upload&&!upload.props.disabled,"CPA manual upload unavailable");upload.props.onClick();
 assert(requests.length===1,"manual upload bypassed destination choice");find(render(),"ManualUploadDialog").props.onSubmit();
-const expected={ids:["cpa-job"],accounts:[{id:"cpa-job",email:"cpa@example.invalid",createdAt:"2026-12-23T08:00:00Z",lastOperationAt:"2026-12-23T09:00:00Z",canDownload:true}]};
+const expected={ids:["cpa-job"],accounts:[{id:"cpa-job",email:"cpa@example.invalid",createdAt:"2026-12-23T08:00:00Z",lastOperationAt:"2026-12-23T09:00:00Z",accountVersion:"seen-cpa",canDownload:true}]};
 assert(requests.length===2&&requests[1].url==="/api/cpa/upload"&&JSON.stringify(JSON.parse(requests[1].options.body))===JSON.stringify(expected),"CPA request lost confirmed identity or leaked Sub2 settings or credentials");
-respondCPA(1,{ok:true,outcome:"completed",selected:1,uploaded:1,skipped:0,result:{created:1,updated:0,success:1}});
+respondCPA(1,{ok:true,outcome:"completed",selected:1,uploaded:1,skipped:0,result:{created:1,updated:0,success:1},results:[{id:job.id,outcome:"succeeded"}]});
 `)
 	frontendPollingRun(t, vm, `
 assert(content(render()).includes("CPA · 同步已完成"),"completion lost target");
@@ -132,7 +132,7 @@ func TestFrontendCPAPartialReceiptRetainsOnlyUnconfirmedSelections(t *testing.T)
 		frontendPollingRun(t, vm, `
 find(render(),"AppShell").props.onNavigate("accounts");
 const outcomes=["succeeded","failed","unknown","skipped"];
-const jobs=outcomes.map(id=>({id,email:id+"@example.invalid",createdAt:"2026-12-23T08:00:00Z",lastOperationAt:"2026-12-23T09:00:00Z",status:"completed",canDownload:true,authorizationMethod:"chatgpt"}));
+const jobs=outcomes.map(id=>({id,accountVersion:"seen-"+id,email:id+"@example.invalid",createdAt:"2026-12-23T08:00:00Z",lastOperationAt:"2026-12-23T09:00:00Z",status:"completed",canDownload:true,authorizationMethod:"chatgpt"}));
 appState.setJobs(jobs);appState.setJobSelectionIndex(jobs);appState.setSelectedJobIds(new Set(outcomes));
 appState.setUploadTarget("cpa");
 findMatching(render(),node=>node.type==="button"&&node.props["aria-label"]==="选择上传目标").props.onClick();
@@ -176,7 +176,7 @@ func TestFrontendCPAWorkflowRequestsCarryOnlyDestination(t *testing.T) {
 			}
 			frontendPollingRun(t, vm, `
 find(render(),"AppShell").props.onNavigate("accounts");
-const job={id:"cpa-job",email:"cpa@example.invalid",status:"completed",canDownload:true,canForceRelogin:true,canResetTotp:true,authorizationMethod:"chatgpt"};
+const job={id:"cpa-job",accountVersion:"seen-cpa",email:"cpa@example.invalid",status:"completed",canDownload:true,canForceRelogin:true,canResetTotp:true,authorizationMethod:"chatgpt"};
 appState.setJobs([job]);appState.setJobSelectionIndex([job]);appState.setSelectedJobIds(new Set([job.id]));
 appState.setUploadTarget("cpa");
 if(workflowKind==="relogin")find(render(),"JobRow").props.onRelogin();else find(render(),"JobRow").props.onSetupTotp(true,false);

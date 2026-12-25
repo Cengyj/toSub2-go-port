@@ -26,14 +26,14 @@ func TestFrontendAccountPollingRejectsInvalidSnapshotBeforePublishing(t *testing
 			if err := vm.Set("invalidJSON", payload); err != nil {
 				t.Fatal(err)
 			}
-			frontendPollingRun(t, vm, `
+			frontendPollingRun(t, vm, compactAccountSelectionFixture+`
 var presented={}, published=0;
 function publish(key){return value=>{presented[key]=value;published++;};}
 var props={token:"synthetic",page:1,emailFilter:[],setJobs:publish("jobs"),setJobSelectionIndex:publish("selection"),setPagination:publish("pagination"),setStats:publish("stats"),setPage:publish("page"),setConnected:value=>{presented.connected=value;},setConnectionError:value=>{presented.error=value;}};
 function renderAccounts(){hookCursor=0;const refresh=Insights.useAccountPolling(props);for(const run of effectQueue.splice(0))run();return refresh;}
 var refresh=renderAccounts();
 `)
-			frontendPollingRun(t, vm, `ok(requests[0],{jobs:[{id:"saved",email:"saved@example.invalid",status:"completed"}],stats:{active:0,queued:0,completed:1}});`)
+			frontendPollingRun(t, vm, `ok(requests[0],compactSnapshot());`)
 			frontendPollingRun(t, vm, `var before=JSON.stringify(presented), count=published;refresh();`)
 			frontendPollingRun(t, vm, `const malformed=JSON.parse(invalidJSON);if(Array.isArray(malformed))malformed.jobs=[];ok(requests[1],malformed);`)
 			frontendPollingRun(t, vm, `
@@ -42,7 +42,7 @@ const previous=JSON.parse(before);for(const key of ["jobs","selection","paginati
 assert(!presented.connected&&presented.error==="账号列表响应不完整","invalid snapshot was silent, exposed response contents, or duplicated the global notice");
 refresh();
 `)
-			frontendPollingRun(t, vm, `ok(requests[2],{jobs:[],selection:[],pagination:{page:1,pageSize:20,total:0,totalPages:1},stats:{active:0,queued:0,completed:0}});`)
+			frontendPollingRun(t, vm, `ok(requests[2],compactSnapshot([]));`)
 			frontendPollingRun(t, vm, `assert(presented.connected&&!presented.error&&presented.jobs.length===0,"valid empty list failed to recover");unmount();assert(timers.size===0,"account read cleanup leaked timers");`)
 		})
 	}
@@ -64,7 +64,7 @@ func TestFrontendAccountPollingAcceptsEmptyEmailHTTPProjection(t *testing.T) {
 	}
 	server := NewServer(config.Config{OutputRoot: root.Root, StartupToken: "synthetic"}, original, embed.FS{}, nil, vault)
 	t.Cleanup(server.Close)
-	response := frontendRequest(server, http.MethodGet, "/api/jobs?page=1", nil, "synthetic")
+	response := frontendRequest(server, http.MethodGet, "/api/jobs?selection=compact&page=1", nil, "synthetic")
 	if response.Code != http.StatusOK {
 		t.Fatalf("jobs projection returned %d", response.Code)
 	}
@@ -104,16 +104,23 @@ func TestFrontendRestoredHTTPProjectionRequiresKnownEmailIdentity(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := root.WriteJSON(ctx, "job-meta.json", map[string]any{"jobs": []any{
-		map[string]any{"id": "missing-email", "status": "imported"},
-		map[string]any{"id": "empty-email", "email": "", "status": "imported"},
-		map[string]any{"id": "valid-email", "email": "synthetic@example.invalid", "status": "imported"},
-	}}); err != nil {
+	rows := []map[string]any{
+		{"id": "missing-email", "status": "imported"},
+		{"id": "empty-email", "email": "", "status": "imported"},
+		{"id": "valid-email", "email": "synthetic@example.invalid", "status": "imported"},
+	}
+	if err := root.WriteJSON(ctx, "job-meta.json", jobMetadataFixture(rows...)); err != nil {
 		t.Fatal(err)
 	}
 	vault := credentials.NewMemoryStore()
 	manager := jobs.NewManager(ctx, 1, root, nil)
 	manager.SetCredentialStore(vault)
+	if err := manager.Restore(ctx); err == nil || len(manager.List()) != 0 {
+		t.Fatal("missing email did not prevent partial restoration")
+	}
+	if err := root.WriteJSON(ctx, "job-meta.json", jobMetadataFixture(rows[1:]...)); err != nil {
+		t.Fatal(err)
+	}
 	if err := manager.Restore(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -129,8 +136,16 @@ func TestFrontendRestoredHTTPProjectionRequiresKnownEmailIdentity(t *testing.T) 
 	}
 	for _, key := range []string{"jobs", "selection"} {
 		var rows []map[string]any
-		if err := json.Unmarshal(projection[key], &rows); err != nil || len(rows) != 1 || rows[0]["id"] != "valid-email" || rows[0]["email"] != "synthetic@example.invalid" {
-			t.Fatalf("restored %s must retain only known email identity: %v", key, err)
+		want := map[string]string{"empty-email": "", "valid-email": "synthetic@example.invalid"}
+		if err := json.Unmarshal(projection[key], &rows); err != nil || len(rows) != len(want) {
+			t.Fatalf("restored %s did not retain both explicit email identities: %v", key, err)
+		}
+		for _, row := range rows {
+			id, _ := row["id"].(string)
+			if email, ok := want[id]; !ok || row["email"] != email {
+				t.Fatalf("unexpected restored identity in %s", key)
+			}
+			delete(want, id)
 		}
 	}
 }

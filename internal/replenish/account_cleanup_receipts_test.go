@@ -23,7 +23,15 @@ func commitCleanupReceipt(t *testing.T, x *fixture, d AccountDelivery, edit func
 		t.Fatal(err)
 	}
 	parent := accountRecoveryRun(t, x, d)
-	parent.Code, parent.FinishedAt = "satisfied", parent.At
+	// The final parent encloses the actual acceptance, including any
+	// independent confirmation after an ambiguous reply.
+	parent.Code, parent.FinishedAt = "satisfied", time.Now().UTC()
+	counts := parent.accountDeliveryTotals()
+	parent.Dispatched, parent.Accepted, parent.Pending = counts.dispatched, counts.accepted, counts.pending
+	if !d.ConfirmedAt.IsZero() {
+		a := &parent.AccountAttempts[0]
+		a.ReadbackAt, a.ReadbackCode, a.ReadbackRemoteID = d.ConfirmedAt, "remote_binding_confirmed", d.ConfirmedRemoteID
+	}
 	if edit != nil {
 		edit(&parent)
 	}
@@ -39,6 +47,8 @@ func TestSub2CleanupAccountDeliveryEvidence(t *testing.T) {
 		want bool
 	}{
 		{"saved", true}, {"confirmed", true}, {"dispatching", false}, {"unknown", false},
+		{"before-start", false}, {"after-finish", false}, {"late-confirmation", false},
+		{"missing-readback", false}, {"contradictory-readback", false},
 		{"transfer-after-save", false}, {"transfer-after-confirmation", false}, {"unsettled-child", false},
 		{"other-child", false}, {"different-payload", false}, {"changed-email", false}, {"changed-member", false},
 		{"changed-workspace", false}, {"moved-marker", false}, {"changed-marker", false}, {"stock-binding", false},
@@ -53,7 +63,7 @@ func TestSub2CleanupAccountDeliveryEvidence(t *testing.T) {
 			c := cleanupReceiptCandidate(d)
 			peer := inventory.Sub2CleanupIdentity{RemoteID: "42", Email: "peer@example.invalid", ClientID: c.ClientID, UserID: "peer", Workspace: c.Workspace}
 			switch tc.name {
-			case "confirmed", "transfer-after-confirmation":
+			case "confirmed", "transfer-after-confirmation", "late-confirmation", "missing-readback", "contradictory-readback":
 				d.Outcome, d.Code, d.RemoteID, d.UploadedAt = "unknown", "account_upload_unknown", "", time.Time{}
 				d.ConfirmedAt, d.ConfirmedRemoteID = time.Now().UTC(), c.RemoteID
 			case "dispatching", "unknown", "other-instance", "other-target", "other-workspace", "other-member", "not-sent", "rejected", "changed-mailbox-only", "pending-same-id", "pending-same-marker", "live-refused-marker":
@@ -105,6 +115,17 @@ func TestSub2CleanupAccountDeliveryEvidence(t *testing.T) {
 			commitCleanupReceipt(t, x, d, func(r *Run) {
 				a := &r.AccountAttempts[0]
 				switch tc.name {
+				case "before-start":
+					r.At = d.UploadedAt.Add(time.Nanosecond)
+					r.FinishedAt = r.At.Add(time.Second)
+				case "after-finish":
+					r.FinishedAt = d.UploadedAt.Add(-time.Nanosecond)
+				case "late-confirmation":
+					r.FinishedAt = d.ConfirmedAt.Add(-time.Nanosecond)
+				case "missing-readback":
+					a.ReadbackAt, a.ReadbackCode, a.ReadbackRemoteID = time.Time{}, "", ""
+				case "contradictory-readback":
+					a.ReadbackRemoteID = "43"
 				case "transfer-after-save", "transfer-after-confirmation":
 					a.TransferPending = true
 				case "unsettled-child":

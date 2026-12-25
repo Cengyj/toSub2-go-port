@@ -44,7 +44,7 @@ func newCleanupService(t *testing.T, p Provider) *Service {
 
 func TestPruneDeletedPreservesCurrentAccountsSettingsAndUnknownFiles(t *testing.T) {
 	live := Account{ID: "live", AuthorizationMethod: "chatgpt", Revision: "synthetic-v1", CanQuery: true}
-	s := newCleanupService(t, Provider{Accounts: func() []Account { return []Account{live} }})
+	s := newCleanupService(t, Provider{ListRetainedIDs: noRetainedAccounts, ListAccounts: func() ([]Account, error) { return []Account{live}, nil }})
 	writeCleanupSnapshot(t, s, "live")
 	writeCleanupSnapshot(t, s, "deleted")
 	if err := s.disk.WriteJSON(t.Context(), "settings.json", DefaultSettings()); err != nil {
@@ -117,7 +117,7 @@ func TestPruneDeletedPreservesCurrentAccountsSettingsAndUnknownFiles(t *testing.
 }
 
 func TestPruneDeletedReportsRemovalFailureAndRetries(t *testing.T) {
-	s := newCleanupService(t, Provider{Accounts: func() []Account { return nil }})
+	s := newCleanupService(t, Provider{ListRetainedIDs: noRetainedAccounts, ListAccounts: func() ([]Account, error) { return nil, nil }})
 	const previousWarning = "existing configuration read failure"
 	s.lastError = previousWarning
 	writeCleanupSnapshot(t, s, "failed")
@@ -150,7 +150,7 @@ func TestPruneDeletedReportsRemovalFailureAndRetries(t *testing.T) {
 
 func TestPruneDeletedRetriesOrphanCleanupOnStartup(t *testing.T) {
 	live := Account{ID: "live", AuthorizationMethod: "chatgpt", Revision: "synthetic-v1", CanQuery: true}
-	p := Provider{Accounts: func() []Account { return []Account{live} }, Acquire: func(context.Context, string) (*Lease, error) { return nil, errors.New("synthetic unavailable") }}
+	p := Provider{ListRetainedIDs: noRetainedAccounts, ListAccounts: func() ([]Account, error) { return []Account{live}, nil }, Acquire: func(context.Context, string) (*Lease, error) { return nil, errors.New("synthetic unavailable") }}
 	s := newCleanupService(t, p)
 	writeCleanupSnapshot(t, s, "live")
 	writeCleanupSnapshot(t, s, "deleted-before-restart")
@@ -177,7 +177,7 @@ func TestPruneDeletedRetriesOrphanCleanupOnStartup(t *testing.T) {
 }
 
 func TestPruneDeletedCancellationRetainsFilesAndRejectsReplacedRoot(t *testing.T) {
-	s := newCleanupService(t, Provider{Accounts: func() []Account { return nil }})
+	s := newCleanupService(t, Provider{ListRetainedIDs: noRetainedAccounts, ListAccounts: func() ([]Account, error) { return nil, nil }})
 	writeCleanupSnapshot(t, s, "deleted")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -207,15 +207,15 @@ func TestPruneDeletedCancelsWithoutReleasingActiveLeaseOrAcceptingLateWrite(t *t
 	exists := true
 	entered, finish, released := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var finishOnce sync.Once
-	p := Provider{Accounts: func() []Account {
+	p := Provider{ListRetainedIDs: noRetainedAccounts, ListAccounts: func() ([]Account, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		if !exists {
-			return nil
+			return nil, nil
 		}
-		return []Account{{ID: "deleted", AuthorizationMethod: "chatgpt", Revision: "synthetic-v1", CanQuery: true}}
+		return []Account{{ID: "deleted", AuthorizationMethod: "chatgpt", Revision: "synthetic-v1", CanQuery: true}}, nil
 	}, Acquire: func(ctx context.Context, _ string) (*Lease, error) {
-		return &Lease{Context: ctx, Validate: ctx.Err, Release: func() { close(released) }, Query: func(context.Context, protocol.InsightsOptions) protocol.InsightResult {
+		return &Lease{Context: ctx, AuthorizationRevision: "synthetic-v1", Validate: ctx.Err, Release: func() { close(released) }, Query: func(context.Context, protocol.InsightsOptions) protocol.InsightResult {
 			close(entered)
 			<-finish
 			return protocol.InsightResult{Usage: &protocol.InsightUsage{Source: "synthetic", ObservedAt: time.Now().UTC()}}
@@ -269,15 +269,15 @@ func TestPruneDeletedCancelsWithoutReleasingActiveLeaseOrAcceptingLateWrite(t *t
 func TestPruneDeletedSerializesWithAnAlreadyStartedCommit(t *testing.T) {
 	var mu sync.Mutex
 	exists := true
-	p := Provider{Accounts: func() []Account {
+	p := Provider{ListRetainedIDs: noRetainedAccounts, ListAccounts: func() ([]Account, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		if !exists {
-			return nil
+			return nil, nil
 		}
-		return []Account{{ID: "deleted", AuthorizationMethod: "chatgpt", Revision: "synthetic-v1", CanQuery: true}}
+		return []Account{{ID: "deleted", AuthorizationMethod: "chatgpt", Revision: "synthetic-v1", CanQuery: true}}, nil
 	}, Acquire: func(ctx context.Context, _ string) (*Lease, error) {
-		return &Lease{Context: ctx, Validate: ctx.Err, Release: func() {}, Query: func(context.Context, protocol.InsightsOptions) protocol.InsightResult {
+		return &Lease{Context: ctx, AuthorizationRevision: "synthetic-v1", Validate: ctx.Err, Release: func() {}, Query: func(context.Context, protocol.InsightsOptions) protocol.InsightResult {
 			return protocol.InsightResult{Usage: &protocol.InsightUsage{Source: "synthetic", ObservedAt: time.Now().UTC()}}
 		}}, nil
 	}}

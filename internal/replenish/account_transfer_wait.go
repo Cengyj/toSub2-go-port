@@ -87,7 +87,7 @@ func (s *Service) recoverTransferIntent(ctx context.Context, r Run) (Run, error)
 	case "saved":
 		r.Accepted++
 		_, at := accountDeliveryClock(d)
-		if err := s.ensureDispatchTime(ctx, r.Target, at, nil); err != nil {
+		if err := s.ensureDispatchTime(ctx, r.Target, at); err != nil {
 			return r, err
 		}
 	}
@@ -126,7 +126,7 @@ func (s *Service) finishTransferWait(ctx context.Context, r Run, interval int) (
 		return r, ErrStorage
 	}
 	if _, at := accountDeliveryClock(d); !at.IsZero() {
-		if err := s.ensureDispatchTime(ctx, r.Target, at, nil); err != nil {
+		if err := s.ensureDispatchTime(ctx, r.Target, at); err != nil {
 			return r, err
 		}
 	}

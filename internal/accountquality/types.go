@@ -56,9 +56,6 @@ func DecodeSettingsJSON(data []byte) (Settings, error) {
 	if err := json.Unmarshal(data, &document); err != nil {
 		return Settings{}, err
 	}
-	if err := validateSettings(document.Settings); err != nil {
-		return Settings{}, err
-	}
 	return document.Settings, nil
 }
 
@@ -88,15 +85,12 @@ type Lease struct {
 }
 
 type Provider struct {
-	// ListAccounts and ListRetainedIDs take precedence over the legacy
-	// callbacks. An incomplete directory must return an error, never a partial
-	// slice that could be mistaken for deletion or a different authorization.
+	// An incomplete listing must return an error. A partial slice could
+	// otherwise be mistaken for deletion or a different authorization.
 	ListAccounts    func() ([]Account, error)
 	ListRetainedIDs func() ([]string, error)
 	LookupAccount   func(string) (Account, bool, error)
 	IsRetained      func(string) (bool, error)
-	Accounts        func() []Account
-	RetainedIDs     func() []string
 	Acquire         func(context.Context, string) (*Lease, error)
 }
 

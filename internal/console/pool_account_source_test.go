@@ -666,7 +666,7 @@ func TestPoolAccountSourceManualExecuteWhileMonitorDisabledAndPreviewNeverLogsIn
 					return s.preparePoolAccount(c, req, a, id)
 				}
 				service, err = replenish.New(s.cfg.OutputRoot, s.inventory, replenish.Dependencies{
-					Connection: s.inventoryConnection, AccountSource: hooks, UnifiedPolicy: s.unifiedInventoryPolicy,
+					Connection: s.inventoryConnection, AccountSource: hooks, UnifiedPolicy: s.unifiedInventoryPolicy, UnifiedTarget: s.unifiedInventoryTarget,
 				})
 				if err != nil {
 					t.Fatal(err)

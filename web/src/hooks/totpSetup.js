@@ -5,12 +5,10 @@ import { createPollingTask } from "../lib/polling.js";
 
 // Only retrieve an already-created seed. This hook never starts or repeats any
 // 2FA operation, and keeps private material out of the shared account cache.
-export function useTotpSetupSecret({ token, jobId, status, lastOperationAt, terminal, email, createdAt, accountRecordVersion, accountVersion }) {
+export function useTotpSetupSecret({ token, jobId, status, lastOperationAt, terminal, email, createdAt, accountRecordVersion }) {
   const identity = useRef(null);
-  // The command version advances with normal progress. Only its presence
-  // matters here, so a missing record version cannot fall back to a legacy read.
-  const versioned = accountRecordVersion !== undefined || accountVersion !== undefined;
-  const values = [token, jobId, status, lastOperationAt, terminal, email?.trim().toLowerCase(), createdAt, accountRecordVersion, versioned];
+  // Bind to the running operation, whose command version can change with progress.
+  const values = [token, jobId, status, lastOperationAt, terminal, email?.trim().toLowerCase(), createdAt, accountRecordVersion];
   if (!identity.current || values.some((value, index) => !Object.is(value, identity.current.values[index]))) identity.current = { values };
   const session = identity.current;
   const [result, setResult] = useState({ session, secret: "", error: "" });
@@ -20,7 +18,7 @@ export function useTotpSetupSecret({ token, jobId, status, lastOperationAt, term
     if (!token || terminal || status !== "totp_setup_otp") return;
     let headers;
     try {
-      headers = runningAccountHeaders({ accountRecordVersion, accountVersion, lastOperationAt });
+      headers = runningAccountHeaders({ accountRecordVersion, lastOperationAt });
     } catch (error) {
       setResult({ session, secret: "", error: error.message, invalid: true });
       return;
@@ -30,7 +28,7 @@ export function useTotpSetupSecret({ token, jobId, status, lastOperationAt, term
       request: signal => apiFetch(token, `/api/jobs/${encodeURIComponent(jobId)}/totp-setup`, { signal, headers, cache: "no-store" }),
       onData: data => {
         if (identity.current !== session) return;
-        if (versioned && (data?.accountRecordVersion !== accountRecordVersion || data?.lastOperationAt !== lastOperationAt)) {
+        if (data?.accountRecordVersion !== accountRecordVersion || data?.lastOperationAt !== lastOperationAt) {
           // A changed owner is a precondition failure, not a transport retry.
           throw Object.assign(new Error("账号记录或操作未核实，请刷新账号列表。"), { status: 409 });
         }

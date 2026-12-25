@@ -152,9 +152,7 @@ func TestAutomaticChildCancelDuringCleanupPreventsRequestedRestart(t *testing.T)
 
 func TestAutomaticChildCredentialEditCannotReplaceUnknownUpload(t *testing.T) {
 	m, _, job, request := automaticChildFixture(t)
-	request.Ref.Purpose, request.DeferUpload, request.Backend = AutomaticPurposeRepair401, false, "cpa-backend"
-	request.Values = map[string]any{"cpaRepairAccountId": "workspace", "cpaConfig": map[string]any{"baseUrl": "https://synthetic.invalid", "adminApiKey": "synthetic-private-key"}}
-	m.SetCPAAutoRepairPolicy(AutoRepairPolicy{Enabled: true, Backend: request.Backend})
+	useCPARepairRequest(m, &request)
 	entered := make(chan context.Context, 1)
 	var calls atomic.Int32
 	m.SetRunner(func(ctx context.Context, current *Job, _ func(JobEvent)) error {
@@ -404,8 +402,13 @@ func TestAutomaticChildRestartNeverReplaysAndRetainsProtectedGrant(t *testing.T)
 				restored.SetAutomaticChildGuard(func(context.Context, AutomationRef) (func(), error) {
 					return nil, errors.New("old parent was explicitly resolved")
 				})
-				if !restored.Input(job.ID, nil) {
-					t.Fatal("explicit compatibility input could not admit local recovery")
+				assertInactiveInputRejected(t, restored, job.ID, nil)
+				if prior, err := restored.AutomaticChild(t.Context(), request.Ref); err != nil || prior != state || calls.Load() != 0 {
+					t.Fatal("rejected input rewrote or replayed the interrupted child", err)
+				}
+				queued, err := restored.Retry(job.ID)
+				if err != nil || queued == nil || queued.Operation != "resume" || queued.OAuthResultID != state.OAuthResultID {
+					t.Fatal("explicit retry could not admit local recovery", err)
 				}
 				current := waitForStatus(t, restored, job.ID, StatusSucceeded)
 				if calls.Load() != 1 || current.Automation != (AutomationRef{}) || current.LastOperationAt == state.OperationAt || current.OAuthResultID != state.OAuthResultID {

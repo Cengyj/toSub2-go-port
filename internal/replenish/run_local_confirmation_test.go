@@ -26,6 +26,7 @@ func TestScheduledUnknownIntentStillReservesOneSlot(t *testing.T) {
 	remote := &unavailableReadback{fixtureRemote: x.f}
 	x.c.Adapter = remote
 	r.Code, r.Action, r.Dispatched, r.Accepted, r.Pending, r.Results = "started", "auto-maintain", 0, 0, 0, nil
+	r.PolicySnapshot = &RunPolicy{IntervalMinutes: x.p.IntervalMinutes}
 	r.CleanupStage = &RunStage{Code: "automatic_disabled"}
 	r.ReplenishStage = &RunStage{Code: "started"}
 	commitResponse(t, x, r)
@@ -187,7 +188,7 @@ func TestScheduledLocalConfirmationRetriesOnlyMissingPriorResult(t *testing.T) {
 			}
 			commitResponse(t, x, r)
 			for range 2 {
-				got, err := x.svc.previousInspection(t.Context(), r.Target, 7)
+				got, err := x.svc.previousInspection(t.Context(), r.Target)
 				if kind == "ambiguous" {
 					if !errors.Is(err, ErrStorage) || remote.reads != 0 || x.f.creates+x.f.deletes+x.calls != 0 {
 						t.Fatal("accepted unrelated prior claim", err)

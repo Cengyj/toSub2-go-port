@@ -257,7 +257,7 @@ func TestFrontendInsightExclusionControlFollowsDirectoryAuthority(t *testing.T) 
 	vm := frontendInsightsVM(t, "components/account-insights.jsx")
 	frontendPollingRun(t, vm, `
 var current=false,insights={settings:config,settingsLoaded:true,canAct:()=>current};
-function toggle(){const tree=renderComponent("AccountInsightsDialog",{job:{id:"one",authorizationMethod:"chatgpt"},token:"synthetic",insights,onClose(){}});return findMatching(tree,n=>n.type==="input"&&n.props.type==="checkbox");}
+function toggle(){const tree=renderComponent("AccountInsightsDialog",{subject:{id:"one",authorizationMethod:"chatgpt"},token:"synthetic",insights,onClose(){}});return findMatching(tree,n=>n.type==="input"&&n.props.type==="checkbox");}
 assert(toggle().props.disabled,"automatic query control remained enabled on an unverified directory");
 current=true;assert(!toggle().props.disabled,"restored directory did not restore the exclusion control");unmount();
 `)

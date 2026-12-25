@@ -41,3 +41,15 @@ func TestAutoRepairIsAtomicAndDeduplicatesIDs(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+// Manager-level tests exercise admission under the lock in isolation.
+// Production repair requests must pass through QueueAutomaticChild.
+func (m *Manager) QueueAutoRepair(id string, accountIDs []int, backend string, remotePlans ...string) (*Job, error) {
+	return m.queueAutoRepair(id, accountIDs, backend, nil, remotePlans...)
+}
+
+func (m *Manager) queueAutoRepair(id string, accountIDs []int, backend string, values map[string]any, remotePlans ...string) (*Job, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.queueAutoRepairLocked(id, accountIDs, backend, values, nil, remotePlans...)
+}

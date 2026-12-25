@@ -1,8 +1,8 @@
 import React, { useState } from "react";
 import { ChevronLeft, ChevronRight, Copy } from "lucide-react";
 import { inconsistentCleanupRow, inventoryStates, reasonText, runInProgress } from "../../lib/inventory.js";
-import { conflictingUploadSave } from "../../lib/replenishmentReceipt.js";
-import { manualRunEnded, manualUploadProgress } from "../../lib/manualUploadReceipt.js";
+import { conflictingAdvanceSave, conflictingUploadSave } from "../../lib/replenishmentReceipt.js";
+import { manualUploadProgress } from "../../lib/manualUploadReceipt.js";
 
 export function Notice({ children, warning = false }) {
   return children ? <p role={warning ? "alert" : "status"} className={"inventory-notice" + (warning ? " warning" : "")}>{children}</p> : null;
@@ -38,8 +38,9 @@ export function UploadProgress({progress, items, total}) {
   </div>;
 }
 
-export function UploadResults({run, items = []}) {
-  const {results, target} = run;
+export function UploadResults({run, items = [], advance = false}) {
+  const {target} = run;
+  const results = advance ? run.advanceUploads : run.results;
   if (!Array.isArray(results)) return <Notice warning>上传回执待核实</Notice>;
   if (run.action === "manual-upload" && runInProgress(run) && results.every(row => typeof row?.code === "string")) {
     return <UploadProgress progress={manualUploadProgress(run)} items={items} total={results.length}/>;
@@ -52,15 +53,13 @@ export function UploadResults({run, items = []}) {
   <ul className="inventory-upload-results" aria-label="逐条上传结果">
     {results.map((row,index) => {
       if (typeof row?.id !== "string") return <li key={index}><strong>上传回执待核实</strong></li>;
-      if (conflictingUploadSave(run,row,index)) return <li key={index}>
+      if (advance ? conflictingAdvanceSave(run,row) : conflictingUploadSave(run,row,index)) return <li key={index}>
         <div><bdi>{row.id}</bdi><strong>上传回执待核实</strong></div>
         {row.httpStatus > 0 && <span>HTTP {row.httpStatus}</span>}
       </li>;
       const readback = row.outcome === "unknown" && row.operationId && row.operationId === run.uploadReadback?.operationId && row.id === run.uploadReadback.id;
       const state = readback ? "创建时未收到确认" : outcomes[row.outcome] || runStates[row.state] || inventoryStates[row.state] || "状态待核实";
-      const oldCPAConflict = target === "cpa" && run.action === "manual-upload" && row.code === "identity_conflict" &&
-        row.outcome === "not_sent" && manualRunEnded(run);
-      const reason = oldCPAConflict ? "身份冲突，本次未发送。请核对 CPA 中同名邮箱文件的归属。" : reasonText(row.code,target);
+      const reason = reasonText(row.code,target);
       return <li key={row.id}>
         <div><bdi title={row.id}>{labels.get(row.id) || row.id}</bdi><strong>{state}</strong></div>
         {reason !== state && !readback && <span>{reason}</span>}
@@ -71,11 +70,11 @@ export function UploadResults({run, items = []}) {
 }
 
 function laterCleanupVerification(run, row) {
-  if (run.target !== "cpa" || row?.outcome !== "unknown" || row.operationId !== undefined && row.operationId !== run.operationId) return "";
+  if (run.target !== "cpa" || row?.outcome !== "unknown" || !run.operationId || row.operationId !== run.operationId) return "";
   const {verificationCode} = row;
   if (verificationCode === "absence_confirmed") return "后续已核实远端文件不存在。";
   if (verificationCode === "delete_confirmed") return "后续已读到原删除回执。";
-  if (["management_unauthorized", "management_forbidden", "management_locked", "management_denied", "delete_rejected"].includes(verificationCode)) {
+  if (["management_unauthorized", "management_forbidden", "management_locked", "delete_rejected"].includes(verificationCode)) {
     return "后续已核实删除被拒绝。" + reasonText(verificationCode);
   }
   // local_commit_pending can also mean the receipt itself could not be read.
@@ -90,18 +89,11 @@ function laterCleanupVerification(run, row) {
 export function CleanupResults({run}) {
   if (!Array.isArray(run.cleanupResults)) return <Notice warning>清理回执待核实，请按原操作编号重新读取。</Notice>;
   const outcomes = {deleted:"已删除", rejected:"删除被拒绝", unknown:"删除结果待核实", not_sent:"未发送删除", planned:"预计清理", retained:"已保留，未删除"};
-  // Older receipts kept names only in their own observation. Never resolve a
-  // deleted account against today's target or select an ambiguous historical ID.
-  const observed = new Map();
-  for (const record of (run.initialObservation || run.observation)?.records || []) {
-    observed.set(record.remoteId, observed.has(record.remoteId) ? null : record);
-  }
   return <>{run.cleanupResults.some(row => laterCleanupVerification(run,row)) && <Notice>清理统计为运行结束时的结果。</Notice>}
   <ul className="inventory-upload-results" aria-label="逐条清理结果">
     {run.cleanupResults.map((row,index) => {
       if (!row) return <li key={index}>清理回执待核实，请按原操作编号重新读取。</li>;
-      const earlier = observed.get(row.remoteId);
-      const identity = row.email || row.accountName || earlier?.email || earlier?.account?.email || earlier?.account?.name;
+      const identity = row.email || row.accountName;
       const conflict = inconsistentCleanupRow(run,row);
       const verification = !conflict && laterCleanupVerification(run,row);
       const outcome = conflict ? "删除回执待核实" : row.code === "absence_confirmed" ? "已核实远端记录不存在"

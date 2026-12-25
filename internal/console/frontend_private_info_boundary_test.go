@@ -3,7 +3,7 @@ package console
 import "testing"
 
 const frontendPrivateInfoFixture = `
-function privateInfo(job, patch={}) { return {id:job.id,email:job.email,createdAt:job.createdAt,loginMode:"email",password:"",totpSecret:"",mailApiUrl:"",mailRequestMethod:"",mailRequestBody:"",mailRequestHeaders:{},proxyUrl:"",credentialSource:"none",totpStatus:"none",manualExpiresAt:"",subscriptionExpiresAt:"",expiresAt:"",expiresAtSource:"",...patch}; }
+function privateInfo(job, patch={}) { return {id:job.id,email:job.email,createdAt:job.createdAt,accountVersion:job.accountVersion,loginMode:"email",password:"",totpSecret:"",mailApiUrl:"",mailRequestMethod:"",mailRequestBody:"",mailRequestHeaders:{},proxyUrl:"",credentialSource:"none",totpStatus:"none",manualExpiresAt:"",subscriptionExpiresAt:"",expiresAt:"",expiresAtSource:"",...patch}; }
 `
 
 func TestFrontendPrivateInfoRejectsIncompleteAndForeignResponses(t *testing.T) {

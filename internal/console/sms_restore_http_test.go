@@ -143,7 +143,7 @@ func TestSMSMissingOrInvalidSecureOrderRestoresSafeHTTPState(t *testing.T) {
 				case "provider_mismatch":
 					state.Lease.Provider = "luban"
 				case "invalid_custom":
-					state.Custom = &providers.CustomPoolState{Entries: []string{"invalid-pool-" + secret}}
+					state.Custom = &providers.CustomPoolState{Version: 1, Entries: []string{"invalid-pool-" + secret}}
 				case "invalid_action":
 					state.Action = "invalid-" + secret
 				}
@@ -158,7 +158,7 @@ func TestSMSMissingOrInvalidSecureOrderRestoresSafeHTTPState(t *testing.T) {
 					memory.values[smsCredentialID(id)] = credentials.Credentials{Password: string(data)}
 				}
 			}
-			if err := st.WriteJSON(context.Background(), "job-meta.json", map[string]any{"jobs": records}); err != nil {
+			if err := st.WriteJSON(context.Background(), "job-meta.json", jobMetadataFixture(records...)); err != nil {
 				t.Fatal(err)
 			}
 			var logs bytes.Buffer
@@ -240,7 +240,7 @@ func TestSMSOrderSurvivesRestartWithoutRestoringAuthentication(t *testing.T) {
 		t.Fatal(err)
 	}
 	record := map[string]any{"id": id, "email": email, "status": "phone_otp", "stage": "sms_otp", "current_phone": phone, "sms_provider_id": "smsbower", "sms_provider_name": "SMSBower", "sms_status": "waiting_sms"}
-	if err := st.WriteJSON(context.Background(), "job-meta.json", map[string]any{"jobs": []any{record}}); err != nil {
+	if err := st.WriteJSON(context.Background(), "job-meta.json", jobMetadataFixture(record)); err != nil {
 		t.Fatal(err)
 	}
 	jobStore, err := store.New(filepath.Join(st.Root, id))

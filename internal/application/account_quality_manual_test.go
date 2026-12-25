@@ -68,12 +68,12 @@ func TestManualHTMLAnimationIsRetainedWithoutScoringAndReleasedOnReplacement(t *
 		c.manual.mu.Unlock()
 		<-done
 		record := c.ManualProbe(f.job.ID)
-		if record.State != "success" || record.HTML != manualAnimation || record.SVG != "" {
-			t.Fatal("animation source was lost or exposed as an inert SVG field")
+		if record.State != "success" || record.HTML != manualAnimation {
+			t.Fatal("animation source was lost")
 		}
 	}
 	old, err := c.StartManualProbe(t.Context(), f.job.ID, "animation-request-0001", modelprobe.PelicanTask)
-	if err != nil || old.HTML != "" || old.SVG != "" || old.ErrorCode != "result_replaced" || calls.Load() != 2 {
+	if err != nil || old.HTML != "" || old.ErrorCode != "result_replaced" || calls.Load() != 2 {
 		t.Fatal("replaced HTML retained memory or replayed a billable request", err)
 	}
 	rows, _ := c.Service.Snapshots([]string{f.job.ID})
@@ -123,8 +123,16 @@ func TestManualProbeDeduplicatesHoldsGrantAndKeepsAutomaticScoreSeparate(t *test
 	}
 	close(release)
 	done := waitManual(t, c, f.job.ID)
-	if done.State != "success" || done.SVG != manualDrawing || done.NextAllowedAt == nil || calls.Load() != 1 || c.Status().Active != 0 {
+	if done.State != "success" || done.HTML != manualDrawing || done.NextAllowedAt == nil || calls.Load() != 1 || c.Status().Active != 0 {
 		t.Fatal("incorrect manual terminal record")
+	}
+	data, err := json.Marshal(done)
+	var fields map[string]any
+	if err != nil || json.Unmarshal(data, &fields) != nil || fields["html"] != manualDrawing {
+		t.Fatal("manual response did not preserve the complete drawing")
+	}
+	if _, present := fields["svg"]; present {
+		t.Fatal("manual response exposed a second document field")
 	}
 	same, err = c.StartManualProbe(t.Context(), f.job.ID, "manual-0001", modelprobe.PelicanTask)
 	if err != nil || same.State != "success" || calls.Load() != 1 {
@@ -177,7 +185,7 @@ func TestManualProbeCancellationShutdownAndSupersededResults(t *testing.T) {
 				close(release)
 			}
 			record := waitManual(t, c, f.job.ID)
-			if record.SVG != "" || record.State == "success" || c.Status().Active != 0 {
+			if record.HTML != "" || record.State == "success" || c.Status().Active != 0 {
 				t.Fatal("cancelled or superseded request published drawing")
 			}
 			if action == "superseded" && record.ErrorCode != "superseded" {
@@ -216,13 +224,13 @@ func TestManualProbeContinuesBeyond128RequestsAndReleasesOlderDrawings(t *testin
 		t.Fatal("long-running instance stopped admitting manual probes")
 	}
 	old, err := c.StartManualProbe(t.Context(), f.job.ID, "volume-request-000", modelprobe.PelicanTask)
-	if err != nil || old.ErrorCode != "result_replaced" || old.SVG != "" || calls.Load() != 129 {
+	if err != nil || old.ErrorCode != "result_replaced" || old.HTML != "" || calls.Load() != 129 {
 		t.Fatal("old request replayed inference or retained all drawings")
 	}
 	retained := 0
 	c.manual.mu.Lock()
 	for _, attempt := range c.manual.seen {
-		if attempt.record.SVG != "" {
+		if attempt.record.HTML != "" {
 			retained++
 		}
 	}
@@ -259,7 +267,7 @@ func TestMovingAccountToTrashCancelsManualProbeAndHidesItsOutput(t *testing.T) {
 	c.manual.mu.Lock()
 	record := c.manual.seen[f.job.ID+"|manual-trash-01"].record
 	c.manual.mu.Unlock()
-	if record.SVG != "" || record.State != "cancelled" {
+	if record.HTML != "" || record.State != "cancelled" {
 		t.Fatal("removed account published manual drawing")
 	}
 }
@@ -293,7 +301,7 @@ func TestManualProbePanicFinalizesAndReleasesAccount(t *testing.T) {
 		if strings.Contains(string(encoded), "private synthetic") {
 			t.Fatal("panic content leaked")
 		}
-		if i == 0 && (record.State != "failed" || record.HTML != "" || record.SVG != "") {
+		if i == 0 && (record.State != "failed" || record.HTML != "") {
 			t.Fatal("panic reported a completed drawing")
 		}
 		if i == 1 && record.State != "success" {

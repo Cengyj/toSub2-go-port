@@ -28,6 +28,48 @@ func trashIdentityFixture(job *jobs.Job) map[string]any {
 	return map[string]any{"id": job.ID, "email": job.Email, "createdAt": job.CreatedAt.Format(time.RFC3339Nano)}
 }
 
+func confirmedTrashMoveJSON(t *testing.T, m *jobs.Manager, id string) string {
+	t.Helper()
+	job, ok := m.Get(id)
+	if !ok {
+		t.Fatal("missing trash fixture account")
+	}
+	return accountInsightJSON(t, map[string]any{"ids": []string{id}, "accounts": []any{trashIdentityFixture(job)}})
+}
+
+func TestTrashHTTPMoveRequiresExplicitAccountsBeforePausing(t *testing.T) {
+	s, m, root := trashConsole(t)
+	job := submitTrashIdentityFixture(t, m, "selected", "selected@example.test")
+	m.SetTrashPauseHook(func(context.Context, []*jobs.Job) error {
+		t.Error("an unconfirmed selection reached the pause hook")
+		return context.Canceled
+	})
+	path := filepath.Join(root, "job-meta.json")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{job.ID}
+	for _, tc := range []struct {
+		path string
+		body map[string]any
+		want int
+	}{
+		{"/api/account-trash/move", map[string]any{"ids": ids}, http.StatusBadRequest},
+		{"/api/account-trash/move", map[string]any{"ids": ids, "accounts": []any{trashIdentityFixture(job)}, "confirmPermanent": true}, http.StatusBadRequest},
+		{"/api/jobs/delete-batch", map[string]any{"ids": ids}, http.StatusNotFound},
+		{"/api/jobs/delete-batch", map[string]any{"ids": ids, "accounts": []any{trashIdentityFixture(job)}}, http.StatusNotFound},
+	} {
+		w := frontendRequest(s, http.MethodPost, tc.path, tc.body, s.token)
+		if w.Code != tc.want || strings.Contains(w.Body.String(), "@") || len(m.ListTrash()) != 0 || len(m.List()) != 1 {
+			t.Fatalf("unexpected response or side effect on %s, HTTP %d", tc.path, w.Code)
+		}
+	}
+	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
+		t.Fatal("unconfirmed move changed durable metadata", err)
+	}
+}
+
 func TestTrashHTTPMoveRejectsReusedJobIDAfterPurge(t *testing.T) {
 	for _, tc := range []struct{ name, replacementEmail string }{
 		{"same-email", "first@example.test"},

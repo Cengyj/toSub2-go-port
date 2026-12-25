@@ -204,7 +204,7 @@ func TestAccountDirectoryOwnershipRecheckedBeforeRemoval(t *testing.T) {
 							if replacement == "other-id" {
 								id, owner = "not-second", email
 							}
-							if err := os.WriteFile(filepath.Join(path, "job-meta.json"), fmt.Appendf(nil, `{"id":%q,"email":%q}`, id, owner), 0600); err != nil {
+							if err := os.WriteFile(filepath.Join(path, "job-meta.json"), fmt.Appendf(nil, `{"version":2,"trash":[],"jobs":[{"id":%q,"email":%q}]}`, id, owner), 0600); err != nil {
 								t.Fatal(err)
 							}
 						}
@@ -430,15 +430,22 @@ func TestAccountDirectoryOwnershipDiskSpellingPreservesRecordedIdentity(t *testi
 	if _, err := m.Submit(Spec{ID: "History", Email: email, ImportOnly: true}); err != nil {
 		t.Fatal(err)
 	}
-	discoveryFixture(t, st.Root, "history", email, StatusImported, false, false)
+	if err := os.Mkdir(st.Path("history"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	_, aliasErr := os.Stat(st.Path("History"))
 	if aliasErr != nil && !errors.Is(aliasErr, os.ErrNotExist) {
 		t.Fatal(aliasErr)
 	}
 	want := 1
+	owner := "History"
 	if aliasErr != nil {
 		want = 2
+		owner = "history"
 	}
+	// Keep the metadata bound to the recorded ID even when the disk
+	// preserves a different spelling for that same directory.
+	discoveryFixture(t, st.Root, owner, email, StatusImported, false, false)
 	if err := m.SyncOutputs(t.Context(), true); err != nil || len(m.List()) != want {
 		t.Fatalf("scan produced %d records, want %d: %v", len(m.List()), want, err)
 	}
@@ -522,48 +529,47 @@ func TestAccountDirectoryOwnershipImportDoesNotClaimDifferentPrimary(t *testing.
 
 func TestAccountDirectoryOwnershipDocumentRows(t *testing.T) {
 	const email = "archived@example.test"
-	for _, file := range []string{"sub2api-import-oauth.json", "sub2api-data.json"} {
-		for _, tc := range []struct {
-			name, row string
-			owned     bool
-		}{
-			{"same", `{"extra":{"email":" ARCHIVED@Example.test "}}`, true},
-			{"foreign", `{"extra":{"email":"other@example.test"}}`, false},
-			{"unknown", `{}`, false},
-			{"no-owner", `{"extra":{"email":null}}`, false},
-			{"conflicting", `{"credentials":{"email":"archived@example.test"},"extra":{"email":"other@example.test"}}`, false},
-		} {
-			t.Run(file+"/"+tc.name, func(t *testing.T) {
-				m, st, _ := trashManager(t)
-				defer m.cancel()
-				if _, err := m.Submit(Spec{ID: "record", Email: email, ImportOnly: true}); err != nil {
-					t.Fatal(err)
+	const file = "sub2api-import-oauth.json"
+	for _, tc := range []struct {
+		name, row string
+		owned     bool
+	}{
+		{"same", `{"extra":{"email":" ARCHIVED@Example.test "}}`, true},
+		{"foreign", `{"extra":{"email":"other@example.test"}}`, false},
+		{"unknown", `{}`, false},
+		{"no-owner", `{"extra":{"email":null}}`, false},
+		{"conflicting", `{"credentials":{"email":"archived@example.test"},"extra":{"email":"other@example.test"}}`, false},
+	} {
+		t.Run(file+"/"+tc.name, func(t *testing.T) {
+			m, st, _ := trashManager(t)
+			defer m.cancel()
+			if _, err := m.Submit(Spec{ID: "record", Email: email, ImportOnly: true}); err != nil {
+				t.Fatal(err)
+			}
+			discoveryFixture(t, st.Root, "record", email, StatusImported, false, false)
+			entry := trashOne(t, m, "record")
+			path := filepath.Join(st.Path("record"), file)
+			doc := `{"type":"sub2api-data","accounts":[{"extra":{"email":"archived@example.test"}},` + tc.row + `]}`
+			if err := os.WriteFile(path, []byte(doc), 0600); err != nil {
+				t.Fatal(err)
+			}
+			n, err := m.PurgeTrash(t.Context(), []string{entry.ID})
+			if tc.owned {
+				if n != 1 || err != nil {
+					t.Fatalf("same-owner document not cleared: %d %v", n, err)
 				}
-				discoveryFixture(t, st.Root, "record", email, StatusImported, false, false)
-				entry := trashOne(t, m, "record")
-				path := filepath.Join(st.Path("record"), file)
-				doc := `{"type":"sub2api-data","accounts":[{"extra":{"email":"archived@example.test"}},` + tc.row + `]}`
-				if err := os.WriteFile(path, []byte(doc), 0600); err != nil {
-					t.Fatal(err)
+				if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("owned document remains")
 				}
-				n, err := m.PurgeTrash(t.Context(), []string{entry.ID})
-				if tc.owned {
-					if n != 1 || err != nil {
-						t.Fatalf("same-owner document not cleared: %d %v", n, err)
-					}
-					if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-						t.Fatal("owned document remains")
-					}
-				} else {
-					if n != 0 || !errors.Is(err, ErrTrashConflict) {
-						t.Fatalf("unconfirmed row did not block whole-directory cleanup: %d %v", n, err)
-					}
-					if b, err := os.ReadFile(path); err != nil || string(b) != doc {
-						t.Fatal("foreign row changed")
-					}
+			} else {
+				if n != 0 || !errors.Is(err, ErrTrashConflict) {
+					t.Fatalf("unconfirmed row did not block whole-directory cleanup: %d %v", n, err)
 				}
-			})
-		}
+				if b, err := os.ReadFile(path); err != nil || string(b) != doc {
+					t.Fatal("foreign row changed")
+				}
+			}
+		})
 	}
 }
 
@@ -876,7 +882,7 @@ func TestAccountDirectoryOwnershipExistingIssuedPath(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "directory record":
-				if err := dir.WriteJSON(t.Context(), "job-meta.json", jobMetadata(historical)); err != nil {
+				if err := dir.WriteJSON(t.Context(), "job-meta.json", jobMetadataFixture(jobMetadata(historical))); err != nil {
 					t.Fatal(err)
 				}
 			case "unbound copy with local owner":

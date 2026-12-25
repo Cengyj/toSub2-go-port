@@ -3,7 +3,6 @@ package accountquality
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"tosub2-go-port/internal/modelprobe"
@@ -134,10 +133,8 @@ func (s *Service) execute(f *flight, upload *UploadProbe) {
 			s.complete(f, result, errors.New("invalid lease"), nil)
 			return
 		}
-		// Legacy account providers can omit a version. A supplied revision
-		// always binds the lease, even if the listing still has the old row.
-		if lease.AccountVersion != f.accountVersion ||
-			(lease.AuthorizationRevision != "" || strings.HasPrefix(f.id, "credential:")) && lease.AuthorizationRevision != f.accountRevision {
+		// The lease must identify the authorization selected for this probe.
+		if lease.AccountVersion != f.accountVersion || lease.AuthorizationRevision == "" || lease.AuthorizationRevision != f.accountRevision {
 			s.complete(f, result, ErrSuperseded, nil)
 			return
 		}
@@ -382,7 +379,6 @@ func (s *Service) complete(f *flight, result modelprobe.Result, runErr error, va
 
 func (s *Service) freshLocked(id, identity, authorizationRevision string, c Settings) *modelprobe.Result {
 	row := s.rows[id]
-	backfillResultRevision(&row)
 	r := row.Snapshot.LastResult
 	now := s.now().UTC()
 	if row.Unconfirmed || row.Snapshot.LastAttempt.Status != "success" || !row.Snapshot.Persisted || row.ResultRevision == "" || row.ResultRevision != authorizationRevision || row.IdentityHash != digest(identity) || row.OptionsHash != optionsHash(c) || r == nil || !validResult(*r, c) || r.CheckedAt.After(now) || now.Sub(r.CheckedAt) > time.Duration(c.ResultTTLSeconds)*time.Second {
@@ -453,7 +449,7 @@ func (s *Service) CheckForUpload(ctx context.Context, id string, probe UploadPro
 	if err != nil {
 		return blocked("accounts_unavailable", err)
 	}
-	s.loadRows(accounts, retained)
+	s.loadRows(retained)
 	a, ok := accounts[id]
 	if !ok {
 		return blocked("superseded", ErrSuperseded)

@@ -20,7 +20,7 @@ func TestInsightLeaseCancelledWhileWaitingForCommit(t *testing.T) {
 	leaseCtx, cancelLease := context.WithCancel(context.Background())
 	defer cancelLease()
 	s.provider.Acquire = func(context.Context, string) (*Lease, error) {
-		return &Lease{Context: leaseCtx, Release: func() {}, Validate: func() error { once.Do(func() { close(entered) }); return leaseCtx.Err() }, Query: func(ctx context.Context, _ protocol.InsightsOptions) protocol.InsightResult { return f.query(ctx) }}, nil
+		return &Lease{Context: leaseCtx, AuthorizationRevision: "one", Release: func() {}, Validate: func() error { once.Do(func() { close(entered) }); return leaseCtx.Err() }, Query: func(ctx context.Context, _ protocol.InsightsOptions) protocol.InsightResult { return f.query(ctx) }}, nil
 	}
 	enable(t, s, false)
 	s.writeMu.Lock()
@@ -50,7 +50,7 @@ func TestInsightCredentialChangeDuringPersistenceDoesNotPublish(t *testing.T) {
 	leaseCtx, cancelLease := context.WithCancel(context.Background())
 	defer cancelLease()
 	s.provider.Acquire = func(context.Context, string) (*Lease, error) {
-		return &Lease{Context: leaseCtx, Release: func() {}, Validate: leaseCtx.Err, Query: func(ctx context.Context, _ protocol.InsightsOptions) protocol.InsightResult { return f.query(ctx) }}, nil
+		return &Lease{Context: leaseCtx, AuthorizationRevision: "one", Release: func() {}, Validate: leaseCtx.Err, Query: func(ctx context.Context, _ protocol.InsightsOptions) protocol.InsightResult { return f.query(ctx) }}, nil
 	}
 	enable(t, s, false)
 	base := s.persist

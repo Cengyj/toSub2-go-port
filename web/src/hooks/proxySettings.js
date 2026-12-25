@@ -1,13 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { ACCOUNT_PROXY_STORAGE_KEY, readLocalTextSetting, writeLocalTextSetting } from "../lib/console.js";
 import { useProtectedIntegrationSettings } from "./protectedIntegrationSettings.js";
 
-export function useProxySettings({ token, protectedStorage = false }) {
-  const protection = useProtectedIntegrationSettings({ token, enabled: protectedStorage, scope: "proxy", legacyKeys: [ACCOUNT_PROXY_STORAGE_KEY] });
+export function useProxySettings({ token }) {
+  const protection = useProtectedIntegrationSettings({ token, scope: "proxy" });
   const identity = useRef(null);
-  if (!identity.current || identity.current.token !== token || identity.current.protectedStorage !== protectedStorage) identity.current = { token, protectedStorage, active: true };
+  if (!identity.current || identity.current.token !== token) identity.current = { token, active: true };
   const session = identity.current, current = () => session.active && identity.current === session;
-  const [value, setValue] = useState(() => readLocalTextSetting(ACCOUNT_PROXY_STORAGE_KEY));
+  const [value, setValue] = useState("");
   const [draft, updateDraft] = useState(value);
   const draftRef = useRef(draft);
   function replaceDraft(next) { draftRef.current = next; updateDraft(next); }
@@ -22,21 +21,14 @@ export function useProxySettings({ token, protectedStorage = false }) {
     if (protection.canReplaceDraft(draftRef.current === value)) replaceDraft(next);
     setValue(next);
   }, [protection.adopted]);
-  function apply(next) {
-    if (!current()) return false;
+  async function save(next) {
+    if (!current() || !protection.canSave) return false;
+    const saved = await protection.save({ ...(protection.snapshot?.config || {}), url: next });
+    if (!saved || !current()) return false;
     setValue(next);
     if (protection.editIsCurrent()) replaceDraft(next);
     return true;
   }
-  function save(next) {
-    if (!current()) return false;
-    if (!protection.enabled) return protection.editIsCurrent() && writeLocalTextSetting(ACCOUNT_PROXY_STORAGE_KEY, next) && apply(next);
-    if (!protection.canSave) return Promise.resolve(false);
-    return protection.save({ ...(protection.snapshot?.config || {}), url: next }).then(result => Boolean(result) && apply(next));
-  }
-  function clear() { if (current() && protection.changeEditor()) { setValue(""); replaceDraft(""); } }
-  const commandOptions = protectedStorage
-    ? { useSavedProxy: true, ...(!protection.snapshot?.config && protection.migrationRequired ? { proxyUrl: readLocalTextSetting(ACCOUNT_PROXY_STORAGE_KEY).trim() } : {}) }
-    : { proxyUrl: value.trim() };
-  return { value, draft, setDraft, save, clear, commandOptions, protection, saving: protection.saving, isSaving: protection.isWriting };
+  const commandOptions = { useSavedProxy: true };
+  return { value, draft, setDraft, save, commandOptions, protection, saving: protection.saving, isSaving: protection.isWriting };
 }

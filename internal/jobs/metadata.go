@@ -64,6 +64,7 @@ func (m *Manager) persistLocked() error {
 func (m *Manager) recordMetadataResultLocked(cause error) error {
 	if cause == nil {
 		m.discoveryUnconfirmed = false
+		m.cancelAllSavePending = false
 		m.lastPersistError = nil
 		return nil
 	}

@@ -171,13 +171,7 @@ func (r *Repository) pendingReceipt(ctx context.Context, item *Item, event Event
 	return found, origin, nil
 }
 
-func (ev receipt) uploadClock(fallback time.Time) (time.Time, string) {
-	if ev.ConfirmedAt.IsZero() {
-		if fallback.IsZero() {
-			return time.Time{}, ""
-		}
-		return fallback, "confirmation"
-	}
+func (ev receipt) uploadClock() (time.Time, string) {
 	if ev.Update.Code == "remote_accepted" {
 		return ev.ConfirmedAt, "receipt"
 	}

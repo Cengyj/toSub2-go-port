@@ -121,19 +121,15 @@ func TestFrontendConnectionEquivalenceSub2AddressBeforeSave(t *testing.T) {
 			}
 		}
 	}
-	for _, mode := range []string{"protected", "browser"} {
-		t.Run(mode, func(t *testing.T) {
-			vm := frontendInsightsVM(t, "hooks/sub2apiSettings.js")
-			if err := vm.Set("invalidAddresses", invalid); err != nil {
-				t.Fatal(err)
-			}
-			setup, _, _ := strings.Cut(sub2GroupSettingsHarness, "renderSub2();ok(requests[0]")
-			frontendPollingRun(t, vm, setup+`
-const protectedStorage="`+mode+`"==="protected", legacyKey="chatgpt-onboarding.sub2api-upload-settings-v1";
-settingsOptions.protectedStorage=protectedStorage;
+	vm := frontendInsightsVM(t, "hooks/sub2apiSettings.js")
+	if err := vm.Set("invalidAddresses", invalid); err != nil {
+		t.Fatal(err)
+	}
+	frontendPollingRun(t, vm, sub2GroupSettingsSetup+`
+const legacyKey="chatgpt-onboarding.sub2api-upload-settings-v1";
 storage.set(legacyKey,"{}");renderSub2();
-if(protectedStorage)ok(requests[0],{...groupSnapshot(stored),applied:true,verified:false});`)
-			frontendPollingRun(t, vm, `
+ok(requests[0],{...groupSnapshot(stored),applied:true,verified:false});`)
+	frontendPollingRun(t, vm, `
 renderSub2();renderSub2().open();
 const before=renderSub2().settings;
 function saveAddress(baseUrl){
@@ -146,23 +142,21 @@ function saveAddress(baseUrl){
 }
 for(const address of invalidAddresses){
  saveAddress(address);const rejected=renderSub2();
- assert(requests.length===(protectedStorage?1:0)&&!rejected.saving&&rejected.editor.sub2apiSettingsError,"invalid address reached storage or application");
+ assert(requests.length===1&&!rejected.saving&&rejected.editor.sub2apiSettingsError,"invalid address reached storage or application");
  assert(rejected.settings===before&&rejected.editor.sub2apiSettingsDraft.baseUrl===address&&storage.get(legacyKey)==="{}","rejection dropped the draft or a saved copy");
 }`)
-			for _, address := range valid {
-				encoded, _ := json.Marshal(address)
-				frontendPollingRun(t, vm, `{
+	for _, address := range valid {
+		encoded, _ := json.Marshal(address)
+		frontendPollingRun(t, vm, `{
  const address=`+string(encoded)+`,count=requests.length;
  saveAddress(address);const req=requests.at(-1);
- assert(requests.length===count+1&&req.options.method===(protectedStorage?"PUT":"POST"),"valid address rejected or submitted twice");
+ assert(requests.length===count+1&&req.options.method==="PUT","valid address rejected or submitted twice");
  const submitted=JSON.parse(req.options.body).config.baseUrl;
  assert(submitted===address.replace(/#$/,"").replace(/\/+$/,""),"valid prefix changed or empty fragment retained");
  req.resolve({ok:false,status:409,json:async()=>({code:"SETTINGS_BUSY",outcome:"failed",uncertain:false})});
 }`)
-			}
-			frontendPollingRun(t, vm, `unmount();`)
-		})
 	}
+	frontendPollingRun(t, vm, `unmount();`)
 }
 
 func TestFrontendConnectionEquivalenceCPAClearAndRetain(t *testing.T) {

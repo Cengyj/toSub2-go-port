@@ -28,7 +28,7 @@ func TestRemovedRemoteRecoveryCannotEnterQueue(t *testing.T) {
 			m.mu.Lock()
 			m.jobs[job.ID].Operation, m.jobs[job.ID].Status = operation, StatusCanceled
 			m.mu.Unlock()
-			if m.Input(job.ID, map[string]any{"email_otp": "new-code"}) {
+			if applyJobTestInput(m, job.ID, map[string]any{"email_otp": "new-code"}) {
 				t.Fatal("compatibility input restarted a retired remote operation")
 			}
 			if len(m.pending) != 0 || len(m.jobs) != 1 {
@@ -43,9 +43,9 @@ func TestRemovedReauthenticationDoesNotRestartWithManager(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.WriteJSON(t.Context(), "job-meta.json", map[string]any{"jobs": []any{map[string]any{
+	if err := st.WriteJSON(t.Context(), "job-meta.json", jobMetadataFixture(map[string]any{
 		"id": "removed-reauth", "email": "owner@example.test", "operation": "reauthenticate", "status": StatusQueued,
-	}}}); err != nil {
+	})); err != nil {
 		t.Fatal(err)
 	}
 	m := NewManager(t.Context(), 1, st, nil)

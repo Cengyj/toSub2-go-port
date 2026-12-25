@@ -32,7 +32,7 @@ assert(viewed===3&&checked===1&&requests.length===0&&timers.size===0,"menu prese
 func TestFrontendAccountQualityActionsDialogFollowsEligibilityAndCurrentState(t *testing.T) {
 	vm := frontendInsightsVM(t, "components/account-quality.jsx")
 	frontendPollingRun(t, vm, `
-renderComponent("AccountQualityDialog",{job:{id:"synthetic-dialog",authorizationMethod:"chatgpt"},quality:{settings:{model:"synthetic-dialog-model",reasoningEffort:"high"},snapshots:{},modelsAPI:async()=>({models:[]}),canSubmit(){return false;}},onCheck(){throw new Error("directory lookup started detection");},onClose(){}});
+renderComponent("AccountQualityDialog",{subject:observedAccount("synthetic-dialog"),quality:{settings:{model:"synthetic-dialog-model",reasoningEffort:"high"},snapshots:{},modelsAPI:async id=>({authorizationRevision:observationProof(id).authorizationRevision,models:[]}),canSubmit(){return false;}},onCheck(){throw new Error("directory lookup started detection");},onClose(){}});
 `)
 	frontendPollingRun(t, vm, `
 const id="synthetic-dialog",email="synthetic-dialog@example.invalid";
@@ -46,10 +46,10 @@ for(const [state,attempt,eligible,busy,expectedCheck] of [
  ["coolingDown","success",false,"",false],
  ["unavailable","failed",false,"",false],
 ]){
- const quality={settings:{enabled:true,minimumScore:1,model:"synthetic-dialog-model",reasoningEffort:"high"},modelsAPI:async()=>({models:[]}),settingsLoaded:true,snapshots:{[id]:{id,state,lastAttempt:{status:attempt},persisted:true}},actionBusy:busy,
+ const quality={settings:{enabled:true,minimumScore:1,model:"synthetic-dialog-model",reasoningEffort:"high"},modelsAPI:async id=>({authorizationRevision:observationProof(id).authorizationRevision,models:[]}),settingsLoaded:true,snapshots:{[id]:{id,...observationProof(id),state,lastAttempt:{status:attempt},persisted:true}},actionBusy:busy,
   canSubmit(ids){eligibility.push(ids);return eligible;},cancel:async ids=>{cancelled.push(ids);}};
  const beforeChecked=checked,beforeCancelled=cancelled.length,beforeClosed=closed,beforeEligibility=eligibility.length;
- const tree=renderComponent("AccountQualityDialog",{job:{id,email,authorizationMethod:"chatgpt"},quality,onCheck(options){assert(options.model==="synthetic-dialog-model"&&options.reasoningEffort==="high","dialog dropped single-run parameters");checked++;},onClose(){closed++;}});
+ const tree=renderComponent("AccountQualityDialog",{subject:{...observedAccount(id),email},quality,onCheck(options){assert(options.model==="synthetic-dialog-model"&&options.reasoningEffort==="high","dialog dropped single-run parameters");checked++;},onClose(){closed++;}});
  const dialog=findMatching(tree,node=>node.type==="section"&&node.props.role==="dialog");
  assert(dialog&&dialog.props["aria-modal"]==="true"&&dialog.props["aria-labelledby"]==="account-quality-title"&&content(dialog).includes(email),"dialog lost its account or accessible identity");
  assert(checked===beforeChecked&&cancelled.length===beforeCancelled&&closed===beforeClosed&&requests.length===0,"opening details itself submitted or cancelled a probe");
@@ -74,11 +74,11 @@ unmount();assert(timers.size===0,"dialog unmount retained catalog request deadli
 func TestFrontendAccountQualityActionsDialogReportsCancelFailureAndVerifiesReadOnly(t *testing.T) {
 	vm := frontendInsightsVM(t, "components/account-quality.jsx")
 	frontendPollingRun(t, vm, `
-const job={id:"synthetic-cancel",email:"synthetic-cancel@example.invalid",authorizationMethod:"chatgpt"};
+const job={...observedAccount("synthetic-cancel"),email:"synthetic-cancel@example.invalid"};
 let checked=0,closed=0,reloads=0,rejectCancel;const cancelled=[];
-const quality={settings:{enabled:true,minimumScore:1,model:"synthetic-dialog-model",reasoningEffort:"high"},modelsAPI:async()=>({models:[]}),settingsLoaded:true,snapshots:{[job.id]:{id:job.id,state:"active",lastAttempt:{status:"running"},persisted:false}},
+const quality={settings:{enabled:true,minimumScore:1,model:"synthetic-dialog-model",reasoningEffort:"high"},modelsAPI:async id=>({authorizationRevision:observationProof(id).authorizationRevision,models:[]}),settingsLoaded:true,snapshots:{[job.id]:{id:job.id,...observationProof(job.id),state:"active",lastAttempt:{status:"running"},persisted:false}},
  canSubmit(){return false;},cancel(ids){cancelled.push(ids);return new Promise((resolve,reject)=>{rejectCancel=reject;});},reload(){reloads++;}};
-const props={job,quality,onCheck(){checked++;},onClose(){closed++;}};
+const props={subject:job,quality,onCheck(){checked++;},onClose(){closed++;}};
 var tree=renderComponent("AccountQualityDialog",props);
 assert(cancelled.length===0&&checked===0,"opening active details implicitly cancelled or restarted work");
 findButton(tree,"取消").props.onClick();
@@ -130,9 +130,9 @@ assert(requests.length===0&&timers.size===0,"viewing probe details started an ac
 func TestFrontendAccountQualityDialogPassesSelectedRunParametersWithoutChangingDefaultPolicy(t *testing.T) {
 	vm := frontendInsightsVM(t, "components/account-quality.jsx")
 	frontendPollingRun(t, vm, `
-var checks=[],catalogReads=[],job={id:"selected-probe-account",email:"selected@synthetic.invalid",authorizationMethod:"chatgpt"};
-var quality={manualSession:{},settings:{enabled:true,model:"saved-default-model",reasoningEffort:"high",beforeUpload:true,blockFailed:true,blockDegraded:true},settingsLoaded:true,snapshots:{[job.id]:{id:job.id,state:"eligible",persisted:true,lastAttempt:{status:"never"}}},canSubmit(ids){assert(ids.join()===job.id,"parameterized invocation checked another account");return true;},modelsAPI(id,options){catalogReads.push({id,options});return Promise.resolve({models:[{id:"catalog-visual-model",displayName:"Visual",reasoningEfforts:["low","medium"]}]});}};
-var savedPolicy=JSON.stringify(quality.settings),props={job,quality,onCheck(options){checks.push(options);},onClose(){}};
+var checks=[],catalogReads=[],job={...observedAccount("selected-probe-account"),email:"selected@synthetic.invalid"};
+var quality={manualSession:{},settings:{enabled:true,model:"saved-default-model",reasoningEffort:"high",beforeUpload:true,blockFailed:true,blockDegraded:true},settingsLoaded:true,snapshots:{[job.id]:{id:job.id,...observationProof(job.id),state:"eligible",persisted:true,lastAttempt:{status:"never"}}},canSubmit(ids){assert(ids.join()===job.id,"parameterized invocation checked another account");return true;},modelsAPI(id,options){catalogReads.push({id,options});return Promise.resolve({authorizationRevision:observationProof(id).authorizationRevision,models:[{id:"catalog-visual-model",displayName:"Visual",reasoningEfforts:["low","medium"]}]});}};
+var savedPolicy=JSON.stringify(quality.settings),props={subject:job,quality,onCheck(options){checks.push(options);},onClose(){}};
 var tree=renderComponent("AccountQualityDialog",props);
 `)
 	frontendPollingRun(t, vm, `

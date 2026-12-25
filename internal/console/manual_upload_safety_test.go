@@ -28,6 +28,27 @@ func savedManualUploadFixture(t *testing.T, s *Server, manager *jobs.Manager, id
 	return job
 }
 
+// Each fresh fixture publishes one connection. Requests still supply the
+// selected revision explicitly so an absent or stale header remains testable.
+func configureManualSub2Upload(t *testing.T, s *Server, config map[string]any) {
+	t.Helper()
+	response := applyTestSub2Connection(t, s, config)
+	var received struct {
+		ProtectedRevision int64
+		Applied           bool
+	}
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &received) != nil || received.ProtectedRevision != 1 || !received.Applied {
+		t.Fatalf("manual upload fixture failed to activate its initial connection, HTTP %d", response.Code)
+	}
+}
+
+func manualSub2UploadConfig(t *testing.T, s *Server, base string) map[string]any {
+	t.Helper()
+	config := map[string]any{"baseUrl": base, "adminApiKey": fixtureScopedKey}
+	configureManualSub2Upload(t, s, config)
+	return config
+}
+
 func TestManualSub2APIUploadRequiresCommittedPrivateGrant(t *testing.T) {
 	for _, kind := range []string{"pending-refresh", "unsafe-mode", "symlink", "oversize"} {
 		t.Run(kind, func(t *testing.T) {
@@ -59,7 +80,8 @@ func TestManualSub2APIUploadRequiresCommittedPrivateGrant(t *testing.T) {
 			var requests atomic.Int32
 			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { requests.Add(1); w.WriteHeader(500) }))
 			defer remote.Close()
-			w := frontendRequest(s, http.MethodPost, "/api/sub2api/upload", map[string]any{"ids": []string{job.ID}, "config": map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey}}, "test")
+			config := manualSub2UploadConfig(t, s, remote.URL)
+			w := postWithUploadRevision(s, "/api/sub2api/upload", map[string]any{"ids": []string{job.ID}, "config": config}, sub2TestHeader, "1")
 			if w.Code != http.StatusConflict || requests.Load() != 0 {
 				t.Fatalf("unsafe/uncommitted grant reached remote: status=%d requests=%d", w.Code, requests.Load())
 			}
@@ -68,17 +90,12 @@ func TestManualSub2APIUploadRequiresCommittedPrivateGrant(t *testing.T) {
 }
 
 func TestManualSub2APIUploadRechecksPreparedGrant(t *testing.T) {
-	for _, change := range []string{"replace", "pending-refresh", "current-appears"} {
+	for _, change := range []string{"replace", "pending-refresh", "renamed-to-obsolete-file"} {
 		t.Run(change, func(t *testing.T) {
 			s, manager := newMonitorTestServer(t)
 			job := savedManualUploadFixture(t, s, manager, "change-at-dispatch")
 			path := filepath.Join(s.cfg.OutputRoot, job.ID, "sub2api-import-oauth.json")
-			if change == "current-appears" {
-				if err := os.Rename(path, filepath.Join(filepath.Dir(path), "sub2api-data.json")); err != nil {
-					t.Fatal(err)
-				}
-			}
-			data, _, name, err := s.readCommittedUpload(t.Context(), job)
+			data, _, err := s.readCommittedUpload(t.Context(), job)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -87,13 +104,13 @@ func TestManualSub2APIUploadRechecksPreparedGrant(t *testing.T) {
 				err = os.WriteFile(path, []byte(strings.ReplaceAll(string(data), "synthetic-access", "replacement-access")), 0600)
 			case "pending-refresh":
 				err = os.WriteFile(filepath.Join(filepath.Dir(path), ".sub2api-import-oauth.json.refresh-grant-recovery.json"), []byte(`{}`), 0600)
-			case "current-appears":
-				err = writeFlowExport(s.cfg.OutputRoot, job.ID, job.Email)
+			case "renamed-to-obsolete-file":
+				err = os.Rename(path, filepath.Join(filepath.Dir(path), "sub2api-data.json"))
 			}
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := s.checkPreparedSub2APIUploads(t.Context(), []preparedSub2APIUpload{{id: job.ID, data: data, name: name}}); err == nil {
+			if err := s.checkPreparedSub2APIUploads(t.Context(), []preparedSub2APIUpload{{id: job.ID, data: data}}); err == nil {
 				t.Fatal("changed grant passed the dispatch gate")
 			}
 		})
@@ -129,7 +146,8 @@ func TestManualSub2APIUploadKeepsProgressWhenLaterGrantChanges(t *testing.T) {
 		writeScopedReceipt(w, "updated", 1)
 	}))
 	defer remote.Close()
-	w := frontendRequest(s, http.MethodPost, "/api/sub2api/upload", map[string]any{"ids": []string{first.ID, second.ID}, "config": map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey}}, "test")
+	config := manualSub2UploadConfig(t, s, remote.URL)
+	w := postWithUploadRevision(s, "/api/sub2api/upload", map[string]any{"ids": []string{first.ID, second.ID}, "config": config}, sub2TestHeader, "1")
 	var receipt struct {
 		Outcome string `json:"outcome"`
 		Result  struct {
@@ -149,7 +167,7 @@ func TestManualSub2APIUploadKeepsProgressWhenLaterGrantChanges(t *testing.T) {
 	}
 }
 
-func TestManualSub2APIUploadKeepsLegacyGrantSafety(t *testing.T) {
+func TestManualSub2APIUploadRejectsObsoleteGrantFile(t *testing.T) {
 	for _, scenario := range []string{"legacy-only", "pending-current-refresh", "pending-legacy-refresh"} {
 		t.Run(scenario, func(t *testing.T) {
 			s, manager := newMonitorTestServer(t)
@@ -183,13 +201,21 @@ func TestManualSub2APIUploadKeepsLegacyGrantSafety(t *testing.T) {
 				writeScopedReceipt(w, "created", 1)
 			}))
 			defer remote.Close()
-			w := frontendRequest(s, http.MethodPost, "/api/sub2api/upload", map[string]any{"ids": []string{job.ID}, "config": map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey}}, "test")
-			if scenario == "legacy-only" {
-				if w.Code != http.StatusOK || writes.Load() != 1 {
-					t.Fatalf("safe legacy grant lost compatibility: status=%d writes=%d", w.Code, writes.Load())
-				}
-			} else if w.Code != http.StatusConflict || writes.Load() != 0 || journal != "" && reads.Load() != 0 {
+			config := manualSub2UploadConfig(t, s, remote.URL)
+			w := postWithUploadRevision(s, "/api/sub2api/upload", map[string]any{"ids": []string{job.ID}, "config": config}, sub2TestHeader, "1")
+			if w.Code != http.StatusConflict || writes.Load() != 0 || reads.Load() != 0 {
 				t.Fatalf("legacy path bypassed committed grant: status=%d reads=%d writes=%d", w.Code, reads.Load(), writes.Load())
+			}
+			single := frontendRequest(s, http.MethodPost, localReadPath, confirmedPrivateSelection(s, job.ID), s.token)
+			other := savedManualUploadFixture(t, s, manager, "current-upload")
+			batch := frontendRequest(s, http.MethodPost, localReadPath, confirmedPrivateSelection(s, other.ID, job.ID), s.token)
+			if single.Code != http.StatusConflict || batch.Code != http.StatusConflict {
+				t.Fatalf("obsolete grant exported, single HTTP %d batch HTTP %d", single.Code, batch.Code)
+			}
+			for _, denied := range []*httptest.ResponseRecorder{w, single, batch} {
+				if denied.Header().Get("Content-Disposition") != "" || strings.Contains(denied.Body.String(), "synthetic-access") {
+					t.Fatal("obsolete authorization exposed in refusal")
+				}
 			}
 		})
 	}

@@ -40,10 +40,10 @@ for(const run of effectQueue.splice(0))run();stale();stale.invalidate();
 `)
 	frontendPollingRun(t, vm, `
 assert(requests.length===6&&requests[5].options.method==="POST"&&requests[5].url==="/api/jobs/query?selection=compact","no immediate scoped page verification");
-ok(requests[5],{...snapshot("after",2),pagination:{totalAll:90,total:40,page:2,pageSize:20,totalPages:2}});
+const after=snapshot("after",2);after.pagination.totalAll=90;ok(requests[5],after);
 `)
 	frontendPollingRun(t, vm, `
-assert(nav===90&&presented.jobs[0].id==="after"&&presented.selection[0].id==="after","details not adopted together");
+assert(nav===90&&presented.jobs[0].id==="after"&&presented.selection[1].id==="after","details not adopted together");
 refresh=renderAccounts();assert(refresh.verified,"current page not verified");
 refresh();
 `)
@@ -64,38 +64,44 @@ unmount();assert(timers.size===0&&[...events.values()].every(e=>e.size===0),"sub
 `)
 }
 
-func TestFrontendAccountPollingSummaryFallbackIsScoped(t *testing.T) {
-	vm := frontendInsightsVM(t, "hooks/serverState.js")
-	frontendPollingRun(t, vm, accountPollingScopeFixture)
-	frontendPollingRun(t, vm, `props={...props,summaryOnly:true};refresh=renderAccounts();`)
-	frontendPollingRun(t, vm, `
-assert(requests[1].url==="/api/account-summary","summary missing");
-requests[1].resolve({ok:false,status:404,json:async()=>({})});
-`)
-	frontendPollingRun(t, vm, `
-assert(requests.length===3&&requests[2].url==="/api/jobs?selection=compact&page=1","unsupported route did not fall back");
-ok(requests[2],snapshot("legacy"));
-`)
-	frontendPollingRun(t, vm, `assert(presented.connected&&presented.jobs[0].id==="legacy","old service inaccessible");fire(900);`)
-	frontendPollingRun(t, vm, `
-assert(requests.length===4&&requests[3].url===requests[2].url,"repeated nonexistent route");
-props={...props,token:"new-token"};refresh=renderAccounts();
-`)
-	frontendPollingRun(t, vm, `
-assert(requests[4].url==="/api/account-summary","new server inherited unsupported mode");
-requests[4].resolve({ok:false,status:403,json:async()=>({error:"denied"})});
-`)
-	frontendPollingRun(t, vm, `
-assert(requests.length===5&&!presented.connected&&timers.size===0,"authorization refusal triggered fallback or retry");
-unmount();
-`)
+func TestFrontendAccountPollingSummaryRefusalNeverReadsDetails(t *testing.T) {
+	for _, directory := range []bool{false, true} {
+		for _, status := range []int{403, 404, 405} {
+			vm := frontendInsightsVM(t, "hooks/serverState.js")
+			if err := vm.Set("directory", directory); err != nil {
+				t.Fatal(err)
+			}
+			if err := vm.Set("status", status); err != nil {
+				t.Fatal(err)
+			}
+			frontendPollingRun(t, vm, accountPollingScopeFixture)
+			frontendPollingRun(t, vm, `ok(requests[0],snapshot("retained"));`)
+			frontendPollingRun(t, vm, `
+const route=directory?"/api/account-directory/summary":"/api/account-summary";
+const prior=published;
+props={...props,directory,summaryOnly:true};refresh=renderAccounts();`)
+			frontendPollingRun(t, vm, `
+assert(requests[1].url===route,"wrong summary route");
+requests[1].resolve({ok:false,status,json:async()=>({error:"summary unavailable"})});`)
+			frontendPollingRun(t, vm, `
+assert(requests.length===2&&!presented.connected&&!timers.size,"summary refusal triggered a detail read or retry: "+route+" "+status);
+assert(published===prior&&presented.jobs[0].id==="retained","summary refusal replaced verified details");
+refresh();`)
+			frontendPollingRun(t, vm, `
+assert(requests.length===3&&requests[2].url===route,"refresh changed the summary contract");
+props={...props,token:"new-token"};refresh=renderAccounts();`)
+			frontendPollingRun(t, vm, `
+assert(requests.length===4&&requests[3].url===route&&requests[2].options.signal.aborted,"summary owner was not replaced");
+unmount();assert(!timers.size,"summary refusal leaked timers");`)
+		}
+	}
 }
 
 func TestFrontendAccountPollingPausesExpandedLogsWithoutLosingHistory(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/jobLogs.js")
 	frontendPollingRun(t, vm, frontendLogPagesHarness)
 	frontendPollingRun(t, vm, `
-options={...options,archiveId:"",active:true,job:{status:"running"}};
+options={...options,archiveId:"",active:true,job:{id:"one",accountRecordVersion:"record-A",status:"running"}};
 var logs=renderPages();`)
 	frontendPollingRun(t, vm, `ok(requests[0],logPage("current",[],true,"earlier"));`)
 	frontendPollingRun(t, vm, `logs=renderPages();fire(1800);`)
@@ -132,7 +138,7 @@ refresh=renderAccounts();assert(nav===0 && refresh.discoveryIncomplete && refres
 
 func TestFrontendAccountPollingMissingCompactStatisticsIsNotZero(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/serverState.js")
-	frontendPollingRun(t, vm, compactAccountSelectionFixture+accountPollingScopeFixture)
+	frontendPollingRun(t, vm, accountPollingScopeFixture)
 	frontendPollingRun(t, vm, `ok(requests[0],compactSnapshot());`)
 	frontendPollingRun(t, vm, `
 assert(presented.connected&&presented.stats.completed===1,"initial count");
@@ -148,7 +154,7 @@ assert(!presented.connected && presented.stats.completed===1 && published===save
 refresh();`)
 	frontendPollingRun(t, vm, `ok(requests.at(-1),{jobs:[]});`)
 	frontendPollingRun(t, vm, `
-assert(presented.connected && !presented.jobs.length && presented.stats.completed===0,"legacy omission stopped working");unmount();`)
+assert(!presented.connected && presented.stats.completed===1 && published===saved,"unmarked response replaced verified statistics");unmount();`)
 }
 
 func TestFrontendAccountPollingResourceCycles(t *testing.T) {

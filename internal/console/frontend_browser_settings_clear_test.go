@@ -10,15 +10,15 @@ func TestFrontendBrowserSettingsClearCompletesWithoutChangingServerState(t *test
 				t.Fatal(err)
 			}
 			frontendPollingRun(t, vm, `
-const proxyKey="chatgpt-onboarding.account-proxy-v1", mailKey="chatgpt-onboarding.mail-request-settings-v1", uploadKey="chatgpt-onboarding.sub2api-upload-settings-v1", legacyMonitorKey="tosub2.monitor-target-v1";
+const proxyKey="chatgpt-onboarding.account-proxy-v1", mailKey="chatgpt-onboarding.mail-request-settings-v1", uploadKey="chatgpt-onboarding.sub2api-upload-settings-v1", themeKey="tosub2.console.theme";
 storage.set(proxyKey,"http://synthetic.invalid:8123");
 storage.set(mailKey,JSON.stringify({method:"POST",body:"synthetic-body",headersText:"X-Synthetic: fixture"}));
-storage.set(legacyMonitorKey,"cpa");
+storage.set(themeKey,"dark");
 storage.set("unrelated-setting","keep");
-var page=find(render(),"ConfigurationPage"), originalMail=JSON.stringify(page.props.mail), originalUpload=JSON.stringify(page.props.sub2api);
-page.props.onProxyDraftChange("http://draft.invalid:9000");
-page.props.onSectionChange("sub2api");
-var tree=render();assert(find(tree,"Sub2ApiSettingsDialog"),"fixture did not open connection settings");
+var page=find(render(),"ConfigurationPage");
+assert(!page.props.proxy&&!page.props.mail.url&&!page.props.sub2api.adminApiKey,"loaded obsolete browser credentials");
+page.props.onSectionChange("appearance");
+var tree=render();
 confirmAccepted=clearOutcome!=="canceled";
 if(clearOutcome==="storage-failed")window.localStorage.removeItem=()=>{throw new Error("synthetic storage denial");};
 var clearErrors=[],cleared=false;
@@ -29,15 +29,13 @@ tree=render();page=find(tree,"ConfigurationPage");
 assert(cleared&&clearErrors.length===0,"browser settings clear did not complete: "+clearErrors.join());
 assert(requests.length===0,"browser-only cleanup wrote to the service or an upstream endpoint");
 assert(storage.get("unrelated-setting")==="keep","cleanup removed unrelated site data");
+assert(storage.get(proxyKey)==="http://synthetic.invalid:8123"&&storage.has(mailKey)&&storage.has(uploadKey),"preference reset touched unrelated browser data");
+assert(!page.props.proxy&&!page.props.mail.url&&!page.props.sub2api.adminApiKey,"reset applied obsolete browser credentials");
 if(clearOutcome==="accepted") {
- assert(!storage.has(proxyKey)&&!storage.has(mailKey)&&!storage.has(uploadKey)&&!storage.has(legacyMonitorKey),"confirmed cleanup retained browser credentials or legacy preferences");
- assert(page.props.proxy===""&&page.props.proxyDraft===""&&!page.props.sub2api.baseUrl&&!page.props.sub2api.adminApiKey,"cleanup stopped before resetting connection state and drafts");
- assert(!find(tree,"Sub2ApiSettingsDialog")&&!page.props.clearError&&content(tree).includes("已清除当前浏览器保存"),"cleanup failed to close the editor or publish its success receipt");
+ assert(!storage.has(themeKey)&&!page.props.clearError&&content(tree).includes("已清除当前浏览器"),"confirmed reset retained the theme or hid success");
 } else {
- assert(storage.get(proxyKey)==="http://synthetic.invalid:8123"&&storage.has(mailKey)&&storage.has(uploadKey)&&storage.get(legacyMonitorKey)==="cpa","canceled or failed cleanup removed existing browser data");
- assert(page.props.proxy==="http://synthetic.invalid:8123"&&JSON.stringify(page.props.mail)===originalMail&&JSON.stringify(page.props.sub2api)===originalUpload,"canceled or failed cleanup replaced active settings");
- assert(find(tree,"Sub2ApiSettingsDialog")&&!content(tree).includes("已清除当前浏览器保存"),"canceled or failed cleanup closed the editor or claimed success");
- assert(clearOutcome==="storage-failed"?page.props.clearError.includes("未能全部清除"):!page.props.clearError,"cleanup did not distinguish cancellation from storage failure");
+ assert(storage.get(themeKey)==="dark"&&!content(tree).includes("已清除当前浏览器"),"canceled reset discarded the theme or claimed success");
+ assert(clearOutcome==="storage-failed"?page.props.clearError.includes("未能全部清除"):!page.props.clearError,"reset did not distinguish cancellation from storage failure");
 }
 `)
 		})
@@ -45,7 +43,7 @@ if(clearOutcome==="accepted") {
 }
 
 func TestFrontendBrowserSettingsClearRechecksScopeAcrossConfirmation(t *testing.T) {
-	for _, change := range []string{"stale-button", "changed-storage", "round-trip", "session"} {
+	for _, change := range []string{"stale-button", "changed-section", "round-trip", "session"} {
 		t.Run(change, func(t *testing.T) {
 			vm := frontendAppVM(t)
 			if err := vm.Set("change", change); err != nil {
@@ -56,18 +54,18 @@ const proxyKey="chatgpt-onboarding.account-proxy-v1",themeKey="tosub2.console.th
 storage.set(proxyKey,"http://synthetic.invalid");storage.set(themeKey,"dark");
 var acceptClear,clearDone=false,old=find(render(),"ConfigurationPage").props.onClear;
 confirmAccepted=new Promise(resolve=>{acceptClear=resolve});
-function switchStorage(enabled){appState.setFeatures({protectedIntegrationSettings:enabled});render();}
-if(change==="stale-button")switchStorage(true);
+function switchSection(section){find(render(),"ConfigurationPage").props.onSectionChange(section);render();}
+if(change==="stale-button")switchSection("appearance");
 old().then(()=>{clearDone=true;});
 if(change==="session"){appState.setToken("synthetic-other");render();appState.setToken("synthetic-console-token");render();}
-if(change==="changed-storage"||change==="round-trip")switchStorage(true);
-if(change==="round-trip")switchStorage(false);
+if(change==="changed-section"||change==="round-trip")switchSection("appearance");
+if(change==="round-trip")switchSection("overview");
 acceptClear(true);
 `)
 			frontendPollingRun(t, vm, `
 assert(clearDone&&storage.has(proxyKey)&&storage.has(themeKey),"an old confirmation cleared a new scope");
 assert(!content(render()).includes("已清除当前浏览器"),"an obsolete action displayed success");
-switchStorage(true);confirmAccepted=true;
+switchSection("appearance");confirmAccepted=true;
 find(render(),"ConfigurationPage").props.onClear();
 `)
 			frontendPollingRun(t, vm, `
@@ -78,16 +76,19 @@ assert(requests.length===0,"local cleanup touched the service");
 	}
 }
 
-func TestFrontendBrowserSettingsClearRejectsPendingConnectionOptions(t *testing.T) {
+func TestFrontendBrowserSettingsClearKeepsServiceConfiguration(t *testing.T) {
 	for _, result := range []string{"success", "failure"} {
 		t.Run(result, func(t *testing.T) {
 			vm := frontendAppVM(t)
+			loadAppSettings(t, vm, "sub2api")
 			if err := vm.Set("optionsResult", result); err != nil {
 				t.Fatal(err)
 			}
 			frontendPollingRun(t, vm, `
 find(render(),"ConfigurationPage").props.onSectionChange("sub2api");
 find(render(),"Sub2ApiSettingsDialog").props.loadSub2ApiOptions();
+find(render(),"Sub2ApiSettingsDialog").props.setSub2apiSettingsOpen(false);
+find(render(),"ConfigurationPage").props.onSectionChange("appearance");
 confirmAccepted=true;var clearError="";
 find(render(),"ConfigurationPage").props.onClear().catch(error=>{clearError=error.message;});
 `)
@@ -100,7 +101,7 @@ else requests[0].reject(new Error("synthetic disconnected old backend"));
 			frontendPollingRun(t, vm, `
 find(render(),"ConfigurationPage").props.onSectionChange("sub2api");
 var dialog=find(render(),"Sub2ApiSettingsDialog");
-assert(dialog&&!dialog.props.sub2apiSettingsDraft.baseUrl&&!dialog.props.sub2apiSettingsDraft.adminApiKey,"late option response restored a cleared backend");
+assert(dialog&&dialog.props.sub2apiSettingsDraft.baseUrl===fixtureConfig.baseUrl&&dialog.props.sub2apiSettingsDraft.adminApiKey===fixtureConfig.adminApiKey,"browser reset or late option response changed the saved connection");
 assert(dialog.props.sub2apiGroups.length===0&&dialog.props.sub2apiProxies.length===0&&!dialog.props.sub2apiSettingsError&&!dialog.props.sub2apiGroupsLoading,"late option result polluted cleared settings or retained a loading state");
 assert(requests.length===1&&timers.size===0,"clear or late result repeated requests or leaked its deadline");
 `)

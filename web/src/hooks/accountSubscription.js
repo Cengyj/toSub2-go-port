@@ -1,14 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { apiFetch } from "../lib/console.js";
-import { subscriptionDisplayPlan, subscriptionResponseIsCurrent, subscriptionWarnings, validateSubscriptionRefresh } from "../lib/accountSubscription.js";
-import { inventorySubject, isCredentialSubject, sameAccountOperation, subjectAuthorizationKey } from "../lib/accountSubject.js";
+import { subscriptionDisplayPlan, subscriptionJobMatches, subscriptionResponseIsCurrent, subscriptionWarnings, validateSubscriptionRefresh } from "../lib/accountSubscription.js";
+import { inventorySubject, isCredentialSubject, subjectAuthorizationKey } from "../lib/accountSubject.js";
 
 function subscriptionRequest(job) {
   if (isCredentialSubject(job)) return { revision: job.revision, generation: job.generation };
   const { id, email, createdAt, lastOperationAt, attempt, authorizationMethod, accountVersion } = job;
-  // Old projections without an operation tuple use the original empty body.
-  // Missing members in a versioned row must not downgrade its precondition.
-  if (accountVersion === undefined && createdAt === undefined && lastOperationAt === undefined && attempt === undefined) return {};
   return { account: { id, email, createdAt, lastOperationAt, attempt, authorizationMethod, accountVersion } };
 }
 
@@ -57,7 +54,7 @@ export function useAccountSubscription({ token, enabled = false, jobs = [], subj
     if (!mounted.current || pending.current.has(requested?.id) || current.isCurrent?.(requested) === false) return null;
     if (isCredentialSubject(requested) && (!job || subjectAuthorizationKey(job) !== subjectAuthorizationKey(requested)
       || job.revision !== requested.revision || job.generation !== requested.generation)) return null;
-    if (!isCredentialSubject(requested) && !sameAccountOperation(requested, job)) return null;
+    if (!isCredentialSubject(requested) && (!subscriptionJobMatches(job, requested) || job.authorizationMethod !== "chatgpt")) return null;
     const requestJob = { id: job.id, type: job.type, recordId: job.recordId, email: job.email, authorizationMethod: job.authorizationMethod,
       generation: job.generation, revision: job.revision, userId: job.userId, workspace: job.workspace,
       authorizationRevision: job.authorizationRevision, accountVersion: job.accountVersion,

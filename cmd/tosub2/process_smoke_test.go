@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -226,24 +228,89 @@ func TestConsoleProcessRestoreDownloadDeleteAndRestart(t *testing.T) {
 	if status != 200 || len(query.Jobs) != 1 || query.Jobs[0]["id"] != ids[26] {
 		t.Fatal("email filtering failed")
 	}
-	status, headers, body := p.request(t, "POST", "/api/jobs/download-batch", map[string]any{"ids": ids}, true)
-	var export struct {
-		Accounts []map[string]any `json:"accounts"`
+	selected := make([]fixtureAccountSelection, 0, len(ids))
+	for _, id := range ids {
+		status, _, data := p.request(t, http.MethodGet, "/api/jobs/"+id, nil, true)
+		if status != http.StatusOK {
+			t.Fatal("cannot read selected account", status)
+		}
+		row := readFixtureAccount(t, id, data)
+		if !row.CanDownload {
+			t.Fatal("restored grant lost download eligibility")
+		}
+		selected = append(selected, row.fixtureAccountSelection)
 	}
-	_ = json.Unmarshal(body, &export)
-	if status != 200 || len(export.Accounts) != 27 || !strings.HasPrefix(headers.Get("Content-Disposition"), "attachment;") {
-		t.Fatalf("batch export failed: status=%d count=%d", status, len(export.Accounts))
+	const download = "/api/jobs/download-batch?format=sub2api"
+	if status, _, _ := p.request(t, http.MethodGet, "/api/jobs/"+ids[0]+"/download", nil, true); status != http.StatusNotFound {
+		t.Fatal("retired download route is still reachable", status)
+	}
+	if status, _, _ := p.request(t, http.MethodPost, download, map[string]any{"ids": ids}, true); status != http.StatusBadRequest {
+		t.Fatal("an ID-only download bypassed account confirmation", status)
+	}
+	selection := map[string]any{"ids": ids, "accounts": selected}
+	if status, _, _ := p.request(t, http.MethodPost, "/api/jobs/download-batch", selection, true); status != http.StatusBadRequest {
+		t.Fatal("download without an explicit format still accepted", status)
+	}
+	status, headers, body := p.request(t, http.MethodPost, download, selection, true)
+	if status != http.StatusOK || headers.Get("Content-Type") != "application/zip" ||
+		!strings.HasPrefix(headers.Get("Content-Disposition"), "attachment;") {
+		t.Fatal("batch export failed", status)
+	}
+	archive, err := zip.NewReader(bytes.NewReader(body), int64(len(body)))
+	if err != nil || len(archive.File) != len(ids) {
+		t.Fatal("credential archive is incomplete", err)
+	}
+	for i, file := range archive.File {
+		email := fmt.Sprintf("process-%02d@smoke.invalid", i)
+		if file.Name != email+".json" || file.Mode().Perm() != 0600 {
+			t.Fatal("credential archive changed the selected filename, order or permissions", i)
+		}
+		reader, err := file.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(reader)
+		closeErr := reader.Close()
+		var doc struct {
+			Type     string
+			Accounts []struct {
+				Name        string
+				Credentials struct {
+					Email   string
+					Refresh string `json:"refresh_token"`
+				}
+			}
+		}
+		if err != nil || closeErr != nil || json.Unmarshal(data, &doc) != nil || doc.Type != "sub2api-data" ||
+			len(doc.Accounts) != 1 || doc.Accounts[0].Name != email || doc.Accounts[0].Credentials.Email != email ||
+			doc.Accounts[0].Credentials.Refresh != "process-fixture-refresh" {
+			t.Fatal("archive member did not contain exactly its selected grant", i)
+		}
 	}
 	p.stop(t, os.Interrupt)
 	next := startConsoleProcess(t, root)
 	if next.token == p.token {
 		t.Fatal("startup token reused across restart")
 	}
-	status, _, body = next.request(t, "POST", "/api/jobs/delete-batch", map[string]any{"ids": ids}, true)
-	var deleted map[string]any
-	_ = json.Unmarshal(body, &deleted)
-	if status != 200 || deleted["deleted"] != float64(27) {
-		t.Fatalf("delete 27 tasks failed: status=%d %s", status, body)
+	accounts := make([]map[string]any, 0, len(ids))
+	for _, id := range ids {
+		status, _, data := next.request(t, http.MethodGet, "/api/jobs/"+id, nil, true)
+		if status != http.StatusOK {
+			t.Fatal("cannot read restarted account", status)
+		}
+		row := readFixtureAccount(t, id, data)
+		accounts = append(accounts, map[string]any{"id": id, "email": row.Email, "createdAt": row.CreatedAt})
+	}
+	status, _, body = next.request(t, "POST", "/api/account-trash/move", map[string]any{"ids": ids, "accounts": accounts}, true)
+	var trash struct {
+		Moved       int
+		Outcome     string
+		AffectedIDs []string
+		Deleted     json.RawMessage
+	}
+	if status != http.StatusOK || json.Unmarshal(body, &trash) != nil || trash.Outcome != "completed" ||
+		trash.Moved != len(ids) || !slices.Equal(trash.AffectedIDs, ids) || trash.Deleted != nil {
+		t.Fatalf("moving all selected tasks to trash failed: status=%d moved=%d", status, trash.Moved)
 	}
 	next.stop(t)
 	last := startConsoleProcess(t, root)

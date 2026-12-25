@@ -12,6 +12,7 @@ import (
 
 	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/jobs"
+	"tosub2-go-port/internal/privatestate"
 	"tosub2-go-port/internal/protocol"
 	"tosub2-go-port/internal/store"
 )
@@ -33,6 +34,7 @@ func TestTOTPWorkflowReloginErrorPreservesCompletedReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	manager := jobs.NewManager(t.Context(), 1, disk, nil)
+	registerCompletionFixture(t, disk.Root)
 	// This synthetic store exercises the durable-store gate without accessing
 	// the operating system credential provider or a real account.
 	vault := &strictWorkflowVault{credentials.NewMemoryStore()}
@@ -72,7 +74,7 @@ func TestTOTPWorkflowReloginErrorPreservesCompletedReset(t *testing.T) {
 			"reset_totp_requested": true, "reset_totp_phase": "quarantine_intent", "old_totp_factor_id": "old-factor", "old_factor_invalidated": false,
 			"mutation_schema": 1, "disable_dispatch": "not_sent", "enroll_dispatch": "not_sent", "activation_dispatch": "not_sent", "enroll_attempted": false, "activation_attempted": false,
 		}
-		if err := protocol.WritePrivateJSON(filepath.Join(disk.Root, active.ID, "totp-setup-result.json"), intent); err != nil {
+		if err := privatestate.WriteJSON(ctx, filepath.Join(disk.Root, active.ID, "totp-setup-result.json"), "totp-reset", active.Email, operationID, intent); err != nil {
 			return err
 		}
 		if err := manager.BeginTOTPReset(ctx, active.ID, operationID); err != nil {
@@ -82,7 +84,7 @@ func TestTOTPWorkflowReloginErrorPreservesCompletedReset(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		saved.TOTPSecret, saved.TOTPResetPending = newSecret, false
+		saved.TOTPSecret, saved.TOTPFactorID, saved.TOTPResetPending = newSecret, "fixture-new", false
 		if err := vault.Save(active.Email, saved); err != nil {
 			return err
 		}

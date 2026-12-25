@@ -1,12 +1,15 @@
 package console
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -356,7 +359,7 @@ func checkIndependentRepair(t *testing.T, replenishAfterTimeout bool) {
 }
 
 func TestPoolSub2RepairCleanupOrderSurvivesRestart(t *testing.T) {
-	for _, scenario := range []string{"legacy-maintenance-intent", "repair-wait"} {
+	for _, scenario := range []string{"missing-order", "missing-order-after-repairs", "missing-order-wait", "repair-wait"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newPipelineFixture(t, false)
 			f.cfg.Target, f.cfg.Policy.CleanupEnabled = "sub2api", true
@@ -367,13 +370,27 @@ func TestPoolSub2RepairCleanupOrderSurvivesRestart(t *testing.T) {
 				}
 				return start(ctx, cfg, id)
 			}
-			if scenario == "legacy-maintenance-intent" {
+			path := filepath.Join(f.p.root, "state.json")
+			var original []byte
+			if scenario != "repair-wait" {
 				cycle := f.p.newCycle(f.cfg)
 				cycle.RepairBeforeCleanup, cycle.Phase = false, "maintenance_intent"
-				doc := poolPipelineDocument{SchemaVersion: 1, Next: map[string]time.Time{}, Current: cycle}
-				if err := f.p.saveDocument(t.Context(), &doc); err != nil {
+				switch scenario {
+				case "missing-order-after-repairs":
+					cycle.RepairsDone = true
+				case "missing-order-wait":
+					cycle.Phase = "maintenance_wait"
+					cycle.Maintenance = poolPipelineMaintenance{OperationID: "old-operation", Found: true, Code: "started", PolicyRevision: f.cfg.Policy.Revision, ConfigRevision: f.cfg.ConfigRevision}
+				}
+				doc := poolPipelineDocument{SchemaVersion: 1, Revision: 1, Next: map[string]time.Time{}, Current: cycle}
+				if err := f.p.saveJSON(t.Context(), path, doc); err != nil {
 					t.Fatal(err)
 				}
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				original = data
 			} else if err := f.p.Tick(t.Context()); err != nil || len(f.order) != 2 || f.order[0] != "plan" {
 				t.Fatal("maintenance bypassed new cycle ordering", err, f.order)
 			}
@@ -383,14 +400,17 @@ func TestPoolSub2RepairCleanupOrderSurvivesRestart(t *testing.T) {
 			}
 			defer restarted.Close(context.Background())
 			restarted.now = f.p.now
-			if err := restarted.Tick(t.Context()); err != nil || restarted.Status().Phase != "repair" {
-				t.Fatal("lost original repair wait", err)
-			}
-			if scenario == "legacy-maintenance-intent" {
-				if len(f.order) != 3 || f.order[0] != "maintain" {
-					t.Fatal("legacy intent reordered", f.order)
+			if scenario != "repair-wait" {
+				if err := restarted.Tick(t.Context()); !errors.Is(err, errPoolPipelineStorage) || restarted.Status().Available || len(f.order) != 0 || f.manuals.Load() != 0 {
+					t.Fatal("orderless maintenance was resumed", err, f.order)
+				}
+				if data, err := os.ReadFile(path); err != nil || !bytes.Equal(original, data) {
+					t.Fatal("invalid order rewritten", err)
 				}
 				return
+			}
+			if err := restarted.Tick(t.Context()); err != nil || restarted.Status().Phase != "repair" {
+				t.Fatal("lost original repair wait", err)
 			}
 			if len(f.order) != 2 {
 				t.Fatal("restart repeated dispatch or ran maintenance early", f.order)
@@ -400,6 +420,48 @@ func TestPoolSub2RepairCleanupOrderSurvivesRestart(t *testing.T) {
 			f.states[state.Ref.ChildID] = state
 			if err := restarted.Tick(t.Context()); err != nil || len(f.order) != 3 || f.order[2] != "maintain" || restarted.Status().SaveBlocked {
 				t.Fatal("failed to settle after restart", err, f.order)
+			}
+		})
+	}
+}
+
+func TestPoolSub2RepairCleanupAdoptsOnlyIndependentReceipt(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		name := "confirmed"
+		if missing {
+			name = "lost-receipt"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newPipelineFixture(t, false)
+			f.cfg.Target, f.cfg.Policy.CleanupEnabled = "sub2api", true
+			f.legacy = poolPipelineMaintenance{OperationID: "pending-independent", Found: true, Code: "started", PolicyRevision: f.cfg.Policy.Revision, ConfigRevision: f.cfg.ConfigRevision}
+			if !missing {
+				f.runs[f.legacy.OperationID] = f.legacy
+			}
+			if err := f.p.Tick(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			restarted, err := newPoolPipeline(f.p.dataRoot, f.p.deps)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer restarted.Close(context.Background())
+			restarted.now = f.p.now
+			if err := restarted.Tick(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			doc, err := restarted.readDocument(t.Context())
+			if err != nil || doc.Current == nil || !doc.Current.RepairsDone || doc.Current.RepairBeforeCleanup || doc.Current.Phase != "maintenance_wait" ||
+				doc.Current.Maintenance.OperationID != f.legacy.OperationID || doc.Current.Maintenance.NeedsReview != missing || !restarted.Status().SaveBlocked {
+				t.Fatal("lost independent operation or review barrier", err)
+			}
+			if len(f.order) == 0 {
+				t.Fatal("original receipt was not checked")
+			}
+			for _, step := range f.order {
+				if step != "recover" {
+					t.Fatal("independent recovery started other work", f.order)
+				}
 			}
 		})
 	}

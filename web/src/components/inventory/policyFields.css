@@ -7,10 +7,6 @@
 }
 .inventory-rule-basics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 32px; padding: 15px 0; }
 .inventory-rule-basics > .inventory-rule-switch { grid-column: 1 / -1; }
-.inventory-rule-section-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; padding-top: 16px; }
-.inventory-rule-section-heading h3, .inventory-rule-section-heading p { margin: 0; }
-.inventory-rule-section-heading h3 { font-size: 14px; font-weight: 500; color: var(--policy-heading); }
-.inventory-rule-section-heading p { font-size: 12px; color: var(--text-secondary); }
 .inventory-rule-switch, .inventory-rule-source { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; }
 .inventory-rule-copy { display: grid; gap: 4px; min-width: 0; }
 .inventory-rule-switch { cursor: pointer; }

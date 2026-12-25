@@ -17,6 +17,7 @@ func cpaAutoRepairFixture(t *testing.T) (*Manager, *Job, map[string]any) {
 	m.SetCPAAutoRepairPolicy(AutoRepairPolicy{Enabled: true, Backend: "cpa-backend"})
 	return m, job, map[string]any{
 		"cpaRepairAccountId": "workspace-cpa",
+		"cpaRepairFilename":  job.Email + ".json",
 		"cpaConfig":          map[string]any{"baseUrl": "https://cpa.example.test", "adminApiKey": "private-cpa-repair-key", "priority": 3},
 	}
 }
@@ -30,8 +31,9 @@ func TestCPAAutoRepairAdmissionFreezesDestinationAndDoesNotCreateSub2Targets(t *
 	}
 	values["cpaConfig"].(map[string]any)["adminApiKey"] = "changed"
 	values["cpaRepairAccountId"] = "changed"
+	values["cpaRepairFilename"] = "changed@example.invalid.json"
 	input, _ := m.InputCopy(job.ID)
-	if queued.UploadTarget != UploadTargetCPA || !queued.UploadAfterRelogin || queued.LastOperationType != "automatic_relogin" || len(queued.AutoRepairPendingAccountIDs) != 0 || input["cpaConfig"].(map[string]any)["adminApiKey"] != "private-cpa-repair-key" || input["cpaRepairAccountId"] != "workspace-cpa" {
+	if queued.UploadTarget != UploadTargetCPA || !queued.UploadAfterRelogin || queued.LastOperationType != "automatic_relogin" || len(queued.AutoRepairPendingAccountIDs) != 0 || input["cpaConfig"].(map[string]any)["adminApiKey"] != "private-cpa-repair-key" || input["cpaRepairAccountId"] != "workspace-cpa" || input["cpaRepairFilename"] != job.Email+".json" {
 		t.Fatal("automatic CPA admission did not freeze its destination and credentials")
 	}
 	data, err := os.ReadFile(filepath.Join(m.store.Root, "job-meta.json"))
@@ -86,7 +88,7 @@ func TestCPAAutoRepairExecutionUsesCurrentIndependentPolicy(t *testing.T) {
 }
 
 func TestCPAAutoRepairAdmissionRejectsUnsupportedBlockedAndUnresolvedUpload(t *testing.T) {
-	for _, scenario := range []string{"unsupported", "blocked", "paused", "missing-identity"} {
+	for _, scenario := range []string{"unsupported", "blocked", "paused", "missing-identity", "missing-file", "old-file", "ambiguous-file"} {
 		t.Run(scenario, func(t *testing.T) {
 			m, job, values := cpaAutoRepairFixture(t)
 			m.mu.Lock()
@@ -99,6 +101,12 @@ func TestCPAAutoRepairAdmissionRejectsUnsupportedBlockedAndUnresolvedUpload(t *t
 				m.jobs[job.ID].AutoRepairSyncPaused = true
 			case "missing-identity":
 				delete(values, "cpaRepairAccountId")
+			case "missing-file":
+				delete(values, "cpaRepairFilename")
+			case "old-file":
+				values["cpaRepairFilename"] = "tosub2-codex-" + strings.Repeat("a", 64) + ".json"
+			case "ambiguous-file":
+				values["cpaRepairFilename"] = " " + job.Email + ".json"
 			}
 			m.mu.Unlock()
 			if _, err := m.QueueCPAAutoRepair(job.ID, "cpa-backend", values); err == nil {
@@ -207,4 +215,13 @@ func TestCPAAutoRepairUploadCheckpointFailureKeepsFence(t *testing.T) {
 	if !current.AutoRepairSyncPaused || !current.ResultSaved || !current.ReloginAuthorizationSaved {
 		t.Fatal("checkpoint failure discarded the grant or pause fence")
 	}
+}
+
+// Seed the local queue in unit tests without publishing a parent cycle.
+func (m *Manager) QueueCPAAutoRepair(id, backend string, values map[string]any, remotePlans ...string) (*Job, error) {
+	frozen, err := freezeCPAAutoRepairValues(values)
+	if err != nil {
+		return nil, err
+	}
+	return m.queueAutoRepair(id, nil, backend, frozen, remotePlans...)
 }

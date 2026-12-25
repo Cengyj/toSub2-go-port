@@ -82,9 +82,6 @@ const reasons = {
   not_attempted: "未执行", selection_check: "正在复核所选凭证", target_incompatible: "凭证与上传目标不兼容",
   project_uploads_unavailable: "本项目的上传归属记录无法读取，请检查本地巡检记录后重新观察",
   project_upload_scope_unconfirmed: "远端身份与项目上传记录无法唯一匹配，请核对目标账号后重新观察",
-  management_scope_unconfirmed: "此次旧版巡检因范围未核实而暂停",
-  scoped_dispatch_scope_unconfirmed: "此次旧版巡检在派发前暂停核对",
-  scoped_ops_required: "此次旧版巡检缺少所需读取权限",
   scoped_identity_unavailable: "Sub2API 账号列表未返回 OAuth 用户和工作区，自动补充无法核对重复凭证",
   scoped_grant_redacted: "Sub2API 已返回账号设置，当前授权健康和剩余额度待核实",
   management_unauthorized: "管理密钥无效或已失效（HTTP 401），请在服务配置中更正密钥。",
@@ -127,7 +124,7 @@ const reasons = {
   running: "本轮正在运行", quota_incomplete: "本轮额度读数不完整", incomplete: "统计范围未完整读取",
   count_satisfied_quota_unsupported: "数量目标已达标，本轮按数量无需补充",
   quota_unsupported: "当前账号接口未提供剩余额度，无法按额度生成补充计划",
-  management_denied: "目标拒绝管理请求，请核对管理密钥及其权限。", unauthorized: "授权被拒绝",
+  unauthorized: "授权被拒绝",
   rate_limited: "临时限流", depleted: "额度已耗尽", expired: "观察已过期", unknown: "待核实",
   quota_or_rate_limited: "额度耗尽或临时限流", authorization_rejected: "目标当前授权被拒绝",
   irrecoverable: "授权已确认不可恢复", query_failed: "查询失败，请刷新观察", range_incomplete: "统计范围未完整读取",
@@ -157,10 +154,9 @@ const reasons = {
   invalid_email: "邮箱声明无效", duplicate_grant: "相同授权已存在", identity_or_generation_conflict: "身份或授权代际冲突",
   user_identity_unknown: "无法确认用户身份，请核对来源", concurrent_operation: "相关记录正在处理，请读取回执",
   revision_conflict: "库存版本已变化，请重新选择", state_conflict: "当前库存状态不允许此操作",
-  local_material_restored: "已恢复本地材料，保留此前的使用记录", saved_available: "导入时已加入自动补充库存", saved_pending_activation: "导入时已保存为待启用", enabled_by_user: "已由用户加入库存", paused_by_user: "已由用户暂停",
+  local_material_restored: "已恢复本地材料，保留此前的使用记录", saved_available: "导入时已加入自动补充库存", enabled_by_user: "已由用户加入库存", paused_by_user: "已由用户暂停",
   local_removed: "本地授权材料已删除，使用历史已保留", local_removal_pending: "本地删除待完成，凭证已停止派发",
   local_replacement_pending: "新授权正在保存，等待核实本地写入结果", local_grant_replaced: "已保存同一账号的新授权，保留旧授权的使用记录，未自动启用",
-  removed_grant_retained: "本地材料已删除，使用或派发历史仍保留，不能重新领取",
   removal_busy: "凭证正在处理，请等待操作结束后再删除", removal_recovery_required: "仍有未决操作，请先核对恢复记录再删除",
   already_in_state: "已经处于目标状态", account_busy: "该账号正在执行其他操作，请等待收尾", claimed: "已领取",
   account_guard_blocked: "已有账号操作或恢复记录阻止派发，请检查账号历史", remote_exists: "远端已有相同身份",
@@ -308,8 +304,8 @@ export function uncertainCleanupReceipt(run) {
 }
 
 // Selection evidence (including an earlier 401) is never a deletion receipt.
-// Old rows can omit the operation reference. A supplied reference must match
-// unless CPA explicitly skipped work because of a previous deletion.
+// CPA can skip work because of a previous deletion. A positive result must
+// belong to this operation even if the same account appeared in an older run.
 export function inconsistentCleanupRow(run, row) {
   if (!row || typeof row.remoteId !== "string" || !row.remoteId) return true;
   if (uncertainCleanupReceipt(run) || uncertainCleanupReceipt(run.cleanupStage)) return true;
@@ -318,7 +314,7 @@ export function inconsistentCleanupRow(run, row) {
   if (run.target === "cpa" && row.outcome === "not_sent" && row.code === "delete_confirmed" &&
       row.operationId && row.operationId !== run.operationId) return false;
   if (run.action === "cleanup-preview" || row.outcome !== "deleted" ||
-      row.operationId !== undefined && row.operationId !== run.operationId ||
+      !run.operationId || row.operationId !== run.operationId ||
       row.verificationCode !== undefined && row.verificationCode !== row.code) return true;
   if (run.target === "cpa" && row.code === "absence_confirmed") return false;
   if (row.code !== "delete_confirmed" || row.httpStatus !== undefined && row.httpStatus !== 0 && row.httpStatus !== 200) return true;
@@ -331,60 +327,73 @@ export function inconsistentCleanupRow(run, row) {
 // pins the account and the observation to the original selection.
 export function consistentSelectedDeletion(run, expected) {
   if (uncertainCleanupReceipt(run) || run.target !== "sub2api" || !validSub2AccountId(run.remoteId) || expected && run.remoteId !== expected.remoteId) return false;
-  const observed = inventoryTime(expected ? expected.observedAt : run.selectedAt ?? run.cleanupResults?.[0]?.observedAt);
-  const matchesTime = value => value === undefined || Boolean(observed && inventoryTime(value) === observed);
-  if (!matchesTime(run.selectedAt)) return false;
-  if (run.cleanupResults !== undefined && (!Array.isArray(run.cleanupResults) || run.cleanupResults.length !== 1 || !run.cleanupResults[0])) return false;
-  const row = run.cleanupResults?.[0];
-  if (row && (row.remoteId !== run.remoteId || !matchesTime(row.observedAt))) return false;
-  const pending = run.code === "delete_unknown";
-  const unsent = run.code === "delete_unsent";
+  const observed = inventoryTime(run.selectedAt);
+  if (!observed || expected && inventoryTime(expected.observedAt) !== observed || !run.operationId) return false;
+  // The first local checkpoint can precede the per-account intent. Only an
+  // in-progress or definitely unsent operation may lack the row at restart.
+  if (run.cleanupResults === undefined) {
+    return (runInProgress(run) || run.code === "delete_unsent") &&
+      run.cleanupDispatched === 0 && run.cleaned === 0 && run.pending === 0;
+  }
+  if (!Array.isArray(run.cleanupResults) || run.cleanupResults.length !== 1) return false;
+  const [row] = run.cleanupResults;
+  if (!row || row.remoteId !== run.remoteId || inventoryTime(row.observedAt) !== observed) return false;
+  if (row.operationId !== run.operationId && !(run.code === "cleanup_verification_pending" &&
+      row.outcome === "not_sent" && typeof row.operationId === "string" && /^[A-Za-z0-9_-]{8,96}$/.test(row.operationId))) return false;
   if (run.code !== "delete_confirmed") {
-    if (run.cleaned !== undefined && run.cleaned !== 0 || row?.outcome === "deleted" || row?.code === "delete_confirmed") return false;
-    // A live intent can already be unknown. A blocked retry can refer to
-    // the earlier operation that must be checked first.
-    if (!pending && !unsent) return runInProgress(run) || row?.outcome !== "unknown" && row?.code !== "delete_unknown";
-    const count = pending ? 1 : 0;
-    if (run.pending !== undefined && run.pending !== count) return false;
-    if (!row) return true; // Older counters predate per-account dispatches.
-    if (run.cleanupDispatched !== undefined && run.cleanupDispatched !== count ||
-        row.operationId !== undefined && row.operationId !== run.operationId) return false;
-    return pending ? row.outcome === "unknown" && row.code === "delete_unknown" :
-      row.outcome === "not_sent" && (row.code === "not_attempted" || row.code === "delete_unsent");
+    if (run.cleaned !== 0 || row.outcome === "deleted" || row.code === "delete_confirmed") return false;
+    if (runInProgress(run)) return true;
+    if (run.code === "delete_unknown") return run.pending === 1 && run.cleanupDispatched === 1 &&
+      row.outcome === "unknown" && row.code === "delete_unknown";
+    if (run.pending !== 0 || row.outcome === "unknown" || row.code === "delete_unknown") return false;
+    if (run.code === "delete_unsent") return run.cleanupDispatched === 0 && row.outcome === "not_sent" &&
+      (row.code === "not_attempted" || row.code === "delete_unsent");
+    return row.code === run.code && (row.outcome === "not_sent" && run.cleanupDispatched === 0 ||
+      row.outcome === "rejected" && run.cleanupDispatched === 1);
   }
   // A previous account health check (upstreamStatus) can legitimately
   // have failed. Only the deletion's own HTTP status certifies this result.
   const success = status => status === undefined || status === 0 || status === 200;
-  if (run.cleaned !== 1 || run.pending !== undefined && run.pending !== 0 || !success(run.httpStatus)) return false;
-  if (!row) return true;
-  return (run.cleanupDispatched === undefined || run.cleanupDispatched === 1) &&
-    row.operationId === run.operationId && row.outcome === "deleted" && row.code === run.code &&
+  if (run.cleaned !== 1 || run.pending !== 0 || !success(run.httpStatus)) return false;
+  return run.cleanupDispatched === 1 && row.outcome === "deleted" && row.code === run.code &&
     success(row.httpStatus) && (!row.verificationCode || row.verificationCode === run.code);
 }
 
+// The connection owns the pool choice. A snapshot may record that choice,
+// but a policy or a second comparison range cannot override it.
+function currentScope(value) {
+  return value?.policy?.groupId === undefined && value?.policy?.groupIds === undefined &&
+    value?.connection?.sub2apiUpload?.groupId === undefined && value?.policySnapshot?.groupId === undefined &&
+    value?.observation?.scopeMismatch === undefined && value?.initialObservation?.scopeMismatch === undefined;
+}
+
+export function currentInventoryReceipt(run) {
+  const knownManagement = code => typeof code !== "string" || !code.startsWith("management_") || knownInventoryReason(code);
+  return currentScope(run) && [run, run?.cleanupStage, run?.replenishStage].every(stage =>
+    knownManagement(stage?.code) && knownManagement(stage?.inspectionCode));
+}
+
 export function matchesRun(run, expected) {
-  return run?.operationId === expected.id && run.target === expected.target && run.action === expected.action &&
+  return run?.operationId === expected.id && run.target === expected.target && run.action === expected.action && currentInventoryReceipt(run) &&
     (expected.action !== "delete-account" || consistentSelectedDeletion(run, expected)) &&
     (expected.action === "manual-upload" || run.policyRevision === expected.policyRevision) && run.configRevision === expected.configRevision;
 }
 
-export const isLegacyWaitAction = action => action === "automatic" || action === "auto-maintain";
 export const isAccountWaitEnd = code => code === "account_wait_ended" || code === "account_wait_ended_review";
 const operationKey = id => typeof id === "string" && /^[A-Za-z0-9_-]{8,96}$/.test(id);
 const nonempty = value => typeof value === "string" && value.trim() !== "";
-const terminalStates = new Set(["","completed","succeeded","failed","canceled","skipped","interrupted","superseded","not_admitted"]);
+const terminalStates = new Set(["succeeded","failed","canceled","skipped","interrupted","superseded","not_admitted"]);
 
 // A history link carries only an operation reference. It can start an exact
 // read, but cannot confer the right to end a wait on its own.
-export function validAccountWaitReference(run, allowLegacyWait = false) {
+export function validAccountWaitReference(run) {
   return (run?.target === "cpa" || run?.target === "sub2api") &&
-    (run.action === "execute" || allowLegacyWait === true && run.legacyWait === true && isLegacyWaitAction(run.action)) &&
+    run.action === "execute" &&
     operationKey(run.operationId) && Number.isSafeInteger(run.policyRevision) && run.policyRevision >= 0 && nonempty(run.configRevision);
 }
 
-// AccountPreparation omits false exit and persistence flags. An old blank
-// display status still needs all three positive facts to prove settlement.
-export const terminalPreparationStatus = status => terminalStates.has(status === undefined ? "" : status);
+// The worker's terminal status and all three completion facts are required.
+export const terminalPreparationStatus = status => terminalStates.has(status);
 export const terminalAccountPreparation = attempt => terminalPreparationStatus(attempt.status) && attempt.settled === true &&
   attempt.executionDone === true && attempt.persistenceConfirmed === true && (attempt.needsReview === undefined || attempt.needsReview === false);
 
@@ -449,7 +458,7 @@ const waitStage = value => Boolean(value && typeof value === "object" && !Array.
 // The server still checks its private index and live leases on explicit POST.
 export function validAccountWaitReceipt(run) {
   const attempts = run?.accountAttempts;
-  if (!Array.isArray(attempts) || !attempts.length || run.action !== "execute" && !isLegacyWaitAction(run.action) ||
+  if (!Array.isArray(attempts) || !attempts.length || !["execute","auto-maintain"].includes(run.action) ||
       run.action === "auto-maintain" && (!waitStage(run.cleanupStage) || !waitStage(run.replenishStage))) return false;
   const ending = isAccountWaitEnd(run.code);
   if (ending) {
@@ -503,15 +512,14 @@ export function sameAccountWait(original, current) {
   });
 }
 
-export function canReviewAccountWait(run, allowLegacyWait = false) {
-  return validAccountWaitReference(run,allowLegacyWait) && run.finishedAt === undefined && validAccountWaitReceipt(run);
+export function canReviewAccountWait(run) {
+  return validAccountWaitReference(run) && run.finishedAt === undefined && validAccountWaitReceipt(run);
 }
-
-export const validManualAccountWait = run => canReviewAccountWait(run);
 
 export const runInProgress = run => run?.action === "pool-inspection" ? pipelineInProgress(run) : run?.code === "started" || run?.code === "running" || run?.code === "waiting_account";
 
 export function runFinished(run) {
+  if (!currentInventoryReceipt(run)) return false;
   if (run?.action === "delete-account" && !consistentSelectedDeletion(run)) return false;
   if (isAccountWaitEnd(run?.code)) return validAccountWaitReceipt(run);
   if (hasPendingAccountTransfer(run)) return false;
@@ -523,29 +531,16 @@ export function runFinished(run) {
     !runInProgress(run) && run.code !== "interrupted_check_receipts" && Boolean(inventoryTime(run.finishedAt));
 }
 
-// A target-scoped parent ID has at most one direct receipt. Some older
-// readers omit total. Present counters must agree with the complete page.
+// A target-scoped manual operation has at most one direct receipt.
 export async function readInventoryReceipt(token, expected, signal) {
-  const {target,id,action} = expected;
+  const {target,id} = expected;
   const params = new URLSearchParams({target, operationId:id, page:1, pageSize:1});
-  const resource = isLegacyWaitAction(action) ? "pool-runs" : "runs";
-  const {items,total} = await inventoryRequest(token, resource + "?" + params, {signal});
-  if (!Array.isArray(items) || items.length > 1 || total !== undefined && total !== items.length ||
+  const {items,total} = await inventoryRequest(token, "runs?" + params, {signal});
+  if (!Array.isArray(items) || items.length > 1 || total !== items.length ||
       items.length && (!items[0] || typeof items[0] !== "object" || Array.isArray(items[0]))) {
     throw new Error("本地回执的条数或内容不符，请按原操作编号再次核对。");
   }
-  const item = items[0];
-  if (isLegacyWaitAction(action) && item?.action === "pool-inspection") {
-    // A migrated cycle can own the original operation by the time its
-    // response is read back. Only its exact child can settle this local
-    // check. A nested receipt never grants independent resolution rights.
-    if (!validPipelineRun(item,inventoryTime) || !matchesRun(item.maintenanceRun,expected)) {
-      throw new Error("巡检记录与原补号回执不一致，请按原操作编号重新核对。");
-    }
-    const {legacyWait, ...receipt} = item.maintenanceRun;
-    return receipt;
-  }
-  return item ?? null;
+  return items[0] ?? null;
 }
 
 export function operationId() {
@@ -566,7 +561,7 @@ function readItemVersion(key, value, context) {
 // but run identifiers are scoped by target and a child search may return its parent.
 export function validInventoryPage(value, resource, page, pageSize, target, activity = "") {
   const {items, total, counts} = value || {};
-  // An older server may ignore a filter and return an unfiltered page.
+  // The response must identify the exact requested filter.
   if (resource === "pool-runs" || resource === "runs") {
     if (activity === "" ? value?.activity !== undefined :
         typeof activity !== "string" || !Object.hasOwn(historyActivities, activity) || value?.activity !== activity) return false;
@@ -655,6 +650,9 @@ export async function inventoryRequest(token, path, { method = "GET", body, sign
   if (!response.ok || !value || typeof value !== "object") {
     throw requestError(response.status, write, value);
   }
+  if (!write && path.startsWith("targets/") && !currentScope(value)) {
+    throw new Error("目标范围与当前服务配置不一致，请重新读取核实。");
+  }
   if (validate && !signal?.aborted) {
     if (view.accept && !view.accept(value)) throw new Error("列表内容或分页信息待核实，请重新读取。");
     view.last = noStore && /^"[0-9a-f]{64}"$/.test(tag) ? {tag, data:value} : null;
@@ -675,7 +673,6 @@ function requestError(status, write, receipt) {
   if (status >= 500 && !message.includes("HTTP " + status)) message += "（HTTP " + status + "）";
   const error = new Error(message);
   error.status = status;
-  error.consoleDenied = (status === 401 || status === 403) && (code === "console_unauthorized" || code === "console_origin_denied");
   error.uncertain = uncertain;
   return error;
 }
@@ -711,28 +708,14 @@ function checkedItem(id, item, batched) {
 }
 
 async function readIndividualItems(token, ids, signal) {
-  const values = [];
-  for (let offset = 0; offset < ids.length; offset += 8) {
-    if (signal?.aborted) return [];
-    const group = ids.slice(offset, offset + 8);
-    let denied = "";
-    const rows = await Promise.all(group.map(async id => {
-      try {
-        return checkedItem(id, await inventoryRequest(token,"items/" + id, {signal}), false);
-      } catch (error) {
-        if (error.consoleDenied) denied = error.message;
-        return {id,readError:error.message};
-      }
-    }));
-    values.push(...rows);
-    // Only a console-wide denial can rule out the next group. Keep the
-    // completed siblings and mark all unrequested positions as unread.
-    if (denied) {
-      for (let i = values.length; i < ids.length; i++) values.push({id:ids[i],readError:denied + "此项尚未读取。"});
-      break;
+  const rows = await Promise.all(ids.map(async id => {
+    try {
+      return checkedItem(id, await inventoryRequest(token,"items/" + id,{signal}), false);
+    } catch (error) {
+      return {id,readError:error.message};
     }
-  }
-  return signal?.aborted ? [] : values;
+  }));
+  return signal?.aborted ? [] : rows;
 }
 
 // The batch endpoint returns one result per position. An ambiguous or failed
@@ -749,8 +732,6 @@ export async function readInventoryItems(token, ids, signal) {
       response = await inventoryRequest(token,"item-states?ids=" + group.join(","), {signal});
     } catch (error) {
       if (signal?.aborted) return [];
-      // Only an absent endpoint on an older console permits a fallback.
-      if (offset === 0 && error.status === 404) return readIndividualItems(token, ids, signal);
       const denied = error.status === 401 || error.status === 403;
       for (const id of denied ? ids.slice(offset) : group) values.push({id,readError:error.message});
       if (denied) break;

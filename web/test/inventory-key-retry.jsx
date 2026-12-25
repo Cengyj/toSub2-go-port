@@ -52,7 +52,7 @@ async function run() {
   const rejected = "Sub2API 管理密钥无效或已失效";
   await openCredentialInventory();
   if(document.querySelectorAll(".accounts-table").length!==1 || find(".stock-table")) throw new Error("credential retry used a duplicate inventory table");
-  await wait(() => row("key-remove")?.textContent.includes("待加入自动补充库存"), "old quarantined credential did not recover its pending state");
+  await wait(() => row("key-remove")?.textContent.includes("待加入自动补充库存"), "pending credential was not listed before the first upload");
   await upload("key-remove",rejected);
   await click("删除",row("key-remove"));
   await click("删除 1 条本地凭证",dialog());

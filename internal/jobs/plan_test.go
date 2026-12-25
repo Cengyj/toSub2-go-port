@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,43 @@ import (
 
 	"tosub2-go-port/internal/store"
 )
+
+func TestRetiredExportDoesNotSupplyAccountOrSubscriptionMetadata(t *testing.T) {
+	m, disk, _ := trashManager(t)
+	defer m.cancel()
+	const id, email = "prior", "prior@example.test"
+	dir, err := store.New(disk.Path(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const retired = "sub2api-data.json"
+	const data = `{"type":"sub2api-data","accounts":[{"credentials":{"email":"prior@example.test","plan_type":"pro","subscription_expires_at":"2028-01-01T00:00:00Z"}}]}`
+	if err := dir.WriteBytes(t.Context(), retired, []byte(data)); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Restore(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SyncOutputs(t.Context(), true); err != nil || len(m.List()) != 0 {
+		t.Fatal("retired export supplied a discovered account", err)
+	}
+	if plan, expiry, ok := outputSubscriptionMetadata(disk.Root, id, email); ok || plan != "unknown" || expiry != "" {
+		t.Fatal("retired export supplied subscription metadata")
+	}
+	if _, err := m.AccountAbsence(t.Context(), []AccountSubject{{Email: email}}); !errors.Is(err, ErrAccountOutputUnreadable) {
+		t.Fatal("unsupported export treated as proof of absence", err)
+	}
+	if _, err := m.inspectAccountDirectory(id, email, true); !errors.Is(err, ErrTrashConflict) {
+		t.Fatal("unsupported export authorized directory cleanup", err)
+	}
+	writePlanFixture(t, disk.Root, id, email, "")
+	if plan, expiry, ok := outputSubscriptionMetadata(disk.Root, id, email); !ok || plan != "unknown" || expiry != "" {
+		t.Fatal("unknown current fields were filled from a retired export")
+	}
+	if got, err := os.ReadFile(dir.Path(retired)); err != nil || string(got) != data {
+		t.Fatal("retired export changed")
+	}
+}
 
 func writePlanFixture(t *testing.T, root, id, email, plan string) {
 	t.Helper()
@@ -76,7 +114,7 @@ func TestUpdateResultChangesPlanButKeepsKnownTierOnMissingClaim(t *testing.T) {
 	if current.PlanType != "pro" {
 		t.Fatal("missing refreshed claim erased prior known tier")
 	}
-	if plan := outputPlanType(st.Root, job.ID, "another@example.test"); plan != "unknown" {
+	if plan, _, _ := outputSubscriptionMetadata(st.Root, job.ID, "another@example.test"); plan != "unknown" {
 		t.Fatal("another account's tier was exposed")
 	}
 }
@@ -114,7 +152,7 @@ func TestPlanInspectionRejectsSymlinksAndOversizedFiles(t *testing.T) {
 func TestRestorePreservesCachedPlanIfExistingExportHasNoPlan(t *testing.T) {
 	st, _ := store.New(t.TempDir())
 	writePlanFixture(t, st.Root, "saved", "fixture@example.test", "")
-	if err := st.WriteJSON(context.Background(), "job-meta.json", map[string]any{"jobs": []any{map[string]any{"id": "saved", "email": "fixture@example.test", "plan_type": "pro", "status": StatusSucceeded}}}); err != nil {
+	if err := st.WriteJSON(context.Background(), "job-meta.json", jobMetadataFixture(map[string]any{"id": "saved", "email": "fixture@example.test", "plan_type": "pro", "status": StatusSucceeded})); err != nil {
 		t.Fatal(err)
 	}
 	m := NewManager(context.Background(), 1, st, nil)

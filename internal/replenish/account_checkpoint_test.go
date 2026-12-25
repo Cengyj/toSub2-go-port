@@ -65,6 +65,7 @@ func TestAccountRecoveryAdvanceReservationReadsOriginalDelivery(t *testing.T) {
 			d.PolicyRevision, d.Outcome, d.Code, d.UploadedAt = x.p.Revision, "not_sent", "not_attempted", time.Time{}
 			r := accountRecoveryRun(t, x, d)
 			r.Action, r.Planned, r.Pending = "auto-maintain", 2, 1
+			r.PolicySnapshot = &RunPolicy{IntervalMinutes: x.p.IntervalMinutes}
 			// This independent fence does not represent a send by this run.
 			r.CleanupStage, r.ReplenishStage = &RunStage{Code: "cleanup_verification_pending", Pending: 1}, &RunStage{Code: "started"}
 			r.CleanupResults = []CleanupResult{{OperationID: "previous-cleanup", RemoteID: "previous.json", Outcome: "not_sent", Code: "cleanup_verification_pending"}}

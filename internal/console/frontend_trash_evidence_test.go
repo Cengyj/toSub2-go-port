@@ -69,7 +69,8 @@ func TestFrontendTrashReceiptChecksTransportAndConfirmedGroups(t *testing.T) {
 		{"no-groups", "move", "['one']", `{moved:0,affectedIds:[],outcome:'completed'}`, "unknown", 200, 0},
 		{"move-over-count", "move", "['one']", `{moved:2,affectedIds:['one','old'],outcome:'completed'}`, "unknown", 200, 0},
 		{"move-wrong-id", "move", "['one']", `{moved:1,affectedIds:['other'],outcome:'completed'}`, "unknown", 200, 0},
-		{"move-multiple-jobs", "move", "['one','old']", `{moved:1,affectedIds:['one','old','older'],outcome:'completed'}`, "completed", 200, 1},
+		{"move-histories", "move", "['one']", `{moved:1,affectedIds:['one','old','older'],outcome:'completed'}`, "completed", 200, 1},
+		{"move-two-representatives", "move", "['one','old']", `{moved:1,affectedIds:['one','old','older'],outcome:'completed'}`, "unknown", 200, 0},
 		{"restore-wrong-group", "restore", "['a']", `{restored:1,affectedIds:['two'],outcome:'completed'}`, "unknown", 200, 0},
 		{"restore-incomplete", "restore", "['a','b']", `{restored:1,affectedIds:['one','old'],outcome:'completed'}`, "unknown", 200, 0},
 		{"restore-partial", "restore", "['a','b']", `{restored:1,affectedIds:['one','old'],outcome:'partial'}`, "unknown", 409, 0},
@@ -105,7 +106,7 @@ func TestFrontendTrashReceiptChecksTransportAndConfirmedGroups(t *testing.T) {
 			frontendPollingRun(t, vm, `hook=renderTrash();hook.reloadList();ok(requests[1],trashList([{...trashEntry("a"),recordCount:2,jobs:[{id:"one"},{id:"old"}]},{...trashEntry("b"),jobs:[{id:"two"}]}]));`)
 			frontendPollingRun(t, vm, `
 hook=renderTrash();const action="`+tc.action+`", ids=`+tc.ids+`, reply=`+tc.reply+`;
-hook.mutate(action,ids);requests[2].resolve({ok:expected.status===200,status:expected.status,json:async()=>reply});
+hook.mutate(action,ids,action==="move"?trashIdentities(...ids):undefined);requests[2].resolve({ok:expected.status===200,status:expected.status,json:async()=>reply});
 `)
 			frontendPollingRun(t, vm, `
 hook=renderTrash();const receipt=receipts[0];assert(receipt.outcome===expected.outcome&&receipt.count===expected.count,"receipt contradicted HTTP status or the confirmed group scope");
@@ -119,7 +120,7 @@ if(reply.purgePending===true){
 }
 if(action==="move"&&expected.count)assert(receipt.affectedIds.join()===ids.join(),"unselected historical ids optimistically removed before an authoritative list read");
 assert(hook.verificationRequired&&requests[3].url==="/api/account-trash","mutation was not reconciled");
-hook.mutate(action,ids);assert(requests.filter(r=>r.options.method==="POST").length===1,"pending readback replayed mutation");unmount();
+hook.mutate(action,ids,action==="move"?trashIdentities(...ids):undefined);assert(requests.filter(r=>r.options.method==="POST").length===1,"pending readback replayed mutation");unmount();
 `)
 		})
 	}
@@ -143,10 +144,10 @@ func TestFrontendTrashCheckedMoveCountsDirectoryRepresentatives(t *testing.T) {
 		status                          int
 	}{
 		{"two groups with three histories", "", "completed", "first-representative,second", 200},
-		{"underreported groups", "moved:1,deleted:1", "unknown", "", 200},
-		{"partial group contradicts atomic move", "outcome:'partial',moved:1,deleted:1,affectedIds:['first-old','first-representative']", "unknown", "", 409},
-		{"partial with two representatives", "outcome:'partial',moved:1,deleted:1", "unknown", "", 409},
-		{"conflicting deleted alias", "deleted:1", "unknown", "", 200},
+		{"underreported groups", "moved:1", "unknown", "", 200},
+		{"partial group contradicts atomic move", "outcome:'partial',moved:1,affectedIds:['first-old','first-representative']", "unknown", "", 409},
+		{"partial with two representatives", "outcome:'partial',moved:1", "unknown", "", 409},
+		{"retired deleted alias", "deleted:2", "unknown", "", 200},
 		{"unconfirmed replacement", "outcome:'unknown',uncertain:true", "unknown", "", 503},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -160,7 +161,7 @@ func TestFrontendTrashCheckedMoveCountsDirectoryRepresentatives(t *testing.T) {
 			frontendPollingRun(t, vm, `
 hook=renderTrash();
 const {ids,accounts}=JSON.parse(sample.selection), original=JSON.parse(sample.reply);
-assert(original.moved===2 && original.deleted===2 && original.affectedIds.length===3,"invalid server fixture");
+assert(original.moved===2 && !Object.hasOwn(original,"deleted") && original.affectedIds.length===3,"invalid server fixture");
 hook.mutate("move",ids,accounts);
 assert(JSON.parse(requests[1].options.body).accounts.length===2,"lost checked move identities");
 requests[1].resolve({ok:sample.status===200,status:sample.status,json:async()=>({...original,`+tc.change+`})});

@@ -3,13 +3,14 @@ package console
 import (
 	"fmt"
 	"net/http"
+	"reflect"
 	"testing"
 
 	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/jobs"
 )
 
-func TestTOTPLoginDoesNotDependOnLegacyToggleOrBatchSize(t *testing.T) {
+func TestTOTPBatchRejectsLegacyPasswordToggleWithoutMutation(t *testing.T) {
 	for _, reset := range []bool{false, true} {
 		for _, method := range []string{"", "chatgpt"} {
 			for _, password := range []bool{true, false} {
@@ -22,10 +23,16 @@ func TestTOTPLoginDoesNotDependOnLegacyToggleOrBatchSize(t *testing.T) {
 					if method != "" {
 						body["reloginAfterTotp"], body["authorizationMethod"] = true, method
 					}
-					w := frontendRequest(s, http.MethodPost, "/api/jobs/setup-2fa-batch", body, "test")
+					before := m.List()
+					w := currentAccountRequest(s, http.MethodPost, "/api/jobs/setup-2fa-batch", body, "test")
+					if w.Code != http.StatusBadRequest || !reflect.DeepEqual(before, m.List()) {
+						t.Fatalf("obsolete password toggle admitted or mutated a batch: HTTP %d", w.Code)
+					}
+					delete(body, "requirePasswordLogin")
+					w = currentAccountRequest(s, http.MethodPost, "/api/jobs/setup-2fa-batch", body, "test")
 					current, _ := m.Get(j.ID)
 					if w.Code != http.StatusOK || current.Status != jobs.StatusQueued || current.ResetTOTP != reset {
-						t.Fatalf("2FA admission lost password selection: HTTP %d status=%s", w.Code, current.Status)
+						t.Fatalf("current 2FA batch rejected or reset choice lost: HTTP %d status=%s", w.Code, current.Status)
 					}
 					for _, id := range []string{j.ID, other.ID} {
 						in, _ := m.InputCopy(id)

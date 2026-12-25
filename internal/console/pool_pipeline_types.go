@@ -14,7 +14,6 @@ var (
 	errPoolPipelineStorage    = errors.New("号池巡检记录无法可靠核实，自动操作已暂停")
 	errPoolPipelineNotStarted = errors.New("本次号池操作确认尚未受理")
 	errPoolRecovery           = errors.New("补号或调度回执暂时无法核实")
-	errPoolLegacyCheck        = errors.New("旧版巡检未完成")
 )
 
 type poolPipelineConfiguration struct {
@@ -40,7 +39,7 @@ type poolPipelineMaintenance struct {
 	Waiting     bool      `json:"waiting"`
 	Settled     bool      `json:"settled"`
 	NeedsReview bool      `json:"needsReview"`
-	// Legacy scheduled receipts retain their original immutable write scope.
+	// Independently scheduled receipts retain their original immutable write scope.
 	PolicyRevision int64  `json:"policyRevision,omitempty"`
 	ConfigRevision string `json:"configRevision,omitempty"`
 }
@@ -60,9 +59,6 @@ type poolPipelineDependencies struct {
 	ResolveMaintenance    func(context.Context, poolPipelineConfiguration, poolPipelineMaintenance) (poolPipelineMaintenance, func(), error)
 	ObserveRepairOnly     func(context.Context, poolPipelineConfiguration) (cpaMonitorSummary, error)
 	ContinuePendingManual func(context.Context) error
-	LegacyTick            func(context.Context) error
-	LegacyScheduleDelay   func() time.Duration
-	ResetLegacySchedule   func()
 }
 
 type poolPipelineChild struct {
@@ -77,7 +73,7 @@ type poolPipelineCycle struct {
 	ID            string                    `json:"id"`
 	Configuration poolPipelineConfiguration `json:"configuration"`
 	// Freeze the actual order separately from the user's saved preference.
-	// Older maintenance-first journals must still validate on restart.
+	// Only an already bound independent operation skips the repair phase.
 	RepairBeforeCleanup bool `json:"repairBeforeCleanup,omitempty"`
 	// Only skipped 401s need extra IDs. Planned children already carry
 	// theirs, and neither private list is included in public summaries.

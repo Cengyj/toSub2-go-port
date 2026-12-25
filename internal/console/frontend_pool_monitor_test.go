@@ -167,9 +167,9 @@ func TestFrontendPoolMonitorPollingPreservesDraftAndRejectsStaleResult(t *testin
 	frontendPollingRun(t, vm, `hook=renderPool();assert(hook.status.running,"active run hidden");fire(1000);`)
 	frontendPollingRun(t, vm, `replyPool(1,poolReady);`)
 	frontendPollingRun(t, vm, `hook=renderPool();assert(!hook.status.running,"completion stayed running");fire(10000);`)
-	frontendPollingRun(t, vm, `assert(requests.length===3&&!requests[2].options.method,"idle poll did not begin before explicit check");hook.check();assert(JSON.parse(requests[3].options.body).revision===1,"check lost saved revision");replyPool(3,poolCheckAck({...poolReady,targets:{...poolReady.targets,cpa:{...poolReady.targets.cpa,lastResult:{...poolReady.targets.cpa.lastResult,started:2}}}}));`)
+	frontendPollingRun(t, vm, `assert(requests.length===3&&!requests[2].options.method,"idle poll did not begin before explicit check");hook.check();assert(JSON.parse(requests[3].options.body).revision===1,"check lost saved revision");replyPool(3,poolCheckAck(poolReady,repairSummary));`)
 	frontendPollingRun(t, vm, `replyPool(2,{...poolReady,running:true});`)
-	frontendPollingRun(t, vm, `hook=renderPool();assert(!hook.status.running&&hook.status.targets.cpa.lastResult.started===2,"old GET overwrote a newer check receipt");hook.setDraft(current=>({...current,excludedPlanTypes:["free","unknown"]}));hook=renderPool();fire(10000);`)
+	frontendPollingRun(t, vm, `hook=renderPool();assert(!hook.status.running&&hook.status.pipeline.repairSummary.started===2,"old GET overwrote a newer check receipt");hook.setDraft(current=>({...current,excludedPlanTypes:["free","unknown"]}));hook=renderPool();fire(10000);`)
 	frontendPollingRun(t, vm, `replyPool(4,poolWith(poolReady,"cpa",{revision:2,automation:{excludedPlanTypes:["plus","pro"]}}));`)
 	frontendPollingRun(t, vm, `hook=renderPool();assert(hook.draft.excludedPlanTypes.join()==="free,unknown"&&hook.conflict,"poll erased or rebased dirty draft");savePool(hook);assert(requests.length===5,"conflict submitted");document.hidden=true;fireEvent("document:visibilitychange");assert(timers.size===0,"hidden monitor kept timers");document.hidden=false;fireEvent("document:visibilitychange");`)
 	frontendPollingRun(t, vm, `assert(requests.length===6&&!requests[5].options.method,"visibility replayed mutation");replyPool(5,poolWith(poolReady,"cpa",{revision:2}));`)
@@ -187,13 +187,14 @@ func TestFrontendPoolMonitorUnknownCheckSurvivesTargetSwitch(t *testing.T) {
 
 func TestFrontendSub2ServiceSavePreservesSeparatelyManagedMonitorPolicy(t *testing.T) {
 	vm := frontendAppVM(t)
+	loadAppSettings(t, vm, "sub2api")
 	frontendPollingRun(t, vm, `
 find(render(),"ConfigurationPage").props.onSectionChange("sub2api");
 var dialog=find(render(),"Sub2ApiSettingsDialog");
 dialog.props.setSub2apiSettingsDraft(current=>({...current,monitorEnabled:false,excludedPlanTypes:["unknown"],priority:"6"}));
 dialog=find(render(),"Sub2ApiSettingsDialog");dialog.props.saveSub2ApiSettings({preventDefault(){}});
 const body=JSON.parse(requests[0].options.body);
-assert(Number(body.config.priority)===6&&body.config.baseUrl==="https://synthetic.invalid","service save lost real upload configuration");
+assert(requests[0].options.method==="PUT"&&body.revision===1&&Number(body.config.priority)===6&&body.config.baseUrl==="https://synthetic.invalid","service save lost real upload configuration");
 assert(!("enabled" in body)&&!("excludedPlanTypes" in body)&&!("monitorEnabled" in body.config)&&!("excludedPlanTypes" in body.config),"Sub2 service save overwrote hidden stale monitor rules");
 `)
 }
@@ -217,8 +218,8 @@ assert(requests.length===2&&requests[1].url==="/api/pool-monitor","navigation du
 func TestFrontendPoolMonitorReadPreservesIndependentTargetDrafts(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/poolMonitor.js")
 	frontendPollingRun(t, vm, frontendPoolReady+frontendPoolHook+`hook.reload();replyPool(0,sub2PoolReady);`)
-	frontendPollingRun(t, vm, `hook=renderPool();hook.setDraft(current=>({...current,cooldownMinutes:"17"}));hook.browse("cpa");hook=renderPool();hook.setDraft(current=>({...current,cooldownMinutes:"27",excludedPlanTypes:["unknown"]}));hook.refresh();replyPool(1,{...sub2PoolReady,targets:{...poolReady.targets,sub2api:{...poolReady.targets.sub2api,lastResult:{...poolReady.targets.sub2api.lastResult,checked:20}}}});`)
-	frontendPollingRun(t, vm, `hook=renderPool();assert(!hook.loading&&hook.status.target==="sub2api"&&hook.status.targets.sub2api.lastResult.checked===20&&hook.target==="cpa"&&hook.draft.cooldownMinutes==="27"&&!hook.conflict,"progress read changed a target draft");hook.browse("sub2api");hook=renderPool();assert(hook.draft.cooldownMinutes==="17","other target draft lost");hook.resetDraft();hook=renderPool();assert(hook.target==="sub2api"&&hook.draft.cooldownMinutes==="10"&&!hook.dirty,"navigation discard did not restore saved configuration");unmount();`)
+	frontendPollingRun(t, vm, `hook=renderPool();hook.setDraft(current=>({...current,cooldownMinutes:"17"}));hook.browse("cpa");hook=renderPool();hook.setDraft(current=>({...current,cooldownMinutes:"27",excludedPlanTypes:["unknown"]}));hook.refresh();replyPool(1,poolCheckAck(sub2PoolReady,{...repairSummary,checked:20}));`)
+	frontendPollingRun(t, vm, `hook=renderPool();assert(!hook.loading&&hook.status.target==="sub2api"&&hook.status.pipeline.repairSummary.checked===20&&hook.target==="cpa"&&hook.draft.cooldownMinutes==="27"&&!hook.conflict,"progress read changed a target draft");hook.browse("sub2api");hook=renderPool();assert(hook.draft.cooldownMinutes==="17","other target draft lost");hook.resetDraft();hook=renderPool();assert(hook.target==="sub2api"&&hook.draft.cooldownMinutes==="10"&&!hook.dirty,"navigation discard did not restore saved configuration");unmount();`)
 }
 
 func TestFrontendPoolMonitorTargetRequiresItsOwnConnectionBeforeEnabling(t *testing.T) {
@@ -248,8 +249,8 @@ func TestFrontendPoolMonitorUnknownSaveCanRepairServerPauseAfterReadback(t *test
 
 func TestFrontendPoolMonitorMalformedStoredPolicyCanResaveDisabledDefaults(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/poolMonitor.js")
-	frontendPollingRun(t, vm, frontendPoolReady+frontendPoolHook+`var fallback=poolWith(sub2PoolReady,"sub2api",{version:1,revision:0,enabled:false,configured:false,targets:{sub2api:{configured:false},cpa:{configured:false}},automation:{autoReloginEnabled:false,reloginFirst:false,excludedPlanTypes:[],cooldownMinutes:5},configurationError:"巡检配置文件格式无效，请重新保存配置"});hook.reload();replyPool(0,fallback);`)
-	frontendPollingRun(t, vm, `hook=renderPool();assert(!hook.uncertain&&hook.repairRequired&&!hook.dirty&&!hook.draft.enabled,"safe defaults or migration state lost");hook.check();assert(requests.length===1,"malformed stored policy allowed check");savePool(hook);const body=JSON.parse(requests[1].options.body);assert(body.version===3&&body.revision===0&&!body.enabled&&!body.automationPolicy.autoReloginEnabled&&body.automationPolicy.excludedPlanTypes.length===0&&body.automationPolicy.cooldownMinutes===5,"repair invented rules or required unrelated connection");replyPool(1,poolAck(1,fallback,{configurationError:""}));`)
+	frontendPollingRun(t, vm, frontendPoolReady+frontendPoolHook+`var fallback=poolWith(sub2PoolReady,"sub2api",{version:3,revision:0,enabled:false,configured:false,targets:{sub2api:{configured:false},cpa:{configured:false}},automation:{autoReloginEnabled:false,reloginFirst:false,excludedPlanTypes:[],cooldownMinutes:5},configurationError:"巡检配置文件格式无效，请重新保存配置"});hook.reload();replyPool(0,fallback);`)
+	frontendPollingRun(t, vm, `hook=renderPool();assert(!hook.uncertain&&hook.repairRequired&&!hook.dirty&&!hook.draft.enabled,"safe defaults or repair state lost");hook.check();assert(requests.length===1,"malformed stored policy allowed check");savePool(hook);const body=JSON.parse(requests[1].options.body);assert(body.version===3&&body.revision===0&&!body.enabled&&!body.automationPolicy.autoReloginEnabled&&body.automationPolicy.excludedPlanTypes.length===0&&body.automationPolicy.cooldownMinutes===5,"repair invented rules or required unrelated connection");replyPool(1,poolAck(1,fallback,{configurationError:""}));`)
 	frontendPollingRun(t, vm, `hook=renderPool();assert(!hook.repairRequired&&!hook.dirty&&!hook.error,"fallback repair did not settle");unmount();`)
 }
 

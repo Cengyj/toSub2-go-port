@@ -27,15 +27,35 @@ func (s *Service) inspectionReference(target string) (inspectionReference, error
 	return ref, err
 }
 
-// IsScheduledMaintenance includes the old auto-maintain format that
-// predates both the schedule marker and interval snapshot. Resuming a
-// scheduled operation also requires the current schedule reference.
+// Only the standalone scheduler writes the marker. The monitor's own
+// auto-maintain children have a separate owner and must never move this clock.
 func (r *Run) IsScheduledMaintenance() bool {
-	return r.Action == "auto-maintain" && (r.Scheduled || r.PolicySnapshot == nil || r.PolicySnapshot.IntervalMinutes == 0)
+	return r.Action == "auto-maintain" && r.Scheduled
 }
 
-// ScheduleState is a read-only bridge for the single console scheduler. A
-// missing legacy pointer is absence, not permission to rewrite old journals.
+// Both maintenance owners record two stages and the policy interval. Only
+// a finished standalone inspection publishes its own deadline.
+func (r *Run) validMaintenance() bool {
+	if r.Action != "auto-maintain" || r.At.IsZero() || r.CleanupStage == nil || r.ReplenishStage == nil ||
+		r.PolicySnapshot == nil || r.PolicySnapshot.IntervalMinutes < 1 || r.PolicySnapshot.IntervalMinutes > 10080 {
+		return false
+	}
+	if !r.Scheduled || r.FinishedAt.IsZero() {
+		return r.NextInspectionAt.IsZero()
+	}
+	due := r.FinishedAt.Add(time.Duration(r.PolicySnapshot.IntervalMinutes) * time.Minute)
+	return !r.FinishedAt.Before(r.At) && r.NextInspectionAt.Equal(due)
+}
+
+func (r *Run) validSchedule() bool {
+	return r.Scheduled && r.validMaintenance()
+}
+
+func (ref inspectionReference) matches(r *Run) bool {
+	return r.OperationID == ref.OperationID && r.validSchedule() && r.PolicySnapshot.IntervalMinutes == ref.IntervalMinutes
+}
+
+// ScheduleState is a read-only view of the standalone scheduler's journal.
 func (s *Service) ScheduleState(ctx context.Context, target string) (Run, error) {
 	r, err := s.scheduleJournal(ctx, target)
 	if err != nil {
@@ -52,7 +72,7 @@ func (s *Service) ScheduleState(ctx context.Context, target string) (Run, error)
 // The journal and pointer must still agree. Only the original receipt
 // supplies delivery evidence, so this check never repeats inventory reads.
 func (s *Service) ConfirmSchedule(ctx context.Context, prior *Run) (time.Time, error) {
-	if prior == nil || !prior.IsScheduledMaintenance() || !ValidID(prior.OperationID) {
+	if prior == nil || !prior.validSchedule() || !ValidID(prior.OperationID) {
 		return time.Time{}, ErrPolicy
 	}
 	current, err := s.scheduleJournal(ctx, prior.Target)
@@ -60,7 +80,8 @@ func (s *Service) ConfirmSchedule(ctx context.Context, prior *Run) (time.Time, e
 		return time.Time{}, err
 	}
 	if current.OperationID != prior.OperationID || current.PolicyRevision != prior.PolicyRevision || current.ConfigRevision != prior.ConfigRevision ||
-		!current.At.Equal(prior.At) || !current.FinishedAt.Equal(prior.FinishedAt) || !prior.FinishedAt.IsZero() && current.Code != prior.Code {
+		!current.At.Equal(prior.At) || !current.FinishedAt.Equal(prior.FinishedAt) || !prior.FinishedAt.IsZero() && current.Code != prior.Code ||
+		current.PolicySnapshot.IntervalMinutes != prior.PolicySnapshot.IntervalMinutes || !current.NextInspectionAt.Equal(prior.NextInspectionAt) {
 		return time.Time{}, ErrStorage
 	}
 	return current.NextInspectionAt, nil
@@ -84,45 +105,35 @@ func (s *Service) scheduleJournal(ctx context.Context, target string) (Run, erro
 	if err != nil {
 		return Run{}, err
 	}
-	if !r.IsScheduledMaintenance() {
+	if !ref.matches(&r) {
 		return Run{}, ErrStorage
-	}
-	if !r.FinishedAt.IsZero() {
-		r.NextInspectionAt = ref.next(r)
 	}
 	return r, ctx.Err()
 }
 
 // A caller may have observed the old reference before acquiring the target
 // lease. Confirm ownership again before resuming or explicitly closing a
-// journal. Only the earliest unmarked runs may predate the reference itself.
+// journal. Never infer schedule ownership from an incomplete snapshot.
 func (s *Service) resumeInterval(r *Run) (int, error) {
 	if !r.FinishedAt.IsZero() {
 		return 0, nil
 	}
 	if !r.IsScheduledMaintenance() {
-		if r.Scheduled {
+		if r.Scheduled || r.Action == "auto-maintain" && !r.validMaintenance() {
 			return 0, ErrStorage
 		}
 		return 0, nil
 	}
 	ref, err := s.inspectionReference(r.Target)
-	if errors.Is(err, os.ErrNotExist) && !r.Scheduled {
-		return 0, nil
-	}
-	if err != nil || ref.OperationID != r.OperationID {
+	if err != nil || !ref.matches(r) {
 		return 0, ErrStorage
 	}
-	if r.PolicySnapshot != nil && r.PolicySnapshot.IntervalMinutes > 0 {
-		return r.PolicySnapshot.IntervalMinutes, nil
-	}
-	return ref.IntervalMinutes, nil
+	return r.PolicySnapshot.IntervalMinutes, nil
 }
 
-// Existing installations recorded scheduled cycles as auto-maintain but had no
-// dedicated reference or interval snapshot. Adopt the most recent such journal
-// once, under the target lock. Later manual operations never move the clock.
-func (s *Service) restoreInspectionReference(ctx context.Context, target string, interval int) (inspectionReference, error) {
+// A crash between the initial journal and reference commits can leave a
+// marked operation without its pointer. Recover only that scheduler's journal.
+func (s *Service) restoreInspectionReference(ctx context.Context, target string) (inspectionReference, error) {
 	var ref inspectionReference
 	entries, err := os.ReadDir(s.runDir(target))
 	if errors.Is(err, os.ErrNotExist) {
@@ -144,7 +155,7 @@ func (s *Service) restoreInspectionReference(ctx context.Context, target string,
 		if err != nil {
 			return ref, err
 		}
-		if run.IsScheduledMaintenance() &&
+		if run.Scheduled &&
 			(latest.OperationID == "" || run.At.After(latest.At)) {
 			latest = run
 		}
@@ -152,36 +163,28 @@ func (s *Service) restoreInspectionReference(ctx context.Context, target string,
 	if latest.OperationID == "" {
 		return ref, nil
 	}
-	if latest.PolicySnapshot != nil && latest.PolicySnapshot.IntervalMinutes > 0 {
-		interval = latest.PolicySnapshot.IntervalMinutes
+	if !latest.validSchedule() {
+		return ref, ErrStorage
 	}
-	ref = inspectionReference{latest.OperationID, interval}
+	ref = inspectionReference{latest.OperationID, latest.PolicySnapshot.IntervalMinutes}
 	return ref, commit(ctx, s.path(target, "scheduled-operation"), ref)
-}
-
-func (ref inspectionReference) next(r Run) time.Time {
-	if !r.NextInspectionAt.IsZero() {
-		return r.NextInspectionAt
-	}
-	return r.FinishedAt.Add(time.Duration(ref.IntervalMinutes) * time.Minute)
 }
 
 // Caller owns the target run lock. Recover an abandoned operation from its
 // receipts and a bounded check of an uncertain send, then grant the full interval.
-func (s *Service) previousInspection(ctx context.Context, target string, interval int) (Run, error) {
+func (s *Service) previousInspection(ctx context.Context, target string) (Run, error) {
 	ref, err := s.inspectionReference(target)
 	if errors.Is(err, os.ErrNotExist) {
-		ref, err = s.restoreInspectionReference(ctx, target, interval)
+		ref, err = s.restoreInspectionReference(ctx, target)
 	}
 	if err != nil || ref.OperationID == "" {
 		return Run{}, err
 	}
 	r, err := s.loadRun(target, ref.OperationID)
-	if err != nil || !r.IsScheduledMaintenance() || privatefile.SyncDirectory(s.runDir(target)) != nil {
+	if err != nil || !ref.matches(&r) || privatefile.SyncDirectory(s.runDir(target)) != nil {
 		return Run{}, ErrStorage
 	}
 	if !r.FinishedAt.IsZero() {
-		r.NextInspectionAt = ref.next(r)
 		return r, nil
 	}
 	// A peer may have suspended a child between ScheduledStep's initial
@@ -199,15 +202,14 @@ func (s *Service) previousInspection(ctx context.Context, target string, interva
 	if err := s.checkInterruptedDelivery(ctx, &r); err != nil {
 		return Run{}, err
 	}
-	r.Scheduled = true
-	return s.finishRun(ctx, r, ref.IntervalMinutes)
+	return s.finishRun(ctx, r, r.PolicySnapshot.IntervalMinutes)
 }
 
 // A crashed sender may leave only the material's write intent and the parent
 // claim. Recover that exact operation's generation for one bounded read, then
 // close it even when the target still cannot establish the outcome.
 func (s *Service) checkInterruptedDelivery(ctx context.Context, r *Run) (resultErr error) {
-	if r.HasPendingTransfer() {
+	if r.HasPendingTransfer() || !r.validInterruptedPending() {
 		return ErrStorage
 	}
 	if err := r.validateAccountReceipts(); err != nil {
@@ -221,7 +223,7 @@ func (s *Service) checkInterruptedDelivery(ctx context.Context, r *Run) (resultE
 	if err := s.repairEarlierResults(ctx, r); err != nil {
 		return err
 	}
-	if err := s.repairLegacySub2Pending(ctx, r); err != nil {
+	if err := s.verifySub2Pending(ctx, r); err != nil {
 		return err
 	}
 	// Confirmation is checkpointed before the cooldown and before the final
@@ -293,18 +295,38 @@ func (s *Service) checkInterruptedDelivery(ctx context.Context, r *Run) (resultE
 			return ErrStorage
 		}
 		r.recordRecoveryResult(result)
-		// Production dispatch stops on its first uncertain send. Older
-		// journals retain any other unknown rows without reopening writes.
+		// The first uncertain send ends the round. Recovery never sends.
 		return nil
 	}
 	return nil
+}
+
+// An interrupted readback checkpoint already includes the preceding
+// observation's holds and any cleanup holds outside that observation.
+// Do not rebuild a contradictory checkpoint from today's inventory.
+func (r *Run) validInterruptedPending() bool {
+	if r.Code != "interrupted_check_receipts" || r.UploadReadback == nil {
+		return true
+	}
+	required := 0
+	if r.UploadReadback.Code != "remote_binding_confirmed" {
+		required++
+	}
+	for _, check := range r.ReceiptChecks {
+		if check.State == "pending" {
+			required++
+		}
+	}
+	if r.CleanupStage != nil && r.ReplenishStage != nil {
+		required += maintenancePending(r) - r.ReplenishStage.Pending
+	}
+	return r.Pending >= required
 }
 
 func (r *Run) recordRecoveryResult(result string) {
 	// A started checkpoint is written inside perform, before maintenance
 	// merges cleanup into the total. Later checkpoints already include it.
 	started := r.Code == "started"
-	interrupted := r.Code == "interrupted_check_receipts"
 	r.Code = result
 	if started {
 		r.Remaining = max(0, r.Planned-r.Dispatched)
@@ -314,21 +336,6 @@ func (r *Run) recordRecoveryResult(result string) {
 		// Subtract only the portion of cleanup not already counted among
 		// the replenishment receipt checks.
 		pending = max(0, pending-(maintenancePending(r)-r.ReplenishStage.Pending))
-	}
-	// Older restarts recounted only this run's claims. The preceding
-	// observation records independent holds, before the final claim existed.
-	// Use a floor: newer checkpoints already include those same checks.
-	if interrupted && r.UploadReadback != nil && len(r.ReceiptChecks) > 0 {
-		required := 0
-		for _, check := range r.ReceiptChecks {
-			if check.State == "pending" {
-				required++
-			}
-		}
-		if result != "remote_binding_confirmed" {
-			required++
-		}
-		pending = max(pending, required)
 	}
 	r.Pending = pending
 	if r.ReplenishStage == nil {
@@ -356,7 +363,7 @@ func (s *Service) inspectionStatus(ctx context.Context, target string, state *St
 	if err := ctx.Err(); err != nil {
 		return Run{}, err
 	}
-	if err != nil || !r.IsScheduledMaintenance() {
+	if err != nil || !ref.matches(&r) {
 		return Run{}, ErrStorage
 	}
 	if r.FinishedAt.IsZero() {
@@ -369,6 +376,12 @@ func (s *Service) inspectionStatus(ctx context.Context, target string, state *St
 			}
 			return Run{}, ErrStorage
 		}
+		if release != nil {
+			defer release()
+		}
+		if !ref.matches(&current) {
+			return Run{}, ErrStorage
+		}
 		if release == nil {
 			// Only starting checkpoints need live phase projection. A recovery
 			// checkpoint may already carry newer counters than its old stage.
@@ -377,10 +390,6 @@ func (s *Service) inspectionStatus(ctx context.Context, target string, state *St
 			}
 			state.Running, state.ActiveInspection = true, &current
 			return Run{}, nil
-		}
-		defer release()
-		if !current.IsScheduledMaintenance() {
-			return Run{}, ErrStorage
 		}
 		if current.FinishedAt.IsZero() {
 			state.ScheduleRecoveryOperationID = current.OperationID
@@ -395,7 +404,7 @@ func (s *Service) inspectionStatus(ctx context.Context, target string, state *St
 	if allowed && (state.Policy.Enabled || state.Policy.CleanupEnabled) {
 		selected, err := s.AutomaticTarget()
 		if err == nil && selected.allows(target) && state.Connection.Configured {
-			state.NextInspectionAt = ref.next(r)
+			state.NextInspectionAt = r.NextInspectionAt
 		}
 	}
 	return r, nil
@@ -573,7 +582,7 @@ func (s *Service) finishRun(ctx context.Context, r Run, interval int) (Run, erro
 						deliveryOutcome(attempt.Result.State, attempt.Result.Code) != "saved" || attempt.Result.RemoteID != row.RemoteID {
 						return ErrStorage
 					}
-					return s.ensureDispatchTime(ctx, r.Target, attempt.Result.UploadedAt, &attempt.Result)
+					return s.ensureDispatchTime(ctx, r.Target, attempt.Result.UploadedAt)
 				}); err != nil {
 					return r, journalFailure(ErrStorage, err)
 				}
@@ -599,8 +608,8 @@ func (s *Service) finishRun(ctx context.Context, r Run, interval int) (Run, erro
 }
 
 func (s *Service) publishFinishedRun(ctx context.Context, r Run, interval int) (Run, error) {
-	// Older readers expect the complete record in last.json. Publish the
-	// same bytes twice, with independent durability checks for each file.
+	// Publish the journal and last.json from the same bytes, with independent
+	// durability checks for each file.
 	var encoded []byte
 	err := retryLocalRecord(ctx, func() error {
 		r.FinishedAt = time.Now().UTC()

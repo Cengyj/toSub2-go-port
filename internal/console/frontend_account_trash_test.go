@@ -40,17 +40,17 @@ assert(scope.ids.join()==="one"&&scope.accounts?.length===1&&scope.accounts[0].i
 
 func TestFrontendActiveAccountsRejectPreMutationRead(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/serverState.js")
-	frontendPollingRun(t, vm, `
+	frontendPollingRun(t, vm, compactAccountSelectionFixture+`
 var displayed=[];
 var props={token:"synthetic",page:1,emailFilter:[],setJobs:value=>{displayed=value;},setJobSelectionIndex(){},setPagination(){},setStats(){},setConnected(){},setPage(){},setConnectionError(){}};
 function readAccounts(){hookCursor=0;const value=Insights.useAccountPolling(props);for(const run of effectQueue.splice(0))run();return value;}
 var refresh=readAccounts();
 `)
-	frontendPollingRun(t, vm, `ok(requests[0],{jobs:[{id:"retained",email:"saved@example.invalid"}]});`)
+	frontendPollingRun(t, vm, `ok(requests[0],compactSnapshot([compactRow("retained")]));`)
 	frontendPollingRun(t, vm, `refresh();`)
-	frontendPollingRun(t, vm, `refresh.invalidate();refresh();ok(requests[1],{jobs:[{id:"obsolete",email:"old@example.invalid"}]});`)
+	frontendPollingRun(t, vm, `refresh.invalidate();refresh();ok(requests[1],compactSnapshot([compactRow("obsolete")]));`)
 	frontendPollingRun(t, vm, `assert(displayed[0].id==="retained","pre-mutation account read overwrote newer lifecycle");fire(0);`)
-	frontendPollingRun(t, vm, `ok(requests[2],{jobs:[]});`)
+	frontendPollingRun(t, vm, `ok(requests[2],compactSnapshot([]));`)
 	frontendPollingRun(t, vm, `assert(displayed.length===0,"fresh post-mutation account read not applied");unmount();assert(timers.size===0,"active account read leaked timers");`)
 }
 
@@ -61,6 +61,7 @@ function renderTrash(){hookCursor=0;const value=Insights.useAccountTrash(options
 const trashSettings={schemaVersion:1,revision:1,retentionDays:0};
 function trashEntry(id="archive-one"){return {id,email:"synthetic@example.invalid",deletedAt:"2026-11-03T10:00:00Z",state:"trashed",recordCount:1,canRestore:true,jobs:[{id:"one",status:"completed",hasLogs:true}]};}
 function trashList(entries=[],settings=trashSettings){return {entries,settings,status:{running:false}};}
+function trashIdentities(...ids){return ids.map(id=>({id,email:id+"@example.invalid",createdAt:"2026-11-22T18:21:05.123456789Z"}));}
 `
 
 func TestFrontendTrashRejectsIncompleteListAndUsesSafeSettings(t *testing.T) {
@@ -85,11 +86,30 @@ func TestFrontendTrashUnknownSettingsNeedsExplicitReReadAndNeverReplays(t *testi
 	frontendPollingRun(t, vm, `hook=renderTrash();assert(!hook.uncertain&&!hook.dirty&&hook.retentionDraft==="7","policy re-read did not reconcile durable value");unmount();assert(timers.size===0,"trash settings leaked timers");`)
 }
 
+func TestFrontendTrashMoveRefusesMissingOrMismatchedIdentities(t *testing.T) {
+	vm := frontendInsightsVM(t, "hooks/accountTrash.js")
+	frontendPollingRun(t, vm, frontendTrashHarness+`var hook=renderTrash();ok(requests[0],trashSettings);`)
+	frontendPollingRun(t, vm, `
+hook=renderTrash();
+const one=trashIdentities("one")[0];
+for(const identities of [undefined,null,[],[null],new Array(1),trashIdentities("other"),[{...one,email:" "}],[{...one,createdAt:undefined}]]){
+  hook.mutate("move",["one"],identities);
+}
+hook.mutate("move",["one","two"],[one,one]);
+hook.mutate("move",["one","one"],[one]);
+hook.mutate("move",new Array(1),[null]);
+assert(requests.length===1&&starts===0&&receipts.length===0,"an incomplete selection reached the move endpoint");
+hook.mutate("move",["one"],[one]);
+assert(requests.length===2&&starts===1&&JSON.parse(requests[1].options.body).accounts[0].createdAt===one.createdAt,"rejected selection blocked a fresh confirmed move");
+unmount();
+`)
+}
+
 func TestFrontendTrashAtomicMoveRejectsPartialReceiptAndGatesRepetition(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/accountTrash.js")
 	frontendPollingRun(t, vm, frontendTrashHarness)
 	frontendPollingRun(t, vm, `var hook=renderTrash();ok(requests[0],{settings:trashSettings});`)
-	frontendPollingRun(t, vm, `hook=renderTrash();hook.mutate("move",["one","one","two"]);hook.mutate("move",["one"]);assert(starts===1&&requests.length===2,"duplicate move before rerender");assert(requests[1].url==="/api/account-trash/move"&&JSON.parse(requests[1].options.body).ids.join()==="one,two","move used old permanent-delete route");requests[1].resolve({ok:false,status:503,json:async()=>({moved:1,affectedIds:["one"],outcome:"partial",error:"synthetic second item failed"})});`)
+	frontendPollingRun(t, vm, `hook=renderTrash();hook.mutate("move",["one","two"],trashIdentities("one","two"));hook.mutate("move",["one"],trashIdentities("one"));assert(starts===1&&requests.length===2,"duplicate move before rerender");assert(requests[1].url==="/api/account-trash/move"&&JSON.parse(requests[1].options.body).ids.join()==="one,two","move used old permanent-delete route");requests[1].resolve({ok:false,status:503,json:async()=>({moved:1,affectedIds:["one"],outcome:"partial",error:"synthetic second item failed"})});`)
 	frontendPollingRun(t, vm, `hook=renderTrash();assert(receipts.length===1&&receipts[0].affectedIds.length===0&&hook.notice.count===0&&hook.notice.outcome==="unknown","an atomic move cannot confirm only one group");assert(hook.verificationRequired&&requests.length===3,"partial receipt was not followed by authoritative read");hook.mutate("restore",["archive-one"]);assert(requests.length===3,"unverified write was repeated");ok(requests[2],trashList([trashEntry()]));`)
 	frontendPollingRun(t, vm, `hook=renderTrash();assert(!hook.verificationRequired&&hook.entries.length===1,"verified recycle snapshot not adopted");hook.mutate("purge",["archive-one"]);assert(JSON.parse(requests[3].options.body).confirmPermanent===true,"purge omitted explicit permanent flag");requests[3].reject(new Error("synthetic response lost"));`)
 	frontendPollingRun(t, vm, `hook=renderTrash();assert(hook.notice.outcome==="unknown"&&hook.entries.length===1&&requests[4].options.method===undefined,"unknown purge erased cache or replayed mutation");ok(requests[4],trashList());`)
@@ -102,7 +122,7 @@ func TestFrontendTrashLateReadCannotUndoMutationReconciliation(t *testing.T) {
 	frontendPollingRun(t, vm, `options.active=true;var hook=renderTrash();`)
 	frontendPollingRun(t, vm, `ok(requests[0],{settings:trashSettings});ok(requests[1],trashList([trashEntry("retained")]));`)
 	frontendPollingRun(t, vm, `hook=renderTrash();fire(5000);`)
-	frontendPollingRun(t, vm, `hook.mutate("move",["one"]);requests[3].resolve({ok:true,status:200,json:async()=>({moved:1,affectedIds:["one"],outcome:"completed"})});`)
+	frontendPollingRun(t, vm, `hook.mutate("move",["one"],trashIdentities("one"));requests[3].resolve({ok:true,status:200,json:async()=>({moved:1,affectedIds:["one"],outcome:"completed"})});`)
 	frontendPollingRun(t, vm, `ok(requests[2],trashList([trashEntry("obsolete")]));`)
 	frontendPollingRun(t, vm, `hook=renderTrash();assert(hook.entries[0].id==="retained"&&hook.verificationRequired,"pre-mutation read replaced current snapshot or released verification");fire(0);`)
 	frontendPollingRun(t, vm, `ok(requests[4],trashList([trashEntry("fresh")]));`)

@@ -50,11 +50,12 @@ func TestSMSServiceLabelAcquisitionPersistenceAndCompletion(t *testing.T) {
 				t.Fatal(err)
 			}
 			m.Emit(jobs.JobEvent{JobID: j.ID, Stage: "phone", Status: jobs.StatusWaitingInput})
-			tc.config["apiKey"], tc.config["baseUrl"] = "fixture-label-api-key", remote.URL+"/"
 			if tc.provider == "custom" {
-				tc.config["entries"] = []string{"+12025550123----" + remote.URL, "+12025550124----" + remote.URL}
+				tc.config["entries"] = "+12025550123----" + remote.URL + "\r\n+12025550124----" + remote.URL
+			} else {
+				tc.config["apiKey"], tc.config["baseUrl"] = "fixture-label-api-key", remote.URL+"/"
 			}
-			w := frontendRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/sms-number", map[string]any{"providerId": tc.provider, "config": tc.config}, "test")
+			w := currentAccountRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/sms-number", map[string]any{"providerId": tc.provider, "config": tc.config}, "test")
 			var body struct {
 				Job map[string]any
 			}
@@ -67,7 +68,7 @@ func TestSMSServiceLabelAcquisitionPersistenceAndCompletion(t *testing.T) {
 			}
 			var metadata struct{ Jobs []map[string]any }
 			if json.Unmarshal(b, &metadata) != nil || len(metadata.Jobs) != 1 || metadata.Jobs[0]["sms_service_label"] != tc.label {
-				t.Fatal("service label did not persist in compatible metadata")
+				t.Fatal("service label did not persist in job metadata")
 			}
 			s.smsMu.Lock()
 			lease := s.smsLeases[j.ID]
@@ -88,21 +89,21 @@ func TestSMSServiceLabelAcquisitionPersistenceAndCompletion(t *testing.T) {
 	}
 }
 
-func TestSMSServiceLabelRestoresBothLegacyMetadataNames(t *testing.T) {
-	for _, field := range []string{"sms_service_label", "luban_service_id"} {
+func TestSMSServiceLabelRestoresOnlyCurrentMetadataName(t *testing.T) {
+	for field, want := range map[string]string{"sms_service_label": "121949", "luban_service_id": ""} {
 		t.Run(field, func(t *testing.T) {
 			st, err := store.New(t.TempDir())
 			if err != nil {
 				t.Fatal(err)
 			}
 			metadata := map[string]any{"id": "legacy-sms-label", "email": "restore-label@example.test", "status": "failed", "sms_provider_id": "luban", "sms_provider_name": "LubanSMS", "sms_status": "error", field: "121949"}
-			if err := st.WriteJSON(context.Background(), "job-meta.json", map[string]any{"jobs": []any{metadata}}); err != nil {
+			if err := st.WriteJSON(context.Background(), "job-meta.json", jobMetadataFixture(metadata)); err != nil {
 				t.Fatal(err)
 			}
 			s, m, _ := newPersistedSMSRestoreServer(t, st, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			j, ok := m.Get("legacy-sms-label")
-			if !ok || s.publicJob(j)["smsServiceLabel"] != "121949" {
-				t.Fatalf("legacy service label %s was not restored", field)
+			if !ok || s.publicJob(j)["smsServiceLabel"] != want {
+				t.Fatalf("unexpected service label from %s, want %q", field, want)
 			}
 		})
 	}

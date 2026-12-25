@@ -36,11 +36,11 @@ func TestAuthenticationInputCannotRedirectAdmittedUpload(t *testing.T) {
 		before, _ := m.InputCopy(job.ID)
 		for _, key := range []string{"uploadTarget", "UPLOAD_TARGET", "cpaConfig", "CPA-CONFIG", "sub2apiConfig", "uploadAfterRelogin", "uploadAfterTotp", "reloginAfterTotp", "logoutAllDevicesAfterTotp", "resetTotp", "totpIntentId", "authorizationMethod", "operation"} {
 			values := map[string]any{key: "changed-destination", "phone_otp": "112233"}
-			if m.Input(job.ID, values) || m.InputForStage(job.ID, "phone_otp", values) {
+			if applyJobTestInput(m, job.ID, values) || m.InputForStageExpected(job.ID, currentTestPrompt(m, job.ID, "phone_otp"), values) {
 				t.Fatalf("%s input rewrote workflow control %s", phase, key)
 			}
 			prepared := false
-			if m.InputForStageWithPreparation(job.ID, "phone_otp", values, func() { prepared = true }) || prepared {
+			if m.InputForStageWithPreparationExpected(job.ID, currentTestPrompt(m, job.ID, "phone_otp"), values, func() { prepared = true }) || prepared {
 				t.Fatalf("%s control input changed SMS state before rejection: %s", phase, key)
 			}
 		}
@@ -66,11 +66,11 @@ func TestAuthenticationInputCannotRedirectAdmittedUpload(t *testing.T) {
 		}
 	}
 	// Ordinary authentication answers keep their existing compatibility.
-	if !m.Input(job.ID, map[string]any{"password": " password with spaces "}) {
+	if !applyJobTestInput(m, job.ID, map[string]any{"password": " password with spaces "}) {
 		t.Fatal("ordinary password input was rejected")
 	}
 	prepared := false
-	if !m.InputForStageWithPreparation(job.ID, "phone_otp", map[string]any{"phone_otp": "112233"}, func() { prepared = true }) || !prepared {
+	if !m.InputForStageWithPreparationExpected(job.ID, currentTestPrompt(m, job.ID, "phone_otp"), map[string]any{"phone_otp": "112233"}, func() { prepared = true }) || !prepared {
 		t.Fatal("ordinary SMS answer did not pass its preparation boundary")
 	}
 	values, _ := m.InputCopy(job.ID)

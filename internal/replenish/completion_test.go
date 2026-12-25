@@ -17,8 +17,8 @@ import (
 func TestCompletedJournalOwnsItsBytesAndRows(t *testing.T) {
 	s := historyService(t, t.TempDir())
 	ctx := t.Context()
-	r := historyRun(5)
-	r.Scheduled = true
+	r := scheduledHistoryRun(5, 13)
+	r.FinishedAt, r.NextInspectionAt = time.Time{}, time.Time{}
 	r.CandidateSkips = []UploadResult{{ID: "synthetic", Code: "identity_conflict", Outcome: "not_sent"}}
 	done, err := s.finishRun(ctx, r, 13)
 	if err != nil || !done.NextInspectionAt.Equal(done.FinishedAt.Add(13*time.Minute)) {

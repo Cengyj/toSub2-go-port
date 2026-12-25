@@ -1,7 +1,9 @@
 package console
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,104 +14,137 @@ import (
 	"time"
 
 	"tosub2-go-port/internal/replenish"
-	"tosub2-go-port/internal/sub2api"
 )
 
 const inventoryAutomaticTargetPath = "/api/inventory/automatic-target"
 
+func TestInventoryRetiredTargetAndPolicyRoutesCannotChangeV3(t *testing.T) {
+	s := newManualInventoryTestServer(t)
+	before := poolV3FileBytes(t, s.poolMonitorFile())
+	for _, tc := range []struct {
+		method, path string
+		body         any
+	}{
+		{http.MethodGet, inventoryAutomaticTargetPath, nil},
+		{http.MethodPut, inventoryAutomaticTargetPath, map[string]any{"target": "cpa", "revision": 0}},
+		{http.MethodPut, "/api/inventory/targets/sub2api/policy", replenish.DefaultPolicyForTarget("sub2api")},
+		{http.MethodPut, "/api/inventory/targets/cpa/policy", replenish.DefaultPolicyForTarget("cpa")},
+	} {
+		if reply := frontendRequest(s, tc.method, tc.path, tc.body, s.token); reply.Code != http.StatusNotFound {
+			t.Errorf("retired %s %s returned HTTP %d", tc.method, tc.path, reply.Code)
+		}
+	}
+	if !bytes.Equal(before, poolV3FileBytes(t, s.poolMonitorFile())) {
+		t.Fatal("retired route rewrote the v3 policy")
+	}
+	for _, name := range []string{"automatic-target.json", "sub2api/policy.json", "cpa/policy.json"} {
+		if _, err := os.Lstat(filepath.Join(s.cfg.OutputRoot, "inventory-control-v1", name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("retired route created a standalone file %s: %v", name, err)
+		}
+	}
+}
+
 func TestInventoryAutomaticTargetHTTP(t *testing.T) {
 	s := newManualInventoryTestServer(t)
-	const path = inventoryAutomaticTargetPath
-	request := func(method string, body any) *httptest.ResponseRecorder {
+	const path = "/api/pool-monitor"
+	check := func(target string, revision int64) {
 		t.Helper()
-		return frontendRequest(s, method, path, body, "test")
-	}
-	check := func(reply *httptest.ResponseRecorder, target string, revision int64) {
-		t.Helper()
-		var value struct {
-			Target   *string `json:"target"`
-			Revision *int64  `json:"revision"`
+		reply := frontendRequest(s, http.MethodGet, path, nil, s.token)
+		var view struct {
+			Version                 int
+			Target, InventoryTarget string
+			InventoryTargetRevision *int64
 		}
-		if reply.Code != http.StatusOK || !strings.Contains(reply.Header().Get("Cache-Control"), "no-store") || json.Unmarshal(reply.Body.Bytes(), &value) != nil ||
-			value.Target == nil || *value.Target != target || value.Revision == nil || *value.Revision != revision {
-			t.Fatalf("expected target %q revision %d; got HTTP %d %s", target, revision, reply.Code, reply.Body)
+		selection, err := s.replenish.AutomaticTarget()
+		if reply.Code != http.StatusOK || !strings.Contains(reply.Header().Get("Cache-Control"), "no-store") || json.Unmarshal(reply.Body.Bytes(), &view) != nil ||
+			view.Version != 3 || view.Target != target || view.InventoryTarget != target || view.InventoryTargetRevision == nil || *view.InventoryTargetRevision != revision ||
+			err != nil || selection.Target != target || selection.Revision != revision {
+			t.Fatalf("expected v3 target %q revision %d, got HTTP %d and selection %+v, %v", target, revision, reply.Code, selection, err)
 		}
 	}
-	change := func(target string, revision int64) map[string]any {
-		return map[string]any{"target": target, "revision": revision}
-	}
-	check(request(http.MethodGet, nil), "", 0)
-	for _, method := range []string{http.MethodGet, http.MethodPut} {
-		reply := frontendRequest(s, method, path, change("cpa", 0), "wrong-token")
+	check("sub2api", 0)
+	change := pipelinePoolPolicyBody(t, s, "cpa", false)
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		reply := frontendRequest(s, method, path, change, "wrong-token")
 		if reply.Code != http.StatusForbidden || !strings.Contains(reply.Body.String(), "console_unauthorized") {
 			t.Fatalf("unauthenticated %s: HTTP %d", method, reply.Code)
 		}
 	}
-	foreign := httptest.NewRequest(http.MethodPut, path, strings.NewReader(`{"target":"cpa","revision":0}`))
+	data, err := json.Marshal(change)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(data))
 	foreign.Host = "127.0.0.1"
-	foreign.Header.Set("X-Console-Token", "test")
+	foreign.Header.Set("X-Console-Token", s.token)
 	foreign.Header.Set("Origin", "https://foreign.example.invalid")
 	blocked := httptest.NewRecorder()
 	s.Handler().ServeHTTP(blocked, foreign)
 	if blocked.Code != http.StatusForbidden || !strings.Contains(blocked.Body.String(), "console_origin_denied") {
 		t.Fatal("cross-origin target change reached admission", blocked.Code)
 	}
-	for _, invalid := range []any{map[string]any{"target": "cpa"}, map[string]any{"revision": 0},
-		map[string]any{"target": "sub2api", "revision": nil}, change("sub2api", -1), change("", 0), change("all", 0)} {
-		if reply := request(http.MethodPut, invalid); reply.Code != http.StatusBadRequest {
+	for _, invalid := range []any{"", "all", nil} {
+		body := pipelinePoolPolicyBody(t, s, "sub2api", false)
+		body["target"] = invalid
+		if reply := frontendRequest(s, http.MethodPost, path, body, s.token); reply.Code != http.StatusBadRequest {
 			t.Fatal("invalid automatic target selection accepted", reply.Code)
 		}
 	}
-	check(request(http.MethodGet, nil), "", 0)
-	check(request(http.MethodPut, change("cpa", 0)), "cpa", 1)
-	check(request(http.MethodPut, change("cpa", 0)), "cpa", 1) // Replay after a lost acknowledgement.
-	check(request(http.MethodPut, change("cpa", 1)), "cpa", 1)
-	if stale := request(http.MethodPut, change("sub2api", 0)); stale.Code != http.StatusConflict || !strings.Contains(stale.Body.String(), "revision_changed") {
-		t.Fatal("stale switch did not report conflict", stale.Code, stale.Body)
+	check("sub2api", 0)
+	applyPoolV3(t, s, change)
+	check("cpa", 1)
+	if stale := frontendRequest(s, http.MethodPost, path, change, s.token); stale.Code != http.StatusConflict || !strings.Contains(stale.Body.String(), "conflict") {
+		t.Fatal("replayed draft did not report conflict", stale.Code)
 	}
+	applyPoolV3(t, s, pipelinePoolPolicyBody(t, s, "cpa", false))
+	check("cpa", 1)
 	maintenance := func(enabled bool, revision int) {
 		t.Helper()
-		reply := frontendRequest(s, http.MethodPost, "/api/maintenance", map[string]any{"enabled": enabled, "revision": revision}, "test")
+		reply := frontendRequest(s, http.MethodPost, "/api/maintenance", map[string]any{"enabled": enabled, "revision": revision}, s.token)
 		if reply.Code != http.StatusOK {
 			t.Fatal("maintenance change failed", reply.Code)
 		}
 	}
+	change = pipelinePoolPolicyBody(t, s, "sub2api", false)
 	maintenance(true, 0)
-	if reply := request(http.MethodPut, change("sub2api", 1)); reply.Code != http.StatusServiceUnavailable ||
+	if reply := frontendRequest(s, http.MethodPost, path, change, s.token); reply.Code != http.StatusServiceUnavailable ||
 		!strings.Contains(reply.Body.String(), "MAINTENANCE_ACTIVE") || !strings.Contains(reply.Body.String(), "not_accepted") {
-		t.Fatal("target switch crossed maintenance", reply.Code, reply.Body)
+		t.Fatal("target switch crossed maintenance", reply.Code)
 	}
-	check(request(http.MethodGet, nil), "cpa", 1)
+	check("cpa", 1)
 	maintenance(false, 1)
-	check(request(http.MethodPut, change("sub2api", 1)), "sub2api", 2)
-	if err := s.replenish.Close(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	s.initializeInventory()
-	check(request(http.MethodGet, nil), "sub2api", 2)
+	applyPoolV3(t, s, change)
+	check("sub2api", 2)
+	s.initializePoolMonitor()
+	check("sub2api", 2)
 }
 
 func TestInventoryAutomaticTargetUnreadablePreservesLocalAccess(t *testing.T) {
 	s := newManualInventoryTestServer(t)
 	item := importManualSub2Credential(t, s, "unreadable-target")
 	file := filepath.Join(s.cfg.OutputRoot, "inventory-control-v1", "automatic-target.json")
-	const damaged = `{"target":"cpa",`
-	if err := os.WriteFile(file, []byte(damaged), 0600); err != nil {
+	if err := os.WriteFile(file, []byte(`{"schema":1,"target":"cpa","revision":8}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, method := range []string{http.MethodGet, http.MethodPut} {
-		reply := frontendRequest(s, method, inventoryAutomaticTargetPath, map[string]any{"target": "sub2api", "revision": 0}, "test")
-		var issue struct{ Code, Error, Outcome string }
-		if reply.Code != http.StatusServiceUnavailable || json.Unmarshal(reply.Body.Bytes(), &issue) != nil ||
-			issue.Code != "automatic_target_unreadable" || !strings.Contains(issue.Error, "inventory-control-v1/automatic-target.json") ||
-			method == http.MethodPut && issue.Outcome != "not_accepted" {
-			t.Fatal("automatic target failure lost its diagnostic or admission outcome", method, reply.Code, issue)
-		}
+	if got, err := s.replenish.AutomaticTarget(); err != nil || got.Target != "sub2api" || got.Revision != 0 {
+		t.Fatal("standalone file overrode v3 selection", got, err)
 	}
-	if data, err := os.ReadFile(file); err != nil || string(data) != damaged {
-		t.Fatal("reading or saving replaced the damaged selection", err)
+	change := pipelinePoolPolicyBody(t, s, "cpa", false)
+	const damaged = `{"version":3,"target":"cpa",`
+	if err := os.WriteFile(s.poolMonitorFile(), []byte(damaged), 0600); err != nil {
+		t.Fatal(err)
 	}
-	if download := frontendRequest(s, http.MethodGet, "/api/inventory/items/"+item.ID+"/download", nil, "test"); download.Code != http.StatusOK {
+	s.initializePoolMonitor()
+	if _, err := s.replenish.AutomaticTarget(); !errors.Is(err, replenish.ErrAutomaticTargetUnreadable) {
+		t.Fatal("damaged v3 document fell back to the standalone target", err)
+	}
+	if reply := frontendRequest(s, http.MethodPost, "/api/pool-monitor", change, s.token); reply.Code != http.StatusConflict {
+		t.Fatal("damaged policy accepted a target change", reply.Code)
+	}
+	if data := poolV3FileBytes(t, s.poolMonitorFile()); string(data) != damaged {
+		t.Fatal("reading or saving replaced the damaged selection")
+	}
+	if download := frontendRequest(s, http.MethodGet, "/api/inventory/items/"+item.ID+"/download", nil, s.token); download.Code != http.StatusOK {
 		t.Fatal("unreadable target blocked local material", download.Code)
 	}
 }
@@ -143,51 +178,39 @@ func TestInventoryAutomaticTargetSwitchKeepsOldSchedulerOff(t *testing.T) {
 		writeScopedList(w)
 	}))
 	defer sub.Close()
-	configureCPAMonitorFixture(t, s, cpa.URL, false, nil)
-	if err := s.configureMonitor(sub2api.Config{BaseURL: sub.URL, APIKey: fixtureScopedKey}, false, true); err != nil {
-		t.Fatal(err)
-	}
-	selectTarget := func(target string, revision int64) {
+	saveCPAFixture(t, s, cpa.URL)
+	configureInventorySub2(t, s, sub.URL, fixtureScopedKey)
+	activate := func(target string) replenish.Policy {
 		t.Helper()
-		reply := frontendRequest(s, http.MethodPut, inventoryAutomaticTargetPath, map[string]any{"target": target, "revision": revision}, "test")
-		if reply.Code != http.StatusOK {
-			t.Fatal("automatic target change failed", target, reply.Code, reply.Body)
-		}
-	}
-	selectTarget("cpa", 0)
-	var oldPolicy replenish.Policy
-	for _, target := range []string{"cpa", "sub2api"} {
-		p := replenish.DefaultPolicy()
+		p := replenish.DefaultPolicyForTarget(target)
 		p.CleanupEnabled, p.ConfigRevision = true, s.inventoryConnection(target).Revision
-		reply := frontendRequest(s, http.MethodPut, "/api/inventory/targets/"+target+"/policy", p, "test")
-		if reply.Code != http.StatusOK || json.Unmarshal(reply.Body.Bytes(), &p) != nil {
-			t.Fatal("could not enable isolated inspection", target, reply.Code, reply.Body)
-		}
-		if target == "cpa" {
-			oldPolicy = p
-		}
+		return saveInventoryPolicyV3(t, s, target, true, p)
 	}
+	oldPolicy := activate("cpa")
 	original, err := s.replenish.Act(ctx, "cpa", "auto-maintain", "old-target-before-switch", oldPolicy.Revision, oldPolicy.ConfigRevision)
 	if err != nil || original.Code != "automatic_complete" || cpaReads.Load() == 0 || subReads.Load() != 0 {
 		t.Fatal("initial target inspection", original.Code, err)
 	}
 	before := cpaReads.Load()
-	selectTarget("sub2api", 1)
+	activate("sub2api")
 	s.initializePoolMonitor()
-	s.StartInventory(ctx) // Both policies are enabled and both scheduler clocks are due.
+	if !s.poolMonitor.InventoryPolicies["cpa"].CleanupEnabled || s.inventoryAutomaticAllowed("cpa") {
+		t.Fatal("switch must retain the inactive policy without admitting its scheduled work")
+	}
+	s.StartInventory(ctx)
 	select {
 	case <-subEntered:
 	case <-time.After(10 * time.Second):
 		t.Fatal("new target scheduler did not reach the target")
 	}
 	deadline := time.Now().Add(10 * time.Second)
-	for s.replenish.Activity() > 0 {
+	for s.replenish.Activity() > 0 || s.poolPipeline.Activity() > 0 {
 		if time.Now().After(deadline) {
 			t.Fatal("new target scheduler did not finish")
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if err := s.replenish.Close(ctx); err != nil {
+	if err := s.poolPipeline.Stop(ctx); err != nil {
 		t.Fatal(err)
 	}
 	runs, _, err := s.replenish.Runs("sub2api", "", 1, 1)

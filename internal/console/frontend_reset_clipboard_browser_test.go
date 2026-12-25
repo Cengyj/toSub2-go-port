@@ -54,7 +54,7 @@ func TestFrontendResetClipboardInBrowser(t *testing.T) {
 
 func TestFrontendLocalResetClipboardInBrowser(t *testing.T) {
 	requireResetClipboardBrowser(t)
-	verifyBrowserResetCopy(t, "legacy-binding-read", "clipboard-local-readback.txt", true)
+	verifyBrowserResetCopy(t, "pending-binding-read", "clipboard-local-readback.txt", true)
 }
 
 func verifyBrowserResetCopy(t *testing.T, scenario, wantFile string, warnings bool) {
@@ -68,8 +68,9 @@ func verifyBrowserResetCopy(t *testing.T, scenario, wantFile string, warnings bo
 		t.Fatal(err)
 	}
 	var data struct {
-		ID      string `json:"id"`
-		Entries []struct {
+		ID                   string `json:"id"`
+		AccountRecordVersion string `json:"accountRecordVersion"`
+		Entries              []struct {
 			OperationAt string `json:"operationAt"`
 			Status      string `json:"status"`
 			Diagnostic  struct {
@@ -77,7 +78,7 @@ func verifyBrowserResetCopy(t *testing.T, scenario, wantFile string, warnings bo
 			} `json:"reset_diagnostic"`
 		} `json:"entries"`
 	}
-	if json.Unmarshal(page, &data) != nil || data.ID != "session-loss-audit" {
+	if json.Unmarshal(page, &data) != nil || data.ID != "session-loss-audit" || data.AccountRecordVersion == "" {
 		t.Fatal("not a synthetic fixture page")
 	}
 	at := ""
@@ -95,7 +96,7 @@ func verifyBrowserResetCopy(t *testing.T, scenario, wantFile string, warnings bo
 			status = entry.Status
 		}
 	}
-	props, _ := json.Marshal(map[string]any{"token": "test-only", "jobId": data.ID, "job": map[string]any{"status": status, "lastOperationAt": at}})
+	props, _ := json.Marshal(map[string]any{"token": "test-only", "jobId": data.ID, "job": map[string]any{"id": data.ID, "accountRecordVersion": data.AccountRecordVersion, "status": status, "lastOperationAt": at}})
 	web, err := filepath.Abs("../../web")
 	if err != nil {
 		t.Fatal(err)
@@ -129,7 +130,12 @@ clearInterval(poll);button.click();},30);`
 		w.Header().Set("Content-Type", "text/javascript")
 		w.Write(built.OutputFiles[0].Contents)
 	})
-	mux.HandleFunc("GET /api/jobs/"+data.ID+"/logs", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /api/jobs/"+data.ID+"/logs", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Account-Record-Version") != data.AccountRecordVersion {
+			t.Error("missing or wrong log owner")
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
 		pages.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		w.Write(page)

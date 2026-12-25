@@ -13,11 +13,8 @@ const poolReady={version:3,editorVersion:3,target:"cpa",revision:1,cpaRevision:1
    cpa:{autoReloginEnabled:false,reloginFirst:false,excludedPlanTypes:["plus"],cooldownMinutes:20}},
  inventoryPolicies:{sub2api:{...credentialPolicy},cpa:{...credentialPolicy,targetCount:22,intervalMinutes:17,
    cleanupEnabled:false,refreshEnabled:true,sourcePreference:"accounts_first",cpaCleanupMode:"terminal"}},
- targets:{sub2api:{configured:true,running:false,hasError:false,repairCapability:"observe_only",lastCheckAt:"2026-11-13T00:00:00Z",
-   lastResult:{checked:9,ineligible:3,outsideGroups:0,autoUploadPaused:0}},
-   cpa:{configured:true,running:false,hasError:false,repairCapability:"supported",lastCheckAt:"2026-11-13T00:00:00Z",
-   lastResult:{checked:3,started:1,excludedPlan:1,busy:0,cooldown:0,ineligible:1,missing:0,failed:0}}},
- lastCheckAt:"2026-11-13T00:00:00Z",groupIds:[]};
+ targets:{sub2api:{configured:true,repairCapability:"observe_only"},cpa:{configured:true,repairCapability:"supported"}}};
+const repairSummary={checked:8,started:2,excludedPlan:1,busy:0,cooldown:0,ineligible:1,missing:0,failed:0};
 const sub2PoolReady={...poolReady,target:"sub2api"};
 function poolWith(base,target,{automation={},inventory={},...root}={}){
  return {...base,...root,automationPolicies:{...base.automationPolicies,[target]:{...base.automationPolicies[target],...automation}},
@@ -28,8 +25,8 @@ function poolAck(index,base=poolReady,root={}){
  return poolWith(base,body.target,{...root,version:3,target:body.target,enabled:body.enabled,revision:body.revision+1,
    automation:body.automationPolicy,inventory:savedPolicy,inventoryPolicyTarget:body.target,inventoryPolicy:savedPolicy});
 }
-function poolCheckAck(base){
- return {...base,pipeline:{revision:4,available:true,active:false,saveBlocked:false,cycleId:"confirmed-inspection",target:base.target,state:"settled",phase:"settled"}};
+function poolCheckAck(base,summary){
+ return {...base,pipeline:{revision:4,available:true,active:false,saveBlocked:false,cycleId:"confirmed-inspection",target:base.target,state:"settled",phase:"settled",children:[],repairSummary:summary}};
 }
 var lastPoolSaveError;
 function savePool(value,body=value.inventoryDrafts[value.target]||value.currentTargetPolicy){
@@ -48,7 +45,7 @@ function monitorControls(tree){
 function monitorPresentation(tree){
  if(!tree||typeof tree!=="object")return tree;
  if(Array.isArray(tree))return tree.map(monitorPresentation);
- if(typeof tree.type==="function"&&["MonitorPipeline","LegacyMonitorResult"].includes(tree.type.name))return monitorPresentation(tree.type(tree.props));
+ if(typeof tree.type==="function"&&tree.type.name==="MonitorPipeline")return monitorPresentation(tree.type(tree.props));
  return {...tree,props:{...tree.props,children:(tree.props?.children||[]).map(monitorPresentation)}};
 }
 function monitorRecords(tree){const tab=findMatching(tree,node=>node.props?.id==="pool-monitor-records-tab");tab.props.onClick();}
@@ -63,7 +60,7 @@ find(render(),"MonitorPage").props.policy.reload();replyPool(0,sub2PoolReady);
 	frontendPollingRun(t, vm, `
 var monitor=find(render(),"MonitorPage");monitor.props.policy.setDraft(current=>({...current,excludedPlanTypes:["free","unknown"],cooldownMinutes:"31"}));
 monitor.props.policy.setInventoryDraft("sub2api",{...credentialPolicy,targetCount:33,intervalMinutes:42});monitor.props.onTargetChange("cpa");monitor=find(render(),"MonitorPage");
-assert(monitor.props.target==="cpa"&&monitor.props.status.target==="sub2api"&&monitor.props.status.targets.sub2api.lastResult.checked===9,"browsing changed active target or actual counters");
+assert(monitor.props.target==="cpa"&&monitor.props.status.target==="sub2api"&&monitor.props.status.pipeline.revision===0,"browsing changed active target or cycle revision");
 assert(monitor.props.policy.draft.excludedPlanTypes.join()==="plus"&&monitor.props.policy.draft.cooldownMinutes==="20"&&monitor.props.policy.currentTargetPolicy.intervalMinutes===17,"CPA inherited another target's rules");
 assert(monitor.props.policy.inventoryDrafts.sub2api.targetCount===33&&!findButton(render(),"继续编辑")&&requests.length===1&&!storage.has("tosub2.upload-target-v1"),"browsing lost draft, prompted discard, wrote, or changed upload preference");
 monitor.props.onCheck();assert(requests.length===1,"unapplied target allowed check");savePool(monitor.props.policy);assert(requests[1].url==="/api/pool-monitor"&&JSON.parse(requests[1].options.body).target==="cpa","complete target policy not saved");var saved=poolAck(1,sub2PoolReady);replyPool(1,saved);
@@ -71,10 +68,10 @@ monitor.props.onCheck();assert(requests.length===1,"unapplied target allowed che
 	frontendPollingRun(t, vm, `
 monitor=find(render(),"MonitorPage");assert(monitor.props.status.target==="cpa"&&!monitor.props.policy.activeDirty&&monitor.props.policy.dirty,"save lost hidden draft or failed to apply current target");
 monitor.props.onCheck();assert(requests[2].url==="/api/pool-monitor/check"&&JSON.parse(requests[2].options.body).revision===2,"check not bound to applied revision");
-replyPool(2,poolCheckAck({...saved,targets:{...saved.targets,cpa:{...saved.targets.cpa,lastResult:{...saved.targets.cpa.lastResult,checked:8,started:2}}}}));
+replyPool(2,poolCheckAck(saved,repairSummary));
 `)
 	frontendPollingRun(t, vm, `
-monitor=find(render(),"MonitorPage");assert(monitor.props.status.targets.cpa.lastResult.started===2,"CPA completion not displayed");
+monitor=find(render(),"MonitorPage");assert(monitor.props.status.pipeline.target==="cpa"&&monitor.props.status.pipeline.repairSummary.started===2,"CPA completion not displayed");
 monitor.props.inventorySettings.props.onConfigure("cpa");assert(findButton(render(),"放弃更改并离开"),"service navigation discarded hidden target draft");findButton(render(),"放弃更改并离开").props.onClick();
 assert(find(render(),"ConfigurationPage").props.section==="cpa"&&!find(render(),"Sub2ApiSettingsDialog"),"CPA service link opened other service");
 `)
@@ -84,7 +81,9 @@ func TestFrontendMonitorTargetSwitchBackPreservesSavedRulesAndUploadTarget(t *te
 	vm := frontendAppCommandVM(t)
 	frontendPollingRun(t, vm, frontendPoolReady+`
 location.hash="#monitor";render();appState.setToken("synthetic-console-token");appState.setUploadTarget("cpa");appState.setFeatures({credentialInventory:true,cpaUpload:true,sub2apiUpload:true,sub2apiMonitor:true,bulkActions:true});
-const job={id:"synthetic-monitor",email:"monitor@example.invalid",status:"completed",canDownload:true};appState.setJobs([job]);appState.setJobSelectionIndex([job]);appState.setSelectedJobIds(new Set([job.id]));
+const job={id:"synthetic-monitor",email:"monitor@example.invalid",status:"completed",canDownload:true,authorizationMethod:"chatgpt",
+ accountVersion:"observed-monitor",createdAt:"2026-12-23T08:00:00Z",lastOperationAt:"2026-12-23T09:00:00Z"};
+appState.setJobs([job]);appState.setJobSelectionIndex([job]);appState.setSelectedJobIds(new Set([job.id]));
 find(render(),"MonitorPage").props.policy.reload();replyPool(0,sub2PoolReady);
 `)
 	frontendPollingRun(t, vm, `
@@ -101,16 +100,19 @@ func TestFrontendMonitorCPAPresentationDoesNotInventUploadResults(t *testing.T) 
 	vm := frontendAutoRepairComponentVM(t, "shell")
 	frontendPollingRun(t, vm, frontendPoolReady+`
 var changed="";const cpaResult={checked:19,started:2,excludedPlan:3,cooldown:4,busy:5,ineligible:6,missing:7,failed:8};
-var props={target:"cpa",status:{...poolReady,targets:{...poolReady.targets,cpa:{...poolReady.targets.cpa,lastResult:cpaResult}}},policy:{loaded:true,activeDirty:false,draft:{target:"cpa",enabled:true,autoReloginEnabled:false,reloginFirst:false,excludedPlanTypes:["plus"],cooldownMinutes:"20"},setDraft(){}},inventorySettings:{type:"synthetic-policy",props:{}},onTargetChange(value){changed=value;},onCheck(){},onRefresh(){},available:true};
+var props={target:"cpa",status:poolCheckAck(poolReady,cpaResult),policy:{loaded:true,activeDirty:false,draft:{target:"cpa",enabled:true,autoReloginEnabled:false,reloginFirst:false,excludedPlanTypes:["plus"],cooldownMinutes:"20"},setDraft(){}},inventorySettings:{type:"synthetic-policy",props:{}},onTargetChange(value){changed=value;},onCheck(){},onRefresh(){},available:true};
 function renderCPA(){hookCursor=0;return RepairUI.MonitorPage(props);}
 var tree=renderCPA();const picker=findMatching(tree,node=>node.props?.role==="radiogroup"&&node.props["aria-label"]==="目标服务");
 const choice=value=>findMatching(picker,node=>node.type==="input"&&node.props.type==="radio"&&node.props.name==="pool-monitor-target"&&node.props.value===value);
 assert(choice("cpa")?.props.checked&&!choice("cpa").props.disabled&&!choice("sub2api").props.checked&&!findMatching(tree,node=>node.props?.["aria-label"]==="监控模式"),"single target selector missing");
 choice("sub2api").props.onChange();assert(changed==="sub2api","target selector failed");
-monitorRecords(tree);tree=monitorPresentation(renderCPA());assert(content(tree).includes("已排队重登")&&!content(tree).includes("已上传 2")&&!content(tree).includes("已更新账号"),"queued or unsupported counts became uploaded results");
-for(const number of [19,2,3,4,5,6,7,8])assert(findMatching(tree,node=>node.type==="strong"&&content(node)===String(number)),"actual CPA counter missing: "+number);
-props={...props,status:{...props.status,targets:{...props.status.targets,cpa:{...props.status.targets.cpa,lastCheckAt:"",lastResult:null}}}};tree=monitorPresentation(renderCPA());
-assert(!findMatching(tree,node=>node.props?.["aria-label"]==="历史账号巡检统计"),"missing historical evidence invented zero counters");
+tree=monitorPresentation(renderCPA());
+assert(content(tree).includes("已排队重登")&&!content(tree).includes("已上传 2")&&!content(tree).includes("已更新账号"),"queued counts became uploaded results");
+for(const number of Object.values(cpaResult))assert(findMatching(tree,node=>node.type==="dd"&&content(node)===String(number)),"actual CPA counter missing: "+number);
+props={...props,status:{...poolReady,targets:{...poolReady.targets,cpa:{configured:true,lastResult:cpaResult}}}};
+tree=monitorPresentation(renderCPA());assert(!findMatching(tree,node=>node.props?.className==="monitor-repair-metrics"),"historical counts entered the current cycle");
+monitorRecords(tree);tree=monitorPresentation(renderCPA());
+assert(!content(tree).includes("历史账号巡检")&&!content(tree).includes("已排队重登"),"inactive monitor summary appeared beside current history");
 `)
 }
 

@@ -76,17 +76,17 @@ func TestConfigurationErrorDoesNotEchoSecretArgument(t *testing.T) {
 		}
 	}
 }
-func TestEnvironmentProxyPoolAndLegacyPolling(t *testing.T) {
+func TestEnvironmentProxyPoolAndCurrentPolling(t *testing.T) {
 	t.Setenv("CHATGPT_PROXY_URLS", "http://one.example:8080, socks5h://two.example:1080\nhttp://one.example:8080\r\n https://three.example:443")
 	t.Setenv("CHATGPT_PROXY_MAX_ATTEMPTS", "4")
 	t.Setenv("CHATGPT_SAME_PROXY_CONNECTION_RETRIES", "0")
 	t.Setenv("CHATGPT_SAME_PROXY_CONNECTION_RETRY_DELAY_MS", "")
 	t.Setenv("CHATGPT_SAME_PROXY_RISK_RETRY_DELAY_MS", "50")
 	t.Setenv("TOSUB2_REQUEST_TIMEOUT_MS", "750")
-	t.Setenv("SMS_POLL_INTERVAL_MS", "")
-	t.Setenv("SMS_POLL_TIMEOUT_MS", "")
-	t.Setenv("LUBAN_SMS_POLL_INTERVAL_MS", "200")
-	t.Setenv("LUBAN_SMS_POLL_TIMEOUT_MS", "900")
+	t.Setenv("SMS_POLL_INTERVAL_MS", "200")
+	t.Setenv("SMS_POLL_TIMEOUT_MS", "900")
+	t.Setenv("LUBAN_SMS_POLL_INTERVAL_MS", "1")
+	t.Setenv("LUBAN_SMS_POLL_TIMEOUT_MS", "2")
 	cfg, err := Parse(nil)
 	if err != nil {
 		t.Fatal(err)

@@ -31,7 +31,7 @@ func TestFrontendSettingsQueryReadFailureOnlyFencesPolicyWrites(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			vm := frontendInsightsVM(t, "hooks/accountInsights.js")
 			frontendPollingRun(t, vm, `options={...options,selectedIds:["one"]};var hook=renderHook(options);`)
-			frontendPollingRun(t, vm, `ok(requests[0],config);ok(requests[1],{snapshots:{}});ok(requests[2],availableRefreshStatus(1));`)
+			frontendPollingRun(t, vm, `ok(requests[0],config);ok(requests[1],{snapshots:{one:usageObservation("one")}});ok(requests[2],selectedRefreshStatus("one"));`)
 			frontendPollingRun(t, vm, `
 hook=renderHook(options);hook.setDraft({...config,intervalMinutes:"30"});hook=renderHook(options);
 fire(30000);`)
@@ -68,7 +68,7 @@ func TestFrontendSettingsQueryControlsSeparateReadFailureFromUncertainWrite(t *t
 	vm := frontendInsightsVM(t, "components/account-insights.jsx")
 	frontendPollingRun(t, vm, `
 var insights={settings:config,settingsLoaded:true,canAct:()=>true};
-function toggle(){const tree=renderComponent("AccountInsightsDialog",{job:{id:"one",authorizationMethod:"chatgpt"},token:"synthetic",insights,onClose(){}});return findMatching(tree,n=>n.type==="input"&&n.props.type==="checkbox");}
+function toggle(){const tree=renderComponent("AccountInsightsDialog",{subject:{id:"one",authorizationMethod:"chatgpt"},token:"synthetic",insights,onClose(){}});return findMatching(tree,n=>n.type==="input"&&n.props.type==="checkbox");}
 for(const patch of [{settingsReadFailed:true},{uncertain:true},{persistenceWarning:"待核实"}]){
   insights={settings:config,settingsLoaded:true,canAct:()=>true,...patch};
   assert(toggle().props.disabled,"row toggle permitted an unverified configuration");
@@ -198,7 +198,7 @@ assert(requests.length===2&&fresh.settings.revision===2&&fresh.draft.revision===
 func TestFrontendSettingsQueryWarningInvalidatesRetainedActions(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/accountInsights.js")
 	frontendPollingRun(t, vm, `options={...options,selectedIds:["one"]};renderHook(options);`)
-	frontendPollingRun(t, vm, `ok(requests[0],config);ok(requests[1],{snapshots:{}});ok(requests[2],availableRefreshStatus(1));`)
+	frontendPollingRun(t, vm, `ok(requests[0],config);ok(requests[1],{snapshots:{one:usageObservation("one")}});ok(requests[2],selectedRefreshStatus("one"));`)
 	frontendPollingRun(t, vm, `
 const before=renderHook(options);
 assert(!before.selectedRefreshControl.disabled,"no eligible manual query before warning");

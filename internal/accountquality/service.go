@@ -64,7 +64,7 @@ type Service struct {
 }
 
 func New(root string, p Provider) (*Service, error) {
-	if root == "" || (p.ListAccounts == nil && p.Accounts == nil) || p.Acquire == nil {
+	if root == "" || p.ListAccounts == nil || p.Acquire == nil {
 		return nil, errors.New("模型质量检测服务配置不完整")
 	}
 	disk, err := store.New(filepath.Join(root, directoryName))
@@ -73,8 +73,8 @@ func New(root string, p Provider) (*Service, error) {
 	}
 	s := &Service{provider: p, disk: disk, persist: disk.WriteJSON, settings: DefaultSettings(), rows: map[string]storedRow{}, loaded: map[string]bool{}, flights: map[string]*flight{}, writeGate: make(chan struct{}, 1), runGate: make(chan struct{}, 1), wake: make(chan struct{}, 1), now: time.Now, version: 1}
 	s.reloadPolicyLocked()
-	if accounts, retained, listErr := s.accountView(); listErr == nil {
-		s.loadRows(accounts, retained)
+	if _, retained, listErr := s.accountView(); listErr == nil {
+		s.loadRows(retained)
 	}
 	return s, nil
 }
@@ -105,7 +105,7 @@ func (s *Service) reloadPolicyLocked() {
 		}
 		return
 	}
-	if err != nil || validateSettings(c) != nil {
+	if err != nil {
 		s.settingsErr = ErrSettingsUnavailable
 		s.cancelAllLocked("检测设置不可读取，检测已停止")
 		return
@@ -314,7 +314,6 @@ func (s *Service) newFlightLocked(a Account, c Settings, source string) *flight 
 	f := &flight{id: a.ID, key: a.Key, accountVersion: a.AccountVersion, accountRevision: a.Revision, checkID: fmt.Sprintf("quality-%d-%d", s.now().UnixNano(), s.sequence), source: source, executor: source, settings: c, ctx: ctx, cancel: cancel, done: make(chan struct{})}
 	s.flights[a.Key] = f
 	row := s.rows[a.ID]
-	backfillResultRevision(&row)
 	row.SchemaVersion = 1
 	row.AccountRevision = a.Revision
 	row.Snapshot.ID = a.ID
@@ -360,7 +359,7 @@ func (s *Service) RefreshSelection(ctx context.Context, ids []string, all bool, 
 	if err != nil {
 		return out, err
 	}
-	s.loadRows(accounts, retained)
+	s.loadRows(retained)
 	if all {
 		ids = nil
 		for id := range accounts {
@@ -590,7 +589,7 @@ func (s *Service) Snapshots(ids []string) (map[string]Snapshot, uint64) {
 func (s *Service) SnapshotsChecked(ids []string) (map[string]Snapshot, uint64, error) {
 	accounts, retained, listErr := s.selectionView(ids, false)
 	if listErr == nil {
-		s.loadRows(accounts, retained)
+		s.loadRows(retained)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -604,7 +603,6 @@ func (s *Service) SnapshotsChecked(ids []string) (map[string]Snapshot, uint64, e
 			continue
 		}
 		row := s.rows[id]
-		backfillResultRevision(&row)
 		snap := cloneSnapshot(row.Snapshot)
 		snap.ID = id
 		snap.Revision = s.version
@@ -618,7 +616,7 @@ func (s *Service) SnapshotsChecked(ids []string) (map[string]Snapshot, uint64, e
 		snap.ResultAuthorizationRevision = row.ResultRevision
 		snap.AuthorizationAvailable = active && a.CanCheck
 		snap.HTTPObservation = nil
-		if active && a.CanCheck && row.HTTPObservationRevision == a.Revision {
+		if active && a.CanCheck && row.HTTPObservationRevision != "" && row.HTTPObservationRevision == a.Revision {
 			snap.HTTPObservation = cloneHTTPObservation(row.HTTPObservation)
 		}
 		if snap.LastAttempt.Status == "" {
@@ -640,8 +638,6 @@ func (s *Service) SnapshotsChecked(ids []string) (map[string]Snapshot, uint64, e
 				snap.StaleReason = "account_unavailable"
 			case row.ResultRevision == "" || row.ResultRevision != a.Revision:
 				snap.StaleReason = "authorization_changed"
-			case snap.LastResult.RuleVersion != modelprobe.RuleVersion:
-				snap.StaleReason = "rule_changed"
 			case row.OptionsHash != policyOptionsHash:
 				snap.StaleReason = "options_changed"
 			}

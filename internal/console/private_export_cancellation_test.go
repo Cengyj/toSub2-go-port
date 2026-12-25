@@ -23,8 +23,8 @@ func TestPrivateDownloadCancellationInterruptsVaultWithoutLockingManager(t *test
 	s, manager := newMonitorTestServer(t)
 	manager.SetCredentialStore(credentials.NewMemoryStore())
 	job := savedManualUploadFixture(t, s, manager, "cancel-private-download")
-	path := "/api/jobs/" + job.ID + "/download"
-	before := frontendRequest(s, http.MethodGet, path, nil, "test")
+	selection := confirmedPrivateSelection(s, job.ID)
+	before := frontendRequest(s, http.MethodPost, localReadPath, selection, s.token)
 	if before.Code != http.StatusOK || before.Header().Get("Content-Disposition") == "" || !strings.Contains(before.Body.String(), "synthetic-access") {
 		t.Fatal("synthetic committed authorization was not initially downloadable", before.Code)
 	}
@@ -47,7 +47,11 @@ func TestPrivateDownloadCancellationInterruptsVaultWithoutLockingManager(t *test
 	}
 	manager.SetCredentialStore(vault)
 	ctx, cancel := context.WithCancel(t.Context())
-	request := httptest.NewRequest(http.MethodGet, path, nil).WithContext(ctx)
+	data, err := json.Marshal(selection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, localReadPath, bytes.NewReader(data)).WithContext(ctx)
 	request.Host = "127.0.0.1"
 	request.Header.Set("X-Console-Token", "test")
 	response := httptest.NewRecorder()

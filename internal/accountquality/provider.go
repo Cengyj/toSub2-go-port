@@ -14,15 +14,9 @@ func (s *Service) accounts() (map[string]Account, error) {
 }
 
 func (s *Service) readAccounts() (map[string]Account, error) {
-	var list []Account
-	if s.provider.ListAccounts != nil {
-		var err error
-		list, err = s.provider.ListAccounts()
-		if err != nil {
-			return nil, ErrAccountsUnavailable
-		}
-	} else {
-		list = s.provider.Accounts()
+	list, err := s.provider.ListAccounts()
+	if err != nil {
+		return nil, ErrAccountsUnavailable
 	}
 	return accountMap(list), nil
 }
@@ -32,15 +26,12 @@ func (s *Service) retained(active map[string]Account) (map[string]bool, error) {
 	for id := range active {
 		out[id] = true
 	}
-	var ids []string
-	if s.provider.ListRetainedIDs != nil {
-		var err error
-		ids, err = s.provider.ListRetainedIDs()
-		if err != nil {
-			return nil, ErrAccountsUnavailable
-		}
-	} else if s.provider.RetainedIDs != nil {
-		ids = s.provider.RetainedIDs()
+	if s.provider.ListRetainedIDs == nil {
+		return out, nil
+	}
+	ids, err := s.provider.ListRetainedIDs()
+	if err != nil {
+		return nil, ErrAccountsUnavailable
 	}
 	for _, id := range ids {
 		if id != "" {
@@ -145,7 +136,7 @@ func (s *Service) setAccountsError(err error) {
 // are read, and an admitted writer marks its row loaded before publication.
 // Startup directory errors therefore preserve files and recover lazily after
 // a later complete directory read, without replaying interrupted requests.
-func (s *Service) loadRows(accounts map[string]Account, retained map[string]bool) {
+func (s *Service) loadRows(retained map[string]bool) {
 	s.loadMu.Lock()
 	defer s.loadMu.Unlock()
 	for id, keep := range retained {
@@ -167,11 +158,6 @@ func (s *Service) loadRows(accounts map[string]Account, retained map[string]bool
 			} else if err != nil || row.SchemaVersion != 1 || row.Snapshot.ID != id {
 				row = storedRow{SchemaVersion: 1, Snapshot: Snapshot{ID: id, Stale: true, LastAttempt: Attempt{Status: "failed", ErrorCode: "cache_unavailable", Message: "历史检测结果无法读取，原文件保留"}}}
 			} else {
-				backfillResultRevision(&row)
-				backfillHTTPObservation(&row, accounts[id], accounts[id].ID != "", s.now().UTC())
-				row.Snapshot.ProbeHistory = normalizeProbeHistory(row.Snapshot.ProbeHistory)
-				backfillProbeHistory(&row.Snapshot, s.now().UTC())
-				row.Snapshot.HTTPObservation = nil
 				row.Snapshot.Persisted = true
 				if row.Snapshot.LastAttempt.Status == "queued" || row.Snapshot.LastAttempt.Status == "running" {
 					row.Snapshot.LastAttempt.Status = "cancelled"
@@ -180,6 +166,7 @@ func (s *Service) loadRows(accounts map[string]Account, retained map[string]bool
 					row.Snapshot.Persisted = false
 				}
 			}
+			row.normalizeObservations()
 		}
 		s.mu.Lock()
 		if !s.loaded[id] {

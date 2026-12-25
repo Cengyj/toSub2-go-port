@@ -102,9 +102,7 @@ func (s *Server) archivePoolHistory(ctx context.Context, scope string) (poolHist
 			continue
 		}
 		if !s.replenish.ArchiveSettled(ctx, head) {
-			if !s.reviewedLegacyRun(ctx, archive, head) {
-				result.Retained++
-			}
+			result.Retained++
 			continue
 		}
 		key := poolArchiveKey("run", head.Target, head.OperationID, head.At)

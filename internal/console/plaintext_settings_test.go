@@ -70,7 +70,7 @@ func TestIntegrationSettingsPlaintextFilesKeepRevisionAndPrivateReads(t *testing
 	root := t.TempDir()
 	vault := plaintextConsoleVault(t, root)
 	s := &Server{token: "test", monitorVault: vault, integrationSettings: settings.New(root, vault)}
-	config := map[string]any{"method": "GET", "headersText": `{"Authorization":"synthetic-local-mail-key"}`, "unknown": map[string]any{"enabled": false, "zero": 0, "empty": []string{}}}
+	config := map[string]any{"method": "GET", "headersText": `{"Authorization":"synthetic-local-mail-key"}`, "url": "", "body": ""}
 	request := map[string]any{"revision": 0, "config": config}
 	path := "/api/integration-settings/mail"
 	saved := frontendRequest(s, http.MethodPut, path, request, "test")
@@ -93,7 +93,7 @@ func TestIntegrationSettingsPlaintextFilesKeepRevisionAndPrivateReads(t *testing
 	a, _ := json.Marshal(actual)
 	b, _ := json.Marshal(expected)
 	if string(a) != string(b) {
-		t.Fatal("plaintext restore changed false, zero, empty or unknown settings")
+		t.Fatal("plaintext restore changed the mail request")
 	}
 	stale := frontendRequest(restored, http.MethodPut, path, request, "test")
 	if stale.Code != http.StatusConflict || strings.Contains(stale.Body.String(), "synthetic-local-mail-key") {

@@ -83,7 +83,7 @@ func candidateClaimFailure(err error, item inventory.Item) (string, bool) {
 		return "candidate_unavailable", true
 	case errors.As(err, &selection):
 		return string(selection), true
-	case errors.Is(err, inventory.ErrMaterialMissing), errors.Is(err, inventory.ErrDecrypt):
+	case errors.Is(err, inventory.ErrMaterialMissing), errors.Is(err, inventory.ErrMaterialUnreadable):
 		return code(err), true
 	case item.State == "quarantined" || item.State == "needs_update":
 		return strings.ToLower(item.Code), true

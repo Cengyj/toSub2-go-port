@@ -10,13 +10,13 @@ import (
 
 func TestAccountWaitTerminalStatus(t *testing.T) {
 	p := AccountPreparation{Settled: true, ExecutionDone: true, PersistenceConfirmed: true}
-	for _, status := range []string{"", "completed", "succeeded", "failed", "canceled", "skipped", "interrupted", "superseded", "not_admitted"} {
+	for _, status := range []string{"succeeded", "failed", "canceled", "skipped", "interrupted", "superseded", "not_admitted"} {
 		p.Status = status
 		if !p.terminalReceipt() {
-			t.Errorf("rejected terminal or compatible status %q", status)
+			t.Errorf("rejected terminal status %q", status)
 		}
 	}
-	for _, status := range []string{"preparing", "admission_unknown", "queued", "running", "waiting_input", "finalizing", "attention", "unknown"} {
+	for _, status := range []string{"", "completed", "preparing", "admission_unknown", "queued", "running", "waiting_input", "finalizing", "attention", "unknown"} {
 		p.Status = status
 		if p.terminalReceipt() {
 			t.Errorf("accepted contradictory status %q", status)

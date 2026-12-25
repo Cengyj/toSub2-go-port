@@ -96,7 +96,10 @@ func (m *Manager) inspectLogArchive(j *Job) (logArchiveSnapshot, error) {
 	path := filepath.Join(dir, logOwnerName)
 	_, err = os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) && j.logArchiveOrigin == nil {
-		return s, nil
+		if err := checkEmptyLogArchive(context.Background(), dir); err != nil {
+			return s, err
+		}
+		return s, s.verifyDirectory(dir)
 	}
 	if err = checkDirectoryWitness(path, j.archiveOwner(), false); err != nil {
 		return s, err
@@ -136,60 +139,39 @@ func (m *Manager) retainLogArchive(ctx context.Context, j *Job, dir *accountDire
 		return err
 	}
 	dir.verifyArchive = func() error { return s.verify(m, j) }
-	if s.info != nil && !s.bound {
-		return m.checkLegacyLogArchive(ctx, j, filepath.Join(m.store.Root, j.ID, "operation-logs"), false)
-	}
-	return nil
+	return ctx.Err()
 }
 
-// A pre-existing unmarked archive cannot be claimed by first appending
-// today's summary and then using that summary as its only evidence.
-func (m *Manager) checkLegacyLogArchive(ctx context.Context, j *Job, dir string, claiming bool) error {
-	var retained map[string]archivedLogRecord
-	var matched, other bool
-	err := walkDirectoryNames(ctx, dir, func(name string) error {
-		if !logRecordName.MatchString(name) {
-			if claiming {
-				return ErrTrashConflict
-			}
-			return nil
-		}
-		if _, err := readLogRecord(ctx, dir, name); err != nil {
+// A crash between Mkdir and the exclusive owner write can leave an empty
+// directory. Every record must follow that write, even when a copy of the
+// same event is still in the account summary.
+func checkEmptyLogArchive(ctx context.Context, dir string) error {
+	return walkDirectoryNames(ctx, dir, func(string) error { return ErrTrashConflict })
+}
+
+// Check again at first publication. The caller may have released its lock
+// since inspection, or the directory may have appeared during a trash hook.
+func (s logArchiveSnapshot) createOwner(ctx context.Context, dir string, j *Job, created *[]createdPurgeMarker) error {
+	if s.info == nil {
+		info, err := os.Lstat(dir)
+		if err != nil {
 			return TrashCleanupFailure(ErrTrashInspection, err)
 		}
-		if claiming {
-			if retained == nil {
-				retained = logRecords(j)
-			}
-			if _, ok := retained[name]; ok {
-				matched = true
-			} else {
-				other = true
-			}
-		}
-		return nil
-	})
-	if err != nil || !other {
-		return err
-	}
-	owner, err := m.inspectAccountDirectory(j.ID, j.Email, false)
-	if err != nil {
-		return err
-	}
-	if owner.identified {
-		return nil
-	}
-	if !matched {
-		return ErrTrashConflict
-	}
-	for name := range retained {
-		if _, err := readLogRecord(ctx, dir, name); errors.Is(err, os.ErrNotExist) {
+		if !info.IsDir() {
 			return ErrTrashConflict
-		} else if err != nil {
-			return TrashCleanupFailure(ErrTrashInspection, err)
 		}
+		s.info = info
 	}
-	return nil
+	if err := checkEmptyLogArchive(ctx, dir); err != nil {
+		return err
+	}
+	if err := s.verifyDirectory(dir); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return createDirectoryWitness(filepath.Join(dir, logOwnerName), j.archiveOwner(), created)
 }
 
 func (m *Manager) bindLogArchive(ctx context.Context, j *Job, dir string, created bool) error {
@@ -226,18 +208,7 @@ func (m *Manager) bindLogArchive(ctx context.Context, j *Job, dir string, create
 	if !created && (j.logArchiveOrigin != nil || archive.bound) {
 		return ErrTrashConflict
 	}
-	if err := m.checkLegacyLogArchive(ctx, j, dir, true); err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if moving {
-		if err := archive.verifyDirectory(dir); err != nil {
-			return err
-		}
-	}
-	if err := createDirectoryWitness(path, j.archiveOwner(), nil); err != nil {
+	if err := archive.createOwner(ctx, dir, j, nil); err != nil {
 		return err
 	}
 	j.rememberArchiveOwner()
@@ -254,9 +225,9 @@ func (s logArchiveSnapshot) same(other logArchiveSnapshot) bool {
 		s.info != nil && other.info != nil && os.SameFile(s.info, other.info))
 }
 
-// Legacy archives may have no witness at all. Bind the already verified
-// child directory to the same commit as purging. A parent marker alone
-// cannot protect against substitution of the child across a restart.
+// Confirm the verified child directory before committing a purge. A new
+// witness is only valid for an empty directory left by an interrupted create.
+// The parent marker alone cannot identify the archive across a restart.
 func (m *Manager) sealRetainedArchive(ctx context.Context, j *Job, dir *accountDirectory, created *[]createdPurgeMarker) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -276,12 +247,12 @@ func (m *Manager) sealRetainedArchive(ctx context.Context, j *Job, dir *accountD
 		return err
 	}
 	if archive.info != nil {
-		path := filepath.Join(m.store.Root, j.ID, "operation-logs", logOwnerName)
+		archiveDir := filepath.Join(m.store.Root, j.ID, "operation-logs")
 		if archive.bound {
-			if err := checkDirectoryWitness(path, j.archiveOwner(), true); err != nil {
+			if err := checkDirectoryWitness(filepath.Join(archiveDir, logOwnerName), j.archiveOwner(), true); err != nil {
 				return err
 			}
-		} else if err := createDirectoryWitness(path, j.archiveOwner(), created); err != nil {
+		} else if err := archive.createOwner(ctx, archiveDir, j, created); err != nil {
 			return err
 		}
 		archive.bound = true

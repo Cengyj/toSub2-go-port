@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
-
-	"tosub2-go-port/internal/store"
 )
 
 // This tests the job layer at durable protocol boundaries. It does not claim
@@ -57,11 +55,7 @@ func TestTOTPResumeAuditRetryCannotContinueUnverifiedReset(t *testing.T) {
 				if tc.pendingKey {
 					journal["secret"] = newSeed
 				}
-				private, err := store.New(filepath.Dir(journalPath))
-				if err != nil {
-					return err
-				}
-				if err := private.WriteJSON(ctx, filepath.Base(journalPath), journal); err != nil {
+				if err := writeResetJournalFixture(ctx, journalPath, active.Email, journal); err != nil {
 					return err
 				}
 				failure := errors.New("synthetic interruption after durable protocol boundary")

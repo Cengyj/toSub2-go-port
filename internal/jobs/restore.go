@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -25,102 +24,145 @@ import (
 // encoding/json can silently replace an earlier jobs list or nested receipt.
 type recoveryDocument map[string]json.RawMessage
 
+var (
+	documentFields      = recoveryNames("version", "jobs", "trash", "updated_at")
+	automationFields    = recoveryNames("cycleId", "childId", "purpose", "policyRevision", "target", "configRevision")
+	intentReceiptFields = recoveryNames("resetIntentId", "operationId", "completed")
+)
+
 func (d *recoveryDocument) UnmarshalJSON(data []byte) error {
 	if authmaterial.ValidateUniqueJSONFields(data) != nil {
 		return errors.New("invalid or ambiguous job metadata")
 	}
-	if err := json.Unmarshal(data, (*map[string]json.RawMessage)(d)); err != nil {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
 		return err
 	}
-	if *d == nil {
-		return errors.New("invalid null job metadata")
+	if fields == nil {
+		return errors.New("missing job metadata document")
 	}
-	for _, key := range []string{"version", "jobs", "trash"} {
-		value, err := recoveryValue(*d, key)
-		if err != nil {
-			return err
-		}
-		if value != nil {
-			(*d)[key] = value
-		}
+	if !documentFields.valid(fields, "id", "email") {
+		return errors.New("invalid job metadata fields")
 	}
+	if string(fields["version"]) != "2" || !bytes.HasPrefix(fields["jobs"], []byte("[")) || !bytes.HasPrefix(fields["trash"], []byte("[")) {
+		return errors.New("unsupported or incomplete job metadata, expected v2 jobs and trash")
+	}
+	*d = fields
 	return nil
 }
 
-// Struct decoding accepts case-insensitive keys, while map decoding treats
-// them as distinct. Accept a single spelling in both representations, but
-// never let a second version or collection silently replace the first.
-func recoveryValue(fields map[string]json.RawMessage, key string) (json.RawMessage, error) {
-	var value json.RawMessage
-	for name, raw := range fields {
-		if strings.EqualFold(name, key) {
-			if value != nil {
-				return nil, errors.New("ambiguous job metadata field")
+// Only exact storage keys are read. Unknown extensions may coexist with
+// them, but cannot disguise a known field by changing case or underscores.
+type recoveryKeys map[string]string
+
+func recoveryNames(names ...string) recoveryKeys {
+	keys := make(recoveryKeys, len(names))
+	for _, name := range names {
+		keys[name] = strings.ReplaceAll(name, "_", "")
+	}
+	return keys
+}
+
+func (keys recoveryKeys) valid(fields map[string]json.RawMessage, forbidden ...string) bool {
+	for name := range fields {
+		if _, known := keys[name]; known {
+			continue
+		}
+		// Lowercasing also catches dotted capital I. EqualFold catches
+		// additional aliases accepted by encoding/json, such as long s.
+		compact := strings.ToLower(strings.ReplaceAll(name, "_", ""))
+		for _, reserved := range forbidden {
+			if strings.EqualFold(compact, reserved) {
+				return false
 			}
-			value = raw
+		}
+		for _, reserved := range keys {
+			if strings.EqualFold(compact, reserved) {
+				return false
+			}
 		}
 	}
-	return value, nil
+	return true
 }
 
-// decodeLegacyJob normalizes only public fields. Secret-bearing legacy fields
-// never enter the ordinary metadata model, including through unknown keys.
-func decodeLegacyJob(b []byte, fallbackID string) (*Job, bool) {
-	// The aggregate has already been checked by recoveryDocument. A legacy
-	// per-directory record is independent and can establish ownership during
-	// discovery or cleanup, so it needs the same duplicate-name check.
-	if fallbackID != "" && authmaterial.ValidateUniqueJSONFields(b) != nil {
-		return nil, false
+// Check nested ownership fields before encoding/json can match a differently
+// cased key or turn an explicit null into a valid zero value.
+func (keys recoveryKeys) decodeObject(b json.RawMessage, dst any, required ...string) bool {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(b, &fields) != nil || fields == nil || !keys.valid(fields) {
+		return false
 	}
-	return decodeJobRecord(b, fallbackID, false)
+	for name := range keys {
+		if string(fields[name]) == "null" || fields[name] == nil && slices.Contains(required, name) {
+			return false
+		}
+	}
+	return json.Unmarshal(b, dst) == nil
 }
 
-func metadataKey(key string) string {
-	return strings.ToLower(strings.ReplaceAll(key, "_", ""))
+// jobMetadataWithLogProjection writes snake_case for public Job tags,
+// with three storage-specific names.
+func jobStorageKey(tag string) string {
+	switch tag {
+	case "attempts":
+		return "attempt"
+	case "error":
+		return "last_error"
+	case "lastError":
+		return "credential_warning"
+	}
+	var key strings.Builder
+	for _, c := range tag {
+		if 'A' <= c && c <= 'Z' {
+			key.WriteByte('_')
+			c += 'a' - 'A'
+		}
+		key.WriteRune(c)
+	}
+	return key.String()
 }
 
 // Only the Job schema is shared, never any values from a recovery batch.
 type recoveryField struct {
-	index    int
-	tag, key string
+	index int
+	key   string
 }
 
-var recoveryFields = func() []recoveryField {
+var recoveryFields, jobFields = func() ([]recoveryField, recoveryKeys) {
 	t := reflect.TypeFor[Job]()
 	fields := make([]recoveryField, 0, t.NumField())
+	names := []string{"totp_intent_receipts", "totp_reset_operation_id", "oauth_result_id",
+		"replenish_export_binding", "subscription_plan_binding", "log_archive_origin", "display_update"}
 	for i := range t.NumField() {
 		tag, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
 		if tag != "" && tag != "-" {
-			fields = append(fields, recoveryField{i, tag, metadataKey(tag)})
+			key := jobStorageKey(tag)
+			fields = append(fields, recoveryField{i, key})
+			names = append(names, key)
 		}
 	}
-	return fields
+	return fields, recoveryNames(names...)
 }()
 
-func decodeJobRecord(b []byte, fallbackID string, aggregateV2 bool) (*Job, bool) {
+func decodeJobRecord(b []byte) (*Job, bool) {
 	var raw map[string]json.RawMessage
-	if json.Unmarshal(b, &raw) != nil || len(raw) == 0 {
+	if json.Unmarshal(b, &raw) != nil || !jobFields.valid(raw, "attempts", "error") {
 		return nil, false
-	}
-	normalized := make(map[string]json.RawMessage, len(raw))
-	for k, v := range raw {
-		key := metadataKey(k)
-		if prev, ok := normalized[key]; ok && (aggregateV2 || fallbackID != "" && (key == "id" || key == "email")) && !bytes.Equal(prev, v) {
-			return nil, false
-		}
-		normalized[key] = v
-	}
-	aliases := map[string]string{"attempt": "attempts", "lasterror": "error", "completedat": "finishedat", "lastoperationtype": "operation", "smsnumber": "currentphone", "lubanserviceid": "smsservicelabel", "autorepairpendingbackend": "autorepairbackend"}
-	for old, newKey := range aliases {
-		if _, ok := normalized[newKey]; !ok {
-			normalized[newKey] = normalized[old]
-		}
 	}
 	var j Job
 	value := reflect.ValueOf(&j).Elem()
 	for _, field := range recoveryFields {
-		b := normalized[field.key]
-		if field.tag == "accountRequestObservations" {
+		b := raw[field.key]
+		if len(b) == 0 {
+			continue
+		}
+		switch field.key {
+		case "automation":
+			// Policy revision zero is valid, but the writer always includes it.
+			if !automationFields.decodeObject(b, &j.Automation, "policyRevision") || !j.Automation.valid() {
+				return nil, false
+			}
+		case "account_request_observations":
 			// Optional display metadata cannot make an otherwise valid job vanish.
 			var entries []json.RawMessage
 			if json.Unmarshal(b, &entries) == nil {
@@ -132,19 +174,14 @@ func decodeJobRecord(b []byte, fallbackID string, aggregateV2 bool) (*Job, bool)
 				}
 			}
 			j.AccountRequestObservations = sanitizeAccountRequestObservations(j.AccountRequestObservations)
-			continue
-		}
-		if len(b) > 0 {
-			if field.tag == "manualExpiresAt" || field.tag == "subscriptionExpiresAt" {
-				// These optional fields were previously unknown extensions. An
-				// old non-string value must not discard an otherwise valid job.
-				var text string
-				if json.Unmarshal(b, &text) == nil {
-					text, _ = NormalizeExpiry(text)
-					value.Field(field.index).SetString(text)
-				}
-				continue
+		case "manual_expires_at", "subscription_expires_at":
+			// An unusable optional display value does not invalidate the job.
+			var text string
+			if json.Unmarshal(b, &text) == nil {
+				text, _ = NormalizeExpiry(text)
+				value.Field(field.index).SetString(text)
 			}
+		default:
 			if err := json.Unmarshal(b, value.Field(field.index).Addr().Interface()); err != nil {
 				return nil, false
 			}
@@ -158,73 +195,51 @@ func decodeJobRecord(b []byte, fallbackID string, aggregateV2 bool) (*Job, bool)
 	if j.UploadTarget != UploadTargetSub2API && j.UploadTarget != UploadTargetCPA {
 		j.UploadTarget = ""
 	}
-	if j.Automation != (AutomationRef{}) && !j.Automation.valid() {
+	if b := raw["totp_intent_receipts"]; b != nil && string(b) != "null" {
+		var receipts map[string]json.RawMessage
+		if json.Unmarshal(b, &receipts) != nil {
+			return nil, false
+		}
+		j.TOTPIntentReceipts = make(map[string]TOTPIntentReceipt, len(receipts))
+		for id, data := range receipts {
+			var receipt TOTPIntentReceipt
+			if !intentReceiptFields.decodeObject(data, &receipt) || receipt.ResetIntentID == "" {
+				return nil, false
+			}
+			j.TOTPIntentReceipts[id] = receipt
+		}
+	}
+	if b := raw["totp_reset_operation_id"]; b != nil && json.Unmarshal(b, &j.TOTPResetOperationID) != nil {
 		return nil, false
 	}
-	_ = json.Unmarshal(normalized["totpintentreceipts"], &j.TOTPIntentReceipts)
-	_ = json.Unmarshal(normalized["totpresetoperationid"], &j.TOTPResetOperationID)
-	_ = json.Unmarshal(normalized["oauthresultid"], &j.OAuthResultID)
+	if b := raw["oauth_result_id"]; b != nil && json.Unmarshal(b, &j.OAuthResultID) != nil {
+		return nil, false
+	}
 	if j.Automation.Purpose == AutomaticPurposeReplenishAccount && j.AutomationResultSaved {
 		var binding string
-		if json.Unmarshal(normalized["replenishexportbinding"], &binding) == nil && subscriptionDigestValid(binding) {
+		if json.Unmarshal(raw["replenish_export_binding"], &binding) == nil && subscriptionDigestValid(binding) {
 			j.replenishExportBinding = binding
 		}
 	}
-	restoreSubscriptionBinding(normalized["subscriptionplanbinding"], &j)
-	// A legacy job may have acquired its creation timestamp from a local
-	// result only after the original archive was bound to a zero timestamp.
-	if raw := normalized["logarchiveorigin"]; raw != nil {
-		if json.Unmarshal(raw, &j.logArchiveOrigin) != nil || j.logArchiveOrigin == nil ||
+	restoreSubscriptionBinding(raw["subscription_plan_binding"], &j)
+	// Discovery can supply a creation timestamp after the original archive
+	// was bound to a zero timestamp.
+	if b := raw["log_archive_origin"]; b != nil {
+		if json.Unmarshal(b, &j.logArchiveOrigin) != nil || j.logArchiveOrigin == nil ||
 			!j.logArchiveOrigin.IsZero() && !j.logArchiveOrigin.Equal(j.CreatedAt) {
 			return nil, false
 		}
 	}
-	// Old records have only updated_at. A missing or unusable display edit
-	// must not let an old query version outlive an ordinary row update.
-	if raw := normalized["displayupdate"]; raw != nil {
+	// A display-only edit can preserve the query version for this update.
+	if b := raw["display_update"]; b != nil {
 		var edit struct{ At, QueryAt *time.Time }
-		if json.Unmarshal(raw, &edit) == nil && edit.At != nil && edit.QueryAt != nil && edit.At.Equal(j.UpdatedAt) {
+		if json.Unmarshal(b, &edit) == nil && edit.At != nil && edit.QueryAt != nil && edit.At.Equal(j.UpdatedAt) {
 			j.displayUpdate = &displayUpdate{At: *edit.At, QueryAt: *edit.QueryAt}
 		}
 	}
-	// last_error historically stores the action failure, not a credential
-	// storage warning. New warnings have a separate persisted field.
-	j.LastError = ""
-	_ = json.Unmarshal(normalized["credentialwarning"], &j.LastError)
-	// Older metadata used one combined flag before explicit password/TOTP flags.
-	// Retain required-input flags so a restarted queue never changes identity.
-	var stored bool
-	_ = json.Unmarshal(normalized["hasstoredcredentials"], &stored)
-	if _, present := normalized["haspassword"]; !present && stored && j.LoginMode == "password" {
-		j.HasPassword = true
-	}
-	if _, present := normalized["hastotpkey"]; !present && stored && !j.HasPassword {
-		j.HasTOTPKey = true
-	}
-	if j.Operation == "" {
-		_ = json.Unmarshal(normalized["queuedmode"], &j.Operation)
-	}
 	// Submit can persist an explicitly empty email for a local job. Missing
 	// and null identities are not equivalent to that round-trip.
-	if j.Email == "" && (!aggregateV2 || string(normalized["email"]) != `""`) {
-		return nil, false
-	}
-	// Legacy console metadata carried the mailbox URL/body. They are private
-	// input only; migration moves them into the credential store below and
-	// jobMetadata never serializes them into the Go aggregate.
-	var mailURL, mailBody string
-	_ = json.Unmarshal(normalized["mailapiurl"], &mailURL)
-	_ = json.Unmarshal(normalized["mailrequestbody"], &mailBody)
-	if u, err := url.Parse(strings.TrimSpace(mailURL)); err == nil && u.Host != "" && (u.Scheme == "http" || u.Scheme == "https") && len(mailBody) <= 64<<10 {
-		j.Input = map[string]any{"mailApiUrl": strings.TrimSpace(mailURL), "mailRequestBody": mailBody}
-		if mailBody != "" {
-			j.Input["mailRequestMethod"] = "POST"
-		}
-	}
-	if j.ID == "" {
-		j.ID = fallbackID
-	}
-	if fallbackID != "" && j.ID != fallbackID {
+	if j.Email == "" && string(raw["email"]) != `""` {
 		return nil, false
 	}
 	return &j, true
@@ -232,8 +247,7 @@ func decodeJobRecord(b []byte, fallbackID string, aggregateV2 bool) (*Job, bool)
 
 // Startup can restore a warning, but not the previous process's credential
 // draft. Keep failure and uncertainty distinct without claiming that a lost
-// in-memory value still exists. Only startup establishes that process boundary;
-// generic legacy parsing is also used for imports within a running process.
+// in-memory value still exists, including when discovering a CLI record.
 func restoreCredentialPresentation(j *Job) {
 	j.LastError = restoredCredentialWarning(j.LastError)
 	code, _, _ := strings.Cut(j.Prompt, ": ")
@@ -295,15 +309,27 @@ func restoredCredentialWriteMessage(code string) string {
 	return ""
 }
 
-func recoveryVersion(raw recoveryDocument) (int, error) {
-	var version int
-	if b := raw["version"]; len(b) != 0 && (string(b) == "null" || json.Unmarshal(b, &version) != nil || version < 0) {
-		return 0, errors.New("invalid job metadata version")
+// Validate every active row before any credential recovery. A missing file
+// is normal at first startup. An existing file must be a complete v2 document.
+func (d recoveryDocument) activeJobs(ctx context.Context, trashedIDs, trashedEmails map[string]bool) (map[string]*Job, error) {
+	var rows []json.RawMessage
+	if d != nil {
+		if err := json.Unmarshal(d["jobs"], &rows); err != nil {
+			return nil, fmt.Errorf("restore jobs: %w", err)
+		}
 	}
-	if version > 2 || (version == 2 && (len(raw["trash"]) == 0 || len(raw["jobs"]) == 0)) {
-		return 0, errors.New("unsupported or incomplete job metadata version")
+	records := make(map[string]*Job, len(rows))
+	for n, row := range rows {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		j, valid := decodeJobRecord(row)
+		if !valid || !safeAccountID(j.ID) || trashedIDs[j.ID] || trashedEmails[emailKey(j.Email)] || records[j.ID] != nil {
+			return nil, fmt.Errorf("invalid or conflicting job metadata at row %d", n+1)
+		}
+		records[j.ID] = j
 	}
-	return version, nil
+	return records, nil
 }
 
 func (m *Manager) Restore(ctx context.Context) error {
@@ -325,11 +351,7 @@ func (m *Manager) Restore(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("restore job metadata: %w", err)
 	}
-	version, err := recoveryVersion(raw)
-	if err != nil {
-		return err
-	}
-	trash, trashedIDs, trashedEmails, err := decodeTrash(raw["trash"], version == 2)
+	trash, trashedIDs, trashedEmails, err := decodeTrash(raw["trash"])
 	if err != nil {
 		return fmt.Errorf("restore trash: %w", err)
 	}
@@ -338,33 +360,9 @@ func (m *Manager) Restore(ctx context.Context) error {
 			restoreCredentialPresentation(job)
 		}
 	}
-	records := map[string]*Job{}
-	if b, ok := raw["jobs"]; ok {
-		var list []json.RawMessage
-		if err := json.Unmarshal(b, &list); err != nil {
-			return fmt.Errorf("restore jobs: %w", err)
-		}
-		if version == 2 && list == nil {
-			return errors.New("invalid null jobs metadata")
-		}
-		for n, b := range list {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			j, valid := decodeJobRecord(b, "", version == 2)
-			if !valid || !safeID(j.ID) || trashedIDs[j.ID] || trashedEmails[emailKey(j.Email)] || records[j.ID] != nil && version == 2 {
-				if version == 2 {
-					return fmt.Errorf("invalid or conflicting job metadata at row %d", n+1)
-				}
-				continue
-			}
-			records[j.ID] = j
-		}
-	} else if len(raw) > 0 {
-		b, _ := json.Marshal(raw)
-		if j, ok := decodeLegacyJob(b, ""); ok && safeID(j.ID) && !trashedIDs[j.ID] && !trashedEmails[emailKey(j.Email)] {
-			records[j.ID] = j
-		}
+	records, err := raw.activeJobs(ctx, trashedIDs, trashedEmails)
+	if err != nil {
+		return err
 	}
 	recordedAlias, err := m.recordedDirectories(records, trashedIDs)
 	if err != nil {
@@ -379,33 +377,11 @@ func (m *Manager) Restore(ctx context.Context) error {
 			continue
 		}
 		id := ent.Name()
-		if trashedIDs[id] || recordedAlias(id) {
+		if trashedIDs[id] || recordedAlias(id) || records[id] != nil {
 			continue
 		}
-		b, _ := readRegularJSON(filepath.Join(m.store.Root, id, "job-meta.json"))
-		j, ok := decodeLegacyJob(b, id)
-		if current, exists := records[id]; exists {
-			if ok && strings.EqualFold(current.Email, j.Email) && len(current.Input) == 0 {
-				current.Input = j.Input
-			}
-			continue
-		}
-		if !ok {
-			email, output, grantAvailable := recoveryArtifacts(m.store.Root, id)
-			if email == "" || (!output && !grantAvailable) {
-				if b, readErr := readRegularJSON(filepath.Join(m.store.Root, id, "totp-setup-result.json")); readErr == nil {
-					var result map[string]any
-					if json.Unmarshal(b, &result) == nil && resultBool(result, "reset_totp_requested") {
-						email = resultString(result, "email")
-					}
-				}
-				if email == "" {
-					continue
-				}
-			}
-			j = &Job{ID: id, Email: email}
-		}
-		if !trashedEmails[emailKey(j.Email)] {
+		j := discoverDirectoryJob(ctx, m.store.Root, id, true)
+		if j != nil && !trashedEmails[emailKey(j.Email)] {
 			records[id] = j
 		}
 	}
@@ -526,7 +502,8 @@ func (m *Manager) prepareRestoredJob(ctx context.Context, id string, j *Job, vau
 	if j.RecoveryPaused {
 		return ctx.Err()
 	}
-	if OAuthGrantPath(m.store.Root, j) == "" {
+	// Imports and completed exports can exist without a pending OAuth result.
+	if j.OAuthResultID != "" && !safeID(j.OAuthResultID) {
 		clearAuthenticationInputCandidates(j)
 		j.Status, j.OperationStatus, j.Stage = StatusFailed, "failed", "invalid_oauth_result"
 		j.Error, j.OperationError, j.Prompt = "本地授权结果标识无效，请重新发起独立操作", "本地授权结果标识无效，请重新发起独立操作", "未读取旧授权结果或连接远端"
@@ -541,16 +518,16 @@ func (m *Manager) prepareRestoredJob(ctx context.Context, id string, j *Job, vau
 	if resetOperation(j.Operation) {
 		j.ResetTOTP = true
 	}
-	_, output, grantAvailable, incompatible := recoveryArtifactsForEmail(m.store.Root, id, j.Email, j.OAuthResultID)
+	owner, incompatible, _ := inspectRecoveryExport(m.store.Root, id, j.Email)
+	output := owner != ""
+	grantAvailable := savedOAuthGrantAvailable(m.store.Root, id, j.Email, j.OAuthResultID)
 	_, methodErr := NormalizeAuthorizationMethod(j.AuthorizationMethod)
 	j.unsupportedOutput = methodErr != nil || incompatible
 	j.AuthorizationMethod = AuthorizationMethodChatGPT
 	if j.unsupportedOutput {
 		output = false
 		// A separately issued, validated grant may still need local saving.
-		// Do not adopt a legacy grant without the operation-specific ID.
-		if !grantAvailable || j.OAuthResultID == "" {
-			grantAvailable = false
+		if !grantAvailable {
 			j.AuthorizationMethod = AuthorizationMethodUnsupported
 		}
 	}
@@ -643,39 +620,6 @@ func (m *Manager) prepareRestoredJob(ctx context.Context, id string, j *Job, vau
 	}
 	if err := ctx.Err(); err != nil {
 		return err
-	}
-	// A failed origin/lock/journal read can stop recovery before it classifies
-	// the private result. Existing reset safety evidence must still prevent an
-	// unrelated mailbox migration from writing outside the recovery lease.
-	allowCredentialMigration := !recovered.passwordError && !recovered.totpError && !recovered.totpReadOnly && (recovered.totp || (!j.TOTPRecoveryPending && !j.TOTPCredentialInvalidated && (!j.ResetTOTP || j.TOTPResetPhase == "credential_persisted")))
-	if legacyURL, _ := j.Input["mailApiUrl"].(string); legacyURL != "" && !finalizeGrant && pendingRefresh == "" && allowCredentialMigration {
-		// A newer protected mailbox record wins over the legacy copy. When
-		// a store is locked, preserve the parsed copy in memory but never
-		// overwrite credentials that could not be read.
-		if saved.MailAPIURL == "" {
-			saved.MailAPIURL = legacyURL
-			saved.MailBody, _ = j.Input["mailRequestBody"].(string)
-			saved.MailMethod, _ = j.Input["mailRequestMethod"].(string)
-			if vault != nil && (loadErr == nil || errors.Is(loadErr, os.ErrNotExist)) {
-				var e error
-				var loaded bool
-				saved, loaded, e = migrateLegacyMailbox(ctx, vault, j.Email, saved, acquire)
-				if loaded {
-					loadErr = nil
-				}
-				if e != nil {
-					if ctx.Err() != nil {
-						return ctx.Err()
-					}
-					j.MailAPIError = "旧邮箱资料未能保存到系统凭据存储，仅在本次进程内保留"
-				}
-			} else {
-				j.MailAPIError = "旧邮箱资料未能保存到系统凭据存储，仅在本次进程内保留"
-			}
-		}
-		j.Input["mailApiUrl"], j.Input["mailRequestBody"] = saved.MailAPIURL, saved.MailBody
-		j.Input["mailRequestMethod"], j.Input["mailRequestHeaders"] = saved.MailMethod, saved.MailHeaders
-		j.MailAPIURL = saved.MailAPIURL
 	}
 	if loadErr == nil {
 		if saved.TOTPResetPending && !m.totpResetHistoricallyCommittedLocked(j) {
@@ -788,14 +732,9 @@ func readRegularJSON(path string) ([]byte, error) {
 	}
 	return os.ReadFile(path)
 }
-func recoveryArtifacts(root, id string) (email string, output, grantAvailable bool) {
-	email, output, grantAvailable, _ = recoveryArtifactsForEmail(root, id, "", "")
-	return
-}
 
-// Only identity fields are needed for legacy output discovery and ownership checks.
-// Delay decoding the optional member fields so an older malformed extension
-// cannot erase an otherwise recoverable email during startup.
+// Ownership checks only need identity fields. Decode optional member fields
+// separately so a malformed extension cannot hide a known owner.
 type outputOwnerFields struct {
 	Email     string          `json:"email"`
 	UserID    json.RawMessage `json:"chatgpt_user_id"`
@@ -824,15 +763,6 @@ func (a outputAccountIdentity) email() string {
 	return strings.TrimPrefix(strings.TrimSpace(a.Name), "oauth---")
 }
 
-// Keep ownership visible even when the grant is not usable. Discovery and
-// trash protection need the original email independently of client support.
-func recoveryArtifactsForEmail(root, id, expectedEmail, resultID string) (email string, output, grantAvailable, incompatible bool) {
-	// Startup may use another available source. Purge must also know whether
-	// the scan left a potentially recoverable owner unread.
-	email, output, grantAvailable, incompatible, _ = inspectRecoveryArtifacts(root, id, expectedEmail, resultID)
-	return
-}
-
 // Neither a missing file nor a symlink is a recovery source. Propagate real
 // read errors, including failures opening protected recovery journals.
 func optionalRecoveryJSON(path string) ([]byte, error) {
@@ -849,7 +779,9 @@ func optionalRecoveryJSON(path string) ([]byte, error) {
 	return nil, err
 }
 
-func inspectRecoveryArtifacts(root, id, expectedEmail, resultID string) (email string, output, grantAvailable, incompatible bool, readErr error) {
+// A standalone final export can establish an account without an in-flight
+// operation. Discovery and purge need its owner even for unsupported clients.
+func inspectRecoveryExport(root, id, expectedEmail string) (email string, incompatible bool, readErr error) {
 	b, readErr := optionalRecoveryJSON(filepath.Join(root, id, "sub2api-import-oauth.json"))
 	if b != nil {
 		var doc struct {
@@ -867,40 +799,13 @@ func inspectRecoveryArtifacts(root, id, expectedEmail, resultID string) (email s
 			identity.Credentials.Email, _ = account.Credentials["email"].(string)
 			identity.Extra.Email, _ = account.Extra["email"].(string)
 			if owner := identity.email(); owner != "" && (expectedEmail == "" || strings.EqualFold(owner, expectedEmail)) {
-				email, output = owner, true
+				email = owner
 				_, err := protocol.InspectCodexExport(account.Credentials, account.Extra, email)
 				incompatible = err != nil
 			}
 		}
 	}
-	path := OAuthGrantPath(root, &Job{ID: id, OAuthResultID: resultID})
-	info, err := os.Lstat(path)
-	if err == nil && !info.Mode().IsRegular() {
-		return
-	}
-	var grant protocol.SavedOAuthGrant
-	if err == nil {
-		grant, err = protocol.ReadSavedOAuthGrant(path)
-	}
-	// A readable but unsupported grant has no recovery authority. A storage
-	// failure matters when no primary export already established the owner.
-	if err != nil {
-		var pathErr *os.PathError
-		if readErr == nil && !output && !errors.Is(err, os.ErrNotExist) && errors.As(err, &pathErr) {
-			readErr = err
-		}
-		return
-	}
-	if (expectedEmail == "" || strings.EqualFold(expectedEmail, grant.Email)) && (email == "" || strings.EqualFold(email, grant.Email)) {
-		email = grant.Email
-		grantAvailable = grant.ClientID == protocol.DefaultCodexClientID && grant.AuthorizationMethod == AuthorizationMethodChatGPT
-	}
 	return
-}
-
-func savedOAuthGrantAvailable(root, id, email, resultID string) bool {
-	grant, err := protocol.ReadSavedOAuthGrant(OAuthGrantPath(root, &Job{ID: id, OAuthResultID: resultID}))
-	return err == nil && grant.ClientID == protocol.DefaultCodexClientID && grant.AuthorizationMethod == AuthorizationMethodChatGPT && strings.EqualFold(grant.Email, email)
 }
 
 type privateResultRecovery struct{ password, totp, passwordError, passwordUnconfirmed, totpError, totpReadOnly bool }
@@ -968,7 +873,8 @@ func restoreOperationState(j *Job, output bool, recovered privateResultRecovery)
 		}
 		return
 	}
-	terminal := savedStatus == StatusSucceeded || savedStatus == StatusFailed || savedStatus == StatusCanceled || savedStatus == "reauth_required" || savedStatus == "resume_available"
+	// A resumable result must have been confirmed on disk before this branch.
+	terminal := savedStatus == StatusSucceeded || savedStatus == StatusFailed || savedStatus == StatusCanceled || savedStatus == "reauth_required"
 	interrupted := savedStatus != "" && !terminal
 	passwordOperation := strings.HasPrefix(savedStatus, "password_add") || j.Operation == "password_add" || j.Operation == "add_password" || j.Operation == "add-password"
 	if output {
@@ -1117,8 +1023,8 @@ func recoverPrivateResult(ctx context.Context, root string, j *Job, vault creden
 			return recovered, errors.New(j.PasswordAddError)
 		}
 	}
+	var result map[string]any
 	if totpObserved {
-		var result map[string]any
 		if json.Unmarshal(lockedTOTP, &result) != nil {
 			quarantineTOTP(j)
 			recovered.totpReadOnly, recovered.totpError = true, true
@@ -1165,7 +1071,7 @@ func recoverPrivateResult(ctx context.Context, root string, j *Job, vault creden
 	if passwordObserved {
 		x := passwordEvidence.completion
 		if x != nil {
-			if (passwordEvidence.hasIntent || x.OperationID != "") && current.PendingPassword != x.Password && current.Password != x.Password {
+			if current.PendingPassword != x.Password && current.Password != x.Password {
 				recovered.passwordError = true
 				j.PasswordAddError = "密码恢复证据与当前受保护候选不匹配，未覆盖其他客户端保存的凭据"
 				return recovered, errors.New(j.PasswordAddError)
@@ -1195,27 +1101,17 @@ func recoverPrivateResult(ctx context.Context, root string, j *Job, vault creden
 		}
 	}
 	if totpObserved {
-		var x struct {
-			Version   int    `json:"version"`
-			Email     string `json:"email"`
-			Secret    string `json:"secret"`
-			Activated bool   `json:"activation_succeeded"`
-		}
 		if current.TOTPResetPending || j.TOTPRecoveryPending || j.TOTPCredentialInvalidated {
 			// An older setup result must never replace a quarantined reset seed.
 			return recovered, nil
 		}
-		if json.Unmarshal(lockedTOTP, &x) == nil && x.Version <= 1 && strings.EqualFold(x.Email, j.Email) && x.Activated && x.Secret != "" {
-			if current.TOTPResetOperationID != "" && current.TOTPSecret != x.Secret {
+		if strings.EqualFold(resultString(result, "email"), j.Email) && resultBool(result, "activation_succeeded") {
+			if current.TOTPResetOperationID != "" && current.TOTPSecret != resultString(result, "secret") {
 				recovered.totpError = true
 				j.TOTPSetupError = "历史 2FA 设置结果与当前已重置密钥不同，未覆盖凭据，私有结果已保留"
 				return recovered, errors.New(j.TOTPSetupError)
 			}
-			var record map[string]any
-			if err := json.Unmarshal(lockedTOTP, &record); err != nil {
-				return recovered, err
-			}
-			updated, bindingErr := recoverSetupTOTPCredentials(current, record)
+			updated, bindingErr := recoverSetupTOTPCredentials(current, result)
 			if bindingErr != nil {
 				recovered.totpError = true
 				j.TOTPSetupError = bindingErr.Error()

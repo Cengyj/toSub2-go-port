@@ -34,13 +34,10 @@ const duplicate={...candy[6],status:"failed",errorCode:"http_error",httpStatus:5
 const deduplicated=Browser.qualityProbeHistory({probeHistory:[duplicate,...snapshot.probeHistory,{...duplicate,kind:"pelican"}]},"candy");
 assert(deduplicated.length===5&&deduplicated.map(item=>item.id).join()==="candy-2,candy-3,candy-4,candy-5,candy-6"&&deduplicated.at(-1).status==="failed"&&deduplicated.at(-1).tone==="danger","kind filtering lost newest duplicate outcome or mixed probe identity");
 assert(Browser.qualityProbeHistory({probeHistory:drawing},"candy").length===0&&Browser.qualityProbeHistory({probeHistory:[]},"candy").length===0,"drawing-only or empty history invented a candy attempt");
-const legacy={lastResult:{verdict:"degraded",score:0,total:1,model:"legacy-candy",checkedAt:"2026-11-05T00:00:00Z"},lastAttempt:{status:"success"}};
-assert(Browser.qualityProbeHistory(legacy,"candy").length===1&&Browser.qualityProbeHistory(legacy,"candy")[0].label==="答案不符"&&Browser.qualityProbeHistory(legacy,"pelican").length===0,"kind filtering lost the sole real legacy candy result or relabeled it as drawing");
-const oldMeasurement={id:"old-six-question-measurement",kind:"candy",status:"success",verdict:"normal",score:6,total:6,model:"legacy-six-question-model",finishedAt:"2026-11-06T03:00:00Z"};
-assert(Browser.qualityProbeHistory({probeHistory:[oldMeasurement]},"candy").length===0,"old six-question success was presented as one candy pass");
-const oldCombined=Browser.qualityProbeHistory({probeHistory:[oldMeasurement]});
-assert(oldCombined.length===1&&oldCombined[0].measured&&oldCombined[0].title.includes("6/6 题正确"),"candy-only filtering erased an existing full-suite result from the combined detail history");
-assert(Browser.qualityProbeHistory({lastResult:{verdict:"normal",score:6,total:6,model:"legacy-six-question-model",checkedAt:oldMeasurement.finishedAt},lastAttempt:{status:"success"}},"candy").length===0,"legacy fallback relabeled a six-question measurement as candy-only success");
+const oldMeasurement={id:"old-six-question-measurement",kind:"candy",status:"success",verdict:"normal",score:6,total:6,model:"old-suite",finishedAt:"2026-11-06T03:00:00Z"};
+for (const kind of ["", "candy", "pelican"]) {
+ assert(Browser.qualityProbeHistory({probeHistory:[oldMeasurement]},kind).length===0,"obsolete six-question score entered current probe history");
+}
 assert(JSON.stringify(snapshot)===before,"kind filtering mutated server evidence");
 `)
 }
@@ -59,29 +56,24 @@ assert(Browser.qualityProbeHistory({probeHistory:[]}).length===0&&Browser.qualit
 `)
 }
 
-func TestFrontendProbeHistoryRejectsContradictoryScoresInExplicitAndLegacyCandyRecords(t *testing.T) {
+func TestFrontendProbeHistoryRejectsContradictoryScoresAndObsoleteRules(t *testing.T) {
 	vm := frontendBrowserVM(t, "accountQuality")
 	frontendPollingRun(t, vm, `
 const base={id:"single-candy",kind:"candy",status:"success",total:1,finishedAt:"2026-11-06T00:00:00Z"};
 for(const [verdict,score,valid] of [["normal",1,true],["degraded",0,true],["normal",0,false],["degraded",1,false]]){
- const entry={...base,verdict,score},result={verdict,score,total:1,checkedAt:base.finishedAt};
- for(const snapshot of [{probeHistory:[entry]},{lastResult:result,lastAttempt:{status:"success",checkId:base.id}}]){
-  for(const kind of ["","candy"]){
-   const history=Browser.qualityProbeHistory(snapshot,kind);
-   assert(history.length===Number(valid),"contradictory score/verdict became a history cell: "+JSON.stringify({verdict,score,kind}));
-   if(valid)assert(history[0].label===(score===1?"通过":"答案不符")&&history[0].tone===(score===1?"success":"warning"),"consistent candy result lost its outcome");
-  }
+ const entry={...base,verdict,score},result={ruleVersion:"candy-v1",verdict,score,total:1,checkedAt:base.finishedAt};
+ assert(Boolean(Browser.qualityResult({lastResult:result}))===valid,"current result used contradictory score and verdict");
+ for(const kind of ["","candy"]){
+  const history=Browser.qualityProbeHistory({probeHistory:[entry]},kind);
+  assert(history.length===Number(valid),"contradictory score/verdict became a history cell: "+JSON.stringify({verdict,score,kind}));
+  if(valid)assert(history[0].label===(score===1?"通过":"答案不符")&&history[0].tone===(score===1?"success":"warning"),"consistent candy result lost its outcome");
  }
 }
 const mixed={probeHistory:[{...base,verdict:"normal",score:1},{...base,id:"contradictory",verdict:"normal",score:0,finishedAt:"2026-11-06T00:01:00Z"}]};
 assert(Browser.qualityProbeHistory(mixed,"candy").map(item=>item.id).join()===base.id,"contradictory newer record consumed a cell or erased confirmed evidence");
-// The previous six-question suite passed at five correct answers; only the
-// current single-candy rule equates a normal verdict with a perfect score.
-const previousSuite={...base,id:"old-threshold-pass",verdict:"normal",score:5,total:6};
-for(const snapshot of [{probeHistory:[previousSuite]},{lastResult:{...previousSuite,checkedAt:base.finishedAt},lastAttempt:{status:"success",checkId:previousSuite.id}}]){
- const combined=Browser.qualityProbeHistory(snapshot);
- assert(combined.length===1&&combined[0].tone==="success"&&combined[0].title.includes("5/6 题正确"),"single-candy consistency validation erased a valid prior suite threshold pass");
- assert(Browser.qualityProbeHistory(snapshot,"candy").length===0,"prior suite threshold pass became a single-candy history cell");
+for (const fields of [{ruleVersion:"reasoning-six-v1",score:5,total:6},{ruleVersion:"reasoning-six-v1",score:1,total:1},{ruleVersion:"candy-v1",score:6,total:6},{score:1,total:1}]){
+ const snapshot={lastResult:{...fields,checkedAt:base.finishedAt,verdict:"normal"},lastAttempt:{status:"success"}};
+ assert(Browser.qualityResult(snapshot)===null&&Browser.describeQuality(snapshot).label==="结果未知","unsupported result became a current measurement");
 }
 `)
 }
@@ -104,7 +96,6 @@ for(const [patch,tone,label,measured] of [
  [{httpStatus:200,errorCode:"invalid_stream"},"warning","结果未确认",false],
  [{httpStatus:200,errorCode:"invalid_answer_format"},"warning","结果未确认",false],
  [{errorCode:"persistence_failed"},"warning","结果未确认",false],
- [{status:"cancelled"},"neutral","已取消",false],
 ]){
  const [item]=Browser.qualityProbeHistory({probeHistory:[{...base,...patch}]});
  assert(item&&item.tone===tone&&item.label===label&&item.measured===measured,"probe outcome colors or evidence were conflated: "+JSON.stringify(patch));
@@ -114,25 +105,45 @@ for(const [patch,tone,label,measured] of [
 `)
 }
 
-func TestFrontendProbeHistoryLegacyCompatibilityDoesNotReconstructFiveRuns(t *testing.T) {
+func TestFrontendProbeHistoryKeepsAttemptStateSeparateFromCompletedEvidence(t *testing.T) {
 	vm := frontendBrowserVM(t, "accountQuality")
 	frontendPollingRun(t, vm, `
-const result={verdict:"degraded",score:0,total:1,model:"legacy-model",checkedAt:"2026-11-05T00:00:00Z"};
-const known={lastResult:result,lastAttempt:{checkId:"legacy-result",status:"success"}};
-const [measured]=Browser.qualityProbeHistory(known);
-assert(measured&&measured.id==="legacy-result"&&measured.tone==="warning"&&measured.title.includes("0/1 题正确"),"legacy measured zero was replaced with empty or fabricated history");
-assert(Browser.qualityProbeHistory({...known,probeHistory:[]}).length===0,"authoritative empty history was repopulated from unrelated legacy fields");
-const failed={...known,lastAttempt:{checkId:"legacy-failure",status:"failed",errorCode:"timeout",httpStatus:503,startedAt:"2026-11-05T23:59:00Z",finishedAt:"2026-11-06T00:00:00Z"}};
-const records=Browser.qualityProbeHistory(failed);
-assert(records.length===1&&records[0].id==="legacy-failure"&&records[0].tone==="danger"&&!records[0].measured,"legacy failure was hidden behind old score or falsely expanded into multi-run history");
-assert(Browser.qualityProbeHistory({lastAttempt:{status:"failed",errorCode:"timeout"}}).length===0,"undated failure fabricated a completed run");
-for(const patch of [{startedAt:undefined},{startedAt:"2026-11-07T00:00:00Z"},{httpStatus:undefined},{httpStatus:0},{httpStatus:99},{httpStatus:600}]){
- const attempt={...failed.lastAttempt,...patch};
- assert(Browser.qualityProbeHistory({lastAttempt:attempt}).length===0,"unproven legacy attempt fabricated a completed request");
- const fallback=Browser.qualityProbeHistory({...known,lastAttempt:attempt});
- assert(fallback.length===1&&fallback[0].measured&&fallback[0].tone==="warning","unproven failure hid the sole actual legacy measurement");
+const result={ruleVersion:"candy-v1",verdict:"normal",score:1,total:1,checkedAt:"2026-11-04T00:00:00Z"};
+const passed={...result,id:"passed",kind:"candy",status:"success",finishedAt:result.checkedAt};
+const failed={id:"failed",kind:"pelican",status:"failed",finishedAt:"2026-11-05T00:00:00Z",httpStatus:503};
+for(const [status,state,label] of [["queued","queued","排队中"],["running","active","检测中"],["cancelled","eligible","已取消"],["skipped","eligible","已跳过"]]){
+ const lastAttempt={status,checkId:"new-attempt"};
+ const attempts=["candy","pelican"].map(kind=>({kind,id:lastAttempt.checkId,status,finishedAt:"2026-11-06T00:00:00Z"}));
+ const snapshot={state,lastResult:result,lastAttempt,probeHistory:[passed,failed,...attempts]};
+ const history=Browser.qualityProbeHistory(snapshot),view=Browser.describeQuality(snapshot);
+ assert(history.map(item=>item.id).join()==="passed,failed"&&history[0].measured&&!history[1].measured,"latest attempt displaced completed history: "+status);
+ assert(view.label===label&&view.historical&&view.result===result,"retained evidence obscured latest attempt: "+status);
 }
-assert(Browser.qualityProbeHistory({lastAttempt:{status:"success",finishedAt:"2026-11-06T00:00:00Z"}}).length===0,"bare successful transport fabricated a measured candy result");
-assert(Browser.qualityProbeHistory({...known,state:"active",lastAttempt:{status:"running"}}).length===1,"pending work erased confirmed history or generated another completed run");
+`)
+}
+
+func TestFrontendProbeHistoryNeverReconstructsAttemptsFromCurrentSummary(t *testing.T) {
+	vm := frontendBrowserVM(t, "accountQuality")
+	frontendPollingRun(t, vm, `
+const result={ruleVersion:"candy-v1",verdict:"degraded",score:0,total:1,model:"current-model",checkedAt:"2026-11-05T00:00:00Z"};
+const known={lastResult:result,lastAttempt:{checkId:"check",status:"success"}};
+const failure={checkId:"failed-check",status:"failed",errorCode:"timeout",httpStatus:503,startedAt:"2026-11-05T23:59:00Z",finishedAt:"2026-11-06T00:00:00Z"};
+for(const probeHistory of [undefined, null, {}, "invalid", []]){
+ for(const lastAttempt of [known.lastAttempt,failure,{status:"success",finishedAt:result.checkedAt},{status:"running"}]){
+  const snapshot={lastResult:result,lastAttempt,probeHistory};
+  assert(Browser.qualityProbeHistory(snapshot).length===0,"current result or latest attempt fabricated a historical observation");
+  assert(Browser.qualityResult(snapshot)===result,"missing history hid a valid current measurement");
+ }
+}
+for(const patch of [{},{startedAt:undefined},{startedAt:"2026-11-07T00:00:00Z"},{httpStatus:undefined},{httpStatus:0},{httpStatus:99},{httpStatus:600}]){
+ const attempt={...failure,...patch};
+ assert(Browser.qualityProbeHistory({lastAttempt:attempt}).length===0,"latest attempt generated a history cell");
+}
+const explicit={...result,id:"published-record",kind:"candy",status:"success",finishedAt:result.checkedAt};
+const page={...known,lastAttempt:failure,probeHistory:[explicit]};
+const observed=Browser.qualityProbeHistory(page);
+assert(observed.length===1&&observed[0].id===explicit.id&&observed[0].title.includes("0/1 题正确"),"failed attempt rewrote a recorded measurement");
+assert(Browser.describeQuality(page).label==="检测失败","recorded history concealed the latest failure");
+assert(Browser.qualityProbeHistory({...page,state:"active",lastAttempt:{status:"running"}}).length===1,"pending work erased confirmed history or generated another completed run");
 `)
 }

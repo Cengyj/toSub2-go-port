@@ -72,6 +72,30 @@ func TestLegacyRefreshRejectedIntentCleanupFailureRemainsVisible(t *testing.T) {
 	}
 }
 
+func TestRefreshConfirmationRequiresOriginalIntent(t *testing.T) {
+	repo := NewMetadata(t.TempDir())
+	ctx := t.Context()
+	grant := account(12)
+	creds := grant["credentials"].(map[string]any)
+	email, token := creds["email"].(string), creds["refresh_token"].(string)
+	if err := repo.ConfirmReusableLegacyRefresh(ctx, token, "local-refresh"); !errors.Is(err, ErrUncertain) {
+		t.Fatal("confirmed a missing refresh attempt", err)
+	}
+	key := hashParts("refresh", token)
+	for _, op := range []string{"", "not a valid operation"} {
+		intent := legacyUploadIntent{Schema: 1, Reference: key, At: repo.clock(), Confirmed: true, Operation: op}
+		if err := repo.writeRecord(ctx, repo.legacyRefreshPath(key), intent); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.ConfirmReusableLegacyRefresh(ctx, token, "local-refresh"); !errors.Is(err, ErrUnavailable) {
+			t.Fatal("confirmed an unbound refresh marker", err)
+		}
+		if err := repo.CheckLegacyRefresh(ctx, email, token, grant); !errors.Is(err, ErrUnavailable) {
+			t.Fatal("unbound refresh marker allowed another request", err)
+		}
+	}
+}
+
 func TestLegacyRefreshConfirmationCannotReleaseLaterAttempt(t *testing.T) {
 	root := t.TempDir()
 	repo := NewMetadata(root)

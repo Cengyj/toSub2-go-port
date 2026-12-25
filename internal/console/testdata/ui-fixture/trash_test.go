@@ -232,28 +232,64 @@ func TestTrashFixtureEmptyLogsAndRetainedPaginationAreConsistent(t *testing.T) {
 	f.configure(url.Values{"trashDataset": {"large"}})
 	active := []map[string]any{}
 	code, page := trashFixtureRequest(t, f, &active, http.MethodGet, "/api/account-trash/synthetic-trash-4/logs?jobId=archived-004-job-01", nil)
-	if code != 200 || page["logs"] != "" || page["hasMore"] != false || len(page["entries"].([]any)) != 0 {
+	if code != 200 || page["archiveId"] != "synthetic-trash-4" || page["id"] != "archived-004-job-01" || page["logs"] != "" || page["hasMore"] != false || len(page["entries"].([]any)) != 0 {
 		t.Fatal("no-log row returned invented history")
 	}
 	code, page = trashFixtureRequest(t, f, &active, http.MethodGet, "/api/account-trash/synthetic-trash-1/logs?jobId=archived-job-1", nil)
-	if code != 200 || page["hasMore"] != true || len(page["entries"].([]any)) != 500 {
+	if code != 200 || page["archiveId"] != "synthetic-trash-1" || page["accountRecordVersion"] != nil || page["hasMore"] != true || len(page["entries"].([]any)) != 500 {
 		t.Fatal("default retained history pagination changed")
 	}
 	code, page = trashFixtureRequest(t, f, &active, http.MethodGet, "/api/account-trash/synthetic-trash-1/logs?jobId=archived-job-1&before="+url.QueryEscape(page["nextBefore"].(string)), nil)
-	if code != 200 || page["hasMore"] != false || len(page["entries"].([]any)) != 120 || !strings.Contains(page["logs"].(string), "Synthetic retained log 1 ") {
+	if code != 200 || page["archiveId"] != "synthetic-trash-1" || page["hasMore"] != false || page["nextBefore"] != nil || len(page["entries"].([]any)) != 120 || !strings.Contains(page["logs"].(string), "Synthetic retained log 1 ") {
 		t.Fatal("older retained log page lost ordering or completeness")
 	}
 }
 
-func TestTrashFixtureUnknownReceiptRequiresReadAndMoveKeepsLegacyCount(t *testing.T) {
+func TestTrashFixtureLogsRejectMixedOwners(t *testing.T) {
 	f := newTrashFixture()
-	active := []map[string]any{{"id": "move-job", "email": "move@example.invalid", "status": "completed", "createdAt": time.Now().UTC().Format(time.RFC3339)}}
-	code, receipt := trashFixtureRequest(t, f, &active, http.MethodPost, "/api/account-trash/move", map[string]any{"ids": []string{"move-job"}})
-	if code != 200 || receipt["moved"] != float64(1) || receipt["deleted"] != float64(1) || receipt["error"] != nil {
-		t.Fatal("move receipt differs from production compatibility contract")
+	f.configure(url.Values{"trashDataset": {"large"}})
+	active := []map[string]any{}
+	const route = "/api/account-trash/synthetic-trash-1/logs?jobId=archived-job-1"
+	if code, _ := trashFixtureRequest(t, f, &active, http.MethodGet, route+"&jobId=another", nil); code != http.StatusBadRequest {
+		t.Fatal("archive admitted two jobs", code)
 	}
+	r := httptest.NewRequest(http.MethodGet, route, nil)
+	r.Header.Set("X-Account-Record-Version", "active-record")
+	w := httptest.NewRecorder()
+	if !f.handle(w, r, &active, func(w http.ResponseWriter, code int, _ any) { w.WriteHeader(code) }) || w.Code != http.StatusBadRequest {
+		t.Fatal("archive admitted a live account version", w.Code)
+	}
+}
+
+func TestTrashFixtureMoveRequiresCurrentRepresentatives(t *testing.T) {
+	f := newTrashFixture()
+	first := map[string]any{"id": "first", "email": "first@example.invalid", "createdAt": "0001-01-01T00:00:00Z"}
+	previous := map[string]any{"id": "previous", "email": "move@example.invalid", "createdAt": "2026-11-22T18:21:05.123456788Z"}
+	current := map[string]any{"id": "current", "email": "move@example.invalid", "createdAt": "2026-11-22T18:21:05.123456789Z"}
+	active := []map[string]any{first, previous, current}
+	move := func(body any) (int, map[string]any) {
+		return trashFixtureRequest(t, f, &active, http.MethodPost, "/api/account-trash/move", body)
+	}
+	if code, _ := move(map[string]any{"ids": []string{"first"}}); code != 400 || len(active) != 3 || len(f.entries) != 1 {
+		t.Fatal("unconfirmed move reached the fixture")
+	}
+	for _, stale := range []map[string]any{previous, {"id": "current", "email": current["email"], "createdAt": previous["createdAt"]}} {
+		code, receipt := move(map[string]any{"ids": []any{"first", stale["id"]}, "accounts": []any{first, stale}})
+		if code != 409 || receipt["moved"] != float64(0) || len(active) != 3 || len(f.entries) != 1 {
+			t.Fatal("stale move changed a selected group", code, receipt)
+		}
+	}
+	code, receipt := move(map[string]any{"ids": []string{"first", "current"}, "accounts": []any{current, first}})
+	if _, legacy := receipt["deleted"]; code != 200 || receipt["moved"] != float64(2) || legacy || receipt["error"] != nil || len(active) != 0 || len(receipt["affectedIds"].([]any)) != 3 {
+		t.Fatal("move receipt differs from production contract", code, receipt)
+	}
+}
+
+func TestTrashFixtureUnknownReceiptRequiresRead(t *testing.T) {
+	f := newTrashFixture()
+	active := []map[string]any{}
 	f.configure(url.Values{"trashOutcome": {"unknown"}})
-	code, receipt = trashFixtureRequest(t, f, &active, http.MethodPost, "/api/account-trash/purge", map[string]any{"ids": []string{"synthetic-trash-1"}, "confirmPermanent": true})
+	code, receipt := trashFixtureRequest(t, f, &active, http.MethodPost, "/api/account-trash/purge", map[string]any{"ids": []string{"synthetic-trash-1"}, "confirmPermanent": true})
 	if code != 503 || receipt["outcome"] != "unknown" || receipt["uncertain"] != true || receipt["purged"] != float64(1) {
 		t.Fatal("unknown receipt claimed a confirmed outcome")
 	}

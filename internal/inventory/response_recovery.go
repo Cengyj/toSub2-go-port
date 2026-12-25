@@ -77,9 +77,9 @@ func (r *Repository) RecoverCleanupRejection(ctx context.Context, expected Item,
 	return r.RecoverReceipt(ctx, expected.ID, expected.OperationID)
 }
 
-// ManagementRejected includes the legacy combined refusal and specific manager responses.
+// ManagementRejected requires a specific refusal from the target manager.
 func ManagementRejected(reason string) bool {
-	return reason == "management_unauthorized" || reason == "management_forbidden" || reason == "management_locked" || reason == "management_denied"
+	return reason == "management_unauthorized" || reason == "management_forbidden" || reason == "management_locked"
 }
 
 func (r *Repository) recoveryIntent(ctx context.Context, expected Item, reason string) (record, error) {

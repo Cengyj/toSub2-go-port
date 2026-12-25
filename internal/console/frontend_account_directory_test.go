@@ -19,8 +19,8 @@ var URLSearchParams=class {
  toString(){return this.values.map(([key,value])=>encodeURIComponent(key)+"="+encodeURIComponent(value)).join("&");}
 };
 function cloneDirectory(value){return JSON.parse(JSON.stringify(value));}
-function directoryAccount(id="a".repeat(64),patch={}){return {type:"account",id:"account:"+id,account:{...compactRow(id),email:"shared@example.invalid",...patch}};}
-function directoryCredential(id="a".repeat(64),patch={}){return {type:"credential",id:"credential:"+id,credential:{id,email:"shared@example.invalid",userId:"user-one",workspace:"workspace-one",revision:1,generation:1,state:"available",authorizationMethod:"chatgpt",authorizationRevision:"directory-grant-"+id,canQuery:true,canCheck:true,canRefreshSubscription:true,canEditExpiration:true,actions:{upload:true,repeatUpload:false,download:true,remove:true,activate:true},compatible:["sub2api","cpa"],scopedReferences:false,useTargetSettings:false,importedAt:"2026-11-24T00:00:00Z",...patch}};}
+function directoryAccount(id="a".repeat(64),patch={}){return {type:"account",id:"account:"+id,account:{...compactRow(id),accountRecordVersion:"record-"+id,email:"shared@example.invalid",...patch}};}
+function directoryCredential(id="a".repeat(64),patch={}){return {type:"credential",id:"credential:"+id,credential:{id,email:"shared@example.invalid",userId:"user-one",workspace:"workspace-one",revision:1,generation:1,state:"available",authorizationMethod:"chatgpt",authorizationRevision:"1".repeat(64),canQuery:true,canCheck:true,canRefreshSubscription:true,canEditExpiration:true,actions:{upload:true,repeatUpload:false,download:true,remove:true,activate:true},compatible:["sub2api","cpa"],scopedReferences:false,useTargetSettings:false,importedAt:"2026-11-24T00:00:00Z",...patch}};}
 function directorySnapshot(rows=[directoryAccount(),directoryCredential()],options={}){
  const type=options.type||"all",page=options.page||1,pageSize=options.pageSize||20;
  const accounts=type==="credentials"?null:rows.filter(row=>row.type==="account").length;
@@ -30,7 +30,7 @@ function directorySnapshot(rows=[directoryAccount(),directoryCredential()],optio
  const sources={accounts:{included:type!=="credentials",available:type==="credentials"?null:true},credentials:{included:type!=="accounts",available:type==="accounts"?null:true}};
  return {type,selectionMode:"typed",items:cloneDirectory(rows.slice((page-1)*pageSize,page*pageSize)),selection:rows,total:rows.length,counts,sources,credentialCounts,
    pagination:{page,pageSize,total:rows.length,totalPages:Math.max(1,Math.ceil(rows.length/pageSize)),totalAll:counts.total},
-   stats:{active:0,queued:0,completed:accounts||0,available:0},filter:{active:false,requested:0,matched:rows.length}};
+   stats:{active:0,queued:0,completed:accounts||0,available:0},...(type==="credentials"?{}:{cancellation:{count:0,version:"empty"}}),filter:{active:false,requested:0,matched:rows.length}};
 }
 function directorySummary(type="all",accounts=2,credentials=3){return {
  type,total:(type==="credentials"?0:accounts)+(type==="accounts"?0:credentials),
@@ -65,7 +65,7 @@ for(const type of ["accounts","credentials"]){
  const rows=type==="accounts"?[account]:[credential],current=Insights.validateAccountDirectory(directorySnapshot(rows,{type}));
  const omitted=type==="accounts"?"credentials":"accounts";
  assert(current.counts[omitted]===null&&current.sources[omitted].available===null&&!current.sources[omitted].included,"omitted source was falsely reported empty or healthy");
- assert(type!=="credentials"||(!current.jobs.length&&!current.accountSelection.length),"pure credential list granted account command inputs");
+ assert(type!=="credentials"||(!current.jobs.length&&!current.accountSelection.length&&current.cancellation===undefined),"pure credential list granted account command inputs");
 }
 `)
 	for _, email := range []string{"", "same@example.invalid"} {
@@ -98,6 +98,11 @@ func TestFrontendAccountDirectoryRejectsMalformedTypedSnapshots(t *testing.T) {
 		{"unknown_type", `invalid.selection[1].type="future";invalid.items[1].type="future";`},
 		{"missing_wrapper_type", `delete invalid.selection[1].type;delete invalid.items[1].type;`},
 		{"credential_with_account_payload", `invalid.selection[1].account=invalid.selection[0].account;invalid.items[1].account=invalid.items[0].account;`},
+		{"missing_selection_mode", `delete invalid.selectionMode;`},
+		{"missing_account_version", `delete invalid.selection[0].account.accountVersion;delete invalid.items[0].account.accountVersion;`},
+		{"missing_record_version", `delete invalid.items[0].account.accountRecordVersion;`},
+		{"blank_record_version", `invalid.items[0].account.accountRecordVersion=" ";`},
+		{"missing_login_mode", `delete invalid.selection[0].account.loginMode;delete invalid.items[0].account.loginMode;`},
 		{"account_version_mismatch", `invalid.selection[0].account.accountVersion="old";invalid.items[0].account.accountVersion="new";`},
 		{"account_version_null", `invalid.selection[0].account.accountVersion=null;invalid.items[0].account.accountVersion=null;`},
 		{"account_version_empty", `invalid.selection[0].account.accountVersion=" ";invalid.items[0].account.accountVersion=" ";`},
@@ -166,9 +171,10 @@ func TestFrontendAccountDirectoryRejectsMalformedTypedSnapshots(t *testing.T) {
 		{"changed_credential_scope", `invalid.items[1].credential.scopedReferences=true;`},
 		{"invalid_credential_observation_capability", `invalid.selection[1].credential.canQuery="true";invalid.items[1].credential.canQuery="true";`},
 		{"missing_credential_observation_authorization", `delete invalid.selection[1].credential.authorizationRevision;delete invalid.items[1].credential.authorizationRevision;`},
+		{"malformed_credential_observation_authorization", `invalid.selection[1].credential.authorizationRevision="x".repeat(64);invalid.items[1].credential.authorizationRevision="x".repeat(64);`},
 		{"empty_credential_observation_authorization", `invalid.selection[1].credential.authorizationRevision=" ";invalid.items[1].credential.authorizationRevision=" ";`},
 		{"wrong_credential_observation_method", `invalid.selection[1].credential.authorizationMethod="unsupported";invalid.items[1].credential.authorizationMethod="unsupported";`},
-		{"changed_credential_observation_authorization", `invalid.items[1].credential.authorizationRevision="another-grant";`},
+		{"changed_credential_observation_authorization", `invalid.items[1].credential.authorizationRevision="2".repeat(64);`},
 		{"changed_credential_observation_capability", `invalid.items[1].credential.canCheck=false;`},
 		{"changed_credential_observation_reason", `invalid.items[1].credential.queryUnavailableReason="temporarily unavailable";`},
 		{"changed_credential_removal", `invalid.items[1].credential.removalRequestedAt="2026-11-25T00:00:00Z";`},
@@ -207,6 +213,19 @@ assert(!presented.connected&&presented.error==="inventory unavailable"&&presente
 refresh=renderDirectory();assert(refresh.readFailure,"query failure was misclassified as an uncertain mutation");
 unmount();assert(!timers.size,"directory query leaked its retry timer");
 `)
+}
+
+func TestFrontendAccountDirectoryPollingCredentialOnlyClearsCancellation(t *testing.T) {
+	vm := frontendInsightsVM(t, "hooks/serverState.js")
+	frontendPollingRun(t, vm, accountDirectoryPollingFixture)
+	frontendPollingRun(t, vm, `ok(requests[0],{...directorySnapshot(),cancellation:{count:1,version:"active-account"}});`)
+	frontendPollingRun(t, vm, `
+assert(presented.connected&&presented.stats.cancellation.version==="active-account","account cancellation was not published");
+props={...props,directoryFilter:{type:"credentials"}};refresh=renderDirectory();`)
+	frontendPollingRun(t, vm, `ok(requests[1],directorySnapshot([directoryCredential()],{type:"credentials"}));`)
+	frontendPollingRun(t, vm, `
+assert(presented.connected&&!presented.jobs.length&&presented.directory.credentials.length===1,"credential-only directory required an account");
+assert(presented.stats.cancellation===null,"credential-only directory retained authority to stop account tasks");unmount();`)
 }
 
 func TestFrontendAccountDirectoryPollingRejectsPartialPublication(t *testing.T) {
@@ -607,7 +626,7 @@ dialog.props.onSubmit({uploadAfterRelogin:false});
 assert(requests.length===1&&requests[0].url==="/api/jobs/relogin-batch","mixed action did not dispatch exactly one account command");
 var sent=JSON.parse(requests[0].options.body);
 assert(sent.ids.length===1&&sent.ids[0]===account.account.id&&!sent.ids[0].includes(":"),"account command body included a credential or typed wrapper ID");
-requests[0].resolve({ok:true,status:200,json:async()=>({ok:true,outcome:"queued",selected:1,queued:1,started:1,skipped:0,failed:0,unknown:0,uncertain:false,jobs:[{id:account.account.id}],failures:[]})});
+requests[0].resolve({ok:true,status:200,json:async()=>({ok:true,outcome:"queued",selected:1,queued:1,skipped:0,failed:0,unknown:0,uncertain:false,jobs:[{id:account.account.id}],failures:[]})});
 `)
 	frontendPollingRun(t, vm, `
 render();assert(appState.selectedJobIds.size===0&&inventoryWorkspace.selected.size===2&&inventoryWorkspace.selected.has(sameIdCredential.credential.id)&&inventoryWorkspace.selected.has(otherCredential.credential.id),"account receipt cleared the credential subset of a mixed selection");
@@ -956,7 +975,7 @@ if(busyImportMode==="account"){
  textForm.props.onSubmit({preventDefault(){}});selector.props.onChange({target:{value:"credential-json"}});
  tree=renderImportApp();
  assert(requests.length===1&&requests[0].url==="/api/jobs/batch"&&importFormat(tree).props.value==="auto"&&importFormat(tree).props.disabled&&!find(tree,"InventoryImportBoundary"),"same-turn account write lost format ownership");
- requests[0].resolve({ok:true,status:201,json:async()=>({created:1,updated:0,jobs:[{id:"busy-import",email:"busy@example.invalid",status:"imported"}]})});
+ requests[0].resolve({ok:true,status:201,json:async()=>({ok:true,outcome:"completed",selected:1,completed:1,created:1,updated:0,failed:0,unknown:0,unprocessed:0,uncertain:false,jobs:[{id:"busy-import",email:"busy@example.invalid",status:"imported"}]})});
 }else{
  tree=chooseImportFormat("credential-json");selector=importFormat(tree);var pane=find(tree,"InventoryImportBoundary");
  inventoryWorkspaceProps.onActivity(true);selector.props.onChange({target:{value:"auto"}});textForm.props.onSubmit({preventDefault(){}});

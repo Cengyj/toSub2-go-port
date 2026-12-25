@@ -19,8 +19,11 @@ func ParseUploadSettings(value any) (Config, UploadOptions, error) {
 	}
 	base, _ := m["baseUrl"].(string)
 	key, _ := m["adminApiKey"].(string)
-	if strings.TrimSpace(key) == "" {
-		key, _ = m["apiKey"].(string)
+	for field := range m {
+		switch strings.ToLower(field) {
+		case "apikey", "groupid", "monitorenabled", "excludedplantypes":
+			return cfg, opts, errors.New("Sub2API 连接包含已停用的字段，请重新读取服务配置")
+		}
 	}
 	base, err := normalizeBaseURL(base)
 	if err != nil {

@@ -140,14 +140,14 @@ func TestDirectorySnapshotRechecksIndependentReceiptAtSameRevision(t *testing.T)
 	item := importItem(t, r, 61)
 	claim := take(t, r, "directory-receipt")
 	intent := move(t, r, claim, Update{State: "dispatching", Code: "upload_intent", Binding: "local", Digest: hashParts("directory")})
-	refused := move(t, r, intent, Update{State: "quarantined", Code: "management_denied"})
+	refused := move(t, r, intent, Update{State: "quarantined", Code: "management_forbidden"})
 	before, err := os.ReadFile(r.itemPath(item.ID))
 	if err != nil {
 		t.Fatal(err)
 	}
 	first, err := r.DirectorySnapshot(t.Context(), Query{})
-	if err != nil || len(first.Items) != 1 || first.Items[0].State != "available" || first.Items[0].Actions.RepeatUpload {
-		t.Fatal("legacy refusal projection", err)
+	if err != nil || len(first.Items) != 1 || first.Items[0].State != "quarantined" || !first.Items[0].Actions.RepeatUpload {
+		t.Fatal("unconfirmed quarantine was released", err)
 	}
 	if _, err := r.publishReceipt(t.Context(), intent, Update{State: "accepted", Code: "remote_accepted", RemoteID: "42"}); err != nil {
 		t.Fatal(err)

@@ -22,26 +22,20 @@ import (
 	"tosub2-go-port/internal/replenish"
 )
 
-func unifiedPoolPolicyBody(t *testing.T, s *Server, mode, target string) map[string]any {
+func repairAdmissionBody(t *testing.T, s *Server, target string) map[string]any {
 	t.Helper()
-	if mode == "accounts" {
-		p := s.poolMonitor
-		return map[string]any{"mode": mode, "revision": p.Revision, "target": target, "enabled": p.Enabled,
-			"excludedPlanTypes": p.ExcludedPlanTypes, "intervalMinutes": p.IntervalMinutes, "cooldownMinutes": p.CooldownMinutes}
-	}
-	p, err := s.replenish.ExportPolicy(target)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p.ConfigRevision = s.inventoryConnection(target).Revision
-	return map[string]any{"mode": mode, "revision": s.poolMonitor.Revision, "target": target, "inventoryPolicy": p}
+	body := pipelinePoolPolicyBody(t, s, target, true)
+	automation := body["automationPolicy"].(poolAutomationPolicy)
+	automation.AutoReloginEnabled = true
+	body["automationPolicy"] = automation
+	return body
 }
 
 func applyUnifiedPool(t *testing.T, s *Server, body map[string]any) map[string]any {
 	t.Helper()
 	w := frontendRequest(s, http.MethodPost, "/api/pool-monitor", body, s.token)
 	var state map[string]any
-	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &state) != nil {
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &state) != nil || state["version"] != float64(3) {
 		t.Fatalf("unified apply: HTTP %d %s", w.Code, w.Body)
 	}
 	return state
@@ -50,49 +44,56 @@ func applyUnifiedPool(t *testing.T, s *Server, body map[string]any) map[string]a
 func TestUnifiedPoolFourCombinationsRetainIndependentPoliciesAndRestart(t *testing.T) {
 	s, _ := sharedMonitorFixture(t)
 	connectSharedMonitors(t, s, "https://sub2.synthetic.invalid", "https://cpa.synthetic.invalid")
-	body := unifiedPoolPolicyBody(t, s, "accounts", "cpa")
-	body["enabled"], body["cooldownMinutes"], body["intervalMinutes"] = true, 0, 19
-	body["excludedPlanTypes"] = []string{"free"}
-	applyUnifiedPool(t, s, body)
 	for i, target := range []string{"cpa", "sub2api"} {
-		body := unifiedPoolPolicyBody(t, s, "inventory", target)
-		p := body["inventoryPolicy"].(replenish.Policy)
-		p.Enabled, p.RefreshEnabled, p.CleanupEnabled = false, i == 0, true
-		p.IntervalMinutes, p.TargetCount, p.SourceScope = 7+i, 31+i, replenish.SourceProject
-		body["inventoryPolicy"] = p
-		state := applyUnifiedPool(t, s, body)
-		if state["inventoryPolicyTarget"] != target || state["inventoryPolicy"] == nil || s.poolMonitor.Mode != "inventory" ||
-			!s.poolMonitor.Enabled || s.poolMonitor.Target != "cpa" || s.monitor.Configuration().Enabled || s.cpa.MonitorEnabled {
-			t.Fatal("mode switch lost the retained account policy or enabled both engines")
-		}
-		if s.poolMonitor.CooldownMinutes != 0 || s.poolMonitor.IntervalMinutes != 19 || !reflect.DeepEqual(s.poolMonitor.ExcludedPlanTypes, []string{"free"}) {
-			t.Fatal("inventory save changed account rules")
-		}
-		if end, err := s.guardAccountMonitor(t.Context(), "cpa"); err == nil {
-			end()
-			t.Fatal("inactive account mode admitted work")
-		}
-		end, err := s.guardInventoryMonitor(t.Context(), target)
-		if err != nil {
-			t.Fatal("independent cleanup switch was not retained", err)
-		}
-		end()
-		retained, revision := s.poolMonitor.clone().InventoryPolicies, s.poolMonitor.InventoryTargetRevision
-		body = unifiedPoolPolicyBody(t, s, "accounts", target)
-		applyUnifiedPool(t, s, body)
-		if s.poolMonitor.Mode != "accounts" || !s.poolMonitorAllows(target) ||
-			!reflect.DeepEqual(retained, s.poolMonitor.InventoryPolicies) || revision != s.poolMonitor.InventoryTargetRevision {
-			t.Fatal("account save changed dormant inventory policies or selection epoch")
-		}
-		if end, err := s.guardInventoryMonitor(t.Context(), target); err == nil {
-			end()
-			t.Fatal("inactive inventory mode admitted work")
+		other := []string{"sub2api", "cpa"}[i]
+		for _, repair := range []bool{false, true} {
+			for _, cleanup := range []bool{false, true} {
+				before := s.poolMonitor.clone()
+				body := pipelinePoolPolicyBody(t, s, target, true)
+				a := body["automationPolicy"].(poolAutomationPolicy)
+				a.AutoReloginEnabled, a.CooldownMinutes, a.ExcludedPlanTypes = repair, i, []string{"free"}
+				p := body["inventoryPolicy"].(replenish.Policy)
+				p.Enabled, p.RefreshEnabled, p.CleanupEnabled = false, i == 0, cleanup
+				p.IntervalMinutes, p.TargetCount, p.SourceScope = 7+i, 31+i, replenish.SourceProject
+				body["automationPolicy"], body["inventoryPolicy"] = a, p
+				state := applyUnifiedPool(t, s, body)
+				current := s.poolMonitor
+				p.Revision++
+				if state["inventoryPolicyTarget"] != target || state["inventoryPolicy"] == nil || !current.Enabled ||
+					current.Target != target || current.InventoryTarget != target ||
+					!reflect.DeepEqual(current.AutomationPolicies[target], a) || current.InventoryPolicies[target] != p {
+					t.Fatal("save changed the submitted target, intent or switches")
+				}
+				if !reflect.DeepEqual(current.AutomationPolicies[other], before.AutomationPolicies[other]) ||
+					current.InventoryPolicies[other] != before.InventoryPolicies[other] {
+					t.Fatal("editing one target changed the other target's saved policy")
+				}
+				revision := before.InventoryTargetRevision
+				if before.Target != target {
+					revision++
+				}
+				if current.InventoryTargetRevision != revision || current.Revision != before.Revision+1 {
+					t.Fatal("selection and policy revisions did not advance independently")
+				}
+				for _, service := range []string{target, other} {
+					for _, inventory := range []bool{false, true} {
+						want := service == target && (inventory && cleanup || !inventory && repair)
+						release, err := s.guardMonitor(t.Context(), service, inventory)
+						if release != nil {
+							release()
+						}
+						if (err == nil) != want || (release != nil) != want {
+							t.Fatalf("wrong admission for %s inventory=%t repair=%t cleanup=%t: %v", service, inventory, repair, cleanup, err)
+						}
+					}
+				}
+			}
 		}
 	}
 	before := s.poolMonitor.clone()
 	restored := NewServer(s.cfg, s.jobs, embed.FS{}, nil, s.monitorVault)
 	defer restored.Close()
-	if !reflect.DeepEqual(before, restored.poolMonitor) || !restored.poolMonitorAllows(before.Target) {
+	if !reflect.DeepEqual(before, restored.poolMonitor) || !restored.inventoryAutomaticAllowed(before.Target) {
 		t.Fatal("restart lost unified policies or selection")
 	}
 	for _, target := range []string{"sub2api", "cpa"} {
@@ -108,84 +109,62 @@ func TestUnifiedPoolFourCombinationsRetainIndependentPoliciesAndRestart(t *testi
 		InventoryPolicies  map[string]replenish.Policy     `json:"inventoryPolicies"`
 	}
 	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &editor) != nil || editor.EditorVersion != 3 || len(editor.AutomationPolicies) != 2 || len(editor.InventoryPolicies) != 2 || bytesContainSecret(response.Body.Bytes()) {
-		t.Fatal("legacy authority did not expose complete, redacted unified editor drafts")
+		t.Fatal("authority did not expose complete, redacted unified editor drafts")
 	}
 	if !reflect.DeepEqual(before, restored.poolMonitor) {
-		t.Fatal("reading the new editor changed the saved legacy authority")
+		t.Fatal("reading the editor changed the saved authority")
 	}
 }
 
-func TestUnifiedPoolLegacyMigrationPreservesFilesAndBlocksAmbiguity(t *testing.T) {
-	for _, scenario := range []string{"sole-inventory", "both-modes", "both-inventory-targets", "broken-inactive-policy"} {
-		t.Run(scenario, func(t *testing.T) {
-			s, _ := sharedMonitorFixture(t)
-			connectSharedMonitors(t, s, "https://sub2.synthetic.invalid", "https://cpa.synthetic.invalid")
-			path, prior := safetyInventoryPolicy(t, s, "cpa", true, false)
-			if scenario == "both-inventory-targets" {
-				safetyInventoryPolicy(t, s, "sub2api", false, true)
-			}
-			legacy := s.poolMonitor.clone()
-			legacy.Version, legacy.Enabled = 1, scenario == "both-modes"
-			writeSafetyDocument(t, s.poolMonitorFile(), legacy)
-			s.initializePoolMonitor()
-			before, _ := os.ReadFile(s.poolMonitorFile())
-			if scenario == "sole-inventory" && (s.poolMonitor.Mode != "inventory" || s.poolMonitor.InventoryTarget != "cpa") {
-				t.Fatal("sole legacy inventory mode was not restored")
-			}
-			if scenario == "both-modes" || scenario == "both-inventory-targets" {
-				if readMonitorSafety(t, s).Reason != "mode_conflict" {
-					t.Fatal("ambiguous old intents were silently selected")
-				}
-				for _, inventory := range []bool{false, true} {
-					if end, err := s.guardMonitor(t.Context(), "cpa", inventory); err == nil {
-						end()
-						t.Fatal("legacy conflict admitted automatic work")
-					}
-				}
-			}
-			if scenario == "broken-inactive-policy" {
-				bad := filepath.Join(s.cfg.OutputRoot, "inventory-control-v1", "sub2api", "policy.json")
-				if err := privatefile.Write(t.Context(), bad, []byte("null")); err != nil {
-					t.Fatal(err)
-				}
-				reply := frontendRequest(s, http.MethodPost, "/api/pool-monitor", unifiedPoolPolicyBody(t, s, "accounts", "cpa"), s.token)
-				after, _ := os.ReadFile(s.poolMonitorFile())
-				if reply.Code != http.StatusConflict || !bytes.Equal(before, after) {
-					t.Fatal("migration overwrote an unreadable dormant policy")
-				}
-				return
-			}
-			applyUnifiedPool(t, s, unifiedPoolPolicyBody(t, s, "inventory", "cpa"))
-			if s.poolMonitor.Version != 2 || s.poolMonitor.Mode != "inventory" || readMonitorSafety(t, s).Reason != "" {
-				t.Fatal("explicit apply did not resolve old conflict")
-			}
-			if after, err := os.ReadFile(path); err != nil || !bytes.Equal(prior, after) {
-				t.Fatal("migration rewrote the legacy backup policy")
-			}
-			// Once published, dormant legacy files cannot alter the chosen rules.
-			if err := privatefile.Write(t.Context(), path, []byte("null")); err != nil {
-				t.Fatal(err)
-			}
-			if p, err := s.replenish.ExportPolicy("cpa"); err != nil || !p.Enabled {
-				t.Fatal("v2 read fell back to damaged legacy policy", err)
-			}
-		})
+func TestUnifiedPoolDoesNotImportIndependentPolicyOnFirstUse(t *testing.T) {
+	s, _ := sharedMonitorFixture(t)
+	if err := os.Remove(s.poolMonitorFile()); err != nil {
+		t.Fatal(err)
+	}
+	// Both standalone policies were enabled, and their target differs from
+	// the default. Neither may influence initialization or the first save.
+	cp, cpa := safetyInventoryPolicy(t, s, "cpa", true, false)
+	sp, sub2 := safetyInventoryPolicy(t, s, "sub2api", false, true)
+	path := filepath.Join(s.cfg.OutputRoot, "inventory-control-v1", "automatic-target.json")
+	selection := writeSafetyDocument(t, path, map[string]any{"schema": 1, "target": "cpa", "revision": 9})
+	s.initializePoolMonitor()
+	if s.poolMonitor.Version != 3 || s.poolMonitor.Enabled || s.poolMonitor.Target != "sub2api" || s.poolMonitor.Revision != 0 ||
+		s.poolMonitor.InventoryTargetRevision != 0 || readMonitorSafety(t, s).Reason != "" {
+		t.Fatal("standalone selection affected a new monitor")
+	}
+	for _, target := range []string{"cpa", "sub2api"} {
+		p, err := s.replenish.ExportPolicy(target)
+		if err != nil || p != replenish.DefaultPolicyForTarget(target) || s.poolMonitor.AutomationPolicies[target].AutoReloginEnabled {
+			t.Fatal("standalone switches imported into a new monitor", target, err)
+		}
+	}
+	applyPoolV3(t, s, pipelinePoolPolicyBody(t, s, "cpa", false))
+	for name, prior := range map[string][]byte{cp: cpa, sp: sub2, path: selection} {
+		if after, err := os.ReadFile(name); err != nil || !bytes.Equal(prior, after) {
+			t.Fatal("unrelated standalone file changed", err)
+		}
+	}
+	if err := privatefile.Write(t.Context(), cp, []byte("null")); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := s.replenish.ExportPolicy("cpa"); err != nil || p.Enabled || p.Revision != 1 {
+		t.Fatal("saved policy fell back to stale local settings", err)
 	}
 }
 
 func TestUnifiedPoolSaveFailuresConflictAndUnknownCanBeRepaired(t *testing.T) {
 	s, _ := sharedMonitorFixture(t)
 	connectSharedMonitors(t, s, "https://sub2.synthetic.invalid", "https://cpa.synthetic.invalid")
-	applyUnifiedPool(t, s, unifiedPoolPolicyBody(t, s, "accounts", "cpa"))
+	applyPoolV3(t, s, pipelinePoolPolicyBody(t, s, "cpa", false))
 	before, _ := os.ReadFile(s.poolMonitorFile())
-	body := unifiedPoolPolicyBody(t, s, "inventory", "cpa")
+	body := pipelinePoolPolicyBody(t, s, "cpa", true)
 	policy := body["inventoryPolicy"].(replenish.Policy)
 	policy.CleanupEnabled = true
 	body["inventoryPolicy"] = policy
 	s.poolMonitorWrite = func(context.Context, string, []byte) error { return errors.New("synthetic pre-replacement failure") }
 	reply := frontendRequest(s, http.MethodPost, "/api/pool-monitor", body, s.token)
 	after, _ := os.ReadFile(s.poolMonitorFile())
-	if reply.Code != http.StatusInternalServerError || !bytes.Equal(before, after) || s.poolMonitor.Mode != "accounts" {
+	if reply.Code != http.StatusInternalServerError || !bytes.Equal(before, after) || s.poolMonitor.Enabled || s.poolMonitor.InventoryPolicies["cpa"].CleanupEnabled {
 		t.Fatal("failed save published part of the edit")
 	}
 	s.poolMonitorWrite = func(ctx context.Context, path string, b []byte) error {
@@ -202,13 +181,13 @@ func TestUnifiedPoolSaveFailuresConflictAndUnknownCanBeRepaired(t *testing.T) {
 		t.Fatal("uncertain known bytes cannot be read back for explicit repair", err)
 	}
 	s.poolMonitorWrite = nil
-	applyUnifiedPool(t, s, unifiedPoolPolicyBody(t, s, "inventory", "cpa"))
+	applyUnifiedPool(t, s, pipelinePoolPolicyBody(t, s, "cpa", true))
 	if s.poolMonitorUncertain || s.poolMonitorError != "" || !s.inventoryAutomaticAllowed("cpa") {
 		t.Fatal("confirmed save did not repair the unknown result")
 	}
-	// Identical stale revisions cannot both commit, including different modes.
-	a := unifiedPoolPolicyBody(t, s, "accounts", "sub2api")
-	b := unifiedPoolPolicyBody(t, s, "inventory", "sub2api")
+	// Identical stale revisions cannot both commit, including different targets.
+	a := pipelinePoolPolicyBody(t, s, "cpa", false)
+	b := pipelinePoolPolicyBody(t, s, "sub2api", true)
 	var wg sync.WaitGroup
 	var successes atomic.Int32
 	for _, request := range []map[string]any{a, b} {
@@ -230,21 +209,19 @@ func TestUnifiedPoolSaveFailuresConflictAndUnknownCanBeRepaired(t *testing.T) {
 func TestUnifiedPoolLegacyWriteEntrypointsBlockedAndManualInventoryKept(t *testing.T) {
 	s := newManualInventoryTestServer(t)
 	item := importManualSub2Credential(t, s, "unified-preserve")
-	s.poolMonitorGate.Store(&poolMonitorGate{})
-	s.initializePoolMonitor()
 	connectSharedMonitors(t, s, "https://sub2.synthetic.invalid", "https://cpa.synthetic.invalid")
-	applyUnifiedPool(t, s, unifiedPoolPolicyBody(t, s, "accounts", "cpa"))
+	applyPoolV3(t, s, pipelinePoolPolicyBody(t, s, "cpa", false))
 	for path, body := range map[string]any{
 		"/api/inventory/automatic-target":   map[string]any{"target": "cpa", "revision": 0},
 		"/api/inventory/targets/cpa/policy": replenish.DefaultPolicy(),
 	} {
-		if r := frontendRequest(s, http.MethodPut, path, body, s.token); r.Code != http.StatusConflict {
+		if r := frontendRequest(s, http.MethodPut, path, body, s.token); r.Code != http.StatusNotFound {
 			t.Fatal("legacy editor bypassed unified authority", path, r.Code)
 		}
 	}
 	for _, path := range []string{"/api/inventory/items?page=1&pageSize=15", "/api/inventory/items/" + item.ID + "/download", "/api/inventory/runs?target=sub2api&page=1&pageSize=15"} {
 		if r := frontendRequest(s, http.MethodGet, path, nil, s.token); r.Code != http.StatusOK {
-			t.Fatal("inactive inventory mode lost independent local access", path, r.Code)
+			t.Fatal("paused monitor lost independent local access", path, r.Code)
 		}
 	}
 }
@@ -253,8 +230,6 @@ func TestUnifiedPoolInventoryAutomaticUsesOnlySelectedTarget(t *testing.T) {
 	for _, target := range []string{"cpa", "sub2api"} {
 		t.Run(target, func(t *testing.T) {
 			s := newManualInventoryTestServer(t)
-			s.poolMonitorGate.Store(&poolMonitorGate{})
-			s.initializePoolMonitor()
 			var reads atomic.Int32
 			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				reads.Add(1)
@@ -272,7 +247,7 @@ func TestUnifiedPoolInventoryAutomaticUsesOnlySelectedTarget(t *testing.T) {
 			}))
 			defer remote.Close()
 			connectSharedMonitors(t, s, remote.URL, remote.URL)
-			body := unifiedPoolPolicyBody(t, s, "inventory", target)
+			body := pipelinePoolPolicyBody(t, s, target, true)
 			p := body["inventoryPolicy"].(replenish.Policy)
 			p.CleanupEnabled = true
 			body["inventoryPolicy"] = p
@@ -291,39 +266,63 @@ func TestUnifiedPoolInventoryAutomaticUsesOnlySelectedTarget(t *testing.T) {
 			if !errors.Is(err, replenish.ErrPaused) || reads.Load() != before {
 				t.Fatal("inactive target executed a remote request", err)
 			}
-			applyUnifiedPool(t, s, unifiedPoolPolicyBody(t, s, "accounts", "cpa"))
-			_, err = s.replenish.Act(t.Context(), target, "auto-maintain", "unified-inactive-automatic", p.Revision, s.inventoryConnection(target).Revision)
+			paused := applyPoolV3(t, s, pipelinePoolPolicyBody(t, s, target, false))
+			_, err = s.replenish.Act(t.Context(), target, "auto-maintain", "unified-inactive-automatic", paused.InventoryPolicies[target].Revision, s.inventoryConnection(target).Revision)
 			if !errors.Is(err, replenish.ErrPaused) || reads.Load() != before {
-				t.Fatal("inactive mode executed a remote request", err)
+				t.Fatal("paused master executed a remote request", err)
 			}
 		})
 	}
 }
 
-func TestUnifiedPoolPublicationPreservesQueuedWorkUnlessNewModeVetoesIt(t *testing.T) {
-	for _, outcome := range []string{"failed-save", "same-mode", "other-mode"} {
+// Isolate the publication lock from the parent state machine. Use a
+// synthetic parent and retain the real account policy lease for the child.
+func queuePublicationChild(t *testing.T, s *Server, manager *jobs.Manager, job *jobs.Job) jobs.AutomationRef {
+	t.Helper()
+	policy, err := s.pipelineConfiguration(t.Context())
+	if err != nil || policy.Target != "cpa" || !policy.AutoReloginEnabled {
+		t.Fatal("missing CPA policy", err)
+	}
+	ref := jobs.AutomationRef{CycleID: "publication", ChildID: job.ID, Purpose: jobs.AutomaticPurposeRepair401, Target: policy.Target, PolicyRevision: policy.Revision, ConfigRevision: policy.ConfigRevision}
+	manager.SetAutomaticChildGuard(func(ctx context.Context, got jobs.AutomationRef) (func(), error) {
+		if got != ref {
+			return nil, jobs.ErrAutomaticChildChanged
+		}
+		return s.guardAccountMonitor(ctx, got.Target)
+	})
+	s.cpaMu.Lock()
+	cfg := s.cpaConfigLocked()
+	s.cpaMu.Unlock()
+	child, err := manager.QueueAutomaticChild(t.Context(), jobs.AutomaticChildRequest{
+		Ref: ref, JobID: job.ID, Backend: cpaAutoRepairBackend(cfg),
+		ExpectedOperationAt: job.LastOperationAt, ExpectedOAuthResultID: job.OAuthResultID,
+		Values: map[string]any{
+			"cpaRepairAccountId": "synthetic-account", "cpaRepairFilename": job.Email + ".json", "cpaConfig": map[string]any{"baseUrl": cfg.BaseURL, "adminApiKey": cfg.APIKey},
+		},
+	})
+	if err != nil || !child.Admitted || !child.PersistenceConfirmed || child.Ref != ref {
+		t.Fatal("publication fixture lost its child", err)
+	}
+	return ref
+}
+
+func TestUnifiedPoolPublicationPreservesQueuedWorkUnlessNewPolicyVetoesIt(t *testing.T) {
+	for _, outcome := range []string{"failed-save", "same-policy", "disable-repair"} {
 		t.Run(outcome, func(t *testing.T) {
 			s, manager := sharedMonitorFixture(t)
 			connectSharedMonitors(t, s, "https://sub2.synthetic.invalid", "https://cpa.synthetic.invalid")
-			body := unifiedPoolPolicyBody(t, s, "accounts", "cpa")
-			body["enabled"] = true
+			body := repairAdmissionBody(t, s, "cpa")
 			applyUnifiedPool(t, s, body)
 			job, err := manager.Submit(jobs.Spec{ID: "unified-queued", Email: "unified-queued@example.invalid", ImportOnly: true,
 				Input: map[string]any{"authorizationMethod": jobs.AuthorizationMethodChatGPT}})
 			if err != nil {
 				t.Fatal(err)
 			}
-			s.cpaMu.Lock()
-			cfg := s.cpaConfigLocked()
-			s.cpaMu.Unlock()
-			if _, err := manager.QueueCPAAutoRepair(job.ID, cpaAutoRepairBackend(cfg), map[string]any{
-				"cpaRepairAccountId": "synthetic-account", "cpaConfig": map[string]any{"baseUrl": cfg.BaseURL, "adminApiKey": cfg.APIKey},
-			}); err != nil {
-				t.Fatal(err)
-			}
+			queuePublicationChild(t, s, manager, job)
 			entered, finish := make(chan struct{}), make(chan struct{})
 			var once sync.Once
 			end := func() { once.Do(func() { close(finish) }) }
+			defer manager.Shutdown(context.Background())
 			defer end()
 			s.poolMonitorWrite = func(ctx context.Context, path string, raw []byte) error {
 				close(entered)
@@ -335,9 +334,11 @@ func TestUnifiedPoolPublicationPreservesQueuedWorkUnlessNewModeVetoesIt(t *testi
 			}
 			var ran atomic.Int32
 			manager.SetRunner(func(context.Context, *jobs.Job, func(jobs.JobEvent)) error { ran.Add(1); return nil })
-			body = unifiedPoolPolicyBody(t, s, "accounts", "cpa")
-			if outcome == "other-mode" {
-				body = unifiedPoolPolicyBody(t, s, "inventory", "cpa")
+			body = pipelinePoolPolicyBody(t, s, "cpa", true)
+			if outcome == "disable-repair" {
+				a := body["automationPolicy"].(poolAutomationPolicy)
+				a.AutoReloginEnabled = false
+				body["automationPolicy"] = a
 			}
 			done := make(chan *httptest.ResponseRecorder, 1)
 			go func() { done <- frontendRequest(s, http.MethodPost, "/api/pool-monitor", body, s.token) }()
@@ -347,7 +348,6 @@ func TestUnifiedPoolPublicationPreservesQueuedWorkUnlessNewModeVetoesIt(t *testi
 				t.Fatal("save never reached its isolated publication boundary")
 			}
 			manager.Start()
-			defer manager.Shutdown(context.Background())
 			// The scheduler is now awake while the save is blocked. Its queue
 			// remains meaningful, without temporarily disabling the policy.
 			time.Sleep(30 * time.Millisecond)
@@ -366,13 +366,13 @@ func TestUnifiedPoolPublicationPreservesQueuedWorkUnlessNewModeVetoesIt(t *testi
 			deadline := time.After(5 * time.Second)
 			for {
 				current, _ := manager.Get(job.ID)
-				if outcome == "other-mode" && current.OperationStatus == "skipped" {
+				if outcome == "disable-repair" && current.OperationStatus == "skipped" {
 					if ran.Load() != 0 {
-						t.Fatal("mode-vetoed queued operation executed")
+						t.Fatal("queued operation ran after automatic repair was disabled")
 					}
 					break
 				}
-				if outcome != "other-mode" && ran.Load() == 1 {
+				if outcome != "disable-repair" && ran.Load() == 1 {
 					break
 				}
 				select {
@@ -385,10 +385,8 @@ func TestUnifiedPoolPublicationPreservesQueuedWorkUnlessNewModeVetoesIt(t *testi
 	}
 }
 
-func TestUnifiedPoolManualExecutionIsNotCanceledByModeChanges(t *testing.T) {
+func TestUnifiedPoolManualExecutionBlocksPolicyEditsUntilCompletion(t *testing.T) {
 	s := newManualInventoryTestServer(t)
-	s.poolMonitorGate.Store(&poolMonitorGate{})
-	s.initializePoolMonitor()
 	entered, proceed := make(chan struct{}), make(chan struct{})
 	var reads atomic.Int32
 	var once sync.Once
@@ -408,7 +406,7 @@ func TestUnifiedPoolManualExecutionIsNotCanceledByModeChanges(t *testing.T) {
 	defer remote.Close()
 	defer end()
 	connectSharedMonitors(t, s, remote.URL, remote.URL)
-	body := unifiedPoolPolicyBody(t, s, "inventory", "cpa")
+	body := pipelinePoolPolicyBody(t, s, "cpa", true)
 	p := body["inventoryPolicy"].(replenish.Policy)
 	p.Enabled = true
 	body["inventoryPolicy"] = p
@@ -430,40 +428,41 @@ func TestUnifiedPoolManualExecutionIsNotCanceledByModeChanges(t *testing.T) {
 		t.Fatal("manual operation did not enter its original remote read")
 	}
 	before, _ := os.ReadFile(s.poolMonitorFile())
-	reply := frontendRequest(s, http.MethodPost, "/api/pool-monitor", unifiedPoolPolicyBody(t, s, "inventory", "sub2api"), s.token)
+	reply := frontendRequest(s, http.MethodPost, "/api/pool-monitor", pipelinePoolPolicyBody(t, s, "sub2api", true), s.token)
 	after, _ := os.ReadFile(s.poolMonitorFile())
 	if reply.Code != http.StatusConflict || !bytes.Contains(reply.Body.Bytes(), []byte(`"code":"busy"`)) || !bytes.Equal(before, after) {
 		t.Fatal("inventory save invalidated an in-progress manual operation", reply.Code)
 	}
-	// This switch changes no inventory policy or selection revision. The
-	// independent manual operation therefore retains its original authority.
+	// Even a relogin-only edit must pass the same publication barrier, as
+	// v3 advances the selected inventory revision on every complete save.
 	selectionRevision := s.poolMonitor.InventoryTargetRevision
-	applyUnifiedPool(t, s, unifiedPoolPolicyBody(t, s, "accounts", "cpa"))
-	if s.poolMonitor.InventoryTargetRevision != selectionRevision || s.poolMonitor.InventoryPolicies["cpa"] != p {
-		t.Fatal("account-only save changed manual inventory authority")
+	sameTarget := repairAdmissionBody(t, s, "cpa")
+	reply = frontendRequest(s, http.MethodPost, "/api/pool-monitor", sameTarget, s.token)
+	after, err := os.ReadFile(s.poolMonitorFile())
+	if reply.Code != http.StatusConflict || !bytes.Contains(reply.Body.Bytes(), []byte(`"code":"busy"`)) || err != nil || !bytes.Equal(before, after) ||
+		s.poolMonitor.InventoryTargetRevision != selectionRevision || s.poolMonitor.InventoryPolicies["cpa"] != p {
+		t.Fatal("relogin-only edit changed manual inventory authority", reply.Code, err)
 	}
 	select {
 	case <-done:
-		t.Fatal("account mode switch canceled the manual remote read")
+		t.Fatal("rejected edit canceled the manual remote read")
 	default:
 	}
 	end()
 	select {
 	case result := <-done:
 		if result.err != nil || result.run.FinishedAt.IsZero() || result.run.Code == "automatic_target_changed" || result.run.Code == "revision_changed" {
-			t.Fatal("manual operation failed after a non-interfering mode change", result.err, result.run.Code)
+			t.Fatal("manual operation failed after a refused edit", result.err, result.run.Code)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("manual operation failed to finish")
 	}
-	applyUnifiedPool(t, s, unifiedPoolPolicyBody(t, s, "inventory", "sub2api"))
+	applyUnifiedPool(t, s, pipelinePoolPolicyBody(t, s, "sub2api", true))
 }
 
 func TestUnifiedPoolPendingReceiptSurvivesSwitchesAndRestartWithoutReplay(t *testing.T) {
 	s := newManualInventoryTestServer(t)
 	item := importManualSub2Credential(t, s, "unified-pending")
-	s.poolMonitorGate.Store(&poolMonitorGate{})
-	s.initializePoolMonitor()
 	var writes atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != scopedImportEndpoint {
@@ -478,7 +477,7 @@ func TestUnifiedPoolPendingReceiptSurvivesSwitchesAndRestartWithoutReplay(t *tes
 	}))
 	defer remote.Close()
 	connectSharedMonitors(t, s, remote.URL, remote.URL)
-	applyUnifiedPool(t, s, unifiedPoolPolicyBody(t, s, "inventory", "sub2api"))
+	applyUnifiedPool(t, s, pipelinePoolPolicyBody(t, s, "sub2api", true))
 	const operation = "unified-preserve-pending-receipt"
 	p := s.poolMonitor.InventoryPolicies["sub2api"]
 	request := map[string]any{"operationId": operation, "policyRevision": p.Revision,
@@ -513,12 +512,18 @@ func TestUnifiedPoolPendingReceiptSurvivesSwitchesAndRestartWithoutReplay(t *tes
 			t.Fatal("pending protected inventory record changed", err)
 		}
 	}
-	for _, selection := range [][2]string{{"accounts", "cpa"}, {"inventory", "cpa"}, {"accounts", "sub2api"}, {"inventory", "sub2api"}} {
-		applyUnifiedPool(t, s, unifiedPoolPolicyBody(t, s, selection[0], selection[1]))
-		verify(s)
+	for _, target := range []string{"cpa", "sub2api"} {
+		for _, enabled := range []bool{true, false} {
+			applyPoolV3(t, s, pipelinePoolPolicyBody(t, s, target, enabled))
+			verify(s)
+		}
 	}
 	restored := NewServer(s.cfg, s.jobs, embed.FS{}, nil, s.monitorVault)
 	defer restored.Close()
+	if err := restored.poolPipeline.Tick(t.Context()); err != nil {
+		t.Fatal("paused scheduler could not reconcile after restart", err)
+	}
+	verify(restored)
 	restored.StartInventory(t.Context())
 	restored.StartMonitor(t.Context())
 	verify(restored)

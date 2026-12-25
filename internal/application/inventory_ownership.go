@@ -208,7 +208,7 @@ func UploadCPAAccount(ctx context.Context, repo *inventory.Repository, cfg cpa.C
 // MatchCPARepair verifies the provenance of the listed filename before
 // admitting a repair and again before writing back to the same file.
 func MatchCPARepair(ctx context.Context, repo *inventory.Repository, base string, account map[string]any, remote cpa.RemoteAuthFile, email, accountID string) (bool, error) {
-	if !inventory.ValidProjectMarker(remote.Note) || cpa.IsLegacyAuthFilename(remote.Filename) {
+	if !inventory.ValidProjectMarker(remote.Note) {
 		return remote.MatchesIdentity(email, accountID, ""), nil
 	}
 	instance, err := InventoryInstance("cpa", base)

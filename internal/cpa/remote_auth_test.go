@@ -15,7 +15,8 @@ import (
 )
 
 func TestListAuthFilesUsesSafeManagementProtocolAndMinimalMetadata(t *testing.T) {
-	filename := LegacyAuthFilename("user@example.com", "workspace-123")
+	filename := "user@example.com.json"
+	marker := WorkspaceMarker("user@example.com", "workspace-123")
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -23,7 +24,7 @@ func TestListAuthFilesUsesSafeManagementProtocolAndMinimalMetadata(t *testing.T)
 			t.Error("invalid management list request")
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"observed_at": "2026-11-13T00:00:00Z", "files": []any{
-			map[string]any{"name": filename, "type": "codex", "provider": "codex", "status": "error", "status_message": "unauthorized (refresh token invalid)", "email": "User@Example.com", "source": "file", "id_token": map[string]any{"chatgpt_account_id": "workspace-123", "plan_type": "team"}, "access_token": "private-access", "path": "/private/auth.json", "private_data": "private-value"},
+			map[string]any{"name": filename, "note": marker, "type": "codex", "provider": "codex", "status": "error", "status_message": "unauthorized (refresh token invalid)", "email": "User@Example.com", "source": "file", "id_token": map[string]any{"chatgpt_account_id": "workspace-123", "plan_type": "team"}, "access_token": "private-access", "path": "/private/auth.json", "private_data": "private-value"},
 			map[string]any{"name": "someone-elses.json", "type": "codex", "status": "error", "status_message": "invalid_grant", "email": "user@example.com", "id_token": "private-token"},
 		}})
 	}))
@@ -97,7 +98,11 @@ func TestRemoteNeedsReloginRequiresUnambiguousAuthorizationEvidence(t *testing.T
 }
 
 func TestRemoteAuthIdentityAndPlanEvidence(t *testing.T) {
-	filename := LegacyAuthFilename("user@example.com", "workspace-123")
+	filename := "user@example.com.json"
+	marker := WorkspaceMarker("user@example.com", "workspace-123")
+	if (RemoteAuthFile{Filename: marker, Note: marker}).MatchesIdentity("user@example.com", "workspace-123", "") {
+		t.Fatal("a workspace note alone must not identify the file")
+	}
 	for _, test := range []struct {
 		name   string
 		fields map[string]any
@@ -117,11 +122,12 @@ func TestRemoteAuthIdentityAndPlanEvidence(t *testing.T) {
 		{"mismatched-account", map[string]any{"account_id": "other"}, 1, false, ""},
 		{"other-provider", map[string]any{"provider": "claude"}, 0, false, ""},
 		{"invalid-email", map[string]any{"email": "not an email"}, 0, false, ""},
-		{"non-owned-file", map[string]any{"name": "user@example.com.json"}, 0, false, ""},
+		{"non-owned-file", map[string]any{"note": ""}, 0, false, ""},
+		{"marker-as-address", map[string]any{"name": marker}, 0, false, ""},
 		{"traversal", map[string]any{"name": "../" + filename}, 0, false, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			entry := map[string]any{"name": filename, "type": "codex", "status": "error", "status_message": "token expired"}
+			entry := map[string]any{"name": filename, "note": marker, "type": "codex", "status": "error", "status_message": "token expired"}
 			for k, v := range test.fields {
 				entry[k] = v
 			}
@@ -138,7 +144,7 @@ func TestRemoteAuthIdentityAndPlanEvidence(t *testing.T) {
 }
 
 func TestListAuthFilesRejectsMalformedAmbiguousOrPrivateFailureResponses(t *testing.T) {
-	file := fmt.Sprintf(`{"name":%q,"type":"codex","status":"error","status_message":"token expired"}`, LegacyAuthFilename("user@example.com", "workspace-123"))
+	file := fmt.Sprintf(`{"name":"user@example.com.json","note":%q,"type":"codex","status":"error","status_message":"token expired"}`, WorkspaceMarker("user@example.com", "workspace-123"))
 	for _, test := range []struct {
 		name   string
 		status int
@@ -188,7 +194,7 @@ func TestListAuthFilesEmptyDiskAndCanceledReads(t *testing.T) {
 	if err != nil || files == nil || len(files) != 0 {
 		t.Fatalf("empty list=%+v; error=%v", files, err)
 	}
-	data, _ := json.Marshal(map[string]any{"files": []any{map[string]any{"name": LegacyAuthFilename("user@example.com", "workspace-123"), "type": "codex", "email": "user@example.com"}}})
+	data, _ := json.Marshal(map[string]any{"files": []any{map[string]any{"name": "user@example.com.json", "note": WorkspaceMarker("user@example.com", "workspace-123"), "type": "codex", "email": "user@example.com"}}})
 	files, err = parseAuthList(data)
 	if err != nil || len(files) != 1 || files[0].NeedsRelogin {
 		t.Fatalf("disk-only listing=%+v; error=%v", files, err)

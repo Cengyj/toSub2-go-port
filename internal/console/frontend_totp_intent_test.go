@@ -20,7 +20,7 @@ func TestFrontendTOTPIntentSurvivesLostResponseAndDialogRetry(t *testing.T) {
 	vm := frontendAppCommandVM(t)
 	frontendPollingRun(t, vm, `
 var tree=prepareBatch(), handlerErrors=[];
-var recoveryJob={id:"intent",email:"intent@synthetic.invalid",status:"failed",operationStatus:"failed",canResetTotp:true,totpKnownEnabled:true};
+var recoveryJob={id:"intent",accountVersion:"seen-intent",authorizationMethod:"chatgpt",email:"intent@synthetic.invalid",status:"failed",operationStatus:"failed",canResetTotp:true,totpKnownEnabled:true};
 appState.setJobs([recoveryJob]);appState.setJobSelectionIndex([recoveryJob]);appState.setSelectedJobIds(new Set());tree=render();
 findMatching(tree,node=>node.type==="JobRow"&&node.props.job.id==="intent").props.onSetupTotp(true);
 var dialog=find(render(),"TotpActionDialog"),firstIntent=dialog.props.action.totpIntentId;

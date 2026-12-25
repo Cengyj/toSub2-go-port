@@ -14,10 +14,9 @@ import (
 	remote "tosub2-go-port/internal/inventoryremote"
 )
 
-// Recreate the two independently durable files from a legacy crash. The
-// immutable acceptance exists, but the item still contains the earlier intent.
-// Use the repository's own receipt and remove only the optional response time.
-func legacyPendingAcceptance(t *testing.T, x *fixture, item inventory.Item, code string) {
+// Remove the acceptance time from a receipt committed before its item
+// projection. Neither the last dispatch clock nor restart time can replace it.
+func untimedPendingAcceptance(t *testing.T, x *fixture, item inventory.Item, code string) {
 	t.Helper()
 	ctx := t.Context()
 	root := filepath.Join(x.svc.dataRoot, "credential-inventory", "v1")
@@ -46,14 +45,12 @@ func legacyPendingAcceptance(t *testing.T, x *fixture, item inventory.Item, code
 	if err := commitEncoded(ctx, path, before); err != nil {
 		t.Fatal(err)
 	}
-	evidence, err := x.repo.ReadUploadAttempt(ctx, item.ID, item.OperationID)
-	if err != nil || !evidence.Intent || evidence.Result.State != "accepted" || evidence.Result.RemoteID != item.RemoteID ||
-		!evidence.Result.UploadedAt.IsZero() || evidence.Result.UploadTimeSource != "" {
-		t.Fatal("invalid legacy receipt fixture", err)
+	if _, err := x.repo.ReadUploadAttempt(ctx, item.ID, item.OperationID); !errors.Is(err, inventory.ErrConflict) {
+		t.Fatal("untimed receipt was accepted", err)
 	}
 }
 
-func TestRunRecoveryLegacyAcceptanceWithoutResponseTime(t *testing.T) {
+func TestRunRecoveryRejectsAcceptanceWithoutResponseTime(t *testing.T) {
 	for _, stage := range []string{"intent", "unknown"} {
 		for _, scenario := range []string{"missing-clock", "future-clock", "settled-clock"} {
 			name := stage + "/" + scenario
@@ -79,9 +76,9 @@ func TestRunRecoveryLegacyAcceptanceWithoutResponseTime(t *testing.T) {
 						Code: "upload_result_unknown", Outcome: "unknown", HTTPStatus: 502}
 				}
 				commitResponse(t, x, r)
-				legacyPendingAcceptance(t, x, item, code)
+				untimedPendingAcceptance(t, x, item, code)
 				path := x.svc.path(r.Target, "dispatch-time")
-				var clock, finished, checked time.Time
+				var clock time.Time
 				if existing {
 					clock = time.Now().UTC()
 					if scenario == "future-clock" {
@@ -91,40 +88,21 @@ func TestRunRecoveryLegacyAcceptanceWithoutResponseTime(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				started := time.Now().UTC()
+				journal := x.svc.runPath(r.Target, r.OperationID)
+				before, err := os.ReadFile(journal)
+				if err != nil {
+					t.Fatal(err)
+				}
 				for range 2 {
 					got, err := x.svc.Act(ctx, r.Target, r.Action, r.OperationID, r.PolicyRevision, r.ConfigRevision)
-					if err != nil || got.FinishedAt.IsZero() || got.Dispatched != 1 || got.Accepted != 1 || len(got.Results) != 1 ||
-						got.Results[0].OperationID != item.OperationID || adapter.reads != 0 || x.f.creates+x.f.deletes+x.calls != 0 {
-						t.Fatal("lost local acceptance or reopened the target", got.Code, got.Accepted, adapter.reads, err)
+					after, readErr := os.ReadFile(journal)
+					if !errors.Is(err, ErrStorage) || !got.FinishedAt.IsZero() || readErr != nil || !slices.Equal(before, after) ||
+						adapter.reads != 0 || x.f.creates+x.f.deletes+x.calls != 0 {
+						t.Fatal("untimed acceptance settled or retried a delivery", got.Code, err, readErr)
 					}
-					if !finished.IsZero() && !got.FinishedAt.Equal(finished) {
-						t.Fatal("reopened a completed operation")
-					}
-					finished = got.FinishedAt
 					var actual time.Time
-					if err := read(path, &actual); err != nil || actual.IsZero() || !clock.IsZero() && !actual.Equal(clock) {
-						t.Fatal("missing or changed cooldown", err)
-					}
-					if !existing && (actual.Before(started) || actual.After(finished)) {
-						t.Fatal("invented a response time for a legacy receipt")
-					}
-					clock = actual
-					if stage == "unknown" {
-						check := got.UploadReadback
-						if got.Results[0] != r.Results[0] || got.Pending != 0 || check == nil || check.ClaimRef != r.Claims[0] ||
-							check.Code != "remote_binding_confirmed" || check.RemoteID != item.RemoteID ||
-							check.CheckedAt.Before(started) || check.CheckedAt.After(finished) || !existing && !check.CheckedAt.Equal(clock) ||
-							!checked.IsZero() && !check.CheckedAt.Equal(checked) {
-							t.Fatal("legacy confirmation overwrote the unanswered response or used the wrong clock")
-						}
-						checked = check.CheckedAt
-					}
-					a, err := x.repo.ReadUploadAttempt(ctx, item.ID, item.OperationID)
-					if err != nil || !a.Intent || a.Result.State != "accepted" || a.Result.OperationID != item.OperationID ||
-						a.Result.Generation != item.Generation || a.Result.RemoteID != item.RemoteID || a.Result.Binding != item.Binding ||
-						a.Result.Digest != item.Digest || a.Result.Target != item.Target || a.Result.Instance != item.Instance {
-						t.Fatal("lost the original inventory receipt or its owner", err)
+					if err := read(path, &actual); existing && (err != nil || !actual.Equal(clock)) || !existing && !errors.Is(err, os.ErrNotExist) {
+						t.Fatal("untimed acceptance changed cooldown", err)
 					}
 				}
 			})
@@ -323,6 +301,7 @@ func TestRunRecoveryAfterAdvanceAtNextPreUploadReview(t *testing.T) {
 			adapter := &unavailableReadback{fixtureRemote: x.f}
 			x.c.Adapter = adapter
 			p := advanceTestPolicy()
+			p.CPACleanupMode = CPACleanupTerminal
 			p.TargetCount, p.Enabled, p.Revision, p.ConfigRevision = 4, true, x.p.Revision, x.c.Revision
 			p.PreUploadReview = PreUploadReview{Enabled: true, Count: 2, IntervalSeconds: 1}
 			var err error
@@ -363,6 +342,7 @@ func TestRunRecoveryAfterAdvanceAtNextPreUploadReview(t *testing.T) {
 			r.ReviewProgress = &ReviewProgress{Attempt: 1, Count: 2, IntervalSeconds: 1}
 			if action == "auto-maintain" {
 				r.Scheduled = true
+				r.PolicySnapshot = &RunPolicy{IntervalMinutes: 7}
 				r.CleanupStage = automaticStage(false)
 				r.ReplenishStage = &RunStage{Code: "started"}
 				if err := commit(ctx, x.svc.path(r.Target, "scheduled-operation"), inspectionReference{r.OperationID, 7}); err != nil {
@@ -374,7 +354,7 @@ func TestRunRecoveryAfterAdvanceAtNextPreUploadReview(t *testing.T) {
 			for range 2 {
 				var got Run
 				if r.Scheduled {
-					got, err = x.svc.previousInspection(ctx, r.Target, 7)
+					got, err = x.svc.previousInspection(ctx, r.Target)
 				} else {
 					got, err = x.svc.Act(ctx, r.Target, r.Action, r.OperationID, r.PolicyRevision, r.ConfigRevision)
 				}

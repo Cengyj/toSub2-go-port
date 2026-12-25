@@ -51,10 +51,10 @@ func TestPoolRepairPlanReadsOnlyVerifiedCPA401Accounts(t *testing.T) {
 	manager.RecordAuthorization(manual.ID, false, "manual", nil)
 	_, quota := cpaRepairFixture(t, s, manager, "pool-repair-quota")
 	quota["status_message"] = "429 quota_exceeded"
-	wrong := map[string]any{"name": cpa.LegacyAuthFilename(ready.Email, "old-workspace"), "type": "codex", "email": ready.Email,
+	wrong := map[string]any{"name": "other-workspace@example.invalid.json", "note": cpa.WorkspaceMarker(ready.Email, "old-workspace"), "type": "codex", "email": ready.Email,
 		"status": "error", "status_message": "invalid_grant", "id_token": map[string]any{"chatgpt_account_id": "old-workspace"}}
 	credentialEmail := "pure-credential@example.test"
-	credential := map[string]any{"name": authmaterial.EmailFilename(credentialEmail), "note": cpa.LegacyAuthFilename(credentialEmail, "credential-workspace"),
+	credential := map[string]any{"name": authmaterial.EmailFilename(credentialEmail), "note": cpa.WorkspaceMarker(credentialEmail, "credential-workspace"),
 		"type": "codex", "email": credentialEmail, "status": "error", "status_message": "401 unauthorized"}
 	var calls atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

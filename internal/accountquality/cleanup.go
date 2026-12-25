@@ -8,7 +8,7 @@ import (
 )
 
 // PurgeAccountIDs is called only after the owner has durably marked the accounts
-// purging. RetainedIDs protects loading/history, but never blocks explicit purge.
+// purging. ListRetainedIDs protects history without blocking explicit purge.
 func (s *Service) PurgeAccountIDs(ctx context.Context, ids []string) error {
 	return s.purgeAccountIDs(ctx, ids, os.Remove)
 }

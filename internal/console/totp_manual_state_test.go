@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
 	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/jobs"
 	"tosub2-go-port/internal/protocol"
@@ -37,7 +38,7 @@ func recoveryAPIWithVault(t *testing.T) (*Server, *jobs.Manager, *jobs.Job, *mon
 		"reset_totp_phase": "recovery_required", "reset_totp_last_phase": "disable_intent", "reset_totp_status": "unknown",
 		"activation_succeeded": false, "activation_verified": false, "credential_persisted": false,
 	}
-	if err := protocol.WritePrivateJSON(filepath.Join(s.cfg.OutputRoot, j.ID, "totp-setup-result.json"), journal); err != nil {
+	if err := writeResetJournalFixture(t.Context(), filepath.Join(s.cfg.OutputRoot, j.ID, "totp-setup-result.json"), j.Email, journal); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.UpdateTOTPResetResult(j.ID, journal, errors.New("synthetic lost response")); err != nil {
@@ -62,7 +63,7 @@ func TestTOTPPublicRecoveryStateOmitsPrivateReceiptsAndCookies(t *testing.T) {
 	encodedBody := base64.StdEncoding.EncodeToString([]byte(privateBody))
 	journal["disable_attempt_id"] = "private-attempt-canary"
 	journal["disable_receipt"] = map[string]any{"version": 1, "step": "disable", "operation_id": "fixture-operation", "attempt_id": "private-attempt-canary", "http_status": 200, "body_complete": true, "body_base64": encodedBody, "termination": "complete"}
-	if err := protocol.WritePrivateJSON(path, journal); err != nil {
+	if err := writeResetJournalFixture(t.Context(), path, job.Email, journal); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.UpdateTOTPResetResult(job.ID, journal, nil); err != nil {
@@ -112,7 +113,7 @@ func preparedTOTPAPIFixture(t *testing.T) (*Server, *jobs.Manager, *jobs.Job) {
 		"reset_totp_phase": "prepared", "reset_totp_status": "failed",
 		"activation_succeeded": false, "activation_verified": false, "credential_persisted": false,
 	}
-	if err := protocol.WritePrivateJSON(filepath.Join(s.cfg.OutputRoot, job.ID, "totp-setup-result.json"), journal); err != nil {
+	if err := writeResetJournalFixture(t.Context(), filepath.Join(s.cfg.OutputRoot, job.ID, "totp-setup-result.json"), job.Email, journal); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.UpdateTOTPResetResult(job.ID, journal, errors.New("synthetic stopped preparation")); err != nil {

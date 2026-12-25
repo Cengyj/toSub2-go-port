@@ -85,8 +85,8 @@ func TestQualityAdmissionReleasesRecycleFenceBeforeResponse(t *testing.T) {
 	// A missing model is a local rejection. Even an unresponsive client
 	// must not hold up unrelated recycle requests after the decision.
 	for _, tc := range []struct{ path, body string }{
-		{"/api/account-quality/refresh", `{"ids":["normal-10"]}`},
-		{"/api/account-quality/manual", accountInsightJSON(t, map[string]any{"id": "normal-10", "requestId": "0123456789abcdef0123456789abcdef", "task": modelprobe.PelicanTask})},
+		{"/api/account-quality/refresh", accountInsightJSON(t, selectedObservationRequest("normal-10"))},
+		{"/api/account-quality/manual", accountInsightJSON(t, map[string]any{"id": "normal-10", "requestId": "0123456789abcdef0123456789abcdef", "task": modelprobe.PelicanTask, "accountVersion": "normal-10-row", "authorizationRevision": "r1"})},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			r := httptest.NewRequest(http.MethodPost, tc.path, bytes.NewBufferString(tc.body))

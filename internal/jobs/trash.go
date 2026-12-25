@@ -1077,18 +1077,25 @@ func (m *Manager) trashDirectories(ctx context.Context, entry *TrashEntry) ([]st
 				return nil, TrashCleanupFailure(ErrTrashInspection, err)
 			}
 			email := ""
-			if job, ok := decodeLegacyJob(raw, id); ok {
-				email = job.Email
+			if rows, exclusive, _ := decodeDirectoryOwners(ctx, id, raw); exclusive {
+				email = rows[0].Email
 			} else {
-				var output, grantAvailable bool
-				email, output, grantAvailable, _, err = inspectRecoveryArtifacts(m.store.Root, id, "", "")
+				email, _, err = inspectRecoveryExport(m.store.Root, id, "")
+				if err != nil {
+					return nil, TrashCleanupFailure(ErrTrashInspection, err)
+				}
+			}
+			if email == "" {
+				// A detached fixed-name grant is ownership evidence only.
+				var supported bool
+				email, supported, err = inspectIssuedGrant(filepath.Join(m.store.Root, id, "oauth-grant.json"))
 				if err != nil {
 					return nil, TrashCleanupFailure(ErrTrashInspection, err)
 				}
 				// Match startup discovery's TOTP-only recovery identity. Leaving
 				// this journal behind would rediscover the account after its
 				// final tombstone disappears. The reader rejects symlink files.
-				if email == "" || (!output && !grantAvailable) {
+				if !supported {
 					if raw, readErr := optionalRecoveryJSON(filepath.Join(m.store.Root, id, "totp-setup-result.json")); readErr != nil {
 						return nil, TrashCleanupFailure(ErrTrashInspection, readErr)
 					} else if raw != nil {
@@ -1126,9 +1133,11 @@ func (entry *TrashEntry) validPurgeState() bool {
 	}
 }
 
+var trashFields = recoveryNames("id", "email", "deletedAt", "purgeStartedAt", "state", "lastError", "jobs", "purgeDirectoryReview")
+
 // decodeTrash fails closed on malformed tombstones: startup must not rediscover
 // retained private files into the active account list.
-func decodeTrash(raw json.RawMessage, aggregateV2 bool) (map[string]*TrashEntry, map[string]bool, map[string]bool, error) {
+func decodeTrash(raw json.RawMessage) (map[string]*TrashEntry, map[string]bool, map[string]bool, error) {
 	entries, ids, emails := map[string]*TrashEntry{}, map[string]bool{}, map[string]bool{}
 	if len(raw) == 0 {
 		return entries, ids, emails, nil
@@ -1141,14 +1150,16 @@ func decodeTrash(raw json.RawMessage, aggregateV2 bool) (map[string]*TrashEntry,
 		return nil, nil, nil, errors.New("invalid trash metadata")
 	}
 	for _, fields := range values {
+		if !trashFields.valid(fields) {
+			return nil, nil, nil, errors.New("invalid trash metadata fields")
+		}
 		entry := new(TrashEntry)
 		var jobs []json.RawMessage
 		for key, field := range map[string]any{
 			"id": &entry.ID, "email": &entry.Email, "deletedAt": &entry.DeletedAt,
 			"purgeStartedAt": &entry.PurgeStartedAt, "state": &entry.State, "lastError": &entry.LastError, "jobs": &jobs,
 		} {
-			value, err := recoveryValue(fields, key)
-			if err != nil || value != nil && json.Unmarshal(value, field) != nil {
+			if value := fields[key]; value != nil && json.Unmarshal(value, field) != nil {
 				return nil, nil, nil, errors.New("invalid trash metadata")
 			}
 		}
@@ -1159,23 +1170,17 @@ func decodeTrash(raw json.RawMessage, aggregateV2 bool) (map[string]*TrashEntry,
 		entry.Email = key
 		entry.LastError = safeError(errors.New(entry.LastError))
 		for _, rawJob := range jobs {
-			job, ok := decodeJobRecord(rawJob, "", aggregateV2)
+			job, ok := decodeJobRecord(rawJob)
 			if !ok || !safeAccountID(job.ID) || emailKey(job.Email) != key || ids[job.ID] {
 				return nil, nil, nil, errors.New("invalid retained trash job")
 			}
 			job.Input, job.MailAPIURL = nil, ""
-			// Retention itself pauses all old work. Legacy entries may have
-			// omitted or cleared either flag, but restoration must never grant
-			// authority to resume a historical transfer.
+			// Retention pauses all work, regardless of the saved flags.
 			job.RecoveryPaused, job.AutoRepairSyncPaused = true, true
 			entry.Jobs = append(entry.Jobs, job)
 			ids[job.ID] = true
 		}
-		review, err := recoveryValue(fields, "purgeDirectoryReview")
-		if err != nil {
-			return nil, nil, nil, errors.New("ambiguous purge directory review")
-		}
-		if review != nil {
+		if review := fields["purgeDirectoryReview"]; review != nil {
 			if entry.State != TrashStatePurging || json.Unmarshal(review, &entry.directoryReview) != nil ||
 				len(entry.directoryReview) == 0 || len(entry.directoryReview) > len(entry.Jobs) {
 				return nil, nil, nil, errors.New("invalid purge directory review")

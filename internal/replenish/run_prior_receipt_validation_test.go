@@ -83,7 +83,7 @@ func TestReadbackRequiresOrderedReceipts(t *testing.T) {
 			case "destination":
 				a.RemoteID = "other@example.invalid.json"
 			case "outcome":
-				a.State, a.Outcome, a.Code, a.RemoteID = "upload_failed", "rejected", "management_denied", ""
+				a.State, a.Outcome, a.Code, a.RemoteID = "upload_failed", "rejected", "management_forbidden", ""
 			case "health":
 				a.State, a.Code = "verified", "remote_verified"
 			case "item":

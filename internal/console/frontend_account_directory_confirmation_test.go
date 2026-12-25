@@ -53,6 +53,8 @@ func TestFrontendRetainedAccountRowChecksIdentityBeforeOpening(t *testing.T) {
 			if err := vm.Set("change", change); err != nil {
 				t.Fatal(err)
 			}
+			frontendPollingRun(t, vm, `location.hash="#accounts";`)
+			loadAppSettings(t, vm, "sub2api")
 			frontendPollingRun(t, vm, `
 prepareBatch();
 appState.setFeatures({...appState.features,sub2apiUpload:true,accountTrash:true});
@@ -281,14 +283,14 @@ func TestFrontendAccountDirectoryRetainedUploadBindsOnlyChosenConnection(t *test
 				}
 				frontendPollingRun(t, vm, `
 {
-const account={id:"selected",email:"selected@example.invalid",createdAt:"2026-12-18T09:27:28Z",lastOperationAt:"2026-12-19T10:27:28Z",status:"completed",authorizationMethod:"chatgpt",canDownload:true,canForceRelogin:true,canSetupTotp:true};
+const account={id:"selected",accountVersion:"seen-selected",email:"selected@example.invalid",createdAt:"2026-12-18T09:27:28Z",lastOperationAt:"2026-12-19T10:27:28Z",status:"completed",authorizationMethod:"chatgpt",canDownload:true,canForceRelogin:true,canSetupTotp:true};
 const available={available:true,configured:true,ready:true};
 const original={baseUrl:"https://original.example.invalid",groupIds:[1]};
 const replacement={baseUrl:"https://replacement.example.invalid",groupIds:[2]};
 const props={token:"test",accounts:{jobs:[account],jobSelectionIndex:[account],selectedJobIds:new Set([account.id]),refresh(){ }},
  features:{cpaUpload:true,sub2apiUpload:true,reloginAutoUpload:true,forceRelogin:true,totpSetup:true},
  settings:{proxy:{commandOptions:{}},uploadTarget:target,selectUploadTarget:()=>true,uploadTargets:{sub2api:available,cpa:available},
- sub2api:{settings:original},cpa:{configured:true,settings:{revision:1}}},feedback:{showNotice(){},setError(){}},headingRef:{current:null},trash:{},navigation:{}};
+ sub2api:{settings:original,protection:{snapshot:{revision:1},isReady:()=>true}},cpa:{configured:true,settings:{revision:1}}},feedback:{showNotice(){},setError(){}},headingRef:{current:null},trash:{},navigation:{}};
 function renderCommand(){hookCursor=0;const value=Insights.useAccountCommands(props);for(const run of effectQueue.splice(0))run();return value}
 const commands=renderCommand();
 if(route==="manual")commands.requestManualUpload([account.id]);
@@ -296,7 +298,7 @@ else if(route==="relogin")commands.forceReloginAccount(account);else commands.se
 const prior=renderCommand();
 const options={uploadTarget:target,uploadAfterRelogin:true,uploadAfterTotp:true,reloginAfterTotp:true};
 function send(command){return (route==="manual"?command.submitManualUpload():route==="relogin"?command.submitReloginAction(options):command.submitTotpAction(options))?.catch(()=>{});}
-props.settings={...props.settings,[target]:target==="cpa"?{configured:true,settings:{revision:2}}:{settings:replacement}};
+props.settings={...props.settings,[target]:target==="cpa"?{configured:true,settings:{revision:2}}:{settings:replacement,protection:{snapshot:{revision:2},isReady:()=>true}}};
 const next=renderCommand();
 send(prior);assert(!requests.length,"retained confirmation silently adopted a replacement "+target+" connection");
 // Changes to the *other* destination do not invalidate this confirmation.
@@ -305,7 +307,7 @@ renderCommand();send(next);
 assert(requests.length===1,"unchanged chosen target was blocked after the other target changed");
 const {body,headers}=requests[0].options;
 if(target==="cpa")assert(headers["X-CPA-Revision"]==="2"&&!body.includes("original.example.invalid")&&!body.includes("replacement.example.invalid")&&!Object.hasOwn(JSON.parse(body),"sub2apiConfig")&&!Object.hasOwn(JSON.parse(body),"config"),"CPA command mixed target data");
-else assert(!Object.hasOwn(headers,"X-CPA-Revision")&&body.includes("replacement.example.invalid"),"Sub2API request inherited a CPA header or wrong address");
+else assert(headers["X-Sub2API-Revision"]==="2"&&!Object.hasOwn(headers,"X-CPA-Revision")&&body.includes("replacement.example.invalid"),"Sub2API request inherited a CPA header or wrong address");
 unmount();
 }
 `)
@@ -326,10 +328,10 @@ func TestFrontendAccountDirectoryAccountDialogBindsIdentity(t *testing.T) {
 					t.Fatal(err)
 				}
 				frontendPollingRun(t, vm, `
-var rows=["first","second","other"].map(id=>({id,email:id+"@example.invalid",status:"completed",createdAt:"2026-12-20T12:00:00Z",attempt:1,lastOperationAt:"2026-12-21T12:00:00Z",authorizationMethod:"chatgpt",canDownload:true}));
+var rows=["first","second","other"].map(id=>({id,accountVersion:"seen-"+id,email:id+"@example.invalid",status:"completed",createdAt:"2026-12-20T12:00:00Z",attempt:1,lastOperationAt:"2026-12-21T12:00:00Z",authorizationMethod:"chatgpt",canDownload:true}));
 var selected=new Set(["first","second"]);
 var accountProps={token:"session-A",accounts:{jobs:[rows[0]],jobSelectionIndex:rows,selectedJobIds:selected,refresh:{verified:true}},
- features:{cpaUpload:true,sub2apiUpload:true},settings:{uploadTarget:"sub2api",selectUploadTarget:()=>true,uploadTargets:{sub2api:{available:true,ready:true}},sub2api:{settings:{}}},
+ features:{cpaUpload:true,sub2apiUpload:true},settings:{uploadTarget:"sub2api",selectUploadTarget:()=>true,uploadTargets:{sub2api:{available:true,ready:true}},sub2api:{settings:{},protection:{snapshot:{revision:1},isReady:()=>true}}},
  feedback:{showNotice(){},setError(){}},headingRef:{current:null},trash:{},navigation:{}};
 function renderCommand(){
  hookCursor=0;const value=Insights.useAccountCommands(accountProps);

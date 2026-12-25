@@ -8,7 +8,7 @@ func TestFrontendOAuthLocalCompletionOmitsRemoteOptions(t *testing.T) {
 	vm := frontendAppCommandVM(t)
 	frontendPollingRun(t, vm, `
 var tree=prepareBatch(),handlerErrors=[];
-var job={id:"issued-grant",email:"issued@synthetic.invalid",status:"resume_available",operationStatus:"interrupted",authorizationMethod:"chatgpt",canResume:true,canRetry:true};
+var job={id:"issued-grant",accountVersion:"seen-grant",email:"issued@synthetic.invalid",status:"resume_available",operationStatus:"interrupted",authorizationMethod:"chatgpt",canResume:true,canRetry:true};
 appState.setJobs([job]);appState.setJobSelectionIndex([job]);appState.setSelectedJobIds(new Set());tree=render();
 findMatching(tree,node=>node.type==="JobRow"&&node.props.job.id===job.id).props.onAuthorize("retry");
 var dialog=find(render(),"ReloginActionDialog");assert(dialog&&dialog.props.action.localCompletion,"issued grant offered a fresh authorization dialog");
@@ -30,7 +30,7 @@ func TestFrontendTOTPCompletionUsesOnlyLocalRoute(t *testing.T) {
 	vm := frontendAppCommandVM(t)
 	frontendPollingRun(t, vm, `
 var tree=prepareBatch(),handlerErrors=[];
-var job={id:"confirmed",email:"confirmed@synthetic.invalid",status:"failed",operationStatus:"failed",totpCompletionPending:true,canCompleteTotp:true,canResetTotp:false};
+var job={id:"confirmed",accountVersion:"seen-confirmed",authorizationMethod:"chatgpt",email:"confirmed@synthetic.invalid",status:"failed",operationStatus:"failed",totpCompletionPending:true,canCompleteTotp:true,canResetTotp:false};
 appState.setJobs([job]);appState.setJobSelectionIndex([job]);appState.setSelectedJobIds(new Set());tree=render();
 findMatching(tree,node=>node.type==="JobRow"&&node.props.job.id==="confirmed").props.onSetupTotp(true,true);
 var dialog=find(render(),"TotpActionDialog");assert(dialog&&dialog.props.action.completeTotp,"completion mode lost");

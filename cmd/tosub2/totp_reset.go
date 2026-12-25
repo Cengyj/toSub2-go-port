@@ -119,13 +119,8 @@ func finishBoundTOTPCompletion(ctx context.Context, path string, manager *jobs.M
 	if err := commitActivatedTOTP(ctx, vault, manager, job, b); err != nil {
 		return err
 	}
-	// Historical operation evidence stays byte-for-byte intact; its embedded
-	// session is never restored. Vault readback and the final metadata commit
-	// record actual local completion.
-	if !protocol.TOTPResetJournalIsReadOnly(result) {
-		if err := protocol.MarkTOTPResetCredentialPersisted(path, job.Email, operationID); err != nil {
-			return err
-		}
+	if err := protocol.MarkTOTPResetCredentialPersisted(path, job.Email, operationID); err != nil {
+		return err
 	}
 	result["credential_persisted"], result["reset_totp_phase"] = true, "credential_persisted"
 	if err := manager.UpdateTOTPResetResult(job.ID, result, nil); err != nil {

@@ -87,39 +87,50 @@ func ReadPasswordAddRecovery(resultPath, email string) (*PasswordAddRecovery, er
 	if record.State == "not_sent" || record.State == "rejected" {
 		return nil, nil
 	}
-	// If updating the sealed receipt failed, an independently saved success
-	// file can still prove this exact operation. Historical success without
-	// the matching operation ID must never release the unknown-write guard.
-	ctx, cancel := privateStateSaveContext()
-	defer cancel()
-	data, readErr := privatestate.ReadJSON(ctx, resultPath, "password-add", 64<<10)
-	var completion struct {
-		Version     int    `json:"version"`
-		OperationID string `json:"operation_id"`
-		Email       string `json:"email"`
-		Password    string `json:"password"`
-		AddedAt     string `json:"added_at"`
-	}
-	if readErr == nil {
-		fields, valid := recentAuthObject(data)
-		// Legacy result extensions are retained, but Go's case-insensitive
-		// struct decoder must not let an alias override an operation binding.
-		for key := range fields {
-			for _, canonical := range []string{"version", "operation_id", "email", "password", "added_at"} {
-				if key != canonical && strings.EqualFold(key, canonical) {
-					valid = false
-				}
-			}
-		}
-		if valid && json.Unmarshal(data, &completion) == nil {
-			_, dateErr := time.Parse(time.RFC3339Nano, completion.AddedAt)
-			if completion.Version == 1 && completion.OperationID == record.OperationID && completion.Email == record.Email && completion.Password == record.Password && dateErr == nil {
-				record.State, record.AddedAt = "succeeded", completion.AddedAt
-				return &record, nil
-			}
-		}
+	// A result saved after an interrupted intent update can confirm only
+	// the exact same operation, account and candidate.
+	completion, readErr := ReadPasswordAddResult(resultPath, email)
+	if readErr == nil && completion.OperationID == record.OperationID && completion.Email == record.Email && completion.Password == record.Password {
+		return completion, nil
 	}
 	return nil, ErrPasswordAddUnconfirmed
+}
+
+type passwordAddReceipt struct {
+	Version     int    `json:"version"`
+	OperationID string `json:"operation_id"`
+	Email       string `json:"email"`
+	Password    string `json:"password"`
+	AddedAt     string `json:"added_at"`
+}
+
+// ReadPasswordAddResult validates the current local receipt. A result can
+// outlive intent cleanup. Callers must still verify the account's saved
+// candidate under its lease before committing any state.
+func ReadPasswordAddResult(path, email string) (*PasswordAddRecovery, error) {
+	ctx, cancel := privateStateSaveContext()
+	defer cancel()
+	data, binding, err := privatestate.ReadJSONWithBinding(ctx, path, "password-add", 64<<10)
+	if err != nil {
+		return nil, err
+	}
+	var receipt passwordAddReceipt
+	fields, valid := recentAuthObject(data)
+	if !valid || len(fields) != 5 || fields["version"] == nil || fields["operation_id"] == nil || fields["email"] == nil || fields["password"] == nil || fields["added_at"] == nil ||
+		json.Unmarshal(data, &receipt) != nil || receipt.Version != 1 || strings.TrimSpace(receipt.OperationID) == "" ||
+		strings.TrimSpace(email) == "" || !strings.EqualFold(receipt.Email, email) || !validNewPassword(receipt.Password) {
+		return nil, ErrPasswordAddUnconfirmed
+	}
+	if binding.Schema != 0 && (binding.Identity != privatestate.Identity(receipt.Email) || binding.Operation != receipt.OperationID) {
+		return nil, ErrPasswordAddUnconfirmed
+	}
+	if _, err := time.Parse(time.RFC3339Nano, receipt.AddedAt); err != nil {
+		return nil, ErrPasswordAddUnconfirmed
+	}
+	return &PasswordAddRecovery{
+		Version: receipt.Version, OperationID: receipt.OperationID, Email: receipt.Email,
+		Password: receipt.Password, State: "succeeded", AddedAt: receipt.AddedAt,
+	}, nil
 }
 
 func writePasswordAddIntent(resultPath string, record PasswordAddRecovery) error {

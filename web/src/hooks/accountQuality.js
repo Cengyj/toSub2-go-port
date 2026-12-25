@@ -3,7 +3,8 @@ import { assertSettingsReceipt, revisionedSettingsFailure } from "../lib/setting
 import { apiFetch } from "../lib/console.js";
 import { createPollingTask } from "../lib/polling.js";
 import { DEFAULT_QUALITY_SETTINGS, qualitySettingsPayload, validateQualitySettings, validateQualityList, validateQualityReceipt, qualityCanSubmit, qualityTargetsReady } from "../lib/accountQuality.js";
-import { indexSubjects, matchesAccountVersion, sameObservationRevisions, subjectAuthorizationKey, subjectRefreshConditions, subjectSnapshots, subjectWithObservation } from "../lib/accountSubject.js";
+import { indexSubjects, isCredentialSubject, matchesAccountVersion, sameObservationRevisions, subjectAuthorizationKey, subjectRefreshConditions, subjectSnapshots, subjectWithObservation, validAccountVersion, validAuthorizationRevision } from "../lib/accountSubject.js";
+import { validJobId } from "../lib/poolPipeline.js";
 
 const idsOf = values => [...new Set((values || []).filter(value => typeof value === "string" && value))].sort();
 const sameSettings = (a, b) => JSON.stringify(qualitySettingsPayload(a)) === JSON.stringify(qualitySettingsPayload(b));
@@ -184,9 +185,10 @@ export function useAccountQuality({ token, enabled = false, ids = [], selectedId
       const observed = options ?? visibleSnapshots;
       for (const id of selected) {
         const snapshot = observed[id];
-        const checkId = snapshot?.flightCheckId || snapshot?.lastAttempt?.checkId;
-        const revision = snapshot?.flightAuthorizationRevision || snapshot?.authorizationRevision;
-        if (snapshot?.id !== id || typeof checkId !== "string" || !checkId.trim() || id.startsWith("credential:") && !revision) {
+        const checkId = snapshot?.flightCheckId ?? snapshot?.lastAttempt?.checkId;
+        const revision = snapshot?.flightAuthorizationRevision ?? snapshot?.authorizationRevision;
+        if (snapshot?.id !== id || !validJobId(checkId)
+          || (id.startsWith("credential:") || revision !== undefined) && !validAuthorizationRevision(id, revision)) {
           throw new Error("当前探针回执尚未核实，请重新读取后取消。");
         }
         checks.push([id, checkId]);
@@ -250,10 +252,11 @@ export function useAccountQuality({ token, enabled = false, ids = [], selectedId
     modelsAPI: (id, options = {}) => { if (!alive() || scopeRef.current.subjectKey !== subjectKey) return Promise.reject(new Error("当前连接或授权已变化，请重新读取模型。"));
       if (subjectsRef.current.isCurrent?.([id], "models") === false) return Promise.reject(new Error("账号状态尚未核实，请先重新读取列表后查询模型。"));
       if (!sameObservationRevisions([id], visibleSnapshots, latest.current.snapshots)) return Promise.reject(new Error("账号授权已变化，请重新读取模型。"));
-      const accountVersion = id.startsWith("credential:") ? undefined : index.get(id)?.accountVersion;
-      if (accountVersion !== undefined && (typeof accountVersion !== "string" || !accountVersion.trim() || active && !matchesAccountVersion(index.get(id), visibleSnapshots[id]))) return Promise.reject(new Error("账号身份尚未核实，请重新读取后查询模型。"));
-      const revision = subjectWithObservation(index.get(id), visibleSnapshots[id])?.authorizationRevision;
-      if (id.startsWith("credential:") && (typeof revision !== "string" || !revision.trim())) return Promise.reject(new Error("凭证授权版本尚未核实，请先重新读取列表。"));
+      const subject = index.get(id), credential = isCredentialSubject(subject);
+      const accountVersion = credential ? undefined : subject?.accountVersion;
+      if (!credential && (!validAccountVersion(accountVersion) || active && !matchesAccountVersion(subject, visibleSnapshots[id]))) return Promise.reject(new Error("账号身份尚未核实，请重新读取后查询模型。"));
+      const revision = subjectWithObservation(subject, visibleSnapshots[id])?.authorizationRevision;
+      if ((credential || revision !== undefined) && !validAuthorizationRevision(id, revision)) return Promise.reject(new Error("授权版本尚未核实，请先重新读取列表。"));
       const query = new URLSearchParams({id});
       if (accountVersion) query.set("accountVersion", accountVersion);
       if (revision) query.set("authorizationRevision", revision);

@@ -18,12 +18,12 @@ func TestRetentionBusyPrefixCommitsOnlyFreeAccountAcrossRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	deleted := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
-	entries := make([]jobs.TrashEntry, 0, 21)
+	entries := make([]map[string]any, 0, 21)
 	for i := 1; i <= 21; i++ {
 		email := fmt.Sprintf("account-%02d@example.test", i)
-		entries = append(entries, jobs.TrashEntry{
-			ID: fmt.Sprintf("group-%02d", i), Email: email, DeletedAt: deleted, State: jobs.TrashStateTrashed,
-			Jobs: []*jobs.Job{{ID: fmt.Sprintf("job-%02d", i), Email: email, Status: jobs.StatusImported}},
+		entries = append(entries, map[string]any{
+			"id": fmt.Sprintf("group-%02d", i), "email": email, "deletedAt": deleted, "state": jobs.TrashStateTrashed,
+			"jobs": []map[string]any{{"id": fmt.Sprintf("job-%02d", i), "email": email, "status": jobs.StatusImported}},
 		})
 	}
 	if err := disk.WriteJSON(t.Context(), "job-meta.json", map[string]any{"version": 2, "jobs": []any{}, "trash": entries}); err != nil {

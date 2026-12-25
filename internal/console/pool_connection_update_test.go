@@ -36,10 +36,10 @@ func TestPoolConnectionWritersRespectPeerExecutionLease(t *testing.T) {
 			var body any = map[string]any{"baseUrl": "https://cpa.synthetic.invalid", "adminApiKey": "replacement-fixture-key", "revision": cpaRevision}
 			if kind == "sub2api" {
 				path = "/api/sub2api/monitor"
-				body = map[string]any{"config": map[string]any{"baseUrl": "https://sub2.synthetic.invalid", "adminApiKey": fixtureScopedKey, "groupIds": []int{7}}}
+				body = map[string]any{"protectedRevision": 1}
 			} else if kind == "protected-sub2api" {
 				method, path = http.MethodPut, "/api/integration-settings/sub2api"
-				body = map[string]any{"revision": 0, "config": map[string]any{"baseUrl": "https://sub2.synthetic.invalid", "adminApiKey": fixtureScopedKey, "groupIds": []int{7}}}
+				body = map[string]any{"revision": 1, "config": map[string]any{"baseUrl": "https://sub2.synthetic.invalid", "adminApiKey": fixtureScopedKey, "groupIds": []int{7}}}
 			}
 			response := frontendRequest(s, method, path, body, s.token)
 			if response.Code != http.StatusConflict {

@@ -3,8 +3,7 @@ const MAX_DIMENSION = 8192;
 const PREVIEW_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 
 export function pelicanOutput(record) {
-  if (typeof record?.html === "string" && record.html.trim()) return record.html.trim();
-  return typeof record?.svg === "string" ? record.svg.trim() : "";
+  return typeof record?.html === "string" ? record.html.trim() : "";
 }
 
 export function isPelicanSVG(output) {
@@ -22,7 +21,7 @@ export function pelicanDownload(output, format = "html") {
 
 export function validPelicanOutput(record) {
   const output = pelicanOutput(record);
-  const limit = record.html ? PELICAN_HTML_LIMIT : 262144;
+  const limit = PELICAN_HTML_LIMIT;
   if (!output || output.length > limit) return false;
   let bytes = 0;
   for (const character of output) { const point = character.codePointAt(0); bytes += point < 128 ? 1 : point < 2048 ? 2 : point < 65536 ? 3 : 4; if (bytes > limit) return false; }

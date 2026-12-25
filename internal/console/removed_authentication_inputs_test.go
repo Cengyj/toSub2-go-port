@@ -32,7 +32,7 @@ func TestRemovedSessionInputsCannotImportOrQueue(t *testing.T) {
 						path = "/api/jobs/" + route
 						body["ids"] = []string{j.ID}
 					}
-					w := frontendRequest(s, http.MethodPost, path, body, "test")
+					w := currentAccountRequest(s, http.MethodPost, path, body, "test")
 					if w.Code != http.StatusBadRequest {
 						t.Fatalf("removed input accepted: route=%s status=%d", route, w.Code)
 					}
@@ -91,7 +91,7 @@ func TestRemovedRemoteOperationsCannotCreateOrImportJobs(t *testing.T) {
 						body = map[string]any{"jobs": []any{map[string]any{"email": "ordinary@example.test"}, body}}
 					}
 				}
-				response := frontendRequest(s, http.MethodPost, path, body, "test")
+				response := currentAccountRequest(s, http.MethodPost, path, body, "test")
 				if response.Code != http.StatusBadRequest || len(m.List()) != 0 {
 					t.Fatalf("removed operation created or queued a job: route=%s status=%d", route, response.Code)
 				}

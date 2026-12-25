@@ -88,7 +88,7 @@ func (a *mixedPreparedAccounts) hooks(t *testing.T) *AccountSourceHooks {
 				return previous, nil
 			}
 			value := AccountPreparation{Candidate: candidate, ChildID: child, JobID: candidate.JobID,
-				OperationAt: candidate.OperationAt, Status: "completed", Settled: true, ExecutionDone: true, PersistenceConfirmed: true,
+				OperationAt: candidate.OperationAt, Status: "succeeded", Settled: true, ExecutionDone: true, PersistenceConfirmed: true,
 				AuthorizationSaved: !a.failed[candidate.SourceID], AuthorizationID: candidate.AuthorizationID}
 			if !value.AuthorizationSaved {
 				value.Status, value.Code = "failed", "synthetic_login_failed"

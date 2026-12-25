@@ -22,7 +22,7 @@ import (
 // checkpointed settlement. A new coordinator cannot assume a send was
 // impossible, but must still let the operator end that exact inactive wait.
 func TestPoolPipelinePreUpgradeGapRecheckedResolution(t *testing.T) {
-	f := newPoolV3LegacyFixture(t, 2, "inventory", "sub2api")
+	f := newPoolV3Fixture(t, "sub2api")
 	s, ctx := f.server, t.Context()
 	applyPoolV3(t, s, pipelinePoolPolicyBody(t, s, "sub2api", true))
 	p := s.poolPipeline
@@ -315,7 +315,9 @@ func TestPoolPipelineAdoptedPauseOffersReview(t *testing.T) {
 	f.cfg.Policy.Enabled = false
 	f.cfg.Policy.CleanupEnabled = false
 	f.cfg.AutoReloginEnabled = false
-	old := replenish.Run{Schema: 1, Target: "sub2api", OperationID: "legacy-started", Action: "auto-maintain", Code: "started", Scheduled: true, At: f.clock, ConfigRevision: f.cfg.ConfigRevision, PolicyRevision: f.cfg.Policy.Revision - 1}
+	old := replenish.Run{Schema: 1, Target: "sub2api", OperationID: "scheduled-started", Action: "auto-maintain", Code: "started", Scheduled: true, At: f.clock, ConfigRevision: f.cfg.ConfigRevision, PolicyRevision: f.cfg.Policy.Revision - 1,
+		PolicySnapshot: &replenish.RunPolicy{IntervalMinutes: 5},
+		CleanupStage:   &replenish.RunStage{Code: "automatic_disabled"}, ReplenishStage: &replenish.RunStage{Code: "started"}}
 	root := filepath.Join(s.cfg.OutputRoot, "inventory-control-v1", old.Target)
 	if err := s.poolPipeline.saveJSON(t.Context(), filepath.Join(root, "runs", old.OperationID+".json"), old); err != nil {
 		t.Fatal(err)
@@ -414,6 +416,9 @@ func TestPoolPipelineWaitEndedBeforeArchive(t *testing.T) {
 				ended := poolMaintenanceProjection(replenish.Run{
 					Schema: 1, At: f.clock.Add(-time.Minute), FinishedAt: f.clock, Action: "auto-maintain", Code: "account_wait_ended",
 					OperationID: prior.OperationID, Target: cfg.Target, PolicyRevision: cfg.Policy.Revision, ConfigRevision: cfg.ConfigRevision,
+					PolicySnapshot: &replenish.RunPolicy{IntervalMinutes: cfg.Policy.IntervalMinutes},
+					CleanupStage:   &replenish.RunStage{Code: "automatic_disabled"},
+					ReplenishStage: &replenish.RunStage{Code: "account_wait_ended"},
 					AccountAttempts: []replenish.AccountAttempt{{
 						AccountPreparation: replenish.AccountPreparation{Candidate: candidate, JobID: candidate.JobID, ChildID: "original-child",
 							Status: "failed", ExecutionDone: true, PersistenceConfirmed: true, Settled: true},

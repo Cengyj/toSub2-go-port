@@ -83,7 +83,7 @@ func (c *controlUpdateCancelContext) Err() error {
 	return c.Context.Err()
 }
 
-func TestPrepareUnifiedPolicyPreservesLegacyFieldsWithoutPublication(t *testing.T) {
+func TestPrepareUnifiedPolicyRequiresCompleteFieldsWithoutPublication(t *testing.T) {
 	for _, target := range historyTargets {
 		t.Run(target, func(t *testing.T) {
 			x := setup(t)
@@ -106,10 +106,22 @@ func TestPrepareUnifiedPolicyPreservesLegacyFieldsWithoutPublication(t *testing.
 			}
 			request := p
 			request.TargetCount = 23
-			request.SourceScope, request.CPACleanupMode = "", ""
-			request.AdvanceVersion, request.AdvanceEnabled = 0, false
-			request.LifetimeMinutes, request.LeadMinutes, request.AdvancePercent = 0, 0, 0
-			request.PreUploadReview = PreUploadReview{}
+			for _, omit := range []func(*Policy){
+				func(r *Policy) { r.SourceScope = "" },
+				func(r *Policy) { r.SourcePreference = "" },
+				func(r *Policy) { r.PreUploadReview = PreUploadReview{} },
+				func(r *Policy) { r.AdvanceVersion = 0 },
+				func(r *Policy) { r.QuotaBasis = "" },
+			} {
+				partial := request
+				omit(&partial)
+				if _, err := x.svc.PreparePolicy(t.Context(), target, partial); err == nil {
+					t.Fatal("incomplete active policy was accepted")
+				}
+				if _, err := x.svc.PreparePausedPolicy(t.Context(), target, partial); err == nil {
+					t.Fatal("incomplete paused policy was accepted")
+				}
+			}
 			prepared, err := x.svc.PreparePolicy(t.Context(), target, request)
 			if err != nil || prepared.Revision != p.Revision+1 || prepared.TargetCount != 23 ||
 				prepared.SourceScope != p.SourceScope || prepared.CPACleanupMode != p.CPACleanupMode ||
@@ -121,7 +133,7 @@ func TestPrepareUnifiedPolicyPreservesLegacyFieldsWithoutPublication(t *testing.
 			}
 			after, err := os.ReadFile(x.svc.path(target, "policy"))
 			if err != nil || !bytes.Equal(before, after) {
-				t.Fatal("preparation published a legacy policy", err)
+				t.Fatal("preparation published a standalone policy", err)
 			}
 			stillSaved, err := x.svc.ExportPolicy(target)
 			if err != nil || stillSaved != p {
@@ -151,8 +163,8 @@ func TestUnifiedPolicyProviderIsAuthoritativeAndFailsClosed(t *testing.T) {
 	if got, err := x.svc.ExportPolicy("cpa"); err != nil || got != p {
 		t.Fatal("unified policy did not replace the legacy policy", got, err)
 	}
-	if got, err := x.svc.ExportPolicy("sub2api"); err != nil || got != DefaultPolicy() {
-		t.Fatal("unhandled policy did not retain legacy defaults", got, err)
+	if _, err := x.svc.ExportPolicy("sub2api"); !errors.Is(err, ErrPolicyUnreadable) {
+		t.Fatal("unhandled policy fell back to standalone defaults", err)
 	}
 	edit := p
 	edit.ConfigRevision = x.c.Revision
@@ -190,22 +202,22 @@ func TestUnifiedPolicyProviderIsAuthoritativeAndFailsClosed(t *testing.T) {
 	}
 }
 
-func TestUnifiedAutomaticTargetPreservesFallbackAndRejectsUnreadableState(t *testing.T) {
+func TestUnifiedAutomaticTargetRejectsFallbackAndUnreadableState(t *testing.T) {
 	x := setup(t)
 	legacy, err := x.svc.SelectAutomaticTarget(t.Context(), "cpa", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	x.svc.deps.UnifiedTarget = func() (AutomaticTarget, bool, error) { return AutomaticTarget{}, false, nil }
-	if got, err := x.svc.AutomaticTarget(); err != nil || got != legacy {
-		t.Fatal("unhandled selection lost legacy state", got, err)
+	if _, err := x.svc.AutomaticTarget(); !errors.Is(err, ErrAutomaticTargetUnreadable) {
+		t.Fatal("unhandled selection adopted standalone state", err)
 	}
 	selected := AutomaticTarget{Target: "sub2api", Revision: legacy.Revision + 1}
 	x.svc.deps.UnifiedTarget = func() (AutomaticTarget, bool, error) { return selected, true, nil }
 	if got, err := x.svc.AutomaticTarget(); err != nil || got != selected {
 		t.Fatal("unified selection did not take precedence", got, err)
 	}
-	for _, invalid := range []AutomaticTarget{{Target: "unknown", Revision: 1}, {Target: "cpa", Revision: -1}, {Revision: 1}} {
+	for _, invalid := range []AutomaticTarget{{}, {Target: "unknown", Revision: 1}, {Target: "cpa", Revision: -1}, {Revision: 1}} {
 		x.svc.deps.UnifiedTarget = func() (AutomaticTarget, bool, error) { return invalid, true, nil }
 		if _, err := x.svc.AutomaticTarget(); !errors.Is(err, ErrAutomaticTargetUnreadable) {
 			t.Fatal("invalid unified target was accepted", err)
@@ -270,19 +282,18 @@ func TestUnifiedAutomaticOverviewConfirmsOneSnapshotAndRetainsActivity(t *testin
 			t.Fatal("invalid overview enabled fallback or lost active work", view)
 		}
 	}
-	// An explicitly unhandled, error-free snapshot preserves the standalone
-	// policy readers, including the distinction between defaults and saved data.
+	// An unconfirmed snapshot cannot yield to standalone policy files.
 	x.svc.deps.UnifiedOverview = func() (AutomaticTarget, map[string]Policy, bool, error) {
 		return AutomaticTarget{}, nil, false, nil
 	}
 	x.svc.deps.UnifiedPolicy, x.svc.deps.UnifiedTarget = nil, nil
 	view = x.svc.AutomaticOverview()
-	if enabled, known := view.AutomaticIntent(); !enabled || !known || !view.Targets["cpa"].Saved || view.Targets["sub2api"].Saved || !view.Targets["cpa"].Busy {
-		t.Fatal("unhandled overview changed legacy state", view)
+	if enabled, known := view.AutomaticIntent(); enabled || known || view.Targets["cpa"].Readable || view.Targets["sub2api"].Readable || !view.Targets["cpa"].Busy {
+		t.Fatal("unhandled overview used standalone state", view)
 	}
 }
 
-func TestUnifiedControlRejectsLegacyWritesWithoutChangingSavedBytes(t *testing.T) {
+func TestUnifiedControlRejectsStandaloneWritesWithoutChangingSavedBytes(t *testing.T) {
 	x := setup(t)
 	selected, err := x.svc.SelectAutomaticTarget(t.Context(), "cpa", 0)
 	if err != nil {
@@ -295,31 +306,51 @@ func TestUnifiedControlRejectsLegacyWritesWithoutChangingSavedBytes(t *testing.T
 			t.Fatal(err)
 		}
 	}
-	handled := true
-	x.svc.deps.UnifiedPolicy = func(string) (Policy, bool, error) { return x.p, handled, nil }
-	x.svc.deps.UnifiedTarget = func() (AutomaticTarget, bool, error) { return selected, handled, nil }
 	request := x.p
 	request.TargetCount++
-	if _, err := x.svc.Save(t.Context(), "cpa", request); !errors.Is(err, ErrUnifiedControl) {
-		t.Fatal("legacy policy writer accepted an edit after unified adoption", err)
-	}
-	if _, err := x.svc.SelectAutomaticTarget(t.Context(), "sub2api", selected.Revision); !errors.Is(err, ErrUnifiedControl) {
-		t.Fatal("legacy target writer accepted an edit after unified adoption", err)
-	}
-	for path, original := range before {
-		current, err := os.ReadFile(path)
-		if err != nil || !bytes.Equal(current, original) {
-			t.Fatal("rejected legacy write changed saved bytes", err)
+	for _, handled := range []bool{true, false} {
+		x.svc.deps.UnifiedPolicy = func(string) (Policy, bool, error) { return x.p, handled, nil }
+		x.svc.deps.UnifiedTarget = func() (AutomaticTarget, bool, error) { return selected, handled, nil }
+		if _, err := x.svc.Save(t.Context(), "cpa", request); !errors.Is(err, ErrUnifiedControl) {
+			t.Fatal("standalone policy writer accepted an edit", err)
+		}
+		if _, err := x.svc.SelectAutomaticTarget(t.Context(), "sub2api", selected.Revision); !errors.Is(err, ErrUnifiedControl) {
+			t.Fatal("standalone target writer accepted an edit", err)
+		}
+		for path, original := range before {
+			current, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(current, original) {
+				t.Fatal("rejected standalone write changed saved bytes", err)
+			}
 		}
 	}
-	handled = false
-	saved, err := x.svc.Save(t.Context(), "cpa", request)
-	if err != nil || saved.TargetCount != request.TargetCount || saved.Revision != request.Revision+1 {
-		t.Fatal("unhandled policy no longer supports standalone saving", err)
-	}
-	got, err := x.svc.SelectAutomaticTarget(t.Context(), "sub2api", selected.Revision)
-	if err != nil || got.Target != "sub2api" || got.Revision != selected.Revision+1 {
-		t.Fatal("unhandled target no longer supports standalone saving", err)
+}
+
+func TestUnifiedControlCannotStartStandaloneTimers(t *testing.T) {
+	for _, binding := range []string{"policy", "target", "overview"} {
+		t.Run(binding, func(t *testing.T) {
+			x := setup(t)
+			// A partial provider must not re-enable the standalone scheduler.
+			switch binding {
+			case "policy":
+				x.svc.deps.UnifiedPolicy = func(string) (Policy, bool, error) { return Policy{}, false, nil }
+			case "target":
+				x.svc.deps.UnifiedTarget = func() (AutomaticTarget, bool, error) { return AutomaticTarget{}, false, nil }
+			case "overview":
+				x.svc.deps.UnifiedOverview = func() (AutomaticTarget, map[string]Policy, bool, error) { return AutomaticTarget{}, nil, false, nil }
+			}
+			x.svc.deps.AutomaticAllowed = func(string) bool { return false }
+			if _, err := x.svc.ScheduledStep(t.Context(), "cpa"); !errors.Is(err, ErrUnifiedControl) {
+				t.Errorf("standalone due check reached admission: %v", err)
+			}
+			x.svc.Start(t.Context())
+			x.svc.mu.Lock()
+			started := x.svc.started
+			x.svc.mu.Unlock()
+			if started {
+				t.Fatal("standalone scheduler started under unified control")
+			}
+		})
 	}
 }
 
@@ -327,8 +358,8 @@ func TestUnifiedSchedulerVetoSkipsProvidersButNeverReplacesAdmission(t *testing.
 	x := setup(t)
 	var policyReads, targetReads, connections, admissions int
 	connection := x.svc.deps.Connection
-	x.svc.deps.UnifiedPolicy = func(string) (Policy, bool, error) { policyReads++; return Policy{}, false, nil }
-	x.svc.deps.UnifiedTarget = func() (AutomaticTarget, bool, error) { targetReads++; return AutomaticTarget{}, false, nil }
+	x.svc.deps.UnifiedPolicy = func(string) (Policy, bool, error) { policyReads++; return x.p, true, nil }
+	x.svc.deps.UnifiedTarget = func() (AutomaticTarget, bool, error) { targetReads++; return AutomaticTarget{Target: "cpa"}, true, nil }
 	x.svc.deps.Connection = func(target string) Connection { connections++; return connection(target) }
 	x.svc.deps.GuardAutomatic = func(context.Context, string) (func(), error) { admissions++; return nil, ErrPaused }
 	x.svc.deps.AutomaticAllowed = func(string) bool { return false }
@@ -341,8 +372,11 @@ func TestUnifiedSchedulerVetoSkipsProvidersButNeverReplacesAdmission(t *testing.
 	}
 	x.svc.deps.AutomaticAllowed = func(string) bool { return true }
 	x.svc.runScheduled(t.Context(), "cpa", &schedule)
-	if admissions != 1 || connections != 0 || !schedule.due.IsZero() || x.svc.Activity() != 0 {
-		t.Fatal("cheap permission bypassed the durable admission guard", admissions, connections, schedule)
+	if policyReads != 0 || targetReads != 0 || admissions != 0 || connections != 0 || !schedule.due.IsZero() || x.svc.Activity() != 0 {
+		t.Fatal("standalone due check overlapped the unified scheduler", policyReads, targetReads, admissions, connections, schedule)
+	}
+	if _, err := x.svc.Act(t.Context(), "cpa", "auto-maintain", newID(), x.p.Revision, x.c.Revision); !errors.Is(err, ErrPaused) || admissions != 1 {
+		t.Fatal("unified maintenance bypassed the durable admission guard", err, admissions)
 	}
 	if _, err := x.svc.Act(t.Context(), "cpa", "automatic", newID(), x.p.Revision, x.c.Revision); !errors.Is(err, ErrPaused) || admissions != 2 {
 		t.Fatal("direct automatic action bypassed admission", err, admissions)

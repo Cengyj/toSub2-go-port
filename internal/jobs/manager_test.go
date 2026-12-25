@@ -35,7 +35,7 @@ func (v *memoryVault) Load(e string) (credentials.Credentials, error) {
 }
 func (v *memoryVault) Delete(e string) error { delete(v.values, e); return nil }
 
-func TestRestoreLegacyDirectoryAndRedactsSetupSecret(t *testing.T) {
+func TestRestoreCLIDirectoryAndRedactsSetupSecret(t *testing.T) {
 	root := t.TempDir()
 	st, err := store.New(root)
 	if err != nil {
@@ -45,7 +45,7 @@ func TestRestoreLegacyDirectoryAndRedactsSetupSecret(t *testing.T) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	meta := `{"email":"legacy@example.com","status":"starting","prompt":"continue","has_password":true}`
+	meta := `{"version":2,"trash":[],"jobs":[{"id":"legacy-1","email":"legacy@example.com","status":"starting","prompt":"continue","has_password":true}]}`
 	if err := os.WriteFile(filepath.Join(dir, "job-meta.json"), []byte(meta), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -86,13 +86,17 @@ func TestQueueOperationIsAtomic(t *testing.T) {
 
 func TestRestoreRecoversPrivatePasswordAndTOTPResults(t *testing.T) {
 	root := t.TempDir()
-	st, _ := store.New(root)
-	dir := filepath.Join(root, "j1")
-	_ = os.MkdirAll(dir, 0700)
-	_ = os.WriteFile(filepath.Join(dir, "job-meta.json"), []byte(`{"id":"j1","email":"recover@example.com","status":"resume_available"}`), 0600)
-	_ = os.WriteFile(filepath.Join(dir, "password-add-result.json"), []byte(`{"version":1,"email":"recover@example.com","password":"Strong-Password-123!","added_at":"2026-01-01T00:00:00Z"}`), 0600)
-	_ = os.WriteFile(filepath.Join(dir, "totp-setup-result.json"), []byte(`{"email":"recover@example.com","secret":"JBSWY3DPEHPK3PXP","activation_succeeded":true}`), 0600)
-	v := &memoryVault{values: map[string]credentials.Credentials{}}
+	st, err := store.New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id, email, password = "j1", "recover@example.com", "Strong-Password-123!"
+	discoveryFixture(t, root, id, email, "resume_available", false, false)
+	dir := filepath.Join(root, id)
+	writePasswordResultFixture(t, filepath.Join(dir, "password-add-result.json"), email, password)
+	candidate := credentials.Credentials{PendingPassword: password}
+	writeSetupResultFixture(t, filepath.Join(dir, "totp-setup-result.json"), email, "JBSWY3DPEHPK3PXP", &candidate)
+	v := &memoryVault{values: map[string]credentials.Credentials{email: candidate}}
 	m := NewManager(context.Background(), 1, st, nil)
 	m.SetCredentialStore(v)
 	if err := m.Restore(context.Background()); err != nil {
@@ -213,4 +217,12 @@ func TestManagerCancelQueuedAndRunning(t *testing.T) {
 	}
 	waitForStatus(t, m, first.ID, StatusCanceled)
 	_ = m.Shutdown(context.Background())
+}
+
+// Job-local tests use the locked mutation directly. Production edits
+// select the current owner through SubmitUniqueEmail.
+func (m *Manager) Update(id string, values map[string]any) (*Job, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.updateLocked(id, values)
 }

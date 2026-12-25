@@ -2,19 +2,19 @@ package console
 
 import "testing"
 
-func TestFrontendUsageQueryActivityUsesActualAccountAttempt(t *testing.T) {
+func TestFrontendUsageQueryActivityRequiresProjectedState(t *testing.T) {
 	vm := frontendBrowserVM(t, "accountInsights")
 	frontendPollingRun(t, vm, `
 for (const [status,phase,busy] of [["queued","queued",false],["pending","queued",false],["running","running",true],["checking","running",true]]) {
-  const snapshot={lastAttempt:{status,queryId:"synthetic-query"},usage:{windows:[{usedPercent:0}]}};
+  const snapshot={refreshState:busy?"active":"queued",lastAttempt:{status,queryId:"synthetic-query"},usage:{windows:[{usedPercent:0}]}};
   const before=JSON.stringify(snapshot),activity=Browser.describeInsightQueryActivity(snapshot);
   assert(activity.phase===phase&&activity.active&&activity.busy===busy&&activity.hasUsage,"account activity did not distinguish queued from actual execution: "+status);
   assert(activity.label===(busy?"正在刷新":"等待刷新")&&activity.description.includes("上次用量"),"known zero usage lost its retained-observation presentation");
   assert(JSON.stringify(snapshot)===before,"activity derivation mutated the snapshot");
 }
-for(const status of ["never","success","partial","failed","skipped","cancelled","canceled","interrupted","synthetic-unknown"]) {
+for(const status of ["running","checking","queued","pending","never","success","partial","failed","skipped","cancelled","canceled","interrupted","synthetic-unknown"]) {
   const activity=Browser.describeInsightQueryActivity({lastAttempt:{status},usage:{windows:[{usedPercent:64}]}});
-  assert(!activity.active&&!activity.busy&&activity.phase==="idle","terminal or unknown attempt invented active collection: "+status);
+  assert(!activity.active&&!activity.busy&&activity.phase==="idle","last attempt invented active collection without a projection: "+status);
 }
 `)
 }
@@ -25,7 +25,7 @@ func TestFrontendUsageQueryActivityPreservesHistoricalMetersAndTimes(t *testing.
 const now=Date.parse("2026-11-03T12:00:00Z"),observedAt="2026-11-02T12:00:00Z",resetsAt="2026-11-04T12:00:00Z";
 let opens=0;
 for(const status of ["queued","pending","running","checking"]) {
-  const running=["running","checking"].includes(status),snapshot={lastAttempt:{status,startedAt:running?"2026-11-03T12:00:00Z":undefined},usage:{observedAt,windows:[{windowSeconds:18000,usedPercent:0,resetsAt},{windowSeconds:604800,usedPercent:93,resetsAt}]}};
+  const running=["running","checking"].includes(status),snapshot={refreshState:running?"active":"queued",lastAttempt:{status,startedAt:running?"2026-11-03T12:00:00Z":undefined},usage:{observedAt,windows:[{windowSeconds:18000,usedPercent:0,resetsAt},{windowSeconds:604800,usedPercent:93,resetsAt}]}};
   const before=JSON.stringify(snapshot),tree=renderComponent("AccountInsightSummary",{snapshot,now,onOpen(){opens++;},accountLabel:"synthetic@example.invalid"});
   const activity=usageClass(tree,"usage-query-slot")[0],headers=usageClass(tree,"usage-window-line");
   assert(activity&&content(activity) === (running?"刷新中":"排队中"),"account with cached meters has no visible inline activity");
@@ -72,7 +72,7 @@ func TestFrontendUsageQueryActivityWithoutMetersWaitsWithoutInventingProgress(t 
 	frontendPollingRun(t, vm, `
 for(const usage of [undefined,{windows:[]},{observedAt:"2026-11-02T12:00:00Z",windows:[{windowSeconds:18000,usedPercent:null},{windowSeconds:604800,usedPercent:"0"}]}]) {
   for(const status of ["queued","running"]) {
-    const snapshot={lastAttempt:{status},usage},tree=renderComponent("AccountInsightSummary",{snapshot,onOpen(){}});
+    const snapshot={refreshState:status==="queued"?"queued":"active",lastAttempt:{status},usage},tree=renderComponent("AccountInsightSummary",{snapshot,onOpen(){}});
     const activity=usageClass(tree,"usage-query-slot")[0];
     const expected=status==="queued"?"排队中":"查询中";
     assert(activity&&content(activity)===expected,"account without usable meters still shows an idle unknown state");

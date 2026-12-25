@@ -13,12 +13,12 @@ func TestFrontendInsightRowRefreshUsesProjectedFlightActivity(t *testing.T) {
 		{"active cancelled", `refreshState:"active",lastAttempt:{status:"cancelled"}`, "执行中 1 个"},
 		{"active new grant", `refreshState:"active",lastAttempt:{status:"never"}`, "执行中 1 个"},
 		{"queued new grant", `refreshState:"queued",lastAttempt:{status:"never"}`, "排队 1 个"},
-		{"legacy running", `lastAttempt:{status:"running"}`, "执行中 1 个"},
-		{"legacy pending", `lastAttempt:{status:"pending"}`, "排队 1 个"},
+		{"missing activity projection", `lastAttempt:{status:"running"}`, "不可查询 1 个"},
+		{"missing queue projection", `lastAttempt:{status:"pending"}`, "不可查询 1 个"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			vm := frontendInsightsVM(t, "hooks/accountInsights.js")
-			frontendPollingRun(t, vm, `var hook=renderHook(options),error;var row={id:"one",canQuery:false,usage:{observedAt:"2026-11-02T12:00:00Z",windows:[{usedPercent:37}]},`+test.fields+`};var before=JSON.stringify(row);`)
+			frontendPollingRun(t, vm, `var hook=renderHook(options),error;var row={...observedAccount("one"),...observationProof("one"),canQuery:false,usage:{observedAt:"2026-11-02T12:00:00Z",windows:[{usedPercent:37}]},`+test.fields+`};var before=JSON.stringify(row);`)
 			frontendPollingRun(t, vm, `ok(requests[0],config);ok(requests[1],{snapshots:{one:row}});ok(requests[2],availableRefreshStatus());`)
 			frontendPollingRun(t, vm, `hook=renderHook(options);hook.submit(["one"]).catch(value=>error=value);`)
 			frontendPollingRun(t, vm, `
@@ -35,13 +35,13 @@ func TestFrontendInsightRowEligibleProjectionOverridesOldAttemptAndCooldown(t *t
 	vm := frontendInsightsVM(t, "hooks/accountInsights.js")
 	frontendPollingRun(t, vm, `
 var hook=renderHook(options),error,receipt,duplicate;
-var row={id:"one",canQuery:true,refreshState:"eligible",lastAttempt:{status:"running"},nextAllowedAt:new Date(Date.now()+60000).toISOString(),usage:{observedAt:"2026-11-02T12:00:00Z",windows:[{usedPercent:0},{usedPercent:73}]}};var before=JSON.stringify(row);
+var row={...observedAccount("one"),...observationProof("one"),canQuery:true,refreshState:"eligible",lastAttempt:{status:"running"},nextAllowedAt:new Date(Date.now()+60000).toISOString(),usage:{observedAt:"2026-11-02T12:00:00Z",windows:[{usedPercent:0},{usedPercent:73}]}};var before=JSON.stringify(row);
 `)
 	frontendPollingRun(t, vm, `ok(requests[0],config);ok(requests[1],{snapshots:{one:row}});ok(requests[2],availableRefreshStatus());`)
 	frontendPollingRun(t, vm, `
 hook=renderHook(options);hook.submit(["one"]).then(value=>receipt=value).catch(value=>error=value);hook.submit(["one"]).then(value=>duplicate=value);
 var writes=requests.filter(request=>request.options.method==="POST");
-assert(writes.length===1&&JSON.stringify(JSON.parse(writes[0].options.body))===JSON.stringify({ids:["one"]}),"eligible projection was blocked by obsolete attempt or cooldown");
+assert(writes.length===1&&JSON.stringify(JSON.parse(writes[0].options.body))===JSON.stringify({ids:["one"],...observationVersions(["one"])}),"eligible projection was blocked by obsolete attempt or cooldown");
 ok(writes[0],{queryId:"synthetic-row",accepted:["one"],merged:[],skipped:[]});
 `)
 	frontendPollingRun(t, vm, `
@@ -67,11 +67,12 @@ func TestFrontendInsightRowProjectedUnavailableAndUnknownFailClosed(t *testing.T
 		{"eligible without known permission", `refreshState:"eligible"`, ""},
 		{"eligible with null permission", `canQuery:null,refreshState:"eligible"`, ""},
 		{"eligible with string permission", `canQuery:"true",refreshState:"eligible"`, ""},
-		{"legacy cooldown", `canQuery:true,nextAllowedAt:new Date(Date.now()+60000).toISOString()`, "冷却 1 个"},
+		{"missing projection", `canQuery:true`, "不可查询 1 个"},
+		{"missing cooldown projection", `canQuery:true,nextAllowedAt:new Date(Date.now()+60000).toISOString()`, "不可查询 1 个"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			vm := frontendInsightsVM(t, "hooks/accountInsights.js")
-			frontendPollingRun(t, vm, `var hook=renderHook(options),error;var row={id:"one",`+test.fields+`};var before=JSON.stringify(row);`)
+			frontendPollingRun(t, vm, `var hook=renderHook(options),error;var row={...observedAccount("one"),...observationProof("one"),`+test.fields+`};var before=JSON.stringify(row);`)
 			frontendPollingRun(t, vm, `ok(requests[0],config);ok(requests[1],{snapshots:{one:row}});ok(requests[2],availableRefreshStatus());`)
 			frontendPollingRun(t, vm, `hook=renderHook(options);hook.submit(["one"]).catch(value=>error=value);`)
 			frontendPollingRun(t, vm, `
@@ -88,7 +89,7 @@ func TestFrontendInsightRowProjectionRequiresCurrentStatusAuthority(t *testing.T
 	vm := frontendInsightsVM(t, "hooks/accountInsights.js")
 	// An action matching the current selection requires that selection's status.
 	// A different row scope uses independently verified snapshots instead.
-	frontendPollingRun(t, vm, `options={...options,selectedIds:["one"]};var hook=renderHook(options),errors=[];var row={id:"one",canQuery:true,refreshState:"eligible"};`)
+	frontendPollingRun(t, vm, `options={...options,selectedIds:["one"]};var hook=renderHook(options),errors=[];var row={...observedAccount("one"),...observationProof("one"),canQuery:true,refreshState:"eligible"};`)
 	frontendPollingRun(t, vm, `ok(requests[0],config);ok(requests[1],{snapshots:{one:row}});`)
 	frontendPollingRun(t, vm, `hook=renderHook(options);hook.submit(["one"]).catch(error=>errors.push(error));`)
 	frontendPollingRun(t, vm, `
@@ -112,9 +113,9 @@ func TestFrontendInsightRowVerifiedSnapshotKeepsIndependentGlobalScope(t *testin
 				t.Fatal(err)
 			}
 			frontendPollingRun(t, vm, `
-options={...options,subjects:[{id:"one",authorizationMethod:"chatgpt"}]};
+options={...options,subjects:[observedAccount("one")]};
 var hook=renderHook(options),receipt,error;
-var row={id:"one",authorizationMethod:"chatgpt",canQuery:true,refreshState:"eligible",usage:{observedAt:"2026-11-02T12:00:00Z",windows:[{usedPercent:0}]}};
+var row={...observedAccount("one"),...observationProof("one"),authorizationMethod:"chatgpt",canQuery:true,refreshState:"eligible",usage:{observedAt:"2026-11-02T12:00:00Z",windows:[{usedPercent:0}]}};
 `)
 			frontendPollingRun(t, vm, `
 ok(requests[0],config);ok(requests[1],{snapshots:{one:row}});
@@ -126,7 +127,7 @@ hook=renderHook(options);
 assert(hook.refreshSummary.disabled&&hook.refreshSummary.phase===(globalRead==="unread"?"checking":"unknown"),"independent row evidence invented global authority");
 hook.submit(["one"]).then(value=>receipt=value).catch(value=>error=value);
 var writes=requests.filter(request=>request.options.method==="POST");
-assert(writes.length===1&&JSON.stringify(JSON.parse(writes[0].options.body))===JSON.stringify({ids:["one"]}),"verified row borrowed an unrelated global status failure");
+assert(writes.length===1&&JSON.stringify(JSON.parse(writes[0].options.body))===JSON.stringify({ids:["one"],...observationVersions(["one"])}),"verified row borrowed an unrelated global status failure");
 ok(writes[0],{queryId:"synthetic-independent-row",accepted:["one"],merged:[],skipped:[]});
 `)
 			frontendPollingRun(t, vm, `

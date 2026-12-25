@@ -28,8 +28,8 @@ type AccountSourceHooks struct {
 	Acquire    func(context.Context, AccountSourceRequest, AccountPreparation) (*AccountGrantLease, error)
 }
 
-// Older configurations only replenish from inventory. Keep their existing
-// receipts available to explicit local resolution even when admission is off.
+// Gate new preparations on the account source's availability. An open
+// child remains available to explicit local resolution while admission is off.
 func (s *Service) activeAccountSource() *AccountSourceHooks {
 	hooks := s.deps.AccountSource
 	if hooks != nil && hooks.Available != nil && !hooks.Available() {
@@ -85,10 +85,10 @@ func (p AccountPreparation) terminalReceipt() bool {
 	if !p.Settled || !p.ExecutionDone || !p.PersistenceConfirmed {
 		return false
 	}
-	// Older projections may omit the display status or use "completed".
-	// A live or indeterminate status contradicts the terminal flags.
+	// The worker reports an operation status. A display label or a
+	// missing status cannot establish which operation actually finished.
 	switch p.Status {
-	case "", "completed", "succeeded", "failed", "canceled", "skipped", "interrupted", "superseded", "not_admitted":
+	case "succeeded", "failed", "canceled", "skipped", "interrupted", "superseded", "not_admitted":
 		return true
 	}
 	return false

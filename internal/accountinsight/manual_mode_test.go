@@ -21,7 +21,7 @@ func TestInsightManualModeSwitchesOnlyControlPeriodicWork(t *testing.T) {
 			for _, excluded := range []bool{false, true} {
 				name := fmt.Sprintf("enabled=%t/automatic=%t/excluded=%t", enabled, automatic, excluded)
 				t.Run(name, func(t *testing.T) {
-					a := Account{ID: "one", Revision: "v1", CanQuery: true}
+					a := Account{ID: "one", AuthorizationMethod: "chatgpt", Revision: "v1", CanQuery: true}
 					s := newRefreshAllQueueFixture(t, []Account{a})
 					c := DefaultSettings()
 					c.Enabled, c.Automatic = enabled, automatic
@@ -33,7 +33,7 @@ func TestInsightManualModeSwitchesOnlyControlPeriodicWork(t *testing.T) {
 					}
 					var calls, leases atomic.Int32
 					s.provider.Acquire = func(ctx context.Context, id string) (*Lease, error) {
-						return insightAdmissionLease(ctx, func() { calls.Add(1) }), nil
+						return insightAdmissionLease(ctx, a.Revision, func() { calls.Add(1) }), nil
 					}
 					s.provider.AcquireAutomatic = func(context.Context, string) (func(), error) {
 						leases.Add(1)
@@ -41,7 +41,7 @@ func TestInsightManualModeSwitchesOnlyControlPeriodicWork(t *testing.T) {
 					}
 					now := time.Date(2026, 12, 24, 1, 0, 0, 0, time.UTC)
 					s.now = func() time.Time { return now }
-					s.snapshots[a.ID] = storedSnapshot{SchemaVersion: 1, AccountRevision: a.Revision, Snapshot: Snapshot{ID: a.ID, NextCheckAt: &now}}
+					s.snapshots[a.ID] = storedSnapshot{SchemaVersion: 1, AccountRevision: a.Revision, Snapshot: Snapshot{ID: a.ID, AuthorizationMethod: a.AuthorizationMethod, NextCheckAt: &now}}
 					periodic := enabled && automatic && !excluded
 					snap, _ := s.Snapshot(a.ID)
 					status := s.StatusForSelection([]string{a.ID})
@@ -129,7 +129,7 @@ func TestInsightManualModeRejectsBrokenPolicyUntilExplicitRepair(t *testing.T) {
 		{"lost-write", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			a := Account{ID: "one", Revision: "v1", CanQuery: true}
+			a := Account{ID: "one", AuthorizationMethod: "chatgpt", Revision: "v1", CanQuery: true}
 			s := newRefreshAllQueueFixture(t, []Account{a})
 			s.settings = DefaultSettings()
 			write := s.persist

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { SMS_PROVIDER_SETTINGS_KEY, LUBAN_API_KEY_STORAGE_KEY, LUBAN_SERVICE_ID_STORAGE_KEY, apiFetch, readSmsProviderSettings, withSmsProviderDefaults, resolveSmsProvider, inspectCustomSmsEntries, formatSmsCountryName, writeLocalJson } from "../lib/console.js";
+import { apiFetch, withSmsProviderDefaults, resolveSmsProvider, inspectCustomSmsEntries, formatSmsCountryName } from "../lib/console.js";
 import { SMS_OPTIONS_TIMEOUT_MS } from "../lib/latestRead.js";
 import { useLatestRead } from "./serverState.js";
 import { useProtectedIntegrationSettings } from "./protectedIntegrationSettings.js";
@@ -7,11 +7,11 @@ import { useProtectedIntegrationSettings } from "./protectedIntegrationSettings.
 // Provider options belong to this editor. Changing the provider, draft or page
 // cancels its read. Secure configuration persistence never buys a number.
 export function useSmsSettings({ token, features, activePage, settingsTab }) {
-  const protection = useProtectedIntegrationSettings({ token, enabled: features.protectedIntegrationSettings === true, scope: "sms", legacyKeys: [SMS_PROVIDER_SETTINGS_KEY, LUBAN_API_KEY_STORAGE_KEY, LUBAN_SERVICE_ID_STORAGE_KEY] });
+  const protection = useProtectedIntegrationSettings({ token, scope: "sms" });
   const identity = useRef(null);
   if (!identity.current || identity.current.token !== token) identity.current = { token, active: true, submitting: false };
   const session = identity.current, current = () => identity.current === session && session.active;
-  const [smsSettings, setSmsSettings] = useState(readSmsProviderSettings);
+  const [smsSettings, setSmsSettings] = useState({ selectedProviderId: "luban", configs: {} });
   const [smsSettingsOpen, setSmsSettingsOpen] = useState(false);
   const [smsSettingsDraft, updateSmsSettingsDraft] = useState(smsSettings);
   function setSmsSettingsDraft(value) {
@@ -110,7 +110,7 @@ export function useSmsSettings({ token, features, activePage, settingsTab }) {
 
   async function saveSmsSettings(event) {
     event.preventDefault();
-    if (!current() || !protection.editIsCurrent() || session.submitting || protection.enabled && !protection.canSave) return;
+    if (!current() || !protection.editIsCurrent() || session.submitting || !protection.canSave) return;
     const resolved = resolveSmsProvider(smsProviderDefinitions, smsSettingsDraft);
     if (!resolved.definition) {
       setSmsSettingsError("请选择接码平台");
@@ -131,31 +131,16 @@ export function useSmsSettings({ token, features, activePage, settingsTab }) {
       }
     }
     const nextSettings = withSmsProviderDefaults(smsProviderDefinitions, smsSettingsDraft);
-    if (protection.enabled) {
-      session.submitting = true;
-      try {
-        if (!await protection.save(nextSettings) || !current()) return;
-        setSmsSettings(nextSettings); setSmsSettingsError("");
-      } finally { session.submitting = false; }
-      return;
-    }
-    if (!writeLocalJson(SMS_PROVIDER_SETTINGS_KEY, nextSettings)) {
-      setSmsSettingsError("浏览器未能保存接码配置，请检查站点存储权限后重试。现有配置未变更。");
-      return;
-    }
-    setSmsSettings(nextSettings);
-    closeSmsSettings();
-    setSmsSettingsError("");
+    session.submitting = true;
+    try {
+      if (!await protection.save(nextSettings) || !current()) return;
+      setSmsSettings(nextSettings); setSmsSettingsError("");
+    } finally { session.submitting = false; }
   }
 
-  function clear() {
-    if (!protection.changeEditor()) return;
-    const next = withSmsProviderDefaults(smsProviderDefinitions, { selectedProviderId: "luban", configs: {} });
-    setSmsSettings(next); updateSmsSettingsDraft(next); setSmsSettingsOpen(false); setSmsSettingsError(""); setPrices(null);
-  }
   return {
     settings: smsSettings, draft: smsSettingsDraft, provider: { ...activeSmsProvider, ready: activeSmsProvider.ready && protection.ready }, definitions: smsProviderDefinitions,
-    isOpen: smsSettingsOpen, open: openSmsSettings, close: closeSmsSettings, clear,
+    isOpen: smsSettingsOpen, open: openSmsSettings, close: closeSmsSettings,
     saving: protection.saving, isSaving: () => session.submitting || protection.isWriting(), protection,
     dirty: JSON.stringify(withSmsProviderDefaults(smsProviderDefinitions, smsSettingsDraft)) !== JSON.stringify(withSmsProviderDefaults(smsProviderDefinitions, smsSettings)),
     editor: { saveSmsSettings, smsProviderDefinitions, draftSmsProvider, setSmsSettingsDraft, setSmsSettingsError, smsNumberOptions, smsOptionsLoading, updateSmsProviderConfig, loadSmsNumberOptions, smsSettingsError, protection },

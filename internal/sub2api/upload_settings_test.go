@@ -8,7 +8,7 @@ import (
 )
 
 func TestUploadSettingsDoNotMutateInputsOrAliasCallerSlices(t *testing.T) {
-	input := map[string]any{"baseUrl": "https://sub2.example.test/", "apiKey": testScopedKey, "groupIds": []int{7, 3, 7}, "modelWhitelist": []string{"model-one", "model-two"}}
+	input := map[string]any{"baseUrl": "https://sub2.example.test/", "adminApiKey": testScopedKey, "groupIds": []int{7, 3, 7}, "modelWhitelist": []string{"model-one", "model-two"}}
 	before, _ := json.Marshal(input)
 	cfg, opts, err := ParseUploadSettings(input)
 	if err != nil {
@@ -85,5 +85,17 @@ func TestUploadSettingsRejectFractionalOverflowAndInvalidNumericOptions(t *testi
 func TestUploadSettingsRejectBareQueryDestination(t *testing.T) {
 	if _, _, err := ParseUploadSettings(map[string]any{"baseUrl": "https://sub2.example.test?", "adminApiKey": testScopedKey}); err == nil {
 		t.Fatal("bare query destination accepted")
+	}
+}
+
+func TestUploadSettingsRejectFormerKeyAlias(t *testing.T) {
+	input := map[string]any{"baseUrl": "https://sub2.example.test", "apiKey": testScopedKey}
+	for _, mixed := range []bool{false, true} {
+		if mixed {
+			input["adminApiKey"] = testScopedKey
+		}
+		if _, _, err := ParseUploadSettings(input); err == nil {
+			t.Fatal("accepted obsolete key field")
+		}
 	}
 }

@@ -12,7 +12,7 @@ import (
 )
 
 func TestScopedImportOmitsTimezoneAndUnlistedExtensions(t *testing.T) {
-	for _, source := range []string{"ids", "payload"} {
+	for _, source := range []string{"plain", "with-extra"} {
 		for _, timezone := range []string{"", "Asia/Shanghai"} {
 			t.Run(source+"/"+timezone, func(t *testing.T) {
 				s, m := newMonitorTestServer(t)
@@ -43,25 +43,23 @@ func TestScopedImportOmitsTimezoneAndUnlistedExtensions(t *testing.T) {
 				if timezone != "" {
 					config["openaiRequestTimezone"] = timezone
 				}
-				body := map[string]any{"config": config}
-				if source == "ids" {
-					job, err := m.Submit(jobs.Spec{ID: "timezone-upload", Email: "timezone@example.test", ImportOnly: true})
-					if err != nil {
-						t.Fatal(err)
-					}
-					m.Emit(jobs.JobEvent{JobID: job.ID, Status: jobs.StatusSucceeded})
-					m.UpdateResult(job.ID, true, "")
-					if err := writeFlowExport(s.cfg.OutputRoot, job.ID, job.Email); err != nil {
-						t.Fatal(err)
-					}
-					body["ids"] = []string{job.ID}
-				} else {
-					body["payload"] = map[string]any{"accounts": []any{map[string]any{
-						"platform": "openai", "type": "oauth", "credentials": map[string]any{"email": "timezone@example.test", "access_token": "fixture-token"},
-						"extra": map[string]any{"retain": true, "openai_request_timezone": "Europe/London"},
-					}}}
+				job, err := m.Submit(jobs.Spec{ID: "timezone-upload", Email: "timezone@example.test", ImportOnly: true})
+				if err != nil {
+					t.Fatal(err)
 				}
-				response := frontendRequest(s, http.MethodPost, "/api/sub2api/upload", body, "test")
+				if source == "with-extra" {
+					writeMonitorOutputFixture(t, s.cfg.OutputRoot, job.ID, []map[string]any{{
+						"platform": "openai", "type": "oauth", "credentials": map[string]any{"email": job.Email, "access_token": "fixture-token"},
+						"extra": map[string]any{"retain": true, "openai_request_timezone": "Europe/London"},
+					}})
+				} else if err := writeFlowExport(s.cfg.OutputRoot, job.ID, job.Email); err != nil {
+					t.Fatal(err)
+				}
+				m.UpdateResult(job.ID, true, "")
+				m.Emit(jobs.JobEvent{JobID: job.ID, Status: jobs.StatusSucceeded})
+				saveSub2UploadSettings(t, s.integrationSettings, 0, config)
+				body := map[string]any{"config": config, "ids": []string{job.ID}}
+				response := postWithUploadRevision(s, "/api/sub2api/upload", body, sub2TestHeader, "1")
 				if response.Code != http.StatusOK || uploads.Load() != 1 {
 					t.Fatal("timezone upload failed", response.Code, response.Body.String())
 				}
@@ -70,13 +68,13 @@ func TestScopedImportOmitsTimezoneAndUnlistedExtensions(t *testing.T) {
 	}
 }
 
-func TestMonitorRequestTimezonePersistsRestoresAndPreservesPartialUpdates(t *testing.T) {
+func TestMonitorRequestTimezonePersistsAndRequiresVersionedUpdates(t *testing.T) {
 	s, m := newMonitorTestServer(t)
-	post := func(body any) string {
+	post := func(zone string) string {
 		t.Helper()
-		response := frontendRequest(s, http.MethodPost, "/api/sub2api/monitor", body, "test")
+		response := applyTestSub2Connection(t, s, map[string]any{"baseUrl": "https://zone.example.invalid", "adminApiKey": fixtureScopedKey, "openaiRequestTimezone": zone})
 		if response.Code != http.StatusOK {
-			t.Fatal("monitor timezone save failed", response.Code, response.Body.String())
+			t.Fatal("monitor timezone save failed", response.Code)
 		}
 		var result struct {
 			Timezone string `json:"openaiRequestTimezone"`
@@ -89,41 +87,46 @@ func TestMonitorRequestTimezonePersistsRestoresAndPreservesPartialUpdates(t *tes
 	if s.publicMonitorState()["openaiRequestTimezone"] != "America/Los_Angeles" {
 		t.Fatal("new monitor has no default request timezone")
 	}
-	if got := post(map[string]any{"enabled": false, "config": map[string]any{"openaiRequestTimezone": " Asia/Shanghai "}}); got != "Asia/Shanghai" {
+	if got := post(" Asia/Shanghai "); got != "Asia/Shanghai" {
 		t.Fatal("custom timezone not saved", got)
 	}
-	if got := post(map[string]any{"enabled": false, "config": map[string]any{"groupIds": []int{7}}}); got != "Asia/Shanghai" {
-		t.Fatal("partial settings reset timezone", got)
+	for _, body := range []map[string]any{
+		{"config": map[string]any{"groupIds": []int{7}}}, {"openaiRequestTimezone": "Europe/London"},
+	} {
+		if w := frontendRequest(s, http.MethodPost, "/api/sub2api/monitor", body, s.token); w.Code != http.StatusBadRequest {
+			t.Fatal("unversioned patch was accepted", w.Code)
+		}
 	}
-	restored := NewServer(s.cfg, m, embed.FS{}, s.logger)
+	restored := NewServer(s.cfg, m, embed.FS{}, s.logger, s.monitorVault)
 	t.Cleanup(restored.Close)
 	if restored.monitorConfig.OpenAIRequestTimezone != "Asia/Shanghai" || restored.monitor.Configuration().OpenAIRequestTimezone != "Asia/Shanghai" || restored.publicMonitorState()["openaiRequestTimezone"] != "Asia/Shanghai" {
 		t.Fatal("saved request timezone was not restored")
 	}
-	if got := post(map[string]any{"enabled": false, "openaiRequestTimezone": "Europe/London"}); got != "Europe/London" {
-		t.Fatal("top-level timezone not accepted", got)
+	if got := post("Europe/London"); got != "Europe/London" {
+		t.Fatal("timezone not updated", got)
 	}
-	if got := post(map[string]any{"enabled": false, "config": map[string]any{"openaiRequestTimezone": " "}}); got != "America/Los_Angeles" {
+	if got := post(" "); got != "America/Los_Angeles" {
 		t.Fatal("explicit blank did not restore default", got)
 	}
 }
 
 func TestSub2APIInvalidRequestTimezoneDoesNotSendHTTPOrChangeMonitor(t *testing.T) {
-	s, _ := newMonitorTestServer(t)
-	response := frontendRequest(s, http.MethodPost, "/api/sub2api/monitor", map[string]any{"enabled": false, "config": map[string]any{"openaiRequestTimezone": "Asia/Shanghai"}}, "test")
-	if response.Code != http.StatusOK {
-		t.Fatal(response.Code, response.Body.String())
-	}
+	s, manager := newMonitorTestServer(t)
+	job := savedManualUploadFixture(t, s, manager, "invalid-timezone")
 	var requests atomic.Int32
-	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { requests.Add(1) }))
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { requests.Add(1) }))
 	defer remote.Close()
-	for _, path := range []string{"/api/sub2api/upload", "/api/sub2api/monitor"} {
-		for _, invalid := range []any{"Invalid/Zone", "Local", nil, 1, true, []any{"Asia/Shanghai"}, map[string]any{}} {
-			body := map[string]any{"enabled": false, "config": map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey, "openaiRequestTimezone": invalid}, "payload": map[string]any{"accounts": []any{}}}
-			response := frontendRequest(s, http.MethodPost, path, body, "test")
-			if response.Code != http.StatusBadRequest || requests.Load() != 0 || s.monitorConfig.OpenAIRequestTimezone != "Asia/Shanghai" {
-				t.Fatal("invalid timezone made a request or changed settings", path, response.Code)
-			}
+	cfg := map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey, "openaiRequestTimezone": "Asia/Shanghai"}
+	if w := applyTestSub2Connection(t, s, cfg); w.Code != http.StatusOK {
+		t.Fatal("valid connection was refused", w.Code)
+	}
+	for _, invalid := range []any{"Invalid/Zone", "Local", nil, 1, true, []any{"Asia/Shanghai"}, map[string]any{}} {
+		cfg["openaiRequestTimezone"] = invalid
+		body := map[string]any{"config": cfg, "ids": []string{job.ID}}
+		upload := postWithUploadRevision(s, "/api/sub2api/upload", body, sub2TestHeader, "1")
+		save := applyTestSub2Connection(t, s, cfg)
+		if save.Code != http.StatusBadRequest || upload.Code != http.StatusBadRequest || requests.Load() != 0 || s.monitorConfig.OpenAIRequestTimezone != "Asia/Shanghai" {
+			t.Fatal("invalid timezone made a request or changed settings", save.Code, upload.Code)
 		}
 	}
 }

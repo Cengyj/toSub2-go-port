@@ -2,12 +2,12 @@ package console
 
 import (
 	"context"
+
 	"tosub2-go-port/internal/jobs"
 )
 
-// repairEligibility mirrors the legacy console's process-local credential
-// checks. Callers resolve credential availability before crossing the public
-// boundary; no secret values are needed by the decision or its explanation.
+// Callers resolve credential availability locally. Neither the eligibility
+// decision nor its public explanation needs secret values.
 func repairEligibility(job *jobs.Job, password, mail, totp bool) (bool, string) {
 	if totpRecoveryBlocked(job) {
 		return false, "2FA 重置恢复尚未完成"

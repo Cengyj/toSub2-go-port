@@ -31,7 +31,7 @@ func TestPrivateRecoveryEvidenceSurvivesMetadataFailure(t *testing.T) {
 				if kind == "password" {
 					metadata["operation"] = "add-password"
 					filename, value = "password-add-result.json", "Synthetic-new-password9!"
-					result["password"] = value
+					saved.PendingPassword = value
 				} else {
 					result["secret"], result["activation_succeeded"] = value, true
 					if kind == "setup-2fa" {
@@ -50,17 +50,21 @@ func TestPrivateRecoveryEvidenceSurvivesMetadataFailure(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := private.WriteJSON(t.Context(), "job-meta.json", metadata); err != nil {
+				if err := private.WriteJSON(t.Context(), "job-meta.json", jobMetadataFixture(metadata)); err != nil {
 					t.Fatal(err)
 				}
-				if err := private.WriteJSON(t.Context(), filename, result); err != nil {
+				if kind == "password" {
+					writePasswordResultFixture(t, private.Path(filename), email, value)
+				} else if kind == "setup-2fa" {
+					writeSetupResultFixture(t, private.Path(filename), email, value, &saved)
+				} else if err := private.WriteJSON(t.Context(), filename, result); err != nil {
 					t.Fatal(err)
 				}
 				original, err := os.ReadFile(private.Path(filename))
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := st.WriteJSON(t.Context(), "job-meta.json", map[string]any{"version": 1, "jobs": []any{metadata}}); err != nil {
+				if err := st.WriteJSON(t.Context(), "job-meta.json", jobMetadataFixture(metadata)); err != nil {
 					t.Fatal(err)
 				}
 				path, backup := st.Path("job-meta.json"), st.Path("original-metadata.json")

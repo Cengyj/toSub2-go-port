@@ -25,6 +25,10 @@ func activationEvidenceFixture(source string) map[string]any {
 		"termination": "complete", "body_base64": base64.StdEncoding.EncodeToString([]byte(`{"success":true}`)),
 		"received_at": "2026-11-07T00:00:00Z",
 	}
+	if source == "state_read" {
+		out["activation_evidence_schema"] = 3
+		out["activation_state_checked_at"] = nowRFC3339()
+	}
 	out["activation_evidence"] = resetActivationEvidence(out)
 	return out
 }
@@ -141,7 +145,7 @@ func TestActivationEvidenceRejectsChangedBindingOrFabricatedSource(t *testing.T)
 	}
 }
 
-func TestActivationEvidencePreservesReadOnlyLegacyCompatibility(t *testing.T) {
+func TestActivationEvidenceRejectsObsoleteProof(t *testing.T) {
 	for _, schema := range []int{0, 1} {
 		out := activationEvidenceFixture("state_read")
 		delete(out, "activation_confirmation_source")
@@ -154,20 +158,59 @@ func TestActivationEvidencePreservesReadOnlyLegacyCompatibility(t *testing.T) {
 			out["activation_evidence_schema"] = schema
 			out["activation_evidence"] = resetActivationEvidence(out)
 		}
-		if !verifiedResetActivation(out) {
-			t.Fatal("legacy matching live-read evidence rejected")
-		}
-		out["activation_confirmed_by_read"] = false
 		if verifiedResetActivation(out) {
-			t.Fatal("legacy receipt was promoted without a recorded matching read")
+			t.Fatalf("obsolete schema %d authorized completion", schema)
 		}
 	}
-	// A newly reconciled legacy operation has no invented activation attempt ID.
-	out := activationEvidenceFixture("state_read")
-	delete(out, "activation_attempt_id")
-	delete(out, "activation_receipt")
-	out["activation_evidence"] = resetActivationEvidence(out)
-	if !verifiedResetActivation(out) {
-		t.Fatal("reconciled legacy operation required an invented attempt ID")
+}
+
+func TestActivationReadEvidenceRequiresRecordedAttemptAndTime(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(map[string]any)
+	}{
+		{"old-untimed-read", func(o map[string]any) {
+			o["activation_evidence_schema"] = 2
+			delete(o, "activation_state_checked_at")
+			o["activation_evidence"] = resetActivationEvidence(o)
+		}},
+		{"old-schema-with-time", func(o map[string]any) {
+			o["activation_evidence_schema"] = 2
+			o["activation_evidence"] = resetActivationEvidence(o)
+		}},
+		{"missing-read-time", func(o map[string]any) {
+			delete(o, "activation_state_checked_at")
+			o["activation_evidence"] = resetActivationEvidence(o)
+		}},
+		{"invalid-read-time", func(o map[string]any) {
+			o["activation_state_checked_at"] = "not-a-date"
+			o["activation_evidence"] = resetActivationEvidence(o)
+		}},
+		{"unset-read-time", func(o map[string]any) {
+			o["activation_state_checked_at"] = "0001-01-01T00:00:00Z"
+			o["activation_evidence"] = resetActivationEvidence(o)
+		}},
+		{"missing-attempt", func(o map[string]any) {
+			delete(o, "activation_attempt_id")
+			o["activation_evidence"] = resetActivationEvidence(o)
+		}},
+		{"blank-attempt", func(o map[string]any) {
+			o["activation_attempt_id"] = " "
+			o["activation_evidence"] = resetActivationEvidence(o)
+		}},
+		{"missing-confirmation-time", func(o map[string]any) { delete(payload(o["activation_evidence"]), "confirmed_at") }},
+		{"invalid-confirmation-time", func(o map[string]any) { payload(o["activation_evidence"])["confirmed_at"] = "not-a-date" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := activationEvidenceFixture("state_read")
+			delete(out, "activation_receipt")
+			if !verifiedResetActivation(out) {
+				t.Fatal("valid dated read rejected")
+			}
+			tc.edit(out)
+			if verifiedResetActivation(out) {
+				t.Fatal("incomplete or outdated read evidence accepted")
+			}
+		})
 	}
 }

@@ -24,7 +24,7 @@ func withoutAdvanceFields(t *testing.T, p Policy) map[string]json.RawMessage {
 	return fields
 }
 
-func TestLegacyAdvancePolicyDefaultsWithoutRewriting(t *testing.T) {
+func TestMissingAdvancePolicyRejectedWithoutRewriting(t *testing.T) {
 	for _, tc := range []struct {
 		target string
 		schema int
@@ -45,31 +45,23 @@ func TestLegacyAdvancePolicyDefaultsWithoutRewriting(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			first, err := x.svc.policy(tc.target)
-			if err != nil || first.AdvanceVersion != 1 || first.AdvanceEnabled || first.AdvancePercent != 50 || first.LifetimeMinutes != 0 || first.LeadMinutes != 0 || first.Revision != old.Revision {
-				t.Fatalf("legacy advance defaults: %+v, %v", first, err)
+			for range 2 {
+				if _, err := x.svc.policy(tc.target); !errors.Is(err, ErrPolicyUnreadable) {
+					t.Fatal("incomplete policy supplied advance defaults", err)
+				}
 			}
-			again, err := x.svc.policy(tc.target)
-			if err != nil || again != first {
-				t.Fatalf("repeat read changed policy: %+v, %v", again, err)
+			if _, err := x.svc.Save(t.Context(), tc.target, DefaultPolicyForTarget(tc.target)); !errors.Is(err, ErrPolicyUnreadable) {
+				t.Fatal("unreadable policy was silently replaced", err)
 			}
 			after, err := os.ReadFile(path)
 			if err != nil || !bytes.Equal(before, after) {
-				t.Fatal("reading legacy advance defaults rewrote the file", err)
-			}
-			if _, err = x.svc.Save(t.Context(), tc.target, first); err != nil {
-				t.Fatal(err)
-			}
-			var disk storedPolicy
-			wantSchema := max(tc.schema, 2)
-			if err = read(path, &disk); err != nil || disk.Schema != wantSchema || disk.Policy.AdvanceEnabled || disk.Policy.AdvancePercent != 50 || disk.Policy.AdvanceVersion != 1 {
-				t.Fatalf("disabled legacy behavior changed format unnecessarily: %+v, %v", disk, err)
+				t.Fatal("reading an unsupported policy rewrote it", err)
 			}
 		})
 	}
 }
 
-func TestAdvancePolicyLegacyClientPreservesConditionAndDowngradeFence(t *testing.T) {
+func TestAdvancePolicyRequiresExplicitConditionAcrossRestart(t *testing.T) {
 	x := setup(t)
 	p := x.p
 	p.CountEnabled, p.QuotaEnabled, p.AdvanceEnabled = false, false, true
@@ -84,15 +76,18 @@ func TestAdvancePolicyLegacyClientPreservesConditionAndDowngradeFence(t *testing
 		t.Fatal("prepare old client", err)
 	}
 	oldClient.IntervalMinutes = 3
-	again, err := x.svc.Save(t.Context(), "cpa", oldClient)
-	if err != nil || !again.AdvanceEnabled || again.LifetimeMinutes != 120 || again.LeadMinutes != 20 || again.AdvancePercent != 50 || again.IntervalMinutes != 3 {
-		t.Fatalf("old client erased advance-only condition: %+v, %v", again, err)
+	if _, err = x.svc.Save(t.Context(), "cpa", oldClient); !errors.Is(err, ErrAdvanceVersion) {
+		t.Fatal("missing advance condition was accepted", err)
+	}
+	again, err := x.svc.policy("cpa")
+	if err != nil || again != saved {
+		t.Fatalf("incomplete edit changed advance-only condition: %+v, %v", again, err)
 	}
 	checkSchema := func() {
 		t.Helper()
 		var disk storedPolicy
-		if err := read(x.svc.path("cpa", "policy"), &disk); err != nil || disk.Schema != 5 {
-			t.Fatalf("old binaries could ignore advance batches: schema %d, %v", disk.Schema, err)
+		if err := read(x.svc.path("cpa", "policy"), &disk); err != nil || disk.Schema != policySchema {
+			t.Fatalf("policy was not persisted in the current schema: schema %d, %v", disk.Schema, err)
 		}
 	}
 	checkSchema()

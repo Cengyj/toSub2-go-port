@@ -132,12 +132,13 @@ func TestRestoredIssuedGrantKeepsIndependentCredentialWarning(t *testing.T) {
 	if err := st.WriteJSON(t.Context(), "job-meta.json", map[string]any{
 		"version": 2, "trash": []any{}, "jobs": []any{map[string]any{
 			"id": id, "email": email, "status": StatusFailed, "operation": "full",
+			"oauth_result_id":    "grant-warning-operation",
 			"credential_warning": credentialUncertainWarning,
 		}},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	path := OAuthGrantPath(st.Root, &Job{ID: id})
+	path := OAuthGrantPath(st.Root, &Job{ID: id, OAuthResultID: "grant-warning-operation"})
 	if err := protocol.WriteSavedOAuthGrant(path, issuedGrantFixture(email, "chatgpt")); err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +244,7 @@ func TestRestoredDeferredCredentialPromptKeepsProcessBoundary(t *testing.T) {
 			m.Start()
 			waitDeferredSignal(t, ready, "independent successful business operation")
 			beforeWrites := vault.writes.Load()
-			if !m.InputForStage(job.ID, "password", map[string]any{"mailRequestBody": "synthetic-unpersisted-draft"}) {
+			if !m.InputForStageExpected(job.ID, currentTestPrompt(m, job.ID, "password"), map[string]any{"mailRequestBody": "synthetic-unpersisted-draft"}) {
 				t.Fatal("independent credential edit was rejected")
 			}
 			vault.mu.Lock()

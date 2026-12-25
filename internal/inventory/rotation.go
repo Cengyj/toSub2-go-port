@@ -124,7 +124,7 @@ func (r *Repository) loadRotationReceipt(ctx context.Context, rec record) (rotat
 	switch {
 	case err == nil:
 		if b.Schema != privatestate.Schema || b.Identity != privatestate.Identity(i.ID) || b.Operation != i.OperationID {
-			return rotationReceipt{}, ErrDecrypt
+			return rotationReceipt{}, ErrMaterialUnreadable
 		}
 	case errors.Is(err, os.ErrNotExist):
 		v, ok := r.rotationCache.Load(path)
@@ -133,14 +133,14 @@ func (r *Repository) loadRotationReceipt(ctx context.Context, rec record) (rotat
 		}
 		raw, err = r.rotationProtector.OpenContext(ctx, i.ID, v.([]byte), []byte(path))
 		if err != nil {
-			return rotationReceipt{}, ErrDecrypt
+			return rotationReceipt{}, ErrMaterialUnreadable
 		}
 	default:
 		return rotationReceipt{}, ErrUnavailable
 	}
 	var receipt rotationReceipt
 	if json.Unmarshal(raw, &receipt) != nil || receipt.Schema != 1 || receipt.ID != i.ID || receipt.Operation != i.OperationID || receipt.Generation != i.Generation || receipt.Fingerprint != rec.Fingerprint || receipt.Previous != rec.MaterialOp || receipt.Tokens.AccessToken == "" || receipt.ReceivedAt.IsZero() {
-		return rotationReceipt{}, ErrDecrypt
+		return rotationReceipt{}, ErrMaterialUnreadable
 	}
 	if b.Schema == 0 {
 		if err := r.registry.WriteJSON(ctx, path, rotationPurpose, i.ID, i.OperationID, receipt); err != nil {
@@ -193,7 +193,7 @@ func (r *Repository) applyRotationReceipt(ctx context.Context, rec record, recei
 	}
 	creds, ok := account["credentials"].(map[string]any)
 	if !ok {
-		return Item{}, ErrDecrypt
+		return Item{}, ErrMaterialUnreadable
 	}
 	updateRotatedSubscription(account, tokens)
 	creds["access_token"] = tokens.AccessToken
@@ -215,7 +215,7 @@ func (r *Repository) applyRotationReceipt(ctx context.Context, rec record, recei
 	if err != nil {
 		return Item{}, ErrInvalid
 	}
-	if err = r.seal(ctx, m); err != nil {
+	if err = r.writeMaterial(ctx, m); err != nil {
 		return Item{}, err
 	}
 	return r.commitRotation(ctx, rec, m)

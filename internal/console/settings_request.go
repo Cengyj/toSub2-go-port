@@ -9,13 +9,12 @@ import (
 	"strings"
 )
 
-// Omission is the legacy application contract. An explicit null, zero or
-// invalid revision must never turn a protected request into a legacy write.
+// Applying a connection requires a positive, saved configuration revision.
 type protectedRevision int64
 
 func (revision *protectedRevision) UnmarshalJSON(raw []byte) error {
 	var value int64
-	if json.Unmarshal(raw, &value) != nil || value <= 0 {
+	if json.Unmarshal(raw, &value) != nil || value <= 0 || value > 1<<53-1 {
 		return errors.New("无效的服务配置版本")
 	}
 	*revision = protectedRevision(value)
@@ -44,14 +43,14 @@ func completeSettingsFields(fields map[string]json.RawMessage, schema reflect.Ty
 }
 
 // A partial request must never clear an exclusion, disable a switch or
-// implicitly select zero-day retention. Keep file compatibility separate.
+// implicitly select zero-day retention.
 func decodeSettingsReplacement[T any](w http.ResponseWriter, r *http.Request, out *T) bool {
 	var raw json.RawMessage
 	if !decodeJSON(w, r, &raw) {
 		return false
 	}
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil || !completeSettingsFields(fields, reflect.TypeFor[T]()) || json.Unmarshal(raw, out) != nil {
+	if json.Unmarshal(raw, &fields) != nil || !completeSettingsFields(fields, reflect.TypeFor[T]()) || rejectNestedRequestFieldAliases(raw, reflect.TypeFor[T]()) != nil || json.Unmarshal(raw, out) != nil {
 		writeError(w, http.StatusBadRequest, "配置字段缺失或无效，请重新读取完整配置后保存")
 		return false
 	}

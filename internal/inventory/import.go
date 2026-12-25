@@ -12,6 +12,8 @@ import (
 	"strings"
 )
 
+const batchSchema = 2
+
 type alias struct {
 	Schema int    `json:"schema"`
 	ID     string `json:"id"`
@@ -26,17 +28,12 @@ func (r *Repository) readBatch(ctx context.Context, id string) (batchRecord, err
 	if err != nil {
 		return batchRecord{}, err
 	}
-	if (saved.Schema != 1 && saved.Schema != 2) || saved.Batch.ID != id || !validID(saved.Hash) || len(saved.Batch.Results) == 0 || len(saved.Batch.Results) > MaxItems {
+	if saved.Schema != batchSchema || saved.Batch.ID != id || !validID(saved.Hash) || len(saved.Batch.Results) == 0 || len(saved.Batch.Results) > MaxItems {
 		return batchRecord{}, ErrUnavailable
 	}
 	var previous ImportResult
 	for n := range saved.Batch.Results {
 		result := &saved.Batch.Results[n]
-		// Older versions used the same receipt code for lease contention
-		// and conflicting aliases. Only the former may be retried.
-		if result.Status == "conflict" && result.Code == "CONCURRENT_OPERATION" {
-			result.Status = "save_pending"
-		}
 		if !result.validAfter(previous) {
 			return batchRecord{}, ErrUnavailable
 		}
@@ -71,18 +68,18 @@ func (x ImportResult) validAfter(prev ImportResult) bool {
 	case "saved":
 		return x.ID != "" && importSaved(x.Code)
 	case "duplicate":
-		return x.ID != "" && (x.Code == "DUPLICATE_GRANT" || x.Code == "REMOVED_GRANT_RETAINED")
+		return x.ID != "" && x.Code == "DUPLICATE_GRANT"
 	case "save_pending":
 		return x.ID != ""
 	case "conflict", "rejected":
-		return true
+		return x.Code != "CONCURRENT_OPERATION"
 	}
 	return false
 }
 
 func importSaved(code string) bool {
 	switch code {
-	case "SAVED_AVAILABLE", "SAVED_PENDING_ACTIVATION", "LOCAL_MATERIAL_RESTORED", "LOCAL_GRANT_REPLACED", "refresh_rejected", "LEGACY_UPLOAD_INTENT", "LEGACY_UPLOAD_SAVED":
+	case "SAVED_AVAILABLE", "LOCAL_MATERIAL_RESTORED", "LOCAL_GRANT_REPLACED", "refresh_rejected", "LEGACY_UPLOAD_INTENT", "LEGACY_UPLOAD_SAVED":
 		return true
 	}
 	return false
@@ -97,7 +94,7 @@ func (r *Repository) Batch(ctx context.Context, id string) (Batch, error) {
 		return Batch{}, err
 	}
 	// A crash between the per-item commit and publishing the final batch
-	// receipt is recoverable by the item's batch and ordinal. No decryption.
+	// receipt is recoverable by the item's batch and ordinal without opening grants.
 	for k, x := range saved.Batch.Results {
 		if x.Status != "save_pending" || !validID(x.ID) {
 			continue
@@ -131,14 +128,13 @@ func (e Event) importReservation() bool {
 // distinct results. A subsequent removal fences every unfinished ordinal.
 func (r *Repository) settledImport(i Item, saved batchRecord, x ImportResult) (ImportResult, bool) {
 	batch := saved.Batch.ID
-	current := i.BatchID == batch && i.FileIndex == x.FileIndex && i.ItemIndex == x.ItemIndex
 	end := len(i.History)
 	for n, e := range slices.Backward(i.History) {
 		if !e.importReservation() {
 			continue
 		}
 		tagMatches := e.BatchID == batch && e.FileIndex == x.FileIndex && e.ItemIndex == x.ItemIndex
-		if !tagMatches && !(end == len(i.History) && e.BatchID == "" && current) {
+		if !tagMatches {
 			end = n
 			continue
 		}
@@ -159,8 +155,7 @@ func (r *Repository) settledImport(i Item, saved batchRecord, x ImportResult) (I
 		break
 	}
 	if x.Status == "save_pending" && !i.RemovedAt.IsZero() && saved.RestoreRevision[i.ID] != i.Revision {
-		// Schema 1 had no restore snapshot. Its unknown rows cannot authorize
-		// resurrection. A published reservation above can still be settled.
+		// A later removal invalidates this request's original restore permission.
 		x.Status, x.Code = "rejected", "LOCAL_REMOVED"
 	}
 	if x.Status != "save_pending" {
@@ -247,7 +242,7 @@ func (r *Repository) Import(ctx context.Context, batchID string, files []File) (
 		if err := r.confirmBatch(batchID); err != nil {
 			return Batch{}, err
 		}
-		if stored.Schema == 1 && !stored.Batch.pending() {
+		if !stored.Batch.pending() {
 			// Only immutable results remain. The digest binds lengths, file
 			// boundaries and ordered bytes, independent of local file names.
 			stored.Batch.Status = batchStatus(stored.Batch.Results)
@@ -256,7 +251,7 @@ func (r *Repository) Import(ctx context.Context, batchID string, files []File) (
 	}
 	plan := parts.plan(stored.Batch.Results)
 	if newBatch {
-		stored = batchRecord{Schema: 2, Hash: hash, Batch: Batch{ID: batchID, Status: "pending", CreatedAt: r.clock(), Results: make([]ImportResult, len(plan))}}
+		stored = batchRecord{Schema: batchSchema, Hash: hash, Batch: Batch{ID: batchID, Status: "pending", CreatedAt: r.clock(), Results: make([]ImportResult, len(plan))}}
 		for i, p := range plan {
 			stored.Batch.Results[i] = p.ImportResult
 			if p.candidate == nil {
@@ -291,9 +286,8 @@ func (r *Repository) Import(ctx context.Context, batchID string, files []File) (
 	}
 	stored.Batch.Status = batchStatus(stored.Batch.Results)
 	if !stored.Batch.pending() {
-		// Settled rows can never restore anything on replay. Their receipt
-		// remains readable by clients predating revision-bound restores.
-		stored.Schema, stored.RestoreRevision = 1, nil
+		// Settled rows can never restore anything on replay.
+		stored.RestoreRevision = nil
 	}
 	if err = r.writeRecord(ctx, r.batchPath(batchID), stored); err != nil {
 		return Batch{}, err
@@ -309,7 +303,7 @@ func resultError(result ImportResult, err error) ImportResult {
 		result.Code = "STORAGE_UNAVAILABLE"
 	case errors.Is(err, ErrMaterialMissing):
 		result.Code = "MATERIAL_MISSING"
-	case errors.Is(err, ErrDecrypt):
+	case errors.Is(err, ErrMaterialUnreadable):
 		result.Code = "MATERIAL_UNREADABLE"
 	case errors.Is(err, ErrUncertain):
 		result.Code = "COMMIT_UNCERTAIN"
@@ -452,20 +446,10 @@ func (r *Repository) importOne(ctx context.Context, batch batchRecord, p planned
 				result.Status, result.Code = "conflict", "LOCAL_REMOVAL_PENDING"
 				return result
 			}
-			// Reserve the visible row before sealing the replacement, so an
+			// Reserve the visible row before saving the replacement, so an
 			// interrupted restore can be completed or removed after a restart.
 			rec.Schema, rec.MaterialOp = 1, batchID
 			i := &rec.Item
-			// Before replacing a legacy projection, retain its last
-			// untagged reservation under the same atomic item commit.
-			for index, event := range slices.Backward(i.History) {
-				if event.importReservation() {
-					if event.BatchID == "" {
-						i.History[index].BatchID, i.History[index].FileIndex, i.History[index].ItemIndex = i.BatchID, i.FileIndex, i.ItemIndex
-					}
-					break
-				}
-			}
 			reservation := "LOCAL_RESTORE_PENDING"
 			if replacing {
 				if err := r.prepareReplacement(ctx, &rec, c, fresh); err != nil {
@@ -505,7 +489,7 @@ func (r *Repository) importOne(ctx context.Context, batch batchRecord, p planned
 	}
 	m := c.material
 	m.ID, m.Generation, m.OperationID = id, rec.Item.Generation, batchID
-	if err = r.seal(ctx, m); err != nil {
+	if err = r.writeMaterial(ctx, m); err != nil {
 		return resultError(result, err)
 	}
 	item, err := r.finishImport(ctx, rec)
@@ -709,6 +693,14 @@ func (r *Repository) DownloadMaterial(ctx context.Context, id string) (Material,
 }
 
 func (r *Repository) finishImport(ctx context.Context, rec record) (Item, error) {
+	i := &rec.Item
+	if len(i.History) == 0 {
+		return Item{}, ErrConflict
+	}
+	reservation := i.History[len(i.History)-1]
+	if !reservation.importReservation() || reservation.Code != i.Code || reservation.BatchID != i.BatchID || reservation.FileIndex != i.FileIndex || reservation.ItemIndex != i.ItemIndex {
+		return Item{}, ErrConflict
+	}
 	switch rec.Item.Code {
 	case "LOCAL_REPLACEMENT_PENDING":
 		events := rec.Item.History

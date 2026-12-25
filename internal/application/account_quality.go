@@ -105,7 +105,7 @@ func qualityGrantError(err error) error {
 		return &modelprobe.Error{Code: "credentials_unavailable"}
 	case errors.Is(err, ErrInsightAuthorizationExpired):
 		return &modelprobe.Error{Code: "authorization_expired"}
-	case errors.Is(err, inventory.ErrUnavailable), errors.Is(err, inventory.ErrDecrypt):
+	case errors.Is(err, inventory.ErrUnavailable), errors.Is(err, inventory.ErrMaterialUnreadable):
 		return accountquality.ErrAccountsUnavailable
 	case errors.Is(err, inventory.ErrConflict):
 		return &accountquality.GateError{Code: "superseded", Cause: accountquality.ErrSuperseded}

@@ -24,7 +24,7 @@ func TestTOTPCompletedIntentReplayPrecedesSingleAndBatchCapabilities(t *testing.
 		if route == "/api/jobs/setup-2fa-batch" {
 			body["ids"] = []string{j.ID}
 		}
-		response := frontendRequest(s, http.MethodPost, route, body, "test")
+		response := currentAccountRequest(s, http.MethodPost, route, body, "test")
 		got, _ := m.Get(j.ID)
 		if response.Code != http.StatusOK || m.QueuePosition(j.ID) != 0 || got.TOTPResetPhase != "credential_persisted" || got.Status == jobs.StatusQueued {
 			t.Fatal("late HTTP replay started another reset", response.Code, response.Body.String())

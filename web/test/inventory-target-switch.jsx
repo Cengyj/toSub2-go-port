@@ -14,7 +14,7 @@ async function attemptBusyApply(target) {
   const headers={"X-Console-Token":bootstrap.token,"Content-Type":"application/json"};
   const saved=await fetch("/api/pool-monitor",{headers,cache:"no-store"}).then(response=>response.json());
   const detail=await fetch("/api/inventory/targets/"+target,{headers,cache:"no-store"}).then(response=>response.json());
-  const body={version:3,revision:saved.revision,target,enabled:false,automationPolicy:saved.automationPolicies[target],
+  const body={version:3,revision:saved.revision,target,...(target==="cpa"?{cpaRevision:saved.cpaRevision}:{}),enabled:false,automationPolicy:saved.automationPolicies[target],
     inventoryPolicy:{...saved.inventoryPolicies[target],configRevision:detail.connection.revision}};
   const response=await fetch("/api/pool-monitor",{method:"POST",headers,body:JSON.stringify(body)});
   const refusal=await response.json();

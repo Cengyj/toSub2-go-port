@@ -69,7 +69,7 @@ func TestAccountInsightsAvailabilityUnscopedAndMaximumSelection(t *testing.T) {
 func TestAccountInsightsAvailabilityBusyTargetDoesNotBlockIndependentSelection(t *testing.T) {
 	f := newAccountInsightAPIFixture(t, func(ctx context.Context) protocol.InsightResult { <-ctx.Done(); return protocol.InsightResult{} })
 	accountInsightAPISettings(t, f.server, true)
-	w := accountInsightAPIRequest(f.server, http.MethodPost, "/api/account-insights/refresh", `{"ids":["synthetic-first"]}`)
+	w := accountInsightAPIRequest(f.server, http.MethodPost, "/api/account-insights/refresh", accountInsightJSON(t, selectedObservationRequest("synthetic-first")))
 	if w.Code != http.StatusAccepted {
 		t.Fatal("fixture query was not admitted", w.Code)
 	}
@@ -82,7 +82,7 @@ func TestAccountInsightsAvailabilityBusyTargetDoesNotBlockIndependentSelection(t
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &status) != nil || status.Selection.Eligible != 0 || status.Selection.Active+status.Selection.Queued != 1 {
 		t.Fatal("live target remained refreshable after receipt")
 	}
-	w = accountInsightAPIRequest(f.server, http.MethodPost, "/api/account-insights/refresh", `{"ids":["synthetic-first"]}`)
+	w = accountInsightAPIRequest(f.server, http.MethodPost, "/api/account-insights/refresh", accountInsightJSON(t, selectedObservationRequest("synthetic-first")))
 	var receipt accountinsight.Receipt
 	if w.Code != http.StatusAccepted || json.Unmarshal(w.Body.Bytes(), &receipt) != nil || len(receipt.Accepted) != 0 || len(receipt.Merged) != 1 || len(receipt.Skipped) != 0 {
 		t.Fatal("status projection changed the compatible duplicate receipt")

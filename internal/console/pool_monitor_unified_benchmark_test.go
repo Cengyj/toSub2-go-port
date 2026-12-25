@@ -3,53 +3,32 @@
 package console
 
 import (
-	"encoding/json"
-	"path/filepath"
+	"net/http"
 	"testing"
-
-	"tosub2-go-port/internal/privatefile"
-	"tosub2-go-port/internal/replenish"
 )
 
-// Measure the same two disabled policies before and after the single-file
-// migration. Setup, migration and fsync are outside the measured GET path.
-// Run each sub-benchmark in its own process for independent peak RSS figures.
+// Commit both complete v3 drafts before measuring the selected target's GET.
+// The master stays paused so the benchmark never requires a service key.
 func BenchmarkUnifiedMonitorSavedRead(b *testing.B) {
-	for _, mode := range []string{"legacy", "unified"} {
-		b.Run(mode, func(b *testing.B) {
+	for _, target := range []string{"sub2api", "cpa"} {
+		b.Run(target, func(b *testing.B) {
 			s := localReadConsole(b, 0, 0)
-			dir := filepath.Join(s.cfg.OutputRoot, "inventory-control-v1")
-			for _, target := range []string{"sub2api", "cpa"} {
-				p := replenish.DefaultPolicy()
-				p.Revision, p.ConfigRevision = 1, "private-version"
-				data, err := json.Marshal(map[string]any{"Schema": 2, "Policy": p})
-				if err != nil {
-					b.Fatal(err)
-				}
-				if err := privatefile.Write(b.Context(), filepath.Join(dir, target, "policy.json"), data); err != nil {
-					b.Fatal(err)
-				}
+			other := "sub2api"
+			if target == other {
+				other = "cpa"
 			}
-			if err := privatefile.Write(b.Context(), filepath.Join(dir, "automatic-target.json"), []byte(`{"schema":1,"target":"cpa","revision":1}`)); err != nil {
-				b.Fatal(err)
-			}
-			if mode == "unified" {
-				s.poolMonitorMu.Lock()
-				p := s.poolMonitor.clone()
-				if err := s.snapshotLegacyInventory(&p); err != nil {
-					b.Fatal(err)
+			for _, selected := range []string{other, target} {
+				p := s.poolMonitor
+				body := map[string]any{
+					"version": 3, "revision": p.Revision, "target": selected, "enabled": false,
+					"automationPolicy": p.AutomationPolicies[selected], "inventoryPolicy": p.InventoryPolicies[selected],
 				}
-				p.Mode = "accounts"
-				p.Revision++
-				if err := s.writePoolMonitor(b.Context(), p, false); err != nil {
-					b.Fatal(err)
+				if selected == "cpa" {
+					body["cpaRevision"] = s.cpa.Revision
 				}
-				s.poolMonitor = p
-				s.publishPoolSnapshotLocked()
-				if err := s.applyPoolMonitorLocked(); err != nil {
-					b.Fatal(err)
+				if w := frontendRequest(s, http.MethodPost, "/api/pool-monitor", body, s.token); w.Code != http.StatusOK {
+					b.Fatal("cannot publish benchmark policy", selected, w.Code)
 				}
-				s.poolMonitorMu.Unlock()
 			}
 			measureMonitorRead(b, s, "/api/pool-monitor")
 		})

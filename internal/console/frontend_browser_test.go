@@ -32,18 +32,33 @@ var window = {localStorage: {
   setItem(key, value) { if (fail) throw new Error("synthetic quota failure"); stored.set(key, value); },
   getItem(key) { return stored.get(key) || null; }
 }};
-assert(Browser.writeLocalTextSetting(Browser.ACCOUNT_PROXY_STORAGE_KEY, "http://synthetic.example:8000"), "text save unconfirmed");
-assert(Browser.readLocalTextSetting(Browser.ACCOUNT_PROXY_STORAGE_KEY) === "http://synthetic.example:8000", "text save did not persist");
-assert(Browser.writeLocalJson(Browser.SMS_PROVIDER_SETTINGS_KEY, {selectedProviderId: "synthetic", configs: {}}), "JSON save unconfirmed");
-assert(Browser.readSmsProviderSettings().selectedProviderId === "synthetic", "JSON preference did not reopen");
+assert(Browser.writeLocalTextSetting(Browser.THEME_STORAGE_KEY, "dark"), "theme save unconfirmed");
+assert(Browser.readLocalSetting(Browser.THEME_STORAGE_KEY) === "dark", "theme save did not persist");
+assert(Browser.saveTotpWorkflowPreferences({reloginAfterTotp:true}), "workflow save unconfirmed");
+assert(Browser.readTotpWorkflowPreferences().reloginAfterTotp, "workflow preference did not reopen");
 fail = true;
-assert(!Browser.writeLocalTextSetting(Browser.ACCOUNT_PROXY_STORAGE_KEY, "replacement"), "failed text save claimed success");
-assert(!Browser.writeLocalJson(Browser.SMS_PROVIDER_SETTINGS_KEY, {}), "failed JSON save claimed success");
-assert(Browser.readLocalTextSetting(Browser.ACCOUNT_PROXY_STORAGE_KEY) === "http://synthetic.example:8000", "failed write destroyed old value");
-for (const key of ["tosub2.console.theme", "tosub2.relogin-workflow-preferences-v1", "tosub2.totp-workflow-preferences-v1"]) {
+assert(!Browser.writeLocalTextSetting(Browser.THEME_STORAGE_KEY, "light"), "failed theme save claimed success");
+assert(!Browser.saveTotpWorkflowPreferences({}), "failed workflow save claimed success");
+assert(Browser.readLocalSetting(Browser.THEME_STORAGE_KEY) === "dark", "failed write destroyed old value");
+assert(Browser.BROWSER_SETTINGS_KEYS.every(key=>key.startsWith("tosub2.")), "browser preference list still includes service configuration");
+const preferences=["tosub2.console.theme","tosub2.relogin-workflow-preferences-v1","tosub2.totp-workflow-preferences-v1","tosub2.upload-target-v1"];
+assert(Browser.BROWSER_SETTINGS_KEYS.length===preferences.length,"an obsolete preference is still registered");
+for (const key of preferences) {
   assert(Browser.BROWSER_SETTINGS_KEYS.includes(key), "clear browser settings omits " + key);
 }
 assert(new Set(Browser.BROWSER_SETTINGS_KEYS).size === Browser.BROWSER_SETTINGS_KEYS.length, "duplicate preference registration");
+`)
+}
+
+func TestFrontendPrivateSettingsAcceptCurrentFieldsOnly(t *testing.T) {
+	vm := frontendBrowserVM(t, "console")
+	frontendPollingRun(t, vm, `
+const mail=Browser.normalizeMailRequestSettings({method:"POST",url:"https://mail.invalid",body:"current",headers:{Retired:"ignored"}});
+assert(mail.headersText==="{}"&&mail.body==="current"&&!Object.hasOwn(mail,"headers"),"current mail request was replaced by retired fields");
+const sub2=Browser.normalizeSub2ApiSettings({groupId:"7",apiKey:"discard"});
+assert(!sub2.groupIds.length&&!sub2.adminApiKey&&!Object.hasOwn(sub2,"apiKey")&&!Object.hasOwn(sub2,"groupId"),"retired Sub2API fields were restored");
+assert(Browser.formatMailRequestSummary({headersText:'{"X-Header":"ok"}'})==="1 个请求头","valid request headers were not counted");
+assert(Browser.formatMailRequestSummary({headersText:'{"X-Header":true}'})==="配置需要检查","non-string header accepted");
 `)
 }
 

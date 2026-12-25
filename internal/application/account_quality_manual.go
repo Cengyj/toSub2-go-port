@@ -29,7 +29,6 @@ type ManualProbeRecord struct {
 	FinishedAt            *time.Time `json:"finishedAt,omitempty"`
 	NextAllowedAt         *time.Time `json:"nextAllowedAt,omitempty"`
 	HTML                  string     `json:"html,omitempty"`
-	SVG                   string     `json:"svg,omitempty"`
 	ErrorCode             string     `json:"errorCode,omitempty"`
 	HTTPStatus            int        `json:"httpStatus,omitempty"`
 	Message               string     `json:"message,omitempty"`
@@ -200,7 +199,7 @@ func staleManualRecord(record ManualProbeRecord) ManualProbeRecord {
 		record.State = "failed"
 	}
 	record.Stale = true
-	record.HTML, record.SVG = "", ""
+	record.HTML = ""
 	record.ErrorCode, record.Message = "superseded", "授权已改变或暂不可确认，本次画面未采用；原请求记录保留。"
 	return record
 }
@@ -210,7 +209,7 @@ func staleManualRecord(record ManualProbeRecord) ManualProbeRecord {
 func manualVisibleRecord(attempt *manualProbeAttempt) ManualProbeRecord {
 	record := attempt.record
 	if attempt.cancel != nil && record.FinishedAt != nil {
-		record.State, record.HTML, record.SVG = "running", "", ""
+		record.State, record.HTML = "running", ""
 		record.FinishedAt, record.NextAllowedAt = nil, nil
 	}
 	return record
@@ -337,8 +336,8 @@ func (c *AccountQualityController) StartManualProbeForSelection(ctx context.Cont
 			RequestID: requestID, Task: task, State: "running", Model: settings.Model, ReasoningEffort: settings.ReasoningEffort, StartedAt: &now},
 		cancel: cancel, selection: selection, accountRevision: accountRevision,
 	}
-	if previous := m.records[id]; previous != nil && (previous.record.HTML != "" || previous.record.SVG != "") {
-		previous.record.HTML, previous.record.SVG = "", ""
+	if previous := m.records[id]; previous != nil && previous.record.HTML != "" {
+		previous.record.HTML = ""
 		previous.record.State, previous.record.ErrorCode, previous.record.Message = "failed", "result_replaced", "画面已被后一次手动检测替代；本请求未重复调用模型。"
 	}
 	m.records[id], m.seen[key], m.active, m.done = attempt, attempt, 1, make(chan struct{})
@@ -412,7 +411,7 @@ func (c *AccountQualityController) StartManualProbeForSelection(ctx context.Cont
 				attempt.record.Message = "绘图等待超时，未取得完整 HTML 作品；可手动重试。"
 			}
 		} else {
-			attempt.record.State, attempt.record.HTML, attempt.record.SVG, attempt.record.Message = "success", result.HTML, result.SVG, "生成完成，请人工查看作品；该结果不计入自动探针或上传策略。"
+			attempt.record.State, attempt.record.HTML, attempt.record.Message = "success", result.HTML, "生成完成，请人工查看作品；该结果不计入自动探针或上传策略。"
 		}
 		m.observeHTTP(attempt)
 		recordRequest := attempt.record.State != "cancelled" && attempt.record.ErrorCode != "superseded" && attempt.record.ErrorCode != "accounts_unavailable"

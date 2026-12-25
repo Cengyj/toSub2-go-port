@@ -1,10 +1,8 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -137,28 +135,10 @@ func TestConsoleTOTPPasswordLoginReachesProductionRunner(t *testing.T) {
 			local.Config.Handler = app.Handler()
 			local.Start()
 			defer local.Close()
+			request := fixtureConsoleHTTP(t, cfg)
 			post := func(action string, body any) {
 				t.Helper()
-				encoded, err := json.Marshal(body)
-				if err != nil {
-					t.Fatal(err)
-				}
-				req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, local.URL+"/api/jobs/"+job.ID+"/"+action, bytes.NewReader(encoded))
-				if err != nil {
-					t.Fatal(err)
-				}
-				req.Header.Set("X-Console-Token", cfg.StartupToken)
-				req.Header.Set("Origin", local.URL)
-				req.Header.Set("Content-Type", "application/json")
-				response, err := local.Client().Do(req)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer response.Body.Close()
-				_, _ = io.Copy(io.Discard, response.Body)
-				if response.StatusCode != http.StatusOK {
-					t.Fatalf("console %s returned %d", action, response.StatusCode)
-				}
+				request(http.MethodPost, "/api/jobs/"+job.ID+"/"+action, body, http.StatusOK, request.account(t, job.ID).headers(action))
 			}
 			options := map[string]any{"resetTotp": tc.reset}
 			if tc.reloginAfterTOTP {

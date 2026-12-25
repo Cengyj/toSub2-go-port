@@ -14,7 +14,7 @@ func TestFrontendCPAServiceSaveDoesNotOverwriteMonitorPolicy(t *testing.T) {
 cpaState().setDraft(current=>({...current,priority:"7",weight:"3"}));cpaState().save();
 const body=JSON.parse(requests[1].options.body);
 assert(body.priority===7&&body.weight===3&&body.baseUrl===cpaReady.baseUrl,"service save lost connection or routing parameters");
-for(const key of ["monitorEnabled","enabled","excludedPlanTypes","intervalMinutes","cooldownMinutes"]) assert(!(key in body),"service save overwrote separately managed monitor policy: "+key);
+for(const key of ["monitorEnabled","enabled","excludedPlanTypes","intervalMinutes","cooldownMinutes"]) assert(!(key in cpaState().settings)&&!(key in body),"service save overwrote separately managed monitor policy: "+key);
 respondCPA(1,{...cpaReady,monitorEnabled:true,excludedPlanTypes:["free"],intervalMinutes:15,cooldownMinutes:30,priority:7,weight:3,revision:2});
 `)
 	frontendPollingRun(t, vm, `

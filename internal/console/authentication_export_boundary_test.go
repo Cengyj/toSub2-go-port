@@ -50,17 +50,23 @@ func TestAuthorizationExportRejectsEmbeddedAuthenticationSessions(t *testing.T) 
 			var calls atomic.Int32
 			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); w.WriteHeader(500) }))
 			defer remote.Close()
+			config := manualSub2UploadConfig(t, s, remote.URL)
 			for _, req := range []struct {
 				method, path string
 				body         any
 				status       int
 			}{
-				{http.MethodGet, "/api/jobs/" + job.ID + "/download", nil, http.StatusConflict},
-				{http.MethodPost, "/api/jobs/download-batch", map[string]any{"ids": []string{job.ID}}, http.StatusConflict},
-				{http.MethodPost, "/api/sub2api/upload", map[string]any{"ids": []string{job.ID}, "config": map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey}}, http.StatusConflict},
+				{http.MethodPost, "/api/jobs/download-batch?format=cpa", confirmedPrivateSelection(s, job.ID), http.StatusConflict},
+				{http.MethodPost, localReadPath, confirmedPrivateSelection(s, job.ID), http.StatusConflict},
+				{http.MethodPost, "/api/sub2api/upload", map[string]any{"ids": []string{job.ID}, "config": config}, http.StatusConflict},
 				{http.MethodPost, "/api/sub2api/upload", map[string]any{"payload": doc, "baseUrl": remote.URL, "adminApiKey": fixtureScopedKey}, http.StatusBadRequest},
 			} {
-				response := frontendRequest(s, req.method, req.path, req.body, "test")
+				var response *httptest.ResponseRecorder
+				if req.path == "/api/sub2api/upload" {
+					response = postWithUploadRevision(s, req.path, req.body, sub2TestHeader, "1")
+				} else {
+					response = frontendRequest(s, req.method, req.path, req.body, s.token)
+				}
 				if response.Code != req.status || strings.Contains(response.Body.String(), "synthetic-session-canary") || strings.Contains(response.Body.String(), "legitimate-token") || response.Header().Get("Content-Disposition") != "" {
 					t.Fatalf("session escaped export boundary: route=%s status=%d", req.path, response.Code)
 				}
@@ -102,8 +108,8 @@ func TestAuthorizationDownloadRejectsDuplicateFieldSessionBeforeOverwrite(t *tes
 		method, path string
 		body         any
 	}{
-		{http.MethodGet, "/api/jobs/" + job.ID + "/download", nil},
-		{http.MethodPost, "/api/jobs/download-batch", map[string]any{"ids": []string{job.ID}}},
+		{http.MethodPost, "/api/jobs/download-batch?format=cpa", confirmedPrivateSelection(s, job.ID)},
+		{http.MethodPost, localReadPath, confirmedPrivateSelection(s, job.ID)},
 	} {
 		response := frontendRequest(s, request.method, request.path, request.body, "test")
 		if response.Code != http.StatusConflict || strings.Contains(response.Body.String(), "synthetic-duplicate-session-canary") || strings.Contains(response.Body.String(), "legitimate-token") || response.Header().Get("Content-Disposition") != "" {

@@ -12,8 +12,25 @@ import (
 	"time"
 
 	"tosub2-go-port/internal/replenish"
-	"tosub2-go-port/internal/sub2api"
 )
+
+// The v3 history feed lists the owning inspection once. A lookup by the
+// maintenance operation must return that same parent and the original child.
+func inventoryInspectionID(t *testing.T, s *Server, run replenish.Run) string {
+	t.Helper()
+	rows, total, _ := readPoolHistoryPage(t, s, "target="+run.Target+"&operationId="+run.OperationID+"&page=1&pageSize=1")
+	if total != 1 || len(rows) != 1 {
+		t.Fatalf("maintenance lookup returned %d records, want one owning inspection", total)
+	}
+	row := rows[0]
+	if row.Action != "pool-inspection" || row.Target != run.Target || row.OperationID == "" || row.OperationID == run.OperationID ||
+		row.Pipeline == nil || row.Pipeline.CycleID != row.OperationID || row.Pipeline.State != "settled" ||
+		row.Maintenance == nil || row.Maintenance.Action != "auto-maintain" || row.Maintenance.OperationID != run.OperationID ||
+		row.Maintenance.Accepted != run.Accepted || row.Maintenance.Cleaned != run.Cleaned {
+		t.Fatal("inspection did not retain its original settled maintenance receipt")
+	}
+	return row.OperationID
+}
 
 // The real scheduler owns one operation across cleanup and replenishment. The
 // browser only reads its durable receipt, including across a document reload.
@@ -78,19 +95,14 @@ func testInventoryAutomaticCycleBrowser(t *testing.T) {
 		}
 	}))
 	defer target.Close()
-	if err := s.configureMonitor(sub2api.Config{BaseURL: target.URL, APIKey: fixtureScopedKey, GroupIDs: []int{7}}, false, true); err != nil {
-		t.Fatal(err)
-	}
+	configureInventorySub2(t, s, target.URL, fixtureScopedKey, 7)
 	p := replenish.DefaultPolicy()
 	p.Enabled, p.CleanupEnabled, p.TargetCount = true, true, 2
 	p.QuotaEnabled, p.CooldownMinutes, p.IntervalMinutes = false, 0, 60
 	p.ConfigRevision = s.inventoryConnection("sub2api").Revision
-	if response := frontendRequest(s, http.MethodPut, "/api/inventory/targets/sub2api/policy", p, "test"); response.Code != http.StatusOK {
-		t.Fatal("automatic policy setup", response.Code)
-	}
+	saveInventoryPolicyV3(t, s, "sub2api", true, p)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	s.initializePoolMonitor()
 	s.StartInventory(ctx)
 	select {
 	case <-listStarted:
@@ -98,7 +110,7 @@ func testInventoryAutomaticCycleBrowser(t *testing.T) {
 		t.Fatal("automatic cycle did not read the target")
 	}
 	deadline := time.Now().Add(15 * time.Second)
-	for s.replenish.Activity() > 0 {
+	for s.poolPipeline.Activity() > 0 || s.replenish.Activity() > 0 {
 		if time.Now().After(deadline) {
 			t.Fatal("automatic cycle did not finish")
 		}
@@ -131,12 +143,13 @@ func testInventoryAutomaticCycleBrowser(t *testing.T) {
 		run.Observation.EligibleRecords == nil || *run.Observation.EligibleRecords != 2 {
 		t.Fatalf("combined cycle lost cleanup or replenishment: %+v", run)
 	}
+	cycleID := inventoryInspectionID(t, s, run)
 	handler := s.Handler()
 	inventoryBrowserScenario(t, assets, 390, "dark", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/fixture/counts" {
 			mu.Lock()
 			defer mu.Unlock()
-			_ = json.NewEncoder(w).Encode(map[string]any{"operationId": run.OperationID, "writes": writes, "browserWrites": browserWrites})
+			_ = json.NewEncoder(w).Encode(map[string]any{"operationId": run.OperationID, "cycleId": cycleID, "writes": writes, "browserWrites": browserWrites})
 			return
 		}
 		if r.Method != http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/inventory/") {
@@ -147,6 +160,9 @@ func testInventoryAutomaticCycleBrowser(t *testing.T) {
 		handler.ServeHTTP(w, r)
 	}))
 	after := readReceipt()
+	if inventoryInspectionID(t, s, after) != cycleID {
+		t.Fatal("history reload changed the maintenance owner")
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	if after.OperationID != run.OperationID || !slices.Equal(writes, []string{"delete", "create"}) || browserWrites != 0 {

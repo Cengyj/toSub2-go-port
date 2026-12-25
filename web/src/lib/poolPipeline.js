@@ -43,7 +43,6 @@ const reasons = {
   not_admitted:"该子任务未受理，未因此执行重登。",
   pipeline_unavailable:"本轮记录无法可靠读取，请核对本地状态。",
   recovery_unconfirmed:"补号或调度回执暂时无法核实。请检查原操作记录，新的自动巡检已暂停。",
-  legacy_check_failed:"上次旧版巡检未完成，请核对原任务和服务连接。已保存的策略仍然保留。",
   outcome_unconfirmed:"仍有执行或持久化结果待核实。",
   configuration_changed:"本轮巡检所用配置已变化，请核对原任务与操作回执。",
   configuration_unconfirmed:"巡检配置无法核实，新的自动任务已暂停。请核对目标连接与已保存策略。",

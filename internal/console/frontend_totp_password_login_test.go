@@ -14,8 +14,8 @@ func TestFrontendTOTPActionsDoNotSubmitPasswordToggle(t *testing.T) {
 			frontendPollingRun(t, vm, `
 prepareBatch();
 const local=entry==="local",multiple=entry==="batch-many",offPage=entry==="batch-off-page",withoutPassword=entry==="without-password";
-const index={id:"totp-login",email:"totp@synthetic.invalid",status:"canceled",operationStatus:"canceled",authorizationMethod:"chatgpt",canSetupTotp:true,canResetTotp:true,canCompleteTotp:local};
-const row={...index,loginMode:withoutPassword?"email_otp":"password"},other={...row,id:"other",email:"other@synthetic.invalid"};
+const index={id:"totp-login",accountVersion:"seen-totp",email:"totp@synthetic.invalid",status:"canceled",operationStatus:"canceled",authorizationMethod:"chatgpt",canSetupTotp:true,canResetTotp:true,canCompleteTotp:local};
+const row={...index,loginMode:withoutPassword?"email_otp":"password"},other={...row,id:"other",accountVersion:"seen-other",email:"other@synthetic.invalid"};
 if(offPage)index.loginMode=row.loginMode;
 appState.setJobs(offPage?[other]:[row]);appState.setJobSelectionIndex(multiple||offPage?[index,other]:[index]);
 appState.setSelectedJobIds(new Set(multiple?[index.id,other.id]:[index.id]));

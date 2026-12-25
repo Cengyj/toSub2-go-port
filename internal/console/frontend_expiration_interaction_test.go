@@ -39,7 +39,7 @@ React.useEffect = (run, deps) => {
     effectQueue.push(() => {hookSlots[id].cleanup?.(); hookSlots[id].cleanup = run();});
   }
 };
-var editorJob = {id:"synthetic/expiration",createdAt:"2026-10-01T00:00:00.000000001Z",email:"long-synthetic-account@example.invalid",manualExpiresAt:"2026-10-18T08:30:00Z",subscriptionExpiresAt:"2026-12-01T00:00:00Z",expiresAt:"2026-10-18T08:30:00Z",expiresAtSource:"manual"};
+var editorJob = {id:"synthetic/expiration",accountVersion:"editor-operation",authorizationMethod:"chatgpt",attempt:0,lastOperationAt:"2026-10-01T00:00:00.000000001Z",updatedAt:"2026-10-01T00:00:00.000000001Z",createdAt:"2026-10-01T00:00:00.000000001Z",email:"long-synthetic-account@example.invalid",manualExpiresAt:"2026-10-18T08:30:00Z",subscriptionExpiresAt:"2026-12-01T00:00:00Z",expiresAt:"2026-10-18T08:30:00Z",expiresAtSource:"manual"};
 var refreshCalls = 0;
 const editorCallbacks = {token:"synthetic-token",onSaved(job) {saved.push(job); editorJob = job;},onBusyChange(value) {busyChanges.push(value);},onDirtyChange(value) {dirtyChanges.push(value);},onRefresh() {refreshCalls++;}};
 function renderComponent(name, props) {
@@ -251,7 +251,7 @@ func TestFrontendExpirationBatchImportSendsTimezoneWithoutStartingLogin(t *testi
 	frontendPollingRun(t, vm, `
 Intl.DateTimeFormat = function() {return {resolvedOptions() {return {timeZone:"Asia/Shanghai"};}};};
 location.hash = "#accounts";
-render();appState.setFeatures({protectedIntegrationSettings:true});
+render();
 storage.set("chatgpt-onboarding.account-proxy-v1","https://proxy.synthetic.invalid");
 storage.set("chatgpt-onboarding.mail-request-settings-v1",JSON.stringify({method:"POST",url:"https://mail.synthetic.invalid",headersText:"{}"}));
 findButton(render(), "批量导入").props.onClick();

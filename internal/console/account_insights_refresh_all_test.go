@@ -61,7 +61,9 @@ func TestAccountInsightsAPIRefreshAllRejectsAmbiguousOrInvalidSelection(t *testi
 	if f.calls.Load() != 0 || status.Active != 0 || status.Queued != 0 {
 		t.Fatal("invalid all-account request queried upstream")
 	}
-	w := accountInsightAPIRequest(f.server, http.MethodPost, "/api/account-insights/refresh", `{"all":false,"ids":["synthetic-first"]}`)
+	selected := selectedObservationRequest("synthetic-first")
+	selected["all"] = false
+	w := accountInsightAPIRequest(f.server, http.MethodPost, "/api/account-insights/refresh", accountInsightJSON(t, selected))
 	var receipt accountinsight.Receipt
 	if w.Code != http.StatusAccepted || json.Unmarshal(w.Body.Bytes(), &receipt) != nil || !reflect.DeepEqual(receipt.Accepted, []string{"synthetic-first"}) {
 		t.Fatal("explicit false broke the existing selected-account API", w.Code, w.Body.String())
@@ -69,7 +71,7 @@ func TestAccountInsightsAPIRefreshAllRejectsAmbiguousOrInvalidSelection(t *testi
 }
 
 func TestAccountInsightsAPIManualWhileAutomaticOff(t *testing.T) {
-	for _, body := range []string{`{"ids":["synthetic-first"]}`, `{"all":true}`} {
+	for _, body := range []string{accountInsightJSON(t, selectedObservationRequest("synthetic-first")), `{"all":true}`} {
 		f := newAccountInsightAPIFixture(t, nil)
 		want := int32(1)
 		if body == `{"all":true}` {

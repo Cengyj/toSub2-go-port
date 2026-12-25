@@ -112,8 +112,8 @@ func TestPasswordAddJournalPreventsReplayAndRetainsLocalCompletion(t *testing.T)
 				OperationID string `json:"operation_id"`
 				Password    string
 			}
-			raw, err := os.ReadFile(path)
-			if err != nil || json.Unmarshal(raw, &completion) != nil || completion.OperationID != prior.OperationID || completion.Password != candidate {
+			raw, binding, err := privatestate.ReadJSONWithBinding(t.Context(), path, "password-add", 64<<10)
+			if err != nil || binding.Identity != privatestate.Identity(h.flow.Options.Email) || binding.Operation != prior.OperationID || json.Unmarshal(raw, &completion) != nil || completion.OperationID != prior.OperationID || completion.Password != candidate {
 				t.Fatal("local completion lost binding", err)
 			}
 		})
@@ -142,7 +142,8 @@ func TestPasswordUnknownIntentRejectsAmbiguousCompletion(t *testing.T) {
 		{"duplicate", `"operation_id":"older-operation","operation_id":"new-operation"`, false},
 		{"operation-alias", `"operation_id":"older-operation","OPERATION_ID":"new-operation"`, false},
 		{"email-alias", `"operation_id":"new-operation","EMAIL":"different@example.test","Email":"fixture@example.test"`, false},
-		{"unknown-extension", `"operation_id":"new-operation","extension":{"enabled":false,"attempts":0,"models":[]}`, true},
+		{"current", `"operation_id":"new-operation"`, true},
+		{"unknown-extension", `"operation_id":"new-operation","extension":{"enabled":false,"attempts":0,"models":[]}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "password-add-result.json")
@@ -157,7 +158,7 @@ func TestPasswordUnknownIntentRejectsAmbiguousCompletion(t *testing.T) {
 			recovered, err := ReadPasswordAddRecovery(path, intent.Email)
 			if tc.wantSuccess {
 				if err != nil || recovered == nil || recovered.OperationID != intent.OperationID || recovered.State != "succeeded" {
-					t.Fatal("unrelated legacy extension prevented exact operation recovery", err)
+					t.Fatal("current receipt did not confirm the operation", err)
 				}
 			} else if recovered != nil || !errors.Is(err, ErrPasswordAddUnconfirmed) {
 				t.Fatal("ambiguous completion released unknown mutation", err)

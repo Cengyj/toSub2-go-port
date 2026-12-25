@@ -12,13 +12,17 @@ import (
 	"time"
 )
 
+func jobMetadataFixture(rows ...map[string]any) map[string]any {
+	return map[string]any{"version": 2, "jobs": rows, "trash": []any{}}
+}
+
 func writeSummaryOutput(t *testing.T, root, id, email string) {
 	t.Helper()
 	dir := filepath.Join(root, id)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	data, err := json.Marshal(map[string]any{"id": id, "email": email, "status": "imported", "created_at": "2026-12-01T00:00:00Z"})
+	data, err := json.Marshal(jobMetadataFixture(map[string]any{"id": id, "email": email, "status": "imported", "created_at": "2026-12-01T00:00:00Z"}))
 	if err != nil {
 		t.Fatal(err)
 	}

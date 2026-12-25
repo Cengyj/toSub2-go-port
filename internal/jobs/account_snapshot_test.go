@@ -20,7 +20,7 @@ func TestMatchesAccountOperationSeparatesMetadataAndReplacement(t *testing.T) {
 	m := NewManager(t.Context(), 1, nil, nil)
 	defer m.cancel()
 	at := time.Date(2026, 12, 21, 0, 0, 0, 123, time.UTC)
-	original := Job{ID: "selected-account", Email: "user@example.invalid", CreatedAt: at, LastOperationAt: at.Add(time.Minute), OAuthResultID: "operation-one", ResultSaved: true}
+	original := Job{ID: "selected-account", AuthorizationMethod: AuthorizationMethodChatGPT, Email: "user@example.invalid", CreatedAt: at, LastOperationAt: at.Add(time.Minute), OAuthResultID: "operation-one", ResultSaved: true}
 	if m.MatchesAccountOperation(nil) || m.MatchesAccountOperation(&original) {
 		t.Fatal("missing job was current")
 	}
@@ -38,7 +38,7 @@ func TestMatchesAccountOperationSeparatesMetadataAndReplacement(t *testing.T) {
 		{"reimport", func(j *Job) { j.CreatedAt = at.Add(time.Nanosecond) }, false},
 		{"operation", func(j *Job) { j.LastOperationAt = j.LastOperationAt.Add(time.Nanosecond) }, false},
 		{"attempt", func(j *Job) { j.Attempts++ }, false},
-		{"legacy default method", func(j *Job) { j.AuthorizationMethod = AuthorizationMethodChatGPT }, true},
+		{"missing method", func(j *Job) { j.AuthorizationMethod = "" }, false},
 		{"unsupported method", func(j *Job) { j.AuthorizationMethod = AuthorizationMethodUnsupported }, false},
 		{"pending recovery", func(j *Job) { j.TOTPRecoveryPending = true }, false},
 		{"invalidated", func(j *Job) { j.TOTPCredentialInvalidated = true }, false},
@@ -63,19 +63,19 @@ func TestMatchesAccountOperationSeparatesMetadataAndReplacement(t *testing.T) {
 	}
 }
 
-func TestMatchesAccountOperationRetainsLegacyFallbackDuringDisplayChanges(t *testing.T) {
+func TestMatchesAccountOperationDoesNotInferAnOperationFromUpdatedAt(t *testing.T) {
 	m := NewManager(t.Context(), 1, nil, nil)
 	defer m.cancel()
-	job := Job{ID: "legacy", Email: "old@example.invalid", UpdatedAt: time.Unix(1500, 10), ResultSaved: true}
+	job := Job{ID: "paused", Email: "paused@example.invalid", UpdatedAt: time.Unix(1500, 10), RecoveryPaused: true}
 	original := job
 	m.jobs[job.ID] = &job
 	job.markDisplayUpdate()
-	if !m.MatchesAccountOperation(&original) {
-		t.Fatal("display-only update invalidated legacy selection")
+	if !m.MatchesAccountOperation(&original) || !job.AccountOperationTime().IsZero() || !original.AccountOperationTime().IsZero() {
+		t.Fatal("display-only update changed the paused operation")
 	}
 	job.UpdatedAt = job.UpdatedAt.Add(time.Nanosecond)
 	if m.MatchesAccountOperation(&original) {
-		t.Fatal("different fallback operation still released the old selection")
+		t.Fatal("non-display update still released the old selection")
 	}
 }
 

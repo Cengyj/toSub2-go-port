@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+
 	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/jobs"
 	"tosub2-go-port/internal/privatestate"
@@ -29,6 +30,11 @@ func registerCompletionFixture(t *testing.T, root string) {
 	}
 }
 
+func writeResetJournalFixture(ctx context.Context, path, email string, data map[string]any) error {
+	operation, _ := data["operation_id"].(string)
+	return privatestate.WriteJSON(ctx, path, "totp-reset", email, operation, data)
+}
+
 func writeCommittedResetFixture(t *testing.T, root string, m *jobs.Manager, vault credentials.Store, id, operation string) {
 	t.Helper()
 	registerCompletionFixture(t, root)
@@ -40,7 +46,7 @@ func writeCommittedResetFixture(t *testing.T, root string, m *jobs.Manager, vaul
 	out := completionFixtureResult(j.Email, operation, c.TOTPSecret, "business_receipt", true)
 	out["logout_all_devices_requested"], out["logout_all_devices_status"] = j.LogoutAllDevicesAfterTOTP, j.LogoutAllDevicesStatus
 	path := filepath.Join(root, id, "totp-setup-result.json")
-	if err := protocol.WritePrivateJSON(path, out); err != nil {
+	if err := writeResetJournalFixture(t.Context(), path, j.Email, out); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := protocol.ReadTOTPResetCompletion(path, j.Email); err != nil {
@@ -57,7 +63,7 @@ func finishConsoleTOTPReset(t *testing.T, root string, m *jobs.Manager, id, oper
 		return err
 	}
 	out["logout_all_devices_status"] = j.LogoutAllDevicesStatus
-	if err := protocol.WritePrivateJSON(path, out); err != nil {
+	if err := writeResetJournalFixture(t.Context(), path, j.Email, out); err != nil {
 		return err
 	}
 	return m.MarkTOTPResetCommitted(context.Background(), id, operation)
@@ -79,7 +85,7 @@ func beginConsoleTOTPReset(t *testing.T, root string, m *jobs.Manager, ctx conte
 		"disable_dispatch": "not_sent", "enroll_dispatch": "not_sent", "activation_dispatch": "not_sent",
 		"enroll_attempted": false, "activation_attempted": false,
 	}
-	if err := protocol.WritePrivateJSON(filepath.Join(root, id, "totp-setup-result.json"), out); err != nil {
+	if err := writeResetJournalFixture(ctx, filepath.Join(root, id, "totp-setup-result.json"), j.Email, out); err != nil {
 		return err
 	}
 	return m.BeginTOTPReset(ctx, id, operation)
@@ -98,6 +104,9 @@ func completionFixtureResult(email, operation, secret, source string, persisted 
 	}
 	if source == "state_read" {
 		out["activation_confirmed_by_read"] = true
+		out["activation_evidence_schema"] = 3
+		out["activation_state_checked_at"] = "2026-11-07T00:00:00Z"
+		out["activation_evidence"].(map[string]any)["state_checked_at"] = out["activation_state_checked_at"]
 	} else {
 		out["activation_acknowledged"] = true
 		out["activation_receipt"] = map[string]any{"version": 1, "step": "activation", "operation_id": operation, "attempt_id": "fixture-attempt", "http_status": 200, "body_complete": true, "termination": "complete", "body_base64": base64.StdEncoding.EncodeToString([]byte("{\"success\":true}"))}

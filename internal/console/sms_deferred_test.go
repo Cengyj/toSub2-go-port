@@ -65,7 +65,7 @@ func TestSMSDeferredPhoneSendRetainsLeaseForExplicitRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			waitConsoleState(t, jm, j.ID, func(j *jobs.Job) bool { return j.Status == "phone" })
-			acquireSMSFlow(t, base, j.ID, remote.URL)
+			acquireSMSFlow(t, srv, base, j.ID, remote.URL)
 			waitSMSAdmissionSignal(t, paused)
 			time.Sleep(25 * time.Millisecond)
 			srv.smsMu.Lock()
@@ -79,7 +79,7 @@ func TestSMSDeferredPhoneSendRetainsLeaseForExplicitRecovery(t *testing.T) {
 				t.Fatal("deferred phone state lost its number or public pause marker")
 			}
 			if action == "cancel" {
-				if status, _ := consoleHTTPPost(t, base, "/api/jobs/"+j.ID+"/cancel", map[string]any{}); status != http.StatusOK {
+				if status, _ := consoleHTTPPost(t, srv, base, "/api/jobs/"+j.ID+"/cancel", map[string]any{}); status != http.StatusOK {
 					t.Fatal("deferred job cancellation failed")
 				}
 				if counts.released.Load() != 1 || counts.numbers.Load() != 1 || sends.Load() != 1 {
@@ -91,7 +91,7 @@ func TestSMSDeferredPhoneSendRetainsLeaseForExplicitRecovery(t *testing.T) {
 			if action == "different-number" {
 				number = "+12025550999"
 			}
-			if status, _ := consoleHTTPPost(t, base, "/api/jobs/"+j.ID+"/input", map[string]any{"action": "phone", "value": number}); status != http.StatusOK {
+			if status, _ := consoleHTTPPost(t, srv, base, "/api/jobs/"+j.ID+"/input", map[string]any{"action": "phone", "value": number}); status != http.StatusOK {
 				t.Fatal("manual phone retry was rejected")
 			}
 			waitSMSAdmissionSignal(t, manual)
@@ -215,7 +215,7 @@ func TestSMSDeferredOTPAndResendRequireManualRecovery(t *testing.T) {
 					t.Fatal(err)
 				}
 				waitConsoleState(t, jm, j.ID, func(j *jobs.Job) bool { return j.Status == "phone" })
-				acquireSMSFlow(t, base, j.ID, remote.URL)
+				acquireSMSFlow(t, srv, base, j.ID, remote.URL)
 				waitSMSAdmissionSignal(t, paused)
 				time.Sleep(20 * time.Millisecond)
 				oldPolls, oldValidations, oldResends := counts.polls.Load(), validations.Load(), resends.Load()
@@ -229,7 +229,7 @@ func TestSMSDeferredOTPAndResendRequireManualRecovery(t *testing.T) {
 					t.Fatal("deferred SMS did not retain a quiescent lease without replay state")
 				}
 				if action == "cancel" {
-					if status, _ := consoleHTTPPost(t, base, "/api/jobs/"+j.ID+"/cancel", map[string]any{}); status != http.StatusOK || counts.released.Load() != 1 {
+					if status, _ := consoleHTTPPost(t, srv, base, "/api/jobs/"+j.ID+"/cancel", map[string]any{}); status != http.StatusOK || counts.released.Load() != 1 {
 						t.Fatal("deferred SMS cancellation did not release its lease")
 					}
 					return
@@ -241,7 +241,7 @@ func TestSMSDeferredOTPAndResendRequireManualRecovery(t *testing.T) {
 					body = map[string]any{"action": "resend_phone"}
 					providerCode.Store("112233")
 				}
-				if status, _ := consoleHTTPPost(t, base, "/api/jobs/"+j.ID+"/input", body); status != http.StatusOK {
+				if status, _ := consoleHTTPPost(t, srv, base, "/api/jobs/"+j.ID+"/input", body); status != http.StatusOK {
 					t.Fatal("explicit SMS recovery input was rejected")
 				}
 				waitSMSAdmissionSignal(t, manual)
@@ -266,7 +266,7 @@ func TestSMSDeferredOTPAndResendRequireManualRecovery(t *testing.T) {
 }
 
 func TestSMSDeferredPhoneAllowsExplicitProviderReplacement(t *testing.T) {
-	_, jm, base := prepareSMSFlow(t, 2000)
+	srv, jm, base := prepareSMSFlow(t, 2000)
 	remote, counts, _ := newSMSDeferredProvider(t)
 	defer remote.Close()
 	paused, replaced := make(chan struct{}), make(chan struct{})
@@ -293,20 +293,20 @@ func TestSMSDeferredPhoneAllowsExplicitProviderReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitConsoleState(t, jm, j.ID, func(j *jobs.Job) bool { return j.Status == "phone" })
-	acquireSMSFlow(t, base, j.ID, remote.URL)
+	acquireSMSFlow(t, srv, base, j.ID, remote.URL)
 	waitSMSAdmissionSignal(t, paused)
 	time.Sleep(25 * time.Millisecond)
 	if counts.numbers.Load() != 1 || counts.released.Load() != 0 {
 		t.Fatal("deferred lease was replaced before an explicit HTTP request")
 	}
-	acquireSMSFlow(t, base, j.ID, remote.URL)
+	acquireSMSFlow(t, srv, base, j.ID, remote.URL)
 	waitSMSAdmissionSignal(t, replaced)
 	if counts.numbers.Load() != 2 || counts.released.Load() != 1 || counts.polls.Load() != 0 {
 		t.Fatal("explicit provider replacement did not acquire once and release the old lease once")
 	}
 }
 
-func TestSMSDeferredSecureRestartNeverReplaysPendingOTP(t *testing.T) {
+func TestSMSRestartRejectsOldOrderWithoutRewritingOrReplayingIt(t *testing.T) {
 	t.Setenv("SUB2API_BASE_URL", "")
 	t.Setenv("SUB2API_ADMIN_API_KEY", "")
 	const id, email, phone = "deferred-restart", "owner@example.test", "+12025550123"
@@ -317,7 +317,7 @@ func TestSMSDeferredSecureRestartNeverReplaysPendingOTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	record := map[string]any{"id": id, "email": email, "status": "phone_otp", "current_phone": phone, "sms_provider_id": "smsbower", "sms_provider_name": "SMSBower", "sms_status": "submitted", "phone_retry_required": true}
-	if err := st.WriteJSON(context.Background(), "job-meta.json", map[string]any{"jobs": []any{record}}); err != nil {
+	if err := st.WriteJSON(context.Background(), "job-meta.json", jobMetadataFixture(record)); err != nil {
 		t.Fatal(err)
 	}
 	state := privateSMSState{Version: 1, JobID: id, Email: email, Provider: "smsbower", APIKey: "fixture-private-key", Base: remote.URL, Country: "1", Service: "dr", Lease: providers.NumberLease{ID: "retained-order", Provider: "smsbower", Number: phone}}
@@ -329,7 +329,7 @@ func TestSMSDeferredSecureRestartNeverReplaysPendingOTP(t *testing.T) {
 	vault := &lockedSMSVault{values: map[string]credentials.Credentials{smsCredentialID(id): {Password: string(data)}}}
 	srv, jm, base := newPersistedSMSRestoreServer(t, st, vault, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	public, body := smsRestorePublicJobs(t, base)
-	if public[id]["status"] == "resume_available" || public[id]["smsStatus"] != "interrupted" || strings.Contains(body, "654321") || strings.Contains(body, "fixture-private-key") {
+	if public[id]["status"] == "resume_available" || public[id]["smsStatus"] != "error" || strings.Contains(body, "654321") || strings.Contains(body, "fixture-private-key") {
 		t.Fatalf("restart state status=%v sms=%v", public[id]["status"], public[id]["smsStatus"])
 	}
 	jm.Emit(jobs.JobEvent{JobID: id, Stage: "sms_otp", Status: jobs.StatusWaitingInput})
@@ -344,8 +344,8 @@ func TestSMSDeferredSecureRestartNeverReplaysPendingOTP(t *testing.T) {
 		t.Fatal("restart republished private phone/code input")
 	}
 	preserved, err := vault.Load(smsCredentialID(id))
-	if err != nil || strings.Contains(preserved.Password, "654321") || strings.Contains(preserved.Password, "pendingCode") || strings.Contains(preserved.Password, `"seen"`) || !strings.Contains(preserved.Password, "fixture-private-key") {
-		t.Fatal("legacy OTP not cleared or provider credentials lost")
+	if err != nil || preserved.Password != string(data) {
+		t.Fatal("startup converted or removed an unsupported private order")
 	}
 }
 
@@ -360,7 +360,7 @@ func TestSMSDeferredBeforePersistedCodeAdmissionCannotReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	jm.Emit(jobs.JobEvent{JobID: j.ID, Stage: "phone", Status: jobs.StatusWaitingInput})
-	acquireSMSFlow(t, base, j.ID, remote.URL)
+	acquireSMSFlow(t, srv, base, j.ID, remote.URL)
 	if _, exists := jm.ConsumeInput(j.ID, "phone"); !exists {
 		t.Fatal("fixture did not receive provider number")
 	}
@@ -385,7 +385,7 @@ func TestSMSDeferredBeforePersistedCodeAdmissionCannotReplay(t *testing.T) {
 		t.Fatal("late subscriber lost the lease, forgot code history, or continued polling")
 	}
 	providerCode.Store("112233")
-	if status, _ := consoleHTTPPost(t, base, "/api/jobs/"+j.ID+"/input", map[string]any{"action": "resend_phone"}); status != http.StatusOK {
+	if status, _ := consoleHTTPPost(t, srv, base, "/api/jobs/"+j.ID+"/input", map[string]any{"action": "resend_phone"}); status != http.StatusOK {
 		t.Fatal("late subscriber recovery rejected explicit resend")
 	}
 	if value, exists := jm.ConsumeInput(j.ID, "phone_otp"); !exists || value != "r" {
@@ -445,7 +445,7 @@ func TestSMSDeferredWhileProviderPollIsInFlightDropsLateCode(t *testing.T) {
 		t.Fatal(err)
 	}
 	jm.Emit(jobs.JobEvent{JobID: j.ID, Stage: "phone", Status: jobs.StatusWaitingInput})
-	acquireSMSFlow(t, base, j.ID, remote.URL)
+	acquireSMSFlow(t, srv, base, j.ID, remote.URL)
 	if _, exists := jm.ConsumeInput(j.ID, "phone"); !exists {
 		t.Fatal("fixture did not receive provider number")
 	}

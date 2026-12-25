@@ -29,7 +29,7 @@ func strictWorkflowExportFixture(t *testing.T) (*Manager, *memoryVault, *Job, *J
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.TOTPSecret, c.TOTPResetPending = "JBSWY3DPEHPK3PXP", false
+	c.TOTPSecret, c.TOTPFactorID, c.TOTPResetPending = "JBSWY3DPEHPK3PXP", "fixture-new", false
 	if err := vault.Save(owner.Email, c); err != nil {
 		t.Fatal(err)
 	}
@@ -94,22 +94,16 @@ func TestStrictTOTPWorkflowExportExemptsOnlyLegalOwnActiveUpload(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "peer-unknown-journal", "peer-completion-journal":
-				var source string
-				if scenario == "peer-unknown-journal" {
-					_, _, _, _, source = pendingResetFixture(t)
-				} else {
-					_, _, _, _, source = pendingResetFixture(t)
+				_, _, _, _, source := pendingResetFixture(t)
+				if scenario == "peer-completion-journal" {
 					writeCompletionFixture(t, source)
 				}
-				data, err := os.ReadFile(source)
+				journal, err := protocol.ReadTOTPResetJournal(source)
 				if err != nil {
 					t.Fatal(err)
 				}
 				journalPath = filepath.Join(m.store.Root, peer.ID, "totp-setup-result.json")
-				if err := protocol.WritePrivateJSON(journalPath, map[string]any{}); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(journalPath, data, 0600); err != nil {
+				if err := writeResetJournalFixture(t.Context(), journalPath, peer.Email, journal); err != nil {
 					t.Fatal(err)
 				}
 			case "vault-pending", "vault-changed-operation":

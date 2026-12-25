@@ -1,32 +1,16 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronDown, CircleHelp, FileText, RefreshCw, Send, Settings2, SlidersHorizontal, Trash2 } from "lucide-react";
+import { Check, ChevronDown, CircleHelp, FileText, RefreshCw, Send, Settings2, Trash2 } from "lucide-react";
 import { useInventoryAction, useInventoryRead } from "../../hooks/inventory.js";
 import { useConfirmation } from "../ui.jsx";
-import { actionNames, canReviewAccountWait, cpaCleanupModeText, hasPendingAccountTransfer, interruptedAccountTransfer, inventoryRequest, inventoryTime, isAccountWaitEnd, isLegacyWaitAction, matchesRun, operationId, readInventoryReceipt, reasonText, runFinished, runInProgress, sameAccountWait, sourceScopes, targetName, timeText, validAccountWaitReference, validSub2AccountId } from "../../lib/inventory.js";
+import { actionNames, canReviewAccountWait, hasPendingAccountTransfer, interruptedAccountTransfer, inventoryRequest, inventoryTime, isAccountWaitEnd, matchesRun, operationId, readInventoryReceipt, reasonText, runFinished, runInProgress, sameAccountWait, targetName, validAccountWaitReference, validSub2AccountId } from "../../lib/inventory.js";
 import { pendingReplenishmentReason } from "../../lib/replenishmentReceipt.js";
 import { amount, cleanupActions, cleanupPreview, inconsistentCleanup, outcome, quotaUnsupported, replenishPreview, replenishmentNotice, reviewProgressText, reviewSettingText, stockShortfallText } from "../../lib/inventoryRunPresentation.js";
 import { CleanupResults, CopyButton, Notice, Pager } from "./common.jsx";
 import { Observation, QuotaFormula } from "./observation.jsx";
 import { CandidatePlan } from "./candidatePlan.jsx";
 import { advancePolicyError, PolicyFields, reviewPolicyError } from "./policyFields.jsx";
-import { inventoryPolicyError, policyBody, matchesPolicy } from "../../lib/inventoryPolicy.js";
+import { inventoryPolicyError, policyBody } from "../../lib/inventoryPolicy.js";
 import "./policy.css";
-import "./policySummary.css";
-
-const numberFmt = new Intl.NumberFormat("zh-CN", {maximumFractionDigits: 4});
-
-function InspectionCountdown({due}) {
-  const [now, setNow] = useState(Date.now);
-  const seconds = Math.max(0, Math.ceil((Date.parse(due) - now) / 1000));
-  const counting = seconds > 0;
-  useEffect(() => {
-    if (!counting) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [counting]);
-  return <><time dateTime={due}>{timeText(due)}</time> · {counting
-    ? `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒后到期` : "已到期，等待调度"}</>;
-}
 
 function activeStage(run) {
   if (interruptedAccountTransfer(run)) return "账号上传的本地交接待核实";
@@ -40,11 +24,7 @@ function activeStage(run) {
 }
 
 function InspectionProgress({status, onViewRun}) {
-  const {activeInspection:run, scheduleRecoveryOperationId:waiting, nextInspectionAt:due} = status;
-  if (!run && !waiting) {
-    if (!Number.isFinite(Date.parse(due))) return null;
-    return <div aria-label="自动巡检进度"><dt>下次巡检</dt><dd><InspectionCountdown key={due} due={due}/></dd></div>;
-  }
+  const {activeInspection:run, scheduleRecoveryOperationId:waiting} = status;
   const inspection = !run?.action || run.action === "auto-maintain";
   const label = inspection ? "本轮巡检" : run.action === "execute" ? "按策略执行" : Object.hasOwn(actionNames, run.action) ? actionNames[run.action] : "当前操作";
   const link = (id, text) => id && <button type="button" className="selection-text-button" onClick={() => onViewRun(id)}>{text}</button>;
@@ -79,11 +59,9 @@ function policyResult(run) {
 
 function storedPendingRun(run, target) {
   if (run?.kind === "run" && run.target === target && typeof run.id === "string" && /^[A-Za-z0-9_-]{8,96}$/.test(run.id) &&
-      Object.hasOwn(actionNames, run.action) && Number.isSafeInteger(run.policyRevision) && run.policyRevision >= 0 && typeof run.configRevision === "string") {
-    // A newer check can revoke the option stored by an older client.
-    const {missing, interrupted, ...pending} = run;
-    const canEnd = run.canEnd === undefined ? missing === true || interrupted === true : run.canEnd === true;
-    return {...pending,canEnd};
+      ["observe","preview","execute","cleanup-preview","cleanup","delete-account"].includes(run.action) &&
+      Number.isSafeInteger(run.policyRevision) && run.policyRevision >= 0 && typeof run.configRevision === "string") {
+    return {...run,canEnd:run.canEnd === true};
   }
   return null;
 }
@@ -104,41 +82,23 @@ function readPendingRuns(target) {
   return runs;
 }
 
-function pendingAccountWait(run, target, allowLegacyWait = false) {
-  if (run?.target !== target || !validAccountWaitReference(run,allowLegacyWait)) return null;
+function pendingAccountWait(run, target) {
+  if (run?.target !== target || !validAccountWaitReference(run)) return null;
   return {kind:"run", id:run.operationId, target, action:run.action, policyRevision:run.policyRevision, configRevision:run.configRevision};
 }
 
-function waitingAccountRun(run, expected, allowLegacyWait = false) {
-  return expected?.kind === "run" && canReviewAccountWait(run,allowLegacyWait) && matchesRun(run, expected);
-}
-
-function SavedRule({title, value, unit, enabled}) {
-  return <div className="policy-rule" data-enabled={enabled}>
-    <dt>{title}</dt>
-    <dd>{enabled ? "低于" : "未启用 · 已设"} <span className="policy-rule-limit"><strong>{numberFmt.format(value)}</strong> {unit}</span></dd>
-  </div>;
-}
-
-function SavedAdvanceRule({policy}) {
-  const limit = Math.floor(policy.targetCount * (policy.advancePercent ?? 50) / 100);
-  return <div className="policy-rule" data-enabled={policy.advanceEnabled === true}>
-    <dt>按上传时间提前补充</dt>
-    <dd>{policy.advanceEnabled
-      ? <>每批最多 <span className="policy-rule-limit"><strong>{numberFmt.format(limit)}</strong> 条</span></>
-      : "未启用"}</dd>
-    {policy.advanceEnabled && <dd>预计存活 {policy.lifetimeMinutes} 分钟 · 提前 {policy.leadMinutes} 分钟 · 比例 {policy.advancePercent}%</dd>}
-  </div>;
+function waitingAccountRun(run, expected) {
+  return expected?.kind === "run" && canReviewAccountWait(run) && matchesRun(run, expected);
 }
 
 function previewVersionWarning(run, targetStatus, unified) {
   const {policy, connection} = targetStatus || {};
-  const monitor = unified?.currentTargetPolicy;
-  if (!policy || !connection || unified && !monitor) return "当前策略和连接待核实。";
+  const monitor = unified.currentTargetPolicy;
+  if (!policy || !connection || !monitor) return "当前策略和连接待核实。";
   // Either GET can see a change first. The target policy retains its binding
   // at save time. Only the monitor projects the live connection onto it.
   if (run.policyRevision !== policy.revision || run.configRevision !== connection.revision ||
-      monitor && (run.policyRevision !== monitor.revision || run.configRevision !== monitor.configRevision)) {
+      run.policyRevision !== monitor.revision || run.configRevision !== monitor.configRevision) {
     return "策略或连接已更新，请重新预览。";
   }
   return "";
@@ -248,11 +208,9 @@ function PolicyGuide({target}) {
   </details>;
 }
 
-export function InventoryPolicy({token,target,automaticTarget,automaticRevision,pauseMessage,canSelectTarget,targetSelectRef,onBrowseTarget,onApplyTarget,
-  draft,setDraft,otherDraft,onActivity,onConfigure,onViewStock,onViewRun,recovery,unified,reviewRun,runtime,active = true}) {
+export function InventoryPolicy({token,target,automaticRevision,draft,setDraft,onActivity,onConfigure,onViewStock,onViewRun,recovery,unified,reviewRun,runtime,active = true}) {
   const path = "targets/" + target;
   const confirm = useConfirmation();
-  const targetConfirmation = useRef(null);
   const operationScope = useMemo(() => ({token,target}), [token,target]);
   const waitingView = useRef(null);
   const finishWaitingConfirmation = useRef(null);
@@ -263,17 +221,15 @@ export function InventoryPolicy({token,target,automaticTarget,automaticRevision,
   }, [operationScope,active]);
   const status = useInventoryRead(token, active ? path : null);
   const connection = status.data?.connection;
-  const saved = unified ? unified.currentTargetPolicy : status.data?.policy;
+  const saved = unified.currentTargetPolicy;
   // Either GET can observe a connection change first. Pause new writes, but
   // keep receipt checks available under the original operation's own binding.
-  const repairOnly = unified?.repairOnly;
-  const connectionMismatch = Boolean(unified && status.fresh && saved && (typeof connection?.configured !== "boolean" ||
+  const repairOnly = unified.repairOnly;
+  const connectionMismatch = Boolean(status.fresh && saved && (typeof connection?.configured !== "boolean" ||
     (connection.revision ?? "") !== saved.configRevision || repairOnly && connection.configured));
-  // Wait for a known automatic target to be rechecked. If that API is unavailable,
-  // the separately selected management target still supports manual operations.
-  const fresh = status.fresh && (unified ? unified.ready && !unified.loading && !unified.readError : canSelectTarget || automaticTarget === null);
+  const fresh = status.fresh && unified.ready && !unified.loading && !unified.readError;
   const connectionVerified = fresh && !connectionMismatch;
-  const unifiedBlocked = Boolean(unified && (connectionMismatch || !unified.ready || unified.saving || unified.uncertain || unified.conflict || unified.readError || unified.saveBlocked));
+  const unifiedBlocked = Boolean(connectionMismatch || !unified.ready || unified.saving || unified.uncertain || unified.conflict || unified.readError || unified.saveBlocked);
   const action = useInventoryAction(operationScope, onActivity);
   // A policy run can wait for several observations. Keep target selection and
   // draft editing available while its numbered request remains in flight.
@@ -309,8 +265,6 @@ export function InventoryPolicy({token,target,automaticTarget,automaticRevision,
     return targets[name];
   }
   const [pending,updatePending] = useState(() => pendingFor(target));
-  const [editing,setEditing] = useState(Boolean(unified || draft || pending?.kind === "policy"));
-  const editorHeading = useRef(null);
   const previewPanel = useRef(null);
   const focusPreview = useRef(false);
   const [message,setMessage] = useState("");
@@ -333,7 +287,7 @@ export function InventoryPolicy({token,target,automaticTarget,automaticRevision,
       if (next?.kind === "run") {
         // Revoke an earlier empty-page permission without growing the
         // stored record. Absent flags are read back as false.
-        const {canEnd,missing,interrupted,...stored} = next;
+        const {canEnd,...stored} = next;
         if (canEnd === true) stored.canEnd = true;
         sessionStorage.setItem(key, JSON.stringify(stored));
       } else sessionStorage.removeItem(key);
@@ -346,59 +300,31 @@ export function InventoryPolicy({token,target,automaticTarget,automaticRevision,
   const [feedbackRun,setFeedbackRun] = useState(null);
   const record = feedbackRun?.receipt;
   const noQuotaReadings = target === "sub2api" && quotaUnsupported(status.data?.observation);
-  const showCountdown = !pauseMessage && connection?.configured && automaticTarget !== null && (!automaticTarget || automaticTarget === target) &&
-    (saved?.enabled || saved?.cleanupEnabled);
   const policyChanged = Boolean(draft && saved && draft.revision !== saved.revision);
-  const connectionChanged = unified ? saved?.editorConnection !== undefined : Boolean(draft && saved && draft.editorConnection !== connection?.revision);
+  const connectionChanged = saved?.editorConnection !== undefined;
   const conflict = policyChanged || connectionChanged;
   const dirty = Boolean(draft);
-  const configurationDirty = dirty || Boolean(unified?.configurationDirty);
+  const configurationDirty = dirty || Boolean(unified.configurationDirty);
   const policy = draft || saved;
   const otherTarget = target === "cpa" ? "sub2api" : "cpa";
   const otherPending = pendingFor(otherTarget);
   const targetReceipts = useMemo(() => [status.data?.activeInspection,status.data?.lastRun].filter(run => run && run.operationId === pending?.id),
     [status.data?.activeInspection,status.data?.lastRun,pending?.id]);
   const targetRunVersion = useMemo(() => JSON.stringify(targetReceipts), [targetReceipts]);
-  const allowLegacyWait = unified?.migrationRequired === true && !unified.readError && !unified.uncertain;
-  const waitingRun = waitingReceipt?.scope === operationScope && waitingAccountRun(waitingReceipt.receipt, pending, allowLegacyWait) ? waitingReceipt.receipt : null;
+  const waitingRun = waitingReceipt?.scope === operationScope && waitingAccountRun(waitingReceipt.receipt, pending) ? waitingReceipt.receipt : null;
   const transferWait = interruptedAccountTransfer(waitingRun);
   // Only the exact history read grants permission. Local target summaries can
   // contradict its tuple or completion state, but never grant that permission.
   const canFinishWaiting = Boolean(active && fresh && waitingRun &&
     targetReceipts.every(run => run.code === waitingRun.code && sameAccountWait(waitingRun,run)) &&
-    !action.busy && !executionBusy && status.data?.running === false && !unified?.saving && !unified?.uncertain);
+    !action.busy && !executionBusy && status.data?.running === false && !unified.saving && !unified.uncertain);
   // Original versions identify the old operation. Current configuration only
   // invalidates an open prompt; it never replaces those original versions.
   useLayoutEffect(() => () => { finishWaitingConfirmation.current = null; },
     [operationScope,active,canFinishWaiting,waitingReceipt,pending,targetRunVersion,saved?.revision,connection?.revision,automaticRevision]);
   const statusWait = fresh && [status.data?.activeInspection,status.data?.lastRun].find(run => run?.target === target && canReviewAccountWait(run));
-  const recoverableWait = pending?.kind !== "policy" && statusWait && statusWait.operationId !== pending?.id && pendingAccountWait(statusWait,target);
+  const recoverableWait = statusWait && statusWait.operationId !== pending?.id && pendingAccountWait(statusWait,target);
   const preservedRuns = Object.values(pendingRunMap(target)).filter(run => run.id !== pending?.id);
-  // A confirmation can outlive a poll, route, or service change. Never apply
-  // a selection that the operator did not see when opening the dialog.
-  const canApplyTarget = fresh && canSelectTarget && automaticTarget !== target && !dirty && !pending && !preservedRuns.length && !action.busy && !executionBusy &&
-    Number.isSafeInteger(saved?.revision) && saved.revision >= 0 && typeof connection?.configured === "boolean";
-  useLayoutEffect(() => () => { targetConfirmation.current = null; },
-    [canApplyTarget,automaticRevision,automaticTarget,pauseMessage,saved?.revision,connection?.revision]);
-  async function confirmTarget(event) {
-    if (!canApplyTarget || action.isBusy() || execution.isBusy() || targetConfirmation.current) return;
-    const trigger = event.currentTarget;
-    targetConfirmation.current = trigger;
-    const accepted = await confirm("将 " + targetName(target) + " 设为自动巡检目标并沿用已保存的开关和规则。另一服务的自动巡检将暂停，进行中的检查可能中止。手动上传目标保持不变。", {
-      title:"确认更改自动巡检目标", confirmLabel:"保存并应用",
-    });
-    const current = targetConfirmation.current === trigger;
-    targetConfirmation.current = null;
-    if (!accepted || !trigger.isConnected) return;
-    if (!current || trigger.disabled || action.isBusy() || execution.isBusy()) {
-      setProblem(true); setFeedbackArea("policy"); setMessage("确认期间状态已变化，未切换自动巡检目标。请核对后重新确认。");
-      return;
-    }
-    onApplyTarget(trigger);
-  }
-  useLayoutEffect(() => {
-    if (editing && !unified) editorHeading.current?.focus();
-  }, [editing, Boolean(unified)]);
   useLayoutEffect(() => {
     if (focusPreview.current && previewPanel.current && !previewPanel.current.hidden) {
       focusPreview.current = false;
@@ -421,40 +347,28 @@ export function InventoryPolicy({token,target,automaticTarget,automaticRevision,
   }
   function save(event) {
     event?.preventDefault();
-    if ((!dirty && !unified?.selectionDirty) || conflict || pending || preservedRuns.length || !fresh || needsConnection || unifiedBlocked || unified?.runtimeSaveBlocked || action.isBusy() || execution.isBusy() || executions[target]) return;
+    if ((!dirty && !unified.selectionDirty) || conflict || pending || preservedRuns.length || !fresh || needsConnection || unifiedBlocked || unified.runtimeSaveBlocked || action.isBusy() || execution.isBusy() || executions[target]) return;
     setFeedbackArea("policy");
     const raw = draft || saved;
     const fieldError = inventoryPolicyError(raw, target);
     if (fieldError) { setProblem(true); setMessage(fieldError); return; }
-    const body = policyBody(target, raw, unified ? saved.configRevision : draft ? draft.editorConnection || "" : connection?.revision || "");
+    const body = policyBody(target, raw, saved.configRevision);
     if (body.enabled && !body.countEnabled && !body.quotaEnabled && !body.advanceEnabled) {
       setProblem(true); setMessage("请至少启用一个补充条件。"); return;
     }
     const policyError = advancePolicyError(body) || reviewPolicyError(body);
     if (policyError) { setProblem(true); setMessage(policyError); return; }
     setMessage("");
-    if (unified) {
-      // The monitor verifies the complete transaction, including any later
-      // readback. A matching inventory fragment cannot confirm the master
-      // switch or the relogin rules. Reload only the target's local view here.
-      void action.perform(() => unified.savePolicy(body), status.reload, problem => {
-        if (problem.uncertain === undefined) error(problem,null,"policy");
-        else status.reload();
-      });
-      return;
-    }
-    void action.perform(() => inventoryRequest(token,path + "/policy",{method:"PUT",body}), () => {
-      setPending({kind:"policy",body}); setProblem(false); status.reload();
-    }, e => error(e,{kind:"policy",body},"policy"));
+    // Only the complete monitor receipt confirms the target, master switch,
+    // relogin and replenishment rules. A local status read cannot replace it.
+    void action.perform(() => unified.savePolicy(body), status.reload, problem => {
+      if (problem.uncertain === undefined) error(problem,null,"policy");
+      else status.reload();
+    });
   }
-  useLayoutEffect(() => {
-    if (!unified && pending?.kind === "policy" && status.fresh && matchesPolicy(saved,pending.body)) {
-      setDraft(null); setPending(null); setMessage("策略已保存并读回确认。"); setProblem(false);
-    }
-  },[saved,pending,status.fresh,Boolean(unified)]);
   function run(kind, selected) {
     const originalRun = kind === "observe" && pending?.kind === "run" ? pending : null;
-    if (!fresh || unifiedBlocked || unified?.runtimeSaveBlocked || configurationDirty || pending && !originalRun || preservedRuns.length && kind !== "observe" || action.isBusy() || execution.isBusy() || executions[target] || status.data?.running || !connection?.configured) return;
+    if (!fresh || unifiedBlocked || unified.runtimeSaveBlocked || configurationDirty || pending && !originalRun || preservedRuns.length && kind !== "observe" || action.isBusy() || execution.isBusy() || executions[target] || status.data?.running || !connection?.configured) return;
     const id = operationId();
     const request = {operationId:id, policyRevision:saved.revision, configRevision:connection.revision, ...selected};
     const expected = {kind:"run", id, target, action:kind, policyRevision:saved.revision, configRevision:connection.revision, ...selected};
@@ -518,7 +432,7 @@ export function InventoryPolicy({token,target,automaticTarget,automaticRevision,
     setMessage("已停止读取本地回执。原操作仍待核实，可按原编号再次读取。");
   }
   function verifyPending(original = pending) {
-    if (original?.kind !== "run") { status.reload(); return; }
+    if (original?.kind !== "run") return;
     const area = runFeedbackArea(original.action);
     if (area === "preview") focusPreview.current = true;
     setFeedbackArea(area);
@@ -544,22 +458,17 @@ export function InventoryPolicy({token,target,automaticTarget,automaticRevision,
         setMessage("已核对本次操作回执。" + (cleanupActions.has(verified.action) || isAccountWaitEnd(verified.code) ? reasonText(verified.code,target) : detail));
         setProblem(warning);
       } else if (verified) {
-        const waiting = waitingAccountRun(verified,checking,allowLegacyWait);
+        const waiting = waitingAccountRun(verified,checking);
         setFeedbackRun(waiting ? {id,receipt:verified} : {id});
         if (waiting) setWaitingReceipt({scope:operationScope,receipt:verified});
         const interrupted = verified.code === "interrupted_check_receipts";
         const running = runInProgress(verified) && (verified.code !== "waiting_account" || waiting);
-        // A legacy deletion can have a confirmed counter but no completion
-        // timestamp. Let the operator finish checking, never retry the write.
-        const undated = verified.action === "delete-account" && verified.code === "delete_confirmed" && verified.finishedAt === undefined;
         const transfer = interruptedAccountTransfer(verified);
         const incompleteTransfer = interrupted && hasPendingAccountTransfer(verified) && !transfer;
-        const unavailable = isLegacyWaitAction(checking.action) && (verified.code === "waiting_account" || transfer) && !waiting;
-        setPending({...checking,canEnd:interrupted && !waiting && !incompleteTransfer || undated || unavailable}); setProblem(!running || unavailable);
-        setMessage(unavailable ? "无法核实这是可单独结束的旧版等待，请核对原巡检记录。结束核对只会关闭本页提示。" :
-          incompleteTransfer ? "账号上传的原发送结果或本地交接证据尚未核实。请稍后按原操作编号读取，勿重复发送。" :
+        setPending({...checking,canEnd:interrupted && !waiting && !incompleteTransfer}); setProblem(!running);
+        setMessage(incompleteTransfer ? "账号上传的原发送结果或本地交接证据尚未核实。请稍后按原操作编号读取，勿重复发送。" :
           transfer ? "账号上传的本地交接未完成。结束本轮等待后，原上传结果和本地交接仍需核实，不会重新发送。" :
-          undated ? "旧回执缺少完成时间。请核对原记录和远端账号，确认后可结束核对，勿重复删除。" :
+          verified.action === "delete-account" && !running ? "未能核实操作完成状态，请按原操作编号核对远端账号，勿重复删除。" :
           interrupted ? "运行中断。请在本次记录中核对逐项结果。" :
           running ? verified.code === "waiting_account" ? reasonText(verified.code,target) : "操作已受理，等待最终回执。" : detail || "未能核实操作完成状态，请读取本地回执。");
       } else {
@@ -571,17 +480,17 @@ export function InventoryPolicy({token,target,automaticTarget,automaticRevision,
   }
   const reviewOriginal = useMemo(() => {
     if (!Number.isSafeInteger(reviewRun?.reviewRequest) || reviewRun.reviewRequest < 1) return null;
-    return pendingAccountWait(reviewRun,target,allowLegacyWait);
-  }, [reviewRun,target,allowLegacyWait]);
+    return pendingAccountWait(reviewRun,target);
+  }, [reviewRun,target]);
   useEffect(() => {
-    if (!active || !token || !reviewOriginal || pending?.kind === "policy" || action.isBusy() || executionBusy || unified?.saving) return;
+    if (!active || !token || !reviewOriginal || action.isBusy() || executionBusy || unified.saving) return;
     const consumed = recovery.reviewRequests ||= {};
     if ((consumed[target] || 0) >= reviewRun.reviewRequest) return;
     // Navigation asks for one original-ID read. Revisiting this page does not
     // repeat the request or replace the operation selected since that read.
     consumed[target] = reviewRun.reviewRequest;
     verifyPending(reviewOriginal);
-  }, [active,token,reviewOriginal,reviewRun?.reviewRequest,pending?.kind,action.busy,executionBusy,unified?.saving,recovery,target]);
+  }, [active,token,reviewOriginal,reviewRun?.reviewRequest,action.busy,executionBusy,unified.saving,recovery,target]);
   async function finishWaiting(event) {
     if (!canFinishWaiting || action.isBusy() || execution.isBusy() || executions[target] || finishWaitingConfirmation.current) return;
     const trigger = event.currentTarget;
@@ -608,8 +517,7 @@ export function InventoryPolicy({token,target,automaticTarget,automaticRevision,
       {operationId,target,action:runAction,policyRevision,configRevision,at,code,accountAttempts,cleanupStage,replenishStage});
     setWaitingReceipt(null); setPending(original); setFeedbackArea("run"); setProblem(false);
     setMessage("正在核对并结束本轮补号等待…");
-    const body = {operationId:original.id,policyRevision:original.policyRevision,configRevision:original.configRevision};
-    if (isLegacyWaitAction(original.action)) body.expectedAction = original.action;
+    const body = {operationId:original.id,expectedAction:"execute",policyRevision:original.policyRevision,configRevision:original.configRevision};
     void action.perform(() => inventoryRequest(token,path + "/finish-waiting",{method:"POST",body}), value => {
       if (waitingView.current !== operationScope) return;
       if (!matchesRun(value,original) || !isAccountWaitEnd(value.code) || !sameAccountWait(waitingRun,value)) {
@@ -632,16 +540,16 @@ export function InventoryPolicy({token,target,automaticTarget,automaticRevision,
     onClick={() => onViewRun(feedbackRunId)}>查看本次记录</button>;
   const finishedPreview = record?.action === "preview" && !pending && runFinished(record);
   const previewWarning = finishedPreview && previewVersionWarning(record,status.data,unified);
-  const blocked = action.busy || executionBusy || unifiedBlocked || unified?.runtimeSaveBlocked || !fresh || !connection?.configured || configurationDirty || status.data?.running;
+  const blocked = action.busy || executionBusy || unifiedBlocked || unified.runtimeSaveBlocked || !fresh || !connection?.configured || configurationDirty || status.data?.running;
   const noConditions = policy?.enabled && !policy.countEnabled && !policy.quotaEnabled && !policy.advanceEnabled;
   const invalidPolicy = inventoryPolicyError(policy, target) || advancePolicyError(policy) || reviewPolicyError(policy);
   // A disabled master keeps both independent switches dormant. A memory-only
   // CPA connection can run the monitor but never authorizes inventory work.
-  const needsConnection = !connection?.configured && unified?.draftEnabled !== false &&
-    (policy?.enabled || policy?.cleanupEnabled || unified?.draftEnabled && !repairOnly);
-  const canSave = (dirty || unified?.selectionDirty) && fresh && !conflict && !unifiedBlocked && !unified?.runtimeSaveBlocked && !action.busy && !executionBusy && !pending && !preservedRuns.length && !noConditions && !invalidPolicy && !needsConnection;
+  const needsConnection = !connection?.configured && unified.draftEnabled !== false &&
+    (policy?.enabled || policy?.cleanupEnabled || unified.draftEnabled && !repairOnly);
+  const canSave = (dirty || unified.selectionDirty) && fresh && !conflict && !unifiedBlocked && !unified.runtimeSaveBlocked && !action.busy && !executionBusy && !pending && !preservedRuns.length && !noConditions && !invalidPolicy && !needsConnection;
   const stoppingRead = action.busy && action.owns(receiptRead.current);
-  const verifyButton = <button type="button" className="secondary-button" disabled={action.busy && !stoppingRead || (pending?.kind === "policy" && status.loading)}
+  const verifyButton = <button type="button" className="secondary-button" disabled={action.busy && !stoppingRead}
     onClick={stoppingRead ? stopReceiptRead : () => verifyPending()}>
     <FileText size={15} aria-hidden="true"/>{stoppingRead ? "结束等待" : "核对本地回执"}</button>;
   const pendingReceipt = pending?.kind === "run" && <div className="policy-pending-id"><span>待核实操作编号</span><code>{pending.id}</code>
@@ -657,7 +565,7 @@ export function InventoryPolicy({token,target,automaticTarget,automaticRevision,
     {preservedRuns.map(run => <div className="policy-pending-id" key={run.id}>
       <span>{actionNames[run.action]} · 原操作编号</span><code>{run.id}</code>
       <div className="inventory-actions"><CopyButton value={run.id}/>
-        <button type="button" className="secondary-button" disabled={action.busy || executionBusy || pending?.kind === "policy" || unified?.saving}
+        <button type="button" className="secondary-button" disabled={action.busy || executionBusy || unified.saving}
           onClick={() => verifyPending(run)}>核对此操作回执</button>
       </div>
     </div>)}
@@ -666,12 +574,8 @@ export function InventoryPolicy({token,target,automaticTarget,automaticRevision,
     <button type="button" className="selection-text-button" onClick={onViewStock}>查看库存</button>;
   const groups = connection?.sub2apiUpload?.groupIds || [];
   const readFailed = status.error && !status.loading;
-  const checkingPolicy = !unified && pending?.kind === "policy";
-  const policyNotice = feedbackArea === "policy" && <Notice warning={problem || (checkingPolicy && !status.loading)}>
-    {message || (checkingPolicy && (status.loading ? "正在读回策略，保存结果待核对。" :
-      readFailed ? "策略回读失败，请重新核对本地回执。" : "当前保存版本与提交内容不符，请核对设置。"))}
-  </Notice>;
-  const connectionState = readFailed ? "读取失败" : unified?.readError ? "策略待核实" : connectionMismatch ? "连接待核实"
+  const policyNotice = feedbackArea === "policy" && <Notice warning={problem}>{message}</Notice>;
+  const connectionState = readFailed ? "读取失败" : unified.readError ? "策略待核实" : connectionMismatch ? "连接待核实"
     : !fresh ? "正在读取…" : connection?.configured ? "连接已配置" : repairOnly ? "仅观察与账号修复" : "未配置";
 
   function actionButton(kind, Icon, style = "secondary-button") {
@@ -690,30 +594,21 @@ export function InventoryPolicy({token,target,automaticTarget,automaticRevision,
   }
 
   const observing = status.data?.running || executionBusy || (action.busy && feedbackArea !== "policy");
-  const automationState = !fresh ? "状态待更新" : observing ? "本目标操作运行中"
-    : pauseMessage ? "新自动任务已暂停"
-    : automaticTarget === null ? "自动巡检目标待核实" : automaticTarget && automaticTarget !== target ? "本目标自动巡检已暂停"
-    : !connection?.configured ? "等待配置连接"
-    : unified ? unified.appliedEnabled ? "本目标自动巡检已开启" : "自动巡检总开关已关闭"
-    : saved?.enabled ? "自动补充已开启" : "自动补充已关闭";
-  const automationTone = !fresh || pauseMessage || !connection?.configured || automaticTarget === null ? "attention" :
-    (unified ? unified.appliedEnabled : saved?.enabled) && (!automaticTarget || automaticTarget === target) ? "enabled" : "off";
-  const operationBlock = unified?.readError || unified?.uncertain ? "请先重新读取并核实监控状态。"
+  const operationBlock = unified.readError || unified.uncertain ? "请先重新读取并核实监控状态。"
     : readFailed ? "请重新读取本地状态，核对后再操作。"
     : !fresh ? "正在更新本地状态，读取完成后可操作。" : connectionMismatch ? "连接变更待核实，仍可核对原操作回执。" : !connection?.configured
     ? repairOnly ? "仅内存连接支持巡检观察与账号修复。补充和清理需要持久保存 CPA 连接。" : connection?.issue ? reasonText(connection.issue) : "先在服务配置中保存目标地址与管理密钥。"
     : configurationDirty ? "有未保存的修改。保存或放弃草稿后，即可执行远端操作。"
     : pending || preservedRuns.length ? "有待核实的操作，请先核对原始回执。"
-    : unified?.runtimeSaveBlocked ? "自动巡检尚未结案，请查看巡检状态。"
+    : unified.runtimeSaveBlocked ? "自动巡检尚未结案，请查看巡检状态。"
     : observing ? "本目标已有操作运行或等待核实，请先查看当前执行状态。" : "";
-  const editorState = unified?.readError || readFailed ? "当前设置待核实"
-    : unified?.uncertain ? "操作结果待核实"
-    : unified?.conflict || unified?.targetConflict ? "策略已变更，请核对草稿"
-    : unified?.repairRequired ? "需要核实已保存的策略"
-    : unified && unified.appliedTarget !== target ? "保存后切换至 " + targetName(target)
+  const editorState = unified.readError || readFailed ? "当前设置待核实"
+    : unified.uncertain ? "操作结果待核实"
+    : unified.conflict || unified.targetConflict ? "策略已变更，请核对草稿"
+    : unified.repairRequired ? "需要核实已保存的策略"
+    : unified.appliedTarget !== target ? "保存后切换至 " + targetName(target)
     : configurationDirty ? "有未保存的修改"
-    : unified?.migrationRequired ? "" : "与已保存策略一致";
-  const upgradeHint = unified?.migrationRequired && !unified?.readError && !unified?.uncertain && !readFailed;
+    : "与已保存策略一致";
   const previewFeedback = <section id="policy-preview-feedback" className="policy-preview-panel" aria-label="补充计划预览" ref={previewPanel} tabIndex={-1}
     hidden={!(feedbackArea === "preview" && message || pending?.action === "preview")}>
     <h4>补充计划预览</h4>
@@ -727,10 +622,10 @@ export function InventoryPolicy({token,target,automaticTarget,automaticRevision,
     <div className="policy-operation-row">
       <div>
         <h2>手动补充</h2>
-        <p>{unified ? "按已保存策略执行，巡检目标和总开关保持不变。启用质量探测时可能消耗额度。" : "按已保存的阈值、冷却和上限执行。启用质量探测时可能消耗额度。"}</p>
+        <p>按已保存策略执行，巡检目标和总开关保持不变。启用质量探测时可能消耗额度。</p>
       </div>
       <div className="policy-op-buttons">
-        {unified && actionButton("preview", FileText)}
+        {actionButton("preview", FileText)}
         {actionButton("execute", Send, "primary-button")}
         {executionBusy && <button type="button" className="secondary-button" disabled={cancelling}
           onClick={() => {
@@ -746,8 +641,8 @@ export function InventoryPolicy({token,target,automaticTarget,automaticRevision,
       </div>
     </div>
     <Notice>{operationBlock}</Notice>
-    {unified && previewFeedback}
-    {recoverableWait && <button type="button" className="secondary-button" disabled={action.busy || executionBusy || unified?.saving}
+    {previewFeedback}
+    {recoverableWait && <button type="button" className="secondary-button" disabled={action.busy || executionBusy || unified.saving}
       onClick={() => verifyPending(recoverableWait)}>核对未完成补号</button>}
     {feedbackArea === "run" && message && <Notice warning={problem}>{message}{stockLink}{recordLink}</Notice>}
     {!cleanupActions.has(pending?.action) && pending?.action !== "preview" && pendingReceipt}
@@ -761,13 +656,7 @@ export function InventoryPolicy({token,target,automaticTarget,automaticRevision,
         <div className="policy-sheet">
           <header className="policy-target-bar" aria-label="目标连接">
             <div className="policy-target-line">
-              <h2>{unified ? targetName(target) : "补充策略"}</h2>
-              {!unified && <label className="policy-target-picker"><span className="sr-only">管理目标</span>
-                <select ref={targetSelectRef} value={target} disabled={action.busy || !canSelectTarget} aria-label="管理目标" aria-describedby="policy-target-hint"
-                  onChange={event => { if (!action.isBusy() && canSelectTarget) onBrowseTarget(event.target.value); }}>
-                  <option value="cpa">CPA</option><option value="sub2api">Sub2API</option>
-                </select>
-              </label>}
+              <h2>{targetName(target)}</h2>
             </div>
             <div className="policy-connection inventory-connection">
               <span className="policy-connection-status" data-configured={connectionVerified && !!connection?.configured}>{connectionState}</span>
@@ -780,26 +669,17 @@ export function InventoryPolicy({token,target,automaticTarget,automaticRevision,
               <button type="button" className="icon-button" title="读取本地状态" aria-label="读取本地状态" onClick={status.reload} disabled={status.loading}><RefreshCw size={15} aria-hidden="true"/></button>
             </div>
           </header>
-          {unified ? otherPending?.kind === "run" && <p id="policy-target-hint" className="policy-target-hint">
-            <button type="button" className="selection-text-button" disabled={action.busy || unified?.saving} onClick={() => onViewRun(otherPending.id,otherTarget)}>查看 {targetName(otherTarget)} 待核实回执</button>
-          </p> : <p id="policy-target-hint" className="policy-target-hint">{automaticTarget === null || !canSelectTarget ? "当前查看 " + targetName(target) + " 策略，自动巡检目标尚未读回。" : automaticTarget
-            ? "当前自动巡检目标为 " + targetName(automaticTarget) + "。切换查看不会更改自动巡检目标。"
-            : "尚未指定自动巡检目标，当前沿用各目标已启用的策略。切换查看不会更改自动巡检目标。"}
-            {automaticTarget !== null && automaticTarget !== target && <button type="button" className="selection-text-button" disabled={!canApplyTarget}
-              onClick={confirmTarget}>将 {targetName(target)} 设为自动巡检目标</button>}
-            {otherDraft && <span className="policy-draft-badge">已保留 {targetName(otherTarget)} 草稿</span>}
-            {otherPending?.kind === "run" && <button type="button" className="selection-text-button" disabled={action.busy}
-              onClick={() => onViewRun(otherPending.id,otherTarget)}>查看 {targetName(otherTarget)} 待核实回执</button>}
+          {otherPending?.kind === "run" && <p id="policy-target-hint" className="policy-target-hint">
+            <button type="button" className="selection-text-button" disabled={action.busy || unified.saving} onClick={() => onViewRun(otherPending.id,otherTarget)}>查看 {targetName(otherTarget)} 待核实回执</button>
           </p>}
           <Notice warning>{status.error && (status.error + (saved ? " 当前显示上次读取的策略和观察。" : ""))}</Notice>
-          {!unified && <Notice warning>{pauseMessage}</Notice>}
-          {!saved && !status.error && !unified?.readError && <p className="policy-loading" role="status">正在读取目标策略与本地观察…</p>}
+          {!saved && !status.error && !unified.readError && <p className="policy-loading" role="status">正在读取目标策略与本地观察…</p>}
           {!saved && <>
             {pendingReceipt}
             {preservedReceipts}
             <Notice warning={problem}>{message && <>{message}{recordLink}</>}</Notice>
           </>}
-          {saved && unified && <section className="policy-current-section" aria-label="当前执行状态">
+          {saved && <section className="policy-current-section" aria-label="当前执行状态">
             <div className="policy-snapshot-title"><h3>{unified.readError || unified.uncertain ? "上次读取的策略" : "已保存的策略"}</h3><span>版本 {saved.revision}</span></div>
             <div className="policy-current-heading">
               <dl className="policy-current-details">
@@ -813,96 +693,35 @@ export function InventoryPolicy({token,target,automaticTarget,automaticRevision,
               </dl>
             </div>
           </section>}
-          {saved && !unified && <section className="policy-saved-section" aria-label="已保存的补充策略">
-            <div className="policy-saved-heading">
-              <div className="policy-saved-title">
-                <h3>{targetName(target)} 的策略设置</h3>
-                <span className="policy-automation-state" data-tone={automationTone}>{automationState}</span>
-              </div>
-              <div className="policy-edit-actions">
-                {dirty && <span className="policy-draft-badge" role="status">有未保存的修改</span>}
-                {actionButton("preview", FileText)}
-                <button type="button" className="secondary-button" aria-expanded={editing} aria-controls="policy-editor-section" onClick={() => setEditing(v => !v)}>
-                  <SlidersHorizontal size={14} aria-hidden="true"/>{editing ? "收起编辑" : "编辑策略"}
-                </button>
-              </div>
-            </div>
-            {previewFeedback}
-            <div className="policy-saved-grid">
-              <section className="policy-saved-group">
-                <h4>补充触发条件</h4>
-                <dl className="policy-rule-list">
-                  <SavedRule title={target === "sub2api" ? "可用 OAuth 账号数" : "正常凭证数量"} value={saved.targetCount} unit="条" enabled={saved.countEnabled}/>
-                  <SavedRule title="合计剩余额度" value={saved.thresholdPercent} unit="%" enabled={saved.quotaEnabled}/>
-                  <SavedAdvanceRule policy={saved}/>
-                </dl>
-                {saved.quotaEnabled && noQuotaReadings
-                  ? <p className="policy-condition-note">当前账号接口未提供额度，单凭额度条件无法触发补充。</p>
-                  : saved.countEnabled && saved.quotaEnabled && <p className="policy-condition-note">满足其中一项即触发补充。</p>}
-                {saved.advanceEnabled && <p className="policy-condition-note">按目标数量 × 比例向下取整。同批账号已标记后不重复触发；数量与额度条件独立执行。</p>}
-                {!saved.countEnabled && !saved.quotaEnabled && !saved.advanceEnabled && <p className="policy-condition-note">当前未启用补充条件。</p>}
-              </section>
-              <section className="policy-saved-group">
-                <h4>巡检与上限</h4>
-                <dl className="policy-saved-details">
-                  <div><dt>巡检间隔</dt><dd>{saved.intervalMinutes} 分钟</dd></div>
-                  {fresh && (status.data.activeInspection || status.data.scheduleRecoveryOperationId || showCountdown) &&
-                    <InspectionProgress status={status.data} onViewRun={onViewRun}/>}
-                  <div><dt>两轮补充间隔</dt><dd>{saved.cooldownMinutes === 0 ? "无冷却" : saved.cooldownMinutes + " 分钟"}</dd></div>
-                  <div><dt>上传前复核</dt><dd>{reviewSettingText(saved.preUploadReview)}</dd></div>
-                  <div><dt>单轮补充上限</dt><dd>{saved.roundLimit} 条</dd></div>
-                  <div><dt>远端记录总量上限</dt><dd>{numberFmt.format(saved.totalLimit)} 条</dd></div>
-                </dl>
-              </section>
-              <section className="policy-saved-group">
-                <h4>统计与维护</h4>
-                <dl className="policy-saved-details">
-                  <div><dt>统计来源</dt><dd>{sourceScopes[saved.sourceScope || "all"]}</dd></div>
-                  <div><dt>库存授权刷新</dt><dd>{saved.refreshEnabled ? "允许" : "关闭"}</dd></div>
-                  <div><dt>自动清理</dt><dd>{saved.cleanupEnabled ? "已开启" : "关闭"}</dd></div>
-                  {target === "cpa" && <div><dt>CPA 清理条件</dt><dd>{cpaCleanupModeText(saved.cpaCleanupMode)}</dd></div>}
-                  <div><dt>策略版本</dt><dd>{saved.revision}</dd></div>
-                </dl>
-              </section>
-            </div>
-            {!editing && policyNotice}
-          </section>}
         </div>
-        {saved && unified && manualOperations}
+        {saved && manualOperations}
       </div>
       {saved && <>
-        <section id="policy-editor-section" className="policy-editor-section" data-target={target} data-fresh={fresh} hidden={!unified && !editing} aria-label={unified ? "统一监控策略" : "补充规则"}>
-          <div className={unified ? "sr-only" : "policy-section-heading"}><h2 ref={editorHeading} tabIndex={-1}>{unified ? "策略配置" : "编辑补充规则"}</h2>{!unified && <span>{targetName(target)} · 基于版本 {policy.revision}</span>}</div>
+        <section id="policy-editor-section" className="policy-editor-section" data-target={target} data-fresh={fresh} aria-label="统一监控策略">
+          <h2 className="sr-only">策略配置</h2>
           <form onSubmit={save} className="policy-editor-form">
-            <PolicyFields target={target} policy={policy} noQuotaReadings={noQuotaReadings} automation={unified?.controls}
-              disabled={!fresh || action.busy || !!pending || unifiedBlocked || unified?.loading} onChange={edit}/>
-            <Notice warning>{policyChanged && !checkingPolicy && "已保存策略发生变化。草稿已保留，请放弃草稿后读取最新版本。"}</Notice>
+            <PolicyFields target={target} policy={policy} noQuotaReadings={noQuotaReadings} automation={unified.controls}
+              disabled={!fresh || action.busy || !!pending || unifiedBlocked || unified.loading} onChange={edit}/>
+            <Notice warning>{policyChanged && "已保存策略发生变化。草稿已保留，请放弃草稿后读取最新版本。"}</Notice>
             <Notice warning>{connectionMismatch && "监控与目标连接的读取结果不一致。请重新读取状态，核实连接后再保存或执行。"}</Notice>
-            <Notice warning>{connectionChanged && !connectionMismatch && status.fresh && connection && !policyChanged && !checkingPolicy && <>
+            <Notice warning>{connectionChanged && !connectionMismatch && status.fresh && connection && !policyChanged && <>
               编辑期间服务连接已变更。草稿已保留，请核对当前目标和连接。确认只更新本页草稿。
               <button type="button" className="selection-text-button" disabled={!fresh || action.busy || !!pending || typeof connection?.revision !== "string"}
-                onClick={() => unified?.acknowledgeConnection ? unified.acknowledgeConnection(connection.revision)
-                  : setDraft(current => current && {...current,editorConnection:connection.revision})}>已核对当前连接</button>
+                onClick={() => unified.acknowledgeConnection(connection.revision)}>已核对当前连接</button>
             </>}</Notice>
             <Notice warning>{connectionVerified && needsConnection && "请先在服务配置中保存目标地址和管理密钥。"}</Notice>
             <Notice warning>{noConditions && "请至少启用一个补充条件。"}</Notice>
             <Notice warning>{invalidPolicy}</Notice>
             {executionBusy && <Notice>本轮按策略执行中。可先编辑草稿；取消本轮并核对原回执后可保存新策略。</Notice>}
-            {unified?.runtimeSaveBlocked && <Notice>自动巡检尚未完成或仍待核实。可以编辑草稿，完成核对后再保存并应用。</Notice>}
+            {unified.runtimeSaveBlocked && <Notice>自动巡检尚未完成或仍待核实。可以编辑草稿，完成核对后再保存并应用。</Notice>}
             {policyNotice}
-            {checkingPolicy && <div className="inventory-actions">{verifyButton}
-              {status.fresh && !matchesPolicy(saved,pending.body) && <button type="button" className="secondary-button" disabled={action.busy}
-                onClick={() => {
-                  setPending(null); setDraft(null); setProblem(false); setMessage("已采用服务端当前保存的策略版本，请核对设置。");
-                }}>采用当前保存版本 {saved?.revision}</button>}
-            </div>}
             <div className="policy-editor-footer">
-              <span className={configurationDirty || unified && unified.appliedTarget !== target ? "is-dirty" : ""}>
-                {editorState}{upgradeHint && (editorState ? " · " : "")}{upgradeHint && "首次保存将升级策略格式"}
+              <span className={configurationDirty || unified.appliedTarget !== target ? "is-dirty" : ""}>
+                {editorState}
               </span>
-              <div className="inventory-actions">{(configurationDirty || unified?.targetConflict) && !pending && <button type="button" className="secondary-button" disabled={action.busy || unified?.saving || unified?.loading || unified?.uncertain}
-                onClick={() => { if (unified?.discardCurrent) unified.discardCurrent(); else setDraft(null); setMessage(""); }}>放弃草稿</button>}
-                <button className="primary-button" disabled={!canSave}><Check size={15} aria-hidden="true"/>{unified ? unified.applying ? "正在保存并应用…" : "保存并应用" : "保存策略"}</button>
+              <div className="inventory-actions">{(configurationDirty || unified.targetConflict) && !pending && <button type="button" className="secondary-button" disabled={action.busy || unified.saving || unified.loading || unified.uncertain}
+                onClick={() => { unified.discardCurrent(); setMessage(""); }}>放弃草稿</button>}
+                <button className="primary-button" disabled={!canSave}><Check size={15} aria-hidden="true"/>{unified.applying ? "正在保存并应用…" : "保存并应用"}</button>
               </div>
             </div>
           </form>
@@ -911,7 +730,6 @@ export function InventoryPolicy({token,target,automaticTarget,automaticRevision,
         <div className="policy-workspace">
           <Observation policy={saved} fresh={fresh} observation={status.data?.observation} target={target} configured={Boolean(connection?.configured)}
             refreshButton={actionButton("observe", RefreshCw)}/>
-          {!unified && manualOperations}
           <details className="policy-cleanup-section" aria-label="远端清理" open={feedbackArea === "removal" || saved.cleanupEnabled}>
             <summary><span>远端清理</span><small>{saved.cleanupEnabled ? "自动清理已开启" : "自动清理已关闭"}</small><ChevronDown size={15} aria-hidden="true"/></summary>
             <div className="policy-operation-row">

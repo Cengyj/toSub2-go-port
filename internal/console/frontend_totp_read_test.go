@@ -8,7 +8,7 @@ func TestFrontendTotpReadPausesAndRejectsLateSecrets(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/totpSetup.js")
 	frontendPollingRun(t, vm, `
 function renderTotp(props) {hookCursor=0;const value=Insights.useTotpSetupSecret(props);for(const run of effectQueue.splice(0))run();return value;}
-var props={token:"synthetic",jobId:"synthetic/one",status:"totp_setup_otp",lastOperationAt:"first",terminal:false};
+var props={token:"synthetic",jobId:"synthetic/one",status:"totp_setup_otp",accountRecordVersion:"record-one",lastOperationAt:"2026-12-22T10:11:12.123456789Z",terminal:false};
 var seed=renderTotp(props);
 `)
 	frontendPollingRun(t, vm, `
@@ -23,7 +23,7 @@ document.hidden=false;fireEvent("document:visibilitychange");
 `)
 	frontendPollingRun(t, vm, `
 assert(requests.length===2,"returning to the row did not resume reading");
-ok(requests[1],{secret:"SYNTHETIC-CURRENT-SEED"});
+ok(requests[1],{secret:"SYNTHETIC-CURRENT-SEED",accountRecordVersion:props.accountRecordVersion,lastOperationAt:props.lastOperationAt});
 `)
 	frontendPollingRun(t, vm, `
 seed=renderTotp(props);assert(seed.secret==="SYNTHETIC-CURRENT-SEED"&&!seed.error,"valid seed was not adopted");
@@ -37,7 +37,7 @@ func TestFrontendTotpReadReportsRefusalAndAllowsExplicitRetry(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/totpSetup.js")
 	frontendPollingRun(t, vm, `
 function renderTotp(props) {hookCursor=0;const value=Insights.useTotpSetupSecret(props);for(const run of effectQueue.splice(0))run();return value;}
-var props={token:"synthetic",jobId:"one",status:"totp_setup_otp",lastOperationAt:"first",terminal:false};var seed=renderTotp(props);
+var props={token:"synthetic",jobId:"one",status:"totp_setup_otp",accountRecordVersion:"record-one",lastOperationAt:"2026-12-22T10:11:12.123456789Z",terminal:false};var seed=renderTotp(props);
 `)
 	frontendPollingRun(t, vm, `requests[0].resolve({ok:false,status:403,json:async()=>({error:"读取被拒绝"})});`)
 	frontendPollingRun(t, vm, `
@@ -46,7 +46,7 @@ assert(requests.length===1&&timers.size===0,"business refusal entered automatic 
 seed.retry();
 `)
 	frontendPollingRun(t, vm, `
-assert(requests.length===2,"explicit read retry did not dispatch");ok(requests[1],{});
+assert(requests.length===2,"explicit read retry did not dispatch");ok(requests[1],{accountRecordVersion:props.accountRecordVersion,lastOperationAt:props.lastOperationAt});
 `)
 	frontendPollingRun(t, vm, `
 seed=renderTotp(props);assert(seed.error.includes("密钥读取响应不完整")&&!seed.secret,"HTTP 200 missing a seed was accepted");
@@ -59,9 +59,9 @@ func TestFrontendTotpSeedIsHiddenOnFirstRenderOfNewIdentity(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/totpSetup.js")
 	frontendPollingRun(t, vm, `
 function renderTotp(props) {hookCursor=0;const value=Insights.useTotpSetupSecret(props);for(const run of effectQueue.splice(0))run();return value;}
-var props={token:"synthetic",jobId:"one",status:"totp_setup_otp",lastOperationAt:"first",terminal:false};var seed=renderTotp(props);
+var props={token:"synthetic",jobId:"one",status:"totp_setup_otp",accountRecordVersion:"record-one",lastOperationAt:"2026-12-22T10:11:12.123456789Z",terminal:false};var seed=renderTotp(props);
 `)
-	frontendPollingRun(t, vm, `ok(requests[0],{secret:"SYNTHETIC-PRIVATE-SEED"});`)
+	frontendPollingRun(t, vm, `ok(requests[0],{secret:"SYNTHETIC-PRIVATE-SEED",accountRecordVersion:props.accountRecordVersion,lastOperationAt:props.lastOperationAt});`)
 	frontendPollingRun(t, vm, `seed=renderTotp(props);assert(seed.secret,"fixture did not publish a seed");props={...props,jobId:"two"};seed=renderTotp(props);assert(!seed.secret,"new account first render displayed the previous account seed");unmount();`)
 }
 

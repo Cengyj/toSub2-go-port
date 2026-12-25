@@ -167,7 +167,7 @@ func testInventoryProtocolBrowser(t *testing.T) {
 	if response := frontendRequest(app, http.MethodPut, "/api/integration-settings/sub2api", map[string]any{"revision": 0, "config": configBody}, "synthetic"); response.Code != http.StatusOK {
 		t.Fatalf("Sub2API settings save returned HTTP %d", response.Code)
 	}
-	if response := frontendRequest(app, http.MethodPost, "/api/sub2api/monitor", map[string]any{"protectedRevision": 1, "config": configBody}, "synthetic"); response.Code != http.StatusOK {
+	if response := frontendRequest(app, http.MethodPost, "/api/sub2api/monitor", map[string]any{"protectedRevision": 1}, "synthetic"); response.Code != http.StatusOK {
 		t.Fatalf("Sub2API settings apply returned HTTP %d", response.Code)
 	}
 	type cpaAccount struct {
@@ -373,7 +373,7 @@ func testInventoryManagementKeyRetryBrowser(t *testing.T) {
 		input        map[string]any
 	}{
 		{http.MethodPut, "/api/integration-settings/sub2api", map[string]any{"revision": 0, "config": service}},
-		{http.MethodPost, "/api/sub2api/monitor", map[string]any{"protectedRevision": 1, "config": service}},
+		{http.MethodPost, "/api/sub2api/monitor", map[string]any{"protectedRevision": 1}},
 	} {
 		if response := frontendRequest(app, call.method, call.path, call.input, "test"); response.Code != http.StatusOK {
 			t.Fatal("fixture configuration", response.Code)
@@ -387,20 +387,6 @@ func testInventoryManagementKeyRetryBrowser(t *testing.T) {
 	remove := importManualSub2Credential(t, app, "key-remove")
 	testsupport.LegacyPendingStock(t, app.cfg.OutputRoot, retry.ID)
 	testsupport.LegacyPendingStock(t, app.cfg.OutputRoot, remove.ID)
-	// Reproduce a row left on disk by the old management-denial path.
-	// The browser's first upload must start from the recovered pending row.
-	const oldOp = "old-sub2api-denial"
-	if _, err := app.inventory.ClaimSelected(t.Context(), "sub2api", target.URL, 1, 1, oldOp, inventory.Selection{ID: remove.ID, Revision: remove.Revision}); err != nil {
-		t.Fatal(err)
-	}
-	for _, update := range []inventory.Update{
-		{State: "dispatching", Code: "upload_intent", Binding: "old-upload", Digest: strings.Repeat("1", 64)},
-		{State: "quarantined", Code: "management_denied"},
-	} {
-		if _, err := app.inventory.Transition(t.Context(), remove.ID, oldOp, update); err != nil {
-			t.Fatal(err)
-		}
-	}
 	// The previous process stopped after claiming this pending item, before
 	// writing any send intent. Its original queue choice is recoverable.
 	if _, err := app.inventory.ClaimSelected(t.Context(), "sub2api", target.URL, 1, 1, "interrupted-before-send", inventory.Selection{ID: retry.ID, Revision: retry.Revision}); err != nil {

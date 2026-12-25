@@ -23,21 +23,21 @@ assert(requests.length===0,"rendering selected refresh submitted work");
 
 func TestFrontendSelectedInsightsRefreshUsesOnlySelectedIDsAndSingleSubmission(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/accountInsights.js")
-	frontendPollingRun(t, vm, `options={...options,ids:["selected","unselected"],selectedIds:["selected"]};var hook=renderHook(options);`)
-	frontendPollingRun(t, vm, `ok(requests[0],config);ok(requests[1],{snapshots:{},revision:1});ok(requests[2],availableRefreshStatus(1));`)
+	frontendPollingRun(t, vm, `options={...options,ids:["selected","unselected"],selectedIds:["selected"],subjects:["selected","unselected"].map(observedAccount)};var hook=renderHook(options);`)
+	frontendPollingRun(t, vm, `ok(requests[0],config);ok(requests[1],{snapshots:{selected:usageObservation("selected"),unselected:usageObservation("unselected")},revision:1});ok(requests[2],selectedRefreshStatus("selected"));`)
 	frontendPollingRun(t, vm, `
 hook=renderHook(options);assert(typeof hook.submitAll==="undefined"&&!("allRefreshControl" in hook),"removed global UI left a callable hook entrypoint");
 var result,duplicate;hook.submit(["selected","selected"]).then(value=>result=value);hook.submit(["selected"]).then(value=>duplicate=value);
 var writes=requests.filter(r=>r.options?.method==="POST");
 assert(writes.length===1&&writes[0].url==="/api/account-insights/refresh","selected refresh bypassed single-flight admission");
-assert(JSON.stringify(JSON.parse(writes[0].options.body))===JSON.stringify({ids:["selected"]}),"selected refresh included unselected accounts or used global scope");
+assert(JSON.stringify(JSON.parse(writes[0].options.body))===JSON.stringify({ids:["selected"],...observationVersions(["selected"])}),"selected refresh included unselected accounts or used global scope");
 assert(renderHook(options).actionBusy&&renderHook(options).selectedRefreshControl.disabled,"submission did not disable duplicate actions");
 ok(writes[0],{queryId:"synthetic-selected",accepted:["selected"],merged:[],skipped:[]});
 `)
 	frontendPollingRun(t, vm, `
 hook=renderHook(options);assert(!hook.actionBusy&&hook.refreshPending&&duplicate===null&&result.accepted[0]==="selected","selected refresh lost receipt or treated admission as completion");
 var latestStatus=requests.filter(r=>r.url.startsWith("/api/account-insights/status")).at(-1);
-ok(latestStatus,{...availableRefreshStatus(1),refresh:{...availableRefreshStatus().refresh,total:3,eligible:1,active:2}});
+ok(latestStatus,{...selectedRefreshStatus("selected"),refresh:{...availableRefreshStatus().refresh,total:3,eligible:1,active:2}});
 `)
 	frontendPollingRun(t, vm, `
 hook=renderHook(options);assert(!hook.refreshPending&&hook.refreshSummary.busy&&!hook.selectedRefreshControl.disabled,"global summary activity blocked unrelated eligible selected accounts");
@@ -50,7 +50,7 @@ func TestFrontendSelectedInsightsRefreshRequiresConfirmedSettingsOnly(t *testing
 	frontendPollingRun(t, vm, `options={...options,selectedIds:["one"]};var hook=renderHook(options),message="";hook.submit(["one"]).catch(error=>message=error.message);`)
 	frontendPollingRun(t, vm, `
 assert(message.includes("请先确认")&&!requests.some(r=>r.options?.method==="POST"),"unloaded selected refresh reached server");
-ok(requests[0],{...config,enabled:false});ok(requests[1],{snapshots:{},revision:1});ok(requests[2],{...availableRefreshStatus(1),enabled:false});
+ok(requests[0],{...config,enabled:false});ok(requests[1],{snapshots:{one:usageObservation("one")},revision:1});ok(requests[2],{...selectedRefreshStatus("one"),enabled:false});
 `)
 	frontendPollingRun(t, vm, `hook=renderHook(options);message="";hook.submit(["one"]).catch(error=>message=error.message);`)
 	frontendPollingRun(t, vm, `assert(!message&&requests.filter(r=>r.options?.method==="POST").length===1,"manual refresh requires automatic settings");
@@ -61,7 +61,7 @@ ok(requests.find(r=>r.options?.method==="POST"),{queryId:"manual-off",accepted:[
 func TestFrontendSelectedInsightsRefreshNetworkFailureRetainsCacheWithoutReplay(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/accountInsights.js")
 	frontendPollingRun(t, vm, `options={...options,selectedIds:["one"]};var hook=renderHook(options);`)
-	frontendPollingRun(t, vm, `ok(requests[0],config);ok(requests[1],{snapshots:{one:{id:"one",usage:{windows:[{usedPercent:37}]}}},revision:1});ok(requests[2],availableRefreshStatus(1));`)
+	frontendPollingRun(t, vm, `ok(requests[0],config);ok(requests[1],{snapshots:{one:{...usageObservation("one"),usage:{windows:[{usedPercent:37}]}}},revision:1});ok(requests[2],selectedRefreshStatus("one"));`)
 	frontendPollingRun(t, vm, `
 hook=renderHook(options);var message="";hook.submit(["one"]).catch(error=>message=error.message);
 requests.find(r=>r.options?.method==="POST").reject(new Error("synthetic connection interrupted"));
@@ -70,7 +70,7 @@ requests.find(r=>r.options?.method==="POST").reject(new Error("synthetic connect
 hook=renderHook(options);assert(message&&!hook.actionBusy&&hook.refreshPending&&hook.selectedRefreshControl.disabled,"selected-query uncertainty was hidden or unlocked before verification");
 assert(hook.snapshots.one.usage.windows[0].usedPercent===37,"failed selected query erased valid usage");
 assert(requests.filter(r=>r.options?.method==="POST").length===1,"uncertain selected query was automatically replayed");
-ok(requests.filter(r=>r.url.startsWith("/api/account-insights/status")).at(-1),availableRefreshStatus(1));
+ok(requests.filter(r=>r.url.startsWith("/api/account-insights/status")).at(-1),selectedRefreshStatus("one"));
 `)
 	frontendPollingRun(t, vm, `
 hook=renderHook(options);assert(!hook.refreshPending&&!hook.selectedRefreshControl.disabled&&message,"fresh status did not permit explicit retry or erased unknown outcome");

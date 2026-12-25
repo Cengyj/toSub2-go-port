@@ -15,14 +15,15 @@ import (
 	"tosub2-go-port/internal/store"
 )
 
-func TestInsightSettingsStartupCompatibilityAndIncompleteSwitches(t *testing.T) {
+func TestInsightSettingsStartupRequiresCompletePolicy(t *testing.T) {
 	const base = `{"schemaVersion":1,"revision":4,"enabled":true,"intervalMinutes":9,`
 	for _, tc := range []struct {
 		name, end string
 		valid     bool
 	}{
-		{"old-null-list", `"automatic":false,"includeResetCredits":false,"excludedAccountIds":null}`, true},
-		{"old-absent-list", `"automatic":false,"includeResetCredits":false}`, true},
+		{"old-null-list", `"automatic":false,"includeResetCredits":false,"excludedAccountIds":null}`, false},
+		{"old-absent-list", `"automatic":false,"includeResetCredits":false}`, false},
+		{"current", `"automatic":false,"includeResetCredits":false,"excludedAccountIds":[]}`, true},
 		{"missing-credits", `"automatic":false,"excludedAccountIds":[]}`, false},
 		{"null-automatic", `"automatic":null,"includeResetCredits":false,"excludedAccountIds":[]}`, false},
 		{"duplicate-switch", `"enabled":true,"automatic":false,"includeResetCredits":false,"excludedAccountIds":[]}`, false},
@@ -49,7 +50,7 @@ func TestInsightSettingsStartupCompatibilityAndIncompleteSwitches(t *testing.T) 
 				t.Fatal("wrong activation, recovery warning or exclusion-list projection")
 			}
 			if tc.valid && (got.Revision != 4 || got.Automatic || got.IncludeResetCredits || got.IntervalMinutes != 9) {
-				t.Fatal("a legacy policy lost an explicit setting")
+				t.Fatal("the current policy lost an explicit setting")
 			}
 			got.Enabled = true
 			if fixed, err := s.Update(t.Context(), got); err != nil || !fixed.Enabled || fixed.PersistenceWarning != "" {

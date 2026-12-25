@@ -24,7 +24,7 @@ func TestMetadataRoundTrip(t *testing.T) {
 	if strings.Contains(string(b), "do-not-serialize") {
 		t.Fatal("secret in metadata")
 	}
-	got, ok := decodeLegacyJob(b, "")
+	got, ok := decodeJobRecord(b)
 	if !ok {
 		t.Fatal("decode failed")
 	}
@@ -53,7 +53,7 @@ func TestRestoreCheckpointIsNotCompletedAndNoPhantomJobs(t *testing.T) {
 func TestConsumeInputAliasesOnce(t *testing.T) {
 	m := NewManager(context.Background(), 1, nil, nil)
 	j, _ := m.Submit(Spec{Email: "a@example.com"})
-	m.Input(j.ID, map[string]any{"email_otp": "123456", "value": "123456"})
+	applyJobTestInput(m, j.ID, map[string]any{"email_otp": "123456", "value": "123456"})
 	if _, ok := m.ConsumeInput(j.ID, "email_otp", "value"); !ok {
 		t.Fatal("missing input")
 	}
@@ -202,7 +202,7 @@ func TestNewCredentialsAndRotatedProxySurviveLaterOTP(t *testing.T) {
 		t.Fatal(e)
 	}
 	m.UpdateStoredCredentials(j.ID, updated)
-	m.Input(j.ID, map[string]any{"email_otp": "123456", "value": "123456"})
+	applyJobTestInput(m, j.ID, map[string]any{"email_otp": "123456", "value": "123456"})
 	got, e := v.Load(j.Email)
 	if e != nil {
 		t.Fatal(e)

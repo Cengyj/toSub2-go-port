@@ -30,7 +30,7 @@ Console:
   tosub2 --host 127.0.0.1 --port 4399
 Single authorized account:
   tosub2 --email you@example.com --output-mode sub2api
-  tosub2 --complete-oauth-grant private/oauth-grant.json
+  tosub2 --complete-oauth-grant private/oauth-grant-job-0123456789abcdef0123.json
   tosub2 --refresh-sub2api private/sub2api-import-oauth.json
   tosub2 --email you@example.com --setup-totp
   tosub2 --email you@example.com --add-password
@@ -42,7 +42,7 @@ Outputs: --output-mode sub2api, --sub2api-out, --complete-oauth-grant,
 --totp-result, --password-add-result. Credential commits require confirmed results;
 protected recovery material is saved before account changes when required.
 Private defaults: tmp/chatgpt-totp-setup.json and
-tmp/chatgpt-password-add-result.json (OS-secure platforms only).
+tmp/chatgpt-password-add-result.json. These are private plaintext files.
 Operations: --setup-totp, --add-password,
 --refresh-sub2api. Metadata: --sub2api-name, --concurrency, --priority,
 --rate-multiplier, --workspace-id. Input: --email, --phone.
@@ -181,7 +181,8 @@ func runCLIWithRunnerFactory(ctx context.Context, cfg config.Config, logger *slo
 	readPending := false
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
-	waiting := ""
+	var waiting jobs.InputExpectation
+	stalePrompt := errors.New("输入提示已变化，已停止本次任务，未提交该行输入")
 	for {
 		current, _ := manager.Get(job.ID)
 		if current != nil && current.FinishedAt != nil {
@@ -215,7 +216,12 @@ func runCLIWithRunnerFactory(ctx context.Context, cfg config.Config, logger *slo
 				if event.Stage == "email_otp" && event.Data["mailStatus"] == "polling" {
 					continue
 				}
-				waiting = event.Stage
+				// A read belongs to the prompt that opened it, even when a
+				// later prompt has the same stage. Never retarget pending stdin.
+				if event.Expectation.PromptVersion == "" || readPending && waiting != event.Expectation {
+					return true, stalePrompt
+				}
+				waiting = event.Expectation
 				prompt := event.Prompt
 				if event.Stage == "email_otp" {
 					prompt += "（r 重发，q 退出）"
@@ -247,15 +253,17 @@ func runCLIWithRunnerFactory(ctx context.Context, cfg config.Config, logger *slo
 				manager.Cancel(id)
 				return true, errors.New("stdin ended or failed while task required input")
 			}
-			if waiting != "password" {
+			if waiting.Stage != "password" {
 				line.value = strings.TrimSpace(line.value)
 			}
 			if strings.EqualFold(line.value, "q") {
 				manager.Cancel(id)
 				return true, context.Canceled
 			}
-			manager.Input(id, map[string]any{waiting: line.value})
-			waiting = ""
+			if !manager.InputForStageExpected(id, waiting, map[string]any{waiting.Stage: line.value}) {
+				return true, stalePrompt
+			}
+			waiting = jobs.InputExpectation{}
 		}
 	}
 }
@@ -302,12 +310,8 @@ func cliAccountEmail(c config.CLIConfig, clientID string) (string, error) {
 }
 
 func cliInput(c config.CLIConfig, jobDir string) map[string]any {
-	grantPath := c.CompleteOAuthGrant
-	if grantPath == "" {
-		grantPath = filepath.Join(jobDir, "oauth-grant.json")
-	}
 	return map[string]any{
-		"phone": c.Phone, "grantPath": grantPath, "outputPath": filepath.Join(jobDir, "sub2api-import-oauth.json"),
+		"phone": c.Phone, "grantPath": c.CompleteOAuthGrant, "outputPath": filepath.Join(jobDir, "sub2api-import-oauth.json"),
 		"outputMode":  "sub2api",
 		"accountName": c.AccountName, "workspaceId": c.WorkspaceID,
 		"sub2apiConcurrency": c.Concurrency, "priority": c.Priority, "rateMultiplier": c.RateMultiplier,

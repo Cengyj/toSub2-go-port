@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"time"
 
 	"tosub2-go-port/internal/jobs"
 )
@@ -19,7 +18,7 @@ type AccountInventoryEntry struct {
 
 // ReadOnlyAccountInventory shares version projection between usage and model
 // services. It retains their historical record set and filesystem change
-// detection, but does no credential/decryption/network I/O or log cloning.
+// detection without reading grant contents, making requests or cloning logs.
 // The grant's bytes, identity and proxy are still checked under the actual
 // operation lease immediately before query and commit.
 func ReadOnlyAccountInventory(root string, manager *jobs.Manager) []AccountInventoryEntry {
@@ -32,23 +31,17 @@ func ReadOnlyAccountInventory(root string, manager *jobs.Manager) []AccountInven
 }
 
 func readOnlyAccountEntry(root string, j jobs.QueryAccount) AccountInventoryEntry {
-	// Preserve the stored format while avoiding formatted string temporaries
-	// for every row of a usage or quality snapshot.
-	var buf [192]byte
-	revision := j.CreatedAt.UTC().AppendFormat(buf[:0], time.RFC3339Nano)
-	revision = append(append(revision, '|'), j.AuthorizationMethod...)
-	revision = strconv.AppendInt(append(revision, '|'), int64(j.Attempts), 10)
-	revision = j.LastOperationAt.UTC().AppendFormat(append(revision, '|'), time.RFC3339Nano)
-	revision = j.UpdatedAt.UTC().AppendFormat(append(revision, '|'), time.RFC3339Nano)
-	revision = strconv.AppendBool(append(revision, '|'), j.ResultSaved)
-	revision = strconv.AppendBool(append(revision, '|'), j.ProxyConfigured)
+	// Bind observations to the directory owner and operation before adding
+	// file metadata. Equal timestamps alone cannot distinguish reused IDs.
+	var buf [96]byte
+	revision := append(buf[:0], j.AccountVersion()...)
 	info, err := os.Lstat(filepath.Join(root, j.ID, "sub2api-import-oauth.json"))
+	regular := err == nil && info.Mode().IsRegular()
 	if err == nil {
+		revision = strconv.AppendBool(append(revision, '|'), regular)
 		revision = strconv.AppendInt(append(revision, '|'), info.Size(), 10)
 		revision = strconv.AppendInt(append(revision, '|'), info.ModTime().UnixNano(), 10)
 	}
 	sum := sha256.Sum256(revision)
-	var dst [sha256.Size * 2]byte
-	hex.Encode(dst[:], sum[:])
-	return AccountInventoryEntry{QueryAccount: j, Revision: string(dst[:]), ExportRegular: err == nil && info.Mode().IsRegular()}
+	return AccountInventoryEntry{QueryAccount: j, Revision: hex.EncodeToString(sum[:]), ExportRegular: regular}
 }

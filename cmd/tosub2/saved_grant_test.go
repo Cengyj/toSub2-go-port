@@ -45,7 +45,30 @@ func TestProductionSavedGrantFinalizesWithoutBrowserProxyOrCredentialService(t *
 				cfg.AuthBase, cfg.ChatGPTBase = "http://127.0.0.1:1", "http://127.0.0.1:1"
 				cfg.TLSProfile = "unavailable-retired-profile"
 				const email = "offline-owner@example.test"
-				cpPath := filepath.Join(cfg.OutputRoot, "offline", "oauth-grant.json")
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				st, err := store.New(cfg.OutputRoot)
+				if err != nil {
+					t.Fatal(err)
+				}
+				manager := jobs.NewManager(ctx, 1, st, nil)
+				cpPath := filepath.Join(cfg.OutputRoot, "explicit-cli-result.json")
+				var job *jobs.Job
+				if operation == "complete-oauth-grant" {
+					cfg.CLI.CompleteOAuthGrant = cpPath
+					job, err = manager.Submit(jobs.Spec{ID: "offline", Email: email, Operation: operation, Input: cliInput(cfg.CLI, st.Path("offline"))})
+				} else {
+					job, err = manager.Submit(jobs.Spec{ID: "offline", Email: email, Operation: "relogin"})
+					if err != nil {
+						t.Fatal(err)
+					}
+					manager.Cancel(job.ID)
+					cpPath = jobs.OAuthGrantPath(st.Root, job)
+					job, err = manager.QueueOperation(job.ID, operation, nil)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
 				claims, _ := json.Marshal(map[string]any{"email": email, "sid": "synthetic-offline-account", "auth": map[string]any{"chatgpt_account_id": "synthetic-offline-account", "chatgpt_subscription_active_until": "2031-01-01T08:00:00+08:00"}})
 				idToken := "eyJhbGciOiJub25lIn0." + base64.RawURLEncoding.EncodeToString(claims) + ".fixture"
 				cp := protocol.SavedOAuthGrant{Version: 1, Email: email, AuthorizationMethod: "chatgpt", AuthBase: cfg.AuthBase, ChatGPTBase: cfg.ChatGPTBase, ClientID: cfg.CodexClientID, RedirectURI: cfg.CodexRedirectURI, Tokens: protocol.TokenSet{AccessToken: "synthetic-offline-access", RefreshToken: "synthetic-offline-refresh", IDToken: idToken}}
@@ -55,19 +78,8 @@ func TestProductionSavedGrantFinalizesWithoutBrowserProxyOrCredentialService(t *
 				if err := protocol.WritePrivateJSON(cpPath, cp); err != nil {
 					t.Fatal(err)
 				}
-				st, err := store.New(cfg.OutputRoot)
-				if err != nil {
-					t.Fatal(err)
-				}
-				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-				defer cancel()
-				manager := jobs.NewManager(ctx, 1, st, nil)
 				vault := &offlineUnavailableVault{}
 				manager.SetRunner(makeJobRunnerWithCredentials(cfg, manager, slog.New(slog.NewTextHandler(io.Discard, nil)), vault, true))
-				job, err := manager.Submit(jobs.Spec{ID: "offline", Email: email, Operation: operation})
-				if err != nil {
-					t.Fatal(err)
-				}
 				manager.RecordAuthorization(job.ID, true, "preserve existing automation evidence", map[string]bool{"password": true})
 				manager.Start()
 				defer manager.Shutdown(context.Background())

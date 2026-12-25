@@ -176,9 +176,7 @@ func TestHTTPObservationHidesChangedAuthorizationAndRecycledAccounts(t *testing.
 				f.account["credentials"].(map[string]any)["access_token"] = "synthetic-replacement-access"
 				f.write(t)
 			case "proxy":
-				if _, err := f.manager.Update(f.job.ID, map[string]any{"proxyUrl": "http://synthetic-proxy.example.test:8080"}); err != nil {
-					t.Fatal(err)
-				}
+				editTestAccountProxy(t, f.manager, f.job, "http://synthetic-proxy.example.test:8080")
 			case "recycle":
 				if n, err := f.manager.TrashAccounts(t.Context(), []string{f.job.ID}); err != nil || n != 1 {
 					t.Fatal("recycle failed", err)

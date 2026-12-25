@@ -86,7 +86,6 @@ func (m poolPipelineMaintenance) owns(state poolPipelineMaintenance) bool {
 
 // FinishedAt closes execution even if a separate inventory receipt has
 // yet to confirm the outcome. Only that proof may change the projection.
-// The earliest schedules derived their next due time from a side file.
 func (m poolPipelineMaintenance) preservesResult(state poolPipelineMaintenance) bool {
 	if m.Settled || m.waitEnded() {
 		return m == state
@@ -95,7 +94,7 @@ func (m poolPipelineMaintenance) preservesResult(state poolPipelineMaintenance) 
 		return true
 	}
 	return m.owns(state) && m.Code == state.Code && m.FinishedAt.Equal(state.FinishedAt) &&
-		(m.NextAt.IsZero() || m.NextAt.Equal(state.NextAt))
+		m.NextAt.Equal(state.NextAt)
 }
 
 // A newer settlement check may no longer trust a finished receipt (for

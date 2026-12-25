@@ -84,12 +84,10 @@ type batchSubmissionResult struct {
 	Outcome   string                   `json:"outcome"`
 	Selected  int                      `json:"selected"`
 	Queued    int                      `json:"queued"`
-	Started   int                      `json:"started"` // Retained for existing console clients.
 	Skipped   int                      `json:"skipped"`
 	Failed    int                      `json:"failed"`
 	Unknown   int                      `json:"unknown"`
 	Uncertain bool                     `json:"uncertain"`
-	Deleted   int                      `json:"deleted"` // Historical non-delete response alias.
 	Jobs      []map[string]any         `json:"jobs"`
 	Failures  []batchSubmissionFailure `json:"failures"`
 	Error     string                   `json:"error,omitempty"`
@@ -115,7 +113,7 @@ func batchSubmissionMessage(err error) string {
 }
 
 func writeBatchSubmissionResult(w http.ResponseWriter, selected, skipped int, queued []map[string]any, failures []batchSubmissionFailure) {
-	result := batchSubmissionResult{OK: len(failures) == 0 && len(queued) > 0, Outcome: "queued", Selected: selected, Queued: len(queued), Started: len(queued), Skipped: skipped, Failed: len(failures), Deleted: len(queued), Jobs: queued, Failures: failures}
+	result := batchSubmissionResult{OK: len(failures) == 0 && len(queued) > 0, Outcome: "queued", Selected: selected, Queued: len(queued), Skipped: skipped, Failed: len(failures), Jobs: queued, Failures: failures}
 	for _, failure := range failures {
 		if failure.Uncertain {
 			result.Unknown++

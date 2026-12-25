@@ -15,7 +15,6 @@ import (
 
 	"tosub2-go-port/internal/privatefile"
 	"tosub2-go-port/internal/replenish"
-	"tosub2-go-port/internal/sub2api"
 )
 
 func testInventorySavedQuotaBrowser(t *testing.T) {
@@ -61,7 +60,6 @@ func testInventorySavedQuotaBrowser(t *testing.T) {
 	}))
 	defer target.Close()
 	saveCPAFixture(t, s, target.URL)
-	s.initializePoolMonitor()
 	handler := s.Handler()
 	inventoryBrowserScenario(t, assets, 390, "light", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/fixture/counts" {
@@ -113,9 +111,7 @@ func testInventoryUploadRecoveryBrowser(t *testing.T, mode string) {
 		writeScopedReceipt(w, "created", int(creates.Add(1)))
 	}))
 	defer target.Close()
-	if err := s.configureMonitor(sub2api.Config{BaseURL: target.URL, APIKey: fixtureScopedKey}, false, true); err != nil {
-		t.Fatal(err)
-	}
+	configureInventorySub2(t, s, target.URL, fixtureScopedKey)
 	maintenance := mode == "maintenance-admission"
 	if maintenance {
 		if err := s.maintenance.Change(t.Context(), true, s.maintenance.Status().Revision); err != nil {

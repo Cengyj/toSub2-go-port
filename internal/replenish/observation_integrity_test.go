@@ -82,12 +82,12 @@ func TestObservationRejectsBrokenRowsAndUnmeasuredZero(t *testing.T) {
 	}
 }
 
-func TestObservationCompatibilityAndPartialResults(t *testing.T) {
+func TestObservationRequiresCurrentScopeAndPreservesPartialResults(t *testing.T) {
 	x := setup(t)
 	now := time.Now().UTC()
 	row := record("one", 0)
 	path := x.svc.path("cpa", "observation")
-	summary := Summary{At: now, Complete: true, Records: []remote.Record{row, {}, {}}, Normal: 1}
+	summary := Evaluate(x.p, observation([]remote.Record{row, {}, {}}), now.Add(time.Second))
 	for _, schema := range []int{0, 1, 2, 99} {
 		body := map[string]any{"Revision": x.c.Revision, "GroupID": 0, "Summary": summary}
 		if schema != 0 {
@@ -97,11 +97,27 @@ func TestObservationCompatibilityAndPartialResults(t *testing.T) {
 			t.Fatal(err)
 		}
 		state, err := x.svc.Status("cpa")
-		if err != nil || (state.Observation != nil) != (schema == 0 || schema == 1) {
+		if err != nil || (state.Observation != nil) != (schema == 1) {
 			t.Fatalf("incorrect scope for CPA schema %d, %v", schema, err)
 		}
 		if v := state.Observation; v != nil && (!v.QuotaComplete || v.Percent != 0 || v.Normal != 1 || *v.ObservedRecords != 1 || len(v.Records) != 3) {
-			t.Fatal("lost a complete old observation")
+			t.Fatal("lost current observation")
+		}
+	}
+	for _, change := range []func(*Summary){
+		func(v *Summary) { v.SourceScope = "" },
+		func(v *Summary) { v.QuotaBasis = "" },
+		func(v *Summary) { v.QuotaBasis = "average" },
+		func(v *Summary) { v.CountBasis = "" },
+		func(v *Summary) { v.CountBasis = "visible_oauth_records" },
+	} {
+		prior := summary
+		change(&prior)
+		if err := commit(t.Context(), path, storedObservation{Schema: 1, Revision: x.c.Revision, Summary: prior}); err != nil {
+			t.Fatal(err)
+		}
+		if state, err := x.svc.Status("cpa"); err != nil || state.Observation != nil {
+			t.Fatal("obsolete cache projected into live measurements", err)
 		}
 	}
 	summary.Complete, summary.CountComplete, summary.QuotaComplete = false, true, true
@@ -173,7 +189,7 @@ func TestStoredQuotaNeverOutlivesItsMeasurement(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := record("one", 100)
 			r.Short.UpdatedAt, r.Short.ValidUntil = tc.stamp, tc.expires
-			prior := storedObservation{Schema: 1, Revision: x.c.Revision, Summary: Summary{At: now, Complete: true, Records: []remote.Record{r}}}
+			prior := storedObservation{Schema: 1, Revision: x.c.Revision, Summary: Evaluate(p, observation([]remote.Record{r}), now.Add(time.Second))}
 			if err := commit(t.Context(), x.svc.path("cpa", "observation"), prior); err != nil {
 				t.Fatal(err)
 			}

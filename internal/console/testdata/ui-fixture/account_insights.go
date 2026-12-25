@@ -40,7 +40,7 @@ func newInsightFixture() *insightFixture {
 	settings.Revision = 1
 	f := &insightFixture{settings: settings, snapshots: map[string]accountinsight.Snapshot{}, results: map[string]accountinsight.Snapshot{}, pending: map[string]time.Time{}, layout: "default", settingsOutcome: "success", requests: []map[string]any{}}
 	for index, id := range []string{"fixture-1", "fixture-2", "fixture-3", "fixture-4", "fixture-5", "fixture-6"} {
-		s := accountinsight.Snapshot{ID: id, AuthorizationMethod: "chatgpt", CanQuery: index == 0 || index == 2, Automatic: true, Persisted: true, Revision: 1, LastAttempt: accountinsight.Attempt{Status: "never"}, InsightResult: protocol.InsightResult{Errors: []protocol.InsightError{}}}
+		s := accountinsight.Snapshot{ID: id, AccountVersion: fixtureAccountVersion(id), AuthorizationRevision: fixtureAuthorizationRevision(id), AuthorizationMethod: "chatgpt", CanQuery: index == 0 || index == 2, Automatic: true, Persisted: true, Revision: 1, LastAttempt: accountinsight.Attempt{Status: "never"}, InsightResult: protocol.InsightResult{Errors: []protocol.InsightError{}}}
 		if index != 1 {
 			s.LastAttempt.StartedAt, s.LastAttempt.FinishedAt = &now, &now
 		}
@@ -274,7 +274,7 @@ func (f *insightFixture) currentAt(id string, now time.Time) (accountinsight.Sna
 	}
 	s.CanQuery, s.UnavailableReason = f.results[id].CanQuery, f.results[id].UnavailableReason
 	s.RefreshState = "unavailable"
-	if s.CanQuery && f.settings.Enabled {
+	if s.CanQuery {
 		s.RefreshState = "eligible"
 	}
 	if _, pending := f.pending[id]; pending {
@@ -285,13 +285,11 @@ func (f *insightFixture) currentAt(id string, now time.Time) (accountinsight.Sna
 		}
 	} else if s.NextAllowedAt != nil && now.Before(*s.NextAllowedAt) {
 		s.CanQuery, s.UnavailableReason = false, "查询冷却中，请稍后重试"
-		if f.settings.Enabled && f.results[id].CanQuery {
+		if f.results[id].CanQuery {
 			s.RefreshState = "coolingDown"
 		}
-	} else if !f.settings.Enabled {
-		s.CanQuery, s.UnavailableReason = false, "账号查询功能未启用"
 	}
-	s.Automatic = true
+	s.Automatic = f.settings.Enabled && f.settings.Automatic && f.results[id].CanQuery
 	for _, excluded := range f.settings.ExcludedAccountIDs {
 		if excluded == id {
 			s.Automatic = false
@@ -352,7 +350,7 @@ func (f *insightFixture) availability(ids []string, now time.Time) accountinsigh
 			}
 			continue
 		}
-		if !f.settings.Enabled || !f.results[id].CanQuery {
+		if !f.results[id].CanQuery {
 			out.Unavailable++
 			continue
 		}
@@ -397,26 +395,24 @@ func (f *insightFixture) handle(w http.ResponseWriter, r *http.Request, write fu
 			write(w, 503, map[string]any{"error": f.settings.PersistenceWarning, "settings": f.settings, "uncertain": true})
 			return true
 		}
-		if !next.Enabled {
-			for id := range f.pending {
-				f.cancel(id)
-			}
-		}
 		write(w, 200, f.settings)
 	case path == "/refresh" && r.Method == http.MethodPost:
-		if !f.settings.Enabled {
-			write(w, 409, map[string]any{"error": "账号查询功能未启用"})
-			return true
-		}
 		var body struct {
-			IDs json.RawMessage `json:"ids"`
-			All bool            `json:"all"`
+			IDs                    []string          `json:"ids"`
+			All                    bool              `json:"all"`
+			AccountVersions        map[string]string `json:"accountVersions"`
+			AuthorizationRevisions map[string]string `json:"authorizationRevisions"`
 		}
-		var ids []string
-		if json.NewDecoder(r.Body).Decode(&body) != nil || body.All && body.IDs != nil || !body.All && (json.Unmarshal(body.IDs, &ids) != nil || len(ids) == 0 || len(ids) > 1000) {
-			write(w, 400, map[string]any{"error": "缺少合成账号"})
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&body) != nil || len(body.IDs) > 1000 ||
+			body.All && (body.IDs != nil || body.AccountVersions != nil || body.AuthorizationRevisions != nil) ||
+			!body.All && (!fixtureVersionsMatch(body.IDs, body.AccountVersions, func(id string) string { return f.snapshots[id].AccountVersion }) ||
+				!fixtureVersionsMatch(body.IDs, body.AuthorizationRevisions, func(id string) string { return f.snapshots[id].AuthorizationRevision })) {
+			write(w, 400, map[string]any{"error": "合成账号或授权版本与选择范围不一致"})
 			return true
 		}
+		ids := body.IDs
 		f.requests = append(f.requests, map[string]any{"method": r.Method, "path": path, "ids": ids, "all": body.All})
 		if body.All {
 			for id := range f.snapshots {
@@ -426,12 +422,7 @@ func (f *insightFixture) handle(w http.ResponseWriter, r *http.Request, write fu
 		}
 		f.sequence++
 		receipt := accountinsight.Receipt{QueryID: fmt.Sprintf("synthetic-query-%d", f.sequence), Accepted: []string{}, Merged: []string{}, Skipped: []accountinsight.Skip{}}
-		seen := map[string]bool{}
 		for _, id := range ids {
-			if seen[id] {
-				continue
-			}
-			seen[id] = true
 			s, ok := f.current(id)
 			if !ok {
 				receipt.Skipped = append(receipt.Skipped, accountinsight.Skip{ID: id, Reason: "合成账号不存在"})
@@ -462,6 +453,21 @@ func (f *insightFixture) handle(w http.ResponseWriter, r *http.Request, write fu
 		write(w, 202, receipt)
 	case strings.HasPrefix(path, "/queries/") && strings.HasSuffix(path, "/cancel") && r.Method == http.MethodPost:
 		id := strings.TrimSuffix(strings.TrimPrefix(path, "/queries/"), "/cancel")
+		var body struct {
+			QueryID               string  `json:"queryId"`
+			AuthorizationRevision *string `json:"authorizationRevision"`
+		}
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&body) != nil || body.QueryID == "" {
+			write(w, 400, map[string]any{"error": "缺少合成查询回执"})
+			return true
+		}
+		s := f.snapshots[id]
+		if body.QueryID != s.LastAttempt.QueryID || body.AuthorizationRevision != nil && *body.AuthorizationRevision != s.AuthorizationRevision {
+			write(w, 409, map[string]any{"error": "合成查询任务或授权已变化", "code": "authorization_changed", "outcome": "not_accepted"})
+			return true
+		}
 		f.requests = append(f.requests, map[string]any{"method": r.Method, "path": path})
 		write(w, 200, map[string]bool{"cancelled": f.cancel(id)})
 	case path == "/status" && r.Method == http.MethodGet:
@@ -495,10 +501,18 @@ func (f *insightFixture) handle(w http.ResponseWriter, r *http.Request, write fu
 		}
 		sort.Strings(ids)
 		refresh := f.availability(ids, now)
-		status := accountinsight.Status{Enabled: f.settings.Enabled, Automatic: f.settings.Automatic, Running: refresh.Queued+refresh.Active > 0, Queued: refresh.Queued, Active: refresh.Active, Counts: counts, Revision: f.settings.Revision, LastError: f.settings.PersistenceWarning, Refresh: refresh}
+		status := accountinsight.Status{Enabled: f.settings.Enabled, Automatic: f.settings.Automatic, Running: refresh.Queued+refresh.Active > 0, Queued: refresh.Queued, Active: refresh.Active, Counts: counts, Revision: f.settings.Revision, LastError: f.settings.PersistenceWarning, Refresh: refresh, RefreshAvailable: true}
 		if selected != nil {
 			selection := f.availability(selected, now)
 			status.Selection = &selection
+			status.SelectionAccounts = make(map[string]accountinsight.SelectionAccount, len(selected))
+			for _, id := range selected {
+				if snapshot, found := f.snapshots[id]; found {
+					status.SelectionAccounts[id] = accountinsight.SelectionAccount{
+						AccountVersion: snapshot.AccountVersion, AuthorizationRevision: snapshot.AuthorizationRevision,
+					}
+				}
+			}
 		}
 		write(w, 200, status)
 	case path == "" && r.Method == http.MethodGet:

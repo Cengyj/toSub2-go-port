@@ -67,3 +67,18 @@ func TestBatchExpiryInvalidFactorCannotBecomePassword(t *testing.T) {
 		}
 	}
 }
+
+func TestBatchExpiryRequiresZoneOnlyForLocalValues(t *testing.T) {
+	s, m := newMonitorTestServer(t)
+	const text = "first@example.test\nsecond@example.test----fixture--------16:30"
+	for _, zone := range []string{"", "Local"} {
+		w := frontendRequest(s, http.MethodPost, "/api/jobs/batch", map[string]any{"text": text, "timeZone": zone}, "test")
+		if w.Code != http.StatusBadRequest || len(m.List()) != 0 {
+			t.Fatal("missing browser zone allowed a partial or server-local import", w.Code)
+		}
+	}
+	entries, err := parseBatchEntriesAt(strings.Replace(text, "16:30", "2030-10-20T16:30:00+08:00", 1), "", nil, "", "", time.Now())
+	if err != nil || len(entries) != 2 || entries[1].Input["manualExpiresAt"] != "2030-10-20T08:30:00Z" {
+		t.Fatal("independent absolute values should work without a timezone", err)
+	}
+}

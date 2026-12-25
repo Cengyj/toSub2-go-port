@@ -56,7 +56,7 @@ func (cycle *poolPipelineCycle) valid() bool {
 		!cycle.FinishedAt.IsZero() && cycle.FinishedAt.Before(cycle.StartedAt) || len(cycle.Children) > poolPipelineMaxChildren {
 		return false
 	}
-	if !cycle.Configuration.Enabled || cycle.RepairBeforeCleanup && !cycle.Configuration.protectSub2Repairs() || !cycle.validPhase() {
+	if !cycle.Configuration.Enabled || !cycle.validRepairOrder() || !cycle.validPhase() {
 		return false
 	}
 	// Bound the private skip list by the same 100,000-row Sub2API
@@ -107,6 +107,27 @@ func (cycle *poolPipelineCycle) valid() bool {
 		}
 	}
 	return cycle.Maintenance.OperationID == "" || replenish.ValidID(cycle.Maintenance.OperationID)
+}
+
+func (cycle *poolPipelineCycle) validRepairOrder() bool {
+	if cycle.RepairBeforeCleanup == cycle.Configuration.protectSub2Repairs() {
+		return true
+	}
+	// An independently scheduled operation is adopted directly into
+	// maintenance_wait. It can recover its own receipt (including a lost
+	// receipt), but can never authorize a fresh maintenance or repair.
+	m := cycle.Maintenance
+	if cycle.RepairBeforeCleanup || !cycle.RepairsDone || cycle.RepairCapability != "" ||
+		len(cycle.Children) != 0 || len(cycle.Skipped401IDs) != 0 || m.OperationID == "" ||
+		!(m.Found || m.Code == "operation_unconfirmed" && m.NeedsReview) {
+		return false
+	}
+	switch cycle.Phase {
+	case "maintenance_wait", "finalizing", "settled", "resolved":
+		return true
+	default:
+		return false
+	}
 }
 
 // The phase is a durable authorization boundary. Neither the two Done

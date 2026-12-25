@@ -1,13 +1,13 @@
 package jobs
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
 
 	"tosub2-go-port/internal/credentials"
-	"tosub2-go-port/internal/protocol"
 )
 
 type journalChangingRecoveryVault struct {
@@ -29,7 +29,7 @@ func (v *journalChangingRecoveryVault) Load(email string) (credentials.Credentia
 			case "malformed":
 				v.faultErr = os.WriteFile(v.path, []byte("synthetic unreadable journal"), 0600)
 			case "replacement":
-				v.faultErr = protocol.WritePrivateJSON(v.path, map[string]any{"version": 1, "email": email, "activation_succeeded": true, "secret": "SYNTHETIC_DIFFERENT_SETUP"})
+				v.faultErr = writeResetJournalFixture(context.Background(), v.path, email, map[string]any{"version": 1, "email": email, "operation_id": "replacement-setup", "activation_succeeded": true, "secret": "SYNTHETIC_DIFFERENT_SETUP"})
 			}
 		}
 	}
@@ -41,12 +41,18 @@ func (v *journalChangingRecoveryVault) Save(email string, current credentials.Cr
 	return v.memoryVault.Save(email, current)
 }
 
-func writeSiblingRecoveryPassword(t *testing.T, root string, job *Job) string {
+func writeSiblingRecoveryPassword(t *testing.T, root string, vault *memoryVault, job *Job) string {
 	t.Helper()
 	path := filepath.Join(root, job.ID, "password-add-result.json")
-	if err := protocol.WritePrivateJSON(path, map[string]any{"version": 1, "email": job.Email, "password": "Synthetic-recovered-password-123"}); err != nil {
+	current, err := vault.Load(job.Email)
+	if err != nil {
 		t.Fatal(err)
 	}
+	current.PendingPassword = "Synthetic-recovered-password-123"
+	if err := vault.Save(job.Email, current); err != nil {
+		t.Fatal(err)
+	}
+	writePasswordResultFixture(t, path, job.Email, current.PendingPassword)
 	return path
 }
 
@@ -54,7 +60,7 @@ func TestTOTPStartupJournalChangeDuringVaultReadNeverRecoversSiblingPassword(t *
 	for _, fault := range []string{"directory", "missing", "malformed", "replacement"} {
 		t.Run(fault, func(t *testing.T) {
 			m, vault, job, _, path := pendingResetFixture(t)
-			passwordPath := writeSiblingRecoveryPassword(t, m.store.Root, job)
+			passwordPath := writeSiblingRecoveryPassword(t, m.store.Root, vault, job)
 			passwordBefore, err := os.ReadFile(passwordPath)
 			if err != nil {
 				t.Fatal(err)
@@ -82,7 +88,7 @@ func TestTOTPStartupMissingJournalHonorsOnlyExplicitPendingState(t *testing.T) {
 	for _, state := range []string{"recovery-pending", "credential-invalidated", "vault-pending", "ordinary-password", "completed-history"} {
 		t.Run(state, func(t *testing.T) {
 			m, vault, job, _ := resetManagerFixture(t)
-			passwordPath := writeSiblingRecoveryPassword(t, m.store.Root, job)
+			passwordPath := writeSiblingRecoveryPassword(t, m.store.Root, vault, job)
 			candidate, _ := m.Get(job.ID)
 			before, _ := vault.Load(job.Email)
 			switch state {

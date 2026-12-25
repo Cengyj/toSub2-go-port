@@ -2,6 +2,8 @@ package console
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -82,12 +84,8 @@ func TestSMSOrderRestartRetainsProviderDataWithoutLoginContinuation(t *testing.T
 	defer remote.Close()
 	job, _ := jm.Submit(jobs.Spec{ID: "sms-restored", Email: "me@example.com"})
 	jm.Emit(jobs.JobEvent{JobID: job.ID, Stage: "phone", Status: jobs.StatusWaitingInput})
-	body, _ := json.Marshal(map[string]any{"providerId": "smsbower", "config": map[string]any{"apiKey": "private-api-key", "baseUrl": remote.URL, "country": "1"}})
-	req := httptest.NewRequest("POST", "/api/jobs/"+job.ID+"/sms-number", strings.NewReader(string(body)))
-	req.Host = "127.0.0.1"
-	req.Header.Set("X-Console-Token", "test")
-	response := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(response, req)
+	body := map[string]any{"providerId": "smsbower", "config": map[string]any{"apiKey": "private-api-key", "baseUrl": remote.URL, "country": "1"}}
+	response := currentAccountRequest(srv, http.MethodPost, "/api/jobs/"+job.ID+"/sms-number", body, srv.token)
 	if response.Code != 200 {
 		t.Fatal(response.Code, response.Body.String())
 	}
@@ -232,5 +230,108 @@ func TestSMSShutdownUsesOneDeadlineForTwentyLeases(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("SMS workers did not observe shared deadline")
+	}
+}
+
+func TestCustomSMSPoolRejectsInvalidPositionBeforeCaching(t *testing.T) {
+	const entry = "+12025550123----https://pool.invalid/private-position"
+	entries := []string{entry}
+	hash := sha256.Sum256([]byte(entry))
+	id := "sms-pool-" + hex.EncodeToString(hash[:])
+	for _, tc := range []struct{ name, raw string }{
+		{"broken", `{"entries":`},
+		{"unversioned", `{"entries":["%s"],"next":1,"leases":{}}`},
+		{"saved-lease", `{"version":1,"entries":["%s"],"next":1,"leases":{}}`},
+		{"missing-position", `{"version":1,"entries":["%s"]}`},
+		{"null-position", `{"version":1,"entries":["%s"],"next":null}`},
+		{"duplicate", `{"version":1,"entries":["%s"],"next":1,"next":0}`},
+		{"alias", `{"version":1,"entries":["%s"],"next":1,"Next":0}`},
+		{"wrong-version", `{"version":2,"entries":["%s"],"next":1}`},
+		{"unknown-key", `{"version":1,"entries":["%s"],"next":1,"private":true}`},
+		{"trailing", `{"version":1,"entries":["%s"],"next":1}{}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := strings.ReplaceAll(tc.raw, "%s", entry)
+			vault := &lockedSMSVault{values: map[string]credentials.Credentials{id: {Password: raw}}}
+			srv := &Server{monitorVault: vault, smsPools: map[string]*providers.CustomPool{}}
+			pool, err := srv.customSMSPool(entries)
+			if err == nil || pool != nil || len(srv.smsPools) != 0 {
+				t.Fatal("invalid pool position became usable")
+			}
+			if strings.Contains(err.Error(), "private-position") || vault.values[id].Password != raw {
+				t.Fatal("invalid position disclosed or changed")
+			}
+			current, err := json.Marshal(providers.NewCustomPool(entries).PrivateState())
+			if err != nil {
+				t.Fatal(err)
+			}
+			vault.values[id] = credentials.Credentials{Password: string(current)}
+			if _, err := srv.customSMSPool(entries); err != nil {
+				t.Fatal("cannot reopen after replacing invalid position", err)
+			}
+		})
+	}
+	t.Run("unavailable", func(t *testing.T) {
+		srv := &Server{smsPools: map[string]*providers.CustomPool{}}
+		if p, err := srv.customSMSPool(entries); err == nil || p != nil || len(srv.smsPools) != 0 {
+			t.Fatal("failed read silently reset position")
+		}
+	})
+}
+func TestCustomSMSPoolCanonicalPosition(t *testing.T) {
+	const entry = "+12025550123----https://pool.invalid/only"
+	vault := &lockedSMSVault{values: map[string]credentials.Credentials{}}
+	srv := &Server{monitorVault: vault, smsPools: map[string]*providers.CustomPool{}}
+	p, err := srv.customSMSPool([]string{entry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := p.PrivateState()
+	state.Next = 1
+	if err := p.RestorePrivateState(state); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.saveCustomSMSPool(p); err != nil {
+		t.Fatal(err)
+	}
+	lines := []string{" +12025550123 ---- https://pool.invalid/first ", " +12025550123 ---- https://pool.invalid/only "}
+	again, err := srv.customSMSPool(lines)
+	if err != nil || again != p {
+		t.Fatal("equivalent entries produced separate positions", err)
+	}
+	reopened := &Server{monitorVault: vault, smsPools: map[string]*providers.CustomPool{}}
+	p, err = reopened.customSMSPool(lines)
+	if err != nil || p.PrivateState().Next != 1 {
+		t.Fatal("reopened pool did not retain canonical position", err)
+	}
+}
+
+func TestPrivateSMSOrderRequiresCurrentFieldsAndPosition(t *testing.T) {
+	entries := []string{"+12025550123----https://pool.invalid/a", "+12025550124----https://pool.invalid/b"}
+	position := providers.NewCustomPool(entries).PrivateState()
+	position.Next = 1
+	original := privateSMSState{Version: 1, JobID: "example", Email: "owner@example.test", Provider: "custom", Lease: providers.NumberLease{ID: "custom-example", Number: "+12025550123", Provider: "custom"}, Custom: &position}
+	body, err := json.Marshal(original)
+	if err != nil || !readSMSState(string(body), original.JobID, new(privateSMSState)) {
+		t.Fatal("current order cannot be read", err)
+	}
+	for _, tc := range []struct{ name, from, to string }{
+		{"version-alias", `"version"`, `"Version"`},
+		{"missing-deadline", `,"deadline":"0001-01-01T00:00:00Z"`, ``},
+		{"wrong-provider-id", `"custom-example"`, `"other-example"`},
+		{"identity-alias", `"jobId"`, `"jobID"`},
+		{"duplicate-identity", `"jobId"`, `"jobID":"different","jobId"`},
+		{"lease-alias", `"number"`, `"Number"`},
+		{"duplicate-lease", `"id"`, `"ID":"custom-other","id"`},
+		{"unallocated", `"next":1`, `"next":0`},
+		{"other-number", `"number":"+12025550123"`, `"number":"+12025550124"`},
+		{"old-pool", `"next":1`, `"next":1,"leases":{}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := strings.Replace(string(body), tc.from, tc.to, 1)
+			if raw == string(body) || readSMSState(raw, original.JobID, new(privateSMSState)) {
+				t.Fatal("incomplete or ambiguous order accepted")
+			}
+		})
 	}
 }

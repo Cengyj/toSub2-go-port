@@ -16,7 +16,7 @@ import (
 	"tosub2-go-port/internal/config"
 	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/jobs"
-	"tosub2-go-port/internal/protocol"
+	"tosub2-go-port/internal/privatestate"
 	"tosub2-go-port/internal/store"
 )
 
@@ -167,6 +167,7 @@ func TestStrictWorkflowUploadRechecksRecoveryAndAllowsCompletedOperations(t *tes
 				if err != nil {
 					t.Fatal(err)
 				}
+				registerCompletionFixture(t, disk.Root)
 				manager := jobs.NewManager(t.Context(), 1, disk, nil)
 				vault := &strictWorkflowVault{credentials.NewMemoryStore()}
 				manager.SetCredentialStore(vault)
@@ -217,7 +218,7 @@ func TestStrictWorkflowUploadRechecksRecoveryAndAllowsCompletedOperations(t *tes
 					}
 					if active.Operation == "reset-2fa" {
 						intent := map[string]any{"version": 1, "operation_scope": "current_session", "email": active.Email, "operation_id": "strict-completed-operation", "account_id": "fixture-account", "reset_totp_requested": true, "reset_totp_phase": "quarantine_intent", "old_totp_factor_id": "old-factor", "old_factor_invalidated": false, "mutation_schema": 1, "disable_dispatch": "not_sent", "enroll_dispatch": "not_sent", "activation_dispatch": "not_sent", "enroll_attempted": false, "activation_attempted": false}
-						if err := protocol.WritePrivateJSON(filepath.Join(disk.Root, active.ID, "totp-setup-result.json"), intent); err != nil {
+						if err := privatestate.WriteJSON(ctx, filepath.Join(disk.Root, active.ID, "totp-setup-result.json"), "totp-reset", active.Email, "strict-completed-operation", intent); err != nil {
 							return err
 						}
 						if err := manager.BeginTOTPReset(ctx, active.ID, "strict-completed-operation"); err != nil {
@@ -228,7 +229,7 @@ func TestStrictWorkflowUploadRechecksRecoveryAndAllowsCompletedOperations(t *tes
 					if err != nil {
 						return err
 					}
-					c.TOTPSecret, c.TOTPResetPending = "KRSXG5DSNFXGOIDB", false
+					c.TOTPSecret, c.TOTPFactorID, c.TOTPResetPending = "KRSXG5DSNFXGOIDB", "fixture-new", false
 					if err := vault.Save(active.Email, c); err != nil {
 						return err
 					}

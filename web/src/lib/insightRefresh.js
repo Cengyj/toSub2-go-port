@@ -16,32 +16,30 @@ export function summarizeInsightRefreshTargets(snapshots, targetIds, now = Date.
   const aggregate = { total: rows.length, eligible: 0, queued: 0, active: 0, coolingDown: 0, unavailable: 0, retryAfterSeconds: 0 };
   for (const row of rows) {
     const activity = describeInsightQueryActivity(row, false);
-    // Unknown projections remain unavailable. Only an absent field uses
-    // the older server contract; live eligibility still requires canQuery.
-    const projected = row != null && Object.prototype.hasOwnProperty.call(row, "refreshState");
-    const nextAllowed = Date.parse(row?.nextAllowedAt);
     if (activity.phase === "running") aggregate.active += 1;
     else if (activity.phase === "queued") aggregate.queued += 1;
-    else if (projected ? row.refreshState === "coolingDown" : nextAllowed > now) {
+    else if (row?.refreshState === "coolingDown") {
       aggregate.coolingDown += 1;
+      const nextAllowed = Date.parse(row.nextAllowedAt);
       if (nextAllowed > now) {
         const seconds = Math.ceil((nextAllowed - now) / 1000);
         aggregate.retryAfterSeconds = aggregate.retryAfterSeconds ? Math.min(aggregate.retryAfterSeconds, seconds) : seconds;
       }
-    } else if ((!projected || row.refreshState === "eligible") && row?.canQuery === true) aggregate.eligible += 1;
+    } else if (row?.refreshState === "eligible" && row.canQuery === true) aggregate.eligible += 1;
     else aggregate.unavailable += 1;
   }
   return { known, aggregate };
 }
 
-export function validateInsightRefreshStatus(data, selectionRequested) {
+export function validateInsightRefreshStatus(data, selectionCount) {
   const aggregate = value => value && typeof value === "object" && !Array.isArray(value)
     && countFields.every(key => Number.isSafeInteger(value[key]) && value[key] >= 0)
     && value.total === value.eligible + value.queued + value.active + value.coolingDown + value.unavailable
     && (value.nextAllowedAt === undefined || typeof value.nextAllowedAt === "string" && Number.isFinite(Date.parse(value.nextAllowedAt)));
   if (!data || typeof data.enabled !== "boolean" || typeof data.automatic !== "boolean"
-    || data.refreshAvailable !== undefined && typeof data.refreshAvailable !== "boolean"
-    || data.refreshAvailable !== false && !aggregate(data.refresh) || selectionRequested && !aggregate(data.selection)) {
+    || typeof data.refreshAvailable !== "boolean"
+    || data.refreshAvailable && !aggregate(data.refresh)
+    || selectionCount > 0 && (!aggregate(data.selection) || data.selection.total !== selectionCount)) {
     throw new Error("账号查询状态响应不完整，暂不能提交刷新；请重新核对状态。");
   }
   return data;

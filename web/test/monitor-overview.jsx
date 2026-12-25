@@ -12,7 +12,6 @@ const one=selector=>document.querySelector(selector);
 const label=name=>one('[aria-label="'+name+'"]');
 const interval=()=>one('[name="intervalMinutes"]');
 const records=()=>one("#pool-monitor-records-tab"),config=()=>one("#pool-monitor-config-tab");
-const counter=()=>label("历史账号巡检统计")?.querySelector("strong")?.textContent;
 const policy=()=>label("统一监控策略");
 const historyRows=()=>[...document.querySelectorAll("#pool-monitor-records-panel .rf-item")];
 const emptyHistory=()=>one("#pool-monitor-records-panel .rf-empty")?.textContent;
@@ -54,7 +53,8 @@ function layout(){
   if(history){
     const table=one("#pool-monitor-records-panel .rf-page");
     assert(table?.getClientRects().length,"missing history list");
-    for(const node of [label("账号查询概览"),one(".monitor-legacy-result")]){
+    assert(!label("历史账号巡检统计")&&!one(".monitor-legacy-result"),"unexpected historical scheduler summary");
+    {const node=label("账号查询概览");
       assert(node?.getClientRects().length&&bounds(node).bottom<=bounds(table).top,"history list obscured the summary");
       assert(Math.abs(bounds(node).left-bounds(table).left)<=2&&Math.abs(bounds(node).right-bounds(table).right)<=2,
         "history summary does not span the list width: "+node.className);
@@ -79,7 +79,7 @@ async function wait(predicate,message){for(let n=0;n<200;n++){if(predicate())ret
 async function exercise(){
   await wait(()=>policy()?.dataset.target==="sub2api"&&policy().dataset.fresh==="true"&&interval()&&!interval().disabled,"missing unified editor");
   assert(target().value==="sub2api","browser preference replaced applied target");
-  assert(one(".policy-editor-footer").textContent.includes("首次保存将升级策略格式"),"legacy settings lost the migration hint");
+  assert(one(".policy-editor-footer").textContent.includes("与已保存策略一致")&&!one(".monitor-page").textContent.includes("升级策略格式"),"fresh v3 settings requested migration");
   const recordsLeft=records().getBoundingClientRect().left;
   if(innerWidth>=1280){
     layout();
@@ -88,13 +88,13 @@ async function exercise(){
     toggle.click();
   }
   edit(interval(),"42");layout();
-  records().click();await wait(()=>counter()==="13"&&historyRows().length===15,"Sub2API actual summary or history missing");layout();
-  await chooseMonitorTarget("cpa");await wait(()=>counter()==="27"&&emptyHistory()?.includes("此目标尚无巡检记录"),"CPA got another target's summary or history");layout();
+  records().click();await wait(()=>label("账号查询概览")&&historyRows().length===15,"Sub2API actual summary or history missing");layout();
+  await chooseMonitorTarget("cpa");await wait(()=>label("账号查询概览")&&emptyHistory()?.includes("此目标尚无巡检记录"),"CPA got another target's summary or history");layout();
   config().click();await wait(()=>policy()?.dataset.target==="cpa"&&policy().dataset.fresh==="true"&&interval(),"CPA policy unavailable");
   const cpaInterval=interval().value;assert(cpaInterval!=="42","CPA inherited Sub2API draft");
   assert(!one('input[name="reloginFirst"]'),"legacy editor restored the removed order switch");
   assert(label("自动巡检运行状态").innerText.includes("当前目标未应用")&&one("#monitor-target-help").textContent.includes("已应用：Sub2API"),"browsing CPA looked like a runtime switch");
-  assert(one(".policy-editor-footer").textContent.includes("首次保存将升级策略格式"),"target browsing hid the migration hint");
+  assert(one(".policy-editor-footer").textContent.includes("保存后切换至 CPA")&&!one(".monitor-page").textContent.includes("升级策略格式"),"browsing altered the applied state");
   const shift=records().getBoundingClientRect().left-recordsLeft;
   if(innerWidth>=1280)assert(Math.abs(shift)<1,"service selection or draft marker moved the records tab by "+shift+"px");
   assert(one(".monitor-page").innerText.includes("Sub2API 的草稿已保留")&&!one('[name="pool-monitor-interval"]'),"hidden target draft warning or single interval contract missing");layout();

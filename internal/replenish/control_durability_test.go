@@ -13,8 +13,8 @@ func TestControlReceiptConfirmsOnlyTheOpenedJournal(t *testing.T) {
 	s := historyService(t, t.TempDir())
 	for slot, target := range historyTargets {
 		t.Run(target, func(t *testing.T) {
-			r := historyRun(21)
-			r.Target, r.Action, r.Scheduled, r.Code = target, "auto-maintain", true, "automatic_complete"
+			r := scheduledHistoryRun(21, 7)
+			r.Target = target
 			writeHistoryRun(t, s, r)
 			if err := commit(t.Context(), s.path(target, "scheduled-operation"), inspectionReference{r.OperationID, 7}); err != nil {
 				t.Fatal(err)
@@ -31,6 +31,7 @@ func TestControlReceiptConfirmsOnlyTheOpenedJournal(t *testing.T) {
 			// A replacement with the same operation, length and mtime
 			// cannot confirm the file opened before the flush.
 			r.FinishedAt = r.FinishedAt.Add(time.Minute)
+			r.NextInspectionAt = r.NextInspectionAt.Add(time.Minute)
 			writeHistoryRun(t, s, r)
 			if err := os.Chtimes(path, old.ModTime(), old.ModTime()); err != nil {
 				t.Fatal(err)

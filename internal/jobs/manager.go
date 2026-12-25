@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -153,12 +154,15 @@ type Job struct {
 }
 
 type JobEvent struct {
-	JobID  string         `json:"jobId"`
-	Stage  string         `json:"stage,omitempty"`
-	Status string         `json:"status"`
-	Prompt string         `json:"prompt,omitempty"`
-	Data   map[string]any `json:"data,omitempty"`
-	At     time.Time      `json:"at"`
+	// Only local subscribers responding to this exact prompt need its version.
+	// It is never part of the event log or the public event stream.
+	Expectation InputExpectation `json:"-"`
+	JobID       string           `json:"jobId"`
+	Stage       string           `json:"stage,omitempty"`
+	Status      string           `json:"status"`
+	Prompt      string           `json:"prompt,omitempty"`
+	Data        map[string]any   `json:"data,omitempty"`
+	At          time.Time        `json:"at"`
 }
 
 type Spec struct {
@@ -212,7 +216,8 @@ type Manager struct {
 	closing                bool
 	drained                chan struct{} // one waiter after admission closes, even on timeout
 	admissionPaused        bool
-	lastPersistError       error                         // latest result for legacy callers and explicit save retries
+	cancelAllSavePending   bool                          // a bulk stop was applied in memory but its metadata has not been confirmed
+	lastPersistError       error                         // latest result for explicit save retries
 	lastPersistFailure     atomic.Pointer[jobStageError] // bounded diagnostic, survives a later success
 	restorePending         bool
 	accountRequestClock    time.Time
@@ -392,14 +397,7 @@ func (m *Manager) findByEmailLocked(email string) *Job {
 	return found
 }
 
-// Update merges non-persistent input and optional metadata into a job. This is
-// used by the compatibility console when a duplicate email is submitted. The
-// input map is process-local and is deliberately excluded from job-meta.json.
-func (m *Manager) Update(id string, values map[string]any) (*Job, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.updateLocked(id, values)
-}
+// The input map is process-local and is excluded from job-meta.json.
 func (m *Manager) updateLocked(id string, values map[string]any) (result *Job, err error) {
 	if m.closing || m.rootCtx.Err() != nil {
 		return nil, errors.New("job manager is shutting down")
@@ -951,7 +949,7 @@ func (m *Manager) stoppableIDsLocked() []string {
 // Use exactly the IDs confirmed under mu, including the entire pending
 // queue. The same list decides the count and which orders may be released.
 func (m *Manager) cancelAllLocked(ids []string) ([]string, error) {
-	if len(ids) == 0 && m.lastPersistError == nil {
+	if len(ids) == 0 && !m.cancelAllSavePending {
 		return nil, nil
 	}
 	for _, id := range ids {
@@ -980,8 +978,8 @@ func (m *Manager) cancelAllLocked(ids []string) ([]string, error) {
 		events = append(events, m.applyEventLocked(JobEvent{JobID: job.ID, Status: job.Status, Stage: "cancel", Prompt: job.Prompt, At: now}))
 	}
 	m.pending = nil
-	m.persistLocked()
-	if m.lastPersistError != nil {
+	if err := m.persistLocked(); err != nil {
+		m.cancelAllSavePending = true
 		return ids, ErrCancellationPersistence
 	}
 	for _, event := range events {
@@ -1183,38 +1181,13 @@ func (m *Manager) retryWithValues(id string, values map[string]any, selected *Jo
 	return cloneJob(job), nil
 }
 
-// Input records a user supplied OTP or phone code without persisting the
-// value in ordinary job metadata. The runner receives it through the in-memory
-// Input map while the process is alive.
-func (m *Manager) Input(id string, values map[string]any) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.inputLocked(id, "", values)
-}
-
-// InputForStage atomically checks the prompt and accepts its response. Once
-// accepted, the console must stop offering that prompt while validation runs.
-func (m *Manager) InputForStage(id, stage string, values map[string]any) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if stage == "" {
-		return false
-	}
-	return m.inputLocked(id, stage, values)
-}
-
-// InputAutomaticSMS checks the retry pause under the same lock that admits
-// the code. Subscriber delivery may lag behind a deferred protocol event, so
-// a console-side snapshot alone must never authorize an automatic submission.
-func (m *Manager) InputAutomaticSMS(id, code string) bool {
-	return m.InputAutomaticSMSForPrompt(id, code, nil)
-}
-
+// Check the original prompt and retry pause under the same lock that
+// admits the response. Subscriber delivery can lag behind a deferred event.
 func (m *Manager) InputAutomaticSMSForPrompt(id, code string, selected *Job) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	job, ok := m.jobs[id]
-	if !ok || job.PhoneRetryRequired || selected != nil && !job.SameAccountPrompt(selected) {
+	if !ok || job.PhoneRetryRequired || selected == nil || selected.PromptVersion() == "" || !job.SameAccountPrompt(selected) {
 		return false
 	}
 	return m.inputLocked(id, "phone_otp", map[string]any{"phone_otp": code})
@@ -1226,36 +1199,26 @@ type inputPreparation struct {
 	operationAt time.Time
 }
 
-// InputForStageWithPreparation closes the current prompt before preparing
+// InputForStageWithPreparationExpected closes the current prompt before preparing
 // dependent state, but publishes no value until preparation has finished.
 // SMS polling/release uses this to prevent a fast runner from verifying a code
 // before its lease has been paused. A cancellation or new prompt invalidates
 // the reservation instead of seeding input into a later run.
-func (m *Manager) InputForStageWithPreparation(id, stage string, values map[string]any, prepare func()) bool {
-	return m.inputForStageWithPreparation(id, stage, nil, values, prepare)
-}
-
-func (m *Manager) inputForStageWithPreparation(id, stage string, expected *InputExpectation, values map[string]any, prepare func()) bool {
+func (m *Manager) InputForStageWithPreparationExpected(id string, expected InputExpectation, values map[string]any, prepare func()) bool {
+	if prepare == nil {
+		return m.InputForStageExpected(id, expected, values)
+	}
 	if hasWorkflowControlInput(values, true) {
 		return false
 	}
-	if prepare == nil {
-		if expected != nil {
-			return m.InputForStageExpected(id, *expected, values)
-		}
-		return m.InputForStage(id, stage, values)
-	}
+	stage := expected.Stage
 	m.mu.Lock()
 	job, ok := m.jobs[id]
-	if !ok || stage == "" || job.Status != stage || m.closing || m.rootCtx.Err() != nil || m.deleting[emailKey(job.Email)] || m.importing[emailKey(job.Email)] || m.active[id].canceled() || expected != nil && !m.matchesInputExpectationLocked(id, *expected) {
+	if !ok || m.closing || m.rootCtx.Err() != nil || m.deleting[emailKey(job.Email)] || m.importing[emailKey(job.Email)] || !m.matchesInputExpectationLocked(id, expected) {
 		m.mu.Unlock()
 		return false
 	}
-	if attempt := m.active[id]; attempt != nil && attempt.finalizing {
-		m.mu.Unlock()
-		return false
-	}
-	if m.admissionPaused && m.active[id] == nil && !containsPending(m.pending, id) {
+	if !m.ownsInputLocked(job) {
 		m.mu.Unlock()
 		return false
 	}
@@ -1280,7 +1243,7 @@ func (m *Manager) inputForStageWithPreparation(id, stage string, expected *Input
 	delete(m.inputPreparing, id)
 	current, ok := m.jobs[id]
 	if !ok || current != job || current.Attempts != ticket.attempts || !current.LastOperationAt.Equal(ticket.operationAt) ||
-		expected != nil && !expected.matchesRecord(current) || current.Status != "working" || current.Stage != "working" {
+		!expected.matchesRecord(current) || current.Status != "working" || current.Stage != "working" {
 		return false
 	}
 	if !m.inputLocked(id, "", values) {
@@ -1293,8 +1256,20 @@ func (m *Manager) inputForStageWithPreparation(id, stage string, expected *Input
 	return true
 }
 
+// Check both before and after preparation. Matching an old prompt alone
+// cannot revive an attempt that has already left the queue or finished.
+func (m *Manager) ownsInputLocked(job *Job) bool {
+	if job == nil || job.FinishedAt != nil {
+		return false
+	}
+	if attempt := m.active[job.ID]; attempt != nil {
+		return !attempt.canceled() && !attempt.finalizing
+	}
+	return slices.Contains(m.pending, job)
+}
+
 func (m *Manager) inputLocked(id, stage string, values map[string]any) (accepted bool) {
-	if hasWorkflowControlInput(values, false) {
+	if hasWorkflowControlInput(values, true) {
 		return false
 	}
 	if m.closing || m.rootCtx.Err() != nil {
@@ -1316,19 +1291,10 @@ func (m *Manager) inputLocked(id, stage string, values map[string]any) (accepted
 	if m.deleting[emailKey(job.Email)] || m.importing[emailKey(job.Email)] {
 		return false
 	}
-	_, active := m.active[id]
-	if m.active[id].canceled() {
+	if !m.ownsInputLocked(job) {
 		return false
 	}
-	if attempt := m.active[id]; attempt != nil && attempt.finalizing {
-		return false
-	}
-	// A compatibility input can start a new operation on an inactive account
-	// and retain its existing authorization-selection behavior. Once admitted,
-	// the same field cannot change the current operation's identity.
-	if (active || containsPending(m.pending, id)) && hasWorkflowControlInput(values, true) {
-		return false
-	}
+	active := m.active[id] != nil
 	if m.totpBlockedLocked(job.Email) || m.unresolvedTOTPJournalLocked(job.Email) {
 		activationInput := active && totpOperation(job.Operation) && stage == "totp_setup_otp"
 		if !activationInput || len(values) != 1 {
@@ -1337,10 +1303,6 @@ func (m *Manager) inputLocked(id, stage string, values map[string]any) (accepted
 		if _, ok := values[stage].(string); !ok {
 			return false
 		}
-	}
-	freshOperation := !active && !containsPending(m.pending, id)
-	if freshOperation && (m.admissionPaused || job.unsupportedOutput) {
-		return false
 	}
 	if !active {
 		releaseEdit, err := m.acquireCredentialEditLeaseLocked(job.Email, values)
@@ -1362,25 +1324,9 @@ func (m *Manager) inputLocked(id, stage string, values map[string]any) (accepted
 			}
 		}
 	}
-	var before *Job
-	if freshOperation {
-		before = cloneJob(job)
-	} else {
-		delete(m.inputPreparing, id)
-	}
+	delete(m.inputPreparing, id)
 	if job.Input == nil {
 		job.Input = map[string]any{}
-	}
-	// The compatibility input endpoint can explicitly restart an inactive
-	// task. Its previous one-time inputs belong to the ended operation, while
-	// additional inputs for an already queued/live operation remain valid.
-	if freshOperation {
-		clearAuthenticationInputCandidates(job)
-		beginOperationState(job)
-		// A compatibility input on an inactive account explicitly starts a
-		// new operation, including a local resume that reuses its grant ID.
-		// It must not borrow an ended automatic child's guard or receipt.
-		job.LastOperationType, job.LastOperationAt = job.Operation, time.Now().UTC()
 	}
 	for k, v := range values {
 		// Input is process-local and excluded from JSON persistence. Keep all
@@ -1405,7 +1351,7 @@ func (m *Manager) inputLocked(id, stage string, values map[string]any) (accepted
 	if v, ok := values["totpSecret"].(string); ok && v != "" {
 		job.HasTOTPKey = true
 	}
-	if _, active := m.active[id]; !active {
+	if !active {
 		job.RecoveryPaused, job.AutoRepairSyncPaused = false, false
 		job.Status = StatusQueued
 		job.OperationStatus = "queued"
@@ -1419,16 +1365,6 @@ func (m *Manager) inputLocked(id, stage string, values map[string]any) (accepted
 		}
 	}
 	job.UpdatedAt = time.Now().UTC()
-	if freshOperation {
-		if err := m.commitAdmissionLocked(job, before, JobEvent{JobID: id, Status: StatusQueued, Stage: "queued", Prompt: job.Prompt, At: job.UpdatedAt}); err != nil {
-			return false
-		}
-		m.saveSecretsLocked(job, values)
-		return true
-	}
-	if _, active := m.active[id]; !active && !containsPending(m.pending, id) {
-		m.pending = append(m.pending, job)
-	}
 	m.persistLocked()
 	// Interactive passwords are candidates. Only the protocol's verified
 	// password hook may promote one to the protected credential store. An
@@ -1798,6 +1734,7 @@ func (m *Manager) emitLocked(e JobEvent) {
 func (m *Manager) applyEventLocked(e JobEvent) JobEvent {
 	job := m.jobs[e.JobID]
 	e = sanitizeJobEvent(e, jobKnownSecrets(job))
+	e.Expectation = InputExpectation{}
 	if job != nil {
 		wasWaiting := operationStatusForEvent(job.Status) == "waiting"
 		preserveSubmittedPrompt := job.Stage == "working" && e.Status == StatusRunning
@@ -1860,6 +1797,9 @@ func (m *Manager) applyEventLocked(e JobEvent) JobEvent {
 				job.promptRevision++
 			}
 			job.Status = next
+			if (e.Status == StatusWaitingInput || e.Status == "awaiting_input") && e.Prompt != "" {
+				e.Expectation = job.InputExpectation()
+			}
 			// run already classified a terminal outcome. A completed account
 			// state must not overwrite a failed/canceled security action.
 			if job.FinishedAt == nil || job.OperationStatus == "" {
@@ -1911,8 +1851,7 @@ func isTransientStatus(status string) bool {
 	return false
 }
 
-// publicStatus keeps the legacy console state machine visible while allowing
-// protocol flows to emit generic running/awaiting_input event statuses.
+// publicStatus maps runner events to the stages displayed by the console.
 func publicStatus(stage, status string) string {
 	switch status {
 	case "awaiting_input", "waiting_input":

@@ -37,7 +37,7 @@ assert(requests.length===6&&requests[5].url.endsWith("/confirm")&&JSON.parse(req
 ok(requests[5],protectedSnapshot(changed,3,true));`)
 			frontendPollingRun(t, vm, `
 const done=renderProtected();
-assert(done.ready&&done.adopted.config.value===changed.value&&!storage.has("legacy-mail")&&requests.filter(r=>r.options.method==="PUT").length===1,"explicit adoption failed or repeated the write");unmount();`)
+assert(done.ready&&done.adopted.config.value===changed.value&&storage.has("legacy-mail")&&requests.filter(r=>r.options.method==="PUT").length===1,"explicit adoption failed or repeated the write");unmount();`)
 		})
 	}
 }
@@ -229,8 +229,9 @@ assert(requests.length===(scope==="sub2api"?3:2),"edit triggered a new write");u
 	}
 }
 
-func TestFrontendLegacyMailSettingsSuccessDoesNotCloseReeditedDraft(t *testing.T) {
+func TestFrontendMailSettingsSuccessDoesNotCloseReeditedDraft(t *testing.T) {
 	vm := frontendAppVM(t)
+	loadAppSettings(t, vm, "mail")
 	frontendPollingRun(t, vm, `
 find(render(),"ConfigurationPage").props.onSectionChange("mail");
 function dialog(){return find(render(),"MailSettingsDialog");}
@@ -238,10 +239,10 @@ const first=dialog().props, a={...first.mailRequestSettingsDraft,headersText:' {
 first.setMailRequestSettingsDraft(a);
 dialog().props.saveMailRequestSettings({preventDefault(){}});
 first.setMailRequestSettingsDraft({...a,headersText:"{}"});first.setMailRequestSettingsDraft(a);
-requests[0].resolve({ok:true,status:200,json:async()=>({configured:true})});`)
+ackAppSettings(requests[0]);`)
 	frontendPollingRun(t, vm, `
 const latest=dialog();
-assert(latest&&latest.props.mailRequestSettingsDraft.headersText===a.headersText&&find(render(),"ConfigurationPage").props.dirty&&requests.length===1,"legacy success closed an editor changed while saving");`)
+assert(latest&&latest.props.mailRequestSettingsDraft.headersText===a.headersText&&find(render(),"ConfigurationPage").props.dirty&&requests.length===1,"confirmed save closed an editor changed while saving");`)
 }
 
 func TestFrontendSub2SettingsBusyApplyDoesNotRewriteIdenticalSave(t *testing.T) {

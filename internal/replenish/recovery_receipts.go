@@ -15,28 +15,12 @@ import (
 // A crash can occur between the per-item confirmation, the parent checkpoint
 // and the target clock. Keep a later clock and confirm an existing replacement
 // instead of moving the cooldown to the time of each restart.
-func (s *Service) ensureDispatchTime(ctx context.Context, target string, at time.Time, receipt *inventory.Event) error {
+func (s *Service) ensureDispatchTime(ctx context.Context, target string, at time.Time) error {
 	path := s.path(target, "dispatch-time")
 	var last time.Time
 	err := read(path, &last)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return ErrStorage
-	}
-	if receipt != nil && receipt.UploadedAt.IsZero() && deliveryOutcome(receipt.State, receipt.Code) == "saved" {
-		// A legacy acceptance has no response time. An existing clock
-		// covering its intent survives even a later local verification.
-		if receipt.At.IsZero() {
-			return ErrStorage
-		}
-		switch {
-		case !last.Before(receipt.At):
-			at = last
-		case at.IsZero():
-			at = time.Now().UTC()
-		}
-		if at.Before(receipt.At) {
-			return ErrStorage
-		}
 	}
 	if at.IsZero() {
 		return ErrStorage
@@ -323,7 +307,7 @@ func (s *Service) recoveredDelivery(ctx context.Context, r *Run) (bool, error) {
 		if reply, err := owner.claimResponse(claim); err != nil || reply != nil && (reply.Outcome != "saved" || reply.RemoteID != e.RemoteID) {
 			return false, ErrStorage
 		}
-		return false, s.ensureDispatchTime(ctx, r.Target, e.UploadedAt, &e)
+		return false, s.ensureDispatchTime(ctx, r.Target, e.UploadedAt)
 	}
 	if check.ClaimRef != claim || check.Generation != e.Generation || r.Pending < 1 || row.RemoteID != "" {
 		return false, ErrStorage
@@ -331,13 +315,11 @@ func (s *Service) recoveredDelivery(ctx context.Context, r *Run) (bool, error) {
 	if err := s.checkReadbackOwner(ctx, r, claim, e); err != nil {
 		return false, err
 	}
-	check.CheckedAt = e.UploadedAt
-	if check.CheckedAt.IsZero() {
-		// Persist the time of this local verification once, alongside the
-		// original unknown transport outcome, before publishing its cooldown.
-		check.CheckedAt = time.Now().UTC()
+	if e.UploadedAt.IsZero() {
+		return false, ErrStorage
 	}
-	if code := s.checkpointConfirmation(ctx, r, e.RemoteID, &e); code == "local_commit_pending" {
+	check.CheckedAt = e.UploadedAt
+	if code := s.checkpointConfirmation(ctx, r, e.RemoteID); code == "local_commit_pending" {
 		return false, ErrStorage
 	}
 	r.recordRecoveryResult(check.Code)

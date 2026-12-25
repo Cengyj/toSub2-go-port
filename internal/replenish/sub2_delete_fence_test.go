@@ -17,7 +17,7 @@ import (
 	"tosub2-go-port/internal/sub2api"
 )
 
-func TestSub2LegacySelectionWithoutNoteEvidenceIsDisplayOnly(t *testing.T) {
+func TestSub2SelectionRequiresNoteAndIdentityEvidence(t *testing.T) {
 	x := setup(t)
 	x.c.Adapter = selectedDeleteFixture{x.f}
 	x.f.rows = []remote.Record{record("42", 2000)}
@@ -38,8 +38,8 @@ func TestSub2LegacySelectionWithoutNoteEvidenceIsDisplayOnly(t *testing.T) {
 	x.f.rows[0].UnrecognizedNote = false
 	for range 2 {
 		status, err := x.svc.Status("sub2api")
-		if err != nil || status.Observation == nil || !status.Observation.At.Equal(at) || len(status.Observation.Records) != 1 {
-			t.Fatal("legacy status was lost", err)
+		if err != nil || status.Observation != nil {
+			t.Fatal("obsolete selection reached live status", err)
 		}
 		run, err := x.svc.DeleteSub2Account(ctx, newID(), 0, x.c.Revision, "42", at)
 		if err != nil || run.Code != "delete_account_unavailable" || run.CleanupDispatched != 0 || x.f.deletes != 0 {
@@ -54,8 +54,8 @@ func TestSub2LegacySelectionWithoutNoteEvidenceIsDisplayOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	status, err := x.svc.Status("sub2api")
-	if err != nil || status.Observation == nil || !status.Observation.At.Equal(at) || len(status.Observation.Records) != 1 {
-		t.Fatal("legacy identity snapshot was lost", err)
+	if err != nil || status.Observation != nil {
+		t.Fatal("obsolete identity snapshot reached live status", err)
 	}
 	if run, err := x.svc.DeleteSub2Account(ctx, newID(), 0, x.c.Revision, "42", at); err != nil || run.Code != "delete_account_unavailable" || run.CleanupDispatched != 0 || x.f.deletes != 0 {
 		t.Fatal("missing identity evidence authorized deletion", run.Code, err)
@@ -300,11 +300,11 @@ func TestSub2DeletionPointerRequiresUnambiguousEvidence(t *testing.T) {
 			r.CleanupResults = nil
 			r.Code = "delete_confirmed"
 			r.Cleaned = 1
-		}, "settled"},
+		}, "invalid"},
 		{"legacy manual denied", func(r *Run) {
 			r.Action, r.RemoteID, r.Code = "delete-account", id, "management_forbidden"
 			r.CleanupResults = nil
-		}, "settled"},
+		}, "invalid"},
 		{"legacy manual conflicting response", func(r *Run) {
 			r.Action, r.RemoteID, r.Code = "delete-account", id, "management_forbidden"
 			r.HTTPStatus, r.CleanupResults = 500, nil

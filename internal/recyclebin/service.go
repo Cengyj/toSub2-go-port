@@ -71,7 +71,7 @@ func New(root string, repo Repository) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	settings, err := readPolicy(context.Background(), disk, true)
+	settings, err := readPolicy(context.Background(), disk)
 	if store.IsNotFound(err) {
 		settings = Settings{SchemaVersion: 1, Revision: 1}
 	} else if err != nil {
@@ -122,18 +122,15 @@ func readPolicyFile(ctx context.Context, path string) ([]byte, error) {
 	return raw, ctx.Err()
 }
 
-// A duplicate field or case alias must not turn a disabled policy into a
-// deletion order. Only legacy reads may default omitted days to zero. Schema
-// and revision never get defaults in an existing document.
-func readPolicy(ctx context.Context, disk *store.Store, allowOmittedDays bool) (Settings, error) {
+// Startup, explicit repair and write verification require the same policy.
+func readPolicy(ctx context.Context, disk *store.Store) (Settings, error) {
 	raw, err := readPolicyFile(ctx, disk.Path(settingsFile))
 	if err != nil {
 		return Settings{}, err
 	}
-	var policy Settings
-	if !allowOmittedDays {
-		policy.RetentionDays = -1
-	}
+	// Missing and null leave this sentinel unchanged. Only an explicit zero
+	// disables expiry in a stored policy.
+	policy := Settings{RetentionDays: -1}
 	if authmaterial.DecodeMetadata(raw, &policy) != nil || policy.SchemaVersion != 1 || policy.Revision == 0 ||
 		policy.RetentionDays < 0 || policy.RetentionDays > 3650 {
 		return Settings{}, errInvalidPolicy
@@ -225,7 +222,7 @@ func (s *Service) persistSettings(ctx context.Context, next Settings, repair boo
 	// After an unconfirmed write, a newer policy can become readable while
 	// storage is being repaired. Require the user to review that version.
 	if repair {
-		current, err := readPolicy(ctx, s.disk, true)
+		current, err := readPolicy(ctx, s.disk)
 		if err != nil && !store.IsNotFound(err) && !errors.Is(err, errInvalidPolicy) {
 			// Reject this attempt before writing. The earlier unconfirmed
 			// revision and its automatic cleanup pause remain in force.
@@ -243,7 +240,7 @@ func (s *Service) persistSettings(ctx context.Context, next Settings, repair boo
 	}
 	// Finish local verification even if the browser disconnected after the
 	// replacement. A newly written zero must be present, not missing or null.
-	stored, err := readPolicy(context.WithoutCancel(ctx), s.disk, false)
+	stored, err := readPolicy(context.WithoutCancel(ctx), s.disk)
 	if err != nil || stored != next {
 		if err == nil && stored.Revision > next.Revision {
 			return stored, ErrUncertain

@@ -79,9 +79,9 @@ func TestJobPresentationSeparatesCurrentActionAndSavedAuthorization(t *testing.T
 		{"failed password retains grant", map[string]any{"status": "completed", "operationStatus": "failed", "lastOperationType": "add_password", "operationError": "synthetic password failure", "canDownload": true}, "operation_failed", "danger", "已有授权文件仍可下载"},
 		{"canceled setup retains grant", map[string]any{"status": "completed", "operationStatus": "canceled", "lastOperationType": "setup_2fa", "operationError": "用户取消了本次操作", "canDownload": true}, "operation_canceled", "neutral", "已取消"},
 		{"interrupted password retains checkpoint", map[string]any{"status": "resume_available", "operationStatus": "interrupted", "lastOperationType": "add_password", "operationError": "服务重启", "canResume": true}, "operation_interrupted", "warning", "已取得授权可本地补保存"},
-		{"credential warning preserves success", map[string]any{"status": "completed", "operationStatus": "succeeded", "lastOperationType": "relogin", "operationError": "", "credentialWarning": "synthetic credential write warning", "lastError": "synthetic credential write warning", "canDownload": true}, "operation_succeeded", "success", "授权文件可下载"},
-		{"legacy ambiguous reminder", map[string]any{"status": "completed", "lastOperationType": "relogin", "lastError": "synthetic credential reminder", "canDownload": true}, "completed_warning", "warning", "授权文件已保存"},
-		{"legacy failed setup retains grant", map[string]any{"status": "completed", "lastOperationType": "setup_2fa", "totpSetupError": "synthetic activation failure", "canDownload": true}, "operation_failed", "danger", "已有授权文件仍可下载"},
+		{"credential warning preserves success", map[string]any{"status": "completed", "operationStatus": "succeeded", "lastOperationType": "relogin", "operationError": "", "credentialWarning": "synthetic credential write warning", "canDownload": true}, "operation_succeeded", "success", "授权文件可下载"},
+		{"merged error cannot override current status", map[string]any{"status": "completed", "lastOperationType": "relogin", "lastError": "synthetic credential reminder", "canDownload": true}, "completed", "success", "授权文件已保存"},
+		{"failed setup retains grant", map[string]any{"status": "completed", "operationStatus": "failed", "lastOperationType": "setup_2fa", "operationError": "synthetic activation failure", "canDownload": true}, "operation_failed", "danger", "已有授权文件仍可下载"},
 		{"no output cannot imply grant saved", map[string]any{"status": "completed", "lastOperationType": "initial_authorization", "canDownload": false}, "completed", "success", "尚无可下载"},
 		{"reauth is an action rather than account failure", map[string]any{"status": "reauth_required", "lastOperationType": "relogin"}, "reauth_required", "warning", "需要重新登录"},
 		{"generic waiting status", map[string]any{"status": "working", "operationStatus": "waiting", "lastOperationType": "relogin"}, "waiting_input", "warning", "请完成当前验证"},
@@ -94,6 +94,12 @@ func TestJobPresentationSeparatesCurrentActionAndSavedAuthorization(t *testing.T
 				t.Fatalf("unexpected presentation: %+v", got)
 			}
 		})
+	}
+	for _, status := range []string{"failed", "completed"} {
+		old := presentFixture(t, vm, map[string]any{"status": status, "lastOperationType": "relogin", "lastError": "synthetic stale warning", "error": "synthetic stale result"})
+		if len(old.Notices) != 0 || old.Status.Code != status {
+			t.Fatalf("an unscoped error was published as the operation result: %+v", old)
+		}
 	}
 	got := presentFixture(t, vm, cases[3].fixture)
 	if len(got.Notices) != 1 || got.Notices[0].Key != "credential" || got.Notices[0].Tone != "warning" {
@@ -337,13 +343,9 @@ func TestJobPresentationTOTPPartialCompletionKeepsSavedCredentialAndOneDiagnosti
 	}
 }
 
-func TestMonitorAndUploadPresentationDoNotPaintPartialResultsGreen(t *testing.T) {
+func TestUploadPresentationDoesNotPaintPartialResultsGreen(t *testing.T) {
 	vm := presentationVM(t)
 	if _, err := vm.RunString(`
-		const running = Presentation.describeMonitor({configured:true,enabled:true,running:true,lastError:"synthetic previous failure"});
-		if (running.status.code !== "running" || running.errorTitle !== "上次巡检提醒" || running.resultTitle !== "上次巡检结果") throw new Error("previous monitor diagnostics appear current");
-		const failed = Presentation.describeMonitor({configured:true,enabled:true,running:false,lastError:"synthetic failed check"});
-		if (failed.status.tone !== "warning") throw new Error("failed check appears green");
 		const partial = Presentation.describeUpload({result:{created:1,updated:2,failed:1,skipped:1}});
 		if (partial.tone !== "warning" || !partial.text.includes("新增 1 条") || !partial.text.includes("更新 2 条") || !partial.text.includes("失败 1 条")) throw new Error("partial upload appears successful");
 		const failedUpload = Presentation.describeUpload({}, {error:"synthetic upload timeout"});

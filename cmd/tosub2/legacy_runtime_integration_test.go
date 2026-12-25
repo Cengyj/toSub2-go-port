@@ -288,7 +288,10 @@ func TestLegacyRuntimeProductionLoginAndResume(t *testing.T) {
 			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 			manager := jobs.NewManager(ctx, 1, st, logger)
 			defer manager.Shutdown(context.Background())
-			vault := credentials.NewMemoryStore()
+			var vault credentials.Store = credentials.NewMemoryStore()
+			if scenario == "new-email-console-upload" || scenario == "new-password-console-monitor" {
+				vault = lifecycleVault(t, cfg)
+			}
 			runner := makeJobRunnerWithCredentials(cfg, manager, logger, vault, true)
 			if scenario == "new-email-console-upload" || scenario == "new-email-console-cancel" {
 				cancelAtEmail := scenario == "new-email-console-cancel"
@@ -400,16 +403,16 @@ func TestLegacyRuntimeProductionLoginAndResume(t *testing.T) {
 				}
 				assertNoTaskCheckpoint(t, filepath.Join(cfg.OutputRoot, "legacy-login", "login-checkpoint.json"))
 				if wantsResend {
-					if !manager.InputForStage(job.ID, "email_otp", map[string]any{"email_otp": "r"}) {
+					if !manager.InputForStageExpected(job.ID, current.InputExpectation(), map[string]any{"email_otp": "r"}) {
 						t.Fatal("manager rejected explicit email OTP resend")
 					}
-					waitJob(func(j *jobs.Job) bool {
+					current = waitJob(func(j *jobs.Job) bool {
 						mu.Lock()
 						defer mu.Unlock()
 						return j.Status == "email_otp" && counts["/api/accounts/email-otp/resend"] == 1
 					})
 				}
-				if !manager.InputForStage(job.ID, "email_otp", map[string]any{"email_otp": "123456"}) {
+				if !manager.InputForStageExpected(job.ID, current.InputExpectation(), map[string]any{"email_otp": "123456"}) {
 					t.Fatal("manager rejected corrected synthetic email OTP")
 				}
 			}
@@ -425,7 +428,7 @@ func TestLegacyRuntimeProductionLoginAndResume(t *testing.T) {
 					t.Fatal("rejected automatic code was replayed before manual input")
 				}
 				assertNoTaskCheckpoint(t, filepath.Join(cfg.OutputRoot, "legacy-login", "login-checkpoint.json"))
-				if !manager.InputForStage(job.ID, "mfa_otp", map[string]any{"mfa_otp": "654321"}) {
+				if !manager.InputForStageExpected(job.ID, current.InputExpectation(), map[string]any{"mfa_otp": "654321"}) {
 					t.Fatal("manager rejected the corrected synthetic MFA input")
 				}
 			}

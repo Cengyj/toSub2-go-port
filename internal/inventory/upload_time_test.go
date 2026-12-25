@@ -41,13 +41,13 @@ func TestUploadTimeRequiresLocalConfirmation(t *testing.T) {
 	existing = move(t, r, existing, Update{State: "existing", Code: "remote_exists", RemoteID: "53"})
 	checkAbsent("already present from another source", existing)
 
-	// Older item files only have the accepted event. Reading a page should
-	// recover the timestamp in memory without writing an upgrade or decrypting.
+	// The item projection must not borrow a missing timestamp from a
+	// historical event. Its individual receipt still records the upload.
 	old, err := r.load(ctx, i.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	old.Item.UploadedAt, old.Item.UploadTimeSource = time.Time{}, ""
+	old.Item.UploadedAt, old.Item.UploadTimeSource, old.Item.LastClaimAt = time.Time{}, "", time.Time{}
 	// A different operation's earlier event cannot supply this upload's time.
 	wrong := old.Item.History[len(old.Item.History)-2]
 	wrong.OperationID, wrong.At = "different-upload", confirmed.Add(-time.Hour)
@@ -61,11 +61,17 @@ func TestUploadTimeRequiresLocalConfirmation(t *testing.T) {
 		return ErrUnavailable
 	}
 	page, err := readonly.List(ctx, Query{Search: i.ID})
-	if err != nil || len(page.Items) != 1 || len(page.Items[0].History) != 0 || !page.Items[0].UploadedAt.Equal(confirmed) || page.Items[0].UploadTimeSource != "confirmation" {
-		t.Fatalf("history-only upload time missing from public page: %v", err)
+	if err != nil || len(page.Items) != 1 || len(page.Items[0].History) != 0 || !page.Items[0].LastClaimAt.IsZero() {
+		t.Fatalf("list backfilled a missing claim clock: %v", err)
 	}
+	checkAbsent("list", page.Items[0])
 	detail, err := readonly.Get(ctx, i.ID)
-	if err != nil || !detail.UploadedAt.Equal(confirmed) || detail.UploadTimeSource != page.Items[0].UploadTimeSource {
-		t.Fatalf("detail upload time differs from list: %v", err)
+	if err != nil || !detail.LastClaimAt.IsZero() {
+		t.Fatalf("detail backfilled a missing claim clock: %v", err)
+	}
+	checkAbsent("detail", detail)
+	receipt := detail.UploadAttempt(i.OperationID).Result
+	if !receipt.UploadedAt.Equal(confirmed) || receipt.UploadTimeSource != "confirmation" {
+		t.Fatal("the original upload lost its own confirmation clock")
 	}
 }

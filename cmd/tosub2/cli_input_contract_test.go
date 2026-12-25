@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"io"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -62,5 +64,66 @@ func TestCLIInputPreservesPasswordAndWaitsForManualPrompt(t *testing.T) {
 	}
 	if strings.Count(terminal.String(), "（r 重发，q 退出）") != 1 || strings.Contains(terminal.String(), "123456") || strings.Contains(terminal.String(), password) {
 		t.Fatal("CLI must show email controls only on the manual prompt and never echo credentials")
+	}
+}
+
+type delayedCLIInput struct {
+	ctx              context.Context
+	started, release chan struct{}
+}
+
+func (r *delayedCLIInput) Read(dst []byte) (int, error) {
+	if r.started == nil {
+		return 0, io.EOF
+	}
+	close(r.started)
+	r.started = nil
+	select {
+	case <-r.ctx.Done():
+		return 0, r.ctx.Err()
+	case <-r.release:
+		return copy(dst, "stale-fixture\n"), nil
+	}
+}
+
+func TestCLIDelayedLineCannotReachReopenedPrompt(t *testing.T) {
+	clearCLISensitiveEnvironment(t)
+	dir := t.TempDir()
+	cfg, err := config.Parse([]string{"--email=delayed@example.test", "--output-root=" + filepath.Join(dir, "jobs"), "--output-mode=sub2api", "--sub2api-out=" + filepath.Join(dir, "result.json")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	started := make(chan struct{})
+	reader := &delayedCLIInput{ctx: ctx, started: started, release: make(chan struct{})}
+	var out strings.Builder
+	_, err = runCLIWithRunnerFactory(ctx, cfg, nil, reader, &out, func(_ config.Config, m *jobs.Manager, _ *slog.Logger) jobs.Runner {
+		return func(ctx context.Context, j *jobs.Job, emit func(jobs.JobEvent)) error {
+			wait := jobs.JobEvent{JobID: j.ID, Stage: "password", Status: jobs.StatusWaitingInput, Prompt: "fixture"}
+			emit(wait)
+			select {
+			case <-started:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			emit(jobs.JobEvent{JobID: j.ID, Stage: "working", Status: jobs.StatusRunning})
+			emit(wait)
+			close(reader.release)
+			for {
+				if _, ok := m.ConsumeInput(j.ID, "password"); ok {
+					t.Error("a line read for a closed prompt reached the next one")
+					return errors.New("stale input")
+				}
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(5 * time.Millisecond):
+				}
+			}
+		}
+	})
+	if err == nil || !strings.Contains(err.Error(), "输入提示已变化") || strings.Contains(out.String(), "stale-fixture") {
+		t.Fatal("expected an explicit, private stale-input refusal")
 	}
 }

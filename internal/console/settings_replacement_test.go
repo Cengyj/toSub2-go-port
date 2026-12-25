@@ -106,7 +106,7 @@ func TestConsoleSettingsReplacementRequiresExplicitValues(t *testing.T) {
 	}
 }
 
-func TestConsoleLegacyQuerySettingsExposeExplicitEmptyExclusions(t *testing.T) {
+func TestConsoleRejectsNullQueryExclusionsWithoutChangingDisk(t *testing.T) {
 	s, _, root := trashConsole(t)
 	if err := s.insights.Close(t.Context()); err != nil {
 		t.Fatal(err)
@@ -121,11 +121,35 @@ func TestConsoleLegacyQuerySettingsExposeExplicitEmptyExclusions(t *testing.T) {
 	w := trashRequest(s, http.MethodGet, endpoint, "")
 	var current map[string]any
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &current) != nil ||
-		current["revision"] != float64(9) || current["enabled"] != true || accountInsightJSON(t, current["excludedAccountIds"]) != "[]" {
-		t.Fatal("legacy exclusions were not projected as an explicit empty set")
+		current["enabled"] != false || current["persistenceWarning"] == nil || current["persistenceWarning"] == "" ||
+		accountInsightJSON(t, current["excludedAccountIds"]) != "[]" {
+		t.Fatal("an incomplete saved policy did not disable queries with a visible warning")
 	}
 	if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, legacy) {
-		t.Fatal("reading a legacy policy rewrote it")
+		t.Fatal("loading incomplete query settings rewrote the file")
+	}
+}
+
+func TestConsoleQuerySettingsPreserveEmptyExclusionsOnFailedDisable(t *testing.T) {
+	s, _, root := trashConsole(t)
+	if err := s.insights.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "account-insights", "settings.json")
+	policy := []byte(`{"schemaVersion":1,"revision":9,"enabled":true,"automatic":false,"intervalMinutes":7,"includeResetCredits":false,"excludedAccountIds":[]}`)
+	if err := privatefile.Write(t.Context(), path, policy); err != nil {
+		t.Fatal(err)
+	}
+	s.initializeAccountInsights()
+	const endpoint = "/api/account-insights/settings"
+	w := trashRequest(s, http.MethodGet, endpoint, "")
+	var current map[string]any
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &current) != nil ||
+		current["revision"] != float64(9) || current["enabled"] != true || accountInsightJSON(t, current["excludedAccountIds"]) != "[]" {
+		t.Fatal("explicit empty query exclusions changed during readback")
+	}
+	if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, policy) {
+		t.Fatal("reading the saved policy rewrote it")
 	}
 	// Fail the replacement before rename. The running process still disables
 	// queries, and the browser must be able to adopt that complete response.
@@ -147,7 +171,7 @@ func TestConsoleLegacyQuerySettingsExposeExplicitEmptyExclusions(t *testing.T) {
 		accountInsightJSON(t, response.Settings["excludedAccountIds"]) != "[]" || response.Settings["persistenceWarning"] == nil {
 		t.Fatal("failed disable did not expose the visible policy and explicit empty exclusions")
 	}
-	if data, err := os.ReadFile(path + ".old"); err != nil || !bytes.Equal(data, legacy) {
+	if data, err := os.ReadFile(path + ".old"); err != nil || !bytes.Equal(data, policy) {
 		t.Fatal("the original policy was lost after a failed replacement")
 	}
 	if err := os.Remove(path); err != nil {

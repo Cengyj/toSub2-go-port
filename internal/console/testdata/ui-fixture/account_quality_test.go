@@ -10,6 +10,39 @@ import (
 	"time"
 )
 
+func TestFixtureObservationsMatchListedAccount(t *testing.T) {
+	const id = "fixture-1"
+	row := map[string]any{"id": id, "email": "one@example.invalid", "createdAt": "2026-12-18T09:00:00Z", "status": "completed"}
+	selection := fixtureAccountSelection(row)
+	if len(selection) != 24 || row["accountRecordVersion"] == nil || selection["accountRecordVersion"] != nil || row["accountVersion"] != selection["accountVersion"] {
+		t.Fatal("compact selection disagrees with the visible account")
+	}
+	insights, quality := newInsightFixture(), newQualityFixture()
+	snapshot := insights.snapshots[id]
+	if snapshot.AccountVersion == "" || snapshot.AuthorizationRevision == "" || snapshot.AccountVersion != selection["accountVersion"] {
+		t.Fatal("usage snapshot does not match the listed operation")
+	}
+	for _, observation := range []map[string]any{quality.snapshots[id], quality.idleManual(id)} {
+		if observation["accountVersion"] != snapshot.AccountVersion || observation["authorizationRevision"] != snapshot.AuthorizationRevision {
+			t.Fatal("probe snapshot does not match the listed account and grant")
+		}
+	}
+	w := httptest.NewRecorder()
+	insights.handle(w, httptest.NewRequest(http.MethodGet, "/api/account-insights/status?ids="+id, nil), func(w http.ResponseWriter, code int, value any) {
+		w.WriteHeader(code)
+		if err := json.NewEncoder(w).Encode(value); err != nil {
+			t.Fatal(err)
+		}
+	})
+	var status struct {
+		SelectionAccounts map[string]map[string]string `json:"selectionAccounts"`
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &status) != nil || len(status.SelectionAccounts) != 1 ||
+		status.SelectionAccounts[id]["accountVersion"] != snapshot.AccountVersion || status.SelectionAccounts[id]["authorizationRevision"] != snapshot.AuthorizationRevision {
+		t.Fatal("selection availability omitted the original account or grant")
+	}
+}
+
 func TestQualityFixtureUploadBlockedIsOptInAndPreservesWholeBatch(t *testing.T) {
 	q := newQualityFixture()
 	const body = `{"ids":["fixture-1","fixture-6"],"config":{"baseUrl":"https://synthetic.invalid"}}`
@@ -59,7 +92,7 @@ func TestQualityFixtureUploadBlockedIsOptInAndPreservesWholeBatch(t *testing.T) 
 	}
 }
 
-func TestQualityFixtureSeparatesCurrentCandyAndLegacySixTaskHistory(t *testing.T) {
+func TestQualityFixtureSeparatesCurrentAndExpiredCandyResults(t *testing.T) {
 	q := newQualityFixture()
 	if q.settings["minimumScore"] != 1 {
 		t.Fatal("fixture still asks users for a six-task threshold")
@@ -72,8 +105,52 @@ func TestQualityFixtureSeparatesCurrentCandyAndLegacySixTaskHistory(t *testing.T
 	}
 	history := q.snapshots["fixture-4"]
 	result := history["lastResult"].(map[string]any)
-	if result["ruleVersion"] != "reasoning-six-v1" || result["total"] != 6 || history["stale"] != true {
-		t.Fatal("historical fixture lost its original scale or stale identity")
+	if result["ruleVersion"] != "candy-v1" || result["total"] != 1 || history["stale"] != true || history["staleReason"] != "expired" {
+		t.Fatal("expired candy result lost its original scale or stale identity")
+	}
+}
+
+func TestQualityFixtureChecksSelectionsAndCancellationReceipts(t *testing.T) {
+	q := newQualityFixture()
+	q.settings["enabled"], q.hold, q.manualHold = false, true, true
+	call := func(method, path, body string) int {
+		t.Helper()
+		w := httptest.NewRecorder()
+		if !q.handle(w, httptest.NewRequest(method, "/api/account-quality"+path, strings.NewReader(body)), func(w http.ResponseWriter, code int, _ any) {
+			w.WriteHeader(code)
+		}) {
+			t.Fatal("probe fixture did not handle the request")
+		}
+		return w.Code
+	}
+	for _, path := range []string{"/models?id=fixture-1", "/manual?id=fixture-1", "/manual?id=fixture-1&accountVersion=other", "/manual?id=fixture-1&requestId=missing&authorizationRevision=grant-fixture-1"} {
+		if call(http.MethodGet, path, "") != http.StatusBadRequest {
+			t.Fatal("unconfirmed account or drawing receipt was read")
+		}
+	}
+	const refresh = `{"ids":["fixture-1"],"accountVersions":{"fixture-1":"account-fixture-1"},"authorizationRevisions":{"fixture-1":"grant-fixture-1"}}`
+	const manual = `{"id":"fixture-3","accountVersion":"account-fixture-3","authorizationRevision":"grant-fixture-3","requestId":"drawing","task":"pelican-svg"}`
+	for _, req := range []struct{ path, body string }{
+		{"/refresh", `{"ids":["fixture-1"]}`},
+		{"/refresh", strings.Replace(refresh, "grant-fixture-1", "wrong", 1)},
+		{"/refresh", strings.Replace(refresh, "account-fixture-1", "wrong", 1)},
+		{"/refresh", `{"all":true,"ids":[]}`},
+		{"/manual", strings.Replace(manual, "grant-fixture-3", "wrong", 1)},
+		{"/manual", strings.Replace(manual, "account-fixture-3", "wrong", 1)},
+	} {
+		if call(http.MethodPost, req.path, req.body) != http.StatusBadRequest || len(q.requests)+len(q.manualRuns)+len(q.runs) != 0 {
+			t.Fatal("invalid selection admitted probe work")
+		}
+	}
+	if call(http.MethodPost, "/refresh", refresh) != http.StatusAccepted || call(http.MethodPost, "/manual", manual) != http.StatusAccepted {
+		t.Fatal("disabled automatic checks blocked an explicitly confirmed manual request")
+	}
+	const cancel = `{"ids":["fixture-1"],"checkIds":{"fixture-1":"synthetic-check-1"},"authorizationRevisions":{"fixture-1":"grant-fixture-1"}}`
+	if call(http.MethodPost, "/cancel", strings.Replace(cancel, "synthetic-check-1", "another", 1)) != http.StatusBadRequest || len(q.runs) != 1 {
+		t.Fatal("another receipt stopped the active check")
+	}
+	if call(http.MethodPost, "/cancel", cancel) != http.StatusOK || len(q.runs) != 0 || len(q.manualRuns) != 1 {
+		t.Fatal("cancellation did not stop exactly the selected check")
 	}
 }
 
@@ -164,12 +241,13 @@ func TestManualFixtureCompletionIsSeparateFromCandyAndDeduplicatesRequests(t *te
 		}
 		return recorder.Code, result
 	}
-	if code, result := call(http.MethodGet, "/api/account-quality/manual?id=fixture-1", ""); code != 200 || result["state"] != "idle" {
+	if code, result := call(http.MethodGet, "/api/account-quality/manual?id=fixture-1&accountVersion=account-fixture-1", ""); code != 200 || result["state"] != "idle" {
 		t.Fatal("unstarted manual fixture did not read as idle")
 	}
 	q.manualHold = true
-	const request = `{"id":"fixture-1","requestId":"synthetic-manual-request","task":"pelican-svg"}`
-	if code, result := call(http.MethodPost, "/api/account-quality/manual", request); code != 202 || result["state"] != "running" || result["html"] != nil || result["svg"] != nil {
+	const request = `{"id":"fixture-1","accountVersion":"account-fixture-1","authorizationRevision":"grant-fixture-1","requestId":"synthetic-manual-request","task":"pelican-svg"}`
+	if code, result := call(http.MethodPost, "/api/account-quality/manual", request); code != 202 || result["state"] != "running" || result["html"] != nil || result["svg"] != nil ||
+		result["accountVersion"] != q.snapshots["fixture-1"]["accountVersion"] || result["authorizationRevision"] != q.snapshots["fixture-1"]["authorizationRevision"] {
 		t.Fatal("manual receipt prematurely claimed a completed drawing")
 	}
 	started := q.manualRuns["fixture-1"]
@@ -177,11 +255,11 @@ func TestManualFixtureCompletionIsSeparateFromCandyAndDeduplicatesRequests(t *te
 		t.Fatal("duplicate manual request scheduled another drawing")
 	}
 	q.manualRuns["fixture-1"] = time.Now().Add(-2 * time.Second)
-	if _, result := call(http.MethodGet, "/api/account-quality/manual?id=fixture-1", ""); result["state"] != "running" {
+	if _, result := call(http.MethodGet, "/api/account-quality/manual?id=fixture-1&requestId=synthetic-manual-request&authorizationRevision=grant-fixture-1", ""); result["state"] != "running" {
 		t.Fatal("hold scene did not retain the running task")
 	}
 	q.manualHold = false
-	if code, result := call(http.MethodGet, "/api/account-quality/manual?id=fixture-1", ""); code != 200 || result["state"] != "success" || result["html"] != syntheticPelicanHTML || result["svg"] != nil || result["finishedAt"] == nil || result["nextAllowedAt"] == nil {
+	if code, result := call(http.MethodGet, "/api/account-quality/manual?id=fixture-1&requestId=synthetic-manual-request&authorizationRevision=grant-fixture-1", ""); code != 200 || result["state"] != "success" || result["html"] != syntheticPelicanHTML || result["svg"] != nil || result["finishedAt"] == nil || result["nextAllowedAt"] == nil {
 		t.Fatal("completed manual fixture lost its HTML animation or lifecycle times")
 	}
 	if code, result := call(http.MethodPost, "/api/account-quality/manual", request); code != 200 || result["state"] != "success" || len(q.manualRuns) != 0 {
@@ -201,18 +279,31 @@ func TestManualFixtureCancellationCannotCancelAnotherRequest(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(data)
 	}
 	start := httptest.NewRecorder()
-	q.handle(start, httptest.NewRequest(http.MethodPost, "/api/account-quality/manual", strings.NewReader(`{"id":"fixture-3","requestId":"synthetic-manual","task":"pelican-svg"}`)), write)
+	q.handle(start, httptest.NewRequest(http.MethodPost, "/api/account-quality/manual", strings.NewReader(`{"id":"fixture-3","accountVersion":"account-fixture-3","authorizationRevision":"grant-fixture-3","requestId":"synthetic-manual","task":"pelican-svg"}`)), write)
 	if start.Code != 202 {
 		t.Fatal("eligible synthetic account could not start a manual illustration")
 	}
-	for _, requestID := range []string{"stale-request", "synthetic-manual"} {
+	q.snapshots["fixture-3"]["authorizationRevision"] = "replacement-grant"
+	for _, tc := range []struct {
+		body string
+		want int
+	}{
+		{`{"id":"fixture-3","requestId":"synthetic-manual"}`, 400},
+		{`{"id":"fixture-3","requestId":"synthetic-manual","authorizationRevision":"grant-fixture-3","task":""}`, 400},
+		{`{"id":"fixture-3","requestId":"stale-request","authorizationRevision":"grant-fixture-3"}`, 409},
+		{`{"id":"fixture-3","requestId":"synthetic-manual","authorizationRevision":"replacement-grant"}`, 409},
+		{`{"id":"fixture-3","requestId":"synthetic-manual","authorizationRevision":"grant-fixture-3"}`, 200},
+	} {
 		response := httptest.NewRecorder()
-		q.handle(response, httptest.NewRequest(http.MethodPost, "/api/account-quality/manual/cancel", strings.NewReader(`{"id":"fixture-3","requestId":"`+requestID+`"}`)), write)
-		if requestID == "stale-request" {
-			if response.Code != 409 || q.manual["fixture-3"]["state"] != "running" {
+		q.handle(response, httptest.NewRequest(http.MethodPost, "/api/account-quality/manual/cancel", strings.NewReader(tc.body)), write)
+		if response.Code != tc.want {
+			t.Fatalf("manual cancellation returned %d, want %d", response.Code, tc.want)
+		}
+		if tc.want != 200 {
+			if q.manual["fixture-3"]["state"] != "running" || len(q.manualRuns) != 1 {
 				t.Fatal("stale cancellation changed another manual request")
 			}
-		} else if response.Code != 200 || q.manual["fixture-3"]["state"] != "cancelled" || len(q.manualRuns) != 0 {
+		} else if q.manual["fixture-3"]["state"] != "cancelled" || len(q.manualRuns) != 0 {
 			t.Fatal("matching cancellation did not finish the manual task")
 		}
 	}
@@ -234,9 +325,9 @@ func TestQualityFixtureModelCatalogHasEmptyAndFailureStatesWithoutGeneratingCont
 		return w.Code, value
 	}
 	for _, id := range []string{"fixture-1", "fixture-3"} {
-		status, value := call("/api/account-quality/models?id=" + id)
+		status, value := call("/api/account-quality/models?id=" + id + "&accountVersion=" + fixtureAccountVersion(id))
 		models, ok := value["models"].([]any)
-		if status != 200 || value["source"] != "codex-models" || value["fetchedAt"] == nil || !ok || len(models) != 3 {
+		if status != 200 || value["source"] != "codex-models" || value["fetchedAt"] == nil || value["authorizationRevision"] != q.snapshots[id]["authorizationRevision"] || !ok || len(models) != 3 {
 			t.Fatal("synthetic catalog missing real response contract")
 		}
 		first := models[0].(map[string]any)
@@ -245,11 +336,11 @@ func TestQualityFixtureModelCatalogHasEmptyAndFailureStatesWithoutGeneratingCont
 		}
 	}
 	q.modelsEmpty = true
-	if status, value := call("/api/account-quality/models?id=fixture-1"); status != 200 || len(value["models"].([]any)) != 0 || value["message"] == nil {
+	if status, value := call("/api/account-quality/models?id=fixture-1&accountVersion=account-fixture-1&authorizationRevision=grant-fixture-1"); status != 200 || len(value["models"].([]any)) != 0 || value["message"] == nil {
 		t.Fatal("empty catalog fabricated default model options")
 	}
 	q.modelsError = true
-	if status, value := call("/api/account-quality/models?id=fixture-1"); status != 503 || value["code"] != "models_unavailable" {
+	if status, value := call("/api/account-quality/models?id=fixture-1&accountVersion=account-fixture-1&authorizationRevision=grant-fixture-1"); status != 503 || value["code"] != "models_unavailable" {
 		t.Fatal("failed catalog claimed a successful default")
 	}
 	if len(q.requests) != 0 || len(q.runs) != 0 || len(q.manualRuns) != 0 {
@@ -274,14 +365,14 @@ func TestQualityFixtureCapturesPerRunOptionsWithoutChangingGlobalSettings(t *tes
 		}
 		return w.Code, value
 	}
-	const manual = `{"id":"fixture-3","requestId":"synthetic-options-manual","task":"pelican-svg","options":{"model":"synthetic-visual-fixture-only","reasoningEffort":"medium"}}`
+	const manual = `{"id":"fixture-3","accountVersion":"account-fixture-3","authorizationRevision":"grant-fixture-3","requestId":"synthetic-options-manual","task":"pelican-svg","options":{"model":"synthetic-visual-fixture-only","reasoningEffort":"medium"}}`
 	if status, value := call("/api/account-quality/manual", manual); status != 202 || value["model"] != "synthetic-visual-fixture-only" || value["reasoningEffort"] != "medium" {
 		t.Fatal("manual task ignored explicit model or effort")
 	}
 	if status, _ := call("/api/account-quality/manual", strings.Replace(manual, `"medium"`, `"high"`, 1)); status != 409 {
 		t.Fatal("different manual options reused request identity")
 	}
-	if status, _ := call("/api/account-quality/refresh", `{"ids":["fixture-1"],"options":{"model":"synthetic-fast-fixture-only","reasoningEffort":"low"}}`); status != 202 {
+	if status, _ := call("/api/account-quality/refresh", `{"ids":["fixture-1"],"accountVersions":{"fixture-1":"account-fixture-1"},"authorizationRevisions":{"fixture-1":"grant-fixture-1"},"options":{"model":"synthetic-fast-fixture-only","reasoningEffort":"low"}}`); status != 202 {
 		t.Fatal("one-off candy model rejected")
 	}
 	q.runs["fixture-1"] = time.Now().Add(-7 * time.Second)
@@ -290,7 +381,7 @@ func TestQualityFixtureCapturesPerRunOptionsWithoutChangingGlobalSettings(t *tes
 		t.Fatal("automatic task read global model after accepting override")
 	}
 	for _, options := range []string{`null`, `{}`, `{"model":"m"}`, `{"model":"m","reasoningEffort":""}`, `{"model":"m","reasoningEffort":"high","extra":true}`, `{"model":"m","model":"other","reasoningEffort":"high"}`} {
-		if status, _ := call("/api/account-quality/refresh", `{"ids":["fixture-6"],"options":`+options+`}`); status != 400 {
+		if status, _ := call("/api/account-quality/refresh", `{"ids":["fixture-6"],"accountVersions":{"fixture-6":"account-fixture-6"},"authorizationRevisions":{"fixture-6":"grant-fixture-6"},"options":`+options+`}`); status != 400 {
 			t.Fatal("malformed override silently fell back to settings")
 		}
 	}

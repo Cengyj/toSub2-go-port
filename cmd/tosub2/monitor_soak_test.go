@@ -15,22 +15,35 @@ import (
 )
 
 // This uses the unchanged five-minute production interval, not a shorter test
-// clock. The second remote request deliberately remains pending until service
+// clock. The second repair check deliberately remains pending until service
 // shutdown, proving that shutdown cancels in-flight monitoring as well.
 func TestConsoleDefaultFiveMinuteMonitorAndInflightShutdown(t *testing.T) {
 	if os.Getenv("TOSUB2_LONG_MONITOR_TEST") != "1" {
 		t.Skip("set TOSUB2_LONG_MONITOR_TEST=1 for the actual five-minute monitor lifecycle")
 	}
-	for _, key := range []string{"SUB2API_MONITOR_INTERVAL_MS", "SUB2API_AUTO_REPAIR_COOLDOWN_MS"} {
-		t.Setenv(key, "")
-	}
+	t.Setenv("SUB2API_BASE_URL", "")
+	t.Setenv("SUB2API_ADMIN_API_KEY", "")
 	requests := make(chan time.Time, 4)
 	canceled := make(chan struct{}, 1)
-	var count atomic.Int32
+	var count, observations atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/admin/accounts" || r.Header.Get("x-api-key") != testSub2Key || r.URL.Query().Get("status") != "error" {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/admin/accounts" || r.Header.Get("x-api-key") != testSub2Key {
 			t.Error("monitor request did not match the authenticated error-account contract")
 			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
+		}
+		switch r.URL.Query().Get("status") {
+		case "":
+			if count.Load() != 1 || observations.Add(1) != 1 {
+				t.Error("unexpected inventory observation")
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, scopedEmptyAccounts)
+			return
+		case "error":
+		default:
+			t.Error("monitor changed the repair filter")
+			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
 		n := count.Add(1)
@@ -50,9 +63,11 @@ func TestConsoleDefaultFiveMinuteMonitorAndInflightShutdown(t *testing.T) {
 		}
 	}))
 	defer remote.Close()
-	t.Setenv("SUB2API_BASE_URL", remote.URL)
-	t.Setenv("SUB2API_ADMIN_API_KEY", testSub2Key)
 	cfg := lifecycleConfig(t)
+	seedConsolePolicy(t, cfg, func(request consoleFixtureRequest) {
+		request.applySub2(t, map[string]any{"baseUrl": remote.URL, "adminApiKey": testSub2Key})
+		request.enableSub2Inspection(t)
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
 	ready, done := make(chan struct{}), make(chan error, 1)
@@ -72,20 +87,10 @@ func TestConsoleDefaultFiveMinuteMonitorAndInflightShutdown(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("monitor did not perform its startup check")
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+cfg.Addr()+"/api/sub2api/monitor", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("X-Console-Token", cfg.StartupToken)
-	response, err := (&http.Client{Timeout: 3 * time.Second}).Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var state map[string]any
-	err = json.NewDecoder(response.Body).Decode(&state)
-	response.Body.Close()
-	if err != nil || response.StatusCode != http.StatusOK || state["intervalMinutes"] != float64(5) {
-		t.Fatal("default monitor interval is not exposed as five minutes")
+	request := fixtureConsoleHTTP(t, cfg)
+	state := fixturePoolState(t, request(http.MethodGet, "/api/pool-monitor", nil, http.StatusOK))
+	if !state.Enabled || state.Target != "sub2api" || state.InventoryPolicies[state.Target].IntervalMinutes != 5 {
+		t.Fatal("startup failed to restore the five-minute Sub2API monitor")
 	}
 	select {
 	case second := <-requests:
@@ -111,7 +116,7 @@ func TestConsoleDefaultFiveMinuteMonitorAndInflightShutdown(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("console did not finish shutdown")
 	}
-	if count.Load() != 2 {
+	if count.Load() != 2 || observations.Load() != 1 {
 		t.Fatal("monitor started an unexpected overlapping request")
 	}
 	metadata, err := os.ReadFile(filepath.Join(cfg.OutputRoot, "job-meta.json"))

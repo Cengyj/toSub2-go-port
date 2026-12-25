@@ -18,15 +18,15 @@ import (
 	"tosub2-go-port/internal/sub2api"
 )
 
-func TestSub2PolicyInheritsSavedGroupsAndRetainsHistoricalScope(t *testing.T) {
+func TestSub2PolicyInheritsSavedGroupsAndIsolatesObsoleteScope(t *testing.T) {
 	x := setup(t)
 	ctx := t.Context()
 	const target = "sub2api"
 	x.c.Sub2APIUpload = &sub2api.UploadOptions{GroupIDs: []int{7, 19}}
-	legacy := DefaultPolicy()
-	legacy.GroupID, legacy.Revision, legacy.ConfigRevision = 23, 6, x.c.Revision
+	p := DefaultPolicy()
+	p.Revision, p.ConfigRevision = 6, x.c.Revision
 	path := x.svc.path(target, "policy")
-	if err := commit(ctx, path, storedPolicy{Schema: 2, Policy: legacy}); err != nil {
+	if err := commit(ctx, path, storedPolicy{Schema: policySchema, Policy: p}); err != nil {
 		t.Fatal(err)
 	}
 	before, err := os.ReadFile(path)
@@ -35,20 +35,28 @@ func TestSub2PolicyInheritsSavedGroupsAndRetainsHistoricalScope(t *testing.T) {
 	}
 	old := Summary{At: time.Now().UTC(), Complete: true, SourceScope: SourceAll, Reason: "count_low"}
 	last := Run{Schema: 1, OperationID: newID(), Target: target, Action: "observe", Code: old.Reason,
-		PolicyRevision: legacy.Revision, ConfigRevision: x.c.Revision, PolicySnapshot: &RunPolicy{GroupID: &legacy.GroupID}, Observation: &old}
+		PolicyRevision: p.Revision, ConfigRevision: x.c.Revision, Observation: &old}
+	historical := struct {
+		Run
+		PolicySnapshot map[string]any `json:"policySnapshot"`
+	}{last, map[string]any{"groupId": 23}}
 	for path, value := range map[string]any{
 		x.svc.path(target, "observation"): map[string]any{"Schema": 1, "GroupID": 23, "Revision": x.c.Revision, "Summary": old},
-		x.svc.path(target, "last"):        last, x.svc.runPath(target, last.OperationID): last,
+		x.svc.path(target, "last"):        historical, x.svc.runPath(target, last.OperationID): historical,
 	} {
 		if err := commit(ctx, path, value); err != nil {
 			t.Fatal(err)
 		}
 	}
 	state, err := x.svc.Status(target)
-	if err != nil || state.Policy.GroupID != 0 || state.Policy.Revision != 6 || state.Observation != nil || state.LastRun != nil {
-		t.Fatal("旧策略读取或旧范围隔离失败", err)
+	if err != nil || state.Policy.Revision != 6 || state.Observation != nil || state.LastRun != nil {
+		t.Fatal("策略读取或旧范围隔离失败", err)
 	}
-	if _, err = x.svc.Save(ctx, target, legacy); !errors.Is(err, ErrPolicy) {
+	raw, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = DecodePolicy(append([]byte(`{"groupId":23,`), raw[1:]...)); !errors.Is(err, ErrPolicyUnreadable) {
 		t.Fatal("旧客户端可设置独立号池", err)
 	}
 	after, err := os.ReadFile(path)
@@ -61,8 +69,8 @@ func TestSub2PolicyInheritsSavedGroupsAndRetainsHistoricalScope(t *testing.T) {
 	}
 	history, _, err := x.svc.Runs(target, last.OperationID, 1, 1)
 	if err != nil || len(history) != 1 || history[0].PolicySnapshot == nil ||
-		history[0].PolicySnapshot.GroupID == nil || *history[0].PolicySnapshot.GroupID != 23 || history[0].PolicySnapshot.GroupIDs != nil {
-		t.Fatal("旧回执的号池范围丢失", err)
+		history[0].PolicySnapshot.GroupIDs != nil {
+		t.Fatal("旧回执冒用了当前号池范围", err)
 	}
 	previous := x.c.Revision
 	x.c.Revision, x.c.Sub2APIUpload.GroupIDs = "fed234", nil
@@ -79,7 +87,7 @@ func TestSub2PolicyInheritsSavedGroupsAndRetainsHistoricalScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	var disk storedPolicy
-	if err := read(path, &disk); err != nil || disk.Schema != 4 || saved.Revision != 7 || disk.Policy != saved {
+	if err := read(path, &disk); err != nil || disk.Schema != policySchema || saved.Revision != 7 || disk.Policy != saved {
 		t.Fatal("保存的新版策略无法读回", err)
 	}
 	run, err = x.svc.Act(ctx, target, "observe", newID(), saved.Revision, x.c.Revision)
@@ -88,7 +96,7 @@ func TestSub2PolicyInheritsSavedGroupsAndRetainsHistoricalScope(t *testing.T) {
 	}
 	history, _, err = x.svc.Runs(target, run.OperationID, 1, 1)
 	if err != nil || len(history) != 1 || history[0].PolicySnapshot == nil ||
-		history[0].PolicySnapshot.GroupIDs == nil || len(history[0].PolicySnapshot.GroupIDs) != 0 || history[0].PolicySnapshot.GroupID != nil {
+		history[0].PolicySnapshot.GroupIDs == nil || len(history[0].PolicySnapshot.GroupIDs) != 0 {
 		t.Fatal("未分组被误存为旧版全实例", err)
 	}
 }
@@ -104,9 +112,6 @@ func TestSub2OAuthScopeReplacesCachedOperationsComparison(t *testing.T) {
 				t.Fatal(err)
 			}
 			oldSummary := Summary{At: time.Now().UTC(), Reason: oldCode}
-			if oldCode == "management_scope_unconfirmed" {
-				oldSummary.ScopeMismatch = &legacyScopeMismatch{Visible: 2, Realtime: 5, RealtimeOnly: 3}
-			}
 			oldRun := Run{Schema: 1, OperationID: newID(), Target: "sub2api", Code: oldCode, Observation: &oldSummary}
 			for path, data := range map[string]any{
 				x.svc.path("sub2api", "management-denied"):   oldCode + "/" + x.c.Revision,
@@ -134,9 +139,6 @@ func TestSub2OAuthScopeReplacesCachedOperationsComparison(t *testing.T) {
 			history, _, err := x.svc.Runs("sub2api", oldRun.OperationID, 1, 1)
 			if err != nil || len(history) != 1 || history[0].Code != oldCode || history[0].Observation == nil {
 				t.Fatal("historical receipt lost", err)
-			}
-			if oldSummary.ScopeMismatch != nil && (history[0].Observation.ScopeMismatch == nil || *history[0].Observation.ScopeMismatch != *oldSummary.ScopeMismatch) {
-				t.Fatal("historical comparison counts changed")
 			}
 		})
 	}
@@ -171,17 +173,9 @@ func saveSource(t *testing.T, x *fixture, scope string) {
 	}
 }
 
-func TestSourceScopeMigrationAndCache(t *testing.T) {
+func TestSourceScopeRequiredAndCacheScoped(t *testing.T) {
 	x := setup(t)
 	x.f.rows = []remote.Record{record("external", 1000)}
-	old := x.p
-	old.SourceScope = ""
-	if err := commit(t.Context(), x.svc.path("cpa", "policy"), storedPolicy{Schema: 2, Policy: old}); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := x.svc.policy("cpa"); err != nil || got.SourceScope != SourceAll || got.Revision != old.Revision {
-		t.Fatal("legacy policy", got, err)
-	}
 	r := x.act(t, "observe")
 	if r.Observation.Normal != 1 || r.Observation.Percent != 10 || r.Observation.SourceScope != SourceAll {
 		t.Fatal(r)
@@ -192,14 +186,12 @@ func TestSourceScopeMigrationAndCache(t *testing.T) {
 	}
 	legacyClient := x.p
 	legacyClient.SourceScope = ""
-	var err error
-	x.p, err = x.svc.Save(t.Context(), "cpa", legacyClient)
-	if err != nil || x.p.SourceScope != SourceProject {
-		t.Fatal("legacy client changed project-only scope", err)
+	if _, err := x.svc.Save(t.Context(), "cpa", legacyClient); !errors.Is(err, ErrPolicy) {
+		t.Fatal("omitted scope was accepted", err)
 	}
 	var stored storedPolicy
-	if err = read(x.svc.path("cpa", "policy"), &stored); err != nil || stored.Schema != 3 {
-		t.Fatal("downgrade would run project policy as all", err)
+	if err := read(x.svc.path("cpa", "policy"), &stored); err != nil || stored.Schema != policySchema || stored.Policy != x.p {
+		t.Fatal("rejected edit changed the project policy", err)
 	}
 	q := x.p
 	q.SourceScope = "external"

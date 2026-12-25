@@ -169,8 +169,7 @@ func validSubscriptionObservation(j *Job) bool {
 // the exact grant it inspected. New authorizations invalidate that precedence;
 // old claims may remain a historical display but cannot regain live freshness.
 func applySavedSubscriptionMetadata(root string, j *Job) {
-	plan, expiry := outputPlanType(root, j.ID, j.Email), ""
-	expiry, expiryFound := outputSubscriptionExpiry(root, j.ID, j.Email)
+	plan, expiry, expiryFound := outputSubscriptionMetadata(root, j.ID, j.Email)
 	if validSubscriptionObservation(j) {
 		digest, accountID, err := subscriptionAuthorizationBinding(root, j.ID, j.Email)
 		if err == nil && digest == j.subscriptionPlanDigest && accountID == j.subscriptionPlanAccountID {
@@ -222,12 +221,21 @@ func applySavedSubscriptionMetadata(root string, j *Job) {
 	}
 }
 
+var subscriptionBindingFields = recoveryNames("authorizationDigest", "accountId")
+
 func restoreSubscriptionBinding(raw json.RawMessage, j *Job) {
+	if len(raw) == 0 {
+		return
+	}
 	var binding struct {
 		Digest    string `json:"authorizationDigest"`
 		AccountID string `json:"accountId"`
 	}
-	if json.Unmarshal(raw, &binding) == nil && subscriptionDigestValid(binding.Digest) && strings.TrimSpace(binding.AccountID) != "" {
+	if subscriptionBindingFields.decodeObject(raw, &binding) && subscriptionDigestValid(binding.Digest) && strings.TrimSpace(binding.AccountID) != "" {
 		j.subscriptionPlanDigest, j.subscriptionPlanAccountID = strings.ToLower(binding.Digest), strings.TrimSpace(binding.AccountID)
+	} else if j.SubscriptionPlanCheckedAt != nil || j.SubscriptionPlanSource != "" {
+		// Paused and retained rows skip startup refresh. Keep the historical
+		// observation available without presenting an invalid binding as live.
+		j.SubscriptionPlanStale = true
 	}
 }

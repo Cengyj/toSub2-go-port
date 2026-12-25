@@ -144,21 +144,6 @@ func candyHistoryEntry(attempt Attempt, result *modelprobe.Result, model string)
 	return &normalized[0]
 }
 
-func backfillProbeHistory(snapshot *Snapshot, now time.Time) {
-	if len(snapshot.ProbeHistory) != 0 {
-		return
-	}
-	attempt := snapshot.LastAttempt
-	// Legacy running markers, admission failures and unknown outcomes cannot
-	// establish that a probe completed. Backfill only explicit response evidence.
-	if attempt.FinishedAt == nil || attempt.FinishedAt.After(now.Add(time.Minute)) || (attempt.Status != "success" && (attempt.Status != "failed" || attempt.HTTPStatus < 100 || attempt.HTTPStatus > 599)) {
-		return
-	}
-	if item := candyHistoryEntry(attempt, snapshot.LastResult, ""); item != nil {
-		snapshot.ProbeHistory = ProbeHistory{*item}
-	}
-}
-
 // RecordProbeHistory appends a manual sample under the same account revision
 // and live grant used for its request. It never changes scoring, cooldown,
 // LastAttempt, LastResult, or upload eligibility. Failure is display-only.
@@ -169,11 +154,11 @@ func (s *Service) RecordProbeHistory(ctx context.Context, id, accountRevision st
 	if s == nil || validate == nil || item.Kind != "pelican" || len(normalizeProbeHistory(ProbeHistory{item})) != 1 {
 		return ErrSuperseded
 	}
-	accounts, retained, err := s.selectionView([]string{id}, false)
+	_, retained, err := s.selectionView([]string{id}, false)
 	if err != nil {
 		return err
 	}
-	s.loadRows(accounts, retained)
+	s.loadRows(retained)
 	if err := s.lockWrite(ctx); err != nil {
 		return err
 	}

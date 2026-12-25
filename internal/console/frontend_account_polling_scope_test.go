@@ -2,12 +2,15 @@ package console
 
 import "testing"
 
-const accountPollingScopeFixture = `
+const accountPollingScopeFixture = compactAccountSelectionFixture + `
 var presented={},published=0;
 function publish(key){return value=>{presented[key]=value;published++;};}
 var props={token:"session-A",page:1,emailFilter:[],setJobs:publish("jobs"),setJobSelectionIndex:publish("selection"),setPagination:publish("pagination"),setStats:publish("stats"),setPage:publish("page"),setConnected:value=>{presented.connected=value;},setConnectionError:value=>{presented.error=value;}};
 function renderAccounts(commit=true){hookCursor=0;const refresh=Insights.useAccountPolling(props);if(commit)for(const run of effectQueue.splice(0))run();return refresh;}
-function snapshot(id,page=props.page){const job={id,email:id+"@example.invalid",status:"completed",operationStatus:"succeeded",canDownload:true};return {jobs:[job],selection:[job],pagination:{page,pageSize:20,total:40,totalPages:2},stats:{active:0,queued:0,completed:40}};}
+function snapshot(id,page=props.page){
+ const data=compactSnapshot(Array.from({length:page},(_,i)=>compactRow(i===page-1?id:"earlier-"+i)));
+ return {...data,jobs:[data.jobs[page-1]],pagination:{page,pageSize:1,total:page,totalAll:page,totalPages:page}};
+}
 var refresh=renderAccounts();
 `
 
@@ -44,7 +47,7 @@ assert(requests[2].options.headers["x-console-token"]===props.token,"new scope r
 ok(requests[2],snapshot("current"));
 `)
 				frontendPollingRun(t, vm, `
-assert(presented.jobs[0].id==="current"&&presented.selection[0].id==="current"&&presented.connected&&!presented.error,"current scope did not recover after rejecting old data");
+assert(presented.jobs[0].id==="current"&&presented.selection.at(-1).id==="current"&&presented.connected&&!presented.error,"current scope did not recover after rejecting old data");
 unmount();assert(timers.size===0&&[...events.values()].every(listeners=>listeners.size===0),"scope transition leaked polling resources");
 `)
 			})

@@ -41,8 +41,8 @@ func TestPrivateDownloadsRejectUnsafeSavedFiles(t *testing.T) {
 				method, path string
 				body         any
 			}{
-				{http.MethodGet, "/api/jobs/" + job.ID + "/download", nil},
-				{http.MethodPost, "/api/jobs/download-batch", map[string]any{"ids": []string{job.ID}}},
+				{http.MethodPost, "/api/jobs/download-batch?format=cpa", confirmedPrivateSelection(s, job.ID)},
+				{http.MethodPost, localReadPath, confirmedPrivateSelection(s, job.ID)},
 			} {
 				w := frontendRequest(s, req.method, req.path, req.body, "test")
 				if w.Code != http.StatusConflict || w.Header().Get("Content-Disposition") != "" || strings.Contains(w.Body.String(), "synthetic-access") {
@@ -93,7 +93,8 @@ func TestUploadIdentityValidationDoesNotDependOnQualityPolicy(t *testing.T) {
 			if err != nil || settings.Enabled {
 				t.Fatal("fixture must use disabled optional scoring")
 			}
-			w := frontendRequest(s, http.MethodPost, "/api/sub2api/upload", map[string]any{"ids": []string{job.ID}, "config": map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey}}, "test")
+			config := manualSub2UploadConfig(t, s, remote.URL)
+			w := postWithUploadRevision(s, "/api/sub2api/upload", map[string]any{"ids": []string{job.ID}, "config": config}, sub2TestHeader, "1")
 			if w.Code < 400 || calls.Load() != 0 || strings.Contains(w.Body.String(), c["access_token"].(string)) {
 				t.Fatal("contradictory identity reached remote or leaked", w.Code, calls.Load())
 			}

@@ -2,8 +2,6 @@ package console
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -59,7 +57,7 @@ func (s *Server) smsPollInterval() time.Duration {
 		return time.Duration(s.cfg.SMSPollIntervalMS) * time.Millisecond
 	}
 	if s.cfg.SMSPollIntervalSet {
-		// Node setTimeout(0), like negative delays, yields for a minimum of 1 ms.
+		// An explicit zero still yields between polls.
 		return time.Millisecond
 	}
 	return 3 * time.Second
@@ -74,28 +72,13 @@ func (s *Server) initializeSMS() {
 	s.smsPools = map[string]*providers.CustomPool{}
 	s.restoreSMSLeases()
 }
-func (s *Server) customSMSPool(value any) (*providers.CustomPool, error) {
-	var entries []string
-	switch v := value.(type) {
-	case string:
-		entries = strings.Split(strings.ReplaceAll(v, "\r\n", "\n"), "\n")
-	case []string:
-		entries = v
-	case []any:
-		for _, x := range v {
-			if line, ok := x.(string); ok {
-				entries = append(entries, line)
-			}
-		}
+func (s *Server) customSMSPool(entries []string) (*providers.CustomPool, error) {
+	// Use exactly the same normalized, de-duplicated entries as the writer.
+	pool := providers.NewCustomPool(entries)
+	if err := pool.Validate(); err != nil {
+		return nil, err
 	}
-	clean := []string{}
-	for _, line := range entries {
-		if strings.TrimSpace(line) != "" {
-			clean = append(clean, strings.TrimSpace(line))
-		}
-	}
-	hash := sha256.Sum256([]byte(strings.Join(clean, "\n")))
-	key := hex.EncodeToString(hash[:])
+	key := customPoolStorageKey(pool.PrivateState().Entries)
 	s.smsMu.Lock()
 	if pool := s.smsPools[key]; pool != nil {
 		s.smsMu.Unlock()
@@ -103,17 +86,14 @@ func (s *Server) customSMSPool(value any) (*providers.CustomPool, error) {
 	}
 	s.smsMu.Unlock()
 
-	pool := providers.NewCustomPool(clean)
-	if err := pool.Validate(); err != nil {
-		return nil, err
-	}
-	if c, err := s.smsVaultLoad("sms-pool-" + key); err == nil {
-		var state providers.CustomPoolState
-		if json.Unmarshal([]byte(c.Password), &state) == nil {
-			if err := pool.RestorePrivateState(state); err != nil {
-				return nil, err
-			}
+	c, err := s.smsVaultLoad(key)
+	if err == nil {
+		var position providers.CustomPoolState
+		if json.Unmarshal([]byte(c.Password), &position) != nil || pool.RestorePrivateState(position) != nil {
+			return nil, errors.New("invalid saved custom SMS pool position")
 		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, errors.New("cannot read custom SMS pool position")
 	}
 	s.smsMu.Lock()
 	defer s.smsMu.Unlock()
@@ -137,20 +117,11 @@ func (s *Server) acquireSMSNumber(w http.ResponseWriter, r *http.Request, id str
 			CountryLabel string `json:"countryLabel"`
 			BaseURL      string `json:"baseUrl"`
 			MaxPrice     string `json:"maxPrice"`
-			Entries      any    `json:"entries"`
+			Entries      string `json:"entries"`
 		} `json:"config"`
-		APIKey    string `json:"apiKey"`
-		ServiceID string `json:"serviceId"`
 	}
-	if !decodeJSON(w, r, &req) {
+	if !decodeSettingsReplacement(w, r, &req) {
 		return
-	}
-	if strings.HasSuffix(r.URL.Path, "/luban-number") {
-		// The old alias always selects Luban and reads only the top-level
-		// credentials. Conflicting modern fields cannot change its provider.
-		req.ProviderID = "luban"
-		req.Config.APIKey, req.Config.ServiceID = req.APIKey, req.ServiceID
-		req.Config.BaseURL = ""
 	}
 	job, ok := s.jobs.Get(id)
 	if !ok {
@@ -161,19 +132,9 @@ func (s *Server) acquireSMSNumber(w http.ResponseWriter, r *http.Request, id str
 		return
 	}
 	selected := job
-	if version := r.Header.Get("X-Account-Prompt-Version"); job.Status != "phone" || version != "" && version != job.PromptVersion() {
+	if version := r.Header.Get("X-Account-Prompt-Version"); job.Status != "phone" || version == "" || version != job.PromptVersion() {
 		writeError(w, 409, "只能在输入手机号阶段取号")
 		return
-	}
-	if req.ProviderID == "" {
-		req.ProviderID = "luban"
-	}
-	req.ProviderID = strings.ToLower(req.ProviderID)
-	if req.Config.APIKey == "" {
-		req.Config.APIKey = req.APIKey
-	}
-	if req.Config.ServiceID == "" {
-		req.Config.ServiceID = req.ServiceID
 	}
 	if req.ProviderID != "custom" && !validProviderAPIKey(req.Config.APIKey) {
 		writeError(w, 400, "请输入有效的接码平台 API Key")
@@ -184,8 +145,16 @@ func (s *Server) acquireSMSNumber(w http.ResponseWriter, r *http.Request, id str
 	switch req.ProviderID {
 	case "luban":
 		serviceLabel = strings.TrimSpace(req.Config.ServiceID)
+		if serviceLabel == "" {
+			writeError(w, http.StatusBadRequest, "请填写 LubanSMS 供应商编号")
+			return
+		}
 		p = &providers.HTTPProvider{ID: "luban", APIKey: req.Config.APIKey, Base: envOr(req.Config.BaseURL, os.Getenv("LUBAN_SMS_API_BASE")), Service: req.Config.ServiceID}
 	case "smsbower":
+		if strings.TrimSpace(req.Config.Country) == "" {
+			writeError(w, http.StatusBadRequest, "请选择 SMSBower 国家")
+			return
+		}
 		provider := providers.NewSMSBowerProvider(req.Config.APIKey, envOr(req.Config.BaseURL, os.Getenv("SMSBOWER_API_BASE")), req.Config.Service, req.Config.Country)
 		provider.MaxPrice = req.Config.MaxPrice
 		serviceLabel = req.Config.CountryLabel
@@ -194,7 +163,7 @@ func (s *Server) acquireSMSNumber(w http.ResponseWriter, r *http.Request, id str
 		}
 		p = provider
 	case "custom":
-		pool, err := s.customSMSPool(req.Config.Entries)
+		pool, err := s.customSMSPool(strings.Split(req.Config.Entries, "\n"))
 		if err != nil {
 			writeError(w, 400, safeProviderError(err))
 			return
@@ -202,7 +171,7 @@ func (s *Server) acquireSMSNumber(w http.ResponseWriter, r *http.Request, id str
 		p = pool
 		serviceLabel = fmt.Sprintf("%d 个号码", len(pool.PrivateState().Entries))
 	default:
-		writeError(w, 400, "unknown SMS provider")
+		writeError(w, http.StatusBadRequest, "请选择有效的接码平台")
 		return
 	}
 	s.smsMu.Lock()

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -12,6 +13,28 @@ import (
 
 	"tosub2-go-port/internal/protocol"
 )
+
+func noRetainedAccounts() ([]string, error) { return nil, nil }
+
+func TestInsightProviderRequiresBothInventoriesBeforeCleanup(t *testing.T) {
+	s := newCleanupService(t, Provider{ListAccounts: func() ([]Account, error) { return nil, nil },
+		ListRetainedIDs: noRetainedAccounts})
+	writeCleanupSnapshot(t, s, "recoverable")
+	for _, missing := range []string{"active", "retained"} {
+		provider := s.provider
+		if missing == "active" {
+			provider.ListAccounts = nil
+		} else {
+			provider.ListRetainedIDs = nil
+		}
+		if _, err := New(filepath.Dir(s.disk.Root), provider); err == nil {
+			t.Fatal("accepted missing inventory", missing)
+		}
+		if _, err := os.Stat(s.disk.Path(snapshotFile("recoverable"))); err != nil {
+			t.Fatal("missing inventory permitted startup cleanup", err)
+		}
+	}
+}
 
 func TestInsightSettingsReceiptIndependentOfInventoryAvailability(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
@@ -23,7 +46,7 @@ func TestInsightSettingsReceiptIndependentOfInventoryAvailability(t *testing.T) 
 			root := t.TempDir()
 			account := Account{ID: "one", Revision: "current", CanQuery: true}
 			unavailable := true
-			provider := Provider{
+			provider := Provider{ListRetainedIDs: noRetainedAccounts,
 				ListAccounts: func() ([]Account, error) {
 					if unavailable {
 						return []Account{account}, errors.New("synthetic private details")
@@ -90,7 +113,7 @@ func TestInsightSettingsReceiptIndependentOfInventoryAvailability(t *testing.T) 
 }
 
 func TestInsightSettingsAndCleanupKeepIndependentWarnings(t *testing.T) {
-	s := newCleanupService(t, Provider{Accounts: func() []Account { return nil }})
+	s := newCleanupService(t, Provider{ListRetainedIDs: noRetainedAccounts, ListAccounts: func() ([]Account, error) { return nil, nil }})
 	writeCleanupSnapshot(t, s, "orphan")
 	if err := s.pruneDeleted(t.Context(), func(string) error { return errors.New("synthetic cleanup fault") }); !errors.Is(err, ErrCacheCleanup) {
 		t.Fatal("cleanup fault was not exercised", err)
@@ -120,9 +143,7 @@ func TestInsightInventoryFailurePreservesStartupHistoryAndRecoversWithoutRestart
 	root := t.TempDir()
 	a := Account{ID: "credential:" + strings.Repeat("a", 64), Revision: "grant-one", AuthorizationMethod: "chatgpt", CanQuery: true}
 	var unavailable atomic.Bool
-	var legacyCalls atomic.Int32
-	p := Provider{
-		Accounts: func() []Account { legacyCalls.Add(1); return nil },
+	p := Provider{ListRetainedIDs: noRetainedAccounts,
 		ListAccounts: func() ([]Account, error) {
 			if unavailable.Load() {
 				return []Account{a}, errors.New("synthetic private provider diagnostic")
@@ -199,14 +220,11 @@ func TestInsightInventoryFailurePreservesStartupHistoryAndRecoversWithoutRestart
 	if _, err := os.Stat(s.disk.Path(snapshotFile("old-removed-account"))); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("confirmed orphan was not cleaned", err)
 	}
-	if legacyCalls.Load() != 0 {
-		t.Fatal("error-aware provider fell back to legacy empty inventory")
-	}
+
 }
 
 func TestInsightRetentionFailureNeverTreatsTombstoneAsDeleted(t *testing.T) {
 	var unavailable atomic.Bool
-	var legacyCalls atomic.Int32
 	p := Provider{ListAccounts: func() ([]Account, error) { return nil, nil },
 		ListRetainedIDs: func() ([]string, error) {
 			if unavailable.Load() {
@@ -214,8 +232,7 @@ func TestInsightRetentionFailureNeverTreatsTombstoneAsDeleted(t *testing.T) {
 			}
 			return []string{"credential-tombstone"}, nil
 		},
-		RetainedIDs: func() []string { legacyCalls.Add(1); return nil },
-		Acquire:     func(context.Context, string) (*Lease, error) { return nil, errors.New("unused") },
+		Acquire: func(context.Context, string) (*Lease, error) { return nil, errors.New("unused") },
 	}
 	root := t.TempDir()
 	s, err := New(root, p)
@@ -241,13 +258,13 @@ func TestInsightRetentionFailureNeverTreatsTombstoneAsDeleted(t *testing.T) {
 	if err := restored.PruneDeleted(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if restored.snapshots["credential-tombstone"].Snapshot.Usage == nil || legacyCalls.Load() != 0 {
-		t.Fatal("retained identity or provider precedence changed")
+	if restored.snapshots["credential-tombstone"].Snapshot.Usage == nil {
+		t.Fatal("retained identity lost after retention recovered")
 	}
 }
 
 func TestInsightCleanupRechecksLookupErrorsBeforeDeleting(t *testing.T) {
-	s := newCleanupService(t, Provider{ListAccounts: func() ([]Account, error) { return nil, nil },
+	s := newCleanupService(t, Provider{ListRetainedIDs: noRetainedAccounts, ListAccounts: func() ([]Account, error) { return nil, nil },
 		LookupAccount: func(string) (Account, bool, error) {
 			return Account{}, false, errors.New("synthetic incomplete lookup")
 		},
@@ -495,5 +512,35 @@ func TestInsightSnapshotProjectsOldFlightRevisionForExactCancellation(t *testing
 	snapshot, _, _ = s.SnapshotWithError(a.ID)
 	if snapshot.FlightAuthorizationRevision != "" || snapshot.RefreshState != "eligible" {
 		t.Fatal("completed ownership leaked into the new grant projection")
+	}
+}
+
+func TestInsightMissingLeaseRevisionNeverDispatches(t *testing.T) {
+	for _, a := range []Account{
+		{ID: "account", AccountVersion: "owner", AuthorizationMethod: "chatgpt", Revision: "current", CanQuery: true},
+		{ID: "credential:" + strings.Repeat("a", 64), AuthorizationMethod: "chatgpt", Revision: "current", CanQuery: true},
+	} {
+		t.Run(a.ID, func(t *testing.T) {
+			s := newRefreshAllQueueFixture(t, []Account{a})
+			var queries, releases atomic.Int32
+			s.provider.Acquire = func(ctx context.Context, _ string) (*Lease, error) {
+				return &Lease{Context: ctx, AccountVersion: a.AccountVersion, Validate: ctx.Err,
+					Release: func() { releases.Add(1) },
+					Query: func(context.Context, protocol.InsightsOptions) protocol.InsightResult {
+						queries.Add(1)
+						return protocol.InsightResult{}
+					}}, nil
+			}
+			if receipt, err := s.RefreshAll(); err != nil || len(receipt.Accepted) != 1 {
+				t.Fatal("the current account did not enter the queue", err)
+			}
+			s.dispatch()
+			s.wg.Wait()
+			snapshot, _ := s.Snapshot(a.ID)
+			if releases.Load() != 1 || queries.Load() != 0 || snapshot.LastAttempt.Status != "cancelled" ||
+				snapshot.LastAttempt.ErrorCode != "cancelled" || snapshot.Persisted || snapshot.Usage != nil {
+				t.Fatal("an unbound lease was used or retained", snapshot.LastAttempt.Status, snapshot.LastAttempt.ErrorCode)
+			}
+		})
 	}
 }

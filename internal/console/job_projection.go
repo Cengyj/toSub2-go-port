@@ -5,7 +5,6 @@ import (
 
 	"tosub2-go-port/internal/accountplan"
 	"tosub2-go-port/internal/jobs"
-	"tosub2-go-port/internal/sub2api"
 )
 
 func (s *Server) publicJob(j *jobs.Job) map[string]any {
@@ -28,12 +27,12 @@ func (s *Server) publicAccount(snapshot jobs.AccountSnapshot, presentation accou
 	autoEmailOTP := snapshot.AutoEmailOTP
 	autoRepairEligible, autoRepairReason := repairEligibility(j, snapshot.PasswordAvailable, autoEmailOTP, snapshot.TOTPAvailable)
 	planExcluded := false
-	if j.UploadTarget == jobs.UploadTargetCPA {
-		s.cpaMu.Lock()
-		planExcluded = accountplan.Excluded(j.PlanType, s.cpa.ExcludedPlanTypes)
-		s.cpaMu.Unlock()
-	} else if s.monitor != nil {
-		planExcluded = sub2api.PlanExcluded(j.PlanType, s.monitor.Configuration().ExcludedPlanTypes)
+	if policy := s.poolSnapshot.Load(); policy != nil && policy.valid {
+		target := "sub2api"
+		if j.UploadTarget == jobs.UploadTargetCPA {
+			target = "cpa"
+		}
+		planExcluded = accountplan.Excluded(j.PlanType, policy.settings.AutomationPolicies[target].ExcludedPlanTypes)
 	}
 	if planExcluded {
 		autoRepairEligible, autoRepairReason = false, "当前套餐已列入自动重登排除范围；仍可手动重新授权或同步"
@@ -52,7 +51,7 @@ func (s *Server) publicAccount(snapshot jobs.AccountSnapshot, presentation accou
 		"queuePosition": position, "completedAt": j.FinishedAt, "restartRequired": j.Status == "reauth_required",
 		"id": a.ID, "accountVersion": a.AccountVersion, "accountRecordVersion": j.AccountRecordVersion(),
 		"email": a.Email, "status": a.Status, "prompt": prompt, "createdAt": a.CreatedAt, "updatedAt": j.UpdatedAt,
-		"lastOperationAt": a.LastOperationAt, "lastOperationType": publicOperationType(j), "lastError": firstNonEmpty(j.LastError, j.Error),
+		"lastOperationAt": a.LastOperationAt, "lastOperationType": publicOperationType(j),
 		"canDownload": a.CanDownload, "planType": j.PlanType, "loginMode": a.LoginMode, "hasTotpKey": j.HasTOTPKey,
 		"autoEmailOtp": autoEmailOTP, "mailStatus": j.MailStatus, "mailApiError": j.MailAPIError,
 		"currentPhone": j.CurrentPhone, "phoneError": j.PhoneError, "phoneRetryRequired": j.PhoneRetryRequired,
@@ -118,7 +117,7 @@ func (s *Server) publicSelectionJob(j *jobs.Job) map[string]any {
 }
 
 func selectionDetails(p map[string]any) map[string]any {
-	for _, k := range []string{"prompt", "updatedAt", "lastError", "logs"} {
+	for _, k := range []string{"prompt", "updatedAt", "logs"} {
 		delete(p, k)
 	}
 	return p

@@ -176,10 +176,70 @@ func TestRunHistoryIndexLifecycle(t *testing.T) {
 	}
 }
 
+func TestJournalRequiresExplicitCounters(t *testing.T) {
+	run := scheduledHistoryRun(1, 7)
+	encode := func(value any) []byte {
+		t.Helper()
+		data, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	// Both an empty completion and a new in-flight stage explicitly write
+	// zero. The single-operation preview does not have maintenance stages.
+	active := scheduledHistoryRun(2, 7)
+	active.Code, active.ReplenishStage.Code = "started", "started"
+	active.FinishedAt, active.NextInspectionAt = time.Time{}, time.Time{}
+	for _, r := range []Run{run, active, historyRun(3)} {
+		var current Run
+		if err := decodeJournal(encode(r), r.Target, r.OperationID, &current); err != nil || !reflect.DeepEqual(r, current) {
+			t.Fatalf("%s: an explicit empty operation did not round-trip: %v", r.Code, err)
+		}
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(encode(run), &raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range []string{"run", "cleanupStage", "replenishStage"} {
+		fields := raw
+		names := []string{"planned", "dispatched", "accepted", "cleaned", "pending", "remaining"}
+		if scope == "run" {
+			names = append(names, "cleanupDispatched")
+		} else {
+			fields = raw[scope].(map[string]any)
+		}
+		for _, name := range names {
+			t.Run(scope+"/"+name, func(t *testing.T) {
+				original := fields[name]
+				defer func() { fields[name] = original }()
+				for _, bad := range []string{"omitted", "null", "negative"} {
+					switch bad {
+					case "omitted":
+						delete(fields, name)
+					case "null":
+						fields[name] = nil
+					case "negative":
+						fields[name] = -1
+					}
+					var got Run
+					if err := decodeJournal(encode(raw), run.Target, run.OperationID, &got); !errors.Is(err, ErrStorage) {
+						t.Errorf("accepted %s counter", bad)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestRunHistoryLegacyShapeAndEmptyJournal(t *testing.T) {
 	s := historyService(t, t.TempDir())
 	r := historyRun(0)
+	r.PolicyRevision = 9007199254740993
 	writeHistoryRun(t, s, r)
+	if rows, n, err := s.Runs(r.Target, "", 1, 15); err != nil || n != 1 || rows[0].PolicyRevision != r.PolicyRevision || !rows[0].At.Equal(r.At) {
+		t.Fatal("current receipt lost its exact revision or start time", n, err)
+	}
 	legacy := map[string]any{"schema": 1, "operationId": r.OperationID, "target": r.Target, "action": "preview", "policyRevision": int64(9007199254740993), "results": []any{}}
 	data, err := json.Marshal(legacy)
 	if err != nil {
@@ -190,8 +250,8 @@ func TestRunHistoryLegacyShapeAndEmptyJournal(t *testing.T) {
 	}
 	for range 2 {
 		rows, n, err := s.Runs(r.Target, "", 1, 15)
-		if err != nil || n != 1 || !rows[0].At.IsZero() || rows[0].PolicyRevision != 9007199254740993 || rows[0].Results == nil {
-			t.Fatal("legacy fields changed", n, err)
+		if !errors.Is(err, ErrStorage) || n != 0 || len(rows) != 0 {
+			t.Fatal("incomplete journal replaced an explicit empty result", n, err)
 		}
 	}
 	if err := os.RemoveAll(s.runDir(r.Target)); err != nil {

@@ -2,64 +2,43 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch, POLL_INTERVAL_MS, withMonitorSettings } from "../lib/console.js";
 import { createPollingTask } from "../lib/polling.js";
 import { inventoryStates, validItemId } from "../lib/inventory.js";
+import { validAccountVersion } from "../lib/accountSubject.js";
+import { validJobId } from "../lib/poolPipeline.js";
 import { createLatestRead } from "../lib/latestRead.js";
 
-const selectionStrings = ["id", "email", "createdAt", "lastOperationAt", "authorizationMethod", "status", "operationStatus", "totpWorkflowStatus"];
+const selectionStrings = ["id", "email", "accountVersion", "createdAt", "lastOperationAt", "authorizationMethod", "loginMode", "status", "operationStatus", "totpWorkflowStatus"];
 const selectionBooleans = ["canResume", "canDownload", "canRegenerate", "canRetry", "canForceRelogin", "canSetupTotp", "canResetTotp", "canAddPassword", "canCompleteTotp", "totpExportBlocked", "totpRecoveryPending", "totpCredentialInvalidated", "totpCompletionPending"];
-const selectionFields = [...selectionStrings, "attempt", "accountVersion", ...selectionBooleans];
-// Older directories omit this field. Once one row includes it, an
-// unversioned off-page row cannot be treated as a legacy selection.
-const validAccountVersion = (item, required) => item.accountVersion === undefined
-  ? !required
-  : typeof item.accountVersion === "string" && Boolean(item.accountVersion.trim());
+const selectionFields = [...selectionStrings, "attempt", ...selectionBooleans];
 const selectionTimestamp = value => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(value) && Number.isFinite(Date.parse(value));
 
 const invalidSnapshot = message => { throw Object.assign(new Error(message), { outcome: "invalid_snapshot" }); };
 const validCount = value => Number.isSafeInteger(value) && value >= 0;
-const validAccountId = value => typeof value === "string" && /^[A-Za-z0-9_.-]{1,128}$/.test(value) && value !== "." && value !== "..";
 
-function validateAccountSnapshot(data, page) {
-  const object = value => value && typeof value === "object" && !Array.isArray(value);
-  const records = value => Array.isArray(value) && value.every(item => object(item) && typeof item.id === "string" && item.id && typeof item.email === "string")
-    && new Set(value.map(item => item.id)).size === value.length;
+// Both list routes publish the same account command index. Validate off-page
+// identities too, before exposing any part of the new selection to commands.
+function validAccountSelection(item) {
+  return item && typeof item === "object" && !Array.isArray(item)
+    && selectionStrings.every(key => typeof item[key] === "string")
+    && selectionBooleans.every(key => typeof item[key] === "boolean")
+    && validJobId(item.id) && validAccountVersion(item.accountVersion) && item.status !== ""
+    && ["chatgpt", "unsupported"].includes(item.authorizationMethod) && validCount(item.attempt)
+    && selectionTimestamp(item.createdAt) && selectionTimestamp(item.lastOperationAt);
+}
+
+function validateAccountSnapshot(data) {
   const invalid = () => invalidSnapshot("账号列表响应不完整");
-  if (!object(data) || !records(data.jobs)) invalid();
-  // Older servers omit the marker and retain their full selection contract.
-  // Compact responses must carry every identity and safety field, including
-  // explicit false and zero values, before any part of the page is published.
-  if (data.selectionMode !== undefined && data.selectionMode !== "compact") invalid();
-  const selection = data.selection ?? data.jobs;
-  const pagination = data.pagination ?? { page, pageSize: 20, total: data.jobs.length, totalPages: 1 };
-  const stats = data.stats ?? { active: 0, queued: 0, completed: 0 };
-  if ((selection !== data.jobs && !records(selection)) || !object(pagination) || !object(stats)
-    || !["page", "pageSize", "totalPages"].every(key => validCount(pagination[key]) && pagination[key] > 0)
-    || !validCount(pagination.total) || pagination.totalAll !== undefined && !validCount(pagination.totalAll)
-    || !["active", "queued", "completed"].every(key => validCount(stats[key]))
-    || stats.available !== undefined && !validCount(stats.available)) invalid();
-  if (data.selectionMode === "compact") {
-    // Older compact indexes omit loginMode. If the server includes it,
-    // validate the string and its agreement with the corresponding row.
-    const validMode = item => item.loginMode === undefined || typeof item.loginMode === "string";
-    // The compact contract includes statistics. Legacy omission alone
-    // may use the older defaults above. Never publish a spurious zero.
-    const versioned = selection.some(item => item.accountVersion !== undefined);
-    if (!object(data.stats) || !Array.isArray(data.selection) || !selection.every(item =>
-      selectionStrings.every(key => typeof item[key] === "string") && validMode(item) && validAccountVersion(item, versioned)
-      && selectionBooleans.every(key => typeof item[key] === "boolean")
-      && item.status && ["chatgpt", "unsupported"].includes(item.authorizationMethod)
-      && validCount(item.attempt) && selectionTimestamp(item.createdAt) && selectionTimestamp(item.lastOperationAt))) invalid();
-    const start = (pagination.page - 1) * pagination.pageSize;
-    const expectedRows = Math.min(pagination.pageSize, pagination.total - start);
-    if (!object(data.pagination) || selection.length !== pagination.total
-      || pagination.page > pagination.totalPages || pagination.totalPages !== Math.max(1, Math.ceil(pagination.total / pagination.pageSize))
-      || data.jobs.length !== expectedRows || pagination.totalAll !== undefined && pagination.totalAll < pagination.total
-      || !data.jobs.every((item, i) => {
-        const selected = selection[start + i];
-        return validMode(item) && (selected.loginMode === undefined || item.loginMode === selected.loginMode)
-          && selectionFields.every(key => item[key] === selected[key]);
-      })) invalid();
-  }
-  return { jobs: data.jobs, selection, pagination, stats };
+  const { jobs, selection, pagination, stats } = data;
+  if (data.selectionMode !== "compact" || !Array.isArray(jobs) || !Array.isArray(selection)
+    || !selection.every(validAccountSelection) || new Set(selection.map(item => item.id)).size !== selection.length
+    || !["active", "queued", "completed", "available"].every(key => validCount(stats?.[key]))
+    || !["page", "pageSize", "totalPages"].every(key => validCount(pagination?.[key]) && pagination[key] > 0)
+    || selection.length !== pagination.total || !validCount(pagination.totalAll) || pagination.totalAll < pagination.total
+    || pagination.page > pagination.totalPages || pagination.totalPages !== Math.max(1, Math.ceil(pagination.total / pagination.pageSize))) invalid();
+  const start = (pagination.page - 1) * pagination.pageSize;
+  if (jobs.length !== Math.min(pagination.pageSize, pagination.total - start)
+    || !jobs.every((item, i) => validAccountVersion(item?.accountRecordVersion)
+      && selectionFields.every(key => item[key] === selection[start + i][key]))) invalid();
+  return { jobs, selection, pagination, stats };
 }
 
 // A directory row is a tagged reference to its original domain. Nothing in
@@ -73,14 +52,8 @@ export function validateAccountDirectory(data) {
   const observations = item => capabilities.every(key => item[key] === undefined || typeof item[key] === "boolean")
     && reasons.every(key => item[key] === undefined || typeof item[key] === "string")
     && (item.authorizationMethod === undefined || item.authorizationMethod === "chatgpt")
-    && (item.authorizationRevision === undefined || typeof item.authorizationRevision === "string" && Boolean(item.authorizationRevision.trim()))
-    && (!capabilities.some(key => item[key] === true) || item.authorizationMethod === "chatgpt" && typeof item.authorizationRevision === "string" && Boolean(item.authorizationRevision.trim()));
-  const versioned = Array.isArray(data?.selection) && data.selection.some(row => row?.account?.accountVersion !== undefined);
-  const account = item => object(item) && validAccountVersion(item, versioned) && selectionStrings.every(key => typeof item[key] === "string") &&
-    selectionBooleans.every(key => typeof item[key] === "boolean") && validAccountId(item.id) && item.status &&
-    ["chatgpt", "unsupported"].includes(item.authorizationMethod) && validCount(item.attempt) &&
-    selectionTimestamp(item.createdAt) && selectionTimestamp(item.lastOperationAt) &&
-    (item.loginMode === undefined || typeof item.loginMode === "string");
+    && (item.authorizationRevision === undefined || validItemId(item.authorizationRevision))
+    && (!capabilities.some(key => item[key] === true) || item.authorizationMethod === "chatgpt" && item.authorizationRevision !== undefined);
   const credential = item => object(item) && validItemId(item.id) && typeof item.email === "string" &&
     validCount(item.revision) && item.revision > 0 && validCount(item.generation) && item.generation > 0 &&
     (item.operationEvents === undefined || validCount(item.operationEvents) && item.operationEvents > 0) &&
@@ -92,7 +65,7 @@ export function validateAccountDirectory(data) {
     (item.actions.removeReason === undefined || typeof item.actions.removeReason === "string") &&
     (item.removalRequestedAt === undefined || selectionTimestamp(item.removalRequestedAt)) && observations(item);
   const row = value => object(value) && (value.type === "account"
-    ? account(value.account) && value.id === "account:" + value.account.id && value.credential === undefined
+    ? validAccountSelection(value.account) && value.id === "account:" + value.account.id && value.credential === undefined
     : value.type === "credential" && credential(value.credential) && value.id === "credential:" + value.credential.id && value.account === undefined);
   if (!object(data) || !["all", "accounts", "credentials"].includes(data.type) || data.selectionMode !== "typed" || !Array.isArray(data.items) || !Array.isArray(data.selection) ||
     !data.items.every(row) || !data.selection.every(row) || new Set(data.selection.map(value => value.id)).size !== data.selection.length) fail();
@@ -134,7 +107,7 @@ export function validateAccountDirectory(data) {
     if (value.id !== selected.id || value.type !== selected.type) fail();
     const current = value[value.type], prior = selected[selected.type];
     if (value.type === "account") {
-      if (!selectionFields.every(key => current[key] === prior[key]) || current.loginMode !== prior.loginMode) fail();
+      if (!validAccountVersion(current.accountRecordVersion) || !selectionFields.every(key => current[key] === prior[key])) fail();
     } else if (["id", "email", "userId", "workspace", "revision", "generation", "state", "importedAt", "scopedReferences", "useTargetSettings", "removalRequestedAt", ...observationFields].some(key => current[key] !== prior[key]) ||
       ["upload", "repeatUpload", "download", "remove", "activate", "currentUnconfirmed", "recover", "removeReason"].some(key => current.actions[key] !== prior.actions[key]) ||
       JSON.stringify(current.compatible) !== JSON.stringify(prior.compatible)) fail();
@@ -187,11 +160,10 @@ export function useAccountPolling({ token, page, emailFilter, summaryOnly = fals
   const [discoveryIncomplete, setDiscoveryIncomplete] = useState(false);
   const filterKey = JSON.stringify([emailFilter, directory, directoryFilter]);
   if (!owner.current || owner.current.token !== token || owner.current.page !== page || owner.current.filterKey !== filterKey || owner.current.summaryOnly !== summaryOnly) {
-    const unsupported = owner.current?.token === token && owner.current?.unsupported;
     if (owner.current) owner.current.active = false;
     // Changing consumers invalidates the former response before effect cleanup.
     // Never let a summary make a retained page look freshly verified.
-    owner.current = { token, page, filterKey, emails: [...emailFilter], summaryOnly, directory, directoryFilter, unsupported, identity: {}, active: true, version: 0, polling: null };
+    owner.current = { token, page, filterKey, emails: [...emailFilter], summaryOnly, directory, directoryFilter, identity: {}, active: true, version: 0, polling: null };
   }
   const scope = owner.current;
   const current = () => owner.current === scope && scope.active;
@@ -210,16 +182,9 @@ export function useAccountPolling({ token, page, emailFilter, summaryOnly = fals
       request: async (signal) => {
         if (!current()) throw new Error("读取已取消");
         const version = requestedVersion = scope.version;
-        if (summaryOnly && !scope.unsupported) {
-          try {
-            const data = await apiFetch(token, directory ? "/api/account-directory/summary" : "/api/account-summary", { signal });
-            return { data, version, summary: true };
-          } catch (error) {
-            // Only a missing capability may downgrade. A canceled read or
-            // access refusal must never start a second discovery request.
-            if (![404, 405].includes(error.status) || signal.aborted || !current() || version !== scope.version) throw error;
-            scope.unsupported = true;
-          }
+        if (summaryOnly) {
+          const data = await apiFetch(token, directory ? "/api/account-directory/summary" : "/api/account-summary", { signal });
+          return { data, version, summary: true };
         }
         if (directory) {
           const query = {type:"all", ...directoryFilter, page, pageSize:20};
@@ -245,20 +210,17 @@ export function useAccountPolling({ token, page, emailFilter, summaryOnly = fals
           setTotal(directory ? mergeDirectoryTotal(data.counts) : data.total);
         } else {
           // Validate every field before publishing rows, capabilities or counts.
-          const snapshot = directoryRead ? validateAccountDirectory(data) : validateAccountSnapshot(data, page);
+          const snapshot = directoryRead ? validateAccountDirectory(data) : validateAccountSnapshot(data);
           if (directoryRead && snapshot.type !== (directoryFilter.type || "all")) invalidSnapshot("账号与凭证目录类型不匹配");
-          const total = directoryRead ? mergeDirectoryTotal(snapshot.counts) : snapshot.pagination.totalAll ?? snapshot.pagination.total;
+          const total = directoryRead ? mergeDirectoryTotal(snapshot.counts) : snapshot.pagination.totalAll;
           scope.loaded = true;
           setJobs(snapshot.jobs);
           setJobSelectionIndex(directoryRead ? snapshot.accountSelection : snapshot.selection);
           setDirectory?.(directoryRead ? snapshot : null);
           setPagination(snapshot.pagination);
-          // An incomplete cancellation scope blocks only stop-all. A new
-          // versioned directory cannot fall back to representative counts.
-          const rows = directoryRead ? snapshot.accountSelection : snapshot.selection;
-          const cancellation = data.cancellation === undefined && rows.some(row => row.accountVersion !== undefined)
-            ? null : data.cancellation;
-          setStats(cancellation === undefined ? snapshot.stats : { ...snapshot.stats, cancellation });
+          // Credential-only views omit this scope. Never infer stop-all
+          // authority from the visible account counts or a previous page.
+          setStats({ ...snapshot.stats, cancellation: data.cancellation ?? null });
           setTotal?.(total);
           if (snapshot.pagination.page !== page) setPage(snapshot.pagination.page);
         }

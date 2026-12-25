@@ -59,7 +59,7 @@ type Service struct {
 }
 
 func New(root string, p Provider) (*Service, error) {
-	if root == "" || p.Accounts == nil && p.ListAccounts == nil || p.Acquire == nil {
+	if root == "" || p.ListAccounts == nil || p.ListRetainedIDs == nil || p.Acquire == nil {
 		return nil, errors.New("账号查询服务配置不完整")
 	}
 	disk, err := store.New(filepath.Join(root, "account-insights"))
@@ -68,7 +68,7 @@ func New(root string, p Provider) (*Service, error) {
 	}
 	s := &Service{provider: p, disk: disk, settings: DefaultSettings(), snapshots: map[string]storedSnapshot{}, flights: map[string]*ticket{}, wake: make(chan struct{}, 1), now: time.Now, tick: time.Second, budget: 30 * time.Second, admissionInterval: time.Second}
 	s.persist = disk.WriteJSON
-	if saved, err := s.readSettings(true); err == nil {
+	if saved, err := s.readSettings(); err == nil {
 		s.settings = saved
 	} else if errors.Is(err, ErrPersistence) {
 		s.settings.PersistenceWarning = "账号查询设置版本或内容无效，已安全关闭；原文件保留"
@@ -436,7 +436,7 @@ func (s *Service) RefreshSelection(ids []string, versions, expected map[string]s
 			return Receipt{Accepted: []string{}, Merged: []string{}, Skipped: []Skip{}}, ErrAuthorizationChanged
 		}
 	}
-	return s.refresh(ids, accounts, expected)
+	return s.refresh(ids, accounts)
 }
 
 // RefreshAll considers the full server inventory, independent of the current
@@ -454,7 +454,7 @@ func (s *Service) RefreshAll() (Receipt, error) {
 	return s.refresh(ids, accountMap(list))
 }
 
-func (s *Service) refresh(ids []string, accounts map[string]Account, expected ...map[string]string) (Receipt, error) {
+func (s *Service) refresh(ids []string, accounts map[string]Account) (Receipt, error) {
 	out := Receipt{Accepted: []string{}, Merged: []string{}, Skipped: []Skip{}}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -477,13 +477,9 @@ func (s *Service) refresh(ids []string, accounts map[string]Account, expected ..
 		}
 		if flight := s.flights[id]; flight != nil {
 			if !flight.matches(a) {
-				if len(expected) > 0 && expected[0][id] != "" {
-					out.Skipped = append(out.Skipped, Skip{id, "旧授权的查询尚未结束，请等待后重新选择"})
-				} else {
-					// Legacy callers merge with an outstanding reservation even
-					// when its cancelled transport has not released yet.
-					out.Merged = append(out.Merged, id)
-				}
+				// The previous owner still holds the reservation. New work
+				// cannot inherit its result or promote its automatic request.
+				out.Skipped = append(out.Skipped, Skip{id, "旧授权的查询尚未结束，请等待后重新选择"})
 				continue
 			}
 			// A manual request must not merge into work paused by another

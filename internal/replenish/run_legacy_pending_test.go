@@ -28,23 +28,19 @@ func (f *legacyPendingReader) Observe(ctx context.Context) (remote.Observation, 
 	return f.fixtureRemote.Observe(ctx)
 }
 
-// An older restart rebuilt Pending from this run's claims alone. It retained
-// the preceding observation's receipt checks, then wrote the run before the
-// readback and again after a positive check, before updating the two stages.
-func TestScheduledLegacyInterruptedPendingChecks(t *testing.T) {
-	for _, tc := range []struct {
-		name, phase, cleanup string
-		counted              bool
-	}{
-		{"before-read", "before", "", false},
-		{"before-read-no-match", "missing", "", false},
-		{"confirmed-on-disk", "confirmed", "", false},
-		{"confirmed-by-local-observation", "observed", "", false},
-		{"unrelated-cleanup", "confirmed", "separate", false},
-		{"overlap-before-read", "before", "overlap", false},
-		{"overlap-after-read", "confirmed", "overlap", false},
-		{"overlap-no-match", "missing", "overlap", false},
-		{"already-counted", "confirmed", "overlap", true},
+// A current interruption preserves the prior observation. An old checkpoint
+// that omitted its holds cannot be used to confirm or repeat the readback.
+func TestScheduledInterruptedPendingChecks(t *testing.T) {
+	for _, tc := range []struct{ name, phase, cleanup string }{
+		{"before-read", "before", ""},
+		{"before-read-no-match", "missing", ""},
+		{"confirmed-on-disk", "confirmed", ""},
+		{"confirmed-by-local-observation", "observed", ""},
+		{"unrelated-cleanup", "confirmed", "separate"},
+		{"overlap-before-read", "before", "overlap"},
+		{"overlap-after-read", "confirmed", "overlap"},
+		{"overlap-no-match", "missing", "overlap"},
+		{"overlap-observation", "observed", "overlap"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -52,6 +48,7 @@ func TestScheduledLegacyInterruptedPendingChecks(t *testing.T) {
 			reader := &legacyPendingReader{fixtureRemote: x.f, found: tc.phase != "missing"}
 			x.c.Adapter = reader
 			r.Action, r.Scheduled, r.Code = "auto-maintain", true, "interrupted_check_receipts"
+			r.PolicySnapshot = &RunPolicy{IntervalMinutes: 7}
 			r.Planned, r.Dispatched, r.Accepted, r.Pending, r.Remaining = 3, 0, 0, 1, 2
 			r.Results[0] = UploadResult{ID: item.ID, OperationID: item.OperationID,
 				State: "upload_unknown", Outcome: "unknown", Code: r.Code}
@@ -77,12 +74,8 @@ func TestScheduledLegacyInterruptedPendingChecks(t *testing.T) {
 					r.Pending++ // The cleanup receipt was absent from the replenishment observation.
 				}
 			}
-			if tc.counted {
-				// The current writer can already include all checks. They must
-				// not be added to either the run or its phase a second time.
-				r.Pending += len(r.ReceiptChecks)
-				r.ReplenishStage.Pending += len(r.ReceiptChecks)
-			}
+			r.Pending += len(r.ReceiptChecks)
+			r.ReplenishStage.Pending += len(r.ReceiptChecks)
 			wantReads, wantSaved, wantStage := 1, 1, len(r.ReceiptChecks)
 			wantCode, wantCheck := "automatic_attention", "remote_binding_confirmed"
 			switch tc.phase {
@@ -90,16 +83,13 @@ func TestScheduledLegacyInterruptedPendingChecks(t *testing.T) {
 				wantReads = 0
 				r.Accepted, r.Pending = 1, r.Pending-1
 				r.UploadReadback.Code, r.UploadReadback.CheckedAt, r.UploadReadback.RemoteID = wantCheck, time.Now().UTC(), item.RemoteID
-				if tc.counted {
-					r.Dispatched = 1
-				}
+				r.Dispatched = 1
 			case "observed":
 				wantReads = 0
 			case "missing":
 				wantSaved, wantTotal, wantStage = 0, wantTotal+1, wantStage+1
 				wantCode, wantCheck = "upload_result_unknown", "upload_result_unknown"
 			}
-			commitResponse(t, x, r)
 			if err := commit(ctx, x.svc.path(r.Target, "scheduled-operation"), inspectionReference{r.OperationID, 7}); err != nil {
 				t.Fatal(err)
 			}
@@ -110,6 +100,19 @@ func TestScheduledLegacyInterruptedPendingChecks(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			incomplete := r
+			incomplete.Pending -= len(incomplete.ReceiptChecks)
+			commitResponse(t, x, incomplete)
+			if _, err := x.svc.previousInspection(ctx, r.Target); !errors.Is(err, ErrStorage) {
+				t.Fatal("the scheduler reconstructed omitted pending checks", err)
+			}
+			if got, err := x.svc.Act(ctx, r.Target, r.Action, r.OperationID, r.PolicyRevision, r.ConfigRevision); !errors.Is(err, ErrStorage) || !got.FinishedAt.IsZero() {
+				t.Fatal("same-ID request closed an inconsistent journal", err)
+			}
+			if _, err := os.Stat(x.svc.path(r.Target, "dispatch-time")); !errors.Is(err, os.ErrNotExist) || reader.reads != 0 {
+				t.Fatal("unverified counters changed cooldown or repeated a read", err)
+			}
+			commitResponse(t, x, r)
 			var finished, checked time.Time
 			for attempt := range 2 {
 				var got Run
@@ -117,7 +120,7 @@ func TestScheduledLegacyInterruptedPendingChecks(t *testing.T) {
 				if (attempt == 0) == (tc.phase == "observed") {
 					got, err = x.svc.Act(ctx, r.Target, r.Action, r.OperationID, r.PolicyRevision, r.ConfigRevision)
 				} else {
-					got, err = x.svc.previousInspection(ctx, r.Target, 7)
+					got, err = x.svc.previousInspection(ctx, r.Target)
 				}
 				if err != nil || got.FinishedAt.IsZero() || got.Code != wantCode || got.Pending != wantTotal ||
 					got.Accepted != wantSaved || got.Dispatched != wantSaved || got.Remaining != 2 ||
@@ -151,7 +154,7 @@ func TestScheduledLegacyInterruptedPendingChecks(t *testing.T) {
 
 // A direct policy recovery has no maintenance stages. Its top-level count
 // must retain the same evidence as the scheduled wrapper.
-func TestRunRecoveryLegacyPendingWithoutStages(t *testing.T) {
+func TestRunRecoveryPendingWithoutStages(t *testing.T) {
 	for _, confirmed := range []bool{true, false} {
 		x, item, r := responseIntent(t, "cpa")
 		reader := &legacyPendingReader{fixtureRemote: x.f, found: confirmed}
@@ -160,6 +163,11 @@ func TestRunRecoveryLegacyPendingWithoutStages(t *testing.T) {
 		r.Results[0] = UploadResult{ID: item.ID, OperationID: item.OperationID, State: "upload_unknown", Outcome: "unknown", Code: r.Code}
 		r.UploadReadback = &UploadReadback{ClaimRef: r.Claims[0], Code: r.Code}
 		r.ReceiptChecks = []ReceiptCheck{{ID: advanceKey("previous"), OperationID: newID(), State: "pending", Code: "cpa_saved_waiting_listing", ObservedAt: r.At, DeliveryOutcome: "saved"}}
+		commitResponse(t, x, r)
+		if got, err := x.svc.Act(t.Context(), r.Target, r.Action, r.OperationID, r.PolicyRevision, r.ConfigRevision); !errors.Is(err, ErrStorage) || !got.FinishedAt.IsZero() || reader.reads != 0 {
+			t.Fatal("missing prior checks did not stop direct recovery", err)
+		}
+		r.Pending++
 		commitResponse(t, x, r)
 		wantPending, wantCode := 2, "upload_result_unknown"
 		if confirmed {

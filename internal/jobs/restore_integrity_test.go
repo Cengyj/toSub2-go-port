@@ -19,31 +19,54 @@ func TestRestoreV2RejectsLossBeforeReplacingMetadata(t *testing.T) {
 	const one = `{"id":"one","email":"first@example.test","status":"imported"}`
 	const trash = `[{"id":"removed","email":"first@example.test","state":"trashed","deletedAt":"2026-12-01T00:00:00Z","jobs":[` + one + `]}]`
 	const good = `{"version":2,"jobs":[` + one + `],"trash":[]}`
+	const retained = `{"version":2,"jobs":[],"trash":` + trash + `}`
 	for name, input := range map[string]string{
-		"null-version":       `{"version":null,"jobs":[],"trash":[]}`,
-		"negative-version":   `{"version":-1,"jobs":[],"trash":[]}`,
-		"missing":            `{"version":2,"trash":[]}`,
-		"null":               `{"version":2,"jobs":null,"trash":[]}`,
-		"invalid-row":        `{"version":2,"jobs":[` + one + `,{"id":"two","email":"second@example.test","created_at":"invalid"}],"trash":[]}`,
-		"missing-email":      `{"version":2,"jobs":[` + one + `,{"id":"two"}],"trash":[]}`,
-		"null-email":         `{"version":2,"jobs":[` + one + `,{"id":"two","email":null}],"trash":[]}`,
-		"duplicate-id":       `{"version":2,"jobs":[` + one + `,{"id":"one","email":"second@example.test"}],"trash":[]}`,
-		"root-version-alias": `{"version":2,"Version":3,"jobs":[` + one + `],"trash":[]}`,
-		"root-jobs-alias":    `{"version":2,"jobs":[],"Jobs":[` + one + `],"trash":[]}`,
-		"root-trash-alias":   `{"version":2,"jobs":[],"trash":[],"Trash":` + trash + `}`,
-		"entry-jobs-alias":   `{"version":2,"jobs":[],"trash":` + strings.Replace(trash, `"jobs":[`, `"Jobs":[{"id":"other","email":"first@example.test"}],"jobs":[`, 1) + `}`,
-		"entry-id-alias":     `{"version":2,"jobs":[],"trash":` + strings.Replace(trash, `"id":"removed"`, `"id":"removed","ID":"replaced"`, 1) + `}`,
-		"duplicate-list":     `{"version":2,"jobs":[` + one + `],"jobs":[],"trash":[]}`,
-		"duplicate-trash":    `{"version":2,"jobs":[],"trash":` + trash + `,"tr\u0061sh":[]}`,
-		"duplicate-field":    `{"version":2,"jobs":[{"id":"one","id":"two","email":"test@example.test"}],"trash":[]}`,
-		"competing-alias":    `{"version":2,"jobs":[{"id":"one","ID":"two","email":"test@example.test"}],"trash":[]}`,
-		"trash-alias":        `{"version":2,"jobs":[],"trash":` + strings.Replace(trash, `"id":"one"`, `"id":"one","ID":"two"`, 1) + `}`,
-		"nested-duplicate":   `{"version":2,"jobs":[{"id":"first","email":"first@example.test","log_entries":[{"message":"first","message":"second"}]}],"trash":[]}`,
-		"invalid-id":         `{"version":2,"jobs":[` + one + `,{"id":"..","email":"second@example.test"}],"trash":[]}`,
-		"trash-id":           `{"version":2,"jobs":[{"id":"one","email":"second@example.test"}],"trash":` + trash + `}`,
-		"trash-email":        `{"version":2,"jobs":[{"id":"two","email":"FIRST@example.test"}],"trash":` + trash + `}`,
-		"not-directory":      good,
-		"symlink":            good,
+		"null-document":         "null",
+		"single-record":         one,
+		"unversioned":           `{"jobs":[` + one + `],"trash":[]}`,
+		"version-zero":          `{"version":0,"jobs":[` + one + `],"trash":[]}`,
+		"version-one":           `{"version":1,"jobs":[` + one + `],"trash":[]}`,
+		"version-one-trash":     `{"version":1,"jobs":[],"trash":` + trash + `}`,
+		"mixed-root":            `{"version":2,"jobs":[` + one + `],"trash":[],"email":"other@example.test"}`,
+		"null-version":          `{"version":null,"jobs":[],"trash":[]}`,
+		"negative-version":      `{"version":-1,"jobs":[],"trash":[]}`,
+		"missing":               `{"version":2,"trash":[]}`,
+		"null":                  `{"version":2,"jobs":null,"trash":[]}`,
+		"invalid-row":           `{"version":2,"jobs":[` + one + `,{"id":"two","email":"second@example.test","created_at":"invalid"}],"trash":[]}`,
+		"missing-email":         `{"version":2,"jobs":[` + one + `,{"id":"two"}],"trash":[]}`,
+		"null-email":            `{"version":2,"jobs":[` + one + `,{"id":"two","email":null}],"trash":[]}`,
+		"duplicate-id":          `{"version":2,"jobs":[` + one + `,{"id":"one","email":"second@example.test"}],"trash":[]}`,
+		"root-version-alias":    `{"version":2,"Version":3,"jobs":[` + one + `],"trash":[]}`,
+		"root-jobs-alias":       `{"version":2,"jobs":[],"Jobs":[` + one + `],"trash":[]}`,
+		"root-trash-alias":      `{"version":2,"jobs":[],"trash":[],"Trash":` + trash + `}`,
+		"spelling-version":      strings.Replace(good, `"version"`, `"Version"`, 1),
+		"spelling-jobs":         strings.Replace(good, `"jobs"`, `"Jobs"`, 1),
+		"spelling-trash":        strings.Replace(retained, `"trash"`, `"Trash"`, 1),
+		"spelling-email":        strings.Replace(good, `"email"`, `"e_mail"`, 1),
+		"spelling-equal-id":     strings.Replace(good, `"id":"one"`, `"id":"one","ID":"one"`, 1),
+		"spelling-queued":       strings.Replace(good, `"status":"imported"`, `"status":"queued","operationStatus":"queued"`, 1),
+		"spelling-paused":       strings.Replace(good, `"status"`, `"recoveryPaused":true,"status"`, 1),
+		"spelling-receipt":      strings.Replace(good, `"status"`, `"totpIntentReceipts":{},"status"`, 1),
+		"spelling-origin":       strings.Replace(good, `"status"`, `"logArchiveOrigin":"0001-01-01T00:00:00Z","status"`, 1),
+		"spelling-expiry":       strings.Replace(good, `"status"`, `"subscriptionExpiresAt":"2035-01-01T00:00:00Z","status"`, 1),
+		"spelling-phone":        strings.Replace(good, `"status"`, `"phoneRetryRequired":true,"status"`, 1),
+		"spelling-retained":     strings.Replace(retained, `"status"`, `"oauthResultId":"synthetic","status"`, 1),
+		"spelling-trash-jobs":   strings.Replace(retained, `"jobs":[{`, `"Jobs":[{`, 1),
+		"spelling-trash-time":   strings.Replace(retained, `"deletedAt"`, `"DeletedAt"`, 1),
+		"spelling-trash-review": strings.Replace(retained, `"state":"trashed"`, `"state":"purging","purgeStartedAt":"2026-12-02T00:00:00Z","purge_directory_review":["one"]`, 1),
+		"entry-jobs-alias":      `{"version":2,"jobs":[],"trash":` + strings.Replace(trash, `"jobs":[`, `"Jobs":[{"id":"other","email":"first@example.test"}],"jobs":[`, 1) + `}`,
+		"entry-id-alias":        `{"version":2,"jobs":[],"trash":` + strings.Replace(trash, `"id":"removed"`, `"id":"removed","ID":"replaced"`, 1) + `}`,
+		"duplicate-list":        `{"version":2,"jobs":[` + one + `],"jobs":[],"trash":[]}`,
+		"duplicate-trash":       `{"version":2,"jobs":[],"trash":` + trash + `,"tr\u0061sh":[]}`,
+		"duplicate-field":       `{"version":2,"jobs":[{"id":"one","id":"two","email":"test@example.test"}],"trash":[]}`,
+		"competing-alias":       `{"version":2,"jobs":[{"id":"one","ID":"two","email":"test@example.test"}],"trash":[]}`,
+		"trash-alias":           `{"version":2,"jobs":[],"trash":` + strings.Replace(trash, `"id":"one"`, `"id":"one","ID":"two"`, 1) + `}`,
+		"nested-duplicate":      `{"version":2,"jobs":[{"id":"first","email":"first@example.test","log_entries":[{"message":"first","message":"second"}]}],"trash":[]}`,
+		"invalid-id":            `{"version":2,"jobs":[` + one + `,{"id":"..","email":"second@example.test"}],"trash":[]}`,
+		"trash-id":              `{"version":2,"jobs":[{"id":"one","email":"second@example.test"}],"trash":` + trash + `}`,
+		"trash-email":           `{"version":2,"jobs":[{"id":"two","email":"FIRST@example.test"}],"trash":` + trash + `}`,
+		"not-directory":         good,
+		"symlink":               good,
 	} {
 		t.Run(name, func(t *testing.T) {
 			st, err := store.New(t.TempDir())
@@ -269,12 +292,12 @@ func TestRestoreV2ConcurrentChangeRefusesStaleReplacement(t *testing.T) {
 	}
 }
 
-func TestRestoreV2SingleCaseAliasRetainsBothCollections(t *testing.T) {
+func TestRestoreV2RetainsBothCollectionsAcrossRestarts(t *testing.T) {
 	st, err := store.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw := []byte(`{"Version":2,"Jobs":[{"ID":"active","Email":"a@example.test","status":"imported"}],"Trash":[{"ID":"removed","Email":"b@example.test","State":"trashed","DeletedAt":"2026-12-01T00:00:00Z","Jobs":[{"ID":"before","Email":"b@example.test"}]}]}`)
+	raw := []byte(`{"version":2,"jobs":[{"id":"active","email":"a@example.test","status":"imported"}],"trash":[{"id":"removed","email":"b@example.test","state":"trashed","deletedAt":"2026-12-01T00:00:00Z","jobs":[{"id":"before","email":"b@example.test"}]}]}`)
 	if err := st.WriteBytes(t.Context(), "job-meta.json", raw); err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +308,7 @@ func TestRestoreV2SingleCaseAliasRetainsBothCollections(t *testing.T) {
 		m.cancel()
 		entry := m.trash["removed"]
 		if err != nil || len(m.jobs) != 1 || m.jobs["active"] == nil || len(m.trash) != 1 || entry == nil || len(entry.Jobs) != 1 || entry.Jobs[0].ID != "before" || len(m.pending) != 0 {
-			t.Fatal("case-only aliases lost history or scheduled work", err)
+			t.Fatal("restore lost active or retained history or scheduled work", err)
 		}
 	}
 }

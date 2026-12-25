@@ -228,7 +228,7 @@ func (s *Service) run(ctx context.Context, t *ticket, cfg Settings) {
 		return
 	}
 	commitCtx, validate = lease.Context, lease.Validate
-	if lease.AccountVersion != t.accountVersion || lease.AuthorizationRevision != "" && lease.AuthorizationRevision != accountRevision {
+	if lease.AccountVersion != t.accountVersion || accountRevision == "" || lease.AuthorizationRevision != accountRevision {
 		s.complete(commitCtx, t, cfg, accountRevision, protocol.InsightResult{}, "superseded", ErrAuthorizationChanged.Error(), validate)
 		finished = true
 		return

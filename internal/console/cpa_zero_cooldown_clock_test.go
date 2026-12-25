@@ -88,16 +88,17 @@ func TestCPAMonitorZeroCooldownIgnoresRestoredFutureAttempt(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"files": []any{entry}})
 	}))
 	defer remote.Close()
-	connectSharedMonitors(t, restored, remote.URL, remote.URL)
-	policy := poolPolicyBody(restored, "cpa", true)
-	policy["excludedPlanTypes"], policy["cooldownMinutes"] = []string{}, 0
-	if w := frontendRequest(restored, http.MethodPost, "/api/pool-monitor", policy, "test"); w.Code != http.StatusOK {
-		t.Fatalf("zero cooldown policy rejected: %d %s", w.Code, w.Body.String())
-	}
-	w := frontendRequest(restored, http.MethodPost, "/api/pool-monitor/check", map[string]any{"revision": restored.poolMonitor.Revision}, "test")
-	var state struct{ LastResult cpaMonitorSummary }
-	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &state) != nil || state.LastResult.Checked != 1 || state.LastResult.Started != 1 || state.LastResult.Cooldown != 0 || reads.Load() != 1 {
-		t.Fatalf("future attempt blocked zero cooldown: status=%d result=%+v reads=%d", w.Code, state.LastResult, reads.Load())
+	saveCPAFixture(t, restored, remote.URL)
+	policy := pipelinePoolPolicyBody(t, restored, "cpa", true)
+	automation := policy["automationPolicy"].(poolAutomationPolicy)
+	automation.AutoReloginEnabled, automation.ReloginFirst, automation.CooldownMinutes = true, true, 0
+	policy["automationPolicy"] = automation
+	applyPoolV3(t, restored, policy)
+	w := frontendRequest(restored, http.MethodPost, "/api/pool-monitor/check", cpaPoolCheck(restored), restored.token)
+	var state struct{ Pipeline poolPipelineStatus }
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &state) != nil || state.Pipeline.RepairSummary.Checked != 1 ||
+		state.Pipeline.RepairSummary.Started != 1 || state.Pipeline.RepairSummary.Cooldown != 0 || reads.Load() != 2 {
+		t.Fatalf("future attempt blocked zero cooldown: status=%d result=%+v reads=%d", w.Code, state.Pipeline.RepairSummary, reads.Load())
 	}
 	queued, _ := restoredManager.Get(job.ID)
 	if queued.Status != jobs.StatusQueued || queued.LastOperationType != "automatic_relogin" || queued.UploadTarget != jobs.UploadTargetCPA {

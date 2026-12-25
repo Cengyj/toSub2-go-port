@@ -11,8 +11,8 @@ import (
 	"tosub2-go-port/internal/protocol"
 )
 
-func insightAdmissionLease(ctx context.Context, run func()) *Lease {
-	return &Lease{Context: ctx, Validate: ctx.Err, Release: func() {}, Query: func(context.Context, protocol.InsightsOptions) protocol.InsightResult {
+func insightAdmissionLease(ctx context.Context, revision string, run func()) *Lease {
+	return &Lease{Context: ctx, AuthorizationRevision: revision, Validate: ctx.Err, Release: func() {}, Query: func(context.Context, protocol.InsightsOptions) protocol.InsightResult {
 		run()
 		return protocol.InsightResult{Usage: &protocol.InsightUsage{Source: "synthetic-admitted"}}
 	}}
@@ -40,7 +40,7 @@ func TestInsightPausedAutomaticQueueDoesNotBlockManual(t *testing.T) {
 				if id != credential.ID {
 					t.Error("old automatic work reached query admission")
 				}
-				return insightAdmissionLease(ctx, func() { queries.Add(1) }), nil
+				return insightAdmissionLease(ctx, credential.Revision, func() { queries.Add(1) }), nil
 			}
 			s.enqueueLocked(account, "old-mode-automatic", true)
 			if _, err := s.Refresh([]string{credential.ID}); err != nil {
@@ -70,7 +70,7 @@ func TestInsightManualRequestPromotesPausedAutomaticTicket(t *testing.T) {
 		return nil, ErrAutomaticAdmissionDenied
 	}
 	s.provider.Acquire = func(ctx context.Context, _ string) (*Lease, error) {
-		return insightAdmissionLease(ctx, func() { queries.Add(1) }), nil
+		return insightAdmissionLease(ctx, a.Revision, func() { queries.Add(1) }), nil
 	}
 	s.enqueueLocked(a, "original-automatic", true)
 	receipt, err := s.RefreshExpected([]string{a.ID}, map[string]string{a.ID: a.Revision})
@@ -100,7 +100,7 @@ func TestInsightAutomaticBusyRetriesBehindManual(t *testing.T) {
 		return func() { releases.Add(1) }, nil
 	}
 	s.provider.Acquire = func(ctx context.Context, id string) (*Lease, error) {
-		return insightAdmissionLease(ctx, func() {
+		return insightAdmissionLease(ctx, a.Revision, func() {
 			if id == a.ID {
 				autoQueries.Add(1)
 			} else {
@@ -147,7 +147,7 @@ func TestInsightAutomaticLeaseHeldThroughCommitAndCancellation(t *testing.T) {
 				if !held.Load() {
 					t.Error("grant acquired before automatic lease")
 				}
-				return insightAdmissionLease(ctx, func() {
+				return insightAdmissionLease(ctx, a.Revision, func() {
 					if !held.Load() {
 						t.Error("query ran without automatic lease")
 					}
@@ -202,7 +202,7 @@ func TestInsightManualMergeDuringAutomaticAdmissionSurvivesDenial(t *testing.T) 
 		return nil, ErrAutomaticAdmissionDenied
 	}
 	s.provider.Acquire = func(ctx context.Context, _ string) (*Lease, error) {
-		return insightAdmissionLease(ctx, func() { queries.Add(1) }), nil
+		return insightAdmissionLease(ctx, a.Revision, func() { queries.Add(1) }), nil
 	}
 	s.enqueueLocked(a, "awaiting-mode", true)
 	s.dispatch()

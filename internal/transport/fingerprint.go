@@ -74,20 +74,6 @@ func ProfileForPlatform(name, platform string) Profile {
 	return Profile{Name: resolved, Major: major, Platform: label, NavigatorPlatform: navigator, AcceptLanguage: "zh-CN,zh;q=0.9,en;q=0.8", UserAgent: fmt.Sprintf("Mozilla/5.0 (%s) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%d.0.0.0 Safari/537.36", token, major), ClientHints: fmt.Sprintf(`"Chromium";v="%d", "Google Chrome";v="%d", "Not.A/Brand";v="99"`, major, major)}
 }
 
-// ChooseProfile is kept for source compatibility. A supplied net/http client
-// cannot probe TLS profiles and is explicitly rejected; use ProbeFingerprintClient.
-func ChooseProfile(ctx context.Context, explicit, validationURL string, client *http.Client) (Profile, error) {
-	if client != nil {
-		return Profile{}, errors.New("net/http cannot probe TLS profiles; use ProbeFingerprintClient")
-	}
-	c, e := ProbeFingerprintClient(ctx, explicit, "", validationURL, nil)
-	if e != nil {
-		return Profile{}, e
-	}
-	defer c.Close()
-	return ProfileFor(c.Profile()), nil
-}
-
 const (
 	ProfileProbeTimeout      = 15 * time.Second
 	ProfileProbeTotalTimeout = 300 * time.Second

@@ -12,6 +12,20 @@ import (
 	"tosub2-go-port/internal/settings"
 )
 
+func applyTestSub2Connection(t *testing.T, s *Server, config map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	const path = "/api/integration-settings/sub2api"
+	current, err := s.integrationSettings.Load(t.Context(), settings.Sub2API)
+	if err != nil {
+		t.Fatal("test Sub2API settings unavailable", err)
+	}
+	w := frontendRequest(s, http.MethodPut, path, map[string]any{"revision": current.Revision, "config": config}, s.token)
+	if w.Code != http.StatusOK {
+		return w
+	}
+	return frontendRequest(s, http.MethodPost, "/api/sub2api/monitor", map[string]any{"protectedRevision": current.Revision + 1}, s.token)
+}
+
 func TestIntegrationSettingsPrivateScopeAndExplicitCommit(t *testing.T) {
 	p, err := credentials.NewMemoryStateProtector()
 	if err != nil {
@@ -29,7 +43,7 @@ func TestIntegrationSettingsPrivateScopeAndExplicitCommit(t *testing.T) {
 	if obsolete.Code != http.StatusBadRequest || !strings.Contains(obsolete.Body.String(), "SUB2API_SCOPED_KEY_REQUIRED") || strings.Contains(obsolete.Body.String(), "old-private-canary") {
 		t.Fatal("obsolete protected key saved or exposed", obsolete.Code)
 	}
-	request := map[string]any{"revision": 0, "config": map[string]any{"adminApiKey": fixtureScopedKey, "empty": []string{}, "enabled": false, "zero": 0}}
+	request := map[string]any{"revision": 0, "config": map[string]any{"baseUrl": "https://sub.synthetic.invalid", "adminApiKey": fixtureScopedKey, "empty": []string{}, "enabled": false, "zero": 0}}
 	w := frontendRequest(s, http.MethodPut, path, request, "test")
 	if w.Code != http.StatusOK {
 		t.Fatal(w.Code, w.Body.String())
@@ -44,6 +58,15 @@ func TestIntegrationSettingsPrivateScopeAndExplicitCommit(t *testing.T) {
 	w = frontendRequest(s, http.MethodPut, path, request, "test")
 	if w.Code != http.StatusConflict || strings.Contains(w.Body.String(), fixtureScopedKey) {
 		t.Fatal("stale browser overwrite or secret in error", w.Body.String())
+	}
+	for _, body := range []map[string]any{{"revision": 1, "config": request["config"]}, {"revision": 1, "confirm": true}, {"revision": 0}, {"Revision": 1}} {
+		if w := frontendRequest(s, http.MethodPost, path+"/confirm", body, "test"); w.Code != http.StatusBadRequest {
+			t.Fatal("confirmation accepted more than the saved revision", w.Code)
+		}
+	}
+	mixed := map[string]any{"revision": 1, "config": request["config"], "monitorEnabled": true}
+	if w := frontendRequest(s, http.MethodPut, path, mixed, "test"); w.Code != http.StatusBadRequest {
+		t.Fatal("replacement accepted a detached monitor switch", w.Code)
 	}
 	w = frontendRequest(s, http.MethodPost, path+"/confirm", map[string]any{"revision": 1}, "test")
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"verified":true`) {
@@ -78,23 +101,17 @@ func TestProtectedSettingsStaleApplicationCannotOverwriteProcess(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	mail := map[string]any{"protectedRevision": 2, "config": map[string]any{"method": "POST", "url": "https://mail.example.test/current"}}
-	w := frontendRequest(s, http.MethodPost, "/api/mail-request-config", mail, "test")
-	if w.Code != http.StatusOK {
-		t.Fatal(w.Code, w.Body.String())
+	w := frontendRequest(s, http.MethodPost, "/api/mail-request-config", map[string]any{"config": map[string]any{"method": "GET"}}, s.token)
+	mail, err := s.accountMailConfig(t.Context())
+	if w.Code != http.StatusNotFound || err != nil || mail.URL != "https://mail.example.test/current" || mail.Method != "POST" {
+		t.Fatal("obsolete mail route changed current settings", w.Code, err)
 	}
-	mail["protectedRevision"] = 1
-	mail["config"] = map[string]any{"method": "GET", "url": "https://mail.example.test/stale"}
-	w = frontendRequest(s, http.MethodPost, "/api/mail-request-config", mail, "test")
-	if w.Code != http.StatusConflict || s.mail.URL != "https://mail.example.test/current" || s.mail.Method != "POST" {
-		t.Fatal("stale mail configuration applied", w.Code)
-	}
-	monitor := map[string]any{"protectedRevision": 2, "baseUrl": "https://sub.example.test", "adminApiKey": fixtureScopedKey, "enabled": false}
+	monitor := map[string]any{"protectedRevision": 2}
 	w = frontendRequest(s, http.MethodPost, "/api/sub2api/monitor", monitor, "test")
 	if w.Code != http.StatusOK {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	monitor["protectedRevision"], monitor["adminApiKey"] = 1, rotatedScopedKey
+	monitor["protectedRevision"] = 1
 	w = frontendRequest(s, http.MethodPost, "/api/sub2api/monitor", monitor, "test")
 	if w.Code != http.StatusConflict || s.monitorConfig.APIKey != fixtureScopedKey || strings.Contains(w.Body.String(), "synthetic-") {
 		t.Fatal("stale Sub2API configuration applied", w.Code)
@@ -134,6 +151,10 @@ func TestIntegrationSettingsRejectsUnusableSub2ConnectionBeforeSave(t *testing.T
 		{"empty", "baseUrl", ""},
 		{"type", "baseUrl", 1},
 		{"groups", "groupIds", []any{2, json.Number("3.0000000000000001")}},
+		{"obsolete_private_key", "apiKey", nil},
+		{"obsolete_group", "groupId", 2},
+		{"monitor_switch", "monitorEnabled", false},
+		{"monitor_exclusions", "excludedPlanTypes", []string{}},
 		{"load_factor", "loadFactor", 0},
 		{"priority", "priority", -1},
 		{"timezone", "openaiRequestTimezone", "Invalid/Synthetic"},

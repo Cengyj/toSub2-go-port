@@ -65,7 +65,7 @@ func TestTrashHTTPDefaultsSettingsAndRevisionConflict(t *testing.T) {
 		}
 	}
 }
-func TestTrashHTTPLegacyDeleteRetainsHistoryAndRequiresPurgeConfirmation(t *testing.T) {
+func TestTrashHTTPConfirmedMoveRetainsHistoryAndRequiresPurgeConfirmation(t *testing.T) {
 	s, m, root := trashConsole(t)
 	for _, id := range []string{"old-job", "new-job"} {
 		if _, err := m.Submit(jobs.Spec{ID: id, Email: "archive@example.test", ImportOnly: true}); err != nil {
@@ -79,8 +79,8 @@ func TestTrashHTTPLegacyDeleteRetainsHistoryAndRequiresPurgeConfirmation(t *test
 			t.Fatal(err)
 		}
 	}
-	w := trashRequest(s, http.MethodPost, "/api/jobs/delete-batch", `{"ids":["new-job"]}`)
-	if w.Code != 200 || !strings.Contains(w.Body.String(), `"moved":1`) || !strings.Contains(w.Body.String(), "old-job") {
+	w := trashRequest(s, http.MethodPost, "/api/account-trash/move", confirmedTrashMoveJSON(t, m, "new-job"))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"moved":1`) || !strings.Contains(w.Body.String(), "old-job") || strings.Contains(w.Body.String(), `"deleted":`) {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	if len(m.List()) != 0 || len(m.ListTrash()) != 1 {
@@ -115,7 +115,7 @@ func TestTrashHTTPLegacyDeleteRetainsHistoryAndRequiresPurgeConfirmation(t *test
 		if raw, err := os.ReadFile(filepath.Join(root, id, "synthetic-artifact")); err != nil || string(raw) != "retained synthetic data" {
 			t.Fatal("unverified data changed", err)
 		}
-		owner, err := json.Marshal(map[string]string{"id": id, "email": "archive@example.test"})
+		owner, err := json.Marshal(jobMetadataFixture(map[string]any{"id": id, "email": "archive@example.test"}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -127,7 +127,7 @@ func TestTrashHTTPLegacyDeleteRetainsHistoryAndRequiresPurgeConfirmation(t *test
 	if w.Code != 200 || len(m.List()) != 2 {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	if w = trashRequest(s, http.MethodPost, "/api/account-trash/move", `{"ids":["old-job"]}`); w.Code != 200 {
+	if w = trashRequest(s, http.MethodPost, "/api/account-trash/move", confirmedTrashMoveJSON(t, m, "new-job")); w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	entry = m.ListTrash()[0]
@@ -153,7 +153,7 @@ func TestTrashHTTPHistoryCarriesLastOperationOutcomeAndTime(t *testing.T) {
 	if err != nil || !m.Cancel(job.ID) {
 		t.Fatal("could not create a canceled retained operation", err)
 	}
-	if w := trashRequest(s, http.MethodPost, "/api/account-trash/move", `{"ids":["outcome-history"]}`); w.Code != http.StatusOK {
+	if w := trashRequest(s, http.MethodPost, "/api/account-trash/move", confirmedTrashMoveJSON(t, m, "outcome-history")); w.Code != http.StatusOK {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	w := trashRequest(s, http.MethodGet, "/api/account-trash", "")
@@ -180,7 +180,7 @@ func TestTrashHTTPStorageFailureNeverFallsBackToHardDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.recycleBin = nil
-	w := trashRequest(s, http.MethodPost, "/api/jobs/delete-batch", `{"ids":["retained"]}`)
+	w := trashRequest(s, http.MethodPost, "/api/account-trash/move", confirmedTrashMoveJSON(t, m, "retained"))
 	if w.Code != 503 {
 		t.Fatal(w.Code)
 	}
@@ -232,11 +232,17 @@ func TestTrashHTTPDuplicateCannotReleaseAnotherSMSFence(t *testing.T) {
 			return ctx.Err()
 		}
 	})
-	body, _ := json.Marshal(map[string]any{"ids": []string{j.ID}})
+	body := confirmedTrashMoveJSON(t, m, j.ID)
 	first, second := make(chan *httptest.ResponseRecorder, 1), make(chan *httptest.ResponseRecorder, 1)
-	go func() { first <- trashRequest(s, http.MethodPost, "/api/account-trash/move", string(body)) }()
-	<-entered
-	go func() { second <- trashRequest(s, http.MethodPost, "/api/account-trash/move", string(body)) }()
+	go func() { first <- trashRequest(s, http.MethodPost, "/api/account-trash/move", body) }()
+	select {
+	case <-entered:
+	case w := <-first:
+		t.Fatal("confirmed move did not enter the pause hook", w.Code)
+	case <-time.After(5 * time.Second):
+		t.Fatal("move blocked before the pause hook")
+	}
+	go func() { second <- trashRequest(s, http.MethodPost, "/api/account-trash/move", body) }()
 	select {
 	case w := <-second:
 		t.Fatalf("duplicate escaped action gate: %d", w.Code)
@@ -252,7 +258,7 @@ func TestTrashHTTPDuplicateCannotReleaseAnotherSMSFence(t *testing.T) {
 	if w := <-first; w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	if w := <-second; w.Code != 404 {
+	if w := <-second; w.Code != http.StatusConflict {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	s.smsMu.Lock()

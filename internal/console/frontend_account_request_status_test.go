@@ -48,7 +48,7 @@ assert(view.badges.length===1&&view.badges[0].httpStatus===403,"inconsistent suc
 `)
 }
 
-func TestFrontendAccountRequestNewerLegacyProbePreservesBusinessAndNetworkErrors(t *testing.T) {
+func TestFrontendAccountRequestRejectsUnconfirmedProbeWithoutHidingActualFailures(t *testing.T) {
 	vm := frontendBrowserVM(t, "accountHTTP")
 	frontendPollingRun(t, vm, `
 const old="2026-11-06T00:00:00Z",newer="2026-11-06T00:00:00.010Z";
@@ -56,7 +56,9 @@ for(const [httpStatus,errorCode,label] of [[200,"invalid_response","响应异常
  const observation={source:"candy",status:"failed",httpStatus,errorCode,finishedAt:old,message:"安全探针说明"};
  const qualitySnapshot={httpObservation:{...observation,finishedAt:newer,model:"synthetic-model"}};
  const view=Browser.describeAccountRequestStatuses({qualitySnapshot,requestObservations:[observation]});
- assert(view.badges.length===1&&view.badges[0].label===label&&view.probeStatus?.httpStatus===httpStatus&&view.probeStatus?.message===observation.message&&view.probeStatus?.model==="synthetic-model","newer legacy clock dropped a business/network failure or lost its actual response");
+ assert(view.badges.length===1&&view.badges[0].label===label,"confirmed business or transport diagnostic disappeared");
+ if(httpStatus===302)assert(view.probeStatus?.httpStatus===httpStatus&&view.probeStatus?.message===observation.message&&view.probeStatus?.model==="synthetic-model","real HTTP failure lost its observation");
+ else assert(!view.probeStatus&&view.requestErrors[0]?.observedAt===old&&view.requestErrors[0].message===observation.message,"unconfirmed probe replaced the recorded request failure");
 }
 `)
 }
@@ -104,8 +106,8 @@ func TestFrontendAccountRequestDetailsShowOnlyLatestSafeResult(t *testing.T) {
 	frontendPollingRun(t, vm, frontendUsageTreeQueries)
 	frontendPollingRun(t, vm, `
 const at="2026-11-06T01:02:00Z",job={...errorJob,accountRequestObservations:[{source:"subscription",status:"failed",httpStatus:503,message:"OLD_RESPONSE_MUST_NOT_SHOW",finishedAt:"2026-11-06T01:00:00Z"},{source:"models",status:"failed",httpStatus:200,errorCode:"forbidden",message:"合成返回允许字段为否",finishedAt:at,rawBody:"DO_NOT_RENDER_RAW"}]};
-const initialSnapshot={id:job.id,authorizationMethod:job.authorizationMethod,usage:{windows:[{windowSeconds:18000,usedPercent:37}]}},qualitySnapshot={httpObservation:{source:"candy",status:"failed",httpStatus:401,finishedAt:"2026-11-05T00:00:00Z"}};
-const tree=renderComponent("AccountInsightsDialog",{job,token:"synthetic",initialSnapshot,qualitySnapshot,insights:errorInsights,onClose(){}}),panel=usageClass(tree,"insight-account-request-errors")[0];
+const initialSnapshot={id:job.id,...observationProof(job.id),authorizationMethod:job.authorizationMethod,usage:{windows:[{windowSeconds:18000,usedPercent:37}]}},qualitySnapshot={httpObservation:{source:"candy",status:"failed",httpStatus:401,finishedAt:"2026-11-05T00:00:00Z"}};
+const tree=renderComponent("AccountInsightsDialog",{subject:job,token:"synthetic",initialSnapshot,qualitySnapshot,insights:errorInsights,onClose(){}}),panel=usageClass(tree,"insight-account-request-errors")[0];
 for(const text of ["模型列表","HTTP 200","合成返回允许字段为否","2026-11-06"])assert(content(panel).includes(text),"latest detail omitted metadata: "+text);
 assert(usageClass(panel,"insight-error-card").length===1&&!JSON.stringify(panel).includes("DO_NOT_RENDER_RAW")&&!content(tree).includes("HTTP 401")&&!content(tree).includes("OLD_RESPONSE_MUST_NOT_SHOW"),"detail displayed older failures with the latest result");
 assert(find(tree,"progress").props.value===37&&errorMutations===0,"details changed quota or initiated account work");

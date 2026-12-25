@@ -68,7 +68,7 @@ func TestTOTPResetQuarantineBlocksEveryAccountEntryPointAndSurvivesRestart(t *te
 				t.Fatalf("%s %s allowed: %v", id, name, err)
 			}
 		}
-		if m.Input(id, map[string]any{"totpSecret": "stale"}) {
+		if applyJobTestInput(m, id, map[string]any{"totpSecret": "stale"}) {
 			t.Fatal("input requeued a quarantined job")
 		}
 	}
@@ -102,7 +102,7 @@ func TestTOTPResetCommitRequiresReadbackAndReplacesPeerSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	c, _ := v.Load(j.Email)
-	c.TOTPSecret, c.TOTPResetPending = completionFixtureSeed, false
+	c.TOTPSecret, c.TOTPFactorID, c.TOTPResetPending = completionFixtureSeed, "fixture-new", false
 	if err := commitTOTPResetFixture(t, m, context.Background(), j.ID, c); err == nil {
 		t.Fatal("accepted unpersisted new secret")
 	}
@@ -196,11 +196,7 @@ func TestTOTPResetRestoreNeverReplaysAndRetainsUnverifiedEvidence(t *testing.T) 
 					result["reset_totp_status"] = "unknown"
 				}
 			}
-			privateStore, err := store.New(filepath.Join(m.store.Root, j.ID))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := privateStore.WriteJSON(context.Background(), "totp-setup-result.json", result); err != nil {
+			if err := writeResetJournalFixture(t.Context(), filepath.Join(m.store.Root, j.ID, "totp-setup-result.json"), j.Email, result); err != nil {
 				t.Fatal(err)
 			}
 			restarted := NewManager(context.Background(), 1, m.store, nil)
@@ -401,7 +397,7 @@ func TestTOTPResetCompletionDoesNotOfferInvalidatedCheckpoint(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				c.TOTPSecret = completionFixtureSeed
+				c.TOTPSecret, c.TOTPFactorID = completionFixtureSeed, "fixture-new"
 				c.TOTPResetPending = false
 				if err := v.Save(job.Email, c); err != nil {
 					return err

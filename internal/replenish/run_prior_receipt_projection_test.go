@@ -34,6 +34,7 @@ func TestReadbackKeepsPreviouslyCheckpointedHealth(t *testing.T) {
 				Action: tc.action, PolicyRevision: x.p.Revision, ConfigRevision: x.c.Revision, Planned: 2}
 			if r.Action == "auto-maintain" {
 				r.Scheduled = true
+				r.PolicySnapshot = &RunPolicy{IntervalMinutes: 7}
 				r.CleanupStage, r.ReplenishStage = automaticStage(false), &RunStage{Code: "started"}
 				if err := commit(ctx, x.svc.path(r.Target, "scheduled-operation"), inspectionReference{r.OperationID, 7}); err != nil {
 					t.Fatal(err)
@@ -173,7 +174,7 @@ func TestReadbackKeepsPreviouslyCheckpointedHealth(t *testing.T) {
 			for attempt := range 2 {
 				var got Run
 				if r.Scheduled && attempt == 0 {
-					got, err = peer.previousInspection(ctx, r.Target, 7)
+					got, err = peer.previousInspection(ctx, r.Target)
 				} else {
 					got, err = peer.Act(ctx, r.Target, r.Action, r.OperationID, r.PolicyRevision, r.ConfigRevision)
 				}

@@ -60,7 +60,9 @@ func TestPoolHistoryArchiveFiltersListsBeforePagingAndKeepsExactReceipts(t *test
 		At: base.Add(3 * time.Second), FinishedAt: cycle.FinishedAt, Pending: 33, Code: "automatic_attention",
 		ConfigRevision: cycle.Configuration.ConfigRevision, PolicyRevision: cycle.Configuration.Policy.Revision,
 		PolicySnapshot: &replenish.RunPolicy{IntervalMinutes: 5}, Claims: []replenish.ClaimRef{claim},
-		Results: []replenish.UploadResult{{ID: claim.ID, OperationID: claim.OperationID, State: "available", Outcome: "not_sent", Code: "gap_rechecked"}}}
+		CleanupStage:   &replenish.RunStage{Code: "automatic_disabled"},
+		ReplenishStage: &replenish.RunStage{Code: "gap_rechecked", Pending: 33},
+		Results:        []replenish.UploadResult{{ID: claim.ID, OperationID: claim.OperationID, State: "available", Outcome: "not_sent", Code: "gap_rechecked"}}}
 	cycle.Maintenance = poolMaintenanceProjection(run)
 	writeSafetyDocument(t, filepath.Join(dir, "sub2api", "runs", run.OperationID+".json"), run)
 	writePoolHistoryCycle(t, s, cycle)
@@ -422,7 +424,7 @@ func TestPoolHistoryArchiveNeverHidesPendingRunOnSameKey(t *testing.T) {
 	}
 }
 
-func TestPoolHistoryArchiveReviewedLegacyReceipt(t *testing.T) {
+func TestPoolHistoryArchiveObsoleteReviewCannotHideUnsettledReceipt(t *testing.T) {
 	s := localReadConsole(t, 0, 0)
 	at := time.Unix(1700000000, 0).UTC()
 	run := replenish.Run{Schema: 1, OperationID: "older-operation", Target: "sub2api", Action: "automatic", Code: "quota_incomplete",
@@ -442,11 +444,11 @@ func TestPoolHistoryArchiveReviewedLegacyReceipt(t *testing.T) {
 		}})
 	}
 	writeReview(run)
-	assertArchivePage(t, s, pool, 0)
-	assertArchivePage(t, s, "/api/inventory/runs?target=sub2api", 0)
-	assertArchivePage(t, s, "/api/inventory/run-summary?target=sub2api&page=1&pageSize=10", 0)
+	assertArchivePage(t, s, pool, 1, run.OperationID)
+	assertArchivePage(t, s, "/api/inventory/runs?target=sub2api", 1, run.OperationID)
+	assertArchivePage(t, s, "/api/inventory/run-summary?target=sub2api&page=1&pageSize=10", 1, "")
 	assertArchivePage(t, s, pool+"&operationId="+run.OperationID, 1, run.OperationID)
-	assertClearHistory(t, s, "sub2api", 0, 0)
+	assertClearHistory(t, s, "sub2api", 0, 1)
 	if got, err := s.replenish.InspectRunReceipt(t.Context(), run.Target, run.OperationID); err != nil || got.Settled() || got.Accepted != 1 {
 		t.Fatal("display review changed delivery evidence")
 	}

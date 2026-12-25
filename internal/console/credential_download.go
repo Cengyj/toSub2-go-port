@@ -27,13 +27,13 @@ var (
 	errDownloadArchive = errors.New("凭证压缩包生成失败")
 )
 
-func downloadFormat(r *http.Request) (string, error) {
+func downloadFormat(r *http.Request, allowNative bool) (string, error) {
 	query, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil {
+	if err != nil || (!allowNative && len(query) != 1) {
 		return "", errDownloadFormat
 	}
 	values, present := query["format"]
-	if !present {
+	if !present && allowNative {
 		return "", nil
 	}
 	if len(values) != 1 || (values[0] != jobs.UploadTargetSub2API && values[0] != jobs.UploadTargetCPA) {
@@ -58,7 +58,7 @@ func (file downloadAttachment) write(w http.ResponseWriter) {
 	_, _ = w.Write(file.data)
 }
 
-// An empty format keeps the native file. Explicit Sub2API exports retain any
+// Only inventory credentials may use the native file. Explicit Sub2API exports retain any
 // saved wrapper extensions and account settings, including vendor JSON numbers.
 func credentialAttachment(format, email string, account map[string]any, native []byte) (downloadAttachment, error) {
 	name := authmaterial.EmailFilename(email)
@@ -102,48 +102,8 @@ func credentialAttachment(format, email string, account map[string]any, native [
 	}
 }
 
-func (s *Server) downloadJob(w http.ResponseWriter, r *http.Request, id string) {
-	if !safePathID(id) {
-		writeError(w, http.StatusBadRequest, "invalid job id")
-		return
-	}
-	format, err := downloadFormat(r)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	job, ok := s.jobs.Get(id)
-	if !ok {
-		writeError(w, http.StatusNotFound, "job not found")
-		return
-	}
-	if err := s.jobs.CheckTOTPExportContext(r.Context(), id); err != nil {
-		writeError(w, http.StatusConflict, err.Error())
-		return
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	file, err := s.jobDownloadFile(r.Context(), job, format)
-	if err != nil {
-		status := http.StatusConflict
-		if errors.Is(err, errJobExportMissing) {
-			status = http.StatusNotFound
-		}
-		writeError(w, status, err.Error())
-		return
-	}
-	if err := s.jobs.CheckTOTPExportContext(r.Context(), id); err != nil {
-		writeError(w, http.StatusConflict, err.Error())
-		return
-	}
-	if !job.ResultSaved || !s.downloadStillSaved(job) {
-		writeError(w, http.StatusConflict, "当前授权已失效或尚未保存，请重新登录授权后再下载")
-		return
-	}
-	file.write(w)
-}
-
 func (s *Server) downloadBatch(w http.ResponseWriter, r *http.Request) {
-	format, err := downloadFormat(r)
+	format, err := downloadFormat(r, false)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -152,10 +112,9 @@ func (s *Server) downloadBatch(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	// Only the complete, explicit single-account confirmation replaces the
-	// old local GET. Decide from the original scope before deduplication or
-	// dropping unsaved rows. The same live checks still authorize the file.
-	singleRead := format != "" && len(req.IDs) == 1 && len(req.JobIDs) == 0 && len(req.Accounts) == 1 &&
+	// Maintenance permits an explicitly confirmed local read of one saved
+	// account. Never narrow a batch by silently dropping unsaved rows here.
+	singleRead := len(req.IDs) == 1 && len(req.Accounts) == 1 &&
 		req.IDs[0] == req.Accounts[0].ID && *req.Accounts[0].CanDownload
 	if !singleRead {
 		release := admitConsoleRequest(w, s.maintenance.Enter)
@@ -183,12 +142,9 @@ func (s *Server) downloadBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var file downloadAttachment
-	switch {
-	case format == "":
-		file, err = s.mergedSub2Download(r.Context(), saved)
-	case len(saved) == 1:
+	if len(saved) == 1 {
 		file, err = s.jobDownloadFile(r.Context(), saved[0], format)
-	default:
+	} else {
 		file, err = s.zipCredentialDownloads(r.Context(), saved, format)
 	}
 	if err != nil {
@@ -220,32 +176,6 @@ func (s *Server) jobDownloadFile(ctx context.Context, job *jobs.Job, format stri
 		return downloadAttachment{}, err
 	}
 	return credentialAttachment(format, job.Email, doc.Accounts[0].(map[string]any), data)
-}
-
-// Clients predating format selection consume one merged Sub2API document.
-func (s *Server) mergedSub2Download(ctx context.Context, saved []*jobs.Job) (downloadAttachment, error) {
-	var accounts, proxies []any
-	for _, job := range saved {
-		_, doc, err := s.readJobExportData(ctx, job)
-		if err != nil {
-			return downloadAttachment{}, err
-		}
-		accounts = append(accounts, doc.Accounts...)
-		proxies = append(proxies, doc.Proxies...)
-	}
-	now := time.Now().UTC()
-	name := "sub2api-import-oauth-" + strconv.Itoa(len(accounts)) + "-accounts-" + now.Format("20060102-150405") + ".json"
-	if len(accounts) == 1 {
-		name = authmaterial.EmailFilename(saved[0].Email)
-		if name == "" {
-			return downloadAttachment{}, errDownloadEmail
-		}
-	}
-	data, err := json.Marshal(map[string]any{"type": "sub2api-data", "version": 1, "exported_at": now, "proxies": uniqueJSON(proxies), "accounts": accounts})
-	if err != nil {
-		return downloadAttachment{}, errDownloadData
-	}
-	return downloadAttachment{name, data}, nil
 }
 
 func (s *Server) zipCredentialDownloads(ctx context.Context, saved []*jobs.Job, format string) (downloadAttachment, error) {
@@ -281,7 +211,7 @@ func (s *Server) zipCredentialDownloads(ctx context.Context, saved []*jobs.Job, 
 }
 
 func (s *Server) downloadInventoryCredential(w http.ResponseWriter, r *http.Request, id string) {
-	format, err := downloadFormat(r)
+	format, err := downloadFormat(r, true)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"code": "invalid", "error": err.Error()})
 		return

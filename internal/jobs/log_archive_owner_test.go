@@ -240,8 +240,79 @@ func TestLogArchiveCannotBeClaimedThroughAnotherEntryPoint(t *testing.T) {
 	}
 }
 
-// Losing the witness must not silently downgrade a published archive to
-// the pre-binding format. A genuine old root document remains readable.
+// Neither matching log text nor a separately identified parent can confer
+// ownership of a nonempty directory which lacks its own witness.
+func TestLogArchiveUnmarkedContentsNeverEstablishOwnership(t *testing.T) {
+	for _, mode := range []string{"read", "append", "identified-parent", "move", "delete", "submit", "import", "other-file"} {
+		t.Run(mode, func(t *testing.T) {
+			m, disk, _ := trashManager(t)
+			defer m.cancel()
+			m.SetAccountOperationLease(availableTrashLease)
+			spec := Spec{ID: "unbound", Email: "owner@example.test", ImportOnly: true}
+			var job *Job
+			if mode != "submit" && mode != "import" {
+				var err error
+				job, err = m.Submit(spec)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			archive := filepath.Join(disk.Path(spec.ID), "operation-logs")
+			if err := os.MkdirAll(archive, 0700); err != nil {
+				t.Fatal(err)
+			}
+			rec := archivedLogRecord{Text: "unclaimed history"}
+			switch mode {
+			case "append", "move":
+				for _, candidate := range logRecords(job) {
+					rec = candidate
+					break
+				}
+			case "identified-parent":
+				discoveryFixture(t, disk.Root, spec.ID, spec.Email, StatusImported, false, false)
+			}
+			name := logName(rec)
+			if mode == "other-file" {
+				name = "unrelated"
+			}
+			if err := (&store.Store{Root: archive}).WriteJSON(t.Context(), name, rec); err != nil {
+				t.Fatal(err)
+			}
+			switch mode {
+			case "read", "other-file":
+				if page, err := m.ReadLogPage(t.Context(), job, ""); !errors.Is(err, ErrTrashConflict) || page.Logs != "" || len(page.Entries) > 0 {
+					t.Errorf("unclaimed directory admitted on read: %v", err)
+				}
+			case "append", "identified-parent":
+				if err := m.archiveRetainedLogsLocked(job); !errors.Is(err, ErrTrashConflict) || job.logArchiveOrigin != nil {
+					t.Errorf("unclaimed directory admitted on append: %v", err)
+				}
+			case "move":
+				paused := false
+				m.SetTrashPauseHook(func(context.Context, []*Job) error { paused = true; return nil })
+				if n, err := m.TrashAccounts(t.Context(), []string{spec.ID}); n != 0 || !errors.Is(err, ErrTrashConflict) || paused {
+					t.Errorf("unclaimed directory admitted before move: %v", err)
+				}
+			case "delete":
+				if n, err := m.DeleteAccounts(t.Context(), []string{spec.ID}); n != 0 || !errors.Is(err, ErrTrashConflict) {
+					t.Errorf("unclaimed directory admitted on delete: %v", err)
+				}
+			case "submit", "import":
+				spec.ImportOnly = mode == "import"
+				if _, err := m.Submit(spec); err == nil {
+					t.Error("new account inherited an unclaimed directory")
+				}
+			}
+			files, err := os.ReadDir(archive)
+			if err != nil || len(files) != 1 || files[0].Name() != name {
+				t.Error("unclaimed directory was changed")
+			}
+		})
+	}
+}
+
+// Missing ownership must block access even before the aggregate contains
+// an archive origin. Repair requires a valid witness for the same record.
 func TestLogArchiveBindingCannotDowngradeAfterRestart(t *testing.T) {
 	for _, mode := range []string{"missing", "damaged", "symlink", "unmarked-legacy", "incomplete-legacy", "bound-zero-created"} {
 		t.Run(mode, func(t *testing.T) {
@@ -307,7 +378,7 @@ func TestLogArchiveBindingCannotDowngradeAfterRestart(t *testing.T) {
 			}
 			hooks := 0
 			fresh.SetTrashPurgeHook(func(context.Context, *TrashEntry) error { hooks++; return nil })
-			if mode != "unmarked-legacy" && mode != "bound-zero-created" {
+			if mode != "bound-zero-created" {
 				if _, err := fresh.ReadLogPage(t.Context(), e.Jobs[0], ""); err == nil {
 					t.Error("invalid archive read as current")
 				}
@@ -317,9 +388,15 @@ func TestLogArchiveBindingCannotDowngradeAfterRestart(t *testing.T) {
 						t.Fatal("unproven archive accepted", n, err, hooks)
 					}
 				}
-				if mode == "incomplete-legacy" {
-					rec := archivedLogRecord{Text: "older record"}
-					must((&store.Store{Root: dir}).WriteJSON(t.Context(), logName(rec), rec))
+				if legacy {
+					if _, err := os.Lstat(owner); !errors.Is(err, os.ErrNotExist) {
+						t.Fatal("unmarked logs were claimed during recovery")
+					}
+					if mode == "incomplete-legacy" {
+						rec := archivedLogRecord{Text: "older record"}
+						must((&store.Store{Root: dir}).WriteJSON(t.Context(), logName(rec), rec))
+					}
+					must(createDirectoryWitness(owner, e.Jobs[0].archiveOwner(), nil))
 				} else {
 					if mode != "missing" {
 						must(os.Remove(owner))
@@ -339,8 +416,8 @@ func TestLogArchiveBindingCannotDowngradeAfterRestart(t *testing.T) {
 }
 
 // The parent purge marker cannot bind a child directory after a restart.
-// Include previously unmarked archives and failures before publication.
-func TestLegacyArchiveBindingAtPurgeCommit(t *testing.T) {
+// The only directory that can legitimately predate its own witness is empty.
+func TestEmptyArchiveBindingAtPurgeCommit(t *testing.T) {
 	for _, mode := range []string{"swap-after-busy", "swap-in-hook", "unchanged", "commit-rejected", "commit-uncertain"} {
 		t.Run(mode, func(t *testing.T) {
 			m, disk, _ := trashManager(t)
@@ -361,7 +438,7 @@ func TestLegacyArchiveBindingAtPurgeCommit(t *testing.T) {
 				must(d.WriteJSON(t.Context(), logName(r), r))
 				return d.Path(logName(r))
 			}
-			create("original retained record")
+			must(os.MkdirAll(archive, 0700))
 			must(m.Restore(t.Context()))
 			old := filepath.Join(t.TempDir(), "original")
 			var other string
@@ -464,7 +541,7 @@ func TestDiscoveredArchiveRetainsOriginAcrossPurgeRetry(t *testing.T) {
 				j.CreatedAt = j.CreatedAt.Add(time.Nanosecond)
 				j.logArchiveOrigin = nil
 			}
-			must(d.WriteJSON(t.Context(), "job-meta.json", jobMetadata(j)))
+			must(d.WriteJSON(t.Context(), "job-meta.json", jobMetadataFixture(jobMetadata(j))))
 			hooks := 0
 			m.SetTrashPurgeHook(func(context.Context, *TrashEntry) error { hooks++; return ErrTrashBusy })
 			ids := []string{e.ID}
@@ -492,7 +569,7 @@ func TestDiscoveredArchiveRetainsOriginAcrossPurgeRetry(t *testing.T) {
 	}
 }
 
-func TestMoveRetainsUnmarkedArchiveAcrossPause(t *testing.T) {
+func TestMoveRetainsEmptyArchiveAcrossPause(t *testing.T) {
 	for _, mode := range []string{
 		"swapped", "appeared", "swapped-worker", "appeared-worker", "removed-worker",
 		"swapped-cancel", "appeared-cancel", "worker-then-swapped", "created-by-worker", "bound-by-worker", "unchanged",
@@ -524,7 +601,7 @@ func TestMoveRetainsUnmarkedArchiveAcrossPause(t *testing.T) {
 			appeared := strings.HasPrefix(mode, "appeared")
 			canceled := strings.HasSuffix(mode, "-cancel")
 			if swapped || mode == "removed-worker" || mode == "unchanged" || mode == "bound-by-worker" {
-				write("older A")
+				must(os.MkdirAll(archive, 0700))
 			}
 			if canceled {
 				// Appending the cancellation would also archive an overflow
@@ -660,8 +737,8 @@ func TestMoveArchiveGatesKeepOverlappingGroupsIndependent(t *testing.T) {
 	}
 }
 
-func TestRestoreLogOwnerAfterInterruptedLegacyPurge(t *testing.T) {
-	for _, mode := range []string{"owner", "owner-and-marker", "rejected", "unbound"} {
+func TestRestoreLogOwnerAfterInterruptedPurge(t *testing.T) {
+	for _, mode := range []string{"owner", "owner-and-marker", "rejected", "empty"} {
 		t.Run(mode, func(t *testing.T) {
 			m, disk, _ := trashManager(t)
 			defer m.cancel()
@@ -676,15 +753,15 @@ func TestRestoreLogOwnerAfterInterruptedLegacyPurge(t *testing.T) {
 			archive := filepath.Join(disk.Path(id), "operation-logs")
 			must(os.MkdirAll(archive, 0700))
 			rec := archivedLogRecord{Text: "original retained record"}
-			must((&store.Store{Root: archive}).WriteJSON(t.Context(), logName(rec), rec))
 			must(m.Restore(t.Context()))
 			group, ok := m.GetTrash("group")
 			if !ok || !group.Jobs[0].CreatedAt.IsZero() || group.Jobs[0].logArchiveOrigin != nil {
-				t.Fatal("expected unbound legacy history")
+				t.Fatal("expected history without a published archive origin")
 			}
 			// Stop after the witnesses, before publishing purging in the root.
-			if mode != "unbound" {
+			if mode != "empty" {
 				must(createDirectoryWitness(filepath.Join(archive, logOwnerName), group.Jobs[0].archiveOwner(), nil))
+				must((&store.Store{Root: archive}).WriteJSON(t.Context(), logName(rec), rec))
 			}
 			if mode == "owner-and-marker" {
 				must(createDirectoryWitness(purgeMarkerPath(disk.Root, group, id), purgeMarkerContents, nil))
@@ -718,11 +795,12 @@ func TestRestoreLogOwnerAfterInterruptedLegacyPurge(t *testing.T) {
 			if !ok || j.CreatedAt.IsZero() {
 				t.Fatal("expected startup to fill the creation time")
 			}
-			if mode == "unbound" && j.logArchiveOrigin != nil {
-				t.Fatal("unmarked archive was treated as bound")
-			}
 			page, err := restarted.ReadLogPage(t.Context(), j, "")
-			if err != nil || !strings.Contains(page.Logs, rec.Text) {
+			if mode == "empty" {
+				if j.logArchiveOrigin != nil || err != nil || strings.Contains(page.Logs, rec.Text) {
+					t.Fatal("empty directory gained an owner or invented history", err)
+				}
+			} else if err != nil || !strings.Contains(page.Logs, rec.Text) {
 				t.Fatal("lost verified history after restart", err)
 			}
 		})

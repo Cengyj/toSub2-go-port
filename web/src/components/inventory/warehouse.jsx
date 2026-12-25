@@ -8,7 +8,7 @@ import { Notice, Pager } from "./common.jsx";
 import { droppedFiles, ImportDialog, isFileDrag } from "./import.jsx";
 import { InspectionState, InventoryStateBadge, InventoryTime, ItemDialog } from "./item.jsx";
 import { ManualUploadDialog } from "./manualUpload.jsx";
-import { maxManualUpload } from "../../lib/manualUploadReceipt.js";
+import { maxManualUpload, validUploadSelection } from "../../lib/manualUploadReceipt.js";
 import { finalRemovalResult, InventoryRemovalDialog } from "./removal.jsx";
 import { StockRowActions } from "./row-actions.jsx";
 import "./warehouse.css";
@@ -145,7 +145,7 @@ function readPendingImport() {
   const value = readSession(pendingImportKey);
   if (!validOperationId(value?.id) || !Number.isInteger(value.count) || value.count < 0 || value.count > maxImportFiles) return null;
   const {id, count, entries} = value;
-  if (entries !== undefined && (!Array.isArray(entries) || entries.length !== count ||
+  if (count > 0 && (!Array.isArray(entries) || entries.length !== count ||
       !entries.every(n => n === null || Number.isSafeInteger(n) && n >= 0))) return null;
   return {id,count,entries};
 }
@@ -159,7 +159,7 @@ function readPendingRemovals() {
     for (const item of record.items) {
       if (!validItemId(item?.id) || !Number.isSafeInteger(item.revision) || item.revision < 1 || seen.has(item.id)) break;
       const {id, revision, state} = item;
-      if (state !== undefined && (typeof state !== "string" || !Object.hasOwn(inventoryStates, state))) break;
+      if (typeof state !== "string" || !Object.hasOwn(inventoryStates, state)) break;
       seen.add(id);
       items.push({id, revision, state});
       const row = record.outcomes?.[id];
@@ -169,19 +169,14 @@ function readPendingRemovals() {
   }
   return Object.fromEntries(records);
 }
-// Keep only non-secret selection evidence. A previous client may have saved
-// just the ordered IDs. Never restore a display label or address from storage.
+// Restore only the complete selection evidence. Never trust a display label or address from storage.
 const recoveryItem = ({id,revision,generation,state,scoped}) => ({id,revision,generation,state,scoped});
 function readPendingUploads() {
   const saved = readSession(pendingUploadKey);
   if (!Array.isArray(saved)) return {};
   const records = saved.filter(record => validOperationId(record?.id) && ["cpa","sub2api"].includes(record.target) &&
     typeof record.configRevision === "string" && !!record.configRevision && Array.isArray(record.items) &&
-    record.items.length > 0 && record.items.length <= maxManualUpload && record.items.every(item => validItemId(item?.id) &&
-      (item.revision === undefined || Number.isSafeInteger(item.revision) && item.revision > 0) &&
-      (item.generation === undefined || Number.isSafeInteger(item.generation) && item.generation > 0) &&
-      (item.state === undefined || typeof item.state === "string" && Object.hasOwn(inventoryStates,item.state)) &&
-      (item.scoped === undefined || typeof item.scoped === "boolean")) &&
+    record.items.length > 0 && record.items.length <= maxManualUpload && record.items.every(validUploadSelection) &&
     new Set(record.items.map(item => item.id)).size === record.items.length);
   return Object.fromEntries(records.map(({id,target,configRevision,items}) =>
     [id,{id,target,configRevision,items:items.map(recoveryItem),action:"manual-upload"}]));
@@ -190,12 +185,10 @@ function readPendingActivation() {
   const record = readSession(pendingActivationKey);
   if (!["available","paused"].includes(record?.state) || !Array.isArray(record.ids) || !record.ids.length ||
       record.ids.length > maxSelection || !record.ids.every(validItemId) || !Array.isArray(record.results)) return null;
-  const ids = [...new Set(record.ids)];
-  const expected = {ids, state:record.state};
-  // Legacy pending selections contain only IDs. Never assign a version to
-  // a different position in an invalid or repeated selection.
-  if (Array.isArray(record.revisions) && ids.length === record.ids.length && record.revisions.length === ids.length &&
-      record.revisions.every(n => Number.isSafeInteger(n) && n > 0)) expected.revisions = record.revisions;
+  const {ids, revisions, state} = record;
+  if (new Set(ids).size !== ids.length || !Array.isArray(revisions) || revisions.length !== ids.length ||
+      !revisions.every(n => Number.isSafeInteger(n) && n > 0)) return null;
+  const expected = {ids, revisions, state};
   return {...expected, results:activationResults(expected, record.results)};
 }
 
@@ -466,9 +459,9 @@ export function useInventoryWorkspace({token, onActivity, onConfigure, preferred
     list.reload();
     // The dialog has already validated coverage. A submitted or recovered
     // import with saved material should become visible even after partial success.
-    // Historical lookups and retained tombstones do not move the account view.
+    // Looking up an earlier batch must not move the account view.
     if (importIntent.current?.id === batch.id && importIntent.current.count > 0 && notifiedImport.current !== batch.id &&
-        batch.results.some(row => row.status === "saved" || row.status === "duplicate" && row.code?.toLowerCase() !== "removed_grant_retained")) {
+        batch.results.some(row => row.status === "saved" || row.status === "duplicate")) {
       notifiedImport.current = batch.id;
       onImported?.(batch);
     }
@@ -730,14 +723,14 @@ export function useInventoryWorkspace({token, onActivity, onConfigure, preferred
     setUnchangedActivation(false);
     void action.perform(signal => readInventoryItems(token, [...pendingActivationIds], signal), rows => {
       const confirmed = new Map(unverified.results.map(row => [row.id,row]));
-      const submitted = new Map(unverified.ids.map((id,i) => [id,unverified.revisions?.[i]]));
+      const submitted = new Map(unverified.ids.map((id,i) => [id,unverified.revisions[i]]));
       let unchanged = 0, older = 0;
       for (const item of rows) {
         if (item.readError) continue;
         // The original POST can still be queued. A GET of the unchanged
         // version must not silently release a pending, conflicting selection.
         const version = submitted.get(item.id);
-        if (version && item.revision < version) { older++; continue; }
+        if (item.revision < version) { older++; continue; }
         if (version === item.revision && item.state !== unverified.state && !item.removalRequestedAt) { unchanged++; continue; }
         const removed = item.removedAt ? "local_removed" : item.removalRequestedAt ? "local_removal_pending" : "";
         confirmed.set(item.id, {id:item.id,state:removed ? "" : item.state,code:removed,observed:true});

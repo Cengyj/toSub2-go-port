@@ -3,99 +3,19 @@ package jobs
 import (
 	"context"
 	"errors"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"tosub2-go-port/internal/credentials"
-	"tosub2-go-port/internal/mail"
 	"tosub2-go-port/internal/store"
 )
 
-func TestLegacyMailboxMetadataRestoresAutomaticHTTPInput(t *testing.T) {
-	for _, newer := range []bool{false, true} {
-		t.Run(map[bool]string{false: "legacy_only", true: "protected_record_wins"}[newer], func(t *testing.T) {
-			wantBody := "{\"mailbox\":\"synthetic-mailbox-key\"}"
-			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				body, _ := io.ReadAll(r.Body)
-				if r.Method != http.MethodPost || string(body) != wantBody || r.URL.Query().Get("token") != "synthetic-api-key" {
-					t.Error("restored mailbox request lost its URL/method/body")
-					w.WriteHeader(400)
-					return
-				}
-				_, _ = w.Write([]byte("{\"verification_code\":\"582947\"}"))
-			}))
-			defer remote.Close()
-			root, _ := store.New(t.TempDir())
-			dir, _ := store.New(filepath.Join(root.Root, "mailbox"))
-			url := remote.URL + "/messages?token=synthetic-api-key"
-			legacyURL, legacyBody := url, wantBody
-			if newer {
-				legacyURL = "https://stale.example.test/old-token"
-				legacyBody = "old-body"
-			}
-			if err := dir.WriteJSON(context.Background(), "job-meta.json", map[string]any{"email": "mailbox@example.test", "status": "queued", "mail_api_url": legacyURL, "mail_request_body": legacyBody}); err != nil {
-				t.Fatal(err)
-			}
-			vault := credentials.NewMemoryStore()
-			if newer {
-				if err := vault.Save("mailbox@example.test", credentials.Credentials{Password: "Preserved-Password9!", MailAPIURL: url, MailMethod: "POST", MailBody: wantBody}); err != nil {
-					t.Fatal(err)
-				}
-			}
-			m := NewManager(context.Background(), 1, root, nil)
-			m.SetCredentialStore(vault)
-			if err := m.Restore(context.Background()); err != nil {
-				t.Fatal(err)
-			}
-			j, _ := m.Get("mailbox")
-			if j.MailAPIURL != url {
-				t.Fatal("legacy migration lost or downgraded automatic mailbox URL")
-			}
-			c, err := vault.Load(j.Email)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if c.MailAPIURL != url || c.MailBody != wantBody || c.MailMethod != "POST" {
-				t.Fatal("mailbox input was not moved to credential storage")
-			}
-			if newer && c.Password != "Preserved-Password9!" {
-				t.Fatal("migration replaced newer protected credentials")
-			}
-			in, _ := m.InputCopy(j.ID)
-			candidates, err := mail.FetchCandidates(context.Background(), in["mailApiUrl"].(string), mail.RequestConfig{Method: in["mailRequestMethod"].(string), Body: in["mailRequestBody"].(string)}, remote.Client())
-			if err != nil || len(candidates) != 1 || candidates[0].Code != "582947" {
-				t.Fatal("restored mailbox cannot deliver OTP", err)
-			}
-			meta, err := os.ReadFile(root.Path("job-meta.json"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, secret := range []string{"synthetic-api-key", "synthetic-mailbox-key", "Preserved-Password9!", "old-token"} {
-				if strings.Contains(string(meta), secret) {
-					t.Fatal("mailbox or account secret written to Go metadata")
-				}
-			}
-			restarted := NewManager(context.Background(), 1, root, nil)
-			restarted.SetCredentialStore(vault)
-			if err := restarted.Restore(context.Background()); err != nil {
-				t.Fatal(err)
-			}
-			if j, _ := restarted.Get("mailbox"); j.MailAPIURL != url {
-				t.Fatal("mailbox migration was not restart-compatible")
-			}
-		})
-	}
-}
+type failedRecoverySave struct{ candidate credentials.Credentials }
 
-type failedRecoverySave struct{}
-
-func (*failedRecoverySave) Load(string) (credentials.Credentials, error) {
-	return credentials.Credentials{}, os.ErrNotExist
+func (v *failedRecoverySave) Load(string) (credentials.Credentials, error) {
+	return v.candidate, nil
 }
 func (*failedRecoverySave) Save(string, credentials.Credentials) error {
 	return errors.New("password=Synthetic-Do-Not-Expose")
@@ -115,17 +35,19 @@ func TestPrivateSettingRecoveryFailureRetainsOriginalOutputAndSafeError(t *testi
 			}
 			status := "totp_starting"
 			file := "totp-setup-result.json"
-			value := map[string]any{"version": 1, "email": "owner@example.test", "secret": "JBSWY3DPEHPK3PXP", "activation_succeeded": true}
+			vault := &failedRecoverySave{}
 			if op == "password" {
 				status = "password_add_starting"
 				file = "password-add-result.json"
-				value = map[string]any{"version": 1, "email": "owner@example.test", "password": "Synthetic-Do-Not-Expose"}
+				vault.candidate.PendingPassword = "Synthetic-Do-Not-Expose9!"
+				writePasswordResultFixture(t, dir.Path(file), "owner@example.test", vault.candidate.PendingPassword)
+			} else {
+				writeSetupResultFixture(t, dir.Path(file), "owner@example.test", "JBSWY3DPEHPK3PXP", &vault.candidate)
 			}
-			write("job-meta.json", map[string]any{"email": "owner@example.test", "status": status})
+			write("job-meta.json", jobMetadataFixture(map[string]any{"id": "pending", "email": "owner@example.test", "status": status}))
 			write("sub2api-import-oauth.json", map[string]any{"type": "sub2api-data", "accounts": []any{map[string]any{"credentials": map[string]any{"email": "owner@example.test"}}}})
-			write(file, value)
 			m := NewManager(context.Background(), 1, root, nil)
-			m.SetCredentialStore(&failedRecoverySave{})
+			m.SetCredentialStore(vault)
 			if err := m.Restore(context.Background()); err != nil {
 				t.Fatal(err)
 			}
@@ -147,25 +69,11 @@ func TestPrivateSettingRecoveryFailureRetainsOriginalOutputAndSafeError(t *testi
 	}
 }
 
-func TestLegacyCredentialRequirementFlagsAndForeignArtifacts(t *testing.T) {
-	for _, login := range []string{"password", "email_otp"} {
-		root, _ := store.New(t.TempDir())
-		dir, _ := store.New(filepath.Join(root.Root, "old"))
-		if err := dir.WriteJSON(context.Background(), "job-meta.json", map[string]any{"email": "owner@example.test", "status": "queued", "login_mode": login, "has_stored_credentials": true}); err != nil {
-			t.Fatal(err)
-		}
-		m := NewManager(context.Background(), 1, root, nil)
-		if err := m.Restore(context.Background()); err != nil {
-			t.Fatal(err)
-		}
-		if j, _ := m.Get("old"); j.Status != "reauth_required" {
-			t.Fatal("legacy combined credential flag permitted automatic identity change")
-		}
-	}
+func TestRecoveryRejectsForeignArtifacts(t *testing.T) {
 	root, _ := store.New(t.TempDir())
 	dir, _ := store.New(filepath.Join(root.Root, "mixed"))
 	for name, value := range map[string]any{
-		"job-meta.json":             map[string]any{"email": "owner@example.test", "status": "phone_otp"},
+		"job-meta.json":             jobMetadataFixture(map[string]any{"id": "mixed", "email": "owner@example.test", "status": "phone_otp"}),
 		"sub2api-import-oauth.json": map[string]any{"type": "sub2api-data", "accounts": []any{map[string]any{"credentials": map[string]any{"email": "unrelated@example.test"}}}},
 		"login-checkpoint.json":     map[string]any{"version": 1, "email": "owner@example.test", "oauth": map[string]any{"phone": "+12025550171"}},
 	} {
@@ -182,31 +90,98 @@ func TestLegacyCredentialRequirementFlagsAndForeignArtifacts(t *testing.T) {
 	}
 }
 
-func TestLegacyMailboxBackfillsEarlierAggregateWithoutReplacingPublicState(t *testing.T) {
-	st, _ := store.New(t.TempDir())
-	dir, _ := store.New(filepath.Join(st.Root, "upgraded"))
-	if err := dir.WriteJSON(context.Background(), "job-meta.json", map[string]any{"email": "upgrade@example.test", "status": "queued", "mail_api_url": "https://mail.example.test/api?token=synthetic-legacy-key"}); err != nil {
-		t.Fatal(err)
+func TestObsoleteDirectoryMetadataCannotAuthorizeRecoveryOrRemoval(t *testing.T) {
+	const id, email = "retired", "retired@example.test"
+	for name, manifest := range map[string]string{
+		"single":  `{"id":"retired","email":"retired@example.test","mail_api_url":"https://mail.example.test/retired"}`,
+		"v1":      `{"version":1,"jobs":[{"id":"retired","email":"retired@example.test"}],"trash":[]}`,
+		"partial": `{"version":2,"jobs":[{"id":"retired","email":"retired@example.test"}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, st, _ := trashManager(t)
+			defer m.cancel()
+			vault := &rejectingGrantVault{}
+			m.SetCredentialStore(vault)
+			discoveryFixture(t, st.Root, id, email, StatusImported, true, false)
+			path := filepath.Join(st.Root, id, "job-meta.json")
+			if err := os.WriteFile(path, []byte(manifest), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.Restore(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.SyncOutputs(t.Context(), true); err != nil {
+				t.Fatal(err)
+			}
+			if len(m.List()) != 0 || vault.calls.Load() != 0 {
+				t.Fatal("obsolete record imported directly or through an adjacent export")
+			}
+			if _, err := m.AccountAbsence(t.Context(), []AccountSubject{{Email: email}}); !errors.Is(err, ErrAccountOutputUnreadable) {
+				t.Fatal("obsolete metadata was treated as proof of absence", err)
+			}
+			if _, err := m.inspectAccountDirectory(id, email, true); !errors.Is(err, ErrTrashConflict) {
+				t.Fatal("obsolete metadata permitted directory deletion", err)
+			}
+			if data, err := os.ReadFile(path); err != nil || string(data) != manifest {
+				t.Fatal("recovery modified an obsolete manifest")
+			}
+		})
 	}
-	if err := st.WriteJSON(context.Background(), "job-meta.json", map[string]any{"version": 1, "jobs": []any{map[string]any{"id": "upgraded", "email": "upgrade@example.test", "status": "canceled", "last_error": "newer safe state"}}}); err != nil {
-		t.Fatal(err)
-	}
-	vault := credentials.NewMemoryStore()
-	m := NewManager(context.Background(), 1, st, nil)
-	m.SetCredentialStore(vault)
-	if err := m.Restore(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	j, _ := m.Get("upgraded")
-	if j.Status != StatusCanceled || j.Error != "newer safe state" || j.MailAPIURL == "" {
-		t.Fatal("backfill changed newer public state or lost mailbox")
-	}
-	c, err := vault.Load(j.Email)
-	if err != nil || c.MailAPIURL != j.MailAPIURL {
-		t.Fatal("backfill not stored securely", err)
-	}
-	data, _ := os.ReadFile(st.Path("job-meta.json"))
-	if strings.Contains(string(data), "synthetic-legacy-key") {
-		t.Fatal("backfill copied secret into public aggregate")
+}
+
+func TestCurrentMetadataCannotImportObsoleteCredentialFields(t *testing.T) {
+	const id, email = "active", "active@example.test"
+	for _, source := range []string{"root", "directory", "both"} {
+		for _, saved := range []bool{false, true} {
+			t.Run(source+map[bool]string{false: "/no-vault-data", true: "/current-vault"}[saved], func(t *testing.T) {
+				m, st, _ := trashManager(t)
+				defer m.cancel()
+				vault := &privateRecoveryReadbackVault{}
+				m.SetCredentialStore(vault)
+				before := credentials.Credentials{}
+				if saved {
+					before.MailAPIURL = "https://mail.example.test/current"
+					if err := vault.memoryVault.Save(email, before); err != nil {
+						t.Fatal(err)
+					}
+				}
+				row := map[string]any{
+					"id": id, "email": email, "status": StatusImported,
+					"mail_api_url": "https://mail.example.test/retired-canary", "mail_request_body": "retired-canary",
+					"has_stored_credentials": true, "queued_mode": "relogin", "sms_number": "retired-canary",
+					"luban_service_id": "retired-canary", "auto_repair_pending_backend": "retired-canary",
+				}
+				if source != "directory" {
+					if err := st.WriteJSON(t.Context(), "job-meta.json", jobMetadataFixture(row)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if source != "root" {
+					dir, err := store.New(st.Path(id))
+					if err != nil {
+						t.Fatal(err)
+					}
+					var metadata any = jobMetadataFixture(row)
+					if source == "both" {
+						metadata = row
+					}
+					if err := dir.WriteJSON(t.Context(), "job-meta.json", metadata); err != nil {
+						t.Fatal(err)
+					}
+				}
+				restorePrivateRecoveryFixture(t, m, source == "directory")
+				j, ok := m.Get(id)
+				if !ok || j.MailAPIURL != before.MailAPIURL || j.HasPassword || j.HasTOTPKey || j.CurrentPhone != "" || j.SMSServiceLabel != "" || j.AutoRepairBackend != "" || j.Operation == "relogin" || len(m.pending) != 0 {
+					t.Fatal("obsolete fields activated on a current record")
+				}
+				input, _ := m.InputCopy(id)
+				if input["mailApiUrl"] != nil || input["mailRequestBody"] != nil || vault.saves != 0 {
+					t.Fatal("old mailbox supplied runtime input or was written to the credential store")
+				}
+				if data, err := os.ReadFile(st.Path("job-meta.json")); err != nil || strings.Contains(string(data), "retired-canary") {
+					t.Fatal("retired inputs leaked into current metadata")
+				}
+			})
+		}
 	}
 }

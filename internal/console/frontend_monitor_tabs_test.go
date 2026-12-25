@@ -10,13 +10,14 @@ import (
 
 func TestFrontendMonitorTabsKeepTargetDraftWithoutSubmittingWork(t *testing.T) {
 	vm := frontendAutoRepairComponentVM(t, "shell")
-	frontendPollingRun(t, vm, frontendPoolReady+`
+	frontendPollingRun(t, vm, frontendPoolReady+frontendMonitorComponents+`
 hookSlots=[];var saves=0,checks=0;const draft={target:"cpa",enabled:true,autoReloginEnabled:true,reloginFirst:false,excludedPlanTypes:["free","unknown"],cooldownMinutes:"29"};const before=JSON.stringify(draft);
-const props={target:"cpa",status:sub2PoolReady,available:true,policy:{loaded:true,dirty:true,activeDirty:true,draft,setDraft(){},savePolicy(){saves++;}},inventorySettings:{type:"synthetic-policy",props:{draft}},inventoryHistory:{type:"synthetic-ledger",props:{}},onCheck(){checks++;},queryOverview:{type:"synthetic-query-overview",props:{children:["synthetic separate query summary"]}}};
+const props={target:"cpa",status:sub2PoolReady,available:true,policy:{loaded:true,dirty:true,activeDirty:true,targetDrafts:{sub2api:true},draft,setDraft(){},savePolicy(){saves++;}},inventorySettings:{type:"synthetic-policy",props:{draft}},inventoryHistory:{type:"synthetic-ledger",props:{}},onCheck(){checks++;},queryOverview:{type:"synthetic-query-overview",props:{children:["synthetic separate query summary"]}}};
 function renderMonitor(){hookCursor=0;return RepairUI.MonitorPage(props);}
 function panel(tree,name){return findMatching(tree,node=>node.props?.role==="tabpanel"&&node.props.id==="pool-monitor-"+name+"-panel");}
 function tab(tree,name){return findMatching(tree,node=>node.props?.role==="tab"&&node.props.id==="pool-monitor-"+name+"-tab");}
 var tree=renderMonitor();assert(tab(tree,"config").props["aria-selected"]&&!tab(tree,"records").props["aria-selected"],"default tab changed");
+assert(content(monitorPresentation(tree)).includes("Sub2API 的草稿已保留。"),"other-target draft warning missing from the selector");
 for(const name of ["config","records"])assert(tab(tree,name).props["aria-controls"]===panel(tree,name).props.id&&panel(tree,name).props["aria-labelledby"]===tab(tree,name).props.id,"tab accessible linkage missing");
 assert(find(panel(tree,"config"),"synthetic-policy").props.active===true&&!find(panel(tree,"records"),"synthetic-ledger"),"initial tab lifecycle wrong");
 tab(tree,"records").props.onClick();tree=renderMonitor();
@@ -125,7 +126,7 @@ monitor.props.onTargetChange("cpa");monitor=find(render(),"MonitorPage");assert(
 
 func TestFrontendCredentialDirectoryRetainsSingleMonitorHistoryEntry(t *testing.T) {
 	vm := frontendAppVM(t)
-	frontendPollingRun(t, vm, `location.hash="#inventory";render();appState.setFeatures({accountDirectory:true,credentialInventory:true,cpaUpload:true,sub2apiMonitor:true});const tree=render();assert(find(tree,"AppShell").props.page==="accounts"&&!find(tree,"InventoryPage")&&inventoryWorkspaceProps.active&&accountPollingProps.directoryFilter.type==="all","legacy route did not preserve unified directory");inventoryWorkspaceProps.onViewRun("synthetic-directory-receipt","cpa");const monitor=find(render(),"MonitorPage");assert(monitor?.props.target==="cpa"&&monitor.props.recordRequest.target==="cpa"&&monitor.props.recordRequest.operationId==="synthetic-directory-receipt"&&!Object.hasOwn(monitor.props,"inventoryMode"),"directory receipt did not open unified ledger");assert(!inventoryWorkspaceProps.active&&!find(render(),"InventoryPage")&&requests.length===0,"history link duplicated active page or started work");`)
+	frontendPollingRun(t, vm, `location.hash="#accounts";render();appState.setFeatures({accountDirectory:true,credentialInventory:true,cpaUpload:true,sub2apiMonitor:true});const tree=render();assert(find(tree,"AppShell").props.page==="accounts"&&!find(tree,"InventoryPage")&&inventoryWorkspaceProps.active&&accountPollingProps.directoryFilter.type==="all","account route did not preserve unified directory");inventoryWorkspaceProps.onViewRun("synthetic-directory-receipt","cpa");const monitor=find(render(),"MonitorPage");assert(monitor?.props.target==="cpa"&&monitor.props.recordRequest.target==="cpa"&&monitor.props.recordRequest.operationId==="synthetic-directory-receipt"&&!Object.hasOwn(monitor.props,"inventoryMode"),"directory receipt did not open unified ledger");assert(!inventoryWorkspaceProps.active&&!find(render(),"InventoryPage")&&requests.length===0,"history link duplicated active page or started work");`)
 }
 
 func TestFrontendCredentialHistoryNeverCarriesOperationFilterAcrossTargets(t *testing.T) {
@@ -141,12 +142,12 @@ func TestFrontendCredentialHistoryNeverCarriesOperationFilterAcrossTargets(t *te
 	frontendPollingRun(t, vm, string(built.OutputFiles[0].Contents))
 	frontendPollingRun(t, vm, frontendPoolReady+`
 const original={target:"sub2api",operationId:"synthetic-original-receipt"};function ledger(tree){return find(tree,"InventoryRuns");}
-let tree=HistoryAdapter.MonitorInventoryHistory({token:"synthetic",target:"sub2api",selectedRun:original});assert(ledger(tree).props.fixedTarget==="sub2api"&&ledger(tree).props.initialRun===original&&ledger(tree).props.unified===true,"history lost original target/filter or used legacy endpoint");
+let tree=HistoryAdapter.MonitorInventoryHistory({token:"synthetic",target:"sub2api",selectedRun:original});assert(ledger(tree).props.fixedTarget==="sub2api"&&ledger(tree).props.initialRun===original&&!Object.hasOwn(ledger(tree).props,"unified"),"history lost original target/filter or requested a second history mode");
 tree=HistoryAdapter.MonitorInventoryHistory({token:"synthetic",target:"cpa",selectedRun:original});assert(ledger(tree).props.fixedTarget==="cpa"&&ledger(tree).props.initialRun.target==="cpa"&&ledger(tree).props.initialRun.operationId===undefined,"CPA reused Sub2 operation filter");
 const controls={type:"synthetic-controls",props:{}},reload=()=>{},savePolicy=()=>{};
 const policy={loaded:true,repairRequired:true,targetConflict:true,targetDrafts:{cpa:true},inventoryDrafts:{},status:sub2PoolReady,currentTargetPolicy:credentialPolicy,reload,savePolicy,setInventoryActivity(){},setInventoryDraft(){}};
 tree=HistoryAdapter.MonitorInventorySettings({token:"synthetic",target:"sub2api",policy,recovery:{},controls});const editor=find(tree,"InventoryPolicy");
-assert(editor.props.unified.selectionDirty&&editor.props.unified.targetConflict&&editor.props.unified.discardCurrent===reload&&editor.props.unified.savePolicy===savePolicy&&editor.props.unified.controls===controls&&editor.props.otherDraft,"unchanged repair/conflict lost explicit save/discard or other-target warning");
+assert(editor.props.unified.selectionDirty&&editor.props.unified.targetConflict&&editor.props.unified.discardCurrent===reload&&editor.props.unified.savePolicy===savePolicy&&editor.props.unified.controls===controls&&editor.props.automaticRevision===sub2PoolReady.revision,"repair/conflict lost explicit save/discard or current target revision");
 assert(requests.length===0,"constructing views submitted work");
 `)
 }

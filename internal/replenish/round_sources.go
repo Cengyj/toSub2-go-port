@@ -26,7 +26,7 @@ func (view *roundObservation) needsReview(p Policy) bool {
 }
 
 func (p Policy) sourceOrder() [2]string {
-	if sourcePreference(p.SourcePreference) == AccountsFirst {
+	if p.SourcePreference == AccountsFirst {
 		return [2]string{"account", "credentials"}
 	}
 	return [2]string{"credentials", "account"}

@@ -1,5 +1,6 @@
 import { compareRequestTime, isRateLimited } from "./accountHTTP.js";
 import { validateObservationReceipt } from "./insightRefresh.js";
+import { validAccountVersion } from "./accountSubject.js";
 export const QUALITY_REASONING_EFFORTS = Object.freeze(["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
 export const DEFAULT_QUALITY_SETTINGS = Object.freeze({ schemaVersion: 1, revision: 1, enabled: false, beforeUpload: false, blockDegraded: true, blockFailed: true, model: "", reasoningEffort: "high", minimumScore: 1, timeoutSeconds: 90, cooldownSeconds: 60, resultTTLSeconds: 900 });
 const object = value => value && typeof value === "object" && !Array.isArray(value);
@@ -40,9 +41,12 @@ export function qualityDate(value, compact = false) {
   const d = new Date(value), part = n => String(n).padStart(2, "0");
   return `${compact ? "" : d.getFullYear() + "-"}${part(d.getMonth() + 1)}-${part(d.getDate())} ${part(d.getHours())}:${part(d.getMinutes())}`;
 }
+function candyMeasurement(value) {
+  return value.total === 1 && (value.score === 1 && value.verdict === "normal" || value.score === 0 && value.verdict === "degraded");
+}
 export function qualityResult(snapshot) {
   const result = snapshot?.lastResult;
-  return object(result) && ["normal", "degraded"].includes(result.verdict) && Number.isInteger(result.score) && Number.isInteger(result.total) && result.total > 0 && result.score >= 0 && result.score <= result.total && date(result.checkedAt) ? result : null;
+  return object(result) && result.ruleVersion === "candy-v1" && candyMeasurement(result) && date(result.checkedAt) ? result : null;
 }
 
 // Require explicit absence of probe evidence. Eligibility and persistence of
@@ -62,36 +66,24 @@ export function qualityNeverChecked(snapshot) {
 }
 
 // Historical observations never participate in admission or upload decisions.
-// Missing legacy history is not filled with synthetic attempts.
+// The last result and the latest attempt can describe different operations.
+// Only recorded entries have their own identities and completion times.
 export function qualityProbeHistory(snapshot, kind = "") {
-  let history = snapshot?.probeHistory;
-  if (!Array.isArray(history)) {
-    const attempt = snapshot?.lastAttempt, result = qualityResult(snapshot);
-    const completedFailure = attempt?.status === "failed" && date(attempt.startedAt) && date(attempt.finishedAt)
-      && compareRequestTime(attempt.finishedAt, attempt.startedAt) >= 0
-      && Number.isInteger(attempt.httpStatus) && attempt.httpStatus >= 100 && attempt.httpStatus <= 599;
-    history = completedFailure
-      ? [{ id: attempt.checkId || `legacy:${attempt.finishedAt}`, kind: "candy", status: "failed", finishedAt: attempt.finishedAt, errorCode: attempt.errorCode, httpStatus: attempt.httpStatus }]
-      : result ? [{ ...result, id: attempt?.status === "success" && attempt.checkId || `legacy:${result.checkedAt}`, kind: "candy", status: "success", finishedAt: result.checkedAt }] : [];
-  }
+  const history = snapshot?.probeHistory;
+  if (!Array.isArray(history)) return [];
   const unique = new Map();
   for (const value of history) {
     if (!object(value) || typeof value.id !== "string" || !value.id.trim() || !["candy", "pelican"].includes(value.kind)
-      || !["success", "failed", "cancelled"].includes(value.status) || !date(value.finishedAt)) continue;
+      || !["success", "failed"].includes(value.status) || !date(value.finishedAt)) continue;
     if (kind && value.kind !== kind) continue;
-    // Older multi-question measurements remain available in details, but are
-    // not evidence that the single candy question passed.
-    if (kind === "candy" && value.status === "success" && value.total !== 1) continue;
-    const measured = value.kind === "candy" && value.status === "success"
-      && ["normal", "degraded"].includes(value.verdict) && count(value.score) && count(value.total) && value.total > 0 && value.score <= value.total
-      && (value.total !== 1 || (value.verdict === "normal") === (value.score === value.total));
-    if (value.kind === "candy" && value.status === "success" && !measured) continue;
+    const measured = value.kind === "candy" && value.status === "success";
+    if (measured && !candyMeasurement(value)) continue;
     const httpStatus = Number.isInteger(value.httpStatus) && value.httpStatus >= 100 && value.httpStatus <= 599 ? value.httpStatus : 0;
     if (value.status === "success" && httpStatus && (httpStatus < 200 || httpStatus >= 300)) continue;
     const limited = isRateLimited(httpStatus, value.errorCode);
     const unconfirmed = ["invalid_response", "unexpected_content_type", "invalid_stream", "invalid_answer_format", "incomplete", "model_mismatch", "response_too_large", "superseded", "persistence_failed"].includes(value.errorCode);
-    const tone = value.status === "cancelled" ? "neutral" : value.status === "failed" ? limited || unconfirmed ? "warning" : "danger" : measured && value.verdict === "degraded" ? "warning" : "success";
-    const label = value.status === "cancelled" ? "已取消" : value.status === "failed" ? limited ? "请求限流" : unconfirmed ? "结果未确认" : "检测失败"
+    const tone = value.status === "failed" ? limited || unconfirmed ? "warning" : "danger" : measured && value.verdict === "degraded" ? "warning" : "success";
+    const label = value.status === "failed" ? limited ? "请求限流" : unconfirmed ? "结果未确认" : "检测失败"
       : value.kind === "pelican" ? "绘图完成" : value.verdict === "normal" ? "通过" : "答案不符";
     const kindLabel = value.kind === "pelican" ? "鹈鹕绘图" : "糖果探针";
     const model = typeof value.model === "string" ? value.model.trim().slice(0, 128) : "";
@@ -106,19 +98,19 @@ export function describeQuality(snapshot) {
   const result = qualityResult(snapshot), attempt = snapshot?.lastAttempt || {}, state = snapshot?.state;
   const running = state === "active", queued = state === "queued", active = running || queued;
   const limited = isRateLimited(attempt.httpStatus, attempt.errorCode);
-  const failed = attempt.status === "failed", cancelled = ["cancelled", "canceled"].includes(attempt.status), skipped = attempt.status === "skipped";
+  const failed = attempt.status === "failed", cancelled = attempt.status === "cancelled", skipped = attempt.status === "skipped";
   const unsupported = !active && ["unsupported", "unsupported_authorization"].includes(attempt.errorCode);
   const stale = Boolean(result && snapshot?.stale);
   const staleReason = stale ? snapshot?.staleReason || "expired" : "";
-  const staleLabel = ({ options_changed: "参数不同", rule_changed: "规则已更新", authorization_changed: "授权已变化", account_unavailable: "账号不可用", expired: "已过期" })[staleReason] || "已过期";
+  const staleLabel = ({ options_changed: "参数不同", authorization_changed: "授权已变化", account_unavailable: "账号不可用", expired: "已过期" })[staleReason] || "已过期";
   // Queued/running snapshots are deliberately provisional. Only a terminal
   // persistence failure invalidates the claim that a saved result is current.
   const persistenceWarning = Boolean(result && snapshot?.persisted === false && !active);
   const unknown = ["invalid_response", "unexpected_content_type", "invalid_stream", "invalid_answer_format", "incomplete", "model_mismatch", "response_too_large", "superseded"].includes(attempt.errorCode)
-    || Boolean(attempt.status && !["never", "queued", "running", "success", "failed", "cancelled", "canceled", "skipped"].includes(attempt.status));
+    || Boolean(attempt.status && !["never", "queued", "running", "success", "failed", "cancelled", "skipped"].includes(attempt.status));
   // The latest attempt is the headline. A retained passing observation is
   // historical evidence, never proof that a failed or interrupted recheck passed.
-  const label = unsupported ? "暂不支持" : running ? "检测中" : queued ? "排队中" : unknown ? "结果未知" : failed ? limited ? "请求限流" : "检测失败" : cancelled ? "已取消" : skipped ? "已跳过" : persistenceWarning ? "保存未确认" : stale ? staleLabel : result ? result.verdict === "normal" ? result.total === 1 ? "糖果通过" : "通过阈值" : result.total === 1 ? "答案不符" : "低于阈值" : attempt.status === "never" || !snapshot ? "未检测" : "结果未知";
+  const label = unsupported ? "暂不支持" : running ? "检测中" : queued ? "排队中" : unknown ? "结果未知" : failed ? limited ? "请求限流" : "检测失败" : cancelled ? "已取消" : skipped ? "已跳过" : persistenceWarning ? "保存未确认" : stale ? staleLabel : result ? result.verdict === "normal" ? "糖果通过" : "答案不符" : attempt.status === "never" || !snapshot ? "未检测" : "结果未知";
   const tone = unsupported || active ? "muted" : unknown ? "warning" : failed ? limited ? "warning" : "danger" : persistenceWarning ? "warning" : cancelled || skipped || stale ? "muted" : result ? result.verdict === "normal" ? "success" : "warning" : "muted";
   const historical = Boolean(result && (unsupported || active || unknown || failed || cancelled || skipped || stale || persistenceWarning));
   const latestLabel = unsupported ? "不支持" : running ? "检测中" : queued ? "排队中" : unknown ? "本次未知" : failed ? limited ? "本次限流" : "本次失败" : cancelled ? "本次取消" : skipped ? "本次跳过" : persistenceWarning ? "保存未确认" : staleLabel;
@@ -151,12 +143,11 @@ export function qualityCanSubmit(context, snapshots, ids, options) {
   return typeof context.settings.model === "string" && Boolean(context.settings.model.trim());
 }
 
-// Legacy accounts may acquire a revision on their first read. Once known,
-// only the exact grant can confirm a catalog or a manual probe receipt.
+// An account's first read can learn the grant. Later reads must confirm it.
 export function matchesProbeGrant(value, revision) {
   const grant = value?.authorizationRevision;
   return object(value) && !value.error && !value.code && (value.ok === undefined || value.ok === true)
     && (value.uncertain === undefined || value.uncertain === false)
     && (value.outcome === undefined || value.outcome === "accepted" || value.outcome === "confirmed")
-    && (grant === undefined || typeof grant === "string" && Boolean(grant.trim())) && (!revision || grant === revision);
+    && validAccountVersion(grant) && (revision === undefined || grant === revision);
 }

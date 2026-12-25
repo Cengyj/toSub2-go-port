@@ -177,7 +177,7 @@ func validateAuthFile(file AuthFile) error {
 	}, map[string]any{"client_id": protocol.DefaultCodexClientID}, doc.Email); err != nil {
 		return ErrUnsupportedAuthorization
 	}
-	if file.Filename == "" || (file.Filename != authmaterial.EmailFilename(doc.Email) && !(file.RequireExisting && file.Filename == LegacyAuthFilename(doc.Email, doc.AccountID))) {
+	if file.Filename == "" || file.Filename != authmaterial.EmailFilename(doc.Email) {
 		return ErrInvalidAuthorization
 	}
 	if err := (UploadOptions{Priority: doc.Priority, Weight: &doc.Weight}).Validate(); err != nil {
@@ -205,9 +205,9 @@ func withUploadOptions(file AuthFile, options UploadOptions) (AuthFile, error) {
 	if file.ProjectMarker != "" {
 		doc.UserID, doc.ClientID = file.userID, protocol.DefaultCodexClientID
 	} else {
-		// Older grants can lack the member ID needed for a project receipt.
-		// Keep their workspace-specific origin marker when using an email name.
-		doc.Note = LegacyAuthFilename(doc.Email, doc.AccountID)
+		// Without a project receipt, bind the note to this workspace.
+		// The note is never a destination filename.
+		doc.Note = WorkspaceMarker(doc.Email, doc.AccountID)
 	}
 	data, err := json.Marshal(doc)
 	if err != nil || len(data) > maxAuthFileBytes {
@@ -216,8 +216,8 @@ func withUploadOptions(file AuthFile, options UploadOptions) (AuthFile, error) {
 	return AuthFile{Filename: file.Filename, Data: data, RequireExisting: file.RequireExisting}, nil
 }
 
-// LegacyAuthFilename is the address used to repair an older upload in place.
-func LegacyAuthFilename(email, accountID string) string {
+// WorkspaceMarker identifies a workspace in the note of an email-named file.
+func WorkspaceMarker(email, accountID string) string {
 	digest := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(email)) + "\x00" + accountID))
 	return fmt.Sprintf("tosub2-codex-%x.json", digest)
 }

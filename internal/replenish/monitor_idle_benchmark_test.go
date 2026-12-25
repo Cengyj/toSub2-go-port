@@ -27,7 +27,7 @@ func BenchmarkMonitorIdleTick(b *testing.B) {
 			defer s.Close(ctx)
 			if name == "saved" {
 				for _, target := range historyTargets {
-					if err := commit(ctx, s.path(target, "policy"), storedPolicy{2, DefaultPolicy()}); err != nil {
+					if err := commit(ctx, s.path(target, "policy"), storedPolicy{policySchema, DefaultPolicyForTarget(target)}); err != nil {
 						b.Fatal(err)
 					}
 				}

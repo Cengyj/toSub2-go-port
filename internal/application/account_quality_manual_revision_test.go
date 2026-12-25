@@ -60,7 +60,7 @@ func TestManualProbeSelectionIsCheckedBeforeAndAfterAcquiringOwnership(t *testin
 	if err != nil || first.State != "running" || first.AccountVersion != subject.AccountVersion || first.AuthorizationRevision != subject.Revision {
 		t.Fatal("current selection was not admitted", err)
 	}
-	if got := waitManual(t, c, id); got.State != "success" || got.SVG != manualDrawing {
+	if got := waitManual(t, c, id); got.State != "success" || got.HTML != manualDrawing {
 		t.Fatal("current drawing did not settle")
 	}
 	replay, err := start(subject.AccountVersion, subject.Revision)
@@ -79,33 +79,33 @@ func TestManualProbeDoesNotAdoptReusedAccountIDWithMatchingGrant(t *testing.T) {
 		t.Fatal("missing account")
 	}
 	current := readOnlyAccountEntry(f.store.Root, row)
-	// Hold ID, operation clock and file statistics fixed. Only the email
-	// changed, so the existing authorization revision deliberately collides.
+	// A mismatched directory owner must still be rejected if a receipt
+	// explicitly claims the current grant. Supply both conditions independently.
 	row.Email = "previous@example.test"
-	old := readOnlyAccountEntry(f.store.Root, row)
-	if current.Revision != old.Revision || current.AccountVersion() == old.AccountVersion() {
-		t.Fatal("fixture did not isolate identity from authorization")
+	previousVersion := row.AccountVersion()
+	if current.AccountVersion() == previousVersion {
+		t.Fatal("fixture did not change the directory owner")
 	}
 	const request = "original-request"
 	finished := time.Now().UTC()
-	previous := &manualProbeAttempt{accountRevision: old.Revision,
-		record: ManualProbeRecord{ID: id, AccountVersion: old.AccountVersion(), AuthorizationRevision: old.Revision, RequestID: request, Task: modelprobe.PelicanTask,
-			State: "success", SVG: manualDrawing, FinishedAt: &finished}}
+	previous := &manualProbeAttempt{accountRevision: current.Revision,
+		record: ManualProbeRecord{ID: id, AccountVersion: previousVersion, AuthorizationRevision: current.Revision, RequestID: request, Task: modelprobe.PelicanTask,
+			State: "success", HTML: manualDrawing, FinishedAt: &finished}}
 	m := c.manual
 	m.mu.Lock()
 	m.records[id], m.seen[id+"|"+request] = previous, previous
 	m.observeHTTP(previous)
 	m.mu.Unlock()
-	if got, err := c.ManualProbeWithAuthorization(id, "", current.Revision); err != nil || got.State != "idle" || got.RequestID != "" || got.SVG != "" {
+	if got, err := c.ManualProbeWithAuthorization(id, "", current.Revision); err != nil || got.State != "idle" || got.RequestID != "" || got.HTML != "" {
 		t.Error("current account adopted the previous drawing", err)
 	}
-	if got, err := c.ManualProbeWithAuthorization(id, request, old.Revision); err != nil || !got.Stale || got.RequestID != request || got.SVG != "" {
+	if got, err := c.ManualProbeWithAuthorization(id, request, current.Revision); err != nil || !got.Stale || got.RequestID != request || got.HTML != "" {
 		t.Error("original receipt exposed old drawing or lost its request ID", err)
 	}
-	if got, err := c.CancelManualProbeWithAuthorization(t.Context(), id, request, old.Revision); err != nil || !got.Stale || got.SVG != "" {
+	if got, err := c.CancelManualProbeWithAuthorization(t.Context(), id, request, current.Revision); err != nil || !got.Stale || got.HTML != "" {
 		t.Error("late cancellation exposed old drawing", err)
 	}
-	if got, err := c.StartManualProbeWithAuthorization(t.Context(), id, request, modelprobe.PelicanTask, nil, current.Revision); !errors.Is(err, accountquality.ErrSuperseded) || got.SVG != "" {
+	if got, err := c.StartManualProbeWithAuthorization(t.Context(), id, request, modelprobe.PelicanTask, nil, current.Revision); !errors.Is(err, accountquality.ErrSuperseded) || got.HTML != "" {
 		t.Error("request replay adopted an old drawing", err)
 	}
 	if got := observedHTTP(t, c, id); got != nil {
@@ -145,7 +145,7 @@ func TestManualProbeCurrentReadSeparatesReceiptAndCleanup(t *testing.T) {
 			if phase == "replaced" {
 				now := &manualProbeAttempt{accountRevision: current.Revision, record: ManualProbeRecord{
 					ID: id, AccountVersion: current.AccountVersion, AuthorizationRevision: current.Revision, RequestID: "current-request", State: "success",
-					Task: modelprobe.PelicanTask, SVG: manualDrawing,
+					Task: modelprobe.PelicanTask, HTML: manualDrawing,
 				}}
 				m.records[id], m.seen[id+"|"+now.record.RequestID] = now, now
 			}
@@ -162,12 +162,12 @@ func TestManualProbeCurrentReadSeparatesReceiptAndCleanup(t *testing.T) {
 				if err != nil || !reflect.DeepEqual(observed, want) || c.Activity() != 0 {
 					t.Errorf("old work blocked current read or lost cooldown: %s, %v", observed.State, err)
 				}
-			} else if err != nil || observed.RequestID != "current-request" || observed.Stale || observed.SVG != manualDrawing {
+			} else if err != nil || observed.RequestID != "current-request" || observed.Stale || observed.HTML != manualDrawing {
 				t.Error("new result was hidden by a previous attempt", err)
 			}
 			original, err := c.ManualProbeWithAuthorization(id, request, previous)
 			if err != nil || !original.Stale || original.RequestID != request || original.AuthorizationRevision != previous ||
-				original.HTML != "" || original.SVG != "" || (original.State == "running") != busy {
+				original.HTML != "" || (original.State == "running") != busy {
 				t.Error("original receipt exposed a drawing or lost its state", err)
 			}
 			if legacy := c.ManualProbe(id); phase != "replaced" && !reflect.DeepEqual(legacy, original) ||
@@ -176,7 +176,7 @@ func TestManualProbeCurrentReadSeparatesReceiptAndCleanup(t *testing.T) {
 			}
 			for _, invalid := range [][2]string{{request, current.Revision}, {"", previous}} {
 				row, err := c.ManualProbeWithAuthorization(id, invalid[0], invalid[1])
-				if !errors.Is(err, accountquality.ErrSuperseded) || row.HTML != "" || row.SVG != "" {
+				if !errors.Is(err, accountquality.ErrSuperseded) || row.HTML != "" {
 					t.Error("obsolete ordinary read or mismatched receipt was accepted", err)
 				}
 			}

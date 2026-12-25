@@ -245,7 +245,7 @@ func TestMetadataProjectionNeverReplacesCommitOrRollback(t *testing.T) {
 			if err := st.ReadJSON(t.Context(), "job-meta.json", &document); err != nil {
 				t.Fatal(err)
 			}
-			restored, ok := decodeLegacyJob(document.Jobs[0], job.ID)
+			restored, ok := decodeJobRecord(document.Jobs[0])
 			if !ok || restored.Prompt != job.Prompt || !reflect.DeepEqual(restored.TOTPIntentReceipts, job.TOTPIntentReceipts) {
 				t.Fatal("cached candidate overwrote rollback/uncertain retained state")
 			}

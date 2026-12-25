@@ -119,7 +119,7 @@ func TestResetStorageCheckpointsAndOfflineContinuation(t *testing.T) {
 			sessionAuditImport(t, cfg, m)
 			wantLogout := fault == "active-read" || fault == "final-metadata"
 			intent := fmt.Sprintf(`{"resetTotp":true,"logoutAllDevicesAfterTotp":%t}`, wantLogout)
-			if w := resetConsoleRequest(api, cfg.StartupToken, "POST", "setup-2fa", intent); w.Code != 200 {
+			if w := resetConsoleRequest(t, api, cfg.StartupToken, "POST", "setup-2fa", intent); w.Code != 200 {
 				t.Fatal("not queued", w.Code)
 			}
 			m.SetRunner(makeJobRunnerWithCredentials(cfg, m, logger, v, fault != "preflight"))
@@ -140,7 +140,7 @@ func TestResetStorageCheckpointsAndOfflineContinuation(t *testing.T) {
 			s := remote.snapshot()
 			before := requests.Load()
 			d := lastResetDetail(t, m)
-			w := resetConsoleRequest(api, cfg.StartupToken, "GET", "logs", "")
+			w := resetConsoleRequest(t, api, cfg.StartupToken, "GET", "logs", "")
 			if w.Code != 200 {
 				t.Fatal("missing public logs", w.Code)
 			}
@@ -183,7 +183,7 @@ func TestResetStorageCheckpointsAndOfflineContinuation(t *testing.T) {
 			}
 			if wantLogout {
 				for _, response := range []*httptest.ResponseRecorder{
-					resetConsoleRequest(api, cfg.StartupToken, "GET", "account-info", ""), resetConsoleExport(api, cfg.StartupToken),
+					resetConsoleRequest(t, api, cfg.StartupToken, "GET", "account-info", ""), resetConsoleExport(t, api, cfg.StartupToken),
 				} {
 					if response.Code != http.StatusConflict || strings.Contains(response.Body.String(), sessionAuditNew) || strings.Contains(response.Body.String(), sessionAuditOld) {
 						t.Fatal("incomplete local commit exposed a key as valid")
@@ -216,7 +216,7 @@ func TestResetStorageCheckpointsAndOfflineContinuation(t *testing.T) {
 			}
 			restoredAPI := console.NewServer(cfg, next, embed.FS{}, logger, v)
 			defer restoredAPI.Close()
-			if w := resetConsoleRequest(restoredAPI, cfg.StartupToken, "POST", "complete-2fa", `{}`); w.Code != 200 {
+			if w := resetConsoleRequest(t, restoredAPI, cfg.StartupToken, "POST", "complete-2fa", `{}`); w.Code != 200 {
 				t.Fatal("local-only action not admitted", w.Code)
 			}
 			if e := sessionAuditExecute(t, cfg, next, logger, v); e != nil {
@@ -226,7 +226,7 @@ func TestResetStorageCheckpointsAndOfflineContinuation(t *testing.T) {
 				t.Fatal("local recovery made a network request")
 			}
 			after := lastResetDetail(t, next)
-			w = resetConsoleRequest(restoredAPI, cfg.StartupToken, "GET", "logs", "")
+			w = resetConsoleRequest(t, restoredAPI, cfg.StartupToken, "GET", "logs", "")
 			if w.Code != 200 {
 				t.Fatal("missing resumed logs", w.Code)
 			}
@@ -236,7 +236,7 @@ func TestResetStorageCheckpointsAndOfflineContinuation(t *testing.T) {
 				if v.activeSaves.Load() != 1 {
 					t.Fatal("offline completion rewrote an already matching active credential")
 				}
-				view := resetConsoleRequest(restoredAPI, cfg.StartupToken, "GET", "account-info", "")
+				view := resetConsoleRequest(t, restoredAPI, cfg.StartupToken, "GET", "account-info", "")
 				var info struct{ TOTPSecret, TOTPStatus string }
 				if view.Code != http.StatusOK || json.Unmarshal(view.Body.Bytes(), &info) != nil || info.TOTPSecret != sessionAuditNew || info.TOTPStatus != "saved" {
 					t.Fatal("offline completion did not make the confirmed new key available")
@@ -293,7 +293,7 @@ func TestResetCancellationAndInterruptedRestore(t *testing.T) {
 	api := console.NewServer(cfg, m, embed.FS{}, logger, v)
 	defer api.Close()
 	sessionAuditImport(t, cfg, m)
-	if w := resetConsoleRequest(api, cfg.StartupToken, "POST", "setup-2fa", `{"resetTotp":true}`); w.Code != 200 {
+	if w := resetConsoleRequest(t, api, cfg.StartupToken, "POST", "setup-2fa", `{"resetTotp":true}`); w.Code != 200 {
 		t.Fatal("reset not admitted", w.Code)
 	}
 	m.SetRunner(makeJobRunnerWithCredentials(cfg, m, logger, v, true))
@@ -307,13 +307,13 @@ func TestResetCancellationAndInterruptedRestore(t *testing.T) {
 	// Observe the real console while activation is held by the fake upstream.
 	// Read-only observers do not advance or recover the product workflow.
 	for _, response := range []*httptest.ResponseRecorder{
-		resetConsoleRequest(api, cfg.StartupToken, "GET", "account-info", ""), resetConsoleExport(api, cfg.StartupToken),
+		resetConsoleRequest(t, api, cfg.StartupToken, "GET", "account-info", ""), resetConsoleExport(t, api, cfg.StartupToken),
 	} {
 		if response.Code != http.StatusConflict || strings.Contains(response.Body.String(), sessionAuditNew) || strings.Contains(response.Body.String(), sessionAuditOld) {
 			t.Fatal("pending key was shown or exported as a valid credential")
 		}
 	}
-	pendingLogs := resetConsoleRequest(api, cfg.StartupToken, "GET", "logs", "")
+	pendingLogs := resetConsoleRequest(t, api, cfg.StartupToken, "GET", "logs", "")
 	if pendingLogs.Code != http.StatusOK || !strings.Contains(pendingLogs.Body.String(), "新密钥已安全暂存，尚未激活，暂不可领取") || strings.Contains(pendingLogs.Body.String(), "新 2FA 密钥已安全保存") {
 		t.Fatal("public pending progress did not distinguish staging from key delivery")
 	}
@@ -346,14 +346,14 @@ func TestResetCancellationAndInterruptedRestore(t *testing.T) {
 	if e = privatestate.WriteJSON(t.Context(), filepath.Join(ss.Root, sessionAuditJobID, "totp-setup-result.json"), "totp-reset", sessionAuditEmail, c.TOTPResetOperationID, out); e != nil {
 		t.Fatal(e)
 	}
-	if w := resetConsoleRequest(api, cfg.StartupToken, "POST", "cancel", `{}`); w.Code != 200 {
+	if w := resetConsoleRequest(t, api, cfg.StartupToken, "POST", "cancel", `{}`); w.Code != 200 {
 		t.Fatal("cancel not accepted", w.Code)
 	}
 	if e = sessionAuditWait(t, m); e == nil {
 		t.Fatal("canceled activation reported success")
 	}
 	canceled := lastResetDetail(t, m)
-	w := resetConsoleRequest(api, cfg.StartupToken, "GET", "logs", "")
+	w := resetConsoleRequest(t, api, cfg.StartupToken, "GET", "logs", "")
 	if w.Code != 200 {
 		t.Fatal("missing canceled logs", w.Code)
 	}
@@ -368,7 +368,7 @@ func TestResetCancellationAndInterruptedRestore(t *testing.T) {
 	snapshotCfg.Port, snapshotCfg.StartupToken = 80, cfg.StartupToken
 	snapshotAPI := console.NewServer(snapshotCfg, restarted, embed.FS{}, logger, snapshotVault)
 	defer snapshotAPI.Close()
-	w = resetConsoleRequest(snapshotAPI, cfg.StartupToken, "GET", "logs", "")
+	w = resetConsoleRequest(t, snapshotAPI, cfg.StartupToken, "GET", "logs", "")
 	if w.Code != 200 {
 		t.Fatal("missing interrupted logs", w.Code)
 	}

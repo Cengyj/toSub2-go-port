@@ -1,10 +1,8 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -103,22 +101,10 @@ func TestBatchAccountsUseSavedPasswordsWithoutLoginOption(t *testing.T) {
 			local.Config.Handler = app.Handler()
 			local.Start()
 			defer local.Close()
-			post := func(path string, body any) {
-				t.Helper()
-				encoded, _ := json.Marshal(body)
-				req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, local.URL+path, bytes.NewReader(encoded))
-				req.Header.Set("X-Console-Token", cfg.StartupToken)
-				req.Header.Set("Origin", local.URL)
-				req.Header.Set("Content-Type", "application/json")
-				response, err := local.Client().Do(req)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer response.Body.Close()
-				_, _ = io.Copy(io.Discard, response.Body)
-				if response.StatusCode != http.StatusOK {
-					t.Fatalf("batch default login HTTP status %d", response.StatusCode)
-				}
+			request := fixtureConsoleHTTP(t, cfg)
+			versions := make(map[string]string, len(ids))
+			for _, id := range ids {
+				versions[id] = request.account(t, id).AccountVersion
 			}
 			path := "/api/jobs/setup-2fa-batch"
 			body := map[string]any{"ids": ids, "resetTotp": operation == "reset-2fa"}
@@ -126,7 +112,17 @@ func TestBatchAccountsUseSavedPasswordsWithoutLoginOption(t *testing.T) {
 				path = "/api/jobs/relogin-batch"
 				body = map[string]any{"ids": ids, "authorizationMethod": "chatgpt"}
 			}
-			post(path, body)
+			request(http.MethodPost, path, body, http.StatusBadRequest)
+			body["accountVersions"] = versions
+			var receipt struct {
+				Selected, Queued int
+				Outcome          string
+				Started          json.RawMessage
+			}
+			if json.Unmarshal(request(http.MethodPost, path, body, http.StatusOK), &receipt) != nil ||
+				receipt.Selected != len(ids) || receipt.Queued != len(ids) || receipt.Outcome != "queued" || receipt.Started != nil {
+				t.Fatal("the complete batch did not receive a current queue receipt")
+			}
 			for _, id := range ids {
 				deadline := time.Now().Add(10 * time.Second)
 				for {
@@ -139,7 +135,7 @@ func TestBatchAccountsUseSavedPasswordsWithoutLoginOption(t *testing.T) {
 					}
 					time.Sleep(10 * time.Millisecond)
 				}
-				post("/api/jobs/"+id+"/cancel", map[string]any{})
+				request(http.MethodPost, "/api/jobs/"+id+"/cancel", map[string]any{}, http.StatusOK, request.account(t, id).headers("cancel"))
 			}
 			if passwords.Load() != int32(len(ids)) {
 				t.Fatal("batch default login did not use every account's saved password once")

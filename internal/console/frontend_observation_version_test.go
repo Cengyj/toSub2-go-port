@@ -26,6 +26,14 @@ insight=renderHook(options);
 assert(insight.snapshots[observationAccount].authorizationRevision==="current-account","new account revision not visible");
 oldInsight.submit([observationAccount]).catch(()=>{});
 assert(!observationWrites().length,"old account usage button borrowed a replacement grant");
+insight.submit([observationAccount]).catch(()=>{});
+assert(!observationWrites().length,"a contradictory selection status authorized a new summary grant");
+insight.reloadStatus();`)
+	frontendPollingRun(t, vm, `var currentStatus=observationRefreshStatus();
+currentStatus.selectionAccounts[observationAccount].authorizationRevision="current-account";
+ok(requests.filter(r=>r.url.startsWith("/api/account-insights/status")).at(-1),currentStatus);`)
+	frontendPollingRun(t, vm, `
+insight=renderHook(options);
 insight.submit([observationAccount]);
 assert(observationWrites().length===1&&JSON.parse(observationWrites()[0].options.body).authorizationRevisions?.[observationAccount]==="current-account","account usage request omitted its current grant");
 unmount();

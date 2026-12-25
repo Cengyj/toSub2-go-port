@@ -228,7 +228,7 @@ func ValidateTOTPResetStartContext(ctx context.Context, path, email string) erro
 		return nil
 	}
 	blocked := errors.New("TOTP_RESET_MANUAL_REVIEW_REQUIRED: previous private operation state requires review; automatic continuation is blocked")
-	if err != nil || TOTPResetJournalIsReadOnly(prior) {
+	if err != nil {
 		return blocked
 	}
 	if err := validateResetMutationEvidence(prior); err != nil {

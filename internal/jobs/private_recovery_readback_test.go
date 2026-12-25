@@ -51,15 +51,15 @@ func privateRecoveryReadbackFixture(t *testing.T, kind, status string, sibling b
 		t.Fatal(err)
 	}
 	const id, email = "private-result", "private-result@example.test"
-	metadata := map[string]any{"id": id, "email": email, "operation": kind, "status": status, "operationStatus": "succeeded"}
+	metadata := map[string]any{"id": id, "email": email, "operation": kind, "status": status, "operation_status": "succeeded"}
 	private, err := store.New(filepath.Join(st.Root, id))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := private.WriteJSON(t.Context(), "job-meta.json", metadata); err != nil {
+	if err := private.WriteJSON(t.Context(), "job-meta.json", jobMetadataFixture(metadata)); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.WriteJSON(t.Context(), "job-meta.json", map[string]any{"version": 1, "jobs": []any{metadata}}); err != nil {
+	if err := st.WriteJSON(t.Context(), "job-meta.json", jobMetadataFixture(metadata)); err != nil {
 		t.Fatal(err)
 	}
 	initial := credentials.Credentials{
@@ -68,19 +68,17 @@ func privateRecoveryReadbackFixture(t *testing.T, kind, status string, sibling b
 		MailAPIURL: "https://mail.example.test/", MailMethod: "POST", MailBody: "synthetic unchanged sibling field",
 		MailHeaders: map[string]string{"X-Synthetic": "fixture"}, ProxyURL: "http://proxy.example.test:8080",
 	}
-	vault := &privateRecoveryReadbackVault{faultAt: 1}
-	if err := vault.memoryVault.Save(email, initial); err != nil {
-		t.Fatal(err)
-	}
 	filename := "totp-setup-result.json"
 	if kind == "add-password" || sibling {
-		if err := private.WriteJSON(t.Context(), "password-add-result.json", map[string]any{"version": 1, "email": email, "password": "Synthetic-new-password9!"}); err != nil {
-			t.Fatal(err)
-		}
+		writePasswordResultFixture(t, private.Path("password-add-result.json"), email, initial.PendingPassword)
 	}
 	if kind == "add-password" {
 		filename = "password-add-result.json"
-	} else if err := private.WriteJSON(t.Context(), filename, map[string]any{"version": 1, "email": email, "secret": "SYNTHETICNEWSEED", "activation_succeeded": true}); err != nil {
+	} else {
+		writeSetupResultFixture(t, private.Path(filename), email, initial.PendingTOTPSecret, &initial)
+	}
+	vault := &privateRecoveryReadbackVault{faultAt: 1}
+	if err := vault.memoryVault.Save(email, initial); err != nil {
 		t.Fatal(err)
 	}
 	m := NewManager(t.Context(), 1, st, nil)

@@ -413,7 +413,7 @@ func (s *Service) dispatchAccount(ctx context.Context, r *Run, p Policy, c Conne
 		return "local_commit_pending"
 	}
 	if delivery.Outcome == "saved" {
-		if err := s.ensureDispatchTime(finish, r.Target, delivery.UploadedAt, nil); err != nil {
+		if err := s.ensureDispatchTime(finish, r.Target, delivery.UploadedAt); err != nil {
 			_ = commit(finish, s.runPath(r.Target, r.OperationID), r)
 			return "local_commit_pending"
 		}
@@ -458,7 +458,7 @@ func (s *Service) verifyAccountUpload(ctx context.Context, c Connection, r *Run,
 		return "local_commit_pending"
 	}
 	if !delivery.ConfirmedAt.IsZero() {
-		if s.ensureDispatchTime(finish, r.Target, delivery.ConfirmedAt, nil) != nil {
+		if s.ensureDispatchTime(finish, r.Target, delivery.ConfirmedAt) != nil {
 			return "local_commit_pending"
 		}
 		return "remote_binding_confirmed"

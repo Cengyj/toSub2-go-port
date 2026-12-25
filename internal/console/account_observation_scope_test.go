@@ -39,6 +39,9 @@ func TestAccountObservationRefreshRequiresUnambiguousScope(t *testing.T) {
 			}
 			path := "/api/account-" + feature + "/refresh"
 			invalid := []string{
+				`{"ids":["` + eligible[0] + `"]}`,
+				`{"ids":["` + eligible[0] + `"],"authorizationRevisions":{}}`,
+				`{"ids":["` + eligible[0] + `"],"authorizationRevisions":{"` + eligible[0] + `":"r1"}}`,
 				`{"all":true,"accountVersions":{}}`,
 				`{"ids":["` + eligible[0] + `"],"accountVersions":{}}`,
 				`{"ids":["` + eligible[0] + `"],"accountVersions":{"` + eligible[0] + `":"v"}}`,
@@ -67,13 +70,15 @@ func TestAccountObservationRefreshRequiresUnambiguousScope(t *testing.T) {
 			if !idle() || calls.Load() != 0 {
 				t.Fatal("rejected request dispatched work")
 			}
-			// Explicit false and a selected account without a per-grant revision
-			// remain legal. Its ineligibility must not expand the requested scope.
+			// An unavailable account still has a directory identity. Selecting
+			// it twice must not expand the request to eligible accounts.
 			type receipt struct {
 				Accepted []string
 				Skipped  []struct{ ID string }
 			}
-			w := accountInsightAPIRequest(s, http.MethodPost, path, `{"all":false,"ids":["`+unavailable+`","`+unavailable+`"],"authorizationRevisions":{}}`)
+			body := selectedObservationRequest(unavailable, unavailable)
+			body["all"] = false
+			w := accountInsightAPIRequest(s, http.MethodPost, path, accountInsightJSON(t, body))
 			var selected receipt
 			if w.Code != http.StatusAccepted || json.Unmarshal(w.Body.Bytes(), &selected) != nil || len(selected.Accepted) != 0 ||
 				len(selected.Skipped) != 1 || selected.Skipped[0].ID != unavailable || !idle() || calls.Load() != 0 {

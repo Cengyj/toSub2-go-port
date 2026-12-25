@@ -105,8 +105,7 @@ func TestRunHistoryStatusUsesLatestCompletion(t *testing.T) {
 func TestRunHistoryStatusScheduledDoesNotHideStorageFailure(t *testing.T) {
 	s := historyService(t, t.TempDir())
 	s.deps.Connection = func(string) Connection { return Connection{} }
-	run := historyRun(1)
-	run.Action = "auto-maintain"
+	run := scheduledHistoryRun(1, 15)
 	writeHistoryRun(t, s, run)
 	if err := commit(t.Context(), s.path(run.Target, "scheduled-operation"), inspectionReference{run.OperationID, 15}); err != nil {
 		t.Fatal(err)

@@ -24,7 +24,7 @@ func sub2ExportFixture(accounts ...map[string]any) File {
 	})}
 }
 
-func TestSub2LoadFactorSurvivesDispatchAndExistingInventory(t *testing.T) {
+func TestSub2LoadFactorUsesOnlyCurrentMaterial(t *testing.T) {
 	row := account(42)
 	row["load_factor"] = 300
 	item, code := parseEntry(raw(row), nil)
@@ -35,14 +35,14 @@ func TestSub2LoadFactorSurvivesDispatchAndExistingInventory(t *testing.T) {
 	if err != nil || current["load_factor"] != json.Number("300") {
 		t.Fatal("source load factor lost from dispatch material", err)
 	}
-	// Inventory created by earlier releases only retained the source option
-	// in the protected original. Never recover credentials from that copy.
+	// Omission in the current generation must not import a stale option
+	// from the original source.
 	delete(current, "load_factor")
 	current["credentials"].(map[string]any)["access_token"] = "new-synthetic-grant"
 	item.material.Current = raw(current)
 	current, err = item.material.Account()
-	if err != nil || current["load_factor"] != json.Number("300") || current["credentials"].(map[string]any)["access_token"] != "new-synthetic-grant" {
-		t.Fatal("legacy load factor read changed the current grant", err)
+	if _, exists := current["load_factor"]; err != nil || exists || current["credentials"].(map[string]any)["access_token"] != "new-synthetic-grant" {
+		t.Fatal("source overrode the current grant", err)
 	}
 	for _, invalid := range []any{0, 10001, "123", 3.5} {
 		row["load_factor"] = invalid

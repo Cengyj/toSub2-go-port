@@ -18,7 +18,7 @@ import (
 // archiveCompletedTOTPResetLocked permits an explicitly new reset intent to
 // replace only its own fully committed, session-free journal. The admission
 // caller holds the normal account lease until metadata commits and rolls the
-// original file back if admission fails. Unknown and legacy records stay put.
+// original file back if admission fails. Unverified records stay put.
 func (m *Manager) archiveCompletedTOTPResetLocked(j *Job, values map[string]any, accountOwned bool) (rollback func() error, release func() error, err error) {
 	if m.store == nil || !safeID(j.ID) {
 		return nil, nil, nil
@@ -56,7 +56,7 @@ func (m *Manager) archiveCompletedTOTPResetLocked(j *Job, values map[string]any,
 	}
 	fail := func(e error) (func() error, func() error, error) { _ = release(); return nil, nil, e }
 	result, readErr := protocol.ReadTOTPResetCompletion(path, j.Email)
-	if readErr != nil || !m.totpResetCommittedLocked(j) || protocol.TOTPResetJournalIsReadOnly(result) {
+	if readErr != nil || !m.totpResetCommittedLocked(j) {
 		return fail(errors.New("之前的 2FA 证据尚未完成或含旧会话资料，不能自动替换"))
 	}
 	operation := resultString(result, "operation_id")

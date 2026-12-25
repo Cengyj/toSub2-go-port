@@ -119,28 +119,28 @@ func TestManualExpiryCancellationAndPersistenceFailurePreservePreviousValue(t *t
 	}
 }
 
-func TestExpiryMetadataCompatibilityAndPublicSanitization(t *testing.T) {
+func TestExpiryMetadataAndPublicSanitization(t *testing.T) {
 	for _, test := range []struct {
 		name         string
 		fields       map[string]any
 		want, source string
 	}{
-		{"old-without-expiry", nil, "", "unknown"},
-		{"snake-case", map[string]any{"manual_expires_at": "2030-01-02T03:04:00+08:00", "subscription_expires_at": "2035-01-01T00:00:00Z"}, "2030-01-01T19:04:00Z", "manual"},
-		{"camel-case", map[string]any{"subscriptionExpiresAt": "2035-01-01T00:00:00Z"}, "2035-01-01T00:00:00Z", "subscription"},
-		{"invalid-values", map[string]any{"manualExpiresAt": "synthetic-private-value", "subscriptionExpiresAt": "not-a-date", "expires_at": 2000000000}, "", "unknown"},
-		{"legacy-numeric-value", map[string]any{"subscription_expires_at": 2000000000}, "", "unknown"},
+		{"without-expiry", nil, "", "unknown"},
+		{"manual", map[string]any{"manual_expires_at": "2030-01-02T03:04:00+08:00", "subscription_expires_at": "2035-01-01T00:00:00Z"}, "2030-01-01T19:04:00Z", "manual"},
+		{"subscription", map[string]any{"subscription_expires_at": "2035-01-01T00:00:00Z"}, "2035-01-01T00:00:00Z", "subscription"},
+		{"invalid-values", map[string]any{"manual_expires_at": "synthetic-private-value", "subscription_expires_at": "not-a-date", "expires_at": 2000000000}, "", "unknown"},
+		{"numeric-value", map[string]any{"subscription_expires_at": 2000000000}, "", "unknown"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			st, err := store.New(t.TempDir())
 			if err != nil {
 				t.Fatal(err)
 			}
-			metadata := map[string]any{"id": "expiry-legacy", "email": "expiry-legacy@example.test", "status": StatusImported}
+			metadata := map[string]any{"id": "expiry", "email": "expiry@example.test", "status": StatusImported}
 			for key, value := range test.fields {
 				metadata[key] = value
 			}
-			if err := st.WriteJSON(t.Context(), "job-meta.json", map[string]any{"version": 1, "jobs": []any{metadata}}); err != nil {
+			if err := st.WriteJSON(t.Context(), "job-meta.json", jobMetadataFixture(metadata)); err != nil {
 				t.Fatal(err)
 			}
 			m := NewManager(t.Context(), 1, st, nil)
@@ -148,12 +148,12 @@ func TestExpiryMetadataCompatibilityAndPublicSanitization(t *testing.T) {
 			if err := m.Restore(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			job, ok := m.Get("expiry-legacy")
+			job, ok := m.Get("expiry")
 			if !ok {
-				t.Fatal("old metadata lost its account")
+				t.Fatal("missing restored account")
 			}
 			if expires, source := EffectiveExpiry(job); expires != test.want || source != test.source || len(m.pending) != 0 {
-				t.Fatal("old metadata acquired an invented expiry or executable work")
+				t.Fatal("metadata acquired an invented expiry or executable work")
 			}
 		})
 	}

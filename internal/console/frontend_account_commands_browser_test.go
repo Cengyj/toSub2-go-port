@@ -83,9 +83,19 @@ func verifyAccountCommandsBrowser(t *testing.T, assets map[string][]byte, width 
 		OK    bool   `json:"ok"`
 		Error string `json:"error"`
 	}, 1)
-	jobs := []map[string]any{}
+	jobs := []accountSelection{}
 	for _, id := range []string{"first", "second"} {
-		jobs = append(jobs, map[string]any{"id": id, "email": id + "@example.invalid", "createdAt": "2026-12-18T10:00:00.123456789Z", "lastOperationAt": "2026-12-19T10:00:00.123456789Z", "status": "completed", "canForceRelogin": true, "canResetTotp": true, "canDownload": true, "authorizationMethod": "chatgpt", "accountVersion": "seen-" + id, "accountRecordVersion": "record-" + id})
+		account := browserCompletedAccount(id, id+"@example.invalid")
+		account.CanForceRelogin, account.CanResetTOTP = true, true
+		jobs = append(jobs, account)
+	}
+	page := browserCompletedAccountPage(jobs)
+	// A queued history entry absent from the representative rows is stoppable.
+	page["cancellation"] = map[string]any{"count": 1, "version": "hidden-queue"}
+	monitor := newManualInventoryTestServer(t)
+	monitorState := frontendRequest(monitor, http.MethodGet, "/api/pool-monitor", nil, monitor.token)
+	if monitorState.Code != http.StatusOK {
+		t.Fatal("missing v3 policy", monitorState.Code)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'")
@@ -115,33 +125,26 @@ func verifyAccountCommandsBrowser(t *testing.T, assets map[string][]byte, width 
 			write(map[string]any{"token": "A", "features": map[string]bool{"sub2apiUpload": true, "bulkActions": true, "forceRelogin": true, "totpReset": true, "cancelAll": true, "credentialInventory": true}})
 		case "GET /api/inventory/items":
 			write(map[string]any{"items": []any{}, "total": 0, "counts": map[string]int{}, "page": 1, "pageSize": 25})
-		case "GET /api/inventory/automatic-target":
-			write(replenish.AutomaticTarget{})
 		case "GET /api/pool-monitor":
-			write(map[string]any{"mode": "inventory", "inventoryTarget": "cpa", "inventoryTargetRevision": 0,
-				"target": "sub2api", "revision": 1, "enabled": false, "configured": false, "running": false,
-				"intervalMinutes": 5, "cooldownMinutes": 5, "excludedPlanTypes": []string{}})
+			write(json.RawMessage(monitorState.Body.Bytes()))
 		case "GET /api/inventory/targets/cpa", "GET /api/inventory/targets/sub2api":
 			write(replenish.Status{Policy: replenish.DefaultPolicy()})
 		case "GET /api/jobs":
-			// A synthetic queued history entry outside the visible account rows
-			// enables the independent global cancellation command.
-			write(map[string]any{"jobs": jobs, "selection": jobs, "stats": map[string]int{"active": 0, "queued": 0, "completed": 2},
-				"cancellation": map[string]any{"count": 1, "version": "hidden-queue"}})
+			write(page)
 		case "GET /api/account-insights/settings":
 			write(map[string]any{"schemaVersion": 1, "enabled": false, "automatic": false, "intervalMinutes": 5, "revision": 1, "includeResetCredits": false, "excludedAccountIds": []string{}})
 		case "GET /api/account-insights":
 			write(map[string]any{"snapshots": map[string]any{}})
 		case "GET /api/account-insights/status":
 			aggregate := map[string]int{"total": 0, "eligible": 0, "queued": 0, "active": 0, "coolingDown": 0, "unavailable": 0, "retryAfterSeconds": 0}
-			write(map[string]any{"enabled": false, "automatic": false, "refresh": aggregate, "selection": aggregate})
-		case "POST /api/mail-request-config":
-			if scenario == "navigation" {
+			write(map[string]any{"enabled": false, "automatic": false, "refreshAvailable": true, "refresh": aggregate, "selection": aggregate})
+		case "GET /api/integration-settings/mail", "GET /api/integration-settings/sms", "GET /api/integration-settings/proxy", "GET /api/integration-settings/sub2api":
+			if scenario == "navigation" && r.URL.Path == "/api/integration-settings/mail" {
 				w.WriteHeader(http.StatusBadRequest)
-				write(map[string]string{"error": "合成邮件配置未保存"})
+				write(map[string]string{"error": "合成邮件配置读取失败"})
 				return
 			}
-			write(map[string]bool{"ok": true})
+			write(browserConnectionSnapshot(r.URL.Path))
 		case "POST /api/jobs/first/setup-2fa":
 			var body struct {
 				Reset  bool   `json:"resetTotp"`
@@ -184,7 +187,7 @@ func verifyAccountCommandsBrowser(t *testing.T, assets map[string][]byte, width 
 				Accounts accountCommandSelection `json:"accounts"`
 				Text     string                  `json:"text"`
 			}
-			if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&body) != nil || kind == "upload" && len(body.Accounts) != 2 || r.Header.Get("x-console-token") != "A" || kind != "import" && strings.Join(body.IDs, ",") != "first,second" && strings.Join(body.IDs, ",") != "second,first" {
+			if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&body) != nil || kind == "upload" && (len(body.Accounts) != 2 || r.Header.Get("X-Sub2API-Revision") != "1") || r.Header.Get("x-console-token") != "A" || kind != "import" && strings.Join(body.IDs, ",") != "first,second" && strings.Join(body.IDs, ",") != "second,first" {
 				mu.Lock()
 				unexpected = append(unexpected, "wrong request scope/token: "+kind)
 				mu.Unlock()
@@ -193,6 +196,13 @@ func verifyAccountCommandsBrowser(t *testing.T, assets map[string][]byte, width 
 				return
 			}
 			mu.Lock()
+			if kind == "upload" {
+				for i, row := range body.Accounts {
+					if row.ID != body.IDs[i] || string(row.AccountVersion) != "seen-"+row.ID {
+						unexpected = append(unexpected, "unverified upload selection")
+					}
+				}
+			}
 			if kind == "relogin" && !maps.Equal(body.Versions, map[string]string{"first": "seen-first", "second": "seen-second"}) {
 				unexpected = append(unexpected, "incomplete account operation versions")
 			}
@@ -202,11 +212,11 @@ func verifyAccountCommandsBrowser(t *testing.T, assets map[string][]byte, width 
 			switch kind {
 			case "relogin":
 				if n == 1 {
-					write(map[string]any{"ok": false, "outcome": "partial", "selected": 2, "queued": 1, "started": 1, "skipped": 0, "failed": 0, "unknown": 1, "uncertain": true, "jobs": jobs[:1], "failures": []map[string]any{{"id": "second", "uncertain": true, "error": "合成受理结果未知"}}})
+					write(map[string]any{"ok": false, "outcome": "partial", "selected": 2, "queued": 1, "skipped": 0, "failed": 0, "unknown": 1, "uncertain": true, "jobs": jobs[:1], "failures": []map[string]any{{"id": "second", "uncertain": true, "error": "合成受理结果未知"}}})
 				} else if n == 2 {
-					write(map[string]any{"ok": true, "outcome": "queued", "selected": 2, "queued": 2, "started": 2, "skipped": 0, "jobs": jobs})
+					write(map[string]any{"ok": true, "outcome": "queued", "selected": 2, "queued": 2, "skipped": 0, "failed": 0, "unknown": 0, "uncertain": false, "failures": []any{}, "jobs": jobs})
 				} else {
-					write(map[string]any{"ok": true, "outcome": "queued", "selected": 2, "queued": 2, "started": 2, "skipped": 0, "jobs": []map[string]any{{"id": "foreign"}, {"id": "second"}}})
+					write(map[string]any{"ok": true, "outcome": "queued", "selected": 2, "queued": 2, "skipped": 0, "failed": 0, "unknown": 0, "uncertain": false, "failures": []any{}, "jobs": []map[string]any{{"id": "foreign"}, {"id": "second"}}})
 				}
 			case "upload":
 				if n == 1 {
@@ -277,7 +287,6 @@ func verifyAccountCommandsBrowser(t *testing.T, assets map[string][]byte, width 
 
 const accountCommandBrowserDriver = `
 const params=new URLSearchParams(location.search);
-localStorage.setItem("chatgpt-onboarding.sub2api-upload-settings-v1",JSON.stringify({baseUrl:"https://sub2.example.invalid",adminApiKey:"` + fixtureScopedKey + `"}));
 localStorage.setItem("tosub2.console.theme",params.get("theme"));location.hash="accounts";
 // Delay receipt delivery after draining the real loopback response. Holding an
 // open network request stalls Chromium's virtual clock, preventing UI timers.
@@ -339,7 +348,7 @@ async function openPage(label) {
 async function checkNavigationFeedback() {
  const receipt = "已加入 1 个账号的 2FA 流程";
  const preferenceWarning = "浏览器未能记住本次选择";
- const mailError = "合成邮件配置未保存";
+ const mailError = "合成邮件配置读取失败";
  const themeWarning = "主题已在本页生效，但浏览器未能保存";
  const commandError = "操作回执不完整";
 
@@ -393,7 +402,8 @@ async function checkNavigationFeedback() {
  require(!feedback("status", preferenceWarning), "inventory warning leaked into accounts");
  require(feedback("status", themeWarning), "global theme warning missing on accounts");
  await openPage("服务配置");
- await waitFor(()=>feedback("alert", mailError), "background mail error missing on settings");
+ const mailTab=await waitFor(()=>button("邮件 API"),"mail settings tab missing");mailTab.click();
+ await waitFor(()=>feedback("alert", mailError), "private read error missing from mail editor");
  require(!feedback("status", receipt) && !feedback("status", preferenceWarning) && feedback("status", themeWarning), "settings displayed another page's receipt or hid global feedback");
  await openPage("账号管理");
  require(feedback("status", receipt) && !feedback("alert", mailError), "return from settings lost account receipt or leaked mail error");

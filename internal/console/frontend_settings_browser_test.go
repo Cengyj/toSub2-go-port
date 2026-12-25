@@ -81,7 +81,7 @@ func verifyProtectedSettingsBrowser(t *testing.T, assets map[string][]byte, widt
 	var mu sync.Mutex
 	calls := map[string]int{}
 	var unexpected []string
-	mail := json.RawMessage(`{"method":"GET","url":"","headersText":"{\"Server\":\"old\"}","unknown":{"false":false,"zero":0,"empty":[]}}`)
+	mail := json.RawMessage(`{"method":"GET","url":"","headersText":"{\"Server\":\"old\"}","body":"synthetic-current-request"}`)
 	revision := 1
 	cpaSettings := map[string]any{"baseUrl": "https://cpa.synthetic.invalid", "configured": true, "hasApiKey": true,
 		"revision": 1, "credentialPersistence": "plaintext", "priority": 0, "weight": 1}
@@ -105,13 +105,12 @@ func verifyProtectedSettingsBrowser(t *testing.T, assets map[string][]byte, widt
 		monitorInventory[target] = policy
 	}
 	monitor := map[string]any{
-		"version": 3, "editorVersion": 3, "target": "sub2api", "revision": 1,
+		"version": 3, "editorVersion": 3, "target": "sub2api", "revision": 2,
 		"enabled": false, "configured": true, "running": false,
 		"automationPolicies": monitorAutomation, "inventoryPolicies": monitorInventory,
 		"targets": map[string]any{
-			"sub2api": map[string]any{"configured": true, "running": false, "hasError": false},
-			"cpa": map[string]any{"configured": true, "running": false, "hasError": false,
-				"lastCheckAt": "2026-11-22T10:00:00Z", "lastResult": cpaMonitorSummary{Checked: 3, Started: 1, ExcludedPlan: 2}},
+			"sub2api": map[string]any{"configured": true},
+			"cpa":     map[string]any{"configured": true},
 		},
 		"repairCapabilities": map[string]any{
 			"sub2api": map[string]any{"supported": true, "code": poolRepairCapabilitySub2, "reason": poolRepairSub2Reason},
@@ -119,6 +118,7 @@ func verifyProtectedSettingsBrowser(t *testing.T, assets map[string][]byte, widt
 		},
 		"pipeline": map[string]any{"revision": 0, "available": true, "active": false, "saveBlocked": false, "state": "idle", "phase": "", "children": []any{}},
 	}
+	selectionRevision := int64(2)
 	monitorRuns := []any{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; connect-src 'self'; style-src 'self' 'unsafe-inline'")
@@ -148,17 +148,19 @@ func verifyProtectedSettingsBrowser(t *testing.T, assets map[string][]byte, widt
 		key := r.Method + " " + r.URL.Path
 		calls[key]++
 		snapshot := func(scope string, config json.RawMessage, rev int, verified bool) {
-			write(map[string]any{"version": 1, "scope": scope, "revision": rev, "config": config, "credentialPersistence": "plaintext", "verified": verified, "applied": false})
+			write(map[string]any{"version": 1, "scope": scope, "revision": rev, "config": config, "credentialPersistence": "plaintext", "verified": verified, "applied": scope == "mail"})
 		}
 		monitorSnapshot := func(ackTarget string) {
 			reply := maps.Clone(monitor)
+			reply["cpaRevision"] = cpaSettings["revision"]
+			reply["inventoryTarget"], reply["inventoryTargetRevision"] = monitor["target"], selectionRevision
 			switches := map[string]replenish.AutomaticSwitches{}
 			for target, policy := range monitorInventory {
 				switches[target] = replenish.AutomaticSwitches{Readable: true, Saved: true, Revision: policy.Revision,
 					Enabled: policy.Enabled, CleanupEnabled: policy.CleanupEnabled, RefreshEnabled: policy.RefreshEnabled, IntervalMinutes: policy.IntervalMinutes}
 			}
 			reply["safety"] = map[string]any{"saveBlocked": false, "inventory": replenish.AutomaticOverview{
-				Selection: &replenish.AutomaticTarget{Target: monitor["target"].(string), Revision: int64(monitor["revision"].(int))}, Targets: switches,
+				Selection: &replenish.AutomaticTarget{Target: monitor["target"].(string), Revision: selectionRevision}, Targets: switches,
 			}}
 			if ackTarget != "" {
 				reply["inventoryPolicyTarget"], reply["inventoryPolicy"] = ackTarget, monitorInventory[ackTarget]
@@ -167,9 +169,9 @@ func verifyProtectedSettingsBrowser(t *testing.T, assets map[string][]byte, widt
 		}
 		switch key {
 		case "GET /api/bootstrap":
-			write(map[string]any{"token": "synthetic-console-token", "features": map[string]bool{"protectedIntegrationSettings": true, "maintenance": true, "accountTrash": true, "sub2apiMonitor": true, "cpaUpload": true}})
+			write(map[string]any{"token": "synthetic-console-token", "features": map[string]bool{"maintenance": true, "accountTrash": true, "sub2apiMonitor": true, "cpaUpload": true}})
 		case "GET /api/jobs":
-			write(map[string]any{"jobs": []any{}, "selection": []any{}})
+			write(browserCompletedAccountPage([]accountSelection{}))
 		case "GET /api/cpa/settings":
 			write(cpaSettings)
 		case "POST /api/cpa/settings":
@@ -239,7 +241,7 @@ func verifyProtectedSettingsBrowser(t *testing.T, assets map[string][]byte, widt
 			}
 			write(map[string]any{"items": monitorRuns, "total": len(monitorRuns), "page": 1, "pageSize": 15})
 		case "POST /fixture/monitor-advance":
-			monitor["revision"] = 2
+			monitor["revision"] = 3
 			policy := monitorInventory["sub2api"]
 			policy.Revision, policy.IntervalMinutes = 2, 7
 			monitorInventory["sub2api"] = policy
@@ -247,6 +249,7 @@ func verifyProtectedSettingsBrowser(t *testing.T, assets map[string][]byte, widt
 		case "POST /api/pool-monitor":
 			var body struct {
 				Version          int                   `json:"version"`
+				CPARevision      *int                  `json:"cpaRevision"`
 				Revision         int                   `json:"revision"`
 				Target           string                `json:"target"`
 				Enabled          bool                  `json:"enabled"`
@@ -255,7 +258,7 @@ func verifyProtectedSettingsBrowser(t *testing.T, assets map[string][]byte, widt
 			}
 			decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
 			decoder.DisallowUnknownFields()
-			if decoder.Decode(&body) != nil || decoder.Decode(new(any)) != io.EOF || body.Version != 3 || body.Revision != monitor["revision"] || body.Target != "cpa" || !body.Enabled ||
+			if decoder.Decode(&body) != nil || decoder.Decode(new(any)) != io.EOF || body.Version != 3 || body.CPARevision == nil || *body.CPARevision != cpaSettings["revision"] || body.Revision != monitor["revision"] || body.Target != "cpa" || !body.Enabled ||
 				body.AutomationPolicy == nil || body.AutomationPolicy.CooldownMinutes != 0 || body.AutomationPolicy.AutoReloginEnabled || !body.AutomationPolicy.ReloginFirst || len(body.AutomationPolicy.ExcludedPlanTypes) != 0 ||
 				body.InventoryPolicy == nil || *body.InventoryPolicy != monitorInventory["cpa"] {
 				unexpected = append(unexpected, "invalid monitor policy")
@@ -264,6 +267,9 @@ func verifyProtectedSettingsBrowser(t *testing.T, assets map[string][]byte, widt
 				return
 			}
 			monitor["revision"] = body.Revision + 1
+			if monitor["target"] != body.Target {
+				selectionRevision++
+			}
 			monitor["target"] = body.Target
 			monitor["enabled"] = body.Enabled
 			monitorAutomation[body.Target] = *body.AutomationPolicy
@@ -319,6 +325,10 @@ func verifyProtectedSettingsBrowser(t *testing.T, assets map[string][]byte, widt
 				write(map[string]any{"error": "配置已变化", "code": "SETTINGS_CONFLICT", "outcome": "failed", "uncertain": false})
 				return
 			}
+			var config map[string]any
+			if json.Unmarshal(body.Config, &config) != nil || config["body"] != "synthetic-current-request" || len(config) != 4 {
+				unexpected = append(unexpected, "mail request body or field set changed")
+			}
 			if calls[key] == 1 {
 				status, receipt := poolConnectionRefusal(errPoolPipelineBusy)
 				w.WriteHeader(status)
@@ -361,7 +371,7 @@ func verifyProtectedSettingsBrowser(t *testing.T, assets map[string][]byte, widt
 			w.WriteHeader(204)
 		default:
 			if r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/api/account-trash/") && strings.HasSuffix(r.URL.Path, "/logs") {
-				write(map[string]any{"logs": "", "entries": []map[string]any{{"at": "2026-11-23T09:00:00Z", "stage": "failed", "status": "failed", "message": "合成回收日志；未重新执行账号操作"}}, "hasMore": false})
+				write(map[string]any{"id": r.URL.Query().Get("jobId"), "archiveId": strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/account-trash/"), "/logs"), "logs": "", "entries": []map[string]any{{"at": "2026-11-23T09:00:00Z", "level": "error", "stage": "failed", "status": "failed", "message": "合成回收日志；未重新执行账号操作"}}, "hasMore": false})
 				return
 			}
 			unexpected = append(unexpected, key)
@@ -469,7 +479,8 @@ function layout(node){const rect=node.getBoundingClientRect();require(innerWidth
  save.click();
  await waitFor(()=>button("核对保存结果"),"unknown result lost verification barrier");require(localStorage.getItem(legacy),"unknown result cleared browser source");
  input(one(".settings-textarea"),'{"Draft":"later"}');await pause();button("核对保存结果").click();
- await waitFor(()=>!localStorage.getItem(legacy),"verified migration did not clean browser source");
+ await waitFor(()=>!button("核对保存结果")&&!save.disabled&&editor.textContent.includes("配置已保存"),"verified save did not settle");
+ require(localStorage.getItem(legacy)?.includes("Browser"),"confirmed save touched unrelated browser storage");
  require(one(".settings-textarea").value.includes("later"),"confirm overwrote later draft");
  require(!button("应用已保存配置"),"mail asked for a second application");
  await fetch("/fixture/mail-advance",{method:"POST"});save.click();
@@ -541,11 +552,9 @@ function layout(node){const rect=node.getBoundingClientRect();require(innerWidth
  configTab.focus();configTab.dispatchEvent(new KeyboardEvent("keydown",{key:"End",bubbles:true}));
  await waitFor(()=>document.activeElement===recordsTab&&recordsTab.getAttribute("aria-selected")==="true"&&
    one('#pool-monitor-records-panel').hidden===false,"monitor keyboard last tab failed");
- await waitFor(()=>one('.rf-item[data-operation-id="settings-cycle-cpa"]')&&one('.monitor-legacy-result'),"CPA current history or retained summary missing");
- const legacySummary=one('.monitor-legacy-result');if(!legacySummary.open)legacySummary.querySelector("summary").click();
- const metric=label=>[...legacySummary.querySelectorAll('.monitor-metrics > div')].find(node=>node.textContent.includes(label))?.querySelector('strong')?.textContent;
- require(metric("已检查授权文件")==="3"&&metric("已排队重登")==="1"&&metric("按套餐跳过")==="2"&&
-   one('.rf-item[data-operation-id="settings-cycle-cpa"] .rf-target')?.textContent==="CPA","CPA history counters or selected-target record changed");
+ await waitFor(()=>one('.rf-item[data-operation-id="settings-cycle-cpa"]'),"CPA current history missing");
+ require(!one('.monitor-legacy-result')&&!one('[aria-label="历史账号巡检统计"]')&&
+   one('.rf-item[data-operation-id="settings-cycle-cpa"] .rf-target')?.textContent==="CPA","dual history or wrong service shown");
  recordsTab.dispatchEvent(new KeyboardEvent("keydown",{key:"Home",bubbles:true}));
  await waitFor(()=>document.activeElement===configTab&&configTab.getAttribute("aria-selected")==="true"&&monitorPolicy("cpa"),"monitor keyboard first tab failed");
  counts=await ledger();require(counts["GET /api/pool-monitor/runs"]>0&&counts["POST /api/pool-monitor/check"]===1&&

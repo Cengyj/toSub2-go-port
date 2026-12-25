@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -71,11 +72,15 @@ func TestMaintenanceHTTPClosesAdmissionAndDrainsExistingPrompt(t *testing.T) {
 		t.Fatal("new batch admitted during maintenance", w.Code)
 	}
 	j, _ := m.Get("maintained")
-	w = frontendRequest(s, http.MethodPost, "/api/jobs/maintained/input", map[string]any{"action": "email_otp", "value": "123456", "expectation": jobs.InputExpectation{OperationAt: j.LastOperationAt.Add(-time.Second), Stage: "email_otp"}}, "test")
+	staleAt := j.LastOperationAt.Add(-time.Second)
+	req := currentAccountCommand(s, http.MethodPost, "/api/jobs/maintained/input", map[string]any{"action": "email_otp", "value": "123456", "expectation": jobs.InputExpectation{OperationAt: staleAt, Stage: "email_otp"}}, "test")
+	req.Header.Set("X-Account-Operation-At", staleAt.Format(time.RFC3339Nano))
+	w = httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, req)
 	if w.Code != http.StatusConflict {
 		t.Fatal("an old prompt generation was accepted during draining", w.Code)
 	}
-	w = frontendRequest(s, http.MethodPost, "/api/jobs/maintained/input", map[string]any{"action": "email_otp", "value": "123456", "expectation": jobs.InputExpectation{OperationAt: j.LastOperationAt, Stage: "email_otp"}}, "test")
+	w = currentAccountRequest(s, http.MethodPost, "/api/jobs/maintained/input", map[string]any{"action": "email_otp", "value": "123456", "expectation": jobs.InputExpectation{OperationAt: j.LastOperationAt, Stage: "email_otp"}}, "test")
 	if w.Code != http.StatusOK {
 		t.Fatal("existing prompt cannot drain", w.Code, w.Body.String())
 	}

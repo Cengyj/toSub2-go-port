@@ -115,7 +115,7 @@ func TestSMSFlowConsumedEventsKeepLeaseAndDoNotResubmit(t *testing.T) {
 				t.Fatal(err)
 			}
 			waitConsoleState(t, jm, j.ID, func(j *jobs.Job) bool { return j.Status == "phone" })
-			acquireSMSFlow(t, base, j.ID, remote.URL)
+			acquireSMSFlow(t, srv, base, j.ID, remote.URL)
 			waitSMSAdmissionSignal(t, phoneConsumed)
 			time.Sleep(25 * time.Millisecond)
 			srv.smsMu.Lock()
@@ -199,17 +199,15 @@ func TestSMSNumberStageRaceReleasesUnsubmittedLease(t *testing.T) {
 		err    error
 	}
 	result := make(chan response, 1)
-	body, _ := json.Marshal(map[string]any{"providerId": "smsbower", "config": map[string]any{"apiKey": "fixture-private-key", "baseUrl": remote.URL, "country": "1"}})
+	body := map[string]any{"providerId": "smsbower", "config": map[string]any{"apiKey": "fixture-private-key", "baseUrl": remote.URL, "country": "1"}}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/jobs/"+j.ID+"/sms-number", strings.NewReader(string(body)))
+		req, err := consoleHTTPCommand(ctx, srv, base, "/api/jobs/"+j.ID+"/sms-number", body)
 		if err != nil {
 			result <- response{err: err}
 			return
 		}
-		req.Header.Set("X-Console-Token", "test")
-		req.Header.Set("Content-Type", "application/json")
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			result <- response{err: err}
@@ -220,7 +218,8 @@ func TestSMSNumberStageRaceReleasesUnsubmittedLease(t *testing.T) {
 		result <- response{status: resp.StatusCode}
 	}()
 	waitSMSAdmissionSignal(t, vault.entered)
-	if !jm.InputForStage(j.ID, "phone", map[string]any{"phone": "+12025550999"}) {
+	activePrompt, _ := jm.Get(j.ID)
+	if !jm.InputForStageExpected(j.ID, activePrompt.InputExpectation(), map[string]any{"phone": "+12025550999"}) {
 		t.Fatal("manual phone was not admitted during provider persistence")
 	}
 	waitSMSAdmissionSignal(t, consumed)
@@ -275,9 +274,10 @@ func TestSMSCodeStageRaceDoesNotOverwriteAdmittedManualCode(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitConsoleState(t, jm, j.ID, func(j *jobs.Job) bool { return j.Status == "phone" })
-	acquireSMSFlow(t, base, j.ID, remote.URL)
+	acquireSMSFlow(t, srv, base, j.ID, remote.URL)
 	waitSMSAdmissionSignal(t, vault.entered)
-	if !jm.InputForStage(j.ID, "phone_otp", map[string]any{"phone_otp": "123456"}) {
+	activePrompt, _ := jm.Get(j.ID)
+	if !jm.InputForStageExpected(j.ID, activePrompt.InputExpectation(), map[string]any{"phone_otp": "123456"}) {
 		t.Fatal("manual code was not admitted during provider persistence")
 	}
 	waitSMSAdmissionSignal(t, consumed)

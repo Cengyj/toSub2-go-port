@@ -29,7 +29,7 @@ func TestStrictTOTPStaleMetadataCannotHideRetainedCompletionEvidence(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	committed.TOTPSecret, committed.TOTPResetPending = completionFixtureSeed, false
+	committed.TOTPSecret, committed.TOTPFactorID, committed.TOTPResetPending = completionFixtureSeed, "fixture-new", false
 	if err := vault.Save(owner.Email, committed); err != nil {
 		t.Fatal(err)
 	}

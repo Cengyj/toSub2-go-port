@@ -67,11 +67,11 @@ func TestMaintenanceStopsNewAdmissionAndDrainsAcceptedWork(t *testing.T) {
 			t.Fatalf("entry %d bypassed maintenance: %v", i, err)
 		}
 	}
-	if m.Input(idle.ID, map[string]any{"email_otp": "123456"}) {
+	if applyJobTestInput(m, idle.ID, map[string]any{"email_otp": "123456"}) {
 		t.Fatal("legacy input started a new operation during maintenance")
 	}
 	current, _ := m.Get(first.ID)
-	if !m.InputForStageExpected(first.ID, InputExpectation{OperationAt: current.LastOperationAt, Stage: "email_otp"}, map[string]any{"email_otp": "123456"}) {
+	if !m.InputForStageExpected(first.ID, InputExpectation{RecordVersion: current.AccountRecordVersion(), PromptVersion: current.PromptVersion(), OperationAt: current.LastOperationAt, Stage: "email_otp"}, map[string]any{"email_otp": "123456"}) {
 		t.Fatal("maintenance prevented completing accepted work")
 	}
 	close(release)

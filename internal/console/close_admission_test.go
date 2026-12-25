@@ -14,10 +14,11 @@ func TestConsoleCloseFencesLocalDiscoveryBeforeWaitingForWorkers(t *testing.T) {
 	writeSummaryOutput(t, s.cfg.OutputRoot, "close-local", "close-local@example.test")
 	// Observe the first cancellation at a deterministic barrier, leaving
 	// another component outstanding until the test releases it.
-	ctx, stop := context.WithCancel(t.Context())
-	s.monitorCancel = stop
-	done := make(chan struct{})
-	s.monitorDone = done
+	ctx, done, err := s.poolPipeline.begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
 	timeout, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	wait := make(chan error, 1)
@@ -25,7 +26,7 @@ func TestConsoleCloseFencesLocalDiscoveryBeforeWaitingForWorkers(t *testing.T) {
 	select {
 	case <-ctx.Done():
 	case <-timeout.Done():
-		close(done)
+		done()
 		t.Fatal("monitor was not stopped")
 	}
 	s.syncOutputs(t.Context(), true)
@@ -38,7 +39,7 @@ func TestConsoleCloseFencesLocalDiscoveryBeforeWaitingForWorkers(t *testing.T) {
 		}
 		t.Error("closed server accepted a new continuation")
 	}
-	close(done)
+	done()
 	if err := <-wait; err != nil {
 		t.Fatal(err)
 	}

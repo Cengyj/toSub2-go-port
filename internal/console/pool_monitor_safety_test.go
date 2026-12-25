@@ -6,6 +6,7 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -35,11 +36,22 @@ func writeSafetyDocument(t *testing.T, path string, value any) []byte {
 
 func safetyInventoryPolicy(t *testing.T, s *Server, target string, enabled, cleanup bool) (string, []byte) {
 	t.Helper()
-	p := replenish.DefaultPolicy()
+	p := replenish.DefaultPolicyForTarget(target)
 	p.Enabled, p.CleanupEnabled, p.Revision, p.RefreshEnabled = enabled, cleanup, 18, true
 	p.ConfigRevision = "private-synthetic-config"
 	path := filepath.Join(s.cfg.OutputRoot, "inventory-control-v1", target, "policy.json")
-	return path, writeSafetyDocument(t, path, map[string]any{"Schema": 2, "Policy": p})
+	data := writeSafetyDocument(t, path, map[string]any{"Schema": 7, "Policy": p})
+	// A malformed file would not prove that a valid independent policy
+	// cannot grant permission when the unified authority is missing.
+	standalone, err := replenish.New(s.cfg.OutputRoot, nil, replenish.Dependencies{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer standalone.Close(context.Background())
+	if got, err := standalone.ExportPolicy(target); err != nil || got != p {
+		t.Fatal("standalone control fixture was not readable", target, err)
+	}
+	return path, data
 }
 
 func readMonitorSafety(t *testing.T, s *Server) monitorSafety {
@@ -52,66 +64,63 @@ func readMonitorSafety(t *testing.T, s *Server) monitorSafety {
 	return *state.Safety
 }
 
-type poolPolicyBodyFactory func(*Server, string, bool) map[string]any
-
-func runPoolEditorVariants(t *testing.T, run func(*testing.T, poolPolicyBodyFactory)) {
+func retiredMonitorDocument(t *testing.T, s *Server, version int, target string) []byte {
 	t.Helper()
-	for _, version := range []string{"legacy", "pipeline"} {
-		t.Run(version, func(t *testing.T) {
-			body := poolPolicyBodyFactory(poolPolicyBody)
-			if version == "pipeline" {
-				body = func(s *Server, target string, enabled bool) map[string]any {
-					return pipelinePoolPolicyBody(t, s, target, enabled)
-				}
-			}
-			run(t, body)
-		})
+	legacy := map[string]any{
+		"version": version, "revision": 2, "target": target, "enabled": true,
+		"excludedPlanTypes": []string{}, "cooldownMinutes": 5, "intervalMinutes": 5,
 	}
+	if version == 2 {
+		policies := s.poolMonitor.clone().InventoryPolicies
+		p := policies[target]
+		p.Enabled, p.CleanupEnabled, p.Revision = true, true, 18
+		policies[target] = p
+		legacy["mode"], legacy["inventoryTarget"], legacy["inventoryTargetRevision"] = "inventory", target, 2
+		legacy["inventoryPolicies"] = policies
+	}
+	return writeSafetyDocument(t, s.poolMonitorFile(), legacy)
 }
 
-func TestMonitorInterlockConflictAndRestart(t *testing.T) {
-	for _, account := range []string{"cpa", "sub2api"} {
+func TestMonitorInterlockRejectsRetiredPoliciesBeforeAndAfterRestart(t *testing.T) {
+	for _, version := range []int{1, 2} {
 		for _, target := range []string{"cpa", "sub2api"} {
-			t.Run(account+"/"+target, func(t *testing.T) {
+			t.Run(fmt.Sprintf("v%d/%s", version, target), func(t *testing.T) {
 				s, _ := sharedMonitorFixture(t)
 				var calls atomic.Int32
-				targetServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); w.WriteHeader(403) }))
-				defer targetServer.Close()
-				connectSharedMonitors(t, s, targetServer.URL, targetServer.URL)
-				legacy := s.poolMonitor.clone()
-				legacy.Target, legacy.Enabled, legacy.Version = account, true, 1
-				writeSafetyDocument(t, s.poolMonitorFile(), legacy)
-				s.initializePoolMonitor()
-				path, original := safetyInventoryPolicy(t, s, target, target == "cpa", target == "sub2api")
+				remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); w.WriteHeader(http.StatusForbidden) }))
+				defer remote.Close()
+				connectSharedMonitors(t, s, remote.URL, remote.URL)
+				stale := pipelinePoolPolicyBody(t, s, target, true)
+				path, original := safetyInventoryPolicy(t, s, target, true, true)
 				file := filepath.Join(s.cfg.OutputRoot, "inventory-control-v1", "automatic-target.json")
 				selected := writeSafetyDocument(t, file, map[string]any{"schema": 1, "target": target, "revision": 11})
-				before, err := os.ReadFile(s.poolMonitorFile())
-				if err != nil {
-					t.Fatal(err)
-				}
+				before := retiredMonitorDocument(t, s, version, target)
+				s.initializePoolMonitor()
 				verify := func(s *Server) {
 					t.Helper()
-					if reason := readMonitorSafety(t, s).Reason; reason != "mode_conflict" {
-						t.Fatal("unreported conflict", reason)
+					if safety := readMonitorSafety(t, s); safety.Reason != "account_unconfirmed" || !safety.SaveBlocked {
+						t.Fatal("retired settings did not block automation and publication", safety)
 					}
-					for _, endpoint := range []string{"/api/inventory/automatic-target", "/api/" + account + "/monitor"} {
-						reply := frontendRequest(s, http.MethodGet, endpoint, nil, s.token)
-						var info struct {
-							PauseReason string
-							NextCheckAt *time.Time
+					if w := frontendRequest(s, http.MethodPost, "/api/pool-monitor", stale, s.token); w.Code != http.StatusConflict {
+						t.Fatal("replaced unreadable settings from a stale editor", w.Code)
+					}
+					if w := frontendRequest(s, http.MethodPost, "/api/pool-monitor/check", map[string]any{"revision": 2}, s.token); w.Code != http.StatusConflict {
+						t.Fatal("old check escaped interlock", w.Code)
+					}
+					for _, endpoint := range []string{"/api/inventory/automatic-target", "/api/" + target + "/monitor/check"} {
+						method := http.MethodPost
+						if endpoint == "/api/inventory/automatic-target" {
+							method = http.MethodGet
 						}
-						if reply.Code != http.StatusOK || json.Unmarshal(reply.Body.Bytes(), &info) != nil || info.PauseReason != "mode_conflict" || info.NextCheckAt != nil {
-							t.Fatal("legacy monitor still advertised a conflicting check", endpoint, reply.Code)
+						if w := frontendRequest(s, method, endpoint, nil, s.token); w.Code != http.StatusNotFound {
+							t.Fatal("retired endpoint reachable", endpoint, w.Code)
 						}
 					}
-					for _, endpoint := range []string{"/api/pool-monitor/check", "/api/" + account + "/monitor/check"} {
-						r := frontendRequest(s, http.MethodPost, endpoint, map[string]any{"revision": s.poolMonitor.Revision}, s.token)
-						if r.Code != 409 || !strings.Contains(r.Body.String(), "本次未启动") {
-							t.Fatal("account check escaped interlock", endpoint, r.Code, r.Body)
-						}
+					if err := s.poolPipeline.Tick(t.Context()); !errors.Is(err, errMonitorInterlock) {
+						t.Fatal("scheduler did not report the unconfirmed authority", err)
 					}
 					if _, err := s.replenish.Act(t.Context(), target, "auto-maintain", "blocked-auto-0001", 18, "private-synthetic-config"); !errors.Is(err, replenish.ErrPaused) {
-						t.Fatal("conflicting inventory request was not stopped", err)
+						t.Fatal("retired inventory request was not stopped", err)
 					}
 					if _, n, err := s.replenish.Runs(target, "", 1, 15); err != nil || n != 0 || calls.Load() != 0 {
 						t.Fatal("rejected work produced a receipt or network traffic", n, err, calls.Load())
@@ -124,7 +133,7 @@ func TestMonitorInterlockConflictAndRestart(t *testing.T) {
 				for name, expected := range map[string][]byte{file: selected, path: original, s.poolMonitorFile(): before} {
 					data, err := os.ReadFile(name)
 					if err != nil || !bytes.Equal(data, expected) {
-						t.Fatal("conflict or restart changed saved state", filepath.Base(name))
+						t.Fatal("refusal or restart changed saved state", filepath.Base(name))
 					}
 				}
 			})
@@ -138,9 +147,13 @@ func TestMonitorInterlockDrainAndReadFailures(t *testing.T) {
 	// Refresh alone is not an independent automatic task. Preserve it in the
 	// unified snapshot before holding the two independent account leases.
 	path, _ := safetyInventoryPolicy(t, s, "sub2api", false, false)
-	savePoolPolicy(t, s, "cpa", true)
+	start := repairAdmissionBody(t, s, "cpa")
+	policy := start["inventoryPolicy"].(replenish.Policy)
+	policy.RefreshEnabled = true
+	start["inventoryPolicy"] = policy
+	applyPoolV3(t, s, start)
 	ctx := t.Context()
-	if readMonitorSafety(t, s).Reason != "" {
+	if active, known := readMonitorSafety(t, s).Inventory.AutomaticIntent(); !known || active {
 		t.Fatal("independent refresh switch scheduled work")
 	}
 	account, err := s.guardAccountMonitor(ctx, "cpa")
@@ -153,7 +166,7 @@ func TestMonitorInterlockDrainAndReadFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer worker()
-	inventoryBody := unifiedPoolPolicyBody(t, s, "inventory", "sub2api")
+	inventoryBody := pipelinePoolPolicyBody(t, s, "sub2api", true)
 	p := inventoryBody["inventoryPolicy"].(replenish.Policy)
 	p.CleanupEnabled = true
 	inventoryBody["inventoryPolicy"] = p
@@ -178,7 +191,7 @@ func TestMonitorInterlockDrainAndReadFailures(t *testing.T) {
 	}
 	defer inventoryLease()
 	before, _ = os.ReadFile(s.poolMonitorFile())
-	accountBody := unifiedPoolPolicyBody(t, s, "accounts", "sub2api")
+	accountBody := repairAdmissionBody(t, s, "sub2api")
 	expectBusy(accountBody)
 	inventoryLease()
 	applyUnifiedPool(t, s, accountBody)
@@ -187,8 +200,7 @@ func TestMonitorInterlockDrainAndReadFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	release()
-	// Retained legacy documents no longer participate after the atomic v2
-	// publication. Damage in them cannot change either saved engine's rules.
+	// Changing an independent policy file must have no effect on v3.
 	if err := privatefile.Write(ctx, path, []byte("{")); err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +224,7 @@ func TestMonitorInterlockDrainAndReadFailures(t *testing.T) {
 func TestMonitorInterlockRejectsUnconfirmedFileAndAmbiguousJSON(t *testing.T) {
 	s, _ := sharedMonitorFixture(t)
 	connectSharedMonitors(t, s, "https://sub2.synthetic.invalid", "https://cpa.synthetic.invalid")
-	savePoolPolicy(t, s, "sub2api", true)
+	applyPoolV3(t, s, repairAdmissionBody(t, s, "sub2api"))
 	raw, err := os.ReadFile(s.poolMonitorFile())
 	if err != nil {
 		t.Fatal(err)
@@ -239,8 +251,12 @@ func TestMonitorInterlockRejectsUnconfirmedFileAndAmbiguousJSON(t *testing.T) {
 	if readMonitorSafety(t, s).Reason != "" {
 		t.Fatal("valid document not recognized")
 	}
+	body, err := json.Marshal(pipelinePoolPolicyBody(t, s, "sub2api", false))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, extra := range []string{`"Enabled":true,`, `"enabled":true,`, `"revision":1,`} {
-		r := httptest.NewRequest(http.MethodPost, "/api/pool-monitor", strings.NewReader("{"+extra+`"revision":1,"target":"sub2api","enabled":false,"intervalMinutes":10,"cooldownMinutes":0,"excludedPlanTypes":[]}`))
+		r := httptest.NewRequest(http.MethodPost, "/api/pool-monitor", strings.NewReader("{"+extra+string(body[1:])))
 		r.Host = "127.0.0.1"
 		r.Header.Set("X-Console-Token", s.token)
 		r.Header.Set("Content-Type", "application/json")
@@ -257,13 +273,8 @@ func TestMonitorInterlockRejectsUnconfirmedFileAndAmbiguousJSON(t *testing.T) {
 }
 
 func TestMonitorInterlockConcurrentSaveAndUnknownCommit(t *testing.T) {
-	runPoolEditorVariants(t, testMonitorInterlockConcurrentSaveAndUnknownCommit)
-}
-
-func testMonitorInterlockConcurrentSaveAndUnknownCommit(t *testing.T, bodyFor poolPolicyBodyFactory) {
-	t.Helper()
 	s, _ := sharedMonitorFixture(t)
-	body := bodyFor(s, "cpa", false)
+	body := pipelinePoolPolicyBody(t, s, "cpa", false)
 	var wg sync.WaitGroup
 	var ok, conflicts atomic.Int32
 	for range 16 {
@@ -290,7 +301,7 @@ func testMonitorInterlockConcurrentSaveAndUnknownCommit(t *testing.T, bodyFor po
 		}
 		return privatefile.ErrDurabilityUncertain
 	}
-	w := frontendRequest(s, http.MethodPost, "/api/pool-monitor", bodyFor(s, "sub2api", false), s.token)
+	w := frontendRequest(s, http.MethodPost, "/api/pool-monitor", pipelinePoolPolicyBody(t, s, "sub2api", false), s.token)
 	if w.Code != 503 || readMonitorSafety(t, s).Reason != "account_unconfirmed" {
 		t.Fatal("uncertain commit lost its pause", w.Code)
 	}
@@ -307,7 +318,7 @@ func testMonitorInterlockConcurrentSaveAndUnknownCommit(t *testing.T, bodyFor po
 		}
 	}
 	s.poolMonitorWrite = nil
-	applyUnifiedPool(t, s, bodyFor(s, "sub2api", false))
+	applyUnifiedPool(t, s, pipelinePoolPolicyBody(t, s, "sub2api", false))
 	if readMonitorSafety(t, s).Reason != "" {
 		t.Fatal("manual confirmation not recognized")
 	}
@@ -360,13 +371,8 @@ func TestMonitorHistoryIsAuthenticatedLocalAndRedacted(t *testing.T) {
 }
 
 func TestMonitorInterlockRefusesStaleDiskAndUnverifiedCommit(t *testing.T) {
-	runPoolEditorVariants(t, testMonitorInterlockRefusesStaleDiskAndUnverifiedCommit)
-}
-
-func testMonitorInterlockRefusesStaleDiskAndUnverifiedCommit(t *testing.T, bodyFor poolPolicyBodyFactory) {
-	t.Helper()
 	s, _ := sharedMonitorFixture(t)
-	body := bodyFor(s, "cpa", false)
+	body := pipelinePoolPolicyBody(t, s, "cpa", false)
 	send := func() *httptest.ResponseRecorder {
 		return frontendRequest(s, http.MethodPost, "/api/pool-monitor", body, s.token)
 	}
@@ -378,7 +384,7 @@ func testMonitorInterlockRefusesStaleDiskAndUnverifiedCommit(t *testing.T, bodyF
 		"same revision":   bytes.Replace(original, []byte(`"intervalMinutes": 5`), []byte(`"intervalMinutes": 9`), 1),
 		"higher revision": bytes.Replace(original, []byte(`"revision": 0`), []byte(`"revision": 1`), 1),
 		"partial":         []byte(`{"enabled":false}`),
-		"oversize":        bytes.Repeat([]byte(" "), (64<<10)+1),
+		"oversize":        bytes.Repeat([]byte(" "), (256<<10)+1),
 		"gone":            nil,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -413,11 +419,6 @@ func testMonitorInterlockRefusesStaleDiskAndUnverifiedCommit(t *testing.T, bodyF
 }
 
 func TestMonitorInterlockMultipleInstancesDoNotOverwrite(t *testing.T) {
-	runPoolEditorVariants(t, testMonitorInterlockMultipleInstancesDoNotOverwrite)
-}
-
-func testMonitorInterlockMultipleInstancesDoNotOverwrite(t *testing.T, bodyFor poolPolicyBodyFactory) {
-	t.Helper()
 	first := localReadConsole(t, 0, 0)
 	second := NewServer(first.cfg, first.jobs, embed.FS{}, nil, first.monitorVault)
 	defer second.Close()
@@ -438,8 +439,8 @@ func testMonitorInterlockMultipleInstancesDoNotOverwrite(t *testing.T, bodyFor p
 	// a new editor draft after another process commits would mask stale-client
 	// protection, and a stale process must not synthesize a repaired snapshot.
 	bodies := map[*Server]map[string]any{
-		first:  bodyFor(first, "cpa", false),
-		second: bodyFor(second, "cpa", false),
+		first:  pipelinePoolPolicyBody(t, first, "cpa", false),
+		second: pipelinePoolPolicyBody(t, second, "cpa", false),
 	}
 	send := func(s *Server) int {
 		return frontendRequest(s, http.MethodPost, "/api/pool-monitor", bodies[s], s.token).Code
@@ -462,14 +463,9 @@ func TestMonitorInterlockRefusesNonPrivateFilesAndLinks(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix permissions and symlink fixture")
 	}
-	runPoolEditorVariants(t, testMonitorInterlockRefusesNonPrivateFilesAndLinks)
-}
-
-func testMonitorInterlockRefusesNonPrivateFilesAndLinks(t *testing.T, bodyFor poolPolicyBodyFactory) {
-	t.Helper()
 	s := localReadConsole(t, 0, 0)
 	path := s.poolMonitorFile()
-	body := bodyFor(s, "cpa", false)
+	body := pipelinePoolPolicyBody(t, s, "cpa", false)
 	before, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)

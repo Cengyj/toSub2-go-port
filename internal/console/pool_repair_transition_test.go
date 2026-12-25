@@ -190,11 +190,15 @@ func TestPoolSub2RepairProtectionJournal(t *testing.T) {
 	cycle.Configuration.Policy.CleanupEnabled = true
 	cycle.Children = []poolPipelineChild{historyPoolChild(cycle, "test-protection-child", "not_admitted")}
 	cycle.Children[0].Candidate.RemoteID, cycle.Children[0].Code = "61", "not_admitted"
+	if cycle.valid() {
+		t.Fatal("cleanup with repair children accepted without its execution order")
+	}
+	cycle.RepairBeforeCleanup = true
 	original, err := json.Marshal(cycle)
-	var old poolPipelineCycle
-	if err != nil || decodePoolJournal(original, &old) != nil || !old.valid() ||
-		inventoryremote.Sub2CleanupAfterRepair(old.cleanupContext(t.Context()), inventoryremote.Record{RemoteID: "61", UpstreamStatus: 429}) {
-		t.Fatal("older cycle must retain the 401 IDs carried by its children")
+	var saved poolPipelineCycle
+	if err != nil || decodePoolJournal(original, &saved) != nil || !saved.valid() ||
+		inventoryremote.Sub2CleanupAfterRepair(saved.cleanupContext(t.Context()), inventoryremote.Record{RemoteID: "61", UpstreamStatus: 429}) {
+		t.Fatal("reopened cycle lost the 401 IDs carried by its children")
 	}
 	for _, ids := range [][]int64{{0}, {-1}, {1 << 53}, {62, 62}, {63, 62}, make([]int64, 100001)} {
 		cycle.Skipped401IDs = ids

@@ -67,7 +67,7 @@ func TestRefreshAvailabilityUsesOneInventoryAndClockForBothScopes(t *testing.T) 
 	// Automatic exclusions do not prohibit explicit manual queries.
 	s.settings.ExcludedAccountIDs = []string{"ready"}
 	providerCalls, clockCalls := 0, 0
-	s.provider.Accounts = func() []Account { providerCalls++; return accounts }
+	s.provider.ListAccounts = func() ([]Account, error) { providerCalls++; return accounts, nil }
 	s.now = func() time.Time { clockCalls++; return now }
 	got := s.StatusForSelection([]string{"ready", "ready", "cooling", "missing", "missing"})
 	if providerCalls != 1 || clockCalls != 1 {
@@ -131,8 +131,15 @@ func TestRefreshAvailabilityCancelledActiveFlightAndChangedGrantStayBusy(t *test
 	if got := s.StatusForSelection([]string{"synthetic"}); got.Active != 1 || got.Refresh.Active != 1 || got.Refresh.Eligible != 0 || got.Selection.Active != 1 {
 		t.Fatalf("cancel request prematurely released busy availability: %+v", got)
 	}
-	if receipt, err := s.Refresh([]string{"synthetic"}); err != nil || len(receipt.Merged) != 1 || f.calls.Load() != 1 {
-		t.Fatal("cancelled in-flight query was duplicated", err)
+	for _, refresh := range []func() (Receipt, error){
+		func() (Receipt, error) { return s.Refresh([]string{"synthetic"}) },
+		s.RefreshAll,
+	} {
+		receipt, err := refresh()
+		if err != nil || len(receipt.Accepted) != 0 || len(receipt.Merged) != 0 || len(receipt.Skipped) != 1 ||
+			receipt.Skipped[0].ID != "synthetic" || receipt.Skipped[0].Reason == "" || f.calls.Load() != 1 {
+			t.Fatal("new grant merged with or duplicated an unreleased query", err)
+		}
 	}
 	settings := s.Settings()
 	settings.Enabled = false

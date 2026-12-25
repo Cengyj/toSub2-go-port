@@ -170,7 +170,11 @@ func cloneTrashFixtureJob(job map[string]any) map[string]any {
 	_ = json.Unmarshal(data, &copy)
 	return copy
 }
-func (f *trashFixture) writeLogs(w http.ResponseWriter, r *http.Request, id string, write func(http.ResponseWriter, int, any)) {
+
+func trashFixtureEmailKey(address string) string {
+	return strings.ToLower(strings.TrimSpace(address))
+}
+func (f *trashFixture) writeLogs(w http.ResponseWriter, r *http.Request, id, archiveID string, write func(http.ResponseWriter, int, any)) {
 	const count = 620
 	before := count
 	if cursor := r.URL.Query().Get("before"); cursor != "" {
@@ -196,11 +200,15 @@ func (f *trashFixture) writeLogs(w http.ResponseWriter, r *http.Request, id stri
 		entries = append(entries, map[string]any{"at": at.Format(time.RFC3339), "operationAt": operationAt.Format(time.RFC3339), "operation": operation, "level": "info", "message": message})
 		lines = append(lines, at.Format(time.RFC3339)+" [info] "+message)
 	}
-	next := ""
+	result := map[string]any{"id": id, "logs": strings.Join(lines, "\n"), "entries": entries, "hasMore": start > 0}
 	if start > 0 {
-		next = fmt.Sprintf("synthetic-before:%d", start)
+		result["nextBefore"] = fmt.Sprintf("synthetic-before:%d", start)
 	}
-	result := map[string]any{"id": id, "logs": strings.Join(lines, "\n"), "entries": entries, "hasMore": start > 0, "nextBefore": next}
+	if archiveID != "" {
+		result["archiveId"] = archiveID
+	} else {
+		result["accountRecordVersion"] = r.Header.Get("X-Account-Record-Version")
+	}
 	if f.logWarning {
 		result["warning"] = "合成提示：较早版本已截断的日志无法恢复；当前展示保留记录。"
 	}
@@ -225,16 +233,20 @@ func (f *trashFixture) handle(w http.ResponseWriter, r *http.Request, jobs *[]ma
 			return true
 		}
 		if strings.HasSuffix(path, "/logs") {
+			if len(r.Header.Values("X-Account-Record-Version")) != 0 || len(r.URL.Query()["jobId"]) != 1 || len(r.URL.Query()["before"]) > 1 {
+				write(w, 400, map[string]any{"error": "合成归档日志所属记录无效"})
+				return true
+			}
 			id := strings.TrimSuffix(strings.TrimPrefix(path, "/"), "/logs")
 			entry := f.entries[id]
 			if entry != nil {
 				for _, job := range entry.jobs {
 					if job["id"] == r.URL.Query().Get("jobId") {
 						if job["hasLogs"] != true {
-							write(w, 200, map[string]any{"id": job["id"], "logs": "", "entries": []any{}, "hasMore": false})
+							write(w, 200, map[string]any{"id": job["id"], "archiveId": id, "logs": "", "entries": []any{}, "hasMore": false})
 							return true
 						}
-						f.writeLogs(w, r, job["id"].(string), write)
+						f.writeLogs(w, r, job["id"].(string), id, write)
 						return true
 					}
 				}
@@ -278,10 +290,17 @@ func (f *trashFixture) handle(w http.ResponseWriter, r *http.Request, jobs *[]ma
 		return true
 	}
 	var body struct {
-		IDs              []string
+		IDs      []string
+		Accounts []struct {
+			ID, Email string
+			CreatedAt *time.Time
+		}
 		ConfirmPermanent bool
 	}
-	if json.NewDecoder(r.Body).Decode(&body) != nil || len(body.IDs) == 0 || len(body.IDs) > 1000 || action == "purge" && !body.ConfirmPermanent {
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&body) != nil || len(body.IDs) == 0 || len(body.IDs) > 1000 || action == "purge" && !body.ConfirmPermanent ||
+		action != "move" && body.Accounts != nil {
 		write(w, 400, map[string]any{"error": "合成回收站请求无效"})
 		return true
 	}
@@ -299,9 +318,43 @@ func (f *trashFixture) handle(w http.ResponseWriter, r *http.Request, jobs *[]ma
 	}
 	f.requests = append(f.requests, map[string]any{"action": action, "ids": body.IDs, "confirmPermanent": body.ConfirmPermanent})
 	key := map[string]string{"move": "moved", "restore": "restored", "purge": "purged"}[action]
-	// The real API validates the whole selection before changing a restore or
-	// purge. In particular a mixed selection cannot partly restore a purging ID.
-	if action != "move" {
+	// Validate every selected group before changing the first one.
+	moveEmails := make(map[string]string, len(body.Accounts))
+	if action == "move" {
+		if len(body.Accounts) != len(ids) || len(ids) != len(body.IDs) {
+			write(w, 400, map[string]any{"error": "合成账号确认范围不完整或重复"})
+			return true
+		}
+		type representative struct {
+			id, email string
+			createdAt time.Time
+		}
+		latest := map[string]representative{}
+		for _, job := range *jobs {
+			address, _ := job["email"].(string)
+			group := trashFixtureEmailKey(address)
+			id, _ := job["id"].(string)
+			raw, _ := job["createdAt"].(string)
+			at, err := time.Parse(time.RFC3339Nano, raw)
+			current, found := latest[group]
+			if err == nil && (!found || at.After(current.createdAt) || at.Equal(current.createdAt) && id > current.id) {
+				latest[group] = representative{id, address, at}
+			}
+		}
+		for _, account := range body.Accounts {
+			email := trashFixtureEmailKey(account.Email)
+			if !seen[account.ID] || moveEmails[account.ID] != "" || email == "" || account.CreatedAt == nil {
+				write(w, 400, map[string]any{"error": "合成账号确认范围无效"})
+				return true
+			}
+			current := latest[email]
+			if current.id != account.ID || !current.createdAt.Equal(*account.CreatedAt) {
+				write(w, 409, map[string]any{key: 0, "affectedIds": []string{}, "outcome": "failed", "error": "合成账号选择已变化，请刷新核对"})
+				return true
+			}
+			moveEmails[account.ID] = current.email
+		}
+	} else {
 		for _, id := range ids {
 			entry := f.entries[id]
 			if entry == nil {
@@ -350,22 +403,12 @@ func (f *trashFixture) handle(w http.ResponseWriter, r *http.Request, jobs *[]ma
 			break
 		}
 		if action == "move" {
-			email := ""
-			for _, job := range *jobs {
-				if job["id"] == id {
-					email, _ = job["email"].(string)
-					break
-				}
-			}
-			if email == "" {
-				failure = "合成活动账号不存在"
-				break
-			}
+			email := moveEmails[id]
 			f.sequence++
 			entry := &trashFixtureEntry{id: fmt.Sprintf("synthetic-trash-%d", f.sequence), email: email, state: "trashed", deletedAt: time.Now().UTC()}
 			remaining := []map[string]any{}
 			for _, job := range *jobs {
-				if strings.EqualFold(job["email"].(string), email) {
+				if trashFixtureEmailKey(job["email"].(string)) == trashFixtureEmailKey(email) {
 					copy := cloneTrashFixtureJob(job)
 					copy["hasLogs"] = true
 					entry.jobs = append(entry.jobs, copy)
@@ -429,9 +472,6 @@ func (f *trashFixture) handle(w http.ResponseWriter, r *http.Request, jobs *[]ma
 		outcome, status, failure = "unknown", 503, "合成回执丢失，请读取列表核实"
 	}
 	response := map[string]any{key: count, "affectedIds": affected, "outcome": outcome}
-	if action == "move" {
-		response["deleted"] = count
-	}
 	if failure != "" {
 		response["error"] = failure
 	}

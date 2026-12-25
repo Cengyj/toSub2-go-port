@@ -1,6 +1,5 @@
 // Console receipts are evidence of acceptance or persistence, never evidence
-// that an authorization/security workflow has completed. Keep the wire-format
-// aliases here, away from command orchestration and selection updates.
+// that an authorization/security workflow has completed.
 /** @typedef {'queued'|'partial'|'skipped'|'failed'|'unknown'} SubmissionOutcome */
 /** @typedef {{outcome: SubmissionOutcome, jobs: object[], confirmedIds: string[], queued: number, skipped: number, failed: number, unknown: number, uncertain: boolean}} SubmissionReceipt */
 
@@ -39,11 +38,8 @@ export function decodeBatchSubmission(value, requestedIds) {
   envelope(value);
   const requested = new Set(requestedIds);
   requireReceipt(requested.size > 0 && requested.size === requestedIds.length);
-  const queued = optionalCount(value, "queued", value.started);
-  requireReceipt(count(queued) && count(value.skipped));
-  if (own(value, "started")) requireReceipt(count(value.started) && value.started === queued);
-  const failed = optionalCount(value, "failed"), unknown = optionalCount(value, "unknown");
-  const selected = optionalCount(value, "selected", requested.size);
+  const { queued, failed, unknown, selected, skipped } = value;
+  requireReceipt([queued, skipped, failed, unknown, selected].every(count));
   requireReceipt(selected === requested.size && queued + value.skipped + failed + unknown === selected);
   const confirmedIds = idsOf(value.jobs, requested);
   requireReceipt(confirmedIds.length === queued);
@@ -53,11 +49,11 @@ export function decodeBatchSubmission(value, requestedIds) {
   for (const failure of failures) {
     requireReceipt(typeof failure.error === "string" && (!own(failure, "uncertain") || typeof failure.uncertain === "boolean"));
   }
-  if (own(value, "uncertain")) requireReceipt(value.uncertain === (unknown > 0));
-  if (own(value, "ok")) requireReceipt(value.ok === (queued > 0 && failed === 0 && unknown === 0));
+  requireReceipt(value.uncertain === (unknown > 0));
+  requireReceipt(value.ok === (queued > 0 && failed === 0 && unknown === 0));
   const outcome = queued ? (failed || unknown ? "partial" : "queued") : unknown ? "unknown" : failed ? "failed" : "skipped";
-  if (own(value, "outcome")) requireReceipt(value.outcome === outcome);
-  return { ...value, outcome, selected, queued, started: queued, skipped: value.skipped, failed, unknown, uncertain: unknown > 0, failures, confirmedIds };
+  requireReceipt(value.outcome === outcome);
+  return { ...value, failures, confirmedIds };
 }
 
 export function decodeSingleSubmission(value, { id, email } = {}) {
@@ -72,13 +68,8 @@ export function decodeSingleSubmission(value, { id, email } = {}) {
 
 export function decodeImportReceipt(value, submittedLines) {
   envelope(value);
-  // Older successful imports carried only created/updated/jobs. New receipts
-  // explicitly distinguish confirmed saves, uncertain rows, and unprocessed rows.
-  const created = optionalCount(value, "created", NaN), updated = optionalCount(value, "updated", NaN);
-  const completed = optionalCount(value, "completed", created + updated);
-  const selected = optionalCount(value, "selected", submittedLines);
-  const failed = optionalCount(value, "failed"), unknown = optionalCount(value, "unknown"), unprocessed = optionalCount(value, "unprocessed");
-  requireReceipt(count(created) && count(updated) && count(completed) && selected === submittedLines);
+  const { selected, completed, created, updated, failed, unknown, unprocessed } = value;
+  requireReceipt([selected, completed, created, updated, failed, unknown, unprocessed].every(count) && selected === submittedLines);
   requireReceipt(completed === created + updated && completed + failed + unknown + unprocessed === selected);
   // Repeated email rows may deliberately update the same account more than once.
   requireReceipt(Array.isArray(value.jobs) && value.jobs.length === completed);
@@ -86,11 +77,10 @@ export function decodeImportReceipt(value, submittedLines) {
     idsOf([job]);
     requireReceipt(typeof job.email === "string" && job.email.length > 0);
   }
-  if (own(value, "uncertain")) requireReceipt(value.uncertain === (unknown > 0));
+  requireReceipt(value.uncertain === (unknown > 0));
   const outcome = completed === selected ? "completed" : completed ? "partial" : unknown ? "unknown" : "failed";
-  if (own(value, "outcome")) requireReceipt(value.outcome === outcome);
-  if (own(value, "ok")) requireReceipt(value.ok === (outcome === "completed"));
-  return { ...value, outcome, selected, completed, created, updated, failed, unknown, unprocessed, uncertain: unknown > 0 };
+  requireReceipt(value.outcome === outcome && value.ok === (outcome === "completed"));
+  return value;
 }
 
 /** @returns {{receipt: object, confirmedIds: string[]}} */
@@ -112,9 +102,8 @@ export function decodeUploadReceipt(value, requestedIds, target) {
     const uploaded = optionalCount(value, "uploaded", success);
     requireReceipt(uploaded === success);
     if (!Array.isArray(value.results)) {
-      // Aggregate-only old CPA receipts can be displayed, but never establish
-      // which local selection was confirmed. A blocked preflight has no results.
-      requireReceipt(!own(value, "results"));
+      // A refusal before dispatch has no per-account result.
+      requireReceipt(!own(value, "results") && success === 0 && value.ok === false);
       return { receipt: value, confirmedIds: [] };
     }
     const ids = idsOf(value.results, requested);
@@ -146,7 +135,7 @@ export function decodeUploadReceipt(value, requestedIds, target) {
   requireReceipt(success <= created + updated && created + updated <= selected);
   requireReceipt(restored + unconfirmed <= updated && restored <= success && success + unconfirmed <= created + updated);
   // A cleared error can still have scheduling off. Both counts describe
-  // confirmed updates only. Legacy receipts have neither field.
+  // confirmed updates only. The upstream response may omit both fields.
   requireReceipt(own(counts, "scheduling_on") === own(counts, "scheduling_off"));
   const schedulingKnown = optionalCount(counts, "scheduling_on") + optionalCount(counts, "scheduling_off");
   requireReceipt(schedulingKnown <= success && schedulingKnown + unconfirmed <= updated);
@@ -170,7 +159,7 @@ export function decodeUploadReceipt(value, requestedIds, target) {
 export function decodeCancellationReceipt(value, scope) {
   envelope(value);
   requireReceipt(count(value.canceled) && value.ok !== false && value.uncertain !== true);
-  if (scope?.version) requireReceipt(value.canceled === scope.count && value.cancellationVersion === scope.version);
+  requireReceipt(Boolean(scope?.version) && value.canceled === scope.count && value.cancellationVersion === scope.version);
   // This confirms stop requests, not that the workers have exited.
   if (own(value, "outcome")) requireReceipt(["completed", "succeeded"].includes(value.outcome));
   return value;

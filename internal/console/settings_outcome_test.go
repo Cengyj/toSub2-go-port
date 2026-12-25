@@ -34,7 +34,7 @@ func TestConnectionSettingsRefusalContract(t *testing.T) {
 				if resp.Code != 200 {
 					t.Fatal("fixture seed", resp.Code)
 				}
-				body = map[string]any{"protectedRevision": 1, "config": config}
+				body = map[string]any{"protectedRevision": 1}
 			case "mail":
 				body["config"] = map[string]any{"method": "GET", "url": "", "headersText": "{}"}
 			}
@@ -122,7 +122,7 @@ if(want==="retry"){
  old.save(draft);view.save(draft);assert(requests.length===2&&!view.ready,"replayed before readback");
 }
 `)
-			frontendPollingRun(t, vm, `if(want==="retry")assert(renderProtected().snapshot.revision===4&&!storage.has("legacy-mail"),"confirmed retry not applied");unmount();`)
+			frontendPollingRun(t, vm, `if(want==="retry")assert(renderProtected().snapshot.revision===4&&storage.has("legacy-mail"),"confirmed retry not applied");unmount();`)
 		})
 	}
 }
@@ -149,7 +149,7 @@ ok(requests[2],protectedSnapshot(`+tc.content+`,`+tc.revision+`));`)
 			if tc.matches {
 				frontendPollingRun(t, vm, `assert(requests.length===4&&requests[3].url.endsWith("/confirm")&&JSON.parse(requests[3].options.body).revision===8,"missing local confirmation");
 ok(requests[3],protectedSnapshot(candidate,8,true));`)
-				frontendPollingRun(t, vm, `view=renderProtected();assert(view.ready&&view.canSave&&!storage.has("legacy-mail"),"valid readback failed");`)
+				frontendPollingRun(t, vm, `view=renderProtected();assert(view.ready&&view.canSave&&storage.has("legacy-mail"),"valid readback failed");`)
 			} else {
 				frontendPollingRun(t, vm, `view=renderProtected();assert(requests.length===3&&view.error&&view.canSave&&storage.has("legacy-mail"),"a different write or no write was confirmed as ours");`)
 			}

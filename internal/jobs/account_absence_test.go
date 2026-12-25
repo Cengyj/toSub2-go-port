@@ -243,7 +243,7 @@ func TestAccountAbsenceDetachedAndSupersededIssuedGrants(t *testing.T) {
 	if end, err := m.HoldAbsentAccount(ctx, owner); end != nil || !errors.Is(err, ErrAccountQueryBusy) {
 		t.Fatal("detached issued result authorized final action", err)
 	}
-	if err := dir.WriteJSON(ctx, "job-meta.json", jobMetadata(&Job{ID: j.ID, Email: "another@example.test", Status: StatusImported})); err != nil {
+	if err := dir.WriteJSON(ctx, "job-meta.json", jobMetadataFixture(jobMetadata(&Job{ID: j.ID, Email: "another@example.test", Status: StatusImported}))); err != nil {
 		t.Fatal(err)
 	}
 	check()
@@ -491,7 +491,7 @@ func TestAbsentAccountsRechecksIndividualOwnerFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const name = "sub2api-data.json"
+	const name = "sub2api-import-oauth.json"
 	const before, after = "old@example.test", "new@example.test"
 	check := func(want ...string) {
 		t.Helper()
@@ -550,63 +550,62 @@ func TestAbsentAccountsBindsRenamedMemberToWorkspace(t *testing.T) {
 	peer.UserID = "peer"
 	other.Workspace = "elsewhere"
 	old.Email, old.UserID = "old@example.test", "someone"
-	for _, name := range []string{"sub2api-import-oauth.json", "sub2api-data.json"} {
-		for _, row := range []string{
-			`{"credentials":{"email":"old@example.test","chatgpt_user_id":"member","chatgpt_account_id":"workspace"}}`,
-			`{"extra":{"email":"old@example.test","chatgpt_user_id":"member","account_id":"workspace"}}`,
-			`{"credentials":{"chatgpt_user_id":"member"},"extra":{"email":"old@example.test","chatgpt_account_id":"workspace"}}`,
-		} {
-			t.Run(name, func(t *testing.T) {
-				m, st, _ := trashManager(t)
-				defer m.cancel()
-				const id = "indexed"
-				if _, err := m.Submit(Spec{ID: id, Email: "primary@example.test", ImportOnly: true}); err != nil {
+	const name = "sub2api-import-oauth.json"
+	for _, row := range []string{
+		`{"credentials":{"email":"old@example.test","chatgpt_user_id":"member","chatgpt_account_id":"workspace"}}`,
+		`{"extra":{"email":"old@example.test","chatgpt_user_id":"member","account_id":"workspace"}}`,
+		`{"credentials":{"chatgpt_user_id":"member"},"extra":{"email":"old@example.test","chatgpt_account_id":"workspace"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, st, _ := trashManager(t)
+			defer m.cancel()
+			const id = "indexed"
+			if _, err := m.Submit(Spec{ID: id, Email: "primary@example.test", ImportOnly: true}); err != nil {
+				t.Fatal(err)
+			}
+			dir, err := store.New(st.Path(id))
+			if err != nil {
+				t.Fatal(err)
+			}
+			write := func(body string) {
+				t.Helper()
+				raw := `{"type":"sub2api-data","accounts":[{"credentials":{"email":"primary@example.test"}},` + body + `]}`
+				if err := dir.WriteBytes(t.Context(), name, []byte(raw)); err != nil {
 					t.Fatal(err)
 				}
-				dir, err := store.New(st.Path(id))
-				if err != nil {
-					t.Fatal(err)
+			}
+			write(row)
+			input := []AccountSubject{renamed, peer, other, old, renamed}
+			check := func(want map[AccountSubject]bool) {
+				t.Helper()
+				if got, err := m.AbsentAccounts(t.Context(), input); err != nil || !maps.Equal(got, want) {
+					t.Errorf("wrong ownership filter, got %v, want %v, err %v", got, want, err)
 				}
-				write := func(body string) {
-					t.Helper()
-					raw := `{"type":"sub2api-data","accounts":[{"credentials":{"email":"primary@example.test"}},` + body + `]}`
-					if err := dir.WriteBytes(t.Context(), name, []byte(raw)); err != nil {
-						t.Fatal(err)
-					}
+			}
+			check(map[AccountSubject]bool{peer: true, other: true})
+			for _, subject := range []AccountSubject{renamed, peer, other, old} {
+				release, err := m.HoldAbsentAccount(t.Context(), subject)
+				if release != nil {
+					release()
 				}
+				blocked := subject == old || subject == renamed
+				if errors.Is(err, ErrAccountQueryBusy) != blocked || (release == nil) != blocked {
+					t.Error("wrong final ownership decision", subject, err)
+				}
+			}
+			write(strings.Replace(row, `"member"`, `"peer"`, 1))
+			check(map[AccountSubject]bool{renamed: true, other: true})
+			m.SetAccountOperationLease(func(string) (func() error, error) {
 				write(row)
-				input := []AccountSubject{renamed, peer, other, old, renamed}
-				check := func(want map[AccountSubject]bool) {
-					t.Helper()
-					if got, err := m.AbsentAccounts(t.Context(), input); err != nil || !maps.Equal(got, want) {
-						t.Errorf("wrong ownership filter, got %v, want %v, err %v", got, want, err)
-					}
-				}
-				check(map[AccountSubject]bool{peer: true, other: true})
-				for _, subject := range []AccountSubject{renamed, peer, other, old} {
-					release, err := m.HoldAbsentAccount(t.Context(), subject)
-					if release != nil {
-						release()
-					}
-					blocked := subject == old || subject == renamed
-					if errors.Is(err, ErrAccountQueryBusy) != blocked || (release == nil) != blocked {
-						t.Error("wrong final ownership decision", subject, err)
-					}
-				}
-				write(strings.Replace(row, `"member"`, `"peer"`, 1))
-				check(map[AccountSubject]bool{renamed: true, other: true})
-				m.SetAccountOperationLease(func(string) (func() error, error) {
-					write(row)
-					return func() error { return nil }, nil
-				})
-				if release, err := m.HoldAbsentAccount(t.Context(), renamed); release != nil || !errors.Is(err, ErrAccountQueryBusy) {
-					if release != nil {
-						release()
-					}
-					t.Fatal("missed a changed member after acquiring the lease", err)
-				}
+				return func() error { return nil }, nil
 			})
-		}
+			if release, err := m.HoldAbsentAccount(t.Context(), renamed); release != nil || !errors.Is(err, ErrAccountQueryBusy) {
+				if release != nil {
+					release()
+				}
+				t.Fatal("missed a changed member after acquiring the lease", err)
+			}
+		})
 	}
 }
 
@@ -651,6 +650,9 @@ func TestCLIAccountAdmissionValidatesTrashAndReleasesFailedAttempt(t *testing.T)
 	defer m.cancel()
 	const email = "owner@example.test"
 	for _, doc := range []string{
+		`{"email":"owner@example.test"}`,
+		`{"jobs":[],"trash":[]}`,
+		`{"version":1,"jobs":[],"trash":[]}`,
 		`{"version":2,"jobs":[],"trash":null}`,
 		`{"version":2,"jobs":null,"trash":[]}`,
 		`{"version":2,"jobs":[]}`,

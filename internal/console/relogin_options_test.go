@@ -23,7 +23,8 @@ func TestReloginUploadAPIValidatesBeforeMutationAndKeepsKeyPrivate(t *testing.T)
 				s, m := newMonitorTestServer(t)
 				m.SetCredentialStore(credentials.NewMemoryStore())
 				j := importTOTPActionFixture(t, m, "relogin-upload", true)
-				body := map[string]any{"uploadAfterRelogin": true, "sub2apiConfig": map[string]any{"baseUrl": "https://sub2api.example.test", "adminApiKey": fixtureScopedKey}}
+				config := manualSub2UploadConfig(t, s, "https://sub2api.example.test")
+				body := map[string]any{"uploadAfterRelogin": true, "sub2apiConfig": config}
 				switch scenario {
 				case "null":
 					body["uploadAfterRelogin"] = nil
@@ -38,7 +39,7 @@ func TestReloginUploadAPIValidatesBeforeMutationAndKeepsKeyPrivate(t *testing.T)
 				if batch {
 					path, body["ids"] = "/api/jobs/relogin-batch", []string{j.ID}
 				}
-				w := frontendRequest(s, http.MethodPost, path, body, "test")
+				w := postWithUploadRevision(s, path, body, sub2TestHeader, "1")
 				state, _ := m.Get(j.ID)
 				valid := scenario == "success" || scenario == "disabled"
 				if !valid {

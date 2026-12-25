@@ -7,17 +7,11 @@ import (
 
 func TestFrontendSettingsDiscardRetiresEditorCallbacks(t *testing.T) {
 	for _, scope := range []string{"sub2api", "mail", "sms"} {
-		for _, mode := range []string{"protected", "browser"} {
-			t.Run(scope+"/"+mode, func(t *testing.T) {
-				vm := frontendInsightsVM(t, "hooks/"+scope+"Settings.js")
-				harness := protectedEditorHarness
-				if mode == "browser" {
-					harness = strings.NewReplacer("protectedStorage:true", "protectedStorage:false", "protectedIntegrationSettings:true", "protectedIntegrationSettings:false").Replace(harness)
-				}
-				frontendPollingRun(t, vm, `const scope="`+scope+`";`+harness+`
-const secure=editorOptions.protectedStorage;
-if(secure)ok(requests[0],snapshot(form.value("1"),1));`)
-				frontendPollingRun(t, vm, `
+		t.Run(scope, func(t *testing.T) {
+			vm := frontendInsightsVM(t, "hooks/"+scope+"Settings.js")
+			frontendPollingRun(t, vm, `const scope="`+scope+`";`+protectedEditorHarness+`
+ok(requests[0],snapshot(form.value("1"),1));`)
+			frontendPollingRun(t, vm, `
 renderEditor();renderEditor().open();edit("2");
 const abandoned=renderEditor(),before=requests.length,legacy=storage.get(key);
 abandoned.close();form.save(abandoned);
@@ -25,15 +19,12 @@ assert(requests.length===before&&storage.get(key)===legacy,"an old form submitte
 renderEditor().open();form.save(abandoned);form.edit(abandoned,form.value("4"));abandoned.close();
 if(scope==="sub2api"){abandoned.editor.applySaved();abandoned.editor.loadSub2ApiOptions();}
 const fresh=renderEditor();
-assert(fresh.isOpen&&form.read(form.draft(fresh))===(secure?"1":"9")&&!fresh.dirty,"old callbacks changed a reopened draft");
+assert(fresh.isOpen&&form.read(form.draft(fresh))==="1"&&!fresh.dirty,"old callbacks changed a reopened draft");
 assert(requests.length===before&&storage.get(key)===legacy,"old editor sent a command after reopening");
 edit("3");form.save(renderEditor());
-if(secure)assert(requests.length===before+1&&form.read(JSON.parse(requests.at(-1).options.body).config)==="3","new protected draft could not be saved");
-else if(scope==="sms")assert(form.read(JSON.parse(storage.get(key)))==="3","current browser draft could not be saved");
-else assert(requests.length===before+1&&requests.at(-1).options.method==="POST","current local application did not resume");
+assert(requests.length===before+1&&form.read(JSON.parse(requests.at(-1).options.body).config)==="3","new protected draft could not be saved");
 unmount();`)
-			})
-		}
+		})
 	}
 }
 
@@ -48,6 +39,7 @@ settingsOptions.enabled=true;renderSub2().editor.saveSub2ApiSettings(submit);`)
 const put=requests.find(r=>r.options.method==="PUT"),read=requests.find(r=>r.url==="/api/sub2api/monitor"&&!r.options.method);
 assert(put&&read&&requests.length===3,"expected a passive read while PUT was pending");
 const sent=JSON.parse(put.options.body).config;
+assert(!("monitorEnabled" in sent)&&!("excludedPlanTypes" in sent),"connection write included policy fields");
 ok(read,{configured:true,enabled:true,baseUrl:stored.baseUrl,groupIds:[3,2],excludedPlanTypes:["team"],openaiRequestTimezone:"UTC"});`)
 	frontendPollingRun(t, vm, `
 renderSub2();const observed=renderSub2();
@@ -68,7 +60,7 @@ assert(renderSub2().applied&&requests.filter(r=>r.options.method==="PUT").length
 }
 
 // The production GET returns verified=false. A protected PUT or explicit
-// confirmation supplies the stronger durability receipt for browser cleanup.
+// confirmation supplies the stronger durability receipt.
 var sub2StoredRead = strings.Replace(sub2GroupSettingsHarness, "ok(requests[0],groupSnapshot(stored));", "ok(requests[0],{...groupSnapshot(stored),verified:false});", 1)
 
 func TestFrontendSub2SettingsUnappliedGETDoesNotResaveConnection(t *testing.T) {
@@ -144,7 +136,7 @@ ok(check,groupSnapshot(expected,revision));`)
 			frontendPollingRun(t, vm, `
 renderSub2();const fresh=renderSub2();
 assert(!fresh.protection.uncertain&&fresh.applyPending&&fresh.dirty&&fresh.editor.sub2apiSettingsDraft.priority==="7"&&requests.length===count+2,"confirmation lost an edit, auto-applied or failed to release the saved version");
-assert(storage.has(legacy)===(phase!=="after_put"),"checking application durability removed a separate browser copy");
+assert(storage.has(legacy),"checking application durability removed a separate browser copy");
 fresh.editor.applySaved();fresh.editor.applySaved();
 assert(requests.length===count+3&&requests.at(-1).options.body===JSON.stringify({protectedRevision:revision}),"retry rewrote storage or applied the draft");
 ok(requests.at(-1),{configured:true,applied:true,protectedRevision:revision,enabled:false,baseUrl:expected.baseUrl,groupIds:expected.groupIds,excludedPlanTypes:[],openaiRequestTimezone:"America/Los_Angeles"});`)
@@ -228,24 +220,25 @@ const latest=renderSub2();
 assert(!latest.applied&&latest.applyPending&&latest.editor.applyOnly&&!latest.dirty&&requests.length===3,"an earlier receipt overrode a fresh runtime comparison of the same revision");unmount();`)
 }
 
-func TestFrontendLegacyProxySaveRequiresCurrentDraft(t *testing.T) {
-	for _, phase := range []string{"clear", "discard", "roundtrip"} {
+func TestFrontendProxySaveRequiresCurrentDraft(t *testing.T) {
+	for _, phase := range []string{"discard", "roundtrip"} {
 		t.Run(phase, func(t *testing.T) {
 			vm := frontendInsightsVM(t, "hooks/proxySettings.js")
-			frontendPollingRun(t, vm, `const scope="proxy",phase="`+phase+`";`+strings.Replace(protectedEditorHarness, "protectedStorage:true", "protectedStorage:false", 1)+`
-edit("1");const abandoned=renderEditor();
-if(phase==="clear"){storage.delete(key);abandoned.clear();}
-else{abandoned.setDraft(abandoned.value);if(phase==="roundtrip")abandoned.setDraft(abandoned.draft);}
-let writes=0;
-const persist=window.localStorage.setItem.bind(window.localStorage);
-window.localStorage.setItem=(key,value)=>{writes++;persist(key,value);};
+			frontendPollingRun(t, vm, `const scope="proxy",phase="`+phase+`";`+protectedEditorHarness+`
+ok(requests[0],snapshot(form.value("8"),3));`)
+			frontendPollingRun(t, vm, `
+checkEditor("8","8");edit("1");const abandoned=renderEditor();
+abandoned.setDraft(abandoned.value);if(phase==="roundtrip")abandoned.setDraft(abandoned.draft);
 const before=renderEditor();
 abandoned.save(abandoned.draft);
-if(phase==="clear")abandoned.setDraft(abandoned.draft);
 const latest=renderEditor();
-assert(writes===0&&before.value===latest.value&&before.draft===latest.draft&&storage.has(key)===(phase!=="clear"),"stale proxy button wrote browser storage or restored a discarded draft");
+assert(requests.length===1&&before.value===latest.value&&before.draft===latest.draft,"stale proxy button committed a discarded draft");
 edit("2");const confirmed=renderEditor();
-assert(confirmed.save(confirmed.draft)===true&&renderEditor().value===confirmed.draft&&storage.get(key)===confirmed.draft&&writes===1&&requests.length===0,"current browser proxy did not save locally exactly once");unmount();`)
+confirmed.save(confirmed.draft);confirmed.save(confirmed.draft);
+const body=JSON.parse(requests[1].options.body);
+assert(requests.length===2&&requests[1].options.method==="PUT"&&body.revision===3&&body.config.url===confirmed.draft,"current proxy did not save once with its own revision");
+ok(requests[1],snapshot(body.config,4,true));`)
+			frontendPollingRun(t, vm, `checkEditor("2","2");unmount();`)
 		})
 	}
 }

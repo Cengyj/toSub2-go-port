@@ -688,7 +688,7 @@ func TestScheduledReceiptPublicationFailureWaitsForLocalRecovery(t *testing.T) {
 	}
 }
 
-func TestSchedulerAdoptsLegacyCompletionWithoutRewritingHistory(t *testing.T) {
+func TestSchedulerIgnoresUnmarkedCompletionWithoutRewritingHistory(t *testing.T) {
 	x := setup(t)
 	now := time.Now().UTC()
 	legacy := Run{Schema: 1, OperationID: newID(), Target: "cpa", Action: "auto-maintain", Code: "automatic_complete",
@@ -705,10 +705,15 @@ func TestSchedulerAdoptsLegacyCompletionWithoutRewritingHistory(t *testing.T) {
 	x.act(t, "preview")
 	var schedule targetSchedule
 	x.svc.runScheduled(t.Context(), "cpa", &schedule)
-	due := now.Add(time.Duration(x.p.IntervalMinutes) * time.Minute)
-	if !schedule.due.Equal(due) {
-		t.Fatal("legacy completion did not protect its interval", schedule, due)
+	current, err := x.svc.ScheduleState(t.Context(), "cpa")
+	if err != nil || !current.IsScheduledMaintenance() || current.OperationID == legacy.OperationID || !current.At.After(now) || current.FinishedAt.IsZero() {
+		t.Fatal("adopted an unmarked completion", err)
 	}
+	due := current.FinishedAt.Add(time.Duration(x.p.IntervalMinutes) * time.Minute)
+	if !schedule.due.Equal(due) {
+		t.Fatal("current completion did not protect its interval", schedule, due)
+	}
+	x.act(t, "preview")
 	x.p.IntervalMinutes++
 	if _, err := x.svc.Save(t.Context(), "cpa", x.p); err != nil {
 		t.Fatal(err)
@@ -722,11 +727,11 @@ func TestSchedulerAdoptsLegacyCompletionWithoutRewritingHistory(t *testing.T) {
 	peer.runScheduled(t.Context(), "cpa", &fresh)
 	status, err := peer.Status("cpa")
 	if err != nil || !fresh.due.Equal(due) || !status.NextInspectionAt.Equal(due) || status.LastRun == nil || status.LastRun.Action != "preview" {
-		t.Fatal("restart changed the adopted due time or the latest manual receipt", status, fresh, err)
+		t.Fatal("restart changed the scheduled due time or the latest manual receipt", status, fresh, err)
 	}
 	unchanged, err := os.ReadFile(path)
 	if err != nil || string(unchanged) != string(original) {
-		t.Fatal("clock migration rewrote the historical operation", err)
+		t.Fatal("scheduling rewrote the historical operation", err)
 	}
 }
 

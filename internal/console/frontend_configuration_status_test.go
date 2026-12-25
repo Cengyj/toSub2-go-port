@@ -47,7 +47,7 @@ if(scope in base.connections){
  check(change({conflict:true,verificationRequired:true}),"版本已变化");
  check(change({conflict:true,verificationRequired:false}),"请选择版本");
  check(change({readFailed:true}),"读取失败");
- check(change({migrationRequired:true,snapshot:{config:null}}),"仅浏览器");
+ check(change({loading:true,snapshot:{config:null}}),"正在读取");
  if(scope==="sub2api"){
    check(change({repairRequired:true}),"配置需修复");
    check(change({repairRequired:true,readFailed:true}),"读取失败");

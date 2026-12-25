@@ -23,7 +23,7 @@ import (
 )
 
 // Resolve the same saved connection used by inventoryConnection. Caller owns
-// monitorMu; no runtime-only or unconfirmed legacy key authorizes v3 work.
+// monitorMu; no runtime-only or unconfirmed key authorizes v3 work.
 func (s *Server) poolSub2ConnectionLocked(ctx context.Context) (sub2api.Config, error) {
 	if s.monitorClosed || s.monitorUncertain || s.integrationSettings == nil {
 		return sub2api.Config{}, errPoolMonitorInactive
@@ -32,18 +32,11 @@ func (s *Server) poolSub2ConnectionLocked(ctx context.Context) (sub2api.Config, 
 	if err != nil {
 		return sub2api.Config{}, err
 	}
-	if raw != nil {
-		cfg, _, err := parseSavedUploadSettings(raw)
-		return cfg, err
-	}
-	if s.monitor == nil || !s.monitorKeyPersistent || s.monitorConfig.BaseURL == "" || s.monitorConfig.APIKey == "" {
+	if raw == nil {
 		return sub2api.Config{}, errPoolMonitorInactive
 	}
-	saved := s.monitor.Configuration()
-	if saved.CredentialRef == "" || saved.CredentialRef != s.inventorySub2Ref || !s.sub2ConnectionMatchesLocked(saved) {
-		return sub2api.Config{}, errPoolMonitorChanged
-	}
-	return s.monitorConfig, nil
+	cfg, _, err := parseSavedUploadSettings(raw)
+	return cfg, err
 }
 
 func (s *Server) poolRepairSub2Configuration(ctx context.Context, expected poolPipelineConfiguration) (sub2api.Config, error) {

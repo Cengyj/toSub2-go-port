@@ -466,7 +466,7 @@ func (s *Service) recoverCPACleanup(ctx context.Context, run *Run) {
 		switch row.VerificationCode {
 		case "delete_confirmed", "absence_confirmed":
 			row.Outcome = "deleted"
-		case "management_unauthorized", "management_forbidden", "management_locked", "management_denied", "delete_rejected":
+		case "management_unauthorized", "management_forbidden", "management_locked", "delete_rejected":
 			row.Outcome = "rejected"
 		default:
 			row.Outcome = "not_sent"

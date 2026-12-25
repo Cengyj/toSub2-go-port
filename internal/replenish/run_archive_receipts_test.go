@@ -36,7 +36,7 @@ func TestRunHistoryArchiveManualAndDeletionEvidence(t *testing.T) {
 		change func(*Run)
 	}{
 		{"upload/accepted-before-health", true, func(r *Run) {}},
-		{"upload/legacy", true, func(r *Run) { r.Selections, r.Claims = nil, nil }},
+		{"upload/legacy", false, func(r *Run) { r.Selections, r.Claims = nil, nil }},
 		{"upload/partial-without-claim", true, func(r *Run) {
 			r.Selections = append(r.Selections, inventory.Selection{ID: strings.Repeat("b", 64), Revision: 2})
 			r.Results = append(r.Results, UploadResult{ID: r.Selections[1].ID, OperationID: "skipped-child", State: "not_attempted", Outcome: "not_sent", Code: "inventory_conflict"})
@@ -47,15 +47,15 @@ func TestRunHistoryArchiveManualAndDeletionEvidence(t *testing.T) {
 		{"upload/missing-results", false, func(r *Run) { r.Results = nil; r.Dispatched, r.Accepted, r.Pending = 0, 0, 0 }},
 		{"upload/extra-claim", false, func(r *Run) { r.Claims = append(r.Claims, r.Claims[0]) }},
 		{"upload/wrong-summary", false, func(r *Run) { r.Code = "manual_upload_partial" }},
-		{"upload/fully-delivered-refusal", false, func(r *Run) { r.Code = "management_denied" }},
+		{"upload/fully-delivered-refusal", false, func(r *Run) { r.Code = "management_forbidden" }},
 		{"upload/wrong-health-count", false, func(r *Run) { r.Pending = 0 }},
 		{"upload/wrong-operation", false, func(r *Run) { r.Claims[0].OperationID = r.OperationID; r.Results[0].OperationID = r.OperationID }},
 		{"upload/zero-revision", false, func(r *Run) { r.Selections[0].Revision = 0 }},
 		{"upload/invalid-generation", false, func(r *Run) { r.Claims[0].Generation = 0 }},
 		{"upload/unknown", false, func(r *Run) { r.Results[0].Outcome = "unknown" }},
 		{"delete/confirmed", true, func(r *Run) {}},
-		{"delete/legacy-dispatched", true, func(r *Run) { r.CleanupResults = nil }},
-		{"delete/legacy-confirmed", true, func(r *Run) { r.CleanupResults = nil; r.CleanupDispatched = 0 }},
+		{"delete/legacy-dispatched", false, func(r *Run) { r.CleanupResults = nil }},
+		{"delete/legacy-confirmed", false, func(r *Run) { r.CleanupResults = nil; r.CleanupDispatched = 0 }},
 		{"delete/refused", true, func(r *Run) {
 			r.Cleaned = 0
 			r.Code, r.HTTPStatus = "management_forbidden", 403
@@ -113,7 +113,7 @@ func TestRunHistoryArchiveChecksCleanupRows(t *testing.T) {
 		change func(*Run)
 	}{
 		{"current", true, func(*Run) {}},
-		{"unrelated-hold", true, func(r *Run) { r.Pending = 12 }},
+		{"unrelated-hold", true, func(r *Run) { r.Pending, r.CleanupStage.Pending = 12, 12 }},
 		{"cpa-failed-http", false, func(r *Run) {
 			r.Target = "cpa"
 			row := &r.CleanupResults[0]
@@ -146,7 +146,9 @@ func TestRunHistoryArchiveChecksCleanupRows(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := archiveDeletionFixture()
 			r.Action, r.Code, r.RemoteID, r.SelectedAt = "auto-maintain", "automatic_complete", "", time.Time{}
+			r.PolicySnapshot = &RunPolicy{IntervalMinutes: 5}
 			r.CleanupStage = &RunStage{Code: "cleanup_complete", Cleaned: 1, Dispatched: 1}
+			r.ReplenishStage = automaticStage(false)
 			r.CleanupResults[0].UpstreamStatus, r.CleanupResults[0].RepairDecision = 401, "local_absence"
 			tc.change(&r)
 			if got := r.archiveEvidence() == archiveSettled; got != tc.valid {

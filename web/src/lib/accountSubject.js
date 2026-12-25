@@ -1,9 +1,10 @@
+import { validItemId } from "./inventory.js";
+
 // A query subject contains authorization observations and capabilities only.
 // Inventory records never become jobs or acquire login workflow operations.
 export function inventorySubject(item) {
   if (!item) return null;
-  const verified = typeof item.authorizationRevision === "string" && Boolean(item.authorizationRevision.trim())
-    && item.authorizationMethod === "chatgpt";
+  const verified = validItemId(item.authorizationRevision) && item.authorizationMethod === "chatgpt";
   return {
     type: "credential", id: "credential:" + item.id, recordId: item.id,
     email: item.email || "", userId: item.userId || "", workspace: item.workspace || "",
@@ -25,9 +26,8 @@ export function inventorySubject(item) {
   };
 }
 
-// Only legacy account lists may omit the method. Explicitly unsupported
-// grants can be replaced by a fresh login, never used for a new request.
-export const unsupportedGrant = subject => subject?.authorizationMethod !== undefined && subject.authorizationMethod !== "chatgpt";
+// Unsupported grants can be replaced by a fresh login, never used for a new request.
+export const unsupportedGrant = subject => subject?.authorizationMethod !== "chatgpt";
 
 export const isCredentialSubject = subject => subject?.type === "credential" && /^credential:[a-f0-9]{64}$/.test(subject.id || "");
 
@@ -38,8 +38,18 @@ export function sameAccountRecord(a, b) {
   return Boolean(a && b && a.id === b.id && a.createdAt === b.createdAt && accountEmail(a) === accountEmail(b));
 }
 
+export function validAccountVersion(value) {
+  return typeof value === "string" && value.length > 0 && value.length <= 256 &&
+    value === value.trim() && !/[\r\n\0]/.test(value);
+}
+
+export function validAuthorizationRevision(id, revision) {
+  if (typeof id !== "string" || !id) return false;
+  return id.startsWith("credential:") ? validItemId(revision) : validAccountVersion(revision);
+}
+
 function checkedAccountVersion(value) {
-  if (typeof value !== "string" || !value || value !== value.trim() || /[\r\n\0]/.test(value)) {
+  if (!validAccountVersion(value)) {
     throw new Error("账号版本不完整，请重新读取列表后确认。");
   }
   return value;
@@ -48,17 +58,16 @@ function checkedAccountVersion(value) {
 // A new command needs the selection's complete operation version. Progress
 // within a running operation must not invalidate input or a stop request.
 export function accountCommandHeaders(job) {
-  return job.accountVersion === undefined ? {} : { "X-Account-Version": checkedAccountVersion(job.accountVersion) };
+  return { "X-Account-Version": checkedAccountVersion(job.accountVersion) };
 }
 
 export function confirmedAccountVersions(jobs) {
   return Object.fromEntries(jobs.map(job => [job.id, checkedAccountVersion(job.accountVersion)]));
 }
 
-// Only old snapshots use account counts. One account can have an earlier
-// worker which is absent from the directory's representative rows.
+// One account can own an earlier worker absent from representative rows.
+// A credential-only view may have no cancellation scope.
 export function cancellationScope(stats = {}) {
-  if (stats.cancellation === undefined) return { count: (stats.active || 0) + (stats.queued || 0) };
   const scope = stats.cancellation;
   if (!Number.isSafeInteger(scope?.count) || scope.count < 0 || typeof scope.version !== "string"
     || !/^[A-Za-z0-9_-]{1,256}$/.test(scope.version) || (scope.version === "empty") !== (scope.count === 0)) return null;
@@ -68,12 +77,11 @@ export function cancellationScope(stats = {}) {
 export function runningAccountHeaders(job, action) {
   const input = action === "input" || action === "sms-number";
   const version = input ? job.promptVersion : action === "cancel" ? job.restartVersion : undefined;
-  if (job.accountRecordVersion === undefined && job.accountVersion === undefined && version === undefined) return {};
   const headers = {
     "X-Account-Record-Version": checkedAccountVersion(job.accountRecordVersion),
     "X-Account-Operation-At": checkedAccountVersion(job.lastOperationAt),
   };
-  if (version !== undefined) {
+  if (input || version !== undefined) {
     // Compare the canonical decimal uint64 without rounding through Number.
     if (typeof version !== "string" || !/^[1-9][0-9]{0,19}$/.test(version) ||
       (version.length === 20 && version > "18446744073709551615")) {
@@ -87,16 +95,10 @@ export function runningAccountHeaders(job, action) {
 export function sameAccountOperation(a, b) {
   return sameAccountRecord(a, b) && a.authorizationMethod === b.authorizationMethod &&
     a.attempt === b.attempt && a.lastOperationAt === b.lastOperationAt &&
-    a.accountVersion === b.accountVersion && (a.accountVersion === undefined ||
-      typeof a.accountVersion === "string" && Boolean(a.accountVersion.trim()));
+    validAccountVersion(a.accountVersion) && a.accountVersion === b.accountVersion;
 }
 
-// Old directory rows can omit operation fields present on the detail GET.
-// A version on either side always requires the complete current operation.
-export function sameAccountDetail(a, b) {
-  return a?.accountVersion === undefined && b?.accountVersion === undefined
-    ? sameAccountRecord(a, b) : sameAccountOperation(a, b);
-}
+export const sameAccountDetail = sameAccountOperation;
 
 export function subjectAuthorizationKey(subject) {
   const credential = isCredentialSubject(subject);
@@ -106,14 +108,15 @@ export function subjectAuthorizationKey(subject) {
 }
 
 // A directory identity and an observed authorization are separate facts.
-// Only older account directories lack the version needed to compare them.
+// Credential-only rows carry their grant in the directory. Account rows
+// need both the directory version and the grant from the observed service.
 export function matchesAccountVersion(subject, observation) {
-  if (subject?.accountVersion === undefined || isCredentialSubject(subject)) return true;
-  return typeof subject.accountVersion === "string" && Boolean(subject.accountVersion.trim())
-    && observation?.accountVersion === subject.accountVersion
-    && (observation.id === undefined || observation.id === subject.id)
-    && (!subject.authorizationRevision || observation.authorizationRevision === subject.authorizationRevision)
-    && typeof observation.authorizationRevision === "string" && Boolean(observation.authorizationRevision.trim());
+  if (!validAuthorizationRevision(subject?.id, observation?.authorizationRevision)
+    || observation.id !== undefined && observation.id !== subject.id
+    || subject.authorizationRevision !== undefined && observation.authorizationRevision !== subject.authorizationRevision) return false;
+  if (isCredentialSubject(subject)) return observation.accountVersion === undefined && observation.authorizationRevision === subject.authorizationRevision;
+  return subject.type !== "credential" && !subject.id.startsWith("credential:")
+    && validAccountVersion(subject.accountVersion) && observation.accountVersion === subject.accountVersion;
 }
 
 // The server's observation ID can be reused by a later account operation.
@@ -124,9 +127,6 @@ export function subjectSnapshot(subject, snapshot) {
   if (!subject || snapshot?.id !== subject.id || snapshot.authorizationMethod !== undefined && snapshot.authorizationMethod !== subject.authorizationMethod) return undefined;
   if (!matchesAccountVersion(subject, snapshot)) return undefined;
   if (observedSubject in snapshot && snapshot[observedSubject] !== subjectAuthorizationKey(subject)) return undefined;
-  if (isCredentialSubject(subject) && (typeof subject.authorizationRevision !== "string" || !subject.authorizationRevision
-    || snapshot.authorizationRevision !== subject.authorizationRevision)) return undefined;
-  if (subject.authorizationRevision && snapshot.authorizationRevision !== subject.authorizationRevision) return undefined;
   return snapshot;
 }
 
@@ -137,10 +137,7 @@ export function subjectSnapshots(subjects, snapshots, {requireAuthorizationMetho
   const result = [];
   for (const [id, snapshot] of Object.entries(snapshots)) {
     const subject = index.get(id);
-    if (!subject) {
-      if (!index.size && !id.startsWith("credential:") && snapshot && !(observedSubject in snapshot)) result.push([id, snapshot]);
-      continue;
-    }
+    if (!subject) continue;
     if (requireAuthorizationMethod && snapshot?.authorizationMethod !== subject.authorizationMethod || !subjectSnapshot(subject, snapshot)) continue;
     result.push([id, observedSubject in snapshot ? snapshot : { ...snapshot, [observedSubject]: subjectAuthorizationKey(subject) }]);
   }
@@ -168,16 +165,15 @@ export function subjectRefreshConditions(subjects, ids, snapshots = {}, selectio
   const grants = [], accounts = [];
   for (const id of ids || []) {
     const subject = index.get(id);
-    if (subject?.accountVersion !== undefined && !isCredentialSubject(subject)) {
-      const evidence = selectionAccounts === undefined ? snapshots[id] : selectionAccounts?.[id];
-      if (!matchesAccountVersion(subject, evidence)) throw new Error("账号身份或授权尚未核实，请重新读取后操作。");
-      accounts.push([id, subject.accountVersion]);
-      grants.push([id, evidence.authorizationRevision]);
+    if (isCredentialSubject(subject)) {
+      if (!validItemId(subject.authorizationRevision)) throw new Error("凭证授权版本尚未核实，请先重新读取列表。");
+      grants.push([id, subject.authorizationRevision]);
       continue;
     }
-    const revision = subjectWithObservation(subject, snapshots[id])?.authorizationRevision;
-    if (typeof revision === "string" && revision) grants.push([id, revision]);
-    else if (id.startsWith("credential:")) throw new Error("凭证授权版本尚未核实，请先重新读取列表。");
+    const evidence = selectionAccounts === undefined ? snapshots[id] : selectionAccounts?.[id];
+    if (!matchesAccountVersion(subject, evidence)) throw new Error("账号身份或授权尚未核实，请重新读取后操作。");
+    accounts.push([id, subject.accountVersion]);
+    grants.push([id, evidence.authorizationRevision]);
   }
   const conditions = {};
   if (grants.length) conditions.authorizationRevisions = Object.fromEntries(grants);
@@ -188,7 +184,7 @@ export function subjectRefreshConditions(subjects, ids, snapshots = {}, selectio
 export function credentialResponseIsCurrent(item, submitted, latest = submitted) {
   return isCredentialSubject(submitted) && isCredentialSubject(latest) && item?.id === submitted.recordId
     && latest.id === submitted.id && item.generation === submitted.generation && latest.generation === submitted.generation
-    && typeof submitted.authorizationRevision === "string" && Boolean(submitted.authorizationRevision)
+    && validItemId(submitted.authorizationRevision)
     && item.authorizationRevision === submitted.authorizationRevision && latest.authorizationRevision === submitted.authorizationRevision
     && (item.userId || "") === submitted.userId && (item.workspace || "") === submitted.workspace
     && (item.email || "").trim().toLowerCase() === submitted.email.trim().toLowerCase()

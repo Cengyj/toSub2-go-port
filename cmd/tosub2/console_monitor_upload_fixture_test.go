@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -18,7 +17,6 @@ import (
 	"tosub2-go-port/internal/console"
 	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/jobs"
-	"tosub2-go-port/internal/sub2api"
 )
 
 // The initial authorization runs through the production runner. A scoped error
@@ -38,34 +36,7 @@ func runConsoleMonitorUploadFixture(t *testing.T, cfg config.Config, manager *jo
 	local.Config.Handler = app.Handler()
 	local.Start()
 	defer local.Close()
-	request := func(method, path string, body any, want int) []byte {
-		t.Helper()
-		var data []byte
-		if body != nil {
-			var err error
-			data, err = json.Marshal(body)
-			if err != nil {
-				t.Fatal(err)
-			}
-		}
-		req, err := http.NewRequestWithContext(t.Context(), method, local.URL+path, bytes.NewReader(data))
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set("X-Console-Token", cfg.StartupToken)
-		req.Header.Set("Origin", local.URL)
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := local.Client().Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		data, err = io.ReadAll(resp.Body)
-		if err != nil || resp.StatusCode != want {
-			t.Fatalf("local %s %s: status=%d err=%v body=%s", method, path, resp.StatusCode, err, data)
-		}
-		return data
-	}
+	request := fixtureConsoleHTTP(t, cfg)
 	request("POST", "/api/jobs/batch", map[string]any{"text": email + "----" + password}, http.StatusCreated)
 	list := manager.List()
 	if len(list) != 1 || list[0].Status != "imported" {
@@ -92,7 +63,7 @@ func runConsoleMonitorUploadFixture(t *testing.T, cfg config.Config, manager *jo
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
-	request("POST", "/api/jobs/"+id+"/relogin", map[string]any{}, http.StatusOK)
+	request(http.MethodPost, "/api/jobs/"+id+"/relogin", map[string]any{}, http.StatusOK, request.account(t, id).headers("relogin"))
 	initial := waitSaved(1)
 	if initial.Attempts != 1 || len(initial.AutoRepairPendingAccountIDs) != 0 {
 		t.Fatal("initial login unexpectedly admitted an automatic repair")
@@ -122,41 +93,30 @@ func runConsoleMonitorUploadFixture(t *testing.T, cfg config.Config, manager *jo
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
-		calls = append(calls, r.Method+" "+r.URL.Path)
+		calls = append(calls, r.Method+" "+r.URL.Path+" status="+r.URL.Query().Get("status"))
 		if r.Header.Get("x-api-key") != testSub2Key || r.Method != http.MethodGet || r.URL.Path != "/api/v1/admin/accounts" {
 			t.Error("monitor used an unexpected route or credential")
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("status") == "" {
+			_, _ = w.Write([]byte(scopedEmptyAccounts))
+			return
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"items": []any{account}, "page": 1, "page_size": 100, "total": 1}})
 	}))
 	defer remote.Close()
-	request("POST", "/api/sub2api/monitor", map[string]any{"config": map[string]any{
-		"baseUrl": remote.URL, "adminApiKey": testSub2Key, "groupIds": []int{7},
-	}}, http.StatusOK)
-	var state struct {
-		Revision   int64                  `json:"revision"`
-		LastResult sub2api.MonitorSummary `json:"lastResult"`
-	}
-	decodeState := func(data []byte) {
-		t.Helper()
-		if json.Unmarshal(data, &state) != nil {
-			t.Fatal("monitor returned malformed state")
-		}
-	}
-	decodeState(request("GET", "/api/pool-monitor", nil, http.StatusOK))
-	decodeState(request("POST", "/api/pool-monitor", map[string]any{
-		"revision": state.Revision, "target": "sub2api", "enabled": true,
-		"excludedPlanTypes": []string{}, "intervalMinutes": 5, "cooldownMinutes": 5,
-	}, http.StatusOK))
-	check := func() {
-		t.Helper()
-		decodeState(request("POST", "/api/pool-monitor/check", map[string]any{"revision": state.Revision}, http.StatusOK))
-	}
-	check()
-	if state.LastResult.Started != 0 || state.LastResult.Updated != 0 || state.LastResult.Checked != 1 || state.LastResult.Ineligible != 1 {
-		t.Fatalf("monitor did not preserve the scoped evidence boundary: %+v", state.LastResult)
+	connection := map[string]any{"baseUrl": remote.URL, "adminApiKey": testSub2Key, "groupIds": []int{7}}
+	request(http.MethodPost, "/api/sub2api/monitor", map[string]any{"config": connection}, http.StatusBadRequest)
+	request.applySub2(t, connection)
+	saved := request.enableSub2Inspection(t)
+	request(http.MethodPost, "/api/pool-monitor/check", map[string]any{"revision": saved.Revision}, http.StatusConflict)
+	state := fixturePoolState(t, request(http.MethodPost, "/api/pool-monitor/check", saved.check(), http.StatusOK))
+	summary := state.Pipeline.RepairSummary
+	if summary.Started != 0 || summary.Failed != 0 || summary.Checked != 1 || summary.Ineligible != 1 ||
+		len(state.Pipeline.Children) != 0 || state.Pipeline.SaveBlocked || state.Pipeline.NeedsReview || state.Pipeline.MaintenanceOperationID == "" {
+		t.Fatalf("monitor did not preserve the scoped evidence boundary: %+v", summary)
 	}
 	after, _ := manager.Get(id)
 	if after.Attempts != 1 || !after.ResultSaved || len(after.AutoRepairPendingAccountIDs) != 0 {
@@ -171,7 +131,7 @@ func runConsoleMonitorUploadFixture(t *testing.T, cfg config.Config, manager *jo
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if !reflect.DeepEqual(calls, []string{"GET /api/v1/admin/accounts"}) {
+	if !reflect.DeepEqual(calls, []string{"GET /api/v1/admin/accounts status=error", "GET /api/v1/admin/accounts status="}) {
 		t.Fatal("a redacted scoped account triggered additional remote calls", calls)
 	}
 }

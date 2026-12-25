@@ -56,12 +56,11 @@ func TestManualUploadPreservesConfirmedAndUnknownOutcomes(t *testing.T) {
 				}
 			}))
 			defer remote.Close()
-			s, _ := newMonitorTestServer(t)
-			accounts := []any{}
-			for _, email := range []string{"first@example.test", "second@example.test"} {
-				accounts = append(accounts, map[string]any{"platform": "openai", "type": "oauth", "credentials": map[string]any{"email": email, "access_token": "grant-private-canary"}})
-			}
-			response := frontendRequest(s, http.MethodPost, "/api/sub2api/upload", map[string]any{"config": map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey}, "payload": map[string]any{"accounts": accounts}}, "test")
+			s, manager := newMonitorTestServer(t)
+			config := manualSub2UploadConfig(t, s, remote.URL)
+			first := savedManualUploadFixture(t, s, manager, "first")
+			second := savedManualUploadFixture(t, s, manager, "second")
+			response := postWithUploadRevision(s, "/api/sub2api/upload", map[string]any{"config": config, "ids": []string{first.ID, second.ID}}, sub2TestHeader, "1")
 			var got struct {
 				OK, Uncertain               bool
 				Outcome                     string
@@ -81,7 +80,7 @@ func TestManualUploadPreservesConfirmedAndUnknownOutcomes(t *testing.T) {
 			if got.Result.Created != tc.created || got.Result.Updated != tc.updated || got.Result.Success != tc.created+tc.updated || got.Result.Failed != tc.failed || got.Result.Unknown != tc.unknown || got.Result.NotAttempted != tc.notAttempted || writes.Load() != int32(2-tc.notAttempted) || !reflect.DeepEqual(got.Result.AccountIDs, tc.ids) {
 				t.Fatal("unconfirmed or skipped item was counted", got.Result, writes.Load())
 			}
-			if strings.Contains(response.Body.String(), "private-canary") || strings.Contains(response.Body.String(), "@example.test") || strings.Contains(response.Body.String(), fixtureScopedKey) {
+			if strings.Contains(response.Body.String(), "synthetic-") || strings.Contains(response.Body.String(), "private-canary") || strings.Contains(response.Body.String(), "@example.test") || strings.Contains(response.Body.String(), fixtureScopedKey) {
 				t.Fatal("upload outcome exposed credential material")
 			}
 		})

@@ -95,7 +95,7 @@ func TestManualDrawingTimeoutKeepsFailureSpecificAndAllowsAnotherRequest(t *test
 			if record.State != "failed" || record.ErrorCode != "timeout" || !strings.Contains(record.Message, "绘图") || strings.Contains(record.Message, "5 分钟") || c.Status().Active != 0 || calls.Load() != 1 {
 				t.Fatalf("early upstream timeout was misreported or retried: %+v", record)
 			}
-		} else if record.State != "success" || record.SVG != manualDrawing || calls.Load() != 2 {
+		} else if record.State != "success" || record.HTML != manualDrawing || calls.Load() != 2 {
 			t.Fatalf("explicit retry did not complete: %+v", record)
 		}
 	}

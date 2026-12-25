@@ -1,8 +1,6 @@
 package console
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -19,11 +17,7 @@ func postWithCPARevision(s *Server, path string, body any, revisions ...string) 
 }
 
 func postWithUploadRevision(s *Server, path string, body any, header string, revisions ...string) *httptest.ResponseRecorder {
-	raw, _ := json.Marshal(body)
-	r := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
-	r.Host = "127.0.0.1"
-	r.Header.Set("Content-Type", "application/json")
-	r.Header.Set("X-Console-Token", "test")
+	r := currentAccountCommand(s, http.MethodPost, path, body, "test")
 	for _, revision := range revisions {
 		r.Header.Add(header, revision)
 	}
@@ -41,7 +35,7 @@ func assertCPAUploadConflict(t *testing.T, w *httptest.ResponseRecorder) {
 }
 
 func TestCPAUploadRequiresConfirmedDestination(t *testing.T) {
-	for _, change := range []string{"new destination", "new key", "peer write", "uncertain", "legacy peer write", "legacy uncertain"} {
+	for _, change := range []string{"new destination", "new key", "peer write", "uncertain"} {
 		t.Run(change, func(t *testing.T) {
 			s, m := newMonitorTestServer(t)
 			var reads, writes atomic.Int32
@@ -60,42 +54,35 @@ func TestCPAUploadRequiresConfirmedDestination(t *testing.T) {
 			saveCPAFixture(t, s, remote.URL)
 			job := cpaAccountFixture(t, s, m, "revision", protocol.DefaultCodexClientID)
 			body := map[string]any{"ids": []string{job.ID}}
-			revisions := []string{"1"}
-			if strings.HasPrefix(change, "legacy ") {
-				revisions = nil
-			}
 			writer, base := s, remote.URL
 			if change == "new destination" {
 				next := httptest.NewServer(serve)
 				defer next.Close()
 				base = next.URL
 			}
-			if strings.HasSuffix(change, "peer write") {
+			if change == "peer write" {
 				writer = &Server{cfg: s.cfg, monitorVault: s.monitorVault}
 				writer.initializeCPA()
 			}
-			if strings.HasSuffix(change, "uncertain") {
+			if change == "uncertain" {
 				s.cpaMonitor.uncertain = true
-			} else if _, err := writer.commitCPASettings(context.Background(), base, "revision-key-canary", 1); err != nil {
+			} else if _, err := writer.commitCPASettings(t.Context(), cpaSettingsRequest{BaseURL: base, AdminAPIKey: "revision-key-canary", Revision: 1}); err != nil {
 				t.Fatal(err)
 			}
-			receipt := postWithCPARevision(s, "/api/cpa/upload", body, revisions...)
+			receipt := postWithCPARevision(s, "/api/cpa/upload", body, "1")
 			if reads.Load() != 0 || writes.Load() != 0 {
 				t.Fatalf("unconfirmed destination reached remote: %d reads, %d writes", reads.Load(), writes.Load())
 			}
 			assertCPAUploadConflict(t, receipt)
 			// A confirmed reread or an explicit repair permits the next new command.
-			if strings.HasSuffix(change, "uncertain") {
-				if _, err := s.commitCPASettings(context.Background(), base, "", 1); err != nil {
+			if change == "uncertain" {
+				if _, err := s.commitCPASettings(t.Context(), cpaSettingsRequest{BaseURL: base, Revision: 1}); err != nil {
 					t.Fatal(err)
 				}
 			} else if writer != s {
 				s.initializeCPA()
 			}
-			if len(revisions) > 0 {
-				revisions[0] = "2"
-			}
-			got := postWithCPARevision(s, "/api/cpa/upload", body, revisions...)
+			got := postWithCPARevision(s, "/api/cpa/upload", body, "2")
 			if got.Code != http.StatusOK || reads.Load() != 1 || writes.Load() != 1 {
 				t.Fatalf("fresh command status=%d, %d reads, %d writes", got.Code, reads.Load(), writes.Load())
 			}
@@ -103,7 +90,7 @@ func TestCPAUploadRequiresConfirmedDestination(t *testing.T) {
 	}
 }
 
-func TestCPAUploadRejectsAmbiguousRevision(t *testing.T) {
+func TestCPAUploadRequiresOnePositiveRevision(t *testing.T) {
 	s, m := newMonitorTestServer(t)
 	var requests atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -113,7 +100,7 @@ func TestCPAUploadRejectsAmbiguousRevision(t *testing.T) {
 	defer remote.Close()
 	saveCPAFixture(t, s, remote.URL)
 	job := cpaAccountFixture(t, s, m, "revision", protocol.DefaultCodexClientID)
-	for _, revisions := range [][]string{{""}, {"-1"}, {"1.0"}, {"true"}, {"1", "1"}, {"1", "2"}, {"1, 2"}, {"9223372036854775808"}} {
+	for _, revisions := range [][]string{nil, {""}, {"0"}, {"-1"}, {"1.0"}, {"true"}, {"1", "1"}, {"1", "2"}, {"1, 2"}, {"9007199254740992"}, {"9223372036854775808"}} {
 		w := postWithCPARevision(s, "/api/cpa/upload", map[string]any{"ids": []string{job.ID}}, revisions...)
 		if w.Code != http.StatusBadRequest || requests.Load() != 0 {
 			t.Errorf("revision %q status=%d, remote requests=%d", revisions, w.Code, requests.Load())
@@ -137,13 +124,20 @@ func TestCPAAutomaticUploadRequiresConfirmedDestination(t *testing.T) {
 			if strings.HasSuffix(route, "-batch") {
 				path, body["ids"] = "/api/jobs/"+route, []string{job.ID}
 			}
-			assertCPAUploadConflict(t, postWithCPARevision(s, path, body, "0"))
+			for _, revisions := range [][]string{nil, {"0"}, {"1", "1"}} {
+				if w := postWithCPARevision(s, path, body, revisions...); w.Code != http.StatusBadRequest {
+					t.Fatalf("invalid revision %q status=%d", revisions, w.Code)
+				}
+			}
+			assertCPAUploadConflict(t, postWithCPARevision(s, path, body, "2"))
 			s.cpaMonitor.uncertain = true
 			assertCPAUploadConflict(t, postWithCPARevision(s, path, body, "1"))
 			s.cpaMonitor.uncertain = false
 			body["cpaConfig"] = map[string]any{"baseUrl": "https://other.example.invalid", "adminApiKey": "other-canary"}
-			if w := postWithCPARevision(s, path, body, "1"); w.Code != http.StatusBadRequest {
-				t.Fatalf("mixed explicit and saved destinations status=%d", w.Code)
+			for _, revisions := range [][]string{nil, {"1"}} {
+				if w := postWithCPARevision(s, path, body, revisions...); w.Code != http.StatusBadRequest || strings.Contains(w.Body.String(), "other-canary") {
+					t.Fatalf("explicit destination status=%d", w.Code)
+				}
 			}
 			delete(body, "cpaConfig")
 			if current, _ := m.Get(job.ID); current.Status != job.Status || !current.LastOperationAt.Equal(job.LastOperationAt) {
@@ -190,7 +184,7 @@ func TestFrontendCPAUploadBindsConfirmedRevision(t *testing.T) {
 			frontendPollingRun(t, vm, `cpaState().reload();respondCPA(0,{...cpaReady,revision:7});`)
 			frontendPollingRun(t, vm, `
 find(render(),"AppShell").props.onNavigate("accounts");
-const job={id:"confirmed",email:"confirmed@example.invalid",createdAt:"2026-12-18T10:00:00Z",lastOperationAt:"2026-12-19T10:00:00Z",status:"completed",canDownload:true,canForceRelogin:true,canResetTotp:true,authorizationMethod:"chatgpt"};
+const job={id:"confirmed",accountVersion:"confirmed-version",email:"confirmed@example.invalid",createdAt:"2026-12-18T10:00:00Z",lastOperationAt:"2026-12-19T10:00:00Z",status:"completed",canDownload:true,canForceRelogin:true,canResetTotp:true,authorizationMethod:"chatgpt"};
 appState.setJobs([job]);appState.setJobSelectionIndex([job]);appState.setSelectedJobIds(new Set([job.id]));
 appState.setUploadTarget("cpa");
 if(route==="relogin")find(render(),"JobRow").props.onRelogin();

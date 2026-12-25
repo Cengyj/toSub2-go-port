@@ -88,7 +88,7 @@ func logProgressBrowserPage() map[string]any {
 		entry["stage"], entry["message"] = "login", fmt.Sprintf("合成阶段进展 %d", index)
 		entries = append(entries, entry)
 	}
-	return map[string]any{"id": "logs-synthetic", "logs": "", "entries": entries, "hasMore": true, "nextBefore": "older"}
+	return map[string]any{"id": "logs-synthetic", "accountRecordVersion": "record-A", "logs": "", "entries": entries, "hasMore": true, "nextBefore": "older"}
 }
 
 func verifyJobLogProgressBrowser(t *testing.T, assets map[string][]byte, width int, theme string) {
@@ -100,7 +100,7 @@ func verifyJobLogProgressBrowser(t *testing.T, assets map[string][]byte, width i
 	page := logProgressBrowserPage()
 	plain := "2026-11-23T02:00:00Z [info] identical retained history"
 	multiline := "2026-11-23T02:00:01Z [warning] historical warning first line\nhistorical warning second line"
-	history := map[string]any{"id": "logs-synthetic", "logs": strings.Join([]string{plain, plain, multiline}, "\n"), "entries": []map[string]any{
+	history := map[string]any{"id": "logs-synthetic", "accountRecordVersion": "record-A", "logs": strings.Join([]string{plain, plain, multiline}, "\n"), "entries": []map[string]any{
 		{"at": "2026-11-23T02:00:00Z", "level": "info", "message": plain, "legacyText": true},
 		{"at": "2026-11-23T02:00:00Z", "level": "info", "message": plain, "legacyText": true},
 		{"at": "2026-11-23T02:00:01Z", "level": "info", "message": multiline, "legacyText": true},
@@ -125,6 +125,11 @@ func verifyJobLogProgressBrowser(t *testing.T, assets map[string][]byte, width i
 		case "GET /favicon.ico":
 			w.WriteHeader(http.StatusNoContent)
 		case "GET /api/jobs/logs-synthetic/logs":
+			if r.Header.Get("X-Account-Record-Version") != "record-A" {
+				t.Error("log read lost the displayed account")
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
 			mu.Lock()
 			reads++
 			fail := failNext
@@ -198,7 +203,7 @@ const button=label=>all("button").find(node=>node.getAttribute("aria-label")===l
 const copies=[];let refuse=false;
 Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async value=>{if(refuse)throw new Error("合成复制拒绝");copies.push(value);}}});
 const width=Number(new URL(location.href).searchParams.get("width"));one("#root").style.width=width+"px";
-const root=createRoot(one("#root"));root.render(<JobLogs token="synthetic" jobId="logs-synthetic" job={{operationStatus:"running",lastOperationAt:"2026-11-24T01:59:00Z"}}/>);
+const root=createRoot(one("#root"));root.render(<JobLogs token="synthetic" jobId="logs-synthetic" job={{id:"logs-synthetic",accountRecordVersion:"record-A",operationStatus:"running",lastOperationAt:"2026-11-24T01:59:00Z"}}/>);
 function layout(){const panel=one(".job-log-panel");require(innerWidth===width&&matchMedia("(max-width:600px)").matches===(width<=600),"fixture did not use its requested CSS viewport");require(panel.scrollWidth<=panel.clientWidth+1,"log panel overflowed its width");for(const node of all(".job-log-tools button")){const rect=node.getBoundingClientRect(),box=panel.getBoundingClientRect();require(rect.left>=box.left-1&&rect.right<=box.right+1&&rect.height>=20,"log toolbar control clipped or collapsed");}for(const row of rows()){require(row.querySelector(".job-log-kind").getBoundingClientRect().right<=row.querySelector(".job-log-message").getBoundingClientRect().left,"log kind badge overlaps the message column");}}
 (async()=>{
  await waitFor(()=>rows().length===20&&text().includes("已收起 36 条正常网络读取"),"56-entry progress did not retain exactly20 important records");layout();

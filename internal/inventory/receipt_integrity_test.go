@@ -47,7 +47,7 @@ func TestPendingReceiptRejectsAmbiguousEvidence(t *testing.T) {
 			}
 			// Each counterexample retains a valid item ID, operation, target,
 			// generation, config, policy and digest on the receipt envelope.
-			for _, kind := range []string{"contradictory_success", "contradictory_rejection", "competing_receipts", "rebound_update", "duplicate_intent", "mismatched_intent", "inconsistent_history", "duplicate_result_field", "folded_result_field"} {
+			for _, kind := range []string{"contradictory_success", "contradictory_rejection", "obsolete_refusal", "competing_receipts", "rebound_update", "duplicate_intent", "mismatched_intent", "inconsistent_history", "duplicate_result_field", "folded_result_field"} {
 				t.Run(kind, func(t *testing.T) {
 					put(r.itemPath(i.ID), original)
 					put(success, ack)
@@ -62,12 +62,15 @@ func TestPendingReceiptRejectsAmbiguousEvidence(t *testing.T) {
 							wrong.Update.Code = "delete_rejected"
 						}
 						put(success, wrong)
-					case "contradictory_rejection":
+					case "contradictory_rejection", "obsolete_refusal":
 						if err := os.Remove(success); err != nil {
 							t.Fatal(err)
 						}
 						wrong := rejection
 						wrong.Update.Code = update.Code
+						if kind == "obsolete_refusal" {
+							wrong.Update.Code = "management_denied"
+						}
 						put(negative, wrong)
 					case "competing_receipts":
 						put(negative, rejection)
@@ -142,12 +145,12 @@ func TestPendingReceiptRejectsInvalidPublication(t *testing.T) {
 	}
 }
 
-func TestLegacyDeniedUploadRejectsAmbiguousHistory(t *testing.T) {
+func TestQuarantinedUploadRejectsAmbiguousHistory(t *testing.T) {
 	r, p := setup(t)
 	original := importItem(t, r, 33)
 	claim := take(t, r, "legacy-confirmation")
 	in := move(t, r, claim, Update{State: "dispatching", Code: "upload_intent", Binding: "bound", Digest: hashParts("proof"), RemoteID: "prepared.json"})
-	move(t, r, in, Update{State: "quarantined", Code: "management_denied"})
+	move(t, r, in, Update{State: "quarantined", Code: "management_forbidden"})
 	var base record
 	if _, err := r.readRecord(t.Context(), r.itemPath(original.ID), &base); err != nil {
 		t.Fatal(err)
@@ -186,7 +189,7 @@ func TestPendingReceiptUploadClock(t *testing.T) {
 	for _, tc := range []struct{ code, source string }{
 		{"remote_accepted", "receipt"}, {"remote_binding_confirmed", "confirmation"},
 	} {
-		for _, stage := range []string{"before_projection", "legacy_refusal"} {
+		for _, stage := range []string{"before_projection", "quarantined"} {
 			t.Run(tc.code+"/"+stage, func(t *testing.T) {
 				r, _ := setup(t)
 				stamp := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -194,8 +197,8 @@ func TestPendingReceiptUploadClock(t *testing.T) {
 				i := importItem(t, r, 10)
 				claim := take(t, r, "first-op")
 				in := move(t, r, claim, Update{State: "dispatching", Code: "upload_intent", Binding: "bound", Digest: hashParts("digest")})
-				if stage == "legacy_refusal" {
-					move(t, r, in, Update{State: "quarantined", Code: "management_denied"})
+				if stage == "quarantined" {
+					move(t, r, in, Update{State: "quarantined", Code: "management_forbidden"})
 				}
 				stamp = stamp.Add(3 * time.Hour)
 				ack, err := r.publishReceipt(t.Context(), in, Update{State: "accepted", Code: tc.code, RemoteID: "42"})
@@ -254,7 +257,7 @@ func TestPendingReceiptCannotRestoreCompetingCleanup(t *testing.T) {
 	}
 }
 
-func TestPendingReceiptLegacyWithoutResponseTime(t *testing.T) {
+func TestPendingReceiptRejectsMissingResponseTime(t *testing.T) {
 	r, i, _ := unknownResponseFixture(t, false)
 	ctx := t.Context()
 	ack, err := r.publishReceipt(ctx, i, Update{State: "accepted", Code: "remote_accepted", RemoteID: "42"})
@@ -266,17 +269,17 @@ func TestPendingReceiptLegacyWithoutResponseTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	reader := NewMetadata(filepath.Dir(filepath.Dir(r.root)))
-	stamp := r.clock().Add(2 * time.Hour)
-	reader.clock = func() time.Time { return stamp }
 	for range 2 {
-		a, err := reader.ReadUploadAttempt(ctx, i.ID, i.OperationID)
-		if err != nil || a.Result.State != "accepted" || !a.Result.UploadedAt.IsZero() || a.Result.UploadTimeSource != "" {
-			t.Fatal("read-only lookup fabricated a response time", err)
+		if _, err := reader.ReadUploadAttempt(ctx, i.ID, i.OperationID); !errors.Is(err, ErrConflict) {
+			t.Fatal("read accepted an untimed receipt", err)
 		}
-	}
-	got, err := reader.RecoverReceipt(ctx, i.ID, i.OperationID)
-	if err != nil || got.State != "accepted" || !got.UploadedAt.Equal(stamp) || got.UploadTimeSource != "confirmation" {
-		t.Fatal("lost legacy confirmation", err)
+		if _, err := reader.RecoverReceipt(ctx, i.ID, i.OperationID); !errors.Is(err, ErrConflict) {
+			t.Fatal("invented a confirmation time", err)
+		}
+		current, err := reader.Get(ctx, i.ID)
+		if err != nil || current.State != i.State || current.Revision != i.Revision || !current.UploadedAt.IsZero() {
+			t.Fatal("invalid receipt moved the upload", err)
+		}
 	}
 }
 

@@ -66,8 +66,8 @@ func Default() Config {
 		connectionBase = 1
 	}
 	connectionDelay, connectionDelaySet := envNonnegativeIntSetting("CHATGPT_SAME_PROXY_CONNECTION_RETRY_DELAY_MS", connectionBase)
-	smsInterval, smsIntervalSet := legacySMSSetting("SMS_POLL_INTERVAL_MS", "LUBAN_SMS_POLL_INTERVAL_MS", 3000)
-	smsTimeout, smsTimeoutSet := legacySMSSetting("SMS_POLL_TIMEOUT_MS", "LUBAN_SMS_POLL_TIMEOUT_MS", 600000)
+	smsInterval, smsIntervalSet := envNonnegativeIntSetting("SMS_POLL_INTERVAL_MS", 3000)
+	smsTimeout, smsTimeoutSet := envNonnegativeIntSetting("SMS_POLL_TIMEOUT_MS", 600000)
 	return Config{
 		Host:                       envString("ONBOARDING_HOST", DefaultHost),
 		Port:                       envInt("ONBOARDING_PORT", DefaultPort),
@@ -268,7 +268,7 @@ func parseProxyPool(raw string) []string {
 }
 
 // Explicit settings distinguish an intentional zero from an uninitialized
-// Config literal. Legacy SMS primary variables override aliases even at zero.
+// Config literal.
 func envNonnegativeIntSetting(name string, fallback int) (int, bool) {
 	raw := strings.TrimSpace(os.Getenv(name))
 	n, err := strconv.Atoi(raw)
@@ -283,24 +283,4 @@ func envIntIncludingZero(name string, fallback int) int {
 		return fallback
 	}
 	return n
-}
-func legacySMSSetting(primary, alias string, fallback int) (int, bool) {
-	for _, name := range []string{primary, alias} {
-		raw := os.Getenv(name)
-		if raw == "" {
-			continue
-		}
-		// JavaScript Number(" ") is zero, and negative delays/totals are
-		// respectively a yielded immediate poll and an immediate timeout.
-		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" {
-			return 0, true
-		}
-		n, err := strconv.Atoi(trimmed)
-		if err != nil {
-			return fallback, false
-		}
-		return n, true
-	}
-	return fallback, false
 }

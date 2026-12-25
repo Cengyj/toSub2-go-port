@@ -140,8 +140,8 @@ func TestSelectedDeleteRequiresFreshObservationAfterLegacySnapshot(t *testing.T)
 	x.f.rows[0].ProjectMarker = ""
 	for range 2 {
 		status, err = x.svc.Status("sub2api")
-		if err != nil || status.Observation == nil || !status.Observation.At.Equal(at) || len(status.Observation.Records) != 1 {
-			t.Fatal("legacy observation must still be readable", err)
+		if err != nil || status.Observation != nil {
+			t.Fatal("obsolete observation reached live status", err)
 		}
 		run, err := x.svc.DeleteSub2Account(ctx, newID(), p.Revision, x.c.Revision, "42", at)
 		if err != nil || run.Code != "delete_account_unavailable" || run.CleanupDispatched != 0 || x.f.deletes != 0 {

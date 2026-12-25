@@ -15,74 +15,38 @@ import (
 	"testing"
 	"time"
 
-	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/jobs"
 	"tosub2-go-port/internal/store"
 	"tosub2-go-port/internal/sub2api"
 )
 
-func TestMonitorFiveMinuteDefaultAndConfiguredTimerCancellation(t *testing.T) {
-	t.Setenv("SUB2API_MONITOR_INTERVAL_MS", "")
-	t.Setenv("SUB2API_AUTO_REPAIR_COOLDOWN_MS", "")
-	defaults, _ := newMonitorTestServer(t)
-	if cfg := defaults.monitor.Configuration(); cfg.Interval != 5*time.Minute || cfg.Cooldown != 5*time.Minute {
-		t.Fatal("legacy timer defaults changed", cfg.Interval, cfg.Cooldown)
+func TestMonitorConnectionAndEnvironmentCannotEnableAutomaticWork(t *testing.T) {
+	t.Setenv("SUB2API_MONITOR_INTERVAL_MS", "1000")
+	t.Setenv("SUB2API_AUTO_REPAIR_COOLDOWN_MS", "120")
+	s, _ := newMonitorTestServer(t)
+	var calls atomic.Int32
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		writeScopedList(w)
+	}))
+	defer remote.Close()
+	t.Setenv("SUB2API_BASE_URL", remote.URL)
+	t.Setenv("SUB2API_ADMIN_API_KEY", fixtureScopedKey)
+	s.initializeMonitor()
+	if cfg := s.monitor.Configuration(); cfg.Enabled || cfg.Interval != 5*time.Minute || cfg.Cooldown != 5*time.Minute || s.monitorConfig.APIKey != fixtureScopedKey {
+		t.Fatal("environment settings activated an independent timer or lost the connection")
 	}
-	t.Run("first_ui_configuration_honors_environment", func(t *testing.T) {
-		t.Setenv("SUB2API_MONITOR_INTERVAL_MS", "1000")
-		t.Setenv("SUB2API_AUTO_REPAIR_COOLDOWN_MS", "120")
-		srv, _ := newMonitorTestServer(t)
-		var calls atomic.Int32
-		checked := make(chan time.Time, 16)
-		remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			calls.Add(1)
-			checked <- time.Now()
-			writeScopedList(w)
-		}))
-		defer remote.Close()
-		if err := srv.configureMonitor(sub2api.Config{BaseURL: remote.URL, APIKey: fixtureScopedKey}, true, false); err != nil {
-			t.Fatal(err)
-		}
-		if cfg := srv.monitor.Configuration(); cfg.Interval != time.Second || cfg.Cooldown != 120*time.Millisecond {
-			t.Fatal("first configuration lost environment timing", cfg.Interval, cfg.Cooldown)
-		}
-		// Restore the production authority before starting its single
-		// coordinator; the shared helper otherwise isolates legacy services.
-		srv.initializePoolMonitor()
-		// Isolate the actual repeating timer from the configuration wakeup.
-		select {
-		case <-srv.monitorWake:
-		default:
-		}
-		srv.StartMonitor(context.Background())
-		var first, second time.Time
-		select {
-		case first = <-checked:
-		case <-time.After(time.Second):
-			t.Fatal("initial check missing")
-		}
-		select {
-		case second = <-checked:
-		case <-time.After(3 * time.Second):
-			t.Fatal("periodic check missing")
-		}
-		if second.Sub(first) < time.Second {
-			t.Fatal("checks did not use configured timer")
-		}
-		srv.Close()
-		afterClose := calls.Load()
-		time.Sleep(1100 * time.Millisecond)
-		if calls.Load() != afterClose {
-			t.Fatal("monitor timer survived service close")
-		}
-	})
+	if w := applyTestSub2Connection(t, s, map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey}); w.Code != http.StatusOK {
+		t.Fatal("could not configure current connection", w.Code)
+	}
+	if err := s.poolPipeline.Tick(t.Context()); err != nil || calls.Load() != 0 || s.poolMonitor.Enabled {
+		t.Fatal("saving a connection started an inspection without a published policy", err)
+	}
 }
 
 func TestMonitorPartialTransferStaysPausedAfterManagerAndServerRestart(t *testing.T) {
-	t.Setenv("SUB2API_AUTO_REPAIR_COOLDOWN_MS", "20")
 	srv, jm := newMonitorTestServer(t)
-	vault := &lockedSMSVault{values: map[string]credentials.Credentials{}}
-	srv.monitorVault = vault
+	vault := srv.monitorVault
 	var reads atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/admin/accounts" {
@@ -95,14 +59,12 @@ func TestMonitorPartialTransferStaysPausedAfterManagerAndServerRestart(t *testin
 	}))
 	defer remote.Close()
 	cfg := sub2api.Config{BaseURL: remote.URL, APIKey: fixtureScopedKey}
-	if err := srv.configureMonitor(cfg, true, true); err != nil {
-		t.Fatal(err)
-	}
+	activateScheduledSub2(t, srv, remote.URL)
 	j, _ := jm.Submit(jobs.Spec{ID: "restart-transfer", Email: "owner@example.test"})
 	jm.Cancel(j.ID)
 	jm.Emit(jobs.JobEvent{JobID: j.ID, Status: jobs.StatusSucceeded})
 	jm.UpdateResult(j.ID, true, "")
-	jm.UpdateAutoRepair(j.ID, []int{1, 2}, sub2api.BackendIdentity(remote.URL), "", false)
+	jm.UpdateAutoRepair(j.ID, []int{1, 2}, sub2api.RepairBackendIdentity(cfg), "", false)
 	if err := writeFlowExport(srv.cfg.OutputRoot, j.ID, j.Email); err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +76,6 @@ func TestMonitorPartialTransferStaysPausedAfterManagerAndServerRestart(t *testin
 	if err := jm.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(25 * time.Millisecond)
 	st, err := store.New(srv.cfg.OutputRoot)
 	if err != nil {
 		t.Fatal(err)
@@ -128,11 +89,11 @@ func TestMonitorPartialTransferStaysPausedAfterManagerAndServerRestart(t *testin
 	restoredManager.SetRunner(func(context.Context, *jobs.Job, func(jobs.JobEvent)) error { logins.Add(1); return nil })
 	restored := NewServer(srv.cfg, restoredManager, embed.FS{}, slog.Default(), vault)
 	t.Cleanup(func() { restored.Close(); _ = restoredManager.Shutdown(context.Background()) })
-	if !restored.monitor.Configuration().Enabled || restored.monitorConfig.APIKey != cfg.APIKey {
+	if restored.monitor.Configuration().Enabled || !restored.poolMonitor.Enabled || restored.monitorConfig.APIKey != cfg.APIKey {
 		t.Fatal("monitor configuration or secure key not restored")
 	}
 	restoredManager.Start()
-	if _, err := restored.monitor.Check(context.Background(), "manual"); err != nil {
+	if err := restored.poolPipeline.Tick(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	paused, _ := restoredManager.Get(j.ID)
@@ -167,8 +128,13 @@ func writeFlowExport(root, id, email string) error {
 	})
 }
 
-func TestSub2APIUploadValidatesWholeSelectionAndLegacyCounts(t *testing.T) {
-	srv, jm, base := prepareSMSFlow(t, 2000)
+func TestSub2APIUploadValidatesWholeSelectionAndCounts(t *testing.T) {
+	srv, jm := newMonitorTestServer(t)
+	t.Cleanup(func() {
+		if err := jm.Shutdown(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
 	var uploads atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != scopedImportEndpoint || r.Method != http.MethodPost {
@@ -208,16 +174,31 @@ func TestSub2APIUploadValidatesWholeSelectionAndLegacyCounts(t *testing.T) {
 	jm.Cancel(skipped.ID)
 	waitConsoleState(t, jm, skipped.ID, func(j *jobs.Job) bool { return j.Status == jobs.StatusCanceled })
 	config := map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey, "groupIds": []int{7}}
+	saveSub2UploadSettings(t, srv.integrationSettings, 0, config)
 	post := func(ids []string) (int, map[string]any) {
-		return consoleHTTPPost(t, base, "/api/sub2api/upload", map[string]any{"ids": ids, "config": config})
+		t.Helper()
+		w := postWithUploadRevision(srv, "/api/sub2api/upload", map[string]any{"ids": ids, "config": config}, sub2TestHeader, "1")
+		var reply map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil {
+			t.Fatal(err)
+		}
+		return w.Code, reply
 	}
-	status, response := post([]string{complete.ID, complete.ID, skipped.ID})
+	if code, _ := post([]string{complete.ID, complete.ID, skipped.ID}); code != http.StatusBadRequest || uploads.Load() != 0 {
+		t.Fatal("duplicate confirmations admitted a partial upload", code)
+	}
+	status, response := post([]string{complete.ID, skipped.ID})
 	if status != http.StatusOK || response["selected"] != float64(2) || response["uploaded"] != float64(1) || response["skipped"] != float64(1) {
-		t.Fatal("legacy selection counts differ", status, response)
+		t.Fatal("selection counts differ", status, response)
 	}
-	status, _ = post([]string{complete.ID, "missing"})
-	if status != http.StatusNotFound || uploads.Load() != 1 {
-		t.Fatal("missing selection performed partial upload")
+	if code, _ := post([]string{complete.ID, "missing"}); code != http.StatusBadRequest || uploads.Load() != 1 {
+		t.Fatal("missing confirmation admitted a partial upload", code)
+	}
+	confirmed := confirmedAccountRows(srv, complete.ID, skipped.ID)
+	confirmed[1]["id"] = "missing"
+	missing := postWithUploadRevision(srv, "/api/sub2api/upload", map[string]any{"ids": []string{complete.ID, "missing"}, "accounts": confirmed, "config": config}, sub2TestHeader, "1")
+	if missing.Code != http.StatusNotFound || uploads.Load() != 1 {
+		t.Fatal("missing selection performed partial upload", missing.Code)
 	}
 	if err := os.WriteFile(filepath.Join(srv.cfg.OutputRoot, complete.ID, "sub2api-import-oauth.json"), []byte("broken"), 0600); err != nil {
 		t.Fatal(err)
@@ -236,21 +217,22 @@ func TestMonitorPendingUploadUsesOnlyLatestAccountTask(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer remote.Close()
+	cfg := sub2api.Config{BaseURL: remote.URL, APIKey: fixtureScopedKey}
 	old, _ := jm.Submit(jobs.Spec{ID: "old", Email: "owner@example.test"})
 	jm.Cancel(old.ID)
 	jm.Emit(jobs.JobEvent{JobID: old.ID, Status: jobs.StatusSucceeded})
 	jm.UpdateResult(old.ID, true, "")
-	jm.UpdateAutoRepair(old.ID, []int{3}, sub2api.BackendIdentity(remote.URL), "", false)
+	jm.UpdateAutoRepair(old.ID, []int{3}, sub2api.RepairBackendIdentity(cfg), "", false)
 	if err := writeFlowExport(srv.cfg.OutputRoot, old.ID, old.Email); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(time.Millisecond)
 	latest, _ := jm.Submit(jobs.Spec{ID: "latest", Email: "OWNER@example.test"})
 	jm.Cancel(latest.ID)
-	if count := srv.monitorHooks(sub2api.Config{BaseURL: remote.URL}).PausedPending(t.Context()); count != 0 || requests.Load() != 0 {
+	if count := srv.monitorHooks(cfg).PausedPending(t.Context()); count != 0 || requests.Load() != 0 {
 		t.Fatal("historical job was mistaken for the current account")
 	}
-	jm.UpdateAutoRepair(latest.ID, []int{3}, sub2api.BackendIdentity(remote.URL), "account_disabled", true)
+	jm.UpdateAutoRepair(latest.ID, []int{3}, sub2api.RepairBackendIdentity(cfg), "account_disabled", true)
 	blocked, _ := jm.Get(latest.ID)
 	if !blocked.AutoRepairBlocked || blocked.AutoRepairBlockedReason != "account_disabled" || len(blocked.AutoRepairPendingAccountIDs) != 0 || blocked.AutoRepairBackend != "" {
 		t.Fatal("permanent failure did not clear pending repair targets")

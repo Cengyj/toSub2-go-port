@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"runtime"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"tosub2-go-port/internal/accountlock"
+	"tosub2-go-port/internal/replenish"
 )
 
 // No workers or remote service. The helper holds a conflicting OS lease and
@@ -22,7 +24,7 @@ func TestMonitorInterlockAcrossProcesses(t *testing.T) {
 		switch mode {
 		case "shared":
 			acquire = accountlock.AcquireShared
-		case "exclusive":
+		case "exclusive", "exclusive-inventory":
 		case "writer":
 			name = "https://pool-monitor-policy.invalid"
 		default:
@@ -42,28 +44,36 @@ func TestMonitorInterlockAcrossProcesses(t *testing.T) {
 		runtime.KeepAlive(held)
 		os.Exit(0)
 	}
-	for _, mode := range []string{"shared", "exclusive", "writer"} {
+	for _, mode := range []string{"shared", "exclusive", "exclusive-inventory", "writer"} {
 		t.Run(mode, func(t *testing.T) {
-			s := localReadConsole(t, 0, 0)
+			s, _ := sharedMonitorFixture(t)
 			id, err := accountlock.DirectoryIdentity(s.cfg.OutputRoot)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if mode == "exclusive" {
-				p := s.poolMonitor.clone()
-				p.Enabled = true
-				writeSafetyDocument(t, s.poolMonitorFile(), p)
-				s.initializePoolMonitor()
-			} else if mode == "shared" {
-				safetyInventoryPolicy(t, s, "sub2api", false, true)
+			if mode == "exclusive" || mode == "exclusive-inventory" {
+				connectSharedMonitors(t, s, "https://sub2.synthetic.invalid", "https://cpa.synthetic.invalid")
+				body := repairAdmissionBody(t, s, "sub2api")
+				p := body["inventoryPolicy"].(replenish.Policy)
+				p.CleanupEnabled = true
+				body["inventoryPolicy"] = p
+				applyPoolV3(t, s, body)
 			}
-			// The writer case checks the separate file commit lock; neither
-			// of the other cases performs a save or calls a runner.
+			// Workers may coexist under shared leases. A shared holder excludes
+			// writers, and an exclusive holder excludes both kinds of worker.
 			check := func() bool {
-				if mode == "writer" {
+				switch mode {
+				case "writer":
 					return s.writePoolMonitor(t.Context(), s.poolMonitor.clone(), false) == nil
+				case "shared":
+					body := pipelinePoolPolicyBody(t, s, "sub2api", false)
+					w := frontendRequest(s, http.MethodPost, "/api/pool-monitor", body, s.token)
+					if w.Code != http.StatusOK && w.Code != http.StatusConflict {
+						t.Errorf("unexpected policy response %d", w.Code)
+					}
+					return w.Code == http.StatusOK
 				}
-				end, err := s.guardMonitor(t.Context(), "sub2api", mode == "shared")
+				end, err := s.guardMonitor(t.Context(), "sub2api", mode == "exclusive-inventory")
 				if err != nil {
 					return false
 				}

@@ -231,8 +231,6 @@ func pipelineStatus(document poolPipelineDocument, target string, err error) poo
 		if document.Current != nil {
 			status.State, status.NeedsReview = "attention", true
 		}
-	case errors.Is(err, errPoolLegacyCheck):
-		status.Reason = "legacy_check_failed"
 	case err != nil:
 		// An unvalidated document (or an uncommitted in-memory candidate)
 		// cannot establish a cycle ID, a finish time or a CAS version.

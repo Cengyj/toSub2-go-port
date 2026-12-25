@@ -49,8 +49,6 @@ async function run() {
     if (record?.count !== 1 || record.entries?.join() !== "1" || record.id !== window.parent.importBatchIds[0]) {
       throw new Error("recovery did not bind the submitted file and entry count");
     }
-    // A previous release persisted only the batch identifier and file count.
-    sessionStorage.setItem(key,JSON.stringify({id:record.id,count:record.count}));
     window.parent.importTestPhase = 1;
     location.reload();
     return;
@@ -85,7 +83,15 @@ async function run() {
     return;
   }
   if (stock().querySelectorAll('tbody tr[data-entry-type="credential"]').length !== 1) throw new Error("unexpected final inventory count");
-  if (button(stock(), "核对导入回执")) throw new Error("settled batch still awaiting confirmation");
+  if (stock().textContent.includes("核对导入回执")) throw new Error(phase === 3
+    ? "batch without per-file entry counts restored a pending submission" : "settled batch still awaiting confirmation");
+  if (phase === 2 && wasSaved) {
+    // Exercise the obsolete shape separately, after recovery with complete evidence.
+    sessionStorage.setItem("tosub2.inventory.pending-import", JSON.stringify({id:window.parent.importBatchIds[0], count:1}));
+    window.parent.importTestPhase = 3;
+    location.reload();
+    return;
+  }
   await fetch("/capture", {method:"POST", body:JSON.stringify({ok:true})});
 }
 run().catch(error => fetch("/capture", {method:"POST", body:JSON.stringify({ok:false,error:error.message})}));

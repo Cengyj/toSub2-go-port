@@ -14,9 +14,12 @@ function connections(version,runtime,editor){
  return {...sub2PoolReady,version,configured:runtime,targets:{...poolReady.targets,sub2api:{...poolReady.targets.sub2api,configured:editor}}};
 }
 for(const runtime of [true,false]){
- for(const version of [1,2]){
-  const state=Insights.validatePoolMonitor(connections(version,runtime,!runtime));
-  assert(state.configured===runtime&&state.targets.sub2api.configured===!runtime,"legacy runtime inherited the projected connection");
+ for(const version of [undefined,1,2,4,"3"]){
+  for(const editor of [runtime,!runtime]){
+   let refused=false;
+   try{ Insights.validatePoolMonitor(connections(version,runtime,editor)); }catch{ refused=true; }
+   assert(refused,"invalid policy version passed with a v3 editor");
+  }
  }
  let refused=false;
  try{ Insights.validatePoolMonitor(connections(3,runtime,!runtime)); }catch{ refused=true; }
@@ -33,27 +36,42 @@ savePool(hook);hook.check();assert(requests.length===2,"invalid poll allowed a m
 `)
 }
 
-func TestFrontendMonitorLegacyCheckCannotBypassMigration(t *testing.T) {
+func TestFrontendMonitorRejectsEarlierVersionsOnReadAndSave(t *testing.T) {
 	for _, version := range []int{1, 2} {
 		vm := frontendInsightsVM(t, "hooks/poolMonitor.js")
 		if err := vm.Set("version", version); err != nil {
 			t.Fatal(err)
 		}
 		frontendPollingRun(t, vm, frontendPoolReady+frontendPoolHook+`
-const legacy={...sub2PoolReady,version,mode:"accounts"};hook.reload();replyPool(0,legacy);
-`)
-		frontendPollingRun(t, vm, `
-hook=renderPool();assert(hook.repairRequired&&hook.status.migrationRequired,"migration barrier missing");
-hook.check();assert(requests.length===1,"retained callback ran a legacy check despite the disabled editor button");
-hook.refresh();replyPool(1,{...legacy,configured:false});
+const old={...sub2PoolReady,version};hook.reload();replyPool(0,old);
 `)
 		frontendPollingRun(t, vm, `
 hook=renderPool();hook.check();savePool(hook);
-assert(requests.length===3&&requests[2].url==="/api/pool-monitor"&&JSON.parse(requests[2].options.body).enabled,"legacy runtime replaced the editor connection");
-replyPool(2,poolAck(2,legacy));
+assert(!hook.loaded&&hook.readError&&requests.length===1,"old policy was offered for editing or execution");
+hook.verify();replyPool(1,sub2PoolReady);
 `)
 		frontendPollingRun(t, vm, `
-hook=renderPool();hook.check();assert(requests[3]?.url==="/api/pool-monitor/check","confirmed v3 migration retained old execution barrier");unmount();
+hook=renderPool();hook.setDraft(prev=>({...prev,cooldownMinutes:"27"}));hook=renderPool();
+hook.refresh();replyPool(2,old);
+`)
+		frontendPollingRun(t, vm, `
+hook=renderPool();hook.check();savePool(hook);
+assert(hook.loaded&&hook.status.version===3&&hook.readError&&hook.draft.cooldownMinutes==="27"&&requests.length===3,
+ "old polling response replaced the current draft or allowed submission");
+hook.verify();replyPool(3,sub2PoolReady);
+`)
+		frontendPollingRun(t, vm, `
+hook=renderPool();savePool(hook);const correct=poolAck(4,sub2PoolReady);replyPool(4,{...correct,version});
+`)
+		frontendPollingRun(t, vm, `
+hook=renderPool();hook.check();savePool(hook);
+assert(hook.uncertain&&hook.dirty&&hook.status.revision===1&&requests.length===5,
+ "old response confirmed a v3 submission or permitted replay");
+hook.verify();replyPool(5,correct);
+`)
+		frontendPollingRun(t, vm, `
+hook=renderPool();assert(!hook.uncertain&&!hook.dirty&&hook.status.revision===2&&requests.filter(r=>r.options.method==="POST").length===1,
+ "exact v3 readback did not resolve the original operation");unmount();
 `)
 	}
 }

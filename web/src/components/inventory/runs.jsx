@@ -5,20 +5,14 @@ import { apiFetch } from "../../lib/console.js";
 import { useConfirmation } from "../ui.jsx";
 import { CopyButton, Notice, Pager } from "./common.jsx";
 import { actionNames, historyActivities, runInProgress, targetName, timeText } from "../../lib/inventory.js";
-import { consistentManualReceipt } from "../../lib/manualUploadReceipt.js";
 import { closedPipelineWaiting, pipelineChildSummary } from "../../lib/poolPipeline.js";
-import { amount, cleanupActions, cleanupPreview, comparison, countMetric, inconsistentCleanup, numberText, outcome, quotaLabel, replenishPreview, replenishmentNotice, runCalendar } from "../../lib/inventoryRunPresentation.js";
+import { amount, cleanupActions, cleanupPreview, comparison, countMetric, inconsistentCleanup, numberText, outcome, replenishPreview, replenishmentNotice, runCalendar } from "../../lib/inventoryRunPresentation.js";
 import { RunExpandedBody } from "./runExpanded.jsx";
 import "./runs.css";
 
 const runKey = run => run.target + "/" + run.operationId;
-function historyStatus(run) {
-  if (run.action === "manual-upload" && !consistentManualReceipt(run))
-    return {label:"上传回执待核实", tone:"unknown", warning:"手动上传回执不完整或存在冲突。请按原操作编号重新读取并核对远端记录，勿重复上传。"};
-  return outcome(run);
-}
 
-function RunMetrics({run, undatedDeletion}) {
+function RunMetrics({run}) {
   const observation = run.observation || run.initialObservation;
   const facts = [];
   function count(label, value, kind) {
@@ -54,13 +48,10 @@ function RunMetrics({run, undatedDeletion}) {
   } else {
     if (run.dispatched > 0 && !replenishmentNotice(run)?.conflict) count("已保存", run.accepted, "replenish");
     if (observation) {
-      const visible = observation.countBasis === "visible_oauth_records";
-      facts.push([visible ? "可见账号" : countMetric(observation).label, comparison(observation,run.policySnapshot,"count").value]);
-      const quota = quotaLabel(observation,run.policySnapshot);
-      facts.push([quota === "合计剩余额度" ? "剩余额度" : "额度（旧规则）", comparison(observation,run.policySnapshot,"quota").value]);
+      facts.push([countMetric(observation).label, comparison(observation,run.policySnapshot,"count").value]);
+      facts.push(["剩余额度", comparison(observation,run.policySnapshot,"quota").value]);
     }
   }
-  if (undatedDeletion) facts.push(["","完成时间待核实"]);
   if (run.pending > 0) count("待核实",run.pending);
   if (run.remaining > 0 && run.action !== "preview" && run.action !== "cleanup-preview") count("未执行",run.remaining);
   return <span className="rf-metrics">
@@ -70,7 +61,7 @@ function RunMetrics({run, undatedDeletion}) {
   </span>;
 }
 
-function RunFeedRow({run, status, open, onToggle, clockText, focusedHeading, onReviewWaiting, allowLegacyWait}) {
+function RunFeedRow({run, status, open, onToggle, clockText, focusedHeading, onReviewWaiting}) {
   const id = useId();
   const heading = useRef(null);
   const key = runKey(run);
@@ -89,7 +80,7 @@ function RunFeedRow({run, status, open, onToggle, clockText, focusedHeading, onR
       {clock === "—" ? <span className="rf-time">—</span> :
         <time className="rf-time" dateTime={run.at} title={timeText(run.at)}>{clock}</time>}
       <span className="rf-target">{targetName(run.target)}</span>
-      {status.warning ? <span className="rf-metrics">—</span> : <RunMetrics run={run} undatedDeletion={status.undatedDeletion}/>}
+      {status.warning ? <span className="rf-metrics">—</span> : <RunMetrics run={run}/>}
       <span className="rf-status" data-tone={status.tone}>{status.label}</span>
       <span className="rf-action">{actionNames[run.action] || run.action || "操作未记录"}</span>
       <ChevronDown className="rf-chevron" size={15} aria-hidden="true"/>
@@ -100,8 +91,8 @@ function RunFeedRow({run, status, open, onToggle, clockText, focusedHeading, onR
         <Notice warning>{status.warning}</Notice>
         <code>{run.operationId}</code> <CopyButton value={run.operationId}/>
       </div>
-      : <RunExpandedBody run={run} undatedDeletion={status.undatedDeletion} id={id + "-detail"} headingId={id + "-heading"}
-          day={new Date().toDateString()} clockText={clockText} onReviewWaiting={onReviewWaiting} allowLegacyWait={allowLegacyWait}/>)}
+      : <RunExpandedBody run={run} id={id + "-detail"} headingId={id + "-heading"}
+          day={new Date().toDateString()} clockText={clockText} onReviewWaiting={onReviewWaiting}/>)}
   </article>;
 }
 
@@ -113,7 +104,7 @@ function PageOverview({items, total, filtered, available, statuses}) {
   )}</dl>;
 }
 
-export function InventoryRuns({token, initialRun, fixedTarget, allowAllTargets = false, unified = false, onReviewWaiting, allowLegacyWait}) {
+export function InventoryRuns({token, initialRun, fixedTarget, onReviewWaiting}) {
   const [page,setPage] = useState(1);
   const [target,setTarget] = useState(fixedTarget || initialRun?.target || "");
   const [activity,setActivity] = useState("");
@@ -125,10 +116,10 @@ export function InventoryRuns({token, initialRun, fixedTarget, allowAllTargets =
   const expandedSearch = useRef("");
   useLayoutEffect(() => { focusedHeading.current = null; });
   const pageSize = 15;
-  const runs = useInventoryPage(token, unified ? "pool-runs" : "runs", {target,operationId,page,pageSize,...(activity && {activity})});
+  const runs = useInventoryPage(token, "pool-runs", {target,operationId,page,pageSize,...(activity && {activity})});
   const items = runs.data?.items || [];
   const {dayText, clockText} = useMemo(() => runCalendar(runs.timeZone), [runs.timeZone]);
-  const statuses = useMemo(() => new Map(items.map(run => [run,historyStatus(run)])), [items]);
+  const statuses = useMemo(() => new Map(items.map(run => [run,outcome(run)])), [items]);
   const total = runs.data?.total;
   const loading = runs.loading;
   const confirm = useConfirmation();
@@ -178,14 +169,14 @@ export function InventoryRuns({token, initialRun, fixedTarget, allowAllTargets =
     });
   }
   useLayoutEffect(() => {
-    if (!unified || !operationId) { expandedSearch.current = ""; return; }
+    if (!operationId) { expandedSearch.current = ""; return; }
     const key = target + "/" + activity + "/" + operationId;
     if (!runs.fresh || items.length !== 1 || expandedSearch.current === key) return;
     // A child or maintenance lookup returns its owning cycle. Open that real
     // parent once, then preserve the operator's expand/collapse choice.
     expandedSearch.current = key;
     setSelection({key:runKey(items[0]), section:dayText(items[0].at), open:true});
-  }, [unified, operationId, target, activity, items, runs.fresh, dayText]);
+  }, [operationId, target, activity, items, runs.fresh, dayText]);
   const groups = [];
   let selectedGroup;
   for (const run of items) {
@@ -231,7 +222,7 @@ export function InventoryRuns({token, initialRun, fixedTarget, allowAllTargets =
     : total > 0 ? "本页暂无记录，请返回上一页。" : activity ? "没有符合筛选条件的巡检记录" :
       operationId ? "未找到此操作编号的记录" : target ? "此目标尚无巡检记录" : "尚无巡检记录";
 
-  return <section className="rf-page" data-history={unified ? "pool" : "inventory"} aria-label={fixedTarget && target ? targetName(fixedTarget) + " 巡检记录" : "全部目标巡检记录"}>
+  return <section className="rf-page" data-history="pool" aria-label={fixedTarget && target ? targetName(fixedTarget) + " 巡检记录" : "全部目标巡检记录"}>
     <div className="rf-collection">
       <header className="rf-heading"><h2>巡检记录</h2>
         <PageOverview items={items} total={total} filtered={Boolean(target || operationId || activity)} available={!awaitingPage} statuses={statuses}/>
@@ -240,22 +231,22 @@ export function InventoryRuns({token, initialRun, fixedTarget, allowAllTargets =
         </span>
       </header>
       <form className="rf-filter" onSubmit={filter} role="search" aria-label="查找巡检记录">
-        {fixedTarget && allowAllTargets ? <label className="rf-filter-target rf-filter-scope"><span>记录范围</span>
+        {fixedTarget ? <label className="rf-filter-target rf-filter-scope"><span>记录范围</span>
           <select aria-label="记录范围" title="仅改变历史查询范围，不改变策略或自动巡检目标" value={target ? "current" : "all"} disabled={clearing.busy}
             onChange={event => changeScope(setTarget,event.target.value === "all" ? "" : fixedTarget)}>
             <option value="current">当前目标</option><option value="all">全部目标</option>
           </select>
-        </label> : <label className="rf-filter-target"><span className="sr-only">记录目标</span><select aria-label="记录目标" value={target} disabled={Boolean(fixedTarget) || clearing.busy}
+        </label> : <label className="rf-filter-target"><span className="sr-only">记录目标</span><select aria-label="记录目标" value={target} disabled={clearing.busy}
           onChange={event => changeScope(setTarget,event.target.value)}>
           <option value="">全部目标</option><option value="cpa">CPA</option><option value="sub2api">Sub2API</option>
         </select></label>}
-        {unified && <label className="rf-filter-target rf-filter-activity">
+        <label className="rf-filter-target rf-filter-activity">
           <select aria-label="操作筛选" title="按巡检中的实际操作筛选记录" value={activity} disabled={clearing.busy}
             onChange={event => changeScope(setActivity,event.target.value)}>
             <option value="">全部记录</option>
             {Object.entries(historyActivities).map(([key,label]) => <option key={key} value={key}>{label}</option>)}
           </select>
-        </label>}
+        </label>
         <div className="rf-filter-search">
           <button type="submit" aria-label="查找记录" title="查找记录" disabled={clearing.busy}><Search size={15} aria-hidden="true"/></button>
           <label><span className="sr-only">按操作编号查找</span><input ref={search} type="text" aria-label="按操作编号查找" disabled={clearing.busy}
@@ -265,10 +256,10 @@ export function InventoryRuns({token, initialRun, fixedTarget, allowAllTargets =
         </div>
         {operationId && <span className="rf-active-filter"><span>已筛选</span><code title={operationId}>{operationId}</code></span>}
         <button type="button" className="secondary-button rf-reload" aria-label="读取本地记录" title="刷新记录" disabled={loading || clearing.busy} onClick={runs.reload}><RefreshCw size={15} aria-hidden="true"/><span>刷新记录</span></button>
-        {unified && <button type="button" className="secondary-button rf-clear" aria-label="清空记录" title={searching ? "请先清除操作编号并选择全部记录" : "清空所选范围内已结案的记录"}
+        <button type="button" className="secondary-button rf-clear" aria-label="清空记录" title={searching ? "请先清除操作编号并选择全部记录" : "清空所选范围内已结案的记录"}
           disabled={!confirm || !runs.fresh || loading || !(total > 0) || searching || clearing.busy} onClick={clearHistory}>
           <Trash2 size={15} aria-hidden="true"/><span>{clearing.busy ? "清空中…" : "清空记录"}</span>
-        </button>}
+        </button>
       </form>
       {feedback && <div className="rf-clear-feedback"><Notice warning={feedback.warning}>{feedback.message}</Notice></div>}
       {runs.error && <div className="rf-error"><Notice warning>{runs.error}{items.length > 0 && " 当前显示上次读取的记录。"}</Notice><button type="button" className="selection-text-button" disabled={loading} onClick={runs.reload}>重新读取</button></div>}
@@ -279,7 +270,7 @@ export function InventoryRuns({token, initialRun, fixedTarget, allowAllTargets =
             const key = runKey(run);
             const open = selection?.key === key && selection.open;
             return <RunFeedRow key={key} run={run} focusedHeading={focusedHeading} clockText={clockText} status={statuses.get(run)} open={open}
-              onToggle={() => toggle(key,group.key)} onReviewWaiting={onReviewWaiting} allowLegacyWait={unified && runs.fresh && allowLegacyWait}/>;
+              onToggle={() => toggle(key,group.key)} onReviewWaiting={onReviewWaiting}/>;
           })}
         </section>)}
       </div> : <div className="rf-empty">{runs.error ? <CircleAlert size={22}/> : <FileText size={22}/>}

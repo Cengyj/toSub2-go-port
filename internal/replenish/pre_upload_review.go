@@ -3,6 +3,7 @@ package replenish
 import (
 	"context"
 	"errors"
+	"reflect"
 	"time"
 
 	"tosub2-go-port/internal/authmaterial"
@@ -20,21 +21,15 @@ func defaultPreUploadReview() PreUploadReview {
 	return PreUploadReview{Count: 1, IntervalSeconds: 10}
 }
 
-// Zero represents an older client omitting the object. An explicitly supplied
-// object must contain typed values for all three fields.
+// A disabled review still keeps its explicit count and interval.
 func (p *PreUploadReview) UnmarshalJSON(data []byte) error {
-	var fields struct {
-		Enabled         *bool `json:"enabled"`
-		Count           *int  `json:"count"`
-		IntervalSeconds *int  `json:"intervalSeconds"`
-	}
-	if err := authmaterial.DecodeMetadata(data, &fields); err != nil {
-		return err
-	}
-	if fields.Enabled == nil || fields.Count == nil || fields.IntervalSeconds == nil || *fields.Count == 0 || *fields.IntervalSeconds == 0 {
+	type rawReview PreUploadReview
+	var fields rawReview
+	if authmaterial.DecodeMetadata(data, &fields) != nil || !completePolicyFields(data, reflect.TypeFor[PreUploadReview]()) ||
+		fields.Count == 0 || fields.IntervalSeconds == 0 {
 		return ErrPreUploadReview
 	}
-	*p = PreUploadReview{Enabled: *fields.Enabled, Count: *fields.Count, IntervalSeconds: *fields.IntervalSeconds}
+	*p = PreUploadReview(fields)
 	return nil
 }
 

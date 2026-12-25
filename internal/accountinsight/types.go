@@ -52,14 +52,10 @@ type Lease struct {
 	Query                 func(context.Context, protocol.InsightsOptions) protocol.InsightResult
 }
 type Provider struct {
-	// Accounts contains active accounts only. RetainedIDs additionally protects
-	// recoverable accounts from orphan-cache cleanup; it never grants admission.
-	Accounts func() []Account
-	// ListAccounts takes precedence over Accounts. A failed inventory is not
-	// an empty one and must never authorize orphan cleanup or query admission.
+	// A failed list must never count as an empty directory. ListRetainedIDs
+	// protects additional recoverable rows without granting admission.
 	ListAccounts    func() ([]Account, error)
 	LookupAccount   func(string) (Account, bool, error)
-	RetainedIDs     func() []string
 	ListRetainedIDs func() ([]string, error)
 	Acquire         func(context.Context, string) (*Lease, error)
 	// AutomaticAllowed is a cheap, subject-specific veto. AcquireAutomatic

@@ -12,7 +12,7 @@ import (
 )
 
 func TestIndependentOAuthOperationCannotAdoptOlderIssuedResult(t *testing.T) {
-	for _, action := range []string{"queue", "requeue", "input"} {
+	for _, action := range []string{"queue", "requeue"} {
 		t.Run(action, func(t *testing.T) {
 			st, err := store.New(t.TempDir())
 			if err != nil {
@@ -34,17 +34,13 @@ func TestIndependentOAuthOperationCannotAdoptOlderIssuedResult(t *testing.T) {
 				t.Fatal(err)
 			}
 			before, _ := os.ReadFile(oldPath)
+			assertInactiveInputRejected(t, m, job.ID, map[string]any{"password": "delayed-password"})
 			var fresh *Job
 			switch action {
 			case "queue":
 				fresh, err = m.QueueOperation(job.ID, "relogin", map[string]any{"authorizationMethod": "chatgpt"})
 			case "requeue":
 				fresh, err = m.Requeue(job.ID, "relogin")
-			case "input":
-				if !m.Input(job.ID, map[string]any{"password": "explicit-new-password"}) {
-					t.Fatal("explicit new operation input rejected")
-				}
-				fresh, _ = m.Get(job.ID)
 			}
 			if err != nil || fresh.OAuthResultID == "" || fresh.OAuthResultID == job.OAuthResultID || OAuthGrantPath(st.Root, fresh) == oldPath {
 				t.Fatal("independent login reused the old issued-result path", err)
@@ -105,5 +101,88 @@ func TestCurrentIssuedOAuthResultKeepsItsPathAcrossLocalCompletion(t *testing.T)
 	retried, err := restored.Retry(job.ID)
 	if err != nil || retried.Operation != "resume" || OAuthGrantPath(st.Root, retried) != path {
 		t.Fatal("local completion created a new result or login", err)
+	}
+}
+
+func TestUnboundOAuthGrantNeverBecomesAConsoleResult(t *testing.T) {
+	const id, email = "unbound-result", "unbound@example.test"
+	for _, live := range []bool{false, true} {
+		for _, tc := range []struct {
+			name, status string
+			output       bool
+		}{
+			{"no-metadata", "", false},
+			{"standalone-export", "", true},
+			{"imported", StatusImported, false},
+			{"failed", StatusFailed, false},
+			{"stale-resume", "resume_available", false},
+			{"stale-resume-with-download", "resume_available", true},
+		} {
+			t.Run(map[bool]string{false: "startup", true: "discovery"}[live]+"/"+tc.name, func(t *testing.T) {
+				st, err := store.New(t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				dir, err := store.New(st.Path(id))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.status != "" {
+					row := map[string]any{"id": id, "email": email, "status": tc.status}
+					if tc.status == "resume_available" {
+						row["operation"] = "resume"
+					}
+					if err := dir.WriteJSON(t.Context(), "job-meta.json", jobMetadataFixture(row)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.output {
+					if err := dir.WriteJSON(t.Context(), "sub2api-import-oauth.json", map[string]any{
+						"type": "sub2api-data", "accounts": []any{map[string]any{"credentials": map[string]any{"email": email}}},
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				path := dir.Path("oauth-grant.json")
+				if err := protocol.WriteSavedOAuthGrant(path, issuedGrantFixture(email, "chatgpt")); err != nil {
+					t.Fatal(err)
+				}
+				before, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				m := NewManager(t.Context(), 1, st, nil)
+				defer m.cancel()
+				if live {
+					err = m.SyncOutputs(t.Context(), true)
+				} else {
+					err = m.Restore(t.Context())
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				job, exists := m.Get(id)
+				if tc.status == "" && !tc.output {
+					if exists {
+						t.Error("unbound grant alone created an account")
+					}
+				} else if !exists || job.Status == "resume_available" || job.Stage == "invalid_oauth_result" || job.ResultSaved != tc.output || m.QueuePosition(id) != 0 {
+					t.Error("unbound grant changed the recovery route, account availability or prior export")
+				} else if tc.status == StatusFailed {
+					retried, err := m.Retry(id)
+					if err != nil || retried.Operation == "resume" || retried.OAuthResultID == "" {
+						t.Error("explicit retry selected the unbound grant", err)
+					}
+				} else if tc.status == StatusImported && job.Status != StatusImported {
+					t.Error("imported account was invalidated")
+				}
+				if OAuthGrantPath(st.Root, &Job{ID: id}) != "" || savedOAuthGrantAvailable(st.Root, id, email, "") {
+					t.Error("a result without an operation ID is addressable")
+				}
+				if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
+					t.Error("unbound grant was modified or removed", err)
+				}
+			})
+		}
 	}
 }

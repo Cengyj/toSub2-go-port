@@ -93,15 +93,19 @@ func assertTransferPaused(t *testing.T, manager *jobs.Manager, job *jobs.Job, ba
 func TestManualUploadFreePlanRemainsAvailableWhileAutomaticTransferExcluded(t *testing.T) {
 	for _, method := range []string{"chatgpt", "foreign"} {
 		t.Run(method, func(t *testing.T) {
-			srv, _ := newMonitorTestServer(t)
+			srv, manager := newMonitorTestServer(t)
 			remote, calls := transferPlanRemote(t)
-			if err := srv.configureMonitor(sub2api.Config{BaseURL: remote.URL, APIKey: fixtureScopedKey, ExcludedPlanTypes: []string{"free"}}, true, false); err != nil {
+			publishSub2RepairPlans(t, srv, remote.URL, "free")
+			job, err := manager.Submit(jobs.Spec{ID: "plan-upload", Email: "transfer@example.test", ImportOnly: true})
+			if err != nil {
 				t.Fatal(err)
 			}
-			response := frontendRequest(srv, http.MethodPost, "/api/sub2api/upload", map[string]any{
-				"config":  map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey, "excludedPlanTypes": []string{"free"}},
-				"payload": map[string]any{"accounts": []any{transferPlanAccount(method, "free")}},
-			}, "test")
+			writeMonitorOutputFixture(t, srv.cfg.OutputRoot, job.ID, []map[string]any{transferPlanAccount(method, "free")})
+			manager.UpdateResult(job.ID, true, "")
+			manager.Emit(jobs.JobEvent{JobID: job.ID, Status: jobs.StatusSucceeded})
+			response := postWithUploadRevision(srv, "/api/sub2api/upload", map[string]any{
+				"ids": []string{job.ID}, "config": map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey, "groupIds": []int{7}},
+			}, sub2TestHeader, "1")
 			if method == "foreign" {
 				if response.Code < 400 || calls.total() != 0 {
 					t.Fatal("unsafe import reached restricted endpoint", response.Code, response.Body.String())
@@ -119,26 +123,17 @@ func TestManualUploadFreePlanRemainsAvailableWhileAutomaticTransferExcluded(t *t
 }
 
 func TestPausedManualUploadAcknowledgesConfirmedTargetsAndPreservesManualActions(t *testing.T) {
-	for _, scenario := range []string{"chatgpt", "chatgpt-v3", "foreign"} {
-		t.Run(scenario, func(t *testing.T) {
-			method := scenario
-			if scenario == "chatgpt-v3" {
-				method = "chatgpt"
-			}
+	for _, method := range []string{"chatgpt", "foreign"} {
+		t.Run(method, func(t *testing.T) {
 			srv, manager := newMonitorTestServer(t)
 			remote, calls := transferPlanRemote(t)
-			backend := sub2api.BackendIdentity(remote.URL)
-			if scenario == "chatgpt-v3" {
-				backend = sub2api.RepairBackendIdentity(sub2api.Config{BaseURL: remote.URL, APIKey: fixtureScopedKey})
-			}
+			cfg := sub2api.Config{BaseURL: remote.URL, APIKey: fixtureScopedKey}
+			backend := sub2api.RepairBackendIdentity(cfg)
 			job := transferPlanJob(t, srv, manager, backend, "chatgpt", "free", "free")
 			if method == "foreign" {
 				writeMonitorOutputFixture(t, srv.cfg.OutputRoot, job.ID, []map[string]any{transferPlanAccount(method, "free")})
 			}
-			cfg := sub2api.Config{BaseURL: remote.URL, APIKey: fixtureScopedKey, ExcludedPlanTypes: []string{"free"}}
-			if err := srv.configureMonitor(cfg, true, false); err != nil {
-				t.Fatal(err)
-			}
+			publishSub2RepairPlans(t, srv, remote.URL, "free")
 			if _, err := manager.PauseAutoRepairTransfer(job, "historical plan pause"); err != nil {
 				t.Fatal(err)
 			}
@@ -148,9 +143,9 @@ func TestPausedManualUploadAcknowledgesConfirmedTargetsAndPreservesManualActions
 			if public["autoRepairEligible"] != false || !strings.Contains(reason, "套餐") || public["canForceRelogin"] != true || public["canDownload"] != true {
 				t.Fatal("plan exclusion hid manual actions or advertised automatic eligibility")
 			}
-			response := frontendRequest(srv, http.MethodPost, "/api/sub2api/upload", map[string]any{
-				"ids": []string{job.ID}, "config": map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey},
-			}, "test")
+			response := postWithUploadRevision(srv, "/api/sub2api/upload", map[string]any{
+				"ids": []string{job.ID}, "config": map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey, "groupIds": []int{7}},
+			}, sub2TestHeader, "1")
 			if method == "foreign" {
 				if response.Code < 400 || calls.total() != 0 {
 					t.Fatal("restricted import accepted foreign grant")
@@ -232,9 +227,18 @@ func TestManualRepairRequiresOwnUpdatedReceipt(t *testing.T) {
 			manager.UpdateResult(other.ID, true, "synthetic grant")
 			manager.Emit(jobs.JobEvent{JobID: other.ID, Status: jobs.StatusSucceeded})
 
-			response := frontendRequest(srv, http.MethodPost, "/api/sub2api/upload", map[string]any{
-				"ids": []string{job.ID, job.ID, other.ID}, "config": map[string]any{"baseUrl": cfg.BaseURL, "adminApiKey": cfg.APIKey},
-			}, "test")
+			config := map[string]any{"baseUrl": cfg.BaseURL, "adminApiKey": cfg.APIKey}
+			saveSub2UploadSettings(t, srv.integrationSettings, 0, config)
+			post := func(ids ...string) *httptest.ResponseRecorder {
+				return postWithUploadRevision(srv, "/api/sub2api/upload", map[string]any{
+					"ids": ids, "config": config,
+				}, sub2TestHeader, "1")
+			}
+			if invalid := post(job.ID, job.ID, other.ID); invalid.Code != http.StatusBadRequest || posts.Load() != 0 {
+				t.Fatal("duplicate confirmation reached the remote", invalid.Code, posts.Load())
+			}
+			assertTransferPaused(t, manager, job, backend)
+			response := post(job.ID, other.ID)
 			want := http.StatusOK
 			if scenario == "later-failure" {
 				want = http.StatusBadGateway
@@ -252,7 +256,7 @@ func TestManualRepairRequiresOwnUpdatedReceipt(t *testing.T) {
 }
 
 func TestManualUploadDoesNotClearUnconfirmedOrUnrelatedPausedTransfers(t *testing.T) {
-	for _, scenario := range []string{"other-backend", "payload-only", "incomplete-ids", "no-confirmed-ids", "stale-snapshot", "new-operation", "rejected", "unknown"} {
+	for _, scenario := range []string{"other-backend", "other-key", "address-only", "address-digest", "incomplete-ids", "no-confirmed-ids", "stale-snapshot", "new-operation", "rejected", "unknown"} {
 		t.Run(scenario, func(t *testing.T) {
 			srv, manager := newMonitorTestServer(t)
 			var job *jobs.Job
@@ -293,9 +297,17 @@ func TestManualUploadDoesNotClearUnconfirmedOrUnrelatedPausedTransfers(t *testin
 				}
 				return false
 			})
-			backend = sub2api.BackendIdentity(remote.URL)
-			if scenario == "other-backend" {
-				backend = sub2api.BackendIdentity("https://other-backend.example.test")
+			cfg := sub2api.Config{BaseURL: remote.URL, APIKey: fixtureScopedKey}
+			backend = sub2api.RepairBackendIdentity(cfg)
+			switch scenario {
+			case "other-backend":
+				backend = sub2api.RepairBackendIdentity(sub2api.Config{BaseURL: "https://other-backend.example.test", APIKey: fixtureScopedKey})
+			case "other-key":
+				backend = sub2api.RepairBackendIdentity(sub2api.Config{BaseURL: remote.URL, APIKey: rotatedScopedKey})
+			case "address-only":
+				backend = remote.URL
+			case "address-digest":
+				backend = sub2api.BackendIdentity(remote.URL)
 			}
 			job = transferPlanJob(t, srv, manager, backend, "chatgpt", "free", "free")
 			pending := []int{61}
@@ -308,6 +320,9 @@ func TestManualUploadDoesNotClearUnconfirmedOrUnrelatedPausedTransfers(t *testin
 			if err != nil {
 				t.Fatal(err)
 			}
+			if counted := srv.monitorHooks(cfg).PausedPending(t.Context()); (counted == 1) != (backend == sub2api.RepairBackendIdentity(cfg)) {
+				t.Fatal("pending transfer count used another connection")
+			}
 			if scenario == "no-confirmed-ids" {
 				if err := srv.finishManualRepairTransfers([]*jobs.Job{paused}, nil); err != nil {
 					t.Fatal(err)
@@ -318,11 +333,10 @@ func TestManualUploadDoesNotClearUnconfirmedOrUnrelatedPausedTransfers(t *testin
 				}
 				return
 			}
-			body := map[string]any{"ids": []string{job.ID}, "config": map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey}}
-			if scenario == "payload-only" {
-				body["payload"] = map[string]any{"accounts": []any{transferPlanAccount("chatgpt", "free")}}
-			}
-			response := frontendRequest(srv, http.MethodPost, "/api/sub2api/upload", body, "test")
+			config := map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey}
+			body := map[string]any{"ids": []string{job.ID}, "config": config}
+			saveSub2UploadSettings(t, srv.integrationSettings, 0, config)
+			response := postWithUploadRevision(srv, "/api/sub2api/upload", body, sub2TestHeader, "1")
 			wantStatus := http.StatusOK
 			if scenario == "rejected" || scenario == "unknown" || scenario == "new-operation" {
 				wantStatus = http.StatusBadGateway
@@ -386,15 +400,17 @@ func TestManualUploadAcknowledgementDiskFailureRetainsPauseAndReportsPartial(t *
 			}
 		}
 	})
-	backend := sub2api.BackendIdentity(remote.URL)
+	backend := sub2api.RepairBackendIdentity(sub2api.Config{BaseURL: remote.URL, APIKey: fixtureScopedKey})
 	job := transferPlanJob(t, srv, manager, backend, "chatgpt", "free", "free")
 	paused, err := manager.PauseAutoRepairTransfer(job, "free plan pause")
 	if err != nil {
 		t.Fatal(err)
 	}
-	response := frontendRequest(srv, http.MethodPost, "/api/sub2api/upload", map[string]any{
-		"ids": []string{job.ID}, "config": map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey},
-	}, "test")
+	config := map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey}
+	saveSub2UploadSettings(t, srv.integrationSettings, 0, config)
+	response := postWithUploadRevision(srv, "/api/sub2api/upload", map[string]any{
+		"ids": []string{job.ID}, "config": config,
+	}, sub2TestHeader, "1")
 	var result map[string]any
 	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)

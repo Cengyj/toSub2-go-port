@@ -213,6 +213,8 @@ func TestFrontendAccountDirectoryTypedIDsHTTPBoundary(t *testing.T) {
 	s := fixture.server
 	rawID := fixture.credentials[0].ID
 	typed := "credential:" + rawID
+	typedRow := localReadAccount(fixture.accounts[0])
+	typedRow["id"] = typed
 	beforeJobs := s.jobs.List()
 	beforeMaterial, err := s.inventory.Download(t.Context(), rawID, false)
 	if err != nil {
@@ -235,8 +237,8 @@ func TestFrontendAccountDirectoryTypedIDsHTTPBoundary(t *testing.T) {
 		{http.MethodPost, "/api/jobs/reauthorize-batch", map[string]any{"ids": []string{typed}}},
 		{http.MethodPost, "/api/jobs/setup-2fa-batch", map[string]any{"ids": []string{typed}}},
 		{http.MethodPost, "/api/jobs/add-password-batch", map[string]any{"ids": []string{typed}}},
-		{http.MethodPost, "/api/jobs/export-source", map[string]any{"ids": []string{typed}}},
-		{http.MethodPost, "/api/jobs/download-batch", map[string]any{"ids": []string{typed}, "format": "codex"}},
+		{http.MethodPost, "/api/jobs/export-source", localReadBody(typedRow)},
+		{http.MethodPost, localReadPath, localReadBody(typedRow)},
 		{http.MethodGet, "/api/jobs/" + typed + "/account-info", nil},
 		{http.MethodGet, "/api/jobs/" + typed + "/logs", nil},
 	}

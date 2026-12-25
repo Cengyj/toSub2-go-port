@@ -47,7 +47,7 @@ func (s *Service) uploadSelected(ctx context.Context, target string, p Policy, c
 			if errors.As(err, &blocked) {
 				row.Code = blocked.Error()
 			}
-			if blocked != "" || errors.Is(err, inventory.ErrConflict) || errors.Is(err, inventory.ErrNotFound) || errors.Is(err, inventory.ErrMaterialMissing) || errors.Is(err, inventory.ErrDecrypt) {
+			if blocked != "" || errors.Is(err, inventory.ErrConflict) || errors.Is(err, inventory.ErrNotFound) || errors.Is(err, inventory.ErrMaterialMissing) || errors.Is(err, inventory.ErrMaterialUnreadable) {
 				partial = true
 				continue
 			}
@@ -257,10 +257,6 @@ func (s *Service) interruptedContext(parent context.Context, r Run) Run {
 		row := &rows[n]
 		if row.State == "checking" || row.State == "claimed" {
 			*row = s.readUploadResult(ctx, &r, n, *row, keepHealth && n+1 < len(rows))
-		}
-		// Older in-progress journals predate the separate delivery outcome.
-		if row.Outcome == "" {
-			row.Outcome = deliveryOutcome(row.State, row.Code)
 		}
 		switch row.Outcome {
 		case "saved":

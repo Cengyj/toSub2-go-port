@@ -3,13 +3,14 @@ import { ChevronDown } from "lucide-react";
 import { sourceScopes } from "../../lib/inventory.js";
 import "./policyFields.css";
 
-import { fields, defaultReview, sourcePreferences } from "../../lib/inventoryPolicy.js";
-export { fields, defaultReview } from "../../lib/inventoryPolicy.js";
+import { fields, sourcePreferences } from "../../lib/inventoryPolicy.js";
 
 const reviewFields = {count:["额外复核次数", "次", 1, 10], intervalSeconds:["复核间隔", "秒", 1, 60]};
 
 export function reviewPolicyError(policy) {
-  const review = policy?.preUploadReview || defaultReview;
+  if (!policy) return "";
+  const review = policy.preUploadReview;
+  if (typeof review?.enabled !== "boolean") return "上传前复核策略不完整，请重新读取。";
   for (const [key, [label, unit, min, max]] of Object.entries(reviewFields)) {
     const value = Number(review[key]);
     if (!Number.isInteger(value) || value < min || value > max) return `${label}须为 ${min} 至 ${max} ${unit}的整数。`;
@@ -22,17 +23,17 @@ export function reviewPolicyError(policy) {
 
 export function advancePolicyError(policy) {
   if (!policy?.advanceEnabled) return "";
-  const lifetime = Number(policy.lifetimeMinutes), lead = Number(policy.leadMinutes), percent = Number(policy.advancePercent ?? 50);
+  const lifetime = Number(policy.lifetimeMinutes), lead = Number(policy.leadMinutes), percent = Number(policy.advancePercent);
   if (!Number.isInteger(lifetime) || lifetime < 1 || lifetime > 5256000) return "请填写上传后预计存活时长，范围为 1 至 5256000 分钟。";
   if (!Number.isInteger(lead) || lead < 1 || lead >= lifetime) return "请填写大于 0 且小于预计存活时长的提前分钟数。";
   if (!Number.isInteger(percent) || percent < 0 || percent > 100) return "提前补充比例须为 0 至 100 的整数。";
   return "";
 }
 
-function NumberField({name, policy, onChange, hint, title, disabled, emptyZero, fallback, max:maximum, definition = fields[name]}) {
+function NumberField({name, policy, onChange, hint, title, disabled, emptyZero, max:maximum, definition = fields[name]}) {
   const hintId = useId();
   const [label, unit, min, max] = definition;
-  const value = policy[name] ?? fallback ?? "";
+  const value = policy[name] ?? "";
   return <label className="inventory-rule-number">
     <span>{title || label}</span>
     <span className="inventory-rule-value">
@@ -68,47 +69,43 @@ function MoreSettings({title, summary, children}) {
 
 export function PolicyFields({target, policy, noQuotaReadings, disabled, onChange, automation}) {
   const props = {policy, onChange};
-  const review = policy.preUploadReview || defaultReview;
+  const review = policy.preUploadReview;
   const reviewProps = {policy:review, onChange:(name, value) => onChange("preUploadReview", {...review, [name]:value})};
   const scopeHint = useId();
   const preferenceHint = useId();
   const isSub2 = target === "sub2api";
   const limitBelowTarget = policy.countEnabled && Number(policy.totalLimit) > 0 && Number(policy.totalLimit) < Number(policy.targetCount);
-  const advanceLimit = Math.floor(Number(policy.targetCount) * Number(policy.advancePercent ?? 50) / 100);
+  const advanceLimit = Math.floor(Number(policy.targetCount) * Number(policy.advancePercent) / 100);
 
-  const showAdvance = !automation || policy.advanceEnabled;
   const scope = <label className="inventory-rule-source">
     <span className="inventory-rule-copy"><span>统计数据来源</span><small id={scopeHint}>
       {isSub2 ? "未选号池时只统计未分组记录" : "按所选范围统计数量与额度"}
     </small></span>
-    <select name="sourceScope" aria-label="统计数据来源" aria-describedby={scopeHint} value={policy.sourceScope || "all"}
+    <select name="sourceScope" aria-label="统计数据来源" aria-describedby={scopeHint} value={policy.sourceScope}
       onChange={event => onChange("sourceScope", event.target.value)}>
       {Object.entries(sourceScopes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
     </select>
   </label>;
-  const interval = <NumberField {...props} name="intervalMinutes" hint={automation ? "整轮结束后计时，错过的轮次不补跑" : "统一巡检间隔，从整轮巡检结案时开始计时。自动清理和补充都开启时先清理，再补充。"}/>;
+  const interval = <NumberField {...props} name="intervalMinutes" hint="整轮结束后计时，错过的轮次不补跑"/>;
   return <fieldset className="inventory-rule-fields" disabled={disabled}>
-    <legend className="sr-only">{automation ? "自动巡检、账号重登与补号规则" : "触发规则与运行限制"}</legend>
-    {automation ? React.cloneElement(automation, null, interval) :
-      <div className="inventory-rule-section-heading"><h3>自动补号</h3><p>按已启用的条件与运行限制补充当前目标。</p></div>}
+    <legend className="sr-only">自动巡检、账号重登与补号规则</legend>
+    {React.cloneElement(automation, null, interval)}
     <div className="inventory-rule-basics">
-      <PolicyToggle {...props} name="enabled" title="启用自动补充" caption={automation && "自动补号"}
-        hint={automation ? "关闭后仍可手动补充" : "总开关开启时按已启用条件定期补充；关闭后仍可手动执行。"}/>
-      {!automation && interval}
+      <PolicyToggle {...props} name="enabled" title="启用自动补充" caption="自动补号"
+        hint="关闭后仍可手动补充"/>
       <label className="inventory-rule-source">
         <span className="inventory-rule-copy"><span>补号来源优先级</span><small id={preferenceHint}>只使用符合条件的账号或凭证</small></span>
-        <select name="sourcePreference" aria-label="补号来源优先级" aria-describedby={preferenceHint} value={policy.sourcePreference || "credentials_first"}
+        <select name="sourcePreference" aria-label="补号来源优先级" aria-describedby={preferenceHint} value={policy.sourcePreference}
           onChange={event => onChange("sourcePreference", event.target.value)}>
           {Object.entries(sourcePreferences).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select>
       </label>
-      {!automation && scope}
     </div>
 
     <section className="inventory-rule-triggers" aria-label="补充触发条件">
       <header>
         <div><h3>补充触发条件</h3><p>{noQuotaReadings ? "暂无额度读数，其他条件仍可用" : "满足任一已开启的条件即可补充"}</p></div>
-        {automation && scope}
+        {scope}
       </header>
       <div className="inventory-rule-conditions">
         <div className="inventory-rule-condition">
@@ -125,14 +122,14 @@ export function PolicyFields({target, policy, noQuotaReadings, disabled, onChang
         <div className="inventory-rule-condition inventory-rule-advance">
           <PolicyToggle {...props} name="advanceEnabled" title="按上传时间提前补充"
             hint="按已确认的上传时间估算，不代表实际到期。"/>
-          <div className="inventory-rule-advance-details" hidden={!showAdvance}>
+          <div className="inventory-rule-advance-details" hidden={!policy.advanceEnabled}>
             <div className="inventory-rule-advance-inputs">
               <NumberField {...props} name="lifetimeMinutes" disabled={!policy.advanceEnabled} emptyZero
                 hint="自行填写预计存活时长，不使用 token 的到期时间。"/>
               <NumberField {...props} name="leadMinutes" disabled={!policy.advanceEnabled} emptyZero
                 max={policy.lifetimeMinutes > 1 ? Number(policy.lifetimeMinutes) - 1 : undefined}
                 hint="须小于预计存活时长。没有可靠上传时间的账号跳过此条件。"/>
-              <NumberField {...props} name="advancePercent" disabled={!policy.advanceEnabled} fallback={50}
+              <NumberField {...props} name="advancePercent" disabled={!policy.advanceEnabled}
                 hint="按目标数量乘以此比例，向下取整。"/>
             </div>
             <p className="inventory-rule-advance-limit" role="status">本批提前补充上限：<strong>{Number.isFinite(advanceLimit) ? Math.max(0, advanceLimit) : "—"}</strong> 条

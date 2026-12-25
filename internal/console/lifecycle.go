@@ -50,33 +50,20 @@ func (s *Server) CloseContext(ctx context.Context) error {
 	s.monitorMu.Lock()
 	s.monitorClosed = true
 	s.updateAutoRepairPolicy()
-	cancel, monitorDone := s.monitorCancel, s.monitorDone
-	s.monitorCancel, s.monitorNextCheckAt = nil, nil
 	s.monitorMu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
+	s.cpaMu.Lock()
+	s.cpaMonitor.closed = true
+	s.updateCPAAutoRepairPolicyLocked()
+	s.cpaMu.Unlock()
 	// Each component closes admission and cancels its workers before waiting.
 	// Start them together so one slow cleanup cannot consume everyone else's
-	// cancellation budget. Keep every error, including a monitor timeout.
+	// cancellation budget. Keep every component error.
 	type component struct {
 		name  string
 		close func(context.Context) error
 	}
 	components := []component{
 		{"SMS", s.closeSMSContext},
-		{"CPA monitor", s.closeCPAMonitorContext},
-		{"monitor", func(ctx context.Context) error {
-			if monitorDone == nil {
-				return nil
-			}
-			select {
-			case <-monitorDone:
-				return nil
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		}},
 	}
 	if s.replenish != nil {
 		components = append(components, component{"credential inventory", s.replenish.Close})

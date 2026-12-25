@@ -92,7 +92,7 @@ func (s *Server) pauseTrashSMS(parent context.Context, selected []*jobs.Job) (er
 			if errors.Is(loadErr, os.ErrNotExist) {
 				continue
 			}
-			if loadErr != nil || json.Unmarshal([]byte(stored.Password), &state) != nil || state.Version != 1 || state.JobID != id || !strings.EqualFold(strings.TrimSpace(state.Email), strings.TrimSpace(job.Email)) {
+			if loadErr != nil || !readSMSState(stored.Password, id, &state) || !strings.EqualFold(strings.TrimSpace(state.Email), strings.TrimSpace(job.Email)) {
 				return errors.Join(errSMSTrashPersistence, ctx.Err())
 			}
 		}

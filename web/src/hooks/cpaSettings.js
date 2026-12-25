@@ -1,9 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { assertSettingsReceipt, connectionBaseAddress, requestConnectionSettings, settingsFailure } from "../lib/settingsOutcome.js";
-import { ACCOUNT_PLAN_OPTIONS, normalizeExcludedPlanTypes } from "../lib/console.js";
-
-const validMinutes = (value, minimum = 1) => Number.isInteger(value) && value >= minimum && value <= 1440;
-const validPlans = value => Array.isArray(value) && value.every(plan => ACCOUNT_PLAN_OPTIONS.some(option => option.value === plan));
 
 // The server accepts this management-root suffix as a shorthand. Compare
 // against its already normalized address, without changing port or path case.
@@ -12,20 +8,16 @@ function cpaDestination(value) {
 }
 
 export function validateCPASettings(data) {
-  const priority = data?.priority === undefined ? 0 : data.priority, weight = data?.weight === undefined ? 1 : data.weight;
-  const monitorEnabled = data?.monitorEnabled === undefined ? false : data.monitorEnabled;
-  const excludedPlanTypes = data?.excludedPlanTypes === undefined ? [] : data.excludedPlanTypes;
-  const intervalMinutes = data?.intervalMinutes === undefined ? 5 : data.intervalMinutes, cooldownMinutes = data?.cooldownMinutes === undefined ? 5 : data.cooldownMinutes;
+  const priority = data?.priority, weight = data?.weight;
   if (!data || typeof data.baseUrl !== "string" || typeof data.configured !== "boolean" || typeof data.hasApiKey !== "boolean"
-    || data.configured && !data.hasApiKey || data.hasApiKey && !data.baseUrl.trim()
+    || data.configured && (!data.hasApiKey || data.revision === 0) || data.hasApiKey && !data.baseUrl.trim()
     || !data.configured && data.hasApiKey && !(typeof data.error === "string" && data.error.trim())
     || !Number.isInteger(priority) || priority < -2147483648 || priority > 2147483647
     || !Number.isInteger(weight) || weight < 0 || weight > 1000000
-    || typeof monitorEnabled !== "boolean" || !validPlans(excludedPlanTypes) || !validMinutes(intervalMinutes) || !validMinutes(cooldownMinutes, 0)
     || !["plaintext", "memory_only"].includes(data.credentialPersistence) || !Number.isSafeInteger(data.revision) || data.revision < 0) throw new Error("CPA 配置响应不完整，请重新读取核实。");
   // Copy only public fields: a server regression must never put a returned key
   // into browser state, a form, or browser storage.
-  return { baseUrl: data.baseUrl, priority, weight, monitorEnabled, excludedPlanTypes: normalizeExcludedPlanTypes(excludedPlanTypes), intervalMinutes, cooldownMinutes, configured: data.configured, hasApiKey: data.hasApiKey, credentialPersistence: data.credentialPersistence, revision: data.revision, error: typeof data.error === "string" ? data.error : "" };
+  return { baseUrl: data.baseUrl, priority, weight, configured: data.configured, hasApiKey: data.hasApiKey, credentialPersistence: data.credentialPersistence, revision: data.revision, error: typeof data.error === "string" ? data.error : "" };
 }
 
 function settingsDraft(settings) {

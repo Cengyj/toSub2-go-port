@@ -8,12 +8,7 @@ function canonical(value) {
 }
 const equal = (left, right) => JSON.stringify(canonical(left)) === JSON.stringify(canonical(right));
 const invalidConnection = "已保存的连接参数无效，请核对后重新保存。";
-const restoredConnection = "已保存的连接文件缺失或回退到旧版。请核对当前内容后明确保存。";
-
-function readLegacyKeys(keys) {
-  try { return keys.map(key => window.localStorage.getItem(key)); }
-  catch { return null; }
-}
+const restoredConnection = "已保存的连接文件缺失或版本号回退。请核对当前内容后重新保存。";
 
 export function validateProtectedSettings(value, scope) {
   assertSettingsReceipt(value);
@@ -32,15 +27,10 @@ export function validateProtectedSettings(value, scope) {
 
 // This is a local persistence boundary, not an integration workflow. It never
 // contacts a provider or applies mail/monitor configuration to the process.
-export function useProtectedIntegrationSettings({ token, enabled, scope, legacyKeys }) {
+export function useProtectedIntegrationSettings({ token, scope }) {
   const identity = useRef(null), mounted = useRef(true);
-  // Private comparison only. Never publish the old browser values in a
-  // session, notice or request, including when cleanup is unsuccessful.
-  const legacyAtLoad = useRef(null);
-  if (!identity.current || identity.current.token !== token || identity.current.enabled !== enabled || identity.current.scope !== scope) {
-    legacyAtLoad.current = enabled ? readLegacyKeys(legacyKeys) : null;
-    const migrationRequired = Boolean(legacyAtLoad.current?.some(value => value?.trim()));
-    identity.current = { token, enabled, scope, busy: false, writing: false, snapshot: null, readFailed: false, conflict: false, uncertain: false, verificationRequired: false, migrationRequired, submitted: null, adopted: null, generation: 0, editVersion: 0, editorVersion: 0 };
+  if (!identity.current || identity.current.token !== token || identity.current.scope !== scope) {
+    identity.current = { token, scope, busy: false, writing: false, snapshot: null, readFailed: false, conflict: false, uncertain: false, verificationRequired: false, submitted: null, adopted: null, generation: 0, editVersion: 0, editorVersion: 0 };
   }
   const session = identity.current;
   const [view, setView] = useState({});
@@ -72,7 +62,7 @@ export function useProtectedIntegrationSettings({ token, enabled, scope, legacyK
     setView(old => ({ ...(old.session === session ? old : {}), session, ...update }));
   } };
   const needsRepair = () => Boolean(session.invalidRevision || session.snapshot?.repairRequired);
-  const isReady = () => alive() && (!enabled || Boolean(current.snapshot && !needsRepair() && currentSnapshot(current.snapshot)));
+  const isReady = () => alive() && Boolean(current.snapshot && !needsRepair() && currentSnapshot(current.snapshot));
   const path = `/api/integration-settings/${scope}`;
 
   async function request(suffix = "", options = {}) {
@@ -85,42 +75,17 @@ export function useProtectedIntegrationSettings({ token, enabled, scope, legacyK
     publish({ loaded: true, snapshot, error: snapshot.repairRequired ? restoredConnection : session.invalidRevision ? invalidConnection : "" });
     return snapshot;
   }
-  function cleanupLegacy() {
-    const original = legacyAtLoad.current;
-    const values = readLegacyKeys(legacyKeys);
-    legacyAtLoad.current = null;
-    if (values?.every(value => value == null)) {
-      session.migrationRequired = false;
-      return "";
-    }
-    // Check the whole group before removing even the first SMS key. A
-    // concurrent tab's new value was never part of this migration.
-    if (!original || !values || original.length !== values.length || values.some((value, i) => value !== original[i])) {
-      session.migrationRequired = true;
-      return "服务端配置已保存。浏览器旧副本已变化或无法核对，已保留，请重新打开页面核实。";
-    }
-    try {
-      legacyKeys.forEach((key, i) => { if (original[i] != null) window.localStorage.removeItem(key); });
-      session.migrationRequired = false;
-      return "";
-    } catch {
-      session.migrationRequired = true;
-      return "配置已保存。浏览器旧副本仍在，可在浏览器中清理本站存储。";
-    }
-  }
   function adoptConfirmed(snapshot, decision, applicationOnly = false) {
-    if (snapshot.verified !== true) throw new Error("服务端尚未确认本地存储读回，已保留浏览器原配置。");
+    if (snapshot.verified !== true) throw new Error("服务端尚未确认本地存储读回，已保留草稿。");
     accept(snapshot);
-    // Rechecking a stored application's durability is neither a migration
-    // nor a decision to replace the editor with the server's copy.
-    const notice = applicationOnly ? "已核实保存版本。" : cleanupLegacy() || "配置已保存。";
+    const notice = applicationOnly ? "已核实保存版本。" : "配置已保存。";
     session.verificationRequired = false; session.uncertain = false; session.submitted = null;
     if (decision && !applicationOnly) session.adopted = { config: snapshot.config, generation: ++session.generation, applied: snapshot.applied, confirmed: true, ...decision };
     publish({ adopted: session.adopted, conflict: false, error: "", notice });
     return snapshot;
   }
   async function reload() {
-    if (!alive() || !enabled || !token || session.busy || session.verificationRequired) return null;
+    if (!alive() || !token || session.busy || session.verificationRequired) return null;
     const editVersion = session.editVersion;
     session.busy = true; publish({ loading: true, error: "", notice: "" });
     try {
@@ -128,8 +93,6 @@ export function useProtectedIntegrationSettings({ token, enabled, scope, legacyK
       if (!alive()) return null;
       const previous = session.snapshot;
       accept(data);
-      // Use the saved service configuration even on browsers with an older copy.
-      // Explicit saves own the removal of the old copy.
       if (data.config && !session.uncertain && !session.conflict && (!previous || previous.revision !== data.revision || !session.adopted)) {
         session.adopted = { config: data.config, generation: ++session.generation, applied: data.applied, confirmed: false, explicit: false, editVersion };
         publish({ adopted: session.adopted });
@@ -141,7 +104,7 @@ export function useProtectedIntegrationSettings({ token, enabled, scope, legacyK
     } catch (error) { session.readFailed = true; publish({ error: error.message }); return null; }
     finally { session.busy = false; publish({ loading: false }); }
   }
-  const canSave = () => editIsCurrent() && Boolean(enabled && token && session.snapshot && session.snapshot === current.snapshot
+  const canSave = () => editIsCurrent() && Boolean(token && session.snapshot && session.snapshot === current.snapshot
     && !session.busy && !session.readFailed && !session.verificationRequired);
   async function save(config) {
     if (!canSave()) return null;
@@ -150,7 +113,7 @@ export function useProtectedIntegrationSettings({ token, enabled, scope, legacyK
     try {
       const data = await request("", { method: "PUT", body: JSON.stringify({ revision, config }) });
       if (!alive()) return null;
-      if (data.revision !== revision + 1 || !equal(data.config, config)) throw new Error("已保存配置的版本或内容与提交不符，已保留浏览器原配置。");
+      if (data.revision !== revision + 1 || !equal(data.config, config)) throw new Error("已保存配置的版本或内容与提交不符，已保留草稿。");
       return adoptConfirmed(data);
     } catch (error) {
       if (alive()) {
@@ -179,7 +142,7 @@ export function useProtectedIntegrationSettings({ token, enabled, scope, legacyK
     publish({ error: "已保存配置的持久性尚未确认。请核对保存结果，核实后再使用。", notice: "" });
   }
   function rejectStoredApplication(snapshot, code) {
-    if (!enabled || scope !== "sub2api" || !snapshot || !currentSnapshot(snapshot)) return;
+    if (scope !== "sub2api" || !snapshot || !currentSnapshot(snapshot)) return;
     if (code === "SETTINGS_UNAVAILABLE") {
       session.readFailed = true;
       publish({ error: "无法读取已保存的连接，请重新读取核实。", notice: "" });
@@ -201,7 +164,7 @@ export function useProtectedIntegrationSettings({ token, enabled, scope, legacyK
     publish({ conflict: true, error: "配置已被其他操作更新，请读取最新版本后再保存。" });
   }
   async function confirmStored(adoptServer = false) {
-    if (!editorIsCurrent() || !enabled || !token || session.busy || session.snapshot !== current.snapshot
+    if (!editorIsCurrent() || !token || session.busy || session.snapshot !== current.snapshot
       || (adoptServer ? !session.conflict || session.verificationRequired || !current.snapshot?.config || !editIsCurrent()
         : !session.verificationRequired)) return null;
     // A readback acknowledges the original submission. Choosing the server
@@ -215,7 +178,7 @@ export function useProtectedIntegrationSettings({ token, enabled, scope, legacyK
       accept(snapshot);
       if (snapshot.repairRequired || snapshot.config === null) {
         session.verificationRequired = false; session.uncertain = false; session.submitted = null;
-        publish({ conflict: false, error: snapshot.repairRequired ? restoredConnection : "服务端尚无此配置，浏览器原配置仍保留；核对后可明确保存。" });
+        publish({ conflict: false, error: snapshot.repairRequired ? restoredConnection : "服务端尚无此配置，草稿已保留；核对后可明确保存。" });
         return null;
       }
       // A choice only covers the reviewed generation. A further change
@@ -228,7 +191,7 @@ export function useProtectedIntegrationSettings({ token, enabled, scope, legacyK
       }
       const data = await request("/confirm", { method: "POST", readOnly: true, body: JSON.stringify({ revision: snapshot.revision }) });
       if (!alive()) return null;
-      if (!equal(data.config, snapshot.config) || data.revision !== snapshot.revision) throw new Error("已保存配置确认与读取内容不同，浏览器原配置仍保留。");
+      if (!equal(data.config, snapshot.config) || data.revision !== snapshot.revision) throw new Error("已保存配置确认与读取内容不同，草稿已保留。");
       return adoptConfirmed(data, { explicit: adoptServer, editVersion }, expected.applicationOnly);
     } catch (error) {
       if (alive()) {
@@ -246,10 +209,10 @@ export function useProtectedIntegrationSettings({ token, enabled, scope, legacyK
     finally { session.busy = false; session.writing = false; publish({ loading: false }); }
   }
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; for (const controller of pending.current) controller.abort(); }; }, []);
-  useEffect(() => { if (enabled && token) void reload(); return () => { for (const controller of pending.current) controller.abort(); }; }, [session]);
+  useEffect(() => { if (token) void reload(); return () => { for (const controller of pending.current) controller.abort(); }; }, [session]);
   return {
-    ...current, context: session, enabled: Boolean(enabled), loaded: Boolean(current.loaded), saving: Boolean(current.saving), loading: Boolean(current.loading),
-    migrationRequired: session.migrationRequired, uncertain: session.uncertain, readFailed: session.readFailed,
+    ...current, loaded: Boolean(current.loaded), saving: Boolean(current.saving), loading: Boolean(current.loading),
+    uncertain: session.uncertain, readFailed: session.readFailed,
     repairRequired: needsRepair(),
     adopted, editorVersion, changeEditor, editorIsCurrent, markEdited, editIsCurrent, canReplaceDraft, currentSnapshot, rejectStoredApplication,
     ready: isReady(), verificationRequired: session.verificationRequired, canSave: canSave(),

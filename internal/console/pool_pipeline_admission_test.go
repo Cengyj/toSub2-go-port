@@ -58,7 +58,7 @@ func TestPoolPipelineCheckAdmissionIsBoundToObservedPolicy(t *testing.T) {
 		{"replaced", "conflict"}, {"new-connection", "conflict"}, {"another-owner", "busy"}, {"maintenance", "busy"}, {"waiting-child", "busy"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := newPoolV3LegacyFixture(t, 2, "inventory", "cpa").server
+			s := newPoolV3Fixture(t, "cpa").server
 			view := applyPoolV3(t, s, pipelinePoolPolicyBody(t, s, "cpa", true))
 			f := newPipelineFixture(t, true)
 			f.cfg.Revision = view.Revision
@@ -115,7 +115,7 @@ func TestPoolPipelineCheckAdmissionIsBoundToObservedPolicy(t *testing.T) {
 }
 
 func TestPoolPipelineUncertainPolicyCanBeRepairedAfterTick(t *testing.T) {
-	s := newPoolV3LegacyFixture(t, 2, "inventory", "cpa").server
+	s := newPoolV3Fixture(t, "cpa").server
 	s.poolMonitorWrite = func(ctx context.Context, path string, data []byte) error {
 		if err := privatefile.Write(ctx, path, data); err != nil {
 			return err
@@ -181,7 +181,7 @@ func TestPoolPipelineScheduleBelongsToSelectedTarget(t *testing.T) {
 }
 
 func TestPoolPipelineChildRetriesOnlyTemporaryPolicyContention(t *testing.T) {
-	s := newPoolV3LegacyFixture(t, 2, "inventory", "cpa").server
+	s := newPoolV3Fixture(t, "cpa").server
 	applyPoolV3(t, s, pipelinePoolPolicyBody(t, s, "cpa", true))
 	cfg, err := s.pipelineConfiguration(t.Context())
 	if err != nil {
@@ -203,7 +203,7 @@ func TestPoolPipelineChildRetriesOnlyTemporaryPolicyContention(t *testing.T) {
 }
 
 func TestPoolPipelineManualCheckHasNoUnrelatedContinuation(t *testing.T) {
-	s := newPoolV3LegacyFixture(t, 2, "inventory", "cpa").server
+	s := newPoolV3Fixture(t, "cpa").server
 	view := applyPoolV3(t, s, pipelinePoolPolicyBody(t, s, "cpa", true))
 	f := newPipelineFixture(t, false)
 	f.cfg.Revision = view.Revision
@@ -274,7 +274,7 @@ func TestPoolPipelineRecoveryBlocksNewWorkUntilRechecked(t *testing.T) {
 
 func TestPoolPipelineDistinguishesServiceFaultsFromParentCorruption(t *testing.T) {
 	failure := errors.New("synthetic service failure")
-	for _, source := range []string{"legacy", "pending-manual", "schedule", "live-parent"} {
+	for _, source := range []string{"pending-manual", "schedule", "live-parent"} {
 		t.Run(source, func(t *testing.T) {
 			f := newPipelineFixture(t, true)
 			wantReason := "recovery_unconfirmed"
@@ -287,10 +287,6 @@ func TestPoolPipelineDistinguishesServiceFaultsFromParentCorruption(t *testing.T
 				}
 			}
 			switch source {
-			case "legacy":
-				f.cfg.Version = 2
-				f.p.deps.LegacyTick = func(context.Context) error { return failure }
-				wantReason = "legacy_check_failed"
 			case "schedule":
 				f.p.deps.Schedule = func(context.Context, string) (poolPipelineMaintenance, error) {
 					return poolPipelineMaintenance{}, failure
@@ -304,7 +300,7 @@ func TestPoolPipelineDistinguishesServiceFaultsFromParentCorruption(t *testing.T
 			}
 			got := f.p.Status()
 			if !got.Available || got.Reason != wantReason || got.CycleID != before.CycleID || got.Revision != before.Revision ||
-				(got.SaveBlocked != (source != "legacy")) || f.writes.Load() != writes || len(f.order) != calls {
+				!got.SaveBlocked || f.writes.Load() != writes || len(f.order) != calls {
 				t.Fatal("independent failure erased or modified confirmed parent", got.Available, got.SaveBlocked, got.Reason)
 			}
 			if source == "live-parent" {
@@ -401,30 +397,20 @@ func TestPoolPipelineRecoveryRequiresItsOwnEvidence(t *testing.T) {
 			t.Fatal("confirmed schedule retained a veto", err)
 		}
 	})
-	for _, step := range []string{"offline", "legacy"} {
-		t.Run(step+"-after-manual-recovery", func(t *testing.T) {
-			f := newPipelineFixture(t, true)
-			ctx, p := t.Context(), f.p
-			if step == "legacy" {
-				f.cfg.Version = 2
-				p.deps.LegacyTick = func(context.Context) error { return errors.New("legacy unavailable") }
-			}
-			manual := p.deps.ContinuePendingManual
-			p.deps.ContinuePendingManual = func(context.Context) error { return errors.New("unavailable manual receipt") }
-			if err := p.Tick(ctx); !errors.Is(err, errPoolRecovery) {
-				t.Fatal(err)
-			}
-			p.deps.ContinuePendingManual = manual
-			want := "legacy_check_failed"
-			if step == "offline" {
-				p.deps.Configuration = func(context.Context) (poolPipelineConfiguration, error) { return f.cfg, errPoolMonitorInactive }
-				want = "configuration_unconfirmed"
-			}
-			if err := p.Tick(ctx); err == nil || p.Status().SaveBlocked || p.Status().Reason != want || p.SaveBarrier(ctx) != nil || f.manuals.Load() != 1 {
-				t.Fatal("manual recovery blocked independent repair", err, p.Status().Reason)
-			}
-		})
-	}
+	t.Run("offline-after-manual-recovery", func(t *testing.T) {
+		f := newPipelineFixture(t, true)
+		ctx, p := t.Context(), f.p
+		manual := p.deps.ContinuePendingManual
+		p.deps.ContinuePendingManual = func(context.Context) error { return errors.New("unavailable manual receipt") }
+		if err := p.Tick(ctx); !errors.Is(err, errPoolRecovery) {
+			t.Fatal(err)
+		}
+		p.deps.ContinuePendingManual = manual
+		p.deps.Configuration = func(context.Context) (poolPipelineConfiguration, error) { return f.cfg, errPoolMonitorInactive }
+		if err := p.Tick(ctx); err == nil || p.Status().SaveBlocked || p.Status().Reason != "configuration_unconfirmed" || p.SaveBarrier(ctx) != nil || f.manuals.Load() != 1 {
+			t.Fatal("manual recovery blocked independent repair", err, p.Status().Reason)
+		}
+	})
 }
 
 func TestPoolPipelineCanceledRecoveryMatchesBarrier(t *testing.T) {
@@ -455,23 +441,13 @@ func TestPoolPipelineCanceledRecoveryMatchesBarrier(t *testing.T) {
 	}
 }
 
-func TestPoolPipelineLegacyCancellationAfterManualConfirmation(t *testing.T) {
-	f := newPipelineFixture(t, true)
-	f.cfg.Version = 2
-	p := f.p
-	manual := p.deps.ContinuePendingManual
-	p.deps.ContinuePendingManual = func(context.Context) error { return errors.New("unavailable manual receipt") }
-	if err := p.Tick(t.Context()); !errors.Is(err, errPoolRecovery) || !p.Status().SaveBlocked {
-		t.Fatal(err)
-	}
-	p.deps.ContinuePendingManual = manual
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	p.deps.LegacyTick = func(ctx context.Context) error { cancel(); return ctx.Err() }
-	err := p.Tick(ctx)
-	st := p.Status()
-	if !errors.Is(err, context.Canceled) || st.SaveBlocked || st.Reason == "recovery_unconfirmed" || p.SaveBarrier(t.Context()) != nil {
-		t.Fatal("canceled legacy inspection masked confirmed manual recovery", err, st.Reason)
+func TestPoolPipelineRejectsUnsupportedConfiguration(t *testing.T) {
+	for _, version := range []int{0, 1, 2, 4} {
+		f := newPipelineFixture(t, true)
+		f.cfg.Version = version
+		if err := f.p.Tick(t.Context()); !errors.Is(err, errMonitorInterlock) || f.p.Status().Reason != "configuration_unconfirmed" || len(f.order) != 0 || f.writes.Load() != 0 {
+			t.Fatal("unsupported configuration started work", version, err)
+		}
 	}
 }
 

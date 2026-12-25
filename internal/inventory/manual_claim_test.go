@@ -161,7 +161,7 @@ func TestManualSelectionExpiredAndUnreadable(t *testing.T) {
 	}
 	r.clock = time.Now
 	p.failOpen.Store(true)
-	if got, err := r.ClaimSelected(ctx, "cpa", instance, 1, 1, "broken", sel); !errors.Is(err, ErrDecrypt) || got.State != "quarantined" {
+	if got, err := r.ClaimSelected(ctx, "cpa", instance, 1, 1, "broken", sel); !errors.Is(err, ErrMaterialUnreadable) || got.State != "quarantined" {
 		t.Fatal("unreadable selection", got.State, err)
 	}
 }
@@ -294,16 +294,17 @@ func TestManualSelectionCompetesWithAutomaticClaimInAnotherProcess(t *testing.T)
 	}
 }
 
-func TestLegacyDeniedUploadRecoversOnlyItsMatchingOperation(t *testing.T) {
+func TestQuarantinedUploadRequiresAnIndependentAcceptance(t *testing.T) {
 	for _, tc := range []struct{ name, origin, code, extra, want string }{
-		{"denied", "pending", "management_denied", "", "pending"},
-		{"locked", "available", "management_locked", "", "available"},
-		{"paused", "paused", "management_denied", "", "paused"},
-		{"unknown", "available", "management_denied", "upload_unknown", "quarantined"},
+		{"obsolete refusal", "available", "management_denied", "", "quarantined"},
+		{"forbidden", "pending", "management_forbidden", "", "quarantined"},
+		{"locked", "available", "management_locked", "", "quarantined"},
+		{"paused", "paused", "management_forbidden", "", "quarantined"},
+		{"unknown", "available", "management_forbidden", "upload_unknown", "quarantined"},
 		{"other_reason", "available", "identity_conflict", "", "quarantined"},
-		{"missing_claim", "available", "management_denied", "missing_claim", "quarantined"},
-		{"receipt", "pending", "management_denied", "receipt", "accepted"},
-		{"mismatched_receipt", "available", "management_denied", "other_receipt", "quarantined"},
+		{"missing_claim", "available", "management_forbidden", "missing_claim", "quarantined"},
+		{"receipt", "pending", "management_forbidden", "receipt", "accepted"},
+		{"mismatched_receipt", "available", "management_forbidden", "other_receipt", "quarantined"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, p := setup(t)
@@ -350,7 +351,7 @@ func TestLegacyDeniedUploadRecoversOnlyItsMatchingOperation(t *testing.T) {
 			restart := New(filepath.Dir(filepath.Dir(r.root)), p)
 			page, err := restart.List(ctx, Query{})
 			if err != nil || len(page.Items) != 1 || page.Items[0].State != tc.want {
-				t.Fatal("list after upgrade", page, err)
+				t.Fatal("list after restart", page, err)
 			}
 			item, err := restart.Get(ctx, i.ID)
 			if err != nil || item.State != tc.want || item.Revision != page.Items[0].Revision {
@@ -369,16 +370,6 @@ func TestLegacyDeniedUploadRecoversOnlyItsMatchingOperation(t *testing.T) {
 			case "accepted":
 				if item.RemoteID != "42" || item.UploadedAt.IsZero() {
 					t.Fatal("lost saved receipt")
-				}
-			default:
-				if item.Binding != "" || item.Digest != "" {
-					t.Fatal("obsolete upload intent remains")
-				}
-				if restored := item.UploadAttempt(i.OperationID); restored.Result.State != tc.want || !restored.Intent {
-					t.Fatal("interrupted run did not see the recovered legacy refusal", restored)
-				}
-				if _, err = restart.ClaimSelected(ctx, "cpa", instance, 2, 0, "corrected", Selection{ID: i.ID, Revision: item.Revision}); err != nil {
-					t.Fatal(err)
 				}
 			}
 		})

@@ -38,9 +38,9 @@ type Candidate struct {
 	Score      float64 `json:"score"`
 	Key        string  `json:"key"`
 	ReceivedAt int64   `json:"receivedAt,omitempty"`
-	// LegacyKey recognizes an already-saved baseline from the former float64
-	// decoder. New baselines must store Key only, so distinct large message IDs
-	// do not inherit the old decoder's collisions.
+	// A provider can represent a large integer as a rounded number on the
+	// same live request. This key is only a duplicate check. It is never
+	// persisted or used as the identity of a new message.
 	LegacyKey string `json:"-"`
 }
 type RequestConfig struct {

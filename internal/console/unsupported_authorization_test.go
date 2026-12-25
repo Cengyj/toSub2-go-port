@@ -45,8 +45,11 @@ func TestUnsupportedAuthorizationDiscoveryAndNewLogin(t *testing.T) {
 		}
 		other := importTOTPActionFixture(t, m, "unrelated", false)
 		ids := []string{other.ID, j.ID}
-		for _, route := range []string{"download-batch", "setup-2fa-batch", "reauthorize-batch"} {
-			response := frontendRequest(s, http.MethodPost, "/api/jobs/"+route, map[string]any{"ids": ids}, "test")
+		if w := frontendRequest(s, http.MethodPost, localReadPath, confirmedPrivateSelection(s, ids...), s.token); w.Code != http.StatusConflict || w.Header().Get("Content-Disposition") != "" || m.ActivitySnapshot().Queued != 0 {
+			t.Fatal("mixed download admitted unsupported account", w.Code)
+		}
+		for _, route := range []string{"setup-2fa-batch", "reauthorize-batch"} {
+			response := currentAccountRequest(s, http.MethodPost, "/api/jobs/"+route, map[string]any{"ids": ids}, "test")
 			if response.Code != http.StatusConflict || m.ActivitySnapshot().Queued != 0 {
 				t.Fatal("mixed request admitted", route, response.Code)
 			}
@@ -56,7 +59,7 @@ func TestUnsupportedAuthorizationDiscoveryAndNewLogin(t *testing.T) {
 			path = "/api/jobs/relogin-batch"
 			body["ids"] = []string{j.ID}
 		}
-		w := frontendRequest(s, http.MethodPost, path, body, "test")
+		w := currentAccountRequest(s, http.MethodPost, path, body, "test")
 		current, _ := m.Get(j.ID)
 		if w.Code != http.StatusOK || current.AuthorizationMethod != "chatgpt" || current.Operation != "relogin" || current.ResultSaved || current.Status != jobs.StatusQueued {
 			t.Fatal("fresh login unavailable or reused old grant", w.Code)

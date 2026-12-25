@@ -5,10 +5,8 @@ import (
 	"net/http"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"tosub2-go-port/internal/credentials"
-	"tosub2-go-port/internal/sub2api"
 )
 
 // No workers or remote adapters. All reads below pass through production
@@ -25,11 +23,6 @@ func TestFrontendMonitorOverviewInBrowser(t *testing.T) {
 			}
 			s.monitorVault = &inventoryBrowserVault{&lockedSMSVault{values: map[string]credentials.Credentials{}}, protector}
 			s.initializeIntegrationSettings()
-			when := time.Date(2026, 1, 1, 1, 2, 3, 0, time.UTC)
-			s.cpaMonitor.lastCheckAt = &when
-			s.cpaMonitor.lastResult = cpaMonitorSummary{Checked: 27, Ineligible: 2}
-			s.monitor.State.LastCheckAt = &when
-			s.monitor.State.LastResult = &sub2api.MonitorSummary{Checked: 13, Ineligible: 3}
 			var reads, cpa, sub2, all, policies, writes atomic.Int32
 			handler := s.Handler()
 			inventoryBrowserScenario(t, assets, width, map[bool]string{true: "dark", false: "light"}[width == 390], http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

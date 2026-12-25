@@ -596,22 +596,6 @@ func NewCustomPool(entries []string) *CustomPool {
 	}
 	return p
 }
-func NewCustomPoolValue(value any) *CustomPool {
-	var entries []string
-	switch v := value.(type) {
-	case string:
-		entries = strings.Split(strings.ReplaceAll(v, "\r\n", "\n"), "\n")
-	case []string:
-		entries = v
-	case []any:
-		for _, e := range v {
-			if s, ok := e.(string); ok {
-				entries = append(entries, s)
-			}
-		}
-	}
-	return NewCustomPool(entries)
-}
 func (p *CustomPool) Validate() error { return p.err }
 func (p *CustomPool) GetNumber(ctx context.Context) (NumberLease, error) {
 	p.mu.Lock()

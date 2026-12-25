@@ -20,12 +20,12 @@ func TestTrashSnapshotsRetainedAcrossPruneAndStartupButNeverQueryable(t *testing
 	live := Account{ID: "live", AuthorizationMethod: "chatgpt", Revision: "synthetic-v1", CanQuery: true}
 	trash := Account{ID: "trash", AuthorizationMethod: "chatgpt", Revision: "synthetic-v1", CanQuery: true}
 	var acquisitions atomic.Int32
-	p := Provider{Accounts: func() []Account {
+	p := Provider{ListAccounts: func() ([]Account, error) {
 		if restored.Load() {
-			return []Account{live, trash}
+			return []Account{live, trash}, nil
 		}
-		return []Account{live}
-	}, RetainedIDs: func() []string { return []string{"trash"} }, Acquire: func(context.Context, string) (*Lease, error) {
+		return []Account{live}, nil
+	}, ListRetainedIDs: func() ([]string, error) { return []string{"trash"}, nil }, Acquire: func(context.Context, string) (*Lease, error) {
 		acquisitions.Add(1)
 		return nil, errors.New("synthetic unavailable")
 	}}
@@ -81,13 +81,13 @@ func TestTrashCancellationRetainsHistoryAndPurgeWaitsForLeaseRelease(t *testing.
 	active.Store(true)
 	entered, finish, released := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var finishOnce sync.Once
-	p := Provider{Accounts: func() []Account {
+	p := Provider{ListAccounts: func() ([]Account, error) {
 		if active.Load() {
-			return []Account{{ID: "trash", AuthorizationMethod: "chatgpt", Revision: "synthetic-v1", CanQuery: true}}
+			return []Account{{ID: "trash", AuthorizationMethod: "chatgpt", Revision: "synthetic-v1", CanQuery: true}}, nil
 		}
-		return nil
-	}, RetainedIDs: func() []string { return []string{"trash"} }, Acquire: func(ctx context.Context, _ string) (*Lease, error) {
-		return &Lease{Context: ctx, Validate: ctx.Err, Release: func() { close(released) }, Query: func(context.Context, protocol.InsightsOptions) protocol.InsightResult {
+		return nil, nil
+	}, ListRetainedIDs: func() ([]string, error) { return []string{"trash"}, nil }, Acquire: func(ctx context.Context, _ string) (*Lease, error) {
+		return &Lease{Context: ctx, AuthorizationRevision: "synthetic-v1", Validate: ctx.Err, Release: func() { close(released) }, Query: func(context.Context, protocol.InsightsOptions) protocol.InsightResult {
 			close(entered)
 			<-finish
 			return protocol.InsightResult{Usage: &protocol.InsightUsage{Source: "late-response", ObservedAt: time.Now().UTC()}}
@@ -149,7 +149,7 @@ func TestTrashCancellationRetainsHistoryAndPurgeWaitsForLeaseRelease(t *testing.
 }
 
 func TestPurgeAccountIDsProtectsActiveSelectionAndOnlyRemovesSelectedCache(t *testing.T) {
-	s := newCleanupService(t, Provider{Accounts: func() []Account { return []Account{{ID: "live"}} }, RetainedIDs: func() []string { return []string{"trash", "unselected"} }})
+	s := newCleanupService(t, Provider{ListAccounts: func() ([]Account, error) { return []Account{{ID: "live"}}, nil }, ListRetainedIDs: func() ([]string, error) { return []string{"trash", "unselected"}, nil }})
 	for _, id := range []string{"live", "trash", "unselected"} {
 		writeCleanupSnapshot(t, s, id)
 		s.snapshots[id] = cleanupSnapshot(id)
@@ -186,7 +186,7 @@ func TestPurgeAccountIDsProtectsActiveSelectionAndOnlyRemovesSelectedCache(t *te
 }
 
 func TestPurgeAccountIDsFailureAndCancellationPreserveRetryState(t *testing.T) {
-	s := newCleanupService(t, Provider{Accounts: func() []Account { return nil }, RetainedIDs: func() []string { return []string{"trash"} }})
+	s := newCleanupService(t, Provider{ListAccounts: func() ([]Account, error) { return nil, nil }, ListRetainedIDs: func() ([]string, error) { return []string{"trash"}, nil }})
 	writeCleanupSnapshot(t, s, "trash")
 	s.snapshots["trash"] = cleanupSnapshot("trash")
 	err := s.purgeAccountIDs(t.Context(), []string{"trash"}, func(string) error { return errors.New("synthetic-private-error") })
@@ -212,7 +212,7 @@ func TestPurgeAccountIDsFailureAndCancellationPreserveRetryState(t *testing.T) {
 func TestPurgeAccountIDsRejectsReplacedRootAndNonregularCache(t *testing.T) {
 	for _, kind := range []string{"root", "directory", "symlink"} {
 		t.Run(kind, func(t *testing.T) {
-			s := newCleanupService(t, Provider{Accounts: func() []Account { return nil }})
+			s := newCleanupService(t, Provider{ListRetainedIDs: noRetainedAccounts, ListAccounts: func() ([]Account, error) { return nil, nil }})
 			path := s.disk.Path(snapshotFile("trash"))
 			protected := path
 			switch kind {

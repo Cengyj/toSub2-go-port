@@ -174,10 +174,10 @@ func TestJobLogsTransportObservationCannotClaimBusinessSuccess(t *testing.T) {
 const logProgressComponentFixture = `
 Intl.DateTimeFormat=function(){return {format(date){return date.toISOString()}}};
 var copied=[],copyReject=false;navigator.clipboard={async writeText(text){if(copyReject)throw new Error("synthetic clipboard denial");copied.push(text);}};
-var at="2026-11-24T01:59:00Z",props={token:"synthetic",jobId:"one",job:{operationStatus:"running",lastOperationAt:at}};
+var at="2026-11-24T01:59:00Z",props={token:"synthetic",jobId:"one",job:{id:"one",accountRecordVersion:"record-A",operationStatus:"running",lastOperationAt:at}};
 function event(message,more={}){return {at:"2026-11-24T02:00:00Z",operationAt:at,operation:"reset-2fa",stage:"totp_reset_diagnostic",status:"working",operationStatus:"running",level:"info",message,...more};}
 var read={op_ref:"O0123456789abcdef",seq:2,attempt_ref:"A1",stage:"initial_state",reason_code:"REQUEST_COMPLETE",evidence_source:"transport",next_action:"classify_receipt",method:"GET",path:"/backend-api/accounts/mfa_info",dispatch:"response_received",http_status:200,receipt:"complete",duration_ms:653,access:"read"};
-var page={id:"one",logs:"",hasMore:true,nextBefore:"older",entries:[
+var page={id:"one",accountRecordVersion:"record-A",logs:"",hasMore:true,nextBefore:"older",entries:[
 event("old generic normal read",{reset_diagnostic:read}),
 event("old generic security write",{reset_diagnostic:{...read,seq:3,attempt_ref:"A2",stage:"activation",method:"POST",path:"/backend-api/accounts/mfa/user/activate_enrollment",access:"write"}}),
 event("已记录写前意图，可能已发",{reset_diagnostic:{...read,seq:4,attempt_ref:"A3",reason_code:"DISPATCH_INTENT",receipt:"not_received",dispatch:"possibly_sent",access:"write"}}),
@@ -223,18 +223,18 @@ func TestFrontendJobLogsHistoryKeepsFilterAndUnloadedPageNotice(t *testing.T) {
 	frontendPollingRun(t, vm, logProgressComponentFixture)
 	frontendPollingRun(t, vm, `ok(requests[0],page);`)
 	frontendPollingRun(t, vm, `rerender();findButton(tree,"加载更早日志").props.onClick();`)
-	frontendPollingRun(t, vm, `assert(requests.length===2&&requests[1].url.endsWith("before=older"),"history read used the wrong page");ok(requests[1],{id:"one",logs:"",entries:[event("historical failed storage",{operationAt:"2026-11-23T01:00:00Z",level:"error"})],hasMore:false,warning:"合成截断提示"});`)
+	frontendPollingRun(t, vm, `assert(requests.length===2&&requests[1].url.endsWith("before=older"),"history read used the wrong page");ok(requests[1],{id:"one",accountRecordVersion:"record-A",logs:"",entries:[event("historical failed storage",{operationAt:"2026-11-23T01:00:00Z",level:"error"})],hasMore:false,warning:"合成截断提示"});`)
 	frontendPollingRun(t, vm, `
 rerender();assert(findButton(tree,"关键进展").props["aria-pressed"]&&content(tree).includes("historical failed storage")&&content(tree).includes("显示 6 / 7 条")&&content(tree).includes("合成截断提示")&&content(tree).includes("自动更新已暂停"),"earlier history lost filter, warning or pause");readableCopy();
 `)
 	frontendPollingRun(t, vm, `
 assert(copied[0].includes("复制范围：已加载历史")&&copied[0].includes("分页完整性未知")&&!copied[0].includes("已读所有保留页")&&copied[0].includes("读取或归档有警告"),"history export overstated completeness");
 findButton(tree,"本次").props.onClick();rerender();assert(!content(tree).includes("historical failed storage")&&content(tree).includes("显示 5 / 6 条"),"current scope retained previous-operation history");
-props={...props,archiveId:"recycled",jobId:"two"};rerender();rerender();assert(!content(tree).includes("退出结果未知"),"new account/archive rendered old log evidence");
+props={...props,archiveId:"recycled",jobId:"two",job:{id:"two",operationStatus:"completed"}};rerender();rerender();assert(!content(tree).includes("退出结果未知"),"new account/archive rendered old log evidence");
 `)
-	frontendPollingRun(t, vm, `ok(requests[2],{logs:"legacy fresh",entries:[]});`)
+	frontendPollingRun(t, vm, `ok(requests[2],{id:"two",archiveId:"recycled",logs:"archived fresh",entries:[],hasMore:false});`)
 	frontendPollingRun(t, vm, `rerender();rawCopy();`)
-	frontendPollingRun(t, vm, `assert(copied.at(-1).includes("分页完整性未知")&&copied.at(-1).includes("legacy fresh"),"legacy page pretended complete or copied old context");unmount();assert(timers.size===0,"history view leaked timers");`)
+	frontendPollingRun(t, vm, `assert(copied.at(-1).includes("已读所有保留页")&&copied.at(-1).includes("archived fresh")&&!copied.at(-1).includes("退出结果未知"),"verified archive page copied stale or incomplete context");unmount();assert(timers.size===0,"history view leaked timers");`)
 }
 
 func TestJobLogsLegacyWrapperKeepsMultiplicityAndExactRawText(t *testing.T) {

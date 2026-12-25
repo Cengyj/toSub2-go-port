@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"embed"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"sync/atomic"
 	"testing"
@@ -17,7 +19,7 @@ import (
 func TestRunnerUsesAndLearnsVerifiedFactorBinding(t *testing.T) {
 	clearCLISensitiveEnvironment(t)
 	for _, existingBinding := range []bool{false, true} {
-		name := "legacy-single-factor"
+		name := "unbound-single-factor"
 		if existingBinding {
 			name = "bound-second-factor"
 		}
@@ -210,7 +212,7 @@ func TestResetEnrollmentPreservesConflictingPendingMaterial(t *testing.T) {
 			api := console.NewServer(cfg, m, embed.FS{}, logger, vault)
 			defer api.Close()
 			sessionAuditImport(t, cfg, m)
-			if w := resetConsoleRequest(api, cfg.StartupToken, "POST", "setup-2fa", `{"resetTotp":true}`); w.Code != http.StatusOK {
+			if w := resetConsoleRequest(t, api, cfg.StartupToken, "POST", "setup-2fa", `{"resetTotp":true}`); w.Code != http.StatusOK {
 				t.Fatal("reset not admitted", w.Code)
 			}
 			if err := sessionAuditExecute(t, cfg, m, logger, vault); err == nil {
@@ -234,9 +236,19 @@ func TestResetEnrollmentPreservesConflictingPendingMaterial(t *testing.T) {
 	}
 }
 
-func TestLocalCompletionBindsLegacyVaultAndRejectsDifferentFactor(t *testing.T) {
-	for _, state := range []string{"pending-legacy", "committed-legacy", "pending-conflict", "committed-conflict"} {
-		t.Run(state, func(t *testing.T) {
+func TestLocalCompletionRequiresMatchingResetFactor(t *testing.T) {
+	for _, tc := range []struct {
+		name, factor string
+		pending      bool
+	}{
+		{"pending-missing", "", true},
+		{"committed-missing", "", false},
+		{"pending-conflict", "other-factor", true},
+		{"committed-conflict", "other-factor", false},
+		{"pending-match", runnerCompletionFactor, true},
+		{"committed-match", runnerCompletionFactor, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			cfg := sessionAuditConfig(t.TempDir(), "http://127.0.0.1:1")
 			vault := &resetRunnerVault{MemoryStore: credentials.NewMemoryStore()}
 			m, _, _ := sessionAuditManager(t, cfg, vault)
@@ -256,16 +268,15 @@ func TestLocalCompletionBindsLegacyVaultAndRejectsDifferentFactor(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			current.PendingTOTPSecret = sessionAuditNew
-			if state == "committed-legacy" || state == "committed-conflict" {
+			if tc.pending {
+				current.PendingTOTPSecret, current.PendingTOTPFactorID = sessionAuditNew, tc.factor
+			} else {
 				current.TOTPResetPending = false
-				current.TOTPSecret, current.PendingTOTPSecret = sessionAuditNew, ""
+				current.TOTPSecret, current.TOTPFactorID = sessionAuditNew, tc.factor
 			}
-			if state == "pending-conflict" {
-				current.PendingTOTPFactorID = "other-factor"
-			}
-			if state == "committed-conflict" {
-				current.TOTPFactorID = "other-factor"
+			evidence, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
 			}
 			if err := vault.Save(job.Email, current); err != nil {
 				t.Fatal(err)
@@ -276,12 +287,15 @@ func TestLocalCompletionBindsLegacyVaultAndRejectsDifferentFactor(t *testing.T) 
 			if loadErr != nil {
 				t.Fatal(loadErr)
 			}
-			if state == "pending-conflict" || state == "committed-conflict" {
+			if tc.factor != runnerCompletionFactor {
 				if err == nil || !reflect.DeepEqual(current, after) {
-					t.Fatal("conflicting factor was overwritten", err)
+					t.Fatal("missing or conflicting factor was overwritten", err)
 				}
-			} else if err != nil || after.TOTPFactorID != "fixture-new-factor" || after.PendingTOTPFactorID != "" || after.TOTPResetPending {
-				t.Fatal("legacy material did not acquire its operation-bound factor", err)
+				if data, err := os.ReadFile(path); err != nil || !bytes.Equal(evidence, data) {
+					t.Fatal("rejecting a mismatched factor changed activation evidence", err)
+				}
+			} else if err != nil || after.TOTPFactorID != runnerCompletionFactor || after.PendingTOTPFactorID != "" || after.TOTPResetPending {
+				t.Fatal("matching factor did not complete locally", err)
 			}
 		})
 	}

@@ -139,12 +139,9 @@ func (s *Service) ContinuePendingManual(ctx context.Context) error {
 		if r.Action != "execute" || r.HasPendingTransfer() && !r.NeedsTransferRecovery() {
 			continue
 		}
-		if r.Code == "waiting_account" {
-			if s.activeAccountSource() == nil {
-				// Legacy inventory-only policies cannot resume an account.
-				// Keep the historical wait for explicit local resolution.
-				continue
-			}
+		if r.Code == "waiting_account" && s.activeAccountSource() == nil {
+			// Keep the unresolved child for explicit local resolution.
+			continue
 		}
 		final, err := s.ResumeRun(ctx, r)
 		if err == nil && !final.FinishedAt.IsZero() && len(final.AccountAttempts) == 0 {

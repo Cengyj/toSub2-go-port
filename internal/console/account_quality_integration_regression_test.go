@@ -60,8 +60,8 @@ func qualityTrashFixture(t *testing.T, run func(context.Context, string, modelpr
 	s, manager, root := trashConsole(t)
 	for _, spec := range []jobs.Spec{
 		{ID: "blocking-quality", Email: "blocking-quality@example.test", ImportOnly: true},
-		{ID: "queued-quality", Email: "queued-quality@example.test", ImportOnly: true},
 		{ID: "historical-quality", Email: "queued-quality@example.test", ImportOnly: true},
+		{ID: "queued-quality", Email: "queued-quality@example.test", ImportOnly: true},
 	} {
 		if _, err := manager.Submit(spec); err != nil {
 			t.Fatal(err)
@@ -71,27 +71,31 @@ func qualityTrashFixture(t *testing.T, run func(context.Context, string, modelpr
 		t.Fatal(err)
 	}
 	service, err := accountquality.New(root, accountquality.Provider{
-		Accounts: func() []accountquality.Account {
+		ListAccounts: func() ([]accountquality.Account, error) {
 			out := []accountquality.Account{}
 			for _, j := range manager.List() {
-				out = append(out, accountquality.Account{ID: j.ID, Key: j.Email, Revision: fmt.Sprintf("%s|%s", j.CreatedAt, j.UpdatedAt), CanCheck: true})
+				out = append(out, accountquality.Account{ID: j.ID, Key: j.Email, AccountVersion: j.AccountVersion(), Revision: fmt.Sprintf("%s|%s", j.CreatedAt, j.UpdatedAt), CanCheck: true})
 			}
-			return out
+			return out, nil
 		},
-		RetainedIDs: manager.RetainedAccountIDs,
+		ListRetainedIDs: func() ([]string, error) { return manager.RetainedAccountIDs(), nil },
 		Acquire: func(ctx context.Context, id string) (*accountquality.Lease, error) {
 			lease, err := manager.ReserveAccountQuery(ctx, id)
 			if err != nil {
 				return nil, err
 			}
-			return &accountquality.Lease{Context: lease.Context(), Identity: "synthetic-" + id, Release: lease.Release, Validate: func() error {
-				if !lease.Valid() {
-					return jobs.ErrAccountQuerySuperseded
-				}
-				return nil
-			}, Probe: func(ctx context.Context, options modelprobe.Options) (modelprobe.Result, error) {
-				return run(ctx, id, options)
-			}}, nil
+			j := lease.Job()
+			return &accountquality.Lease{
+				Context: lease.Context(), Identity: "synthetic-" + id, Release: lease.Release,
+				AccountVersion: j.AccountVersion(), AuthorizationRevision: fmt.Sprintf("%s|%s", j.CreatedAt, j.UpdatedAt),
+				Validate: func() error {
+					if !lease.Valid() {
+						return jobs.ErrAccountQuerySuperseded
+					}
+					return nil
+				}, Probe: func(ctx context.Context, options modelprobe.Options) (modelprobe.Result, error) {
+					return run(ctx, id, options)
+				}}, nil
 		},
 	})
 	if err != nil {
@@ -137,7 +141,7 @@ func TestAccountQualityTrashRestoreDoesNotReplayQueuedDetection(t *testing.T) {
 	if receipt, err := service.Refresh(t.Context(), []string{"historical-quality"}, false); err != nil || len(receipt.Accepted) != 1 {
 		t.Fatal("target was not queued", receipt, err)
 	}
-	w := trashRequest(s, http.MethodPost, "/api/account-trash/move", `{"ids":["queued-quality"]}`)
+	w := trashRequest(s, http.MethodPost, "/api/account-trash/move", confirmedTrashMoveJSON(t, manager, "queued-quality"))
 	if w.Code != http.StatusOK || len(manager.ListTrash()) != 1 {
 		t.Fatalf("move: status=%d body=%s", w.Code, w.Body.String())
 	}
@@ -177,20 +181,27 @@ func TestAccountQualityTrashWaitsForActiveReleaseAndFencesRefresh(t *testing.T) 
 		t.Fatal("active check did not start")
 	}
 	moved := make(chan int, 1)
+	selection := confirmedTrashMoveJSON(t, manager, "queued-quality")
 	go func() {
-		moved <- trashRequest(s, http.MethodPost, "/api/account-trash/move", `{"ids":["queued-quality"]}`).Code
+		moved <- trashRequest(s, http.MethodPost, "/api/account-trash/move", selection).Code
 	}()
 	select {
 	case <-cancelled:
 	case <-time.After(3 * time.Second):
 		t.Fatal("trash did not cancel the same-email active check")
 	}
-	if _, exists := manager.Get("historical-quality"); !exists {
+	j, exists := manager.Get("historical-quality")
+	if !exists {
 		t.Fatal("account hidden while the cancelled probe still owned it")
 	}
+	refresh := accountInsightJSON(t, map[string]any{
+		"ids":                    []string{j.ID},
+		"accountVersions":        map[string]string{j.ID: j.AccountVersion()},
+		"authorizationRevisions": map[string]string{j.ID: fmt.Sprintf("%s|%s", j.CreatedAt, j.UpdatedAt)},
+	})
 	refreshed := make(chan *http.Response, 1)
 	go func() {
-		refreshed <- trashRequest(s, http.MethodPost, "/api/account-quality/refresh", `{"ids":["historical-quality"]}`).Result()
+		refreshed <- trashRequest(s, http.MethodPost, "/api/account-quality/refresh", refresh).Result()
 	}()
 	select {
 	case status := <-moved:
@@ -213,7 +224,7 @@ func TestAccountQualityTrashWaitsForActiveReleaseAndFencesRefresh(t *testing.T) 
 	case response := <-refreshed:
 		defer response.Body.Close()
 		var receipt accountquality.Receipt
-		if err := json.NewDecoder(response.Body).Decode(&receipt); err != nil || response.StatusCode != http.StatusAccepted || len(receipt.Accepted) != 0 || len(receipt.Skipped) != 1 {
+		if err := json.NewDecoder(response.Body).Decode(&receipt); err != nil || response.StatusCode != http.StatusConflict || len(receipt.Accepted) != 0 {
 			t.Fatalf("hidden account was admitted: status=%d receipt=%+v err=%v", response.StatusCode, receipt, err)
 		}
 	case <-time.After(3 * time.Second):
@@ -254,7 +265,7 @@ func TestAccountQualityTrashCancellationLeavesAccountVisible(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
 	defer cancel()
-	r := httptest.NewRequest(http.MethodPost, "/api/account-trash/move", strings.NewReader(`{"ids":["queued-quality"]}`)).WithContext(ctx)
+	r := httptest.NewRequest(http.MethodPost, "/api/account-trash/move", strings.NewReader(confirmedTrashMoveJSON(t, manager, "queued-quality"))).WithContext(ctx)
 	r.Host = "127.0.0.1"
 	r.Header.Set("X-Console-Token", "synthetic-console-token")
 	r.Header.Set("Content-Type", "application/json")

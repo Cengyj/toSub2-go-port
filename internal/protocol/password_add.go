@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"tosub2-go-port/internal/privatestate"
 	"tosub2-go-port/internal/transport"
 )
 
@@ -50,7 +51,7 @@ func (f *Flow) AddPassword(ctx context.Context, newPassword, resultPath string) 
 		return PasswordAddResult{}, err
 	}
 	if f.verifiedPassword == newPassword {
-		err := f.finishPasswordAdded(newPassword, resultPath)
+		err := f.finishPasswordAddedWithOperation(newPassword, resultPath, randomUUID(), nowRFC3339())
 		if err == nil {
 			f.emit("password_recovered", "running", "Current login confirmed the requested password")
 		}
@@ -172,17 +173,12 @@ func (f *Flow) addPasswordAttempt(ctx context.Context, newPassword, resultPath s
 	return errors.Join(journalErr, f.finishPasswordAddedWithOperation(newPassword, resultPath, intent.OperationID, intent.AddedAt))
 }
 
-func (f *Flow) finishPasswordAdded(newPassword, resultPath string) error {
-	return f.finishPasswordAddedWithOperation(newPassword, resultPath, "", nowRFC3339())
-}
-
 func (f *Flow) finishPasswordAddedWithOperation(newPassword, resultPath, operationID, addedAt string) error {
 	if resultPath != "" {
-		value := map[string]any{"version": 1, "email": f.Options.Email, "password": newPassword, "added_at": addedAt}
-		if operationID != "" {
-			value["operation_id"] = operationID
-		}
-		if err := WritePrivateJSON(resultPath, value); err != nil {
+		value := passwordAddReceipt{Version: 1, OperationID: operationID, Email: f.Options.Email, Password: newPassword, AddedAt: addedAt}
+		ctx, cancel := privateStateSaveContext()
+		defer cancel()
+		if err := privatestate.WriteJSON(ctx, resultPath, "password-add", value.Email, operationID, value); err != nil {
 			return err
 		}
 	}

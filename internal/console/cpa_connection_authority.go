@@ -1,12 +1,12 @@
 package console
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 
 	"tosub2-go-port/internal/authmaterial"
 	"tosub2-go-port/internal/cpa"
@@ -15,8 +15,7 @@ import (
 
 // Called with cpaMu held. The runtime key alone cannot authorize a new cycle:
 // another console sharing this data root may have replaced its destination or
-// credential generation. Compare only persisted connection fields; the unified
-// policy deliberately replaces the in-memory legacy monitor options.
+// credential generation.
 var errCPAConnectionUnconfirmed = errors.New("CPA 持久连接配置无法确认")
 
 func (s *Server) cpaConnectionConfirmedLocked(ctx context.Context) bool {
@@ -25,12 +24,11 @@ func (s *Server) cpaConnectionConfirmedLocked(ctx context.Context) bool {
 }
 
 func (s *Server) cpaConnectionMatchesLocked(saved cpaStoredSettings) bool {
-	return saved.Version == s.cpa.Version && saved.Revision == s.cpa.Revision && saved.BaseURL == s.cpa.BaseURL &&
-		saved.CredentialRef == s.cpa.CredentialRef && saved.Priority == s.cpa.Priority && saved.EffectiveWeight() == s.cpa.EffectiveWeight()
+	return saved == s.cpa.cpaStoredSettings
 }
 
 func (s *Server) readCPAConnectionAuthority(ctx context.Context) (cpaStoredSettings, error) {
-	saved := cpaStoredSettings{cpaMonitorOptions: defaultCPAMonitorOptions()}
+	var saved cpaStoredSettings
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -55,13 +53,9 @@ func (s *Server) readCPAConnectionAuthority(ctx context.Context) (cpaStoredSetti
 		return saved, errCPAConnectionUnconfirmed
 	}
 	data, err := privatefile.ReadSized(file, opened.Size(), 64<<10, nil)
-	if err != nil || authmaterial.DecodeMetadata(data, &saved) != nil {
-		return saved, errCPAConnectionUnconfirmed
-	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&saved) != nil || saved.Version != 1 || saved.Revision < 0 || saved.UploadOptions.Validate() != nil ||
-		saved.cpaMonitorOptions.normalize() != nil {
+	var fields map[string]json.RawMessage
+	if err != nil || authmaterial.DecodeMetadata(data, &fields) != nil || !completeSettingsFields(fields, reflect.TypeFor[cpaStoredSettings]()) ||
+		json.Unmarshal(data, &saved) != nil || saved.Version != 1 || saved.Revision < 1 || saved.Revision > maxCPARevision || saved.uploadOptions().Validate() != nil {
 		return saved, errCPAConnectionUnconfirmed
 	}
 	// A memory-only connection may keep its address after restart, but

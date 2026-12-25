@@ -43,6 +43,9 @@ func TestCLIHelpAndConsoleMode(t *testing.T) {
 	}
 }
 func TestCLIInputPreservesPrivatePathsAndModes(t *testing.T) {
+	if path, _ := cliInput(config.CLIConfig{}, "job-directory")["grantPath"].(string); path != "" {
+		t.Fatal("CLI synthesized a grant path without --complete-oauth-grant")
+	}
 	cfg, err := config.Parse([]string{"--email=owner@example.test", "--complete-oauth-grant=saved-grant.json", "--sub2api-name=personal", "--workspace-id=work", "--concurrency=4", "--priority=2", "--rate-multiplier=0.5"})
 	if err != nil {
 		t.Fatal(err)

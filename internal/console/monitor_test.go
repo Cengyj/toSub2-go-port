@@ -3,13 +3,13 @@ package console
 import (
 	"context"
 	"embed"
-	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,22 +20,43 @@ import (
 	"tosub2-go-port/internal/sub2api"
 )
 
+// Exercise the same private JSON format as the console while keeping
+// credential lookups observable for the connection transaction fixtures.
 type monitorMemoryVault struct {
+	mu     sync.RWMutex
 	values map[string]credentials.Credentials
+	state  credentials.SecureFileStore
+}
+
+func (v *monitorMemoryVault) SealContext(ctx context.Context, identity string, data, binding []byte) ([]byte, error) {
+	return v.state.SealContext(ctx, identity, data, binding)
+}
+
+func (v *monitorMemoryVault) OpenContext(ctx context.Context, identity string, data, binding []byte) ([]byte, error) {
+	return v.state.OpenContext(ctx, identity, data, binding)
 }
 
 func (v *monitorMemoryVault) Save(id string, c credentials.Credentials) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
 	v.values[id] = c
 	return nil
 }
 func (v *monitorMemoryVault) Load(id string) (credentials.Credentials, error) {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
 	c, ok := v.values[id]
 	if !ok {
 		return c, os.ErrNotExist
 	}
 	return c, nil
 }
-func (v *monitorMemoryVault) Delete(id string) error { delete(v.values, id); return nil }
+func (v *monitorMemoryVault) Delete(id string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	delete(v.values, id)
+	return nil
+}
 
 func newMonitorTestServer(t *testing.T) (*Server, *jobs.Manager) {
 	t.Helper()
@@ -50,16 +71,8 @@ func newMonitorTestServer(t *testing.T) (*Server, *jobs.Manager) {
 	// Production initializes protected credentials before serving private
 	// exports. Use a readable isolated store; nil represents a storage failure.
 	jm.SetCredentialStore(credentials.NewMemoryStore())
-	srv := NewServer(config.Config{OutputRoot: root, StartupToken: "test"}, jm, embed.FS{}, slog.Default())
-	srv.monitorVault = &monitorMemoryVault{values: map[string]credentials.Credentials{}}
-	// These existing integration tests isolate the legacy engine itself.
-	// Shared selection, persistence and admission are covered by pool_monitor_test.
-	srv.poolMonitorGate.Store(nil)
-	if err := os.Remove(srv.poolMonitorFile()); err != nil && !errors.Is(err, os.ErrNotExist) {
-		t.Fatal(err)
-	}
-	srv.initializeMonitor()
-	srv.initializeCPA()
+	vault := &monitorMemoryVault{values: map[string]credentials.Credentials{}, state: *plaintextConsoleVault(t, root)}
+	srv := NewServer(config.Config{OutputRoot: root, StartupToken: "test"}, jm, embed.FS{}, slog.Default(), vault)
 	t.Cleanup(srv.Close)
 	return srv, jm
 }
@@ -80,60 +93,48 @@ func TestManualAuthorizationExplicitlyClearsPermanentMonitorFailure(t *testing.T
 	if current.AutoRepairBlocked || current.AutoRepairBlockedReason != "" {
 		t.Fatal("successful authorization retained local permanent failure")
 	}
-
 }
-func TestMonitorAPIConfigSecretsAndDisableRestore(t *testing.T) {
+
+func TestMonitorAPIConfigSecretsAndRestore(t *testing.T) {
 	srv, _ := newMonitorTestServer(t)
-	post := func(body string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest("POST", "/api/sub2api/monitor", strings.NewReader(body))
-		r.Host = "127.0.0.1"
-		r.Header.Set("X-Console-Token", "test")
-		w := httptest.NewRecorder()
-		srv.Handler().ServeHTTP(w, r)
-		return w
-	}
-	w := post(`{"enabled":true,"config":{"baseUrl":"https://example.com","adminApiKey":"` + fixtureScopedKey + `","groupIds":[7]}}`)
-	if w.Code != 200 {
-		t.Fatal(w.Code, w.Body.String())
-	}
-	if strings.Contains(w.Body.String(), fixtureScopedKey) {
-		t.Fatal("secret response")
+	config := map[string]any{"baseUrl": "https://example.com", "adminApiKey": fixtureScopedKey, "groupIds": []int{7}}
+	w := applyTestSub2Connection(t, srv, config)
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), fixtureScopedKey) {
+		t.Fatal("connection activation failed or exposed the key", w.Code)
 	}
 	b, err := os.ReadFile(srv.monitorFile())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(b), fixtureScopedKey) {
-		t.Fatal("plaintext monitor key")
+	if err != nil || strings.Contains(string(b), fixtureScopedKey) {
+		t.Fatal("connection metadata contains the key", err)
 	}
 	vault := srv.monitorVault.(*monitorMemoryVault)
 	reference := srv.monitor.Configuration().CredentialRef
 	if !sub2api.ValidMonitorCredentialReference("https://example.com", reference) || vault.values[reference].Password != fixtureScopedKey {
-		t.Fatal("key not in secure store")
+		t.Fatal("missing verified connection reference")
 	}
-	w = post(`{"enabled":false}`)
-	if w.Code != 200 {
-		t.Fatal(w.Body.String())
+	for _, request := range []map[string]any{
+		{"enabled": true, "config": config}, {"enabled": false}, {"config": config},
+		{"protectedRevision": 1, "config": config}, {"groupIds": []int{8}}, {},
+	} {
+		w := frontendRequest(srv, http.MethodPost, "/api/sub2api/monitor", request, srv.token)
+		if w.Code < 400 || w.Code >= 500 || strings.Contains(w.Body.String(), fixtureScopedKey) || len(vault.values) != 1 {
+			t.Fatal("obsolete connection edit was admitted or leaked private data", w.Code)
+		}
 	}
 	restored := sub2api.NewMonitorService(nil, sub2api.MonitorConfig{}, sub2api.MonitorHooks{}, srv.monitorFile())
-	if restored.Configuration().Enabled || restored.Configuration().BaseURL != "https://example.com" {
-		t.Fatal(restored.Configuration())
-	}
-	if w := post(`{broken`); w.Code != 400 {
-		t.Fatal("invalid JSON accepted", w.Code)
+	if cfg := restored.Configuration(); cfg.Enabled || cfg.BaseURL != "https://example.com" || cfg.CredentialRef != reference {
+		t.Fatal("connection edits changed the saved binding or started a separate scheduler")
 	}
 }
+
 func TestMonitorShutdownCancelsRequest(t *testing.T) {
 	srv, _ := newMonitorTestServer(t)
 	started := make(chan struct{})
 	canceled := make(chan struct{})
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { close(started); <-r.Context().Done(); close(canceled) }))
 	defer remote.Close()
-	if err := srv.configureMonitor(sub2api.Config{BaseURL: remote.URL, APIKey: fixtureScopedKey}, true, false); err != nil {
-		t.Fatal(err)
-	}
-	srv.initializePoolMonitor()
+	activateScheduledSub2(t, srv, remote.URL)
 	srv.StartMonitor(context.Background())
+	defer srv.Close()
 	select {
 	case <-started:
 	case <-time.After(3 * time.Second):
@@ -164,12 +165,10 @@ func TestScopedMonitorDoesNotQueueReloginFromAccountNames(t *testing.T) {
 	jm.RecordAuthorization(auto.ID, true, "", map[string]bool{"password": true})
 	manual, _ := jm.Submit(jobs.Spec{ID: "manual", Email: "manual@example.com", Input: map[string]any{"password": "PASSWORD"}})
 	jm.Cancel(manual.ID)
-	if err := srv.configureMonitor(sub2api.Config{BaseURL: remote.URL, APIKey: fixtureScopedKey, GroupIDs: []int{7}}, true, false); err != nil {
-		t.Fatal(err)
-	}
-	sum, err := srv.monitorCheck(context.Background(), "manual")
-	if err != nil || sum.Error != "" || sum.RepairLimitation != sub2api.ErrScopedRepairIdentity.Error() || sum.Started != 0 || sum.Ineligible != 3 {
-		t.Fatalf("%+v", sum)
+	cfg := publishSub2RepairPlans(t, srv, remote.URL)
+	plan, err := srv.planPoolRepairs(t.Context(), cfg)
+	if err != nil || plan.Capability != poolRepairCapabilitySub2 || len(plan.Candidates) != 0 || plan.Summary.Ineligible != 3 {
+		t.Fatalf("unexpected scoped repair plan: %+v err=%v", plan.Summary, err)
 	}
 	job, _ := jm.Get(auto.ID)
 	if len(job.AutoRepairPendingAccountIDs) != 0 || job.Status == jobs.StatusQueued {

@@ -99,21 +99,31 @@ func TestPoolRepairPeerConnectionUpdateRejectsStaleReadsAndWrites(t *testing.T) 
 }
 
 func TestCPAConnectionAuthorityPreservesExplicitCorruptStartupRepair(t *testing.T) {
-	for _, scenario := range []string{"truncated", "unknown-field", "duplicate-field", "public-permissions"} {
+	for _, scenario := range []string{"truncated", "unknown-field", "duplicate-field", "public-permissions", "old-policy", "null-weight", "bad-version", "zero-revision", "unsafe-revision"} {
 		t.Run(scenario, func(t *testing.T) {
 			if scenario == "public-permissions" && runtime.GOOS == "windows" {
 				t.Skip("Unix mode fixture; Windows enforces private ACLs")
 			}
 			s, _ := newMonitorTestServer(t)
 			path := filepath.Join(s.cfg.OutputRoot, "cpa-settings.json")
-			data := []byte(`{"version":1,"revision":7,"baseUrl":"https://old.synthetic.invalid"}`)
+			data := []byte(`{"version":1,"revision":7,"baseUrl":"https://old.synthetic.invalid","priority":0,"weight":1}`)
 			switch scenario {
 			case "truncated":
 				data = []byte(`{"version":1,"revision":`)
 			case "unknown-field":
-				data = []byte(`{"version":1,"revision":7,"baseUrl":"https://old.synthetic.invalid","unexpected":true}`)
+				data = bytes.Replace(data, []byte("}"), []byte(`,"unexpected":true}`), 1)
 			case "duplicate-field":
-				data = []byte(`{"version":1,"revision":6,"revision":7,"baseUrl":"https://old.synthetic.invalid"}`)
+				data = bytes.Replace(data, []byte("}"), []byte(`,"revision":6}`), 1)
+			case "old-policy":
+				data = bytes.Replace(data, []byte("}"), []byte(`,"monitorEnabled":true,"intervalMinutes":5,"cooldownMinutes":0,"excludedPlanTypes":[]}`), 1)
+			case "null-weight":
+				data = bytes.Replace(data, []byte(`"weight":1`), []byte(`"weight":null`), 1)
+			case "bad-version":
+				data = bytes.Replace(data, []byte(`"version":1`), []byte(`"version":2`), 1)
+			case "zero-revision":
+				data = bytes.Replace(data, []byte(`"revision":7`), []byte(`"revision":0`), 1)
+			case "unsafe-revision":
+				data = bytes.Replace(data, []byte(`"revision":7`), []byte(`"revision":9007199254740992`), 1)
 			}
 			if err := privatefile.Write(t.Context(), path, data); err != nil {
 				t.Fatal(err)
@@ -154,7 +164,7 @@ func TestCPAConnectionAuthorityCorruptStartupCannotOverwritePeerRepair(t *testin
 	}
 	peer := &Server{cfg: s.cfg, monitorVault: s.monitorVault}
 	peer.initializeCPA()
-	if status, err := peer.commitCPASettings(t.Context(), "https://peer-repaired.synthetic.invalid", "peer-private-key", peer.cpa.Revision); status != http.StatusOK || err != nil {
+	if status, err := peer.commitCPASettings(t.Context(), cpaSettingsRequest{BaseURL: "https://peer-repaired.synthetic.invalid", AdminAPIKey: "peer-private-key", Revision: peer.cpa.Revision}); status != http.StatusOK || err != nil {
 		t.Fatal("peer could not explicitly repair its known bad startup document", status, err)
 	}
 	before, err := os.ReadFile(path)

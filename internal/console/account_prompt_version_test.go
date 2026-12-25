@@ -53,7 +53,8 @@ func TestEarlierPhonePromptCannotReleaseNewOrder(t *testing.T) {
 	emit("phone", "")
 	p := &smsTestProvider{blocking: true}
 	l, _ := p.GetNumber(t.Context())
-	if !m.InputForStage(j.ID, "phone", map[string]any{"phone": l.Number}) {
+	nextPhone, _ := m.Get(j.ID)
+	if !m.InputForStageExpected(j.ID, nextPhone.InputExpectation(), map[string]any{"phone": l.Number}) {
 		t.Fatal("second phone refused")
 	}
 	emit("sms_otp", l.Number)
@@ -68,7 +69,6 @@ func TestEarlierPhonePromptCannotReleaseNewOrder(t *testing.T) {
 		body,
 		fmt.Sprintf(`{"action":"resend_phone","expectation":{"stage":"phone_otp","operationAt":%q}}`, j.LastOperationAt.Format(time.RFC3339Nano)),
 		fmt.Sprintf(`{"action":"phone_otp","value":"123456","expectation":{"stage":"phone_otp","operationAt":%q}}`, j.LastOperationAt.Format(time.RFC3339Nano)),
-		fmt.Sprintf(`{"phone_otp":"123456","expectation":{"stage":"phone_otp","operationAt":%q}}`, j.LastOperationAt.Format(time.RFC3339Nano)),
 	} {
 		got := selectedActionPost(s, j.ID+"/input", request, old).Code
 		if got != http.StatusConflict || p.releases.Load() != 0 {
@@ -110,8 +110,8 @@ func TestEarlierPromptCannotAcquireOrAttachNumber(t *testing.T) {
 	first := ask()
 	second := ask()
 	body := fmt.Sprintf(`{"providerId":"smsbower","config":{"apiKey":"fixture-private-key","baseUrl":%q,"country":"1"}}`, remote.URL)
-	for _, path := range []string{"/sms-number", "/luban-number"} {
-		if got := selectedActionPost(s, j.ID+path, body, promptHeaders(first)).Code; got != http.StatusConflict || counts.numbers.Load() != 0 {
+	for path, want := range map[string]int{"/sms-number": http.StatusConflict, "/luban-number": http.StatusNotFound} {
+		if got := selectedActionPost(s, j.ID+path, body, promptHeaders(first)).Code; got != want || counts.numbers.Load() != 0 {
 			t.Fatalf("%s stale request HTTP %d, requests %d", path, got, counts.numbers.Load())
 		}
 	}

@@ -136,7 +136,7 @@ func TestFrontendCleanupSelectedReceiptRejectsContradictions(t *testing.T) {
 const at="2026-12-24T01:02:03.000000001Z";
 const expected={id:"selected-delete",target:"sub2api",action:"delete-account",remoteId:"7",observedAt:at,policyRevision:4,configRevision:"original"};
 const row={operationId:expected.id,remoteId:"7",observedAt:at,outcome:"deleted",code:"delete_confirmed"};
-const result={...expected,operationId:expected.id,selectedAt:at,finishedAt:"2026-12-24T01:02:04Z",cleaned:1,pending:0,code:row.code,cleanupResults:[row]};
+const result={...expected,operationId:expected.id,selectedAt:at,finishedAt:"2026-12-24T01:02:04Z",cleaned:1,cleanupDispatched:1,pending:0,code:row.code,cleanupResults:[row]};
 for (const flags of [{uncertain:true},{ok:false},{success:false},{outcome:"unknown"},{outcome:"not_accepted"}]) {
  const receipt={...result,...flags};
  assert(!Browser.matchesRun(receipt,expected)&&!Browser.runFinished(receipt)&&!Browser.consistentSelectedDeletion(receipt),

@@ -2,7 +2,8 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { ConfirmationProvider } from "../src/components/ui.jsx";
-import { InventoryPage } from "../src/components/inventory/page.jsx";
+import { InventoryPage } from "./inventory-components.jsx";
+import { monitorTransport, targetChoice, targetSelect } from "./monitor-fixture.js";
 import "../src/styles.css";
 
 const capture = window.fetch.bind(window, "/capture");
@@ -30,11 +31,13 @@ const item = {id:"a".repeat(64),state:"available",email:"stock@example.invalid",
 const policy = {revision:3,quotaBasis:"sum",countEnabled:true,targetCount:2,thresholdPercent:50,intervalMinutes:5,
   roundLimit:5,totalLimit:20000,cooldownMinutes:5,cleanupLimit:10};
 const connection = {revision:"sub-5",configured:true,baseUrl:"https://sub.synthetic.invalid",sub2apiUpload:{groupIds:[2]}};
+const monitor = monitorTransport({target:"sub2api",policies:{sub2api:policy,cpa:policy},connection:name =>
+  name === "sub2api" ? connection : {...connection,revision:"cpa-2"}});
 const records = Array.from({length:9999}, (_,i) => ({remoteId:String(i+1),account:{name:"group-"+i},inScope:true}));
 records.push({remoteId:largeID,account:{name:"Last-Account",groupIds:[2],status:"active",schedulable:true},binding:"synthetic-binding-a",inScope:true},
   {remoteId:"2",inScope:false},{remoteId:"50000",inScope:false},{remoteId:"50001"},
   {remoteId:"03",inScope:true},{remoteId:"9223372036854775808",inScope:true});
-const current = {at:stamp,complete:true,reason:"satisfied",countBasis:"visible_oauth_records",observedRecords:10000,countComplete:true,records};
+const current = {at:stamp,complete:true,reason:"satisfied",countBasis:"eligible_oauth_records",observedRecords:10000,eligibleRecords:10000,countComplete:true,records};
 let observation = current, failed = false, mismatch = true, autoError = false, hidden = false;
 let holdAuto = false, holdStatus = false, releaseAuto, releaseStatus;
 let releaseDetail, detailReads = 0, recoveries = 0, staleDetail = 0, previousRecovery = false;
@@ -80,9 +83,9 @@ window.fetch = async (url, options = {}) => {
       if (invalidState) return json({...item,state:["paused"]});
       return json(mismatch ? {...item,id:"b".repeat(64),email:"unexpected@example.invalid"} : item);
     }
-    if (path === "/api/inventory/automatic-target") {
+    if (path === "/api/pool-monitor") {
       if (holdAuto) await new Promise(resolve => { releaseAuto = resolve; });
-      return autoError ? json({},503) : json({target:"sub2api",revision:2});
+      return autoError ? json({},503) : json(monitor.read());
     }
     if (path === "/api/inventory/targets/sub2api") {
       reads++;
@@ -104,7 +107,10 @@ window.fetch = async (url, options = {}) => {
     }
     writes.push({path,method,body:JSON.parse(options.body)});
     if (method === "POST" && path === "/api/inventory/targets/sub2api/delete-account") {
-      return json({...writes.at(-1).body,action:"delete-account",target:"sub2api",at:stamp,finishedAt:stamp,code:"delete_confirmed",cleaned:1});
+      const {body}=writes.at(-1);
+      return json({...body,action:"delete-account",target:"sub2api",at:stamp,finishedAt:stamp,code:"delete_confirmed",cleaned:1,
+        selectedAt:body.observedAt,cleanupDispatched:1,pending:0,cleanupResults:[{operationId:body.operationId,
+          remoteId:body.remoteId,observedAt:body.observedAt,code:"delete_confirmed",outcome:"deleted"}]});
     }
   }
   unexpected.push(method + " " + path);
@@ -211,11 +217,10 @@ async function rejectChangedSelection(label,change) {
 
 async function run() {
   document.documentElement.dataset.theme = new URL(location.href).searchParams.get("theme");
-  const noop = () => {};
   const render = () => {
     const root = createRoot(document.getElementById("root"));
     root.render(<ConfirmationProvider><InventoryPage token="synthetic" available target="sub2api"
-      onGuardChange={noop} onConfigure={noop} onTargetChange={noop}/></ConfirmationProvider>);
+      onConfigure={()=>{}}/></ConfirmationProvider>);
     return root;
   };
   const root = render();
@@ -413,9 +418,13 @@ async function run() {
   await until(() => picker().disabled, "repeat suspension did not invalidate selection");
   autoError = true;
   visibility(false);
-  await until(() => button("仅查看 CPA 策略") && ready(), "unavailable automatic target blocked manual management");
-  button("仅查看 CPA 策略").click();
-  await until(() => byLabel("管理目标")?.value === "cpa" && button("执行补充") && !button("执行补充").disabled, "explicit CPA management blocked");
+  await until(() => document.body.textContent.includes("监控配置读取失败") && button("执行补充").disabled && picker().disabled,
+    "failed monitor refresh retained write authority");
+  autoError = false;
+  button("读取状态").click();
+  await until(ready,"fresh policy did not restore manual controls");
+  targetChoice("CPA");
+  await until(() => targetSelect()?.value === "cpa" && button("执行补充") && !button("执行补充").disabled, "explicit CPA management blocked");
   check(!picker() && writes.length === 1 && !unexpected.length, "unexpected operation after switching target");
   check(downloads.length===4 && saves.length===1, "a late response triggered a download after leaving the item");
 }

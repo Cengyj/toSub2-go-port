@@ -10,7 +10,7 @@ import (
 func TestAccountQualityModelsAPIRequiresOneExactReadScope(t *testing.T) {
 	s, calls := qualityAPIFixture(t, nil)
 	before, _ := s.quality.Service.Settings()
-	for _, query := range []string{"", "?id=", "?id=normal-10&id=normal-10", "?ids=normal-10", "?id=normal-10&all=true", "?id=..%2Fescape", "?id=line%0Afeed", "?id=%20normal-10", "?id=normal-10;extra"} {
+	for _, query := range []string{"", "?id=normal-10", "?id=normal-10&authorizationRevision=r1", "?id=", "?id=normal-10&id=normal-10", "?ids=normal-10", "?id=normal-10&all=true", "?id=..%2Fescape", "?id=line%0Afeed", "?id=%20normal-10", "?id=normal-10;extra"} {
 		w := accountInsightAPIRequest(s, http.MethodGet, "/api/account-quality/models"+query, "")
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("invalid catalog query accepted: %q => %d", query, w.Code)
@@ -30,7 +30,7 @@ func TestAccountQualityModelsAPIRequiresOneExactReadScope(t *testing.T) {
 
 func TestAccountQualityModelsAPIReportsMissingAccountWithoutFallback(t *testing.T) {
 	s, calls := qualityAPIFixture(t, nil)
-	w := accountInsightAPIRequest(s, http.MethodGet, "/api/account-quality/models?id=normal-10", "")
+	w := accountInsightAPIRequest(s, http.MethodGet, "/api/account-quality/models?id=normal-10&accountVersion=normal-10-row", "")
 	var failure struct {
 		Error  string `json:"error"`
 		Code   string `json:"code"`

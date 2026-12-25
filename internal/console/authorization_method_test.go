@@ -30,7 +30,7 @@ func TestAuthorizationMethodRejectsInvalidInputBeforeAnyMutation(t *testing.T) {
 				if route == "setup-2fa" || route == "setup-2fa-batch" {
 					body["reloginAfterTotp"] = true
 				}
-				response := frontendRequest(s, http.MethodPost, path, body, "test")
+				response := currentAccountRequest(s, http.MethodPost, path, body, "test")
 				after, _ := m.Get(job.ID)
 				if response.Code != http.StatusBadRequest || len(m.List()) != 1 || !reflect.DeepEqual(before, after) {
 					t.Fatalf("invalid authorization method mutated job: status=%d body=%s", response.Code, response.Body)
@@ -61,7 +61,7 @@ func TestAuthorizationMethodSupportedByEveryAuthorizationEntry(t *testing.T) {
 			if route == "setup-2fa" || route == "setup-2fa-batch" {
 				body["reloginAfterTotp"], body["resetTotp"] = true, true
 			}
-			response := frontendRequest(s, http.MethodPost, path, body, "test")
+			response := currentAccountRequest(s, http.MethodPost, path, body, "test")
 			if response.Code != http.StatusOK && response.Code != http.StatusCreated {
 				t.Fatal(response.Code, response.Body.String())
 			}

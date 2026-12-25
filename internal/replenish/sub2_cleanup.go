@@ -52,14 +52,6 @@ func (s *Service) pendingAccountDeletion(instance, id string) (string, error) {
 		if r.Pending > 0 || r.Code == "delete_unknown" {
 			return operation, nil
 		}
-		// Older manual deletions had only counters, without a row.
-		if len(r.CleanupResults) == 0 {
-			outcome := settledDeletionOutcome(r.Code, r.HTTPStatus)
-			if outcome == "" || (outcome == "deleted") != (r.Cleaned == 1) {
-				return "", ErrStorage
-			}
-			return "", nil
-		}
 	case "cleanup", "auto-cleanup":
 	case "auto-maintain":
 		// During cleanup the counters are still on the run. After that

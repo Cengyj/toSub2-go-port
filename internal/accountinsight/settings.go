@@ -18,9 +18,9 @@ func (c Settings) detached() Settings {
 	return c
 }
 
-// Older files could omit the exclusion set or encode it as null. New
-// replacements must explicitly contain every switch, even when false.
-func (s *Service) readSettings(allowLegacy bool) (Settings, error) {
+// Stored settings and new replacements must contain every switch and
+// the complete exclusion set, even when it is empty.
+func (s *Service) readSettings() (Settings, error) {
 	var raw json.RawMessage
 	if err := s.read("settings.json", &raw); err != nil {
 		return Settings{}, err
@@ -29,12 +29,7 @@ func (s *Service) readSettings(allowLegacy bool) (Settings, error) {
 	if authmaterial.DecodeMetadata(raw, &fields) != nil || fields == nil {
 		return Settings{}, ErrPersistence
 	}
-	required := []string{"schemaVersion", "revision", "enabled", "automatic", "intervalMinutes", "includeResetCredits"}
-	if allowLegacy {
-		delete(fields, "excludedAccountIds")
-	} else {
-		required = append(required, "excludedAccountIds")
-	}
+	required := []string{"schemaVersion", "revision", "enabled", "automatic", "intervalMinutes", "includeResetCredits", "excludedAccountIds"}
 	if len(fields) != len(required) {
 		return Settings{}, ErrPersistence
 	}
@@ -54,14 +49,14 @@ func (s *Service) readSettings(allowLegacy bool) (Settings, error) {
 // revision that has since become visible. A disconnected caller still needs
 // a local readback. Matching contents cannot prove a failed directory sync.
 func (s *Service) persistSettings(ctx context.Context, next Settings) (*Settings, error) {
-	if disk, err := s.readSettings(true); err == nil && disk.Revision >= next.Revision {
+	if disk, err := s.readSettings(); err == nil && disk.Revision >= next.Revision {
 		return &disk, ErrConflict
 	}
 	err := s.persist(ctx, "settings.json", next.detached())
 	if err != nil && !errors.Is(err, store.ErrDurabilityUncertain) {
 		return nil, ErrPersistence
 	}
-	disk, readErr := s.readSettings(false)
+	disk, readErr := s.readSettings()
 	if readErr != nil {
 		return nil, ErrPersistenceUncertain
 	}

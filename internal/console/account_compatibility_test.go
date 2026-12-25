@@ -31,11 +31,8 @@ func TestPublicOperationTypesMatchExistingReactLabels(t *testing.T) {
 
 func TestAccountCreationPreservesPostBodyAndExplicitCredentialClears(t *testing.T) {
 	s, m := newMonitorTestServer(t)
-	w := frontendRequest(s, "POST", "/api/mail-request-config", map[string]any{"config": map[string]any{"method": "POST", "url": "https://mail.example/api"}}, "test")
-	if w.Code != http.StatusOK {
-		t.Fatal(w.Code)
-	}
-	w = frontendRequest(s, "POST", "/api/jobs", map[string]any{
+	saveTestMailSettings(t, s, http.MethodPost, "https://mail.example/api", "{}")
+	w := frontendRequest(s, "POST", "/api/jobs", map[string]any{
 		"email": "mail@example.com", "password": "Fixture-password9!", "totpSecret": "jbsw y3dp ehpk 3pxp=", "proxyUrl": "socks5h://user:fixture@proxy.example:1080", "mailRequestBody": "{\"mailbox\":\"synthetic-token\"}",
 	}, "test")
 	if w.Code != http.StatusCreated {
@@ -102,11 +99,8 @@ func TestEmailArrayBatchPreservesCommonInputs(t *testing.T) {
 
 func TestGetMailboxRequestPreservesConfiguredHeaders(t *testing.T) {
 	s, m := newMonitorTestServer(t)
-	w := frontendRequest(s, "POST", "/api/mail-request-config", map[string]any{"config": map[string]any{"method": "GET", "headers": map[string]string{"Authorization": "Bearer fixture-mail-header"}}}, "test")
-	if w.Code != http.StatusOK {
-		t.Fatal(w.Code)
-	}
-	w = frontendRequest(s, "POST", "/api/jobs", map[string]any{"email": "get-mail@example.com", "mailApiUrl": "https://mail.example/messages"}, "test")
+	saveTestMailSettings(t, s, http.MethodGet, "", `{"Authorization":"Bearer fixture-mail-header"}`)
+	w := frontendRequest(s, "POST", "/api/jobs", map[string]any{"email": "get-mail@example.com", "mailApiUrl": "https://mail.example/messages"}, "test")
 	if w.Code != http.StatusCreated || len(m.List()) != 1 {
 		t.Fatal(w.Code)
 	}
@@ -148,8 +142,9 @@ func TestConsoleNewestUniqueEmailOrderingAndFIFOPosition(t *testing.T) {
 	if updated, created, err := m.SubmitUniqueEmail(jobs.Spec{Email: "same@example.com", Input: map[string]any{"password": "Fixture9!"}}); err != nil || created || updated.ID != "new" {
 		t.Fatal("account update selected a hidden old duplicate")
 	}
-	w = frontendRequest(s, "POST", "/api/jobs/delete-batch", map[string]any{"ids": []string{"new"}}, "test")
+	current, _ := m.Get("new")
+	w = frontendRequest(s, "POST", "/api/account-trash/move", map[string]any{"ids": []string{"new"}, "accounts": []any{trashIdentityFixture(current)}}, "test")
 	if w.Code != http.StatusOK || len(m.List()) != 1 || m.List()[0].ID != "middle" {
-		t.Fatal("email-scoped legacy deletion failed", w.Code)
+		t.Fatal("confirmed move by email failed", w.Code)
 	}
 }

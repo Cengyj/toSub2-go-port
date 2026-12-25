@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"tosub2-go-port/internal/authmaterial"
 	"tosub2-go-port/internal/mail"
 )
 
@@ -39,8 +40,14 @@ func (cfg MailRequest) Normalize() (MailRequest, error) {
 	if len(cfg.Headers) > 64 {
 		return cfg, errors.New("请求头不能超过 64 个")
 	}
+	seen := make(map[string]bool, len(cfg.Headers))
 	for key := range cfg.Headers {
-		switch strings.ToLower(strings.TrimSpace(key)) {
+		name := strings.ToLower(strings.TrimSpace(key))
+		if name == "" || seen[name] {
+			return cfg, errors.New("请求头名称不能为空或重复")
+		}
+		seen[name] = true
+		switch name {
 		case "connection", "content-length", "host", "keep-alive", "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade":
 			return cfg, errors.New("请求头包含禁止覆盖的传输字段")
 		}
@@ -53,22 +60,43 @@ func (cfg MailRequest) Normalize() (MailRequest, error) {
 
 func ParseMailRequest(raw json.RawMessage) (MailRequest, error) {
 	var stored struct {
-		MailRequest
+		Method      string `json:"method"`
+		URL         string `json:"url"`
+		Body        string `json:"body"`
 		HeadersText string `json:"headersText"`
 	}
-	if err := json.Unmarshal(raw, &stored); err != nil {
+	var fields map[string]json.RawMessage
+	if authmaterial.DecodeMetadata(raw, &stored) != nil || json.Unmarshal(raw, &fields) != nil || fields == nil {
 		return MailRequest{}, errors.New("邮件请求配置格式无效")
 	}
+	for key, value := range fields {
+		if string(value) == "null" {
+			return MailRequest{}, errors.New("邮件请求配置字段不能为空值")
+		}
+		switch key {
+		case "method", "url", "body", "headersText":
+		default:
+			return MailRequest{}, errors.New("邮件请求配置字段无效，请使用当前控制台重新保存")
+		}
+	}
+	cfg := MailRequest{Method: stored.Method, URL: stored.URL, Body: stored.Body}
 	if headers := strings.TrimSpace(stored.HeadersText); headers != "" {
-		stored.Headers = nil // The editable JSON replaces any legacy header map.
-		if json.Unmarshal([]byte(headers), &stored.Headers) != nil || stored.Headers == nil {
+		var entries map[string]*string
+		if authmaterial.ValidateUnambiguousJSON([]byte(headers)) != nil || json.Unmarshal([]byte(headers), &entries) != nil || entries == nil {
 			return MailRequest{}, errors.New("请求头必须是由字符串组成的 JSON 对象")
+		}
+		cfg.Headers = make(map[string]string, len(entries))
+		for key, value := range entries {
+			if value == nil {
+				return MailRequest{}, errors.New("请求头必须是由字符串组成的 JSON 对象")
+			}
+			cfg.Headers[key] = *value
 		}
 	}
 	if strings.EqualFold(strings.TrimSpace(stored.Method), http.MethodGet) || strings.TrimSpace(stored.Method) == "" {
 		// GET obtains the URL from each account. An inactive POST URL can
 		// remain in a saved editor draft after switching request methods.
-		stored.URL = ""
+		cfg.URL = ""
 	}
-	return stored.MailRequest.Normalize()
+	return cfg.Normalize()
 }

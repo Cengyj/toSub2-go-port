@@ -7,9 +7,8 @@ import (
 	"time"
 )
 
-// SubmitUniqueEmail performs the legacy console's find-or-update operation in
-// the same critical section as creation. Concurrent batch and single requests
-// therefore produce one record for each normalized email address.
+// SubmitUniqueEmail selects the current record or creates one under a
+// single lock shared by batch and individual requests.
 func (m *Manager) SubmitUniqueEmail(spec Spec) (job *Job, created bool, err error) {
 	// Validate the supplied identity before email deduplication. A reference
 	// from another resource namespace must never select or modify an account

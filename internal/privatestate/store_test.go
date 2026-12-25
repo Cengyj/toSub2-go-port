@@ -117,7 +117,7 @@ func TestStateRejectsTamperingWrongPurposeAndPathSwap(t *testing.T) {
 	}
 }
 
-func TestRequiredProtectionAndLegacyMigration(t *testing.T) {
+func TestRequiredStorageRejectsUnboundStateWithoutMigration(t *testing.T) {
 	r, root := NewRegistry(), t.TempDir()
 	ctx, path := context.Background(), filepath.Join(root, "state.json")
 	legacy := map[string]string{"cookie": "legacy-canary"}
@@ -130,10 +130,17 @@ func TestRequiredProtectionAndLegacyMigration(t *testing.T) {
 	if err := r.WriteJSON(ctx, path, "purpose", "fixture", "op", legacy); !errors.Is(err, ErrProtectionRequired) {
 		t.Fatalf("required root wrote plaintext: %v", err)
 	}
-	plain, binding, err := r.ReadJSONWithBinding(ctx, path, "purpose", 4096)
-	if err != nil || binding.Schema != 0 || !bytes.Contains(plain, []byte("legacy-canary")) {
-		t.Fatalf("legacy state no longer readable: %v", err)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
 	}
+	check := func() {
+		t.Helper()
+		if _, _, err := r.ReadJSONWithBinding(ctx, path, "purpose", 4096); !errors.Is(err, ErrInvalidState) {
+			t.Fatalf("accepted state without identity or operation: %v", err)
+		}
+	}
+	check()
 	p, err := credentials.NewMemoryStateProtector()
 	if err != nil {
 		t.Fatal(err)
@@ -141,12 +148,16 @@ func TestRequiredProtectionAndLegacyMigration(t *testing.T) {
 	if err := r.Register(root, p); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.WriteJSON(ctx, path, "purpose", "fixture", "op", legacy); err != nil {
-		t.Fatal(err)
+	check()
+	if err := r.WriteJSON(ctx, path, "purpose", "fixture", "op", legacy); !errors.Is(err, ErrInvalidState) {
+		t.Fatal("unbound state was replaced", err)
 	}
-	disk, _ := os.ReadFile(path)
-	if bytes.Contains(disk, []byte("legacy-canary")) {
-		t.Fatal("normal write did not migrate legacy JSON to sealed state")
+	if disk, err := os.ReadFile(path); err != nil || !bytes.Equal(before, disk) {
+		t.Fatal("rejected record changed")
+	}
+	path = filepath.Join(root, "current.json")
+	if err := r.WriteJSON(ctx, path, "purpose", "fixture", "op", map[string]string{"status": "current"}); err != nil {
+		t.Fatal(err)
 	}
 	unregistered := NewRegistry()
 	if _, err := unregistered.ReadJSON(ctx, path, "purpose", 4096); !errors.Is(err, ErrProtectionRequired) {

@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ManualUploadDialog } from "../src/components/inventory/manualUpload.jsx";
 
-const item = {id:"a".repeat(64), label:"progress@example.test", compatible:["cpa"], state:"available", revision:1};
+const item = {id:"a".repeat(64), label:"progress@example.test", compatible:["cpa"], state:"available", revision:1, generation:1, scoped:false};
 const select = [item];
 const nativeFetch = window.fetch.bind(window);
 const lost = innerWidth < 600;
@@ -28,11 +28,11 @@ async function until(get, message) {
 function runAt(state, code, outcome, finished = false) {
   const saved = outcome === "saved" ? 1 : 0;
   return {operationId:operation, action:"manual-upload", target:"cpa", configRevision:"connection-a",
-    policyRevision:5, planned:1, accepted:saved, dispatched:saved, code:finished ? "manual_upload_complete" : "started",
+    policyRevision:5, planned:1, accepted:saved, dispatched:saved, pending:saved, remaining:1-saved, code:finished ? "manual_upload_complete" : "started",
     ...(finished ? {finishedAt:"2026-12-07T00:00:00Z"} : {}),
     selections:[{id:item.id, revision:item.revision, useTargetSettings:false, expectedState:item.state}],
     claims:[{id:item.id,operationId:"manual-child",generation:1}],
-    results:[{id:item.id, operationId:"manual-child", state, code, outcome}]};
+    results:[{id:item.id, operationId:"manual-child", state, code, outcome, ...(saved ? {remoteId:"saved.json"} : {})}]};
 }
 
 window.fetch = async (url, options) => {
@@ -58,7 +58,7 @@ window.fetch = async (url, options) => {
   const final = runAt("accepted", "remote_accepted", "saved", true);
   let row;
   if (lost) {
-    if (readCase === "missing") return json({items:[]});
+    if (readCase === "missing") return json({items:[],total:0});
     if (readCase === "failed") return json({error:hiddenDiagnostic}, 503);
     if (readCase === "incomplete") {
       row = reads === 4 ? {...final, results:[]} : reads === 5 ? {...final, accepted:0} :
@@ -78,7 +78,7 @@ window.fetch = async (url, options) => {
     ];
     row = stages[reads - 1];
   }
-  return json({items:row ? [row] : []});
+  return json({items:row ? [row] : [],total:row ? 1 : 0});
 };
 
 function Fixture() {
@@ -96,7 +96,7 @@ function Fixture() {
 // still adding that claim. Both local reads show the same progress.
 async function verifyLateClaim(root, stop) {
   operation = "later-claim";
-  const items = [{id:item.id}];
+  const items = [item];
   const record = {id:operation,target:"cpa",action:"manual-upload",configRevision:"connection-a",items};
   const pending = runAt("claimed", "CLAIMED", "not_sent");
   const saved = runAt("accepted", "remote_accepted", "saved", true);
@@ -111,7 +111,7 @@ async function verifyLateClaim(root, stop) {
       options.headers["X-Console-Token"] === "fixture" && options.cache === "no-store", "late claim left local readback");
     // The first read already paints “claimed”. A second fetch starting
     // does not imply its body was decoded before the user stopped waiting.
-    const response = json({items:[snapshots[reads++]]});
+    const response = json({items:[snapshots[reads++]],total:1});
     const decode = response.json.bind(response);
     response.json = async () => {
       const data = await decode();
@@ -136,14 +136,16 @@ async function verifyLateClaim(root, stop) {
 }
 
 async function verifyInterrupted(root) {
-  // A restored tab knows only ordered IDs. Its first GET establishes the
-  // operation IDs and one confirmed save without a preceding progress poll.
-  const items = [{id:item.id}, {id:"b".repeat(64)}];
+  // The first GET after a reload adds the child operation IDs and one
+  // confirmed save without a preceding progress poll.
+  const items = [item, {...item,id:"b".repeat(64)}];
   const record = {id:"interrupted",target:"cpa",action:"manual-upload",configRevision:"connection-b",items};
-  const first = {id:items[0].id,operationId:"first",state:"accepted",code:"remote_accepted",outcome:"saved",remoteId:"first.json"};
-  const second = {...first,id:items[1].id,operationId:"second",remoteId:"second.json"};
-  const unknown = {id:items[1].id,operationId:"second",state:"upload_unknown",code:"upload_result_unknown",outcome:"unknown"};
+  const first = {id:items[0].id,operationId:"first-child",state:"accepted",code:"remote_accepted",outcome:"saved",remoteId:"first.json"};
+  const second = {...first,id:items[1].id,operationId:"second-child",remoteId:"second.json"};
+  const unknown = {id:items[1].id,operationId:"second-child",state:"upload_unknown",code:"upload_result_unknown",outcome:"unknown"};
   const run = {operationId:record.id,target:record.target,action:record.action,configRevision:record.configRevision,
+    selections:items.map(({id,revision,state})=>({id,revision,expectedState:state,useTargetSettings:false})),
+    claims:[first,second].map(({id,operationId})=>({id,operationId,generation:1})),
     code:"interrupted_check_receipts",planned:2,dispatched:2,accepted:2,pending:2,remaining:0,results:[first,second]};
   const snapshots = [
     {...run,accepted:1,results:[first,unknown]},
@@ -159,7 +161,7 @@ async function verifyInterrupted(root) {
     check(options.method === "GET" && url.origin === location.origin && url.pathname === "/api/inventory/runs" && url.searchParams.get("target") === record.target &&
       url.searchParams.get("operationId") === record.id && options.headers["X-Console-Token"] === "fixture" && options.cache === "no-store",
       "interrupted recovery left its authenticated local read");
-    return json({items:[snapshots[requests++]]});
+    return json({items:[snapshots[requests++]],total:1});
   };
   root.render(<ManualUploadDialog token="fixture" initialRecord={record} selection={items} pendingUploads={{[record.id]:record}}
     onPending={(_, value) => { cleared = !value; }} onReceipt={value => { resolved = value; }} onClose={() => {}}/>);
@@ -171,7 +173,7 @@ async function verifyInterrupted(root) {
   check(requests === 4 && statuses()==="上传成功,上传结果待核实","conflicting read discarded prior delivery evidence");
   retry().click();
   await until(() => cleared && resolved && statuses()==="上传成功,上传成功","consistent original receipt did not settle");
-  check(requests === 5 && resolved.results[1].operationId==="second" && writes===0,"interrupted verification repeated a write or changed the child");
+  check(requests === 5 && resolved.results[1].operationId==="second-child" && writes===0,"interrupted verification repeated a write or changed the child");
 }
 
 async function verify() {

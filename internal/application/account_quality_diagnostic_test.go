@@ -43,7 +43,7 @@ func TestManualFailureRecordRetainsLocalizedSafeHTTPDiagnostic(t *testing.T) {
 				t.Fatal(err)
 			}
 			record := waitManual(t, c, f.job.ID)
-			if record.State != "failed" || record.ErrorCode != tc.code || record.HTTPStatus != tc.status || record.Message == "" || record.SVG != "" {
+			if record.State != "failed" || record.ErrorCode != tc.code || record.HTTPStatus != tc.status || record.Message == "" || record.HTML != "" {
 				t.Fatalf("manual diagnostic lost: %+v", record)
 			}
 			encoded, _ := json.Marshal(record)

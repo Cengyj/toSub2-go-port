@@ -13,7 +13,7 @@ import (
 	"tosub2-go-port/internal/jobs"
 )
 
-func TestAccountInputBindsTheWaitingRecordOnBothRoutes(t *testing.T) {
+func TestAccountInputRequiresBoundActionAndWaitingRecord(t *testing.T) {
 	for _, route := range []string{"action", "fields"} {
 		t.Run(route, func(t *testing.T) {
 			s, m := newMonitorTestServer(t)
@@ -53,15 +53,17 @@ func TestAccountInputBindsTheWaitingRecordOnBothRoutes(t *testing.T) {
 				return res
 			}
 			version := j.AccountRecordVersion()
-			current := http.Header{record: {version}, operation: {at}}
+			current := promptHeaders(j)
 			for _, tc := range []struct {
 				name        string
 				headers     http.Header
 				expectation bool
 				status      int
 			}{
-				{"same-clock-replacement", http.Header{record: {other.AccountRecordVersion()}, operation: {at}}, true, 409},
+				{"same-clock-replacement", http.Header{record: {other.AccountRecordVersion()}, operation: {at}, "X-Account-Prompt-Version": {j.PromptVersion()}}, true, 409},
+				{"missing-prompt", http.Header{record: {version}, operation: {at}}, true, 400},
 				{"missing-expectation", current, false, 400},
+				{"missing-headers", http.Header{}, true, 400},
 				{"conflicting-clocks", http.Header{record: {version}, operation: {j.LastOperationAt.Add(time.Nanosecond).Format(time.RFC3339Nano)}}, true, 400},
 				{"missing-time", http.Header{record: {version}}, true, 400},
 				{"missing-record", http.Header{operation: {at}}, true, 400},
@@ -70,6 +72,9 @@ func TestAccountInputBindsTheWaitingRecordOnBothRoutes(t *testing.T) {
 				{"wrong-scope", http.Header{"X-Account-Version": {j.AccountVersion()}}, true, 400},
 				{"mixed-scopes", http.Header{record: {version}, operation: {at}, "X-Account-Version": {j.AccountVersion()}}, true, 400},
 			} {
+				if route == "fields" {
+					tc.status = http.StatusBadRequest
+				}
 				w := post(tc.headers, tc.expectation)
 				after, _ := m.InputCopy(id)
 				now, _ := m.Get(id)
@@ -78,6 +83,12 @@ func TestAccountInputBindsTheWaitingRecordOnBothRoutes(t *testing.T) {
 				}
 			}
 			w := post(current, true)
+			if route == "fields" {
+				if w.Code != http.StatusBadRequest {
+					t.Fatal("untyped input was accepted")
+				}
+				return
+			}
 			var receipt struct {
 				OK  bool `json:"ok"`
 				Job struct {

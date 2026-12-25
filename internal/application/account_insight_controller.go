@@ -38,13 +38,10 @@ func (c *AccountInsightController) SetReadOnlyTransportFactory(factory ReadOnlyT
 }
 
 func (c *AccountInsightController) Provider(timezone func() string) accountinsight.Provider {
-	return accountinsight.Provider{Accounts: c.accounts, ListAccounts: c.listAccounts, LookupAccount: c.lookupAccount,
-		RetainedIDs: c.manager.RetainedAccountIDs, ListRetainedIDs: c.subjects.RetainedIDs, Acquire: c.acquire, Timezone: timezone}
-}
-
-func (c *AccountInsightController) accounts() []accountinsight.Account {
-	list, _ := c.listAccounts()
-	return list
+	return accountinsight.Provider{
+		ListAccounts: c.listAccounts, LookupAccount: c.lookupAccount,
+		ListRetainedIDs: c.subjects.RetainedIDs, Acquire: c.acquire, Timezone: timezone,
+	}
 }
 
 func insightSubject(subject ObservationSubject) accountinsight.Account {

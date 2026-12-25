@@ -44,11 +44,7 @@ func checkCLIAccount(ctx context.Context, root, key string) error {
 		}
 		return ErrAdmissionPersistence
 	}
-	version, err := recoveryVersion(doc)
-	if err != nil || version == 2 && doc["jobs"][0] != '[' {
-		return ErrAdmissionPersistence
-	}
-	_, _, trashed, err := decodeTrash(doc["trash"], version == 2)
+	_, _, trashed, err := decodeTrash(doc["trash"])
 	if err != nil {
 		return ErrAdmissionPersistence
 	}

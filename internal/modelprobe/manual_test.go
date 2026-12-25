@@ -60,37 +60,31 @@ func TestPelicanAnimationQuestionUsesStandaloneHTML(t *testing.T) {
 		return successfulResponse(animatedDocument), nil
 	})}
 	result, err := client.Pelican(t.Context(), creds, Options{Model: "synthetic-model"})
-	if err != nil || result.HTML != animatedDocument || result.SVG != "" || calls != 1 {
+	if err != nil || result.HTML != animatedDocument || calls != 1 {
 		t.Fatal("complete HTML animation was lost or labelled as an inert image", err)
 	}
 }
 
-func TestPelicanSVGAllowsInertDrawingAndRejectsActiveOrExternalContent(t *testing.T) {
-	for _, text := range []string{safeDrawing, "```svg\n" + safeDrawing + "\n```"} {
-		if _, err := SafePelicanSVG(text); err != nil {
-			t.Fatal("inert drawing rejected", err)
+func TestPelicanStandaloneSVGUsesOnlyHTMLField(t *testing.T) {
+	for _, document := range []string{safeDrawing, `<svg xmlns="http://www.w3.org/2000/svg"><circle><animate attributeName="cx" values="1;2;1" dur="1s"/></circle></svg>`} {
+		client := Client{Transport: fixtureDoer(func(context.Context, transport.Request) (*transport.Response, error) {
+			return successfulResponse(document), nil
+		})}
+		result, err := client.Pelican(t.Context(), testCredentials(), Options{Model: "synthetic-model"})
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	for _, text := range []string{
-		`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`,
-		`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>`,
-		`<svg xmlns="http://www.w3.org/2000/svg"><foreignObject><p>html</p></foreignObject></svg>`,
-		`<svg xmlns="http://www.w3.org/2000/svg"><image href="https://example.test/a"/></svg>`,
-		`<svg xmlns="http://www.w3.org/2000/svg"><use href="https://example.test/a#x"/></svg>`,
-		`<svg xmlns="http://www.w3.org/2000/svg"><use href="&#106;avascript:alert(1)"/></svg>`,
-		`<svg xmlns="http://www.w3.org/2000/svg"><path fill="url(https://example.test/a)"/></svg>`,
-		`<svg xmlns="http://www.w3.org/2000/svg"><path style="fill: u\72l(https://example.test/a)"/></svg>`,
-		`<!DOCTYPE svg [<!ENTITY x "value">]><svg xmlns="http://www.w3.org/2000/svg"><text>&x;</text></svg>`,
-		`<svg xmlns="http://www.w3.org/2000/svg"/><svg xmlns="http://www.w3.org/2000/svg"/>`,
-		`<svg xmlns="http://www.w3.org/2000/svg"><animate attributeName="href" values="https://example.test"/></svg>`,
-		`<svg xmlns="http://www.w3.org/2000/svg"><g xmlns="http://www.w3.org/1999/xhtml"/></svg>`,
-		`<svg xmlns="http://www.w3.org/2000/svg"><text>` + strings.Repeat("x", 256<<10) + `</text></svg>`,
-	} {
-		if svg, err := SafePelicanSVG(text); err == nil || svg != "" {
-			t.Fatal("unsafe drawing accepted")
+		data, err := json.Marshal(result)
+		var fields map[string]any
+		if err != nil || json.Unmarshal(data, &fields) != nil || fields["html"] != document {
+			t.Fatal("standalone SVG was not preserved in the document field")
+		}
+		if _, present := fields["svg"]; present {
+			t.Fatal("manual result exposed a second document field")
 		}
 	}
 }
+
 func TestPelicanUsesSingleInferenceWithoutAutomaticScoring(t *testing.T) {
 	calls := 0
 	client := Client{Transport: fixtureDoer(func(_ context.Context, r transport.Request) (*transport.Response, error) {
@@ -108,7 +102,7 @@ func TestPelicanUsesSingleInferenceWithoutAutomaticScoring(t *testing.T) {
 		return successfulResponse(safeDrawing), nil
 	})}
 	result, err := client.Pelican(t.Context(), testCredentials(), Options{Model: "synthetic-model"})
-	if err != nil || result.SVG != safeDrawing || calls != 1 || result.CheckedAt.IsZero() {
+	if err != nil || result.HTML != safeDrawing || calls != 1 || result.CheckedAt.IsZero() {
 		t.Fatal("manual drawing failed", err)
 	}
 	data, _ := json.Marshal(result)
@@ -128,7 +122,7 @@ func TestPelicanUsesIndependentDrawingTimeout(t *testing.T) {
 				}
 				return successfulResponse(safeDrawing), nil
 			})}
-			if result, err := client.Pelican(t.Context(), testCredentials(), Options{Model: "synthetic-model", TimeoutSeconds: configured}); err != nil || result.SVG != safeDrawing {
+			if result, err := client.Pelican(t.Context(), testCredentials(), Options{Model: "synthetic-model", TimeoutSeconds: configured}); err != nil || result.HTML != safeDrawing {
 				t.Fatal("drawing failed", err)
 			}
 		})

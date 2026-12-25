@@ -306,30 +306,31 @@ func readInsightGrant(ctx context.Context, root, id string) ([]byte, error) {
 // grant. A token rotation journal means the main export is not authoritative
 // yet; neither path may follow replaced directories or relax file privacy.
 func ReadCommittedAuthorization(ctx context.Context, root, id string, maxBytes int64) ([]byte, error) {
-	return ReadCommittedAuthorizationExport(ctx, root, id, "sub2api-import-oauth.json", maxBytes)
-}
-
-// ReadCommittedAuthorizationExport gives legacy console exports the same
-// private-file and rotation fences as current grants. Callers must select one
-// of the two fixed export names and must never fall back after a read failure.
-func ReadCommittedAuthorizationExport(ctx context.Context, root, id, name string, maxBytes int64) ([]byte, error) {
-	return readAuthorizationExport(ctx, root, id, name, maxBytes, true)
+	return readAuthorizationExport(ctx, root, id, maxBytes, true)
 }
 
 // ReadSavedAuthorizationExport exposes an explicitly requested historical
 // export for download. A pending rotation does not erase that history, but
 // these bytes must never authorize a query or upload until locally committed.
 // It shares the same path, privacy, size and JSON checks as active grants.
-func ReadSavedAuthorizationExport(ctx context.Context, root, id, name string, maxBytes int64) ([]byte, error) {
-	return readAuthorizationExport(ctx, root, id, name, maxBytes, false)
+func ReadSavedAuthorizationExport(ctx context.Context, root, id string, maxBytes int64) ([]byte, error) {
+	return readAuthorizationExport(ctx, root, id, maxBytes, false)
 }
 
-func readAuthorizationExport(ctx context.Context, root, id, name string, maxBytes int64, committed bool) ([]byte, error) {
+// Either pending marker can represent an unfinished rotation. The retired
+// export is never opened, even when it is the only file in the directory.
+func authorizationRecoveryPending(directory string) bool {
+	for _, name := range []string{".sub2api-import-oauth.json.refresh-grant-recovery.json", ".sub2api-data.json.refresh-grant-recovery.json"} {
+		if _, err := os.Lstat(filepath.Join(directory, name)); !errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+	}
+	return false
+}
+
+func readAuthorizationExport(ctx context.Context, root, id string, maxBytes int64, committed bool) ([]byte, error) {
 	if ctx == nil {
 		ctx = context.Background()
-	}
-	if name != "sub2api-import-oauth.json" && name != "sub2api-data.json" {
-		return nil, ErrInsightGrantUnavailable
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -346,14 +347,10 @@ func readAuthorizationExport(ctx context.Context, root, id, name string, maxByte
 	if err != nil || !dirInfo.IsDir() {
 		return nil, ErrInsightGrantUnavailable
 	}
-	if committed {
-		for _, journal := range []string{".sub2api-import-oauth.json.refresh-grant-recovery.json", ".sub2api-data.json.refresh-grant-recovery.json"} {
-			if _, err := os.Lstat(filepath.Join(directory, journal)); !errors.Is(err, os.ErrNotExist) {
-				return nil, ErrInsightRecoveryPending
-			}
-		}
+	if committed && authorizationRecoveryPending(directory) {
+		return nil, ErrInsightRecoveryPending
 	}
-	path := filepath.Join(directory, name)
+	path := filepath.Join(directory, "sub2api-import-oauth.json")
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Size() > maxBytes {
 		return nil, ErrInsightGrantUnavailable

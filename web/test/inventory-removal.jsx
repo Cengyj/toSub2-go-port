@@ -122,7 +122,7 @@ window.fetch = async (raw, options = {}) => {
     const item=items.find(item=>item.id===path.split("/")[1]);
     itemReads.push(item.id);
     if (item.id === unreadableItem) return new Response(JSON.stringify({code:"inventory_unavailable"}), {status:503});
-    const response=json({...item,history:[{state:item.state,at:fixedTime,code:item.removedAt ? "LOCAL_REMOVED" : "SAVED_PENDING_ACTIVATION"}]});
+    const response=json({...item,history:[{state:item.state,at:fixedTime,code:item.removedAt ? "LOCAL_REMOVED" : "LOCAL_GRANT_REPLACED"}]});
     // Let an old, pre-commit snapshot arrive even after the GET was aborted.
     if (item.id===heldReadId) await new Promise(release=>heldReads.push({release,signal:options.signal}));
     return response;
@@ -173,7 +173,7 @@ async function run() {
   await until(()=>row(items[0]) && stock().getAttribute("aria-busy") === "false","credential directory did not load");
   await assertDirectoryType("all");
   check(location.hash === "#accounts" &&
-    document.querySelectorAll(".accounts-table").length === 1 && !one(".stock-table"),"legacy inventory route did not use one typed table");
+    document.querySelectorAll(".accounts-table").length === 1 && !one(".stock-table"),"account directory did not use one typed table");
   const frame=stock().querySelector(".accounts-table-frame");
   frame.scrollLeft=frame.scrollWidth;
   const groups = [...row(items[0]).querySelectorAll(".row-primary-actions, .row-utility-actions")];

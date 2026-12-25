@@ -43,7 +43,7 @@ func TestInventoryExpirationAPIUsesExplicitRevisionGenerationAndTimezone(t *test
 }
 
 func TestInventoryExpirationAPIRejectsInvalidInputsWithoutChangingMetadata(t *testing.T) {
-	for _, scenario := range []string{"missing-revision", "missing-generation", "missing-expiry", "null-expiry", "zero-revision", "zero-generation", "stale-revision", "wrong-generation", "invalid-date", "invalid-zone", "dst-gap", "dst-repeated", "wrong-token"} {
+	for _, scenario := range []string{"missing-revision", "missing-generation", "missing-expiry", "null-expiry", "zero-revision", "zero-generation", "stale-revision", "wrong-generation", "invalid-date", "missing-zone", "invalid-zone", "dst-gap", "dst-repeated", "wrong-token"} {
 		t.Run(scenario, func(t *testing.T) {
 			s := newManualInventoryTestServer(t)
 			item := importManualSub2Credential(t, s, "invalid-expiration")
@@ -69,6 +69,9 @@ func TestInventoryExpirationAPIRejectsInvalidInputsWithoutChangingMetadata(t *te
 				body["generation"], want = item.Generation+1, http.StatusConflict
 			case "invalid-date":
 				body["expiresAt"] = "synthetic-secret-not-a-date"
+			case "missing-zone":
+				body["expiresAt"] = "2032-02-03 04:05"
+				delete(body, "timeZone")
 			case "invalid-zone":
 				body["timeZone"] = "../../synthetic-secret-zone"
 			case "dst-gap":

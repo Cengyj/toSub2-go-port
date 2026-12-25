@@ -43,21 +43,25 @@ func newAccountInsightAPIFixture(t *testing.T, query func(context.Context) proto
 	}
 	f := &accountInsightAPIFixture{server: srv}
 	f.provider = accountinsight.Provider{
-		Accounts: func() []accountinsight.Account {
+		ListRetainedIDs: func() ([]string, error) { return nil, nil },
+		ListAccounts: func() ([]accountinsight.Account, error) {
 			return []accountinsight.Account{
-				{ID: "synthetic-first", AuthorizationMethod: "chatgpt", Revision: "synthetic-first-v1", CanQuery: true},
-				{ID: "synthetic-second", AuthorizationMethod: "chatgpt", Revision: "synthetic-second-v1", CanQuery: true},
-				{ID: "synthetic-busy", AuthorizationMethod: "chatgpt", Revision: "synthetic-busy-v1", Reason: "账号操作进行中，查询暂缓"},
-			}
+				{ID: "synthetic-first", AccountVersion: "synthetic-first-row", AuthorizationMethod: "chatgpt", Revision: "synthetic-first-v1", CanQuery: true},
+				{ID: "synthetic-second", AccountVersion: "synthetic-second-row", AuthorizationMethod: "chatgpt", Revision: "synthetic-second-v1", CanQuery: true},
+				{ID: "synthetic-busy", AccountVersion: "synthetic-busy-row", AuthorizationMethod: "chatgpt", Revision: "synthetic-busy-v1", Reason: "账号操作进行中，查询暂缓"},
+			}, nil
 		},
 		Acquire: func(ctx context.Context, id string) (*accountinsight.Lease, error) {
 			f.calls.Add(1)
-			return &accountinsight.Lease{Context: ctx, Identity: "synthetic-" + id, Validate: ctx.Err, Release: func() {}, Query: func(ctx context.Context, _ protocol.InsightsOptions) protocol.InsightResult {
-				if query != nil {
-					return query(ctx)
-				}
-				return protocol.InsightResult{Usage: &protocol.InsightUsage{Source: "synthetic", ObservedAt: time.Now().UTC()}, Errors: []protocol.InsightError{}}
-			}}, nil
+			return &accountinsight.Lease{
+				Context: ctx, Identity: "synthetic-" + id, Validate: ctx.Err, Release: func() {},
+				AccountVersion: id + "-row", AuthorizationRevision: id + "-v1",
+				Query: func(ctx context.Context, _ protocol.InsightsOptions) protocol.InsightResult {
+					if query != nil {
+						return query(ctx)
+					}
+					return protocol.InsightResult{Usage: &protocol.InsightUsage{Source: "synthetic", ObservedAt: time.Now().UTC()}, Errors: []protocol.InsightError{}}
+				}}, nil
 		},
 	}
 	service, err := accountinsight.New(srv.cfg.OutputRoot, f.provider)
@@ -67,6 +71,19 @@ func newAccountInsightAPIFixture(t *testing.T, query func(context.Context) proto
 	srv.insights = service
 	srv.StartAccountInsights(t.Context())
 	return f
+}
+
+// The synthetic providers above and in qualityAPIFixture publish these
+// account rows and grant revisions independently of the production directory.
+func selectedObservationRequest(ids ...string) map[string]any {
+	versions, revisions := map[string]string{}, map[string]string{}
+	for _, id := range ids {
+		versions[id], revisions[id] = id+"-row", "r1"
+		if strings.HasPrefix(id, "synthetic-") {
+			revisions[id] = id + "-v1"
+		}
+	}
+	return map[string]any{"ids": ids, "accountVersions": versions, "authorizationRevisions": revisions}
 }
 
 func accountInsightJSON(t *testing.T, value any) string {
@@ -202,7 +219,11 @@ func TestAccountInsightsAPIReceiptIsAdmissionAndCancellationStopsQuery(t *testin
 		return protocol.InsightResult{}
 	})
 	accountInsightAPISettings(t, f.server, true)
-	w := accountInsightAPIRequest(f.server, http.MethodPost, "/api/account-insights/refresh", `{"ids":["synthetic-first","synthetic-first","synthetic-busy","missing"]}`)
+	w := accountInsightAPIRequest(f.server, http.MethodPost, "/api/account-insights/refresh", accountInsightJSON(t, selectedObservationRequest("synthetic-first", "missing")))
+	if w.Code != http.StatusConflict || f.calls.Load() != 0 {
+		t.Fatal("a missing selection did not stop the complete batch", w.Code)
+	}
+	w = accountInsightAPIRequest(f.server, http.MethodPost, "/api/account-insights/refresh", accountInsightJSON(t, selectedObservationRequest("synthetic-first", "synthetic-first", "synthetic-busy")))
 	if w.Code != http.StatusAccepted {
 		t.Fatal(w.Code, w.Body.String())
 	}
@@ -210,7 +231,7 @@ func TestAccountInsightsAPIReceiptIsAdmissionAndCancellationStopsQuery(t *testin
 	if err := json.Unmarshal(w.Body.Bytes(), &receipt); err != nil {
 		t.Fatal(err)
 	}
-	if receipt.QueryID == "" || !reflect.DeepEqual(receipt.Accepted, []string{"synthetic-first"}) || len(receipt.Skipped) != 2 || len(receipt.Merged) != 0 {
+	if receipt.QueryID == "" || !reflect.DeepEqual(receipt.Accepted, []string{"synthetic-first"}) || len(receipt.Skipped) != 1 || receipt.Skipped[0].ID != "synthetic-busy" || len(receipt.Merged) != 0 {
 		t.Fatal("batch receipt lost admission categories")
 	}
 	select {
@@ -226,7 +247,7 @@ func TestAccountInsightsAPIReceiptIsAdmissionAndCancellationStopsQuery(t *testin
 	if snapshot.LastAttempt.QueryID != receipt.QueryID || snapshot.LastAttempt.Status != "running" || snapshot.LastSuccessAt != nil || snapshot.Usage != nil || snapshot.Persisted {
 		t.Fatal("queued request was shown as a completed observation")
 	}
-	w = accountInsightAPIRequest(f.server, http.MethodPost, "/api/account-insights/refresh", `{"ids":["synthetic-first"]}`)
+	w = accountInsightAPIRequest(f.server, http.MethodPost, "/api/account-insights/refresh", accountInsightJSON(t, selectedObservationRequest("synthetic-first")))
 	if w.Code != http.StatusAccepted {
 		t.Fatal(w.Code)
 	}
@@ -236,7 +257,7 @@ func TestAccountInsightsAPIReceiptIsAdmissionAndCancellationStopsQuery(t *testin
 	if len(receipt.Accepted) != 0 || !reflect.DeepEqual(receipt.Merged, []string{"synthetic-first"}) || f.calls.Load() != 1 {
 		t.Fatal("duplicate request was not merged")
 	}
-	w = accountInsightAPIRequest(f.server, http.MethodPost, "/api/account-insights/queries/synthetic-first/cancel", `{}`)
+	w = accountInsightAPIRequest(f.server, http.MethodPost, "/api/account-insights/queries/synthetic-first/cancel", accountInsightJSON(t, map[string]string{"queryId": snapshot.LastAttempt.QueryID, "authorizationRevision": snapshot.FlightAuthorizationRevision}))
 	var cancelled map[string]bool
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &cancelled) != nil || !cancelled["cancelled"] {
 		t.Fatal("cancel did not acknowledge active query", w.Code)
@@ -249,7 +270,7 @@ func TestAccountInsightsAPIReceiptIsAdmissionAndCancellationStopsQuery(t *testin
 	if snapshot.LastSuccessAt != nil || snapshot.Usage != nil || f.calls.Load() != 1 {
 		t.Fatal("cancelled query published an observation or restarted")
 	}
-	w = accountInsightAPIRequest(f.server, http.MethodPost, "/api/account-insights/queries/missing/cancel", `{}`)
+	w = accountInsightAPIRequest(f.server, http.MethodPost, "/api/account-insights/queries/missing/cancel", `{"queryId":"observed"}`)
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &cancelled) != nil || cancelled["cancelled"] {
 		t.Fatal("missing query cancellation was reported successful")
 	}
@@ -268,7 +289,7 @@ func TestAccountInsightsAPIBatchLimitsAndMissingRoutes(t *testing.T) {
 	for i := range tooMany {
 		tooMany[i] = "synthetic-first"
 	}
-	if w := accountInsightAPIRequest(f.server, http.MethodPost, "/api/account-insights/refresh", accountInsightJSON(t, map[string]any{"ids": tooMany})); w.Code != http.StatusBadRequest {
+	if w := accountInsightAPIRequest(f.server, http.MethodPost, "/api/account-insights/refresh", accountInsightJSON(t, selectedObservationRequest(tooMany...))); w.Code != http.StatusBadRequest {
 		t.Fatal("oversize batch admitted", w.Code)
 	}
 	if w := accountInsightAPIRequest(f.server, http.MethodGet, "/api/account-insights?ids="+strings.Join(tooMany[:101], ","), ""); w.Code != http.StatusBadRequest {
@@ -307,7 +328,7 @@ func TestAccountInsightsAPIRequiresTokenAndSameOrigin(t *testing.T) {
 	requests := []struct{ method, path, body string }{
 		{http.MethodGet, "/api/account-insights/settings", ""},
 		{http.MethodPut, "/api/account-insights/settings", accountInsightJSON(t, settings)},
-		{http.MethodPost, "/api/account-insights/refresh", `{"ids":["synthetic-first"]}`},
+		{http.MethodPost, "/api/account-insights/refresh", accountInsightJSON(t, selectedObservationRequest("synthetic-first"))},
 	}
 	for _, attack := range []string{"missing-token", "wrong-token", "cross-origin", "cross-site", "foreign-host"} {
 		for _, request := range requests {
@@ -399,12 +420,12 @@ func TestAccountInsightsSoftDeleteRetainsCacheAndExplicitPurgeRetriesCleanup(t *
 				}
 				retainedFile = filepath.Join(dir+"-retained", filepath.Base(file))
 			}
-			w := accountInsightAPIRequest(srv, http.MethodPost, "/api/jobs/delete-batch", accountInsightJSON(t, map[string]any{"ids": []string{job.ID}}))
+			w := accountInsightAPIRequest(srv, http.MethodPost, "/api/account-trash/move", confirmedTrashMoveJSON(t, manager, job.ID))
 			var payload struct {
-				Deleted int    `json:"deleted"`
+				Moved   int    `json:"moved"`
 				Outcome string `json:"outcome"`
 			}
-			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &payload) != nil || payload.Deleted != 1 || payload.Outcome != "completed" {
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &payload) != nil || payload.Moved != 1 || payload.Outcome != "completed" {
 				t.Fatal("soft delete incorrectly required cache removal", w.Code, w.Body.String())
 			}
 			if _, exists := manager.Get(job.ID); exists {

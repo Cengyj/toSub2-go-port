@@ -64,7 +64,7 @@ func (r *Repository) checkAutomaticUploadIntents(ctx context.Context, keys []str
 		if intent.Schema != 0 && (mode.replenishing() || !intent.Confirmed || !login && key != identityKey) {
 			return ErrGrantOwned
 		}
-		refresh, err := r.readLegacyIntent(ctx, r.legacyRefreshPath(key), key)
+		refresh, err := r.readRefreshIntent(ctx, key)
 		if err != nil {
 			return err
 		}

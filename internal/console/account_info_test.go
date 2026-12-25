@@ -6,8 +6,10 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/jobs"
@@ -47,8 +49,8 @@ func TestAccountInfoIsExplicitPrivateAndUsesOnlyCurrentSavedCredentials(t *testi
 	for _, request := range []struct {
 		method, path string
 		body         any
-	}{{http.MethodGet, path, nil}, {http.MethodPost, "/api/jobs/export-source", map[string]any{"ids": []string{j.ID}}}} {
-		w := frontendRequest(s, request.method, request.path, request.body, "test")
+	}{{http.MethodGet, path, nil}, {http.MethodPost, "/api/jobs/export-source", confirmedPrivateSelection(s, j.ID)}} {
+		w := currentAccountRequest(s, request.method, request.path, request.body, "test")
 		if w.Code != http.StatusConflict || strings.Contains(w.Body.String(), current.TOTPSecret) || strings.Contains(w.Body.String(), current.PendingTOTPSecret) {
 			t.Fatal("unconfirmed enrollment exposed a seed as currently usable")
 		}
@@ -57,7 +59,7 @@ func TestAccountInfoIsExplicitPrivateAndUsesOnlyCurrentSavedCredentials(t *testi
 	if err := vault.Save(j.Email, current); err != nil {
 		t.Fatal(err)
 	}
-	w := frontendRequest(s, http.MethodGet, path, nil, "test")
+	w := currentAccountRequest(s, http.MethodGet, path, nil, "test")
 	var got accountInfoResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
@@ -71,7 +73,10 @@ func TestAccountInfoIsExplicitPrivateAndUsesOnlyCurrentSavedCredentials(t *testi
 		}
 	}
 	for _, publicPath := range []string{"/api/jobs", "/api/jobs/" + j.ID, "/api/jobs/" + j.ID + "/logs"} {
-		public := frontendRequest(s, http.MethodGet, publicPath, nil, "test")
+		public := currentAccountRequest(s, http.MethodGet, publicPath, nil, "test")
+		if public.Code != http.StatusOK {
+			t.Fatal("public read failed", publicPath, public.Code)
+		}
 		for _, secret := range []string{current.Password, current.TOTPSecret, current.MailBody, current.ProxyURL, "UNVERIFIEDFACTOR", "Old-fixture-password9!", resetAPISeed} {
 			if strings.Contains(public.Body.String(), secret) {
 				t.Fatal("private information was included in public polling or logs", publicPath)
@@ -82,17 +87,17 @@ func TestAccountInfoIsExplicitPrivateAndUsesOnlyCurrentSavedCredentials(t *testi
 	if err != nil || unchanged.Password != current.Password || unchanged.PendingTOTPSecret != current.PendingTOTPSecret {
 		t.Fatal("information request changed credentials")
 	}
-	source := frontendRequest(s, http.MethodPost, "/api/jobs/export-source", map[string]any{"ids": []string{j.ID}}, "test")
+	source := frontendRequest(s, http.MethodPost, "/api/jobs/export-source", confirmedPrivateSelection(s, j.ID), "test")
 	wantSource := "\ufeff" + j.Email + "----" + current.Password + "----" + current.MailBody + "----" + current.TOTPSecret + "\n"
 	if source.Code != http.StatusOK || source.Body.String() != wantSource {
 		t.Fatal("source export fell back to stale input or an unverified password")
 	}
 	_ = vault.Delete(j.Email)
-	w = frontendRequest(s, http.MethodGet, path, nil, "test")
+	w = currentAccountRequest(s, http.MethodGet, path, nil, "test")
 	if w.Code != http.StatusConflict || strings.Contains(w.Body.String(), "Old-fixture-password9!") || strings.Contains(w.Body.String(), resetAPISeed) {
 		t.Fatal("missing saved credentials fell back to stale process-local inputs")
 	}
-	source = frontendRequest(s, http.MethodPost, "/api/jobs/export-source", map[string]any{"ids": []string{j.ID}}, "test")
+	source = frontendRequest(s, http.MethodPost, "/api/jobs/export-source", confirmedPrivateSelection(s, j.ID), "test")
 	if source.Code != http.StatusConflict || strings.Contains(source.Body.String(), "Old-fixture-password9!") || strings.Contains(source.Body.String(), resetAPISeed) {
 		t.Fatal("source export used uncommitted inputs after saved credentials disappeared")
 	}
@@ -105,12 +110,17 @@ func TestAccountInfoSupportsBareEmailAndRejectsMissingAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := frontendRequest(s, http.MethodGet, "/api/jobs/"+j.ID+"/account-info", nil, "test")
+	w := currentAccountRequest(s, http.MethodGet, "/api/jobs/"+j.ID+"/account-info", nil, "test")
 	var got accountInfoResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK || got.Email != j.Email || got.Password != "" || got.TOTPSecret != "" || got.CredentialSource != "none" || got.TOTPStatus != "none" || got.MailRequestHeaders == nil {
 		t.Fatal("bare-email information is unavailable or misleading")
 	}
-	if w := frontendRequest(s, http.MethodGet, "/api/jobs/missing/account-info", nil, "test"); w.Code != http.StatusNotFound {
+	req := currentAccountCommand(s, http.MethodGet, "/api/jobs/missing/account-info", nil, "test")
+	req.Header.Set("X-Account-Created-At", j.CreatedAt.Format(time.RFC3339Nano))
+	req.Header.Set("X-Account-Version", j.AccountVersion())
+	missing := httptest.NewRecorder()
+	s.Handler().ServeHTTP(missing, req)
+	if missing.Code != http.StatusNotFound {
 		t.Fatal("missing account information did not return not found")
 	}
 }
@@ -141,7 +151,7 @@ func TestTOTPResetExportAndAccountInfoUseCommittedFactorAfterCompletionAndRestor
 				if err != nil {
 					return err
 				}
-				c.TOTPSecret, c.TOTPResetPending = newSeed, false
+				c.TOTPSecret, c.TOTPFactorID, c.TOTPResetPending = newSeed, "fixture-new", false
 				if err := vault.Save(active.Email, c); err != nil {
 					return err
 				}
@@ -182,9 +192,9 @@ func TestTOTPResetExportAndAccountInfoUseCommittedFactorAfterCompletionAndRestor
 				for _, path := range []string{"/api/jobs/" + id + "/account-info", "/api/jobs/export-source"} {
 					method, body := http.MethodGet, any(nil)
 					if strings.HasSuffix(path, "export-source") {
-						method, body = http.MethodPost, map[string]any{"ids": []string{id}}
+						method, body = http.MethodPost, confirmedPrivateSelection(s, id)
 					}
-					if w := frontendRequest(s, method, path, body, "test"); w.Code != http.StatusConflict || strings.Contains(w.Body.String(), resetAPISeed) {
+					if w := currentAccountRequest(s, method, path, body, "test"); w.Code != http.StatusConflict || strings.Contains(w.Body.String(), resetAPISeed) {
 						t.Fatal("queued reset exposed a soon-to-be-invalid factor", path)
 					}
 				}
@@ -202,12 +212,12 @@ func TestTOTPResetExportAndAccountInfoUseCommittedFactorAfterCompletionAndRestor
 			checkCurrent := func() {
 				t.Helper()
 				for _, id := range []string{j.ID, peer.ID} {
-					w := frontendRequest(s, http.MethodPost, "/api/jobs/export-source", map[string]any{"ids": []string{id}}, "test")
+					w := frontendRequest(s, http.MethodPost, "/api/jobs/export-source", confirmedPrivateSelection(s, id), "test")
 					want := "\ufeff" + j.Email + "----Reset-api-fixture9!----" + wantSeed + "\n"
 					if w.Code != http.StatusOK || w.Body.String() != want {
 						t.Fatal("source export did not use the currently valid factor", id, w.Code)
 					}
-					info := frontendRequest(s, http.MethodGet, "/api/jobs/"+id+"/account-info", nil, "test")
+					info := currentAccountRequest(s, http.MethodGet, "/api/jobs/"+id+"/account-info", nil, "test")
 					var got accountInfoResponse
 					if json.Unmarshal(info.Body.Bytes(), &got) != nil || info.Code != http.StatusOK || got.TOTPSecret != wantSeed {
 						t.Fatal("account card does not agree with source export", id, info.Code)
@@ -251,8 +261,8 @@ func TestAccountInfoAndExportRejectQuarantinedTOTPForEverySameEmailRow(t *testin
 	}
 	m.Cancel(j.ID)
 	for _, id := range []string{j.ID, peer.ID} {
-		info := frontendRequest(s, http.MethodGet, "/api/jobs/"+id+"/account-info", nil, "test")
-		export := frontendRequest(s, http.MethodPost, "/api/jobs/export-source", map[string]any{"ids": []string{id}}, "test")
+		info := currentAccountRequest(s, http.MethodGet, "/api/jobs/"+id+"/account-info", nil, "test")
+		export := frontendRequest(s, http.MethodPost, "/api/jobs/export-source", confirmedPrivateSelection(s, id), "test")
 		for _, w := range []struct {
 			code int
 			body string

@@ -51,22 +51,7 @@ func inventoryBrowserAssets(t *testing.T, entry string) map[string][]byte {
 	for name, relative := range aliases {
 		aliases[name] = filepath.Join(web, "vendor", relative)
 	}
-	// These four isolated transports exercise the legacy component adapter and
-	// its established receipt/draft behavior. The minimal host is test-only;
-	// all real Go protocol and directory fixtures still bundle production App.
-	var plugins []api.Plugin
-	switch entry {
-	case "inventory-browser.jsx", "inventory-policy.jsx", "monitor-browse.jsx", "inventory-freshness.jsx":
-		plugins = append(plugins, api.Plugin{Name: "standalone-inventory-test-shell", Setup: func(build api.PluginBuild) {
-			build.OnResolve(api.OnResolveOptions{Filter: `/src/app\.jsx$|^\./app\.jsx$`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
-				return api.OnResolveResult{Path: filepath.Join(web, "test", "legacy-inventory-app.jsx")}, nil
-			})
-			build.OnResolve(api.OnResolveOptions{Filter: `components/inventory/page\.jsx$`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
-				return api.OnResolveResult{Path: filepath.Join(web, "test", "legacy-inventory-page.jsx")}, nil
-			})
-		}})
-	}
-	built := api.Build(api.BuildOptions{AbsWorkingDir: web, EntryPoints: []string{"test/" + entry}, Bundle: true, Write: false, Outfile: "app.js", Alias: aliases, Plugins: plugins, Define: map[string]string{"process.env.NODE_ENV": "\"production\""}})
+	built := api.Build(api.BuildOptions{AbsWorkingDir: web, EntryPoints: []string{"test/" + entry}, Bundle: true, Write: false, Outfile: "app.js", Alias: aliases, Define: map[string]string{"process.env.NODE_ENV": "\"production\""}})
 	if len(built.Errors) != 0 {
 		t.Fatal(built.Errors)
 	}
@@ -100,7 +85,7 @@ func inventoryBrowserScenarioWithClock(t *testing.T, assets map[string][]byte, w
 		switch r.Method + " " + r.URL.Path {
 		case "GET /":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><iframe width="%d" height="850" title="Synthetic viewport" src="/fixture?theme=%s#inventory"></iframe>`, width, theme)
+			fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><iframe width="%d" height="850" title="Synthetic viewport" src="/fixture?theme=%s#accounts"></iframe>`, width, theme)
 		case "GET /fixture":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			io.WriteString(w, `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/app.css"><div id="root"></div><script src="/app.js"></script>`)

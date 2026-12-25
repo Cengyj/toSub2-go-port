@@ -82,9 +82,11 @@ func TestPasswordRecoveryPreservesChangedEvidence(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			changed := []byte(`{"version":1,"email":"private-result@example.test","password":"Synthetic-later-password9!"}`)
+			var changed []byte
 			changePassword := func() {
-				if err := os.WriteFile(path, changed, 0o600); err != nil {
+				writePasswordResultFixture(t, path, email, "Synthetic-later-password9!")
+				changed, err = os.ReadFile(path)
+				if err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -135,18 +137,21 @@ func TestPasswordRecoveryPreservesChangedEvidence(t *testing.T) {
 
 func TestPrivateRecoveryDefersNewTOTPResultUntilLeasedPass(t *testing.T) {
 	m, vault, id, path := privateRecoveryReadbackFixture(t, "setup-2fa", StatusFailed, false)
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
 	const email = "private-result@example.test"
 	before, _ := vault.memoryVault.Load(email)
 	// The late artifact is for this pending enrollment. A different pending
 	// seed is a credential conflict, independently of the account lease.
-	before.PendingTOTPSecret = "SYNTHETICLATERSEED"
+	writeSetupResultFixture(t, path, email, "KRSXG5DSNFXGOIDB", &before)
+	newResult, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
 	if err := vault.memoryVault.Save(email, before); err != nil {
 		t.Fatal(err)
 	}
-	newResult := []byte(`{"version":1,"email":"private-result@example.test","secret":"SYNTHETICLATERSEED","activation_succeeded":true}`)
 	appeared := false
 	protected := &passwordRecoveryLoadHook{Store: vault, load: func() {
 		if !appeared {

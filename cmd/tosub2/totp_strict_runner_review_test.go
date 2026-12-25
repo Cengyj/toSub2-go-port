@@ -47,7 +47,7 @@ func TestStrictTOTPWorkflowReloginRejectsSupersededCredentialBeforeNetwork(t *te
 			if err != nil {
 				t.Fatal(err)
 			}
-			current.TOTPSecret, current.TOTPResetPending = sessionAuditNew, false
+			current.TOTPSecret, current.TOTPResetPending, current.TOTPFactorID = sessionAuditNew, false, runnerCompletionFactor
 			if err := vault.Save(job.Email, current); err != nil {
 				t.Fatal(err)
 			}

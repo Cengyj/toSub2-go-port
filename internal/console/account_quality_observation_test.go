@@ -50,7 +50,7 @@ func TestAccountQualityAPIProjectsHTTPObservationAndNewSuccess(t *testing.T) {
 				t.Fatal(err)
 			}
 			refresh := func() {
-				w := accountInsightAPIRequest(s, http.MethodPost, "/api/account-quality/refresh", `{"ids":["normal-10"]}`)
+				w := accountInsightAPIRequest(s, http.MethodPost, "/api/account-quality/refresh", accountInsightJSON(t, selectedObservationRequest("normal-10")))
 				if w.Code != http.StatusAccepted {
 					t.Fatalf("refresh failed: %d", w.Code)
 				}

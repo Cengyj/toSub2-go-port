@@ -20,11 +20,11 @@ func localCompletionFixture(t *testing.T, source string) (*Manager, *memoryVault
 	t.Helper()
 	m, v, j, p, path := pendingResetFixture(t)
 	out := completionFixtureResult(j.Email, "fixture-op", completionFixtureSeed, source, false)
-	if err := protocol.WritePrivateJSON(path, out); err != nil {
+	if err := writeResetJournalFixture(t.Context(), path, j.Email, out); err != nil {
 		t.Fatal(err)
 	}
 	c, _ := v.Load(j.Email)
-	c.PendingTOTPSecret = completionFixtureSeed
+	c.PendingTOTPSecret, c.PendingTOTPFactorID = completionFixtureSeed, "fixture-new"
 	if err := v.Save(j.Email, c); err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +41,8 @@ func finishLocalCompletionFixture(t *testing.T, m *Manager, v *memoryVault, j *J
 	if err != nil {
 		return err
 	}
-	c.TOTPSecret, c.PendingTOTPSecret, c.PendingTOTPURI, c.TOTPResetPending = resultString(out, "secret"), "", "", false
+	c.TOTPSecret, c.TOTPFactorID, c.TOTPResetPending = resultString(out, "secret"), "fixture-new", false
+	c.PendingTOTPSecret, c.PendingTOTPFactorID, c.PendingTOTPURI = "", "", ""
 	if err := v.Save(j.Email, c); err != nil {
 		return err
 	}
@@ -123,6 +124,40 @@ func TestTOTPCompleteAcceptsBothActualConfirmationSources(t *testing.T) {
 	}
 }
 
+func TestTOTPCompletionRejectsUnboundJournalWithoutRewritingIt(t *testing.T) {
+	m, vault, job, _, path := localCompletionFixture(t, "business_receipt")
+	defer m.cancel()
+	result, err := protocol.ReadTOTPResetCompletion(path, job.Email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The same payload without its storage binding cannot authorize a commit.
+	if err := protocol.WritePrivateJSON(path, result); err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := vault.Load(job.Email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.CanCompleteTOTPReset(job.ID); err == nil {
+		t.Fatal("unbound completion was offered")
+	}
+	if _, err := m.QueueOperation(job.ID, "complete-2fa", nil); err == nil || len(m.pending) != 0 {
+		t.Fatal("unbound completion entered the queue")
+	}
+	after, err := vault.Load(job.Email)
+	if err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatal("rejected completion changed stored credentials")
+	}
+	if retained, err := os.ReadFile(path); err != nil || string(retained) != string(original) {
+		t.Fatal("rejected completion rewrote the unbound journal")
+	}
+}
+
 func TestTOTPCompleteRejectsOptionsAndInvalidIdentity(t *testing.T) {
 	for _, key := range []string{"password", "totpSecret", "totpReauthenticate", "resetTotp", "reloginAfterTotp", "logoutAllDevicesAfterTotp", "uploadAfterTotp", "authorizationMethod", "proxyUrl"} {
 		t.Run(key, func(t *testing.T) {
@@ -139,9 +174,13 @@ func TestTOTPCompleteRejectsOptionsAndInvalidIdentity(t *testing.T) {
 			}
 		})
 	}
-	for _, kind := range []string{"unknown", "wrong-operation", "missing-operation", "wrong-seed", "missing-seed", "wrong-uri", "foreign-email", "forged-receipt", "contradictory-evidence", "memory-only"} {
+	for _, kind := range []string{"unknown", "wrong-operation", "missing-operation", "wrong-seed", "missing-seed", "wrong-uri", "foreign-email", "forged-receipt", "contradictory-evidence", "obsolete-state-read", "memory-only"} {
 		t.Run(kind, func(t *testing.T) {
-			m, v, j, _, path := localCompletionFixture(t, "business_receipt")
+			source := "business_receipt"
+			if kind == "obsolete-state-read" {
+				source = "state_read"
+			}
+			m, v, j, _, path := localCompletionFixture(t, source)
 			out, _ := protocol.ReadTOTPResetCompletion(path, j.Email)
 			c, _ := v.Load(j.Email)
 			switch kind {
@@ -163,13 +202,17 @@ func TestTOTPCompleteRejectsOptionsAndInvalidIdentity(t *testing.T) {
 				out["activation_receipt"].(map[string]any)["attempt_id"] = "foreign-attempt"
 			case "contradictory-evidence":
 				out["activation_confirmed_by_read"] = true
+			case "obsolete-state-read":
+				out["activation_evidence_schema"] = 2
+				delete(out, "activation_state_checked_at")
+				delete(out["activation_evidence"].(map[string]any), "state_checked_at")
 			case "memory-only":
 				m.SetCredentialStore(credentials.NewMemoryStore())
 			}
 			if err := v.Save(j.Email, c); err != nil {
 				t.Fatal(err)
 			}
-			if err := protocol.WritePrivateJSON(path, out); err != nil {
+			if err := writeResetJournalFixture(t.Context(), path, j.Email, out); err != nil {
 				t.Fatal(err)
 			}
 			before, _ := v.Load(j.Email)
@@ -203,7 +246,8 @@ func TestTOTPCompleteReplayStillRejectsForbiddenOptions(t *testing.T) {
 func TestTOTPFinalMetadataFailureRetainsQuarantine(t *testing.T) {
 	m, v, j, p, path := localCompletionFixture(t, "state_read")
 	c, _ := v.Load(j.Email)
-	c.TOTPSecret, c.PendingTOTPSecret, c.TOTPResetPending = completionFixtureSeed, "", false
+	c.TOTPSecret, c.TOTPFactorID, c.TOTPResetPending = completionFixtureSeed, "fixture-new", false
+	c.PendingTOTPSecret, c.PendingTOTPFactorID = "", ""
 	if err := v.Save(j.Email, c); err != nil {
 		t.Fatal(err)
 	}
@@ -335,8 +379,9 @@ func TestSetupUnknownEnrollmentWithoutSecretCannotReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(m.store.Root, j.ID, "totp-setup-result.json")
+	registerCompletionFixture(t, m.store.Root)
 	out := map[string]any{"version": 1, "email": j.Email, "operation_id": "unknown-first-enrollment", "activation_succeeded": false, "already_enabled": false}
-	if err := protocol.WritePrivateJSON(path, out); err != nil {
+	if err := writeResetJournalFixture(t.Context(), path, j.Email, out); err != nil {
 		t.Fatal(err)
 	}
 	m.mu.Lock()
@@ -344,7 +389,7 @@ func TestSetupUnknownEnrollmentWithoutSecretCannotReplay(t *testing.T) {
 	m.jobs[j.ID].Status = StatusFailed
 	m.persistLocked()
 	m.mu.Unlock()
-	if m.Input(j.ID, map[string]any{"totpSecret": "SYNTHETIC_INPUT"}) {
+	if applyJobTestInput(m, j.ID, map[string]any{"totpSecret": "SYNTHETIC_INPUT"}) {
 		t.Fatal("generic input requeued unknown enrollment")
 	}
 	for _, op := range []string{"setup-2fa", "reset-2fa", "relogin", "complete-2fa", "recover-2fa", "inspect-2fa"} {
@@ -366,7 +411,7 @@ func TestSetupUnknownEnrollmentWithoutSecretCannotReplay(t *testing.T) {
 	if _, err := restored.Retry(j.ID); err == nil {
 		t.Fatal("retry permitted duplicate enrollment")
 	}
-	if restored.Input(j.ID, map[string]any{"password": "synthetic"}) {
+	if applyJobTestInput(restored, j.ID, map[string]any{"password": "synthetic"}) {
 		t.Fatal("generic input replayed unknown enrollment after startup")
 	}
 	if _, err := os.Stat(path); err != nil {
@@ -374,7 +419,7 @@ func TestSetupUnknownEnrollmentWithoutSecretCannotReplay(t *testing.T) {
 	}
 }
 
-func TestTOTPLegacyConfirmedCompletionPreservesOriginalJournal(t *testing.T) {
+func TestTOTPRejectsObsoleteSessionEvidenceWithoutRewritingIt(t *testing.T) {
 	m, v, j, _, path := localCompletionFixture(t, "business_receipt")
 	out, err := protocol.ReadTOTPResetCompletion(path, j.Email)
 	if err != nil {
@@ -384,55 +429,48 @@ func TestTOTPLegacyConfirmedCompletionPreservesOriginalJournal(t *testing.T) {
 	out["recovery_schema"] = 1
 	out["recovery_checkpoint"] = map[string]any{"legacy_session_provenance": true}
 	out["credential_persisted"] = false
-	if err := protocol.WritePrivateJSON(path, out); err != nil {
+	if err := writeResetJournalFixture(t.Context(), path, j.Email, out); err != nil {
 		t.Fatal(err)
 	}
 	original, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.QueueOperation(j.ID, "complete-2fa", nil); err != nil {
+	before, err := v.Load(j.Email)
+	if err != nil {
 		t.Fatal(err)
 	}
-	c, _ := v.Load(j.Email)
-	c.TOTPSecret, c.PendingTOTPSecret, c.TOTPResetPending = completionFixtureSeed, "", false
-	if err := v.Save(j.Email, c); err != nil {
-		t.Fatal(err)
+	if _, err := protocol.ReadTOTPResetCompletion(path, j.Email); err == nil {
+		t.Fatal("obsolete session evidence was accepted as a completion")
 	}
-	if err := m.CommitTOTPReset(t.Context(), j.ID, c); err != nil {
-		t.Fatal(err)
+	check := func(manager *Manager) {
+		t.Helper()
+		if err := manager.CanCompleteTOTPReset(j.ID); err == nil {
+			t.Fatal("obsolete session made local completion available")
+		}
+		for _, operation := range []string{"complete-2fa", "reset-2fa"} {
+			if _, err := manager.QueueOperation(j.ID, operation, map[string]any{"totpIntentId": "new-intent"}); err == nil || len(manager.pending) != 0 {
+				t.Fatal("obsolete session authorized work", operation)
+			}
+		}
+		if after, err := v.Load(j.Email); err != nil || !reflect.DeepEqual(after, before) {
+			t.Fatal("rejection changed stored credentials")
+		}
+		if after, err := os.ReadFile(path); err != nil || string(after) != string(original) {
+			t.Fatal("rejection changed obsolete session evidence")
+		}
 	}
-	if err := m.UpdateTOTPResetResult(j.ID, out, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := m.MarkTOTPResetCommitted(t.Context(), j.ID, c.TOTPResetOperationID); err != nil {
-		t.Fatal("legacy proof requires a fabricated journal persisted flag", err)
-	}
-	after, _ := os.ReadFile(path)
-	if string(after) != string(original) {
-		t.Fatal("local completion rewrote immutable legacy evidence")
-	}
-	m.mu.Lock()
-	m.removePendingLocked(j.ID)
-	m.jobs[j.ID].Status = StatusSucceeded
-	m.jobs[j.ID].TOTPWorkflowStatus = "succeeded"
-	m.persistLocked()
-	m.mu.Unlock()
-	if _, err := m.QueueOperation(j.ID, "reset-2fa", map[string]any{"totpIntentId": "new-intent-legacy"}); err == nil {
-		t.Fatal("legacy provenance journal was moved for a new reset")
-	}
-	after, _ = os.ReadFile(path)
-	if string(after) != string(original) {
-		t.Fatal("fresh reset admission changed legacy provenance")
-	}
+	check(m)
 	restored := NewManager(t.Context(), 1, m.store, nil)
+	defer restored.cancel()
 	restored.SetCredentialStore(v)
 	if err := restored.Restore(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	got, _ := restored.Get(j.ID)
-	if !got.TOTPResetCommitted || got.TOTPRecoveryPending {
-		t.Fatal("immutable completed legacy proof did not restore")
+	check(restored)
+	got, ok := restored.Get(j.ID)
+	if !ok || got.TOTPResetCommitted || !got.TOTPRecoveryPending {
+		t.Fatal("startup released an unresolved operation")
 	}
 }
 
@@ -596,11 +634,11 @@ func TestLaterPeerResetPreservesHistoricalProofAndRefreshesCurrentInput(t *testi
 	}
 	nextPath := filepath.Join(m.store.Root, peer.ID, "totp-setup-result.json")
 	next := completionFixtureResult(peer.Email, "later-peer-operation", "KRSXG5DSNFXGOIDB", "business_receipt", false)
-	if err := protocol.WritePrivateJSON(nextPath, next); err != nil {
+	if err := writeResetJournalFixture(t.Context(), nextPath, peer.Email, next); err != nil {
 		t.Fatal(err)
 	}
 	c, _ := v.Load(peer.Email)
-	c.PendingTOTPSecret = "KRSXG5DSNFXGOIDB"
+	c.PendingTOTPSecret, c.PendingTOTPFactorID = "KRSXG5DSNFXGOIDB", "fixture-new"
 	if err := v.Save(peer.Email, c); err != nil {
 		t.Fatal(err)
 	}

@@ -17,14 +17,65 @@ import (
 	"time"
 
 	"tosub2-go-port/internal/replenish"
-	"tosub2-go-port/internal/sub2api"
 )
 
-// Measure twenty destination changes in the unified editor using real local
-// HTTP, configuration files and production React. This has the same number of
-// target changes and timing definitions as the historical monitor-browse test;
-// its complete UI and real server are different workloads, so a ratio between
-// the two is not an isolated rendering or server optimization measurement.
+// Only connect to this test's fresh Chrome profile and exact loopback page.
+// The browser runner retains its own session for navigation and teardown.
+func monitorBrowseMeter(ctx context.Context, profile, page string) (func() (map[string]float64, error), error) {
+	client, err := connectFrontendBrowserCDP(ctx, profile)
+	if err != nil {
+		return nil, err
+	}
+	var list struct {
+		TargetInfos []struct{ TargetID, Type, URL string }
+	}
+	if err := client.call(ctx, "", "Target.getTargets", struct{}{}, &list); err != nil {
+		return nil, err
+	}
+	var id string
+	for _, item := range list.TargetInfos {
+		if item.Type == "page" && item.URL == page {
+			if id != "" {
+				return nil, errFrontendBrowserCDPIdentity
+			}
+			id = item.TargetID
+		}
+	}
+	if id == "" {
+		return nil, errFrontendBrowserCDPIdentity
+	}
+	var session struct{ SessionID string }
+	if err := client.call(ctx, "", "Target.attachToTarget", map[string]any{"targetId": id, "flatten": true}, &session); err != nil {
+		return nil, err
+	}
+	if session.SessionID == "" {
+		return nil, errFrontendBrowserCDPIdentity
+	}
+	if err := client.call(ctx, session.SessionID, "Performance.enable", struct{}{}, nil); err != nil {
+		return nil, err
+	}
+	return func() (map[string]float64, error) {
+		var data struct {
+			Metrics []struct {
+				Name  string
+				Value float64
+			}
+		}
+		if err := client.call(ctx, session.SessionID, "Performance.getMetrics", struct{}{}, &data); err != nil {
+			return nil, err
+		}
+		values := make(map[string]float64)
+		for _, m := range data.Metrics {
+			values[m.Name] = m.Value
+		}
+		if values["JSHeapUsedSize"] <= 0 {
+			return nil, errors.New("missing renderer heap sample")
+		}
+		return values, nil
+	}, nil
+}
+
+// Twenty target changes in production React must leave settings untouched.
 func TestFrontendUnifiedMonitorBrowseInBrowser(t *testing.T) {
 	assets := inventoryBrowserAssets(t, "monitor-unified-browse.jsx")
 	s := newManualInventoryTestServer(t)
@@ -35,22 +86,13 @@ func TestFrontendUnifiedMonitorBrowseInBrowser(t *testing.T) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	defer remote.Close()
-	if err := s.configureMonitor(sub2api.Config{BaseURL: remote.URL, APIKey: fixtureScopedKey, GroupIDs: []int{7}}, false, true); err != nil {
-		t.Fatal(err)
-	}
+	configureInventorySub2(t, s, remote.URL, fixtureScopedKey, 7)
 	saveCPAFixture(t, s, remote.URL)
-	for _, target := range []string{"cpa", "sub2api"} {
-		p := replenish.DefaultPolicy()
+	for _, target := range []string{"sub2api", "cpa"} {
+		p := replenish.DefaultPolicyForTarget(target)
 		p.ConfigRevision = s.inventoryConnection(target).Revision
 		p.TargetCount = map[string]int{"cpa": 11, "sub2api": 22}[target]
-		if _, err := s.replenish.Save(t.Context(), target, p); err != nil {
-			t.Fatal("seed disabled policy", target, err)
-		}
-	}
-	s.initializePoolMonitor()
-	seed := pipelinePoolPolicyBody(t, s, "cpa", false)
-	if reply := frontendRequest(s, http.MethodPost, "/api/pool-monitor", seed, "test"); reply.Code != http.StatusOK {
-		t.Fatal("seed unified policy", reply.Code, reply.Body.String())
+		saveInventoryPolicyV3(t, s, target, false, p)
 	}
 	savedPolicy, err := os.ReadFile(s.poolMonitorFile())
 	if err != nil {

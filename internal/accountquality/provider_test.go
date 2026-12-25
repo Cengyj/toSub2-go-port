@@ -16,33 +16,22 @@ import (
 
 func checkedProvider(f *fixture, accountFailure, retentionFailure *atomic.Bool) Provider {
 	p := fixtureProvider(f)
-	accounts, retained, acquire := p.Accounts, p.RetainedIDs, p.Acquire
+	accounts, retained := p.ListAccounts, p.ListRetainedIDs
 	p.ListAccounts = func() ([]Account, error) {
+		rows, err := accounts()
 		if accountFailure.Load() {
 			// Even a partial result is unusable. Its error is private and must
 			// not enter status, public snapshots or persisted observations.
-			return accounts(), errors.New("synthetic-private-directory-failure")
+			return rows, errors.New("synthetic-private-directory-failure")
 		}
-		return accounts(), nil
+		return rows, err
 	}
 	p.ListRetainedIDs = func() ([]string, error) {
+		ids, err := retained()
 		if retentionFailure.Load() {
-			return retained(), errors.New("synthetic-private-retention-failure")
+			return ids, errors.New("synthetic-private-retention-failure")
 		}
-		return retained(), nil
-	}
-	p.Accounts = func() []Account { panic("legacy accounts callback called") }
-	p.RetainedIDs = func() []string { panic("legacy retained callback called") }
-	p.Acquire = func(ctx context.Context, id string) (*Lease, error) {
-		lease, err := acquire(ctx, id)
-		if err == nil {
-			for _, account := range accounts() {
-				if account.ID == id {
-					lease.AuthorizationRevision = account.Revision
-				}
-			}
-		}
-		return lease, err
+		return ids, err
 	}
 	return p
 }
@@ -302,11 +291,32 @@ func TestTypedRefreshAndCancelUseCapturedAuthorizationRevision(t *testing.T) {
 }
 
 func TestTypedLeaseCannotExecuteReplacementGrant(t *testing.T) {
-	checkReplacementLease(t, "credential:"+strings.Repeat("b", 64))
+	checkReplacementLease(t, "credential:"+strings.Repeat("b", 64), "g2")
 }
 
 func TestAccountLeaseCannotExecuteReplacementGrant(t *testing.T) {
-	checkReplacementLease(t, "account")
+	checkReplacementLease(t, "account", "g2")
+}
+
+func TestProbeLeaseRequiresAuthorizationRevision(t *testing.T) {
+	t.Run("account", func(t *testing.T) { checkReplacementLease(t, "account", "") })
+	t.Run("credential", func(t *testing.T) { checkReplacementLease(t, "credential:"+strings.Repeat("b", 64), "") })
+}
+
+func TestProbeSkipsUnavailableAccountsWithoutAcquiringLease(t *testing.T) {
+	s, f, _, _, _ := newCheckedFixture(t, []Account{
+		{ID: "missing", Reason: "尚无授权"},
+		{ID: "unsupported", Revision: "g1", Reason: "当前授权不支持检测"},
+	})
+	receipt, err := s.Refresh(t.Context(), nil, true)
+	if err != nil || len(receipt.Accepted) != 0 || len(receipt.Skipped) != 2 || f.calls.Load() != 0 {
+		t.Fatalf("unavailable account was admitted or rejected the batch: %+v %v", receipt, err)
+	}
+	for i, account := range f.accounts {
+		if got := receipt.Skipped[i]; got.ID != account.ID || got.Reason != account.Reason {
+			t.Fatalf("lost skip reason: %+v", got)
+		}
+	}
 }
 
 func TestAccountProbeRejectsAnotherOwnerWithSameGrantRevision(t *testing.T) {
@@ -380,7 +390,7 @@ func TestAccountUploadCannotRetargetQueuedProbe(t *testing.T) {
 	}
 }
 
-func checkReplacementLease(t *testing.T, id string) {
+func checkReplacementLease(t *testing.T, id, leaseRevision string) {
 	t.Helper()
 	s, f, _, _, _ := newCheckedFixture(t, []Account{{ID: id, Key: id, Revision: "g1", CanCheck: true}})
 	acquire := s.provider.Acquire
@@ -388,7 +398,7 @@ func checkReplacementLease(t *testing.T, id string) {
 	s.provider.Acquire = func(ctx context.Context, id string) (*Lease, error) {
 		lease, err := acquire(ctx, id)
 		if err == nil {
-			lease.AuthorizationRevision = "g2"
+			lease.AuthorizationRevision = leaseRevision
 			lease.Probe = func(ctx context.Context, options modelprobe.Options) (modelprobe.Result, error) {
 				probes.Add(1)
 				return good(ctx, options)

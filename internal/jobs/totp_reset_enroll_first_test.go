@@ -8,8 +8,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-
-	"tosub2-go-port/internal/protocol"
 )
 
 func enrollFirstBeginJournal(j *Job, state string) map[string]any {
@@ -29,7 +27,7 @@ func enrollFirstBeginJournal(j *Job, state string) map[string]any {
 func writeEnrollFirstBeginJournal(t *testing.T, m *Manager, j *Job, out map[string]any) {
 	t.Helper()
 	registerCompletionFixture(t, m.store.Root)
-	if err := protocol.WritePrivateJSON(filepath.Join(m.store.Root, j.ID, "totp-setup-result.json"), out); err != nil {
+	if err := writeResetJournalFixture(t.Context(), filepath.Join(m.store.Root, j.ID, "totp-setup-result.json"), j.Email, out); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	"tosub2-go-port/internal/inventory"
 	remote "tosub2-go-port/internal/inventoryremote"
 )
 
@@ -51,10 +50,10 @@ func (s *Service) verifyUnansweredCreate(ctx context.Context, c Connection, r *R
 	if remoteID == "" {
 		return "upload_result_unknown"
 	}
-	return s.checkpointConfirmation(ctx, r, remoteID, nil)
+	return s.checkpointConfirmation(ctx, r, remoteID)
 }
 
-func (s *Service) checkpointConfirmation(ctx context.Context, r *Run, remoteID string, receipt *inventory.Event) string {
+func (s *Service) checkpointConfirmation(ctx context.Context, r *Run, remoteID string) string {
 	check := r.UploadReadback
 	check.Code, check.RemoteID = "remote_binding_confirmed", remoteID
 	r.Accepted++
@@ -70,7 +69,7 @@ func (s *Service) checkpointConfirmation(ctx context.Context, r *Run, remoteID s
 		return "local_commit_pending"
 	}
 	if err := retryLocalRecord(finish, func() error {
-		return s.ensureDispatchTime(finish, r.Target, check.CheckedAt, receipt)
+		return s.ensureDispatchTime(finish, r.Target, check.CheckedAt)
 	}); err != nil {
 		return "local_commit_pending"
 	}
@@ -78,8 +77,8 @@ func (s *Service) checkpointConfirmation(ctx context.Context, r *Run, remoteID s
 }
 
 // An interrupted intent was deliberately omitted from Dispatched. A later
-// confirmation proves the send. Older checkpoints can already include it,
-// so count the known rows instead of incrementing on every restart.
+// confirmation proves the send. Include it once before checkpointing
+// and keep every previously counted dispatch intact.
 func (r *Run) includeConfirmedDispatch() {
 	check := r.UploadReadback
 	if r.Code != "interrupted_check_receipts" {
@@ -112,7 +111,7 @@ func (r *Run) includeConfirmedDispatch() {
 // state. The checkpoint already includes Accepted and Pending exactly once.
 func (s *Service) restoreConfirmedReadback(ctx context.Context, r *Run) error {
 	check := r.UploadReadback
-	if s.repo == nil || check.CheckedAt.IsZero() || r.Accepted < 1 || r.Pending < 0 {
+	if s.repo == nil || check.CheckedAt.IsZero() || check.CheckedAt.Before(r.At) || r.Accepted < 1 || r.Accepted > r.Dispatched || r.Pending < 0 {
 		return ErrStorage
 	}
 	attempt, err := s.repo.ReadUploadAttempt(ctx, check.ID, check.OperationID)
@@ -122,11 +121,7 @@ func (s *Service) restoreConfirmedReadback(ctx context.Context, r *Run) error {
 	if err := s.checkReadbackOwner(ctx, r, check.ClaimRef, attempt.Result); err != nil {
 		return err
 	}
-	r.includeConfirmedDispatch()
-	if r.Accepted > r.Dispatched {
-		return ErrStorage
-	}
-	if err := s.ensureDispatchTime(ctx, r.Target, check.CheckedAt, &attempt.Result); err != nil {
+	if err := s.ensureDispatchTime(ctx, r.Target, check.CheckedAt); err != nil {
 		return err
 	}
 	r.recordRecoveryResult(check.Code)

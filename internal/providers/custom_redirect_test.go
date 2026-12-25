@@ -52,8 +52,8 @@ func TestLegacyCustomSMSMailboxRedirectAndBaseline(t *testing.T) {
 	if err := restored.RestorePrivateState(pool.PrivateState()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := restored.GetCode(context.Background(), lease); !errors.Is(err, ErrWaiting) {
-		t.Fatal("restored custom lease redelivered an observed code", err)
+	if code, err := restored.GetCode(context.Background(), lease); !IsTerminal(err) || code != "" {
+		t.Fatal("restore unexpectedly reactivated a custom lease", err)
 	}
 }
 

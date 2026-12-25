@@ -3,7 +3,7 @@ import { ChevronDown, FileText } from "lucide-react";
 import { canReviewAccountWait, codeText, cpaCleanupModeText, createReceiptTimeText, interruptedAccountTransfer, reasonText, remoteState, runInProgress, sourceScopes, timeText } from "../../lib/inventory.js";
 import {
   accountWaitWarning, advanceAmount, amount, cleanupActions, cleanupPreview, comparison, countMetric, deficitReasons, inconsistentCleanup, maintenanceStage, numberText,
-  observationBreakdown, observationValues, observedValue, outcome, quotaLabel, replenishPreview, replenishmentNotice, reviewProgressText, reviewSettingText, runDate, runReason, scopeText, stockShortfallText
+  observationBreakdown, observationValues, observedValue, outcome, replenishPreview, replenishmentNotice, reviewProgressText, reviewSettingText, runDate, runReason, scopeText, stockShortfallText
 } from "../../lib/inventoryRunPresentation.js";
 import { CleanupResults, CopyButton, UploadResults } from "./common.jsx";
 import { CandidatePlan } from "./candidatePlan.jsx";
@@ -143,11 +143,11 @@ function MaintenanceStages({run, running}) {
   </div>;
 }
 
-function ObservationNotes({observation, title, target, countIsVisible}) {
+function ObservationNotes({observation, title, target}) {
   const notes = [];
-  if (!observation.complete && !countIsVisible) notes.push("范围待核实");
+  if (!observation.complete) notes.push("范围待核实");
   if (observation.complete) {
-    if (!observation.countComplete && !countIsVisible && observation.countBasis !== "eligible_oauth_records" && Number.isInteger(observation.normal)) {
+    if (!observation.countComplete && observation.countBasis === "verified_identities" && Number.isInteger(observation.normal)) {
       notes.push("已确认正常 " + amount(observation.normal, "条"));
     }
     for (const [label, value] of observationBreakdown(observation, target)) {
@@ -167,13 +167,8 @@ function ObservationNotes({observation, title, target, countIsVisible}) {
 function ObservationCell({kind, observation, policy, showRules}) {
   if (kind === "records") return <td><span>{observedValue(observation)}</span></td>;
   const metric = comparison(observation, policy, kind);
-  const partial = kind === "count" && observation.countBasis === "visible_oauth_records" &&
-    !observation.complete;
-  const partialValue = partial && Number.isInteger(observation.observedRecords)
-    ? "已读 " + observedValue(observation) : null;
   return <td>
-    <span>{partialValue || metric.value}</span>
-    {partial && <small>范围待核实</small>}
+    <span>{metric.value}</span>
     {showRules && metric.verdict && metric.verdict !== metric.value &&
       <small data-tone={metric.tone}>{metric.verdict}{metric.deficit && " · 还差 " + metric.deficit}</small>}
   </td>;
@@ -183,11 +178,10 @@ function ObservationTable({first, last, rechecked, lastLabel, policy, target, sh
   const samples = rechecked
     ? [["起始观察", first], [lastLabel, last]]
     : [["本轮观察", first]];
-  const visibleCount = samples.every(([, obs]) => obs.countBasis === "visible_oauth_records");
   const rows = [
-    ...(!visibleCount ? [["records", target === "sub2api" ? "可见 OAuth 账号" : "OAuth 记录"]] : []),
-    ["count", visibleCount ? "可见 OAuth 账号" : countMetric(first).label],
-    ["quota", quotaLabel(first, policy)]
+    ["records", target === "sub2api" ? "可见 OAuth 账号" : "OAuth 记录"],
+    ["count", countMetric(first).label],
+    ["quota", "合计剩余额度"]
   ];
   return <>
     <div className="rf-obs-scroll" data-rechecked={!!rechecked} tabIndex={rechecked ? 0 : undefined}
@@ -210,8 +204,7 @@ function ObservationTable({first, last, rechecked, lastLabel, policy, target, sh
         </tr>)}</tbody>
       </table>
     </div>
-    {samples.map(([title, obs]) => <ObservationNotes key={title} observation={obs} target={target}
-      countIsVisible={visibleCount} title={rechecked ? title : ""}/>)}
+    {samples.map(([title, obs]) => <ObservationNotes key={title} observation={obs} target={target} title={rechecked ? title : ""}/>)}
   </>;
 }
 
@@ -238,7 +231,7 @@ function RunObservation({run, cleanup, running, clockText}) {
 function AdvanceRun({run}) {
   const batch = run.advanceBatch;
   const advance = run.observation?.advance || run.initialObservation?.advance;
-  const uploads = run.advanceUploads || [];
+  const uploads = Array.isArray(run.advanceUploads) ? run.advanceUploads : [];
   const policy = run.policySnapshot;
   if (!batch && !advance && !uploads.length) return null;
   const preview = run.action === "preview";
@@ -269,7 +262,7 @@ function AdvanceRun({run}) {
     </>}
     {uploads.length > 0 && <div className="rf-upload-section" aria-label="提前上传回执">
       <h4>本次提前上传结果</h4>
-      <UploadResults run={{...run, results:uploads}} items={uploads.map(row => ({id:row.id,
+      <UploadResults run={run} advance items={uploads.filter(Boolean).map(row => ({id:row.id,
         label:(row.email || "库存凭证 " + row.id) + (row.sourceRemoteId ? " · 触发账号 #" + row.sourceRemoteId : "")}))}/>
     </div>}
   </section>;
@@ -451,7 +444,7 @@ function PipelineExpandedBody({run, id, headingId, clockText}) {
 
 // The filter draft belongs to the list. Typing should not recreate thousands
 // of receipt rows when the run and the display calendar are unchanged.
-export const RunExpandedBody = React.memo(function RunExpandedBody({run, id, headingId, clockText, undatedDeletion, onReviewWaiting, allowLegacyWait}) {
+export const RunExpandedBody = React.memo(function RunExpandedBody({run, id, headingId, clockText, onReviewWaiting}) {
   if (run.action === "pool-inspection") return <PipelineExpandedBody run={run} id={id} headingId={headingId} clockText={clockText}/>;
   const maintenance = run.action === "auto-maintain";
   const manual = run.action === "manual-upload";
@@ -469,7 +462,6 @@ export const RunExpandedBody = React.memo(function RunExpandedBody({run, id, hea
         {accountWaitWarning(run) || (inconsistentCleanup(run) ? cleanupConflictNote : interruptedAccountTransfer(run) ? "账号上传的本地交接未完成。请按原操作编号核对上传回执，勿重复发送。" :
           running ? run.code === "waiting_account" ? reasonText(run.code,run.target) : run.reviewProgress ? reviewProgressText(run.reviewProgress) : "本轮正在运行，结果将自动更新。" : stockShortfallText(run) || reasonText(reason, run.target))}
       </span>
-      {undatedDeletion && <span className="rf-pending-count">旧回执缺少完成时间。请按原操作编号核对远端账号，勿重复删除。</span>}
       {observe && run.inspectionCode && <span>库存核对 · {reasonText(run.inspectionCode, run.target)}</span>}
       {preview && Number.isInteger(run.localCandidates) && <span>本轮库存筛选符合条件 {amount(run.localCandidates, "条")}</span>}
       {preview && <span>本次预览未执行{cleanup ? "清理" : "上传"}。</span>}
@@ -477,7 +469,7 @@ export const RunExpandedBody = React.memo(function RunExpandedBody({run, id, hea
         <span>触发原因 · {reasonText(run.trigger, run.target)}</span>}
       {(observe || preview) && run.pending > 0 && <span className="rf-pending-count">待核实操作 {amount(run.pending, "条")}</span>}
     </div>
-    {onReviewWaiting && canReviewAccountWait(run,allowLegacyWait) && <button type="button" className="secondary-button" onClick={() => onReviewWaiting(run)}>核对本轮补号等待</button>}
+    {onReviewWaiting && canReviewAccountWait(run) && <button type="button" className="secondary-button" onClick={() => onReviewWaiting(run)}>核对本轮补号等待</button>}
     {run.uploadReadback && <section className="rf-upload-section" aria-label="上传结果核对">
       <h3>上传结果核对</h3>
       <p>创建请求已发出，原响应未确认。{run.uploadReadback.code === "remote_binding_confirmed" && !replenishmentNotice(run)?.conflict ? "本轮只读核对已确认保存。"

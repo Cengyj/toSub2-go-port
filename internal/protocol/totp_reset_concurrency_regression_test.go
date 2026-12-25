@@ -176,22 +176,19 @@ func TestResetStaleFactorGeneric400StopsWithoutReplacingTarget(t *testing.T) {
 	}
 }
 
-func TestSchemaThreeAlwaysRequiresDatedReadAndKeepsLegacyCompletion(t *testing.T) {
-	legacy := activationEvidenceFixture("business_receipt")
-	if !verifiedResetActivation(legacy) {
-		t.Fatal("historical receipt evidence can no longer complete local storage")
+func TestReceiptAndReadConfirmationsRequireTheirOwnSchema(t *testing.T) {
+	receipt := activationEvidenceFixture("business_receipt")
+	if !verifiedResetActivation(receipt) {
+		t.Fatal("valid business receipt rejected")
 	}
-	legacy["activation_evidence_schema"] = 3
-	legacy["activation_evidence"] = resetActivationEvidence(legacy)
-	if verifiedResetActivation(legacy) {
-		t.Fatal("new operation accepted receipt-only completion")
+	receipt["activation_evidence_schema"] = 3
+	receipt["activation_evidence"] = resetActivationEvidence(receipt)
+	if verifiedResetActivation(receipt) {
+		t.Fatal("read schema accepted receipt-only completion")
 	}
 	out := activationEvidenceFixture("state_read")
-	out["activation_evidence_schema"] = 3
-	out["activation_state_checked_at"] = time.Now().UTC().Format(time.RFC3339Nano)
-	out["activation_evidence"] = resetActivationEvidence(out)
 	if !verifiedResetActivation(out) {
-		t.Fatal("new dated current-factor evidence rejected")
+		t.Fatal("dated current-factor evidence rejected")
 	}
 	out["activation_state_checked_at"] = time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano)
 	if verifiedResetActivation(out) {

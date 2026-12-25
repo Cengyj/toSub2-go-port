@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"strconv"
 
-	"tosub2-go-port/internal/cpa"
 	"tosub2-go-port/internal/jobs"
 	"tosub2-go-port/internal/settings"
 	"tosub2-go-port/internal/sub2api"
@@ -16,19 +15,17 @@ const (
 	sub2RevisionHeader = "X-Sub2API-Revision"
 )
 
-// Only a missing header denotes an older caller. A present zero means that a
-// protected-settings page observed no server-side document yet.
-func uploadRevision(r *http.Request, name string) (*int64, error) {
+// Each account command identifies exactly one saved connection generation.
+func uploadRevision(r *http.Request, name string) (int64, error) {
 	values := r.Header.Values(name)
-	if len(values) == 0 {
-		return nil, nil
+	if len(values) != 1 {
+		return 0, errors.New("请使用当前页面已核实的上传配置版本")
 	}
-	v, err := strconv.ParseUint(values[0], 10, 63)
-	if len(values) != 1 || err != nil {
-		return nil, errors.New("上传配置版本必须是单个非负整数")
+	v, err := strconv.ParseUint(values[0], 10, 53)
+	if err != nil || v == 0 {
+		return 0, errors.New("上传配置版本必须是正整数")
 	}
-	revision := int64(v)
-	return &revision, nil
+	return int64(v), nil
 }
 
 // Sub2API commands already carry a private snapshot. Bind it to the browser's
@@ -36,20 +33,10 @@ func uploadRevision(r *http.Request, name string) (*int64, error) {
 // covers admission. In-flight work retains its own copy without blocking saves.
 func (s *Server) checkSub2UploadRevision(r *http.Request, cfg sub2api.Config, options sub2api.UploadOptions) error {
 	revision, err := uploadRevision(r, sub2RevisionHeader)
-	if err != nil || revision == nil {
+	if err != nil {
 		return err
 	}
-	if *revision == 0 {
-		raw, err := s.integrationSettings.LoadOptional(r.Context(), settings.Sub2API)
-		if err != nil {
-			return err
-		}
-		if raw != nil {
-			return settings.ErrConflict
-		}
-		return nil
-	}
-	snapshot, release, err := s.integrationSettings.HoldRevision(r.Context(), settings.Sub2API, *revision)
+	snapshot, release, err := s.integrationSettings.HoldRevision(r.Context(), settings.Sub2API, revision)
 	if err != nil {
 		return err
 	}
@@ -71,22 +58,15 @@ func (s *Server) prepareUploadInputs(r *http.Request, values map[string]any) err
 	if !uploadRelogin && !uploadTOTP {
 		return nil
 	}
+	if _, explicit := values["cpaConfig"]; explicit {
+		return errors.New("请使用已保存的 CPA 配置和当前版本")
+	}
 	if target == jobs.UploadTargetSub2API {
-		if len(r.Header.Values(sub2RevisionHeader)) == 0 {
-			return nil
-		}
 		cfg, options, err := sub2api.ParseUploadSettings(values["sub2apiConfig"])
 		if err != nil {
 			return err
 		}
 		return s.checkSub2UploadRevision(r, cfg, options)
-	}
-	if _, explicit := values["cpaConfig"]; explicit {
-		if len(r.Header.Values(cpaRevisionHeader)) != 0 {
-			return errors.New("不能同时指定 CPA 临时连接和已保存的配置版本")
-		}
-		_, err := cpa.ParseUploadSettings(values["cpaConfig"])
-		return err
 	}
 	cfg, err := s.cpaUploadConfig(r)
 	if err != nil {

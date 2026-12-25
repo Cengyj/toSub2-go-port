@@ -44,6 +44,12 @@ func TestBuildAuthFileCPAContractAndStableIdentity(t *testing.T) {
 	if file.Filename != "person@example.com.json" {
 		t.Fatalf("upload filename = %q", file.Filename)
 	}
+	retired := file
+	retired.Filename = WorkspaceMarker("person@example.com", file.AccountID)
+	retired.RequireExisting = true
+	if validateAuthFile(retired) == nil {
+		t.Fatal("a workspace note was accepted as a repair destination")
+	}
 	after, _ := json.Marshal(account)
 	if string(before) != string(after) {
 		t.Fatal("source account was mutated")

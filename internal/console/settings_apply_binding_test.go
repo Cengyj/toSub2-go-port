@@ -9,42 +9,34 @@ import (
 	"os"
 	"testing"
 
-	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/settings"
 )
 
 // Use the real storage and application endpoints. No external connection is
 // required for a local settings commit or for rejecting mismatched input.
-func TestProtectedRevisionNullCannotSelectLegacyApplication(t *testing.T) {
-	for _, path := range []string{"/api/mail-request-config", "/api/sub2api/monitor"} {
-		t.Run(path, func(t *testing.T) {
-			for _, value := range []any{nil, 0, -1, true, "1", 1.5} {
-				s := isolatedPoolPolicyFixture(t)
-				cfg := map[string]any{"method": "POST", "url": "https://synthetic.invalid/mail"}
-				if path == "/api/sub2api/monitor" {
-					cfg = map[string]any{"baseUrl": "https://synthetic.invalid", "adminApiKey": fixtureScopedKey, "groupIds": []int{2}}
-				}
-				got := frontendRequest(s, http.MethodPost, path, map[string]any{"config": cfg, "protectedRevision": value}, s.token)
-				if got.Code != 400 || s.mail.URL != "" || s.monitorConfig.BaseURL == "https://synthetic.invalid" {
-					t.Fatalf("invalid revision %v applied as a legacy configuration, HTTP %d", value, got.Code)
-				}
-			}
-		})
+func TestProtectedRevisionRejectsMissingAndInvalidValues(t *testing.T) {
+	s, _ := newMonitorTestServer(t)
+	setSub2FixtureConnection(t, s, 11)
+	before := poolV3FileBytes(t, s.monitorFile())
+	invalid := []map[string]any{{}, {"ProtectedRevision": 1}, {"baseUrl": "https://synthetic.invalid", "adminApiKey": fixtureScopedKey}}
+	for _, value := range []any{nil, 0, -1, true, "1", 1.5} {
+		invalid = append(invalid, map[string]any{"protectedRevision": value})
+	}
+	for i, body := range invalid {
+		got := frontendRequest(s, http.MethodPost, "/api/sub2api/monitor", body, s.token)
+		if got.Code != http.StatusBadRequest || !bytes.Equal(before, poolV3FileBytes(t, s.monitorFile())) {
+			t.Fatalf("invalid application %d was accepted or altered the connection, HTTP %d", i, got.Code)
+		}
 	}
 }
 
 func TestProtectedSub2ApplyUsesOnlyLeasedSettings(t *testing.T) {
-	s := isolatedPoolPolicyFixture(t)
+	s, _ := newMonitorTestServer(t)
 	setSub2FixtureConnection(t, s, 11)
-	p, err := credentials.NewMemoryStateProtector()
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.integrationSettings = settings.New(s.cfg.OutputRoot, p)
 	const endpoint = "/api/sub2api/monitor"
 	base := "https://saved.synthetic.invalid"
 	config := map[string]any{"baseUrl": base, "adminApiKey": fixtureScopedKey, "groupIds": []string{"2", "3"}, "concurrency": "0", "priority": "0", "openaiRequestTimezone": "UTC", "modelWhitelist": "one,two"}
-	saved := frontendRequest(s, http.MethodPut, "/api/integration-settings/sub2api", map[string]any{"revision": 0, "config": config}, s.token)
+	saved := frontendRequest(s, http.MethodPut, "/api/integration-settings/sub2api", map[string]any{"revision": 1, "config": config}, s.token)
 	if saved.Code != 200 {
 		t.Fatal("seed", saved.Code)
 	}
@@ -68,8 +60,8 @@ func TestProtectedSub2ApplyUsesOnlyLeasedSettings(t *testing.T) {
 		t.Run(tc.field, func(t *testing.T) {
 			request := maps.Clone(config)
 			request[tc.field] = tc.value
-			response := frontendRequest(s, http.MethodPost, endpoint, map[string]any{"protectedRevision": 1, "config": request}, s.token)
-			if response.Code != 409 || !bytes.Contains(response.Body.Bytes(), []byte("SETTINGS_CONFLICT")) || bytes.Contains(response.Body.Bytes(), []byte("adm_sc_")) {
+			response := frontendRequest(s, http.MethodPost, endpoint, map[string]any{"protectedRevision": 2, "config": request}, s.token)
+			if response.Code != http.StatusBadRequest || bytes.Contains(response.Body.Bytes(), []byte("adm_sc_")) {
 				t.Fatalf("wrong connection accepted or unsafe error: HTTP %d", response.Code)
 			}
 			if after, err := os.ReadFile(s.monitorFile()); err != nil || !bytes.Equal(before, after) {
@@ -77,53 +69,44 @@ func TestProtectedSub2ApplyUsesOnlyLeasedSettings(t *testing.T) {
 			}
 		})
 	}
-	for _, tc := range []struct {
-		name string
-		body any
-	}{
-		{"revision only", map[string]any{"protectedRevision": 1}},
-		{"compatible explicit config", map[string]any{"protectedRevision": 1, "config": config}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			response := frontendRequest(s, http.MethodPost, endpoint, tc.body, s.token)
-			var actual struct {
-				ProtectedRevision   int
-				Configured, Applied bool
-				BaseURL             string
-				GroupIDs            []int
-			}
-			if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &actual) != nil || actual.ProtectedRevision != 1 || !actual.Configured || !actual.Applied || actual.BaseURL != base || len(actual.GroupIDs) != 2 || actual.GroupIDs[0] != 2 || actual.GroupIDs[1] != 3 || bytes.Contains(response.Body.Bytes(), []byte(fixtureScopedKey)) {
-				t.Fatalf("unbound or mismatched receipt: HTTP %d, applied %v revision %d", response.Code, actual.Applied, actual.ProtectedRevision)
-			}
-			if cfg, err := s.integrationSettings.Load(t.Context(), settings.Sub2API); err != nil || cfg.Revision != 1 || !s.sub2SettingsApplied(cfg) {
-				t.Fatal("stored and active generations disagree", err)
-			}
-		})
+	for field, value := range map[string]any{"config": config, "adminApiKey": fixtureScopedKey, "baseUrl": base, "enabled": false} {
+		response := frontendRequest(s, http.MethodPost, endpoint, map[string]any{"protectedRevision": 2, field: value}, s.token)
+		if response.Code != http.StatusBadRequest || !bytes.Equal(before, poolV3FileBytes(t, s.monitorFile())) || bytes.Contains(response.Body.Bytes(), []byte(fixtureScopedKey)) {
+			t.Fatalf("revision mixed with %s accepted or exposed, HTTP %d", field, response.Code)
+		}
+	}
+	response := frontendRequest(s, http.MethodPost, endpoint, map[string]any{"protectedRevision": 2}, s.token)
+	var actual struct {
+		ProtectedRevision   int
+		Configured, Applied bool
+		BaseURL             string
+		GroupIDs            []int
+	}
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &actual) != nil || actual.ProtectedRevision != 2 || !actual.Configured || !actual.Applied || actual.BaseURL != base || len(actual.GroupIDs) != 2 || actual.GroupIDs[0] != 2 || actual.GroupIDs[1] != 3 || bytes.Contains(response.Body.Bytes(), []byte(fixtureScopedKey)) {
+		t.Fatalf("unbound or mismatched receipt: HTTP %d, applied %v revision %d", response.Code, actual.Applied, actual.ProtectedRevision)
+	}
+	if cfg, err := s.integrationSettings.Load(t.Context(), settings.Sub2API); err != nil || cfg.Revision != 2 || !s.sub2SettingsApplied(cfg) {
+		t.Fatal("stored and active generations disagree", err)
 	}
 }
 
-func TestProtectedMailApplyBindsContentAndReleasesLeaseBeforeResponse(t *testing.T) {
-	s := isolatedPoolPolicyFixture(t)
-	p, err := credentials.NewMemoryStateProtector()
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.integrationSettings = settings.New(s.cfg.OutputRoot, p)
-	_, err = s.integrationSettings.Save(t.Context(), settings.Mail, 0, json.RawMessage(`{"method":"POST","url":"https://mail.synthetic.invalid/one","headersText":"{}"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	apply := func(url string) int {
-		body, err := json.Marshal(map[string]any{"protectedRevision": 1, "config": map[string]any{"method": "POST", "url": url}})
+func TestMailSaveBindsRevisionAndReleasesLeaseBeforeResponse(t *testing.T) {
+	s, _ := newMonitorTestServer(t)
+	const current = "https://mail.synthetic.invalid/one"
+	const next = "https://mail.synthetic.invalid/two"
+	saveTestMailSettings(t, s, http.MethodPost, current, "{}")
+	save := func(revision, want int64) int {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{"revision": revision, "config": map[string]any{"method": "POST", "url": next, "headersText": "{}"}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		req := httptest.NewRequest(http.MethodPost, "/api/mail-request-config", bytes.NewReader(body))
+		req := httptest.NewRequest(http.MethodPut, "/api/integration-settings/mail", bytes.NewReader(body))
 		req.Host = "127.0.0.1"
 		req.Header.Set("X-Console-Token", s.token)
 		checked := false
 		w := &poolPolicyResponseProbe{ResponseRecorder: httptest.NewRecorder(), onHeader: func() {
-			_, release, err := s.integrationSettings.HoldRevision(t.Context(), settings.Mail, 1)
+			_, release, err := s.integrationSettings.HoldRevision(t.Context(), settings.Mail, want)
 			if err != nil {
 				t.Fatal("response blocked local settings access", err)
 			}
@@ -136,11 +119,17 @@ func TestProtectedMailApplyBindsContentAndReleasesLeaseBeforeResponse(t *testing
 		}
 		return w.Code
 	}
-	if status := apply("https://mail.synthetic.invalid/two"); status != 409 || s.mail.URL != "" {
-		t.Errorf("wrong mail endpoint entered process state: HTTP %d", status)
+	if status := save(0, 1); status != http.StatusConflict {
+		t.Fatalf("stale mail settings accepted, HTTP %d", status)
 	}
-	if status := apply("https://mail.synthetic.invalid/one"); status != 200 || s.mail.URL != "https://mail.synthetic.invalid/one" {
-		t.Fatal("current endpoint rejected", status)
+	if mail, err := s.accountMailConfig(t.Context()); err != nil || mail.URL != current {
+		t.Fatal("stale save changed the active mail preferences", err)
+	}
+	if status := save(1, 2); status != http.StatusOK {
+		t.Fatal("current revision rejected", status)
+	}
+	if mail, err := s.accountMailConfig(t.Context()); err != nil || mail.URL != next {
+		t.Fatal("saved mail preferences not applied", err)
 	}
 }
 

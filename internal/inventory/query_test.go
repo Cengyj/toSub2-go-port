@@ -283,10 +283,13 @@ func TestQueryLeaseChecksLegacyRefreshButAllowsUploadEvidence(t *testing.T) {
 			item := importItem(t, r, 1)
 			key := hashParts("refresh", "private-synthetic-refresh-0001")
 			path := r.legacyRefreshPath(key)
+			intent := legacyUploadIntent{Schema: 1, Reference: key, At: time.Now(), Confirmed: evidence != "refresh"}
 			if evidence == "upload" {
 				path = r.legacyUploadPath(key)
+			} else {
+				intent.Operation = "query-refresh"
 			}
-			if err := r.writeRecord(t.Context(), path, legacyUploadIntent{Schema: 1, Reference: key, At: time.Now(), Confirmed: evidence != "refresh"}); err != nil {
+			if err := r.writeRecord(t.Context(), path, intent); err != nil {
 				t.Fatal(err)
 			}
 			lease, err := r.AcquireQuery(t.Context(), item.ID, 0, 0)

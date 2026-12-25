@@ -71,13 +71,16 @@ func TestSetupSeedProofRejectsUnknownModesAndSchemas(t *testing.T) {
 		want  bool
 	}{
 		{"current-automatic", map[string]any{"activation_succeeded": true, "setup_evidence_schema": 1, "activation_mode": "automatic", "seed_verified": true}, true},
-		{"legacy-automatic", map[string]any{"activation_succeeded": true, "activation_mode": "automatic"}, true},
-		{"legacy-no-mode", map[string]any{"activation_succeeded": true}, true},
-		{"manual", map[string]any{"activation_succeeded": true, "activation_mode": "manual", "seed_verified": true}, false},
-		{"explicit-false", map[string]any{"activation_succeeded": true, "seed_verified": false}, false},
+		{"legacy-automatic", map[string]any{"activation_succeeded": true, "activation_mode": "automatic"}, false},
+		{"legacy-no-mode", map[string]any{"activation_succeeded": true}, false},
+		{"missing-schema", map[string]any{"activation_succeeded": true, "activation_mode": "automatic", "seed_verified": true}, false},
+		{"missing-mode", map[string]any{"activation_succeeded": true, "setup_evidence_schema": 1, "seed_verified": true}, false},
+		{"old-session", map[string]any{"activation_succeeded": true, "setup_evidence_schema": 1, "activation_mode": "automatic", "seed_verified": true, "session_ref": nil}, false},
+		{"manual", map[string]any{"activation_succeeded": true, "setup_evidence_schema": 1, "activation_mode": "manual", "seed_verified": true}, false},
+		{"explicit-false", map[string]any{"activation_succeeded": true, "setup_evidence_schema": 1, "activation_mode": "automatic", "seed_verified": false}, false},
 		{"missing-proof", map[string]any{"activation_succeeded": true, "setup_evidence_schema": 1, "activation_mode": "automatic"}, false},
 		{"future-schema", map[string]any{"activation_succeeded": true, "setup_evidence_schema": 2, "activation_mode": "automatic", "seed_verified": true}, false},
-		{"not-activated", map[string]any{"activation_succeeded": false, "activation_mode": "automatic", "seed_verified": true}, false},
+		{"not-activated", map[string]any{"activation_succeeded": false, "setup_evidence_schema": 1, "activation_mode": "automatic", "seed_verified": true}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := SetupTOTPSeedVerified(tc.value); got != tc.want {

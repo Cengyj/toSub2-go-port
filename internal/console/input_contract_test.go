@@ -28,7 +28,6 @@ func TestFrontendInputNormalizesValuesAndClosesAcceptedPrompt(t *testing.T) {
 		{"phone", "phone", "phone", " \t+12025550124\r\n", "+12025550124", "正在向 +12025550124 发送手机验证码"},
 		{"phone_otp", "sms_otp", "phone_otp", " \t9731\r\n", "9731", "正在验证手机验证码"},
 		{"resend_email", "email_otp", "email_otp", "ignored", "r", "正在重新发送邮箱验证码"},
-		{"resend", "email_otp", "email_otp", "ignored", "r", "正在重新发送邮箱验证码"},
 		{"resend_phone", "sms_otp", "phone_otp", "ignored", "r", "正在向 +12025550123 重新发送验证码"},
 		{"change_phone", "sms_otp", "phone_otp", "ignored", "p", "正在返回手机号输入"},
 	} {
@@ -70,7 +69,7 @@ func TestFrontendInputNormalizesValuesAndClosesAcceptedPrompt(t *testing.T) {
 			}
 			waitConsoleState(t, m, j.ID, func(j *jobs.Job) bool { return j.Status == tc.status })
 			inputPath := "/api/jobs/" + j.ID + "/input"
-			status, body := consoleHTTPPost(t, server.URL, inputPath, map[string]any{"action": tc.action, "value": tc.value})
+			status, body := consoleHTTPPost(t, s, server.URL, inputPath, map[string]any{"action": tc.action, "value": tc.value})
 			if status != http.StatusOK {
 				t.Fatalf("valid input rejected: status=%d body=%v", status, body)
 			}
@@ -81,7 +80,7 @@ func TestFrontendInputNormalizesValuesAndClosesAcceptedPrompt(t *testing.T) {
 			if tc.action == "change_phone" && public["currentPhone"] != "" {
 				t.Fatal("change-phone retained the old number")
 			}
-			status, _ = consoleHTTPPost(t, server.URL, inputPath, map[string]any{"action": tc.action, "value": tc.value})
+			status, _ = consoleHTTPPost(t, s, server.URL, inputPath, map[string]any{"action": tc.action, "value": tc.value})
 			if status != http.StatusConflict {
 				t.Fatalf("duplicate input accepted before consumption: %d", status)
 			}
@@ -98,7 +97,7 @@ func TestFrontendInputNormalizesValuesAndClosesAcceptedPrompt(t *testing.T) {
 			if current.Status != "working" || current.Prompt != tc.prompt {
 				t.Fatalf("protocol running event reopened stale prompt: %s %q", current.Status, current.Prompt)
 			}
-			status, _ = consoleHTTPPost(t, server.URL, inputPath, map[string]any{"action": tc.action, "value": tc.value})
+			status, _ = consoleHTTPPost(t, s, server.URL, inputPath, map[string]any{"action": tc.action, "value": tc.value})
 			if status != http.StatusConflict {
 				t.Fatalf("duplicate input accepted during validation: %d", status)
 			}
@@ -117,7 +116,7 @@ func TestFrontendInputNormalizesValuesAndClosesAcceptedPrompt(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				logs := frontendRequest(s, "GET", "/api/jobs/"+j.ID+"/logs", nil, "test")
+				logs := currentAccountRequest(s, "GET", "/api/jobs/"+j.ID+"/logs", nil, "test")
 				secret := strings.TrimSpace(tc.want)
 				for _, surface := range []struct {
 					name string
@@ -311,7 +310,7 @@ func TestFrontendInputRejectsEmptyPasswordAndCodeControlCharacters(t *testing.T)
 				t.Fatal(err)
 			}
 			m.Emit(jobs.JobEvent{JobID: j.ID, Stage: tc.action, Status: jobs.StatusWaitingInput})
-			w := frontendRequest(s, "POST", "/api/jobs/"+j.ID+"/input", map[string]any{"action": tc.action, "value": tc.value}, "test")
+			w := currentAccountRequest(s, "POST", "/api/jobs/"+j.ID+"/input", map[string]any{"action": tc.action, "value": tc.value}, "test")
 			if w.Code != http.StatusBadRequest {
 				t.Fatalf("invalid input accepted: %d", w.Code)
 			}

@@ -3,10 +3,8 @@
 package console
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -14,8 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"tosub2-go-port/internal/privatefile"
-	"tosub2-go-port/internal/replenish"
 	"tosub2-go-port/internal/sub2api"
 )
 
@@ -40,30 +36,7 @@ func BenchmarkMonitorLocalRead(b *testing.B) {
 	}
 }
 
-// Include the cost of checking two disabled policy documents and the target
-// selector. No sensitive material, execution, or upstream adapters are needed.
-func BenchmarkMonitorSavedRead(b *testing.B) {
-	s := localReadConsole(b, 0, 0)
-	dir := filepath.Join(s.cfg.OutputRoot, "inventory-control-v1")
-	for _, target := range []string{"sub2api", "cpa"} {
-		p := replenish.DefaultPolicy()
-		p.Revision, p.ConfigRevision = 1, "private-version"
-		data, err := json.Marshal(map[string]any{"Schema": 2, "Policy": p})
-		if err != nil {
-			b.Fatal(err)
-		}
-		if err := privatefile.Write(b.Context(), filepath.Join(dir, target, "policy.json"), data); err != nil {
-			b.Fatal(err)
-		}
-	}
-	if err := privatefile.Write(b.Context(), filepath.Join(dir, "automatic-target.json"), []byte(`{"schema":1,"target":"cpa","revision":1}`)); err != nil {
-		b.Fatal(err)
-	}
-	measureMonitorRead(b, s, "/api/pool-monitor")
-}
-
-// Use /runs for the old full local page and /run-summary for the new,
-// deliberately narrower view. These are different representations.
+// The full run list and its redacted summary have different response sizes.
 func BenchmarkMonitorHistoryRead(b *testing.B) {
 	b.Run("full", func(b *testing.B) {
 		measureMonitorRead(b, localReadConsole(b, 500, 0), historyReadPath)

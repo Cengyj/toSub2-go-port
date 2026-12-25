@@ -372,19 +372,6 @@ func TestRestorePreservesUnpublishedImportReceiptAcrossBatches(t *testing.T) {
 	if err := r.writeRecord(ctx, r.batchPath(item.BatchID), old); err != nil {
 		t.Fatal(err)
 	}
-	// A schema-1 reservation created before batch ordinals were kept in
-	// history must remain identifiable across an interrupted upgrade.
-	record, err := r.load(ctx, item.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for n := range record.Item.History {
-		e := &record.Item.History[n]
-		e.BatchID, e.FileIndex, e.ItemIndex = "", 0, 0
-	}
-	if err := r.writeRecord(ctx, r.itemPath(item.ID), record); err != nil {
-		t.Fatal(err)
-	}
 	if change := removeItem(t, r, item); change.Code != "LOCAL_REMOVED" {
 		t.Fatal(change)
 	}

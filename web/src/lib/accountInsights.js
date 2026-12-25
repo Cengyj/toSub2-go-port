@@ -128,13 +128,8 @@ function describePartialInsightSources(snapshot) {
 
 // Live flight projection is authoritative, including cancellation/cleanup and
 // a replaced grant whose retained lastAttempt no longer describes the flight.
-// Older servers can still supply only lastAttempt. Never derive progress from
-// the quota percentage, lastSuccessAt, or another account's activity.
 export function describeInsightQueryActivity(snapshot, hasUsage = insightWindows(snapshot).some(window => window && typeof window === "object" && insightPercent(window.usedPercent) !== null)) {
-  const projected = snapshot != null && Object.prototype.hasOwnProperty.call(snapshot, "refreshState");
-  const status = projected ? snapshot.refreshState : snapshot?.lastAttempt?.status;
-  const phase = (projected ? status === "queued" : ["queued", "pending"].includes(status)) ? "queued"
-    : (projected ? status === "active" : ["running", "checking"].includes(status)) ? "running" : "idle";
+  const phase = snapshot?.refreshState === "queued" ? "queued" : snapshot?.refreshState === "active" ? "running" : "idle";
   const active = phase !== "idle", busy = phase === "running";
   const label = !active ? "" : hasUsage ? busy ? "正在刷新" : "等待刷新" : busy ? "正在查询" : "等待查询";
   const description = !active ? "" : hasUsage

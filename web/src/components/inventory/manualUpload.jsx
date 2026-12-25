@@ -68,8 +68,7 @@ export function ManualUploadDialog({token, selection, confirmationProblem, initi
   }
   function readReceipt(value, expected) {
     const interrupted = value.code === "interrupted_check_receipts";
-    const unresolved = value.results.some(row => row.outcome === "unknown" ||
-      (!row.outcome && ["checking","claimed","dispatching","unconfirmed","upload_unknown"].includes(row.state)));
+    const unresolved = value.results.some(row => row.outcome === "unknown");
     setProgress(null);
     evidence.current = null;
     setReceipt(value);
@@ -150,7 +149,7 @@ export function ManualUploadDialog({token, selection, confirmationProblem, initi
           {!action.busy && !receipt && progress?.savedIds.length > 0 && <Notice>最近一次回执已确认保存 {progress.savedIds.length} / {items.length} 条。</Notice>}
           {receipt && <><p className="inventory-upload-summary" role="status">{reasonText(receipt.code,record.target)} · 实际派发 {receipt.dispatched} 条，确认保存 {receipt.accepted} 条。</p>
             <UploadResults run={receipt} items={items}/>
-            {["management_unauthorized", "management_forbidden", "management_locked", "management_denied"].includes(receipt.code) &&
+            {["management_unauthorized", "management_forbidden", "management_locked"].includes(receipt.code) &&
               <button type="button" className="selection-text-button" onClick={() => { onClose(); onConfigure(record.target); }}>打开服务配置</button>}</>}
         </>}
         <Notice warning={warn}>{message}</Notice>

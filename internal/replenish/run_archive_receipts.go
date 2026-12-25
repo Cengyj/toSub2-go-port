@@ -24,14 +24,6 @@ func (r *Run) archiveConfirmed() bool {
 		if !r.archiveSelectedDeletion() {
 			return false
 		}
-		if len(r.CleanupResults) == 0 {
-			// Legacy receipts before per-account rows use the original
-			// selected ID, HTTP status and counters as their sole evidence.
-			// Only skip recounting those counters after checking all three.
-			legacy := *r
-			legacy.Cleaned, legacy.CleanupDispatched = 0, 0
-			return legacy.Settled()
-		}
 	}
 	return r.Settled()
 }
@@ -40,25 +32,16 @@ func (r *Run) archiveManualSelection() bool {
 	n := len(r.Results)
 	if n == 0 || n > MaxManualUpload || n != r.Planned || r.Remaining != n-r.Dispatched ||
 		r.Pending < 0 || r.Pending > n || len(r.Claims) > n ||
-		len(r.Selections) != 0 && (len(r.Selections) != n || !inventory.ValidSelections(r.Selections)) {
+		len(r.Selections) != n || !inventory.ValidSelections(r.Selections) {
 		return false
 	}
 	// Claims form an ordered subset: a preflight refusal may have a
 	// selection and child ID, but never reached a claim or a dispatch.
-	var items map[string]bool
-	if len(r.Selections) == 0 {
-		items = make(map[string]bool, n)
-	}
 	children := make(map[string]bool, n)
 	claimed, dispatched, accepted, health := 0, 0, 0, 0
 	for i := range r.Results {
 		row := &r.Results[i]
-		if items != nil {
-			if !inventory.ValidItemID(row.ID) || items[row.ID] {
-				return false
-			}
-			items[row.ID] = true
-		} else if r.Selections[i].ID != row.ID {
+		if r.Selections[i].ID != row.ID {
 			return false
 		}
 		if op := row.OperationID; op != "" {
@@ -80,7 +63,7 @@ func (r *Run) archiveManualSelection() bool {
 		}
 		outcome := deliveryOutcome(row.State, row.Code)
 		if outcome == "saved" || outcome == "rejected" {
-			if !ownsClaim && (len(r.Selections) > 0 || len(r.Claims) > 0) {
+			if !ownsClaim {
 				return false
 			}
 			dispatched++
@@ -96,14 +79,13 @@ func (r *Run) archiveManualSelection() bool {
 		return false
 	}
 	return claimed == len(r.Claims) && r.Dispatched == dispatched && r.Accepted == accepted &&
-		(r.Code != "manual_upload_complete" || accepted == n) && (len(r.Selections) == 0 || r.Pending == health)
+		(r.Code != "manual_upload_complete" || accepted == n) && r.Pending == health
 }
 
-// Per-stage totals describe the original response. A subsequent CPA
-// confirmation of an unknown row does not rewrite those counters.
+// Settled checks the original counters. Archiving additionally requires
+// unique remote identities and the original cleanup eligibility evidence.
 func (r *Run) archiveCleanup() bool {
 	seen := make(map[string]bool)
-	sent, deleted := 0, 0
 	for i := range r.CleanupResults {
 		row := &r.CleanupResults[i]
 		switch row.Outcome {
@@ -112,7 +94,6 @@ func (r *Run) archiveCleanup() bool {
 				return false
 			}
 			seen[row.RemoteID] = true
-			sent++
 			if row.Outcome == "deleted" {
 				// A later CPA absence check is independent of the failed
 				// transport. A direct deletion claim requires its own status.
@@ -122,7 +103,6 @@ func (r *Run) archiveCleanup() bool {
 				if row.RepairDecision == "local_absence" && (row.UpstreamStatus != http.StatusUnauthorized || row.ObservedAt.IsZero()) {
 					return false
 				}
-				deleted++
 			}
 		default:
 			// CPA can skip a previously confirmed removal. Its operation
@@ -133,21 +113,13 @@ func (r *Run) archiveCleanup() bool {
 			}
 		}
 	}
-	// A pre-stage journal can omit counters. Settled still verifies
-	// positive counts and every individual response in those records.
-	return r.CleanupStage == nil || r.CleanupStage.Dispatched == sent && r.CleanupDispatched == sent &&
-		r.CleanupStage.Cleaned == deleted && r.Cleaned == deleted
+	return true
 }
 
 func (r *Run) archiveSelectedDeletion() bool {
 	if r.Target != "sub2api" || !remote.ValidSub2AccountID(r.RemoteID) || r.Pending != 0 ||
 		r.Cleaned < 0 || r.Cleaned > 1 || r.CleanupDispatched < 0 || r.CleanupDispatched > 1 {
 		return false
-	}
-	if len(r.CleanupResults) == 0 {
-		outcome := settledDeletionOutcome(r.Code, r.HTTPStatus)
-		return outcome != "" && (outcome == "deleted") == (r.Cleaned == 1) &&
-			(outcome != "not_sent" || r.CleanupDispatched == 0)
 	}
 	if len(r.CleanupResults) != 1 {
 		return false

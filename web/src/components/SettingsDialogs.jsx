@@ -26,7 +26,7 @@ export function SmsSettingsDialog({
         <div className="dialog-header">
           <div>
             <h2 id="sms-settings-title">接码平台配置</h2>
-            <span>{protection?.enabled ? "接码配置保存在本机服务" : "配置保存在当前浏览器"}</span>
+            <span>接码配置保存在本机服务</span>
           </div>
           <button type="button" className="icon-button" onClick={() => setSmsSettingsOpen(false)} title="关闭" disabled={protection?.saving}>
             <X size={18} />
@@ -145,7 +145,7 @@ export function SmsSettingsDialog({
         {smsSettingsError && <div className="dialog-error" role="alert"><CircleAlert size={15} />{smsSettingsError}</div>}
         <div className="dialog-footer">
           <button type="button" className="cancel-button" onClick={() => setSmsSettingsOpen(false)} disabled={protection?.saving}>取消</button>
-          <button type="submit" className="primary-button" disabled={!draftSmsProvider.definition || protection?.enabled && !protection.canSave}>
+          <button type="submit" className="primary-button" disabled={!draftSmsProvider.definition || !protection?.canSave}>
             <Check size={17} />保存配置
           </button>
         </div>
@@ -171,7 +171,7 @@ export function MailSettingsDialog({
         <div className="dialog-header">
           <div>
             <h2 id="mail-request-settings-title">邮件 API 请求配置</h2>
-            <span>{protection?.enabled ? "用于账号操作中的邮件收码请求" : "配置保存在当前浏览器，请求内容不会写入任务日志"}</span>
+            <span>用于账号操作中的邮件收码请求</span>
           </div>
           <button type="button" className="icon-button" onClick={() => setMailRequestSettingsOpen(false)} disabled={mailRequestSettingsSaving} title="关闭">
             <X size={18} />
@@ -230,7 +230,7 @@ export function MailSettingsDialog({
         {mailRequestSettingsError && <div className="dialog-error" role="alert"><CircleAlert size={15} />{mailRequestSettingsError}</div>}
         <div className="dialog-footer">
           <button type="button" className="cancel-button" onClick={() => setMailRequestSettingsOpen(false)} disabled={mailRequestSettingsSaving}>取消</button>
-          <button type="submit" className="primary-button" disabled={mailRequestSettingsSaving || !token || protection?.enabled && !protection.canSave}>
+          <button type="submit" className="primary-button" disabled={mailRequestSettingsSaving || !token || !protection?.canSave}>
             {mailRequestSettingsSaving ? <LoaderCircle className="spin" size={17} /> : <Check size={17} />}
             保存配置
           </button>
@@ -296,7 +296,7 @@ export function Sub2ApiSettingsDialog({
               spellCheck="false"
               aria-describedby="sub2api-key-help"
             />
-            <small id="sub2api-key-help" className="settings-field-help" role="status">{sub2apiKeyNotice || sub2ApiKeyHelp}{!protection?.enabled && " 当前会话使用此密钥，刷新页面后请重新输入。"}</small>
+            <small id="sub2api-key-help" className="settings-field-help" role="status">{sub2apiKeyNotice || sub2ApiKeyHelp}</small>
           </label>
           <Sub2ApiGroupPicker groups={sub2apiGroups} selected={sub2apiSettingsDraft.groupIds} loaded={sub2apiGroupsLoaded}
             onToggle={setSub2ApiGroupChecked} onChange={groupIds => setSub2apiSettingsDraft(current => ({...current, groupIds}))}/>
@@ -386,7 +386,7 @@ export function Sub2ApiSettingsDialog({
           </button>
           <span className="dialog-actions-spacer" />
           <button type="button" className="cancel-button" onClick={() => setSub2apiSettingsOpen(false)} disabled={sub2apiSettingsSaving}>取消</button>
-          <button type="submit" className="primary-button" disabled={Boolean(sub2apiKeyNotice) || applyOnly || sub2apiSettingsSaving || sub2apiSettingsVerificationRequired || sub2apiSettingsVerifying || protection?.enabled && !protection.canSave}>
+          <button type="submit" className="primary-button" disabled={Boolean(sub2apiKeyNotice) || applyOnly || sub2apiSettingsSaving || sub2apiSettingsVerificationRequired || sub2apiSettingsVerifying || !protection?.canSave}>
             {sub2apiSettingsSaving ? <LoaderCircle className="spin" size={16} /> : <Check size={16} />}保存配置
           </button>
         </div>

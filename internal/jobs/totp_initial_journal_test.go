@@ -12,7 +12,7 @@ import (
 
 func initialResetJournal(email string) map[string]any {
 	return map[string]any{
-		"version": 1, "operation_scope": "current_session", "email": email, "reset_totp_requested": true,
+		"version": 1, "operation_scope": "current_session", "email": email, "operation_id": "initial-op", "reset_totp_requested": true,
 		"mutation_schema": 1, "disable_dispatch": "not_sent", "enroll_dispatch": "not_sent", "activation_dispatch": "not_sent",
 		"reset_totp_phase": "initial", "reset_totp_status": "failed",
 		"activation_succeeded": false, "activation_verified": false,
@@ -39,13 +39,14 @@ func TestOtherTOTPJournalOnlyPermitsStrictlyUnmodifiedInitialState(t *testing.T)
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, _, j, peer := resetManagerFixture(t)
+			registerCompletionFixture(t, m.store.Root)
 			private, err := store.New(filepath.Join(m.store.Root, peer.ID))
 			if err != nil {
 				t.Fatal(err)
 			}
 			journal := initialResetJournal(j.Email)
 			tc.edit(journal)
-			if err := private.WriteJSON(context.Background(), "totp-setup-result.json", journal); err != nil {
+			if err := writeResetJournalFixture(t.Context(), private.Path("totp-setup-result.json"), j.Email, journal); err != nil {
 				t.Fatal(err)
 			}
 			before, err := os.ReadFile(private.Path("totp-setup-result.json"))
@@ -66,11 +67,12 @@ func TestOtherTOTPJournalOnlyPermitsStrictlyUnmodifiedInitialState(t *testing.T)
 
 func TestOtherInitialTOTPJournalAllowsFreshResetAfterRestart(t *testing.T) {
 	m, vault, j, peer := resetManagerFixture(t)
+	registerCompletionFixture(t, m.store.Root)
 	private, err := store.New(filepath.Join(m.store.Root, peer.ID))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := private.WriteJSON(context.Background(), "totp-setup-result.json", initialResetJournal(j.Email)); err != nil {
+	if err := writeResetJournalFixture(t.Context(), private.Path("totp-setup-result.json"), j.Email, initialResetJournal(j.Email)); err != nil {
 		t.Fatal(err)
 	}
 	restored := NewManager(context.Background(), 1, m.store, nil)

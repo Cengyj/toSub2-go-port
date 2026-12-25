@@ -19,8 +19,6 @@
 }
 .policy-target-line { grid-area: target; flex-wrap: nowrap; }
 .policy-target-line h2 { margin: 0; font-size: 16px; font-weight: 500; line-height: 1.4; color: var(--policy-heading); }
-.policy-command .policy-target-picker select { width: 104px; min-height: 32px; padding: 4px 8px; font-size: 13px; font-weight: 400; color: var(--policy-ink); }
-.policy-target-picker { margin-inline-start: 4px; }
 .policy-target-actions { grid-area: actions; flex-wrap: nowrap; margin-inline-start: auto; }
 .policy-target-actions .secondary-button { min-height: 32px; padding: 5px 10px; }
 .policy-target-actions .secondary-button { color: var(--policy-heading); font-weight: 500; }
@@ -109,8 +107,6 @@
 @container policy (max-width: 530px) {
   .policy-target-bar { padding-block: 12px; }
   .policy-target-line { gap: 7px; }
-  .policy-command .policy-target-picker select { width: 92px; }
-  .policy-target-picker { margin-inline-start: 0; }
   .policy-editor-footer .inventory-actions { margin-inline-start: auto; }
 }
 @container policy (max-width: 340px) {

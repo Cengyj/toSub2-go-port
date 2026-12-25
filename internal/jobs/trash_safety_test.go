@@ -245,7 +245,7 @@ func TestTrashPauseHookPrecedesCancellationAndGatesOtherOperations(t *testing.T)
 	if _, err := m.LoadCredentialsContext(t.Context(), job.ID); err == nil {
 		t.Fatal("credential export bypassed pause gate")
 	}
-	if m.Input(job.ID, map[string]any{"email_otp": "123456"}) {
+	if applyJobTestInput(m, job.ID, map[string]any{"email_otp": "123456"}) {
 		t.Fatal("input bypassed pause gate")
 	}
 	if m.Delete([]string{job.ID}) != 0 {
@@ -287,8 +287,13 @@ func TestTrashRestoreStaysPausedAcrossRestartAndKeepsPrivateResults(t *testing.T
 	}
 	discoveryFixture(t, st.Root, job.ID, job.Email, StatusQueued, true, true)
 	path := filepath.Join(st.Root, job.ID, "password-add-result.json")
-	contents := []byte(`{"version":1,"email":"paused@example.test","password":"synthetic-new-password"}`)
-	if err := os.WriteFile(path, contents, 0600); err != nil {
+	const pending = "Synthetic-pending-password9!"
+	if err := vault.Save(job.Email, credentials.Credentials{PendingPassword: pending}); err != nil {
+		t.Fatal(err)
+	}
+	writePasswordResultFixture(t, path, job.Email, pending)
+	contents, err := os.ReadFile(path)
+	if err != nil {
 		t.Fatal(err)
 	}
 	m.mu.Lock()

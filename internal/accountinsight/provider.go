@@ -8,13 +8,7 @@ import (
 )
 
 func (s *Service) listAccounts() ([]Account, error) {
-	var list []Account
-	var err error
-	if s.provider.ListAccounts != nil {
-		list, err = s.provider.ListAccounts()
-	} else {
-		list = s.provider.Accounts()
-	}
+	list, err := s.provider.ListAccounts()
 	if err != nil {
 		// Provider failures may contain paths or credentials. Keep the public
 		// failure closed and never use an accompanying partial inventory.
@@ -111,7 +105,7 @@ func (s *Service) restoreUnconfirmedSnapshots() {
 // Keep the original file for diagnosis and normal account retention.
 func (s *Service) restoreSnapshot(row storedSnapshot) {
 	snap := &row.Snapshot
-	if _, err := protocol.NormalizeAuthorizationMethod(snap.AuthorizationMethod); err != nil {
+	if snap.AuthorizationMethod != protocol.AuthorizationMethodChatGPT || row.AccountRevision == "" {
 		return
 	}
 	snap.Stale = true

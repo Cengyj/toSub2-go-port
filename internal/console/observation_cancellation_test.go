@@ -37,7 +37,7 @@ func TestObservationCancellationUsesSeenFlightDuringMaintenance(t *testing.T) {
 			}
 			t.Cleanup(unblock)
 			base := "/api/account-" + kind
-			request := map[string]any{"ids": []string{id}}
+			request := selectedObservationRequest(id)
 			if w := frontendRequest(s, http.MethodPost, base+"/refresh", request, "test"); w.Code != http.StatusAccepted {
 				t.Fatal("fixture did not start", w.Code)
 			}
@@ -75,6 +75,28 @@ func TestObservationCancellationUsesSeenFlightDuringMaintenance(t *testing.T) {
 			}
 			if revision == "" || receipt == "" {
 				t.Fatal("no active cancellation identity")
+			}
+			unbound := []string{"", `{}`, `{"authorizationRevision":"` + revision + `"}`}
+			if kind == "quality" {
+				unbound = []string{
+					`{"ids":["normal-10"]}`,
+					`{"ids":["normal-10"],"checkIds":{}}`,
+					`{"ids":["normal-10"],"checkIds":{"normal-10":"` + receipt + `"},"all":false}`,
+					`{"ids":["normal-10","second-20"],"checkIds":{"normal-10":"` + receipt + `"}}`,
+					`{"ids":["normal-10"],"checkIds":{"second-20":"` + receipt + `"}}`,
+					`{"ids":["normal-10"],"checkIds":{"normal-10":"` + receipt + `"},"authorizationRevisions":{"second-20":"r1"}}`,
+					`{"ids":["normal-10"],"checkIds":{"normal-10":"` + receipt + `"},"accountVersions":{"normal-10":"normal-10-row"}}`,
+				}
+			}
+			for _, body := range unbound {
+				if w := accountInsightAPIRequest(s, http.MethodPost, path, body); w.Code != http.StatusBadRequest {
+					t.Fatalf("unbound cancellation returned HTTP %d", w.Code)
+				}
+				select {
+				case <-stopping:
+					t.Fatal("unbound cancellation stopped the active observation")
+				default:
+				}
 			}
 			cancel := func(rev, number string) int {
 				body := map[string]any{"authorizationRevision": rev, "queryId": number}
@@ -116,14 +138,14 @@ func TestObservationCancellationUsesSeenFlightDuringMaintenance(t *testing.T) {
 func TestObservationCancellationRejectsAmbiguousAccountFields(t *testing.T) {
 	f := newAccountInsightAPIFixture(t, nil)
 	const path = "/api/account-insights/queries/synthetic-first/cancel"
-	for _, body := range []string{`{"queryId":null}`, `{"queryId":""}`, `{"queryId":"bad id"}`, `{"QueryID":"case-alias"}`, `{"unknown":null}`, `{"queryId":"old","queryId":"new"}`, `{"authorizationRevision":null}`} {
+	for _, body := range []string{"", `{}`, `{"authorizationRevision":"old"}`, `{"queryId":null}`, `{"queryId":""}`, `{"queryId":"bad id"}`, `{"QueryID":"case-alias"}`, `{"unknown":null}`, `{"queryId":"old","queryId":"new"}`, `{"authorizationRevision":null}`} {
 		if w := accountInsightAPIRequest(f.server, http.MethodPost, path, body); w.Code != 400 {
-			t.Fatalf("ambiguous fields downgraded to legacy cancellation: %d", w.Code)
+			t.Fatalf("ambiguous fields allowed a cancellation: %d", w.Code)
 		}
 	}
-	for _, body := range []string{"", `{}`, `{"queryId":"observed"}`} {
+	for _, body := range []string{`{"queryId":"observed"}`, `{"queryId":"observed","authorizationRevision":"r1"}`} {
 		if w := accountInsightAPIRequest(f.server, http.MethodPost, path, body); w.Code != 200 {
-			t.Fatal("legacy or numbered request rejected", w.Code)
+			t.Fatal("numbered request rejected", w.Code)
 		}
 	}
 }

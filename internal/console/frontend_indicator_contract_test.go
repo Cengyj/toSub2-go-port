@@ -73,8 +73,8 @@ func TestFrontendIndicatorsUseReadableFlatHierarchy(t *testing.T) {
 			}
 		})
 	}
-	grid := readStyle("components/account-quality.css", ".quality-history-grid")
-	if grid["display"] != "grid" || grid["grid-template-columns"] != "repeat(5, 20px)" {
+	grid := readStyle("components/account-quality.css", ".quality-run-track")
+	if grid["display"] != "grid" || grid["grid-template-columns"] != "repeat(5, 4px)" {
 		t.Fatal("probe history lost its five-cell grid")
 	}
 }
@@ -143,15 +143,17 @@ func TestFrontendIndicatorProbePreservesHistoricalAndUnknownMeaning(t *testing.T
 	frontendPollingRun(t, vm, `
 const accountLabel="synthetic.history@example.invalid";let opened=0;
 for(const snapshot of [undefined,{}, {lastAttempt:{status:"never"}}, {lastAttempt:{status:"failed",errorCode:"invalid_response"}}, {probeHistory:[]}]){
- assert(renderComponent("AccountQualitySummary",{snapshot,accountLabel,onOpen(){opened++;}})===null,"unqueried or unrecorded probe rendered an unknown placeholder");
+ assert(!indicatorClass(renderComponent("AccountQualityStatus",{snapshot,accountLabel,onOpen(){opened++;}}),"quality-run-bar").length,"unqueried or unrecorded probe rendered an unknown placeholder");
 }
-const result={model:"synthetic-model",ruleVersion:"reasoning-six-v1",score:5,total:6,verdict:"normal",checkedAt:"2026-11-04T00:00:00Z"};
+const result={model:"synthetic-model",ruleVersion:"candy-v1",score:1,total:1,verdict:"normal",checkedAt:"2026-11-04T00:00:00Z"};
+const probeHistory=[{...result,id:"recorded",kind:"candy",status:"success",finishedAt:result.checkedAt}];
+assert(!indicatorClass(renderComponent("AccountQualityStatus",{snapshot:{lastResult:result,lastAttempt:{status:"success"}},accountLabel,onOpen(){opened++;}}),"quality-run-bar").length,"unrecorded result gained a historical cell");
 for(const state of ["eligible","active","queued"]){
- const snapshot={state,stale:true,staleReason:"expired",lastAttempt:{status:state==="eligible"?"success":state==="active"?"running":"queued"},lastResult:result},before=JSON.stringify(snapshot);
- const tree=renderComponent("AccountQualitySummary",{snapshot,accountLabel,onOpen(){opened++;}});
- const button=indicatorContract(tree,["5/6","已过期"],[accountLabel,"查看推理探针详情"],{requirePill:false});
- assert(indicatorClass(button,"quality-history-cell").length===1&&!content(button).includes("未知"),"history count invented attempts or restored unknown text");
- assert(button.props["aria-busy"]===(state==="active")&&indicatorClass(button,"quality-history-activity").length===(state==="eligible"?0:1),"live probe activity replaced or expanded completed history");
+ const snapshot={state,probeHistory,stale:true,staleReason:"expired",lastAttempt:{status:state==="eligible"?"success":state==="active"?"running":"queued"},lastResult:result},before=JSON.stringify(snapshot);
+ const tree=renderComponent("AccountQualityStatus",{snapshot,accountLabel,onOpen(){opened++;}});
+ const button=indicatorContract(tree,[],["1/1","已过期",accountLabel,"点击查看详情"],{requirePill:false});
+ assert(indicatorClass(button,"quality-run-bar").length===1&&!content(button).includes("未知"),"history count invented attempts or restored unknown text");
+ assert(button.props["aria-busy"]===(state==="active")&&indicatorClass(button,"quality-run-activity").length===(state==="eligible"?0:1),"live probe activity replaced or expanded completed history");
  button.props.onClick();assert(JSON.stringify(snapshot)===before,"history viewing modified stored results");
 }
 assert(opened===3&&requests.length===0&&timers.size===0,"history presentation submitted model work");unmount();
@@ -162,18 +164,25 @@ func TestFrontendIndicatorProbeResultPreservesIndependentMeasuredScoreAndVerdict
 	vm := frontendInsightsVM(t, "components/account-quality.jsx")
 	frontendPollingRun(t, vm, frontendIndicatorContractQueries)
 	frontendPollingRun(t, vm, `
-const accountLabel="synthetic.aggregate@example.invalid",baseResult={model:"synthetic-model",ruleVersion:"reasoning-six-v1",total:6,checkedAt:"2026-11-04T00:00:00Z",durationMs:3200};let opened=0;
-for(let score=0;score<=6;score++){
- const snapshot={state:"eligible",persisted:true,lastAttempt:{status:"success"},lastResult:{...baseResult,score,verdict:score>=5?"normal":"degraded"}},before=JSON.stringify(snapshot);
- const tree=renderComponent("AccountQualitySummary",{snapshot,accountLabel,onOpen(){opened++;}});
- const button=indicatorContract(tree,[score+"/6"],[score+"/6",accountLabel,"查看推理探针详情"],{requirePill:false});
- const cells=indicatorClass(button,"quality-history-cell");
- assert(cells.length===1&&cells[0].props["data-tone"]===(score>=5?"success":"warning"),"historical score changed its measured outcome or expanded into multiple attempts");
- assert(cells[0].props.role==="img"&&cells[0].props["aria-label"].includes(score+"/6"),"grid cell relied on color alone or lost its true denominator");
+const accountLabel="synthetic.aggregate@example.invalid",baseResult={model:"synthetic-model",ruleVersion:"candy-v1",total:1,checkedAt:"2026-11-04T00:00:00Z",durationMs:3200};let opened=0;
+for(const score of [0,1]){
+ const lastResult={...baseResult,score,verdict:score===1?"normal":"degraded"};
+ const probeHistory=[{...lastResult,id:"measured",kind:"candy",status:"success",finishedAt:lastResult.checkedAt}];
+ const snapshot={state:"eligible",persisted:true,lastAttempt:{status:"success"},lastResult,probeHistory},before=JSON.stringify(snapshot);
+ const tree=renderComponent("AccountQualityStatus",{snapshot,accountLabel,onOpen(){opened++;}});
+ const button=indicatorContract(tree,[],[score+"/1",accountLabel,"点击查看详情"],{requirePill:false});
+ const cells=indicatorClass(button,"quality-run-bar");
+ assert(cells.length===1&&cells[0].props["data-outcome"]===(score===1?"passed":"incorrect"),"historical score changed its measured outcome or expanded into multiple attempts");
+ assert(cells[0].props.role==="img"&&cells[0].props["aria-label"].includes(score+"/1"),"grid cell relied on color alone or lost its true denominator");
  assert(!indicatorNodes(button,node=>node.type==="progress"||node.props?.role==="progressbar").length&&!indicatorClass(button,"quality-score").length,"probe grid was treated as quota progress or retained the old text display");
  button.props.onClick();assert(JSON.stringify(snapshot)===before,"history interaction changed source data");
 }
-assert(opened===7&&requests.length===0&&timers.size===0,"history grid triggered model calls");unmount();
+for(let score=0;score<=6;score++){
+ const candidate={id:"obsolete",kind:"candy",status:"success",score,total:6,verdict:score>=5?"normal":"degraded",finishedAt:baseResult.checkedAt};
+ const snapshot={probeHistory:[candidate],lastResult:{...candidate,ruleVersion:"reasoning-six-v1",checkedAt:baseResult.checkedAt}};
+ assert(!indicatorClass(renderComponent("AccountQualityStatus",{snapshot,accountLabel,onOpen(){opened++;}}),"quality-run-bar").length,"obsolete multi-question result entered the current history grid");
+}
+assert(opened===2&&requests.length===0&&timers.size===0,"history grid triggered model calls");unmount();
 `)
 }
 

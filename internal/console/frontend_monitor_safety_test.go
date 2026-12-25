@@ -102,9 +102,9 @@ func TestFrontendMonitorInterlockPresentation(t *testing.T) {
 	frontendPollingRun(t, vm, frontendPoolReady+frontendPoolHook+`
 const off={readable:true,saved:false,busy:false,enabled:false,cleanupEnabled:false,refreshEnabled:false,intervalMinutes:5,revision:0};
 const inventory={selection:{target:"cpa",revision:1},targets:{cpa:{...off,saved:true,revision:4,cleanupEnabled:true},sub2api:off}};
-hook.reload();replyPool(0,{...poolReady,safety:{reason:"maintenance",inventory}});
+hook.reload();replyPool(0,{...poolReady,inventoryTarget:"cpa",inventoryTargetRevision:1,safety:{reason:"maintenance",inventory}});
 `)
-	frontendPollingRun(t, vm, `hook=renderPool();assert(hook.status.safety.warning.includes("维护")&&!hook.status.safety.saveBlocked&&hook.status.safety.targets.cpa.cleanupEnabled,"interlock lost independent switch or local message");hook.check();hook.refresh();assert(requests.length===2&&!requests[1].options.method,"paused check submitted");replyPool(1,{...poolReady,safety:{reason:"account_unconfirmed",saveBlocked:true,inventory}});`)
+	frontendPollingRun(t, vm, `hook=renderPool();assert(hook.status.safety.warning.includes("维护")&&!hook.status.safety.saveBlocked&&hook.status.safety.targets.cpa.cleanupEnabled,"interlock lost independent switch or local message");hook.check();hook.refresh();assert(requests.length===2&&!requests[1].options.method,"paused check submitted");replyPool(1,{...poolReady,inventoryTarget:"cpa",inventoryTargetRevision:1,safety:{reason:"account_unconfirmed",saveBlocked:true,inventory}});`)
 	frontendPollingRun(t, vm, `hook=renderPool();assert(hook.status.safety.saveBlocked&&hook.status.safety.warning.includes("阻止保存"),"disk drift not visible");hook.setDraft(prev=>({...prev,cooldownMinutes:"15"}));hook=renderPool();savePool(hook);hook.check();assert(requests.length===2,"disk drift allowed stale write");unmount();`)
 }
 
@@ -130,7 +130,7 @@ func TestFrontendMonitorBrowsingStopsRetainedCallbacks(t *testing.T) {
 
 func TestFrontendMonitorKnownGuardSurvivesPartialResponses(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/poolMonitor.js")
-	frontendPollingRun(t, vm, frontendPoolReady+frontendPoolHook+`const off={readable:true,saved:false,busy:false,enabled:false,cleanupEnabled:false,refreshEnabled:false,intervalMinutes:5,revision:0};const targets={sub2api:off,cpa:off};hook.reload();replyPool(0,{...poolReady,safety:{reason:"inventory_unconfirmed",inventory:{selection:null,targets}}});`)
+	frontendPollingRun(t, vm, frontendPoolReady+frontendPoolHook+`const off={readable:true,saved:false,busy:false,enabled:false,cleanupEnabled:false,refreshEnabled:false,intervalMinutes:5,revision:0};const targets={sub2api:off,cpa:off};hook.reload();replyPool(0,{...poolReady,safety:{reason:"account_unconfirmed",saveBlocked:true,inventory:{selection:null,targets}}});`)
 	frontendPollingRun(t, vm, `hook=renderPool();assert(hook.status.safety.warning,"unreadable safety looked normal");hook.setDraft(prev=>({...prev,cooldownMinutes:"29"}));hook.refresh();replyPool(1,{...poolReady,safety:{}});`)
 	frontendPollingRun(t, vm, `hook=renderPool();assert(hook.status.safety.saveBlocked,"partial guard accepted");hook.reload();replyPool(2,poolReady);`)
 	frontendPollingRun(t, vm, `hook=renderPool();assert(hook.dirty&&hook.draft.cooldownMinutes==="29"&&hook.status.safety.saveBlocked&&hook.readError,"missing guard silently discarded draft");savePool(hook);hook.check();assert(requests.length===3,"degraded reads permitted write");unmount();`)

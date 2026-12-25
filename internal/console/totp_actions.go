@@ -10,9 +10,6 @@ import (
 // TOTP security options are explicit booleans. Null/string/number inputs must
 // never turn an ordinary enrollment into a destructive factor replacement.
 func normalizeTOTPAction(action string, values map[string]any) (string, error) {
-	if err := discardLegacyPasswordLogin(action, values); err != nil {
-		return "", err
-	}
 	if err := rejectRemovedAuthenticationInputs(values); err != nil {
 		return "", err
 	}
@@ -79,16 +76,15 @@ func totpRecoveryBlocked(j *jobs.Job) bool {
 	return j.TOTPRecoveryPending || j.TOTPCredentialInvalidated
 }
 
-// A terminal reset can admit another explicit operation after saving the new
-// seed, including completed metadata from before per-operation commit evidence.
-// Any uncertain mutation keeps its isolation gate.
+// A completed reset must have its own verified local commit. A failed
+// pre-mutation attempt can still be retried from the initial phase.
 func canRestartCompletedTOTPReset(j *jobs.Job) bool {
 	if totpRecoveryBlocked(j) || !j.ResetTOTP {
 		return false
 	}
 	switch j.TOTPResetPhase {
 	case "credential_persisted":
-		if !j.HasTOTPKey || (!j.TOTPResetCommitted && !canRestartLegacyCompletedTOTPReset(j)) {
+		if !j.HasTOTPKey || !j.TOTPResetCommitted || !j.TOTPActivationVerified || j.TOTPResetOperationID == "" {
 			return false
 		}
 	case "initial":
@@ -108,21 +104,6 @@ func canRestartCompletedTOTPReset(j *jobs.Job) bool {
 		return true
 	}
 	return false
-}
-
-// This only admits a new user request. It does not invent activation evidence
-// or mark an old operation committed. Journal, vault and account gates still
-// apply before admission, and the new run must confirm its own live factor.
-func canRestartLegacyCompletedTOTPReset(j *jobs.Job) bool {
-	if j.TOTPResetOperationID != "" || j.TOTPActivationVerified || j.TOTPResetCommitted ||
-		j.Status != jobs.StatusSucceeded || j.OperationStatus != "succeeded" || j.Stage != "complete" ||
-		!j.TOTPKnownEnabled || j.TOTPResetStatus != "activated" || j.TOTPWorkflowStatus != "succeeded" ||
-		j.TOTPResetError != "" || j.TOTPSetupError != "" || j.TOTPWorkflowError != "" {
-		return false
-	}
-	return (!j.LogoutAllDevicesAfterTOTP || j.LogoutAllDevicesStatus == "succeeded") &&
-		(!j.ReloginAfterTOTP || j.TOTPReloginStatus == "succeeded") &&
-		(!j.UploadAfterTOTP || j.TOTPUploadStatus == "succeeded")
 }
 
 // Each new reset performs an ordinary login and live identity checks. A failed

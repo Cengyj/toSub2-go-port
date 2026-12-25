@@ -48,7 +48,7 @@ func enrollmentFactorID(record map[string]any, email, secret, uri string, requir
 	}
 	factorID, _ := record["new_totp_factor_id"].(string)
 	factor, hasFactor := record["enrollment_factor"].(map[string]any)
-	// Legacy setup receipts did not include a factor ID. They remain unbound
+	// Initial enrollment may lack a factor ID. Keep those credentials unbound
 	// until the login server accepts this seed against an advertised factor.
 	if !required && factorID == "" && !hasFactor {
 		return "", nil
@@ -80,23 +80,17 @@ func commitActivatedTOTP(ctx context.Context, vault credentials.Store, manager *
 	if b.operationID == "" || b.factorID == "" || b.secret == "" || c.TOTPResetOperationID != b.operationID {
 		return errors.New("TOTP_COMPLETION_CONFLICT: 当前凭据不属于本次激活操作，未覆盖凭据")
 	}
-	needsSave := c.TOTPResetPending || c.TOTPFactorID == ""
 	if c.TOTPResetPending {
-		if c.PendingTOTPSecret != b.secret || c.PendingTOTPURI != b.uri || (c.PendingTOTPFactorID != "" && c.PendingTOTPFactorID != b.factorID) {
+		if c.PendingTOTPSecret != b.secret || c.PendingTOTPURI != b.uri || c.PendingTOTPFactorID != b.factorID {
 			return errors.New("TOTP_COMPLETION_CONFLICT: 待保存凭据与本次登记材料不一致")
 		}
-		c.TOTPSecret, c.TOTPResetPending = b.secret, false
+		c.TOTPSecret, c.TOTPFactorID, c.TOTPResetPending = b.secret, b.factorID, false
 		c.PendingTOTPSecret, c.PendingTOTPURI, c.PendingTOTPFactorID = "", "", ""
-	} else if c.TOTPSecret != b.secret || (c.TOTPFactorID != "" && c.TOTPFactorID != b.factorID) || c.PendingTOTPSecret != "" || c.PendingTOTPURI != "" || c.PendingTOTPFactorID != "" {
-		return errors.New("TOTP_COMPLETION_CONFLICT: 已保存的有效凭据与本次激活证据不一致，未覆盖凭据")
-	}
-	// A crash can leave an already-active seed. Backfill a missing legacy ID
-	// only on the exact seed and operation; an exact match needs no vault write.
-	if needsSave {
-		c.TOTPFactorID = b.factorID
 		if err := saveBoundTOTPCredentials(ctx, vault, job.Email, c); err != nil {
 			return err
 		}
+	} else if c.TOTPSecret != b.secret || c.TOTPFactorID != b.factorID || c.PendingTOTPSecret != "" || c.PendingTOTPURI != "" || c.PendingTOTPFactorID != "" {
+		return errors.New("TOTP_COMPLETION_CONFLICT: 已保存的有效凭据与本次激活证据不一致，未覆盖凭据")
 	}
 	return manager.CommitTOTPReset(ctx, job.ID, c)
 }

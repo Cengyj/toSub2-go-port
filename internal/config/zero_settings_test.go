@@ -31,53 +31,27 @@ func TestExplicitZeroProxyAttemptBudgetAndUninitializedConfiguration(t *testing.
 	}
 }
 
-func TestLegacySMSZeroPrimaryOverridesAliases(t *testing.T) {
-	for _, suffix := range []string{"INTERVAL", "TIMEOUT"} {
-		t.Run(suffix, func(t *testing.T) {
-			primary := "SMS_POLL_" + suffix + "_MS"
-			alias := "LUBAN_SMS_POLL_" + suffix + "_MS"
-			t.Setenv(primary, "")
-			t.Setenv(alias, "")
+func TestSMSPollingUsesOnlyCurrentNonnegativeSettings(t *testing.T) {
+	t.Setenv("LUBAN_SMS_POLL_INTERVAL_MS", "1")
+	t.Setenv("LUBAN_SMS_POLL_TIMEOUT_MS", "2")
+	for _, value := range []string{"", "-1", " ", "invalid", "0", "250"} {
+		t.Run(value, func(t *testing.T) {
+			t.Setenv("SMS_POLL_INTERVAL_MS", value)
+			t.Setenv("SMS_POLL_TIMEOUT_MS", value)
 			cfg, err := Parse(nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if cfg.SMSPollIntervalSet || cfg.SMSPollTimeoutSet {
-				t.Fatal("unset SMS settings treated as explicit")
+			interval, timeout, explicit := 3000, 600000, false
+			switch value {
+			case "0":
+				interval, timeout, explicit = 0, 0, true
+			case "250":
+				interval, timeout, explicit = 250, 250, true
 			}
-			t.Setenv(alias, "0")
-			cfg, err = Parse(nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if suffix == "INTERVAL" && (cfg.SMSPollIntervalMS != 0 || !cfg.SMSPollIntervalSet) {
-				t.Fatal("alias zero interval lost")
-			}
-			if suffix == "TIMEOUT" && (cfg.SMSPollTimeoutMS != 0 || !cfg.SMSPollTimeoutSet) {
-				t.Fatal("alias zero timeout lost")
-			}
-			t.Setenv(alias, "750")
-			t.Setenv(primary, "0")
-			cfg, err = Parse(nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if suffix == "INTERVAL" && cfg.SMSPollIntervalMS != 0 {
-				t.Fatal("alias replaced explicit primary zero")
-			}
-			if suffix == "TIMEOUT" && cfg.SMSPollTimeoutMS != 0 {
-				t.Fatal("alias replaced explicit primary zero")
-			}
-			t.Setenv(primary, "-1")
-			cfg, err = Parse(nil)
-			if err != nil {
-				t.Fatal("legacy nonpositive SMS value rejected", err)
-			}
-			if suffix == "INTERVAL" && cfg.SMSPollIntervalMS != -1 {
-				t.Fatal("negative interval not retained for Node timer clamping")
-			}
-			if suffix == "TIMEOUT" && cfg.SMSPollTimeoutMS != -1 {
-				t.Fatal("negative timeout not retained for immediate manual fallback")
+			if cfg.SMSPollIntervalMS != interval || cfg.SMSPollTimeoutMS != timeout ||
+				cfg.SMSPollIntervalSet != explicit || cfg.SMSPollTimeoutSet != explicit {
+				t.Fatal("unexpected polling preference or obsolete environment override")
 			}
 		})
 	}

@@ -163,8 +163,10 @@ async function closeQuality() {
 function assertTargets(receipt) {
   const expected = [ids.account, ids.first, ids.second].sort();
   check(Array.isArray(receipt.ids) && JSON.stringify([...receipt.ids].sort()) === JSON.stringify(expected), "mixed operation dropped or conflated typed subjects");
-  check(receipt.authorizationRevisions && [ids.first, ids.second].every(id =>
-    typeof receipt.authorizationRevisions[id] === "string" && receipt.authorizationRevisions[id]), "credential operation omitted its authorization revision");
+  check(receipt.authorizationRevisions && expected.every(id =>
+    typeof receipt.authorizationRevisions[id] === "string" && receipt.authorizationRevisions[id]), "mixed operation omitted an authorization revision");
+  check(receipt.accountVersions && Object.keys(receipt.accountVersions).length === 1 &&
+    typeof receipt.accountVersions[ids.account] === "string" && receipt.accountVersions[ids.account], "mixed operation omitted the account version or assigned one to a credential");
 }
 
 function assertReceiptTargets(receipt) {
@@ -174,7 +176,6 @@ function assertReceiptTargets(receipt) {
 
 async function run() {
   localStorage.setItem("tosub2.console.theme", new URL(location.href).searchParams.get("theme"));
-  sessionStorage.removeItem("tosub2.account-directory-type");
   history.replaceState(null, "", "#accounts");
   const initial = await state();
   check(total(initial) === 0 && initial.metadataIntact, "isolated fixture baseline invalid before mount: " +

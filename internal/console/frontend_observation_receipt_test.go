@@ -81,8 +81,8 @@ function respond(index,data){writes()[index].resolve({ok:true,status:202,json:as
 function readback() {
   if (probe) ok(requests.at(-1),qualityList(ids));
   else {
-    ok(requests.filter(r=>r.url.startsWith("/api/account-insights?")).at(-1),{snapshots:{}});
-    ok(requests.filter(r=>r.url.startsWith("/api/account-insights/status")).at(-1),availableRefreshStatus(2));
+    ok(requests.filter(r=>r.url.startsWith("/api/account-insights?")).at(-1),{snapshots:{one:usageObservation("one"),two:usageObservation("two")}});
+    ok(requests.filter(r=>r.url.startsWith("/api/account-insights/status")).at(-1),selectedRefreshStatus(...ids));
   }
 }
 renderAction();

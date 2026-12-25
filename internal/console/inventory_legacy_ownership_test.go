@@ -5,23 +5,22 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"tosub2-go-port/internal/application"
-	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/inventory"
+	"tosub2-go-port/internal/jobs"
 	"tosub2-go-port/internal/protocol"
+	"tosub2-go-port/internal/store"
+	"tosub2-go-port/internal/sub2api"
 )
 
 func seedLegacyInventoryBinding(t *testing.T, s *Server, account map[string]any, target, instance, remoteID string) inventory.Item {
 	t.Helper()
-	protector, err := credentials.NewMemoryStateProtector()
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.inventory = inventory.New(s.cfg.OutputRoot, protector)
 	raw, err := json.Marshal(account)
 	if err != nil {
 		t.Fatal(err)
@@ -49,6 +48,26 @@ func seedLegacyInventoryBinding(t *testing.T, s *Server, account map[string]any,
 		}
 	}
 	return i
+}
+
+// The account upload API reads the selected job's committed grant.
+func inventoryUploadAccountID(t *testing.T, s *Server, id string, account map[string]any) string {
+	t.Helper()
+	job, err := s.jobs.Submit(jobs.Spec{ID: id, Email: sub2api.AccountEmail(account), ImportOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := store.New(filepath.Join(s.cfg.OutputRoot, job.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := map[string]any{"type": "sub2api-data", "version": 1, "accounts": []any{account}}
+	if err := dir.WriteJSON(t.Context(), "sub2api-import-oauth.json", doc); err != nil {
+		t.Fatal(err)
+	}
+	s.jobs.UpdateResult(job.ID, true, "")
+	s.jobs.Emit(jobs.JobEvent{JobID: job.ID, Status: jobs.StatusSucceeded})
+	return job.ID
 }
 
 func TestSub2AccountSyncWithBoundInventory(t *testing.T) {
@@ -98,12 +117,18 @@ func TestSub2AccountSyncWithBoundInventory(t *testing.T) {
 	// The ordinary account-management selection reads the job's committed
 	// export and retains upsert behavior even after this target owns stock.
 	cfg := map[string]any{"baseUrl": target.URL, "adminApiKey": fixtureScopedKey}
+	if w := applyTestSub2Connection(t, s, cfg); w.Code != http.StatusOK {
+		t.Fatalf("save Sub2API settings: HTTP %d", w.Code)
+	}
+	post := func(id string) *httptest.ResponseRecorder {
+		return postWithUploadRevision(s, "/api/sub2api/upload", map[string]any{"ids": []string{id}, "config": cfg}, sub2TestHeader, "1")
+	}
 	job := savedManualUploadFixture(t, s, manager, "new-email-job")
-	w := frontendRequest(s, http.MethodPost, "/api/sub2api/upload", map[string]any{"ids": []string{job.ID}, "config": cfg}, "test")
+	w := post(job.ID)
 	if w.Code != http.StatusOK || writes.Load() != 1 {
 		t.Fatalf("unrelated selected account: status=%d writes=%d response=%s", w.Code, writes.Load(), w.Body.String())
 	}
-	for _, test := range []struct {
+	for index, test := range []struct {
 		name, workspace, user, email string
 		access, refresh              string
 		blocked                      bool
@@ -118,8 +143,9 @@ func TestSub2AccountSyncWithBoundInventory(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			creds := map[string]any{"access_token": test.access, "refresh_token": test.refresh, "email": test.email, "account_id": test.workspace, "user_id": test.user}
 			row := map[string]any{"platform": "openai", "type": "oauth", "credentials": creds}
+			id := inventoryUploadAccountID(t, s, "ownership-"+strconv.Itoa(index), row)
 			before := writes.Load()
-			w := frontendRequest(s, http.MethodPost, "/api/sub2api/upload", map[string]any{"config": cfg, "payload": map[string]any{"accounts": []any{row}}}, "test")
+			w := post(id)
 			if !test.blocked {
 				if w.Code != http.StatusOK || writes.Load() != before+1 {
 					t.Fatalf("allowed account: status=%d writes=%d response=%s", w.Code, writes.Load()-before, w.Body.String())
@@ -127,7 +153,10 @@ func TestSub2AccountSyncWithBoundInventory(t *testing.T) {
 				return
 			}
 			var out map[string]any
-			if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != http.StatusConflict || writes.Load() != before || out["outcome"] != "blocked" || out["qualityBlocked"] != false {
+			binding := (&sub2api.AuthorizationGateError{Reason: "inventory_binding"}).Error()
+			grant := (&sub2api.AuthorizationGateError{Reason: "inventory_grant"}).Error()
+			if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != http.StatusConflict || writes.Load() != before ||
+				out["outcome"] != "blocked" || out["qualityBlocked"] != false || out["error"] != binding && out["error"] != grant {
 				t.Fatalf("conflicting account: status=%d writes=%d response=%s", w.Code, writes.Load()-before, w.Body.String())
 			}
 		})
@@ -140,7 +169,7 @@ func TestSub2AccountSyncWithBoundInventory(t *testing.T) {
 	// identity. Only the committed receipt reveals what the server updated.
 	rebound.Store(true)
 	before := writes.Load()
-	w = frontendRequest(s, http.MethodPost, "/api/sub2api/upload", map[string]any{"ids": []string{job.ID}, "config": cfg}, "test")
+	w = post(job.ID)
 	var result struct {
 		OK              bool
 		InventoryNotice string
@@ -177,8 +206,10 @@ func TestLegacyCPAUploadCannotRedispatchInventoryGrantAcrossTargets(t *testing.T
 	account := map[string]any{"type": "codex", "email": j.Email, "client_id": protocol.DefaultCodexClientID,
 		"access_token": "cpa-private-access-canary", "refresh_token": "cpa-private-refresh-canary", "chatgpt_user_id": "separate-user", "account_id": "account-" + j.ID}
 	seedLegacyInventoryBinding(t, s, account, "sub2api", "https://first.example.invalid", "41")
-	w := frontendRequest(s, http.MethodPost, "/api/cpa/upload", map[string]any{"ids": []string{j.ID}}, "test")
-	if w.Code < 400 || writes.Load() != 0 {
+	w := postWithCPARevision(s, "/api/cpa/upload", map[string]any{"ids": []string{j.ID}}, "1")
+	var refusal map[string]any
+	if w.Code != http.StatusConflict || writes.Load() != 0 || json.Unmarshal(w.Body.Bytes(), &refusal) != nil ||
+		refusal["outcome"] != "blocked" || refusal["qualityBlocked"] != false || refusal["error"] != inventory.ErrGrantOwned.Error() {
 		t.Fatalf("cross-target inventory grant was dispatched: status=%d writes=%d", w.Code, writes.Load())
 	}
 }
@@ -192,8 +223,14 @@ func TestLegacySub2RefusalLeavesInventoryAvailableForRetry(t *testing.T) {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 		}
 		if requests.Add(1) == 1 {
+			if r.Header.Get("x-api-key") != fixtureScopedKey {
+				t.Error("initial request did not use the first saved key")
+			}
 			w.WriteHeader(http.StatusUnauthorized)
 			return
+		}
+		if r.Header.Get("x-api-key") != rotatedScopedKey {
+			t.Error("retry did not use the replacement key")
 		}
 		writeScopedReceipt(w, "created", 42)
 	}))
@@ -207,18 +244,31 @@ func TestLegacySub2RefusalLeavesInventoryAvailableForRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := map[string]any{"baseUrl": target.URL, "adminApiKey": fixtureScopedKey}
-	req := map[string]any{"config": cfg, "payload": map[string]any{"accounts": []any{account}}}
-	post := func() int { return frontendRequest(s, http.MethodPost, "/api/sub2api/upload", req, "test").Code }
-	if status := post(); status != http.StatusBadGateway || requests.Load() != 1 {
-		t.Fatal("refusal", status, requests.Load())
+	id := inventoryUploadAccountID(t, s, "retry-refused-upload", account)
+	req := map[string]any{"config": cfg, "ids": []string{id}}
+	post := func(revision string) *httptest.ResponseRecorder {
+		return postWithUploadRevision(s, "/api/sub2api/upload", req, sub2TestHeader, revision)
+	}
+	if w := applyTestSub2Connection(t, s, cfg); w.Code != http.StatusOK {
+		t.Fatal("initial settings", w.Code)
+	}
+	if w := post("1"); w.Code != http.StatusBadGateway || requests.Load() != 1 {
+		t.Fatal("refusal", w.Code, requests.Load())
 	}
 	got, err := s.inventory.Get(t.Context(), item.ID)
 	if err != nil || got.State != "available" || !got.Actions.Upload || !got.Actions.Download {
 		t.Fatal("inventory after refusal", got.State, err)
 	}
 	cfg["adminApiKey"] = rotatedScopedKey
-	if status := post(); status != http.StatusOK || requests.Load() != 2 {
-		t.Fatal("corrected configuration", status, requests.Load())
+	if w := applyTestSub2Connection(t, s, cfg); w.Code != http.StatusOK {
+		t.Fatal("corrected settings", w.Code)
+	}
+	assertSub2UploadDenied(t, post("1"), "SETTINGS_CONFLICT")
+	if requests.Load() != 1 {
+		t.Fatal("stale revision reached the remote")
+	}
+	if w := post("2"); w.Code != http.StatusOK || requests.Load() != 2 {
+		t.Fatal("corrected configuration", w.Code, requests.Load())
 	}
 	got, err = s.inventory.Get(t.Context(), item.ID)
 	if err != nil || got.Code != "LEGACY_UPLOAD_SAVED" || !got.Actions.Upload || got.Actions.Activate {

@@ -18,7 +18,7 @@ import (
 	"tosub2-go-port/internal/store"
 )
 
-func TestCPAConnectionAuthorityLegacySchedulerAndQueuedWorkerRejectPeerChange(t *testing.T) {
+func TestCPAConnectionAuthoritySchedulerAndQueuedWorkerRejectPeerChange(t *testing.T) {
 	for _, persistence := range []string{"plaintext", "memory_only"} {
 		for _, trigger := range []string{"scheduled", "queued"} {
 			for _, change := range []string{"key", "destination", "options"} {
@@ -27,7 +27,7 @@ func TestCPAConnectionAuthorityLegacySchedulerAndQueuedWorkerRejectPeerChange(t 
 					if persistence == "memory_only" {
 						s.monitorVault = nil
 					}
-					job, entry := cpaRepairFixture(t, s, manager, "legacy-cpa-authority")
+					job, entry := cpaRepairFixture(t, s, manager, "cpa-authority")
 					var requests, attempts atomic.Int32
 					serve := func(w http.ResponseWriter, _ *http.Request) {
 						requests.Add(1)
@@ -38,23 +38,21 @@ func TestCPAConnectionAuthorityLegacySchedulerAndQueuedWorkerRejectPeerChange(t 
 					newRemote := httptest.NewServer(http.HandlerFunc(serve))
 					defer newRemote.Close()
 					configureCPAMonitorFixture(t, s, oldRemote.URL, true, nil)
-					s.poolMonitorGate.Store(&poolMonitorGate{})
-					s.initializePoolMonitor()
-					if s.poolMonitor.Version != 1 || !s.poolMonitor.Enabled || s.poolMonitor.Target != "cpa" || s.publicCPASettings()["credentialPersistence"] != persistence {
-						t.Fatal("legacy automatic fixture was not active")
+					if s.poolMonitor.Version != 3 || !s.poolMonitor.Enabled || s.poolMonitor.Target != "cpa" || s.publicCPASettings()["credentialPersistence"] != persistence {
+						t.Fatal("CPA automatic fixture was not active")
 					}
 					if release, err := s.guardAccountMonitor(t.Context(), "cpa"); err != nil {
-						t.Fatal("unchanged legacy connection was rejected", err)
+						t.Fatal("unchanged CPA connection was rejected", err)
 					} else {
 						release()
 					}
 					if trigger == "queued" {
-						if err := s.legacyPoolPipelineTick(t.Context()); err != nil {
-							t.Fatal("legacy discovery failed", err)
+						if err := s.poolPipeline.Tick(t.Context()); err != nil {
+							t.Fatal("CPA discovery failed", err)
 						}
 						queued, _ := manager.Get(job.ID)
-						if queued.Status != jobs.StatusQueued || queued.Automation.ChildID != "" || requests.Load() != 1 {
-							t.Fatal("real legacy discovery did not queue its worker", queued.Status, requests.Load())
+						if queued.Status != jobs.StatusQueued || queued.Automation.ChildID == "" || requests.Load() != 2 {
+							t.Fatal("CPA discovery did not queue its worker", queued.Status, requests.Load())
 						}
 					}
 					poolBefore, err := os.ReadFile(s.poolMonitorFile())
@@ -70,25 +68,36 @@ func TestCPAConnectionAuthorityLegacySchedulerAndQueuedWorkerRejectPeerChange(t 
 					// instance's worker guard and hide the peer-change regression.
 					peerManager := jobs.NewManager(t.Context(), 1, &store.Store{Root: s.cfg.OutputRoot}, nil)
 					peer := NewServer(s.cfg, peerManager, embed.FS{}, nil, s.monitorVault)
-					// NewServer attempts a default secure store when none was
+					// NewServer attempts a default credential store when none was
 					// supplied. Preserve this fixture's unavailable-store case.
 					peer.monitorVault = s.monitorVault
 					t.Cleanup(peer.Close)
-					update := map[string]any{"baseUrl": oldRemote.URL, "revision": peer.cpa.Revision}
+					update := cpaSettingsRequest{BaseURL: oldRemote.URL, Revision: peer.cpa.Revision}
 					if persistence == "memory_only" {
-						update["adminApiKey"] = "cpa-monitor-private-key"
+						update.AdminAPIKey = "cpa-monitor-private-key"
 					}
 					switch change {
 					case "key":
-						update["adminApiKey"] = "peer-replacement-private-key"
+						update.AdminAPIKey = "peer-replacement-private-key"
 					case "destination":
-						update["baseUrl"], update["adminApiKey"] = newRemote.URL, "peer-destination-private-key"
+						update.BaseURL, update.AdminAPIKey = newRemote.URL, "peer-destination-private-key"
 					case "options":
-						update["weight"] = 2
+						weight := 2
+						update.Weight = &weight
 					}
 					response := frontendRequest(peer, http.MethodPost, "/api/cpa/settings", update, peer.token)
-					if response.Code != http.StatusOK {
-						t.Fatal("peer connection update failed", response.Code, response.Body)
+					if trigger == "queued" {
+						// A real peer writer must respect the queued child. Then
+						// simulate an out-of-band file replacement and verify the
+						// worker independently checks that same authority on start.
+						if response.Code != http.StatusConflict || !bytes.Contains(response.Body.Bytes(), []byte(`"code":"SETTINGS_BUSY"`)) {
+							t.Fatal("peer bypassed an active parent", response.Code)
+						}
+						if _, err := peer.commitCPASettings(t.Context(), update); err != nil {
+							t.Fatal("could not replace CPA connection fixture", err)
+						}
+					} else if response.Code != http.StatusOK {
+						t.Fatal("peer connection update failed", response.Code)
 					}
 					poolAfter, err := os.ReadFile(s.poolMonitorFile())
 					if err != nil || !bytes.Equal(poolBefore, poolAfter) || !s.poolMonitorFileMatches() {
@@ -96,25 +105,17 @@ func TestCPAConnectionAuthorityLegacySchedulerAndQueuedWorkerRejectPeerChange(t 
 					}
 					beforeRequests := requests.Load()
 					if trigger == "scheduled" {
-						if err := s.legacyPoolPipelineTick(t.Context()); !errors.Is(err, errMonitorInterlock) {
-							t.Fatal("legacy scheduler trusted stale connection", err)
+						if err := s.poolPipeline.Tick(t.Context()); !errors.Is(err, errPoolMonitorInactive) {
+							t.Fatal("pool scheduler trusted stale connection", err)
 						}
 						current, _ := manager.Get(job.ID)
 						if current.Status != job.Status || current.AutoRepairLastAttemptAt != nil {
 							t.Fatal("rejected discovery mutated the login account")
 						}
 					} else {
-						manager.SetRunner(func(ctx context.Context, _ *jobs.Job, _ func(jobs.JobEvent)) error {
+						manager.SetRunner(func(context.Context, *jobs.Job, func(jobs.JobEvent)) error {
 							attempts.Add(1)
-							request, err := http.NewRequestWithContext(ctx, http.MethodGet, oldRemote.URL+"/synthetic-login", nil)
-							if err != nil {
-								return err
-							}
-							response, err := http.DefaultClient.Do(request)
-							if response != nil {
-								_ = response.Body.Close()
-							}
-							return err
+							return errors.New("stale repair must never reach the runner")
 						})
 						manager.Start()
 						t.Cleanup(func() {
@@ -141,7 +142,7 @@ func TestCPAConnectionAuthorityLegacySchedulerAndQueuedWorkerRejectPeerChange(t 
 					}
 					grantAfter, err := os.ReadFile(grantPath)
 					if err != nil || !bytes.Equal(grantBefore, grantAfter) || attempts.Load() != 0 || requests.Load() != beforeRequests {
-						t.Fatal("stale legacy connection performed a request or changed committed authorization", err, attempts.Load(), requests.Load())
+						t.Fatal("stale CPA connection performed a request or changed committed authorization", err, attempts.Load(), requests.Load())
 					}
 				})
 			}

@@ -40,8 +40,7 @@ export function AccountInsightsSettings({ insights }) {
   </form>;
 }
 
-export function AccountInsightsDialog({ job: legacyJob, subject, token, initialSnapshot, qualitySnapshot, insights, subscriptionAvailable = false, subscriptionRefreshState, onRefreshSubscription, onClose }) {
-  const record = subject || legacyJob;
+export function AccountInsightsDialog({ subject: record, token, initialSnapshot, qualitySnapshot, insights, subscriptionAvailable = false, subscriptionRefreshState, onRefreshSubscription, onClose }) {
   const authorizationKey = subjectAuthorizationKey(record);
   const [snapshotData, setSnapshot] = useState(initialSnapshot || null);
   const snapshot = insightSnapshotForJob(record, snapshotData);
@@ -75,12 +74,12 @@ export function AccountInsightsDialog({ job: legacyJob, subject, token, initialS
   const canChangeExclusion = actionsAvailable && insights.settingsLoaded && !insights.saving && !insights.settingsLoading
     && !insights.verificationRequired && !insights.uncertain && !insights.persistenceWarning && !insights.settingsReadFailed;
   const canQuery = insights.settingsLoaded && !insights.settingsLoading && !insights.verificationRequired && !insights.uncertain && !insights.saving
-    && (record.accountVersion === undefined || snapshot && !readError && insights.canQuery?.(record.id, snapshot) !== false)
-    && (record.type === "credential" ? record.canQuery === true && snapshot?.canQuery === true : snapshot?.canQuery !== false) && actionsAvailable;
+    && snapshot?.refreshState === "eligible" && snapshot.canQuery === true && !readError
+    && (record.type !== "credential" || record.canQuery === true) && insights.canQuery?.(record.id, snapshot) !== false && actionsAvailable;
   const excluded = insights.settings.excludedAccountIds.includes(record.id);
   const {queryErrors: errors, probeStatus, requestErrors} = describeAccountRequestStatuses({querySnapshot: snapshot, queryErrors: describeInsightErrors(snapshot, now), qualitySnapshot, requestObservations: record.accountRequestObservations});
   async function refresh() {
-    if (!mounted.current || !canQuery || record.accountVersion !== undefined && verifiedDetail.current !== snapshot) return;
+    if (!mounted.current || !canQuery || verifiedDetail.current !== snapshot) return;
     setActionError(""); setNotice("");
     try { const data = await insights.submit([record.id]); if (mounted.current && data) setNotice(describeInsightSubmission(data).text); }
     catch (error) { if (mounted.current) setActionError(error.message); }

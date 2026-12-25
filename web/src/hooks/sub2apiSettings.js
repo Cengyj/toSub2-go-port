@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { SUB2API_UPLOAD_SETTINGS_KEY, apiFetch, isScopedSub2ApiKey, normalizeSub2ApiSettings, readSub2ApiSettings, sub2ApiKeyHelp, withMonitorSettings, writeLocalJson } from "../lib/console.js";
+import { apiFetch, isScopedSub2ApiKey, normalizeSub2ApiSettings, sub2ApiKeyHelp, withMonitorSettings } from "../lib/console.js";
 import { assertSettingsReceipt, connectionBaseAddress as baseAddress, requestConnectionSettings, settingsFailure } from "../lib/settingsOutcome.js";
 import { SUB2_OPTIONS_TIMEOUT_MS } from "../lib/latestRead.js";
 import { useLatestRead, useMonitorPolling } from "./serverState.js";
@@ -69,33 +69,29 @@ function connectionValues(value, normalized = false) {
 // A protected application only selects a generation. The server reads its
 // private values under the same lease that protects the local commit.
 async function applyConnection(token, settings, protectedRevision) {
-  const { monitorEnabled, excludedPlanTypes, ...config } = settings;
-  const body = protectedRevision === undefined ? { config } : { protectedRevision };
-  const monitor = await requestConnectionSettings(token, "/api/sub2api/monitor", { method: "POST", body: JSON.stringify(body) });
+  const monitor = await requestConnectionSettings(token, "/api/sub2api/monitor", { method: "POST", body: JSON.stringify({ protectedRevision }) });
   assertSettingsReceipt(monitor);
   if (monitor.persistenceWarning) throw new Error("当前连接的持久化尚未确认，请重新核对。");
-  if (protectedRevision !== undefined) {
-    validateMonitor(monitor);
-    const groups = (monitor.groupIds || []).map(String);
-    const expected = effectiveGroupIds(settings.groupIds);
-    if (monitor.protectedRevision !== protectedRevision || monitor.applied !== true || !monitor.configured || monitor.configurationError
-      || baseAddress(monitor.baseUrl) !== baseAddress(settings.baseUrl) || monitor.openaiRequestTimezone !== settings.openaiRequestTimezone
-      || !expected || groups.length !== expected.length || groups.some((id, index) => id !== expected[index])) {
-      throw new Error("当前服务返回的连接与已保存配置不一致，请重新核对。");
-    }
+  validateMonitor(monitor);
+  const groups = (monitor.groupIds || []).map(String);
+  const expected = effectiveGroupIds(settings.groupIds);
+  if (monitor.protectedRevision !== protectedRevision || monitor.applied !== true || !monitor.configured || monitor.configurationError
+    || baseAddress(monitor.baseUrl) !== baseAddress(settings.baseUrl) || monitor.openaiRequestTimezone !== settings.openaiRequestTimezone
+    || !expected || groups.length !== expected.length || groups.some((id, index) => id !== expected[index])) {
+    throw new Error("当前服务返回的连接与已保存配置不一致，请重新核对。");
   }
   return monitor;
 }
 
 // Connection saves own their readback barrier and invalidate passive monitor
 // reads before and after a write. Monitor policy is managed independently.
-export function useSub2ApiSettings({ token, enabled, activePage, settingsTab, protectedStorage = false }) {
-  const protection = useProtectedIntegrationSettings({ token, enabled: protectedStorage, scope: "sub2api", legacyKeys: [SUB2API_UPLOAD_SETTINGS_KEY] });
+export function useSub2ApiSettings({ token, enabled, activePage, settingsTab }) {
+  const protection = useProtectedIntegrationSettings({ token, scope: "sub2api" });
   const identity = useRef(null);
-  if (!identity.current || identity.current.token !== token || identity.current.protectedStorage !== protectedStorage) identity.current = { token, protectedStorage, active: true, write: { current: false }, read: { current: false }, verify: { current: false } };
+  if (!identity.current || identity.current.token !== token) identity.current = { token, active: true, write: { current: false }, read: { current: false }, verify: { current: false } };
   const session = identity.current, current = () => identity.current === session && session.active;
   const [appliedCommit, setAppliedCommit] = useState(null);
-  const [sub2apiSettings, setSub2apiSettings] = useState(readSub2ApiSettings);
+  const [sub2apiSettings, setSub2apiSettings] = useState(normalizeSub2ApiSettings);
   const [sub2apiSettingsDraft, updateSub2apiSettingsDraft] = useState(sub2apiSettings);
   const sub2apiDraft = useRef(sub2apiSettingsDraft);
   // Keep one key for this draft. Temporarily hide it during address edits
@@ -137,7 +133,7 @@ export function useSub2ApiSettings({ token, enabled, activePage, settingsTab, pr
   const [sub2apiSettingsSaving, setSub2apiSettingsSaving] = useState(false);
   const sub2apiSettingsWrite = session.write;
   const [sub2apiSettingsVerificationRequired, setSub2apiSettingsVerificationRequired] = useState(false);
-  const applied = !protectedStorage || Boolean(protection.ready && protection.snapshot?.config && !sub2apiSettingsVerificationRequired
+  const applied = Boolean(protection.ready && protection.snapshot?.config && !sub2apiSettingsVerificationRequired
     && (protection.snapshot.applied || appliedCommit?.session === session && appliedCommit.snapshot === protection.snapshot));
   const applyPending = Boolean(protection.ready && protection.snapshot?.config && !applied && !sub2apiSettingsVerificationRequired && !sub2apiSettingsSaving);
   const applyOnly = applyPending && connectionValues(sub2apiSettingsDraft, true) === connectionValues(protection.snapshot.config, true);
@@ -217,7 +213,7 @@ export function useSub2ApiSettings({ token, enabled, activePage, settingsTab, pr
   }
 
   function reportApplyFailure(error, snapshot = protection.snapshot) {
-    if (!current() || protection.enabled && !protection.currentSnapshot(snapshot)) return;
+    if (!current() || !protection.currentSnapshot(snapshot)) return;
     setAppliedCommit(null);
     const failure = settingsFailure(error);
     // Holding or parsing the saved document can fail before any runtime
@@ -225,15 +221,14 @@ export function useSub2ApiSettings({ token, enabled, activePage, settingsTab, pr
     const code = error.data?.code;
     const refusedStorage = failure === "refused" && (code === "SETTINGS_INVALID" && error.status === 400
       || code === "SETTINGS_UNAVAILABLE" && error.status === 503);
-    if (protection.enabled && (code === "SETTINGS_UNCERTAIN" || refusedStorage)) {
+    if (code === "SETTINGS_UNCERTAIN" || refusedStorage) {
       protection.rejectStoredApplication(snapshot, code);
       setSub2apiSettingsError("");
       return;
     }
-    if (protection.enabled && failure === "conflict") protection.invalidateRevision(snapshot);
+    if (failure === "conflict") protection.invalidateRevision(snapshot);
     if (failure === "unknown") requireSub2ApiVerification(true);
-    const stored = protection.enabled ? "已保存配置仍保留。" : "";
-    setSub2apiSettingsError(stored + (failure === "unknown"
+    setSub2apiSettingsError("已保存配置仍保留。" + (failure === "unknown"
       ? "当前服务应用结果未确认，请先核对保存结果，不会自动重试。"
       : "当前服务未应用本次更改。" + error.message));
   }
@@ -268,39 +263,31 @@ export function useSub2ApiSettings({ token, enabled, activePage, settingsTab, pr
 
   async function saveSub2ApiSettings(event) {
     event.preventDefault();
-    if (!currentCommand() || !protection.editIsCurrent() || applyOnly || sub2apiSettingsWrite.current || sub2apiSettingsRead.current || sub2apiSettingsVerify.current || protection.enabled && !protection.canSave) return;
+    if (!currentCommand() || !protection.editIsCurrent() || applyOnly || sub2apiSettingsWrite.current || sub2apiSettingsRead.current || sub2apiSettingsVerify.current || !protection.canSave) return;
     const connection = draftConnection();
     if (!connection) return;
-    const nextSettings = {
-      ...readSub2ApiSettings(sub2apiSettingsDraft),
-      ...connection,
-    };
-    // apiKey was the older name for this credential. It must not survive
-    // a replacement as an extension or reach the key-free browser copy.
-    delete nextSettings.apiKey;
+    const { monitorEnabled, excludedPlanTypes, ...options } = normalizeSub2ApiSettings(sub2apiSettingsDraft);
+    const nextSettings = { ...options, ...connection };
     sub2apiSettingsWrite.current = true;
     setSub2apiSettingsSaving(true);
     sub2apiMonitorConfigVersion.current += 1;
     let stored;
     try {
-      if (protection.enabled) {
-        stored = await protection.save(nextSettings);
-        if (!stored || !current()) return;
-        const saved = withCurrentPolicy(nextSettings);
-        previousSub2apiSettings.current = saved;
-        setSub2apiSettings(saved); setAppliedCommit(null);
-        if (protection.editIsCurrent()) replaceSub2Draft(saved);
-        // The protected PUT has already verified this exact revision and
-        // content. The server also compares every effective option with
-        // its durable runtime connection before reporting applied=true.
-        if (stored.applied) { setSub2apiSettingsError(""); return; }
-      }
-      const monitor = await applyConnection(token, nextSettings, stored?.revision);
-      if (!current() || protection.enabled && !protection.currentSnapshot(stored)) return;
+      stored = await protection.save(nextSettings);
+      if (!stored || !current()) return;
+      const saved = withCurrentPolicy(nextSettings);
+      previousSub2apiSettings.current = saved;
+      setSub2apiSettings(saved); setAppliedCommit(null);
+      if (protection.editIsCurrent()) replaceSub2Draft(saved);
+      // The protected PUT has already verified this exact revision and
+      // content. The server also compares every effective option with
+      // its durable runtime connection before reporting applied=true.
+      if (stored.applied) { setSub2apiSettingsError(""); return; }
+      const monitor = await applyConnection(token, nextSettings, stored.revision);
+      if (!current() || !protection.currentSnapshot(stored)) return;
       requireSub2ApiVerification(false);
       setAppliedCommit({ session, snapshot: stored });
       const savedSettings = withMonitorSettings(nextSettings, monitor);
-      const persisted = protection.enabled || writeLocalJson(SUB2API_UPLOAD_SETTINGS_KEY, { ...savedSettings, adminApiKey: "" });
       const draftUnchanged = protection.editIsCurrent();
       // This explicit save settles its draft below. Do not let passive sync
       // mistake a later edit back to the previous settings for a pristine draft.
@@ -308,11 +295,6 @@ export function useSub2ApiSettings({ token, enabled, activePage, settingsTab, pr
       setSub2apiSettings(savedSettings);
       if (draftUnchanged) replaceSub2Draft(savedSettings);
       setSub2apiMonitorStatus(monitor);
-      if (!persisted) {
-        setSub2apiSettingsError("号池配置已在本地服务生效，但浏览器未能保存上传偏好。请检查站点存储权限并重新保存。");
-        return;
-      }
-      if (!protection.enabled && draftUnchanged) closeSub2ApiSettings();
       setSub2apiSettingsError("");
     } catch (requestError) {
       reportApplyFailure(requestError, stored);
@@ -331,14 +313,8 @@ export function useSub2ApiSettings({ token, enabled, activePage, settingsTab, pr
       if (!current()) return;
       validateMonitorRead(monitor);
       setSub2apiMonitorStatus(monitor);
-      if (!protection.enabled) {
-        const sameBackend = baseAddress(enteredAddress(sub2apiSettingsDraft.baseUrl)) === baseAddress(monitor.baseUrl);
-        replaceSub2Draft({ ...withMonitorSettings(sub2apiSettingsDraft, monitor), baseUrl: monitor.baseUrl,
-          groupIds: (monitor.groupIds || []).map(String), adminApiKey: sameBackend ? sub2apiSettingsDraft.adminApiKey : "" });
-      }
       requireSub2ApiVerification(false);
-      setSub2apiSettingsError(protection.enabled ? "已读取当前监控配置，持久化仍未确认。已保留草稿，请核对后选择应用已保存配置或明确保存。"
-        : "已读取当前监控配置，持久化仍未确认。请核对配置与管理员 Key 后明确保存。");
+      setSub2apiSettingsError("已读取当前监控配置，持久化仍未确认。已保留草稿，请核对后选择应用已保存配置或明确保存。");
     } catch (requestError) {
       if (current() && requestError.name !== "AbortError") setSub2apiSettingsError(requestError.message);
     } finally {
@@ -372,15 +348,9 @@ export function useSub2ApiSettings({ token, enabled, activePage, settingsTab, pr
     });
   }
 
-  function clear() {
-    if (!protection.changeEditor()) return;
-    const next = normalizeSub2ApiSettings({});
-    setSub2apiSettings(next); replaceSub2Draft(next); setSub2apiSettingsOpen(false); setSub2apiSettingsError(""); setSub2apiGroups([]); setSub2apiProxies([]);
-    setSub2apiGroupsLoaded(false);
-  }
   const draftValues = connectionValues(sub2apiSettingsDraft);
   return {
-    settings: sub2apiSettings, isOpen: sub2apiSettingsOpen, open: openSub2ApiSettings, close: closeSub2ApiSettings, clear,
+    settings: sub2apiSettings, isOpen: sub2apiSettingsOpen, open: openSub2ApiSettings, close: closeSub2ApiSettings,
     // Passive reads update saved settings before the draft synchronization
     // effect runs. A draft matching that prior baseline is still pristine.
     dirty: draftValues !== connectionValues(sub2apiSettings) && draftValues !== connectionValues(previousSub2apiSettings.current),

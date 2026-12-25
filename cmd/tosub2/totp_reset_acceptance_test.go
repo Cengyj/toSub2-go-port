@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"embed"
 	"encoding/json"
 	"flag"
@@ -140,8 +141,32 @@ func TestResetLogOTPMarkerTypedTimestampFractions(t *testing.T) {
 	}
 }
 
-func resetConsoleRequest(api *console.Server, token, method, action, body string) *httptest.ResponseRecorder {
+func resetConsoleAccount(t *testing.T, api *console.Server, token string) fixtureAccountView {
+	t.Helper()
+	r := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/jobs/"+sessionAuditJobID, nil)
+	r.Header.Set("X-Console-Token", token)
+	w := httptest.NewRecorder()
+	api.Handler().ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatal("cannot read the selected account", w.Code)
+	}
+	return readFixtureAccount(t, sessionAuditJobID, w.Body.Bytes())
+}
+
+func resetConsoleRequest(t *testing.T, api *console.Server, token, method, action, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	var headers http.Header
+	if token != "" {
+		headers = resetConsoleAccount(t, api, token).headers(action)
+	}
+	return submitResetConsoleRequest(api, token, method, action, body, headers)
+}
+
+func submitResetConsoleRequest(api *console.Server, token, method, action, body string, headers http.Header) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, "http://127.0.0.1/api/jobs/"+sessionAuditJobID+"/"+action, strings.NewReader(body))
+	if headers != nil {
+		r.Header = headers.Clone()
+	}
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("X-Console-Token", token)
 	w := httptest.NewRecorder()
@@ -149,8 +174,17 @@ func resetConsoleRequest(api *console.Server, token, method, action, body string
 	return w
 }
 
-func resetConsoleExport(api *console.Server, token string) *httptest.ResponseRecorder {
-	r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/jobs/export-source", strings.NewReader(`{"ids":["`+sessionAuditJobID+`"]}`))
+func resetConsoleExport(t *testing.T, api *console.Server, token string) *httptest.ResponseRecorder {
+	t.Helper()
+	var body []byte
+	if token != "" {
+		var err error
+		body, err = json.Marshal(resetConsoleAccount(t, api, token).selection())
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/jobs/export-source", bytes.NewReader(body))
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("X-Console-Token", token)
 	w := httptest.NewRecorder()
@@ -399,7 +433,7 @@ func TestResetConsoleRequestLedger(t *testing.T) {
 				go func() {
 					for e := range events {
 						if e.Stage == "totp" && e.Status == jobs.StatusWaitingInput {
-							m.Input(j.ID, map[string]any{"totp": "825764"})
+							m.InputForStageExpected(j.ID, e.Expectation, map[string]any{"mfa_otp": "825764"})
 							return
 						}
 					}
@@ -418,11 +452,11 @@ func TestResetConsoleRequestLedger(t *testing.T) {
 				}
 			}
 			intent := fmt.Sprintf(`{"resetTotp":true,"logoutAllDevicesAfterTotp":%t}`, wantLogout)
-			if w := resetConsoleRequest(api, cfg.StartupToken, "POST", "setup-2fa", intent); w.Code != http.StatusOK {
+			if w := resetConsoleRequest(t, api, cfg.StartupToken, "POST", "setup-2fa", intent); w.Code != http.StatusOK {
 				t.Fatalf("reset action: %d", w.Code)
 			}
 			err := sessionAuditExecute(t, cfg, m, logger, vault)
-			w := resetConsoleRequest(api, cfg.StartupToken, "GET", "logs", "")
+			w := resetConsoleRequest(t, api, cfg.StartupToken, "GET", "logs", "")
 			if w.Code != 200 {
 				t.Fatalf("logs API: %d", w.Code)
 			}
@@ -480,18 +514,18 @@ func TestResetConsoleRequestLedger(t *testing.T) {
 			// This is the explicit private view used by the account information dialog.
 			// Never print or export its response as part of the diagnostic fixtures.
 			if keySaved {
-				view := resetConsoleRequest(api, cfg.StartupToken, "GET", "account-info", "")
+				view := resetConsoleRequest(t, api, cfg.StartupToken, "GET", "account-info", "")
 				var info struct{ TOTPSecret, TOTPStatus string }
 				if view.Code != http.StatusOK || view.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(view.Body.Bytes(), &info) != nil || info.TOTPSecret != sessionAuditNew || info.TOTPStatus != "saved" {
 					t.Error("saved new key unavailable through the private account view")
 				}
-				exported := resetConsoleExport(api, cfg.StartupToken)
+				exported := resetConsoleExport(t, api, cfg.StartupToken)
 				fields := strings.Split(strings.TrimSpace(strings.TrimPrefix(exported.Body.String(), "\ufeff")), "----")
 				if exported.Code != http.StatusOK || len(fields) < 3 || fields[2] != sessionAuditNew || strings.Contains(exported.Body.String(), sessionAuditOld) {
 					t.Error("source export did not deliver this operation's saved new key")
 				}
 				for _, denied := range []*httptest.ResponseRecorder{
-					resetConsoleRequest(api, "", "GET", "account-info", ""), resetConsoleExport(api, ""),
+					resetConsoleRequest(t, api, "", "GET", "account-info", ""), resetConsoleExport(t, api, ""),
 				} {
 					if denied.Code != http.StatusForbidden || strings.Contains(denied.Body.String(), sessionAuditNew) {
 						t.Error("private key delivery was not token protected")
@@ -577,11 +611,11 @@ func TestResetConsoleRequestLedger(t *testing.T) {
 				if !c.TOTPResetPending || c.PendingTOTPSecret != sessionAuditNew || c.PendingTOTPFactorID != "new-factor" {
 					t.Error("unmatched operation material not retained in its pending binding")
 				}
-				view := resetConsoleRequest(api, cfg.StartupToken, "GET", "account-info", "")
+				view := resetConsoleRequest(t, api, cfg.StartupToken, "GET", "account-info", "")
 				if view.Code != http.StatusConflict || strings.Contains(view.Body.String(), sessionAuditNew) || strings.Contains(view.Body.String(), sessionAuditOld) {
 					t.Error("unmatched seed exposed as an active credential")
 				}
-				exported := resetConsoleExport(api, cfg.StartupToken)
+				exported := resetConsoleExport(t, api, cfg.StartupToken)
 				if exported.Code != http.StatusConflict || strings.Contains(exported.Body.String(), sessionAuditNew) || strings.Contains(exported.Body.String(), sessionAuditOld) {
 					t.Error("unmatched seed exposed through source export")
 				}

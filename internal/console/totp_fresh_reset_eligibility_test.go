@@ -68,7 +68,7 @@ func TestFreshTOTPResetAfterNetworkFailureWithoutOldSession(t *testing.T) {
 					if batch {
 						path, body["ids"] = "/api/jobs/setup-2fa-batch", []string{j.ID}
 					}
-					w := frontendRequest(s, http.MethodPost, path, body, "test")
+					w := currentAccountRequest(s, http.MethodPost, path, body, "test")
 					queued, _ := m.Get(j.ID)
 					if w.Code != http.StatusOK || queued.Status != jobs.StatusQueued || queued.Operation != "reset-2fa" || queued.TOTPResetPhase != "initial" || m.QueuePosition(j.ID) != 1 {
 						t.Fatalf("fresh reset was not queued: %d %s", w.Code, w.Body.String())
@@ -77,7 +77,7 @@ func TestFreshTOTPResetAfterNetworkFailureWithoutOldSession(t *testing.T) {
 					if err != nil || after.TOTPSecret != before.TOTPSecret || after.TOTPResetPending {
 						t.Fatal("queuing a fresh reset modified the existing factor")
 					}
-					w = frontendRequest(s, http.MethodPost, path, body, "test")
+					w = currentAccountRequest(s, http.MethodPost, path, body, "test")
 					if w.Code != http.StatusConflict || m.QueuePosition(j.ID) != 1 {
 						t.Fatal("repeated click added a second reset")
 					}

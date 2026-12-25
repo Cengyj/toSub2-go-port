@@ -24,6 +24,16 @@ func TestPromptVersionFollowsOneWaitingInterval(t *testing.T) {
 		if expected.PromptVersion == "" || !first.SameAccountPrompt(get()) {
 			t.Fatalf("%s: progress changed the current prompt", stage)
 		}
+		missingRecord, missingPrompt := expected, expected
+		missingRecord.RecordVersion = ""
+		missingPrompt.PromptVersion = ""
+		for _, incomplete := range []InputExpectation{missingRecord, missingPrompt} {
+			if m.InputForStageWithPreparationExpected(j.ID, incomplete, nil, func() {
+				t.Fatal("incomplete confirmation reached preparation")
+			}) || !first.SameAccountPrompt(get()) {
+				t.Fatal("incomplete confirmation changed the prompt")
+			}
+		}
 		m.Emit(JobEvent{JobID: j.ID, Stage: stage, Status: StatusRunning})
 		if get().PromptVersion() != "" {
 			t.Fatalf("%s: validation retained authority for an answer", stage)

@@ -132,32 +132,38 @@ func TestPollCodeCanceledBeforeRequest(t *testing.T) {
 	}
 }
 
-func TestCustomPoolRestoreRejectsUnrelatedOrUnallocatedLease(t *testing.T) {
-	entries := []string{"+12025550123----https://sms.example/first", "+12025550124----https://sms.example/second"}
+func TestCustomPoolRejectsUnrelatedOrInvalidPosition(t *testing.T) {
+	entries := []string{"+12025550123----https://pool.invalid/first", "+12025550124----https://pool.invalid/second"}
 	for _, tc := range []struct {
 		name   string
 		mutate func(*CustomPoolState)
 	}{
-		{"other-pool", func(s *CustomPoolState) { s.Entries[0] = "+12025550123----https://other.example/first" }},
-		{"unallocated-url", func(s *CustomPoolState) {
-			v := s.Leases["custom-fixture"]
-			v.URL = "https://sms.example/second"
-			s.Leases["custom-fixture"] = v
-		}},
-		{"invalid-time", func(s *CustomPoolState) {
-			v := s.Leases["custom-fixture"]
-			v.Requested = -1
-			s.Leases["custom-fixture"] = v
-		}},
-		{"unallocated-lease", func(s *CustomPoolState) { s.Next = 0 }},
+		{"other-pool", func(s *CustomPoolState) { s.Entries[0] = "+12025550123----https://other.invalid/first" }},
+		{"missing-version", func(s *CustomPoolState) { s.Version = 0 }},
+		{"unknown-version", func(s *CustomPoolState) { s.Version++ }},
+		{"past-end", func(s *CustomPoolState) { s.Next = 3 }},
+		{"negative", func(s *CustomPoolState) { s.Next = -1 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := NewCustomPool(entries)
-			s := CustomPoolState{Entries: append([]string(nil), entries...), Next: 1, Leases: map[string]CustomLeaseState{"custom-fixture": {URL: "https://sms.example/first", Seen: map[string]bool{}, Requested: time.Now().UnixMilli()}}}
+			s := p.PrivateState()
+			s.Next = 1
 			tc.mutate(&s)
 			if err := p.RestorePrivateState(s); err == nil || p.PrivateState().Next != 0 {
 				t.Fatal("invalid restore was accepted or partially applied", err)
 			}
 		})
 	}
+	t.Run("earlier-order", func(t *testing.T) {
+		p := NewCustomPool(entries)
+		s := p.PrivateState()
+		s.Next = 2
+		if err := p.RestorePrivateState(s); err != nil {
+			t.Fatal(err)
+		}
+		s.Next = 1
+		if err := p.RestorePrivateState(s); err != nil || p.PrivateState().Next != 2 {
+			t.Fatal("old snapshot rewound shared position", err)
+		}
+	})
 }

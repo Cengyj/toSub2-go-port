@@ -59,7 +59,7 @@ func TestConditionalStatusEvidence(t *testing.T) {
 	x := setup(t)
 	ctx := t.Context()
 	path := x.svc.path("cpa", "observation")
-	v := storedObservation{Revision: x.c.Revision, Summary: Summary{At: time.Now().UTC(), Complete: true, Records: []remote.Record{record("alpha", 1600)}}}
+	v := storedObservation{Schema: 1, Revision: x.c.Revision, Summary: Evaluate(x.p, observation([]remote.Record{record("alpha", 1600)}), time.Now().Add(time.Second))}
 	save := func() {
 		t.Helper()
 		if err := commit(ctx, path, v); err != nil {

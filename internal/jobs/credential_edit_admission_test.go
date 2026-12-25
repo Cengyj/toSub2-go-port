@@ -28,7 +28,7 @@ func credentialAdmissionAction(m *Manager, entry, id, email, operation string, v
 	case "queue":
 		return m.QueueOperation(id, operation, values)
 	case "input":
-		if !m.Input(id, values) {
+		if !applyJobTestInput(m, id, values) {
 			return nil, errCredentialAdmissionInputRejected
 		}
 		job, _ := m.Get(id)
@@ -74,7 +74,13 @@ func TestCredentialEditReleaseFailurePreservesAdmission(t *testing.T) {
 			vault := &sharedWriterCountingVault{MemoryStore: credentials.NewMemoryStore()}
 			m, st := sharedVaultWriterManager(t, vault, origin)
 			id := ""
-			if entry != "submit" {
+			if entry == "input" {
+				queued, err := m.Submit(Spec{ID: "pending-admission", Email: email, Operation: "relogin"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				id = queued.ID
+			} else if entry != "submit" {
 				id = credentialAdmissionAccount(t, m, email, true, "").ID
 			}
 			original := credentialAdmissionOriginal()
@@ -154,9 +160,6 @@ func TestCredentialEditReleaseFailurePreservesAdmission(t *testing.T) {
 func TestCredentialEditRechecksSharedQuarantineAfterLease(t *testing.T) {
 	for _, entry := range []string{"retry", "queue", "input"} {
 		for _, mode := range []string{"ended-explicit-edit", "imported-explicit-edit", "imported-resolve"} {
-			if entry == "input" && mode == "imported-resolve" {
-				continue // This entry has no implicit imported-credential resolution.
-			}
 			t.Run(entry+"/"+mode, func(t *testing.T) {
 				const origin, email = "https://credential-admission.synthetic.invalid", "post-lease-quarantine@example.test"
 				vault := &sharedWriterCountingVault{MemoryStore: credentials.NewMemoryStore()}
@@ -177,12 +180,7 @@ func TestCredentialEditRechecksSharedQuarantineAfterLease(t *testing.T) {
 
 func assertCredentialAdmissionRejectsNewQuarantine(t *testing.T, m *Manager, vault *sharedWriterCountingVault, root, origin string, job *Job, entry, operation string, values map[string]any) {
 	t.Helper()
-	beforeJobs := m.List()
 	metaPath := filepath.Join(root, "job-meta.json")
-	beforeMeta, err := os.ReadFile(metaPath)
-	if err != nil {
-		t.Fatal(err)
-	}
 	quarantine := credentialAdmissionQuarantine()
 	acquisitions, releases := 0, 0
 	m.SetAccountOperationLease(func(email string) (func() error, error) {
@@ -197,6 +195,35 @@ func assertCredentialAdmissionRejectsNewQuarantine(t *testing.T, m *Manager, vau
 		}
 		return func() error { releases++; return release() }, nil
 	})
+	if entry == "input" {
+		before, err := os.ReadFile(metaPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertInactiveInputRejected(t, m, job.ID, values)
+		if acquisitions != 0 || releases != 0 || vault.saves.Load() != 0 {
+			t.Fatal("inactive input requested a credential lease or wrote credentials")
+		}
+		if got, err := vault.Load(job.Email); err != nil || !credentials.EqualReadback(credentialAdmissionOriginal(), got) {
+			t.Fatal("inactive input changed protected credentials", err)
+		}
+		if after, err := os.ReadFile(metaPath); err != nil || !bytes.Equal(before, after) {
+			t.Fatal("inactive input changed durable metadata", err)
+		}
+		if job.Status == StatusImported {
+			return
+		}
+		// Only an explicitly queued operation can receive an input edit.
+		// It still has to recheck the shared vault after acquiring the lease.
+		if _, err := m.QueueOperation(job.ID, operation, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	beforeJobs, beforeActivity := m.List(), m.ActivitySnapshot()
+	beforeMeta, err := os.ReadFile(metaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	result, err := credentialAdmissionAction(m, entry, job.ID, job.Email, operation, values)
 	wantErr := ErrTOTPRecoveryPending
 	if entry == "input" {
@@ -215,7 +242,7 @@ func assertCredentialAdmissionRejectsNewQuarantine(t *testing.T, m *Manager, vau
 	if loadErr != nil || !credentials.EqualReadback(quarantine, got) {
 		t.Error("rejected admission changed peer recovery evidence", loadErr)
 	}
-	if !reflect.DeepEqual(beforeJobs, m.List()) || m.ActivitySnapshot().Queued != 0 {
+	if !reflect.DeepEqual(beforeJobs, m.List()) || m.ActivitySnapshot() != beforeActivity {
 		t.Error("rejected admission mutated account/input/operation state or queued work")
 	}
 	afterMeta, readErr := os.ReadFile(metaPath)
@@ -228,14 +255,21 @@ func TestCredentialEditCannotBorrowLocalRecoveryExemption(t *testing.T) {
 	for _, evidence := range []string{"issued-grant", "refresh-routing-hint"} {
 		for _, entry := range []string{"retry", "queue", "input"} {
 			for _, mode := range []string{"ended-explicit-edit", "imported-resolve"} {
-				if entry == "input" && mode == "imported-resolve" {
-					continue
-				}
 				t.Run(evidence+"/"+entry+"/"+mode, func(t *testing.T) {
 					const origin, email = "https://credential-local-recovery.synthetic.invalid", "local-recovery@example.test"
 					vault := &sharedWriterCountingVault{MemoryStore: credentials.NewMemoryStore()}
 					m, st := sharedVaultWriterManager(t, vault, origin)
-					job := credentialAdmissionAccount(t, m, email, mode == "imported-resolve", "resume")
+					job := credentialAdmissionAccount(t, m, email, mode == "imported-resolve", "relogin")
+					if job.Status != StatusImported {
+						// A local resume keeps the ID of its originating operation.
+						if _, err := m.QueueOperation(job.ID, "resume", nil); err != nil {
+							t.Fatal(err)
+						}
+						if canceled, err := m.CancelWithError(job.ID); !canceled || err != nil {
+							t.Fatal("could not end the local resume", err)
+						}
+						job, _ = m.Get(job.ID)
+					}
 					if err := vault.MemoryStore.Save(email, credentialAdmissionOriginal()); err != nil {
 						t.Fatal(err)
 					}

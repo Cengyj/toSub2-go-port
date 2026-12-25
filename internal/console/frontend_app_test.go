@@ -128,18 +128,57 @@ function content(tree) {
   return (Array.isArray(tree) ? tree : tree?.props?.children || []).map(content).join("");
 }
 function findButton(tree, label) {return findMatching(tree, node => node.type === "button" && content(node).trim() === label);}
+function observedAccount(id){return {id,authorizationMethod:"chatgpt",accountVersion:"observed-"+id};}
+function observationProof(id){return {accountVersion:"observed-"+id,authorizationRevision:"grant-"+id};}
+function usageObservation(id){return {...observedAccount(id),...observationProof(id),canQuery:true,refreshState:"eligible"};}
+function observationVersions(ids){return {authorizationRevisions:Object.fromEntries(ids.map(id=>[id,"grant-"+id])),accountVersions:Object.fromEntries(ids.map(id=>[id,"observed-"+id]))};}
 function prepareBatch() {
   location.hash = "#accounts"; render();
-  const jobs = ["queued", "failed", "skipped"].map(id => ({id, email: id + "@synthetic.invalid", createdAt:"2026-12-10T00:00:00Z", lastOperationAt:"2026-12-11T00:00:00Z", status: "completed", canForceRelogin: true, canResetTotp: true, canAddPassword: true, canDownload: true}));
+  const jobs = ["queued", "failed", "skipped"].map(id => ({id, email: id + "@synthetic.invalid", accountVersion:"seen-"+id, accountRecordVersion:"record-"+id, authorizationMethod:"chatgpt", createdAt:"2026-12-10T00:00:00Z", lastOperationAt:"2026-12-11T00:00:00Z", status: "completed", canForceRelogin: true, canResetTotp: true, canAddPassword: true, canDownload: true}));
   appState.setJobs(jobs); appState.setJobSelectionIndex(jobs); appState.setSelectedJobIds(new Set(jobs.map(job => job.id)));
   appState.setFeatures({bulkActions: true, forceRelogin: true, totpReset: true, passwordAdd: true});
   confirmAccepted = true;
   return render();
 }
-storage.set("chatgpt-onboarding.sub2api-upload-settings-v1", JSON.stringify({baseUrl: "https://synthetic.invalid", adminApiKey: "`+fixtureScopedKey+`"}));
+// A stale browser value must never make an unconfigured upload target usable.
+storage.set("chatgpt-onboarding.sub2api-upload-settings-v1", JSON.stringify({baseUrl: "https://obsolete.invalid", adminApiKey: "`+rotatedScopedKey+`"}));
+function ackAppSettings(request,applied=true){
+  const {revision,config}=JSON.parse(request.options.body);
+  assert(request.options.method==="PUT" && request.url.startsWith("/api/integration-settings/"),"expected a versioned settings write");
+  request.resolve({ok:true,status:200,json:async()=>({version:1,scope:request.url.split("/").at(-1),revision:revision+1,config,credentialPersistence:"plaintext",verified:true,applied})});
+}
 `)
 	frontendPollingRun(t, vm, string(built.OutputFiles[0].Contents))
 	return vm
+}
+
+// The ordinary App harness suspends effects. Run just the initial private
+// settings read and its adoption for tests that need a saved connection.
+// Leave the action's request ledger empty after verifying that one GET.
+func loadAppSettings(t *testing.T, vm *sobek.Runtime, scope string) {
+	t.Helper()
+	if err := vm.Set("appSettingsScope", scope); err != nil {
+		t.Fatal(err)
+	}
+	frontendPollingRun(t, vm, `
+var fixtureConfig=({mail:{method:"GET",url:"",headersText:"{}"},proxy:null,
+ sub2api:{baseUrl:"https://synthetic.invalid",adminApiKey:"`+fixtureScopedKey+`",groupIds:["7","19"]}})[appSettingsScope];
+function runSettingsEffect(match) {
+ const previous=React.useEffect, effects=[];
+ React.useEffect=(run,deps)=>{if(deps?.length===1&&match(deps[0]))effects.push(run);};
+ try{render();}finally{React.useEffect=previous;}
+ assert(effects.length===1,"expected exactly one settings effect for "+appSettingsScope);
+ effects[0]();
+}
+runSettingsEffect(session=>session?.token&&session.scope===appSettingsScope);
+{
+ const request=requests.shift();
+ assert(!requests.length&&request?.url==="/api/integration-settings/"+appSettingsScope&&!request.options.method,"unexpected private settings initialization");
+ request.resolve({ok:true,status:200,json:async()=>({version:1,scope:appSettingsScope,revision:fixtureConfig?1:0,config:fixtureConfig,credentialPersistence:"plaintext",verified:false,applied:!!fixtureConfig})});
+}`)
+	frontendPollingRun(t, vm, `
+if(fixtureConfig)runSettingsEffect(adopted=>adopted?.config===fixtureConfig);
+render();assert(!requests.length,"loading saved settings sent another request");`)
 }
 
 // Command/receipt composition tests install their account projection directly.
@@ -169,6 +208,7 @@ func frontendAppCommandVM(t *testing.T, plugins ...api.Plugin) *sobek.Runtime {
 
 func TestFrontendAppAllowsCancelingReadOnlySettingsRequest(t *testing.T) {
 	vm := frontendAppVM(t)
+	loadAppSettings(t, vm, "sub2api")
 	frontendPollingRun(t, vm, `
 find(render(), "ConfigurationPage").props.onSectionChange("sub2api");
 var dialog = find(render(), "Sub2ApiSettingsDialog");
@@ -184,16 +224,23 @@ assert(!find(render(), "Sub2ApiSettingsDialog"), "read-only request incorrectly 
 
 func TestFrontendAppProxyPersistenceConfirmsBeforeApplying(t *testing.T) {
 	vm := frontendAppVM(t)
+	loadAppSettings(t, vm, "proxy")
 	frontendPollingRun(t, vm, `
 var page = find(render(), "ConfigurationPage");
-assert(page.props.onProxySave("http://synthetic.invalid:8000") === true, "successful proxy save was reported as failure");
+failStorage=true;
+page.props.onProxySave("http://synthetic.invalid:8000");
+assert(!page.props.proxy&&JSON.parse(requests[0].options.body).revision===0,"proxy took effect before confirmation or missed initial revision");
+ackAppSettings(requests[0],false);`)
+	frontendPollingRun(t, vm, `
 page = find(render(), "ConfigurationPage");
 assert(page.props.proxy === "http://synthetic.invalid:8000", "successful proxy save was not applied");
-failStorage = true;
-assert(page.props.onProxySave("http://rejected.invalid:9000") === false, "failed proxy save was not reported");
+page.props.onProxySave("http://rejected.invalid:9000");
+assert(requests.length===2&&JSON.parse(requests[1].options.body).revision===1,"proxy did not use confirmed revision");
+requests[1].resolve({ok:false,status:409,json:async()=>({code:"SETTINGS_BUSY",outcome:"failed",uncertain:false,error:"busy"})});`)
+	frontendPollingRun(t, vm, `
 page = find(render(), "ConfigurationPage");
-assert(page.props.proxy === "http://synthetic.invalid:8000", "failed save replaced active proxy");
-assert(storage.get("chatgpt-onboarding.account-proxy-v1") === "http://synthetic.invalid:8000", "failed save lost stored proxy");
+assert(page.props.proxy === "http://synthetic.invalid:8000"&&page.props.connections.network.canSave, "refusal replaced active proxy or blocked explicit retry");
+assert(!storage.has("chatgpt-onboarding.account-proxy-v1")&&requests.length===2, "proxy saved in browser or retried");
 `)
 }
 
@@ -232,7 +279,7 @@ location.hash="#accounts";findButton(render(),"批量导入").props.onClick();
 var draft="synthetic@example.invalid----private-synthetic-password";
 findMatching(render(),node=>node.props?.id==="batch-input").props.onChange({target:{value:draft}});
 findMatching(render(),node=>node.type==="form"&&node.props["aria-label"]==="账号资料导入").props.onSubmit({preventDefault(){}});
-requests[0].resolve({ok:true,status:201,json:async()=>({created:1,updated:0,jobs:[{id:"one",email:"synthetic@example.invalid",status:"imported",credentialWarning:"系统凭据保存失败，登录资料仅保留于内存"}]})});
+requests[0].resolve({ok:true,status:201,json:async()=>({ok:true,outcome:"completed",selected:1,completed:1,created:1,updated:0,failed:0,unknown:0,unprocessed:0,uncertain:false,jobs:[{id:"one",email:"synthetic@example.invalid",status:"imported",credentialWarning:"系统凭据保存失败，登录资料仅保留于内存"}]})});
 `)
 	frontendPollingRun(t, vm, `
 var tree=render();assert(findMatching(tree,node=>node.props?.id==="batch-input").props.value===draft,"credential warning erased input needed for later explicit repair");
@@ -243,6 +290,7 @@ assert(requests.length===1,"credential warning retried import or started login")
 
 func TestFrontendAppKeepsSaveAndDirtyNavigationGuards(t *testing.T) {
 	vm := frontendAppVM(t)
+	loadAppSettings(t, vm, "sub2api")
 	frontendPollingRun(t, vm, `
 find(render(), "ConfigurationPage").props.onSectionChange("sub2api");
 find(render(), "Sub2ApiSettingsDialog").props.saveSub2ApiSettings({preventDefault() {}});
@@ -252,7 +300,7 @@ var tree = render();
 assert(find(tree, "ConfigurationPage").props.saving, "save request did not block navigation");
 find(tree, "Sub2ApiSettingsDialog").props.setSub2apiSettingsOpen(false);
 assert(find(render(), "Sub2ApiSettingsDialog"), "pending save was dismissed");
-requests[0].resolve({ok: true, status: 200, json: async () => ({configured: true})});
+ackAppSettings(requests[0]);
 `)
 	frontendPollingRun(t, vm, `
 find(render(), "ConfigurationPage").props.onSectionChange("sub2api");
@@ -285,7 +333,7 @@ if (actionDialog) find(render(), actionDialog).props.onSubmit({}).catch(error =>
 `)
 			frontendPollingRun(t, vm, `
 assert(requests.length === 1 && requests[0].url === actionRoute, "unexpected synthetic submission");
-requests[0].resolve({ok:true,status:200,json:async () => ({ok:false,selected:3,queued:1,started:1,skipped:1,failed:1,outcome:"partial",jobs:[{id:"queued"}],failures:[{id:"failed",error:"合成持久化失败"}]})});
+requests[0].resolve({ok:true,status:200,json:async () => ({ok:false,selected:3,unknown:0,uncertain:false,queued:1,skipped:1,failed:1,outcome:"partial",jobs:[{id:"queued"}],failures:[{id:"failed",error:"合成持久化失败"}]})});
 `)
 			frontendPollingRun(t, vm, `
 tree = render();
@@ -317,7 +365,7 @@ find(render(), "ReloginActionDialog").props.onSubmit({}).catch(error => handlerE
 `)
 			frontendPollingRun(t, vm, `
 if (responseOutcome === "unknown") requests[0].reject(new Error("synthetic lost response"));
-else requests[0].resolve({ok:false,status:409,json:async () => ({ok:false,selected:3,queued:0,started:0,skipped:responseOutcome === "skipped" ? 3 : 0,failed:responseOutcome === "failed" ? 3 : 0,outcome:responseOutcome,jobs:[],failures:responseOutcome === "failed" ? [{id:"failed",error:"合成持久化失败"}] : [],error:"没有任务被提交"})});
+else requests[0].resolve({ok:false,status:409,json:async () => ({ok:false,selected:3,unknown:0,uncertain:false,queued:0,skipped:responseOutcome === "skipped" ? 3 : 0,failed:responseOutcome === "failed" ? 3 : 0,outcome:responseOutcome,jobs:[],failures:responseOutcome === "failed" ? [{id:"failed",error:"合成持久化失败"}] : [],error:"没有任务被提交"})});
 `)
 			frontendPollingRun(t, vm, `
 tree = render();

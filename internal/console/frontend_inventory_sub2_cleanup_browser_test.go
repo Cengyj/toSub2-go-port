@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"tosub2-go-port/internal/replenish"
-	"tosub2-go-port/internal/sub2api"
 )
 
 // The account's upstream response drives configured cleanup. A management
@@ -87,15 +86,10 @@ func testInventorySub2CleanupConfirmedBrowser(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer target.Close()
-	if err := s.configureMonitor(sub2api.Config{BaseURL: target.URL, APIKey: fixtureScopedKey, GroupIDs: []int{7}}, false, true); err != nil {
-		t.Fatal(err)
-	}
+	configureInventorySub2(t, s, target.URL, fixtureScopedKey, 7)
 	p := replenish.DefaultPolicy()
 	p.ConfigRevision = s.inventoryConnection("sub2api").Revision
-	response := frontendRequest(s, http.MethodPut, "/api/inventory/targets/sub2api/policy", p, "test")
-	if response.Code != http.StatusOK {
-		t.Fatal("cleanup policy setup", response.Code)
-	}
+	saveInventoryPolicyV3(t, s, "sub2api", false, p)
 	type cleanupResult struct {
 		Code           string `json:"code"`
 		RemoteID       string `json:"remoteId"`
@@ -110,7 +104,6 @@ func testInventorySub2CleanupConfirmedBrowser(t *testing.T) {
 	}
 	var runs []receipt
 	var cleanupBody []byte
-	s.initializePoolMonitor()
 	handler := s.Handler()
 	inventoryBrowserScenario(t, assets, 1280, "light", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/fixture/counts" {
@@ -243,15 +236,10 @@ func testInventorySub2CleanupLostResponseBrowser(t *testing.T) {
 		}
 	}))
 	defer target.Close()
-	if err := s.configureMonitor(sub2api.Config{BaseURL: target.URL, APIKey: fixtureScopedKey, GroupIDs: []int{7}}, false, true); err != nil {
-		t.Fatal(err)
-	}
+	configureInventorySub2(t, s, target.URL, fixtureScopedKey, 7)
 	p := replenish.DefaultPolicy()
 	p.ConfigRevision = s.inventoryConnection("sub2api").Revision
-	if reply := frontendRequest(s, http.MethodPut, "/api/inventory/targets/sub2api/policy", p, "test"); reply.Code != http.StatusOK {
-		t.Fatal(reply.Code)
-	}
-	s.initializePoolMonitor()
+	saveInventoryPolicyV3(t, s, "sub2api", false, p)
 	handler := s.Handler()
 	var runs []replenish.Run
 	inventoryBrowserScenario(t, assets, 390, "dark", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

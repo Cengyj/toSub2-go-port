@@ -17,11 +17,10 @@ import (
 const localReadPath = "/api/jobs/download-batch?format=sub2api"
 
 func localReadAccount(j *jobs.Job) map[string]any {
-	stamp := j.LastOperationAt
-	if stamp.IsZero() {
-		stamp = j.UpdatedAt
+	return map[string]any{
+		"id": j.ID, "email": j.Email, "createdAt": j.CreatedAt, "lastOperationAt": j.AccountOperationTime(),
+		"canDownload": j.ResultSaved, "accountVersion": j.AccountVersion(),
 	}
-	return map[string]any{"id": j.ID, "email": j.Email, "createdAt": j.CreatedAt, "lastOperationAt": stamp, "canDownload": j.ResultSaved}
 }
 
 func localReadBody(rows ...map[string]any) map[string]any {
@@ -53,6 +52,7 @@ func TestMaintenanceLocalReadFollowsAuthenticatedSingleDownload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	config := privateSelectionConnections(t, s)
 	first, second := localReadAccount(job), localReadAccount(other)
 	single := localReadBody(first)
 	legacy := map[string]any{"ids": []string{job.ID}}
@@ -65,28 +65,27 @@ func TestMaintenanceLocalReadFollowsAuthenticatedSingleDownload(t *testing.T) {
 			for _, format := range []string{"sub2api", "cpa"} {
 				t.Run(format, func(t *testing.T) {
 					query := "?format=" + format
-					get := frontendRequest(s, http.MethodGet, "/api/jobs/first/download"+query, nil, s.token)
-					current := post("/api/jobs/download-batch"+query, single)
-					for _, response := range []*httptest.ResponseRecorder{get, current} {
-						checkDownloadHeaders(t, response, "first@example.test.json", "application/json")
-						checkDownloadCredential(t, response.Body.Bytes(), format, "first@example.test", "fixture-refresh-first")
-					}
+					response := post("/api/jobs/download-batch"+query, single)
+					checkDownloadHeaders(t, response, "first@example.test.json", "application/json")
+					checkDownloadCredential(t, response.Body.Bytes(), format, "first@example.test", "fixture-refresh-first")
 				})
 			}
 			if !paused {
-				checkDownloadHeaders(t, post(localReadPath, legacy), "first@example.test.json", "application/json")
+				assertLocalReadRefusal(t, post(localReadPath, legacy), http.StatusBadRequest)
 				checkDownloadHeaders(t, post(localReadPath, batch), "credentials.zip", "application/zip")
 			} else {
 				// Neither duplicate IDs nor a batch with only one saved result
 				// qualifies as a confirmed single-account read.
 				for _, body := range []any{legacy, batch, localReadBody(first, localReadAccount(waiting)), localReadBody(localReadAccount(waiting)),
 					map[string]any{"ids": []string{"first", "first"}, "accounts": []any{first}},
-					map[string]any{"ids": []string{"first"}, "jobIds": []string{"first"}, "accounts": []any{first}},
 					map[string]any{"ids": []string{"second"}, "accounts": []any{first}}} {
 					assertLocalReadRefusal(t, post(localReadPath, body), http.StatusServiceUnavailable)
 				}
-				for _, path := range []string{"/api/jobs/download-batch", "/api/jobs/export-source", "/api/jobs/delete-batch", "/api/cpa/upload", "/api/sub2api/upload"} {
-					assertLocalReadRefusal(t, post(path, single), http.StatusServiceUnavailable)
+				obsolete := map[string]any{"ids": []string{"first"}, "jobIds": []string{"first"}, "accounts": []any{first}}
+				assertLocalReadRefusal(t, post(localReadPath, obsolete), http.StatusBadRequest)
+				assertLocalReadRefusal(t, post("/api/jobs/download-batch", single), http.StatusBadRequest)
+				for _, path := range []string{"/api/jobs/export-source", "/api/account-trash/move", "/api/cpa/upload", "/api/sub2api/upload"} {
+					assertLocalReadRefusal(t, postPrivateSelection(s, path, single, config, "1"), http.StatusServiceUnavailable)
 				}
 			}
 			state := s.maintenanceStatus()
@@ -140,12 +139,12 @@ func TestMaintenanceLocalReadRequiresCurrentIdentityAndAuthority(t *testing.T) {
 	w := httptest.NewRecorder()
 	s.Handler().ServeHTTP(w, req)
 	assertLocalReadRefusal(t, w, http.StatusForbidden)
-	for key, value := range map[string]any{"email": "different@example.invalid", "createdAt": job.CreatedAt.Add(-time.Nanosecond), "lastOperationAt": current["lastOperationAt"].(time.Time).Add(-time.Nanosecond)} {
+	for key, value := range map[string]any{"accountVersion": "older-version", "email": "different@example.invalid", "createdAt": job.CreatedAt.Add(-time.Nanosecond), "lastOperationAt": current["lastOperationAt"].(time.Time).Add(-time.Nanosecond)} {
 		row := maps.Clone(current)
 		row[key] = value
 		assertLocalReadRefusal(t, post(row), http.StatusConflict)
 	}
-	for _, key := range []string{"email", "createdAt", "lastOperationAt", "canDownload"} {
+	for _, key := range []string{"email", "createdAt", "lastOperationAt", "canDownload", "accountVersion"} {
 		row := maps.Clone(current)
 		delete(row, key)
 		assertLocalReadRefusal(t, post(row), http.StatusBadRequest)
@@ -179,9 +178,8 @@ func TestMaintenanceLocalReadPreservesRecoveryGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.applyMaintenance()
-	get := frontendRequest(s, http.MethodGet, "/api/jobs/"+job.ID+"/download?format=sub2api", nil, s.token)
-	post := frontendRequest(s, http.MethodPost, localReadPath, localReadBody(localReadAccount(job)), s.token)
-	for _, w := range []*httptest.ResponseRecorder{get, post} {
+	for _, format := range []string{"sub2api", "cpa"} {
+		w := frontendRequest(s, http.MethodPost, "/api/jobs/download-batch?format="+format, localReadBody(localReadAccount(job)), s.token)
 		assertLocalReadRefusal(t, w, http.StatusConflict)
 		if !strings.Contains(w.Body.String(), "2FA") {
 			t.Fatal("download lost the existing recovery check")

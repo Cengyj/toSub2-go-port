@@ -2,9 +2,7 @@ package jobs
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -139,48 +137,16 @@ func applyManualExpiryCommitResult(job, before *Job, err error) error {
 	return &jobStageError{stage: ErrAdmissionPersistence, cause: err}
 }
 
-// outputSubscriptionExpiry reads provider subscription metadata from the
-// matching account. Older exports may carry it only in their saved JWT claims;
-// inspecting those claims never refreshes or rewrites the grant. found separates
-// absent/unreadable output from a current export with unknown subscription expiry.
-func outputSubscriptionExpiry(root, id, email string) (expires string, found bool) {
-	for _, name := range []string{"sub2api-import-oauth.json", "sub2api-data.json"} {
-		data, err := readPlanExport(filepath.Join(root, id, name))
-		if err != nil {
-			continue
-		}
-		var document struct {
-			Type     string           `json:"type"`
-			Accounts []map[string]any `json:"accounts"`
-		}
-		if json.Unmarshal(data, &document) != nil || document.Type != "sub2api-data" {
-			continue
-		}
-		for _, account := range document.Accounts {
-			credentials, _ := account["credentials"].(map[string]any)
-			extra, _ := account["extra"].(map[string]any)
-			accountEmail, _ := credentials["email"].(string)
-			if accountEmail == "" {
-				accountEmail, _ = extra["email"].(string)
-			}
-			if accountEmail == "" {
-				accountName, _ := account["name"].(string)
-				accountEmail = strings.TrimPrefix(accountName, "oauth---")
-			}
-			if strings.TrimSpace(email) == "" || !strings.EqualFold(strings.TrimSpace(accountEmail), strings.TrimSpace(email)) {
-				continue
-			}
-			for _, fields := range []map[string]any{credentials, extra} {
-				if value, present := fields["subscription_expires_at"]; present {
-					text, _ := value.(string)
-					normalized, _ := NormalizeExpiry(text)
-					return normalized, true
-				}
-			}
-			return savedClaimSubscriptionExpiry(account, credentials, extra), true
+// Saved claims are inspected only when the export omits an explicit expiry.
+func subscriptionExpiry(account, credentials, extra map[string]any) string {
+	for _, fields := range []map[string]any{credentials, extra} {
+		if value, present := fields["subscription_expires_at"]; present {
+			text, _ := value.(string)
+			normalized, _ := NormalizeExpiry(text)
+			return normalized
 		}
 	}
-	return "", false
+	return savedClaimSubscriptionExpiry(account, credentials, extra)
 }
 
 func savedClaimSubscriptionExpiry(account, credentials, extra map[string]any) string {

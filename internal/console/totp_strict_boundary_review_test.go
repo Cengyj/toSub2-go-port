@@ -24,12 +24,20 @@ func strictReviewUploadPayload(email string) map[string]any {
 }
 
 func TestStrictTOTPManualUploadStopsWhenResetStartsAfterPreflight(t *testing.T) {
-	for _, raw := range []bool{false, true} {
-		t.Run(map[bool]string{false: "selected-ids", true: "raw-without-ids"}[raw], func(t *testing.T) {
+	for _, peer := range []bool{false, true} {
+		t.Run(map[bool]string{false: "selected-job", true: "same-email-peer"}[peer], func(t *testing.T) {
 			s, m := newMonitorTestServer(t)
 			m.SetCredentialStore(&monitorMemoryVault{values: map[string]credentials.Credentials{}})
 			first := savedManualUploadFixture(t, s, m, "strict-upload-first")
-			job := importTOTPActionFixture(t, m, "strict-upload-race", true)
+			owner := importTOTPActionFixture(t, m, "strict-reset-owner", true)
+			job := owner
+			if peer {
+				var err error
+				job, err = m.Submit(jobs.Spec{ID: "strict-upload-peer", Email: owner.Email, ImportOnly: true})
+				if err != nil || job.ID == owner.ID {
+					t.Fatal("cannot establish an independent record for the same email", err)
+				}
+			}
 			if err := writeFlowExport(s.cfg.OutputRoot, job.ID, job.Email); err != nil {
 				t.Fatal(err)
 			}
@@ -71,20 +79,19 @@ func TestStrictTOTPManualUploadStopsWhenResetStartsAfterPreflight(t *testing.T) 
 			})
 			m.Start()
 			t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
-			body := map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey}
-			if raw {
-				body["payload"] = map[string]any{"accounts": append(strictReviewUploadPayload(first.Email)["accounts"].([]any), strictReviewUploadPayload(job.Email)["accounts"].([]any)...)}
-			} else {
-				body["ids"] = []string{first.ID, job.ID}
-			}
+			config := manualSub2UploadConfig(t, s, remote.URL)
+			body := confirmedPrivateSelection(s, first.ID, job.ID)
+			body["config"] = config
 			completed := make(chan *httptest.ResponseRecorder, 1)
-			go func() { completed <- frontendRequest(s, http.MethodPost, "/api/sub2api/upload", body, "test") }()
+			go func() { completed <- postWithUploadRevision(s, "/api/sub2api/upload", body, sub2TestHeader, "1") }()
 			select {
 			case <-lookup:
+			case response := <-completed:
+				t.Fatalf("upload refused before first import, HTTP %d", response.Code)
 			case <-time.After(5 * time.Second):
 				t.Fatal("first scoped import was not sent after full preflight")
 			}
-			if _, err := m.QueueOperation(job.ID, "reset-2fa", nil); err != nil {
+			if _, err := m.QueueOperation(owner.ID, "reset-2fa", nil); err != nil {
 				t.Fatal(err)
 			}
 			var response *httptest.ResponseRecorder
@@ -155,7 +162,7 @@ func TestStrictTOTPBatchDownloadRechecksCurrentGrantAfterFileRead(t *testing.T) 
 	m.SetCredentialStore(&strictReviewSignalVault{Store: vault, seen: seen})
 	completed := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		completed <- frontendRequest(s, http.MethodPost, "/api/jobs/download-batch", map[string]any{"ids": []string{job.ID}}, "test")
+		completed <- frontendRequest(s, http.MethodPost, localReadPath, confirmedPrivateSelection(s, job.ID), "test")
 	}()
 	select {
 	case <-seen:
@@ -190,8 +197,8 @@ func TestStrictTOTPDownloadsRejectMismatchedAccountExport(t *testing.T) {
 		method, path string
 		body         any
 	}{
-		{http.MethodGet, "/api/jobs/" + allowed.ID + "/download", nil},
-		{http.MethodPost, "/api/jobs/download-batch", map[string]any{"ids": []string{allowed.ID}}},
+		{http.MethodPost, "/api/jobs/download-batch?format=cpa", confirmedPrivateSelection(s, allowed.ID)},
+		{http.MethodPost, localReadPath, confirmedPrivateSelection(s, allowed.ID)},
 	} {
 		response := frontendRequest(s, request.method, request.path, request.body, "test")
 		if response.Code != http.StatusConflict || strings.Contains(response.Body.String(), "synthetic-access") {
@@ -257,7 +264,7 @@ func TestStrictTOTPManualUploadLeaseWaitsForUncooperativeConsumer(t *testing.T) 
 	}
 }
 
-func TestStrictTOTPValidatedSingleDownloadPreservesOriginalVendorBytes(t *testing.T) {
+func TestStrictTOTPValidatedSingleDownloadPreservesVendorNumbers(t *testing.T) {
 	s, m := newMonitorTestServer(t)
 	job := importTOTPActionFixture(t, m, "strict-vendor-export", false)
 	if err := writeFlowExport(s.cfg.OutputRoot, job.ID, job.Email); err != nil {
@@ -268,9 +275,18 @@ func TestStrictTOTPValidatedSingleDownloadPreservesOriginalVendorBytes(t *testin
 		t.Fatal(err)
 	}
 	m.UpdateResult(job.ID, true, "synthetic authorization")
-	response := frontendRequest(s, http.MethodGet, "/api/jobs/"+job.ID+"/download", nil, "test")
-	if response.Code != http.StatusOK || response.Body.String() != string(data) {
-		t.Fatal("identity validation rewrote vendor data", response.Code, response.Body.String())
+	response := frontendRequest(s, http.MethodPost, localReadPath, confirmedPrivateSelection(s, job.ID), s.token)
+	var output struct {
+		Accounts []struct {
+			VendorID json.RawMessage `json:"vendor_id"`
+			Name     string
+		}
+	}
+	original, err := os.ReadFile(filepath.Join(s.cfg.OutputRoot, job.ID, "sub2api-import-oauth.json"))
+	if err != nil || string(original) != string(data) || response.Code != http.StatusOK ||
+		json.Unmarshal(response.Body.Bytes(), &output) != nil || len(output.Accounts) != 1 ||
+		string(output.Accounts[0].VendorID) != "18446744073709551615" || output.Accounts[0].Name != job.Email {
+		t.Fatal("formatted download changed a vendor number or modified the saved bytes", response.Code, err)
 	}
 }
 

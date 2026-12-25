@@ -34,70 +34,15 @@ import (
 	"tosub2-go-port/internal/privatefile"
 	"tosub2-go-port/internal/privatestate"
 	"tosub2-go-port/internal/protocol"
+	"tosub2-go-port/internal/replenish"
 	"tosub2-go-port/internal/settings"
 	"tosub2-go-port/internal/store"
 	"tosub2-go-port/internal/sub2api"
 	"tosub2-go-port/internal/transport"
 )
 
-// The backup exercise uses real private-state envelopes and an independently
-// backed-up synthetic key. This portable test adapter exercises unreadable
-// evidence and recovery failures independently of the production file store.
-type integrityVault struct {
-	*runnerSyntheticStateProtector
-	root     string
-	registry *privatestate.Registry
-}
-
-func newIntegrityVault(root, keyPath string) (*integrityVault, error) {
-	key, err := os.ReadFile(keyPath)
-	if err != nil {
-		return nil, err
-	}
-	if len(key) != 32 {
-		return nil, errors.New("invalid synthetic backup key")
-	}
-	v := &integrityVault{runnerSyntheticStateProtector: &runnerSyntheticStateProtector{}, root: root, registry: privatestate.NewRegistry()}
-	copy(v.key[:], key)
-	if err := v.registry.Require(root); err != nil {
-		return nil, err
-	}
-	return v, v.registry.Register(root, v)
-}
-
-func (v *integrityVault) path(identity string) string {
-	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(identity))))
-	return filepath.Join(v.root, "synthetic-vault", hex.EncodeToString(sum[:])+".json")
-}
-
-func (v *integrityVault) Save(identity string, value credentials.Credentials) error {
-	return v.SaveContext(context.Background(), identity, value)
-}
-func (v *integrityVault) Load(identity string) (credentials.Credentials, error) {
-	return v.LoadContext(context.Background(), identity)
-}
-func (v *integrityVault) Delete(identity string) error {
-	return v.DeleteContext(context.Background(), identity)
-}
-func (v *integrityVault) SaveContext(ctx context.Context, identity string, value credentials.Credentials) error {
-	return v.registry.WriteJSON(ctx, v.path(identity), "synthetic-vault", identity, "credential-record", value)
-}
-func (v *integrityVault) LoadContext(ctx context.Context, identity string) (credentials.Credentials, error) {
-	var value credentials.Credentials
-	raw, binding, err := v.registry.ReadJSONWithBinding(ctx, v.path(identity), "synthetic-vault", 64<<10)
-	if err != nil {
-		return value, err
-	}
-	if binding.Identity != privatestate.Identity(identity) || binding.Operation != "credential-record" {
-		return value, errors.New("synthetic credential binding changed")
-	}
-	return value, json.Unmarshal(raw, &value)
-}
-func (v *integrityVault) DeleteContext(ctx context.Context, identity string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return privatefile.Remove(ctx, v.path(identity))
+func integrityCredentialFile(identity string) string {
+	return filepath.Join("credentials", privatestate.Identity(identity)+".cred")
 }
 
 const integrityTime = "2026-11-01T01:02:03Z"
@@ -105,7 +50,22 @@ const integritySeed = "JBSWY3DPEHPK3PXP"
 const integrityPassword = "Synthetic-new-password9!"
 const integrityCPARef = "cpa-management-00112233445566778899aabbccddeeff"
 
-var integritySettings = json.RawMessage(`{"adminApiKey":"synthetic-private-value","empty":[],"enabled":false,"zero":0,"vendor":{"huge":9007199254740993}}`)
+func integritySettings(t *testing.T, scope settings.Scope, base string) json.RawMessage {
+	t.Helper()
+	config := map[string]any{
+		"adminApiKey": "synthetic-private-value", "empty": []string{}, "enabled": false, "zero": 0,
+		"vendor": map[string]any{"huge": json.Number("9007199254740993")},
+	}
+	if scope == settings.Sub2API {
+		config["baseUrl"], config["adminApiKey"] = base, testSub2Key
+		config["openaiRequestTimezone"] = "Asia/Shanghai"
+	}
+	data, err := json.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
 
 func integrityJSON(t *testing.T, path string, value any) {
 	t.Helper()
@@ -116,8 +76,8 @@ func integrityJSON(t *testing.T, path string, value any) {
 
 func integrityJob(id, email, status, operation string) map[string]any {
 	return map[string]any{"id": id, "email": email, "status": status, "operation": operation,
-		"authorizationMethod": "chatgpt", "createdAt": integrityTime, "updatedAt": integrityTime,
-		"lastOperationAt": integrityTime, "operationStatus": "running", "attempts": 1}
+		"authorization_method": "chatgpt", "created_at": integrityTime, "updated_at": integrityTime,
+		"last_operation_at": integrityTime, "operation_status": "running", "attempt": 1}
 }
 
 func integrityGrant(email, base string) protocol.SavedOAuthGrant {
@@ -144,24 +104,18 @@ func integrityExport(t *testing.T, root, id, email, base string) {
 	integrityJSON(t, filepath.Join(root, id, "sub2api-import-oauth.json"), doc)
 }
 
-func seedIntegrityBackup(t *testing.T, root, keyPath, base string) *integrityVault {
+func seedIntegrityBackup(t *testing.T, root, base string) {
 	t.Helper()
 	if _, err := store.New(root); err != nil {
 		t.Fatal(err)
 	}
-	vault, err := newIntegrityVault(root, keyPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := privatestate.Register(root, vault); err != nil {
-		t.Fatal(err)
-	}
+	vault := registerRunnerSyntheticProtection(t, root)
 	active := integrityJob("active", "active@example.test", jobs.StatusCompleted, "login")
-	active["operationStatus"], active["manualExpiresAt"] = "succeeded", "2026-11-02T00:00:00Z"
+	active["operation_status"], active["manual_expires_at"] = "succeeded", "2026-11-02T00:00:00Z"
 	active["logs"] = []string{"retained account log"}
-	active["logEntries"] = []map[string]any{{"at": integrityTime, "stage": "completed", "message": "retained structured log"}}
+	active["log_entries"] = []map[string]any{{"at": integrityTime, "stage": "completed", "message": "retained structured log"}}
 	history := integrityJob("active-history", "active@example.test", jobs.StatusFailed, "login")
-	history["operationStatus"], history["createdAt"], history["logs"] = "failed", "2026-10-01T00:00:00Z", []string{"older failed operation"}
+	history["operation_status"], history["created_at"], history["logs"] = "failed", "2026-10-01T00:00:00Z", []string{"older failed operation"}
 	integrityExport(t, root, "active", "active@example.test", base)
 	// Build the historical cache revision using the application's actual
 	// projection, before adding interrupted operations and their evidence.
@@ -205,16 +159,16 @@ func seedIntegrityBackup(t *testing.T, root, keyPath, base string) *integrityVau
 		case "waiting":
 			j["stage"], j["input"] = "email_otp", map[string]any{"emailCode": "123456", "password": "stale-input-password"}
 		case "issued":
-			j["oauthResultId"] = "issued-result"
+			j["oauth_result_id"] = "issued-result"
 		case "totp-unknown":
-			j["resetTotp"], j["totpResetOperationId"] = true, "unknown-reset-operation"
+			j["reset_totp"], j["totp_reset_operation_id"] = true, "unknown-reset-operation"
 		case "upload-unknown":
-			j["operationStatus"], j["resultSaved"] = "succeeded", true
-			j["autoRepairSyncPaused"], j["autoRepairPendingAccountIds"] = true, []int{41, 42}
-			j["autoRepairBackend"], j["uploadTarget"] = sub2api.BackendIdentity(base), "sub2api"
-			j["autoRepairLastError"] = "同步结果未知，需要人工核对"
+			j["operation_status"], j["result_saved"] = "succeeded", true
+			j["auto_repair_sync_paused"], j["auto_repair_pending_account_ids"] = true, []int{41, 42}
+			j["auto_repair_backend"], j["upload_target"] = sub2api.BackendIdentity(base), "sub2api"
+			j["auto_repair_last_error"] = "同步结果未知，需要人工核对"
 		case "restored-paused":
-			j["operationStatus"], j["recoveryPaused"] = "failed", true
+			j["operation_status"], j["recovery_paused"] = "failed", true
 		}
 		aggregate.Jobs = append(aggregate.Jobs, j)
 	}
@@ -231,7 +185,7 @@ func seedIntegrityBackup(t *testing.T, root, keyPath, base string) *integrityVau
 		integrityExport(t, root, pair.id, pair.email, base)
 	}
 	// A directory discovery must not resurrect any archived historical job.
-	integrityJSON(t, filepath.Join(root, "trash-history", "job-meta.json"), trashJobs[1])
+	integrityJSON(t, filepath.Join(root, "trash-history", "job-meta.json"), map[string]any{"version": 2, "jobs": []any{trashJobs[1]}, "trash": []any{}})
 	integrityJSON(t, filepath.Join(root, "waiting", "login-checkpoint.json"), map[string]any{"stage": "email_otp", "cookies": []string{"synthetic-stale-cookie"}, "emailCode": "123456"})
 	for _, email := range []string{"active@example.test", "trash@example.test", "purging@example.test"} {
 		if err := vault.Save(email, credentials.Credentials{Password: "Retained-password9!", MailAPIURL: base + "/mail", MailMethod: "POST", MailBody: "encoded=preserved", MailHeaders: map[string]string{"X-Synthetic": "retained"}}); err != nil {
@@ -244,12 +198,24 @@ func seedIntegrityBackup(t *testing.T, root, keyPath, base string) *integrityVau
 			t.Fatal(err)
 		}
 		r := protocol.PasswordAddRecovery{Version: 1, OperationID: "password-operation-" + state, Email: email, Password: integrityPassword, State: "may_have_been_sent"}
-		if state == "confirmed" {
-			r.State, r.AddedAt = "succeeded", integrityTime
-		}
-		path := protocol.PasswordAddIntentPath(filepath.Join(root, id, "password-add-result.json"))
-		if err := privatestate.WriteJSON(t.Context(), path, "password-add", email, r.OperationID, r); err != nil {
+		path := filepath.Join(root, id, "password-add-result.json")
+		if err := privatestate.WriteJSON(t.Context(), protocol.PasswordAddIntentPath(path), "password-add", email, r.OperationID, r); err != nil {
 			t.Fatal(err)
+		}
+		// Simulate a crash after the separate receipt was published. Even
+		// for the same account and candidate, an unrelated receipt cannot
+		// settle a later operation.
+		operation := r.OperationID
+		if state == "unknown" {
+			operation = "prior-password-operation"
+		}
+		if err := privatestate.WriteJSON(t.Context(), path, "password-add", email, operation, map[string]any{
+			"version": 1, "operation_id": operation, "email": email, "password": integrityPassword, "added_at": integrityTime,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if receipt, err := protocol.ReadPasswordAddResult(path, email); err != nil || receipt.OperationID != operation {
+			t.Fatal("the bound password result was not independently readable", err)
 		}
 	}
 	uri, err := protocol.BuildTOTPURI("totp-confirmed@example.test", integritySeed)
@@ -262,6 +228,8 @@ func seedIntegrityBackup(t *testing.T, root, keyPath, base string) *integrityVau
 	if err := privatestate.WriteJSON(t.Context(), filepath.Join(root, "totp-confirmed", "totp-setup-result.json"), "totp-reset", "totp-confirmed@example.test", "setup-operation", map[string]any{
 		"version": 1, "email": "totp-confirmed@example.test", "secret": integritySeed, "otpauth_uri": uri,
 		"operation_id": "setup-operation", "session_id": "setup-session", "activation_succeeded": true,
+		"already_enabled": false, "account_id": "setup-account", "activated_at": integrityTime,
+		"enrollment_dispatch": "may_have_been_sent", "activation_dispatch": "may_have_been_sent", "activation_confirmation_source": "business_receipt",
 		"setup_evidence_schema": 1, "activation_mode": "automatic", "seed_verified": true,
 		"new_totp_factor_id": "new-factor", "enrollment_factor": map[string]any{"id": "new-factor", "factor_type": "totp", "is_recovery": false},
 	}); err != nil {
@@ -296,7 +264,7 @@ func seedIntegrityBackup(t *testing.T, root, keyPath, base string) *integrityVau
 		Tokens: protocol.TokenSet{AccessToken: "fixture-new-access", RefreshToken: "fixture-rotated-refresh"}})
 
 	for _, scope := range []settings.Scope{settings.SMS, settings.Mail, settings.Sub2API, settings.Proxy} {
-		if _, err := settings.New(root, vault).Save(t.Context(), scope, 0, integritySettings); err != nil {
+		if _, err := settings.New(root, vault).Save(t.Context(), scope, 0, integritySettings(t, scope, base)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -307,12 +275,23 @@ func seedIntegrityBackup(t *testing.T, root, keyPath, base string) *integrityVau
 		}
 	}
 	stamp, _ := time.Parse(time.RFC3339, integrityTime)
-	integrityJSON(t, filepath.Join(root, "sub2api-monitor.json"), sub2api.MonitorState{Version: 2, CredentialRef: subRef, BaseURL: base, Enabled: true,
-		OpenAIRequestTimezone: "Asia/Shanghai", ExcludedPlanTypes: []string{}, LastCheckAt: &stamp, LastResult: &sub2api.MonitorSummary{Checked: 3, AutoUploadPaused: 1},
+	integrityJSON(t, filepath.Join(root, "sub2api-monitor.json"), sub2api.MonitorState{Version: 2, CredentialRef: subRef, BaseURL: base, CodexFingerprintMode: "session",
+		InventoryUploadOptions: &sub2api.UploadOptions{CodexFingerprintMode: "session", OpenAIRequestTimezone: "Asia/Shanghai"},
+		OpenAIRequestTimezone:  "Asia/Shanghai", ExcludedPlanTypes: []string{}, LastCheckAt: &stamp, LastResult: &sub2api.MonitorSummary{Checked: 3, AutoUploadPaused: 1},
 		Cooldowns: map[string]sub2api.CooldownEntry{"active@example.test": {Until: stamp, Reason: "retained cooldown"}}, Permanent: map[string]string{"blocked@example.test": "retained block"}, UpdatedAt: stamp})
 	integrityJSON(t, filepath.Join(root, "cpa-settings.json"), map[string]any{"version": 1, "revision": 7, "baseUrl": base, "credentialRef": integrityCPARef,
-		"priority": 0, "weight": 1, "monitorEnabled": false, "excludedPlanTypes": []string{}, "intervalMinutes": 5, "cooldownMinutes": 0})
-	integrityJSON(t, filepath.Join(root, "pool-monitor.json"), map[string]any{"version": 1, "revision": 9, "target": "sub2api", "enabled": true, "excludedPlanTypes": []string{}, "intervalMinutes": 1, "cooldownMinutes": 0})
+		"priority": 0, "weight": 1})
+	subPolicy, cpaPolicy := replenish.DefaultPolicyForTarget("sub2api"), replenish.DefaultPolicyForTarget("cpa")
+	subPolicy.IntervalMinutes, subPolicy.Revision, cpaPolicy.Revision = 1, 5, 4
+	integrityJSON(t, filepath.Join(root, "pool-monitor.json"), map[string]any{
+		"version": 3, "revision": 9, "target": "sub2api", "enabled": true, "excludedPlanTypes": []string{},
+		"intervalMinutes": 1, "cooldownMinutes": 0, "inventoryTarget": "sub2api", "inventoryTargetRevision": 2,
+		"inventoryPolicies": map[string]replenish.Policy{"sub2api": subPolicy, "cpa": cpaPolicy},
+		"automationPolicies": map[string]any{
+			"sub2api": map[string]any{"autoReloginEnabled": true, "reloginFirst": true, "excludedPlanTypes": []string{}, "cooldownMinutes": 0},
+			"cpa":     map[string]any{"autoReloginEnabled": false, "reloginFirst": false, "excludedPlanTypes": []string{"team"}, "cooldownMinutes": 0},
+		},
+	})
 	integrityJSON(t, filepath.Join(root, "recycle-bin-settings.json"), map[string]any{"schemaVersion": 1, "revision": 3, "retentionDays": 1})
 	integrityJSON(t, filepath.Join(root, "maintenance.json"), maintenance.State{Schema: 1, Revision: 4, Enabled: true})
 	insights := accountinsight.DefaultSettings()
@@ -329,10 +308,9 @@ func seedIntegrityBackup(t *testing.T, root, keyPath, base string) *integrityVau
 		integrityJSON(t, filepath.Join(root, "account-insights", name), map[string]any{"schemaVersion": 1, "accountRevision": revision, "snapshot": insight})
 		integrityJSON(t, filepath.Join(root, "account-quality", name), map[string]any{"schemaVersion": 1, "accountRevision": revision, "snapshot": probe})
 	}
-	return vault
 }
 
-// Manifest compares every retained file, including opaque credentials and
+// Manifest compares every private file, including account credentials and
 // unknown extensions. A copy preserves mtimes because projection revisions
 // include authorization file size and mtime; no record is rebound or edited.
 func integrityManifest(t *testing.T, root string) map[string]string {
@@ -345,7 +323,15 @@ func integrityManifest(t *testing.T, root string) map[string]string {
 		if !entry.Type().IsRegular() {
 			return errors.New("nonregular file in synthetic backup")
 		}
-		data, err := os.ReadFile(path)
+		file, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		if err := privatefile.Verify(file); err != nil {
+			return err
+		}
+		data, err := io.ReadAll(file)
 		if err != nil {
 			return err
 		}
@@ -430,15 +416,11 @@ func assertIntegrityUnchanged(t *testing.T, before, after map[string]string, all
 func TestRecoveryIntegrityBackupAcrossProcesses(t *testing.T) {
 	// Ambient operator configuration must never supply secrets or targets to
 	// this entirely synthetic restored console or either child process.
-	for _, name := range []string{"SUB2API_BASE_URL", "SUB2API_ADMIN_API_KEY", "SUB2API_MONITOR_INTERVAL_MS", "SUB2API_AUTO_REPAIR_COOLDOWN_MS"} {
+	for _, name := range []string{"SUB2API_BASE_URL", "SUB2API_ADMIN_API_KEY"} {
 		t.Setenv(name, "")
 	}
 	taskRoot := t.TempDir()
-	root, keyPath := filepath.Join(taskRoot, "service", "data"), filepath.Join(taskRoot, "independent-synthetic-key")
-	key := sha256.Sum256([]byte("synthetic-independent-backup-key:" + taskRoot))
-	if err := privatefile.Write(t.Context(), keyPath, key[:]); err != nil {
-		t.Fatal(err)
-	}
+	root := filepath.Join(taskRoot, "service", "data")
 	var requests atomic.Int32
 	sentinel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
@@ -446,7 +428,7 @@ func TestRecoveryIntegrityBackupAcrossProcesses(t *testing.T) {
 		_, _ = io.WriteString(w, `{"error":"synthetic recovery must not issue remote requests"}`)
 	}))
 	defer sentinel.Close()
-	vault := seedIntegrityBackup(t, root, keyPath, sentinel.URL)
+	seedIntegrityBackup(t, root, sentinel.URL)
 	before := integrityManifest(t, root)
 	backup := filepath.Join(taskRoot, "untouched-backup")
 	if err := os.Rename(root, backup); err != nil {
@@ -456,35 +438,73 @@ func TestRecoveryIntegrityBackupAcrossProcesses(t *testing.T) {
 	// source and destination paths and must reject an implicit relocation.
 	integrityCopy(t, backup, root)
 	assertIntegrityUnchanged(t, before, integrityManifest(t, root))
-	t.Run("missing-and-wrong-key-preserve-protected-data", func(t *testing.T) {
-		if _, err := newIntegrityVault(root, keyPath+".missing"); !errors.Is(err, os.ErrNotExist) {
-			t.Fatal("missing independent key was silently regenerated")
+	t.Run("private-files-require-matching-bindings", func(t *testing.T) {
+		const email = "password-unknown@example.test"
+		scratch := filepath.Join(t.TempDir(), "restore")
+		integrityCopy(t, backup, scratch)
+		vault := registerRunnerSyntheticProtection(t, scratch)
+		data := func(relative string) []byte {
+			t.Helper()
+			b, err := os.ReadFile(filepath.Join(scratch, relative))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return b
 		}
-		wrongPath := filepath.Join(taskRoot, "wrong-synthetic-key")
-		wrong := sha256.Sum256([]byte("different independent key"))
-		if err := privatefile.Write(t.Context(), wrongPath, wrong[:]); err != nil {
-			t.Fatal(err)
+		replace := func(relative string, b []byte) {
+			t.Helper()
+			if err := privatefile.Write(t.Context(), filepath.Join(scratch, relative), b); err != nil {
+				t.Fatal(err)
+			}
 		}
-		wrongVault, err := newIntegrityVault(root, wrongPath)
-		if err != nil {
-			t.Fatal(err)
+		credential := integrityCredentialFile(email)
+		const intent = "password-unknown/password-add-result.json.intent"
+		settingsFile := filepath.Join("console-settings", "sub2api.json")
+		if !bytes.Contains(data(credential), []byte(integrityPassword)) || !bytes.Contains(data(intent), []byte(integrityPassword)) ||
+			!bytes.Contains(data(settingsFile), []byte(testSub2Key)) {
+			t.Fatal("current private records must be readable JSON")
 		}
-		if _, err := wrongVault.Load("password-unknown@example.test"); err == nil || errors.Is(err, os.ErrNotExist) {
-			t.Fatal("wrong key was treated as absent credentials")
+		// A valid record for another account and an incomplete record must
+		// both block reads and replacement, even in an otherwise valid copy.
+		for _, broken := range [][]byte{data(integrityCredentialFile("active@example.test")), []byte(`{"version":1,`), []byte(`{"version":0,"type":"unknown"}`)} {
+			replace(credential, broken)
+			if _, err := vault.Load(email); err == nil || errors.Is(err, os.ErrNotExist) {
+				t.Fatal("invalid credential treated as a usable or missing record")
+			}
+			if err := vault.Save(email, credentials.Credentials{Password: "must-not-replace"}); err == nil || !bytes.Equal(data(credential), broken) {
+				t.Fatal("invalid credential was overwritten")
+			}
 		}
-		if err := wrongVault.Save("password-unknown@example.test", credentials.Credentials{Password: "must-not-replace"}); err == nil {
-			t.Fatal("wrong key replaced protected credentials")
-		}
-		if _, err := settings.New(root, wrongVault).Load(t.Context(), settings.Sub2API); err == nil {
-			t.Fatal("wrong key opened protected settings")
-		}
+		path := filepath.Join(scratch, intent)
 		registry := privatestate.NewRegistry()
-		if err := registry.Require(root); err != nil {
+		if err := registry.Require(scratch); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := registry.ReadJSON(t.Context(), filepath.Join(root, "password-unknown", "password-add-result.json.intent"), "password-add", 64<<10); !errors.Is(err, privatestate.ErrProtectionRequired) {
-			t.Fatal("missing protector treated unknown intent as absent", err)
+		if _, err := registry.ReadJSON(t.Context(), path, "password-add", 64<<10); !errors.Is(err, privatestate.ErrProtectionRequired) {
+			t.Fatal("unconfigured store treated an existing intent as absent", err)
 		}
+		var envelope map[string]json.RawMessage
+		if json.Unmarshal(data(intent), &envelope) != nil || string(envelope["operation"]) != `"password-operation-unknown"` {
+			t.Fatal("missing operation binding in password recovery")
+		}
+		envelope["operation"] = json.RawMessage(`"another-operation"`)
+		integrityJSON(t, path, envelope)
+		replace(settingsFile, data(filepath.Join("console-settings", "mail.json")))
+		invalid := integrityManifest(t, scratch)
+		if _, err := privatestate.ReadJSON(t.Context(), path, "password-add", 64<<10); err == nil || errors.Is(err, os.ErrNotExist) {
+			t.Fatal("mismatched operation accepted as valid or absent")
+		}
+		if err := privatestate.WriteJSON(t.Context(), path, "password-add", email, "another-operation", envelope); err == nil {
+			t.Fatal("mismatched operation was overwritten")
+		}
+		repo := settings.New(scratch, vault)
+		if _, err := repo.Load(t.Context(), settings.Sub2API); !errors.Is(err, settings.ErrUnavailable) {
+			t.Fatal("settings for the wrong service were accepted", err)
+		}
+		if _, err := repo.Save(t.Context(), settings.Sub2API, 1, integritySettings(t, settings.Sub2API, sentinel.URL)); !errors.Is(err, settings.ErrUnavailable) {
+			t.Fatal("settings for the wrong service were overwritten", err)
+		}
+		assertIntegrityUnchanged(t, invalid, integrityManifest(t, scratch))
 		assertIntegrityUnchanged(t, before, integrityManifest(t, root))
 	})
 	t.Run("relocation-and-truncation-fail-without-replay", func(t *testing.T) {
@@ -513,7 +533,7 @@ func TestRecoveryIntegrityBackupAcrossProcesses(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		defer cancel()
 		command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestRecoveryIntegrityProcessHelper$", "-test.v")
-		command.Env = append(os.Environ(), "TOSUB2_INTEGRITY_HELPER="+pass, "TOSUB2_INTEGRITY_ROOT="+root, "TOSUB2_INTEGRITY_KEY="+keyPath, "TOSUB2_INTEGRITY_BASE="+sentinel.URL)
+		command.Env = append(os.Environ(), "TOSUB2_INTEGRITY_HELPER="+pass, "TOSUB2_INTEGRITY_ROOT="+root, "TOSUB2_INTEGRITY_BASE="+sentinel.URL)
 		out, err := command.CombinedOutput()
 		if err != nil {
 			t.Fatalf("recovery subprocess %s failed: %v\n%s", pass, err, out)
@@ -521,12 +541,12 @@ func TestRecoveryIntegrityBackupAcrossProcesses(t *testing.T) {
 		t.Logf("recovery subprocess %s: %s", pass, bytes.TrimSpace(out))
 	}
 	run("first")
-	allowed := []string{"job-meta.json", filepath.Join("password-confirmed", "password-add-result.json.intent"), filepath.Join("totp-confirmed", "totp-setup-result.json"),
+	allowed := []string{"job-meta.json", filepath.Join("password-confirmed", "password-add-result.json.intent"), filepath.Join("password-confirmed", "password-add-result.json"),
+		filepath.Join("totp-confirmed", "totp-setup-result.json"),
 		filepath.Join("issued", "oauth-grant-issued-result.json"), filepath.Join("issued", "sub2api-import-oauth.json"),
 		filepath.Join("refresh", ".sub2api-import-oauth.json.refresh-grant-recovery.json"), filepath.Join("refresh", "sub2api-import-oauth.json")}
 	for _, email := range []string{"password-confirmed@example.test", "totp-confirmed@example.test"} {
-		relative, _ := filepath.Rel(root, vault.path(email))
-		allowed = append(allowed, relative)
+		allowed = append(allowed, integrityCredentialFile(email))
 	}
 	afterFirst := integrityManifest(t, root)
 	assertIntegrityUnchanged(t, before, afterFirst, allowed...)
@@ -566,10 +586,7 @@ func TestRecoveryIntegrityProcessHelper(t *testing.T) {
 		return
 	}
 	root, base := os.Getenv("TOSUB2_INTEGRITY_ROOT"), os.Getenv("TOSUB2_INTEGRITY_BASE")
-	vault, err := newIntegrityVault(root, os.Getenv("TOSUB2_INTEGRITY_KEY"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	vault := registerRunnerSyntheticProtection(t, root)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	cfg := config.Config{Host: "127.0.0.1", Port: 4399, OutputRoot: root, MaxActiveJobs: 2, StartupToken: "synthetic-integrity-token", TLSProfile: "native",
@@ -585,7 +602,7 @@ func TestRecoveryIntegrityProcessHelper(t *testing.T) {
 	if err := m.Restore(ctx); err != nil {
 		t.Fatal(err)
 	}
-	assertIntegrityJobs(t, m, vault, pass)
+	assertIntegrityJobs(t, m, vault, root, pass)
 	s := console.NewServer(cfg, m, embed.FS{}, nil, vault)
 	defer s.Close()
 	defer m.Shutdown(context.Background())
@@ -597,7 +614,7 @@ func TestRecoveryIntegrityProcessHelper(t *testing.T) {
 	s.StartAccountInsights(ctx)
 	s.StartAccountQuality(ctx)
 	s.StartRecycleBin(ctx)
-	assertIntegrityAPIs(t, s.Handler())
+	assertIntegrityAPIs(t, s.Handler(), base)
 	// Close waits for every service's startup pass and cancellation. Combined
 	// with the sentinel's zero count this checks real automatic startup paths,
 	// rather than relying on a sleep or on never starting those components.
@@ -652,7 +669,7 @@ func TestRecoveryIntegrityProcessHelper(t *testing.T) {
 	t.Log("accounts, histories, trash, protected settings/references, local receipts and unknown intents verified; no runner invocation")
 }
 
-func assertIntegrityJobs(t *testing.T, m *jobs.Manager, vault *integrityVault, pass string) {
+func assertIntegrityJobs(t *testing.T, m *jobs.Manager, vault credentials.Store, root, pass string) {
 	t.Helper()
 	if len(m.List()) != 12 || len(m.ListTrash()) != 2 {
 		t.Fatal("active/history/trash cardinality changed", len(m.List()), len(m.ListTrash()))
@@ -736,12 +753,12 @@ func assertIntegrityJobs(t *testing.T, m *jobs.Manager, vault *integrityVault, p
 			t.Fatal("active or archived credentials cannot be recovered from the same snapshot", err)
 		}
 	}
-	for _, path := range []string{filepath.Join("password-confirmed", "password-add-result.json.intent"), filepath.Join("totp-confirmed", "totp-setup-result.json")} {
-		if _, err := os.Stat(filepath.Join(vault.root, path)); !errors.Is(err, os.ErrNotExist) {
+	for _, path := range []string{filepath.Join("password-confirmed", "password-add-result.json.intent"), filepath.Join("password-confirmed", "password-add-result.json"), filepath.Join("totp-confirmed", "totp-setup-result.json")} {
+		if _, err := os.Stat(filepath.Join(root, path)); !errors.Is(err, os.ErrNotExist) {
 			t.Fatal("local credential commit did not retire confirmed recovery evidence", err)
 		}
 	}
-	metadata, err := os.ReadFile(filepath.Join(vault.root, "job-meta.json"))
+	metadata, err := os.ReadFile(filepath.Join(root, "job-meta.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -752,7 +769,7 @@ func assertIntegrityJobs(t *testing.T, m *jobs.Manager, vault *integrityVault, p
 	}
 }
 
-func assertIntegrityAPIs(t *testing.T, handler http.Handler) {
+func assertIntegrityAPIs(t *testing.T, handler http.Handler, base string) {
 	t.Helper()
 	for _, scope := range []settings.Scope{settings.SMS, settings.Mail, settings.Sub2API, settings.Proxy} {
 		data := integrityRequest(t, handler, http.MethodGet, "/api/integration-settings/"+string(scope), nil, http.StatusOK)
@@ -761,7 +778,7 @@ func assertIntegrityAPIs(t *testing.T, handler http.Handler) {
 			t.Fatal("protected configuration revision lost")
 		}
 		var wantRaw, gotRaw bytes.Buffer
-		if json.Compact(&wantRaw, integritySettings) != nil || json.Compact(&gotRaw, got.Config) != nil || !bytes.Equal(wantRaw.Bytes(), gotRaw.Bytes()) {
+		if json.Compact(&wantRaw, integritySettings(t, scope, base)) != nil || json.Compact(&gotRaw, got.Config) != nil || !bytes.Equal(wantRaw.Bytes(), gotRaw.Bytes()) {
 			t.Fatal("protected settings lost secrets, explicit zero/false/empty, or unknown large integer")
 		}
 	}
@@ -769,9 +786,9 @@ func assertIntegrityAPIs(t *testing.T, handler http.Handler) {
 		Configured, HasAPIKey        bool
 		CredentialPersistence, Error string
 		Revision                     int64
-		CooldownMinutes              int
+		Priority, Weight             int
 	}
-	if json.Unmarshal(integrityRequest(t, handler, http.MethodGet, "/api/cpa/settings", nil, 200), &cpa) != nil || !cpa.Configured || !cpa.HasAPIKey || cpa.CredentialPersistence != "plaintext" || cpa.Error != "" || cpa.Revision != 7 || cpa.CooldownMinutes != 0 {
+	if json.Unmarshal(integrityRequest(t, handler, http.MethodGet, "/api/cpa/settings", nil, 200), &cpa) != nil || !cpa.Configured || !cpa.HasAPIKey || cpa.CredentialPersistence != "plaintext" || cpa.Error != "" || cpa.Revision != 7 || cpa.Priority != 0 || cpa.Weight != 1 {
 		t.Fatal("CPA configuration lost its local credential reference or explicit zero")
 	}
 	var pool struct {
@@ -782,7 +799,15 @@ func assertIntegrityAPIs(t *testing.T, handler http.Handler) {
 		Revision                                  int64
 		LastResult                                *sub2api.MonitorSummary
 	}
-	if json.Unmarshal(integrityRequest(t, handler, http.MethodGet, "/api/pool-monitor", nil, 200), &pool) != nil || !pool.Enabled || !pool.Configured || pool.Uncertain || pool.ConfigurationError != "" || pool.Target != "sub2api" || pool.CooldownMinutes != 0 || pool.Revision != 9 || pool.CredentialPersistence != "plaintext_or_environment" || pool.OpenAIRequestTimezone != "Asia/Shanghai" || pool.LastResult == nil || pool.LastResult.Checked != 3 || pool.LastResult.AutoUploadPaused != 1 {
+	poolData := integrityRequest(t, handler, http.MethodGet, "/api/pool-monitor", nil, 200)
+	view := fixturePoolState(t, poolData)
+	if view.CPARevision != 7 || view.InventoryPolicies["sub2api"].Revision != 5 || view.InventoryPolicies["cpa"].Revision != 4 ||
+		view.InventoryPolicies["sub2api"].ConfigRevision == "" || view.InventoryPolicies["cpa"].ConfigRevision == "" ||
+		view.AutomationPolicies["sub2api"]["autoReloginEnabled"] != true || view.AutomationPolicies["cpa"]["autoReloginEnabled"] != false ||
+		view.AutomationPolicies["cpa"]["cooldownMinutes"] != float64(0) || view.InventoryPolicies["sub2api"].IntervalMinutes != 1 {
+		t.Fatal("the restored v3 editor lost a target, revision or independent switch")
+	}
+	if json.Unmarshal(poolData, &pool) != nil || !pool.Enabled || !pool.Configured || pool.Uncertain || pool.ConfigurationError != "" || pool.Target != "sub2api" || pool.CooldownMinutes != 0 || pool.Revision != 9 || pool.CredentialPersistence != "plaintext_or_environment" || pool.OpenAIRequestTimezone != "Asia/Shanghai" || pool.LastResult == nil || pool.LastResult.Checked != 3 || pool.LastResult.AutoUploadPaused != 1 {
 		t.Fatal("shared monitor policy, credential reference or check history was not retained")
 	}
 	var insight struct {
@@ -812,7 +837,11 @@ func assertIntegrityAPIs(t *testing.T, handler http.Handler) {
 		t.Fatal("restored maintenance did not pause and drain all work sources")
 	}
 	integrityRequest(t, handler, http.MethodPost, "/api/jobs/batch", map[string]any{"text": "must-not-start@example.test"}, http.StatusServiceUnavailable)
-	for _, path := range []string{"/api/account-insights/refresh", "/api/account-quality/refresh", "/api/sub2api/monitor/check", "/api/cpa/monitor/check"} {
+	for _, path := range []string{"/api/account-insights/refresh", "/api/account-quality/refresh"} {
 		integrityRequest(t, handler, http.MethodPost, path, map[string]any{"ids": []string{"active"}}, http.StatusServiceUnavailable)
+	}
+	integrityRequest(t, handler, http.MethodPost, "/api/pool-monitor/check", view.check(), http.StatusServiceUnavailable)
+	for _, target := range []string{"sub2api", "cpa"} {
+		integrityRequest(t, handler, http.MethodPost, "/api/pool-monitor", view.draft(target, true), http.StatusServiceUnavailable)
 	}
 }

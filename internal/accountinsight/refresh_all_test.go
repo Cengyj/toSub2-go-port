@@ -11,8 +11,8 @@ import (
 
 func newRefreshAllQueueFixture(t *testing.T, accounts []Account) *Service {
 	t.Helper()
-	s, err := New(t.TempDir(), Provider{
-		Accounts: func() []Account { return accounts },
+	s, err := New(t.TempDir(), Provider{ListRetainedIDs: noRetainedAccounts,
+		ListAccounts: func() ([]Account, error) { return accounts, nil },
 		Acquire: func(context.Context, string) (*Lease, error) {
 			t.Fatal("queue-only test must not query upstream")
 			return nil, nil
@@ -38,7 +38,7 @@ func TestRefreshAllAccountsForInventoryBeyondQueueCapacity(t *testing.T) {
 	accounts = append(accounts, accounts[0], accounts[1004])
 	s := newRefreshAllQueueFixture(t, accounts)
 	providerCalls := 0
-	s.provider.Accounts = func() []Account { providerCalls++; return accounts }
+	s.provider.ListAccounts = func() ([]Account, error) { providerCalls++; return accounts, nil }
 	receipt, err := s.RefreshAll()
 	if err != nil {
 		t.Fatal(err)
@@ -139,5 +139,42 @@ func TestRefreshAllEmptyInventoryDoesNotChangeSelectedIDContract(t *testing.T) {
 	}
 	if len(s.flights) != 0 {
 		t.Fatal("invalid selected-ID request queued work")
+	}
+}
+
+func TestRefreshAllNeverMergesOrPromotesAReplacedOwner(t *testing.T) {
+	for _, changed := range []string{"account", "authorization"} {
+		t.Run(changed, func(t *testing.T) {
+			first := Account{ID: "first", AuthorizationMethod: "chatgpt", AccountVersion: "row", Revision: "grant", CanQuery: true}
+			other := Account{ID: "other", AuthorizationMethod: "chatgpt", AccountVersion: "other-row", Revision: "other-grant", CanQuery: true}
+			accounts := []Account{first, other}
+			s := newRefreshAllQueueFixture(t, accounts)
+			s.enqueueLocked(first, "reserved", true)
+			if changed == "account" {
+				accounts[0].AccountVersion = "replacement-row"
+			} else {
+				accounts[0].Revision = "replacement-grant"
+			}
+			receipt, err := s.RefreshAll()
+			if err != nil || !reflect.DeepEqual(receipt.Accepted, []string{other.ID}) || len(receipt.Merged) != 0 ||
+				len(receipt.Skipped) != 1 || receipt.Skipped[0].ID != first.ID || receipt.Skipped[0].Reason == "" {
+				t.Fatal("a replaced owner affected independent admission", err)
+			}
+			selected := func() (Receipt, error) {
+				return s.RefreshSelection([]string{first.ID}, map[string]string{first.ID: accounts[0].AccountVersion}, map[string]string{first.ID: accounts[0].Revision})
+			}
+			if r, err := selected(); err != nil || len(r.Accepted) != 0 || len(r.Merged) != 0 || len(r.Skipped) != 1 {
+				t.Fatal("explicit selection inherited a reserved automatic query", err)
+			}
+			if previous := s.flights[first.ID]; previous == nil || previous.queryID != "reserved" || !previous.automatic || previous.manualRequested {
+				t.Fatal("the automatic reservation was replaced or promoted")
+			}
+			if !s.Cancel(first.ID) {
+				t.Fatal("original reservation missing")
+			}
+			if r, err := selected(); err != nil || !reflect.DeepEqual(r.Accepted, []string{first.ID}) || !s.flights[first.ID].matches(accounts[0]) {
+				t.Fatal("replacement could not start after retirement", err)
+			}
+		})
 	}
 }

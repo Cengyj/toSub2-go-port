@@ -54,8 +54,9 @@ func TestRunHistoryLeaseAcrossProcesses(t *testing.T) {
 func TestScheduledRecoveryUsesOriginalOperationLease(t *testing.T) {
 	x := setup(t)
 	s := x.svc
-	r := historyRun(1)
-	r.Target, r.Action, r.Code, r.FinishedAt, r.Scheduled = "cpa", "auto-maintain", "started", time.Time{}, true
+	r := scheduledHistoryRun(1, 7)
+	r.Target, r.Code, r.FinishedAt, r.NextInspectionAt = "cpa", "started", time.Time{}, time.Time{}
+	r.ReplenishStage = &RunStage{Code: "started"}
 	ref := inspectionReference{r.OperationID, 7}
 	writeHistoryRun(t, s, r)
 	if err := commit(t.Context(), s.path(r.Target, "scheduled-operation"), ref); err != nil {
@@ -93,8 +94,9 @@ func TestScheduledRecoveryUsesOriginalOperationLease(t *testing.T) {
 func TestScheduledStatusDistinguishesActiveRecovery(t *testing.T) {
 	root := t.TempDir()
 	s, peer := historyService(t, root), historyService(t, root)
-	r := historyRun(1)
-	r.Action, r.FinishedAt, r.Scheduled = "auto-maintain", time.Time{}, true
+	r := scheduledHistoryRun(1, 7)
+	r.FinishedAt, r.NextInspectionAt = time.Time{}, time.Time{}
+	r.ReplenishStage = &RunStage{Code: "started"}
 	ref := inspectionReference{r.OperationID, 7}
 	if err := commit(t.Context(), s.path(r.Target, "scheduled-operation"), ref); err != nil {
 		t.Fatal(err)

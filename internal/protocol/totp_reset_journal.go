@@ -13,14 +13,7 @@ import (
 
 const maxTOTPJournalBytes = 1 << 20
 
-// A restriction on the private read view, never a proof of identity, dispatch,
-// or success. Do not manufacture a recovery_schema when discarding a session.
-const legacyReadOnlyKey = "legacy_session_read_only"
-
-var resetSessionFields = [...]string{
-	"previous_session_ref", "session_ref", "preparation_checkpoint", "recovery_checkpoint",
-	"reauthentication_previous_checkpoint", "cookies", "cookie_ref", "cookie_state", "initial_login_progress",
-}
+var errUnsupportedTOTPJournal = errors.New("TOTP_RESET_LEGACY_REVIEW_REQUIRED: 不支持含旧会话资料的 2FA 记录，已保留原记录，请人工核实")
 
 // ReadTOTPResetCompletion validates operation evidence only. It never restores
 // a session; the caller must match operation and seed to the protected vault.
@@ -95,18 +88,14 @@ func decodeTOTPResetJournal(data []byte) (map[string]any, error) {
 	if json.Unmarshal(data, &out) != nil || out == nil {
 		return nil, errors.New("TOTP_RESET_JOURNAL_INVALID: 操作记录无法解析")
 	}
-	if TOTPResetJournalIsReadOnly(out) {
-		out[legacyReadOnlyKey] = true
-		for _, key := range resetSessionFields {
-			delete(out, key)
-		}
+	if hasLegacyTOTPSessionFields(out) {
+		return nil, errUnsupportedTOTPJournal
 	}
 	return out, nil
 }
 
-// Identity is validated without a sendable Cookie, checkpoint or transport.
-// Legacy completed records are readable only for local completion; no API can
-// use them to resume network work. Unknown legacy operations remain blocked.
+// Identity is validated against the current operation journal, without a
+// sendable Cookie, checkpoint or transport.
 func ReadTOTPResetIdentity(path, email string) (map[string]any, error) {
 	return ReadTOTPResetIdentityContext(context.Background(), path, email)
 }
@@ -123,7 +112,7 @@ func ReadTOTPResetIdentityContext(ctx context.Context, path, email string) (map[
 	if receiptStatus(out["version"]) != 1 || out["reset_totp_requested"] != true || strings.TrimSpace(email) == "" || !strings.EqualFold(strings.TrimSpace(str(out["email"])), strings.TrimSpace(email)) || strings.TrimSpace(str(out["operation_id"])) == "" || strings.TrimSpace(str(out["account_id"])) == "" || strings.TrimSpace(str(out["old_totp_factor_id"])) == "" && !resetInitialEnrollmentStrategy(out) {
 		return nil, invalid
 	}
-	if out["operation_scope"] != "current_session" && receiptStatus(out["recovery_schema"]) != 1 {
+	if out["operation_scope"] != "current_session" {
 		return nil, invalid
 	}
 	if _, ok := out["enroll_attempted"].(bool); !ok {
@@ -142,22 +131,19 @@ func ReadTOTPResetIdentityContext(ctx context.Context, path, email string) (map[
 			}
 		}
 	}
-	if (out["operation_scope"] != "current_session" || TOTPResetJournalIsReadOnly(out)) && !verifiedResetActivation(out) {
-		return nil, errors.New("TOTP_RESET_LEGACY_REVIEW_REQUIRED: 旧操作结果未确认，需要人工处理")
-	}
 	return out, nil
 }
 
-// TOTPResetJournalIsReadOnly identifies historical session-bearing records.
-// Local completion reads their activation evidence and commits the vault and
-// metadata without importing sessions or rewriting the original history.
-func TOTPResetJournalIsReadOnly(out map[string]any) bool {
-	for _, key := range resetSessionFields {
-		if _, exists := out[key]; exists {
-			return true
-		}
-	}
-	for _, key := range []string{legacyReadOnlyKey, "recovery_schema", "recovery_revision", "recovery_resumed", "retired_material_digests", "disable_reauthentication", "enrollment_reauthentication", "reauthentication_session_rejection", "reauthentication_renewals"} {
+// Presence alone disqualifies the entire record, even with a null value or
+// otherwise valid current evidence. The enrollment's session_id is distinct.
+func hasLegacyTOTPSessionFields(out map[string]any) bool {
+	for _, key := range []string{
+		"previous_session_ref", "session_ref", "preparation_checkpoint", "recovery_checkpoint",
+		"reauthentication_previous_checkpoint", "cookies", "cookie_ref", "cookie_state", "initial_login_progress",
+		"legacy_session_read_only", "recovery_schema", "recovery_revision", "recovery_resumed", "retired_material_digests",
+		"disable_reauthentication", "enrollment_reauthentication", "reauthentication_session_rejection",
+		"reauthentication_renewals", "disable_attempt_history", "enroll_attempt_history",
+	} {
 		if _, exists := out[key]; exists {
 			return true
 		}
@@ -166,8 +152,8 @@ func TOTPResetJournalIsReadOnly(out map[string]any) bool {
 }
 
 func writeTOTPJournal(path string, result map[string]any) error {
-	if TOTPResetJournalIsReadOnly(result) {
-		return errors.New("TOTP_RESET_LEGACY_READ_ONLY: 旧会话资料仅供读取，本地完成不得改写原始记录")
+	if hasLegacyTOTPSessionFields(result) {
+		return errUnsupportedTOTPJournal
 	}
 	ctx, cancel := privateStateSaveContext()
 	defer cancel()

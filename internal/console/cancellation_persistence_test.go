@@ -38,13 +38,14 @@ func TestCancellationReportsFailedPersistenceAndCanBeConfirmedAfterRepair(t *tes
 				path = "/api/jobs/cancel-all"
 			}
 			request := func() *httptest.ResponseRecorder {
-				r := httptest.NewRequest(http.MethodPost, path, nil)
+				r := currentAccountCommand(srv, http.MethodPost, path, nil, "test")
 				r.Host = "127.0.0.1"
 				r.Header.Set("X-Console-Token", "test")
 				w := httptest.NewRecorder()
 				srv.Handler().ServeHTTP(w, r)
 				return w
 			}
+			original := manager.PublicAccountsFiltered(nil).Cancellation
 			w := request()
 			if w.Code != http.StatusConflict {
 				t.Fatalf("failed cancellation save reported HTTP %d success", w.Code)
@@ -70,8 +71,25 @@ func TestCancellationReportsFailedPersistenceAndCanBeConfirmedAfterRepair(t *tes
 			if err := os.Rename(backup, metadata); err != nil {
 				t.Fatal(err)
 			}
+			if all {
+				if ids, err := manager.CancelAllSelected(original.Version); err == nil || len(ids) != 0 {
+					t.Fatal("the original queue confirmation authorized a second stop")
+				}
+			}
 			if w = request(); w.Code != http.StatusOK {
 				t.Fatalf("cannot confirm cancellation after storage repair: %d", w.Code)
+			}
+			if all {
+				var confirmation struct {
+					Canceled            *int
+					CancellationVersion string
+				}
+				if json.Unmarshal(w.Body.Bytes(), &confirmation) != nil || confirmation.Canceled == nil || *confirmation.Canceled != 0 || confirmation.CancellationVersion != "empty" {
+					t.Fatal("confirming the save counted a new stop")
+				}
+				if request().Code != http.StatusConflict {
+					t.Fatal("already confirmed save could be replayed")
+				}
 			}
 			st, err := store.New(srv.cfg.OutputRoot)
 			if err != nil {

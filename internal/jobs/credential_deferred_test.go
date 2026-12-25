@@ -315,7 +315,7 @@ func TestActiveCredentialInputCleanupDoesNotPromotePasswordCandidate(t *testing.
 	m.Start()
 	waitDeferredSignal(t, ready, "password prompt")
 	writes := vault.writes.Load()
-	if !m.InputForStage(job.ID, "password", map[string]any{"password": "  rejected manual candidate  ", "mailRequestBody": "operator-body", "email_otp": "123456"}) {
+	if !m.InputForStageExpected(job.ID, currentTestPrompt(m, job.ID, "password"), map[string]any{"password": "  rejected manual candidate  ", "mailRequestBody": "operator-body", "email_otp": "123456"}) {
 		t.Fatal("legacy authentication input was rejected")
 	}
 	if vault.writes.Load() != writes {

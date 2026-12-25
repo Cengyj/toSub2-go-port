@@ -7,6 +7,7 @@ import (
 	"reflect"
 
 	"tosub2-go-port/internal/application"
+	"tosub2-go-port/internal/inventory"
 )
 
 // The all-record and explicit selections are exclusive. Check the original
@@ -59,80 +60,82 @@ func decodeObservationJSON(w http.ResponseWriter, r *http.Request, out any, fiel
 	return true
 }
 
-func qualityAuthorizationRevisionValid(id, revision string) bool {
-	_, credential := application.ParseCredentialSubject(id)
-	if revision == "" {
-		return !credential
+func observationRequestIDs(raw []string) ([]string, bool) {
+	if len(raw) > 1000 {
+		return nil, false
 	}
-	return validAccountRevision(revision)
+	ids := []string{}
+	seen := map[string]bool{}
+	for _, id := range raw {
+		if !application.ValidObservationSubject(id) {
+			return nil, false
+		}
+		if !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	return ids, true
 }
 
-func validObservationAccountVersion(id, value string) bool {
-	_, credential := application.ParseCredentialSubject(id)
-	return !credential && validAccountRevision(value)
+// An initial account read may establish its authorization revision. A
+// credential has no account version and must already have a known revision.
+func validObservationRead(id, version, revision string) bool {
+	if _, credential := application.ParseCredentialSubject(id); credential {
+		return version == "" && inventory.ValidItemID(revision)
+	}
+	return validAccountRevision(version) && (revision == "" || validAccountRevision(revision))
 }
 
-// A versioned selection covers exactly its account rows. The validated
-// authorization map already excludes IDs outside the requested scope.
+// ids are validated and deduplicated by observationRequestIDs. The maps
+// must cover precisely the selected rows, including those that may be skipped.
 func validObservationAccounts(ids []string, versions, revisions map[string]string) bool {
-	if versions == nil {
-		return true // legacy request
-	}
-	if len(versions) == 0 {
+	if len(revisions) != len(ids) || versions != nil && len(versions) == 0 {
 		return false
 	}
-	for id, version := range versions {
-		if revisions[id] == "" || !validObservationAccountVersion(id, version) {
-			return false
-		}
-	}
+	accounts := 0
 	for _, id := range ids {
-		if _, credential := application.ParseCredentialSubject(id); !credential && versions[id] == "" {
+		if _, credential := application.ParseCredentialSubject(id); credential {
+			if !inventory.ValidItemID(revisions[id]) {
+				return false
+			}
+			continue
+		}
+		if !validAccountRevision(versions[id]) || !validAccountRevision(revisions[id]) {
 			return false
 		}
+		accounts++
 	}
-	return true
+	return len(versions) == accounts
 }
 
-// Revision maps are explicit admission conditions, so ambiguous duplicate
-// keys and revisions for unselected subjects must not be silently accepted.
-func qualityAuthorizationRevisions(raw json.RawMessage, ids []string, all bool) (map[string]string, bool) {
-	if all {
-		return nil, len(raw) == 0
+// A regular account cancellation can use the exact flight ID alone. A
+// credential and a manual probe always require the original grant as well.
+func validObservationReceipt(id, receipt, revision string, revisionRequired bool) bool {
+	if !safePathID(receipt) {
+		return false
 	}
-	selected := make(map[string]bool, len(ids))
+	if _, credential := application.ParseCredentialSubject(id); credential {
+		return inventory.ValidItemID(revision)
+	}
+	return !revisionRequired && revision == "" || validAccountRevision(revision)
+}
+
+// A stop request follows the observed flight, even if the directory has
+// since changed. Never turn an omitted or partial receipt into a wildcard.
+func validObservationChecks(ids []string, checks, revisions map[string]string) bool {
+	if len(checks) != len(ids) {
+		return false
+	}
+	supplied := 0
 	for _, id := range ids {
-		selected[id] = true
-	}
-	revisions := map[string]string{}
-	if len(raw) != 0 {
-		decoder := json.NewDecoder(bytes.NewReader(raw))
-		if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
-			return nil, false
+		revision, ok := revisions[id]
+		if !validObservationReceipt(id, checks[id], revision, ok) {
+			return false
 		}
-		for decoder.More() {
-			token, err := decoder.Token()
-			id, ok := token.(string)
-			if err != nil || !ok || !selected[id] {
-				return nil, false
-			}
-			if _, duplicate := revisions[id]; duplicate {
-				return nil, false
-			}
-			var revision string
-			if decoder.Decode(&revision) != nil || revision == "" || !qualityAuthorizationRevisionValid(id, revision) {
-				return nil, false
-			}
-			revisions[id] = revision
-		}
-		if _, err := decoder.Token(); err != nil {
-			return nil, false
+		if ok {
+			supplied++
 		}
 	}
-	for _, id := range ids {
-		if !qualityAuthorizationRevisionValid(id, revisions[id]) {
-			return nil, false
-		}
-	}
-	return revisions, true
+	return supplied == len(revisions)
 }

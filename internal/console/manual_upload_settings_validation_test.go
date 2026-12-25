@@ -11,7 +11,12 @@ import (
 )
 
 func TestManualUploadInvalidSettingsMakeNoRemoteRequest(t *testing.T) {
-	srv, manager, base := prepareSMSFlow(t, 2000)
+	srv, manager := newMonitorTestServer(t)
+	t.Cleanup(func() {
+		if err := manager.Shutdown(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
 	var requests atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		requests.Add(1)
@@ -31,6 +36,7 @@ func TestManualUploadInvalidSettingsMakeNoRemoteRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitConsoleState(t, manager, job.ID, func(j *jobs.Job) bool { return j.Status == jobs.StatusSucceeded })
+	manualSub2UploadConfig(t, srv, remote.URL)
 	for name, invalid := range map[string]map[string]any{
 		"negative": {"concurrency": "-1"}, "oversize": {"priority": "10001"},
 		"fractional": {"proxyId": "1.5"}, "boolean": {"loadFactor": true},
@@ -43,9 +49,9 @@ func TestManualUploadInvalidSettingsMakeNoRemoteRequest(t *testing.T) {
 			for field, value := range invalid {
 				settings[field] = value
 			}
-			status, _ := consoleHTTPPost(t, base, "/api/sub2api/upload", map[string]any{"ids": []string{job.ID}, "config": settings})
-			if status != http.StatusBadRequest || requests.Load() != 0 {
-				t.Fatalf("invalid settings reached remote: status=%d requests=%d", status, requests.Load())
+			response := postWithUploadRevision(srv, "/api/sub2api/upload", map[string]any{"ids": []string{job.ID}, "config": settings}, sub2TestHeader, "1")
+			if response.Code != http.StatusBadRequest || requests.Load() != 0 {
+				t.Fatalf("invalid settings reached remote: status=%d requests=%d", response.Code, requests.Load())
 			}
 		})
 	}

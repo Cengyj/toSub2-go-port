@@ -11,23 +11,21 @@ export const fields = {
   advancePercent: ["提前补充比例", "%", 0, 100],
 };
 
-export const defaultReview = {enabled:false, count:1, intervalSeconds:10};
 export const sourcePreferences = {credentials_first:"凭证优先", accounts_first:"账号优先"};
 
 const switches = ["enabled","countEnabled","quotaEnabled","advanceEnabled","refreshEnabled","cleanupEnabled"];
-const fieldDefault = key => key === "advancePercent" ? 50 : 0;
 const numericFields = Object.entries(fields);
 const optionalTime = (key, policy) => (key === "lifetimeMinutes" || key === "leadMinutes") && !policy.advanceEnabled;
 
 // The unified editor, its save receipt and the parent inspection history all
-// carry a complete policy. Never apply legacy form defaults to partial evidence.
+// carry a complete policy. Reject partial evidence instead of inventing values.
 export function validUnifiedInventoryPolicy(policy, target) {
-  if (!policy || !Number.isSafeInteger(policy.revision) || policy.revision < 0 ||
+  if (!policy || Object.hasOwn(policy,"groupId") || Object.hasOwn(policy,"groupIds") || !Number.isSafeInteger(policy.revision) || policy.revision < 0 ||
     policy.configRevision !== undefined && typeof policy.configRevision !== "string" ||
     policy.quotaBasis !== "sum" || policy.advanceVersion !== 1 || !["all", "project"].includes(policy.sourceScope) ||
     typeof policy.sourcePreference !== "string" || !Object.hasOwn(sourcePreferences, policy.sourcePreference) ||
     switches.some(key => typeof policy[key] !== "boolean") ||
-    target === "cpa" && !["terminal", "upstream_status"].includes(policy.cpaCleanupMode)) return false;
+    (target === "cpa" ? !["terminal", "upstream_status"].includes(policy.cpaCleanupMode) : policy.cpaCleanupMode !== undefined)) return false;
   for (const [key, [, , minimum, maximum]] of numericFields) {
     const value = policy[key];
     if (!Number.isInteger(value) || value < (optionalTime(key, policy) ? 0 : minimum) || value > maximum) return false;
@@ -44,39 +42,41 @@ export function validUnifiedInventoryPolicy(policy, target) {
 // there, including retained values in collapsed or disabled advanced fields.
 export function inventoryPolicyError(policy, target) {
   if (!policy) return "";
+  if (typeof policy.preUploadReview?.enabled !== "boolean") return "上传前复核策略不完整，请重新读取。";
+  if (switches.some(key => typeof policy[key] !== "boolean")) return "监控策略开关不完整，请重新读取。";
   for (const [key, [label, unit, minimum, maximum]] of numericFields) {
-    const raw = policy[key] ?? fieldDefault(key);
+    const raw = policy[key];
     const value = Number(raw);
     const optional = optionalTime(key, policy);
     const min = optional ? 0 : minimum;
-    if ((!optional && raw === "") || !Number.isInteger(value) || value < min || value > maximum) {
+    if (raw == null || (!optional && raw === "") || !Number.isInteger(value) || value < min || value > maximum) {
       return `${label}须为 ${min} 至 ${maximum} ${unit}的整数。`;
     }
   }
-  if (!["all", "project"].includes(policy.sourceScope || "all")) return "请选择有效的统计数据来源。";
-  if (!Object.hasOwn(sourcePreferences, policy.sourcePreference || "credentials_first")) return "请选择有效的补号来源优先级。";
-  if (target === "cpa" && !["terminal", "upstream_status"].includes(policy.cpaCleanupMode || "terminal")) return "请选择有效的 CPA 清理条件。";
+  if (!["all", "project"].includes(policy.sourceScope)) return "请选择有效的统计数据来源。";
+  if (!Object.hasOwn(sourcePreferences, policy.sourcePreference)) return "请选择有效的补号来源优先级。";
+  if (target === "cpa" && !["terminal", "upstream_status"].includes(policy.cpaCleanupMode)) return "请选择有效的 CPA 清理条件。";
   return "";
 }
 
 export function policyBody(target, draft, configRevision) {
-  const result = {revision:draft.revision, configRevision, quotaBasis:"sum", sourceScope:draft.sourceScope || "all",
-    sourcePreference:draft.sourcePreference || "credentials_first", advanceVersion:1};
-  if (target === "cpa") result.cpaCleanupMode = draft.cpaCleanupMode || "terminal";
-  const review = draft.preUploadReview || defaultReview;
+  const result = {revision:draft.revision, configRevision, quotaBasis:"sum", sourceScope:draft.sourceScope,
+    sourcePreference:draft.sourcePreference, advanceVersion:1};
+  if (target === "cpa") result.cpaCleanupMode = draft.cpaCleanupMode;
+  const review = draft.preUploadReview;
   result.preUploadReview = {enabled:review.enabled === true, count:Number(review.count), intervalSeconds:Number(review.intervalSeconds)};
   for (const key of switches) result[key] = draft[key] === true;
-  for (const [key] of numericFields) result[key] = Number(draft[key] ?? fieldDefault(key));
+  for (const [key] of numericFields) result[key] = Number(draft[key]);
   return result;
 }
 export function matchesPolicy(policy, desired) {
-  const savedReview = policy?.preUploadReview || defaultReview;
+  const savedReview = policy?.preUploadReview;
   return policy?.quotaBasis === desired.quotaBasis && policy.advanceVersion === desired.advanceVersion &&
-    Object.entries(desired.preUploadReview || defaultReview).every(([key,value]) => savedReview[key] === value) &&
+    savedReview && Object.entries(desired.preUploadReview).every(([key,value]) => savedReview[key] === value) &&
     Number.isSafeInteger(policy.revision) && policy.revision === desired.revision + 1 && policy.configRevision === desired.configRevision &&
-    (!desired.cpaCleanupMode || (policy.cpaCleanupMode || "terminal") === desired.cpaCleanupMode) &&
-    (!desired.sourcePreference || policy.sourcePreference === desired.sourcePreference) &&
-    (policy.sourceScope || "all") === desired.sourceScope && switches.every(key => policy[key] === desired[key]) &&
-    numericFields.every(([key]) => (policy[key] ?? fieldDefault(key)) === desired[key]);
+    policy.cpaCleanupMode === desired.cpaCleanupMode &&
+    policy.sourcePreference === desired.sourcePreference &&
+    policy.sourceScope === desired.sourceScope && switches.every(key => policy[key] === desired[key]) &&
+    numericFields.every(([key]) => policy[key] === desired[key]);
 }
 

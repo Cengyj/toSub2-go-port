@@ -15,14 +15,16 @@ func TestFrontendMonitorAccountWaitUsesSerializedEvidence(t *testing.T) {
 	vm := frontendBrowserVM(t, "inventory")
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	c := replenish.AccountCandidate{SourceID: "local-synthetic", AccountID: "synthetic-account", JobID: "job." + strings.Repeat("x", 124), Email: "local@example.invalid"}
-	preparation := replenish.AccountPreparation{ChildID: "synthetic-child", JobID: c.JobID, Candidate: c, Status: "completed", Settled: true, ExecutionDone: true, PersistenceConfirmed: true, AuthorizationSaved: true}
+	preparation := replenish.AccountPreparation{ChildID: "synthetic-child", JobID: c.JobID, Candidate: c, Status: "succeeded", Settled: true, ExecutionDone: true, PersistenceConfirmed: true, AuthorizationSaved: true}
 	d := replenish.AccountDelivery{ParentOperationID: "synthetic-parent", PolicyRevision: 4, ConfigRevision: "synthetic-connection", SourceID: c.SourceID, AccountID: c.AccountID, JobID: c.JobID, OperationID: preparation.ChildID, Target: "cpa", Instance: "https://synthetic.invalid", Marker: "tosub2-upload-v1-" + strings.Repeat("e", 64), Digest: strings.Repeat("a", 64), Email: c.Email, UserID: "synthetic-user", WorkspaceID: "synthetic-workspace", Outcome: "unknown", Code: "account_upload_unknown"}
-	for _, name := range []string{"unknown", "legacy-status", "saved", "missing-exit", "missing-commit", "wrong-job", "wrong-target", "missing-digest", "bad-status", "saved-no-time", "sent-wait", "waiting-input", "handoff-without-review", "ended-review", "dispatching"} {
+	for _, name := range []string{"unknown", "missing-status", "display-status", "saved", "missing-exit", "missing-commit", "wrong-job", "wrong-target", "missing-digest", "bad-status", "saved-no-time", "sent-wait", "waiting-input", "handoff-without-review", "ended-review", "dispatching"} {
 		a := replenish.AccountAttempt{AccountPreparation: preparation, Delivery: d, TransferPending: true}
 		r := replenish.Run{Schema: 1, OperationID: d.ParentOperationID, At: start, PolicyRevision: d.PolicyRevision, ConfigRevision: d.ConfigRevision, Target: d.Target, Action: "execute", Code: "interrupted_check_receipts"}
 		switch name {
-		case "legacy-status":
+		case "missing-status":
 			a.Status = ""
+		case "display-status":
+			a.Status = "completed"
 		case "saved", "saved-no-time":
 			a.Delivery.Outcome, a.Delivery.RemoteID, a.Delivery.Code = "saved", "3", "remote_accepted"
 			if name == "saved" {
@@ -58,7 +60,7 @@ func TestFrontendMonitorAccountWaitUsesSerializedEvidence(t *testing.T) {
 			a.Delivery.Outcome = "dispatching"
 		}
 		r.AccountAttempts = []replenish.AccountAttempt{a}
-		want := name == "legacy-status" || name == "saved" || name == "unknown" || name == "waiting-input"
+		want := name == "saved" || name == "unknown" || name == "waiting-input"
 		if (r.CanEndTransferWait() || r.WaitingChildID() != "") != want {
 			t.Fatalf("%s: unexpected backend eligibility", name)
 		}
@@ -101,7 +103,7 @@ function interruptedEvidence(target,action) {
  const base=waitingEvidence({operationId:"transfer-original",target,action,code:"interrupted_check_receipts",
    policyRevision:4,configRevision:"original-connection",at:"2026-12-20T00:00:00Z"});
  const earlier=waitingEvidence(base,"prior").accountAttempts[0],last=base.accountAttempts[0];
- const done={status:"completed",settled:true,executionDone:true,persistenceConfirmed:true};
+ const done={status:"succeeded",settled:true,executionDone:true,persistenceConfirmed:true};
  const prior={...earlier,...done,delivery:{...earlier.delivery,outcome:"not_sent",code:"account_login_failed"}};
  const transfer={...last,...done,transferPending:true,authorizationSaved:true,
   delivery:{...last.delivery,outcome:"unknown",code:"account_upload_unknown",digest:"a".repeat(64),
@@ -114,14 +116,14 @@ const interrupted=interruptedEvidence("cpa","execute");
 func TestFrontendMonitorInterruptedAccountTransferRequiresOneFinalMarker(t *testing.T) {
 	vm := frontendBrowserVM(t, "inventory")
 	frontendPollingRun(t, vm, frontendInterruptedAccountTransfer+`
-for(const target of ["cpa","sub2api"])for(const action of ["execute","automatic","auto-maintain"]){
- const legacy=action!=="execute",run={...interruptedEvidence(target,action),legacyWait:legacy};
+for(const target of ["cpa","sub2api"])for(const action of ["execute","auto-maintain"]){
+ const run=interruptedEvidence(target,action);
  const [prior,transfer]=run.accountAttempts;
  const advance={source:"account",operationId:transfer.childId,id:transfer.candidate.sourceId,jobId:transfer.jobId,
    accountId:transfer.candidate.accountId,email:transfer.candidate.email,outcome:"unknown"};
- assert(Browser.canReviewAccountWait({...run,advanceUploads:[advance]},legacy),"the original advance reservation was rejected");
- assert(Browser.canReviewAccountWait(run,legacy)&&!Browser.runInProgress(run)&&!Browser.runFinished(run),"independent interrupted transfer was not reviewable: "+action);
- if(legacy)assert(!Browser.canReviewAccountWait(run,false)&&!Browser.canReviewAccountWait({...run,legacyWait:undefined},true),"legacy transfer authorized outside its original owner");
+ assert(Browser.validAccountWaitReceipt({...run,advanceUploads:[advance]}),"the original advance reservation was rejected");
+ assert(Browser.validAccountWaitReceipt(run)&&!Browser.runInProgress(run)&&!Browser.runFinished(run),"interrupted transfer was not classified: "+action);
+ assert(Browser.canReviewAccountWait(run)===(action==="execute"),"non-manual transfer received independent resolution");
  for(const patch of [{action:"pool-inspection"},{action:"manual-upload"},{code:"running"},{code:"started"},{code:"local_commit_pending"},
    {finishedAt:run.at},{finishedAt:null},{accountAttempts:undefined},{accountAttempts:[]},{accountAttempts:[{}]},
    {accountAttempts:[transfer,{}]},{accountAttempts:[transfer,transfer]},{accountAttempts:[null,transfer]},
@@ -134,7 +136,7 @@ for(const target of ["cpa","sub2api"])for(const action of ["execute","automatic"
       {authorizationSaved:undefined},{executionDone:undefined},{persistenceConfirmed:undefined},{delivery:undefined},
       {status:"unknown"},{delivery:{...transfer.delivery,outcome:"dispatching"}}]
      .map(update=>({accountAttempts:[{...transfer,...update}]}))])
-   assert(!Browser.canReviewAccountWait({...run,...patch},true),"invalid transfer granted authority: "+JSON.stringify(patch));
+   assert(!Browser.validAccountWaitReceipt({...run,...patch}),"invalid transfer granted authority: "+JSON.stringify(patch));
  for(const update of [{childId:"other-child"},{jobId:"other-job"},{transferPending:false},{delivery:{...transfer.delivery,outcome:"saved"}}])
    assert(!Browser.sameAccountWait(run,{...run,accountAttempts:[prior,{...transfer,...update}]}),"different child or delivery matched a transfer");
  const finishedAt="2026-12-20T00:02:00Z",end={...run,finishedAt,code:"account_wait_ended_review"};
@@ -151,20 +153,20 @@ for(const target of ["cpa","sub2api"])for(const action of ["execute","automatic"
   sourceId:prior.candidate.sourceId,jobId:prior.jobId,email:prior.candidate.email,confirmedAt:finishedAt,confirmedRemoteId:"new-proof"}};
  for(const outcome of ["unknown","dispatching"]){
    const evidence={...uncertainPrior,delivery:{...uncertainPrior.delivery,outcome}};
-   assert(!Browser.canReviewAccountWait({...run,accountAttempts:[evidence,transfer]},legacy),
+   assert(!Browser.validAccountWaitReceipt({...run,accountAttempts:[evidence,transfer]}),
      "an uncertain prior response with a later readback allowed another transfer");
    const waiting=waitingEvidence({...run,code:"waiting_account"});
-   assert(!Browser.canReviewAccountWait({...waiting,accountAttempts:[evidence,...waiting.accountAttempts]},legacy),
+   assert(!Browser.validAccountWaitReceipt({...waiting,accountAttempts:[evidence,...waiting.accountAttempts]}),
      "an uncertain prior response allowed another login");
  }
- assert(!Browser.canReviewAccountWait({...run,accountAttempts:[prior,{...transfer,delivery:{...transfer.delivery,outcome:"not_sent",code:"not_attempted"}}]},legacy),
+ assert(!Browser.validAccountWaitReceipt({...run,accountAttempts:[prior,{...transfer,delivery:{...transfer.delivery,outcome:"not_sent",code:"not_attempted"}}]}),
     "a reservation alone authorized transfer release");
  assert(!Browser.sameAccountWait(run,{...end,accountAttempts:[{...prior,delivery:{...prior.delivery,code:"changed"}},transfer]}),
    "earlier delivery changed while ending the last transfer");
  assert(!Browser.runFinished({...end,code:"account_wait_ended"})&&!Browser.runFinished({...end,code:"satisfied"})&&
    !Browser.runFinished({...end,finishedAt:"2026-12-19T23:59:59Z"}),
    "unreviewed or time-inverted handoff was treated as released");
- if(action==="auto-maintain") assert(!Browser.canReviewAccountWait({...run,replenishStage:undefined},true),"absent maintenance stage allowed review");
+ if(action==="auto-maintain") assert(!Browser.validAccountWaitReceipt({...run,replenishStage:undefined}),"absent maintenance stage allowed review");
 }
 `)
 }
@@ -173,7 +175,7 @@ func TestFrontendMonitorInterruptedAccountTransferHistoryRetainsOriginalEvidence
 	vm := frontendAutoRepairComponentVM(t, "inventory/runExpanded")
 	frontendPollingRun(t, vm, frontendInterruptedAccountTransfer+`
 let original;
-const renderHistory=run=>RepairUI.RunExpandedBody({run,id:"transfer",headingId:"heading",clockText:()=>"00:00",allowLegacyWait:true,onReviewWaiting:value=>original=value});
+const renderHistory=run=>RepairUI.RunExpandedBody({run,id:"transfer",headingId:"heading",clockText:()=>"00:00",onReviewWaiting:value=>original=value});
 const tree=renderHistory(interrupted);
 assert(content(tree).includes("本地交接")&&!content(tree).includes("等待账号准备"),"transfer was described as a pending login or a success");
 findButton(tree,"核对本轮补号等待").props.onClick();
@@ -185,18 +187,12 @@ assert(content(renderHistory({...end,code:"account_wait_ended_review"})).include
 }
 
 func TestFrontendMonitorInterruptedAccountTransferNeedsExactReadAndConsistentSummary(t *testing.T) {
-	for _, action := range []string{"execute", "automatic", "auto-maintain"} {
-		t.Run(action, func(t *testing.T) {
-			vm := frontendMonitorEditorVM(t)
-			if err := vm.Set("transferAction", action); err != nil {
-				t.Fatal(err)
-			}
-			frontendPollingRun(t, vm, frontendInterruptedAccountTransfer+`
-const legacy=transferAction!=="execute";
-const row=interruptedEvidence("cpa",transferAction),receipt={...row,legacyWait:legacy};
+	vm := frontendMonitorEditorVM(t)
+	frontendPollingRun(t, vm, frontendInterruptedAccountTransfer+`
+const row=interruptedEvidence("cpa","execute"),receipt={...row};
 const [prior,transfer]=row.accountAttempts;
-const selected={action:transferAction,target:"cpa",operationId:row.operationId,policyRevision:row.policyRevision,
- configRevision:row.configRevision,reviewRequest:1,legacyWait:legacy};
+const selected={action:row.action,target:"cpa",operationId:row.operationId,policyRevision:row.policyRevision,
+ configRevision:row.configRevision,reviewRequest:1};
 const detail={running:false,policy:poolReady.inventoryPolicies.cpa,connection:{configured:true,revision:"current-connection"},lastRun:row};
 function renderTransfer(){return editor(selected);}
 function endButton(){return findButton(renderTransfer(),"结束本轮补号等待");}
@@ -204,40 +200,39 @@ function targetRead(value){
  const request=requests.at(-1);assert(request.url==="/api/inventory/targets/cpa","missing current target summary: "+request.url);
  ok(request,value);
 }
-hook.reload();replyPool(0,{...poolReady,version:legacy?2:3});
+hook.reload();replyPool(0,poolReady);
 `)
-			frontendPollingRun(t, vm, `renderTransfer();`)
-			frontendPollingRun(t, vm, `
-assert(!endButton()&&requests[1].url.startsWith(legacy?"/api/pool-monitor/runs?":"/api/inventory/runs?"),"history authorized a POST without original-ID GET");
+	frontendPollingRun(t, vm, `renderTransfer();`)
+	frontendPollingRun(t, vm, `
+assert(!endButton()&&requests[1].url.startsWith("/api/inventory/runs?"),"history authorized a POST without original-ID GET");
 targetRead(detail);ok(requests[1],{items:[receipt],total:1});
 `)
-			frontendPollingRun(t, vm, `renderTransfer();`)
-			frontendPollingRun(t, vm, `targetRead({...detail,lastRun:{...row,accountAttempts:[prior, {...transfer,childId:"other-child"}]}});`)
-			frontendPollingRun(t, vm, `
+	frontendPollingRun(t, vm, `renderTransfer();`)
+	frontendPollingRun(t, vm, `targetRead({...detail,lastRun:{...row,accountAttempts:[prior, {...transfer,childId:"other-child"}]}});`)
+	frontendPollingRun(t, vm, `
 assert(endButton()?.props.disabled,"conflicting child authorized original resolution");
 function reloadTarget(){findMatching(renderTransfer(),n=>n.props?.["aria-label"]==="读取本地状态").props.onClick();renderTransfer();}
 reloadTarget();
 `)
-			frontendPollingRun(t, vm, `targetRead({...detail,running:true});`)
-			frontendPollingRun(t, vm, `assert(endButton()?.props.disabled,"running target authorized resolution");reloadTarget();`)
-			frontendPollingRun(t, vm, `targetRead(detail);`)
-			frontendPollingRun(t, vm, `
+	frontendPollingRun(t, vm, `targetRead({...detail,running:true});`)
+	frontendPollingRun(t, vm, `assert(endButton()?.props.disabled,"running target authorized resolution");reloadTarget();`)
+	frontendPollingRun(t, vm, `targetRead(detail);`)
+	frontendPollingRun(t, vm, `
 const button=endButton();
 assert(button&&!button.props.disabled&&content(renderTransfer()).includes("本地交接"),"exact interrupted receipt could not end its wait");
 confirmAccepted=true;button.props.onClick({currentTarget:{isConnected:true,disabled:false}});
 `)
-			frontendPollingRun(t, vm, `
+	frontendPollingRun(t, vm, `
 const writes=requests.filter(r=>r.options.method==="POST");
 assert(writes.length===1&&writes[0].url==="/api/inventory/targets/cpa/finish-waiting","wrong resolution route or repeated POST");
 const body=JSON.parse(writes[0].options.body);
 assert(body.operationId===row.operationId&&body.policyRevision===4&&body.configRevision==="original-connection"&&
- body.expectedAction===(legacy?transferAction:undefined)&&Object.keys(body).length===(legacy?4:3),"transfer resolution rebound the receipt or changed the API");
+ body.expectedAction==="execute"&&Object.keys(body).length===4,"transfer resolution rebound the receipt or changed the API");
 const final={...row,code:"account_wait_ended_review",finishedAt:"2026-12-20T00:02:00Z"};
 const wrong={...final,accountAttempts:[prior,{...transfer,delivery:{...transfer.delivery,digest:"b".repeat(64)}}]};
-ok(writes[0],legacy?final:wrong);
+ok(writes[0],wrong);
 `)
-			if action == "execute" {
-				frontendPollingRun(t, vm, `
+	frontendPollingRun(t, vm, `
 function recheck(value){
  const tree=renderTransfer();
  assert(!endButton()&&recovery.runs.cpa?.id===row.operationId,"unverified transfer was cleared or became actionable");
@@ -249,39 +244,36 @@ function recheck(value){
 assert(content(renderTransfer()).includes("结果尚未核实"),"changed POST response confirmed release");
 recheck(wrong);
 `)
-				frontendPollingRun(t, vm, `
+	frontendPollingRun(t, vm, `
 assert(content(renderTransfer()).includes("上传证据不符"),"repeated mismatching GET erased original evidence");
 recheck({...row,accountAttempts:[prior,{...transfer,delivery:{...transfer.delivery,outcome:"dispatching",code:"upload_intent"}}]});
 `)
-				frontendPollingRun(t, vm, `
+	frontendPollingRun(t, vm, `
 assert(!findButton(renderTransfer(),"结束核对")&&!endButton(),"dispatching intent was released before recovery");
 recheck(final);
 `)
-			}
-			frontendPollingRun(t, vm, `
+	frontendPollingRun(t, vm, `
 const settled=renderTransfer();
 assert(!endButton()&&content(settled).includes("原结果仍待核实")&&!recovery.runs.cpa&&!recovery.waitEvidence?.size&&
  requests.filter(r=>r.options.method==="POST").length===1,"resolved transfer rewrote delivery, replayed or retained submit permission");unmount();
 `)
-		})
-	}
 }
 
 func TestFrontendMonitorManualWaitingRequiresOriginalCompleteTuple(t *testing.T) {
 	vm := frontendBrowserVM(t, "inventory")
 	frontendPollingRun(t, vm, frontendWaitingAccount+`
 const waiting=waitingEvidence({operationId:"manual-original",target:"cpa",action:"execute",code:"waiting_account",policyRevision:4,configRevision:"original-connection",at:"2026-12-20T00:00:00Z"});
-assert(Browser.validManualAccountWait(waiting)&&Browser.runInProgress(waiting)&&!Browser.runFinished(waiting),"original account wait was not recoverable");
-assert(Browser.validManualAccountWait(waitingEvidence({...waiting,target:"sub2api"})),"Sub2API lost manual waiting recovery");
+assert(Browser.canReviewAccountWait(waiting)&&Browser.runInProgress(waiting)&&!Browser.runFinished(waiting),"original account wait was not recoverable");
+assert(Browser.canReviewAccountWait(waitingEvidence({...waiting,target:"sub2api"})),"Sub2API lost manual waiting recovery");
 for(const patch of [{target:"other"},{action:"automatic"},{action:"pool-inspection"},{operationId:"bad/id"},{operationId:"short"},{policyRevision:-1},{policyRevision:Number.MAX_SAFE_INTEGER+1},{configRevision:""},{configRevision:" "},{code:"running"},{finishedAt:"2026-12-20T00:01:00Z"}]){
- assert(!Browser.validManualAccountWait({...waiting,...patch}),"incomplete or terminal tuple gained end-waiting permission: "+JSON.stringify(patch));
+ assert(!Browser.canReviewAccountWait({...waiting,...patch}),"incomplete or terminal tuple gained end-waiting permission: "+JSON.stringify(patch));
 }
 assert(!Browser.runFinished({...waiting,finishedAt:"2026-12-20T00:01:00Z"}),"contradictory finish timestamp completed waiting_account");
 const other=waitingEvidence(waiting,"different"),child=waiting.accountAttempts[0];
 assert(Browser.validAccountWaitReference({...waiting,accountAttempts:undefined}),"history reference prematurely required child evidence");
 for(const accountAttempts of [undefined,[],[{}],[child,child],[child,other.accountAttempts[0]],
     [{...child,transferPending:true}],[{...child,delivery:{...child.delivery,outcome:"not_sent"}}]]){
- assert(!Browser.validManualAccountWait({...waiting,accountAttempts}),"unbound or sent wait was actionable");
+ assert(!Browser.canReviewAccountWait({...waiting,accountAttempts}),"unbound or sent wait was actionable");
 }
 assert(!Browser.sameAccountWait(waiting,other),"new live child inherited old read");
 for(const code of ["account_wait_ended","account_wait_ended_review"]){
@@ -295,86 +287,55 @@ for(const patch of [{operationId:"different-parent"},{target:"sub2api"},{policyR
 `)
 }
 
-func TestFrontendMonitorLegacyWaitRequiresStandaloneHistoryEvidence(t *testing.T) {
+func TestFrontendMonitorAutomaticWaitCannotGrantIndependentResolution(t *testing.T) {
 	vm := frontendAutoRepairComponentVM(t, "inventory/runExpanded")
 	frontendPollingRun(t, vm, frontendWaitingAccount+`
-const wait={action:"automatic",operationId:"legacy-original",target:"cpa",policyRevision:2,configRevision:"original",code:"waiting_account",at:"2026-12-20T00:00:00Z",legacyWait:true};
-let inspected;
-function review(run,legacy=true,standalone=true){
-  const tree=RepairUI.RunExpandedBody({run,id:"legacy-detail",headingId:"legacy-heading",clockText:()=>"00:00",
-    allowLegacyWait:legacy,onReviewWaiting:standalone ? value=>inspected=value : undefined});
-  return findButton(tree,"核对本轮补号等待");
-}
 for(const action of ["automatic","auto-maintain"])for(const scheduled of [true,false,undefined]){
- const run=waitingEvidence({...wait,action,scheduled});
- const entry=review(run);assert(entry,"missing indexed standalone wait: "+action);
- entry.props.onClick();assert(inspected===run,"original action or receipt lost");
- assert(!review(run,false)&&!review(run,true,false),"v3 or nested maintenance acquired independent resolution");
- for(const patch of [{legacyWait:false},{legacyWait:undefined},{legacyWait:"true"},{action:"observe"},{action:"pool-inspection"},
-   {finishedAt:wait.at},{operationId:"bad/id"},{target:""},{configRevision:""},{policyRevision:-1}])
-   assert(!review({...run,...patch}),"invalid wait permitted review: "+JSON.stringify(patch));
+ const run=waitingEvidence({action,scheduled,operationId:"original-work",target:"cpa",policyRevision:2,
+   configRevision:"original",code:"waiting_account",at:"2026-12-20T00:00:00Z",legacyWait:true});
+ const tree=RepairUI.RunExpandedBody({run,id:"detail",headingId:"heading",clockText:()=>"00:00",onReviewWaiting(){throw new Error("unexpected independent request");}});
+ assert(!findButton(tree,"核对本轮补号等待"),"automatic child received manual finish authority");
 }
-assert(requests.length===0,"opening a history row submitted or refreshed work");
+assert(requests.length===0,"opening history started work");
 `)
 }
 
-func TestFrontendMonitorLegacyWaitReadsOriginalPoolReceipt(t *testing.T) {
+func TestFrontendMonitorManualWaitReadsOnlyOriginalReceipt(t *testing.T) {
 	vm := frontendInsightsVM(t, "lib/inventory.js")
 	frontendPollingRun(t, vm, frontendWaitingAccount+`
-const original={kind:"run",id:"legacy-original",target:"cpa",policyRevision:2,configRevision:"original"};
-const actions=["automatic","auto-maintain","execute","manual-upload"];
+const original={kind:"run",id:"manual-original",target:"cpa",policyRevision:2,configRevision:"original"};
+const actions=["execute","manual-upload"];
 const receipts=[];
 for(const [n,action] of actions.entries()){
-  const expected={...original,action};
-  Insights.readInventoryReceipt("synthetic",expected).then(value=>receipts[n]=value);
-  const request=requests[n],resource=n<2?"/api/pool-monitor/runs":"/api/inventory/runs";
-  assert(request.url===resource+"?target=cpa&operationId=legacy-original&page=1&pageSize=1"&&request.options.method==="GET",
-    "wrong original receipt authority for "+action);
-  ok(request,{items:[waitingEvidence({...expected,operationId:original.id,code:"waiting_account",legacyWait:n<2})],total:1});
+ const expected={...original,action};
+ Insights.readInventoryReceipt("synthetic",expected).then(value=>receipts[n]=value);
+ const request=requests[n];
+ assert(request.url==="/api/inventory/runs?target=cpa&operationId=manual-original&page=1&pageSize=1"&&request.options.method==="GET",
+   "wrong original receipt authority for "+action);
+ ok(request,{items:[waitingEvidence({...expected,operationId:original.id,code:"waiting_account"})],total:1});
 }
 `)
 	frontendPollingRun(t, vm, `
-for(const [n,action] of actions.slice(0,2).entries()){
+for(const [n,action] of actions.entries()){
  const expected={...original,action},receipt=receipts[n];
- assert(Insights.matchesRun(receipt,expected)&&Insights.canReviewAccountWait(receipt,true),"matching legacy receipt was lost");
- assert(!Insights.canReviewAccountWait({...receipt,legacyWait:undefined},true)&&!Insights.canReviewAccountWait(receipt,false),
-   "stale or missing authority granted a legacy finish");
- for(const patch of [{operationId:"other-receipt"},{target:"sub2api"},{policyRevision:3},{configRevision:"replacement"},
-   {action:action==="automatic"?"auto-maintain":"automatic"},{action:"execute"}])
-   assert(!Insights.matchesRun({...receipt,...patch},expected),"different operation matched old wait");
+ assert(Insights.matchesRun(receipt,expected)&&Insights.canReviewAccountWait(receipt)===(action==="execute"),"wrong wait authority");
+ for(const patch of [{operationId:"other-receipt"},{target:"sub2api"},...(action==="execute"?[{policyRevision:3}]:[]),{configRevision:"replacement"},
+   {action:"automatic"},{action:"auto-maintain"},{action:"pool-inspection"}])
+   assert(!Insights.matchesRun({...receipt,...patch},expected),"different operation matched manual wait");
 }
 `)
 }
 
-func TestFrontendMonitorAdoptedLegacyWaitReadsNestedEvidenceWithoutResolution(t *testing.T) {
+func TestFrontendMonitorNestedAccountWaitNeedsPipelineResolution(t *testing.T) {
 	vm := frontendInsightsVM(t, "lib/inventory.js")
 	frontendPollingRun(t, vm, frontendPipelineHistoryData+frontendWaitingAccount+`
-const expected={id:"maintenance-original",action:"auto-maintain",target:"cpa",policyRevision:1,configRevision:"synthetic-connection"};
-const results=[];
-function readNested(change){
- const parent=copyHistory();
- parent.maintenanceRun=endedEvidence(waitingEvidence({...parent.maintenanceRun,legacyWait:true}),"account_wait_ended_review",historyFinished);
- change?.(parent);
- const n=requests.length;
- Insights.readInventoryReceipt("synthetic",expected).then(value=>results[n]=value,()=>results[n]=null);
- ok(requests[n],{items:[parent],total:1});
-}
-readNested();
-readNested(parent=>{parent.maintenanceRun=waitingEvidence({...parent.maintenanceRun,code:"waiting_account",finishedAt:undefined});});
-for(const patch of [{operationId:"other-operation"},{target:"sub2api"},{policyRevision:2},
-  {action:"automatic"},{configRevision:"other-connection"}])
- readNested(parent=>Object.assign(parent.maintenanceRun,patch));
-readNested(parent=>parent.pipeline.maintenanceOperationId="other-operation");
-readNested(parent=>delete parent.pipeline.configuration);
-`)
-	frontendPollingRun(t, vm, `
-assert(Insights.matchesRun(results[0],expected)&&Insights.runFinished(results[0])&&results[0].code==="account_wait_ended_review",
-  "new parent hid the exact local finish receipt");
-assert(Insights.matchesRun(results[1],expected)&&!Insights.runFinished(results[1])&&!Insights.canReviewAccountWait(results[1],true),
-  "a nested wait inherited independent permission");
-assert(results.length===9&&results.slice(2).every(result=>!Insights.matchesRun(result,expected))&&
-  requests.every(r=>r.options.method==="GET"&&r.url.startsWith("/api/pool-monitor/runs?")),
-  "a malformed or unrelated parent confirmed the old operation or triggered a mutation");
+const parent=copyHistory();
+const child=waitingEvidence({...parent.maintenanceRun,code:"waiting_account",finishedAt:undefined,legacyWait:true});
+const expected={id:child.operationId,action:"execute",target:child.target,policyRevision:child.policyRevision,configRevision:child.configRevision};
+assert(Insights.validAccountWaitReceipt(child)&&!Insights.canReviewAccountWait(child),"maintenance child acquired independent resolution");
+assert(!Insights.matchesRun(child,expected)&&!Insights.matchesRun(parent,expected),"nested receipt settled a manual request");
+const ended=endedEvidence(child,"account_wait_ended_review",historyFinished);
+assert(Insights.runFinished(ended)&&!Insights.canReviewAccountWait(ended),"nested resolution released another operation");
 `)
 }
 
@@ -403,9 +364,9 @@ func TestFrontendMonitorAccountSourceReceiptsKeepPreparationAndDeliveryIndepende
 	vm := frontendAutoRepairComponentVM(t, "inventory/accountAttempts")
 	frontendPollingRun(t, vm, `
 const at="2026-12-20T00:00:00Z";
-const attempt={childId:"original-child",jobId:"original-job",status:"completed",settled:true,executionDone:true,persistenceConfirmed:true,authorizationSaved:true,needsReview:false,
+const attempt={childId:"original-child",jobId:"original-job",status:"succeeded",settled:true,executionDone:true,persistenceConfirmed:true,authorizationSaved:true,needsReview:false,
  candidate:{sourceId:"original-source",accountId:"original-account",jobId:"original-job",email:"synthetic@example.invalid"},
- delivery:{parentOperationId:"original-parent",operationId:"original-child",target:"cpa",policyRevision:4,configRevision:"original-connection",sourceId:"original-source",accountId:"original-account",jobId:"original-job",outcome:"saved",uploadedAt:at,remoteId:"original-remote"}};
+ delivery:{parentOperationId:"original-parent",operationId:"original-child",target:"cpa",policyRevision:4,configRevision:"original-connection",sourceId:"original-source",accountId:"original-account",jobId:"original-job",outcome:"saved",code:"remote_accepted",uploadedAt:at,remoteId:"original-remote"}};
 const run={operationId:"original-parent",target:"cpa",policyRevision:4,configRevision:"original-connection",accountAttempts:[attempt]};
 const renderAttempt=value=>RepairUI.AccountSourceAttempts({run:{...run,accountAttempts:[value]}});
 const original=JSON.stringify(run),ready=renderAttempt(attempt);
@@ -426,6 +387,7 @@ for(const status of ["skipped","interrupted","superseded"]){
 const uncertain={...attempt,needsReview:true,delivery:{...attempt.delivery,outcome:"unknown",uploadedAt:undefined},readbackAt:at,readbackCode:"remote_binding_confirmed",readbackRemoteId:"readback-remote"};
 const detail=content(renderAttempt(uncertain));assert(detail.includes("原上传结果待核实")&&detail.includes("之后的只读核对")&&detail.includes("原准备结果仍待核实")&&!detail.includes("原上传已确认保存"),"later readback rewrote the original unknown upload or preparation");
 assert(content(renderAttempt({...attempt,delivery:{...attempt.delivery,uploadedAt:undefined}})).includes("原上传保存时间待核实"),"saved label omitted original durable time evidence");
+assert(!content(renderAttempt({...attempt,delivery:{...attempt.delivery,code:undefined}})).includes("原上传已确认保存"),"missing account delivery code confirmed a save");
 assert(JSON.stringify(run)===original&&requests.length===0,"viewing original account receipts changed evidence or dispatched work");
 `)
 }

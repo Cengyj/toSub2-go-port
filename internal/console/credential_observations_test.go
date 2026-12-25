@@ -287,6 +287,10 @@ func (f *credentialObservationHTTPFixture) refreshBody(id string) map[string]any
 	body := map[string]any{"ids": []string{id}}
 	if strings.HasPrefix(id, "credential:") {
 		body["authorizationRevisions"] = map[string]string{id: inventory.QueryRevision(f.item)}
+	} else {
+		row := f.insights(id)[id]
+		body["accountVersions"] = map[string]string{id: row.AccountVersion}
+		body["authorizationRevisions"] = map[string]string{id: row.AuthorizationRevision}
 	}
 	return body
 }
@@ -724,19 +728,19 @@ func TestCredentialObservationsHTTPUnrelatedBrokenCredentialDoesNotBlockExactSub
 }
 
 func TestCredentialObservationsHTTPManualWorksAcrossAllMonitorSelections(t *testing.T) {
-	for _, mode := range []string{"accounts", "inventory"} {
+	for _, pool := range []string{"paused", "enabled"} {
 		for _, target := range []string{"sub2api", "cpa"} {
 			for _, policy := range []string{"enabled", "disabled"} {
-				t.Run(mode+"/"+target+"/"+policy, func(t *testing.T) {
+				t.Run(pool+"/"+target+"/"+policy, func(t *testing.T) {
 					f := newCredentialObservationHTTPFixture(t)
-					f.s.poolMonitorGate.Store(&poolMonitorGate{})
-					f.s.initializePoolMonitor()
-					// No service connection or repair/replenishment switch is needed
-					// for explicit observations using an already saved grant.
-					applyUnifiedPool(t, f.s, unifiedPoolPolicyBody(t, f.s, mode, target))
-					if f.s.observationAutomaticAllowed(f.item.ID) != (mode == "accounts") ||
-						f.s.observationAutomaticAllowed(f.subject()) != (mode == "inventory") {
-						t.Fatal("saved mode did not select exactly one automatic observation source")
+					// A paused monitor needs no service connection. Explicit observations of
+					// both subjects also work when a service is configured and enabled.
+					if pool == "enabled" {
+						connectSharedMonitors(t, f.s, "https://sub2.synthetic.invalid", "https://cpa.synthetic.invalid")
+					}
+					applyPoolV3(t, f.s, observationPipelineBody(t, f.s, target, pool == "enabled"))
+					if !f.s.observationAutomaticAllowed(f.item.ID) || !f.s.observationAutomaticAllowed(f.subject()) {
+						t.Fatal("monitor target restricted the observation service's own admission")
 					}
 					if policy == "disabled" {
 						before := f.requestCount()
@@ -761,7 +765,7 @@ func TestCredentialObservationsHTTPManualWorksAcrossAllMonitorSelections(t *test
 					}
 					if used, ok := credentialObservationUsed(f.insights(f.subject())[f.subject()]); !ok || used != 0 ||
 						f.quality(f.subject())[f.subject()].LastResult == nil {
-						t.Fatal("monitor mode/target blocked an independent manual observation")
+						t.Fatal("monitor policy blocked an independent manual observation")
 					}
 					ops := f.requestOperations()
 					if ops["GET https://chatgpt.com/backend-api/wham/usage"] != 2 || ops["POST https://chatgpt.com/backend-api/codex/responses"] != 2 {
@@ -774,13 +778,11 @@ func TestCredentialObservationsHTTPManualWorksAcrossAllMonitorSelections(t *test
 	}
 }
 
-func TestCredentialObservationsHTTPModeSwitchRetainsExplicitInflightWork(t *testing.T) {
+func TestCredentialObservationsHTTPTargetSwitchRetainsExplicitInflightWork(t *testing.T) {
 	for _, kind := range []string{"insights", "quality"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newCredentialObservationHTTPFixture(t)
-			f.s.poolMonitorGate.Store(&poolMonitorGate{})
-			f.s.initializePoolMonitor()
-			applyUnifiedPool(t, f.s, unifiedPoolPolicyBody(t, f.s, "accounts", "sub2api"))
+			applyPoolV3(t, f.s, observationPipelineBody(t, f.s, "sub2api", false))
 			entered, release := make(chan struct{}), make(chan struct{})
 			var enteredOnce, releaseOnce sync.Once
 			finish := func() { releaseOnce.Do(func() { close(release) }) }
@@ -800,15 +802,15 @@ func TestCredentialObservationsHTTPModeSwitchRetainsExplicitInflightWork(t *test
 			case <-time.After(3 * time.Second):
 				t.Fatal("manual observation did not start")
 			}
-			applyUnifiedPool(t, f.s, unifiedPoolPolicyBody(t, f.s, "inventory", "cpa"))
+			applyPoolV3(t, f.s, observationPipelineBody(t, f.s, "cpa", false))
 			finish()
 			f.waitIdle(kind)
 			if kind == "insights" {
 				if _, ok := credentialObservationUsed(f.insights(f.subject())[f.subject()]); !ok {
-					t.Fatal("mode save cancelled or discarded an explicit query")
+					t.Fatal("target save cancelled or discarded an explicit query")
 				}
 			} else if f.quality(f.subject())[f.subject()].LastResult == nil {
-				t.Fatal("mode save cancelled or discarded an explicit probe")
+				t.Fatal("target save cancelled or discarded an explicit probe")
 			}
 			f.assertNoAccountWorkflow()
 		})

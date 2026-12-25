@@ -130,22 +130,26 @@ func TestFrontendMonitorUnifiedSelectionCanRetainInitialRevision(t *testing.T) {
 const off={readable:true,saved:true,busy:false,enabled:false,cleanupEnabled:false,refreshEnabled:false,intervalMinutes:5,revision:0};
 const safety={inventory:{selection:{target:"cpa",revision:0},targets:{cpa:off,sub2api:off}}};
 const selected={...poolReady,inventoryTarget:"cpa",inventoryTargetRevision:0,safety};
-for(const version of [2,3])assert(!Insights.validatePoolMonitor({...selected,version}).safety.saveBlocked,
+assert(!Insights.validatePoolMonitor(selected).safety.saveBlocked,
   "valid named unified target at revision zero permanently blocked the editor");
-for(const change of [{version:1},{inventoryTarget:"sub2api"},{inventoryTargetRevision:1},{target:"sub2api"}])
-  assert(Insights.validatePoolMonitor({...selected,...change}).safety.saveBlocked,"legacy or contradictory selection accepted");
+for(const change of [{inventoryTarget:"sub2api"},{inventoryTargetRevision:1},{target:"sub2api"}])
+  assert(Insights.validatePoolMonitor({...selected,...change}).safety.saveBlocked,"contradictory selection accepted");
+for(const selection of [null,{target:"",revision:0},{target:"sub2api",revision:1},{target:"cpa",revision:2}]) {
+  const data={...selected,inventoryTargetRevision:1,safety:{inventory:{...safety.inventory,selection}}};
+  assert(Insights.validatePoolMonitor(data).safety.saveBlocked,"unbound inventory selection authorized a save");
+}
 `)
 }
 
 func TestFrontendMonitorCPASavesBindOriginalConnectionRevision(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/poolMonitor.js")
 	frontendPollingRun(t, vm, frontendPoolReady+frontendPoolHook+`
-const initial={...poolReady,version:2,cpaRevision:0};
+const initial={...poolReady,cpaRevision:0};
 hook.reload();replyPool(0,initial);
 `)
 	frontendPollingRun(t, vm, `
 hook=renderPool();hook.setDraft(prev=>({...prev,cooldownMinutes:"31"}));hook=renderPool();savePool(hook);
-assert(JSON.parse(requests[1].options.body).cpaRevision===0,"migration dropped the initial CPA connection revision");
+assert(JSON.parse(requests[1].options.body).cpaRevision===0,"save dropped the initial CPA connection revision");
 const correct=poolAck(1,initial);replyPool(1,{...correct,cpaRevision:1});
 `)
 	frontendPollingRun(t, vm, `
@@ -173,15 +177,17 @@ replyPool(6,poolAck(6,applied));unmount();
 `)
 }
 
-func TestFrontendMonitorOlderStatusWithoutCPAConnectionRevision(t *testing.T) {
+func TestFrontendMonitorRequiresCPAConnectionRevisionOnFirstRead(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/poolMonitor.js")
 	frontendPollingRun(t, vm, frontendPoolReady+frontendPoolHook+`
-const legacy={...poolReady};delete legacy.cpaRevision;hook.reload();replyPool(0,legacy);
+const partial={...poolReady};delete partial.cpaRevision;hook.reload();replyPool(0,partial);
 `)
 	frontendPollingRun(t, vm, `
-hook=renderPool();hook.setDraft(prev=>({...prev,enabled:false}));hook=renderPool();savePool(hook);
-assert(!Object.hasOwn(JSON.parse(requests[1].options.body),"cpaRevision"),"invented an unknown CPA revision");
-replyPool(1,poolAck(1,legacy));
+hook=renderPool();hook.check();savePool(hook);
+assert(!hook.loaded&&hook.readError&&requests.length===1,"missing CPA binding authorized editing or execution");
+hook.verify();replyPool(1,poolReady);
 `)
-	frontendPollingRun(t, vm, `hook=renderPool();assert(!hook.uncertain&&!hook.dirty,"legacy response lost compatibility");unmount();`)
+	frontendPollingRun(t, vm, `
+hook=renderPool();assert(hook.loaded&&hook.status.cpaRevision===1&&!hook.readError,"verified connection could not be read");unmount();
+`)
 }

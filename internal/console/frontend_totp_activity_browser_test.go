@@ -84,7 +84,10 @@ func verifyTOTPActivityBrowser(t *testing.T, assets map[string][]byte, width int
 			}
 			decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
 			decoder.DisallowUnknownFields()
-			valid := decoder.Decode(&payload) == nil && decoder.Decode(new(any)) == io.EOF && r.Header.Get("x-console-token") == "synthetic" && payload.Action == "email_otp" && payload.Value == "123456" && payload.Expectation.OperationAt == "2026-11-24T02:00:00.123456789Z" && payload.Expectation.Stage == "email_otp"
+			valid := decoder.Decode(&payload) == nil && decoder.Decode(new(any)) == io.EOF && r.Header.Get("x-console-token") == "synthetic" &&
+				payload.Action == "email_otp" && payload.Value == "123456" && payload.Expectation.OperationAt == "2026-11-24T02:00:00.123456789Z" && payload.Expectation.Stage == "email_otp" &&
+				r.Header.Get("X-Account-Record-Version") == "reset-record" && r.Header.Get("X-Account-Operation-At") == payload.Expectation.OperationAt &&
+				r.Header.Get("X-Account-Prompt-Version") == "31" && r.Header.Get("X-Account-Restart-Version") == "" && r.Header.Get("X-Account-Version") == ""
 			mu.Lock()
 			if valid {
 				inputs++
@@ -96,16 +99,18 @@ func verifyTOTPActivityBrowser(t *testing.T, assets map[string][]byte, width int
 			if !valid {
 				w.WriteHeader(http.StatusBadRequest)
 			}
-			io.WriteString(w, `{"ok":true}`)
+			io.WriteString(w, `{"ok":true,"job":{"id":"reset-current","accountRecordVersion":"reset-record","accountVersion":"reset-progress","lastOperationAt":"2026-11-24T02:00:00.123456789Z","status":"working"}}`)
 		case "GET /api/jobs/reset-current/totp-setup":
 			mu.Lock()
 			seedReads++
-			if r.Header.Get("x-console-token") != "synthetic" {
+			if r.Header.Get("x-console-token") != "synthetic" || r.Header.Get("X-Account-Record-Version") != "reset-record" ||
+				r.Header.Get("X-Account-Operation-At") != "2026-11-24T02:00:00.123456789Z" || r.Header.Get("X-Account-Prompt-Version") != "" ||
+				r.Header.Get("X-Account-Restart-Version") != "" || r.Header.Get("X-Account-Version") != "" {
 				forbidden++
 			}
 			mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
-			io.WriteString(w, `{"secret":"SYNTHETIC-CANDIDATE-ONLY"}`)
+			io.WriteString(w, `{"secret":"SYNTHETIC-CANDIDATE-ONLY","accountRecordVersion":"reset-record","lastOperationAt":"2026-11-24T02:00:00.123456789Z"}`)
 		case "POST /capture":
 			var result protectedSettingsBrowserResult
 			decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
@@ -156,7 +161,7 @@ const require=(value,message)=>{if(!value)throw new Error(message);};
 async function waitFor(check,message){for(let i=0;i<240;i++){if(check())return;await pause();}throw new Error(message);}
 const width=Number(new URL(location.href).searchParams.get("width"));
 const root=createRoot(one("#root")),intents=[],localSubmissions=[],errors=[];let revision=0;
-const base={...currentReset,createdAt:"2026-11-24T01:00:00Z",authorizationMethod:"chatgpt"};
+const base=currentReset;
 const meta=()=>one(".account-meta .mail-mode"),action=()=>one(".row-totp-button"),summary=()=>one(".operation-summary"),prompt=()=>one(".prompt-line"),upload=()=>one(".row-upload-button");
 function ActivityFixture({job,version}){
  const [dialog,setDialog]=React.useState(null);
@@ -182,7 +187,7 @@ function layout(){
 (async()=>{
  await show({operationStatus:"queued",status:"queued",totpWorkflowStatus:"pending",stage:"",prompt:""});check("2FA 排队中","等待重置","排队中","已加入队列");layout();
  await show();check("2FA 重置中","重置中","重置 2FA中","正在创建新的 2FA 密钥");require(!one(".job-row").textContent.includes("需人工处理"),"normal write-ahead protection became manual intervention");
- const waiting={status:"email_otp",operationStatus:"waiting",prompt:"请提供本次邮箱验证码"};
+ const waiting={status:"email_otp",operationStatus:"waiting",promptVersion:"31",prompt:"请提供本次邮箱验证码"};
  await show(waiting);check("等待邮箱码","等待邮箱码","等待邮箱码","请提供本次邮箱验证码");
  const whyEmail=one(".step-cell details.job-notice-details");
  require(whyEmail&&!whyEmail.open&&whyEmail.querySelector("summary").textContent.includes("为什么需要邮箱验证码"),"missing compact email verification explanation");
@@ -205,7 +210,7 @@ function layout(){
   await show({...waiting,totpActiveOperationAt:owner,stage:"totp_setup_seed_unverified"});check("同账号 2FA 未结束","2FA处理中","同账号 2FA 未结束","流程尚未收尾");require(!one(".inline-entry"),"historical owner accepted the previous operation's input");
  }
  await show({...waiting,status:"totp_setup_otp",totpActiveOperationAt:"",totpOperationInFlight:false});check("2FA 状态同步中","状态同步中","2FA 状态同步中","等待最新结果");require(!one(".inline-entry")&&!one(".totp-setup-secret")&&!summary().querySelector(".spin"),"stale idle snapshot offered old input, secret or running stage");
- await show({lastOperationType:"setup_2fa",status:"totp_setup_otp",operationStatus:"waiting",hasTotpKey:false,prompt:"请激活本次候选密钥"});check("等待激活 2FA","等待激活 2FA","等待激活 2FA","请激活本次");
+ await show({lastOperationType:"setup_2fa",status:"totp_setup_otp",operationStatus:"waiting",promptVersion:"32",hasTotpKey:false,prompt:"请激活本次候选密钥"});check("等待激活 2FA","等待激活 2FA","等待激活 2FA","请激活本次");
  await waitFor(()=>one(".totp-setup-secret code")?.textContent==="SYNTHETIC-CANDIDATE-ONLY","current setup did not read its synthetic candidate");require(one('input[placeholder="新 2FA 的 6 位验证码"]'),"real first setup lost activation input");
  await show({lastOperationType:"setup_2fa",stage:"totp_setup_seed_unverified",prompt:"人工验证码已激活，但候选密钥尚未证明正确"});check("2FA 密钥待核实","结果待核实","2FA 密钥待核实","候选密钥尚未证明正确");require(!one(".totp-setup-secret"),"candidate leaked beyond its input stage");
  await show({status:"failed",operationStatus:"failed",totpWorkflowStatus:"failed",totpResetStatus:"unknown",totpCompletionPending:true,totpActivationVerified:true,totpOperationInFlight:false,totpActiveOperationAt:"",canCompleteTotp:true});

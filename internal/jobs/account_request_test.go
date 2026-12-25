@@ -157,7 +157,7 @@ func TestAccountRequestPreservesSafeProbeResponseClassifications(t *testing.T) {
 
 func TestAccountRequestMalformedMetadataDoesNotDiscardJob(t *testing.T) {
 	for _, diagnostic := range []string{`"bad"`, `[{"httpStatus":"bad"}]`, `[{"source":"PRIVATE-SOURCE","status":"failed","finishedAt":"2026-11-06T00:00:00Z"}]`} {
-		job, ok := decodeLegacyJob([]byte(`{"id":"safe-job","email":"synthetic@example.test","account_request_observations":`+diagnostic+`}`), "safe-job")
+		job, ok := decodeJobRecord([]byte(`{"id":"safe-job","email":"synthetic@example.test","account_request_observations":` + diagnostic + `}`))
 		if !ok || len(job.AccountRequestObservations) != 0 {
 			t.Fatal("bad optional diagnostic discarded job or leaked data")
 		}

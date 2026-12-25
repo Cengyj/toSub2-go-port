@@ -8,8 +8,6 @@ import (
 	"os"
 	"sync/atomic"
 	"testing"
-
-	"tosub2-go-port/internal/sub2api"
 )
 
 // This production-App fixture controls only the browser transport's pipeline
@@ -36,12 +34,9 @@ func testFrontendMonitorReadOnlyRecoveryBrowser(t *testing.T, entry string) {
 				w.WriteHeader(http.StatusServiceUnavailable)
 			}))
 			defer remote.Close()
-			if err := s.configureMonitor(sub2api.Config{BaseURL: remote.URL, APIKey: fixtureScopedKey}, false, true); err != nil {
-				t.Fatal(err)
-			}
+			configureInventorySub2(t, s, remote.URL, fixtureScopedKey)
 			saveCPAFixture(t, s, remote.URL)
-			s.initializePoolMonitor()
-			applyUnifiedPool(t, s, pipelinePoolPolicyBody(t, s, "cpa", false))
+			applyPoolV3(t, s, pipelinePoolPolicyBody(t, s, "cpa", false))
 			before, err := os.ReadFile(s.poolMonitorFile())
 			if err != nil {
 				t.Fatal(err)

@@ -53,8 +53,8 @@ func TestConsoleScopedKeyRejectsObsoleteFormatAndRecovers(t *testing.T) {
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); writeScopedList(w) }))
 	defer remote.Close()
 	cfg := sub2api.Config{BaseURL: remote.URL, APIKey: fixtureScopedKey}
-	if err := s.configureMonitor(cfg, true, true); err != nil {
-		t.Fatal(err)
+	if w := applyTestSub2Connection(t, s, map[string]any{"baseUrl": cfg.BaseURL, "adminApiKey": cfg.APIKey}); w.Code != http.StatusOK {
+		t.Fatal("failed to apply scoped key", w.Code)
 	}
 	before, err := os.ReadFile(s.monitorFile())
 	if err != nil {
@@ -62,8 +62,12 @@ func TestConsoleScopedKeyRejectsObsoleteFormatAndRecovers(t *testing.T) {
 	}
 	t.Setenv("SUB2API_ADMIN_API_KEY", "legacy-secret-canary")
 	s.initializeMonitor()
-	for _, route := range []string{"/api/sub2api/monitor", "/api/sub2api/options", "/api/sub2api/upload"} {
-		result := frontendRequest(s, http.MethodPost, route, map[string]any{"config": map[string]any{"baseUrl": remote.URL, "adminApiKey": "legacy-secret-canary"}}, "test")
+	invalid := map[string]any{"baseUrl": remote.URL, "adminApiKey": "legacy-secret-canary"}
+	job := savedManualUploadFixture(t, s, s.jobs, "invalid-key")
+	for route, result := range map[string]*httptest.ResponseRecorder{
+		"options": frontendRequest(s, http.MethodPost, "/api/sub2api/options", map[string]any{"config": invalid}, "test"),
+		"upload":  postWithUploadRevision(s, "/api/sub2api/upload", map[string]any{"ids": []string{job.ID}, "config": invalid}, sub2TestHeader, "1"),
+	} {
 		if result.Code != http.StatusBadRequest || strings.Contains(result.Body.String(), "legacy-secret-canary") || !strings.Contains(result.Body.String(), "adm_sc_") {
 			t.Fatal("obsolete key rejection", route, result.Code)
 		}
@@ -78,8 +82,8 @@ func TestConsoleScopedKeyRejectsObsoleteFormatAndRecovers(t *testing.T) {
 	}
 	t.Setenv("SUB2API_ADMIN_API_KEY", "")
 	cfg.APIKey = rotatedScopedKey
-	if err := s.configureMonitor(cfg, true, true); err != nil {
-		t.Fatal(err)
+	if w := applyTestSub2Connection(t, s, map[string]any{"baseUrl": cfg.BaseURL, "adminApiKey": cfg.APIKey}); w.Code != http.StatusOK {
+		t.Fatal("failed to apply scoped key", w.Code)
 	}
 	s.initializeMonitor()
 	if s.monitorConfig.APIKey != rotatedScopedKey || s.publicMonitorState()["configured"] != true || s.publicMonitorState()["configurationError"] != "" {

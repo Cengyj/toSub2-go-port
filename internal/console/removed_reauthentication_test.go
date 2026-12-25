@@ -32,7 +32,7 @@ func TestRemovedReauthenticationOptionCannotQueueNewTOTPWorkflow(t *testing.T) {
 					if batch {
 						path, body["ids"] = "/api/jobs/setup-2fa-batch", []string{j.ID}
 					}
-					w := frontendRequest(s, http.MethodPost, path, body, "test")
+					w := currentAccountRequest(s, http.MethodPost, path, body, "test")
 					if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "不支持恢复远端会话") {
 						t.Fatalf("removed option was not rejected: status=%d body=%s", w.Code, w.Body.String())
 					}

@@ -2,7 +2,6 @@ package console
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -21,7 +20,8 @@ func legacyCompletedResetFixture(t *testing.T) (*Server, *jobs.Manager, *monitor
 		email: {Password: "Synthetic-reset-password9!", TOTPSecret: resetAPISeed},
 	}}
 	metadata := map[string]any{
-		"version": 1,
+		"version": 2,
+		"trash":   []any{},
 		"jobs": []any{map[string]any{
 			"id": id, "email": email, "operation": "reset-2fa", "status": jobs.StatusSucceeded,
 			"operation_status": "succeeded", "stage": "complete", "reset_totp": true,
@@ -44,33 +44,31 @@ func legacyCompletedResetFixture(t *testing.T) (*Server, *jobs.Manager, *monitor
 	return s, m, vault, id
 }
 
-func TestLegacyCompletedTOTPResetCanStartRepeatedExplicitResets(t *testing.T) {
+func TestLegacyCompletedTOTPResetCannotStartWithoutCommitEvidence(t *testing.T) {
 	for _, batch := range []bool{false, true} {
 		t.Run(map[bool]string{false: "single", true: "batch"}[batch], func(t *testing.T) {
 			s, m, vault, id := legacyCompletedResetFixture(t)
-			legacy, _ := m.Get(id)
-			if s.publicJob(legacy)["canResetTotp"] != true || legacy.TOTPResetCommitted || legacy.TOTPActivationVerified || legacy.TOTPResetOperationID != "" {
-				t.Fatal("old completed record was blocked or given invented commit evidence")
+			before, _ := m.Get(id)
+			if s.publicJob(before)["canResetTotp"] != false || before.TOTPResetCommitted || before.TOTPActivationVerified || before.TOTPResetOperationID != "" {
+				t.Fatal("completed metadata alone was accepted as a commit")
 			}
-			for round, seed := range []string{completedResetSeed, "MFRGGZDFMZTWQ2LK", "ONSWG4TFOQWWK4ZB", "GEZDGNBVGY3TQOJQ"} {
-				body := map[string]any{"resetTotp": true, "logoutAllDevicesAfterTotp": true, "totpIntentId": fmt.Sprintf("legacy-repeat-intent-%d", round)}
-				path := "/api/jobs/" + id + "/setup-2fa"
+			key := vault.values[before.Email]
+			body := map[string]any{"resetTotp": true, "totpIntentId": "legacy-repeat-intent"}
+			path := "/api/jobs/" + id + "/setup-2fa"
+			if batch {
+				path, body["ids"] = "/api/jobs/setup-2fa-batch", []string{id}
+			}
+			for attempt := 0; attempt < 2; attempt++ {
+				w := currentAccountRequest(s, http.MethodPost, path, body, "test")
+				after, _ := m.Get(id)
+				if w.Code != http.StatusConflict || m.QueuePosition(id) != 0 || !reflect.DeepEqual(before, after) || !reflect.DeepEqual(key, vault.values[before.Email]) {
+					t.Fatalf("request %d admitted or changed a reset without a commit, HTTP %d", attempt, w.Code)
+				}
 				if batch {
-					path, body["ids"] = "/api/jobs/setup-2fa-batch", []string{id}
-				}
-				for attempt := 0; attempt < 2; attempt++ {
-					w := frontendRequest(s, http.MethodPost, path, body, "test")
-					queued, _ := m.Get(id)
-					if w.Code != http.StatusOK || m.QueuePosition(id) != 1 || queued.Status != jobs.StatusQueued || queued.TOTPResetCommitted || queued.TOTPActivationVerified || queued.TOTPResetOperationID != "" {
-						t.Fatalf("explicit reset admission/replay failed: round=%d attempt=%d HTTP=%d", round, attempt, w.Code)
+					var result batchSubmissionResult
+					if json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Skipped != 1 || result.Queued != 0 {
+						t.Fatal("batch response did not report an uncommitted reset as skipped")
 					}
-				}
-				completeQueuedTOTPResetFixture(t, s.cfg.OutputRoot, m, vault, id, seed, "succeeded")
-				m = restoreCompletedTOTPFixtureManager(t, s, vault)
-				finished, _ := m.Get(id)
-				current, err := m.LoadCredentials(id)
-				if err != nil || current.TOTPSecret != seed || current.TOTPResetPending || !finished.TOTPResetCommitted || !finished.TOTPActivationVerified || finished.TOTPResetOperationID == "" || s.publicJob(finished)["canResetTotp"] != true || m.QueuePosition(id) != 0 {
-					t.Fatalf("completed reset cannot start next explicit round: round=%d", round)
 				}
 			}
 		})
@@ -124,7 +122,7 @@ func TestLegacyCompletedTOTPResetDoesNotBypassUnfinishedState(t *testing.T) {
 				c.TOTPResetPending = true
 				vault.values[before.Email] = c
 			}
-			w := frontendRequest(s, http.MethodPost, "/api/jobs/"+id+"/setup-2fa", map[string]any{"resetTotp": true, "totpIntentId": "blocked-legacy-intent"}, "test")
+			w := currentAccountRequest(s, http.MethodPost, "/api/jobs/"+id+"/setup-2fa", map[string]any{"resetTotp": true, "totpIntentId": "blocked-legacy-intent"}, "test")
 			after, _ := m.Get(id)
 			if w.Code != http.StatusConflict || m.QueuePosition(id) != 0 || !reflect.DeepEqual(before, after) {
 				t.Fatal("legacy admission bypassed private evidence or changed a blocked account")

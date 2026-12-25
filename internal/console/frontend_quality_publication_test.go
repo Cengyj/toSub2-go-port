@@ -35,7 +35,7 @@ func TestFrontendQualityButtonsDoNotRescanEveryRow(t *testing.T) {
 	frontendPollingRun(t, vm, qualityHookSetup+`
 let touches=0;
 const ids=Array.from({length:40},(_,i)=>"fixture-"+i);
-qualityOptions={...qualityOptions,ids,subjects:ids.map(id=>({id,get email(){touches++;return id+"@example.invalid";},authorizationMethod:"chatgpt",createdAt:"2026-12-01T00:00:00Z"}))};
+qualityOptions={...qualityOptions,ids,subjects:ids.map(id=>({...observedAccount(id),get email(){touches++;return id+"@example.invalid";},createdAt:"2026-12-01T00:00:00Z"}))};
 renderQuality(qualityOptions);`)
 	frontendPollingRun(t, vm, `ok(requests[0],qualityConfig);ok(requests[1],qualityList(ids));`)
 	frontendPollingRun(t, vm, `

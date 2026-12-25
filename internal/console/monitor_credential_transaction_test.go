@@ -2,11 +2,9 @@ package console
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"os"
-	"strings"
 	"testing"
 
 	"tosub2-go-port/internal/credentials"
@@ -30,60 +28,54 @@ func TestMonitorStartupPreservesV2FileAndAppliesRuntimeDefaults(t *testing.T) {
 		s.initializeMonitor()
 		after, err := os.ReadFile(s.monitorFile())
 		cfg := s.monitor.Configuration()
-		if err != nil || !bytes.Equal(before, after) || cfg.CredentialRef != reference || cfg.CodexFingerprintMode != "session" || cfg.OpenAIRequestTimezone != "Asia/Shanghai" || !cfg.Enabled || s.monitorConfig.APIKey != fixtureScopedKey {
+		if err != nil || !bytes.Equal(before, after) || cfg.CredentialRef != reference || cfg.CodexFingerprintMode != "session" || cfg.OpenAIRequestTimezone != "Asia/Shanghai" || cfg.Enabled || s.monitorConfig.APIKey != fixtureScopedKey {
 			t.Fatal("startup rewrote confirmed state or lost normalized runtime configuration", err)
 		}
 	}
 }
 
-func TestMonitorStartupStillCommitsVerifiedLegacyMigration(t *testing.T) {
+func TestMonitorStartupRejectsObsoleteInlineKeyWithoutMigration(t *testing.T) {
 	s, _ := newMonitorTestServer(t)
-	s.monitorVault = &monitorMemoryVault{values: map[string]credentials.Credentials{}}
 	before := []byte(`{"version":1,"enabled":true,"config":{"baseUrl":"https://legacy.synthetic.invalid","adminApiKey":"` + fixtureScopedKey + `","groupIds":[7]}}`)
 	if err := privatefile.Write(t.Context(), s.monitorFile(), before); err != nil {
 		t.Fatal(err)
 	}
-	s.initializeMonitor()
-	after, err := os.ReadFile(s.monitorFile())
-	var saved sub2api.MonitorState
-	if err != nil || json.Unmarshal(after, &saved) != nil || saved.Version != 2 || !sub2api.ValidMonitorCredentialReference(saved.BaseURL, saved.CredentialRef) || bytes.Contains(after, []byte(fixtureScopedKey)) || s.monitorUncertain || !s.monitorKeyPersistent {
-		t.Fatal("verified legacy migration was not durably committed", err)
-	}
-	value, err := s.monitorVault.Load(saved.CredentialRef)
-	if err != nil || value.Password != fixtureScopedKey {
-		t.Fatal("migration policy does not reference the verified protected key", err)
-	}
-	s.initializeMonitor()
-	restarted, err := os.ReadFile(s.monitorFile())
-	if err != nil || !bytes.Equal(after, restarted) || s.monitorConfig.APIKey != fixtureScopedKey {
-		t.Fatal("migrated v2 settings changed on the following restart", err)
+	t.Setenv("SUB2API_ADMIN_API_KEY", rotatedScopedKey)
+	for range 2 {
+		s.initializeMonitor()
+		after, err := os.ReadFile(s.monitorFile())
+		if err != nil || !bytes.Equal(before, after) || !s.monitorUncertain || s.monitorKeyPersistent || s.monitorConfig.APIKey != "" || s.monitorConfig.BaseURL != "" || len(s.monitorVault.(*monitorMemoryVault).values) != 0 {
+			t.Fatal("startup reused or rewrote a retired credential", err)
+		}
+		if err := s.monitor.Save(); !errors.Is(err, sub2api.ErrMonitorStateUnavailable) {
+			t.Fatal("background save accepted an obsolete source", err)
+		}
 	}
 }
 
 type monitorFaultVault struct {
 	*monitorMemoryVault
-	saveError error
 	wrongRead bool
 }
 
-func TestInventoryConnectionRequiresConfirmedActiveCredential(t *testing.T) {
+func TestAppliedConnectionRequiresConfirmedActiveCredential(t *testing.T) {
 	s, _ := newMonitorTestServer(t)
 	cfg := sub2api.Config{BaseURL: "https://private-target.invalid", APIKey: fixtureScopedKey}
-	if err := s.configureMonitor(cfg, false, true); err != nil {
+	if err := s.configureMonitorContext(t.Context(), cfg, sub2api.UploadOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	original := s.inventoryConnection("sub2api")
-	if !original.Configured {
-		t.Fatal("verified saved key did not allow observation")
+	_, original, ok := s.confirmedSub2Settings()
+	if !ok || s.inventoryConnection("sub2api").Configured {
+		t.Fatal("verified monitor binding was not recorded or unexpectedly authorized inventory")
 	}
 	t.Setenv("SUB2API_ADMIN_API_KEY", rotatedScopedKey)
 	s.initializeMonitor()
-	if s.monitorConfig.APIKey == cfg.APIKey || s.inventoryConnection("sub2api").Configured {
+	if _, _, ok := s.confirmedSub2Settings(); s.monitorConfig.APIKey == cfg.APIKey || ok {
 		t.Fatal("runtime override was represented as the saved inventory key")
 	}
 	t.Setenv("SUB2API_ADMIN_API_KEY", "")
 	s.initializeMonitor()
-	if restored := s.inventoryConnection("sub2api"); !restored.Configured || restored.Revision != original.Revision {
+	if _, restored, ok := s.confirmedSub2Settings(); !ok || restored.CredentialRef != original.CredentialRef {
 		t.Fatal("verified key was not restored")
 	}
 	s.monitorConfigure = func(client *sub2api.Client, saved sub2api.MonitorConfig, hooks sub2api.MonitorHooks) error {
@@ -93,24 +85,21 @@ func TestInventoryConnectionRequiresConfirmedActiveCredential(t *testing.T) {
 		return privatefile.ErrDurabilityUncertain
 	}
 	cfg.GroupIDs = []int{18}
-	if err := s.configureMonitor(cfg, false, false); !errors.Is(err, privatefile.ErrDurabilityUncertain) || s.inventoryConnection("sub2api").Configured {
-		t.Fatal("unconfirmed connection admitted an inventory operation", err)
+	if err := s.configureMonitorContext(t.Context(), cfg, sub2api.UploadOptions{}); !errors.Is(err, privatefile.ErrDurabilityUncertain) {
+		t.Fatal("unconfirmed connection lost its uncertainty", err)
+	}
+	if _, _, ok := s.confirmedSub2Settings(); ok {
+		t.Fatal("unconfirmed connection reported as applied")
 	}
 	s.monitorConfigure = nil
-	if err := s.configureMonitor(cfg, false, false); err != nil {
+	if err := s.configureMonitorContext(t.Context(), cfg, sub2api.UploadOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if repaired := s.inventoryConnection("sub2api"); !repaired.Configured || repaired.Revision == original.Revision {
-		t.Fatal("confirmed replacement did not establish a new connection generation")
+	if _, repaired, ok := s.confirmedSub2Settings(); !ok || len(repaired.GroupIDs) != 1 || repaired.GroupIDs[0] != 18 {
+		t.Fatal("confirmed replacement did not establish the updated group binding")
 	}
 }
 
-func (v *monitorFaultVault) Save(id string, value credentials.Credentials) error {
-	if v.saveError != nil {
-		return v.saveError
-	}
-	return v.monitorMemoryVault.Save(id, value)
-}
 func (v *monitorFaultVault) Load(id string) (credentials.Credentials, error) {
 	if v.wrongRead {
 		return credentials.Credentials{Password: "different-synthetic-key"}, nil
@@ -123,7 +112,7 @@ func TestMonitorKeyAndPolicyCommitRetainMatchingGeneration(t *testing.T) {
 		t.Run(map[bool]string{false: "before-replacement", true: "after-replacement"}[uncertain], func(t *testing.T) {
 			s, _ := newMonitorTestServer(t)
 			old := sub2api.Config{BaseURL: "https://monitor.synthetic.invalid", APIKey: fixtureScopedKey, GroupIDs: []int{7}}
-			if err := s.configureMonitor(old, true, true); err != nil {
+			if err := s.configureMonitorContext(t.Context(), old, sub2api.UploadOptions{}); err != nil {
 				t.Fatal(err)
 			}
 			oldRef := s.monitor.Configuration().CredentialRef
@@ -142,7 +131,7 @@ func TestMonitorKeyAndPolicyCommitRetainMatchingGeneration(t *testing.T) {
 			}
 			next := old
 			next.APIKey, next.GroupIDs = rotatedScopedKey, []int{9}
-			if err := s.configureMonitor(next, true, true); err == nil || errors.Is(err, privatefile.ErrDurabilityUncertain) != uncertain {
+			if err := s.configureMonitorContext(t.Context(), next, sub2api.UploadOptions{}); err == nil || errors.Is(err, privatefile.ErrDurabilityUncertain) != uncertain {
 				t.Fatal("configuration lost persistence outcome", err)
 			}
 			vault := s.monitorVault.(*monitorMemoryVault)
@@ -169,51 +158,19 @@ func TestMonitorKeyAndPolicyCommitRetainMatchingGeneration(t *testing.T) {
 func TestMonitorKeyReadbackFailureDoesNotPublishPolicy(t *testing.T) {
 	s, _ := newMonitorTestServer(t)
 	old := sub2api.Config{BaseURL: "https://monitor.synthetic.invalid", APIKey: fixtureScopedKey}
-	if err := s.configureMonitor(old, true, true); err != nil {
+	if err := s.configureMonitorContext(t.Context(), old, sub2api.UploadOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	before, _ := os.ReadFile(s.monitorFile())
 	s.monitorVault = &monitorFaultVault{monitorMemoryVault: s.monitorVault.(*monitorMemoryVault), wrongRead: true}
 	next := old
 	next.APIKey = rotatedScopedKey
-	if err := s.configureMonitor(next, true, true); err == nil {
+	if err := s.configureMonitorContext(t.Context(), next, sub2api.UploadOptions{}); err == nil {
 		t.Fatal("unverified protected write was published")
 	}
 	after, _ := os.ReadFile(s.monitorFile())
 	if string(after) != string(before) || s.monitorConfig.APIKey != old.APIKey {
 		t.Fatal("failed key readback replaced the previous configuration")
-	}
-}
-
-func TestMonitorLegacyMigrationPreservesSourceUntilSecureReadback(t *testing.T) {
-	s, _ := newMonitorTestServer(t)
-	fixture := `{"version":1,"enabled":true,"config":{"baseUrl":"https://legacy.synthetic.invalid","adminApiKey":"` + fixtureScopedKey + `","groupIds":[7]}}`
-	if err := os.WriteFile(s.monitorFile(), []byte(fixture), 0600); err != nil {
-		t.Fatal(err)
-	}
-	s.monitorVault = &monitorFaultVault{monitorMemoryVault: &monitorMemoryVault{values: map[string]credentials.Credentials{}}, saveError: errors.New("synthetic unavailable")}
-	s.initializeMonitor()
-	if !s.monitorUncertain || s.monitorKeyPersistent {
-		t.Fatal("failed migration reported a persistent key or admitted monitoring")
-	}
-	if err := s.monitor.Save(); !errors.Is(err, sub2api.ErrLegacyMonitorCredentialPending) {
-		t.Fatal("background save could erase the only legacy key", err)
-	}
-	before, _ := os.ReadFile(s.monitorFile())
-	if string(before) != fixture {
-		t.Fatal("unconfirmed migration altered the original source")
-	}
-	s.monitorVault = &monitorMemoryVault{values: map[string]credentials.Credentials{}}
-	if err := s.configureMonitorContext(context.Background(), s.monitorConfig, true, false); err != nil {
-		t.Fatal(err)
-	}
-	after, _ := os.ReadFile(s.monitorFile())
-	if strings.Contains(string(after), fixtureScopedKey) || s.monitorUncertain || !s.monitorKeyPersistent {
-		t.Fatal("confirmed migration retained plaintext or failed to restore policy")
-	}
-	s.initializeMonitor()
-	if s.monitorConfig.APIKey != fixtureScopedKey {
-		t.Fatal("confirmed migration did not survive restart")
 	}
 }
 
@@ -239,7 +196,7 @@ func TestMonitorCredentialReferenceDoesNotFallbackToLegacyKey(t *testing.T) {
 	}
 }
 
-func TestMonitorLegacyProtectedKeyRemainsReadable(t *testing.T) {
+func TestMonitorRejectsUnversionedCredentialID(t *testing.T) {
 	s, _ := newMonitorTestServer(t)
 	base := "https://monitor.synthetic.invalid"
 	data, _ := json.Marshal(sub2api.MonitorState{Version: 1, BaseURL: base, Enabled: true})
@@ -248,8 +205,8 @@ func TestMonitorLegacyProtectedKeyRemainsReadable(t *testing.T) {
 	}
 	s.monitorVault.(*monitorMemoryVault).values[monitorCredentialID(base)] = credentials.Credentials{Password: fixtureScopedKey}
 	s.initializeMonitor()
-	if s.monitorConfig.APIKey != fixtureScopedKey || !s.monitorKeyPersistent {
-		t.Fatal("legacy protected configuration lost its compatible key binding")
+	if s.monitorConfig.APIKey != "" || s.monitorKeyPersistent || !s.monitorUncertain {
+		t.Fatal("v1 configuration selected a key from the obsolete backend-derived identifier")
 	}
 }
 

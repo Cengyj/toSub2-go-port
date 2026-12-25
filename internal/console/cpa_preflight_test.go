@@ -66,7 +66,7 @@ func TestCPAIncompatibleTOTPRequestDoesNotCancelPhoneOrReleaseSMS(t *testing.T) 
 			if batch {
 				path, body["ids"] = "/api/jobs/setup-2fa-batch", []string{compatible.ID, job.ID}
 			}
-			response := frontendRequest(s, http.MethodPost, path, body, "test")
+			response := postWithCPARevision(s, path, body, "1")
 			if response.Code != http.StatusBadRequest {
 				t.Fatal("incompatible explicit authorization was not rejected", response.Code, response.Body.String())
 			}
@@ -79,7 +79,7 @@ func TestCPAIncompatibleTOTPRequestDoesNotCancelPhoneOrReleaseSMS(t *testing.T) 
 			if cancellations.Load() != 0 || provider.releases.Load() != 0 || leaseCtx.Err() != nil {
 				t.Fatal("rejected CPA request canceled authentication or released its SMS order")
 			}
-			if !manager.InputForStage(job.ID, "phone_otp", map[string]any{"phone_otp": "112233"}) {
+			if !manager.InputForStageExpected(job.ID, state.InputExpectation(), map[string]any{"phone_otp": "112233"}) {
 				t.Fatal("existing SMS prompt no longer accepts its answer")
 			}
 			s.smsMu.Lock()

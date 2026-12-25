@@ -74,7 +74,7 @@ func TestLubanAmbiguousReceiptCannotAdvanceConsoleSMS(t *testing.T) {
 				t.Fatal(err)
 			}
 			manager.Emit(jobs.JobEvent{JobID: job.ID, Stage: "phone", Status: jobs.StatusWaitingInput})
-			response := frontendRequest(srv, http.MethodPost, "/api/jobs/"+job.ID+"/sms-number", map[string]any{
+			response := currentAccountRequest(srv, http.MethodPost, "/api/jobs/"+job.ID+"/sms-number", map[string]any{
 				"providerId": "luban", "config": map[string]any{"apiKey": "synthetic-luban-key", "serviceId": "121949", "baseUrl": remote.URL},
 			}, "test")
 			if tc.phase == "number" {
@@ -120,7 +120,7 @@ func TestLubanAmbiguousReceiptCannotAdvanceConsoleSMS(t *testing.T) {
 				if pollCalls.Load() != 1 || releaseCalls.Load() != 0 {
 					t.Fatal("ambiguous response was retried or the usable manual lease was released")
 				}
-				manual := frontendRequest(srv, http.MethodPost, "/api/jobs/"+job.ID+"/input", map[string]any{"action": "phone_otp", "value": "456789"}, "test")
+				manual := currentAccountRequest(srv, http.MethodPost, "/api/jobs/"+job.ID+"/input", map[string]any{"action": "phone_otp", "value": "456789"}, "test")
 				if manual.Code != http.StatusOK {
 					t.Fatal("manual input was unavailable after automatic polling stopped")
 				}

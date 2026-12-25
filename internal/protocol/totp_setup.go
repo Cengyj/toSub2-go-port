@@ -38,7 +38,7 @@ func ValidateTOTPSetupStart(path, email string) error {
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	if err == nil && receiptStatus(prior["version"]) == 1 && prior["already_enabled"] == true && prior["reset_totp_requested"] != true && !TOTPResetJournalIsReadOnly(prior) &&
+	if err == nil && receiptStatus(prior["version"]) == 1 && prior["already_enabled"] == true && prior["reset_totp_requested"] != true &&
 		strings.TrimSpace(email) != "" &&
 		strings.EqualFold(strings.TrimSpace(str(prior["email"])), strings.TrimSpace(email)) &&
 		prior["activation_succeeded"] != true {
@@ -57,17 +57,10 @@ func ValidateTOTPSetupStart(path, email string) error {
 
 // SetupTOTPSeedVerified distinguishes remote activation from proof of the saved
 // seed. A manually supplied OTP can activate the remote factor without proving
-// that the candidate protected locally is the correct seed. Old automatic-only
-// receipts remain readable; an explicit manual/false/unknown schema never does.
+// that the candidate protected locally is the correct seed.
 func SetupTOTPSeedVerified(record map[string]any) bool {
-	if record["activation_succeeded"] != true || record["seed_verified"] == false {
-		return false
-	}
-	mode := str(record["activation_mode"])
-	if schema, present := record["setup_evidence_schema"]; present {
-		return receiptStatus(schema) == 1 && mode == "automatic" && record["seed_verified"] == true
-	}
-	return mode == "" || mode == "automatic"
+	return receiptStatus(record["setup_evidence_schema"]) == 1 && record["activation_succeeded"] == true &&
+		record["activation_mode"] == "automatic" && record["seed_verified"] == true && !hasLegacyTOTPSessionFields(record)
 }
 
 func (f *Flow) setupTOTPAttempt(ctx context.Context, resultPath string) (map[string]any, error) {

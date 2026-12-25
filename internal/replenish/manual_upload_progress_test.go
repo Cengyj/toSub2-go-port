@@ -43,6 +43,9 @@ func TestManualUploadProgressDuringChecksSendAndObservation(t *testing.T) {
 	check := func(index int, state, code, outcome string) {
 		t.Helper()
 		run := activeManualRun(t, x.svc, id)
+		if state == "dispatching" && run.HistoryActivity() != ActivityOther {
+			t.Fatal("live manual dispatch lost its activity")
+		}
 		if !slices.Equal(run.Selections, selected) || len(run.Results) != len(selected) ||
 			run.Dispatched != index || run.Accepted != index || run.Pending != index || run.Remaining != len(selected)-index {
 			t.Fatalf("incorrect batch progress at %s: %+v", code, run)

@@ -5,7 +5,7 @@ import "testing"
 func TestFrontendProbeAuthorizationCatalogChecksTheRequestedGrant(t *testing.T) {
 	vm := frontendInsightsVM(t, "components/probe-model-select.jsx")
 	frontendPollingRun(t, vm, `
-var calls=[],subject={id:"one",authorizationMethod:"chatgpt",authorizationRevision:"grant-A"};
+var calls=[],subject={...observedAccount("one"),authorizationRevision:"grant-A"};
 var quality={manualSession:{},subjectContext:()=>subject,modelsAPI(id,options){return new Promise(resolve=>calls.push({id,options,resolve}));}};
 function models(){hookCursor=0;const value=Insights.useProbeModels(quality,subject.id);for(const effect of effectQueue.splice(0))effect();return value;}
 var catalog=models(),good={models:[{id:"checked",reasoningEfforts:["high"]}],authorizationRevision:"grant-A"};
@@ -50,12 +50,12 @@ assert(chosen.join()==="beta","new grant was not selectable");unmount();`)
 }
 
 const manualProbeGrantFixture = `
-var calls=[],crypto={randomUUID:()=>"new-request"},job={id:"one",authorizationMethod:"chatgpt"};
+var calls=[],crypto={randomUUID:()=>"new-request"},job=observedAccount("one");
 var subject={...job,authorizationRevision:"grant-A"},quality={manualSession:{},settings:{enabled:true},settingsLoaded:true,status:{active:0,queued:0},
  subjectContext:id=>subject,canAct:()=>true,reload(){},manualAPI(suffix,options){return new Promise((resolve,reject)=>calls.push({suffix,options,resolve,reject}));}};
-var idle={id:job.id,task:"pelican-svg",state:"idle",authorizationRevision:"grant-A"};
+var idle={id:job.id,accountVersion:job.accountVersion,task:"pelican-svg",state:"idle",authorizationRevision:"grant-A"};
 var running={...idle,requestId:"new-request",state:"running"};
-var done={...running,state:"success",svg:'<svg xmlns="http://www.w3.org/2000/svg"/>',finishedAt:"2026-12-01T00:00:00Z"};
+var done={...running,state:"success",html:'<svg xmlns="http://www.w3.org/2000/svg"/>',finishedAt:"2026-12-01T00:00:00Z"};
 function draw(){return renderComponent("ManualProbePanel",{subject:job,quality,options:{model:"selected-model",reasoningEffort:"high"}});}
 function start(){return findButton(draw(),"开始手动检测");}
 function writes(){return calls.filter(c=>c.options.method==="POST");}
@@ -142,13 +142,13 @@ func TestFrontendProbeAuthorizationManualLearnsTheGrantOnRead(t *testing.T) {
 	frontendPollingRun(t, vm, manualProbeGrantFixture+`
 subject=job;draw();`)
 	frontendPollingRun(t, vm, `
-assert(!calls[0].suffix.includes("authorizationRevision"),"unversioned account invented a grant");calls[0].resolve(idle);`)
+assert(calls[0].suffix.includes("accountVersion="+job.accountVersion)&&!calls[0].suffix.includes("authorizationRevision"),"first account read lost the operation or invented a grant");calls[0].resolve(idle);`)
 	frontendPollingRun(t, vm, `
 assert(!start().props.disabled,"first real grant could not be used");start().props.onClick();
-assert(JSON.parse(writes()[0].options.body).authorizationRevision==="grant-A","an unversioned account dropped the grant returned by its first read");
+assert(JSON.parse(writes()[0].options.body).authorizationRevision==="grant-A"&&JSON.parse(writes()[0].options.body).accountVersion===job.accountVersion,"manual start dropped the operation or grant returned by its first read");
 writes()[0].resolve(running);`)
 	frontendPollingRun(t, vm, `
-assert(calls.at(-1).suffix.includes("authorizationRevision=grant-A")&&calls.at(-1).suffix.includes("requestId=new-request"),"unversioned account lost the running receipt");unmount();assert(!timers.size,"manual timers survived close");`)
+assert(calls.at(-1).suffix.includes("authorizationRevision=grant-A")&&calls.at(-1).suffix.includes("requestId=new-request"),"first-read grant lost the running receipt");unmount();assert(!timers.size,"manual timers survived close");`)
 }
 
 func TestFrontendProbeAuthorizationCancelWaitsForConfirmedCleanup(t *testing.T) {
@@ -169,7 +169,7 @@ assert(!findButton(draw(),"取消")&&!start().props.disabled&&writes().length===
 func TestFrontendProbeAuthorizationCatalogAvoidsDuplicateOnMatchingSnapshot(t *testing.T) {
 	vm := frontendInsightsVM(t, "components/probe-model-select.jsx")
 	frontendPollingRun(t, vm, `
-var calls=[],subject={id:"one",authorizationMethod:"chatgpt"};
+var calls=[],subject=observedAccount("one");
 var quality={manualSession:{},subjectContext:()=>subject,modelsAPI(id,options){return new Promise(resolve=>calls.push({id,options,resolve}));}};
 function models(){hookCursor=0;const value=Insights.useProbeModels(quality,subject.id);for(const effect of effectQueue.splice(0))effect();return value;}
 models();`)

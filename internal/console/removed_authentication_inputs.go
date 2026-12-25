@@ -11,6 +11,7 @@ import (
 var removedAuthenticationInputKeyNormalizer = strings.NewReplacer("_", "", "-", "")
 
 var (
+	errRemovedSettings                = errors.New("不支持旧版设置字段，请刷新控制台后重试")
 	errRemovedAuthenticationInputs    = errors.New("登录会话保存、恢复和 Cookie 导出选项已移除")
 	errRemovedRemoteAuthentication    = errors.New("当前操作不支持恢复远端会话或重新验证身份")
 	errRemovedAuthenticationOperation = errors.New("旧版远端恢复与核实操作已移除")
@@ -24,6 +25,8 @@ func rejectRemovedAuthenticationInputs[V any](values map[string]V) error {
 		// matching. Apply the same refusal to map-backed single-job actions,
 		// including old snake/hyphen aliases, instead of silently ignoring them.
 		switch strings.ToLower(removedAuthenticationInputKeyNormalizer.Replace(key)) {
+		case "requirepasswordlogin", "legacymailconfig":
+			return errRemovedSettings
 		case "reauthenticate":
 			return errRemovedRemoteAuthentication
 		case "checkpointpath", "resumecheckpoint", "checkpoint", "sessionoutputpath", "sessionpath", "webonly", "nosub2apiexport", "outputmode",

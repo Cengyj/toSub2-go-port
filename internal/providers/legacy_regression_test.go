@@ -103,7 +103,7 @@ func TestLegacySMSBowerRejectsMissingNumberAndNonSixDigitCode(t *testing.T) {
 
 func TestLegacyCustomPoolValidationAndTimestampedReplacement(t *testing.T) {
 	for _, line := range []string{"8613711111111----https://sms.example/code", "+8613711111111----ftp://sms.example/code"} {
-		if NewCustomPoolValue(line).Validate() == nil {
+		if NewCustomPool([]string{line}).Validate() == nil {
 			t.Fatal("invalid phone or URL accepted")
 		}
 	}
@@ -124,7 +124,7 @@ func TestLegacyCustomPoolValidationAndTimestampedReplacement(t *testing.T) {
 		fmt.Fprintf(w, `{"code":1,"msg":"ok","data":{"code":"您的验证代码是：766448","code_time":%q,"expired_date":"2099-08-25 00:00:00"}}`, stamp.UTC().Format(time.RFC3339Nano))
 	}))
 	defer server.Close()
-	p := NewCustomPoolValue("+8613912345678----" + server.URL)
+	p := NewCustomPool([]string{"+8613912345678----" + server.URL})
 	lease, err := p.GetNumber(context.Background())
 	if err != nil {
 		t.Fatal(err)

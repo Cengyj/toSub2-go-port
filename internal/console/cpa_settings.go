@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"math"
 	"net/http"
 	"os"
 	"regexp"
@@ -18,6 +17,9 @@ import (
 	"tosub2-go-port/internal/store"
 )
 
+// Both the editor and upload commands must identify the exact same revision.
+const maxCPARevision = 1<<53 - 1
+
 // Only the opaque credential reference is written with the public settings.
 // A new key uses a new reference, so a failed settings commit cannot replace
 // the key still referenced by the previous configuration.
@@ -26,17 +28,12 @@ type cpaStoredSettings struct {
 	Revision      int64  `json:"revision"`
 	BaseURL       string `json:"baseUrl"`
 	CredentialRef string `json:"credentialRef,omitempty"`
-	cpa.UploadOptions
-	cpaMonitorOptions
+	Priority      int    `json:"priority"`
+	Weight        int    `json:"weight"`
 }
 
-type cpaSchedulingUpdate struct {
-	Priority          *int
-	Weight            *int
-	MonitorEnabled    *bool
-	ExcludedPlanTypes *[]string
-	IntervalMinutes   *int
-	CooldownMinutes   *int
+func (c cpaStoredSettings) uploadOptions() cpa.UploadOptions {
+	return cpa.UploadOptions{Priority: c.Priority, Weight: &c.Weight}
 }
 
 type cpaSettingsState struct {
@@ -49,8 +46,7 @@ type cpaSettingsState struct {
 var cpaCredentialReference = regexp.MustCompile(`^cpa-management-[a-f0-9]{32}$`)
 
 func (s *Server) initializeCPA() {
-	s.cpa = cpaSettingsState{cpaStoredSettings: cpaStoredSettings{Version: 1, cpaMonitorOptions: defaultCPAMonitorOptions()}}
-	s.cpaMonitor.wake = make(chan struct{}, 1)
+	s.cpa = cpaSettingsState{cpaStoredSettings: cpaStoredSettings{Version: 1, Weight: 1}}
 	defer s.updateCPAAutoRepairPolicyLocked()
 	if s.cfg.OutputRoot == "" {
 		return
@@ -99,17 +95,13 @@ func (s *Server) publicCPASettings() map[string]any {
 		message = "CPA 配置持久化未确认，自动修复已暂停；请重新保存配置"
 	}
 	return map[string]any{"baseUrl": s.cpa.BaseURL, "revision": s.cpa.Revision,
-		"priority": s.cpa.Priority, "weight": s.cpa.EffectiveWeight(),
-		"monitorEnabled": s.cpa.MonitorEnabled, "excludedPlanTypes": append([]string{}, s.cpa.ExcludedPlanTypes...),
-		"intervalMinutes": s.cpa.IntervalMinutes, "cooldownMinutes": s.cpa.CooldownMinutes,
+		"priority": s.cpa.Priority, "weight": s.cpa.Weight,
 		"configured": confirmed && s.cpaConfiguredLocked(),
 		"hasApiKey":  confirmed && s.cpa.key != "", "credentialPersistence": persistence, "error": message}
 }
 
 func (s *Server) cpaAPI(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
-	case "/api/cpa/monitor", "/api/cpa/monitor/check":
-		s.cpaMonitorAPI(w, r)
 	case "/api/cpa/settings":
 		switch r.Method {
 		case http.MethodGet:
@@ -133,23 +125,19 @@ func (s *Server) cpaAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 type cpaSettingsRequest struct {
-	BaseURL           *string   `json:"baseUrl"`
-	AdminAPIKey       *string   `json:"adminApiKey"`
-	Revision          *int64    `json:"revision"`
-	Priority          *int      `json:"priority"`
-	Weight            *int      `json:"weight"`
-	MonitorEnabled    *bool     `json:"monitorEnabled"`
-	ExcludedPlanTypes *[]string `json:"excludedPlanTypes"`
-	IntervalMinutes   *int      `json:"intervalMinutes"`
-	CooldownMinutes   *int      `json:"cooldownMinutes"`
+	BaseURL     string `json:"baseUrl"`
+	AdminAPIKey string `json:"adminApiKey,omitempty"`
+	Revision    int64  `json:"revision"`
+	Priority    *int   `json:"priority,omitempty"`
+	Weight      *int   `json:"weight,omitempty"`
 }
 
 func (s *Server) saveCPASettings(w http.ResponseWriter, r *http.Request) {
 	var req cpaSettingsRequest
-	if !decodeJSON(w, r, &req) {
+	if !decodeSettingsReplacement(w, r, &req) {
 		return
 	}
-	if req.BaseURL == nil || req.Revision == nil || *req.Revision < 0 {
+	if req.Revision < 0 || req.Revision > maxCPARevision {
 		writeError(w, http.StatusBadRequest, "CPA 配置需要地址和当前版本")
 		return
 	}
@@ -160,49 +148,16 @@ func (s *Server) saveCPASettings(w http.ResponseWriter, r *http.Request) {
 // Capture the connection generation before releasing the writer. HTTP
 // delivery belongs to the caller, outside every publication lease.
 func (s *Server) updateCPAConnection(ctx context.Context, req cpaSettingsRequest) (int, map[string]any) {
-	if s.poolMonitorGate.Load() != nil {
-		release, err := s.holdPoolConnectionUpdate(ctx)
-		if err != nil {
-			return poolConnectionRefusal(err)
-		}
-		defer release()
-		s.cpaMu.Lock()
-		running := s.cpaMonitor.running
-		s.cpaMu.Unlock()
-		if running {
-			return poolConnectionRefusal(errPoolMonitorBusy)
-		}
-		if req.MonitorEnabled != nil || req.ExcludedPlanTypes != nil || req.IntervalMinutes != nil || req.CooldownMinutes != nil {
-			return http.StatusConflict, map[string]any{"code": "SETTINGS_POLICY_MOVED", "error": "巡检规则已统一，请在号池监控中选择目标并保存", "outcome": "failed", "uncertain": false}
-		}
-		// A newly configured connection adopts the shared switch, without
-		// changing its target or any rules.
-		enabled := s.poolMonitorAllows("cpa")
-		req.MonitorEnabled = &enabled
+	release, err := s.holdPoolConnectionUpdate(ctx)
+	if err != nil {
+		return poolConnectionRefusal(err)
 	}
-	base := strings.TrimSpace(*req.BaseURL)
-	if base != "" {
-		var err error
-		base, err = cpa.ValidateBaseURL(base)
-		if err != nil {
-			return http.StatusBadRequest, map[string]any{"error": cpa.SafeError(err)}
-		}
-	}
-	key := ""
-	if req.AdminAPIKey != nil {
-		key = strings.TrimSpace(*req.AdminAPIKey)
-	}
-	status, err := s.commitCPASettings(ctx, base, key, *req.Revision, cpaSchedulingUpdate{Priority: req.Priority, Weight: req.Weight,
-		MonitorEnabled: req.MonitorEnabled, ExcludedPlanTypes: req.ExcludedPlanTypes, IntervalMinutes: req.IntervalMinutes, CooldownMinutes: req.CooldownMinutes})
+	defer release()
+	status, err := s.commitCPASettings(ctx, req)
 	if err != nil {
 		return cpaSettingsError(status, err)
 	}
 	return http.StatusOK, s.publicCPASettings()
-}
-
-func writeCPASettingsError(w http.ResponseWriter, status int, err error) {
-	status, receipt := cpaSettingsError(status, err)
-	writeJSON(w, status, receipt)
 }
 
 func cpaSettingsError(status int, err error) (int, map[string]any) {
@@ -216,12 +171,19 @@ func cpaSettingsError(status int, err error) (int, map[string]any) {
 	return status, receipt
 }
 
-func (s *Server) commitCPASettings(ctx context.Context, base, key string, revision int64, updates ...cpaSchedulingUpdate) (int, error) {
+func (s *Server) commitCPASettings(ctx context.Context, req cpaSettingsRequest) (int, error) {
+	base, key, revision := strings.TrimSpace(req.BaseURL), strings.TrimSpace(req.AdminAPIKey), req.Revision
+	if base != "" {
+		var err error
+		base, err = cpa.ValidateBaseURL(base)
+		if err != nil {
+			return http.StatusBadRequest, errors.New(cpa.SafeError(err))
+		}
+	}
 	s.cpaMu.Lock()
 	defer s.cpaMu.Unlock()
-	// A wrapped revision would persist a negative version and make restart
-	// discard the configured destination and its protected credential reference.
-	if revision != s.cpa.Revision || revision == math.MaxInt64 {
+	// Never publish a generation the console cannot represent.
+	if revision != s.cpa.Revision || revision >= maxCPARevision {
 		return http.StatusConflict, errors.New("CPA 配置已更新，请重新读取后保存")
 	}
 	// The HTTP writer holds the shared policy writer lease. Compare the
@@ -235,39 +197,18 @@ func (s *Server) commitCPASettings(ctx context.Context, base, key string, revisi
 	if authorityErr != nil && !(revision == 0 && errors.Is(authorityErr, os.ErrNotExist)) && s.cpa.loadError == "" {
 		return http.StatusInternalServerError, errors.New("CPA 配置无法核实，原配置保留，请修复存储或重新载入后保存")
 	}
-	options := s.cpa.UploadOptions.Clone()
-	monitor := s.cpa.cpaMonitorOptions.clone()
-	for _, update := range updates {
-		if update.Priority != nil {
-			options.Priority = *update.Priority
-		}
-		if update.Weight != nil {
-			weight := *update.Weight
-			options.Weight = &weight
-		}
-		if update.MonitorEnabled != nil {
-			monitor.MonitorEnabled = *update.MonitorEnabled
-		}
-		if update.ExcludedPlanTypes != nil {
-			monitor.ExcludedPlanTypes = append([]string{}, (*update.ExcludedPlanTypes)...)
-		}
-		if update.IntervalMinutes != nil {
-			monitor.IntervalMinutes = *update.IntervalMinutes
-		}
-		if update.CooldownMinutes != nil {
-			monitor.CooldownMinutes = *update.CooldownMinutes
-		}
+	next := cpaSettingsState{cpaStoredSettings: cpaStoredSettings{
+		Version: 1, Revision: revision + 1, BaseURL: base, Priority: s.cpa.Priority, Weight: s.cpa.Weight,
+	}}
+	if req.Priority != nil {
+		next.Priority = *req.Priority
 	}
-	if err := options.Validate(); err != nil {
+	if req.Weight != nil {
+		next.Weight = *req.Weight
+	}
+	if err := next.uploadOptions().Validate(); err != nil {
 		return http.StatusBadRequest, err
 	}
-	if err := monitor.normalize(); err != nil {
-		return http.StatusBadRequest, err
-	}
-	if base == "" {
-		monitor.MonitorEnabled = false
-	}
-	next := cpaSettingsState{cpaStoredSettings: cpaStoredSettings{Version: 1, Revision: revision + 1, BaseURL: base, UploadOptions: options, cpaMonitorOptions: monitor}}
 	if base != "" {
 		if key == "" && base == s.cpa.BaseURL {
 			next.key, next.CredentialRef, next.persistent = s.cpa.key, s.cpa.CredentialRef, s.cpa.persistent
@@ -320,14 +261,9 @@ func (s *Server) commitCPASettings(ctx context.Context, base, key string, revisi
 	oldRef := s.cpa.CredentialRef
 	s.cpa = next
 	s.cpaMonitor.uncertain = uncertain
-	s.cpaMonitor.nextCheckAt = nil
 	s.updateCPAAutoRepairPolicyLocked()
 	if s.poolPipeline != nil {
 		s.poolPipeline.Wake()
-	}
-	select {
-	case s.cpaMonitor.wake <- struct{}{}:
-	default:
 	}
 	// Keep both key generations if directory durability is unknown: either
 	// metadata generation may survive a crash. Never delete an active key.

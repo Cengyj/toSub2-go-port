@@ -199,11 +199,12 @@ type MonitorHooks struct {
 	LocalPlanType func(context.Context, string) string
 }
 
+const monitorStateVersion = 2
+
 type MonitorConfig struct {
 	InventoryUploadOptions *UploadOptions
-	// Version 1 uses the historical backend-derived credential ID. Version 2
-	// binds a separately stored key by reference; an empty reference means no
-	// persisted key and must never fall back to the historical ID.
+	// Version 2 binds the saved key to the current backend and generation.
+	// An empty reference means there is no persisted key.
 	Version               int
 	CredentialRef         string
 	CodexFingerprintMode  string
@@ -257,23 +258,21 @@ type CooldownEntry struct {
 	Reason string    `json:"reason,omitempty"`
 }
 type MonitorService struct {
-	Client                 *Client
-	Config                 MonitorConfig
-	Hooks                  MonitorHooks
-	StatePath              string
-	mu                     sync.Mutex
-	State                  MonitorState
-	running                bool
-	legacyAPIKey           string
-	legacyMigrationPending bool
-	loadFailed             bool
-	saveMu                 sync.Mutex
-	stateWriter            func(context.Context, string, []byte) error
+	Client      *Client
+	Config      MonitorConfig
+	Hooks       MonitorHooks
+	StatePath   string
+	mu          sync.Mutex
+	State       MonitorState
+	running     bool
+	loadFailed  bool
+	saveMu      sync.Mutex
+	stateWriter func(context.Context, string, []byte) error
 }
 
 func normalizeMonitorDurations(cfg MonitorConfig) MonitorConfig {
 	if cfg.Version == 0 {
-		cfg.Version = 2
+		cfg.Version = monitorStateVersion
 	}
 	cfg.ExcludedPlanTypes = NormalizeExcludedPlanTypes(cfg.ExcludedPlanTypes)
 	cfg.OpenAIRequestTimezone = strings.TrimSpace(cfg.OpenAIRequestTimezone)
@@ -300,11 +299,52 @@ func NewMonitorService(client *Client, cfg MonitorConfig, hooks MonitorHooks, st
 		cfg.BaseURL = client.cfg.BaseURL
 	}
 	s := &MonitorService{Client: client, Config: cfg, Hooks: hooks, StatePath: statePath, State: MonitorState{Version: cfg.Version, CredentialRef: cfg.CredentialRef, Enabled: cfg.Enabled, BaseURL: cfg.BaseURL, OpenAIRequestTimezone: cfg.OpenAIRequestTimezone, GroupIDs: append([]int(nil), cfg.GroupIDs...), ExcludedPlanTypes: append([]string{}, cfg.ExcludedPlanTypes...), Cooldowns: map[string]CooldownEntry{}, Permanent: map[string]string{}}}
-	if e := s.Load(); e != nil {
+	if !validMonitorBinding(cfg.Version, cfg.BaseURL, cfg.CredentialRef) || s.Load() != nil {
 		s.State.LastError = "monitor state could not be loaded"
 		s.loadFailed = true
 	}
 	return s
+}
+
+// Reject mixed documents as well as retired versions, even when the
+// top-level version and binding look current. No key is extracted or stored.
+type retiredMonitorField struct{}
+
+func (retiredMonitorField) UnmarshalJSON([]byte) error {
+	return ErrMonitorStateUnavailable
+}
+
+// DecodeMonitorState validates the same connection at startup and when the
+// console rechecks the active binding against a change made by another process.
+func DecodeMonitorState(data []byte) (MonitorState, error) {
+	var document struct {
+		MonitorState
+		Config, State, APIKey, AdminAPIKey retiredMonitorField
+	}
+	if err := authmaterial.DecodeInventoryMetadata(data, &document); err != nil {
+		return MonitorState{}, err
+	}
+	st := document.MonitorState
+	var err error
+	if st.OpenAIRequestTimezone, err = NormalizeOpenAIRequestTimezone(st.OpenAIRequestTimezone); err != nil {
+		return MonitorState{}, err
+	}
+	if st.BaseURL != "" {
+		if st.BaseURL, err = normalizeBaseURL(st.BaseURL); err != nil {
+			return MonitorState{}, errors.New("invalid persisted Sub2API URL")
+		}
+	}
+	if st.InventoryUploadOptions != nil && st.InventoryUploadOptions.Validate() != nil {
+		return MonitorState{}, errors.New("invalid persisted inventory upload options")
+	}
+	if !validMonitorBinding(st.Version, st.BaseURL, st.CredentialRef) {
+		return MonitorState{}, ErrMonitorStateUnavailable
+	}
+	return st, nil
+}
+
+func validMonitorBinding(version int, base, reference string) bool {
+	return version == monitorStateVersion && (reference == "" || ValidMonitorCredentialReference(base, reference))
 }
 
 func (s *MonitorService) Load() error {
@@ -318,68 +358,9 @@ func (s *MonitorService) Load() error {
 	if e != nil {
 		return e
 	}
-	// Decode both layouts together. A nested legacy configuration takes
-	// precedence, but ambiguous field aliases must not choose a destination
-	// or trigger an automatic migration of a plaintext credential.
-	var legacy struct {
-		MonitorState
-		Config *struct {
-			BaseURL               string `json:"baseUrl"`
-			CodexFingerprintMode  string `json:"codexFingerprintMode"`
-			OpenAIRequestTimezone string `json:"openaiRequestTimezone"`
-			AdminAPIKey           string `json:"adminApiKey"`
-			APIKey                string `json:"apiKey"`
-			GroupIDs              []int  `json:"groupIds"`
-		} `json:"config"`
-		State *struct {
-			LastCheckAt *time.Time      `json:"lastCheckAt"`
-			LastError   string          `json:"lastError"`
-			LastResult  *MonitorSummary `json:"lastResult"`
-		} `json:"state"`
-	}
-	if err := authmaterial.DecodeInventoryMetadata(b, &legacy); err != nil {
+	st, err := DecodeMonitorState(b)
+	if err != nil {
 		return err
-	}
-	st := legacy.MonitorState
-	legacyKey := ""
-	if legacy.Config != nil {
-		st.BaseURL = legacy.Config.BaseURL
-		st.GroupIDs = legacy.Config.GroupIDs
-		st.CodexFingerprintMode = legacy.Config.CodexFingerprintMode
-		st.OpenAIRequestTimezone = legacy.Config.OpenAIRequestTimezone
-		legacyKey = legacy.Config.AdminAPIKey
-		if legacyKey == "" {
-			legacyKey = legacy.Config.APIKey
-		}
-	}
-	if legacy.State != nil {
-		st.LastCheckAt = legacy.State.LastCheckAt
-		st.LastError = legacy.State.LastError
-		st.LastResult = legacy.State.LastResult
-	}
-
-	if st.Version == 0 {
-		st.Version = 1
-	}
-	if st.Version != 1 && st.Version != 2 {
-		return errors.New("unsupported Sub2API monitor state version")
-	}
-	st.OpenAIRequestTimezone, e = NormalizeOpenAIRequestTimezone(st.OpenAIRequestTimezone)
-	if e != nil {
-		return e
-	}
-	if st.BaseURL != "" {
-		base, err := normalizeBaseURL(st.BaseURL)
-		if err != nil {
-			return errors.New("invalid persisted Sub2API URL")
-		}
-		st.BaseURL = base
-	}
-	if st.InventoryUploadOptions != nil && st.InventoryUploadOptions.Validate() != nil {
-		return errors.New("invalid persisted inventory upload options")
-	}
-	if st.CredentialRef != "" && (st.Version != 2 || !ValidMonitorCredentialReference(st.BaseURL, st.CredentialRef)) {
-		return errors.New("invalid persisted Sub2API credential reference")
 	}
 	if st.LastError != "" {
 		st.LastError = "Previous Sub2API monitor operation failed"
@@ -408,8 +389,6 @@ func (s *MonitorService) Load() error {
 	if s.Config.Cooldown == 0 {
 		s.State.Cooldowns = map[string]CooldownEntry{}
 	}
-	s.legacyAPIKey = legacyKey
-	s.legacyMigrationPending = legacyKey != ""
 	if s.Config.BaseURL == "" {
 		s.Config.Version = st.Version
 		s.Config.InventoryUploadOptions = st.InventoryUploadOptions.Clone()
@@ -435,16 +414,11 @@ func (s *MonitorService) Save() error {
 // Both locks stay held through replacement so checks cannot observe a new
 // policy before persistence, and concurrent saves cannot overwrite it.
 func (s *MonitorService) saveLocked() error {
-	if s.StatePath == "" {
-		return nil
-	}
-	if s.loadFailed {
+	if s.loadFailed || !validMonitorBinding(s.Config.Version, s.Config.BaseURL, s.Config.CredentialRef) {
 		return ErrMonitorStateUnavailable
 	}
-	// A failed credential migration must leave its sole recoverable source
-	// intact, including when a later check attempts to save diagnostics.
-	if s.legacyMigrationPending && s.Config.CredentialRef == "" {
-		return ErrLegacyMonitorCredentialPending
+	if s.StatePath == "" {
+		return nil
 	}
 	timezone, err := NormalizeOpenAIRequestTimezone(s.Config.OpenAIRequestTimezone)
 	if err != nil {
@@ -474,7 +448,6 @@ func (s *MonitorService) saveLocked() error {
 		s.State.Version = st.Version
 		s.State.CredentialRef = st.CredentialRef
 		s.State.UpdatedAt = st.UpdatedAt
-		s.legacyMigrationPending = false
 	}
 	return err
 }
@@ -484,6 +457,10 @@ func (s *MonitorService) Check(ctx context.Context, trigger string) (MonitorSumm
 		ctx = context.Background()
 	}
 	s.mu.Lock()
+	if s.loadFailed || !validMonitorBinding(s.Config.Version, s.Config.BaseURL, s.Config.CredentialRef) {
+		s.mu.Unlock()
+		return MonitorSummary{}, ErrMonitorStateUnavailable
+	}
 	if s.running {
 		s.mu.Unlock()
 		return MonitorSummary{}, errors.New("Sub2API monitor check already running")
@@ -683,8 +660,7 @@ func (s *MonitorService) PublicState() MonitorState {
 	}
 	if s.State.LastResult != nil {
 		v := *s.State.LastResult
-		// Earlier versions persisted these strings without an allowlist.
-		// Unknown labels are not needed to display the public counters.
+		// Only known labels may accompany the public counters.
 		if v.Trigger != "timer" && v.Trigger != "manual" {
 			v.Trigger = ""
 		}
@@ -712,8 +688,7 @@ func (s *MonitorService) Configure(client *Client, cfg MonitorConfig, hooks Moni
 }
 
 // ConfigureRuntime applies a policy owned and persisted by the console's shared
-// pool monitor. The legacy state file still records check results, but is never
-// authoritative for scheduling once the shared configuration exists.
+// pool monitor. Applying a shared policy never rewrites the connection file.
 func (s *MonitorService) ConfigureRuntime(client *Client, cfg MonitorConfig, hooks MonitorHooks) error {
 	return s.configure(client, cfg, hooks, false)
 }
@@ -739,7 +714,7 @@ func (s *MonitorService) configure(client *Client, cfg MonitorConfig, hooks Moni
 		return errors.New("invalid inventory dispatch settings")
 	}
 	cfg.InventoryUploadOptions = cfg.InventoryUploadOptions.Clone()
-	if cfg.Version != 1 && cfg.Version != 2 || cfg.CredentialRef != "" && (cfg.Version != 2 || !ValidMonitorCredentialReference(cfg.BaseURL, cfg.CredentialRef)) {
+	if !validMonitorBinding(cfg.Version, cfg.BaseURL, cfg.CredentialRef) {
 		return errors.New("invalid Sub2API monitor credential binding")
 	}
 	cfg.GroupIDs = append([]int(nil), cfg.GroupIDs...)
@@ -773,7 +748,12 @@ func (s *MonitorService) configure(client *Client, cfg MonitorConfig, hooks Moni
 	if persist {
 		// Only an explicit valid configuration can replace an unreadable file.
 		// Runtime policy application and background diagnostic saves cannot.
-		s.loadFailed = false
+		if s.loadFailed {
+			// A load warning belongs to the rejected document, not to a check
+			// performed on the replacement connection.
+			s.State.LastError = ""
+			s.loadFailed = false
+		}
 		err = s.saveLocked()
 	}
 	if err != nil && !errors.Is(err, privatefile.ErrDurabilityUncertain) {
@@ -817,7 +797,7 @@ func (s *MonitorService) cloneStateLocked() MonitorState {
 	return st
 }
 
-// BackendIdentity matches the legacy pending-repair backend identifier.
+// BackendIdentity scopes persisted connection references to a single backend.
 func BackendIdentity(base string) string {
 	sum := sha256.Sum256([]byte(strings.TrimRight(strings.TrimSpace(base), "/")))
 	return hex.EncodeToString(sum[:])[:24]
@@ -849,10 +829,7 @@ func (c *Client) SyncAccountCredentialsGuarded(ctx context.Context, id int, loca
 	return &uploadPreparationError{cause: ErrScopedRepairIdentity, stage: "identity"}
 }
 
-var (
-	ErrLegacyMonitorCredentialPending = errors.New("Sub2API legacy credential migration is not confirmed")
-	ErrMonitorStateUnavailable        = errors.New("Sub2API monitor state could not be loaded")
-)
+var ErrMonitorStateUnavailable = errors.New("Sub2API monitor state could not be loaded")
 
 func (s *MonitorService) LoadError() error {
 	s.mu.Lock()
@@ -861,12 +838,6 @@ func (s *MonitorService) LoadError() error {
 		return ErrMonitorStateUnavailable
 	}
 	return nil
-}
-
-func (s *MonitorService) NeedsCredentialMigration() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.legacyMigrationPending
 }
 
 // ValidMonitorCredentialReference keeps opaque references inside the monitor
@@ -887,16 +858,6 @@ func ValidMonitorCredentialReference(base, reference string) bool {
 	return err == nil
 }
 
-// TakeLegacyAPIKey transfers a legacy plaintext key exactly once. Its source
-// file remains protected from replacement until Configure receives a verified
-// protected credential reference. Save never writes the plaintext key.
-func (s *MonitorService) TakeLegacyAPIKey() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	key := s.legacyAPIKey
-	s.legacyAPIKey = ""
-	return key
-}
 func (s *MonitorService) SetOperationalError(message string) {
 	s.mu.Lock()
 	s.State.LastError = message

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"strconv"
 	"sync"
 	"testing"
 
@@ -156,7 +157,7 @@ func TestProtectedSettingsUnknownCommitRequiresLocalConfirmation(t *testing.T) {
 	}
 }
 
-func TestProtectedSettingsReadbackFailureNeverConfirmsMigration(t *testing.T) {
+func TestProtectedSettingsReadbackFailureNeverConfirmsSave(t *testing.T) {
 	r, _ := fixture(t)
 	read := r.read
 	reads := 0
@@ -167,8 +168,43 @@ func TestProtectedSettingsReadbackFailureNeverConfirmsMigration(t *testing.T) {
 		}
 		return read(ctx, path, purpose, max)
 	}
-	if _, err := r.Save(context.Background(), Mail, 0, json.RawMessage(`{"headers":{"X-Private":"synthetic"}}`)); !errors.Is(err, ErrUncertain) {
+	if _, err := r.Save(context.Background(), Mail, 0, json.RawMessage(`{"headersText":"X-Private: synthetic"}`)); !errors.Is(err, ErrUncertain) {
 		t.Fatal(err)
+	}
+}
+
+func TestSettingsRevisionStaysExactInBrowser(t *testing.T) {
+	r, _ := fixture(t)
+	ctx := t.Context()
+	const scope = Proxy
+	config := json.RawMessage(`{"proxyUrl":""}`)
+	seed := func(revision int64) {
+		t.Helper()
+		doc := Snapshot{Version: 1, Scope: scope, Revision: revision, Config: config}
+		if err := r.write(ctx, r.path(scope), purpose, identity(scope), strconv.FormatInt(revision, 10), doc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed(maxRevision - 1)
+	last, err := r.Save(ctx, scope, maxRevision-1, config)
+	if err != nil || last.Revision != maxRevision {
+		t.Fatalf("last exact revision was not saved: %v", err)
+	}
+	if _, err := r.Save(ctx, scope, maxRevision, config); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("save crossed the exact integer boundary: %v", err)
+	}
+	if confirmed, err := r.Confirm(ctx, scope, maxRevision); err != nil || !equal(last, confirmed) {
+		t.Fatalf("last exact revision changed: %v", err)
+	}
+	if _, err := r.Confirm(ctx, scope, maxRevision+1); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("accepted an unsafe revision for confirmation: %v", err)
+	}
+	if _, release, err := r.HoldRevision(ctx, scope, maxRevision+1); !errors.Is(err, ErrInvalid) || release != nil {
+		t.Fatalf("an unsafe revision could acquire a lease: %v", err)
+	}
+	seed(maxRevision + 1)
+	if _, err := r.Load(ctx, scope); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("unsafe stored revision was published: %v", err)
 	}
 }
 

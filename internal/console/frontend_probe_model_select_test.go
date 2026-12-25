@@ -9,7 +9,7 @@ var calls=[],sessionA={},catalogQuality={manualSession:sessionA,modelsAPI(id,opt
 function renderModels(){hookCursor=0;const value=Insights.useProbeModels(catalogQuality,"one");for(const effect of effectQueue.splice(0))effect();return value;}
 var catalog=renderModels();
 `)
-	frontendPollingRun(t, vm, `calls[0].resolve({models:[{id:"old-session-model",reasoningEfforts:["high"]}]});`)
+	frontendPollingRun(t, vm, `calls[0].resolve({authorizationRevision:"grant-one",models:[{id:"old-session-model",reasoningEfforts:["high"]}]});`)
 	frontendPollingRun(t, vm, `
 catalog=renderModels();assert(catalog.loaded&&catalog.models.length===1,"fixture did not load the original catalog");
 catalogQuality={...catalogQuality,manualSession:{}};catalog=renderModels();assert(!catalog.loaded&&catalog.models.length===0,"new session first render exposed old model choices");
@@ -20,15 +20,15 @@ catalogQuality={...catalogQuality,manualSession:sessionA};catalog=renderModels()
 func TestFrontendProbeDialogWaitsForModelReadBeforeExplicitDetection(t *testing.T) {
 	vm := frontendInsightsVM(t, "components/account-quality.jsx")
 	frontendPollingRun(t, vm, `
-var job={id:"directory-before-detection",authorizationMethod:"chatgpt"};
-var quality={manualSession:{},settings:{enabled:true,model:"fixture-model",reasoningEffort:"high"},settingsLoaded:true,snapshots:{[job.id]:{state:"eligible",persisted:true,lastAttempt:{status:"never"}}},canSubmit(){return true;},modelsAPI(id,options){return fetch("/api/account-quality/models?id="+encodeURIComponent(id),options).then(response=>response.json());}};
-var props={job,quality,onClose(){},onCheck(options){return fetch("/api/account-quality/refresh",{method:"POST",body:JSON.stringify({ids:[job.id],options})});}},tree=renderComponent("AccountQualityDialog",props);
+var job=observedAccount("directory-before-detection");
+var quality={manualSession:{},settings:{enabled:true,model:"fixture-model",reasoningEffort:"high"},settingsLoaded:true,snapshots:{[job.id]:{id:job.id,...observationProof(job.id),state:"eligible",persisted:true,lastAttempt:{status:"never"}}},canSubmit(){return true;},modelsAPI(id,options){return fetch("/api/account-quality/models?"+new URLSearchParams({id,...observationProof(id)}),options).then(response=>response.json());}};
+var props={subject:job,quality,onClose(){},onCheck(options){return fetch("/api/account-quality/refresh",{method:"POST",body:JSON.stringify({ids:[job.id],...observationVersions([job.id]),options})});}},tree=renderComponent("AccountQualityDialog",props);
 assert(findButton(tree,"开始检测").props.disabled&&content(tree).includes("正在读取模型，完成后可开始"),"eligible account could submit while its directory read held the account lease");
 `)
 	frontendPollingRun(t, vm, `
-assert(requests.length===1&&requests[0].url==="/api/account-quality/models?id="+job.id&&!requests[0].options.method,"opening the dialog submitted detection instead of the scoped directory read");
+assert(requests.length===1&&requests[0].url==="/api/account-quality/models?id="+job.id+"&accountVersion="+job.accountVersion+"&authorizationRevision=grant-"+job.id&&!requests[0].options.method,"opening the dialog submitted detection instead of the scoped directory read");
 tree=renderComponent("AccountQualityDialog",props);assert(findButton(tree,"开始检测").props.disabled&&requests.length===1,"rerendering admitted detection while directory read was pending");
-ok(requests[0],{models:[{id:"fixture-model",reasoningEfforts:["low"]}]});
+ok(requests[0],{authorizationRevision:observationProof(job.id).authorizationRevision,models:[{id:"fixture-model",reasoningEfforts:["low"]}]});
 `)
 	frontendPollingRun(t, vm, `
 tree=renderComponent("AccountQualityDialog",props);tree=renderComponent("AccountQualityDialog",props);
@@ -52,14 +52,14 @@ func TestFrontendProbeDialogCorrectsUnavailableEffortAfterActiveTaskEnds(t *test
 			_ = vm.Set("declaredEfforts", test.efforts)
 			_ = vm.Set("expectedEffort", test.want)
 			frontendPollingRun(t, vm, `
-var checks=[],catalogReads=0,resolveModels,job={id:"active-effort-account",authorizationMethod:"chatgpt"};
-var quality={manualSession:{},settings:{enabled:true,model:"fixture-model",reasoningEffort:"high"},settingsLoaded:true,snapshots:{[job.id]:{state:"active",persisted:false,lastAttempt:{status:"running"}}},canSubmit(){return quality.snapshots[job.id].state==="eligible";},modelsAPI(){catalogReads++;return new Promise(resolve=>{resolveModels=resolve;});}};
-var savedPolicy=JSON.stringify(quality.settings),props={job,quality,onClose(){},onCheck(options){checks.push(options);}},tree=renderComponent("AccountQualityDialog",props);
+var checks=[],catalogReads=0,resolveModels,job=observedAccount("active-effort-account");
+var quality={manualSession:{},settings:{enabled:true,model:"fixture-model",reasoningEffort:"high"},settingsLoaded:true,snapshots:{[job.id]:{id:job.id,...observationProof(job.id),state:"active",persisted:false,lastAttempt:{status:"running"}}},canSubmit(){return quality.snapshots[job.id].state==="eligible";},modelsAPI(){catalogReads++;return new Promise(resolve=>{resolveModels=resolve;});}};
+var savedPolicy=JSON.stringify(quality.settings),props={subject:job,quality,onClose(){},onCheck(options){checks.push(options);}},tree=renderComponent("AccountQualityDialog",props);
 function effortSelect(tree){return findMatching(tree,node=>node.type==="select"&&node.props["aria-label"]==="推理强度");}
 assert(effortSelect(tree).props.disabled&&effortSelect(tree).props.value==="high","active task did not preserve its locked selection");
 `)
 			frontendPollingRun(t, vm, `
-assert(catalogReads===1,"opening the dialog did not request one model directory");resolveModels({models:[{id:"fixture-model",reasoningEfforts:declaredEfforts.split(",")}]});
+assert(catalogReads===1,"opening the dialog did not request one model directory");resolveModels({authorizationRevision:observationProof(job.id).authorizationRevision,models:[{id:"fixture-model",reasoningEfforts:declaredEfforts.split(",")}]});
 `)
 			frontendPollingRun(t, vm, `
 tree=renderComponent("AccountQualityDialog",props);tree=renderComponent("AccountQualityDialog",props);
@@ -91,9 +91,9 @@ assert(rejected,"new efforts weakened settings validation");
 func TestFrontendProbeDialogOffersDeclaredMaxAndUltraWithoutChangingPolicy(t *testing.T) {
 	vm := frontendInsightsVM(t, "components/account-quality.jsx")
 	frontendPollingRun(t, vm, `
-var checks=[],job={id:"max-ultra-account",email:"synthetic@example.invalid",authorizationMethod:"chatgpt"};
-var quality={manualSession:{},settings:{enabled:true,model:"next-model",reasoningEffort:"high"},settingsLoaded:true,snapshots:{[job.id]:{id:job.id,state:"eligible",persisted:true,lastAttempt:{status:"never"}}},canSubmit(){return true;},modelsAPI(){return Promise.resolve({models:[{id:"next-model",displayName:"Next Model",reasoningEfforts:["max","ultra"]}]});}};
-var original=JSON.stringify(quality.settings),props={job,quality,onCheck(options){checks.push(options);},onClose(){}},tree=renderComponent("AccountQualityDialog",props);
+var checks=[],job={...observedAccount("max-ultra-account"),email:"synthetic@example.invalid"};
+var quality={manualSession:{},settings:{enabled:true,model:"next-model",reasoningEffort:"high"},settingsLoaded:true,snapshots:{[job.id]:{id:job.id,...observationProof(job.id),state:"eligible",persisted:true,lastAttempt:{status:"never"}}},canSubmit(){return true;},modelsAPI(id){return Promise.resolve({authorizationRevision:observationProof(id).authorizationRevision,models:[{id:"next-model",displayName:"Next Model",reasoningEfforts:["max","ultra"]}]});}};
+var original=JSON.stringify(quality.settings),props={subject:job,quality,onCheck(options){checks.push(options);},onClose(){}},tree=renderComponent("AccountQualityDialog",props);
 `)
 	frontendPollingRun(t, vm, `
 tree=renderComponent("AccountQualityDialog",props);tree=renderComponent("AccountQualityDialog",props);
@@ -111,8 +111,8 @@ unmount();assert(timers.size===0,"model read deadline survived close");
 func TestFrontendProbeSettingsUsesDeclaredEffortsAndPreservesExistingDraft(t *testing.T) {
 	vm := frontendInsightsVM(t, "components/account-quality.jsx")
 	frontendPollingRun(t, vm, `
-var updates=[],quality={draft:{model:"next-model",reasoningEffort:"high"},settings:{},settingsLoaded:true,settingsLoading:false,saving:false,dirty:false,settingsError:"",uncertain:false,settingsVerificationRequired:false,manualSession:{},modelsAPI(){return Promise.resolve({models:[{id:"next-model",reasoningEfforts:["max","ultra"]}]});},setDraft(update){quality.draft=update(quality.draft);updates.push(quality.draft);},saveSettings(){throw new Error("implicit settings save");}};
-var props={quality,jobs:[{id:"catalog-source",authorizationMethod:"chatgpt"}]},tree=renderComponent("AccountQualitySettings",props);
+var updates=[],quality={draft:{model:"next-model",reasoningEffort:"high"},settings:{},settingsLoaded:true,settingsLoading:false,saving:false,dirty:false,settingsError:"",uncertain:false,settingsVerificationRequired:false,manualSession:{},modelsAPI(id){return Promise.resolve({authorizationRevision:observationProof(id).authorizationRevision,models:[{id:"next-model",reasoningEfforts:["max","ultra"]}]});},setDraft(update){quality.draft=update(quality.draft);updates.push(quality.draft);},saveSettings(){throw new Error("implicit settings save");}};
+var props={quality,subjects:[observedAccount("catalog-source")]},tree=renderComponent("AccountQualitySettings",props);
 `)
 	frontendPollingRun(t, vm, `
 tree=renderComponent("AccountQualitySettings",props);
@@ -141,17 +141,17 @@ assert(catalog.models.length===0&&catalog.suggestedModels.length===0&&catalog.lo
 `)
 	frontendPollingRun(t, vm, `
 assert(catalogCalls.length===2&&catalogCalls[1].id==="second-account","new account directory was not fetched");
-catalogCalls[0].resolve({models:[{id:"wrong-account-model",displayName:"Wrong",reasoningEfforts:["high"]}],suggestedModels:[{id:"wrong-suggested",reasoningEfforts:["high"]}]});
+catalogCalls[0].resolve({authorizationRevision:"grant-first-account",models:[{id:"wrong-account-model",displayName:"Wrong",reasoningEfforts:["high"]}],suggestedModels:[{id:"wrong-suggested",reasoningEfforts:["high"]}]});
 `)
 	frontendPollingRun(t, vm, `
 catalog=renderModels();assert(catalog.accountId==="second-account"&&catalog.models.length===0&&catalog.suggestedModels.length===0,"late old-account response leaked into current model choices");
-catalogCalls[1].resolve({models:[{id:"second-model",displayName:"Second",reasoningEfforts:["low","high"]}],suggestedModels:[{id:"gpt-6.1-sol",reasoningEfforts:["high","ultra"]}],source:"codex-models",fetchedAt:"2026-11-05T00:00:00Z"});
+catalogCalls[1].resolve({authorizationRevision:"grant-second-account",models:[{id:"second-model",displayName:"Second",reasoningEfforts:["low","high"]}],suggestedModels:[{id:"gpt-6.1-sol",reasoningEfforts:["high","ultra"]}],source:"codex-models",fetchedAt:"2026-11-05T00:00:00Z"});
 `)
 	frontendPollingRun(t, vm, `
 catalog=renderModels();assert(catalog.loaded&&!catalog.loading&&catalog.models.length===1&&catalog.models[0].id==="second-model"&&catalog.suggestedModels.length===1&&catalog.suggestedModels[0].id==="gpt-6.1-sol","current account directory and suggestions did not stay separate");
 catalog.reload();renderModels();
 `)
-	frontendPollingRun(t, vm, `assert(catalogCalls.length===3,"explicit model reload did not issue exactly one read");catalogCalls[2].resolve({models:[],source:"codex-models",fetchedAt:"2026-11-05T00:01:00Z"});`)
+	frontendPollingRun(t, vm, `assert(catalogCalls.length===3,"explicit model reload did not issue exactly one read");catalogCalls[2].resolve({authorizationRevision:"grant-second-account",models:[],source:"codex-models",fetchedAt:"2026-11-05T00:01:00Z"});`)
 	frontendPollingRun(t, vm, `
 catalog=renderModels();assert(catalog.loaded&&catalog.models.length===0&&catalog.suggestedModels.length===0&&!catalog.error,"empty directory fabricated a model from global settings or kept old suggestions");catalog.reload();renderModels();
 `)
@@ -225,8 +225,8 @@ assert(!choices[1].suggested&&choices[1].reasoningEfforts.join()==="ultra"&&choi
 func TestFrontendProbeDialogFallbackPrefersAccountCatalog(t *testing.T) {
 	vm := frontendInsightsVM(t, "components/account-quality.jsx")
 	frontendPollingRun(t, vm, `
-var job={id:"fallback-account",authorizationMethod:"chatgpt"},quality={manualSession:{},settings:{enabled:true,model:"unavailable-model",reasoningEffort:"high"},snapshots:{},canSubmit(){return true;},modelsAPI(){return Promise.resolve({models:[{id:"account-model",reasoningEfforts:["high"]}],suggestedModels:[{id:"gpt-6-astra",reasoningEfforts:["high"]}]});}};
-var props={job,quality,onClose(){},onCheck(){}},tree=renderComponent("AccountQualityDialog",props);
+var job=observedAccount("fallback-account"),quality={manualSession:{},settings:{enabled:true,model:"unavailable-model",reasoningEffort:"high"},snapshots:{},canSubmit(){return true;},modelsAPI(id){return Promise.resolve({authorizationRevision:observationProof(id).authorizationRevision,models:[{id:"account-model",reasoningEfforts:["high"]}],suggestedModels:[{id:"gpt-6-astra",reasoningEfforts:["high"]}]});}};
+var props={subject:job,quality,onClose(){},onCheck(){}},tree=renderComponent("AccountQualityDialog",props);
 `)
 	frontendPollingRun(t, vm, `
 tree=renderComponent("AccountQualityDialog",props);tree=renderComponent("AccountQualityDialog",props);
@@ -239,8 +239,8 @@ func TestFrontendProbeSuggestedModelsKeepSavedDefaultsAndDeclaredEfforts(t *test
 	t.Run("single-run", func(t *testing.T) {
 		vm := frontendInsightsVM(t, "components/account-quality.jsx")
 		frontendPollingRun(t, vm, `
-var checks=[],job={id:"suggested-account",authorizationMethod:"chatgpt"},quality={manualSession:{},settings:{enabled:true,model:"gpt-6.1-sol",reasoningEffort:"ultra"},snapshots:{[job.id]:{state:"eligible",persisted:true,lastAttempt:{status:"never"}}},canSubmit(){return true;},modelsAPI(){return Promise.resolve({models:[{id:"live-model",reasoningEfforts:["high"]}],suggestedModels:[{id:"gpt-6.1-sol",reasoningEfforts:["low","high","ultra"]}]});}},before=JSON.stringify(quality.settings);
-var props={job,quality,onClose(){},onCheck(options){checks.push(options);}},tree=renderComponent("AccountQualityDialog",props);
+var checks=[],job=observedAccount("suggested-account"),quality={manualSession:{},settings:{enabled:true,model:"gpt-6.1-sol",reasoningEffort:"ultra"},snapshots:{[job.id]:{id:job.id,...observationProof(job.id),state:"eligible",persisted:true,lastAttempt:{status:"never"}}},canSubmit(){return true;},modelsAPI(id){return Promise.resolve({authorizationRevision:observationProof(id).authorizationRevision,models:[{id:"live-model",reasoningEfforts:["high"]}],suggestedModels:[{id:"gpt-6.1-sol",reasoningEfforts:["low","high","ultra"]}]});}},before=JSON.stringify(quality.settings);
+var props={subject:job,quality,onClose(){},onCheck(options){checks.push(options);}},tree=renderComponent("AccountQualityDialog",props);
 `)
 		frontendPollingRun(t, vm, `
 tree=renderComponent("AccountQualityDialog",props);tree=renderComponent("AccountQualityDialog",props);
@@ -254,8 +254,8 @@ var manual=findMatching(tree,node=>typeof node.type==="function"&&node.type.name
 	t.Run("settings", func(t *testing.T) {
 		vm := frontendInsightsVM(t, "components/account-quality.jsx")
 		frontendPollingRun(t, vm, `
-var updates=[],quality={draft:{model:"gpt-6.1-terra",reasoningEffort:"none"},settings:{},settingsLoaded:true,manualSession:{},modelsAPI(){return Promise.resolve({models:[{id:"live-model",reasoningEfforts:["ultra"]}],suggestedModels:[{id:"gpt-6.1-terra",reasoningEfforts:["none","low","high","max"]}]});},setDraft(change){quality.draft=change(quality.draft);updates.push(quality.draft);}};
-var props={quality,jobs:[{id:"suggested-source",authorizationMethod:"chatgpt"}]},tree=renderComponent("AccountQualitySettings",props);
+var updates=[],quality={draft:{model:"gpt-6.1-terra",reasoningEffort:"none"},settings:{},settingsLoaded:true,manualSession:{},modelsAPI(id){return Promise.resolve({authorizationRevision:observationProof(id).authorizationRevision,models:[{id:"live-model",reasoningEfforts:["ultra"]}],suggestedModels:[{id:"gpt-6.1-terra",reasoningEfforts:["none","low","high","max"]}]});},setDraft(change){quality.draft=change(quality.draft);updates.push(quality.draft);}};
+var props={quality,subjects:[observedAccount("suggested-source")]},tree=renderComponent("AccountQualitySettings",props);
 `)
 		frontendPollingRun(t, vm, `
 tree=renderComponent("AccountQualitySettings",props);var picker=findMatching(tree,node=>typeof node.type==="function"&&node.type.name==="ProbeModelSelect"),select=findMatching(tree,node=>node.type==="select"&&node.props.value===quality.draft.reasoningEffort);

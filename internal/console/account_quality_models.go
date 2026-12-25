@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 
+	"tosub2-go-port/internal/application"
 	"tosub2-go-port/internal/protocol"
 )
 
@@ -14,11 +15,10 @@ func (s *Server) accountQualityModelsAPI(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	query, err := url.ParseQuery(r.URL.RawQuery)
-	ids, valid := qualityRequestIDs([]string{query.Get("id")})
+	id := query.Get("id")
 	revision := query.Get("authorizationRevision")
 	version := query.Get("accountVersion")
-	if err != nil || len(query["id"]) != 1 || !valid || len(ids) != 1 || !qualityAuthorizationRevisionValid(query.Get("id"), revision) ||
-		query.Has("accountVersion") && !validObservationAccountVersion(query.Get("id"), version) {
+	if err != nil || !application.ValidObservationSubject(id) || !validObservationRead(id, version, revision) {
 		writeError(w, http.StatusBadRequest, "请选择一个模型目录来源账号")
 		return
 	}
@@ -28,7 +28,7 @@ func (s *Server) accountQualityModelsAPI(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	catalog, err := s.quality.AccountModelsForSelection(r.Context(), ids[0], version, revision)
+	catalog, err := s.quality.AccountModelsForSelection(r.Context(), id, version, revision)
 	if err == nil {
 		writeJSON(w, http.StatusOK, catalog)
 		return

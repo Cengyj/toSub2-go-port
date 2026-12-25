@@ -364,6 +364,7 @@ func TestAdvanceConfigAndScopeChangesKeepOriginalBatch(t *testing.T) {
 func TestAdvanceKeyRotationLearnsVisibilityWithoutPreviewCheckpoint(t *testing.T) {
 	x := setup(t)
 	p := advanceTestPolicy()
+	p.CPACleanupMode = CPACleanupTerminal
 	p.Revision, p.ConfigRevision = x.p.Revision, x.c.Revision
 	var err error
 	p, err = x.svc.Save(t.Context(), "cpa", p)

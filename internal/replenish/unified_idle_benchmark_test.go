@@ -15,7 +15,7 @@ import (
 // preserve the due clock. One operation checks both targets without ticker sleep.
 // Run each sub-benchmark in a separate process when comparing peak RSS.
 func BenchmarkUnifiedInactiveTick(b *testing.B) {
-	for _, variant := range []string{"legacy-disabled", "unified-inactive"} {
+	for _, variant := range []string{"standalone-disabled", "unified-inactive"} {
 		b.Run(variant, func(b *testing.B) {
 			ctx := b.Context()
 			deps := Dependencies{Connection: func(string) Connection {
@@ -39,7 +39,7 @@ func BenchmarkUnifiedInactiveTick(b *testing.B) {
 			}
 			defer s.Close(ctx)
 			for _, target := range historyTargets {
-				if err := commit(ctx, s.path(target, "policy"), storedPolicy{2, DefaultPolicy()}); err != nil {
+				if err := commit(ctx, s.path(target, "policy"), storedPolicy{policySchema, DefaultPolicyForTarget(target)}); err != nil {
 					b.Fatal(err)
 				}
 			}

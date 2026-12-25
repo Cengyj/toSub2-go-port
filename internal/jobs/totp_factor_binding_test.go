@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"reflect"
 	"testing"
 
 	"tosub2-go-port/internal/credentials"
@@ -48,7 +49,7 @@ func TestCompletionRejectsMismatchedFactorBinding(t *testing.T) {
 			} else {
 				c.TOTPSecret, c.TOTPFactorID = "SYNTHETICSEED", id
 			}
-			if got := totpCompletionMatchesVault(result, c); got != (id != "other-factor") {
+			if got := totpCompletionMatchesVault(result, c); got != (id == "matching-factor") {
 				t.Fatalf("binding match=%v pending=%v id=%q", got, pending, id)
 			}
 			if !pending {
@@ -61,7 +62,7 @@ func TestCompletionRejectsMismatchedFactorBinding(t *testing.T) {
 	}
 }
 
-func TestLegacySetupRecoveryDoesNotTransferOldFactorBinding(t *testing.T) {
+func TestSetupRecoveryDoesNotReplaceConflictingFactorBinding(t *testing.T) {
 	for _, sameSeed := range []bool{false, true} {
 		m, v, _, _ := privateRecoveryReadbackFixture(t, "setup-2fa", StatusFailed, false)
 		c, _ := v.Load("private-result@example.test")
@@ -75,8 +76,8 @@ func TestLegacySetupRecoveryDoesNotTransferOldFactorBinding(t *testing.T) {
 		}
 		restorePrivateRecoveryFixture(t, m, false)
 		got, err := v.Load("private-result@example.test")
-		if err != nil || got.TOTPSecret != "SYNTHETICNEWSEED" || got.PendingTOTPFactorID != "" || (sameSeed && got.TOTPFactorID != "old-factor") || (!sameSeed && got.TOTPFactorID != "") {
-			t.Fatal("legacy recovery lost or transferred binding", err)
+		if err != nil || !reflect.DeepEqual(got, c) || v.saves != 0 {
+			t.Fatal("setup recovery replaced conflicting factor bindings", err)
 		}
 	}
 }

@@ -38,7 +38,7 @@ func TestRecoveryCleanupReacquiresAccountLeaseAndRechecksCommittedEvidence(t *te
 						releaseOther, err = accountlock.Acquire(origin, email)
 					case "new-evidence":
 						if kind == "add-password" {
-							err = protocol.WritePrivateJSON(path, map[string]any{"version": 1, "email": email, "password": "Synthetic-later-password9!"})
+							writePasswordResultFixture(t, path, email, "Synthetic-later-password9!")
 						} else {
 							err = protocol.WritePrivateJSON(path, map[string]any{"version": 1, "email": email, "secret": "SYNTHETICLATERSEED", "activation_succeeded": true})
 						}

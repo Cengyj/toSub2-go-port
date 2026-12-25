@@ -31,7 +31,7 @@ var ErrInvalidState = errors.New("invalid private state")
 // Binding identifies the purpose, account and operation of a stored document.
 // Plaintext stores check its structure and path without claiming cryptographic
 // integrity. Identity is a SHA-256 digest, never an account email.
-// A zero Binding denotes an unwrapped JSON file.
+// A zero binding is only possible outside a registered storage root.
 type Binding struct {
 	Schema    int    `json:"schema"`
 	Purpose   string `json:"purpose"`
@@ -222,8 +222,7 @@ func (r *Registry) WriteJSON(ctx context.Context, path, purpose, identity, opera
 		return fmt.Errorf("%w: state exceeds maximum size", ErrInvalidState)
 	}
 	if entry.protector == nil {
-		// Compatibility helper for preexisting tests/nonproduction callers.
-		// Production roots must call Require before they can reach this path.
+		// Standalone outputs outside a registered root use ordinary JSON.
 		return privatefile.Write(ctx, path, append(plain, '\n'))
 	}
 	if strings.TrimSpace(purpose) == "" || strings.TrimSpace(identity) == "" || strings.TrimSpace(operation) == "" {
@@ -231,12 +230,11 @@ func (r *Registry) WriteJSON(ctx context.Context, path, purpose, identity, opera
 	}
 	binding := Binding{Schema: Schema, Purpose: purpose, Identity: Identity(identity), Operation: operation}
 	// Never overwrite unreadable evidence, including unsupported encrypted data.
-	// Unwrapped JSON is validated and gains a binding on the next normal write.
 	_, old, err := r.ReadJSONWithBinding(ctx, path, purpose, MaxPlaintextBytes)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err == nil && old.Schema != 0 && old.Identity != binding.Identity {
+	if err == nil && old.Identity != binding.Identity {
 		return fmt.Errorf("%w: existing state identity differs", ErrInvalidState)
 	}
 	stored, err := entry.protector.SealContext(ctx, binding.Identity, plain, authenticatedData(binding, root, path))
@@ -299,6 +297,9 @@ func (r *Registry) ReadJSONWithBinding(ctx context.Context, path, purpose string
 	}
 	_, sealed := marker["private_state"]
 	if !sealed {
+		if entry.required || entry.protector != nil {
+			return nil, Binding{}, fmt.Errorf("%w: missing private state binding", ErrInvalidState)
+		}
 		// Broken envelope metadata must never downgrade to an unwrapped payload.
 		if _, suspicious := marker["payload"]; suspicious {
 			return nil, Binding{}, fmt.Errorf("%w: missing envelope marker", ErrInvalidState)

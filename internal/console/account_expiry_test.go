@@ -28,7 +28,7 @@ func TestAccountExpiryHTTPFailureAndCancellationLeavePreviousMetadata(t *testing
 	if err := os.Mkdir(path, 0700); err != nil {
 		t.Fatal(err)
 	}
-	body := map[string]any{"expiresAt": "2031-01-01T00:00:00Z"}
+	body := map[string]any{"expiresAt": "2031-01-01T00:00:00Z", "account": expiryAccountFixture(j)}
 	w := frontendRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/expiration", body, "test")
 	after, _ := m.Get(j.ID)
 	if w.Code != http.StatusConflict || after.ManualExpiresAt != j.ManualExpiresAt || strings.Contains(w.Body.String(), s.cfg.OutputRoot) {
@@ -42,14 +42,15 @@ func TestAccountExpiryHTTPFailureAndCancellationLeavePreviousMetadata(t *testing
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	r := httptest.NewRequest(http.MethodPost, "/api/jobs/"+j.ID+"/expiration", strings.NewReader(`{"expiresAt":"2031-01-01T00:00:00Z"}`)).WithContext(ctx)
+	r := httptest.NewRequest(http.MethodPost, "/api/jobs/"+j.ID+"/expiration", strings.NewReader(accountInsightJSON(t, body))).WithContext(ctx)
 	w = httptest.NewRecorder()
 	s.setAccountExpiry(w, r, j.ID)
 	after, _ = m.Get(j.ID)
 	if w.Code != http.StatusConflict || after.ManualExpiresAt != j.ManualExpiresAt {
 		t.Fatal("canceled request changed metadata")
 	}
-	// Bare metadata updates stay available even without any credential store.
+	// Metadata updates stay available even without any credential store.
+	m.SetCredentialStore(nil)
 	w = frontendRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/expiration", body, "test")
 	if w.Code != http.StatusOK {
 		t.Fatal("metadata update required credential store", w.Code)
@@ -69,14 +70,18 @@ func TestAccountExpiryHTTPPersistsEditsAndExplicitClearWithoutAuthorization(t *t
 		t.Fatal("import changed authorization or lost expiry")
 	}
 	for _, token := range []string{"", "invalid"} {
-		if w := frontendRequest(s, http.MethodPost, path, map[string]any{"expiresAt": ""}, token); w.Code != http.StatusForbidden {
+		if w := frontendRequest(s, http.MethodPost, path, map[string]any{"expiresAt": "", "account": expiryAccountFixture(job)}, token); w.Code != http.StatusForbidden {
 			t.Fatal("expiry edit is not protected")
 		}
 	}
 	if w := frontendRequest(s, http.MethodGet, path, nil, "test"); w.Code != http.StatusMethodNotAllowed {
 		t.Fatal("expiry accepted GET")
 	}
-	for _, body := range []any{map[string]any{}, map[string]any{"expiresAt": nil}, map[string]any{"expiresAt": 16.3}, map[string]any{"expiresAt": "synthetic-private-invalid"}, map[string]any{"expiresAt": "2030-02-30 16:30"}, map[string]any{"expiresAt": "16:30", "timeZone": "invalid/private-zone"}} {
+	for _, body := range []map[string]any{
+		{}, {"expiresAt": nil}, {"expiresAt": 16.3}, {"expiresAt": "synthetic-private-invalid"},
+		{"expiresAt": "2030-02-28 16:30"}, {"expiresAt": "2030-02-30 16:30", "timeZone": "UTC"}, {"expiresAt": "16:30", "timeZone": "invalid/private-zone"},
+	} {
+		body["account"] = expiryAccountFixture(job)
 		w := frontendRequest(s, http.MethodPost, path, body, "test")
 		current, _ := m.Get(job.ID)
 		if w.Code != http.StatusBadRequest || current.ManualExpiresAt != job.ManualExpiresAt || strings.Contains(w.Body.String(), "private") {
@@ -84,7 +89,8 @@ func TestAccountExpiryHTTPPersistsEditsAndExplicitClearWithoutAuthorization(t *t
 		}
 	}
 	for _, value := range []string{"2031-01-02T03:04:00+08:00", ""} {
-		w := frontendRequest(s, http.MethodPost, path, map[string]any{"expiresAt": value, "timeZone": "Asia/Shanghai"}, "test")
+		original, _ := m.Get(job.ID)
+		w := frontendRequest(s, http.MethodPost, path, map[string]any{"expiresAt": value, "timeZone": "Asia/Shanghai", "account": expiryAccountFixture(original)}, "test")
 		var result struct {
 			Job map[string]any `json:"job"`
 		}
@@ -102,14 +108,14 @@ func TestAccountExpiryHTTPPersistsEditsAndExplicitClearWithoutAuthorization(t *t
 		if current.Status != jobs.StatusImported || current.Attempts != 0 || current.Operation != job.Operation {
 			t.Fatal("metadata edit started authorization")
 		}
-		info := frontendRequest(s, http.MethodGet, "/api/jobs/"+job.ID+"/account-info", nil, "test")
+		info := currentAccountRequest(s, http.MethodGet, "/api/jobs/"+job.ID+"/account-info", nil, "test")
 		var account map[string]any
 		if json.Unmarshal(info.Body.Bytes(), &account) != nil || info.Code != http.StatusOK || account["expiresAt"] != want || account["expiresAtSource"] != source || account["manualExpiresAt"] != want || account["subscriptionExpiresAt"] != "" {
 			t.Fatal("account info disagrees with saved expiry")
 		}
 	}
-	if w := frontendRequest(s, http.MethodPost, "/api/jobs/missing/expiration", map[string]any{"expiresAt": ""}, "test"); w.Code != http.StatusNotFound {
-		t.Fatal("missing account did not return 404")
+	if w := frontendRequest(s, http.MethodPost, "/api/jobs/missing/expiration", map[string]any{"expiresAt": ""}, "test"); w.Code != http.StatusBadRequest {
+		t.Fatal("unconfirmed edit disclosed whether an account existed", w.Code)
 	}
 }
 

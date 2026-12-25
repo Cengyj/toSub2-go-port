@@ -36,7 +36,7 @@ func completeQueuedTOTPResetFixture(t *testing.T, root string, m *jobs.Manager, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.TOTPSecret, c.TOTPResetPending = seed, false
+	c.TOTPSecret, c.TOTPFactorID, c.TOTPResetPending = seed, "fixture-new", false
 	if err := vault.Save(j.Email, c); err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ func TestTOTPResetRetrySingleAfterSavedFactorAndLogoutOutcome(t *testing.T) {
 			if current.LogoutAllDevicesStatus != logout {
 				t.Fatal("logout outcome was lost during restore")
 			}
-			w := frontendRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/setup-2fa", map[string]any{"resetTotp": true, "totpIntentId": "synthetic-next-reset-" + logout}, "test")
+			w := currentAccountRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/setup-2fa", map[string]any{"resetTotp": true, "totpIntentId": "synthetic-next-reset-" + logout}, "test")
 			queued, _ := m.Get(j.ID)
 			if w.Code != http.StatusOK || queued.Status != jobs.StatusQueued || queued.Operation != "reset-2fa" || queued.TOTPWorkflowStatus != "pending" || queued.TOTPResetPhase != "initial" || m.QueuePosition(j.ID) != 1 {
 				t.Fatalf("explicit new reset was not queued: %d %s", w.Code, w.Body.String())
@@ -209,7 +209,7 @@ func TestTOTPResetRetryInitialNetworkFailureAfterRestore(t *testing.T) {
 			if batch {
 				path, body["ids"] = "/api/jobs/setup-2fa-batch", []string{j.ID}
 			}
-			w := frontendRequest(s, http.MethodPost, path, body, "test")
+			w := currentAccountRequest(s, http.MethodPost, path, body, "test")
 			queued, _ := m.Get(j.ID)
 			if w.Code != http.StatusOK || queued.Status != jobs.StatusQueued || queued.Operation != "reset-2fa" || queued.TOTPWorkflowStatus != "pending" || queued.TOTPResetPhase != "initial" || m.QueuePosition(j.ID) != 1 {
 				t.Fatalf("manual reset after initial failure was not queued: %d", w.Code)
@@ -219,7 +219,7 @@ func TestTOTPResetRetryInitialNetworkFailureAfterRestore(t *testing.T) {
 				t.Fatal("manual reset retry lost the unmodified factor")
 			}
 			// A second request cannot queue a duplicate or replay a mutation.
-			w = frontendRequest(s, http.MethodPost, path, body, "test")
+			w = currentAccountRequest(s, http.MethodPost, path, body, "test")
 			if w.Code != http.StatusConflict || m.QueuePosition(j.ID) != 1 {
 				t.Fatal("repeated initial retry added duplicate queued work")
 			}
@@ -272,7 +272,7 @@ func TestTOTPResetRetryInitialEligibilityStillRechecksPrivateRecovery(t *testing
 					t.Fatal(err)
 				}
 			}
-			w := frontendRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/setup-2fa", map[string]any{"resetTotp": true}, "test")
+			w := currentAccountRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/setup-2fa", map[string]any{"resetTotp": true}, "test")
 			current, _ = m.Get(j.ID)
 			if w.Code != http.StatusConflict || current.Status != jobs.StatusFailed || current.TOTPResetPhase != "initial" || m.QueuePosition(j.ID) != 0 {
 				t.Fatal("initial retry bypassed current private recovery evidence")
@@ -333,13 +333,13 @@ func TestTOTPResetRetryBatchIncludesCompletedSavedFactors(t *testing.T) {
 			t.Fatal("cross-page batch selection omitted retry eligibility", id)
 		}
 	}
-	w = frontendRequest(s, http.MethodPost, "/api/jobs/setup-2fa-batch", map[string]any{"ids": all, "resetTotp": true, "totpIntentId": "synthetic-next-batch-reset"}, "test")
+	w = currentAccountRequest(s, http.MethodPost, "/api/jobs/setup-2fa-batch", map[string]any{"ids": all, "resetTotp": true, "totpIntentId": "synthetic-next-batch-reset"}, "test")
 	var result struct {
-		Started int              `json:"started"`
+		Queued  int              `json:"queued"`
 		Skipped int              `json:"skipped"`
 		Jobs    []map[string]any `json:"jobs"`
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != http.StatusOK || result.Started != 3 || result.Skipped != 3 || len(result.Jobs) != 3 {
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != http.StatusOK || result.Queued != 3 || result.Skipped != 3 || len(result.Jobs) != 3 {
 		t.Fatalf("batch retry chose incorrect accounts: %d %s", w.Code, w.Body.String())
 	}
 	for _, id := range ids {
@@ -367,9 +367,11 @@ func TestTOTPResetRetryEligibilityAllowsOnlySafeTerminalResets(t *testing.T) {
 	} {
 		for _, phase := range []string{"credential_persisted", "initial"} {
 			t.Run(terminal.status+"/"+phase, func(t *testing.T) {
-				j := &jobs.Job{ID: "terminal-reset", Email: "terminal@example.test", ResetTOTP: true, TOTPResetCommitted: true, TOTPResetPhase: phase, HasTOTPKey: true, TOTPKnownEnabled: true, Status: terminal.status, TOTPWorkflowStatus: terminal.workflow}
+				j := &jobs.Job{ID: "terminal-reset", Email: "terminal@example.test", ResetTOTP: true, TOTPResetPhase: phase, HasTOTPKey: true, TOTPKnownEnabled: true, Status: terminal.status, TOTPWorkflowStatus: terminal.workflow}
 				if phase == "initial" {
 					j.TOTPWorkflowStep, j.TOTPResetStatus = "totp", "failed"
+				} else {
+					j.TOTPResetCommitted, j.TOTPActivationVerified, j.TOTPResetOperationID = true, true, "current-operation"
 				}
 				if !canRestartCompletedTOTPReset(j) || s.publicJob(j)["canResetTotp"] != true {
 					t.Fatal("safe terminal reset cannot start an explicit new reset")
@@ -390,6 +392,9 @@ func TestTOTPResetRetryEligibilityAllowsOnlySafeTerminalResets(t *testing.T) {
 		{"recovery-pending", func(j *jobs.Job) { j.TOTPRecoveryPending = true }},
 		{"credential-invalidated", func(j *jobs.Job) { j.TOTPCredentialInvalidated = true }},
 		{"new-key-unsaved", func(j *jobs.Job) { j.HasTOTPKey = false }},
+		{"commit-missing", func(j *jobs.Job) { j.TOTPResetCommitted = false }},
+		{"activation-unverified", func(j *jobs.Job) { j.TOTPActivationVerified = false }},
+		{"operation-missing", func(j *jobs.Job) { j.TOTPResetOperationID = "" }},
 		{"phase-uncommitted", func(j *jobs.Job) { j.TOTPResetPhase = "activated" }},
 		{"phase-recovery", func(j *jobs.Job) { j.TOTPResetPhase = "recovery_required" }},
 		{"phase-disabling", func(j *jobs.Job) { j.TOTPResetPhase = "disable_intent" }},
@@ -404,7 +409,7 @@ func TestTOTPResetRetryEligibilityAllowsOnlySafeTerminalResets(t *testing.T) {
 		{"not-a-reset", func(j *jobs.Job) { j.ResetTOTP = false }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			j := &jobs.Job{ID: "blocked-reset", Email: "blocked@example.test", ResetTOTP: true, TOTPResetPhase: "credential_persisted", HasTOTPKey: true, TOTPKnownEnabled: true, Status: jobs.StatusFailed, TOTPWorkflowStatus: "failed"}
+			j := &jobs.Job{ID: "blocked-reset", Email: "blocked@example.test", ResetTOTP: true, TOTPResetCommitted: true, TOTPActivationVerified: true, TOTPResetOperationID: "current-operation", TOTPResetPhase: "credential_persisted", HasTOTPKey: true, TOTPKnownEnabled: true, Status: jobs.StatusFailed, TOTPWorkflowStatus: "failed"}
 			tc.change(j)
 			if canRestartCompletedTOTPReset(j) || s.publicJob(j)["canResetTotp"] != false || s.totpUnavailableReason(j, true) == "" {
 				t.Fatal("unsafe or unfinished reset became eligible")
@@ -419,7 +424,7 @@ func TestTOTPResetRetryRepeatedManualResetsKeepLatestSavedFactor(t *testing.T) {
 	m.SetCredentialStore(vault)
 	j := importTOTPActionFixture(t, m, "repeated-reset", true)
 	for round, seed := range []string{completedResetSeed, "MFRGGZDFMZTWQ2LK", "ONSWG4TFOQWWK4ZB", "GEZDGNBVGY3TQOJQ"} {
-		w := frontendRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/setup-2fa", map[string]any{"resetTotp": true, "logoutAllDevicesAfterTotp": true, "totpIntentId": fmt.Sprintf("synthetic-repeat-intent-%d", round)}, "test")
+		w := currentAccountRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/setup-2fa", map[string]any{"resetTotp": true, "logoutAllDevicesAfterTotp": true, "totpIntentId": fmt.Sprintf("synthetic-repeat-intent-%d", round)}, "test")
 		if w.Code != http.StatusOK || m.QueuePosition(j.ID) != 1 {
 			t.Fatalf("explicit repeated reset was rejected: %d %s", w.Code, w.Body.String())
 		}

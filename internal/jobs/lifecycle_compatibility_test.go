@@ -211,7 +211,7 @@ func TestDeleteAccountsWaitsForCleanupAndRemovesAllEmailArtifacts(t *testing.T) 
 	if _, err := m.QueueOperation(j.ID, "relogin", nil); err == nil {
 		t.Fatal("deleting job requeued")
 	}
-	if m.Input(j.ID, map[string]any{"phone_otp": "123456"}) {
+	if applyJobTestInput(m, j.ID, map[string]any{"phone_otp": "123456"}) {
 		t.Fatal("deleting job accepted input")
 	}
 	close(release)
@@ -257,7 +257,7 @@ func TestUpdatesAreAtomicAndExplicitClearsResetCredentialFlags(t *testing.T) {
 	if err := m.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if m.Input(j.ID, map[string]any{"email_otp": "123456"}) {
+	if applyJobTestInput(m, j.ID, map[string]any{"email_otp": "123456"}) {
 		t.Fatal("shutdown manager accepted input")
 	}
 }

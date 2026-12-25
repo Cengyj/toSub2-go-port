@@ -30,25 +30,22 @@ hook.reload();replyPool(0,poolReady);
 	frontendPollingRun(t, vm, `hook=renderPool();for(const cooldownMinutes of ["-1","1441","0.5","1e2",""]){hook.setDraft(current=>({...current,cooldownMinutes}));hook=renderPool();savePool(hook);hook.check();assert(requests.length===1,"invalid cooldown wrote or checked");}hook.setDraft(current=>({...current,cooldownMinutes:"1440"}));hook=renderPool();for(const intervalMinutes of [0,10081,1.5,"1",null]){savePool(hook,{...hook.currentTargetPolicy,intervalMinutes});assert(requests.length===1,"invalid inspection interval bypassed final validation");}savePool(hook,{...hook.currentTargetPolicy,intervalMinutes:10080});assert(requests.length===2&&JSON.parse(requests[1].options.body).automationPolicy.cooldownMinutes===1440&&JSON.parse(requests[1].options.body).inventoryPolicy.intervalMinutes===10080,"valid independent maxima rejected");unmount();`)
 }
 
-func TestFrontendMonitorZeroCooldownCPASettingsCompatibility(t *testing.T) {
+func TestFrontendCPASettingsOnlyUseConnectionFields(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/cpaSettings.js")
 	frontendPollingRun(t, vm, `
-const ready={baseUrl:"https://cpa.synthetic.invalid",configured:true,hasApiKey:true,credentialPersistence:"plaintext",revision:1};
-const defaults=Insights.validateCPASettings(ready);assert(defaults.intervalMinutes===5&&defaults.cooldownMinutes===5,"omitted CPA timing lost historical defaults");
-assert(Insights.validateCPASettings({...ready,intervalMinutes:1,cooldownMinutes:0}).cooldownMinutes===0,"CPA zero response was rejected");
-for(const [key,values] of [["intervalMinutes",[0,-1,1441,1.5,"1",null,NaN,Infinity]],["cooldownMinutes",[-1,1441,0.5,"0",null,NaN,Infinity]]]){
- for(const value of values){let rejected=false;try{Insights.validateCPASettings({...ready,[key]:value});}catch{rejected=true;}assert(rejected,"malformed CPA timing response accepted: "+key+"="+String(value));}
+const ready={baseUrl:"https://cpa.synthetic.invalid",configured:true,hasApiKey:true,credentialPersistence:"plaintext",revision:1,priority:0,weight:1};
+const saved=Insights.validateCPASettings({...ready,intervalMinutes:5,cooldownMinutes:0,monitorEnabled:true,excludedPlanTypes:["free"]});
+for(const key of ["intervalMinutes","cooldownMinutes","monitorEnabled","excludedPlanTypes"])assert(!(key in saved),"connection adopted monitor field "+key);
+const empty=Insights.validateCPASettings({...ready,configured:false,baseUrl:"",hasApiKey:false,revision:0});
+assert(empty.revision===0&&!empty.configured,"initial setup rejected");
+let unsaved=false;try{Insights.validateCPASettings({...ready,revision:0});}catch{unsaved=true;}
+assert(unsaved,"configured CPA accepted an unsaved generation");
+for(const key of ["priority","weight"]){
+ const incomplete={...ready};delete incomplete[key];
+ let rejected=false;try{Insights.validateCPASettings(incomplete);}catch{rejected=true;}
+ assert(rejected,"missing CPA routing parameter silently defaulted: "+key);
 }
 `)
-	app := frontendAppVM(t)
-	frontendPollingRun(t, app, frontendCPASetup+`cpaState().reload();respondCPA(0,{...cpaReady,intervalMinutes:5,cooldownMinutes:0});`)
-	frontendPollingRun(t, app, `
-assert(cpaState().loaded&&cpaState().settings.cooldownMinutes===0&&!cpaState().error,"CPA editor rejected saved zero policy");
-cpaState().setDraft(current=>({...current,priority:"7"}));cpaState().save();
-const body=JSON.parse(requests[1].options.body);assert(body.priority===7&&!("cooldownMinutes" in body)&&!("intervalMinutes" in body),"connection save changed shared timing");
-respondCPA(1,{...cpaReady,revision:2,priority:7,intervalMinutes:5,cooldownMinutes:0});
-`)
-	frontendPollingRun(t, app, `assert(cpaState().settings.cooldownMinutes===0&&!cpaState().error,"CPA connection receipt lost zero cooldown");`)
 }
 
 func TestFrontendMonitorZeroCooldownFormKeepsSeparateInspectionInterval(t *testing.T) {
@@ -64,7 +61,7 @@ assert(content(tree).includes("0 表示不限制"),"zero meaning omitted");coold
 	fields := frontendAutoRepairComponentVM(t, "inventory/policyFields")
 	frontendPollingRun(t, fields, frontendPoolReady+`
 var draft={...credentialPolicy},changes=[];
-const tree=RepairUI.PolicyFields({target:"sub2api",policy:draft,onChange(name,value){changes.push([name,value]);}});
+const tree=RepairUI.PolicyFields({target:"sub2api",policy:draft,automation:{type:"synthetic-automation",props:{}},onChange(name,value){changes.push([name,value]);}});
 const interval=findMatching(tree,node=>typeof node.type==="function"&&node.type.name==="NumberField"&&node.props.name==="intervalMinutes");
 assert(interval,"unified interval missing");const rendered=interval.type(interval.props),input=findMatching(rendered,node=>node.type==="input");
 assert(Number(input.props.min)===1&&Number(input.props.max)===10080&&input.props.value===5,"inventory interval bounds coupled to relogin cooldown");

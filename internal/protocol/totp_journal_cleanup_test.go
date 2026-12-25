@@ -116,57 +116,27 @@ func TestLegacyResetSessionGuardRejectsWithoutWriting(t *testing.T) {
 	}
 }
 
-func TestLegacyCompletionEvidenceRemainsImmutable(t *testing.T) {
-	x := newResetFixture(t, false)
-	x.path = filepath.Join(filepath.Dir(x.path), "totp-setup-result.json")
-	result, err := x.flow.ResetTOTP(t.Context(), x.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	delete(result, "operation_scope")
-	result["recovery_schema"] = 1
-	result["recovery_checkpoint"] = map[string]any{"cookie_state": map[string]any{"revision": uint64(1<<53) + 7}}
-	result["credential_persisted"] = false
-	if err := WritePrivateJSON(x.path, result); err != nil {
-		t.Fatal(err)
-	}
-	before, err := os.ReadFile(x.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	read, err := ReadTOTPResetCompletion(x.path, x.flow.Options.Email)
-	if err != nil || !TOTPResetJournalIsReadOnly(read) {
-		t.Fatal("legacy activation proof not readable locally", err)
-	}
-	if _, exists := read["recovery_checkpoint"]; exists {
-		t.Fatal("legacy session payload escaped read boundary")
-	}
-	safeJSON, err := ReadTOTPResetJournalJSON(x.path)
-	if err != nil || bytes.Contains(safeJSON, []byte("recovery_checkpoint")) {
-		t.Fatal("JSON read API returned old session", err)
-	}
-	if err := MarkTOTPResetCredentialPersisted(x.path, x.flow.Options.Email, str(result["operation_id"])); err == nil {
-		t.Fatal("legacy session evidence was rewritten")
-	}
-	after, err := os.ReadFile(x.path)
-	if err != nil || !bytes.Equal(before, after) {
-		t.Fatal("legacy original bytes changed", err)
-	}
-}
-
-func TestResetJournalSingleSessionMarker(t *testing.T) {
-	x := newResetFixture(t, false)
-	result, err := x.flow.ResetTOTP(t.Context(), x.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, key := range []string{"recovery_checkpoint", "previous_session_ref", "session_ref", "preparation_checkpoint", "reauthentication_previous_checkpoint", "initial_login_progress", "cookie_state", "cookies", "cookie_ref"} {
+func TestResetJournalRejectsOldSessionFieldsWithoutRewriting(t *testing.T) {
+	for _, key := range []string{
+		"previous_session_ref", "session_ref", "preparation_checkpoint", "recovery_checkpoint",
+		"reauthentication_previous_checkpoint", "cookies", "cookie_ref", "cookie_state", "initial_login_progress",
+		"legacy_session_read_only", "recovery_schema", "recovery_revision", "recovery_resumed", "retired_material_digests",
+		"disable_reauthentication", "enrollment_reauthentication", "reauthentication_session_rejection",
+		"reauthentication_renewals", "disable_attempt_history", "enroll_attempt_history",
+	} {
 		t.Run(key, func(t *testing.T) {
-			// A mixed-version journal can retain current_session and only one old field.
 			path := filepath.Join(t.TempDir(), "totp-setup-result.json")
-			const private = "synthetic-session-projection-canary"
-			result[key] = private
-			defer delete(result, key)
+			result := activationEvidenceFixture("state_read")
+			result["version"], result["operation_scope"], result["reset_totp_requested"] = 1, "current_session", true
+			email := str(result["email"])
+			if err := WritePrivateJSON(path, result); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ReadTOTPResetCompletion(path, email); err != nil {
+				t.Fatal("valid control rejected", err)
+			}
+			// One obsolete field is enough to disqualify otherwise valid proof.
+			result[key] = "synthetic-session-canary"
 			if err := WritePrivateJSON(path, result); err != nil {
 				t.Fatal(err)
 			}
@@ -174,25 +144,53 @@ func TestResetJournalSingleSessionMarker(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			read, err := ReadTOTPResetCompletion(path, x.flow.Options.Email)
-			if err != nil {
-				t.Fatal("lost existing activation evidence", err)
+			if record, err := ReadTOTPResetCompletion(path, email); !errors.Is(err, errUnsupportedTOTPJournal) || record != nil {
+				t.Error("obsolete session field authorized completion")
 			}
-			if _, exposed := read[key]; exposed || !TOTPResetJournalIsReadOnly(read) {
-				t.Error("read view must drop the session but retain its read-only origin")
+			if data, err := ReadTOTPResetJournalJSON(path); !errors.Is(err, errUnsupportedTOTPJournal) || data != nil || strings.Contains(err.Error(), "synthetic-session-canary") {
+				t.Error("JSON reader exposed an obsolete record")
 			}
-			data, err := ReadTOTPResetJournalJSON(path)
-			var roundtrip map[string]any
-			if err != nil || bytes.Contains(data, []byte(private)) || json.Unmarshal(data, &roundtrip) != nil || !reflect.DeepEqual(roundtrip, read) {
-				t.Fatal("map and JSON readers must return the same session-free view")
+			if err := MarkTOTPResetCredentialPersisted(path, email, str(result["operation_id"])); !errors.Is(err, errUnsupportedTOTPJournal) {
+				t.Error("obsolete journal admitted a local commit")
 			}
-			if err := MarkTOTPResetCredentialPersisted(path, x.flow.Options.Email, str(result["operation_id"])); err == nil {
-				t.Error("direct mark accepted a read-only record")
+			if err := writeTOTPJournal(path, result); !errors.Is(err, errUnsupportedTOTPJournal) {
+				t.Error("writer accepted obsolete session material")
 			}
 			if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
-				t.Error("direct mark changed the original bytes")
+				t.Error("rejection changed the original bytes")
 			}
 		})
+	}
+}
+
+func TestResetCompletionRequiresCurrentScope(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "totp-setup-result.json")
+	result := activationEvidenceFixture("business_receipt")
+	result["version"], result["reset_totp_requested"] = 1, true
+	if err := WritePrivateJSON(path, result); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadTOTPResetCompletion(path, str(result["email"])); err == nil {
+		t.Fatal("accepted activation without a current operation scope")
+	}
+}
+
+func TestSetupAlreadyEnabledResultRejectsOldSessionFields(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "totp-setup-result.json")
+	const email = "setup@example.test"
+	result := map[string]any{"version": 1, "email": email, "operation_id": "setup-observation", "already_enabled": true}
+	if err := WritePrivateJSON(path, result); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateTOTPSetupStart(path, email); err != nil {
+		t.Fatal("ordinary already-enabled observation was blocked", err)
+	}
+	result["session_ref"] = nil
+	if err := WritePrivateJSON(path, result); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateTOTPSetupStart(path, email); err == nil {
+		t.Fatal("a session-bearing observation allowed the journal to be replaced")
 	}
 }
 

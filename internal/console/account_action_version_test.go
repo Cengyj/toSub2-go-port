@@ -94,10 +94,13 @@ func TestAccountActionVersionsAreCompleteAndSurviveOnlyDisplayEdits(t *testing.T
 			t.Fatalf("incomplete version binding: %d", got.Code)
 		}
 	}
-	for _, values := range [][]string{{""}, {a.AccountVersion(), a.AccountVersion()}} {
+	for _, values := range [][]string{nil, {""}, {a.AccountVersion(), a.AccountVersion()}} {
 		if got := selectedActionPost(s, "a/retry", "{}", http.Header{"X-Account-Version": values}); got.Code != 400 || !bytes.Equal(before, actionMetadata(t, root)) {
 			t.Fatalf("ambiguous version binding: %d", got.Code)
 		}
+	}
+	if got := selectedActionPost(s, "relogin-batch", accountInsightJSON(t, map[string]any{"ids": []string{a.ID, b.ID}}), nil); got.Code != http.StatusBadRequest || !bytes.Equal(before, actionMetadata(t, root)) {
+		t.Fatal("unbound batch was accepted", got.Code)
 	}
 	good := accountInsightJSON(t, map[string]any{"ids": []string{a.ID, b.ID}, "accountVersions": map[string]string{"a": a.AccountVersion(), "b": b.AccountVersion()}})
 	if got := selectedActionPost(s, "relogin-batch", good, nil); got.Code != 200 {
@@ -155,7 +158,7 @@ func TestCancelAllUsesActualOwnershipAcrossDirectoryAndCompactPages(t *testing.T
 	if res.Code != 409 || after.Status != jobs.StatusQueued || !bytes.Equal(before, actionMetadata(t, root)) {
 		t.Fatalf("old stop-all button affected replacement queue: HTTP %d status %s", res.Code, after.Status)
 	}
-	if stop("").Code != 400 || stop(current, current).Code != 400 || !bytes.Equal(before, actionMetadata(t, root)) {
+	if stop().Code != 400 || stop("").Code != 400 || stop(current, current).Code != 400 || !bytes.Equal(before, actionMetadata(t, root)) {
 		t.Fatal("ambiguous scope was accepted")
 	}
 	if stop(current).Code != 200 {
@@ -164,7 +167,7 @@ func TestCancelAllUsesActualOwnershipAcrossDirectoryAndCompactPages(t *testing.T
 	if j, _ := m.Get(b.ID); j.Status != jobs.StatusCanceled {
 		t.Fatal("current operation not canceled")
 	}
-	if stop(current).Code != 409 {
+	if stop(current).Code != 409 || stop("empty").Code != 409 {
 		t.Fatal("replayed cancellation was accepted")
 	}
 }

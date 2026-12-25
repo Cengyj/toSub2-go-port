@@ -33,15 +33,15 @@ func frontendCredentialObservationVM(t *testing.T, entry string) *sobek.Runtime 
 const credentialObservationFixture = `
 var observationAccount="a".repeat(64),observationCredential="credential:"+observationAccount,observationOther="credential:"+"b".repeat(64);
 var observationIDs=[observationAccount,observationCredential,observationOther];
-var observationItem={id:observationAccount,email:"shared@example.invalid",userId:"shared-user",workspace:"workspace-one",revision:7,generation:1,authorizationMethod:"chatgpt",authorizationRevision:"credential-grant-one",plan:"plus",expiresAt:"2026-12-24T00:00:00Z",canQuery:true,canCheck:true,canRefreshSubscription:true,canEditExpiration:true,actions:{download:true}};
-var observationOtherItem={...observationItem,id:"b".repeat(64),workspace:"workspace-two",authorizationRevision:"credential-grant-two"};
-var observationSubjects=[{id:observationAccount,email:observationItem.email,authorizationMethod:"chatgpt",authorizationRevision:"account-grant"},ObservationSubject.inventorySubject(observationItem),ObservationSubject.inventorySubject(observationOtherItem)];
+var observationItem={id:observationAccount,email:"shared@example.invalid",userId:"shared-user",workspace:"workspace-one",revision:7,generation:1,authorizationMethod:"chatgpt",authorizationRevision:"1".repeat(64),plan:"plus",expiresAt:"2026-12-24T00:00:00Z",canQuery:true,canCheck:true,canRefreshSubscription:true,canEditExpiration:true,actions:{download:true}};
+var observationOtherItem={...observationItem,id:"b".repeat(64),workspace:"workspace-two",authorizationRevision:"2".repeat(64)};
+var observationSubjects=[{id:observationAccount,accountVersion:"observed-"+observationAccount,email:observationItem.email,authorizationMethod:"chatgpt",authorizationRevision:"account-grant"},ObservationSubject.inventorySubject(observationItem),ObservationSubject.inventorySubject(observationOtherItem)];
 function observationSubjectsFor(ids){return observationSubjects.filter(subject=>ids.includes(subject.id));}
-function observationSnapshot(id,index=0){const subject=observationSubjects.find(value=>value.id===id);return {id,email:"shared@example.invalid",workspace:subject?.workspace||"workspace-one",authorizationMethod:"chatgpt",authorizationRevision:subject?.authorizationRevision,
+function observationSnapshot(id,index=0){const subject=observationSubjects.find(value=>value.id===id);return {id,accountVersion:subject?.accountVersion,email:"shared@example.invalid",workspace:subject?.workspace||"workspace-one",authorizationMethod:"chatgpt",authorizationRevision:subject?.authorizationRevision,
  canQuery:true,refreshState:"eligible",persisted:true,stale:false,revision:1,lastAttempt:{status:"success"},usage:{source:"wham",observedAt:"2026-12-23T01:00:00Z",windows:[{windowSeconds:18000,usedPercent:index===0?31:index===1?0:null}]}};}
 function observationSnapshots(ids=observationIDs){return Object.fromEntries(ids.map((id,index)=>[id,observationSnapshot(id,index)]));}
 function observationQualityList(ids=observationIDs){return {...qualityList(ids),snapshots:Object.fromEntries(ids.map(id=>[id,{...qualitySnapshot(id),authorizationRevision:observationSubjects.find(subject=>subject.id===id)?.authorizationRevision}]))};}
-function observationRefreshStatus(ids=observationIDs){const aggregate={total:ids.length,eligible:ids.length,queued:0,active:0,coolingDown:0,unavailable:0,retryAfterSeconds:0};return {enabled:true,automatic:true,running:true,queued:0,active:0,counts:{},revision:1,refresh:aggregate,selection:aggregate};}
+function observationRefreshStatus(ids=observationIDs){const aggregate={total:ids.length,eligible:ids.length,queued:0,active:0,coolingDown:0,unavailable:0,retryAfterSeconds:0};return {enabled:true,automatic:true,running:true,queued:0,active:0,counts:{},revision:1,refreshAvailable:true,refresh:aggregate,selection:aggregate,selectionAccounts:ids.includes(observationAccount)?{[observationAccount]:{accountVersion:"observed-"+observationAccount,authorizationRevision:"account-grant"}}:undefined};}
 function observationRequestedIDs(request){return decodeURIComponent(request.url.split("ids=")[1]||"").split(",").filter(Boolean);}
 function sameObservationIDs(actual,expected=observationIDs){return actual.length===expected.length&&[...actual].sort().join() === [...expected].sort().join();}
 function observationWrites(){return requests.filter(request=>request.options.method==="POST");}
@@ -65,7 +65,7 @@ assert(insight.snapshots[observationAccount].usage.windows[0].usedPercent===31&&
 assert(insight.snapshots[observationCredential].workspace!==insight.snapshots[observationOther].workspace,"separate workspaces were collapsed by email");
 var insightResults=[];insight.submit([...observationIDs,observationCredential]).then(value=>insightResults.push(value));insight.submit(observationIDs).then(value=>insightResults.push(value));
 assert(observationWrites().length===1&&observationWrites()[0].url==="/api/account-insights/refresh"&&sameObservationIDs(JSON.parse(observationWrites()[0].options.body).ids),"mixed insight refresh duplicated a write or changed typed subject identity");
-var sentInsight=JSON.parse(observationWrites()[0].options.body);assert(sentInsight.authorizationRevisions[observationAccount]==="account-grant"&&sentInsight.authorizationRevisions[observationCredential]===observationItem.authorizationRevision&&sentInsight.authorizationRevisions[observationOther]===observationOtherItem.authorizationRevision,"credential insight admission omitted its current authorization compare-and-set evidence");
+var sentInsight=JSON.parse(observationWrites()[0].options.body);assert(Object.keys(sentInsight.accountVersions).join()===observationAccount&&sentInsight.accountVersions[observationAccount]==="observed-"+observationAccount,"mixed selection lost its account version or assigned one to a credential");assert(sentInsight.authorizationRevisions[observationAccount]==="account-grant"&&sentInsight.authorizationRevisions[observationCredential]===observationItem.authorizationRevision&&sentInsight.authorizationRevisions[observationOther]===observationOtherItem.authorizationRevision,"credential insight admission omitted its current authorization compare-and-set evidence");
 ok(observationWrites()[0],{queryId:"typed-insight",accepted:observationIDs,merged:[],skipped:[]});
 `)
 	frontendPollingRun(t, vm, `
@@ -87,7 +87,7 @@ ok(requests[0],qualityConfig);ok(requests[1],observationQualityList(observationI
 quality=renderQuality(qualityOptions);assert(quality.canSubmit(observationIDs)&&Object.keys(quality.snapshots).length===3,"credential quality subjects were omitted from eligibility or replaced by same-ID account evidence");
 var qualityResults=[];quality.submit([...observationIDs,observationCredential]).then(value=>qualityResults.push(value));quality.submit(observationIDs).then(value=>qualityResults.push(value));
 assert(observationWrites().length===1&&observationWrites()[0].url==="/api/account-quality/refresh"&&sameObservationIDs(JSON.parse(observationWrites()[0].options.body).ids),"mixed probe refresh duplicated work or stripped credential subject prefixes");
-var sentProbe=JSON.parse(observationWrites()[0].options.body);assert(sentProbe.authorizationRevisions[observationAccount]==="account-grant"&&sentProbe.authorizationRevisions[observationCredential]===observationItem.authorizationRevision&&sentProbe.authorizationRevisions[observationOther]===observationOtherItem.authorizationRevision,"credential probe admission omitted its current authorization compare-and-set evidence");
+var sentProbe=JSON.parse(observationWrites()[0].options.body);assert(Object.keys(sentProbe.accountVersions).join()===observationAccount&&sentProbe.accountVersions[observationAccount]==="observed-"+observationAccount,"mixed selection lost its account version or assigned one to a credential");assert(sentProbe.authorizationRevisions[observationAccount]==="account-grant"&&sentProbe.authorizationRevisions[observationCredential]===observationItem.authorizationRevision&&sentProbe.authorizationRevisions[observationOther]===observationOtherItem.authorizationRevision,"credential probe admission omitted its current authorization compare-and-set evidence");
 ok(observationWrites()[0],{checkId:"typed-probe",accepted:observationIDs,merged:[],skipped:[]});
 `)
 	frontendPollingRun(t, vm, `
@@ -147,7 +147,7 @@ function renderObservationInsight(commit=true){hookCursor=0;const value=Insights
 			frontendPollingRun(t, vm, `insight=renderHook(options);var oldInsight=insight,oldInsightSnapshot=insight.snapshots[observationCredential];fire(5000);`)
 			frontendPollingRun(t, vm, `
 var oldSummary=requests.filter(request=>request.url.startsWith("/api/account-insights?ids=")).at(-1),newSubject=insightSubjectChange==="selection"?observationOther:observationCredential;
-if(insightSubjectChange==="authorization")observationSubjects=observationSubjects.map(subject=>subject.id===observationCredential?{...subject,generation:2,authorizationRevision:"credential-grant-next"}:subject);
+if(insightSubjectChange==="authorization")observationSubjects=observationSubjects.map(subject=>subject.id===observationCredential?{...subject,generation:2,authorizationRevision:"3".repeat(64)}:subject);
 options={...options,ids:[newSubject],selectedIds:[newSubject],subjects:observationSubjectsFor([newSubject])};insight=renderObservationInsight(false);
 assert(insight.selectedRefreshControl.disabled&&!insight.snapshots[observationCredential],"changed credential scope borrowed previous authorization eligibility or cached observations before cleanup");
 var oldInsightResults=[];oldInsight.submit([observationCredential]).then(value=>oldInsightResults.push({value}),error=>oldInsightResults.push({error}));
@@ -190,7 +190,7 @@ var oldRead=requests.filter(request=>request.url.startsWith("/api/account-qualit
 var oldSnapshot=observationQualityList([observationCredential]).snapshots[observationCredential];
 if(qualitySubjectChange==="selection")qualityOptions={...qualityOptions,ids:[observationOther],selectedIds:[observationOther],subjects:observationSubjectsFor([observationOther])};
 else{
- observationSubjects=observationSubjects.map(subject=>subject.id===observationCredential?{...subject,generation:2,authorizationRevision:"credential-grant-next"}:subject);
+ observationSubjects=observationSubjects.map(subject=>subject.id===observationCredential?{...subject,generation:2,authorizationRevision:"3".repeat(64)}:subject);
  qualityOptions={...qualityOptions,subjects:observationSubjectsFor([observationCredential])};
 }
 
@@ -268,9 +268,9 @@ assert(!noSubscription.subscriptionExpiresAt&&!noSubscription.manualExpiresAt&&!
 var observed={...observationSnapshot(observationCredential),subscription:{identityVerified:true,reported:true,expiresAt:"2027-06-01T00:00:00Z"}};
 var effective=Browser.getInsightExpirationJob(subject,observed);
 assert(effective.subscriptionExpiresAt===observed.subscription.expiresAt&&effective.manualExpiresAt===subject.manualExpiresAt,"credential subscription query lost its separately stored manual expiry");
-var differentGrant={...observed,authorizationRevision:"obsolete-grant"};assert(!Browser.insightSnapshotForJob(subject,differentGrant)&&Browser.getInsightExpirationJob(subject,differentGrant)===subject,"another credential grant supplied the current subscription expiry");
+var differentGrant={...observed,authorizationRevision:"5".repeat(64)};assert(!Browser.insightSnapshotForJob(subject,differentGrant)&&Browser.getInsightExpirationJob(subject,differentGrant)===subject,"another credential grant supplied the current subscription expiry");
 assert(ObservationSubject.subjectAuthorizationKey(subject)===ObservationSubject.subjectAuthorizationKey({...subject,revision:subject.revision+1}),"metadata revision changed authorization identity");
-assert(ObservationSubject.subjectAuthorizationKey(subject)!==ObservationSubject.subjectAuthorizationKey({...subject,authorizationRevision:"next-grant"}),"changed authorization kept the previous observation identity");
+assert(ObservationSubject.subjectAuthorizationKey(subject)!==ObservationSubject.subjectAuthorizationKey({...subject,authorizationRevision:"6".repeat(64)}),"changed authorization kept the previous observation identity");
 `)
 }
 
@@ -313,14 +313,14 @@ func TestFrontendCredentialObservationsSubscriptionRejectsChangedIdentityAndGene
 			frontendPollingRun(t, vm, credentialSubscriptionFixture+`
 var subscription=renderCredentialSubscription(),oldRequested=observationSubjects.find(subject=>subject.id===observationCredential),oldRefresh=subscription.refresh;
 subscription.refresh(oldRequested);var lateReply=credentialSubscriptionReply();
-if(subscriptionSubjectChange==="generation")credentialSubscriptionOptions={...credentialSubscriptionOptions,subjects:observationSubjects.map(subject=>subject.id===observationCredential?{...subject,generation:2,revision:10,authorizationRevision:"next-grant"}:subject)};
+if(subscriptionSubjectChange==="generation")credentialSubscriptionOptions={...credentialSubscriptionOptions,subjects:observationSubjects.map(subject=>subject.id===observationCredential?{...subject,generation:2,revision:10,authorizationRevision:"6".repeat(64)}:subject)};
 else if(subscriptionSubjectChange==="workspace")lateReply.item={...lateReply.item,workspace:observationOtherItem.workspace};
 else if(subscriptionSubjectChange==="subscription_workspace")lateReply.subscription={...lateReply.subscription,accountId:observationOtherItem.workspace};
 else if(subscriptionSubjectChange==="missing_authorization")delete lateReply.item.authorizationRevision;
 else if(subscriptionSubjectChange==="nanoseconds"){lateReply.item.subscriptionPlanCheckedAt="2026-11-06T01:02:03.000000001Z";lateReply.subscription.observedAt="2026-11-06T01:02:03.000000002Z";}
 else if(subscriptionSubjectChange==="unknown")lateReply.outcome="unknown";
-else if(subscriptionSubjectChange==="response_authorization")lateReply.item={...lateReply.item,authorizationRevision:"another-grant"};
-else if(subscriptionSubjectChange==="latest_authorization")credentialSubscriptionOptions={...credentialSubscriptionOptions,subjects:observationSubjects.map(subject=>subject.id===observationCredential?{...subject,authorizationRevision:"another-grant"}:subject)};
+else if(subscriptionSubjectChange==="response_authorization")lateReply.item={...lateReply.item,authorizationRevision:"7".repeat(64)};
+else if(subscriptionSubjectChange==="latest_authorization")credentialSubscriptionOptions={...credentialSubscriptionOptions,subjects:observationSubjects.map(subject=>subject.id===observationCredential?{...subject,authorizationRevision:"7".repeat(64)}:subject)};
 else credentialSubscriptionOptions={...credentialSubscriptionOptions,subjects:observationSubjects.map(subject=>subject.id===observationCredential?{...subject,revision:10}:subject)};
 subscription=renderCredentialSubscription(false);ok(requests[0],lateReply);
 `)
@@ -406,7 +406,7 @@ func TestFrontendCredentialObservationsExpirationDirtyPollingKeepsDraftAndReject
 			frontendPollingRun(t, vm, `var oldExpirationForm=changeCredentialExpiration(desiredItemExpiry);fire(10000);`)
 			frontendPollingRun(t, vm, `
 assert(credentialItemReads().length===2,"credential metadata poll did not issue its local read");
-var nextItem={...credentialDetailItem,revision:credentialDetailItem.revision+1,...(expirationVersionChange==="generation"?{generation:2,authorizationRevision:"replacement-grant"}:{})};
+var nextItem={...credentialDetailItem,revision:credentialDetailItem.revision+1,...(expirationVersionChange==="generation"?{generation:2,authorizationRevision:"4".repeat(64)}:{})};
 replyCredentialItem(credentialItemReads()[1],nextItem);
 `)
 			frontendPollingRun(t, vm, `
@@ -627,7 +627,7 @@ var selectedUsage=findButton(observationAppTree,"刷新所选用量"),selectedPr
 assert(!selectedUsage.props.disabled&&!selectedProbe.props.disabled,"pure credential observations retained an account-only toolbar gate");selectedUsage.props.onClick();selectedProbe.props.onClick();
 assert(observationAppCalls.length===2&&observationAppCalls.every(call=>observationAppSameIDs(call.ids,[observationAppCredential.id,observationAppOther.id]))&&!observationAppScope(),"pure credential observations lost their selected typed scope");
 var oldRow=findMatching(render(),node=>node.type==="CredentialRow"&&node.props.item.id===observationAppCredential.credential.id),oldInsightScope=observationInsightAppProps;
-observationAppCredential={...observationAppCredential,credential:{...observationAppCredential.credential,authorizationRevision:"replacement-grant"}};
+observationAppCredential={...observationAppCredential,credential:{...observationAppCredential.credential,authorizationRevision:"4".repeat(64)}};
 publishObservationAppEntries([observationAppCredential,observationAppOther]);render();
 oldRow.props.onRefreshInsights();oldRow.props.onCheckQuality();selectedUsage.props.onClick();selectedProbe.props.onClick();
 assert(observationAppCalls.length===2&&!oldInsightScope.isCurrent([observationAppCredential.id]),"old App row or selected callback borrowed a replacement credential authorization");
@@ -703,10 +703,10 @@ func TestFrontendCredentialObservationsManualCancelRetainsVerifiedReceiptAfterDi
 	vm := frontendCredentialManualProbeVM(t)
 	frontendPollingRun(t, vm, `
 var oldManualStart=findButton(manualTree,"正在绘制…"),oldManualCancel=findButton(manualTree,"取消");
-manualDirectoryVerified=false;manualSubject={...manualSubject,authorizationRevision:"replacement-grant",generation:2};manualProps={...manualProps,subject:manualSubject};manualTree=renderCredentialManual();fire(1500);
+manualDirectoryVerified=false;manualSubject={...manualSubject,authorizationRevision:"4".repeat(64),generation:2};manualProps={...manualProps,subject:manualSubject};manualTree=renderCredentialManual();fire(1500);
 `)
 	frontendPollingRun(t, vm, `
-var retainedRead=credentialManualReads().at(-1);assert(retainedRead.url.includes("requestId="+manualReceipt.requestId)&&retainedRead.url.includes("authorizationRevision="+manualReceipt.authorizationRevision)&&!retainedRead.url.includes("replacement-grant"),"running receipt verification borrowed the replacement credential's authorization");
+var retainedRead=credentialManualReads().at(-1);assert(retainedRead.url.includes("requestId="+manualReceipt.requestId)&&retainedRead.url.includes("authorizationRevision="+manualReceipt.authorizationRevision)&&!retainedRead.url.includes("4".repeat(64)),"running receipt verification borrowed the replacement credential's authorization");
 retainedRead.resolve({ok:false,status:503,json:async()=>({error:"synthetic saved manual receipt read failure"})});
 `)
 	frontendPollingRun(t, vm, `

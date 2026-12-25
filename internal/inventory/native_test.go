@@ -182,7 +182,7 @@ func TestInventoryRejectsOldCiphertextWithoutOverwritingMaterial(t *testing.T) {
 	if err := privatefile.Write(t.Context(), path, unsupported); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Material(t.Context(), i.ID, 1); !errors.Is(err, ErrDecrypt) {
+	if _, err := r.Material(t.Context(), i.ID, 1); !errors.Is(err, ErrMaterialUnreadable) {
 		t.Fatal("unsupported encrypted material was accepted", err)
 	}
 	if err := r.registry.WriteJSON(t.Context(), path, materialPurpose, i.ID, material.OperationID, material); err == nil {

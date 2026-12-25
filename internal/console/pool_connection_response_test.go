@@ -39,9 +39,9 @@ func TestPoolConnectionReleasesWriterBeforeSendingReceipt(t *testing.T) {
 	}{
 		{"cpa", http.MethodPost, cpa, cpaRequest(0), http.StatusOK},
 		{"cpa-conflict", http.MethodPost, cpa, cpaRequest(2), http.StatusConflict},
-		{"sub2", http.MethodPost, monitor, map[string]any{"protectedRevision": 1, "config": config(7)}, http.StatusOK},
-		{"sub2-rules", http.MethodPost, monitor, map[string]any{"protectedRevision": 1, "enabled": true}, http.StatusConflict},
-		{"sub2-uncertain", http.MethodPost, monitor, map[string]any{"protectedRevision": 1, "config": config(7)}, http.StatusServiceUnavailable},
+		{"sub2", http.MethodPost, monitor, map[string]any{"protectedRevision": 1}, http.StatusOK},
+		{"sub2-rules", http.MethodPost, monitor, map[string]any{"protectedRevision": 1, "enabled": true}, http.StatusBadRequest},
+		{"sub2-uncertain", http.MethodPost, monitor, map[string]any{"protectedRevision": 1}, http.StatusServiceUnavailable},
 		{"protected", http.MethodPut, protected, map[string]any{"revision": 0, "config": config(7)}, http.StatusOK},
 		{"protected-invalid", http.MethodPut, protected, map[string]any{"revision": 0, "config": map[string]any{}}, http.StatusBadRequest},
 		{"confirm", http.MethodPost, protected + "/confirm", map[string]any{"revision": 1}, http.StatusOK},

@@ -325,15 +325,21 @@ func (m *Manager) readLogPage(ctx context.Context, j *Job, before string, retain
 	if retained && archive.info == nil && len(records) > 0 && j.logArchiveOrigin != nil {
 		page.Warning = "回收历史的日志目录缺失，仅显示保留的摘要。请核对原目录和备份。"
 	}
-	dir, err := m.logDirectory(j.ID, false)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return page, err
-	}
 	names := map[string]bool{}
 	for name := range records {
 		names[name] = true
 	}
-	if err == nil && dir != "" {
+	// A missing or still empty, unbound directory contributes no records.
+	// Read only the in-memory summary until the archive has a verified owner.
+	var dir string
+	if archive.bound {
+		dir, err = m.logDirectory(j.ID, false)
+		if err != nil {
+			return page, err
+		}
+		if err := archive.verifyDirectory(dir); err != nil {
+			return page, err
+		}
 		files, e := os.ReadDir(dir)
 		if e != nil {
 			return page, e

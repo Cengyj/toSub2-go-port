@@ -46,22 +46,23 @@ func TestFrontendManualProbeDiscardsPollStartedBeforeOrDuringAdmission(t *testin
 			frontendPollingRun(t, vm, `
 var calls=[],crypto={randomUUID:()=>"synthetic-current"},activity=[];
 var quality={manualSession:{},settings:{enabled:true},settingsLoaded:true,status:{active:0,queued:0},reload(){},manualAPI(suffix,options){return new Promise((resolve,reject)=>calls.push({suffix,options,resolve,reject}));}};
-var props={job:{id:"one"},quality,options:{model:"synthetic-model",reasoningEffort:"high"},onActivityChange:value=>activity.push(value)};
+var props={subject:observedAccount("one"),quality,options:{model:"synthetic-model",reasoningEffort:"high"},onActivityChange:value=>activity.push(value)};
 renderComponent("ManualProbePanel",props);
 `)
-			frontendPollingRun(t, vm, `calls[0].resolve({id:"one",task:"pelican-svg",state:"idle"});`)
+			frontendPollingRun(t, vm, `calls[0].resolve({id:"one",...observationProof("one"),task:"pelican-svg",state:"idle"});`)
 			frontendPollingRun(t, vm, `var panel=renderComponent("ManualProbePanel",props);var start=findButton(panel,"开始手动检测");if(pollTiming==="during")start.props.onClick();fire(1500);`)
 			frontendPollingRun(t, vm, `
 if(pollTiming==="before")start.props.onClick();
 assert(calls.length===3,"missing overlapping read and admission");
 var posted=calls.find(call=>call.options.method==="POST"),oldRead=calls.at(-1).options.method?calls[1]:calls[2];
 assert(posted&&!oldRead.options.method,"admission did not use production action");
-if(admissionOutcome==="confirmed")posted.resolve({id:"one",task:"pelican-svg",state:"running",requestId:"synthetic-current"});
+var body=JSON.parse(posted.options.body);assert(body.accountVersion==="observed-one"&&body.authorizationRevision==="grant-one","admission lost the account operation or observed grant");
+if(admissionOutcome==="confirmed")posted.resolve({id:"one",...observationProof("one"),task:"pelican-svg",state:"running",requestId:"synthetic-current"});
 else posted.reject(new Error("synthetic response lost"));
 `)
 			frontendPollingRun(t, vm, `
 var operationText=content(renderComponent("ManualProbePanel",props));
-if(pollResponse==="idle")oldRead.resolve({id:"one",task:"pelican-svg",state:"idle"});
+if(pollResponse==="idle")oldRead.resolve({id:"one",...observationProof("one"),task:"pelican-svg",state:"idle"});
 else if(pollResponse==="error")oldRead.reject(new Error("obsolete poll failure"));
 else fire(10000);
 `)
@@ -73,7 +74,7 @@ assert(activity.at(-1)===true,"old poll unlocked parent model/topic controls");
 start.props.onClick();assert(calls.filter(call=>call.options.method==="POST").length===1,"old poll enabled another admission");
 fire(0);
 `)
-			frontendPollingRun(t, vm, `assert(calls.length===4&&!calls[3].options.method,"fresh verification missing or replayed mutation");calls[3].resolve({id:"one",task:"pelican-svg",state:"running",requestId:"synthetic-current"});`)
+			frontendPollingRun(t, vm, `assert(calls.length===4&&!calls[3].options.method,"fresh verification missing or replayed mutation");calls[3].resolve({id:"one",...observationProof("one"),task:"pelican-svg",state:"running",requestId:"synthetic-current"});`)
 			frontendPollingRun(t, vm, `panel=renderComponent("ManualProbePanel",props);assert(findButton(panel,"正在绘制…")?.props.disabled&&!content(panel).includes("待核实"),"current read did not settle admission");unmount();assert(timers.size===0,"manual probe leaked timers");`)
 		})
 	}

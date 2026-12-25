@@ -132,8 +132,8 @@ func TestInsightControllerFixedProxyReadOnlyAcquisition(t *testing.T) {
 	beforeGrant, _ := os.ReadFile(f.path)
 	beforeSecrets, _ := f.vault.Load(f.job.Email)
 	provider := c.Provider(func() string { return "Asia/Shanghai" })
-	accounts := provider.Accounts()
-	if len(accounts) != 1 || !accounts[0].CanQuery || provider.Timezone() != "Asia/Shanghai" {
+	accounts, err := provider.ListAccounts()
+	if err != nil || len(accounts) != 1 || !accounts[0].CanQuery || provider.Timezone() != "Asia/Shanghai" {
 		t.Fatal("query eligibility changed", accounts)
 	}
 	if opened != 0 {

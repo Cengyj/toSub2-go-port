@@ -172,7 +172,7 @@ func TestInsightPendingJournalCleanupFailureNeverResurrectsHistory(t *testing.T)
 	for _, operation := range []string{"prune", "purge"} {
 		for _, id := range []string{"raw-account", "credential:" + strings.Repeat("d", 64)} {
 			t.Run(operation+"/"+id[:3], func(t *testing.T) {
-				s := newCleanupService(t, Provider{Accounts: func() []Account { return nil }})
+				s := newCleanupService(t, Provider{ListRetainedIDs: noRetainedAccounts, ListAccounts: func() ([]Account, error) { return nil, nil }})
 				writeCleanupSnapshot(t, s, id)
 				if err := s.beginSnapshotCommit(t.Context(), id, "unfinished"); err != nil {
 					t.Fatal(err)
@@ -204,7 +204,9 @@ func TestInsightPendingJournalCleanupFailureNeverResurrectsHistory(t *testing.T)
 					t.Fatal("test did not leave a pending journal", err)
 				}
 				p := s.provider
-				p.Accounts = func() []Account { return []Account{{ID: id, Revision: "synthetic-v1"}} }
+				p.ListAccounts = func() ([]Account, error) {
+					return []Account{{ID: id, AuthorizationMethod: "chatgpt", Revision: "synthetic-v1"}}, nil
+				}
 				restarted, err := New(filepath.Dir(s.disk.Root), p)
 				if err != nil {
 					t.Fatal(err)
@@ -220,10 +222,10 @@ func TestInsightPendingJournalCleanupFailureNeverResurrectsHistory(t *testing.T)
 					if unavailable.Load() {
 						return Account{}, false, errors.New("final lookup failed")
 					}
-					return Account{ID: id, Revision: "synthetic-v1", CanQuery: true}, subject == id, nil
+					return Account{ID: id, AuthorizationMethod: "chatgpt", Revision: "synthetic-v1", CanQuery: true}, subject == id, nil
 				}
 				restarted.provider.Acquire = func(ctx context.Context, _ string) (*Lease, error) {
-					return &Lease{Context: ctx, Validate: ctx.Err, Release: func() {},
+					return &Lease{Context: ctx, AuthorizationRevision: "synthetic-v1", Validate: ctx.Err, Release: func() {},
 						Query: func(context.Context, protocol.InsightsOptions) protocol.InsightResult {
 							return protocol.InsightResult{Usage: &protocol.InsightUsage{Source: "new-unconfirmed"}}
 						}}, nil
@@ -269,7 +271,7 @@ func TestInsightPendingJournalCleanupFailureNeverResurrectsHistory(t *testing.T)
 
 func TestInsightPrunePreservesRetainedCredentialJournalAndUnknownFiles(t *testing.T) {
 	id := "credential:" + strings.Repeat("e", 64)
-	s := newCleanupService(t, Provider{Accounts: func() []Account { return nil }, RetainedIDs: func() []string { return []string{id} }})
+	s := newCleanupService(t, Provider{ListAccounts: func() ([]Account, error) { return nil, nil }, ListRetainedIDs: func() ([]string, error) { return []string{id}, nil }})
 	writeCleanupSnapshot(t, s, id)
 	if err := s.beginSnapshotCommit(t.Context(), id, "unfinished"); err != nil {
 		t.Fatal(err)

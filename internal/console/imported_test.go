@@ -56,7 +56,7 @@ func TestBatchAPIImportsWithoutStartingAndRequiresExplicitSelection(t *testing.T
 			if action == "reauthorize-batch" {
 				path, body = "/api/jobs/reauthorize-batch", map[string]any{"ids": []string{j.ID}}
 			}
-			w = frontendRequest(s, http.MethodPost, path, body, "test")
+			w = currentAccountRequest(s, http.MethodPost, path, body, "test")
 			if w.Code != http.StatusOK {
 				t.Fatal("explicit operation rejected", w.Code, w.Body.String())
 			}
@@ -84,9 +84,18 @@ func TestBatchReimportRetainsProxyAndCountsUnchangedAccounts(t *testing.T) {
 	}
 	j := m.List()[0]
 	// A bare-email import preserves its account-specific mailbox even when the
-	// browser currently has a different global mail configuration.
-	m.Update(j.ID, map[string]any{"mailApiUrl": "https://original-mail.example/messages"})
-	frontendRequest(s, http.MethodPost, "/api/mail-request-config", map[string]any{"config": map[string]any{"url": "https://new-mail.example/messages", "method": "GET"}}, "test")
+	// service has a different global mail configuration.
+	updated, created, err := m.SubmitUniqueEmail(jobs.Spec{
+		Email: j.Email, Input: map[string]any{"mailApiUrl": "https://original-mail.example/messages"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created || updated == nil || updated.ID != j.ID ||
+		updated.LastOperationType != j.LastOperationType || !updated.LastOperationAt.Equal(j.LastOperationAt) {
+		t.Fatal("mailbox edit replaced the account or changed its operation")
+	}
+	saveTestMailSettings(t, s, http.MethodPost, "https://new-mail.example/messages", "{}")
 	w = frontendRequest(s, http.MethodPost, "/api/jobs/batch", map[string]any{"text": "EXISTING@example.test\nnew@example.test"}, "test")
 	var result struct {
 		Created int `json:"created"`
@@ -102,7 +111,7 @@ func TestBatchReimportRetainsProxyAndCountsUnchangedAccounts(t *testing.T) {
 	if got.Input["proxyUrl"] != "http://proxy.example:8080" || got.Input["password"] != "Original-password9!" || got.MailAPIURL != "https://original-mail.example/messages" {
 		t.Fatal("bare reimport discarded account credentials")
 	}
-	w = frontendRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/retry", map[string]any{}, "test")
+	w = currentAccountRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/retry", map[string]any{}, "test")
 	if w.Code != http.StatusOK {
 		t.Fatal(w.Code)
 	}
@@ -122,12 +131,7 @@ func TestBatchReimportRetainsProxyAndCountsUnchangedAccounts(t *testing.T) {
 func TestLocalBatchImportIgnoresBrokenMailAndProxyDocuments(t *testing.T) {
 	s, m := newMonitorTestServer(t)
 	m.SetCredentialStore(credentials.NewMemoryStore())
-	protector, err := credentials.NewMemoryStateProtector()
-	if err != nil {
-		t.Fatal(err)
-	}
-	root := t.TempDir()
-	s.integrationSettings = settings.New(root, protector)
+	root := s.cfg.OutputRoot
 	for _, scope := range []settings.Scope{settings.Mail, settings.Proxy} {
 		if _, err := s.integrationSettings.Save(t.Context(), scope, 0, json.RawMessage(`{}`)); err != nil {
 			t.Fatal(err)

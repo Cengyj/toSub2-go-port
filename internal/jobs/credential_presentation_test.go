@@ -122,7 +122,7 @@ func TestCredentialPresentationCommitsDeferredExplicitClear(t *testing.T) {
 	m.Start()
 	waitDeferredSignal(t, ready, "clear fixture waiting for input")
 	beforeWrites := vault.writes.Load()
-	if !m.InputForStage(job.ID, "password", map[string]any{"totpSecret": "", "proxyUrl": "", "mailApiUrl": ""}) {
+	if !m.InputForStageExpected(job.ID, currentTestPrompt(m, job.ID, "password"), map[string]any{"totpSecret": "", "proxyUrl": "", "mailApiUrl": ""}) {
 		t.Fatal("explicit clear at the compatibility input boundary was rejected")
 	}
 	finish()
@@ -171,7 +171,7 @@ func TestCredentialPresentationKeepsBusinessFailureWhenDeferredSaveFails(t *test
 	m.Start()
 	waitDeferredSignal(t, ready, "two independent outcomes fixture")
 	beforeWrites := vault.writes.Load()
-	if !m.InputForStage(job.ID, "password", map[string]any{"mailRequestBody": "synthetic-edited-body"}) {
+	if !m.InputForStageExpected(job.ID, currentTestPrompt(m, job.ID, "password"), map[string]any{"mailRequestBody": "synthetic-edited-body"}) {
 		t.Fatal("independent mail edit was rejected")
 	}
 	vault.mu.Lock()
@@ -244,7 +244,7 @@ func TestCredentialPresentationKeepsTerminalOutcomeOnDeferredFailure(t *testing.
 			m.Start()
 			waitDeferredSignal(t, ready, "terminal outcome fixture")
 			beforeWrites := vault.writes.Load()
-			if !m.InputForStage(job.ID, "password", map[string]any{"mailRequestBody": "synthetic-process-only-draft"}) {
+			if !m.InputForStageExpected(job.ID, currentTestPrompt(m, job.ID, "password"), map[string]any{"mailRequestBody": "synthetic-process-only-draft"}) {
 				t.Fatal("independent draft was rejected")
 			}
 			vault.mu.Lock()

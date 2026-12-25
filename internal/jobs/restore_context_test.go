@@ -19,7 +19,7 @@ func TestRestoreCancellationDoesNotPublishEarlierAccounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	metadata := []byte(`{"version":1,"jobs":[{"id":"first","email":"first@example.test","status":"queued","queued_at":"2026-01-01T00:00:00Z"},{"id":"second","email":"second@example.test","status":"queued","queued_at":"2026-01-02T00:00:00Z"}]}`)
+	metadata := []byte(`{"version":2,"trash":[],"jobs":[{"id":"first","email":"first@example.test","status":"queued","queued_at":"2026-01-01T00:00:00Z"},{"id":"second","email":"second@example.test","status":"queued","queued_at":"2026-01-02T00:00:00Z"}]}`)
 	metadataPath := filepath.Join(st.Root, "job-meta.json")
 	if err := os.WriteFile(metadataPath, metadata, 0600); err != nil {
 		t.Fatal(err)
@@ -97,7 +97,7 @@ func TestRestoreMetadataFailureDoesNotPublishRunnableAccounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	metadata := []byte(`{"version":1,"jobs":[{"id":"queued","email":"commit@example.test","status":"queued"}]}`)
+	metadata := []byte(`{"version":2,"trash":[],"jobs":[{"id":"queued","email":"commit@example.test","status":"queued"}]}`)
 	path, backup := filepath.Join(st.Root, "job-meta.json"), filepath.Join(st.Root, "original-metadata.json")
 	if err := os.WriteFile(path, metadata, 0600); err != nil {
 		t.Fatal(err)
@@ -149,6 +149,7 @@ func TestRestoreMetadataFailureDoesNotPublishRunnableAccounts(t *testing.T) {
 
 type cancelRestoreVault struct {
 	blockLoadAt            int32
+	candidate              credentials.Credentials
 	blockSave              bool
 	entered                chan struct{}
 	loads, saves, unscoped atomic.Int32
@@ -172,6 +173,9 @@ func (v *cancelRestoreVault) LoadContext(ctx context.Context, _ string) (credent
 		<-ctx.Done()
 		return credentials.Credentials{}, ctx.Err()
 	}
+	if v.blockSave {
+		return v.candidate, nil
+	}
 	return credentials.Credentials{}, os.ErrNotExist
 }
 func (v *cancelRestoreVault) SaveContext(ctx context.Context, _ string, _ credentials.Credentials) error {
@@ -187,15 +191,15 @@ func (v *cancelRestoreVault) DeleteContext(context.Context, string) error { retu
 
 func TestRestoreCancelsEveryCredentialRecoveryCall(t *testing.T) {
 	cases := []struct {
-		name                     string
-		blockLoadAt              int32
-		privateName, privateJSON string
+		name        string
+		blockLoadAt int32
+		privateName string
 	}{
 		{name: "initial_load", blockLoadAt: 1},
 		{name: "private_result_load", blockLoadAt: 2},
 		{name: "final_reload", blockLoadAt: 3},
-		{name: "password_result_save", privateName: "password-add-result.json", privateJSON: `{"version":1,"email":"restore@example.com","password":"Fixture-password9!"}`},
-		{name: "totp_result_save", privateName: "totp-setup-result.json", privateJSON: `{"version":1,"email":"restore@example.com","secret":"JBSWY3DPEHPK3PXP","activation_succeeded":true}`},
+		{name: "password_result_save", privateName: "password-add-result.json"},
+		{name: "totp_result_save", privateName: "totp-setup-result.json"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -208,16 +212,25 @@ func TestRestoreCancelsEveryCredentialRecoveryCall(t *testing.T) {
 			if err := os.MkdirAll(dir, 0700); err != nil {
 				t.Fatal(err)
 			}
-			metadata := []byte(`{"id":"restore-fixture","email":"restore@example.com","status":"interrupted"}`)
+			metadata := []byte(`{"version":2,"trash":[],"jobs":[{"id":"restore-fixture","email":"restore@example.com","status":"interrupted"}]}`)
 			if err := os.WriteFile(filepath.Join(dir, "job-meta.json"), metadata, 0600); err != nil {
 				t.Fatal(err)
 			}
+			vault := &cancelRestoreVault{blockLoadAt: tc.blockLoadAt, blockSave: tc.privateName != "", entered: make(chan struct{})}
+			var original []byte
 			if tc.privateName != "" {
-				if err := os.WriteFile(filepath.Join(dir, tc.privateName), []byte(tc.privateJSON), 0600); err != nil {
+				path := filepath.Join(dir, tc.privateName)
+				if tc.privateName == "password-add-result.json" {
+					vault.candidate.PendingPassword = "Fixture-password9!"
+					writePasswordResultFixture(t, path, "restore@example.com", vault.candidate.PendingPassword)
+				} else {
+					writeSetupResultFixture(t, path, "restore@example.com", "JBSWY3DPEHPK3PXP", &vault.candidate)
+				}
+				original, err = os.ReadFile(path)
+				if err != nil {
 					t.Fatal(err)
 				}
 			}
-			vault := &cancelRestoreVault{blockLoadAt: tc.blockLoadAt, blockSave: tc.privateName != "", entered: make(chan struct{})}
 			m := NewManager(context.Background(), 1, st, nil)
 			m.SetCredentialStore(vault)
 			ctx, cancel := context.WithCancel(context.Background())
@@ -250,7 +263,7 @@ func TestRestoreCancelsEveryCredentialRecoveryCall(t *testing.T) {
 				if vault.saves.Load() != 1 || vault.loads.Load() != 2 {
 					t.Fatal("restore continued after canceled private result save")
 				}
-				if data, err := os.ReadFile(filepath.Join(dir, tc.privateName)); err != nil || string(data) != tc.privateJSON {
+				if data, err := os.ReadFile(filepath.Join(dir, tc.privateName)); err != nil || !bytes.Equal(data, original) {
 					t.Fatal("canceled recovery removed pending private result")
 				}
 			}

@@ -3,12 +3,12 @@ package console
 import "testing"
 
 const protectedSettingsHarness = `
-var protectedOptions={token:"A",enabled:true,scope:"mail",legacyKeys:["legacy-mail"]};
+var protectedOptions={token:"A",scope:"mail"};
 function renderProtected(){hookCursor=0;const value=Insights.useProtectedIntegrationSettings(protectedOptions);for(const run of effectQueue.splice(0))run();return value;}
 function protectedSnapshot(config,revision=0,verified=false){return {version:1,scope:protectedOptions.scope,revision,config,credentialPersistence:"plaintext",verified,applied:false};}
 `
 
-func TestFrontendProtectedSettingsRequireVerifiedReadbackBeforeRemovingBrowserSecrets(t *testing.T) {
+func TestFrontendProtectedSettingsRequireVerifiedReadback(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/protectedIntegrationSettings.js")
 	frontendPollingRun(t, vm, protectedSettingsHarness+`
 storage.set("legacy-mail","private-browser-copy");var protection=renderProtected();
@@ -16,7 +16,7 @@ assert(requests.length===1&&!requests[0].options.method,"initial protection read
 ok(requests[0],protectedSnapshot({method:"GET",serverOnly:true},4));
 `)
 	frontendPollingRun(t, vm, `
-protection=renderProtected();assert(protection.migrationRequired&&protection.adopted.config.serverOnly&&protection.ready&&storage.has("legacy-mail"),"saved settings must take effect without deleting the browser copy");
+protection=renderProtected();assert(protection.adopted.config.serverOnly&&protection.ready&&storage.has("legacy-mail"),"saved settings must take effect without deleting the browser copy");
 var candidate={method:"POST",unknown:{enabled:false,count:0,models:[]}};var oldSave=protection.save;
 oldSave(candidate);oldSave(candidate);
 assert(requests.length===2&&requests[1].options.method==="PUT","duplicate secure save escaped before render");
@@ -36,61 +36,53 @@ assert(storage.has("legacy-mail"),"read alone cleared old secret before confirma
 ok(requests[3],protectedSnapshot(candidate,5,true));
 `)
 	frontendPollingRun(t, vm, `
-protection=renderProtected();assert(!storage.has("legacy-mail")&&!protection.uncertain&&protection.ready,"confirmed migration did not settle");
-assert(requests.length===4,"migration contacted provider or retried");unmount();assert(timers.size===0,"protection leaked request deadline");
+protection=renderProtected();assert(storage.has("legacy-mail")&&!protection.uncertain&&protection.ready,"confirmed save did not settle or modified browser data");
+assert(requests.length===4,"confirmation contacted provider or retried");unmount();assert(timers.size===0,"protection leaked request deadline");
 `)
 }
 
-func TestFrontendProtectedSettingsCleanOnlyReviewedCopies(t *testing.T) {
+func TestFrontendProtectedSettingsNeverAccessBrowserSecrets(t *testing.T) {
 	for _, scope := range []string{"mail", "proxy", "sub2api", "sms"} {
-		t.Run(scope, func(t *testing.T) {
-			for _, change := range []string{"same", "changed", "new", "read-failure", "lost-reply"} {
-				t.Run(change, func(t *testing.T) {
-					vm := frontendInsightsVM(t, "hooks/protectedIntegrationSettings.js")
-					if err := vm.Set("integration", scope); err != nil {
-						t.Fatal(err)
-					}
-					if err := vm.Set("concurrentEdit", change); err != nil {
-						t.Fatal(err)
-					}
-					frontendPollingRun(t, vm, protectedSettingsHarness+`
-protectedOptions.scope=integration;
-protectedOptions.legacyKeys=integration==="sms"?["legacy-sms","legacy-key","legacy-service"]:["legacy-"+integration];
-const keys=protectedOptions.legacyKeys,lastKey=keys[keys.length-1],configured={method:"GET"};
-if(concurrentEdit!=="new")keys.forEach((key,i)=>storage.set(key,"before-"+i));
-const read=window.localStorage.getItem.bind(window.localStorage);
-const remove=window.localStorage.removeItem.bind(window.localStorage);
-let removed=0;
-window.localStorage.removeItem=key=>{removed++;remove(key)};
-renderProtected();ok(requests[0],protectedSnapshot(null));
-`)
-					frontendPollingRun(t, vm, `
-renderProtected().save(configured);
-if(concurrentEdit==="lost-reply") requests[1].reject(new Error("synthetic"));
-else {
- if(concurrentEdit==="changed"||concurrentEdit==="new")storage.set(lastKey,"later-private");
- if(concurrentEdit==="read-failure")window.localStorage.getItem=key=>{if(key===lastKey)throw new Error("denied");return read(key)};
- ok(requests[1],protectedSnapshot(configured,1,true));
-}`)
-					if change == "lost-reply" {
-						frontendPollingRun(t, vm, `renderProtected().confirm();ok(requests[2],protectedSnapshot(configured,1));`)
-						frontendPollingRun(t, vm, `storage.set(lastKey,"later-private");ok(requests[3],protectedSnapshot(configured,1,true));`)
-					}
-					frontendPollingRun(t, vm, `
-const protectedState=renderProtected();
-assert(protectedState.ready&&protectedState.snapshot.verified&&!protectedState.error,"browser cleanup changed the confirmed service receipt");
-assert(requests.filter(r=>r.options.method==="PUT").length===1,"confirmation replayed the settings write");
-if(concurrentEdit==="same"){
- assert(removed===keys.length&&!keys.some(key=>storage.has(key))&&!protectedState.migrationRequired,"unchanged browser copy was not cleaned");
+		for _, scenario := range []string{"empty", "read_failed", "saved", "lost_reply"} {
+			t.Run(scope+"/"+scenario, func(t *testing.T) {
+				vm := frontendInsightsVM(t, "hooks/"+scope+"Settings.js")
+				frontendPollingRun(t, vm, `
+const scope="`+scope+`",scenario="`+scenario+`";
+let accessed=0;
+const fail=()=>{accessed++;throw new Error("browser access forbidden");};
+window.localStorage={getItem:fail,setItem:fail,removeItem:fail};
+`+protectedEditorHarness+`
+assert(requests.length===1&&!requests[0].options.method&&requests[0].url==="/api/integration-settings/"+scope,"missing initial private read");
+if(scenario==="read_failed")requests[0].reject(new Error("offline"));
+else ok(requests[0],snapshot(scenario==="empty"?null:form.value("1"),scenario==="empty"?0:1));`)
+				frontendPollingRun(t, vm, `
+renderEditor();const h=renderEditor();
+assert(!accessed&&requests.length===1,"initial read accessed browser secrets or wrote to service");
+if(scenario==="read_failed"||scenario==="empty"){
+ assert(h.protection.ready===(scenario==="empty")&&h.protection.canSave===(scenario==="empty"),"failed read silently authorized a save");
+ if(scope==="mail")assert(h.settings.method==="GET"&&!h.settings.url&&h.settings.headersText==="{}"&&!("legacyConfig" in h),"local mail configuration appeared");
+ if(scope==="proxy")assert(!h.value&&!h.draft&&JSON.stringify(h.commandOptions)==='{"useSavedProxy":true}',"local proxy configuration appeared");
+ if(scope==="sub2api")assert(!h.settings.adminApiKey&&!h.settings.baseUrl&&!h.settings.groupIds.length,"local upload configuration appeared");
+ if(scope==="sms")assert(!h.provider.ready&&!h.provider.config.apiKey&&!h.provider.config.serviceId,"local SMS configuration appeared");
 }else{
- assert(!removed&&storage.has(lastKey),"another tab's copy was erased after "+concurrentEdit);
- assert(protectedState.migrationRequired&&protectedState.notice.includes("浏览器")&&!protectedState.notice.includes("later-private"),"preserved copy needs a private, actionable warning");
- assert(!JSON.stringify(protectedState).includes("before-")&&!JSON.stringify(protectedState).includes("later-private"),"legacy content entered the public hook state");
+ checkEditor("1","1");edit("2");form.save(renderEditor());
+ assert(requests.length===2&&requests[1].options.method==="PUT"&&JSON.parse(requests[1].options.body).revision===1,"save did not bind the service generation");
+ const sent=JSON.parse(requests[1].options.body).config;
+ if(scenario==="lost_reply")requests[1].reject(new Error("offline"));
+ else ok(requests[1],{...snapshot(sent,2,true),applied:true});
+}`)
+				if scenario == "lost_reply" {
+					frontendPollingRun(t, vm, `renderEditor().protection.confirm();ok(requests[2],snapshot(JSON.parse(requests[1].options.body).config,2));`)
+					frontendPollingRun(t, vm, `ok(requests[3],{...snapshot(JSON.parse(requests[1].options.body).config,2,true),applied:true});`)
+				}
+				frontendPollingRun(t, vm, `
+if(scenario==="saved"||scenario==="lost_reply"){
+ checkEditor("2","2");
+ assert(requests.filter(r=>r.options.method==="PUT").length===1,"confirmation replayed the settings write");
 }
-unmount();`)
-				})
-			}
-		})
+assert(!accessed,"editor accessed browser secrets");unmount();`)
+			})
+		}
 	}
 }
 
@@ -106,7 +98,7 @@ protection=renderProtected();assert(requests.length===3&&storage.has("legacy-mai
 protection.adoptServer();ok(requests[3],protectedSnapshot({method:"GET",otherBrowser:true},2));
 `)
 	frontendPollingRun(t, vm, `ok(requests[4],protectedSnapshot({method:"GET",otherBrowser:true},2,true));`)
-	frontendPollingRun(t, vm, `protection=renderProtected();assert(protection.adopted.explicit&&protection.adopted.config.otherBrowser&&!storage.has("legacy-mail"),"explicit adopt failed");assert(requests.filter(r=>r.options.method==="PUT").length===1,"conflict overwrote another browser");unmount();`)
+	frontendPollingRun(t, vm, `protection=renderProtected();assert(protection.adopted.explicit&&protection.adopted.config.otherBrowser&&storage.has("legacy-mail"),"explicit adopt failed");assert(requests.filter(r=>r.options.method==="PUT").length===1,"conflict overwrote another browser");unmount();`)
 }
 
 func TestFrontendProtectedSettingsStaleTokenCannotCleanOrCommit(t *testing.T) {
@@ -123,17 +115,8 @@ ok(requests[1],protectedSnapshot({method:"POST"},1,true));
 	frontendPollingRun(t, vm, `assert(storage.has("legacy-mail")&&!renderProtected().loaded,"stale token response cleared source or published state");unmount();`)
 }
 
-func TestFrontendProtectedSettingsCleanupFailureKeepsConfirmedServerResult(t *testing.T) {
-	vm := frontendInsightsVM(t, "hooks/protectedIntegrationSettings.js")
-	frontendPollingRun(t, vm, protectedSettingsHarness+`
-storage.set("legacy-mail","copy");renderProtected();ok(requests[0],protectedSnapshot(null));
-`)
-	frontendPollingRun(t, vm, `var protection=renderProtected();window.localStorage.removeItem=()=>{throw new Error("denied")};protection.save({method:"GET"});ok(requests[1],protectedSnapshot({method:"GET"},1,true));`)
-	frontendPollingRun(t, vm, `protection=renderProtected();assert(protection.loaded&&protection.snapshot.verified&&protection.migrationRequired&&protection.ready&&!protection.error&&protection.notice.includes("旧副本"),"browser failure concealed protected commit or claimed cleanup");assert(storage.has("legacy-mail")&&requests.length===2,"cleanup failure replayed server write");unmount();`)
-}
-
 const protectedMailHarness = `
-function renderMail(){hookCursor=0;const value=Insights.useMailSettings({token:"A",protectedStorage:true,onError:()=>{}});for(const run of effectQueue.splice(0))run();return value;}
+function renderMail(){hookCursor=0;const value=Insights.useMailSettings({token:"A"});for(const run of effectQueue.splice(0))run();return value;}
 function mailSnapshot(config,revision=0,verified=false){return {version:1,scope:"mail",revision,config,credentialPersistence:"plaintext",verified,applied:true};}
 `
 
@@ -155,7 +138,7 @@ var saved=JSON.parse(requests[1].options.body).config;mail.editor.setMailRequest
 func TestFrontendProtectedProxyPreservesEditsMadeDuringSave(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/proxySettings.js")
 	frontendPollingRun(t, vm, `
-function renderProxy(){hookCursor=0;const value=Insights.useProxySettings({token:"A",protectedStorage:true});for(const run of effectQueue.splice(0))run();return value;}
+function renderProxy(){hookCursor=0;const value=Insights.useProxySettings({token:"A"});for(const run of effectQueue.splice(0))run();return value;}
 var proxy=renderProxy();ok(requests[0],{version:1,scope:"proxy",revision:0,config:null,credentialPersistence:"plaintext",verified:false,applied:false});
 `)
 	frontendPollingRun(t, vm, `proxy=renderProxy();proxy.setDraft("http://first.invalid:8080");proxy=renderProxy();proxy.save(proxy.draft);proxy.setDraft("http://later.invalid:8080");ok(requests[1],{version:1,scope:"proxy",revision:1,config:{url:"http://first.invalid:8080"},credentialPersistence:"plaintext",verified:true,applied:false});`)
@@ -165,26 +148,26 @@ var proxy=renderProxy();ok(requests[0],{version:1,scope:"proxy",revision:0,confi
 func TestFrontendProtectedSub2UnknownApplyNeverRepeatsStorageOrRemoteWork(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/sub2apiSettings.js")
 	frontendPollingRun(t, vm, `
-function renderSub2(){hookCursor=0;const value=Insights.useSub2ApiSettings({token:"A",enabled:false,activePage:"settings",settingsTab:"sub2api",protectedStorage:true});for(const run of effectQueue.splice(0))run();return value;}
+function renderSub2(){hookCursor=0;const value=Insights.useSub2ApiSettings({token:"A",enabled:false,activePage:"settings",settingsTab:"sub2api"});for(const run of effectQueue.splice(0))run();return value;}
 var sub2=renderSub2();ok(requests[0],{version:1,scope:"sub2api",revision:0,config:null,credentialPersistence:"plaintext",verified:false,applied:false});
 `)
-	frontendPollingRun(t, vm, `sub2=renderSub2();sub2.editor.saveSub2ApiSettings({preventDefault(){}});var saved=JSON.parse(requests[1].options.body).config;ok(requests[1],{version:1,scope:"sub2api",revision:1,config:saved,credentialPersistence:"plaintext",verified:true,applied:false});`)
+	frontendPollingRun(t, vm, `sub2=renderSub2();sub2.editor.setSub2apiSettingsDraft(d=>({...d,baseUrl:"https://synthetic.invalid",adminApiKey:"`+fixtureScopedKey+`"}));sub2=renderSub2();sub2.editor.saveSub2ApiSettings({preventDefault(){}});var saved=JSON.parse(requests[1].options.body).config;ok(requests[1],{version:1,scope:"sub2api",revision:1,config:saved,credentialPersistence:"plaintext",verified:true,applied:false});`)
 	frontendPollingRun(t, vm, `assert(requests.length===3&&requests[2].url==="/api/sub2api/monitor"&&JSON.parse(requests[2].options.body).protectedRevision===1,"protected save did not apply separately with its committed revision");requests[2].reject(new Error("lost monitor apply"));`)
 	frontendPollingRun(t, vm, `sub2=renderSub2();assert(sub2.verificationRequired&&!sub2.applied&&sub2.protection.snapshot.verified,"unknown apply discarded storage or claimed applied");sub2.editor.applySaved();sub2.editor.saveSub2ApiSettings({preventDefault(){}});assert(requests.length===3,"unknown monitor apply replayed");sub2.editor.verifySub2ApiSettings();`)
 	frontendPollingRun(t, vm, `ok(requests[3],{configured:true,enabled:false,baseUrl:"https://synthetic.invalid",groupIds:[],excludedPlanTypes:[],openaiRequestTimezone:"UTC"});`)
 	frontendPollingRun(t, vm, `sub2=renderSub2();assert(!sub2.verificationRequired&&!sub2.applied&&sub2.editor.sub2apiSettingsError.includes("持久化"),"readback falsely proved apply durability");assert(requests.filter(r=>r.options.method==="PUT").length===1&&requests.filter(r=>r.url==="/api/sub2api/monitor"&&r.options.method==="POST").length===1,"verification repeated a mutation");unmount();`)
 }
 
-func TestFrontendProtectedMailUsesLegacyOnlyWhenServiceHasNoSettings(t *testing.T) {
+func TestFrontendProtectedMailIgnoresOldBrowserConfiguration(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/mailSettings.js")
 	frontendPollingRun(t, vm, protectedMailHarness+`
 var key="chatgpt-onboarding.mail-request-settings-v1";
 storage.set(key,JSON.stringify({method:"POST",url:"https://old.synthetic.invalid/mail",headersText:"{}"}));
-var mail=renderMail();assert(mail.legacyConfig.method==="POST","legacy configuration unavailable while settings read pending");ok(requests[0],mailSnapshot(null));
+var mail=renderMail();assert(mail.settings.method==="GET"&&!mail.settings.url&&!mail.legacyConfig,"browser mail was loaded while private read pending");ok(requests[0],mailSnapshot(null));
 `)
-	frontendPollingRun(t, vm, `mail=renderMail();assert(mail.legacyConfig.url.includes("old.synthetic")&&requests.length===1,"empty service required migration");
+	frontendPollingRun(t, vm, `mail=renderMail();assert(!mail.settings.url&&!mail.legacyConfig&&requests.length===1,"empty service used browser configuration");
 mail.protection.reload();ok(requests[1],mailSnapshot({method:"GET",headersText:'{"Saved":"current"}'},1));`)
-	frontendPollingRun(t, vm, `renderMail();mail=renderMail();assert(!mail.legacyConfig&&mail.settings.headersText.includes("Saved")&&storage.has(key),"saved service did not supersede browser fallback");assert(requests.length===2,"reading a later revision issued a write");unmount();`)
+	frontendPollingRun(t, vm, `renderMail();mail=renderMail();assert(!mail.legacyConfig&&mail.settings.headersText.includes("Saved")&&storage.has(key),"saved service configuration unavailable");assert(requests.length===2,"reading a later revision issued a write");unmount();`)
 }
 
 func TestFrontendProtectedMailConflictKeepsDraftAndAllowsServerChoice(t *testing.T) {
@@ -202,7 +185,7 @@ renderMail();ok(requests[0],mailSnapshot(firstConfig,3));`)
 func TestFrontendProtectedSub2ApplySavedBindsRevisionAndRejectsConflict(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/sub2apiSettings.js")
 	frontendPollingRun(t, vm, `
-function renderSub2(){hookCursor=0;const value=Insights.useSub2ApiSettings({token:"A",enabled:false,activePage:"settings",settingsTab:"sub2api",protectedStorage:true});for(const run of effectQueue.splice(0))run();return value;}
+function renderSub2(){hookCursor=0;const value=Insights.useSub2ApiSettings({token:"A",enabled:false,activePage:"settings",settingsTab:"sub2api"});for(const run of effectQueue.splice(0))run();return value;}
 var config={baseUrl:"https://synthetic.invalid",adminApiKey:"`+fixtureScopedKey+`",groupIds:[]};
 storage.delete("chatgpt-onboarding.sub2api-upload-settings-v1");
 renderSub2();ok(requests[0],{version:1,scope:"sub2api",revision:7,config,credentialPersistence:"plaintext",verified:false,applied:false});
@@ -214,7 +197,7 @@ renderSub2();ok(requests[0],{version:1,scope:"sub2api",revision:7,config,credent
 func TestFrontendProtectedSub2PassiveReadDoesNotInventDirtyDraft(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/sub2apiSettings.js")
 	frontendPollingRun(t, vm, `
-function renderSub2(){hookCursor=0;const value=Insights.useSub2ApiSettings({token:"A",enabled:true,activePage:"settings",settingsTab:"sub2api",protectedStorage:true});for(const run of effectQueue.splice(0))run();return value;}
+function renderSub2(){hookCursor=0;const value=Insights.useSub2ApiSettings({token:"A",enabled:true,activePage:"settings",settingsTab:"sub2api"});for(const run of effectQueue.splice(0))run();return value;}
 var sub2=renderSub2();sub2.open();sub2=renderSub2();assert(!sub2.dirty,"opening pristine Sub2 settings invented a draft");
 `)
 	frontendPollingRun(t, vm, `

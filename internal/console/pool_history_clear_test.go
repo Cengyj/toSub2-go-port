@@ -278,11 +278,13 @@ func TestPoolHistoryClearRequiresOriginalMaintenanceResult(t *testing.T) {
 	}
 }
 
-func TestPoolHistoryClearKeepsAdoptedLegacyDueTime(t *testing.T) {
+func TestPoolHistoryClearChecksRecordedDueTime(t *testing.T) {
 	s := localReadConsole(t, 0, 0)
 	at := time.Unix(1700000000, 0).UTC()
-	parent := historyPoolCycle("legacy-owner", "cpa", at)
-	run := replenish.Run{Schema: 1, OperationID: "legacy-schedule", Target: "cpa", Action: "auto-maintain",
+	parent := historyPoolCycle("schedule-owner", "cpa", at)
+	run := replenish.Run{Schema: 1, OperationID: "recorded-schedule", Target: "cpa", Action: "auto-maintain", Scheduled: true,
+		PolicySnapshot: &replenish.RunPolicy{IntervalMinutes: 7}, NextInspectionAt: parent.FinishedAt.Add(7 * time.Minute),
+		CleanupStage: &replenish.RunStage{Code: "disabled"}, ReplenishStage: &replenish.RunStage{Code: "disabled"},
 		At: at.Add(-time.Hour), FinishedAt: parent.FinishedAt, Code: "automatic_complete",
 		PolicyRevision: 1, ConfigRevision: "historical-connection"}
 	root := filepath.Join(s.cfg.OutputRoot, "inventory-control-v1", run.Target)
@@ -292,7 +294,7 @@ func TestPoolHistoryClearKeepsAdoptedLegacyDueTime(t *testing.T) {
 	writeSafetyDocument(t, pointer, map[string]any{"operationId": run.OperationID, "intervalMinutes": 7})
 	adopted, err := s.replenish.ScheduleState(t.Context(), run.Target)
 	if err != nil || !adopted.NextInspectionAt.Equal(run.FinishedAt.Add(7*time.Minute)) {
-		t.Fatal("could not reproduce legacy due time", err)
+		t.Fatal("current schedule lost its due time", err)
 	}
 	parent.Maintenance = poolMaintenanceProjection(adopted)
 	writePoolHistoryCycle(t, s, parent)
@@ -300,7 +302,7 @@ func TestPoolHistoryClearKeepsAdoptedLegacyDueTime(t *testing.T) {
 	exact := "target=cpa&operationId=" + parent.ID
 	rows, count, _ := readPoolHistoryPage(t, s, exact)
 	if count != 1 || len(rows) != 1 || rows[0].Pipeline == nil || rows[0].Pipeline.State != "settled" {
-		t.Error("legacy due time absent from run was treated as a conflict")
+		t.Error("moving the pointer changed the original due time")
 	}
 	assertClearHistory(t, s, "cpa", 1, 0)
 	assertArchivePage(t, s, "/api/pool-monitor/runs", 0)

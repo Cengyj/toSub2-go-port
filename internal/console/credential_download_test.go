@@ -19,6 +19,10 @@ import (
 	"tosub2-go-port/internal/protocol"
 )
 
+func confirmedPrivateSelection(s *Server, ids ...string) map[string]any {
+	return map[string]any{"ids": ids, "accounts": confirmedAccountRows(s, ids...)}
+}
+
 func saveDownloadGrant(t *testing.T, s *Server, m *jobs.Manager, id, email, client string) []byte {
 	t.Helper()
 	if _, err := m.Submit(jobs.Spec{ID: id, Email: email, ImportOnly: true}); err != nil {
@@ -92,23 +96,20 @@ func TestCredentialDownloadFormatsAndEmailFilenames(t *testing.T) {
 		t.Fatal(err)
 	}
 	batch := func(query string, ids ...string) *httptest.ResponseRecorder {
-		return frontendRequest(s, http.MethodPost, "/api/jobs/download-batch"+query, map[string]any{"ids": ids}, "test")
-	}
-	get := func(id, query string) *httptest.ResponseRecorder {
-		return frontendRequest(s, http.MethodGet, "/api/jobs/"+id+"/download"+query, nil, "test")
+		return frontendRequest(s, http.MethodPost, "/api/jobs/download-batch"+query, confirmedPrivateSelection(s, ids...), s.token)
 	}
 	name := email + ".json"
 	for _, format := range []string{"sub2api", "cpa"} {
 		t.Run(format, func(t *testing.T) {
 			query := "?format=" + format
-			for _, w := range []*httptest.ResponseRecorder{get("old", query), batch(query, "waiting", "old", "old")} {
+			for _, w := range []*httptest.ResponseRecorder{batch(query, "old"), batch(query, "waiting", "old")} {
 				checkDownloadHeaders(t, w, name, "application/json")
 				checkDownloadCredential(t, w.Body.Bytes(), format, email, "fixture-refresh-old")
 				if format == "sub2api" && (!strings.Contains(w.Body.String(), "9007199254740993") || !strings.Contains(w.Body.String(), "9007199254740995") || !strings.Contains(w.Body.String(), `"proxies":[{"id":42}]`)) {
 					t.Fatal("Sub2API export changed vendor fields or proxy data")
 				}
 			}
-			w := batch(query, "old", "waiting", "new", "new")
+			w := batch(query, "old", "waiting", "new")
 			checkDownloadHeaders(t, w, "credentials.zip", "application/zip")
 			zipFile, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
 			if err != nil || len(zipFile.File) != 2 {
@@ -131,24 +132,23 @@ func TestCredentialDownloadFormatsAndEmailFilenames(t *testing.T) {
 			}
 		})
 	}
-	native := get("old", "")
-	checkDownloadHeaders(t, native, name, "application/json")
-	if !bytes.Equal(native.Body.Bytes(), original) {
-		t.Fatal("format selection modified the native saved export")
+	onDisk, err := os.ReadFile(filepath.Join(s.cfg.OutputRoot, "old", "sub2api-import-oauth.json"))
+	if err != nil || !bytes.Equal(onDisk, original) {
+		t.Fatal("format selection modified the saved export", err)
 	}
-	for _, query := range []string{"?format=text", "?format=", "?format=%zz", "?format=cpa&format=sub2api"} {
-		for _, w := range []*httptest.ResponseRecorder{batch(query, "old"), get("old", query)} {
-			if w.Code != http.StatusBadRequest || w.Header().Get("Content-Disposition") != "" || strings.Contains(w.Body.String(), "fixture-refresh") {
-				t.Fatal("invalid format produced a download", w.Code)
-			}
-		}
+	for _, query := range []string{"", "?format=cpa", "?format=sub2api", "?file=sub2api-import-oauth.json"} {
+		w := frontendRequest(s, http.MethodGet, "/api/jobs/old/download"+query, nil, s.token)
+		assertLocalReadRefusal(t, w, http.StatusNotFound)
 	}
-	for _, query := range []string{"", "?format=cpa", "?format=sub2api"} {
-		for _, w := range []*httptest.ResponseRecorder{batch(query, "old", "foreign"), get("foreign", query)} {
-			if w.Code != http.StatusConflict || w.Header().Get("Content-Disposition") != "" || strings.Contains(w.Body.String(), "fixture-refresh") {
-				t.Fatal("incompatible grant produced a partial download", query, w.Code)
-			}
-		}
+	for _, query := range []string{"", "?format=text", "?format=", "?format=%zz", "?format=cpa&format=sub2api", "?format=sub2api&file=old"} {
+		assertLocalReadRefusal(t, batch(query, "old"), http.StatusBadRequest)
+		assertLocalReadRefusal(t, batch(query, "old", "new"), http.StatusBadRequest)
+	}
+	for _, format := range []string{"sub2api", "cpa"} {
+		query := "?format=" + format
+		assertLocalReadRefusal(t, batch(query, "old", "old"), http.StatusBadRequest)
+		assertLocalReadRefusal(t, batch(query, "old", "foreign"), http.StatusConflict)
+		assertLocalReadRefusal(t, batch(query, "foreign"), http.StatusConflict)
 	}
 }
 

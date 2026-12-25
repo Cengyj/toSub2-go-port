@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"tosub2-go-port/internal/replenish"
-	"tosub2-go-port/internal/sub2api"
 )
 
 // The unmodified production App uses the production configuration endpoints.
@@ -26,26 +25,8 @@ func TestFrontendUnifiedMonitorInBrowser(t *testing.T) {
 				w.WriteHeader(http.StatusServiceUnavailable)
 			}))
 			defer remote.Close()
-			if err := s.configureMonitor(sub2api.Config{BaseURL: remote.URL, APIKey: fixtureScopedKey, GroupIDs: []int{7}}, false, true); err != nil {
-				t.Fatal(err)
-			}
+			configureInventorySub2(t, s, remote.URL, fixtureScopedKey, 7)
 			saveCPAFixture(t, s, remote.URL)
-			for _, target := range []string{"sub2api", "cpa"} {
-				p := replenish.DefaultPolicy()
-				p.ConfigRevision = s.inventoryConnection(target).Revision
-				p.TargetCount, p.IntervalMinutes = 11, 13
-				p.CleanupEnabled, p.RefreshEnabled = target == "sub2api", target == "sub2api"
-				if target == "cpa" {
-					p.TargetCount, p.IntervalMinutes, p.SourcePreference = 22, 17, replenish.AccountsFirst
-				}
-				if reply := frontendRequest(s, http.MethodPut, "/api/inventory/targets/"+target+"/policy", p, "test"); reply.Code != http.StatusOK {
-					t.Fatal("seed independent policy", target, reply.Code, reply.Body.String())
-				}
-			}
-			// The legacy inventory fixture intentionally removes the shared
-			// monitor file. Restore normal startup selection before exercising
-			// the unified transaction through the browser.
-			s.initializePoolMonitor()
 			for _, target := range []string{"cpa", "sub2api"} {
 				seed := pipelinePoolPolicyBody(t, s, target, false)
 				seed["automationPolicy"] = poolAutomationPolicy{ExcludedPlanTypes: []string{}, CooldownMinutes: 5}

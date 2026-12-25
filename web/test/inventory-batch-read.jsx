@@ -64,7 +64,7 @@ window.fetch = async (raw, options = {}) => {
   const url = new URL(raw, location.href);
   const method = options.method || "GET";
   if (url.origin !== location.origin) throw new Error("unexpected external request");
-  if (url.pathname === "/api/bootstrap") return json({token:"fixture",features:{credentialInventory:true,protectedIntegrationSettings:true,
+  if (url.pathname === "/api/bootstrap") return json({token:"fixture",features:{credentialInventory:true,
     accountDirectory:true,cpaUpload:true,sub2apiUpload:true}});
   if (["/api/account-directory","/api/account-directory/query","/api/account-directory/summary"].includes(url.pathname)) {
     check(method === (url.pathname.endsWith("/query") ? "POST" : "GET"),"unexpected directory mutation");
@@ -114,9 +114,10 @@ window.fetch = async (raw, options = {}) => {
     idToItem.get(ids[2].id).revision++;
     failUploadDirectory = true;
     const results = ids.map(({id},i) => i ? {id,state:"not_attempted",code:"not_attempted",outcome:"not_sent"}
-      : {id,state:idToItem.get(id).state,code:"management_forbidden",outcome:"rejected"});
+      : {id,operationId:"batch-rejected",state:idToItem.get(id).state,code:"management_forbidden",outcome:"rejected",httpStatus:403});
     return json({operationId,configRevision,action:"manual-upload",target:path.split("/")[1],finishedAt:now,
-      dispatched:1,accepted:0,code:"management_forbidden",results});
+      selections:ids,claims:[{id:ids[0].id,operationId:"batch-rejected",generation:idToItem.get(ids[0].id).generation}],
+      planned:ids.length,pending:0,remaining:ids.length-1,dispatched:1,accepted:0,code:"management_forbidden",results});
   }
   if (method === "POST" && (path === "activation" || path === "removal")) {
     const {ids, enabled} = JSON.parse(options.body);
@@ -152,7 +153,7 @@ async function run() {
   await until(() => stock()?.getAttribute("aria-busy") === "false","credential directory not ready");
   await assertDirectoryType("all");
   check(location.hash === "#accounts" &&
-    !document.querySelector(".stock-table") && document.querySelectorAll(".accounts-table").length === 1,"legacy inventory route did not use one typed table");
+    !document.querySelector(".stock-table") && document.querySelectorAll(".accounts-table").length === 1,"account directory did not use one typed table");
   for (let page = 0; page < 100; page++) {
     await until(() => pickFirst()?.getAttribute("aria-label") === "选择纯凭证 " + items[page*20].email && !pickPage().disabled, "page missing " + page);
     pickPage().click();

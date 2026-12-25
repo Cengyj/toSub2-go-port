@@ -19,7 +19,7 @@ func writeDiscoveryHistory(t *testing.T, path string) {
 	var err error
 	switch filepath.Base(path) {
 	case "job-meta.json":
-		err = os.WriteFile(path, []byte(`{"email":"archive@example.test"}`), 0600)
+		err = os.WriteFile(path, []byte(`{"version":2,"trash":[],"jobs":[{"id":"unindexed","email":"archive@example.test"}]}`), 0600)
 	case "sub2api-import-oauth.json":
 		err = os.WriteFile(path, []byte(`{"type":"sub2api-data","accounts":[{"name":"oauth---archive@example.test"}]}`), 0600)
 	case "oauth-grant.json":
@@ -156,7 +156,7 @@ func TestTrashPurgeIgnoresLinkedDiscoveryArtifacts(t *testing.T) {
 	if n, err := m.PurgeTrash(t.Context(), []string{entry.ID}); n != 1 || err != nil {
 		t.Fatal("unowned links interfered with cleanup", n, err)
 	}
-	if email, _, _ := recoveryArtifacts(disk.Root, "unclaimed"); email != "" {
+	if discoverDirectoryJob(t.Context(), disk.Root, "unclaimed", true) != nil {
 		t.Fatal("restart discovery followed a linked artifact")
 	}
 	if files, err := os.ReadDir(dir); err != nil || len(files) != 2 {

@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"tosub2-go-port/internal/replenish"
-	"tosub2-go-port/internal/sub2api"
 )
 
 func testPolicySwitchDuringInspection(t *testing.T) {
@@ -56,24 +55,12 @@ func testPolicySwitchDuringInspection(t *testing.T) {
 		w.WriteHeader(http.StatusBadRequest)
 	}))
 	defer sub.Close()
-	if err := s.configureMonitor(sub2api.Config{BaseURL: sub.URL, APIKey: fixtureScopedKey}, false, true); err != nil {
-		t.Fatal(err)
-	}
-	p := replenish.DefaultPolicy()
-	p.Enabled, p.CleanupEnabled, p.TargetCount, p.CooldownMinutes = true, true, 1, 0
-	p.ConfigRevision = s.inventoryConnection("sub2api").Revision
-	if reply := frontendRequest(s, http.MethodPut, "/api/inventory/targets/sub2api/policy", p, "test"); reply.Code != http.StatusOK {
-		t.Fatal("could not enable inspection and replenishment", reply.Code)
-	}
-	if reply := frontendRequest(s, http.MethodPut, inventoryAutomaticTargetPath, map[string]any{"target": "sub2api", "revision": 0}, "test"); reply.Code != http.StatusOK {
-		t.Fatal("could not select the starting target", reply.Code)
-	}
-	s.initializePoolMonitor()
+	configureInventorySub2(t, s, sub.URL, fixtureScopedKey)
 	seed := pipelinePoolPolicyBody(t, s, "sub2api", true)
 	activePolicy := seed["inventoryPolicy"].(replenish.Policy)
 	activePolicy.Enabled, activePolicy.CleanupEnabled, activePolicy.TargetCount, activePolicy.CooldownMinutes = true, true, 1, 0
 	seed["inventoryPolicy"] = activePolicy
-	applyUnifiedPool(t, s, seed)
+	applyPoolV3(t, s, seed)
 	originalPolicy, err := os.ReadFile(s.poolMonitorFile())
 	if err != nil {
 		t.Fatal(err)
@@ -110,12 +97,9 @@ func testPolicySwitchDuringInspection(t *testing.T) {
 			if err != nil {
 				t.Error(err)
 			}
-			selection, err := s.replenish.AutomaticTarget()
-			if err != nil {
-				t.Error(err)
-			}
+			appliedTarget := s.publicPoolMonitorState()["target"]
 			_ = json.NewEncoder(w).Encode(map[string]any{"operationId": originalID, "active": state.ActiveInspection, "last": state.LastRun,
-				"running": state.Running, "target": selection.Target, "canceled": canceled.Load(), "attempts": switches.Load(), "rejected": rejected.Load()})
+				"running": state.Running, "target": appliedTarget, "canceled": canceled.Load(), "attempts": switches.Load(), "rejected": rejected.Load()})
 			return
 		}
 		switch {

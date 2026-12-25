@@ -13,11 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/inventory"
 	"tosub2-go-port/internal/protocol"
 	"tosub2-go-port/internal/replenish"
-	"tosub2-go-port/internal/sub2api"
 	"tosub2-go-port/internal/testsupport"
 )
 
@@ -55,16 +53,27 @@ func TestInventoryManualUploadAdmission(t *testing.T) {
 func newManualInventoryTestServer(t *testing.T) *Server {
 	t.Helper()
 	s, _ := newMonitorTestServer(t)
-	protector, err := credentials.NewMemoryStateProtector()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.replenish.Close(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	s.monitorVault = &inventoryBrowserVault{&lockedSMSVault{values: map[string]credentials.Credentials{}}, protector}
-	s.initializeInventory()
 	return s
+}
+
+func configureInventorySub2(t *testing.T, s *Server, baseURL, key string, groupIDs ...int) {
+	t.Helper()
+	config := map[string]any{"baseUrl": baseURL, "adminApiKey": key, "groupIds": append([]int{}, groupIDs...)}
+	if reply := applyTestSub2Connection(t, s, config); reply.Code != http.StatusOK || !s.inventoryConnection("sub2api").Configured {
+		t.Fatalf("Sub2API inventory connection unavailable, HTTP %d", reply.Code)
+	}
+}
+
+func saveInventoryPolicyV3(t *testing.T, s *Server, target string, enabled bool, p replenish.Policy) replenish.Policy {
+	t.Helper()
+	body := pipelinePoolPolicyBody(t, s, target, enabled)
+	body["inventoryPolicy"] = p
+	view := applyPoolV3(t, s, body)
+	saved, ok := view.InventoryPolicies[target]
+	if !ok || view.Target != target || view.Enabled != enabled || saved.Revision != p.Revision+1 {
+		t.Fatalf("inventory policy for %s did not advance from revision %d", target, p.Revision)
+	}
+	return saved
 }
 
 func importManualSub2Credential(t *testing.T, s *Server, name string) inventory.Item {
@@ -166,28 +175,22 @@ func TestManualSub2UploadUsesSavedTargetDespiteAutomaticScope(t *testing.T) {
 		}
 	}))
 	defer target.Close()
-	cfg := sub2api.Config{BaseURL: target.URL, APIKey: fixtureScopedKey, GroupIDs: []int{7}}
-	if err := s.configureMonitor(cfg, false, true); err != nil {
-		t.Fatal(err)
-	}
+	configureInventorySub2(t, s, target.URL, fixtureScopedKey, 7)
 	const path = "/api/inventory/targets/sub2api/"
 	policy := replenish.DefaultPolicy()
 	policy.Enabled, policy.TargetCount, policy.TotalLimit = true, 1, 1
 	policy.ConfigRevision = s.inventoryConnection("sub2api").Revision
-	resp := frontendRequest(s, http.MethodPut, path+"policy", policy, "test")
-	if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &policy) != nil {
-		t.Fatalf("policy save status=%d", resp.Code)
-	}
+	policy = saveInventoryPolicyV3(t, s, "sub2api", false, policy)
 	item := importManualSub2Credential(t, s, "selected-oauth")
 	request := map[string]any{"operationId": "mixed-sub2-automatic-execute", "configRevision": policy.ConfigRevision, "policyRevision": policy.Revision}
-	resp = frontendRequest(s, http.MethodPost, path+"execute", request, "test")
+	resp := frontendRequest(s, http.MethodPost, path+"execute", request, "test")
 	var automatic replenish.Run
 	if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &automatic) != nil ||
 		automatic.Code != "total_limit" || automatic.Dispatched != 0 || len(automatic.Claims) != 0 || writes.Load() != 0 {
 		t.Fatalf("automatic count rule ignored total limit including disabled records, status=%d code=%s", resp.Code, automatic.Code)
 	}
 	if o := automatic.Observation; o == nil || !o.Complete || o.ObservedRecords == nil || *o.ObservedRecords != 2 ||
-		o.Abnormal != 2 || o.Normal != 0 || !o.CountLow || o.EligibleRecords == nil || *o.EligibleRecords != 0 || !o.CountComplete || o.CountBasis != "eligible_oauth_records" || o.QuotaComplete || o.ScopeMismatch != nil || scopes.Load() != 0 {
+		o.Abnormal != 2 || o.Normal != 0 || !o.CountLow || o.EligibleRecords == nil || *o.EligibleRecords != 0 || !o.CountComplete || o.CountBasis != "eligible_oauth_records" || o.QuotaComplete || scopes.Load() != 0 {
 		t.Fatal("expected two disabled OAuth records in the selected group, independent of platform-wide monitoring")
 	}
 	listCount, scopeCount := lists.Load(), scopes.Load()
@@ -195,10 +198,7 @@ func TestManualSub2UploadUsesSavedTargetDespiteAutomaticScope(t *testing.T) {
 	request["ids"] = []inventory.Selection{{ID: item.ID, Revision: item.Revision}}
 
 	// The saved upload group can change independently of the automatic policy.
-	cfg.GroupIDs = []int{19}
-	if err := s.configureMonitor(cfg, false, false); err != nil {
-		t.Fatal(err)
-	}
+	configureInventorySub2(t, s, target.URL, fixtureScopedKey, 19)
 	if resp := frontendRequest(s, http.MethodPost, path+"manual-upload", request, "test"); resp.Code != http.StatusConflict || writes.Load() != 0 {
 		t.Fatalf("stale service configuration was accepted, status=%d writes=%d", resp.Code, writes.Load())
 	}
@@ -249,9 +249,7 @@ func TestManualSub2UploadAmbiguousReceiptStopsNamedBatch(t *testing.T) {
 		writeScopedReceipt(w, "updated", 51)
 	}))
 	defer target.Close()
-	if err := s.configureMonitor(sub2api.Config{BaseURL: target.URL, APIKey: fixtureScopedKey}, false, true); err != nil {
-		t.Fatal(err)
-	}
+	configureInventorySub2(t, s, target.URL, fixtureScopedKey)
 	request := map[string]any{
 		"operationId": "sub2-explicit-uncertain-create", "policyRevision": 0, "configRevision": s.inventoryConnection("sub2api").Revision,
 		"ids": []inventory.Selection{{ID: first.ID, Revision: first.Revision}, {ID: second.ID, Revision: second.Revision}},
@@ -297,9 +295,7 @@ func TestManualSub2ManagementFailureAllowsLocalManagementAndRetry(t *testing.T) 
 	defer target.Close()
 	configure := func(key string) {
 		t.Helper()
-		if err := s.configureMonitor(sub2api.Config{BaseURL: target.URL, APIKey: key}, false, true); err != nil {
-			t.Fatal(err)
-		}
+		configureInventorySub2(t, s, target.URL, key)
 	}
 	upload := func(op string, picks []inventory.Selection) replenish.Run {
 		t.Helper()
@@ -445,9 +441,7 @@ func TestManualUploadFinalIndexFailureKeepsReadableReceipt(t *testing.T) {
 		writeScopedReceipt(w, "created", int(creates.Add(1)))
 	}))
 	defer target.Close()
-	if err := s.configureMonitor(sub2api.Config{BaseURL: target.URL, APIKey: fixtureScopedKey}, false, true); err != nil {
-		t.Fatal(err)
-	}
+	configureInventorySub2(t, s, target.URL, fixtureScopedKey)
 	// Only the update to the last-run index fails, after the numbered receipt.
 	if err := os.MkdirAll(filepath.Join(s.cfg.OutputRoot, "inventory-control-v1", "sub2api", "last.json"), 0700); err != nil {
 		t.Fatal(err)

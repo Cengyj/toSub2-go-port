@@ -27,7 +27,7 @@ type poolHistoryCache struct {
 	mu         sync.Mutex
 	cycles     map[string]poolHistoryCycleHead
 	cycleLoads uint64
-	// Compatibility pages need no lock on the coordinator's cycle index.
+	// Inventory history pages need no lock on the coordinator's cycle index.
 	archive atomic.Pointer[poolHistoryArchiveSnapshot]
 }
 

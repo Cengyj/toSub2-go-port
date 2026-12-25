@@ -102,8 +102,7 @@ func credentialInputMatchesRecord(input map[string]any, saved credentials.Creden
 		var headers map[string]string
 		switch value := value.(type) {
 		case nil:
-			// The compatibility input API already treats explicit null as a
-			// header clear; readback must apply the same presence semantics.
+			// An explicit header clear must also be empty on readback.
 		case map[string]string:
 			headers = value
 		case map[string]any:

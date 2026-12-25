@@ -75,7 +75,7 @@ func TestFrontendInventoryPassiveSub2Editor(t *testing.T) {
 	frontendPollingRun(t, vm, `
 function renderSub2(){
   hookCursor=0;
-  const hook=Insights.useSub2ApiSettings({token:"synthetic",enabled:true,activePage:"settings",settingsTab:"sub2api",protectedStorage:false});
+  const hook=Insights.useSub2ApiSettings({token:"synthetic",enabled:true,activePage:"settings",settingsTab:"sub2api"});
   for(const run of effectQueue.splice(0))run();
   return hook;
 }
@@ -83,10 +83,13 @@ var key="chatgpt-onboarding.sub2api-upload-settings-v1", original=storage.get(ke
 var live={configured:true,enabled:true,excludedPlanTypes:["team"],openaiRequestTimezone:"UTC"};
 var updated={...live,enabled:false,excludedPlanTypes:["plus"]};
 renderSub2();
+var initial={version:1,scope:"sub2api",revision:1,credentialPersistence:"plaintext",verified:false,applied:true,
+ config:{baseUrl:"https://synthetic.invalid",adminApiKey:"`+fixtureScopedKey+`",openaiRequestTimezone:"UTC"}};
+ok(requests[0],initial);
 `)
-	frontendPollingRun(t, vm, `ok(requests[0],live);`)
+	frontendPollingRun(t, vm, `renderSub2();ok(requests[1],live);`)
 	frontendPollingRun(t, vm, `renderSub2();fire(5000);`)
-	frontendPollingRun(t, vm, `ok(requests[1],{...live,lastCheckAt:"2026-01-01T00:00:00Z"});`)
+	frontendPollingRun(t, vm, `ok(requests[2],{...live,lastCheckAt:"2026-01-01T00:00:00Z"});`)
 	frontendPollingRun(t, vm, `
 renderSub2().open();
 var hook=renderSub2(),draft=hook.editor.sub2apiSettingsDraft;
@@ -97,29 +100,29 @@ hook=renderSub2();
 assert(hook.dirty&&hook.settings.baseUrl==="https://synthetic.invalid"&&!hook.settings.groupIds.length,"draft mutated active settings");
 fire(5000);
 `)
-	frontendPollingRun(t, vm, `ok(requests[2],updated);`)
+	frontendPollingRun(t, vm, `ok(requests[3],updated);`)
 	frontendPollingRun(t, vm, `
 renderSub2();hook=renderSub2();draft=hook.editor.sub2apiSettingsDraft;
 assert(!hook.settings.monitorEnabled&&hook.settings.excludedPlanTypes.join()==="plus","changed policy was ignored");
 assert(hook.dirty&&draft.baseUrl==="https://edited.synthetic.invalid"&&draft.groupIds.join()==="7","passive monitor update erased unsaved edits");
 hook.editor.loadSub2ApiOptions();hook.editor.saveSub2ApiSettings({preventDefault(){}});
-assert(!draft.adminApiKey&&hook.editor.sub2apiKeyNotice&&requests.length===3,"passive policy update authorized another destination");
+assert(!draft.adminApiKey&&hook.editor.sub2apiKeyNotice&&requests.length===4,"passive policy update authorized another destination");
 hook.editor.setSub2apiSettingsDraft(d=>({...d,adminApiKey:"`+rotatedScopedKey+`"}));hook=renderSub2();
 failStorage=true;
 hook.editor.saveSub2ApiSettings({preventDefault(){}});
-assert(requests.length===4&&requests[3].url==="/api/sub2api/monitor"&&requests[3].options.method==="POST","expected one explicit connection save");
-var sent=JSON.parse(requests[3].options.body).config;
+assert(requests.length===5&&requests[4].url==="/api/integration-settings/sub2api"&&requests[4].options.method==="PUT","expected one explicit connection save");
+var sent=JSON.parse(requests[4].options.body).config;
 assert(sent.baseUrl===draft.baseUrl&&sent.groupIds.join()==="7"&&!("monitorEnabled" in sent)&&!("excludedPlanTypes" in sent),"save lost edits or overwrote monitor policy");
 assert(sent.adminApiKey==="`+rotatedScopedKey+`","save used the previous destination's key");
-ok(requests[3],updated);
+ok(requests[4],{...initial,config:sent,revision:2,verified:true});
 `)
 	frontendPollingRun(t, vm, `renderSub2();fire(5000);`)
-	frontendPollingRun(t, vm, `ok(requests[4],updated);`)
+	frontendPollingRun(t, vm, `ok(requests[5],updated);`)
 	frontendPollingRun(t, vm, `
 renderSub2();hook=renderSub2();
-assert(hook.isOpen&&!hook.saving&&hook.editor.sub2apiSettingsError.includes("浏览器未能保存")&&storage.get(key)===original,"passive read hid a browser storage failure or changed persisted settings");
+assert(hook.isOpen&&!hook.saving&&!hook.editor.sub2apiSettingsError&&storage.get(key)===original,"browser storage failure hid a verified save or changed stored values");
 assert(hook.settings.baseUrl===sent.baseUrl&&hook.settings.groupIds.join()==="7"&&!hook.verificationRequired,"confirmed service update was lost or treated as an unknown write");
-assert(requests.length===5&&requests.filter(r=>r.options.method==="POST").length===1,"storage failure replayed a write");
+assert(requests.length===6&&requests.filter(r=>r.options.method==="PUT").length===1,"storage failure replayed a write");
 unmount();assert(!timers.size,"monitor timer leaked");
 `)
 }

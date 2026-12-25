@@ -4,23 +4,44 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
 	"tosub2-go-port/internal/credentials"
+	"tosub2-go-port/internal/privatestate"
 	"tosub2-go-port/internal/protocol"
 )
 
 func setupBindingRecoveryRecord(t *testing.T) map[string]any {
 	t.Helper()
-	const email, secret = "private-result@example.test", "JBSWY3DPEHPK3PXP"
+	return setupResultFixture(t, "private-result@example.test", "JBSWY3DPEHPK3PXP")
+}
+
+func writeSetupResultFixture(t *testing.T, path, email, secret string, candidate *credentials.Credentials) {
+	t.Helper()
+	registerCompletionFixture(t, filepath.Dir(filepath.Dir(path)))
+	record := setupResultFixture(t, email, secret)
+	candidate.PendingTOTPSecret = secret
+	candidate.PendingTOTPURI = resultString(record, "otpauth_uri")
+	candidate.PendingTOTPFactorID = resultString(record, "new_totp_factor_id")
+	if err := writeResetJournalFixture(t.Context(), path, email, record); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func setupResultFixture(t *testing.T, email, secret string) map[string]any {
+	t.Helper()
 	uri, err := protocol.BuildTOTPURI(email, secret)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return map[string]any{
 		"version": 1, "email": email, "secret": secret, "otpauth_uri": uri,
+		"setup_evidence_schema": 1, "activation_mode": "automatic", "seed_verified": true,
 		"operation_id": "setup-operation", "session_id": "setup-session", "activation_succeeded": true,
+		"already_enabled": false, "account_id": "setup-account", "activated_at": "2026-11-01T01:02:03Z",
+		"enrollment_dispatch": "may_have_been_sent", "activation_dispatch": "may_have_been_sent", "activation_confirmation_source": "business_receipt",
 		"new_totp_factor_id": "new-factor", "enrollment_factor": map[string]any{"id": "new-factor", "factor_type": "totp", "is_recovery": false},
 	}
 }
@@ -36,7 +57,7 @@ func TestSetupRecoveryPromotesMatchingPendingFactorBinding(t *testing.T) {
 			if err := vault.memoryVault.Save("private-result@example.test", before); err != nil {
 				t.Fatal(err)
 			}
-			if err := protocol.WritePrivateJSON(path, record); err != nil {
+			if err := privatestate.WriteJSON(t.Context(), path, "totp-reset", "private-result@example.test", "setup-operation", record); err != nil {
 				t.Fatal(err)
 			}
 			restorePrivateRecoveryFixture(t, m, live)
@@ -66,6 +87,18 @@ func TestSetupRecoveryRetainsConflictingCredentialAndEvidence(t *testing.T) {
 		{"different-pending-seed", func(c *credentials.Credentials, _ map[string]any) { c.PendingTOTPSecret = "OTHERPENDINGSEED" }},
 		{"different-pending-uri", func(c *credentials.Credentials, _ map[string]any) { c.PendingTOTPURI = "other-uri" }},
 		{"different-pending-factor", func(c *credentials.Credentials, _ map[string]any) { c.PendingTOTPFactorID = "other-factor" }},
+		{"missing-pending-factor", func(c *credentials.Credentials, _ map[string]any) { c.PendingTOTPFactorID = "" }},
+		{"missing-journal-factor", func(_ *credentials.Credentials, record map[string]any) {
+			delete(record, "new_totp_factor_id")
+			delete(record, "enrollment_factor")
+		}},
+		{"unversioned", func(_ *credentials.Credentials, record map[string]any) { delete(record, "version") }},
+		{"missing-uri-without-factor", func(c *credentials.Credentials, record map[string]any) {
+			delete(record, "new_totp_factor_id")
+			delete(record, "enrollment_factor")
+			delete(record, "otpauth_uri")
+			c.PendingTOTPFactorID = ""
+		}},
 		{"same-seed-different-active-factor", func(c *credentials.Credentials, record map[string]any) { c.TOTPSecret = resultString(record, "secret") }},
 		{"orphan-pending-factor", func(c *credentials.Credentials, _ map[string]any) { c.PendingTOTPSecret, c.PendingTOTPURI = "", "" }},
 		{"missing-session", func(_ *credentials.Credentials, record map[string]any) { delete(record, "session_id") }},
@@ -87,7 +120,7 @@ func TestSetupRecoveryRetainsConflictingCredentialAndEvidence(t *testing.T) {
 			if err := vault.memoryVault.Save("private-result@example.test", before); err != nil {
 				t.Fatal(err)
 			}
-			if err := protocol.WritePrivateJSON(path, record); err != nil {
+			if err := privatestate.WriteJSON(t.Context(), path, "totp-reset", "private-result@example.test", "setup-operation", record); err != nil {
 				t.Fatal(err)
 			}
 			original, err := os.ReadFile(path)
@@ -98,14 +131,22 @@ func TestSetupRecoveryRetainsConflictingCredentialAndEvidence(t *testing.T) {
 			after, err := vault.memoryVault.Load("private-result@example.test")
 			job, ok := m.Get(id)
 			retained, readErr := os.ReadFile(path)
-			if err != nil || !reflect.DeepEqual(before, after) || vault.saves != 0 || !ok || job.OperationStatus != "failed" || job.TOTPSetupError == "" || job.totpSetupCleanup || readErr != nil || !bytes.Equal(original, retained) {
+			if err != nil || !reflect.DeepEqual(before, after) || vault.saves != 0 || !ok || job.OperationStatus != "failed" || job.totpSetupCleanup || readErr != nil || !bytes.Equal(original, retained) {
 				t.Fatal("conflicting setup overwrote credentials, reported success, or lost evidence", err, readErr)
+			}
+			if tc.name == "missing-operation" {
+				// The envelope and payload disagree before the setup reader runs.
+				if !job.TOTPRecoveryPending || !job.TOTPCredentialInvalidated {
+					t.Fatal("unbound setup journal escaped quarantine")
+				}
+			} else if job.TOTPSetupError == "" {
+				t.Fatal("conflicting setup was not reported")
 			}
 		})
 	}
 }
 
-func TestSetupRecoveryBindingCompatibility(t *testing.T) {
+func TestSetupRecoveryRequiresVerifiedBinding(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		legacy     bool
@@ -117,15 +158,20 @@ func TestSetupRecoveryBindingCompatibility(t *testing.T) {
 		conflict   bool
 	}{
 		{name: "committed-binding", activeSame: true, activeID: "new-factor", wantID: "new-factor"},
-		{name: "legacy-committed-binding", legacy: true, activeSame: true, activeID: "saved-factor", wantID: "saved-factor"},
-		{name: "legacy-new-seed-clears-old-binding", legacy: true, pending: true, activeID: "old-factor", pendingID: "new-factor"},
-		{name: "legacy-empty-vault", legacy: true},
-		{name: "missing-pending-binding-remains-unbound", pending: true},
-		{name: "same-seed-conflicting-bindings", legacy: true, activeSame: true, pending: true, activeID: "saved-factor", pendingID: "other-factor", conflict: true},
+		{name: "missing-committed-binding", activeSame: true, conflict: true},
+		{name: "missing-local-credential", conflict: true},
+		{name: "pending-binding", pending: true, activeID: "old-factor", pendingID: "new-factor", wantID: "new-factor"},
+		{name: "unverified-committed-binding", legacy: true, activeSame: true, activeID: "saved-factor", conflict: true},
+		{name: "unverified-new-seed", legacy: true, pending: true, activeID: "old-factor", pendingID: "new-factor", conflict: true},
+		{name: "unverified-empty-vault", legacy: true, conflict: true},
+		{name: "same-seed-conflicting-bindings", activeSame: true, pending: true, activeID: "saved-factor", pendingID: "other-factor", conflict: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			record := setupBindingRecoveryRecord(t)
 			if tc.legacy {
+				delete(record, "setup_evidence_schema")
+				delete(record, "activation_mode")
+				delete(record, "seed_verified")
 				delete(record, "new_totp_factor_id")
 				delete(record, "enrollment_factor")
 				delete(record, "otpauth_uri")
@@ -147,27 +193,121 @@ func TestSetupRecoveryBindingCompatibility(t *testing.T) {
 				return
 			}
 			if err != nil || after.TOTPSecret != resultString(record, "secret") || after.TOTPFactorID != tc.wantID || after.PendingTOTPSecret != "" || after.PendingTOTPURI != "" || after.PendingTOTPFactorID != "" {
-				t.Fatal("legacy compatibility lost material or transferred an unrelated factor ID", err)
+				t.Fatal("verified setup lost material or transferred an unrelated factor ID", err)
+			}
+		})
+	}
+}
+
+func TestSetupRecoveryRequiresCompleteActivation(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		key   string
+		value any
+	}{
+		{"old-version", "version", 0},
+		{"unknown-version", "version", 2},
+		{"already-enabled", "already_enabled", true},
+		{"no-account", "account_id", nil},
+		{"missing-operation", "operation_id", nil},
+		{"blank-session", "session_id", " "},
+		{"missing-uri", "otpauth_uri", nil},
+		{"incorrect-uri", "otpauth_uri", "other-uri"},
+		{"no-enrollment", "enrollment_dispatch", nil},
+		{"not-sent", "activation_dispatch", "not_sent"},
+		{"invalid-time", "activated_at", "unknown"},
+		{"missing-confirmation", "activation_confirmation_source", nil},
+		{"missing-read", "activation_confirmation_source", "state_read"},
+		{"contradictory-read", "activation_confirmed_by_read", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := setupBindingRecoveryRecord(t)
+			delete(record, "new_totp_factor_id")
+			delete(record, "enrollment_factor")
+			if tc.value == nil {
+				delete(record, tc.key)
+			} else {
+				record[tc.key] = tc.value
+			}
+			before := credentials.Credentials{PendingTOTPSecret: resultString(record, "secret"), PendingTOTPURI: resultString(record, "otpauth_uri")}
+			after, err := recoverSetupTOTPCredentials(before, record)
+			if err == nil || !reflect.DeepEqual(before, after) {
+				t.Fatal("incomplete activation promoted or changed local enrollment")
+			}
+		})
+	}
+}
+
+func TestSetupRecoveryDistinguishesReceiptFromReadConfirmation(t *testing.T) {
+	for _, tc := range []struct {
+		name                                string
+		withFactor, read, confirmed, wantOK bool
+	}{
+		{"receipt-without-factor", false, false, false, true},
+		{"read-without-factor", false, true, true, false},
+		{"read-without-confirmation", true, true, false, false},
+		{"confirmed-read", true, true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := setupBindingRecoveryRecord(t)
+			if !tc.withFactor {
+				delete(record, "new_totp_factor_id")
+				delete(record, "enrollment_factor")
+			}
+			if tc.read {
+				record["activation_confirmation_source"] = "state_read"
+			}
+			if tc.confirmed {
+				record["activation_confirmed_by_read"] = true
+			}
+			before := credentials.Credentials{PendingTOTPSecret: resultString(record, "secret"), PendingTOTPURI: resultString(record, "otpauth_uri"), PendingTOTPFactorID: resultString(record, "new_totp_factor_id")}
+			after, err := recoverSetupTOTPCredentials(before, record)
+			if !tc.wantOK {
+				if err == nil || !reflect.DeepEqual(before, after) {
+					t.Fatal("invalid state read changed credentials")
+				}
+				return
+			}
+			want := credentials.Credentials{TOTPSecret: before.PendingTOTPSecret, TOTPFactorID: before.PendingTOTPFactorID}
+			if err != nil || !reflect.DeepEqual(after, want) {
+				t.Fatal("valid setup was not promoted with the original factor binding", err)
+			}
+			if same, err := recoverSetupTOTPCredentials(after, record); err != nil || !reflect.DeepEqual(same, want) {
+				t.Fatal("local confirmation was not idempotent", err)
+			}
+			if !tc.withFactor {
+				after.TOTPFactorID = "subsequently-verified"
+				if same, err := recoverSetupTOTPCredentials(after, record); err != nil || !reflect.DeepEqual(same, after) {
+					t.Fatal("unbound record changed a subsequently verified binding", err)
+				}
 			}
 		})
 	}
 }
 
 func TestSetupRecoveryRejectsManualOrUnverifiedSeedWithoutChangingCredentials(t *testing.T) {
-	for _, fields := range []map[string]any{
-		{"activation_mode": "manual"},
-		{"activation_mode": "automatic", "seed_verified": false},
-		{"setup_evidence_schema": float64(1), "activation_mode": "automatic"},
-		{"setup_evidence_schema": float64(1), "activation_mode": "manual", "seed_verified": true},
+	for _, field := range []struct {
+		name  string
+		value any
+	}{
+		{"setup_evidence_schema", nil},
+		{"setup_evidence_schema", 2},
+		{"activation_mode", nil},
+		{"activation_mode", "manual"},
+		{"seed_verified", nil},
+		{"seed_verified", false},
+		{"recovery_schema", 1},
 	} {
 		record := setupBindingRecoveryRecord(t)
-		for key, value := range fields {
-			record[key] = value
+		if field.value == nil {
+			delete(record, field.name)
+		} else {
+			record[field.name] = field.value
 		}
 		before := credentials.Credentials{TOTPSecret: "previous-valid-seed", PendingTOTPSecret: resultString(record, "secret"), PendingTOTPURI: resultString(record, "otpauth_uri"), PendingTOTPFactorID: "new-factor"}
 		after, err := recoverSetupTOTPCredentials(before, record)
 		if !errors.Is(err, ErrTOTPSetupVerificationPending) || !reflect.DeepEqual(before, after) {
-			t.Fatal("manual activation promoted an unverified seed or discarded recovery evidence", err)
+			t.Fatalf("invalid %s=%v promoted an unverified seed or discarded recovery evidence: %v", field.name, field.value, err)
 		}
 	}
 }

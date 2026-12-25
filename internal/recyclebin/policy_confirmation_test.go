@@ -136,16 +136,22 @@ func TestRetentionRepairCannotReplaceUnreadablePolicy(t *testing.T) {
 func TestRetentionStartupCannotChooseBetweenContradictoryPolicies(t *testing.T) {
 	for _, tc := range []struct {
 		name, raw string
-		reject    bool
+		wantErr   error
 	}{
-		{"two-values", `{"schemaVersion":1,"revision":8,"retentionDays":0,"retentionDays":1}`, true},
-		{"case-alias", `{"schemaVersion":1,"revision":8,"retentionDays":0,"RetentionDays":1}`, true},
-		{"two-versions", `{"schemaVersion":1,"revision":1,"revision":8,"retentionDays":1}`, true},
-		{"old-omitted", `{"schemaVersion":1,"revision":8}`, false},
-		{"explicit-zero", `{"schemaVersion":1,"revision":8,"retentionDays":0}`, false},
+		{"two-values", `{"schemaVersion":1,"revision":8,"retentionDays":0,"retentionDays":1}`, errInvalidPolicy},
+		{"case-alias", `{"schemaVersion":1,"revision":8,"retentionDays":0,"RetentionDays":1}`, errInvalidPolicy},
+		{"two-versions", `{"schemaVersion":1,"revision":1,"revision":8,"retentionDays":1}`, errInvalidPolicy},
+		{"missing-days", `{"schemaVersion":1,"revision":8}`, errInvalidPolicy},
+		{"null-days", `{"schemaVersion":1,"revision":8,"retentionDays":null}`, errInvalidPolicy},
+		{"explicit-zero", `{"schemaVersion":1,"revision":8,"retentionDays":0}`, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, repo, now := fixedSweep(t, 1)
+			s, repo, now := fixedSweep(t, 2)
+			if tc.wantErr != nil {
+				// Accepting a malformed document as zero could still resume
+				// a previously committed purge.
+				repo.entries[1].State = jobs.TrashStatePurging
+			}
 			if err := s.Close(t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -159,11 +165,14 @@ func TestRetentionStartupCannotChooseBetweenContradictoryPolicies(t *testing.T) 
 					t.Fatal(err)
 				}
 			}
-			if (err != nil) != tc.reject || len(repo.calls) != 0 {
+			if !errors.Is(err, tc.wantErr) || len(repo.calls) != 0 {
 				t.Fatalf("restart error=%v, attempted purges=%d", err, len(repo.calls))
 			}
-			if !tc.reject && restarted.Settings() != (Settings{SchemaVersion: 1, Revision: 8, RetentionDays: 0}) {
-				t.Fatal("legacy disabled policy was changed")
+			if err == nil && restarted.Settings() != (Settings{SchemaVersion: 1, Revision: 8, RetentionDays: 0}) {
+				t.Fatal("explicit zero-day policy was changed")
+			}
+			if raw, err := os.ReadFile(s.disk.Path(settingsFile)); err != nil || string(raw) != tc.raw {
+				t.Fatal("startup changed the stored policy", err)
 			}
 		})
 	}

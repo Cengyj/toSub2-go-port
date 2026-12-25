@@ -98,7 +98,7 @@ window.fetch = async (path, options = {}) => {
   const response = await native(path, options);
   if (url.pathname === "/api/pool-monitor") {
     const value = await response.clone().json();
-    check(response.ok && value.editorVersion === 3 && [1,2,3].includes(value.version) &&
+    check(response.ok && value.editorVersion === 3 && value.version === 3 && Number.isSafeInteger(value.cpaRevision) &&
       ["sub2api","cpa"].every(target => value.automationPolicies?.[target] && value.inventoryPolicies?.[target]),
       "incomplete unified monitor response");
     monitorReads++;

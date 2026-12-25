@@ -14,6 +14,41 @@ const statuses=()=>requests.filter(r=>r.url.startsWith("/api/account-insights/st
 const submit=(hook,ids=["first"])=>hook.submit(ids).catch(()=>null);
 options={...options,subjects:[first,second],ids:["first"],selectedIds:["first"]};`
 
+func TestFrontendObservationAccountVersionRejectsUnboundSelections(t *testing.T) {
+	vm := frontendBrowserVM(t, "accountSubject")
+	frontendPollingRun(t, vm, `
+const account={id:"a",accountVersion:"account-a",authorizationMethod:"chatgpt"};
+const snapshot={...account,authorizationRevision:"grant-a"};
+const credential={id:"credential:"+"a".repeat(64),type:"credential",authorizationMethod:"chatgpt",authorizationRevision:"1".repeat(64)};
+function rejects(subjects,ids,snapshots,selection) {
+  let rejected=false;
+  try { Browser.subjectRefreshConditions(subjects,ids,snapshots,selection); } catch { rejected=true; }
+  assert(rejected,"incomplete account selection was accepted");
+}
+assert(!Browser.subjectSnapshots([], {a:snapshot}).a,"a response without a directory subject was published");
+assert(Browser.unsupportedGrant({id:"a"}),"a missing authorization method enabled account work");
+for(const invalid of [undefined,null,false,0,""," a","a ","a\nb","x".repeat(257)]) {
+  const stale={...account,accountVersion:invalid},unbound={...snapshot,accountVersion:invalid};
+  assert(!Browser.subjectSnapshot(stale,unbound),"a missing account version matched itself");
+  rejects([stale,credential],[account.id,credential.id],{a:unbound});
+  rejects([account],[account.id],{a:snapshot},{a:unbound});
+  rejects([account],[account.id],{a:{...snapshot,authorizationRevision:invalid}});
+  rejects([{...credential,authorizationRevision:invalid}],[credential.id],{[credential.id]:credential});
+}
+rejects([credential],[account.id,credential.id],{a:snapshot});
+for(const invalid of ["A".repeat(64),"x".repeat(64),"1".repeat(63),"2".repeat(65)]) {
+  rejects([{...credential,authorizationRevision:invalid}],[credential.id],{});
+}
+const only=Browser.subjectRefreshConditions([credential],[credential.id]);
+assert(!("accountVersions" in only)&&only.authorizationRevisions[credential.id]===credential.authorizationRevision,
+  "credential-only selection lost its own grant or acquired an account condition");
+const mixed=Browser.subjectRefreshConditions([account,credential],[account.id,credential.id],{a:snapshot});
+assert(Object.keys(mixed.accountVersions).join()==="a"&&mixed.accountVersions.a===account.accountVersion&&
+  mixed.authorizationRevisions.a===snapshot.authorizationRevision&&mixed.authorizationRevisions[credential.id]===credential.authorizationRevision,
+  "mixed selection changed the ownership of an account or credential");
+`)
+}
+
 func TestFrontendObservationAccountVersionCrossPageUsesDisplayedStatus(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/accountInsights.js")
 	frontendPollingRun(t, vm, accountVersionFixture+`renderHook(options);`)
@@ -43,7 +78,7 @@ func TestFrontendObservationAccountVersionCrossPageKeepsTypedCredentialIndepende
 	vm := frontendInsightsVM(t, "hooks/accountInsights.js")
 	frontendPollingRun(t, vm, accountVersionFixture+`
 const raw="a".repeat(64),typed="credential:"+raw,selected=[raw,typed];
-const credential={id:typed,type:"credential",authorizationMethod:"chatgpt",authorizationRevision:"typed-grant"};
+const credential={id:typed,type:"credential",authorizationMethod:"chatgpt",authorizationRevision:"2".repeat(64)};
 options={...options,ids:["second"],selectedIds:selected,subjects:[account(raw),credential,second]};
 renderHook(options);`)
 	frontendPollingRun(t, vm, `
@@ -53,7 +88,7 @@ ok(statuses()[0],{...availableRefreshStatus(2),selectionAccounts:{[raw]:proof(ra
 	frontendPollingRun(t, vm, `
 var ready=renderHook(options);submit(ready,selected);assert(writes().length===1,"typed mixed selection was blocked");
 const body=JSON.parse(writes()[0].options.body);
-assert(body.ids.join()===selected.join()&&body.authorizationRevisions[raw]==="grant-"+raw&&body.authorizationRevisions[typed]==="typed-grant","raw ID collision changed a selected grant");
+assert(body.ids.join()===selected.join()&&body.authorizationRevisions[raw]==="grant-"+raw&&body.authorizationRevisions[typed]===credential.authorizationRevision,"raw ID collision changed a selected grant");
 assert(body.accountVersions?.[raw]==="record-"+raw&&Object.keys(body.accountVersions).length===1,"typed credential gained an account version or displaced the same-ID account");
 ok(writes()[0],{queryId:"q-mixed",accepted:selected,merged:[],skipped:[]});`)
 	frontendPollingRun(t, vm, `unmount();assert(!timers.size,"usage timers survived close");`)
@@ -91,30 +126,29 @@ func TestFrontendObservationAccountVersionRefreshKeepsSkipsAndOtherScopes(t *tes
 		t.Run(module, func(t *testing.T) {
 			vm := frontendInsightsVM(t, "hooks/"+module+".js")
 			frontendPollingRun(t, vm, qualityHookSetup+accountVersionFixture+`
-const probe=!!Insights.useAccountQuality,legacy={id:"legacy",authorizationMethod:"chatgpt"},selected=["first","second","legacy"];
-const input={...(probe?qualityOptions:options),subjects:[first,second,legacy],ids:selected,selectedIds:selected};
+const probe=!!Insights.useAccountQuality,selected=["first","second"];
+const input={...(probe?qualityOptions:options),subjects:[first,second],ids:selected,selectedIds:selected};
 const view=()=>probe?renderQuality(input):renderHook(input);
 const firstRow=probe?{...qualitySnapshot("first"),...proof("first")}:row("first");
 const cooling=probe?{...qualitySnapshot("second"),...proof("second"),canCheck:false,state:"coolingDown"}:{...row("second"),canQuery:false,refreshState:"coolingDown"};
-const legacyRow=probe?qualitySnapshot("legacy"):{id:"legacy",authorizationMethod:"chatgpt",canQuery:true,refreshState:"eligible"};
 function readback(){
- const snapshots={first:firstRow,second:cooling,legacy:legacyRow};
+ const snapshots={first:firstRow,second:cooling};
  if(probe)ok(requests.at(-1),{snapshots,status:qualityStatus});
- else {ok(summaries().at(-1),{snapshots});const status=availableRefreshStatus(3);
-   status.selection.eligible=2;status.selection.coolingDown=1;ok(statuses().at(-1),{...status,selectionAccounts:{first:proof("first"),second:proof("second")}});}
+ else {ok(summaries().at(-1),{snapshots});const status=availableRefreshStatus(2);
+   status.selection.eligible=1;status.selection.coolingDown=1;ok(statuses().at(-1),{...status,selectionAccounts:{first:proof("first"),second:proof("second")}});}
 }
 view();`)
 			frontendPollingRun(t, vm, `ok(requests[0],probe?qualityConfig:config);readback();`)
 			frontendPollingRun(t, vm, `
 submit(view(),selected);assert(writes().length===1,"a cooling target blocked an eligible sibling");
 const body=JSON.parse(writes()[0].options.body);
-assert(body.ids.length===3&&body.accountVersions?.first===first.accountVersion&&body.accountVersions?.second===second.accountVersion&&
- Object.keys(body.accountVersions).length===2&&body.authorizationRevisions?.second==="grant-second","cooling row lost a precondition or legacy row acquired one");
-ok(writes()[0],{[probe?"checkId":"queryId"]:"mixed-job",accepted:["first","legacy"],merged:[],skipped:[{id:"second",reason:"冷却"}]});`)
+assert(body.ids.length===2&&body.accountVersions?.first===first.accountVersion&&body.accountVersions?.second===second.accountVersion&&
+ Object.keys(body.accountVersions).length===2&&body.authorizationRevisions?.second==="grant-second","cooling row lost a precondition");
+ok(writes()[0],{[probe?"checkId":"queryId"]:"mixed-job",accepted:["first"],merged:[],skipped:[{id:"second",reason:"冷却"}]});`)
 			frontendPollingRun(t, vm, `readback();`)
 			frontendPollingRun(t, vm, `
-var current=view();submit(current,["legacy"]);assert(writes().length===2&&!Object.hasOwn(JSON.parse(writes()[1].options.body),"accountVersions"),"legacy-only selection sent empty account conditions");
-ok(writes()[1],{[probe?"checkId":"queryId"]:"legacy-job",accepted:["legacy"],merged:[],skipped:[]});`)
+var current=view();submit(current,["first"]);assert(writes().length===2&&JSON.parse(writes()[1].options.body).accountVersions?.first===first.accountVersion,"single account lost its version");
+ok(writes()[1],{[probe?"checkId":"queryId"]:"single-job",accepted:["first"],merged:[],skipped:[]});`)
 			frontendPollingRun(t, vm, `readback();`)
 			frontendPollingRun(t, vm, `
 const task={...firstRow,lastAttempt:{queryId:"job-original",checkId:"job-original",status:"running"}};
@@ -158,7 +192,7 @@ ok(writes()[0],{queryId:"q-recovered",accepted:["first"],merged:[],skipped:[]});
 func TestFrontendObservationAccountVersionBindsModelDirectory(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/accountQuality.js")
 	frontendPollingRun(t, vm, qualityHookSetup+accountVersionFixture+`
-var credential={id:"credential:"+"a".repeat(64),type:"credential",authorizationMethod:"chatgpt",authorizationRevision:"typed-grant"};
+var credential={id:"credential:"+"a".repeat(64),type:"credential",authorizationMethod:"chatgpt",authorizationRevision:"2".repeat(64)};
 var legacy={id:"legacy",authorizationMethod:"chatgpt"};
 qualityOptions={...qualityOptions,active:false,context:"settings",ids:[],subjects:[first,legacy,credential]};
 var modelReads=()=>requests.filter(r=>r.url.startsWith("/api/account-quality/models?"));
@@ -166,8 +200,8 @@ var settingsView=renderQuality(qualityOptions);
 function readModel(hook,id){hook.modelsAPI(id).catch(()=>{});}
 readModel(settingsView,"first");readModel(settingsView,legacy.id);readModel(settingsView,credential.id);`)
 	frontendPollingRun(t, vm, `
-assert(modelReads().length===3&&modelReads()[0].url==="/api/account-quality/models?id=first&accountVersion=record-first","settings model lookup omitted account version or read unnecessary data");
-assert(modelReads()[1].url.endsWith("?id=legacy")&&modelReads()[2].url.endsWith("?id="+encodeURIComponent(credential.id)+"&authorizationRevision=typed-grant"),"model lookup broke legacy or typed grants");
+assert(modelReads().length===2&&modelReads()[0].url==="/api/account-quality/models?id=first&accountVersion=record-first","settings model lookup omitted account version or admitted an unversioned account");
+assert(modelReads()[1].url.endsWith("?id="+encodeURIComponent(credential.id)+"&authorizationRevision="+credential.authorizationRevision),"model lookup lost its typed grant");
 for(const req of modelReads())ok(req,{models:[]});
 ok(requests.find(r=>r.url.endsWith("/settings")),qualityConfig);
 qualityOptions={...qualityOptions,active:true,context:"accounts",ids:["first"],subjects:[{...first,accountVersion:"different/record"}]};
@@ -176,8 +210,8 @@ renderQuality(qualityOptions);`)
 ok(requests.at(-1),{status:qualityStatus,snapshots:{first:{...qualitySnapshot("first"),...proof("first"),accountVersion:"different/record"}}});`)
 	frontendPollingRun(t, vm, `
 var view=renderQuality(qualityOptions);readModel(settingsView,"first");readModel(view,"first");
-assert(modelReads().length===4,"stale model callback queried a replacement or blocked the new one");
-var current=modelReads()[3];assert(current.url.includes("accountVersion=different%2Frecord")&&current.url.includes("authorizationRevision=grant-first"),"model directory did not bind both version checks");
+assert(modelReads().length===3,"stale model callback queried a replacement or blocked the new one");
+var current=modelReads()[2];assert(current.url.includes("accountVersion=different%2Frecord")&&current.url.includes("authorizationRevision=grant-first"),"model directory did not bind both version checks");
 ok(current,{models:[]});assert(!writes().length,"metadata reads submitted inference");unmount();assert(!timers.size,"model lookup leaked timers");`)
 }
 
@@ -201,6 +235,16 @@ var retained=findButton(detail(),"立即查询");assert(!retained.props.disabled
 	frontendPollingRun(t, vm, `
 retained.props.onClick();var blocked=findButton(detail(),"立即查询");blocked.props.onClick();
 assert(blocked.props.disabled&&!sent.length,"a failed detail check allowed a retained or disabled action");
+fire(5000);`)
+	frontendPollingRun(t, vm, `ok(requests.at(-1),{...row("first"),canQuery:undefined});`)
+	frontendPollingRun(t, vm, `
+var missingPermission=findButton(detail(),"立即查询");missingPermission.props.onClick();
+assert(missingPermission.props.disabled&&!sent.length,"missing query permission enabled the action");
+fire(5000);`)
+	frontendPollingRun(t, vm, `ok(requests.at(-1),{...row("first"),refreshState:undefined});`)
+	frontendPollingRun(t, vm, `
+var missingProjection=findButton(detail(),"立即查询");missingProjection.props.onClick();
+assert(missingProjection.props.disabled&&!sent.length,"missing refresh state enabled the action");
 fire(5000);`)
 	frontendPollingRun(t, vm, `ok(requests.at(-1),row("first"));`)
 	frontendPollingRun(t, vm, `

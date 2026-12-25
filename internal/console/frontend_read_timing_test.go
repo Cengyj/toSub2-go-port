@@ -50,7 +50,7 @@ func TestFrontendLocalReadTimingInBrowser(t *testing.T) {
 			_, _ = w.Write(assets[name])
 		case "GET /favicon.ico":
 			w.WriteHeader(http.StatusNoContent)
-		case "GET /api/inventory/runs":
+		case "GET /api/pool-monitor/runs":
 			n := history.Add(1)
 			expectedPage := "1"
 			if n >= 42 {

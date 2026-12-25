@@ -45,7 +45,7 @@ func TestAccountExpirySelectionRejectsReusedOrRemovedID(t *testing.T) {
 			s, m, _ := trashConsole(t)
 			old := submitTrashIdentityFixture(t, m, "reused", "original@example.test")
 			row := expiryAccountFixture(old)
-			if w := frontendRequest(s, http.MethodPost, "/api/account-trash/move", map[string]any{"ids": []string{old.ID}}, s.token); w.Code != 200 || len(m.ListTrash()) != 1 {
+			if w := frontendRequest(s, http.MethodPost, "/api/account-trash/move", map[string]any{"ids": []string{old.ID}, "accounts": []any{trashIdentityFixture(old)}}, s.token); w.Code != 200 || len(m.ListTrash()) != 1 {
 				t.Fatal("could not prepare original group", w.Code)
 			}
 			if n, err := m.PurgeTrash(t.Context(), []string{m.ListTrash()[0].ID}); err != nil || n != 1 {
@@ -130,27 +130,30 @@ func TestAccountExpirySelectionRejectsMalformedConfirmations(t *testing.T) {
 		account["manualExpiresAt"] = invalid
 		reject(account)
 	}
-	for _, raw := range []string{`{"expiresAt":"","account":null,"account":{}}`, `{"expiresAt":"","type":"credential"}`, `{"expiresAt":"","accounts":[]}`} {
+	for _, raw := range []string{`{"expiresAt":""}`, `{"expiresAt":"2032-03-04T05:06:00Z"}`, `{"expiresAt":"","account":null,"account":{}}`, `{"expiresAt":"","type":"credential"}`, `{"expiresAt":"","accounts":[]}`} {
 		if w := trashRequest(s, http.MethodPost, path, raw); w.Code != http.StatusBadRequest {
-			t.Error("unknown or duplicate field silently downgraded to ID-only edit", w.Code)
+			t.Error("missing or ambiguous identity permitted an ID-only edit", w.Code)
 		}
+	}
+	if current, _ := m.Get(job.ID); current.ManualExpiresAt != "" {
+		t.Fatal("unconfirmed edit changed the expiry")
 	}
 }
 
-func TestAccountExpirySelectionAcceptsExplicitLegacyZeroCreation(t *testing.T) {
+func TestAccountExpirySelectionRequiresExactPausedCreationTime(t *testing.T) {
 	s, m, root := trashConsole(t)
-	const fixture = `{"version":2,"jobs":[{"id":"old","email":"legacy@example.test","status":"imported","recovery_paused":true}],"trash":[]}`
+	const fixture = `{"version":2,"jobs":[{"id":"old","email":"paused@example.test","status":"imported","recovery_paused":true}],"trash":[]}`
 	if err := os.WriteFile(filepath.Join(root, "job-meta.json"), []byte(fixture), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.Restore(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	legacy, ok := m.Get("old")
-	if !ok || !legacy.CreatedAt.IsZero() {
-		t.Fatal("fixture did not retain its legacy timestamp")
+	paused, ok := m.Get("old")
+	if !ok || !paused.CreatedAt.IsZero() {
+		t.Fatal("fixture did not retain its zero creation time")
 	}
-	row := expiryAccountFixture(legacy)
+	row := expiryAccountFixture(paused)
 	for _, action := range []string{"missing", "null", "explicit"} {
 		switch action {
 		case "missing":

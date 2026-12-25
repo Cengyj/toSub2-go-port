@@ -40,6 +40,7 @@ func TestScheduledSavedCheckpointKeepsOriginalDelivery(t *testing.T) {
 				r.Claims = append([]ClaimRef{{ID: a.ID, OperationID: a.OperationID, Generation: a.Generation}}, r.Claims...)
 				r.Planned, r.Dispatched, r.Accepted, r.Pending = 2, 2, 2, 2
 				r.Scheduled = true
+				r.PolicySnapshot = &RunPolicy{IntervalMinutes: 7}
 				r.CleanupStage, r.ReplenishStage = automaticStage(false), stageResult(&r, r.Code, false)
 				if err := commit(ctx, x.svc.path(r.Target, "scheduled-operation"), inspectionReference{r.OperationID, 7}); err != nil {
 					t.Fatal(err)
@@ -78,7 +79,7 @@ func TestScheduledSavedCheckpointKeepsOriginalDelivery(t *testing.T) {
 			for n := range 2 {
 				var got Run
 				if r.Scheduled && n == 0 {
-					got, err = x.svc.previousInspection(ctx, r.Target, 7)
+					got, err = x.svc.previousInspection(ctx, r.Target)
 				} else {
 					got, err = x.svc.Act(ctx, r.Target, r.Action, r.OperationID, r.PolicyRevision, r.ConfigRevision)
 				}

@@ -37,12 +37,10 @@ func TestConsoleCloseCancelsOtherWorkersBeforeWaitingForTrash(t *testing.T) {
 		t.Fatal(err)
 	}
 	smsCtx, smsCancel := context.WithCancel(context.Background())
-	monitorCtx, monitorCancel := context.WithCancel(context.Background())
-	monitorDone := make(chan struct{})
-	s := &Server{recycleBin: retention, smsCtx: smsCtx, smsStop: smsCancel, monitorCancel: monitorCancel, monitorDone: monitorDone}
+	p := newPipelineFixture(t, true).p
+	s := &Server{recycleBin: retention, smsCtx: smsCtx, smsStop: smsCancel, poolPipeline: p}
 	defer smsCancel()
-	defer monitorCancel()
-	go func() { <-monitorCtx.Done(); close(monitorDone) }()
+	monitorCtx := p.life
 	retention.Start(t.Context())
 	select {
 	case <-repo.entered:
@@ -74,12 +72,14 @@ func TestConsoleCloseCancelsOtherWorkersBeforeWaitingForTrash(t *testing.T) {
 
 func TestConsoleCloseRetainsMonitorOwnershipAfterTimeout(t *testing.T) {
 	smsCtx, smsCancel := context.WithCancel(context.Background())
-	monitorCtx, monitorCancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	s := &Server{smsCtx: smsCtx, smsStop: smsCancel, monitorCancel: monitorCancel, monitorDone: done}
+	p := newPipelineFixture(t, true).p
+	monitorCtx, done, err := p.begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	s := &Server{smsCtx: smsCtx, smsStop: smsCancel, poolPipeline: p}
 	defer smsCancel()
-	defer monitorCancel()
-	defer close(done)
 	for attempt := range 2 {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 		err := s.CloseContext(ctx)
@@ -95,16 +95,20 @@ func TestConsoleCloseRetainsMonitorOwnershipAfterTimeout(t *testing.T) {
 
 func TestConsoleClosePreservesEveryIncompleteComponent(t *testing.T) {
 	smsCtx, smsCancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	s := &Server{smsCtx: smsCtx, smsStop: smsCancel, monitorDone: done}
+	p := newPipelineFixture(t, true).p
+	_, done, beginErr := p.begin(t.Context())
+	if beginErr != nil {
+		t.Fatal(beginErr)
+	}
+	s := &Server{smsCtx: smsCtx, smsStop: smsCancel, poolPipeline: p}
 	s.smsWG.Add(1)
 	defer s.smsWG.Done()
 	defer smsCancel()
-	defer close(done)
+	defer done()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	err := s.CloseContext(ctx)
-	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "SMS shutdown") || !strings.Contains(err.Error(), "monitor shutdown") {
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "SMS shutdown") || !strings.Contains(err.Error(), "pool pipeline shutdown") {
 		t.Fatalf("shutdown omitted an incomplete component: %v", err)
 	}
 }
@@ -115,9 +119,7 @@ func TestConsoleClosePreventsMonitorRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.StartMonitor(t.Context())
-	s.monitorMu.Lock()
-	started := s.monitorCancel != nil || s.monitorDone != nil
-	s.monitorMu.Unlock()
+	started := s.poolPipeline.SchedulerRunning()
 	if started {
 		t.Fatal("closed console started a new monitor worker")
 	}

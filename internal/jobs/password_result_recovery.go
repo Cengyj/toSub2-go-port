@@ -2,12 +2,9 @@ package jobs
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"os"
 	"reflect"
-	"strings"
-	"time"
 
 	"tosub2-go-port/internal/protocol"
 )
@@ -45,19 +42,9 @@ func readPasswordRecoveryEvidence(path, email string) (passwordRecoveryEvidence,
 	if !e.hasResult {
 		return e, nil
 	}
-	var legacy struct {
-		Version     int        `json:"version"`
-		OperationID string     `json:"operation_id"`
-		Email       string     `json:"email"`
-		Password    string     `json:"password"`
-		AddedAt     *time.Time `json:"added_at"`
-	}
-	if json.Unmarshal(e.result, &legacy) != nil || legacy.Version > 1 || !strings.EqualFold(legacy.Email, email) || len(legacy.Password) < 12 {
-		return e, errors.New("历史密码操作记录无效或与账号不符，未覆盖凭据，私有结果已保留")
-	}
-	e.completion = &protocol.PasswordAddRecovery{Version: legacy.Version, OperationID: legacy.OperationID, Email: legacy.Email, Password: legacy.Password, State: "succeeded"}
-	if legacy.AddedAt != nil {
-		e.completion.AddedAt = legacy.AddedAt.Format(time.RFC3339Nano)
+	e.completion, err = protocol.ReadPasswordAddResult(path, email)
+	if err != nil {
+		return e, protocol.ErrPasswordAddUnconfirmed
 	}
 	return e, nil
 }

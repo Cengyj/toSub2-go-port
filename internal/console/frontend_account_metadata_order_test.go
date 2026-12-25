@@ -6,7 +6,7 @@ func TestFrontendAccountInfoRejectsDirectoryOperationReplacement(t *testing.T) {
 	vm := frontendAppVM(t)
 	frontendPollingRun(t, vm, `
 location.hash="#accounts";hookCursor=0;AppHarness.App();
-const original={id:"local",email:"synthetic@example.invalid",authorizationMethod:"chatgpt",createdAt:"2026-01-01T00:00:00Z",accountVersion:"operation-A"};
+const original={id:"local",attempt:0,lastOperationAt:"2026-01-01T00:00:00Z",updatedAt:"2026-01-01T00:00:00Z",email:"synthetic@example.invalid",authorizationMethod:"chatgpt",createdAt:"2026-01-01T00:00:00Z",accountVersion:"operation-A"};
 appState.setToken("synthetic");appState.setJobs([original]);appState.setJobSelectionIndex([original]);
 function current(){hookCursor=0;return AppHarness.App();}
 find(current(),"JobRow").props.onViewAccount();
@@ -34,7 +34,7 @@ React.useState=initial=>{const slots=hookSlots,id=hookCursor++;if(!slots[id])slo
 function renderApp(){hookSlots=appHooks;hookCursor=0;React.useEffect=()=>{};try{return AppHarness.App();}finally{React.useEffect=effectfulUseEffect;}}
 function renderDialog(props){hookSlots=infoHooks;return renderComponent("AccountInfoDialog",props);}
 location.hash="#accounts";renderApp();
-var original={id:"synthetic-account",createdAt:"2026-11-14T00:00:00Z",email:"synthetic@example.invalid",authorizationMethod:"chatgpt",status:"completed",canDownload:true,canForceRelogin:true,updatedAt:"2026-11-14T01:00:00.000100Z",manualExpiresAt:"2026-12-01T00:00:00Z"};
+var original={id:"synthetic-account",accountVersion:"operation-A",attempt:0,lastOperationAt:"2026-11-14T00:00:00Z",createdAt:"2026-11-14T00:00:00Z",email:"synthetic@example.invalid",authorizationMethod:"chatgpt",status:"completed",canDownload:true,canForceRelogin:true,updatedAt:"2026-11-14T01:00:00.000100Z",manualExpiresAt:"2026-12-01T00:00:00Z"};
 appState.setToken("synthetic");appState.setJobs([original]);appState.setJobSelectionIndex([original]);appState.setSelectedJobIds(new Set([original.id]));appState.setFeatures({bulkActions:true,sub2apiUpload:true});
 find(renderApp(),"JobRow").props.onViewAccount();
 var dialogProps=find(renderApp(),"AccountInfoDialog").props;

@@ -83,7 +83,7 @@ func TestTrashHTTPResponseReleasesGatesBeforeWrite(t *testing.T) {
 		action, mode string
 		code         int
 	}{
-		{"move", "success", 200}, {"move", "missing", 404}, {"move", "stale", 409},
+		{"move", "success", 200}, {"move", "missing", 409}, {"move", "stale", 409}, {"move", "unconfirmed", 400},
 		{"restore", "success", 200}, {"restore", "missing", 404},
 		{"purge", "success", 200}, {"purge", "missing", 404}, {"purge", "unconfirmed", 400}, {"purge", "interrupted", 409},
 	} {
@@ -94,14 +94,19 @@ func TestTrashHTTPResponseReleasesGatesBeforeWrite(t *testing.T) {
 			if tc.action == "purge" {
 				input["confirmPermanent"] = tc.mode != "unconfirmed"
 			}
-			if tc.mode != "missing" {
+			if tc.action == "move" && tc.mode == "missing" {
+				input["accounts"] = []any{map[string]any{"id": "missing", "email": "missing@example.test", "createdAt": time.Now().UTC()}}
+			} else if tc.mode != "missing" {
 				if tc.action == "move" {
 					job := submitTrashIdentityFixture(t, m, id, "probe@example.test")
 					row := trashIdentityFixture(job)
 					if tc.mode == "stale" {
 						row["createdAt"] = job.CreatedAt.Add(-time.Nanosecond)
 					}
-					input["ids"], input["accounts"] = []string{id}, []any{row}
+					input["ids"] = []string{id}
+					if tc.mode != "unconfirmed" {
+						input["accounts"] = []any{row}
+					}
 				} else {
 					input["ids"] = []string{archiveTrashHTTPFixture(t, s, m, id)}
 				}
@@ -144,7 +149,7 @@ func TestTrashHTTPPurgeDiscoveryKeepsConfirmedHistoryScope(t *testing.T) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "job-meta.json"), []byte(`{"id":"discovered","email":"VISIBLE@example.test"}`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "job-meta.json"), []byte(`{"version":2,"jobs":[{"id":"discovered","email":"VISIBLE@example.test"}],"trash":[]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	cleanupIDs := []string{}
@@ -174,7 +179,11 @@ func TestTrashHTTPPendingSelectionMissingGroupAndRejectedRestore(t *testing.T) {
 	}
 	m.SetAccountOperationLease(func(string) (func() error, error) { return nil, accountlock.ErrBusy })
 	for _, action := range []string{"restore", "purge"} {
-		body := accountInsightJSON(t, map[string]any{"ids": []string{entry, "missing"}, "confirmPermanent": true})
+		payload := map[string]any{"ids": []string{entry, "missing"}}
+		if action == "purge" {
+			payload["confirmPermanent"] = true
+		}
+		body := accountInsightJSON(t, payload)
 		if w := trashRequest(s, http.MethodPost, "/api/account-trash/"+action, body); w.Code != http.StatusNotFound {
 			t.Fatal("missing selection did not take precedence", action, w.Code)
 		}
@@ -189,7 +198,11 @@ func TestTrashHTTPPendingSelectionMissingGroupAndRejectedRestore(t *testing.T) {
 	s.smsMu.Unlock()
 	m.SetAccountOperationLease(func(string) (func() error, error) { return func() error { return nil }, nil })
 	m.SetTrashPurgeHook(nil)
-	request := httptest.NewRequest(http.MethodPost, "/api/account-trash/restore", strings.NewReader(body))
+	if w := trashRequest(s, http.MethodPost, "/api/account-trash/restore", body); w.Code != http.StatusBadRequest {
+		t.Fatal("a permanent cleanup confirmation crossed into restore", w.Code)
+	}
+	restore := accountInsightJSON(t, map[string]any{"ids": []string{entry}})
+	request := httptest.NewRequest(http.MethodPost, "/api/account-trash/restore", strings.NewReader(restore))
 	request.Host = "127.0.0.1"
 	request.Header.Set("X-Console-Token", s.token)
 	request.Header.Set("Content-Type", "application/json")

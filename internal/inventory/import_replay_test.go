@@ -441,28 +441,59 @@ func TestImportReceiptRejectsAmbiguousStatus(t *testing.T) {
 	}
 }
 
-func TestLegacyImportReceiptCodesRemainReadable(t *testing.T) {
-	r, _ := setup(t)
+func TestImportRequiresCurrentBatchWithoutInvalidatingSavedItems(t *testing.T) {
+	r, protector := setup(t)
 	ctx := t.Context()
 	files := []File{wrapped(account(31), account(31))}
-	const id = "legacy"
-	if b, err := r.Import(ctx, id, files); err != nil || b.Status != "complete" {
+	const id = "batch-current"
+	b, err := r.Import(ctx, id, files)
+	if err != nil || b.Status != "complete" {
 		t.Fatal("seed", err)
 	}
-	old, err := r.readBatch(ctx, id)
+	before, err := r.Get(ctx, b.Results[0].ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	old.Batch.Results[0].Code = "SAVED_PENDING_ACTIVATION"
-	old.Batch.Results[1].Code = "REMOVED_GRANT_RETAINED"
-	if err := r.writeRecord(ctx, r.batchPath(id), old); err != nil {
+	completed, err := r.readBatch(ctx, id)
+	if err != nil || completed.Schema != 2 || completed.RestoreRevision != nil {
+		t.Fatal("settled batch format", err)
+	}
+	for _, kind := range []string{"schema", "saved", "duplicate", "concurrent"} {
+		invalid := completed
+		invalid.Batch.Results = slices.Clone(completed.Batch.Results)
+		switch kind {
+		case "schema":
+			invalid.Schema = 1
+		case "saved":
+			invalid.Batch.Results[0].Code = "SAVED_PENDING_ACTIVATION"
+		case "duplicate":
+			invalid.Batch.Results[1].Code = "REMOVED_GRANT_RETAINED"
+		case "concurrent":
+			invalid.Batch.Results[0].Status, invalid.Batch.Results[0].Code = "conflict", "CONCURRENT_OPERATION"
+		}
+		if err := r.writeRecord(ctx, r.batchPath(id), invalid); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Batch(ctx, id); !errors.Is(err, ErrUnavailable) {
+			t.Fatal("obsolete batch accepted", kind, err)
+		}
+		if _, err := r.Import(ctx, id, files); !errors.Is(err, ErrUnavailable) {
+			t.Fatal("obsolete batch replayed", kind, err)
+		}
+		reopened := New(filepath.Dir(filepath.Dir(r.root)), protector)
+		got, err := reopened.Get(ctx, before.ID)
+		if err != nil || !reflect.DeepEqual(before, got) {
+			t.Fatal("obsolete batch changed an existing item", kind, err)
+		}
+		if _, err := reopened.Download(ctx, before.ID, true); err != nil {
+			t.Fatal("existing item became unavailable", kind, err)
+		}
+	}
+	if err := r.writeRecord(ctx, r.batchPath(id), completed); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := r.Batch(ctx, id); err != nil || !reflect.DeepEqual(got, old.Batch) {
-		t.Fatal("legacy readback", err)
-	}
-	if got, err := r.Import(ctx, id, files); err != nil || !reflect.DeepEqual(got, old.Batch) {
-		t.Fatal("legacy replay", err)
+	if got, err := r.Import(ctx, id, files); err != nil || !reflect.DeepEqual(got, b) {
+		t.Fatal("current batch could not be replayed", err)
 	}
 }
 

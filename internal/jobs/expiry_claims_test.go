@@ -69,11 +69,11 @@ func TestOutputSubscriptionExpiryRecoversSavedClaimsSafely(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, found := outputSubscriptionExpiry(root, "saved", "expiry@example.test")
+			_, got, found := outputSubscriptionMetadata(root, "saved", "expiry@example.test")
 			if !found || got != tc.want {
 				t.Fatalf("expiry=%q found=%v want=%q", got, found, tc.want)
 			}
-			if value, matched := outputSubscriptionExpiry(root, "saved", "other@example.test"); matched || value != "" {
+			if _, value, matched := outputSubscriptionMetadata(root, "saved", "other@example.test"); matched || value != "" {
 				t.Fatal("recovered another account's subscription")
 			}
 			after, err := os.ReadFile(filepath.Join(private.Root, "sub2api-import-oauth.json"))

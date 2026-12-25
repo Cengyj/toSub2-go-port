@@ -131,11 +131,12 @@ func TestPasswordAddRecoversOnlyFreshlyVerifiedMatchingCandidate(t *testing.T) {
 			}
 			var result struct {
 				Version         int
+				Operation       string `json:"operation_id"`
 				Email, Password string
 				AddedAt         string `json:"added_at"`
 			}
-			if readErr != nil || json.Unmarshal(data, &result) != nil || result.Version != 1 || result.Email != h.flow.Options.Email || result.Password != pending || result.AddedAt == "" {
-				t.Fatal("private result is not legacy compatible")
+			if readErr != nil || json.Unmarshal(data, &result) != nil || result.Version != 1 || result.Operation == "" || result.Email != h.flow.Options.Email || result.Password != pending || result.AddedAt == "" {
+				t.Fatal("private result is missing current operation evidence")
 			}
 			checkpoint, readErr := *h.flow.checkpoint, error(nil)
 			if readErr != nil || checkpoint.Stage != "email_verified" || checkpoint.OAuth != nil {

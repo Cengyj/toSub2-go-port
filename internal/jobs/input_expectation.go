@@ -27,20 +27,29 @@ type InputExpectation struct {
 	PromptVersion string    `json:"-"`
 }
 
+// InputExpectation identifies the displayed prompt. An inactive record
+// supplies no authority to respond, even if a caller still has its ID.
+func (j *Job) InputExpectation() InputExpectation {
+	if j == nil || j.PromptVersion() == "" || j.LastOperationAt.IsZero() {
+		return InputExpectation{}
+	}
+	return InputExpectation{OperationAt: j.LastOperationAt, Stage: j.Status, RecordVersion: j.AccountRecordVersion(), PromptVersion: j.PromptVersion()}
+}
+
 func (expected InputExpectation) matchesRecord(job *Job) bool {
-	return job != nil && (expected.RecordVersion == "" || expected.RecordVersion == job.AccountRecordVersion())
+	return job != nil && expected.RecordVersion != "" && expected.RecordVersion == job.AccountRecordVersion()
 }
 
 func (m *Manager) matchesInputExpectationLocked(id string, expected InputExpectation) bool {
 	job := m.jobs[id]
 	return expected.matchesRecord(job) && !expected.OperationAt.IsZero() && expected.Stage != "" &&
 		job.LastOperationAt.Equal(expected.OperationAt) && job.Status == expected.Stage &&
-		(expected.PromptVersion == "" || job.PromptVersion() == expected.PromptVersion) &&
+		expected.PromptVersion != "" && job.PromptVersion() == expected.PromptVersion &&
 		!m.active[id].canceled()
 }
 
 // InputForStageExpected checks the displayed context and commits its input in
-// one critical section, including compatibility requests without an action.
+// one critical section.
 func (m *Manager) InputForStageExpected(id string, expected InputExpectation, values map[string]any) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -48,8 +57,4 @@ func (m *Manager) InputForStageExpected(id string, expected InputExpectation, va
 		return false
 	}
 	return m.inputLocked(id, expected.Stage, values)
-}
-
-func (m *Manager) InputForStageWithPreparationExpected(id string, expected InputExpectation, values map[string]any, prepare func()) bool {
-	return m.inputForStageWithPreparation(id, expected.Stage, &expected, values, prepare)
 }

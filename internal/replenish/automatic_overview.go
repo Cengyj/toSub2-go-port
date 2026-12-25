@@ -32,8 +32,8 @@ func (s *Service) AutomaticOverview() AutomaticOverview {
 	return s.AutomaticSnapshot().AutomaticOverview
 }
 
-// A nil selection means unreadable. A known, empty selection is the legacy
-// state where both policies need to be considered.
+// A nil selection means unreadable. An empty standalone selection considers
+// both policies. A unified selection always names one target.
 func (s *Service) AutomaticSnapshot() (out AutomaticSnapshot) {
 	out.Targets = make(map[string]AutomaticSwitches, 2)
 	defer func() {
@@ -44,45 +44,34 @@ func (s *Service) AutomaticSnapshot() (out AutomaticSnapshot) {
 		}
 		s.mu.Unlock()
 	}()
-	provider := s.deps.UnifiedOverview
-	if provider != nil {
+	if provider := s.deps.UnifiedOverview; provider != nil {
 		selected, policies, handled, err := provider()
-		if err != nil || handled {
-			out.Unified = true
-			if err == nil && !selected.validUnified() {
-				err = ErrAutomaticTargetUnreadable
+		out.Unified = true
+		if err == nil && (!handled || !selected.validUnified()) {
+			err = ErrAutomaticTargetUnreadable
+		}
+		if err == nil && len(policies) != len(historyTargets) {
+			err = ErrPolicyUnreadable
+		}
+		for _, target := range historyTargets {
+			out.Targets[target] = AutomaticSwitches{}
+			if err == nil {
+				err = ValidateUnifiedPolicy(target, policies[target])
 			}
-			for _, target := range historyTargets {
-				out.Targets[target] = AutomaticSwitches{}
-				if err == nil {
-					p, ok := policies[target]
-					if !ok || ValidateUnifiedPolicy(target, p) != nil {
-						err = ErrPolicyUnreadable
-					}
-				}
-			}
-			if err != nil {
-				out.SelectionError = err
-				return out
-			}
-			out.Selection = &selected
-			out.Policies = make(map[string]Policy, 2)
-			for _, target := range historyTargets {
-				out.Policies[target] = policies[target]
-				out.Targets[target] = automaticSwitches(policies[target], true, true)
-			}
+		}
+		if err != nil {
+			out.SelectionError = err
 			return out
 		}
+		out.Selection = &selected
+		out.Policies = make(map[string]Policy, 2)
+		for _, target := range historyTargets {
+			out.Policies[target] = policies[target]
+			out.Targets[target] = automaticSwitches(policies[target], true, true)
+		}
+		return out
 	}
-	// A composite provider has already confirmed that the independent
-	// legacy files apply. Do not mix in a second generation of providers.
-	readTarget, readPolicy := s.readAutomaticTarget, s.readPolicy
-	if provider != nil {
-		readTarget, readPolicy = s.readLegacyAutomaticTarget, s.readLegacyPolicy
-	}
-	s.targetMu.Lock()
-	selected, err := readTarget()
-	s.targetMu.Unlock()
+	selected, err := s.AutomaticTarget()
 	if err == nil {
 		out.Selection = &selected
 	} else {
@@ -90,7 +79,7 @@ func (s *Service) AutomaticSnapshot() (out AutomaticSnapshot) {
 	}
 	out.Policies = make(map[string]Policy, 2)
 	for _, target := range historyTargets {
-		p, schema, err := readPolicy(target)
+		p, schema, err := s.readPolicy(target)
 		out.Targets[target] = automaticSwitches(p, schema > 0, err == nil)
 		if err == nil {
 			out.Policies[target] = p

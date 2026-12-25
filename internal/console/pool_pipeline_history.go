@@ -227,9 +227,9 @@ func (s *Server) readPoolHistoryPage(ctx context.Context, target, id string, pag
 			if filter != 0 && run.HistoryActivity()&filter == 0 {
 				return nil, 0, errPoolHistoryChanged
 			}
-			result = append(result, s.independentPoolHistory(ctx, run, snapshot.hasCurrent))
+			result = append(result, run)
 		} else if run, ok := row.value.(replenish.Run); ok {
-			result = append(result, s.independentPoolHistory(ctx, run, snapshot.hasCurrent))
+			result = append(result, run)
 		} else {
 			return nil, 0, errPoolPipelineStorage
 		}
@@ -299,17 +299,7 @@ func (s *Server) historyMaintenance(ctx context.Context, cycle poolPipelineCycle
 }
 
 func matchesHistoryResult(prior poolPipelineMaintenance, run replenish.Run) bool {
-	state := poolMaintenanceProjection(run)
-	// Early schedulers derived due time from the side file at adoption.
-	// That pointer can now belong to another run. Keep the parent's recorded
-	// interval only for a missing value, never over a contradictory journal.
-	if run.IsScheduledMaintenance() && state.NextAt.IsZero() && !prior.NextAt.IsZero() {
-		interval := prior.NextAt.Sub(state.FinishedAt)
-		if interval >= time.Minute && interval <= 7*24*time.Hour && interval%time.Minute == 0 {
-			state.NextAt = prior.NextAt
-		}
-	}
-	return prior.preservesResult(state)
+	return prior.preservesResult(poolMaintenanceProjection(run))
 }
 
 // Check the immutable binding stored by the parent. An adopted scheduled
@@ -323,17 +313,4 @@ func ownsMaintenanceRun(cfg poolPipelineConfiguration, prior poolPipelineMainten
 	}
 	return run.IsScheduledMaintenance() || !run.Scheduled && run.Action == cfg.maintenanceAction() &&
 		run.PolicyRevision == cfg.Policy.Revision && run.ConfigRevision == cfg.ConfigRevision
-}
-
-// The hint belongs only to independent history rows, never to the inventory
-// journal, a nested maintenance receipt, or a v3 automatic operation. The
-// write barrier excludes a live parent even outside the filtered target.
-func (s *Server) independentPoolHistory(ctx context.Context, run replenish.Run, hasCurrent bool) any {
-	if hasCurrent || !s.legacyPoolWait(ctx, &run) {
-		return run
-	}
-	return struct {
-		replenish.Run
-		LegacyWait bool `json:"legacyWait"`
-	}{run, true}
 }

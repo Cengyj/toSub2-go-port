@@ -34,7 +34,7 @@ func newQualityFixture() *qualityFixture {
 	q := &qualityFixture{settings: map[string]any{"schemaVersion": 1, "revision": 1, "enabled": true, "beforeUpload": false, "blockDegraded": true, "blockFailed": true, "model": "synthetic-reasoning-fixture-only", "reasoningEffort": "high", "minimumScore": 1, "timeoutSeconds": 90, "cooldownSeconds": 60, "resultTTLSeconds": 900}, snapshots: map[string]map[string]any{}, runs: map[string]time.Time{}, runOptions: map[string]map[string]string{}, outcome: "normal", revision: 1, requests: []map[string]any{}, manual: map[string]map[string]any{}, manualRuns: map[string]time.Time{}, manualOutcome: "success"}
 	for i := 1; i <= 6; i++ {
 		id := fmt.Sprintf("fixture-%d", i)
-		snapshot := map[string]any{"id": id, "state": "eligible", "canCheck": true, "stale": false, "persisted": true, "revision": 1, "lastAttempt": map[string]any{"checkId": "", "source": "manual", "status": "never"}}
+		snapshot := map[string]any{"id": id, "accountVersion": fixtureAccountVersion(id), "authorizationRevision": fixtureAuthorizationRevision(id), "state": "eligible", "canCheck": true, "stale": false, "persisted": true, "revision": 1, "lastAttempt": map[string]any{"checkId": "", "source": "manual", "status": "never"}}
 		q.snapshots[id] = snapshot
 		if i == 1 || i == 3 || i == 4 {
 			verdict, score := "normal", 1
@@ -48,11 +48,8 @@ func newQualityFixture() *qualityFixture {
 			snapshot["state"], snapshot["canCheck"], snapshot["unavailableReason"] = "unavailable", false, "合成导入账号尚无可用授权"
 		}
 		if i == 4 {
-			// Explicit historical fixture: retain its original six-task scale.
-			result := snapshot["lastResult"].(map[string]any)
-			result["ruleVersion"], result["score"], result["total"] = "reasoning-six-v1", 6, 6
 			snapshot["stale"], snapshot["state"], snapshot["canCheck"] = true, "unavailable", false
-			snapshot["staleReason"] = "rule_changed"
+			snapshot["staleReason"] = "expired"
 			snapshot["unavailableReason"] = "合成恢复流程尚未完成"
 			snapshot["lastAttempt"] = map[string]any{"status": "failed", "errorCode": "timeout", "message": strings.Repeat("合成网络超时；保留历史测量，不代表本次通过。", 8), "finishedAt": time.Now().UTC().Format(time.RFC3339)}
 		}
@@ -181,6 +178,25 @@ func (q *qualityFixture) state() map[string]any {
 	return map[string]any{"settings": q.settings, "status": q.status(), "requests": q.requests, "hold": q.hold, "outcome": q.outcome, "qualityBlocked": q.qualityBlocked, "manual": q.manual, "manualHold": q.manualHold, "manualOutcome": q.manualOutcome}
 }
 
+func (q *qualityFixture) validRead(query url.Values, manual bool) bool {
+	id := query.Get("id")
+	snapshot := q.snapshots[id]
+	if snapshot == nil {
+		return false
+	}
+	for key, values := range query {
+		if len(values) != 1 || values[0] == "" || key != "id" && key != "accountVersion" && key != "authorizationRevision" && key != "requestId" {
+			return false
+		}
+	}
+	if query.Has("requestId") {
+		return manual && !query.Has("accountVersion") && query.Get("requestId") == q.manual[id]["requestId"] &&
+			query.Get("authorizationRevision") == q.manual[id]["authorizationRevision"]
+	}
+	return query.Get("accountVersion") == snapshot["accountVersion"] &&
+		(!query.Has("authorizationRevision") || query.Get("authorizationRevision") == snapshot["authorizationRevision"])
+}
+
 func (q *qualityFixture) handle(w http.ResponseWriter, r *http.Request, write func(http.ResponseWriter, int, any)) bool {
 	if q.qualityBlocked && r.URL.Path == "/api/sub2api/upload" && r.Method == http.MethodPost {
 		var value struct {
@@ -206,7 +222,7 @@ func (q *qualityFixture) handle(w http.ResponseWriter, r *http.Request, write fu
 	switch r.URL.Path {
 	case "/api/account-quality/models":
 		id := r.URL.Query().Get("id")
-		if r.Method != http.MethodGet || q.snapshots[id] == nil {
+		if r.Method != http.MethodGet || !q.validRead(r.URL.Query(), false) {
 			write(w, 400, map[string]any{"error": "invalid synthetic model account"})
 			break
 		}
@@ -222,7 +238,7 @@ func (q *qualityFixture) handle(w http.ResponseWriter, r *http.Request, write fu
 				{"id": "synthetic-visual-fixture-only", "displayName": "视觉模型 · 合成", "reasoningEfforts": []string{"medium", "high"}},
 			}
 		}
-		result := map[string]any{"models": models, "source": "codex-models", "fetchedAt": time.Now().UTC().Format(time.RFC3339Nano)}
+		result := map[string]any{"models": models, "authorizationRevision": q.snapshots[id]["authorizationRevision"], "source": "codex-models", "fetchedAt": time.Now().UTC().Format(time.RFC3339Nano)}
 		if q.modelsEmpty {
 			result["message"] = "合成账号未返回可用模型"
 		}
@@ -266,12 +282,46 @@ func (q *qualityFixture) handle(w http.ResponseWriter, r *http.Request, write fu
 		write(w, 200, q.status())
 	case "/api/account-quality/refresh", "/api/account-quality/cancel":
 		var value struct {
-			IDs     []string        `json:"ids"`
-			All     bool            `json:"all"`
-			Options json.RawMessage `json:"options"`
+			IDs                    []string          `json:"ids"`
+			All                    bool              `json:"all"`
+			Options                json.RawMessage   `json:"options"`
+			AccountVersions        map[string]string `json:"accountVersions"`
+			AuthorizationRevisions map[string]string `json:"authorizationRevisions"`
+			CheckIDs               map[string]string `json:"checkIds"`
 		}
-		if json.NewDecoder(r.Body).Decode(&value) != nil {
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if r.Method != http.MethodPost || decoder.Decode(&value) != nil {
 			write(w, 400, map[string]any{"error": "invalid fixture request"})
+			return true
+		}
+		cancel := strings.HasSuffix(r.URL.Path, "/cancel")
+		versions := func(id string) string {
+			v, _ := q.snapshots[id]["accountVersion"].(string)
+			return v
+		}
+		revisions := func(id string) string {
+			v, _ := q.snapshots[id]["authorizationRevision"].(string)
+			return v
+		}
+		valid := false
+		switch {
+		case cancel:
+			valid = !value.All && value.AccountVersions == nil && value.Options == nil &&
+				(value.AuthorizationRevisions == nil || fixtureVersionsMatch(value.IDs, value.AuthorizationRevisions, revisions)) &&
+				fixtureVersionsMatch(value.IDs, value.CheckIDs, func(id string) string {
+					attempt, _ := q.snapshots[id]["lastAttempt"].(map[string]any)
+					checkID, _ := attempt["checkId"].(string)
+					return checkID
+				})
+		case value.All:
+			valid = value.IDs == nil && value.AccountVersions == nil && value.AuthorizationRevisions == nil && value.CheckIDs == nil
+		default:
+			valid = value.CheckIDs == nil && fixtureVersionsMatch(value.IDs, value.AccountVersions, versions) &&
+				fixtureVersionsMatch(value.IDs, value.AuthorizationRevisions, revisions)
+		}
+		if !valid {
+			write(w, 400, map[string]any{"error": "invalid synthetic probe selection"})
 			return true
 		}
 		selectedOptions, ok := q.selectedOptions(value.Options)
@@ -288,7 +338,7 @@ func (q *qualityFixture) handle(w http.ResponseWriter, r *http.Request, write fu
 		checkID := fmt.Sprintf("synthetic-check-%d", q.sequence)
 		for _, id := range value.IDs {
 			snapshot := q.snapshots[id]
-			if strings.HasSuffix(r.URL.Path, "/cancel") {
+			if cancel {
 				if _, exists := q.runs[id]; exists {
 					delete(q.runs, id)
 					snapshot["state"], snapshot["canCheck"] = "eligible", true
@@ -299,8 +349,8 @@ func (q *qualityFixture) handle(w http.ResponseWriter, r *http.Request, write fu
 				}
 				continue
 			}
-			if snapshot == nil || q.settings["enabled"] != true {
-				skipped = append(skipped, map[string]any{"id": id, "reason": "检测已关闭或账号不存在"})
+			if snapshot == nil {
+				skipped = append(skipped, map[string]any{"id": id, "reason": "账号不存在"})
 				continue
 			}
 			if _, exists := q.runs[id]; exists {
@@ -322,7 +372,7 @@ func (q *qualityFixture) handle(w http.ResponseWriter, r *http.Request, write fu
 			write(w, 503, map[string]any{"error": "合成响应丢失，请读取状态核对，不重复提交"})
 			return true
 		}
-		if strings.HasSuffix(r.URL.Path, "/cancel") {
+		if cancel {
 			write(w, 200, map[string]any{"cancelled": accepted, "unchanged": merged})
 		} else {
 			write(w, 202, map[string]any{"checkId": checkID, "accepted": accepted, "merged": merged, "skipped": skipped})
@@ -405,13 +455,25 @@ func (q *qualityFixture) tickManual() {
 	}
 }
 
+func (q *qualityFixture) idleManual(id string) map[string]any {
+	snapshot := q.snapshots[id]
+	return map[string]any{
+		"id": id, "task": "pelican-svg", "state": "idle",
+		"accountVersion": snapshot["accountVersion"], "authorizationRevision": snapshot["authorizationRevision"],
+	}
+}
+
 func (q *qualityFixture) handleManual(w http.ResponseWriter, r *http.Request, write func(http.ResponseWriter, int, any)) {
 	if r.Method == http.MethodGet && r.URL.Path == "/api/account-quality/manual" {
 		id := r.URL.Query().Get("id")
+		if !q.validRead(r.URL.Query(), true) {
+			write(w, 400, map[string]any{"error": "invalid synthetic drawing selection"})
+			return
+		}
 		if record := q.manual[id]; record != nil {
 			write(w, 200, record)
 		} else {
-			write(w, 200, map[string]any{"id": id, "task": "pelican-svg", "state": "idle"})
+			write(w, 200, q.idleManual(id))
 		}
 		return
 	}
@@ -419,13 +481,27 @@ func (q *qualityFixture) handleManual(w http.ResponseWriter, r *http.Request, wr
 		write(w, 405, map[string]any{"error": "unsupported synthetic manual method"})
 		return
 	}
-	var request struct {
-		ID        string          `json:"id"`
-		RequestID string          `json:"requestId"`
-		Task      string          `json:"task"`
-		Options   json.RawMessage `json:"options"`
+	type manualReceipt struct {
+		AuthorizationRevision string `json:"authorizationRevision"`
+		ID                    string `json:"id"`
+		RequestID             string `json:"requestId"`
 	}
-	if json.NewDecoder(r.Body).Decode(&request) != nil || q.snapshots[request.ID] == nil {
+	var request struct {
+		manualReceipt
+		AccountVersion string          `json:"accountVersion"`
+		Task           string          `json:"task"`
+		Options        json.RawMessage `json:"options"`
+	}
+	cancel := strings.HasSuffix(r.URL.Path, "/cancel")
+	var payload any = &request
+	if cancel {
+		payload = &request.manualReceipt
+	}
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(payload) != nil || request.ID == "" || strings.TrimSpace(request.RequestID) == "" || request.AuthorizationRevision == "" ||
+		!cancel && (request.AccountVersion != q.snapshots[request.ID]["accountVersion"] ||
+			request.AuthorizationRevision != q.snapshots[request.ID]["authorizationRevision"] || request.Task != "pelican-svg") {
 		write(w, 400, map[string]any{"error": "invalid synthetic manual account"})
 		return
 	}
@@ -436,12 +512,9 @@ func (q *qualityFixture) handleManual(w http.ResponseWriter, r *http.Request, wr
 	}
 	q.requests = append(q.requests, map[string]any{"path": r.URL.Path, "id": request.ID, "requestId": request.RequestID, "task": request.Task, "options": selectedOptions})
 	record := q.manual[request.ID]
-	if strings.HasSuffix(r.URL.Path, "/cancel") {
-		if record == nil {
-			write(w, 200, map[string]any{"id": request.ID, "task": "pelican-svg", "state": "idle"})
-			return
-		}
-		if request.RequestID != "" && request.RequestID != record["requestId"] {
+	if cancel {
+		// A cancel follows the original receipt even after a directory change.
+		if request.RequestID != record["requestId"] || request.AuthorizationRevision != record["authorizationRevision"] {
 			write(w, 409, map[string]any{"error": "合成手动题目已改变，请重新核对"})
 			return
 		}
@@ -453,10 +526,6 @@ func (q *qualityFixture) handleManual(w http.ResponseWriter, r *http.Request, wr
 		write(w, 200, record)
 		return
 	}
-	if request.Task != "pelican-svg" || strings.TrimSpace(request.RequestID) == "" {
-		write(w, 400, map[string]any{"error": "invalid synthetic manual task"})
-		return
-	}
 	if record != nil && record["requestId"] == request.RequestID {
 		if record["model"] != selectedOptions["model"] || record["reasoningEffort"] != selectedOptions["reasoningEffort"] || record["hasOptions"] != (len(request.Options) > 0) {
 			write(w, 409, map[string]any{"error": "合成请求标识已被不同选项使用"})
@@ -465,7 +534,7 @@ func (q *qualityFixture) handleManual(w http.ResponseWriter, r *http.Request, wr
 		write(w, map[bool]int{true: 202, false: 200}[record["state"] == "running"], record)
 		return
 	}
-	if q.settings["enabled"] != true || q.snapshots[request.ID]["canCheck"] != true || len(q.manualRuns) > 0 || record != nil && record["state"] == "running" {
+	if q.snapshots[request.ID]["canCheck"] != true || len(q.manualRuns) > 0 || record != nil && record["state"] == "running" {
 		write(w, 409, map[string]any{"error": "合成手动题目暂不可开始"})
 		return
 	}
@@ -476,7 +545,9 @@ func (q *qualityFixture) handleManual(w http.ResponseWriter, r *http.Request, wr
 		}
 	}
 	now := time.Now().UTC()
-	record = map[string]any{"id": request.ID, "requestId": request.RequestID, "task": request.Task, "state": "running", "model": selectedOptions["model"], "reasoningEffort": selectedOptions["reasoningEffort"], "hasOptions": len(request.Options) > 0, "startedAt": now.Format(time.RFC3339Nano)}
+	record = q.idleManual(request.ID)
+	record["requestId"], record["state"], record["startedAt"] = request.RequestID, "running", now.Format(time.RFC3339Nano)
+	record["model"], record["reasoningEffort"], record["hasOptions"] = selectedOptions["model"], selectedOptions["reasoningEffort"], len(request.Options) > 0
 	q.manual[request.ID], q.manualRuns[request.ID] = record, now
 	q.revision++
 	if q.responseLost {

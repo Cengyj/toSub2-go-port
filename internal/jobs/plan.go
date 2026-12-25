@@ -11,40 +11,37 @@ import (
 	"tosub2-go-port/internal/accountplan"
 )
 
-// outputPlanType extracts only a recognized tier from an account's private
-// export. Requiring the account identity avoids attaching another account's
-// subscription to a restored job.
-func outputPlanType(root, id, email string) string {
-	for _, name := range []string{"sub2api-import-oauth.json", "sub2api-data.json"} {
-		data, err := readPlanExport(filepath.Join(root, id, name))
-		if err != nil {
-			continue
-		}
-		var document struct {
-			Accounts []map[string]any `json:"accounts"`
-		}
-		if json.Unmarshal(data, &document) != nil {
-			continue
-		}
-		for _, account := range document.Accounts {
-			credentials, _ := account["credentials"].(map[string]any)
-			extra, _ := account["extra"].(map[string]any)
-			accountEmail, _ := credentials["email"].(string)
-			if accountEmail == "" {
-				accountEmail, _ = extra["email"].(string)
-			}
-			if accountEmail == "" {
-				accountName, _ := account["name"].(string)
-				accountEmail = strings.TrimPrefix(accountName, "oauth---")
-			}
-			if strings.EqualFold(strings.TrimSpace(accountEmail), strings.TrimSpace(email)) {
-				if plan := accountplan.FromAccount(account); plan != "unknown" {
-					return plan
-				}
-			}
-		}
+// Read the tier and expiry from the same account in the current export.
+// A matching row with no known expiry differs from a missing export.
+func outputSubscriptionMetadata(root, id, email string) (plan, expiry string, found bool) {
+	email = strings.TrimSpace(email)
+	if email == "" {
+		return "unknown", "", false
 	}
-	return "unknown"
+	data, err := readPlanExport(filepath.Join(root, id, "sub2api-import-oauth.json"))
+	if err != nil {
+		return "unknown", "", false
+	}
+	var document struct {
+		Type     string           `json:"type"`
+		Accounts []map[string]any `json:"accounts"`
+	}
+	if json.Unmarshal(data, &document) != nil || document.Type != "sub2api-data" {
+		return "unknown", "", false
+	}
+	for _, account := range document.Accounts {
+		credentials, _ := account["credentials"].(map[string]any)
+		extra, _ := account["extra"].(map[string]any)
+		var identity outputAccountIdentity
+		identity.Name, _ = account["name"].(string)
+		identity.Credentials.Email, _ = credentials["email"].(string)
+		identity.Extra.Email, _ = extra["email"].(string)
+		if !strings.EqualFold(identity.email(), email) {
+			continue
+		}
+		return accountplan.FromAccount(account), subscriptionExpiry(account, credentials, extra), true
+	}
+	return "unknown", "", false
 }
 
 // Plan inspection has a tighter bound than private recovery and never follows

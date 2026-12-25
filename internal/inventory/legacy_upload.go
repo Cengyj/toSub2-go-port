@@ -52,7 +52,7 @@ type legacyUploadIntent struct {
 	Reference string    `json:"reference"`
 	At        time.Time `json:"at"`
 	Confirmed bool      `json:"confirmed,omitempty"`
-	Operation string    `json:"operation,omitempty"` // refresh attempt; absent in legacy evidence
+	Operation string    `json:"operation,omitempty"` // required for refresh attempts only
 }
 
 func (r *Repository) legacyUploadPath(key string) string {
@@ -71,33 +71,28 @@ func (r *Repository) readLegacyIntent(ctx context.Context, path, key string) (le
 	return saved, nil
 }
 
-func (r *Repository) hasLegacyIntent(ctx context.Context, path, key string) (bool, error) {
-	intent, err := r.readLegacyIntent(ctx, path, key)
-	return intent.Schema != 0, err
-}
-
 // The item lease serializes these checks with legacy senders that know the
 // identity. First import also holds the incoming token aliases for senders
 // that can identify an account only by its exact access or refresh token.
 func (r *Repository) priorMaterialUse(ctx context.Context, item Item, material Material) (string, error) {
 	a, err := material.Account()
 	if err != nil {
-		return "", ErrDecrypt
+		return "", ErrMaterialUnreadable
 	}
 	c, ok := a["credentials"].(map[string]any)
 	if !ok {
-		return "", ErrDecrypt
+		return "", ErrMaterialUnreadable
 	}
 	refresh := hashParts("refresh", textField(c, "refresh_token"))
 	keys := []string{hashParts("access", textField(c, "access_token")), refresh}
 	if item.UserID != "" {
 		keys = append(keys, hashParts("legacy-identity", item.ID))
 	}
-	refreshUsed, err := r.hasLegacyIntent(ctx, r.legacyRefreshPath(refresh), refresh)
+	refreshIntent, err := r.readRefreshIntent(ctx, refresh)
 	if err != nil {
 		return "", err
 	}
-	if refreshUsed {
+	if refreshIntent.Schema != 0 {
 		return "LEGACY_REFRESH_INTENT", nil
 	}
 	var prior string

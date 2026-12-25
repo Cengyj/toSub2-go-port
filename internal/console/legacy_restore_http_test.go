@@ -16,10 +16,12 @@ import (
 	"tosub2-go-port/internal/config"
 	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/jobs"
+	"tosub2-go-port/internal/privatestate"
+	"tosub2-go-port/internal/protocol"
 	"tosub2-go-port/internal/store"
 )
 
-func TestLegacyRestoredJobsHTTPPreservesOldOutputAndBatchIntent(t *testing.T) {
+func TestRestoredJobsHTTPPreservesPriorOutputAndBatchIntent(t *testing.T) {
 	t.Setenv("SUB2API_BASE_URL", "")
 	t.Setenv("SUB2API_ADMIN_API_KEY", "")
 	root, err := store.New(t.TempDir())
@@ -32,11 +34,13 @@ func TestLegacyRestoredJobsHTTPPreservesOldOutputAndBatchIntent(t *testing.T) {
 		output, checkpoint                  bool
 	}{
 		{"failed-output", "failed", "relogin", "", "full", true, false},
-		{"interrupted", "email_otp", "initial_authorization", "", "full", false, false},
-		{"password-result", "password_add_starting", "add_password", "password", "full", false, true},
-		{"totp-result", "totp_starting", "setup_2fa", "totp", "full", false, true},
-		{"completed", "completed", "initial_authorization", "", "reauthorize", true, false},
+		{"interrupted", "email_otp", "login", "", "full", false, false},
+		{"password-result", "password_add_starting", "add-password", "password", "full", false, true},
+		{"totp-result", "totp_starting", "setup-2fa", "totp", "full", false, true},
+		{"completed", "completed", "login", "", "reauthorize", true, false},
 	}
+	registerCompletionFixture(t, root.Root)
+	vault := credentials.NewMemoryStore()
 	for i, entry := range entries {
 		dir, err := store.New(filepath.Join(root.Root, entry.id))
 		if err != nil {
@@ -49,7 +53,7 @@ func TestLegacyRestoredJobsHTTPPreservesOldOutputAndBatchIntent(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		write("job-meta.json", map[string]any{"email": email, "status": entry.status, "last_operation_type": entry.operation, "last_operation_at": operationAt, "created_at": operationAt.Add(time.Duration(i) * time.Minute), "updated_at": operationAt.Add(time.Hour), "last_error": "previous safe error"})
+		write("job-meta.json", jobMetadataFixture(map[string]any{"id": entry.id, "email": email, "operation": entry.operation, "status": entry.status, "last_operation_type": entry.operation, "last_operation_at": operationAt, "created_at": operationAt.Add(time.Duration(i) * time.Minute), "updated_at": operationAt.Add(time.Hour), "last_error": "previous safe error"}))
 		if entry.output {
 			write("sub2api-import-oauth.json", map[string]any{"type": "sub2api-data", "version": 1, "accounts": []any{map[string]any{"name": "oauth---" + email, "credentials": map[string]any{"email": email}}}})
 		}
@@ -57,14 +61,37 @@ func TestLegacyRestoredJobsHTTPPreservesOldOutputAndBatchIntent(t *testing.T) {
 			write("login-checkpoint.json", map[string]any{"version": 1, "email": email, "stage": "email_verified"})
 		}
 		if entry.result == "password" {
-			write("password-add-result.json", map[string]any{"version": 1, "email": email, "password": "Synthetic-Recovered9!"})
+			const password = "Synthetic-Recovered9!"
+			if err := vault.Save(email, credentials.Credentials{PendingPassword: password}); err != nil {
+				t.Fatal(err)
+			}
+			if err := privatestate.WriteJSON(t.Context(), dir.Path("password-add-result.json"), "password-add", email, entry.id, map[string]any{
+				"version": 1, "email": email, "password": password, "operation_id": entry.id, "added_at": operationAt.Format(time.RFC3339),
+			}); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if entry.result == "totp" {
-			write("totp-setup-result.json", map[string]any{"version": 1, "email": email, "secret": "JBSWY3DPEHPK3PXP", "activation_succeeded": true})
+			const seed, factor = "JBSWY3DPEHPK3PXP", "new-factor"
+			uri, err := protocol.BuildTOTPURI(email, seed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := vault.Save(email, credentials.Credentials{PendingTOTPSecret: seed, PendingTOTPURI: uri, PendingTOTPFactorID: factor}); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeResetJournalFixture(t.Context(), dir.Path("totp-setup-result.json"), email, map[string]any{
+				"version": 1, "email": email, "secret": seed, "operation_id": entry.id, "session_id": "setup-session",
+				"setup_evidence_schema": 1, "activation_mode": "automatic", "activation_succeeded": true, "seed_verified": true,
+				"already_enabled": false, "account_id": "setup-account", "activated_at": operationAt.Format(time.RFC3339),
+				"enrollment_dispatch": "may_have_been_sent", "activation_dispatch": "may_have_been_sent", "activation_confirmation_source": "business_receipt",
+				"otpauth_uri": uri, "new_totp_factor_id": factor, "enrollment_factor": map[string]any{"id": factor, "factor_type": "totp", "is_recovery": false},
+			}); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	m := jobs.NewManager(context.Background(), 1, root, nil)
-	vault := credentials.NewMemoryStore()
 	m.SetCredentialStore(vault)
 	if err := m.Restore(context.Background()); err != nil {
 		t.Fatal(err)
@@ -124,12 +151,20 @@ func TestLegacyRestoredJobsHTTPPreservesOldOutputAndBatchIntent(t *testing.T) {
 	if len(ids) != len(entries) {
 		t.Fatal("pagination omitted restored tasks")
 	}
-	code, b, h := request("GET", "/api/jobs/failed-output/download", nil)
+	code, b, h := request(http.MethodPost, localReadPath, confirmedPrivateSelection(s, "failed-output"))
 	if code != 200 || !strings.Contains(h.Get("Content-Disposition"), "attachment") || !json.Valid(b) {
 		t.Fatal("old completed output no longer downloadable after failed relogin", code)
 	}
+	versions := make(map[string]string, len(ids))
+	for _, id := range ids {
+		j, ok := m.Get(id)
+		if !ok {
+			t.Fatal("missing account in confirmed selection")
+		}
+		versions[id] = j.AccountVersion()
+	}
 	bad := append(append([]string{}, ids...), "stale-selection-id")
-	code, _, _ = request("POST", "/api/jobs/reauthorize-batch", map[string]any{"ids": bad})
+	code, _, _ = request("POST", "/api/jobs/reauthorize-batch", map[string]any{"ids": bad, "accountVersions": versions})
 	if code != 404 {
 		t.Fatal("stale cross-page selection was not rejected", code)
 	}
@@ -138,17 +173,21 @@ func TestLegacyRestoredJobsHTTPPreservesOldOutputAndBatchIntent(t *testing.T) {
 			t.Fatal("stale selection partially queued jobs")
 		}
 	}
-	code, b, _ = request("POST", "/api/jobs/reauthorize-batch", map[string]any{"ids": append(ids, ids[0])})
-	var batch struct {
-		Started int
-		Jobs    []map[string]any
+	code, _, _ = request("POST", "/api/jobs/reauthorize-batch", map[string]any{"ids": append(ids, ids[0]), "accountVersions": versions})
+	if code != http.StatusBadRequest || m.ActivitySnapshot().Queued != 0 {
+		t.Fatal("duplicated selection bypassed the exact version check", code)
 	}
-	if code != 200 || json.Unmarshal(b, &batch) != nil || batch.Started != len(entries) {
-		t.Fatal("batch failed to deduplicate and queue complete cross-page selection", code, string(b))
+	code, b, _ = request("POST", "/api/jobs/reauthorize-batch", map[string]any{"ids": ids, "accountVersions": versions})
+	var batch struct {
+		Queued int
+		Jobs   []map[string]any
+	}
+	if code != 200 || json.Unmarshal(b, &batch) != nil || batch.Queued != len(entries) {
+		t.Fatal("batch failed to queue complete cross-page selection", code, string(b))
 	}
 	for _, j := range batch.Jobs {
-		if j["lastError"] != "" {
-			t.Fatal("retry kept previous lastError in public response")
+		if _, merged := j["lastError"]; merged || j["operationError"] != "" || j["credentialWarning"] != "" {
+			t.Fatal("retry kept stale diagnostics in the public response")
 		}
 	}
 	for _, entry := range entries {

@@ -6,35 +6,24 @@ import (
 )
 
 // MatchesAccountIdentity uses the same grouping as the directory. Unicode
-// simple folding alone can merge two distinct mailbox keys. A paused legacy
+// simple folding alone can merge two distinct mailbox keys. A paused
 // history may have no creation time and can only match its explicit zero.
 func (j *Job) MatchesAccountIdentity(id, email string, createdAt time.Time) bool {
 	return j != nil && j.ID == id && emailKey(j.Email) == emailKey(email) && j.CreatedAt.Equal(createdAt)
 }
 
-// AccountOperationTime preserves the legacy fallback when the operation
-// timestamp was omitted. A later expiry edit did not start a new operation.
+// AccountOperationTime excludes display edits. A paused account without
+// a recorded operation must not acquire one just because its metadata changed.
 func (j *Job) AccountOperationTime() time.Time {
-	if j.LastOperationAt.IsZero() {
-		return j.queryUpdatedAt()
-	}
 	return j.LastOperationAt
 }
 
-// SameAccountOperation compares a returned snapshot with the account selected
-// before an asynchronous read. A method omitted in an old job denotes the
-// default. A different method, attempt or recovery state is never a display edit.
+// SameAccountOperation compares a returned snapshot with the exact
+// account, authorization method and operation selected before a read.
 func (j *Job) SameAccountOperation(expected *Job) bool {
-	if expected == nil || !j.MatchesAccountIdentity(expected.ID, expected.Email, expected.CreatedAt) {
+	if expected == nil || !j.MatchesAccountIdentity(expected.ID, expected.Email, expected.CreatedAt) ||
+		j.AuthorizationMethod != expected.AuthorizationMethod {
 		return false
-	}
-	if j.AuthorizationMethod != expected.AuthorizationMethod {
-		if _, err := NormalizeAuthorizationMethod(j.AuthorizationMethod); err != nil {
-			return false
-		}
-		if _, err := NormalizeAuthorizationMethod(expected.AuthorizationMethod); err != nil {
-			return false
-		}
 	}
 	// Publishing another result need not advance LastOperationAt, and a
 	// display edit need not invalidate an ongoing private read. Use the same

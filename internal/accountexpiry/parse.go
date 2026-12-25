@@ -15,14 +15,12 @@ import (
 var shortTime = regexp.MustCompile(`^([01]?[0-9]|2[0-3])[.:]([0-5][0-9])$`)
 var monthDayTime = regexp.MustCompile(`^([0-9]{1,2})-([0-9]{1,2})[ T]([0-9]{1,2}):([0-9]{2})(?::([0-9]{2}))?$`)
 
-// Location accepts a browser IANA zone, falling back to the service's local
-// timezone for older clients. Never include supplied text in validation errors.
+// Location accepts an explicit browser IANA zone. The process's Local
+// location can be on a different day or even in a different year.
 func Location(zone string) (*time.Location, error) {
 	zone = strings.TrimSpace(zone)
-	if zone == "" {
-		return time.Local, nil
-	}
-	if len(zone) > 100 || strings.Contains(zone, "..") || strings.HasPrefix(zone, "/") || strings.ContainsAny(zone, "\\\x00") {
+	if zone == "" || strings.EqualFold(zone, "Local") || len(zone) > 100 ||
+		strings.Contains(zone, "..") || strings.HasPrefix(zone, "/") || strings.ContainsAny(zone, "\\\x00") {
 		return nil, errors.New("到期时间的时区无效，请刷新页面后重试")
 	}
 	loc, err := time.LoadLocation(zone)
@@ -36,16 +34,24 @@ func Location(zone string) (*time.Location, error) {
 // captured import date in the browser's timezone. Past times stay expired;
 // neither the day nor the year is rolled forward.
 func ParseManual(raw, zone string, now time.Time) (time.Time, error) {
-	loc, err := Location(zone)
-	if err != nil {
-		return time.Time{}, err
-	}
 	value := strings.TrimSpace(raw)
 	if len(value) > 80 {
 		return time.Time{}, invalidTime()
 	}
-	if parsed, err := time.Parse(time.RFC3339Nano, value); err == nil && !parsed.IsZero() && parsed.UTC().Year() >= 1 && parsed.UTC().Year() <= 9999 {
-		return parsed.UTC(), nil
+	absolute, parseErr := time.Parse(time.RFC3339Nano, value)
+	if parseErr == nil && !absolute.IsZero() && absolute.UTC().Year() >= 1 && absolute.UTC().Year() <= 9999 {
+		// An explicit offset needs no browser timezone. Still reject a
+		// conflicting request that names an invalid location.
+		if zone != "" {
+			if _, err := Location(zone); err != nil {
+				return time.Time{}, err
+			}
+		}
+		return absolute.UTC(), nil
+	}
+	loc, err := Location(zone)
+	if err != nil {
+		return time.Time{}, err
 	}
 	if match := shortTime.FindStringSubmatch(value); match != nil {
 		hour, _ := strconv.Atoi(match[1])

@@ -201,7 +201,7 @@ func TestLinuxPersistenceLocalCompletionAfterProcessRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pending.PendingTOTPSecret = sessionAuditNew
+	pending.PendingTOTPSecret, pending.PendingTOTPFactorID = sessionAuditNew, runnerCompletionFactor
 	if err := vault.Save(job.Email, pending); err != nil {
 		t.Fatal(err)
 	}

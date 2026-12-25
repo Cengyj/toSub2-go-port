@@ -202,15 +202,7 @@ func TestCompletedActiveResetQualityUploadBorrowsOwnership(t *testing.T) {
 		if err := vault.Save(active.Email, current); err != nil {
 			return err
 		}
-		completion := map[string]any{
-			"version": 1, "operation_scope": "current_session", "email": active.Email, "operation_id": operationID, "account_id": "fixture-account",
-			"reset_totp_requested": true, "old_factor_invalidated": true, "old_totp_factor_id": "old-factor", "reset_totp_attempted_at": "2026-11-07T00:00:00Z",
-			"enroll_attempted": true, "activation_attempted": true, "enrollment_validated": true, "secret": newSeed,
-			"session_id": "fixture-session", "new_totp_factor_id": "fixture-new",
-			"enrollment_factor":    map[string]any{"id": "fixture-new", "factor_type": "totp", "is_recovery": false},
-			"activation_succeeded": true, "activation_verified": true, "activation_confirmed_by_read": true,
-			"credential_persisted": true, "reset_totp_phase": "credential_persisted",
-		}
+		completion := confirmedResetFixture(active.Email, operationID, newSeed)
 		if err := privatestate.WriteJSON(ctx, journalPath, "totp-reset", active.Email, operationID, completion); err != nil {
 			return err
 		}

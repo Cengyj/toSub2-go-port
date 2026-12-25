@@ -59,7 +59,7 @@ func TestPoolSub2RepairUsesSavedConnectionAfterKeyRotation(t *testing.T) {
 	defer remote.Close()
 	configurePoolRepairFixture(t, s, remote.URL, "sub2api")
 	response := frontendRequest(s, http.MethodPut, "/api/integration-settings/sub2api", map[string]any{
-		"revision": 0, "config": map[string]any{"baseUrl": remote.URL, "adminApiKey": rotated, "groupIds": []int{7}},
+		"revision": 1, "config": map[string]any{"baseUrl": remote.URL, "adminApiKey": rotated, "groupIds": []int{7}},
 	}, "test")
 	if response.Code != http.StatusOK {
 		t.Fatal("rotation rejected", response.Code)

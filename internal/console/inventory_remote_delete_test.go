@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"tosub2-go-port/internal/replenish"
-	"tosub2-go-port/internal/sub2api"
 )
 
 func TestInventorySelectedRemoteDeleteRechecksProjectMarker(t *testing.T) {
@@ -48,9 +47,7 @@ func TestInventorySelectedRemoteDeleteRechecksProjectMarker(t *testing.T) {
 				}
 			}))
 			t.Cleanup(target.Close)
-			if err := s.configureMonitor(sub2api.Config{BaseURL: target.URL, APIKey: fixtureScopedKey, GroupIDs: []int{7}}, false, true); err != nil {
-				t.Fatal(err)
-			}
+			configureInventorySub2(t, s, target.URL, fixtureScopedKey, 7)
 			const path = "/api/inventory/targets/sub2api/"
 			payload := map[string]any{"operationId": "list-before-delete", "policyRevision": 0, "configRevision": s.inventoryConnection("sub2api").Revision}
 			reply := frontendRequest(s, http.MethodPost, path+"observe", payload, "test")
@@ -126,9 +123,7 @@ func TestInventorySelectedRemoteDelete(t *testing.T) {
 				}
 			}))
 			t.Cleanup(target.Close)
-			if err := s.configureMonitor(sub2api.Config{BaseURL: target.URL, APIKey: fixtureScopedKey, GroupIDs: []int{7}}, false, true); err != nil {
-				t.Fatal(err)
-			}
+			configureInventorySub2(t, s, target.URL, fixtureScopedKey, 7)
 			const path = "/api/inventory/targets/sub2api/"
 			data := map[string]any{"policyRevision": 0, "configRevision": s.inventoryConnection("sub2api").Revision}
 			invoke := func(action, op string) replenish.Run {

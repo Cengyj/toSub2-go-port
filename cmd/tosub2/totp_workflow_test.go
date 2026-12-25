@@ -15,6 +15,7 @@ import (
 
 	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/jobs"
+	"tosub2-go-port/internal/privatestate"
 	"tosub2-go-port/internal/protocol"
 	"tosub2-go-port/internal/store"
 )
@@ -85,7 +86,7 @@ func TestTOTPWorkflowOrderAndFailureBoundaries(t *testing.T) {
 						return err
 					}
 					c, _ := vault.Load(active.Email)
-					c.TOTPSecret, c.TOTPResetPending = "JBSWY3DPEHPK3PXP", false
+					c.TOTPSecret, c.TOTPResetPending, c.TOTPFactorID = "JBSWY3DPEHPK3PXP", false, runnerCompletionFactor
 					if err := vault.Save(active.Email, c); err != nil {
 						return err
 					}
@@ -124,7 +125,7 @@ func TestTOTPWorkflowOrderAndFailureBoundaries(t *testing.T) {
 						return e
 					}
 					journal["logout_all_devices_status"], journal["logout_all_devices_error"] = status, reason
-					if e := protocol.WritePrivateJSON(path, journal); e != nil {
+					if e := privatestate.WriteJSON(ctx, path, "totp-reset", active.Email, c.TOTPResetOperationID, journal); e != nil {
 						return e
 					}
 					if scenario == "pending-factor" {

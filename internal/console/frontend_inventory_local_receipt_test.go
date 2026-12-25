@@ -11,8 +11,8 @@ const match = (results,status="complete",count=1) => Browser.matchesBatch({id:"b
 const fileError = {fileIndex:1,itemIndex:0,status:"rejected",code:"INVALID_FILE"};
 const duplicate = {...row,status:"duplicate",code:"DUPLICATE_GRANT"};
 const pending = {...row,status:"save_pending",code:"SAVE_UNCONFIRMED"};
-assert(match([row]) && match([duplicate]) && match([{...duplicate,code:"duplicate"}]) && match([{...row,code:undefined}]),
-  "valid, duplicate or legacy item missing");
+assert(match([row]) && match([duplicate]) && !match([{...duplicate,code:"duplicate"}]) && !match([{...row,code:undefined}]),
+  "current item missing or incomplete import evidence accepted");
 assert(match([fileError],"rejected") && match([fileError,{...row,fileIndex:2}],"partial",2),"whole-file refusal lost");
 const withCounts = (results,status,entries) => Browser.matchesBatch({id:"batch",results,status},"batch",entries.length,entries);
 const rejectedEntry = {...fileError,itemIndex:2,code:"UNSUPPORTED_PROVIDER_OR_FORMAT"};
@@ -21,7 +21,8 @@ assert(!withCounts([row],"complete",[2]) && !withCounts([row,{...duplicate,fileI
 assert(withCounts([row,rejectedEntry],"partial",[2]) && withCounts([row],"complete",[null]) &&
   withCounts([fileError],"rejected",[0]) && withCounts([{...fileError,code:"AMBIGUOUS_WRAPPER"}],"rejected",[2]) &&
   withCounts([fileError,{...row,fileIndex:2}],"partial",[800,1]),"preview overruled a whole-file refusal or excluded an item");
-assert(match([pending],"pending") && match([{...pending,id:undefined,itemIndex:0}],"pending") &&
+assert(match([pending],"pending") && !match([{...pending,id:undefined,itemIndex:0}],"pending") &&
+  !match([{...pending,id:undefined}],"pending") && !match([{...pending,itemIndex:0}],"pending") &&
   match([row,{...pending,itemIndex:2}],"partial"),"an unsettled result cannot be recovered");
 assert(!match([{...fileError,code:"SAVED_AVAILABLE"}],"rejected") &&
   !match([{...pending,code:"DUPLICATE_GRANT"}],"pending"),"saved result shown alongside a refusal or pending save");
@@ -38,13 +39,14 @@ const full = Array.from({length:2000},(_,n) => ({...duplicate,itemIndex:n+1}));
 assert(match(full) && !match([...full,{...row,itemIndex:2001}]),"import record limit changed");
 const files = Array.from({length:64},(_,n) => ({...fileError,fileIndex:n+1}));
 assert(match(files,"rejected",0) && !match([...files,{...fileError,fileIndex:65}],"rejected",0),"file limit changed");
-const historical = ["SAVED_PENDING_ACTIVATION","LOCAL_GRANT_REPLACED","LOCAL_MATERIAL_RESTORED","refresh_rejected",
+const historical = ["LOCAL_GRANT_REPLACED","LOCAL_MATERIAL_RESTORED","refresh_rejected",
   "LEGACY_UPLOAD_INTENT","LEGACY_UPLOAD_SAVED"].map((code,n) => ({...row,code,itemIndex:n+1}));
 const retained = {...duplicate,code:"REMOVED_GRANT_RETAINED",itemIndex:historical.length+1};
-assert(match([...historical,retained]),"legitimate replacement or retained history was rejected");
-const old = Browser.importSummary([...historical,retained]);
+assert(match(historical) && !match([...historical,retained]) && !match([{...row,code:"SAVED_PENDING_ACTIVATION"}]),
+  "current replacement evidence missing or retired import code accepted");
+const old = Browser.importSummary(historical);
 assert(old.warning && !old.message.includes("新增") && !old.message.includes("已在库存中") &&
-  ["待启用","新凭证","已恢复","需更新授权","待核实","已有远端保存记录","本地材料已删除"].every(text => old.message.includes(text)),
+  ["新凭证","已恢复","需更新授权","待核实","已有远端保存记录"].every(text => old.message.includes(text)),
   "historical material or uncertain upload counted as new or enabled");
 const fresh = Browser.importSummary([row,duplicate]);
 assert(!fresh.warning && fresh.message.includes("新增 1 条，1 条已在库存中"),"ordinary new and duplicate counts changed");
@@ -77,11 +79,12 @@ for (const revision of [0,2,2.5,1e20,"4",null]) {
   assert(describe({code:undefined,revision}).remaining===1,"older or invalid revision verified the item");
 }
 for (const revision of [undefined,3,4]) {
-  assert(!describe({code:undefined,revision}).remaining,"compatible legacy state not recognized");
+  assert(describe({code:undefined,revision}).remaining===1,"a state-only response confirmed an activation");
 }
-const observed = describe({code:undefined});
+assert(describe({revision:undefined}).remaining===1,"a missing revision confirmed a mutation");
+const observed = Browser.activationSummary(wanted,Browser.activationResults(wanted,[{id,state:"available",observed:true}]),true);
 assert(!observed.warning && observed.message.includes("当前状态符合目标") && !observed.message.includes("已改为"),
-  "legacy observation claimed a confirmed mutation");
+  "reading the current state claimed a confirmed mutation");
 const two = {...wanted,ids:[id,next]};
 const partial = Browser.activationResults(two,[row,{...row,id:next,code:"INVENTORY_COMMIT_UNCERTAIN"}],[...selection,{id:next,revision:3}]);
 assert(partial.length === 1 && Browser.activationSummary(two,partial).remaining === 1,"partial response forgot outstanding item");

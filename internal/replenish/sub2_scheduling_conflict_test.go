@@ -117,8 +117,9 @@ func TestSub2SchedulingLegacyConflict(t *testing.T) {
 	old := remote.Record{RemoteID: "1", InScope: true, ObservedAt: now, Source: "sub2_scoped_account",
 		State: remote.Unknown, Reason: "scoped_grant_redacted", UpstreamStatus: 401, CleanupStatus: "unavailable",
 		Account: &remote.AccountSettings{Status: "active", Schedulable: new(true)}}
-	saved := storedObservation{Schema: 2, Revision: x.c.Revision, Summary: Summary{
+	saved := storedObservation{Schema: 2, Revision: x.c.Revision, SelectionIdentityChecked: true, SelectionDigests: map[string]string{}, ProjectMarkerDigests: map[string]string{}, Summary: Summary{
 		SourceScope: SourceAll, At: now, Complete: true, IdentitiesRedacted: true, CountComplete: true, EligibleRecords: new(1), Reason: "satisfied",
+		CountBasis: "eligible_oauth_records", QuotaBasis: sumQuotaBasis, ObservedRecords: new(1),
 		Records: []remote.Record{old},
 	}}
 	if err := commit(t.Context(), x.svc.path("sub2api", "observation"), saved); err != nil {

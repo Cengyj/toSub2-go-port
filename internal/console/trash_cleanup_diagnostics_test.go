@@ -130,7 +130,7 @@ func TestTrashHTTPConflictDuringBusyPurge(t *testing.T) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "job-meta.json"), []byte(`{"email":"retained@example.test","status":"imported"}`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "job-meta.json"), []byte(`{"version":2,"jobs":[{"id":"retained","email":"retained@example.test","status":"imported"}],"trash":[]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := manager.TrashAccounts(t.Context(), []string{id}); err != nil {

@@ -51,7 +51,7 @@ const cases=[
  ["reauthentication required",{status:"reauth_required"},"reauth_required","待重登授权","warning","LogIn",false,"需要重新登录"],
  ["resumable",{status:"resume_available",canResume:true},"resume_available","可保存授权结果","warning","RotateCcw",false,"已取得授权"],
  ["credential warning preserves success",{status:"completed",operationStatus:"succeeded",canDownload:true,credentialWarning:"Synthetic credential warning"},"operation_succeeded","本次已完成","success","CheckCircle2",false,"授权文件可下载"],
- ["legacy reminder",{status:"completed",canDownload:true,lastError:"Synthetic legacy warning"},"completed_warning","完成 · 有提醒","warning","CircleAlert",false,"授权文件已保存"],
+ ["ambiguous error ignored",{status:"completed",canDownload:true,lastError:"Synthetic legacy warning"},"completed","已完成","success","CheckCircle2",false,"授权文件已保存"],
  ["2FA recovery takes precedence",{status:"completed",operationStatus:"succeeded",totpRecoveryPending:true,canDownload:true},"totp_manual_required","2FA 需人工处理","warning","ShieldCheck",false,"需人工处理"],
  ["invalidated seed takes precedence",{status:"completed",operationStatus:"succeeded",totpCredentialInvalidated:true,canDownload:true},"totp_manual_required","2FA 需人工处理","warning","ShieldCheck",false,"需人工处理"],
  ["new 2FA queue discards old terminal flow",{status:"completed",operationStatus:"queued",lastOperationType:"reset_2fa",totpWorkflowStatus:"succeeded",totpWorkflowStep:"upload"},"queued","排队中","neutral","LoaderCircle",false,"等待重置 2FA"],
@@ -263,7 +263,7 @@ const cases=[
 ];
 for(const qualityAvailable of [false,true]) for(const [status,placeholder,submitLabel,inputMode,type,autoComplete,value] of cases){
  hookSlots=[];hookCursor=0;
- const job={id:"synthetic-input-"+status,email:"synthetic-input@example.invalid",status,operationStatus:"waiting",lastOperationType:status==="totp_setup_otp"?"setup_2fa":"relogin",currentPhone:"+15555550123",prompt:"Synthetic verification input remains actionable."};
+ const job={id:"synthetic-input-"+status,promptVersion:"1",authorizationMethod:"chatgpt",accountRecordVersion:"record-"+status,lastOperationAt:"2026-11-10T10:00:00.123456789Z",email:"synthetic-input@example.invalid",status,operationStatus:"waiting",lastOperationType:status==="totp_setup_otp"?"setup_2fa":"relogin",currentPhone:"+15555550123",prompt:"Synthetic verification input remains actionable."};
  const props={job,token:"synthetic",expanded:false,qualityAvailable,smsProviderAvailable:true,smsProvider:{id:"synthetic-provider",name:"合成平台",ready:true,config:{}},onError(){}};
  const count=qualityAvailable?9:8,before=requests.length,row=RepairUI.JobRow(props),cells=operationElements(row,"td"),current=cells[count-4];
  assert(row.type==="tr"&&cells.length===count&&current.props.className==="step-cell"&&operationClass(row,"step-cell").length===1&&!operationClass(row,"job-execution-row").length,"input workflow moved behind a disclosure or escaped the current-operation column: "+status);

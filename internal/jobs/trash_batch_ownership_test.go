@@ -231,54 +231,53 @@ func TestTrashPurgeRestartUsesOwnershipAtMarkerCommit(t *testing.T) {
 	}
 }
 
-func TestTrashRestorePausesLegacySynchronization(t *testing.T) {
-	for _, version := range []int{1, 2} {
-		for _, tc := range []struct{ name, flags string }{
-			{"omitted", ""},
-			{"false", `,"recovery_paused":false,"auto_repair_sync_paused":false`},
-			{"true", `,"recovery_paused":true,"auto_repair_sync_paused":true`},
-		} {
-			t.Run(fmt.Sprintf("v%d/%s", version, tc.name), func(t *testing.T) {
-				m, disk, vault := trashManager(t)
-				defer m.cancel()
-				raw := fmt.Appendf(nil, `{"version":%d,"jobs":[],"trash":[{
+func TestTrashRestorePausesSynchronization(t *testing.T) {
+	const version = 2
+	for _, tc := range []struct{ name, flags string }{
+		{"omitted", ""},
+		{"false", `,"recovery_paused":false,"auto_repair_sync_paused":false`},
+		{"true", `,"recovery_paused":true,"auto_repair_sync_paused":true`},
+	} {
+		t.Run(fmt.Sprintf("v%d/%s", version, tc.name), func(t *testing.T) {
+			m, disk, vault := trashManager(t)
+			defer m.cancel()
+			raw := fmt.Appendf(nil, `{"version":%d,"jobs":[],"trash":[{
 					"id":"group","email":"retained@example.test","deletedAt":"2026-11-01T00:00:00Z","state":"trashed",
 					"jobs":[{"id":"retained","email":"retained@example.test","status":"completed","operation":"relogin",
-						"lastOperationType":"automatic_relogin","resultSaved":true,"autoRepairPendingAccountIDs":[42],"autoRepairBackend":"local-fixture"%s}]
+						"last_operation_type":"automatic_relogin","result_saved":true,"auto_repair_pending_account_ids":[42],"auto_repair_backend":"local-fixture"%s}]
 				}]}`, version, tc.flags)
-				if err := disk.WriteBytes(t.Context(), "job-meta.json", raw); err != nil {
-					t.Fatal(err)
+			if err := disk.WriteBytes(t.Context(), "job-meta.json", raw); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.Restore(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if n, err := m.RestoreTrash(t.Context(), []string{"group"}); n != 1 || err != nil {
+				t.Fatal("expected successful restore", err)
+			}
+			check := func(m *Manager) {
+				t.Helper()
+				job, ok := m.Get("retained")
+				if !ok || !job.ResultSaved || !slices.Equal(job.AutoRepairPendingAccountIDs, []int{42}) || m.QueuePosition(job.ID) != 0 {
+					t.Fatal("restored history or pending receipt was lost or replayed")
 				}
-				if err := m.Restore(t.Context()); err != nil {
-					t.Fatal(err)
+				if !errors.Is(m.CheckAutoRepair(job), ErrAutoRepairSuperseded) || !job.RecoveryPaused || !job.AutoRepairSyncPaused {
+					t.Fatal("the old transfer remained eligible after restoration")
 				}
-				if n, err := m.RestoreTrash(t.Context(), []string{"group"}); n != 1 || err != nil {
-					t.Fatal("expected successful restore", err)
-				}
-				check := func(m *Manager) {
-					t.Helper()
-					job, ok := m.Get("retained")
-					if !ok || !job.ResultSaved || !slices.Equal(job.AutoRepairPendingAccountIDs, []int{42}) || m.QueuePosition(job.ID) != 0 {
-						t.Fatal("restored history or pending receipt was lost or replayed")
-					}
-					if !errors.Is(m.CheckAutoRepair(job), ErrAutoRepairSuperseded) || !job.RecoveryPaused || !job.AutoRepairSyncPaused {
-						t.Fatal("the old transfer remained eligible after restoration")
-					}
-				}
-				check(m)
-				restarted := NewManager(t.Context(), 1, disk, nil)
-				defer restarted.cancel()
-				restarted.SetCredentialStore(vault)
-				if err := restarted.Restore(t.Context()); err != nil {
-					t.Fatal(err)
-				}
-				check(restarted)
-				job, err := restarted.QueueOperation("retained", "relogin", nil)
-				if err != nil || job.RecoveryPaused || job.AutoRepairSyncPaused || restarted.QueuePosition("retained") != 1 {
-					t.Fatal("new explicit operation did not release the pause", err)
-				}
-			})
-		}
+			}
+			check(m)
+			restarted := NewManager(t.Context(), 1, disk, nil)
+			defer restarted.cancel()
+			restarted.SetCredentialStore(vault)
+			if err := restarted.Restore(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			check(restarted)
+			job, err := restarted.QueueOperation("retained", "relogin", nil)
+			if err != nil || job.RecoveryPaused || job.AutoRepairSyncPaused || restarted.QueuePosition("retained") != 1 {
+				t.Fatal("new explicit operation did not release the pause", err)
+			}
+		})
 	}
 }
 
@@ -377,7 +376,7 @@ func TestTrashLogOnlyDirectoryRequiresOriginalEvidenceBeforeAction(t *testing.T)
 	}
 }
 
-func TestTrashLegacyMarkerPublicationAndInterruptedRemoval(t *testing.T) {
+func TestTrashMarkerPublicationAndInterruptedRemoval(t *testing.T) {
 	for _, phase := range []string{"rejected", "unconfirmed", "removed", "removed-in-hook", "damaged"} {
 		t.Run(phase, func(t *testing.T) {
 			m, disk, _ := trashManager(t)
@@ -389,10 +388,17 @@ func TestTrashLegacyMarkerPublicationAndInterruptedRemoval(t *testing.T) {
 			if err := os.MkdirAll(filepath.Join(dir, "operation-logs"), 0700); err != nil {
 				t.Fatal(err)
 			}
-			check := putDirectorySentinel(t, filepath.Join(dir, "operation-logs", "history"))
 			if err := m.Restore(t.Context()); err != nil {
 				t.Fatal(err)
 			}
+			entry, ok := m.GetTrash("group")
+			if !ok || len(entry.Jobs) != 1 {
+				t.Fatal("missing retained job")
+			}
+			if err := createDirectoryWitness(filepath.Join(dir, "operation-logs", logOwnerName), entry.Jobs[0].archiveOwner(), nil); err != nil {
+				t.Fatal(err)
+			}
+			check := putDirectorySentinel(t, filepath.Join(dir, "operation-logs", "history"))
 			m.SetAccountOperationLease(func(string) (func() error, error) { return func() error { return nil }, nil })
 			var marker string
 			writes, hooks := 0, 0

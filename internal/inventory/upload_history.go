@@ -33,11 +33,7 @@ func (a *UploadAttempt) record(event, previous Event) {
 	switch a.Result.State {
 	case "", "claimed", "refreshing", "dispatching":
 	case "upload_unknown", "quarantined":
-		// A schema-1 management refusal can be conclusively restored
-		// on read. The synthesized release is also evidence for its run.
-		released := a.Result.State == "quarantined" && queueState(event.State) &&
-			(event.Code == "management_denied" || event.Code == "management_locked") ||
-			a.Result.State == "upload_unknown" && event.State == "upload_failed" && sameIntentIdentity(a.Result, event)
+		released := a.Result.State == "upload_unknown" && event.State == "upload_failed" && sameIntentIdentity(a.Result, event)
 		if event.State != "accepted" && !released {
 			return
 		}
@@ -51,13 +47,9 @@ func (a *UploadAttempt) record(event, previous Event) {
 	default:
 		return // A concluded failure belongs to this attempt only.
 	}
-	if event.UploadedAt.IsZero() {
-		switch event.State {
-		case "accepted":
-			event.UploadedAt = event.At // legacy confirmation time
-		case "verified", "quota_pending":
-			event.UploadedAt, event.UploadTimeSource = a.Result.UploadedAt, a.Result.UploadTimeSource
-		}
+	// A health observation does not reset the clock of the accepted upload.
+	if event.UploadedAt.IsZero() && (event.State == "verified" || event.State == "quota_pending") {
+		event.UploadedAt, event.UploadTimeSource = a.Result.UploadedAt, a.Result.UploadTimeSource
 	}
 	a.Result = event
 	a.Intent = a.Intent || event.State == "dispatching"

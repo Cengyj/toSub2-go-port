@@ -3,7 +3,8 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { UploadTargetPicker } from "./upload-target.jsx";
 import { cpaUploadEffect, sub2UploadEffect, uploadTargetLabel } from "../lib/uploadTarget.js";
 import { PlanBadge } from "./PlanBadge.jsx";
-import { accountCommandHeaders, runningAccountHeaders, sameAccountRecord, unsupportedGrant } from "../lib/accountSubject.js";
+import { accountCommandHeaders, runningAccountHeaders, sameAccountRecord, unsupportedGrant, validAccountVersion } from "../lib/accountSubject.js";
+import { decodeSingleSubmission, unverifiedCommandReceipt } from "../lib/accountCommandOutcome.js";
 import { AccountExpiration } from "./account-expiration.jsx";
 import { AccountInsightSummary } from "./account-insights.jsx";
 import { AccountQualityStatus } from "./account-quality.jsx";
@@ -201,6 +202,20 @@ function useActivityTime(value, today) {
   return useMemo(() => formatDateTime(value), [value, today, local]);
 }
 
+// Input and phone requests may be accepted just as the displayed operation
+// disappears. A new password action may advance the operation on the same row.
+function accountRowReceipt(receipt, job, action) {
+  if (receipt?.error || receipt?.uncertain !== undefined && receipt.uncertain !== false) throw unverifiedCommandReceipt();
+  if ((action === "input" || action === "sms-number") && receipt?.ok === true && receipt.outcome === "accepted" && receipt.job === null) return null;
+  const row = decodeSingleSubmission(receipt, { id: job.id });
+  if (action !== "sms-number" && receipt.ok !== true || !validAccountVersion(row.accountVersion)
+    || !validAccountVersion(row.accountRecordVersion) || row.accountRecordVersion !== job.accountRecordVersion
+    || !validAccountVersion(row.lastOperationAt) || action !== "add-password" && row.lastOperationAt !== job.lastOperationAt) {
+    throw unverifiedCommandReceipt();
+  }
+  return row;
+}
+
 export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, onToggleSelected, selectionSupported, smsProviderAvailable, smsProvider, onUpload, onDownload, onRelogin, onAuthorize, onDelete, onViewAccount, deleteSupported = true, accountInfoAvailable = true, sub2apiUploadAvailable, uploadTarget = "sub2api", chooseUploadTarget = false, totpSetupAvailable, totpResetAvailable, onSetupTotp, passwordAddAvailable, forceReloginAvailable, accountActionsBusy, accountProxyOptions, stateVerified = true, isStateVerified, insightSnapshot, onViewInsights, onRefreshInsights, insightEnabled = false, insightBusy = false, subscriptionAvailable = false, subscriptionRefreshState = {}, onRefreshSubscription, qualityAvailable = false, qualitySnapshot, qualityStateUncertain = false, onViewQuality, onCheckQuality, qualityCanCheck = false }) {
   const confirm = useConfirmation();
   const [input, setInput] = useState(null);
@@ -241,8 +256,9 @@ export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, 
     owner.pending = false;
     if (isCurrent()) setSubmission(current => current === owner ? null : current);
   }
-  function showInputReceipt(receipt) {
-    if (isCurrent()) onError(receipt?.outcome === "accepted" && receipt.job === null
+  function showInputReceipt(receipt, action) {
+    const row = accountRowReceipt(receipt, job, action);
+    if (isCurrent()) onError(row === null
       ? "原任务已受理，账号记录或操作已变化，请刷新核对，不要重复提交。" : "");
   }
   const today = new Date().toDateString();
@@ -251,7 +267,7 @@ export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, 
   const presentation = describeJob(job);
   const { secret: totpSetupSecret, error: totpSetupError, retry: retryTotpSetupRead, isCurrent: isCurrentTotpRead } = useTotpSetupSecret({
     token, jobId: job.id, status: job.status, lastOperationAt: job.lastOperationAt, terminal: presentation.terminal || !presentation.totp.acceptsInput,
-    email: job.email, createdAt: job.createdAt, accountRecordVersion: job.accountRecordVersion, accountVersion: job.accountVersion,
+    email: job.email, createdAt: job.createdAt, accountRecordVersion: job.accountRecordVersion,
   });
 
   async function sendInput(action, submittedValue = value) {
@@ -262,8 +278,8 @@ export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, 
         headers: runningAccountHeaders(job, "input"),
         body: JSON.stringify({ action, value: submittedValue, expectation: { operationAt: job.lastOperationAt, stage: job.status } }),
       });
+      showInputReceipt(receipt, "input");
       if (isCurrent()) setInput(current => current === input ? null : current);
-      showInputReceipt(receipt);
     } catch (requestError) {
       if (isCurrent()) onError(requestError.message);
     } finally {
@@ -274,7 +290,8 @@ export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, 
   async function cancel() {
     if (!isCurrentStop() || !beginSubmission(stop)) return;
     try {
-      await apiFetch(token, `/api/jobs/${job.id}/cancel`, { method: "POST", headers: runningAccountHeaders(job, "cancel") });
+      const receipt = await apiFetch(token, `/api/jobs/${job.id}/cancel`, { method: "POST", headers: runningAccountHeaders(job, "cancel") });
+      accountRowReceipt(receipt, job, "cancel");
     } catch (requestError) {
       if (isCurrentStop()) onError(requestError.message);
     } finally {
@@ -282,40 +299,9 @@ export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, 
     }
   }
 
-  async function retry() {
-    if (unsupported || !isCurrentCommand()) return;
-    if (onAuthorize) { if (!hasSubmission() && !accountActionsBusy) onAuthorize("retry"); return; }
-    if (!beginSubmission()) return;
-    try {
-      await apiFetch(token, `/api/jobs/${job.id}/retry`, {
-        method: "POST",
-        headers: accountCommandHeaders(job),
-        body: JSON.stringify(accountProxyOptions || {}),
-      });
-      if (isCurrent()) onError("");
-    } catch (requestError) {
-      if (isCurrent()) onError(requestError.message);
-    } finally {
-      finishSubmission();
-    }
-  }
-
-  async function regenerate() {
-    if (unsupported || !isCurrentCommand()) return;
-    if (onAuthorize) { if (!hasSubmission() && !accountActionsBusy) onAuthorize("regenerate"); return; }
-    if (!beginSubmission()) return;
-    try {
-      await apiFetch(token, `/api/jobs/${job.id}/regenerate`, {
-        method: "POST",
-        headers: accountCommandHeaders(job),
-        body: JSON.stringify(accountProxyOptions || {}),
-      });
-      if (isCurrent()) onError("");
-    } catch (requestError) {
-      if (isCurrent()) onError(requestError.message);
-    } finally {
-      finishSubmission();
-    }
+  function authorize(kind) {
+    if (unsupported || !isCurrentCommand() || hasSubmission() || accountActionsBusy || !validAccountVersion(job.accountVersion)) return;
+    onAuthorize?.(kind);
   }
 
   async function addPassword() {
@@ -323,11 +309,12 @@ export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, 
     try {
       if (!await confirm("确定为该账号生成并添加随机强密码吗？成功后会自动更新账号原始信息。") || !isCurrent()) return;
       if (!isCurrentCommand() || isStateVerified && !isStateVerified()) throw new Error("账号状态待核实，本次操作未提交。请重新读取后再确认。");
-      await apiFetch(token, `/api/jobs/${job.id}/add-password`, {
+      const receipt = await apiFetch(token, `/api/jobs/${job.id}/add-password`, {
         method: "POST",
         headers: accountCommandHeaders(job),
         body: JSON.stringify(accountProxyOptions || {}),
       });
+      accountRowReceipt(receipt, job, "add-password");
       if (isCurrent()) onError("");
     } catch (requestError) {
       if (isCurrent()) onError(requestError.message);
@@ -354,7 +341,7 @@ export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, 
         headers: runningAccountHeaders(job, "sms-number"),
         body: JSON.stringify({ providerId: smsProvider.id, config: smsProvider.config }),
       });
-      showInputReceipt(receipt);
+      showInputReceipt(receipt, "sms-number");
     } catch (requestError) {
       if (isCurrent()) onError(requestError.message);
     } finally {
@@ -519,12 +506,12 @@ export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, 
             </button>
           )}
           {job.status === "imported" && job.canRetry && (
-            <button type="button" className="secondary-button" onClick={retry} disabled={unsupported || actionBusy} title="开始登录并生成授权文件">
+            <button type="button" className="secondary-button" onClick={() => authorize("retry")} disabled={!onAuthorize || unsupported || actionBusy} title="开始登录并生成授权文件">
               {submitting ? <LoaderCircle className="spin" size={16} /> : <LogIn size={16} />}开始授权
             </button>
           )}
           {job.canRegenerate && (
-            <button type="button" className="regenerate-button" onClick={regenerate} disabled={unsupported || actionBusy} title="重新授权：优先使用刷新令牌，失效后自动重新登录">
+            <button type="button" className="regenerate-button" onClick={() => authorize("regenerate")} disabled={!onAuthorize || unsupported || actionBusy} title="重新授权：优先使用刷新令牌，失效后自动重新登录">
               {submitting ? <LoaderCircle className="spin" size={16} /> : <RefreshCw size={16} />}
               重新授权
             </button>
@@ -541,7 +528,7 @@ export function JobRow({ job, token, expanded, onToggleLogs, onError, selected, 
             </button>
           )}
           {job.canRetry && job.status !== "imported" && (!job.canRegenerate || job.canResume || job.securityCheckRequired) && (
-            <button type="button" className="retry-button" onClick={retry} disabled={unsupported || actionBusy}>
+            <button type="button" className="retry-button" onClick={() => authorize("retry")} disabled={!onAuthorize || unsupported || actionBusy}>
               {submitting ? <LoaderCircle className="spin" size={16} /> : <RefreshCw size={16} />}
               {job.securityCheckRequired ? "手动重试" : job.canResume ? "完成本地保存" : "重新授权"}
             </button>

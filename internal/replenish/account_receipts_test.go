@@ -253,19 +253,21 @@ func TestAccountAdvanceReservationsSurviveRestartWithoutInventoryClaims(t *testi
 	}
 }
 
-func TestSourcePreferencePreservesLegacyOrder(t *testing.T) {
+func TestSourcePreferenceMustBeExplicit(t *testing.T) {
 	p := DefaultPolicy()
-	if p.SourcePreference != CredentialsFirst || NormalizeSourcePreference("") != CredentialsFirst {
-		t.Fatal("legacy order changed")
+	if p.SourcePreference != CredentialsFirst {
+		t.Fatal("initial order changed")
 	}
-	for _, order := range []string{"", CredentialsFirst, AccountsFirst} {
+	for _, order := range []string{CredentialsFirst, AccountsFirst} {
 		p.SourcePreference = order
 		if !p.valid("sub2api") {
 			t.Fatal("valid preference rejected", order)
 		}
 	}
-	p.SourcePreference = "all_accounts"
-	if p.valid("sub2api") || NormalizeSourcePreference(p.SourcePreference) != p.SourcePreference {
-		t.Fatal("invalid preference silently became an enabled source")
+	for _, order := range []string{"", "all_accounts"} {
+		p.SourcePreference = order
+		if p.valid("sub2api") {
+			t.Fatal("invalid preference silently became an enabled source")
+		}
 	}
 }

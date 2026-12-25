@@ -3,16 +3,21 @@ package console
 import "testing"
 
 func TestFrontendInsightRefreshInitialFailureBelongsToRequestedScope(t *testing.T) {
-	for _, failure := range []string{"http", "malformed"} {
+	for _, failure := range []string{"http", "malformed", "missing-availability", "wrong-count"} {
 		t.Run(failure, func(t *testing.T) {
 			vm := frontendInsightsVM(t, "hooks/accountInsights.js")
 			frontendPollingRun(t, vm, `options={...options,selectedIds:["one"]};var hook=renderHook(options);`)
-			if failure == "http" {
+			switch failure {
+			case "http":
 				frontendPollingRun(t, vm, `requests[2].resolve({ok:false,status:503,json:async()=>({error:"synthetic initial status failure"})});`)
-			} else {
+			case "missing-availability":
+				frontendPollingRun(t, vm, `const data=selectedRefreshStatus("one");delete data.refreshAvailable;ok(requests[2],data);`)
+			case "wrong-count":
+				frontendPollingRun(t, vm, `ok(requests[2],selectedRefreshStatus("one","two"));`)
+			default:
 				frontendPollingRun(t, vm, `ok(requests[2],{enabled:true,automatic:true});`)
 			}
-			frontendPollingRun(t, vm, `ok(requests[0],config);ok(requests[1],{snapshots:{}});`)
+			frontendPollingRun(t, vm, `ok(requests[0],config);ok(requests[1],{snapshots:{one:usageObservation("one")}});`)
 			frontendPollingRun(t, vm, `
 hook=renderHook(options);
 assert(hook.status===null&&hook.statusError,"first failed status read invented cached data or hid its error");
@@ -22,7 +27,7 @@ for(const control of [hook.refreshSummary,hook.selectedRefreshControl]) {
 hook.reloadStatus();
 assert(renderHook(options).refreshSummary.phase==="checking","explicit verification did not start a new read");
 `)
-			frontendPollingRun(t, vm, `ok(requests.filter(r=>r.url.startsWith("/api/account-insights/status")).at(-1),availableRefreshStatus(1));`)
+			frontendPollingRun(t, vm, `ok(requests.filter(r=>r.url.startsWith("/api/account-insights/status")).at(-1),selectedRefreshStatus("one"));`)
 			frontendPollingRun(t, vm, `
 hook=renderHook(options);assert(!hook.statusError&&!hook.refreshSummary.disabled&&!hook.selectedRefreshControl.disabled,"successful explicit first verification did not restore eligibility");
 options={...options,selectedIds:["two"]};renderHook(options);
@@ -45,14 +50,14 @@ options={...options,selectedIds:["one"]};
 var hook=renderHook(options);
 var aggregate={total:2,eligible:2,queued:0,active:0,coolingDown:0,unavailable:0,retryAfterSeconds:0};
 var selectedAggregate={...aggregate,total:1,eligible:1};
-var statusData={enabled:true,automatic:true,running:true,queued:0,active:0,counts:{},revision:1,refresh:aggregate,selection:selectedAggregate};
+var statusData={enabled:true,automatic:true,running:true,queued:0,active:0,counts:{},revision:1,refreshAvailable:true,refresh:aggregate,selectionAccounts:{one:observationProof("one")},selection:selectedAggregate};
 var statusRequests=()=>requests.filter(r=>r.url.startsWith("/api/account-insights/status"));
 `)
 	frontendPollingRun(t, vm, `
 assert(statusRequests().length===1&&statusRequests()[0].url.endsWith("?ids=one"),"accounts page did not request authoritative scoped refresh status");
 assert(hook.refreshSummary.disabled&&hook.selectedRefreshControl.disabled,"unread status allowed a refresh");
 ok(requests.find(r=>r.url.endsWith("/settings")),config);
-ok(requests.find(r=>r.url.startsWith("/api/account-insights?ids=")),{snapshots:{},revision:1});
+ok(requests.find(r=>r.url.startsWith("/api/account-insights?ids=")),{snapshots:{one:usageObservation("one")},revision:1});
 ok(statusRequests()[0],{...statusData,active:1,refresh:{...aggregate,eligible:1,active:1}});
 `)
 	frontendPollingRun(t, vm, `
@@ -73,12 +78,12 @@ func TestFrontendInsightRefreshReceiptWaitsForFreshStatus(t *testing.T) {
 	frontendPollingRun(t, vm, `
 options={...options,selectedIds:["one"]};var hook=renderHook(options);
 var aggregate={total:2,eligible:2,queued:0,active:0,coolingDown:0,unavailable:0,retryAfterSeconds:0};
-var statusData={enabled:true,automatic:true,running:true,queued:0,active:0,counts:{},revision:1,refresh:aggregate,selection:{...aggregate,total:1,eligible:1}};
+var statusData={enabled:true,automatic:true,running:true,queued:0,active:0,counts:{},revision:1,refreshAvailable:true,refresh:aggregate,selectionAccounts:{one:observationProof("one")},selection:{...aggregate,total:1,eligible:1}};
 var statusRequests=()=>requests.filter(r=>r.url.startsWith("/api/account-insights/status"));
 `)
 	frontendPollingRun(t, vm, `
 ok(requests.find(r=>r.url.endsWith("/settings")),config);
-ok(requests.find(r=>r.url.startsWith("/api/account-insights?ids=")),{snapshots:{},revision:1});
+ok(requests.find(r=>r.url.startsWith("/api/account-insights?ids=")),{snapshots:{one:usageObservation("one")},revision:1});
 ok(statusRequests()[0],statusData);
 `)
 	frontendPollingRun(t, vm, `hook=renderHook(options);var oldSubmit=hook.submit.bind(null,["one"]);fire(5000);fire(5000);`)
@@ -117,7 +122,7 @@ unmount();assert(timers.size===0,"refresh lifecycle leaked timers");
 func TestFrontendInsightRefreshMalformedReceiptVerifiesWithoutReplay(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/accountInsights.js")
 	frontendPollingRun(t, vm, `options={...options,selectedIds:["one"]};var hook=renderHook(options),errors=[];`)
-	frontendPollingRun(t, vm, `ok(requests[0],config);ok(requests[1],{snapshots:{one:{id:"one",canQuery:true,usage:{windows:[{usedPercent:37}]}}}});ok(requests[2],availableRefreshStatus(1));`)
+	frontendPollingRun(t, vm, `ok(requests[0],config);ok(requests[1],{snapshots:{one:{...usageObservation("one"),usage:{windows:[{usedPercent:37}]}}}});ok(requests[2],selectedRefreshStatus("one"));`)
 	frontendPollingRun(t, vm, `
 hook=renderHook(options);var oldSubmit=hook.submit.bind(null,["one"]);
 oldSubmit().catch(error=>errors.push(error));
@@ -136,7 +141,7 @@ assert(requests.filter(r=>r.options.method==="POST").length===1,"unknown receipt
 `)
 	frontendPollingRun(t, vm, `
 var fresh=requests.filter(r=>r.url.startsWith("/api/account-insights/status")).at(-1);
-var cooling=availableRefreshStatus(1);cooling.refresh={...cooling.refresh,eligible:0,coolingDown:2,retryAfterSeconds:30};cooling.selection={...cooling.selection,eligible:0,coolingDown:1,retryAfterSeconds:30};
+var cooling=selectedRefreshStatus("one");cooling.refresh={...cooling.refresh,eligible:0,coolingDown:2,retryAfterSeconds:30};cooling.selection={...cooling.selection,eligible:0,coolingDown:1,retryAfterSeconds:30};
 ok(fresh,cooling);
 `)
 	frontendPollingRun(t, vm, `
@@ -149,7 +154,7 @@ unmount();assert(timers.size===0,"failed verification leaked resources");
 func TestFrontendInsightRefreshSelectionDiscardsOldReadsAndPausesOffline(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/accountInsights.js")
 	frontendPollingRun(t, vm, `options={...options,selectedIds:["one"]};var hook=renderHook(options);`)
-	frontendPollingRun(t, vm, `ok(requests[0],config);ok(requests[1],{snapshots:{}});ok(requests[2],availableRefreshStatus(1));`)
+	frontendPollingRun(t, vm, `ok(requests[0],config);ok(requests[1],{snapshots:{one:usageObservation("one")}});ok(requests[2],selectedRefreshStatus("one"));`)
 	frontendPollingRun(t, vm, `
 hook=renderHook(options);options={...options,selectedIds:["two"]};hook=renderHook(options);
 assert(hook.selectedRefreshControl.disabled,"new selection reused the old scope's eligibility");
@@ -159,8 +164,8 @@ var obsolete=requests.at(-1);assert(obsolete.url.endsWith("?ids=two"),"selection
 options={...options,selectedIds:["three"]};renderHook(options);assert(obsolete.options.signal.aborted,"selection change left the old scoped request active");
 `)
 	frontendPollingRun(t, vm, `
-ok(requests.at(-1),availableRefreshStatus(1));
-var busy=availableRefreshStatus(1);busy.selection={...busy.selection,eligible:0,active:1};ok(obsolete,busy);
+ok(requests.at(-1),selectedRefreshStatus("three"));
+var busy=selectedRefreshStatus("two");busy.selection={...busy.selection,eligible:0,active:1};ok(obsolete,busy);
 `)
 	frontendPollingRun(t, vm, `
 hook=renderHook(options);assert(!hook.selectedRefreshControl.disabled&&hook.status.selection.eligible===1,"obsolete selection response contaminated the current scope");var staleVisibleSubmit=hook.submit.bind(null,["three"]);
@@ -183,7 +188,7 @@ unmount();assert(timers.size===0&&[...events.values()].every(set=>set.size===0),
 func TestFrontendInsightRefreshOldRefusalCannotStrandVerification(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/accountInsights.js")
 	frontendPollingRun(t, vm, `options={...options,selectedIds:["one"]};var hook=renderHook(options);`)
-	frontendPollingRun(t, vm, `ok(requests[0],config);ok(requests[1],{snapshots:{}});ok(requests[2],availableRefreshStatus(1));`)
+	frontendPollingRun(t, vm, `ok(requests[0],config);ok(requests[1],{snapshots:{one:usageObservation("one")}});ok(requests[2],selectedRefreshStatus("one"));`)
 	frontendPollingRun(t, vm, `hook=renderHook(options);fire(5000);fire(5000);`)
 	frontendPollingRun(t, vm, `
 var oldRead=requests.filter(r=>r.url.startsWith("/api/account-insights/status")).at(-1);
@@ -196,7 +201,7 @@ oldRead.resolve({ok:false,status:403,json:async()=>({error:"synthetic obsolete r
 hook=renderHook(options);assert(hook.refreshPending&&!hook.statusError,"old refusal contaminated current verification");fire(0);
 `)
 	frontendPollingRun(t, vm, `
-var fresh=requests.filter(r=>r.url.startsWith("/api/account-insights/status")).at(-1);assert(fresh!==oldRead,"old refusal swallowed explicitly requested fresh verification");ok(fresh,availableRefreshStatus(1));
+var fresh=requests.filter(r=>r.url.startsWith("/api/account-insights/status")).at(-1);assert(fresh!==oldRead,"old refusal swallowed explicitly requested fresh verification");ok(fresh,selectedRefreshStatus("one"));
 `)
 	frontendPollingRun(t, vm, `
 hook=renderHook(options);assert(!hook.refreshPending&&!hook.refreshSummary.disabled,"explicit verification remained permanently checking");
@@ -207,14 +212,14 @@ assert(requests.filter(r=>r.options.method==="POST").length===1,"read verificati
 func TestFrontendInsightRefreshRejectsInvalidCountsAndStaleConfigurationHandlers(t *testing.T) {
 	vm := frontendInsightsVM(t, "hooks/accountInsights.js")
 	frontendPollingRun(t, vm, `options={...options,selectedIds:["one"]};var hook=renderHook(options),errors=[];`)
-	frontendPollingRun(t, vm, `ok(requests[0],config);ok(requests[1],{snapshots:{}});ok(requests[2],availableRefreshStatus(1));`)
+	frontendPollingRun(t, vm, `ok(requests[0],config);ok(requests[1],{snapshots:{one:usageObservation("one")}});ok(requests[2],selectedRefreshStatus("one"));`)
 	frontendPollingRun(t, vm, `hook=renderHook(options);var oldSubmit=hook.submit.bind(null,["one"]);hook.reloadStatus();`)
-	frontendPollingRun(t, vm, `var invalid=availableRefreshStatus(1);invalid.refresh.active=1;ok(requests.at(-1),invalid);`)
+	frontendPollingRun(t, vm, `var invalid=selectedRefreshStatus("one");invalid.refresh.active=1;ok(requests.at(-1),invalid);`)
 	frontendPollingRun(t, vm, `
 hook=renderHook(options);assert(hook.statusError&&hook.refreshSummary.disabled&&hook.status.refresh.active===0,"inconsistent aggregate counts replaced valid status");
 oldSubmit().catch(error=>errors.push(error));hook.reloadStatus();
 `)
-	frontendPollingRun(t, vm, `ok(requests.at(-1),availableRefreshStatus(1));`)
+	frontendPollingRun(t, vm, `ok(requests.at(-1),selectedRefreshStatus("one"));`)
 	frontendPollingRun(t, vm, `
 hook=renderHook(options);hook.saveSettings({...config,enabled:false});oldSubmit().catch(error=>errors.push(error));
 var write=requests.find(r=>r.options.method==="PUT");write.reject(new Error("synthetic settings response lost"));

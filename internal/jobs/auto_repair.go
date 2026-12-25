@@ -132,18 +132,6 @@ func (m *Manager) skipAutoRepairLocked(job *Job, reason string) {
 	m.publishEventLocked(event)
 }
 
-// QueueAutoRepair binds the pending remote IDs to the login operation under
-// the scheduler lock. A user action cannot start the job between these writes.
-func (m *Manager) QueueAutoRepair(id string, accountIDs []int, backend string, remotePlans ...string) (*Job, error) {
-	return m.queueAutoRepair(id, accountIDs, backend, nil, remotePlans...)
-}
-
-func (m *Manager) queueAutoRepair(id string, accountIDs []int, backend string, values map[string]any, remotePlans ...string) (*Job, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.queueAutoRepairLocked(id, accountIDs, backend, values, nil, remotePlans...)
-}
-
 func (m *Manager) queueAutoRepairLocked(id string, accountIDs []int, backend string, values map[string]any, automation *AutomationRef, remotePlans ...string) (*Job, error) {
 	if m.admissionPaused {
 		return nil, ErrAdmissionPaused
@@ -160,9 +148,8 @@ func (m *Manager) queueAutoRepairLocked(id string, accountIDs []int, backend str
 	if err := m.checkTOTPActionLocked(job.Email); err != nil {
 		return nil, err
 	}
-	// Unified children already checked the owner before writing their
-	// admission intent under this same lock. Legacy callers enter here.
-	if automation == nil && m.findByEmailLocked(job.Email) != job {
+	// Only the current owner can become a scheduled repair.
+	if m.findByEmailLocked(job.Email) != job {
 		return nil, ErrAutoRepairSuperseded
 	}
 	if m.deleting[emailKey(job.Email)] || m.importing[emailKey(job.Email)] {

@@ -8,7 +8,7 @@ import (
 	"tosub2-go-port/internal/jobs"
 )
 
-func TestLegacySingleJobActionResponseContracts(t *testing.T) {
+func TestCurrentSingleJobActionResponseContracts(t *testing.T) {
 	for _, action := range []string{"cancel", "retry", "regenerate", "relogin", "setup-2fa", "add-password"} {
 		t.Run(action, func(t *testing.T) {
 			s, m := newMonitorTestServer(t)
@@ -23,7 +23,10 @@ func TestLegacySingleJobActionResponseContracts(t *testing.T) {
 				m.UpdateResult(j.ID, true, "")
 				m.Emit(jobs.JobEvent{JobID: j.ID, Status: jobs.StatusSucceeded})
 			}
-			w := frontendRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/"+action, map[string]any{}, "test")
+			if w := frontendRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/"+action, map[string]any{}, "test"); w.Code != http.StatusBadRequest {
+				t.Fatal("action accepted without confirming account version", action, w.Code)
+			}
+			w := currentAccountRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/"+action, map[string]any{}, "test")
 			var body struct {
 				Job *struct {
 					ID     string `json:"id"`
@@ -31,7 +34,7 @@ func TestLegacySingleJobActionResponseContracts(t *testing.T) {
 				} `json:"job"`
 			}
 			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusOK || body.Job == nil || body.Job.ID != j.ID {
-				t.Fatalf("legacy action response changed: status=%d body=%s decode=%v", w.Code, w.Body.String(), err)
+				t.Fatalf("account action response changed: status=%d body=%s decode=%v", w.Code, w.Body.String(), err)
 			}
 			if action == "cancel" && body.Job.Status != jobs.StatusCanceled {
 				t.Fatalf("cancel returned stale status %q", body.Job.Status)
@@ -40,37 +43,37 @@ func TestLegacySingleJobActionResponseContracts(t *testing.T) {
 	}
 }
 
-func TestLegacyLogsIncludeJobIdentity(t *testing.T) {
+func TestCurrentLogsIncludeJobIdentity(t *testing.T) {
 	s, m := newMonitorTestServer(t)
 	j, err := m.Submit(jobs.Spec{ID: "logs", Email: "logs@example.test"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := frontendRequest(s, http.MethodGet, "/api/jobs/"+j.ID+"/logs", nil, "test")
+	w := currentAccountRequest(s, http.MethodGet, "/api/jobs/"+j.ID+"/logs", nil, "test")
 	var body map[string]any
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusOK || body["id"] != j.ID {
-		t.Fatalf("legacy logs identity missing: status=%d body=%s", w.Code, w.Body.String())
+		t.Fatalf("job logs identity missing: status=%d body=%s", w.Code, w.Body.String())
 	}
 	if _, ok := body["logs"].(string); !ok {
 		t.Fatal("logs must remain a string")
 	}
 }
 
-func TestLegacyJobActionsPreserveNoopCancelAndRetryErrors(t *testing.T) {
+func TestCurrentJobActionsPreserveNoopCancelAndRetryErrors(t *testing.T) {
 	s, m := newMonitorTestServer(t)
 	j, err := m.Submit(jobs.Spec{ID: "terminal", Email: "terminal@example.test"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w := frontendRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/retry", map[string]any{}, "test"); w.Code != http.StatusConflict {
+	if w := currentAccountRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/retry", map[string]any{}, "test"); w.Code != http.StatusConflict {
 		t.Fatalf("retrying an active task must return conflict: %d", w.Code)
 	}
-	if w := frontendRequest(s, http.MethodPost, "/api/jobs/missing/retry", map[string]any{}, "test"); w.Code != http.StatusNotFound {
+	if w := selectedActionPost(s, "missing/retry", "{}", http.Header{"X-Account-Version": {j.AccountVersion()}}); w.Code != http.StatusNotFound {
 		t.Fatalf("retrying a missing task must return not found: %d", w.Code)
 	}
 	m.Cancel(j.ID)
 	m.Emit(jobs.JobEvent{JobID: j.ID, Status: jobs.StatusSucceeded})
-	w := frontendRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/cancel", map[string]any{}, "test")
+	w := currentAccountRequest(s, http.MethodPost, "/api/jobs/"+j.ID+"/cancel", map[string]any{}, "test")
 	var body struct {
 		Job struct {
 			Status string `json:"status"`
@@ -81,7 +84,7 @@ func TestLegacyJobActionsPreserveNoopCancelAndRetryErrors(t *testing.T) {
 	}
 }
 
-func TestLegacyReauthorizationRequestsRestart(t *testing.T) {
+func TestCurrentReauthorizationRequestsRestart(t *testing.T) {
 	s, _ := newMonitorTestServer(t)
 	for _, status := range []string{"reauth_required", "resume_available", jobs.StatusSucceeded, jobs.StatusFailed} {
 		got := s.publicJob(&jobs.Job{ID: "reauth", Email: "reauth@example.test", Status: status})
@@ -91,7 +94,7 @@ func TestLegacyReauthorizationRequestsRestart(t *testing.T) {
 	}
 }
 
-func TestLegacyQueryCountsDistinctNormalizedEmails(t *testing.T) {
+func TestCurrentQueryCountsDistinctNormalizedEmails(t *testing.T) {
 	s, m := newMonitorTestServer(t)
 	if _, err := m.Submit(jobs.Spec{ID: "query", Email: "query@example.test"}); err != nil {
 		t.Fatal(err)
@@ -110,7 +113,7 @@ func TestLegacyQueryCountsDistinctNormalizedEmails(t *testing.T) {
 				Filter map[string]any `json:"filter"`
 			}
 			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusOK || body.Filter["requested"] != float64(tc.requested) || body.Filter["matched"] != float64(1) {
-				t.Fatalf("legacy filter counts changed: status=%d body=%s", w.Code, w.Body.String())
+				t.Fatalf("filter counts changed: status=%d body=%s", w.Code, w.Body.String())
 			}
 		})
 	}

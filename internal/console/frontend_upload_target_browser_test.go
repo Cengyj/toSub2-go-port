@@ -75,14 +75,10 @@ func verifyManualUploadBrowser(t *testing.T, assets map[string][]byte, width, he
 		OK    bool   `json:"ok"`
 		Error string `json:"error"`
 	}, 1)
-	jobs := []map[string]any{}
-	for _, id := range []string{"first", "second"} {
-		email := id + "@example.invalid"
-		if id == "first" {
-			email = manualUploadLongEmail
-		}
-		jobs = append(jobs, map[string]any{"id": id, "email": email, "createdAt": "2026-12-18T10:00:00.123456789Z", "lastOperationAt": "2026-12-19T10:00:00.123456789Z", "status": "completed", "canDownload": true, "authorizationMethod": "chatgpt"})
-	}
+	page := browserCompletedAccountPage([]accountSelection{
+		browserCompletedAccount("first", manualUploadLongEmail),
+		browserCompletedAccount("second", "second@example.invalid"),
+	})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'")
 		if r.Method == "GET" {
@@ -110,14 +106,14 @@ func verifyManualUploadBrowser(t *testing.T, assets map[string][]byte, width, he
 		case "GET /api/bootstrap":
 			write(map[string]any{"token": "synthetic-console-token", "features": map[string]bool{"sub2apiUpload": true, "cpaUpload": true, "bulkActions": true}})
 		case "GET /api/jobs":
-			write(map[string]any{"jobs": jobs, "selection": jobs})
+			write(page)
 		case "GET /api/cpa/settings":
 			mu.Lock()
 			cpaReads++
 			firstRead := cpaReads == 1
 			mu.Unlock()
 			if firstRead {
-				write(map[string]any{"baseUrl": "", "configured": false, "hasApiKey": false, "credentialPersistence": "plaintext", "revision": 0})
+				write(map[string]any{"baseUrl": "", "configured": false, "hasApiKey": false, "credentialPersistence": "plaintext", "revision": 0, "priority": 0, "weight": 1})
 				return
 			}
 			write(map[string]any{"baseUrl": "https://cpa.example.invalid", "configured": true, "hasApiKey": true, "priority": 13, "weight": 27, "credentialPersistence": "plaintext", "revision": 1})
@@ -129,9 +125,9 @@ func verifyManualUploadBrowser(t *testing.T, assets map[string][]byte, width, he
 			write(map[string]any{"snapshots": map[string]any{}})
 		case "GET /api/account-insights/status":
 			aggregate := map[string]int{"total": 0, "eligible": 0, "queued": 0, "active": 0, "coolingDown": 0, "unavailable": 0, "retryAfterSeconds": 0}
-			write(map[string]any{"enabled": false, "automatic": false, "refresh": aggregate, "selection": aggregate})
-		case "POST /api/mail-request-config":
-			write(map[string]bool{"ok": true})
+			write(map[string]any{"enabled": false, "automatic": false, "refreshAvailable": true, "refresh": aggregate, "selection": aggregate})
+		case "GET /api/integration-settings/sms", "GET /api/integration-settings/mail", "GET /api/integration-settings/proxy", "GET /api/integration-settings/sub2api":
+			write(browserConnectionSnapshot(r.URL.Path))
 		case "POST /api/cpa/upload", "POST /api/sub2api/upload":
 			var body struct {
 				IDs      []string                `json:"ids"`
@@ -140,7 +136,7 @@ func verifyManualUploadBrowser(t *testing.T, assets map[string][]byte, width, he
 			}
 			decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
 			decoder.DisallowUnknownFields()
-			if decoder.Decode(&body) != nil || len(body.IDs) == 0 || len(body.Accounts) != len(body.IDs) || r.URL.Path == "/api/cpa/upload" && len(body.Config) != 0 {
+			if decoder.Decode(&body) != nil || len(body.IDs) == 0 || len(body.Accounts) != len(body.IDs) || r.URL.Path == "/api/cpa/upload" && (len(body.Config) != 0 || r.Header.Get("X-CPA-Revision") != "1") || r.URL.Path == "/api/sub2api/upload" && r.Header.Get("X-Sub2API-Revision") != "1" {
 				mu.Lock()
 				unexpected = append(unexpected, "invalid upload body")
 				mu.Unlock()
@@ -150,6 +146,11 @@ func verifyManualUploadBrowser(t *testing.T, assets map[string][]byte, width, he
 			}
 			target := strings.Split(r.URL.Path, "/")[2]
 			mu.Lock()
+			for i, row := range body.Accounts {
+				if row.ID != body.IDs[i] || string(row.AccountVersion) != "seen-"+row.ID {
+					unexpected = append(unexpected, "unverified upload selection")
+				}
+			}
 			uploads = append(uploads, uploadRecord{target, body.IDs})
 			mu.Unlock()
 			results := []map[string]string{}
@@ -214,10 +215,19 @@ func verifyManualUploadBrowser(t *testing.T, assets map[string][]byte, width, he
 	}
 }
 
+func browserConnectionSnapshot(path string) map[string]any {
+	scope := strings.TrimPrefix(path, "/api/integration-settings/")
+	receipt := map[string]any{"version": 1, "scope": scope, "revision": 0, "config": nil, "credentialPersistence": "plaintext", "verified": false, "applied": scope == "mail"}
+	if scope == "sub2api" {
+		receipt["revision"], receipt["applied"] = 1, true
+		receipt["config"] = map[string]any{"baseUrl": "https://sub2.example.invalid", "adminApiKey": fixtureScopedKey, "groupIds": []string{"17"}}
+	}
+	return receipt
+}
+
 const manualUploadBrowserDriver = `
 const params=new URLSearchParams(location.search);
 const firstEmail="` + manualUploadLongEmail + `";
-localStorage.setItem("chatgpt-onboarding.sub2api-upload-settings-v1",JSON.stringify({baseUrl:"https://sub2.example.invalid",adminApiKey:"` + fixtureScopedKey + `",groupIds:["17"]}));
 localStorage.setItem("tosub2.console.theme",params.get("theme"));
 location.hash="accounts";
 const sleep=()=>new Promise(resolve=>setTimeout(resolve,25));

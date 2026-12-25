@@ -5,7 +5,6 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -17,7 +16,7 @@ import (
 	"tosub2-go-port/internal/store"
 )
 
-func TestCompatibleConsoleRoutes(t *testing.T) {
+func TestConsoleRejectsUnboundJobInput(t *testing.T) {
 	st, _ := store.New(t.TempDir())
 	jm := jobs.NewManager(context.Background(), 2, st, slog.Default())
 	srv := NewServer(config.Config{Host: "127.0.0.1", Port: 0, MaxActiveJobs: 2, StartupToken: "test-token"}, jm, embed.FS{}, slog.Default())
@@ -51,10 +50,9 @@ func TestCompatibleConsoleRoutes(t *testing.T) {
 	r.Header.Set("Content-Type", "application/json")
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, r)
-	if w.Code != 200 {
-		t.Fatal(w.Code)
+	if w.Code != http.StatusBadRequest {
+		t.Fatal("unbound input was not refused", w.Code)
 	}
-	_ = io.Discard
 }
 
 func TestConsolePaginationFilterAndPublicSecrets(t *testing.T) {
@@ -111,12 +109,8 @@ func TestConsoleDownloadMissingReturnsConflict(t *testing.T) {
 	var d map[string]any
 	_ = json.NewDecoder(w.Body).Decode(&d)
 	id := d["job"].(map[string]any)["id"].(string)
-	r = httptest.NewRequest(http.MethodGet, "/api/jobs/"+id+"/download", nil)
-	r.Host = "127.0.0.1"
-	r.Header.Set("X-Console-Token", "t")
-	w = httptest.NewRecorder()
-	h.ServeHTTP(w, r)
-	if w.Code != http.StatusNotFound {
+	w = frontendRequest(srv, http.MethodPost, localReadPath, confirmedPrivateSelection(srv, id), srv.token)
+	if w.Code != http.StatusConflict || w.Header().Get("Content-Disposition") != "" {
 		t.Fatalf("download status=%d", w.Code)
 	}
 }
@@ -135,9 +129,7 @@ func TestConsoleBatchTextAndMailConfig(t *testing.T) {
 		h.ServeHTTP(w, r)
 		return w
 	}
-	if w := post("/api/mail-request-config", `{"config":{"method":"POST","url":"https://mail.example/messages"}}`); w.Code != 200 {
-		t.Fatal(w.Code, w.Body.String())
-	}
+	saveTestMailSettings(t, srv, http.MethodPost, "https://mail.example/messages", "{}")
 	w := post("/api/jobs/batch", `{"importFormat":"mail-post","text":"body-token----a@example.com----GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ","proxyUrl":"http://127.0.0.1:1234"}`)
 	if w.Code != 201 {
 		t.Fatal(w.Code, w.Body.String())
@@ -169,9 +161,9 @@ func TestBatchActionsProxyAndEligibilityCounters(t *testing.T) {
 	jm.Emit(jobs.JobEvent{JobID: second.ID, Status: jobs.StatusSucceeded})
 	jm.UpdateResult(first.ID, true, "")
 	jm.UpdateResult(second.ID, true, "")
-	r := httptest.NewRequest("POST", "/api/jobs/add-password-batch", strings.NewReader(`{"ids":["first","second"],"proxyUrl":"socks5h://proxy.example:1080"}`))
-	r.Host = "127.0.0.1"
-	r.Header.Set("X-Console-Token", "test")
+	r := currentAccountCommand(srv, http.MethodPost, "/api/jobs/add-password-batch", map[string]any{
+		"ids": []string{"first", "second"}, "proxyUrl": "socks5h://proxy.example:1080",
+	}, "test")
 	w := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(w, r)
 	if w.Code != 200 {
@@ -179,7 +171,7 @@ func TestBatchActionsProxyAndEligibilityCounters(t *testing.T) {
 	}
 	var result map[string]any
 	_ = json.Unmarshal(w.Body.Bytes(), &result)
-	if result["started"] != float64(1) || result["skipped"] != float64(1) {
+	if result["queued"] != float64(1) || result["skipped"] != float64(1) || result["started"] != nil || result["deleted"] != nil {
 		t.Fatal(result)
 	}
 	vals, _ := jm.InputCopy(first.ID)

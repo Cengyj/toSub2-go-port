@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"tosub2-go-port/internal/replenish"
-	"tosub2-go-port/internal/sub2api"
 )
 
 // This regression crosses React, the production inventory handler, persisted
@@ -73,18 +72,12 @@ func testInventorySub2EligibleCountBrowser(t *testing.T) {
 		}
 	}))
 	defer target.Close()
-	if err := s.configureMonitor(sub2api.Config{BaseURL: target.URL, APIKey: fixtureScopedKey, GroupIDs: []int{7}}, false, true); err != nil {
-		t.Fatal(err)
-	}
+	configureInventorySub2(t, s, target.URL, fixtureScopedKey, 7)
 	p := replenish.DefaultPolicy()
 	p.TargetCount, p.QuotaEnabled, p.ThresholdPercent, p.CooldownMinutes = 2, true, 15, 0
 	p.ConfigRevision = s.inventoryConnection("sub2api").Revision
-	response := frontendRequest(s, http.MethodPut, "/api/inventory/targets/sub2api/policy", p, "test")
-	if response.Code != http.StatusOK {
-		t.Fatal("policy setup", response.Code)
-	}
+	saveInventoryPolicyV3(t, s, "sub2api", false, p)
 
-	s.initializePoolMonitor()
 	handler := s.Handler()
 	var runs []replenish.Run
 	inventoryBrowserScenario(t, assets, 1280, "light", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

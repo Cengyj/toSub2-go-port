@@ -4,7 +4,8 @@ import { createPollingTask } from "../lib/polling.js";
 import { normalizeInsightSettings } from "../lib/accountInsights.js";
 import { assertSettingsReceipt, revisionedSettingsFailure } from "../lib/settingsOutcome.js";
 import { describeInsightRefreshControl, summarizeInsightRefreshTargets, insightRefreshIds, validateInsightRefreshReceipt, validateInsightRefreshStatus } from "../lib/insightRefresh.js";
-import { indexSubjects, matchesAccountVersion, sameObservationRevisions, subjectAuthorizationKey, subjectRefreshConditions, subjectSnapshots } from "../lib/accountSubject.js";
+import { indexSubjects, isCredentialSubject, matchesAccountVersion, sameObservationRevisions, subjectAuthorizationKey, subjectRefreshConditions, subjectSnapshots, validAuthorizationRevision } from "../lib/accountSubject.js";
+import { validJobId } from "../lib/poolPipeline.js";
 
 function completeInsightSettings(value) {
   return value?.schemaVersion === 1 && Number.isSafeInteger(value.revision) && value.revision >= 0
@@ -233,7 +234,7 @@ export function useAccountInsights({ token, ids = [], selectedIds = [], subjects
   }
   function adoptStatus(data, view, version) {
     if (!currentStatusRead(view, version)) return;
-    validateInsightRefreshStatus(data, view.selection.length > 0 && view.selection.length <= 1000);
+    validateInsightRefreshStatus(data, view.selection.length <= 1000 ? view.selection.length : 0);
     statusAuthority.current = { data, known: true, loading: false, error: "", token: view.token, selectionKey: view.selectionKey, subjectKey: view.subjectKey };
     setStatus(data); setStatusLoading(false); setStatusError("");
     if (refreshOperation.current?.phase === "checking") {
@@ -362,14 +363,15 @@ export function useAccountInsights({ token, ids = [], selectedIds = [], subjects
   }
   async function cancel(id, snapshot) {
     if (!alive() || isCurrent?.([id], "cancel") === false || currentView.current.isCurrent?.([id], "cancel") === false || actionPending.current) return null;
-    const authorizationRevision = snapshot?.flightAuthorizationRevision || snapshot?.authorizationRevision;
+    const authorizationRevision = snapshot?.flightAuthorizationRevision ?? snapshot?.authorizationRevision;
     const queryId = snapshot?.lastAttempt?.queryId;
-    if (snapshot?.id !== id || typeof queryId !== "string" || !queryId.trim() || id.startsWith("credential:") && !authorizationRevision) {
+    if (snapshot?.id !== id || !validJobId(queryId)
+      || (id.startsWith("credential:") || authorizationRevision !== undefined) && !validAuthorizationRevision(id, authorizationRevision)) {
       throw new Error("当前查询回执尚未核实，请重新读取后取消。");
     }
     actionPending.current = true; setActionBusy(true);
     try {
-      const result = await request(`/api/account-insights/queries/${encodeURIComponent(id)}/cancel`, { method: "POST", body: JSON.stringify({ authorizationRevision: authorizationRevision || undefined, queryId }) });
+      const result = await request(`/api/account-insights/queries/${encodeURIComponent(id)}/cancel`, { method: "POST", body: JSON.stringify({ authorizationRevision, queryId }) });
       if (!alive()) return null;
       if (typeof result?.cancelled !== "boolean") throw new Error("取消结果尚未确认，请核对最新查询状态。");
       return result;
@@ -413,7 +415,11 @@ export function useAccountInsights({ token, ids = [], selectedIds = [], subjects
       const accounts = currentScope && authority.known ? authority.data?.selectionAccounts : undefined;
       for (const id of targetIds) {
         const subject = index.get(id);
-        if (subject?.accountVersion === undefined) continue;
+        if (isCredentialSubject(subject)) {
+          if (validAuthorizationRevision(id, subject.authorizationRevision)) continue;
+          known = false;
+          break;
+        }
         const proof = accounts?.[id], snapshot = cachedSnapshots.current[id];
         if ((selectionScope || proof !== undefined) && !matchesAccountVersion(subject, proof)
           || (!selectionScope || page.has(id)) && (!summaryKnown || !matchesAccountVersion(subject, snapshot))
@@ -431,7 +437,7 @@ export function useAccountInsights({ token, ids = [], selectedIds = [], subjects
       pending: refreshOperation.current?.phase, actionBusy: actionPending.current });
   }
   function canQuery(id, detail) {
-    return index.get(id)?.accountVersion === undefined || matchesAccountVersion(index.get(id), detail)
+    return matchesAccountVersion(index.get(id), detail)
       && detail.authorizationRevision === cachedSnapshots.current[id]?.authorizationRevision && !refreshControl(true, [id]).disabled;
   }
   const view = current ? { settings, draft, dirty, settingsLoading, settingsLoaded, settingsError, persistenceWarning, uncertain, verificationRequired, saving,

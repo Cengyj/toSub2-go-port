@@ -94,7 +94,7 @@ func (c *AccountQualityController) AccountModelsForSelection(ctx context.Context
 			return fail("credentials_unavailable")
 		case errors.Is(err, ErrInsightAuthorizationExpired):
 			return fail("authorization_expired")
-		case errors.Is(err, inventory.ErrUnavailable), errors.Is(err, inventory.ErrDecrypt):
+		case errors.Is(err, inventory.ErrUnavailable), errors.Is(err, inventory.ErrMaterialUnreadable):
 			return fail("credentials_unavailable")
 		case errors.Is(err, inventory.ErrConflict):
 			return fail("superseded")

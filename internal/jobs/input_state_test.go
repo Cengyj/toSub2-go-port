@@ -42,7 +42,7 @@ func TestInputForStageAcceptsOnlyOneConcurrentSubmission(t *testing.T) {
 		go func(code string) {
 			defer workers.Done()
 			<-start
-			if m.InputForStage(j.ID, "email_otp", map[string]any{"email_otp": code}) {
+			if m.InputForStageExpected(j.ID, currentTestPrompt(m, j.ID, "email_otp"), map[string]any{"email_otp": code}) {
 				accepted <- code
 			}
 		}(fmt.Sprintf("%06d", 100000+i))
@@ -66,11 +66,11 @@ func TestInputForStageAcceptsOnlyOneConcurrentSubmission(t *testing.T) {
 		t.Fatal("rejected concurrent response overwrote accepted input")
 	}
 	m.Emit(JobEvent{JobID: j.ID, Stage: "email_otp", Status: StatusRunning})
-	if m.InputForStage(j.ID, "email_otp", map[string]any{"email_otp": "555555"}) {
+	if m.InputForStageExpected(j.ID, currentTestPrompt(m, j.ID, "email_otp"), map[string]any{"email_otp": "555555"}) {
 		t.Fatal("validation phase reopened input")
 	}
 	m.Emit(JobEvent{JobID: j.ID, Stage: "email_otp", Status: StatusWaitingInput})
-	if !m.InputForStage(j.ID, "email_otp", map[string]any{"email_otp": "666666"}) {
+	if !m.InputForStageExpected(j.ID, currentTestPrompt(m, j.ID, "email_otp"), map[string]any{"email_otp": "666666"}) {
 		t.Fatal("next explicit prompt did not accept new response")
 	}
 }
@@ -123,7 +123,7 @@ func TestPreparedInputIsUnavailableUntilPreparationCompletes(t *testing.T) {
 			preparing, complete := make(chan struct{}), make(chan struct{})
 			accepted := make(chan bool, 1)
 			go func() {
-				accepted <- m.InputForStageWithPreparation(j.ID, "phone_otp", map[string]any{"phone_otp": "765432"}, func() {
+				accepted <- m.InputForStageWithPreparationExpected(j.ID, currentTestPrompt(m, j.ID, "phone_otp"), map[string]any{"phone_otp": "765432"}, func() {
 					close(preparing)
 					<-complete
 				})
@@ -136,7 +136,7 @@ func TestPreparedInputIsUnavailableUntilPreparationCompletes(t *testing.T) {
 			if _, ok := m.ConsumeInput(j.ID, "phone_otp"); ok {
 				t.Error("input published before SMS preparation")
 			}
-			if m.InputForStage(j.ID, "phone_otp", map[string]any{"phone_otp": "999999"}) {
+			if m.InputForStageExpected(j.ID, currentTestPrompt(m, j.ID, "phone_otp"), map[string]any{"phone_otp": "999999"}) {
 				t.Error("second submission entered reserved prompt")
 			}
 			if cancelDuringPreparation {
@@ -181,11 +181,11 @@ func TestPreparedInputCannotOverwriteNewPrompt(t *testing.T) {
 	preparing, complete := make(chan struct{}), make(chan struct{})
 	accepted := make(chan bool, 1)
 	go func() {
-		accepted <- m.InputForStageWithPreparation(j.ID, "phone_otp", map[string]any{"phone_otp": "111111"}, func() { close(preparing); <-complete })
+		accepted <- m.InputForStageWithPreparationExpected(j.ID, currentTestPrompt(m, j.ID, "phone_otp"), map[string]any{"phone_otp": "111111"}, func() { close(preparing); <-complete })
 	}()
 	<-preparing
 	m.Emit(JobEvent{JobID: j.ID, Stage: "sms_otp", Status: StatusWaitingInput})
-	if !m.InputForStage(j.ID, "phone_otp", map[string]any{"phone_otp": "222222"}) {
+	if !m.InputForStageExpected(j.ID, currentTestPrompt(m, j.ID, "phone_otp"), map[string]any{"phone_otp": "222222"}) {
 		t.Error("new prompt did not accept new response")
 	}
 	close(complete)

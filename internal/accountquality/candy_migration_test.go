@@ -7,121 +7,146 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
-	"time"
 
 	"tosub2-go-port/internal/modelprobe"
 )
 
-func writeLegacyCandyPolicy(t *testing.T, minimum int) (string, Settings, []byte) {
+func writeCandyPolicy(t *testing.T, minimum int) (string, Settings, []byte) {
 	t.Helper()
 	root := t.TempDir()
 	dir := filepath.Join(root, directoryName)
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	legacy := Settings{SchemaVersion: 1, Revision: 17, Enabled: true, BeforeUpload: true, BlockDegraded: true, BlockFailed: false,
-		Model: "synthetic-legacy-model", ReasoningEffort: "low", MinimumScore: minimum, TimeoutSeconds: 41, CooldownSeconds: 71, ResultTTLSeconds: 911}
-	data, err := json.Marshal(legacy)
+	policy := Settings{SchemaVersion: 1, Revision: 17, Enabled: true, BeforeUpload: true, BlockDegraded: true, BlockFailed: false,
+		Model: "synthetic-policy-model", ReasoningEffort: "low", MinimumScore: minimum, TimeoutSeconds: 41, CooldownSeconds: 71, ResultTTLSeconds: 911}
+	data, err := json.Marshal(policy)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err = os.WriteFile(filepath.Join(dir, settingsName), data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	return root, legacy, data
+	return root, policy, data
 }
 
-func TestLegacySixQuestionThresholdIsReadWithoutWritingOrChangingPolicy(t *testing.T) {
-	for minimum := 1; minimum <= 6; minimum++ {
-		root, legacy, data := writeLegacyCandyPolicy(t, minimum)
-		want := legacy
-		want.MinimumScore = 1
-		got, err := ReadSettings(root)
-		if err != nil || got != want {
-			t.Fatalf("legacy threshold %d changed another policy field: %#v %v", minimum, got, err)
-		}
-		service, err := New(root, fixtureProvider(&fixture{}))
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, err = service.Settings()
-		if err != nil || got != want {
-			t.Fatalf("live policy did not use the same read-only normalization: %#v %v", got, err)
-		}
-		path := filepath.Join(root, directoryName, settingsName)
-		after, err := os.ReadFile(path)
-		if err != nil || !bytes.Equal(after, data) {
-			t.Fatal("reading a legacy policy rewrote its document or revision", err)
-		}
-		saved, err := service.Update(t.Context(), got)
-		want.Revision++
-		if err != nil || saved != want {
-			t.Fatalf("explicit save lost normalized policy or revision: %#v %v", saved, err)
-		}
-		var persisted Settings
-		after, err = os.ReadFile(path)
-		if err != nil || json.Unmarshal(after, &persisted) != nil || persisted != want {
-			t.Fatal("explicit save did not persist the single-question threshold", err)
-		}
-	}
-}
-
-func TestCandyPolicyWritesRejectHistoricalThresholdsAndInvalidReadsStayClosed(t *testing.T) {
-	for _, minimum := range []int{-1, 0, 2, 5, 6, 7} {
-		root, legacy, data := writeLegacyCandyPolicy(t, minimum)
-		if _, err := DecodeSettingsJSON(data); err == nil {
-			t.Fatalf("API accepted obsolete threshold %d", minimum)
-		}
-		service, err := New(root, fixtureProvider(&fixture{}))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err = service.Update(t.Context(), legacy); err == nil {
-			t.Fatalf("typed write accepted obsolete threshold %d", minimum)
-		}
-		if minimum < 1 || minimum > 6 {
-			if _, err = ReadSettings(root); !errors.Is(err, ErrSettingsUnavailable) {
-				t.Fatalf("invalid durable threshold %d became a default policy: %v", minimum, err)
+func TestCandyPolicyRequiresCurrentThresholdOnDiskAndOnWrite(t *testing.T) {
+	for _, minimum := range []int{-1, 0, 1, 2, 3, 4, 5, 6, 7} {
+		t.Run(strconv.Itoa(minimum), func(t *testing.T) {
+			root, policy, data := writeCandyPolicy(t, minimum)
+			service, err := New(root, fixtureProvider(&fixture{}))
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
+			defer service.Close(context.Background())
+			read, readErr := ReadSettings(root)
+			live, liveErr := service.Settings()
+			decoded, decodeErr := DecodeSettingsJSON(data)
+			if minimum == modelprobe.DefaultMinimumScore {
+				if readErr != nil || liveErr != nil || decodeErr != nil || read != policy || live != policy || decoded != policy {
+					t.Fatal("current policy was rejected or rewritten", readErr, liveErr, decodeErr)
+				}
+			} else {
+				if !errors.Is(readErr, ErrSettingsUnavailable) || !errors.Is(liveErr, ErrSettingsUnavailable) || live.PersistenceWarning == "" || decodeErr == nil {
+					t.Fatal("unsupported threshold was accepted", readErr, liveErr, decodeErr)
+				}
+				if _, err := service.Update(t.Context(), policy); err == nil {
+					t.Fatal("typed write accepted unsupported threshold")
+				}
+				var calls int
+				decision, err := service.CheckForUpload(t.Context(), "a", upload("grant-a", func(ctx context.Context, opts modelprobe.Options) (modelprobe.Result, error) {
+					calls++
+					return good(ctx, opts)
+				}))
+				if err == nil || decision.Allowed || decision.ErrorCode != "settings_unavailable" || calls != 0 {
+					t.Fatal("invalid policy permitted an upload or probe", err)
+				}
+			}
+			path := filepath.Join(root, directoryName, settingsName)
+			after, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(after, data) {
+				t.Fatal("reading a policy rewrote its document or revision", err)
+			}
+			if minimum == modelprobe.DefaultMinimumScore {
+				saved, err := service.Update(t.Context(), live)
+				policy.Revision++
+				if err != nil || saved != policy {
+					t.Fatal("explicit save changed current policy", err)
+				}
+				if read, err = ReadSettings(root); err != nil || read != policy {
+					t.Fatal("explicit save did not persist the current threshold", err)
+				}
+			}
+		})
 	}
 }
 
-func TestLegacySixQuestionResultRemainsHistoryButCannotPassCandyGate(t *testing.T) {
-	s, f, root := newFixture(t)
-	c, err := s.Settings()
-	if err != nil {
-		t.Fatal(err)
-	}
-	old := modelprobe.Result{Model: c.Model, RuleVersion: "reasoning-six-v1", Verdict: "normal", Score: 6, Total: 6, CheckedAt: time.Now().UTC(), DurationMS: 10}
-	legacyOptions := options(c)
-	legacyOptions.MinimumScore = 5
-	legacyHash, _ := json.Marshal([]any{"reasoning-six-v1", legacyOptions})
-	row := storedRow{SchemaVersion: 1, AccountRevision: "r1", IdentityHash: digest("grant-a"), OptionsHash: digest(string(legacyHash)), Snapshot: Snapshot{ID: "a", Persisted: true, LastResult: &old, LastAttempt: Attempt{Status: "success"}}}
-	if err = s.disk.WriteJSON(t.Context(), snapshotFile("a"), row); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.Close(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	s, err = New(root, fixtureProvider(f))
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.Start(t.Context())
-	t.Cleanup(func() { _ = s.Close(context.Background()) })
-	snapshots, _ := s.Snapshots([]string{"a"})
-	if snapshots["a"].LastResult == nil || *snapshots["a"].LastResult != old || !snapshots["a"].Stale || snapshots["a"].StaleReason != "rule_changed" {
-		t.Fatal("legacy 6/6 history was discarded or presented as a current candy result")
-	}
-	calls := 0
-	d, err := s.CheckForUpload(t.Context(), "a", upload("grant-a", func(context.Context, modelprobe.Options) (modelprobe.Result, error) {
-		calls++
-		return modelprobe.Result{}, &modelprobe.Error{Code: "network_error"}
-	}))
-	// A failed new candy request must not fall back to the old six-task pass.
-	if err == nil || d.Allowed || d.Cached || d.Result != nil || calls != 1 {
-		t.Fatalf("legacy score bypassed candy gate: %#v %v, calls=%d", d, err, calls)
+func TestCandyCacheRequiresExplicitResultRevisionAndCurrentRule(t *testing.T) {
+	for _, mode := range []string{"current", "missing-result-revision", "six-questions", "pending-missing-revision", "pending-six-questions"} {
+		t.Run(mode, func(t *testing.T) {
+			s, f, root := newFixture(t)
+			if _, err := s.CheckForUpload(t.Context(), "a", upload("grant-a", good)); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Close(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			var row storedRow
+			if err := readPrivateJSON(s.disk.Root, snapshotFile("a"), &row); err != nil {
+				t.Fatal(err)
+			}
+			if row.ResultRevision != "r1" || row.Snapshot.LastResult == nil || row.HTTPObservation == nil || len(row.Snapshot.ProbeHistory) != 1 {
+				t.Fatal("incomplete current result fixture")
+			}
+			obsolete := strings.HasSuffix(mode, "six-questions")
+			pending := strings.HasPrefix(mode, "pending-")
+			if obsolete {
+				// Keep all other cache keys current to isolate the scoring rule.
+				r := row.Snapshot.LastResult
+				r.RuleVersion, r.Total, r.Score = "reasoning-six-v1", 6, 6
+			} else if mode != "current" {
+				row.ResultRevision = ""
+			}
+			if pending {
+				if err := s.checkpointSnapshot(t.Context(), "a", &row); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := s.disk.WriteJSON(t.Context(), snapshotFile("a"), row); err != nil {
+				t.Fatal(err)
+			}
+			restored, err := New(root, fixtureProvider(f))
+			if err != nil {
+				t.Fatal(err)
+			}
+			restored.Start(t.Context())
+			defer restored.Close(context.Background())
+			snapshots, _ := restored.Snapshots([]string{"a"})
+			got := snapshots["a"]
+			if got.HTTPObservation == nil || len(got.ProbeHistory) != 1 {
+				t.Fatal("independent persisted evidence was discarded")
+			}
+			if mode == "current" {
+				if got.Stale || got.LastResult == nil || got.ResultAuthorizationRevision != "r1" {
+					t.Fatal("current result did not survive restart")
+				}
+			} else if !got.Stale || got.ResultAuthorizationRevision != "" || (got.LastResult == nil) != obsolete {
+				t.Fatalf("restored an obsolete score or inferred a result revision: %+v", got)
+			}
+			calls := 0
+			d, err := restored.CheckForUpload(t.Context(), "a", upload("grant-a", func(context.Context, modelprobe.Options) (modelprobe.Result, error) {
+				calls++
+				return modelprobe.Result{}, &modelprobe.Error{Code: "network_error"}
+			}))
+			if mode == "current" {
+				if err != nil || !d.Allowed || !d.Cached || calls != 0 {
+					t.Fatalf("valid current result missed cache: %#v %v, calls=%d", d, err, calls)
+				}
+			} else if err == nil || d.Allowed || d.Cached || d.Result != nil || calls != 1 {
+				t.Fatalf("incomplete result bypassed candy gate: %#v %v, calls=%d", d, err, calls)
+			}
+		})
 	}
 }

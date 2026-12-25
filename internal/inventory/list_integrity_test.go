@@ -15,15 +15,15 @@ import (
 	"tosub2-go-port/internal/privatefile"
 )
 
-// A legacy refusal is an interpretation of two files. A receipt can be
-// committed independently without the item's revision or file version changing.
-func TestLegacyDeniedUploadRechecksReceiptOnWarmReads(t *testing.T) {
+// A disputed upload can be resolved by an independent acceptance
+// without the item's revision or file version changing.
+func TestQuarantinedUploadRechecksReceiptOnWarmReads(t *testing.T) {
 	r, _ := setup(t)
 	ctx := t.Context()
 	i := importItem(t, r, 61)
 	claim := take(t, r, "legacy")
 	intent := move(t, r, claim, Update{State: "dispatching", Code: "upload_intent", Binding: "local", Digest: hashParts("legacy")})
-	refused := move(t, r, intent, Update{State: "quarantined", Code: "management_denied"})
+	refused := move(t, r, intent, Update{State: "quarantined", Code: "management_forbidden"})
 	before, err := os.ReadFile(r.itemPath(i.ID))
 	if err != nil {
 		t.Fatal(err)
@@ -40,7 +40,7 @@ func TestLegacyDeniedUploadRechecksReceiptOnWarmReads(t *testing.T) {
 		}
 		return item
 	}
-	candidate := check("available")
+	candidate := check("quarantined")
 	ack, err := r.publishReceipt(ctx, intent, Update{State: "accepted", Code: "remote_accepted", RemoteID: "42"})
 	if err != nil {
 		t.Fatal(err)

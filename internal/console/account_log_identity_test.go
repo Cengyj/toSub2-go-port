@@ -65,10 +65,10 @@ func TestLogPageDiscardsReadAfterOwnerChanged(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			s, m, _ := trashConsole(t)
 			const id, email = "reused-log-id", "first@example.invalid"
-			submitTrashIdentityFixture(t, m, id, email)
+			original := submitTrashIdentityFixture(t, m, id, email)
 			m.Emit(jobs.JobEvent{JobID: id, Stage: "synthetic", Prompt: "original log marker"})
 			move := func() string {
-				reply := trashRequest(s, http.MethodPost, "/api/account-trash/move", accountInsightJSON(t, map[string]any{"ids": []string{id}}))
+				reply := trashRequest(s, http.MethodPost, "/api/account-trash/move", confirmedTrashMoveJSON(t, m, id))
 				if reply.Code != 200 || len(m.ListTrash()) != 1 {
 					t.Fatal("move", reply.Code)
 				}
@@ -84,7 +84,7 @@ func TestLogPageDiscardsReadAfterOwnerChanged(t *testing.T) {
 					t.Error("ambiguous history selection returned a log page")
 				}
 			}
-			if control := trashRequest(s, http.MethodGet, path, ""); control.Code != 200 || !strings.Contains(control.Body.String(), "original log marker") {
+			if control := currentAccountRequest(s, http.MethodGet, path, nil, s.token); control.Code != 200 || !strings.Contains(control.Body.String(), "original log marker") {
 				t.Fatal("missing control page", control.Code)
 			} else if group != "" {
 				var archive map[string]any
@@ -127,6 +127,7 @@ func TestLogPageDiscardsReadAfterOwnerChanged(t *testing.T) {
 			r := httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)
 			w := httptest.NewRecorder()
 			if group == "" {
+				r.Header.Set("X-Account-Record-Version", original.AccountRecordVersion())
 				s.jobAction(w, r)
 			} else {
 				s.accountTrashAPI(w, r)
@@ -145,7 +146,7 @@ func TestLogPageDiscardsReadAfterOwnerChanged(t *testing.T) {
 					t.Errorf("superseded read must return a conflict without page data, HTTP %d", w.Code)
 				}
 			}
-			current := trashRequest(s, http.MethodGet, fresh, "")
+			current := currentAccountRequest(s, http.MethodGet, fresh, nil, s.token)
 			if current.Code != 200 || strings.Contains(mode, "email") &&
 				(!strings.Contains(current.Body.String(), "replacement log marker") || strings.Contains(current.Body.String(), "original log marker")) {
 				t.Fatal("current owner could not read its own history", current.Code)
@@ -165,7 +166,7 @@ func TestLogPageChecksStableAccountRecordBeforeReading(t *testing.T) {
 	}
 	m.Emit(jobs.JobEvent{JobID: j.ID, Stage: "synthetic", Prompt: "current log marker"})
 	for _, query := range []string{"?jobId=different", "?before=&before=", "?before=invalid%"} {
-		w := trashRequest(s, http.MethodGet, "/api/jobs/"+j.ID+"/logs"+query, "")
+		w := currentAccountRequest(s, http.MethodGet, "/api/jobs/"+j.ID+"/logs"+query, nil, s.token)
 		if w.Code != http.StatusBadRequest || strings.Contains(w.Body.String(), "current log marker") {
 			t.Error("ambiguous log page exposed a history")
 		}
@@ -174,7 +175,7 @@ func TestLogPageChecksStableAccountRecordBeforeReading(t *testing.T) {
 		versions []string
 		want     int
 	}{
-		{nil, 200}, {[]string{j.AccountRecordVersion()}, 200}, {[]string{replacement.AccountRecordVersion()}, 409},
+		{nil, 400}, {[]string{j.AccountRecordVersion()}, 200}, {[]string{replacement.AccountRecordVersion()}, 409},
 		{[]string{""}, 400}, {[]string{"invalid owner "}, 400}, {[]string{"a", "a"}, 400},
 	} {
 		r := httptest.NewRequest(http.MethodGet, "/api/jobs/"+j.ID+"/logs", nil)

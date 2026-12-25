@@ -28,9 +28,17 @@ func TestSettlementRequiresOriginalBoundReceipts(t *testing.T) {
 		d.ParentOperationID, d.PolicyRevision = r.OperationID, r.PolicyRevision
 		a := AccountAttempt{AccountPreparation: AccountPreparation{
 			Candidate: AccountCandidate{SourceID: d.SourceID, AccountID: d.AccountID, JobID: d.JobID, Email: d.Email},
-			ChildID:   d.OperationID, JobID: d.JobID, Status: "completed", Settled: true, ExecutionDone: true, PersistenceConfirmed: true, AuthorizationSaved: true,
+			ChildID:   d.OperationID, JobID: d.JobID, Status: "succeeded", Settled: true, ExecutionDone: true, PersistenceConfirmed: true, AuthorizationSaved: true,
 		}, Delivery: d}
 		r.AccountAttempts = []AccountAttempt{a}
+	}
+	confirmedAccount := func(r *Run) {
+		savedAccount(r)
+		r.ReplenishStage.Code = "remote_binding_confirmed"
+		a := &r.AccountAttempts[0]
+		a.Delivery.Outcome, a.Delivery.Code, a.Delivery.HTTPStatus, a.Delivery.UploadedAt = "unknown", "account_upload_unknown", 502, time.Time{}
+		a.Delivery.ConfirmedAt, a.Delivery.ConfirmedRemoteID = r.At.Add(500*time.Millisecond), a.Delivery.RemoteID
+		a.ReadbackAt, a.ReadbackCode, a.ReadbackRemoteID = a.Delivery.ConfirmedAt, "remote_binding_confirmed", a.Delivery.RemoteID
 	}
 	unresolved := func(r *Run) {
 		r.Code, r.ReplenishStage.Code = "automatic_attention", "upload_result_unknown"
@@ -49,7 +57,7 @@ func TestSettlementRequiresOriginalBoundReceipts(t *testing.T) {
 		{"valid_advance_confirmed_upload", true, func(r *Run) {
 			r.AdvanceUploads = []AdvanceUpload{{UploadResult: r.Results[0]}}
 		}},
-		{"valid_advance_projected_readback", true, func(r *Run) {
+		{"advance_projected_readback", false, func(r *Run) {
 			// Some old reservations already showed the confirmed binding
 			// while Results retained the original transport failure.
 			row := r.Results[0]
@@ -61,7 +69,7 @@ func TestSettlementRequiresOriginalBoundReceipts(t *testing.T) {
 			d := r.AccountAttempts[0].Delivery
 			r.AdvanceUploads = []AdvanceUpload{{UploadResult: accountDeliveryResult(d), Source: "account", AccountID: d.AccountID, JobID: d.JobID, Email: d.Email}}
 		}},
-		{"valid_old_no_stage", true, func(r *Run) {
+		{"old_no_stage", false, func(r *Run) {
 			empty(r)
 			r.CleanupStage, r.ReplenishStage = nil, nil
 		}},
@@ -71,6 +79,12 @@ func TestSettlementRequiresOriginalBoundReceipts(t *testing.T) {
 			row := &r.Results[0]
 			row.Outcome, row.State, row.Code, row.HTTPStatus = "rejected", "available", "upload_rejected", 400
 		}},
+		{"obsolete_manager_refusal", false, func(r *Run) {
+			r.Code, r.ReplenishStage.Code = "automatic_attention", "management_denied"
+			r.UploadReadback, r.Accepted, r.ReplenishStage.Accepted = nil, 0, 0
+			row := &r.Results[0]
+			row.Outcome, row.State, row.Code, row.HTTPStatus = "rejected", "available", "management_denied", 403
+		}},
 		{"valid_health_pending", true, func(r *Run) {
 			r.Code, r.ReplenishStage.Code = "automatic_attention", "saved_waiting_quota_reading"
 			r.UploadReadback, r.Pending, r.ReplenishStage.Pending = nil, 1, 1
@@ -79,22 +93,44 @@ func TestSettlementRequiresOriginalBoundReceipts(t *testing.T) {
 		}},
 		{"valid_saved_account", true, savedAccount},
 		{"valid_cpa_later_absence", true, cpaDeletion},
-		{"valid_account_readback", true, func(r *Run) {
-			savedAccount(r)
-			r.ReplenishStage.Code = "remote_binding_confirmed"
+		{"valid_account_readback", true, confirmedAccount},
+		{"absent_account_readback", false, func(r *Run) {
+			confirmedAccount(r)
 			a := &r.AccountAttempts[0]
-			a.Delivery.Outcome, a.Delivery.Code, a.Delivery.HTTPStatus, a.Delivery.UploadedAt = "unknown", "account_upload_unknown", 502, time.Time{}
-			a.Delivery.ConfirmedAt, a.Delivery.ConfirmedRemoteID = r.At.Add(500*time.Millisecond), a.Delivery.RemoteID
-			a.ReadbackAt, a.ReadbackCode, a.ReadbackRemoteID = a.Delivery.ConfirmedAt, "remote_binding_confirmed", a.Delivery.RemoteID
+			a.ReadbackAt, a.ReadbackCode, a.ReadbackRemoteID = time.Time{}, "", ""
 		}},
+		{"early_account_readback", false, func(r *Run) {
+			confirmedAccount(r)
+			a := &r.AccountAttempts[0]
+			a.ReadbackAt = r.At.Add(-time.Second)
+			a.Delivery.ConfirmedAt = a.ReadbackAt
+		}},
+		{"ordinary_v3_child", true, func(r *Run) { r.Scheduled, r.NextInspectionAt = false, time.Time{} }},
+		{"v3_with_independent_deadline", false, func(r *Run) { r.Scheduled = false }},
+		{"v3_without_interval", false, func(r *Run) {
+			r.Scheduled, r.NextInspectionAt, r.PolicySnapshot.IntervalMinutes = false, time.Time{}, 0
+		}},
+		{"v3_without_cleanup_stage", false, func(r *Run) { r.Scheduled, r.NextInspectionAt, r.CleanupStage = false, time.Time{}, nil }},
+		{"v3_without_replenish_stage", false, func(r *Run) { r.Scheduled, r.NextInspectionAt, r.ReplenishStage = false, time.Time{}, nil }},
+		{"acceptance_in_cleanup_stage", false, func(r *Run) { r.CleanupStage.Accepted = 1 }},
+		{"deletion_in_replenish_stage", false, func(r *Run) { r.ReplenishStage.Cleaned = 1 }},
+		{"absent_dispatch_count", false, func(r *Run) { r.Dispatched = 0 }},
+		{"absent_acceptance_count", false, func(r *Run) { r.Accepted = 0 }},
+		{"absent_stage_dispatch_count", false, func(r *Run) { r.ReplenishStage.Dispatched = 0 }},
+		{"absent_stage_acceptance_count", false, func(r *Run) { r.ReplenishStage.Accepted = 0 }},
+		{"absent_cleanup_dispatch_count", false, func(r *Run) { cpaDeletion(r); r.CleanupDispatched = 0 }},
+		{"absent_deleted_count", false, func(r *Run) { cpaDeletion(r); r.Cleaned = 0 }},
+		{"absent_stage_cleanup_dispatch_count", false, func(r *Run) { cpaDeletion(r); r.CleanupStage.Dispatched = 0 }},
+		{"absent_stage_deleted_count", false, func(r *Run) { cpaDeletion(r); r.CleanupStage.Cleaned = 0 }},
+		{"unbalanced_pending", false, func(r *Run) { r.ReplenishStage.Pending = 1 }},
 		{"valid_cross_parent_not_sent", true, func(r *Run) {
 			empty(r)
 			r.Code = "automatic_attention"
 			r.CleanupStage = &RunStage{Code: "cleanup_verification_pending"}
 			r.CleanupResults = []CleanupResult{{OperationID: newID(), RemoteID: "41", ObservedAt: r.At, Outcome: "not_sent", Code: "cleanup_verification_pending"}}
 		}},
-		{"legacy_confirmed_intent", true, func(r *Run) { r.Results[0].Outcome = ""; r.Results[0].Code = "interrupted_check_receipts" }},
-		{"old_no_stages_or_outcome", true, func(r *Run) {
+		{"legacy_confirmed_intent", false, func(r *Run) { r.Results[0].Outcome = ""; r.Results[0].Code = "interrupted_check_receipts" }},
+		{"old_no_stages_or_outcome", false, func(r *Run) {
 			r.ReplenishStage, r.CleanupStage, r.UploadReadback = nil, nil, nil
 			r.Results[0].State, r.Results[0].Code, r.Results[0].RemoteID, r.Results[0].Outcome, r.Results[0].HTTPStatus = "accepted", "remote_accepted", "41", "", 0
 		}},
@@ -227,8 +263,7 @@ func TestSettlementRequiresOriginalBoundReceipts(t *testing.T) {
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			r := historyRun(1300 + i)
-			r.Action, r.Scheduled, r.Code = "auto-maintain", true, "automatic_complete"
+			r := scheduledHistoryRun(1300+i, 7)
 			r.PolicyRevision, r.ConfigRevision = 1, "abc123"
 			r.Planned, r.Dispatched, r.Accepted = 1, 1, 1
 			r.CleanupStage = &RunStage{Code: "automatic_disabled"}

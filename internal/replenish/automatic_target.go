@@ -23,7 +23,7 @@ type storedAutomaticTarget struct {
 	AutomaticTarget
 }
 
-var ErrAutomaticTargetUnreadable = errors.New("自动巡检目标不可读，请检查统一号池配置 pool-monitor.json 或历史 inventory-control-v1/automatic-target.json 的权限，必要时恢复完整备份")
+var ErrAutomaticTargetUnreadable = errors.New("自动巡检目标不可读，请核对号池配置的格式和权限")
 var errAutomaticTargetChanged = fmt.Errorf("%w：自动巡检目标已切换", ErrPaused)
 
 func automaticAction(action string) bool {
@@ -35,7 +35,7 @@ func (a AutomaticTarget) allows(target string) bool {
 }
 
 func (a AutomaticTarget) validUnified() bool {
-	return a.Revision >= 0 && (validTarget(a.Target) || a.Target == "" && a.Revision == 0)
+	return a.Revision >= 0 && validTarget(a.Target)
 }
 
 func (s *Service) AutomaticTarget() (AutomaticTarget, error) {
@@ -44,26 +44,19 @@ func (s *Service) AutomaticTarget() (AutomaticTarget, error) {
 	return s.readAutomaticTarget()
 }
 
-// Caller holds targetMu. Only a missing selection enables the pre-selection
-// behavior of independently enabled policies. A malformed selection stops both.
+// Caller holds targetMu. A unified controller must identify exactly one
+// target. An empty standalone installation has no target restriction.
 func (s *Service) readAutomaticTarget() (AutomaticTarget, error) {
-	if provider := s.deps.UnifiedTarget; provider != nil {
-		selected, handled, err := provider()
-		if err != nil {
+	if s.deps.unified() {
+		if s.deps.UnifiedTarget == nil {
+			return AutomaticTarget{}, ErrAutomaticTargetUnreadable
+		}
+		selected, handled, err := s.deps.UnifiedTarget()
+		if err != nil || !handled || !selected.validUnified() {
 			return AutomaticTarget{}, errors.Join(ErrAutomaticTargetUnreadable, err)
 		}
-		if handled {
-			if !selected.validUnified() {
-				return AutomaticTarget{}, ErrAutomaticTargetUnreadable
-			}
-			return selected, nil
-		}
+		return selected, nil
 	}
-	return s.readLegacyAutomaticTarget()
-}
-
-// Caller holds targetMu and has already established the legacy authority.
-func (s *Service) readLegacyAutomaticTarget() (AutomaticTarget, error) {
 	var stored storedAutomaticTarget
 	info, err := readWithInfo(s.path("", "automatic-target"), &stored)
 	if errors.Is(err, os.ErrNotExist) {
@@ -86,6 +79,9 @@ func (s *Service) readLegacyAutomaticTarget() (AutomaticTarget, error) {
 func (s *Service) SelectAutomaticTarget(ctx context.Context, target string, revision int64) (AutomaticTarget, error) {
 	if !validTarget(target) || revision < 0 {
 		return AutomaticTarget{}, ErrPolicy
+	}
+	if s.deps.unified() {
+		return AutomaticTarget{}, ErrUnifiedControl
 	}
 	lease, err := maintenance.AcquireTask(s.dataRoot)
 	if err != nil {
@@ -122,15 +118,6 @@ func (s *Service) SelectAutomaticTarget(ctx context.Context, target string, revi
 func (s *Service) saveAutomaticTarget(ctx context.Context, target string, revision int64) (AutomaticTarget, error) {
 	s.targetMu.Lock()
 	defer s.targetMu.Unlock()
-	if provider := s.deps.UnifiedTarget; provider != nil {
-		_, handled, err := provider()
-		if err != nil {
-			return AutomaticTarget{}, errors.Join(ErrAutomaticTargetUnreadable, err)
-		}
-		if handled {
-			return AutomaticTarget{}, ErrUnifiedControl
-		}
-	}
 	prior, err := s.readAutomaticTarget()
 	if err != nil {
 		return AutomaticTarget{}, err

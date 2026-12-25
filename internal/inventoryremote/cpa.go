@@ -189,7 +189,7 @@ func (s *cpaTarget) probe(ctx context.Context, row cpaRow, strategy string) (res
 	claims := mapping(f["id_token"])
 	r := Record{RemoteID: ref, InScope: true, Email: safeEmail(str(f["email"])), AccountID: safeID(str(claims["chatgpt_account_id"])), Plan: accountplan.Normalize(str(claims["plan_type"])), Source: "cpa_codex_wham", ObservedAt: now, State: Unknown, Reason: "scheduler_state_unconfirmed", Binding: bound}
 	projectMarker := str(f["note"])
-	if !wantsProjectMarker(ctx, projectMarker) || (!emailName && !cpa.IsLegacyAuthFilename(row.name)) {
+	if !emailName || !wantsProjectMarker(ctx, projectMarker) {
 		projectMarker = ""
 	} else {
 		r.RemoteID, r.ProjectMarker = row.name, projectMarker

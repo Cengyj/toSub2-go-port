@@ -39,10 +39,8 @@ func (c *AccountQualityController) CheckAccountLoginTransfer(ctx context.Context
 	if !ok {
 		return ErrInsightGrantUnavailable
 	}
-	for _, name := range []string{".sub2api-import-oauth.json.refresh-grant-recovery.json", ".sub2api-data.json.refresh-grant-recovery.json"} {
-		if _, err := os.Lstat(filepath.Join(c.cfg.OutputRoot, id, name)); !errors.Is(err, os.ErrNotExist) {
-			return ErrInsightRecoveryPending
-		}
+	if authorizationRecoveryPending(filepath.Join(c.cfg.OutputRoot, id)) {
+		return ErrInsightRecoveryPending
 	}
 	if _, err := os.Lstat(filepath.Join(c.cfg.OutputRoot, id, "sub2api-import-oauth.json")); errors.Is(err, os.ErrNotExist) && !job.ResultSaved {
 		return nil

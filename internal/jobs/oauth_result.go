@@ -2,22 +2,50 @@ package jobs
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
+	"strings"
+
+	"tosub2-go-port/internal/protocol"
 )
 
-// OAuthGrantPath identifies an already-issued token result for one operation.
-// It contains no authentication state. Older results retain their own paths
-// and can still be explicitly completed by the CLI without starting a login.
+// OAuthGrantPath only addresses the issued result of a specific operation.
+// Explicit CLI completion supplies its own path outside this lookup.
 func OAuthGrantPath(root string, job *Job) string {
-	name := "oauth-grant.json"
-	if job.OAuthResultID != "" {
-		if !safeID(job.OAuthResultID) {
-			// Callers must reject invalid metadata before file or network work.
-			return ""
-		}
-		name = "oauth-grant-" + job.OAuthResultID + ".json"
+	if !safeID(job.OAuthResultID) {
+		return ""
 	}
-	return filepath.Join(root, job.ID, name)
+	return filepath.Join(root, job.ID, "oauth-grant-"+job.OAuthResultID+".json")
+}
+
+func savedOAuthGrantAvailable(root, id, email, resultID string) bool {
+	path := OAuthGrantPath(root, &Job{ID: id, OAuthResultID: resultID})
+	if path == "" {
+		return false
+	}
+	owner, supported, err := inspectIssuedGrant(path)
+	return err == nil && supported && strings.EqualFold(owner, email)
+}
+
+// Identity is also needed for safe deletion. A storage error must not be
+// mistaken for an absent owner, even when no operation can use this file.
+func inspectIssuedGrant(path string) (owner string, supported bool, readErr error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) || err == nil && !info.Mode().IsRegular() {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	grant, err := protocol.ReadSavedOAuthGrant(path)
+	if err != nil {
+		var pathErr *os.PathError
+		if !errors.Is(err, os.ErrNotExist) && errors.As(err, &pathErr) {
+			return "", false, err
+		}
+		return "", false, nil
+	}
+	return grant.Email, grant.ClientID == protocol.DefaultCodexClientID && grant.AuthorizationMethod == AuthorizationMethodChatGPT, nil
 }
 
 func beginOAuthResult(j *Job) {

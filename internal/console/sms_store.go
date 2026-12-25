@@ -6,11 +6,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
 
+	"tosub2-go-port/internal/authmaterial"
 	"tosub2-go-port/internal/credentials"
 	"tosub2-go-port/internal/jobs"
 	"tosub2-go-port/internal/providers"
@@ -35,6 +36,48 @@ type privateSMSState struct {
 	Deadline     time.Time                  `json:"deadline"`
 	Action       string                     `json:"action,omitempty"`
 	Custom       *providers.CustomPoolState `json:"custom,omitempty"`
+}
+
+// A private order is a local record, never an instruction to replay a
+// provider action. Reject unknown fields instead of rewriting older orders.
+func readSMSState(raw, id string, out *privateSMSState) bool {
+	data := []byte(raw)
+	var fields, lease map[string]json.RawMessage
+	var state privateSMSState
+	if authmaterial.ValidateUnambiguousJSON(data) != nil ||
+		json.Unmarshal(data, &fields) != nil || !completeSettingsFields(fields, reflect.TypeFor[privateSMSState]()) ||
+		json.Unmarshal(fields["lease"], &lease) != nil || !completeSettingsFields(lease, reflect.TypeFor[providers.NumberLease]()) ||
+		json.Unmarshal(data, &state) != nil || state.Version != 1 || state.JobID != id || strings.TrimSpace(state.Email) == "" ||
+		strings.TrimSpace(state.Lease.ID) == "" || strings.TrimSpace(state.Lease.Number) == "" || state.Provider != state.Lease.Provider ||
+		(state.Action != "" && state.Action != "release" && state.Action != "complete") {
+		return false
+	}
+	switch state.Provider {
+	case "luban", "smsbower":
+		if state.Custom != nil {
+			return false
+		}
+	case "custom":
+		if state.Custom == nil || !strings.HasPrefix(state.Lease.ID, "custom-") {
+			return false
+		}
+		// CustomPoolState has already checked the cursor bounds. An order
+		// cannot refer to an entry the pool has never allocated.
+		found := false
+		for _, entry := range state.Custom.Entries[:state.Custom.Next] {
+			if number, _, ok := strings.Cut(entry, "----"); ok && number == state.Lease.Number {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	default:
+		return false
+	}
+	*out = state
+	return true
 }
 
 func smsCredentialID(id string) string { return "sms-job-" + id }
@@ -140,7 +183,7 @@ func (s *Server) deleteSMSLeaseState(id, leaseID string) {
 		return
 	}
 	var state privateSMSState
-	if json.Unmarshal([]byte(c.Password), &state) == nil && state.Lease.ID == leaseID {
+	if readSMSState(c.Password, id, &state) && state.Lease.ID == leaseID {
 		_ = s.smsVaultDelete(smsCredentialID(id))
 	}
 }
@@ -176,23 +219,17 @@ func (s *Server) smsRestoreFailed(job *jobs.Job, reason string) {
 func (s *Server) restoreSMSLeases() {
 	for _, job := range s.jobs.List() {
 		if job.SMSProviderID == "" {
-			s.smsRestoreFailed(job, "接码订单无法从系统凭据服务恢复")
+			s.smsRestoreFailed(job, "接码订单无法从本地记录恢复")
 			continue
 		}
 		c, err := s.smsVaultLoad(smsCredentialID(job.ID))
 		if err != nil {
-			s.smsRestoreFailed(job, "接码订单无法从系统凭据服务恢复")
+			s.smsRestoreFailed(job, "接码订单无法从本地记录恢复")
 			continue
 		}
 		var state privateSMSState
-		if json.Unmarshal([]byte(c.Password), &state) != nil || state.Version != 1 || state.JobID != job.ID || !strings.EqualFold(state.Email, job.Email) || strings.TrimSpace(state.Lease.ID) == "" || strings.TrimSpace(state.Lease.Number) == "" || state.Provider != job.SMSProviderID || state.Lease.Provider != state.Provider || (state.Action != "" && state.Action != "release" && state.Action != "complete") {
+		if !readSMSState(c.Password, job.ID, &state) || !strings.EqualFold(state.Email, job.Email) || state.Provider != job.SMSProviderID {
 			s.smsRestoreFailed(job, "接码订单恢复数据无效")
-			continue
-		}
-		// Rewrite only the typed provider order. Legacy OTPs are deliberately
-		// absent from this schema and can never be replayed into another login.
-		if err := s.writeSMSState(state); err != nil {
-			s.smsRestoreFailed(job, "接码订单本地整理失败")
 			continue
 		}
 		if state.TrashPaused {
@@ -201,42 +238,15 @@ func (s *Server) restoreSMSLeases() {
 			s.jobs.UpdateSMS(job.ID, job.SMSProviderID, job.SMSProviderName, job.CurrentPhone, "interrupted", "回收站接码记录已保留，不会自动重放，请手动重新配置接码")
 			continue
 		}
-		var p providers.SmsProvider
-		switch state.Provider {
-		case "luban":
-			p = &providers.HTTPProvider{ID: "luban", APIKey: state.APIKey, Base: state.Base, Service: state.Service}
-		case "smsbower":
-			provider := providers.NewSMSBowerProvider(state.APIKey, state.Base, state.Service, state.Country)
-			provider.MaxPrice = state.MaxPrice
-			p = provider
-		case "custom":
-			if state.Custom != nil {
-				pool, e := s.customSMSPool(state.Custom.Entries)
-				if e == nil {
-					e = pool.RestorePrivateState(*state.Custom)
-				}
-				if e == nil {
-					p = pool
-				}
+		if state.Custom != nil {
+			pool, err := s.customSMSPool(state.Custom.Entries)
+			if err != nil || pool.RestorePrivateState(*state.Custom) != nil {
+				s.smsRestoreFailed(job, "接码订单恢复数据无效")
+				continue
 			}
 		}
-		if p == nil {
-			s.smsRestoreFailed(job, "接码订单恢复数据无效")
-			continue
-		}
-		if job.SMSServiceLabel == "" {
-			label := state.ServiceLabel
-			if label == "" {
-				switch state.Provider {
-				case "luban":
-					label = state.Service
-				case "smsbower":
-					label = state.Service + " / " + state.Country
-				case "custom":
-					label = fmt.Sprintf("%d 个号码", len(state.Custom.Entries))
-				}
-			}
-			s.jobs.UpdateSMS(job.ID, job.SMSProviderID, job.SMSProviderName, job.CurrentPhone, job.SMSStatus, job.SMSError, jobs.SanitizeSMSServiceLabel(label, state.APIKey))
+		if job.SMSServiceLabel == "" && state.ServiceLabel != "" {
+			s.jobs.UpdateSMS(job.ID, job.SMSProviderID, job.SMSProviderName, job.CurrentPhone, job.SMSStatus, job.SMSError, jobs.SanitizeSMSServiceLabel(state.ServiceLabel, state.APIKey))
 		}
 		if state.Action == "" && job.SMSStatus != "verified" && job.SMSStatus != "completed" {
 			s.jobs.UpdateSMS(job.ID, job.SMSProviderID, job.SMSProviderName, job.CurrentPhone, "interrupted", "历史接码订单已保留；新登录请重新配置接码，不续接旧验证码")
@@ -254,14 +264,18 @@ func (s *Server) restoreSMSLeases() {
 	}
 }
 
+func customPoolStorageKey(entries []string) string {
+	hash := sha256.Sum256([]byte(strings.Join(entries, "\n")))
+	return "sms-pool-" + hex.EncodeToString(hash[:])
+}
+
 func (s *Server) saveCustomSMSPool(pool *providers.CustomPool) error {
 	smsPersistenceMu.Lock()
 	defer smsPersistenceMu.Unlock()
 	state := pool.PrivateState()
-	hash := sha256.Sum256([]byte(strings.Join(state.Entries, "\n")))
 	b, err := json.Marshal(state)
 	if err != nil {
 		return err
 	}
-	return s.smsVaultSave("sms-pool-"+hex.EncodeToString(hash[:]), credentials.Credentials{Password: string(b)})
+	return s.smsVaultSave(customPoolStorageKey(state.Entries), credentials.Credentials{Password: string(b)})
 }

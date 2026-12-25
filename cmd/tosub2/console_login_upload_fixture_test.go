@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -37,34 +38,7 @@ func runConsoleLoginUploadFixture(t *testing.T, cfg config.Config, manager *jobs
 	local.Config.Handler = app.Handler()
 	local.Start()
 	defer local.Close()
-	request := func(method, path string, body any, want int) []byte {
-		t.Helper()
-		var data []byte
-		if body != nil {
-			var err error
-			data, err = json.Marshal(body)
-			if err != nil {
-				t.Fatal(err)
-			}
-		}
-		req, err := http.NewRequestWithContext(t.Context(), method, local.URL+path, bytes.NewReader(data))
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set("X-Console-Token", cfg.StartupToken)
-		req.Header.Set("Origin", local.URL)
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := local.Client().Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		data, err = io.ReadAll(resp.Body)
-		if err != nil || resp.StatusCode != want {
-			t.Fatalf("local %s %s: status=%d err=%v body=%s", method, path, resp.StatusCode, err, data)
-		}
-		return data
-	}
+	request := fixtureConsoleHTTP(t, cfg)
 	const fixturePassword, fixtureSeed = "Fixture!ee37807713575c5eaaa6fe152ee3376c", "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
 	line := email
 	if cancelAtEmail {
@@ -76,7 +50,9 @@ func runConsoleLoginUploadFixture(t *testing.T, cfg config.Config, manager *jobs
 		t.Fatal("HTTP import started authentication")
 	}
 	id := list[0].ID
-	request("POST", "/api/jobs/"+id+"/relogin", map[string]any{}, 200)
+	selected := request.account(t, id)
+	request(http.MethodPost, "/api/jobs/"+id+"/relogin", map[string]any{}, http.StatusBadRequest)
+	request(http.MethodPost, "/api/jobs/"+id+"/relogin", map[string]any{}, http.StatusOK, selected.headers("relogin"))
 	deadline := time.Now().Add(20 * time.Second)
 	for {
 		job, _ := manager.Get(id)
@@ -90,7 +66,7 @@ func runConsoleLoginUploadFixture(t *testing.T, cfg config.Config, manager *jobs
 	}
 	if cancelAtEmail {
 		public := request("GET", "/api/jobs/"+id, nil, 200)
-		history := request("GET", "/api/jobs/"+id+"/logs", nil, 200)
+		history := request("GET", "/api/jobs/"+id+"/logs", nil, 200, readFixtureAccount(t, id, public).headers("logs"))
 		var current struct {
 			Status, LoginMode, OperationStatus string
 			HasTotpKey, AutoEmailOtp           bool
@@ -103,7 +79,7 @@ func runConsoleLoginUploadFixture(t *testing.T, cfg config.Config, manager *jobs
 				t.Fatal("missing direct email reason or private/CLI material in console response")
 			}
 		}
-		request("POST", "/api/jobs/"+id+"/cancel", map[string]any{}, 200)
+		request("POST", "/api/jobs/"+id+"/cancel", map[string]any{}, 200, readFixtureAccount(t, id, public).headers("cancel"))
 		for {
 			job, _ := manager.Get(id)
 			if job.FinishedAt != nil {
@@ -118,8 +94,16 @@ func runConsoleLoginUploadFixture(t *testing.T, cfg config.Config, manager *jobs
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
-	request("POST", "/api/jobs/"+id+"/input", map[string]any{"action": "email_otp", "value": "123456"}, 200)
-	request("POST", "/api/jobs/"+id+"/input", map[string]any{"action": "email_otp", "value": "123456"}, 409)
+	waiting := request.account(t, id)
+	if waiting.Status != "email_otp" || waiting.PromptVersion == "" {
+		t.Fatal("missing email prompt revision")
+	}
+	input := map[string]any{"action": "email_otp", "value": "123456",
+		"expectation": map[string]any{"operationAt": waiting.LastOperationAt, "stage": waiting.Status}}
+	request(http.MethodPost, "/api/jobs/"+id+"/input", input, http.StatusBadRequest)
+	headers := waiting.headers("input")
+	request(http.MethodPost, "/api/jobs/"+id+"/input", input, http.StatusOK, headers)
+	request(http.MethodPost, "/api/jobs/"+id+"/input", input, http.StatusConflict, headers)
 	for {
 		job, _ := manager.Get(id)
 		if job.FinishedAt != nil {
@@ -144,7 +128,11 @@ func runConsoleLoginUploadFixture(t *testing.T, cfg config.Config, manager *jobs
 			t.Fatal("public projection exposed authentication material")
 		}
 	}
-	if downloaded := request("GET", "/api/jobs/"+id+"/download", nil, 200); !bytes.Contains(downloaded, []byte("fixture-refresh")) {
+	completed := readFixtureAccount(t, id, public)
+	if !completed.CanDownload {
+		t.Fatal("saved grant not available for download")
+	}
+	if downloaded := request(http.MethodPost, "/api/jobs/download-batch?format=sub2api", completed.selection(), http.StatusOK); !bytes.Contains(downloaded, []byte("fixture-refresh")) {
 		t.Fatal("authorized download lost grant")
 	}
 	// The default quality policy is disabled; its gate must pass without
@@ -190,10 +178,24 @@ func runConsoleLoginUploadFixture(t *testing.T, cfg config.Config, manager *jobs
 	}))
 	defer remote.Close()
 	// Match the browser's saved text options, including its blank defaults.
-	result := request("POST", "/api/sub2api/upload", map[string]any{"ids": []string{id}, "config": map[string]any{
+	config := map[string]any{
 		"baseUrl": remote.URL, "adminApiKey": testSub2Key, "groupIds": []string{"7"},
 		"proxyId": "", "concurrency": "2", "loadFactor": "", "priority": "",
-	}}, 200)
+	}
+	revision := request.applySub2(t, config)
+	body := completed.selection()
+	body["config"] = config
+	const path = "/api/sub2api/upload"
+	request(http.MethodPost, path, body, http.StatusBadRequest)
+	request(http.MethodPost, path, body, http.StatusConflict, http.Header{"X-Sub2API-Revision": {strconv.FormatInt(revision+1, 10)}})
+	current := http.Header{"X-Sub2API-Revision": {strconv.FormatInt(revision, 10)}}
+	request(http.MethodPost, path, map[string]any{"ids": []string{id}, "config": config}, http.StatusBadRequest, current)
+	stale := completed
+	stale.AccountVersion = selected.AccountVersion
+	staleBody := stale.selection()
+	staleBody["config"] = config
+	request(http.MethodPost, path, staleBody, http.StatusConflict, current)
+	result := request(http.MethodPost, path, body, http.StatusOK, current)
 	var receipt struct {
 		OK       bool
 		Uploaded int

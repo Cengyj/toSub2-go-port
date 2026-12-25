@@ -6,26 +6,14 @@ export function httpStatusTone(httpStatus, code) {
   return isRateLimited(httpStatus, code) ? "warning" : "danger";
 }
 
-// This observation is selected and bound to the current authorization by the
-// server. Never reconstruct an HTTP code from a historical probe classification.
-export function describeProbeHTTPStatus(snapshot) {
-  const observation = snapshot?.httpObservation;
-  if (!observation || observation.status !== "failed" || !["candy", "pelican"].includes(observation.source)
-    || typeof observation.finishedAt !== "string" || !Number.isFinite(Date.parse(observation.finishedAt))) return null;
-  const status = Number.isInteger(observation.httpStatus) && observation.httpStatus >= 400 && observation.httpStatus <= 599 ? observation.httpStatus : 0;
-  const code = typeof observation.errorCode === "string" ? observation.errorCode : "";
-  const fallback = { unauthorized: "授权异常", forbidden: "权限受限", rate_limited: "限流" }[code];
-  if (!status && (!fallback || observation.httpStatus && observation.httpStatus !== 0)) return null;
-  const sourceLabel = observation.source === "pelican" ? "鹈鹕绘图" : "糖果探针";
-  const limited = isRateLimited(status, code);
-  return {
-    httpStatus: status, code, source: observation.source, sourceLabel, observedAt: observation.finishedAt,
-    model: typeof observation.model === "string" ? observation.model : "",
-    message: typeof observation.message === "string" && observation.message.trim() ? observation.message : limited ? "上游请求受到限流，请稍后再试。" : "上游拒绝了检测请求，请核对账号权限和模型。",
-    label: status ? `HTTP ${status}${limited ? " 限流" : ""}` : fallback,
-    title: `${sourceLabel} · ${status ? `HTTP ${status}` : fallback}${limited ? " · 请求限流" : ""}`,
-    tone: httpStatusTone(status, code), limited,
-  };
+// A probe's dedicated HTTP observation only records confirmed responses.
+// Separate request events may still describe a timeout or a business error.
+function probeHTTPObservation(snapshot) {
+  const value = snapshot?.httpObservation;
+  if (!value || !["candy", "pelican"].includes(value.source) || !requestTime(value.finishedAt)) return null;
+  if (value.status === "success" && value.httpStatus === 200) return value;
+  return value.status === "failed" && Number.isInteger(value.httpStatus)
+    && value.httpStatus >= 300 && value.httpStatus <= 599 ? value : null;
 }
 
 const requestSourceLabels = new Map([
@@ -80,8 +68,8 @@ export function describeAccountRequestStatuses({queryErrors = [], querySnapshot,
     if (order > 0) batches.set(item.source, {at, items: [item]});
     else if (order === 0) batch.items.push(item);
   }
-  const legacyProbe = qualitySnapshot?.httpObservation;
-  const normalizedProbe = ["candy", "pelican"].includes(legacyProbe?.source) ? normalizeRequestObservation(legacyProbe) : null;
+  const probe = probeHTTPObservation(qualitySnapshot);
+  const normalizedProbe = normalizeRequestObservation(probe);
   const probeBatch = batches.get(normalizedProbe?.source);
   if (probeBatch && probeBatch.items.every(item => compareRequestTime(normalizedProbe.observedAt, item.observedAt) > 0)) batches.delete(normalizedProbe.source);
   const candidates = [];
@@ -95,7 +83,7 @@ export function describeAccountRequestStatuses({queryErrors = [], querySnapshot,
   if (remainingQueries.every(error => error.origin === "retained") && querySnapshot?.lastAttempt?.status === "success" && requestTime(querySnapshot.lastAttempt.finishedAt)) {
     candidates.push({kind: "query", item: {source: "query", status: "success", startedAt: requestTime(querySnapshot.lastAttempt.startedAt), observedAt: querySnapshot.lastAttempt.finishedAt}});
   }
-  if (normalizedProbe && !batches.has(normalizedProbe.source)) candidates.push({kind: "probe", item: {...normalizedProbe, model: requestText(legacyProbe.model)}});
+  if (normalizedProbe && !batches.has(normalizedProbe.source)) candidates.push({kind: "probe", item: {...normalizedProbe, model: requestText(probe.model)}});
   for (const batch of batches.values()) {
     const failures = batch.items.filter(item => item.status === "failed");
     for (const item of failures.length ? failures : batch.items) candidates.push({kind: "request", item, order: positions.get(item)});

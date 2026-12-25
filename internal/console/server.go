@@ -17,7 +17,6 @@ import (
 	"net/url"
 	"os"
 	"path"
-	"path/filepath"
 	"reflect"
 	"regexp"
 	"sort"
@@ -63,14 +62,11 @@ type Server struct {
 	logger                 *slog.Logger
 	static                 fs.FS
 	token                  string
-	mu                     sync.RWMutex
-	mail                   mailRequestConfig
 	poolMonitorMu          sync.Mutex
 	poolMonitor            poolMonitorSettings
 	poolMonitorDigest      *[32]byte // exact file observed at initialization or written under poolMonitorMu
 	poolMonitorError       string
 	poolMonitorUncertain   bool
-	poolMonitorChecking    bool
 	poolMonitorSchemaKnown bool
 	poolMonitorGate        atomic.Pointer[poolMonitorGate]
 	poolSnapshotMu         sync.RWMutex // only the file replacement/publication boundary; never acquire poolMonitorMu under it
@@ -81,22 +77,17 @@ type Server struct {
 	poolRuntimeEpoch       string
 	monitorMu              sync.Mutex
 	monitorClosed          bool
-	monitorCheckActive     bool
 	monitorUncertain       bool
 	monitor                *sub2api.MonitorService
 	monitorConfigure       func(*sub2api.Client, sub2api.MonitorConfig, sub2api.MonitorHooks) error
 	monitorConfig          sub2api.Config
-	monitorCancel          context.CancelFunc
-	monitorNextCheckAt     *time.Time
-	monitorDone            chan struct{}
-	monitorWake            chan struct{}
 	monitorVault           credentials.Store
 	monitorKeyPersistent   bool
 	monitorKeyError        string
 	inventorySub2Ref       string                 // protected reference verified against the active key
 	sub2Connection         *sub2ConnectionBinding // last verified monitor connection, under monitorMu
 	sub2ConnectionOnDisk   bool                   // environment-only connections may start without a file
-	sub2RepairDigest       *[32]byte              // only for a broken or pending legacy source
+	sub2RepairDigest       *[32]byte              // only for an unreadable connection file
 	cpaMu                  sync.Mutex
 	cpa                    cpaSettingsState
 	cpaMonitor             cpaMonitorRuntime
@@ -128,7 +119,7 @@ func NewServer(cfg config.Config, jm *jobs.Manager, static embed.FS, logger *slo
 		}
 		token = strings.TrimRight(base64URLEncode(buf), "=")
 	}
-	s := &Server{cfg: cfg, jobs: jm, static: sub, logger: logger, token: token, poolRuntimeEpoch: poolPipelineID(), mail: mailRequestConfig{Method: http.MethodGet, Headers: map[string]string{}}}
+	s := &Server{cfg: cfg, jobs: jm, static: sub, logger: logger, token: token, poolRuntimeEpoch: poolPipelineID()}
 	if len(vaults) > 0 {
 		s.monitorVault = vaults[0]
 	}
@@ -266,7 +257,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		s.accountInsightsAPI(w, r)
 		return
 	}
-	// Legacy provider option routes accept POST only. In particular, a GET or
+	// Provider option routes accept POST only. In particular, a GET or
 	// OPTIONS request must not perform a provider request with a supplied body.
 	if strings.HasPrefix(r.URL.Path, "/api/sms-providers/") && r.Method != http.MethodPost {
 		writeError(w, http.StatusNotFound, "unknown API route")
@@ -290,8 +281,6 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		s.createOrQuery(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/api/jobs/batch":
 		s.createBatch(w, r)
-	case r.Method == http.MethodPost && r.URL.Path == "/api/mail-request-config":
-		s.mailRequestConfig(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/api/jobs/export-source":
 		s.exportSource(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/api/jobs/cancel-all":
@@ -348,48 +337,6 @@ func publicSMSProviderDefinitions() []map[string]any {
 	}
 }
 
-func (s *Server) mailRequestConfig(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		ProtectedRevision protectedRevision `json:"protectedRevision"`
-		Config            mailRequestConfig `json:"config"`
-	}
-	if !decodeJSON(w, r, &body) {
-		return
-	}
-	cfg, err := body.Config.Normalize()
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if err := s.applyMailRequestConfig(r.Context(), body.ProtectedRevision, cfg); err != nil {
-		writeIntegrationSettingsError(w, err)
-		return
-	}
-	writeJSON(w, 200, map[string]any{"config": map[string]any{"method": cfg.Method, "urlConfigured": cfg.URL != "", "headerCount": len(cfg.Headers)}})
-}
-
-func (s *Server) applyMailRequestConfig(ctx context.Context, revision protectedRevision, cfg mailRequestConfig) error {
-	if revision != 0 {
-		snapshot, release, err := s.integrationSettings.HoldRevision(ctx, settings.Mail, int64(revision))
-		if err != nil {
-			return err
-		}
-		defer release()
-		saved, err := settings.ParseMailRequest(snapshot.Config)
-		if err != nil {
-			return settings.ErrInvalid
-		}
-		if !reflect.DeepEqual(saved, cfg) {
-			return settings.ErrConflict
-		}
-		cfg = saved
-	}
-	s.mu.Lock()
-	s.mail = cfg
-	s.mu.Unlock()
-	return nil
-}
-
 func isHTTPURL(raw string) bool {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	return err == nil && u.Host != "" && (u.Scheme == "http" || u.Scheme == "https")
@@ -426,7 +373,7 @@ func normalizeQueryEmails(emails []string) []string {
 	return unique
 }
 
-// The legacy console shows the newest record for each email first, while
+// The console shows the newest record for each email first, while
 // the scheduler continues to use its independent FIFO queue.
 func consoleJobs(all []*jobs.Job) []*jobs.Job {
 	sort.SliceStable(all, func(i, j int) bool {
@@ -494,24 +441,22 @@ func isTOTPSecret(v string) bool {
 }
 
 type batchActionRequest struct {
-	AccountVersions         map[string]accountOperationVersion `json:"accountVersions"`
-	Accounts                trashAccountIdentities             `json:"accounts"`
-	IDs                     []string                           `json:"ids"`
-	TOTPIntentID            json.RawMessage                    `json:"totpIntentId"`
-	JobIDs                  []string                           `json:"jobIds"`
-	ProxyURL                *string                            `json:"proxyUrl"`
-	UseSavedProxy           bool                               `json:"useSavedProxy"`
-	ResetTOTP               json.RawMessage                    `json:"resetTotp"`
-	LogoutAllDevices        json.RawMessage                    `json:"logoutAllDevicesAfterTotp"`
-	ReloginAfterTOTP        json.RawMessage                    `json:"reloginAfterTotp"`
-	UploadAfterTOTP         json.RawMessage                    `json:"uploadAfterTotp"`
-	UploadAfterRelogin      json.RawMessage                    `json:"uploadAfterRelogin"`
-	LegacyPasswordLogin     json.RawMessage                    `json:"requirePasswordLogin"`
-	Sub2APIConfig           json.RawMessage                    `json:"sub2apiConfig"`
-	UploadTarget            json.RawMessage                    `json:"uploadTarget"`
-	CPAConfig               json.RawMessage                    `json:"cpaConfig"`
-	AuthorizationMethod     json.RawMessage                    `json:"authorizationMethod"`
-	RemovedReauthentication json.RawMessage                    `json:"reauthenticate"`
+	AccountVersions map[string]accountOperationVersion `json:"accountVersions"`
+
+	IDs                     []string        `json:"ids"`
+	TOTPIntentID            json.RawMessage `json:"totpIntentId"`
+	ProxyURL                *string         `json:"proxyUrl"`
+	UseSavedProxy           bool            `json:"useSavedProxy"`
+	ResetTOTP               json.RawMessage `json:"resetTotp"`
+	LogoutAllDevices        json.RawMessage `json:"logoutAllDevicesAfterTotp"`
+	ReloginAfterTOTP        json.RawMessage `json:"reloginAfterTotp"`
+	UploadAfterTOTP         json.RawMessage `json:"uploadAfterTotp"`
+	UploadAfterRelogin      json.RawMessage `json:"uploadAfterRelogin"`
+	Sub2APIConfig           json.RawMessage `json:"sub2apiConfig"`
+	UploadTarget            json.RawMessage `json:"uploadTarget"`
+	CPAConfig               json.RawMessage `json:"cpaConfig"`
+	AuthorizationMethod     json.RawMessage `json:"authorizationMethod"`
+	RemovedReauthentication json.RawMessage `json:"reauthenticate"`
 }
 
 func (r *batchActionRequest) UnmarshalJSON(b []byte) error {
@@ -534,6 +479,9 @@ func (r *batchActionRequest) UnmarshalJSON(b []byte) error {
 		return err
 	}
 	for name := range fields {
+		if strings.EqualFold(name, "accounts") {
+			return errors.New("回收确认仅能用于移入回收站")
+		}
 		if strings.EqualFold(name, "accountVersions") && len(value.AccountVersions) == 0 {
 			return errors.New("账号操作版本不完整")
 		}
@@ -544,7 +492,7 @@ func (r *batchActionRequest) UnmarshalJSON(b []byte) error {
 
 func (s *Server) batchAction(w http.ResponseWriter, r *http.Request, action string) {
 	switch action {
-	case "delete", "relogin", "reauthorize", "setup-2fa", "add-password":
+	case "relogin", "reauthorize", "setup-2fa", "add-password":
 	default:
 		writeError(w, http.StatusNotFound, "unknown batch operation")
 		return
@@ -554,12 +502,8 @@ func (s *Server) batchAction(w http.ResponseWriter, r *http.Request, action stri
 		return
 	}
 	if hasRunningAccountHeaders(r) || len(r.Header.Values("X-Account-Version")) > 0 ||
-		len(r.Header.Values("X-Account-Cancellation-Version")) > 0 || action == "delete" && req.AccountVersions != nil {
+		len(r.Header.Values("X-Account-Cancellation-Version")) > 0 {
 		writeError(w, http.StatusBadRequest, "账号确认与本次操作不一致")
-		return
-	}
-	if req.Accounts != nil && action != "delete" {
-		writeError(w, http.StatusBadRequest, "回收确认仅能用于移入回收站")
 		return
 	}
 	// Do not silently downgrade an old remote-recovery request into a new
@@ -573,7 +517,7 @@ func (s *Server) batchAction(w http.ResponseWriter, r *http.Request, action stri
 		"totpIntentId": req.TOTPIntentID, "resetTotp": req.ResetTOTP, "logoutAllDevicesAfterTotp": req.LogoutAllDevices,
 		"reloginAfterTotp": req.ReloginAfterTOTP, "uploadAfterTotp": req.UploadAfterTOTP, "uploadAfterRelogin": req.UploadAfterRelogin,
 		"sub2apiConfig": req.Sub2APIConfig, "uploadTarget": req.UploadTarget, "cpaConfig": req.CPAConfig,
-		"authorizationMethod": req.AuthorizationMethod, "requirePasswordLogin": req.LegacyPasswordLogin,
+		"authorizationMethod": req.AuthorizationMethod,
 	} {
 		if len(raw) > 0 {
 			var value any
@@ -594,15 +538,8 @@ func (s *Server) batchAction(w http.ResponseWriter, r *http.Request, action stri
 		return
 	}
 	ids := req.IDs
-	if len(ids) == 0 {
-		ids = req.JobIDs
-	}
 	selectedJobs, ok := s.resolveSelectedJobs(w, ids)
 	if !ok || !checkActionVersions(w, ids, selectedJobs, req.AccountVersions) {
-		return
-	}
-	if action == "delete" {
-		s.moveAccountsToTrashChecked(w, r, ids, req.Accounts)
 		return
 	}
 	values := options
@@ -732,7 +669,6 @@ type createRequest struct {
 	Phone               string          `json:"phone,omitempty"`
 	MailAPIURL          string          `json:"mailApiUrl,omitempty"`
 	MailRequestBody     string          `json:"mailRequestBody,omitempty"`
-	LegacyMailConfig    json.RawMessage `json:"legacyMailConfig,omitempty"`
 	ProxyURL            string          `json:"proxyUrl,omitempty"`
 	UseSavedProxy       bool            `json:"useSavedProxy,omitempty"`
 	AuthorizationMethod json.RawMessage `json:"authorizationMethod,omitempty"`
@@ -765,13 +701,8 @@ func (r *createRequest) UnmarshalJSON(b []byte) error {
 	if err := rejectRemovedAuthenticationInputs(fields); err != nil {
 		return err
 	}
-	if err := discardLegacyPasswordLogin("create", value.Input); err != nil {
+	if err := rejectRemovedAuthenticationInputs(value.Input); err != nil {
 		return err
-	}
-	for key := range fields {
-		if strings.EqualFold(key, "requirePasswordLogin") {
-			return fmt.Errorf("密码登录已是默认流程，创建账号不接受旧密码登录选项")
-		}
 	}
 	if err := rejectRemovedAuthenticationOperation(value.Operation); err != nil {
 		return err
@@ -867,6 +798,9 @@ func validateAccountInput(values map[string]any) error {
 			}
 			values[key] = strings.TrimSpace(text)
 		case "mailRequestBody":
+			if text != "" && values["mailRequestMethod"] != http.MethodPost {
+				return errors.New("邮件请求正文需要明确的 POST 方式")
+			}
 			if len(text) > 65536 {
 				return fmt.Errorf("POST 请求体不能超过64KB")
 			}
@@ -888,7 +822,7 @@ func applyMailConfig(cfg mailRequestConfig, values map[string]any) map[string]an
 		values["mailApiUrl"] = cfg.URL
 	}
 	values["mailRequestMethod"] = cfg.Method
-	if cfg.Body != "" {
+	if cfg.Method == http.MethodPost && cfg.Body != "" {
 		if _, exists := values["mailRequestBody"]; !exists {
 			values["mailRequestBody"] = cfg.Body
 		}
@@ -934,7 +868,7 @@ func (s *Server) createOrQuery(w http.ResponseWriter, r *http.Request) {
 	vals := req.inputValues()
 	mailURL, _ := vals["mailApiUrl"].(string)
 	if _, hasHeaders := vals["mailRequestHeaders"]; strings.TrimSpace(mailURL) == "" || !hasHeaders {
-		mail, err := s.accountMailConfig(r.Context(), req.LegacyMailConfig)
+		mail, err := s.accountMailConfig(r.Context())
 		if err != nil {
 			writeError(w, http.StatusServiceUnavailable, err.Error())
 			return
@@ -1050,8 +984,12 @@ func (s *Server) jobAction(w http.ResponseWriter, r *http.Request) {
 	if len(parts) > 1 {
 		action = parts[1]
 	}
+	if action == "download" || action == "luban-number" {
+		writeError(w, http.StatusNotFound, "unknown job route")
+		return
+	}
 	expectedMethod := http.MethodPost
-	if action == "logs" || action == "download" || action == "totp-setup" || action == "account-info" {
+	if action == "logs" || action == "totp-setup" || action == "account-info" {
 		expectedMethod = http.MethodGet
 	}
 	if r.Method != expectedMethod {
@@ -1060,7 +998,7 @@ func (s *Server) jobAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(r.Header.Values("X-Account-Restart-Version")) != 0 && action != "cancel" ||
-		len(r.Header.Values("X-Account-Prompt-Version")) != 0 && action != "input" && action != "sms-number" && action != "luban-number" {
+		len(r.Header.Values("X-Account-Prompt-Version")) != 0 && action != "input" && action != "sms-number" {
 		writeError(w, http.StatusBadRequest, "任务版本与操作不匹配，请重新读取")
 		return
 	}
@@ -1082,7 +1020,7 @@ func (s *Server) jobAction(w http.ResponseWriter, r *http.Request) {
 		if !checkRunningAccount(w, r, current) {
 			return
 		}
-		if hasRunningAccountHeaders(r) && r.Header.Get("X-Account-Restart-Version") != current.RestartVersion() {
+		if r.Header.Get("X-Account-Restart-Version") != current.RestartVersion() {
 			writeError(w, http.StatusConflict, jobs.ErrAccountActionChanged.Error())
 			return
 		}
@@ -1111,7 +1049,7 @@ func (s *Server) jobAction(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if err := discardLegacyPasswordLogin(action, body); err != nil {
+		if err := rejectRemovedAuthenticationInputs(body); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -1209,16 +1147,10 @@ func (s *Server) jobAction(w http.ResponseWriter, r *http.Request) {
 		}
 		// This is a dedicated, token-authenticated one-time operation response;
 		// the secret is excluded from job listings, metadata and logs.
-		reply := map[string]any{"secret": j.TOTPSetupSecret, "uri": j.TOTPSetupURI}
-		if hasRunningAccountHeaders(r) {
-			reply["accountRecordVersion"] = j.AccountRecordVersion()
-			reply["lastOperationAt"] = j.AccountOperationTime()
-		}
-		writeJSON(w, http.StatusOK, reply)
-	case "download":
-		s.downloadJob(w, r, id)
-	case "luban-number":
-		s.acquireSMSNumber(w, r, id)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"secret": j.TOTPSetupSecret, "uri": j.TOTPSetupURI,
+			"accountRecordVersion": j.AccountRecordVersion(), "lastOperationAt": j.AccountOperationTime(),
+		})
 	case "logs":
 		query, err := url.ParseQuery(r.URL.RawQuery)
 		if err != nil || len(query["before"]) > 1 || query.Has("jobId") {
@@ -1253,182 +1185,55 @@ func validProviderAPIKey(key string) bool {
 	return regexp.MustCompile(`^[A-Za-z0-9._-]{8,256}$`).MatchString(strings.TrimSpace(key))
 }
 
-func groupIDsToInts(raw []any) []int {
-	out := []int{}
-	seen := map[int]bool{}
-	for _, v := range raw {
-		var n int
-		switch x := v.(type) {
-		case float64:
-			n = int(x)
-		case string:
-			n, _ = strconv.Atoi(strings.TrimSpace(x))
-		case int:
-			n = x
-		}
-		if n > 0 && !seen[n] {
-			seen[n] = true
-			out = append(out, n)
-		}
-	}
-	return out
-}
-
 type sub2APIRequest struct {
-	BaseURL               string                  `json:"baseUrl"`
-	ProtectedRevision     protectedRevision       `json:"protectedRevision,omitempty"`
-	AdminAPIKey           string                  `json:"adminApiKey"`
-	APIKey                string                  `json:"apiKey"`
-	Payload               json.RawMessage         `json:"payload"`
-	IDs                   []string                `json:"ids"`
-	Accounts              accountCommandSelection `json:"accounts,omitempty"`
-	GroupIDs              []any                   `json:"groupIds"`
-	ExcludedPlanTypes     *[]string               `json:"excludedPlanTypes"`
-	OpenAIRequestTimezone json.RawMessage         `json:"openaiRequestTimezone"`
-	Enabled               *bool                   `json:"enabled"`
-	Config                *struct {
-		BaseURL               string          `json:"baseUrl"`
-		AdminAPIKey           string          `json:"adminApiKey"`
-		APIKey                string          `json:"apiKey"`
-		GroupIDs              []any           `json:"groupIds"`
-		ExcludedPlanTypes     *[]string       `json:"excludedPlanTypes"`
-		ProxyID               any             `json:"proxyId"`
-		ModelWhitelist        any             `json:"modelWhitelist"`
-		CodexFingerprintMode  string          `json:"codexFingerprintMode"`
-		OpenAIRequestTimezone json.RawMessage `json:"openaiRequestTimezone"`
-		Concurrency           any             `json:"concurrency"`
-		LoadFactor            any             `json:"loadFactor"`
-		Priority              any             `json:"priority"`
-	} `json:"config"`
+	IDs      []string                `json:"ids,omitempty"`
+	Accounts accountCommandSelection `json:"accounts,omitempty"`
+	Config   json.RawMessage         `json:"config"`
 }
 
-func (req *sub2APIRequest) uploadSettings(base, key string, groups any, openaiRequestTimezone string) (sub2api.Config, sub2api.UploadOptions, error) {
-	values := map[string]any{
-		"baseUrl": base, "adminApiKey": key,
-		"groupIds": groups, "openaiRequestTimezone": openaiRequestTimezone,
-	}
-	if req.Config != nil {
-		values["proxyId"] = req.Config.ProxyID
-		values["concurrency"] = req.Config.Concurrency
-		values["loadFactor"] = req.Config.LoadFactor
-		values["priority"] = req.Config.Priority
-		values["modelWhitelist"] = req.Config.ModelWhitelist
-		values["codexFingerprintMode"] = req.Config.CodexFingerprintMode
-	}
-	return sub2api.ParseUploadSettings(values)
-}
-
-// Only unversioned legacy editors can patch fields of the active connection.
-func (req *sub2APIRequest) patchMonitorConnection(cfg *sub2api.Config, key, openaiRequestTimezone string) (*sub2api.UploadOptions, error) {
-	if req.BaseURL != "" && req.BaseURL != cfg.BaseURL {
-		cfg.BaseURL, cfg.APIKey = req.BaseURL, ""
-	}
-	if key != "" {
-		cfg.APIKey = key
-	}
-	if req.GroupIDs != nil {
-		groups, err := sub2api.ParseGroupIDs(req.GroupIDs)
-		if err != nil {
-			return nil, err
-		}
-		cfg.GroupIDs = groups
-	}
-	if len(req.OpenAIRequestTimezone) != 0 {
-		cfg.OpenAIRequestTimezone = openaiRequestTimezone
-	}
-	if req.Config == nil {
-		return nil, nil
-	}
-	cfg.CodexFingerprintMode = req.Config.CodexFingerprintMode
-	if cfg.BaseURL == "" || cfg.APIKey == "" {
-		return nil, nil
-	}
-	_, options, err := req.uploadSettings(cfg.BaseURL, cfg.APIKey, cfg.GroupIDs, cfg.OpenAIRequestTimezone)
+// Apply only the exact saved generation. The private settings lease and the
+// pool writer lease cover the full local commit, including readback.
+func (s *Server) updateSub2MonitorConnection(ctx context.Context, revision protectedRevision) (int, map[string]any) {
+	release, err := s.holdPoolConnectionUpdate(ctx)
 	if err != nil {
-		return nil, errors.New("目标派发设置无效")
+		return poolConnectionRefusal(err)
 	}
-	return &options, nil
-}
-
-// The protected generation and the policy writer cover the same local
-// commit. Neither lease extends into HTTP delivery.
-func (s *Server) updateSub2MonitorConnection(ctx context.Context, req *sub2APIRequest, key, openaiRequestTimezone string) (int, map[string]any) {
-	if s.poolMonitorGate.Load() != nil {
-		release, err := s.holdPoolConnectionUpdate(ctx)
-		if err != nil {
-			return poolConnectionRefusal(err)
-		}
-		defer release()
+	defer release()
+	snapshot, releaseSettings, err := s.integrationSettings.HoldRevision(ctx, settings.Sub2API, int64(revision))
+	if err != nil {
+		return integrationSettingsError(err)
 	}
-	if s.poolMonitorGate.Load() != nil && (req.Enabled != nil || req.ExcludedPlanTypes != nil) {
-		return http.StatusConflict, map[string]any{"error": "巡检规则已统一，请在号池监控中选择目标并保存", "outcome": "failed", "uncertain": false}
+	defer releaseSettings()
+	cfg, options, err := parseSavedUploadSettings(snapshot.Config)
+	if err != nil {
+		return integrationSettingsError(settings.ErrInvalid)
 	}
-	s.monitorMu.Lock()
-	cfg := s.monitorConfig
-	s.monitorMu.Unlock()
-	var inventoryOptions *sub2api.UploadOptions
-	if req.ProtectedRevision != 0 {
-		snapshot, release, err := s.integrationSettings.HoldRevision(ctx, settings.Sub2API, int64(req.ProtectedRevision))
-		if err != nil {
-			return integrationSettingsError(err)
-		}
-		defer release()
-		saved, options, err := parseSavedUploadSettings(snapshot.Config)
-		if err != nil {
-			return integrationSettingsError(settings.ErrInvalid)
-		}
-		// Older pages also supplied the connection. Never combine their
-		// request (or the previous runtime's defaults) with a saved version.
-		if req.Config != nil || req.BaseURL != "" || key != "" || req.GroupIDs != nil || len(req.OpenAIRequestTimezone) != 0 {
-			supplied, proposed, err := req.uploadSettings(req.BaseURL, key, req.GroupIDs, openaiRequestTimezone)
-			if err != nil || !sameSub2Settings(saved, options, supplied, proposed) {
-				return integrationSettingsError(settings.ErrConflict)
-			}
-		}
-		cfg.BaseURL, cfg.APIKey, cfg.GroupIDs = saved.BaseURL, saved.APIKey, saved.GroupIDs
-		cfg.CodexFingerprintMode, cfg.OpenAIRequestTimezone = saved.CodexFingerprintMode, saved.OpenAIRequestTimezone
-		inventoryOptions = &options
-	} else {
-		options, err := req.patchMonitorConnection(&cfg, key, openaiRequestTimezone)
-		if err != nil {
-			return http.StatusBadRequest, map[string]any{"error": err.Error()}
-		}
-		inventoryOptions = options
+	cfg.ExcludedPlanTypes = append([]string{}, s.poolMonitor.AutomationPolicies["sub2api"].ExcludedPlanTypes...)
+	if err := s.configureMonitorContext(ctx, cfg, options); err != nil {
+		return monitorConfigurationError(err)
 	}
-	if req.ExcludedPlanTypes != nil {
-		cfg.ExcludedPlanTypes = sub2api.NormalizeExcludedPlanTypes(*req.ExcludedPlanTypes)
-	}
-	// Service connection edits must not silently enable or disable repair.
-	// Only an explicit monitor policy update changes the saved switch.
-	enabled := s.monitor.Configuration().Enabled
-	if s.poolMonitorGate.Load() != nil {
-		enabled = s.poolMonitorAllows("sub2api")
-		cfg.ExcludedPlanTypes = append([]string{}, s.poolMonitor.repairSettings("sub2api").ExcludedPlanTypes...)
-	}
-	if req.Enabled != nil {
-		enabled = *req.Enabled
-	}
-	if e := s.configureMonitorContext(ctx, cfg, enabled, req.ProtectedRevision != 0 || key != "", inventoryOptions); e != nil {
-		return monitorConfigurationError(e)
-	}
-	if s.poolMonitorGate.Load() != nil && (s.poolMonitor.Target == "sub2api" || s.poolMonitor.Mode == "inventory" && s.poolMonitor.InventoryTarget == "sub2api") {
-		// A confirmed connection save may recover a prior connection-only
-		// pause. Shared-file uncertainty still requires its own explicit save.
-		if e := s.applyPoolMonitorLocked(); e != nil {
+	if s.poolMonitor.Target == "sub2api" {
+		if err := s.applyPoolMonitorLocked(); err != nil {
 			s.poolMonitorError = "服务配置已保存但巡检运行策略未确认，请重新读取后保存号池监控"
 			s.poolMonitorGate.Store(&poolMonitorGate{})
 			return http.StatusServiceUnavailable, map[string]any{"error": s.poolMonitorError, "outcome": "unknown", "uncertain": true}
 		}
 	}
-	state := s.publicMonitorState()
-	if req.ProtectedRevision != 0 {
-		active, saved, ok := s.confirmedSub2Settings()
-		if !ok || !sameSub2Settings(cfg, *inventoryOptions, active, monitorUploadOptions(saved)) {
-			return http.StatusServiceUnavailable, map[string]any{"error": "当前服务的连接未能与已保存配置核对，请重新读取", "outcome": "unknown", "uncertain": true}
-		}
-		state["protectedRevision"], state["applied"] = int64(req.ProtectedRevision), true
+	active, saved, ok := s.confirmedSub2Settings()
+	if !ok || !sameSub2Settings(cfg, options, active, monitorUploadOptions(saved)) {
+		return http.StatusServiceUnavailable, map[string]any{"error": "当前服务的连接未能与已保存配置核对，请重新读取", "outcome": "unknown", "uncertain": true}
 	}
+	state := s.publicMonitorState()
+	state["protectedRevision"], state["applied"] = int64(revision), true
 	return http.StatusOK, state
+}
+
+func writeSub2UploadBlocked(w http.ResponseWriter, message string, selectedCount int) {
+	writeJSON(w, http.StatusConflict, map[string]any{
+		"ok": false, "error": message, "outcome": "blocked", "uncertain": false,
+		"selected": selectedCount, "uploaded": 0, "skipped": selectedCount,
+		"result": map[string]any{"success": 0, "created": 0, "updated": 0},
+	})
 }
 
 func (s *Server) sub2API(w http.ResponseWriter, r *http.Request) {
@@ -1440,127 +1245,43 @@ func (s *Server) sub2API(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	// Keep the legacy route surface stable. Network operations are deliberately
-	// delegated to an explicit Sub2API integration; no secret is persisted here.
+	if r.URL.Path == "/api/sub2api/monitor" {
+		if r.Method == http.MethodGet {
+			writeJSON(w, http.StatusOK, s.publicMonitorState())
+			return
+		}
+		var body struct {
+			Revision protectedRevision `json:"protectedRevision"`
+		}
+		if !decodeSettingsReplacement(w, r, &body) {
+			return
+		}
+		status, receipt := s.updateSub2MonitorConnection(r.Context(), body.Revision)
+		writeJSON(w, status, receipt)
+		return
+	}
+	if r.URL.Path != "/api/sub2api/upload" && r.URL.Path != "/api/sub2api/groups" && r.URL.Path != "/api/sub2api/options" {
+		writeError(w, http.StatusNotFound, "unknown Sub2API route")
+		return
+	}
 	var req sub2APIRequest
-	if r.Method == http.MethodPost && r.URL.Path != "/api/sub2api/monitor/check" {
-		var input any = &req
-		if r.URL.Path == "/api/sub2api/monitor" {
-			input = (*monitorConnectionRequest)(&req)
-		} else if r.URL.Path == "/api/sub2api/upload" {
-			input = (*accountSub2UploadRequest)(&req)
-		}
-		if !decodeJSON(w, r, input) {
-			return
-		}
+	if !decodeSettingsReplacement(w, r, &req) {
+		return
 	}
-	var submittedPayload any
-	if len(req.Payload) > 0 && !bytes.Equal(bytes.TrimSpace(req.Payload), []byte("null")) {
-		decoder := json.NewDecoder(bytes.NewReader(req.Payload))
-		decoder.UseNumber()
-		if err := decoder.Decode(&submittedPayload); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid upload payload")
-			return
-		}
+	if r.URL.Path != "/api/sub2api/upload" && (req.IDs != nil || req.Accounts != nil) {
+		writeError(w, http.StatusBadRequest, "读取服务选项不接受账号选择")
+		return
 	}
-	if r.URL.Path == "/api/sub2api/upload" && submittedPayload != nil {
-		if len(r.Header.Values(sub2RevisionHeader)) != 0 || req.Accounts != nil {
-			writeError(w, http.StatusBadRequest, "不能同时提交原始上传资料和已确认的账号或配置版本")
-			return
-		}
-		if authmaterial.ContainsLoginSessionJSON(req.Payload) {
-			writeError(w, http.StatusBadRequest, "上传资料含已移除的登录会话材料")
-			return
-		}
-	}
-
-	if req.Config != nil {
-		if len(req.OpenAIRequestTimezone) == 0 {
-			req.OpenAIRequestTimezone = req.Config.OpenAIRequestTimezone
-		}
-		if req.ExcludedPlanTypes == nil {
-			req.ExcludedPlanTypes = req.Config.ExcludedPlanTypes
-		}
-		// Old clients send their selection inside config with an empty
-		// top-level list. An explicit [] alone still clears monitor groups.
-		if len(req.GroupIDs) == 0 && (req.Config.GroupIDs != nil || r.URL.Path != "/api/sub2api/monitor") {
-			req.GroupIDs = req.Config.GroupIDs
-		}
-		if req.BaseURL == "" {
-			req.BaseURL = req.Config.BaseURL
-		}
-		if req.AdminAPIKey == "" {
-			req.AdminAPIKey = req.Config.AdminAPIKey
-		}
-		if req.APIKey == "" {
-			req.APIKey = req.Config.APIKey
-		}
-	}
-	if req.Config != nil {
-		mode := strings.ToLower(strings.TrimSpace(req.Config.CodexFingerprintMode))
-		if mode == "" {
-			mode = "session"
-		}
-		switch mode {
-		case "off", "device", "session", "full":
-			req.Config.CodexFingerprintMode = mode
-		default:
-			writeError(w, 400, "invalid Codex fingerprint mode")
-			return
-		}
-	}
-	key := req.AdminAPIKey
-	if key == "" {
-		key = req.APIKey
-	}
-	if key != "" {
-		if err := sub2api.ValidateScopedAdminKey(key); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-	}
-	openaiRequestTimezone := ""
-	if len(req.OpenAIRequestTimezone) != 0 {
-		var value any
-		if err := json.Unmarshal(req.OpenAIRequestTimezone, &value); err != nil {
-			writeError(w, http.StatusBadRequest, "OpenAI 请求时区必须为文本")
-			return
-		}
-		var ok bool
-		openaiRequestTimezone, ok = value.(string)
-		if !ok {
-			writeError(w, http.StatusBadRequest, "OpenAI 请求时区必须为文本")
-			return
-		}
-	}
-	openaiRequestTimezone, err := sub2api.NormalizeOpenAIRequestTimezone(openaiRequestTimezone)
+	clientConfig, uploadOptions, err := parseSavedUploadSettings(req.Config)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if r.URL.Path == "/api/sub2api/monitor" {
-		if r.Method == http.MethodGet {
-			writeJSON(w, 200, s.legacyMonitorView(r.Context(), s.publicMonitorState()))
-			return
-		}
-		status, receipt := s.updateSub2MonitorConnection(r.Context(), &req, key, openaiRequestTimezone)
-		writeJSON(w, status, receipt)
-		return
-	}
-	var uploadOptions sub2api.UploadOptions
-	if r.URL.Path == "/api/sub2api/upload" && submittedPayload == nil {
-		// Browser preferences contain text values, including blank numeric
-		// defaults. Parse them exactly as automatic uploads do before lookup.
-		parsed, options, parseErr := req.uploadSettings(req.BaseURL, key, req.GroupIDs, openaiRequestTimezone)
-		if parseErr != nil {
-			writeError(w, http.StatusBadRequest, parseErr.Error())
-			return
-		}
-		if err := s.checkSub2UploadRevision(r, parsed, options); err != nil {
+	if r.URL.Path == "/api/sub2api/upload" {
+		if err := s.checkSub2UploadRevision(r, clientConfig, uploadOptions); err != nil {
 			writeUploadInputError(w, err)
 			return
 		}
-		req.BaseURL, key, uploadOptions = parsed.BaseURL, parsed.APIKey, options
 	}
 	var upstreamTimeout time.Duration
 	if r.URL.Path == "/api/sub2api/groups" || r.URL.Path == "/api/sub2api/options" {
@@ -1576,7 +1297,8 @@ func (s *Server) sub2API(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		r = r.WithContext(ctx)
 	}
-	clientConfig := sub2api.Config{BaseURL: req.BaseURL, APIKey: key, GroupIDs: groupIDsToInts(req.GroupIDs), OpenAIRequestTimezone: openaiRequestTimezone, Timeout: upstreamTimeout, OnRetry: s.sub2APIRetryLogger("")}
+	clientConfig.Timeout = upstreamTimeout
+	clientConfig.OnRetry = s.sub2APIRetryLogger("")
 	preparedUploads := map[string][]preparedSub2APIUpload{}
 	repairUpdates := map[string][]int64{}
 	if r.URL.Path == "/api/sub2api/upload" {
@@ -1614,8 +1336,7 @@ func (s *Server) sub2API(w http.ResponseWriter, r *http.Request) {
 		}
 		application.TrackSub2GrantTransfers(s.inventory, &clientConfig)
 		clientConfig.OnAccountUpdated = func(email string, id int64) {
-			// Only one selected job may claim this email's receipt. A raw
-			// payload or an ambiguous selection cannot settle a repair.
+			// Only a unique account selection can settle this repair.
 			if ids, pending := repairUpdates[email]; pending && len(preparedUploads[email]) == 1 {
 				repairUpdates[email] = append(ids, id)
 			}
@@ -1649,70 +1370,58 @@ func (s *Server) sub2API(w http.ResponseWriter, r *http.Request) {
 		result["groups"], result["proxies"] = g, p
 		writeJSON(w, 200, result)
 	case "/api/sub2api/upload":
-		payload := submittedPayload
 		var repairUploads []*jobs.Job
 		selectedCount, uploadedCount := 0, 0
-		if payload == nil {
-			// The React console sends {ids, accounts, config}; build the legacy batch
-			// payload from each completed job's private export file.
-			selected, ok := s.resolveGrantSelection(w, req.IDs, req.Accounts)
-			if !ok {
-				return
-			}
-			selectedCount = len(selected)
-			accounts := []map[string]any{}
-			for _, job := range selected {
-				if err := s.jobs.CheckTOTPExportContext(r.Context(), job.ID); err != nil {
-					writeError(w, http.StatusConflict, err.Error())
-					return
-				}
-				if isActiveStatus(job.Status) || job.Status == jobs.StatusQueued || job.TOTPWorkflowStatus == "running" || job.TOTPWorkflowStatus == "pending" || totpRecoveryBlocked(job) {
-					writeError(w, http.StatusConflict, "请等待账号当前流程结束后再上传授权")
-					return
-				}
-				if !job.ResultSaved {
-					continue
-				}
-				data, doc, name, err := s.readCommittedUpload(r.Context(), job)
-				if err != nil {
-					writeError(w, http.StatusConflict, err.Error())
-					return
-				}
-				for _, value := range doc.Accounts {
-					account, ok := value.(map[string]any)
-					if !ok {
-						writeError(w, http.StatusConflict, "选中任务的导入文件格式不正确")
-						return
-					}
-					accounts = append(accounts, account)
-					email := sub2api.AccountEmail(account)
-					preparedUploads[email] = append(preparedUploads[email], preparedSub2APIUpload{id: job.ID, name: name, data: data, job: job})
-				}
-				if len(job.AutoRepairPendingAccountIDs) > 0 && (job.AutoRepairBackend == sub2api.BackendIdentity(req.BaseURL) || job.AutoRepairBackend == req.BaseURL || job.AutoRepairBackend == sub2api.RepairBackendIdentity(clientConfig)) {
-					repairUploads = append(repairUploads, job)
-					repairUpdates[strings.ToLower(strings.TrimSpace(job.Email))] = nil
-				}
-				uploadedCount++
-			}
-			if len(accounts) == 0 {
-				writeError(w, 409, "选中的任务里没有已完成的导入文件")
-				return
-			}
-			payload, err = sub2api.BuildUploadPayload(accounts, uploadOptions)
-			if err != nil {
-				writeError(w, http.StatusBadRequest, err.Error())
-				return
-			}
+		selected, ok := s.resolveGrantSelection(w, req.IDs, req.Accounts)
+		if !ok {
+			return
 		}
-		if submittedPayload != nil {
-			if m, ok := payload.(map[string]any); ok {
-				if a, ok := m["accounts"].([]any); ok {
-					selectedCount, uploadedCount = len(a), len(a)
-				}
+		selectedCount = len(selected)
+		accounts := []map[string]any{}
+		for _, job := range selected {
+			if err := s.jobs.CheckTOTPExportContext(r.Context(), job.ID); err != nil {
+				writeSub2UploadBlocked(w, err.Error(), selectedCount)
+				return
 			}
+			if isActiveStatus(job.Status) || job.Status == jobs.StatusQueued || job.TOTPWorkflowStatus == "running" || job.TOTPWorkflowStatus == "pending" || totpRecoveryBlocked(job) {
+				writeError(w, http.StatusConflict, "请等待账号当前流程结束后再上传授权")
+				return
+			}
+			if !job.ResultSaved {
+				continue
+			}
+			data, doc, err := s.readCommittedUpload(r.Context(), job)
+			if err != nil {
+				writeError(w, http.StatusConflict, err.Error())
+				return
+			}
+			for _, value := range doc.Accounts {
+				account, ok := value.(map[string]any)
+				if !ok {
+					writeError(w, http.StatusConflict, "选中任务的导入文件格式不正确")
+					return
+				}
+				accounts = append(accounts, account)
+				email := sub2api.AccountEmail(account)
+				preparedUploads[email] = append(preparedUploads[email], preparedSub2APIUpload{id: job.ID, data: data, job: job})
+			}
+			if len(job.AutoRepairPendingAccountIDs) > 0 && job.AutoRepairBackend == sub2api.RepairBackendIdentity(clientConfig) {
+				repairUploads = append(repairUploads, job)
+				repairUpdates[strings.ToLower(strings.TrimSpace(job.Email))] = nil
+			}
+			uploadedCount++
+		}
+		if len(accounts) == 0 {
+			writeError(w, 409, "选中的任务里没有已完成的导入文件")
+			return
+		}
+		payload, err := sub2api.BuildUploadPayload(accounts, uploadOptions)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
 		}
 		v, e := client.Upload(r.Context(), payload)
-		notice := application.Sub2UploadReceiptNotice(r.Context(), s.inventory, req.BaseURL, v)
+		notice := application.Sub2UploadReceiptNotice(r.Context(), s.inventory, clientConfig.BaseURL, v)
 		if e != nil {
 			result := sub2api.PublicUploadResult(v)
 			confirmedWrites := false
@@ -1726,7 +1435,7 @@ func (s *Server) sub2API(w http.ResponseWriter, r *http.Request) {
 				if errors.Is(e, jobs.ErrTOTPExportUnavailable) {
 					message = jobs.ErrTOTPExportUnavailable.Error()
 				}
-				writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": message, "outcome": "blocked", "uncertain": false, "selected": selectedCount, "uploaded": 0, "skipped": selectedCount, "result": map[string]any{"success": 0, "created": 0, "updated": 0}})
+				writeSub2UploadBlocked(w, message, selectedCount)
 				return
 			}
 			var qualityGate *sub2api.AuthorizationGateError
@@ -1763,24 +1472,7 @@ func (s *Server) sub2API(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "outcome": "partial", "error": "远端同步已完成，但本地待回传状态未能保存；请刷新核实，无需重新授权", "result": sub2api.PublicUploadResult(v), "inventoryNotice": notice})
 			return
 		}
-		writeJSON(w, 200, map[string]any{"ok": true, "selected": selectedCount, "uploaded": uploadedCount, "skipped": selectedCount - uploadedCount, "groupIds": groupIDsToInts(req.GroupIDs), "result": v, "inventoryNotice": notice})
-	case "/api/sub2api/monitor/check":
-		if !s.monitor.Configuration().Enabled {
-			writeError(w, 409, "请先启用 Sub2API 号池监控")
-			return
-		}
-		result, e := s.monitorCheck(r.Context(), "manual")
-		if errors.Is(e, errMonitorInterlock) {
-			writeJSON(w, http.StatusConflict, map[string]any{"error": errMonitorInterlock.Error(), "outcome": "failed", "uncertain": false})
-			return
-		}
-		if e != nil {
-			writeError(w, 502, sub2api.SafeError(e))
-			return
-		}
-		state := s.legacyMonitorView(r.Context(), s.publicMonitorState())
-		state["ok"], state["result"] = true, result
-		writeJSON(w, 200, state)
+		writeJSON(w, 200, map[string]any{"ok": true, "selected": selectedCount, "uploaded": uploadedCount, "skipped": selectedCount - uploadedCount, "groupIds": clientConfig.GroupIDs, "result": v, "inventoryNotice": notice})
 	default:
 		writeError(w, 404, "unknown Sub2API route")
 	}
@@ -1792,9 +1484,6 @@ func (s *Server) exportSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ids := req.IDs
-	if len(ids) == 0 {
-		ids = req.JobIDs
-	}
 	selected, ok := s.resolvePrivateSelection(w, ids, req.Accounts)
 	if !ok {
 		return
@@ -1816,11 +1505,14 @@ func (s *Server) exportSource(w http.ResponseWriter, r *http.Request) {
 		}
 		pw, totp, mailURL, mailBody := c.Password, c.TOTPSecret, c.MailAPIURL, c.MailBody
 		if j.LoginMode == "manual" && pw == "" && mailBody == "" && mailURL == "" {
-			writeError(w, http.StatusConflict, "旧版本任务未保存原始登录资料，请重新导入后再导出")
+			writeError(w, http.StatusConflict, "登录资料不完整，请重新导入后再导出")
 			return
 		}
-		// Original account lines retain the supplied mail request body even when
-		// restored legacy records have no method or the global method changed.
+		// Only a saved POST body can round-trip as a mailbox-body import.
+		if mailBody != "" && c.MailMethod != http.MethodPost {
+			writeError(w, http.StatusConflict, "邮件请求方式与正文不一致，请核对资料后再导出")
+			return
+		}
 		if mailBody != "" {
 			parts := []string{j.Email}
 			if pw != "" {
@@ -1879,10 +1571,7 @@ func (s *Server) exportSource(w http.ResponseWriter, r *http.Request) {
 type jobExport struct {
 	Type     string `json:"type"`
 	Accounts []any  `json:"accounts"`
-	Proxies  []any  `json:"proxies"`
 }
-
-var errJobExportMissing = errors.New("选中任务的导入文件不存在或无法读取")
 
 // Validate the selected account's export without rewriting its original bytes.
 // Batch/upload decoding retains vendor numbers exactly through json.Number.
@@ -1890,54 +1579,30 @@ func (s *Server) readJobExportData(ctx context.Context, job *jobs.Job) ([]byte, 
 	if _, err := jobs.NormalizeAuthorizationMethod(job.AuthorizationMethod); err != nil {
 		return nil, jobExport{}, err
 	}
-	for _, name := range []string{"sub2api-import-oauth.json", "sub2api-data.json"} {
-		path := filepath.Join(s.cfg.OutputRoot, job.ID, name)
-		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		data, err := application.ReadSavedAuthorizationExport(ctx, s.cfg.OutputRoot, job.ID, name, 16<<20)
-		if err != nil {
-			return nil, jobExport{}, errors.New("选中任务的导入文件不存在或无法读取")
-		}
-		if authmaterial.ContainsLoginSessionJSON(data) {
-			return nil, jobExport{}, errors.New("导入文件含已移除的登录会话材料，已停止导出或上传")
-		}
-		var doc jobExport
-		decoder := json.NewDecoder(bytes.NewReader(data))
-		decoder.UseNumber()
-		if decoder.Decode(&doc) != nil || decoder.Decode(new(any)) != io.EOF || doc.Type != "sub2api-data" || len(doc.Accounts) != 1 {
-			return nil, jobExport{}, errors.New("选中任务的导入文件格式不正确")
-		}
-		account, valid := doc.Accounts[0].(map[string]any)
-		if !valid || sub2api.AccountEmail(account) != strings.ToLower(strings.TrimSpace(job.Email)) {
-			return nil, jobExport{}, errors.New("导入文件与选中账号身份不一致，已停止导出或上传")
-		}
-		// The file may have changed since discovery, even at the same email.
-		credentials, _ := account["credentials"].(map[string]any)
-		extra, _ := account["extra"].(map[string]any)
-		if _, err := protocol.InspectCodexExport(credentials, extra, job.Email); err != nil {
-			return nil, jobExport{}, err
-		}
-		return data, doc, nil
+	data, err := application.ReadSavedAuthorizationExport(ctx, s.cfg.OutputRoot, job.ID, 16<<20)
+	if err != nil {
+		return nil, jobExport{}, errors.New("选中任务的导入文件不存在或无法读取")
 	}
-	return nil, jobExport{}, errJobExportMissing
-}
-
-func uniqueJSON(items []any) []any {
-	seen := map[string]bool{}
-	out := make([]any, 0, len(items))
-	for _, item := range items {
-		b, err := json.Marshal(item)
-		if err != nil {
-			continue
-		}
-		k := string(b)
-		if !seen[k] {
-			seen[k] = true
-			out = append(out, item)
-		}
+	if authmaterial.ContainsLoginSessionJSON(data) {
+		return nil, jobExport{}, errors.New("导入文件含已移除的登录会话材料，已停止导出或上传")
 	}
-	return out
+	var doc jobExport
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if decoder.Decode(&doc) != nil || decoder.Decode(new(any)) != io.EOF || doc.Type != "sub2api-data" || len(doc.Accounts) != 1 {
+		return nil, jobExport{}, errors.New("选中任务的导入文件格式不正确")
+	}
+	account, valid := doc.Accounts[0].(map[string]any)
+	if !valid || sub2api.AccountEmail(account) != strings.ToLower(strings.TrimSpace(job.Email)) {
+		return nil, jobExport{}, errors.New("导入文件与选中账号身份不一致，已停止导出或上传")
+	}
+	// The file may have changed since discovery, even at the same email.
+	credentials, _ := account["credentials"].(map[string]any)
+	extra, _ := account["extra"].(map[string]any)
+	if _, err := protocol.InspectCodexExport(credentials, extra, job.Email); err != nil {
+		return nil, jobExport{}, err
+	}
+	return data, doc, nil
 }
 
 func safePathID(id string) bool {
@@ -1998,7 +1663,7 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 	}
 	if err := json.Unmarshal(raw, v); err != nil {
 		message := "invalid JSON"
-		if errors.Is(err, errRemovedAuthenticationInputs) || errors.Is(err, errRemovedRemoteAuthentication) || errors.Is(err, errRemovedAuthenticationOperation) {
+		if errors.Is(err, errRemovedSettings) || errors.Is(err, errRemovedAuthenticationInputs) || errors.Is(err, errRemovedRemoteAuthentication) || errors.Is(err, errRemovedAuthenticationOperation) {
 			message = err.Error()
 		}
 		writeError(w, 400, message)

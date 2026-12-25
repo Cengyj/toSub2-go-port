@@ -127,7 +127,6 @@ async function counts() {
 
 async function run() {
   localStorage.setItem("tosub2.console.theme", new URL(location.href).searchParams.get("theme"));
-  sessionStorage.removeItem("tosub2.account-directory-type");
   history.replaceState(null, "", "#accounts");
   const root = createRoot(one("#root"));
   root.render(<ConfirmationProvider><App/></ConfirmationProvider>);

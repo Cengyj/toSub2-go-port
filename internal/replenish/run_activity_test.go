@@ -21,9 +21,11 @@ func TestRunActivityDeliveryEvidence(t *testing.T) {
 		{"missing legacy receipt", Run{Action: "automatic", Results: []UploadResult{{State: "unconfirmed", Code: "interrupted_check_receipts", Outcome: "unknown"}}}, 0},
 		{"prior cleanup", Run{Action: "cleanup", OperationID: "this-run", CleanupResults: []CleanupResult{{OperationID: "old-run", Outcome: "unknown"}}}, 0},
 		{"single deletion no send", Run{Action: "delete-account", Code: "delete_unsent", Planned: 1}, 0},
-		{"legacy deletion", Run{Action: "delete-account", Code: "delete_confirmed"}, ActivityCleanup},
-		{"legacy upload", Run{Action: "automatic", Results: []UploadResult{{State: "verified", Code: "remote_verified"}}}, ActivityReplenish},
-		{"uploading", Run{Action: "manual-upload", Results: []UploadResult{{State: "dispatching", Code: "upload_intent"}}}, ActivityOther},
+		{"missing deletion receipt", Run{Action: "delete-account", Code: "delete_confirmed"}, 0},
+		{"missing upload outcome", Run{Action: "automatic", Results: []UploadResult{{State: "verified", Code: "remote_verified"}}}, 0},
+		{"deletion receipt", Run{Action: "delete-account", Code: "delete_confirmed", CleanupResults: []CleanupResult{{Outcome: "deleted"}}}, ActivityCleanup},
+		{"upload receipt", Run{Action: "automatic", Results: []UploadResult{{State: "verified", Code: "remote_verified", Outcome: "saved"}}}, ActivityReplenish},
+		{"uploading", Run{Action: "manual-upload", Code: "started", Results: []UploadResult{{OperationID: "sending", State: "dispatching", Code: "upload_intent"}}}, ActivityOther},
 		{"advance reservation", Run{Action: "execute", AdvanceUploads: []AdvanceUpload{{UploadResult: UploadResult{State: "claimed", Outcome: "not_sent"}}}}, 0},
 		{"advance reply", Run{Action: "execute", AdvanceUploads: []AdvanceUpload{{UploadResult: UploadResult{State: "upload_failed", Outcome: "rejected"}}}}, ActivityReplenish},
 		{"transfer started", Run{Action: "execute", AccountAttempts: []AccountAttempt{{Delivery: AccountDelivery{Outcome: "dispatching"}}}}, ActivityReplenish},
@@ -42,7 +44,7 @@ func TestRunActivityDeliveryEvidence(t *testing.T) {
 func TestRunActivityCombinations(t *testing.T) {
 	for cleanup, deleted := range map[string]bool{"": false, "retained": false, "not_sent": false, "planned": false, "deleted": true, "rejected": true, "unknown": true} {
 		for upload, sent := range map[string]bool{"": false, "not_sent": false, "saved": true, "rejected": true, "unknown": true} {
-			for status, login := range map[string]bool{"": false, "running": true, "waiting_input": true, "finalizing": true, "succeeded": true, "failed": true, "queued": false, "not_admitted": false, "canceled": false, "skipped": false, "preparing": false} {
+			for status, login := range map[string]bool{"": false, "completed": false, "running": true, "waiting_input": true, "finalizing": true, "succeeded": true, "failed": true, "queued": false, "not_admitted": false, "canceled": false, "skipped": false, "preparing": false} {
 				run := Run{Action: "auto-maintain", Pending: 7, Planned: 9,
 					CleanupResults:  []CleanupResult{{Outcome: cleanup}},
 					Results:         []UploadResult{{Outcome: upload}},
@@ -76,7 +78,7 @@ func TestRunActivityHeadsRefreshAndPortableFallback(t *testing.T) {
 		// Keep the receipt settled even when a fresh Linux inode cannot
 		// provide a reusable file version. An open receipt in a volatile
 		// group can legitimately request an exact projection.
-		run.Dispatched, run.Claims, run.Results = phase.dispatched, nil, nil
+		run.Dispatched, run.Accepted, run.Claims, run.Results = phase.dispatched, phase.dispatched, nil, nil
 		if phase.dispatched > 0 {
 			claim := ClaimRef{ID: strings.Repeat("b", 64), OperationID: "replaced-claim", Generation: 1}
 			run.Claims = []ClaimRef{claim}

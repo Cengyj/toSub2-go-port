@@ -203,14 +203,11 @@ export const BatchReceipt = React.memo(function BatchReceipt({batch}) {
     <details className="inventory-import-receipt-rows" open={expanded} onToggle={event => setExpanded(event.currentTarget.open)}>
       <summary>逐项回执（{batch.results.length}）<ChevronDown size={15} aria-hidden="true"/></summary>
       {expanded && <ol aria-label="逐项导入回执">{batch.results.map(result => {
-        const savedLabel = result.status === "saved" && ({
-          SAVED_AVAILABLE: "已加入自动补充库存",
-          SAVED_PENDING_ACTIVATION: "已保存，待加入自动补充库存",
-        })[result.code];
+        const savedLabel = result.status === "saved" && result.code === "SAVED_AVAILABLE" && "已加入自动补充库存";
         return <li key={result.fileIndex + "/" + result.itemIndex} data-status={result.status}>
           <span>文件 {result.fileIndex}{result.itemIndex > 0 ? " · 第 " + result.itemIndex + " 项" : " · 文件结构"}</span>
           <div>{savedLabel || rowStatus[result.status]}
-            {result.code && !savedLabel && (result.status !== "duplicate" || result.code.toLowerCase() === "removed_grant_retained") &&
+            {!savedLabel && result.status !== "duplicate" &&
               <small>{knownInventoryReason(result.code) ? reasonText(result.code) : "未识别的回执原因，请核对原批次。"}</small>}
           </div>
         </li>;

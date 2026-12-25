@@ -52,7 +52,12 @@ export const visibleImportPane = () => {
 };
 export async function openAccountBulkMenu() {
   const trigger=await until(()=>accountBulkActions()?.querySelector('[aria-label="打开其他批量操作菜单"]:enabled'),"shared bulk menu unavailable");
-  if(trigger.getAttribute("aria-expanded")!=="true") trigger.click();
+  if(trigger.getAttribute("aria-expanded")!=="true") {
+    // Selecting a row can leave a scroll queued on narrow screens. Settle it
+    // before clicking, since an outside scroll closes the production menu.
+    await focusMenuTrigger(trigger);
+    trigger.click();
+  }
   return await until(()=>find('.floating-action-menu[aria-label="打开其他批量操作菜单"]'),"shared bulk menu did not open");
 }
 export async function closeAccountBulkMenu() {

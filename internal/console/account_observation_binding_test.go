@@ -84,9 +84,14 @@ func TestAccountObservationSelectionBindsDirectoryAndBothServices(t *testing.T) 
 		t.Fatal("new operation inherited a presented authorization")
 	}
 	for _, kind := range []string{"insights", "quality"} {
-		stale := map[string]any{"ids": []string{id}, "authorizationRevisions": map[string]string{id: revision}}
-		if w := f.request(http.MethodPost, "/api/account-"+kind+"/refresh", stale); w.Code != http.StatusConflict {
-			t.Fatal("stale directory could submit against a later operation", kind, w.Code)
+		for _, version := range []string{key, next} {
+			stale := map[string]any{
+				"ids": []string{id}, "accountVersions": map[string]string{id: version},
+				"authorizationRevisions": map[string]string{id: revision},
+			}
+			if w := f.request(http.MethodPost, "/api/account-"+kind+"/refresh", stale); w.Code != http.StatusConflict {
+				t.Fatal("a later directory read made a stale authorization usable", kind, w.Code)
+			}
 		}
 	}
 	if f.requestCount() != 0 {
@@ -144,8 +149,8 @@ func TestAccountObservationRefreshBindsAccountIndependentlyOfGrant(t *testing.T)
 			id := f.item.ID
 			row := f.insights(id)[id]
 			before := *f.account
-			// Same timestamps, ID and file attributes. The legacy grant
-			// cache key cannot tell these mailboxes apart.
+			// An otherwise current grant must not override the mailbox
+			// chosen in the directory, even when ID and times match.
 			before.Email = "other@synthetic.invalid"
 			if before.AccountVersion() == row.AccountVersion {
 				t.Fatal("same-ID replacement retained the directory identity")
@@ -184,6 +189,61 @@ func TestAccountObservationRefreshBindsAccountIndependentlyOfGrant(t *testing.T)
 				}
 			} else if len(calls) != 1 || calls["POST https://chatgpt.com/backend-api/codex/responses"] != 1 {
 				t.Fatal("one accepted probe must dispatch once")
+			}
+			f.assertNoAccountWorkflow()
+		})
+	}
+}
+
+func TestAccountObservationMixedRefreshValidatesEntireSelection(t *testing.T) {
+	for _, kind := range []string{"insights", "quality"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newCredentialObservationHTTPFixture(t)
+			account, credential := f.account.ID, f.subject()
+			rows := f.insights(account, credential)
+			versions := map[string]string{account: rows[account].AccountVersion}
+			revisions := map[string]string{account: rows[account].AuthorizationRevision, credential: rows[credential].AuthorizationRevision}
+			path := "/api/account-" + kind + "/refresh"
+			submit := func(v, r map[string]string, want int) []string {
+				t.Helper()
+				body := map[string]any{"ids": []string{account, credential}, "authorizationRevisions": r}
+				if v != nil {
+					body["accountVersions"] = v
+				}
+				w := f.request(http.MethodPost, path, body)
+				var receipt struct{ Accepted []string }
+				if w.Code != want || json.Unmarshal(w.Body.Bytes(), &receipt) != nil {
+					t.Fatalf("mixed selection status = %d, want %d", w.Code, want)
+				}
+				if want != http.StatusAccepted && (len(receipt.Accepted) != 0 || f.requestCount() != 0) {
+					t.Fatal("a rejected mixed batch admitted work")
+				}
+				return receipt.Accepted
+			}
+			submit(nil, revisions, http.StatusBadRequest)
+			submit(map[string]string{account: versions[account], credential: "unexpected"}, revisions, http.StatusBadRequest)
+			submit(versions, map[string]string{account: revisions[account]}, http.StatusBadRequest)
+			submit(versions, map[string]string{credential: revisions[credential]}, http.StatusBadRequest)
+			submit(versions, map[string]string{account: revisions[account], credential: strings.Repeat("0", 64)}, http.StatusConflict)
+			accepted := submit(versions, revisions, http.StatusAccepted)
+			if len(accepted) != 2 || accepted[0] != account || accepted[1] != credential {
+				t.Fatal("mixed selection lost one of the two distinct records")
+			}
+			waitAccountInsightAPI(t, func() bool {
+				if kind == "quality" {
+					probes := f.quality(account, credential)
+					return probes[account].LastAttempt.FinishedAt != nil && probes[credential].LastAttempt.FinishedAt != nil && f.s.quality.Activity() == 0
+				}
+				queries := f.insights(account, credential)
+				queued, active := f.s.insights.Activity()
+				return queries[account].LastAttempt.FinishedAt != nil && queries[credential].LastAttempt.FinishedAt != nil && queued+active == 0
+			})
+			wantCalls := 4 // One usage read and one account read per subject.
+			if kind == "quality" {
+				wantCalls = 2
+			}
+			if f.requestCount() != wantCalls {
+				t.Fatalf("mixed selection dispatched %d requests, want %d", f.requestCount(), wantCalls)
 			}
 			f.assertNoAccountWorkflow()
 		})

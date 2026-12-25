@@ -45,7 +45,7 @@ func TestInvalidOAuthResultIDCannotReadFallbackOrConnect(t *testing.T) {
 	if err := m.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.WriteJSON(t.Context(), "job-meta.json", map[string]any{"jobs": []any{map[string]any{
+	if err := st.WriteJSON(t.Context(), "job-meta.json", map[string]any{"version": 2, "trash": []any{}, "jobs": []any{map[string]any{
 		"id": job.ID, "email": job.Email, "operation": "resume", "status": "queued", "oauth_result_id": job.OAuthResultID,
 	}}}); err != nil {
 		t.Fatal(err)
@@ -59,6 +59,42 @@ func TestInvalidOAuthResultIDCannotReadFallbackOrConnect(t *testing.T) {
 	after, err := os.ReadFile(path)
 	if current.Status != jobs.StatusFailed || current.Stage != "invalid_oauth_result" || current.ResultSaved || requests.Load() != 0 || err != nil || !bytes.Equal(before, after) {
 		t.Fatal("restart read a fallback result for an invalid identifier")
+	}
+}
+
+func TestRunnerRejectsImplicitOAuthGrantWithoutResultID(t *testing.T) {
+	for _, operation := range []string{"resume", "complete-oauth-grant"} {
+		t.Run(operation, func(t *testing.T) {
+			clearCLISensitiveEnvironment(t)
+			cfg := sessionAuditConfig(t.TempDir(), "http://127.0.0.1:1")
+			vault := credentials.NewMemoryStore()
+			m, _, logger := sessionAuditManager(t, cfg, vault)
+			job, err := m.Submit(jobs.Spec{ID: sessionAuditJobID, Email: sessionAuditEmail, Operation: operation})
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.Cancel(job.ID)
+			path := filepath.Join(cfg.OutputRoot, job.ID, "oauth-grant.json")
+			grant := cliTestGrant(job.Email)
+			grant.AuthBase, grant.ChatGPTBase = cfg.AuthBase, cfg.ChatGPTBase
+			if err := protocol.WriteSavedOAuthGrant(path, grant); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = makeJobRunnerWithCredentials(cfg, m, logger, vault, true)(t.Context(), job, func(jobs.JobEvent) {})
+			if err == nil || !strings.Contains(err.Error(), "OAUTH_RESULT_ID_INVALID") {
+				t.Error("missing result ID did not stop local completion")
+			}
+			if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
+				t.Error("unbound grant was modified or consumed", err)
+			}
+			if _, err := os.Stat(filepath.Join(cfg.OutputRoot, job.ID, "sub2api-import-oauth.json")); !os.IsNotExist(err) {
+				t.Error("unbound grant produced an export")
+			}
+		})
 	}
 }
 

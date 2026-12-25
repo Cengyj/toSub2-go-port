@@ -86,6 +86,7 @@ func TestPoolManualWaitHTTPRequiresActualExitAndReleasesPolicySave(t *testing.T)
 				request := map[string]any{"operationId": "manual-wait-parent", "policyRevision": policy.Revision, "configRevision": connection.Revision}
 				path := "/api/inventory/targets/" + target + "/"
 				admitted := frontendRequest(s, http.MethodPost, path+"execute", request, s.token)
+				request["expectedAction"] = "execute"
 				var run replenish.Run
 				if admitted.Code != http.StatusOK || json.Unmarshal(admitted.Body.Bytes(), &run) != nil || run.Code != "waiting_account" || len(run.AccountAttempts) != 1 {
 					t.Fatalf("manual HTTP execution did not queue its real child: HTTP %d %s", admitted.Code, admitted.Body)

@@ -311,7 +311,7 @@ func TestInsightReliabilitySnapshotsReadAccountInventoryOncePerPage(t *testing.T
 		accounts[i] = Account{ID: ids[i], AuthorizationMethod: "chatgpt", Revision: "one", CanQuery: true}
 	}
 	var reads, acquisitions atomic.Int32
-	s, err := New(t.TempDir(), Provider{Accounts: func() []Account { reads.Add(1); return accounts }, Acquire: func(context.Context, string) (*Lease, error) {
+	s, err := New(t.TempDir(), Provider{ListRetainedIDs: noRetainedAccounts, ListAccounts: func() ([]Account, error) { reads.Add(1); return accounts, nil }, Acquire: func(context.Context, string) (*Lease, error) {
 		acquisitions.Add(1)
 		return nil, errors.New("not expected")
 	}})
@@ -337,9 +337,9 @@ func TestInsightReliabilityStartupAdmissionRemainsBoundedAcrossWakeups(t *testin
 	}
 	var calls atomic.Int32
 	var clock *reliabilityClock
-	s, err := New(t.TempDir(), Provider{Accounts: func() []Account { return accounts }, Acquire: func(ctx context.Context, id string) (*Lease, error) {
+	s, err := New(t.TempDir(), Provider{ListRetainedIDs: noRetainedAccounts, ListAccounts: func() ([]Account, error) { return accounts, nil }, Acquire: func(ctx context.Context, id string) (*Lease, error) {
 		calls.Add(1)
-		return &Lease{Context: ctx, Validate: func() error { return ctx.Err() }, Release: func() {}, Query: func(context.Context, protocol.InsightsOptions) protocol.InsightResult {
+		return &Lease{Context: ctx, AuthorizationRevision: "one", Validate: func() error { return ctx.Err() }, Release: func() {}, Query: func(context.Context, protocol.InsightsOptions) protocol.InsightResult {
 			return protocol.InsightResult{Usage: &protocol.InsightUsage{Source: "codex_wham", ObservedAt: clock.now()}, AttemptedComponents: []string{"usage"}}
 		}}, nil
 	}})

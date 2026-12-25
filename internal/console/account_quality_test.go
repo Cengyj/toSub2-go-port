@@ -26,17 +26,24 @@ func qualityAPIFixture(t *testing.T, run func(context.Context, modelprobe.Option
 	}
 	calls := new(atomic.Int32)
 	service, err := accountquality.New(s.cfg.OutputRoot, accountquality.Provider{
-		Accounts: func() []accountquality.Account {
-			return []accountquality.Account{{ID: "normal-10", Key: "synthetic-account-a", Revision: "r1", CanCheck: true}, {ID: "second-20", Key: "synthetic-account-b", Revision: "r1", CanCheck: true}, {ID: "unavailable", Key: "synthetic-account-c", Revision: "r1", Reason: "尚无授权"}}
+		ListAccounts: func() ([]accountquality.Account, error) {
+			return []accountquality.Account{
+				{ID: "normal-10", AccountVersion: "normal-10-row", Key: "synthetic-account-a", Revision: "r1", CanCheck: true},
+				{ID: "second-20", AccountVersion: "second-20-row", Key: "synthetic-account-b", Revision: "r1", CanCheck: true},
+				{ID: "unavailable", AccountVersion: "unavailable-row", Key: "synthetic-account-c", Revision: "r1", Reason: "尚无授权"},
+			}, nil
 		},
 		Acquire: func(ctx context.Context, id string) (*accountquality.Lease, error) {
-			return &accountquality.Lease{Context: ctx, Identity: "synthetic-identity-" + id, Validate: ctx.Err, Release: func() {}, Probe: func(ctx context.Context, o modelprobe.Options) (modelprobe.Result, error) {
-				calls.Add(1)
-				if run != nil {
-					return run(ctx, o)
-				}
-				return modelprobe.Result{Model: o.Model, RuleVersion: modelprobe.RuleVersion, Verdict: "normal", Score: modelprobe.TotalQuestions, Total: modelprobe.TotalQuestions, CheckedAt: time.Now().UTC()}, nil
-			}}, nil
+			return &accountquality.Lease{
+				Context: ctx, Identity: "synthetic-identity-" + id, Validate: ctx.Err, Release: func() {},
+				AccountVersion: id + "-row", AuthorizationRevision: "r1",
+				Probe: func(ctx context.Context, o modelprobe.Options) (modelprobe.Result, error) {
+					calls.Add(1)
+					if run != nil {
+						return run(ctx, o)
+					}
+					return modelprobe.Result{Model: o.Model, RuleVersion: modelprobe.RuleVersion, Verdict: "normal", Score: modelprobe.TotalQuestions, Total: modelprobe.TotalQuestions, CheckedAt: time.Now().UTC()}, nil
+				}}, nil
 		},
 	})
 	if err != nil {
@@ -77,11 +84,11 @@ func TestAccountQualityAPIManualNeedsModelAndReadsNeverGenerateContent(t *testin
 	if calls.Load() != 0 {
 		t.Fatal("read triggered inference")
 	}
-	w := accountInsightAPIRequest(s, http.MethodPost, "/api/account-quality/refresh", `{"ids":["normal-10"]}`)
+	w := accountInsightAPIRequest(s, http.MethodPost, "/api/account-quality/refresh", accountInsightJSON(t, selectedObservationRequest("normal-10")))
 	if w.Code != http.StatusBadRequest || calls.Load() != 0 {
 		t.Fatal("empty model admitted", w.Code)
 	}
-	w = accountInsightAPIRequest(s, http.MethodPost, "/api/account-quality/refresh", `{"ids":["normal-10"],"options":{"model":"synthetic-selected","reasoningEffort":"low"}}`)
+	w = accountInsightAPIRequest(s, http.MethodPost, "/api/account-quality/refresh", accountInsightJSON(t, selectedQualityRequestWithOptions()))
 	if w.Code != http.StatusAccepted {
 		t.Fatal("one-off selection refused", w.Code, w.Body.String())
 	}
@@ -100,8 +107,9 @@ func TestAccountQualityAPIExplicitRefreshDeduplicatesAndCancels(t *testing.T) {
 		return modelprobe.Result{}, ctx.Err()
 	})
 	enableQualityAPI(t, s)
+	var checkID string
 	for i := 0; i < 2; i++ {
-		w := accountInsightAPIRequest(s, http.MethodPost, "/api/account-quality/refresh", `{"ids":["normal-10"]}`)
+		w := accountInsightAPIRequest(s, http.MethodPost, "/api/account-quality/refresh", accountInsightJSON(t, selectedObservationRequest("normal-10")))
 		if w.Code != http.StatusAccepted {
 			t.Fatalf("refresh: %d %s", w.Code, w.Body.String())
 		}
@@ -109,7 +117,10 @@ func TestAccountQualityAPIExplicitRefreshDeduplicatesAndCancels(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &receipt); err != nil {
 			t.Fatal(err)
 		}
-		if i == 0 && len(receipt.Accepted) != 1 || i == 1 && len(receipt.Merged) != 1 {
+		if i == 0 {
+			checkID = receipt.CheckID
+		}
+		if checkID == "" || receipt.CheckID != checkID || i == 0 && len(receipt.Accepted) != 1 || i == 1 && len(receipt.Merged) != 1 {
 			t.Fatalf("wrong admission: %+v", receipt)
 		}
 	}
@@ -118,7 +129,9 @@ func TestAccountQualityAPIExplicitRefreshDeduplicatesAndCancels(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("probe not started")
 	}
-	w := accountInsightAPIRequest(s, http.MethodPost, "/api/account-quality/cancel", `{"ids":["normal-10"]}`)
+	w := accountInsightAPIRequest(s, http.MethodPost, "/api/account-quality/cancel", accountInsightJSON(t, map[string]any{
+		"ids": []string{"normal-10"}, "checkIds": map[string]string{"normal-10": checkID},
+	}))
 	if w.Code != 200 {
 		t.Fatalf("cancel: %d", w.Code)
 	}
@@ -156,7 +169,7 @@ func TestAccountQualityAPIRejectsInvalidScopeAndUnsafeMethods(t *testing.T) {
 func TestAccountQualityAPIResultsAreCredentialFreeAndCorrectlyScoped(t *testing.T) {
 	s, _ := qualityAPIFixture(t, nil)
 	enableQualityAPI(t, s)
-	w := accountInsightAPIRequest(s, http.MethodPost, "/api/account-quality/refresh", `{"ids":["normal-10"]}`)
+	w := accountInsightAPIRequest(s, http.MethodPost, "/api/account-quality/refresh", accountInsightJSON(t, selectedObservationRequest("normal-10")))
 	if w.Code != 202 {
 		t.Fatal(w.Code, w.Body.String())
 	}

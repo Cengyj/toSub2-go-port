@@ -14,9 +14,12 @@ import (
 )
 
 type accountExpiryRequest struct {
-	ExpiresAt *string                   `json:"expiresAt"`
-	TimeZone  string                    `json:"timeZone"`
-	Account   accountExpiryConfirmation `json:"account"`
+	ExpiresAt *string `json:"expiresAt"`
+	TimeZone  string  `json:"timeZone"`
+	Account   struct {
+		accountIdentityRequest
+		ManualExpiresAt *string `json:"manualExpiresAt"`
+	} `json:"account"`
 }
 
 func (body *accountExpiryRequest) UnmarshalJSON(data []byte) error {
@@ -24,35 +27,6 @@ func (body *accountExpiryRequest) UnmarshalJSON(data []byte) error {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	return decoder.Decode((*plain)(body))
-}
-
-// Keep Account as a value so an explicit null reaches validation. Only an
-// omitted account uses the legacy ID-only contract.
-type accountExpiryConfirmation struct {
-	expected *jobs.ManualExpirySelection
-}
-
-func (confirmation *accountExpiryConfirmation) UnmarshalJSON(data []byte) error {
-	var account struct {
-		accountIdentityRequest
-		ManualExpiresAt *string `json:"manualExpiresAt"`
-	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&account); err != nil {
-		return err
-	}
-	if !safePathID(account.ID) || strings.TrimSpace(account.Email) == "" || account.CreatedAt == nil || account.ManualExpiresAt == nil {
-		return errors.New("账号确认信息不完整")
-	}
-	previous, err := jobs.NormalizeExpiry(*account.ManualExpiresAt)
-	if err != nil || previous == "" && *account.ManualExpiresAt != "" {
-		return errors.New("原手动到期时间无效")
-	}
-	confirmation.expected = &jobs.ManualExpirySelection{
-		ID: account.ID, Email: account.Email, CreatedAt: *account.CreatedAt, ManualExpiresAt: previous,
-	}
-	return nil
 }
 
 // setAccountExpiry changes local display metadata without touching credentials,
@@ -68,11 +42,18 @@ func (s *Server) setAccountExpiry(w http.ResponseWriter, r *http.Request, id str
 		writeError(w, http.StatusBadRequest, "请填写到期时间；清除手动设置时请传入空字符串")
 		return
 	}
-	if body.Account.expected == nil {
-		if _, exists := s.jobs.Get(id); !exists {
-			writeError(w, http.StatusNotFound, "job not found")
-			return
-		}
+	account := body.Account
+	if !safePathID(account.ID) || strings.TrimSpace(account.Email) == "" || account.CreatedAt == nil || account.ManualExpiresAt == nil {
+		writeError(w, http.StatusBadRequest, "请核对账号身份和原手动到期时间后重新提交")
+		return
+	}
+	previous, err := jobs.NormalizeExpiry(*account.ManualExpiresAt)
+	if err != nil || previous == "" && *account.ManualExpiresAt != "" {
+		writeError(w, http.StatusBadRequest, "原手动到期时间无效")
+		return
+	}
+	expected := jobs.ManualExpirySelection{
+		ID: account.ID, Email: account.Email, CreatedAt: *account.CreatedAt, ManualExpiresAt: previous,
 	}
 	var expires *time.Time
 	if *body.ExpiresAt != "" {
@@ -83,7 +64,7 @@ func (s *Server) setAccountExpiry(w http.ResponseWriter, r *http.Request, id str
 		}
 		expires = &value
 	}
-	updated, err := s.jobs.SetManualExpiryChecked(r.Context(), id, expires, body.Account.expected)
+	updated, err := s.jobs.SetManualExpiryChecked(r.Context(), id, expires, &expected)
 	if err != nil {
 		if errors.Is(err, jobs.ErrManualExpiryChanged) {
 			writeJSON(w, http.StatusConflict, map[string]any{"code": "ACCOUNT_SELECTION_CHANGED", "outcome": "failed", "uncertain": false, "error": jobs.ErrManualExpiryChanged.Error()})

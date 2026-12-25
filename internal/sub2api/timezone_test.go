@@ -80,7 +80,7 @@ func TestMonitorTimezonePersistsRestoresAndRejectsInvalidUpdate(t *testing.T) {
 	if restored.Configuration().OpenAIRequestTimezone != "Asia/Shanghai" {
 		t.Fatal("invalid update changed previous monitor timezone")
 	}
-	if err := os.WriteFile(path, []byte(`{"version":1,"openaiRequestTimezone":"Local"}`), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(`{"version":2,"openaiRequestTimezone":"Local"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := restored.Load(); !errors.Is(err, ErrInvalidOpenAIRequestTimezone) {
@@ -89,7 +89,7 @@ func TestMonitorTimezonePersistsRestoresAndRejectsInvalidUpdate(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"version":1}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if restored = NewMonitorService(nil, MonitorConfig{}, MonitorHooks{}, path); restored.Configuration().OpenAIRequestTimezone != DefaultOpenAIRequestTimezone {
-		t.Fatal("old state without timezone did not receive default")
+	if restored = NewMonitorService(nil, MonitorConfig{}, MonitorHooks{}, path); !errors.Is(restored.LoadError(), ErrMonitorStateUnavailable) {
+		t.Fatal("retired state received current defaults")
 	}
 }

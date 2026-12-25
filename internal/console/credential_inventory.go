@@ -139,10 +139,6 @@ func inventoryObservationLog(name string, o *replenish.Summary) slog.Attr {
 func (s *Server) StartInventory(ctx context.Context) {
 	if s.poolPipeline != nil {
 		s.poolPipeline.Start(ctx)
-		return
-	}
-	if s.replenish != nil {
-		s.replenish.Start(ctx)
 	}
 }
 func (s *Server) inventoryGuard(ctx context.Context, i inventory.Item) error {
@@ -173,25 +169,14 @@ func (s *Server) inventoryConnection(t string) replenish.Connection {
 		if err != nil {
 			return replenish.Connection{Issue: "upload_settings_unreadable"}
 		}
-		var cfg sub2api.Config
-		var opts sub2api.UploadOptions
-		if raw != nil {
-			cfg, opts, err = parseSavedUploadSettings(raw)
-			if err != nil {
-				return replenish.Connection{Issue: "upload_settings_invalid"}
-			}
-			stamp = []any{t, cfg.BaseURL, cfg.APIKey, opts}
-		} else {
-			// Older installations may only have the monitor's persisted connection.
-			var saved sub2api.MonitorConfig
-			var ok bool
-			cfg, saved, ok = s.confirmedSub2Settings()
-			if !ok {
-				return replenish.Connection{BaseURL: cfg.BaseURL}
-			}
-			opts = monitorUploadOptions(saved)
-			stamp = []any{t, cfg.BaseURL, saved.CredentialRef, opts}
+		if raw == nil {
+			return replenish.Connection{}
 		}
+		cfg, opts, err := parseSavedUploadSettings(raw)
+		if err != nil {
+			return replenish.Connection{Issue: "upload_settings_invalid"}
+		}
+		stamp = []any{t, cfg.BaseURL, cfg.APIKey, opts}
 		c.BaseURL = cfg.BaseURL
 		c.Adapter, e = remote.NewSub2API(cfg, opts)
 		c.Sub2APIUpload = &opts
@@ -214,7 +199,7 @@ func (s *Server) inventoryConnection(t string) replenish.Connection {
 	return c
 }
 
-// Return the applied legacy monitor connection and its durable key reference.
+// Return the applied Sub2API connection and its durable key reference.
 func (s *Server) confirmedSub2Settings() (sub2api.Config, sub2api.MonitorConfig, bool) {
 	s.monitorMu.Lock()
 	defer s.monitorMu.Unlock()
@@ -318,7 +303,7 @@ func inventoryError(w http.ResponseWriter, e error) {
 		out["outcome"] = "accepted"
 	case errors.Is(e, inventory.ErrMaterialMissing):
 		code, msg = "material_missing", "本地材料文件缺失"
-	case errors.Is(e, inventory.ErrDecrypt):
+	case errors.Is(e, inventory.ErrMaterialUnreadable):
 		code, msg = "material_unreadable", "材料读取或校验失败"
 	case errors.Is(e, inventory.ErrUncertain), errors.Is(e, replenish.ErrStorage):
 		code, msg = "commit_unconfirmed", "本地记录未能确认，请读取操作记录核实"
@@ -372,31 +357,6 @@ func (s *Server) inventoryAPI(w http.ResponseWriter, r *http.Request) {
 	var e error
 	q := r.URL.Query()
 	switch {
-	case path == "automatic-target" && r.Method == http.MethodGet:
-		view := s.monitorSafety(ctx)
-		if e = view.Inventory.SelectionError; e == nil {
-			result = struct {
-				*replenish.AutomaticTarget
-				PauseReason string `json:"pauseReason,omitempty"`
-			}{view.Inventory.Selection, view.Reason}
-		}
-	case path == "automatic-target" && r.Method == http.MethodPut:
-		if s.poolMonitorGate.Load() != nil {
-			writeError(w, http.StatusConflict, "策略入口已统一，请在号池监控选择模式和目标后保存并应用")
-			return
-		}
-		var request struct {
-			Target   *string `json:"target"`
-			Revision *int64  `json:"revision"`
-		}
-		if !decodeJSON(w, r, &request) {
-			return
-		}
-		if request.Target == nil || request.Revision == nil || *request.Revision < 0 {
-			inventoryError(w, inventory.ErrInvalid)
-			return
-		}
-		result, e = s.replenish.SelectAutomaticTarget(ctx, *request.Target, *request.Revision)
 	case path == "imports" && r.Method == http.MethodPost:
 		s.importInventory(w, r)
 		return
@@ -505,16 +465,6 @@ func (s *Server) inventoryAPI(w http.ResponseWriter, r *http.Request) {
 			if ctx.Err() != nil {
 				return
 			}
-		case len(parts) == 3 && parts[2] == "policy" && r.Method == http.MethodPut:
-			if s.poolMonitorGate.Load() != nil {
-				writeError(w, http.StatusConflict, "策略入口已统一，请在号池监控选择目标后保存并应用")
-				return
-			}
-			var p inventoryPolicyRequest
-			if !decodeJSON(w, r, &p) {
-				return
-			}
-			result, e = s.replenish.Save(ctx, t, replenish.Policy(p))
 		case len(parts) == 3 && parts[2] == "manual-upload" && r.Method == http.MethodPost:
 			var request struct {
 				OperationID    string                `json:"operationId"`

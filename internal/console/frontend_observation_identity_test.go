@@ -3,11 +3,11 @@ package console
 import "testing"
 
 const observedAccountSetup = qualityHookSetup + `
-var targetOptions={...qualityOptions,ids:["one","two"],subjects:["one","two"].map(id=>({id,email:id+"@example.invalid",authorizationMethod:"chatgpt",createdAt:"2026-12-01T00:00:00.000000001Z",attempt:1,lastOperationAt:"2026-12-02T00:00:00Z"}))};
+var targetOptions={...qualityOptions,ids:["one","two"],subjects:["one","two"].map(id=>({...observedAccount(id),email:id+"@example.invalid",createdAt:"2026-12-01T00:00:00.000000001Z",attempt:1,lastOperationAt:"2026-12-02T00:00:00Z"}))};
 function renderObserved(){return probe?renderQuality(targetOptions):renderHook(targetOptions)}
 function observedPage(version) {
  const snapshots={};
- for(const id of targetOptions.ids) snapshots[id]=probe?{...qualitySnapshot(id),revision:version,authorizationRevision:"rev-"+id,lastResult:{score:1}}:{id,authorizationMethod:"chatgpt",authorizationRevision:"rev-"+id,revision:version,refreshState:"eligible",canQuery:true,usage:{used:version}};
+ for(const id of targetOptions.ids) snapshots[id]=probe?{...qualitySnapshot(id),revision:version,authorizationRevision:"rev-"+id,lastResult:{score:1}}:{...observedAccount(id),authorizationRevision:"rev-"+id,revision:version,refreshState:"eligible",canQuery:true,usage:{used:version}};
  return {snapshots,status:qualityStatus};
 }
 var observed=renderObserved();

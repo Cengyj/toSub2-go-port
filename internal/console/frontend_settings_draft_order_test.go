@@ -6,6 +6,7 @@ func TestFrontendAppSettingsSaveRetainsEditsMadeInFlight(t *testing.T) {
 	for _, section := range []string{"mail", "sub2api"} {
 		t.Run(section, func(t *testing.T) {
 			vm := frontendAppVM(t)
+			loadAppSettings(t, vm, section)
 			if err := vm.Set("draftSection", section); err != nil {
 				t.Fatal(err)
 			}
@@ -18,7 +19,7 @@ save({preventDefault(){}});
 const update=draftSection==="mail"?dialog.props.setMailRequestSettingsDraft:dialog.props.setSub2apiSettingsDraft;
 update(current=>({...current,...(draftSection==="mail"?{headersText:'{"X-Synthetic":"later-edit"}'}:{baseUrl:"https://later-edit.invalid"})}));
 // The input update can be queued before React publishes another render.
-requests[0].resolve({ok:true,status:200,json:async()=>({configured:true})});
+ackAppSettings(requests[0]);
 `)
 			frontendPollingRun(t, vm, `
 dialog=find(render(),dialogType);
@@ -37,12 +38,12 @@ if(draftSection==="sub2api"){
 (draftSection==="mail"?dialog.props.saveMailRequestSettings:dialog.props.saveSub2ApiSettings)({preventDefault(){}});
 assert(requests.length===2,"preserved draft could not be explicitly saved");
 const submitted=JSON.parse(requests[1].options.body).config;
-assert(draftSection==="mail"?submitted.headers["X-Synthetic"]==="later-edit":submitted.baseUrl==="https://later-edit.invalid","explicit second save sent the older draft");
-requests[1].resolve({ok:true,status:200,json:async()=>({configured:true})});
+assert(draftSection==="mail"?JSON.parse(submitted.headersText)["X-Synthetic"]==="later-edit":submitted.baseUrl==="https://later-edit.invalid","explicit second save sent the older draft");
+ackAppSettings(requests[1]);
 `)
 			frontendPollingRun(t, vm, `
 var tree=render(),finalPage=find(tree,"ConfigurationPage");
-assert(!find(tree,dialogType)&&!finalPage.props.saving,"unchanged successful draft no longer closed normally");
+assert(find(tree,dialogType)&&!finalPage.props.saving&&!finalPage.props.dirty,"confirmed save did not settle this editor");
 assert(draftSection==="mail"?finalPage.props.mail.headersText.includes("later-edit"):finalPage.props.sub2api.baseUrl==="https://later-edit.invalid","confirmed later save did not publish its active configuration");
 assert(requests.length===2,"explicit second save triggered an automatic extra write");
 `)
@@ -52,6 +53,7 @@ assert(requests.length===2,"explicit second save triggered an automatic extra wr
 
 func TestFrontendSub2SettingsSavePreservesReturnToPreviousDraft(t *testing.T) {
 	vm := frontendAppVM(t)
+	loadAppSettings(t, vm, "sub2api")
 	frontendPollingRun(t, vm, `
 // Exercise the production passive settings synchronization effect while
 // keeping unrelated App polling disabled in this focused harness.
@@ -64,7 +66,7 @@ dialog.props.setSub2apiSettingsDraft(current=>({...current,baseUrl:"https://subm
 dialog.props.setSub2apiSettingsDraft(current=>({...current,adminApiKey:"`+rotatedScopedKey+`"}));
 dialog=find(renderSettings(),"Sub2ApiSettingsDialog");dialog.props.saveSub2ApiSettings({preventDefault(){}});
 dialog.props.setSub2apiSettingsDraft(originalDraft);
-requests[0].resolve({ok:true,status:200,json:async()=>({configured:true})});
+ackAppSettings(requests[0]);
 `)
 	frontendPollingRun(t, vm, `
 renderSettings();var tree=renderSettings(),dialog=find(tree,"Sub2ApiSettingsDialog"),page=find(tree,"ConfigurationPage");

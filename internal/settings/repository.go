@@ -8,7 +8,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -21,6 +20,9 @@ import (
 	"tosub2-go-port/internal/privatefile"
 	"tosub2-go-port/internal/privatestate"
 )
+
+// Browser clients must be able to round-trip a saved revision exactly.
+const maxRevision int64 = 1<<53 - 1
 
 type Scope string
 
@@ -36,9 +38,9 @@ const (
 var (
 	ErrInvalid     = errors.New("SETTINGS_INVALID: 配置范围、版本或内容无效")
 	ErrBusy        = errors.New("配置正在由其他操作使用，本次未更改配置，请稍后重试")
-	ErrConflict    = errors.New("SETTINGS_CONFLICT: 服务端配置已变化，请明确重新读取后再保存；浏览器配置仍保留")
-	ErrUnavailable = errors.New("SETTINGS_UNAVAILABLE: 受保护的配置存储不可用，未清除浏览器配置")
-	ErrUncertain   = errors.New("SETTINGS_UNCERTAIN: 配置保存结果待核实，未清除浏览器配置；请先读取并确认保存结果")
+	ErrConflict    = errors.New("SETTINGS_CONFLICT: 服务端配置已变化，请明确重新读取后再保存，当前草稿保留")
+	ErrUnavailable = errors.New("SETTINGS_UNAVAILABLE: 本地配置存储不可用，请核对目录和权限")
+	ErrUncertain   = errors.New("SETTINGS_UNCERTAIN: 配置保存结果待核实，请先读取并确认保存结果")
 )
 
 // Snapshot.Config is private. It may only be returned by authenticated,
@@ -59,7 +61,7 @@ type Repository struct {
 	syncDir   func(string) error
 	sub2      struct {
 		sync.Mutex
-		seen     atomic.Bool // Presence survives a failed decryption or a later removal.
+		seen     atomic.Bool // Presence survives a failed read or a later removal.
 		revision int64
 		pending  bool
 		file     privatefile.Version
@@ -94,9 +96,7 @@ func (r *Repository) path(scope Scope) string {
 	return filepath.Join(r.root, "console-settings", string(scope)+".json")
 }
 
-// FileInfo identifies a protected snapshot without opening its contents.
-// Even a process lacking the platform key can distinguish legacy installations
-// without a saved document from an existing document it cannot decrypt.
+// FileInfo checks for a private snapshot without reading its contents.
 func (r *Repository) FileInfo(scope Scope) (os.FileInfo, error) {
 	if !validScope(scope) || r == nil || r.root == "" {
 		return nil, ErrUnavailable
@@ -168,7 +168,7 @@ func (repo *Repository) LoadOptional(ctx context.Context, scope Scope) (json.Raw
 // local configuration update finishes; checking then releasing before applying
 // would allow another browser or process to publish a newer generation.
 func (r *Repository) HoldRevision(ctx context.Context, scope Scope, revision int64) (Snapshot, func() error, error) {
-	if !validScope(scope) || revision < 1 {
+	if !validScope(scope) || revision < 1 || revision > maxRevision {
 		return Snapshot{}, nil, ErrInvalid
 	}
 	if !r.Available() {
@@ -220,7 +220,7 @@ func (r *Repository) loadForUse(ctx context.Context, scope Scope, expected int64
 		return Snapshot{}, ErrUncertain
 	}
 	if saved.Revision == 0 && before == nil {
-		return saved, nil // Only installations without protected settings may use legacy defaults.
+		return saved, nil // No connection has been saved for this scope.
 	}
 	if before == nil || saved.Revision == 0 || !r.sameSub2File(before, version) {
 		return Snapshot{}, ErrUncertain
@@ -285,7 +285,7 @@ func (r *Repository) load(ctx context.Context, scope Scope) (Snapshot, error) {
 		r.sub2.seen.Store(true)
 	}
 	var saved Snapshot
-	if json.Unmarshal(raw, &saved) != nil || saved.Version != 1 || saved.Scope != scope || saved.Revision < 1 ||
+	if json.Unmarshal(raw, &saved) != nil || saved.Version != 1 || saved.Scope != scope || saved.Revision < 1 || saved.Revision > maxRevision ||
 		binding.Schema != privatestate.Schema || binding.Identity != privatestate.Identity(identity(scope)) || binding.Operation != strconv.FormatInt(saved.Revision, 10) || validateConfig(saved.Config) != nil {
 		return Snapshot{}, ErrUnavailable
 	}
@@ -315,7 +315,7 @@ func validateConfig(raw json.RawMessage) error {
 // holding it. Two browser tabs or two local processes cannot silently replace
 // each other's configuration. Unknown fields and explicit zero values survive.
 func (r *Repository) Save(ctx context.Context, scope Scope, revision int64, config json.RawMessage) (Snapshot, error) {
-	if !validScope(scope) || revision < 0 || revision == math.MaxInt64 || validateConfig(config) != nil {
+	if !validScope(scope) || revision < 0 || revision >= maxRevision || validateConfig(config) != nil {
 		return Snapshot{}, ErrInvalid
 	}
 	if !r.Available() {
@@ -340,8 +340,7 @@ func (r *Repository) Save(ctx context.Context, scope Scope, revision int64, conf
 		}
 		return Snapshot{}, ErrUnavailable
 	}
-	// A write receipt alone is not sufficient to remove the browser's only
-	// copy. Require decryption and complete configuration readback first.
+	// Confirm the complete saved document before reporting success.
 	readback, err := r.load(ctx, scope)
 	if err != nil || !equal(next, readback) {
 		return r.publication(next, ErrUncertain)
@@ -352,7 +351,7 @@ func (r *Repository) Save(ctx context.Context, scope Scope, revision int64, conf
 // Confirm only completes local durability/readback after an unknown save. It
 // never resends an external request or replaces the configuration.
 func (r *Repository) Confirm(ctx context.Context, scope Scope, revision int64) (Snapshot, error) {
-	if !validScope(scope) || revision < 1 {
+	if !validScope(scope) || revision < 1 || revision > maxRevision {
 		return Snapshot{}, ErrInvalid
 	}
 	if !r.Available() {

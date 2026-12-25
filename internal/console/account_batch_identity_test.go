@@ -25,7 +25,7 @@ func TestAccountConfirmationUsesDirectoryEmailGrouping(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			row := trashIdentityFixture(j)
-			row["email"], row["lastOperationAt"], row["canDownload"] = tc.email, j.LastOperationAt, false
+			row["email"], row["lastOperationAt"], row["canDownload"], row["accountVersion"] = tc.email, j.AccountOperationTime(), false, j.AccountVersion()
 			body := accountInsightJSON(t, map[string]any{"ids": []string{j.ID}, "accounts": []any{row}})
 			response := trashRequest(s, "POST", "/api/jobs/export-source", body)
 			if response.Code != tc.status || (response.Header().Get("Content-Disposition") != "") != (tc.status == 200) {
@@ -55,7 +55,7 @@ func TestAccountConfirmationRequiresExplicitTimestampsOnLegacyHistory(t *testing
 			confirmed := trashIdentityFixture(j)
 			fields := []string{"createdAt"}
 			if path == "/api/jobs/export-source" {
-				confirmed["lastOperationAt"], confirmed["canDownload"] = time.Time{}, false
+				confirmed["lastOperationAt"], confirmed["canDownload"], confirmed["accountVersion"] = time.Time{}, false, j.AccountVersion()
 				fields = append(fields, "lastOperationAt")
 			}
 			send := func(row map[string]any) int {
@@ -94,17 +94,17 @@ func TestAccountConfirmationRequiresExplicitTimestampsOnLegacyHistory(t *testing
 }
 
 func TestBatchAccountCommandsRejectTypedDirectoryInput(t *testing.T) {
-	for _, op := range []string{"delete", "relogin", "reauthorize", "setup-2fa", "add-password"} {
-		t.Run(op, func(t *testing.T) {
+	for _, path := range []string{"/api/account-trash/move", "/api/jobs/relogin-batch", "/api/jobs/reauthorize-batch", "/api/jobs/setup-2fa-batch", "/api/jobs/add-password-batch"} {
+		t.Run(path, func(t *testing.T) {
 			s, m, _ := trashConsole(t)
 			for _, key := range []string{"type", "entryType", "inventoryId", "credentialId", "account", "credential", "CREDENTIAL"} {
 				// Use a missing account so that a regression cannot enqueue work.
 				body := accountInsightJSON(t, map[string]any{"ids": []string{"synthetic-id"}, key: "credential"})
-				if w := trashRequest(s, http.MethodPost, "/api/jobs/"+op+"-batch", body); w.Code != 400 {
+				if w := trashRequest(s, http.MethodPost, path, body); w.Code != 400 {
 					t.Errorf("typed %s reached account lookup: HTTP %d", key, w.Code)
 				}
 			}
-			if op != "delete" {
+			if path != "/api/account-trash/move" {
 				return
 			}
 			j := submitTrashIdentityFixture(t, m, "synthetic-id", "one@example.invalid")
@@ -118,29 +118,58 @@ func TestBatchAccountCommandsRejectTypedDirectoryInput(t *testing.T) {
 				{map[string]any{"accounts": []any{map[string]any{"id": j.ID, "email": "other@example.invalid", "createdAt": j.CreatedAt}}}, 409},
 			} {
 				test.input["ids"] = []string{j.ID}
-				w := trashRequest(s, "POST", "/api/jobs/delete-batch", accountInsightJSON(t, test.input))
+				w := trashRequest(s, "POST", "/api/account-trash/move", accountInsightJSON(t, test.input))
 				if w.Code != test.status || len(m.ListTrash()) != 0 || len(m.List()) != 1 {
 					t.Fatalf("ambiguous batch changed real account: HTTP %d", w.Code)
 				}
 			}
 			body := map[string]any{"jobIds": []string{j.ID}, "accounts": []any{trashIdentityFixture(j)}}
-			if w := trashRequest(s, "POST", "/api/jobs/delete-batch", accountInsightJSON(t, body)); w.Code != 200 || len(m.ListTrash()) != 1 {
+			if w := trashRequest(s, "POST", "/api/account-trash/move", accountInsightJSON(t, body)); w.Code != http.StatusBadRequest || len(m.ListTrash()) != 0 || len(m.List()) != 1 {
+				t.Fatal("obsolete jobIds selection moved the account", w.Code)
+			}
+			body["ids"] = body["jobIds"]
+			delete(body, "jobIds")
+			if w := trashRequest(s, "POST", "/api/account-trash/move", accountInsightJSON(t, body)); w.Code != 200 || len(m.ListTrash()) != 1 {
 				t.Fatal("valid checked batch rejected", w.Code)
 			}
 		})
 	}
 }
 
+func privateSelectionConnections(t *testing.T, s *Server) map[string]any {
+	t.Helper()
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("unadmitted selection reached the uploader")
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(remote.Close)
+	saveCPAFixture(t, s, remote.URL)
+	return manualSub2UploadConfig(t, s, remote.URL)
+}
+
+func postPrivateSelection(s *Server, path string, body, config map[string]any, revision string) *httptest.ResponseRecorder {
+	switch path {
+	case "/api/sub2api/upload":
+		request := maps.Clone(body)
+		request["config"] = config
+		return postWithUploadRevision(s, path, request, sub2TestHeader, revision)
+	case "/api/cpa/upload":
+		return postWithCPARevision(s, path, body, revision)
+	default:
+		return frontendRequest(s, http.MethodPost, path, body, s.token)
+	}
+}
+
 func TestAccountPrivateSelectionsRejectDirectoryKinds(t *testing.T) {
-	s, _, _ := trashConsole(t)
-	for _, path := range []string{"/api/jobs/download-batch", "/api/jobs/export-source", "/api/cpa/upload", "/api/sub2api/upload"} {
+	s, m := newMonitorTestServer(t)
+	config := privateSelectionConnections(t, s)
+	job := savedManualUploadFixture(t, s, m, "typed-selection")
+	for _, path := range []string{localReadPath, "/api/jobs/export-source", "/api/cpa/upload", "/api/sub2api/upload"} {
 		t.Run(path, func(t *testing.T) {
 			for _, key := range []string{"type", "entryType", "inventoryId", "credentialId", "account", "credential"} {
-				body := map[string]any{"ids": []string{"missing"}, key: "credential"}
-				if path == "/api/sub2api/upload" {
-					body["config"] = map[string]any{"baseUrl": "https://synthetic.invalid", "adminApiKey": fixtureScopedKey, "groupIds": []int{2}}
-				}
-				if w := frontendRequest(s, http.MethodPost, path, body, s.token); w.Code != 400 {
+				body := confirmedPrivateSelection(s, job.ID)
+				body[key] = "credential"
+				if w := postPrivateSelection(s, path, body, config, "1"); w.Code != 400 {
 					t.Errorf("typed %s reached account access: HTTP %d", key, w.Code)
 				}
 			}
@@ -148,30 +177,37 @@ func TestAccountPrivateSelectionsRejectDirectoryKinds(t *testing.T) {
 	}
 }
 
-func TestAccountSelectionRejectsConflictingLegacyIDs(t *testing.T) {
-	for _, path := range []string{"/api/jobs/delete-batch", "/api/jobs/download-batch", "/api/jobs/export-source", "/api/cpa/upload", "/api/sub2api/upload"} {
+func TestAccountSelectionRejectsObsoleteJobIDs(t *testing.T) {
+	s, m := newMonitorTestServer(t)
+	config := privateSelectionConnections(t, s)
+	j := submitTrashIdentityFixture(t, m, "synthetic-id", "one@example.invalid")
+	for _, path := range []string{"/api/account-trash/move", localReadPath, "/api/jobs/export-source", "/api/cpa/upload", "/api/sub2api/upload"} {
 		t.Run(path, func(t *testing.T) {
-			s, _, _ := trashConsole(t)
-			for _, ids := range []any{[]string{"missing"}, []string{}, nil} {
-				body := map[string]any{"ids": ids, "JobIDs": []string{"different"}}
-				if path == "/api/sub2api/upload" {
-					body["config"] = map[string]any{"baseUrl": "https://synthetic.invalid", "adminApiKey": fixtureScopedKey, "groupIds": []int{2}}
+			for _, body := range []map[string]any{
+				{"ids": []string{j.ID}, "JobIDs": []string{"different"}},
+				{"ids": []string{}, "jobIds": []string{"different"}},
+				{"ids": nil, "jobIds": []string{"different"}},
+				{"ids": []string{j.ID}, "jobIds": []string{j.ID}},
+				{"ids": []string{j.ID}, "jobIds": nil},
+				{"jobIds": []string{j.ID}},
+			} {
+				if path == "/api/account-trash/move" {
+					body["accounts"] = []any{trashIdentityFixture(j)}
+				} else {
+					body["accounts"] = confirmedAccountRows(s, j.ID)
 				}
-				if w := frontendRequest(s, http.MethodPost, path, body, s.token); w.Code != 400 {
-					t.Errorf("contradictory selection reached account access: HTTP %d", w.Code)
+				if w := postPrivateSelection(s, path, body, config, "1"); w.Code != 400 {
+					t.Errorf("obsolete selection field reached account access: HTTP %d", w.Code)
 				}
 			}
 		})
 	}
-	s, m, _ := trashConsole(t)
-	j := submitTrashIdentityFixture(t, m, "synthetic-id", "one@example.invalid")
-	selection := map[string]any{"ids": []string{j.ID}, "jobIds": []string{"other"}}
-	if w := frontendRequest(s, http.MethodPost, "/api/jobs/delete-batch", selection, s.token); w.Code != 400 || len(m.ListTrash()) != 0 {
-		t.Fatalf("contradictory selection moved account: HTTP %d", w.Code)
+	if len(m.ListTrash()) != 0 || len(m.List()) != 1 {
+		t.Fatal("obsolete selection moved the account")
 	}
-	selection["jobIds"] = selection["ids"]
-	if w := frontendRequest(s, http.MethodPost, "/api/jobs/delete-batch", selection, s.token); w.Code != 200 || len(m.ListTrash()) != 1 {
-		t.Fatalf("identical legacy alias rejected: HTTP %d", w.Code)
+	selection := map[string]any{"ids": []string{j.ID}, "accounts": []any{trashIdentityFixture(j)}}
+	if w := frontendRequest(s, http.MethodPost, "/api/account-trash/move", selection, s.token); w.Code != http.StatusOK || len(m.ListTrash()) != 1 {
+		t.Fatalf("current selection rejected: HTTP %d", w.Code)
 	}
 }
 
@@ -185,19 +221,16 @@ func TestPrivateAccountSelectionChecksBeforeReadingOrSending(t *testing.T) {
 		writeScopedReceipt(w, "created", 41)
 	}))
 	defer remote.Close()
-	stamp := job.LastOperationAt
-	if stamp.IsZero() {
-		stamp = job.UpdatedAt
-	}
-	confirmed := map[string]any{"id": job.ID, "email": job.Email, "createdAt": job.CreatedAt, "lastOperationAt": stamp, "canDownload": true}
+	saveCPAFixture(t, s, remote.URL)
+	config := map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey, "groupIds": []int{7}}
+	configureManualSub2Upload(t, s, config)
+	stamp := job.AccountOperationTime()
+	confirmed := localReadAccount(job)
 	for _, path := range []string{"/api/jobs/download-batch?format=sub2api", "/api/jobs/export-source", "/api/cpa/upload", "/api/sub2api/upload"} {
 		t.Run(path, func(t *testing.T) {
 			submit := func(accounts any) *httptest.ResponseRecorder {
 				body := map[string]any{"ids": []string{job.ID}, "accounts": accounts}
-				if path == "/api/sub2api/upload" {
-					body["config"] = map[string]any{"baseUrl": remote.URL, "adminApiKey": fixtureScopedKey, "groupIds": []int{7}}
-				}
-				return frontendRequest(s, http.MethodPost, path, body, s.token)
+				return postPrivateSelection(s, path, body, config, "1")
 			}
 			for field, value := range map[string]any{"accountVersion": "previous-version", "email": "other@example.invalid", "createdAt": job.CreatedAt.Add(-time.Nanosecond), "lastOperationAt": stamp.Add(-time.Nanosecond), "canDownload": false} {
 				entry := maps.Clone(confirmed)
@@ -212,6 +245,11 @@ func TestPrivateAccountSelectionChecksBeforeReadingOrSending(t *testing.T) {
 					t.Errorf("incomplete or ambiguous selection reached operation: HTTP %d", got.Code)
 				}
 			}
+			unversioned := maps.Clone(confirmed)
+			delete(unversioned, "accountVersion")
+			if got := submit([]any{unversioned}); got.Code != http.StatusBadRequest {
+				t.Errorf("unversioned confirmation accepted, HTTP %d", got.Code)
+			}
 			for _, version := range []any{nil, "", " ", 1, false} {
 				invalid := maps.Clone(confirmed)
 				invalid["accountVersion"] = version
@@ -223,9 +261,7 @@ func TestPrivateAccountSelectionChecksBeforeReadingOrSending(t *testing.T) {
 				t.Fatalf("unexpected requests before confirmation: %d", requests.Load())
 			}
 			if path == "/api/jobs/download-batch?format=sub2api" || path == "/api/sub2api/upload" {
-				current := maps.Clone(confirmed)
-				current["accountVersion"] = job.AccountVersion()
-				if got := submit([]any{current}); got.Code != 200 {
+				if got := submit([]any{confirmed}); got.Code != 200 {
 					t.Errorf("current selection refused: HTTP %d", got.Code)
 				}
 			}
@@ -233,6 +269,34 @@ func TestPrivateAccountSelectionChecksBeforeReadingOrSending(t *testing.T) {
 	}
 	if requests.Load() != 1 {
 		t.Errorf("fresh confirmation sent %d requests, want 1", requests.Load())
+	}
+}
+
+func TestPrivateExportsRequireCompleteOrderedConfirmations(t *testing.T) {
+	s, m := newMonitorTestServer(t)
+	first := savedManualUploadFixture(t, s, m, "first-selection")
+	second := savedManualUploadFixture(t, s, m, "second-selection")
+	ids := []string{first.ID, second.ID}
+	rows := confirmedAccountRows(s, ids...)
+	for _, path := range []string{localReadPath, "/api/jobs/export-source"} {
+		t.Run(path, func(t *testing.T) {
+			for _, body := range []map[string]any{
+				{"ids": ids},
+				{"ids": ids, "accounts": rows[:1]},
+				{"ids": ids, "accounts": []any{rows[1], rows[0]}},
+				{"ids": ids, "accounts": []any{rows[0], rows[0]}},
+			} {
+				w := frontendRequest(s, http.MethodPost, path, body, s.token)
+				assertLocalReadRefusal(t, w, http.StatusBadRequest)
+				if bytes.Contains(w.Body.Bytes(), []byte(first.Email)) || bytes.Contains(w.Body.Bytes(), []byte(second.Email)) {
+					t.Fatal("rejected confirmation disclosed a private account")
+				}
+			}
+			w := frontendRequest(s, http.MethodPost, path, map[string]any{"ids": ids, "accounts": rows}, s.token)
+			if w.Code != http.StatusOK || w.Header().Get("Content-Disposition") == "" {
+				t.Fatalf("complete ordered confirmation rejected, HTTP %d", w.Code)
+			}
+		})
 	}
 }
 
@@ -244,8 +308,8 @@ func TestPrivateSelectionTracksResultChangesButNotExpiry(t *testing.T) {
 	submit := func() int {
 		return frontendRequest(s, http.MethodPost, "/api/jobs/download-batch?format=sub2api", map[string]any{"ids": []string{job.ID}, "accounts": []any{row}}, s.token).Code
 	}
-	if got := submit(); got != 200 {
-		t.Fatalf("complete legacy selection: %d", got)
+	if got := submit(); got != http.StatusBadRequest {
+		t.Fatalf("unversioned selection admitted: %d", got)
 	}
 	row["accountVersion"] = job.AccountVersion()
 	other := maps.Clone(row)

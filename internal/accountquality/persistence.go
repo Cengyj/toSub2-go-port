@@ -33,11 +33,18 @@ type storedRow struct {
 	Snapshot                Snapshot         `json:"snapshot"`
 }
 
-func backfillResultRevision(row *storedRow) {
-	// Older versions also used AccountRevision for a later failed/running
-	// attempt. Only a confirmed success binds LastResult to that revision.
-	if row.Snapshot.LastResult != nil && row.ResultRevision == "" && row.Snapshot.LastAttempt.Status == "success" {
-		row.ResultRevision = row.AccountRevision
+// Independent evidence must survive a restart without inheriting fields
+// from a later attempt. Apply this to the committed row and any checkpoint.
+func (row *storedRow) normalizeObservations() {
+	if r := row.Snapshot.LastResult; r == nil || r.RuleVersion != modelprobe.RuleVersion || r.Total != questionCount {
+		row.Snapshot.LastResult = nil
+		row.ResultRevision, row.IdentityHash, row.OptionsHash = "", "", ""
+	}
+	row.Snapshot.ProbeHistory = normalizeProbeHistory(row.Snapshot.ProbeHistory)
+	row.Snapshot.HTTPObservation = nil
+	row.HTTPObservation = safeHTTPObservation(row.HTTPObservation)
+	if row.HTTPObservation == nil || row.HTTPObservationRevision == "" {
+		row.HTTPObservation, row.HTTPObservationRevision = nil, ""
 	}
 }
 
@@ -69,7 +76,7 @@ func ReadSettings(root string) (Settings, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return DefaultSettings(), nil
 	}
-	if err != nil || validateSettings(c) != nil {
+	if err != nil {
 		return Settings{}, ErrSettingsUnavailable
 	}
 	c.PersistenceWarning = ""
@@ -120,29 +127,13 @@ func (p *policyDocument) UnmarshalJSON(data []byte) error {
 	if json.Unmarshal(data, &p.Settings) != nil {
 		return ErrSettingsUnavailable
 	}
-	// Historical six-question policies use the same explicit document schema.
-	// Accept their old threshold only while decoding; API writes validate the
-	// current one-question threshold separately before committing any policy.
-	return validateStoredSettings(p.Settings)
+	return validateSettings(p.Settings)
 }
 
 func readSettingsFile(root string) (Settings, error) {
 	var document policyDocument
 	err := readPrivateJSON(root, settingsName, &document)
-	if err == nil {
-		// Reading an older policy changes only its in-memory scoring threshold.
-		// It never writes the file, increments its revision, or alters switches.
-		document.Settings.MinimumScore = modelprobe.DefaultMinimumScore
-	}
 	return document.Settings, err
-}
-
-func validateStoredSettings(c Settings) error {
-	if c.MinimumScore < 1 || c.MinimumScore > 6 {
-		return errors.New("检测正确题数设置无效")
-	}
-	c.MinimumScore = modelprobe.DefaultMinimumScore
-	return validateSettings(c)
 }
 
 func readPrivateJSON(root, name string, out any) error {

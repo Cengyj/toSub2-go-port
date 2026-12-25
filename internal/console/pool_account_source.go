@@ -30,7 +30,7 @@ func (s *Server) accountSourceHooks() *replenish.AccountSourceHooks {
 // confirms the durable policy and connection under the target lease.
 func (s *Server) poolAccountSourceAvailable() bool {
 	gate, snapshot := s.poolMonitorGate.Load(), s.poolSnapshot.Load()
-	return gate != nil && gate.Pipeline && gate.Target != "" && snapshot != nil && snapshot.confirmed && snapshot.settings.Version == 3
+	return gate != nil && gate.Target != "" && snapshot != nil && snapshot.confirmed && snapshot.settings.Version == 3
 }
 
 func (s *Server) checkPoolAccountSource(ctx context.Context, request replenish.AccountSourceRequest) error {

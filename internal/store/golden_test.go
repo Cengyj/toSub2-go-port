@@ -3,12 +3,10 @@ package store_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
-	"strings"
 	"testing"
 
 	"tosub2-go-port/internal/credentials"
@@ -82,7 +80,7 @@ func TestGoldenStoreAllSixFilesRoundtrip(t *testing.T) {
 	}
 }
 
-func TestGoldenMetadataCheckpointAndPrivateResultsRecovery(t *testing.T) {
+func TestGoldenRemovedMetadataDoesNotRecoverPrivateResults(t *testing.T) {
 	root, e := store.New(t.TempDir())
 	if e != nil {
 		t.Fatal(e)
@@ -103,34 +101,16 @@ func TestGoldenMetadataCheckpointAndPrivateResultsRecovery(t *testing.T) {
 	if e = manager.Restore(context.Background()); e != nil {
 		t.Fatal(e)
 	}
-	job, ok := manager.Get(jobID)
-	if !ok || job.Email != "fixture@example.com" || job.Status != "resume_available" || job.Attempts != 2 || !job.HasPassword || !job.HasTOTPKey {
-		t.Fatalf("legacy recovery flags changed: present=%v", ok)
+	if _, ok := manager.Get(jobID); ok {
+		t.Fatal("an obsolete per-directory record created a current job")
 	}
-	saved, e := vault.Load("fixture@example.com")
-	if e != nil {
-		t.Fatal(e)
+	if _, err := vault.Load("fixture@example.com"); !os.IsNotExist(err) {
+		t.Fatal("obsolete job imported private results", err)
 	}
-	password := goldenObject(t, "password-add-result.json")["password"].(string)
-	secret := goldenObject(t, "totp-setup-result.json")["secret"].(string)
-	if saved.Password != password || saved.TOTPSecret != secret {
-		t.Fatal("private result values not moved into credential store")
-	}
-	for _, name := range []string{"totp-setup-result.json", "password-add-result.json"} {
-		if _, e = os.Stat(dir.Path(name)); !os.IsNotExist(e) {
-			t.Fatal("consumed private result not removed")
-		}
-	}
-	for _, path := range []string{root.Path("job-meta.json"), dir.Path("job-meta.json")} {
-		b, e := os.ReadFile(path)
-		if os.IsNotExist(e) {
-			continue
-		}
-		if e != nil {
-			t.Fatal(e)
-		}
-		if strings.Contains(string(b), password) || strings.Contains(string(b), secret) {
-			t.Fatal("private golden secret leaked into ordinary metadata")
+	for _, name := range []string{"job-meta.json", "login-checkpoint.json", "totp-setup-result.json", "password-add-result.json"} {
+		data, err := os.ReadFile(dir.Path(name))
+		if err != nil || string(data) != string(golden(t, name)) {
+			t.Fatal("obsolete input mutated", name, err)
 		}
 	}
 }
@@ -191,7 +171,7 @@ func TestGoldenCompletedOutputRestoresWithoutMetadata(t *testing.T) {
 	}
 }
 
-func TestGoldenLegacyMonitorConfigurationAndSecretMigration(t *testing.T) {
+func TestGoldenLegacyMonitorConfigurationRejected(t *testing.T) {
 	dir, e := store.New(t.TempDir())
 	if e != nil {
 		t.Fatal(e)
@@ -200,36 +180,11 @@ func TestGoldenLegacyMonitorConfigurationAndSecretMigration(t *testing.T) {
 		t.Fatal(e)
 	}
 	monitor := sub2api.NewMonitorService(nil, sub2api.MonitorConfig{}, sub2api.MonitorHooks{}, dir.Path("sub2api-monitor.json"))
-	cfg, state := monitor.Configuration(), monitor.PublicState()
-	if cfg.BaseURL != "https://sub2api.example" || !cfg.Enabled || !reflect.DeepEqual(cfg.GroupIDs, []int{7}) {
-		t.Fatal("legacy nested monitor config was not migrated")
+	if monitor.LoadError() == nil || monitor.Configuration().Enabled || monitor.Configuration().CredentialRef != "" {
+		t.Fatal("legacy monitor configuration was used")
 	}
-	if state.LastCheckAt == nil || state.LastResult == nil || state.LastResult.Checked != 1 || state.LastResult.Started != 1 {
-		t.Fatal("legacy monitor history was not restored")
-	}
-	if e = monitor.Save(); !errors.Is(e, sub2api.ErrLegacyMonitorCredentialPending) {
-		t.Fatal("unconfirmed secure migration could remove the sole key source", e)
-	}
-	before, e := os.ReadFile(dir.Path("sub2api-monitor.json"))
-	if e != nil || string(before) != string(golden(t, "sub2api-monitor.json")) {
-		t.Fatal("legacy key source changed before protected migration", e)
-	}
-	key := monitor.TakeLegacyAPIKey()
-	if key != "fixture-admin-key" {
-		t.Fatal("legacy key could not be recovered for migration")
-	}
-	// The console verifies this reference in protected storage before it
-	// publishes configuration; its integration tests inject save/read failures.
-	cfg.Version = 2
-	cfg.CredentialRef = "sub2api-monitor-" + sub2api.BackendIdentity(cfg.BaseURL) + "-00112233445566778899aabbccddeeff"
-	if e = monitor.Configure(sub2api.New(sub2api.Config{BaseURL: cfg.BaseURL, APIKey: key}), cfg, sub2api.MonitorHooks{}); e != nil {
-		t.Fatal("verified migration could not publish its key reference", e)
-	}
-	b, e := os.ReadFile(dir.Path("sub2api-monitor.json"))
-	if e != nil {
-		t.Fatal(e)
-	}
-	if strings.Contains(string(b), "fixture-admin-key") || strings.Contains(string(b), "adminApiKey") {
-		t.Fatal("legacy admin key was re-persisted in ordinary monitor file")
+	before, err := os.ReadFile(dir.Path("sub2api-monitor.json"))
+	if err != nil || string(before) != string(golden(t, "sub2api-monitor.json")) {
+		t.Fatal("unsupported configuration was rewritten", err)
 	}
 }

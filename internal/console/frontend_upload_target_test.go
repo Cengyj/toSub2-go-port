@@ -2,6 +2,13 @@ package console
 
 import "testing"
 
+const frontendUploadAccount = `
+function uploadAccount(id) {
+  return {id, accountVersion:"v-"+id, email:id+"@example.invalid", status:"completed", authorizationMethod:"chatgpt",
+    createdAt:"2026-12-18T10:00:00.123456789Z", lastOperationAt:"2026-12-19T10:00:00.123456789Z", canDownload:true};
+}
+`
+
 func TestFrontendManualUploadChoosesDestinationBeforeSending(t *testing.T) {
 	for _, entry := range []string{"row", "batch"} {
 		for _, target := range []string{"sub2api", "cpa"} {
@@ -9,12 +16,12 @@ func TestFrontendManualUploadChoosesDestinationBeforeSending(t *testing.T) {
 				vm := frontendAppCommandVM(t)
 				vm.Set("entry", entry)
 				vm.Set("destination", target)
-				frontendPollingRun(t, vm, `const key="chatgpt-onboarding.sub2api-upload-settings-v1";storage.set(key,JSON.stringify({...JSON.parse(storage.get(key)),groupIds:["7","19"]}));`)
+				loadAppSettings(t, vm, "sub2api")
 				frontendPollingRun(t, vm, frontendCPASetup)
 				frontendPollingRun(t, vm, `cpaState().reload();respondCPA(0,{...cpaReady,priority:-3,weight:0});`)
-				frontendPollingRun(t, vm, `
+				frontendPollingRun(t, vm, frontendUploadAccount+`
 find(render(),"AppShell").props.onNavigate("accounts");
-const jobs=["first","second"].map(id=>({id,accountVersion:"v-"+id,email:id+"@example.invalid",status:"completed",createdAt:"2026-12-18T10:00:00.123456789Z",lastOperationAt:"2026-12-19T10:00:00.123456789Z",canDownload:true,authorizationMethod:"chatgpt"}));
+const jobs=["first","second"].map(uploadAccount);
 appState.setJobs(entry==="batch"?jobs.slice(0,1):jobs);appState.setJobSelectionIndex(jobs);appState.setSelectedJobIds(new Set(jobs.map(job=>job.id)));
 const open=entry==="row"?find(render(),"JobRow").props.onUpload:findMatching(render(),node=>node.type==="button"&&node.props["aria-label"]==="选择上传目标").props.onClick;
 open();open();
@@ -49,12 +56,13 @@ if(entry==="row")assert(findMatching(render(),node=>node.type==="JobRow"&&node.p
 
 func TestFrontendManualUploadUnsupportedGrantOnAnotherPage(t *testing.T) {
 	vm := frontendAppCommandVM(t)
+	loadAppSettings(t, vm, "sub2api")
 	frontendPollingRun(t, vm, frontendCPASetup)
 	frontendPollingRun(t, vm, `cpaState().reload();respondCPA(0,cpaReady);`)
 	frontendPollingRun(t, vm, `
 find(render(),"AppShell").props.onNavigate("accounts");
-const current={id:"current",email:"current@example.invalid",status:"completed",createdAt:"2026-12-18T10:00:00Z",lastOperationAt:"2026-12-19T10:00:00Z",canDownload:true,authorizationMethod:"chatgpt"};
-const old={...current,id:"old",email:"old@example.invalid",canDownload:false,authorizationMethod:"unsupported"};
+const current={id:"current",accountVersion:"observed-current",email:"current@example.invalid",status:"completed",createdAt:"2026-12-18T10:00:00Z",lastOperationAt:"2026-12-19T10:00:00Z",canDownload:true,authorizationMethod:"chatgpt"};
+const old={...current,id:"old",accountVersion:"observed-old",email:"old@example.invalid",canDownload:false,authorizationMethod:"unsupported"};
 appState.setJobs([current]);appState.setJobSelectionIndex([current,old]);appState.setSelectedJobIds(new Set([current.id,old.id]));
 function openUpload(){findMatching(render(),node=>node.type==="button"&&node.props["aria-label"]==="选择上传目标").props.onClick();}
 openUpload();
@@ -81,9 +89,9 @@ func TestFrontendManualUploadRechecksPendingAccount(t *testing.T) {
 			vm.Set("accountChange", change)
 			frontendPollingRun(t, vm, frontendCPASetup)
 			frontendPollingRun(t, vm, `cpaState().reload();respondCPA(0,cpaReady);`)
-			frontendPollingRun(t, vm, `
+			frontendPollingRun(t, vm, frontendUploadAccount+`
 find(render(),"AppShell").props.onNavigate("accounts");
-const job={id:"first",accountVersion:"first-version",email:"first@example.invalid",status:"completed",createdAt:"2026-12-18T10:00:00.123456789Z",lastOperationAt:"2026-12-19T10:00:00.123456789Z",canDownload:true,authorizationMethod:"chatgpt"};
+const job=uploadAccount("first");
 appState.setJobs([job]);appState.setJobSelectionIndex([job]);appState.setUploadTarget("cpa");
 find(render(),"JobRow").props.onUpload();
 const changed=accountChange==="missing"?[]:[{...job,...(accountChange==="replaced-version"?{accountVersion:"second-version"}:accountChange==="recovery"?{totpRecoveryPending:true}:accountChange==="unavailable"?{canDownload:false}:{authorizationMethod:"unsupported"})}];
@@ -98,9 +106,9 @@ dialog.props.onSubmit();assert(requests.length===1,"confirmation bypassed curren
 func TestFrontendManualUploadCancelPreservesSelectionAndPreference(t *testing.T) {
 	vm := frontendAppCommandVM(t)
 	frontendPollingRun(t, vm, frontendCPASetup)
-	frontendPollingRun(t, vm, `
+	frontendPollingRun(t, vm, frontendUploadAccount+`
 find(render(),"AppShell").props.onNavigate("accounts");
-const jobs=["first","second"].map(id=>({id,email:id+"@example.invalid",status:"completed",createdAt:"2026-12-18T10:00:00.123456789Z",lastOperationAt:"2026-12-19T10:00:00.123456789Z",canDownload:true}));
+const jobs=["first","second"].map(uploadAccount);
 appState.setJobs(jobs);appState.setJobSelectionIndex(jobs);appState.setSelectedJobIds(new Set(["second"]));
 find(render(),"JobRow").props.onUpload();
 let dialog=find(render(),"ManualUploadDialog");assert(dialog,"row upload has no destination dialog");
@@ -127,9 +135,9 @@ if(configurationState!=="unread") { cpaState().reload(); if(configurationState!=
 if(configurationState==="failed-read") {cpaState().reload();requests[1].reject(new Error("synthetic read failure"));}
 if(configurationState==="uncertain-save") {cpaState().setDraft({baseUrl:cpaReady.baseUrl,adminApiKey:"synthetic-private-repair"});cpaState().save();requests[1].reject(new Error("synthetic lost save"));}
 `)
-			frontendPollingRun(t, vm, `
+			frontendPollingRun(t, vm, frontendUploadAccount+`
 find(render(),"AppShell").props.onNavigate("accounts");
-const job={id:"first",email:"first@example.invalid",status:"completed",createdAt:"2026-12-18T10:00:00.123456789Z",lastOperationAt:"2026-12-19T10:00:00.123456789Z",canDownload:true};
+const job=uploadAccount("first");
 appState.setJobs([job]);appState.setJobSelectionIndex([job]);appState.setUploadTarget("cpa");
 find(render(),"JobRow").props.onUpload();
 let dialog=find(render(),"ManualUploadDialog");
@@ -151,12 +159,12 @@ assert(!JSON.stringify([...storage]).includes("synthetic-private-repair"),"desti
 
 func TestFrontendManualUploadMissingConfigurationOffersCorrectSettings(t *testing.T) {
 	vm := frontendAppCommandVM(t)
-	frontendPollingRun(t, vm, `storage.delete("chatgpt-onboarding.sub2api-upload-settings-v1");`)
+	frontendPollingRun(t, vm, `assert(storage.has("chatgpt-onboarding.sub2api-upload-settings-v1"),"missing obsolete upload fixture");`)
 	frontendPollingRun(t, vm, frontendCPASetup)
 	frontendPollingRun(t, vm, `cpaState().reload();respondCPA(0,{...cpaReady,configured:false,hasApiKey:false,baseUrl:""});`)
-	frontendPollingRun(t, vm, `
+	frontendPollingRun(t, vm, frontendUploadAccount+`
 find(render(),"AppShell").props.onNavigate("accounts");
-const job={id:"first",email:"first@example.invalid",status:"completed",createdAt:"2026-12-18T10:00:00.123456789Z",lastOperationAt:"2026-12-19T10:00:00.123456789Z",canDownload:true};
+const job=uploadAccount("first");
 appState.setJobs([job]);appState.setJobSelectionIndex([job]);
 find(render(),"JobRow").props.onUpload();
 let dialog=find(render(),"ManualUploadDialog");assert(dialog.props.problem&&!dialog.props.targets.sub2api.ready&&!dialog.props.targets.cpa.ready,"empty configuration looked ready");
@@ -171,11 +179,14 @@ func TestFrontendManualUploadSingleProviderIgnoresUnavailablePreference(t *testi
 		t.Run(target, func(t *testing.T) {
 			vm := frontendAppCommandVM(t)
 			vm.Set("destination", target)
+			if target == "sub2api" {
+				loadAppSettings(t, vm, "sub2api")
+			}
 			frontendPollingRun(t, vm, frontendCPASetup)
 			frontendPollingRun(t, vm, `appState.setFeatures({cpaUpload:destination==="cpa",sub2apiUpload:destination==="sub2api"});if(destination==="cpa"){cpaState().reload();respondCPA(0,cpaReady);}`)
-			frontendPollingRun(t, vm, `
+			frontendPollingRun(t, vm, frontendUploadAccount+`
 find(render(),"AppShell").props.onNavigate("accounts");
-const job={id:"first",email:"first@example.invalid",status:"completed",createdAt:"2026-12-18T10:00:00.123456789Z",lastOperationAt:"2026-12-19T10:00:00.123456789Z",canDownload:true};
+const job=uploadAccount("first");
 appState.setJobs([job]);appState.setJobSelectionIndex([job]);appState.setUploadTarget(destination==="cpa"?"sub2api":"cpa");
 const row=find(render(),"JobRow");row.props.onUpload();row.props.onUpload();
 assert(!find(render(),"ManualUploadDialog"),"single provider added a redundant selection");
@@ -232,14 +243,14 @@ assert(requests.length===0,"removing the panels introduced requests");
 
 func TestFrontendProviderConfigurationDoesNotChangeUploadPreference(t *testing.T) {
 	vm := frontendAppCommandVM(t)
-	frontendPollingRun(t, vm, `
+	frontendPollingRun(t, vm, frontendUploadAccount+`
 location.hash="#settings";render();appState.setFeatures({sub2apiUpload:true,cpaUpload:true});
 appState.setUploadTarget("cpa");
 const before=JSON.stringify([...storage]);
 find(render(),"ConfigurationPage").props.onSectionChange("sub2api");
 assert(find(render(),"Sub2ApiSettingsDialog")&&!find(render(),"Sub2ApiSettingsDialog").props.targetPicker,"Sub2 settings was merged with a global choice");
 find(render(),"AppShell").props.onNavigate("accounts");
-const job={id:"unchanged-target",email:"synthetic@example.invalid",status:"completed",createdAt:"2026-12-18T10:00:00.123456789Z",lastOperationAt:"2026-12-19T10:00:00.123456789Z",canDownload:true};
+const job=uploadAccount("unchanged-target");
 appState.setJobs([job]);appState.setJobSelectionIndex([job]);appState.setFeatures({sub2apiUpload:true,cpaUpload:true,bulkActions:true});
 find(render(),"JobRow").props.onUpload();
 assert(find(render(),"ManualUploadDialog").props.action.target==="cpa","viewing Sub2 settings changed the upload preference");
@@ -253,10 +264,10 @@ func TestFrontendWorkflowDestinationChoiceStillUpdatesPreference(t *testing.T) {
 		if err := vm.Set("workflow", workflow); err != nil {
 			t.Fatal(err)
 		}
-		frontendPollingRun(t, vm, `
+		frontendPollingRun(t, vm, frontendUploadAccount+`
 location.hash="#accounts";render();
 appState.setFeatures({sub2apiUpload:true,cpaUpload:true,reloginAutoUpload:true,forceRelogin:true,totpReset:true,totpSetup:true});
-const job={id:"workflow-target",email:"synthetic@example.invalid",status:"completed",createdAt:"2026-12-18T10:00:00.123456789Z",lastOperationAt:"2026-12-19T10:00:00.123456789Z",canDownload:true,canForceRelogin:true,canResetTotp:true};
+const job={...uploadAccount("workflow-target"),canForceRelogin:true,canResetTotp:true};
 appState.setJobs([job]);appState.setJobSelectionIndex([job]);
 const row=find(render(),"JobRow");
 if(workflow==="relogin")row.props.onRelogin();else row.props.onSetupTotp(true,false);

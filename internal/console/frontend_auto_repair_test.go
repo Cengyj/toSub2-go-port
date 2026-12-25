@@ -39,22 +39,9 @@ for (const reason of ["监控已关闭", "监控后端已切换", "服务重启�
 `)
 }
 
-func TestFrontendMonitorAutoUploadPauseKeepsProgressAndRecoveryInstructions(t *testing.T) {
+func TestFrontendAutomaticReloginUsesRecordedOutcome(t *testing.T) {
 	vm := frontendBrowserVM(t, "jobPresentation")
 	frontendPollingRun(t, vm, `
-for (const data of [{checked:0,autoUploadPaused:1}, {checked:3,autoUploadPaused:1,excludedPlan:2}, {checked:4,started:1,updated:2,autoUploadPaused:1}]) {
-  const result = Browser.describeMonitorResult(data);
-  assert(result.code === "upload_paused" && result.tone === "warning" && !result.spinning, "pending saved authorization was presented as success or running");
-  for (const text of ["自动回传暂停 1 条", "新授权与待处理记录已保留", "手动同步", "目标控制台核实"]) assert(result.text.includes(text), "pause lost recovery instruction: " + text);
-  assert(!result.text.includes("未启动自动重登"), "saved authorization was described as never started");
-  if (data.updated) assert(result.text.includes("已更新账号 2 条"), "pause hid completed update count");
-  if (data.started) assert(result.text.includes("已排队自动重登 1 条"), "pause hid queued count");
-  const monitor = Browser.describeMonitor({configured:true,enabled:true,lastResult:data});
-  assert(JSON.stringify(monitor.resultPresentation) === JSON.stringify(result), "refresh changed persisted result presentation");
-}
-const failure = Browser.describeMonitorResult({autoUploadPaused:2,error:"合成后续巡检失败"});
-const limited=Browser.describeMonitor({configured:true,enabled:true,lastResult:{checked:1,ineligible:1,repairLimitation:"受限密钥隐藏 OAuth 身份，请在目标控制台核对"}});assert(limited.status.code==="enabled"&&limited.resultPresentation.code==="attention"&&limited.resultPresentation.text.includes("请在目标控制台核对"),"complete scoped inspection was presented as a connection failure or hid its limitation");
-assert(failure.code === "error" && failure.text.includes("自动回传暂停 2 条") && failure.text.includes("合成后续巡检失败"), "pause hid a separate inspection error");
 const free = Browser.describeJob({status:"completed",lastOperationType:"automatic_relogin",operationStatus:"succeeded",planType:"free",canDownload:true});
 assert(free.status.code === "operation_succeeded", "display inferred an exclusion without server evidence");
 `)
@@ -90,7 +77,7 @@ func TestFrontendPausedAutoRepairRowKeepsManualUploadAndAuthorizationActions(t *
 	vm := frontendAutoRepairComponentVM(t, "accounts")
 	frontendPollingRun(t, vm, `
 var uploads = 0, relogins = 0;
-const job = {id:"synthetic-paused",email:"synthetic@example.invalid",status:"completed",lastOperationType:"automatic_relogin",operationStatus:"succeeded",canDownload:true,canForceRelogin:true,autoRepairPendingAccountIds:[7],autoRepairSkippedReason:"合成套餐排除，自动回传暂停"};
+const job = {id:"synthetic-paused",authorizationMethod:"chatgpt",email:"synthetic@example.invalid",status:"completed",lastOperationType:"automatic_relogin",operationStatus:"succeeded",canDownload:true,canForceRelogin:true,autoRepairPendingAccountIds:[7],autoRepairSkippedReason:"合成套餐排除，自动回传暂停"};
 const props = {job,token:"synthetic",selectionSupported:true,sub2apiUploadAvailable:true,forceReloginAvailable:true,onUpload() {uploads++;},onRelogin() {relogins++;}};
 var tree = RepairUI.JobRow(props);
 const upload = findButton(tree, "上传"), relogin = findButton(tree, "重登授权");
@@ -106,7 +93,7 @@ assert(findButton(tree, "上传").props.disabled, "manual action bypassed real c
 `)
 }
 
-func TestFrontendMonitorPageDisplaysPausedCountAndConfigurationEntry(t *testing.T) {
+func TestFrontendMonitorPageUsesCurrentHistoryAndConfigurationEntry(t *testing.T) {
 	vm := frontendAutoRepairComponentVM(t, "shell")
 	frontendPollingRun(t, vm, frontendPoolReady+`
 var configureCalls=0;
@@ -114,8 +101,7 @@ const props={target:"sub2api",status:{...sub2PoolReady,targets:{...poolReady.tar
 var tree=RepairUI.MonitorPage(props),fields=monitorControls(tree);assert(!content(fields).includes("受限接口不能核实")&&!findMatching(fields,node=>node.props?.name==="autoReloginEnabled").props.disabled,"Sub2API full-access repair was hard-coded as unsupported");
 const slot=findMatching(tree,node=>node.type==="synthetic-policy");slot.props.onConfigure();assert(configureCalls===1,"unified editor lost service configuration entry");
 monitorRecords(tree);hookCursor=0;tree=monitorPresentation(RepairUI.MonitorPage(props));
-assert(findMatching(tree,node=>node.type==="div"&&content(node)==="2历史回传暂停"),"historical pending count missing");
-const notice=findMatching(tree,node=>typeof node.type==="function"&&node.type.name==="MonitorResultNotice");assert(notice.props.presentation.code==="upload_paused","history notice and pending metric disagree");
+assert(!content(tree).includes("历史回传暂停")&&!content(tree).includes("历史账号巡检"),"obsolete counters appeared in the current history");
 `)
 }
 

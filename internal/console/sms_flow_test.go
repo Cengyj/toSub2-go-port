@@ -1,7 +1,6 @@
 package console
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -47,17 +46,24 @@ func waitConsoleInput(ctx context.Context, jm *jobs.Manager, id, key string) (st
 	}
 }
 
-func consoleHTTPPost(t *testing.T, base, path string, payload any) (int, map[string]any) {
+func consoleHTTPCommand(ctx context.Context, srv *Server, base, path string, payload any) (*http.Request, error) {
+	command := currentAccountCommand(srv, http.MethodPost, path, payload, srv.token)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+path, command.Body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header, req.ContentLength = command.Header, command.ContentLength
+	return req, nil
+}
+
+func consoleHTTPPost(t *testing.T, srv *Server, base, path string, payload any) (int, map[string]any) {
 	t.Helper()
-	body, err := json.Marshal(payload)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, err := consoleHTTPCommand(ctx, srv, base, path, payload)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, base+path, bytes.NewReader(body))
-	req.Header.Set("X-Console-Token", "test")
-	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -88,16 +94,16 @@ func prepareSMSFlow(t *testing.T, timeoutMS int) (*Server, *jobs.Manager, string
 	return srv, jm, httpServer.URL
 }
 
-func acquireSMSFlow(t *testing.T, base, id, remote string) {
+func acquireSMSFlow(t *testing.T, srv *Server, base, id, remote string) {
 	t.Helper()
-	status, body := consoleHTTPPost(t, base, "/api/jobs/"+id+"/sms-number", map[string]any{"providerId": "smsbower", "config": map[string]any{"apiKey": "fixture-private-key", "baseUrl": remote, "country": "1", "maxPrice": "0.25"}})
+	status, body := consoleHTTPPost(t, srv, base, "/api/jobs/"+id+"/sms-number", map[string]any{"providerId": "smsbower", "config": map[string]any{"apiKey": "fixture-private-key", "baseUrl": remote, "country": "1", "maxPrice": "0.25"}})
 	if status != http.StatusOK {
 		t.Fatalf("number request rejected: %d %v", status, body)
 	}
 }
 
 func TestSMSBowerConsoleManagerFlowReadinessAfterAcceptance(t *testing.T) {
-	_, jm, base := prepareSMSFlow(t, 2000)
+	srv, jm, base := prepareSMSFlow(t, 2000)
 	var accepted atomic.Bool
 	var readies, earlyReadies, completes, releases atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -155,7 +161,7 @@ func TestSMSBowerConsoleManagerFlowReadinessAfterAcceptance(t *testing.T) {
 	jm.Start()
 	j, _ := jm.Submit(jobs.Spec{ID: "sms-full-chain", Email: "owner@example.test"})
 	waitConsoleState(t, jm, j.ID, func(j *jobs.Job) bool { return j.Status == "phone" })
-	acquireSMSFlow(t, base, j.ID, remote.URL)
+	acquireSMSFlow(t, srv, base, j.ID, remote.URL)
 	if readies.Load() != 0 {
 		t.Fatal("provider marked ready before phone acceptance")
 	}
@@ -167,7 +173,7 @@ func TestSMSBowerConsoleManagerFlowReadinessAfterAcceptance(t *testing.T) {
 }
 
 func TestSMSConsoleTimeoutResendDuplicateThenManualComplete(t *testing.T) {
-	_, jm, base := prepareSMSFlow(t, 400)
+	srv, jm, base := prepareSMSFlow(t, 400)
 	var available atomic.Bool
 	var polls, readies, releases, completes atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -212,13 +218,13 @@ func TestSMSConsoleTimeoutResendDuplicateThenManualComplete(t *testing.T) {
 	jm.Start()
 	j, _ := jm.Submit(jobs.Spec{ID: "sms-resume", Email: "owner@example.test"})
 	waitConsoleState(t, jm, j.ID, func(j *jobs.Job) bool { return j.Status == "phone" })
-	acquireSMSFlow(t, base, j.ID, remote.URL)
+	acquireSMSFlow(t, srv, base, j.ID, remote.URL)
 	waitConsoleState(t, jm, j.ID, func(j *jobs.Job) bool { return strings.Contains(j.SMSError, "超时") })
 	if releases.Load() != 0 {
 		t.Fatal("poll timeout released manually usable number")
 	}
 	available.Store(true)
-	status, response := consoleHTTPPost(t, base, "/api/jobs/"+j.ID+"/input", map[string]any{"action": "resend_phone"})
+	status, response := consoleHTTPPost(t, srv, base, "/api/jobs/"+j.ID+"/input", map[string]any{"action": "resend_phone"})
 	if status != http.StatusOK {
 		t.Fatal(status, response)
 	}
@@ -228,7 +234,7 @@ func TestSMSConsoleTimeoutResendDuplicateThenManualComplete(t *testing.T) {
 	if polls.Load() != lastPoll || readies.Load() != 2 || releases.Load() != 0 {
 		t.Fatal("resend did not restart readiness or duplicate OTP kept polling")
 	}
-	status, response = consoleHTTPPost(t, base, "/api/jobs/"+j.ID+"/input", map[string]any{"action": "phone_otp", "value": "123456"})
+	status, response = consoleHTTPPost(t, srv, base, "/api/jobs/"+j.ID+"/input", map[string]any{"action": "phone_otp", "value": "123456"})
 	if status != http.StatusOK {
 		t.Fatal(status, response)
 	}
@@ -239,7 +245,7 @@ func TestSMSConsoleTimeoutResendDuplicateThenManualComplete(t *testing.T) {
 }
 
 func TestSMSProviderHTTP429PreservesManualChangeAndReleasesOnce(t *testing.T) {
-	_, jm, base := prepareSMSFlow(t, 2000)
+	srv, jm, base := prepareSMSFlow(t, 2000)
 	var polls, releases atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Query().Get("action") {
@@ -276,7 +282,7 @@ func TestSMSProviderHTTP429PreservesManualChangeAndReleasesOnce(t *testing.T) {
 	jm.Start()
 	j, _ := jm.Submit(jobs.Spec{ID: "sms-http429", Email: "owner@example.test"})
 	waitConsoleState(t, jm, j.ID, func(j *jobs.Job) bool { return j.Status == "phone" })
-	acquireSMSFlow(t, base, j.ID, remote.URL)
+	acquireSMSFlow(t, srv, base, j.ID, remote.URL)
 	failed := waitConsoleState(t, jm, j.ID, func(j *jobs.Job) bool { return j.SMSStatus == "error" })
 	if strings.Contains(failed.SMSError, "fixture-private-key") || releases.Load() != 0 {
 		t.Fatal("provider response leaked or terminal polling discarded the number")
@@ -285,7 +291,7 @@ func TestSMSProviderHTTP429PreservesManualChangeAndReleasesOnce(t *testing.T) {
 	if polls.Load() != 1 {
 		t.Fatal("HTTP 429 provider failure continued automatic polling")
 	}
-	status, response := consoleHTTPPost(t, base, "/api/jobs/"+j.ID+"/input", map[string]any{"action": "change_phone"})
+	status, response := consoleHTTPPost(t, srv, base, "/api/jobs/"+j.ID+"/input", map[string]any{"action": "change_phone"})
 	if status != http.StatusOK {
 		t.Fatal(status, response)
 	}
@@ -293,7 +299,7 @@ func TestSMSProviderHTTP429PreservesManualChangeAndReleasesOnce(t *testing.T) {
 	if releases.Load() != 1 || changed.CurrentPhone != "" || changed.SMSProviderID != "" || changed.SMSStatus != "idle" {
 		t.Fatal("phone replacement retained provider state or failed to release")
 	}
-	status, response = consoleHTTPPost(t, base, "/api/jobs/"+j.ID+"/input", map[string]any{"action": "phone", "value": "+12025550124"})
+	status, response = consoleHTTPPost(t, srv, base, "/api/jobs/"+j.ID+"/input", map[string]any{"action": "phone", "value": "+12025550124"})
 	if status != http.StatusOK {
 		t.Fatal(status, response)
 	}
@@ -301,7 +307,7 @@ func TestSMSProviderHTTP429PreservesManualChangeAndReleasesOnce(t *testing.T) {
 	if manual.CurrentPhone != "+12025550124" {
 		t.Fatal("manual phone did not reach visible job state")
 	}
-	status, response = consoleHTTPPost(t, base, "/api/jobs/"+j.ID+"/input", map[string]any{"action": "phone_otp", "value": "123456"})
+	status, response = consoleHTTPPost(t, srv, base, "/api/jobs/"+j.ID+"/input", map[string]any{"action": "phone_otp", "value": "123456"})
 	if status != http.StatusOK {
 		t.Fatal(status, response)
 	}

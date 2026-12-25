@@ -1,19 +1,24 @@
 package console
 
-import "testing"
+import (
+	"strconv"
+	"testing"
+)
 
 const frontendWaitingInputFixture = `
-var waitingErrors=[], waitingJob={id:"same",createdAt:"2026-05-01T10:11:12Z",email:"first@example.invalid",lastOperationAt:"2026-05-01T10:11:13.000000001Z",
- accountRecordVersion:"record-a",accountVersion:"operation-a",status:"phone",operationStatus:"waiting",lastOperationType:"relogin"};
+var authorizations=[], waitingErrors=[], waitingJob={id:"same",createdAt:"2026-05-01T10:11:12Z",email:"first@example.invalid",lastOperationAt:"2026-05-01T10:11:13.000000001Z",
+ accountRecordVersion:"record-a",accountVersion:"operation-a",promptVersion:"16",authorizationMethod:"chatgpt",status:"phone",operationStatus:"waiting",lastOperationType:"relogin"};
 function waitingRow(job=waitingJob){
  hookCursor=0;
- return RepairUI.JobRow({job,token:"synthetic",passwordAddAvailable:true,smsProviderAvailable:true,
+ return RepairUI.JobRow({job,token:"synthetic",onAuthorize:kind=>authorizations.push(kind),passwordAddAvailable:true,smsProviderAvailable:true,
   smsProvider:{id:"synthetic",name:"合成平台",ready:true,config:{}},onError:value=>waitingErrors.push(value)});
 }
 function waitingField(row){return findMatching(row,n=>n.type==="input"&&n.props.autoComplete==="one-time-code").props;}
 function editWaiting(value){waitingField(waitingRow()).onChange({target:{value}});return waitingRow();}
 function itemTitle(row,title){return findMatching(row,n=>n.type==="button"&&n.props.title===title);}
-function acceptInput(request){request.resolve({ok:true,status:200,json:async()=>({ok:true,outcome:"accepted",job:null})});}
+function inputResponse(request,receipt){request.resolve({ok:true,status:200,json:async()=>receipt});}
+function acceptInput(request){inputResponse(request,{ok:true,outcome:"accepted",job:null});}
+function progressedRow(){return {...waitingJob,accountVersion:"progress",status:"working",operationStatus:"running"};}
 `
 
 func TestFrontendInputIgnoresReplacedRecordAndPreservesProgress(t *testing.T) {
@@ -69,12 +74,12 @@ for (const versioned of [true,false]) {
 }
 `)
 	frontendPollingRun(t, vm, `
-assert(requests.length===12,"synthetic row actions were skipped or duplicated");
-for (const action of ["cancel","sms-number","input","retry","regenerate","add-password"]) {
+assert(requests.length===4,"unversioned rows dispatched commands");
+assert(authorizations.join()==="retry,regenerate","a retry bypassed confirmation or used an unversioned row");
+for (const action of ["cancel","sms-number","input","add-password"]) {
  const matched=requests.filter(r=>r.url==="/api/jobs/same/"+action&&r.options.method==="POST");
- assert(matched.length===2,"missing route "+action);
- const current=matched[0].options.headers,legacy=matched[1].options.headers;
- assert(!Object.keys(legacy).some(key=>key.startsWith("X-Account-")),"legacy request invented a version for "+action);
+ assert(matched.length===1,"missing or unversioned request reached "+action);
+ const current=matched[0].options.headers;
  assert(current["X-Account-Prompt-Version"]===(["input","sms-number"].includes(action)?"31":undefined)&&
   current["X-Account-Restart-Version"]===(action==="cancel"?"17":undefined),"row request mixed prompt and restart versions: "+action);
  if(["cancel","sms-number","input"].includes(action)) {
@@ -93,7 +98,7 @@ func TestFrontendAccountRowRejectsChangedConfirmationsAndKeepsLaterEdits(t *test
 var original=editWaiting("draft-a");
 waitingField(original).onKeyDown({key:"Enter"});
 editWaiting("draft-b");editWaiting("draft-a");
-requests[0].resolve({ok:true,status:200,json:async()=>({ok:true,job:{id:"same",status:"working"}})});
+inputResponse(requests[0],{ok:true,job:progressedRow()});
 `)
 	frontendPollingRun(t, vm, `
 assert(waitingField(waitingRow()).value==="draft-a","accepted input erased a later draft with the same value");
@@ -106,11 +111,11 @@ confirmRow(true);
 `)
 	frontendPollingRun(t, vm, `
 findButton(oldRow,"重新授权").props.onClick();
-assert(requests.length===1&&waitingErrors.at(-1)?.includes("未提交"),"old confirmation or button survived a command version change");
+assert(requests.length===1&&!authorizations.length&&waitingErrors.at(-1)?.includes("未提交"),"old confirmation or button survived a command version change");
 findButton(waitingRow(done),"重新授权").props.onClick();
-assert(requests.length===2&&requests[1].options.headers["X-Account-Version"]===done.accountVersion,"new confirmation remained blocked");
+assert(requests.length===1&&authorizations.join()==="regenerate","new confirmation remained blocked or bypassed the workflow");
 itemTitle(waitingRow({...waitingJob,accountRecordVersion:null}),"取消任务").props.onClick();
-assert(requests.length===2,"malformed record version was downgraded into a legacy cancel");
+assert(requests.length===1,"malformed record version allowed an unbound cancel");
 `)
 }
 
@@ -130,9 +135,69 @@ changedView(requests[1]);
 `)
 	frontendPollingRun(t, vm, `
 assert(waitingErrors.length===1&&requests.length===2,"late receipt affected another owner or retried");
-submitMock();requests[2].resolve({ok:true,status:200,json:async()=>({ok:true,job:{id:"same",status:"working"}})});
+submitMock();inputResponse(requests[2],{job:progressedRow(),number:"synthetic"});
 `)
 	frontendPollingRun(t, vm, `assert(waitingErrors.length===2&&waitingErrors[1]===""&&requests.length===3,"normal receipt retained a stale notice");`)
+}
+
+func TestFrontendAccountRowVerifiesMutationReceipts(t *testing.T) {
+	for _, action := range []string{"input", "sms-number", "cancel", "add-password"} {
+		t.Run(action, func(t *testing.T) {
+			vm := frontendAutoRepairComponentVM(t, "accounts")
+			frontendPollingRun(t, vm, frontendWaitingInputFixture+`
+var action=`+strconv.Quote(action)+`,before,errorsBefore;
+confirmAccepted=true;
+if(action==="add-password")waitingJob={...waitingJob,status:"completed",operationStatus:"succeeded",canAddPassword:true};
+function submit(){
+ before=requests.length;errorsBefore=waitingErrors.length;
+ const row=action==="input"?editWaiting("retained-draft"):waitingRow();
+ if(action==="input")waitingField(row).onKeyDown({key:"Enter"});
+ else if(action==="sms-number")findButton(row,"合成平台取号").props.onClick();
+ else itemTitle(row,action==="cancel"?"取消任务":"添加密码").props.onClick();
+}
+function reply(receipt){
+ assert(requests.length===before+1&&requests[before].url==="/api/jobs/same/"+action,"row did not submit exactly once");
+ inputResponse(requests[before],receipt);
+}
+function valid(){
+ const job=progressedRow();
+ if(action==="add-password")job.lastOperationAt="2026-05-01T10:12:31Z";
+ if(action==="cancel")job.status="canceled";
+ return action==="sms-number"?{job,number:"synthetic"}:{ok:true,job};
+}
+`)
+			invalid := []string{
+				`{ok:true}`, `{ok:true,job:{id:"same"}}`, `{...valid(),uncertain:true}`,
+				`{...valid(),job:{...progressedRow(),accountRecordVersion:"other"}}`,
+				`{...valid(),job:{...progressedRow(),accountVersion:""}}`,
+				`{...valid(),job:{...progressedRow(),id:"other"}}`,
+			}
+			if action != "add-password" {
+				invalid = append(invalid, `{...valid(),job:{...progressedRow(),lastOperationAt:"2026-05-01T10:11:13.000000002Z"}}`)
+			}
+			if action == "cancel" || action == "add-password" {
+				invalid = append(invalid, `{ok:true,outcome:"accepted",job:null}`)
+			} else {
+				invalid = append(invalid, `{outcome:"accepted",job:null}`, `{ok:true,outcome:"accepted",job:null,uncertain:true}`)
+			}
+			for _, receipt := range invalid {
+				frontendPollingRun(t, vm, `submit();`)
+				frontendPollingRun(t, vm, `reply(`+receipt+`);`)
+				frontendPollingRun(t, vm, `
+assert(waitingErrors.length===errorsBefore+1&&waitingErrors.at(-1).includes("结果待核实"),"old or mismatched receipt was treated as current");
+if(action==="input")assert(waitingField(waitingRow()).value==="retained-draft","unverified input erased the draft");
+assert(requests.length===before+1,"unverified request was replayed");
+`)
+			}
+			frontendPollingRun(t, vm, `submit();`)
+			frontendPollingRun(t, vm, `reply(valid());`)
+			frontendPollingRun(t, vm, `
+assert(!waitingErrors.slice(errorsBefore).some(Boolean),"a current command receipt was rejected");
+if(action==="input")assert(waitingField(waitingRow()).value==="","verified input retained its submitted draft");
+assert(requests.length===before+1,"verified request was replayed");
+`)
+		})
+	}
 }
 
 func TestFrontendRepeatedWaitingStageOwnsDraftAndReceipt(t *testing.T) {
@@ -216,11 +281,19 @@ for (const bad of [null,false,0,1,{},["1"],"","0","01"," 1","1 ","-1","1.5","one
 const partial={...waitingJob,accountVersion:undefined,accountRecordVersion:undefined,promptVersion:"1",restartVersion:"1"};
 inputVersion(partial);numberVersion(partial);stopVersion(partial);
 assert(!requests.length,"new operation conditions were sent without an owning record");
+for(const patch of [{lastOperationAt:undefined},{accountRecordVersion:undefined},{accountRecordVersion:" ".repeat(8)},{accountRecordVersion:"x".repeat(257)}]){
+ const row={...waitingJob,...patch};
+ inputVersion(row);numberVersion(row);stopVersion(row);
+ assert(!requests.length,"incomplete running operation dispatched a request");
+}
 const maximum="18446744073709551615";
 inputVersion({...waitingJob,promptVersion:maximum,restartVersion:null});
 stopVersion({...waitingJob,promptVersion:null,restartVersion:maximum});
 assert(requests.length===2&&requests[0].options.headers["X-Account-Prompt-Version"]===maximum&&requests[1].options.headers["X-Account-Restart-Version"]===maximum,"independent operation scopes blocked each other or rounded a valid version");
-inputVersion(waitingJob);numberVersion(waitingJob);stopVersion(waitingJob);
-assert(requests.length===5&&requests.slice(2).every(r=>!r.options.headers["X-Account-Prompt-Version"]&&!r.options.headers["X-Account-Restart-Version"]),"older record invented prompt or restart versions");
+const missingPrompt={...waitingJob};delete missingPrompt.promptVersion;
+inputVersion(missingPrompt);numberVersion(missingPrompt);
+assert(requests.length===2,"missing prompt version allowed input or a number request");
+stopVersion(missingPrompt);
+assert(requests.length===3&&!requests[2].options.headers["X-Account-Prompt-Version"]&&!requests[2].options.headers["X-Account-Restart-Version"],"stopping a normal operation required an unrelated prompt or restart");
 `)
 }

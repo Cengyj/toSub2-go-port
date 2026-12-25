@@ -74,7 +74,7 @@ export function AccountTrashPage({ token, trash, available }) {
     setDetailId(null);
   }
   return <section className="trash-page" aria-label="回收站">
-    {!available ? <div className="section-card trash-empty" role="status">当前服务尚未提供回收站，请更新服务后使用。不会调用旧版永久删除接口。</div> : <>
+    {!available ? <div className="section-card trash-empty" role="status">回收站暂不可用，已暂停删除。请检查服务状态和本地存储。</div> : <>
       {trash.saving && <p className="dialog-hint" role="status">正在保存保留策略，请稍后再操作回收记录。</p>}
       {trash.persistenceUnconfirmed ? <p className="dialog-hint" role="status">自动清理已暂停，保留策略待确认，请在服务配置中核实。</p>
         : deadlineUncertain && <p className="dialog-hint" role="status">保留策略待核实，自动清理可能仍会执行。请在服务配置中重新读取。</p>}
